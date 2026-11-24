@@ -1,0 +1,236 @@
+//! Vary with the three supported request headers (accept-encoding, referer, origin),
+//! accept-encoding normalization, and the secondary-entry limit.
+
+mod common;
+
+use common::*;
+use uniproxy_cache::{CacheConfig, Lookup};
+
+const TARGET: &str = "/vary";
+
+fn vary_cache(max_secondary: usize) -> uniproxy_cache::Cache {
+    cache_with(CacheConfig {
+        process_vary: true,
+        max_secondary_entries: max_secondary,
+        ..CacheConfig::new(1 << 20)
+    })
+}
+
+fn gzip_resp() -> Resp {
+    Resp::ok()
+        .h("cache-control", "max-age=60")
+        .h("vary", "Accept-Encoding")
+}
+
+#[test]
+fn accept_encoding_order_is_normalized() {
+    let c = vary_cache(10);
+    let stored = Req::get("example.test", TARGET).h("accept-encoding", "gzip, br");
+    assert!(put(&c, &stored, &gzip_resp(), b"gz", NOW));
+    let reordered = Req::get("example.test", TARGET).h("accept-encoding", "br,gzip");
+    assert_eq!(body(&expect_hit(reordered.lookup(&c, NOW))), b"gz");
+}
+
+#[test]
+fn different_accept_encoding_is_a_different_variant() {
+    let c = vary_cache(10);
+    let stored = Req::get("example.test", TARGET).h("accept-encoding", "gzip, br");
+    assert!(put(&c, &stored, &gzip_resp(), b"gz", NOW));
+    let other = Req::get("example.test", TARGET).h("accept-encoding", "br");
+    assert!(matches!(other.lookup(&c, NOW), Lookup::Miss(_)));
+}
+
+#[test]
+fn accept_encoding_case_and_surrounding_spaces_are_normalized() {
+    let c = vary_cache(10);
+    let stored = Req::get("example.test", TARGET).h("accept-encoding", "GZIP ,  Br");
+    assert!(put(&c, &stored, &gzip_resp(), b"gz", NOW));
+    let plain = Req::get("example.test", TARGET).h("accept-encoding", "gzip,br");
+    expect_hit(plain.lookup(&c, NOW));
+}
+
+#[test]
+fn quality_values_are_part_of_the_variant_but_q_1_equals_the_default() {
+    let c = vary_cache(10);
+    let stored = Req::get("example.test", TARGET).h("accept-encoding", "gzip;q=1.0");
+    assert!(put(&c, &stored, &gzip_resp(), b"gz", NOW));
+    expect_hit(
+        Req::get("example.test", TARGET)
+            .h("accept-encoding", "gzip")
+            .lookup(&c, NOW),
+    );
+
+    let weighted = Req::get("example.test", TARGET).h("accept-encoding", "gzip;q=0.5, br");
+    assert!(put(&c, &weighted, &gzip_resp(), b"w", NOW));
+    // Same codings, different weights, so the server may choose differently: keep apart.
+    let reordered_weighted =
+        Req::get("example.test", TARGET).h("accept-encoding", "br, gzip;q=0.5");
+    assert_eq!(body(&expect_hit(reordered_weighted.lookup(&c, NOW))), b"w");
+    // Without weights the codings are a different variant from the weighted ones.
+    let unweighted = Req::get("example.test", TARGET).h("accept-encoding", "gzip, br");
+    assert!(matches!(unweighted.lookup(&c, NOW), Lookup::Miss(_)));
+}
+
+#[test]
+fn multiple_accept_encoding_lines_are_one_list() {
+    let c = vary_cache(10);
+    let split = Req::get("example.test", TARGET)
+        .h("accept-encoding", "gzip")
+        .h("accept-encoding", "br");
+    assert!(put(&c, &split, &gzip_resp(), b"gz", NOW));
+    let joined = Req::get("example.test", TARGET).h("accept-encoding", "br, gzip");
+    expect_hit(joined.lookup(&c, NOW));
+}
+
+#[test]
+fn absent_accept_encoding_is_a_distinct_variant_from_gzip() {
+    let c = vary_cache(10);
+    let gz = Req::get("example.test", TARGET).h("accept-encoding", "gzip");
+    assert!(put(&c, &gz, &gzip_resp(), b"gz", NOW));
+    assert!(matches!(
+        Req::get("example.test", TARGET).lookup(&c, NOW),
+        Lookup::Miss(_)
+    ));
+}
+
+#[test]
+fn referer_is_part_of_the_key_when_varied() {
+    let c = cache_with(CacheConfig {
+        process_vary: true,
+        ..CacheConfig::new(1 << 20)
+    });
+    let resp = Resp::ok()
+        .h("cache-control", "max-age=60")
+        .h("vary", "Referer");
+    let a = Req::get("example.test", TARGET).h("referer", "https://a.test/page");
+    assert!(put(&c, &a, &resp, b"from-a", NOW));
+    let same = Req::get("example.test", TARGET).h("referer", "https://a.test/page");
+    assert_eq!(body(&expect_hit(same.lookup(&c, NOW))), b"from-a");
+    let other = Req::get("example.test", TARGET).h("referer", "https://b.test/page");
+    assert!(matches!(other.lookup(&c, NOW), Lookup::Miss(_)));
+    let none = Req::get("example.test", TARGET);
+    assert!(matches!(none.lookup(&c, NOW), Lookup::Miss(_)));
+}
+
+#[test]
+fn origin_absent_and_present_are_different_variants() {
+    let c = cache_with(CacheConfig {
+        process_vary: true,
+        ..CacheConfig::new(1 << 20)
+    });
+    let resp = Resp::ok()
+        .h("cache-control", "max-age=60")
+        .h("vary", "Origin");
+    let with_origin = Req::get("example.test", TARGET).h("origin", "https://app.test");
+    assert!(put(&c, &with_origin, &resp, b"cors", NOW));
+    assert!(matches!(
+        Req::get("example.test", TARGET).lookup(&c, NOW),
+        Lookup::Miss(_)
+    ));
+    expect_hit(with_origin.lookup(&c, NOW));
+}
+
+#[test]
+fn several_supported_vary_names_all_take_part() {
+    let c = vary_cache(10);
+    let resp = Resp::ok()
+        .h("cache-control", "max-age=60")
+        .h("vary", "Accept-Encoding, Referer");
+    let req = Req::get("example.test", TARGET)
+        .h("accept-encoding", "gzip")
+        .h("referer", "https://a.test/");
+    assert!(put(&c, &req, &resp, b"v", NOW));
+    expect_hit(req.lookup(&c, NOW));
+    let other_ref = Req::get("example.test", TARGET)
+        .h("accept-encoding", "gzip")
+        .h("referer", "https://b.test/");
+    assert!(matches!(other_ref.lookup(&c, NOW), Lookup::Miss(_)));
+}
+
+#[test]
+fn multiple_referer_lines_are_malformed_and_bypass_the_cache() {
+    let c = cache_with(CacheConfig {
+        process_vary: true,
+        ..CacheConfig::new(1 << 20)
+    });
+    let resp = Resp::ok()
+        .h("cache-control", "max-age=60")
+        .h("vary", "Referer");
+    let single = Req::get("example.test", TARGET).h("referer", "https://a.test/");
+    assert!(put(&c, &single, &resp, b"a", NOW));
+    let doubled = Req::get("example.test", TARGET)
+        .h("referer", "https://a.test/")
+        .h("referer", "https://a.test/");
+    assert!(matches!(doubled.lookup(&c, NOW), Lookup::Bypass));
+}
+
+#[test]
+fn multiple_origin_lines_are_malformed_and_bypass_the_cache() {
+    let c = vary_cache(10);
+    let doubled = Req::get("example.test", TARGET)
+        .h("origin", "https://a.test")
+        .h("origin", "https://b.test");
+    assert!(matches!(doubled.lookup(&c, NOW), Lookup::Bypass));
+}
+
+#[test]
+fn non_varying_response_is_shared_across_accept_encoding() {
+    let c = vary_cache(10);
+    let resp = Resp::ok().h("cache-control", "max-age=60");
+    assert!(put(
+        &c,
+        &Req::get("example.test", TARGET).h("accept-encoding", "gzip"),
+        &resp,
+        b"same",
+        NOW
+    ));
+    let br = Req::get("example.test", TARGET).h("accept-encoding", "br");
+    assert_eq!(body(&expect_hit(br.lookup(&c, NOW))), b"same");
+}
+
+#[test]
+fn secondary_entries_are_limited_per_primary_key() {
+    let c = vary_cache(2);
+    let resp = gzip_resp();
+    assert!(put(
+        &c,
+        &Req::get("example.test", TARGET).h("accept-encoding", "gzip"),
+        &resp,
+        b"1",
+        NOW
+    ));
+    assert!(put(
+        &c,
+        &Req::get("example.test", TARGET).h("accept-encoding", "br"),
+        &resp,
+        b"2",
+        NOW
+    ));
+    let third = Req::get("example.test", TARGET).h("accept-encoding", "zstd");
+    assert!(
+        !put(&c, &third, &resp, b"3", NOW),
+        "third variant must be refused"
+    );
+    assert_eq!(c.stats().entries, 2);
+    // The limit is per primary key: another URI is unaffected.
+    assert!(put(
+        &c,
+        &Req::get("example.test", "/other").h("accept-encoding", "zstd"),
+        &resp,
+        b"ok",
+        NOW
+    ));
+}
+
+#[test]
+fn replacing_an_existing_variant_does_not_count_against_the_limit() {
+    let c = vary_cache(1);
+    let resp = gzip_resp();
+    let req = Req::get("example.test", TARGET).h("accept-encoding", "gzip");
+    assert!(put(&c, &req, &resp, b"first", NOW));
+    // A no-cache request skips the lookup, so its response refreshes the stored variant.
+    let refresh = req.clone().h("cache-control", "no-cache");
+    assert!(put(&c, &refresh, &resp, b"second", NOW + 1));
+    assert_eq!(body(&expect_hit(req.lookup(&c, NOW + 1))), b"second");
+    assert_eq!(c.stats().entries, 1);
+}

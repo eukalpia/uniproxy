@@ -1,0 +1,20 @@
+[package]
+name = "uniproxy-compress"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# DEFLATE (gzip and zlib framing) with the pure-Rust miniz_oxide backend (`rust_backend`).
+# The `zlib`, `zlib-ng` and `cloudflare_zlib` backends link C code, so they stay off. Only
+# the encoder side is used; decompression is out of scope for this crate.
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+# Brotli encoder, pure Rust (dropbox/rust-brotli). The only maintained pure-Rust Brotli encoder.
+# Used through `CompressorWriter`, which is the streaming API.
+brotli = "9"
+
+[dev-dependencies]
+# Property tests for round-trips with random chunking. Already a workspace dependency.
+proptest = { workspace = true }

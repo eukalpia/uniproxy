@@ -1,0 +1,152 @@
+//! Cache keys.
+//!
+//! A primary key identifies a resource: method, scheme, host, and target. Every field is
+//! length-prefixed, so no two different tuples can encode to the same bytes. A secondary
+//! key (the "variant") holds the request's values for the headers the response varies on.
+
+use crate::headers::{is, normalize_accept_encoding, split_list, trim_ows};
+
+/// Vary bit for `accept-encoding`.
+pub(crate) const VARY_ACCEPT_ENCODING: u8 = 1 << 0;
+/// Vary bit for `referer`.
+pub(crate) const VARY_REFERER: u8 = 1 << 1;
+/// Vary bit for `origin`.
+pub(crate) const VARY_ORIGIN: u8 = 1 << 2;
+
+/// Builds the primary key. HEAD uses the GET key, so a HEAD request can be served from a
+/// GET entry. The host is the routed host, lowercased; the target is kept byte for byte.
+pub(crate) fn primary_key(scheme: &[u8], host: &[u8], target: &[u8]) -> Vec<u8> {
+    let mut key = Vec::with_capacity(scheme.len() + host.len() + target.len() + 16);
+    push_field(&mut key, b"GET");
+    push_field(&mut key, &scheme.to_ascii_lowercase());
+    push_field(&mut key, &host.to_ascii_lowercase());
+    push_field(&mut key, target);
+    key
+}
+
+fn push_field(out: &mut Vec<u8>, field: &[u8]) {
+    let len = u32::try_from(field.len()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(field);
+}
+
+/// Parses one or more Vary lines into a bit mask. Returns `None` for `*` or for any name
+/// outside the three supported headers.
+pub(crate) fn parse_vary(lines: &[&[u8]]) -> Option<u8> {
+    let mut mask = 0u8;
+    for line in lines {
+        for token in split_list(line) {
+            let token = trim_ows(token);
+            mask |= if is(token, "accept-encoding") {
+                VARY_ACCEPT_ENCODING
+            } else if is(token, "referer") {
+                VARY_REFERER
+            } else if is(token, "origin") {
+                VARY_ORIGIN
+            } else {
+                return None;
+            };
+        }
+    }
+    Some(mask)
+}
+
+/// The request's values for the three supported headers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Variants {
+    accept_encoding: Vec<u8>,
+    referer: Option<Vec<u8>>,
+    origin: Option<Vec<u8>>,
+}
+
+impl Variants {
+    /// `referer` and `origin` must each appear at most once. Callers check that first.
+    pub(crate) fn new(
+        accept_encoding: &[&[u8]],
+        referer: Option<&[u8]>,
+        origin: Option<&[u8]>,
+    ) -> Self {
+        Self {
+            accept_encoding: normalize_accept_encoding(accept_encoding),
+            referer: referer.map(|v| trim_ows(v).to_vec()),
+            origin: origin.map(|v| trim_ows(v).to_vec()),
+        }
+    }
+
+    /// Encodes the values selected by `mask`, in a fixed order. Absent headers and empty
+    /// headers encode differently for referer and origin, but accept-encoding is always
+    /// present (an absent header normalizes to the empty list).
+    pub(crate) fn encode(&self, mask: u8) -> Vec<u8> {
+        let mut out = Vec::new();
+        if mask & VARY_ACCEPT_ENCODING != 0 {
+            push_field(&mut out, &self.accept_encoding);
+        }
+        if mask & VARY_REFERER != 0 {
+            push_optional(&mut out, self.referer.as_deref());
+        }
+        if mask & VARY_ORIGIN != 0 {
+            push_optional(&mut out, self.origin.as_deref());
+        }
+        out
+    }
+}
+
+fn push_optional(out: &mut Vec<u8>, value: Option<&[u8]>) {
+    match value {
+        None => out.push(0),
+        Some(v) => {
+            out.push(1);
+            push_field(out, v);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn primary_keys_differ_when_any_field_differs() {
+        let base = primary_key(b"http", b"a.test", b"/x?y=1");
+        assert_ne!(base, primary_key(b"https", b"a.test", b"/x?y=1"));
+        assert_ne!(base, primary_key(b"http", b"b.test", b"/x?y=1"));
+        assert_ne!(base, primary_key(b"http", b"a.test", b"/x?y=2"));
+        assert_eq!(base, primary_key(b"HTTP", b"A.TEST", b"/x?y=1"));
+    }
+
+    #[test]
+    fn length_prefixes_keep_host_and_target_apart() {
+        assert_ne!(
+            primary_key(b"http", b"ab", b"/c"),
+            primary_key(b"http", b"a", b"b/c")
+        );
+    }
+
+    #[test]
+    fn parse_vary_accepts_only_the_supported_names() {
+        assert_eq!(
+            parse_vary(&[b"Accept-Encoding, Referer"]),
+            Some(VARY_ACCEPT_ENCODING | VARY_REFERER)
+        );
+        assert_eq!(parse_vary(&[b"origin"]), Some(VARY_ORIGIN));
+        assert_eq!(parse_vary(&[b""]), Some(0));
+        assert_eq!(parse_vary(&[b"user-agent"]), None);
+        assert_eq!(parse_vary(&[b"accept-encoding, *"]), None);
+    }
+
+    #[test]
+    fn variants_encode_only_the_selected_headers() {
+        let v = Variants::new(&[b"br,gzip"], Some(b"https://a.test/"), None);
+        assert_eq!(v.encode(0), Vec::<u8>::new());
+        let absent_origin = Variants::new(&[b"br,gzip"], None, None);
+        assert_ne!(
+            v.encode(VARY_REFERER | VARY_ORIGIN),
+            absent_origin.encode(VARY_REFERER | VARY_ORIGIN)
+        );
+        let other_order = Variants::new(&[b"gzip, br"], Some(b"https://a.test/"), None);
+        assert_eq!(
+            v.encode(VARY_ACCEPT_ENCODING),
+            other_order.encode(VARY_ACCEPT_ENCODING)
+        );
+    }
+}

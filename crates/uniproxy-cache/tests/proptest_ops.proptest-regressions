@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 28de85a4305882c2dbc713512a713eae701a14074a23f620210ed57c508d9337 # shrinks to ops = [Get { host: 0, path: 0, ae: 0 }]
+cc ae2a80ee118f207605394b21b7b9a8c5300d2472eafe403fc05e2b6ce77cf678 # shrinks to ops = [Start { host: 2, path: 0, ae: 2, filler: 0 }, Finish { slot: 0 }, Get { host: 2, path: 0, ae: 2 }]
