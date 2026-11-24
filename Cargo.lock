@@ -457,6 +457,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
+name = "uniproxy"
+version = "0.0.0"
+dependencies = [
+ "uniproxy-config",
+ "uniproxy-core",
+ "uniproxy-rt",
+]
+
+[[package]]
 name = "uniproxy-buf"
 version = "0.0.0"
 dependencies = [
@@ -476,6 +485,7 @@ dependencies = [
 name = "uniproxy-core"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "proptest",
  "uniproxy-buf",
  "uniproxy-config",

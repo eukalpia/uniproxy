@@ -1,0 +1,16 @@
+[package]
+name = "uniproxy"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "uniproxy"
+path = "src/main.rs"
+
+[dependencies]
+uniproxy-config = { path = "../uniproxy-config" }
+uniproxy-core = { path = "../uniproxy-core" }
+uniproxy-rt = { workspace = true }
