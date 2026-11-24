@@ -839,6 +839,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "uniproxy-http"
+version = "0.0.0"
+dependencies = [
+ "uniproxy-buf",
+ "uniproxy-config",
+ "uniproxy-core",
+ "uniproxy-h1",
+ "uniproxy-route",
+ "uniproxy-rt",
+]
+
+[[package]]
 name = "uniproxy-io"
 version = "0.0.0"
 dependencies = [

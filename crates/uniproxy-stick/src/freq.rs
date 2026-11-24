@@ -1,0 +1,194 @@
+//! Sliding-window event counter: HAProxy's two-bucket `freq_ctr` approximation.
+//!
+//! State is two buckets of counts and the start time of the current bucket.
+//! A read at time `now` with elapsed `e = now - start` in the current bucket
+//! reports
+//!
+//! ```text
+//! e < P       : total = prev * (P - e) + curr * P
+//! P <= e < 2P : total = curr * (2P - e)          (curr becomes the "previous" bucket)
+//! e >= 2P     : total = 0
+//! ```
+//!
+//! and `rate = total / P` events per period. `total` is scaled by `P` so it stays an
+//! integer: one event contributes `P`. The weight of the previous bucket falls
+//! linearly from 1 to 0 across the period, so the estimate tracks a sliding window
+//! of length `P` to within one bucket of error.
+
+use std::hint;
+use std::sync::atomic::{AtomicU64, Ordering, fence};
+use std::time::Duration;
+
+/// Top bit of `tick`: set while a rotation is in progress.
+const ROTATING: u64 = 1 << 63;
+
+/// Upper bound on the period, keeps `2 * period` far from overflow.
+const MAX_PERIOD_MS: u64 = 1 << 40;
+
+/// Lock-free sliding-window event rate over a fixed period.
+///
+/// All methods take the current time in milliseconds of a monotonic clock. The
+/// counter never reads a clock itself, so tests control time exactly. Times that
+/// go backwards are clamped to the start of the current bucket.
+///
+/// Concurrency: [`add`](Self::add) is one atomic `fetch_add` unless the bucket has
+/// to rotate. Rotation claims a bit in `tick` with a CAS, swaps the buckets and
+/// releases the bit. Readers retry while the bit is set or `tick` changed during
+/// the read, so they never see a half-rotated pair. Events are never lost. An
+/// event racing with a rotation may land in the neighbouring bucket, which
+/// shifts it by at most one bucket.
+#[derive(Debug)]
+pub struct FreqCounter {
+    period_ms: u64,
+    /// Start of the current bucket (ms). Bit 63 is the rotation lock.
+    tick: AtomicU64,
+    /// Events in the current bucket.
+    curr: AtomicU64,
+    /// Events in the previous bucket.
+    prev: AtomicU64,
+}
+
+impl FreqCounter {
+    /// Creates an empty counter over `period`.
+    ///
+    /// # Panics
+    /// Panics if `period` is shorter than 1 ms or longer than about 34 years.
+    pub fn new(period: Duration) -> Self {
+        let period_ms = u64::try_from(period.as_millis()).unwrap_or(u64::MAX);
+        assert!(
+            (1..=MAX_PERIOD_MS).contains(&period_ms),
+            "frequency counter period must be between 1 ms and {MAX_PERIOD_MS} ms, got {period:?}"
+        );
+        Self {
+            period_ms,
+            tick: AtomicU64::new(0),
+            curr: AtomicU64::new(0),
+            prev: AtomicU64::new(0),
+        }
+    }
+
+    /// Period length in milliseconds.
+    pub fn period_ms(&self) -> u64 {
+        self.period_ms
+    }
+
+    /// Records `n` events at time `now_ms`.
+    pub fn add(&self, now_ms: u64, n: u64) {
+        let t = self.tick.load(Ordering::Acquire);
+        if t & ROTATING == 0 && now_ms.saturating_sub(t) < self.period_ms {
+            self.curr.fetch_add(n, Ordering::Relaxed);
+            return;
+        }
+        self.add_slow(now_ms, n);
+    }
+
+    /// Slow path: the bucket must rotate (or a rotation is in progress).
+    #[cold]
+    fn add_slow(&self, now_ms: u64, n: u64) {
+        let p = self.period_ms;
+        loop {
+            let t = self.tick.load(Ordering::Acquire);
+            if t & ROTATING != 0 {
+                hint::spin_loop();
+                continue;
+            }
+            if now_ms.saturating_sub(t) < p {
+                // Another thread rotated to a bucket that covers `now_ms`.
+                self.curr.fetch_add(n, Ordering::Relaxed);
+                return;
+            }
+            if self
+                .tick
+                .compare_exchange_weak(t, t | ROTATING, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+            {
+                continue;
+            }
+            // The rotation bit is visible before any bucket write below.
+            fence(Ordering::Release);
+            let mut start = t + p;
+            // Swapping in `n` keeps concurrent fetch_adds, each lands in exactly one bucket.
+            let mut prev = self.curr.swap(n, Ordering::Relaxed);
+            if now_ms.saturating_sub(start) >= p {
+                // Idle for two or more periods: the old bucket is outside the window.
+                prev = 0;
+                start = now_ms;
+            }
+            self.prev.store(prev, Ordering::Relaxed);
+            self.tick.store(start, Ordering::Release);
+            return;
+        }
+    }
+
+    /// Consistent `(bucket start, prev, curr)` read, retried across rotations.
+    fn load(&self) -> (u64, u64, u64) {
+        loop {
+            let t1 = self.tick.load(Ordering::Acquire);
+            if t1 & ROTATING != 0 {
+                hint::spin_loop();
+                continue;
+            }
+            let prev = self.prev.load(Ordering::Relaxed);
+            let curr = self.curr.load(Ordering::Relaxed);
+            fence(Ordering::Acquire);
+            let t2 = self.tick.load(Ordering::Relaxed);
+            // `tick` only increases on rotation, so equal values mean no rotation.
+            if t1 == t2 {
+                return (t1, prev, curr);
+            }
+        }
+    }
+
+    /// Sliding-window total scaled by the period: `rate * period_ms`, one event
+    /// counts `period_ms`.
+    pub fn total(&self, now_ms: u64) -> u64 {
+        let (start, prev, curr) = self.load();
+        total_at(self.period_ms, now_ms.saturating_sub(start), prev, curr)
+    }
+
+    /// Events per period at `now_ms`, floored, saturating at `u32::MAX`.
+    pub fn rate(&self, now_ms: u64) -> u32 {
+        let r = self.total(now_ms) / self.period_ms;
+        u32::try_from(r).unwrap_or(u32::MAX)
+    }
+
+    /// Smallest delay `d` (ms) such that `total(now_ms + d) <= target`, assuming
+    /// no further events. Returns 0 if the total is already at or below `target`.
+    ///
+    /// The total is continuous and non-increasing in time, so the answer is found
+    /// by solving the linear pieces, with no search. Used for `Retry-After`.
+    pub fn ms_until_total_at_most(&self, now_ms: u64, target: u64) -> u64 {
+        let p = self.period_ms;
+        let (start, prev, curr) = self.load();
+        let e = now_ms.saturating_sub(start);
+        if total_at(p, e, prev, curr) <= target {
+            return 0;
+        }
+        // First piece, e' in [e, p): prev * (p - e') + curr * p <= target.
+        // Solvable only if curr * p <= target and prev > 0.
+        if prev > 0 && curr.saturating_mul(p) <= target {
+            let slack = target - curr * p;
+            let e1 = p.saturating_sub(slack / prev);
+            if e1 > e {
+                return e1 - e;
+            }
+        }
+        // Second piece, e' in [p, 2p): curr * (2p - e') <= target.
+        // Here curr > 0, otherwise the total would already be within target.
+        debug_assert!(curr > 0);
+        let e2 = (2 * p).saturating_sub(target / curr).max(p);
+        e2.saturating_sub(e)
+    }
+}
+
+/// Total (scaled by `p`) for `e` ms elapsed since the current bucket started, given
+/// the two buckets as stored. Shared by the reader and the retry solver.
+fn total_at(p: u64, e: u64, prev: u64, curr: u64) -> u64 {
+    if e < p {
+        prev.saturating_mul(p - e).saturating_add(curr.saturating_mul(p))
+    } else if e < 2 * p {
+        curr.saturating_mul(2 * p - e)
+    } else {
+        0
+    }
+}
