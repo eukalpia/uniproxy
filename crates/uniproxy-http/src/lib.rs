@@ -4,7 +4,6 @@
 
 pub mod admin;
 mod conn;
-#[allow(dead_code)] // used once http-request rules are wired in
 mod ctx;
 mod h2;
 pub mod head;

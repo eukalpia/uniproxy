@@ -136,6 +136,11 @@ fn run() -> Result<(), String> {
         errs.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n")
     })?;
     if args.check {
+        // ACLs and rules are compiled here too, so their errors show up in --check.
+        if !config.sites.is_empty() {
+            let config_dir = std::path::Path::new(&args.config).parent().map(std::path::Path::to_path_buf);
+            HttpService::build(&config, HttpOptions { config_dir, ..HttpOptions::default() }, resolve_backend)?;
+        }
         println!("Configuration is valid");
         return Ok(());
     }
@@ -147,7 +152,8 @@ fn run() -> Result<(), String> {
     let http = if config.sites.is_empty() {
         None
     } else {
-        let opts = HttpOptions { threads: args.threads, ..HttpOptions::default() };
+        let config_dir = std::path::Path::new(&args.config).parent().map(std::path::Path::to_path_buf);
+        let opts = HttpOptions { threads: args.threads, config_dir, ..HttpOptions::default() };
         let mut svc = HttpService::build(&config, opts, resolve_backend)?;
         let https = https_listener(&config, &runtime)?;
         let acme = https.as_ref().and_then(|h| h.2.as_ref()).map(|a| a.challenges.clone());

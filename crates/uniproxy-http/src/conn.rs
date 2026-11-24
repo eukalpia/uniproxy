@@ -42,7 +42,8 @@ pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
         let w = worker.clone();
         rt::spawn(async move {
             let _slot = slot;
-            handle(client, peer, None, &w).await
+            let local = client.local_addr().ok();
+            handle(client, peer, local, None, &w).await
         });
     }
 }
@@ -60,14 +61,15 @@ pub async fn serve_https(accept: LocalAccept, worker: Rc<Worker>, tls: std::sync
         let (w, tls) = (worker.clone(), tls.clone());
         rt::spawn(async move {
             let _slot = slot;
+            let local = tcp.local_addr().ok();
             let limit = w.svc.opts.head_timeout;
             let Ok(client) = uniproxy_tls::TlsStream::accept(tcp, tls, limit).await else { return };
             let sni = client.sni().map(str::to_owned);
             if client.alpn() == Some(b"h2") {
-                crate::h2::serve_h2(client, rt::small_buf_pool().get(), peer, Some(sni), w).await;
+                crate::h2::serve_h2(client, rt::small_buf_pool().get(), peer, local, Some(sni), w).await;
                 return;
             }
-            handle(client, peer, Some(sni), &w).await;
+            handle(client, peer, local, Some(sni), &w).await;
         });
     }
 }
@@ -140,6 +142,101 @@ pub(crate) struct Plan {
     pub(crate) client_close: bool,
     pub(crate) expect_continue: bool,
     pub(crate) upgrade: bool,
+    /// The request as forwarded, kept only when `http_response` rules need it.
+    pub(crate) snapshot: Option<ReqSnapshot>,
+}
+
+/// An owned copy of a request (and its connection) for response rules.
+pub(crate) struct ReqSnapshot {
+    method: Vec<u8>,
+    target: Vec<u8>,
+    version: Version,
+    headers: Vec<(Vec<u8>, Vec<u8>)>,
+    peer: SocketAddr,
+    local: Option<SocketAddr>,
+    tls: Option<Option<String>>,
+}
+
+impl ReqSnapshot {
+    fn of(r: &uniproxy_h1::Request<'_, '_>, peer: SocketAddr, local: Option<SocketAddr>, tls: Option<&Option<String>>) -> Self {
+        ReqSnapshot {
+            method: method_to_bytes(&r.method).to_vec(),
+            target: r.target.to_vec(),
+            version: r.version,
+            headers: r.headers.iter().map(|h| (h.name.to_vec(), h.value.to_vec())).collect(),
+            peer,
+            local,
+            tls: tls.cloned(),
+        }
+    }
+}
+
+fn method_to_bytes<'b>(m: &Method<'b>) -> &'b [u8] {
+    match m {
+        Method::Get => b"GET",
+        Method::Head => b"HEAD",
+        Method::Post => b"POST",
+        Method::Put => b"PUT",
+        Method::Delete => b"DELETE",
+        Method::Connect => b"CONNECT",
+        Method::Options => b"OPTIONS",
+        Method::Trace => b"TRACE",
+        Method::Patch => b"PATCH",
+        Method::Other(t) => t,
+    }
+}
+
+pub(crate) fn method_from(m: &[u8]) -> Method<'_> {
+    match m {
+        b"GET" => Method::Get,
+        b"HEAD" => Method::Head,
+        b"POST" => Method::Post,
+        b"PUT" => Method::Put,
+        b"DELETE" => Method::Delete,
+        b"CONNECT" => Method::Connect,
+        b"OPTIONS" => Method::Options,
+        b"TRACE" => Method::Trace,
+        b"PATCH" => Method::Patch,
+        other => Method::Other(other),
+    }
+}
+
+/// A reply built by a rule (deny, return, redirect, auth, tarpit) as HTTP/1.1 bytes.
+/// Framing and connection fields from the rule are dropped: we set them ourselves.
+pub(crate) fn reply_bytes(r: &uniproxy_rules::Reply, close: bool) -> Vec<u8> {
+    let reason = if r.reason.is_empty() { "-" } else { r.reason.as_str() };
+    let body: Vec<u8> = match &r.error_page {
+        Some(_) => format!("{} {}\n", r.status, reason).into_bytes(),
+        None => r.body.clone(),
+    };
+    let mut out = format!("HTTP/1.1 {} {}\r\n", r.status, reason).into_bytes();
+    for (n, v) in &r.headers {
+        let banned = [&b"content-length"[..], b"transfer-encoding", b"connection", b"keep-alive", b"upgrade"]
+            .iter()
+            .any(|b| n.eq_ignore_ascii_case(b));
+        if banned {
+            continue;
+        }
+        out.extend_from_slice(n);
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(v);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(format!("content-length: {}\r\n", body.len()).as_bytes());
+    if close {
+        out.extend_from_slice(b"connection: close\r\n");
+    }
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(&body);
+    out
+}
+
+fn reply_step(r: &uniproxy_rules::Reply, close: bool) -> Step {
+    let bytes = reply_bytes(r, close);
+    match r.delay {
+        Some(delay) => Step::Tarpit { bytes, close, delay },
+        None => Step::Respond { bytes, close },
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -152,6 +249,8 @@ pub(crate) enum MethodKind {
 pub(crate) enum Step {
     /// Answer from the proxy itself; `close` ends the connection afterwards.
     Respond { bytes: Vec<u8>, close: bool },
+    /// Like `Respond`, after holding the client for `delay` (`tarpit`).
+    Tarpit { bytes: Vec<u8>, close: bool, delay: Duration },
     Proxy(Plan),
 }
 
@@ -170,7 +269,7 @@ fn error(status: u16) -> Step {
 /// Parses and routes one request head. Synchronous: everything borrowed from the
 /// buffer is turned into owned bytes before any `.await`.
 /// `tls`: `None` for plain HTTP, `Some(sni)` for HTTPS (SNI may be absent).
-fn prepare(w: &Worker, data: &[u8], peer: SocketAddr, tls: Option<&Option<String>>) -> Step {
+fn prepare(w: &Worker, data: &[u8], peer: SocketAddr, local: Option<SocketAddr>, tls: Option<&Option<String>>) -> Step {
     let mut hs = [Header::default(); 101];
     let req = match parse_request(data, &w.svc.limits, &mut hs) {
         Ok(Status::Complete { value, .. }) => value,
@@ -181,7 +280,7 @@ fn prepare(w: &Worker, data: &[u8], peer: SocketAddr, tls: Option<&Option<String
         Ok(b) => b,
         Err(e) => return error(e.status_code()),
     };
-    decide(w, &req, body, peer, tls)
+    decide(w, &req, body, peer, local, tls)
 }
 
 /// Everything after parsing, shared by HTTP/1 and HTTP/2 (which builds the same
@@ -192,6 +291,7 @@ pub(crate) fn decide(
     req: &uniproxy_h1::Request<'_, '_>,
     body: BodyKind,
     peer: SocketAddr,
+    local: Option<SocketAddr>,
     tls: Option<&Option<String>>,
 ) -> Step {
     let svc = &w.svc;
@@ -205,9 +305,9 @@ pub(crate) fn decide(
     let host = authority
         .or_else(|| req.headers.iter().find(|h| h.name.eq_ignore_ascii_case(b"host")).map(|h| h.value))
         .unwrap_or(b"");
-    let (path, query) = match origin.iter().position(|&b| b == b'?') {
-        Some(i) => (&origin[..i], &origin[i + 1..]),
-        None => (origin, &b""[..]),
+    let path = match origin.iter().position(|&b| b == b'?') {
+        Some(i) => &origin[..i],
+        None => origin,
     };
     // ACME HTTP-01 (RFC 8555 8.3): plain HTTP, any Host, before routing and limits.
     if tls.is_none()
@@ -289,10 +389,69 @@ pub(crate) fn decide(
         Method::Patch => b"PATCH",
         Method::Other(t) => t,
     };
-    let view = RequestView { method: method_bytes, path, query, headers: &Headers(req.headers) };
-    let Some(route) = svc.router.route(site, &view) else { return error(404) };
     let flags = connection_tokens(req.headers);
     let client_close = flags.close || req.version == Version::Http10;
+
+    // http-request rules: the site's first (they may rewrite what the route is chosen by),
+    // then the route's. Nothing runs when no rules are configured.
+    let base = crate::ctx::ReqCtx { conn: crate::ctx::ConnInfo { peer, local, tls, alpn: None }, req: &req };
+    let mut edits: Option<uniproxy_rules::Edits> = None;
+    let mut scratch = uniproxy_acl::conv::Scratch::default();
+    let site_rules = &svc.site_rules[site.index()];
+    if !site_rules.req.is_empty() {
+        let e = edits.get_or_insert_with(Default::default);
+        if let uniproxy_rules::Verdict::Respond(r) = site_rules.req.eval(&base, &mut scratch, e) {
+            return reply_step(&r, client_close);
+        }
+    }
+    let route = {
+        let e = edits.as_ref();
+        let r_target: &[u8] = e.and_then(|e| e.uri()).unwrap_or(req.target);
+        let r_origin = split_target(r_target).1;
+        let (r_path, r_query) = match r_origin.iter().position(|&b| b == b'?') {
+            Some(i) => (&r_origin[..i], &r_origin[i + 1..]),
+            None => (r_origin, &b""[..]),
+        };
+        if is_suspicious_path(r_path) {
+            return error(400); // a rewrite must not produce a confusing path either
+        }
+        let r_method: &[u8] = e.and_then(|e| e.method()).unwrap_or(method_bytes);
+        let r_headers: Vec<Header<'_>>;
+        let headers: &[Header<'_>] = match e.and_then(|e| e.request_headers()) {
+            Some(list) => {
+                r_headers = list.iter().map(|(n, v)| Header { name: n, value: v }).collect();
+                &r_headers
+            }
+            None => req.headers,
+        };
+        let view = RequestView { method: r_method, path: r_path, query: r_query, headers: &Headers(headers) };
+        let Some(route) = svc.router.route(site, &view) else { return error(404) };
+        route
+    };
+    let route_req_rules = &svc.route_rules[route.index()].0;
+    if !route_req_rules.is_empty() {
+        let e = edits.get_or_insert_with(Default::default);
+        if let uniproxy_rules::Verdict::Respond(r) = route_req_rules.eval(&base, &mut scratch, e) {
+            return reply_step(&r, client_close);
+        }
+    }
+    // The request as the rules left it.
+    let fin_headers: Option<Vec<Header<'_>>> = edits
+        .as_ref()
+        .and_then(|e| e.request_headers())
+        .map(|list| list.iter().map(|(n, v)| Header { name: n, value: v }).collect());
+    let fin_req = uniproxy_h1::Request {
+        method: edits.as_ref().and_then(|e| e.method()).map_or(req.method, method_from),
+        target: edits.as_ref().and_then(|e| e.uri()).unwrap_or(req.target),
+        version: req.version,
+        headers: fin_headers.as_deref().unwrap_or(req.headers),
+    };
+    let host: &[u8] = match &fin_headers {
+        Some(hs) => hs.iter().find(|h| h.name.eq_ignore_ascii_case(b"host")).map_or(host, |h| h.value),
+        None => host,
+    };
+    let resp_rules = !svc.route_rules[route.index()].1.is_empty() || !site_rules.resp.is_empty();
+    let snapshot = resp_rules.then(|| ReqSnapshot::of(&fin_req, peer, local, tls));
     match &svc.routes[route.index()] {
         RouteRt::Redirect { to, code } => Step::Respond {
             bytes: own_response(*code, &[("location", to)], client_close),
@@ -312,7 +471,7 @@ pub(crate) fn decide(
             let rules = svc.router.route_config(route);
             let mut head = Vec::with_capacity(512);
             head::request_head(
-                &req,
+                &fin_req,
                 &Outgoing {
                     client_ip: peer.ip(),
                     tls: tls.is_some(),
@@ -336,12 +495,19 @@ pub(crate) fn decide(
                 client_close,
                 expect_continue: expects_continue(req.headers),
                 upgrade,
+                snapshot,
             })
         }
     }
 }
 
-async fn handle<C: AsyncStream + 'static>(client: C, peer: SocketAddr, tls: Option<Option<String>>, w: &Rc<Worker>) {
+async fn handle<C: AsyncStream + 'static>(
+    client: C,
+    peer: SocketAddr,
+    local: Option<SocketAddr>,
+    tls: Option<Option<String>>,
+    w: &Rc<Worker>,
+) {
     let fe_id = if tls.is_some() { w.svc.ids.https } else { w.svc.ids.http };
     w.stats.frontend(fe_id).connection_opened(w.svc.stats.now_ms());
     struct Closed<'a>(&'a Worker, uniproxy_stats::FrontendId);
@@ -377,21 +543,29 @@ async fn handle<C: AsyncStream + 'static>(client: C, peer: SocketAddr, tls: Opti
         if first && crate::h2::is_h2_preface(inbuf.as_ref().expect("buffer").as_slice()) {
             drop(_closed);
             let buf = inbuf.take().expect("buffer");
-            crate::h2::serve_h2(client, buf, peer, tls, w.clone()).await;
+            crate::h2::serve_h2(client, buf, peer, local, tls, w.clone()).await;
             return;
         }
         first = false;
         let started = rt::now();
         let data = &inbuf.as_ref().expect("buffer").as_slice()[..head_len];
         let line = w.log.as_ref().map(|_| request_line(data));
-        let step = prepare(w, data, peer, tls.as_ref());
+        let step = prepare(w, data, peer, local, tls.as_ref());
         inbuf.as_mut().expect("buffer").advance(head_len);
         let mut ex = Exchange::new();
         let route = match &step {
             Step::Proxy(plan) => Some(plan.route),
-            Step::Respond { .. } => None,
+            Step::Respond { .. } | Step::Tarpit { .. } => None,
+        };
+        let step = match step {
+            Step::Tarpit { bytes, close, delay } => {
+                rt::sleep(delay).await;
+                Step::Respond { bytes, close }
+            }
+            other => other,
         };
         let keep = match step {
+            Step::Tarpit { .. } => unreachable!("resolved above"),
             Step::Respond { bytes, close } => {
                 ex.status = status_of(&bytes);
                 ex.bytes_out = bytes.len() as u64;
@@ -723,6 +897,32 @@ async fn proxy<C: AsyncStream>(
     let server_close = connection_tokens(resp.headers).close || resp.version == Version::Http10;
     let close_client = plan.client_close || rbody == BodyKind::UntilClose;
     ex.status = resp.status;
+    // http_response rules (not on a protocol switch: the 101 belongs to the upgrade).
+    let edited = if switching { RespRules::Unchanged } else { response_rules(w, plan.route, &plan.snapshot, &resp) };
+    let (ehs, ereason);
+    let resp = match &edited {
+        RespRules::Unchanged => resp,
+        RespRules::Reply(r) => {
+            // The backend response is discarded together with its connection.
+            let bytes = reply_bytes(r, plan.client_close);
+            ex.status = r.status;
+            ex.term = "PR";
+            ex.bytes_out = bytes.len() as u64;
+            drop(lease);
+            return send_bytes(client, bytes).await.is_ok() && !plan.client_close;
+        }
+        RespRules::Edited { status, reason, headers } => {
+            ehs = headers.as_ref().map(|l| l.iter().map(|(n, v)| Header { name: n, value: v }).collect::<Vec<_>>());
+            ereason = match (status, reason) {
+                (_, Some(r)) => r.as_bytes().to_vec(),
+                (Some(code), None) => uniproxy_rules::eval::reason_phrase(*code).as_bytes().to_vec(),
+                (None, None) => resp.reason.to_vec(),
+            };
+            let st = status.unwrap_or(resp.status);
+            ex.status = st;
+            uniproxy_h1::Response { version: resp.version, status: st, reason: &ereason, headers: ehs.as_deref().unwrap_or(resp.headers) }
+        }
+    };
     let mut out = Vec::with_capacity(resp_head_len + 64);
     let route_cfg = w.svc.router.route_config(uniproxy_route::RouteId::from_index(plan.route));
     let site_cfg = w.svc.router.site_config(w.svc.router.site_of(uniproxy_route::RouteId::from_index(plan.route)));
@@ -790,6 +990,52 @@ async fn proxy<C: AsyncStream>(
     }
     drop(lease);
     !close_client
+}
+
+/// What the `http_response` rules decided about a backend response.
+pub(crate) enum RespRules {
+    Unchanged,
+    /// Status, reason and full header list as the rules left them (`None` = unchanged).
+    Edited { status: Option<u16>, reason: Option<String>, headers: Option<Vec<(Vec<u8>, Vec<u8>)>> },
+    /// A final action answered instead of the backend.
+    Reply(uniproxy_rules::Reply),
+}
+
+/// Runs the route's then the site's `http_response` rules (HAProxy: backend, then frontend).
+pub(crate) fn response_rules(
+    w: &Worker,
+    route: usize,
+    snapshot: &Option<ReqSnapshot>,
+    resp: &uniproxy_h1::Response<'_, '_>,
+) -> RespRules {
+    let Some(snap) = snapshot else { return RespRules::Unchanged };
+    let site = w.svc.router.site_of(uniproxy_route::RouteId::from_index(route)).index();
+    let sets = [&w.svc.route_rules[route].1, &w.svc.site_rules[site].resp];
+    let hs: Vec<Header<'_>> = snap.headers.iter().map(|(n, v)| Header { name: n, value: v }).collect();
+    let req = uniproxy_h1::Request { method: method_from(&snap.method), target: &snap.target, version: snap.version, headers: &hs };
+    let ctx = crate::ctx::ResCtx {
+        req: crate::ctx::ReqCtx {
+            conn: crate::ctx::ConnInfo { peer: snap.peer, local: snap.local, tls: snap.tls.as_ref(), alpn: None },
+            req: &req,
+        },
+        status: resp.status,
+        headers: resp.headers,
+    };
+    let mut edits = uniproxy_rules::Edits::default();
+    let mut scratch = uniproxy_acl::conv::Scratch::default();
+    for set in sets {
+        if set.is_empty() {
+            continue;
+        }
+        if let uniproxy_rules::Verdict::Respond(r) = set.eval(&ctx, &mut scratch, &mut edits) {
+            return RespRules::Reply(r);
+        }
+    }
+    let (status, reason, headers) = (edits.status(), edits.reason().map(str::to_owned), edits.response_headers().map(<[_]>::to_vec));
+    if status.is_none() && reason.is_none() && headers.is_none() {
+        return RespRules::Unchanged;
+    }
+    RespRules::Edited { status, reason, headers }
 }
 
 /// Keep the server's `Content-Length` on bodiless responses where it describes the

@@ -1,0 +1,117 @@
+//! http_request / http_response rules wired into the proxy.
+
+mod support;
+
+use support::*;
+use uniproxy_http::{HttpOptions, HttpService};
+use uniproxy_rt as rt;
+
+fn with_rules(backend: std::net::SocketAddr, extra: &str) -> String {
+    format!("sites:\n  a.test:\n    to: [\"{backend}\"]\n{extra}")
+}
+
+#[test]
+fn deny_and_return_answer_without_reaching_the_backend() {
+    rt::block_on(async {
+        let b = backend(|_| ok("backend"));
+        let cfg = with_rules(
+            b.addr,
+            "    acls:\n      admin: \"path_beg /admin\"\n    http_request:\n      - \"deny status 403 if admin\"\n      - \"return status 200 content-type text/plain string pong if { path /ping }\"\n",
+        );
+        let p = proxy(&cfg, HttpOptions::default());
+        let (d, r, ok) = client(move || {
+            (
+                one(p, b"GET /admin/x HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap(),
+                one(p, b"GET /ping HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap(),
+                one(p, b"GET /ok HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap(),
+            )
+        })
+        .await;
+        assert_eq!(d.status, 403);
+        assert_eq!(r.status, 200);
+        assert_eq!(r.body, b"pong");
+        assert_eq!(r.header("content-type").as_deref(), Some("text/plain"));
+        assert_eq!(ok.body, b"backend");
+        assert_eq!(b.seen.borrow().len(), 1, "denied requests reached the backend");
+    });
+}
+
+#[test]
+fn request_edits_reach_the_backend_and_steer_routing() {
+    rt::block_on(async {
+        let old = backend(|_| ok("old"));
+        let new = backend(|_| ok("new"));
+        let cfg = format!(
+            "sites:\n  a.test:\n    http_request:\n      - \"set-header X-Client %[src]\"\n      - \"del-header X-Secret\"\n      - \"replace-path ^/legacy/(.*) /v2/\\\\1\"\n    routes:\n      - path: /v2/*\n        to: [\"{}\"]\n        http_request:\n          - \"set-header X-Route v2\"\n      - to: [\"{}\"]\n",
+            new.addr, old.addr
+        );
+        let p = proxy(&cfg, HttpOptions::default());
+        let r = client(move || one(p, b"GET /legacy/item?q=1 HTTP/1.1\r\nHost: a.test\r\nX-Secret: s\r\n\r\n").unwrap()).await;
+        assert_eq!(r.body, b"new", "the rewritten path must pick the /v2 route");
+        let seen = new.seen.borrow();
+        assert!(seen[0].head.starts_with("GET /v2/item?q=1 HTTP/1.1\r\n"), "{}", seen[0].head);
+        assert_eq!(seen[0].header("x-client").as_deref(), Some("127.0.0.1"));
+        assert_eq!(seen[0].header("x-route").as_deref(), Some("v2"));
+        assert_eq!(seen[0].header("x-secret"), None);
+        assert_eq!(old.seen.borrow().len(), 0);
+    });
+}
+
+#[test]
+fn rewritten_path_is_checked_for_traversal() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let cfg = with_rules(b.addr, "    http_request:\n      - \"set-path /a/../etc/passwd\"\n");
+        let p = proxy(&cfg, HttpOptions::default());
+        let r = client(move || one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap()).await;
+        assert_eq!(r.status, 400);
+        assert_eq!(b.seen.borrow().len(), 0);
+    });
+}
+
+#[test]
+fn response_rules_edit_headers_status_and_can_deny() {
+    rt::block_on(async {
+        let b = backend(|s| {
+            if s.head.starts_with("GET /leak") {
+                b"HTTP/1.1 200 OK\r\nX-Debug: internal\r\ncontent-length: 6\r\n\r\nsecret".to_vec()
+            } else {
+                b"HTTP/1.1 200 OK\r\nServer: Apache/2.4.1\r\ncontent-length: 2\r\n\r\nok".to_vec()
+            }
+        });
+        let cfg = with_rules(
+            b.addr,
+            "    http_response:\n      - \"del-header Server\"\n      - \"set-header X-Frame-Options DENY\"\n      - \"deny if { res.hdr(x-debug) -m found }\"\n      - \"set-status 203 if { path /ok }\"\n",
+        );
+        let p = proxy(&cfg, HttpOptions::default());
+        let (ok, leak) = client(move || {
+            (
+                one(p, b"GET /ok HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap(),
+                one(p, b"GET /leak HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap(),
+            )
+        })
+        .await;
+        assert_eq!(ok.status, 203);
+        assert_eq!(ok.body, b"ok");
+        assert_eq!(ok.header("server"), None);
+        assert_eq!(ok.header("x-frame-options").as_deref(), Some("DENY"));
+        assert_eq!(leak.status, 502, "http-response deny defaults to 502, as in HAProxy");
+        assert!(!leak.body.windows(6).any(|w| w == b"secret"), "the denied body leaked");
+    });
+}
+
+#[test]
+fn rule_errors_name_file_and_line_and_all_are_reported() {
+    let cfg = "sites:\n  a.test:\n    to: [\"127.0.0.1:1\"]\n    http_request:\n      - \"deny if no_such_acl\"\n      - \"frobnicate\"\n";
+    let c = uniproxy_config::from_yaml(cfg, "site.yaml").unwrap();
+    let err = match HttpService::build(&c, HttpOptions::default(), |a| match a {
+        uniproxy_config::model::Address::Ip(sa) => Ok(*sa),
+        o => Err(format!("{o:?}")),
+    }) {
+        Err(e) => e,
+        Ok(_) => panic!("bad rules accepted"),
+    };
+    assert!(err.contains("site.yaml:5"), "{err}");
+    assert!(err.contains("site.yaml:6"), "{err}");
+    assert!(err.contains("no_such_acl"), "{err}");
+}

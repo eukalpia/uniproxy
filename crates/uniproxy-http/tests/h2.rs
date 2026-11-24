@@ -202,3 +202,31 @@ fn h2c_large_chunked_response_respects_flow_control() {
         assert!(r.header("transfer-encoding").is_none() && r.header("connection").is_none(), "{:?}", r.headers);
     });
 }
+
+#[test]
+fn h2c_request_and_response_rules_apply() {
+    rt::block_on(async {
+        let b = backend(|_| b"HTTP/1.1 200 OK\r\nServer: Apache\r\ncontent-length: 2\r\n\r\nok".to_vec());
+        let cfg = format!(
+            "sites:\n  a.test:\n    to: [\"{}\"]\n    http_request:\n      - \"deny status 403 if {{ path_beg /admin }}\"\n      - \"set-header X-Via-H2 yes\"\n    http_response:\n      - \"del-header Server\"\n      - \"set-header X-Frame-Options DENY\"\n",
+            b.addr
+        );
+        let p = proxy(&cfg, HttpOptions::default());
+        let (denied, ok) = client(move || {
+            let mut c = Client::connect(p);
+            let s1 = c.send("GET", "a.test", "/admin", &[], None);
+            let r1 = c.read(s1);
+            let s2 = c.send("GET", "a.test", "/x", &[], None);
+            (r1, c.read(s2))
+        })
+        .await;
+        assert_eq!(denied.status, 403);
+        assert_eq!(ok.status, 200);
+        assert_eq!(ok.body, b"ok");
+        assert!(ok.headers.iter().all(|(n, _)| n != "server"), "{:?}", ok.headers);
+        assert!(ok.headers.iter().any(|(n, v)| n == "x-frame-options" && v == "DENY"), "{:?}", ok.headers);
+        let seen = b.seen.borrow();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].header("x-via-h2").as_deref(), Some("yes"));
+    });
+}

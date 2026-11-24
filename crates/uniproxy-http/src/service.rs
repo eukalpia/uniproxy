@@ -38,6 +38,9 @@ pub struct HttpOptions {
     pub tls: bool,
     /// Event-loop threads (sizes the rate-limit tables, splits `max_connections`).
     pub threads: usize,
+    /// Directory of the config file: relative `-f` pattern files and `file` replies resolve
+    /// against it.
+    pub config_dir: Option<std::path::PathBuf>,
     /// Client connections per process (HTTP and HTTPS together, split evenly over threads).
     /// Beyond it new connections are accepted and closed at once, so descriptors and memory
     /// stay bounded under a flood.
@@ -56,6 +59,7 @@ impl Default for HttpOptions {
             tls: false,
             threads: 1,
             max_connections: 100_000,
+            config_dir: None,
         }
     }
 }
@@ -66,6 +70,32 @@ pub(crate) enum RouteRt {
 }
 
 /// Everything immutable the HTTP proxy needs; built once per config, shared by threads.
+/// Compiled ACLs and rule lists of one site.
+pub(crate) struct SiteRules {
+    pub acls: uniproxy_acl::cond::AclSet,
+    pub req: uniproxy_rules::RuleSet,
+    pub resp: uniproxy_rules::RuleSet,
+}
+
+fn compile_rules(
+    texts: &[uniproxy_config::model::RuleText],
+    acls: &uniproxy_acl::cond::AclSet,
+    phase: uniproxy_rules::Phase,
+    errors: &mut Vec<String>,
+) -> uniproxy_rules::RuleSet {
+    let lines: Vec<(&str, uniproxy_rules::Pos)> = texts
+        .iter()
+        .map(|t| (t.text.as_str(), uniproxy_rules::Pos { file: t.file.clone(), line: t.line as u32 }))
+        .collect();
+    match uniproxy_rules::RuleSet::parse(&lines, acls, phase) {
+        Ok(r) => r,
+        Err(es) => {
+            errors.extend(es.iter().map(|e| format!("{}: {}", e.pos, e.message)));
+            uniproxy_rules::RuleSet::parse(&[], acls, phase).expect("empty rule set")
+        }
+    }
+}
+
 pub(crate) struct SiteLimit {
     pub limiter: RateLimiter<StickKey>,
     pub key: RateKey,
@@ -103,6 +133,10 @@ pub struct HttpService {
     pub(crate) https_sites: Vec<bool>,
     /// The HTTPS listener's port, when there is one.
     pub(crate) https_port: Option<u16>,
+    /// Per site: ACLs and `http_request` / `http_response` rules.
+    pub(crate) site_rules: Vec<SiteRules>,
+    /// Per route: (`http_request`, `http_response`) rules.
+    pub(crate) route_rules: Vec<(uniproxy_rules::RuleSet, uniproxy_rules::RuleSet)>,
 }
 
 impl HttpService {
@@ -180,6 +214,36 @@ impl HttpService {
         let stats = Arc::new(sb.build(opts.threads.max(1)).map_err(|e| format!("stats: {e}"))?);
         let ids = StatIds { http, https, backends, servers };
         let site_hosts = config.sites.iter().map(|s| s.host.clone()).collect();
+
+        // ACLs and rules, all errors at once with file:line.
+        use uniproxy_rules::Phase;
+        let mut errors = Vec::new();
+        let mut site_rules = Vec::with_capacity(config.sites.len());
+        for site in &config.sites {
+            let mut acls = uniproxy_acl::cond::AclSet::new();
+            if let Some(dir) = &opts.config_dir {
+                acls = acls.with_base_dir(dir.clone());
+            }
+            for a in &site.acls {
+                if let Err(e) = acls.add_line(&format!("acl {} {}", a.name, a.body.text)) {
+                    errors.push(format!("{}:{}: acl {}: {}", a.body.file, a.body.line, a.name, e.message));
+                }
+            }
+            let req = compile_rules(&site.http_request, &acls, Phase::Request, &mut errors);
+            let resp = compile_rules(&site.http_response, &acls, Phase::Response, &mut errors);
+            site_rules.push(SiteRules { acls, req, resp });
+        }
+        let mut route_rules = Vec::with_capacity(router.route_count());
+        for id in router.route_ids() {
+            let r = router.route_config(id);
+            let acls = &site_rules[router.site_of(id).index()].acls;
+            let req = compile_rules(&r.http_request, acls, Phase::Request, &mut errors);
+            let resp = compile_rules(&r.http_response, acls, Phase::Response, &mut errors);
+            route_rules.push((req, resp));
+        }
+        if !errors.is_empty() {
+            return Err(errors.join("\n"));
+        }
         Ok(HttpService {
             site_hosts,
             stats,
@@ -195,6 +259,8 @@ impl HttpService {
             acme: None,
             https_sites: Vec::new(),
             https_port: None,
+            site_rules,
+            route_rules,
         })
     }
 

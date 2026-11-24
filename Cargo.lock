@@ -1040,6 +1040,7 @@ dependencies = [
  "uniproxy-log",
  "uniproxy-route",
  "uniproxy-rt",
+ "uniproxy-rules",
  "uniproxy-stats",
  "uniproxy-stick",
  "uniproxy-tls",

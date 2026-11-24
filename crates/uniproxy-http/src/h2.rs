@@ -102,6 +102,7 @@ pub(crate) async fn serve_h2<C: AsyncStream + 'static>(
     client: C,
     first: Buf,
     peer: SocketAddr,
+    local: Option<SocketAddr>,
     tls: Option<Option<String>>,
     w: Rc<Worker>,
 ) {
@@ -135,7 +136,7 @@ pub(crate) async fn serve_h2<C: AsyncStream + 'static>(
             }
             Err(_) => break, // GOAWAY queued; flushed below
         };
-        let events = dispatch(&sh, &w, peer, &tls);
+        let events = dispatch(&sh, &w, peer, local, &tls);
         sh.flush_soon();
         if sh.conn.borrow().is_closed() {
             break;
@@ -265,14 +266,20 @@ async fn flush_loop<C: AsyncStream>(client: Rc<C>, sh: Rc<Shared>) {
 }
 
 /// Handles every queued event; returns how many there were.
-fn dispatch(sh: &Rc<Shared>, w: &Rc<Worker>, peer: SocketAddr, tls: &Option<Option<String>>) -> usize {
+fn dispatch(
+    sh: &Rc<Shared>,
+    w: &Rc<Worker>,
+    peer: SocketAddr,
+    local: Option<SocketAddr>,
+    tls: &Option<Option<String>>,
+) -> usize {
     let mut count = 0;
     loop {
         let ev = sh.conn.borrow_mut().poll_event();
         let Some(ev) = ev else { return count };
         count += 1;
         match ev {
-            Event::Request { stream, headers, end_stream } => start_stream(sh, w, peer, tls, stream, headers, end_stream),
+            Event::Request { stream, headers, end_stream } => start_stream(sh, w, peer, local, tls, stream, headers, end_stream),
             Event::Data { stream, data, end_stream } => {
                 let mut streams = sh.streams.borrow_mut();
                 if let Some(st) = streams.get_mut(&stream) {
@@ -364,10 +371,12 @@ fn method_of(m: &[u8]) -> Method<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn start_stream(
     sh: &Rc<Shared>,
     w: &Rc<Worker>,
     peer: SocketAddr,
+    local: Option<SocketAddr>,
     tls: &Option<Option<String>>,
     stream: u32,
     headers: Vec<(Vec<u8>, Vec<u8>)>,
@@ -389,7 +398,7 @@ fn start_stream(
         (false, Some(n)) => BodyKind::Length(n),
         (false, None) => BodyKind::Chunked,
     };
-    let step = decide(w, &req, body, peer, tls.as_ref());
+    let step = decide(w, &req, body, peer, local, tls.as_ref());
     let fe = if tls.is_some() { w.svc.ids.https } else { w.svc.ids.http };
     match step {
         Step::Respond { bytes, .. } => {
@@ -398,6 +407,17 @@ fn start_stream(
             ex.bytes_out = bytes.len() as u64;
             record_stats(w, fe, None, &ex, started);
             sh.flush_soon();
+        }
+        Step::Tarpit { bytes, delay, .. } => {
+            let (sh2, w2) = (sh.clone(), w.clone());
+            rt::spawn(async move {
+                rt::sleep(delay).await;
+                let mut ex = Exchange::new();
+                ex.status = respond_from_h1(&sh2, stream, &bytes);
+                ex.bytes_out = bytes.len() as u64;
+                record_stats(&w2, fe, None, &ex, started);
+                sh2.flush_soon();
+            });
         }
         Step::Proxy(plan) => {
             let st = StreamIn { ended: end_stream, ..StreamIn::default() };
@@ -582,14 +602,34 @@ async fn proxy_stream(
     };
     sbuf.as_mut().expect("buffer").advance(n);
     ex.status = resp.status;
+    let edited = crate::conn::response_rules(w, plan.route, &plan.snapshot, &resp);
+    let ehs;
+    let eff = match &edited {
+        crate::conn::RespRules::Unchanged => resp,
+        crate::conn::RespRules::Reply(r) => {
+            // Answer with the rule's reply; the backend connection is dropped, not reused.
+            let bytes = crate::conn::reply_bytes(r, false);
+            ex.status = respond_from_h1(sh, stream, &bytes);
+            ex.term = "PR";
+            ex.bytes_out = bytes.len() as u64;
+            sh.flush_soon();
+            return;
+        }
+        crate::conn::RespRules::Edited { status, headers, .. } => {
+            ehs = headers.as_ref().map(|l| l.iter().map(|(n, v)| Header { name: n, value: v }).collect::<Vec<_>>());
+            let st = status.unwrap_or(resp.status);
+            ex.status = st;
+            uniproxy_h1::Response { version: resp.version, status: st, reason: b"", headers: ehs.as_deref().unwrap_or(resp.headers) }
+        }
+    };
 
     // Response fields: lowercase, no connection-specific fields, response rules applied.
     let route_cfg = w.svc.router.route_config(uniproxy_route::RouteId::from_index(plan.route));
     let site_cfg = w.svc.router.site_config(w.svc.router.site_of(uniproxy_route::RouteId::from_index(plan.route)));
     let rules = [&site_cfg.response_headers, &route_cfg.response_headers];
-    let status = resp.status.to_string();
+    let status = eff.status.to_string();
     let mut fields: Vec<(Vec<u8>, Vec<u8>)> = vec![(b":status".to_vec(), status.into_bytes())];
-    for h in resp.headers {
+    for h in eff.headers {
         let dropped_by_rule = rules.iter().any(|r| {
             r.remove.iter().any(|x| h.name.eq_ignore_ascii_case(x.as_bytes()))
                 || r.set.iter().any(|(x, _)| h.name.eq_ignore_ascii_case(x.as_bytes()))
