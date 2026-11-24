@@ -1,0 +1,344 @@
+//! Per-thread executor: tasks, wakers, the event loop in `block_on`.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Wake, Waker};
+use std::time::{Duration, Instant};
+
+use uniproxy_buf::BufPool;
+use uniproxy_io::{Completion, Driver, Notifier, Op, Token};
+
+use crate::time::Timers;
+
+/// Tasks run per loop iteration before the driver is polled again, so a burst of
+/// runnable tasks cannot starve I/O (HAProxy's `tune.runqueue-depth` idea).
+const BUDGET: usize = 256;
+
+/// Buffers handed out by [`buf_pool`].
+const BUF_SIZE: usize = 16 * 1024;
+const BUF_CACHE: usize = 4096;
+
+/// `(generation << 32) | slot`; `MAIN` is the future passed to `block_on`.
+type TaskId = u64;
+const MAIN: TaskId = u64::MAX;
+
+type BoxFuture = Pin<Box<dyn Future<Output = ()>>>;
+
+enum Slot {
+    Free,
+    Idle(BoxFuture, Waker),
+    /// Being polled right now; the future is on the stack of `run_task`.
+    Running { aborted: bool },
+}
+
+struct Tasks {
+    slots: Vec<(u32, Slot)>,
+    free: Vec<u32>,
+}
+
+/// State shared with wakers on other threads.
+pub(crate) struct Remote {
+    queue: Mutex<Vec<TaskId>>,
+    has_work: AtomicBool,
+    notifier: Notifier,
+    /// False once the owning runtime has exited: late wakers become no-ops.
+    alive: AtomicBool,
+}
+
+impl Remote {
+    fn push(&self, id: TaskId) {
+        if !self.alive.load(Ordering::Acquire) {
+            return;
+        }
+        self.queue.lock().unwrap().push(id);
+        self.has_work.store(true, Ordering::Release);
+        self.notifier.notify();
+    }
+}
+
+pub(crate) struct OpSlot {
+    pub waker: Option<Waker>,
+    pub result: Option<Op>,
+}
+
+pub(crate) struct Inner {
+    pub driver: RefCell<Driver>,
+    pub ops: RefCell<HashMap<Token, OpSlot>>,
+    next_token: Cell<Token>,
+    pub timers: RefCell<Timers>,
+    pub now: Cell<Instant>,
+    pub pool: BufPool,
+    tasks: RefCell<Tasks>,
+    run_queue: RefCell<VecDeque<TaskId>>,
+    main_woken: Cell<bool>,
+    remote: Arc<Remote>,
+}
+
+impl Inner {
+    pub fn token(&self) -> Token {
+        let t = self.next_token.get();
+        self.next_token.set(t + 1);
+        t
+    }
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<Rc<Inner>>> = const { RefCell::new(None) };
+    /// Address of the current runtime's `Remote`, for the same-thread wake fast path.
+    static CURRENT_REMOTE: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Runs `f` with the current thread's runtime. Panics outside `block_on`.
+pub(crate) fn with<R>(f: impl FnOnce(&Inner) -> R) -> R {
+    let rc = CURRENT.with(|c| c.borrow().clone()).expect("not inside uniproxy_rt::block_on");
+    f(&rc)
+}
+
+pub(crate) fn try_with<R>(f: impl FnOnce(&Inner) -> R) -> Option<R> {
+    let rc = CURRENT.with(|c| c.borrow().clone())?;
+    Some(f(&rc))
+}
+
+struct TaskWaker {
+    id: TaskId,
+    remote: Arc<Remote>,
+}
+
+impl Wake for TaskWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        let mine = Arc::as_ptr(&self.remote) as usize;
+        if CURRENT_REMOTE.with(|c| c.get()) == mine {
+            // Same thread: straight into the local run queue, no lock, no syscall.
+            let id = self.id;
+            try_with(|cx| schedule_local(cx, id));
+        } else {
+            self.remote.push(self.id);
+        }
+    }
+}
+
+fn schedule_local(cx: &Inner, id: TaskId) {
+    if id == MAIN {
+        cx.main_woken.set(true);
+    } else {
+        cx.run_queue.borrow_mut().push_back(id);
+    }
+}
+
+fn waker_for(remote: &Arc<Remote>, id: TaskId) -> Waker {
+    Waker::from(Arc::new(TaskWaker { id, remote: remote.clone() }))
+}
+
+/// Handle to a spawned task. Dropping it does not cancel the task.
+#[derive(Debug)]
+pub struct JoinHandle {
+    id: TaskId,
+}
+
+impl JoinHandle {
+    /// Cancels the task: its future is dropped (right away, or as soon as it yields if
+    /// it is the task currently running).
+    pub fn abort(&self) {
+        with(|cx| {
+            let slot = (self.id & 0xffff_ffff) as u32;
+            let gen_ = (self.id >> 32) as u32;
+            let removed = {
+                let mut tasks = cx.tasks.borrow_mut();
+                let Some((g, s)) = tasks.slots.get_mut(slot as usize) else { return };
+                if *g != gen_ {
+                    return;
+                }
+                match s {
+                    Slot::Free => None,
+                    Slot::Running { aborted } => {
+                        *aborted = true;
+                        None
+                    }
+                    Slot::Idle(..) => {
+                        let old = std::mem::replace(s, Slot::Free);
+                        *g = g.wrapping_add(1);
+                        tasks.free.push(slot);
+                        Some(old)
+                    }
+                }
+            };
+            // Drop the future with no borrows held: its destructor may touch the runtime.
+            drop(removed);
+        });
+    }
+}
+
+/// Spawns a task on the current thread's runtime. Panics outside `block_on`.
+pub fn spawn<F: Future<Output = ()> + 'static>(f: F) -> JoinHandle {
+    with(|cx| {
+        let mut tasks = cx.tasks.borrow_mut();
+        let slot = match tasks.free.pop() {
+            Some(s) => s,
+            None => {
+                tasks.slots.push((0, Slot::Free));
+                (tasks.slots.len() - 1) as u32
+            }
+        };
+        let gen_ = tasks.slots[slot as usize].0;
+        let id = (u64::from(gen_) << 32) | u64::from(slot);
+        let waker = waker_for(&cx.remote, id);
+        tasks.slots[slot as usize].1 = Slot::Idle(Box::pin(f), waker);
+        drop(tasks);
+        cx.run_queue.borrow_mut().push_back(id);
+        JoinHandle { id }
+    })
+}
+
+/// The current thread's buffer pool (16 KiB buffers).
+pub fn buf_pool() -> BufPool {
+    with(|cx| cx.pool.clone())
+}
+
+/// Loop time, refreshed once per event-loop iteration (cheap; may lag by one iteration).
+pub fn now() -> Instant {
+    with(|cx| cx.now.get())
+}
+
+fn run_task(cx: &Inner, id: TaskId) {
+    let slot = (id & 0xffff_ffff) as usize;
+    let gen_ = (id >> 32) as u32;
+    let (mut fut, waker) = {
+        let mut tasks = cx.tasks.borrow_mut();
+        let Some((g, s)) = tasks.slots.get_mut(slot) else { return };
+        if *g != gen_ {
+            return; // stale wake-up for a finished task
+        }
+        match std::mem::replace(s, Slot::Running { aborted: false }) {
+            Slot::Idle(f, w) => (f, w),
+            other => {
+                *s = other; // free, or a re-entrant wake of the running task
+                return;
+            }
+        }
+    };
+    let done = fut.as_mut().poll(&mut Context::from_waker(&waker)).is_ready();
+    let mut tasks = cx.tasks.borrow_mut();
+    let aborted = matches!(tasks.slots[slot].1, Slot::Running { aborted: true });
+    if done || aborted {
+        tasks.slots[slot].1 = Slot::Free;
+        tasks.slots[slot].0 = gen_.wrapping_add(1);
+        tasks.free.push(slot as u32);
+        drop(tasks);
+        drop(fut);
+    } else {
+        tasks.slots[slot].1 = Slot::Idle(fut, waker);
+    }
+}
+
+/// Runs `f` to completion on the current thread, driving I/O, timers and spawned tasks.
+/// Spawned tasks still pending when `f` finishes are dropped.
+pub fn block_on<F: Future>(f: F) -> F::Output {
+    assert!(CURRENT.with(|c| c.borrow().is_none()), "nested uniproxy_rt::block_on");
+    let driver = Driver::new().expect("create I/O driver");
+    let remote = Arc::new(Remote {
+        queue: Mutex::new(Vec::new()),
+        has_work: AtomicBool::new(false),
+        notifier: driver.notifier(),
+        alive: AtomicBool::new(true),
+    });
+    let inner = Rc::new(Inner {
+        driver: RefCell::new(driver),
+        ops: RefCell::new(HashMap::new()),
+        next_token: Cell::new(1),
+        timers: RefCell::new(Timers::default()),
+        now: Cell::new(Instant::now()),
+        pool: BufPool::new(BUF_SIZE, BUF_CACHE),
+        tasks: RefCell::new(Tasks { slots: Vec::new(), free: Vec::new() }),
+        run_queue: RefCell::new(VecDeque::new()),
+        main_woken: Cell::new(true),
+        remote: remote.clone(),
+    });
+    CURRENT.with(|c| *c.borrow_mut() = Some(inner.clone()));
+    CURRENT_REMOTE.with(|c| c.set(Arc::as_ptr(&remote) as usize));
+    let _guard = ExitGuard { remote: remote.clone() };
+
+    let main_waker = waker_for(&remote, MAIN);
+    let mut main = std::pin::pin!(f);
+    let mut completions: Vec<Completion> = Vec::new();
+    loop {
+        if inner.main_woken.replace(false)
+            && let Poll::Ready(v) = main.as_mut().poll(&mut Context::from_waker(&main_waker))
+        {
+            return v;
+        }
+
+        if remote.has_work.swap(false, Ordering::AcqRel) {
+            let ids = std::mem::take(&mut *remote.queue.lock().unwrap());
+            for id in ids {
+                schedule_local(&inner, id);
+            }
+        }
+
+        for _ in 0..BUDGET {
+            let Some(id) = inner.run_queue.borrow_mut().pop_front() else { break };
+            run_task(&inner, id);
+        }
+
+        let busy = inner.main_woken.get()
+            || !inner.run_queue.borrow().is_empty()
+            || remote.has_work.load(Ordering::Acquire);
+        let timeout = if busy {
+            Some(Duration::ZERO)
+        } else {
+            inner.timers.borrow_mut().next_deadline().map(|d| d.saturating_duration_since(Instant::now()))
+        };
+        inner.driver.borrow_mut().poll(timeout, &mut completions).expect("I/O driver poll");
+        dispatch(&inner, &mut completions);
+
+        let now = Instant::now();
+        inner.now.set(now);
+        let expired = inner.timers.borrow_mut().expire(now);
+        for w in expired {
+            w.wake();
+        }
+    }
+}
+
+fn dispatch(cx: &Inner, completions: &mut Vec<Completion>) {
+    for c in completions.drain(..) {
+        let waker = {
+            let mut ops = cx.ops.borrow_mut();
+            match ops.get_mut(&c.token) {
+                Some(slot) => {
+                    slot.result = Some(c.op);
+                    slot.waker.take()
+                }
+                None => None, // the op's future was dropped: drop the result
+            }
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+}
+
+/// Tears the runtime down even if `block_on` unwinds.
+struct ExitGuard {
+    remote: Arc<Remote>,
+}
+
+impl Drop for ExitGuard {
+    fn drop(&mut self) {
+        self.remote.alive.store(false, Ordering::Release);
+        // Drop leftover tasks while the runtime is still current: their destructors
+        // cancel ops and deregister sockets through it. No borrow is held meanwhile.
+        let slots = try_with(|cx| std::mem::take(&mut cx.tasks.borrow_mut().slots));
+        drop(slots);
+        CURRENT.with(|c| c.borrow_mut().take());
+        CURRENT_REMOTE.with(|c| c.set(0));
+    }
+}

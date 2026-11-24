@@ -1,0 +1,82 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use uniproxy_rt::{self as rt, TcpListener};
+
+#[test]
+fn sleep_waits_at_least_duration() {
+    rt::block_on(async {
+        let t = Instant::now();
+        rt::sleep(Duration::from_millis(50)).await;
+        let e = t.elapsed();
+        assert!(e >= Duration::from_millis(50) && e < Duration::from_millis(500), "{e:?}");
+    });
+}
+
+#[test]
+fn timeout_fires_on_stuck_recv() {
+    rt::block_on(async {
+        let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let _c = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (s, _) = l.accept().await.unwrap();
+        let t = Instant::now();
+        let r = rt::timeout(Duration::from_millis(100), s.recv(rt::buf_pool().get())).await;
+        assert!(r.is_err());
+        assert!(t.elapsed() >= Duration::from_millis(100) && t.elapsed() < Duration::from_secs(1));
+    });
+}
+
+#[test]
+fn timeout_passes_through_fast_result() {
+    let r = rt::block_on(rt::timeout(Duration::from_secs(1), async { 5 }));
+    assert_eq!(r.unwrap(), 5);
+}
+
+#[test]
+fn ten_thousand_timers_fire_in_deadline_order() {
+    rt::block_on(async {
+        let fired = Rc::new(RefCell::new(Vec::new()));
+        // All timers are registered (within the first loop iterations) before any is
+        // due, so the order observed is the timer queue's, not spawn order.
+        let base = Instant::now() + Duration::from_millis(50);
+        let mut seed = 12345u64;
+        for _ in 0..10_000 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let ms = (seed >> 33) % 200;
+            let fired = fired.clone();
+            let deadline = base + Duration::from_millis(ms);
+            rt::spawn(async move {
+                rt::sleep_until(deadline).await;
+                fired.borrow_mut().push(deadline);
+            });
+        }
+        rt::sleep(Duration::from_millis(450)).await;
+        let f = fired.borrow();
+        assert_eq!(f.len(), 10_000);
+        // Timers firing in one loop iteration may run in any order, but never a later
+        // deadline in an earlier iteration: allow 2 ms of batching.
+        for w in f.windows(2) {
+            assert!(w[1] + Duration::from_millis(2) >= w[0], "out of order: {:?} then {:?}", w[0], w[1]);
+        }
+    });
+}
+
+#[test]
+fn dropped_sleep_does_not_delay_exit() {
+    let t = Instant::now();
+    rt::block_on(async {
+        drop(rt::sleep(Duration::from_secs(10)));
+        let _ = rt::timeout(Duration::from_millis(1), rt::sleep(Duration::from_secs(10))).await;
+    });
+    assert!(t.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn now_advances() {
+    rt::block_on(async {
+        let a = rt::now();
+        rt::sleep(Duration::from_millis(20)).await;
+        assert!(rt::now() >= a + Duration::from_millis(20));
+    });
+}

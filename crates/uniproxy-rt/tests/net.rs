@@ -1,0 +1,252 @@
+use std::cell::Cell;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll, Waker};
+use std::time::Duration;
+
+use uniproxy_buf::Buf;
+use uniproxy_rt::{self as rt, TcpListener, TcpStream};
+
+fn local() -> std::net::SocketAddr {
+    "127.0.0.1:0".parse().unwrap()
+}
+
+async fn echo_server(l: TcpListener) {
+    loop {
+        let Ok((s, _)) = l.accept().await else { return };
+        rt::spawn(async move {
+            let mut buf = rt::buf_pool().get();
+            loop {
+                let (r, b) = s.recv(buf).await;
+                buf = b;
+                match r {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+                let (r, b) = s.send_all(buf).await;
+                buf = b;
+                buf.clear();
+                if r.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+}
+
+/// Sends `msg` and reads the echo concurrently (a sequential send-then-read would
+/// deadlock once the message exceeds the socket buffers).
+async fn roundtrip(addr: std::net::SocketAddr, msg: Vec<u8>) -> Vec<u8> {
+    let c = Rc::new(TcpStream::connect(addr).await.unwrap());
+    let want = msg.len();
+    let writer = c.clone();
+    rt::spawn(async move {
+        let (r, _) = writer.send_all(Buf::from_vec(msg)).await;
+        r.unwrap();
+    });
+    let mut got = Vec::new();
+    let mut buf = rt::buf_pool().get();
+    while got.len() < want {
+        let (r, b) = c.recv(buf).await;
+        buf = b;
+        assert!(r.unwrap() > 0, "early eof");
+        got.extend_from_slice(buf.as_slice());
+        buf.clear();
+    }
+    got
+}
+
+#[test]
+fn echo_roundtrip() {
+    rt::block_on(async {
+        let l = TcpListener::bind(local()).unwrap();
+        let addr = l.local_addr().unwrap();
+        rt::spawn(echo_server(l));
+        assert_eq!(roundtrip(addr, b"hello".to_vec()).await, b"hello");
+    });
+}
+
+#[test]
+fn large_echo_crosses_many_buffers() {
+    rt::block_on(async {
+        let l = TcpListener::bind(local()).unwrap();
+        let addr = l.local_addr().unwrap();
+        rt::spawn(echo_server(l));
+        let msg: Vec<u8> = (0..4_000_000u32).map(|i| (i % 251) as u8).collect();
+        assert_eq!(roundtrip(addr, msg.clone()).await, msg);
+    });
+}
+
+#[test]
+fn hundred_concurrent_clients() {
+    rt::block_on(async {
+        let l = TcpListener::bind(local()).unwrap();
+        let addr = l.local_addr().unwrap();
+        rt::spawn(echo_server(l));
+        let done = Rc::new(Cell::new(0));
+        for i in 0..100u32 {
+            let done = done.clone();
+            rt::spawn(async move {
+                let msg = vec![(i % 256) as u8; 1024];
+                assert_eq!(roundtrip(addr, msg.clone()).await, msg);
+                done.set(done.get() + 1);
+            });
+        }
+        while done.get() < 100 {
+            rt::sleep(Duration::from_millis(5)).await;
+        }
+    });
+}
+
+#[test]
+fn connect_refused_is_an_error() {
+    rt::block_on(async {
+        let addr = TcpListener::bind(local()).unwrap().local_addr().unwrap();
+        let e = TcpStream::connect(addr).await.unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::ConnectionRefused);
+    });
+}
+
+/// Polls `f` exactly once, then drops it.
+struct PollOnce<F>(Option<Pin<Box<F>>>);
+impl<F: Future> Future for PollOnce<F> {
+    type Output = bool; // true if it completed on the first poll
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<bool> {
+        let mut f = self.0.take().unwrap();
+        Poll::Ready(f.as_mut().poll(cx).is_ready())
+    }
+}
+
+#[test]
+fn dropped_recv_cancels_and_stream_still_works() {
+    rt::block_on(async {
+        let l = TcpListener::bind(local()).unwrap();
+        let addr = l.local_addr().unwrap();
+        let mut client = std::net::TcpStream::connect(addr).unwrap();
+        let (s, _) = l.accept().await.unwrap();
+        // Start a recv and abandon it before any data arrives.
+        let completed = PollOnce(Some(Box::pin(s.recv(rt::buf_pool().get())))).await;
+        assert!(!completed);
+        use std::io::Write;
+        client.write_all(b"after").unwrap();
+        let (r, b) = s.recv(rt::buf_pool().get()).await;
+        assert_eq!(r.unwrap(), 5);
+        assert_eq!(b.as_slice(), b"after");
+    });
+}
+
+#[test]
+fn many_dropped_ops_do_not_break_the_runtime() {
+    rt::block_on(async {
+        let l = TcpListener::bind(local()).unwrap();
+        let addr = l.local_addr().unwrap();
+        let _client = std::net::TcpStream::connect(addr).unwrap();
+        let (s, _) = l.accept().await.unwrap();
+        for _ in 0..1000 {
+            let r = rt::timeout(Duration::ZERO, s.recv(rt::buf_pool().get())).await;
+            assert!(r.is_err());
+        }
+        // Still able to accept and serve.
+        rt::spawn(echo_server(l));
+        assert_eq!(roundtrip(addr, b"ok".to_vec()).await, b"ok");
+    });
+}
+
+#[test]
+fn abort_stops_task() {
+    rt::block_on(async {
+        let ran_after_abort = Rc::new(Cell::new(false));
+        let flag = ran_after_abort.clone();
+        let h = rt::spawn(async move {
+            rt::sleep(Duration::from_millis(50)).await;
+            flag.set(true);
+        });
+        h.abort();
+        rt::sleep(Duration::from_millis(100)).await;
+        assert!(!ran_after_abort.get());
+    });
+}
+
+#[test]
+fn dropping_join_handle_does_not_cancel() {
+    rt::block_on(async {
+        let ran = Rc::new(Cell::new(false));
+        let flag = ran.clone();
+        let _ = rt::spawn(async move { flag.set(true) });
+        rt::sleep(Duration::from_millis(10)).await;
+        assert!(ran.get());
+    });
+}
+
+#[test]
+fn block_on_returns_value() {
+    assert_eq!(rt::block_on(async { 42 }), 42);
+}
+
+/// A future that is woken from another OS thread.
+struct External {
+    done: Arc<AtomicBool>,
+    started: bool,
+}
+impl Future for External {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.done.load(Ordering::Acquire) {
+            return Poll::Ready(());
+        }
+        if !self.started {
+            self.started = true;
+            let w = cx.waker().clone();
+            let d = self.done.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                d.store(true, Ordering::Release);
+                w.wake();
+            });
+        }
+        Poll::Pending
+    }
+}
+
+#[test]
+fn wake_from_other_thread() {
+    let start = std::time::Instant::now();
+    rt::block_on(async {
+        let done = Arc::new(AtomicBool::new(false));
+        // Also from a spawned task, not just the main future.
+        let d2 = done.clone();
+        let fin = Rc::new(Cell::new(false));
+        let f2 = fin.clone();
+        rt::spawn(async move {
+            External { done: d2, started: false }.await;
+            f2.set(true);
+        });
+        External { done, started: false }.await;
+        while !fin.get() {
+            rt::sleep(Duration::from_millis(1)).await;
+        }
+    });
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn waker_outliving_runtime_is_harmless() {
+    let mut saved: Option<Waker> = None;
+    rt::block_on(async {
+        std::future::poll_fn(|cx| {
+            saved = Some(cx.waker().clone());
+            Poll::Ready(())
+        })
+        .await;
+    });
+    saved.unwrap().wake();
+}
+
+#[test]
+#[should_panic]
+fn spawn_outside_runtime_panics() {
+    rt::spawn(async {});
+}

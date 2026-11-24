@@ -1,0 +1,206 @@
+//! TCP on top of the driver. Buffers are owned: you pass a `Buf` in and get it back.
+//!
+//! Dropping an operation future before it completes cancels the operation. With the
+//! readiness backends no data is lost if that happens before the next loop iteration;
+//! a recv whose completion was already delivered but not yet observed is lost together
+//! with its buffer, so only drop a recv when abandoning the connection or on timeout.
+
+use std::future::Future;
+use std::io;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use uniproxy_buf::Buf;
+use uniproxy_io::sock::{self, ListenOpts};
+use uniproxy_io::{Op, Sock, Token};
+
+use crate::exec::{OpSlot, try_with, with};
+
+/// A socket registered with the current thread's driver; deregisters on drop.
+#[derive(Debug)]
+struct Registered(Option<Sock>);
+
+impl Registered {
+    fn new(s: Sock) -> Registered {
+        Registered(Some(s))
+    }
+
+    fn get(&self) -> &Sock {
+        self.0.as_ref().expect("socket taken")
+    }
+
+    /// Deregisters and hands the socket back (e.g. to move it to another thread).
+    fn take(mut self) -> Sock {
+        let s = self.0.take().expect("socket taken");
+        try_with(|rt| rt.driver.borrow_mut().deregister(&s));
+        s
+    }
+}
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        if let Some(s) = &self.0 {
+            try_with(|rt| rt.driver.borrow_mut().deregister(s));
+        }
+    }
+}
+
+enum Submit {
+    Accept,
+    Recv(Buf),
+    Send(Buf),
+    Connect(SocketAddr),
+}
+
+/// One in-flight driver operation.
+struct OpFuture<'a> {
+    sock: &'a Sock,
+    submit: Option<Submit>,
+    token: Option<Token>,
+}
+
+impl<'a> OpFuture<'a> {
+    fn new(sock: &'a Sock, submit: Submit) -> Self {
+        OpFuture { sock, submit: Some(submit), token: None }
+    }
+}
+
+impl Future for OpFuture<'_> {
+    type Output = Op;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Op> {
+        let this = &mut *self;
+        with(|rt| {
+            if let Some(token) = this.token {
+                let mut ops = rt.ops.borrow_mut();
+                let slot = ops.get_mut(&token).expect("op slot");
+                if let Some(op) = slot.result.take() {
+                    ops.remove(&token);
+                    this.token = None;
+                    return Poll::Ready(op);
+                }
+                match &slot.waker {
+                    Some(w) if w.will_wake(cx.waker()) => {}
+                    _ => slot.waker = Some(cx.waker().clone()),
+                }
+                return Poll::Pending;
+            }
+            let token = rt.token();
+            rt.ops.borrow_mut().insert(token, OpSlot { waker: Some(cx.waker().clone()), result: None });
+            let mut d = rt.driver.borrow_mut();
+            match this.submit.take().expect("polled after completion") {
+                Submit::Accept => d.accept(this.sock, token),
+                Submit::Recv(b) => d.recv(this.sock, b, token),
+                Submit::Send(b) => d.send(this.sock, b, token),
+                Submit::Connect(a) => d.connect(this.sock, a, token),
+            }
+            this.token = Some(token);
+            Poll::Pending
+        })
+    }
+}
+
+impl Drop for OpFuture<'_> {
+    fn drop(&mut self) {
+        if let Some(token) = self.token.take() {
+            try_with(|rt| {
+                rt.driver.borrow_mut().cancel(token);
+                rt.ops.borrow_mut().remove(&token);
+            });
+        }
+    }
+}
+
+/// A listening TCP socket on the current thread.
+#[derive(Debug)]
+pub struct TcpListener {
+    sock: Registered,
+}
+
+impl TcpListener {
+    /// Binds a non-blocking listener (backlog 1024).
+    pub fn bind(addr: SocketAddr) -> io::Result<TcpListener> {
+        Ok(TcpListener::from_sock(sock::listen(addr, ListenOpts::default())?))
+    }
+
+    /// Wraps a listening socket created elsewhere (e.g. with `SO_REUSEPORT`).
+    pub fn from_sock(s: Sock) -> TcpListener {
+        TcpListener { sock: Registered::new(s) }
+    }
+
+    pub async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
+        match OpFuture::new(self.sock.get(), Submit::Accept).await {
+            Op::Accept(r) => r.map(|(s, a)| (TcpStream::from_sock(s), a)),
+            _ => unreachable!("accept produced another op"),
+        }
+    }
+
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        sock::local_addr(self.sock.get())
+    }
+
+    /// Detaches the socket from this thread's driver, e.g. to hand it to another thread.
+    pub fn into_sock(self) -> Sock {
+        self.sock.take()
+    }
+}
+
+/// A connected TCP socket on the current thread.
+#[derive(Debug)]
+pub struct TcpStream {
+    sock: Registered,
+}
+
+impl TcpStream {
+    pub(crate) fn from_sock(s: Sock) -> TcpStream {
+        TcpStream { sock: Registered::new(s) }
+    }
+
+    pub async fn connect(addr: SocketAddr) -> io::Result<TcpStream> {
+        let s = TcpStream::from_sock(sock::tcp_for(&addr)?);
+        match OpFuture::new(s.sock.get(), Submit::Connect(addr)).await {
+            Op::Connect(r) => r.map(|()| s),
+            _ => unreachable!("connect produced another op"),
+        }
+    }
+
+    /// Receives into `buf`'s spare space. `Ok(0)` means EOF.
+    pub async fn recv(&self, buf: Buf) -> (io::Result<usize>, Buf) {
+        match OpFuture::new(self.sock.get(), Submit::Recv(buf)).await {
+            Op::Recv(r, b) => (r, b),
+            _ => unreachable!("recv produced another op"),
+        }
+    }
+
+    /// Sends `buf.as_slice()`, possibly partially. The buffer is returned unchanged.
+    pub async fn send(&self, buf: Buf) -> (io::Result<usize>, Buf) {
+        match OpFuture::new(self.sock.get(), Submit::Send(buf)).await {
+            Op::Send(r, b) => (r, b),
+            _ => unreachable!("send produced another op"),
+        }
+    }
+
+    /// Sends all of `buf.as_slice()`. On return the buffer is fully advanced on success,
+    /// or advanced past what was sent before the error.
+    pub async fn send_all(&self, mut buf: Buf) -> (io::Result<()>, Buf) {
+        while !buf.is_empty() {
+            let (r, b) = self.send(buf).await;
+            buf = b;
+            match r {
+                Ok(0) => return (Err(io::ErrorKind::WriteZero.into()), buf),
+                Ok(n) => buf.advance(n),
+                Err(e) => return (Err(e), buf),
+            }
+        }
+        (Ok(()), buf)
+    }
+
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        sock::local_addr(self.sock.get())
+    }
+
+    /// Detaches the socket from this thread's driver, e.g. to hand it to another thread.
+    pub fn into_sock(self) -> Sock {
+        self.sock.take()
+    }
+}
