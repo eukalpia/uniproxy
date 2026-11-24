@@ -5,14 +5,14 @@
 //! its own idle connections, so a server sees up to `threads × max_idle` of them.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use uniproxy_rt::TcpStream;
 
 pub struct IdlePool {
-    conns: RefCell<HashMap<SocketAddr, Vec<(TcpStream, Instant)>>>,
+    conns: RefCell<HashMap<SocketAddr, VecDeque<(TcpStream, Instant)>>>,
     max_idle_per_server: usize,
     max_age: Duration,
 }
@@ -26,7 +26,7 @@ impl IdlePool {
     pub fn take(&self, addr: SocketAddr, now: Instant) -> Option<TcpStream> {
         let mut map = self.conns.borrow_mut();
         let list = map.get_mut(&addr)?;
-        while let Some((c, since)) = list.pop() {
+        while let Some((c, since)) = list.pop_back() {
             if now.duration_since(since) < self.max_age {
                 return Some(c);
             }
@@ -40,8 +40,8 @@ impl IdlePool {
         let mut map = self.conns.borrow_mut();
         let list = map.entry(addr).or_default();
         if list.len() >= self.max_idle_per_server {
-            list.remove(0); // drop the oldest
+            list.pop_front(); // drop the oldest
         }
-        list.push((conn, now));
+        list.push_back((conn, now));
     }
 }

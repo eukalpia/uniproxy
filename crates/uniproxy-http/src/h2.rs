@@ -81,6 +81,8 @@ struct Shared {
     closed: Cell<bool>,
     /// Asks the reader to stop (idle timeout, timer failure).
     stop: Notify,
+    /// The flusher wrote some output (the reader may feed held-back input again).
+    flushed: Notify,
     /// Loop time of the last bytes from the client.
     last_read: Cell<std::time::Instant>,
 }
@@ -111,6 +113,7 @@ pub(crate) async fn serve_h2<C: AsyncStream + 'static>(
         buffered: Cell::new(0),
         closed: Cell::new(false),
         stop: Notify::default(),
+        flushed: Notify::default(),
         last_read: Cell::new(rt::now()),
     });
     let client = Rc::new(client);
@@ -125,11 +128,14 @@ pub(crate) async fn serve_h2<C: AsyncStream + 'static>(
             let b = buf.as_ref().expect("buffer");
             sh.conn.borrow_mut().feed(b.as_slice(), now_ms(&w))
         };
-        match res {
-            Ok(n) => buf.as_mut().expect("buffer").advance(n),
+        let consumed = match res {
+            Ok(n) => {
+                buf.as_mut().expect("buffer").advance(n);
+                n
+            }
             Err(_) => break, // GOAWAY queued; flushed below
-        }
-        dispatch(&sh, &w, peer, &tls);
+        };
+        let events = dispatch(&sh, &w, peer, &tls);
         sh.flush_soon();
         if sh.conn.borrow().is_closed() {
             break;
@@ -137,8 +143,15 @@ pub(crate) async fn serve_h2<C: AsyncStream + 'static>(
         while sh.buffered.get() > MAX_BUFFERED {
             sh.drained.wait().await;
         }
-        if sh.conn.borrow().pending_events() > 0 {
-            continue; // the connection held events back; take them first
+        let leftover = !buf.as_ref().expect("buffer").is_empty();
+        if leftover && (consumed > 0 || events > 0) {
+            continue; // more complete frames may follow (or the event queue had filled up)
+        }
+        if leftover && !sh.conn.borrow().pending_output().is_empty() {
+            // `feed` held input back because our output is not written yet: wait for the
+            // flusher, not for the client (which is waiting for us).
+            sh.flushed.wait().await;
+            continue;
         }
         let mut b = buf.take().expect("buffer");
         b.compact();
@@ -236,15 +249,19 @@ async fn flush_loop<C: AsyncStream>(client: Rc<C>, sh: Rc<Shared>) {
                     return;
                 }
                 sh.conn.borrow_mut().consume_output(n);
+                sh.flushed.notify();
             }
         }
     }
 }
 
-fn dispatch(sh: &Rc<Shared>, w: &Rc<Worker>, peer: SocketAddr, tls: &Option<Option<String>>) {
+/// Handles every queued event; returns how many there were.
+fn dispatch(sh: &Rc<Shared>, w: &Rc<Worker>, peer: SocketAddr, tls: &Option<Option<String>>) -> usize {
+    let mut count = 0;
     loop {
         let ev = sh.conn.borrow_mut().poll_event();
-        let Some(ev) = ev else { return };
+        let Some(ev) = ev else { return count };
+        count += 1;
         match ev {
             Event::Request { stream, headers, end_stream } => start_stream(sh, w, peer, tls, stream, headers, end_stream),
             Event::Data { stream, data, end_stream } => {

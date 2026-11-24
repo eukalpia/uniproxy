@@ -29,7 +29,10 @@ pub struct HttpOptions {
     pub max_body: Option<u64>,
     /// Largest response head from a server.
     pub max_response_head: usize,
-    /// Idle connections kept per server per thread.
+    /// Idle connections kept per server per thread. Generous on purpose: when it is below
+    /// the real concurrency, every extra request opens and closes a server connection
+    /// (measured: HTTP/2 with 1280 concurrent streams fell from 350k to 8k req/s at 64).
+    /// Idle ones still expire after 30 s.
     pub max_idle_per_server: usize,
     /// Whether this listener terminates TLS (sets `X-Forwarded-Proto`).
     pub tls: bool,
@@ -45,7 +48,7 @@ impl Default for HttpOptions {
             max_head: 16 * 1024,
             max_body: None,
             max_response_head: 64 * 1024,
-            max_idle_per_server: 64,
+            max_idle_per_server: 4096,
             tls: false,
             threads: 1,
         }

@@ -68,7 +68,7 @@ rm -rf "$RAW"
 mkdir -p "$RAW"
 CUR=""  # каталог текущего прогона
 
-# Порты контракта: 8080 HTTP/1.1, 8081 h2c (только haproxy), 8090 TCP (L4). Бэкенд: backend:8080.
+# Порты контракта: 8080 HTTP/1.1 (у UniProxy там же h2c), 8081 h2c у haproxy, 8090 TCP (L4). Бэкенд: backend:8080.
 H1_URL="http://proxy:8080/"
 TCP_URL="http://proxy:8090/"
 H2_AUTH_PORT=8081
@@ -94,7 +94,7 @@ check_routes() { # $1 = число сайтов, $2 = h1 | h1h2
     for i in $(seq 1 $n); do
       c1=$(curl -s -o /dev/null -w "%{http_code}" -H "Host: site$i.test" http://proxy:8080/)
       c2=200
-      if [ "$mode" = h1h2 ]; then c2=$(curl -s -o /dev/null -w "%{http_code}" --http2-prior-knowledge -H "Host: site$i.test" http://proxy:8081/); fi
+      if [ "$mode" = h1h2 ]; then c2=$(curl -s -o /dev/null -w "%{http_code}" --http2-prior-knowledge -H "Host: site$i.test" http://proxy:${H2_AUTH_PORT}/); fi
       if [ "$c1" != 200 ] || [ "$c2" != 200 ]; then bad=$((bad+1)); echo "site$i h1=$c1 h2=$c2"; fi
     done
     echo "checked=$n mode=$mode bad=$bad"')"
@@ -200,17 +200,19 @@ scenarios_haproxy() {
 }
 
 scenarios_uniproxy() {
+  # UniProxy принимает h2c (prior knowledge) на том же порту, что и HTTP/1.1.
+  H2_AUTH_PORT=8080
   log "HTTP, 1 сайт"
   start_proxy 1 off http
-  check_routes 1 h1
+  check_routes 1 h1h2
   wrk_run h1_1site "$H1_URL" 1 "/"
-  na_cell h2_1site "HTTP/2 не реализован в UniProxy"
+  h2_run h2_1site 1
 
   log "HTTP, 500 сайтов"
   start_proxy 500 off http
-  check_routes 500 h1
+  check_routes 500 h1h2
   wrk_run h1_500 "$H1_URL" 500 "/"
-  na_cell h2_500 "HTTP/2 не реализован в UniProxy"
+  h2_run h2_500 500
   wrk_run file64k_500 "$H1_URL" 500 "/64k"
   mem_snapshot
 
