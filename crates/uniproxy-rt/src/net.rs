@@ -213,3 +213,29 @@ impl TcpStream {
         self.sock.take()
     }
 }
+
+/// A connected byte stream on the current thread: plain TCP, TLS, ... The proxy's
+/// forwarding code is generic over it. Buffers are owned and returned, as with
+/// [`TcpStream`]. `recv` and `send_all` may run at the same time from two futures on
+/// the same thread (full duplex).
+#[allow(async_fn_in_trait)]
+pub trait AsyncStream {
+    /// Appends received bytes to `buf`'s spare space; `Ok(0)` is a clean end of stream.
+    async fn recv(&self, buf: Buf) -> (io::Result<usize>, Buf);
+    /// Sends all of `buf.as_slice()`.
+    async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf);
+    /// Ends the sending direction; receiving keeps working.
+    async fn shutdown_write(&self) -> io::Result<()>;
+}
+
+impl AsyncStream for TcpStream {
+    async fn recv(&self, buf: Buf) -> (io::Result<usize>, Buf) {
+        TcpStream::recv(self, buf).await
+    }
+    async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf) {
+        TcpStream::send_all(self, buf).await
+    }
+    async fn shutdown_write(&self) -> io::Result<()> {
+        TcpStream::shutdown_write(self)
+    }
+}

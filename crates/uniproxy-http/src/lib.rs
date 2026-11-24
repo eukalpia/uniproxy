@@ -8,5 +8,5 @@ pub mod io;
 mod pool;
 mod service;
 
-pub use conn::serve_http;
+pub use conn::{serve_http, serve_https};
 pub use service::{HttpOptions, HttpService, Worker};

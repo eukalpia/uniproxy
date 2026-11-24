@@ -12,7 +12,7 @@ use std::pin::pin;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use uniproxy_rt::{self as rt, TcpStream};
+use uniproxy_rt::{self as rt, AsyncStream};
 
 /// How forwarding ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +37,7 @@ pub struct Stats {
 
 /// Forwards `client` ⇄ `server` until both sides close, one fails, or the pair is idle.
 /// The caller closes both sockets afterwards (by dropping them).
-pub async fn pipe(client: &TcpStream, server: &TcpStream, idle: Duration) -> Stats {
+pub async fn pipe<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, idle: Duration) -> Stats {
     let last = Cell::new(Instant::now());
     let mut up = pin!(one_way(client, server, &last));
     let mut down = pin!(one_way(server, client, &last));
@@ -90,7 +90,7 @@ pub async fn pipe(client: &TcpStream, server: &TcpStream, idle: Duration) -> Sta
 
 /// Copies `from` → `to` until EOF (then half-closes `to`) or an error.
 /// Returns the bytes copied and how it ended (`Closed` = clean EOF).
-async fn one_way(from: &TcpStream, to: &TcpStream, last: &Cell<Instant>) -> (u64, End) {
+async fn one_way<F: AsyncStream, T: AsyncStream>(from: &F, to: &T, last: &Cell<Instant>) -> (u64, End) {
     let mut total = 0u64;
     let mut buf = rt::buf_pool().get();
     loop {
@@ -98,7 +98,7 @@ async fn one_way(from: &TcpStream, to: &TcpStream, last: &Cell<Instant>) -> (u64
         buf = b;
         match r {
             Ok(0) => {
-                return match to.shutdown_write() {
+                return match to.shutdown_write().await {
                     Ok(()) => (total, End::Closed),
                     Err(_) => (total, End::Error),
                 };

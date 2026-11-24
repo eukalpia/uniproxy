@@ -802,7 +802,17 @@ dependencies = [
 name = "uniproxy-acme"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "proptest",
+ "rcgen",
+ "ring",
+ "rustls-pki-types",
+ "serde_json",
+ "uniproxy-buf",
+ "uniproxy-h1",
+ "uniproxy-rt",
+ "uniproxy-tls",
+ "x509-parser",
 ]
 
 [[package]]
@@ -857,12 +867,15 @@ dependencies = [
 name = "uniproxy-http"
 version = "0.0.0"
 dependencies = [
+ "rcgen",
+ "rustls",
  "uniproxy-buf",
  "uniproxy-config",
  "uniproxy-core",
  "uniproxy-h1",
  "uniproxy-route",
  "uniproxy-rt",
+ "uniproxy-tls",
 ]
 
 [[package]]
@@ -910,6 +923,7 @@ name = "uniproxy-stats"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "serde_json",
 ]
 
 [[package]]

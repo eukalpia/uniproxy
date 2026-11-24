@@ -12,18 +12,34 @@ use uniproxy_h1::{
     parse_response, request_body, response_body,
 };
 use uniproxy_route::{HeaderLookup, RequestView, is_suspicious_path};
-use uniproxy_rt::{self as rt, LocalAccept, TcpStream};
+use uniproxy_rt::{self as rt, AsyncStream, LocalAccept, TcpStream};
 
 use crate::head::{self, Outgoing, own_response, split_target};
 use crate::io::{BodyError, HeadError, forward_chunked, forward_length, forward_until_close, read_head, send_bytes};
 use crate::service::{RouteRt, Worker};
 
-/// Accept loop for one HTTP listener on the current thread.
+/// Accept loop for one plain-HTTP listener on the current thread.
 pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
     loop {
         let Ok((client, peer)) = accept.accept().await else { return };
         let w = worker.clone();
-        rt::spawn(async move { handle(client, peer, &w).await });
+        rt::spawn(async move { handle(client, peer, None, &w).await });
+    }
+}
+
+/// Accept loop for one HTTPS listener: TLS handshake (bounded by the head timeout),
+/// then the same request loop as plain HTTP, with `X-Forwarded-Proto: https` and the
+/// SNI/Host consistency check.
+pub async fn serve_https(accept: LocalAccept, worker: Rc<Worker>, tls: std::sync::Arc<rustls::ServerConfig>) {
+    loop {
+        let Ok((tcp, peer)) = accept.accept().await else { return };
+        let (w, tls) = (worker.clone(), tls.clone());
+        rt::spawn(async move {
+            let limit = w.svc.opts.head_timeout;
+            let Ok(client) = uniproxy_tls::TlsStream::accept(tcp, tls, limit).await else { return };
+            let sni = client.sni().map(str::to_owned);
+            handle(client, peer, Some(sni), &w).await;
+        });
     }
 }
 
@@ -65,7 +81,8 @@ fn error(status: u16) -> Step {
 
 /// Parses and routes one request head. Synchronous: everything borrowed from the
 /// buffer is turned into owned bytes before any `.await`.
-fn prepare(w: &Worker, data: &[u8], peer: SocketAddr) -> Step {
+/// `tls`: `None` for plain HTTP, `Some(sni)` for HTTPS (SNI may be absent).
+fn prepare(w: &Worker, data: &[u8], peer: SocketAddr, tls: Option<&Option<String>>) -> Step {
     let svc = &w.svc;
     let mut hs = [Header::default(); 101];
     let req = match parse_request(data, &svc.limits, &mut hs) {
@@ -94,6 +111,13 @@ fn prepare(w: &Worker, data: &[u8], peer: SocketAddr) -> Step {
         return error(400);
     }
     let Some(site) = svc.router.site(host) else { return error(404) };
+    // Domain fronting: the certificate was chosen for the SNI name; the request must be
+    // for the same site (RFC 9110 7.4 allows 421 Misdirected Request here).
+    if let Some(Some(sni)) = tls
+        && svc.router.site(sni.as_bytes()) != Some(site)
+    {
+        return error(421);
+    }
     let method_bytes: &[u8] = match req.method {
         Method::Get => b"GET",
         Method::Head => b"HEAD",
@@ -126,7 +150,7 @@ fn prepare(w: &Worker, data: &[u8], peer: SocketAddr) -> Step {
                 &req,
                 &Outgoing {
                     client_ip: peer.ip(),
-                    tls: svc.opts.tls,
+                    tls: tls.is_some(),
                     host,
                     body,
                     upgrade,
@@ -152,7 +176,7 @@ fn prepare(w: &Worker, data: &[u8], peer: SocketAddr) -> Step {
     }
 }
 
-async fn handle(client: TcpStream, peer: SocketAddr, w: &Worker) {
+async fn handle<C: AsyncStream>(client: C, peer: SocketAddr, tls: Option<Option<String>>, w: &Worker) {
     let opts = &w.svc.opts;
     let mut inbuf = Some(head_buf(opts.max_head));
     let mut first = true;
@@ -172,7 +196,7 @@ async fn handle(client: TcpStream, peer: SocketAddr, w: &Worker) {
             }
         };
         first = false;
-        let step = prepare(w, &inbuf.as_ref().expect("buffer").as_slice()[..head_len], peer);
+        let step = prepare(w, &inbuf.as_ref().expect("buffer").as_slice()[..head_len], peer, tls.as_ref());
         inbuf.as_mut().expect("buffer").advance(head_len);
         match step {
             Step::Respond { bytes, close } => {
@@ -226,7 +250,7 @@ async fn acquire(
 }
 
 /// Proxies one request. Returns whether the client connection stays open.
-async fn proxy(client: &TcpStream, inbuf: &mut Option<Buf>, mut plan: Plan, peer: SocketAddr, w: &Worker) -> bool {
+async fn proxy<C: AsyncStream>(client: &C, inbuf: &mut Option<Buf>, mut plan: Plan, peer: SocketAddr, w: &Worker) -> bool {
     let RouteRt::Proxy { connect, request, idle, .. } = &w.svc.routes[plan.route] else { unreachable!() };
     let (connect, request, idle) = (*connect, *request, *idle);
     let picker = w.pickers[plan.route].as_ref().expect("picker for proxy route");
@@ -431,7 +455,7 @@ fn is_status(head: &[u8], code: u16) -> bool {
     head.len() >= 12 && head.starts_with(b"HTTP/1.") && head[9..12] == *format!("{code}").as_bytes()
 }
 
-async fn fail_head(client: &TcpStream, e: HeadError) -> bool {
+async fn fail_head<C: AsyncStream>(client: &C, e: HeadError) -> bool {
     let status = match e {
         HeadError::Timeout { .. } => 504,
         _ => 502,

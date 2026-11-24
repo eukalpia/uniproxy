@@ -39,3 +39,27 @@ pub use error::Error;
 pub use rustls::pki_types::ServerName;
 pub use rustls::{ClientConfig, ServerConfig};
 pub use server::{TlsStream, server_config};
+
+impl uniproxy_rt::AsyncStream for TlsStream {
+    async fn recv(&self, buf: uniproxy_buf::Buf) -> (std::io::Result<usize>, uniproxy_buf::Buf) {
+        TlsStream::recv(self, buf).await
+    }
+    async fn send_all(&self, buf: uniproxy_buf::Buf) -> (std::io::Result<()>, uniproxy_buf::Buf) {
+        TlsStream::send_all(self, buf).await
+    }
+    async fn shutdown_write(&self) -> std::io::Result<()> {
+        TlsStream::shutdown_write(self).await
+    }
+}
+
+impl uniproxy_rt::AsyncStream for TlsClientStream {
+    async fn recv(&self, buf: uniproxy_buf::Buf) -> (std::io::Result<usize>, uniproxy_buf::Buf) {
+        TlsClientStream::recv(self, buf).await
+    }
+    async fn send_all(&self, buf: uniproxy_buf::Buf) -> (std::io::Result<()>, uniproxy_buf::Buf) {
+        TlsClientStream::send_all(self, buf).await
+    }
+    async fn shutdown_write(&self) -> std::io::Result<()> {
+        TlsClientStream::shutdown_write(self).await
+    }
+}

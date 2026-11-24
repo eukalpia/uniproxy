@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use uniproxy_buf::Buf;
 use uniproxy_h1::{ChunkedDecoder, H1Error, Limits};
-use uniproxy_rt::{self as rt, TcpStream};
+use uniproxy_rt::{self as rt, AsyncStream};
 
 /// Why reading a head stopped without one.
 #[derive(Debug)]
@@ -27,8 +27,8 @@ pub enum HeadError {
 /// The search resumes where the previous one stopped, so a client sending one byte at a
 /// time costs O(n), not O(n²) (the parser itself always rescans from the start).
 /// Returns the length of the head (up to and including the blank line).
-pub async fn read_head(
-    conn: &TcpStream,
+pub async fn read_head<S: AsyncStream>(
+    conn: &S,
     buf: &mut Option<Buf>,
     max_head: usize,
     limit: Duration,
@@ -111,7 +111,7 @@ pub enum BodyError {
 
 /// Sends the first `n` bytes of `buf` (and advances it). Copies only when `n` is less
 /// than what `buf` holds; the common case moves the whole buffer.
-async fn send_prefix(to: &TcpStream, buf: &mut Option<Buf>, n: usize) -> Result<(), BodyError> {
+async fn send_prefix<T: AsyncStream>(to: &T, buf: &mut Option<Buf>, n: usize) -> Result<(), BodyError> {
     if n == 0 {
         return Ok(());
     }
@@ -136,7 +136,7 @@ async fn send_prefix(to: &TcpStream, buf: &mut Option<Buf>, n: usize) -> Result<
 }
 
 /// Reads more from `from` into `buf`. Ok(false) on EOF.
-async fn fill(from: &TcpStream, buf: &mut Option<Buf>) -> Result<bool, BodyError> {
+async fn fill<F: AsyncStream>(from: &F, buf: &mut Option<Buf>) -> Result<bool, BodyError> {
     let mut b = buf.take().expect("buffer");
     if b.spare_mut().is_empty() {
         b.compact();
@@ -152,9 +152,9 @@ async fn fill(from: &TcpStream, buf: &mut Option<Buf>) -> Result<bool, BodyError
 
 /// Forwards exactly `len` body bytes: what `buf` already holds first, then from `from`.
 /// Bytes beyond the body stay in `buf` (pipelined next message).
-pub async fn forward_length(
-    from: &TcpStream,
-    to: &TcpStream,
+pub async fn forward_length<F: AsyncStream, T: AsyncStream>(
+    from: &F,
+    to: &T,
     buf: &mut Option<Buf>,
     mut len: u64,
     idle: Duration,
@@ -179,9 +179,9 @@ pub async fn forward_length(
 
 /// Forwards a chunked body as-is (raw chunk framing), validating it strictly on the way
 /// with `ChunkedDecoder` so malformed framing never reaches the other side.
-pub async fn forward_chunked(
-    from: &TcpStream,
-    to: &TcpStream,
+pub async fn forward_chunked<F: AsyncStream, T: AsyncStream>(
+    from: &F,
+    to: &T,
     buf: &mut Option<Buf>,
     limits: &Limits,
     max_body: Option<u64>,
@@ -226,9 +226,9 @@ pub async fn forward_chunked(
 }
 
 /// Forwards everything until `from` closes (response bodies without framing).
-pub async fn forward_until_close(
-    from: &TcpStream,
-    to: &TcpStream,
+pub async fn forward_until_close<F: AsyncStream, T: AsyncStream>(
+    from: &F,
+    to: &T,
     buf: &mut Option<Buf>,
     idle: Duration,
 ) -> Result<u64, BodyError> {
@@ -249,6 +249,6 @@ pub async fn forward_until_close(
 }
 
 /// Sends a complete small message (error page, redirect, interim response).
-pub async fn send_bytes(to: &TcpStream, bytes: Vec<u8>) -> io::Result<()> {
+pub async fn send_bytes<T: AsyncStream>(to: &T, bytes: Vec<u8>) -> io::Result<()> {
     to.send_all(Buf::from_vec(bytes)).await.0
 }
