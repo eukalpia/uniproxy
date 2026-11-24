@@ -1,0 +1,310 @@
+//! On-demand aggregation: sums every thread block into plain values.
+//!
+//! [`Registry::snapshot`] is the only place that reads other threads' blocks. It
+//! runs on the stats page or scrape path, never on the hot path. The renderers
+//! (Prometheus, JSON, CSV) live in their own modules and consume [`Snapshot`].
+
+use std::sync::Arc;
+
+use crate::block::Block;
+use crate::hist::Histogram;
+use crate::layout::{Layout, be, fe};
+use crate::rate::{self, PERIOD_MS};
+use crate::registry::Registry;
+
+/// Number of HTTP response classes: 1xx, 2xx, 3xx, 4xx, 5xx, other.
+pub const HTTP_CLASSES: usize = 6;
+
+/// Aggregated frontend counters.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FrontendStats {
+    /// Frontend name.
+    pub name: String,
+    /// Connections accepted.
+    pub connections_total: u64,
+    /// Connections open now.
+    pub connections_current: i64,
+    /// Requests received.
+    pub requests_total: u64,
+    /// Bytes received from clients.
+    pub bytes_in: u64,
+    /// Bytes sent to clients.
+    pub bytes_out: u64,
+    /// Responses per class: 1xx, 2xx, 3xx, 4xx, 5xx, other.
+    pub responses: [u64; HTTP_CLASSES],
+    /// Requests refused by a rule.
+    pub denied: u64,
+    /// Requests that failed to parse or were aborted.
+    pub errors: u64,
+    /// Connections per second over the last second.
+    pub connections_rate: u64,
+    /// Requests per second over the last second.
+    pub requests_rate: u64,
+}
+
+/// Aggregated traffic counters and timings, shared by backends and servers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Traffic {
+    /// Sessions started.
+    pub sessions_total: u64,
+    /// Sessions open now.
+    pub sessions_current: i64,
+    /// Requests forwarded.
+    pub requests_total: u64,
+    /// Request bytes received from clients.
+    pub bytes_in: u64,
+    /// Response bytes sent to clients.
+    pub bytes_out: u64,
+    /// Responses per class: 1xx, 2xx, 3xx, 4xx, 5xx, other.
+    pub responses: [u64; HTTP_CLASSES],
+    /// Failed connection attempts.
+    pub connect_errors: u64,
+    /// Failed responses.
+    pub response_errors: u64,
+    /// Retried connections.
+    pub retries: u64,
+    /// Requests per second over the last second.
+    pub requests_rate: u64,
+    /// Time to connect.
+    pub connect_time: Histogram,
+    /// Time from request to first response byte.
+    pub response_time: Histogram,
+    /// Total time of a request or session.
+    pub total_time: Histogram,
+}
+
+/// Aggregated backend counters.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackendStats {
+    /// Backend name.
+    pub name: String,
+    /// Number of servers in the backend.
+    pub servers: u32,
+    /// Number of servers that are up.
+    pub servers_up: u32,
+    /// Traffic counters. A backend with no server up is reported as DOWN.
+    pub traffic: Traffic,
+}
+
+impl BackendStats {
+    /// `true` when at least one server is up.
+    pub fn is_up(&self) -> bool {
+        self.servers_up > 0
+    }
+}
+
+/// Aggregated server counters and health state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerStats {
+    /// Name of the owning backend.
+    pub backend: String,
+    /// Server name.
+    pub name: String,
+    /// Up according to the health checker.
+    pub up: bool,
+    /// Effective weight.
+    pub weight: u32,
+    /// Declared as a backup server.
+    pub backup: bool,
+    /// Failed health checks.
+    pub check_failures: u64,
+    /// Up-to-down transitions.
+    pub down_transitions: u64,
+    /// Seconds since the last up/down change (or since the registry was built).
+    pub last_change_secs: u64,
+    /// Traffic counters.
+    pub traffic: Traffic,
+}
+
+/// A consistent-enough copy of all statistics at one moment. Owned and `Send`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    /// The `now_ms` the snapshot was taken with.
+    pub taken_at_ms: u64,
+    /// Thread blocks that were summed.
+    pub threads: usize,
+    /// Frontends in declaration order.
+    pub frontends: Vec<FrontendStats>,
+    /// Backends in declaration order.
+    pub backends: Vec<BackendStats>,
+    /// Servers in declaration order.
+    pub servers: Vec<ServerStats>,
+}
+
+/// Sums slots across the thread blocks.
+struct Reader<'a> {
+    blocks: &'a [Arc<Block>],
+    now_ms: u64,
+}
+
+impl Reader<'_> {
+    fn sum(&self, slot: usize) -> u64 {
+        self.blocks
+            .iter()
+            .fold(0u64, |a, b| a.wrapping_add(b.read(slot)))
+    }
+
+    fn gauge(&self, slot: usize) -> i64 {
+        // Wrapping sum of per-thread values, reinterpreted as the signed total.
+        self.sum(slot) as i64
+    }
+
+    /// Requests per second over the window at `slot` (3 slots), all threads.
+    fn rate(&self, slot: usize) -> u64 {
+        let total = self.blocks.iter().fold(0u64, |a, b| {
+            a.saturating_add(rate::total(b, slot, self.now_ms))
+        });
+        total / PERIOD_MS
+    }
+
+    fn histogram(&self, base: usize) -> Histogram {
+        Histogram::from_slots(|k| self.sum(base + k))
+    }
+
+    fn responses(&self, base: usize) -> [u64; HTTP_CLASSES] {
+        std::array::from_fn(|k| self.sum(base + k))
+    }
+
+    fn traffic(&self, base: usize) -> Traffic {
+        Traffic {
+            sessions_total: self.sum(base + be::SESSIONS_TOTAL),
+            sessions_current: self.gauge(base + be::SESSIONS_CURRENT),
+            requests_total: self.sum(base + be::REQUESTS_TOTAL),
+            bytes_in: self.sum(base + be::BYTES_IN),
+            bytes_out: self.sum(base + be::BYTES_OUT),
+            responses: self.responses(base + be::RESPONSES),
+            connect_errors: self.sum(base + be::CONNECT_ERRORS),
+            response_errors: self.sum(base + be::RESPONSE_ERRORS),
+            retries: self.sum(base + be::RETRIES),
+            requests_rate: self.rate(base + be::REQ_RATE),
+            connect_time: self.histogram(base + be::CONNECT_HIST),
+            response_time: self.histogram(base + be::RESPONSE_HIST),
+            total_time: self.histogram(base + be::TOTAL_HIST),
+        }
+    }
+}
+
+impl Registry {
+    /// Sums all thread blocks into a [`Snapshot`].
+    ///
+    /// `now_ms` is the caller's clock, usually [`Registry::now_ms`]. It sets the
+    /// rate windows and the "seconds since last change" values.
+    ///
+    /// Each counter is read with `Relaxed` ordering, so a snapshot taken during
+    /// writes is not an atomic cut across counters. Every counter in it is,
+    /// however, monotonic across successive snapshots.
+    pub fn snapshot(&self, now_ms: u64) -> Snapshot {
+        let layout: Layout = self.layout();
+        let r = Reader {
+            blocks: self.blocks(),
+            now_ms,
+        };
+
+        let frontends = self
+            .frontend_names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let base = layout.frontend_base(i);
+                FrontendStats {
+                    name: name.clone(),
+                    connections_total: r.sum(base + fe::CONNECTIONS_TOTAL),
+                    connections_current: r.gauge(base + fe::CONNECTIONS_CURRENT),
+                    requests_total: r.sum(base + fe::REQUESTS_TOTAL),
+                    bytes_in: r.sum(base + fe::BYTES_IN),
+                    bytes_out: r.sum(base + fe::BYTES_OUT),
+                    responses: r.responses(base + fe::RESPONSES),
+                    denied: r.sum(base + fe::DENIED),
+                    errors: r.sum(base + fe::ERRORS),
+                    connections_rate: r.rate(base + fe::CONN_RATE),
+                    requests_rate: r.rate(base + fe::REQ_RATE),
+                }
+            })
+            .collect();
+
+        let servers: Vec<ServerStats> = (0..self.server_names.len())
+            .map(|i| {
+                let (up, weight, check_failures, down_transitions, last_change_ms) =
+                    self.server_state(i);
+                ServerStats {
+                    backend: self.backend_names[self.server_backend[i].index()].clone(),
+                    name: self.server_names[i].clone(),
+                    up,
+                    weight,
+                    backup: self.server_backup[i],
+                    check_failures,
+                    down_transitions,
+                    last_change_secs: now_ms.saturating_sub(last_change_ms) / 1_000,
+                    traffic: r.traffic(layout.server_base(i)),
+                }
+            })
+            .collect();
+
+        // One pass over the servers gives every backend its counts.
+        let mut count = vec![0u32; self.backend_names.len()];
+        let mut up = vec![0u32; self.backend_names.len()];
+        for (s, b) in servers.iter().zip(&self.server_backend) {
+            count[b.index()] += 1;
+            up[b.index()] += u32::from(s.up);
+        }
+        let backends = self
+            .backend_names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| BackendStats {
+                name: name.clone(),
+                servers: count[i],
+                servers_up: up[i],
+                traffic: r.traffic(layout.backend_base(i)),
+            })
+            .collect();
+
+        Snapshot {
+            taken_at_ms: now_ms,
+            threads: self.threads(),
+            frontends,
+            backends,
+            servers,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::RegistryBuilder;
+
+    #[test]
+    fn empty_registry_snapshot_is_empty_and_zero() {
+        let mut b = RegistryBuilder::new();
+        b.frontend("only");
+        let reg = b.build(3).expect("registry");
+        let snap = reg.snapshot(0);
+        assert_eq!(snap.threads, 3);
+        assert_eq!(snap.frontends.len(), 1);
+        assert_eq!(
+            snap.frontends[0],
+            FrontendStats {
+                name: "only".into(),
+                ..Default::default()
+            }
+        );
+        assert!(snap.backends.is_empty());
+        assert!(snap.servers.is_empty());
+    }
+
+    #[test]
+    fn backend_counts_its_servers() {
+        let mut b = RegistryBuilder::new();
+        let be = b.backend("pool");
+        let s1 = b.server(be, "a", false);
+        b.server(be, "b", true);
+        let reg = b.build(1).expect("registry");
+        reg.set_server_up(s1, false, 1);
+        let snap = reg.snapshot(2);
+        assert_eq!(snap.backends[0].servers, 2);
+        assert_eq!(snap.backends[0].servers_up, 1);
+        assert!(snap.backends[0].is_up());
+        assert!(snap.servers[1].backup);
+    }
+}

@@ -889,6 +889,7 @@ name = "uniproxy-import"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "uniproxy-config",
 ]
 
 [[package]]
