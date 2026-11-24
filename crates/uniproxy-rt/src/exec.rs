@@ -21,7 +21,12 @@ const BUDGET: usize = 256;
 
 /// Buffers handed out by [`buf_pool`].
 const BUF_SIZE: usize = 16 * 1024;
-const BUF_CACHE: usize = 4096;
+/// Free buffers kept per thread (8 MiB). Larger bursts allocate and free normally.
+const BUF_CACHE: usize = 512;
+/// Small buffers for message heads ([`small_buf_pool`]): most request heads fit in 2 KiB, so
+/// an idle keep-alive connection holds 2 KiB instead of 16 KiB.
+const SMALL_BUF_SIZE: usize = 2 * 1024;
+const SMALL_BUF_CACHE: usize = 4096;
 
 /// `(generation << 32) | slot`; `MAIN` is the future passed to `block_on`.
 type TaskId = u64;
@@ -73,6 +78,7 @@ pub(crate) struct Inner {
     pub timers: RefCell<Timers>,
     pub now: Cell<Instant>,
     pub pool: BufPool,
+    pub small_pool: BufPool,
     tasks: RefCell<Tasks>,
     run_queue: RefCell<VecDeque<TaskId>>,
     main_woken: Cell<bool>,
@@ -203,6 +209,11 @@ pub fn buf_pool() -> BufPool {
     with(|cx| cx.pool.clone())
 }
 
+/// The current thread's pool of small (2 KiB) buffers, for message heads.
+pub fn small_buf_pool() -> BufPool {
+    with(|cx| cx.small_pool.clone())
+}
+
 /// Loop time, refreshed once per event-loop iteration (cheap; may lag by one iteration).
 pub fn now() -> Instant {
     with(|cx| cx.now.get())
@@ -257,6 +268,7 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
         timers: RefCell::new(Timers::default()),
         now: Cell::new(Instant::now()),
         pool: BufPool::new(BUF_SIZE, BUF_CACHE),
+        small_pool: BufPool::new(SMALL_BUF_SIZE, SMALL_BUF_CACHE),
         tasks: RefCell::new(Tasks { slots: Vec::new(), free: Vec::new() }),
         run_queue: RefCell::new(VecDeque::new()),
         main_woken: Cell::new(true),

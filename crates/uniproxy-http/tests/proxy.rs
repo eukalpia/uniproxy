@@ -611,3 +611,24 @@ fn response_header_rules_from_site_and_route_apply_in_order() {
         assert_eq!(r.body, b"x");
     });
 }
+
+#[test]
+fn heads_larger_than_the_small_buffer_still_work_and_keepalive_continues() {
+    rt::block_on(async {
+        let b = backend(|s| ok(&s.header("x-big").map_or(0, |v| v.len()).to_string()));
+        let p = proxy(&format!("sites:\n{}", site("a.test", b.addr)), opts());
+        let (r1, r2) = client(move || {
+            let mut s = connect(p);
+            let mut pending = Vec::new();
+            let big = "v".repeat(10_000);
+            s.write_all(format!("GET / HTTP/1.1\r\nHost: a.test\r\nX-Big: {big}\r\n\r\n").as_bytes()).unwrap();
+            let r1 = read_resp(&mut s, &mut pending, false).unwrap();
+            s.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+            let r2 = read_resp(&mut s, &mut pending, false).unwrap();
+            (r1, r2)
+        })
+        .await;
+        assert_eq!(r1.body, b"10000");
+        assert_eq!(r2.body, b"0");
+    });
+}

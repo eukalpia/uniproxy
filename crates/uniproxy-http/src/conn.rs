@@ -265,9 +265,13 @@ async fn handle<C: AsyncStream>(client: C, peer: SocketAddr, tls: Option<Option<
     }
     let _closed = Closed(w, fe_id);
     let opts = &w.svc.opts;
-    let mut inbuf = Some(head_buf(opts.max_head));
+    let mut inbuf = Some(rt::small_buf_pool().get());
     let mut first = true;
     loop {
+        // Between requests an empty connection keeps only a small buffer.
+        if inbuf.as_ref().is_some_and(|b| b.is_empty() && b.capacity() > 2 * 1024) {
+            inbuf = Some(rt::small_buf_pool().get());
+        }
         let limit = if first { opts.head_timeout } else { opts.keepalive_timeout };
         let head_len = match read_head(&client, &mut inbuf, opts.max_head, limit).await {
             Ok(n) => n,
@@ -422,17 +426,6 @@ fn write_log(
     }
 }
 
-/// A head buffer of at least `max` capacity, from the pool when it fits.
-fn head_buf(max: usize) -> Buf {
-    let b = rt::buf_pool().get();
-    if b.capacity() >= max {
-        return b;
-    }
-    let mut b = Buf::from_vec(vec![0u8; max]);
-    b.clear();
-    b
-}
-
 /// A server connection for this request: an idle one when the request has no body
 /// (it can be replayed if the idle connection turns out dead), else a fresh one.
 async fn acquire(
@@ -477,6 +470,12 @@ async fn proxy<C: AsyncStream>(
     let (connect, request, idle) = (*connect, *request, *idle);
     let picker = w.pickers[plan.route].as_ref().expect("picker for proxy route");
     let bodiless = matches!(plan.body, BodyKind::None);
+
+    // Bodies stream through a full-size buffer, not the small head buffer.
+    if !bodiless && inbuf.as_ref().is_some_and(|b| b.capacity() < 16 * 1024) {
+        let b = inbuf.take().expect("buffer");
+        *inbuf = Some(crate::io::grow(b, 16 * 1024));
+    }
 
     // Small request bodies already in the buffer go out with the head in one write.
     let mut sent_body = 0u64;

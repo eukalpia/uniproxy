@@ -43,6 +43,10 @@ pub async fn read_head<S: AsyncStream>(
             if b.spare_mut().is_empty() {
                 b.compact();
             }
+            if b.spare_mut().is_empty() && b.capacity() < max_head {
+                // The head outgrew a small buffer: move it into a full-size one.
+                b = grow(b, max_head);
+            }
             if b.len() >= max_head || b.spare_mut().is_empty() {
                 *buf = Some(b);
                 return Err(HeadError::TooLarge);
@@ -70,6 +74,19 @@ pub async fn read_head<S: AsyncStream>(
         Ok(r) => r,
         Err(_) => Err(HeadError::Timeout { started: buf.as_ref().is_some_and(|b| !b.is_empty()) }),
     }
+}
+
+/// A buffer of at least `min` capacity (pooled when it fits) holding `b`'s data.
+pub fn grow(b: Buf, min: usize) -> Buf {
+    let mut big = rt::buf_pool().get();
+    if big.capacity() < min {
+        big = Buf::from_vec(vec![0u8; min]);
+        big.clear();
+    }
+    let n = b.len();
+    big.spare_mut()[..n].copy_from_slice(b.as_slice());
+    big.commit(n);
+    big
 }
 
 fn is_disconnect(e: &io::Error) -> bool {
