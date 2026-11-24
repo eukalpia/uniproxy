@@ -19,4 +19,14 @@ if [ "$warn" -ne 0 ]; then
   echo "check: clippy reported $warn issue(s)"
   exit 1
 fi
-echo "check: ok ($passed tests passed, clippy clean)"
+if [ "${CHECK_LINUX:-0}" = 1 ]; then
+  lout=$(scripts/test-linux.sh "$@" -q --no-fail-fast 2>&1)
+  lfailed=$(grep 'test result' <<<"$lout" | awk '{f+=$6} END {print f+0}')
+  lerr=$(grep -c '^error' <<<"$lout")
+  if [ "$lfailed" -ne 0 ] || [ "$lerr" -ne 0 ]; then
+    grep -E '^error|FAILED|panicked' -A6 <<<"$lout" | head -40
+    echo "check: Linux FAILED (errors=$lerr failed=$lfailed)"
+    exit 1
+  fi
+fi
+echo "check: ok ($passed tests passed, clippy clean${CHECK_LINUX:+, Linux too})"
