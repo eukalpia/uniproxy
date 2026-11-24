@@ -77,7 +77,7 @@ fn tls_auto_site_gets_a_certificate_and_serves_it_without_restart() {
             "listen: {{ http: \"127.0.0.1:{http}\", https: \"127.0.0.1:{https}\" }}\n\
              log: {{ access: off }}\n\
              tls: {{ acme_ca: \"https://localhost:{pebble_port}/dir\", storage: \"{}\" }}\n\
-             sites:\n  auto.test:\n    to: [\"127.0.0.1:9\"]\n    tls: auto\n",
+             sites:\n  auto.uniproxy-e2e.com:\n    to: [\"127.0.0.1:9\"]\n    tls: auto\n",
             tmp.join("storage").display()
         ),
     )
@@ -95,7 +95,7 @@ fn tls_auto_site_gets_a_certificate_and_serves_it_without_restart() {
         .unwrap();
     guard.1 = Some(child);
 
-    let cert = tmp.join("storage/auto.test/cert.pem");
+    let cert = tmp.join("storage/auto.uniproxy-e2e.com/cert.pem");
     let t = Instant::now();
     while !cert.exists() {
         assert!(t.elapsed() < Duration::from_secs(60), "no certificate after 60 s");
@@ -103,9 +103,9 @@ fn tls_auto_site_gets_a_certificate_and_serves_it_without_restart() {
     }
     // The running process swaps the new certificate in.
     let t = Instant::now();
-    while !handshake_ok(https, "auto.test") {
+    while !handshake_ok(https, "auto.uniproxy-e2e.com") {
         assert!(t.elapsed() < Duration::from_secs(10), "issued certificate never served");
         std::thread::sleep(Duration::from_millis(200));
     }
-    assert!(!handshake_ok(https, "other.test"), "no certificate must be served for unknown names");
+    assert!(!handshake_ok(https, "other.uniproxy-e2e.com"), "no certificate must be served for unknown names");
 }

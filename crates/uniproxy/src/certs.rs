@@ -53,6 +53,11 @@ pub fn load(config: &Config) -> Result<Option<Certs>, String> {
                  give it tls: {{ cert, key }} or tls: off",
                 site.host
             ),
+            TlsMode::Auto if !publicly_certifiable(&site.host) => eprintln!(
+                "uniproxy: note: site {}: no public certificate possible for this name; serving HTTP only \
+                 (set tls: {{ cert, key }} for HTTPS)",
+                site.host
+            ),
             TlsMode::Auto => auto.push(site.host.clone()),
             TlsMode::Off => {}
         }
@@ -73,6 +78,17 @@ pub fn load(config: &Config) -> Result<Option<Certs>, String> {
         resolver: resolver.clone(),
     });
     Ok(Some(Certs { resolver, acme }))
+}
+
+/// Can a public CA issue a certificate for `host`? Like Caddy: not for IP literals,
+/// single-label names, `localhost`, or reserved/special-use zones (RFC 2606, 6761, 8375).
+pub fn publicly_certifiable(host: &str) -> bool {
+    const RESERVED: &[&str] = &["test", "example", "invalid", "localhost", "local", "internal", "lan", "home.arpa", "onion"];
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    if h.parse::<std::net::IpAddr>().is_ok() || h.starts_with('[') || !h.contains('.') {
+        return false;
+    }
+    !RESERVED.iter().any(|z| h == *z || h.ends_with(&format!(".{z}")))
 }
 
 fn cert_files(storage: &Path, name: &str) -> (PathBuf, PathBuf) {
@@ -160,5 +176,21 @@ impl Acme {
             }
         }
         all_ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::publicly_certifiable as ok;
+
+    #[test]
+    fn only_public_names_get_acme_certificates() {
+        for good in ["example.com", "www.example.co.uk", "a.b.c.dev", "EXAMPLE.ORG."] {
+            assert!(ok(good), "{good}");
+        }
+        for bad in ["localhost", "a.test", "x.localhost", "printer.local", "app.internal", "nas.lan", "box.home.arpa",
+                    "10.0.0.1", "::1", "[::1]", "intranet", "foo.example", "x.invalid", "abc.onion"] {
+            assert!(!ok(bad), "{bad}");
+        }
     }
 }
