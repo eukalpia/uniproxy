@@ -20,8 +20,21 @@ use crate::service::{RouteRt, Worker};
 
 /// Accept loop for one plain-HTTP listener on the current thread.
 pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
+    // Diagnostics: UNIPROXY_DEBUG_ACCEPTS=1 prints this thread's accepted connections.
+    let debug = std::env::var_os("UNIPROXY_DEBUG_ACCEPTS").is_some();
+    let accepted = Rc::new(std::cell::Cell::new(0u64));
+    if debug {
+        let a = accepted.clone();
+        rt::spawn(async move {
+            loop {
+                rt::sleep(Duration::from_secs(5)).await;
+                eprintln!("uniproxy: debug: thread {:?} accepted {}", std::thread::current().name(), a.get());
+            }
+        });
+    }
     loop {
         let Ok((client, peer)) = accept.accept().await else { return };
+        accepted.set(accepted.get() + 1);
         let w = worker.clone();
         rt::spawn(async move { handle(client, peer, None, &w).await });
     }
