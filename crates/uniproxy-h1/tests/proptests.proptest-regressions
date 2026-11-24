@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 387462d3a106b0c50fd84208b6c5d73474abbd95a78837cd9b8f4f8a5a0d6705 # shrinks to chunks = [], cuts = []
+cc 6f62cf87e62ad7b16c199404543214bc292b1771ace6c0945a2f66a5269cac4c # shrinks to (text, expected) = ("GET / HTTP/1.0\r\n\r\n", Owned { method: [71, 69, 84], target: [47], version: Http10, headers: [] })
+cc 1b4e853475c61db8375742b5b1bfd85ad7fc716f6fe797f38f4a6c89be4cd024 # shrinks to buf = []
+cc 011bbbc801a2d13b17f424cb044a2b6c6f9f6fd5bc878a98ba39b22e91824946 # shrinks to buf = []
+cc 44599aca63ee6e6faabe40ab05d97a8190c7695c2528fc8300113560bb710c33 # shrinks to buf = []
