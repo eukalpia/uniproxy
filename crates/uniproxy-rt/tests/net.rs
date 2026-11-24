@@ -250,3 +250,38 @@ fn waker_outliving_runtime_is_harmless() {
 fn spawn_outside_runtime_panics() {
     rt::spawn(async {});
 }
+
+#[test]
+fn shutdown_write_sends_eof_but_keeps_reading() {
+    use std::io::{Read, Write};
+    rt::block_on(async {
+        let l = TcpListener::bind(local()).unwrap();
+        let addr = l.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            let mut c = std::net::TcpStream::connect(addr).unwrap();
+            let mut got = Vec::new();
+            c.read_to_end(&mut got).unwrap(); // returns at the server's EOF
+            assert_eq!(got, b"bye");
+            c.write_all(b"late").unwrap();
+            c.local_addr().unwrap()
+        });
+        let (s, peer) = l.accept().await.unwrap();
+        assert_eq!(s.peer_addr().unwrap(), peer);
+        let (r, _) = s.send_all(Buf::from_vec(b"bye".to_vec())).await;
+        r.unwrap();
+        s.shutdown_write().unwrap();
+        let mut got = Vec::new();
+        let mut buf = rt::buf_pool().get();
+        loop {
+            let (r, b) = s.recv(buf).await;
+            buf = b;
+            if r.unwrap() == 0 {
+                break;
+            }
+            got.extend_from_slice(buf.as_slice());
+            buf.clear();
+        }
+        assert_eq!(got, b"late");
+        assert_eq!(client.join().unwrap(), peer);
+    });
+}

@@ -199,6 +199,15 @@ impl TcpStream {
         sock::local_addr(self.sock.get())
     }
 
+    pub fn peer_addr(&self) -> io::Result<SocketAddr> {
+        sock::peer_addr(self.sock.get())
+    }
+
+    /// Half-closes: the peer sees EOF, receiving on this side keeps working.
+    pub fn shutdown_write(&self) -> io::Result<()> {
+        sock::shutdown_write(self.sock.get())
+    }
+
     /// Detaches the socket from this thread's driver, e.g. to hand it to another thread.
     pub fn into_sock(self) -> Sock {
         self.sock.take()

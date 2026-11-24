@@ -114,3 +114,23 @@ pub fn local_addr(s: &Sock) -> io::Result<SocketAddr> {
     cvt(unsafe { libc::getsockname(s.as_raw_fd(), &mut storage as *mut _ as *mut libc::sockaddr, &mut len) })?;
     sys::sockaddr_to(&storage)
 }
+
+/// The address of the connected peer.
+pub fn peer_addr(s: &Sock) -> io::Result<SocketAddr> {
+    let mut storage = sys::zeroed_storage();
+    let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    // SAFETY: `storage`/`len` are valid for writes of the advertised size.
+    cvt(unsafe { libc::getpeername(s.as_raw_fd(), &mut storage as *mut _ as *mut libc::sockaddr, &mut len) })?;
+    sys::sockaddr_to(&storage)
+}
+
+/// Sends FIN: the peer reads EOF, while this side can still receive.
+/// A socket the peer already reset (`ENOTCONN`) counts as done.
+pub fn shutdown_write(s: &Sock) -> io::Result<()> {
+    // SAFETY: shutdown(2) has no memory preconditions.
+    match cvt(unsafe { libc::shutdown(s.as_raw_fd(), libc::SHUT_WR) }) {
+        Ok(_) => Ok(()),
+        Err(e) if e.raw_os_error() == Some(libc::ENOTCONN) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
