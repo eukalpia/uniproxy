@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.99"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+libc = "0.2"
+proptest = "1"
+uniproxy-buf = { path = "crates/uniproxy-buf" }
+uniproxy-io = { path = "crates/uniproxy-io" }
+uniproxy-rt = { path = "crates/uniproxy-rt" }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
