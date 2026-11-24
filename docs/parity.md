@@ -1,0 +1,2336 @@
+# Паритет UniProxy с HAProxy
+
+<!-- Файл создан scripts/parity.py. Не редактировать вручную: правьте docs/parity-status.yaml. -->
+
+Источник списка: `reference/haproxy/doc/configuration.txt` и `management.txt`. Статусы: `docs/parity-status.yaml`. Список ключевых слов получен из документации HAProxy автоматически; статусы проставлены вручную по коду репозитория.
+
+## Сводка
+
+Прогресс: готово = 1, частично = 0.5, заменено = 1, н/п не учитывается. Знаменатель — всё, кроме н/п.
+
+| Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Глобальная секция (3.x) | 319 | 0 | 2 | 6 | 41 | 270 | 2.5% |
+| Ключевые слова proxy (4.1 / 4.2) | 201 | 4 | 24 | 5 | 3 | 165 | 10.6% |
+| Действия правил (4.3 / 4.4) | 82 | 0 | 4 | 1 | 10 | 67 | 4.2% |
+| Опции bind (5.1) | 82 | 1 | 4 | 5 | 7 | 65 | 10.7% |
+| Опции server и default-server (5.2) | 129 | 4 | 4 | 0 | 1 | 120 | 4.7% |
+| Секция resolvers (5.3.2) | 7 | 0 | 0 | 0 | 0 | 7 | 0.0% |
+| Кеш (6.2) | 7 | 0 | 0 | 0 | 0 | 7 | 0.0% |
+| Флаги ACL (7.1) | 7 | 0 | 0 | 0 | 0 | 7 | 0.0% |
+| Методы сопоставления ACL, -m (7.1.x) | 11 | 0 | 2 | 0 | 0 | 9 | 9.1% |
+| Конвертеры (7.3.1) | 181 | 0 | 0 | 0 | 0 | 181 | 0.0% |
+| Выборки: внутреннее состояние (7.3.2) | 62 | 0 | 0 | 0 | 0 | 62 | 0.0% |
+| Выборки: уровень 4 (7.3.3) | 239 | 0 | 1 | 0 | 0 | 238 | 0.2% |
+| Выборки: уровень 5 (7.3.4) | 116 | 0 | 0 | 0 | 0 | 116 | 0.0% |
+| Выборки: буфер, уровень 6 (7.3.5) | 32 | 0 | 0 | 0 | 0 | 32 | 0.0% |
+| Выборки: HTTP, уровень 7 (7.3.6) | 97 | 0 | 3 | 0 | 0 | 94 | 1.5% |
+| Выборки: для разработчиков (7.3.7) | 14 | 0 | 0 | 0 | 0 | 14 | 0.0% |
+| Предопределённые ACL (7.4) | 23 | 0 | 8 | 0 | 0 | 15 | 17.4% |
+| Псевдонимы log-format, % (8.2.6) | 65 | 0 | 17 | 0 | 0 | 48 | 13.1% |
+| Фильтры (9.x) | 21 | 0 | 0 | 0 | 0 | 21 | 0.0% |
+| FastCGI-приложения (10.x) | 13 | 0 | 0 | 0 | 0 | 13 | 0.0% |
+| Параметры FastCGI по умолчанию (10.2) | 19 | 0 | 0 | 0 | 0 | 19 | 0.0% |
+| Stick-таблицы (11.1) | 44 | 0 | 8 | 0 | 0 | 36 | 9.1% |
+| Секция peers (11.2) | 11 | 0 | 0 | 0 | 0 | 11 | 0.0% |
+| Секция traces (12.1) | 2 | 0 | 0 | 0 | 0 | 2 | 0.0% |
+| Секция userlist (12.2) | 3 | 0 | 0 | 0 | 0 | 3 | 0.0% |
+| Секция mailers (12.3) | 3 | 0 | 0 | 0 | 0 | 3 | 0.0% |
+| Секция http-errors (12.4) | 2 | 0 | 0 | 0 | 0 | 2 | 0.0% |
+| Секция ring (12.5) | 9 | 0 | 0 | 0 | 0 | 9 | 0.0% |
+| Секция log-forward (12.6) | 10 | 0 | 0 | 0 | 0 | 10 | 0.0% |
+| Хранилище сертификатов (12.7) | 19 | 0 | 0 | 0 | 0 | 19 | 0.0% |
+| Секция acme (12.8) | 19 | 0 | 0 | 0 | 0 | 19 | 0.0% |
+| Секция healthcheck (12.9) | 21 | 0 | 0 | 0 | 0 | 21 | 0.0% |
+| HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
+| Команды runtime API (management 9.3) | 154 | 0 | 0 | 1 | 0 | 153 | 0.6% |
+| Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 0 | 0 | 10 | 0.0% |
+| **Итого** | **2035** | **9** | **77** | **19** | **62** | **1868** | **3.4%** |
+
+## Обозначения статусов
+
+- `done` — реализовано и покрыто тестом (имя теста в колонке «Наш эквивалент»).
+- `partial` — реализована часть поведения; в примечании написано, чего не хватает.
+- `replaced` — осознанно заменено другим решением; в колонке указано чем.
+- `n/a` — неприменимо: ОС-специфика или проприетарная библиотека; причина в примечании.
+- `todo` — не реализовано. Всё, что не записано в `docs/parity-status.yaml`, имеет статус `todo`.
+
+## Глобальная секция (3.x)
+
+Раздел HAProxy: 3.x. Ключ категории: `global`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `51degrees-allow-unmatched` | 3.x (стр. 1802) | n/a | нет | 51Degrees — проприетарная библиотека; вне scope |
+| `51degrees-cache-size` | 3.x (стр. 1803) | n/a | нет | 51Degrees — проприетарная библиотека; вне scope |
+| `51degrees-data-file` | 3.x (стр. 1804) | n/a | нет | 51Degrees — проприетарная библиотека; вне scope |
+| `51degrees-difference` | 3.x (стр. 1805) | n/a | нет | 51Degrees — проприетарная библиотека; вне scope |
+| `51degrees-drift` | 3.x (стр. 1806) | n/a | нет | 51Degrees — проприетарная библиотека; вне scope |
+| `51degrees-property-name-list` | 3.x (стр. 1807) | n/a | нет | 51Degrees — проприетарная библиотека; вне scope |
+| `51degrees-property-separator` | 3.x (стр. 1808) | n/a | нет | 51Degrees — проприетарная библиотека; вне scope |
+| `51degrees-use-performance-graph` | 3.x (стр. 1809) | n/a | нет | 51Degrees — проприетарная библиотека; вне scope |
+| `51degrees-use-predictive-graph` | 3.x (стр. 1810) | n/a | нет | 51Degrees — проприетарная библиотека; вне scope |
+| `acceptable-http-request-violations` | 3.x (стр. 1811) | replaced | crates/uniproxy-h1: строгий парсер; тест smuggling_attempts_are_rejected_before_reaching_the_backend | режимов приёма нарушений нет: нарушения отвергаются всегда |
+| `acceptable-http-response-violations` | 3.x (стр. 1812) | replaced | crates/uniproxy-h1: строгий парсер ответов | режимов приёма нарушений нет: нарушения отвергаются всегда |
+| `acme.scheduler` | 3.x (стр. 1813) | todo |  |  |
+| `ca-base` | 3.x (стр. 1814) | todo |  |  |
+| `chroot` | 3.x (стр. 1815) | todo |  |  |
+| `cluster-secret` | 3.x (стр. 1816) | todo |  |  |
+| `cpu-affinity` | 3.x (стр. 1817) | todo |  |  |
+| `cpu-map` | 3.x (стр. 1818) | todo |  |  |
+| `cpu-policy` | 3.x (стр. 1819) | todo |  |  |
+| `cpu-set` | 3.x (стр. 1820) | todo |  |  |
+| `crt-base` | 3.x (стр. 1821) | todo |  |  |
+| `daemon` | 3.x (стр. 1822) | todo |  |  |
+| `default-path` | 3.x (стр. 1823) | todo |  |  |
+| `description` | 3.x (стр. 1824) | todo |  |  |
+| `deviceatlas-json-file` | 3.x (стр. 1825) | n/a | нет | определение устройств через проприетарную библиотеку DeviceAtlas; вне scope |
+| `deviceatlas-log-level` | 3.x (стр. 1826) | n/a | нет | DeviceAtlas — проприетарная библиотека; вне scope |
+| `deviceatlas-properties-cookie` | 3.x (стр. 1827) | n/a | нет | DeviceAtlas — проприетарная библиотека; вне scope |
+| `deviceatlas-separator` | 3.x (стр. 1828) | n/a | нет | DeviceAtlas — проприетарная библиотека; вне scope |
+| `dns-accept-family` | 3.x (стр. 1829) | todo |  |  |
+| `expose-deprecated-directives` | 3.x (стр. 1830) | n/a | нет: устаревших директив в конфиге нет (строгая схема) | ключи, которых нет в схеме, отвергаются |
+| `expose-experimental-directives` | 3.x (стр. 1831) | n/a | нет: экспериментальных директив нет (строгая схема) | ключи, которых нет в схеме, отвергаются |
+| `external-check` | 3.x (стр. 1832) | todo |  |  |
+| `filter-api` | 3.x (стр. 1833) | todo |  |  |
+| `fd-hard-limit` | 3.x (стр. 1834) | todo |  |  |
+| `gid` | 3.x (стр. 1835) | todo |  |  |
+| `grace` | 3.x (стр. 1836) | todo |  |  |
+| `group` | 3.x (стр. 1837) | todo |  |  |
+| `h1-accept-payload-with-any-method` | 3.x (стр. 1838) | todo |  |  |
+| `h1-case-adjust` | 3.x (стр. 1839) | todo |  |  |
+| `h1-case-adjust-file` | 3.x (стр. 1840) | todo |  |  |
+| `h1-do-not-close-on-insecure-transfer-encoding` | 3.x (стр. 1841) | todo |  |  |
+| `h2-workaround-bogus-websocket-clients` | 3.x (стр. 1842) | todo |  |  |
+| `hard-stop-after` | 3.x (стр. 1843) | todo |  |  |
+| `harden.reject-privileged-ports.tcp` | 3.x (стр. 1844) | todo |  |  |
+| `harden.reject-privileged-ports.quic` | 3.x (стр. 1845) | todo |  |  |
+| `insecure-fork-wanted` | 3.x (стр. 1846) | todo |  |  |
+| `insecure-setuid-wanted` | 3.x (стр. 1847) | todo |  |  |
+| `issuers-chain-path` | 3.x (стр. 1848) | todo |  |  |
+| `jwt.allow_none_alg` | 3.x (стр. 1849) | todo |  |  |
+| `jwt.decrypt_alg_list` | 3.x (стр. 1850) | todo |  |  |
+| `jwt.decrypt_enc_list` | 3.x (стр. 1851) | todo |  |  |
+| `key-base` | 3.x (стр. 1852) | todo |  |  |
+| `limited-quic` | 3.x (стр. 1853) | todo |  |  |
+| `localpeer` | 3.x (стр. 1854) | todo |  |  |
+| `log` | 3.x (стр. 1855) | partial | log.access -> crates/uniproxy-log; тест access_log_records_each_request_and_escapes_paths | только stdout, stderr или файл; syslog нет; формат фиксированный |
+| `log-send-hostname` | 3.x (стр. 1856) | todo |  |  |
+| `log-tag` | 3.x (стр. 1857) | todo |  |  |
+| `lua-load` | 3.x (стр. 1858) | todo |  |  |
+| `lua-load-per-thread` | 3.x (стр. 1859) | todo |  |  |
+| `lua-prepend-path` | 3.x (стр. 1860) | todo |  |  |
+| `max-threads-per-group` | 3.x (стр. 1861) | todo |  |  |
+| `mworker-max-reloads` | 3.x (стр. 1862) | todo |  |  |
+| `nbthread` | 3.x (стр. 1863) | replaced | crates/uniproxy/src/main.rs: --threads (по умолчанию available_parallelism) | поток на ядро без ручной настройки; отдельного nbthread нет |
+| `node` | 3.x (стр. 1864) | todo |  |  |
+| `numa-cpu-mapping` | 3.x (стр. 1865) | n/a | нет | NUMA-привязка — ОС-специфика (Linux), вне текущего scope |
+| `ocsp-update.disable` | 3.x (стр. 1866) | todo |  |  |
+| `ocsp-update.maxdelay` | 3.x (стр. 1867) | todo |  |  |
+| `ocsp-update.mindelay` | 3.x (стр. 1868) | todo |  |  |
+| `ocsp-update.httpproxy` | 3.x (стр. 1869) | todo |  |  |
+| `ocsp-update.mode` | 3.x (стр. 1870) | todo |  |  |
+| `on-unreliable-rules` | 3.x (стр. 1871) | todo |  |  |
+| `pidfile` | 3.x (стр. 1872) | todo |  |  |
+| `pp2-never-send-local` | 3.x (стр. 1873) | todo |  |  |
+| `presetenv` | 3.x (стр. 1874) | todo |  |  |
+| `prealloc-fd` | 3.x (стр. 1875) | todo |  |  |
+| `resetenv` | 3.x (стр. 1876) | todo |  |  |
+| `set-dumpable` | 3.x (стр. 1877) | n/a | нет | prctl(PR_SET_DUMPABLE) — Linux-специфика |
+| `set-var` | 3.x (стр. 1878) | todo |  |  |
+| `setenv` | 3.x (стр. 1879) | todo |  |  |
+| `ssl-default-bind-ciphers` | 3.x (стр. 1880) | todo |  |  |
+| `ssl-default-bind-ciphersuites` | 3.x (стр. 1881) | todo |  |  |
+| `ssl-default-bind-client-sigalgs` | 3.x (стр. 1882) | todo |  |  |
+| `ssl-default-bind-curves` | 3.x (стр. 1883) | todo |  |  |
+| `ssl-default-bind-options` | 3.x (стр. 1884) | todo |  |  |
+| `ssl-default-bind-sigalgs` | 3.x (стр. 1885) | todo |  |  |
+| `ssl-default-server-ciphers` | 3.x (стр. 1886) | todo |  |  |
+| `ssl-default-server-ciphersuites` | 3.x (стр. 1887) | todo |  |  |
+| `ssl-default-server-client-sigalgs` | 3.x (стр. 1888) | todo |  |  |
+| `ssl-default-server-curves` | 3.x (стр. 1889) | todo |  |  |
+| `ssl-default-server-options` | 3.x (стр. 1890) | todo |  |  |
+| `ssl-default-server-sigalgs` | 3.x (стр. 1891) | todo |  |  |
+| `ssl-dh-param-file` | 3.x (стр. 1892) | replaced | crates/uniproxy-tls: rustls, только ECDHE | DH-параметры не нужны: rustls согласует только ECDHE |
+| `ssl-propquery` | 3.x (стр. 1893) | n/a | нет (TLS на rustls) | свойства OpenSSL — не применимо к rustls |
+| `ssl-provider` | 3.x (стр. 1894) | n/a | нет (TLS на rustls) | провайдер OpenSSL — не применимо к rustls |
+| `ssl-provider-path` | 3.x (стр. 1895) | n/a | нет (TLS на rustls) | путь к провайдеру OpenSSL — не применимо |
+| `ssl-security-level` | 3.x (стр. 1896) | n/a | нет (TLS на rustls) | уровень безопасности OpenSSL — не применимо |
+| `ssl-server-verify` | 3.x (стр. 1897) | todo |  |  |
+| `ssl-skip-self-issued-ca` | 3.x (стр. 1898) | n/a | нет (TLS на rustls) | параметр OpenSSL — не применимо |
+| `stats` | 3.x (стр. 1899) | todo |  |  |
+| `stats-file` | 3.x (стр. 1900) | todo |  |  |
+| `strict-limits` | 3.x (стр. 1901) | todo |  |  |
+| `uid` | 3.x (стр. 1902) | todo |  |  |
+| `ulimit-n` | 3.x (стр. 1903) | todo |  |  |
+| `unix-bind` | 3.x (стр. 1904) | todo |  |  |
+| `unsetenv` | 3.x (стр. 1905) | todo |  |  |
+| `user` | 3.x (стр. 1906) | todo |  |  |
+| `worker-id` | 3.x (стр. 1907) | todo |  |  |
+| `wurfl-cache-size` | 3.x (стр. 1908) | n/a | нет | WURFL — проприетарная библиотека определения устройств; вне scope |
+| `wurfl-data-file` | 3.x (стр. 1909) | n/a | нет | WURFL — проприетарная библиотека определения устройств; вне scope |
+| `wurfl-information-list` | 3.x (стр. 1910) | n/a | нет | WURFL — проприетарная библиотека определения устройств; вне scope |
+| `wurfl-information-list-separator` | 3.x (стр. 1911) | n/a | нет | WURFL — проприетарная библиотека определения устройств; вне scope |
+| `busy-polling` | 3.x (стр. 1914) | n/a | нет | SO_BUSY_POLL — Linux-специфика |
+| `max-spread-checks` | 3.x (стр. 1915) | todo |  |  |
+| `maxcompcpuusage` | 3.x (стр. 1916) | todo |  |  |
+| `maxcomprate` | 3.x (стр. 1917) | todo |  |  |
+| `maxconn` | 3.x (стр. 1918) | partial | tcp[].max_connections; тест max_connections_rejects_excess | лимит только на TCP-listener, глобального лимита процесса нет |
+| `maxconnrate` | 3.x (стр. 1919) | todo |  |  |
+| `maxpipes` | 3.x (стр. 1920) | todo |  |  |
+| `maxsessrate` | 3.x (стр. 1921) | todo |  |  |
+| `maxsslconn` | 3.x (стр. 1922) | todo |  |  |
+| `maxsslrate` | 3.x (стр. 1923) | todo |  |  |
+| `maxzlibmem` | 3.x (стр. 1924) | todo |  |  |
+| `no-memory-trimming` | 3.x (стр. 1925) | todo |  |  |
+| `noepoll` | 3.x (стр. 1926) | n/a | crates/uniproxy-io: poller выбирается автоматически (kqueue, epoll) | ручной выбор poller не нужен |
+| `noevports` | 3.x (стр. 1927) | n/a | crates/uniproxy-io: poller выбирается автоматически | event ports (Solaris) не поддерживаются |
+| `nogetaddrinfo` | 3.x (стр. 1928) | n/a | нет (адреса резолвит std) | переключатель внутреннего резолвера HAProxy |
+| `nokqueue` | 3.x (стр. 1929) | n/a | crates/uniproxy-io: kqueue используется автоматически | ручное отключение kqueue не нужно |
+| `noktls` | 3.x (стр. 1930) | n/a | нет (kTLS не используется) | kTLS — ОС-специфичная функция ядра |
+| `nopoll` | 3.x (стр. 1931) | n/a | crates/uniproxy-io: poller выбирается автоматически | poll-бэкенд не используется |
+| `noreuseport` | 3.x (стр. 1932) | todo |  |  |
+| `nosplice` | 3.x (стр. 1933) | n/a | crates/uniproxy-core/src/pipe.rs: копирование в user space | splice(2) — Linux-специфика, отключать нечего |
+| `profiling.memory` | 3.x (стр. 1934) | todo |  |  |
+| `profiling.tasks` | 3.x (стр. 1935) | todo |  |  |
+| `server-state-base` | 3.x (стр. 1936) | todo |  |  |
+| `server-state-file` | 3.x (стр. 1937) | todo |  |  |
+| `spread-checks` | 3.x (стр. 1938) | todo |  |  |
+| `ssl-engine` | 3.x (стр. 1939) | n/a | нет (TLS на rustls) | OpenSSL engine — не применимо к rustls |
+| `ssl-mode-async` | 3.x (стр. 1940) | n/a | нет (TLS на rustls) | асинхронный режим OpenSSL — не применимо |
+| `tune.applet.zero-copy-forwarding` | 3.x (стр. 1941) | todo |  |  |
+| `tune.buffers.limit` | 3.x (стр. 1942) | todo |  |  |
+| `tune.buffers.reserve` | 3.x (стр. 1943) | todo |  |  |
+| `tune.bufsize` | 3.x (стр. 1944) | todo |  |  |
+| `tune.bufsize.large` | 3.x (стр. 1945) | todo |  |  |
+| `tune.bufsize.small` | 3.x (стр. 1946) | todo |  |  |
+| `tune.cli.max-payload-size` | 3.x (стр. 1947) | todo |  |  |
+| `tune.comp.maxlevel` | 3.x (стр. 1948) | todo |  |  |
+| `tune.comp.res.ring` | 3.x (стр. 1949) | todo |  |  |
+| `tune.debug-file-directory` | 3.x (стр. 1950) | todo |  |  |
+| `tune.defaults.purge` | 3.x (стр. 1951) | todo |  |  |
+| `tune.disable-elf-symbols` | 3.x (стр. 1952) | todo |  |  |
+| `tune.disable-fast-forward` | 3.x (стр. 1953) | todo |  |  |
+| `tune.disable-zero-copy-forwarding` | 3.x (стр. 1954) | todo |  |  |
+| `tune.epoll.mask-events` | 3.x (стр. 1955) | todo |  |  |
+| `tune.events.max-events-at-once` | 3.x (стр. 1956) | todo |  |  |
+| `tune.fail-alloc` | 3.x (стр. 1957) | todo |  |  |
+| `tune.fd.edge-triggered` | 3.x (стр. 1958) | todo |  |  |
+| `tune.fd.tables` | 3.x (стр. 1959) | todo |  |  |
+| `tune.h1.be.glitches-threshold` | 3.x (стр. 1960) | todo |  |  |
+| `tune.h1.fe.glitches-threshold` | 3.x (стр. 1961) | todo |  |  |
+| `tune.h1.zero-copy-fwd-recv` | 3.x (стр. 1962) | todo |  |  |
+| `tune.h1.zero-copy-fwd-send` | 3.x (стр. 1963) | todo |  |  |
+| `tune.h2.be.glitches-threshold` | 3.x (стр. 1964) | todo |  |  |
+| `tune.h2.be.initial-window-size` | 3.x (стр. 1965) | todo |  |  |
+| `tune.h2.be.max-concurrent-streams` | 3.x (стр. 1966) | todo |  |  |
+| `tune.h2.be.max-frames-at-once` | 3.x (стр. 1967) | todo |  |  |
+| `tune.h2.be.rxbuf` | 3.x (стр. 1968) | todo |  |  |
+| `tune.h2.fe.enabled` | 3.x (стр. 1969) | todo |  |  |
+| `tune.h2.fe.glitches-threshold` | 3.x (стр. 1970) | todo |  |  |
+| `tune.h2.fe.initial-window-size` | 3.x (стр. 1971) | todo |  |  |
+| `tune.h2.fe.max-concurrent-streams` | 3.x (стр. 1972) | todo |  |  |
+| `tune.h2.fe.max-frames-at-once` | 3.x (стр. 1973) | todo |  |  |
+| `tune.h2.fe.max-rst-at-once` | 3.x (стр. 1974) | todo |  |  |
+| `tune.h2.fe.max-total-streams` | 3.x (стр. 1975) | todo |  |  |
+| `tune.h2.fe.rxbuf` | 3.x (стр. 1976) | todo |  |  |
+| `tune.h2.header-table-size` | 3.x (стр. 1977) | todo |  |  |
+| `tune.h2.initial-window-size` | 3.x (стр. 1978) | todo |  |  |
+| `tune.h2.max-concurrent-streams` | 3.x (стр. 1979) | todo |  |  |
+| `tune.h2.max-frame-size` | 3.x (стр. 1980) | todo |  |  |
+| `tune.h2.zero-copy-fwd-send` | 3.x (стр. 1981) | todo |  |  |
+| `tune.http.cookielen` | 3.x (стр. 1982) | todo |  |  |
+| `tune.http.logurilen` | 3.x (стр. 1983) | todo |  |  |
+| `tune.http.maxhdr` | 3.x (стр. 1984) | todo |  |  |
+| `tune.idle-pool.shared` | 3.x (стр. 1985) | todo |  |  |
+| `tune.idletimer` | 3.x (стр. 1986) | todo |  |  |
+| `tune.lua.bool-sample-conversion` | 3.x (стр. 1987) | todo |  |  |
+| `tune.lua.burst-timeout` | 3.x (стр. 1988) | todo |  |  |
+| `tune.lua.forced-yield` | 3.x (стр. 1989) | todo |  |  |
+| `tune.lua.log.loggers` | 3.x (стр. 1990) | todo |  |  |
+| `tune.lua.log.stderr` | 3.x (стр. 1991) | todo |  |  |
+| `tune.lua.maxmem` | 3.x (стр. 1992) | todo |  |  |
+| `tune.lua.openlibs` | 3.x (стр. 1993) | todo |  |  |
+| `tune.lua.service-timeout` | 3.x (стр. 1994) | todo |  |  |
+| `tune.lua.session-timeout` | 3.x (стр. 1995) | todo |  |  |
+| `tune.lua.task-timeout` | 3.x (стр. 1996) | todo |  |  |
+| `tune.max-checks-per-thread` | 3.x (стр. 1997) | todo |  |  |
+| `tune.maxaccept` | 3.x (стр. 1998) | todo |  |  |
+| `tune.maxpollevents` | 3.x (стр. 1999) | todo |  |  |
+| `tune.maxrewrite` | 3.x (стр. 2000) | todo |  |  |
+| `tune.max-rules-at-once` | 3.x (стр. 2001) | todo |  |  |
+| `tune.memory.hot-size` | 3.x (стр. 2002) | todo |  |  |
+| `tune.pattern.cache-size` | 3.x (стр. 2003) | todo |  |  |
+| `tune.peers.max-updates-at-once` | 3.x (стр. 2004) | todo |  |  |
+| `tune.pipesize` | 3.x (стр. 2005) | todo |  |  |
+| `tune.pool-high-fd-ratio` | 3.x (стр. 2006) | todo |  |  |
+| `tune.pool-low-fd-ratio` | 3.x (стр. 2007) | todo |  |  |
+| `tune.pt.zero-copy-forwarding` | 3.x (стр. 2008) | todo |  |  |
+| `tune.quic.be.cc.cubic-min-losses` | 3.x (стр. 2009) | todo |  |  |
+| `tune.quic.be.cc.hystart` | 3.x (стр. 2010) | todo |  |  |
+| `tune.quic.be.cc.max-frame-loss` | 3.x (стр. 2011) | todo |  |  |
+| `tune.quic.be.cc.max-win-size` | 3.x (стр. 2012) | todo |  |  |
+| `tune.quic.be.cc.reorder-ratio` | 3.x (стр. 2013) | todo |  |  |
+| `tune.quic.be.max-idle-timeout` | 3.x (стр. 2014) | todo |  |  |
+| `tune.quic.be.sec.glitches-threshold` | 3.x (стр. 2015) | todo |  |  |
+| `tune.quic.be.stream.data-ratio` | 3.x (стр. 2016) | todo |  |  |
+| `tune.quic.be.stream.max-concurrent` | 3.x (стр. 2017) | todo |  |  |
+| `tune.quic.be.stream.rxbuf` | 3.x (стр. 2018) | todo |  |  |
+| `tune.quic.be.tx.pacing` | 3.x (стр. 2019) | todo |  |  |
+| `tune.quic.be.tx.udp-gso` | 3.x (стр. 2020) | todo |  |  |
+| `tune.quic.fe.cc.cubic-min-losses` | 3.x (стр. 2021) | todo |  |  |
+| `tune.quic.fe.cc.hystart` | 3.x (стр. 2022) | todo |  |  |
+| `tune.quic.fe.cc.max-frame-loss` | 3.x (стр. 2023) | todo |  |  |
+| `tune.quic.fe.cc.max-win-size` | 3.x (стр. 2024) | todo |  |  |
+| `tune.quic.fe.cc.reorder-ratio` | 3.x (стр. 2025) | todo |  |  |
+| `tune.quic.fe.max-idle-timeout` | 3.x (стр. 2026) | todo |  |  |
+| `tune.quic.fe.sec.glitches-threshold` | 3.x (стр. 2027) | todo |  |  |
+| `tune.quic.fe.sec.retry-threshold` | 3.x (стр. 2028) | todo |  |  |
+| `tune.quic.fe.sock-per-conn` | 3.x (стр. 2029) | todo |  |  |
+| `tune.quic.fe.stream.data-ratio` | 3.x (стр. 2030) | todo |  |  |
+| `tune.quic.fe.stream.max-concurrent` | 3.x (стр. 2031) | todo |  |  |
+| `tune.quic.fe.stream.max-total` | 3.x (стр. 2032) | todo |  |  |
+| `tune.quic.fe.stream.rxbuf` | 3.x (стр. 2033) | todo |  |  |
+| `tune.quic.fe.tx.pacing` | 3.x (стр. 2034) | todo |  |  |
+| `tune.quic.fe.tx.udp-gso` | 3.x (стр. 2035) | todo |  |  |
+| `tune.quic.interop` | 3.x (стр. 2036) | todo |  |  |
+| `tune.quic.listen` | 3.x (стр. 2037) | todo |  |  |
+| `tune.quic.mem.tx-max` | 3.x (стр. 2038) | todo |  |  |
+| `tune.quic.sec.stateless-reset-rate` | 3.x (стр. 2039) | todo |  |  |
+| `tune.quic.zero-copy-fwd-send` | 3.x (стр. 2040) | todo |  |  |
+| `tune.renice.runtime` | 3.x (стр. 2041) | todo |  |  |
+| `tune.renice.startup` | 3.x (стр. 2042) | todo |  |  |
+| `tune.rcvbuf.backend` | 3.x (стр. 2043) | todo |  |  |
+| `tune.rcvbuf.client` | 3.x (стр. 2044) | todo |  |  |
+| `tune.rcvbuf.frontend` | 3.x (стр. 2045) | todo |  |  |
+| `tune.rcvbuf.server` | 3.x (стр. 2046) | todo |  |  |
+| `tune.recv_enough` | 3.x (стр. 2047) | todo |  |  |
+| `tune.ring.queues` | 3.x (стр. 2048) | todo |  |  |
+| `tune.runqueue-depth` | 3.x (стр. 2049) | todo |  |  |
+| `tune.sched.low-latency` | 3.x (стр. 2050) | todo |  |  |
+| `tune.sched.remote-work-budget` | 3.x (стр. 2051) | todo |  |  |
+| `tune.sndbuf.backend` | 3.x (стр. 2052) | todo |  |  |
+| `tune.sndbuf.client` | 3.x (стр. 2053) | todo |  |  |
+| `tune.sndbuf.frontend` | 3.x (стр. 2054) | todo |  |  |
+| `tune.sndbuf.server` | 3.x (стр. 2055) | todo |  |  |
+| `tune.streams-elasticity` | 3.x (стр. 2056) | todo |  |  |
+| `tune.stick-counters` | 3.x (стр. 2057) | todo |  |  |
+| `tune.ssl.cachesize` | 3.x (стр. 2058) | todo |  |  |
+| `tune.ssl.capture-buffer-size` | 3.x (стр. 2059) | todo |  |  |
+| `tune.ssl.capture-cipherlist-size` | 3.x (стр. 2060) | todo |  |  |
+| `tune.ssl.certificate-compression` | 3.x (стр. 2061) | todo |  |  |
+| `tune.ssl.default-dh-param` | 3.x (стр. 2062) | todo |  |  |
+| `tune.ssl.force-private-cache` | 3.x (стр. 2063) | todo |  |  |
+| `tune.ssl.hard-maxrecord` | 3.x (стр. 2064) | todo |  |  |
+| `tune.ssl.keylog` | 3.x (стр. 2065) | todo |  |  |
+| `tune.ssl.keyupdate-rate-limit` | 3.x (стр. 2066) | todo |  |  |
+| `tune.ssl.lifetime` | 3.x (стр. 2067) | todo |  |  |
+| `tune.ssl.maxrecord` | 3.x (стр. 2068) | todo |  |  |
+| `tune.ssl.ssl-ctx-cache-size` | 3.x (стр. 2069) | todo |  |  |
+| `tune.ssl.ocsp-update.maxdelay` | 3.x (стр. 2070) | todo |  |  |
+| `tune.ssl.ocsp-update.mindelay` | 3.x (стр. 2071) | todo |  |  |
+| `tune.takeover-other-tg-connections` | 3.x (стр. 2072) | todo |  |  |
+| `tune.vars.from-map.max` | 3.x (стр. 2073) | todo |  |  |
+| `tune.vars.global-max-size` | 3.x (стр. 2074) | todo |  |  |
+| `tune.vars.proc-max-size` | 3.x (стр. 2075) | todo |  |  |
+| `tune.vars.reqres-max-size` | 3.x (стр. 2076) | todo |  |  |
+| `tune.vars.sess-max-size` | 3.x (стр. 2077) | todo |  |  |
+| `tune.vars.txn-max-size` | 3.x (стр. 2078) | todo |  |  |
+| `tune.zlib.memlevel` | 3.x (стр. 2079) | todo |  |  |
+| `tune.zlib.windowsize` | 3.x (стр. 2080) | todo |  |  |
+| `anonkey` | 3.x (стр. 2083) | todo |  |  |
+| `debug.counters` | 3.x (стр. 2084) | todo |  |  |
+| `force-cfg-parser-pause` | 3.x (стр. 2085) | todo |  |  |
+| `quiet` | 3.x (стр. 2086) | todo |  |  |
+| `warn-blocked-traffic-after` | 3.x (стр. 2087) | todo |  |  |
+| `zero-warning` | 3.x (стр. 2088) | todo |  |  |
+| `httpclient.resolvers.disabled` | 3.x (стр. 2091) | todo |  |  |
+| `httpclient.resolvers.id` | 3.x (стр. 2092) | todo |  |  |
+| `httpclient.resolvers.prefer` | 3.x (стр. 2093) | todo |  |  |
+| `httpclient.retries` | 3.x (стр. 2094) | todo |  |  |
+| `httpclient.ssl.ca-file` | 3.x (стр. 2095) | todo |  |  |
+| `httpclient.ssl.verify` | 3.x (стр. 2096) | todo |  |  |
+| `httpclient.timeout.connect` | 3.x (стр. 2097) | todo |  |  |
+| `close-spread-time` | 3.x (стр. 2393) | todo |  |  |
+| `http-err-codes` | 3.x (стр. 3090) | todo |  |  |
+| `http-fail-codes` | 3.x (стр. 3113) | todo |  |  |
+| `master-worker` | 3.x (стр. 3325) | todo |  |  |
+| `ocsp-update.timeout` | 3.x (стр. 3416) | todo |  |  |
+| `set-var-fmt` | 3.x (стр. 3561) | todo |  |  |
+| `setcap` | 3.x (стр. 3578) | n/a | нет | Linux capabilities — ОС-специфика |
+| `shm-stats-file` | 3.x (стр. 3609) | replaced | crates/uniproxy-stats: счётчики в памяти процесса, /metrics | статистика не разделяется через общую память между процессами |
+| `shm-stats-file-max-objects` | 3.x (стр. 3625) | todo |  |  |
+| `ssl-passphrase-cmd` | 3.x (стр. 3813) | n/a | нет (TLS на rustls) | команда пароля для ключа OpenSSL — не применимо, пока ключи без пароля |
+| `ssl-load-extra-del-ext` | 3.x (стр. 3873) | todo |  |  |
+| `ssl-load-extra-files` | 3.x (стр. 3887) | todo |  |  |
+| `stats calculate-max-counters` | 3.x (стр. 3994) | todo |  |  |
+| `stats maxconn` | 3.x (стр. 3999) | n/a | нет | относится к сокету статистики, которого нет |
+| `stats socket` | 3.x (стр. 4003) | replaced | listen.admin -> crates/uniproxy-http/src/admin.rs: /metrics, /stats.json, /stats.csv, /healthz; тест admin_metrics_count_proxied_requests | сокета нет, вместо него HTTP-эндпоинт на отдельном порту; без аутентификации и без команд управления |
+| `stats timeout` | 3.x (стр. 4014) | n/a | нет | относится к сокету статистики, которого нет (см. listen.admin) |
+| `stress-level` | 3.x (стр. 4024) | todo |  |  |
+| `thread-group` | 3.x (стр. 4038) | todo |  |  |
+| `thread-groups` | 3.x (стр. 4049) | todo |  |  |
+| `thread-hard-limit` | 3.x (стр. 4058) | todo |  |  |
+| `wurfl-patch-file` | 3.x (стр. 4205) | n/a | нет | WURFL — проприетарная библиотека определения устройств; вне scope |
+| `tune.glitches.kill.cpu-usage` | 3.x (стр. 4741) | todo |  |  |
+| `tune.h2.log-errors` | 3.x (стр. 5072) | todo |  |  |
+| `tune.listener.default-shards` | 3.x (стр. 5175) | todo |  |  |
+| `tune.listener.multi-queue` | 3.x (стр. 5200) | todo |  |  |
+| `tune.notsent-lowat.client` | 3.x (стр. 5472) | todo |  |  |
+| `tune.notsent-lowat.server` | 3.x (стр. 5473) | todo |  |  |
+| `tune.ssl.ktls-unsafe` | 3.x (стр. 6074) | todo |  |  |
+| `quick-exit` | 3.x (стр. 6265) | todo |  |  |
+
+## Ключевые слова proxy (4.1 / 4.2)
+
+Раздел HAProxy: 4.1, 4.2. Ключ категории: `proxy`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `acl` | 4.1 (стр. 6550) | todo |  |  |
+| `backlog` | 4.1 (стр. 6551) | todo |  |  |
+| `balance` | 4.1 (стр. 6552) | partial | route.balance, tcp.balance -> crates/uniproxy-core/src/lb.rs (Algo); тест round_robin_respects_weights | round-robin, least-conn, random, source, first; uri и header:<имя> не реализованы |
+| `be-unpublished` | 4.1 (стр. 6553) | todo |  |  |
+| `bind` | 4.1 (стр. 6554) | partial | listen.http, listen.https, tcp[].listen; тест proxies_tcp_end_to_end | адрес без опций bind; опции см. раздел bind |
+| `capture cookie` | 4.1 (стр. 6555) | todo |  |  |
+| `capture request header` | 4.1 (стр. 6556) | todo |  |  |
+| `capture response header` | 4.1 (стр. 6557) | todo |  |  |
+| `clitcpka-cnt` | 4.1 (стр. 6558) | todo |  |  |
+| `clitcpka-idle` | 4.1 (стр. 6559) | todo |  |  |
+| `clitcpka-intvl` | 4.1 (стр. 6560) | todo |  |  |
+| `compression` | 4.1 (стр. 6561) | todo |  |  |
+| `cookie` | 4.1 (стр. 6562) | todo |  |  |
+| `crt` | 4.1 (стр. 6563) | todo |  |  |
+| `declare capture` | 4.1 (стр. 6564) | todo |  |  |
+| `decompression` | 4.1 (стр. 6565) | todo |  |  |
+| `default-server` | 4.1 (стр. 6566) | todo |  |  |
+| `default_backend` | 4.1 (стр. 6567) | partial | короткая форма to: -> маршрут path /*; тест shorthand_to_becomes_one_catch_all_route_with_defaults_filled | аналог через catch-all маршрут, отдельного ключа нет |
+| `description` | 4.1 (стр. 6568) | todo |  |  |
+| `disabled` | 4.1 (стр. 6569) | todo |  |  |
+| `email-alert from` | 4.1 (стр. 6570) | todo |  |  |
+| `email-alert level` | 4.1 (стр. 6571) | todo |  |  |
+| `email-alert mailers` | 4.1 (стр. 6572) | todo |  |  |
+| `email-alert myhostname` | 4.1 (стр. 6573) | todo |  |  |
+| `email-alert to` | 4.1 (стр. 6574) | todo |  |  |
+| `enabled` | 4.1 (стр. 6575) | todo |  |  |
+| `errorfile` | 4.1 (стр. 6576) | todo |  |  |
+| `errorfiles` | 4.1 (стр. 6577) | todo |  |  |
+| `errorloc` | 4.1 (стр. 6578) | todo |  |  |
+| `errorloc302` | 4.1 (стр. 6579) | todo |  |  |
+| `errorloc303` | 4.1 (стр. 6581) | todo |  |  |
+| `error-log-format` | 4.1 (стр. 6582) | todo |  |  |
+| `external-check command` | 4.1 (стр. 6583) | todo |  |  |
+| `external-check path` | 4.1 (стр. 6584) | todo |  |  |
+| `force-persist` | 4.1 (стр. 6585) | todo |  |  |
+| `force-be-switch` | 4.1 (стр. 6586) | todo |  |  |
+| `filter` | 4.1 (стр. 6587) | todo |  |  |
+| `filter-config` | 4.1 (стр. 6588) | todo |  |  |
+| `filter-disable` | 4.1 (стр. 6589) | todo |  |  |
+| `filter-enable` | 4.1 (стр. 6590) | todo |  |  |
+| `filter-sequence` | 4.1 (стр. 6591) | todo |  |  |
+| `fullconn` | 4.1 (стр. 6592) | todo |  |  |
+| `guid` | 4.1 (стр. 6593) | todo |  |  |
+| `hash-balance-factor` | 4.1 (стр. 6594) | todo |  |  |
+| `hash-preserve-affinity` | 4.1 (стр. 6595) | todo |  |  |
+| `hash-type` | 4.1 (стр. 6596) | todo |  |  |
+| `http-after-response` | 4.1 (стр. 6597) | todo |  |  |
+| `http-check comment` | 4.1 (стр. 6598) | todo |  |  |
+| `http-check connect` | 4.1 (стр. 6599) | partial | health.path (GET) -> crates/uniproxy-core/src/health.rs; тест http_check_500_goes_down_and_200_stays_up | без comment, ssl и expect |
+| `http-check disable-on-404` | 4.1 (стр. 6600) | todo |  |  |
+| `http-check expect` | 4.1 (стр. 6601) | todo |  |  |
+| `http-check send` | 4.1 (стр. 6602) | todo |  |  |
+| `http-check send-state` | 4.1 (стр. 6603) | todo |  |  |
+| `http-check set-var` | 4.1 (стр. 6604) | todo |  |  |
+| `http-check unset-var` | 4.1 (стр. 6605) | todo |  |  |
+| `http-error` | 4.1 (стр. 6606) | todo |  |  |
+| `http-request` | 4.1 (стр. 6607) | partial | routes[].redirect, routes[].headers.set/remove -> crates/uniproxy-http/src/head.rs; тест redirect_route_answers_without_backend | правила http-request как список действий не реализованы |
+| `http-response` | 4.1 (стр. 6608) | todo |  |  |
+| `http-reuse` | 4.1 (стр. 6609) | partial | crates/uniproxy-http/src/pool.rs: повторное использование для запросов без тела; тест get_with_keepalive_reuses_one_backend_connection | режим фиксированный, настройки нет |
+| `http-send-name-header` | 4.1 (стр. 6610) | todo |  |  |
+| `id` | 4.1 (стр. 6611) | todo |  |  |
+| `ignore-persist` | 4.1 (стр. 6612) | todo |  |  |
+| `load-server-state-from-file` | 4.1 (стр. 6613) | todo |  |  |
+| `log` | 4.1 (стр. 6614) | partial | log.access (глобально) -> crates/uniproxy-log; тест access_log_records_each_request_and_escapes_paths | общий лог, без per-proxy цели |
+| `log-format` | 4.1 (стр. 6615) | todo |  |  |
+| `log-format-sd` | 4.1 (стр. 6616) | todo |  |  |
+| `log-tag` | 4.1 (стр. 6617) | todo |  |  |
+| `log-steps` | 4.1 (стр. 6618) | todo |  |  |
+| `max-keep-alive-queue` | 4.1 (стр. 6619) | todo |  |  |
+| `max-session-srv-conns` | 4.1 (стр. 6620) | todo |  |  |
+| `maxconn` | 4.1 (стр. 6621) | partial | tcp[].max_connections; тест max_connections_rejects_excess | только для TCP-listener |
+| `mode` | 4.1 (стр. 6622) | partial | две секции: sites (HTTP) и tcp (TCP) | режим задаётся секцией, а не ключом mode |
+| `monitor fail` | 4.1 (стр. 6623) | todo |  |  |
+| `monitor-uri` | 4.1 (стр. 6624) | replaced | listen.admin -> /healthz в crates/uniproxy-http/src/admin.rs | отдельный эндпоинт на admin-порту, а не на сайте |
+| `option abortonclose` | 4.1 (стр. 6625) | todo |  |  |
+| `option allbackups` | 4.1 (стр. 6626) | todo |  |  |
+| `option checkcache` | 4.1 (стр. 6627) | todo |  |  |
+| `option clitcpka` | 4.1 (стр. 6628) | todo |  |  |
+| `option contstats` | 4.1 (стр. 6629) | todo |  |  |
+| `option disable-h2-upgrade` | 4.1 (стр. 6630) | todo |  |  |
+| `option dontlog-normal` | 4.1 (стр. 6631) | todo |  |  |
+| `option dontlognull` | 4.1 (стр. 6632) | todo |  |  |
+| `option external-check` | 4.1 (стр. 6634) | todo |  |  |
+| `option forwardfor` | 4.1 (стр. 6635) | done | crates/uniproxy-http/src/head.rs (X-Forwarded-For всегда); тест hop_by_hop_and_spoofed_forwarding_headers_are_dropped | включено всегда, отключить нельзя; подменённый клиентом заголовок перезаписывается |
+| `option forwarded` | 4.1 (стр. 6636) | todo |  |  |
+| `option h1-case-adjust-bogus-client` | 4.1 (стр. 6637) | todo |  |  |
+| `option h1-case-adjust-bogus-server` | 4.1 (стр. 6638) | todo |  |  |
+| `option http-buffer-request` | 4.1 (стр. 6639) | todo |  |  |
+| `option http-drop-request-trailers` | 4.1 (стр. 6640) | todo |  |  |
+| `option http-drop-response-trailers` | 4.1 (стр. 6641) | todo |  |  |
+| `option http-ignore-probes` | 4.1 (стр. 6642) | todo |  |  |
+| `option http-keep-alive` | 4.1 (стр. 6643) | done | keep-alive на обеих сторонах (crates/uniproxy-http/src/conn.rs, pool.rs); тест get_with_keepalive_reuses_one_backend_connection | включено всегда |
+| `option http-no-delay` | 4.1 (стр. 6644) | todo |  |  |
+| `option http-pretend-keepalive` | 4.1 (стр. 6645) | todo |  |  |
+| `option http-restrict-req-hdr-names` | 4.1 (стр. 6646) | todo |  |  |
+| `option http-server-close` | 4.1 (стр. 6647) | todo |  |  |
+| `option http-use-proxy-header` | 4.1 (стр. 6648) | todo |  |  |
+| `option httpchk` | 4.1 (стр. 6649) | partial | health.path -> crates/uniproxy-core/src/health.rs (GET, статус 2xx/3xx); тест http_check_500_goes_down_and_200_stays_up | нет expect, send и настройки метода |
+| `option httpclose` | 4.1 (стр. 6650) | todo |  |  |
+| `option httplog` | 4.1 (стр. 6651) | partial | log.format: default -> crates/uniproxy-log/src/access.rs; тест default_layout_is_exact | фиксированный формат, а не log-format |
+| `option httpslog` | 4.1 (стр. 6652) | todo |  |  |
+| `option idle-close-on-response` | 4.1 (стр. 6653) | todo |  |  |
+| `option independent-streams` | 4.1 (стр. 6654) | todo |  |  |
+| `option ldap-check` | 4.1 (стр. 6655) | todo |  |  |
+| `option log-health-checks` | 4.1 (стр. 6656) | todo |  |  |
+| `option log-separate-errors` | 4.1 (стр. 6657) | todo |  |  |
+| `option logasap` | 4.1 (стр. 6658) | todo |  |  |
+| `option mysql-check` | 4.1 (стр. 6659) | todo |  |  |
+| `option nolinger` | 4.1 (стр. 6660) | todo |  |  |
+| `option originalto` | 4.1 (стр. 6661) | todo |  |  |
+| `option persist` | 4.1 (стр. 6662) | todo |  |  |
+| `option pgsql-check` | 4.1 (стр. 6663) | todo |  |  |
+| `option prefer-last-server` | 4.1 (стр. 6664) | todo |  |  |
+| `option redispatch` | 4.1 (стр. 6665) | todo |  |  |
+| `option redis-check` | 4.1 (стр. 6666) | todo |  |  |
+| `option smtpchk` | 4.1 (стр. 6667) | todo |  |  |
+| `option socket-stats` | 4.1 (стр. 6668) | todo |  |  |
+| `option splice-auto` | 4.1 (стр. 6669) | n/a | crates/uniproxy-core/src/pipe.rs: user-space копирование | splice(2) — Linux-специфика |
+| `option splice-request` | 4.1 (стр. 6670) | n/a | crates/uniproxy-core/src/pipe.rs: user-space копирование | splice(2) — Linux-специфика |
+| `option splice-response` | 4.1 (стр. 6671) | n/a | crates/uniproxy-core/src/pipe.rs: user-space копирование | splice(2) — Linux-специфика |
+| `option spop-check` | 4.1 (стр. 6672) | todo |  |  |
+| `option srvtcpka` | 4.1 (стр. 6673) | todo |  |  |
+| `option ssl-hello-chk` | 4.1 (стр. 6674) | todo |  |  |
+| `option tcp-check` | 4.1 (стр. 6676) | partial | health (TCP connect) -> crates/uniproxy-core/src/health.rs; тест server_goes_down_after_fall_failures | только проверка соединения, без send и expect |
+| `option tcp-smart-accept` | 4.1 (стр. 6677) | todo |  |  |
+| `option tcp-smart-connect` | 4.1 (стр. 6678) | todo |  |  |
+| `option tcpka` | 4.1 (стр. 6679) | todo |  |  |
+| `option tcplog` | 4.1 (стр. 6680) | todo |  |  |
+| `option use-small-buffers` | 4.1 (стр. 6681) | todo |  |  |
+| `persist rdp-cookie` | 4.1 (стр. 6682) | todo |  |  |
+| `quic-initial` | 4.1 (стр. 6683) | todo |  |  |
+| `rate-limit sessions` | 4.1 (стр. 6684) | partial | sites[].rate_limit -> crates/uniproxy-stick/src/limit.rs; тест rate_limit_answers_429_with_retry_after | ограничивается число запросов, а не сессий; ответ 429 с Retry-After |
+| `redirect` | 4.1 (стр. 6685) | partial | routes[].redirect {to, code} -> crates/uniproxy-http/src/service.rs; тест redirect_route_answers_without_backend | только абсолютный to с кодом 301/302/303/307/308; формы scheme и prefix нет |
+| `retries` | 4.1 (стр. 6687) | partial | tcp[].retries; тест retries_on_dead_backend; для HTTP фиксированно 3 (crates/uniproxy-http/src/conn.rs) | для HTTP не настраивается; повторы только при сбое соединения |
+| `retry-on` | 4.1 (стр. 6688) | todo |  |  |
+| `server` | 4.1 (стр. 6689) | partial | sites[].routes[].to, tcp[].to; тест single_backend_scalar_and_object_forms | адреса, weight, backup; опции server не реализованы |
+| `server-state-file-name` | 4.1 (стр. 6690) | todo |  |  |
+| `server-template` | 4.1 (стр. 6691) | todo |  |  |
+| `source` | 4.1 (стр. 6692) | todo |  |  |
+| `srvtcpka-cnt` | 4.1 (стр. 6693) | todo |  |  |
+| `srvtcpka-idle` | 4.1 (стр. 6694) | todo |  |  |
+| `srvtcpka-intvl` | 4.1 (стр. 6695) | todo |  |  |
+| `stats admin` | 4.1 (стр. 6696) | todo |  |  |
+| `stats auth` | 4.1 (стр. 6697) | todo |  |  |
+| `stats enable` | 4.1 (стр. 6698) | todo |  |  |
+| `stats hide-version` | 4.1 (стр. 6699) | todo |  |  |
+| `stats http-request` | 4.1 (стр. 6700) | todo |  |  |
+| `stats realm` | 4.1 (стр. 6701) | todo |  |  |
+| `stats refresh` | 4.1 (стр. 6702) | todo |  |  |
+| `stats scope` | 4.1 (стр. 6703) | todo |  |  |
+| `stats show-desc` | 4.1 (стр. 6704) | todo |  |  |
+| `stats show-legends` | 4.1 (стр. 6705) | todo |  |  |
+| `stats show-node` | 4.1 (стр. 6706) | todo |  |  |
+| `stats show-version` | 4.1 (стр. 6707) | todo |  |  |
+| `stats uri` | 4.1 (стр. 6708) | todo |  |  |
+| `stick match` | 4.1 (стр. 6710) | todo |  |  |
+| `stick on` | 4.1 (стр. 6711) | todo |  |  |
+| `stick store-request` | 4.1 (стр. 6712) | todo |  |  |
+| `stick store-response` | 4.1 (стр. 6713) | todo |  |  |
+| `stick-table` | 4.1 (стр. 6714) | partial | crates/uniproxy-stick/src/table.rs (шардированная таблица); тест lookup_replaces_expired_entry_with_fresh_state | внутренняя таблица для rate_limit; в конфиге её нельзя объявить |
+| `tcp-check comment` | 4.1 (стр. 6715) | todo |  |  |
+| `tcp-check connect` | 4.1 (стр. 6716) | done | health (TCP connect) -> crates/uniproxy-core/src/health.rs; тест server_goes_down_after_fall_failures | проверка соединения; send и expect не реализованы |
+| `tcp-check expect` | 4.1 (стр. 6717) | todo |  |  |
+| `tcp-check send` | 4.1 (стр. 6718) | todo |  |  |
+| `tcp-check send-lf` | 4.1 (стр. 6719) | todo |  |  |
+| `tcp-check send-binary` | 4.1 (стр. 6720) | todo |  |  |
+| `tcp-check send-binary-lf` | 4.1 (стр. 6721) | todo |  |  |
+| `tcp-check set-var` | 4.1 (стр. 6722) | todo |  |  |
+| `tcp-check unset-var` | 4.1 (стр. 6723) | todo |  |  |
+| `tcp-request connection` | 4.1 (стр. 6724) | partial | tcp[].accept_proxy, tcp[].max_connections; тест accept_proxy_header_is_consumed_and_its_addresses_forwarded | правил tcp-request connection нет, только accept-proxy и лимит |
+| `tcp-request content` | 4.1 (стр. 6725) | todo |  |  |
+| `tcp-request inspect-delay` | 4.1 (стр. 6726) | todo |  |  |
+| `tcp-request session` | 4.1 (стр. 6727) | todo |  |  |
+| `tcp-response content` | 4.1 (стр. 6728) | todo |  |  |
+| `tcp-response inspect-delay` | 4.1 (стр. 6729) | todo |  |  |
+| `timeout check` | 4.1 (стр. 6730) | done | health.timeout -> crates/uniproxy-core/src/health.rs; тест unreachable_server_times_out_and_goes_down | таймаут проверки задаётся health.timeout |
+| `timeout client` | 4.1 (стр. 6731) | partial | tcp[].timeouts.idle -> crates/uniproxy-core/src/pipe.rs; тест idle_timeout_closes_silent_connection | единый idle, без отдельного client-таймаута |
+| `timeout client-fin` | 4.1 (стр. 6732) | todo |  |  |
+| `timeout client-hs` | 4.1 (стр. 6733) | todo |  |  |
+| `timeout connect` | 4.1 (стр. 6734) | partial | routes[].timeouts.connect, tcp[].timeouts.connect; тест retries_on_dead_backend | есть для HTTP и TCP; отдельной проверки на HTTP-маршруте нет |
+| `timeout http-keep-alive` | 4.1 (стр. 6735) | partial | HttpOptions.keepalive_timeout = 60 с; тест idle_keepalive_client_is_closed_silently | фиксированные 60 с, не настраивается |
+| `timeout http-request` | 4.1 (стр. 6736) | partial | HttpOptions.head_timeout = 10 с; тест oversized_head_is_431_and_slow_head_is_408 | фиксированные 10 с, не настраивается |
+| `timeout queue` | 4.1 (стр. 6737) | todo |  |  |
+| `timeout server` | 4.1 (стр. 6738) | partial | routes[].timeouts.request (чтение заголовков ответа) и idle; crates/uniproxy-http/src/conn.rs | не отдельный server-таймаут на тело; тестов нет |
+| `timeout server-fin` | 4.1 (стр. 6739) | todo |  |  |
+| `timeout tarpit` | 4.1 (стр. 6740) | todo |  |  |
+| `timeout tunnel` | 4.1 (стр. 6741) | todo |  |  |
+| `unique-id-format` | 4.1 (стр. 6742) | todo |  |  |
+| `unique-id-header` | 4.1 (стр. 6743) | todo |  |  |
+| `use_backend` | 4.1 (стр. 6744) | partial | routes[] с matcher-ами (path, methods, header, query) -> crates/uniproxy-route; тест first_matching_route_in_config_order_wins | условий на ACL нет, только простые matcher-ы |
+| `use-fcgi-app` | 4.1 (стр. 6745) | todo |  |  |
+| `use-server` | 4.1 (стр. 6746) | todo |  |  |
+| `dynamic-cookie-key` | 4.2 (стр. 8147) | todo |  |  |
+| `http-check set-var-fmt` | 4.2 (стр. 9574) | todo |  |  |
+| `option accept-invalid-http-request` | 4.2 (стр. 10708) | replaced | crates/uniproxy-h1: строгий парсер; тест smuggling_attempts_are_rejected_before_reaching_the_backend | нарушения отвергаются всегда |
+| `option accept-invalid-http-response` | 4.2 (стр. 10716) | replaced | crates/uniproxy-h1: строгий парсер ответов | нарушения отвергаются всегда |
+| `option accept-unsafe-violations-in-http-request` | 4.2 (стр. 10724) | replaced | crates/uniproxy-h1: строгий парсер | небезопасные нарушения не принимаются |
+| `option accept-unsafe-violations-in-http-response` | 4.2 (стр. 10802) | replaced | crates/uniproxy-h1: строгий парсер ответов | небезопасные нарушения не принимаются |
+| `ssl-f-use` | 4.2 (стр. 13780) | todo |  |  |
+| `stats show-modules` | 4.2 (стр. 14192) | todo |  |  |
+| `tcp-check set-var-fmt` | 4.2 (стр. 14979) | todo |  |  |
+
+## Действия правил (4.3 / 4.4)
+
+Раздел HAProxy: 4.3, 4.4. Ключ категории: `action`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `accept` | 4.3: QUIC Ini, TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt (стр. 16179) | todo |  |  |
+| `add-acl` | 4.3: HTTP Req, HTTP Res (стр. 16180) | todo |  |  |
+| `add-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16181) | todo |  |  |
+| `add-headers-bin` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16182) | todo |  |  |
+| `allow` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16183) | todo |  |  |
+| `attach-srv` | 4.3: TCP RqSes (стр. 16184) | todo |  |  |
+| `auth` | 4.3: HTTP Req (стр. 16185) | todo |  |  |
+| `cache-store` | 4.3: HTTP Res (стр. 16186) | todo |  |  |
+| `cache-use` | 4.3: HTTP Req (стр. 16187) | todo |  |  |
+| `capture` | 4.3: TCP RqCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16188) | todo |  |  |
+| `close` | 4.3: TCP RsCnt (стр. 16189) | todo |  |  |
+| `del-acl` | 4.3: HTTP Req, HTTP Res (стр. 16190) | todo |  |  |
+| `del-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16191) | partial | routes[].headers.remove, crates/uniproxy-http/src/head.rs | только запрос на бэкенд; тестов end-to-end нет |
+| `del-headers-bin` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16192) | todo |  |  |
+| `del-map` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16193) | todo |  |  |
+| `deny` | 4.3: HTTP Req, HTTP Res (стр. 16194) | todo |  |  |
+| `dgram-drop` | 4.3: QUIC Ini (стр. 16195) | todo |  |  |
+| `disable-l7-retry` | 4.3: HTTP Req (стр. 16196) | todo |  |  |
+| `do-log` | 4.3: QUIC Ini, TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16197) | todo |  |  |
+| `do-ocsp-request` | 4.3: TCP RqCnt, HTTP Req (стр. 16198) | todo |  |  |
+| `do-resolve` | 4.3: TCP RqCnt, HTTP Req (стр. 16199) | todo |  |  |
+| `early-hint` | 4.3: HTTP Req (стр. 16200) | todo |  |  |
+| `expect-netscaler-cip` | 4.3: TCP RqCon (стр. 16201) | n/a | нет | протокол NetScaler Client IP (проприетарный Citrix) — вне scope |
+| `expect-proxy` | 4.3: TCP RqCon (стр. 16202) | partial | tcp[].accept_proxy; тест accept_proxy_header_is_consumed_and_its_addresses_forwarded | только TCP-listener |
+| `normalize-uri` | 4.3: HTTP Req (стр. 16203) | todo |  |  |
+| `pause` | 4.3: HTTP Req, HTTP Res (стр. 16204) | todo |  |  |
+| `redirect` | 4.3: HTTP Req, HTTP Res (стр. 16205) | partial | routes[].redirect; тест redirect_route_answers_without_backend | только redirect location с кодом; scheme и prefix нет |
+| `reject` | 4.3: QUIC Ini, TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req (стр. 16206) | todo |  |  |
+| `replace-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16207) | todo |  |  |
+| `replace-path` | 4.3: HTTP Req (стр. 16208) | todo |  |  |
+| `replace-pathq` | 4.3: HTTP Req (стр. 16209) | todo |  |  |
+| `replace-uri` | 4.3: HTTP Req (стр. 16210) | todo |  |  |
+| `replace-value` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16211) | todo |  |  |
+| `return` | 4.3: HTTP Req, HTTP Res (стр. 16212) | todo |  |  |
+| `sc-add-gpc` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16213) | todo |  |  |
+| `sc-inc-gpc` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16215) | todo |  |  |
+| `sc-inc-gpc0` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16216) | todo |  |  |
+| `sc-inc-gpc1` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16217) | todo |  |  |
+| `sc-set-gpt` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16218) | todo |  |  |
+| `sc-set-gpt0` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16219) | todo |  |  |
+| `send-retry` | 4.3: QUIC Ini (стр. 16220) | todo |  |  |
+| `send-spoe-group` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16221) | todo |  |  |
+| `set-bandwidth-limit` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16222) | todo |  |  |
+| `set-bc-mark` | 4.3: TCP RqCnt, HTTP Req (стр. 16223) | n/a | нет | SO_MARK — Linux-специфика |
+| `set-bc-tos` | 4.3: TCP RqCnt, HTTP Req (стр. 16224) | n/a | нет | IP ToS — ОС-специфика |
+| `set-dst` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req (стр. 16225) | todo |  |  |
+| `set-dst-port` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req (стр. 16226) | todo |  |  |
+| `set-fc-mark` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16227) | n/a | нет | SO_MARK — Linux-специфика |
+| `set-fc-tos` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16228) | n/a | нет | IP ToS — ОС-специфика |
+| `set-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16229) | partial | routes[].headers.set (только запрос на бэкенд), crates/uniproxy-http/src/head.rs | нет тестов end-to-end; правил для ответа нет |
+| `set-headers-bin` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16230) | todo |  |  |
+| `set-log-level` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16231) | todo |  |  |
+| `set-map` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16232) | todo |  |  |
+| `set-mark` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16233) | n/a | нет | SO_MARK — Linux-специфика (netfilter) |
+| `set-method` | 4.3: HTTP Req (стр. 16234) | todo |  |  |
+| `set-nice` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16235) | n/a | нет | nice приоритет процесса — ОС-специфика |
+| `set-path` | 4.3: HTTP Req (стр. 16236) | todo |  |  |
+| `set-pathq` | 4.3: HTTP Req (стр. 16237) | todo |  |  |
+| `set-priority-class` | 4.3: TCP RqCnt, HTTP Req (стр. 16238) | n/a | нет | приоритеты QoS — Linux-специфика |
+| `set-priority-offset` | 4.3: TCP RqCnt, HTTP Req (стр. 16239) | n/a | нет | приоритеты QoS — Linux-специфика |
+| `set-query` | 4.3: HTTP Req (стр. 16241) | todo |  |  |
+| `set-retries` | 4.3: TCP RqCnt, HTTP Req (стр. 16242) | todo |  |  |
+| `set-src` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req (стр. 16243) | todo |  |  |
+| `set-src-port` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req (стр. 16244) | todo |  |  |
+| `set-status` | 4.3: HTTP Res, HTTP Aft (стр. 16245) | todo |  |  |
+| `set-timeout` | 4.3: HTTP Req, HTTP Res (стр. 16246) | todo |  |  |
+| `set-tos` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16247) | n/a | нет | IP ToS/DSCP — ОС-специфика |
+| `set-uri` | 4.3: HTTP Req (стр. 16248) | todo |  |  |
+| `set-var` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16249) | todo |  |  |
+| `set-var-fmt` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16250) | todo |  |  |
+| `set-vars-from-map` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16251) | todo |  |  |
+| `silent-drop` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16252) | todo |  |  |
+| `strict-mode` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16253) | replaced | crates/uniproxy-h1: строгий парсер всегда включён | переключателя нет, строгость по умолчанию |
+| `switch-mode` | 4.3: TCP RqCnt (стр. 16254) | todo |  |  |
+| `tarpit` | 4.3: HTTP Req (стр. 16255) | todo |  |  |
+| `track-sc0` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req, HTTP Res (стр. 16256) | todo |  |  |
+| `track-sc1` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req, HTTP Res (стр. 16257) | todo |  |  |
+| `track-sc2` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req, HTTP Res (стр. 16258) | todo |  |  |
+| `unset-var` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16259) | todo |  |  |
+| `use-service` | 4.3: TCP RqCnt, HTTP Req (стр. 16260) | todo |  |  |
+| `wait-for-body` | 4.3: HTTP Req, HTTP Res (стр. 16261) | todo |  |  |
+| `wait-for-handshake` | 4.3: HTTP Req (стр. 16262) | todo |  |  |
+
+## Опции bind (5.1)
+
+Раздел HAProxy: 5.1. Ключ категории: `bind`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `accept-netscaler-cip` | 5.1 (стр. 18148) | n/a | нет | протокол NetScaler (проприетарный Citrix) — вне scope |
+| `accept-proxy` | 5.1 (стр. 18162) | partial | tcp[].accept_proxy -> crates/uniproxy-core/src/proxy_protocol.rs; тест accept_proxy_header_is_consumed_and_its_addresses_forwarded | только для TCP-listener; HTTP-listener не принимает PROXY |
+| `allow-0rtt` | 5.1 (стр. 18176) | todo |  |  |
+| `alpn` | 5.1 (стр. 18187) | partial | crates/uniproxy-tls: ALPN; тест alpn_http11_is_negotiated_when_only_it_is_offered | движок умеет h2 и http/1.1, сервер предлагает только http/1.1 |
+| `backlog` | 5.1 (стр. 18220) | todo |  |  |
+| `ca-file` | 5.1 (стр. 18224) | todo |  |  |
+| `ca-ignore-err` | 5.1 (стр. 18238) | todo |  |  |
+| `ca-sign-file` | 5.1 (стр. 18249) | todo |  |  |
+| `ca-sign-pass` | 5.1 (стр. 18256) | todo |  |  |
+| `ca-verify-file` | 5.1 (стр. 18262) | todo |  |  |
+| `cc` | 5.1 (стр. 18269) | todo |  |  |
+| `ciphers` | 5.1 (стр. 18288) | todo |  |  |
+| `ciphersuites` | 5.1 (стр. 18298) | todo |  |  |
+| `client-sigalgs` | 5.1 (стр. 18324) | todo |  |  |
+| `crl-file` | 5.1 (стр. 18331) | todo |  |  |
+| `crt` | 5.1 (стр. 18337) | partial | sites[].tls: {cert, key}; тест sni_selects_the_exact_name_certificate | один сертификат с ключом на сайт; crt-list и каталоги нет |
+| `crt-ignore-err` | 5.1 (стр. 18426) | todo |  |  |
+| `crt-list` | 5.1 (стр. 18437) | todo |  |  |
+| `default-crt` | 5.1 (стр. 18558) | todo |  |  |
+| `curves` | 5.1 (стр. 18583) | todo |  |  |
+| `defer-accept` | 5.1 (стр. 18591) | todo |  |  |
+| `ecdhe` | 5.1 (стр. 18604) | replaced | crates/uniproxy-tls: ECDHE выбирает rustls | опция кривой не нужна при фиксированном наборе rustls |
+| `ech` | 5.1 (стр. 18609) | todo |  |  |
+| `expose-fd listeners` | 5.1 (стр. 18639) | todo |  |  |
+| `force-sslv3` | 5.1 (стр. 18646) | todo |  |  |
+| `force-tlsv10` | 5.1 (стр. 18652) | todo |  |  |
+| `force-tlsv11` | 5.1 (стр. 18657) | todo |  |  |
+| `force-tlsv12` | 5.1 (стр. 18662) | todo |  |  |
+| `force-tlsv13` | 5.1 (стр. 18667) | todo |  |  |
+| `generate-certificates` | 5.1 (стр. 18672) | todo |  |  |
+| `gid` | 5.1 (стр. 18694) | todo |  |  |
+| `group` | 5.1 (стр. 18701) | todo |  |  |
+| `guid-prefix` | 5.1 (стр. 18708) | todo |  |  |
+| `http-hardening` | 5.1 (стр. 18715) | replaced | crates/uniproxy-h1: строгий парсер | настраиваемой жёсткости нет, строгость по умолчанию |
+| `id` | 5.1 (стр. 18724) | todo |  |  |
+| `idle-ping` | 5.1 (стр. 18730) | todo |  |  |
+| `interface` | 5.1 (стр. 18746) | n/a | нет | SO_BINDTODEVICE — Linux-специфика |
+| `ktls` | 5.1 (стр. 18760) | n/a | нет | kTLS — ОС-специфика |
+| `label` | 5.1 (стр. 18767) | todo |  |  |
+| `level` | 5.1 (стр. 18771) | todo |  |  |
+| `maxconn` | 5.1 (стр. 18784) | todo |  |  |
+| `mode` | 5.1 (стр. 18793) | todo |  |  |
+| `mss` | 5.1 (стр. 18799) | todo |  |  |
+| `name` | 5.1 (стр. 18812) | todo |  |  |
+| `namespace` | 5.1 (стр. 18816) | n/a | нет | сетевые пространства имён Linux — вне scope |
+| `nbconn` | 5.1 (стр. 18822) | todo |  |  |
+| `nice` | 5.1 (стр. 18832) | todo |  |  |
+| `no-alpn` | 5.1 (стр. 18845) | todo |  |  |
+| `no-ca-names` | 5.1 (стр. 18855) | todo |  |  |
+| `no-sslv3` | 5.1 (стр. 18860) | replaced | crates/uniproxy-tls/src/server.rs: TLS 1.2 и 1.3 только (rustls) | SSLv3 не поддерживается никогда |
+| `no-strict-sni` | 5.1 (стр. 18868) | todo |  |  |
+| `no-tls-tickets` | 5.1 (стр. 18875) | todo |  |  |
+| `no-tlsv10` | 5.1 (стр. 18885) | replaced | crates/uniproxy-tls/src/server.rs: TLS 1.2 и 1.3 только | TLS 1.0 не поддерживается |
+| `no-tlsv11` | 5.1 (стр. 18893) | replaced | crates/uniproxy-tls/src/server.rs: TLS 1.2 и 1.3 только | TLS 1.1 не поддерживается |
+| `no-tlsv12` | 5.1 (стр. 18901) | todo |  |  |
+| `no-tlsv13` | 5.1 (стр. 18909) | todo |  |  |
+| `npn` | 5.1 (стр. 18917) | todo |  |  |
+| `prefer-client-ciphers` | 5.1 (стр. 18931) | todo |  |  |
+| `proto` | 5.1 (стр. 18946) | todo |  |  |
+| `quic-cc-algo` | 5.1 (стр. 18979) | todo |  |  |
+| `quic-force-retry` | 5.1 (стр. 19010) | todo |  |  |
+| `quic-socket` | 5.1 (стр. 19026) | todo |  |  |
+| `severity-output` | 5.1 (стр. 19038) | todo |  |  |
+| `shards` | 5.1 (стр. 19050) | todo |  |  |
+| `sigalgs` | 5.1 (стр. 19080) | todo |  |  |
+| `ssl` | 5.1 (стр. 19088) | partial | sites[].tls -> crates/uniproxy-tls; тест sni_selects_the_exact_name_certificate | TLS задаётся на сайт, а не на bind; автоматического ACME нет |
+| `ssl-max-ver` | 5.1 (стр. 19096) | todo |  |  |
+| `ssl-min-ver` | 5.1 (стр. 19103) | todo |  |  |
+| `strict-sni` | 5.1 (стр. 19109) | done | crates/uniproxy-tls/src/server.rs; тест unknown_sni_without_default_fails_the_handshake | неизвестный SNI без сертификата по умолчанию отвергается всегда |
+| `tcp-md5sig` | 5.1 (стр. 19119) | n/a | нет | TCP-MD5 — ОС-специфика (BSD, Linux), в проекте не нужен |
+| `tcp-ss` | 5.1 (стр. 19129) | todo |  |  |
+| `tcp-ut` | 5.1 (стр. 19142) | n/a | нет | TCP_USER_TIMEOUT — Linux-специфика |
+| `tfo` | 5.1 (стр. 19155) | todo |  |  |
+| `thread` | 5.1 (стр. 19168) | todo |  |  |
+| `tls-tickets` | 5.1 (стр. 19229) | todo |  |  |
+| `tls-ticket-keys` | 5.1 (стр. 19236) | todo |  |  |
+| `transparent` | 5.1 (стр. 19251) | n/a | нет | IP_TRANSPARENT — Linux-специфика |
+| `uid` | 5.1 (стр. 19263) | todo |  |  |
+| `user` | 5.1 (стр. 19270) | todo |  |  |
+| `v4v6` | 5.1 (стр. 19277) | todo |  |  |
+| `v6only` | 5.1 (стр. 19284) | todo |  |  |
+| `verify` | 5.1 (стр. 19291) | todo |  |  |
+
+## Опции server и default-server (5.2)
+
+Раздел HAProxy: 5.2. Ключ категории: `server`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `from` | 5.2 (стр. 19319) | todo |  |  |
+| `addr` | 5.2 (стр. 19356) | todo |  |  |
+| `agent-check` | 5.2 (стр. 19366) | todo |  |  |
+| `agent-send` | 5.2 (стр. 19444) | todo |  |  |
+| `agent-inter` | 5.2 (стр. 19453) | todo |  |  |
+| `agent-addr` | 5.2 (стр. 19471) | todo |  |  |
+| `agent-port` | 5.2 (стр. 19481) | todo |  |  |
+| `allow-0rtt` | 5.2 (стр. 19488) | todo |  |  |
+| `alpn` | 5.2 (стр. 19497) | todo |  |  |
+| `backup` | 5.2 (стр. 19517) | done | backend.backup -> crates/uniproxy-core/src/lb.rs; тест down_servers_are_skipped_and_backup_used_only_when_all_primary_down | резервный бэкенд берётся, только если основные недоступны |
+| `ca-file` | 5.2 (стр. 19527) | todo |  |  |
+| `cc` | 5.2 (стр. 19540) | todo |  |  |
+| `check` | 5.2 (стр. 19556) | partial | health: проверки включены по умолчанию -> crates/uniproxy-core/src/health.rs | нет ключа check на сервере: проверки на уровне маршрута или TCP-listener |
+| `check-reuse-pool` | 5.2 (стр. 19619) | todo |  |  |
+| `check-send-proxy` | 5.2 (стр. 19639) | todo |  |  |
+| `check-alpn` | 5.2 (стр. 19650) | todo |  |  |
+| `check-pool-conn-name` | 5.2 (стр. 19657) | todo |  |  |
+| `check-proto` | 5.2 (стр. 19667) | todo |  |  |
+| `check-sni-auto` | 5.2 (стр. 19703) | todo |  |  |
+| `check-sni` | 5.2 (стр. 19725) | todo |  |  |
+| `check-ssl` | 5.2 (стр. 19732) | todo |  |  |
+| `check-via-socks4` | 5.2 (стр. 19746) | todo |  |  |
+| `ciphers` | 5.2 (стр. 19753) | todo |  |  |
+| `ciphersuites` | 5.2 (стр. 19765) | todo |  |  |
+| `client-sigalgs` | 5.2 (стр. 19778) | todo |  |  |
+| `cookie` | 5.2 (стр. 19787) | todo |  |  |
+| `crl-file` | 5.2 (стр. 19798) | todo |  |  |
+| `crt` | 5.2 (стр. 19805) | todo |  |  |
+| `curves` | 5.2 (стр. 19818) | todo |  |  |
+| `disabled` | 5.2 (стр. 19827) | todo |  |  |
+| `enabled` | 5.2 (стр. 19837) | todo |  |  |
+| `error-limit` | 5.2 (стр. 19846) | todo |  |  |
+| `fall` | 5.2 (стр. 19855) | done | health.fall -> crates/uniproxy-core/src/health.rs; тест server_goes_down_after_fall_failures | число неудачных проверок подряд |
+| `force-sslv3` | 5.2 (стр. 19862) | todo |  |  |
+| `force-tlsv10` | 5.2 (стр. 19870) | todo |  |  |
+| `force-tlsv11` | 5.2 (стр. 19877) | todo |  |  |
+| `force-tlsv12` | 5.2 (стр. 19884) | todo |  |  |
+| `force-tlsv13` | 5.2 (стр. 19891) | todo |  |  |
+| `guid` | 5.2 (стр. 19898) | todo |  |  |
+| `hash-key` | 5.2 (стр. 19906) | todo |  |  |
+| `healthcheck` | 5.2 (стр. 19950) | todo |  |  |
+| `http-hardening` | 5.2 (стр. 19962) | todo |  |  |
+| `id` | 5.2 (стр. 19974) | todo |  |  |
+| `idle-ping` | 5.2 (стр. 19985) | todo |  |  |
+| `init-addr` | 5.2 (стр. 20002) | todo |  |  |
+| `inter` | 5.2 (стр. 20038) | partial | health.every -> crates/uniproxy-core/src/health.rs | интервал задан, но отдельного теста интервала нет; fastinter и downinter не реализованы |
+| `fastinter` | 5.2 (стр. 20039) | todo |  |  |
+| `downinter` | 5.2 (стр. 20040) | todo |  |  |
+| `init-state` | 5.2 (стр. 20077) | todo |  |  |
+| `ktls` | 5.2 (стр. 20123) | todo |  |  |
+| `log-bufsize` | 5.2 (стр. 20131) | todo |  |  |
+| `log-proto` | 5.2 (стр. 20141) | todo |  |  |
+| `maxconn` | 5.2 (стр. 20149) | todo |  |  |
+| `maxqueue` | 5.2 (стр. 20167) | todo |  |  |
+| `max-reuse` | 5.2 (стр. 20182) | todo |  |  |
+| `minconn` | 5.2 (стр. 20222) | todo |  |  |
+| `namespace` | 5.2 (стр. 20234) | todo |  |  |
+| `no-agent-check` | 5.2 (стр. 20242) | todo |  |  |
+| `no-backup` | 5.2 (стр. 20251) | todo |  |  |
+| `no-check` | 5.2 (стр. 20260) | todo |  |  |
+| `no-check-reuse-pool` | 5.2 (стр. 20269) | todo |  |  |
+| `no-check-sni-auto` | 5.2 (стр. 20275) | todo |  |  |
+| `no-check-ssl` | 5.2 (стр. 20284) | todo |  |  |
+| `no-pha` | 5.2 (стр. 20293) | todo |  |  |
+| `no-renegotiate` | 5.2 (стр. 20302) | todo |  |  |
+| `no-send-proxy` | 5.2 (стр. 20317) | todo |  |  |
+| `no-send-proxy-v2` | 5.2 (стр. 20326) | todo |  |  |
+| `no-send-proxy-v2-ssl` | 5.2 (стр. 20335) | todo |  |  |
+| `no-send-proxy-v2-ssl-cn` | 5.2 (стр. 20344) | todo |  |  |
+| `no-sni-auto` | 5.2 (стр. 20353) | todo |  |  |
+| `no-ssl` | 5.2 (стр. 20362) | todo |  |  |
+| `no-ssl-reuse` | 5.2 (стр. 20375) | todo |  |  |
+| `no-sslv3` | 5.2 (стр. 20383) | todo |  |  |
+| `no-tls-tickets` | 5.2 (стр. 20392) | todo |  |  |
+| `no-tlsv10` | 5.2 (стр. 20405) | todo |  |  |
+| `no-tlsv11` | 5.2 (стр. 20417) | todo |  |  |
+| `no-tlsv12` | 5.2 (стр. 20429) | todo |  |  |
+| `no-tlsv13` | 5.2 (стр. 20441) | todo |  |  |
+| `no-verifyhost` | 5.2 (стр. 20453) | todo |  |  |
+| `no-tfo` | 5.2 (стр. 20462) | todo |  |  |
+| `non-stick` | 5.2 (стр. 20471) | todo |  |  |
+| `npn` | 5.2 (стр. 20478) | todo |  |  |
+| `observe` | 5.2 (стр. 20491) | todo |  |  |
+| `on-error` | 5.2 (стр. 20504) | todo |  |  |
+| `on-marked-down` | 5.2 (стр. 20517) | todo |  |  |
+| `on-marked-up` | 5.2 (стр. 20533) | todo |  |  |
+| `pha` | 5.2 (стр. 20549) | todo |  |  |
+| `pool-conn-name` | 5.2 (стр. 20576) | todo |  |  |
+| `pool-low-conn` | 5.2 (стр. 20592) | todo |  |  |
+| `pool-max-conn` | 5.2 (стр. 20610) | todo |  |  |
+| `pool-purge-delay` | 5.2 (стр. 20620) | todo |  |  |
+| `port` | 5.2 (стр. 20627) | todo |  |  |
+| `proto` | 5.2 (стр. 20637) | todo |  |  |
+| `quic-cc-algo` | 5.2 (стр. 20674) | todo |  |  |
+| `redir` | 5.2 (стр. 20684) | todo |  |  |
+| `renegotiate` | 5.2 (стр. 20704) | todo |  |  |
+| `rise` | 5.2 (стр. 20719) | done | health.rise -> crates/uniproxy-core/src/health.rs; тест server_comes_back_after_rise_successes | число успешных проверок подряд |
+| `resolve-opts` | 5.2 (стр. 20726) | todo |  |  |
+| `resolve-prefer` | 5.2 (стр. 20767) | todo |  |  |
+| `resolve-net` | 5.2 (стр. 20782) | todo |  |  |
+| `resolvers` | 5.2 (стр. 20796) | todo |  |  |
+| `send-proxy` | 5.2 (стр. 20811) | partial | tcp[].send_proxy: v1 или v2; тест send_proxy_v1_and_v2_reach_backend | на уровне TCP-listener, а не сервера; для HTTP нет |
+| `send-proxy-v2` | 5.2 (стр. 20831) | partial | tcp[].send_proxy: v2; тест send_proxy_v1_and_v2_reach_backend | на уровне TCP-listener; TLV-поля не отправляются |
+| `set-proxy-v2-tlv-fmt` | 5.2 (стр. 20843) | todo |  |  |
+| `proxy-v2-options` | 5.2 (стр. 20861) | todo |  |  |
+| `send-proxy-v2-ssl` | 5.2 (стр. 20882) | todo |  |  |
+| `send-proxy-v2-ssl-cn` | 5.2 (стр. 20895) | todo |  |  |
+| `shard` | 5.2 (стр. 20909) | todo |  |  |
+| `sigalgs` | 5.2 (стр. 20929) | todo |  |  |
+| `slowstart` | 5.2 (стр. 20939) | todo |  |  |
+| `sni` | 5.2 (стр. 20961) | todo |  |  |
+| `sni-auto` | 5.2 (стр. 20979) | todo |  |  |
+| `source` | 5.2 (стр. 21002) | todo |  |  |
+| `ssl` | 5.2 (стр. 21023) | todo |  |  |
+| `ssl-max-ver` | 5.2 (стр. 21035) | todo |  |  |
+| `ssl-min-ver` | 5.2 (стр. 21042) | todo |  |  |
+| `ssl-reuse` | 5.2 (стр. 21049) | todo |  |  |
+| `stick` | 5.2 (стр. 21058) | todo |  |  |
+| `strict-maxconn` | 5.2 (стр. 21067) | todo |  |  |
+| `socks4` | 5.2 (стр. 21081) | todo |  |  |
+| `tcp-md5sig` | 5.2 (стр. 21088) | todo |  |  |
+| `tcp-ut` | 5.2 (стр. 21100) | n/a | нет | TCP_USER_TIMEOUT — Linux-специфика |
+| `tfo` | 5.2 (стр. 21117) | todo |  |  |
+| `track` | 5.2 (стр. 21127) | todo |  |  |
+| `tls-tickets` | 5.2 (стр. 21145) | todo |  |  |
+| `verify` | 5.2 (стр. 21157) | todo |  |  |
+| `verifyhost` | 5.2 (стр. 21174) | todo |  |  |
+| `weight` | 5.2 (стр. 21187) | done | backend.weight 1..256 -> crates/uniproxy-core/src/lb.rs; тест round_robin_respects_weights | взвешенный round-robin |
+| `ws` | 5.2 (стр. 21200) | todo |  |  |
+
+## Секция resolvers (5.3.2)
+
+Раздел HAProxy: 5.3.2. Ключ категории: `resolvers`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `resolvers` | 5.3.2 (стр. 21338) | todo |  |  |
+| `accepted_payload_size` | 5.3.2 (стр. 21347) | todo |  |  |
+| `nameserver` | 5.3.2 (стр. 21360) | todo |  |  |
+| `parse-resolv-conf` | 5.3.2 (стр. 21391) | todo |  |  |
+| `hold` | 5.3.2 (стр. 21397) | todo |  |  |
+| `resolve_retries` | 5.3.2 (стр. 21448) | todo |  |  |
+| `timeout` | 5.3.2 (стр. 21457) | todo |  |  |
+
+## Кеш (6.2)
+
+Раздел HAProxy: 6.2. Ключ категории: `cache`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `cache` | 6.2 (стр. 21547) | todo |  |  |
+| `early-hints` | 6.2 (стр. 21551) | todo |  |  |
+| `max-age` | 6.2 (стр. 21578) | todo |  |  |
+| `max-object-size` | 6.2 (стр. 21585) | todo |  |  |
+| `max-secondary-entries` | 6.2 (стр. 21590) | todo |  |  |
+| `process-vary` | 6.2 (стр. 21595) | todo |  |  |
+| `total-max-size` | 6.2 (стр. 21608) | todo |  |  |
+
+## Флаги ACL (7.1)
+
+Раздел HAProxy: 7.1. Ключ категории: `acl-flag`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `-i` | 7.1 (стр. 21754) | todo |  |  |
+| `-f` | 7.1 (стр. 21755) | todo |  |  |
+| `-m` | 7.1 (стр. 21756) | todo |  |  |
+| `-n` | 7.1 (стр. 21757) | todo |  |  |
+| `-M` | 7.1 (стр. 21758) | todo |  |  |
+| `-u` | 7.1 (стр. 21759) | todo |  |  |
+| `--` | 7.1 (стр. 21760) | todo |  |  |
+
+## Методы сопоставления ACL, -m (7.1.x)
+
+Раздел HAProxy: 7.1.1-7.1.6. Ключ категории: `acl-match`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `found` | 7.1.x (стр. 21871) | todo |  |  |
+| `reg` | 7.1.x (стр. 21876) | todo |  |  |
+| `beg` | 7.1.x (стр. 21899) | partial | routes[].path /a/* (граница сегмента); тест prefix_matches_segment_children_only | префикс только для пути, не для произвольных выборок |
+| `bool` | 7.1.x (стр. 21951) | todo |  |  |
+| `int` | 7.1.x (стр. 21960) | todo |  |  |
+| `str` | 7.1.x (стр. 22004) | partial | routes[].path (точное совпадение), routes[].header (точное значение); тест header_exact_requires_equal_value_case_sensitive | только в маршрутах, не в ACL |
+| `sub` | 7.1.x (стр. 22007) | todo |  |  |
+| `end` | 7.1.x (стр. 22013) | todo |  |  |
+| `dir` | 7.1.x (стр. 22016) | todo |  |  |
+| `dom` | 7.1.x (стр. 22023) | todo |  |  |
+| `bin` | 7.1.x (стр. 22074) | todo |  |  |
+
+## Конвертеры (7.3.1)
+
+Раздел HAProxy: 7.3.1. Ключ категории: `converter`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `51d.single` | 7.3.1 (стр. 22312) | todo |  |  |
+| `add` | 7.3.1 (стр. 22313) | todo |  |  |
+| `add_item` | 7.3.1 (стр. 22314) | todo |  |  |
+| `aes_cbc_dec` | 7.3.1 (стр. 22315) | todo |  |  |
+| `aes_cbc_enc` | 7.3.1 (стр. 22316) | todo |  |  |
+| `aes_gcm_dec` | 7.3.1 (стр. 22317) | todo |  |  |
+| `aes_gcm_enc` | 7.3.1 (стр. 22318) | todo |  |  |
+| `and` | 7.3.1 (стр. 22319) | todo |  |  |
+| `b64dec` | 7.3.1 (стр. 22320) | todo |  |  |
+| `base2` | 7.3.1 (стр. 22321) | todo |  |  |
+| `base64` | 7.3.1 (стр. 22322) | todo |  |  |
+| `be2dec` | 7.3.1 (стр. 22323) | todo |  |  |
+| `le2dec` | 7.3.1 (стр. 22324) | todo |  |  |
+| `be2hex` | 7.3.1 (стр. 22325) | todo |  |  |
+| `be_sort` | 7.3.1 (стр. 22326) | todo |  |  |
+| `bool` | 7.3.1 (стр. 22327) | todo |  |  |
+| `bytes` | 7.3.1 (стр. 22328) | todo |  |  |
+| `capture-req` | 7.3.1 (стр. 22329) | todo |  |  |
+| `capture-res` | 7.3.1 (стр. 22330) | todo |  |  |
+| `concat` | 7.3.1 (стр. 22331) | todo |  |  |
+| `cpl` | 7.3.1 (стр. 22332) | todo |  |  |
+| `crc32` | 7.3.1 (стр. 22333) | todo |  |  |
+| `crc32c` | 7.3.1 (стр. 22334) | todo |  |  |
+| `curve2name` | 7.3.1 (стр. 22335) | todo |  |  |
+| `cut_crlf` | 7.3.1 (стр. 22336) | todo |  |  |
+| `da-csv-conv` | 7.3.1 (стр. 22337) | todo |  |  |
+| `date` | 7.3.1 (стр. 22338) | todo |  |  |
+| `debug` | 7.3.1 (стр. 22339) | todo |  |  |
+| `digest` | 7.3.1 (стр. 22341) | todo |  |  |
+| `div` | 7.3.1 (стр. 22342) | todo |  |  |
+| `djb2` | 7.3.1 (стр. 22343) | todo |  |  |
+| `eth.data` | 7.3.1 (стр. 22344) | todo |  |  |
+| `eth.dst` | 7.3.1 (стр. 22345) | todo |  |  |
+| `eth.hdr` | 7.3.1 (стр. 22346) | todo |  |  |
+| `eth.proto` | 7.3.1 (стр. 22347) | todo |  |  |
+| `eth.src` | 7.3.1 (стр. 22348) | todo |  |  |
+| `eth.vlan` | 7.3.1 (стр. 22349) | todo |  |  |
+| `even` | 7.3.1 (стр. 22350) | todo |  |  |
+| `fe_exists` | 7.3.1 (стр. 22351) | todo |  |  |
+| `field` | 7.3.1 (стр. 22352) | todo |  |  |
+| `fix_is_valid` | 7.3.1 (стр. 22353) | todo |  |  |
+| `fix_tag_value` | 7.3.1 (стр. 22354) | todo |  |  |
+| `has_ctl` | 7.3.1 (стр. 22355) | todo |  |  |
+| `hdng_rej_name` | 7.3.1 (стр. 22356) | todo |  |  |
+| `hex` | 7.3.1 (стр. 22357) | todo |  |  |
+| `hex2i` | 7.3.1 (стр. 22358) | todo |  |  |
+| `hmac` | 7.3.1 (стр. 22359) | todo |  |  |
+| `host_only` | 7.3.1 (стр. 22360) | todo |  |  |
+| `htonl` | 7.3.1 (стр. 22361) | todo |  |  |
+| `http_date` | 7.3.1 (стр. 22362) | todo |  |  |
+| `iif` | 7.3.1 (стр. 22363) | todo |  |  |
+| `in_table` | 7.3.1 (стр. 22364) | todo |  |  |
+| `ip.data` | 7.3.1 (стр. 22365) | todo |  |  |
+| `ip.df` | 7.3.1 (стр. 22366) | todo |  |  |
+| `ip.dst` | 7.3.1 (стр. 22367) | todo |  |  |
+| `ip.fp` | 7.3.1 (стр. 22368) | todo |  |  |
+| `ip.hdr` | 7.3.1 (стр. 22369) | todo |  |  |
+| `ip.proto` | 7.3.1 (стр. 22370) | todo |  |  |
+| `ip.src` | 7.3.1 (стр. 22371) | todo |  |  |
+| `ip.tos` | 7.3.1 (стр. 22372) | todo |  |  |
+| `ip.ttl` | 7.3.1 (стр. 22373) | todo |  |  |
+| `ip.ver` | 7.3.1 (стр. 22374) | todo |  |  |
+| `ipmask` | 7.3.1 (стр. 22375) | todo |  |  |
+| `json` | 7.3.1 (стр. 22376) | todo |  |  |
+| `json_query` | 7.3.1 (стр. 22377) | todo |  |  |
+| `jwt_decrypt_jwk` | 7.3.1 (стр. 22378) | todo |  |  |
+| `jwt_decrypt_cert` | 7.3.1 (стр. 22379) | todo |  |  |
+| `jwt_decrypt_secret` | 7.3.1 (стр. 22380) | todo |  |  |
+| `jwt_header_query` | 7.3.1 (стр. 22381) | todo |  |  |
+| `jwt_payload_query` | 7.3.1 (стр. 22382) | todo |  |  |
+| `jwt_verify` | 7.3.1 (стр. 22384) | todo |  |  |
+| `jwt_verify_cert` | 7.3.1 (стр. 22385) | todo |  |  |
+| `jwt_verify_secret` | 7.3.1 (стр. 22386) | todo |  |  |
+| `language` | 7.3.1 (стр. 22387) | todo |  |  |
+| `length` | 7.3.1 (стр. 22388) | todo |  |  |
+| `lower` | 7.3.1 (стр. 22389) | todo |  |  |
+| `ltime` | 7.3.1 (стр. 22390) | todo |  |  |
+| `ltrim` | 7.3.1 (стр. 22391) | todo |  |  |
+| `map` | 7.3.1 (стр. 22392) | todo |  |  |
+| `map_match` | 7.3.1 (стр. 22393) | todo |  |  |
+| `map_match_output` | 7.3.1 (стр. 22394) | todo |  |  |
+| `mod` | 7.3.1 (стр. 22395) | todo |  |  |
+| `mqtt_field_value` | 7.3.1 (стр. 22396) | todo |  |  |
+| `mqtt_is_valid` | 7.3.1 (стр. 22397) | todo |  |  |
+| `ms_ltime` | 7.3.1 (стр. 22398) | todo |  |  |
+| `ms_utime` | 7.3.1 (стр. 22399) | todo |  |  |
+| `mul` | 7.3.1 (стр. 22400) | todo |  |  |
+| `nbsrv` | 7.3.1 (стр. 22401) | todo |  |  |
+| `neg` | 7.3.1 (стр. 22402) | todo |  |  |
+| `not` | 7.3.1 (стр. 22403) | todo |  |  |
+| `ocsp_check_err_str` | 7.3.1 (стр. 22404) | todo |  |  |
+| `odd` | 7.3.1 (стр. 22405) | todo |  |  |
+| `or` | 7.3.1 (стр. 22406) | todo |  |  |
+| `param` | 7.3.1 (стр. 22408) | todo |  |  |
+| `port_only` | 7.3.1 (стр. 22409) | todo |  |  |
+| `protobuf` | 7.3.1 (стр. 22410) | todo |  |  |
+| `regsub` | 7.3.1 (стр. 22411) | todo |  |  |
+| `reverse` | 7.3.1 (стр. 22412) | todo |  |  |
+| `reverse_dom` | 7.3.1 (стр. 22413) | todo |  |  |
+| `rfc7239_field` | 7.3.1 (стр. 22414) | todo |  |  |
+| `rfc7239_is_valid` | 7.3.1 (стр. 22415) | todo |  |  |
+| `rfc7239_n2nn` | 7.3.1 (стр. 22416) | todo |  |  |
+| `rfc7239_n2np` | 7.3.1 (стр. 22417) | todo |  |  |
+| `rfc7239_nn` | 7.3.1 (стр. 22418) | todo |  |  |
+| `rfc7239_np` | 7.3.1 (стр. 22419) | todo |  |  |
+| `rtrim` | 7.3.1 (стр. 22420) | todo |  |  |
+| `sdbm` | 7.3.1 (стр. 22421) | todo |  |  |
+| `secure_memcmp` | 7.3.1 (стр. 22422) | todo |  |  |
+| `set-var` | 7.3.1 (стр. 22423) | todo |  |  |
+| `sha1` | 7.3.1 (стр. 22424) | todo |  |  |
+| `sha2` | 7.3.1 (стр. 22425) | todo |  |  |
+| `srv_is_up` | 7.3.1 (стр. 22426) | todo |  |  |
+| `srv_queue` | 7.3.1 (стр. 22427) | todo |  |  |
+| `strcmp` | 7.3.1 (стр. 22428) | todo |  |  |
+| `sub` | 7.3.1 (стр. 22429) | todo |  |  |
+| `table_bytes_in_rate` | 7.3.1 (стр. 22430) | todo |  |  |
+| `table_bytes_out_rate` | 7.3.1 (стр. 22431) | todo |  |  |
+| `table_clr_gpc` | 7.3.1 (стр. 22432) | todo |  |  |
+| `table_clr_gpc0` | 7.3.1 (стр. 22433) | todo |  |  |
+| `table_clr_gpc1` | 7.3.1 (стр. 22434) | todo |  |  |
+| `table_conn_cnt` | 7.3.1 (стр. 22435) | todo |  |  |
+| `table_conn_cur` | 7.3.1 (стр. 22437) | todo |  |  |
+| `table_conn_rate` | 7.3.1 (стр. 22438) | todo |  |  |
+| `table_expire` | 7.3.1 (стр. 22439) | todo |  |  |
+| `table_glitch_cnt` | 7.3.1 (стр. 22440) | todo |  |  |
+| `table_glitch_rate` | 7.3.1 (стр. 22441) | todo |  |  |
+| `table_gpc` | 7.3.1 (стр. 22442) | todo |  |  |
+| `table_gpc0` | 7.3.1 (стр. 22443) | todo |  |  |
+| `table_gpc0_rate` | 7.3.1 (стр. 22444) | todo |  |  |
+| `table_gpc1` | 7.3.1 (стр. 22445) | todo |  |  |
+| `table_gpc1_rate` | 7.3.1 (стр. 22446) | todo |  |  |
+| `table_gpc_rate` | 7.3.1 (стр. 22447) | todo |  |  |
+| `table_gpt` | 7.3.1 (стр. 22448) | todo |  |  |
+| `table_gpt0` | 7.3.1 (стр. 22449) | todo |  |  |
+| `table_http_err_cnt` | 7.3.1 (стр. 22450) | todo |  |  |
+| `table_http_err_rate` | 7.3.1 (стр. 22451) | todo |  |  |
+| `table_http_fail_cnt` | 7.3.1 (стр. 22452) | todo |  |  |
+| `table_http_fail_rate` | 7.3.1 (стр. 22453) | todo |  |  |
+| `table_http_req_cnt` | 7.3.1 (стр. 22454) | todo |  |  |
+| `table_http_req_rate` | 7.3.1 (стр. 22455) | todo |  |  |
+| `table_idle` | 7.3.1 (стр. 22456) | todo |  |  |
+| `table_inc_gpc` | 7.3.1 (стр. 22457) | todo |  |  |
+| `table_inc_gpc0` | 7.3.1 (стр. 22458) | todo |  |  |
+| `table_inc_gpc1` | 7.3.1 (стр. 22459) | todo |  |  |
+| `table_kbytes_in` | 7.3.1 (стр. 22460) | todo |  |  |
+| `table_kbytes_out` | 7.3.1 (стр. 22462) | todo |  |  |
+| `table_server_id` | 7.3.1 (стр. 22463) | todo |  |  |
+| `table_sess_cnt` | 7.3.1 (стр. 22464) | todo |  |  |
+| `table_sess_rate` | 7.3.1 (стр. 22465) | todo |  |  |
+| `table_trackers` | 7.3.1 (стр. 22466) | todo |  |  |
+| `tcp.dst` | 7.3.1 (стр. 22467) | todo |  |  |
+| `tcp.flags` | 7.3.1 (стр. 22468) | todo |  |  |
+| `tcp.options.mss` | 7.3.1 (стр. 22469) | todo |  |  |
+| `tcp.options.sack` | 7.3.1 (стр. 22470) | todo |  |  |
+| `tcp.options.tsopt` | 7.3.1 (стр. 22471) | todo |  |  |
+| `tcp.options.tsval` | 7.3.1 (стр. 22472) | todo |  |  |
+| `tcp.options.wscale` | 7.3.1 (стр. 22473) | todo |  |  |
+| `tcp.options.wsopt` | 7.3.1 (стр. 22474) | todo |  |  |
+| `tcp.options_list` | 7.3.1 (стр. 22475) | todo |  |  |
+| `tcp.seq` | 7.3.1 (стр. 22476) | todo |  |  |
+| `tcp.src` | 7.3.1 (стр. 22477) | todo |  |  |
+| `tcp.win` | 7.3.1 (стр. 22478) | todo |  |  |
+| `tr` | 7.3.1 (стр. 22479) | todo |  |  |
+| `ub64dec` | 7.3.1 (стр. 22480) | todo |  |  |
+| `ub64enc` | 7.3.1 (стр. 22481) | todo |  |  |
+| `ungrpc` | 7.3.1 (стр. 22482) | todo |  |  |
+| `unset-var` | 7.3.1 (стр. 22483) | todo |  |  |
+| `upper` | 7.3.1 (стр. 22484) | todo |  |  |
+| `url_dec` | 7.3.1 (стр. 22485) | todo |  |  |
+| `url_enc` | 7.3.1 (стр. 22486) | todo |  |  |
+| `us_ltime` | 7.3.1 (стр. 22487) | todo |  |  |
+| `us_utime` | 7.3.1 (стр. 22488) | todo |  |  |
+| `utime` | 7.3.1 (стр. 22489) | todo |  |  |
+| `when` | 7.3.1 (стр. 22490) | todo |  |  |
+| `word` | 7.3.1 (стр. 22491) | todo |  |  |
+| `wt6` | 7.3.1 (стр. 22492) | todo |  |  |
+| `x509_v_err_str` | 7.3.1 (стр. 22493) | todo |  |  |
+| `xor` | 7.3.1 (стр. 22494) | todo |  |  |
+| `xxh3` | 7.3.1 (стр. 22496) | todo |  |  |
+| `xxh32` | 7.3.1 (стр. 22497) | todo |  |  |
+| `xxh64` | 7.3.1 (стр. 22498) | todo |  |  |
+
+## Выборки: внутреннее состояние (7.3.2)
+
+Раздел HAProxy: 7.3.2. Ключ категории: `fetch-internal`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `acl` | 7.3.2 (стр. 25169) | todo |  |  |
+| `act_conn` | 7.3.2 (стр. 25170) | todo |  |  |
+| `always_false` | 7.3.2 (стр. 25171) | todo |  |  |
+| `always_true` | 7.3.2 (стр. 25172) | todo |  |  |
+| `avg_queue` | 7.3.2 (стр. 25173) | todo |  |  |
+| `be_conn` | 7.3.2 (стр. 25174) | todo |  |  |
+| `be_conn_free` | 7.3.2 (стр. 25175) | todo |  |  |
+| `be_sess_rate` | 7.3.2 (стр. 25176) | todo |  |  |
+| `bin` | 7.3.2 (стр. 25177) | todo |  |  |
+| `bool` | 7.3.2 (стр. 25178) | todo |  |  |
+| `connslots` | 7.3.2 (стр. 25179) | todo |  |  |
+| `cpu_calls` | 7.3.2 (стр. 25180) | todo |  |  |
+| `cpu_ns_avg` | 7.3.2 (стр. 25181) | todo |  |  |
+| `cpu_ns_tot` | 7.3.2 (стр. 25182) | todo |  |  |
+| `date` | 7.3.2 (стр. 25183) | todo |  |  |
+| `date_us` | 7.3.2 (стр. 25184) | todo |  |  |
+| `env` | 7.3.2 (стр. 25185) | todo |  |  |
+| `fe_conn` | 7.3.2 (стр. 25186) | todo |  |  |
+| `fe_req_rate` | 7.3.2 (стр. 25187) | todo |  |  |
+| `fe_sess_rate` | 7.3.2 (стр. 25188) | todo |  |  |
+| `h2_enabled` | 7.3.2 (стр. 25189) | todo |  |  |
+| `hostname` | 7.3.2 (стр. 25190) | todo |  |  |
+| `int` | 7.3.2 (стр. 25191) | todo |  |  |
+| `ipv4` | 7.3.2 (стр. 25192) | todo |  |  |
+| `ipv6` | 7.3.2 (стр. 25193) | todo |  |  |
+| `last_entity` | 7.3.2 (стр. 25194) | todo |  |  |
+| `last_rule_file` | 7.3.2 (стр. 25195) | todo |  |  |
+| `last_rule_line` | 7.3.2 (стр. 25196) | todo |  |  |
+| `lat_ns_avg` | 7.3.2 (стр. 25197) | todo |  |  |
+| `lat_ns_tot` | 7.3.2 (стр. 25198) | todo |  |  |
+| `master_id` | 7.3.2 (стр. 25199) | todo |  |  |
+| `meth` | 7.3.2 (стр. 25200) | todo |  |  |
+| `nbsrv` | 7.3.2 (стр. 25201) | todo |  |  |
+| `pid` | 7.3.2 (стр. 25202) | todo |  |  |
+| `prio_class` | 7.3.2 (стр. 25203) | todo |  |  |
+| `prio_offset` | 7.3.2 (стр. 25204) | todo |  |  |
+| `proc` | 7.3.2 (стр. 25205) | todo |  |  |
+| `queue` | 7.3.2 (стр. 25206) | todo |  |  |
+| `quic_enabled` | 7.3.2 (стр. 25207) | todo |  |  |
+| `rand` | 7.3.2 (стр. 25208) | todo |  |  |
+| `srv_conn` | 7.3.2 (стр. 25209) | todo |  |  |
+| `srv_conn_free` | 7.3.2 (стр. 25210) | todo |  |  |
+| `srv_is_up` | 7.3.2 (стр. 25211) | todo |  |  |
+| `srv_iweight` | 7.3.2 (стр. 25212) | todo |  |  |
+| `srv_queue` | 7.3.2 (стр. 25213) | todo |  |  |
+| `srv_sess_rate` | 7.3.2 (стр. 25214) | todo |  |  |
+| `srv_uweight` | 7.3.2 (стр. 25215) | todo |  |  |
+| `srv_weight` | 7.3.2 (стр. 25216) | todo |  |  |
+| `stopping` | 7.3.2 (стр. 25217) | todo |  |  |
+| `str` | 7.3.2 (стр. 25218) | todo |  |  |
+| `table_avl` | 7.3.2 (стр. 25219) | todo |  |  |
+| `table_cnt` | 7.3.2 (стр. 25220) | todo |  |  |
+| `term_events` | 7.3.2 (стр. 25221) | todo |  |  |
+| `thread` | 7.3.2 (стр. 25222) | todo |  |  |
+| `txn.id32` | 7.3.2 (стр. 25223) | todo |  |  |
+| `txn.sess_term_state` | 7.3.2 (стр. 25224) | todo |  |  |
+| `uptime` | 7.3.2 (стр. 25225) | todo |  |  |
+| `uuid` | 7.3.2 (стр. 25226) | todo |  |  |
+| `var` | 7.3.2 (стр. 25227) | todo |  |  |
+| `wait_end` | 7.3.2 (стр. 25228) | todo |  |  |
+| `waiting_entity` | 7.3.2 (стр. 25229) | todo |  |  |
+| `worker_id` | 7.3.2 (стр. 25230) | todo |  |  |
+
+## Выборки: уровень 4 (7.3.3)
+
+Раздел HAProxy: 7.3.3. Ключ категории: `fetch-l4`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `accept_date` | 7.3.3 (стр. 25956) | todo |  |  |
+| `bc.timer.connect` | 7.3.3 (стр. 25957) | todo |  |  |
+| `bc_be_queue` | 7.3.3 (стр. 25958) | todo |  |  |
+| `bc_dst` | 7.3.3 (стр. 25959) | todo |  |  |
+| `bc_dst_port` | 7.3.3 (стр. 25960) | todo |  |  |
+| `bc_err` | 7.3.3 (стр. 25961) | todo |  |  |
+| `bc_err_name` | 7.3.3 (стр. 25962) | todo |  |  |
+| `bc_err_str` | 7.3.3 (стр. 25963) | todo |  |  |
+| `bc_glitches` | 7.3.3 (стр. 25964) | todo |  |  |
+| `bc_http_major` | 7.3.3 (стр. 25965) | todo |  |  |
+| `bc_nb_streams` | 7.3.3 (стр. 25966) | todo |  |  |
+| `bc_reused` | 7.3.3 (стр. 25967) | todo |  |  |
+| `bc_rtt` | 7.3.3 (стр. 25968) | todo |  |  |
+| `bc_rttvar` | 7.3.3 (стр. 25969) | todo |  |  |
+| `bc_settings_streams_limit` | 7.3.3 (стр. 25970) | todo |  |  |
+| `bc_src` | 7.3.3 (стр. 25971) | todo |  |  |
+| `bc_src_port` | 7.3.3 (стр. 25972) | todo |  |  |
+| `bc_srv_queue` | 7.3.3 (стр. 25973) | todo |  |  |
+| `be_id` | 7.3.3 (стр. 25974) | todo |  |  |
+| `be_name` | 7.3.3 (стр. 25975) | todo |  |  |
+| `be_connect_timeout` | 7.3.3 (стр. 25976) | todo |  |  |
+| `be_max_retries` | 7.3.3 (стр. 25977) | todo |  |  |
+| `be_queue_timeout` | 7.3.3 (стр. 25978) | todo |  |  |
+| `be_server_timeout` | 7.3.3 (стр. 25979) | todo |  |  |
+| `be_tarpit_timeout` | 7.3.3 (стр. 25980) | todo |  |  |
+| `be_tunnel_timeout` | 7.3.3 (стр. 25981) | todo |  |  |
+| `bytes_in` | 7.3.3 (стр. 25982) | todo |  |  |
+| `bytes_out` | 7.3.3 (стр. 25983) | todo |  |  |
+| `cur_connect_timeout` | 7.3.3 (стр. 25984) | todo |  |  |
+| `cur_client_timeout` | 7.3.3 (стр. 25985) | todo |  |  |
+| `cur_max_retries` | 7.3.3 (стр. 25986) | todo |  |  |
+| `cur_queue_timeout` | 7.3.3 (стр. 25987) | todo |  |  |
+| `cur_server_timeout` | 7.3.3 (стр. 25988) | todo |  |  |
+| `cur_tarpit_timeout` | 7.3.3 (стр. 25989) | todo |  |  |
+| `cur_tunnel_timeout` | 7.3.3 (стр. 25990) | todo |  |  |
+| `dst` | 7.3.3 (стр. 25991) | todo |  |  |
+| `dst_conn` | 7.3.3 (стр. 25992) | todo |  |  |
+| `dst_is_local` | 7.3.3 (стр. 25993) | todo |  |  |
+| `dst_port` | 7.3.3 (стр. 25994) | todo |  |  |
+| `fc.timer.handshake` | 7.3.3 (стр. 25995) | todo |  |  |
+| `fc.timer.total` | 7.3.3 (стр. 25996) | todo |  |  |
+| `fc_dst` | 7.3.3 (стр. 25997) | todo |  |  |
+| `fc_dst_is_local` | 7.3.3 (стр. 25998) | todo |  |  |
+| `fc_dst_port` | 7.3.3 (стр. 25999) | todo |  |  |
+| `fc_err` | 7.3.3 (стр. 26000) | todo |  |  |
+| `fc_err_name` | 7.3.3 (стр. 26001) | todo |  |  |
+| `fc_err_str` | 7.3.3 (стр. 26002) | todo |  |  |
+| `fc_fackets` | 7.3.3 (стр. 26003) | todo |  |  |
+| `fc_glitches` | 7.3.3 (стр. 26004) | todo |  |  |
+| `fc_http_major` | 7.3.3 (стр. 26005) | todo |  |  |
+| `fc_lost` | 7.3.3 (стр. 26006) | todo |  |  |
+| `fc_nb_streams` | 7.3.3 (стр. 26007) | todo |  |  |
+| `fc_pp_authority` | 7.3.3 (стр. 26008) | todo |  |  |
+| `fc_pp_tlv` | 7.3.3 (стр. 26009) | todo |  |  |
+| `fc_pp_unique_id` | 7.3.3 (стр. 26010) | todo |  |  |
+| `fc_rcvd_proxy` | 7.3.3 (стр. 26011) | todo |  |  |
+| `fc_reordering` | 7.3.3 (стр. 26012) | todo |  |  |
+| `fc_retrans` | 7.3.3 (стр. 26013) | todo |  |  |
+| `fc_rtt` | 7.3.3 (стр. 26014) | todo |  |  |
+| `fc_rttvar` | 7.3.3 (стр. 26015) | todo |  |  |
+| `fc_sacked` | 7.3.3 (стр. 26016) | todo |  |  |
+| `fc_saved_syn` | 7.3.3 (стр. 26017) | todo |  |  |
+| `fc_settings_streams_limit` | 7.3.3 (стр. 26018) | todo |  |  |
+| `fc_src` | 7.3.3 (стр. 26019) | todo |  |  |
+| `fc_src_is_local` | 7.3.3 (стр. 26020) | todo |  |  |
+| `fc_src_port` | 7.3.3 (стр. 26021) | todo |  |  |
+| `fc_unacked` | 7.3.3 (стр. 26022) | todo |  |  |
+| `fe_tarpit_timeout` | 7.3.3 (стр. 26023) | todo |  |  |
+| `fe_client_timeout` | 7.3.3 (стр. 26024) | todo |  |  |
+| `fe_defbe` | 7.3.3 (стр. 26025) | todo |  |  |
+| `fe_id` | 7.3.3 (стр. 26026) | todo |  |  |
+| `fe_name` | 7.3.3 (стр. 26027) | todo |  |  |
+| `req.bytes_in` | 7.3.3 (стр. 26028) | todo |  |  |
+| `req.bytes_out` | 7.3.3 (стр. 26029) | todo |  |  |
+| `res.bytes_in` | 7.3.3 (стр. 26030) | todo |  |  |
+| `res.bytes_out` | 7.3.3 (стр. 26031) | todo |  |  |
+| `res.timer.data` | 7.3.3 (стр. 26032) | todo |  |  |
+| `sc0_bytes_in_rate` | 7.3.3 (стр. 26033) | todo |  |  |
+| `sc0_bytes_out_rate` | 7.3.3 (стр. 26034) | todo |  |  |
+| `sc0_clr_gpc0` | 7.3.3 (стр. 26035) | todo |  |  |
+| `sc0_clr_gpc1` | 7.3.3 (стр. 26036) | todo |  |  |
+| `sc0_conn_cnt` | 7.3.3 (стр. 26037) | todo |  |  |
+| `sc0_conn_cur` | 7.3.3 (стр. 26038) | todo |  |  |
+| `sc0_conn_rate` | 7.3.3 (стр. 26039) | todo |  |  |
+| `sc0_get_gpc0` | 7.3.3 (стр. 26040) | todo |  |  |
+| `sc0_get_gpc1` | 7.3.3 (стр. 26041) | todo |  |  |
+| `sc0_get_gpt0` | 7.3.3 (стр. 26042) | todo |  |  |
+| `sc0_glitch_cnt` | 7.3.3 (стр. 26043) | todo |  |  |
+| `sc0_glitch_rate` | 7.3.3 (стр. 26044) | todo |  |  |
+| `sc0_gpc0_rate` | 7.3.3 (стр. 26045) | todo |  |  |
+| `sc0_gpc1_rate` | 7.3.3 (стр. 26046) | todo |  |  |
+| `sc0_http_err_cnt` | 7.3.3 (стр. 26047) | todo |  |  |
+| `sc0_http_err_rate` | 7.3.3 (стр. 26048) | todo |  |  |
+| `sc0_http_fail_cnt` | 7.3.3 (стр. 26049) | todo |  |  |
+| `sc0_http_fail_rate` | 7.3.3 (стр. 26050) | todo |  |  |
+| `sc0_http_req_cnt` | 7.3.3 (стр. 26051) | todo |  |  |
+| `sc0_http_req_rate` | 7.3.3 (стр. 26052) | todo |  |  |
+| `sc0_inc_gpc0` | 7.3.3 (стр. 26053) | todo |  |  |
+| `sc0_inc_gpc1` | 7.3.3 (стр. 26054) | todo |  |  |
+| `sc0_kbytes_in` | 7.3.3 (стр. 26055) | todo |  |  |
+| `sc0_kbytes_out` | 7.3.3 (стр. 26056) | todo |  |  |
+| `sc0_key` | 7.3.3 (стр. 26057) | todo |  |  |
+| `sc0_sess_cnt` | 7.3.3 (стр. 26058) | todo |  |  |
+| `sc0_sess_rate` | 7.3.3 (стр. 26059) | todo |  |  |
+| `sc0_tracked` | 7.3.3 (стр. 26060) | todo |  |  |
+| `sc0_trackers` | 7.3.3 (стр. 26061) | todo |  |  |
+| `sc1_bytes_in_rate` | 7.3.3 (стр. 26062) | todo |  |  |
+| `sc1_bytes_out_rate` | 7.3.3 (стр. 26063) | todo |  |  |
+| `sc1_clr_gpc0` | 7.3.3 (стр. 26064) | todo |  |  |
+| `sc1_clr_gpc1` | 7.3.3 (стр. 26065) | todo |  |  |
+| `sc1_conn_cnt` | 7.3.3 (стр. 26066) | todo |  |  |
+| `sc1_conn_cur` | 7.3.3 (стр. 26067) | todo |  |  |
+| `sc1_conn_rate` | 7.3.3 (стр. 26068) | todo |  |  |
+| `sc1_get_gpc0` | 7.3.3 (стр. 26069) | todo |  |  |
+| `sc1_get_gpc1` | 7.3.3 (стр. 26070) | todo |  |  |
+| `sc1_get_gpt0` | 7.3.3 (стр. 26071) | todo |  |  |
+| `sc1_glitch_cnt` | 7.3.3 (стр. 26072) | todo |  |  |
+| `sc1_glitch_rate` | 7.3.3 (стр. 26073) | todo |  |  |
+| `sc1_gpc0_rate` | 7.3.3 (стр. 26074) | todo |  |  |
+| `sc1_gpc1_rate` | 7.3.3 (стр. 26075) | todo |  |  |
+| `sc1_http_err_cnt` | 7.3.3 (стр. 26076) | todo |  |  |
+| `sc1_http_err_rate` | 7.3.3 (стр. 26077) | todo |  |  |
+| `sc1_http_fail_cnt` | 7.3.3 (стр. 26078) | todo |  |  |
+| `sc1_http_fail_rate` | 7.3.3 (стр. 26079) | todo |  |  |
+| `sc1_http_req_cnt` | 7.3.3 (стр. 26080) | todo |  |  |
+| `sc1_http_req_rate` | 7.3.3 (стр. 26081) | todo |  |  |
+| `sc1_inc_gpc0` | 7.3.3 (стр. 26082) | todo |  |  |
+| `sc1_inc_gpc1` | 7.3.3 (стр. 26083) | todo |  |  |
+| `sc1_kbytes_in` | 7.3.3 (стр. 26084) | todo |  |  |
+| `sc1_kbytes_out` | 7.3.3 (стр. 26085) | todo |  |  |
+| `sc1_key` | 7.3.3 (стр. 26086) | todo |  |  |
+| `sc1_sess_cnt` | 7.3.3 (стр. 26087) | todo |  |  |
+| `sc1_sess_rate` | 7.3.3 (стр. 26088) | todo |  |  |
+| `sc1_tracked` | 7.3.3 (стр. 26089) | todo |  |  |
+| `sc1_trackers` | 7.3.3 (стр. 26090) | todo |  |  |
+| `sc2_bytes_in_rate` | 7.3.3 (стр. 26091) | todo |  |  |
+| `sc2_bytes_out_rate` | 7.3.3 (стр. 26092) | todo |  |  |
+| `sc2_clr_gpc0` | 7.3.3 (стр. 26093) | todo |  |  |
+| `sc2_clr_gpc1` | 7.3.3 (стр. 26094) | todo |  |  |
+| `sc2_conn_cnt` | 7.3.3 (стр. 26095) | todo |  |  |
+| `sc2_conn_cur` | 7.3.3 (стр. 26096) | todo |  |  |
+| `sc2_conn_rate` | 7.3.3 (стр. 26097) | todo |  |  |
+| `sc2_get_gpc0` | 7.3.3 (стр. 26098) | todo |  |  |
+| `sc2_get_gpc1` | 7.3.3 (стр. 26099) | todo |  |  |
+| `sc2_get_gpt0` | 7.3.3 (стр. 26100) | todo |  |  |
+| `sc2_glitch_cnt` | 7.3.3 (стр. 26101) | todo |  |  |
+| `sc2_glitch_rate` | 7.3.3 (стр. 26102) | todo |  |  |
+| `sc2_gpc0_rate` | 7.3.3 (стр. 26103) | todo |  |  |
+| `sc2_gpc1_rate` | 7.3.3 (стр. 26104) | todo |  |  |
+| `sc2_http_err_cnt` | 7.3.3 (стр. 26105) | todo |  |  |
+| `sc2_http_err_rate` | 7.3.3 (стр. 26106) | todo |  |  |
+| `sc2_http_fail_cnt` | 7.3.3 (стр. 26107) | todo |  |  |
+| `sc2_http_fail_rate` | 7.3.3 (стр. 26108) | todo |  |  |
+| `sc2_http_req_cnt` | 7.3.3 (стр. 26109) | todo |  |  |
+| `sc2_http_req_rate` | 7.3.3 (стр. 26110) | todo |  |  |
+| `sc2_inc_gpc0` | 7.3.3 (стр. 26111) | todo |  |  |
+| `sc2_inc_gpc1` | 7.3.3 (стр. 26112) | todo |  |  |
+| `sc2_kbytes_in` | 7.3.3 (стр. 26113) | todo |  |  |
+| `sc2_kbytes_out` | 7.3.3 (стр. 26114) | todo |  |  |
+| `sc2_key` | 7.3.3 (стр. 26115) | todo |  |  |
+| `sc2_sess_cnt` | 7.3.3 (стр. 26116) | todo |  |  |
+| `sc2_sess_rate` | 7.3.3 (стр. 26117) | todo |  |  |
+| `sc2_tracked` | 7.3.3 (стр. 26118) | todo |  |  |
+| `sc2_trackers` | 7.3.3 (стр. 26119) | todo |  |  |
+| `sc_bytes_in_rate` | 7.3.3 (стр. 26120) | todo |  |  |
+| `sc_bytes_out_rate` | 7.3.3 (стр. 26121) | todo |  |  |
+| `sc_clr_gpc` | 7.3.3 (стр. 26122) | todo |  |  |
+| `sc_clr_gpc0` | 7.3.3 (стр. 26123) | todo |  |  |
+| `sc_clr_gpc1` | 7.3.3 (стр. 26124) | todo |  |  |
+| `sc_conn_cnt` | 7.3.3 (стр. 26125) | todo |  |  |
+| `sc_conn_cur` | 7.3.3 (стр. 26126) | todo |  |  |
+| `sc_conn_rate` | 7.3.3 (стр. 26127) | todo |  |  |
+| `sc_get_gpc` | 7.3.3 (стр. 26128) | todo |  |  |
+| `sc_get_gpc0` | 7.3.3 (стр. 26129) | todo |  |  |
+| `sc_get_gpc1` | 7.3.3 (стр. 26130) | todo |  |  |
+| `sc_get_gpt` | 7.3.3 (стр. 26131) | todo |  |  |
+| `sc_get_gpt0` | 7.3.3 (стр. 26132) | todo |  |  |
+| `sc_glitch_cnt` | 7.3.3 (стр. 26133) | todo |  |  |
+| `sc_glitch_rate` | 7.3.3 (стр. 26134) | todo |  |  |
+| `sc_gpc0_rate` | 7.3.3 (стр. 26135) | todo |  |  |
+| `sc_gpc1_rate` | 7.3.3 (стр. 26136) | todo |  |  |
+| `sc_gpc_rate` | 7.3.3 (стр. 26137) | todo |  |  |
+| `sc_http_err_cnt` | 7.3.3 (стр. 26138) | todo |  |  |
+| `sc_http_err_rate` | 7.3.3 (стр. 26139) | todo |  |  |
+| `sc_http_fail_cnt` | 7.3.3 (стр. 26140) | todo |  |  |
+| `sc_http_fail_rate` | 7.3.3 (стр. 26141) | todo |  |  |
+| `sc_http_req_cnt` | 7.3.3 (стр. 26142) | todo |  |  |
+| `sc_http_req_rate` | 7.3.3 (стр. 26143) | todo |  |  |
+| `sc_inc_gpc` | 7.3.3 (стр. 26144) | todo |  |  |
+| `sc_inc_gpc0` | 7.3.3 (стр. 26145) | todo |  |  |
+| `sc_inc_gpc1` | 7.3.3 (стр. 26146) | todo |  |  |
+| `sc_kbytes_in` | 7.3.3 (стр. 26147) | todo |  |  |
+| `sc_kbytes_out` | 7.3.3 (стр. 26148) | todo |  |  |
+| `sc_key` | 7.3.3 (стр. 26149) | todo |  |  |
+| `sc_sess_cnt` | 7.3.3 (стр. 26150) | todo |  |  |
+| `sc_sess_rate` | 7.3.3 (стр. 26151) | todo |  |  |
+| `sc_tracked` | 7.3.3 (стр. 26152) | todo |  |  |
+| `sc_trackers` | 7.3.3 (стр. 26153) | todo |  |  |
+| `so_id` | 7.3.3 (стр. 26154) | todo |  |  |
+| `so_name` | 7.3.3 (стр. 26155) | todo |  |  |
+| `src` | 7.3.3 (стр. 26156) | partial | адрес клиента -> rate_limit (key ip), source-балансировка; тест source_is_stable_and_moves_only_affected_clients | внутреннее значение, не выборка в конфиге |
+| `src_bytes_in_rate` | 7.3.3 (стр. 26157) | todo |  |  |
+| `src_bytes_out_rate` | 7.3.3 (стр. 26158) | todo |  |  |
+| `src_clr_gpc` | 7.3.3 (стр. 26159) | todo |  |  |
+| `src_clr_gpc0` | 7.3.3 (стр. 26160) | todo |  |  |
+| `src_clr_gpc1` | 7.3.3 (стр. 26161) | todo |  |  |
+| `src_conn_cnt` | 7.3.3 (стр. 26162) | todo |  |  |
+| `src_conn_cur` | 7.3.3 (стр. 26163) | todo |  |  |
+| `src_conn_rate` | 7.3.3 (стр. 26164) | todo |  |  |
+| `src_get_gpc` | 7.3.3 (стр. 26165) | todo |  |  |
+| `src_get_gpc0` | 7.3.3 (стр. 26166) | todo |  |  |
+| `src_get_gpc1` | 7.3.3 (стр. 26167) | todo |  |  |
+| `src_get_gpt` | 7.3.3 (стр. 26168) | todo |  |  |
+| `src_get_gpt0` | 7.3.3 (стр. 26169) | todo |  |  |
+| `src_glitch_cnt` | 7.3.3 (стр. 26170) | todo |  |  |
+| `src_glitch_rate` | 7.3.3 (стр. 26171) | todo |  |  |
+| `src_gpc0_rate` | 7.3.3 (стр. 26172) | todo |  |  |
+| `src_gpc1_rate` | 7.3.3 (стр. 26173) | todo |  |  |
+| `src_gpc_rate` | 7.3.3 (стр. 26174) | todo |  |  |
+| `src_http_err_cnt` | 7.3.3 (стр. 26175) | todo |  |  |
+| `src_http_err_rate` | 7.3.3 (стр. 26176) | todo |  |  |
+| `src_http_fail_cnt` | 7.3.3 (стр. 26177) | todo |  |  |
+| `src_http_fail_rate` | 7.3.3 (стр. 26178) | todo |  |  |
+| `src_http_req_cnt` | 7.3.3 (стр. 26179) | todo |  |  |
+| `src_http_req_rate` | 7.3.3 (стр. 26180) | todo |  |  |
+| `src_inc_gpc` | 7.3.3 (стр. 26181) | todo |  |  |
+| `src_inc_gpc0` | 7.3.3 (стр. 26182) | todo |  |  |
+| `src_inc_gpc1` | 7.3.3 (стр. 26183) | todo |  |  |
+| `src_is_local` | 7.3.3 (стр. 26184) | todo |  |  |
+| `src_kbytes_in` | 7.3.3 (стр. 26185) | todo |  |  |
+| `src_kbytes_out` | 7.3.3 (стр. 26186) | todo |  |  |
+| `src_port` | 7.3.3 (стр. 26187) | todo |  |  |
+| `src_sess_cnt` | 7.3.3 (стр. 26188) | todo |  |  |
+| `src_sess_rate` | 7.3.3 (стр. 26189) | todo |  |  |
+| `src_updt_conn_cnt` | 7.3.3 (стр. 26190) | todo |  |  |
+| `srv_id` | 7.3.3 (стр. 26191) | todo |  |  |
+| `srv_name` | 7.3.3 (стр. 26192) | todo |  |  |
+| `txn.conn_retries` | 7.3.3 (стр. 26193) | todo |  |  |
+| `txn.redispatched` | 7.3.3 (стр. 26194) | todo |  |  |
+
+## Выборки: уровень 5 (7.3.4)
+
+Раздел HAProxy: 7.3.4. Ключ категории: `fetch-l5`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `51d.all` | 7.3.4 (стр. 27433) | todo |  |  |
+| `bs.aborted` | 7.3.4 (стр. 27434) | todo |  |  |
+| `bs.debug_str` | 7.3.4 (стр. 27435) | todo |  |  |
+| `bs.hdng.fixed` | 7.3.4 (стр. 27436) | todo |  |  |
+| `bs.hdng.found` | 7.3.4 (стр. 27437) | todo |  |  |
+| `bs.id` | 7.3.4 (стр. 27438) | todo |  |  |
+| `bs.rst_code` | 7.3.4 (стр. 27439) | todo |  |  |
+| `fs.aborted` | 7.3.4 (стр. 27440) | todo |  |  |
+| `fs.debug_str` | 7.3.4 (стр. 27441) | todo |  |  |
+| `fs.hdng.fixed` | 7.3.4 (стр. 27442) | todo |  |  |
+| `fs.hdng.found` | 7.3.4 (стр. 27443) | todo |  |  |
+| `fs.id` | 7.3.4 (стр. 27444) | todo |  |  |
+| `fs.rst_code` | 7.3.4 (стр. 27445) | todo |  |  |
+| `ssl_bc` | 7.3.4 (стр. 27446) | todo |  |  |
+| `ssl_bc_alg_keysize` | 7.3.4 (стр. 27447) | todo |  |  |
+| `ssl_bc_alpn` | 7.3.4 (стр. 27448) | todo |  |  |
+| `ssl_bc_cipher` | 7.3.4 (стр. 27449) | todo |  |  |
+| `ssl_bc_client_early_traffic_secret` | 7.3.4 (стр. 27450) | todo |  |  |
+| `ssl_bc_client_handshake_traffic_secret` | 7.3.4 (стр. 27451) | todo |  |  |
+| `ssl_bc_client_random` | 7.3.4 (стр. 27452) | todo |  |  |
+| `ssl_bc_client_traffic_secret_0` | 7.3.4 (стр. 27453) | todo |  |  |
+| `ssl_bc_curve` | 7.3.4 (стр. 27454) | todo |  |  |
+| `ssl_bc_early_exporter_secret` | 7.3.4 (стр. 27455) | todo |  |  |
+| `ssl_bc_err` | 7.3.4 (стр. 27456) | todo |  |  |
+| `ssl_bc_err_str` | 7.3.4 (стр. 27457) | todo |  |  |
+| `ssl_bc_exporter_secret` | 7.3.4 (стр. 27458) | todo |  |  |
+| `ssl_bc_is_resumed` | 7.3.4 (стр. 27459) | todo |  |  |
+| `ssl_bc_npn` | 7.3.4 (стр. 27460) | todo |  |  |
+| `ssl_bc_protocol` | 7.3.4 (стр. 27461) | todo |  |  |
+| `ssl_bc_server_handshake_traffic_secret` | 7.3.4 (стр. 27462) | todo |  |  |
+| `ssl_bc_server_random` | 7.3.4 (стр. 27463) | todo |  |  |
+| `ssl_bc_server_traffic_secret_0` | 7.3.4 (стр. 27464) | todo |  |  |
+| `ssl_bc_session_id` | 7.3.4 (стр. 27465) | todo |  |  |
+| `ssl_bc_session_key` | 7.3.4 (стр. 27466) | todo |  |  |
+| `ssl_bc_sni` | 7.3.4 (стр. 27467) | todo |  |  |
+| `ssl_bc_unique_id` | 7.3.4 (стр. 27468) | todo |  |  |
+| `ssl_bc_use_keysize` | 7.3.4 (стр. 27469) | todo |  |  |
+| `ssl_c_ca_err` | 7.3.4 (стр. 27470) | todo |  |  |
+| `ssl_c_ca_err_depth` | 7.3.4 (стр. 27471) | todo |  |  |
+| `ssl_c_chain_der` | 7.3.4 (стр. 27472) | todo |  |  |
+| `ssl_c_der` | 7.3.4 (стр. 27473) | todo |  |  |
+| `ssl_c_err` | 7.3.4 (стр. 27474) | todo |  |  |
+| `ssl_c_i_dn` | 7.3.4 (стр. 27475) | todo |  |  |
+| `ssl_c_key_alg` | 7.3.4 (стр. 27476) | todo |  |  |
+| `ssl_c_notafter` | 7.3.4 (стр. 27477) | todo |  |  |
+| `ssl_c_notbefore` | 7.3.4 (стр. 27478) | todo |  |  |
+| `ssl_c_policies` | 7.3.4 (стр. 27479) | todo |  |  |
+| `ssl_c_r_dn` | 7.3.4 (стр. 27480) | todo |  |  |
+| `ssl_c_s_dn` | 7.3.4 (стр. 27481) | todo |  |  |
+| `ssl_c_san` | 7.3.4 (стр. 27482) | todo |  |  |
+| `ssl_c_serial` | 7.3.4 (стр. 27483) | todo |  |  |
+| `ssl_c_sha1` | 7.3.4 (стр. 27484) | todo |  |  |
+| `ssl_c_sig_alg` | 7.3.4 (стр. 27485) | todo |  |  |
+| `ssl_c_used` | 7.3.4 (стр. 27486) | todo |  |  |
+| `ssl_c_verify` | 7.3.4 (стр. 27487) | todo |  |  |
+| `ssl_c_version` | 7.3.4 (стр. 27488) | todo |  |  |
+| `ssl_f_der` | 7.3.4 (стр. 27489) | todo |  |  |
+| `ssl_f_i_dn` | 7.3.4 (стр. 27490) | todo |  |  |
+| `ssl_f_key_alg` | 7.3.4 (стр. 27491) | todo |  |  |
+| `ssl_f_notafter` | 7.3.4 (стр. 27492) | todo |  |  |
+| `ssl_f_notbefore` | 7.3.4 (стр. 27493) | todo |  |  |
+| `ssl_f_s_dn` | 7.3.4 (стр. 27494) | todo |  |  |
+| `ssl_f_serial` | 7.3.4 (стр. 27495) | todo |  |  |
+| `ssl_f_sha1` | 7.3.4 (стр. 27496) | todo |  |  |
+| `ssl_f_sig_alg` | 7.3.4 (стр. 27497) | todo |  |  |
+| `ssl_f_version` | 7.3.4 (стр. 27498) | todo |  |  |
+| `ssl_fc` | 7.3.4 (стр. 27499) | todo |  |  |
+| `ssl_fc_alg_keysize` | 7.3.4 (стр. 27500) | todo |  |  |
+| `ssl_fc_alpn` | 7.3.4 (стр. 27501) | todo |  |  |
+| `ssl_fc_cipher` | 7.3.4 (стр. 27502) | todo |  |  |
+| `ssl_fc_cipherlist_bin` | 7.3.4 (стр. 27503) | todo |  |  |
+| `ssl_fc_cipherlist_hex` | 7.3.4 (стр. 27504) | todo |  |  |
+| `ssl_fc_cipherlist_str` | 7.3.4 (стр. 27505) | todo |  |  |
+| `ssl_fc_cipherlist_xxh` | 7.3.4 (стр. 27506) | todo |  |  |
+| `ssl_fc_client_early_traffic_secret` | 7.3.4 (стр. 27507) | todo |  |  |
+| `ssl_fc_client_handshake_traffic_secret` | 7.3.4 (стр. 27508) | todo |  |  |
+| `ssl_fc_client_random` | 7.3.4 (стр. 27509) | todo |  |  |
+| `ssl_fc_client_traffic_secret_0` | 7.3.4 (стр. 27510) | todo |  |  |
+| `ssl_fc_crtname` | 7.3.4 (стр. 27511) | todo |  |  |
+| `ssl_fc_curve` | 7.3.4 (стр. 27512) | todo |  |  |
+| `ssl_fc_early_exporter_secret` | 7.3.4 (стр. 27513) | todo |  |  |
+| `ssl_fc_ecformats_bin` | 7.3.4 (стр. 27514) | todo |  |  |
+| `ssl_fc_eclist_bin` | 7.3.4 (стр. 27515) | todo |  |  |
+| `ssl_fc_err` | 7.3.4 (стр. 27516) | todo |  |  |
+| `ssl_fc_err_str` | 7.3.4 (стр. 27517) | todo |  |  |
+| `ssl_fc_exporter_secret` | 7.3.4 (стр. 27518) | todo |  |  |
+| `ssl_fc_extlist_bin` | 7.3.4 (стр. 27519) | todo |  |  |
+| `ssl_fc_has_crt` | 7.3.4 (стр. 27520) | todo |  |  |
+| `ssl_fc_has_early` | 7.3.4 (стр. 27521) | todo |  |  |
+| `ssl_fc_has_sni` | 7.3.4 (стр. 27522) | todo |  |  |
+| `ssl_fc_is_resumed` | 7.3.4 (стр. 27523) | todo |  |  |
+| `ssl_fc_npn` | 7.3.4 (стр. 27524) | todo |  |  |
+| `ssl_fc_protocol` | 7.3.4 (стр. 27525) | todo |  |  |
+| `ssl_fc_protocol_hello_id` | 7.3.4 (стр. 27526) | todo |  |  |
+| `ssl_fc_server_handshake_traffic_secret` | 7.3.4 (стр. 27527) | todo |  |  |
+| `ssl_fc_server_random` | 7.3.4 (стр. 27528) | todo |  |  |
+| `ssl_fc_server_traffic_secret_0` | 7.3.4 (стр. 27529) | todo |  |  |
+| `ssl_fc_session_id` | 7.3.4 (стр. 27530) | todo |  |  |
+| `ssl_fc_session_key` | 7.3.4 (стр. 27531) | todo |  |  |
+| `ssl_fc_sigalgs_bin` | 7.3.4 (стр. 27532) | todo |  |  |
+| `ssl_fc_sni` | 7.3.4 (стр. 27533) | todo |  |  |
+| `ssl_fc_supported_versions_bin` | 7.3.4 (стр. 27534) | todo |  |  |
+| `ssl_fc_unique_id` | 7.3.4 (стр. 27535) | todo |  |  |
+| `ssl_fc_use_keysize` | 7.3.4 (стр. 27536) | todo |  |  |
+| `ssl_s_chain_der` | 7.3.4 (стр. 27537) | todo |  |  |
+| `ssl_s_der` | 7.3.4 (стр. 27538) | todo |  |  |
+| `ssl_s_i_dn` | 7.3.4 (стр. 27539) | todo |  |  |
+| `ssl_s_key_alg` | 7.3.4 (стр. 27540) | todo |  |  |
+| `ssl_s_notafter` | 7.3.4 (стр. 27541) | todo |  |  |
+| `ssl_s_notbefore` | 7.3.4 (стр. 27542) | todo |  |  |
+| `ssl_s_s_dn` | 7.3.4 (стр. 27543) | todo |  |  |
+| `ssl_s_serial` | 7.3.4 (стр. 27544) | todo |  |  |
+| `ssl_s_sha1` | 7.3.4 (стр. 27545) | todo |  |  |
+| `ssl_s_sig_alg` | 7.3.4 (стр. 27546) | todo |  |  |
+| `ssl_s_version` | 7.3.4 (стр. 27547) | todo |  |  |
+| `txn.timer.user` | 7.3.4 (стр. 27548) | todo |  |  |
+
+## Выборки: буфер, уровень 6 (7.3.5)
+
+Раздел HAProxy: 7.3.5. Ключ категории: `fetch-l6`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `distcc_body` | 7.3.5 (стр. 28622) | todo |  |  |
+| `distcc_param` | 7.3.5 (стр. 28623) | todo |  |  |
+| `payload` | 7.3.5 (стр. 28624) | todo |  |  |
+| `payload_lv` | 7.3.5 (стр. 28625) | todo |  |  |
+| `rdp_cookie` | 7.3.5 (стр. 28626) | todo |  |  |
+| `rdp_cookie_cnt` | 7.3.5 (стр. 28627) | todo |  |  |
+| `rep_ssl_hello_type` | 7.3.5 (стр. 28628) | todo |  |  |
+| `req.len` | 7.3.5 (стр. 28629) | todo |  |  |
+| `req.payload` | 7.3.5 (стр. 28630) | todo |  |  |
+| `req.payload_lv` | 7.3.5 (стр. 28631) | todo |  |  |
+| `req.proto_http` | 7.3.5 (стр. 28632) | todo |  |  |
+| `req.rdp_cookie` | 7.3.5 (стр. 28633) | todo |  |  |
+| `req.rdp_cookie_cnt` | 7.3.5 (стр. 28634) | todo |  |  |
+| `req.ssl_alpn` | 7.3.5 (стр. 28635) | todo |  |  |
+| `req.ssl_cipherlist` | 7.3.5 (стр. 28636) | todo |  |  |
+| `req.ssl_ec_ext` | 7.3.5 (стр. 28637) | todo |  |  |
+| `req.ssl_hello_type` | 7.3.5 (стр. 28638) | todo |  |  |
+| `req.ssl_keyshare_groups` | 7.3.5 (стр. 28639) | todo |  |  |
+| `req.ssl_sigalgs` | 7.3.5 (стр. 28640) | todo |  |  |
+| `req.ssl_sni` | 7.3.5 (стр. 28641) | todo |  |  |
+| `req.ssl_st_ext` | 7.3.5 (стр. 28642) | todo |  |  |
+| `req.ssl_supported_groups` | 7.3.5 (стр. 28643) | todo |  |  |
+| `req.ssl_ver` | 7.3.5 (стр. 28644) | todo |  |  |
+| `req_len` | 7.3.5 (стр. 28645) | todo |  |  |
+| `req_proto_http` | 7.3.5 (стр. 28646) | todo |  |  |
+| `req_ssl_hello_type` | 7.3.5 (стр. 28647) | todo |  |  |
+| `req_ssl_sni` | 7.3.5 (стр. 28648) | todo |  |  |
+| `req_ssl_ver` | 7.3.5 (стр. 28649) | todo |  |  |
+| `res.len` | 7.3.5 (стр. 28650) | todo |  |  |
+| `res.payload` | 7.3.5 (стр. 28651) | todo |  |  |
+| `res.payload_lv` | 7.3.5 (стр. 28652) | todo |  |  |
+| `res.ssl_hello_type` | 7.3.5 (стр. 28653) | todo |  |  |
+
+## Выборки: HTTP, уровень 7 (7.3.6)
+
+Раздел HAProxy: 7.3.6. Ключ категории: `fetch-l7`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `base` | 7.3.6 (стр. 29051) | todo |  |  |
+| `base32` | 7.3.6 (стр. 29052) | todo |  |  |
+| `base32+src` | 7.3.6 (стр. 29053) | todo |  |  |
+| `baseq` | 7.3.6 (стр. 29054) | todo |  |  |
+| `capture.req.hdr` | 7.3.6 (стр. 29055) | todo |  |  |
+| `capture.req.method` | 7.3.6 (стр. 29056) | todo |  |  |
+| `capture.req.uri` | 7.3.6 (стр. 29057) | todo |  |  |
+| `capture.req.ver` | 7.3.6 (стр. 29058) | todo |  |  |
+| `capture.res.hdr` | 7.3.6 (стр. 29059) | todo |  |  |
+| `capture.res.ver` | 7.3.6 (стр. 29060) | todo |  |  |
+| `cook` | 7.3.6 (стр. 29061) | todo |  |  |
+| `cook_cnt` | 7.3.6 (стр. 29062) | todo |  |  |
+| `cook_val` | 7.3.6 (стр. 29063) | todo |  |  |
+| `cookie` | 7.3.6 (стр. 29064) | todo |  |  |
+| `hdr` | 7.3.6 (стр. 29065) | partial | routes[].header; тест header_present_requires_the_header | только в маршрутах, без индекса вхождения |
+| `hdr_cnt` | 7.3.6 (стр. 29066) | todo |  |  |
+| `hdr_ip` | 7.3.6 (стр. 29067) | todo |  |  |
+| `hdr_val` | 7.3.6 (стр. 29068) | todo |  |  |
+| `http_auth` | 7.3.6 (стр. 29069) | todo |  |  |
+| `http_auth_bearer` | 7.3.6 (стр. 29070) | todo |  |  |
+| `http_auth_group` | 7.3.6 (стр. 29071) | todo |  |  |
+| `http_auth_pass` | 7.3.6 (стр. 29072) | todo |  |  |
+| `http_auth_type` | 7.3.6 (стр. 29073) | todo |  |  |
+| `http_auth_user` | 7.3.6 (стр. 29074) | todo |  |  |
+| `http_first_req` | 7.3.6 (стр. 29075) | todo |  |  |
+| `method` | 7.3.6 (стр. 29076) | partial | routes[].methods; тест method_matcher_is_case_sensitive_and_exact | только в маршрутах |
+| `path` | 7.3.6 (стр. 29077) | partial | routes[].path -> crates/uniproxy-route; тест exact_path_matches_only_the_whole_path | без выборок и преобразований |
+| `pathq` | 7.3.6 (стр. 29078) | todo |  |  |
+| `query` | 7.3.6 (стр. 29079) | todo |  |  |
+| `req.body` | 7.3.6 (стр. 29080) | todo |  |  |
+| `req.body_len` | 7.3.6 (стр. 29081) | todo |  |  |
+| `req.body_param` | 7.3.6 (стр. 29082) | todo |  |  |
+| `req.body_size` | 7.3.6 (стр. 29083) | todo |  |  |
+| `req.cook` | 7.3.6 (стр. 29084) | todo |  |  |
+| `req.cook_cnt` | 7.3.6 (стр. 29085) | todo |  |  |
+| `req.cook_names` | 7.3.6 (стр. 29086) | todo |  |  |
+| `req.cook_val` | 7.3.6 (стр. 29087) | todo |  |  |
+| `req.fhdr` | 7.3.6 (стр. 29088) | todo |  |  |
+| `req.fhdr_cnt` | 7.3.6 (стр. 29089) | todo |  |  |
+| `req.hdr` | 7.3.6 (стр. 29090) | todo |  |  |
+| `req.hdr_cnt` | 7.3.6 (стр. 29091) | todo |  |  |
+| `req.hdr_ip` | 7.3.6 (стр. 29092) | todo |  |  |
+| `req.hdr_names` | 7.3.6 (стр. 29093) | todo |  |  |
+| `req.hdr_val` | 7.3.6 (стр. 29094) | todo |  |  |
+| `req.hdrs` | 7.3.6 (стр. 29095) | todo |  |  |
+| `req.hdrs_bin` | 7.3.6 (стр. 29096) | todo |  |  |
+| `req.timer.hdr` | 7.3.6 (стр. 29097) | todo |  |  |
+| `req.timer.idle` | 7.3.6 (стр. 29098) | todo |  |  |
+| `req.timer.queue` | 7.3.6 (стр. 29099) | todo |  |  |
+| `req.timer.tq` | 7.3.6 (стр. 29100) | todo |  |  |
+| `req.ver` | 7.3.6 (стр. 29101) | todo |  |  |
+| `req_ver` | 7.3.6 (стр. 29102) | todo |  |  |
+| `request_date` | 7.3.6 (стр. 29103) | todo |  |  |
+| `res.body` | 7.3.6 (стр. 29104) | todo |  |  |
+| `res.body_len` | 7.3.6 (стр. 29105) | todo |  |  |
+| `res.body_size` | 7.3.6 (стр. 29106) | todo |  |  |
+| `res.cache_hit` | 7.3.6 (стр. 29107) | todo |  |  |
+| `res.cache_name` | 7.3.6 (стр. 29108) | todo |  |  |
+| `res.comp` | 7.3.6 (стр. 29109) | todo |  |  |
+| `res.comp_algo` | 7.3.6 (стр. 29110) | todo |  |  |
+| `res.cook` | 7.3.6 (стр. 29111) | todo |  |  |
+| `res.cook_cnt` | 7.3.6 (стр. 29112) | todo |  |  |
+| `res.cook_names` | 7.3.6 (стр. 29113) | todo |  |  |
+| `res.cook_val` | 7.3.6 (стр. 29114) | todo |  |  |
+| `res.fhdr` | 7.3.6 (стр. 29115) | todo |  |  |
+| `res.fhdr_cnt` | 7.3.6 (стр. 29116) | todo |  |  |
+| `res.hdr` | 7.3.6 (стр. 29117) | todo |  |  |
+| `res.hdr_cnt` | 7.3.6 (стр. 29118) | todo |  |  |
+| `res.hdr_ip` | 7.3.6 (стр. 29119) | todo |  |  |
+| `res.hdr_names` | 7.3.6 (стр. 29120) | todo |  |  |
+| `res.hdr_val` | 7.3.6 (стр. 29121) | todo |  |  |
+| `res.hdrs` | 7.3.6 (стр. 29122) | todo |  |  |
+| `res.hdrs_bin` | 7.3.6 (стр. 29123) | todo |  |  |
+| `res.timer.hdr` | 7.3.6 (стр. 29124) | todo |  |  |
+| `res.ver` | 7.3.6 (стр. 29125) | todo |  |  |
+| `resp_ver` | 7.3.6 (стр. 29126) | todo |  |  |
+| `scook` | 7.3.6 (стр. 29127) | todo |  |  |
+| `scook_cnt` | 7.3.6 (стр. 29128) | todo |  |  |
+| `scook_val` | 7.3.6 (стр. 29129) | todo |  |  |
+| `server_status` | 7.3.6 (стр. 29130) | todo |  |  |
+| `set-cookie` | 7.3.6 (стр. 29131) | todo |  |  |
+| `shdr` | 7.3.6 (стр. 29132) | todo |  |  |
+| `shdr_cnt` | 7.3.6 (стр. 29133) | todo |  |  |
+| `shdr_ip` | 7.3.6 (стр. 29134) | todo |  |  |
+| `shdr_val` | 7.3.6 (стр. 29135) | todo |  |  |
+| `status` | 7.3.6 (стр. 29136) | todo |  |  |
+| `txn.status` | 7.3.6 (стр. 29137) | todo |  |  |
+| `txn.timer.total` | 7.3.6 (стр. 29138) | todo |  |  |
+| `unique-id` | 7.3.6 (стр. 29139) | todo |  |  |
+| `url` | 7.3.6 (стр. 29140) | todo |  |  |
+| `url32` | 7.3.6 (стр. 29141) | todo |  |  |
+| `url32+src` | 7.3.6 (стр. 29142) | todo |  |  |
+| `url_ip` | 7.3.6 (стр. 29143) | todo |  |  |
+| `url_param` | 7.3.6 (стр. 29144) | todo |  |  |
+| `url_port` | 7.3.6 (стр. 29145) | todo |  |  |
+| `urlp` | 7.3.6 (стр. 29146) | todo |  |  |
+| `urlp_val` | 7.3.6 (стр. 29147) | todo |  |  |
+
+## Выборки: для разработчиков (7.3.7)
+
+Раздел HAProxy: 7.3.7. Ключ категории: `fetch-dev`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `internal.htx.data` | 7.3.7 (стр. 29945) | todo |  |  |
+| `internal.htx.free` | 7.3.7 (стр. 29946) | todo |  |  |
+| `internal.htx.free_data` | 7.3.7 (стр. 29947) | todo |  |  |
+| `internal.htx.has_eom` | 7.3.7 (стр. 29948) | todo |  |  |
+| `internal.htx.nbblks` | 7.3.7 (стр. 29949) | todo |  |  |
+| `internal.htx.size` | 7.3.7 (стр. 29950) | todo |  |  |
+| `internal.htx.used` | 7.3.7 (стр. 29951) | todo |  |  |
+| `internal.htx_blk.size` | 7.3.7 (стр. 29952) | todo |  |  |
+| `internal.htx_blk.type` | 7.3.7 (стр. 29953) | todo |  |  |
+| `internal.htx_blk.data` | 7.3.7 (стр. 29954) | todo |  |  |
+| `internal.htx_blk.hdrname` | 7.3.7 (стр. 29955) | todo |  |  |
+| `internal.htx_blk.hdrval` | 7.3.7 (стр. 29956) | todo |  |  |
+| `internal.htx_blk.start_line` | 7.3.7 (стр. 29957) | todo |  |  |
+| `internal.strm.is_htx` | 7.3.7 (стр. 29958) | todo |  |  |
+
+## Предопределённые ACL (7.4)
+
+Раздел HAProxy: 7.4. Ключ категории: `predef-acl`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `FALSE` | 7.4 (стр. 30068) | todo |  |  |
+| `HTTP` | 7.4 (стр. 30069) | todo |  |  |
+| `HTTP_1.0` | 7.4 (стр. 30070) | todo |  |  |
+| `HTTP_1.1` | 7.4 (стр. 30071) | todo |  |  |
+| `HTTP_2.0` | 7.4 (стр. 30072) | todo |  |  |
+| `HTTP_3.0` | 7.4 (стр. 30073) | todo |  |  |
+| `HTTP_CONTENT` | 7.4 (стр. 30074) | todo |  |  |
+| `HTTP_URL_ABS` | 7.4 (стр. 30075) | todo |  |  |
+| `HTTP_URL_SLASH` | 7.4 (стр. 30076) | todo |  |  |
+| `HTTP_URL_STAR` | 7.4 (стр. 30077) | todo |  |  |
+| `LOCALHOST` | 7.4 (стр. 30078) | todo |  |  |
+| `METH_CONNECT` | 7.4 (стр. 30079) | partial | routes[].methods: [CONNECT] | метод есть; CONNECT-туннелирования нет |
+| `METH_DELETE` | 7.4 (стр. 30080) | partial | routes[].methods: [DELETE] | эквивалент через matcher methods |
+| `METH_GET` | 7.4 (стр. 30081) | partial | routes[].methods: [GET] | эквивалент через matcher methods, а не ACL |
+| `METH_HEAD` | 7.4 (стр. 30082) | partial | routes[].methods: [HEAD] | эквивалент через matcher methods |
+| `METH_OPTIONS` | 7.4 (стр. 30083) | partial | routes[].methods: [OPTIONS] | эквивалент через matcher methods |
+| `METH_POST` | 7.4 (стр. 30084) | partial | routes[].methods: [POST] | эквивалент через matcher methods |
+| `METH_PUT` | 7.4 (стр. 30085) | partial | routes[].methods: [PUT] | эквивалент через matcher methods |
+| `METH_TRACE` | 7.4 (стр. 30086) | partial | routes[].methods: [TRACE] | эквивалент через matcher methods |
+| `RDP_COOKIE` | 7.4 (стр. 30087) | todo |  |  |
+| `REQ_CONTENT` | 7.4 (стр. 30088) | todo |  |  |
+| `TRUE` | 7.4 (стр. 30089) | todo |  |  |
+| `WAIT_END` | 7.4 (стр. 30090) | todo |  |  |
+
+## Псевдонимы log-format, % (8.2.6)
+
+Раздел HAProxy: 8.2.6. Ключ категории: `log-alias`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `%o` | 8.2.6 (стр. 31167) | todo |  |  |
+| `%T` | 8.2.6 (стр. 31171) | partial | ts в default-формате; тест default_layout_is_exact | в UTC, формат RFC 3339 вместо CLF |
+| `%Tl` | 8.2.6 (стр. 31174) | todo |  |  |
+| `%Ts` | 8.2.6 (стр. 31177) | todo |  |  |
+| `%t` | 8.2.6 (стр. 31180) | partial | ts в default-формате (RFC 3339, UTC, мс); тест default_layout_is_exact | в UTC, а не в локальном времени |
+| `%ms` | 8.2.6 (стр. 31183) | todo |  |  |
+| `%tr` | 8.2.6 (стр. 31186) | todo |  |  |
+| `%trg` | 8.2.6 (стр. 31189) | todo |  |  |
+| `%trl` | 8.2.6 (стр. 31192) | todo |  |  |
+| `%Ta` | 8.2.6 (стр. 31197) | todo |  |  |
+| `%Tc` | 8.2.6 (стр. 31200) | todo |  |  |
+| `%Td` | 8.2.6 (стр. 31203) | todo |  |  |
+| `%Th` | 8.2.6 (стр. 31206) | todo |  |  |
+| `%Ti` | 8.2.6 (стр. 31209) | todo |  |  |
+| `%Tq` | 8.2.6 (стр. 31212) | todo |  |  |
+| `%TR` | 8.2.6 (стр. 31215) | todo |  |  |
+| `%Tr` | 8.2.6 (стр. 31218) | todo |  |  |
+| `%Tt` | 8.2.6 (стр. 31221) | partial | ms (от accept до конца ответа) в default-формате; тест default_layout_is_exact | только общее время, без Tq, Tw, Tc, Tr |
+| `%Tu` | 8.2.6 (стр. 31224) | todo |  |  |
+| `%Tw` | 8.2.6 (стр. 31227) | todo |  |  |
+| `%B` | 8.2.6 (стр. 31232) | partial | bytes_out в default-формате; тест default_layout_is_exact | байты ответа клиенту, поле фиксированное |
+| `%CC` | 8.2.6 (стр. 31235) | todo |  |  |
+| `%CS` | 8.2.6 (стр. 31237) | todo |  |  |
+| `%H` | 8.2.6 (стр. 31239) | todo |  |  |
+| `%HM` | 8.2.6 (стр. 31242) | partial | method в default-формате; тест default_layout_is_exact | метод в строке "метод путь" |
+| `%HP` | 8.2.6 (стр. 31245) | todo |  |  |
+| `%HPO` | 8.2.6 (стр. 31247) | todo |  |  |
+| `%HQ` | 8.2.6 (стр. 31249) | todo |  |  |
+| `%HU` | 8.2.6 (стр. 31252) | partial | path (с query) в default-формате; тест default_layout_is_exact | путь с query, без версии |
+| `%HV` | 8.2.6 (стр. 31254) | todo |  |  |
+| `%ID` | 8.2.6 (стр. 31257) | todo |  |  |
+| `%ST` | 8.2.6 (стр. 31260) | partial | статус в default-формате, crates/uniproxy-log/src/access.rs; тест default_layout_is_exact | поле фиксированное, без custom log-format |
+| `%U` | 8.2.6 (стр. 31263) | partial | bytes_in в default-формате; тест default_layout_is_exact | байты тела запроса, поле фиксированное |
+| `%ac` | 8.2.6 (стр. 31266) | todo |  |  |
+| `%b` | 8.2.6 (стр. 31269) | partial | backend (имя маршрута) в default-формате; тест default_layout_is_exact | имя маршрута, а не имя бэкенда HAProxy |
+| `%bc` | 8.2.6 (стр. 31272) | todo |  |  |
+| `%bi` | 8.2.6 (стр. 31275) | todo |  |  |
+| `%bp` | 8.2.6 (стр. 31278) | todo |  |  |
+| `%bq` | 8.2.6 (стр. 31281) | todo |  |  |
+| `%ci` | 8.2.6 (стр. 31284) | partial | client (ip:port) в default-формате; тест default_layout_is_exact | ip и порт одним полем |
+| `%cp` | 8.2.6 (стр. 31287) | partial | client (ip:port) в default-формате; тест default_layout_is_exact | порт выводится вместе с ip |
+| `%f` | 8.2.6 (стр. 31290) | partial | frontend (http, https или имя listener) в default-формате; тест default_layout_is_exact | имя фронтенда фиксированное |
+| `%fc` | 8.2.6 (стр. 31293) | todo |  |  |
+| `%fi` | 8.2.6 (стр. 31296) | todo |  |  |
+| `%fp` | 8.2.6 (стр. 31299) | todo |  |  |
+| `%ft` | 8.2.6 (стр. 31302) | todo |  |  |
+| `%lc` | 8.2.6 (стр. 31304) | todo |  |  |
+| `%hr` | 8.2.6 (стр. 31306) | todo |  |  |
+| `%hrl` | 8.2.6 (стр. 31308) | todo |  |  |
+| `%hs` | 8.2.6 (стр. 31311) | todo |  |  |
+| `%hsl` | 8.2.6 (стр. 31313) | todo |  |  |
+| `%OG` | 8.2.6 (стр. 31316) | todo |  |  |
+| `%pid` | 8.2.6 (стр. 31318) | todo |  |  |
+| `%r` | 8.2.6 (стр. 31321) | partial | "метод путь" в default-формате; тест default_layout_is_exact | без версии HTTP |
+| `%rc` | 8.2.6 (стр. 31323) | todo |  |  |
+| `%rt` | 8.2.6 (стр. 31326) | todo |  |  |
+| `%s` | 8.2.6 (стр. 31329) | partial | server (адрес) в default-формате; тест missing_server_prints_dash | адрес сервера, а не его имя |
+| `%sc` | 8.2.6 (стр. 31332) | todo |  |  |
+| `%si` | 8.2.6 (стр. 31334) | partial | server (ip:port) в default-формате; тест missing_server_prints_dash | ip и порт одним полем |
+| `%sp` | 8.2.6 (стр. 31337) | partial | server (ip:port) в default-формате; тест missing_server_prints_dash | ip и порт одним полем |
+| `%sq` | 8.2.6 (стр. 31340) | todo |  |  |
+| `%sslc` | 8.2.6 (стр. 31343) | todo |  |  |
+| `%sslv` | 8.2.6 (стр. 31346) | todo |  |  |
+| `%ts` | 8.2.6 (стр. 31349) | partial | termination в default-формате; тест default_layout_is_exact | короткий код завершения, таблица кодов не совпадает с HAProxy |
+| `%tsc` | 8.2.6 (стр. 31352) | todo |  |  |
+
+## Фильтры (9.x)
+
+Раздел HAProxy: 9.x. Ключ категории: `filter`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `filter trace` | 9.x (стр. 32472) | todo |  |  |
+| `filter-config trace` | 9.x (стр. 32474) | todo |  |  |
+| `filter comp-req` | 9.x (стр. 32518) | todo |  |  |
+| `filter comp-res` | 9.x (стр. 32522) | todo |  |  |
+| `filter compression` | 9.x (стр. 32526) | todo |  |  |
+| `filter-config http-comp-req` | 9.x (стр. 32531) | todo |  |  |
+| `filter-config http-comp-res` | 9.x (стр. 32532) | todo |  |  |
+| `filter decomp-req` | 9.x (стр. 32563) | todo |  |  |
+| `filter decomp-res` | 9.x (стр. 32571) | todo |  |  |
+| `filter-config decomp-req` | 9.x (стр. 32579) | todo |  |  |
+| `filter-config decomp-res` | 9.x (стр. 32584) | todo |  |  |
+| `filter spoe` | 9.x (стр. 32593) | todo |  |  |
+| `filter-config spoe` | 9.x (стр. 32606) | todo |  |  |
+| `filter cache` | 9.x (стр. 32635) | todo |  |  |
+| `filter-config cache-store` | 9.x (стр. 32652) | todo |  |  |
+| `filter fcgi-app` | 9.x (стр. 32667) | todo |  |  |
+| `filter-config fcgi` | 9.x (стр. 32683) | todo |  |  |
+| `filter bwlim-in` | 9.x (стр. 32708) | todo |  |  |
+| `filter bwlim-out` | 9.x (стр. 32709) | todo |  |  |
+| `filter-config bwlim-in` | 9.x (стр. 32712) | todo |  |  |
+| `filter-config bwlim-out` | 9.x (стр. 32713) | todo |  |  |
+
+## FastCGI-приложения (10.x)
+
+Раздел HAProxy: 10.x. Ключ категории: `fcgi`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `fcgi-app` | 10.x (стр. 32857) | todo |  |  |
+| `acl` | 10.x (стр. 32861) | todo |  |  |
+| `docroot` | 10.x (стр. 32870) | todo |  |  |
+| `index` | 10.x (стр. 32875) | todo |  |  |
+| `log-stderr` | 10.x (стр. 32883) | todo |  |  |
+| `pass-header` | 10.x (стр. 32891) | todo |  |  |
+| `path-info` | 10.x (стр. 32904) | todo |  |  |
+| `option get-values` | 10.x (стр. 32925) | todo |  |  |
+| `option keep-conn` | 10.x (стр. 32949) | todo |  |  |
+| `option max-reqs` | 10.x (стр. 32957) | todo |  |  |
+| `option mpxs-conns` | 10.x (стр. 32966) | todo |  |  |
+| `set-param` | 10.x (стр. 32973) | todo |  |  |
+| `use-fcgi-app` | 10.x (стр. 32993) | todo |  |  |
+
+## Параметры FastCGI по умолчанию (10.2)
+
+Раздел HAProxy: 10.2. Ключ категории: `fcgi-param`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `AUTH_TYPE` | 10.2 (стр. 33049) | todo |  |  |
+| `CONTENT_LENGTH` | 10.2 (стр. 33054) | todo |  |  |
+| `CONTENT_TYPE` | 10.2 (стр. 33060) | todo |  |  |
+| `DOCUMENT_ROOT` | 10.2 (стр. 33064) | todo |  |  |
+| `GATEWAY_INTERFACE` | 10.2 (стр. 33069) | todo |  |  |
+| `PATH_INFO` | 10.2 (стр. 33074) | todo |  |  |
+| `PATH_TRANSLATED` | 10.2 (стр. 33080) | todo |  |  |
+| `QUERY_STRING` | 10.2 (стр. 33086) | todo |  |  |
+| `REMOTE_ADDR` | 10.2 (стр. 33090) | todo |  |  |
+| `REMOTE_USER` | 10.2 (стр. 33094) | todo |  |  |
+| `REQUEST_METHOD` | 10.2 (стр. 33098) | todo |  |  |
+| `REQUEST_URI` | 10.2 (стр. 33102) | todo |  |  |
+| `SCRIPT_FILENAME` | 10.2 (стр. 33105) | todo |  |  |
+| `SCRIPT_NAME` | 10.2 (стр. 33109) | todo |  |  |
+| `SERVER_NAME` | 10.2 (стр. 33115) | todo |  |  |
+| `SERVER_PORT` | 10.2 (стр. 33122) | todo |  |  |
+| `SERVER_PROTOCOL` | 10.2 (стр. 33127) | todo |  |  |
+| `SERVER_SOFTWARE` | 10.2 (стр. 33130) | todo |  |  |
+| `HTTPS` | 10.2 (стр. 33134) | todo |  |  |
+
+## Stick-таблицы (11.1)
+
+Раздел HAProxy: 11.1. Ключ категории: `stick-table`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `stick-table` | 11.1 (стр. 33231) | todo |  |  |
+| `table` | 11.1 (стр. 33237) | todo |  |  |
+| `type` | 11.1 (стр. 33242) | todo |  |  |
+| `ip` | 11.1 (стр. 33246) | todo |  |  |
+| `ipv4` | 11.1 (стр. 33253) | todo |  |  |
+| `ipv6` | 11.1 (стр. 33258) | todo |  |  |
+| `integer` | 11.1 (стр. 33263) | todo |  |  |
+| `string` | 11.1 (стр. 33267) | todo |  |  |
+| `binary` | 11.1 (стр. 33277) | todo |  |  |
+| `size` | 11.1 (стр. 33287) | partial | crates/uniproxy-stick/src/table.rs (max_entries); тест max_entries_bounds_memory_under_million_key_flood | ограничение внутреннее, в конфиге не задаётся |
+| `expire` | 11.1 (стр. 33295) | todo |  |  |
+| `brates-factor` | 11.1 (стр. 33308) | todo |  |  |
+| `nopurge` | 11.1 (стр. 33316) | todo |  |  |
+| `recv-only` | 11.1 (стр. 33328) | todo |  |  |
+| `peers` | 11.1 (стр. 33340) | todo |  |  |
+| `srvkey` | 11.1 (стр. 33348) | todo |  |  |
+| `store` | 11.1 (стр. 33359) | todo |  |  |
+| `write-to` | 11.1 (стр. 33376) | todo |  |  |
+| `bytes_in_cnt` | 11.1 (стр. 33402) | todo |  |  |
+| `bytes_in_rate` | 11.1 (стр. 33410) | partial | crates/uniproxy-stick/src/table.rs (bytes_in_rate); тест steady_100_per_second_reads_100 | внутренний счётчик, в конфиге не объявляется |
+| `bytes_out_cnt` | 11.1 (стр. 33423) | todo |  |  |
+| `bytes_out_rate` | 11.1 (стр. 33431) | partial | crates/uniproxy-stick/src/table.rs (bytes_out_rate); тест steady_100_per_second_reads_100 | внутренний счётчик, в конфиге не объявляется |
+| `conn_cnt` | 11.1 (стр. 33444) | todo |  |  |
+| `conn_cur` | 11.1 (стр. 33450) | partial | crates/uniproxy-stick/src/table.rs (ConnGuard); тест conn_guard_counts_across_threads | внутренний счётчик, в конфиге не объявляется |
+| `conn_rate` | 11.1 (стр. 33462) | partial | crates/uniproxy-stick/src/table.rs (conn_rate); тест steady_100_per_second_reads_100 | внутренний счётчик, в конфиге не объявляется |
+| `glitch_cnt` | 11.1 (стр. 33471) | todo |  |  |
+| `glitch_rate` | 11.1 (стр. 33480) | todo |  |  |
+| `gpc` | 11.1 (стр. 33489) | todo |  |  |
+| `gpc_rate` | 11.1 (стр. 33506) | todo |  |  |
+| `gpc0` | 11.1 (стр. 33527) | partial | crates/uniproxy-stick/src/table.rs (Entry::gpc0_add); тест gpc0_is_shared_and_atomic | внутренний счётчик, в конфиге не объявляется |
+| `gpc0_rate` | 11.1 (стр. 33534) | partial | crates/uniproxy-stick/src/freq.rs; тест steady_100_per_second_reads_100 | внутренний счётчик скорости, в конфиге не объявляется |
+| `gpc1` | 11.1 (стр. 33543) | todo |  |  |
+| `gpc1_rate` | 11.1 (стр. 33550) | todo |  |  |
+| `gpt` | 11.1 (стр. 33559) | todo |  |  |
+| `gpt0` | 11.1 (стр. 33577) | todo |  |  |
+| `http_req_cnt` | 11.1 (стр. 33584) | todo |  |  |
+| `http_req_rate` | 11.1 (стр. 33591) | partial | crates/uniproxy-stick/src/table.rs (req_rate); тест steady_100_per_second_reads_100 | внутренний счётчик, в конфиге не объявляется |
+| `http_err_cnt` | 11.1 (стр. 33601) | todo |  |  |
+| `http_err_rate` | 11.1 (стр. 33610) | todo |  |  |
+| `http_fail_cnt` | 11.1 (стр. 33618) | todo |  |  |
+| `http_fail_rate` | 11.1 (стр. 33626) | todo |  |  |
+| `server_id` | 11.1 (стр. 33635) | todo |  |  |
+| `sess_cnt` | 11.1 (стр. 33646) | todo |  |  |
+| `sess_rate` | 11.1 (стр. 33652) | todo |  |  |
+
+## Секция peers (11.2)
+
+Раздел HAProxy: 11.2. Ключ категории: `peers`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `peers` | 11.2 (стр. 33701) | todo |  |  |
+| `bind` | 11.2 (стр. 33705) | todo |  |  |
+| `disabled` | 11.2 (стр. 33710) | todo |  |  |
+| `default-bind` | 11.2 (стр. 33715) | todo |  |  |
+| `default-server` | 11.2 (стр. 33718) | todo |  |  |
+| `enabled` | 11.2 (стр. 33731) | todo |  |  |
+| `log` | 11.2 (стр. 33735) | todo |  |  |
+| `peer` | 11.2 (стр. 33741) | todo |  |  |
+| `server` | 11.2 (стр. 33765) | todo |  |  |
+| `shards` | 11.2 (стр. 33803) | todo |  |  |
+| `table` | 11.2 (стр. 33811) | todo |  |  |
+
+## Секция traces (12.1)
+
+Раздел HAProxy: 12.1. Ключ категории: `traces`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `traces` | 12.1 (стр. 33884) | todo |  |  |
+| `trace` | 12.1 (стр. 33889) | todo |  |  |
+
+## Секция userlist (12.2)
+
+Раздел HAProxy: 12.2. Ключ категории: `userlist`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `userlist` | 12.2 (стр. 33922) | todo |  |  |
+| `group` | 12.2 (стр. 33926) | todo |  |  |
+| `user` | 12.2 (стр. 33931) | todo |  |  |
+
+## Секция mailers (12.3)
+
+Раздел HAProxy: 12.3. Ключ категории: `mailers`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `mailers` | 12.3 (стр. 33990) | todo |  |  |
+| `mailer` | 12.3 (стр. 33994) | todo |  |  |
+| `timeout mail` | 12.3 (стр. 34018) | todo |  |  |
+
+## Секция http-errors (12.4)
+
+Раздел HAProxy: 12.4. Ключ категории: `http-errors`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `http-errors` | 12.4 (стр. 34036) | todo |  |  |
+| `errorfile` | 12.4 (стр. 34040) | todo |  |  |
+
+## Секция ring (12.5)
+
+Раздел HAProxy: 12.5. Ключ категории: `rings`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `ring` | 12.5 (стр. 34073) | todo |  |  |
+| `backing-file` | 12.5 (стр. 34076) | todo |  |  |
+| `description` | 12.5 (стр. 34114) | todo |  |  |
+| `format` | 12.5 (стр. 34118) | todo |  |  |
+| `maxlen` | 12.5 (стр. 34162) | todo |  |  |
+| `server` | 12.5 (стр. 34167) | todo |  |  |
+| `size` | 12.5 (стр. 34180) | todo |  |  |
+| `timeout connect` | 12.5 (стр. 34184) | todo |  |  |
+| `timeout server` | 12.5 (стр. 34192) | todo |  |  |
+
+## Секция log-forward (12.6)
+
+Раздел HAProxy: 12.6. Ключ категории: `log-forward`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `log-forward` | 12.6 (стр. 34219) | todo |  |  |
+| `backlog` | 12.6 (стр. 34222) | todo |  |  |
+| `bind` | 12.6 (стр. 34226) | todo |  |  |
+| `dgram-bind` | 12.6 (стр. 34234) | todo |  |  |
+| `log` | 12.6 (стр. 34241) | todo |  |  |
+| `maxconn` | 12.6 (стр. 34279) | todo |  |  |
+| `timeout client` | 12.6 (стр. 34283) | todo |  |  |
+| `option assume-rfc6587-ntf` | 12.6 (стр. 34286) | todo |  |  |
+| `option dont-parse-log` | 12.6 (стр. 34292) | todo |  |  |
+| `option host` | 12.6 (стр. 34298) | todo |  |  |
+
+## Хранилище сертификатов (12.7)
+
+Раздел HAProxy: 12.7. Ключ категории: `crt-store`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `crt-store` | 12.7 (стр. 34342) | todo |  |  |
+| `crt-base` | 12.7 (стр. 34357) | todo |  |  |
+| `key-base` | 12.7 (стр. 34363) | todo |  |  |
+| `load` | 12.7 (стр. 34369) | todo |  |  |
+| `crt` | 12.7 (стр. 34398) | todo |  |  |
+| `acme` | 12.7 (стр. 34404) | todo |  |  |
+| `alias` | 12.7 (стр. 34417) | todo |  |  |
+| `domains` | 12.7 (стр. 34422) | todo |  |  |
+| `ips` | 12.7 (стр. 34432) | todo |  |  |
+| `key` | 12.7 (стр. 34445) | todo |  |  |
+| `ocsp` | 12.7 (стр. 34449) | todo |  |  |
+| `issuer` | 12.7 (стр. 34453) | todo |  |  |
+| `sctl` | 12.7 (стр. 34459) | todo |  |  |
+| `ocsp-update` | 12.7 (стр. 34465) | todo |  |  |
+| `jwt` | 12.7 (стр. 34563) | todo |  |  |
+| `generate-dummy` | 12.7 (стр. 34575) | todo |  |  |
+| `keytype` | 12.7 (стр. 34583) | todo |  |  |
+| `bits` | 12.7 (стр. 34589) | todo |  |  |
+| `curves` | 12.7 (стр. 34595) | todo |  |  |
+
+## Секция acme (12.8)
+
+Раздел HAProxy: 12.8. Ключ категории: `acme`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `acme` | 12.8 (стр. 34602) | todo |  |  |
+| `account-key` | 12.8 (стр. 34641) | todo |  |  |
+| `acme-vars` | 12.8 (стр. 34656) | todo |  |  |
+| `bits` | 12.8 (стр. 34666) | todo |  |  |
+| `challenge` | 12.8 (стр. 34672) | todo |  |  |
+| `challenge-ready` | 12.8 (стр. 34682) | todo |  |  |
+| `contact` | 12.8 (стр. 34743) | todo |  |  |
+| `curves` | 12.8 (стр. 34746) | todo |  |  |
+| `directory` | 12.8 (стр. 34749) | todo |  |  |
+| `dns-delay` | 12.8 (стр. 34756) | todo |  |  |
+| `dns-timeout` | 12.8 (стр. 34776) | todo |  |  |
+| `keytype` | 12.8 (стр. 34790) | todo |  |  |
+| `map` | 12.8 (стр. 34795) | todo |  |  |
+| `profile` | 12.8 (стр. 34801) | todo |  |  |
+| `provider-name` | 12.8 (стр. 34817) | todo |  |  |
+| `reuse-key` | 12.8 (стр. 34827) | todo |  |  |
+| `eab-key-id` | 12.8 (стр. 34871) | todo |  |  |
+| `eab-mac-key` | 12.8 (стр. 34885) | todo |  |  |
+| `eab-mac-alg` | 12.8 (стр. 34899) | todo |  |  |
+
+## Секция healthcheck (12.9)
+
+Раздел HAProxy: 12.9. Ключ категории: `healthcheck`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `healthcheck` | 12.9 (стр. 34912) | todo |  |  |
+| `type` | 12.9 (стр. 34916) | todo |  |  |
+| `http-check comment` | 12.9 (стр. 34942) | todo |  |  |
+| `http-check connect` | 12.9 (стр. 34943) | todo |  |  |
+| `http-check disable-on-404` | 12.9 (стр. 34946) | todo |  |  |
+| `http-check expect` | 12.9 (стр. 34947) | todo |  |  |
+| `http-check send` | 12.9 (стр. 34951) | todo |  |  |
+| `http-check send-state` | 12.9 (стр. 34954) | todo |  |  |
+| `http-check set-var` | 12.9 (стр. 34955) | todo |  |  |
+| `http-check set-var-fmt` | 12.9 (стр. 34956) | todo |  |  |
+| `http-check unset-var` | 12.9 (стр. 34957) | todo |  |  |
+| `tcp-check comment` | 12.9 (стр. 34962) | todo |  |  |
+| `tcp-check connect` | 12.9 (стр. 34963) | todo |  |  |
+| `tcp-check expect` | 12.9 (стр. 34966) | todo |  |  |
+| `tcp-check send` | 12.9 (стр. 34970) | todo |  |  |
+| `tcp-check send-lf` | 12.9 (стр. 34971) | todo |  |  |
+| `tcp-check send-binary` | 12.9 (стр. 34972) | todo |  |  |
+| `tcp-check send-binary-lf` | 12.9 (стр. 34973) | todo |  |  |
+| `tcp-check set-var` | 12.9 (стр. 34974) | todo |  |  |
+| `tcp-check set-var-fmt` | 12.9 (стр. 34975) | todo |  |  |
+| `tcp-check unset-var` | 12.9 (стр. 34976) | todo |  |  |
+
+## HTTP hardening (12.10)
+
+Раздел HAProxy: 12.10. Ключ категории: `http-hardening`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `http-hardening` | 12.10 (стр. 35014) | replaced | crates/uniproxy-h1: строгий парсер всегда включён | секции http-hardening нет, строгость по умолчанию |
+
+## Команды runtime API (management 9.3)
+
+Раздел HAProxy: mgmt 9.3. Ключ категории: `cli`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `abort ssl ca-file` | 9.3 (стр. 1729) | todo |  |  |
+| `abort ssl cert` | 9.3 (стр. 1734) | todo |  |  |
+| `abort ssl crl-file` | 9.3 (стр. 1739) | todo |  |  |
+| `acme challenge_ready` | 9.3 (стр. 1744) | todo |  |  |
+| `acme renew` | 9.3 (стр. 1759) | todo |  |  |
+| `acme status` | 9.3 (стр. 1764) | todo |  |  |
+| `add acl` | 9.3 (стр. 1782) | todo |  |  |
+| `add backend` | 9.3 (стр. 1795) | todo |  |  |
+| `add map` | 9.3 (стр. 1817) | todo |  |  |
+| `add server` | 9.3 (стр. 1848) | todo |  |  |
+| `add server help` | 9.3 (стр. 1890) | todo |  |  |
+| `add ssl ca-file` | 9.3 (стр. 1895) | todo |  |  |
+| `add ssl crt-list` | 9.3 (стр. 1910) | todo |  |  |
+| `add ssl ech` | 9.3 (стр. 1930) | todo |  |  |
+| `add ssl jwt` | 9.3 (стр. 1953) | todo |  |  |
+| `clear counters` | 9.3 (стр. 1960) | todo |  |  |
+| `clear counters all` | 9.3 (стр. 1968) | todo |  |  |
+| `clear counters server` | 9.3 (стр. 1973) | todo |  |  |
+| `clear acl` | 9.3 (стр. 1997) | todo |  |  |
+| `clear map` | 9.3 (стр. 2004) | todo |  |  |
+| `clear table` | 9.3 (стр. 2011) | todo |  |  |
+| `commit acl` | 9.3 (стр. 2079) | todo |  |  |
+| `commit map` | 9.3 (стр. 2094) | todo |  |  |
+| `commit ssl ca-file` | 9.3 (стр. 2108) | todo |  |  |
+| `commit ssl cert` | 9.3 (стр. 2129) | todo |  |  |
+| `commit ssl crl-file` | 9.3 (стр. 2148) | todo |  |  |
+| `debug counters` | 9.3 (стр. 2170) | todo |  |  |
+| `debug dev` | 9.3 (стр. 2204) | todo |  |  |
+| `del acl` | 9.3 (стр. 2214) | todo |  |  |
+| `del backend` | 9.3 (стр. 2221) | todo |  |  |
+| `del map` | 9.3 (стр. 2243) | todo |  |  |
+| `del ssl ca-file` | 9.3 (стр. 2250) | todo |  |  |
+| `del ssl cert` | 9.3 (стр. 2256) | todo |  |  |
+| `del ssl crl-file` | 9.3 (стр. 2263) | todo |  |  |
+| `del ssl crt-list` | 9.3 (стр. 2269) | todo |  |  |
+| `del ssl ech` | 9.3 (стр. 2275) | todo |  |  |
+| `del ssl jwt` | 9.3 (стр. 2295) | todo |  |  |
+| `del server` | 9.3 (стр. 2302) | todo |  |  |
+| `disable agent` | 9.3 (стр. 2324) | todo |  |  |
+| `disable dynamic-cookie backend` | 9.3 (стр. 2346) | todo |  |  |
+| `disable frontend` | 9.3 (стр. 2349) | todo |  |  |
+| `disable health` | 9.3 (стр. 2365) | todo |  |  |
+| `disable server` | 9.3 (стр. 2374) | todo |  |  |
+| `dump ssl cert` | 9.3 (стр. 2389) | todo |  |  |
+| `dump stats-file` | 9.3 (стр. 2406) | todo |  |  |
+| `echo` | 9.3 (стр. 2410) | todo |  |  |
+| `enable agent` | 9.3 (стр. 2419) | todo |  |  |
+| `enable dynamic-cookie backend` | 9.3 (стр. 2428) | todo |  |  |
+| `enable frontend` | 9.3 (стр. 2432) | todo |  |  |
+| `enable health` | 9.3 (стр. 2445) | todo |  |  |
+| `enable server` | 9.3 (стр. 2452) | todo |  |  |
+| `experimental-mode` | 9.3 (стр. 2462) | todo |  |  |
+| `expert-mode` | 9.3 (стр. 2479) | todo |  |  |
+| `get map` | 9.3 (стр. 2498) | todo |  |  |
+| `get acl` | 9.3 (стр. 2499) | todo |  |  |
+| `get var` | 9.3 (стр. 2533) | todo |  |  |
+| `get weight` | 9.3 (стр. 2539) | todo |  |  |
+| `help` | 9.3 (стр. 2547) | todo |  |  |
+| `httpclient` | 9.3 (стр. 2552) | todo |  |  |
+| `kill` | 9.3 (стр. 2565) | todo |  |  |
+| `new ssl ca-file` | 9.3 (стр. 2572) | todo |  |  |
+| `new ssl cert` | 9.3 (стр. 2577) | todo |  |  |
+| `new ssl crl-file` | 9.3 (стр. 2582) | todo |  |  |
+| `prepare acl` | 9.3 (стр. 2587) | todo |  |  |
+| `prepare map` | 9.3 (стр. 2600) | todo |  |  |
+| `prompt` | 9.3 (стр. 2611) | todo |  |  |
+| `publish backend` | 9.3 (стр. 2633) | todo |  |  |
+| `purge backend` | 9.3 (стр. 2638) | todo |  |  |
+| `purge all servers` | 9.3 (стр. 2647) | todo |  |  |
+| `purge server` | 9.3 (стр. 2652) | todo |  |  |
+| `quit` | 9.3 (стр. 2660) | todo |  |  |
+| `set anon` | 9.3 (стр. 2663) | todo |  |  |
+| `set dynamic-cookie-key backend` | 9.3 (стр. 2679) | todo |  |  |
+| `set anon global-key` | 9.3 (стр. 2683) | todo |  |  |
+| `set http-hardening` | 9.3 (стр. 2688) | todo |  |  |
+| `set map` | 9.3 (стр. 2701) | todo |  |  |
+| `set maxconn frontend` | 9.3 (стр. 2706) | todo |  |  |
+| `set maxconn server` | 9.3 (стр. 2715) | todo |  |  |
+| `set maxconn global` | 9.3 (стр. 2720) | todo |  |  |
+| `set profiling memory` | 9.3 (стр. 2728) | todo |  |  |
+| `set profiling tasks` | 9.3 (стр. 2729) | todo |  |  |
+| `set rate-limit connections global` | 9.3 (стр. 2746) | todo |  |  |
+| `set rate-limit http-compression global` | 9.3 (стр. 2752) | todo |  |  |
+| `set rate-limit sessions global` | 9.3 (стр. 2758) | todo |  |  |
+| `set rate-limit ssl-sessions global` | 9.3 (стр. 2764) | todo |  |  |
+| `set server` | 9.3 (стр. 2771) | todo |  |  |
+| `set severity-output` | 9.3 (стр. 2873) | todo |  |  |
+| `set ssl ca-file` | 9.3 (стр. 2877) | todo |  |  |
+| `set ssl cert` | 9.3 (стр. 2894) | todo |  |  |
+| `set ssl crl-file` | 9.3 (стр. 2930) | todo |  |  |
+| `set ssl ech` | 9.3 (стр. 2946) | todo |  |  |
+| `set ssl ocsp-response` | 9.3 (стр. 2969) | todo |  |  |
+| `set ssl tls-key` | 9.3 (стр. 2986) | todo |  |  |
+| `set table` | 9.3 (стр. 2993) | todo |  |  |
+| `set timeout cli` | 9.3 (стр. 3011) | todo |  |  |
+| `set var` | 9.3 (стр. 3016) | todo |  |  |
+| `set weight` | 9.3 (стр. 3030) | todo |  |  |
+| `show acl` | 9.3 (стр. 3047) | todo |  |  |
+| `show anon` | 9.3 (стр. 3061) | todo |  |  |
+| `show backend` | 9.3 (стр. 3065) | todo |  |  |
+| `show cli level` | 9.3 (стр. 3068) | todo |  |  |
+| `operator` | 9.3 (стр. 3085) | todo |  |  |
+| `unpublish backend` | 9.3 (стр. 3090) | todo |  |  |
+| `user` | 9.3 (стр. 3097) | todo |  |  |
+| `show activity` | 9.3 (стр. 3102) | todo |  |  |
+| `show cli sockets` | 9.3 (стр. 3121) | todo |  |  |
+| `show cache` | 9.3 (стр. 3138) | todo |  |  |
+| `show default-server` | 9.3 (стр. 3161) | todo |  |  |
+| `show defaults` | 9.3 (стр. 3166) | todo |  |  |
+| `show dev` | 9.3 (стр. 3171) | todo |  |  |
+| `show env` | 9.3 (стр. 3212) | todo |  |  |
+| `show errors` | 9.3 (стр. 3222) | todo |  |  |
+| `show events` | 9.3 (стр. 3278) | todo |  |  |
+| `show fd` | 9.3 (стр. 3326) | todo |  |  |
+| `show filter classes` | 9.3 (стр. 3359) | todo |  |  |
+| `show filter instance` | 9.3 (стр. 3370) | todo |  |  |
+| `show filter instances` | 9.3 (стр. 3380) | todo |  |  |
+| `show http-hardening` | 9.3 (стр. 3391) | todo |  |  |
+| `show info` | 9.3 (стр. 3412) | todo |  |  |
+| `show libs` | 9.3 (стр. 3526) | todo |  |  |
+| `show map` | 9.3 (стр. 3539) | todo |  |  |
+| `show peers` | 9.3 (стр. 3556) | todo |  |  |
+| `show pools` | 9.3 (стр. 3611) | todo |  |  |
+| `show profiling` | 9.3 (стр. 3645) | todo |  |  |
+| `show resolvers` | 9.3 (стр. 3664) | todo |  |  |
+| `show quic` | 9.3 (стр. 3683) | todo |  |  |
+| `show servers conn` | 9.3 (стр. 3702) | todo |  |  |
+| `show servers state` | 9.3 (стр. 3742) | todo |  |  |
+| `show sess` | 9.3 (стр. 3844) | todo |  |  |
+| `show stat` | 9.3 (стр. 3890) | replaced | listen.admin: /stats.csv и /metrics (crates/uniproxy-http/src/admin.rs); тест admin_metrics_count_proxied_requests | CSV и Prometheus по HTTP, а не через сокет; без фильтров show stat |
+| `show ssl ca-file` | 9.3 (стр. 4054) | todo |  |  |
+| `show ssl cert` | 9.3 (стр. 4104) | todo |  |  |
+| `show ssl crl-file` | 9.3 (стр. 4149) | todo |  |  |
+| `show ssl crt-list` | 9.3 (стр. 4195) | todo |  |  |
+| `show ssl ech` | 9.3 (стр. 4212) | todo |  |  |
+| `show ssl jwt` | 9.3 (стр. 4263) | todo |  |  |
+| `show ssl ocsp-response` | 9.3 (стр. 4273) | todo |  |  |
+| `show ssl ocsp-updates` | 9.3 (стр. 4318) | todo |  |  |
+| `show ssl providers` | 9.3 (стр. 4349) | todo |  |  |
+| `show ssl sni` | 9.3 (стр. 4361) | todo |  |  |
+| `show startup-logs` | 9.3 (стр. 4409) | todo |  |  |
+| `show table` | 9.3 (стр. 4416) | todo |  |  |
+| `show tasks` | 9.3 (стр. 4518) | todo |  |  |
+| `show threads` | 9.3 (стр. 4529) | todo |  |  |
+| `show tls-keys` | 9.3 (стр. 4549) | todo |  |  |
+| `show schema json` | 9.3 (стр. 4556) | todo |  |  |
+| `show trace` | 9.3 (стр. 4570) | todo |  |  |
+| `show version` | 9.3 (стр. 4581) | todo |  |  |
+| `shutdown frontend` | 9.3 (стр. 4592) | todo |  |  |
+| `shutdown session` | 9.3 (стр. 4607) | todo |  |  |
+| `shutdown sessions server` | 9.3 (стр. 4615) | todo |  |  |
+| `trace` | 9.3 (стр. 4625) | todo |  |  |
+| `update ssl ocsp-response` | 9.3 (стр. 4816) | todo |  |  |
+| `wait` | 9.3 (стр. 4829) | todo |  |  |
+
+## Команды master CLI (management 9.4.1)
+
+Раздел HAProxy: mgmt 9.4.1. Ключ категории: `master-cli`.
+
+| Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
+|---|---|---|---|---|
+| `@` | 9.4.1 (стр. 4909) | todo |  |  |
+| `@@` | 9.4.1 (стр. 4974) | todo |  |  |
+| `expert-mode` | 9.4.1 (стр. 5016) | todo |  |  |
+| `experimental-mode` | 9.4.1 (стр. 5023) | todo |  |  |
+| `hard-reload` | 9.4.1 (стр. 5030) | todo |  |  |
+| `mcli-debug-mode` | 9.4.1 (стр. 5038) | todo |  |  |
+| `prompt` | 9.4.1 (стр. 5045) | todo |  |  |
+| `reload` | 9.4.1 (стр. 5066) | todo |  |  |
+| `show proc` | 9.4.1 (стр. 5109) | todo |  |  |
+| `show startup-logs` | 9.4.1 (стр. 5131) | todo |  |  |

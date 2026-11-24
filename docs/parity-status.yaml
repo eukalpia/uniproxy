@@ -1,0 +1,710 @@
+# Статус паритета UniProxy с HAProxy.
+#
+# Файл читает и проверяет scripts/parity.py (python3 -I scripts/parity.py --check).
+# Ключ: "категория/ключевое_слово" из docs/parity.md. Всё, чего здесь нет, считается todo.
+#
+# Формат — подмножество YAML, которое читает scripts/parity.py (без PyYAML):
+#   "ключ":
+#     status: done | partial | replaced | n/a
+#     ours: "что у нас (файл, ключ конфига, тест)"
+#     note: "пояснение"
+# Строки ours и note всегда в двойных кавычках. Комментарии начинаются с "#" в начале строки.
+#
+# Правила:
+#   done     — реализовано и покрыто тестом; в ours обязателен тест (имя fn).
+#   partial  — есть часть поведения; в note сказано, чего не хватает.
+#   replaced — осознанно заменено лучшим решением; в ours указано чем.
+#   n/a      — неприменимо (ОС-специфика, проприетарная библиотека); в note причина.
+
+# ---------------------------------------------------------------- global (3.x)
+"global/nbthread":
+  status: replaced
+  ours: "crates/uniproxy/src/main.rs: --threads (по умолчанию available_parallelism)"
+  note: "поток на ядро без ручной настройки; отдельного nbthread нет"
+"global/stats socket":
+  status: replaced
+  ours: "listen.admin -> crates/uniproxy-http/src/admin.rs: /metrics, /stats.json, /stats.csv, /healthz; тест admin_metrics_count_proxied_requests"
+  note: "сокета нет, вместо него HTTP-эндпоинт на отдельном порту; без аутентификации и без команд управления"
+"global/stats timeout":
+  status: n/a
+  ours: "нет"
+  note: "относится к сокету статистики, которого нет (см. listen.admin)"
+"global/stats maxconn":
+  status: n/a
+  ours: "нет"
+  note: "относится к сокету статистики, которого нет"
+"global/log":
+  status: partial
+  ours: "log.access -> crates/uniproxy-log; тест access_log_records_each_request_and_escapes_paths"
+  note: "только stdout, stderr или файл; syslog нет; формат фиксированный"
+"global/maxconn":
+  status: partial
+  ours: "tcp[].max_connections; тест max_connections_rejects_excess"
+  note: "лимит только на TCP-listener, глобального лимита процесса нет"
+"global/acceptable-http-request-violations":
+  status: replaced
+  ours: "crates/uniproxy-h1: строгий парсер; тест smuggling_attempts_are_rejected_before_reaching_the_backend"
+  note: "режимов приёма нарушений нет: нарушения отвергаются всегда"
+"global/acceptable-http-response-violations":
+  status: replaced
+  ours: "crates/uniproxy-h1: строгий парсер ответов"
+  note: "режимов приёма нарушений нет: нарушения отвергаются всегда"
+"global/shm-stats-file":
+  status: replaced
+  ours: "crates/uniproxy-stats: счётчики в памяти процесса, /metrics"
+  note: "статистика не разделяется через общую память между процессами"
+"global/ssl-dh-param-file":
+  status: replaced
+  ours: "crates/uniproxy-tls: rustls, только ECDHE"
+  note: "DH-параметры не нужны: rustls согласует только ECDHE"
+"global/noepoll":
+  status: n/a
+  ours: "crates/uniproxy-io: poller выбирается автоматически (kqueue, epoll)"
+  note: "ручной выбор poller не нужен"
+"global/nopoll":
+  status: n/a
+  ours: "crates/uniproxy-io: poller выбирается автоматически"
+  note: "poll-бэкенд не используется"
+"global/noevports":
+  status: n/a
+  ours: "crates/uniproxy-io: poller выбирается автоматически"
+  note: "event ports (Solaris) не поддерживаются"
+"global/nokqueue":
+  status: n/a
+  ours: "crates/uniproxy-io: kqueue используется автоматически"
+  note: "ручное отключение kqueue не нужно"
+"global/nosplice":
+  status: n/a
+  ours: "crates/uniproxy-core/src/pipe.rs: копирование в user space"
+  note: "splice(2) — Linux-специфика, отключать нечего"
+"global/noktls":
+  status: n/a
+  ours: "нет (kTLS не используется)"
+  note: "kTLS — ОС-специфичная функция ядра"
+"global/nogetaddrinfo":
+  status: n/a
+  ours: "нет (адреса резолвит std)"
+  note: "переключатель внутреннего резолвера HAProxy"
+"global/numa-cpu-mapping":
+  status: n/a
+  ours: "нет"
+  note: "NUMA-привязка — ОС-специфика (Linux), вне текущего scope"
+"global/set-dumpable":
+  status: n/a
+  ours: "нет"
+  note: "prctl(PR_SET_DUMPABLE) — Linux-специфика"
+"global/setcap":
+  status: n/a
+  ours: "нет"
+  note: "Linux capabilities — ОС-специфика"
+"global/busy-polling":
+  status: n/a
+  ours: "нет"
+  note: "SO_BUSY_POLL — Linux-специфика"
+"global/ssl-engine":
+  status: n/a
+  ours: "нет (TLS на rustls)"
+  note: "OpenSSL engine — не применимо к rustls"
+"global/ssl-propquery":
+  status: n/a
+  ours: "нет (TLS на rustls)"
+  note: "свойства OpenSSL — не применимо к rustls"
+"global/ssl-provider":
+  status: n/a
+  ours: "нет (TLS на rustls)"
+  note: "провайдер OpenSSL — не применимо к rustls"
+"global/ssl-provider-path":
+  status: n/a
+  ours: "нет (TLS на rustls)"
+  note: "путь к провайдеру OpenSSL — не применимо"
+"global/ssl-mode-async":
+  status: n/a
+  ours: "нет (TLS на rustls)"
+  note: "асинхронный режим OpenSSL — не применимо"
+"global/ssl-passphrase-cmd":
+  status: n/a
+  ours: "нет (TLS на rustls)"
+  note: "команда пароля для ключа OpenSSL — не применимо, пока ключи без пароля"
+"global/ssl-security-level":
+  status: n/a
+  ours: "нет (TLS на rustls)"
+  note: "уровень безопасности OpenSSL — не применимо"
+"global/ssl-skip-self-issued-ca":
+  status: n/a
+  ours: "нет (TLS на rustls)"
+  note: "параметр OpenSSL — не применимо"
+"global/expose-deprecated-directives":
+  status: n/a
+  ours: "нет: устаревших директив в конфиге нет (строгая схема)"
+  note: "ключи, которых нет в схеме, отвергаются"
+"global/expose-experimental-directives":
+  status: n/a
+  ours: "нет: экспериментальных директив нет (строгая схема)"
+  note: "ключи, которых нет в схеме, отвергаются"
+"global/deviceatlas-json-file":
+  status: n/a
+  ours: "нет"
+  note: "определение устройств через проприетарную библиотеку DeviceAtlas; вне scope"
+"global/deviceatlas-log-level":
+  status: n/a
+  ours: "нет"
+  note: "DeviceAtlas — проприетарная библиотека; вне scope"
+"global/deviceatlas-properties-cookie":
+  status: n/a
+  ours: "нет"
+  note: "DeviceAtlas — проприетарная библиотека; вне scope"
+"global/deviceatlas-separator":
+  status: n/a
+  ours: "нет"
+  note: "DeviceAtlas — проприетарная библиотека; вне scope"
+"global/51degrees-allow-unmatched":
+  status: n/a
+  ours: "нет"
+  note: "51Degrees — проприетарная библиотека; вне scope"
+"global/51degrees-cache-size":
+  status: n/a
+  ours: "нет"
+  note: "51Degrees — проприетарная библиотека; вне scope"
+"global/51degrees-data-file":
+  status: n/a
+  ours: "нет"
+  note: "51Degrees — проприетарная библиотека; вне scope"
+"global/51degrees-difference":
+  status: n/a
+  ours: "нет"
+  note: "51Degrees — проприетарная библиотека; вне scope"
+"global/51degrees-drift":
+  status: n/a
+  ours: "нет"
+  note: "51Degrees — проприетарная библиотека; вне scope"
+"global/51degrees-property-name-list":
+  status: n/a
+  ours: "нет"
+  note: "51Degrees — проприетарная библиотека; вне scope"
+"global/51degrees-property-separator":
+  status: n/a
+  ours: "нет"
+  note: "51Degrees — проприетарная библиотека; вне scope"
+"global/51degrees-use-performance-graph":
+  status: n/a
+  ours: "нет"
+  note: "51Degrees — проприетарная библиотека; вне scope"
+"global/51degrees-use-predictive-graph":
+  status: n/a
+  ours: "нет"
+  note: "51Degrees — проприетарная библиотека; вне scope"
+
+"global/wurfl-cache-size":
+  status: n/a
+  ours: "нет"
+  note: "WURFL — проприетарная библиотека определения устройств; вне scope"
+"global/wurfl-data-file":
+  status: n/a
+  ours: "нет"
+  note: "WURFL — проприетарная библиотека определения устройств; вне scope"
+"global/wurfl-information-list":
+  status: n/a
+  ours: "нет"
+  note: "WURFL — проприетарная библиотека определения устройств; вне scope"
+"global/wurfl-information-list-separator":
+  status: n/a
+  ours: "нет"
+  note: "WURFL — проприетарная библиотека определения устройств; вне scope"
+"global/wurfl-patch-file":
+  status: n/a
+  ours: "нет"
+  note: "WURFL — проприетарная библиотека определения устройств; вне scope"
+
+# ---------------------------------------------------------------- proxy (4.1 / 4.2)
+"proxy/balance":
+  status: partial
+  ours: "route.balance, tcp.balance -> crates/uniproxy-core/src/lb.rs (Algo); тест round_robin_respects_weights"
+  note: "round-robin, least-conn, random, source, first; uri и header:<имя> не реализованы"
+"proxy/bind":
+  status: partial
+  ours: "listen.http, listen.https, tcp[].listen; тест proxies_tcp_end_to_end"
+  note: "адрес без опций bind; опции см. раздел bind"
+"proxy/server":
+  status: partial
+  ours: "sites[].routes[].to, tcp[].to; тест single_backend_scalar_and_object_forms"
+  note: "адреса, weight, backup; опции server не реализованы"
+"proxy/default_backend":
+  status: partial
+  ours: "короткая форма to: -> маршрут path /*; тест shorthand_to_becomes_one_catch_all_route_with_defaults_filled"
+  note: "аналог через catch-all маршрут, отдельного ключа нет"
+"proxy/use_backend":
+  status: partial
+  ours: "routes[] с matcher-ами (path, methods, header, query) -> crates/uniproxy-route; тест first_matching_route_in_config_order_wins"
+  note: "условий на ACL нет, только простые matcher-ы"
+"proxy/mode":
+  status: partial
+  ours: "две секции: sites (HTTP) и tcp (TCP)"
+  note: "режим задаётся секцией, а не ключом mode"
+"proxy/http-request":
+  status: partial
+  ours: "routes[].redirect, routes[].headers.set/remove -> crates/uniproxy-http/src/head.rs; тест redirect_route_answers_without_backend"
+  note: "правила http-request как список действий не реализованы"
+"proxy/redirect":
+  status: partial
+  ours: "routes[].redirect {to, code} -> crates/uniproxy-http/src/service.rs; тест redirect_route_answers_without_backend"
+  note: "только абсолютный to с кодом 301/302/303/307/308; формы scheme и prefix нет"
+"proxy/option forwardfor":
+  status: done
+  ours: "crates/uniproxy-http/src/head.rs (X-Forwarded-For всегда); тест hop_by_hop_and_spoofed_forwarding_headers_are_dropped"
+  note: "включено всегда, отключить нельзя; подменённый клиентом заголовок перезаписывается"
+"proxy/option http-keep-alive":
+  status: done
+  ours: "keep-alive на обеих сторонах (crates/uniproxy-http/src/conn.rs, pool.rs); тест get_with_keepalive_reuses_one_backend_connection"
+  note: "включено всегда"
+"proxy/option httpchk":
+  status: partial
+  ours: "health.path -> crates/uniproxy-core/src/health.rs (GET, статус 2xx/3xx); тест http_check_500_goes_down_and_200_stays_up"
+  note: "нет expect, send и настройки метода"
+"proxy/option tcp-check":
+  status: partial
+  ours: "health (TCP connect) -> crates/uniproxy-core/src/health.rs; тест server_goes_down_after_fall_failures"
+  note: "только проверка соединения, без send и expect"
+"proxy/option httplog":
+  status: partial
+  ours: "log.format: default -> crates/uniproxy-log/src/access.rs; тест default_layout_is_exact"
+  note: "фиксированный формат, а не log-format"
+"proxy/option accept-invalid-http-request":
+  status: replaced
+  ours: "crates/uniproxy-h1: строгий парсер; тест smuggling_attempts_are_rejected_before_reaching_the_backend"
+  note: "нарушения отвергаются всегда"
+"proxy/option accept-invalid-http-response":
+  status: replaced
+  ours: "crates/uniproxy-h1: строгий парсер ответов"
+  note: "нарушения отвергаются всегда"
+"proxy/option accept-unsafe-violations-in-http-request":
+  status: replaced
+  ours: "crates/uniproxy-h1: строгий парсер"
+  note: "небезопасные нарушения не принимаются"
+"proxy/option accept-unsafe-violations-in-http-response":
+  status: replaced
+  ours: "crates/uniproxy-h1: строгий парсер ответов"
+  note: "небезопасные нарушения не принимаются"
+"proxy/option splice-auto":
+  status: n/a
+  ours: "crates/uniproxy-core/src/pipe.rs: user-space копирование"
+  note: "splice(2) — Linux-специфика"
+"proxy/option splice-request":
+  status: n/a
+  ours: "crates/uniproxy-core/src/pipe.rs: user-space копирование"
+  note: "splice(2) — Linux-специфика"
+"proxy/option splice-response":
+  status: n/a
+  ours: "crates/uniproxy-core/src/pipe.rs: user-space копирование"
+  note: "splice(2) — Linux-специфика"
+"proxy/monitor-uri":
+  status: replaced
+  ours: "listen.admin -> /healthz в crates/uniproxy-http/src/admin.rs"
+  note: "отдельный эндпоинт на admin-порту, а не на сайте"
+"proxy/log":
+  status: partial
+  ours: "log.access (глобально) -> crates/uniproxy-log; тест access_log_records_each_request_and_escapes_paths"
+  note: "общий лог, без per-proxy цели"
+"proxy/timeout connect":
+  status: partial
+  ours: "routes[].timeouts.connect, tcp[].timeouts.connect; тест retries_on_dead_backend"
+  note: "есть для HTTP и TCP; отдельной проверки на HTTP-маршруте нет"
+"proxy/timeout client":
+  status: partial
+  ours: "tcp[].timeouts.idle -> crates/uniproxy-core/src/pipe.rs; тест idle_timeout_closes_silent_connection"
+  note: "единый idle, без отдельного client-таймаута"
+"proxy/timeout server":
+  status: partial
+  ours: "routes[].timeouts.request (чтение заголовков ответа) и idle; crates/uniproxy-http/src/conn.rs"
+  note: "не отдельный server-таймаут на тело; тестов нет"
+"proxy/timeout http-request":
+  status: partial
+  ours: "HttpOptions.head_timeout = 10 с; тест oversized_head_is_431_and_slow_head_is_408"
+  note: "фиксированные 10 с, не настраивается"
+"proxy/timeout http-keep-alive":
+  status: partial
+  ours: "HttpOptions.keepalive_timeout = 60 с; тест idle_keepalive_client_is_closed_silently"
+  note: "фиксированные 60 с, не настраивается"
+"proxy/timeout check":
+  status: done
+  ours: "health.timeout -> crates/uniproxy-core/src/health.rs; тест unreachable_server_times_out_and_goes_down"
+  note: "таймаут проверки задаётся health.timeout"
+"proxy/retries":
+  status: partial
+  ours: "tcp[].retries; тест retries_on_dead_backend; для HTTP фиксированно 3 (crates/uniproxy-http/src/conn.rs)"
+  note: "для HTTP не настраивается; повторы только при сбое соединения"
+"proxy/maxconn":
+  status: partial
+  ours: "tcp[].max_connections; тест max_connections_rejects_excess"
+  note: "только для TCP-listener"
+"proxy/rate-limit sessions":
+  status: partial
+  ours: "sites[].rate_limit -> crates/uniproxy-stick/src/limit.rs; тест rate_limit_answers_429_with_retry_after"
+  note: "ограничивается число запросов, а не сессий; ответ 429 с Retry-After"
+"proxy/http-reuse":
+  status: partial
+  ours: "crates/uniproxy-http/src/pool.rs: повторное использование для запросов без тела; тест get_with_keepalive_reuses_one_backend_connection"
+  note: "режим фиксированный, настройки нет"
+"proxy/http-check connect":
+  status: partial
+  ours: "health.path (GET) -> crates/uniproxy-core/src/health.rs; тест http_check_500_goes_down_and_200_stays_up"
+  note: "без comment, ssl и expect"
+"proxy/tcp-check connect":
+  status: done
+  ours: "health (TCP connect) -> crates/uniproxy-core/src/health.rs; тест server_goes_down_after_fall_failures"
+  note: "проверка соединения; send и expect не реализованы"
+"proxy/stick-table":
+  status: partial
+  ours: "crates/uniproxy-stick/src/table.rs (шардированная таблица); тест lookup_replaces_expired_entry_with_fresh_state"
+  note: "внутренняя таблица для rate_limit; в конфиге её нельзя объявить"
+"proxy/tcp-request connection":
+  status: partial
+  ours: "tcp[].accept_proxy, tcp[].max_connections; тест accept_proxy_header_is_consumed_and_its_addresses_forwarded"
+  note: "правил tcp-request connection нет, только accept-proxy и лимит"
+
+# ---------------------------------------------------------------- action (4.3 / 4.4)
+"action/redirect":
+  status: partial
+  ours: "routes[].redirect; тест redirect_route_answers_without_backend"
+  note: "только redirect location с кодом; scheme и prefix нет"
+"action/set-header":
+  status: partial
+  ours: "routes[].headers.set (только запрос на бэкенд), crates/uniproxy-http/src/head.rs"
+  note: "нет тестов end-to-end; правил для ответа нет"
+"action/del-header":
+  status: partial
+  ours: "routes[].headers.remove, crates/uniproxy-http/src/head.rs"
+  note: "только запрос на бэкенд; тестов end-to-end нет"
+"action/expect-proxy":
+  status: partial
+  ours: "tcp[].accept_proxy; тест accept_proxy_header_is_consumed_and_its_addresses_forwarded"
+  note: "только TCP-listener"
+"action/strict-mode":
+  status: replaced
+  ours: "crates/uniproxy-h1: строгий парсер всегда включён"
+  note: "переключателя нет, строгость по умолчанию"
+"action/expect-netscaler-cip":
+  status: n/a
+  ours: "нет"
+  note: "протокол NetScaler Client IP (проприетарный Citrix) — вне scope"
+"action/set-mark":
+  status: n/a
+  ours: "нет"
+  note: "SO_MARK — Linux-специфика (netfilter)"
+"action/set-tos":
+  status: n/a
+  ours: "нет"
+  note: "IP ToS/DSCP — ОС-специфика"
+"action/set-fc-mark":
+  status: n/a
+  ours: "нет"
+  note: "SO_MARK — Linux-специфика"
+"action/set-bc-mark":
+  status: n/a
+  ours: "нет"
+  note: "SO_MARK — Linux-специфика"
+"action/set-fc-tos":
+  status: n/a
+  ours: "нет"
+  note: "IP ToS — ОС-специфика"
+"action/set-bc-tos":
+  status: n/a
+  ours: "нет"
+  note: "IP ToS — ОС-специфика"
+"action/set-priority-class":
+  status: n/a
+  ours: "нет"
+  note: "приоритеты QoS — Linux-специфика"
+"action/set-priority-offset":
+  status: n/a
+  ours: "нет"
+  note: "приоритеты QoS — Linux-специфика"
+"action/set-nice":
+  status: n/a
+  ours: "нет"
+  note: "nice приоритет процесса — ОС-специфика"
+
+# ---------------------------------------------------------------- bind (5.1)
+"bind/accept-proxy":
+  status: partial
+  ours: "tcp[].accept_proxy -> crates/uniproxy-core/src/proxy_protocol.rs; тест accept_proxy_header_is_consumed_and_its_addresses_forwarded"
+  note: "только для TCP-listener; HTTP-listener не принимает PROXY"
+"bind/accept-netscaler-cip":
+  status: n/a
+  ours: "нет"
+  note: "протокол NetScaler (проприетарный Citrix) — вне scope"
+"bind/ssl":
+  status: partial
+  ours: "sites[].tls -> crates/uniproxy-tls; тест sni_selects_the_exact_name_certificate"
+  note: "TLS задаётся на сайт, а не на bind; автоматического ACME нет"
+"bind/crt":
+  status: partial
+  ours: "sites[].tls: {cert, key}; тест sni_selects_the_exact_name_certificate"
+  note: "один сертификат с ключом на сайт; crt-list и каталоги нет"
+"bind/alpn":
+  status: partial
+  ours: "crates/uniproxy-tls: ALPN; тест alpn_http11_is_negotiated_when_only_it_is_offered"
+  note: "движок умеет h2 и http/1.1, сервер предлагает только http/1.1"
+"bind/strict-sni":
+  status: done
+  ours: "crates/uniproxy-tls/src/server.rs; тест unknown_sni_without_default_fails_the_handshake"
+  note: "неизвестный SNI без сертификата по умолчанию отвергается всегда"
+"bind/no-sslv3":
+  status: replaced
+  ours: "crates/uniproxy-tls/src/server.rs: TLS 1.2 и 1.3 только (rustls)"
+  note: "SSLv3 не поддерживается никогда"
+"bind/no-tlsv10":
+  status: replaced
+  ours: "crates/uniproxy-tls/src/server.rs: TLS 1.2 и 1.3 только"
+  note: "TLS 1.0 не поддерживается"
+"bind/no-tlsv11":
+  status: replaced
+  ours: "crates/uniproxy-tls/src/server.rs: TLS 1.2 и 1.3 только"
+  note: "TLS 1.1 не поддерживается"
+"bind/ecdhe":
+  status: replaced
+  ours: "crates/uniproxy-tls: ECDHE выбирает rustls"
+  note: "опция кривой не нужна при фиксированном наборе rustls"
+"bind/http-hardening":
+  status: replaced
+  ours: "crates/uniproxy-h1: строгий парсер"
+  note: "настраиваемой жёсткости нет, строгость по умолчанию"
+"bind/tcp-ut":
+  status: n/a
+  ours: "нет"
+  note: "TCP_USER_TIMEOUT — Linux-специфика"
+"bind/tcp-md5sig":
+  status: n/a
+  ours: "нет"
+  note: "TCP-MD5 — ОС-специфика (BSD, Linux), в проекте не нужен"
+"bind/ktls":
+  status: n/a
+  ours: "нет"
+  note: "kTLS — ОС-специфика"
+"bind/transparent":
+  status: n/a
+  ours: "нет"
+  note: "IP_TRANSPARENT — Linux-специфика"
+"bind/interface":
+  status: n/a
+  ours: "нет"
+  note: "SO_BINDTODEVICE — Linux-специфика"
+"bind/namespace":
+  status: n/a
+  ours: "нет"
+  note: "сетевые пространства имён Linux — вне scope"
+
+# ---------------------------------------------------------------- server (5.2)
+"server/backup":
+  status: done
+  ours: "backend.backup -> crates/uniproxy-core/src/lb.rs; тест down_servers_are_skipped_and_backup_used_only_when_all_primary_down"
+  note: "резервный бэкенд берётся, только если основные недоступны"
+"server/weight":
+  status: done
+  ours: "backend.weight 1..256 -> crates/uniproxy-core/src/lb.rs; тест round_robin_respects_weights"
+  note: "взвешенный round-robin"
+"server/check":
+  status: partial
+  ours: "health: проверки включены по умолчанию -> crates/uniproxy-core/src/health.rs"
+  note: "нет ключа check на сервере: проверки на уровне маршрута или TCP-listener"
+"server/rise":
+  status: done
+  ours: "health.rise -> crates/uniproxy-core/src/health.rs; тест server_comes_back_after_rise_successes"
+  note: "число успешных проверок подряд"
+"server/fall":
+  status: done
+  ours: "health.fall -> crates/uniproxy-core/src/health.rs; тест server_goes_down_after_fall_failures"
+  note: "число неудачных проверок подряд"
+"server/inter":
+  status: partial
+  ours: "health.every -> crates/uniproxy-core/src/health.rs"
+  note: "интервал задан, но отдельного теста интервала нет; fastinter и downinter не реализованы"
+"server/send-proxy":
+  status: partial
+  ours: "tcp[].send_proxy: v1 или v2; тест send_proxy_v1_and_v2_reach_backend"
+  note: "на уровне TCP-listener, а не сервера; для HTTP нет"
+"server/send-proxy-v2":
+  status: partial
+  ours: "tcp[].send_proxy: v2; тест send_proxy_v1_and_v2_reach_backend"
+  note: "на уровне TCP-listener; TLV-поля не отправляются"
+"server/tcp-ut":
+  status: n/a
+  ours: "нет"
+  note: "TCP_USER_TIMEOUT — Linux-специфика"
+
+# ---------------------------------------------------------------- acl-match (7.1)
+"acl-match/str":
+  status: partial
+  ours: "routes[].path (точное совпадение), routes[].header (точное значение); тест header_exact_requires_equal_value_case_sensitive"
+  note: "только в маршрутах, не в ACL"
+"acl-match/beg":
+  status: partial
+  ours: "routes[].path /a/* (граница сегмента); тест prefix_matches_segment_children_only"
+  note: "префикс только для пути, не для произвольных выборок"
+
+# ---------------------------------------------------------------- fetch (7.3.x)
+"fetch-l4/src":
+  status: partial
+  ours: "адрес клиента -> rate_limit (key ip), source-балансировка; тест source_is_stable_and_moves_only_affected_clients"
+  note: "внутреннее значение, не выборка в конфиге"
+"fetch-l7/path":
+  status: partial
+  ours: "routes[].path -> crates/uniproxy-route; тест exact_path_matches_only_the_whole_path"
+  note: "без выборок и преобразований"
+"fetch-l7/method":
+  status: partial
+  ours: "routes[].methods; тест method_matcher_is_case_sensitive_and_exact"
+  note: "только в маршрутах"
+"fetch-l7/hdr":
+  status: partial
+  ours: "routes[].header; тест header_present_requires_the_header"
+  note: "только в маршрутах, без индекса вхождения"
+
+# ---------------------------------------------------------------- predef-acl (7.4)
+"predef-acl/METH_GET":
+  status: partial
+  ours: "routes[].methods: [GET]"
+  note: "эквивалент через matcher methods, а не ACL"
+"predef-acl/METH_HEAD":
+  status: partial
+  ours: "routes[].methods: [HEAD]"
+  note: "эквивалент через matcher methods"
+"predef-acl/METH_POST":
+  status: partial
+  ours: "routes[].methods: [POST]"
+  note: "эквивалент через matcher methods"
+"predef-acl/METH_PUT":
+  status: partial
+  ours: "routes[].methods: [PUT]"
+  note: "эквивалент через matcher methods"
+"predef-acl/METH_DELETE":
+  status: partial
+  ours: "routes[].methods: [DELETE]"
+  note: "эквивалент через matcher methods"
+"predef-acl/METH_OPTIONS":
+  status: partial
+  ours: "routes[].methods: [OPTIONS]"
+  note: "эквивалент через matcher methods"
+"predef-acl/METH_CONNECT":
+  status: partial
+  ours: "routes[].methods: [CONNECT]"
+  note: "метод есть; CONNECT-туннелирования нет"
+"predef-acl/METH_TRACE":
+  status: partial
+  ours: "routes[].methods: [TRACE]"
+  note: "эквивалент через matcher methods"
+
+# ---------------------------------------------------------------- log-alias (8.2.6)
+"log-alias/%ST":
+  status: partial
+  ours: "статус в default-формате, crates/uniproxy-log/src/access.rs; тест default_layout_is_exact"
+  note: "поле фиксированное, без custom log-format"
+"log-alias/%B":
+  status: partial
+  ours: "bytes_out в default-формате; тест default_layout_is_exact"
+  note: "байты ответа клиенту, поле фиксированное"
+"log-alias/%U":
+  status: partial
+  ours: "bytes_in в default-формате; тест default_layout_is_exact"
+  note: "байты тела запроса, поле фиксированное"
+"log-alias/%b":
+  status: partial
+  ours: "backend (имя маршрута) в default-формате; тест default_layout_is_exact"
+  note: "имя маршрута, а не имя бэкенда HAProxy"
+"log-alias/%s":
+  status: partial
+  ours: "server (адрес) в default-формате; тест missing_server_prints_dash"
+  note: "адрес сервера, а не его имя"
+"log-alias/%f":
+  status: partial
+  ours: "frontend (http, https или имя listener) в default-формате; тест default_layout_is_exact"
+  note: "имя фронтенда фиксированное"
+"log-alias/%ci":
+  status: partial
+  ours: "client (ip:port) в default-формате; тест default_layout_is_exact"
+  note: "ip и порт одним полем"
+"log-alias/%cp":
+  status: partial
+  ours: "client (ip:port) в default-формате; тест default_layout_is_exact"
+  note: "порт выводится вместе с ip"
+"log-alias/%si":
+  status: partial
+  ours: "server (ip:port) в default-формате; тест missing_server_prints_dash"
+  note: "ip и порт одним полем"
+"log-alias/%sp":
+  status: partial
+  ours: "server (ip:port) в default-формате; тест missing_server_prints_dash"
+  note: "ip и порт одним полем"
+"log-alias/%HM":
+  status: partial
+  ours: "method в default-формате; тест default_layout_is_exact"
+  note: "метод в строке \"метод путь\""
+"log-alias/%HU":
+  status: partial
+  ours: "path (с query) в default-формате; тест default_layout_is_exact"
+  note: "путь с query, без версии"
+"log-alias/%r":
+  status: partial
+  ours: "\"метод путь\" в default-формате; тест default_layout_is_exact"
+  note: "без версии HTTP"
+"log-alias/%ts":
+  status: partial
+  ours: "termination в default-формате; тест default_layout_is_exact"
+  note: "короткий код завершения, таблица кодов не совпадает с HAProxy"
+"log-alias/%Tt":
+  status: partial
+  ours: "ms (от accept до конца ответа) в default-формате; тест default_layout_is_exact"
+  note: "только общее время, без Tq, Tw, Tc, Tr"
+"log-alias/%t":
+  status: partial
+  ours: "ts в default-формате (RFC 3339, UTC, мс); тест default_layout_is_exact"
+  note: "в UTC, а не в локальном времени"
+"log-alias/%T":
+  status: partial
+  ours: "ts в default-формате; тест default_layout_is_exact"
+  note: "в UTC, формат RFC 3339 вместо CLF"
+
+# ---------------------------------------------------------------- stick-table (11.1)
+"stick-table/gpc0":
+  status: partial
+  ours: "crates/uniproxy-stick/src/table.rs (Entry::gpc0_add); тест gpc0_is_shared_and_atomic"
+  note: "внутренний счётчик, в конфиге не объявляется"
+"stick-table/gpc0_rate":
+  status: partial
+  ours: "crates/uniproxy-stick/src/freq.rs; тест steady_100_per_second_reads_100"
+  note: "внутренний счётчик скорости, в конфиге не объявляется"
+"stick-table/conn_cur":
+  status: partial
+  ours: "crates/uniproxy-stick/src/table.rs (ConnGuard); тест conn_guard_counts_across_threads"
+  note: "внутренний счётчик, в конфиге не объявляется"
+"stick-table/conn_rate":
+  status: partial
+  ours: "crates/uniproxy-stick/src/table.rs (conn_rate); тест steady_100_per_second_reads_100"
+  note: "внутренний счётчик, в конфиге не объявляется"
+"stick-table/http_req_rate":
+  status: partial
+  ours: "crates/uniproxy-stick/src/table.rs (req_rate); тест steady_100_per_second_reads_100"
+  note: "внутренний счётчик, в конфиге не объявляется"
+"stick-table/bytes_in_rate":
+  status: partial
+  ours: "crates/uniproxy-stick/src/table.rs (bytes_in_rate); тест steady_100_per_second_reads_100"
+  note: "внутренний счётчик, в конфиге не объявляется"
+"stick-table/bytes_out_rate":
+  status: partial
+  ours: "crates/uniproxy-stick/src/table.rs (bytes_out_rate); тест steady_100_per_second_reads_100"
+  note: "внутренний счётчик, в конфиге не объявляется"
+"stick-table/size":
+  status: partial
+  ours: "crates/uniproxy-stick/src/table.rs (max_entries); тест max_entries_bounds_memory_under_million_key_flood"
+  note: "ограничение внутреннее, в конфиге не задаётся"
+
+# ---------------------------------------------------------------- traces, rings, sections 12.x
+"http-hardening/http-hardening":
+  status: replaced
+  ours: "crates/uniproxy-h1: строгий парсер всегда включён"
+  note: "секции http-hardening нет, строгость по умолчанию"
+
+# ---------------------------------------------------------------- cli (management 9.3)
+"cli/show stat":
+  status: replaced
+  ours: "listen.admin: /stats.csv и /metrics (crates/uniproxy-http/src/admin.rs); тест admin_metrics_count_proxied_requests"
+  note: "CSV и Prometheus по HTTP, а не через сокет; без фильтров show stat"
