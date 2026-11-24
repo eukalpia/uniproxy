@@ -63,7 +63,19 @@ pub(crate) struct SiteLimit {
     pub key: RateKey,
 }
 
+/// Stats ids, decided at config load.
+pub(crate) struct StatIds {
+    pub http: uniproxy_stats::FrontendId,
+    pub https: uniproxy_stats::FrontendId,
+    /// Per route (by `RouteId::index`); redirects get a backend too (for counts).
+    pub backends: Vec<uniproxy_stats::BackendId>,
+    /// Per route, per pool server index.
+    pub servers: Vec<Vec<uniproxy_stats::ServerId>>,
+}
+
 pub struct HttpService {
+    pub(crate) stats: Arc<uniproxy_stats::Registry>,
+    pub(crate) ids: StatIds,
     pub(crate) router: Router,
     pub(crate) routes: Vec<RouteRt>,
     pub(crate) opts: HttpOptions,
@@ -123,8 +135,36 @@ impl HttpService {
                 })
             })
             .collect();
-        let route_names = router.route_ids().map(|id| router.site_config(router.site_of(id)).host.clone()).collect();
+        let route_names: Vec<String> =
+            router.route_ids().map(|id| router.site_config(router.site_of(id)).host.clone()).collect();
+
+        // Stats: frontends = listeners, backends = routes, servers = their pool members.
+        let mut sb = uniproxy_stats::RegistryBuilder::new();
+        let http = sb.frontend("http");
+        let https = sb.frontend("https");
+        let mut backends = Vec::with_capacity(routes.len());
+        let mut servers = Vec::with_capacity(routes.len());
+        let mut per_site = std::collections::HashMap::<&str, usize>::new();
+        for (i, r) in routes.iter().enumerate() {
+            let n = per_site.entry(route_names[i].as_str()).or_insert(0);
+            let be = sb.backend(format!("{}#{}", route_names[i], *n));
+            *n += 1;
+            backends.push(be);
+            servers.push(match r {
+                RouteRt::Proxy { pool, .. } => pool
+                    .servers()
+                    .iter()
+                    .enumerate()
+                    .map(|(k, srv)| sb.server(be, format!("{}#{k}", srv.addr), srv.backup))
+                    .collect(),
+                RouteRt::Redirect { .. } => Vec::new(),
+            });
+        }
+        let stats = Arc::new(sb.build(opts.threads.max(1)).map_err(|e| format!("stats: {e}"))?);
+        let ids = StatIds { http, https, backends, servers };
         Ok(HttpService {
+            stats,
+            ids,
             route_names,
             router,
             routes,
@@ -134,6 +174,23 @@ impl HttpService {
             log_format: config.log.format,
             epoch: std::time::Instant::now(),
         })
+    }
+
+    /// The stats registry (snapshot it for `/metrics`).
+    pub fn stats(&self) -> &Arc<uniproxy_stats::Registry> {
+        &self.stats
+    }
+
+    /// Copies server up/down from the pools into the stats registry (cold path).
+    pub fn sync_health(&self) {
+        let now = self.stats.now_ms();
+        for (r, ids) in self.routes.iter().zip(&self.ids.servers) {
+            if let RouteRt::Proxy { pool, .. } = r {
+                for (srv, id) in pool.servers().iter().zip(ids) {
+                    self.stats.set_server_up(*id, srv.is_up(), now);
+                }
+            }
+        }
     }
 
     /// Pools that need health checks (run them on one thread).
@@ -154,6 +211,7 @@ pub struct Worker {
     pub(crate) pickers: Vec<Option<Picker>>,
     pub(crate) idle: IdlePool,
     pub(crate) log: Option<uniproxy_log::LogHandle>,
+    pub(crate) stats: uniproxy_stats::ThreadStats,
 }
 
 impl Worker {
@@ -168,6 +226,7 @@ impl Worker {
             })
             .collect();
         let idle = IdlePool::new(svc.opts.max_idle_per_server, Duration::from_secs(30));
-        Worker { svc, pickers, idle, log }
+        let stats = svc.stats.thread(thread_index).expect("one HTTP worker per thread index");
+        Worker { svc, pickers, idle, log, stats }
     }
 }

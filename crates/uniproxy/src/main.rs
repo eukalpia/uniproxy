@@ -20,7 +20,7 @@ use std::sync::Mutex;
 
 use uniproxy_config::model::{AccessLog, TlsMode};
 use uniproxy_log::{LogHandle, LogOptions, Logger, Sink};
-use uniproxy_http::{HttpOptions, HttpService, Worker, serve_http, serve_https};
+use uniproxy_http::{HttpOptions, HttpService, Worker, serve_admin, serve_http, serve_https};
 use uniproxy_rt::{self as rt, Runtime, SharedListener};
 
 const USAGE: &str = "usage: uniproxy -c <config.yaml> [--check] [--threads N]";
@@ -199,6 +199,7 @@ fn run() -> Result<(), String> {
     let log_handles: Arc<Vec<Mutex<Option<LogHandle>>>> = Arc::new(
         (0..args.threads).map(|_| Mutex::new(logger.as_ref().map(Logger::handle))).collect(),
     );
+    let admin = config.listen.admin.as_ref().map(listen_addr).transpose()?;
     let listeners = Arc::new(listeners);
     let http = Arc::new(http);
     runtime
@@ -211,6 +212,15 @@ fn run() -> Result<(), String> {
                     if ctx.index == 0 {
                         for (pool, h) in svc.health_tasks() {
                             rt::spawn(run_tcp_checks(pool, h));
+                        }
+                        if let Some(addr) = admin {
+                            match rt::TcpListener::bind(addr) {
+                                Ok(l) => {
+                                    eprintln!("uniproxy: admin http://{addr}/metrics");
+                                    rt::spawn(serve_admin(l, svc.clone()));
+                                }
+                                Err(e) => eprintln!("uniproxy: admin listener {addr}: {e}"),
+                            }
                         }
                     }
                     let worker = Rc::new(Worker::new(svc.clone(), ctx.index, log));

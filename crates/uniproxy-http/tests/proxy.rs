@@ -472,3 +472,51 @@ fn access_log_records_each_request_and_escapes_paths() {
     assert!(lines[1].contains(" 404 "), "{}", lines[1]);
     assert!(!lines[2].contains("a\"b"), "quote not escaped: {}", lines[2]);
 }
+
+#[test]
+fn admin_metrics_count_proxied_requests() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let cfg = uniproxy_config::from_yaml(&format!("sites:\n{}", site("a.test", b.addr)), "t.yaml").unwrap();
+        let svc = std::sync::Arc::new(
+            uniproxy_http::HttpService::build(&cfg, opts(), |a| match a {
+                uniproxy_config::model::Address::Ip(sa) => Ok(*sa),
+                o => Err(format!("{o:?}")),
+            })
+            .unwrap(),
+        );
+        let l = uniproxy_rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let p = l.local_addr().unwrap();
+        let w = std::rc::Rc::new(uniproxy_http::Worker::new(svc.clone(), 0, None));
+        rt::spawn(uniproxy_http::serve_http(uniproxy_rt::LocalAccept::Own(l), w));
+        let al = uniproxy_rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let admin = al.local_addr().unwrap();
+        rt::spawn(uniproxy_http::serve_admin(al, svc));
+        let (metrics, json, missing) = client(move || {
+            for _ in 0..3 {
+                assert_eq!(one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap().status, 200);
+            }
+            assert_eq!(one(p, b"GET / HTTP/1.1\r\nHost: nope.test\r\n\r\n").unwrap().status, 404);
+            let m = one(admin, b"GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            let j = one(admin, b"GET /stats.json HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            let x = one(admin, b"GET /nope HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            (String::from_utf8(m.body).unwrap(), String::from_utf8(j.body).unwrap(), x.status)
+        })
+        .await;
+        assert_eq!(missing, 404);
+        let line = |name: &str, label: &str| {
+            metrics
+                .lines()
+                .find(|l| l.starts_with(name) && l.contains(label))
+                .unwrap_or_else(|| panic!("no {name}{{{label}}} in metrics"))
+                .rsplit(' ')
+                .next()
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+        };
+        assert_eq!(line("uniproxy_frontend_http_requests_total", "proxy=\"http\""), 4.0);
+        assert_eq!(line("uniproxy_backend_http_requests_total", "a.test#0"), 3.0);
+        assert!(json.trim_start().starts_with('{'));
+    });
+}

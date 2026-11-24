@@ -48,12 +48,19 @@ pub(crate) struct Exchange {
     pub status: u16,
     pub bytes_out: u64,
     pub server: Option<SocketAddr>,
+    /// Pool index of the server that handled the request.
+    pub server_index: Option<usize>,
+    /// Fresh connections only: time to connect.
+    pub connect: Option<Duration>,
+    /// Time from sending the head to the response head.
+    pub ttfb: Option<Duration>,
+    pub retries: u32,
     pub term: &'static str,
 }
 
 impl Exchange {
     fn new() -> Exchange {
-        Exchange { status: 0, bytes_out: 0, server: None, term: "--" }
+        Exchange { status: 0, bytes_out: 0, server: None, server_index: None, connect: None, ttfb: None, retries: 0, term: "--" }
     }
 }
 
@@ -221,6 +228,15 @@ fn prepare(w: &Worker, data: &[u8], peer: SocketAddr, tls: Option<&Option<String
 }
 
 async fn handle<C: AsyncStream>(client: C, peer: SocketAddr, tls: Option<Option<String>>, w: &Worker) {
+    let fe_id = if tls.is_some() { w.svc.ids.https } else { w.svc.ids.http };
+    w.stats.frontend(fe_id).connection_opened(w.svc.stats.now_ms());
+    struct Closed<'a>(&'a Worker, uniproxy_stats::FrontendId);
+    impl Drop for Closed<'_> {
+        fn drop(&mut self) {
+            self.0.stats.frontend(self.1).connection_closed();
+        }
+    }
+    let _closed = Closed(w, fe_id);
     let opts = &w.svc.opts;
     let mut inbuf = Some(head_buf(opts.max_head));
     let mut first = true;
@@ -259,12 +275,54 @@ async fn handle<C: AsyncStream>(client: C, peer: SocketAddr, tls: Option<Option<
             }
             Step::Proxy(plan) => proxy(&client, &mut inbuf, plan, peer, w, &mut ex).await,
         };
+        record_stats(w, fe_id, route, &ex, started);
         if let (Some(log), Some((method, target))) = (&w.log, &line) {
             write_log(w, log, peer, tls.is_some(), route, method, target, &ex, started);
         }
         if !keep {
             return;
         }
+    }
+}
+
+fn record_stats(w: &Worker, fe_id: uniproxy_stats::FrontendId, route: Option<usize>, ex: &Exchange, started: std::time::Instant) {
+    let now_ms = w.svc.stats.now_ms();
+    let fe = w.stats.frontend(fe_id);
+    fe.request(now_ms);
+    fe.response(ex.status);
+    fe.bytes_out(ex.bytes_out);
+    match ex.status {
+        429 => fe.denied(),
+        400..=499 if ex.term == "PR" => fe.error(),
+        _ => {}
+    }
+    let Some(r) = route else { return };
+    let total = rt::now().saturating_duration_since(started);
+    let apply = |c: uniproxy_stats::BackendCounters<'_>| {
+        c.request(now_ms);
+        c.bytes_out(ex.bytes_out);
+        if ex.status != 0 {
+            c.response(ex.status);
+        }
+        for _ in 0..ex.retries {
+            c.retry();
+        }
+        match ex.term {
+            "SC" => c.connect_error(),
+            "SH" | "SD" | "sH" => c.response_error(),
+            _ => {}
+        }
+        if let Some(d) = ex.connect {
+            c.connect_time(d);
+        }
+        if let Some(d) = ex.ttfb {
+            c.response_time(d);
+        }
+        c.total_time(total);
+    };
+    apply(w.stats.backend(w.svc.ids.backends[r]));
+    if let Some(i) = ex.server_index {
+        apply(w.stats.server(w.svc.ids.servers[r][i]));
     }
 }
 
@@ -334,16 +392,22 @@ async fn acquire(
     allow_idle: bool,
     connect: Duration,
     retries: u32,
+    ex: &mut Exchange,
 ) -> Option<(TcpStream, Lease, bool)> {
     let mut avoid = Vec::new();
-    for _ in 0..=retries {
+    for attempt in 0..=retries {
         let lease = picker.pick(client_ip, &avoid)?;
         let addr = lease.server().addr;
+        ex.retries = attempt;
         if allow_idle && let Some(c) = w.idle.take(addr, rt::now()) {
             return Some((c, lease, true));
         }
+        let t = std::time::Instant::now();
         match rt::timeout(connect, TcpStream::connect(addr)).await {
-            Ok(Ok(c)) => return Some((c, lease, false)),
+            Ok(Ok(c)) => {
+                ex.connect = Some(t.elapsed());
+                return Some((c, lease, false));
+            }
             _ => avoid.push(lease.index()),
         }
     }
@@ -380,11 +444,13 @@ async fn proxy<C: AsyncStream>(
     // replayable (bodiless) requests, one more try on a fresh connection is safe.
     let mut allow_idle = bodiless;
     let (server, lease, mut sbuf, resp_head_len) = loop {
-        let Some((server, lease, reused)) = acquire(picker, w, peer.ip(), allow_idle, connect, 3).await else {
+        let Some((server, lease, reused)) = acquire(picker, w, peer.ip(), allow_idle, connect, 3, ex).await else {
             reply(client, ex, 503, "SC").await;
             return false;
         };
         ex.server = Some(lease.server().addr);
+        ex.server_index = Some(lease.index());
+        let sent_at = std::time::Instant::now();
         if server.send_all(Buf::from_vec(plan.head.clone())).await.0.is_err() {
             if reused {
                 allow_idle = false;
@@ -463,7 +529,10 @@ async fn proxy<C: AsyncStream>(
             }
         };
         match n.take() {
-            Some(n) => break (server, lease, sbuf, n),
+            Some(n) => {
+                ex.ttfb = Some(sent_at.elapsed());
+                break (server, lease, sbuf, n);
+            }
             None => {
                 allow_idle = false; // stale idle connection: replay on a fresh one
                 continue;

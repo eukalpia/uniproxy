@@ -880,6 +880,7 @@ dependencies = [
  "uniproxy-log",
  "uniproxy-route",
  "uniproxy-rt",
+ "uniproxy-stats",
  "uniproxy-stick",
  "uniproxy-tls",
 ]
