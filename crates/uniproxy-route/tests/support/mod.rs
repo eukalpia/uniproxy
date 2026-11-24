@@ -14,6 +14,7 @@ pub fn config(sites: Vec<Site>) -> Config {
         listen: Listen {
             http: Address::Any { port: 80 },
             https: Address::Any { port: 443 },
+            admin: None,
         },
         tls: GlobalTls::default(),
         log: LogConfig {
