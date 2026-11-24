@@ -72,7 +72,7 @@ pub(crate) struct Exchange {
 }
 
 impl Exchange {
-    fn new() -> Exchange {
+    pub(crate) fn new() -> Exchange {
         Exchange { status: 0, bytes_out: 0, server: None, server_index: None, connect: None, ttfb: None, retries: 0, term: "--" }
     }
 }
@@ -87,24 +87,24 @@ async fn reply<C: AsyncStream>(client: &C, ex: &mut Exchange, status: u16, term:
 }
 
 /// Request facts kept after the parsed head (which borrows the buffer) is gone.
-struct Plan {
-    route: usize,
-    head: Vec<u8>,
-    body: BodyKind,
-    method: MethodKind,
-    client_close: bool,
-    expect_continue: bool,
-    upgrade: bool,
+pub(crate) struct Plan {
+    pub(crate) route: usize,
+    pub(crate) head: Vec<u8>,
+    pub(crate) body: BodyKind,
+    pub(crate) method: MethodKind,
+    pub(crate) client_close: bool,
+    pub(crate) expect_continue: bool,
+    pub(crate) upgrade: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum MethodKind {
+pub(crate) enum MethodKind {
     Head,
     Connect,
     Other,
 }
 
-enum Step {
+pub(crate) enum Step {
     /// Answer from the proxy itself; `close` ends the connection afterwards.
     Respond { bytes: Vec<u8>, close: bool },
     Proxy(Plan),
@@ -126,9 +126,8 @@ fn error(status: u16) -> Step {
 /// buffer is turned into owned bytes before any `.await`.
 /// `tls`: `None` for plain HTTP, `Some(sni)` for HTTPS (SNI may be absent).
 fn prepare(w: &Worker, data: &[u8], peer: SocketAddr, tls: Option<&Option<String>>) -> Step {
-    let svc = &w.svc;
     let mut hs = [Header::default(); 101];
-    let req = match parse_request(data, &svc.limits, &mut hs) {
+    let req = match parse_request(data, &w.svc.limits, &mut hs) {
         Ok(Status::Complete { value, .. }) => value,
         Ok(Status::Partial) => return error(400),
         Err(e) => return error(e.status_code()),
@@ -137,6 +136,21 @@ fn prepare(w: &Worker, data: &[u8], peer: SocketAddr, tls: Option<&Option<String
         Ok(b) => b,
         Err(e) => return error(e.status_code()),
     };
+    decide(w, &req, body, peer, tls)
+}
+
+/// Everything after parsing, shared by HTTP/1 and HTTP/2 (which builds the same
+/// `Request` from its fields): limits, ACME, redirects, rate limits, SNI check,
+/// routing, and the canonical head for the server.
+pub(crate) fn decide(
+    w: &Worker,
+    req: &uniproxy_h1::Request<'_, '_>,
+    body: BodyKind,
+    peer: SocketAddr,
+    tls: Option<&Option<String>>,
+) -> Step {
+    let svc = &w.svc;
+    let req = *req;
     if let (BodyKind::Length(n), Some(max)) = (body, svc.opts.max_body)
         && n > max
     {
@@ -236,7 +250,7 @@ fn prepare(w: &Worker, data: &[u8], peer: SocketAddr, tls: Option<&Option<String
             }
             let upgrade = flags.upgrade && req.headers.iter().any(|h| h.name.eq_ignore_ascii_case(b"upgrade"));
             let rules = svc.router.route_config(route);
-            let mut head = Vec::with_capacity(data.len() + 128);
+            let mut head = Vec::with_capacity(512);
             head::request_head(
                 &req,
                 &Outgoing {
@@ -329,7 +343,7 @@ async fn handle<C: AsyncStream>(client: C, peer: SocketAddr, tls: Option<Option<
     }
 }
 
-fn record_stats(w: &Worker, fe_id: uniproxy_stats::FrontendId, route: Option<usize>, ex: &Exchange, started: std::time::Instant) {
+pub(crate) fn record_stats(w: &Worker, fe_id: uniproxy_stats::FrontendId, route: Option<usize>, ex: &Exchange, started: std::time::Instant) {
     let now_ms = w.svc.stats.now_ms();
     let fe = w.stats.frontend(fe_id);
     fe.request(now_ms);
@@ -407,7 +421,7 @@ fn status_of(resp: &[u8]) -> u16 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write_log(
+pub(crate) fn write_log(
     w: &Worker,
     log: &uniproxy_log::LogHandle,
     peer: SocketAddr,
@@ -441,7 +455,7 @@ fn write_log(
 
 /// A server connection for this request: an idle one when the request has no body
 /// (it can be replayed if the idle connection turns out dead), else a fresh one.
-async fn acquire(
+pub(crate) async fn acquire(
     picker: &Picker,
     w: &Worker,
     client_ip: std::net::IpAddr,
