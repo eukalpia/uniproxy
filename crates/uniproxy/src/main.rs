@@ -256,7 +256,47 @@ fn run() -> Result<(), String> {
         .map_err(|e| format!("runtime: {e}"))
 }
 
+/// Graceful shutdown: on the first SIGTERM/SIGINT stop accepting and let in-flight
+/// connections finish for up to `GRACE`; a second signal exits at once.
+const GRACE: Duration = Duration::from_secs(30);
+
+fn install_signal_handling() {
+    // Must happen before any other thread starts, so they all inherit the mask.
+    if let Err(e) = uniproxy_io::signal::block_termination() {
+        eprintln!("uniproxy: warning: cannot block termination signals: {e}");
+        return;
+    }
+    std::thread::Builder::new()
+        .name("uniproxy-signals".into())
+        .spawn(|| {
+            let Ok(sig) = uniproxy_io::signal::wait_termination() else { return };
+            eprintln!("uniproxy: signal {sig}: graceful shutdown (another signal exits now)");
+            rt::begin_shutdown();
+            std::thread::spawn(|| {
+                if uniproxy_io::signal::wait_termination().is_ok() {
+                    eprintln!("uniproxy: second signal: exiting now");
+                    std::process::exit(1);
+                }
+            });
+            let t = std::time::Instant::now();
+            loop {
+                let live = uniproxy_http::live_connections() + uniproxy_core::tcp::live_connections();
+                if live == 0 {
+                    eprintln!("uniproxy: all connections finished; exiting");
+                    std::process::exit(0);
+                }
+                if t.elapsed() >= GRACE {
+                    eprintln!("uniproxy: {live} connection(s) still open after {GRACE:?}; exiting");
+                    std::process::exit(0);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        })
+        .expect("signal thread");
+}
+
 fn main() -> ExitCode {
+    install_signal_handling();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

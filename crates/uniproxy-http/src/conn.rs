@@ -33,7 +33,7 @@ pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
         });
     }
     loop {
-        let Ok((client, peer)) = accept.accept().await else { return };
+        let Some(Ok((client, peer))) = accept.accept_until_shutdown().await else { return };
         accepted.set(accepted.get() + 1);
         let Some(slot) = Slot::take(&worker) else {
             drop(client); // over limits.max_connections: close at once
@@ -52,7 +52,7 @@ pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
 /// SNI/Host consistency check.
 pub async fn serve_https(accept: LocalAccept, worker: Rc<Worker>, tls: std::sync::Arc<rustls::ServerConfig>) {
     loop {
-        let Ok((tcp, peer)) = accept.accept().await else { return };
+        let Some(Ok((tcp, peer))) = accept.accept_until_shutdown().await else { return };
         let Some(slot) = Slot::take(&worker) else {
             drop(tcp);
             continue;
@@ -105,12 +105,21 @@ async fn reply<C: AsyncStream>(client: &C, ex: &mut Exchange, status: u16, term:
 /// One client connection counted against this thread's share of `max_connections`.
 struct Slot(Rc<Worker>);
 
+/// Client connections open in this process (all threads), for graceful shutdown.
+static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Open client HTTP/HTTPS connections in the process.
+pub fn live_connections() -> usize {
+    LIVE.load(std::sync::atomic::Ordering::Acquire)
+}
+
 impl Slot {
     fn take(w: &Rc<Worker>) -> Option<Slot> {
         if w.live.get() >= w.max_live {
             return None;
         }
         w.live.set(w.live.get() + 1);
+        LIVE.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         Some(Slot(w.clone()))
     }
 }
@@ -118,6 +127,7 @@ impl Slot {
 impl Drop for Slot {
     fn drop(&mut self) {
         self.0.live.set(self.0.live.get() - 1);
+        LIVE.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     }
 }
 
@@ -394,8 +404,8 @@ async fn handle<C: AsyncStream + 'static>(client: C, peer: SocketAddr, tls: Opti
         if let (Some(log), Some((method, target))) = (&w.log, &line) {
             write_log(w, log, peer, tls.is_some(), route, method, target, &ex, started);
         }
-        if !keep {
-            return;
+        if !keep || rt::shutdown_requested() {
+            return; // graceful shutdown: no further requests on this connection
         }
     }
 }

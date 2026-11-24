@@ -39,23 +39,33 @@ pub struct TcpProxyConfig {
 
 /// Accept loop of one listener on the current thread. Runs until accepting fails
 /// for good (listener closed).
+/// Open proxied TCP connections in the process, for graceful shutdown.
+static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Open proxied TCP connections in the process (all listeners, all threads).
+pub fn live_connections() -> usize {
+    LIVE.load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>) {
     let picker = Rc::new(picker);
     let live = Rc::new(Cell::new(0u32));
     loop {
-        let (client, peer) = match accept.accept().await {
-            Ok(v) => v,
-            Err(_) => return,
+        let (client, peer) = match accept.accept_until_shutdown().await {
+            Some(Ok(v)) => v,
+            _ => return, // closed, or graceful shutdown: stop accepting
         };
         if live.get() >= cfg.max_connections {
             drop(client); // over the limit: close right away (HAProxy would queue in the kernel)
             continue;
         }
         live.set(live.get() + 1);
+        LIVE.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let (picker, cfg, live) = (picker.clone(), cfg.clone(), live.clone());
         rt::spawn(async move {
             handle(client, peer, &picker, &cfg).await;
             live.set(live.get() - 1);
+            LIVE.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
         });
     }
 }

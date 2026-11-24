@@ -147,7 +147,19 @@ impl SharedListener {
 async fn distribute(l: TcpListener, txs: Vec<Sender<Handoff>>) {
     let mut next = 0usize;
     loop {
-        match l.accept().await {
+        let mut acc = std::pin::pin!(l.accept());
+        let mut stop = std::pin::pin!(crate::wait_shutdown());
+        let got = std::future::poll_fn(|cx| {
+            use std::future::Future;
+            if stop.as_mut().poll(cx).is_ready() {
+                return std::task::Poll::Ready(None);
+            }
+            acc.as_mut().poll(cx).map(Some)
+        })
+        .await;
+        // Graceful shutdown: stop accepting; dropping the listener closes the port.
+        let Some(got) = got else { return };
+        match got {
             Ok((s, peer)) => {
                 txs[next].send((s.into_sock(), peer));
                 next = (next + 1) % txs.len();
@@ -175,6 +187,21 @@ pub enum LocalAccept {
 }
 
 impl LocalAccept {
+    /// Like [`LocalAccept::accept`], but `None` once a graceful shutdown starts
+    /// ([`crate::begin_shutdown`]), so accept loops stop taking new connections.
+    pub async fn accept_until_shutdown(&self) -> Option<io::Result<(TcpStream, SocketAddr)>> {
+        let mut acc = std::pin::pin!(self.accept());
+        let mut stop = std::pin::pin!(crate::wait_shutdown());
+        std::future::poll_fn(|cx| {
+            use std::future::Future;
+            if stop.as_mut().poll(cx).is_ready() {
+                return std::task::Poll::Ready(None);
+            }
+            acc.as_mut().poll(cx).map(Some)
+        })
+        .await
+    }
+
     /// Next connection for this thread. Resource errors (EMFILE, …) are retried after a
     /// pause rather than returned, so an accept loop never spins.
     pub async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {

@@ -150,3 +150,77 @@ fn proxies_http_sites_end_to_end() {
     }
     assert!(got.starts_with(b"HTTP/1.1 200 OK\r\n"), "{:?}", String::from_utf8_lossy(&got));
 }
+
+#[test]
+fn sigterm_finishes_in_flight_requests_then_exits_0() {
+    // Backend that answers after 500 ms.
+    let backend = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let a = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { continue };
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    if s.read(&mut buf).unwrap_or(0) > 0 {
+                        std::thread::sleep(Duration::from_millis(500));
+                        let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\ndone");
+                    }
+                });
+            }
+        });
+        a
+    };
+    let port = free_port();
+    let c = write_config(
+        "graceful",
+        &format!("listen: {{ http: \"127.0.0.1:{port}\" }}\nlog: {{ access: off }}\nsites:\n  a.test:\n    to: [\"{backend}\"]\n    tls: off\n"),
+    );
+    let mut child = Command::new(BIN).arg("-c").arg(&c).args(["--threads", "2"]).stderr(Stdio::inherit()).spawn().unwrap();
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let t = Instant::now();
+    let mut s = loop {
+        match TcpStream::connect(addr) {
+            Ok(s) => break s,
+            Err(_) if t.elapsed() < Duration::from_secs(5) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+    std::thread::sleep(Duration::from_millis(150)); // request is now in flight
+    let term = Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap();
+    assert!(term.success());
+
+    let mut got = Vec::new();
+    let mut buf = [0u8; 1024];
+    while !got.ends_with(b"done") {
+        let n = s.read(&mut buf).unwrap();
+        assert!(n > 0, "in-flight response cut: {:?}", String::from_utf8_lossy(&got));
+        got.extend_from_slice(&buf[..n]);
+    }
+    assert!(got.starts_with(b"HTTP/1.1 200"));
+    // New connections are no longer accepted (listener closed or connection dropped at once).
+    std::thread::sleep(Duration::from_millis(100));
+    // Must be a prompt refusal or close, not a hang until our read timeout.
+    let probe = Instant::now();
+    let refused = match TcpStream::connect(addr) {
+        Err(_) => true,
+        Ok(mut n) => {
+            n.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let _ = n.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n");
+            matches!(n.read(&mut buf), Ok(0)) || matches!(n.read(&mut buf), Err(e) if e.kind() != std::io::ErrorKind::WouldBlock && e.kind() != std::io::ErrorKind::TimedOut)
+        }
+    };
+    assert!(probe.elapsed() < Duration::from_secs(1), "new connection hung instead of being refused");
+    assert!(refused, "a new connection was served during shutdown");
+    let t = Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            break st;
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "process did not exit after the last connection");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(0));
+}

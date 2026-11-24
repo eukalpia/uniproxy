@@ -209,6 +209,15 @@ async fn tick_loop(sh: Rc<Shared>, w: Rc<Worker>) {
         if sh.closed.get() {
             return;
         }
+        if rt::shutdown_requested() {
+            // Graceful shutdown: GOAWAY (in-flight streams finish), then close when idle.
+            sh.conn.borrow_mut().go_away(uniproxy_h2srv::ErrorCode::NO_ERROR);
+            sh.flush_soon();
+            if sh.conn.borrow().open_streams() == 0 {
+                sh.stop.notify();
+                return;
+            }
+        }
         let failed = sh.conn.borrow_mut().tick(now_ms(&w)).is_err();
         let idle_for = rt::now().saturating_duration_since(sh.last_read.get());
         let idle = sh.conn.borrow().open_streams() == 0 && idle_for >= w.svc.opts.keepalive_timeout;

@@ -93,7 +93,42 @@ impl Inner {
     }
 }
 
+/// Process-wide "stop accepting, finish what is in flight" flag.
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+/// Every running event loop, so a shutdown can wake them all.
+static LOOPS: Mutex<Vec<std::sync::Weak<Remote>>> = Mutex::new(Vec::new());
+
+/// Starts a graceful shutdown: every [`wait_shutdown`] future on every thread completes.
+/// Callable from any thread (e.g. a signal-handling one).
+pub fn begin_shutdown() {
+    SHUTDOWN.store(true, Ordering::Release);
+    let loops = LOOPS.lock().unwrap_or_else(|p| p.into_inner());
+    for r in loops.iter().filter_map(std::sync::Weak::upgrade) {
+        r.has_work.store(true, Ordering::Release);
+        r.notifier.notify();
+    }
+}
+
+/// Whether a graceful shutdown has started.
+pub fn shutdown_requested() -> bool {
+    SHUTDOWN.load(Ordering::Acquire)
+}
+
+/// Completes once a graceful shutdown starts.
+pub async fn wait_shutdown() {
+    std::future::poll_fn(|cx| {
+        if shutdown_requested() {
+            return Poll::Ready(());
+        }
+        SHUTDOWN_WAITERS.with(|w| w.borrow_mut().push(cx.waker().clone()));
+        Poll::Pending
+    })
+    .await
+}
+
 thread_local! {
+    /// Tasks waiting in `wait_shutdown` on this thread.
+    static SHUTDOWN_WAITERS: RefCell<Vec<Waker>> = const { RefCell::new(Vec::new()) };
     /// Tasks on this thread that panicked and were dropped (see `run_task`).
     static PANICKED: Cell<u64> = const { Cell::new(0) };
     static CURRENT: RefCell<Option<Rc<Inner>>> = const { RefCell::new(None) };
@@ -295,6 +330,11 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
     });
     CURRENT.with(|c| *c.borrow_mut() = Some(inner.clone()));
     CURRENT_REMOTE.with(|c| c.set(Arc::as_ptr(&remote) as usize));
+    {
+        let mut loops = LOOPS.lock().unwrap_or_else(|p| p.into_inner());
+        loops.retain(|w| w.strong_count() > 0);
+        loops.push(Arc::downgrade(&remote));
+    }
     let _guard = ExitGuard { remote: remote.clone() };
 
     let main_waker = waker_for(&remote, MAIN);
@@ -335,6 +375,12 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
         let expired = inner.timers.borrow_mut().expire(now);
         for w in expired {
             w.wake();
+        }
+        if shutdown_requested() {
+            let waiters = SHUTDOWN_WAITERS.with(|w| std::mem::take(&mut *w.borrow_mut()));
+            for w in waiters {
+                w.wake();
+            }
         }
     }
 }

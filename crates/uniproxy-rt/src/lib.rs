@@ -13,7 +13,10 @@ mod runtime;
 mod time;
 
 pub use channel::{Receiver, Sender, channel};
-pub use exec::{JoinHandle, block_on, buf_pool, now, panicked_tasks, small_buf_pool, spawn};
+pub use exec::{
+    JoinHandle, begin_shutdown, block_on, buf_pool, now, panicked_tasks, shutdown_requested, small_buf_pool, spawn,
+    wait_shutdown,
+};
 pub use net::{AsyncStream, TcpListener, TcpStream};
 pub use runtime::{LocalAccept, Runtime, SharedListener, ThreadCtx};
 pub use time::{Elapsed, Sleep, sleep, sleep_until, timeout};
