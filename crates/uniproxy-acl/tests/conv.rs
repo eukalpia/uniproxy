@@ -72,12 +72,12 @@ fn f_hdr<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
     None
 }
 
-static STR: FetchDef = FetchDef { name: "str", args: ArgSpec::Some { min: 0, max: 1 }, out: Kind::Str, f: f_str };
-static INT: FetchDef = FetchDef { name: "int", args: ArgSpec::Some { min: 1, max: 1 }, out: Kind::Int, f: f_int };
-static BIN: FetchDef = FetchDef { name: "bin", args: ArgSpec::Some { min: 1, max: 1 }, out: Kind::Bin, f: f_bin };
-static IP: FetchDef = FetchDef { name: "ip", args: ArgSpec::Some { min: 1, max: 1 }, out: Kind::Ip, f: f_ip };
-static VAR: FetchDef = FetchDef { name: "var", args: ArgSpec::Some { min: 1, max: 1 }, out: Kind::Str, f: f_var };
-static HDR: FetchDef = FetchDef { name: "hdr", args: ArgSpec::Some { min: 1, max: 1 }, out: Kind::Str, f: f_hdr };
+static STR: FetchDef = FetchDef { name: "str", args: ArgSpec::Some { min: 0, max: 1 }, out: Kind::Str, f: f_str, each: None };
+static INT: FetchDef = FetchDef { name: "int", args: ArgSpec::Some { min: 1, max: 1 }, out: Kind::Int, f: f_int, each: None };
+static BIN: FetchDef = FetchDef { name: "bin", args: ArgSpec::Some { min: 1, max: 1 }, out: Kind::Bin, f: f_bin, each: None };
+static IP: FetchDef = FetchDef { name: "ip", args: ArgSpec::Some { min: 1, max: 1 }, out: Kind::Ip, f: f_ip, each: None };
+static VAR: FetchDef = FetchDef { name: "var", args: ArgSpec::Some { min: 1, max: 1 }, out: Kind::Str, f: f_var, each: None };
+static HDR: FetchDef = FetchDef { name: "hdr", args: ArgSpec::Some { min: 1, max: 1 }, out: Kind::Str, f: f_hdr, each: None };
 
 fn temp_dir() -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("conv-tests");

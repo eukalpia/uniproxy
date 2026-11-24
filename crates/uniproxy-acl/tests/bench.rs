@@ -29,8 +29,8 @@ fn f_hdr<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
     None
 }
 
-static PATH: FetchDef = FetchDef { name: "path", args: ArgSpec::None, out: Kind::Str, f: f_path };
-static HDR: FetchDef = FetchDef { name: "hdr", args: ArgSpec::Some { min: 1, max: 1 }, out: Kind::Str, f: f_hdr };
+static PATH: FetchDef = FetchDef { name: "path", args: ArgSpec::None, out: Kind::Str, f: f_path, each: None };
+static HDR: FetchDef = FetchDef { name: "hdr", args: ArgSpec::Some { min: 1, max: 1 }, out: Kind::Str, f: f_hdr, each: None };
 
 fn report(label: &str, iterations: u32, mut f: impl FnMut() -> bool) {
     // Warm up, then time a fixed number of evaluations.

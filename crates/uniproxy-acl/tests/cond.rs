@@ -70,21 +70,22 @@ fn f_bin<'c>(_: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
     Some(Sample::Bin(Cow::Owned(bytes?)))
 }
 
-static URL: FetchDef = FetchDef { name: "url", args: ArgSpec::None, out: Kind::Str, f: f_url };
-static PATH: FetchDef = FetchDef { name: "path", args: ArgSpec::None, out: Kind::Str, f: f_path };
-static METHOD: FetchDef = FetchDef { name: "method", args: ArgSpec::None, out: Kind::Str, f: f_method };
-static VER: FetchDef = FetchDef { name: "req.ver", args: ArgSpec::None, out: Kind::Str, f: f_ver };
-static SRC: FetchDef = FetchDef { name: "src", args: ArgSpec::None, out: Kind::Ip, f: f_src };
-static HDR: FetchDef = FetchDef { name: "hdr", args: ArgSpec::Some { min: 1, max: 1 }, out: Kind::Str, f: f_hdr };
+static URL: FetchDef = FetchDef { name: "url", args: ArgSpec::None, out: Kind::Str, f: f_url, each: None };
+static PATH: FetchDef = FetchDef { name: "path", args: ArgSpec::None, out: Kind::Str, f: f_path, each: None };
+static METHOD: FetchDef = FetchDef { name: "method", args: ArgSpec::None, out: Kind::Str, f: f_method, each: None };
+static VER: FetchDef = FetchDef { name: "req.ver", args: ArgSpec::None, out: Kind::Str, f: f_ver, each: None };
+static SRC: FetchDef = FetchDef { name: "src", args: ArgSpec::None, out: Kind::Ip, f: f_src, each: None };
+static HDR: FetchDef = FetchDef { name: "hdr", args: ArgSpec::Some { min: 1, max: 1 }, out: Kind::Str, f: f_hdr, each: None };
 static HDR_VAL: FetchDef = FetchDef {
     name: "req.hdr_val",
     args: ArgSpec::Some { min: 1, max: 1 },
     out: Kind::Str,
     f: f_hdr,
+    each: None,
 };
-static REQ_LEN: FetchDef = FetchDef { name: "req.len", args: ArgSpec::None, out: Kind::Int, f: f_req_len };
-static STR: FetchDef = FetchDef { name: "str", args: ArgSpec::Some { min: 1, max: 1 }, out: Kind::Str, f: f_str };
-static BIN: FetchDef = FetchDef { name: "bin", args: ArgSpec::Some { min: 1, max: 1 }, out: Kind::Bin, f: f_bin };
+static REQ_LEN: FetchDef = FetchDef { name: "req.len", args: ArgSpec::None, out: Kind::Int, f: f_req_len, each: None };
+static STR: FetchDef = FetchDef { name: "str", args: ArgSpec::Some { min: 1, max: 1 }, out: Kind::Str, f: f_str, each: None };
+static BIN: FetchDef = FetchDef { name: "bin", args: ArgSpec::Some { min: 1, max: 1 }, out: Kind::Bin, f: f_bin, each: None };
 
 fn registry() -> Registry {
     Registry::new()
