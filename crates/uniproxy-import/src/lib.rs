@@ -1,3 +1,344 @@
-//! uniproxy-import
+//! uniproxy-import: перевод `haproxy.cfg` в YAML-конфиг UniProxy.
+//!
+//! Конвейер: `sections` (разбор на секции) → `interp` (директивы секции с наследованием
+//! из `defaults`) → `routes` (сайты, TCP-листенеры, правила ACL из `cond`) → `emit` (YAML)
+//! → проверка `uniproxy_config::from_yaml`. Выдаётся YAML только без ошибок.
 
 #![forbid(unsafe_code)]
+
+use std::collections::HashMap;
+use std::path::Path;
+
+pub use diag::{Diagnostic, Severity};
+
+mod cond;
+mod diag;
+mod emit;
+mod interp;
+mod lexer;
+mod routes;
+mod sections;
+mod time;
+
+use diag::Diags;
+use interp::{Ctx, Proxy};
+use sections::{Directive, Kind, Section};
+
+/// Результат конвертации.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conversion {
+    /// YAML, если конвертация прошла без ошибок. Иначе `None`.
+    pub yaml: Option<String>,
+    /// Предупреждения и ошибки, по возрастанию строки.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Conversion {
+    /// Код выхода CLI: 0 — чисто, 1 — есть ошибки, 2 — только предупреждения.
+    pub fn exit_code(&self) -> i32 {
+        if self
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error)
+        {
+            1
+        } else if !self.diagnostics.is_empty() {
+            2
+        } else {
+            0
+        }
+    }
+}
+
+/// Конвертирует текст `haproxy.cfg`. `file_name` попадает в шапку YAML.
+/// `base_dir` — каталог, относительно которого ищутся map-файлы (если `None`, map — ошибка).
+pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversion {
+    let mut diags = Diags::new();
+    let sections = sections::parse(src, &mut diags);
+
+    let built = {
+        let mut cx = Ctx {
+            diags: &mut diags,
+            base_dir,
+        };
+        run(&sections, &mut cx)
+    };
+
+    let Some(built) = built else {
+        return failed(diags);
+    };
+    if diags.has_errors() {
+        return failed(diags);
+    }
+    if built.sites.is_empty() && built.tcp.is_empty() {
+        diags.error(
+            0,
+            "нет ни HTTP-сайтов, ни TCP-листенеров: переносить нечего",
+        );
+        return failed(diags);
+    }
+
+    check_listeners(&built, &mut diags);
+    if diags.has_errors() {
+        return failed(diags);
+    }
+
+    let body = emit::render(&built.http, &built.https, &built.sites, &built.tcp);
+    if let Err(errors) = uniproxy_config::from_yaml(&body, "uniproxy.yaml") {
+        let text: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
+        diags.error(
+            0,
+            format!(
+                "сгенерированный конфиг не прошёл проверку UniProxy (внутренняя ошибка): {}",
+                text.join("; ")
+            ),
+        );
+        return failed(diags);
+    }
+
+    let diagnostics = diags.into_sorted();
+    let mut yaml = String::new();
+    yaml.push_str(&format!(
+        "# Сгенерировано uniproxy-import из {file_name}.\n"
+    ));
+    let warnings: Vec<&Diagnostic> = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Warning)
+        .collect();
+    if warnings.is_empty() {
+        yaml.push_str("# Предупреждений нет.\n");
+    } else {
+        yaml.push_str(&format!("# Предупреждения ({}):\n", warnings.len()));
+        for w in warnings {
+            let loc = if w.line == 0 {
+                "весь файл".to_string()
+            } else {
+                format!("строка {}", w.line)
+            };
+            yaml.push_str(&format!("#   {loc}: {}\n", w.message));
+        }
+    }
+    yaml.push_str(&body);
+    Conversion {
+        yaml: Some(yaml),
+        diagnostics,
+    }
+}
+
+/// Два listener-а на одном порту с пересекающимися адресами — ошибка. Проверяем заранее, чтобы
+/// сообщить, какие именно listener-ы конфликтуют, а не получить общую ошибку проверки YAML.
+fn check_listeners(built: &routes::Built, diags: &mut Diags) {
+    let mut all: Vec<(String, uniproxy_config::model::Address)> = vec![
+        ("HTTP".to_string(), built.http.clone()),
+        ("HTTPS".to_string(), built.https.clone()),
+    ];
+    for l in &built.tcp {
+        all.push((format!("TCP {}", emit::addr(&l.listen)), l.listen.clone()));
+    }
+    for (i, (la, a)) in all.iter().enumerate() {
+        for (lb, b) in &all[i + 1..] {
+            if listeners_overlap(a, b) {
+                diags.error(
+                    0,
+                    format!("слушатели {la} и {lb} конфликтуют: один порт и пересекающиеся адреса"),
+                );
+            }
+        }
+    }
+}
+
+fn listeners_overlap(
+    a: &uniproxy_config::model::Address,
+    b: &uniproxy_config::model::Address,
+) -> bool {
+    use uniproxy_config::model::Address;
+    let port = |x: &Address| match x {
+        Address::Any { port } => Some(*port),
+        Address::Ip(sa) => Some(sa.port()),
+        _ => None,
+    };
+    let wildcard = |x: &Address| match x {
+        Address::Any { .. } => true,
+        Address::Ip(sa) => sa.ip().is_unspecified(),
+        _ => false,
+    };
+    match (port(a), port(b)) {
+        (Some(pa), Some(pb)) if pa == pb => wildcard(a) || wildcard(b) || a == b,
+        _ => false,
+    }
+}
+
+fn failed(diags: Diags) -> Conversion {
+    Conversion {
+        yaml: None,
+        diagnostics: diags.into_sorted(),
+    }
+}
+
+/// Полный проход по секциям. `None` — структурная ошибка, которую нельзя обойти.
+fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
+    let mut named: HashMap<&str, usize> = HashMap::new();
+    for (i, s) in sections.iter().enumerate() {
+        if s.kind == Kind::Defaults
+            && let Some(n) = &s.name
+        {
+            named.entry(n.as_str()).or_insert(i);
+        }
+    }
+
+    for s in sections.iter().filter(|s| s.kind == Kind::Global) {
+        for d in &s.body {
+            global_directive(d, cx);
+        }
+    }
+
+    // Секции defaults разбираем сами по себе, чтобы ошибки в них не терялись,
+    // даже если их никто не наследует. Повторы схлопываются в накопителе.
+    for s in sections.iter().filter(|s| s.kind == Kind::Defaults) {
+        let own: Vec<&Directive> = s.body.iter().collect();
+        interp::interpret(Kind::Defaults, s.name.clone(), s.line, &own, 0, cx);
+    }
+
+    let mut proxies: Vec<Proxy> = Vec::new();
+    for (i, s) in sections.iter().enumerate() {
+        if !matches!(s.kind, Kind::Frontend | Kind::Backend | Kind::Listen) {
+            continue;
+        }
+        let Some(inherited) = inherited_body(i, s, sections, &named, cx) else {
+            continue;
+        };
+        let own_from = inherited.len();
+        let body: Vec<&Directive> = inherited.iter().copied().chain(s.body.iter()).collect();
+        let p = interp::interpret(s.kind, s.name.clone(), s.line, &body, own_from, cx);
+        if let Some(line) = p.disabled {
+            cx.diags.warn(line, "секция помечена disabled: пропущена");
+            continue;
+        }
+        proxies.push(p);
+    }
+
+    Some(routes::build(&proxies, cx))
+}
+
+/// Директивы, которые секция наследует из `defaults`: явного `from NAME` или последней
+/// анонимной/именованной секции `defaults` выше по файлу. `None` — ссылка на несуществующий
+/// `defaults` (ошибка уже выдана).
+fn inherited_body<'a>(
+    index: usize,
+    s: &Section,
+    sections: &'a [Section],
+    named: &HashMap<&str, usize>,
+    cx: &mut Ctx<'_>,
+) -> Option<Vec<&'a Directive>> {
+    let source = match &s.from {
+        Some(name) => match named.get(name.as_str()) {
+            Some(&j) => Some(j),
+            None => {
+                cx.diags
+                    .error(s.line, format!("defaults \"{name}\" не найден"));
+                return None;
+            }
+        },
+        None => sections[..index]
+            .iter()
+            .rposition(|d| d.kind == Kind::Defaults),
+    };
+    Some(match source {
+        Some(j) => chain(j, sections, named, &mut Vec::new()),
+        None => Vec::new(),
+    })
+}
+
+/// Цепочка `defaults`: сначала то, что унаследовано через `from`, затем собственные строки.
+fn chain<'a>(
+    index: usize,
+    sections: &'a [Section],
+    named: &HashMap<&str, usize>,
+    visiting: &mut Vec<usize>,
+) -> Vec<&'a Directive> {
+    if visiting.contains(&index) {
+        return Vec::new();
+    }
+    visiting.push(index);
+    let d = &sections[index];
+    let mut out: Vec<&Directive> = match d.from.as_ref().and_then(|n| named.get(n.as_str())) {
+        Some(&j) => chain(j, sections, named, visiting),
+        None => Vec::new(),
+    };
+    out.extend(d.body.iter());
+    visiting.pop();
+    out
+}
+
+fn global_directive(d: &Directive, cx: &mut Ctx<'_>) {
+    let kw = d.words[0].text.as_str();
+    if kw.starts_with("wurfl-") {
+        cx.diags.warn(
+            d.line,
+            format!(
+                "директива \"{kw}\" не переносится: определение устройств задаётся вне UniProxy"
+            ),
+        );
+        return;
+    }
+    if kw.starts_with("tune.") || kw.starts_with("ssl-default-") || kw.starts_with("ssl-dh-") {
+        cx.diags.warn(
+            d.line,
+            format!(
+                "директива \"{kw}\" не переносится: TLS и тюнинг задаются умолчаниями UniProxy"
+            ),
+        );
+        return;
+    }
+    match kw {
+        "daemon"
+        | "pidfile"
+        | "user"
+        | "group"
+        | "chroot"
+        | "nbthread"
+        | "nbproc"
+        | "maxconn"
+        | "log"
+        | "log-tag"
+        | "stats"
+        | "hard-stop-after"
+        | "spread-checks"
+        | "server-state-base"
+        | "server-state-file-name"
+        | "description"
+        | "node"
+        | "zero-warning"
+        | "h1-case-adjust"
+        | "master-worker"
+        | "grace"
+        | "setcap"
+        | "numa-cpu-mapping"
+        | "cpu-map"
+        | "ssl-server-verify"
+        | "uid"
+        | "gid"
+        | "ulimit-n"
+        | "strict-limits"
+        | "expose-experimental-directives" => {
+            cx.diags.warn(
+                d.line,
+                format!("директива \"{kw}\" не переносится: на поведение маршрутов не влияет"),
+            );
+        }
+        "default-path"
+        | "crt-base"
+        | "ca-base"
+        | "setenv"
+        | "unsetenv"
+        | "lua-load"
+        | "lua-load-per-thread"
+        | "external-check" => {
+            cx.diags.error(d.line, format!("глобальная директива \"{kw}\" меняет пути, окружение или выполняет код: не переносится"));
+        }
+        other => cx.diags.error(
+            d.line,
+            format!("неизвестная глобальная директива \"{other}\""),
+        ),
+    }
+}

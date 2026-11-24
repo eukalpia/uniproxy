@@ -1,0 +1,42 @@
+//! Длительности HAProxy: число с необязательной единицей (`us`, `ms`, `s`, `m`, `h`, `d`).
+//! Без единицы — миллисекунды. Результат — миллисекунды, целые.
+
+pub fn parse_ms(text: &str) -> Result<u64, String> {
+    let digits: String = text.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let unit = &text[digits.len()..];
+    let bad = || format!("неверная длительность \"{text}\"");
+    let n: u64 = digits.parse().map_err(|_| bad())?;
+    let ms = match unit {
+        "" | "ms" => Some(n),
+        "us" => {
+            if n.is_multiple_of(1000) {
+                Some(n / 1000)
+            } else {
+                return Err(format!("\"{text}\": микросекунды должны делиться на 1000"));
+            }
+        }
+        "s" => n.checked_mul(1_000),
+        "m" => n.checked_mul(60_000),
+        "h" => n.checked_mul(3_600_000),
+        "d" => n.checked_mul(86_400_000),
+        _ => return Err(bad()),
+    }
+    .ok_or_else(bad)?;
+    if ms == 0 {
+        return Err(format!("\"{text}\": нулевая длительность не переносится"));
+    }
+    Ok(ms)
+}
+
+/// Запись для YAML: наибольшая единица, которая делит значение точно.
+pub fn format_ms(ms: u64) -> String {
+    if ms.is_multiple_of(3_600_000) {
+        format!("{}h", ms / 3_600_000)
+    } else if ms.is_multiple_of(60_000) {
+        format!("{}m", ms / 60_000)
+    } else if ms.is_multiple_of(1_000) {
+        format!("{}s", ms / 1_000)
+    } else {
+        format!("{ms}ms")
+    }
+}

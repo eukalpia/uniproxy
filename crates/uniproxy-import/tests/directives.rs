@@ -1,0 +1,694 @@
+//! Таблично-подобные тесты: каждая поддерживаемая директива переходит в ожидаемое поле модели.
+
+mod common;
+use common::*;
+use std::time::Duration;
+use uniproxy_config::model::*;
+use uniproxy_import::Severity;
+
+/// Минимальная HTTP-обвязка: фронтенд с одним хостом и бэкенд с заданными строками.
+fn http_site(frontend_extra: &str, backend_extra: &str) -> String {
+    format!(
+        "frontend web\n\
+         \x20   bind :8080\n\
+         \x20   mode http\n\
+         \x20   acl h hdr(host) -i a.example.com\n\
+         \x20   use_backend app if h\n\
+         {frontend_extra}\
+         backend app\n\
+         \x20   mode http\n\
+         {backend_extra}\
+         \x20   server s1 10.0.0.1:8080\n"
+    )
+}
+
+#[test]
+fn bind_port_only_sets_http_listener() {
+    let (cfg, _) = ok(&http_site("", ""));
+    assert_eq!(cfg.listen.http, Address::Any { port: 8080 });
+    assert_eq!(hosts(&cfg), ["a.example.com"]);
+}
+
+#[test]
+fn bind_ip_and_port_sets_listener_address() {
+    let src = http_site("", "").replace("bind :8080", "bind 10.0.0.5:80");
+    let (cfg, _) = ok(&src);
+    assert_eq!(cfg.listen.http, Address::Ip("10.0.0.5:80".parse().unwrap()));
+}
+
+#[test]
+fn bind_star_is_any_address() {
+    let src = http_site("", "").replace("bind :8080", "bind *:8080");
+    let (cfg, _) = ok(&src);
+    assert_eq!(cfg.listen.http, Address::Any { port: 8080 });
+}
+
+#[test]
+fn ssl_crt_sets_manual_tls_on_sites_and_warns_about_combined_pem() {
+    let src = "frontend tls\n\
+               \x20   bind :443 ssl crt /etc/ssl/a.pem\n\
+               \x20   mode http\n\
+               \x20   acl h hdr(host) -i a.example.com\n\
+               \x20   use_backend app if h\n\
+               backend app\n\
+               \x20   mode http\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let (cfg, diags) = ok(src);
+    assert_eq!(cfg.listen.https, Address::Any { port: 443 });
+    assert_eq!(
+        site(&cfg, "a.example.com").tls,
+        TlsMode::Manual {
+            cert: "/etc/ssl/a.pem".into(),
+            key: "/etc/ssl/a.pem".into()
+        }
+    );
+    assert!(has_warning(&diags, 2, "PEM"), "{diags:#?}");
+}
+
+#[test]
+fn plain_frontend_sites_have_tls_off() {
+    let (cfg, _) = ok(&http_site("", ""));
+    assert_eq!(site(&cfg, "a.example.com").tls, TlsMode::Off);
+}
+
+#[test]
+fn ssl_bind_without_crt_is_error() {
+    let src = http_site("", "").replace("bind :8080", "bind :443 ssl");
+    let d = fail(&src);
+    assert!(has_error(&d, 2, "crt"), "{d:#?}");
+}
+
+#[test]
+fn balance_algorithms_map_to_model() {
+    let cases = [
+        ("roundrobin", Balance::RoundRobin),
+        ("leastconn", Balance::LeastConn),
+        ("source", Balance::Source),
+        ("first", Balance::First),
+        ("random", Balance::Random),
+        ("uri", Balance::Uri),
+        ("hdr(X-Tenant)", Balance::Header("x-tenant".into())),
+    ];
+    for (algo, want) in cases {
+        let src = http_site("", &format!("    balance {algo}\n"));
+        let (cfg, _) = ok(&src);
+        assert_eq!(
+            only_proxy(&cfg, "a.example.com").balance,
+            want,
+            "balance {algo}"
+        );
+    }
+}
+
+#[test]
+fn unsupported_balance_argument_is_error() {
+    let src = http_site("", "    balance url_param user\n");
+    let d = fail(&src);
+    assert!(has_error(&d, 8, "balance"), "{d:#?}");
+}
+
+#[test]
+fn server_weight_and_backup_map_to_backends() {
+    let src = "frontend web\n\
+               \x20   bind :8080\n\
+               \x20   mode http\n\
+               \x20   acl h hdr(host) -i a.example.com\n\
+               \x20   use_backend app if h\n\
+               backend app\n\
+               \x20   mode http\n\
+               \x20   server s1 10.0.0.1:8080 weight 3\n\
+               \x20   server s2 10.0.0.2:8080 backup\n";
+    let (cfg, _) = ok(src);
+    let p = only_proxy(&cfg, "a.example.com");
+    assert_eq!(p.backends.len(), 2);
+    assert_eq!(p.backends[0].weight, 3);
+    assert!(!p.backends[0].backup);
+    assert!(p.backends[1].backup);
+    assert_eq!(p.backends[1].weight, 1);
+}
+
+#[test]
+fn server_without_port_is_error() {
+    let src = http_site("", "").replace("10.0.0.1:8080", "10.0.0.1");
+    let d = fail(&src);
+    assert!(has_error(&d, 8, "порт"), "{d:#?}");
+}
+
+#[test]
+fn server_weight_zero_is_error() {
+    let src = http_site("", "").replace(
+        "server s1 10.0.0.1:8080",
+        "server s1 10.0.0.1:8080 weight 0",
+    );
+    let d = fail(&src);
+    assert!(has_error(&d, 8, "weight"), "{d:#?}");
+}
+
+#[test]
+fn server_check_sets_health_with_inter_fall_rise_and_httpchk_uri() {
+    let src = http_site("", "    option httpchk GET /healthz\n").replace(
+        "server s1 10.0.0.1:8080",
+        "server s1 10.0.0.1:8080 check inter 3s fall 4 rise 1",
+    );
+    let (cfg, _) = ok(&src);
+    let h = only_proxy(&cfg, "a.example.com").health;
+    assert!(h.enabled);
+    assert_eq!(h.path.as_deref(), Some("/healthz"));
+    assert_eq!(h.every, Duration::from_secs(3));
+    assert_eq!(h.timeout, Duration::from_secs(3));
+    assert_eq!((h.rise, h.fall), (1, 4));
+}
+
+#[test]
+fn servers_without_check_disable_health() {
+    let (cfg, _) = ok(&http_site("", ""));
+    assert!(!only_proxy(&cfg, "a.example.com").health.enabled);
+}
+
+#[test]
+fn http_check_send_sets_uri_for_health_path() {
+    let src = http_site(
+        "",
+        "    option httpchk\n    http-check send meth GET uri /ping\n",
+    )
+    .replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 check");
+    let (cfg, _) = ok(&src);
+    assert_eq!(
+        only_proxy(&cfg, "a.example.com").health.path.as_deref(),
+        Some("/ping")
+    );
+}
+
+#[test]
+fn http_check_expect_string_is_error() {
+    let src = http_site("", "    option httpchk\n    http-check expect string OK\n");
+    let d = fail(&src);
+    assert!(has_error(&d, 9, "expect"), "{d:#?}");
+}
+
+#[test]
+fn timeouts_map_to_route_timeouts() {
+    let src = "defaults\n\
+               \x20   mode http\n\
+               frontend web\n\
+               \x20   bind :8080\n\
+               \x20   timeout http-keep-alive 45s\n\
+               \x20   acl h hdr(host) -i a.example.com\n\
+               \x20   use_backend app if h\n\
+               backend app\n\
+               \x20   timeout connect 3s\n\
+               \x20   timeout server 20s\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let (cfg, _) = ok(src);
+    let t = only_proxy(&cfg, "a.example.com").timeouts;
+    assert_eq!(t.connect, Duration::from_secs(3));
+    assert_eq!(t.request, Duration::from_secs(20));
+    assert_eq!(t.idle, Duration::from_secs(45));
+}
+
+#[test]
+fn timeout_http_request_is_error_because_header_deadline_would_be_lost() {
+    let src = http_site("    timeout http-request 5s\n", "");
+    let d = fail(&src);
+    assert!(has_error(&d, 6, "http-request"), "{d:#?}");
+}
+
+#[test]
+fn redirect_location_with_code_and_condition() {
+    let src = "frontend plain\n\
+               \x20   bind :80\n\
+               \x20   mode http\n\
+               \x20   http-request redirect location https://www.example.com/ code 301 if { hdr(host) -i example.com }\n\
+               \x20   acl www hdr(host) -i www.example.com\n\
+               \x20   use_backend app if www\n\
+               backend app\n\
+               \x20   mode http\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let (cfg, _) = ok(src);
+    let s = site(&cfg, "example.com");
+    assert_eq!(s.routes.len(), 1);
+    assert_eq!(
+        s.routes[0].action,
+        Action::Redirect(Redirect {
+            to: "https://www.example.com/".into(),
+            code: 301
+        })
+    );
+    assert_eq!(s.tls, TlsMode::Off);
+}
+
+#[test]
+fn redirect_default_code_is_302() {
+    let src = "frontend plain\n\
+               \x20   bind :80\n\
+               \x20   mode http\n\
+               \x20   http-request redirect location https://new.example.com/ if { hdr(host) -i old.example.com }\n";
+    let (cfg, _) = ok(src);
+    assert_eq!(
+        site(&cfg, "old.example.com").routes[0].action,
+        Action::Redirect(Redirect {
+            to: "https://new.example.com/".into(),
+            code: 302
+        })
+    );
+}
+
+#[test]
+fn redirect_with_relative_location_is_error() {
+    let src = "frontend plain\n\
+               \x20   bind :80\n\
+               \x20   mode http\n\
+               \x20   http-request redirect location /new if { hdr(host) -i old.example.com }\n";
+    let d = fail(src);
+    assert!(has_error(&d, 4, "абсолют"), "{d:#?}");
+}
+
+#[test]
+fn redirect_scheme_is_error_because_path_would_be_lost() {
+    let src = "frontend plain\n\
+               \x20   bind :80\n\
+               \x20   mode http\n\
+               \x20   http-request redirect scheme https if { hdr(host) -i old.example.com }\n";
+    let d = fail(src);
+    assert!(has_error(&d, 4, "scheme"), "{d:#?}");
+}
+
+#[test]
+fn set_and_del_header_apply_to_backend_routes() {
+    let src = "frontend web\n\
+               \x20   bind :8080\n\
+               \x20   mode http\n\
+               \x20   http-request set-header X-Env prod\n\
+               \x20   http-request del-header Server\n\
+               \x20   acl h hdr(host) -i a.example.com\n\
+               \x20   use_backend app if h\n\
+               backend app\n\
+               \x20   mode http\n\
+               \x20   http-request set-header X-Backend app1\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let (cfg, _) = ok(src);
+    let h = site(&cfg, "a.example.com").routes[0].headers.clone();
+    assert!(h.set.contains(&("x-env".into(), "prod".into())), "{h:?}");
+    assert!(
+        h.set.contains(&("x-backend".into(), "app1".into())),
+        "{h:?}"
+    );
+    assert_eq!(h.remove, ["server"]);
+}
+
+#[test]
+fn conditional_set_header_is_error() {
+    let src = http_site("    http-request set-header X-Tls 1 if { ssl_fc }\n", "");
+    let d = fail(&src);
+    assert!(has_error(&d, 6, "set-header"), "{d:#?}");
+}
+
+#[test]
+fn http_request_auth_is_error() {
+    let src = http_site(
+        "    http-request auth realm admin if { path_beg /admin }\n",
+        "",
+    );
+    let d = fail(&src);
+    assert!(has_error(&d, 6, "auth"), "{d:#?}");
+}
+
+#[test]
+fn http_response_rules_are_error_because_response_headers_are_not_supported() {
+    let src = http_site(
+        "    http-response set-header Strict-Transport-Security max-age=1\n",
+        "",
+    );
+    let d = fail(&src);
+    assert!(has_error(&d, 6, "http-response"), "{d:#?}");
+}
+
+#[test]
+fn acl_criteria_map_to_matchers() {
+    let src = "frontend web\n\
+               \x20   bind :8080\n\
+               \x20   mode http\n\
+               \x20   acl h hdr(host) -i a.example.com\n\
+               \x20   acl api path_beg /api/\n\
+               \x20   acl health path /health\n\
+               \x20   acl m method GET POST\n\
+               \x20   acl key hdr(x-api-key) -m found\n\
+               \x20   acl tenant hdr(x-tenant) acme\n\
+               \x20   use_backend app if h api m key tenant\n\
+               \x20   use_backend app if h health\n\
+               backend app\n\
+               \x20   mode http\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let (cfg, _) = ok(src);
+    let s = site(&cfg, "a.example.com");
+    assert_eq!(s.routes.len(), 2);
+    let m = &s.routes[0].matcher;
+    assert_eq!(m.path, PathMatch::Prefix("/api".into()));
+    assert_eq!(m.methods, ["GET", "POST"]);
+    assert!(
+        m.headers
+            .contains(&("x-api-key".into(), ValueMatch::Present))
+    );
+    assert!(
+        m.headers
+            .contains(&("x-tenant".into(), ValueMatch::Exact("acme".into())))
+    );
+    assert_eq!(s.routes[1].matcher.path, PathMatch::Exact("/health".into()));
+}
+
+#[test]
+fn path_beg_without_trailing_slash_is_approximated_with_warning() {
+    let src = "frontend web\n\
+               \x20   bind :8080\n\
+               \x20   mode http\n\
+               \x20   acl h hdr(host) -i a.example.com\n\
+               \x20   acl api path_beg /api\n\
+               \x20   use_backend app if h api\n\
+               backend app\n\
+               \x20   mode http\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let (cfg, diags) = ok(src);
+    assert_eq!(
+        site(&cfg, "a.example.com").routes[0].matcher.path,
+        PathMatch::Prefix("/api".into())
+    );
+    assert!(has_warning(&diags, 5, "/apix"), "{diags:#?}");
+}
+
+#[test]
+fn hdr_dom_expands_to_exact_and_one_label_wildcard_with_warning() {
+    let src = "frontend web\n\
+               \x20   bind :8080\n\
+               \x20   mode http\n\
+               \x20   acl d hdr_dom(host) -i example.com\n\
+               \x20   use_backend app if d\n\
+               backend app\n\
+               \x20   mode http\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let (cfg, diags) = ok(src);
+    assert_eq!(hosts(&cfg), ["example.com", "*.example.com"]);
+    assert!(has_warning(&diags, 4, "hdr_dom"), "{diags:#?}");
+}
+
+#[test]
+fn hdr_end_with_leading_dot_becomes_wildcard_site() {
+    let src = "frontend web\n\
+               \x20   bind :8080\n\
+               \x20   mode http\n\
+               \x20   acl d hdr_end(host) -i .example.com\n\
+               \x20   use_backend app if d\n\
+               backend app\n\
+               \x20   mode http\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let (cfg, _) = ok(src);
+    assert_eq!(hosts(&cfg), ["*.example.com"]);
+}
+
+#[test]
+fn or_condition_expands_to_one_route_per_alternative() {
+    let src = "frontend web\n\
+               \x20   bind :8080\n\
+               \x20   mode http\n\
+               \x20   acl h1 hdr(host) -i a.example.com\n\
+               \x20   acl h2 hdr(host) -i b.example.com\n\
+               \x20   use_backend app if h1 || h2\n\
+               backend app\n\
+               \x20   mode http\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let (cfg, _) = ok(src);
+    assert_eq!(hosts(&cfg), ["a.example.com", "b.example.com"]);
+    assert_eq!(
+        only_proxy(&cfg, "b.example.com").backends[0].addr.clone(),
+        Address::Ip("10.0.0.1:8080".parse().unwrap())
+    );
+}
+
+#[test]
+fn negated_condition_is_error() {
+    let src = "frontend web\n\
+               \x20   bind :8080\n\
+               \x20   mode http\n\
+               \x20   acl h hdr(host) -i a.example.com\n\
+               \x20   use_backend app unless h\n\
+               backend app\n\
+               \x20   mode http\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let d = fail(src);
+    assert!(has_error(&d, 5, "unless"), "{d:#?}");
+}
+
+#[test]
+fn regex_acl_used_in_rule_is_error_but_unused_regex_acl_is_not() {
+    let used = "frontend web\n\
+                \x20   bind :8080\n\
+                \x20   mode http\n\
+                \x20   acl r path_reg ^/x\n\
+                \x20   acl h hdr(host) -i a.example.com\n\
+                \x20   use_backend app if h r\n\
+                backend app\n\
+                \x20   mode http\n\
+                \x20   server s1 10.0.0.1:8080\n";
+    let d = fail(used);
+    assert!(has_error(&d, 4, "path_reg"), "{d:#?}");
+
+    let unused = used.replace("use_backend app if h r", "use_backend app if h");
+    let (_, diags) = ok(&unused);
+    assert!(!diags.iter().any(|x| x.severity == Severity::Error));
+}
+
+/// `default_backend` даёт последний маршрут каждому сайту и предупреждает о хостах вне правил.
+#[test]
+fn default_backend_adds_catch_all_route_after_host_rules() {
+    let src = "frontend web\n\
+               \x20   bind :8080\n\
+               \x20   mode http\n\
+               \x20   acl h hdr(host) -i a.example.com\n\
+               \x20   use_backend api if h\n\
+               \x20   default_backend fallback\n\
+               backend api\n\
+               \x20   mode http\n\
+               \x20   server s1 10.0.0.1:8080\n\
+               backend fallback\n\
+               \x20   mode http\n\
+               \x20   server s2 10.0.0.2:8080\n";
+    let (cfg, _) = ok(src);
+    let s = site(&cfg, "a.example.com");
+    assert_eq!(s.routes.len(), 2);
+    assert_eq!(s.routes[1].matcher.path, PathMatch::Prefix(String::new()));
+    assert_eq!(
+        proxy(&s.routes[1]).backends[0].addr,
+        Address::Ip("10.0.0.2:8080".parse().unwrap())
+    );
+}
+
+#[test]
+fn rate_limit_from_stick_table_and_deny_rule_is_per_second_when_exact() {
+    let src = "frontend web\n\
+               \x20   bind :8080\n\
+               \x20   mode http\n\
+               \x20   stick-table type ip size 1m expire 5m store http_req_rate(10s)\n\
+               \x20   http-request track-sc0 src\n\
+               \x20   http-request deny if { sc_http_req_rate(0) gt 100 }\n\
+               \x20   acl h hdr(host) -i api.example.com\n\
+               \x20   use_backend app if h\n\
+               backend app\n\
+               \x20   mode http\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let (cfg, _) = ok(src);
+    let rl = site(&cfg, "api.example.com")
+        .rate_limit
+        .clone()
+        .expect("rate_limit");
+    assert_eq!(
+        rl,
+        RateLimit {
+            count: 10,
+            period: Period::Second,
+            key: RateKey::Ip
+        }
+    );
+}
+
+#[test]
+fn rate_limit_with_ge_and_window_that_is_exact_per_minute() {
+    let src = "frontend web\n\
+               \x20   bind :8080\n\
+               \x20   mode http\n\
+               \x20   stick-table type ip size 1m expire 5m store http_req_rate(10s)\n\
+               \x20   http-request track-sc0 src\n\
+               \x20   acl slow sc_http_req_rate(0) ge 100\n\
+               \x20   http-request deny if slow\n\
+               \x20   acl h hdr(host) -i api.example.com\n\
+               \x20   use_backend app if h\n\
+               backend app\n\
+               \x20   mode http\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let (cfg, _) = ok(src);
+    // ge 100 разрешает 99 запросов за 10 с, то есть 594 в минуту.
+    assert_eq!(
+        site(&cfg, "api.example.com").rate_limit,
+        Some(RateLimit {
+            count: 594,
+            period: Period::Minute,
+            key: RateKey::Ip
+        })
+    );
+}
+
+#[test]
+fn rate_limit_inexact_window_rounds_down_per_minute_with_warning() {
+    let src = "frontend web\n\
+               \x20   bind :8080\n\
+               \x20   mode http\n\
+               \x20   stick-table type ip size 1m expire 5m store http_req_rate(7s)\n\
+               \x20   http-request track-sc0 src\n\
+               \x20   http-request deny if { sc_http_req_rate(0) gt 10 }\n\
+               \x20   acl h hdr(host) -i api.example.com\n\
+               \x20   use_backend app if h\n\
+               backend app\n\
+               \x20   mode http\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let (cfg, diags) = ok(src);
+    assert_eq!(
+        site(&cfg, "api.example.com").rate_limit,
+        Some(RateLimit {
+            count: 85,
+            period: Period::Minute,
+            key: RateKey::Ip
+        })
+    );
+    assert!(has_warning(&diags, 6, "округл"), "{diags:#?}");
+}
+
+/// `1m` с порогом `gt 60` — ровно один запрос в секунду; выбирается самая мелкая единица
+/// с целым числом.
+#[test]
+fn rate_limit_by_header_key_uses_header_rate_key() {
+    let src = "frontend web\n\
+               \x20   bind :8080\n\
+               \x20   mode http\n\
+               \x20   stick-table type string len 64 size 1m expire 5m store http_req_rate(1m)\n\
+               \x20   http-request track-sc0 hdr(x-api-key)\n\
+               \x20   http-request deny if { sc_http_req_rate(0) gt 60 }\n\
+               \x20   acl h hdr(host) -i api.example.com\n\
+               \x20   use_backend app if h\n\
+               backend app\n\
+               \x20   mode http\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let (cfg, _) = ok(src);
+    assert_eq!(
+        site(&cfg, "api.example.com").rate_limit,
+        Some(RateLimit {
+            count: 1,
+            period: Period::Second,
+            key: RateKey::Header("x-api-key".into())
+        })
+    );
+}
+
+#[test]
+fn deny_without_rate_criterion_is_error() {
+    let src = http_site("    http-request deny if { src 10.0.0.0/8 }\n", "");
+    let d = fail(&src);
+    assert!(has_error(&d, 6, "deny"), "{d:#?}");
+}
+
+#[test]
+fn tcp_request_rules_are_error() {
+    let src = "frontend web\n\
+               \x20   bind :8080\n\
+               \x20   mode http\n\
+               \x20   tcp-request connection reject if { src 10.9.9.9 }\n\
+               \x20   acl h hdr(host) -i a.example.com\n\
+               \x20   use_backend app if h\n\
+               backend app\n\
+               \x20   mode http\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let d = fail(src);
+    assert!(has_error(&d, 4, "tcp-request"), "{d:#?}");
+}
+
+#[test]
+fn unknown_directive_is_error_with_its_line() {
+    let src = http_site("    frobnicate on\n", "");
+    let d = fail(&src);
+    assert!(has_error(&d, 6, "frobnicate"), "{d:#?}");
+}
+
+#[test]
+fn unknown_global_directive_is_error() {
+    let src = format!("global\n    frobnicate\n{}", http_site("", ""));
+    let d = fail(&src);
+    assert!(has_error(&d, 2, "frobnicate"), "{d:#?}");
+}
+
+#[test]
+fn daemon_is_warning_only() {
+    let src = format!("global\n    daemon\n{}", http_site("", ""));
+    let (_, diags) = ok(&src);
+    assert!(has_warning(&diags, 2, "daemon"), "{diags:#?}");
+}
+
+#[test]
+fn env_variable_in_quotes_is_kept_and_warned() {
+    let src = format!(
+        "global\n    pidfile \"${{RUN_DIR}}/x.pid\"\n{}",
+        http_site("", "")
+    );
+    let (_, diags) = ok(&src);
+    assert!(has_warning(&diags, 2, "RUN_DIR"), "{diags:#?}");
+}
+
+#[test]
+fn quoting_and_trailing_comments_are_handled() {
+    let src = http_site("", "").replace(
+        "server s1 10.0.0.1:8080",
+        "server 's1' \"10.0.0.1:8080\" # comment",
+    );
+    let (cfg, _) = ok(&src);
+    assert_eq!(only_proxy(&cfg, "a.example.com").backends.len(), 1);
+}
+
+#[test]
+fn unterminated_quote_is_error() {
+    let src = http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 \"10.0.0.1:8080");
+    let d = fail(&src);
+    assert!(has_error(&d, 8, "кавыч"), "{d:#?}");
+}
+
+#[test]
+fn two_distinct_http_binds_are_error() {
+    let src = "frontend a\n\
+               \x20   bind :8080\n\
+               \x20   mode http\n\
+               \x20   acl h hdr(host) -i a.example.com\n\
+               \x20   use_backend app if h\n\
+               frontend b\n\
+               \x20   bind :9090\n\
+               \x20   mode http\n\
+               \x20   acl h hdr(host) -i b.example.com\n\
+               \x20   use_backend app if h\n\
+               backend app\n\
+               \x20   mode http\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let d = fail(src);
+    assert!(has_error(&d, 7, "HTTP"), "{d:#?}");
+}
+
+/// Огромный порог не должен ни паниковать на переполнении, ни тихо обрезаться до u32.
+#[test]
+fn rate_limit_with_huge_threshold_is_error_not_overflow() {
+    let src = "frontend web\n\
+               \x20   bind :8080\n\
+               \x20   mode http\n\
+               \x20   stick-table type ip size 1m expire 5m store http_req_rate(10s)\n\
+               \x20   http-request track-sc0 src\n\
+               \x20   http-request deny if { sc_http_req_rate(0) gt 18446744073709551615 }\n\
+               \x20   acl h hdr(host) -i api.example.com\n\
+               \x20   use_backend app if h\n\
+               backend app\n\
+               \x20   mode http\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let d = fail(src);
+    assert!(has_error(&d, 6, "лимит"), "{d:#?}");
+}

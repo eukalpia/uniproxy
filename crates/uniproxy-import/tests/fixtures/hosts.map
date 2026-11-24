@@ -1,0 +1,3 @@
+# Карта хост -> бэкенд для use_backend %[req.hdr(host),lower,map(hosts.map)]
+a.example.com api
+b.example.com shop

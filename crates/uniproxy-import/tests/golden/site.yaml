@@ -1,0 +1,66 @@
+# Сгенерировано uniproxy-import из site.cfg.
+# Предупреждения (17):
+#   строка 4: директива "log" не переносится: на поведение маршрутов не влияет
+#   строка 5: директива "maxconn" не переносится: на поведение маршрутов не влияет
+#   строка 6: директива "user" не переносится: на поведение маршрутов не влияет
+#   строка 7: директива "group" не переносится: на поведение маршрутов не влияет
+#   строка 8: директива "daemon" не переносится: на поведение маршрутов не влияет
+#   строка 9: директива "pidfile" не переносится: на поведение маршрутов не влияет
+#   строка 13: директива "log" не переносится: на поведение маршрутов не влияет
+#   строка 14: option httplog не переносится: на поведение маршрутов не влияет
+#   строка 15: option dontlognull не переносится: на поведение маршрутов не влияет
+#   строка 16: option forwardfor не нужна: UniProxy всегда добавляет X-Forwarded-For
+#   строка 18: timeout client не переносится в HTTP: у UniProxy нет таймаута неактивности клиента
+#   строка 19: timeout server переносится как полный таймаут запроса: приблизительно
+#   строка 30: сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/example.pem: проверьте, что UniProxy принимает такой файл
+#   строка 35: default_backend web_pool: хосты, которых нет в правилах фронтенда, не обслуживаются: у UniProxy нет сайта по умолчанию
+#   строка 39: сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/api.pem: проверьте, что UniProxy принимает такой файл
+#   строка 60: timeout server переносится как полный таймаут запроса: приблизительно
+#   строка 68: timeout client и server в TCP переносятся как один таймаут простоя (меньший): приблизительно
+listen: {http: ":80", https: ":443"}
+sites:
+  "old.example.com":
+    tls: off
+    routes:
+      - path: "/*"
+        redirect: {to: "https://www.example.com/", code: 301}
+  "www.example.com":
+    tls: {cert: "/etc/haproxy/certs/example.pem", key: "/etc/haproxy/certs/example.pem"}
+    routes:
+      - path: "/*"
+        to: ["10.0.1.11:8080", "10.0.1.12:8080"]
+        balance: "round-robin"
+        health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
+        timeouts: {connect: "5s", request: "1m", idle: "10s"}
+  "blog.example.com":
+    tls: {cert: "/etc/haproxy/certs/example.pem", key: "/etc/haproxy/certs/example.pem"}
+    routes:
+      - path: "/*"
+        to: ["10.0.2.11:8080"]
+        balance: "uri"
+        health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
+        timeouts: {connect: "5s", request: "1m", idle: "10s"}
+      - path: "/*"
+        to: ["10.0.1.11:8080", "10.0.1.12:8080"]
+        balance: "round-robin"
+        health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
+        timeouts: {connect: "5s", request: "1m", idle: "10s"}
+  "api.example.com":
+    tls: {cert: "/etc/haproxy/certs/api.pem", key: "/etc/haproxy/certs/api.pem"}
+    rate_limit: "10/s per ip"
+    routes:
+      - path: "/*"
+        to: ["10.0.3.11:8080", {addr: "10.0.3.12:8080", weight: 2, backup: false}]
+        balance: "least-conn"
+        health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
+        timeouts: {connect: "5s", request: "30s", idle: "10s"}
+tcp:
+  - listen: ":5432"
+    to: ["10.0.5.1:5432", {addr: "10.0.5.2:5432", weight: 1, backup: true}]
+    balance: "first"
+    health: {every: "3s", timeout: "3s", rise: 2, fall: 2}
+    timeouts: {connect: "5s", idle: "1h"}
+    accept_proxy: false
+    send_proxy: off
+    max_connections: 100000
+    retries: 3

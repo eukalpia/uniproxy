@@ -6,7 +6,15 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "uniproxy-import"
+path = "src/main.rs"
+
 [dependencies]
+uniproxy-config = { path = "../uniproxy-config" }
 
 [dev-dependencies]
 proptest = { workspace = true }

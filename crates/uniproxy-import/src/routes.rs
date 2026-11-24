@@ -1,0 +1,967 @@
+//! Превращение разобранных секций в модель UniProxy: сайты с маршрутами и TCP-листенеры.
+//!
+//! Правила порядка HAProxy: сначала `http-request redirect` фронтенда, затем `use_backend` по порядку,
+//! затем `default_backend` последним. Каждый сайт получает маршруты из всех правил, которые
+//! касаются его хоста (правила без хоста касаются всех сайтов фронтенда).
+
+use crate::cond::{self, Dnf, Prim};
+use crate::interp::{Check, CondSrc, Ctx, HttpAction, HttpRule, Mode, Proxy, Server, TrackKey};
+use crate::time::format_ms;
+use std::collections::HashMap;
+use std::time::Duration;
+use uniproxy_config::model::{
+    Action, Address, Backend, Balance, HeaderRules, HealthCheck, Matcher, PathMatch, Period,
+    Proxy as ProxyOut, ProxyProtocol, RateKey, RateLimit, Redirect, Route, Site, TcpListener,
+    TcpTimeouts, Timeouts, TlsMode,
+};
+
+/// Итог построения: адреса listener-ов, сайты и TCP-листенеры.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Built {
+    pub http: Address,
+    pub https: Address,
+    pub sites: Vec<Site>,
+    pub tcp: Vec<TcpListener>,
+}
+
+pub fn build(proxies: &[Proxy], cx: &mut Ctx<'_>) -> Built {
+    let backends: HashMap<&str, &Proxy> = proxies
+        .iter()
+        .filter(|p| p.is_backend())
+        .filter_map(|p| p.name.as_deref().map(|n| (n, p)))
+        .collect();
+
+    let mut http: Option<(Address, usize)> = None;
+    let mut https: Option<(Address, usize)> = None;
+    let mut sites: Vec<Site> = Vec::new();
+    let mut site_line: HashMap<String, usize> = HashMap::new();
+    let mut tcp: Vec<TcpListener> = Vec::new();
+
+    for p in proxies.iter().filter(|p| p.is_frontend()) {
+        match p.mode {
+            Mode::Http => {
+                for b in &p.binds {
+                    let slot = if b.ssl { &mut https } else { &mut http };
+                    let label = if b.ssl { "HTTPS" } else { "HTTP" };
+                    match slot {
+                        None => *slot = Some((b.addr.clone(), b.line)),
+                        Some((addr, _)) if *addr == b.addr => {}
+                        Some((addr, first)) => {
+                            let msg = format!(
+                                "несколько {label}-адресов не переносится: UniProxy слушает один адрес {label} (уже {}, строка {first})",
+                                addr_text(addr)
+                            );
+                            cx.diags.error(b.line, msg);
+                        }
+                    }
+                }
+                for (site, line) in http_frontend(p, &backends, cx) {
+                    if let Some(first) = site_line.get(&site.host) {
+                        let msg = format!(
+                            "хост {} уже обслуживается фронтендом на строке {first}: UniProxy держит один набор маршрутов на хост",
+                            site.host
+                        );
+                        cx.diags.error(line, msg);
+                        continue;
+                    }
+                    site_line.insert(site.host.clone(), line);
+                    sites.push(site);
+                }
+            }
+            Mode::Tcp => tcp.extend(tcp_frontend(p, &backends, cx)),
+        }
+    }
+
+    let http_addr = match http {
+        Some((a, _)) => a,
+        None => {
+            cx.diags.warn(0, "UniProxy всегда открывает HTTP на :80: в конфиге нет HTTP-bind на этом порту, формат не умеет его отключить — закройте порт файрволом");
+            Address::Any { port: 80 }
+        }
+    };
+    let https_addr = match https {
+        Some((a, _)) => a,
+        None => {
+            cx.diags.warn(0, "UniProxy всегда открывает HTTPS на :443: в конфиге нет TLS-bind, формат не умеет его отключить — закройте порт файрволом");
+            Address::Any { port: 443 }
+        }
+    };
+
+    Built {
+        http: http_addr,
+        https: https_addr,
+        sites,
+        tcp,
+    }
+}
+
+fn addr_text(a: &Address) -> String {
+    match a {
+        Address::Any { port } => format!(":{port}"),
+        Address::Ip(sa) => sa.to_string(),
+        Address::Name { host, port } => format!("{host}:{port}"),
+        Address::Unix(path) => format!("unix:{}", path.display()),
+    }
+}
+
+/// Цель маршрутизации по умолчанию: `default_backend`, а для `listen` — сам себя.
+fn default_target(p: &Proxy) -> Option<(String, usize)> {
+    if let Some(d) = &p.default_backend {
+        return Some(d.clone());
+    }
+    if p.kind == crate::sections::Kind::Listen && !p.servers.is_empty() {
+        return p.name.clone().map(|n| (n, p.line));
+    }
+    None
+}
+
+/// Один вариант маршрутизации фронтенда до раскрытия по сайтам.
+struct Alt {
+    dnf: Dnf,
+    action: AltAction,
+    line: usize,
+}
+
+enum AltAction {
+    Redirect { to: String, code: u16 },
+    Use(String),
+}
+
+fn http_frontend(
+    p: &Proxy,
+    backends: &HashMap<&str, &Proxy>,
+    cx: &mut Ctx<'_>,
+) -> Vec<(Site, usize)> {
+    if p.binds.is_empty() {
+        cx.diags.warn(p.line, "фронтенд без bind: сайты не созданы");
+        return Vec::new();
+    }
+    if let Some(b) = p.binds.iter().find(|b| b.accept_proxy) {
+        cx.diags.error(b.line, "accept-proxy в HTTP-фронтенде не переносится: PROXY-заголовок поддержан только для TCP");
+        return Vec::new();
+    }
+
+    let tls = match tls_of(p, cx) {
+        Some(t) => t,
+        None => return Vec::new(),
+    };
+
+    let rate = match rate_of(p, cx) {
+        Some(r) => r,
+        None => return Vec::new(),
+    };
+
+    let mut alts: Vec<Alt> = Vec::new();
+    // Сначала все http-request redirect фронтенда, затем use_backend, затем default.
+    for rule in p.http_rules.iter().filter(|r| is_redirect(r)) {
+        let HttpAction::Redirect { to, code } = &rule.action else {
+            continue;
+        };
+        if let Some(dnf) = rule_dnf(&rule.cond, p, cx) {
+            alts.push(Alt {
+                dnf,
+                action: AltAction::Redirect {
+                    to: to.clone(),
+                    code: *code,
+                },
+                line: rule.line,
+            });
+        }
+    }
+    for u in &p.uses {
+        if let Some(dnf) = rule_dnf(&u.cond, p, cx) {
+            alts.push(Alt {
+                dnf,
+                action: AltAction::Use(u.backend.clone()),
+                line: u.line,
+            });
+        }
+    }
+    if let Some((name, line)) = default_target(p) {
+        alts.push(Alt {
+            dnf: vec![Vec::new()],
+            action: AltAction::Use(name),
+            line,
+        });
+    }
+
+    if alts.is_empty() {
+        cx.diags.warn(
+            p.line,
+            "фронтенд без правил маршрутизации: сайты не созданы",
+        );
+        return Vec::new();
+    }
+
+    // Хосты в порядке первого появления.
+    let mut hosts: Vec<(String, usize)> = Vec::new();
+    for alt in &alts {
+        for set in &alt.dnf {
+            if let Some(h) = host_of(set)
+                && !hosts.iter().any(|(x, _)| x == h)
+            {
+                hosts.push((h.to_string(), alt.line));
+            }
+        }
+    }
+    if hosts.is_empty() {
+        cx.diags.error(
+            p.line,
+            "во фронтенде нет правил по имени хоста (acl с hdr(host) или use_backend if ...): UniProxy маршрутизирует по Host",
+        );
+        return Vec::new();
+    }
+
+    if let Some((name, line)) = &p.default_backend {
+        cx.diags.warn(
+            *line,
+            format!(
+                "default_backend {name}: хосты, которых нет в правилах фронтенда, не обслуживаются: у UniProxy нет сайта по умолчанию"
+            ),
+        );
+    }
+
+    let headers_front = frontend_header_rules(p);
+    let mut sites = Vec::new();
+    for (host, host_line) in &hosts {
+        let mut routes: Vec<Route> = Vec::new();
+        for alt in &alts {
+            for set in &alt.dnf {
+                if host_of(set).is_some_and(|h| h != host) {
+                    continue;
+                }
+                let matcher = matcher_of(set);
+                let route = match &alt.action {
+                    AltAction::Redirect { to, code } => Some(Route {
+                        matcher,
+                        action: Action::Redirect(Redirect {
+                            to: to.clone(),
+                            code: *code,
+                        }),
+                        headers: HeaderRules::default(),
+                    }),
+                    AltAction::Use(name) => {
+                        proxy_route(p, name, alt.line, backends, &headers_front, cx).map(
+                            |(proxy, headers)| Route {
+                                matcher,
+                                action: Action::Proxy(proxy),
+                                headers,
+                            },
+                        )
+                    }
+                };
+                if let Some(route) = route
+                    && !routes.contains(&route)
+                {
+                    routes.push(route);
+                }
+            }
+        }
+        if routes.is_empty() {
+            continue;
+        }
+        sites.push((
+            Site {
+                host: host.clone(),
+                tls: tls.clone(),
+                rate_limit: rate.clone(),
+                routes,
+            },
+            *host_line,
+        ));
+    }
+
+    if rate.is_some() && sites.len() > 1 {
+        let line = p
+            .http_rules
+            .iter()
+            .find(|r| matches!(r.action, HttpAction::Deny))
+            .map(|r| r.line)
+            .unwrap_or(p.line);
+        cx.diags.error(
+            line,
+            format!(
+                "лимит частоты на фронтенде с {} сайтами не переносится: в HAProxy счётчик общий для всех хостов, в UniProxy лимит задаётся на сайт",
+                sites.len()
+            ),
+        );
+        return Vec::new();
+    }
+    sites
+}
+
+fn is_redirect(r: &HttpRule) -> bool {
+    r.frontend && matches!(r.action, HttpAction::Redirect { .. })
+}
+
+fn host_of(set: &[Prim]) -> Option<&str> {
+    set.iter().find_map(|p| match p {
+        Prim::Host(h) => Some(h.as_str()),
+        _ => None,
+    })
+}
+
+fn matcher_of(set: &[Prim]) -> Matcher {
+    let mut path = PathMatch::Prefix(String::new());
+    let mut methods = Vec::new();
+    let mut headers = Vec::new();
+    for p in set {
+        match p {
+            Prim::Host(_) => {}
+            Prim::Path(pm) => path = pm.clone(),
+            Prim::Method(ms) => methods = ms.clone(),
+            Prim::Header(n, vm) => headers.push((n.clone(), vm.clone())),
+        }
+    }
+    Matcher {
+        path,
+        methods,
+        headers,
+        query: Vec::new(),
+    }
+}
+
+fn rule_dnf(cond: &CondSrc, p: &Proxy, cx: &mut Ctx<'_>) -> Option<Dnf> {
+    match cond {
+        CondSrc::Always => Some(vec![Vec::new()]),
+        CondSrc::Words(words, line) => cond::resolve(words, &p.acls, cx, *line),
+        CondSrc::Prims(dnf, _) => Some(dnf.clone()),
+    }
+}
+
+fn tls_of(p: &Proxy, cx: &mut Ctx<'_>) -> Option<TlsMode> {
+    let ssl: Vec<_> = p.binds.iter().filter(|b| b.ssl).collect();
+    let Some(first) = ssl.first() else {
+        return Some(TlsMode::Off);
+    };
+    let crt = first.crt.clone()?;
+    for b in &ssl {
+        if b.crt.as_deref() != Some(crt.as_str()) {
+            cx.diags.error(
+                b.line,
+                "у фронтенда разные сертификаты: UniProxy берёт один сертификат на фронтенд",
+            );
+            return None;
+        }
+    }
+    cx.diags.warn(
+        first.line,
+        format!("сертификат и ключ взяты из одного PEM-файла {crt}: проверьте, что UniProxy принимает такой файл"),
+    );
+    Some(TlsMode::Manual {
+        cert: crt.clone().into(),
+        key: crt.into(),
+    })
+}
+
+/// Лимит частоты из `track-sc0` и `http-request deny if { sc_http_req_rate(0) gt N }`.
+fn rate_of(p: &Proxy, cx: &mut Ctx<'_>) -> Option<Option<RateLimit>> {
+    let denies: Vec<&HttpRule> = p
+        .http_rules
+        .iter()
+        .filter(|r| matches!(r.action, HttpAction::Deny))
+        .collect();
+    let Some(deny) = denies.first() else {
+        if p.track_sc0.is_some() {
+            let line = p.track_sc0.as_ref().map(|t| t.line).unwrap_or(p.line);
+            cx.diags.warn(
+                line,
+                "track-sc0 без правила deny: счётчик ни на что не влияет, не переносится",
+            );
+        }
+        return Some(None);
+    };
+    if denies.len() > 1 {
+        cx.diags.error(denies[1].line, "несколько правил лимита на фронтенде не переносятся: UniProxy задаёт один лимит на сайт");
+        return None;
+    }
+    let CondSrc::Words(words, line) = &deny.cond else {
+        cx.diags.error(deny.line, "deny без условия не переносится");
+        return None;
+    };
+    let (threshold, ge) = match cond::deny_threshold(words, &p.acls) {
+        Ok(v) => v,
+        Err(msg) => {
+            cx.diags.error(*line, msg);
+            return None;
+        }
+    };
+    let Some(track) = &p.track_sc0 else {
+        cx.diags
+            .error(*line, "deny по счётчику без track-sc0 не переносится");
+        return None;
+    };
+    if track.table.is_some() {
+        cx.diags.error(
+            track.line,
+            "именованные stick-таблицы (table) не поддерживаются",
+        );
+        return None;
+    }
+    let [table] = p.stick_tables.as_slice() else {
+        cx.diags.error(
+            track.line,
+            "для track-sc0 нужна ровно одна stick-table в секции",
+        );
+        return None;
+    };
+    let key = match &track.key {
+        TrackKey::Src => {
+            if !matches!(table.ttype.as_str(), "ip" | "ipv6") {
+                cx.diags.error(
+                    table.line,
+                    format!(
+                        "track-sc0 src требует stick-table type ip, а не {}",
+                        table.ttype
+                    ),
+                );
+                return None;
+            }
+            RateKey::Ip
+        }
+        TrackKey::Header(name) => {
+            if table.ttype != "string" {
+                cx.diags.error(
+                    table.line,
+                    format!("track-sc0 hdr({name}) требует stick-table type string"),
+                );
+                return None;
+            }
+            RateKey::Header(name.clone())
+        }
+    };
+    let Some(window) = table.store.iter().find_map(|s| {
+        s.strip_prefix("http_req_rate(")
+            .and_then(|r| r.strip_suffix(')'))
+    }) else {
+        cx.diags.error(
+            table.line,
+            "stick-table должна хранить http_req_rate(период)",
+        );
+        return None;
+    };
+    let window_ms = match crate::time::parse_ms(window) {
+        Ok(ms) => ms,
+        Err(e) => {
+            cx.diags.error(table.line, format!("http_req_rate: {e}"));
+            return None;
+        }
+    };
+    // Порог `gt N` разрешает N запросов за период, `ge N` — N-1.
+    let allowed = if ge {
+        threshold.checked_sub(1)
+    } else {
+        Some(threshold)
+    };
+    let Some(allowed) = allowed.filter(|a| *a > 0) else {
+        cx.diags
+            .error(*line, "лимит 0 запросов (полный запрет) не переносится");
+        return None;
+    };
+    Some(Some(rate_limit(allowed, window_ms, key, *line, cx)?))
+}
+
+/// Пересчёт «A запросов за W мс» в `N/s|m|h`. Точное значение, если оно существует;
+/// иначе округление вниз до запросов в минуту с предупреждением.
+/// Арифметика в `u128`: порог из конфига может быть любым `u64`.
+fn rate_limit(
+    allowed: u64,
+    window_ms: u64,
+    key: RateKey,
+    line: usize,
+    cx: &mut Ctx<'_>,
+) -> Option<RateLimit> {
+    let allowed = u128::from(allowed);
+    let window = u128::from(window_ms);
+    let max = u128::from(u32::MAX);
+    let units = [
+        (Period::Second, 1_000u128),
+        (Period::Minute, 60_000),
+        (Period::Hour, 3_600_000),
+    ];
+    for (period, unit_ms) in units {
+        let num = allowed * unit_ms;
+        if num.is_multiple_of(window) {
+            let count = num / window;
+            if (1..=max).contains(&count) {
+                return Some(RateLimit {
+                    count: count as u32,
+                    period,
+                    key,
+                });
+            }
+        }
+    }
+    let per_minute = allowed * 60_000 / window;
+    if (1..=max).contains(&per_minute) {
+        cx.diags.warn(
+            line,
+            format!(
+                "лимит {allowed} запросов за {} переносится округлённо вниз до {per_minute}/m: точного эквивалента нет",
+                format_ms(window_ms)
+            ),
+        );
+        return Some(RateLimit {
+            count: per_minute as u32,
+            period: Period::Minute,
+            key,
+        });
+    }
+    let per_hour = allowed * 3_600_000 / window;
+    if (1..=max).contains(&per_hour) {
+        cx.diags.warn(
+            line,
+            format!("лимит переносится округлённо вниз до {per_hour}/h: точного эквивалента нет"),
+        );
+        return Some(RateLimit {
+            count: per_hour as u32,
+            period: Period::Hour,
+            key,
+        });
+    }
+    cx.diags.error(
+        line,
+        "лимит вне диапазона UniProxy (от 1 запроса в час до 4294967295 в секунду)",
+    );
+    None
+}
+
+/// Заголовки фронтенда (`set-header`, `del-header`), свёрнутые в итоговое состояние по имени.
+fn frontend_header_rules(p: &Proxy) -> Vec<(String, Option<String>)> {
+    collapse(p.http_rules.iter().filter(|r| r.frontend))
+}
+
+fn backend_header_rules(p: &Proxy) -> Vec<(String, Option<String>)> {
+    collapse(p.http_rules.iter().filter(|r| !r.frontend))
+}
+
+/// `None` — удалить заголовок, `Some(v)` — задать. Порядок правил важен: последнее побеждает.
+fn collapse<'a>(rules: impl Iterator<Item = &'a HttpRule>) -> Vec<(String, Option<String>)> {
+    let mut state: Vec<(String, Option<String>)> = Vec::new();
+    for r in rules {
+        let (name, value) = match &r.action {
+            HttpAction::SetHeader { name, value } => (name, Some(value.clone())),
+            HttpAction::DelHeader { name } => (name, None),
+            _ => continue,
+        };
+        match state.iter_mut().find(|(n, _)| n == name) {
+            Some(slot) => slot.1 = value,
+            None => state.push((name.clone(), value)),
+        }
+    }
+    state
+}
+
+fn headers_from(
+    front: &[(String, Option<String>)],
+    back: &[(String, Option<String>)],
+) -> HeaderRules {
+    let mut state: Vec<(String, Option<String>)> = front.to_vec();
+    for (name, value) in back {
+        match state.iter_mut().find(|(n, _)| n == name) {
+            Some(slot) => slot.1 = value.clone(),
+            None => state.push((name.clone(), value.clone())),
+        }
+    }
+    let mut rules = HeaderRules::default();
+    for (name, value) in state {
+        match value {
+            Some(v) => rules.set.push((name, v)),
+            None => rules.remove.push(name),
+        }
+    }
+    rules
+}
+
+/// Маршрут на бэкенд `name` из фронтенда `front` (HTTP).
+fn proxy_route(
+    front: &Proxy,
+    name: &str,
+    line: usize,
+    backends: &HashMap<&str, &Proxy>,
+    front_headers: &[(String, Option<String>)],
+    cx: &mut Ctx<'_>,
+) -> Option<(ProxyOut, HeaderRules)> {
+    let Some(back) = backends.get(name).copied() else {
+        cx.diags.error(line, format!("бэкенд \"{name}\" не найден"));
+        return None;
+    };
+    if back.mode != Mode::Http {
+        cx.diags.error(
+            line,
+            format!("бэкенд \"{name}\" в режиме tcp, фронтенд в режиме http: режимы не совпадают"),
+        );
+        return None;
+    }
+    let enabled = enabled_servers(back);
+    if enabled.is_empty() {
+        cx.diags.error(
+            back.line,
+            format!("в бэкенде \"{name}\" нет включённых серверов"),
+        );
+        return None;
+    }
+    let backends_out = backend_list(&enabled, cx)?;
+    let health = health_of(back, &enabled, false, cx)?;
+    let timeouts = http_timeouts(front, back);
+    if let Some((_, l)) = front.timeouts.get("client") {
+        cx.diags.warn(
+            *l,
+            "timeout client не переносится в HTTP: у UniProxy нет таймаута неактивности клиента",
+        );
+    }
+    if let Some((_, l)) = back.timeouts.get("server") {
+        cx.diags.warn(
+            *l,
+            "timeout server переносится как полный таймаут запроса: приблизительно",
+        );
+    }
+    if let Some((_, l)) = back.retries {
+        cx.diags.warn(l, "retries для HTTP не переносится: повторы HTTP-запросов в UniProxy не настраиваются так же");
+    }
+    if let Some((_, l)) = front.maxconn {
+        cx.diags.warn(
+            l,
+            "maxconn для HTTP-фронтенда не переносится: лимита соединений на HTTP-листенер нет",
+        );
+    }
+    let balance = back
+        .balance
+        .as_ref()
+        .map(|(b, _)| b.clone())
+        .unwrap_or(Balance::RoundRobin);
+    let headers = headers_from(front_headers, &backend_header_rules(back));
+    Some((
+        ProxyOut {
+            backends: backends_out,
+            balance,
+            health,
+            timeouts,
+        },
+        headers,
+    ))
+}
+
+fn enabled_servers(back: &Proxy) -> Vec<&Server> {
+    back.servers
+        .iter()
+        .filter(|s| s.params.disabled != Some(true))
+        .collect()
+}
+
+fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<Backend>> {
+    let mut out: Vec<Backend> = Vec::new();
+    for s in servers {
+        let addr = s.addr.clone()?;
+        let weight = s.params.weight.unwrap_or(1);
+        if !(1..=256).contains(&weight) {
+            cx.diags.error(s.line, format!("weight сервера \"{}\" = {weight} вне диапазона 1..256: для выключенного сервера используйте disabled", s.name));
+            return None;
+        }
+        if out.iter().any(|b| b.addr == addr) {
+            cx.diags.error(s.line, format!("адрес сервера \"{}\" повторяет другой сервер бэкенда: UniProxy требует разные адреса", s.name));
+            return None;
+        }
+        out.push(Backend {
+            addr,
+            weight: weight as u16,
+            backup: s.params.backup.unwrap_or(false),
+        });
+    }
+    Some(out)
+}
+
+/// Проверки здоровья бэкенда. Все включённые серверы должны быть одинаковы.
+fn health_of(
+    back: &Proxy,
+    servers: &[&Server],
+    tcp: bool,
+    cx: &mut Ctx<'_>,
+) -> Option<HealthCheck> {
+    if let (true, Some(Check::Http { line, .. })) = (tcp, &back.check) {
+        cx.diags.error(
+            *line,
+            "option httpchk в TCP-бэкенде не переносится: в TCP нет HTTP-проверки",
+        );
+        return None;
+    }
+    let checked: Vec<bool> = servers
+        .iter()
+        .map(|s| s.params.check.unwrap_or(false))
+        .collect();
+    let path_default = if tcp { None } else { Some("/".to_string()) };
+    if checked.iter().all(|c| !c) {
+        return Some(HealthCheck {
+            enabled: false,
+            path: path_default,
+            every: Duration::from_secs(5),
+            timeout: Duration::from_secs(2),
+            rise: 2,
+            fall: 3,
+        });
+    }
+    if let Some(i) = checked.iter().position(|c| !c) {
+        cx.diags.error(
+            servers[i].line,
+            format!("check включён не у всех серверов бэкенда: проверки UniProxy общие для бэкенда (сервер \"{}\")", servers[i].name),
+        );
+        return None;
+    }
+    let inter = uniform(servers, |s| s.params.inter.unwrap_or(2_000), "inter", cx)?;
+    let fall = uniform(servers, |s| s.params.fall.unwrap_or(3), "fall", cx)?;
+    let rise = uniform(servers, |s| s.params.rise.unwrap_or(2), "rise", cx)?;
+
+    let path = match &back.check {
+        Some(Check::Http { method, uri, line }) => {
+            match method.as_deref() {
+                Some("GET") => {}
+                Some(m) => cx.diags.warn(
+                    *line,
+                    format!("метод проверки {m} заменён на GET: UniProxy проверяет GET"),
+                ),
+                None => cx.diags.warn(
+                    *line,
+                    "option httpchk без метода: HAProxy использует OPTIONS, UniProxy проверяет GET",
+                ),
+            }
+            if tcp {
+                None
+            } else {
+                Some(uri.clone().unwrap_or_else(|| "/".to_string()))
+            }
+        }
+        Some(Check::Tcp { line }) => {
+            if !tcp {
+                cx.diags.warn(
+                    *line,
+                    "TCP-проверка заменена HTTP GET /: UniProxy проверяет HTTP",
+                );
+            }
+            path_default
+        }
+        None => {
+            if !tcp {
+                cx.diags.warn(servers[0].line, "check без option httpchk: HAProxy делает TCP-проверку, UniProxy делает HTTP GET /");
+            }
+            path_default
+        }
+    };
+    let timeout = back
+        .timeouts
+        .get("check")
+        .map(|(ms, _)| *ms)
+        .unwrap_or(inter);
+    Some(HealthCheck {
+        enabled: true,
+        path,
+        every: Duration::from_millis(inter),
+        timeout: Duration::from_millis(timeout),
+        rise,
+        fall,
+    })
+}
+
+fn uniform<T: PartialEq + Copy + std::fmt::Display>(
+    servers: &[&Server],
+    get: impl Fn(&Server) -> T,
+    what: &str,
+    cx: &mut Ctx<'_>,
+) -> Option<T> {
+    let first = get(servers[0]);
+    for s in &servers[1..] {
+        if get(s) != first {
+            cx.diags.error(
+                s.line,
+                format!("{what} у серверов бэкенда разный: UniProxy берёт одно значение на бэкенд"),
+            );
+            return None;
+        }
+    }
+    Some(first)
+}
+
+fn http_timeouts(front: &Proxy, back: &Proxy) -> Timeouts {
+    let ms = |m: &Proxy, k: &str| m.timeouts.get(k).map(|(v, _)| Duration::from_millis(*v));
+    let ka = ms(front, "http-keep-alive").or_else(|| ms(back, "http-keep-alive"));
+    Timeouts {
+        connect: ms(back, "connect").unwrap_or(Duration::from_secs(5)),
+        request: ms(back, "server").unwrap_or(Duration::from_secs(30)),
+        idle: ka.unwrap_or(Duration::from_secs(60)),
+    }
+}
+
+/// TCP-фронтенд: по одному listener-у на bind.
+fn tcp_frontend(p: &Proxy, backends: &HashMap<&str, &Proxy>, cx: &mut Ctx<'_>) -> Vec<TcpListener> {
+    for r in p.http_rules.iter().filter(|r| !r.inherited) {
+        cx.diags
+            .error(r.line, "http-request в TCP-режиме не переносится");
+    }
+    if p.binds.is_empty() {
+        cx.diags
+            .warn(p.line, "TCP-фронтенд без bind: listener не создан");
+        return Vec::new();
+    }
+    if let Some(b) = p.binds.iter().find(|b| b.ssl) {
+        cx.diags.error(
+            b.line,
+            "ssl в TCP-режиме не поддерживается: TLS терминируется только для HTTP",
+        );
+        return Vec::new();
+    }
+
+    let mut target: Option<(String, usize)> = None;
+    for u in &p.uses {
+        match u.cond {
+            CondSrc::Always => {
+                if target.is_none() {
+                    target = Some((u.backend.clone(), u.line));
+                } else {
+                    cx.diags.warn(u.line, "правило use_backend не используется: раньше сработает другое правило");
+                }
+            }
+            _ => cx.diags.error(u.line, "условная маршрутизация в TCP не переносится: в TCP-потоке нет признаков для выбора бэкенда"),
+        }
+    }
+    if target.is_none() {
+        target = default_target(p);
+    }
+    let Some((name, line)) = target else {
+        cx.diags.error(p.line, "TCP-фронтенд без бэкенда");
+        return Vec::new();
+    };
+    let Some(back) = backends.get(name.as_str()).copied() else {
+        cx.diags.error(line, format!("бэкенд \"{name}\" не найден"));
+        return Vec::new();
+    };
+    if back.mode != Mode::Tcp {
+        cx.diags.error(
+            line,
+            format!("бэкенд \"{name}\" в режиме http, фронтенд в режиме tcp: режимы не совпадают"),
+        );
+        return Vec::new();
+    }
+    let enabled = enabled_servers(back);
+    if enabled.is_empty() {
+        cx.diags.error(
+            back.line,
+            format!("в бэкенде \"{name}\" нет включённых серверов"),
+        );
+        return Vec::new();
+    }
+    let Some(backends_out) = backend_list(&enabled, cx) else {
+        return Vec::new();
+    };
+    let Some(health) = health_of(back, &enabled, true, cx) else {
+        return Vec::new();
+    };
+    let Some(balance) = tcp_balance(back, cx) else {
+        return Vec::new();
+    };
+    let Some(send_proxy) = send_proxy_of(&enabled, cx) else {
+        return Vec::new();
+    };
+    let Some(timeouts) = tcp_timeouts(p, back, cx) else {
+        return Vec::new();
+    };
+    let max_connections = match p.maxconn {
+        None => 100_000,
+        Some((n, _)) if (1..=10_000_000).contains(&n) => n as u32,
+        Some((n, l)) => {
+            cx.diags
+                .error(l, format!("maxconn {n} вне диапазона 1..10000000"));
+            return Vec::new();
+        }
+    };
+    let retries = match back.retries {
+        None => 3,
+        Some((n, _)) if n <= 10 => n as u32,
+        Some((n, l)) => {
+            cx.diags
+                .error(l, format!("retries {n} вне диапазона 0..10"));
+            return Vec::new();
+        }
+    };
+
+    p.binds
+        .iter()
+        .map(|b| TcpListener {
+            listen: b.addr.clone(),
+            backends: backends_out.clone(),
+            balance: balance.clone(),
+            health: health.clone(),
+            timeouts: timeouts.clone(),
+            accept_proxy: b.accept_proxy,
+            send_proxy,
+            max_connections,
+            retries,
+        })
+        .collect()
+}
+
+fn tcp_balance(back: &Proxy, cx: &mut Ctx<'_>) -> Option<Balance> {
+    let Some((b, line)) = &back.balance else {
+        return Some(Balance::RoundRobin);
+    };
+    match b {
+        Balance::RoundRobin
+        | Balance::LeastConn
+        | Balance::Random
+        | Balance::Source
+        | Balance::First => Some(b.clone()),
+        other => {
+            let name = match other {
+                Balance::Uri => "uri".to_string(),
+                Balance::Header(h) => format!("hdr({h})"),
+                _ => "?".to_string(),
+            };
+            cx.diags.error(
+                *line,
+                format!("balance {name} в TCP не переносится: в TCP нет HTTP-признаков"),
+            );
+            None
+        }
+    }
+}
+
+fn send_proxy_of(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<ProxyProtocol> {
+    let first = servers[0].params.send_proxy;
+    for s in &servers[1..] {
+        if s.params.send_proxy != first {
+            cx.diags.error(s.line, "send-proxy задан не у всех серверов бэкенда: UniProxy отправляет один вариант на listener");
+            return None;
+        }
+    }
+    Some(first.unwrap_or(ProxyProtocol::Off))
+}
+
+fn tcp_timeouts(p: &Proxy, back: &Proxy, cx: &mut Ctx<'_>) -> Option<TcpTimeouts> {
+    let connect = back
+        .timeouts
+        .get("connect")
+        .map(|(v, _)| Duration::from_millis(*v))
+        .unwrap_or(Duration::from_secs(5));
+    let client = p.timeouts.get("client");
+    let server = back.timeouts.get("server");
+    let idle = match (client, server) {
+        (None, None) => Duration::from_secs(60),
+        (Some((c, l)), None) => {
+            cx.diags.warn(
+                *l,
+                "timeout client в TCP переносится как общий таймаут простоя: приблизительно",
+            );
+            Duration::from_millis(*c)
+        }
+        (None, Some((s, l))) => {
+            cx.diags.warn(
+                *l,
+                "timeout server в TCP переносится как общий таймаут простоя: приблизительно",
+            );
+            Duration::from_millis(*s)
+        }
+        (Some((c, l)), Some((s, _))) => {
+            cx.diags.warn(*l, "timeout client и server в TCP переносятся как один таймаут простоя (меньший): приблизительно");
+            Duration::from_millis((*c).min(*s))
+        }
+    };
+    Some(TcpTimeouts { connect, idle })
+}
