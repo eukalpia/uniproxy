@@ -75,3 +75,25 @@ fn chunk_sizes_other_parsers_misread_are_rejected() {
         assert!(d.decode(bad).is_err(), "accepted chunk line {:?}", String::from_utf8_lossy(bad));
     }
 }
+
+// ---- added after differential testing against HAProxy ----
+
+#[test]
+fn chunk_sizes_beyond_i64_are_rejected() {
+    for bad in [&b"FFFFFFFFFFFFFFFF\r\n"[..], b"fffffffffffffffe\r\n", b"8000000000000000\r\n"] {
+        let mut d = ChunkedDecoder::new(Limits::default());
+        assert!(d.decode(bad).is_err(), "accepted {:?}", String::from_utf8_lossy(bad));
+    }
+    let mut d = ChunkedDecoder::new(Limits::default());
+    assert!(d.decode(b"7fffffffffffffff\r\n").is_ok());
+}
+
+#[test]
+fn header_names_of_256_bytes_are_rejected_by_default() {
+    // CVE-2021-40346 class: an 8-bit length would wrap to 0 at 256.
+    let name = "X".repeat(242) + "Content-Length"; // 256 bytes
+    let req = format!("POST / HTTP/1.1\r\nHost: a\r\n{name}: 5\r\n\r\nhello");
+    assert!(parse(req.as_bytes()).is_err());
+    let ok = format!("POST / HTTP/1.1\r\nHost: a\r\n{}: 5\r\n\r\n", "Y".repeat(255));
+    assert!(parse(ok.as_bytes()).is_ok());
+}

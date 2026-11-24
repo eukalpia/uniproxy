@@ -23,6 +23,8 @@ fuzz_target!(|data: &[u8]| {
             });
             match (&prefix, &whole) {
                 (Ok(None), _) => {}
+                // A prefix that already holds the whole head gives the same head length.
+                (Ok(Some(a)), Ok(Some(b))) if a == b => {}
                 (Err(a), Err(b)) => assert_eq!(a, b, "prefix error differs from whole error"),
                 _ => panic!("prefix {k} produced a result the whole input does not"),
             }

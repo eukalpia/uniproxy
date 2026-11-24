@@ -58,12 +58,15 @@ fn sixteen_hex_digits_are_accepted_and_seventeen_are_not() {
 }
 
 #[test]
-fn u64_max_chunk_size_does_not_overflow() {
+fn largest_accepted_chunk_size_is_i64_max() {
+    // Larger sizes are rejected (backends parsing into i64 would misread them); the
+    // largest accepted one does not overflow.
     let mut dec = ChunkedDecoder::default();
-    let r = dec.decode(b"ffffffffffffffff\r\n").unwrap();
+    let r = dec.decode(b"7fffffffffffffff\r\n").unwrap();
     assert_eq!(r.consumed, 18);
     assert!(!r.done);
     assert!(r.data.is_none());
+    assert!(ChunkedDecoder::default().decode(b"ffffffffffffffff\r\n").is_err());
 }
 
 #[test]

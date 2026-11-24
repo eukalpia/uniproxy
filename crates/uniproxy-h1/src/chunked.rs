@@ -419,6 +419,11 @@ impl ChunkedDecoder {
                 return Err(H1Error::ChunkSizeTooLarge);
             }
             self.size = (self.size << 4) | u64::from(value);
+            // Sizes are kept within i64: backends that parse into a signed 64-bit (or
+            // narrower) integer would read anything larger differently (smuggling).
+            if self.size > i64::MAX as u64 {
+                return Err(H1Error::ChunkSizeTooLarge);
+            }
             self.digits += 1;
             return Ok(());
         }

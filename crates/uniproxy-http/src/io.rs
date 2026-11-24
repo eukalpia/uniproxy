@@ -194,8 +194,11 @@ pub async fn forward_length<F: AsyncStream, T: AsyncStream>(
     Ok(total)
 }
 
-/// Forwards a chunked body as-is (raw chunk framing), validating it strictly on the way
-/// with `ChunkedDecoder` so malformed framing never reaches the other side.
+/// Forwards a chunked body, validating it strictly with `ChunkedDecoder` and
+/// **re-encoding** it canonically: lowercase hex sizes without leading zeros, no chunk
+/// extensions, trailers dropped. Odd framing that two parsers might read differently
+/// (extensions, huge or zero-padded sizes, whitespace) therefore never reaches the other
+/// side — the same reason heads are re-serialized.
 pub async fn forward_chunked<F: AsyncStream, T: AsyncStream>(
     from: &F,
     to: &T,
@@ -208,28 +211,44 @@ pub async fn forward_chunked<F: AsyncStream, T: AsyncStream>(
     let mut body = 0u64;
     let mut sent = 0u64;
     loop {
-        let data = buf.as_ref().expect("buffer").as_slice();
-        let mut consumed = 0usize;
+        let mut out = Vec::new();
         let mut done = false;
-        while consumed < data.len() {
-            let d = dec.decode(&data[consumed..]).map_err(BodyError::Framing)?;
-            if let Some(r) = &d.data {
-                body += (r.end - r.start) as u64;
+        {
+            let b = buf.as_mut().expect("buffer");
+            let data = b.as_slice();
+            let mut consumed = 0usize;
+            while consumed < data.len() {
+                let d = dec.decode(&data[consumed..]).map_err(BodyError::Framing)?;
+                if let Some(r) = &d.data
+                    && r.end > r.start
+                {
+                    let chunk = &data[consumed + r.start..consumed + r.end];
+                    out.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+                    out.extend_from_slice(chunk);
+                    out.extend_from_slice(b"\r\n");
+                    body += chunk.len() as u64;
+                }
+                consumed += d.consumed;
+                if d.done {
+                    done = true;
+                    break;
+                }
+                if d.consumed == 0 {
+                    break;
+                }
             }
-            consumed += d.consumed;
-            if d.done {
-                done = true;
-                break;
-            }
-            if d.consumed == 0 {
-                break;
-            }
+            b.advance(consumed);
         }
         if max_body.is_some_and(|m| body > m) {
             return Err(BodyError::TooLarge);
         }
-        send_prefix(to, buf, consumed).await?;
-        sent += consumed as u64;
+        if done {
+            out.extend_from_slice(b"0\r\n\r\n");
+        }
+        if !out.is_empty() {
+            sent += out.len() as u64;
+            to.send_all(Buf::from_vec(out)).await.0.map_err(|_| BodyError::Sink)?;
+        }
         if done {
             return Ok(sent);
         }
@@ -240,6 +259,23 @@ pub async fn forward_chunked<F: AsyncStream, T: AsyncStream>(
             Ok(Err(e)) => return Err(e),
         }
     }
+}
+
+/// Checks the chunked bytes already buffered (usually the whole body of a small request)
+/// before any server is contacted, so malformed framing is answered with 400 without
+/// bothering a server — what HAProxy does by parsing its buffer first.
+pub fn chunked_prefix_ok(data: &[u8], limits: &Limits) -> bool {
+    let mut dec = ChunkedDecoder::new(*limits);
+    let mut pos = 0;
+    while pos < data.len() {
+        match dec.decode(&data[pos..]) {
+            Err(_) => return false,
+            Ok(d) if d.done => return true,
+            Ok(d) if d.consumed == 0 => return true,
+            Ok(d) => pos += d.consumed,
+        }
+    }
+    true
 }
 
 /// Forwards everything until `from` closes (response bodies without framing).

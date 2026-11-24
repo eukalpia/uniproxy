@@ -633,3 +633,86 @@ fn heads_larger_than_the_small_buffer_still_work_and_keepalive_continues() {
         assert_eq!(r2.body, b"0");
     });
 }
+
+/// Backend that records the raw bytes of each connection (for framing checks).
+fn raw_backend() -> (std::net::SocketAddr, std::sync::Arc<std::sync::Mutex<Vec<u8>>>) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let a = l.local_addr().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let seen = s2.clone();
+            std::thread::spawn(move || {
+                s.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+                let mut b = [0u8; 65536];
+                loop {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            seen.lock().unwrap().extend_from_slice(&b[..n]);
+                            if seen.lock().unwrap().ends_with(b"0\r\n\r\n") {
+                                let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (a, seen)
+}
+
+#[test]
+fn chunked_body_is_reencoded_canonically() {
+    rt::block_on(async {
+        let (be, seen) = raw_backend();
+        let p = proxy(&format!("sites:\n{}", site("a.test", be)), opts());
+        let st = client(move || {
+            one(p, b"POST / HTTP/1.1\r\nHost: a.test\r\nTransfer-Encoding: chunked\r\n\r\n0005;foo=bar\r\nhello\r\n00A\r\n0123456789\r\n0\r\nX-Trailer: t\r\n\r\n")
+                .map(|r| r.status)
+        })
+        .await;
+        assert_eq!(st, Some(200));
+        let got = String::from_utf8_lossy(&seen.lock().unwrap()).into_owned();
+        let body = &got[got.find("\r\n\r\n").unwrap() + 4..];
+        assert_eq!(body, "5\r\nhello\r\na\r\n0123456789\r\n0\r\n\r\n", "no extensions, no leading zeros, no trailers");
+    });
+}
+
+#[test]
+fn bad_chunked_body_in_the_first_read_never_reaches_the_backend() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let p = proxy(&format!("sites:\n{}", site("a.test", b.addr)), opts());
+        let st = client(move || {
+            one(p, b"POST / HTTP/1.1\r\nHost: a.test\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFF\r\nhello\r\n0\r\n\r\n").map(|r| r.status)
+        })
+        .await;
+        assert_eq!(st, Some(400));
+        assert!(b.seen.borrow().is_empty());
+        assert_eq!(b.connections.get(), 0, "the backend must not even be connected");
+    });
+}
+
+#[test]
+fn absolute_form_host_mismatch_and_upgrade_with_body_are_rejected() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let p = proxy(&format!("sites:\n{}", site("a.test", b.addr)), opts());
+        let st = client(move || {
+            [
+                &b"GET http://a.test/ HTTP/1.1\r\nHost: evil.test\r\n\r\n"[..],
+                b"GET http://a.test:80/ HTTP/1.1\r\nHost: a.test\r\n\r\n",
+                b"POST / HTTP/1.1\r\nHost: a.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nContent-Length: 5\r\n\r\nhello",
+                b"GET http://a.test/ HTTP/1.1\r\nHost: A.TEST\r\n\r\n",
+            ]
+            .iter()
+            .map(|r| one(p, r).map(|x| x.status))
+            .collect::<Vec<_>>()
+        })
+        .await;
+        assert_eq!(st, vec![Some(400), Some(400), Some(400), Some(200)]);
+    });
+}

@@ -34,5 +34,20 @@ test = false
 doc = false
 bench = false
 
+
+[[bin]]
+name = "request_roundtrip"
+path = "fuzz_targets/request_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "body_reference"
+path = "fuzz_targets/body_reference.rs"
+test = false
+doc = false
+bench = false
+
 # Not part of the UniProxy workspace. Keeps cargo-fuzz from joining the parent workspace.
 [workspace]

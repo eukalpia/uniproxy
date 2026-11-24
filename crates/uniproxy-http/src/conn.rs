@@ -183,6 +183,15 @@ pub(crate) fn decide(
     if is_suspicious_path(path) {
         return error(400);
     }
+    // Absolute-form: RFC 9112 says to use the target's authority and ignore Host, but a
+    // Host that disagrees is a classic way to make two components route differently;
+    // reject it like HAProxy does.
+    if let Some(a) = authority
+        && let Some(h) = req.headers.iter().find(|h| h.name.eq_ignore_ascii_case(b"host"))
+        && !h.value.eq_ignore_ascii_case(a)
+    {
+        return error(400);
+    }
     let Some(site) = svc.router.site(host) else { return error(404) };
     // Plain HTTP for a site that has HTTPS: send it there (Caddy's default). Before the
     // rate limit, so redirects do not consume a client's budget.
@@ -252,7 +261,13 @@ pub(crate) fn decide(
             if req.method == Method::Connect {
                 return error(501); // forward proxying is not a reverse proxy's job
             }
-            let upgrade = flags.upgrade && req.headers.iter().any(|h| h.name.eq_ignore_ascii_case(b"upgrade"));
+            let wants_upgrade = flags.upgrade && req.headers.iter().any(|h| h.name.eq_ignore_ascii_case(b"upgrade"));
+            // A protocol switch is a bodiless GET (RFC 6455 4.1); anything else would let
+            // body bytes be read as the new protocol's data after the 101.
+            if wants_upgrade && (req.method != Method::Get || body != BodyKind::None) {
+                return error(400);
+            }
+            let upgrade = wants_upgrade;
             let rules = svc.router.route_config(route);
             let mut head = Vec::with_capacity(512);
             head::request_head(
@@ -508,6 +523,15 @@ async fn proxy<C: AsyncStream>(
     let (connect, request, idle) = (*connect, *request, *idle);
     let picker = w.pickers[plan.route].as_ref().expect("picker for proxy route");
     let bodiless = matches!(plan.body, BodyKind::None);
+
+    // Malformed chunked framing that is already here is refused before any server is
+    // contacted.
+    if plan.body == BodyKind::Chunked
+        && !crate::io::chunked_prefix_ok(inbuf.as_ref().expect("buffer").as_slice(), &w.svc.limits)
+    {
+        reply(client, ex, 400, "CR").await;
+        return false;
+    }
 
     // Bodies stream through a full-size buffer, not the small head buffer.
     if !bodiless && inbuf.as_ref().is_some_and(|b| b.capacity() < 16 * 1024) {

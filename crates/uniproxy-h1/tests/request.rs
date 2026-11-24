@@ -438,11 +438,11 @@ fn obs_text_is_allowed_in_values() {
 
 #[test]
 fn field_name_length_limit_is_inclusive() {
-    let name_ok = "X".repeat(256);
+    let name_ok = "X".repeat(255);
     let buf = format!("GET / HTTP/1.1\r\nHost: a\r\n{name_ok}: v\r\n\r\n");
     let mut hs = vec![Header::default(); 8];
     assert!(parse_request(buf.as_bytes(), &Limits::default(), &mut hs).is_ok());
-    let name_bad = "X".repeat(257);
+    let name_bad = "X".repeat(256);
     let buf = format!("GET / HTTP/1.1\r\nHost: a\r\n{name_bad}: v\r\n\r\n");
     assert_eq!(req_err(buf.as_bytes()), H1Error::HeaderNameTooLong);
     assert_eq!(H1Error::HeaderNameTooLong.status_code(), 431);
