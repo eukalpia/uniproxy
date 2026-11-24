@@ -1,0 +1,342 @@
+#![cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
+
+use uniproxy_buf::{Buf, BufPool};
+use uniproxy_io::sock::{self, ListenOpts};
+use uniproxy_io::{Completion, Driver, Op, Sock, Token};
+
+const WAIT: Duration = Duration::from_secs(5);
+
+/// Polls until `n` completions are collected or 5 s pass.
+fn run_until(d: &mut Driver, n: usize) -> Vec<Completion> {
+    let deadline = Instant::now() + WAIT;
+    let mut out = Vec::new();
+    while out.len() < n {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "timed out: got {} of {n} completions", out.len());
+        d.poll(Some(left), &mut out).unwrap();
+    }
+    out
+}
+
+fn one(d: &mut Driver, token: Token) -> Op {
+    let mut c = run_until(d, 1);
+    assert_eq!(c.len(), 1, "expected exactly one completion");
+    let c = c.pop().unwrap();
+    assert_eq!(c.token, token);
+    c.op
+}
+
+fn listener() -> (Sock, SocketAddr) {
+    let l = sock::listen("127.0.0.1:0".parse().unwrap(), ListenOpts::default()).unwrap();
+    let a = sock::local_addr(&l).unwrap();
+    (l, a)
+}
+
+/// Accepted server-side socket plus the std client connected to it.
+fn pair(d: &mut Driver) -> (Sock, TcpStream, Sock) {
+    let (l, a) = listener();
+    d.accept(&l, 1);
+    let client = TcpStream::connect(a).unwrap();
+    let Op::Accept(Ok((s, _))) = one(d, 1) else { panic!("accept failed") };
+    (s, client, l)
+}
+
+fn pool() -> BufPool {
+    BufPool::new(16 * 1024, 16)
+}
+
+#[test]
+fn accept_completes_with_peer_addr() {
+    let mut d = Driver::new().unwrap();
+    let (l, a) = listener();
+    d.accept(&l, 1);
+    let client = TcpStream::connect(a).unwrap();
+    match one(&mut d, 1) {
+        Op::Accept(Ok((_s, peer))) => {
+            assert_eq!(peer, client.local_addr().unwrap());
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn recv_fills_buf_and_commits() {
+    let mut d = Driver::new().unwrap();
+    let (s, mut client, _l) = pair(&mut d);
+    d.recv(&s, pool().get(), 2);
+    client.write_all(b"ping").unwrap();
+    match one(&mut d, 2) {
+        Op::Recv(Ok(4), buf) => assert_eq!(buf.as_slice(), b"ping"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn recv_appends_after_existing_data() {
+    let mut d = Driver::new().unwrap();
+    let (s, mut client, _l) = pair(&mut d);
+    let mut b = pool().get();
+    b.spare_mut()[..2].copy_from_slice(b"ab");
+    b.commit(2);
+    d.recv(&s, b, 2);
+    client.write_all(b"cd").unwrap();
+    match one(&mut d, 2) {
+        Op::Recv(Ok(2), buf) => assert_eq!(buf.as_slice(), b"abcd"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn recv_into_full_buffer_is_an_error_not_eof() {
+    let mut d = Driver::new().unwrap();
+    let (s, _client, _l) = pair(&mut d);
+    d.recv(&s, Buf::from_vec(b"full".to_vec()), 2);
+    match one(&mut d, 2) {
+        Op::Recv(Err(e), _) => assert_eq!(e.kind(), io::ErrorKind::InvalidInput),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn recv_returns_zero_on_eof() {
+    let mut d = Driver::new().unwrap();
+    let (s, client, _l) = pair(&mut d);
+    drop(client);
+    d.recv(&s, pool().get(), 2);
+    assert!(matches!(one(&mut d, 2), Op::Recv(Ok(0), _)));
+}
+
+#[test]
+fn send_reports_bytes_written() {
+    let mut d = Driver::new().unwrap();
+    let (s, mut client, _l) = pair(&mut d);
+    d.send(&s, Buf::from_vec(b"pong".to_vec()), 3);
+    assert!(matches!(one(&mut d, 3), Op::Send(Ok(4), _)));
+    let mut got = [0u8; 4];
+    client.read_exact(&mut got).unwrap();
+    assert_eq!(&got, b"pong");
+}
+
+#[test]
+fn large_send_is_partial_or_full_never_more() {
+    let mut d = Driver::new().unwrap();
+    let (s, _client, _l) = pair(&mut d);
+    let size = 8 << 20;
+    d.send(&s, Buf::from_vec(vec![7u8; size]), 3);
+    match one(&mut d, 3) {
+        Op::Send(Ok(n), buf) => {
+            assert!(n > 0 && n <= size, "n = {n}");
+            assert_eq!(buf.len(), size, "driver must not advance the buffer");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn send_waits_for_writability_then_completes() {
+    let mut d = Driver::new().unwrap();
+    let (s, mut client, _l) = pair(&mut d);
+    // Fill the socket until a send would block.
+    let mut sent = 0usize;
+    loop {
+        d.send(&s, Buf::from_vec(vec![1u8; 1 << 20]), 10);
+        let mut out = Vec::new();
+        d.poll(Some(Duration::from_millis(200)), &mut out).unwrap();
+        match out.pop() {
+            Some(Completion { op: Op::Send(Ok(n), _), .. }) => sent += n,
+            Some(c) => panic!("{c:?}"),
+            None => break, // pending: socket is full
+        }
+    }
+    // Drain the peer in another thread; the pending send must now finish.
+    let reader = std::thread::spawn(move || {
+        let mut buf = vec![0u8; 1 << 20];
+        let mut total = 0usize;
+        while let Ok(n) = client.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            total += n;
+        }
+        total
+    });
+    let Op::Send(Ok(n), _) = one(&mut d, 10) else { panic!("send failed") };
+    sent += n;
+    d.deregister(&s);
+    drop(s);
+    assert_eq!(reader.join().unwrap(), sent);
+}
+
+#[test]
+fn concurrent_recv_and_send_on_same_socket() {
+    let mut d = Driver::new().unwrap();
+    let (s, mut client, _l) = pair(&mut d);
+    d.recv(&s, pool().get(), 1);
+    d.send(&s, Buf::from_vec(b"out".to_vec()), 2);
+    client.write_all(b"in").unwrap();
+    let mut c = run_until(&mut d, 2);
+    c.sort_by_key(|c| c.token);
+    assert!(matches!(&c[0].op, Op::Recv(Ok(2), b) if b.as_slice() == b"in"));
+    assert!(matches!(&c[1].op, Op::Send(Ok(3), _)));
+    let mut got = [0u8; 3];
+    client.read_exact(&mut got).unwrap();
+    assert_eq!(&got, b"out");
+}
+
+#[test]
+fn connect_succeeds_to_listener() {
+    let mut d = Driver::new().unwrap();
+    let (_l, a) = listener();
+    let c = sock::tcp_for(&a).unwrap();
+    d.connect(&c, a, 5);
+    assert!(matches!(one(&mut d, 5), Op::Connect(Ok(()))));
+}
+
+#[test]
+fn connect_then_send_reaches_peer() {
+    let mut d = Driver::new().unwrap();
+    let (l, a) = listener();
+    let c = sock::tcp_for(&a).unwrap();
+    d.connect(&c, a, 5);
+    assert!(matches!(one(&mut d, 5), Op::Connect(Ok(()))));
+    d.accept(&l, 6);
+    let Op::Accept(Ok((srv, _))) = one(&mut d, 6) else { panic!() };
+    d.send(&c, Buf::from_vec(b"hi".to_vec()), 7);
+    assert!(matches!(one(&mut d, 7), Op::Send(Ok(2), _)));
+    d.recv(&srv, pool().get(), 8);
+    assert!(matches!(one(&mut d, 8), Op::Recv(Ok(2), b) if b.as_slice() == b"hi"));
+}
+
+#[test]
+fn connect_to_closed_port_is_refused() {
+    let mut d = Driver::new().unwrap();
+    let a = {
+        let (_l, a) = listener();
+        a
+    };
+    let c = sock::tcp_for(&a).unwrap();
+    d.connect(&c, a, 5);
+    match one(&mut d, 5) {
+        Op::Connect(Err(e)) => assert_eq!(e.kind(), io::ErrorKind::ConnectionRefused),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn send_to_reset_peer_errors_without_sigpipe() {
+    let mut d = Driver::new().unwrap();
+    let (s, client, _l) = pair(&mut d);
+    // SO_LINGER 0 makes close() send RST.
+    let sock2 = socket2_linger_zero(client);
+    drop(sock2);
+    std::thread::sleep(Duration::from_millis(50));
+    let mut saw_err = false;
+    for i in 0..50 {
+        d.send(&s, Buf::from_vec(vec![0u8; 64 * 1024]), 100 + i);
+        match one(&mut d, 100 + i) {
+            Op::Send(Err(_), _) => {
+                saw_err = true;
+                break;
+            }
+            Op::Send(Ok(_), _) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(saw_err, "send to a reset peer never failed");
+}
+
+fn socket2_linger_zero(s: TcpStream) -> TcpStream {
+    use std::os::fd::AsRawFd;
+    let l = libc::linger { l_onoff: 1, l_linger: 0 };
+    let r = unsafe {
+        libc::setsockopt(
+            s.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_LINGER,
+            &l as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::linger>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(r, 0);
+    s
+}
+
+#[test]
+fn cancelled_recv_produces_no_completion_and_loses_no_data() {
+    let mut d = Driver::new().unwrap();
+    let (s, mut client, _l) = pair(&mut d);
+    d.recv(&s, pool().get(), 7);
+    d.cancel(7);
+    client.write_all(b"data").unwrap();
+    let mut out = Vec::new();
+    d.poll(Some(Duration::from_millis(200)), &mut out).unwrap();
+    assert!(out.iter().all(|c| c.token != 7), "{out:?}");
+    // The bytes are still in the socket for the next recv.
+    d.recv(&s, pool().get(), 8);
+    assert!(matches!(one(&mut d, 8), Op::Recv(Ok(4), b) if b.as_slice() == b"data"));
+}
+
+#[test]
+fn cancel_unknown_token_is_harmless() {
+    let mut d = Driver::new().unwrap();
+    d.cancel(12345);
+    let mut out = Vec::new();
+    d.poll(Some(Duration::ZERO), &mut out).unwrap();
+    assert!(out.is_empty());
+}
+
+#[test]
+fn deregister_drops_pending_ops_and_fd_reuse_gets_no_stale_events() {
+    let mut d = Driver::new().unwrap();
+    let (s, mut client, _l) = pair(&mut d);
+    d.recv(&s, pool().get(), 1);
+    d.deregister(&s);
+    drop(s);
+    // A new socket very likely reuses the same fd number.
+    let (s2, _client2, _l2) = pair(&mut d);
+    client.write_all(b"x").ok();
+    let mut out = Vec::new();
+    d.poll(Some(Duration::from_millis(200)), &mut out).unwrap();
+    assert!(out.is_empty(), "stale completion: {out:?}");
+    d.deregister(&s2);
+}
+
+#[test]
+fn notifier_wakes_poll_from_other_thread() {
+    let mut d = Driver::new().unwrap();
+    let n = d.notifier();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        n.notify();
+    });
+    let start = Instant::now();
+    let mut out = Vec::new();
+    d.poll(Some(Duration::from_secs(10)), &mut out).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(out.is_empty());
+    t.join().unwrap();
+}
+
+#[test]
+fn notify_before_poll_is_not_lost() {
+    let mut d = Driver::new().unwrap();
+    d.notifier().notify();
+    let start = Instant::now();
+    let mut out = Vec::new();
+    d.poll(Some(Duration::from_secs(10)), &mut out).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn poll_timeout_is_respected() {
+    let mut d = Driver::new().unwrap();
+    let start = Instant::now();
+    let mut out = Vec::new();
+    d.poll(Some(Duration::from_millis(50)), &mut out).unwrap();
+    let e = start.elapsed();
+    assert!(e >= Duration::from_millis(45) && e < Duration::from_secs(1), "{e:?}");
+}
