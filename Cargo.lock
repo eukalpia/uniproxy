@@ -799,6 +799,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "uniproxy-acme"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "uniproxy-buf"
 version = "0.0.0"
 dependencies = [
@@ -840,6 +847,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "uniproxy-h2srv"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "uniproxy-http"
 version = "0.0.0"
 dependencies = [
@@ -849,6 +863,13 @@ dependencies = [
  "uniproxy-h1",
  "uniproxy-route",
  "uniproxy-rt",
+]
+
+[[package]]
+name = "uniproxy-import"
+version = "0.0.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]
@@ -882,6 +903,13 @@ dependencies = [
  "libc",
  "uniproxy-buf",
  "uniproxy-io",
+]
+
+[[package]]
+name = "uniproxy-stats"
+version = "0.0.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]
