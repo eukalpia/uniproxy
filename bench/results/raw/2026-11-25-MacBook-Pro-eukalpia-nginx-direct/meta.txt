@@ -1,0 +1,14 @@
+proxy=nginx-direct
+date=2026-11-25
+host=MacBook-Pro-eukalpia
+repeats=3
+duration=30
+connections=256
+threads=4
+cpuset=клиент 0-3 / прокси 4-9 (6 потоков) / бэкенд 10-13
+host_cpus=macOS 14 CPU; Docker VM 14 CPU, 12599529472 байт
+client_tools=wrk debian/4.1.0-3+b2 [epoll] Copyright (C) 2012 Will Glozer; oha 1.17.0
+repo=ae0dd50, незакоммиченных изменений в дереве: 20 (сборка прокси берёт дерево на момент запуска)
+backend_version=nginx version: nginx/1.30.8
+proxy_version=не запускался
+direct=бэкенд nginx напрямую, без прокси (потолок стенда)

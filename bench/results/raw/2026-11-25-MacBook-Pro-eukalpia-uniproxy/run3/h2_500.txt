@@ -1,0 +1,1 @@
+NOT_IMPLEMENTED: HTTP/2 не реализован в UniProxy

@@ -1,0 +1,13 @@
+Running 30s test @ http://backend:8080/
+  4 threads and 256 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   716.51us    1.00ms  10.28ms   85.18%
+    Req/Sec   161.76k    34.56k  242.96k    63.83%
+  Latency Distribution
+     50%  289.00us
+     75%  484.00us
+     90%    2.37ms
+     99%    4.42ms
+  19325547 requests in 30.05s, 2.90GB read
+Requests/sec: 643111.83
+Transfer/sec:     98.74MB

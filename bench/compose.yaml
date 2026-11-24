@@ -1,0 +1,43 @@
+# Стенд сравнения прокси (см. README.md). Проект compose: uniproxy-bench.
+# Значения cpuset берутся из stand.env (run.sh их экспортирует); здесь те же значения по умолчанию.
+name: uniproxy-bench
+
+services:
+  backend:
+    build: ./backend
+    cpuset: "${CPUSET_BACKEND:-10-13}"
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    networks: [bench]
+
+  proxy:
+    # Контекст и Dockerfile выбирает run.sh по прокси (haproxy: ./proxies/haproxy; uniproxy: корень репо).
+    build:
+      context: "${PROXY_CONTEXT:-./proxies/haproxy}"
+      dockerfile: "${PROXY_DOCKERFILE:-Dockerfile}"
+    image: "uniproxy-bench-${PROXY_IMPL:-haproxy}"
+    environment:
+      PROXY_THREADS: "${PROXY_THREADS:-6}"
+    cpuset: "${CPUSET_PROXY:-4-9}"
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    volumes:
+      - ./.gen:/cfg:ro
+    depends_on: [backend]
+    # Журнал контейнера ограничен: при логировании 88k строк/с без лимита диск VM забивается.
+    logging:
+      driver: json-file
+      options: { max-size: "50m", max-file: "2" }
+    networks: [bench]
+
+  client:
+    build: ./client
+    cpuset: "${CPUSET_CLIENT:-0-3}"
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    volumes:
+      - ./.gen:/cfg:ro   # списки URL для oha (h2-urls-*.txt)
+    networks: [bench]
+
+networks:
+  bench: {}

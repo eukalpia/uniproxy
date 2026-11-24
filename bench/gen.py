@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Генератор конфигов прокси для стенда bench/.
+
+  python3 bench/gen.py --proxy haproxy --sites 500 --log off --out bench/.gen/haproxy.cfg
+  python3 bench/gen.py --proxy uniproxy --sites 500 --log off --out bench/.gen/uniproxy.yaml
+  python3 bench/gen.py --proxy haproxy --mode tcp --out bench/.gen/haproxy.cfg
+  python3 bench/gen.py --proxy-threads          # число CPU прокси из stand.env
+
+Режимы: http (по умолчанию) — маршрутизация по Host на 1 или 500 сайтов;
+tcp — L4-листенер :8090, один бэкенд (сценарий tcp_1site).
+
+Все бэкенды указывают на nginx (сервис backend, порт 8080). Для haproxy рядом с --out пишется
+карта sites.map. Контракт портов: HTTP/1.1 на :8080, h2c на :8081 (только haproxy), TCP на :8090.
+Добавить прокси: bench/proxies/<name>/ (Dockerfile + шаблон/сборка), функция в GENERATORS, ветка в run.sh.
+"""
+import argparse
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+UPSTREAM = "backend:8080"  # сервис nginx в compose.yaml
+MAP_NAME = "sites.map"     # имя карты относительно каталога конфига (default-path config)
+
+
+def cpuset_count(spec: str) -> int:
+    n = 0
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            lo, hi = part.split("-", 1)
+            n += int(hi) - int(lo) + 1
+        else:
+            n += 1
+    return n
+
+
+def read_stand_env() -> dict:
+    env = {}
+    with open(os.path.join(HERE, "stand.env"), encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            env[k.strip()] = v.strip()
+    return env
+
+
+def gen_haproxy(args, out_dir: str) -> str:
+    if args.mode == "tcp":
+        with open(os.path.join(HERE, "proxies", "haproxy", "template_tcp.cfg"), encoding="utf-8") as f:
+            return f.read().replace("{{THREADS}}", str(args.threads))
+    with open(os.path.join(HERE, "proxies", "haproxy", "template.cfg"), encoding="utf-8") as f:
+        tpl = f.read()
+    log = args.log == "on"
+    log_global = "    log stdout format raw local0 info" if log else ""
+    log_defaults = "    log global\n    option httplog" if log else ""
+    backends = []
+    mapping = []
+    for i in range(1, args.sites + 1):
+        name = f"site{i}"
+        mapping.append(f"site{i}.test {name}")
+        backends.append(f"backend {name}\n    server origin {UPSTREAM}\n")
+    with open(os.path.join(out_dir, MAP_NAME), "w", encoding="utf-8") as f:
+        f.write("\n".join(mapping) + "\n")
+    return (tpl.replace("{{THREADS}}", str(args.threads))
+               .replace("{{LOG_GLOBAL}}", log_global)
+               .replace("{{LOG_DEFAULTS}}", log_defaults)
+               .replace("{{BACKENDS}}", "\n".join(backends)))
+
+
+def gen_uniproxy(args, out_dir: str) -> str:
+    # Конфиг UniProxy (docs/config.md). tls: off — стенд без TLS; health-проверки по умолчанию.
+    if args.mode == "tcp":
+        return ('listen: { http: ":8080" }\n'
+                "tcp:\n"
+                '  - listen: ":8090"\n'
+                f'    to: ["{UPSTREAM}"]\n')
+    access = "stdout" if args.log == "on" else "off"
+    lines = ['listen: { http: ":8080" }', f"log: {{ access: {access} }}", "sites:"]
+    for i in range(1, args.sites + 1):
+        lines += [f"  site{i}.test:", "    tls: off", f'    to: ["{UPSTREAM}"]']
+    return "\n".join(lines) + "\n"
+
+
+GENERATORS = {
+    "haproxy": gen_haproxy,
+    "uniproxy": gen_uniproxy,
+}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--proxy-threads", action="store_true", help="напечатать число CPU прокси и выйти")
+    ap.add_argument("--proxy", choices=sorted(GENERATORS))
+    ap.add_argument("--mode", choices=["http", "tcp"], default="http")
+    ap.add_argument("--sites", type=int, choices=[1, 500], default=1)
+    ap.add_argument("--log", choices=["on", "off"], default="off")
+    ap.add_argument("--out")
+    ap.add_argument("--threads", type=int, default=None,
+                    help="число потоков прокси; по умолчанию число CPU из CPUSET_PROXY в stand.env")
+    args = ap.parse_args()
+
+    if args.proxy_threads:
+        print(cpuset_count(read_stand_env()["CPUSET_PROXY"]))
+        return 0
+    if not args.proxy or not args.out:
+        ap.error("нужны --proxy и --out")
+    if args.threads is None:
+        args.threads = cpuset_count(read_stand_env()["CPUSET_PROXY"])
+    if args.mode == "tcp":
+        args.sites = 1
+    out_dir = os.path.dirname(os.path.abspath(args.out))
+    os.makedirs(out_dir, exist_ok=True)
+    text = GENERATORS[args.proxy](args, out_dir)
+    with open(args.out, "w", encoding="utf-8") as f:
+        f.write(text)
+    print(f"wrote {args.out} (proxy={args.proxy}, mode={args.mode}, sites={args.sites}, "
+          f"log={args.log}, threads={args.threads})", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

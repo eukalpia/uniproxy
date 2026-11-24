@@ -1,0 +1,13 @@
+Running 30s test @ http://proxy:8080/
+  4 threads and 256 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   655.12us    0.86ms  38.65ms   93.25%
+    Req/Sec   110.92k    11.22k  142.18k    73.25%
+  Latency Distribution
+     50%  440.00us
+     75%  708.00us
+     90%    1.18ms
+     99%    3.58ms
+  13242431 requests in 30.01s, 1.69GB read
+Requests/sec: 441258.81
+Transfer/sec:     57.65MB

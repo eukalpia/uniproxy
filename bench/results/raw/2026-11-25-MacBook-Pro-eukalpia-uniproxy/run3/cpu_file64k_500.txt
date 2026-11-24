@@ -1,0 +1,3 @@
+uniproxy-bench-backend-1 CPU 252.19% MEM 113.7MiB / 11.73GiB
+uniproxy-bench-client-1 CPU 322.20% MEM 5.18MiB / 11.73GiB
+uniproxy-bench-proxy-1 CPU 551.56% MEM 25.05MiB / 11.73GiB
