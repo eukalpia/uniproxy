@@ -470,7 +470,10 @@ fn ipv6_prefix_ok(s: &str) -> bool {
     {
         return false;
     }
-    if s.bytes().filter(|&b| b == b':').count() > 7 {
+    // Eight groups have seven colons; the `::` form can have eight (`::2:3:4:5:6:7:8`,
+    // `1:2:3:4:5:6:7::`). More can never become a valid address.
+    let colons = s.bytes().filter(|&b| b == b':').count();
+    if colons > 8 || (colons == 8 && !s.contains("::")) {
         return false;
     }
     s.split(':').all(|g| {
