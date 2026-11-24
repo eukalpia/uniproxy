@@ -1,0 +1,266 @@
+#![allow(dead_code)]
+
+use std::cell::{Cell, RefCell};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream as StdStream};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use uniproxy_buf::Buf;
+use uniproxy_config::model::Address;
+use uniproxy_h1::{BodyKind, ChunkedDecoder, Header, Limits, Status, parse_request, parse_response, request_body};
+use uniproxy_http::io::read_head;
+use uniproxy_http::{HttpOptions, HttpService, Worker, serve_http};
+use uniproxy_rt::{self as rt, LocalAccept, TcpListener, TcpStream};
+
+/// A request as the backend received it.
+#[derive(Debug, Clone)]
+pub struct Seen {
+    pub head: String,
+    pub body: Vec<u8>,
+}
+
+impl Seen {
+    pub fn header(&self, name: &str) -> Option<String> {
+        self.head.lines().skip(1).find_map(|l| {
+            let (n, v) = l.split_once(':')?;
+            n.eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+        })
+    }
+}
+
+pub struct Backend {
+    pub addr: SocketAddr,
+    pub seen: Rc<RefCell<Vec<Seen>>>,
+    pub connections: Rc<Cell<u32>>,
+}
+
+/// An HTTP/1.1 backend in the runtime: keep-alive, Content-Length and chunked request
+/// bodies, answers each request with `respond(&seen)` (raw bytes).
+pub fn backend(respond: impl Fn(&Seen) -> Vec<u8> + 'static) -> Backend {
+    let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = l.local_addr().unwrap();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let connections = Rc::new(Cell::new(0));
+    let respond = Rc::new(respond);
+    let (s2, c2) = (seen.clone(), connections.clone());
+    rt::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            c2.set(c2.get() + 1);
+            let (seen, respond) = (s2.clone(), respond.clone());
+            rt::spawn(async move {
+                let mut buf = Some(rt::buf_pool().get());
+                loop {
+                    let Ok(n) = read_head(&s, &mut buf, 16 * 1024, Duration::from_secs(10)).await else { return };
+                    let data = buf.as_ref().unwrap().as_slice()[..n].to_vec();
+                    buf.as_mut().unwrap().advance(n);
+                    let mut hs = [Header::default(); 64];
+                    let Ok(Status::Complete { value: req, .. }) = parse_request(&data, &Limits::default(), &mut hs) else {
+                        return;
+                    };
+                    let kind = request_body(&req).unwrap();
+                    let body = read_body(&s, &mut buf, kind).await;
+                    let rec = Seen { head: String::from_utf8_lossy(&data).into_owned(), body };
+                    let out = respond(&rec);
+                    seen.borrow_mut().push(rec);
+                    if out.is_empty() {
+                        return; // close without answering
+                    }
+                    if s.send_all(Buf::from_vec(out)).await.0.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    Backend { addr, seen, connections }
+}
+
+async fn read_body(s: &TcpStream, buf: &mut Option<Buf>, kind: BodyKind) -> Vec<u8> {
+    let mut out = Vec::new();
+    match kind {
+        BodyKind::Length(n) => {
+            while (out.len() as u64) < n {
+                let b = buf.as_mut().unwrap();
+                if b.is_empty() {
+                    b.clear();
+                    let (r, nb) = s.recv(buf.take().unwrap()).await;
+                    *buf = Some(nb);
+                    if !matches!(r, Ok(k) if k > 0) {
+                        break;
+                    }
+                    continue;
+                }
+                let take = (b.len() as u64).min(n - out.len() as u64) as usize;
+                out.extend_from_slice(&b.as_slice()[..take]);
+                b.advance(take);
+            }
+        }
+        BodyKind::Chunked => {
+            let mut d = ChunkedDecoder::new(Limits::default());
+            loop {
+                let b = buf.as_mut().unwrap();
+                if !b.is_empty() {
+                    let r = d.decode(b.as_slice()).unwrap();
+                    if let Some(range) = r.data.clone() {
+                        out.extend_from_slice(&b.as_slice()[range]);
+                    }
+                    b.advance(r.consumed);
+                    if r.done {
+                        break;
+                    }
+                    if r.consumed > 0 {
+                        continue;
+                    }
+                }
+                let mut nb = buf.take().unwrap();
+                nb.compact();
+                let (r, nb) = s.recv(nb).await;
+                *buf = Some(nb);
+                if !matches!(r, Ok(k) if k > 0) {
+                    break;
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+pub fn ok(body: &str) -> Vec<u8> {
+    format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len()).into_bytes()
+}
+
+/// Starts the proxy for `yaml` on a fresh port.
+pub fn proxy(yaml: &str, opts: HttpOptions) -> SocketAddr {
+    let cfg = uniproxy_config::from_yaml(yaml, "test.yaml").unwrap_or_else(|e| panic!("{e:?}"));
+    let svc = HttpService::build(&cfg, opts, |a| match a {
+        Address::Ip(sa) => Ok(*sa),
+        other => Err(format!("{other:?}")),
+    })
+    .unwrap();
+    let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = l.local_addr().unwrap();
+    let w = Rc::new(Worker::new(Arc::new(svc), 0));
+    rt::spawn(serve_http(LocalAccept::Own(l), w));
+    addr
+}
+
+pub fn site(host: &str, backend: SocketAddr) -> String {
+    format!("  {host}:\n    to: [\"{backend}\"]\n")
+}
+
+/// Runs blocking client code on a std thread while the runtime keeps serving.
+pub async fn client<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let out = Arc::new(Mutex::new(None));
+    let o = out.clone();
+    let h = std::thread::spawn(move || {
+        let v = f();
+        *o.lock().unwrap() = Some(v);
+    });
+    while !h.is_finished() {
+        rt::sleep(Duration::from_millis(2)).await;
+    }
+    h.join().unwrap();
+    out.lock().unwrap().take().unwrap()
+}
+
+#[derive(Debug, Clone)]
+pub struct Resp {
+    pub status: u16,
+    pub head: String,
+    pub body: Vec<u8>,
+}
+
+impl Resp {
+    pub fn header(&self, name: &str) -> Option<String> {
+        self.head.lines().skip(1).find_map(|l| {
+            let (n, v) = l.split_once(':')?;
+            n.eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+        })
+    }
+}
+
+pub fn connect(addr: SocketAddr) -> StdStream {
+    let s = StdStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s
+}
+
+/// Reads one response from a blocking stream (keeps extra bytes in `pending`).
+pub fn read_resp(s: &mut StdStream, pending: &mut Vec<u8>, head_request: bool) -> Option<Resp> {
+    loop {
+        if let Some(i) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head_bytes = pending[..i + 4].to_vec();
+            let mut hs = [Header::default(); 64];
+            let Ok(Status::Complete { value: r, .. }) = parse_response(&head_bytes, &Limits::default(), &mut hs) else {
+                panic!("bad response head: {:?}", String::from_utf8_lossy(&head_bytes));
+            };
+            let status = r.status;
+            let kind = if head_request {
+                BodyKind::None
+            } else {
+                uniproxy_h1::response_body(&r, &uniproxy_h1::Method::Get).unwrap()
+            };
+            pending.drain(..i + 4);
+            let body = match kind {
+                BodyKind::None => Vec::new(),
+                BodyKind::Length(n) => {
+                    while (pending.len() as u64) < n {
+                        fill(s, pending)?;
+                    }
+                    pending.drain(..n as usize).collect()
+                }
+                BodyKind::Chunked => {
+                    let mut d = ChunkedDecoder::new(Limits::default());
+                    let mut body = Vec::new();
+                    loop {
+                        let r = d.decode(pending).unwrap();
+                        if let Some(range) = r.data.clone() {
+                            body.extend_from_slice(&pending[range]);
+                        }
+                        pending.drain(..r.consumed);
+                        if r.done {
+                            break;
+                        }
+                        if r.consumed == 0 {
+                            fill(s, pending)?;
+                        }
+                    }
+                    body
+                }
+                BodyKind::UntilClose => {
+                    while fill(s, pending).is_some() {}
+                    std::mem::take(pending)
+                }
+            };
+            return Some(Resp { status, head: String::from_utf8_lossy(&head_bytes).into_owned(), body });
+        }
+        fill(s, pending)?;
+    }
+}
+
+fn fill(s: &mut StdStream, pending: &mut Vec<u8>) -> Option<()> {
+    let mut b = [0u8; 65536];
+    match s.read(&mut b) {
+        Ok(0) | Err(_) => None,
+        Ok(n) => {
+            pending.extend_from_slice(&b[..n]);
+            Some(())
+        }
+    }
+}
+
+/// Sends `req` on a new connection and reads one response.
+pub fn one(addr: SocketAddr, req: &[u8]) -> Option<Resp> {
+    let mut s = connect(addr);
+    s.write_all(req).unwrap();
+    read_resp(&mut s, &mut Vec::new(), req.starts_with(b"HEAD "))
+}
+
+/// True if the server closes the connection (EOF) within the read timeout.
+pub fn closed(s: &mut StdStream) -> bool {
+    let mut b = [0u8; 1];
+    matches!(s.read(&mut b), Ok(0) | Err(_))
+}

@@ -1,0 +1,412 @@
+mod support;
+
+use std::io::{Read, Write};
+use std::time::{Duration, Instant};
+
+use support::*;
+use uniproxy_http::HttpOptions;
+use uniproxy_rt as rt;
+
+fn opts() -> HttpOptions {
+    HttpOptions::default()
+}
+
+#[test]
+fn get_with_keepalive_reuses_one_backend_connection() {
+    rt::block_on(async {
+        let b = backend(|_| ok("hello"));
+        let p = proxy(&format!("sites:\n{}", site("a.test", b.addr)), opts());
+        let resps = client(move || {
+            let mut s = connect(p);
+            let mut pending = Vec::new();
+            (0..5)
+                .map(|i| {
+                    s.write_all(format!("GET /x{i} HTTP/1.1\r\nHost: a.test\r\n\r\n").as_bytes()).unwrap();
+                    read_resp(&mut s, &mut pending, false).unwrap()
+                })
+                .collect::<Vec<_>>()
+        })
+        .await;
+        assert!(resps.iter().all(|r| r.status == 200 && r.body == b"hello"));
+        assert_eq!(b.connections.get(), 1, "backend connection was not reused");
+        let seen = b.seen.borrow();
+        assert_eq!(seen.len(), 5);
+        assert!(seen[0].head.starts_with("GET /x0 HTTP/1.1\r\n"));
+        assert_eq!(seen[0].header("host").as_deref(), Some("a.test"));
+        assert_eq!(seen[0].header("x-forwarded-for").as_deref(), Some("127.0.0.1"));
+        assert_eq!(seen[0].header("x-forwarded-proto").as_deref(), Some("http"));
+    });
+}
+
+#[test]
+fn routes_by_host_and_unknown_host_is_404() {
+    rt::block_on(async {
+        let a = backend(|_| ok("A"));
+        let b = backend(|_| ok("B"));
+        let p = proxy(&format!("sites:\n{}{}", site("a.test", a.addr), site("b.test", b.addr)), opts());
+        let (ra, rb, rc) = client(move || {
+            (
+                one(p, b"GET / HTTP/1.1\r\nHost: A.TEST:8080\r\n\r\n").unwrap(),
+                one(p, b"GET / HTTP/1.1\r\nHost: b.test\r\n\r\n").unwrap(),
+                one(p, b"GET / HTTP/1.1\r\nHost: c.test\r\n\r\n").unwrap(),
+            )
+        })
+        .await;
+        assert_eq!(ra.body, b"A");
+        assert_eq!(rb.body, b"B");
+        assert_eq!(rc.status, 404);
+    });
+}
+
+#[test]
+fn request_bodies_length_and_chunked_arrive_intact() {
+    rt::block_on(async {
+        let b = backend(|_| ok("got"));
+        let p = proxy(&format!("sites:\n{}", site("a.test", b.addr)), opts());
+        let big: String = "x".repeat(300_000);
+        let big2 = big.clone();
+        client(move || {
+            let mut s = connect(p);
+            let mut pending = Vec::new();
+            s.write_all(format!("POST /a HTTP/1.1\r\nHost: a.test\r\nContent-Length: {}\r\n\r\n{big2}", big2.len()).as_bytes())
+                .unwrap();
+            assert_eq!(read_resp(&mut s, &mut pending, false).unwrap().status, 200);
+            s.write_all(b"POST /b HTTP/1.1\r\nHost: a.test\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\n\r\n")
+                .unwrap();
+            assert_eq!(read_resp(&mut s, &mut pending, false).unwrap().status, 200);
+        })
+        .await;
+        let seen = b.seen.borrow();
+        assert_eq!(seen[0].body.len(), big.len());
+        assert_eq!(seen[0].header("content-length").as_deref(), Some("300000"));
+        assert_eq!(seen[1].body, b"hello world");
+        assert_eq!(seen[1].header("transfer-encoding").as_deref(), Some("chunked"));
+    });
+}
+
+#[test]
+fn chunked_response_is_forwarded() {
+    rt::block_on(async {
+        let b = backend(|_| b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n".to_vec());
+        let p = proxy(&format!("sites:\n{}", site("a.test", b.addr)), opts());
+        let r = client(move || one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap()).await;
+        assert_eq!(r.status, 200);
+        assert_eq!(r.body, b"abcde");
+    });
+}
+
+#[test]
+fn smuggling_attempts_are_rejected_before_reaching_the_backend() {
+    rt::block_on(async {
+        let b = backend(|_| ok("no"));
+        let p = proxy(&format!("sites:\n{}", site("a.test", b.addr)), opts());
+        let statuses = client(move || {
+            [
+                &b"POST / HTTP/1.1\r\nHost: a.test\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"[..],
+                b"POST / HTTP/1.1\r\nHost: a.test\r\nContent-Length: 4\r\nContent-Length: 5\r\n\r\nabcd",
+                b"POST / HTTP/1.1\r\nHost: a.test\r\nTransfer-Encoding: chunked, identity\r\n\r\n",
+                b"GET / HTTP/1.1\r\nHost: a.test\r\nX: a\r\n b\r\n\r\n",
+                b"GET / HTTP/1.1\r\nHost: a.test, b.test\r\n\r\n",
+            ]
+            .iter()
+            .map(|r| one(p, r).map(|x| x.status))
+            .collect::<Vec<_>>()
+        })
+        .await;
+        for s in statuses {
+            assert!(matches!(s, Some(400) | Some(501)), "{s:?}");
+        }
+        assert!(b.seen.borrow().is_empty(), "backend was contacted");
+    });
+}
+
+#[test]
+fn hop_by_hop_and_spoofed_forwarding_headers_are_dropped() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let p = proxy(&format!("sites:\n{}", site("a.test", b.addr)), opts());
+        client(move || {
+            one(
+                p,
+                b"GET / HTTP/1.1\r\nHost: a.test\r\nConnection: keep-alive, X-Secret\r\nX-Secret: 1\r\nKeep-Alive: 5\r\nX-Forwarded-For: 6.6.6.6\r\nTE: trailers\r\nX-Kept: yes\r\n\r\n",
+            )
+            .unwrap()
+        })
+        .await;
+        let seen = &b.seen.borrow()[0];
+        assert_eq!(seen.header("x-secret"), None);
+        assert_eq!(seen.header("keep-alive"), None);
+        assert_eq!(seen.header("connection"), None);
+        assert_eq!(seen.header("te"), None);
+        assert_eq!(seen.header("x-forwarded-for").as_deref(), Some("127.0.0.1"));
+        assert_eq!(seen.header("x-kept").as_deref(), Some("yes"));
+    });
+}
+
+#[test]
+fn pipelined_requests_are_answered_in_order() {
+    rt::block_on(async {
+        let b = backend(|s| ok(s.head.split(' ').nth(1).unwrap()));
+        let p = proxy(&format!("sites:\n{}", site("a.test", b.addr)), opts());
+        let bodies = client(move || {
+            let mut s = connect(p);
+            s.write_all(b"GET /1 HTTP/1.1\r\nHost: a.test\r\n\r\nGET /2 HTTP/1.1\r\nHost: a.test\r\n\r\nGET /3 HTTP/1.1\r\nHost: a.test\r\n\r\n")
+                .unwrap();
+            let mut pending = Vec::new();
+            (0..3).map(|_| read_resp(&mut s, &mut pending, false).unwrap().body).collect::<Vec<_>>()
+        })
+        .await;
+        assert_eq!(bodies, vec![b"/1".to_vec(), b"/2".to_vec(), b"/3".to_vec()]);
+    });
+}
+
+#[test]
+fn backend_errors_map_to_502_503_504() {
+    rt::block_on(async {
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let garbage = backend(|_| b"NOT HTTP AT ALL\r\n\r\n".to_vec());
+        let silent = support::backend(|_| vec![]); // closes without answering
+        let yaml = format!(
+            "sites:\n{}{}{}  slow.test:\n    routes:\n      - path: /*\n        to: [\"{}\"]\n        timeouts: {{ request: 200ms }}\n",
+            site("dead.test", dead),
+            site("garbage.test", garbage.addr),
+            site("silent.test", silent.addr),
+            slow_backend()
+        );
+        let p = proxy(&yaml, opts());
+        let (d, g, s, t) = client(move || {
+            let st = |h: &str| one(p, format!("GET / HTTP/1.1\r\nHost: {h}\r\n\r\n").as_bytes()).map(|r| r.status);
+            (st("dead.test"), st("garbage.test"), st("silent.test"), st("slow.test"))
+        })
+        .await;
+        assert_eq!(d, Some(503));
+        assert_eq!(g, Some(502));
+        assert_eq!(s, Some(502));
+        assert_eq!(t, Some(504));
+    });
+}
+
+/// A backend that accepts and reads but never answers.
+fn slow_backend() -> std::net::SocketAddr {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let a = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let mut keep = Vec::new();
+        for s in l.incoming().flatten() {
+            keep.push(s);
+        }
+    });
+    a
+}
+
+#[test]
+fn oversized_head_is_431_and_slow_head_is_408() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let mut o = opts();
+        o.head_timeout = Duration::from_millis(200);
+        let p = proxy(&format!("sites:\n{}", site("a.test", b.addr)), o);
+        let (big, slow, took) = client(move || {
+            let big = one(p, format!("GET / HTTP/1.1\r\nHost: a.test\r\nX: {}\r\n\r\n", "a".repeat(20_000)).as_bytes())
+                .map(|r| r.status);
+            let t = Instant::now();
+            let mut s = connect(p);
+            s.write_all(b"GET / HTTP/1.1\r\nHost: a").unwrap();
+            let slow = read_resp(&mut s, &mut Vec::new(), false).map(|r| r.status);
+            (big, slow, t.elapsed())
+        })
+        .await;
+        assert_eq!(big, Some(431));
+        assert_eq!(slow, Some(408));
+        assert!(took < Duration::from_secs(2), "{took:?}");
+    });
+}
+
+#[test]
+fn idle_keepalive_client_is_closed_silently() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let mut o = opts();
+        o.keepalive_timeout = Duration::from_millis(150);
+        let p = proxy(&format!("sites:\n{}", site("a.test", b.addr)), o);
+        let closed_quietly = client(move || {
+            let mut s = connect(p);
+            s.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+            let mut pending = Vec::new();
+            read_resp(&mut s, &mut pending, false).unwrap();
+            let mut rest = Vec::new();
+            s.read_to_end(&mut rest).unwrap();
+            rest.is_empty() && pending.is_empty()
+        })
+        .await;
+        assert!(closed_quietly);
+    });
+}
+
+#[test]
+fn redirect_route_answers_without_backend() {
+    rt::block_on(async {
+        let p = proxy(
+            "sites:\n  old.test:\n    routes:\n      - path: /*\n        redirect: { to: \"https://new.test/\", code: 301 }\n",
+            opts(),
+        );
+        let r = client(move || one(p, b"GET /x HTTP/1.1\r\nHost: old.test\r\n\r\n").unwrap()).await;
+        assert_eq!(r.status, 301);
+        assert_eq!(r.header("location").as_deref(), Some("https://new.test/"));
+    });
+}
+
+#[test]
+fn head_response_keeps_content_length_and_has_no_body() {
+    rt::block_on(async {
+        let b = backend(|_| b"HTTP/1.1 200 OK\r\nContent-Length: 1234\r\n\r\n".to_vec());
+        let p = proxy(&format!("sites:\n{}", site("a.test", b.addr)), opts());
+        let (r, then) = client(move || {
+            let mut s = connect(p);
+            let mut pending = Vec::new();
+            s.write_all(b"HEAD / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+            let r = read_resp(&mut s, &mut pending, true).unwrap();
+            // The connection is still usable (no stray body bytes).
+            s.write_all(b"HEAD / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+            let then = read_resp(&mut s, &mut pending, true).unwrap();
+            (r, then)
+        })
+        .await;
+        assert_eq!(r.header("content-length").as_deref(), Some("1234"));
+        assert!(r.body.is_empty());
+        assert_eq!(then.status, 200);
+    });
+}
+
+#[test]
+fn response_without_length_is_read_until_close_and_client_is_closed() {
+    rt::block_on(async {
+        // A response with no length: the body runs until the server closes.
+        let b2 = close_after_backend(b"HTTP/1.1 200 OK\r\n\r\nstreamed-body");
+        let p = proxy(&format!("sites:\n{}", site("a.test", b2)), opts());
+        let r = client(move || {
+            let mut s = connect(p);
+            s.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+            let r = read_resp(&mut s, &mut Vec::new(), false).unwrap();
+            let conn = r.header("connection");
+            (r.status, r.body, conn)
+        })
+        .await;
+        assert_eq!(r.0, 200);
+        assert_eq!(r.1, b"streamed-body");
+        assert_eq!(r.2.as_deref(), Some("close"));
+    });
+}
+
+fn close_after_backend(resp: &'static [u8]) -> std::net::SocketAddr {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let a = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for mut s in l.incoming().flatten() {
+            let mut b = [0u8; 4096];
+            let _ = s.read(&mut b);
+            let _ = s.write_all(resp);
+        }
+    });
+    a
+}
+
+#[test]
+fn websocket_upgrade_pipes_bytes_both_ways() {
+    rt::block_on(async {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ws = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut b = [0u8; 4096];
+            let n = s.read(&mut b).unwrap();
+            let req = String::from_utf8_lossy(&b[..n]).to_lowercase();
+            assert!(req.contains("upgrade: websocket"), "{req}");
+            assert!(req.contains("connection: upgrade"), "{req}");
+            s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n").unwrap();
+            let n = s.read(&mut b).unwrap();
+            s.write_all(&b[..n]).unwrap(); // echo one frame
+        });
+        let p = proxy(&format!("sites:\n{}", site("a.test", ws)), opts());
+        let (status, echo) = client(move || {
+            let mut s = connect(p);
+            s.write_all(b"GET /ws HTTP/1.1\r\nHost: a.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n").unwrap();
+            let mut pending = Vec::new();
+            let r = read_resp(&mut s, &mut pending, true).unwrap();
+            s.write_all(b"frame").unwrap();
+            let mut got = [0u8; 5];
+            s.read_exact(&mut got).unwrap();
+            (r.status, got)
+        })
+        .await;
+        assert_eq!(status, 101);
+        assert_eq!(&echo, b"frame");
+    });
+}
+
+#[test]
+fn expect_100_continue_is_relayed() {
+    rt::block_on(async {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let be = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut b = vec![0u8; 4096];
+            let n = s.read(&mut b).unwrap();
+            assert!(String::from_utf8_lossy(&b[..n]).to_lowercase().contains("expect: 100-continue"));
+            s.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").unwrap();
+            let mut body = [0u8; 4];
+            s.read_exact(&mut body).unwrap();
+            assert_eq!(&body, b"data");
+            s.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n").unwrap();
+        });
+        let p = proxy(&format!("sites:\n{}", site("a.test", be)), opts());
+        let (interim, fin) = client(move || {
+            let mut s = connect(p);
+            s.write_all(b"PUT /f HTTP/1.1\r\nHost: a.test\r\nContent-Length: 4\r\nExpect: 100-continue\r\n\r\n").unwrap();
+            let mut pending = Vec::new();
+            let interim = read_resp(&mut s, &mut pending, true).unwrap().status;
+            s.write_all(b"data").unwrap();
+            let fin = read_resp(&mut s, &mut pending, false).unwrap().status;
+            (interim, fin)
+        })
+        .await;
+        assert_eq!(interim, 100);
+        assert_eq!(fin, 201);
+    });
+}
+
+#[test]
+fn suspicious_paths_are_400() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let p = proxy(&format!("sites:\n{}", site("a.test", b.addr)), opts());
+        let st = client(move || {
+            ["/a/../admin", "/a/%2e%2e/admin", "/a%2fb", "/a\\b"]
+                .iter()
+                .map(|path| one(p, format!("GET {path} HTTP/1.1\r\nHost: a.test\r\n\r\n").as_bytes()).map(|r| r.status))
+                .collect::<Vec<_>>()
+        })
+        .await;
+        assert!(st.iter().all(|s| *s == Some(400)), "{st:?}");
+        assert!(b.seen.borrow().is_empty());
+    });
+}
+
+#[test]
+fn http10_client_gets_connection_close() {
+    rt::block_on(async {
+        let b = backend(|_| ok("old"));
+        let p = proxy(&format!("sites:\n{}", site("a.test", b.addr)), opts());
+        let (r, closed_after) = client(move || {
+            let mut s = connect(p);
+            s.write_all(b"GET / HTTP/1.0\r\nHost: a.test\r\n\r\n").unwrap();
+            let r = read_resp(&mut s, &mut Vec::new(), false).unwrap();
+            (r, closed(&mut s))
+        })
+        .await;
+        assert_eq!(r.body, b"old");
+        assert_eq!(r.header("connection").as_deref(), Some("close"));
+        assert!(closed_after);
+    });
+}

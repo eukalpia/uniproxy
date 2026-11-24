@@ -14,6 +14,8 @@ pub(crate) fn cvt_size(r: libc::ssize_t) -> io::Result<usize> {
     if r == -1 { Err(io::Error::last_os_error()) } else { Ok(r as usize) }
 }
 
+/// Only macOS lacks `SOCK_NONBLOCK | SOCK_CLOEXEC` / `accept4`.
+#[cfg(target_os = "macos")]
 pub(crate) fn set_nonblock_cloexec(fd: RawFd) -> io::Result<()> {
     // SAFETY: plain fcntl calls on a descriptor the caller owns.
     unsafe {

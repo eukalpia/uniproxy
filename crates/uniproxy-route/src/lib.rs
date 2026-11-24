@@ -28,6 +28,20 @@ pub struct SiteId(u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RouteId(u32);
 
+impl SiteId {
+    /// Position of the site in `Config::sites`.
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl RouteId {
+    /// Dense index over all routes of all sites: `0..Router::route_count()`.
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
 /// Доступ к заголовкам запроса. Реализует HTTP-слой.
 ///
 /// Контракт: `name` приходит в нижнем регистре; реализация сравнивает имена без учёта
@@ -183,6 +197,16 @@ impl Router {
     ///
     /// # Panics
     /// Если `site` выдан другим роутером.
+    /// Number of routes over all sites; every `RouteId::index()` is below it.
+    pub fn route_count(&self) -> usize {
+        self.route_slots.len()
+    }
+
+    /// All route ids, in site order then route order.
+    pub fn route_ids(&self) -> impl Iterator<Item = RouteId> + '_ {
+        (0..self.route_slots.len() as u32).map(RouteId)
+    }
+
     pub fn site_config(&self, site: SiteId) -> &Site {
         &self.sites[site.0 as usize]
     }

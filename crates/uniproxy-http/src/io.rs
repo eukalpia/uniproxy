@@ -1,0 +1,254 @@
+//! Reading message heads and forwarding bodies over owned buffers.
+
+use std::io;
+use std::time::Duration;
+
+use uniproxy_buf::Buf;
+use uniproxy_h1::{ChunkedDecoder, H1Error, Limits};
+use uniproxy_rt::{self as rt, TcpStream};
+
+/// Why reading a head stopped without one.
+#[derive(Debug)]
+pub enum HeadError {
+    /// The peer closed (or reset) before sending anything: a normal end of keep-alive.
+    Closed,
+    /// The peer closed in the middle of a head.
+    Truncated,
+    /// Nothing complete arrived in time. `started` tells whether any byte came.
+    Timeout { started: bool },
+    /// The head does not fit in the limit.
+    TooLarge,
+    Io(io::Error),
+}
+
+/// Grows `buf` from `conn` until it holds a complete head (`\r\n\r\n`), a bare LF shows
+/// up (the parser then reports the error), or the limit is hit.
+///
+/// The search resumes where the previous one stopped, so a client sending one byte at a
+/// time costs O(n), not O(n²) (the parser itself always rescans from the start).
+/// Returns the length of the head (up to and including the blank line).
+pub async fn read_head(
+    conn: &TcpStream,
+    buf: &mut Option<Buf>,
+    max_head: usize,
+    limit: Duration,
+) -> Result<usize, HeadError> {
+    let mut scanned = 0usize;
+    if let Some(n) = find_head_end(buf.as_ref().expect("buffer").as_slice(), &mut scanned) {
+        return Ok(n);
+    }
+    let fut = async {
+        loop {
+            let mut b = buf.take().expect("buffer");
+            if b.spare_mut().is_empty() {
+                b.compact();
+            }
+            if b.len() >= max_head || b.spare_mut().is_empty() {
+                *buf = Some(b);
+                return Err(HeadError::TooLarge);
+            }
+            let started = !b.is_empty();
+            let (r, b) = conn.recv(b).await;
+            *buf = Some(b);
+            match r {
+                Ok(0) if started => return Err(HeadError::Truncated),
+                Ok(0) => return Err(HeadError::Closed),
+                Ok(_) => {}
+                Err(e) if !started && is_disconnect(&e) => return Err(HeadError::Closed),
+                Err(e) => return Err(HeadError::Io(e)),
+            }
+            let data = buf.as_ref().expect("buffer").as_slice();
+            if let Some(n) = find_head_end(data, &mut scanned) {
+                return Ok(n);
+            }
+            if data.len() >= max_head {
+                return Err(HeadError::TooLarge);
+            }
+        }
+    };
+    match rt::timeout(limit, fut).await {
+        Ok(r) => r,
+        Err(_) => Err(HeadError::Timeout { started: buf.as_ref().is_some_and(|b| !b.is_empty()) }),
+    }
+}
+
+fn is_disconnect(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted | io::ErrorKind::BrokenPipe)
+}
+
+/// Finds the end of the head in `data`, resuming at `*scanned`. Also stops at a bare LF
+/// so the parser can reject it right away instead of waiting for the timeout.
+pub fn find_head_end(data: &[u8], scanned: &mut usize) -> Option<usize> {
+    let start = scanned.saturating_sub(3);
+    for i in start..data.len() {
+        if data[i] == b'\n' {
+            if i == 0 || data[i - 1] != b'\r' {
+                *scanned = data.len();
+                return Some(i + 1); // bare LF: let the parser produce the error
+            }
+            if i >= 3 && &data[i - 3..=i] == b"\r\n\r\n" {
+                return Some(i + 1);
+            }
+        }
+    }
+    *scanned = data.len();
+    None
+}
+
+/// Error while forwarding a body.
+#[derive(Debug)]
+pub enum BodyError {
+    /// The sending side closed or failed before the body ended.
+    Source,
+    /// The receiving side failed.
+    Sink,
+    /// Malformed chunked framing.
+    Framing(H1Error),
+    /// More than the allowed body size.
+    TooLarge,
+    Timeout,
+}
+
+/// Sends the first `n` bytes of `buf` (and advances it). Copies only when `n` is less
+/// than what `buf` holds; the common case moves the whole buffer.
+async fn send_prefix(to: &TcpStream, buf: &mut Option<Buf>, n: usize) -> Result<(), BodyError> {
+    if n == 0 {
+        return Ok(());
+    }
+    let b = buf.take().expect("buffer");
+    if n == b.len() {
+        let (r, mut b) = to.send_all(b).await;
+        b.clear();
+        *buf = Some(b);
+        return r.map_err(|_| BodyError::Sink);
+    }
+    let mut part = rt::buf_pool().get();
+    let mut b = b;
+    if n > part.capacity() {
+        part = Buf::from_vec(b.as_slice()[..n].to_vec());
+    } else {
+        part.spare_mut()[..n].copy_from_slice(&b.as_slice()[..n]);
+        part.commit(n);
+    }
+    b.advance(n);
+    *buf = Some(b);
+    to.send_all(part).await.0.map_err(|_| BodyError::Sink)
+}
+
+/// Reads more from `from` into `buf`. Ok(false) on EOF.
+async fn fill(from: &TcpStream, buf: &mut Option<Buf>) -> Result<bool, BodyError> {
+    let mut b = buf.take().expect("buffer");
+    if b.spare_mut().is_empty() {
+        b.compact();
+    }
+    let (r, b) = from.recv(b).await;
+    *buf = Some(b);
+    match r {
+        Ok(0) => Ok(false),
+        Ok(_) => Ok(true),
+        Err(_) => Err(BodyError::Source),
+    }
+}
+
+/// Forwards exactly `len` body bytes: what `buf` already holds first, then from `from`.
+/// Bytes beyond the body stay in `buf` (pipelined next message).
+pub async fn forward_length(
+    from: &TcpStream,
+    to: &TcpStream,
+    buf: &mut Option<Buf>,
+    mut len: u64,
+    idle: Duration,
+) -> Result<u64, BodyError> {
+    let total = len;
+    while len > 0 {
+        let have = buf.as_ref().expect("buffer").len() as u64;
+        if have == 0 {
+            match rt::timeout(idle, fill(from, buf)).await {
+                Err(_) => return Err(BodyError::Timeout),
+                Ok(Ok(true)) => continue,
+                Ok(Ok(false)) => return Err(BodyError::Source),
+                Ok(Err(e)) => return Err(e),
+            }
+        }
+        let n = have.min(len) as usize;
+        send_prefix(to, buf, n).await?;
+        len -= n as u64;
+    }
+    Ok(total)
+}
+
+/// Forwards a chunked body as-is (raw chunk framing), validating it strictly on the way
+/// with `ChunkedDecoder` so malformed framing never reaches the other side.
+pub async fn forward_chunked(
+    from: &TcpStream,
+    to: &TcpStream,
+    buf: &mut Option<Buf>,
+    limits: &Limits,
+    max_body: Option<u64>,
+    idle: Duration,
+) -> Result<u64, BodyError> {
+    let mut dec = ChunkedDecoder::new(*limits);
+    let mut body = 0u64;
+    let mut sent = 0u64;
+    loop {
+        let data = buf.as_ref().expect("buffer").as_slice();
+        let mut consumed = 0usize;
+        let mut done = false;
+        while consumed < data.len() {
+            let d = dec.decode(&data[consumed..]).map_err(BodyError::Framing)?;
+            if let Some(r) = &d.data {
+                body += (r.end - r.start) as u64;
+            }
+            consumed += d.consumed;
+            if d.done {
+                done = true;
+                break;
+            }
+            if d.consumed == 0 {
+                break;
+            }
+        }
+        if max_body.is_some_and(|m| body > m) {
+            return Err(BodyError::TooLarge);
+        }
+        send_prefix(to, buf, consumed).await?;
+        sent += consumed as u64;
+        if done {
+            return Ok(sent);
+        }
+        match rt::timeout(idle, fill(from, buf)).await {
+            Err(_) => return Err(BodyError::Timeout),
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) => return Err(BodyError::Source),
+            Ok(Err(e)) => return Err(e),
+        }
+    }
+}
+
+/// Forwards everything until `from` closes (response bodies without framing).
+pub async fn forward_until_close(
+    from: &TcpStream,
+    to: &TcpStream,
+    buf: &mut Option<Buf>,
+    idle: Duration,
+) -> Result<u64, BodyError> {
+    let mut sent = 0u64;
+    loop {
+        let have = buf.as_ref().expect("buffer").len();
+        if have > 0 {
+            send_prefix(to, buf, have).await?;
+            sent += have as u64;
+        }
+        match rt::timeout(idle, fill(from, buf)).await {
+            Err(_) => return Err(BodyError::Timeout),
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) => return Ok(sent),
+            Ok(Err(e)) => return Err(e),
+        }
+    }
+}
+
+/// Sends a complete small message (error page, redirect, interim response).
+pub async fn send_bytes(to: &TcpStream, bytes: Vec<u8>) -> io::Result<()> {
+    to.send_all(Buf::from_vec(bytes)).await.0
+}
