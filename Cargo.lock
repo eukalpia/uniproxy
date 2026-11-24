@@ -938,6 +938,7 @@ dependencies = [
  "uniproxy-config",
  "uniproxy-core",
  "uniproxy-http",
+ "uniproxy-io",
  "uniproxy-log",
  "uniproxy-rt",
  "uniproxy-tls",
@@ -1028,6 +1029,7 @@ version = "0.0.0"
 dependencies = [
  "rcgen",
  "rustls",
+ "uniproxy-acl",
  "uniproxy-acme",
  "uniproxy-buf",
  "uniproxy-config",
@@ -1089,6 +1091,7 @@ name = "uniproxy-rules"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "regex",
  "uniproxy-acl",
 ]
 

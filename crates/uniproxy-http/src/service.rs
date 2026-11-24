@@ -36,8 +36,12 @@ pub struct HttpOptions {
     pub max_idle_per_server: usize,
     /// Whether this listener terminates TLS (sets `X-Forwarded-Proto`).
     pub tls: bool,
-    /// Event-loop threads (sizes the rate-limit tables).
+    /// Event-loop threads (sizes the rate-limit tables, splits `max_connections`).
     pub threads: usize,
+    /// Client connections per process (HTTP and HTTPS together, split evenly over threads).
+    /// Beyond it new connections are accepted and closed at once, so descriptors and memory
+    /// stay bounded under a flood.
+    pub max_connections: u32,
 }
 
 impl Default for HttpOptions {
@@ -51,6 +55,7 @@ impl Default for HttpOptions {
             max_idle_per_server: 4096,
             tls: false,
             threads: 1,
+            max_connections: 100_000,
         }
     }
 }
@@ -135,6 +140,7 @@ impl HttpService {
         }
         opts.max_head = (config.limits.max_header.0 as usize).max(1024);
         opts.max_body = config.limits.max_body.map(|b| b.0);
+        opts.max_connections = config.limits.max_connections;
         let limits = Limits { max_head_bytes: opts.max_head, ..Limits::default() };
         let rate_limits = config
             .sites
@@ -252,6 +258,9 @@ pub struct Worker {
     pub(crate) idle: IdlePool,
     pub(crate) log: Option<uniproxy_log::LogHandle>,
     pub(crate) stats: uniproxy_stats::ThreadStats,
+    /// Client connections open on this thread, and this thread's share of the limit.
+    pub(crate) live: std::cell::Cell<u32>,
+    pub(crate) max_live: u32,
 }
 
 impl Worker {
@@ -267,6 +276,7 @@ impl Worker {
             .collect();
         let idle = IdlePool::new(svc.opts.max_idle_per_server, Duration::from_secs(30));
         let stats = svc.stats.thread(thread_index).expect("one HTTP worker per thread index");
-        Worker { svc, pickers, idle, log, stats }
+        let max_live = svc.opts.max_connections.div_ceil(svc.opts.threads.max(1) as u32).max(1);
+        Worker { svc, pickers, idle, log, stats, live: std::cell::Cell::new(0), max_live }
     }
 }

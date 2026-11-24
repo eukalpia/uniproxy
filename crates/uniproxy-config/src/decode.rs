@@ -20,7 +20,7 @@ const ROOT_KEYS: &[&str] = &["listen", "tls", "log", "limits", "sites", "tcp"];
 const LISTEN_KEYS: &[&str] = &["http", "https", "admin"];
 const TLS_GLOBAL_KEYS: &[&str] = &["acme_email", "acme_ca", "storage"];
 const LOG_KEYS: &[&str] = &["access", "format"];
-const LIMITS_KEYS: &[&str] = &["max_header", "max_body"];
+const LIMITS_KEYS: &[&str] = &["max_header", "max_body", "max_connections"];
 const SITE_KEYS: &[&str] = &["to", "routes", "tls", "rate_limit", "http", "response_headers", "acls", "http_request", "http_response"];
 const ROUTE_KEYS: &[&str] = &[
     "path", "methods", "header", "query", "to", "redirect", "balance", "health", "timeouts",
@@ -380,6 +380,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         None => Some(Limits {
             max_header: ByteSize(16 * 1024),
             max_body: None,
+            max_connections: 100_000,
         }),
     };
 
@@ -594,7 +595,12 @@ fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         Some(e) => typed(d, &e.value, value::parse_size).map(Some),
         None => Some(None),
     };
+    let max_connections = match get(entries, "max_connections") {
+        Some(e) => typed(d, &e.value, value::parse_max_connections),
+        None => Some(100_000),
+    };
     Some(Limits {
+        max_connections: max_connections?,
         max_header: max_header?,
         max_body: max_body?,
     })

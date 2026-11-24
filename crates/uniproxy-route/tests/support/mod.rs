@@ -24,6 +24,7 @@ pub fn config(sites: Vec<Site>) -> Config {
         limits: Limits {
             max_header: ByteSize(16 * 1024),
             max_body: None,
+            max_connections: 100_000,
         },
         sites,
         tcp: Vec::new(),

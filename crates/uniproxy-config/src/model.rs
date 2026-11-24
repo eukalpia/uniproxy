@@ -69,6 +69,8 @@ pub struct Limits {
     pub max_header: ByteSize,
     /// Максимальный размер тела запроса. `None` значит без ограничения.
     pub max_body: Option<ByteSize>,
+    /// Одновременных клиентских HTTP/HTTPS-соединений на процесс. По умолчанию 100 000.
+    pub max_connections: u32,
 }
 
 /// Размер в байтах (`16k` = 16·1024).

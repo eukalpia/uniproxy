@@ -716,3 +716,27 @@ fn absolute_form_host_mismatch_and_upgrade_with_body_are_rejected() {
         assert_eq!(st, vec![Some(400), Some(400), Some(400), Some(200)]);
     });
 }
+
+#[test]
+fn http_connection_limit_closes_excess_connections() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let mut o = opts();
+        o.threads = 1;
+        let cfg_yaml = format!("limits: {{ max_connections: 2 }}\nsites:\n{}", site("a.test", b.addr));
+        let p = proxy(&cfg_yaml, o);
+        let (third_closed, first_ok) = client(move || {
+            let mut a = connect(p);
+            let _b = connect(p);
+            std::thread::sleep(Duration::from_millis(100));
+            let mut c = connect(p);
+            let third_closed = closed(&mut c);
+            a.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+            let first_ok = read_resp(&mut a, &mut Vec::new(), false).map(|r| r.status);
+            (third_closed, first_ok)
+        })
+        .await;
+        assert!(third_closed, "the connection over the limit must be closed");
+        assert_eq!(first_ok, Some(200), "connections within the limit keep working");
+    });
+}

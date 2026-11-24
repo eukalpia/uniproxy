@@ -21,3 +21,9 @@ mod epoll;
 
 pub use driver::{Completion, Driver, Notifier, Op, Token};
 pub use sock::Sock;
+
+/// Effective user id of the process (0 = root).
+pub fn effective_uid() -> u32 {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
+}

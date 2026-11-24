@@ -35,8 +35,15 @@ pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
     loop {
         let Ok((client, peer)) = accept.accept().await else { return };
         accepted.set(accepted.get() + 1);
+        let Some(slot) = Slot::take(&worker) else {
+            drop(client); // over limits.max_connections: close at once
+            continue;
+        };
         let w = worker.clone();
-        rt::spawn(async move { handle(client, peer, None, &w).await });
+        rt::spawn(async move {
+            let _slot = slot;
+            handle(client, peer, None, &w).await
+        });
     }
 }
 
@@ -46,8 +53,13 @@ pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
 pub async fn serve_https(accept: LocalAccept, worker: Rc<Worker>, tls: std::sync::Arc<rustls::ServerConfig>) {
     loop {
         let Ok((tcp, peer)) = accept.accept().await else { return };
+        let Some(slot) = Slot::take(&worker) else {
+            drop(tcp);
+            continue;
+        };
         let (w, tls) = (worker.clone(), tls.clone());
         rt::spawn(async move {
+            let _slot = slot;
             let limit = w.svc.opts.head_timeout;
             let Ok(client) = uniproxy_tls::TlsStream::accept(tcp, tls, limit).await else { return };
             let sni = client.sni().map(str::to_owned);
@@ -88,6 +100,25 @@ async fn reply<C: AsyncStream>(client: &C, ex: &mut Exchange, status: u16, term:
     ex.bytes_out += bytes.len() as u64;
     ex.term = term;
     let _ = send_bytes(client, bytes).await;
+}
+
+/// One client connection counted against this thread's share of `max_connections`.
+struct Slot(Rc<Worker>);
+
+impl Slot {
+    fn take(w: &Rc<Worker>) -> Option<Slot> {
+        if w.live.get() >= w.max_live {
+            return None;
+        }
+        w.live.set(w.live.get() + 1);
+        Some(Slot(w.clone()))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.live.set(self.0.live.get() - 1);
+    }
 }
 
 /// Request facts kept after the parsed head (which borrows the buffer) is gone.

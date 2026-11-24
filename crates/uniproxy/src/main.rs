@@ -195,6 +195,20 @@ fn run() -> Result<(), String> {
         (0..args.threads).map(|_| Mutex::new(logger.as_ref().map(Logger::handle))).collect(),
     );
     let admin = config.listen.admin.as_ref().map(listen_addr).transpose()?;
+    if let Some(a) = admin
+        && !a.ip().is_loopback()
+    {
+        eprintln!(
+            "uniproxy: warning: the admin endpoint {a} has no authentication and is not on a loopback \
+             address; anyone who can reach it sees all statistics. Prefer 127.0.0.1 or an internal network."
+        );
+    }
+    if uniproxy_io::effective_uid() == 0 {
+        eprintln!(
+            "uniproxy: warning: running as root. Prefer a dedicated user with CAP_NET_BIND_SERVICE \
+             (systemd: AmbientCapabilities=CAP_NET_BIND_SERVICE) to bind ports 80/443."
+        );
+    }
     let listeners = Arc::new(listeners);
     let http = Arc::new(http);
     runtime
