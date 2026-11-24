@@ -200,6 +200,10 @@ fn site(out: &mut String, s: &Site) {
             );
         }
     }
+    if s.http == uniproxy_config::model::HttpMode::Serve && s.tls != uniproxy_config::model::TlsMode::Off {
+        // HAProxy serves both schemes unless the config says otherwise.
+        let _ = writeln!(out, "    http: serve");
+    }
     if let Some(r) = &s.rate_limit {
         let _ = writeln!(out, "    rate_limit: {}", quote(&rate(r)));
     }

@@ -239,6 +239,7 @@ fn http_frontend(
                             code: *code,
                         }),
                         headers: HeaderRules::default(),
+                        response_headers: HeaderRules::default(),
                     }),
                     AltAction::Use(name) => {
                         proxy_route(p, name, alt.line, backends, &headers_front, cx).map(
@@ -246,6 +247,7 @@ fn http_frontend(
                                 matcher,
                                 action: Action::Proxy(proxy),
                                 headers,
+                                response_headers: HeaderRules::default(),
                             },
                         )
                     }
@@ -266,6 +268,9 @@ fn http_frontend(
                 tls: tls.clone(),
                 rate_limit: rate.clone(),
                 routes,
+                // HAProxy never redirects HTTP to HTTPS on its own; keep that behaviour.
+                http: uniproxy_config::model::HttpMode::Serve,
+                response_headers: HeaderRules::default(),
             },
             *host_line,
         ));
