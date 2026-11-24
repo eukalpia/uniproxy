@@ -137,6 +137,18 @@ fn prepare(w: &Worker, data: &[u8], peer: SocketAddr, tls: Option<&Option<String
         Some(i) => (&origin[..i], &origin[i + 1..]),
         None => (origin, &b""[..]),
     };
+    // ACME HTTP-01 (RFC 8555 8.3): plain HTTP, any Host, before routing and limits.
+    if tls.is_none()
+        && let Some(store) = &svc.acme
+        && let Some(token) = path.strip_prefix(b"/.well-known/acme-challenge/")
+    {
+        let answer = std::str::from_utf8(token).ok().and_then(|t| store.get(t));
+        let close = connection_tokens(req.headers).close || req.version == Version::Http10;
+        return match answer {
+            Some(key_auth) => Step::Respond { bytes: plain_response(200, &key_auth, close), close },
+            None => error(404),
+        };
+    }
     if is_suspicious_path(path) {
         return error(400);
     }
@@ -324,6 +336,15 @@ fn record_stats(w: &Worker, fe_id: uniproxy_stats::FrontendId, route: Option<usi
     if let Some(i) = ex.server_index {
         apply(w.stats.server(w.svc.ids.servers[r][i]));
     }
+}
+
+fn plain_response(status: u16, body: &str, close: bool) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 {status} OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\n{}\r\n{body}",
+        body.len(),
+        if close { "connection: close\r\n" } else { "" }
+    )
+    .into_bytes()
 }
 
 /// Method and target of the raw request line (for the log; copies only when logging).

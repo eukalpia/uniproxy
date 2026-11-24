@@ -435,7 +435,7 @@
 "bind/ssl":
   status: partial
   ours: "sites[].tls -> crates/uniproxy-tls; тест sni_selects_the_exact_name_certificate"
-  note: "TLS задаётся на сайт, а не на bind; автоматического ACME нет"
+  note: "TLS задаётся на сайт, а не на bind; ACME: tls: auto (тест tls_auto_site_gets_a_certificate_and_serves_it_without_restart)"
 "bind/crt":
   status: partial
   ours: "sites[].tls: {cert, key}; тест sni_selects_the_exact_name_certificate"

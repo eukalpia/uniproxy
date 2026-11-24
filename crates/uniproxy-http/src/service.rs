@@ -87,6 +87,8 @@ pub struct HttpService {
     pub(crate) route_names: Vec<String>,
     /// Origin of the millisecond clock the rate limiters use.
     pub(crate) epoch: std::time::Instant,
+    /// Pending ACME HTTP-01 challenges, served at `/.well-known/acme-challenge/<token>`.
+    pub(crate) acme: Option<uniproxy_acme::ChallengeStore>,
 }
 
 impl HttpService {
@@ -173,7 +175,14 @@ impl HttpService {
             rate_limits,
             log_format: config.log.format,
             epoch: std::time::Instant::now(),
+            acme: None,
         })
+    }
+
+    /// Serves ACME HTTP-01 challenges from `store` on plain HTTP, before routing.
+    pub fn with_acme_challenges(mut self, store: uniproxy_acme::ChallengeStore) -> Self {
+        self.acme = Some(store);
+        self
     }
 
     /// The stats registry (snapshot it for `/metrics`).

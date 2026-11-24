@@ -792,6 +792,8 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 name = "uniproxy"
 version = "0.0.0"
 dependencies = [
+ "rustls",
+ "uniproxy-acme",
  "uniproxy-config",
  "uniproxy-core",
  "uniproxy-http",
@@ -873,6 +875,7 @@ version = "0.0.0"
 dependencies = [
  "rcgen",
  "rustls",
+ "uniproxy-acme",
  "uniproxy-buf",
  "uniproxy-config",
  "uniproxy-core",

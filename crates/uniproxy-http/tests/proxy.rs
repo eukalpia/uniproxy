@@ -520,3 +520,34 @@ fn admin_metrics_count_proxied_requests() {
         assert!(json.trim_start().starts_with('{'));
     });
 }
+
+#[test]
+fn acme_http01_challenge_is_served_before_routing() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let cfg = uniproxy_config::from_yaml(&format!("sites:\n{}", site("a.test", b.addr)), "t.yaml").unwrap();
+        let store = uniproxy_acme::ChallengeStore::new();
+        store.insert("tok-123_abc", "tok-123_abc.thumb").unwrap();
+        let svc = uniproxy_http::HttpService::build(&cfg, opts(), |a| match a {
+            uniproxy_config::model::Address::Ip(sa) => Ok(*sa),
+            o => Err(format!("{o:?}")),
+        })
+        .unwrap()
+        .with_acme_challenges(store);
+        let l = uniproxy_rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let p = l.local_addr().unwrap();
+        let w = std::rc::Rc::new(uniproxy_http::Worker::new(std::sync::Arc::new(svc), 0, None));
+        rt::spawn(uniproxy_http::serve_http(uniproxy_rt::LocalAccept::Own(l), w));
+        let (hit, miss) = client(move || {
+            (
+                one(p, b"GET /.well-known/acme-challenge/tok-123_abc HTTP/1.1\r\nHost: unknown.example\r\n\r\n").unwrap(),
+                one(p, b"GET /.well-known/acme-challenge/other HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap(),
+            )
+        })
+        .await;
+        assert_eq!(hit.status, 200);
+        assert_eq!(hit.body, b"tok-123_abc.thumb");
+        assert_eq!(miss.status, 404);
+        assert!(b.seen.borrow().is_empty(), "challenges never reach the backend");
+    });
+}

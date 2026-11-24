@@ -18,10 +18,12 @@ use uniproxy_core::lb::{Algo, Pool};
 use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
 use std::sync::Mutex;
 
-use uniproxy_config::model::{AccessLog, TlsMode};
+use uniproxy_config::model::AccessLog;
 use uniproxy_log::{LogHandle, LogOptions, Logger, Sink};
 use uniproxy_http::{HttpOptions, HttpService, Worker, serve_admin, serve_http, serve_https};
 use uniproxy_rt::{self as rt, Runtime, SharedListener};
+
+mod certs;
 
 const USAGE: &str = "usage: uniproxy -c <config.yaml> [--check] [--threads N]";
 
@@ -112,38 +114,18 @@ fn build(t: &TcpListener, rt: &Runtime, threads: usize) -> Result<Listener, Stri
     })
 }
 
-/// HTTPS listener for sites with certificate files. Sites in `tls: auto` mode get
-/// certificates once the ACME client is wired in; until then they are served over HTTP
-/// only, with a warning.
+/// HTTPS listener and certificates (files and ACME). `None` when no site wants HTTPS.
+#[allow(clippy::type_complexity)]
 fn https_listener(
     config: &uniproxy_config::Config,
     runtime: &Runtime,
-) -> Result<Option<(SharedListener, Arc<uniproxy_tls::ServerConfig>)>, String> {
-    let mut store = uniproxy_tls::CertStore::new();
-    let mut any = false;
-    for site in &config.sites {
-        match &site.tls {
-            TlsMode::Manual { cert, key } => {
-                let c = std::fs::read(cert).map_err(|e| format!("{}: {e}", cert.display()))?;
-                let k = std::fs::read(key).map_err(|e| format!("{}: {e}", key.display()))?;
-                store.add_pem(&c, &k).map_err(|e| format!("site {}: certificate: {e}", site.host))?;
-                any = true;
-            }
-            TlsMode::Auto => eprintln!(
-                "uniproxy: warning: site {}: automatic HTTPS (ACME) is not wired in yet; serving HTTP only",
-                site.host
-            ),
-            TlsMode::Off => {}
-        }
-    }
-    if !any {
-        return Ok(None);
-    }
-    let tls = uniproxy_tls::server_config(Arc::new(store), &[b"http/1.1"]).map_err(|e| format!("tls: {e}"))?;
+) -> Result<Option<(SharedListener, Arc<uniproxy_tls::ServerConfig>, Option<certs::Acme>)>, String> {
+    let Some(c) = certs::load(config)? else { return Ok(None) };
+    let tls = uniproxy_tls::server_config_with(c.resolver.clone(), &[b"http/1.1"]).map_err(|e| format!("tls: {e}"))?;
     let addr = listen_addr(&config.listen.https)?;
     let shared = runtime.listen(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     eprintln!("uniproxy: https {}", shared.local_addr());
-    Ok(Some((shared, tls)))
+    Ok(Some((shared, tls, c.acme)))
 }
 
 fn run() -> Result<(), String> {
@@ -165,7 +147,12 @@ fn run() -> Result<(), String> {
         None
     } else {
         let opts = HttpOptions { threads: args.threads, ..HttpOptions::default() };
-        let svc = HttpService::build(&config, opts, resolve_backend)?;
+        let mut svc = HttpService::build(&config, opts, resolve_backend)?;
+        let https = https_listener(&config, &runtime)?;
+        let acme = https.as_ref().and_then(|h| h.2.as_ref()).map(|a| a.challenges.clone());
+        if let Some(store) = acme {
+            svc = svc.with_acme_challenges(store);
+        }
         let addr = listen_addr(&config.listen.http)?;
         let shared = runtime.listen(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
         eprintln!(
@@ -174,7 +161,11 @@ fn run() -> Result<(), String> {
             config.sites.len(),
             args.threads
         );
-        Some((Arc::new(svc), shared, https_listener(&config, &runtime)?))
+        let (https, acme) = match https {
+            Some((l, tls, acme)) => (Some((l, tls)), acme),
+            None => (None, None),
+        };
+        Some((Arc::new(svc), shared, https, Mutex::new(acme)))
     };
     let listeners = config
         .tcp
@@ -208,10 +199,13 @@ fn run() -> Result<(), String> {
             let http = http.clone();
             let log = log_handles[ctx.index].lock().unwrap().take();
             async move {
-                if let Some((svc, shared, https)) = http.as_ref() {
+                if let Some((svc, shared, https, acme)) = http.as_ref() {
                     if ctx.index == 0 {
                         for (pool, h) in svc.health_tasks() {
                             rt::spawn(run_tcp_checks(pool, h));
+                        }
+                        if let Some(a) = acme.lock().unwrap().take() {
+                            rt::spawn(a.run());
                         }
                         if let Some(addr) = admin {
                             match rt::TcpListener::bind(addr) {

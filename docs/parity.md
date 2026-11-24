@@ -749,7 +749,7 @@
 | `severity-output` | 5.1 (стр. 19038) | todo |  |  |
 | `shards` | 5.1 (стр. 19050) | todo |  |  |
 | `sigalgs` | 5.1 (стр. 19080) | todo |  |  |
-| `ssl` | 5.1 (стр. 19088) | partial | sites[].tls -> crates/uniproxy-tls; тест sni_selects_the_exact_name_certificate | TLS задаётся на сайт, а не на bind; автоматического ACME нет |
+| `ssl` | 5.1 (стр. 19088) | partial | sites[].tls -> crates/uniproxy-tls; тест sni_selects_the_exact_name_certificate | TLS задаётся на сайт, а не на bind; ACME: tls: auto (тест tls_auto_site_gets_a_certificate_and_serves_it_without_restart) |
 | `ssl-max-ver` | 5.1 (стр. 19096) | todo |  |  |
 | `ssl-min-ver` | 5.1 (стр. 19103) | todo |  |  |
 | `strict-sni` | 5.1 (стр. 19109) | done | crates/uniproxy-tls/src/server.rs; тест unknown_sni_without_default_fails_the_handshake | неизвестный SNI без сертификата по умолчанию отвергается всегда |

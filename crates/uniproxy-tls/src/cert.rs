@@ -119,3 +119,32 @@ impl fmt::Debug for CertStore {
             .finish()
     }
 }
+
+/// A certificate store that can be swapped while the server runs (ACME renewals, reloads).
+/// Handshakes read the current store under a short read lock; `replace` takes effect for
+/// every handshake that starts afterwards.
+#[derive(Debug)]
+pub struct ReloadableCerts {
+    current: std::sync::RwLock<Arc<CertStore>>,
+}
+
+impl ReloadableCerts {
+    pub fn new(store: CertStore) -> ReloadableCerts {
+        ReloadableCerts { current: std::sync::RwLock::new(Arc::new(store)) }
+    }
+
+    /// Installs `store` for new handshakes.
+    pub fn replace(&self, store: CertStore) {
+        *self.current.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(store);
+    }
+
+    fn get(&self) -> Arc<CertStore> {
+        self.current.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+}
+
+impl ResolvesServerCert for ReloadableCerts {
+    fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        self.get().resolve(client_hello)
+    }
+}

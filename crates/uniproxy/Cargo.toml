@@ -16,4 +16,10 @@ uniproxy-core = { path = "../uniproxy-core" }
 uniproxy-http = { path = "../uniproxy-http" }
 uniproxy-tls = { path = "../uniproxy-tls" }
 uniproxy-log = { path = "../uniproxy-log" }
+uniproxy-acme = { path = "../uniproxy-acme" }
 uniproxy-rt = { workspace = true }
+
+[dev-dependencies]
+rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "logging", "ring"] }
+uniproxy-rt = { workspace = true }
+uniproxy-tls = { path = "../uniproxy-tls" }

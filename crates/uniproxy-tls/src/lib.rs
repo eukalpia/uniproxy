@@ -32,13 +32,13 @@ mod error;
 mod lock;
 mod server;
 
-pub use cert::CertStore;
+pub use cert::{CertStore, ReloadableCerts};
 pub use client::{RootsChoice, TlsClientStream, client_config};
 pub use conn::Conn;
 pub use error::Error;
 pub use rustls::pki_types::ServerName;
 pub use rustls::{ClientConfig, ServerConfig};
-pub use server::{TlsStream, server_config};
+pub use server::{TlsStream, server_config, server_config_with};
 
 impl uniproxy_rt::AsyncStream for TlsStream {
     async fn recv(&self, buf: uniproxy_buf::Buf) -> (std::io::Result<usize>, uniproxy_buf::Buf) {

@@ -17,6 +17,15 @@ use crate::error::Error;
 /// renegotiation), the `ring` provider, session tickets on, and the given ALPN protocols in
 /// preference order (for example `[b"h2", b"http/1.1"]`). Empty `alpn` disables ALPN.
 pub fn server_config(store: Arc<CertStore>, alpn: &[&[u8]]) -> Result<Arc<ServerConfig>, Error> {
+    server_config_with(store, alpn)
+}
+
+/// Like [`server_config`] with any certificate resolver, e.g. [`crate::ReloadableCerts`].
+pub fn server_config_with(
+    resolver: Arc<dyn rustls::server::ResolvesServerCert>,
+    alpn: &[&[u8]],
+) -> Result<Arc<ServerConfig>, Error> {
+    let store = resolver;
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut cfg = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])?
