@@ -197,6 +197,11 @@ impl Router {
     ///
     /// # Panics
     /// Если `site` выдан другим роутером.
+    /// The site a route belongs to.
+    pub fn site_of(&self, route: RouteId) -> SiteId {
+        SiteId(self.route_slots[route.0 as usize].site)
+    }
+
     /// Number of routes over all sites; every `RouteId::index()` is below it.
     pub fn route_count(&self) -> usize {
         self.route_slots.len()

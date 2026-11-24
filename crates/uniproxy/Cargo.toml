@@ -15,4 +15,5 @@ uniproxy-config = { path = "../uniproxy-config" }
 uniproxy-core = { path = "../uniproxy-core" }
 uniproxy-http = { path = "../uniproxy-http" }
 uniproxy-tls = { path = "../uniproxy-tls" }
+uniproxy-log = { path = "../uniproxy-log" }
 uniproxy-rt = { workspace = true }

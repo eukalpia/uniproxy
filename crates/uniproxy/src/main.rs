@@ -16,7 +16,10 @@ use uniproxy_config::model::{Address, ProxyProtocol, TcpListener};
 use uniproxy_core::health::{CheckParams, run_tcp_checks};
 use uniproxy_core::lb::{Algo, Pool};
 use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
-use uniproxy_config::model::TlsMode;
+use std::sync::Mutex;
+
+use uniproxy_config::model::{AccessLog, TlsMode};
+use uniproxy_log::{LogHandle, LogOptions, Logger, Sink};
 use uniproxy_http::{HttpOptions, HttpService, Worker, serve_http, serve_https};
 use uniproxy_rt::{self as rt, Runtime, SharedListener};
 
@@ -161,7 +164,8 @@ fn run() -> Result<(), String> {
     let http = if config.sites.is_empty() {
         None
     } else {
-        let svc = HttpService::build(&config, HttpOptions::default(), resolve_backend)?;
+        let opts = HttpOptions { threads: args.threads, ..HttpOptions::default() };
+        let svc = HttpService::build(&config, opts, resolve_backend)?;
         let addr = listen_addr(&config.listen.http)?;
         let shared = runtime.listen(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
         eprintln!(
@@ -185,12 +189,23 @@ fn run() -> Result<(), String> {
             args.threads
         );
     }
+    // Access log: one background writer, one lock-free ring per event-loop thread.
+    let logger = match &config.log.access {
+        AccessLog::Off => None,
+        AccessLog::Stdout => Some(Logger::start(Sink::Stdout, LogOptions::default())),
+        AccessLog::Stderr => Some(Logger::start(Sink::Stderr, LogOptions::default())),
+        AccessLog::File(p) => Some(Logger::start(Sink::File(p.clone()), LogOptions::default())),
+    };
+    let log_handles: Arc<Vec<Mutex<Option<LogHandle>>>> = Arc::new(
+        (0..args.threads).map(|_| Mutex::new(logger.as_ref().map(Logger::handle))).collect(),
+    );
     let listeners = Arc::new(listeners);
     let http = Arc::new(http);
     runtime
         .run(move |ctx| {
             let listeners = listeners.clone();
             let http = http.clone();
+            let log = log_handles[ctx.index].lock().unwrap().take();
             async move {
                 if let Some((svc, shared, https)) = http.as_ref() {
                     if ctx.index == 0 {
@@ -198,7 +213,7 @@ fn run() -> Result<(), String> {
                             rt::spawn(run_tcp_checks(pool, h));
                         }
                     }
-                    let worker = Rc::new(Worker::new(svc.clone(), ctx.index));
+                    let worker = Rc::new(Worker::new(svc.clone(), ctx.index, log));
                     if let Some((tls_shared, tls)) = https {
                         rt::spawn(serve_https(tls_shared.local(&ctx), worker.clone(), tls.clone()));
                     }

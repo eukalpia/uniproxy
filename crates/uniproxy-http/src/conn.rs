@@ -43,6 +43,29 @@ pub async fn serve_https(accept: LocalAccept, worker: Rc<Worker>, tls: std::sync
     }
 }
 
+/// What happened to one request, for the access log.
+pub(crate) struct Exchange {
+    pub status: u16,
+    pub bytes_out: u64,
+    pub server: Option<SocketAddr>,
+    pub term: &'static str,
+}
+
+impl Exchange {
+    fn new() -> Exchange {
+        Exchange { status: 0, bytes_out: 0, server: None, term: "--" }
+    }
+}
+
+/// Sends a proxy-generated error and records it.
+async fn reply<C: AsyncStream>(client: &C, ex: &mut Exchange, status: u16, term: &'static str) {
+    let bytes = own_response(status, &[], true);
+    ex.status = status;
+    ex.bytes_out += bytes.len() as u64;
+    ex.term = term;
+    let _ = send_bytes(client, bytes).await;
+}
+
 /// Request facts kept after the parsed head (which borrows the buffer) is gone.
 struct Plan {
     route: usize,
@@ -111,6 +134,27 @@ fn prepare(w: &Worker, data: &[u8], peer: SocketAddr, tls: Option<&Option<String
         return error(400);
     }
     let Some(site) = svc.router.site(host) else { return error(404) };
+    if let Some(lim) = &svc.rate_limits[site.index()] {
+        let key = match &lim.key {
+            uniproxy_config::model::RateKey::Ip => Some(uniproxy_stick::StickKey::Ip(peer.ip())),
+            uniproxy_config::model::RateKey::Header(name) => req
+                .headers
+                .iter()
+                .find(|h| h.name.eq_ignore_ascii_case(name.as_bytes()))
+                .map(|h| uniproxy_stick::StickKey::Bytes(h.value.into())),
+        };
+        if let Some(key) = key {
+            let now_ms = rt::now().saturating_duration_since(svc.epoch).as_millis() as u64;
+            if let uniproxy_stick::Decision::Deny { retry_after } = lim.limiter.check(&key, now_ms) {
+                let secs = retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0);
+                let close = connection_tokens(req.headers).close || req.version == Version::Http10;
+                return Step::Respond {
+                    bytes: own_response(429, &[("retry-after", &secs.max(1).to_string())], close),
+                    close,
+                };
+            }
+        }
+    }
     // Domain fronting: the certificate was chosen for the SNI name; the request must be
     // for the same site (RFC 9110 7.4 allows 421 Misdirected Request here).
     if let Some(Some(sni)) = tls
@@ -196,20 +240,77 @@ async fn handle<C: AsyncStream>(client: C, peer: SocketAddr, tls: Option<Option<
             }
         };
         first = false;
-        let step = prepare(w, &inbuf.as_ref().expect("buffer").as_slice()[..head_len], peer, tls.as_ref());
+        let started = rt::now();
+        let data = &inbuf.as_ref().expect("buffer").as_slice()[..head_len];
+        let line = w.log.as_ref().map(|_| request_line(data));
+        let step = prepare(w, data, peer, tls.as_ref());
         inbuf.as_mut().expect("buffer").advance(head_len);
-        match step {
+        let mut ex = Exchange::new();
+        let route = match &step {
+            Step::Proxy(plan) => Some(plan.route),
+            Step::Respond { .. } => None,
+        };
+        let keep = match step {
             Step::Respond { bytes, close } => {
-                if send_bytes(&client, bytes).await.is_err() || close {
-                    return;
-                }
+                ex.status = status_of(&bytes);
+                ex.bytes_out = bytes.len() as u64;
+                ex.term = if ex.status >= 400 { "PR" } else { "--" };
+                send_bytes(&client, bytes).await.is_ok() && !close
             }
-            Step::Proxy(plan) => {
-                if !proxy(&client, &mut inbuf, plan, peer, w).await {
-                    return;
-                }
-            }
+            Step::Proxy(plan) => proxy(&client, &mut inbuf, plan, peer, w, &mut ex).await,
+        };
+        if let (Some(log), Some((method, target))) = (&w.log, &line) {
+            write_log(w, log, peer, tls.is_some(), route, method, target, &ex, started);
         }
+        if !keep {
+            return;
+        }
+    }
+}
+
+/// Method and target of the raw request line (for the log; copies only when logging).
+fn request_line(data: &[u8]) -> (String, String) {
+    let line = data.split(|&b| b == b'\r').next().unwrap_or(b"");
+    let mut parts = line.splitn(3, |&b| b == b' ');
+    let method = parts.next().unwrap_or(b"-");
+    let target = parts.next().unwrap_or(b"-");
+    (String::from_utf8_lossy(method).into_owned(), String::from_utf8_lossy(target).into_owned())
+}
+
+fn status_of(resp: &[u8]) -> u16 {
+    resp.get(9..12).and_then(|d| std::str::from_utf8(d).ok()?.parse().ok()).unwrap_or(0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_log(
+    w: &Worker,
+    log: &uniproxy_log::LogHandle,
+    peer: SocketAddr,
+    tls: bool,
+    route: Option<usize>,
+    method: &str,
+    target: &str,
+    ex: &Exchange,
+    started: std::time::Instant,
+) {
+    let backend = route.map_or("-", |r| w.svc.route_names[r].as_str());
+    let rec = uniproxy_log::AccessRecord {
+        ts: std::time::SystemTime::now(),
+        client: peer,
+        frontend: if tls { "https" } else { "http" },
+        backend,
+        server: ex.server,
+        method,
+        path: target,
+        status: ex.status,
+        bytes_in: 0,
+        bytes_out: ex.bytes_out,
+        duration: rt::now().saturating_duration_since(started),
+        termination: ex.term,
+    };
+    match w.svc.log_format {
+        uniproxy_config::model::LogFormat::Json => log.log(|lb| uniproxy_log::format_json(&rec, lb)),
+        uniproxy_config::model::LogFormat::Default => log.log(|lb| uniproxy_log::format_default(&rec, lb)),
     }
 }
 
@@ -250,7 +351,14 @@ async fn acquire(
 }
 
 /// Proxies one request. Returns whether the client connection stays open.
-async fn proxy<C: AsyncStream>(client: &C, inbuf: &mut Option<Buf>, mut plan: Plan, peer: SocketAddr, w: &Worker) -> bool {
+async fn proxy<C: AsyncStream>(
+    client: &C,
+    inbuf: &mut Option<Buf>,
+    mut plan: Plan,
+    peer: SocketAddr,
+    w: &Worker,
+    ex: &mut Exchange,
+) -> bool {
     let RouteRt::Proxy { connect, request, idle, .. } = &w.svc.routes[plan.route] else { unreachable!() };
     let (connect, request, idle) = (*connect, *request, *idle);
     let picker = w.pickers[plan.route].as_ref().expect("picker for proxy route");
@@ -273,15 +381,16 @@ async fn proxy<C: AsyncStream>(client: &C, inbuf: &mut Option<Buf>, mut plan: Pl
     let mut allow_idle = bodiless;
     let (server, lease, mut sbuf, resp_head_len) = loop {
         let Some((server, lease, reused)) = acquire(picker, w, peer.ip(), allow_idle, connect, 3).await else {
-            let _ = send_bytes(client, own_response(503, &[], true)).await;
+            reply(client, ex, 503, "SC").await;
             return false;
         };
+        ex.server = Some(lease.server().addr);
         if server.send_all(Buf::from_vec(plan.head.clone())).await.0.is_err() {
             if reused {
                 allow_idle = false;
                 continue;
             }
-            let _ = send_bytes(client, own_response(502, &[], true)).await;
+            reply(client, ex, 502, "SH").await;
             return false;
         }
 
@@ -301,7 +410,7 @@ async fn proxy<C: AsyncStream>(client: &C, inbuf: &mut Option<Buf>, mut plan: Pl
                         early_final = Some(n);
                     }
                 }
-                Err(e) => return fail_head(client, e).await,
+                Err(e) => return fail_head(client, ex, e).await,
             }
         }
         if let Some(n) = early_final {
@@ -324,10 +433,13 @@ async fn proxy<C: AsyncStream>(client: &C, inbuf: &mut Option<Buf>, mut plan: Pl
                 BodyError::Framing(_) => 400,
                 BodyError::TooLarge => 413,
                 BodyError::Timeout => 408,
-                BodyError::Source => return false,
+                BodyError::Source => {
+                    ex.term = "CD";
+                    return false;
+                }
                 BodyError::Sink => 502,
             };
-            let _ = send_bytes(client, own_response(status, &[], true)).await;
+            reply(client, ex, status, "CR").await;
             return false;
         }
 
@@ -347,7 +459,7 @@ async fn proxy<C: AsyncStream>(client: &C, inbuf: &mut Option<Buf>, mut plan: Pl
                     break Some(n);
                 }
                 Err(HeadError::Closed) if reused && bodiless => break None,
-                Err(e) => return fail_head(client, e).await,
+                Err(e) => return fail_head(client, ex, e).await,
             }
         };
         match n.take() {
@@ -366,7 +478,7 @@ async fn proxy<C: AsyncStream>(client: &C, inbuf: &mut Option<Buf>, mut plan: Pl
     let resp = match parse_response(&data[..resp_head_len], &limits, &mut hs) {
         Ok(Status::Complete { value, .. }) => value,
         _ => {
-            let _ = send_bytes(client, own_response(502, &[], true)).await;
+            reply(client, ex, 502, "SH").await;
             return false;
         }
     };
@@ -378,17 +490,18 @@ async fn proxy<C: AsyncStream>(client: &C, inbuf: &mut Option<Buf>, mut plan: Pl
     let rbody = match response_body(&resp, &req_method) {
         Ok(b) => b,
         Err(_) => {
-            let _ = send_bytes(client, own_response(502, &[], true)).await;
+            reply(client, ex, 502, "SH").await;
             return false;
         }
     };
     let switching = resp.status == 101;
     if switching && !plan.upgrade {
-        let _ = send_bytes(client, own_response(502, &[], true)).await;
+        reply(client, ex, 502, "SH").await;
         return false;
     }
     let server_close = connection_tokens(resp.headers).close || resp.version == Version::Http10;
     let close_client = plan.client_close || rbody == BodyKind::UntilClose;
+    ex.status = resp.status;
     let mut out = Vec::with_capacity(resp_head_len + 64);
     head::response_head(&resp, rbody, close_client, switching, keep_length(&resp, rbody), &mut out);
     sbuf.as_mut().expect("buffer").advance(resp_head_len);
@@ -420,7 +533,9 @@ async fn proxy<C: AsyncStream>(client: &C, inbuf: &mut Option<Buf>, mut plan: Pl
             remaining = BodyKind::Length(n - take as u64);
         }
     }
+    ex.bytes_out += out.len() as u64;
     if send_bytes(client, out).await.is_err() {
+        ex.term = "CD";
         return false;
     }
     let body = match remaining {
@@ -429,8 +544,12 @@ async fn proxy<C: AsyncStream>(client: &C, inbuf: &mut Option<Buf>, mut plan: Pl
         BodyKind::Chunked => forward_chunked(&server, client, &mut sbuf, &limits, None, idle).await,
         BodyKind::UntilClose => forward_until_close(&server, client, &mut sbuf, idle).await,
     };
-    if body.is_err() {
-        return false; // the response is cut; the client can only see the connection end
+    match body {
+        Ok(n) => ex.bytes_out += n,
+        Err(_) => {
+            ex.term = "SD"; // the response is cut; the client can only see the connection end
+            return false;
+        }
     }
 
     // Reuse the server connection when it ended cleanly with nothing extra pending.
@@ -455,11 +574,10 @@ fn is_status(head: &[u8], code: u16) -> bool {
     head.len() >= 12 && head.starts_with(b"HTTP/1.") && head[9..12] == *format!("{code}").as_bytes()
 }
 
-async fn fail_head<C: AsyncStream>(client: &C, e: HeadError) -> bool {
-    let status = match e {
-        HeadError::Timeout { .. } => 504,
-        _ => 502,
-    };
-    let _ = send_bytes(client, own_response(status, &[], true)).await;
+async fn fail_head<C: AsyncStream>(client: &C, ex: &mut Exchange, e: HeadError) -> bool {
+    match e {
+        HeadError::Timeout { .. } => reply(client, ex, 504, "sH").await,
+        _ => reply(client, ex, 502, "SH").await,
+    }
     false
 }

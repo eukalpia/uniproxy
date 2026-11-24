@@ -410,3 +410,65 @@ fn http10_client_gets_connection_close() {
         assert!(closed_after);
     });
 }
+
+#[test]
+fn rate_limit_answers_429_with_retry_after() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let yaml = format!("sites:\n  a.test:\n    to: [\"{}\"]\n    rate_limit: 3/s per ip\n", b.addr);
+        let p = proxy(&yaml, opts());
+        let statuses = client(move || {
+            let mut s = connect(p);
+            let mut pending = Vec::new();
+            (0..5)
+                .map(|_| {
+                    s.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+                    let r = read_resp(&mut s, &mut pending, false).unwrap();
+                    (r.status, r.header("retry-after"))
+                })
+                .collect::<Vec<_>>()
+        })
+        .await;
+        assert_eq!(statuses.iter().filter(|(s, _)| *s == 200).count(), 3, "{statuses:?}");
+        let denied: Vec<_> = statuses.iter().filter(|(s, _)| *s == 429).collect();
+        assert_eq!(denied.len(), 2);
+        assert!(denied.iter().all(|(_, ra)| ra.as_deref().is_some_and(|v| v.parse::<u64>().unwrap() >= 1)));
+        assert_eq!(b.seen.borrow().len(), 3, "denied requests must not reach the backend");
+    });
+}
+
+#[test]
+fn access_log_records_each_request_and_escapes_paths() {
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("access-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    {
+        let logger = uniproxy_log::Logger::start(uniproxy_log::Sink::File(path.clone()), uniproxy_log::LogOptions::default());
+        let handle = logger.handle();
+        rt::block_on(async move {
+            let b = backend(|_| ok("x"));
+            let cfg = uniproxy_config::from_yaml(&format!("sites:\n{}", site("a.test", b.addr)), "t.yaml").unwrap();
+            let svc = uniproxy_http::HttpService::build(&cfg, opts(), |a| match a {
+                uniproxy_config::model::Address::Ip(sa) => Ok(*sa),
+                o => Err(format!("{o:?}")),
+            })
+            .unwrap();
+            let l = uniproxy_rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let p = l.local_addr().unwrap();
+            let w = std::rc::Rc::new(uniproxy_http::Worker::new(std::sync::Arc::new(svc), 0, Some(handle)));
+            rt::spawn(uniproxy_http::serve_http(uniproxy_rt::LocalAccept::Own(l), w));
+            client(move || {
+                one(p, b"GET /ok HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+                one(p, b"GET /missing HTTP/1.1\r\nHost: nope.test\r\n\r\n").unwrap();
+                one(p, b"GET /a\"b%0a HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+            })
+            .await;
+        });
+    } // logger dropped: flushed and joined
+    let text = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert!(lines[0].contains(" 200 ") && lines[0].contains("/ok") && lines[0].contains("a.test"), "{}", lines[0]);
+    assert!(lines[1].contains(" 404 "), "{}", lines[1]);
+    assert!(!lines[2].contains("a\"b"), "quote not escaped: {}", lines[2]);
+}

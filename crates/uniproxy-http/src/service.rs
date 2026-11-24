@@ -5,11 +5,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use uniproxy_config::Config;
-use uniproxy_config::model::{Action, Address};
+use uniproxy_config::model::{Action, Address, LogFormat, RateKey};
 use uniproxy_core::health::CheckParams;
 use uniproxy_core::lb::{Algo, Picker, Pool};
 use uniproxy_h1::Limits;
 use uniproxy_route::Router;
+
+use uniproxy_stick::{RateLimiter, StickKey};
 
 use crate::pool::IdlePool;
 
@@ -31,6 +33,8 @@ pub struct HttpOptions {
     pub max_idle_per_server: usize,
     /// Whether this listener terminates TLS (sets `X-Forwarded-Proto`).
     pub tls: bool,
+    /// Event-loop threads (sizes the rate-limit tables).
+    pub threads: usize,
 }
 
 impl Default for HttpOptions {
@@ -43,6 +47,7 @@ impl Default for HttpOptions {
             max_response_head: 64 * 1024,
             max_idle_per_server: 64,
             tls: false,
+            threads: 1,
         }
     }
 }
@@ -53,11 +58,23 @@ pub(crate) enum RouteRt {
 }
 
 /// Everything immutable the HTTP proxy needs; built once per config, shared by threads.
+pub(crate) struct SiteLimit {
+    pub limiter: RateLimiter<StickKey>,
+    pub key: RateKey,
+}
+
 pub struct HttpService {
     pub(crate) router: Router,
     pub(crate) routes: Vec<RouteRt>,
     pub(crate) opts: HttpOptions,
     pub(crate) limits: Limits,
+    /// Per site (by `SiteId::index`).
+    pub(crate) rate_limits: Vec<Option<SiteLimit>>,
+    pub(crate) log_format: LogFormat,
+    /// Log name per route: `host` or `host/path-prefix`.
+    pub(crate) route_names: Vec<String>,
+    /// Origin of the millisecond clock the rate limiters use.
+    pub(crate) epoch: std::time::Instant,
 }
 
 impl HttpService {
@@ -96,7 +113,27 @@ impl HttpService {
         opts.max_head = (config.limits.max_header.0 as usize).max(1024);
         opts.max_body = config.limits.max_body.map(|b| b.0);
         let limits = Limits { max_head_bytes: opts.max_head, ..Limits::default() };
-        Ok(HttpService { router, routes, opts, limits })
+        let rate_limits = config
+            .sites
+            .iter()
+            .map(|site| {
+                site.rate_limit.as_ref().map(|rl| SiteLimit {
+                    limiter: RateLimiter::from_config(rl, opts.threads.max(1)),
+                    key: rl.key.clone(),
+                })
+            })
+            .collect();
+        let route_names = router.route_ids().map(|id| router.site_config(router.site_of(id)).host.clone()).collect();
+        Ok(HttpService {
+            route_names,
+            router,
+            routes,
+            opts,
+            limits,
+            rate_limits,
+            log_format: config.log.format.clone(),
+            epoch: std::time::Instant::now(),
+        })
     }
 
     /// Pools that need health checks (run them on one thread).
@@ -116,10 +153,12 @@ pub struct Worker {
     pub(crate) svc: Arc<HttpService>,
     pub(crate) pickers: Vec<Option<Picker>>,
     pub(crate) idle: IdlePool,
+    pub(crate) log: Option<uniproxy_log::LogHandle>,
 }
 
 impl Worker {
-    pub fn new(svc: Arc<HttpService>, thread_index: usize) -> Worker {
+    /// `log`: this thread's access-log handle, or `None` to disable access logging.
+    pub fn new(svc: Arc<HttpService>, thread_index: usize, log: Option<uniproxy_log::LogHandle>) -> Worker {
         let pickers = svc
             .routes
             .iter()
@@ -129,6 +168,6 @@ impl Worker {
             })
             .collect();
         let idle = IdlePool::new(svc.opts.max_idle_per_server, Duration::from_secs(30));
-        Worker { svc, pickers, idle }
+        Worker { svc, pickers, idle, log }
     }
 }

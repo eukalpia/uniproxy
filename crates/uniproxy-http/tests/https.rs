@@ -28,7 +28,7 @@ fn https_proxy(yaml: &str, names: &[&str]) -> SocketAddr {
     let tls = server_config(Arc::new(store), &[b"http/1.1"]).unwrap();
     let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = l.local_addr().unwrap();
-    rt::spawn(serve_https(LocalAccept::Own(l), Rc::new(Worker::new(Arc::new(svc), 0)), tls));
+    rt::spawn(serve_https(LocalAccept::Own(l), Rc::new(Worker::new(Arc::new(svc), 0, None)), tls));
     addr
 }
 

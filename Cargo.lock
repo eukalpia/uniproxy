@@ -795,6 +795,7 @@ dependencies = [
  "uniproxy-config",
  "uniproxy-core",
  "uniproxy-http",
+ "uniproxy-log",
  "uniproxy-rt",
  "uniproxy-tls",
 ]
@@ -876,8 +877,10 @@ dependencies = [
  "uniproxy-config",
  "uniproxy-core",
  "uniproxy-h1",
+ "uniproxy-log",
  "uniproxy-route",
  "uniproxy-rt",
+ "uniproxy-stick",
  "uniproxy-tls",
 ]
 

@@ -142,7 +142,7 @@ pub fn proxy(yaml: &str, opts: HttpOptions) -> SocketAddr {
     .unwrap();
     let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = l.local_addr().unwrap();
-    let w = Rc::new(Worker::new(Arc::new(svc), 0));
+    let w = Rc::new(Worker::new(Arc::new(svc), 0, None));
     rt::spawn(serve_http(LocalAccept::Own(l), w));
     addr
 }
