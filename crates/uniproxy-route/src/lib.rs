@@ -1,1 +1,189 @@
 //! uniproxy-route
+//! Выбор сайта и маршрута по запросу. Sans-IO: без сети, без времени.
+//!
+//! Схема поиска:
+//! - сайт: `Router::site` — хеш-таблица точных имён и хеш-таблица `*.` шаблонов. Стоимость
+//!   поиска не зависит от числа сайтов (кроме роста самой таблицы, O(1) в среднем);
+//! - маршрут: `Router::route` перебирает маршруты одного сайта по порядку объявления.
+//!   Стоимость ограничена числом маршрутов этого сайта и не зависит от других сайтов.
+//!
+//! Поиск не аллоцирует: имя хоста приводится к нижнему регистру во временный стековый буфер.
+#![forbid(unsafe_code)]
+
+mod host;
+mod matcher;
+mod path;
+
+use std::collections::HashMap;
+
+use uniproxy_config::model::{Action, Config, Route, Site};
+
+pub use path::is_suspicious_path;
+
+/// Индекс сайта в `Router`. Выдаётся только `Router::build`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SiteId(u32);
+
+/// Индекс маршрута, сквозной по всем сайтам. Выдаётся только `Router::build`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RouteId(u32);
+
+/// Доступ к заголовкам запроса. Реализует HTTP-слой.
+///
+/// Контракт: `name` приходит в нижнем регистре; реализация сравнивает имена без учёта
+/// регистра; возвращается первое значение заголовка.
+pub trait HeaderLookup {
+    /// Значение первого заголовка с этим именем или `None`.
+    fn get(&self, name: &[u8]) -> Option<&[u8]>;
+}
+
+/// Вид запроса для сопоставления. Всё в сырых байтах, без декодирования процентов.
+#[derive(Clone, Copy)]
+pub struct RequestView<'a> {
+    /// Метод, например `GET` (регистр важен).
+    pub method: &'a [u8],
+    /// Путь без строки запроса, например `/v1/items`.
+    pub path: &'a [u8],
+    /// Строка запроса без `?`, например `a=1&b`. Пустая, если её нет.
+    pub query: &'a [u8],
+    pub headers: &'a dyn HeaderLookup,
+}
+
+/// Место маршрута: сайт и индекс в его списке `routes`.
+#[derive(Debug, Clone, Copy)]
+struct Slot {
+    site: u32,
+    local: u32,
+}
+
+/// Готовый к поиску роутер. Неизменяемый, `Send + Sync`, строится один раз на загрузку конфига.
+#[derive(Debug)]
+pub struct Router {
+    sites: Vec<Site>,
+    /// Точные имена хостов в нижнем регистре.
+    exact: HashMap<Box<[u8]>, SiteId>,
+    /// Шаблоны `*.example.com`, ключ — суффикс без первой метки (`example.com`).
+    wildcard: HashMap<Box<[u8]>, SiteId>,
+    /// Для сайта: `RouteId` его первого маршрута.
+    route_base: Vec<u32>,
+    /// Для `RouteId`: сайт и индекс маршрута в нём.
+    route_slots: Vec<Slot>,
+}
+
+impl Router {
+    /// Строит роутер из конфига. Конфиг должен пройти `uniproxy_config::from_yaml`.
+    ///
+    /// Имена сайтов приводятся к нижнему регистру. Если два сайта дают одно имя (чего
+    /// `from_yaml` не допускает), побеждает первый.
+    ///
+    /// # Panics
+    /// Если сайтов или маршрутов больше `u32::MAX`.
+    pub fn build(config: &Config) -> Router {
+        let sites = config.sites.clone();
+        let mut exact = HashMap::with_capacity(sites.len());
+        let mut wildcard = HashMap::new();
+        let mut route_base = Vec::with_capacity(sites.len());
+        let mut route_slots = Vec::new();
+
+        for (i, site) in sites.iter().enumerate() {
+            let id = SiteId(u32::try_from(i).expect("слишком много сайтов"));
+            let host = site.host.to_ascii_lowercase();
+            match host.strip_prefix("*.") {
+                Some(suffix) => {
+                    wildcard.entry(suffix.as_bytes().into()).or_insert(id);
+                }
+                None => {
+                    exact.entry(host.as_bytes().into()).or_insert(id);
+                }
+            }
+            route_base.push(u32::try_from(route_slots.len()).expect("слишком много маршрутов"));
+            for local in 0..site.routes.len() {
+                route_slots.push(Slot {
+                    site: id.0,
+                    local: u32::try_from(local).expect("слишком много маршрутов"),
+                });
+            }
+        }
+        // Проверка, что все RouteId помещаются в u32.
+        u32::try_from(route_slots.len()).expect("слишком много маршрутов");
+
+        Router {
+            sites,
+            exact,
+            wildcard,
+            route_base,
+            route_slots,
+        }
+    }
+
+    /// Находит сайт по значению заголовка `Host` или `:authority`.
+    ///
+    /// Порядок: точное имя, затем `*.` шаблон (ровно одна метка). Порт, завершающая точка
+    /// и регистр игнорируются. Имя длиннее 255 байт, пустое или с лишними двоеточиями
+    /// не совпадает ни с чем.
+    pub fn site(&self, host: &[u8]) -> Option<SiteId> {
+        let mut buf = [0u8; host::MAX_HOST_LEN];
+        let name = host::normalize(host, &mut buf)?;
+        if let Some(&id) = self.exact.get(name) {
+            return Some(id);
+        }
+        // `*.example.com` матчит ровно одну метку: `a.example.com`, но не `example.com`
+        // и не `a.b.example.com`. Поэтому кандидат один: суффикс после первой метки.
+        let dot = name.iter().position(|&b| b == b'.')?;
+        if dot == 0 {
+            return None;
+        }
+        let suffix = &name[dot + 1..];
+        if suffix.is_empty() {
+            return None;
+        }
+        self.wildcard.get(suffix).copied()
+    }
+
+    /// Первый маршрут сайта, чьи условия совпали с запросом.
+    ///
+    /// Маршруты проверяются в порядке объявления, побеждает первый совпавший. Это отличается
+    /// от HAProxy, где `use_backend` тоже идёт по порядку, но правила обычно строятся через
+    /// `map` и ACL. Здесь нет приоритета по специфичности: широкий префикс, объявленный
+    /// раньше точного пути, его перекрывает.
+    ///
+    /// Путь, который `is_suspicious_path` считает подозрительным, не совпадает ни с одним
+    /// маршрутом (`None`). HTTP-слой должен отвечать 400 до вызова.
+    /// `None` и для несуществующего сайта.
+    pub fn route(&self, site: SiteId, req: &RequestView<'_>) -> Option<RouteId> {
+        if is_suspicious_path(req.path) {
+            return None;
+        }
+        let s = self.sites.get(site.0 as usize)?;
+        let base = self.route_base[site.0 as usize];
+        s.routes
+            .iter()
+            .position(|r| matcher::route_matches(&r.matcher, req))
+            .map(|i| RouteId(base + i as u32))
+    }
+
+    /// Действие маршрута.
+    ///
+    /// # Panics
+    /// Если `route` выдан другим роутером.
+    pub fn action(&self, route: RouteId) -> &Action {
+        &self.route_config(route).action
+    }
+
+    /// Весь маршрут, включая правила заголовков.
+    ///
+    /// # Panics
+    /// Если `route` выдан другим роутером.
+    pub fn route_config(&self, route: RouteId) -> &Route {
+        let slot = self.route_slots[route.0 as usize];
+        &self.sites[slot.site as usize].routes[slot.local as usize]
+    }
+
+    /// Сайт по `SiteId`.
+    ///
+    /// # Panics
+    /// Если `site` выдан другим роутером.
+    pub fn site_config(&self, site: SiteId) -> &Site {
+        &self.sites[site.0 as usize]
+    }
+}
