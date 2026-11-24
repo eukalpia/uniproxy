@@ -1085,6 +1085,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "uniproxy-rules"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "uniproxy-acl",
+]
+
+[[package]]
 name = "uniproxy-stats"
 version = "0.0.0"
 dependencies = [

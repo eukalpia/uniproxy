@@ -1,0 +1,13 @@
+[package]
+name = "uniproxy-rules"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+uniproxy-acl = { path = "../uniproxy-acl" }
+
+[dev-dependencies]
+proptest = { workspace = true }
