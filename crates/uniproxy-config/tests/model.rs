@@ -1,0 +1,422 @@
+//! Нормализация: короткие формы раскрываются, значения по умолчанию видны в модели,
+//! YAML 1.2 (yes/no/on/off остаются строками там, где ждут строку).
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use uniproxy_config::from_yaml;
+use uniproxy_config::model::*;
+
+fn load(src: &str) -> Config {
+    match from_yaml(src, "config.yaml") {
+        Ok(c) => c,
+        Err(list) => {
+            let lines: Vec<String> = list.iter().map(|e| e.to_string()).collect();
+            panic!("expected Ok, got errors:\n{}", lines.join("\n"));
+        }
+    }
+}
+
+fn name(host: &str, port: u16) -> Address {
+    Address::Name {
+        host: host.into(),
+        port,
+    }
+}
+
+fn default_health() -> HealthCheck {
+    HealthCheck {
+        enabled: true,
+        path: Some("/".into()),
+        every: Duration::from_secs(5),
+        timeout: Duration::from_secs(2),
+        rise: 2,
+        fall: 3,
+    }
+}
+
+fn default_timeouts() -> Timeouts {
+    Timeouts {
+        connect: Duration::from_secs(5),
+        request: Duration::from_secs(30),
+        idle: Duration::from_secs(60),
+    }
+}
+
+fn proxy(route: &Route) -> &Proxy {
+    match &route.action {
+        Action::Proxy(p) => p,
+        other => panic!("expected proxy, got {other:?}"),
+    }
+}
+
+#[test]
+fn shorthand_to_becomes_one_catch_all_route_with_defaults_filled() {
+    let c = load("sites:\n  example.com:\n    to: [10.0.0.1:8080, db:8080]\n");
+    assert_eq!(c.sites.len(), 1);
+    let site = &c.sites[0];
+    assert_eq!(site.host, "example.com");
+    assert_eq!(site.tls, TlsMode::Auto);
+    assert_eq!(site.rate_limit, None);
+    assert_eq!(site.routes.len(), 1);
+    let route = &site.routes[0];
+    assert_eq!(route.matcher.path, PathMatch::Prefix(String::new()));
+    assert!(route.matcher.methods.is_empty());
+    assert!(route.matcher.headers.is_empty());
+    assert!(route.matcher.query.is_empty());
+    assert_eq!(route.headers, HeaderRules::default());
+    let p = proxy(route);
+    assert_eq!(p.balance, Balance::RoundRobin);
+    assert_eq!(p.health, default_health());
+    assert_eq!(p.timeouts, default_timeouts());
+    assert_eq!(
+        p.backends,
+        vec![
+            Backend {
+                addr: Address::Ip("10.0.0.1:8080".parse::<SocketAddr>().unwrap()),
+                weight: 1,
+                backup: false,
+            },
+            Backend {
+                addr: name("db", 8080),
+                weight: 1,
+                backup: false,
+            },
+        ]
+    );
+}
+
+#[test]
+fn minimal_config_has_visible_global_defaults() {
+    let c = load("sites:\n  a.com:\n    to: a:1\n");
+    assert_eq!(
+        c.listen,
+        Listen {
+            http: Address::Any { port: 80 },
+            https: Address::Any { port: 443 },
+        }
+    );
+    assert_eq!(c.tls, GlobalTls { acme_email: None });
+    assert_eq!(
+        c.log,
+        LogConfig {
+            access: AccessLog::Stdout,
+            format: LogFormat::Default,
+        }
+    );
+    assert_eq!(c.limits.max_header, ByteSize(16 * 1024));
+    assert_eq!(c.limits.max_body, None);
+    assert!(c.tcp.is_empty());
+}
+
+#[test]
+fn single_backend_scalar_and_object_forms() {
+    let c = load("sites:\n  a.com:\n    to: a:1\n");
+    assert_eq!(proxy(&c.sites[0].routes[0]).backends.len(), 1);
+
+    let c = load("sites:\n  a.com:\n    to: {addr: a:1, weight: 4, backup: true}\n");
+    assert_eq!(
+        proxy(&c.sites[0].routes[0]).backends,
+        vec![Backend {
+            addr: name("a", 1),
+            weight: 4,
+            backup: true,
+        }]
+    );
+}
+
+#[test]
+fn backend_object_form_with_defaults() {
+    let c = load(
+        "sites:\n  a.com:\n    to:\n      - addr: api2:8080\n        weight: 3\n      - addr: api3:8080\n        backup: true\n",
+    );
+    assert_eq!(
+        proxy(&c.sites[0].routes[0]).backends,
+        vec![
+            Backend {
+                addr: name("api2", 8080),
+                weight: 3,
+                backup: false,
+            },
+            Backend {
+                addr: name("api3", 8080),
+                weight: 1,
+                backup: true,
+            },
+        ]
+    );
+}
+
+#[test]
+fn host_names_are_lowercased_and_wildcards_kept() {
+    let c = load("sites:\n  \"*.Example.COM\":\n    to: a:1\n");
+    assert_eq!(c.sites[0].host, "*.example.com");
+}
+
+#[test]
+fn sites_keep_declaration_order() {
+    let c = load("sites:\n  b.com:\n    to: b:1\n  a.com:\n    to: a:1\n");
+    let hosts: Vec<&str> = c.sites.iter().map(|s| s.host.as_str()).collect();
+    assert_eq!(hosts, vec!["b.com", "a.com"]);
+}
+
+#[test]
+fn path_matchers_exact_and_prefix() {
+    let c = load(
+        "sites:\n  a.com:\n    routes:\n      - path: /v1/*\n        to: a:1\n      - path: /old\n        to: a:1\n      - path: /*\n        to: a:1\n",
+    );
+    let routes = &c.sites[0].routes;
+    assert_eq!(routes[0].matcher.path, PathMatch::Prefix("/v1".into()));
+    assert_eq!(routes[1].matcher.path, PathMatch::Exact("/old".into()));
+    assert_eq!(routes[2].matcher.path, PathMatch::Prefix(String::new()));
+}
+
+#[test]
+fn route_without_path_matches_everything() {
+    let c = load("sites:\n  a.com:\n    routes:\n      - to: a:1\n");
+    assert_eq!(
+        c.sites[0].routes[0].matcher.path,
+        PathMatch::Prefix(String::new())
+    );
+}
+
+#[test]
+fn methods_headers_and_query_matchers() {
+    let c = load(
+        "sites:\n  a.com:\n    routes:\n      - path: /x\n        methods: [GET, POST]\n        header: {x-api-key: \"*\", X-Tenant: acme}\n        query: {v: \"2\", debug: \"*\"}\n        to: a:1\n",
+    );
+    let m = &c.sites[0].routes[0].matcher;
+    assert_eq!(m.methods, vec!["GET".to_string(), "POST".to_string()]);
+    assert_eq!(
+        m.headers,
+        vec![
+            ("x-api-key".to_string(), ValueMatch::Present),
+            ("x-tenant".to_string(), ValueMatch::Exact("acme".into())),
+        ]
+    );
+    assert_eq!(
+        m.query,
+        vec![
+            ("v".to_string(), ValueMatch::Exact("2".into())),
+            ("debug".to_string(), ValueMatch::Present),
+        ]
+    );
+}
+
+#[test]
+fn redirect_defaults_to_302_and_accepts_listed_codes() {
+    let c = load(
+        "sites:\n  a.com:\n    routes:\n      - path: /old/*\n        redirect: {to: \"https://example.com/new\"}\n      - path: /moved\n        redirect:\n          to: \"https://example.com/m\"\n          code: 301\n",
+    );
+    assert_eq!(
+        c.sites[0].routes[0].action,
+        Action::Redirect(Redirect {
+            to: "https://example.com/new".into(),
+            code: 302,
+        })
+    );
+    assert_eq!(
+        c.sites[0].routes[1].action,
+        Action::Redirect(Redirect {
+            to: "https://example.com/m".into(),
+            code: 301,
+        })
+    );
+}
+
+#[test]
+fn balance_variants_parse() {
+    let cases = [
+        ("round-robin", Balance::RoundRobin),
+        ("least-conn", Balance::LeastConn),
+        ("random", Balance::Random),
+        ("source", Balance::Source),
+        ("uri", Balance::Uri),
+        ("first", Balance::First),
+        ("header:X-Id", Balance::Header("x-id".into())),
+    ];
+    for (text, expected) in cases {
+        let src = format!(
+            "sites:\n  a.com:\n    routes:\n      - path: /x\n        balance: {text}\n        to: a:1\n"
+        );
+        assert_eq!(
+            proxy(&load(&src).sites[0].routes[0]).balance,
+            expected,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn health_off_keeps_other_fields_filled() {
+    let c = load(
+        "sites:\n  a.com:\n    routes:\n      - path: /x\n        health: off\n        to: a:1\n",
+    );
+    let h = &proxy(&c.sites[0].routes[0]).health;
+    assert!(!h.enabled);
+    assert_eq!(h.path, Some("/".to_string()));
+    assert_eq!(h.every, Duration::from_secs(5));
+    assert_eq!(h.rise, 2);
+    assert_eq!(h.fall, 3);
+}
+
+#[test]
+fn health_block_overrides_only_given_fields() {
+    let c = load(
+        "sites:\n  a.com:\n    routes:\n      - path: /x\n        health: {path: /healthz, every: 10s, rise: 1}\n        to: a:1\n",
+    );
+    assert_eq!(
+        proxy(&c.sites[0].routes[0]).health,
+        HealthCheck {
+            enabled: true,
+            path: Some("/healthz".into()),
+            every: Duration::from_secs(10),
+            timeout: Duration::from_secs(2),
+            rise: 1,
+            fall: 3,
+        }
+    );
+}
+
+#[test]
+fn timeouts_override_partially() {
+    let c = load(
+        "sites:\n  a.com:\n    routes:\n      - path: /x\n        timeouts: {connect: 1s}\n        to: a:1\n",
+    );
+    assert_eq!(
+        proxy(&c.sites[0].routes[0]).timeouts,
+        Timeouts {
+            connect: Duration::from_secs(1),
+            request: Duration::from_secs(30),
+            idle: Duration::from_secs(60),
+        }
+    );
+}
+
+#[test]
+fn rate_limit_is_parsed_on_site() {
+    let c = load("sites:\n  a.com:\n    rate_limit: 1000/m per header:x-api-key\n    to: a:1\n");
+    assert_eq!(
+        c.sites[0].rate_limit,
+        Some(RateLimit {
+            count: 1000,
+            period: Period::Minute,
+            key: RateKey::Header("x-api-key".into()),
+        })
+    );
+}
+
+#[test]
+fn tls_modes() {
+    let c = load(
+        "sites:\n  a.com:\n    tls: off\n    to: a:1\n  b.com:\n    tls:\n      cert: /etc/ssl/b.pem\n      key: /etc/ssl/b.key\n    to: a:1\n",
+    );
+    assert_eq!(c.sites[0].tls, TlsMode::Off);
+    assert_eq!(
+        c.sites[1].tls,
+        TlsMode::Manual {
+            cert: PathBuf::from("/etc/ssl/b.pem"),
+            key: PathBuf::from("/etc/ssl/b.key"),
+        }
+    );
+}
+
+#[test]
+fn norway_problem_yes_no_on_off_stay_strings_where_strings_are_expected() {
+    // `no` как имя хоста, `no`, `on`, `yes`, `off` как значения заголовков — строки.
+    let c = load(
+        "sites:\n  no:\n    routes:\n      - path: /x\n        headers:\n          set: {x-flag: no, x-on: on, x-yes: yes, x-off: off}\n        to: a:1\n",
+    );
+    assert_eq!(c.sites[0].host, "no");
+    assert_eq!(
+        c.sites[0].routes[0].headers.set,
+        vec![
+            ("x-flag".to_string(), "no".to_string()),
+            ("x-on".to_string(), "on".to_string()),
+            ("x-yes".to_string(), "yes".to_string()),
+            ("x-off".to_string(), "off".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn header_rules_are_parsed_and_names_lowercased() {
+    let c = load(
+        "sites:\n  a.com:\n    routes:\n      - path: /x\n        headers:\n          set: {X-A: b}\n          remove: [Server, X-Debug]\n        to: a:1\n",
+    );
+    assert_eq!(
+        c.sites[0].routes[0].headers,
+        HeaderRules {
+            set: vec![("x-a".into(), "b".into())],
+            remove: vec!["server".into(), "x-debug".into()],
+        }
+    );
+}
+
+#[test]
+fn tcp_listener_defaults() {
+    let c = load("tcp:\n  - listen: \":5432\"\n    to: [db1:5432, db2:5432]\n");
+    assert_eq!(c.tcp.len(), 1);
+    let t = &c.tcp[0];
+    assert_eq!(t.listen, Address::Any { port: 5432 });
+    assert_eq!(t.balance, Balance::RoundRobin);
+    assert_eq!(
+        t.health,
+        HealthCheck {
+            enabled: true,
+            path: None,
+            every: Duration::from_secs(5),
+            timeout: Duration::from_secs(2),
+            rise: 2,
+            fall: 3,
+        }
+    );
+    assert_eq!(
+        t.timeouts,
+        TcpTimeouts {
+            connect: Duration::from_secs(5),
+            idle: Duration::from_secs(60),
+        }
+    );
+    assert_eq!(t.backends.len(), 2);
+}
+
+#[test]
+fn global_sections_are_parsed() {
+    let c = load(
+        "listen: { http: \":8080\", https: \"127.0.0.1:8443\" }\ntls: { acme_email: ops@example.com }\nlog: { access: /var/log/uniproxy.log, format: json }\nlimits: { max_header: 32k, max_body: 10m }\nsites:\n  a.com:\n    to: a:1\n",
+    );
+    assert_eq!(c.listen.http, Address::Any { port: 8080 });
+    assert_eq!(
+        c.listen.https,
+        Address::Ip("127.0.0.1:8443".parse().unwrap())
+    );
+    assert_eq!(c.tls.acme_email.as_deref(), Some("ops@example.com"));
+    assert_eq!(
+        c.log.access,
+        AccessLog::File(PathBuf::from("/var/log/uniproxy.log"))
+    );
+    assert_eq!(c.log.format, LogFormat::Json);
+    assert_eq!(c.limits.max_header, ByteSize(32 * 1024));
+    assert_eq!(c.limits.max_body, Some(ByteSize(10 * 1024 * 1024)));
+}
+
+#[test]
+fn access_log_off_and_stderr() {
+    let c = load("log: { access: off }\nsites:\n  a.com:\n    to: a:1\n");
+    assert_eq!(c.log.access, AccessLog::Off);
+    let c = load("log: { access: stderr }\nsites:\n  a.com:\n    to: a:1\n");
+    assert_eq!(c.log.access, AccessLog::Stderr);
+}
+
+#[test]
+fn quoted_strings_keep_their_text() {
+    let c = load(
+        "sites:\n  a.com:\n    routes:\n      - path: /x\n        headers:\n          set: {x-q: \"12\"}\n        to: a:1\n",
+    );
+    assert_eq!(
+        c.sites[0].routes[0].headers.set,
+        vec![("x-q".to_string(), "12".to_string())]
+    );
+}

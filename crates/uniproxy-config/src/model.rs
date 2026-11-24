@@ -1,0 +1,261 @@
+//! Канонический типизированный конфиг.
+//!
+//! Всё, что здесь лежит, уже нормализовано: сокращения раскрыты, значения по
+//! умолчанию подставлены явно. Поля не `Option` там, где у значения есть
+//! умолчание; `Option` означает «отсутствие» (например, нет ограничения частоты).
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Полный конфиг после разбора и проверки.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    pub listen: Listen,
+    pub tls: GlobalTls,
+    pub log: LogConfig,
+    pub limits: Limits,
+    /// Сайты в порядке объявления в файле.
+    pub sites: Vec<Site>,
+    /// TCP-listener-ы в порядке объявления в файле.
+    pub tcp: Vec<TcpListener>,
+}
+
+/// Адреса HTTP и HTTPS listener-ов. По умолчанию `:80` и `:443`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listen {
+    pub http: Address,
+    pub https: Address,
+}
+
+/// Глобальные настройки TLS.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GlobalTls {
+    /// Почта для ACME. Пока не задана, автоматический HTTPS работает без неё.
+    pub acme_email: Option<String>,
+}
+
+/// Журнал доступа.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogConfig {
+    pub access: AccessLog,
+    pub format: LogFormat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccessLog {
+    Stdout,
+    Stderr,
+    Off,
+    File(PathBuf),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogFormat {
+    Default,
+    Json,
+}
+
+/// Ограничения размеров.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Limits {
+    /// Максимальный размер заголовков запроса. По умолчанию 16k.
+    pub max_header: ByteSize,
+    /// Максимальный размер тела запроса. `None` значит без ограничения.
+    pub max_body: Option<ByteSize>,
+}
+
+/// Размер в байтах (`16k` = 16·1024).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ByteSize(pub u64);
+
+/// Сайт: хост (возможно, с `*.`) и его маршруты.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Site {
+    /// Имя хоста в нижнем регистре, например `example.com` или `*.example.com`.
+    pub host: String,
+    /// По умолчанию `Auto`.
+    pub tls: TlsMode,
+    /// Ограничение частоты запросов. `None` значит без ограничения.
+    pub rate_limit: Option<RateLimit>,
+    /// Маршруты в порядке объявления. Короткая форма `to:` даёт один маршрут `/*`.
+    pub routes: Vec<Route>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TlsMode {
+    /// Сертификат выпускается автоматически (ACME). Режим по умолчанию.
+    Auto,
+    /// Только HTTP для этого сайта.
+    Off,
+    /// Сертификат и ключ из файлов.
+    Manual { cert: PathBuf, key: PathBuf },
+}
+
+/// Маршрут: условия совпадения, действие и правила заголовков.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Route {
+    pub matcher: Matcher,
+    pub action: Action,
+    pub headers: HeaderRules,
+}
+
+/// Условия совпадения. Пустой список значит «любой».
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Matcher {
+    pub path: PathMatch,
+    /// Заглавные имена методов, например `GET`.
+    pub methods: Vec<String>,
+    /// Пары (имя заголовка в нижнем регистре, условие).
+    pub headers: Vec<(String, ValueMatch)>,
+    /// Пары (имя параметра, условие).
+    pub query: Vec<(String, ValueMatch)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathMatch {
+    /// Точное совпадение пути.
+    Exact(String),
+    /// Префикс по границе сегмента: `/v1/*` даёт `Prefix("/v1")`, `/*` даёт `Prefix("")`.
+    Prefix(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValueMatch {
+    /// Значение `*`: параметр или заголовок должен присутствовать.
+    Present,
+    /// Точное значение.
+    Exact(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Проксирование на бэкенды.
+    Proxy(Proxy),
+    /// Ответ редиректом.
+    Redirect(Redirect),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proxy {
+    /// Непустой список бэкендов.
+    pub backends: Vec<Backend>,
+    /// По умолчанию `RoundRobin`.
+    pub balance: Balance,
+    pub health: HealthCheck,
+    pub timeouts: Timeouts,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Redirect {
+    /// Абсолютный адрес `http://` или `https://`.
+    pub to: String,
+    /// Код ответа: 301, 302, 303, 307 или 308. По умолчанию 302.
+    pub code: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Backend {
+    pub addr: Address,
+    /// Вес от 1 до 256, по умолчанию 1.
+    pub weight: u16,
+    /// Резервный бэкенд: берётся только если основные недоступны. По умолчанию `false`.
+    pub backup: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Balance {
+    RoundRobin,
+    LeastConn,
+    Random,
+    Source,
+    Uri,
+    /// `header:<имя>`, имя в нижнем регистре.
+    Header(String),
+    First,
+}
+
+/// Проверки здоровья бэкендов. По умолчанию включены: каждые 5s, таймаут 2s, rise 2, fall 3.
+/// Поля заполнены и тогда, когда проверки выключены (`enabled: false`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HealthCheck {
+    pub enabled: bool,
+    /// Путь HTTP-запроса. Для HTTP по умолчанию `/`, для TCP всегда `None`.
+    pub path: Option<String>,
+    pub every: Duration,
+    pub timeout: Duration,
+    /// Сколько успехов подряд нужно, чтобы бэкенд стал здоровым. Не меньше 1.
+    pub rise: u32,
+    /// Сколько неудач подряд нужно, чтобы бэкенд стал нездоровым. Не меньше 1.
+    pub fall: u32,
+}
+
+/// Таймауты HTTP-маршрута. По умолчанию connect 5s, request 30s, idle 60s.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Timeouts {
+    pub connect: Duration,
+    pub request: Duration,
+    pub idle: Duration,
+}
+
+/// Таймауты TCP-listener-а. По умолчанию connect 5s, idle 60s.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TcpTimeouts {
+    pub connect: Duration,
+    pub idle: Duration,
+}
+
+/// Правила заголовков маршрута.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HeaderRules {
+    /// Пары (имя в нижнем регистре, значение), которые выставляются.
+    pub set: Vec<(String, String)>,
+    /// Имена заголовков, которые удаляются.
+    pub remove: Vec<String>,
+}
+
+/// Ограничение частоты: `N/период per ключ`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RateLimit {
+    pub count: u32,
+    pub period: Period,
+    pub key: RateKey,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Period {
+    Second,
+    Minute,
+    Hour,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RateKey {
+    Ip,
+    /// `header:<имя>`, имя в нижнем регистре.
+    Header(String),
+}
+
+/// TCP-listener: слушает порт и проксирует поток на бэкенды.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TcpListener {
+    pub listen: Address,
+    pub backends: Vec<Backend>,
+    /// Допустимы только `RoundRobin`, `LeastConn`, `Random`, `Source`, `First`.
+    pub balance: Balance,
+    pub health: HealthCheck,
+    pub timeouts: TcpTimeouts,
+}
+
+/// Адрес: `:port`, `host:port`, `[v6]:port`, `unix:/путь`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Address {
+    /// `:port`, все адреса.
+    Any { port: u16 },
+    /// Литеральный IP и порт.
+    Ip(SocketAddr),
+    /// Имя хоста и порт. Допустимо только для бэкендов.
+    Name { host: String, port: u16 },
+    /// Unix-сокет.
+    Unix(PathBuf),
+}

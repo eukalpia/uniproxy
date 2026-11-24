@@ -1,0 +1,10 @@
+# Только TCP: проксирование PostgreSQL без HTTP.
+listen: { http: "127.0.0.1:8080" }
+tcp:
+  - listen: ":5432"
+    to: [db1:5432, db2:5432]
+    timeouts: { connect: 3s, idle: 10m }
+  - listen: "[::1]:6379"
+    balance: source
+    to: [redis:6379]
+    health: { every: 2s, timeout: 500ms, rise: 1, fall: 2 }

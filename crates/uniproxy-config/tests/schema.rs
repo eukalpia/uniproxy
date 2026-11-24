@@ -1,0 +1,502 @@
+//! Правила типизированной схемы и семантической проверки. Каждый кейс содержит один
+//! дефект (кроме отдельного теста на сбор всех ошибок), и ожидается точный текст
+//! `file:line:col: сообщение — подсказка`.
+
+use uniproxy_config::from_yaml;
+
+fn errs(src: &str) -> Vec<String> {
+    match from_yaml(src, "config.yaml") {
+        Ok(_) => Vec::new(),
+        Err(list) => list.iter().map(|e| e.to_string()).collect(),
+    }
+}
+
+/// Проверяет, что ровно одна ошибка совпадает с ожидаемой строкой.
+fn one(src: &str, expected: &str) {
+    assert_eq!(errs(src), vec![expected.to_string()], "source:\n{src}");
+}
+
+const ALLOWED_ROUTE_KEYS: &str =
+    "path, methods, header, query, to, redirect, balance, health, timeouts, headers";
+
+#[test]
+fn unknown_route_key_suggests_nearest_name() {
+    // Пример из спецификации: helth -> health.
+    let src = "sites:\n  api.example.com:\n    routes:\n      - path: /v1/*\n        to: 10.0.0.1:8080\n        helth: {path: /health}\n";
+    one(
+        src,
+        "config.yaml:6:9: неизвестный ключ \"helth\" — может быть, \"health\"?",
+    );
+}
+
+#[test]
+fn unknown_top_level_key_without_near_match_lists_allowed_keys() {
+    let src = "zzz: 1\nsites:\n  a.com:\n    to: a:1\n";
+    one(
+        src,
+        "config.yaml:1:1: неизвестный ключ \"zzz\" — допустимые ключи: listen, tls, log, limits, sites, tcp",
+    );
+}
+
+#[test]
+fn unknown_key_within_two_edits_suggests_sites() {
+    let src = "sitse:\n  a.com:\n    to: a:1\nsites:\n  b.com:\n    to: b:1\n";
+    one(
+        src,
+        "config.yaml:1:1: неизвестный ключ \"sitse\" — может быть, \"sites\"?",
+    );
+}
+
+#[test]
+fn unknown_key_in_manual_tls_suggests_cert() {
+    let src = "sites:\n  example.com:\n    tls:\n      cert: /a.pem\n      key: /b.pem\n      cer: /c.pem\n    to: 10.0.0.1:8080\n";
+    one(
+        src,
+        "config.yaml:6:7: неизвестный ключ \"cer\" — может быть, \"cert\"?",
+    );
+}
+
+#[test]
+fn unknown_timeout_key_suggests_connect() {
+    let src = "sites:\n  example.com:\n    routes:\n      - path: /a\n        to: 10.0.0.1:8080\n        timeouts: {conect: 1s}\n";
+    one(
+        src,
+        "config.yaml:6:20: неизвестный ключ \"conect\" — может быть, \"connect\"?",
+    );
+}
+
+#[test]
+fn route_keys_list_is_in_the_error_hint_when_nothing_is_close() {
+    let src = "sites:\n  example.com:\n    routes:\n      - path: /a\n        to: 10.0.0.1:8080\n        zzzzzz: 1\n";
+    one(
+        src,
+        &format!(
+            "config.yaml:6:9: неизвестный ключ \"zzzzzz\" — допустимые ключи: {ALLOWED_ROUTE_KEYS}"
+        ),
+    );
+}
+
+#[test]
+fn missing_required_key_is_reported_at_the_mapping() {
+    let src = "sites:\n  example.com:\n    to: [{weight: 3}]\n";
+    one(
+        src,
+        "config.yaml:3:10: обязательный ключ \"addr\" отсутствует",
+    );
+}
+
+#[test]
+fn yes_is_not_a_bool() {
+    let src = "sites:\n  example.com:\n    to:\n      - addr: 10.0.0.1:8080\n        backup: yes\n";
+    one(
+        src,
+        "config.yaml:5:17: ожидалось true или false — в YAML 1.2 yes, no, on и off — это строки; используйте true или false",
+    );
+}
+
+#[test]
+fn quoted_bool_is_rejected() {
+    let src =
+        "sites:\n  example.com:\n    to:\n      - addr: 10.0.0.1:8080\n        backup: \"true\"\n";
+    one(src, "config.yaml:5:17: значение должно быть без кавычек");
+}
+
+#[test]
+fn quoted_integer_is_rejected() {
+    let src = "sites:\n  example.com:\n    routes:\n      - path: /old/*\n        redirect:\n          to: \"https://example.com/new\"\n          code: \"301\"\n";
+    one(src, "config.yaml:7:17: значение должно быть без кавычек");
+}
+
+#[test]
+fn address_without_port_is_rejected() {
+    let src = "sites:\n  example.com:\n    to: [10.0.0.1]\n";
+    one(
+        src,
+        "config.yaml:3:10: неверный адрес \"10.0.0.1\" — формат: host:port, [v6]:port, :port или unix:/путь",
+    );
+}
+
+#[test]
+fn port_with_leading_zero_is_rejected() {
+    let src = "sites:\n  example.com:\n    to: [10.0.0.1:08]\n";
+    one(
+        src,
+        "config.yaml:3:10: ведущие нули недопустимы: \"08\" — напишите 8",
+    );
+}
+
+#[test]
+fn backend_weight_out_of_range_is_rejected() {
+    let src = "sites:\n  example.com:\n    to: [{addr: a:1, weight: 300}]\n";
+    one(
+        src,
+        "config.yaml:3:30: вес должен быть от 1 до 256: \"300\"",
+    );
+}
+
+#[test]
+fn health_rise_zero_is_rejected() {
+    let src = "sites:\n  example.com:\n    routes:\n      - path: /a\n        to: 10.0.0.1:8080\n        health: {rise: 0}\n";
+    one(src, "config.yaml:6:24: rise должен быть не меньше 1");
+}
+
+#[test]
+fn redirect_code_must_be_in_the_allowed_set() {
+    let src = "sites:\n  example.com:\n    routes:\n      - path: /old/*\n        redirect:\n          to: \"https://example.com/new\"\n          code: 309\n";
+    one(
+        src,
+        "config.yaml:7:17: код редиректа должен быть одним из 301, 302, 303, 307, 308",
+    );
+}
+
+#[test]
+fn route_with_both_to_and_redirect_is_rejected() {
+    let src = "sites:\n  example.com:\n    routes:\n      - path: /old/*\n        to: 10.0.0.1:8080\n        redirect:\n          to: \"https://example.com/new\"\n";
+    one(
+        src,
+        "config.yaml:4:9: to и redirect нельзя использовать вместе",
+    );
+}
+
+#[test]
+fn route_with_neither_to_nor_redirect_is_rejected() {
+    let src = "sites:\n  example.com:\n    routes:\n      - path: /old/*\n";
+    one(
+        src,
+        "config.yaml:4:9: маршрут должен содержать to или redirect",
+    );
+}
+
+#[test]
+fn site_without_to_or_routes_is_rejected_at_its_host() {
+    let src = "sites:\n  example.com:\n    tls: auto\n";
+    one(src, "config.yaml:2:3: сайт должен содержать to или routes");
+}
+
+#[test]
+fn site_with_to_and_routes_is_rejected() {
+    let src = "sites:\n  example.com:\n    to: 10.0.0.1:8080\n    routes:\n      - path: /a\n        to: 10.0.0.2:8080\n";
+    one(
+        src,
+        "config.yaml:2:3: to и routes нельзя использовать вместе",
+    );
+}
+
+#[test]
+fn duplicate_site_after_normalization_is_rejected() {
+    let src =
+        "sites:\n  example.com:\n    to: 10.0.0.1:8080\n  Example.com:\n    to: 10.0.0.2:8080\n";
+    one(
+        src,
+        "config.yaml:4:3: сайт \"example.com\" уже объявлен — первое объявление: 2:3",
+    );
+}
+
+#[test]
+fn identical_routes_in_one_site_are_rejected() {
+    let src = "sites:\n  example.com:\n    routes:\n      - path: /a\n        to: 10.0.0.1:8080\n      - path: /a\n        to: 10.0.0.1:8080\n";
+    one(
+        src,
+        "config.yaml:6:9: идентичный маршрут уже объявлен в этом сайте — первое объявление: 4:9",
+    );
+}
+
+#[test]
+fn duplicate_backend_address_is_rejected() {
+    let src = "sites:\n  example.com:\n    to: [10.0.0.1:8080, 10.0.0.1:8080]\n";
+    one(
+        src,
+        "config.yaml:3:25: адрес \"10.0.0.1:8080\" уже есть в списке to — первое объявление: 3:10",
+    );
+}
+
+#[test]
+fn empty_to_list_is_rejected() {
+    let src = "sites:\n  example.com:\n    to: []\n";
+    one(src, "config.yaml:3:9: список to пуст");
+}
+
+#[test]
+fn invalid_host_name_is_rejected() {
+    let src = "sites:\n  \"ex ample.com\":\n    to: 10.0.0.1:8080\n";
+    one(
+        src,
+        "config.yaml:2:3: неверное имя хоста \"ex ample.com\" — допустимы буквы, цифры, дефис и точки; шаблон: \"*.example.com\"",
+    );
+}
+
+#[test]
+fn wildcard_not_in_first_label_is_rejected() {
+    let src = "sites:\n  \"a.*.com\":\n    to: 10.0.0.1:8080\n";
+    one(
+        src,
+        "config.yaml:2:3: \"*\" допустим только в начале имени хоста — например \"*.example.com\"",
+    );
+}
+
+#[test]
+fn route_path_must_start_with_slash() {
+    let src =
+        "sites:\n  example.com:\n    routes:\n      - path: v1/*\n        to: 10.0.0.1:8080\n";
+    one(src, "config.yaml:4:15: путь должен начинаться с \"/\"");
+}
+
+#[test]
+fn star_only_allowed_as_last_segment() {
+    let src =
+        "sites:\n  example.com:\n    routes:\n      - path: /a*b\n        to: 10.0.0.1:8080\n";
+    one(
+        src,
+        "config.yaml:4:15: \"*\" допустим только как последний сегмент: /v1/*",
+    );
+}
+
+#[test]
+fn methods_must_be_uppercase() {
+    let src = "sites:\n  example.com:\n    routes:\n      - path: /a\n        methods: [get]\n        to: 10.0.0.1:8080\n";
+    one(
+        src,
+        "config.yaml:5:19: метод должен быть заглавными латинскими буквами: \"get\"",
+    );
+}
+
+#[test]
+fn methods_must_be_a_list() {
+    let src = "sites:\n  example.com:\n    routes:\n      - path: /a\n        methods: GET\n        to: 10.0.0.1:8080\n";
+    one(src, "config.yaml:5:18: ожидался список");
+}
+
+#[test]
+fn invalid_header_name_in_matcher_is_rejected_at_key() {
+    let src = "sites:\n  example.com:\n    routes:\n      - path: /a\n        header: {\"bad name\": x}\n        to: 10.0.0.1:8080\n";
+    one(src, "config.yaml:5:18: неверное имя заголовка \"bad name\"");
+}
+
+#[test]
+fn control_characters_in_header_value_are_rejected() {
+    let src = "sites:\n  example.com:\n    routes:\n      - path: /a\n        to: 10.0.0.1:8080\n        headers:\n          set: {x-a: \"a\\nb\"}\n";
+    one(
+        src,
+        "config.yaml:7:22: значение заголовка содержит недопустимые символы",
+    );
+}
+
+#[test]
+fn invalid_header_name_in_remove_is_rejected() {
+    let src = "sites:\n  example.com:\n    routes:\n      - path: /a\n        to: 10.0.0.1:8080\n        headers:\n          remove: [\"x y\"]\n";
+    one(src, "config.yaml:7:20: неверное имя заголовка \"x y\"");
+}
+
+#[test]
+fn redirect_target_must_be_http_or_https() {
+    let src = "sites:\n  example.com:\n    routes:\n      - path: /old\n        redirect:\n          to: ftp://example.com/new\n";
+    one(
+        src,
+        "config.yaml:6:15: адрес редиректа должен начинаться с http:// или https://",
+    );
+}
+
+#[test]
+fn header_rules_are_rejected_on_redirect_route() {
+    let src = "sites:\n  example.com:\n    routes:\n      - path: /old\n        redirect:\n          to: \"https://example.com/new\"\n        headers:\n          set: {x-a: b}\n";
+    one(
+        src,
+        "config.yaml:7:9: ключ \"headers\" нельзя использовать вместе с redirect",
+    );
+}
+
+#[test]
+fn matcher_style_header_under_headers_is_an_unknown_key() {
+    // Частая ошибка: условие по заголовку написано в блоке правил.
+    let src = "sites:\n  example.com:\n    routes:\n      - path: /a\n        headers: {x-api-key: \"*\"}\n        to: 10.0.0.1:8080\n";
+    one(
+        src,
+        "config.yaml:5:19: неизвестный ключ \"x-api-key\" — допустимые ключи: set, remove",
+    );
+}
+
+#[test]
+fn proxy_keys_are_rejected_on_redirect_route() {
+    let src = "sites:\n  example.com:\n    routes:\n      - path: /old\n        redirect:\n          to: \"https://example.com/new\"\n        balance: first\n";
+    one(
+        src,
+        "config.yaml:7:9: ключ \"balance\" нельзя использовать вместе с redirect",
+    );
+}
+
+#[test]
+fn manual_tls_requires_key() {
+    let src = "sites:\n  example.com:\n    tls: {cert: /a.pem}\n    to: 10.0.0.1:8080\n";
+    one(
+        src,
+        "config.yaml:3:10: обязательный ключ \"key\" отсутствует",
+    );
+}
+
+#[test]
+fn tls_string_must_be_auto_or_off() {
+    let src = "sites:\n  example.com:\n    tls: on\n    to: 10.0.0.1:8080\n";
+    one(
+        src,
+        "config.yaml:3:10: недопустимое значение \"on\" — допустимо: auto, off или блок с полями cert и key",
+    );
+}
+
+#[test]
+fn health_on_is_not_valid() {
+    let src = "sites:\n  example.com:\n    routes:\n      - path: /a\n        to: 10.0.0.1:8080\n        health: on\n";
+    one(
+        src,
+        "config.yaml:6:17: недопустимое значение \"on\" — допустимо: off или блок с полями path, every, timeout, rise, fall",
+    );
+}
+
+#[test]
+fn zero_duration_is_rejected() {
+    let src = "sites:\n  example.com:\n    routes:\n      - path: /a\n        to: 10.0.0.1:8080\n        health: {every: 0s}\n";
+    one(src, "config.yaml:6:25: длительность должна быть больше 0");
+}
+
+#[test]
+fn rate_limit_format_is_checked() {
+    let src = "sites:\n  example.com:\n    rate_limit: 100/s\n    to: 10.0.0.1:8080\n";
+    one(
+        src,
+        "config.yaml:3:17: неверная скорость \"100/s\" — формат: 100/s per ip или 1000/m per header:x-api-key",
+    );
+}
+
+#[test]
+fn http_and_https_ports_must_not_collide() {
+    let src = "listen:\n  http: \":8080\"\n  https: \":8080\"\nsites:\n  example.com:\n    to: 10.0.0.1:8080\n";
+    one(
+        src,
+        "config.yaml:3:10: порт 8080 уже занят — первое объявление: 2:9",
+    );
+}
+
+#[test]
+fn tcp_port_colliding_with_default_http_port_is_rejected() {
+    let src = "tcp:\n  - listen: \":80\"\n    to: 10.0.0.1:5432\nsites:\n  example.com:\n    to: 10.0.0.1:8080\n";
+    one(
+        src,
+        "config.yaml:2:13: порт 80 уже занят — первое объявление: listen.http, значение по умолчанию",
+    );
+}
+
+#[test]
+fn listen_must_be_port_or_ip_not_hostname() {
+    let src = "tcp:\n  - listen: db:5432\n    to: 10.0.0.1:5432\n";
+    one(
+        src,
+        "config.yaml:2:13: адрес listen должен быть :порт или IP:порт",
+    );
+}
+
+#[test]
+fn backend_needs_a_host() {
+    let src = "sites:\n  example.com:\n    to: [\":5432\"]\n";
+    one(src, "config.yaml:3:10: для бэкенда нужен хост: host:port");
+}
+
+#[test]
+fn tcp_rejects_http_only_balance() {
+    let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    balance: uri\n";
+    one(
+        src,
+        "config.yaml:4:14: балансировка \"uri\" недопустима для tcp",
+    );
+}
+
+#[test]
+fn tcp_rejects_redirect_key() {
+    let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    redirect: x\n";
+    one(
+        src,
+        "config.yaml:4:5: неизвестный ключ \"redirect\" — допустимые ключи: listen, to, balance, health, timeouts",
+    );
+}
+
+#[test]
+fn tcp_health_has_no_path() {
+    let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    health: {path: /x}\n";
+    one(
+        src,
+        "config.yaml:4:14: неизвестный ключ \"path\" — допустимые ключи: every, timeout, rise, fall",
+    );
+}
+
+#[test]
+fn block_expected_for_sites() {
+    let src = "sites: abc\n";
+    one(src, "config.yaml:1:8: ожидался блок вида ключ: значение");
+}
+
+#[test]
+fn empty_sites_and_no_tcp_is_rejected_at_root() {
+    one(
+        "sites: {}\n",
+        "config.yaml:1:1: конфиг должен описывать хотя бы один сайт или tcp-listener",
+    );
+}
+
+#[test]
+fn acme_email_is_checked() {
+    let src = "tls:\n  acme_email: ops\nsites:\n  example.com:\n    to: 10.0.0.1:8080\n";
+    one(src, "config.yaml:2:15: неверный email \"ops\"");
+}
+
+#[test]
+fn limits_use_size_units() {
+    let src = "limits:\n  max_header: 16\nsites:\n  example.com:\n    to: 10.0.0.1:8080\n";
+    one(
+        src,
+        "config.yaml:2:15: неверный размер \"16\" — укажите единицу: b, k, m или g, например 16k",
+    );
+}
+
+#[test]
+fn bare_port_in_listen_is_rejected() {
+    let src = "listen:\n  http: 8080\nsites:\n  example.com:\n    to: 10.0.0.1:8080\n";
+    one(
+        src,
+        "config.yaml:2:9: неверный адрес \"8080\" — формат: host:port, [v6]:port, :port или unix:/путь",
+    );
+}
+
+#[test]
+fn unsupported_value_for_scalar_field_is_reported_once() {
+    let src = "sites:\n  example.com:\n    to: [10.0.0.1]\n    rate_limit: 1/x\n  a.com:\n    routes:\n      - path: v1\n        to: a:1\n";
+    assert_eq!(
+        errs(src),
+        vec![
+            "config.yaml:3:10: неверный адрес \"10.0.0.1\" — формат: host:port, [v6]:port, :port или unix:/путь".to_string(),
+            "config.yaml:4:17: неверная скорость \"1/x\" — формат: 100/s per ip или 1000/m per header:x-api-key".to_string(),
+            "config.yaml:7:15: путь должен начинаться с \"/\"".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn two_tcp_listeners_on_the_same_port_collide() {
+    let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n  - listen: \":5432\"\n    to: 10.0.0.2:5432\n";
+    one(
+        src,
+        "config.yaml:4:13: порт 5432 уже занят — первое объявление: 2:13",
+    );
+}
+
+#[test]
+fn different_specific_addresses_on_one_port_do_not_collide() {
+    let src = "tcp:\n  - listen: \"127.0.0.1:5432\"\n    to: 10.0.0.1:5432\n  - listen: \"10.0.0.9:5432\"\n    to: 10.0.0.2:5432\n";
+    assert_eq!(errs(src), Vec::<String>::new());
+}
+
+#[test]
+fn wildcard_address_collides_with_specific_address_on_same_port() {
+    let src = "tcp:\n  - listen: \"127.0.0.1:5432\"\n    to: 10.0.0.1:5432\n  - listen: \"0.0.0.0:5432\"\n    to: 10.0.0.2:5432\n";
+    one(
+        src,
+        "config.yaml:4:13: порт 5432 уже занят — первое объявление: 2:13",
+    );
+}

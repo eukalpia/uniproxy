@@ -1,0 +1,1375 @@
+//! Схема и семантика: дерево узлов → `model::Config`.
+//!
+//! Правила:
+//! - неизвестный ключ — ошибка с подсказкой (расстояние Левенштейна ≤ 2);
+//! - каждый дочерний узел разбирается до того, как родитель решит, что делать дальше,
+//!   поэтому все независимые ошибки собираются, а не только первая;
+//! - значения, которые не удалось разобрать, пропускаются: результат всё равно
+//!   отбрасывается, потому что ошибки есть.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crate::error::{Diags, Pos, first_at};
+use crate::model::*;
+use crate::syntax::{Entry, Kind, Node};
+use crate::value::{self, ValueError};
+
+const ROOT_KEYS: &[&str] = &["listen", "tls", "log", "limits", "sites", "tcp"];
+const LISTEN_KEYS: &[&str] = &["http", "https"];
+const TLS_GLOBAL_KEYS: &[&str] = &["acme_email"];
+const LOG_KEYS: &[&str] = &["access", "format"];
+const LIMITS_KEYS: &[&str] = &["max_header", "max_body"];
+const SITE_KEYS: &[&str] = &["to", "routes", "tls", "rate_limit"];
+const ROUTE_KEYS: &[&str] = &[
+    "path", "methods", "header", "query", "to", "redirect", "balance", "health", "timeouts",
+    "headers",
+];
+const HEADER_RULE_KEYS: &[&str] = &["set", "remove"];
+const REDIRECT_KEYS: &[&str] = &["to", "code"];
+const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup"];
+const HTTP_HEALTH_KEYS: &[&str] = &["path", "every", "timeout", "rise", "fall"];
+const TCP_HEALTH_KEYS: &[&str] = &["every", "timeout", "rise", "fall"];
+const HTTP_TIMEOUT_KEYS: &[&str] = &["connect", "request", "idle"];
+const TCP_TIMEOUT_KEYS: &[&str] = &["connect", "idle"];
+const TCP_KEYS: &[&str] = &["listen", "to", "balance", "health", "timeouts"];
+const MANUAL_TLS_KEYS: &[&str] = &["cert", "key"];
+
+const NULL_MSG: &str = "значение не может быть пустым";
+const NULL_HINT: &str = "удалите ключ или укажите значение";
+const NO_QUOTES_MSG: &str = "значение должно быть без кавычек";
+const BLOCK_MSG: &str = "ожидался блок вида ключ: значение";
+const LIST_MSG: &str = "ожидался список";
+const BOOL_MSG: &str = "ожидалось true или false";
+const BOOL_HINT: &str = "в YAML 1.2 yes, no, on и off — это строки; используйте true или false";
+const WILDCARD_HINT: &str = "например \"*.example.com\"";
+const HOST_HINT: &str = "допустимы буквы, цифры, дефис и точки; шаблон: \"*.example.com\"";
+
+// ---------------------------------------------------------------------------
+// Общие помощники
+// ---------------------------------------------------------------------------
+
+/// Расстояние Левенштейна между двумя ключами.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != *cb);
+            cur[j + 1] = (prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// Узел-блок: пары ключ-значение. Ошибки типа сообщаются здесь.
+fn block<'n>(d: &mut Diags, node: &'n Node) -> Option<&'n [Entry]> {
+    match &node.kind {
+        Kind::Map(entries) => Some(entries),
+        Kind::Invalid => None,
+        Kind::Null => {
+            null_error(d, node);
+            None
+        }
+        Kind::Scalar { .. } | Kind::Seq(_) => {
+            d.err(node.pos, BLOCK_MSG, None);
+            None
+        }
+    }
+}
+
+/// Блок с проверкой ключей: неизвестные ключи дают ошибку с подсказкой.
+fn fields<'n>(d: &mut Diags, node: &'n Node, allowed: &[&str]) -> Option<&'n [Entry]> {
+    let entries = block(d, node)?;
+    for entry in entries {
+        if !allowed.contains(&entry.key.as_str()) {
+            unknown_key(d, entry, allowed);
+        }
+    }
+    Some(entries)
+}
+
+fn unknown_key(d: &mut Diags, entry: &Entry, allowed: &[&str]) {
+    let best = allowed
+        .iter()
+        .map(|a| (edit_distance(&entry.key, a), *a))
+        .min_by_key(|(dist, _)| *dist);
+    let hint = match best {
+        Some((dist, name)) if dist <= 2 => format!("может быть, \"{name}\"?"),
+        _ => format!("допустимые ключи: {}", allowed.join(", ")),
+    };
+    d.err(
+        entry.key_pos,
+        format!("неизвестный ключ \"{}\"", entry.key),
+        Some(hint),
+    );
+}
+
+fn get<'n>(entries: &'n [Entry], key: &str) -> Option<&'n Entry> {
+    entries.iter().find(|e| e.key == key)
+}
+
+/// Обязательный ключ. Ошибка ставится на блок-родитель.
+fn required<'n>(d: &mut Diags, entries: &'n [Entry], parent: Pos, key: &str) -> Option<&'n Node> {
+    match get(entries, key) {
+        Some(e) => Some(&e.value),
+        None => {
+            d.err(
+                parent,
+                format!("обязательный ключ \"{key}\" отсутствует"),
+                None,
+            );
+            None
+        }
+    }
+}
+
+fn null_error(d: &mut Diags, node: &Node) {
+    d.err(node.pos, NULL_MSG, Some(NULL_HINT.into()));
+}
+
+/// Скаляр любого стиля. `msg` — текст ошибки для блока или списка.
+fn scalar<'n>(d: &mut Diags, node: &'n Node, msg: &str) -> Option<(&'n str, bool)> {
+    match &node.kind {
+        Kind::Scalar { text, quoted } => Some((text.as_str(), *quoted)),
+        Kind::Null => {
+            null_error(d, node);
+            None
+        }
+        Kind::Invalid => None,
+        Kind::Seq(_) | Kind::Map(_) => {
+            d.err(node.pos, msg, None);
+            None
+        }
+    }
+}
+
+/// Строка любого стиля.
+fn text<'n>(d: &mut Diags, node: &'n Node) -> Option<&'n str> {
+    scalar(d, node, "ожидалась строка").map(|(t, _)| t)
+}
+
+/// Значение, которое должно быть без кавычек: `true`, числа.
+fn plain<'n>(d: &mut Diags, node: &'n Node, msg: &str) -> Option<&'n str> {
+    let (t, quoted) = scalar(d, node, msg)?;
+    if quoted {
+        d.err(node.pos, NO_QUOTES_MSG, None);
+        return None;
+    }
+    Some(t)
+}
+
+/// Строка, которую разбирает функция из модуля `value` (или своя).
+fn typed<T>(
+    d: &mut Diags,
+    node: &Node,
+    parse: impl Fn(&str) -> Result<T, ValueError>,
+) -> Option<T> {
+    let t = text(d, node)?;
+    report(d, node.pos, parse(t))
+}
+
+/// Значение без кавычек, которое разбирает функция.
+fn plain_typed<T>(
+    d: &mut Diags,
+    node: &Node,
+    msg: &str,
+    parse: impl Fn(&str) -> Result<T, ValueError>,
+) -> Option<T> {
+    let t = plain(d, node, msg)?;
+    report(d, node.pos, parse(t))
+}
+
+fn report<T>(d: &mut Diags, pos: Pos, r: Result<T, ValueError>) -> Option<T> {
+    match r {
+        Ok(v) => Some(v),
+        Err(e) => {
+            d.err(pos, e.message, e.hint);
+            None
+        }
+    }
+}
+
+fn bool_value(d: &mut Diags, node: &Node) -> Option<bool> {
+    let t = plain(d, node, BOOL_MSG)?;
+    match t {
+        "true" => Some(true),
+        "false" => Some(false),
+        "yes" | "Yes" | "YES" | "no" | "No" | "NO" | "on" | "On" | "ON" | "off" | "Off" | "OFF"
+        | "y" | "Y" | "n" | "N" => {
+            d.err(node.pos, BOOL_MSG, Some(BOOL_HINT.into()));
+            None
+        }
+        _ => {
+            d.err(node.pos, BOOL_MSG, None);
+            None
+        }
+    }
+}
+
+/// Целое число без знака, без ведущих нулей.
+fn parse_count(s: &str) -> Result<u64, ValueError> {
+    let not_int = || ValueError {
+        message: "ожидалось целое число".into(),
+        hint: None,
+    };
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(not_int());
+    }
+    if s.len() > 1 && s.starts_with('0') {
+        return Err(ValueError {
+            message: format!("ведущие нули недопустимы: \"{s}\""),
+            hint: Some(format!("напишите {}", s.trim_start_matches('0'))),
+        });
+    }
+    s.parse::<u64>().map_err(|_| ValueError {
+        message: format!("число слишком большое: \"{s}\""),
+        hint: None,
+    })
+}
+
+fn validate_email(s: &str) -> Result<String, ValueError> {
+    let ok = match s.split_once('@') {
+        Some((local, domain)) => {
+            !local.is_empty()
+                && !domain.contains('@')
+                && domain.contains('.')
+                && !domain.starts_with('.')
+                && !domain.ends_with('.')
+                && !s.chars().any(char::is_whitespace)
+        }
+        None => false,
+    };
+    if ok {
+        Ok(s.to_string())
+    } else {
+        Err(ValueError {
+            message: format!("неверный email \"{s}\""),
+            hint: None,
+        })
+    }
+}
+
+fn path_text(d: &mut Diags, node: &Node) -> Option<PathBuf> {
+    let t = text(d, node)?;
+    if t.is_empty() || t.contains('\0') {
+        d.err(node.pos, "путь не может быть пустым", None);
+        return None;
+    }
+    Some(PathBuf::from(t))
+}
+
+fn is_wildcard(addr: &Address) -> bool {
+    match addr {
+        Address::Any { .. } => true,
+        Address::Ip(sa) => sa.ip().is_unspecified(),
+        _ => false,
+    }
+}
+
+fn port_of(addr: &Address) -> Option<u16> {
+    match addr {
+        Address::Any { port } | Address::Name { port, .. } => Some(*port),
+        Address::Ip(sa) => Some(sa.port()),
+        Address::Unix(_) => None,
+    }
+}
+
+/// Два listener-а конфликтуют, если порты совпадают, а адреса пересекаются:
+/// один из них — подстановочный или адреса равны.
+fn listeners_conflict(a: &Address, b: &Address) -> bool {
+    match (port_of(a), port_of(b)) {
+        (Some(pa), Some(pb)) if pa == pb => is_wildcard(a) || is_wildcard(b) || a == b,
+        _ => false,
+    }
+}
+
+fn default_http_health() -> HealthCheck {
+    HealthCheck {
+        enabled: true,
+        path: Some("/".into()),
+        every: Duration::from_secs(5),
+        timeout: Duration::from_secs(2),
+        rise: 2,
+        fall: 3,
+    }
+}
+
+fn default_tcp_health() -> HealthCheck {
+    HealthCheck {
+        path: None,
+        ..default_http_health()
+    }
+}
+
+fn default_timeouts() -> Timeouts {
+    Timeouts {
+        connect: Duration::from_secs(5),
+        request: Duration::from_secs(30),
+        idle: Duration::from_secs(60),
+    }
+}
+
+fn default_tcp_timeouts() -> TcpTimeouts {
+    TcpTimeouts {
+        connect: Duration::from_secs(5),
+        idle: Duration::from_secs(60),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Верхний уровень
+// ---------------------------------------------------------------------------
+
+/// Слушатель для проверки конфликтов портов.
+#[derive(Clone)]
+struct Listener {
+    addr: Address,
+    /// `None` значит значение по умолчанию.
+    pos: Option<Pos>,
+    /// Для значений по умолчанию: имя ключа, например `listen.http`.
+    default_label: Option<&'static str>,
+}
+
+impl Listener {
+    fn origin(&self) -> String {
+        match (self.pos, self.default_label) {
+            (Some(p), _) => first_at(p),
+            (None, Some(label)) => format!("первое объявление: {label}, значение по умолчанию"),
+            (None, None) => String::new(),
+        }
+    }
+}
+
+/// Разбирает корень. Возвращает `None` только при ошибках (они уже записаны).
+pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
+    let entries = fields(d, root, ROOT_KEYS)?;
+
+    let listen_pos = get(entries, "listen").map_or(root.pos, |e| e.value.pos);
+    let (http, https) = match get(entries, "listen") {
+        Some(e) => decode_listen(d, &e.value),
+        None => (Some(default_http()), Some(default_https())),
+    };
+
+    let tls = match get(entries, "tls") {
+        Some(e) => decode_global_tls(d, &e.value),
+        None => Some(GlobalTls::default()),
+    };
+    let log = match get(entries, "log") {
+        Some(e) => decode_log(d, &e.value),
+        None => Some(LogConfig {
+            access: AccessLog::Stdout,
+            format: LogFormat::Default,
+        }),
+    };
+    let limits = match get(entries, "limits") {
+        Some(e) => decode_limits(d, &e.value),
+        None => Some(Limits {
+            max_header: ByteSize(16 * 1024),
+            max_body: None,
+        }),
+    };
+
+    let sites_entry = get(entries, "sites");
+    let sites = match sites_entry {
+        Some(e) => decode_sites(d, &e.value),
+        None => Vec::new(),
+    };
+    let tcp_entry = get(entries, "tcp");
+    let tcp = match tcp_entry {
+        Some(e) => decode_tcp_list(d, &e.value),
+        None => Vec::new(),
+    };
+
+    // Порядок проверки: http, https, затем tcp в порядке объявления.
+    let mut listeners: Vec<(Listener, Pos)> = Vec::new();
+    if let Some(h) = &http {
+        listeners.push((h.clone(), listen_pos));
+    }
+    if let Some(s) = &https {
+        listeners.push((s.clone(), listen_pos));
+    }
+    for (t, pos) in &tcp {
+        listeners.push((
+            Listener {
+                addr: t.listen.clone(),
+                pos: Some(*pos),
+                default_label: None,
+            },
+            *pos,
+        ));
+    }
+    check_listener_conflicts(&listeners, d);
+
+    // Пустой конфиг: нет ни сайтов, ни TCP. Смотрим на исходный текст, а не на результат,
+    // чтобы не плодить вторичные ошибки.
+    let sites_given = match sites_entry {
+        None => false,
+        Some(e) => {
+            e.value.had_invalid_keys || !matches!(&e.value.kind, Kind::Map(v) if v.is_empty())
+        }
+    };
+    let tcp_given = match tcp_entry {
+        None => false,
+        Some(e) => !matches!(&e.value.kind, Kind::Seq(v) if v.is_empty()),
+    };
+    if !sites_given && !tcp_given {
+        d.err(
+            root.pos,
+            "конфиг должен описывать хотя бы один сайт или tcp-listener",
+            None,
+        );
+    }
+
+    let (tls, log, limits) = (tls?, log?, limits?);
+    let (http, https) = (http?, https?);
+    Some(Config {
+        listen: Listen {
+            http: http.addr,
+            https: https.addr,
+        },
+        tls,
+        log,
+        limits,
+        sites,
+        tcp: tcp.into_iter().map(|(t, _)| t).collect(),
+    })
+}
+
+fn default_http() -> Listener {
+    Listener {
+        addr: Address::Any { port: 80 },
+        pos: None,
+        default_label: Some("listen.http"),
+    }
+}
+
+fn default_https() -> Listener {
+    Listener {
+        addr: Address::Any { port: 443 },
+        pos: None,
+        default_label: Some("listen.https"),
+    }
+}
+
+fn check_listener_conflicts(listeners: &[(Listener, Pos)], d: &mut Diags) {
+    for i in 0..listeners.len() {
+        for j in 0..i {
+            let (earlier, _) = &listeners[j];
+            let (later, fallback) = &listeners[i];
+            if listeners_conflict(&earlier.addr, &later.addr) {
+                let port = port_of(&later.addr).unwrap_or(0);
+                let pos = later.pos.unwrap_or(*fallback);
+                d.err(
+                    pos,
+                    format!("порт {port} уже занят"),
+                    Some(earlier.origin()),
+                );
+                break;
+            }
+        }
+    }
+}
+
+/// Адреса `listen.http` и `listen.https`. Каждый может не разобраться (`None`).
+fn decode_listen(d: &mut Diags, node: &Node) -> (Option<Listener>, Option<Listener>) {
+    let Some(entries) = fields(d, node, LISTEN_KEYS) else {
+        return (None, None);
+    };
+    let http = match get(entries, "http") {
+        Some(e) => decode_listen_addr(d, &e.value).map(|addr| Listener {
+            addr,
+            pos: Some(e.value.pos),
+            default_label: None,
+        }),
+        None => Some(default_http()),
+    };
+    let https = match get(entries, "https") {
+        Some(e) => decode_listen_addr(d, &e.value).map(|addr| Listener {
+            addr,
+            pos: Some(e.value.pos),
+            default_label: None,
+        }),
+        None => Some(default_https()),
+    };
+    (http, https)
+}
+
+fn decode_listen_addr(d: &mut Diags, node: &Node) -> Option<Address> {
+    let addr = typed(d, node, value::parse_address)?;
+    if let Address::Name { .. } = addr {
+        d.err(node.pos, "адрес listen должен быть :порт или IP:порт", None);
+        return None;
+    }
+    Some(addr)
+}
+
+fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls> {
+    let entries = fields(d, node, TLS_GLOBAL_KEYS)?;
+    let acme_email = match get(entries, "acme_email") {
+        Some(e) => Some(typed(d, &e.value, validate_email)?),
+        None => None,
+    };
+    Some(GlobalTls { acme_email })
+}
+
+fn decode_log(d: &mut Diags, node: &Node) -> Option<LogConfig> {
+    let entries = fields(d, node, LOG_KEYS)?;
+    let access = match get(entries, "access") {
+        Some(e) => {
+            let t = text(d, &e.value);
+            match t {
+                Some("stdout") => Some(AccessLog::Stdout),
+                Some("stderr") => Some(AccessLog::Stderr),
+                Some("off") => Some(AccessLog::Off),
+                Some("") | None => {
+                    if t.is_some() {
+                        d.err(e.value.pos, "путь не может быть пустым", None);
+                    }
+                    None
+                }
+                Some(path) => Some(AccessLog::File(PathBuf::from(path))),
+            }
+        }
+        None => Some(AccessLog::Stdout),
+    };
+    let format = match get(entries, "format") {
+        Some(e) => match text(d, &e.value) {
+            Some("default") => Some(LogFormat::Default),
+            Some("json") => Some(LogFormat::Json),
+            Some(other) => {
+                d.err(
+                    e.value.pos,
+                    format!("недопустимое значение \"{other}\""),
+                    Some("допустимо: default, json".into()),
+                );
+                None
+            }
+            None => None,
+        },
+        None => Some(LogFormat::Default),
+    };
+    Some(LogConfig {
+        access: access?,
+        format: format?,
+    })
+}
+
+fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
+    let entries = fields(d, node, LIMITS_KEYS)?;
+    let max_header = match get(entries, "max_header") {
+        Some(e) => typed(d, &e.value, value::parse_size),
+        None => Some(ByteSize(16 * 1024)),
+    };
+    let max_body = match get(entries, "max_body") {
+        Some(e) => typed(d, &e.value, value::parse_size).map(Some),
+        None => Some(None),
+    };
+    Some(Limits {
+        max_header: max_header?,
+        max_body: max_body?,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Сайты и маршруты
+// ---------------------------------------------------------------------------
+
+/// Приводит имя хоста к нижнему регистру и проверяет шаблон.
+fn normalize_host(raw: &str) -> Result<String, ValueError> {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains('*') {
+        let rest = lower.strip_prefix("*.").unwrap_or("");
+        if lower.starts_with("*.") && !rest.contains('*') && value::is_host_name(rest) {
+            return Ok(lower);
+        }
+        return Err(ValueError {
+            message: "\"*\" допустим только в начале имени хоста".into(),
+            hint: Some(WILDCARD_HINT.into()),
+        });
+    }
+    if value::is_host_name(&lower) {
+        Ok(lower)
+    } else {
+        Err(ValueError {
+            message: format!("неверное имя хоста \"{raw}\""),
+            hint: Some(HOST_HINT.into()),
+        })
+    }
+}
+
+fn decode_sites(d: &mut Diags, node: &Node) -> Vec<Site> {
+    let Some(entries) = block(d, node) else {
+        return Vec::new();
+    };
+    let mut seen: HashMap<String, Pos> = HashMap::new();
+    let mut sites = Vec::new();
+    for entry in entries {
+        let host = match normalize_host(&entry.key) {
+            Ok(h) => h,
+            Err(e) => {
+                d.err(entry.key_pos, e.message, e.hint);
+                continue;
+            }
+        };
+        if let Some(first) = seen.get(&host) {
+            d.err(
+                entry.key_pos,
+                format!("сайт \"{host}\" уже объявлен"),
+                Some(first_at(*first)),
+            );
+            continue;
+        }
+        seen.insert(host.clone(), entry.key_pos);
+        if let Some(site) = decode_site(d, host, entry.key_pos, &entry.value) {
+            sites.push(site);
+        }
+    }
+    sites
+}
+
+fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option<Site> {
+    let entries = fields(d, node, SITE_KEYS)?;
+    let to = get(entries, "to");
+    let routes_entry = get(entries, "routes");
+    match (to, routes_entry) {
+        (Some(_), Some(_)) => {
+            d.err(key_pos, "to и routes нельзя использовать вместе", None);
+        }
+        (None, None) => {
+            d.err(key_pos, "сайт должен содержать to или routes", None);
+        }
+        _ => {}
+    }
+
+    let tls = match get(entries, "tls") {
+        Some(e) => decode_tls(d, &e.value),
+        None => Some(TlsMode::Auto),
+    };
+    let rate_limit = match get(entries, "rate_limit") {
+        Some(e) => typed(d, &e.value, value::parse_rate).map(Some),
+        None => Some(None),
+    };
+    let routes = match (to, routes_entry) {
+        (Some(t), None) => decode_backends(d, &t.value).map(|backends| {
+            vec![Route {
+                matcher: Matcher {
+                    path: PathMatch::Prefix(String::new()),
+                    methods: Vec::new(),
+                    headers: Vec::new(),
+                    query: Vec::new(),
+                },
+                action: Action::Proxy(Proxy {
+                    backends,
+                    balance: Balance::RoundRobin,
+                    health: default_http_health(),
+                    timeouts: default_timeouts(),
+                }),
+                headers: HeaderRules::default(),
+            }]
+        }),
+        (None, Some(r)) => decode_routes(d, &r.value),
+        _ => None,
+    };
+    Some(Site {
+        host,
+        tls: tls?,
+        rate_limit: rate_limit?,
+        routes: routes?,
+    })
+}
+
+fn decode_tls(d: &mut Diags, node: &Node) -> Option<TlsMode> {
+    match &node.kind {
+        Kind::Scalar { text, .. } => match text.as_str() {
+            "auto" => Some(TlsMode::Auto),
+            "off" => Some(TlsMode::Off),
+            other => {
+                d.err(
+                    node.pos,
+                    format!("недопустимое значение \"{other}\""),
+                    Some("допустимо: auto, off или блок с полями cert и key".into()),
+                );
+                None
+            }
+        },
+        Kind::Map(_) => {
+            let entries = fields(d, node, MANUAL_TLS_KEYS)?;
+            let cert_node = required(d, entries, node.pos, "cert");
+            let key_node = required(d, entries, node.pos, "key");
+            let cert = cert_node.and_then(|n| path_text(d, n));
+            let key = key_node.and_then(|n| path_text(d, n));
+            Some(TlsMode::Manual {
+                cert: cert?,
+                key: key?,
+            })
+        }
+        Kind::Null => {
+            null_error(d, node);
+            None
+        }
+        Kind::Invalid => None,
+        Kind::Seq(_) => {
+            d.err(
+                node.pos,
+                "недопустимое значение",
+                Some("допустимо: auto, off или блок с полями cert и key".into()),
+            );
+            None
+        }
+    }
+}
+
+fn decode_routes(d: &mut Diags, node: &Node) -> Option<Vec<Route>> {
+    let items = match &node.kind {
+        Kind::Seq(items) => items,
+        Kind::Invalid => return None,
+        Kind::Null => {
+            null_error(d, node);
+            return None;
+        }
+        Kind::Scalar { .. } | Kind::Map(_) => {
+            d.err(node.pos, LIST_MSG, None);
+            return None;
+        }
+    };
+    if items.is_empty() {
+        d.err(node.pos, "список routes пуст", None);
+        return None;
+    }
+    let mut routes: Vec<(Route, Pos)> = Vec::new();
+    for item in items {
+        let Some((route, pos)) = decode_route(d, item) else {
+            continue;
+        };
+        if let Some((_, first)) = routes.iter().find(|(r, _)| *r == route) {
+            d.err(
+                pos,
+                "идентичный маршрут уже объявлен в этом сайте",
+                Some(first_at(*first)),
+            );
+            continue;
+        }
+        routes.push((route, pos));
+    }
+    Some(routes.into_iter().map(|(r, _)| r).collect())
+}
+
+fn decode_route(d: &mut Diags, node: &Node) -> Option<(Route, Pos)> {
+    let entries = fields(d, node, ROUTE_KEYS)?;
+    let pos = node.pos;
+    let to = get(entries, "to");
+    let redirect = get(entries, "redirect");
+    match (to, redirect) {
+        (Some(_), Some(_)) => {
+            d.err(pos, "to и redirect нельзя использовать вместе", None);
+            return None;
+        }
+        (None, None) => {
+            d.err(pos, "маршрут должен содержать to или redirect", None);
+            return None;
+        }
+        _ => {}
+    }
+
+    let path = match get(entries, "path") {
+        Some(e) => decode_path(d, &e.value),
+        None => Some(PathMatch::Prefix(String::new())),
+    };
+    let methods = match get(entries, "methods") {
+        Some(e) => decode_methods(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let headers = decode_matchers(d, get(entries, "header"), true);
+    let query = decode_matchers(d, get(entries, "query"), false);
+
+    let action = match redirect {
+        Some(r) => {
+            for key in ["balance", "health", "timeouts", "headers"] {
+                if let Some(e) = get(entries, key) {
+                    d.err(
+                        e.key_pos,
+                        format!("ключ \"{key}\" нельзя использовать вместе с redirect"),
+                        None,
+                    );
+                }
+            }
+            decode_redirect(d, &r.value).map(Action::Redirect)
+        }
+        None => decode_proxy(d, entries, to?),
+    };
+
+    let rules = match (redirect, get(entries, "headers")) {
+        (None, Some(e)) => decode_header_rules(d, &e.value),
+        _ => Some(HeaderRules::default()),
+    };
+
+    Some((
+        Route {
+            matcher: Matcher {
+                path: path?,
+                methods: methods?,
+                headers: headers?,
+                query: query?,
+            },
+            action: action?,
+            headers: rules?,
+        },
+        pos,
+    ))
+}
+
+fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry) -> Option<Action> {
+    let backends = decode_backends(d, &to.value);
+    let balance = match get(entries, "balance") {
+        Some(e) => plain_or_text_balance(d, &e.value),
+        None => Some(Balance::RoundRobin),
+    };
+    let health = match get(entries, "health") {
+        Some(e) => decode_health(d, &e.value, false),
+        None => Some(default_http_health()),
+    };
+    let timeouts = match get(entries, "timeouts") {
+        Some(e) => decode_http_timeouts(d, &e.value),
+        None => Some(default_timeouts()),
+    };
+    Some(Action::Proxy(Proxy {
+        backends: backends?,
+        balance: balance?,
+        health: health?,
+        timeouts: timeouts?,
+    }))
+}
+
+fn plain_or_text_balance(d: &mut Diags, node: &Node) -> Option<Balance> {
+    typed(d, node, value::parse_balance)
+}
+
+fn decode_path(d: &mut Diags, node: &Node) -> Option<PathMatch> {
+    let p = text(d, node)?;
+    if !p.starts_with('/') {
+        d.err(node.pos, "путь должен начинаться с \"/\"", None);
+        return None;
+    }
+    if p.chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '?' || c == '#')
+    {
+        d.err(
+            node.pos,
+            format!("недопустимые символы в пути: \"{p}\""),
+            None,
+        );
+        return None;
+    }
+    let stars = p.matches('*').count();
+    if stars == 0 {
+        return Some(PathMatch::Exact(p.to_string()));
+    }
+    if stars == 1 && p.ends_with("/*") {
+        return Some(PathMatch::Prefix(p[..p.len() - 2].to_string()));
+    }
+    d.err(
+        node.pos,
+        "\"*\" допустим только как последний сегмент: /v1/*",
+        None,
+    );
+    None
+}
+
+fn decode_methods(d: &mut Diags, node: &Node) -> Option<Vec<String>> {
+    let items = match &node.kind {
+        Kind::Seq(items) => items,
+        Kind::Invalid => return None,
+        Kind::Null => {
+            null_error(d, node);
+            return None;
+        }
+        Kind::Scalar { .. } | Kind::Map(_) => {
+            d.err(node.pos, LIST_MSG, None);
+            return None;
+        }
+    };
+    if items.is_empty() {
+        d.err(node.pos, "список methods пуст", None);
+        return None;
+    }
+    let mut out = Vec::new();
+    for item in items {
+        let Some(m) = text(d, item) else { continue };
+        if !m.is_empty() && m.bytes().all(|b| b.is_ascii_uppercase()) {
+            out.push(m.to_string());
+        } else {
+            d.err(
+                item.pos,
+                format!("метод должен быть заглавными латинскими буквами: \"{m}\""),
+                None,
+            );
+        }
+    }
+    Some(out)
+}
+
+/// Условия по заголовкам (`header`) или параметрам (`query`). `*` — наличие, иначе точное значение.
+fn decode_matchers(
+    d: &mut Diags,
+    entry: Option<&Entry>,
+    is_header: bool,
+) -> Option<Vec<(String, ValueMatch)>> {
+    let Some(entry) = entry else {
+        return Some(Vec::new());
+    };
+    let entries = block(d, &entry.value)?;
+    let mut out: Vec<(String, ValueMatch)> = Vec::new();
+    let mut seen: HashMap<String, Pos> = HashMap::new();
+    for e in entries {
+        let name = if is_header {
+            match value::header_name(&e.key) {
+                Ok(n) => n,
+                Err(err) => {
+                    d.err(e.key_pos, err.message, err.hint);
+                    continue;
+                }
+            }
+        } else {
+            if e.key.is_empty()
+                || e.key
+                    .chars()
+                    .any(|c| c.is_whitespace() || c == '=' || c == '&')
+            {
+                d.err(
+                    e.key_pos,
+                    format!("неверное имя параметра \"{}\"", e.key),
+                    None,
+                );
+                continue;
+            }
+            e.key.clone()
+        };
+        if let Some(first) = seen.get(&name) {
+            d.err(
+                e.key_pos,
+                format!("\"{name}\" уже указан"),
+                Some(first_at(*first)),
+            );
+            continue;
+        }
+        seen.insert(name.clone(), e.key_pos);
+        let Some(v) = text(d, &e.value) else { continue };
+        let vm = if v == "*" {
+            ValueMatch::Present
+        } else {
+            ValueMatch::Exact(v.to_string())
+        };
+        out.push((name, vm));
+    }
+    Some(out)
+}
+
+fn decode_header_rules(d: &mut Diags, node: &Node) -> Option<HeaderRules> {
+    let entries = fields(d, node, HEADER_RULE_KEYS)?;
+    let mut rules = HeaderRules::default();
+    if let Some(e) = get(entries, "set") {
+        let pairs = block(d, &e.value);
+        for pair in pairs.unwrap_or(&[]) {
+            let name = match value::header_name(&pair.key) {
+                Ok(n) => n,
+                Err(err) => {
+                    d.err(pair.key_pos, err.message, err.hint);
+                    continue;
+                }
+            };
+            let Some(v) = text(d, &pair.value) else {
+                continue;
+            };
+            if v.chars().any(char::is_control) {
+                d.err(
+                    pair.value.pos,
+                    "значение заголовка содержит недопустимые символы",
+                    None,
+                );
+                continue;
+            }
+            rules.set.push((name, v.to_string()));
+        }
+    }
+    if let Some(e) = get(entries, "remove") {
+        match &e.value.kind {
+            Kind::Seq(items) => {
+                for item in items {
+                    let Some(n) = text(d, item) else { continue };
+                    match value::header_name(n) {
+                        Ok(name) => rules.remove.push(name),
+                        Err(err) => d.err(item.pos, err.message, err.hint),
+                    }
+                }
+            }
+            Kind::Invalid => {}
+            Kind::Null => null_error(d, &e.value),
+            _ => d.err(e.value.pos, LIST_MSG, None),
+        }
+    }
+    Some(rules)
+}
+
+fn decode_redirect(d: &mut Diags, node: &Node) -> Option<Redirect> {
+    let entries = fields(d, node, REDIRECT_KEYS)?;
+    let to = match required(d, entries, node.pos, "to") {
+        Some(n) => {
+            let t = text(d, n);
+            match t {
+                Some(url) if is_http_url(url) => Some(url.to_string()),
+                Some(_) => {
+                    d.err(
+                        n.pos,
+                        "адрес редиректа должен начинаться с http:// или https://",
+                        None,
+                    );
+                    None
+                }
+                None => None,
+            }
+        }
+        None => None,
+    };
+    let code = match get(entries, "code") {
+        Some(e) => plain_typed(d, &e.value, "ожидалось целое число", parse_redirect_code),
+        None => Some(302),
+    };
+    Some(Redirect {
+        to: to?,
+        code: code?,
+    })
+}
+
+fn is_http_url(s: &str) -> bool {
+    let rest = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"));
+    match rest {
+        Some(r) => !r.is_empty() && !s.chars().any(char::is_whitespace),
+        None => false,
+    }
+}
+
+fn parse_redirect_code(s: &str) -> Result<u16, ValueError> {
+    let n = parse_count(s)?;
+    match n {
+        301 | 302 | 303 | 307 | 308 => Ok(n as u16),
+        _ => Err(ValueError {
+            message: "код редиректа должен быть одним из 301, 302, 303, 307, 308".into(),
+            hint: None,
+        }),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Бэкенды и проверки здоровья
+// ---------------------------------------------------------------------------
+
+/// `to`: список, один адрес или один блок.
+fn decode_backends(d: &mut Diags, node: &Node) -> Option<Vec<Backend>> {
+    let items: Vec<&Node> = match &node.kind {
+        Kind::Seq(items) => {
+            if items.is_empty() {
+                d.err(node.pos, "список to пуст", None);
+                return None;
+            }
+            items.iter().collect()
+        }
+        Kind::Scalar { .. } | Kind::Map(_) => vec![node],
+        Kind::Null => {
+            null_error(d, node);
+            return None;
+        }
+        Kind::Invalid => return None,
+    };
+    let mut out: Vec<(Backend, Pos)> = Vec::new();
+    for item in items {
+        let Some((backend, raw)) = decode_backend(d, item) else {
+            continue;
+        };
+        if let Some((_, first)) = out.iter().find(|(b, _)| b.addr == backend.addr) {
+            d.err(
+                item.pos,
+                format!("адрес \"{raw}\" уже есть в списке to"),
+                Some(first_at(*first)),
+            );
+            continue;
+        }
+        out.push((backend, item.pos));
+    }
+    Some(out.into_iter().map(|(b, _)| b).collect())
+}
+
+/// Один бэкенд. Возвращает сам бэкенд и исходный текст адреса для сообщений.
+fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
+    match &node.kind {
+        Kind::Scalar { text, .. } => {
+            let addr = backend_addr(d, node, text)?;
+            Some((
+                Backend {
+                    addr,
+                    weight: 1,
+                    backup: false,
+                },
+                text.clone(),
+            ))
+        }
+        Kind::Map(_) => {
+            let entries = fields(d, node, BACKEND_KEYS)?;
+            let addr_found = required(d, entries, node.pos, "addr").and_then(|n| {
+                let t = text(d, n)?;
+                backend_addr(d, n, t).map(|a| (a, t.to_string()))
+            });
+            let (addr, addr_text) = match addr_found {
+                Some((a, raw)) => (Some(a), raw),
+                None => (None, String::new()),
+            };
+            let weight = match get(entries, "weight") {
+                Some(e) => plain_typed(d, &e.value, "ожидалось целое число", value::parse_weight),
+                None => Some(1),
+            };
+            let backup = match get(entries, "backup") {
+                Some(e) => bool_value(d, &e.value),
+                None => Some(false),
+            };
+            Some((
+                Backend {
+                    addr: addr?,
+                    weight: weight?,
+                    backup: backup?,
+                },
+                addr_text,
+            ))
+        }
+        Kind::Seq(_) => {
+            d.err(
+                node.pos,
+                "ожидался адрес или блок вида ключ: значение",
+                None,
+            );
+            None
+        }
+        Kind::Null => {
+            null_error(d, node);
+            None
+        }
+        Kind::Invalid => None,
+    }
+}
+
+fn backend_addr(d: &mut Diags, node: &Node, t: &str) -> Option<Address> {
+    let addr = report(d, node.pos, value::parse_address(t))?;
+    if let Address::Any { .. } = addr {
+        d.err(node.pos, "для бэкенда нужен хост: host:port", None);
+        return None;
+    }
+    Some(addr)
+}
+
+/// Проверка здоровья. `off` выключает, блок задаёт поля. `tcp` — без `path`.
+fn decode_health(d: &mut Diags, node: &Node, tcp: bool) -> Option<HealthCheck> {
+    let mut hc = if tcp {
+        default_tcp_health()
+    } else {
+        default_http_health()
+    };
+    let allowed = if tcp {
+        TCP_HEALTH_KEYS
+    } else {
+        HTTP_HEALTH_KEYS
+    };
+    match &node.kind {
+        Kind::Scalar { text, .. } if text == "off" => {
+            hc.enabled = false;
+            Some(hc)
+        }
+        Kind::Scalar { text, .. } => {
+            let hint = if tcp {
+                "допустимо: off или блок с полями every, timeout, rise, fall"
+            } else {
+                "допустимо: off или блок с полями path, every, timeout, rise, fall"
+            };
+            d.err(
+                node.pos,
+                format!("недопустимое значение \"{text}\""),
+                Some(hint.into()),
+            );
+            None
+        }
+        Kind::Map(_) => {
+            let entries = fields(d, node, allowed)?;
+            if let Some(e) = get(entries, "path") {
+                let p = path_plain(d, &e.value);
+                if let Some(p) = p {
+                    hc.path = Some(p);
+                }
+            }
+            if let Some(e) = get(entries, "every") {
+                hc.every = typed(d, &e.value, value::parse_duration).unwrap_or(hc.every);
+            }
+            if let Some(e) = get(entries, "timeout") {
+                hc.timeout = typed(d, &e.value, value::parse_duration).unwrap_or(hc.timeout);
+            }
+            if let Some(e) = get(entries, "rise") {
+                hc.rise = count_at_least_one(d, &e.value, "rise").unwrap_or(hc.rise);
+            }
+            if let Some(e) = get(entries, "fall") {
+                hc.fall = count_at_least_one(d, &e.value, "fall").unwrap_or(hc.fall);
+            }
+            Some(hc)
+        }
+        Kind::Seq(_) => {
+            d.err(
+                node.pos,
+                "недопустимое значение",
+                Some("допустимо: off или блок".into()),
+            );
+            None
+        }
+        Kind::Null => {
+            null_error(d, node);
+            None
+        }
+        Kind::Invalid => None,
+    }
+}
+
+fn path_plain(d: &mut Diags, node: &Node) -> Option<String> {
+    let p = text(d, node)?;
+    if !p.starts_with('/') {
+        d.err(node.pos, "путь должен начинаться с \"/\"", None);
+        return None;
+    }
+    Some(p.to_string())
+}
+
+fn count_at_least_one(d: &mut Diags, node: &Node, name: &str) -> Option<u32> {
+    let n = plain_typed(d, node, "ожидалось целое число", parse_count)?;
+    if n == 0 {
+        d.err(node.pos, format!("{name} должен быть не меньше 1"), None);
+        return None;
+    }
+    match u32::try_from(n) {
+        Ok(v) => Some(v),
+        Err(_) => {
+            d.err(node.pos, format!("{name} слишком большой"), None);
+            None
+        }
+    }
+}
+
+fn decode_http_timeouts(d: &mut Diags, node: &Node) -> Option<Timeouts> {
+    let entries = fields(d, node, HTTP_TIMEOUT_KEYS)?;
+    let mut t = default_timeouts();
+    let mut ok = true;
+    for (key, slot) in [
+        ("connect", &mut t.connect),
+        ("request", &mut t.request),
+        ("idle", &mut t.idle),
+    ] {
+        if let Some(e) = get(entries, key) {
+            match typed(d, &e.value, value::parse_duration) {
+                Some(v) => *slot = v,
+                None => ok = false,
+            }
+        }
+    }
+    ok.then_some(t)
+}
+
+fn decode_tcp_timeouts(d: &mut Diags, node: &Node) -> Option<TcpTimeouts> {
+    let entries = fields(d, node, TCP_TIMEOUT_KEYS)?;
+    let mut t = default_tcp_timeouts();
+    let mut ok = true;
+    for (key, slot) in [("connect", &mut t.connect), ("idle", &mut t.idle)] {
+        if let Some(e) = get(entries, key) {
+            match typed(d, &e.value, value::parse_duration) {
+                Some(v) => *slot = v,
+                None => ok = false,
+            }
+        }
+    }
+    ok.then_some(t)
+}
+
+// ---------------------------------------------------------------------------
+// TCP
+// ---------------------------------------------------------------------------
+
+fn decode_tcp_list(d: &mut Diags, node: &Node) -> Vec<(TcpListener, Pos)> {
+    let items = match &node.kind {
+        Kind::Seq(items) => items,
+        Kind::Invalid => return Vec::new(),
+        Kind::Null => {
+            null_error(d, node);
+            return Vec::new();
+        }
+        Kind::Scalar { .. } | Kind::Map(_) => {
+            d.err(node.pos, LIST_MSG, None);
+            return Vec::new();
+        }
+    };
+    if items.is_empty() {
+        d.err(node.pos, "список tcp пуст", None);
+        return Vec::new();
+    }
+    items
+        .iter()
+        .filter_map(|item| decode_tcp_listener(d, item))
+        .collect()
+}
+
+fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)> {
+    let entries = fields(d, node, TCP_KEYS)?;
+    let listen_node = required(d, entries, node.pos, "listen");
+    let to_node = required(d, entries, node.pos, "to");
+
+    let listen = listen_node.and_then(|n| decode_listen_addr(d, n).map(|a| (a, n.pos)));
+    let backends = to_node.and_then(|n| decode_backends(d, n));
+
+    let balance = match get(entries, "balance") {
+        Some(e) => decode_tcp_balance(d, &e.value),
+        None => Some(Balance::RoundRobin),
+    };
+    let health = match get(entries, "health") {
+        Some(e) => decode_health(d, &e.value, true),
+        None => Some(default_tcp_health()),
+    };
+    let timeouts = match get(entries, "timeouts") {
+        Some(e) => decode_tcp_timeouts(d, &e.value),
+        None => Some(default_tcp_timeouts()),
+    };
+
+    let (addr, listen_pos) = listen?;
+    Some((
+        TcpListener {
+            listen: addr,
+            backends: backends?,
+            balance: balance?,
+            health: health?,
+            timeouts: timeouts?,
+        },
+        listen_pos,
+    ))
+}
+
+/// Для TCP допустимы не все алгоритмы: нет HTTP-признаков `uri` и `header:<имя>`.
+fn decode_tcp_balance(d: &mut Diags, node: &Node) -> Option<Balance> {
+    let t = text(d, node)?;
+    let b = report(d, node.pos, value::parse_balance(t))?;
+    match b {
+        Balance::Uri | Balance::Header(_) => {
+            d.err(
+                node.pos,
+                format!("балансировка \"{t}\" недопустима для tcp"),
+                None,
+            );
+            None
+        }
+        other => Some(other),
+    }
+}

@@ -1,0 +1,16 @@
+# Редиректы и маршруты по методу и параметру запроса.
+sites:
+  old.example.com:
+    routes:
+      - redirect: { to: "https://example.com/" }
+  example.com:
+    routes:
+      - path: /docs
+        redirect: { to: "https://docs.example.com/", code: 308 }
+      - path: /v2/*
+        query: {beta: "*"}
+        methods: [GET]
+        to: v2-canary:8080
+      - path: /v2/*
+        to: [v2a:8080, v2b:8080]
+        balance: uri

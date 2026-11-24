@@ -1,0 +1,8 @@
+# Бэкенд через unix-сокет и выключенные проверки здоровья.
+sites:
+  internal.example.com:
+    tls: off
+    routes:
+      - path: /*
+        to: unix:/run/app/app.sock
+        health: off

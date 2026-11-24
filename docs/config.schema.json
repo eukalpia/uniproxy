@@ -1,0 +1,471 @@
+{
+  "$defs": {
+    "address": {
+      "description": "Адрес: :порт, host:порт, [v6]:порт или unix:/путь.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "backendItem": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/address"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "addr": {
+              "$ref": "#/$defs/address"
+            },
+            "backup": {
+              "default": false,
+              "type": "boolean"
+            },
+            "weight": {
+              "default": 1,
+              "maximum": 256,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "addr"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "backends": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/backendItem"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/backendItem"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      ],
+      "description": "Один адрес, один блок или непустой список."
+    },
+    "balance": {
+      "pattern": "^(round-robin|least-conn|random|source|uri|first|header:[a-z0-9_.-]+)$",
+      "type": "string"
+    },
+    "duration": {
+      "pattern": "^[1-9][0-9]*(ms|s|m|h)$",
+      "type": "string"
+    },
+    "globalTls": {
+      "additionalProperties": false,
+      "properties": {
+        "acme_email": {
+          "description": "Почта для ACME.",
+          "format": "email",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "headerRules": {
+      "additionalProperties": false,
+      "properties": {
+        "remove": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "set": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "health": {
+      "anyOf": [
+        {
+          "enum": [
+            "off"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "every": {
+              "$ref": "#/$defs/duration"
+            },
+            "fall": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "path": {
+              "pattern": "^/",
+              "type": "string"
+            },
+            "rise": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "timeout": {
+              "$ref": "#/$defs/duration"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "description": "off или блок. По умолчанию включено: every 5s, timeout 2s, rise 2, fall 3."
+    },
+    "httpTimeouts": {
+      "additionalProperties": false,
+      "properties": {
+        "connect": {
+          "$ref": "#/$defs/duration",
+          "description": "По умолчанию 5s."
+        },
+        "idle": {
+          "$ref": "#/$defs/duration",
+          "description": "По умолчанию 60s."
+        },
+        "request": {
+          "$ref": "#/$defs/duration",
+          "description": "По умолчанию 30s."
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "limits": {
+      "additionalProperties": false,
+      "properties": {
+        "max_body": {
+          "$ref": "#/$defs/size",
+          "description": "Без ограничения, если не задано."
+        },
+        "max_header": {
+          "$ref": "#/$defs/size",
+          "description": "По умолчанию 16k."
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "listen": {
+      "additionalProperties": false,
+      "properties": {
+        "http": {
+          "$ref": "#/$defs/listenAddress"
+        },
+        "https": {
+          "$ref": "#/$defs/listenAddress"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "listenAddress": {
+      "description": "Адрес слушателя: :порт или IP:порт, по умолчанию :80 и :443.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "log": {
+      "additionalProperties": false,
+      "properties": {
+        "access": {
+          "description": "stdout, stderr, off или путь к файлу.",
+          "type": "string"
+        },
+        "format": {
+          "enum": [
+            "default",
+            "json"
+          ]
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "rate": {
+      "pattern": "^[1-9][0-9]*/(s|m|h) per (ip|header:[a-z0-9_.-]+)$",
+      "type": "string"
+    },
+    "redirect": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "default": 302,
+          "enum": [
+            301,
+            302,
+            303,
+            307,
+            308
+          ]
+        },
+        "to": {
+          "pattern": "^https?://[^\\s]+$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "to"
+      ],
+      "type": "object"
+    },
+    "route": {
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "to"
+          ]
+        },
+        {
+          "required": [
+            "redirect"
+          ]
+        }
+      ],
+      "properties": {
+        "balance": {
+          "$ref": "#/$defs/balance",
+          "description": "По умолчанию round-robin."
+        },
+        "header": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Условия по заголовкам запроса. * — заголовок должен быть.",
+          "type": "object"
+        },
+        "headers": {
+          "$ref": "#/$defs/headerRules",
+          "description": "Только для проксирования."
+        },
+        "health": {
+          "$ref": "#/$defs/health"
+        },
+        "methods": {
+          "items": {
+            "pattern": "^[A-Z]+$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "Точный путь или префикс /v1/*. По умолчанию /*.",
+          "pattern": "^/",
+          "type": "string"
+        },
+        "query": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Условия по параметрам запроса. * — параметр должен быть.",
+          "type": "object"
+        },
+        "redirect": {
+          "$ref": "#/$defs/redirect"
+        },
+        "timeouts": {
+          "$ref": "#/$defs/httpTimeouts"
+        },
+        "to": {
+          "$ref": "#/$defs/backends"
+        }
+      },
+      "type": "object"
+    },
+    "site": {
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "not": {
+            "required": [
+              "routes"
+            ]
+          },
+          "required": [
+            "to"
+          ]
+        },
+        {
+          "not": {
+            "required": [
+              "to"
+            ]
+          },
+          "required": [
+            "routes"
+          ]
+        }
+      ],
+      "properties": {
+        "rate_limit": {
+          "$ref": "#/$defs/rate"
+        },
+        "routes": {
+          "items": {
+            "$ref": "#/$defs/route"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "tls": {
+          "anyOf": [
+            {
+              "enum": [
+                "auto",
+                "off"
+              ]
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "cert": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "key": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "cert",
+                "key"
+              ],
+              "type": "object"
+            }
+          ],
+          "description": "auto (по умолчанию), off или блок с cert и key."
+        },
+        "to": {
+          "$ref": "#/$defs/backends",
+          "description": "Короткая форма: один маршрут /*."
+        }
+      },
+      "type": "object"
+    },
+    "size": {
+      "pattern": "^[1-9][0-9]*(b|k|m|g)$",
+      "type": "string"
+    },
+    "tcpBalance": {
+      "pattern": "^(round-robin|least-conn|random|source|first)$",
+      "type": "string"
+    },
+    "tcpListener": {
+      "additionalProperties": false,
+      "properties": {
+        "balance": {
+          "$ref": "#/$defs/tcpBalance"
+        },
+        "health": {
+          "anyOf": [
+            {
+              "enum": [
+                "off"
+              ]
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "every": {
+                  "$ref": "#/$defs/duration"
+                },
+                "fall": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "rise": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "timeout": {
+                  "$ref": "#/$defs/duration"
+                }
+              },
+              "type": "object"
+            }
+          ]
+        },
+        "listen": {
+          "$ref": "#/$defs/address"
+        },
+        "timeouts": {
+          "additionalProperties": false,
+          "properties": {
+            "connect": {
+              "$ref": "#/$defs/duration"
+            },
+            "idle": {
+              "$ref": "#/$defs/duration"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "to": {
+          "$ref": "#/$defs/backends"
+        }
+      },
+      "required": [
+        "listen",
+        "to"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "anyOf": [
+    {
+      "required": [
+        "sites"
+      ]
+    },
+    {
+      "required": [
+        "tcp"
+      ]
+    }
+  ],
+  "description": "Строгий YAML 1.2. Значения yes, no, on, off — строки; логические значения только true и false. Шаблон хоста с * берите в кавычки.",
+  "properties": {
+    "limits": {
+      "$ref": "#/$defs/limits"
+    },
+    "listen": {
+      "$ref": "#/$defs/listen"
+    },
+    "log": {
+      "$ref": "#/$defs/log"
+    },
+    "sites": {
+      "additionalProperties": {
+        "$ref": "#/$defs/site"
+      },
+      "description": "Сайты по имени хоста. Имя хоста в нижнем регистре; шаблон *.example.com берите в кавычки.",
+      "type": "object"
+    },
+    "tcp": {
+      "description": "TCP-listener-ы.",
+      "items": {
+        "$ref": "#/$defs/tcpListener"
+      },
+      "type": "array"
+    },
+    "tls": {
+      "$ref": "#/$defs/globalTls"
+    }
+  },
+  "title": "Конфиг UniProxy, схема v1",
+  "type": "object"
+}

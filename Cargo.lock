@@ -467,6 +467,7 @@ dependencies = [
 name = "uniproxy-config"
 version = "0.0.0"
 dependencies = [
+ "proptest",
  "saphyr-parser",
  "serde_json",
 ]

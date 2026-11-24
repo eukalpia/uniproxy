@@ -1,0 +1,202 @@
+//! JSON Schema (draft 2020-12) для редакторов. Описывает YAML-формат v1.
+//!
+//! Схема подсказывает редактору структуру и форматы значений. Полную проверку
+//! (шаблоны хостов, конфликты портов, дубликаты) делает `from_yaml`.
+
+use serde_json::{Value, json};
+
+const DURATION: &str = "^[1-9][0-9]*(ms|s|m|h)$";
+const SIZE: &str = "^[1-9][0-9]*(b|k|m|g)$";
+const RATE: &str = "^[1-9][0-9]*/(s|m|h) per (ip|header:[a-z0-9_.-]+)$";
+const BALANCE: &str = "^(round-robin|least-conn|random|source|uri|first|header:[a-z0-9_.-]+)$";
+const TCP_BALANCE: &str = "^(round-robin|least-conn|random|source|first)$";
+
+fn address(desc: &str) -> Value {
+    json!({ "type": "string", "minLength": 1, "description": desc })
+}
+
+fn object(props: Value, required: &[&str]) -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": required,
+        "properties": props,
+    })
+}
+
+/// Возвращает JSON Schema v1 как текст с переводом строки в конце.
+pub(crate) fn json_schema() -> String {
+    let mut text = serde_json::to_string_pretty(&schema()).expect("schema serializes to JSON");
+    text.push('\n');
+    text
+}
+
+fn schema() -> Value {
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Конфиг UniProxy, схема v1",
+        "description": "Строгий YAML 1.2. Значения yes, no, on, off — строки; логические значения только true и false. Шаблон хоста с * берите в кавычки.",
+        "type": "object",
+        "additionalProperties": false,
+        "anyOf": [{ "required": ["sites"] }, { "required": ["tcp"] }],
+        "properties": {
+            "listen": { "$ref": "#/$defs/listen" },
+            "tls": { "$ref": "#/$defs/globalTls" },
+            "log": { "$ref": "#/$defs/log" },
+            "limits": { "$ref": "#/$defs/limits" },
+            "sites": {
+                "type": "object",
+                "description": "Сайты по имени хоста. Имя хоста в нижнем регистре; шаблон *.example.com берите в кавычки.",
+                "additionalProperties": { "$ref": "#/$defs/site" }
+            },
+            "tcp": {
+                "type": "array",
+                "description": "TCP-listener-ы.",
+                "items": { "$ref": "#/$defs/tcpListener" }
+            }
+        },
+        "$defs": {
+            "duration": { "type": "string", "pattern": DURATION },
+            "size": { "type": "string", "pattern": SIZE },
+            "rate": { "type": "string", "pattern": RATE },
+            "balance": { "type": "string", "pattern": BALANCE },
+            "tcpBalance": { "type": "string", "pattern": TCP_BALANCE },
+            "address": address("Адрес: :порт, host:порт, [v6]:порт или unix:/путь."),
+            "listen": object(json!({
+                "http": { "$ref": "#/$defs/listenAddress" },
+                "https": { "$ref": "#/$defs/listenAddress" }
+            }), &[]),
+            "listenAddress": address("Адрес слушателя: :порт или IP:порт, по умолчанию :80 и :443."),
+            "globalTls": object(json!({
+                "acme_email": { "type": "string", "format": "email", "description": "Почта для ACME." }
+            }), &[]),
+            "log": object(json!({
+                "access": { "type": "string", "description": "stdout, stderr, off или путь к файлу." },
+                "format": { "enum": ["default", "json"] }
+            }), &[]),
+            "limits": object(json!({
+                "max_header": { "$ref": "#/$defs/size", "description": "По умолчанию 16k." },
+                "max_body": { "$ref": "#/$defs/size", "description": "Без ограничения, если не задано." }
+            }), &[]),
+            "site": {
+                "type": "object",
+                "additionalProperties": false,
+                "oneOf": [
+                    { "required": ["to"], "not": { "required": ["routes"] } },
+                    { "required": ["routes"], "not": { "required": ["to"] } }
+                ],
+                "properties": {
+                    "to": { "$ref": "#/$defs/backends", "description": "Короткая форма: один маршрут /*." },
+                    "routes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/route" } },
+                    "tls": {
+                        "description": "auto (по умолчанию), off или блок с cert и key.",
+                        "anyOf": [
+                            { "enum": ["auto", "off"] },
+                            object(json!({
+                                "cert": { "type": "string", "minLength": 1 },
+                                "key": { "type": "string", "minLength": 1 }
+                            }), &["cert", "key"])
+                        ]
+                    },
+                    "rate_limit": { "$ref": "#/$defs/rate" }
+                }
+            },
+            "route": {
+                "type": "object",
+                "additionalProperties": false,
+                "oneOf": [{ "required": ["to"] }, { "required": ["redirect"] }],
+                "properties": {
+                    "path": { "type": "string", "pattern": "^/", "description": "Точный путь или префикс /v1/*. По умолчанию /*." },
+                    "methods": { "type": "array", "items": { "type": "string", "pattern": "^[A-Z]+$" } },
+                    "header": {
+                        "type": "object",
+                        "description": "Условия по заголовкам запроса. * — заголовок должен быть.",
+                        "additionalProperties": { "type": "string" }
+                    },
+                    "query": {
+                        "type": "object",
+                        "description": "Условия по параметрам запроса. * — параметр должен быть.",
+                        "additionalProperties": { "type": "string" }
+                    },
+                    "to": { "$ref": "#/$defs/backends" },
+                    "redirect": { "$ref": "#/$defs/redirect" },
+                    "balance": { "$ref": "#/$defs/balance", "description": "По умолчанию round-robin." },
+                    "health": { "$ref": "#/$defs/health" },
+                    "timeouts": { "$ref": "#/$defs/httpTimeouts" },
+                    "headers": { "$ref": "#/$defs/headerRules", "description": "Только для проксирования." }
+                }
+            },
+            "backends": {
+                "description": "Один адрес, один блок или непустой список.",
+                "anyOf": [
+                    { "$ref": "#/$defs/backendItem" },
+                    { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/backendItem" } }
+                ]
+            },
+            "backendItem": {
+                "anyOf": [
+                    { "$ref": "#/$defs/address" },
+                    object(json!({
+                        "addr": { "$ref": "#/$defs/address" },
+                        "weight": { "type": "integer", "minimum": 1, "maximum": 256, "default": 1 },
+                        "backup": { "type": "boolean", "default": false }
+                    }), &["addr"])
+                ]
+            },
+            "redirect": object(json!({
+                "to": { "type": "string", "pattern": "^https?://[^\\s]+$" },
+                "code": { "enum": [301, 302, 303, 307, 308], "default": 302 }
+            }), &["to"]),
+            "health": {
+                "description": "off или блок. По умолчанию включено: every 5s, timeout 2s, rise 2, fall 3.",
+                "anyOf": [
+                    { "enum": ["off"] },
+                    {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "path": { "type": "string", "pattern": "^/" },
+                            "every": { "$ref": "#/$defs/duration" },
+                            "timeout": { "$ref": "#/$defs/duration" },
+                            "rise": { "type": "integer", "minimum": 1 },
+                            "fall": { "type": "integer", "minimum": 1 }
+                        }
+                    }
+                ]
+            },
+            "httpTimeouts": object(json!({
+                "connect": { "$ref": "#/$defs/duration", "description": "По умолчанию 5s." },
+                "request": { "$ref": "#/$defs/duration", "description": "По умолчанию 30s." },
+                "idle": { "$ref": "#/$defs/duration", "description": "По умолчанию 60s." }
+            }), &[]),
+            "headerRules": object(json!({
+                "set": { "type": "object", "additionalProperties": { "type": "string" } },
+                "remove": { "type": "array", "items": { "type": "string" } }
+            }), &[]),
+            "tcpListener": object(json!({
+                "listen": { "$ref": "#/$defs/address" },
+                "to": { "$ref": "#/$defs/backends" },
+                "balance": { "$ref": "#/$defs/tcpBalance" },
+                "health": {
+                    "anyOf": [
+                        { "enum": ["off"] },
+                        {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "every": { "$ref": "#/$defs/duration" },
+                                "timeout": { "$ref": "#/$defs/duration" },
+                                "rise": { "type": "integer", "minimum": 1 },
+                                "fall": { "type": "integer", "minimum": 1 }
+                            }
+                        }
+                    ]
+                },
+                "timeouts": object(json!({
+                    "connect": { "$ref": "#/$defs/duration" },
+                    "idle": { "$ref": "#/$defs/duration" }
+                }), &[])
+            }), &["listen", "to"])
+        }
+    })
+}

@@ -1,0 +1,316 @@
+//! Типизированные значения конфига: длительности, размеры, скорости, адреса, порты,
+//! веса и алгоритмы балансировки.
+//!
+//! Функции принимают текст скаляра и возвращают значение или `ValueError`.
+//! Позицию в файле добавляет вызывающий код.
+
+use crate::model::*;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Ошибка разбора значения: сообщение и необязательная подсказка.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValueError {
+    pub message: String,
+    pub hint: Option<String>,
+}
+
+impl ValueError {
+    fn new(message: impl Into<String>) -> Self {
+        ValueError {
+            message: message.into(),
+            hint: None,
+        }
+    }
+
+    fn with_hint(message: impl Into<String>, hint: impl Into<String>) -> Self {
+        ValueError {
+            message: message.into(),
+            hint: Some(hint.into()),
+        }
+    }
+}
+
+const DURATION_HINT: &str = "допустимо: 100ms, 5s, 1m, 1h";
+const SIZE_HINT: &str = "допустимо: 512b, 16k, 1m, 2g";
+const RATE_HINT: &str = "формат: 100/s per ip или 1000/m per header:x-api-key";
+const ADDRESS_HINT: &str = "формат: host:port, [v6]:port, :port или unix:/путь";
+
+/// Делит текст на ведущие цифры и хвост. Возвращает `None`, если цифр нет.
+fn split_digits(s: &str) -> Option<(&str, &str)> {
+    let end = s.bytes().take_while(u8::is_ascii_digit).count();
+    if end == 0 {
+        None
+    } else {
+        Some((&s[..end], &s[end..]))
+    }
+}
+
+/// Проверяет ведущие нули. Возвращает подсказку с верной записью числа.
+fn leading_zero_error(digits: &str, suffix: &str) -> Option<ValueError> {
+    if digits.len() > 1 && digits.starts_with('0') {
+        let trimmed = digits.trim_start_matches('0');
+        let fixed = if trimmed.is_empty() { "0" } else { trimmed };
+        return Some(ValueError::with_hint(
+            "",
+            format!("напишите {fixed}{suffix}"),
+        ));
+    }
+    None
+}
+
+/// `100ms`, `5s`, `1m`, `1h`. Голые числа не принимаются.
+pub fn parse_duration(s: &str) -> Result<Duration, ValueError> {
+    let Some((digits, suffix)) = split_digits(s) else {
+        return Err(ValueError::with_hint(
+            format!("неверная длительность \"{s}\""),
+            DURATION_HINT,
+        ));
+    };
+    let unit_ms: u64 = match suffix {
+        "ms" => 1,
+        "s" => 1000,
+        "m" => 60_000,
+        "h" => 3_600_000,
+        "" => {
+            return Err(ValueError::with_hint(
+                format!("неверная длительность \"{s}\""),
+                "укажите единицу: ms, s, m или h, например 5s",
+            ));
+        }
+        _ => {
+            return Err(ValueError::with_hint(
+                format!("неверная длительность \"{s}\""),
+                DURATION_HINT,
+            ));
+        }
+    };
+    if let Some(mut e) = leading_zero_error(digits, suffix) {
+        e.message = format!("ведущие нули недопустимы: \"{s}\"");
+        return Err(e);
+    }
+    let too_large = || ValueError::new(format!("длительность слишком большая: \"{s}\""));
+    let n: u64 = digits.parse().map_err(|_| too_large())?;
+    let ms = n.checked_mul(unit_ms).ok_or_else(too_large)?;
+    if ms == 0 {
+        return Err(ValueError::new("длительность должна быть больше 0"));
+    }
+    Ok(Duration::from_millis(ms))
+}
+
+/// `512b`, `16k`, `1m`, `2g` (двоичные единицы). Голые числа не принимаются.
+pub fn parse_size(s: &str) -> Result<ByteSize, ValueError> {
+    let Some((digits, suffix)) = split_digits(s) else {
+        return Err(ValueError::with_hint(
+            format!("неверный размер \"{s}\""),
+            SIZE_HINT,
+        ));
+    };
+    let mult: u64 = match suffix {
+        "b" => 1,
+        "k" => 1 << 10,
+        "m" => 1 << 20,
+        "g" => 1 << 30,
+        "" => {
+            return Err(ValueError::with_hint(
+                format!("неверный размер \"{s}\""),
+                "укажите единицу: b, k, m или g, например 16k",
+            ));
+        }
+        _ => {
+            return Err(ValueError::with_hint(
+                format!("неверный размер \"{s}\""),
+                SIZE_HINT,
+            ));
+        }
+    };
+    if let Some(mut e) = leading_zero_error(digits, suffix) {
+        e.message = format!("ведущие нули недопустимы: \"{s}\"");
+        return Err(e);
+    }
+    let too_large = || ValueError::new(format!("размер слишком большой: \"{s}\""));
+    let n: u64 = digits.parse().map_err(|_| too_large())?;
+    let bytes = n.checked_mul(mult).ok_or_else(too_large)?;
+    if bytes == 0 {
+        return Err(ValueError::new("размер должен быть больше 0"));
+    }
+    Ok(ByteSize(bytes))
+}
+
+/// `100/s per ip`, `1000/m per header:x-api-key`.
+pub fn parse_rate(s: &str) -> Result<RateLimit, ValueError> {
+    let format_error = || ValueError::with_hint(format!("неверная скорость \"{s}\""), RATE_HINT);
+    let (rate, key_text) = s.split_once(" per ").ok_or_else(format_error)?;
+    let (count_text, unit_text) = rate.split_once('/').ok_or_else(format_error)?;
+    let period = match unit_text {
+        "s" => Period::Second,
+        "m" => Period::Minute,
+        "h" => Period::Hour,
+        _ => return Err(format_error()),
+    };
+    let Some((digits, "")) = split_digits(count_text) else {
+        return Err(format_error());
+    };
+    if let Some(mut e) = leading_zero_error(digits, "") {
+        e.message = format!("ведущие нули недопустимы: \"{count_text}\"");
+        return Err(e);
+    }
+    let count: u32 = digits.parse().map_err(|_| {
+        ValueError::new(format!(
+            "количество запросов слишком большое: \"{count_text}\""
+        ))
+    })?;
+    if count == 0 {
+        return Err(ValueError::new("количество запросов должно быть больше 0"));
+    }
+    let key = if key_text == "ip" {
+        RateKey::Ip
+    } else if let Some(name) = key_text.strip_prefix("header:") {
+        RateKey::Header(header_name(name)?)
+    } else {
+        return Err(format_error());
+    };
+    Ok(RateLimit { count, period, key })
+}
+
+/// Имя заголовка: буквы, цифры, `-`, `_`, `.`. Возвращается в нижнем регистре.
+pub(crate) fn header_name(name: &str) -> Result<String, ValueError> {
+    let ok = !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    if ok {
+        Ok(name.to_ascii_lowercase())
+    } else {
+        Err(ValueError::new(format!(
+            "неверное имя заголовка \"{name}\""
+        )))
+    }
+}
+
+/// Порт: целое число от 1 до 65535 без ведущих нулей.
+pub fn parse_port(s: &str) -> Result<u16, ValueError> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ValueError::new(format!(
+            "порт должен быть целым числом от 1 до 65535: \"{s}\""
+        )));
+    }
+    if let Some(mut e) = leading_zero_error(s, "") {
+        e.message = format!("ведущие нули недопустимы: \"{s}\"");
+        return Err(e);
+    }
+    match s.parse::<u32>() {
+        Ok(n) if (1..=65535).contains(&n) => Ok(n as u16),
+        _ => Err(ValueError::new(format!(
+            "порт вне диапазона 1–65535: \"{s}\""
+        ))),
+    }
+}
+
+/// Вес бэкенда: целое число от 1 до 256.
+pub fn parse_weight(s: &str) -> Result<u16, ValueError> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ValueError::new(format!(
+            "вес должен быть целым числом от 1 до 256: \"{s}\""
+        )));
+    }
+    if let Some(mut e) = leading_zero_error(s, "") {
+        e.message = format!("ведущие нули недопустимы: \"{s}\"");
+        return Err(e);
+    }
+    match s.parse::<u32>() {
+        Ok(n) if (1..=256).contains(&n) => Ok(n as u16),
+        _ => Err(ValueError::new(format!(
+            "вес должен быть от 1 до 256: \"{s}\""
+        ))),
+    }
+}
+
+/// Адрес: `:port`, `host:port`, `[v6]:port`, `unix:/путь`.
+pub fn parse_address(s: &str) -> Result<Address, ValueError> {
+    let format_error = || ValueError::with_hint(format!("неверный адрес \"{s}\""), ADDRESS_HINT);
+
+    if let Some(path) = s.strip_prefix("unix:") {
+        if !path.starts_with('/') {
+            return Err(ValueError::new(format!(
+                "unix-сокет должен задавать абсолютный путь: \"{s}\""
+            )));
+        }
+        return Ok(Address::Unix(PathBuf::from(path)));
+    }
+
+    if let Some(rest) = s.strip_prefix('[') {
+        let (host, after) = rest.split_once(']').ok_or_else(format_error)?;
+        let port_text = after.strip_prefix(':').ok_or_else(format_error)?;
+        let ip: Ipv6Addr = host.parse().map_err(|_| format_error())?;
+        let port = parse_port(port_text)?;
+        return Ok(Address::Ip(SocketAddr::new(IpAddr::V6(ip), port)));
+    }
+
+    let colons = s.matches(':').count();
+    if colons > 1 {
+        return Err(ValueError::with_hint(
+            format!("неверный адрес \"{s}\""),
+            "IPv6 пишется в квадратных скобках: [::1]:80",
+        ));
+    }
+    if let Some(port_text) = s.strip_prefix(':') {
+        let port = parse_port(port_text)?;
+        return Ok(Address::Any { port });
+    }
+    if colons == 0 {
+        return Err(format_error());
+    }
+    let (host, port_text) = s.split_once(':').ok_or_else(format_error)?;
+    let port = parse_port(port_text)?;
+    if let Ok(v4) = host.parse::<Ipv4Addr>() {
+        return Ok(Address::Ip(SocketAddr::new(IpAddr::V4(v4), port)));
+    }
+    if is_host_name(host) {
+        return Ok(Address::Name {
+            host: host.to_ascii_lowercase(),
+            port,
+        });
+    }
+    Err(format_error())
+}
+
+/// Имя хоста: метки из букв, цифр и дефиса, без дефиса в начале и конце метки.
+pub(crate) fn is_host_name(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+/// Алгоритм балансировки: `round-robin`, `least-conn`, `random`, `source`, `uri`,
+/// `header:<имя>`, `first`.
+pub fn parse_balance(s: &str) -> Result<Balance, ValueError> {
+    Ok(match s {
+        "round-robin" => Balance::RoundRobin,
+        "least-conn" => Balance::LeastConn,
+        "random" => Balance::Random,
+        "source" => Balance::Source,
+        "uri" => Balance::Uri,
+        "first" => Balance::First,
+        _ => {
+            if let Some(name) = s.strip_prefix("header:") {
+                Balance::Header(header_name(name)?)
+            } else {
+                return Err(ValueError::with_hint(
+                    format!("неизвестный алгоритм балансировки \"{s}\""),
+                    "допустимо: round-robin, least-conn, random, source, uri, header:<имя>, first",
+                ));
+            }
+        }
+    })
+}
