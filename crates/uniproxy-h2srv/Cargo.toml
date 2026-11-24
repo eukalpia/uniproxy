@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+uniproxy-h2 = { path = "../uniproxy-h2" }
 
 [dev-dependencies]
 proptest = { workspace = true }

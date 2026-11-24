@@ -119,6 +119,88 @@
 - Fuzz-цели в `crates/uniproxy-h2/fuzz/` (кадры, HPACK) собраны, но не запускались (нет nightly).
 - Микробенчмарк: см. вывод в отчёте (`cargo test -p uniproxy-h2 --release -- --ignored --nocapture`).
 
+## 8. Слой соединения: что реализовано
+
+Крейт `crates/uniproxy-h2srv`: sans-IO. Байты от клиента уходят в `feed(input, now_ms)`, которая возвращает
+число принятых байт. Непринятое (неполный кадр или backpressure) подаётся снова. События забираются
+`poll_event()`, байты клиенту - `pending_output()` и `consume_output(n)`. Ответ и управление: `send_headers`,
+`send_data`, `send_reset`, `go_away`, `set_header_table_size`, `tick(now_ms)`. Часов внутри нет.
+
+Тесты: `cargo test -p uniproxy-h2srv` - 85 проходят, 1 игнорируется (бенчмарк). Клиент в тестах собран из
+энкодеров кодека и не разделяет состояния с сервером. Поведенческие тесты сначала падали на заглушке
+(`todo!()`), потом реализация.
+
+| Требование (раздел 5) | Тесты |
+|---|---|
+| 1. Первый кадр - SETTINGS после префейса | `first_frame_that_is_not_settings_is_protocol_error`, `client_settings_are_acknowledged`, `preface_split_across_reads_is_consumed_once_complete`, `wrong_preface_is_rejected_on_the_first_wrong_byte` |
+| 2. Кадр разбирается, когда пришёл целиком | `partial_frame_is_not_consumed_until_it_is_complete`, `arbitrary_bytes_never_panic_and_stay_bounded` |
+| 3. Последовательность CONTINUATION | `new_headers_while_a_block_is_open_is_protocol_error`, `continuation_on_a_different_stream_is_protocol_error`, `ping_during_a_header_block_is_protocol_error`, `continuation_without_open_block_is_protocol_error`, `headers_split_into_continuation_frames_yield_one_request` |
+| 3a. CVE-2024-27316: лимиты блока | `continuation_flood_is_bounded_by_frame_count`, `header_block_byte_limit_is_enforced_before_the_block_grows` |
+| 4. Ошибка HPACK - COMPRESSION_ERROR соединения | `invalid_hpack_block_is_connection_compression_error`, `header_list_over_our_limit_is_compression_error` |
+| 5. Блок декодируется целиком, даже для отказанного потока | `refused_stream_block_is_still_decoded_so_hpack_stays_in_sync` |
+| 6. Состояния потоков | `data_after_client_end_stream_is_stream_closed`, `data_on_idle_stream_is_connection_protocol_error`, `rst_stream_on_idle_stream_is_connection_protocol_error`, `window_update_on_idle_stream_is_connection_protocol_error`, `push_promise_from_client_is_protocol_error`, `peer_rst_stream_produces_reset_event_by_peer`, `finished_stream_frees_its_slot` |
+| 7. Идентификаторы клиентских потоков | `even_stream_id_is_connection_protocol_error`, `decreasing_stream_id_is_connection_protocol_error` |
+| 8. MAX_CONCURRENT_STREAMS | `one_hundred_streams_are_accepted_and_the_101st_is_refused`, `refused_stream_block_is_still_decoded_so_hpack_stays_in_sync` |
+| 9. Rapid Reset, CVE-2023-44487 | `rapid_reset_over_the_limit_closes_with_enhance_your_calm`, `rapid_reset_spread_over_windows_is_allowed` |
+| 9a. MadeYouReset-подобный счётчик (наши RST) | `own_resets_for_peer_errors_over_the_limit_close_the_connection` |
+| 9b. SETTINGS, PING, пустые кадры, PRIORITY | `settings_flood_is_limited`, `ping_flood_is_limited_and_every_allowed_ping_is_answered`, `empty_data_flood_is_limited`, `priority_flood_is_limited` |
+| 9c. Glitches | `glitches_send_a_graceful_goaway_then_close` |
+| 9d. Таймаут ACK на SETTINGS | `settings_ack_timeout_closes_the_connection`, `settings_ack_clock_starts_at_the_first_call_not_at_zero` |
+| 10. Управление потоком, обе стороны | `data_beyond_stream_window_is_stream_flow_control_error`, `data_beyond_connection_window_is_connection_flow_control_error`, `padding_counts_toward_flow_control`, `our_window_updates_keep_a_well_behaved_client_going`, `response_data_is_limited_by_the_peer_windows_until_updated`, `data_frames_respect_the_peer_max_frame_size`, `settings_change_of_initial_window_adjusts_open_streams`, `window_overflow_on_stream_is_stream_flow_control_error`, `window_overflow_on_connection_is_connection_flow_control_error` |
+| 11. content-length, трейлеры, поля | `content_length_matching_the_body_is_accepted`, `content_length_exceeded_resets_stream`, `content_length_not_reached_at_end_resets_stream`, `malformed_content_length_resets_stream`, `trailers_yield_trailers_event`, `trailers_without_end_stream_are_stream_error`, `trailers_must_end_the_stream`, `request_without_path_is_stream_protocol_error`, `invalid_connection_specific_field_is_stream_error`, `uppercase_field_name_is_stream_error`, `invalid_response_fields_are_refused_before_encoding` |
+| 12. Смена SETTINGS_HEADER_TABLE_SIZE | `lowering_header_table_size_obliges_a_size_update_at_the_next_block`, `lowered_table_size_is_accepted_when_the_peer_signals_it`, `raising_header_table_size_needs_no_update`, `size_update_above_the_advertised_limit_is_compression_error`, `size_update_after_a_header_field_is_compression_error` |
+| GOAWAY, graceful | `graceful_go_away_lets_in_flight_streams_finish`, `goaway_last_stream_id_never_increases`, `error_go_away_closes_at_once`, `peer_goaway_produces_event` |
+| Backpressure | `feed_stops_when_output_is_not_drained`, `feed_stops_when_events_are_not_taken` |
+| Инварианты на произвольных входах | `arbitrary_bytes_never_panic_and_stay_bounded`, `frame_shaped_input_never_panics_and_stays_bounded` |
+| Бенчмарк (`#[ignore]`) | `bench_get_flood_requests_per_second` |
+
+**Лимиты по умолчанию.** Окна счётчиков - 1 с. RST от клиента - 100. Наши RST - 100. SETTINGS - 32.
+PING - 100. PRIORITY - 100. Пустые кадры - 100. CONTINUATION на блок - 32. Блок заголовков - 128 KiB.
+Полей - 256. Glitches - 100. Таймаут ACK на SETTINGS - 10 с. Окно соединения - 16 MiB. Таблица HPACK не
+больше 1 MiB.
+
+**Решения, которые отличаются от буквы или от HAProxy:**
+
+- Окна счётчиков фиксированные. На границе окна возможен всплеск до двойного лимита. Это цена простоты и
+  детерминированности.
+- Glitches накапливаются за соединение. На 3/4 порога сервер шлёт GOAWAY(NO_ERROR) и перестаёт принимать
+  новые потоки, на порог закрывает с ENHANCE_YOUR_CALM. Загрузка CPU в решении не участвует.
+- Поток, отклонённый из-за MAX_CONCURRENT_STREAMS, - glitch: клиент вышел за объявленный лимит. Поток,
+  отклонённый после нашего финального GOAWAY, и поток, сброшенный из-за ошибки клиента, - «наш сброс»
+  (счётчик MadeYouReset).
+- Блок, который не влезает в `max_header_list_size`, нельзя пропустить, не рассинхронизировав HPACK. Поэтому
+  закрываем соединение: COMPRESSION_ERROR для списка полей и ENHANCE_YOUR_CALM для буфера CONTINUATION.
+- HEADERS на id меньше максимального, которого нет в таблице, - PROTOCOL_ERROR соединения. Исключение - 256
+  последних сброшенных потоков. Их запоздавшие кадры тихо отбрасываются (гонка после RST).
+- Окно приёма возвращается при `poll_event`, а не при получении. Медленное приложение тормозит клиента, и
+  `feed` перестаёт потреблять вход при `max_pending_events`.
+- Таймер ACK на SETTINGS стартует с первого `feed` или `tick` после постановки SETTINGS. Старт с нуля дал бы
+  немедленный таймаут на настоящих часах.
+
+**Замер.** Release, одно соединение, один поток, без сокетов: 2,28; 2,36 и 2,00 млн GET в секунду
+(три прогона). Блоки запросов собираются до замера. Внутри: декодирование HPACK, проверка полей,
+`send_headers`, вывод.
+
+**Открыто.**
+
+- Fuzz-цели слоя соединения не написаны, и 85 тестов не заменяют fuzz.
+- Зависшие потоки и keepalive - у I/O-слоя. Слой отдаёт `is_stalled()` и `tick`.
+- Клиентский GOAWAY - только событие. Пока ничего не закрываем.
+- Событие `Data` копирует байты в `Vec`. Для прокси это лишняя аллокация на кадр.
+- Лимиты (CONTINUATION 32, блок 128 KiB, счётчики по 100) выбраны без замеров на реальном трафике.
+- Описание MadeYouReset здесь по памяти. Перед включением в релиз сверить с первоисточником CVE.
+
+**Пробелы кодека** (`uniproxy-h2`, не менялся):
+
+- При ошибке уровня потока `decode_frame` не возвращает длину кадра, поэтому слой соединения читает её сам
+  (`frame_len`). Нужна функция, которая возвращает длину или пропускает кадр.
+- Декодер не знает, что SETTINGS_HEADER_TABLE_SIZE уменьшили. Обязательное обновление таблицы проверяет слой
+  соединения (`expect_table_update`).
+- При превышении `DecodeLimits` декодер оставляет таблицу частично обновлённой. Для соединения это фатально,
+  но в API это не сказано.
+- `Encoder::encode` не знает лимита пира на список полей. Проверка сделана в `send_headers`.
+
+
 ## Дополнения после ревью
 
 - **`Frame::Data` несёт `flow_len`, полную длину с паддингом.** Окна управления потоком надо
@@ -127,3 +209,10 @@
 - **Требование к слою соединения:** если мы уменьшили `SETTINGS_HEADER_TABLE_SIZE`, первый
   блок заголовков после ACK обязан начинаться с обновления размера таблицы (RFC 7541 §4.2).
   Декодер этого пока не проверяет: он принимает обновления не больше лимита, но не требует их.
+
+## Ревью слоя соединения
+
+- **Окно соединения по умолчанию 1 МиБ, а не 16 МиБ.** Кредит окна возвращается, только когда
+  прокси забрал данные. Поэтому окно — это ещё и предел памяти на одного клиента, который
+  шлёт тело запроса, а бэкенд его не принимает. При 16 МиБ десять тысяч таких клиентов
+  потребовали бы 160 ГБ. Тест `buffered_request_data_is_bounded_by_the_connection_window`.
