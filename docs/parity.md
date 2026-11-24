@@ -12,22 +12,22 @@
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Глобальная секция (3.x) | 319 | 0 | 2 | 6 | 41 | 270 | 2.5% |
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 4 | 24 | 5 | 3 | 165 | 10.6% |
-| Действия правил (4.3 / 4.4) | 82 | 0 | 4 | 1 | 10 | 67 | 4.2% |
+| Действия правил (4.3 / 4.4) | 82 | 23 | 3 | 1 | 10 | 45 | 35.4% |
 | Опции bind (5.1) | 82 | 1 | 4 | 5 | 7 | 65 | 10.7% |
 | Опции server и default-server (5.2) | 129 | 4 | 4 | 0 | 1 | 120 | 4.7% |
 | Секция resolvers (5.3.2) | 7 | 0 | 0 | 0 | 0 | 7 | 0.0% |
 | Кеш (6.2) | 7 | 0 | 0 | 0 | 0 | 7 | 0.0% |
-| Флаги ACL (7.1) | 7 | 0 | 0 | 0 | 0 | 7 | 0.0% |
-| Методы сопоставления ACL, -m (7.1.x) | 11 | 0 | 2 | 0 | 0 | 9 | 9.1% |
-| Конвертеры (7.3.1) | 181 | 0 | 0 | 0 | 0 | 181 | 0.0% |
-| Выборки: внутреннее состояние (7.3.2) | 62 | 0 | 0 | 0 | 0 | 62 | 0.0% |
-| Выборки: уровень 4 (7.3.3) | 239 | 0 | 1 | 0 | 0 | 238 | 0.2% |
-| Выборки: уровень 5 (7.3.4) | 116 | 0 | 0 | 0 | 0 | 116 | 0.0% |
+| Флаги ACL (7.1) | 7 | 5 | 2 | 0 | 0 | 0 | 85.7% |
+| Методы сопоставления ACL, -m (7.1.x) | 11 | 11 | 0 | 0 | 0 | 0 | 100.0% |
+| Конвертеры (7.3.1) | 181 | 69 | 4 | 0 | 0 | 108 | 39.2% |
+| Выборки: внутреннее состояние (7.3.2) | 62 | 15 | 16 | 0 | 0 | 31 | 37.1% |
+| Выборки: уровень 4 (7.3.3) | 239 | 4 | 3 | 0 | 0 | 232 | 2.3% |
+| Выборки: уровень 5 (7.3.4) | 116 | 4 | 0 | 0 | 0 | 112 | 3.4% |
 | Выборки: буфер, уровень 6 (7.3.5) | 32 | 0 | 0 | 0 | 0 | 32 | 0.0% |
-| Выборки: HTTP, уровень 7 (7.3.6) | 97 | 0 | 3 | 0 | 0 | 94 | 1.5% |
+| Выборки: HTTP, уровень 7 (7.3.6) | 97 | 46 | 10 | 0 | 0 | 41 | 52.6% |
 | Выборки: для разработчиков (7.3.7) | 14 | 0 | 0 | 0 | 0 | 14 | 0.0% |
-| Предопределённые ACL (7.4) | 23 | 0 | 8 | 0 | 0 | 15 | 17.4% |
-| Псевдонимы log-format, % (8.2.6) | 65 | 0 | 17 | 0 | 0 | 48 | 13.1% |
+| Предопределённые ACL (7.4) | 23 | 11 | 8 | 0 | 0 | 4 | 65.2% |
+| Псевдонимы log-format, % (8.2.6) | 65 | 0 | 23 | 0 | 0 | 42 | 17.7% |
 | Фильтры (9.x) | 21 | 0 | 0 | 0 | 0 | 21 | 0.0% |
 | FastCGI-приложения (10.x) | 13 | 0 | 0 | 0 | 0 | 13 | 0.0% |
 | Параметры FastCGI по умолчанию (10.2) | 19 | 0 | 0 | 0 | 0 | 19 | 0.0% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 0 | 0 | 1 | 0 | 153 | 0.6% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 0 | 0 | 10 | 0.0% |
-| **Итого** | **2035** | **9** | **77** | **19** | **62** | **1868** | **3.4%** |
+| **Итого** | **2035** | **197** | **111** | **19** | **62** | **1646** | **13.8%** |
 
 ## Обозначения статусов
 
@@ -597,20 +597,20 @@
 |---|---|---|---|---|
 | `accept` | 4.3: QUIC Ini, TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt (стр. 16179) | todo |  |  |
 | `add-acl` | 4.3: HTTP Req, HTTP Res (стр. 16180) | todo |  |  |
-| `add-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16181) | todo |  |  |
+| `add-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16181) | done | crates/uniproxy-rules/src/eval.rs; тест add_header_keeps_existing_values |  |
 | `add-headers-bin` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16182) | todo |  |  |
-| `allow` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16183) | todo |  |  |
+| `allow` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16183) | done | crates/uniproxy-rules/src/eval.rs; тест allow_stops_evaluation_of_the_remaining_rules |  |
 | `attach-srv` | 4.3: TCP RqSes (стр. 16184) | todo |  |  |
-| `auth` | 4.3: HTTP Req (стр. 16185) | todo |  |  |
+| `auth` | 4.3: HTTP Req (стр. 16185) | done | crates/uniproxy-rules/src/eval.rs; тест auth_challenges_with_basic_realm |  |
 | `cache-store` | 4.3: HTTP Res (стр. 16186) | todo |  |  |
 | `cache-use` | 4.3: HTTP Req (стр. 16187) | todo |  |  |
-| `capture` | 4.3: TCP RqCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16188) | todo |  |  |
+| `capture` | 4.3: TCP RqCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16188) | partial | crates/uniproxy-rules/src/eval.rs; тест capture_stores_at_most_len_bytes | значения сохраняются в Edits::captures, но читать их нечем: fetch capture.req.* и log-format для них нет |
 | `close` | 4.3: TCP RsCnt (стр. 16189) | todo |  |  |
 | `del-acl` | 4.3: HTTP Req, HTTP Res (стр. 16190) | todo |  |  |
-| `del-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16191) | partial | routes[].headers.remove, crates/uniproxy-http/src/head.rs | только запрос на бэкенд; тестов end-to-end нет |
+| `del-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16191) | done | crates/uniproxy-rules/src/eval.rs; тест del_header_matching_methods; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing |  |
 | `del-headers-bin` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16192) | todo |  |  |
 | `del-map` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16193) | todo |  |  |
-| `deny` | 4.3: HTTP Req, HTTP Res (стр. 16194) | todo |  |  |
+| `deny` | 4.3: HTTP Req, HTTP Res (стр. 16194) | done | crates/uniproxy-rules/src/eval.rs; тест deny_defaults_to_403_in_requests_and_502_in_responses; crates/uniproxy-http/tests/rules.rs; тест deny_and_return_answer_without_reaching_the_backend |  |
 | `dgram-drop` | 4.3: QUIC Ini (стр. 16195) | todo |  |  |
 | `disable-l7-retry` | 4.3: HTTP Req (стр. 16196) | todo |  |  |
 | `do-log` | 4.3: QUIC Ini, TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16197) | todo |  |  |
@@ -621,14 +621,14 @@
 | `expect-proxy` | 4.3: TCP RqCon (стр. 16202) | partial | tcp[].accept_proxy; тест accept_proxy_header_is_consumed_and_its_addresses_forwarded | только TCP-listener |
 | `normalize-uri` | 4.3: HTTP Req (стр. 16203) | todo |  |  |
 | `pause` | 4.3: HTTP Req, HTTP Res (стр. 16204) | todo |  |  |
-| `redirect` | 4.3: HTTP Req, HTTP Res (стр. 16205) | partial | routes[].redirect; тест redirect_route_answers_without_backend | только redirect location с кодом; scheme и prefix нет |
+| `redirect` | 4.3: HTTP Req, HTTP Res (стр. 16205) | done | crates/uniproxy-rules/src/eval.rs; тест redirect_scheme_builds_https_url_from_host_and_uri |  |
 | `reject` | 4.3: QUIC Ini, TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req (стр. 16206) | todo |  |  |
-| `replace-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16207) | todo |  |  |
-| `replace-path` | 4.3: HTTP Req (стр. 16208) | todo |  |  |
-| `replace-pathq` | 4.3: HTTP Req (стр. 16209) | todo |  |  |
-| `replace-uri` | 4.3: HTTP Req (стр. 16210) | todo |  |  |
-| `replace-value` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16211) | todo |  |  |
-| `return` | 4.3: HTTP Req, HTTP Res (стр. 16212) | todo |  |  |
+| `replace-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16207) | done | crates/uniproxy-rules/src/eval.rs; тест replace_header_uses_backreferences_and_replaces_whole_value |  |
+| `replace-path` | 4.3: HTTP Req (стр. 16208) | done | crates/uniproxy-rules/src/eval.rs; тест replace_path_prefixes_and_strips; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing |  |
+| `replace-pathq` | 4.3: HTTP Req (стр. 16209) | done | crates/uniproxy-rules/src/eval.rs; тест replace_pathq_and_replace_uri |  |
+| `replace-uri` | 4.3: HTTP Req (стр. 16210) | done | crates/uniproxy-rules/src/eval.rs; тест replace_pathq_and_replace_uri |  |
+| `replace-value` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16211) | done | crates/uniproxy-rules/src/eval.rs; тест replace_value_works_on_each_comma_separated_value_and_keeps_separators |  |
+| `return` | 4.3: HTTP Req, HTTP Res (стр. 16212) | done | crates/uniproxy-rules/src/eval.rs; тест return_string_with_content_type_and_hdr_arguments; crates/uniproxy-http/tests/rules.rs; тест deny_and_return_answer_without_reaching_the_backend |  |
 | `sc-add-gpc` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16213) | todo |  |  |
 | `sc-inc-gpc` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16215) | todo |  |  |
 | `sc-inc-gpc0` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16216) | todo |  |  |
@@ -644,36 +644,36 @@
 | `set-dst-port` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req (стр. 16226) | todo |  |  |
 | `set-fc-mark` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16227) | n/a | нет | SO_MARK — Linux-специфика |
 | `set-fc-tos` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16228) | n/a | нет | IP ToS — ОС-специфика |
-| `set-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16229) | partial | routes[].headers.set (только запрос на бэкенд), crates/uniproxy-http/src/head.rs | нет тестов end-to-end; правил для ответа нет |
+| `set-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16229) | done | crates/uniproxy-rules/src/eval.rs; тест set_header_replaces_all_case_insensitive_occurrences_and_appends; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing |  |
 | `set-headers-bin` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16230) | todo |  |  |
-| `set-log-level` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16231) | todo |  |  |
+| `set-log-level` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16231) | partial | crates/uniproxy-rules/src/eval.rs; тест set_log_level_last_one_wins | уровень сохраняется в Edits (crates/uniproxy-rules/src/edits.rs), журнал и логгер его не читают |
 | `set-map` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16232) | todo |  |  |
 | `set-mark` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16233) | n/a | нет | SO_MARK — Linux-специфика (netfilter) |
-| `set-method` | 4.3: HTTP Req (стр. 16234) | todo |  |  |
+| `set-method` | 4.3: HTTP Req (стр. 16234) | done | crates/uniproxy-rules/src/eval.rs; тест set_uri_and_set_method_are_visible_to_later_conditions |  |
 | `set-nice` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16235) | n/a | нет | nice приоритет процесса — ОС-специфика |
-| `set-path` | 4.3: HTTP Req (стр. 16236) | todo |  |  |
-| `set-pathq` | 4.3: HTTP Req (стр. 16237) | todo |  |  |
+| `set-path` | 4.3: HTTP Req (стр. 16236) | done | crates/uniproxy-rules/src/eval.rs; тест set_path_keeps_the_query_and_set_query_edits_it |  |
+| `set-pathq` | 4.3: HTTP Req (стр. 16237) | done | crates/uniproxy-rules/src/eval.rs; тест set_pathq_removes_the_query_when_empty_path_is_given |  |
 | `set-priority-class` | 4.3: TCP RqCnt, HTTP Req (стр. 16238) | n/a | нет | приоритеты QoS — Linux-специфика |
 | `set-priority-offset` | 4.3: TCP RqCnt, HTTP Req (стр. 16239) | n/a | нет | приоритеты QoS — Linux-специфика |
-| `set-query` | 4.3: HTTP Req (стр. 16241) | todo |  |  |
+| `set-query` | 4.3: HTTP Req (стр. 16241) | done | crates/uniproxy-rules/src/eval.rs; тест set_query_with_empty_value_keeps_the_question_mark |  |
 | `set-retries` | 4.3: TCP RqCnt, HTTP Req (стр. 16242) | todo |  |  |
 | `set-src` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req (стр. 16243) | todo |  |  |
 | `set-src-port` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req (стр. 16244) | todo |  |  |
-| `set-status` | 4.3: HTTP Res, HTTP Aft (стр. 16245) | todo |  |  |
+| `set-status` | 4.3: HTTP Res, HTTP Aft (стр. 16245) | done | crates/uniproxy-rules/src/eval.rs; тест set_status_and_reason_in_response_are_visible_to_later_conditions; crates/uniproxy-http/tests/rules.rs; тест response_rules_edit_headers_status_and_can_deny |  |
 | `set-timeout` | 4.3: HTTP Req, HTTP Res (стр. 16246) | todo |  |  |
 | `set-tos` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16247) | n/a | нет | IP ToS/DSCP — ОС-специфика |
-| `set-uri` | 4.3: HTTP Req (стр. 16248) | todo |  |  |
-| `set-var` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16249) | todo |  |  |
-| `set-var-fmt` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16250) | todo |  |  |
+| `set-uri` | 4.3: HTTP Req (стр. 16248) | done | crates/uniproxy-rules/src/eval.rs; тест set_uri_and_set_method_are_visible_to_later_conditions |  |
+| `set-var` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16249) | done | crates/uniproxy-rules/src/eval.rs; тест set_var_is_visible_to_later_conditions |  |
+| `set-var-fmt` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16250) | done | crates/uniproxy-rules/src/eval.rs; тест set_var_fmt_renders_the_log_format |  |
 | `set-vars-from-map` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16251) | todo |  |  |
 | `silent-drop` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16252) | todo |  |  |
 | `strict-mode` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16253) | replaced | crates/uniproxy-h1: строгий парсер всегда включён | переключателя нет, строгость по умолчанию |
 | `switch-mode` | 4.3: TCP RqCnt (стр. 16254) | todo |  |  |
-| `tarpit` | 4.3: HTTP Req (стр. 16255) | todo |  |  |
+| `tarpit` | 4.3: HTTP Req (стр. 16255) | done | crates/uniproxy-rules/src/eval.rs; тест tarpit_responds_with_a_delay_and_500_by_default |  |
 | `track-sc0` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req, HTTP Res (стр. 16256) | todo |  |  |
 | `track-sc1` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req, HTTP Res (стр. 16257) | todo |  |  |
 | `track-sc2` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req, HTTP Res (стр. 16258) | todo |  |  |
-| `unset-var` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16259) | todo |  |  |
+| `unset-var` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16259) | done | crates/uniproxy-rules/src/eval.rs; тест unset_var_removes_the_variable_for_later_rules |  |
 | `use-service` | 4.3: TCP RqCnt, HTTP Req (стр. 16260) | todo |  |  |
 | `wait-for-body` | 4.3: HTTP Req, HTTP Res (стр. 16261) | todo |  |  |
 | `wait-for-handshake` | 4.3: HTTP Req (стр. 16262) | todo |  |  |
@@ -937,13 +937,13 @@
 
 | Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
 |---|---|---|---|---|
-| `-i` | 7.1 (стр. 21754) | todo |  |  |
-| `-f` | 7.1 (стр. 21755) | todo |  |  |
-| `-m` | 7.1 (стр. 21756) | todo |  |  |
-| `-n` | 7.1 (стр. 21757) | todo |  |  |
-| `-M` | 7.1 (стр. 21758) | todo |  |  |
-| `-u` | 7.1 (стр. 21759) | todo |  |  |
-| `--` | 7.1 (стр. 21760) | todo |  |  |
+| `-i` | 7.1 (стр. 21754) | done | crates/uniproxy-acl/src/cond.rs; тест ignore_case_flag_and_double_dash |  |
+| `-f` | 7.1 (стр. 21755) | done | crates/uniproxy-acl/src/cond.rs; тест pattern_file_with_mixed_case_flags |  |
+| `-m` | 7.1 (стр. 21756) | done | crates/uniproxy-acl/src/cond.rs; тест explicit_method_overrides_the_keyword_method |  |
+| `-n` | 7.1 (стр. 21757) | partial | crates/uniproxy-acl/src/cond.rs (принимается) | флаг только принимается, запрета DNS-разрешения нет; тест network_and_resolver_flags_are_accepted проверяет только разбор |
+| `-M` | 7.1 (стр. 21758) | done | crates/uniproxy-acl/src/cond.rs; тест map_flag_keeps_only_the_first_column |  |
+| `-u` | 7.1 (стр. 21759) | partial | crates/uniproxy-acl/src/cond.rs (игнорируется) | флаг принимается и игнорируется, уникальный id ACL не задаётся, теста нет |
+| `--` | 7.1 (стр. 21760) | done | crates/uniproxy-acl/src/cond.rs; тест ignore_case_flag_and_double_dash; тест double_dash_ends_flags |  |
 
 ## Методы сопоставления ACL, -m (7.1.x)
 
@@ -951,17 +951,17 @@
 
 | Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
 |---|---|---|---|---|
-| `found` | 7.1.x (стр. 21871) | todo |  |  |
-| `reg` | 7.1.x (стр. 21876) | todo |  |  |
-| `beg` | 7.1.x (стр. 21899) | partial | routes[].path /a/* (граница сегмента); тест prefix_matches_segment_children_only | префикс только для пути, не для произвольных выборок |
-| `bool` | 7.1.x (стр. 21951) | todo |  |  |
-| `int` | 7.1.x (стр. 21960) | todo |  |  |
-| `str` | 7.1.x (стр. 22004) | partial | routes[].path (точное совпадение), routes[].header (точное значение); тест header_exact_requires_equal_value_case_sensitive | только в маршрутах, не в ACL |
-| `sub` | 7.1.x (стр. 22007) | todo |  |  |
-| `end` | 7.1.x (стр. 22013) | todo |  |  |
-| `dir` | 7.1.x (стр. 22016) | todo |  |  |
-| `dom` | 7.1.x (стр. 22023) | todo |  |  |
-| `bin` | 7.1.x (стр. 22074) | todo |  |  |
+| `found` | 7.1.x (стр. 21871) | done | crates/uniproxy-acl/src/pattern.rs; тест found_and_bool_take_no_pattern |  |
+| `reg` | 7.1.x (стр. 21876) | done | crates/uniproxy-acl/src/pattern.rs; тест regex_match_and_case_flag |  |
+| `beg` | 7.1.x (стр. 21899) | done | crates/uniproxy-acl/src/pattern.rs; тест prefix_match_from_the_doc_examples |  |
+| `bool` | 7.1.x (стр. 21951) | done | crates/uniproxy-acl/src/pattern.rs; тест found_and_bool_take_no_pattern |  |
+| `int` | 7.1.x (стр. 21960) | done | crates/uniproxy-acl/src/pattern.rs; тест integer_values_and_ranges; тест integer_operators |  |
+| `str` | 7.1.x (стр. 22004) | done | crates/uniproxy-acl/src/pattern.rs; тест exact_string_match_and_case_flag |  |
+| `sub` | 7.1.x (стр. 22007) | done | crates/uniproxy-acl/src/pattern.rs; тест substring_match |  |
+| `end` | 7.1.x (стр. 22013) | done | crates/uniproxy-acl/src/pattern.rs; тест suffix_match_from_the_doc_examples |  |
+| `dir` | 7.1.x (стр. 22016) | done | crates/uniproxy-acl/src/pattern.rs; тест subdir_match_from_the_doc_examples |  |
+| `dom` | 7.1.x (стр. 22023) | done | crates/uniproxy-acl/src/pattern.rs; тест domain_match_from_the_doc_examples |  |
+| `bin` | 7.1.x (стр. 22074) | done | crates/uniproxy-acl/src/pattern.rs; тест binary_match_is_hex |  |
 
 ## Конвертеры (7.3.1)
 
@@ -970,56 +970,56 @@
 | Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
 |---|---|---|---|---|
 | `51d.single` | 7.3.1 (стр. 22312) | todo |  |  |
-| `add` | 7.3.1 (стр. 22313) | todo |  |  |
-| `add_item` | 7.3.1 (стр. 22314) | todo |  |  |
+| `add` | 7.3.1 (стр. 22313) | done | crates/uniproxy-acl/src/conv.rs; тест integer_add_takes_a_variable_argument |  |
+| `add_item` | 7.3.1 (стр. 22314) | done | crates/uniproxy-acl/src/conv.rs; тест concat_and_add_item |  |
 | `aes_cbc_dec` | 7.3.1 (стр. 22315) | todo |  |  |
 | `aes_cbc_enc` | 7.3.1 (стр. 22316) | todo |  |  |
 | `aes_gcm_dec` | 7.3.1 (стр. 22317) | todo |  |  |
 | `aes_gcm_enc` | 7.3.1 (стр. 22318) | todo |  |  |
-| `and` | 7.3.1 (стр. 22319) | todo |  |  |
-| `b64dec` | 7.3.1 (стр. 22320) | todo |  |  |
-| `base2` | 7.3.1 (стр. 22321) | todo |  |  |
-| `base64` | 7.3.1 (стр. 22322) | todo |  |  |
-| `be2dec` | 7.3.1 (стр. 22323) | todo |  |  |
-| `le2dec` | 7.3.1 (стр. 22324) | todo |  |  |
-| `be2hex` | 7.3.1 (стр. 22325) | todo |  |  |
-| `be_sort` | 7.3.1 (стр. 22326) | todo |  |  |
-| `bool` | 7.3.1 (стр. 22327) | todo |  |  |
-| `bytes` | 7.3.1 (стр. 22328) | todo |  |  |
+| `and` | 7.3.1 (стр. 22319) | done | crates/uniproxy-acl/src/conv.rs; тест concat_and_add_item |  |
+| `b64dec` | 7.3.1 (стр. 22320) | done | crates/uniproxy-acl/src/conv.rs; тест hex_and_base64 |  |
+| `base2` | 7.3.1 (стр. 22321) | done | crates/uniproxy-acl/src/conv.rs; тест base2_and_hex2i |  |
+| `base64` | 7.3.1 (стр. 22322) | done | crates/uniproxy-acl/src/conv.rs; тест hex_and_base64 |  |
+| `be2dec` | 7.3.1 (стр. 22323) | done | crates/uniproxy-acl/src/conv.rs; тест be2dec_examples |  |
+| `le2dec` | 7.3.1 (стр. 22324) | done | crates/uniproxy-acl/src/conv.rs; тест le2dec_examples |  |
+| `be2hex` | 7.3.1 (стр. 22325) | done | crates/uniproxy-acl/src/conv.rs; тест be2hex_examples |  |
+| `be_sort` | 7.3.1 (стр. 22326) | done | crates/uniproxy-acl/src/conv.rs; тест be_sort_examples |  |
+| `bool` | 7.3.1 (стр. 22327) | done | crates/uniproxy-acl/src/conv.rs; тест iif_on_a_boolean |  |
+| `bytes` | 7.3.1 (стр. 22328) | done | crates/uniproxy-acl/src/conv.rs; тест bytes_examples |  |
 | `capture-req` | 7.3.1 (стр. 22329) | todo |  |  |
 | `capture-res` | 7.3.1 (стр. 22330) | todo |  |  |
-| `concat` | 7.3.1 (стр. 22331) | todo |  |  |
-| `cpl` | 7.3.1 (стр. 22332) | todo |  |  |
-| `crc32` | 7.3.1 (стр. 22333) | todo |  |  |
-| `crc32c` | 7.3.1 (стр. 22334) | todo |  |  |
+| `concat` | 7.3.1 (стр. 22331) | done | crates/uniproxy-acl/src/conv.rs; тест concat_and_add_item |  |
+| `cpl` | 7.3.1 (стр. 22332) | done | crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators |  |
+| `crc32` | 7.3.1 (стр. 22333) | done | crates/uniproxy-acl/src/conv.rs; тест crc_and_simple_hashes |  |
+| `crc32c` | 7.3.1 (стр. 22334) | done | crates/uniproxy-acl/src/conv.rs; тест crc_and_simple_hashes |  |
 | `curve2name` | 7.3.1 (стр. 22335) | todo |  |  |
-| `cut_crlf` | 7.3.1 (стр. 22336) | todo |  |  |
+| `cut_crlf` | 7.3.1 (стр. 22336) | done | crates/uniproxy-acl/src/conv.rs; тест case_length_reverse_and_cut |  |
 | `da-csv-conv` | 7.3.1 (стр. 22337) | todo |  |  |
-| `date` | 7.3.1 (стр. 22338) | todo |  |  |
+| `date` | 7.3.1 (стр. 22338) | done | crates/uniproxy-acl/src/conv.rs; тест http_date_and_date |  |
 | `debug` | 7.3.1 (стр. 22339) | todo |  |  |
-| `digest` | 7.3.1 (стр. 22341) | todo |  |  |
-| `div` | 7.3.1 (стр. 22342) | todo |  |  |
-| `djb2` | 7.3.1 (стр. 22343) | todo |  |  |
+| `digest` | 7.3.1 (стр. 22341) | done | crates/uniproxy-acl/src/conv.rs; тест digests_match_published_vectors |  |
+| `div` | 7.3.1 (стр. 22342) | done | crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators |  |
+| `djb2` | 7.3.1 (стр. 22343) | done | crates/uniproxy-acl/src/conv.rs; тест crc_and_simple_hashes |  |
 | `eth.data` | 7.3.1 (стр. 22344) | todo |  |  |
 | `eth.dst` | 7.3.1 (стр. 22345) | todo |  |  |
 | `eth.hdr` | 7.3.1 (стр. 22346) | todo |  |  |
 | `eth.proto` | 7.3.1 (стр. 22347) | todo |  |  |
 | `eth.src` | 7.3.1 (стр. 22348) | todo |  |  |
 | `eth.vlan` | 7.3.1 (стр. 22349) | todo |  |  |
-| `even` | 7.3.1 (стр. 22350) | todo |  |  |
+| `even` | 7.3.1 (стр. 22350) | done | crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators |  |
 | `fe_exists` | 7.3.1 (стр. 22351) | todo |  |  |
-| `field` | 7.3.1 (стр. 22352) | todo |  |  |
+| `field` | 7.3.1 (стр. 22352) | done | crates/uniproxy-acl/src/conv.rs; тест field_examples_from_the_doc |  |
 | `fix_is_valid` | 7.3.1 (стр. 22353) | todo |  |  |
 | `fix_tag_value` | 7.3.1 (стр. 22354) | todo |  |  |
 | `has_ctl` | 7.3.1 (стр. 22355) | todo |  |  |
 | `hdng_rej_name` | 7.3.1 (стр. 22356) | todo |  |  |
-| `hex` | 7.3.1 (стр. 22357) | todo |  |  |
-| `hex2i` | 7.3.1 (стр. 22358) | todo |  |  |
-| `hmac` | 7.3.1 (стр. 22359) | todo |  |  |
-| `host_only` | 7.3.1 (стр. 22360) | todo |  |  |
-| `htonl` | 7.3.1 (стр. 22361) | todo |  |  |
-| `http_date` | 7.3.1 (стр. 22362) | todo |  |  |
-| `iif` | 7.3.1 (стр. 22363) | todo |  |  |
+| `hex` | 7.3.1 (стр. 22357) | done | crates/uniproxy-acl/src/conv.rs; тест digests_match_published_vectors |  |
+| `hex2i` | 7.3.1 (стр. 22358) | done | crates/uniproxy-acl/src/conv.rs; тест hex_and_base64 |  |
+| `hmac` | 7.3.1 (стр. 22359) | done | crates/uniproxy-acl/src/conv.rs; тест hmac_sha256_published_vector |  |
+| `host_only` | 7.3.1 (стр. 22360) | done | crates/uniproxy-acl/src/conv.rs; тест host_only_and_port_only |  |
+| `htonl` | 7.3.1 (стр. 22361) | done | crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators |  |
+| `http_date` | 7.3.1 (стр. 22362) | done | crates/uniproxy-acl/src/conv.rs; тест http_date_and_date |  |
+| `iif` | 7.3.1 (стр. 22363) | done | crates/uniproxy-acl/src/conv.rs; тест iif_on_a_boolean |  |
 | `in_table` | 7.3.1 (стр. 22364) | todo |  |  |
 | `ip.data` | 7.3.1 (стр. 22365) | todo |  |  |
 | `ip.df` | 7.3.1 (стр. 22366) | todo |  |  |
@@ -1031,59 +1031,59 @@
 | `ip.tos` | 7.3.1 (стр. 22372) | todo |  |  |
 | `ip.ttl` | 7.3.1 (стр. 22373) | todo |  |  |
 | `ip.ver` | 7.3.1 (стр. 22374) | todo |  |  |
-| `ipmask` | 7.3.1 (стр. 22375) | todo |  |  |
-| `json` | 7.3.1 (стр. 22376) | todo |  |  |
-| `json_query` | 7.3.1 (стр. 22377) | todo |  |  |
+| `ipmask` | 7.3.1 (стр. 22375) | done | crates/uniproxy-acl/src/conv.rs; тест ipmask_examples |  |
+| `json` | 7.3.1 (стр. 22376) | done | crates/uniproxy-acl/src/conv.rs; тест json_escape_examples |  |
+| `json_query` | 7.3.1 (стр. 22377) | done | crates/uniproxy-acl/src/conv.rs; тест json_query_examples |  |
 | `jwt_decrypt_jwk` | 7.3.1 (стр. 22378) | todo |  |  |
 | `jwt_decrypt_cert` | 7.3.1 (стр. 22379) | todo |  |  |
 | `jwt_decrypt_secret` | 7.3.1 (стр. 22380) | todo |  |  |
-| `jwt_header_query` | 7.3.1 (стр. 22381) | todo |  |  |
-| `jwt_payload_query` | 7.3.1 (стр. 22382) | todo |  |  |
+| `jwt_header_query` | 7.3.1 (стр. 22381) | done | crates/uniproxy-acl/src/conv.rs; тест jwt_queries |  |
+| `jwt_payload_query` | 7.3.1 (стр. 22382) | done | crates/uniproxy-acl/src/conv.rs; тест jwt_queries |  |
 | `jwt_verify` | 7.3.1 (стр. 22384) | todo |  |  |
 | `jwt_verify_cert` | 7.3.1 (стр. 22385) | todo |  |  |
 | `jwt_verify_secret` | 7.3.1 (стр. 22386) | todo |  |  |
-| `language` | 7.3.1 (стр. 22387) | todo |  |  |
-| `length` | 7.3.1 (стр. 22388) | todo |  |  |
-| `lower` | 7.3.1 (стр. 22389) | todo |  |  |
-| `ltime` | 7.3.1 (стр. 22390) | todo |  |  |
-| `ltrim` | 7.3.1 (стр. 22391) | todo |  |  |
-| `map` | 7.3.1 (стр. 22392) | todo |  |  |
+| `language` | 7.3.1 (стр. 22387) | done | crates/uniproxy-acl/src/conv.rs; тест language_picks_by_q_factor |  |
+| `length` | 7.3.1 (стр. 22388) | done | crates/uniproxy-acl/src/conv.rs; тест case_length_reverse_and_cut |  |
+| `lower` | 7.3.1 (стр. 22389) | done | crates/uniproxy-acl/src/conv.rs; тест case_length_reverse_and_cut |  |
+| `ltime` | 7.3.1 (стр. 22390) | partial | crates/uniproxy-acl/src/conv.rs | реализован, теста нет |
+| `ltrim` | 7.3.1 (стр. 22391) | done | crates/uniproxy-acl/src/conv.rs; тест trimming_with_character_sets |  |
+| `map` | 7.3.1 (стр. 22392) | done | crates/uniproxy-acl/src/conv.rs (map_*); тест map_file_errors | map и map_str; варианты map_<match> в коде есть, но отдельных ключей в таблице документации нет |
 | `map_match` | 7.3.1 (стр. 22393) | todo |  |  |
 | `map_match_output` | 7.3.1 (стр. 22394) | todo |  |  |
-| `mod` | 7.3.1 (стр. 22395) | todo |  |  |
+| `mod` | 7.3.1 (стр. 22395) | done | crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators |  |
 | `mqtt_field_value` | 7.3.1 (стр. 22396) | todo |  |  |
 | `mqtt_is_valid` | 7.3.1 (стр. 22397) | todo |  |  |
-| `ms_ltime` | 7.3.1 (стр. 22398) | todo |  |  |
-| `ms_utime` | 7.3.1 (стр. 22399) | todo |  |  |
-| `mul` | 7.3.1 (стр. 22400) | todo |  |  |
+| `ms_ltime` | 7.3.1 (стр. 22398) | partial | crates/uniproxy-acl/src/conv.rs | реализован, теста нет |
+| `ms_utime` | 7.3.1 (стр. 22399) | done | crates/uniproxy-acl/src/conv.rs; тест ms_and_us_utime |  |
+| `mul` | 7.3.1 (стр. 22400) | done | crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators |  |
 | `nbsrv` | 7.3.1 (стр. 22401) | todo |  |  |
-| `neg` | 7.3.1 (стр. 22402) | todo |  |  |
-| `not` | 7.3.1 (стр. 22403) | todo |  |  |
+| `neg` | 7.3.1 (стр. 22402) | done | crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators |  |
+| `not` | 7.3.1 (стр. 22403) | done | crates/uniproxy-acl/src/conv.rs; тест crc_and_simple_hashes |  |
 | `ocsp_check_err_str` | 7.3.1 (стр. 22404) | todo |  |  |
-| `odd` | 7.3.1 (стр. 22405) | todo |  |  |
-| `or` | 7.3.1 (стр. 22406) | todo |  |  |
-| `param` | 7.3.1 (стр. 22408) | todo |  |  |
-| `port_only` | 7.3.1 (стр. 22409) | todo |  |  |
+| `odd` | 7.3.1 (стр. 22405) | done | crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators |  |
+| `or` | 7.3.1 (стр. 22406) | done | crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators |  |
+| `param` | 7.3.1 (стр. 22408) | done | crates/uniproxy-acl/src/conv.rs; тест param_examples_from_the_doc |  |
+| `port_only` | 7.3.1 (стр. 22409) | done | crates/uniproxy-acl/src/conv.rs; тест host_only_and_port_only |  |
 | `protobuf` | 7.3.1 (стр. 22410) | todo |  |  |
-| `regsub` | 7.3.1 (стр. 22411) | todo |  |  |
-| `reverse` | 7.3.1 (стр. 22412) | todo |  |  |
-| `reverse_dom` | 7.3.1 (стр. 22413) | todo |  |  |
+| `regsub` | 7.3.1 (стр. 22411) | done | crates/uniproxy-acl/src/conv.rs; тест regsub_examples_from_the_doc |  |
+| `reverse` | 7.3.1 (стр. 22412) | done | crates/uniproxy-acl/src/conv.rs; тест case_length_reverse_and_cut |  |
+| `reverse_dom` | 7.3.1 (стр. 22413) | done | crates/uniproxy-acl/src/conv.rs; тест case_length_reverse_and_cut |  |
 | `rfc7239_field` | 7.3.1 (стр. 22414) | todo |  |  |
 | `rfc7239_is_valid` | 7.3.1 (стр. 22415) | todo |  |  |
 | `rfc7239_n2nn` | 7.3.1 (стр. 22416) | todo |  |  |
 | `rfc7239_n2np` | 7.3.1 (стр. 22417) | todo |  |  |
 | `rfc7239_nn` | 7.3.1 (стр. 22418) | todo |  |  |
 | `rfc7239_np` | 7.3.1 (стр. 22419) | todo |  |  |
-| `rtrim` | 7.3.1 (стр. 22420) | todo |  |  |
-| `sdbm` | 7.3.1 (стр. 22421) | todo |  |  |
-| `secure_memcmp` | 7.3.1 (стр. 22422) | todo |  |  |
+| `rtrim` | 7.3.1 (стр. 22420) | done | crates/uniproxy-acl/src/conv.rs; тест trimming_with_character_sets |  |
+| `sdbm` | 7.3.1 (стр. 22421) | done | crates/uniproxy-acl/src/conv.rs; тест crc_and_simple_hashes |  |
+| `secure_memcmp` | 7.3.1 (стр. 22422) | done | crates/uniproxy-acl/src/conv.rs; тест strcmp_and_secure_memcmp_against_a_variable |  |
 | `set-var` | 7.3.1 (стр. 22423) | todo |  |  |
-| `sha1` | 7.3.1 (стр. 22424) | todo |  |  |
-| `sha2` | 7.3.1 (стр. 22425) | todo |  |  |
+| `sha1` | 7.3.1 (стр. 22424) | done | crates/uniproxy-acl/src/conv.rs; тест digests_match_published_vectors |  |
+| `sha2` | 7.3.1 (стр. 22425) | done | crates/uniproxy-acl/src/conv.rs; тест digests_match_published_vectors |  |
 | `srv_is_up` | 7.3.1 (стр. 22426) | todo |  |  |
 | `srv_queue` | 7.3.1 (стр. 22427) | todo |  |  |
-| `strcmp` | 7.3.1 (стр. 22428) | todo |  |  |
-| `sub` | 7.3.1 (стр. 22429) | todo |  |  |
+| `strcmp` | 7.3.1 (стр. 22428) | done | crates/uniproxy-acl/src/conv.rs; тест strcmp_and_secure_memcmp_against_a_variable |  |
+| `sub` | 7.3.1 (стр. 22429) | done | crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators |  |
 | `table_bytes_in_rate` | 7.3.1 (стр. 22430) | todo |  |  |
 | `table_bytes_out_rate` | 7.3.1 (стр. 22431) | todo |  |  |
 | `table_clr_gpc` | 7.3.1 (стр. 22432) | todo |  |  |
@@ -1132,24 +1132,24 @@
 | `tcp.src` | 7.3.1 (стр. 22477) | todo |  |  |
 | `tcp.win` | 7.3.1 (стр. 22478) | todo |  |  |
 | `tr` | 7.3.1 (стр. 22479) | todo |  |  |
-| `ub64dec` | 7.3.1 (стр. 22480) | todo |  |  |
-| `ub64enc` | 7.3.1 (стр. 22481) | todo |  |  |
+| `ub64dec` | 7.3.1 (стр. 22480) | done | crates/uniproxy-acl/src/conv.rs; тест hex_and_base64 |  |
+| `ub64enc` | 7.3.1 (стр. 22481) | partial | crates/uniproxy-acl/src/conv.rs | реализован, теста нет |
 | `ungrpc` | 7.3.1 (стр. 22482) | todo |  |  |
 | `unset-var` | 7.3.1 (стр. 22483) | todo |  |  |
-| `upper` | 7.3.1 (стр. 22484) | todo |  |  |
-| `url_dec` | 7.3.1 (стр. 22485) | todo |  |  |
-| `url_enc` | 7.3.1 (стр. 22486) | todo |  |  |
-| `us_ltime` | 7.3.1 (стр. 22487) | todo |  |  |
-| `us_utime` | 7.3.1 (стр. 22488) | todo |  |  |
-| `utime` | 7.3.1 (стр. 22489) | todo |  |  |
+| `upper` | 7.3.1 (стр. 22484) | done | crates/uniproxy-acl/src/conv.rs; тест case_length_reverse_and_cut |  |
+| `url_dec` | 7.3.1 (стр. 22485) | done | crates/uniproxy-acl/src/conv.rs; тест url_encoding |  |
+| `url_enc` | 7.3.1 (стр. 22486) | done | crates/uniproxy-acl/src/conv.rs; тест url_encoding |  |
+| `us_ltime` | 7.3.1 (стр. 22487) | partial | crates/uniproxy-acl/src/conv.rs | реализован, теста нет |
+| `us_utime` | 7.3.1 (стр. 22488) | done | crates/uniproxy-acl/src/conv.rs; тест ms_and_us_utime |  |
+| `utime` | 7.3.1 (стр. 22489) | done | crates/uniproxy-acl/src/conv.rs; тест utime_examples |  |
 | `when` | 7.3.1 (стр. 22490) | todo |  |  |
-| `word` | 7.3.1 (стр. 22491) | todo |  |  |
+| `word` | 7.3.1 (стр. 22491) | done | crates/uniproxy-acl/src/conv.rs; тест every_documented_converter_is_accounted_for |  |
 | `wt6` | 7.3.1 (стр. 22492) | todo |  |  |
 | `x509_v_err_str` | 7.3.1 (стр. 22493) | todo |  |  |
-| `xor` | 7.3.1 (стр. 22494) | todo |  |  |
+| `xor` | 7.3.1 (стр. 22494) | done | crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators |  |
 | `xxh3` | 7.3.1 (стр. 22496) | todo |  |  |
-| `xxh32` | 7.3.1 (стр. 22497) | todo |  |  |
-| `xxh64` | 7.3.1 (стр. 22498) | todo |  |  |
+| `xxh32` | 7.3.1 (стр. 22497) | done | crates/uniproxy-acl/src/conv.rs; тест xxhash_published_vectors |  |
+| `xxh64` | 7.3.1 (стр. 22498) | done | crates/uniproxy-acl/src/conv.rs; тест xxhash_published_vectors |  |
 
 ## Выборки: внутреннее состояние (7.3.2)
 
@@ -1158,64 +1158,64 @@
 | Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
 |---|---|---|---|---|
 | `acl` | 7.3.2 (стр. 25169) | todo |  |  |
-| `act_conn` | 7.3.2 (стр. 25170) | todo |  |  |
-| `always_false` | 7.3.2 (стр. 25171) | todo |  |  |
-| `always_true` | 7.3.2 (стр. 25172) | todo |  |  |
-| `avg_queue` | 7.3.2 (стр. 25173) | todo |  |  |
-| `be_conn` | 7.3.2 (стр. 25174) | todo |  |  |
-| `be_conn_free` | 7.3.2 (стр. 25175) | todo |  |  |
-| `be_sess_rate` | 7.3.2 (стр. 25176) | todo |  |  |
-| `bin` | 7.3.2 (стр. 25177) | todo |  |  |
-| `bool` | 7.3.2 (стр. 25178) | todo |  |  |
-| `connslots` | 7.3.2 (стр. 25179) | todo |  |  |
+| `act_conn` | 7.3.2 (стр. 25170) | partial | crates/uniproxy-acl/src/fetch/conn.rs | счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx |
+| `always_false` | 7.3.2 (стр. 25171) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types |  |
+| `always_true` | 7.3.2 (стр. 25172) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types |  |
+| `avg_queue` | 7.3.2 (стр. 25173) | partial | crates/uniproxy-acl/src/fetch/conn.rs; тест backend_counters_take_optional_backend_name | счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx |
+| `be_conn` | 7.3.2 (стр. 25174) | partial | crates/uniproxy-acl/src/fetch/conn.rs; тест backend_counters_take_optional_backend_name | счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx |
+| `be_conn_free` | 7.3.2 (стр. 25175) | partial | crates/uniproxy-acl/src/fetch/conn.rs | счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx |
+| `be_sess_rate` | 7.3.2 (стр. 25176) | partial | crates/uniproxy-acl/src/fetch/conn.rs; тест backend_counters_take_optional_backend_name | счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx |
+| `bin` | 7.3.2 (стр. 25177) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types |  |
+| `bool` | 7.3.2 (стр. 25178) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types |  |
+| `connslots` | 7.3.2 (стр. 25179) | partial | crates/uniproxy-acl/src/fetch/conn.rs; тест backend_counters_take_optional_backend_name | счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx |
 | `cpu_calls` | 7.3.2 (стр. 25180) | todo |  |  |
 | `cpu_ns_avg` | 7.3.2 (стр. 25181) | todo |  |  |
 | `cpu_ns_tot` | 7.3.2 (стр. 25182) | todo |  |  |
-| `date` | 7.3.2 (стр. 25183) | todo |  |  |
-| `date_us` | 7.3.2 (стр. 25184) | todo |  |  |
-| `env` | 7.3.2 (стр. 25185) | todo |  |  |
-| `fe_conn` | 7.3.2 (стр. 25186) | todo |  |  |
-| `fe_req_rate` | 7.3.2 (стр. 25187) | todo |  |  |
-| `fe_sess_rate` | 7.3.2 (стр. 25188) | todo |  |  |
+| `date` | 7.3.2 (стр. 25183) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест date_is_epoch_seconds_plus_offset |  |
+| `date_us` | 7.3.2 (стр. 25184) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест date_us_is_the_microsecond_part_of_the_second |  |
+| `env` | 7.3.2 (стр. 25185) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест env_reads_a_variable_that_is_set |  |
+| `fe_conn` | 7.3.2 (стр. 25186) | partial | crates/uniproxy-acl/src/fetch/conn.rs; тест frontend_counters_default_to_current_frontend | счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx |
+| `fe_req_rate` | 7.3.2 (стр. 25187) | partial | crates/uniproxy-acl/src/fetch/conn.rs; тест frontend_counters_default_to_current_frontend | счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx |
+| `fe_sess_rate` | 7.3.2 (стр. 25188) | partial | crates/uniproxy-acl/src/fetch/conn.rs; тест frontend_counters_default_to_current_frontend | счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx |
 | `h2_enabled` | 7.3.2 (стр. 25189) | todo |  |  |
 | `hostname` | 7.3.2 (стр. 25190) | todo |  |  |
-| `int` | 7.3.2 (стр. 25191) | todo |  |  |
-| `ipv4` | 7.3.2 (стр. 25192) | todo |  |  |
-| `ipv6` | 7.3.2 (стр. 25193) | todo |  |  |
+| `int` | 7.3.2 (стр. 25191) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types |  |
+| `ipv4` | 7.3.2 (стр. 25192) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types |  |
+| `ipv6` | 7.3.2 (стр. 25193) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types |  |
 | `last_entity` | 7.3.2 (стр. 25194) | todo |  |  |
 | `last_rule_file` | 7.3.2 (стр. 25195) | todo |  |  |
 | `last_rule_line` | 7.3.2 (стр. 25196) | todo |  |  |
 | `lat_ns_avg` | 7.3.2 (стр. 25197) | todo |  |  |
 | `lat_ns_tot` | 7.3.2 (стр. 25198) | todo |  |  |
 | `master_id` | 7.3.2 (стр. 25199) | todo |  |  |
-| `meth` | 7.3.2 (стр. 25200) | todo |  |  |
-| `nbsrv` | 7.3.2 (стр. 25201) | todo |  |  |
-| `pid` | 7.3.2 (стр. 25202) | todo |  |  |
+| `meth` | 7.3.2 (стр. 25200) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types |  |
+| `nbsrv` | 7.3.2 (стр. 25201) | partial | crates/uniproxy-acl/src/fetch/conn.rs; тест backend_counters_take_optional_backend_name | счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx |
+| `pid` | 7.3.2 (стр. 25202) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест pid_is_this_process |  |
 | `prio_class` | 7.3.2 (стр. 25203) | todo |  |  |
 | `prio_offset` | 7.3.2 (стр. 25204) | todo |  |  |
 | `proc` | 7.3.2 (стр. 25205) | todo |  |  |
-| `queue` | 7.3.2 (стр. 25206) | todo |  |  |
+| `queue` | 7.3.2 (стр. 25206) | partial | crates/uniproxy-acl/src/fetch/conn.rs | счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx |
 | `quic_enabled` | 7.3.2 (стр. 25207) | todo |  |  |
-| `rand` | 7.3.2 (стр. 25208) | todo |  |  |
-| `srv_conn` | 7.3.2 (стр. 25209) | todo |  |  |
-| `srv_conn_free` | 7.3.2 (стр. 25210) | todo |  |  |
+| `rand` | 7.3.2 (стр. 25208) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест rand_stays_in_range_and_covers_it |  |
+| `srv_conn` | 7.3.2 (стр. 25209) | partial | crates/uniproxy-acl/src/fetch/conn.rs; тест server_counter_takes_backend_slash_server | счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx |
+| `srv_conn_free` | 7.3.2 (стр. 25210) | partial | crates/uniproxy-acl/src/fetch/conn.rs | счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx |
 | `srv_is_up` | 7.3.2 (стр. 25211) | todo |  |  |
 | `srv_iweight` | 7.3.2 (стр. 25212) | todo |  |  |
-| `srv_queue` | 7.3.2 (стр. 25213) | todo |  |  |
+| `srv_queue` | 7.3.2 (стр. 25213) | partial | crates/uniproxy-acl/src/fetch/conn.rs | счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx |
 | `srv_sess_rate` | 7.3.2 (стр. 25214) | todo |  |  |
 | `srv_uweight` | 7.3.2 (стр. 25215) | todo |  |  |
 | `srv_weight` | 7.3.2 (стр. 25216) | todo |  |  |
 | `stopping` | 7.3.2 (стр. 25217) | todo |  |  |
-| `str` | 7.3.2 (стр. 25218) | todo |  |  |
+| `str` | 7.3.2 (стр. 25218) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types |  |
 | `table_avl` | 7.3.2 (стр. 25219) | todo |  |  |
 | `table_cnt` | 7.3.2 (стр. 25220) | todo |  |  |
 | `term_events` | 7.3.2 (стр. 25221) | todo |  |  |
-| `thread` | 7.3.2 (стр. 25222) | todo |  |  |
+| `thread` | 7.3.2 (стр. 25222) | partial | crates/uniproxy-acl/src/fetch/conn.rs; тест thread_comes_from_the_context_counter | счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx |
 | `txn.id32` | 7.3.2 (стр. 25223) | todo |  |  |
 | `txn.sess_term_state` | 7.3.2 (стр. 25224) | todo |  |  |
 | `uptime` | 7.3.2 (стр. 25225) | todo |  |  |
-| `uuid` | 7.3.2 (стр. 25226) | todo |  |  |
-| `var` | 7.3.2 (стр. 25227) | todo |  |  |
+| `uuid` | 7.3.2 (стр. 25226) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест uuid_v4_and_v7_layout |  |
+| `var` | 7.3.2 (стр. 25227) | partial | crates/uniproxy-acl/src/fetch/misc.rs; тест variables_return_stored_value_or_default | переменные есть только в условиях правил (EditedCtx, crates/uniproxy-rules/src/edits.rs); ReqCtx их не отдаёт, области proc и sess нет |
 | `wait_end` | 7.3.2 (стр. 25228) | todo |  |  |
 | `waiting_entity` | 7.3.2 (стр. 25229) | todo |  |  |
 | `worker_id` | 7.3.2 (стр. 25230) | todo |  |  |
@@ -1261,10 +1261,10 @@
 | `cur_server_timeout` | 7.3.3 (стр. 25988) | todo |  |  |
 | `cur_tarpit_timeout` | 7.3.3 (стр. 25989) | todo |  |  |
 | `cur_tunnel_timeout` | 7.3.3 (стр. 25990) | todo |  |  |
-| `dst` | 7.3.3 (стр. 25991) | todo |  |  |
-| `dst_conn` | 7.3.3 (стр. 25992) | todo |  |  |
-| `dst_is_local` | 7.3.3 (стр. 25993) | todo |  |  |
-| `dst_port` | 7.3.3 (стр. 25994) | todo |  |  |
+| `dst` | 7.3.3 (стр. 25991) | done | crates/uniproxy-acl/src/fetch/conn.rs; тест src_and_dst_addresses_and_ports |  |
+| `dst_conn` | 7.3.3 (стр. 25992) | partial | crates/uniproxy-acl/src/fetch/conn.rs | счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx |
+| `dst_is_local` | 7.3.3 (стр. 25993) | partial | crates/uniproxy-acl/src/fetch/conn.rs; тест dst_is_local_uses_the_same_rule_on_destination | локальным считается только loopback, адреса интерфейсов не проверяются (fetch/conn.rs) |
+| `dst_port` | 7.3.3 (стр. 25994) | done | crates/uniproxy-acl/src/fetch/conn.rs; тест src_and_dst_addresses_and_ports |  |
 | `fc.timer.handshake` | 7.3.3 (стр. 25995) | todo |  |  |
 | `fc.timer.total` | 7.3.3 (стр. 25996) | todo |  |  |
 | `fc_dst` | 7.3.3 (стр. 25997) | todo |  |  |
@@ -1426,7 +1426,7 @@
 | `sc_trackers` | 7.3.3 (стр. 26153) | todo |  |  |
 | `so_id` | 7.3.3 (стр. 26154) | todo |  |  |
 | `so_name` | 7.3.3 (стр. 26155) | todo |  |  |
-| `src` | 7.3.3 (стр. 26156) | partial | адрес клиента -> rate_limit (key ip), source-балансировка; тест source_is_stable_and_moves_only_affected_clients | внутреннее значение, не выборка в конфиге |
+| `src` | 7.3.3 (стр. 26156) | done | crates/uniproxy-acl/src/fetch/conn.rs; тест src_and_dst_addresses_and_ports |  |
 | `src_bytes_in_rate` | 7.3.3 (стр. 26157) | todo |  |  |
 | `src_bytes_out_rate` | 7.3.3 (стр. 26158) | todo |  |  |
 | `src_clr_gpc` | 7.3.3 (стр. 26159) | todo |  |  |
@@ -1454,10 +1454,10 @@
 | `src_inc_gpc` | 7.3.3 (стр. 26181) | todo |  |  |
 | `src_inc_gpc0` | 7.3.3 (стр. 26182) | todo |  |  |
 | `src_inc_gpc1` | 7.3.3 (стр. 26183) | todo |  |  |
-| `src_is_local` | 7.3.3 (стр. 26184) | todo |  |  |
+| `src_is_local` | 7.3.3 (стр. 26184) | partial | crates/uniproxy-acl/src/fetch/conn.rs; тест layer4_fetches_fail_without_connection_info | локальным считается только loopback, адреса интерфейсов не проверяются (fetch/conn.rs) |
 | `src_kbytes_in` | 7.3.3 (стр. 26185) | todo |  |  |
 | `src_kbytes_out` | 7.3.3 (стр. 26186) | todo |  |  |
-| `src_port` | 7.3.3 (стр. 26187) | todo |  |  |
+| `src_port` | 7.3.3 (стр. 26187) | done | crates/uniproxy-acl/src/fetch/conn.rs; тест src_and_dst_addresses_and_ports |  |
 | `src_sess_cnt` | 7.3.3 (стр. 26188) | todo |  |  |
 | `src_sess_rate` | 7.3.3 (стр. 26189) | todo |  |  |
 | `src_updt_conn_cnt` | 7.3.3 (стр. 26190) | todo |  |  |
@@ -1538,9 +1538,9 @@
 | `ssl_f_sha1` | 7.3.4 (стр. 27496) | todo |  |  |
 | `ssl_f_sig_alg` | 7.3.4 (стр. 27497) | todo |  |  |
 | `ssl_f_version` | 7.3.4 (стр. 27498) | todo |  |  |
-| `ssl_fc` | 7.3.4 (стр. 27499) | todo |  |  |
+| `ssl_fc` | 7.3.4 (стр. 27499) | done | crates/uniproxy-acl/src/fetch/conn.rs; тест ssl_fetches_follow_context |  |
 | `ssl_fc_alg_keysize` | 7.3.4 (стр. 27500) | todo |  |  |
-| `ssl_fc_alpn` | 7.3.4 (стр. 27501) | todo |  |  |
+| `ssl_fc_alpn` | 7.3.4 (стр. 27501) | done | crates/uniproxy-acl/src/fetch/conn.rs; тест ssl_fetches_follow_context |  |
 | `ssl_fc_cipher` | 7.3.4 (стр. 27502) | todo |  |  |
 | `ssl_fc_cipherlist_bin` | 7.3.4 (стр. 27503) | todo |  |  |
 | `ssl_fc_cipherlist_hex` | 7.3.4 (стр. 27504) | todo |  |  |
@@ -1561,7 +1561,7 @@
 | `ssl_fc_extlist_bin` | 7.3.4 (стр. 27519) | todo |  |  |
 | `ssl_fc_has_crt` | 7.3.4 (стр. 27520) | todo |  |  |
 | `ssl_fc_has_early` | 7.3.4 (стр. 27521) | todo |  |  |
-| `ssl_fc_has_sni` | 7.3.4 (стр. 27522) | todo |  |  |
+| `ssl_fc_has_sni` | 7.3.4 (стр. 27522) | done | crates/uniproxy-acl/src/fetch/conn.rs; тест ssl_fetches_follow_context |  |
 | `ssl_fc_is_resumed` | 7.3.4 (стр. 27523) | todo |  |  |
 | `ssl_fc_npn` | 7.3.4 (стр. 27524) | todo |  |  |
 | `ssl_fc_protocol` | 7.3.4 (стр. 27525) | todo |  |  |
@@ -1572,7 +1572,7 @@
 | `ssl_fc_session_id` | 7.3.4 (стр. 27530) | todo |  |  |
 | `ssl_fc_session_key` | 7.3.4 (стр. 27531) | todo |  |  |
 | `ssl_fc_sigalgs_bin` | 7.3.4 (стр. 27532) | todo |  |  |
-| `ssl_fc_sni` | 7.3.4 (стр. 27533) | todo |  |  |
+| `ssl_fc_sni` | 7.3.4 (стр. 27533) | done | crates/uniproxy-acl/src/fetch/conn.rs; тест ssl_fetches_follow_context |  |
 | `ssl_fc_supported_versions_bin` | 7.3.4 (стр. 27534) | todo |  |  |
 | `ssl_fc_unique_id` | 7.3.4 (стр. 27535) | todo |  |  |
 | `ssl_fc_use_keysize` | 7.3.4 (стр. 27536) | todo |  |  |
@@ -1634,8 +1634,8 @@
 
 | Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
 |---|---|---|---|---|
-| `base` | 7.3.6 (стр. 29051) | todo |  |  |
-| `base32` | 7.3.6 (стр. 29052) | todo |  |  |
+| `base` | 7.3.6 (стр. 29051) | done | crates/uniproxy-acl/src/fetch/http.rs; тест base_is_host_header_then_path |  |
+| `base32` | 7.3.6 (стр. 29052) | done | crates/uniproxy-acl/src/fetch/http.rs; тест base32_and_url32_are_sdbm_with_avalanche_of_base_and_url |  |
 | `base32+src` | 7.3.6 (стр. 29053) | todo |  |  |
 | `baseq` | 7.3.6 (стр. 29054) | todo |  |  |
 | `capture.req.hdr` | 7.3.6 (стр. 29055) | todo |  |  |
@@ -1644,48 +1644,48 @@
 | `capture.req.ver` | 7.3.6 (стр. 29058) | todo |  |  |
 | `capture.res.hdr` | 7.3.6 (стр. 29059) | todo |  |  |
 | `capture.res.ver` | 7.3.6 (стр. 29060) | todo |  |  |
-| `cook` | 7.3.6 (стр. 29061) | todo |  |  |
-| `cook_cnt` | 7.3.6 (стр. 29062) | todo |  |  |
-| `cook_val` | 7.3.6 (стр. 29063) | todo |  |  |
+| `cook` | 7.3.6 (стр. 29061) | done | crates/uniproxy-acl/src/fetch/http.rs; тест unnamed_lookup_returns_first_cookie |  |
+| `cook_cnt` | 7.3.6 (стр. 29062) | done | crates/uniproxy-acl/src/fetch/http.rs; тест cook_cnt_counts_matches_or_all_cookies |  |
+| `cook_val` | 7.3.6 (стр. 29063) | done | crates/uniproxy-acl/src/fetch/http.rs; тест cook_val_converts_last_match_to_integer |  |
 | `cookie` | 7.3.6 (стр. 29064) | todo |  |  |
-| `hdr` | 7.3.6 (стр. 29065) | partial | routes[].header; тест header_present_requires_the_header | только в маршрутах, без индекса вхождения |
-| `hdr_cnt` | 7.3.6 (стр. 29066) | todo |  |  |
+| `hdr` | 7.3.6 (стр. 29065) | done | crates/uniproxy-acl/src/fetch/http.rs; тест hdr_without_occurrence_returns_last_comma_part |  |
+| `hdr_cnt` | 7.3.6 (стр. 29066) | done | crates/uniproxy-acl/src/fetch/http.rs; тест hdr_keeps_empty_comma_parts |  |
 | `hdr_ip` | 7.3.6 (стр. 29067) | todo |  |  |
-| `hdr_val` | 7.3.6 (стр. 29068) | todo |  |  |
+| `hdr_val` | 7.3.6 (стр. 29068) | done | crates/uniproxy-acl/src/fetch/http.rs; тест hdr_val_parses_last_or_selected_part_as_integer |  |
 | `http_auth` | 7.3.6 (стр. 29069) | todo |  |  |
 | `http_auth_bearer` | 7.3.6 (стр. 29070) | todo |  |  |
 | `http_auth_group` | 7.3.6 (стр. 29071) | todo |  |  |
-| `http_auth_pass` | 7.3.6 (стр. 29072) | todo |  |  |
-| `http_auth_type` | 7.3.6 (стр. 29073) | todo |  |  |
-| `http_auth_user` | 7.3.6 (стр. 29074) | todo |  |  |
+| `http_auth_pass` | 7.3.6 (стр. 29072) | done | crates/uniproxy-acl/src/fetch/http.rs; тест basic_credentials_are_decoded |  |
+| `http_auth_type` | 7.3.6 (стр. 29073) | done | crates/uniproxy-acl/src/fetch/http.rs; тест basic_credentials_are_decoded |  |
+| `http_auth_user` | 7.3.6 (стр. 29074) | done | crates/uniproxy-acl/src/fetch/http.rs; тест basic_credentials_are_decoded |  |
 | `http_first_req` | 7.3.6 (стр. 29075) | todo |  |  |
-| `method` | 7.3.6 (стр. 29076) | partial | routes[].methods; тест method_matcher_is_case_sensitive_and_exact | только в маршрутах |
-| `path` | 7.3.6 (стр. 29077) | partial | routes[].path -> crates/uniproxy-route; тест exact_path_matches_only_the_whole_path | без выборок и преобразований |
-| `pathq` | 7.3.6 (стр. 29078) | todo |  |  |
-| `query` | 7.3.6 (стр. 29079) | todo |  |  |
-| `req.body` | 7.3.6 (стр. 29080) | todo |  |  |
-| `req.body_len` | 7.3.6 (стр. 29081) | todo |  |  |
-| `req.body_param` | 7.3.6 (стр. 29082) | todo |  |  |
-| `req.body_size` | 7.3.6 (стр. 29083) | todo |  |  |
-| `req.cook` | 7.3.6 (стр. 29084) | todo |  |  |
-| `req.cook_cnt` | 7.3.6 (стр. 29085) | todo |  |  |
-| `req.cook_names` | 7.3.6 (стр. 29086) | todo |  |  |
-| `req.cook_val` | 7.3.6 (стр. 29087) | todo |  |  |
-| `req.fhdr` | 7.3.6 (стр. 29088) | todo |  |  |
-| `req.fhdr_cnt` | 7.3.6 (стр. 29089) | todo |  |  |
-| `req.hdr` | 7.3.6 (стр. 29090) | todo |  |  |
-| `req.hdr_cnt` | 7.3.6 (стр. 29091) | todo |  |  |
+| `method` | 7.3.6 (стр. 29076) | done | crates/uniproxy-acl/src/fetch/http.rs; тест method_and_meth_are_strings |  |
+| `path` | 7.3.6 (стр. 29077) | done | crates/uniproxy-acl/src/fetch/http.rs; тест path_stops_before_the_question_mark |  |
+| `pathq` | 7.3.6 (стр. 29078) | done | crates/uniproxy-acl/src/fetch/http.rs; тест pathq_is_path_plus_query_in_origin_form |  |
+| `query` | 7.3.6 (стр. 29079) | done | crates/uniproxy-acl/src/fetch/http.rs; тест query_is_after_first_question_mark |  |
+| `req.body` | 7.3.6 (стр. 29080) | partial | crates/uniproxy-acl/src/fetch/http.rs; тест req_body_is_the_buffered_bytes | ReqCtx не реализует Ctx::req_body (crates/uniproxy-http/src/ctx.rs), тело не попадает в ACL; тест только на TestCtx |
+| `req.body_len` | 7.3.6 (стр. 29081) | partial | crates/uniproxy-acl/src/fetch/http.rs; тест req_body_is_the_buffered_bytes | ReqCtx не реализует Ctx::req_body (crates/uniproxy-http/src/ctx.rs), тело не попадает в ACL; тест только на TestCtx |
+| `req.body_param` | 7.3.6 (стр. 29082) | partial | crates/uniproxy-acl/src/fetch/http.rs; тест body_param_is_first_or_named_and_not_decoded | ReqCtx не реализует Ctx::req_body (crates/uniproxy-http/src/ctx.rs), тело не попадает в ACL; тест только на TestCtx |
+| `req.body_size` | 7.3.6 (стр. 29083) | partial | crates/uniproxy-acl/src/fetch/http.rs; тест body_size_is_advertised_content_length | ReqCtx не реализует Ctx::req_body (crates/uniproxy-http/src/ctx.rs), тело не попадает в ACL; тест только на TestCtx |
+| `req.cook` | 7.3.6 (стр. 29084) | done | crates/uniproxy-acl/src/fetch/http.rs; тест named_lookup_returns_last_match |  |
+| `req.cook_cnt` | 7.3.6 (стр. 29085) | done | crates/uniproxy-acl/src/fetch/http.rs; тест pairs_without_equals_and_with_empty_name_are_not_cookies |  |
+| `req.cook_names` | 7.3.6 (стр. 29086) | done | crates/uniproxy-acl/src/fetch/http.rs; тест cook_names_lists_names_with_delimiter |  |
+| `req.cook_val` | 7.3.6 (стр. 29087) | done | crates/uniproxy-acl/src/fetch/http.rs; тест cook_val_converts_last_match_to_integer |  |
+| `req.fhdr` | 7.3.6 (стр. 29088) | done | crates/uniproxy-acl/src/fetch/http.rs; тест fhdr_never_splits_on_commas |  |
+| `req.fhdr_cnt` | 7.3.6 (стр. 29089) | done | crates/uniproxy-acl/src/fetch/http.rs; тест fhdr_cnt_counts_header_lines_and_no_name_counts_fields |  |
+| `req.hdr` | 7.3.6 (стр. 29090) | done | crates/uniproxy-acl/src/fetch/http.rs; тест hdr_without_occurrence_returns_last_comma_part |  |
+| `req.hdr_cnt` | 7.3.6 (стр. 29091) | done | crates/uniproxy-acl/src/fetch/http.rs; тест hdr_cnt_counts_comma_parts_and_no_name_counts_all_parts |  |
 | `req.hdr_ip` | 7.3.6 (стр. 29092) | todo |  |  |
-| `req.hdr_names` | 7.3.6 (стр. 29093) | todo |  |  |
-| `req.hdr_val` | 7.3.6 (стр. 29094) | todo |  |  |
+| `req.hdr_names` | 7.3.6 (стр. 29093) | done | crates/uniproxy-acl/src/fetch/http.rs; тест hdr_names_lists_names_in_order_with_delimiter |  |
+| `req.hdr_val` | 7.3.6 (стр. 29094) | done | crates/uniproxy-acl/src/fetch/http.rs; тест hdr_val_parses_last_or_selected_part_as_integer |  |
 | `req.hdrs` | 7.3.6 (стр. 29095) | todo |  |  |
 | `req.hdrs_bin` | 7.3.6 (стр. 29096) | todo |  |  |
 | `req.timer.hdr` | 7.3.6 (стр. 29097) | todo |  |  |
 | `req.timer.idle` | 7.3.6 (стр. 29098) | todo |  |  |
 | `req.timer.queue` | 7.3.6 (стр. 29099) | todo |  |  |
 | `req.timer.tq` | 7.3.6 (стр. 29100) | todo |  |  |
-| `req.ver` | 7.3.6 (стр. 29101) | todo |  |  |
-| `req_ver` | 7.3.6 (стр. 29102) | todo |  |  |
+| `req.ver` | 7.3.6 (стр. 29101) | partial | crates/uniproxy-acl/src/fetch/http.rs; тест req_ver_is_major_dot_minor_or_fails | запросы HTTP/2 приходят как 1.1 (crates/uniproxy-http/src/h2.rs:391), HAProxy отдаёт 2.0 |
+| `req_ver` | 7.3.6 (стр. 29102) | partial | crates/uniproxy-acl/src/fetch/http.rs; тест req_ver_is_major_dot_minor_or_fails | запросы HTTP/2 приходят как 1.1 (crates/uniproxy-http/src/h2.rs:391), HAProxy отдаёт 2.0 |
 | `request_date` | 7.3.6 (стр. 29103) | todo |  |  |
 | `res.body` | 7.3.6 (стр. 29104) | todo |  |  |
 | `res.body_len` | 7.3.6 (стр. 29105) | todo |  |  |
@@ -1694,43 +1694,43 @@
 | `res.cache_name` | 7.3.6 (стр. 29108) | todo |  |  |
 | `res.comp` | 7.3.6 (стр. 29109) | todo |  |  |
 | `res.comp_algo` | 7.3.6 (стр. 29110) | todo |  |  |
-| `res.cook` | 7.3.6 (стр. 29111) | todo |  |  |
-| `res.cook_cnt` | 7.3.6 (стр. 29112) | todo |  |  |
-| `res.cook_names` | 7.3.6 (стр. 29113) | todo |  |  |
-| `res.cook_val` | 7.3.6 (стр. 29114) | todo |  |  |
-| `res.fhdr` | 7.3.6 (стр. 29115) | todo |  |  |
-| `res.fhdr_cnt` | 7.3.6 (стр. 29116) | todo |  |  |
-| `res.hdr` | 7.3.6 (стр. 29117) | todo |  |  |
-| `res.hdr_cnt` | 7.3.6 (стр. 29118) | todo |  |  |
+| `res.cook` | 7.3.6 (стр. 29111) | done | crates/uniproxy-acl/src/fetch/http.rs; тест response_cookie_is_first_segment_of_set_cookie |  |
+| `res.cook_cnt` | 7.3.6 (стр. 29112) | done | crates/uniproxy-acl/src/fetch/http.rs; тест response_attributes_are_not_cookies |  |
+| `res.cook_names` | 7.3.6 (стр. 29113) | done | crates/uniproxy-acl/src/fetch/http.rs; тест response_cook_val_and_names |  |
+| `res.cook_val` | 7.3.6 (стр. 29114) | done | crates/uniproxy-acl/src/fetch/http.rs; тест response_cook_val_and_names |  |
+| `res.fhdr` | 7.3.6 (стр. 29115) | done | crates/uniproxy-acl/src/fetch/http.rs; тест response_headers_use_the_same_rules |  |
+| `res.fhdr_cnt` | 7.3.6 (стр. 29116) | done | crates/uniproxy-acl/src/fetch/http.rs; тест response_headers_use_the_same_rules |  |
+| `res.hdr` | 7.3.6 (стр. 29117) | done | crates/uniproxy-acl/src/fetch/http.rs; тест response_headers_use_the_same_rules |  |
+| `res.hdr_cnt` | 7.3.6 (стр. 29118) | done | crates/uniproxy-acl/src/fetch/http.rs; тест response_headers_use_the_same_rules |  |
 | `res.hdr_ip` | 7.3.6 (стр. 29119) | todo |  |  |
-| `res.hdr_names` | 7.3.6 (стр. 29120) | todo |  |  |
-| `res.hdr_val` | 7.3.6 (стр. 29121) | todo |  |  |
+| `res.hdr_names` | 7.3.6 (стр. 29120) | done | crates/uniproxy-acl/src/fetch/http.rs; тест response_headers_use_the_same_rules |  |
+| `res.hdr_val` | 7.3.6 (стр. 29121) | done | crates/uniproxy-acl/src/fetch/http.rs; тест response_headers_use_the_same_rules |  |
 | `res.hdrs` | 7.3.6 (стр. 29122) | todo |  |  |
 | `res.hdrs_bin` | 7.3.6 (стр. 29123) | todo |  |  |
 | `res.timer.hdr` | 7.3.6 (стр. 29124) | todo |  |  |
 | `res.ver` | 7.3.6 (стр. 29125) | todo |  |  |
 | `resp_ver` | 7.3.6 (стр. 29126) | todo |  |  |
-| `scook` | 7.3.6 (стр. 29127) | todo |  |  |
-| `scook_cnt` | 7.3.6 (стр. 29128) | todo |  |  |
-| `scook_val` | 7.3.6 (стр. 29129) | todo |  |  |
+| `scook` | 7.3.6 (стр. 29127) | done | crates/uniproxy-acl/src/fetch/http.rs; тест response_unnamed_cookie_is_first_and_scook_is_an_alias |  |
+| `scook_cnt` | 7.3.6 (стр. 29128) | partial | crates/uniproxy-acl/src/fetch/http.rs | реализован, теста нет |
+| `scook_val` | 7.3.6 (стр. 29129) | done | crates/uniproxy-acl/src/fetch/http.rs; тест response_cook_val_and_names |  |
 | `server_status` | 7.3.6 (стр. 29130) | todo |  |  |
-| `set-cookie` | 7.3.6 (стр. 29131) | todo |  |  |
-| `shdr` | 7.3.6 (стр. 29132) | todo |  |  |
-| `shdr_cnt` | 7.3.6 (стр. 29133) | todo |  |  |
+| `set-cookie` | 7.3.6 (стр. 29131) | done | crates/uniproxy-acl/src/fetch/http.rs; тест response_unnamed_cookie_is_first_and_scook_is_an_alias |  |
+| `shdr` | 7.3.6 (стр. 29132) | partial | crates/uniproxy-acl/src/fetch/http.rs | реализован, теста нет |
+| `shdr_cnt` | 7.3.6 (стр. 29133) | partial | crates/uniproxy-acl/src/fetch/http.rs | реализован, теста нет |
 | `shdr_ip` | 7.3.6 (стр. 29134) | todo |  |  |
-| `shdr_val` | 7.3.6 (стр. 29135) | todo |  |  |
-| `status` | 7.3.6 (стр. 29136) | todo |  |  |
+| `shdr_val` | 7.3.6 (стр. 29135) | partial | crates/uniproxy-acl/src/fetch/http.rs | реализован, теста нет |
+| `status` | 7.3.6 (стр. 29136) | done | crates/uniproxy-acl/src/fetch/http.rs; тест status_is_the_response_status_code |  |
 | `txn.status` | 7.3.6 (стр. 29137) | todo |  |  |
 | `txn.timer.total` | 7.3.6 (стр. 29138) | todo |  |  |
 | `unique-id` | 7.3.6 (стр. 29139) | todo |  |  |
-| `url` | 7.3.6 (стр. 29140) | todo |  |  |
-| `url32` | 7.3.6 (стр. 29141) | todo |  |  |
+| `url` | 7.3.6 (стр. 29140) | done | crates/uniproxy-acl/src/fetch/http.rs; тест url_is_the_request_target_as_received |  |
+| `url32` | 7.3.6 (стр. 29141) | done | crates/uniproxy-acl/src/fetch/http.rs; тест base32_and_url32_are_sdbm_with_avalanche_of_base_and_url |  |
 | `url32+src` | 7.3.6 (стр. 29142) | todo |  |  |
-| `url_ip` | 7.3.6 (стр. 29143) | todo |  |  |
-| `url_param` | 7.3.6 (стр. 29144) | todo |  |  |
-| `url_port` | 7.3.6 (стр. 29145) | todo |  |  |
-| `urlp` | 7.3.6 (стр. 29146) | todo |  |  |
-| `urlp_val` | 7.3.6 (стр. 29147) | todo |  |  |
+| `url_ip` | 7.3.6 (стр. 29143) | done | crates/uniproxy-acl/src/fetch/http.rs; тест url_ip_only_for_address_hosts |  |
+| `url_param` | 7.3.6 (стр. 29144) | done | crates/uniproxy-acl/src/fetch/http.rs; тест url_param_returns_first_occurrence_borrowed_and_undecoded |  |
+| `url_port` | 7.3.6 (стр. 29145) | done | crates/uniproxy-acl/src/fetch/http.rs; тест url_port_defaults_to_80_and_requires_address_host |  |
+| `urlp` | 7.3.6 (стр. 29146) | done | crates/uniproxy-acl/src/fetch/http.rs; тест url_param_custom_delimiter_starts_and_ends_a_parameter |  |
+| `urlp_val` | 7.3.6 (стр. 29147) | done | crates/uniproxy-acl/src/fetch/http.rs; тест urlp_val_converts_integer_value |  |
 
 ## Выборки: для разработчиков (7.3.7)
 
@@ -1759,28 +1759,28 @@
 
 | Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
 |---|---|---|---|---|
-| `FALSE` | 7.4 (стр. 30068) | todo |  |  |
+| `FALSE` | 7.4 (стр. 30068) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls |  |
 | `HTTP` | 7.4 (стр. 30069) | todo |  |  |
-| `HTTP_1.0` | 7.4 (стр. 30070) | todo |  |  |
-| `HTTP_1.1` | 7.4 (стр. 30071) | todo |  |  |
-| `HTTP_2.0` | 7.4 (стр. 30072) | todo |  |  |
-| `HTTP_3.0` | 7.4 (стр. 30073) | todo |  |  |
-| `HTTP_CONTENT` | 7.4 (стр. 30074) | todo |  |  |
-| `HTTP_URL_ABS` | 7.4 (стр. 30075) | todo |  |  |
-| `HTTP_URL_SLASH` | 7.4 (стр. 30076) | todo |  |  |
-| `HTTP_URL_STAR` | 7.4 (стр. 30077) | todo |  |  |
-| `LOCALHOST` | 7.4 (стр. 30078) | todo |  |  |
-| `METH_CONNECT` | 7.4 (стр. 30079) | partial | routes[].methods: [CONNECT] | метод есть; CONNECT-туннелирования нет |
-| `METH_DELETE` | 7.4 (стр. 30080) | partial | routes[].methods: [DELETE] | эквивалент через matcher methods |
-| `METH_GET` | 7.4 (стр. 30081) | partial | routes[].methods: [GET] | эквивалент через matcher methods, а не ACL |
-| `METH_HEAD` | 7.4 (стр. 30082) | partial | routes[].methods: [HEAD] | эквивалент через matcher methods |
-| `METH_OPTIONS` | 7.4 (стр. 30083) | partial | routes[].methods: [OPTIONS] | эквивалент через matcher methods |
-| `METH_POST` | 7.4 (стр. 30084) | partial | routes[].methods: [POST] | эквивалент через matcher methods |
-| `METH_PUT` | 7.4 (стр. 30085) | partial | routes[].methods: [PUT] | эквивалент через matcher methods |
-| `METH_TRACE` | 7.4 (стр. 30086) | partial | routes[].methods: [TRACE] | эквивалент через matcher methods |
+| `HTTP_1.0` | 7.4 (стр. 30070) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls; тест req_ver_is_major_dot_minor_or_fails | тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно |
+| `HTTP_1.1` | 7.4 (стр. 30071) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls; тест req_ver_is_major_dot_minor_or_fails | тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно |
+| `HTTP_2.0` | 7.4 (стр. 30072) | partial | crates/uniproxy-acl/src/cond.rs (PREDEFINED) | теста нет; запросы HTTP/2 приходят с версией 1.1 (crates/uniproxy-http/src/h2.rs:391), совпасть не может |
+| `HTTP_3.0` | 7.4 (стр. 30073) | partial | crates/uniproxy-acl/src/cond.rs (PREDEFINED) | HTTP/3 не поддерживается, теста нет; выражение компилируется, но совпасть не может |
+| `HTTP_CONTENT` | 7.4 (стр. 30074) | partial | crates/uniproxy-acl/src/cond.rs (PREDEFINED) | теста нет |
+| `HTTP_URL_ABS` | 7.4 (стр. 30075) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls | тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно |
+| `HTTP_URL_SLASH` | 7.4 (стр. 30076) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls | тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно |
+| `HTTP_URL_STAR` | 7.4 (стр. 30077) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls | тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно |
+| `LOCALHOST` | 7.4 (стр. 30078) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls | тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно |
+| `METH_CONNECT` | 7.4 (стр. 30079) | partial | crates/uniproxy-acl/src/cond.rs (PREDEFINED) | теста нет |
+| `METH_DELETE` | 7.4 (стр. 30080) | partial | crates/uniproxy-acl/src/cond.rs (PREDEFINED) | теста нет |
+| `METH_GET` | 7.4 (стр. 30081) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls | тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно |
+| `METH_HEAD` | 7.4 (стр. 30082) | partial | crates/uniproxy-acl/src/cond.rs (PREDEFINED) | теста нет |
+| `METH_OPTIONS` | 7.4 (стр. 30083) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест doc_example_block_request_rules | тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно |
+| `METH_POST` | 7.4 (стр. 30084) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls; тест doc_example_block_request_rules | тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно |
+| `METH_PUT` | 7.4 (стр. 30085) | partial | crates/uniproxy-acl/src/cond.rs (PREDEFINED) | теста нет |
+| `METH_TRACE` | 7.4 (стр. 30086) | partial | crates/uniproxy-acl/src/cond.rs (PREDEFINED) | теста нет |
 | `RDP_COOKIE` | 7.4 (стр. 30087) | todo |  |  |
 | `REQ_CONTENT` | 7.4 (стр. 30088) | todo |  |  |
-| `TRUE` | 7.4 (стр. 30089) | todo |  |  |
+| `TRUE` | 7.4 (стр. 30089) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls |  |
 | `WAIT_END` | 7.4 (стр. 30090) | todo |  |  |
 
 ## Псевдонимы log-format, % (8.2.6)
@@ -1813,12 +1813,12 @@
 | `%CC` | 8.2.6 (стр. 31235) | todo |  |  |
 | `%CS` | 8.2.6 (стр. 31237) | todo |  |  |
 | `%H` | 8.2.6 (стр. 31239) | todo |  |  |
-| `%HM` | 8.2.6 (стр. 31242) | partial | method в default-формате; тест default_layout_is_exact | метод в строке "метод путь" |
-| `%HP` | 8.2.6 (стр. 31245) | todo |  |  |
-| `%HPO` | 8.2.6 (стр. 31247) | todo |  |  |
-| `%HQ` | 8.2.6 (стр. 31249) | todo |  |  |
-| `%HU` | 8.2.6 (стр. 31252) | partial | path (с query) в default-формате; тест default_layout_is_exact | путь с query, без версии |
-| `%HV` | 8.2.6 (стр. 31254) | todo |  |  |
+| `%HM` | 8.2.6 (стр. 31242) | partial | crates/uniproxy-rules/src/logfmt.rs; тест request_aliases; журнал: crates/uniproxy-log/src/access.rs; тест default_layout_is_exact | метод; работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет |
+| `%HP` | 8.2.6 (стр. 31245) | partial | crates/uniproxy-rules/src/logfmt.rs; тест request_aliases; тест absolute_form_uri_aliases_split_scheme_and_authority | работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет |
+| `%HPO` | 8.2.6 (стр. 31247) | partial | crates/uniproxy-rules/src/logfmt.rs; тест request_aliases; тест absolute_form_uri_aliases_split_scheme_and_authority | работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет |
+| `%HQ` | 8.2.6 (стр. 31249) | partial | crates/uniproxy-rules/src/logfmt.rs; тест request_aliases; тест absolute_form_uri_aliases_split_scheme_and_authority | работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет |
+| `%HU` | 8.2.6 (стр. 31252) | partial | crates/uniproxy-rules/src/logfmt.rs; тест request_aliases; журнал: crates/uniproxy-log/src/access.rs; тест default_layout_is_exact | путь с query; работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет |
+| `%HV` | 8.2.6 (стр. 31254) | partial | crates/uniproxy-rules/src/logfmt.rs; тест request_aliases | работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет |
 | `%ID` | 8.2.6 (стр. 31257) | todo |  |  |
 | `%ST` | 8.2.6 (стр. 31260) | partial | статус в default-формате, crates/uniproxy-log/src/access.rs; тест default_layout_is_exact | поле фиксированное, без custom log-format |
 | `%U` | 8.2.6 (стр. 31263) | partial | bytes_in в default-формате; тест default_layout_is_exact | байты тела запроса, поле фиксированное |
@@ -1828,12 +1828,12 @@
 | `%bi` | 8.2.6 (стр. 31275) | todo |  |  |
 | `%bp` | 8.2.6 (стр. 31278) | todo |  |  |
 | `%bq` | 8.2.6 (стр. 31281) | todo |  |  |
-| `%ci` | 8.2.6 (стр. 31284) | partial | client (ip:port) в default-формате; тест default_layout_is_exact | ip и порт одним полем |
-| `%cp` | 8.2.6 (стр. 31287) | partial | client (ip:port) в default-формате; тест default_layout_is_exact | порт выводится вместе с ip |
+| `%ci` | 8.2.6 (стр. 31284) | partial | crates/uniproxy-rules/src/logfmt.rs; тест client_and_frontend_aliases; журнал: crates/uniproxy-log/src/access.rs; тест default_layout_is_exact | ip и порт одним полем в журнале; работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет |
+| `%cp` | 8.2.6 (стр. 31287) | partial | crates/uniproxy-rules/src/logfmt.rs; тест client_and_frontend_aliases; журнал: crates/uniproxy-log/src/access.rs; тест default_layout_is_exact | порт выводится вместе с ip в журнале; работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет |
 | `%f` | 8.2.6 (стр. 31290) | partial | frontend (http, https или имя listener) в default-формате; тест default_layout_is_exact | имя фронтенда фиксированное |
 | `%fc` | 8.2.6 (стр. 31293) | todo |  |  |
-| `%fi` | 8.2.6 (стр. 31296) | todo |  |  |
-| `%fp` | 8.2.6 (стр. 31299) | todo |  |  |
+| `%fi` | 8.2.6 (стр. 31296) | partial | crates/uniproxy-rules/src/logfmt.rs; тест client_and_frontend_aliases | работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет |
+| `%fp` | 8.2.6 (стр. 31299) | partial | crates/uniproxy-rules/src/logfmt.rs; тест client_and_frontend_aliases | работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет |
 | `%ft` | 8.2.6 (стр. 31302) | todo |  |  |
 | `%lc` | 8.2.6 (стр. 31304) | todo |  |  |
 | `%hr` | 8.2.6 (стр. 31306) | todo |  |  |

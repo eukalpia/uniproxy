@@ -36,6 +36,63 @@ fn method_bytes<'b>(m: &uniproxy_h1::Method<'b>) -> &'b [u8] {
 pub(crate) struct ReqCtx<'a> {
     pub conn: ConnInfo<'a>,
     pub req: &'a Request<'a, 'a>,
+    /// The request arrived over HTTP/2 (`req.ver` is then `2.0`).
+    pub h2: bool,
+    pub counters: Counters<'a>,
+}
+
+/// Live state behind the counter fetches (7.3.2): `fe_conn`, `be_conn`, `nbsrv`, ...
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Counters<'a> {
+    pub thread: usize,
+    /// The backend of the route, once one is chosen (route rules, response rules).
+    pub pool: Option<&'a uniproxy_core::lb::Pool>,
+}
+
+impl Counters<'_> {
+    fn get(&self, name: &str, arg: Option<&str>) -> Option<i64> {
+        let live = || crate::conn::live_connections() as i64;
+        let pool = self.pool;
+        let up = |p: &uniproxy_core::lb::Pool| p.servers().iter().filter(|s| s.is_up()).count() as i64;
+        let server = |p: &'_ uniproxy_core::lb::Pool| {
+            // `srv_*("<addr>")`: our servers are named by their address.
+            let a = arg?;
+            p.servers().iter().find(|s| s.addr.to_string() == a).cloned()
+        };
+        // Backend-wide counters take no argument here: there are no backend names yet.
+        let bare = || arg.is_none();
+        Some(match name {
+            // Frontend counters count every HTTP/HTTPS client connection of the process.
+            "fe_conn" | "dst_conn" if arg.is_none() => live(),
+            "act_conn" => live() + uniproxy_core::tcp::live_connections() as i64,
+            "thread" => self.thread as i64,
+            "be_conn" if bare() => pool?.servers().iter().map(|s| i64::from(s.active())).sum(),
+            "nbsrv" if bare() => up(pool?),
+            "queue" if bare() => pool?.queued() as i64,
+            "avg_queue" if bare() => {
+                let p = pool?;
+                let n = up(p);
+                if n == 0 { 0 } else { p.queued() as i64 / n }
+            }
+            "be_conn_free" | "connslots" if bare() => {
+                let p = pool?;
+                let mut free = 0i64;
+                for s in p.servers().iter().filter(|s| s.is_up() && !s.backup) {
+                    if s.max_connections == 0 {
+                        return Some(-1); // an unlimited server: HAProxy reports -1
+                    }
+                    free += i64::from(s.max_connections.saturating_sub(s.active()));
+                }
+                free
+            }
+            "srv_conn" => i64::from(server(pool?)?.active()),
+            "srv_conn_free" => {
+                let s = server(pool?)?;
+                if s.max_connections == 0 { -1 } else { i64::from(s.max_connections.saturating_sub(s.active())) }
+            }
+            _ => return None,
+        })
+    }
 }
 
 impl Ctx for ReqCtx<'_> {
@@ -61,10 +118,16 @@ impl Ctx for ReqCtx<'_> {
         Some(self.req.target)
     }
     fn http_version(&self) -> Option<&[u8]> {
+        if self.h2 {
+            return Some(b"2.0");
+        }
         Some(match self.req.version {
             Version::Http10 => b"1.0",
             Version::Http11 => b"1.1",
         })
+    }
+    fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
+        self.counters.get(name, arg)
     }
     fn req_header_count(&self) -> usize {
         self.req.headers.len()
@@ -137,6 +200,8 @@ mod tests {
         let ctx = ReqCtx {
             conn: ConnInfo { peer: "10.1.2.3:5555".parse().unwrap(), local: Some("192.0.2.10:443".parse().unwrap()), tls, alpn: None },
             req: &req,
+            h2: false,
+            counters: Counters::default(),
         };
         f(&ctx)
     }

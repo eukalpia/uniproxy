@@ -499,6 +499,10 @@ pub(super) fn req_fhdr_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: &mut dyn FnMu
     each_value(ctx, Dir::Req, args, true, f)
 }
 
+pub(super) fn res_fhdr_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: &mut dyn FnMut(Sample<'c>) -> bool) -> bool {
+    each_value(ctx, Dir::Res, args, true, f)
+}
+
 pub(super) fn res_hdr_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: &mut dyn FnMut(Sample<'c>) -> bool) -> bool {
     each_value(ctx, Dir::Res, args, false, f)
 }

@@ -43,7 +43,7 @@ pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
         rt::spawn(async move {
             let _slot = slot;
             let local = client.local_addr().ok();
-            handle(client, peer, local, None, &w).await
+            handle(client, peer, local, None, None, &w).await
         });
     }
 }
@@ -69,7 +69,8 @@ pub async fn serve_https(accept: LocalAccept, worker: Rc<Worker>, tls: std::sync
                 crate::h2::serve_h2(client, rt::small_buf_pool().get(), peer, local, Some(sni), w).await;
                 return;
             }
-            handle(client, peer, local, Some(sni), &w).await;
+            let alpn: Option<&'static [u8]> = (client.alpn() == Some(b"http/1.1")).then_some(b"http/1.1");
+            handle(client, peer, local, Some(sni), alpn, &w).await;
         });
     }
 }
@@ -143,7 +144,7 @@ pub(crate) struct Plan {
     pub(crate) expect_continue: bool,
     pub(crate) upgrade: bool,
     /// The request as forwarded, kept only when `http_response` rules need it.
-    pub(crate) snapshot: Option<ReqSnapshot>,
+    pub(crate) snapshot: Option<Box<ReqSnapshot>>,
 }
 
 /// An owned copy of a request (and its connection) for response rules.
@@ -155,11 +156,26 @@ pub(crate) struct ReqSnapshot {
     peer: SocketAddr,
     local: Option<SocketAddr>,
     tls: Option<Option<String>>,
+    proto: Proto,
+}
+
+/// How the client speaks to us: the TLS ALPN protocol and whether this is HTTP/2.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Proto {
+    pub alpn: Option<&'static [u8]>,
+    pub h2: bool,
 }
 
 impl ReqSnapshot {
-    fn of(r: &uniproxy_h1::Request<'_, '_>, peer: SocketAddr, local: Option<SocketAddr>, tls: Option<&Option<String>>) -> Self {
+    fn of(
+        r: &uniproxy_h1::Request<'_, '_>,
+        peer: SocketAddr,
+        local: Option<SocketAddr>,
+        tls: Option<&Option<String>>,
+        proto: Proto,
+    ) -> Self {
         ReqSnapshot {
+            proto,
             method: method_to_bytes(&r.method).to_vec(),
             target: r.target.to_vec(),
             version: r.version,
@@ -269,7 +285,14 @@ fn error(status: u16) -> Step {
 /// Parses and routes one request head. Synchronous: everything borrowed from the
 /// buffer is turned into owned bytes before any `.await`.
 /// `tls`: `None` for plain HTTP, `Some(sni)` for HTTPS (SNI may be absent).
-fn prepare(w: &Worker, data: &[u8], peer: SocketAddr, local: Option<SocketAddr>, tls: Option<&Option<String>>) -> Step {
+fn prepare(
+    w: &Worker,
+    data: &[u8],
+    peer: SocketAddr,
+    local: Option<SocketAddr>,
+    tls: Option<&Option<String>>,
+    proto: Proto,
+) -> Step {
     let mut hs = [Header::default(); 101];
     let req = match parse_request(data, &w.svc.limits, &mut hs) {
         Ok(Status::Complete { value, .. }) => value,
@@ -280,7 +303,7 @@ fn prepare(w: &Worker, data: &[u8], peer: SocketAddr, local: Option<SocketAddr>,
         Ok(b) => b,
         Err(e) => return error(e.status_code()),
     };
-    decide(w, &req, body, peer, local, tls)
+    decide(w, &req, body, peer, local, tls, proto)
 }
 
 /// Everything after parsing, shared by HTTP/1 and HTTP/2 (which builds the same
@@ -293,6 +316,7 @@ pub(crate) fn decide(
     peer: SocketAddr,
     local: Option<SocketAddr>,
     tls: Option<&Option<String>>,
+    proto: Proto,
 ) -> Step {
     let svc = &w.svc;
     let req = *req;
@@ -394,7 +418,12 @@ pub(crate) fn decide(
 
     // http-request rules: the site's first (they may rewrite what the route is chosen by),
     // then the route's. Nothing runs when no rules are configured.
-    let base = crate::ctx::ReqCtx { conn: crate::ctx::ConnInfo { peer, local, tls, alpn: None }, req: &req };
+    let mut base = crate::ctx::ReqCtx {
+        conn: crate::ctx::ConnInfo { peer, local, tls, alpn: proto.alpn },
+        req: &req,
+        h2: proto.h2,
+        counters: crate::ctx::Counters { thread: w.thread_index, pool: None },
+    };
     let mut edits: Option<uniproxy_rules::Edits> = None;
     let mut scratch = uniproxy_acl::conv::Scratch::default();
     let site_rules = &svc.site_rules[site.index()];
@@ -429,6 +458,9 @@ pub(crate) fn decide(
         route
     };
     let route_req_rules = &svc.route_rules[route.index()].0;
+    if let RouteRt::Proxy { pool, .. } = &svc.routes[route.index()] {
+        base.counters.pool = Some(pool);
+    }
     if !route_req_rules.is_empty() {
         let e = edits.get_or_insert_with(Default::default);
         if let uniproxy_rules::Verdict::Respond(r) = route_req_rules.eval(&base, &mut scratch, e) {
@@ -451,7 +483,7 @@ pub(crate) fn decide(
         None => host,
     };
     let resp_rules = !svc.route_rules[route.index()].1.is_empty() || !site_rules.resp.is_empty();
-    let snapshot = resp_rules.then(|| ReqSnapshot::of(&fin_req, peer, local, tls));
+    let snapshot = resp_rules.then(|| Box::new(ReqSnapshot::of(&fin_req, peer, local, tls, proto)));
     match &svc.routes[route.index()] {
         RouteRt::Redirect { to, code } => Step::Respond {
             bytes: own_response(*code, &[("location", to)], client_close),
@@ -506,8 +538,10 @@ async fn handle<C: AsyncStream + 'static>(
     peer: SocketAddr,
     local: Option<SocketAddr>,
     tls: Option<Option<String>>,
+    alpn: Option<&'static [u8]>,
     w: &Rc<Worker>,
 ) {
+    let proto = Proto { alpn, h2: false };
     let fe_id = if tls.is_some() { w.svc.ids.https } else { w.svc.ids.http };
     w.stats.frontend(fe_id).connection_opened(w.svc.stats.now_ms());
     struct Closed<'a>(&'a Worker, uniproxy_stats::FrontendId);
@@ -550,7 +584,7 @@ async fn handle<C: AsyncStream + 'static>(
         let started = rt::now();
         let data = &inbuf.as_ref().expect("buffer").as_slice()[..head_len];
         let line = w.log.as_ref().map(|_| request_line(data));
-        let step = prepare(w, data, peer, local, tls.as_ref());
+        let step = prepare(w, data, peer, local, tls.as_ref(), proto);
         inbuf.as_mut().expect("buffer").advance(head_len);
         let mut ex = Exchange::new();
         let route = match &step {
@@ -1044,7 +1078,7 @@ pub(crate) enum RespRules {
 pub(crate) fn response_rules(
     w: &Worker,
     route: usize,
-    snapshot: &Option<ReqSnapshot>,
+    snapshot: &Option<Box<ReqSnapshot>>,
     resp: &uniproxy_h1::Response<'_, '_>,
 ) -> RespRules {
     let Some(snap) = snapshot else { return RespRules::Unchanged };
@@ -1054,8 +1088,16 @@ pub(crate) fn response_rules(
     let req = uniproxy_h1::Request { method: method_from(&snap.method), target: &snap.target, version: snap.version, headers: &hs };
     let ctx = crate::ctx::ResCtx {
         req: crate::ctx::ReqCtx {
-            conn: crate::ctx::ConnInfo { peer: snap.peer, local: snap.local, tls: snap.tls.as_ref(), alpn: None },
+            conn: crate::ctx::ConnInfo { peer: snap.peer, local: snap.local, tls: snap.tls.as_ref(), alpn: snap.proto.alpn },
             req: &req,
+            h2: snap.proto.h2,
+            counters: crate::ctx::Counters {
+                thread: w.thread_index,
+                pool: match &w.svc.routes[route] {
+                    RouteRt::Proxy { pool, .. } => Some(pool),
+                    RouteRt::Redirect { .. } => None,
+                },
+            },
         },
         status: resp.status,
         headers: resp.headers,

@@ -398,7 +398,8 @@ fn start_stream(
         (false, Some(n)) => BodyKind::Length(n),
         (false, None) => BodyKind::Chunked,
     };
-    let step = decide(w, &req, body, peer, local, tls.as_ref());
+    let proto = crate::conn::Proto { alpn: tls.is_some().then_some(b"h2"), h2: true };
+    let step = decide(w, &req, body, peer, local, tls.as_ref(), proto);
     let fe = if tls.is_some() { w.svc.ids.https } else { w.svc.ids.http };
     match step {
         Step::Respond { bytes, .. } => {

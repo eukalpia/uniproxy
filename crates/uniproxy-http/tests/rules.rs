@@ -115,3 +115,23 @@ fn rule_errors_name_file_and_line_and_all_are_reported() {
     assert!(err.contains("site.yaml:6"), "{err}");
     assert!(err.contains("no_such_acl"), "{err}");
 }
+
+#[test]
+fn counter_fetches_see_the_route_backend_and_multi_line_response_headers_all_count() {
+    rt::block_on(async {
+        let b = backend(|_| b"HTTP/1.1 200 OK\r\nX-A: one\r\nX-A: two\r\ncontent-length: 2\r\n\r\nok".to_vec());
+        let cfg = format!(
+            "sites:\n  a.test:\n    routes:\n      - to: [\"{}\", \"127.0.0.1:9\"]\n        health: off\n        http_request:\n          - \"set-header X-Nbsrv %[nbsrv]\"\n          - \"set-header X-Thread %[thread]\"\n          - \"set-header X-Ver %[req.ver]\"\n        http_response:\n          - \"set-header X-Second-Seen yes if {{ shdr(x-a) two }}\"\n",
+            b.addr
+        );
+        let p = proxy(&cfg, HttpOptions::default());
+        // Round-robin may pick the dead server first; the retry goes to the live one.
+        let r = client(move || one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap()).await;
+        assert_eq!(r.status, 200);
+        assert_eq!(r.header("x-second-seen").as_deref(), Some("yes"), "shdr must try every line");
+        let seen = b.seen.borrow();
+        assert_eq!(seen[0].header("x-nbsrv").as_deref(), Some("2"));
+        assert_eq!(seen[0].header("x-thread").as_deref(), Some("0"));
+        assert_eq!(seen[0].header("x-ver").as_deref(), Some("1.1"));
+    });
+}

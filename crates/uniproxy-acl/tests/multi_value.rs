@@ -56,3 +56,10 @@ fn as_a_sample_hdr_is_still_the_last_value() {
     let s = e.eval(&c, &mut Scratch::default()).unwrap();
     assert_eq!(s.as_bytes(), Some(&b"b"[..]));
 }
+
+#[test]
+fn legacy_aliases_iterate_every_occurrence_too() {
+    let c = TestCtx::get("/").header("X-Tag", "a").header("X-Tag", "b");
+    assert!(holds(&c, "{ fhdr(x-tag) a }"), "fhdr = req.fhdr, all lines");
+    assert!(holds(&c, "{ fhdr(x-tag) b }"));
+}

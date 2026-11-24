@@ -363,17 +363,14 @@
 
 # ---------------------------------------------------------------- action (4.3 / 4.4)
 "action/redirect":
-  status: partial
-  ours: "routes[].redirect; тест redirect_route_answers_without_backend"
-  note: "только redirect location с кодом; scheme и prefix нет"
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест redirect_scheme_builds_https_url_from_host_and_uri"
 "action/set-header":
-  status: partial
-  ours: "routes[].headers.set (только запрос на бэкенд), crates/uniproxy-http/src/head.rs"
-  note: "нет тестов end-to-end; правил для ответа нет"
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест set_header_replaces_all_case_insensitive_occurrences_and_appends; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing"
 "action/del-header":
-  status: partial
-  ours: "routes[].headers.remove, crates/uniproxy-http/src/head.rs"
-  note: "только запрос на бэкенд; тестов end-to-end нет"
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест del_header_matching_methods; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing"
 "action/expect-proxy":
   status: partial
   ours: "tcp[].accept_proxy; тест accept_proxy_header_is_consumed_and_its_addresses_forwarded"
@@ -422,6 +419,74 @@
   status: n/a
   ours: "нет"
   note: "nice приоритет процесса — ОС-специфика"
+"action/allow":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест allow_stops_evaluation_of_the_remaining_rules"
+"action/deny":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест deny_defaults_to_403_in_requests_and_502_in_responses; crates/uniproxy-http/tests/rules.rs; тест deny_and_return_answer_without_reaching_the_backend"
+"action/return":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест return_string_with_content_type_and_hdr_arguments; crates/uniproxy-http/tests/rules.rs; тест deny_and_return_answer_without_reaching_the_backend"
+"action/tarpit":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест tarpit_responds_with_a_delay_and_500_by_default"
+"action/auth":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест auth_challenges_with_basic_realm"
+"action/add-header":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест add_header_keeps_existing_values"
+"action/replace-header":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест replace_header_uses_backreferences_and_replaces_whole_value"
+"action/replace-value":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест replace_value_works_on_each_comma_separated_value_and_keeps_separators"
+"action/set-path":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест set_path_keeps_the_query_and_set_query_edits_it"
+"action/set-pathq":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест set_pathq_removes_the_query_when_empty_path_is_given"
+"action/set-query":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест set_query_with_empty_value_keeps_the_question_mark"
+"action/set-uri":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест set_uri_and_set_method_are_visible_to_later_conditions"
+"action/set-method":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест set_uri_and_set_method_are_visible_to_later_conditions"
+"action/replace-path":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест replace_path_prefixes_and_strips; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing"
+"action/replace-pathq":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест replace_pathq_and_replace_uri"
+"action/replace-uri":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест replace_pathq_and_replace_uri"
+"action/set-var":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест set_var_is_visible_to_later_conditions"
+"action/set-var-fmt":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест set_var_fmt_renders_the_log_format"
+"action/unset-var":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест unset_var_removes_the_variable_for_later_rules"
+"action/set-status":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval.rs; тест set_status_and_reason_in_response_are_visible_to_later_conditions; crates/uniproxy-http/tests/rules.rs; тест response_rules_edit_headers_status_and_can_deny"
+"action/capture":
+  status: partial
+  ours: "crates/uniproxy-rules/src/eval.rs; тест capture_stores_at_most_len_bytes"
+  note: "значения сохраняются в Edits::captures, но читать их нечем: fetch capture.req.* и log-format для них нет"
+"action/set-log-level":
+  status: partial
+  ours: "crates/uniproxy-rules/src/eval.rs; тест set_log_level_last_one_wins"
+  note: "уровень сохраняется в Edits (crates/uniproxy-rules/src/edits.rs), журнал и логгер его не читают"
 
 # ---------------------------------------------------------------- bind (5.1)
 "bind/accept-proxy":
@@ -533,65 +598,318 @@
 
 # ---------------------------------------------------------------- acl-match (7.1)
 "acl-match/str":
-  status: partial
-  ours: "routes[].path (точное совпадение), routes[].header (точное значение); тест header_exact_requires_equal_value_case_sensitive"
-  note: "только в маршрутах, не в ACL"
+  status: done
+  ours: "crates/uniproxy-acl/src/pattern.rs; тест exact_string_match_and_case_flag"
 "acl-match/beg":
-  status: partial
-  ours: "routes[].path /a/* (граница сегмента); тест prefix_matches_segment_children_only"
-  note: "префикс только для пути, не для произвольных выборок"
+  status: done
+  ours: "crates/uniproxy-acl/src/pattern.rs; тест prefix_match_from_the_doc_examples"
+"acl-match/found":
+  status: done
+  ours: "crates/uniproxy-acl/src/pattern.rs; тест found_and_bool_take_no_pattern"
+"acl-match/reg":
+  status: done
+  ours: "crates/uniproxy-acl/src/pattern.rs; тест regex_match_and_case_flag"
+"acl-match/bool":
+  status: done
+  ours: "crates/uniproxy-acl/src/pattern.rs; тест found_and_bool_take_no_pattern"
+"acl-match/int":
+  status: done
+  ours: "crates/uniproxy-acl/src/pattern.rs; тест integer_values_and_ranges; тест integer_operators"
+"acl-match/sub":
+  status: done
+  ours: "crates/uniproxy-acl/src/pattern.rs; тест substring_match"
+"acl-match/end":
+  status: done
+  ours: "crates/uniproxy-acl/src/pattern.rs; тест suffix_match_from_the_doc_examples"
+"acl-match/dir":
+  status: done
+  ours: "crates/uniproxy-acl/src/pattern.rs; тест subdir_match_from_the_doc_examples"
+"acl-match/dom":
+  status: done
+  ours: "crates/uniproxy-acl/src/pattern.rs; тест domain_match_from_the_doc_examples"
+"acl-match/bin":
+  status: done
+  ours: "crates/uniproxy-acl/src/pattern.rs; тест binary_match_is_hex"
 
 # ---------------------------------------------------------------- fetch (7.3.x)
 "fetch-l4/src":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест src_and_dst_addresses_and_ports"
+"fetch-l4/dst":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест src_and_dst_addresses_and_ports"
+"fetch-l4/dst_conn":
   status: partial
-  ours: "адрес клиента -> rate_limit (key ip), source-балансировка; тест source_is_stable_and_moves_only_affected_clients"
-  note: "внутреннее значение, не выборка в конфиге"
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs"
+  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+"fetch-l4/dst_is_local":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест dst_is_local_uses_the_same_rule_on_destination"
+  note: "локальным считается только loopback, адреса интерфейсов не проверяются (fetch/conn.rs)"
+"fetch-l4/dst_port":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест src_and_dst_addresses_and_ports"
+"fetch-l4/src_is_local":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест layer4_fetches_fail_without_connection_info"
+  note: "локальным считается только loopback, адреса интерфейсов не проверяются (fetch/conn.rs)"
+"fetch-l4/src_port":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест src_and_dst_addresses_and_ports"
 "fetch-l7/path":
-  status: partial
-  ours: "routes[].path -> crates/uniproxy-route; тест exact_path_matches_only_the_whole_path"
-  note: "без выборок и преобразований"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест path_stops_before_the_question_mark"
 "fetch-l7/method":
-  status: partial
-  ours: "routes[].methods; тест method_matcher_is_case_sensitive_and_exact"
-  note: "только в маршрутах"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест method_and_meth_are_strings"
 "fetch-l7/hdr":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест hdr_without_occurrence_returns_last_comma_part"
+"fetch-l7/base":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест base_is_host_header_then_path"
+"fetch-l7/base32":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест base32_and_url32_are_sdbm_with_avalanche_of_base_and_url"
+"fetch-l7/cook":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест unnamed_lookup_returns_first_cookie"
+"fetch-l7/cook_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест cook_cnt_counts_matches_or_all_cookies"
+"fetch-l7/cook_val":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест cook_val_converts_last_match_to_integer"
+"fetch-l7/hdr_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест hdr_keeps_empty_comma_parts"
+"fetch-l7/hdr_val":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест hdr_val_parses_last_or_selected_part_as_integer"
+"fetch-l7/http_auth_pass":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест basic_credentials_are_decoded"
+"fetch-l7/http_auth_type":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест basic_credentials_are_decoded"
+"fetch-l7/http_auth_user":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест basic_credentials_are_decoded"
+"fetch-l7/pathq":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест pathq_is_path_plus_query_in_origin_form"
+"fetch-l7/query":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест query_is_after_first_question_mark"
+"fetch-l7/req.body":
   status: partial
-  ours: "routes[].header; тест header_present_requires_the_header"
-  note: "только в маршрутах, без индекса вхождения"
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест req_body_is_the_buffered_bytes"
+  note: "ReqCtx не реализует Ctx::req_body (crates/uniproxy-http/src/ctx.rs), тело не попадает в ACL; тест только на TestCtx"
+"fetch-l7/req.body_len":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест req_body_is_the_buffered_bytes"
+  note: "ReqCtx не реализует Ctx::req_body (crates/uniproxy-http/src/ctx.rs), тело не попадает в ACL; тест только на TestCtx"
+"fetch-l7/req.body_param":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест body_param_is_first_or_named_and_not_decoded"
+  note: "ReqCtx не реализует Ctx::req_body (crates/uniproxy-http/src/ctx.rs), тело не попадает в ACL; тест только на TestCtx"
+"fetch-l7/req.body_size":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест body_size_is_advertised_content_length"
+  note: "ReqCtx не реализует Ctx::req_body (crates/uniproxy-http/src/ctx.rs), тело не попадает в ACL; тест только на TestCtx"
+"fetch-l7/req.cook":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест named_lookup_returns_last_match"
+"fetch-l7/req.cook_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест pairs_without_equals_and_with_empty_name_are_not_cookies"
+"fetch-l7/req.cook_names":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест cook_names_lists_names_with_delimiter"
+"fetch-l7/req.cook_val":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест cook_val_converts_last_match_to_integer"
+"fetch-l7/req.fhdr":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест fhdr_never_splits_on_commas"
+"fetch-l7/req.fhdr_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест fhdr_cnt_counts_header_lines_and_no_name_counts_fields"
+"fetch-l7/req.hdr":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест hdr_without_occurrence_returns_last_comma_part"
+"fetch-l7/req.hdr_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест hdr_cnt_counts_comma_parts_and_no_name_counts_all_parts"
+"fetch-l7/req.hdr_names":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест hdr_names_lists_names_in_order_with_delimiter"
+"fetch-l7/req.hdr_val":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест hdr_val_parses_last_or_selected_part_as_integer"
+"fetch-l7/req.ver":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест req_ver_is_major_dot_minor_or_fails"
+  note: "запросы HTTP/2 приходят как 1.1 (crates/uniproxy-http/src/h2.rs:391), HAProxy отдаёт 2.0"
+"fetch-l7/req_ver":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест req_ver_is_major_dot_minor_or_fails"
+  note: "запросы HTTP/2 приходят как 1.1 (crates/uniproxy-http/src/h2.rs:391), HAProxy отдаёт 2.0"
+"fetch-l7/res.cook":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест response_cookie_is_first_segment_of_set_cookie"
+"fetch-l7/res.cook_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест response_attributes_are_not_cookies"
+"fetch-l7/res.cook_names":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест response_cook_val_and_names"
+"fetch-l7/res.cook_val":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест response_cook_val_and_names"
+"fetch-l7/res.fhdr":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест response_headers_use_the_same_rules"
+"fetch-l7/res.fhdr_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест response_headers_use_the_same_rules"
+"fetch-l7/res.hdr":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест response_headers_use_the_same_rules"
+"fetch-l7/res.hdr_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест response_headers_use_the_same_rules"
+"fetch-l7/res.hdr_names":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест response_headers_use_the_same_rules"
+"fetch-l7/res.hdr_val":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест response_headers_use_the_same_rules"
+"fetch-l7/scook":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест response_unnamed_cookie_is_first_and_scook_is_an_alias"
+"fetch-l7/scook_cnt":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/http.rs"
+  note: "реализован, теста нет"
+"fetch-l7/scook_val":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест response_cook_val_and_names"
+"fetch-l7/set-cookie":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест response_unnamed_cookie_is_first_and_scook_is_an_alias"
+"fetch-l7/shdr":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/http.rs"
+  note: "реализован, теста нет"
+"fetch-l7/shdr_cnt":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/http.rs"
+  note: "реализован, теста нет"
+"fetch-l7/shdr_val":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/http.rs"
+  note: "реализован, теста нет"
+"fetch-l7/status":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест status_is_the_response_status_code"
+"fetch-l7/url":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест url_is_the_request_target_as_received"
+"fetch-l7/url32":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест base32_and_url32_are_sdbm_with_avalanche_of_base_and_url"
+"fetch-l7/url_ip":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест url_ip_only_for_address_hosts"
+"fetch-l7/url_param":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест url_param_returns_first_occurrence_borrowed_and_undecoded"
+"fetch-l7/url_port":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест url_port_defaults_to_80_and_requires_address_host"
+"fetch-l7/urlp":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест url_param_custom_delimiter_starts_and_ends_a_parameter"
+"fetch-l7/urlp_val":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест urlp_val_converts_integer_value"
 
 # ---------------------------------------------------------------- predef-acl (7.4)
 "predef-acl/METH_GET":
-  status: partial
-  ours: "routes[].methods: [GET]"
-  note: "эквивалент через matcher methods, а не ACL"
+  status: done
+  ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls"
+  note: "тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно"
 "predef-acl/METH_HEAD":
   status: partial
-  ours: "routes[].methods: [HEAD]"
-  note: "эквивалент через matcher methods"
+  ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED)"
+  note: "теста нет"
 "predef-acl/METH_POST":
-  status: partial
-  ours: "routes[].methods: [POST]"
-  note: "эквивалент через matcher methods"
+  status: done
+  ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls; тест doc_example_block_request_rules"
+  note: "тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно"
 "predef-acl/METH_PUT":
   status: partial
-  ours: "routes[].methods: [PUT]"
-  note: "эквивалент через matcher methods"
+  ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED)"
+  note: "теста нет"
 "predef-acl/METH_DELETE":
   status: partial
-  ours: "routes[].methods: [DELETE]"
-  note: "эквивалент через matcher methods"
+  ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED)"
+  note: "теста нет"
 "predef-acl/METH_OPTIONS":
-  status: partial
-  ours: "routes[].methods: [OPTIONS]"
-  note: "эквивалент через matcher methods"
+  status: done
+  ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест doc_example_block_request_rules"
+  note: "тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно"
 "predef-acl/METH_CONNECT":
   status: partial
-  ours: "routes[].methods: [CONNECT]"
-  note: "метод есть; CONNECT-туннелирования нет"
+  ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED)"
+  note: "теста нет"
 "predef-acl/METH_TRACE":
   status: partial
-  ours: "routes[].methods: [TRACE]"
-  note: "эквивалент через matcher methods"
+  ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED)"
+  note: "теста нет"
+"predef-acl/TRUE":
+  status: done
+  ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls"
+"predef-acl/FALSE":
+  status: done
+  ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls"
+"predef-acl/HTTP_1.0":
+  status: done
+  ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls; тест req_ver_is_major_dot_minor_or_fails"
+  note: "тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно"
+"predef-acl/HTTP_1.1":
+  status: done
+  ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls; тест req_ver_is_major_dot_minor_or_fails"
+  note: "тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно"
+"predef-acl/HTTP_2.0":
+  status: partial
+  ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED)"
+  note: "теста нет; запросы HTTP/2 приходят с версией 1.1 (crates/uniproxy-http/src/h2.rs:391), совпасть не может"
+"predef-acl/HTTP_3.0":
+  status: partial
+  ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED)"
+  note: "HTTP/3 не поддерживается, теста нет; выражение компилируется, но совпасть не может"
+"predef-acl/HTTP_CONTENT":
+  status: partial
+  ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED)"
+  note: "теста нет"
+"predef-acl/HTTP_URL_ABS":
+  status: done
+  ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls"
+  note: "тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно"
+"predef-acl/HTTP_URL_SLASH":
+  status: done
+  ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls"
+  note: "тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно"
+"predef-acl/HTTP_URL_STAR":
+  status: done
+  ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls"
+  note: "тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно"
+"predef-acl/LOCALHOST":
+  status: done
+  ours: "crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls"
+  note: "тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно"
 
 # ---------------------------------------------------------------- log-alias (8.2.6)
 "log-alias/%ST":
@@ -620,12 +938,12 @@
   note: "имя фронтенда фиксированное"
 "log-alias/%ci":
   status: partial
-  ours: "client (ip:port) в default-формате; тест default_layout_is_exact"
-  note: "ip и порт одним полем"
+  ours: "crates/uniproxy-rules/src/logfmt.rs; тест client_and_frontend_aliases; журнал: crates/uniproxy-log/src/access.rs; тест default_layout_is_exact"
+  note: "ip и порт одним полем в журнале; работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет"
 "log-alias/%cp":
   status: partial
-  ours: "client (ip:port) в default-формате; тест default_layout_is_exact"
-  note: "порт выводится вместе с ip"
+  ours: "crates/uniproxy-rules/src/logfmt.rs; тест client_and_frontend_aliases; журнал: crates/uniproxy-log/src/access.rs; тест default_layout_is_exact"
+  note: "порт выводится вместе с ip в журнале; работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет"
 "log-alias/%si":
   status: partial
   ours: "server (ip:port) в default-формате; тест missing_server_prints_dash"
@@ -636,12 +954,12 @@
   note: "ip и порт одним полем"
 "log-alias/%HM":
   status: partial
-  ours: "method в default-формате; тест default_layout_is_exact"
-  note: "метод в строке \"метод путь\""
+  ours: "crates/uniproxy-rules/src/logfmt.rs; тест request_aliases; журнал: crates/uniproxy-log/src/access.rs; тест default_layout_is_exact"
+  note: "метод; работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет"
 "log-alias/%HU":
   status: partial
-  ours: "path (с query) в default-формате; тест default_layout_is_exact"
-  note: "путь с query, без версии"
+  ours: "crates/uniproxy-rules/src/logfmt.rs; тест request_aliases; журнал: crates/uniproxy-log/src/access.rs; тест default_layout_is_exact"
+  note: "путь с query; работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет"
 "log-alias/%r":
   status: partial
   ours: "\"метод путь\" в default-формате; тест default_layout_is_exact"
@@ -662,6 +980,30 @@
   status: partial
   ours: "ts в default-формате; тест default_layout_is_exact"
   note: "в UTC, формат RFC 3339 вместо CLF"
+"log-alias/%fi":
+  status: partial
+  ours: "crates/uniproxy-rules/src/logfmt.rs; тест client_and_frontend_aliases"
+  note: "работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет"
+"log-alias/%fp":
+  status: partial
+  ours: "crates/uniproxy-rules/src/logfmt.rs; тест client_and_frontend_aliases"
+  note: "работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет"
+"log-alias/%HP":
+  status: partial
+  ours: "crates/uniproxy-rules/src/logfmt.rs; тест request_aliases; тест absolute_form_uri_aliases_split_scheme_and_authority"
+  note: "работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет"
+"log-alias/%HPO":
+  status: partial
+  ours: "crates/uniproxy-rules/src/logfmt.rs; тест request_aliases; тест absolute_form_uri_aliases_split_scheme_and_authority"
+  note: "работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет"
+"log-alias/%HQ":
+  status: partial
+  ours: "crates/uniproxy-rules/src/logfmt.rs; тест request_aliases; тест absolute_form_uri_aliases_split_scheme_and_authority"
+  note: "работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет"
+"log-alias/%HV":
+  status: partial
+  ours: "crates/uniproxy-rules/src/logfmt.rs; тест request_aliases"
+  note: "работает в fmt-полях правил (set-header, return, redirect, set-var-fmt); журнала доступа с log-format нет"
 
 # ---------------------------------------------------------------- stick-table (11.1)
 "stick-table/gpc0":
@@ -708,3 +1050,379 @@
   status: replaced
   ours: "listen.admin: /stats.csv и /metrics (crates/uniproxy-http/src/admin.rs); тест admin_metrics_count_proxied_requests"
   note: "CSV и Prometheus по HTTP, а не через сокет; без фильтров show stat"
+
+# ---------------------------------------------------------------- converter (новые ключи)
+"converter/add":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест integer_add_takes_a_variable_argument"
+"converter/add_item":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест concat_and_add_item"
+"converter/and":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест concat_and_add_item"
+"converter/b64dec":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест hex_and_base64"
+"converter/base2":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест base2_and_hex2i"
+"converter/base64":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест hex_and_base64"
+"converter/be2dec":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест be2dec_examples"
+"converter/le2dec":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест le2dec_examples"
+"converter/be2hex":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест be2hex_examples"
+"converter/be_sort":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест be_sort_examples"
+"converter/bool":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест iif_on_a_boolean"
+"converter/bytes":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест bytes_examples"
+"converter/concat":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест concat_and_add_item"
+"converter/cpl":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators"
+"converter/crc32":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест crc_and_simple_hashes"
+"converter/crc32c":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест crc_and_simple_hashes"
+"converter/cut_crlf":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест case_length_reverse_and_cut"
+"converter/date":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест http_date_and_date"
+"converter/digest":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест digests_match_published_vectors"
+"converter/div":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators"
+"converter/djb2":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест crc_and_simple_hashes"
+"converter/even":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators"
+"converter/field":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест field_examples_from_the_doc"
+"converter/hex":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест digests_match_published_vectors"
+"converter/hex2i":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест hex_and_base64"
+"converter/hmac":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест hmac_sha256_published_vector"
+"converter/host_only":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест host_only_and_port_only"
+"converter/htonl":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators"
+"converter/http_date":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест http_date_and_date"
+"converter/iif":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест iif_on_a_boolean"
+"converter/ipmask":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест ipmask_examples"
+"converter/json":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест json_escape_examples"
+"converter/json_query":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест json_query_examples"
+"converter/jwt_header_query":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест jwt_queries"
+"converter/jwt_payload_query":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест jwt_queries"
+"converter/language":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест language_picks_by_q_factor"
+"converter/length":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест case_length_reverse_and_cut"
+"converter/lower":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест case_length_reverse_and_cut"
+"converter/ltime":
+  status: partial
+  ours: "crates/uniproxy-acl/src/conv.rs"
+  note: "реализован, теста нет"
+"converter/ltrim":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест trimming_with_character_sets"
+"converter/map":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs (map_*); тест map_file_errors"
+  note: "map и map_str; варианты map_<match> в коде есть, но отдельных ключей в таблице документации нет"
+"converter/mod":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators"
+"converter/ms_ltime":
+  status: partial
+  ours: "crates/uniproxy-acl/src/conv.rs"
+  note: "реализован, теста нет"
+"converter/ms_utime":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест ms_and_us_utime"
+"converter/mul":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators"
+"converter/neg":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators"
+"converter/not":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест crc_and_simple_hashes"
+"converter/odd":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators"
+"converter/or":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators"
+"converter/param":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест param_examples_from_the_doc"
+"converter/port_only":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест host_only_and_port_only"
+"converter/regsub":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест regsub_examples_from_the_doc"
+"converter/reverse":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест case_length_reverse_and_cut"
+"converter/reverse_dom":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест case_length_reverse_and_cut"
+"converter/rtrim":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест trimming_with_character_sets"
+"converter/sdbm":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест crc_and_simple_hashes"
+"converter/secure_memcmp":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест strcmp_and_secure_memcmp_against_a_variable"
+"converter/sha1":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест digests_match_published_vectors"
+"converter/sha2":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест digests_match_published_vectors"
+"converter/strcmp":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест strcmp_and_secure_memcmp_against_a_variable"
+"converter/sub":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators"
+"converter/ub64dec":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест hex_and_base64"
+"converter/ub64enc":
+  status: partial
+  ours: "crates/uniproxy-acl/src/conv.rs"
+  note: "реализован, теста нет"
+"converter/upper":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест case_length_reverse_and_cut"
+"converter/url_dec":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест url_encoding"
+"converter/url_enc":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест url_encoding"
+"converter/us_ltime":
+  status: partial
+  ours: "crates/uniproxy-acl/src/conv.rs"
+  note: "реализован, теста нет"
+"converter/us_utime":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест ms_and_us_utime"
+"converter/utime":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест utime_examples"
+"converter/word":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест every_documented_converter_is_accounted_for"
+"converter/xor":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators"
+"converter/xxh32":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест xxhash_published_vectors"
+"converter/xxh64":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест xxhash_published_vectors"
+
+# ---------------------------------------------------------------- fetch-internal (новые ключи)
+"fetch-internal/act_conn":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs"
+  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+"fetch-internal/always_false":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types"
+"fetch-internal/always_true":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types"
+"fetch-internal/avg_queue":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест backend_counters_take_optional_backend_name"
+  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+"fetch-internal/be_conn":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест backend_counters_take_optional_backend_name"
+  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+"fetch-internal/be_conn_free":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs"
+  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+"fetch-internal/be_sess_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест backend_counters_take_optional_backend_name"
+  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+"fetch-internal/bin":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types"
+"fetch-internal/bool":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types"
+"fetch-internal/connslots":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест backend_counters_take_optional_backend_name"
+  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+"fetch-internal/date":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест date_is_epoch_seconds_plus_offset"
+"fetch-internal/date_us":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест date_us_is_the_microsecond_part_of_the_second"
+"fetch-internal/env":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест env_reads_a_variable_that_is_set"
+"fetch-internal/fe_conn":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест frontend_counters_default_to_current_frontend"
+  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+"fetch-internal/fe_req_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест frontend_counters_default_to_current_frontend"
+  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+"fetch-internal/fe_sess_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест frontend_counters_default_to_current_frontend"
+  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+"fetch-internal/int":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types"
+"fetch-internal/ipv4":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types"
+"fetch-internal/ipv6":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types"
+"fetch-internal/meth":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types"
+"fetch-internal/nbsrv":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест backend_counters_take_optional_backend_name"
+  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+"fetch-internal/pid":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест pid_is_this_process"
+"fetch-internal/queue":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs"
+  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+"fetch-internal/rand":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест rand_stays_in_range_and_covers_it"
+"fetch-internal/srv_conn":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест server_counter_takes_backend_slash_server"
+  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+"fetch-internal/srv_conn_free":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs"
+  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+"fetch-internal/srv_queue":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs"
+  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+"fetch-internal/str":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types"
+"fetch-internal/thread":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест thread_comes_from_the_context_counter"
+  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+"fetch-internal/uuid":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест uuid_v4_and_v7_layout"
+"fetch-internal/var":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест variables_return_stored_value_or_default"
+  note: "переменные есть только в условиях правил (EditedCtx, crates/uniproxy-rules/src/edits.rs); ReqCtx их не отдаёт, области proc и sess нет"
+
+# ---------------------------------------------------------------- fetch-l5 (новые ключи)
+"fetch-l5/ssl_fc":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест ssl_fetches_follow_context"
+"fetch-l5/ssl_fc_alpn":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест ssl_fetches_follow_context"
+"fetch-l5/ssl_fc_has_sni":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест ssl_fetches_follow_context"
+"fetch-l5/ssl_fc_sni":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест ssl_fetches_follow_context"
+
+# ---------------------------------------------------------------- acl-flag (новые ключи)
+"acl-flag/-i":
+  status: done
+  ours: "crates/uniproxy-acl/src/cond.rs; тест ignore_case_flag_and_double_dash"
+"acl-flag/-f":
+  status: done
+  ours: "crates/uniproxy-acl/src/cond.rs; тест pattern_file_with_mixed_case_flags"
+"acl-flag/-m":
+  status: done
+  ours: "crates/uniproxy-acl/src/cond.rs; тест explicit_method_overrides_the_keyword_method"
+"acl-flag/-n":
+  status: partial
+  ours: "crates/uniproxy-acl/src/cond.rs (принимается)"
+  note: "флаг только принимается, запрета DNS-разрешения нет; тест network_and_resolver_flags_are_accepted проверяет только разбор"
+"acl-flag/-M":
+  status: done
+  ours: "crates/uniproxy-acl/src/cond.rs; тест map_flag_keeps_only_the_first_column"
+"acl-flag/-u":
+  status: partial
+  ours: "crates/uniproxy-acl/src/cond.rs (игнорируется)"
+  note: "флаг принимается и игнорируется, уникальный id ACL не задаётся, теста нет"
+"acl-flag/--":
+  status: done
+  ours: "crates/uniproxy-acl/src/cond.rs; тест ignore_case_flag_and_double_dash; тест double_dash_ends_flags"

@@ -343,6 +343,7 @@ pub struct Worker {
     /// Client connections open on this thread, and this thread's share of the limit.
     pub(crate) live: std::cell::Cell<u32>,
     pub(crate) max_live: u32,
+    pub(crate) thread_index: usize,
 }
 
 impl Worker {
@@ -359,6 +360,6 @@ impl Worker {
         let idle = IdlePool::new(svc.opts.max_idle_per_server, Duration::from_secs(30));
         let stats = svc.stats.thread(thread_index).expect("one HTTP worker per thread index");
         let max_live = svc.opts.max_connections.div_ceil(svc.opts.threads.max(1) as u32).max(1);
-        Worker { svc, pickers, idle, log, stats, live: std::cell::Cell::new(0), max_live }
+        Worker { svc, pickers, idle, log, stats, live: std::cell::Cell::new(0), max_live, thread_index }
     }
 }

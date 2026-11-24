@@ -230,3 +230,23 @@ fn h2c_request_and_response_rules_apply() {
         assert_eq!(seen[0].header("x-via-h2").as_deref(), Some("yes"));
     });
 }
+
+#[test]
+fn h2c_requests_report_http_version_2() {
+    rt::block_on(async {
+        let b = backend(|_| ok("ok"));
+        let cfg = format!(
+            "sites:\n  a.test:\n    to: [\"{}\"]\n    http_request:\n      - \"set-header X-Ver %[req.ver]\"\n      - \"deny status 403 if HTTP_1.1\"\n",
+            b.addr
+        );
+        let p = proxy(&cfg, HttpOptions::default());
+        let r = client(move || {
+            let mut c = Client::connect(p);
+            let s = c.send("GET", "a.test", "/", &[], None);
+            c.read(s)
+        })
+        .await;
+        assert_eq!(r.status, 200, "an HTTP/2 request is not HTTP_1.1");
+        assert_eq!(b.seen.borrow()[0].header("x-ver").as_deref(), Some("2.0"));
+    });
+}
