@@ -18,6 +18,8 @@ const RETRY_AFTER_ERROR: Duration = Duration::from_secs(10 * 60);
 pub struct Certs {
     pub resolver: Arc<ReloadableCerts>,
     pub acme: Option<Acme>,
+    /// Sites served over HTTPS (certificate files, or ACME-eligible names).
+    pub hosts: Vec<String>,
 }
 
 pub struct Acme {
@@ -41,9 +43,11 @@ fn default_storage() -> PathBuf {
 pub fn load(config: &Config) -> Result<Option<Certs>, String> {
     let mut manual = Vec::new();
     let mut auto = Vec::new();
+    let mut hosts = Vec::new();
     for site in &config.sites {
         match &site.tls {
             TlsMode::Manual { cert, key } => {
+                hosts.push(site.host.clone());
                 let c = std::fs::read(cert).map_err(|e| format!("{}: {e}", cert.display()))?;
                 let k = std::fs::read(key).map_err(|e| format!("{}: {e}", key.display()))?;
                 manual.push((c, k));
@@ -58,7 +62,10 @@ pub fn load(config: &Config) -> Result<Option<Certs>, String> {
                  (set tls: {{ cert, key }} for HTTPS)",
                 site.host
             ),
-            TlsMode::Auto => auto.push(site.host.clone()),
+            TlsMode::Auto => {
+                hosts.push(site.host.clone());
+                auto.push(site.host.clone());
+            }
             TlsMode::Off => {}
         }
     }
@@ -77,7 +84,7 @@ pub fn load(config: &Config) -> Result<Option<Certs>, String> {
         email: config.tls.acme_email.clone(),
         resolver: resolver.clone(),
     });
-    Ok(Some(Certs { resolver, acme }))
+    Ok(Some(Certs { resolver, acme, hosts }))
 }
 
 /// Can a public CA issue a certificate for `host`? Like Caddy: not for IP literals,

@@ -40,6 +40,11 @@ impl RouteId {
     pub fn index(self) -> usize {
         self.0 as usize
     }
+
+    /// The id with this dense index (as returned by [`RouteId::index`]).
+    pub fn from_index(i: usize) -> RouteId {
+        RouteId(u32::try_from(i).expect("route index fits u32"))
+    }
 }
 
 /// Доступ к заголовкам запроса. Реализует HTTP-слой.

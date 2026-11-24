@@ -153,6 +153,21 @@ fn prepare(w: &Worker, data: &[u8], peer: SocketAddr, tls: Option<&Option<String
         return error(400);
     }
     let Some(site) = svc.router.site(host) else { return error(404) };
+    // Plain HTTP for a site that has HTTPS: send it there (Caddy's default). Before the
+    // rate limit, so redirects do not consume a client's budget.
+    if tls.is_none()
+        && let Some(port) = svc.https_port
+        && svc.https_sites.get(site.index()).copied().unwrap_or(false)
+        && svc.router.site_config(site).http == uniproxy_config::model::HttpMode::Redirect
+    {
+        let mut location = format!("https://{}", String::from_utf8_lossy(host_without_port(host)));
+        if port != 443 {
+            location.push_str(&format!(":{port}"));
+        }
+        location.push_str(&String::from_utf8_lossy(origin));
+        let close = connection_tokens(req.headers).close || req.version == Version::Http10;
+        return Step::Respond { bytes: own_response(308, &[("location", &location)], close), close };
+    }
     if let Some(lim) = &svc.rate_limits[site.index()] {
         let key = match &lim.key {
             uniproxy_config::model::RateKey::Ip => Some(uniproxy_stick::StickKey::Ip(peer.ip())),
@@ -335,6 +350,20 @@ fn record_stats(w: &Worker, fe_id: uniproxy_stats::FrontendId, route: Option<usi
     apply(w.stats.backend(w.svc.ids.backends[r]));
     if let Some(i) = ex.server_index {
         apply(w.stats.server(w.svc.ids.servers[r][i]));
+    }
+}
+
+/// `example.com:8080` → `example.com`; `[::1]:80` → `[::1]`.
+fn host_without_port(host: &[u8]) -> &[u8] {
+    if host.first() == Some(&b'[') {
+        return match host.iter().position(|&b| b == b']') {
+            Some(i) => &host[..=i],
+            None => host,
+        };
+    }
+    match host.iter().rposition(|&b| b == b':') {
+        Some(i) => &host[..i],
+        None => host,
     }
 }
 
@@ -593,7 +622,17 @@ async fn proxy<C: AsyncStream>(
     let close_client = plan.client_close || rbody == BodyKind::UntilClose;
     ex.status = resp.status;
     let mut out = Vec::with_capacity(resp_head_len + 64);
-    head::response_head(&resp, rbody, close_client, switching, keep_length(&resp, rbody), &mut out);
+    let route_cfg = w.svc.router.route_config(uniproxy_route::RouteId::from_index(plan.route));
+    let site_cfg = w.svc.router.site_config(w.svc.router.site_of(uniproxy_route::RouteId::from_index(plan.route)));
+    head::response_head(
+        &resp,
+        rbody,
+        close_client,
+        switching,
+        keep_length(&resp, rbody),
+        &[&site_cfg.response_headers, &route_cfg.response_headers],
+        &mut out,
+    );
     sbuf.as_mut().expect("buffer").advance(resp_head_len);
 
     if switching {

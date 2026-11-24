@@ -551,3 +551,63 @@ fn acme_http01_challenge_is_served_before_routing() {
         assert!(b.seen.borrow().is_empty(), "challenges never reach the backend");
     });
 }
+
+fn proxy_with(yaml: &str, f: impl FnOnce(uniproxy_http::HttpService) -> uniproxy_http::HttpService) -> std::net::SocketAddr {
+    let cfg = uniproxy_config::from_yaml(yaml, "t.yaml").unwrap();
+    let svc = f(uniproxy_http::HttpService::build(&cfg, opts(), |a| match a {
+        uniproxy_config::model::Address::Ip(sa) => Ok(*sa),
+        o => Err(format!("{o:?}")),
+    })
+    .unwrap());
+    let l = uniproxy_rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let p = l.local_addr().unwrap();
+    let w = std::rc::Rc::new(uniproxy_http::Worker::new(std::sync::Arc::new(svc), 0, None));
+    rt::spawn(uniproxy_http::serve_http(uniproxy_rt::LocalAccept::Own(l), w));
+    p
+}
+
+#[test]
+fn http_is_redirected_to_https_for_sites_with_tls_unless_serve() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let yaml = format!(
+            "sites:\n  secure.com:\n    to: [\"{a}\"]\n  both.com:\n    to: [\"{a}\"]\n    http: serve\n  plain.test:\n    to: [\"{a}\"]\n",
+            a = b.addr
+        );
+        let hosts = vec!["secure.com".to_string(), "both.com".to_string()];
+        let p = proxy_with(&yaml, |s| s.with_https(&hosts, 8443));
+        let (r1, r2, r3, r4) = client(move || {
+            (
+                one(p, b"GET /a/b?c=1 HTTP/1.1\r\nHost: secure.com:8080\r\n\r\n").unwrap(),
+                one(p, b"GET /.well-known/acme-challenge/x HTTP/1.1\r\nHost: secure.com\r\n\r\n").unwrap(),
+                one(p, b"GET / HTTP/1.1\r\nHost: both.com\r\n\r\n").unwrap(),
+                one(p, b"GET / HTTP/1.1\r\nHost: plain.test\r\n\r\n").unwrap(),
+            )
+        })
+        .await;
+        assert_eq!(r1.status, 308);
+        assert_eq!(r1.header("location").as_deref(), Some("https://secure.com:8443/a/b?c=1"));
+        assert_eq!(r2.status, 308, "no ACME store configured here, so the challenge path is a normal request");
+        assert_eq!(r3.status, 200, "http: serve keeps plain HTTP");
+        assert_eq!(r4.status, 200, "site without HTTPS is served");
+    });
+}
+
+#[test]
+fn response_header_rules_from_site_and_route_apply_in_order() {
+    rt::block_on(async {
+        let b = backend(|_| b"HTTP/1.1 200 OK\r\nServer: nginx\r\nX-Powered-By: php\r\nCache-Control: public\r\nContent-Length: 1\r\n\r\nx".to_vec());
+        let yaml = format!(
+            "sites:\n  a.test:\n    response_headers: {{ set: {{ strict-transport-security: \"max-age=63072000\", cache-control: private }}, remove: [server] }}\n    routes:\n      - path: /*\n        to: [\"{}\"]\n        response_headers: {{ set: {{ cache-control: no-store }}, remove: [x-powered-by] }}\n",
+            b.addr
+        );
+        let p = proxy_with(&yaml, |s| s);
+        let r = client(move || one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap()).await;
+        assert_eq!(r.header("server"), None);
+        assert_eq!(r.header("x-powered-by"), None);
+        assert_eq!(r.header("strict-transport-security").as_deref(), Some("max-age=63072000"));
+        assert_eq!(r.header("cache-control").as_deref(), Some("no-store"), "route rule wins over site rule");
+        assert_eq!(r.head.matches("cache-control").count() + r.head.matches("Cache-Control").count(), 1, "{}", r.head);
+        assert_eq!(r.body, b"x");
+    });
+}

@@ -119,13 +119,14 @@ fn build(t: &TcpListener, rt: &Runtime, threads: usize) -> Result<Listener, Stri
 fn https_listener(
     config: &uniproxy_config::Config,
     runtime: &Runtime,
-) -> Result<Option<(SharedListener, Arc<uniproxy_tls::ServerConfig>, Option<certs::Acme>)>, String> {
+) -> Result<Option<(SharedListener, Arc<uniproxy_tls::ServerConfig>, Option<certs::Acme>, Vec<String>)>, String> {
     let Some(c) = certs::load(config)? else { return Ok(None) };
+    let hosts = c.hosts.clone();
     let tls = uniproxy_tls::server_config_with(c.resolver.clone(), &[b"http/1.1"]).map_err(|e| format!("tls: {e}"))?;
     let addr = listen_addr(&config.listen.https)?;
     let shared = runtime.listen(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     eprintln!("uniproxy: https {}", shared.local_addr());
-    Ok(Some((shared, tls, c.acme)))
+    Ok(Some((shared, tls, c.acme, hosts)))
 }
 
 fn run() -> Result<(), String> {
@@ -153,6 +154,9 @@ fn run() -> Result<(), String> {
         if let Some(store) = acme {
             svc = svc.with_acme_challenges(store);
         }
+        if let Some((l, _, _, hosts)) = &https {
+            svc = svc.with_https(hosts, l.local_addr().port());
+        }
         let addr = listen_addr(&config.listen.http)?;
         let shared = runtime.listen(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
         eprintln!(
@@ -162,7 +166,7 @@ fn run() -> Result<(), String> {
             args.threads
         );
         let (https, acme) = match https {
-            Some((l, tls, acme)) => (Some((l, tls)), acme),
+            Some((l, tls, acme, _)) => (Some((l, tls)), acme),
             None => (None, None),
         };
         Some((Arc::new(svc), shared, https, Mutex::new(acme)))

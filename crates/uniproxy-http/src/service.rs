@@ -85,10 +85,16 @@ pub struct HttpService {
     pub(crate) log_format: LogFormat,
     /// Log name per route: `host` or `host/path-prefix`.
     pub(crate) route_names: Vec<String>,
+    /// Host per site (by `SiteId::index`).
+    pub(crate) site_hosts: Vec<String>,
     /// Origin of the millisecond clock the rate limiters use.
     pub(crate) epoch: std::time::Instant,
     /// Pending ACME HTTP-01 challenges, served at `/.well-known/acme-challenge/<token>`.
     pub(crate) acme: Option<uniproxy_acme::ChallengeStore>,
+    /// Per site: does it have HTTPS (for the HTTP→HTTPS redirect)?
+    pub(crate) https_sites: Vec<bool>,
+    /// The HTTPS listener's port, when there is one.
+    pub(crate) https_port: Option<u16>,
 }
 
 impl HttpService {
@@ -164,7 +170,9 @@ impl HttpService {
         }
         let stats = Arc::new(sb.build(opts.threads.max(1)).map_err(|e| format!("stats: {e}"))?);
         let ids = StatIds { http, https, backends, servers };
+        let site_hosts = config.sites.iter().map(|s| s.host.clone()).collect();
         Ok(HttpService {
+            site_hosts,
             stats,
             ids,
             route_names,
@@ -176,6 +184,8 @@ impl HttpService {
             log_format: config.log.format,
             epoch: std::time::Instant::now(),
             acme: None,
+            https_sites: Vec::new(),
+            https_port: None,
         })
     }
 
@@ -183,6 +193,24 @@ impl HttpService {
     pub fn with_acme_challenges(mut self, store: uniproxy_acme::ChallengeStore) -> Self {
         self.acme = Some(store);
         self
+    }
+
+    /// Declares which sites are served over HTTPS on `port`; plain-HTTP requests for them
+    /// are redirected unless the site says `http: serve`.
+    pub fn with_https(mut self, hosts_with_https: &[String], port: u16) -> Self {
+        self.https_sites = (0..self.route_count_sites())
+            .map(|i| hosts_with_https.iter().any(|h| *h == self.site_host(i)))
+            .collect();
+        self.https_port = Some(port);
+        self
+    }
+
+    fn route_count_sites(&self) -> usize {
+        self.rate_limits.len()
+    }
+
+    fn site_host(&self, i: usize) -> &str {
+        &self.site_hosts[i]
     }
 
     /// The stats registry (snapshot it for `/metrics`).

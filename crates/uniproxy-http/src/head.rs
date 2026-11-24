@@ -123,6 +123,7 @@ pub fn response_head(
     close: bool,
     upgrade: bool,
     keep_length: Option<Vec<u8>>,
+    rules: &[&uniproxy_config::model::HeaderRules],
     buf: &mut Vec<u8>,
 ) {
     buf.extend_from_slice(b"HTTP/1.1 ");
@@ -135,10 +136,26 @@ pub fn response_head(
         let keep_upgrade = upgrade && name.eq_ignore_ascii_case(b"upgrade");
         if name.eq_ignore_ascii_case(b"content-length")
             || (!keep_upgrade && (is_hop_by_hop(name) || listed_in_connection(resp.headers, name)))
+            || rules.iter().any(|r| {
+                r.remove.iter().any(|n| name.eq_ignore_ascii_case(n.as_bytes()))
+                    || r.set.iter().any(|(n, _)| name.eq_ignore_ascii_case(n.as_bytes()))
+            })
         {
             continue;
         }
         header(buf, name, h.value);
+    }
+    // Site rules first, then route rules: a later `set` of the same name wins.
+    for (i, r) in rules.iter().enumerate() {
+        for (n, v) in &r.set {
+            let overridden = rules[i + 1..].iter().any(|later| {
+                later.set.iter().any(|(m, _)| m.eq_ignore_ascii_case(n))
+                    || later.remove.iter().any(|m| m.eq_ignore_ascii_case(n))
+            });
+            if !overridden {
+                header(buf, n.as_bytes(), v.as_bytes());
+            }
+        }
     }
     framing(buf, body);
     if let Some(len) = keep_length {
