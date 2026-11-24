@@ -515,12 +515,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "uniproxy-log"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
+name = "uniproxy-route"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "uniproxy-rt"
 version = "0.0.0"
 dependencies = [
  "libc",
  "uniproxy-buf",
  "uniproxy-io",
+]
+
+[[package]]
+name = "uniproxy-stick"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
+name = "uniproxy-tls"
+version = "0.0.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]
