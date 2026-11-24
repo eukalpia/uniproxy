@@ -3,4 +3,5 @@
 #![forbid(unsafe_code)]
 
 pub mod lb;
+pub mod pipe;
 pub mod proxy_protocol;

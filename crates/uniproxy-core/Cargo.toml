@@ -12,4 +12,5 @@ uniproxy-rt = { workspace = true }
 uniproxy-config = { path = "../uniproxy-config" }
 
 [dev-dependencies]
+libc = { workspace = true }
 proptest = { workspace = true }
