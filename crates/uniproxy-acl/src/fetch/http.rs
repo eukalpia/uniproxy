@@ -1,0 +1,512 @@
+//! Layer 7 fetches (7.3.6): request target, headers, cookies, body and Basic authentication,
+//! plus the response-side header, cookie and status fetches.
+//!
+//! Decisions the doc leaves open (also in the fetch rustdoc in `fetch.rs`):
+//! - `hdr` / `req.hdr` count occurrences over comma parts (see `parse::parts`); `fhdr` over
+//!   header lines. The default occurrence (no argument) is the last one.
+//! - `hdr` with no name is not supported (the doc's ACL-only iteration form).
+//! - `hdr` is the request-side fetch. The doc says it reads response headers in response
+//!   rules; `Ctx` does not say which direction a rule runs in, so that needs a Ctx change.
+//! - Cookies: named lookups return the last match, unnamed the first. Only `Set-Cookie`
+//!   first segments count for `res.*`.
+//! - `http_auth_*` use the first `Authorization` header. Only the Basic scheme is accepted
+//!   (case-insensitive), and the credentials must be valid base64 that contains a colon.
+//!   Secrets are returned to the caller only; nothing here logs or formats them.
+
+use std::borrow::Cow;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+use crate::ctx::Ctx;
+use crate::sample::{Arg, Sample};
+
+use super::hash::sdbm_avalanche;
+use super::parse::{
+    Dir, authority, base64_decode, cookie_pairs, fields, name_value, nth_field, nth_part,
+    origin_form, params, parse_decimal, parts, split_host_port, split_query, trim_ows,
+};
+
+/// Optional string argument at `i`. Outer `None`: present but not a string. `Some(None)`:
+/// absent.
+fn str_at(args: &[Arg], i: usize) -> Option<Option<&str>> {
+    match args.get(i) {
+        None => Some(None),
+        Some(Arg::Str(s)) => Some(Some(s.as_str())),
+        Some(_) => None,
+    }
+}
+
+/// Optional integer argument at `i`, same convention as [`str_at`].
+fn int_at(args: &[Arg], i: usize) -> Option<Option<i64>> {
+    match args.get(i) {
+        None => Some(None),
+        Some(Arg::Int(v)) => Some(Some(*v)),
+        Some(_) => None,
+    }
+}
+
+fn count_sample(n: usize) -> Option<Sample<'static>> {
+    i64::try_from(n).ok().map(Sample::Int)
+}
+
+fn borrowed(v: &[u8]) -> Option<Sample<'_>> {
+    Some(Sample::Str(Cow::Borrowed(v)))
+}
+
+/// Name test for parameters and cookies: exact, or ASCII case-insensitive when `ci`.
+fn name_matches(key: &[u8], wanted: Option<&str>, ci: bool) -> bool {
+    match wanted {
+        None => true,
+        Some(w) if ci => key.eq_ignore_ascii_case(w.as_bytes()),
+        Some(w) => key == w.as_bytes(),
+    }
+}
+
+// --- Header fetches -------------------------------------------------------------------
+
+/// `hdr(name[,occ])` / `fhdr(...)` family body for the comma-split and line-based forms.
+fn comma_part<'c>(ctx: &'c dyn Ctx, dir: Dir, args: &[Arg]) -> Option<Sample<'c>> {
+    let name = str_at(args, 0)??;
+    let occ = int_at(args, 1)?.unwrap_or(-1);
+    borrowed(nth_part(ctx, dir, name.as_bytes(), occ)?)
+}
+
+fn line_value<'c>(ctx: &'c dyn Ctx, dir: Dir, args: &[Arg]) -> Option<Sample<'c>> {
+    let name = str_at(args, 0)??;
+    let occ = int_at(args, 1)?.unwrap_or(-1);
+    borrowed(nth_field(ctx, dir, name.as_bytes(), occ)?)
+}
+
+fn comma_value_as_int(ctx: &dyn Ctx, dir: Dir, args: &[Arg]) -> Option<Sample<'static>> {
+    let name = str_at(args, 0)??;
+    let occ = int_at(args, 1)?.unwrap_or(-1);
+    parse_decimal(nth_part(ctx, dir, name.as_bytes(), occ)?).map(Sample::Int)
+}
+
+fn comma_count(ctx: &dyn Ctx, dir: Dir, args: &[Arg]) -> Option<Sample<'static>> {
+    let name = str_at(args, 0)?;
+    count_sample(parts(ctx, dir, name.map(str::as_bytes)).count())
+}
+
+fn line_count(ctx: &dyn Ctx, dir: Dir, args: &[Arg]) -> Option<Sample<'static>> {
+    let name = str_at(args, 0)?;
+    count_sample(fields(ctx, dir, name.map(str::as_bytes)).count())
+}
+
+/// Joins header names (one per line, in order) with the first byte of the delimiter.
+fn header_names(ctx: &dyn Ctx, dir: Dir, args: &[Arg]) -> Option<Sample<'static>> {
+    let delim = match str_at(args, 0)? {
+        None => b',',
+        Some(d) => *d.as_bytes().first()?,
+    };
+    let mut out = Vec::new();
+    for (i, (name, _)) in fields(ctx, dir, None).enumerate() {
+        if i > 0 {
+            out.push(delim);
+        }
+        out.extend_from_slice(name);
+    }
+    Some(Sample::Str(Cow::Owned(out)))
+}
+
+pub(super) fn req_hdr<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    comma_part(ctx, Dir::Req, args)
+}
+
+pub(super) fn req_fhdr<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    line_value(ctx, Dir::Req, args)
+}
+
+pub(super) fn req_hdr_val<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    comma_value_as_int(ctx, Dir::Req, args)
+}
+
+pub(super) fn req_hdr_cnt<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    comma_count(ctx, Dir::Req, args)
+}
+
+pub(super) fn req_fhdr_cnt<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    line_count(ctx, Dir::Req, args)
+}
+
+pub(super) fn req_hdr_names<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    header_names(ctx, Dir::Req, args)
+}
+
+pub(super) fn res_hdr<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    comma_part(ctx, Dir::Res, args)
+}
+
+pub(super) fn res_fhdr<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    line_value(ctx, Dir::Res, args)
+}
+
+pub(super) fn res_hdr_val<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    comma_value_as_int(ctx, Dir::Res, args)
+}
+
+pub(super) fn res_hdr_cnt<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    comma_count(ctx, Dir::Res, args)
+}
+
+pub(super) fn res_fhdr_cnt<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    line_count(ctx, Dir::Res, args)
+}
+
+pub(super) fn res_hdr_names<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    header_names(ctx, Dir::Res, args)
+}
+
+// --- Cookies --------------------------------------------------------------------------
+
+/// Named: last matching cookie. Unnamed: first cookie.
+fn cookie_value<'c>(ctx: &'c dyn Ctx, dir: Dir, args: &[Arg]) -> Option<&'c [u8]> {
+    let name = str_at(args, 0)?;
+    let pairs = cookie_pairs(ctx, dir);
+    let found = match name {
+        Some(n) => pairs.filter(|&(k, _)| k == n.as_bytes()).last(),
+        None => pairs.into_iter().next(),
+    };
+    found.map(|(_, v)| v)
+}
+
+fn cookie_text<'c>(ctx: &'c dyn Ctx, dir: Dir, args: &[Arg]) -> Option<Sample<'c>> {
+    borrowed(cookie_value(ctx, dir, args)?)
+}
+
+fn cookie_as_int(ctx: &dyn Ctx, dir: Dir, args: &[Arg]) -> Option<Sample<'static>> {
+    parse_decimal(cookie_value(ctx, dir, args)?).map(Sample::Int)
+}
+
+fn cookie_count(ctx: &dyn Ctx, dir: Dir, args: &[Arg]) -> Option<Sample<'static>> {
+    let name = str_at(args, 0)?;
+    count_sample(
+        cookie_pairs(ctx, dir)
+            .filter(|&(k, _)| name.is_none_or(|n| k == n.as_bytes()))
+            .count(),
+    )
+}
+
+fn cookie_names(ctx: &dyn Ctx, dir: Dir, args: &[Arg]) -> Option<Sample<'static>> {
+    let delim = match str_at(args, 0)? {
+        None => b',',
+        Some(d) => *d.as_bytes().first()?,
+    };
+    let mut out = Vec::new();
+    for (i, (name, _)) in cookie_pairs(ctx, dir).enumerate() {
+        if i > 0 {
+            out.push(delim);
+        }
+        out.extend_from_slice(name);
+    }
+    Some(Sample::Str(Cow::Owned(out)))
+}
+
+pub(super) fn req_cook<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    cookie_text(ctx, Dir::Req, args)
+}
+
+pub(super) fn req_cook_cnt<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    cookie_count(ctx, Dir::Req, args)
+}
+
+pub(super) fn req_cook_val<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    cookie_as_int(ctx, Dir::Req, args)
+}
+
+pub(super) fn req_cook_names<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    cookie_names(ctx, Dir::Req, args)
+}
+
+pub(super) fn res_cook<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    cookie_text(ctx, Dir::Res, args)
+}
+
+pub(super) fn res_cook_cnt<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    cookie_count(ctx, Dir::Res, args)
+}
+
+pub(super) fn res_cook_val<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    cookie_as_int(ctx, Dir::Res, args)
+}
+
+pub(super) fn res_cook_names<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    cookie_names(ctx, Dir::Res, args)
+}
+
+// --- Request target -------------------------------------------------------------------
+
+pub(super) fn url<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    borrowed(ctx.url()?)
+}
+
+pub(super) fn method<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    borrowed(ctx.method()?)
+}
+
+fn path_of(origin: &[u8]) -> &[u8] {
+    split_query(origin).0
+}
+
+fn identity(origin: &[u8]) -> &[u8] {
+    origin
+}
+
+/// Applies `part` to the origin-form target. Borrows when the target is already in origin
+/// form, and copies only when a `/` had to be added.
+fn origin_part<'c>(url: &'c [u8], part: fn(&[u8]) -> &[u8]) -> Option<Sample<'c>> {
+    match origin_form(url)? {
+        Cow::Borrowed(origin) => borrowed(part(origin)),
+        Cow::Owned(origin) => Some(Sample::Str(Cow::Owned(part(&origin).to_vec()))),
+    }
+}
+
+pub(super) fn path<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    origin_part(ctx.url()?, path_of)
+}
+
+pub(super) fn pathq<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    origin_part(ctx.url()?, identity)
+}
+
+/// `query([with_qm])`: after the first `?`. Absent without `?`; empty when nothing follows.
+/// With `with_qm` the `?` is included, but only when the query is not empty.
+pub(super) fn query<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    let url = ctx.url()?;
+    let with_qm = match str_at(args, 0)? {
+        None => false,
+        Some("with_qm") => true,
+        Some(_) => return None,
+    };
+    let q = url.iter().position(|&b| b == b'?')?;
+    let after = &url[q + 1..];
+    if with_qm && !after.is_empty() {
+        borrowed(&url[q..])
+    } else {
+        borrowed(after)
+    }
+}
+
+pub(super) fn req_ver<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    let version = ctx.http_version()?;
+    let dot = version.iter().position(|&b| b == b'.')?;
+    let (major, minor) = (&version[..dot], &version[dot + 1..]);
+    let digits = |s: &[u8]| !s.is_empty() && s.iter().all(u8::is_ascii_digit);
+    (digits(major) && digits(minor)).then_some(Sample::Str(Cow::Borrowed(version)))
+}
+
+pub(super) fn status<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.status().map(|s| Sample::Int(i64::from(s)))
+}
+
+/// `Host` header, first occurrence, OWS trimmed.
+fn host_header(ctx: &dyn Ctx) -> Option<&[u8]> {
+    fields(ctx, Dir::Req, Some(&b"host"[..]))
+        .next()
+        .map(|(_, v)| trim_ows(v))
+}
+
+/// `base`: `Host` header value followed by the path (no query). Needs a `Host` header.
+/// Absolute-form authorities are ignored, as the doc says `base` uses the Host header.
+pub(super) fn base<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    let host = host_header(ctx)?;
+    let origin = origin_form(ctx.url()?)?;
+    let (path, _) = split_query(&origin);
+    let mut out = Vec::with_capacity(host.len() + path.len());
+    out.extend_from_slice(host);
+    out.extend_from_slice(path);
+    Some(Sample::Str(Cow::Owned(out)))
+}
+
+/// `base32`: 32-bit hash of `base` (see `hash.rs`).
+pub(super) fn base32<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    let host = host_header(ctx)?;
+    let origin = origin_form(ctx.url()?)?;
+    let (path, _) = split_query(&origin);
+    Some(Sample::Int(i64::from(sdbm_avalanche([host, path]))))
+}
+
+/// `url32`: 32-bit hash of the Host header followed by the whole request target.
+pub(super) fn url32<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    let host = host_header(ctx)?;
+    let url = ctx.url()?;
+    Some(Sample::Int(i64::from(sdbm_avalanche([host, url]))))
+}
+
+/// Host of an absolute-form target as an address, with whether it was bracketed.
+fn address_host(auth: &[u8]) -> Option<(IpAddr, Option<&[u8]>)> {
+    let (host, port) = split_host_port(auth)?;
+    let text = std::str::from_utf8(host).ok()?;
+    let ip = if auth.starts_with(b"[") {
+        IpAddr::V6(text.parse::<Ipv6Addr>().ok()?)
+    } else {
+        IpAddr::V4(text.parse::<Ipv4Addr>().ok()?)
+    };
+    Some((ip, port))
+}
+
+/// `url_ip`: the authority's host when it is an address (no name resolution).
+pub(super) fn url_ip<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    let (ip, _) = address_host(authority(ctx.url()?)?)?;
+    Some(Sample::Ip(ip))
+}
+
+/// `url_port`: port of the authority, 80 when absent. Fails for a host name, as `url_ip`.
+pub(super) fn url_port<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    let (_, port) = address_host(authority(ctx.url()?)?)?;
+    let port = match port {
+        None => 80,
+        Some(text) => std::str::from_utf8(text).ok()?.parse::<u16>().ok()?,
+    };
+    Some(Sample::Int(i64::from(port)))
+}
+
+// --- Query parameters -----------------------------------------------------------------
+
+/// `url_param([name[,delim[,i]]])`: first matching parameter of the URL, undecoded.
+///
+/// A parameter starts after `?` or after the delimiter (default `&`) and ends before `&`,
+/// `;` or the delimiter, so `;` is a separator only when it is also the delimiter. A
+/// parameter without `=` has an empty value. Empty segments are skipped.
+fn url_param_value<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<&'c [u8]> {
+    let url = ctx.url()?;
+    let name = str_at(args, 0)?;
+    let delim = match args.get(1) {
+        None => b'&',
+        Some(Arg::Str(d)) => *d.as_bytes().first()?,
+        Some(_) => return None,
+    };
+    let ci = match str_at(args, 2)? {
+        None => false,
+        Some("i") => true,
+        Some(_) => return None,
+    };
+    params(
+        url,
+        false,
+        move |b| b == b'?' || b == delim,
+        move |b| b == b'&' || b == b';' || b == delim,
+    )
+    .find(|segment| name_matches(name_value(segment).0, name, ci))
+    .map(|segment| name_value(segment).1)
+}
+
+pub(super) fn url_param<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    borrowed(url_param_value(ctx, args)?)
+}
+
+pub(super) fn urlp_val<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    parse_decimal(url_param_value(ctx, args)?).map(Sample::Int)
+}
+
+// --- Body -----------------------------------------------------------------------------
+
+pub(super) fn req_body<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.req_body().map(|b| Sample::Bin(Cow::Borrowed(b)))
+}
+
+pub(super) fn req_body_len<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    count_sample(ctx.req_body()?.len())
+}
+
+/// `req.body_size`: the advertised `Content-Length` (first header). Without a usable one,
+/// the buffered body length (the doc's chunked case) is used.
+pub(super) fn req_body_size<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    let advertised = fields(ctx, Dir::Req, Some(&b"content-length"[..]))
+        .next()
+        .and_then(|(_, v)| parse_decimal(trim_ows(v)))
+        .filter(|&n| n >= 0);
+    match advertised {
+        Some(n) => Some(Sample::Int(n)),
+        None => count_sample(ctx.req_body()?.len()),
+    }
+}
+
+/// `req.body_param([name[,i]])`: first matching field of a form-encoded body, undecoded.
+/// Fields are separated by `&` only.
+pub(super) fn req_body_param<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    let body = ctx.req_body()?;
+    let name = str_at(args, 0)?;
+    let ci = match str_at(args, 1)? {
+        None => false,
+        Some("i") => true,
+        Some(_) => return None,
+    };
+    params(body, true, |b| b == b'&', |b| b == b'&')
+        .find(|segment| name_matches(name_value(segment).0, name, ci))
+        .and_then(|segment| borrowed(name_value(segment).1))
+}
+
+// --- Basic authentication -------------------------------------------------------------
+
+/// Decoded `user:password` from the first `Authorization` header, when its scheme is
+/// `Basic`, its credentials are valid base64 and the decoded text contains a colon.
+fn basic_credentials(ctx: &dyn Ctx) -> Option<Vec<u8>> {
+    let (_, value) = fields(ctx, Dir::Req, Some(&b"authorization"[..])).next()?;
+    let value = trim_ows(value);
+    let split = value.iter().position(|&b| b == b' ' || b == b'\t')?;
+    if !value[..split].eq_ignore_ascii_case(b"basic") {
+        return None;
+    }
+    let decoded = base64_decode(trim_ows(&value[split..]))?;
+    decoded.contains(&b':').then_some(decoded)
+}
+
+pub(super) fn http_auth_type<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    basic_credentials(ctx)?;
+    Some(Sample::Str(Cow::Borrowed(&b"basic"[..])))
+}
+
+pub(super) fn http_auth_user<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    let decoded = basic_credentials(ctx)?;
+    let colon = decoded.iter().position(|&b| b == b':')?;
+    Some(Sample::Str(Cow::Owned(decoded[..colon].to_vec())))
+}
+
+pub(super) fn http_auth_pass<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    let decoded = basic_credentials(ctx)?;
+    let colon = decoded.iter().position(|&b| b == b':')?;
+    Some(Sample::Str(Cow::Owned(decoded[colon + 1..].to_vec())))
+}
+
+// --- Multi-value iteration for ACLs (see `FetchDef::each`) ---
+
+/// Every comma part (`hdr`) or line (`fhdr`) of `name`; with an explicit occurrence only
+/// that one value, as for a sample.
+fn each_value<'c>(
+    ctx: &'c dyn Ctx,
+    dir: Dir,
+    args: &[Arg],
+    whole_lines: bool,
+    f: &mut dyn FnMut(Sample<'c>) -> bool,
+) -> bool {
+    if args.len() >= 2 {
+        let one = if whole_lines { line_value(ctx, dir, args) } else { comma_part(ctx, dir, args) };
+        return one.is_some_and(f);
+    }
+    let Some(Some(name)) = str_at(args, 0) else { return false };
+    if whole_lines {
+        fields(ctx, dir, Some(name.as_bytes())).any(|(_, v)| f(Sample::Str(Cow::Borrowed(trim_ows(v)))))
+    } else {
+        parts(ctx, dir, Some(name.as_bytes())).any(|v| f(Sample::Str(Cow::Borrowed(v))))
+    }
+}
+
+pub(super) fn req_hdr_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: &mut dyn FnMut(Sample<'c>) -> bool) -> bool {
+    each_value(ctx, Dir::Req, args, false, f)
+}
+
+pub(super) fn req_fhdr_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: &mut dyn FnMut(Sample<'c>) -> bool) -> bool {
+    each_value(ctx, Dir::Req, args, true, f)
+}
+
+pub(super) fn res_hdr_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: &mut dyn FnMut(Sample<'c>) -> bool) -> bool {
+    each_value(ctx, Dir::Res, args, false, f)
+}
+
+/// Every cookie with that name (all of them for `cook()` without a name).
+pub(super) fn req_cook_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: &mut dyn FnMut(Sample<'c>) -> bool) -> bool {
+    let Some(name) = str_at(args, 0) else { return false };
+    cookie_pairs(ctx, Dir::Req)
+        .filter(|&(k, _)| name.is_none_or(|n| k == n.as_bytes()))
+        .any(|(_, v)| f(Sample::Str(Cow::Borrowed(v))))
+}

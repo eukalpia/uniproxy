@@ -1,0 +1,288 @@
+//! Config-time argument checks for fetches.
+//!
+//! [`check_args`] runs once per use in a configuration, before any request is seen. It
+//! checks the argument count against [`ArgSpec`], then each argument's type and its literal
+//! syntax (for example `bin(hex)` or `url_param`'s flag). Runtime fetches still return `None`
+//! for shapes they do not understand, so they never panic even when called without checks.
+
+use std::fmt;
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+use crate::fetch::{ArgSpec, FetchDef};
+use crate::sample::Arg;
+
+/// Why a fetch call was rejected at config load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArgError {
+    /// Wrong number of arguments.
+    Count {
+        fetch: &'static str,
+        min: u8,
+        max: u8,
+        got: usize,
+    },
+    /// Argument `index` (1-based) has the wrong type; `expected` says what is needed.
+    Type {
+        fetch: &'static str,
+        index: usize,
+        expected: &'static str,
+    },
+    /// Argument `index` has the right type but a value that is not allowed.
+    Invalid {
+        fetch: &'static str,
+        index: usize,
+        reason: String,
+    },
+}
+
+impl fmt::Display for ArgError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ArgError::Count {
+                fetch,
+                min,
+                max,
+                got,
+            } => {
+                if min == max {
+                    write!(f, "{fetch}: takes {min} argument(s), got {got}")
+                } else {
+                    write!(f, "{fetch}: takes {min} to {max} arguments, got {got}")
+                }
+            }
+            ArgError::Type {
+                fetch,
+                index,
+                expected,
+            } => {
+                write!(f, "{fetch}: argument {index} must be {expected}")
+            }
+            ArgError::Invalid {
+                fetch,
+                index,
+                reason,
+            } => {
+                write!(f, "{fetch}: argument {index}: {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ArgError {}
+
+/// Expected shape of one positional argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    /// Any string, including an empty one.
+    Str,
+    /// A non-empty string.
+    Name,
+    /// A string whose first byte is used as a separator; must not be empty.
+    Delim,
+    /// A string of exactly one byte.
+    Char,
+    Int,
+    /// A non-zero integer (header occurrence).
+    Occ,
+    /// One of the listed strings.
+    Choice(&'static [&'static str]),
+}
+
+/// Argument shapes by fetch name, one slot per positional argument (so the length is the
+/// maximum argument count). Names not listed take no arguments.
+fn slots(name: &str) -> &'static [Slot] {
+    use Slot::*;
+    const COUNTER: &[Slot] = &[Str];
+    match name {
+        "int" => &[Int],
+        "str" | "bool" | "ipv4" | "ipv6" | "bin" | "meth" => &[Str],
+        "var" => &[Name, Str],
+        "date" => &[Int, Choice(&["s", "ms", "us"])],
+        "rand" | "uuid" => &[Int],
+        "env" => &[Name],
+        "fe_conn" | "fe_req_rate" | "fe_sess_rate" | "be_conn" | "be_conn_free"
+        | "be_sess_rate" | "nbsrv" | "avg_queue" | "queue" | "connslots" => COUNTER,
+        "srv_conn" | "srv_conn_free" | "srv_queue" => &[Str],
+        "query" => &[Choice(&["with_qm"])],
+        "url_param" | "urlp" | "urlp_val" => &[Str, Char, Choice(&["i"])],
+        "req.body_param" => &[Str, Choice(&["i"])],
+        "hdr" | "req.hdr" | "hdr_val" | "req.hdr_val" | "fhdr" | "req.fhdr" | "res.hdr"
+        | "shdr" | "res.hdr_val" | "shdr_val" | "res.fhdr" => &[Name, Occ],
+        "hdr_cnt" | "req.hdr_cnt" | "req.fhdr_cnt" | "res.hdr_cnt" | "shdr_cnt"
+        | "res.fhdr_cnt" => &[Name],
+        "req.hdr_names" | "res.hdr_names" => &[Delim],
+        "req.cook" | "cook" | "res.cook" | "scook" | "set-cookie" | "req.cook_cnt" | "cook_cnt"
+        | "req.cook_val" | "cook_val" | "res.cook_cnt" | "scook_cnt" | "res.cook_val"
+        | "scook_val" => &[Name],
+        "req.cook_names" | "res.cook_names" => &[Delim],
+        _ => &[],
+    }
+}
+
+/// Checks `args` against the shape of `def`. `Ok` means the fetch may be evaluated with them.
+pub fn check_args(def: &FetchDef, args: &[Arg]) -> Result<(), ArgError> {
+    let fetch = def.name;
+    let (min, max) = match def.args {
+        ArgSpec::None => (0, 0),
+        ArgSpec::Some { min, max } => (min, max),
+    };
+    if args.len() < usize::from(min) || args.len() > usize::from(max) {
+        return Err(ArgError::Count {
+            fetch,
+            min,
+            max,
+            got: args.len(),
+        });
+    }
+    for (position, arg) in args.iter().enumerate() {
+        let index = position + 1;
+        let slot = slots(fetch).get(position).copied().ok_or(ArgError::Count {
+            fetch,
+            min,
+            max,
+            got: args.len(),
+        })?;
+        check_slot(fetch, index, slot, arg)?;
+    }
+    check_values(fetch, args)
+}
+
+fn check_slot(fetch: &'static str, index: usize, slot: Slot, arg: &Arg) -> Result<(), ArgError> {
+    let type_error = |expected| ArgError::Type {
+        fetch,
+        index,
+        expected,
+    };
+    let invalid = |reason: &str| ArgError::Invalid {
+        fetch,
+        index,
+        reason: reason.to_string(),
+    };
+    match (slot, arg) {
+        (Slot::Str, Arg::Str(_)) => Ok(()),
+        (Slot::Name, Arg::Str(s)) if !s.is_empty() => Ok(()),
+        (Slot::Name, Arg::Str(_)) => Err(invalid("must not be empty")),
+        (Slot::Delim, Arg::Str(s)) if !s.is_empty() => Ok(()),
+        (Slot::Delim, Arg::Str(_)) => Err(invalid("the delimiter must not be empty")),
+        (Slot::Char, Arg::Str(s)) if s.len() == 1 => Ok(()),
+        (Slot::Char, Arg::Str(_)) => Err(invalid("the delimiter must be exactly one character")),
+        (Slot::Int, Arg::Int(_)) => Ok(()),
+        (Slot::Occ, Arg::Int(0)) => Err(invalid("the occurrence must not be 0")),
+        (Slot::Occ, Arg::Int(_)) => Ok(()),
+        (Slot::Choice(allowed), Arg::Str(s)) => {
+            if allowed.contains(&s.as_str()) {
+                Ok(())
+            } else {
+                Err(invalid(&format!("must be one of: {}", allowed.join(", "))))
+            }
+        }
+        (Slot::Str | Slot::Name | Slot::Delim | Slot::Char | Slot::Choice(_), _) => {
+            Err(type_error("a string"))
+        }
+        (Slot::Int | Slot::Occ, _) => Err(type_error("an integer")),
+    }
+}
+
+/// Literal syntax of the value arguments that the slot shape cannot express.
+fn check_values(fetch: &'static str, args: &[Arg]) -> Result<(), ArgError> {
+    let text = |i: usize| match args.get(i) {
+        Some(Arg::Str(s)) => s.as_str(),
+        _ => "",
+    };
+    let invalid = |index: usize, reason: String| ArgError::Invalid {
+        fetch,
+        index,
+        reason,
+    };
+    match fetch {
+        "bool" => match text(0) {
+            "true" | "false" | "1" | "0" => Ok(()),
+            _ => Err(invalid(1, "must be one of: true, false, 1, 0".into())),
+        },
+        "bin" => {
+            let hex = text(0);
+            if hex.len() % 2 != 0 {
+                Err(invalid(
+                    1,
+                    "hexadecimal text must have an even length".into(),
+                ))
+            } else if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                Err(invalid(
+                    1,
+                    "contains a character that is not a hexadecimal digit".into(),
+                ))
+            } else {
+                Ok(())
+            }
+        }
+        "ipv4" => text(0)
+            .parse::<Ipv4Addr>()
+            .map(|_| ())
+            .map_err(|_| invalid(1, format!("`{}` is not an IPv4 address", text(0)))),
+        "ipv6" => text(0)
+            .parse::<Ipv6Addr>()
+            .map(|_| ())
+            .map_err(|_| invalid(1, format!("`{}` is not an IPv6 address", text(0)))),
+        "meth" => {
+            let m = text(0);
+            if !m.is_empty() && m.bytes().all(is_token_byte) {
+                Ok(())
+            } else {
+                Err(invalid(1, "is not a valid method token".into()))
+            }
+        }
+        "rand" => match args.first() {
+            None | Some(Arg::Int(1..)) => Ok(()),
+            _ => Err(invalid(1, "the range must be a positive integer".into())),
+        },
+        "uuid" => match args.first() {
+            None | Some(Arg::Int(4 | 7)) => Ok(()),
+            _ => Err(invalid(1, "the version must be 4 or 7".into())),
+        },
+        "var" => {
+            let name = text(0);
+            match name.split_once('.') {
+                Some((scope, rest))
+                    if matches!(scope, "proc" | "sess" | "txn" | "req" | "res")
+                        && !rest.is_empty() =>
+                {
+                    Ok(())
+                }
+                _ => Err(invalid(
+                    1,
+                    format!("`{name}` must be scope.name, scope one of proc, sess, txn, req, res"),
+                )),
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+/// RFC 9110 `token` characters, used for methods.
+fn is_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fetch::table;
+
+    #[test]
+    fn every_table_entry_has_one_slot_per_allowed_argument() {
+        for def in table() {
+            let slots = slots(def.name).len();
+            match def.args {
+                ArgSpec::None => assert_eq!(slots, 0, "{} takes no arguments", def.name),
+                ArgSpec::Some { max, .. } => {
+                    assert_eq!(
+                        slots,
+                        usize::from(max),
+                        "{}: slots must match max",
+                        def.name
+                    )
+                }
+            }
+        }
+    }
+}

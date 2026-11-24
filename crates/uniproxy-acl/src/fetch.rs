@@ -6,7 +6,47 @@
 //! pub fn lookup(name: &str) -> Option<&'static FetchDef>;   // exact name, e.g. "hdr", "req.hdr"
 //! ```
 //!
-//! Implemented by the fetch agent; this file is a placeholder so the crate compiles.
+//! Every fetch is a pure function of the context and its parsed arguments. Results borrow
+//! from the context where the bytes already exist; only computed values (`base`, `bin(..)`,
+//! `uuid`, `req.hdr_names`, ...) allocate. [`check_args`] validates arguments at config load.
+//!
+//! # Semantics (where the doc is ambiguous, this is what is implemented)
+//!
+//! - Headers: `hdr` / `req.hdr` / `res.hdr` split values on commas and trim OWS around each
+//!   part. `fhdr` / `res.fhdr` keep the whole line. Occurrences count parts (`hdr`) or lines
+//!   (`fhdr`): `1` is the first, `-1` the last, no argument means the last. `0` is rejected
+//!   at config load. `hdr_cnt` counts parts, `fhdr_cnt` lines. Names match ASCII
+//!   case-insensitively. `fhdr` (no `req.` prefix) is an alias of `req.fhdr`.
+//! - Cookies: `req.cook` reads every `;`-separated pair of every `Cookie` header. A named
+//!   lookup returns the last match, an unnamed one the first pair. `res.cook` reads only the
+//!   first segment of each `Set-Cookie`. Values are returned raw, quotes included.
+//! - `url_param`: starts after `?` or the delimiter (default `&`), ends before `&`, `;` or the
+//!   delimiter. The name is case-sensitive unless the `i` flag is given. Values are not decoded.
+//! - `path`, `pathq`, `query`, `url_ip`, `url_port` work on absolute-form targets as well.
+//!   `path` and `pathq` fail for `*` and authority-form. `base` uses the `Host` header only.
+//! - `base32` / `url32` use SDBM plus an avalanche step (see `fetch/hash.rs`).
+//! - `src_is_local` / `dst_is_local` are loopback-only approximations (see `fetch/conn.rs`).
+//! - Counters (`fe_conn`, `be_conn(x)`, `srv_conn(b/s)`, ...) are read through
+//!   [`crate::ctx::Ctx::counter`] by HAProxy's fetch name; the argument is passed verbatim.
+//! - `rand` and `uuid` are not cryptographic (see `fetch/misc.rs`). `date` reads the system
+//!   clock, because `Ctx` has no clock.
+//! - `http_auth_type`, `http_auth_user` and `http_auth_pass` fail unless the first
+//!   `Authorization` header is a valid Basic credential containing a colon. Passwords are
+//!   returned to the caller only; nothing here logs them.
+//!
+//! Everything in sections 7.3.2–7.3.6 that is not here is listed in [`NOT_IMPLEMENTED`]
+//! with the reason.
+
+mod args;
+mod conn;
+mod hash;
+mod http;
+mod misc;
+mod not_impl;
+mod parse;
+
+pub use args::{ArgError, check_args};
+pub use not_impl::NOT_IMPLEMENTED;
 
 use crate::ctx::Ctx;
 use crate::sample::{Arg, Kind, Sample};
@@ -16,16 +56,27 @@ use crate::sample::{Arg, Kind, Sample};
 pub enum ArgSpec {
     None,
     /// Up to `max` arguments; the first `min` are required.
-    Some { min: u8, max: u8 },
+    Some {
+        min: u8,
+        max: u8,
+    },
 }
 
 pub type FetchFn = for<'c> fn(&'c dyn Ctx, &[Arg]) -> Option<Sample<'c>>;
+
+/// Calls `f` on every value a multi-valued fetch yields, stopping at the first `true`.
+/// Returns whether some call returned `true`.
+pub type EachFn = for<'c> fn(&'c dyn Ctx, &[Arg], &mut dyn FnMut(Sample<'c>) -> bool) -> bool;
 
 pub struct FetchDef {
     pub name: &'static str,
     pub args: ArgSpec,
     pub out: Kind,
     pub f: FetchFn,
+    /// Multi-valued fetches (`hdr`, `fhdr`, `cook`, ...): in an ACL they are matched against
+    /// every value until one matches, as HAProxy does (7.3.6 "When used from an ACL, all
+    /// occurrences are iterated over"). `None` for single-valued fetches.
+    pub each: Option<EachFn>,
 }
 
 /// Finds a fetch by its exact HAProxy name.
@@ -33,4 +84,145 @@ pub fn lookup(name: &str) -> Option<&'static FetchDef> {
     TABLE.iter().find(|d| d.name == name)
 }
 
-static TABLE: &[FetchDef] = &[];
+/// Every fetch in the table, in table order.
+pub fn table() -> &'static [FetchDef] {
+    TABLE
+}
+
+macro_rules! fetch {
+    ($name:literal, $args:expr, $out:ident, $f:path) => {
+        FetchDef {
+            name: $name,
+            args: $args,
+            out: Kind::$out,
+            f: $f,
+            each: None,
+        }
+    };
+    ($name:literal, $args:expr, $out:ident, $f:path, each $e:path) => {
+        FetchDef {
+            name: $name,
+            args: $args,
+            out: Kind::$out,
+            f: $f,
+            each: Some($e),
+        }
+    };
+}
+
+const NONE: ArgSpec = ArgSpec::None;
+
+const fn upto(min: u8, max: u8) -> ArgSpec {
+    ArgSpec::Some { min, max }
+}
+
+static TABLE: &[FetchDef] = &[
+    // Internal states and constants (7.3.2).
+    fetch!("always_true", NONE, Bool, misc::always_true),
+    fetch!("always_false", NONE, Bool, misc::always_false),
+    fetch!("int", upto(1, 1), Int, misc::int),
+    fetch!("str", upto(1, 1), Str, misc::str_const),
+    fetch!("bool", upto(1, 1), Bool, misc::bool_const),
+    fetch!("ipv4", upto(1, 1), Ip, misc::ipv4),
+    fetch!("ipv6", upto(1, 1), Ip, misc::ipv6),
+    fetch!("bin", upto(1, 1), Bin, misc::bin),
+    fetch!("meth", upto(1, 1), Str, misc::meth),
+    fetch!("var", upto(1, 2), Str, misc::var),
+    fetch!("date", upto(0, 2), Int, misc::date),
+    fetch!("date_us", NONE, Int, misc::date_us),
+    fetch!("rand", upto(0, 1), Int, misc::rand),
+    fetch!("uuid", upto(0, 1), Str, misc::uuid),
+    fetch!("pid", NONE, Int, misc::pid),
+    fetch!("env", upto(1, 1), Str, misc::env),
+    fetch!("thread", NONE, Int, conn::thread),
+    fetch!("act_conn", NONE, Int, conn::act_conn),
+    fetch!("fe_conn", upto(0, 1), Int, conn::fe_conn),
+    fetch!("fe_req_rate", upto(0, 1), Int, conn::fe_req_rate),
+    fetch!("fe_sess_rate", upto(0, 1), Int, conn::fe_sess_rate),
+    fetch!("be_conn", upto(0, 1), Int, conn::be_conn),
+    fetch!("be_conn_free", upto(0, 1), Int, conn::be_conn_free),
+    fetch!("be_sess_rate", upto(0, 1), Int, conn::be_sess_rate),
+    fetch!("nbsrv", upto(0, 1), Int, conn::nbsrv),
+    fetch!("avg_queue", upto(0, 1), Int, conn::avg_queue),
+    fetch!("queue", upto(0, 1), Int, conn::queue),
+    fetch!("connslots", upto(0, 1), Int, conn::connslots),
+    fetch!("srv_conn", upto(1, 1), Int, conn::srv_conn),
+    fetch!("srv_conn_free", upto(1, 1), Int, conn::srv_conn_free),
+    fetch!("srv_queue", upto(1, 1), Int, conn::srv_queue),
+    // Layer 4 (7.3.3).
+    fetch!("src", NONE, Ip, conn::src),
+    fetch!("src_port", NONE, Int, conn::src_port),
+    fetch!("src_is_local", NONE, Bool, conn::src_is_local),
+    fetch!("dst", NONE, Ip, conn::dst),
+    fetch!("dst_port", NONE, Int, conn::dst_port),
+    fetch!("dst_is_local", NONE, Bool, conn::dst_is_local),
+    fetch!("dst_conn", NONE, Int, conn::dst_conn),
+    // Layer 5 / TLS (7.3.4).
+    fetch!("ssl_fc", NONE, Bool, conn::ssl_fc),
+    fetch!("ssl_fc_sni", NONE, Str, conn::ssl_fc_sni),
+    fetch!("ssl_fc_alpn", NONE, Str, conn::ssl_fc_alpn),
+    fetch!("ssl_fc_has_sni", NONE, Bool, conn::ssl_fc_has_sni),
+    // HTTP request target (7.3.6).
+    fetch!("method", NONE, Str, http::method),
+    fetch!("url", NONE, Str, http::url),
+    fetch!("path", NONE, Str, http::path),
+    fetch!("pathq", NONE, Str, http::pathq),
+    fetch!("query", upto(0, 1), Str, http::query),
+    fetch!("base", NONE, Str, http::base),
+    fetch!("base32", NONE, Int, http::base32),
+    fetch!("url32", NONE, Int, http::url32),
+    fetch!("url_ip", NONE, Ip, http::url_ip),
+    fetch!("url_port", NONE, Int, http::url_port),
+    fetch!("url_param", upto(0, 3), Str, http::url_param),
+    fetch!("urlp", upto(0, 3), Str, http::url_param),
+    fetch!("urlp_val", upto(0, 3), Int, http::urlp_val),
+    fetch!("req.ver", NONE, Str, http::req_ver),
+    fetch!("req_ver", NONE, Str, http::req_ver),
+    fetch!("status", NONE, Int, http::status),
+    // Request headers (7.3.6).
+    fetch!("hdr", upto(1, 2), Str, http::req_hdr, each http::req_hdr_each),
+    fetch!("req.hdr", upto(1, 2), Str, http::req_hdr, each http::req_hdr_each),
+    fetch!("hdr_val", upto(1, 2), Int, http::req_hdr_val),
+    fetch!("req.hdr_val", upto(1, 2), Int, http::req_hdr_val),
+    fetch!("hdr_cnt", upto(0, 1), Int, http::req_hdr_cnt),
+    fetch!("req.hdr_cnt", upto(0, 1), Int, http::req_hdr_cnt),
+    fetch!("fhdr", upto(1, 2), Str, http::req_fhdr),
+    fetch!("req.fhdr", upto(1, 2), Str, http::req_fhdr, each http::req_fhdr_each),
+    fetch!("req.fhdr_cnt", upto(0, 1), Int, http::req_fhdr_cnt),
+    fetch!("req.hdr_names", upto(0, 1), Str, http::req_hdr_names),
+    // Response headers (7.3.6).
+    fetch!("res.hdr", upto(1, 2), Str, http::res_hdr, each http::res_hdr_each),
+    fetch!("shdr", upto(1, 2), Str, http::res_hdr),
+    fetch!("res.hdr_val", upto(1, 2), Int, http::res_hdr_val),
+    fetch!("shdr_val", upto(1, 2), Int, http::res_hdr_val),
+    fetch!("res.hdr_cnt", upto(0, 1), Int, http::res_hdr_cnt),
+    fetch!("shdr_cnt", upto(0, 1), Int, http::res_hdr_cnt),
+    fetch!("res.fhdr", upto(1, 2), Str, http::res_fhdr),
+    fetch!("res.fhdr_cnt", upto(0, 1), Int, http::res_fhdr_cnt),
+    fetch!("res.hdr_names", upto(0, 1), Str, http::res_hdr_names),
+    // Request cookies (7.3.6).
+    fetch!("req.cook", upto(0, 1), Str, http::req_cook, each http::req_cook_each),
+    fetch!("cook", upto(0, 1), Str, http::req_cook, each http::req_cook_each),
+    fetch!("req.cook_cnt", upto(0, 1), Int, http::req_cook_cnt),
+    fetch!("cook_cnt", upto(0, 1), Int, http::req_cook_cnt),
+    fetch!("req.cook_val", upto(0, 1), Int, http::req_cook_val),
+    fetch!("cook_val", upto(0, 1), Int, http::req_cook_val),
+    fetch!("req.cook_names", upto(0, 1), Str, http::req_cook_names),
+    // Response cookies (7.3.6).
+    fetch!("res.cook", upto(0, 1), Str, http::res_cook),
+    fetch!("scook", upto(0, 1), Str, http::res_cook),
+    fetch!("set-cookie", upto(0, 1), Str, http::res_cook),
+    fetch!("res.cook_cnt", upto(0, 1), Int, http::res_cook_cnt),
+    fetch!("scook_cnt", upto(0, 1), Int, http::res_cook_cnt),
+    fetch!("res.cook_val", upto(0, 1), Int, http::res_cook_val),
+    fetch!("scook_val", upto(0, 1), Int, http::res_cook_val),
+    fetch!("res.cook_names", upto(0, 1), Str, http::res_cook_names),
+    // Request body and Basic authentication (7.3.6).
+    fetch!("req.body", NONE, Bin, http::req_body),
+    fetch!("req.body_len", NONE, Int, http::req_body_len),
+    fetch!("req.body_size", NONE, Int, http::req_body_size),
+    fetch!("req.body_param", upto(0, 2), Str, http::req_body_param),
+    fetch!("http_auth_type", NONE, Str, http::http_auth_type),
+    fetch!("http_auth_user", NONE, Str, http::http_auth_user),
+    fetch!("http_auth_pass", NONE, Str, http::http_auth_pass),
+];
