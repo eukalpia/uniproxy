@@ -620,7 +620,8 @@ fn heads_larger_than_the_small_buffer_still_work_and_keepalive_continues() {
         let (r1, r2) = client(move || {
             let mut s = connect(p);
             let mut pending = Vec::new();
-            let big = "v".repeat(10_000);
+            // Over the 2 KiB head buffer, under the 8 KiB per-value limit.
+            let big = "v".repeat(6_000);
             s.write_all(format!("GET / HTTP/1.1\r\nHost: a.test\r\nX-Big: {big}\r\n\r\n").as_bytes()).unwrap();
             let r1 = read_resp(&mut s, &mut pending, false).unwrap();
             s.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
@@ -628,7 +629,7 @@ fn heads_larger_than_the_small_buffer_still_work_and_keepalive_continues() {
             (r1, r2)
         })
         .await;
-        assert_eq!(r1.body, b"10000");
+        assert_eq!(r1.body, b"6000");
         assert_eq!(r2.body, b"0");
     });
 }
