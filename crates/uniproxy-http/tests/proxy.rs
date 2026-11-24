@@ -740,3 +740,71 @@ fn http_connection_limit_closes_excess_connections() {
         assert_eq!(first_ok, Some(200), "connections within the limit keep working");
     });
 }
+
+/// A blocking backend on its own thread: answers after `delay`, records peak concurrency.
+fn counting_backend(delay: Duration) -> (std::net::SocketAddr, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let a = l.local_addr().unwrap();
+    let peak = std::sync::Arc::new(AtomicUsize::new(0));
+    let live = std::sync::Arc::new(AtomicUsize::new(0));
+    let p = peak.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let (p, live) = (p.clone(), live.clone());
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = s.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let now = live.fetch_add(1, Ordering::SeqCst) + 1;
+                    p.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(delay);
+                    live.fetch_sub(1, Ordering::SeqCst);
+                    if s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok").is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (a, peak)
+}
+
+#[test]
+fn backend_max_connections_queues_requests_and_times_out_with_503() {
+    rt::block_on(async {
+        let (b, peak) = counting_backend(Duration::from_millis(150));
+        let cfg = format!(
+            "sites:\n  a.test:\n    to: {{ addr: \"{b}\", max_connections: 1 }}\n    timeouts: {{ queue: 1s }}\n    health: off\n"
+        );
+        let p = proxy(&cfg, opts());
+        let statuses = client(move || {
+            let hs: Vec<_> = (0..4)
+                .map(|_| std::thread::spawn(move || one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap().status))
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
+        })
+        .await;
+        assert_eq!(statuses, vec![200; 4], "queued requests are served in turn");
+        assert_eq!(peak.load(std::sync::atomic::Ordering::SeqCst), 1, "backend saw more than max_connections");
+
+        // Queue timeout shorter than the backend: the waiting request gets 503.
+        let (b2, _) = counting_backend(Duration::from_millis(400));
+        let cfg = format!(
+            "sites:\n  a.test:\n    to: {{ addr: \"{b2}\", max_connections: 1 }}\n    timeouts: {{ queue: 50ms }}\n    health: off\n"
+        );
+        let p = proxy(&cfg, opts());
+        let mut statuses = client(move || {
+            let first = std::thread::spawn(move || one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap().status);
+            std::thread::sleep(Duration::from_millis(50));
+            let second = one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap().status;
+            vec![first.join().unwrap(), second]
+        })
+        .await;
+        statuses.sort();
+        assert_eq!(statuses, vec![200, 503]);
+    });
+}

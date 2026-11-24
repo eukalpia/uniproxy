@@ -521,8 +521,8 @@ async fn proxy_stream(
     writable: &Notify,
     ex: &mut Exchange,
 ) {
-    let RouteRt::Proxy { connect, request, idle, .. } = &w.svc.routes[plan.route] else { return };
-    let (connect, request, idle) = (*connect, *request, *idle);
+    let RouteRt::Proxy { connect, request, idle, queue, .. } = &w.svc.routes[plan.route] else { return };
+    let (connect, request, idle, queue) = (*connect, *request, *idle, *queue);
     let picker = w.pickers[plan.route].as_ref().expect("picker");
     let bodiless = plan.body == BodyKind::None;
     let reply = |ex: &mut Exchange, status: u16| {
@@ -532,8 +532,10 @@ async fn proxy_stream(
         sh.flush_soon();
     };
 
-    let Some((server, lease, _reused)) = acquire(picker, w, peer.ip(), bodiless, connect, 3, ex).await else {
-        ex.term = "SC";
+    let Some((server, lease, _reused)) = acquire(picker, w, peer.ip(), bodiless, connect, queue, 3, ex).await else {
+        if ex.term != "sQ" {
+            ex.term = "SC";
+        }
         return reply(ex, 503);
     };
     ex.server = Some(lease.server().addr);

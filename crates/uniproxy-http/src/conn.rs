@@ -696,18 +696,27 @@ pub(crate) fn write_log(
 
 /// A server connection for this request: an idle one when the request has no body
 /// (it can be replayed if the idle connection turns out dead), else a fresh one.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn acquire(
     picker: &Picker,
     w: &Worker,
     client_ip: std::net::IpAddr,
     allow_idle: bool,
     connect: Duration,
+    queue: Duration,
     retries: u32,
     ex: &mut Exchange,
 ) -> Option<(TcpStream, Lease, bool)> {
     let mut avoid = Vec::new();
     for attempt in 0..=retries {
-        let lease = picker.pick(client_ip, &avoid)?;
+        let lease = match picker.pick_wait(client_ip, &avoid, queue).await {
+            Ok(l) => l,
+            Err(uniproxy_core::lb::PickError::QueueTimeout) => {
+                ex.term = "sQ"; // HAProxy: server-side timeout while queued
+                return None;
+            }
+            Err(uniproxy_core::lb::PickError::NoServer) => return None,
+        };
         let addr = lease.server().addr;
         ex.retries = attempt;
         if allow_idle && let Some(c) = w.idle.take(addr, rt::now()) {
@@ -734,8 +743,8 @@ async fn proxy<C: AsyncStream>(
     w: &Worker,
     ex: &mut Exchange,
 ) -> bool {
-    let RouteRt::Proxy { connect, request, idle, .. } = &w.svc.routes[plan.route] else { unreachable!() };
-    let (connect, request, idle) = (*connect, *request, *idle);
+    let RouteRt::Proxy { connect, request, idle, queue, .. } = &w.svc.routes[plan.route] else { unreachable!() };
+    let (connect, request, idle, queue) = (*connect, *request, *idle, *queue);
     let picker = w.pickers[plan.route].as_ref().expect("picker for proxy route");
     let bodiless = matches!(plan.body, BodyKind::None);
 
@@ -770,8 +779,9 @@ async fn proxy<C: AsyncStream>(
     // replayable (bodiless) requests, one more try on a fresh connection is safe.
     let mut allow_idle = bodiless;
     let (server, lease, mut sbuf, resp_head_len) = loop {
-        let Some((server, lease, reused)) = acquire(picker, w, peer.ip(), allow_idle, connect, 3, ex).await else {
-            reply(client, ex, 503, "SC").await;
+        let Some((server, lease, reused)) = acquire(picker, w, peer.ip(), allow_idle, connect, queue, 3, ex).await else {
+            let term = if ex.term == "sQ" { "sQ" } else { "SC" };
+            reply(client, ex, 503, term).await;
             return false;
         };
         ex.server = Some(lease.server().addr);

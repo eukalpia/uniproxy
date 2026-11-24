@@ -212,6 +212,9 @@ pub struct Backend {
     pub weight: u16,
     /// Резервный бэкенд: берётся только если основные недоступны. По умолчанию `false`.
     pub backup: bool,
+    /// Сколько соединений одновременно отдаётся этому бэкенду (HAProxy `maxconn`).
+    /// Сверх — запрос ждёт в очереди маршрута до `timeouts.queue`. `None` — без лимита.
+    pub max_connections: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,6 +250,8 @@ pub struct Timeouts {
     pub connect: Duration,
     pub request: Duration,
     pub idle: Duration,
+    /// Сколько запрос ждёт в очереди, когда все бэкенды заняты (`max_connections`). 5s.
+    pub queue: Duration,
 }
 
 /// Таймауты TCP-listener-а. По умолчанию connect 5s, idle 60s.
@@ -254,6 +259,8 @@ pub struct Timeouts {
 pub struct TcpTimeouts {
     pub connect: Duration,
     pub idle: Duration,
+    /// Как `Timeouts::queue`. 5s.
+    pub queue: Duration,
 }
 
 /// Правила заголовков маршрута.

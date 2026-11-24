@@ -65,7 +65,15 @@ impl Default for HttpOptions {
 }
 
 pub(crate) enum RouteRt {
-    Proxy { pool: Arc<Pool>, connect: Duration, request: Duration, idle: Duration, health: Option<CheckParams> },
+    Proxy {
+        pool: Arc<Pool>,
+        connect: Duration,
+        request: Duration,
+        idle: Duration,
+        /// How long a request waits for a free server when all are at `max_connections`.
+        queue: Duration,
+        health: Option<CheckParams>,
+    },
     Redirect { to: String, code: u16 },
 }
 
@@ -160,10 +168,18 @@ impl HttpService {
                     let servers = p
                         .backends
                         .iter()
-                        .map(|b| Ok((resolve(&b.addr)?, b.weight, b.backup)))
+                        .map(|b| {
+                            Ok(uniproxy_core::lb::ServerSpec {
+                                addr: resolve(&b.addr)?,
+                                weight: b.weight,
+                                backup: b.backup,
+                                max_connections: b.max_connections,
+                            })
+                        })
                         .collect::<Result<Vec<_>, String>>()?;
                     RouteRt::Proxy {
-                        pool: Pool::new(servers, algo),
+                        pool: Pool::with_limits(servers, algo),
+                        queue: p.timeouts.queue,
                         connect: p.timeouts.connect,
                         request: p.timeouts.request,
                         idle: p.timeouts.idle,

@@ -48,6 +48,8 @@ pub struct ServerParams {
     pub send_proxy: Option<ProxyProtocol>,
     pub disabled: Option<bool>,
     pub port: Option<u16>,
+    /// `maxconn` сервера.
+    pub maxconn: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -795,16 +797,19 @@ fn server_params(params: &mut ServerParams, args: &[Word], line: usize, cx: &mut
             "send-proxy-v2" => params.send_proxy = Some(ProxyProtocol::V2),
             "disabled" => params.disabled = Some(true),
             "enabled" => params.disabled = Some(false),
-            "fastinter" | "downinter" | "minconn" | "maxconn" | "id" | "slowstart"
+            "maxconn" => {
+                i += 1;
+                match args.get(i).map(|w| w.text.parse::<u32>()) {
+                    Some(Ok(0)) => {} // 0 = no limit in HAProxy
+                    Some(Ok(n)) if n <= 10_000_000 => params.maxconn = Some(n),
+                    _ => cx.diags.error(line, "server: maxconn должен быть числом от 0 до 10000000"),
+                }
+            }
+            "fastinter" | "downinter" | "minconn" | "id" | "slowstart"
             | "on-marked-down" | "on-marked-up" | "init-state" | "agent-port" => {
                 i += 1;
-                let what = if opt == "maxconn" {
-                    "лимит соединений на сервер не переносится: UniProxy его не ограничивает"
-                } else {
-                    "не переносится"
-                };
                 cx.diags
-                    .warn(line, format!("server: параметр \"{opt}\" {what}"));
+                    .warn(line, format!("server: параметр \"{opt}\" не переносится"));
             }
             "ssl" | "verify" | "check-ssl" | "sni" | "ca-file" | "crt" | "check-sni"
             | "ciphers" => {
@@ -1101,7 +1106,7 @@ fn timeout(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
     };
     let name = name.text.as_str();
     match name {
-        "connect" | "client" | "server" | "http-keep-alive" | "check" => match time::parse_ms(&value.text) {
+        "connect" | "client" | "server" | "http-keep-alive" | "check" | "queue" => match time::parse_ms(&value.text) {
             Ok(ms) => {
                 p.timeouts.insert(name.to_string(), (ms, line));
             }
@@ -1111,7 +1116,7 @@ fn timeout(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
             line,
             "timeout http-request не переносится: нет таймаута на приём заголовков, защита от медленных запросов была бы потеряна",
         ),
-        "client-hs" | "client-fin" | "server-fin" | "queue" | "tarpit" | "tunnel" => {
+        "client-hs" | "client-fin" | "server-fin" | "tarpit" | "tunnel" => {
             cx.diags.warn(line, format!("timeout {name} не переносится: у UniProxy нет такого таймаута"));
         }
         other => cx.diags.error(line, format!("timeout {other}: неизвестный таймаут")),

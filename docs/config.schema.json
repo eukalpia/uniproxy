@@ -20,6 +20,11 @@
               "default": false,
               "type": "boolean"
             },
+            "max_connections": {
+              "maximum": 10000000,
+              "minimum": 1,
+              "type": "integer"
+            },
             "weight": {
               "default": 1,
               "maximum": 256,
@@ -141,6 +146,10 @@
         "idle": {
           "$ref": "#/$defs/duration",
           "description": "По умолчанию 60s."
+        },
+        "queue": {
+          "$ref": "#/$defs/duration",
+          "description": "Ожидание в очереди, когда все бэкенды заняты. По умолчанию 5s."
         },
         "request": {
           "$ref": "#/$defs/duration",
@@ -342,6 +351,14 @@
           "description": "Именованные ACL в синтаксисе HAProxy.",
           "type": "object"
         },
+        "balance": {
+          "$ref": "#/$defs/balance",
+          "description": "Только вместе с to. По умолчанию round-robin."
+        },
+        "health": {
+          "$ref": "#/$defs/health",
+          "description": "Только вместе с to."
+        },
         "http": {
           "description": "Обычный HTTP при наличии HTTPS: redirect (по умолчанию) или serve.",
           "enum": [
@@ -376,6 +393,10 @@
           },
           "minItems": 1,
           "type": "array"
+        },
+        "timeouts": {
+          "$ref": "#/$defs/httpTimeouts",
+          "description": "Только вместе с to."
         },
         "tls": {
           "anyOf": [
@@ -490,6 +511,9 @@
               "$ref": "#/$defs/duration"
             },
             "idle": {
+              "$ref": "#/$defs/duration"
+            },
+            "queue": {
               "$ref": "#/$defs/duration"
             }
           },

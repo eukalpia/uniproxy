@@ -41,6 +41,7 @@ fn default_timeouts() -> Timeouts {
         connect: Duration::from_secs(5),
         request: Duration::from_secs(30),
         idle: Duration::from_secs(60),
+        queue: Duration::from_secs(5),
     }
 }
 
@@ -77,11 +78,13 @@ fn shorthand_to_becomes_one_catch_all_route_with_defaults_filled() {
                 addr: Address::Ip("10.0.0.1:8080".parse::<SocketAddr>().unwrap()),
                 weight: 1,
                 backup: false,
+                max_connections: None,
             },
             Backend {
                 addr: name("db", 8080),
                 weight: 1,
                 backup: false,
+                max_connections: None,
             },
         ]
     );
@@ -123,6 +126,7 @@ fn single_backend_scalar_and_object_forms() {
             addr: name("a", 1),
             weight: 4,
             backup: true,
+            max_connections: None,
         }]
     );
 }
@@ -139,11 +143,13 @@ fn backend_object_form_with_defaults() {
                 addr: name("api2", 8080),
                 weight: 3,
                 backup: false,
+                max_connections: None,
             },
             Backend {
                 addr: name("api3", 8080),
                 weight: 1,
                 backup: true,
+                max_connections: None,
             },
         ]
     );
@@ -291,6 +297,7 @@ fn timeouts_override_partially() {
             connect: Duration::from_secs(1),
             request: Duration::from_secs(30),
             idle: Duration::from_secs(60),
+            queue: Duration::from_secs(5),
         }
     );
 }
@@ -378,6 +385,7 @@ fn tcp_listener_defaults() {
         TcpTimeouts {
             connect: Duration::from_secs(5),
             idle: Duration::from_secs(60),
+            queue: Duration::from_secs(5),
         }
     );
     assert_eq!(t.backends.len(), 2);
@@ -420,4 +428,29 @@ fn quoted_strings_keep_their_text() {
         c.sites[0].routes[0].headers.set,
         vec![("x-q".to_string(), "12".to_string())]
     );
+}
+
+#[test]
+fn site_shorthand_takes_balance_health_timeouts_and_backend_limits() {
+    let c = uniproxy_config::from_yaml(
+        "sites:\n  a.test:\n    to: [{ addr: \"10.0.0.1:80\", max_connections: 50 }, \"10.0.0.2:80\"]\n    balance: least-conn\n    health: off\n    timeouts: { queue: 2s }\n",
+        "t.yaml",
+    )
+    .unwrap();
+    let Action::Proxy(p) = &c.sites[0].routes[0].action else { panic!() };
+    assert_eq!(p.balance, Balance::LeastConn);
+    assert!(!p.health.enabled);
+    assert_eq!(p.timeouts.queue, Duration::from_secs(2));
+    assert_eq!(p.timeouts.connect, Duration::from_secs(5));
+    assert_eq!(p.backends[0].max_connections, Some(50));
+    assert_eq!(p.backends[1].max_connections, None);
+
+    let e = uniproxy_config::from_yaml(
+        "sites:\n  a.test:\n    balance: random\n    routes:\n      - to: \"10.0.0.1:80\"\n",
+        "t.yaml",
+    )
+    .unwrap_err();
+    assert!(e.iter().any(|e| e.message.contains("balance")), "{e:?}");
+    let e = uniproxy_config::from_yaml("sites:\n  a.test:\n    to: { addr: \"10.0.0.1:80\", max_connections: 0 }\n", "t.yaml").unwrap_err();
+    assert_eq!(e.len(), 1, "{e:?}");
 }

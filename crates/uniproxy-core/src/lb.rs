@@ -9,8 +9,11 @@ use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::net::{IpAddr, SocketAddr};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
+use std::time::Duration;
 
 use uniproxy_config::model::Balance;
 
@@ -56,8 +59,12 @@ pub struct Server {
     pub addr: SocketAddr,
     pub weight: u16,
     pub backup: bool,
+    /// Лимит одновременных соединений (HAProxy `maxconn`); 0 — без лимита.
+    pub max_connections: u32,
     active: AtomicU32,
     up: AtomicBool,
+    /// Очередь пула: освобождённое место будит ожидающего.
+    queue: Arc<WaitQueue>,
     /// Hash of `addr`: Source hashing keys on the address, so reordering or adding
     /// servers in the config does not move unrelated clients.
     key: u64,
@@ -75,13 +82,134 @@ impl Server {
 
     pub fn set_up(&self, up: bool) {
         self.up.store(up, Relaxed);
+        if up {
+            self.queue.wake_all(); // new capacity: let queued requests re-pick
+        }
     }
+
+    fn has_room(&self) -> bool {
+        self.max_connections == 0 || self.active.load(Relaxed) < self.max_connections
+    }
+
+    /// Takes one slot, never above `max_connections` even under races between threads.
+    fn try_take(&self) -> bool {
+        if self.max_connections == 0 {
+            self.active.fetch_add(1, Relaxed);
+            return true;
+        }
+        let mut cur = self.active.load(Relaxed);
+        loop {
+            if cur >= self.max_connections {
+                return false;
+            }
+            match self.active.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Relaxed) {
+                Ok(_) => return true,
+                Err(now) => cur = now,
+            }
+        }
+    }
+}
+
+/// Описание сервера для [`Pool::with_limits`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerSpec {
+    pub addr: SocketAddr,
+    pub weight: u16,
+    pub backup: bool,
+    /// `None` — без лимита.
+    pub max_connections: Option<u32>,
+}
+
+/// Почему не удалось получить сервер.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickError {
+    /// Нет ни одного доступного (`up`, не в `avoid`) сервера.
+    NoServer,
+    /// Все доступные серверы заняты до `max_connections`, а очередь истекла.
+    QueueTimeout,
+}
+
+/// FIFO очередь запросов, ждущих места на серверах одного пула (HAProxy backend queue).
+/// Общая для всех потоков; пока она пуста, освобождение `Lease` стоит одну атомарную загрузку.
+#[derive(Default)]
+struct WaitQueue {
+    len: AtomicUsize,
+    next_id: AtomicU64,
+    waiters: Mutex<VecDeque<(u64, Waker)>>,
+}
+
+impl WaitQueue {
+    fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<(u64, Waker)>> {
+        self.waiters.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Registers or refreshes waiter `id`. `front` keeps a woken waiter's place in line.
+    fn register(&self, id: u64, waker: &Waker, front: bool) {
+        let mut q = self.lock();
+        if let Some(slot) = q.iter_mut().find(|(i, _)| *i == id) {
+            slot.1.clone_from(waker);
+            return;
+        }
+        if front {
+            q.push_front((id, waker.clone()));
+        } else {
+            q.push_back((id, waker.clone()));
+        }
+        self.len.store(q.len(), Ordering::Release);
+    }
+
+    /// Removes waiter `id`; returns whether it was still queued.
+    fn remove(&self, id: u64) -> bool {
+        let mut q = self.lock();
+        let before = q.len();
+        q.retain(|(i, _)| *i != id);
+        self.len.store(q.len(), Ordering::Release);
+        q.len() != before
+    }
+
+    fn wake_one(&self) {
+        if self.len.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let w = {
+            let mut q = self.lock();
+            let w = q.pop_front();
+            self.len.store(q.len(), Ordering::Release);
+            w
+        };
+        if let Some((_, w)) = w {
+            w.wake();
+        }
+    }
+
+    fn wake_all(&self) {
+        if self.len.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let all: Vec<_> = {
+            let mut q = self.lock();
+            self.len.store(0, Ordering::Release);
+            q.drain(..).collect()
+        };
+        for (_, w) in all {
+            w.wake();
+        }
+    }
+}
+
+/// Результат одной попытки выбора.
+enum Attempt {
+    Got(Lease),
+    /// Доступные серверы есть, но все заняты.
+    Full,
+    None,
 }
 
 /// Пул серверов одного бэкенда. Разделяется через `Arc`, без блокировок на пути выбора.
 pub struct Pool {
     servers: Vec<Arc<Server>>,
     algo: Algo,
+    queue: Arc<WaitQueue>,
 }
 
 impl Pool {
@@ -90,24 +218,41 @@ impl Pool {
     /// # Panics
     /// Если вес сервера равен 0. Конфиг гарантирует диапазон 1..=256.
     pub fn new(servers: Vec<(SocketAddr, u16, bool)>, balance: Algo) -> Arc<Pool> {
+        let specs = servers
+            .into_iter()
+            .map(|(addr, weight, backup)| ServerSpec { addr, weight, backup, max_connections: None })
+            .collect();
+        Pool::with_limits(specs, balance)
+    }
+
+    /// Как [`Pool::new`], с лимитом соединений на сервер.
+    ///
+    /// # Panics
+    /// Если вес сервера равен 0.
+    pub fn with_limits(servers: Vec<ServerSpec>, balance: Algo) -> Arc<Pool> {
+        let queue = Arc::new(WaitQueue::default());
         let servers = servers
             .into_iter()
-            .map(|(addr, weight, backup)| {
-                assert!(weight > 0, "server {addr}: weight must be positive");
+            .map(|sp| {
+                assert!(sp.weight > 0, "server {}: weight must be positive", sp.addr);
                 Arc::new(Server {
-                    addr,
-                    weight,
-                    backup,
+                    addr: sp.addr,
+                    weight: sp.weight,
+                    backup: sp.backup,
+                    max_connections: sp.max_connections.unwrap_or(0),
                     active: AtomicU32::new(0),
                     up: AtomicBool::new(true),
-                    key: addr_key(addr),
+                    queue: queue.clone(),
+                    key: addr_key(sp.addr),
                 })
             })
             .collect();
-        Arc::new(Pool {
-            servers,
-            algo: balance,
-        })
+        Arc::new(Pool { servers, algo: balance, queue })
+    }
+
+    /// Запросов, ждущих места в очереди пула (все потоки).
+    pub fn queued(&self) -> usize {
+        self.queue.len.load(Relaxed)
     }
 
     pub fn servers(&self) -> &[Arc<Server>] {
@@ -131,9 +276,8 @@ pub struct Lease {
 }
 
 impl Lease {
-    fn new(server: Arc<Server>, index: usize) -> Lease {
-        server.active.fetch_add(1, Relaxed);
-        Lease { server, index }
+    fn try_new(server: Arc<Server>, index: usize) -> Option<Lease> {
+        server.try_take().then_some(Lease { server, index })
     }
 
     pub fn server(&self) -> &Arc<Server> {
@@ -148,7 +292,10 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.server.active.fetch_sub(1, Relaxed);
+        self.server.active.fetch_sub(1, Ordering::AcqRel);
+        if self.server.max_connections != 0 {
+            self.server.queue.wake_one();
+        }
     }
 }
 
@@ -175,6 +322,27 @@ pub struct Picker {
     /// Состояние xorshift64 для `Random`. Никогда не ноль.
     rng: Cell<u64>,
     _not_send: PhantomData<Rc<()>>,
+}
+
+enum Snap {
+    Some,
+    Full,
+    None,
+}
+
+/// Leaves the queue when a waiting `pick_wait` completes or is dropped. If this waiter had
+/// already been woken (popped) but did not take the slot, the wake-up is passed on.
+struct QueueGuard<'a> {
+    queue: &'a WaitQueue,
+    id: u64,
+}
+
+impl Drop for QueueGuard<'_> {
+    fn drop(&mut self) {
+        if !self.queue.remove(self.id) {
+            self.queue.wake_one();
+        }
+    }
 }
 
 const RNG_SALT: u64 = 0x5851_f42d_4c95_7f2d;
@@ -204,41 +372,98 @@ impl Picker {
     ///
     /// Допустимы только `up` серверы. Backup-серверы берутся, только если ни один
     /// основной сейчас не `up`. Если допустимых нет, возвращает `None`.
+    ///
+    /// Серверы, занятые до `max_connections`, пропускаются; если заняты все, тоже `None`
+    /// (ждать места — [`Picker::pick_wait`]).
     pub fn pick(&self, client: IpAddr, avoid: &[usize]) -> Option<Lease> {
-        let mut elig = self.eligible.borrow_mut();
-        let mut tier = self.tier.borrow_mut();
-        if !self.snapshot(&mut tier, &mut elig, avoid) {
-            return None;
+        match self.attempt(client, avoid) {
+            Attempt::Got(l) => Some(l),
+            Attempt::Full | Attempt::None => None,
         }
-        let elig: &[bool] = &elig;
-        let idx = match self.pool.algo {
-            Algo::RoundRobin => self.pick_round_robin(&tier, elig),
-            Algo::LeastConn => self.pick_least_conn(elig),
-            Algo::Random => self.pick_random(elig),
-            Algo::Source => self.pick_source(elig, client),
-            Algo::First => elig.iter().position(|&e| e),
-        }?;
-        Some(Lease::new(Arc::clone(&self.pool.servers[idx]), idx))
+    }
+
+    /// Как [`Picker::pick`], но если все доступные серверы заняты, ждёт в общей FIFO-очереди
+    /// пула до `queue_timeout`. Ожидание отменяется вместе с future.
+    pub async fn pick_wait(&self, client: IpAddr, avoid: &[usize], queue_timeout: Duration) -> Result<Lease, PickError> {
+        match self.attempt(client, avoid) {
+            Attempt::Got(l) => return Ok(l),
+            Attempt::None => return Err(PickError::NoServer),
+            Attempt::Full => {}
+        }
+        let queue = &self.pool.queue;
+        let id = queue.next_id.fetch_add(1, Relaxed);
+        let guard = QueueGuard { queue, id };
+        let wait = std::future::poll_fn(|cx| {
+            // Register first, then re-check: a release between the two cannot be missed.
+            queue.register(id, cx.waker(), false);
+            match self.attempt(client, avoid) {
+                Attempt::Got(l) => Poll::Ready(Ok(l)),
+                Attempt::None => Poll::Ready(Err(PickError::NoServer)),
+                Attempt::Full => Poll::Pending,
+            }
+        });
+        let r = match uniproxy_rt::timeout(queue_timeout, wait).await {
+            Ok(r) => r,
+            Err(_) => Err(PickError::QueueTimeout),
+        };
+        drop(guard);
+        r
+    }
+
+    fn attempt(&self, client: IpAddr, avoid: &[usize]) -> Attempt {
+        // A slot can be taken by another thread between the check and the CAS; re-pick then.
+        for _ in 0..=self.pool.servers.len() {
+            let mut elig = self.eligible.borrow_mut();
+            let mut tier = self.tier.borrow_mut();
+            match self.snapshot(&mut tier, &mut elig, avoid) {
+                Snap::Some => {}
+                Snap::Full => return Attempt::Full,
+                Snap::None => return Attempt::None,
+            }
+            let elig: &[bool] = &elig;
+            let Some(idx) = (match self.pool.algo {
+                Algo::RoundRobin => self.pick_round_robin(&tier, elig),
+                Algo::LeastConn => self.pick_least_conn(elig),
+                Algo::Random => self.pick_random(elig),
+                Algo::Source => self.pick_source(elig, client),
+                Algo::First => elig.iter().position(|&e| e),
+            }) else {
+                return Attempt::None;
+            };
+            if let Some(l) = Lease::try_new(Arc::clone(&self.pool.servers[idx]), idx) {
+                return Attempt::Got(l);
+            }
+        }
+        Attempt::Full
     }
 
     /// Fills `tier` with the up servers of the tier in use and `elig` with those of
     /// them not in `avoid`. Primaries are used while at least one up primary is not
     /// avoided; otherwise backups (so a retry after every primary refused still gets a
     /// chance). Returns whether anything is eligible.
-    fn snapshot(&self, tier: &mut [bool], elig: &mut [bool], avoid: &[usize]) -> bool {
+    ///
+    /// Servers at `max_connections` stay in the tier but are not eligible; when every
+    /// usable server of the tier is full the result is `Full` (queue, as HAProxy does,
+    /// rather than spill over to backups).
+    fn snapshot(&self, tier: &mut [bool], elig: &mut [bool], avoid: &[usize]) -> Snap {
         let servers = &self.pool.servers;
         for backup in [false, true] {
-            let mut any = false;
+            let (mut any, mut usable) = (false, false);
             for (i, ((t, e), s)) in tier.iter_mut().zip(elig.iter_mut()).zip(servers).enumerate() {
                 *t = s.backup == backup && s.is_up();
-                *e = *t && !avoid.contains(&i);
+                let ok = *t && !avoid.contains(&i);
+                usable |= ok;
+                *e = ok && s.has_room();
                 any |= *e;
             }
             if any {
-                return true;
+                return Snap::Some;
+            }
+            if usable {
+                return Snap::Full;
             }
         }
-        false
+        Snap::None
     }
 
     /// Smooth WRR over the tier. Avoided servers are stepped over without resetting

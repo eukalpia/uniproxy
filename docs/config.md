@@ -123,6 +123,7 @@ HTTP-listener должен быть доступен из интернета н�
 | Ключ | По умолчанию | Описание |
 |---|---|---|
 | `to` | — | короткая форма: один маршрут `path: /*` |
+| `balance`, `health`, `timeouts` | как у маршрута | только вместе с `to`: настройки этого единственного маршрута |
 | `routes` | — | список маршрутов |
 | `tls` | `auto` | `auto`, `off` или блок `{cert, key}` |
 | `rate_limit` | нет | ограничение частоты, см. раздел «Значения» |
@@ -172,14 +173,16 @@ sites:
 |---|---|---|
 | `balance` | `round-robin` | `round-robin`, `least-conn`, `random`, `source`, `uri`, `header:<имя>`, `first` |
 | `health` | включено | `off` или блок `{path, every, timeout, rise, fall}` |
-| `timeouts` | см. ниже | блок `{connect, request, idle}` |
+| `timeouts` | см. ниже | блок `{connect, request, idle, queue}` |
 | `headers` | нет | блок `{set, remove}` |
 | `response_headers` | нет | блок `{set, remove}` для ответа клиенту, после правил сайта |
 
 Значения по умолчанию для `health`: `path: /`, `every: 5s`, `timeout: 2s`, `rise: 2`, `fall: 3`.
 Значения `rise` и `fall` не меньше 1. Выключенные проверки тоже получают эти значения.
 
-Таймауты по умолчанию: `connect: 5s`, `request: 30s`, `idle: 60s`. Можно переопределить
+Таймауты по умолчанию: `connect: 5s`, `request: 30s`, `idle: 60s`, `queue: 5s`. `queue` — сколько
+запрос ждёт свободного бэкенда, когда все заняты до своего `max_connections`; по истечении — 503
+(в журнале `sQ`). Можно переопределить
 отдельные поля.
 
 `headers` (решение v1): `set` задаёт заголовки, `remove` удаляет их. Правила применяются к
@@ -248,6 +251,7 @@ sites:
 | `addr` | — | адрес бэкенда (обязательно) |
 | `weight` | `1` | вес от 1 до 256 |
 | `backup` | `false` | резервный: берётся, только если основные недоступны |
+| `max_connections` | без лимита | сколько запросов одновременно отдаётся бэкенду (HAProxy `maxconn`), от 1 до 10000000. Сверх — запрос ждёт в очереди маршрута (общей для всех потоков, по порядку прихода) до `timeouts.queue`. Занятые основные бэкенды не переключают трафик на `backup`: он только для недоступных |
 
 Адрес бэкенда — `host:port`, `[v6]:port` или `unix:/путь`. `:port` для бэкенда запрещён:
 нужен хост. Два одинаковых адреса в одном списке — ошибка.
@@ -271,7 +275,7 @@ tcp:
 | `to` | — | бэкенды (обязательно) |
 | `balance` | `round-robin` | `round-robin`, `least-conn`, `random`, `source`, `first` |
 | `health` | включено | `off` или блок `{every, timeout, rise, fall}`; `path` здесь не нужен |
-| `timeouts` | `connect: 5s`, `idle: 60s` | блок `{connect, idle}` |
+| `timeouts` | `connect: 5s`, `idle: 60s`, `queue: 5s` | блок `{connect, idle, queue}` |
 | `accept_proxy` | `false` | читать заголовок PROXY protocol (v1 или v2) от клиента до проксирования |
 | `send_proxy` | `off` | `off`, `v1` или `v2`: отправить бэкенду заголовок PROXY protocol с адресом клиента |
 | `max_connections` | `100000` | максимум одновременных соединений на listener, от 1 до 10000000 |
@@ -373,13 +377,14 @@ config.yaml:12:5: неизвестный ключ "helth" — может быт�
 | `route.path` | `/*` |
 | `route.balance` | `round-robin` |
 | `route.health` | включено: `path /`, `every 5s`, `timeout 2s`, `rise 2`, `fall 3` |
-| `route.timeouts` | `connect 5s`, `request 30s`, `idle 60s` |
+| `route.timeouts` | `connect 5s`, `request 30s`, `idle 60s`, `queue 5s` |
 | `backend.weight` | `1` |
 | `backend.backup` | `false` |
+| `backend.max_connections` | без лимита |
 | `redirect.code` | `302` |
 | `tcp.balance` | `round-robin` |
 | `tcp.health` | включено: `every 5s`, `timeout 2s`, `rise 2`, `fall 3` |
-| `tcp.timeouts` | `connect 5s`, `idle 60s` |
+| `tcp.timeouts` | `connect 5s`, `idle 60s`, `queue 5s` |
 | `tcp.accept_proxy` | `false` |
 | `tcp.send_proxy` | `off` |
 | `tcp.max_connections` | `100000` |

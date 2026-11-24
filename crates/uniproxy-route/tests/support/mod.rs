@@ -81,6 +81,7 @@ pub fn proxy_action(backend: &str) -> Action {
             },
             weight: 1,
             backup: false,
+            max_connections: None,
         }],
         balance: uniproxy_config::model::Balance::RoundRobin,
         health: HealthCheck {
@@ -95,6 +96,7 @@ pub fn proxy_action(backend: &str) -> Action {
             connect: Duration::from_secs(5),
             request: Duration::from_secs(30),
             idle: Duration::from_secs(60),
+            queue: Duration::from_secs(5),
         },
     })
 }

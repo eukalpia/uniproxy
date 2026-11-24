@@ -25,6 +25,8 @@ pub enum SendProxy {
 #[derive(Debug, Clone)]
 pub struct TcpProxyConfig {
     pub connect_timeout: Duration,
+    /// Wait for a free server when all are at `max_connections`.
+    pub queue_timeout: Duration,
     pub idle_timeout: Duration,
     /// Extra attempts on other servers after a failed connect.
     pub retries: u32,
@@ -113,7 +115,7 @@ async fn connect_with_retries(
 ) -> Option<(TcpStream, Lease)> {
     let mut avoid: Vec<usize> = Vec::new();
     for _ in 0..=cfg.retries {
-        let lease = picker.pick(client.ip(), &avoid)?;
+        let lease = picker.pick_wait(client.ip(), &avoid, cfg.queue_timeout).await.ok()?;
         let addr = lease.server().addr;
         match rt::timeout(cfg.connect_timeout, TcpStream::connect(addr)).await {
             Ok(Ok(s)) => return Some((s, lease)),

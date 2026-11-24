@@ -90,6 +90,9 @@ fn schema() -> Value {
                 ],
                 "properties": {
                     "to": { "$ref": "#/$defs/backends", "description": "Короткая форма: один маршрут /*." },
+                    "balance": { "$ref": "#/$defs/balance", "description": "Только вместе с to. По умолчанию round-robin." },
+                    "health": { "$ref": "#/$defs/health", "description": "Только вместе с to." },
+                    "timeouts": { "$ref": "#/$defs/httpTimeouts", "description": "Только вместе с to." },
                     "routes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/route" } },
                     "tls": {
                         "description": "auto (по умолчанию), off или блок с cert и key.",
@@ -150,7 +153,8 @@ fn schema() -> Value {
                     object(json!({
                         "addr": { "$ref": "#/$defs/address" },
                         "weight": { "type": "integer", "minimum": 1, "maximum": 256, "default": 1 },
-                        "backup": { "type": "boolean", "default": false }
+                        "backup": { "type": "boolean", "default": false },
+                        "max_connections": { "type": "integer", "minimum": 1, "maximum": 10000000 }
                     }), &["addr"])
                 ]
             },
@@ -178,7 +182,8 @@ fn schema() -> Value {
             "httpTimeouts": object(json!({
                 "connect": { "$ref": "#/$defs/duration", "description": "По умолчанию 5s." },
                 "request": { "$ref": "#/$defs/duration", "description": "По умолчанию 30s." },
-                "idle": { "$ref": "#/$defs/duration", "description": "По умолчанию 60s." }
+                "idle": { "$ref": "#/$defs/duration", "description": "По умолчанию 60s." },
+                "queue": { "$ref": "#/$defs/duration", "description": "Ожидание в очереди, когда все бэкенды заняты. По умолчанию 5s." }
             }), &[]),
             "headerRules": object(json!({
                 "set": { "type": "object", "additionalProperties": { "type": "string" } },
@@ -205,7 +210,8 @@ fn schema() -> Value {
                 },
                 "timeouts": object(json!({
                     "connect": { "$ref": "#/$defs/duration" },
-                    "idle": { "$ref": "#/$defs/duration" }
+                    "idle": { "$ref": "#/$defs/duration" },
+                    "queue": { "$ref": "#/$defs/duration" }
                 }), &[]),
                 "accept_proxy": { "type": "boolean", "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false." },
                 "send_proxy": { "enum": ["off", "v1", "v2"], "description": "Отправлять бэкенду заголовок PROXY protocol. По умолчанию off." },

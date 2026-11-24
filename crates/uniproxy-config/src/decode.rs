@@ -21,18 +21,21 @@ const LISTEN_KEYS: &[&str] = &["http", "https", "admin"];
 const TLS_GLOBAL_KEYS: &[&str] = &["acme_email", "acme_ca", "storage"];
 const LOG_KEYS: &[&str] = &["access", "format"];
 const LIMITS_KEYS: &[&str] = &["max_header", "max_body", "max_connections"];
-const SITE_KEYS: &[&str] = &["to", "routes", "tls", "rate_limit", "http", "response_headers", "acls", "http_request", "http_response"];
+const SITE_KEYS: &[&str] = &[
+    "to", "balance", "health", "timeouts", "routes", "tls", "rate_limit", "http", "response_headers", "acls",
+    "http_request", "http_response",
+];
 const ROUTE_KEYS: &[&str] = &[
     "path", "methods", "header", "query", "to", "redirect", "balance", "health", "timeouts",
     "headers", "response_headers", "http_request", "http_response",
 ];
 const HEADER_RULE_KEYS: &[&str] = &["set", "remove"];
 const REDIRECT_KEYS: &[&str] = &["to", "code"];
-const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup"];
+const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections"];
 const HTTP_HEALTH_KEYS: &[&str] = &["path", "every", "timeout", "rise", "fall"];
 const TCP_HEALTH_KEYS: &[&str] = &["every", "timeout", "rise", "fall"];
-const HTTP_TIMEOUT_KEYS: &[&str] = &["connect", "request", "idle"];
-const TCP_TIMEOUT_KEYS: &[&str] = &["connect", "idle"];
+const HTTP_TIMEOUT_KEYS: &[&str] = &["connect", "request", "idle", "queue"];
+const TCP_TIMEOUT_KEYS: &[&str] = &["connect", "idle", "queue"];
 const TCP_KEYS: &[&str] = &[
     "listen",
     "to",
@@ -320,6 +323,7 @@ fn default_timeouts() -> Timeouts {
         connect: Duration::from_secs(5),
         request: Duration::from_secs(30),
         idle: Duration::from_secs(60),
+        queue: Duration::from_secs(5),
     }
 }
 
@@ -327,6 +331,7 @@ fn default_tcp_timeouts() -> TcpTimeouts {
     TcpTimeouts {
         connect: Duration::from_secs(5),
         idle: Duration::from_secs(60),
+        queue: Duration::from_secs(5),
     }
 }
 
@@ -676,6 +681,13 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option
         }
         _ => {}
     }
+    if routes_entry.is_some() {
+        for key in ["balance", "health", "timeouts"] {
+            if let Some(e) = get(entries, key) {
+                d.err(e.key_pos, format!("ключ \"{key}\" задаётся в маршруте, когда у сайта есть routes"), None);
+            }
+        }
+    }
 
     let tls = match get(entries, "tls") {
         Some(e) => decode_tls(d, &e.value),
@@ -706,7 +718,8 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option
         None => Some(Vec::new()),
     };
     let routes = match (to, routes_entry) {
-        (Some(t), None) => decode_backends(d, &t.value).map(|backends| {
+        // Shorthand: `to` (with `balance`, `health`, `timeouts`) is one route for every path.
+        (Some(t), None) => decode_proxy(d, entries, t).map(|action| {
             vec![Route {
                 matcher: Matcher {
                     path: PathMatch::Prefix(String::new()),
@@ -714,12 +727,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option
                     headers: Vec::new(),
                     query: Vec::new(),
                 },
-                action: Action::Proxy(Proxy {
-                    backends,
-                    balance: Balance::RoundRobin,
-                    health: default_http_health(),
-                    timeouts: default_timeouts(),
-                }),
+                action,
                 headers: HeaderRules::default(),
                 response_headers: HeaderRules::default(),
                 http_request: Vec::new(),
@@ -1236,6 +1244,7 @@ fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
                     addr,
                     weight: 1,
                     backup: false,
+                    max_connections: None,
                 },
                 text.clone(),
             ))
@@ -1258,11 +1267,16 @@ fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
                 Some(e) => bool_value(d, &e.value),
                 None => Some(false),
             };
+            let max_connections = match get(entries, "max_connections") {
+                Some(e) => typed(d, &e.value, value::parse_max_connections).map(Some),
+                None => Some(None),
+            };
             Some((
                 Backend {
                     addr: addr?,
                     weight: weight?,
                     backup: backup?,
+                    max_connections: max_connections?,
                 },
                 addr_text,
             ))
@@ -1392,6 +1406,7 @@ fn decode_http_timeouts(d: &mut Diags, node: &Node) -> Option<Timeouts> {
         ("connect", &mut t.connect),
         ("request", &mut t.request),
         ("idle", &mut t.idle),
+        ("queue", &mut t.queue),
     ] {
         if let Some(e) = get(entries, key) {
             match typed(d, &e.value, value::parse_duration) {
@@ -1407,7 +1422,7 @@ fn decode_tcp_timeouts(d: &mut Diags, node: &Node) -> Option<TcpTimeouts> {
     let entries = fields(d, node, TCP_TIMEOUT_KEYS)?;
     let mut t = default_tcp_timeouts();
     let mut ok = true;
-    for (key, slot) in [("connect", &mut t.connect), ("idle", &mut t.idle)] {
+    for (key, slot) in [("connect", &mut t.connect), ("idle", &mut t.idle), ("queue", &mut t.queue)] {
         if let Some(e) = get(entries, key) {
             match typed(d, &e.value, value::parse_duration) {
                 Some(v) => *slot = v,

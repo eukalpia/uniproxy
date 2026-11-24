@@ -678,6 +678,7 @@ fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<Backend>> {
             addr,
             weight: weight as u16,
             backup: s.params.backup.unwrap_or(false),
+            max_connections: s.params.maxconn,
         });
     }
     Some(out)
@@ -795,10 +796,13 @@ fn uniform<T: PartialEq + Copy + std::fmt::Display>(
 fn http_timeouts(front: &Proxy, back: &Proxy) -> Timeouts {
     let ms = |m: &Proxy, k: &str| m.timeouts.get(k).map(|(v, _)| Duration::from_millis(*v));
     let ka = ms(front, "http-keep-alive").or_else(|| ms(back, "http-keep-alive"));
+    let connect = ms(back, "connect").unwrap_or(Duration::from_secs(5));
     Timeouts {
-        connect: ms(back, "connect").unwrap_or(Duration::from_secs(5)),
+        connect,
         request: ms(back, "server").unwrap_or(Duration::from_secs(30)),
         idle: ka.unwrap_or(Duration::from_secs(60)),
+        // HAProxy: timeout queue defaults to timeout connect.
+        queue: ms(back, "queue").unwrap_or(connect),
     }
 }
 
@@ -975,5 +979,6 @@ fn tcp_timeouts(p: &Proxy, back: &Proxy, cx: &mut Ctx<'_>) -> Option<TcpTimeouts
             Duration::from_millis((*c).min(*s))
         }
     };
-    Some(TcpTimeouts { connect, idle })
+    let queue = back.timeouts.get("queue").map(|(v, _)| Duration::from_millis(*v)).unwrap_or(connect);
+    Some(TcpTimeouts { connect, idle, queue })
 }

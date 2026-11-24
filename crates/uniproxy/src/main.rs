@@ -89,7 +89,14 @@ fn build(t: &TcpListener, rt: &Runtime, threads: usize) -> Result<Listener, Stri
     let servers = t
         .backends
         .iter()
-        .map(|b| Ok((resolve_backend(&b.addr)?, b.weight, b.backup)))
+        .map(|b| {
+            Ok(uniproxy_core::lb::ServerSpec {
+                addr: resolve_backend(&b.addr)?,
+                weight: b.weight,
+                backup: b.backup,
+                max_connections: b.max_connections,
+            })
+        })
         .collect::<Result<Vec<_>, String>>()?;
     let addr = listen_addr(&t.listen)?;
     let shared = rt.listen(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
@@ -100,10 +107,11 @@ fn build(t: &TcpListener, rt: &Runtime, threads: usize) -> Result<Listener, Stri
     };
     Ok(Listener {
         shared,
-        pool: Pool::new(servers, algo),
+        pool: Pool::with_limits(servers, algo),
         health: t.health.enabled.then(|| CheckParams::from(&t.health)),
         cfg: TcpProxyConfig {
             connect_timeout: t.timeouts.connect,
+            queue_timeout: t.timeouts.queue,
             idle_timeout: t.timeouts.idle,
             retries: t.retries,
             accept_proxy: t.accept_proxy,

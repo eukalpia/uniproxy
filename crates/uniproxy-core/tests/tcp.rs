@@ -14,6 +14,7 @@ use uniproxy_rt::{self as rt, LocalAccept, TcpListener};
 fn cfg() -> TcpProxyConfig {
     TcpProxyConfig {
         connect_timeout: Duration::from_secs(2),
+        queue_timeout: Duration::from_secs(2),
         idle_timeout: Duration::from_secs(5),
         retries: 3,
         accept_proxy: false,
