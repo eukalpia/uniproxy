@@ -18,4 +18,6 @@ uniproxy-rt = { path = "crates/uniproxy-rt" }
 [profile.release]
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# "unwind", not "abort": the runtime catches a panic in one task (a bug while handling one
+# request) and keeps the thread and its other connections running.
+panic = "unwind"

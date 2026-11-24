@@ -94,6 +94,8 @@ impl Inner {
 }
 
 thread_local! {
+    /// Tasks on this thread that panicked and were dropped (see `run_task`).
+    static PANICKED: Cell<u64> = const { Cell::new(0) };
     static CURRENT: RefCell<Option<Rc<Inner>>> = const { RefCell::new(None) };
     /// Address of the current runtime's `Remote`, for the same-thread wake fast path.
     static CURRENT_REMOTE: Cell<usize> = const { Cell::new(0) };
@@ -209,6 +211,12 @@ pub fn buf_pool() -> BufPool {
     with(|cx| cx.pool.clone())
 }
 
+/// How many spawned tasks on this thread panicked (and were dropped instead of taking
+/// the thread down). For diagnostics and metrics.
+pub fn panicked_tasks() -> u64 {
+    PANICKED.with(Cell::get)
+}
+
 /// The current thread's pool of small (2 KiB) buffers, for message heads.
 pub fn small_buf_pool() -> BufPool {
     with(|cx| cx.small_pool.clone())
@@ -236,7 +244,18 @@ fn run_task(cx: &Inner, id: TaskId) {
             }
         }
     };
-    let done = fut.as_mut().poll(&mut Context::from_waker(&waker)).is_ready();
+    // A panic in one task (a bug while handling one request) must not take down the
+    // thread and every other connection on it: the task is dropped and the loop goes on.
+    let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fut.as_mut().poll(&mut Context::from_waker(&waker)).is_ready()
+    }));
+    let done = match polled {
+        Ok(ready) => ready,
+        Err(_) => {
+            PANICKED.with(|c| c.set(c.get() + 1));
+            true
+        }
+    };
     let mut tasks = cx.tasks.borrow_mut();
     let aborted = matches!(tasks.slots[slot].1, Slot::Running { aborted: true });
     if done || aborted {

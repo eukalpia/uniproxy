@@ -285,3 +285,21 @@ fn shutdown_write_sends_eof_but_keeps_reading() {
         assert_eq!(client.join().unwrap(), peer);
     });
 }
+
+#[test]
+fn a_panicking_task_is_isolated_and_the_runtime_keeps_serving() {
+    rt::block_on(async {
+        let l = TcpListener::bind(local()).unwrap();
+        let addr = l.local_addr().unwrap();
+        rt::spawn(echo_server(l));
+        // A bug in one connection's code panics...
+        rt::spawn(async {
+            rt::sleep(Duration::from_millis(5)).await;
+            panic!("simulated bug in one request handler");
+        });
+        rt::sleep(Duration::from_millis(20)).await;
+        // ...the thread and its other tasks are unaffected.
+        assert_eq!(roundtrip(addr, b"still alive".to_vec()).await, b"still alive");
+        assert!(rt::panicked_tasks() >= 1);
+    });
+}
