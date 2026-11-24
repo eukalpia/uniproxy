@@ -17,7 +17,7 @@ fn one(src: &str, expected: &str) {
 }
 
 const ALLOWED_ROUTE_KEYS: &str =
-    "path, methods, header, query, to, redirect, balance, health, timeouts, headers, response_headers";
+    "path, methods, header, query, to, redirect, balance, health, timeouts, headers, response_headers, http_request, http_response";
 
 #[test]
 fn unknown_route_key_suggests_nearest_name() {
@@ -653,4 +653,28 @@ fn route_response_headers() {
     )
     .unwrap();
     assert_eq!(c.sites[0].routes[0].response_headers.set, vec![("cache-control".into(), "no-store".into())]);
+}
+
+#[test]
+fn rules_and_acls_keep_text_and_positions() {
+    let src = "sites:\n  a.com:\n    acls:\n      internal: \"src 10.0.0.0/8\"\n    http_request:\n      - \"deny if { path_beg /admin } !internal\"\n      - \"set-header X-Real-IP %[src]\"\n    routes:\n      - path: /api/*\n        to: [10.0.0.1:80]\n        http_response:\n          - \"del-header Server\"\n";
+    let c = uniproxy_config::from_yaml(src, "c.yaml").unwrap();
+    let s = &c.sites[0];
+    assert_eq!(s.acls[0].name, "internal");
+    assert_eq!(s.acls[0].body.text, "src 10.0.0.0/8");
+    assert_eq!(s.http_request.len(), 2);
+    assert_eq!(s.http_request[0].text, "deny if { path_beg /admin } !internal");
+    assert_eq!((s.http_request[0].file.as_str(), s.http_request[0].line), ("c.yaml", 6));
+    assert_eq!(s.routes[0].http_response[0].text, "del-header Server");
+    assert_eq!(s.routes[0].http_response[0].line, 12);
+}
+
+#[test]
+fn rule_lists_must_be_lists_of_nonempty_strings() {
+    let bad = uniproxy_config::from_yaml("sites:\n  a.com:\n    to: [10.0.0.1:80]\n    http_request: \"deny\"\n", "c.yaml").unwrap_err();
+    assert!(!bad.is_empty());
+    let empty = uniproxy_config::from_yaml("sites:\n  a.com:\n    to: [10.0.0.1:80]\n    http_request: [\"  \"]\n", "c.yaml").unwrap_err();
+    assert!(empty[0].to_string().contains("пустое правило"), "{}", empty[0]);
+    let badname = uniproxy_config::from_yaml("sites:\n  a.com:\n    to: [10.0.0.1:80]\n    acls: { \"bad name\": \"src 1.2.3.4\" }\n", "c.yaml").unwrap_err();
+    assert!(badname[0].to_string().contains("имя ACL"), "{}", badname[0]);
 }

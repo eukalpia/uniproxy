@@ -49,6 +49,11 @@ pub(crate) struct Diags {
 }
 
 impl Diags {
+    /// The file name errors are reported against.
+    pub(crate) fn file(&self) -> &str {
+        &self.file
+    }
+
     pub(crate) fn new(file: &str) -> Self {
         Diags {
             file: file.to_string(),

@@ -90,6 +90,28 @@ pub struct Site {
     pub http: HttpMode,
     /// Заголовки ответа для всех маршрутов сайта (например, HSTS). Применяются до правил маршрута.
     pub response_headers: HeaderRules,
+    /// Именованные ACL сайта в синтаксисе HAProxy: имя → `criterion [flags] [patterns]`.
+    pub acls: Vec<NamedText>,
+    /// Правила `http-request` сайта (синтаксис HAProxy), до правил маршрута.
+    pub http_request: Vec<RuleText>,
+    /// Правила `http-response` сайта, после правил маршрута.
+    pub http_response: Vec<RuleText>,
+}
+
+/// Строка правила в синтаксисе HAProxy и её место в файле (для сообщений об ошибках).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleText {
+    pub text: String,
+    pub file: String,
+    pub line: usize,
+    pub col: usize,
+}
+
+/// Именованная строка (`acls`): имя и текст тела в синтаксисе HAProxy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedText {
+    pub name: String,
+    pub body: RuleText,
 }
 
 /// Обработка обычного HTTP для сайта с HTTPS.
@@ -121,6 +143,10 @@ pub struct Route {
     pub headers: HeaderRules,
     /// Правила для ответа клиенту (после правил сайта).
     pub response_headers: HeaderRules,
+    /// Правила `http-request` маршрута, после правил сайта.
+    pub http_request: Vec<RuleText>,
+    /// Правила `http-response` маршрута, до правил сайта.
+    pub http_response: Vec<RuleText>,
 }
 
 /// Условия совпадения. Пустой список значит «любой».

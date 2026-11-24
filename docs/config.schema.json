@@ -263,6 +263,18 @@
         "health": {
           "$ref": "#/$defs/health"
         },
+        "http_request": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "http_response": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "methods": {
           "items": {
             "pattern": "^[A-Z]+$",
@@ -323,12 +335,33 @@
         }
       ],
       "properties": {
+        "acls": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Именованные ACL в синтаксисе HAProxy.",
+          "type": "object"
+        },
         "http": {
           "description": "Обычный HTTP при наличии HTTPS: redirect (по умолчанию) или serve.",
           "enum": [
             "redirect",
             "serve"
           ]
+        },
+        "http_request": {
+          "description": "Правила http-request (синтаксис HAProxy).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "http_response": {
+          "description": "Правила http-response (синтаксис HAProxy).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "rate_limit": {
           "$ref": "#/$defs/rate"

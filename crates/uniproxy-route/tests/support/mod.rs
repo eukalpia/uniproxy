@@ -38,6 +38,9 @@ pub fn site(host: &str, routes: Vec<Route>) -> Site {
         routes,
         http: uniproxy_config::model::HttpMode::Redirect,
         response_headers: HeaderRules::default(),
+        acls: Vec::new(),
+        http_request: Vec::new(),
+        http_response: Vec::new(),
     }
 }
 
@@ -63,6 +66,8 @@ pub fn route(
         action,
         headers: HeaderRules::default(),
         response_headers: HeaderRules::default(),
+        http_request: Vec::new(),
+        http_response: Vec::new(),
     }
 }
 

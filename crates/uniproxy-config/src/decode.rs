@@ -21,10 +21,10 @@ const LISTEN_KEYS: &[&str] = &["http", "https", "admin"];
 const TLS_GLOBAL_KEYS: &[&str] = &["acme_email", "acme_ca", "storage"];
 const LOG_KEYS: &[&str] = &["access", "format"];
 const LIMITS_KEYS: &[&str] = &["max_header", "max_body"];
-const SITE_KEYS: &[&str] = &["to", "routes", "tls", "rate_limit", "http", "response_headers"];
+const SITE_KEYS: &[&str] = &["to", "routes", "tls", "rate_limit", "http", "response_headers", "acls", "http_request", "http_response"];
 const ROUTE_KEYS: &[&str] = &[
     "path", "methods", "header", "query", "to", "redirect", "balance", "health", "timeouts",
-    "headers", "response_headers",
+    "headers", "response_headers", "http_request", "http_response",
 ];
 const HEADER_RULE_KEYS: &[&str] = &["set", "remove"];
 const REDIRECT_KEYS: &[&str] = &["to", "code"];
@@ -687,6 +687,18 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option
         Some(e) => decode_header_rules(d, &e.value),
         None => Some(HeaderRules::default()),
     };
+    let acls = match get(entries, "acls") {
+        Some(e) => decode_acls(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let site_req = match get(entries, "http_request") {
+        Some(e) => decode_rule_list(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let site_resp = match get(entries, "http_response") {
+        Some(e) => decode_rule_list(d, &e.value),
+        None => Some(Vec::new()),
+    };
     let routes = match (to, routes_entry) {
         (Some(t), None) => decode_backends(d, &t.value).map(|backends| {
             vec![Route {
@@ -704,6 +716,8 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option
                 }),
                 headers: HeaderRules::default(),
                 response_headers: HeaderRules::default(),
+                http_request: Vec::new(),
+                http_response: Vec::new(),
             }]
         }),
         (None, Some(r)) => decode_routes(d, &r.value),
@@ -716,6 +730,9 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option
         routes: routes?,
         http: http?,
         response_headers: site_response?,
+        acls: acls?,
+        http_request: site_req?,
+        http_response: site_resp?,
     })
 }
 
@@ -847,6 +864,14 @@ fn decode_route(d: &mut Diags, node: &Node) -> Option<(Route, Pos)> {
         Some(e) => decode_header_rules(d, &e.value),
         None => Some(HeaderRules::default()),
     };
+    let route_req = match get(entries, "http_request") {
+        Some(e) => decode_rule_list(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let route_resp = match get(entries, "http_response") {
+        Some(e) => decode_rule_list(d, &e.value),
+        None => Some(Vec::new()),
+    };
 
     Some((
         Route {
@@ -859,6 +884,8 @@ fn decode_route(d: &mut Diags, node: &Node) -> Option<(Route, Pos)> {
             action: action?,
             headers: rules?,
             response_headers: response_rules?,
+            http_request: route_req?,
+            http_response: route_resp?,
         },
         pos,
     ))
@@ -950,6 +977,53 @@ fn decode_methods(d: &mut Diags, node: &Node) -> Option<Vec<String>> {
                 None,
             );
         }
+    }
+    Some(out)
+}
+
+/// Список строк правил (`http_request`, `http_response`). Синтаксис проверяется позже, при
+/// сборке сервиса; здесь — только форма и позиции.
+fn decode_rule_list(d: &mut Diags, node: &Node) -> Option<Vec<RuleText>> {
+    let items = match &node.kind {
+        Kind::Seq(items) => items,
+        Kind::Invalid => return None,
+        Kind::Null => {
+            null_error(d, node);
+            return None;
+        }
+        Kind::Scalar { .. } | Kind::Map(_) => {
+            d.err(node.pos, LIST_MSG, Some("каждое правило — строка, например \"deny if { src 10.0.0.0/8 }\"".into()));
+            return None;
+        }
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(t) = text(d, item) else { continue };
+        if t.trim().is_empty() {
+            d.err(item.pos, "пустое правило", None);
+            continue;
+        }
+        out.push(RuleText { text: t.to_string(), file: d.file().to_string(), line: item.pos.line, col: item.pos.col });
+    }
+    Some(out)
+}
+
+/// `acls`: блок имя → тело ACL.
+fn decode_acls(d: &mut Diags, node: &Node) -> Option<Vec<NamedText>> {
+    let entries = block(d, node)?;
+    let mut out = Vec::new();
+    for e in entries {
+        let name_ok = !e.key.is_empty()
+            && e.key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'));
+        if !name_ok {
+            d.err(e.key_pos, format!("неверное имя ACL \"{}\"", e.key), Some("допустимы буквы, цифры, _ - . :".into()));
+            continue;
+        }
+        let Some(t) = text(d, &e.value) else { continue };
+        out.push(NamedText {
+            name: e.key.clone(),
+            body: RuleText { text: t.to_string(), file: d.file().to_string(), line: e.value.pos.line, col: e.value.pos.col },
+        });
     }
     Some(out)
 }

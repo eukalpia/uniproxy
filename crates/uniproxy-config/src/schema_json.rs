@@ -103,7 +103,10 @@ fn schema() -> Value {
                     },
                     "rate_limit": { "$ref": "#/$defs/rate" },
                     "http": { "enum": ["redirect", "serve"], "description": "Обычный HTTP при наличии HTTPS: redirect (по умолчанию) или serve." },
-                    "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа для всех маршрутов сайта." }
+                    "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа для всех маршрутов сайта." },
+                    "acls": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Именованные ACL в синтаксисе HAProxy." },
+                    "http_request": { "type": "array", "items": { "type": "string" }, "description": "Правила http-request (синтаксис HAProxy)." },
+                    "http_response": { "type": "array", "items": { "type": "string" }, "description": "Правила http-response (синтаксис HAProxy)." }
                 }
             },
             "route": {
@@ -129,7 +132,9 @@ fn schema() -> Value {
                     "health": { "$ref": "#/$defs/health" },
                     "timeouts": { "$ref": "#/$defs/httpTimeouts" },
                     "headers": { "$ref": "#/$defs/headerRules", "description": "Только для проксирования." },
-                    "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа клиенту." }
+                    "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа клиенту." },
+                    "http_request": { "type": "array", "items": { "type": "string" } },
+                    "http_response": { "type": "array", "items": { "type": "string" } }
                 }
             },
             "backends": {
