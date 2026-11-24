@@ -227,6 +227,50 @@ pub fn parse_weight(s: &str) -> Result<u16, ValueError> {
     }
 }
 
+/// Целое число в диапазоне `min..=max` без ведущих нулей. `name` — ключ для сообщения.
+fn bounded_count(s: &str, name: &str, min: u32, max: u32) -> Result<u32, ValueError> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ValueError::new(format!(
+            "{name} должен быть целым числом от {min} до {max}: \"{s}\""
+        )));
+    }
+    if let Some(mut e) = leading_zero_error(s, "") {
+        e.message = format!("ведущие нули недопустимы: \"{s}\"");
+        return Err(e);
+    }
+    match s.parse::<u32>() {
+        Ok(n) if (min..=max).contains(&n) => Ok(n),
+        _ => Err(ValueError::new(format!(
+            "{name} должен быть от {min} до {max}: \"{s}\""
+        ))),
+    }
+}
+
+/// Версия PROXY protocol для бэкенда: `off`, `v1` или `v2`.
+pub fn parse_proxy_protocol(s: &str) -> Result<ProxyProtocol, ValueError> {
+    Ok(match s {
+        "off" => ProxyProtocol::Off,
+        "v1" => ProxyProtocol::V1,
+        "v2" => ProxyProtocol::V2,
+        _ => {
+            return Err(ValueError::with_hint(
+                format!("недопустимое значение \"{s}\""),
+                "допустимо: off, v1, v2",
+            ));
+        }
+    })
+}
+
+/// Максимум соединений listener-а: от 1 до 10 000 000.
+pub fn parse_max_connections(s: &str) -> Result<u32, ValueError> {
+    bounded_count(s, "max_connections", 1, 10_000_000)
+}
+
+/// Повторы подключения к бэкендам: от 0 до 10.
+pub fn parse_retries(s: &str) -> Result<u32, ValueError> {
+    bounded_count(s, "retries", 0, 10)
+}
+
 /// Адрес: `:port`, `host:port`, `[v6]:port`, `unix:/путь`.
 pub fn parse_address(s: &str) -> Result<Address, ValueError> {
     let format_error = || ValueError::with_hint(format!("неверный адрес \"{s}\""), ADDRESS_HINT);

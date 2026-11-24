@@ -364,6 +364,10 @@
     "tcpListener": {
       "additionalProperties": false,
       "properties": {
+        "accept_proxy": {
+          "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false.",
+          "type": "boolean"
+        },
         "balance": {
           "$ref": "#/$defs/tcpBalance"
         },
@@ -398,6 +402,26 @@
         },
         "listen": {
           "$ref": "#/$defs/address"
+        },
+        "max_connections": {
+          "description": "Максимум одновременных соединений. По умолчанию 100000.",
+          "maximum": 10000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "retries": {
+          "description": "Повторы подключения к другим бэкендам при ошибке. По умолчанию 3.",
+          "maximum": 10,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "send_proxy": {
+          "description": "Отправлять бэкенду заголовок PROXY protocol. По умолчанию off.",
+          "enum": [
+            "off",
+            "v1",
+            "v2"
+          ]
         },
         "timeouts": {
           "additionalProperties": false,

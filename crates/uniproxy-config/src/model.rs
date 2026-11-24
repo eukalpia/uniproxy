@@ -245,6 +245,22 @@ pub struct TcpListener {
     pub balance: Balance,
     pub health: HealthCheck,
     pub timeouts: TcpTimeouts,
+    /// Читать заголовок PROXY protocol от клиента до проксирования. По умолчанию `false`.
+    pub accept_proxy: bool,
+    /// Отправлять заголовок PROXY protocol бэкенду. По умолчанию `Off`.
+    pub send_proxy: ProxyProtocol,
+    /// Максимум одновременных соединений на listener. От 1 до 10 000 000, по умолчанию 100 000.
+    pub max_connections: u32,
+    /// Повторы подключения к другим бэкендам при ошибке. От 0 до 10, по умолчанию 3.
+    pub retries: u32,
+}
+
+/// Версия заголовка PROXY protocol, который отправляется бэкенду.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyProtocol {
+    Off,
+    V1,
+    V2,
 }
 
 /// Адрес: `:port`, `host:port`, `[v6]:port`, `unix:/путь`.

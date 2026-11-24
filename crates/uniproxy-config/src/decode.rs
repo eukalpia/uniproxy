@@ -33,7 +33,17 @@ const HTTP_HEALTH_KEYS: &[&str] = &["path", "every", "timeout", "rise", "fall"];
 const TCP_HEALTH_KEYS: &[&str] = &["every", "timeout", "rise", "fall"];
 const HTTP_TIMEOUT_KEYS: &[&str] = &["connect", "request", "idle"];
 const TCP_TIMEOUT_KEYS: &[&str] = &["connect", "idle"];
-const TCP_KEYS: &[&str] = &["listen", "to", "balance", "health", "timeouts"];
+const TCP_KEYS: &[&str] = &[
+    "listen",
+    "to",
+    "balance",
+    "health",
+    "timeouts",
+    "accept_proxy",
+    "send_proxy",
+    "max_connections",
+    "retries",
+];
 const MANUAL_TLS_KEYS: &[&str] = &["cert", "key"];
 
 const NULL_MSG: &str = "значение не может быть пустым";
@@ -1343,6 +1353,27 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)>
         Some(e) => decode_tcp_timeouts(d, &e.value),
         None => Some(default_tcp_timeouts()),
     };
+    let accept_proxy = match get(entries, "accept_proxy") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(false),
+    };
+    let send_proxy = match get(entries, "send_proxy") {
+        Some(e) => typed(d, &e.value, value::parse_proxy_protocol),
+        None => Some(ProxyProtocol::Off),
+    };
+    let max_connections = match get(entries, "max_connections") {
+        Some(e) => plain_typed(
+            d,
+            &e.value,
+            "ожидалось целое число",
+            value::parse_max_connections,
+        ),
+        None => Some(100_000),
+    };
+    let retries = match get(entries, "retries") {
+        Some(e) => plain_typed(d, &e.value, "ожидалось целое число", value::parse_retries),
+        None => Some(3),
+    };
 
     let (addr, listen_pos) = listen?;
     Some((
@@ -1352,6 +1383,10 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)>
             balance: balance?,
             health: health?,
             timeouts: timeouts?,
+            accept_proxy: accept_proxy?,
+            send_proxy: send_proxy?,
+            max_connections: max_connections?,
+            retries: retries?,
         },
         listen_pos,
     ))

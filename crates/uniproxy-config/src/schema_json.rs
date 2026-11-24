@@ -195,7 +195,11 @@ fn schema() -> Value {
                 "timeouts": object(json!({
                     "connect": { "$ref": "#/$defs/duration" },
                     "idle": { "$ref": "#/$defs/duration" }
-                }), &[])
+                }), &[]),
+                "accept_proxy": { "type": "boolean", "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false." },
+                "send_proxy": { "enum": ["off", "v1", "v2"], "description": "Отправлять бэкенду заголовок PROXY protocol. По умолчанию off." },
+                "max_connections": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Максимум одновременных соединений. По умолчанию 100000." },
+                "retries": { "type": "integer", "minimum": 0, "maximum": 10, "description": "Повторы подключения к другим бэкендам при ошибке. По умолчанию 3." }
             }), &["listen", "to"])
         }
     })

@@ -238,6 +238,10 @@ tcp:
 | `balance` | `round-robin` | `round-robin`, `least-conn`, `random`, `source`, `first` |
 | `health` | включено | `off` или блок `{every, timeout, rise, fall}`; `path` здесь не нужен |
 | `timeouts` | `connect: 5s`, `idle: 60s` | блок `{connect, idle}` |
+| `accept_proxy` | `false` | читать заголовок PROXY protocol (v1 или v2) от клиента до проксирования |
+| `send_proxy` | `off` | `off`, `v1` или `v2`: отправить бэкенду заголовок PROXY protocol с адресом клиента |
+| `max_connections` | `100000` | максимум одновременных соединений на listener, от 1 до 10000000 |
+| `retries` | `3` | повторы подключения к другим бэкендам при ошибке, от 0 до 10 |
 
 Для TCP не допускаются `uri` и `header:<имя>`: в TCP нет HTTP-признаков. Имя хоста в `listen`
 запрещено, только IP или `:порт`.
@@ -342,6 +346,10 @@ config.yaml:12:5: неизвестный ключ "helth" — может быт�
 | `tcp.balance` | `round-robin` |
 | `tcp.health` | включено: `every 5s`, `timeout 2s`, `rise 2`, `fall 3` |
 | `tcp.timeouts` | `connect 5s`, `idle 60s` |
+| `tcp.accept_proxy` | `false` |
+| `tcp.send_proxy` | `off` |
+| `tcp.max_connections` | `100000` |
+| `tcp.retries` | `3` |
 
 Значения по умолчанию подставляются при разборе. Модель `from_yaml` возвращает их явно, так что
 видно, что будет применено.
@@ -357,6 +365,7 @@ config.yaml:12:5: неизвестный ключ "helth" — может быт�
 - идентичные маршруты в одном сайте — ошибка;
 - одинаковые адреса бэкендов в одном списке — ошибка;
 - вес от 1 до 256; `rise` и `fall` не меньше 1; код редиректа из набора;
+- `max_connections` от 1 до 10000000, `retries` от 0 до 10;
 - порты listener-ов (`http`, `https`, `tcp`) не конфликтуют;
 - `to` не пустой; `routes` и `tcp` не пустые, если указаны.
 

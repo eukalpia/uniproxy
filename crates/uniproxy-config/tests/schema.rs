@@ -413,7 +413,7 @@ fn tcp_rejects_redirect_key() {
     let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    redirect: x\n";
     one(
         src,
-        "config.yaml:4:5: неизвестный ключ \"redirect\" — допустимые ключи: listen, to, balance, health, timeouts",
+        "config.yaml:4:5: неизвестный ключ \"redirect\" — допустимые ключи: listen, to, balance, health, timeouts, accept_proxy, send_proxy, max_connections, retries",
     );
 }
 
@@ -498,5 +498,93 @@ fn wildcard_address_collides_with_specific_address_on_same_port() {
     one(
         src,
         "config.yaml:4:13: порт 5432 уже занят — первое объявление: 2:13",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// tcp: PROXY protocol, max_connections, retries
+// ---------------------------------------------------------------------------
+
+#[test]
+fn tcp_proxy_and_limit_defaults_are_visible_in_the_model() {
+    use uniproxy_config::model::ProxyProtocol;
+    let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n";
+    let cfg = from_yaml(src, "config.yaml").expect("valid config");
+    let t = &cfg.tcp[0];
+    assert!(!t.accept_proxy);
+    assert_eq!(t.send_proxy, ProxyProtocol::Off);
+    assert_eq!(t.max_connections, 100_000);
+    assert_eq!(t.retries, 3);
+}
+
+#[test]
+fn tcp_proxy_and_limit_values_are_decoded() {
+    use uniproxy_config::model::ProxyProtocol;
+    let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    accept_proxy: true\n    send_proxy: v2\n    max_connections: 50000\n    retries: 2\n";
+    let cfg = from_yaml(src, "config.yaml").expect("valid config");
+    let t = &cfg.tcp[0];
+    assert!(t.accept_proxy);
+    assert_eq!(t.send_proxy, ProxyProtocol::V2);
+    assert_eq!(t.max_connections, 50_000);
+    assert_eq!(t.retries, 2);
+}
+
+#[test]
+fn tcp_limit_bounds_are_inclusive() {
+    let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    max_connections: 10000000\n    retries: 10\n  - listen: \":5433\"\n    to: 10.0.0.1:5433\n    retries: 0\n";
+    assert_eq!(errs(src), Vec::<String>::new());
+}
+
+#[test]
+fn send_proxy_v3_is_rejected_with_allowed_values() {
+    let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    send_proxy: v3\n";
+    one(
+        src,
+        "config.yaml:4:17: недопустимое значение \"v3\" — допустимо: off, v1, v2",
+    );
+}
+
+#[test]
+fn accept_proxy_yes_is_not_a_bool() {
+    let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    accept_proxy: yes\n";
+    one(
+        src,
+        "config.yaml:4:19: ожидалось true или false — в YAML 1.2 yes, no, on и off — это строки; используйте true или false",
+    );
+}
+
+#[test]
+fn max_connections_zero_is_rejected() {
+    let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    max_connections: 0\n";
+    one(
+        src,
+        "config.yaml:4:22: max_connections должен быть от 1 до 10000000: \"0\"",
+    );
+}
+
+#[test]
+fn max_connections_above_ten_million_is_rejected() {
+    let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    max_connections: 10000001\n";
+    one(
+        src,
+        "config.yaml:4:22: max_connections должен быть от 1 до 10000000: \"10000001\"",
+    );
+}
+
+#[test]
+fn retries_eleven_is_rejected() {
+    let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    retries: 11\n";
+    one(
+        src,
+        "config.yaml:4:14: retries должен быть от 0 до 10: \"11\"",
+    );
+}
+
+#[test]
+fn tcp_listener_key_hint_lists_proxy_and_limit_keys() {
+    let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    proxy: v2\n";
+    one(
+        src,
+        "config.yaml:4:5: неизвестный ключ \"proxy\" — допустимые ключи: listen, to, balance, health, timeouts, accept_proxy, send_proxy, max_connections, retries",
     );
 }
