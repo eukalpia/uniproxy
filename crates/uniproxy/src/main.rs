@@ -16,7 +16,8 @@ use uniproxy_config::model::{Address, ProxyProtocol, TcpListener};
 use uniproxy_core::health::{CheckParams, run_tcp_checks};
 use uniproxy_core::lb::{Algo, Pool};
 use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
-use uniproxy_http::{HttpOptions, HttpService, Worker, serve_http};
+use uniproxy_config::model::TlsMode;
+use uniproxy_http::{HttpOptions, HttpService, Worker, serve_http, serve_https};
 use uniproxy_rt::{self as rt, Runtime, SharedListener};
 
 const USAGE: &str = "usage: uniproxy -c <config.yaml> [--check] [--threads N]";
@@ -108,6 +109,40 @@ fn build(t: &TcpListener, rt: &Runtime, threads: usize) -> Result<Listener, Stri
     })
 }
 
+/// HTTPS listener for sites with certificate files. Sites in `tls: auto` mode get
+/// certificates once the ACME client is wired in; until then they are served over HTTP
+/// only, with a warning.
+fn https_listener(
+    config: &uniproxy_config::Config,
+    runtime: &Runtime,
+) -> Result<Option<(SharedListener, Arc<uniproxy_tls::ServerConfig>)>, String> {
+    let mut store = uniproxy_tls::CertStore::new();
+    let mut any = false;
+    for site in &config.sites {
+        match &site.tls {
+            TlsMode::Manual { cert, key } => {
+                let c = std::fs::read(cert).map_err(|e| format!("{}: {e}", cert.display()))?;
+                let k = std::fs::read(key).map_err(|e| format!("{}: {e}", key.display()))?;
+                store.add_pem(&c, &k).map_err(|e| format!("site {}: certificate: {e}", site.host))?;
+                any = true;
+            }
+            TlsMode::Auto => eprintln!(
+                "uniproxy: warning: site {}: automatic HTTPS (ACME) is not wired in yet; serving HTTP only",
+                site.host
+            ),
+            TlsMode::Off => {}
+        }
+    }
+    if !any {
+        return Ok(None);
+    }
+    let tls = uniproxy_tls::server_config(Arc::new(store), &[b"http/1.1"]).map_err(|e| format!("tls: {e}"))?;
+    let addr = listen_addr(&config.listen.https)?;
+    let shared = runtime.listen(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+    eprintln!("uniproxy: https {}", shared.local_addr());
+    Ok(Some((shared, tls)))
+}
+
 fn run() -> Result<(), String> {
     let args = parse_args()?;
     let src = std::fs::read_to_string(&args.config).map_err(|e| format!("{}: {e}", args.config))?;
@@ -135,7 +170,7 @@ fn run() -> Result<(), String> {
             config.sites.len(),
             args.threads
         );
-        Some((Arc::new(svc), shared))
+        Some((Arc::new(svc), shared, https_listener(&config, &runtime)?))
     };
     let listeners = config
         .tcp
@@ -157,13 +192,16 @@ fn run() -> Result<(), String> {
             let listeners = listeners.clone();
             let http = http.clone();
             async move {
-                if let Some((svc, shared)) = http.as_ref() {
+                if let Some((svc, shared, https)) = http.as_ref() {
                     if ctx.index == 0 {
                         for (pool, h) in svc.health_tasks() {
                             rt::spawn(run_tcp_checks(pool, h));
                         }
                     }
                     let worker = Rc::new(Worker::new(svc.clone(), ctx.index));
+                    if let Some((tls_shared, tls)) = https {
+                        rt::spawn(serve_https(tls_shared.local(&ctx), worker.clone(), tls.clone()));
+                    }
                     rt::spawn(serve_http(shared.local(&ctx), worker));
                 }
                 for l in listeners.iter() {

@@ -796,6 +796,7 @@ dependencies = [
  "uniproxy-core",
  "uniproxy-http",
  "uniproxy-rt",
+ "uniproxy-tls",
 ]
 
 [[package]]
@@ -808,6 +809,7 @@ dependencies = [
  "ring",
  "rustls-pki-types",
  "serde_json",
+ "time",
  "uniproxy-buf",
  "uniproxy-h1",
  "uniproxy-rt",
@@ -861,6 +863,7 @@ name = "uniproxy-h2srv"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "uniproxy-h2",
 ]
 
 [[package]]

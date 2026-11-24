@@ -14,4 +14,5 @@ path = "src/main.rs"
 uniproxy-config = { path = "../uniproxy-config" }
 uniproxy-core = { path = "../uniproxy-core" }
 uniproxy-http = { path = "../uniproxy-http" }
+uniproxy-tls = { path = "../uniproxy-tls" }
 uniproxy-rt = { workspace = true }
