@@ -141,7 +141,7 @@ impl HttpService {
         self.routes
             .iter()
             .filter_map(|r| match r {
-                RouteRt::Proxy { pool, health: Some(h), .. } => Some((pool.clone(), *h)),
+                RouteRt::Proxy { pool, health: Some(h), .. } => Some((pool.clone(), h.clone())),
                 _ => None,
             })
             .collect()

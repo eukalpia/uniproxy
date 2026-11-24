@@ -221,9 +221,9 @@ fn run() -> Result<(), String> {
                 }
                 for l in listeners.iter() {
                     if ctx.index == 0
-                        && let Some(h) = l.health
+                        && let Some(h) = &l.health
                     {
-                        rt::spawn(run_tcp_checks(l.pool.clone(), h));
+                        rt::spawn(run_tcp_checks(l.pool.clone(), h.clone()));
                     }
                     let accept = l.shared.local(&ctx);
                     rt::spawn(serve(accept, l.pool.picker(ctx.index), Rc::new(l.cfg.clone())));
