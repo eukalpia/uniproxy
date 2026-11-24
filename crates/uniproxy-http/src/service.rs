@@ -131,7 +131,7 @@ impl HttpService {
             opts,
             limits,
             rate_limits,
-            log_format: config.log.format.clone(),
+            log_format: config.log.format,
             epoch: std::time::Instant::now(),
         })
     }
