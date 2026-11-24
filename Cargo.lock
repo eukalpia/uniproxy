@@ -473,6 +473,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "uniproxy-core"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "uniproxy-buf",
+ "uniproxy-config",
+ "uniproxy-rt",
+]
+
+[[package]]
 name = "uniproxy-h1"
 version = "0.0.0"
 dependencies = [
