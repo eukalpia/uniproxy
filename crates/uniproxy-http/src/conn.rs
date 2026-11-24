@@ -734,6 +734,9 @@ pub(crate) async fn acquire(
     None
 }
 
+/// How long to wait for a server's `100 Continue` before sending the body anyway.
+const EXPECT_WAIT: Duration = Duration::from_secs(1);
+
 /// Proxies one request. Returns whether the client connection stays open.
 async fn proxy<C: AsyncStream>(
     client: &C,
@@ -753,6 +756,14 @@ async fn proxy<C: AsyncStream>(
     if plan.body == BodyKind::Chunked
         && !crate::io::chunked_prefix_ok(inbuf.as_ref().expect("buffer").as_slice(), &w.svc.limits)
     {
+        reply(client, ex, 400, "CR").await;
+        return false;
+    }
+
+    // A client must not send anything after an Upgrade request before the 101 (RFC 6455
+    // 4.1). Bytes already here would either be read as a pipelined request or be tunnelled
+    // unparsed after a 101, past every rule: refuse, as HAProxy does.
+    if plan.upgrade && inbuf.as_ref().is_some_and(|b| !b.is_empty()) {
         reply(client, ex, 400, "CR").await;
         return false;
     }
@@ -798,9 +809,20 @@ async fn proxy<C: AsyncStream>(
 
         let mut sbuf = Some(rt::buf_pool().get());
         let mut early_final = None;
-        if plan.expect_continue && !bodiless {
-            // Wait for 100 Continue (or a final answer) before reading the body.
-            match read_head(&server, &mut sbuf, w.svc.opts.max_response_head, request).await {
+        // Body bytes the server has not received yet (an empty or already-sent body needs no
+        // 100 Continue, and an early final answer then leaves nothing unread).
+        let body_left = match plan.body {
+            BodyKind::Length(n) => n > sent_body,
+            BodyKind::Chunked => true,
+            BodyKind::None | BodyKind::UntilClose => false,
+        };
+        // Wait for 100 Continue (or a final answer) before forwarding the body, but only
+        // while the client is waiting too (nothing of the body has arrived), and at most
+        // EXPECT_WAIT: a server that ignores Expect would otherwise wait for the body while
+        // we wait for its 100 (RFC 9110 10.1.1 lets the body go after a reasonable time).
+        let client_waits = inbuf.as_ref().is_none_or(|b| b.is_empty());
+        if plan.expect_continue && body_left && client_waits {
+            match read_head(&server, &mut sbuf, w.svc.opts.max_response_head, EXPECT_WAIT).await {
                 Ok(n) => {
                     let s = sbuf.as_ref().expect("buffer").as_slice()[..n].to_vec();
                     if is_status(&s, 100) {
@@ -810,6 +832,13 @@ async fn proxy<C: AsyncStream>(
                         sbuf.as_mut().expect("buffer").advance(n);
                     } else {
                         early_final = Some(n);
+                    }
+                }
+                Err(HeadError::Timeout { started: false }) => {
+                    // No 100: send the body anyway. The cancelled read took the buffer with
+                    // it; nothing had arrived, so a fresh one loses nothing.
+                    if sbuf.is_none() {
+                        sbuf = Some(rt::buf_pool().get());
                     }
                 }
                 Err(e) => return fail_head(client, ex, e).await,
