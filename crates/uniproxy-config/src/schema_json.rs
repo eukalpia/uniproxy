@@ -64,7 +64,8 @@ fn schema() -> Value {
             "address": address("Адрес: :порт, host:порт, [v6]:порт или unix:/путь."),
             "listen": object(json!({
                 "http": { "$ref": "#/$defs/listenAddress" },
-                "https": { "$ref": "#/$defs/listenAddress" }
+                "https": { "$ref": "#/$defs/listenAddress" },
+                "admin": { "$ref": "#/$defs/listenAddress" }
             }), &[]),
             "listenAddress": address("Адрес слушателя: :порт или IP:порт, по умолчанию :80 и :443."),
             "globalTls": object(json!({

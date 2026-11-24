@@ -588,3 +588,25 @@ fn tcp_listener_key_hint_lists_proxy_and_limit_keys() {
         "config.yaml:4:5: неизвестный ключ \"proxy\" — допустимые ключи: listen, to, balance, health, timeouts, accept_proxy, send_proxy, max_connections, retries",
     );
 }
+
+#[test]
+fn admin_listener_is_off_by_default_and_parsed_when_given() {
+    let c = uniproxy_config::from_yaml("sites:\n  a.test:\n    to: [10.0.0.1:80]\n", "c.yaml").unwrap();
+    assert_eq!(c.listen.admin, None);
+    let c = uniproxy_config::from_yaml(
+        "listen: { admin: \"127.0.0.1:9000\" }\nsites:\n  a.test:\n    to: [10.0.0.1:80]\n",
+        "c.yaml",
+    )
+    .unwrap();
+    assert_eq!(c.listen.admin, Some(uniproxy_config::model::Address::Ip("127.0.0.1:9000".parse().unwrap())));
+}
+
+#[test]
+fn admin_port_conflicting_with_http_is_rejected() {
+    let errs = uniproxy_config::from_yaml(
+        "listen: { http: \":8080\", admin: \":8080\" }\nsites:\n  a.test:\n    to: [10.0.0.1:80]\n",
+        "c.yaml",
+    )
+    .unwrap_err();
+    assert!(!errs.is_empty());
+}

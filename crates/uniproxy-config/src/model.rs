@@ -26,6 +26,8 @@ pub struct Config {
 pub struct Listen {
     pub http: Address,
     pub https: Address,
+    /// Админ-эндпоинт (`/metrics`, `/stats.json`, `/stats.csv`). По умолчанию выключен.
+    pub admin: Option<Address>,
 }
 
 /// Глобальные настройки TLS.

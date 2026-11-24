@@ -17,7 +17,7 @@ use crate::syntax::{Entry, Kind, Node};
 use crate::value::{self, ValueError};
 
 const ROOT_KEYS: &[&str] = &["listen", "tls", "log", "limits", "sites", "tcp"];
-const LISTEN_KEYS: &[&str] = &["http", "https"];
+const LISTEN_KEYS: &[&str] = &["http", "https", "admin"];
 const TLS_GLOBAL_KEYS: &[&str] = &["acme_email"];
 const LOG_KEYS: &[&str] = &["access", "format"];
 const LIMITS_KEYS: &[&str] = &["max_header", "max_body"];
@@ -359,9 +359,9 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     let entries = fields(d, root, ROOT_KEYS)?;
 
     let listen_pos = get(entries, "listen").map_or(root.pos, |e| e.value.pos);
-    let (http, https) = match get(entries, "listen") {
+    let (http, https, admin) = match get(entries, "listen") {
         Some(e) => decode_listen(d, &e.value),
-        None => (Some(default_http()), Some(default_https())),
+        None => (Some(default_http()), Some(default_https()), None),
     };
 
     let tls = match get(entries, "tls") {
@@ -402,6 +402,9 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     if let Some(s) = &https {
         listeners.push((s.clone(), listen_pos));
     }
+    if let Some(a) = &admin {
+        listeners.push((a.clone(), listen_pos));
+    }
     for (t, pos) in &tcp {
         listeners.push((
             Listener {
@@ -440,6 +443,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         listen: Listen {
             http: http.addr,
             https: https.addr,
+            admin: admin.map(|a| a.addr),
         },
         tls,
         log,
@@ -484,11 +488,15 @@ fn check_listener_conflicts(listeners: &[(Listener, Pos)], d: &mut Diags) {
     }
 }
 
-/// Адреса `listen.http` и `listen.https`. Каждый может не разобраться (`None`).
-fn decode_listen(d: &mut Diags, node: &Node) -> (Option<Listener>, Option<Listener>) {
+/// Адреса `listen.http`, `listen.https` и `listen.admin`. Каждый может не разобраться
+/// (`None`); `admin` ещё и `None`, если не задан (эндпоинт выключен).
+fn decode_listen(d: &mut Diags, node: &Node) -> (Option<Listener>, Option<Listener>, Option<Listener>) {
     let Some(entries) = fields(d, node, LISTEN_KEYS) else {
-        return (None, None);
+        return (None, None, None);
     };
+    let admin = get(entries, "admin").and_then(|e| {
+        decode_listen_addr(d, &e.value).map(|addr| Listener { addr, pos: Some(e.value.pos), default_label: None })
+    });
     let http = match get(entries, "http") {
         Some(e) => decode_listen_addr(d, &e.value).map(|addr| Listener {
             addr,
@@ -505,7 +513,7 @@ fn decode_listen(d: &mut Diags, node: &Node) -> (Option<Listener>, Option<Listen
         }),
         None => Some(default_https()),
     };
-    (http, https)
+    (http, https, admin)
 }
 
 fn decode_listen_addr(d: &mut Diags, node: &Node) -> Option<Address> {

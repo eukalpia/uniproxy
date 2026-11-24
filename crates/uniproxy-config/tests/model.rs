@@ -95,6 +95,7 @@ fn minimal_config_has_visible_global_defaults() {
         Listen {
             http: Address::Any { port: 80 },
             https: Address::Any { port: 443 },
+            admin: None,
         }
     );
     assert_eq!(c.tls, GlobalTls { acme_email: None });

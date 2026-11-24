@@ -159,6 +159,9 @@
     "listen": {
       "additionalProperties": false,
       "properties": {
+        "admin": {
+          "$ref": "#/$defs/listenAddress"
+        },
         "http": {
           "$ref": "#/$defs/listenAddress"
         },
