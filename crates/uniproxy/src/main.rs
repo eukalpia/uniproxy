@@ -16,6 +16,7 @@ use uniproxy_config::model::{Address, ProxyProtocol, TcpListener};
 use uniproxy_core::health::{CheckParams, run_tcp_checks};
 use uniproxy_core::lb::{Algo, Pool};
 use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
+use uniproxy_http::{HttpOptions, HttpService, Worker, serve_http};
 use uniproxy_rt::{self as rt, Runtime, SharedListener};
 
 const USAGE: &str = "usage: uniproxy -c <config.yaml> [--check] [--threads N]";
@@ -117,14 +118,25 @@ fn run() -> Result<(), String> {
         println!("Configuration is valid");
         return Ok(());
     }
-    if !config.sites.is_empty() {
-        eprintln!("uniproxy: warning: HTTP sites arrive in stage 2; {} site(s) skipped", config.sites.len());
-    }
-    if config.tcp.is_empty() {
-        return Err("nothing to run: no tcp listeners".into());
+    if config.tcp.is_empty() && config.sites.is_empty() {
+        return Err("nothing to run: no sites and no tcp listeners".into());
     }
 
     let runtime = Runtime::new(args.threads);
+    let http = if config.sites.is_empty() {
+        None
+    } else {
+        let svc = HttpService::build(&config, HttpOptions::default(), resolve_backend)?;
+        let addr = listen_addr(&config.listen.http)?;
+        let shared = runtime.listen(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+        eprintln!(
+            "uniproxy: http {} -> {} site(s), {} thread(s)",
+            shared.local_addr(),
+            config.sites.len(),
+            args.threads
+        );
+        Some((Arc::new(svc), shared))
+    };
     let listeners = config
         .tcp
         .iter()
@@ -139,10 +151,21 @@ fn run() -> Result<(), String> {
         );
     }
     let listeners = Arc::new(listeners);
+    let http = Arc::new(http);
     runtime
         .run(move |ctx| {
             let listeners = listeners.clone();
+            let http = http.clone();
             async move {
+                if let Some((svc, shared)) = http.as_ref() {
+                    if ctx.index == 0 {
+                        for (pool, h) in svc.health_tasks() {
+                            rt::spawn(run_tcp_checks(pool, h));
+                        }
+                    }
+                    let worker = Rc::new(Worker::new(svc.clone(), ctx.index));
+                    rt::spawn(serve_http(shared.local(&ctx), worker));
+                }
                 for l in listeners.iter() {
                     if ctx.index == 0
                         && let Some(h) = l.health

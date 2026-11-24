@@ -794,6 +794,7 @@ version = "0.0.0"
 dependencies = [
  "uniproxy-config",
  "uniproxy-core",
+ "uniproxy-http",
  "uniproxy-rt",
 ]
 
