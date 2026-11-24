@@ -12,6 +12,7 @@ uniproxy-rt = { workspace = true }
 uniproxy-config = { path = "../uniproxy-config" }
 uniproxy-core = { path = "../uniproxy-core" }
 uniproxy-h1 = { path = "../uniproxy-h1" }
+uniproxy-h2srv = { path = "../uniproxy-h2srv" }
 uniproxy-route = { path = "../uniproxy-route" }
 uniproxy-tls = { path = "../uniproxy-tls" }
 uniproxy-log = { path = "../uniproxy-log" }
@@ -22,3 +23,4 @@ rustls = { version = "0.23.46", default-features = false, features = ["std", "tl
 
 [dev-dependencies]
 rcgen = "0.14.10"
+uniproxy-h2 = { path = "../uniproxy-h2" }

@@ -122,7 +122,7 @@ fn https_listener(
 ) -> Result<Option<(SharedListener, Arc<uniproxy_tls::ServerConfig>, Option<certs::Acme>, Vec<String>)>, String> {
     let Some(c) = certs::load(config)? else { return Ok(None) };
     let hosts = c.hosts.clone();
-    let tls = uniproxy_tls::server_config_with(c.resolver.clone(), &[b"http/1.1"]).map_err(|e| format!("tls: {e}"))?;
+    let tls = uniproxy_tls::server_config_with(c.resolver.clone(), &[b"h2", b"http/1.1"]).map_err(|e| format!("tls: {e}"))?;
     let addr = listen_addr(&config.listen.https)?;
     let shared = runtime.listen(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     eprintln!("uniproxy: https {}", shared.local_addr());

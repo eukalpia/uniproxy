@@ -4,6 +4,7 @@
 
 pub mod admin;
 mod conn;
+mod h2;
 pub mod head;
 pub mod io;
 mod pool;

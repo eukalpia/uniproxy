@@ -51,6 +51,10 @@ pub async fn serve_https(accept: LocalAccept, worker: Rc<Worker>, tls: std::sync
             let limit = w.svc.opts.head_timeout;
             let Ok(client) = uniproxy_tls::TlsStream::accept(tcp, tls, limit).await else { return };
             let sni = client.sni().map(str::to_owned);
+            if client.alpn() == Some(b"h2") {
+                crate::h2::serve_h2(client, rt::small_buf_pool().get(), peer, Some(sni), w).await;
+                return;
+            }
             handle(client, peer, Some(sni), &w).await;
         });
     }
@@ -281,7 +285,7 @@ pub(crate) fn decide(
     }
 }
 
-async fn handle<C: AsyncStream>(client: C, peer: SocketAddr, tls: Option<Option<String>>, w: &Worker) {
+async fn handle<C: AsyncStream + 'static>(client: C, peer: SocketAddr, tls: Option<Option<String>>, w: &Rc<Worker>) {
     let fe_id = if tls.is_some() { w.svc.ids.https } else { w.svc.ids.http };
     w.stats.frontend(fe_id).connection_opened(w.svc.stats.now_ms());
     struct Closed<'a>(&'a Worker, uniproxy_stats::FrontendId);
@@ -313,6 +317,13 @@ async fn handle<C: AsyncStream>(client: C, peer: SocketAddr, tls: Option<Option<
                 return;
             }
         };
+        // h2c with prior knowledge: the HTTP/2 preface instead of a request line.
+        if first && crate::h2::is_h2_preface(inbuf.as_ref().expect("buffer").as_slice()) {
+            drop(_closed);
+            let buf = inbuf.take().expect("buffer");
+            crate::h2::serve_h2(client, buf, peer, tls, w.clone()).await;
+            return;
+        }
         first = false;
         let started = rt::now();
         let data = &inbuf.as_ref().expect("buffer").as_slice()[..head_len];
