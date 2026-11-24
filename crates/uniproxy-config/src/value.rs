@@ -379,3 +379,12 @@ pub fn parse_dir(s: &str) -> Result<std::path::PathBuf, ValueError> {
         Ok(std::path::PathBuf::from(s))
     }
 }
+
+/// Режим обычного HTTP для сайта с HTTPS: `redirect` или `serve`.
+pub fn parse_http_mode(s: &str) -> Result<crate::model::HttpMode, ValueError> {
+    match s {
+        "redirect" => Ok(crate::model::HttpMode::Redirect),
+        "serve" => Ok(crate::model::HttpMode::Serve),
+        _ => Err(ValueError::with_hint(format!("недопустимое значение \"{s}\""), "допустимо: redirect, serve")),
+    }
+}

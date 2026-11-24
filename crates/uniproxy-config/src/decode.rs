@@ -21,10 +21,10 @@ const LISTEN_KEYS: &[&str] = &["http", "https", "admin"];
 const TLS_GLOBAL_KEYS: &[&str] = &["acme_email", "acme_ca", "storage"];
 const LOG_KEYS: &[&str] = &["access", "format"];
 const LIMITS_KEYS: &[&str] = &["max_header", "max_body"];
-const SITE_KEYS: &[&str] = &["to", "routes", "tls", "rate_limit"];
+const SITE_KEYS: &[&str] = &["to", "routes", "tls", "rate_limit", "http", "response_headers"];
 const ROUTE_KEYS: &[&str] = &[
     "path", "methods", "header", "query", "to", "redirect", "balance", "health", "timeouts",
-    "headers",
+    "headers", "response_headers",
 ];
 const HEADER_RULE_KEYS: &[&str] = &["set", "remove"];
 const REDIRECT_KEYS: &[&str] = &["to", "code"];
@@ -679,6 +679,14 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option
         Some(e) => typed(d, &e.value, value::parse_rate).map(Some),
         None => Some(None),
     };
+    let http = match get(entries, "http") {
+        Some(e) => typed(d, &e.value, value::parse_http_mode),
+        None => Some(HttpMode::Redirect),
+    };
+    let site_response = match get(entries, "response_headers") {
+        Some(e) => decode_header_rules(d, &e.value),
+        None => Some(HeaderRules::default()),
+    };
     let routes = match (to, routes_entry) {
         (Some(t), None) => decode_backends(d, &t.value).map(|backends| {
             vec![Route {
@@ -695,6 +703,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option
                     timeouts: default_timeouts(),
                 }),
                 headers: HeaderRules::default(),
+                response_headers: HeaderRules::default(),
             }]
         }),
         (None, Some(r)) => decode_routes(d, &r.value),
@@ -705,6 +714,8 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option
         tls: tls?,
         rate_limit: rate_limit?,
         routes: routes?,
+        http: http?,
+        response_headers: site_response?,
     })
 }
 
@@ -832,6 +843,10 @@ fn decode_route(d: &mut Diags, node: &Node) -> Option<(Route, Pos)> {
         (None, Some(e)) => decode_header_rules(d, &e.value),
         _ => Some(HeaderRules::default()),
     };
+    let response_rules = match get(entries, "response_headers") {
+        Some(e) => decode_header_rules(d, &e.value),
+        None => Some(HeaderRules::default()),
+    };
 
     Some((
         Route {
@@ -843,6 +858,7 @@ fn decode_route(d: &mut Diags, node: &Node) -> Option<(Route, Pos)> {
             },
             action: action?,
             headers: rules?,
+            response_headers: response_rules?,
         },
         pos,
     ))

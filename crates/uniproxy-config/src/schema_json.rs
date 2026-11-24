@@ -101,7 +101,9 @@ fn schema() -> Value {
                             }), &["cert", "key"])
                         ]
                     },
-                    "rate_limit": { "$ref": "#/$defs/rate" }
+                    "rate_limit": { "$ref": "#/$defs/rate" },
+                    "http": { "enum": ["redirect", "serve"], "description": "Обычный HTTP при наличии HTTPS: redirect (по умолчанию) или serve." },
+                    "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа для всех маршрутов сайта." }
                 }
             },
             "route": {
@@ -126,7 +128,8 @@ fn schema() -> Value {
                     "balance": { "$ref": "#/$defs/balance", "description": "По умолчанию round-robin." },
                     "health": { "$ref": "#/$defs/health" },
                     "timeouts": { "$ref": "#/$defs/httpTimeouts" },
-                    "headers": { "$ref": "#/$defs/headerRules", "description": "Только для проксирования." }
+                    "headers": { "$ref": "#/$defs/headerRules", "description": "Только для проксирования." },
+                    "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа клиенту." }
                 }
             },
             "backends": {

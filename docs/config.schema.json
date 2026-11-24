@@ -285,6 +285,10 @@
         "redirect": {
           "$ref": "#/$defs/redirect"
         },
+        "response_headers": {
+          "$ref": "#/$defs/headerRules",
+          "description": "Заголовки ответа клиенту."
+        },
         "timeouts": {
           "$ref": "#/$defs/httpTimeouts"
         },
@@ -319,8 +323,19 @@
         }
       ],
       "properties": {
+        "http": {
+          "description": "Обычный HTTP при наличии HTTPS: redirect (по умолчанию) или serve.",
+          "enum": [
+            "redirect",
+            "serve"
+          ]
+        },
         "rate_limit": {
           "$ref": "#/$defs/rate"
+        },
+        "response_headers": {
+          "$ref": "#/$defs/headerRules",
+          "description": "Заголовки ответа для всех маршрутов сайта."
         },
         "routes": {
           "items": {

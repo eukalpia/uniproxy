@@ -36,6 +36,8 @@ pub fn site(host: &str, routes: Vec<Route>) -> Site {
         tls: TlsMode::Off,
         rate_limit: None,
         routes,
+        http: uniproxy_config::model::HttpMode::Redirect,
+        response_headers: HeaderRules::default(),
     }
 }
 
@@ -60,6 +62,7 @@ pub fn route(
         },
         action,
         headers: HeaderRules::default(),
+        response_headers: HeaderRules::default(),
     }
 }
 

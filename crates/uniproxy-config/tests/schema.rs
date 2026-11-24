@@ -17,7 +17,7 @@ fn one(src: &str, expected: &str) {
 }
 
 const ALLOWED_ROUTE_KEYS: &str =
-    "path, methods, header, query, to, redirect, balance, health, timeouts, headers";
+    "path, methods, header, query, to, redirect, balance, health, timeouts, headers, response_headers";
 
 #[test]
 fn unknown_route_key_suggests_nearest_name() {
@@ -626,4 +626,31 @@ fn acme_ca_and_storage_are_parsed_and_validated() {
     )
     .unwrap_err();
     assert!(errs[0].to_string().contains("каталога ACME"), "{}", errs[0]);
+}
+
+#[test]
+fn site_http_mode_and_response_headers() {
+    let c = uniproxy_config::from_yaml(
+        "sites:\n  a.com:\n    to: [10.0.0.1:80]\n    http: serve\n    response_headers: { set: { strict-transport-security: \"max-age=31536000\" }, remove: [server] }\n",
+        "c.yaml",
+    )
+    .unwrap();
+    let s = &c.sites[0];
+    assert_eq!(s.http, uniproxy_config::model::HttpMode::Serve);
+    assert_eq!(s.response_headers.set, vec![("strict-transport-security".into(), "max-age=31536000".into())]);
+    assert_eq!(s.response_headers.remove, vec!["server".to_string()]);
+    let d = uniproxy_config::from_yaml("sites:\n  a.com:\n    to: [10.0.0.1:80]\n", "c.yaml").unwrap();
+    assert_eq!(d.sites[0].http, uniproxy_config::model::HttpMode::Redirect);
+    let errs = uniproxy_config::from_yaml("sites:\n  a.com:\n    to: [10.0.0.1:80]\n    http: maybe\n", "c.yaml").unwrap_err();
+    assert!(errs[0].to_string().contains("redirect, serve"), "{}", errs[0]);
+}
+
+#[test]
+fn route_response_headers() {
+    let c = uniproxy_config::from_yaml(
+        "sites:\n  a.com:\n    routes:\n      - path: /api/*\n        to: [10.0.0.1:80]\n        response_headers: { set: { cache-control: no-store } }\n",
+        "c.yaml",
+    )
+    .unwrap();
+    assert_eq!(c.sites[0].routes[0].response_headers.set, vec![("cache-control".into(), "no-store".into())]);
 }

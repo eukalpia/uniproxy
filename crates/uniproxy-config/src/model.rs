@@ -86,6 +86,20 @@ pub struct Site {
     pub rate_limit: Option<RateLimit>,
     /// Маршруты в порядке объявления. Короткая форма `to:` даёт один маршрут `/*`.
     pub routes: Vec<Route>,
+    /// Что делать с запросами по обычному HTTP, когда у сайта есть HTTPS. По умолчанию `Redirect`.
+    pub http: HttpMode,
+    /// Заголовки ответа для всех маршрутов сайта (например, HSTS). Применяются до правил маршрута.
+    pub response_headers: HeaderRules,
+}
+
+/// Обработка обычного HTTP для сайта с HTTPS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HttpMode {
+    /// `308` на `https://` с тем же путём (как в Caddy). Проверки ACME HTTP-01 не затрагиваются.
+    #[default]
+    Redirect,
+    /// Обслуживать и по HTTP тоже.
+    Serve,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,7 +117,10 @@ pub enum TlsMode {
 pub struct Route {
     pub matcher: Matcher,
     pub action: Action,
+    /// Правила для запроса к бэкенду.
     pub headers: HeaderRules,
+    /// Правила для ответа клиенту (после правил сайта).
+    pub response_headers: HeaderRules,
 }
 
 /// Условия совпадения. Пустой список значит «любой».
