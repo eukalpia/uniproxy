@@ -1,3 +1,10 @@
 /target
 /reference
 bench/.gen
+# fuzzing: generated corpora, crash artifacts and builds (kept reproducers live in artifacts-kept/)
+/crates/*/fuzz/target
+/crates/*/fuzz/corpus
+/crates/*/fuzz/artifacts
+# differential testing: run logs and raw JSON results
+/difftest/work
+/difftest/results/*.json

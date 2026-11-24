@@ -1,0 +1,5 @@
+GET / HTTP/1.1
+Host: t.test
+Connection: X-Forwarded-For
+X-Forwarded-For: 1.2.3.4
+

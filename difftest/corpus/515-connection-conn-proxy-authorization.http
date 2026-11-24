@@ -1,0 +1,5 @@
+GET / HTTP/1.1
+Host: t.test
+Connection: Proxy-Authorization
+Proxy-Authorization: x
+

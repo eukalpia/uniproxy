@@ -1,0 +1,4 @@
+GET / HTTP/1.1
+Host: t.test
+Forwarded: host=evil.test;for=1.2.3.4
+

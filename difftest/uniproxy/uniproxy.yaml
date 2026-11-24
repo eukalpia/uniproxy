@@ -1,0 +1,11 @@
+# difftest: UniProxy на :8082, сайт t.test -> эхо-бэкенд этого прокси.
+# health: off на маршруте: иначе фоновые проверки писали бы свои запросы в лог эха.
+listen: { http: ":8082" }
+log: { access: off }
+sites:
+  t.test:
+    tls: off
+    routes:
+      - path: /*
+        to: [echo-uniproxy:9000]
+        health: off

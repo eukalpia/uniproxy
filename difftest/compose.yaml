@@ -1,0 +1,57 @@
+# Differential-тест HTTP/1.1 парсинга: один и тот же сырой запрос идёт в HAProxy и в UniProxy,
+# каждый перед своим эхо-логгером (echo/echo.py). Запуск и отчёт: difftest/run.py.
+#
+# Отличие от общего плана: эхо два (echo-haproxy и echo-uniproxy), у каждого свой лог на хосте.
+# Так логи не смешиваются, даже если прокси работают параллельно.
+name: uniproxy-difftest
+
+x-echo: &echo
+  image: python:3-slim
+  command: ["python", "-I", "/app/echo.py"]
+  volumes:
+    - ./echo/echo.py:/app/echo.py:ro
+  networks: [difftest]
+
+services:
+  echo-haproxy:
+    <<: *echo
+    environment:
+      ECHO_LOG: /log/echo.jsonl
+    volumes:
+      - ./echo/echo.py:/app/echo.py:ro
+      - ./work/echo-haproxy:/log
+
+  echo-uniproxy:
+    <<: *echo
+    environment:
+      ECHO_LOG: /log/echo.jsonl
+    volumes:
+      - ./echo/echo.py:/app/echo.py:ro
+      - ./work/echo-uniproxy:/log
+
+  haproxy:
+    image: haproxy:3.2
+    volumes:
+      - ./haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    ports:
+      - "127.0.0.1:18081:8081"
+    depends_on: [echo-haproxy]
+    networks: [difftest]
+
+  uniproxy:
+    # Тот же Dockerfile, что у стенда bench (контекст — корень репозитория).
+    build:
+      context: ..
+      dockerfile: bench/proxies/uniproxy/Dockerfile
+    image: uniproxy-difftest:latest
+    environment:
+      PROXY_THREADS: "2"
+    volumes:
+      - ./uniproxy/uniproxy.yaml:/cfg/uniproxy.yaml:ro
+    ports:
+      - "127.0.0.1:18082:8082"
+    depends_on: [echo-uniproxy]
+    networks: [difftest]
+
+networks:
+  difftest: {}

@@ -1,0 +1,3 @@
+GET http://t.test#frag/ HTTP/1.1
+Host: t.test
+

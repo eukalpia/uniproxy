@@ -91,15 +91,14 @@ fn reference_chunked(input: &[u8]) -> Reference {
                 }
                 return Reference::Invalid;
             }
-            return if input[pos].is_ascii_alphanumeric() || input[pos] == b'-' {
-                Reference::Skip
-            } else {
-                Reference::Invalid
-            };
+            // Anything else starts a trailer field name. Field names are tokens (RFC 9110 5.1),
+            // so a trailer line is outside the subset: the reference does not judge it.
+            return Reference::Skip;
         }
 
+        // Written without `size + 2`, which overflows for a 16-digit size near u64::MAX.
         let avail = (len - pos) as u64;
-        if size + 2 > avail {
+        if avail < 2 || size > avail - 2 {
             return Reference::Skip;
         }
         let size = size as usize;

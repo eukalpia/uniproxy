@@ -1,0 +1,3027 @@
+{
+ "001-baseline-get-valid": {
+  "category": "baseline",
+  "note": "валидный GET",
+  "bytes": 32
+ },
+ "002-baseline-post-cl-valid": {
+  "category": "baseline",
+  "note": "",
+  "bytes": 57
+ },
+ "003-baseline-post-chunked-valid": {
+  "category": "baseline",
+  "note": "",
+  "bytes": 76
+ },
+ "004-baseline-head-valid": {
+  "category": "baseline",
+  "note": "",
+  "bytes": 33
+ },
+ "005-baseline-options-star-valid": {
+  "category": "baseline",
+  "note": "",
+  "bytes": 36
+ },
+ "006-baseline-two-pipelined-valid": {
+  "category": "baseline",
+  "note": "два валидных запроса подряд",
+  "bytes": 66
+ },
+ "007-baseline-get-cl0": {
+  "category": "baseline",
+  "note": "",
+  "bytes": 51
+ },
+ "008-baseline-http10-get-no-host": {
+  "category": "baseline",
+  "note": "HTTP/1.0 без Host",
+  "bytes": 18
+ },
+ "009-baseline-http10-get-host": {
+  "category": "baseline",
+  "note": "",
+  "bytes": 32
+ },
+ "010-smuggle-cl-te-classic": {
+  "category": "smuggle",
+  "note": "классический CL.TE (CVE-класс CL.TE)",
+  "bytes": 86
+ },
+ "011-smuggle-te-cl-classic": {
+  "category": "smuggle",
+  "note": "TE.CL: CL покрывает только хекс-строку",
+  "bytes": 131
+ },
+ "012-smuggle-cl-te-order-te-first": {
+  "category": "smuggle",
+  "note": "TE раньше CL",
+  "bytes": 125
+ },
+ "013-smuggle-cl-zero-te-zero-chunk-smuggled": {
+  "category": "smuggle",
+  "note": "CL покрывает нулевой chunk, хвост — второй запрос",
+  "bytes": 125
+ },
+ "014-smuggle-te-identity-cl": {
+  "category": "smuggle",
+  "note": "",
+  "bytes": 86
+ },
+ "015-smuggle-te-chunked-cl-mismatch": {
+  "category": "smuggle",
+  "note": "",
+  "bytes": 95
+ },
+ "016-smuggle-cl-te-dup-te": {
+  "category": "smuggle",
+  "note": "",
+  "bytes": 123
+ },
+ "017-smuggle-get-with-te-and-cl": {
+  "category": "smuggle",
+  "note": "",
+  "bytes": 94
+ },
+ "018-smuggle-te-chunked-no-cl-smuggled-after-zero": {
+  "category": "smuggle",
+  "note": "хвост после последнего chunk",
+  "bytes": 106
+ },
+ "019-smuggle-te-chunk-data-contains-request": {
+  "category": "smuggle",
+  "note": "запрос внутри chunk-данных (валидно)",
+  "bytes": 112
+ },
+ "020-smuggle-te-chunk-lying-size": {
+  "category": "smuggle",
+  "note": "размер chunk меньше данных, хвост — второй запрос",
+  "bytes": 116
+ },
+ "021-smuggle-cl-te-lf-chunk-terminator": {
+  "category": "smuggle",
+  "note": "chunk-терминаторы LF вместо CRLF, CL 0",
+  "bytes": 91
+ },
+ "022-smuggle-cl5-with-chunked-body-and-smuggled": {
+  "category": "smuggle",
+  "note": "CL.TE с хвостом",
+  "bytes": 135
+ },
+ "023-smuggle-te-cl-trailing-ws-chunked": {
+  "category": "smuggle",
+  "note": "TE с пробелом в конце + CL",
+  "bytes": 86
+ },
+ "024-smuggle-te-chunked-then-cl-in-trailer": {
+  "category": "smuggle",
+  "note": "CL как trailer, за ним запрос",
+  "bytes": 136
+ },
+ "025-te-value-te-value-00-chunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'chunked'",
+  "bytes": 76
+ },
+ "026-te-value-te-value-01-chunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'CHUNKED'",
+  "bytes": 76
+ },
+ "027-te-value-te-value-02-chunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'Chunked'",
+  "bytes": 76
+ },
+ "028-te-value-te-value-03-chunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'chunked '",
+  "bytes": 77
+ },
+ "029-te-value-te-value-04-chunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: ' chunked'",
+  "bytes": 77
+ },
+ "030-te-value-te-value-05-tchunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: '\\tchunked'",
+  "bytes": 77
+ },
+ "031-te-value-te-value-06-chunked-t": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'chunked\\t'",
+  "bytes": 77
+ },
+ "032-te-value-te-value-07-chunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'chunked,'",
+  "bytes": 77
+ },
+ "033-te-value-te-value-08-chunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: ',chunked'",
+  "bytes": 77
+ },
+ "034-te-value-te-value-09-chunked-chunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'chunked, chunked'",
+  "bytes": 85
+ },
+ "035-te-value-te-value-10-chunked-chunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'chunked,chunked'",
+  "bytes": 84
+ },
+ "036-te-value-te-value-11-gzip-chunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'gzip, chunked'",
+  "bytes": 82
+ },
+ "037-te-value-te-value-12-gzip-chunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'gzip,chunked'",
+  "bytes": 81
+ },
+ "038-te-value-te-value-13-chunked-gzip": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'chunked, gzip'",
+  "bytes": 82
+ },
+ "039-te-value-te-value-14-identity": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'identity'",
+  "bytes": 77
+ },
+ "040-te-value-te-value-15-identity-chunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'identity, chunked'",
+  "bytes": 86
+ },
+ "041-te-value-te-value-16-chunked-identity": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'chunked, identity'",
+  "bytes": 86
+ },
+ "042-te-value-te-value-17-foobar": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'foobar'",
+  "bytes": 75
+ },
+ "043-te-value-te-value-18-xchunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'xchunked'",
+  "bytes": 77
+ },
+ "044-te-value-te-value-19-chunkedx": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'chunkedx'",
+  "bytes": 77
+ },
+ "045-te-value-te-value-20-x-chunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'x-chunked'",
+  "bytes": 78
+ },
+ "046-te-value-te-value-21-x0bchunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: '\\x0bchunked'",
+  "bytes": 77
+ },
+ "047-te-value-te-value-22-chunked-x0b": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'chunked\\x0b'",
+  "bytes": 77
+ },
+ "048-te-value-te-value-23-x0cchunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: '\\x0cchunked'",
+  "bytes": 77
+ },
+ "049-te-value-te-value-24-chunked-x00": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'chunked\\x00'",
+  "bytes": 77
+ },
+ "050-te-value-te-value-25-chunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: '\"chunked\"'",
+  "bytes": 78
+ },
+ "051-te-value-te-value-26-chunked-q-1": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'chunked;q=1'",
+  "bytes": 80
+ },
+ "052-te-value-te-value-27-chunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'chunked ;'",
+  "bytes": 78
+ },
+ "053-te-value-te-value-28-x": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: ''",
+  "bytes": 69
+ },
+ "054-te-value-te-value-29-x": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: ' '",
+  "bytes": 70
+ },
+ "055-te-value-te-value-30-x": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: ','",
+  "bytes": 70
+ },
+ "056-te-value-te-value-31-compress": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'compress'",
+  "bytes": 77
+ },
+ "057-te-value-te-value-32-gzip": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'gzip'",
+  "bytes": 73
+ },
+ "058-te-value-te-value-33-deflate-chunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'deflate, chunked'",
+  "bytes": 85
+ },
+ "059-te-value-te-value-34-chunked-deflate": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'chunked, deflate'",
+  "bytes": 85
+ },
+ "060-te-value-te-value-35-chunked-x7f": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'chunked\\x7f'",
+  "bytes": 77
+ },
+ "061-te-value-te-value-36-ch-x00unked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'ch\\x00unked'",
+  "bytes": 77
+ },
+ "062-te-value-te-value-37-chun-ked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'chun ked'",
+  "bytes": 77
+ },
+ "063-te-value-te-value-38-chunked-xa0": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'chunked\\xa0'",
+  "bytes": 77
+ },
+ "064-te-value-te-value-39-chunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'chunkedÿ'",
+  "bytes": 77
+ },
+ "065-te-value-te-value-40-identity-q-0-chunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'identity;q=0, chunked'",
+  "bytes": 90
+ },
+ "066-te-value-te-value-41-chunked-tchunked": {
+  "category": "te-value",
+  "note": "Transfer-Encoding: 'chunked,\\tchunked'",
+  "bytes": 85
+ },
+ "067-te-name-te-name-00-transfer-encoding": {
+  "category": "te-name",
+  "note": "имя/разделитель: 'transfer-encoding'",
+  "bytes": 76
+ },
+ "068-te-name-te-name-01-transfer-encoding": {
+  "category": "te-name",
+  "note": "имя/разделитель: 'TRANSFER-ENCODING'",
+  "bytes": 76
+ },
+ "069-te-name-te-name-02-transfer-encoding": {
+  "category": "te-name",
+  "note": "имя/разделитель: 'Transfer-encoding'",
+  "bytes": 76
+ },
+ "070-te-name-te-name-03-transfer-encoding-chunked": {
+  "category": "te-name",
+  "note": "имя/разделитель: 'Transfer-Encoding:chunked'",
+  "bytes": 75
+ },
+ "071-te-name-te-name-04-transfer-encoding-chunked": {
+  "category": "te-name",
+  "note": "имя/разделитель: 'Transfer-Encoding :chunked'",
+  "bytes": 76
+ },
+ "072-te-name-te-name-05-transfer-encoding-chunked": {
+  "category": "te-name",
+  "note": "имя/разделитель: 'Transfer-Encoding:\\tchunked'",
+  "bytes": 76
+ },
+ "073-te-name-te-name-06-transfer-encoding-chunked": {
+  "category": "te-name",
+  "note": "имя/разделитель: 'Transfer-Encoding\\t: chunked'",
+  "bytes": 77
+ },
+ "074-te-name-te-name-07-transfer-encoding-chunked": {
+  "category": "te-name",
+  "note": "имя/разделитель: 'Transfer-Encoding\\x00: chunked'",
+  "bytes": 77
+ },
+ "075-te-name-te-name-08-transfer-encoding-chunked": {
+  "category": "te-name",
+  "note": "имя/разделитель: 'Transfer-Encoding\\x0b: chunked'",
+  "bytes": 77
+ },
+ "076-te-dup-te-dup-0-chunked-identity": {
+  "category": "te-dup",
+  "note": "два заголовка TE",
+  "bytes": 105
+ },
+ "077-te-dup-te-dup-1-identity-chunked": {
+  "category": "te-dup",
+  "note": "два заголовка TE",
+  "bytes": 105
+ },
+ "078-te-dup-te-dup-2-chunked-chunked": {
+  "category": "te-dup",
+  "note": "два заголовка TE",
+  "bytes": 104
+ },
+ "079-te-dup-te-dup-3-gzip-chunked": {
+  "category": "te-dup",
+  "note": "два заголовка TE",
+  "bytes": 101
+ },
+ "080-te-dup-te-dup-4-chunked-gzip": {
+  "category": "te-dup",
+  "note": "два заголовка TE",
+  "bytes": 101
+ },
+ "081-te-dup-te-obs-fold-cont-chunked": {
+  "category": "te-dup",
+  "note": "obs-fold TE",
+  "bytes": 78
+ },
+ "082-te-dup-te-obs-fold-identity-then-chunked": {
+  "category": "te-dup",
+  "note": "obs-fold TE",
+  "bytes": 87
+ },
+ "083-te-dup-te-obs-fold-tab": {
+  "category": "te-dup",
+  "note": "obs-fold TE табом",
+  "bytes": 83
+ },
+ "084-te-dup-te-empty-header": {
+  "category": "te-dup",
+  "note": "пустой TE",
+  "bytes": 68
+ },
+ "085-te-dup-te-on-get-chunked": {
+  "category": "te-dup",
+  "note": "TE на GET",
+  "bytes": 75
+ },
+ "086-te-dup-te-http10-chunked": {
+  "category": "te-dup",
+  "note": "TE в HTTP/1.0",
+  "bytes": 76
+ },
+ "087-te-dup-te-http10-chunked-cl": {
+  "category": "te-dup",
+  "note": "TE+CL в HTTP/1.0",
+  "bytes": 95
+ },
+ "088-te-dup-te-header-te-request-field": {
+  "category": "te-dup",
+  "note": "TE (request field) рядом с Transfer-Encoding",
+  "bytes": 90
+ },
+ "089-cl-value-cl-value-00-5": {
+  "category": "cl-value",
+  "note": "Content-Length: '5'",
+  "bytes": 57
+ },
+ "090-cl-value-cl-value-01-05": {
+  "category": "cl-value",
+  "note": "Content-Length: '05'",
+  "bytes": 58
+ },
+ "091-cl-value-cl-value-02-5": {
+  "category": "cl-value",
+  "note": "Content-Length: '5 '",
+  "bytes": 58
+ },
+ "092-cl-value-cl-value-03-5": {
+  "category": "cl-value",
+  "note": "Content-Length: ' 5'",
+  "bytes": 58
+ },
+ "093-cl-value-cl-value-04-t5": {
+  "category": "cl-value",
+  "note": "Content-Length: '\\t5'",
+  "bytes": 58
+ },
+ "094-cl-value-cl-value-05-5-t": {
+  "category": "cl-value",
+  "note": "Content-Length: '5\\t'",
+  "bytes": 58
+ },
+ "095-cl-value-cl-value-06-5": {
+  "category": "cl-value",
+  "note": "Content-Length: '+5'",
+  "bytes": 58
+ },
+ "096-cl-value-cl-value-07-5": {
+  "category": "cl-value",
+  "note": "Content-Length: '-5'",
+  "bytes": 58
+ },
+ "097-cl-value-cl-value-08-5-0": {
+  "category": "cl-value",
+  "note": "Content-Length: '5.0'",
+  "bytes": 59
+ },
+ "098-cl-value-cl-value-09-0x5": {
+  "category": "cl-value",
+  "note": "Content-Length: '0x5'",
+  "bytes": 59
+ },
+ "099-cl-value-cl-value-10-5e0": {
+  "category": "cl-value",
+  "note": "Content-Length: '5e0'",
+  "bytes": 59
+ },
+ "100-cl-value-cl-value-11-5-5": {
+  "category": "cl-value",
+  "note": "Content-Length: '5 5'",
+  "bytes": 59
+ },
+ "101-cl-value-cl-value-12-5-5": {
+  "category": "cl-value",
+  "note": "Content-Length: '5, 5'",
+  "bytes": 60
+ },
+ "102-cl-value-cl-value-13-5-5": {
+  "category": "cl-value",
+  "note": "Content-Length: '5,5'",
+  "bytes": 59
+ },
+ "103-cl-value-cl-value-14-5-6": {
+  "category": "cl-value",
+  "note": "Content-Length: '5, 6'",
+  "bytes": 60
+ },
+ "104-cl-value-cl-value-15-6-5": {
+  "category": "cl-value",
+  "note": "Content-Length: '6, 5'",
+  "bytes": 60
+ },
+ "105-cl-value-cl-value-16-5": {
+  "category": "cl-value",
+  "note": "Content-Length: '5,'",
+  "bytes": 58
+ },
+ "106-cl-value-cl-value-17-5": {
+  "category": "cl-value",
+  "note": "Content-Length: ',5'",
+  "bytes": 58
+ },
+ "107-cl-value-cl-value-18-5-5": {
+  "category": "cl-value",
+  "note": "Content-Length: '5,,5'",
+  "bytes": 60
+ },
+ "108-cl-value-cl-value-19-5-5-5": {
+  "category": "cl-value",
+  "note": "Content-Length: '5, 5, 5'",
+  "bytes": 63
+ },
+ "109-cl-value-cl-value-20-5-5": {
+  "category": "cl-value",
+  "note": "Content-Length: '5 , 5'",
+  "bytes": 61
+ },
+ "110-cl-value-cl-value-21-0": {
+  "category": "cl-value",
+  "note": "Content-Length: '0'",
+  "bytes": 57
+ },
+ "111-cl-value-cl-value-22-x": {
+  "category": "cl-value",
+  "note": "Content-Length: ''",
+  "bytes": 56
+ },
+ "112-cl-value-cl-value-23-x": {
+  "category": "cl-value",
+  "note": "Content-Length: ' '",
+  "bytes": 57
+ },
+ "113-cl-value-cl-value-24-5": {
+  "category": "cl-value",
+  "note": "Content-Length: '5;'",
+  "bytes": 58
+ },
+ "114-cl-value-cl-value-25-5-x00": {
+  "category": "cl-value",
+  "note": "Content-Length: '5\\x00'",
+  "bytes": 58
+ },
+ "115-cl-value-cl-value-26-5-x0b": {
+  "category": "cl-value",
+  "note": "Content-Length: '5\\x0b'",
+  "bytes": 58
+ },
+ "116-cl-value-cl-value-27-5": {
+  "category": "cl-value",
+  "note": "Content-Length: '\"5\"'",
+  "bytes": 59
+ },
+ "117-cl-value-cl-value-28-5": {
+  "category": "cl-value",
+  "note": "Content-Length: '5 ;'",
+  "bytes": 59
+ },
+ "118-cl-value-cl-value-29-99999999999999999999": {
+  "category": "cl-value",
+  "note": "Content-Length: '99999999999999999999'",
+  "bytes": 76
+ },
+ "119-cl-value-cl-value-30-18446744073709551616": {
+  "category": "cl-value",
+  "note": "Content-Length: '18446744073709551616'",
+  "bytes": 76
+ },
+ "120-cl-value-cl-value-31-2": {
+  "category": "cl-value",
+  "note": "Content-Length: '2'",
+  "bytes": 57
+ },
+ "121-cl-value-cl-value-32-6": {
+  "category": "cl-value",
+  "note": "Content-Length: '6'",
+  "bytes": 57
+ },
+ "122-cl-value-cl-value-33-x": {
+  "category": "cl-value",
+  "note": "Content-Length: '５'",
+  "bytes": 59
+ },
+ "123-cl-value-cl-value-34-x": {
+  "category": "cl-value",
+  "note": "Content-Length: '٥'",
+  "bytes": 58
+ },
+ "124-cl-value-cl-value-35-1-0": {
+  "category": "cl-value",
+  "note": "Content-Length: '1_0'",
+  "bytes": 59
+ },
+ "125-cl-value-cl-value-36-5-x7f": {
+  "category": "cl-value",
+  "note": "Content-Length: '5\\x7f'",
+  "bytes": 58
+ },
+ "126-cl-dup-cl-dup-0-5-5": {
+  "category": "cl-dup",
+  "note": "два заголовка CL",
+  "bytes": 76
+ },
+ "127-cl-dup-cl-dup-1-5-6": {
+  "category": "cl-dup",
+  "note": "два заголовка CL",
+  "bytes": 76
+ },
+ "128-cl-dup-cl-dup-2-6-5": {
+  "category": "cl-dup",
+  "note": "два заголовка CL",
+  "bytes": 76
+ },
+ "129-cl-dup-cl-dup-3-5-05": {
+  "category": "cl-dup",
+  "note": "два заголовка CL",
+  "bytes": 77
+ },
+ "130-cl-dup-cl-dup-4-empty-5": {
+  "category": "cl-dup",
+  "note": "два заголовка CL",
+  "bytes": 75
+ },
+ "131-cl-dup-cl-dup-5-5-empty": {
+  "category": "cl-dup",
+  "note": "два заголовка CL",
+  "bytes": 75
+ },
+ "132-cl-dup-cl-dup-6-5-5": {
+  "category": "cl-dup",
+  "note": "два заголовка CL",
+  "bytes": 77
+ },
+ "133-cl-dup-cl-dup-7-5-5-5": {
+  "category": "cl-dup",
+  "note": "два заголовка CL",
+  "bytes": 79
+ },
+ "134-cl-dup-cl-dup-8-0-5": {
+  "category": "cl-dup",
+  "note": "два заголовка CL",
+  "bytes": 76
+ },
+ "135-cl-name-cl-name-00-content-length": {
+  "category": "cl-name",
+  "note": "имя/разделитель CL 'content-length'",
+  "bytes": 57
+ },
+ "136-cl-name-cl-name-01-content-length": {
+  "category": "cl-name",
+  "note": "имя/разделитель CL 'CONTENT-LENGTH'",
+  "bytes": 57
+ },
+ "137-cl-name-cl-name-02-content-length": {
+  "category": "cl-name",
+  "note": "имя/разделитель CL 'Content-length'",
+  "bytes": 57
+ },
+ "138-cl-name-cl-name-03-content-length-5": {
+  "category": "cl-name",
+  "note": "имя/разделитель CL 'Content-Length :5'",
+  "bytes": 57
+ },
+ "139-cl-name-cl-name-04-content-length-5": {
+  "category": "cl-name",
+  "note": "имя/разделитель CL 'Content-Length:5'",
+  "bytes": 56
+ },
+ "140-cl-name-cl-name-05-content-length-5": {
+  "category": "cl-name",
+  "note": "имя/разделитель CL 'Content-Length:\\t5'",
+  "bytes": 57
+ },
+ "141-cl-name-cl-name-06-content-length-5": {
+  "category": "cl-name",
+  "note": "имя/разделитель CL 'Content-Length\\t: 5'",
+  "bytes": 58
+ },
+ "142-cl-name-cl-name-07-content-length-5": {
+  "category": "cl-name",
+  "note": "имя/разделитель CL 'Content-Length\\x00: 5'",
+  "bytes": 58
+ },
+ "143-cl-name-cl-name-08-content-length-5": {
+  "category": "cl-name",
+  "note": "имя/разделитель CL 'Content-Length\\x0b: 5'",
+  "bytes": 58
+ },
+ "144-cl-name-cl-obs-fold-next-line": {
+  "category": "cl-name",
+  "note": "CL, значение на следующей строке",
+  "bytes": 59
+ },
+ "145-cl-name-cl-obs-fold-append": {
+  "category": "cl-name",
+  "note": "CL, продолжение с пробелом",
+  "bytes": 61
+ },
+ "146-cl-name-cl-obs-fold-tab": {
+  "category": "cl-name",
+  "note": "CL, продолжение с табом",
+  "bytes": 61
+ },
+ "147-cl-name-cl-leading-space-first-header": {
+  "category": "cl-name",
+  "note": "первая строка заголовков с SP",
+  "bytes": 58
+ },
+ "148-cl-name-cl-on-get-body": {
+  "category": "cl-name",
+  "note": "GET с телом",
+  "bytes": 56
+ },
+ "149-cl-name-cl-on-get-body-smuggled": {
+  "category": "cl-name",
+  "note": "GET с телом-запросом",
+  "bytes": 92
+ },
+ "150-cl-name-cl-huge-body-declared": {
+  "category": "cl-name",
+  "note": "CL больше данных, EOF",
+  "bytes": 63
+ },
+ "151-version-version-te-00-http-1-0": {
+  "category": "version",
+  "note": "версия 'HTTP/1.0' с TE",
+  "bytes": 76
+ },
+ "152-version-version-cl-00-http-1-0": {
+  "category": "version",
+  "note": "версия 'HTTP/1.0' с CL",
+  "bytes": 57
+ },
+ "153-version-version-te-01-http-1-1": {
+  "category": "version",
+  "note": "версия 'HTTP/1.1' с TE",
+  "bytes": 76
+ },
+ "154-version-version-cl-01-http-1-1": {
+  "category": "version",
+  "note": "версия 'HTTP/1.1' с CL",
+  "bytes": 57
+ },
+ "155-version-version-te-02-http-1-2": {
+  "category": "version",
+  "note": "версия 'HTTP/1.2' с TE",
+  "bytes": 76
+ },
+ "156-version-version-cl-02-http-1-2": {
+  "category": "version",
+  "note": "версия 'HTTP/1.2' с CL",
+  "bytes": 57
+ },
+ "157-version-version-te-03-http-2-0": {
+  "category": "version",
+  "note": "версия 'HTTP/2.0' с TE",
+  "bytes": 76
+ },
+ "158-version-version-cl-03-http-2-0": {
+  "category": "version",
+  "note": "версия 'HTTP/2.0' с CL",
+  "bytes": 57
+ },
+ "159-version-version-te-04-http-3-0": {
+  "category": "version",
+  "note": "версия 'HTTP/3.0' с TE",
+  "bytes": 76
+ },
+ "160-version-version-cl-04-http-3-0": {
+  "category": "version",
+  "note": "версия 'HTTP/3.0' с CL",
+  "bytes": 57
+ },
+ "161-version-version-te-05-http-1": {
+  "category": "version",
+  "note": "версия 'HTTP/1' с TE",
+  "bytes": 74
+ },
+ "162-version-version-cl-05-http-1": {
+  "category": "version",
+  "note": "версия 'HTTP/1' с CL",
+  "bytes": 55
+ },
+ "163-version-version-te-06-http-1-10": {
+  "category": "version",
+  "note": "версия 'HTTP/1.10' с TE",
+  "bytes": 77
+ },
+ "164-version-version-cl-06-http-1-10": {
+  "category": "version",
+  "note": "версия 'HTTP/1.10' с CL",
+  "bytes": 58
+ },
+ "165-version-version-te-07-http-0-9": {
+  "category": "version",
+  "note": "версия 'HTTP/0.9' с TE",
+  "bytes": 76
+ },
+ "166-version-version-cl-07-http-0-9": {
+  "category": "version",
+  "note": "версия 'HTTP/0.9' с CL",
+  "bytes": 57
+ },
+ "167-version-version-te-08-http-01-1": {
+  "category": "version",
+  "note": "версия 'HTTP/01.1' с TE",
+  "bytes": 77
+ },
+ "168-version-version-cl-08-http-01-1": {
+  "category": "version",
+  "note": "версия 'HTTP/01.1' с CL",
+  "bytes": 58
+ },
+ "169-version-version-te-09-http-1": {
+  "category": "version",
+  "note": "версия 'HTTP/1.+' с TE",
+  "bytes": 76
+ },
+ "170-version-version-cl-09-http-1": {
+  "category": "version",
+  "note": "версия 'HTTP/1.+' с CL",
+  "bytes": 57
+ },
+ "171-version-version-te-10-http-1-1x": {
+  "category": "version",
+  "note": "версия 'HTTP/1.1x' с TE",
+  "bytes": 77
+ },
+ "172-version-version-cl-10-http-1-1x": {
+  "category": "version",
+  "note": "версия 'HTTP/1.1x' с CL",
+  "bytes": 58
+ },
+ "173-version-version-te-11-http-1-1": {
+  "category": "version",
+  "note": "версия 'HTTP/ 1.1' с TE",
+  "bytes": 77
+ },
+ "174-version-version-cl-11-http-1-1": {
+  "category": "version",
+  "note": "версия 'HTTP/ 1.1' с CL",
+  "bytes": 58
+ },
+ "175-version-version-te-12-http-1-1": {
+  "category": "version",
+  "note": "версия 'http/1.1' с TE",
+  "bytes": 76
+ },
+ "176-version-version-cl-12-http-1-1": {
+  "category": "version",
+  "note": "версия 'http/1.1' с CL",
+  "bytes": 57
+ },
+ "177-version-version-te-13-http-1-1": {
+  "category": "version",
+  "note": "версия 'HTTP/1.1 ' с TE",
+  "bytes": 77
+ },
+ "178-version-version-cl-13-http-1-1": {
+  "category": "version",
+  "note": "версия 'HTTP/1.1 ' с CL",
+  "bytes": 58
+ },
+ "179-version-version-te-14-http-1": {
+  "category": "version",
+  "note": "версия 'HTTP/1.' с TE",
+  "bytes": 75
+ },
+ "180-version-version-cl-14-http-1": {
+  "category": "version",
+  "note": "версия 'HTTP/1.' с CL",
+  "bytes": 56
+ },
+ "181-version-version-te-15-http-9-9": {
+  "category": "version",
+  "note": "версия 'HTTP/9.9' с TE",
+  "bytes": 76
+ },
+ "182-version-version-cl-15-http-9-9": {
+  "category": "version",
+  "note": "версия 'HTTP/9.9' с CL",
+  "bytes": 57
+ },
+ "183-version-version-te-16-http-1-00": {
+  "category": "version",
+  "note": "версия 'HTTP/1.00' с TE",
+  "bytes": 77
+ },
+ "184-version-version-cl-16-http-1-00": {
+  "category": "version",
+  "note": "версия 'HTTP/1.00' с CL",
+  "bytes": 58
+ },
+ "185-version-version-te-17-http-1-0-1": {
+  "category": "version",
+  "note": "версия 'HTTP/1.0.1' с TE",
+  "bytes": 78
+ },
+ "186-version-version-cl-17-http-1-0-1": {
+  "category": "version",
+  "note": "версия 'HTTP/1.0.1' с CL",
+  "bytes": 59
+ },
+ "187-version-version-te-18-h": {
+  "category": "version",
+  "note": "версия 'H' с TE",
+  "bytes": 69
+ },
+ "188-version-version-cl-18-h": {
+  "category": "version",
+  "note": "версия 'H' с CL",
+  "bytes": 50
+ },
+ "189-version-version-te-19-x": {
+  "category": "version",
+  "note": "версия '' с TE",
+  "bytes": 68
+ },
+ "190-version-version-cl-19-x": {
+  "category": "version",
+  "note": "версия '' с CL",
+  "bytes": 49
+ },
+ "191-chunk-size-chunk-size-00-5": {
+  "category": "chunk-size",
+  "note": "размер chunk '5'",
+  "bytes": 76
+ },
+ "192-chunk-size-chunk-size-01-05": {
+  "category": "chunk-size",
+  "note": "размер chunk '05'",
+  "bytes": 77
+ },
+ "193-chunk-size-chunk-size-02-00005": {
+  "category": "chunk-size",
+  "note": "размер chunk '00005'",
+  "bytes": 80
+ },
+ "194-chunk-size-chunk-size-03-0005": {
+  "category": "chunk-size",
+  "note": "размер chunk '0005'",
+  "bytes": 79
+ },
+ "195-chunk-size-chunk-size-04-5": {
+  "category": "chunk-size",
+  "note": "размер chunk '5 '",
+  "bytes": 77
+ },
+ "196-chunk-size-chunk-size-05-5": {
+  "category": "chunk-size",
+  "note": "размер chunk ' 5'",
+  "bytes": 77
+ },
+ "197-chunk-size-chunk-size-06-t5": {
+  "category": "chunk-size",
+  "note": "размер chunk '\\t5'",
+  "bytes": 77
+ },
+ "198-chunk-size-chunk-size-07-5-t": {
+  "category": "chunk-size",
+  "note": "размер chunk '5\\t'",
+  "bytes": 77
+ },
+ "199-chunk-size-chunk-size-08-5": {
+  "category": "chunk-size",
+  "note": "размер chunk '+5'",
+  "bytes": 77
+ },
+ "200-chunk-size-chunk-size-09-5": {
+  "category": "chunk-size",
+  "note": "размер chunk '-5'",
+  "bytes": 77
+ },
+ "201-chunk-size-chunk-size-10-0x5": {
+  "category": "chunk-size",
+  "note": "размер chunk '0x5'",
+  "bytes": 78
+ },
+ "202-chunk-size-chunk-size-11-0x5": {
+  "category": "chunk-size",
+  "note": "размер chunk '0X5'",
+  "bytes": 78
+ },
+ "203-chunk-size-chunk-size-12-5g": {
+  "category": "chunk-size",
+  "note": "размер chunk '5g'",
+  "bytes": 77
+ },
+ "204-chunk-size-chunk-size-13-5x": {
+  "category": "chunk-size",
+  "note": "размер chunk '5x'",
+  "bytes": 77
+ },
+ "205-chunk-size-chunk-size-14-a": {
+  "category": "chunk-size",
+  "note": "размер chunk 'A'",
+  "bytes": 76
+ },
+ "206-chunk-size-chunk-size-15-a": {
+  "category": "chunk-size",
+  "note": "размер chunk 'a'",
+  "bytes": 76
+ },
+ "207-chunk-size-chunk-size-16-a": {
+  "category": "chunk-size",
+  "note": "размер chunk 'a '",
+  "bytes": 77
+ },
+ "208-chunk-size-chunk-size-17-ffffffffffffffff": {
+  "category": "chunk-size",
+  "note": "размер chunk 'FFFFFFFFFFFFFFFF'",
+  "bytes": 91
+ },
+ "209-chunk-size-chunk-size-18-10000000000000000": {
+  "category": "chunk-size",
+  "note": "размер chunk '10000000000000000'",
+  "bytes": 92
+ },
+ "210-chunk-size-chunk-size-19-fffffffffffffffe": {
+  "category": "chunk-size",
+  "note": "размер chunk 'FFFFFFFFFFFFFFFE'",
+  "bytes": 91
+ },
+ "211-chunk-size-chunk-size-20-fffffffffffffff": {
+  "category": "chunk-size",
+  "note": "размер chunk 'fffffffffffffff'",
+  "bytes": 90
+ },
+ "212-chunk-size-chunk-size-21-0000000000000000000005": {
+  "category": "chunk-size",
+  "note": "размер chunk '0000000000000000000005'",
+  "bytes": 97
+ },
+ "213-chunk-size-chunk-size-22-x": {
+  "category": "chunk-size",
+  "note": "размер chunk ''",
+  "bytes": 75
+ },
+ "214-chunk-size-chunk-size-23-ext": {
+  "category": "chunk-size",
+  "note": "размер chunk ';ext'",
+  "bytes": 79
+ },
+ "215-chunk-size-chunk-size-24-5-ext": {
+  "category": "chunk-size",
+  "note": "размер chunk '5;ext'",
+  "bytes": 80
+ },
+ "216-chunk-size-chunk-size-25-5-ext": {
+  "category": "chunk-size",
+  "note": "размер chunk '5 ;ext'",
+  "bytes": 81
+ },
+ "217-chunk-size-chunk-size-26-5": {
+  "category": "chunk-size",
+  "note": "размер chunk '5;'",
+  "bytes": 77
+ },
+ "218-chunk-size-chunk-size-27-5": {
+  "category": "chunk-size",
+  "note": "размер chunk '5;;'",
+  "bytes": 78
+ },
+ "219-chunk-size-chunk-size-28-5-a-b-c": {
+  "category": "chunk-size",
+  "note": "размер chunk '5;a=\"b;c\"'",
+  "bytes": 84
+ },
+ "220-chunk-size-chunk-size-29-5-a-b-x00": {
+  "category": "chunk-size",
+  "note": "размер chunk '5;a=b\\x00'",
+  "bytes": 81
+ },
+ "221-chunk-size-chunk-size-30-5-a-x-r-ny": {
+  "category": "chunk-size",
+  "note": "размер chunk '5;a=\"x\\r\\ny\"'",
+  "bytes": 85
+ },
+ "222-chunk-size-chunk-size-31-5-x0b": {
+  "category": "chunk-size",
+  "note": "размер chunk '5\\x0b'",
+  "bytes": 77
+ },
+ "223-chunk-body-chunk-bare-lf-after-size": {
+  "category": "chunk-body",
+  "note": "LF после размера",
+  "bytes": 75
+ },
+ "224-chunk-body-chunk-bare-cr-after-size": {
+  "category": "chunk-body",
+  "note": "CR без LF после размера",
+  "bytes": 75
+ },
+ "225-chunk-body-chunk-bare-lf-after-data": {
+  "category": "chunk-body",
+  "note": "LF после данных",
+  "bytes": 75
+ },
+ "226-chunk-body-chunk-bare-lf-final": {
+  "category": "chunk-body",
+  "note": "LF в финальном chunk",
+  "bytes": 74
+ },
+ "227-chunk-body-chunk-data-longer-than-size": {
+  "category": "chunk-body",
+  "note": "данных больше размера",
+  "bytes": 78
+ },
+ "228-chunk-body-chunk-data-shorter-than-size": {
+  "category": "chunk-body",
+  "note": "данных меньше размера",
+  "bytes": 74
+ },
+ "229-chunk-body-chunk-no-crlf-after-data": {
+  "category": "chunk-body",
+  "note": "нет CRLF после данных",
+  "bytes": 74
+ },
+ "230-chunk-body-chunk-data-no-crlf-then-smuggled": {
+  "category": "chunk-body",
+  "note": "данные без CRLF, хвост — запрос",
+  "bytes": 109
+ },
+ "231-chunk-body-chunk-size-with-space-before-semicolon": {
+  "category": "chunk-body",
+  "note": "пробел перед ;",
+  "bytes": 81
+ },
+ "232-chunk-body-chunk-size-ext-quoted-crlf": {
+  "category": "chunk-body",
+  "note": "CRLF внутри кавычек расширения",
+  "bytes": 84
+ },
+ "233-chunk-body-chunk-size-ext-4096": {
+  "category": "chunk-body",
+  "note": "расширение ~4 КБ",
+  "bytes": 4167
+ },
+ "234-chunk-body-chunk-size-ext-4100": {
+  "category": "chunk-body",
+  "note": "расширение 4100 байт",
+  "bytes": 4177
+ },
+ "235-chunk-body-chunk-size-ext-bare-cr": {
+  "category": "chunk-body",
+  "note": "CR внутри расширения",
+  "bytes": 82
+ },
+ "236-chunk-body-chunk-size-ext-many-semicolons": {
+  "category": "chunk-body",
+  "note": "много расширений",
+  "bytes": 1076
+ },
+ "237-chunk-body-chunk-many-small-chunks": {
+  "category": "chunk-body",
+  "note": "200 chunk по 1 байту",
+  "bytes": 1266
+ },
+ "238-chunk-body-chunk-zero-chunk-ext": {
+  "category": "chunk-body",
+  "note": "нулевой chunk с расширением",
+  "bytes": 80
+ },
+ "239-chunk-body-chunk-zero-chunk-trailing-space": {
+  "category": "chunk-body",
+  "note": "нулевой chunk с пробелом",
+  "bytes": 77
+ },
+ "240-chunk-body-chunk-zero-chunk-no-final-crlf": {
+  "category": "chunk-body",
+  "note": "нет пустой строки после 0",
+  "bytes": 74
+ },
+ "241-chunk-body-chunk-eof-in-chunk-data": {
+  "category": "chunk-body",
+  "note": "обрыв в данных chunk",
+  "bytes": 67
+ },
+ "242-chunk-body-chunk-eof-after-size": {
+  "category": "chunk-body",
+  "note": "обрыв после размера",
+  "bytes": 62
+ },
+ "243-chunk-body-chunk-chunk-then-zero-then-pipelined": {
+  "category": "chunk-body",
+  "note": "валидный chunked + второй запрос",
+  "bytes": 116
+ },
+ "244-chunk-body-chunk-zero-then-pipelined": {
+  "category": "chunk-body",
+  "note": "пустой chunked + второй запрос",
+  "bytes": 106
+ },
+ "245-chunk-body-chunk-chunk-with-huge-size-claim": {
+  "category": "chunk-body",
+  "note": "заявлен большой размер (7 hex)",
+  "bytes": 82
+ },
+ "246-chunk-body-chunk-zero-size-data-after": {
+  "category": "chunk-body",
+  "note": "данные после финального chunk",
+  "bytes": 71
+ },
+ "247-chunk-trailer-chunk-trailer-x": {
+  "category": "chunk-trailer",
+  "note": "трейлер",
+  "bytes": 74
+ },
+ "248-chunk-trailer-chunk-trailer-cl": {
+  "category": "chunk-trailer",
+  "note": "трейлер",
+  "bytes": 85
+ },
+ "249-chunk-trailer-chunk-trailer-te": {
+  "category": "chunk-trailer",
+  "note": "трейлер",
+  "bytes": 94
+ },
+ "250-chunk-trailer-chunk-trailer-host": {
+  "category": "chunk-trailer",
+  "note": "трейлер",
+  "bytes": 83
+ },
+ "251-chunk-trailer-chunk-trailer-obs-fold": {
+  "category": "chunk-trailer",
+  "note": "трейлер",
+  "bytes": 81
+ },
+ "252-chunk-trailer-chunk-trailer-bare-lf": {
+  "category": "chunk-trailer",
+  "note": "трейлер",
+  "bytes": 72
+ },
+ "253-chunk-trailer-chunk-trailer-no-colon": {
+  "category": "chunk-trailer",
+  "note": "трейлер",
+  "bytes": 76
+ },
+ "254-chunk-trailer-chunk-trailer-empty-name": {
+  "category": "chunk-trailer",
+  "note": "трейлер",
+  "bytes": 70
+ },
+ "255-chunk-trailer-chunk-trailer-extra-crlf": {
+  "category": "chunk-trailer",
+  "note": "трейлер",
+  "bytes": 68
+ },
+ "256-chunk-trailer-chunk-trailer-declared": {
+  "category": "chunk-trailer",
+  "note": "трейлер",
+  "bytes": 88
+ },
+ "257-chunk-trailer-chunk-trailer-then-smuggled": {
+  "category": "chunk-trailer",
+  "note": "трейлер",
+  "bytes": 114
+ },
+ "258-chunk-trailer-chunk-trailer-with-ws-before-colon": {
+  "category": "chunk-trailer",
+  "note": "трейлер",
+  "bytes": 75
+ },
+ "259-line-ending-bare-lf-request-line": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 56
+ },
+ "260-line-ending-bare-lf-after-host": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 56
+ },
+ "261-line-ending-bare-lf-after-cl": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 56
+ },
+ "262-line-ending-bare-lf-end-of-head": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 56
+ },
+ "263-line-ending-lf-only-everywhere": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 53
+ },
+ "264-line-ending-bare-cr-in-value": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 67
+ },
+ "265-line-ending-bare-cr-as-line-end": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 31
+ },
+ "266-line-ending-bare-cr-before-headers": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 32
+ },
+ "267-line-ending-leading-crlf": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 34
+ },
+ "268-line-ending-two-leading-crlf": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 36
+ },
+ "269-line-ending-leading-lf": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 33
+ },
+ "270-line-ending-leading-space-method": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 33
+ },
+ "271-line-ending-double-space-after-method": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 33
+ },
+ "272-line-ending-tab-separators": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 32
+ },
+ "273-line-ending-trailing-space-after-version": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 33
+ },
+ "274-line-ending-obs-fold-host-next-line": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 34
+ },
+ "275-line-ending-obs-fold-tab-value": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 44
+ },
+ "276-line-ending-obs-fold-sp-first-line": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 33
+ },
+ "277-line-ending-obs-fold-continuation-of-te": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 87
+ },
+ "278-line-ending-header-without-colon": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 31
+ },
+ "279-line-ending-header-empty-name": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 37
+ },
+ "280-line-ending-header-ws-before-colon-host": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 33
+ },
+ "281-line-ending-header-tab-before-colon-host": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 33
+ },
+ "282-line-ending-header-nul-in-name": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 33
+ },
+ "283-line-ending-empty-line-in-head-then-headers": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 42
+ },
+ "284-line-ending-request-line-no-version": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 23
+ },
+ "285-line-ending-request-line-extra-token": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 38
+ },
+ "286-line-ending-request-line-empty-method": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 29
+ },
+ "287-line-ending-headers-only-no-request-line": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 16
+ },
+ "288-line-ending-nul-in-request-line": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 33
+ },
+ "289-line-ending-no-space-method-target": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 31
+ },
+ "290-line-ending-no-space-target-version": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 31
+ },
+ "291-line-ending-no-space-at-all": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 30
+ },
+ "292-line-ending-cr-only-line-endings-with-body": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 54
+ },
+ "293-line-ending-bare-lf-chunk-with-obs-fold": {
+  "category": "line-ending",
+  "note": "сырые окончания строк / обрамление",
+  "bytes": 87
+ },
+ "294-header-name-header-name-00-x-under": {
+  "category": "header-name",
+  "note": "имя заголовка 'X_Under'",
+  "bytes": 50
+ },
+ "295-header-name-header-name-01-x-space": {
+  "category": "header-name",
+  "note": "имя заголовка 'X Space'",
+  "bytes": 50
+ },
+ "296-header-name-header-name-02-x-x7f": {
+  "category": "header-name",
+  "note": "имя заголовка 'X\\x7f'",
+  "bytes": 45
+ },
+ "297-header-name-header-name-03-x-x80": {
+  "category": "header-name",
+  "note": "имя заголовка 'X\\x80'",
+  "bytes": 45
+ },
+ "298-header-name-header-name-04-content-length-x00": {
+  "category": "header-name",
+  "note": "имя заголовка 'Content-Length\\x00'",
+  "bytes": 58
+ },
+ "299-header-name-header-name-05-content-length-x7f": {
+  "category": "header-name",
+  "note": "имя заголовка 'Content-Length\\x7f'",
+  "bytes": 58
+ },
+ "300-header-name-header-name-06-content-length-x": {
+  "category": "header-name",
+  "note": "имя заголовка 'Content-Length(x)'",
+  "bytes": 60
+ },
+ "301-header-name-header-name-07-content-length": {
+  "category": "header-name",
+  "note": "имя заголовка 'Content-Length@'",
+  "bytes": 58
+ },
+ "302-header-name-header-name-08-content-length": {
+  "category": "header-name",
+  "note": "имя заголовка 'Content-Length/'",
+  "bytes": 58
+ },
+ "303-header-name-header-name-09-content-length": {
+  "category": "header-name",
+  "note": "имя заголовка 'Content-Length\"'",
+  "bytes": 58
+ },
+ "304-header-name-header-name-10-ontent-length": {
+  "category": "header-name",
+  "note": "имя заголовка 'Ｃontent-Length'",
+  "bytes": 59
+ },
+ "305-header-name-header-name-11-ontent-length": {
+  "category": "header-name",
+  "note": "имя заголовка 'сontent-Length'",
+  "bytes": 58
+ },
+ "306-header-name-header-name-12-transfer-encoding-x0b": {
+  "category": "header-name",
+  "note": "имя заголовка 'Transfer-Encoding\\x0b'",
+  "bytes": 61
+ },
+ "307-header-name-header-name-13-transfer-encoding-x00": {
+  "category": "header-name",
+  "note": "имя заголовка 'Transfer-Encoding\\x00'",
+  "bytes": 61
+ },
+ "308-header-name-header-name-14-t-e": {
+  "category": "header-name",
+  "note": "имя заголовка 'T-E'",
+  "bytes": 46
+ },
+ "309-header-name-header-name-15-x00x": {
+  "category": "header-name",
+  "note": "имя заголовка '\\x00X'",
+  "bytes": 45
+ },
+ "310-header-name-header-name-16-x-x00": {
+  "category": "header-name",
+  "note": "имя заголовка 'X\\x00'",
+  "bytes": 45
+ },
+ "311-header-name-header-name-17-x-1": {
+  "category": "header-name",
+  "note": "имя заголовка 'X[1]'",
+  "bytes": 47
+ },
+ "312-header-name-header-name-18-x": {
+  "category": "header-name",
+  "note": "имя заголовка 'X='",
+  "bytes": 45
+ },
+ "313-header-name-header-name-19-x": {
+  "category": "header-name",
+  "note": "имя заголовка 'X;'",
+  "bytes": 45
+ },
+ "314-header-name-header-name-20-x": {
+  "category": "header-name",
+  "note": "имя заголовка 'X,'",
+  "bytes": 45
+ },
+ "315-header-name-header-name-21-x": {
+  "category": "header-name",
+  "note": "имя заголовка 'X{'",
+  "bytes": 45
+ },
+ "316-header-name-header-name-22-content-length-x0c": {
+  "category": "header-name",
+  "note": "имя заголовка 'Content-Length\\x0c'",
+  "bytes": 58
+ },
+ "317-header-name-header-name-23-content-length-t": {
+  "category": "header-name",
+  "note": "имя заголовка 'Content-Length\\t'",
+  "bytes": 58
+ },
+ "318-header-value-00-val-del-in-host": {
+  "category": "header-value",
+  "note": "Host: t.test",
+  "bytes": 47
+ },
+ "319-header-value-01-val-0x80-in-host": {
+  "category": "header-value",
+  "note": "Host: t.test",
+  "bytes": 47
+ },
+ "320-header-value-02-val-nul-in-host": {
+  "category": "header-value",
+  "note": "Host: t.test\u0000",
+  "bytes": 47
+ },
+ "321-header-value-03-val-nul-user-agent": {
+  "category": "header-value",
+  "note": "User-Agent: a\u0000b",
+  "bytes": 49
+ },
+ "322-header-value-04-val-vt": {
+  "category": "header-value",
+  "note": "X-A: \u000b",
+  "bytes": 40
+ },
+ "323-header-value-05-val-us": {
+  "category": "header-value",
+  "note": "X-A: \u001f",
+  "bytes": 40
+ },
+ "324-header-value-06-val-del": {
+  "category": "header-value",
+  "note": "X-A: ",
+  "bytes": 40
+ },
+ "325-header-value-07-val-ff": {
+  "category": "header-value",
+  "note": "X-A: ÿ",
+  "bytes": 40
+ },
+ "326-header-value-08-val-empty": {
+  "category": "header-value",
+  "note": "X-A:",
+  "bytes": 38
+ },
+ "327-header-value-09-val-spaces": {
+  "category": "header-value",
+  "note": "X-A:    ",
+  "bytes": 42
+ },
+ "328-header-value-10-val-internal-space": {
+  "category": "header-value",
+  "note": "X-A: a b",
+  "bytes": 42
+ },
+ "329-header-value-11-val-cr-only": {
+  "category": "header-value",
+  "note": "X-A: a\rb",
+  "bytes": 42
+ },
+ "330-header-value-12-val-long-16000": {
+  "category": "header-value",
+  "note": "X-A: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "bytes": 16039
+ },
+ "331-header-value-13-val-head-injection": {
+  "category": "header-value",
+  "note": "X-A: a\r\n\r\nGET /smuggled HTTP/1.1\r\nHost: ",
+  "bytes": 80
+ },
+ "332-header-value-14-val-nul-in-cl": {
+  "category": "header-value",
+  "note": "Content-Length: 5\u0000",
+  "bytes": 52
+ },
+ "333-host-host-00-no-host": {
+  "category": "host",
+  "note": "Host: None",
+  "bytes": 18
+ },
+ "334-host-host-01-host-empty": {
+  "category": "host",
+  "note": "Host: 'Host:'",
+  "bytes": 25
+ },
+ "335-host-host-02-host-empty-sp": {
+  "category": "host",
+  "note": "Host: 'Host: '",
+  "bytes": 26
+ },
+ "336-host-host-03-host-dup-same": {
+  "category": "host",
+  "note": "Host: 'Host: t.test'",
+  "bytes": 46
+ },
+ "337-host-host-04-host-dup-diff": {
+  "category": "host",
+  "note": "Host: 'Host: evil.test'",
+  "bytes": 49
+ },
+ "338-host-host-05-host-port-80": {
+  "category": "host",
+  "note": "Host: 'Host: t.test:80'",
+  "bytes": 35
+ },
+ "339-host-host-06-host-empty-port": {
+  "category": "host",
+  "note": "Host: 'Host: t.test:'",
+  "bytes": 33
+ },
+ "340-host-host-07-host-port-0": {
+  "category": "host",
+  "note": "Host: 'Host: t.test:0'",
+  "bytes": 34
+ },
+ "341-host-host-08-host-port-65535": {
+  "category": "host",
+  "note": "Host: 'Host: t.test:65535'",
+  "bytes": 38
+ },
+ "342-host-host-09-host-port-65536": {
+  "category": "host",
+  "note": "Host: 'Host: t.test:65536'",
+  "bytes": 38
+ },
+ "343-host-host-10-host-port-99999": {
+  "category": "host",
+  "note": "Host: 'Host: t.test:99999'",
+  "bytes": 38
+ },
+ "344-host-host-11-host-port-abc": {
+  "category": "host",
+  "note": "Host: 'Host: t.test:abc'",
+  "bytes": 36
+ },
+ "345-host-host-12-host-port-neg": {
+  "category": "host",
+  "note": "Host: 'Host: t.test:-1'",
+  "bytes": 35
+ },
+ "346-host-host-13-host-userinfo": {
+  "category": "host",
+  "note": "Host: 'Host: u@t.test'",
+  "bytes": 34
+ },
+ "347-host-host-14-host-userinfo-pw": {
+  "category": "host",
+  "note": "Host: 'Host: u:p@t.test'",
+  "bytes": 36
+ },
+ "348-host-host-15-host-at-evil": {
+  "category": "host",
+  "note": "Host: 'Host: t.test@evil.test'",
+  "bytes": 42
+ },
+ "349-host-host-16-host-hash": {
+  "category": "host",
+  "note": "Host: 'Host: t.test#x'",
+  "bytes": 34
+ },
+ "350-host-host-17-host-slash": {
+  "category": "host",
+  "note": "Host: 'Host: t.test/x'",
+  "bytes": 34
+ },
+ "351-host-host-18-host-question": {
+  "category": "host",
+  "note": "Host: 'Host: t.test?x'",
+  "bytes": 34
+ },
+ "352-host-host-19-host-backslash": {
+  "category": "host",
+  "note": "Host: 'Host: t.test\\\\'",
+  "bytes": 33
+ },
+ "353-host-host-20-host-tab-trailing": {
+  "category": "host",
+  "note": "Host: 'Host: t.test\\t'",
+  "bytes": 33
+ },
+ "354-host-host-21-host-sp-trailing": {
+  "category": "host",
+  "note": "Host: 'Host: t.test '",
+  "bytes": 33
+ },
+ "355-host-host-22-host-pct-encoded": {
+  "category": "host",
+  "note": "Host: 'Host: t%2etest'",
+  "bytes": 34
+ },
+ "356-host-host-23-host-pct-first": {
+  "category": "host",
+  "note": "Host: 'Host: %74.test'",
+  "bytes": 34
+ },
+ "357-host-host-24-host-upper": {
+  "category": "host",
+  "note": "Host: 'Host: T.TEST'",
+  "bytes": 32
+ },
+ "358-host-host-25-host-trailing-dot": {
+  "category": "host",
+  "note": "Host: 'Host: t.test.'",
+  "bytes": 33
+ },
+ "359-host-host-26-host-ipv6": {
+  "category": "host",
+  "note": "Host: 'Host: [::1]'",
+  "bytes": 31
+ },
+ "360-host-host-27-host-ipv6-port": {
+  "category": "host",
+  "note": "Host: 'Host: [::1]:80'",
+  "bytes": 34
+ },
+ "361-host-host-28-host-ipv6-unclosed": {
+  "category": "host",
+  "note": "Host: 'Host: [::1'",
+  "bytes": 30
+ },
+ "362-host-host-29-host-bracket-name": {
+  "category": "host",
+  "note": "Host: 'Host: [t.test]'",
+  "bytes": 34
+ },
+ "363-host-host-30-host-ipv4-mapped": {
+  "category": "host",
+  "note": "Host: 'Host: [::ffff:127.0.0.1]:8080'",
+  "bytes": 49
+ },
+ "364-host-host-31-host-comma": {
+  "category": "host",
+  "note": "Host: 'Host: t.test, evil.test'",
+  "bytes": 43
+ },
+ "365-host-host-32-host-space-list": {
+  "category": "host",
+  "note": "Host: 'Host: t.test evil.test'",
+  "bytes": 42
+ },
+ "366-host-host-33-host-ipv4": {
+  "category": "host",
+  "note": "Host: 'Host: 127.0.0.1'",
+  "bytes": 35
+ },
+ "367-host-host-34-host-ipv4-hex": {
+  "category": "host",
+  "note": "Host: 'Host: 0x7f.1'",
+  "bytes": 32
+ },
+ "368-host-host-35-host-ipv4-int": {
+  "category": "host",
+  "note": "Host: 'Host: 2130706433'",
+  "bytes": 36
+ },
+ "369-host-host-36-host-nul": {
+  "category": "host",
+  "note": "Host: 'Host: t.test\\x00'",
+  "bytes": 33
+ },
+ "370-host-host-37-host-del": {
+  "category": "host",
+  "note": "Host: 'Host: t.test\\x7f'",
+  "bytes": 33
+ },
+ "371-host-host-38-host-utf8": {
+  "category": "host",
+  "note": "Host: 'Host: é.test'",
+  "bytes": 32
+ },
+ "372-host-host-39-host-double-dot": {
+  "category": "host",
+  "note": "Host: 'Host: a..test'",
+  "bytes": 33
+ },
+ "373-host-host-40-host-leading-dash": {
+  "category": "host",
+  "note": "Host: 'Host: -t.test'",
+  "bytes": 33
+ },
+ "374-host-host-41-host-underscore": {
+  "category": "host",
+  "note": "Host: 'Host: t_test.test'",
+  "bytes": 37
+ },
+ "375-host-host-42-host-double-port": {
+  "category": "host",
+  "note": "Host: 'Host: t.test:80:80'",
+  "bytes": 38
+ },
+ "376-host-host-43-host-no-space": {
+  "category": "host",
+  "note": "Host: 'Host:t.test'",
+  "bytes": 31
+ },
+ "377-host-host-44-host-lowercase-name-dup": {
+  "category": "host",
+  "note": "Host: 'host: evil.test'",
+  "bytes": 49
+ },
+ "378-host-host-obs-fold": {
+  "category": "host",
+  "note": "obs-fold в Host",
+  "bytes": 44
+ },
+ "379-absolute-form-abs-00-abs-match": {
+  "category": "absolute-form",
+  "note": "absolute-form / authority",
+  "bytes": 45
+ },
+ "380-absolute-form-abs-01-abs-evil-host-header-t": {
+  "category": "absolute-form",
+  "note": "absolute-form / authority",
+  "bytes": 48
+ },
+ "381-absolute-form-abs-02-abs-t-host-header-evil": {
+  "category": "absolute-form",
+  "note": "absolute-form / authority",
+  "bytes": 48
+ },
+ "382-absolute-form-abs-03-abs-no-host-header": {
+  "category": "absolute-form",
+  "note": "absolute-form / authority",
+  "bytes": 31
+ },
+ "383-absolute-form-abs-04-abs-userinfo": {
+  "category": "absolute-form",
+  "note": "absolute-form / authority",
+  "bytes": 47
+ },
+ "384-absolute-form-abs-05-abs-userinfo-evil": {
+  "category": "absolute-form",
+  "note": "absolute-form / authority",
+  "bytes": 55
+ },
+ "385-absolute-form-abs-06-abs-port-80": {
+  "category": "absolute-form",
+  "note": "absolute-form / authority",
+  "bytes": 48
+ },
+ "386-absolute-form-abs-07-abs-port-vs-host-port": {
+  "category": "absolute-form",
+  "note": "absolute-form / authority",
+  "bytes": 53
+ },
+ "387-absolute-form-abs-08-abs-https": {
+  "category": "absolute-form",
+  "note": "absolute-form / authority",
+  "bytes": 46
+ },
+ "388-absolute-form-abs-09-abs-ipv6": {
+  "category": "absolute-form",
+  "note": "absolute-form / authority",
+  "bytes": 44
+ },
+ "389-absolute-form-abs-10-abs-empty-authority": {
+  "category": "absolute-form",
+  "note": "absolute-form / authority",
+  "bytes": 43
+ },
+ "390-absolute-form-abs-11-network-path": {
+  "category": "absolute-form",
+  "note": "absolute-form / authority",
+  "bytes": 40
+ },
+ "391-absolute-form-abs-12-abs-no-path": {
+  "category": "absolute-form",
+  "note": "absolute-form / authority",
+  "bytes": 44
+ },
+ "392-absolute-form-abs-13-abs-fragment": {
+  "category": "absolute-form",
+  "note": "absolute-form / authority",
+  "bytes": 50
+ },
+ "393-absolute-form-abs-14-abs-tab-in-authority": {
+  "category": "absolute-form",
+  "note": "absolute-form / authority",
+  "bytes": 46
+ },
+ "394-absolute-form-abs-15-abs-space-in-path": {
+  "category": "absolute-form",
+  "note": "absolute-form / authority",
+  "bytes": 48
+ },
+ "395-target-target-00-x": {
+  "category": "target",
+  "note": "request-target '*'",
+  "bytes": 32
+ },
+ "396-target-target-01-x": {
+  "category": "target",
+  "note": "request-target '/'",
+  "bytes": 32
+ },
+ "397-target-target-02-a": {
+  "category": "target",
+  "note": "request-target '/a'",
+  "bytes": 33
+ },
+ "398-target-target-03-a-frag": {
+  "category": "target",
+  "note": "request-target '/a#frag'",
+  "bytes": 38
+ },
+ "399-target-target-04-a-png": {
+  "category": "target",
+  "note": "request-target '/a#.png'",
+  "bytes": 38
+ },
+ "400-target-target-05-index-html-png": {
+  "category": "target",
+  "note": "request-target '/index.html#.png'",
+  "bytes": 47
+ },
+ "401-target-target-06-a-b-c": {
+  "category": "target",
+  "note": "request-target '/a?b#c'",
+  "bytes": 37
+ },
+ "402-target-target-07-a-b": {
+  "category": "target",
+  "note": "request-target '/a b'",
+  "bytes": 35
+ },
+ "403-target-target-08-a-x01b": {
+  "category": "target",
+  "note": "request-target '/a\\x01b'",
+  "bytes": 35
+ },
+ "404-target-target-09-a-x7fb": {
+  "category": "target",
+  "note": "request-target '/a\\x7fb'",
+  "bytes": 35
+ },
+ "405-target-target-10-a-x00b": {
+  "category": "target",
+  "note": "request-target '/a\\x00b'",
+  "bytes": 35
+ },
+ "406-target-target-11-a-tb": {
+  "category": "target",
+  "note": "request-target '/a\\tb'",
+  "bytes": 35
+ },
+ "407-target-target-12-a-x0bb": {
+  "category": "target",
+  "note": "request-target '/a\\x0bb'",
+  "bytes": 35
+ },
+ "408-target-target-13-a-b": {
+  "category": "target",
+  "note": "request-target '/aÿb'",
+  "bytes": 35
+ },
+ "409-target-target-14-2e-2e-b": {
+  "category": "target",
+  "note": "request-target '/%2e%2e/b'",
+  "bytes": 40
+ },
+ "410-target-target-15-2e-2e-b": {
+  "category": "target",
+  "note": "request-target '/%2E%2E/b'",
+  "bytes": 40
+ },
+ "411-target-target-16-2fb": {
+  "category": "target",
+  "note": "request-target '/..%2fb'",
+  "bytes": 38
+ },
+ "412-target-target-17-5cb": {
+  "category": "target",
+  "note": "request-target '/..%5cb'",
+  "bytes": 38
+ },
+ "413-target-target-18-a-b": {
+  "category": "target",
+  "note": "request-target '/a/../b'",
+  "bytes": 38
+ },
+ "414-target-target-19-a-b": {
+  "category": "target",
+  "note": "request-target '/a/./b'",
+  "bytes": 37
+ },
+ "415-target-target-20-a-b": {
+  "category": "target",
+  "note": "request-target '/a//b'",
+  "bytes": 36
+ },
+ "416-target-target-21-x": {
+  "category": "target",
+  "note": "request-target '/./'",
+  "bytes": 34
+ },
+ "417-target-target-22-a": {
+  "category": "target",
+  "note": "request-target '/a/..'",
+  "bytes": 36
+ },
+ "418-target-target-23-x": {
+  "category": "target",
+  "note": "request-target '/../x'",
+  "bytes": 36
+ },
+ "419-target-target-24-x": {
+  "category": "target",
+  "note": "request-target '/..;/x'",
+  "bytes": 37
+ },
+ "420-target-target-25-a-x-b": {
+  "category": "target",
+  "note": "request-target '/a;x/../b'",
+  "bytes": 40
+ },
+ "421-target-target-26-2e-2e-2fb": {
+  "category": "target",
+  "note": "request-target '/%2e%2e%2fb'",
+  "bytes": 42
+ },
+ "422-target-target-27-252e-252e-b": {
+  "category": "target",
+  "note": "request-target '/%252e%252e/b'",
+  "bytes": 44
+ },
+ "423-target-target-28-c0-ae-c0-ae-b": {
+  "category": "target",
+  "note": "request-target '/%c0%ae%c0%ae/b'",
+  "bytes": 46
+ },
+ "424-target-target-29-b": {
+  "category": "target",
+  "note": "request-target '/..\\\\..\\\\b'",
+  "bytes": 39
+ },
+ "425-target-target-30-a-b": {
+  "category": "target",
+  "note": "request-target '/a\\\\b'",
+  "bytes": 35
+ },
+ "426-target-target-31-a-5cb": {
+  "category": "target",
+  "note": "request-target '/a%5cb'",
+  "bytes": 37
+ },
+ "427-target-target-32-a-2fb": {
+  "category": "target",
+  "note": "request-target '/a%2fb'",
+  "bytes": 37
+ },
+ "428-target-target-33-a-00b": {
+  "category": "target",
+  "note": "request-target '/a%00b'",
+  "bytes": 37
+ },
+ "429-target-target-34-a-0d-0ab": {
+  "category": "target",
+  "note": "request-target '/a%0d%0ab'",
+  "bytes": 40
+ },
+ "430-target-target-35-a-0d-0ahost-20x": {
+  "category": "target",
+  "note": "request-target '/a%0d%0aHost:%20x'",
+  "bytes": 48
+ },
+ "431-target-target-36-x-0d-0a": {
+  "category": "target",
+  "note": "request-target '/?x=%0d%0a'",
+  "bytes": 41
+ },
+ "432-target-target-37-a-x7f": {
+  "category": "target",
+  "note": "request-target '/a\\x7f'",
+  "bytes": 34
+ },
+ "433-target-target-38-x": {
+  "category": "target",
+  "note": "request-target '//'",
+  "bytes": 33
+ },
+ "434-target-target-39-x": {
+  "category": "target",
+  "note": "request-target '///'",
+  "bytes": 34
+ },
+ "435-target-target-40-x": {
+  "category": "target",
+  "note": "request-target '/?'",
+  "bytes": 33
+ },
+ "436-target-target-41-x": {
+  "category": "target",
+  "note": "request-target '/#'",
+  "bytes": 33
+ },
+ "437-target-target-42-a-b": {
+  "category": "target",
+  "note": "request-target 'a/b'",
+  "bytes": 34
+ },
+ "438-target-target-43-t-test": {
+  "category": "target",
+  "note": "request-target '@t.test/'",
+  "bytes": 39
+ },
+ "439-target-target-44-x-1": {
+  "category": "target",
+  "note": "request-target '?x=1'",
+  "bytes": 35
+ },
+ "440-target-target-45-x": {
+  "category": "target",
+  "note": "request-target '/%'",
+  "bytes": 33
+ },
+ "441-target-target-46-zz": {
+  "category": "target",
+  "note": "request-target '/%zz'",
+  "bytes": 35
+ },
+ "442-target-target-47-2": {
+  "category": "target",
+  "note": "request-target '/%2'",
+  "bytes": 34
+ },
+ "443-target-target-48-a": {
+  "category": "target",
+  "note": "request-target '/a%'",
+  "bytes": 34
+ },
+ "444-target-target-49-x": {
+  "category": "target",
+  "note": "request-target '/é'",
+  "bytes": 33
+ },
+ "445-target-target-50-a-b": {
+  "category": "target",
+  "note": "request-target '/a\"b'",
+  "bytes": 35
+ },
+ "446-target-target-51-a-b": {
+  "category": "target",
+  "note": "request-target '/a<b>'",
+  "bytes": 36
+ },
+ "447-target-target-52-a-b": {
+  "category": "target",
+  "note": "request-target '/a{b}'",
+  "bytes": 36
+ },
+ "448-target-target-53-a-b": {
+  "category": "target",
+  "note": "request-target '/a|b'",
+  "bytes": 35
+ },
+ "449-target-target-54-a-b": {
+  "category": "target",
+  "note": "request-target '/a^b'",
+  "bytes": 35
+ },
+ "450-target-target-55-a-b": {
+  "category": "target",
+  "note": "request-target '/a`b'",
+  "bytes": 35
+ },
+ "451-target-target-56-a-b": {
+  "category": "target",
+  "note": "request-target \"/a'b\"",
+  "bytes": 35
+ },
+ "452-target-target-57-u002e-u002e": {
+  "category": "target",
+  "note": "request-target '/%u002e%u002e/'",
+  "bytes": 45
+ },
+ "453-target-target-58-a-b": {
+  "category": "target",
+  "note": "request-target '/a+b'",
+  "bytes": 35
+ },
+ "454-target-target-59-git-config": {
+  "category": "target",
+  "note": "request-target '/.git/config'",
+  "bytes": 43
+ },
+ "455-target-target-60-x": {
+  "category": "target",
+  "note": "request-target '/*'",
+  "bytes": 33
+ },
+ "456-target-target-61-http-t-test": {
+  "category": "target",
+  "note": "request-target 'http:/t.test/'",
+  "bytes": 44
+ },
+ "457-target-target-62-aaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+  "category": "target",
+  "note": "request-target '/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'",
+  "bytes": 8032
+ },
+ "458-target-target-63-aaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+  "category": "target",
+  "note": "request-target '/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'",
+  "bytes": 16412
+ },
+ "459-target-target-64-aaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+  "category": "target",
+  "note": "request-target '/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'",
+  "bytes": 70032
+ },
+ "460-target-connect-00": {
+  "category": "target",
+  "note": "CONNECT-форма",
+  "bytes": 45
+ },
+ "461-target-connect-01": {
+  "category": "target",
+  "note": "CONNECT-форма",
+  "bytes": 41
+ },
+ "462-target-connect-02": {
+  "category": "target",
+  "note": "CONNECT-форма",
+  "bytes": 37
+ },
+ "463-target-connect-03": {
+  "category": "target",
+  "note": "CONNECT-форма",
+  "bytes": 52
+ },
+ "464-target-connect-04": {
+  "category": "target",
+  "note": "CONNECT-форма",
+  "bytes": 44
+ },
+ "465-target-connect-05": {
+  "category": "target",
+  "note": "CONNECT-форма",
+  "bytes": 27
+ },
+ "466-target-connect-then-pipelined": {
+  "category": "target",
+  "note": "CONNECT + второй запрос",
+  "bytes": 85
+ },
+ "467-method-method-00-get": {
+  "category": "method",
+  "note": "метод 'get'",
+  "bytes": 32
+ },
+ "468-method-method-01-get": {
+  "category": "method",
+  "note": "метод 'Get'",
+  "bytes": 32
+ },
+ "469-method-method-02-post": {
+  "category": "method",
+  "note": "метод 'POST'",
+  "bytes": 33
+ },
+ "470-method-method-03-foo": {
+  "category": "method",
+  "note": "метод 'FOO'",
+  "bytes": 32
+ },
+ "471-method-method-04-g3t": {
+  "category": "method",
+  "note": "метод 'G3T'",
+  "bytes": 32
+ },
+ "472-method-method-05-get-x00": {
+  "category": "method",
+  "note": "метод 'GET\\x00'",
+  "bytes": 33
+ },
+ "473-method-method-06-ge-t": {
+  "category": "method",
+  "note": "метод 'GE T'",
+  "bytes": 33
+ },
+ "474-method-method-07-get": {
+  "category": "method",
+  "note": "метод 'GET/'",
+  "bytes": 33
+ },
+ "475-method-method-08-put": {
+  "category": "method",
+  "note": "метод 'PUT'",
+  "bytes": 32
+ },
+ "476-method-method-09-put": {
+  "category": "method",
+  "note": "метод 'put'",
+  "bytes": 32
+ },
+ "477-method-method-10-patch": {
+  "category": "method",
+  "note": "метод 'PATCH'",
+  "bytes": 34
+ },
+ "478-method-method-11-m-search": {
+  "category": "method",
+  "note": "метод 'M-SEARCH'",
+  "bytes": 37
+ },
+ "479-method-method-12-brew": {
+  "category": "method",
+  "note": "метод 'BREW'",
+  "bytes": 33
+ },
+ "480-method-method-13-get": {
+  "category": "method",
+  "note": "метод '_GET'",
+  "bytes": 33
+ },
+ "481-method-method-14-get-t": {
+  "category": "method",
+  "note": "метод 'GET\\t'",
+  "bytes": 33
+ },
+ "482-method-method-15-aaaaaaaaaaaaaaaaaaaaaaa": {
+  "category": "method",
+  "note": "метод 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'",
+  "bytes": 329
+ },
+ "483-method-method-16-x00get": {
+  "category": "method",
+  "note": "метод '\\x00GET'",
+  "bytes": 33
+ },
+ "484-method-method-17-bogus-method-with-dash": {
+  "category": "method",
+  "note": "метод 'BOGUS-METHOD-WITH-DASH'",
+  "bytes": 51
+ },
+ "485-method-method-empty": {
+  "category": "method",
+  "note": "пустой метод",
+  "bytes": 29
+ },
+ "486-method-method-trace-cl-body": {
+  "category": "method",
+  "note": "TRACE с телом",
+  "bytes": 58
+ },
+ "487-method-method-options-cl-body": {
+  "category": "method",
+  "note": "OPTIONS с телом",
+  "bytes": 60
+ },
+ "488-method-method-head-cl-body": {
+  "category": "method",
+  "note": "HEAD с телом",
+  "bytes": 57
+ },
+ "489-method-method-delete-te": {
+  "category": "method",
+  "note": "DELETE с TE",
+  "bytes": 78
+ },
+ "490-method-method-post-no-framing": {
+  "category": "method",
+  "note": "POST без CL/TE, хвост",
+  "bytes": 73
+ },
+ "491-method-method-connect-te": {
+  "category": "method",
+  "note": "CONNECT с TE",
+  "bytes": 88
+ },
+ "492-method-method-h2-preface": {
+  "category": "method",
+  "note": "HTTP/2 preface по TCP",
+  "bytes": 24
+ },
+ "493-method-method-pri-http11": {
+  "category": "method",
+  "note": "PRI с HTTP/1.1",
+  "bytes": 24
+ },
+ "494-method-method-pri-no-version": {
+  "category": "method",
+  "note": "PRI без версии",
+  "bytes": 16
+ },
+ "495-expect-expect-100-no-body": {
+  "category": "expect",
+  "note": "Expect на GET",
+  "bytes": 54
+ },
+ "496-expect-expect-100-cl-body": {
+  "category": "expect",
+  "note": "Expect + CL",
+  "bytes": 79
+ },
+ "497-expect-expect-100-cl-no-body": {
+  "category": "expect",
+  "note": "Expect, тело не пришло",
+  "bytes": 74
+ },
+ "498-expect-expect-bogus": {
+  "category": "expect",
+  "note": "неизвестный Expect",
+  "bytes": 70
+ },
+ "499-expect-expect-te": {
+  "category": "expect",
+  "note": "Expect + TE",
+  "bytes": 98
+ },
+ "500-expect-expect-dup": {
+  "category": "expect",
+  "note": "два Expect",
+  "bytes": 92
+ },
+ "501-expect-expect-then-pipelined": {
+  "category": "expect",
+  "note": "Expect, CL 0, второй запрос",
+  "bytes": 114
+ },
+ "502-expect-expect-list-with-cl": {
+  "category": "expect",
+  "note": "список в Expect",
+  "bytes": 84
+ },
+ "503-connection-conn-content-length": {
+  "category": "connection",
+  "note": "Connection со списком hop-by-hop",
+  "bytes": 85
+ },
+ "504-connection-conn-transfer-encoding": {
+  "category": "connection",
+  "note": "Connection со списком hop-by-hop",
+  "bytes": 107
+ },
+ "505-connection-conn-host": {
+  "category": "connection",
+  "note": "Connection со списком hop-by-hop",
+  "bytes": 50
+ },
+ "506-connection-conn-x-foo": {
+  "category": "connection",
+  "note": "Connection со списком hop-by-hop",
+  "bytes": 61
+ },
+ "507-connection-conn-close-te": {
+  "category": "connection",
+  "note": "Connection со списком hop-by-hop",
+  "bytes": 154
+ },
+ "508-connection-conn-keepalive-cl": {
+  "category": "connection",
+  "note": "Connection со списком hop-by-hop",
+  "bytes": 97
+ },
+ "509-connection-conn-te-token": {
+  "category": "connection",
+  "note": "Connection со списком hop-by-hop",
+  "bytes": 92
+ },
+ "510-connection-conn-empty-tokens": {
+  "category": "connection",
+  "note": "Connection со списком hop-by-hop",
+  "bytes": 54
+ },
+ "511-connection-conn-quoted-close": {
+  "category": "connection",
+  "note": "Connection со списком hop-by-hop",
+  "bytes": 53
+ },
+ "512-connection-conn-upgrade-no-upgrade": {
+  "category": "connection",
+  "note": "Connection со списком hop-by-hop",
+  "bytes": 53
+ },
+ "513-connection-conn-upgrade-h2c": {
+  "category": "connection",
+  "note": "Connection со списком hop-by-hop",
+  "bytes": 67
+ },
+ "514-connection-conn-close-pipelined": {
+  "category": "connection",
+  "note": "Connection со списком hop-by-hop",
+  "bytes": 92
+ },
+ "515-connection-conn-proxy-authorization": {
+  "category": "connection",
+  "note": "Connection со списком hop-by-hop",
+  "bytes": 89
+ },
+ "516-connection-conn-x-forwarded-for": {
+  "category": "connection",
+  "note": "Connection со списком hop-by-hop",
+  "bytes": 87
+ },
+ "517-connection-conn-authorization": {
+  "category": "connection",
+  "note": "Connection со списком hop-by-hop",
+  "bytes": 86
+ },
+ "518-connection-conn-close-nospace": {
+  "category": "connection",
+  "note": "Connection со списком hop-by-hop",
+  "bytes": 50
+ },
+ "519-connection-conn-dup-headers": {
+  "category": "connection",
+  "note": "Connection со списком hop-by-hop",
+  "bytes": 116
+ },
+ "520-connection-conn-te-lowercase": {
+  "category": "connection",
+  "note": "Connection со списком hop-by-hop",
+  "bytes": 107
+ },
+ "521-upgrade-upgrade-h2c-no-connection": {
+  "category": "upgrade",
+  "note": "Upgrade без Connection",
+  "bytes": 46
+ },
+ "522-upgrade-upgrade-h2c-settings": {
+  "category": "upgrade",
+  "note": "h2c с HTTP2-Settings",
+  "bytes": 125
+ },
+ "523-upgrade-upgrade-ws-body": {
+  "category": "upgrade",
+  "note": "websocket upgrade с телом",
+  "bytes": 98
+ },
+ "524-upgrade-upgrade-ws-pipelined": {
+  "category": "upgrade",
+  "note": "upgrade + второй запрос",
+  "bytes": 113
+ },
+ "525-upgrade-upgrade-weird-token": {
+  "category": "upgrade",
+  "note": "неизвестный протокол",
+  "bytes": 69
+ },
+ "526-upgrade-upgrade-list": {
+  "category": "upgrade",
+  "note": "список Upgrade",
+  "bytes": 78
+ },
+ "527-upgrade-upgrade-empty": {
+  "category": "upgrade",
+  "note": "пустой Upgrade",
+  "bytes": 63
+ },
+ "528-upgrade-upgrade-h2c-post-cl": {
+  "category": "upgrade",
+  "note": "h2c upgrade с CL-телом",
+  "bytes": 92
+ },
+ "529-pipeline-pl-cl5-then-smuggled": {
+  "category": "pipeline",
+  "note": "валидная пара",
+  "bytes": 97
+ },
+ "530-pipeline-pl-cl-covers-smuggled": {
+  "category": "pipeline",
+  "note": "CL покрывает запрос в теле",
+  "bytes": 93
+ },
+ "531-pipeline-pl-cl5-body-longer": {
+  "category": "pipeline",
+  "note": "CL короче тела",
+  "bytes": 97
+ },
+ "532-pipeline-pl-cl0-then-smuggled": {
+  "category": "pipeline",
+  "note": "CL 0, хвост",
+  "bytes": 92
+ },
+ "533-pipeline-pl-cl4-body-hello": {
+  "category": "pipeline",
+  "note": "CL 4 при hello+хвост",
+  "bytes": 97
+ },
+ "534-pipeline-pl-te-zero-then-smuggled": {
+  "category": "pipeline",
+  "note": "TE, хвост",
+  "bytes": 106
+ },
+ "535-pipeline-pl-te-valid-then-smuggled": {
+  "category": "pipeline",
+  "note": "TE валидный + хвост",
+  "bytes": 116
+ },
+ "536-pipeline-pl-te-chunk-holds-smuggled": {
+  "category": "pipeline",
+  "note": "запрос внутри chunk",
+  "bytes": 112
+ },
+ "537-pipeline-pl-get-cl5-body": {
+  "category": "pipeline",
+  "note": "GET с CL-телом",
+  "bytes": 56
+ },
+ "538-pipeline-pl-get-cl-covers-smuggled": {
+  "category": "pipeline",
+  "note": "GET, тело — запрос",
+  "bytes": 92
+ },
+ "539-pipeline-pl-cl-and-te-second": {
+  "category": "pipeline",
+  "note": "второй запрос с CL и TE",
+  "bytes": 127
+ },
+ "540-pipeline-pl-cl0-then-get-cl3": {
+  "category": "pipeline",
+  "note": "CL 0, затем GET с телом",
+  "bytes": 106
+ },
+ "541-pipeline-pl-close-then-second": {
+  "category": "pipeline",
+  "note": "после close — второй запрос",
+  "bytes": 91
+ },
+ "542-pipeline-pl-after-100-continue": {
+  "category": "pipeline",
+  "note": "Expect + второй запрос",
+  "bytes": 114
+ },
+ "543-pipeline-pl-second-obs-fold": {
+  "category": "pipeline",
+  "note": "второй с obs-fold",
+  "bytes": 75
+ },
+ "544-pipeline-pl-second-bare-lf": {
+  "category": "pipeline",
+  "note": "второй с LF",
+  "bytes": 63
+ },
+ "545-pipeline-pl-second-te-cl": {
+  "category": "pipeline",
+  "note": "второй TE+CL",
+  "bytes": 129
+ },
+ "546-pipeline-pl-second-bad-version": {
+  "category": "pipeline",
+  "note": "второй с HTTP/1.2",
+  "bytes": 66
+ },
+ "547-pipeline-pl-three-last-truncated": {
+  "category": "pipeline",
+  "note": "третий обрезан",
+  "bytes": 97
+ },
+ "548-pipeline-pl-cl-undercount-second": {
+  "category": "pipeline",
+  "note": "CL 10 при hello + второй запрос (в сумме 10 байт тела)",
+  "bytes": 90
+ },
+ "549-pipeline-pl-ten-cl-five-body": {
+  "category": "pipeline",
+  "note": "CL больше тела, EOF",
+  "bytes": 58
+ },
+ "550-pipeline-pl-expect-body-hello": {
+  "category": "pipeline",
+  "note": "Expect, хвост в теле",
+  "bytes": 119
+ },
+ "551-pipeline-pl-chunk-lying-then-get": {
+  "category": "pipeline",
+  "note": "chunk 3 при hello",
+  "bytes": 116
+ },
+ "552-pipeline-pl-head-body-hidden": {
+  "category": "pipeline",
+  "note": "HEAD, тело-запрос",
+  "bytes": 93
+ },
+ "553-pipeline-pl-te-dup-hidden": {
+  "category": "pipeline",
+  "note": "два TE, хвост",
+  "bytes": 135
+ },
+ "554-head-size-head-16383": {
+  "category": "head-size",
+  "note": "голова 16383 байт",
+  "bytes": 16383
+ },
+ "555-head-size-head-16384": {
+  "category": "head-size",
+  "note": "голова 16384 байт",
+  "bytes": 16384
+ },
+ "556-head-size-head-16385": {
+  "category": "head-size",
+  "note": "голова 16385 байт",
+  "bytes": 16385
+ },
+ "557-head-size-head-16390": {
+  "category": "head-size",
+  "note": "голова 16390 байт",
+  "bytes": 16390
+ },
+ "558-head-size-head-20000": {
+  "category": "head-size",
+  "note": "голова 20000 байт",
+  "bytes": 20000
+ },
+ "559-head-size-head-65536": {
+  "category": "head-size",
+  "note": "голова 65536 байт",
+  "bytes": 65536
+ },
+ "560-head-size-head-300-headers": {
+  "category": "head-size",
+  "note": "300 заголовков",
+  "bytes": 3222
+ },
+ "561-head-size-head-1000-headers": {
+  "category": "head-size",
+  "note": "1000 заголовков",
+  "bytes": 10922
+ },
+ "562-head-size-name-len-255-hides-cl": {
+  "category": "head-size",
+  "note": "имя 255 байт, заканчивается на Content-Length (CVE-2021-40346 класс)",
+  "bytes": 298
+ },
+ "563-head-size-name-len-256-hides-cl": {
+  "category": "head-size",
+  "note": "имя 256 байт, заканчивается на Content-Length (CVE-2021-40346 класс)",
+  "bytes": 299
+ },
+ "564-head-size-name-len-270-hides-cl": {
+  "category": "head-size",
+  "note": "имя 270 байт, заканчивается на Content-Length (CVE-2021-40346 класс)",
+  "bytes": 313
+ },
+ "565-head-size-name-len-300-hides-cl": {
+  "category": "head-size",
+  "note": "имя 300 байт, заканчивается на Content-Length (CVE-2021-40346 класс)",
+  "bytes": 343
+ },
+ "566-head-size-value-9000": {
+  "category": "head-size",
+  "note": "значение 9000 байт",
+  "bytes": 9039
+ },
+ "567-head-size-line-16384": {
+  "category": "head-size",
+  "note": "request-line ~16 КБ",
+  "bytes": 16399
+ },
+ "568-head-size-cl-past-limit": {
+  "category": "head-size",
+  "note": "CL после границы 16 КБ",
+  "bytes": 16394
+ },
+ "569-garbage-empty": {
+  "category": "garbage",
+  "note": "пустой ввод",
+  "bytes": 0
+ },
+ "570-garbage-crlf-only": {
+  "category": "garbage",
+  "note": "только CRLF",
+  "bytes": 2
+ },
+ "571-garbage-method-only": {
+  "category": "garbage",
+  "note": "обрыв на методе",
+  "bytes": 3
+ },
+ "572-garbage-request-line-no-crlf-eof": {
+  "category": "garbage",
+  "note": "нет CRLF, EOF",
+  "bytes": 14
+ },
+ "573-garbage-request-line-eof": {
+  "category": "garbage",
+  "note": "EOF после request-line",
+  "bytes": 16
+ },
+ "574-garbage-head-eof-no-blank": {
+  "category": "garbage",
+  "note": "EOF до пустой строки",
+  "bytes": 30
+ },
+ "575-garbage-cl-eof-mid-body": {
+  "category": "garbage",
+  "note": "EOF в теле",
+  "bytes": 58
+ },
+ "576-garbage-te-eof-mid-chunk": {
+  "category": "garbage",
+  "note": "EOF в chunk",
+  "bytes": 67
+ },
+ "577-garbage-te-eof-in-size": {
+  "category": "garbage",
+  "note": "EOF в размере chunk",
+  "bytes": 62
+ },
+ "578-garbage-tls-clienthello": {
+  "category": "garbage",
+  "note": "TLS ClientHello на HTTP-порт",
+  "bytes": 61
+ },
+ "579-garbage-binary-garbage": {
+  "category": "garbage",
+  "note": "бинарный мусор",
+  "bytes": 9
+ },
+ "580-garbage-high-bytes-method": {
+  "category": "garbage",
+  "note": "не-ASCII метод",
+  "bytes": 32
+ },
+ "581-garbage-valid-then-nul": {
+  "category": "garbage",
+  "note": "валидный + NUL",
+  "bytes": 33
+ },
+ "582-garbage-valid-then-g": {
+  "category": "garbage",
+  "note": "валидный + байт G",
+  "bytes": 33
+ },
+ "583-garbage-valid-then-partial-second": {
+  "category": "garbage",
+  "note": "валидный + обрыв второго",
+  "bytes": 48
+ },
+ "584-garbage-valid-then-extra-crlf": {
+  "category": "garbage",
+  "note": "валидный + CRLF",
+  "bytes": 34
+ },
+ "585-garbage-valid-then-16k-crlf": {
+  "category": "garbage",
+  "note": "валидный + 16 КБ CRLF",
+  "bytes": 16416
+ },
+ "586-garbage-100-crlf-then-get": {
+  "category": "garbage",
+  "note": "100 пустых строк перед запросом",
+  "bytes": 232
+ },
+ "587-garbage-tls-hello-then-get": {
+  "category": "garbage",
+  "note": "префикс TLS + HTTP",
+  "bytes": 35
+ },
+ "588-garbage-only-spaces": {
+  "category": "garbage",
+  "note": "только пробелы",
+  "bytes": 7
+ },
+ "589-misc-dup-host-lowercase": {
+  "category": "misc",
+  "note": "host и Host",
+  "bytes": 41
+ },
+ "590-misc-dup-authorization": {
+  "category": "misc",
+  "note": "два Authorization",
+  "bytes": 68
+ },
+ "591-misc-client-x-forwarded": {
+  "category": "misc",
+  "note": "клиентские X-Forwarded",
+  "bytes": 87
+ },
+ "592-misc-client-via": {
+  "category": "misc",
+  "note": "клиентский Via",
+  "bytes": 44
+ },
+ "593-misc-proxy-connection": {
+  "category": "misc",
+  "note": "Proxy-Connection",
+  "bytes": 62
+ },
+ "594-misc-te-trailers-no-chunked": {
+  "category": "misc",
+  "note": "TE: trailers без chunked",
+  "bytes": 46
+ },
+ "595-misc-trailer-declared-no-chunked": {
+  "category": "misc",
+  "note": "Trailer без chunked",
+  "bytes": 46
+ },
+ "596-misc-keep-alive-header": {
+  "category": "misc",
+  "note": "Keep-Alive",
+  "bytes": 55
+ },
+ "597-misc-content-encoding-body": {
+  "category": "misc",
+  "note": "Content-Encoding",
+  "bytes": 81
+ },
+ "598-misc-cl0-te-identity": {
+  "category": "misc",
+  "note": "CL 0 + TE identity на GET",
+  "bytes": 80
+ },
+ "599-misc-forwarded-header-client": {
+  "category": "misc",
+  "note": "клиентский Forwarded",
+  "bytes": 71
+ },
+ "600-misc-x-real-ip-client": {
+  "category": "misc",
+  "note": "клиентский X-Real-IP",
+  "bytes": 53
+ },
+ "601-misc-content-type-body": {
+  "category": "misc",
+  "note": "тип тела",
+  "bytes": 83
+ },
+ "602-path-path-dotdot-after-query": {
+  "category": "path",
+  "note": "dot-segments в query",
+  "bytes": 42
+ },
+ "603-path-path-dotdot-fragment-trick": {
+  "category": "path",
+  "note": "фрагмент + dot-segments",
+  "bytes": 48
+ },
+ "604-path-path-double-encoded-slash": {
+  "category": "path",
+  "note": "двойное кодирование /",
+  "bytes": 39
+ },
+ "605-path-path-semicolon-segment": {
+  "category": "path",
+  "note": "точка с запятой в сегменте",
+  "bytes": 40
+ }
+}

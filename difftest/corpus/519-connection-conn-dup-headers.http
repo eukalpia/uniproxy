@@ -1,0 +1,8 @@
+POST / HTTP/1.1
+Host: t.test
+Connection: close
+Connection: keep-alive
+
+GET /smuggled HTTP/1.1
+Host: t.test
+

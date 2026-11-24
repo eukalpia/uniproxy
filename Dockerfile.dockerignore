@@ -1,0 +1,8 @@
+# Исключения для контекста сборки (корень репозитория). Файл лежит рядом с Dockerfile:
+# BuildKit читает <Dockerfile>.dockerignore из каталога Dockerfile.
+**/target
+reference
+.git
+bench
+docs
+scripts
