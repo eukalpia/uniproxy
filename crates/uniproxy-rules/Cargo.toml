@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 uniproxy-acl = { path = "../uniproxy-acl" }
+# Header and URI rewriting (`replace-*`, `redirect`). Same crate and version as uniproxy-acl.
+regex = "1.13"
 
 [dev-dependencies]
 proptest = { workspace = true }

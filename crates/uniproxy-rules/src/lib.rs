@@ -13,3 +13,17 @@
 //! ```
 
 #![forbid(unsafe_code)]
+
+pub mod edits;
+pub mod eval;
+pub mod logfmt;
+pub mod matrix;
+pub mod parse;
+pub mod rule;
+mod uri;
+
+pub use edits::{EditedCtx, Edits, Header, LogLevel};
+pub use eval::{Reply, Verdict};
+pub use logfmt::{LogFmt, LogFmtError};
+pub use matrix::NOT_IMPLEMENTED;
+pub use rule::{ErrorPage, Phase, Pos, RuleError, RuleSet};

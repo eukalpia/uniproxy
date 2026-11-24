@@ -1,0 +1,588 @@
+//! Evaluation of a rule list against a request or response (configuration.txt 4.4 rule
+//! semantics).
+//!
+//! Rules run in order. A rule whose condition holds runs its action. A final action ends the
+//! evaluation: `allow` with [`Verdict::Continue`], `deny`, `return`, `tarpit`, `auth` and
+//! `redirect` with [`Verdict::Respond`]. The others record their effect in [`Edits`] and the
+//! next rule runs. Every condition and every format sees the original message with the edits
+//! so far laid over it ([`EditedCtx`]), as HAProxy applies actions immediately.
+
+use std::time::Duration;
+
+use regex::bytes::{Captures, Regex};
+use uniproxy_acl::conv::Scratch;
+use uniproxy_acl::ctx::Ctx;
+use uniproxy_acl::sample::Sample;
+
+use crate::edits::{EditedCtx, Edits};
+use crate::logfmt::{LogFmt, put_safe, put_sample};
+use crate::rule::{
+    Action, Cookie, ErrorPage, NameMatch, Payload, Redirect, RedirectKind, ReplyKind, ReplySpec,
+    RuleSet, UriPart, VarCond,
+};
+use crate::uri;
+
+/// The outcome of evaluating a rule list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// No rule answered: the message goes on (after `allow`, or when no rule matched).
+    Continue,
+    /// Stop and answer with this reply instead of forwarding.
+    Respond(Reply),
+}
+
+/// A reply built by `deny`, `return`, `tarpit`, `auth` or `redirect`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub status: u16,
+    /// The default reason phrase for `status`, or empty for an unknown code.
+    pub reason: String,
+    /// Header fields in order. Values are safe for a header line (see [`crate::logfmt`]).
+    pub headers: Vec<(Vec<u8>, Vec<u8>)>,
+    pub body: Vec<u8>,
+    /// How long to hold the request before answering (`tarpit` only).
+    pub delay: Option<Duration>,
+    /// An error page the HTTP layer must render in place of `body` (`errorfile`,
+    /// `errorfiles`, `default-errorfiles`). Headers are not used with an error page.
+    pub error_page: Option<ErrorPage>,
+}
+
+enum Flow {
+    Next,
+    Stop(Verdict),
+}
+
+impl RuleSet {
+    /// Runs the rules against `ctx`, recording header, path, variable and other changes in
+    /// `edits`. Returns the first final action's verdict, or [`Verdict::Continue`].
+    pub fn eval(&self, ctx: &dyn Ctx, scratch: &mut Scratch, edits: &mut Edits) -> Verdict {
+        for rule in &self.rules {
+            if let Some(cond) = &rule.condition {
+                let matched = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    cond.eval(&view, scratch)
+                };
+                if !matched {
+                    continue;
+                }
+            }
+            match self.run(&rule.action, ctx, scratch, edits) {
+                Flow::Next => {}
+                Flow::Stop(verdict) => return verdict,
+            }
+        }
+        Verdict::Continue
+    }
+
+    fn run(
+        &self,
+        action: &Action,
+        ctx: &dyn Ctx,
+        scratch: &mut Scratch,
+        edits: &mut Edits,
+    ) -> Flow {
+        let response = self.phase.is_response();
+        match action {
+            Action::Allow => return Flow::Stop(Verdict::Continue),
+            Action::Reply(spec) => {
+                let delay = (spec.kind == ReplyKind::Tarpit).then_some(self.tarpit_delay);
+                let reply = build_reply(spec, delay, &EditedCtx::new(ctx, &*edits), scratch);
+                return Flow::Stop(Verdict::Respond(reply));
+            }
+            Action::Redirect(r) => {
+                return match build_redirect(r, &EditedCtx::new(ctx, &*edits), scratch) {
+                    Some(reply) => Flow::Stop(Verdict::Respond(reply)),
+                    None => Flow::Next,
+                };
+            }
+            Action::Auth { realm } => {
+                let mut value = b"Basic realm=".to_vec();
+                put_quoted_string(&mut value, realm.as_bytes());
+                let reply = Reply {
+                    status: 401,
+                    reason: reason_phrase(401).to_owned(),
+                    headers: vec![(b"WWW-Authenticate".to_vec(), value)],
+                    body: Vec::new(),
+                    delay: None,
+                    error_page: None,
+                };
+                return Flow::Stop(Verdict::Respond(reply));
+            }
+            Action::SetHeader { name, fmt } => {
+                let value = render(fmt, &EditedCtx::new(ctx, &*edits), scratch, None);
+                let list = edits.headers_mut(response, ctx);
+                list.retain(|(n, _)| !n.eq_ignore_ascii_case(name.as_bytes()));
+                list.push((name.as_bytes().to_vec(), value));
+            }
+            Action::AddHeader { name, fmt } => {
+                let value = render(fmt, &EditedCtx::new(ctx, &*edits), scratch, None);
+                edits
+                    .headers_mut(response, ctx)
+                    .push((name.as_bytes().to_vec(), value));
+            }
+            Action::DelHeader(matcher) => {
+                edits
+                    .headers_mut(response, ctx)
+                    .retain(|(n, _)| !matcher.matches(n));
+            }
+            Action::ReplaceHeader {
+                name,
+                re,
+                fmt,
+                per_value,
+            } => {
+                let updates = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    header_updates(&view, response, name, re, fmt, *per_value, scratch)
+                };
+                let list = edits.headers_mut(response, ctx);
+                for (i, value) in updates {
+                    list[i].1 = value;
+                }
+            }
+            Action::SetUri { part, fmt } => {
+                let new = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    let value = render(fmt, &view, scratch, None);
+                    set_uri_part(&view, *part, value)
+                };
+                edits.set_uri(new);
+            }
+            Action::SetMethod(fmt) => {
+                let value = render(fmt, &EditedCtx::new(ctx, &*edits), scratch, None);
+                edits.set_method(value);
+            }
+            Action::ReplaceUri { part, re, fmt } => {
+                let new = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    replace_uri_part(&view, *part, re, fmt, scratch)
+                };
+                if let Some(new) = new {
+                    edits.set_uri(new);
+                }
+            }
+            Action::SetVar { name, conds, expr } => {
+                let stored = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    match expr.eval(&view, scratch) {
+                        Some(s) if var_conds_hold(conds, name, &s, &view, ctx, &*edits) => {
+                            Some(s.into_owned())
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some(s) = stored {
+                    edits.set_var(name, Some(s));
+                }
+            }
+            Action::SetVarFmt { name, conds, fmt } => {
+                let stored = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    let mut out = Vec::new();
+                    fmt.render(&view, scratch, &mut out);
+                    let s = Sample::Str(std::borrow::Cow::Owned(out));
+                    var_conds_hold(conds, name, &s, &view, ctx, &*edits).then_some(s)
+                };
+                if let Some(s) = stored {
+                    edits.set_var(name, Some(s));
+                }
+            }
+            Action::UnsetVar(name) => edits.set_var(name, None),
+            Action::SetLogLevel(level) => edits.set_log_level(*level),
+            Action::SetStatus { code, reason } => edits.set_status(*code, reason.clone()),
+            Action::Capture { expr, len } => {
+                let value = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    expr.eval(&view, scratch).map(|s| {
+                        let mut out = Vec::new();
+                        put_sample(&mut out, &s, false);
+                        out
+                    })
+                };
+                if let Some(mut value) = value {
+                    value.truncate(*len);
+                    edits.push_capture(value);
+                }
+            }
+        }
+        Flow::Next
+    }
+}
+
+impl NameMatch {
+    /// Whether a header name matches. Exact, prefix, suffix and substring tests ignore ASCII
+    /// case; `reg` is applied as written.
+    fn matches(&self, name: &[u8]) -> bool {
+        match self {
+            NameMatch::Str(s) => name.eq_ignore_ascii_case(s.as_bytes()),
+            NameMatch::Beg(s) => {
+                name.len() >= s.len() && name[..s.len()].eq_ignore_ascii_case(s.as_bytes())
+            }
+            NameMatch::End(s) => {
+                name.len() >= s.len()
+                    && name[name.len() - s.len()..].eq_ignore_ascii_case(s.as_bytes())
+            }
+            NameMatch::Sub(s) => {
+                s.is_empty()
+                    || name
+                        .windows(s.len())
+                        .any(|w| w.eq_ignore_ascii_case(s.as_bytes()))
+            }
+            NameMatch::Reg(re) => re.is_match(name),
+        }
+    }
+}
+
+/// Renders a format to a fresh buffer, with the captures of a regular expression when given.
+fn render(fmt: &LogFmt, ctx: &dyn Ctx, scratch: &mut Scratch, caps: Option<&Captures>) -> Vec<u8> {
+    let mut out = Vec::new();
+    fmt.render_with(ctx, scratch, caps, &mut out);
+    out
+}
+
+/// The new `(index, value)` pairs for `replace-header` / `replace-value`, computed against the
+/// current view so the format sees the state before this action.
+fn header_updates(
+    view: &dyn Ctx,
+    response: bool,
+    name: &str,
+    re: &Regex,
+    fmt: &LogFmt,
+    per_value: bool,
+    scratch: &mut Scratch,
+) -> Vec<(usize, Vec<u8>)> {
+    let count = if response {
+        view.res_header_count()
+    } else {
+        view.req_header_count()
+    };
+    let mut updates = Vec::new();
+    for i in 0..count {
+        let header = if response {
+            view.res_header(i)
+        } else {
+            view.req_header(i)
+        };
+        let Some((n, v)) = header else { continue };
+        if !n.eq_ignore_ascii_case(name.as_bytes()) {
+            continue;
+        }
+        if per_value {
+            if let Some(new) = replace_each_value(v, re, fmt, view, scratch) {
+                updates.push((i, new));
+            }
+        } else if let Some(caps) = re.captures(v) {
+            updates.push((i, render(fmt, view, scratch, Some(&caps))));
+        }
+    }
+    updates
+}
+
+/// `replace-value`: each comma-separated value is matched on its text without surrounding
+/// blanks, and only that text is replaced. Returns `None` when nothing matched.
+fn replace_each_value(
+    value: &[u8],
+    re: &Regex,
+    fmt: &LogFmt,
+    view: &dyn Ctx,
+    scratch: &mut Scratch,
+) -> Option<Vec<u8>> {
+    let mut changed = false;
+    let mut out = Vec::with_capacity(value.len());
+    for (k, part) in value.split(|&b| b == b',').enumerate() {
+        if k > 0 {
+            out.push(b',');
+        }
+        let lead = part
+            .iter()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+        let trail = part[lead..]
+            .iter()
+            .rev()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+        let core = &part[lead..part.len() - trail];
+        match re.captures(core) {
+            Some(caps) => {
+                changed = true;
+                out.extend_from_slice(&part[..lead]);
+                fmt.render_with(view, scratch, Some(&caps), &mut out);
+                out.extend_from_slice(&part[part.len() - trail..]);
+            }
+            None => out.extend_from_slice(part),
+        }
+    }
+    changed.then_some(out)
+}
+
+/// The request target with one part replaced by `value`.
+fn set_uri_part(view: &dyn Ctx, part: UriPart, value: Vec<u8>) -> Vec<u8> {
+    let url = view.url().unwrap_or(b"");
+    let parts = uri::split(url);
+    let no_path = parts.path.is_empty() || parts.path == b"*";
+    match part {
+        UriPart::Uri => value,
+        UriPart::Path if no_path => value,
+        UriPart::Path => uri::join(parts.prefix, &value, parts.query),
+        UriPart::PathQ if no_path => value,
+        UriPart::PathQ => uri::join(parts.prefix, &value, None),
+        UriPart::Query => {
+            if parts.query.is_none() && value.is_empty() {
+                uri::join(parts.prefix, parts.path, None)
+            } else {
+                uri::join(parts.prefix, parts.path, Some(&value))
+            }
+        }
+    }
+}
+
+/// `replace-path`, `replace-pathq`, `replace-uri`: the regex is matched against the part, and a
+/// match replaces the whole part with the format. `None` when there is no match.
+fn replace_uri_part(
+    view: &dyn Ctx,
+    part: UriPart,
+    re: &Regex,
+    fmt: &LogFmt,
+    scratch: &mut Scratch,
+) -> Option<Vec<u8>> {
+    let url = view.url().unwrap_or(b"");
+    let parts = uri::split(url);
+    match part {
+        UriPart::Uri => re
+            .captures(url)
+            .map(|caps| render(fmt, view, scratch, Some(&caps))),
+        UriPart::Path => {
+            let caps = re.captures(parts.path)?;
+            let new_path = render(fmt, view, scratch, Some(&caps));
+            Some(uri::join(parts.prefix, &new_path, parts.query))
+        }
+        UriPart::PathQ => {
+            let subject = uri::join(b"", parts.path, parts.query);
+            let caps = re.captures(&subject)?;
+            let new = render(fmt, view, scratch, Some(&caps));
+            Some(uri::join(parts.prefix, &new, None))
+        }
+        UriPart::Query => None,
+    }
+}
+
+/// Whether a `set-var` value passes its `<cond>` list (configuration.txt 7.3.1 `set-var`).
+fn var_conds_hold(
+    conds: &[VarCond],
+    name: &str,
+    new: &Sample<'_>,
+    view: &dyn Ctx,
+    base: &dyn Ctx,
+    edits: &Edits,
+) -> bool {
+    let existed = edits.has_var_entry(name) || base.var(name).is_some();
+    let current = view.var(name);
+    conds.iter().all(|c| match c {
+        VarCond::Exists => existed,
+        VarCond::NotExists => !existed,
+        VarCond::Set => current.is_some(),
+        VarCond::NotSet => current.is_none(),
+        VarCond::Empty => is_empty(new),
+        VarCond::NotEmpty => !is_empty(new),
+        VarCond::Gt => match (current.as_ref(), new) {
+            (Some(Sample::Int(cur)), Sample::Int(input)) => cur > input,
+            _ => true,
+        },
+        VarCond::Lt => match (current.as_ref(), new) {
+            (Some(Sample::Int(cur)), Sample::Int(input)) => cur < input,
+            _ => true,
+        },
+    })
+}
+
+/// Scalars are never empty (7.3.1).
+fn is_empty(s: &Sample<'_>) -> bool {
+    match s {
+        Sample::Str(b) | Sample::Bin(b) => b.is_empty(),
+        _ => false,
+    }
+}
+
+fn build_reply(
+    spec: &ReplySpec,
+    delay: Option<Duration>,
+    view: &dyn Ctx,
+    scratch: &mut Scratch,
+) -> Reply {
+    let mut headers = Vec::new();
+    let mut body = Vec::new();
+    let mut error_page = None;
+    match &spec.payload {
+        Payload::None => {}
+        Payload::Raw(bytes) => {
+            body.extend_from_slice(bytes);
+            push_content_type(&mut headers, spec);
+        }
+        Payload::Fmt(fmt) => {
+            fmt.render(view, scratch, &mut body);
+            push_content_type(&mut headers, spec);
+        }
+        Payload::Error(page) => error_page = Some(page.clone()),
+    }
+    if error_page.is_none() {
+        for (name, fmt) in &spec.headers {
+            headers.push((name.as_bytes().to_vec(), render(fmt, view, scratch, None)));
+        }
+    }
+    Reply {
+        status: spec.status,
+        reason: reason_phrase(spec.status).to_owned(),
+        headers,
+        body,
+        delay,
+        error_page,
+    }
+}
+
+fn push_content_type(headers: &mut Vec<(Vec<u8>, Vec<u8>)>, spec: &ReplySpec) {
+    if let Some(ct) = &spec.content_type {
+        headers.push((b"Content-Type".to_vec(), ct.as_bytes().to_vec()));
+    }
+}
+
+/// The redirect reply, or `None` when `ignore-empty` skips an empty target.
+fn build_redirect(r: &Redirect, view: &dyn Ctx, scratch: &mut Scratch) -> Option<Reply> {
+    let target = render(&r.target, view, scratch, None);
+    if r.ignore_empty && target.is_empty() {
+        return None;
+    }
+    let url = view.url().unwrap_or(b"");
+    let parts = uri::split(url);
+    let mut location = match r.kind {
+        RedirectKind::Location => {
+            let mut loc = target;
+            if let Some(q) = parts.query.filter(|q| r.keep_query && !q.is_empty()) {
+                loc.push(if loc.contains(&b'?') { b'&' } else { b'?' });
+                loc.extend_from_slice(q);
+            }
+            loc
+        }
+        RedirectKind::Prefix => {
+            let path_part = uri::join(
+                b"",
+                parts.path,
+                if r.drop_query { None } else { parts.query },
+            );
+            if target == b"/" {
+                path_part
+            } else {
+                let mut loc = target;
+                loc.extend_from_slice(&path_part);
+                loc
+            }
+        }
+        RedirectKind::Scheme => {
+            let host = header_value(view, b"host").unwrap_or(b"");
+            let path = if parts.path.is_empty() || parts.path == b"*" {
+                &b"/"[..]
+            } else {
+                parts.path
+            };
+            let path_part = uri::join(b"", path, if r.drop_query { None } else { parts.query });
+            let mut loc = target;
+            loc.extend_from_slice(b"://");
+            loc.extend_from_slice(host);
+            loc.extend_from_slice(&path_part);
+            loc
+        }
+    };
+    if r.drop_query
+        && r.append_slash
+        && r.kind != RedirectKind::Location
+        && !parts.path.ends_with(b"/")
+    {
+        location.push(b'/');
+    }
+
+    let mut headers = Vec::with_capacity(1 + r.cookies.len());
+    let mut safe = Vec::with_capacity(location.len());
+    put_safe(&mut safe, &location);
+    headers.push((b"Location".to_vec(), safe));
+    for cookie in &r.cookies {
+        let mut value = Vec::new();
+        match cookie {
+            Cookie::Raw(text) => put_safe(&mut value, text),
+            Cookie::Fmt(fmt) => fmt.render(view, scratch, &mut value),
+            Cookie::Clear(text) => {
+                put_safe(&mut value, text);
+                value.extend_from_slice(b"; Max-Age=0");
+            }
+        }
+        headers.push((b"Set-Cookie".to_vec(), value));
+    }
+    Some(Reply {
+        status: r.code,
+        reason: reason_phrase(r.code).to_owned(),
+        headers,
+        body: Vec::new(),
+        delay: None,
+        error_page: None,
+    })
+}
+
+fn header_value<'c>(view: &'c dyn Ctx, name: &[u8]) -> Option<&'c [u8]> {
+    (0..view.req_header_count())
+        .filter_map(|i| view.req_header(i))
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v)
+}
+
+/// A quoted-string as RFC 9110 allows it: `"` and `\` are escaped, control bytes encoded.
+fn put_quoted_string(out: &mut Vec<u8>, s: &[u8]) {
+    out.push(b'"');
+    for &b in s {
+        if b == b'"' || b == b'\\' {
+            out.push(b'\\');
+            out.push(b);
+        } else {
+            put_safe(out, &[b]);
+        }
+    }
+    out.push(b'"');
+}
+
+/// The default reason phrase of a status code (RFC 9110 and the codes HAProxy uses).
+pub fn reason_phrase(code: u16) -> &'static str {
+    match code {
+        100 => "Continue",
+        101 => "Switching Protocols",
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        206 => "Partial Content",
+        300 => "Multiple Choices",
+        301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        407 => "Proxy Authentication Required",
+        408 => "Request Timeout",
+        410 => "Gone",
+        411 => "Length Required",
+        413 => "Content Too Large",
+        414 => "URI Too Long",
+        425 => "Too Early",
+        429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "",
+    }
+}

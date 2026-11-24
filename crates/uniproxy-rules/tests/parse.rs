@@ -1,0 +1,303 @@
+//! Rule parsing: actions, phases, conditions, error messages and byte positions.
+
+mod common;
+
+use common::*;
+use uniproxy_rules::matrix::{IMPLEMENTED, MATRIX};
+use uniproxy_rules::{NOT_IMPLEMENTED, Phase};
+
+#[test]
+fn allow_parses_and_takes_no_arguments() {
+    parse_ok(Phase::Request, "allow");
+    let e = parse_err(Phase::Request, "allow extra");
+    assert_eq!(e.offset, 6);
+    assert_eq!(e.message, "'allow' takes no arguments");
+}
+
+#[test]
+fn unknown_action_is_reported_at_its_position() {
+    let e = parse_err(Phase::Request, "frobnicate x");
+    assert_eq!(e.offset, 0);
+    assert_eq!(e.message, "unknown action 'frobnicate'");
+    assert_eq!(e.pos, pos(1));
+}
+
+#[test]
+fn tcp_only_action_is_not_valid_in_http_rules() {
+    let e = parse_err(Phase::Request, "accept");
+    assert_eq!(e.message, "'accept' is not valid in http-request rules");
+}
+
+#[test]
+fn phase_restrictions_follow_the_matrix() {
+    assert_eq!(
+        parse_err(Phase::Response, "auth").message,
+        "'auth' is not valid in http-response rules"
+    );
+    assert_eq!(
+        parse_err(Phase::Response, "set-path /x").message,
+        "'set-path' is not valid in http-response rules"
+    );
+    assert_eq!(
+        parse_err(Phase::AfterResponse, "deny").message,
+        "'deny' is not valid in http-after-response rules"
+    );
+    parse_ok(Phase::AfterResponse, "set-header X-A 1");
+    parse_ok(Phase::Response, "set-status 503");
+    assert_eq!(
+        parse_err(Phase::Request, "set-status 503").message,
+        "'set-status' is not valid in http-request rules"
+    );
+}
+
+#[test]
+fn unimplemented_http_action_is_a_precise_error_and_is_listed() {
+    let e = parse_err(Phase::Request, "send-spoe-group engine group");
+    assert_eq!(e.offset, 0);
+    assert_eq!(e.message, "not implemented yet: send-spoe-group");
+    assert!(
+        NOT_IMPLEMENTED
+            .iter()
+            .any(|(a, r)| *a == "send-spoe-group" && !r.is_empty())
+    );
+}
+
+#[test]
+fn every_http_action_of_the_matrix_is_implemented_or_listed_exactly_once() {
+    for (kw, [req, res, aft]) in MATRIX {
+        let http = *req || *res || *aft;
+        let implemented = IMPLEMENTED.contains(kw);
+        let listed = NOT_IMPLEMENTED.iter().filter(|(a, _)| a == kw).count();
+        if http {
+            assert!(
+                implemented ^ (listed == 1),
+                "{kw}: implemented={implemented}, listed={listed}"
+            );
+        } else {
+            assert!(!implemented && listed == 0, "{kw} is not an HTTP action");
+        }
+    }
+    for (kw, _) in NOT_IMPLEMENTED {
+        assert!(
+            MATRIX.iter().any(|(m, _)| m == kw),
+            "{kw} is not in the matrix"
+        );
+    }
+    assert_eq!(IMPLEMENTED.len(), 25);
+}
+
+#[test]
+fn condition_positions_are_relative_to_the_line() {
+    let e = parse_err(Phase::Request, "allow if nosuch");
+    assert_eq!(e.offset, 9);
+    assert_eq!(e.message, "no such ACL 'nosuch'");
+    let e = parse_err(Phase::Request, "allow if");
+    assert_eq!(e.offset, 6);
+    assert_eq!(e.message, "missing condition");
+}
+
+#[test]
+fn if_and_unless_are_both_accepted() {
+    parse_ok(Phase::Request, "deny if { path /x }");
+    parse_ok(Phase::Request, "deny unless { path /x }");
+    parse_ok(
+        Phase::Request,
+        "deny status 403 unless { path /x } # comment",
+    );
+}
+
+#[test]
+fn comments_and_blank_lines_produce_no_rules() {
+    let rs = parse(Phase::Request, &["# nothing", "   ", "", "\t# more"]).expect("parses");
+    assert!(rs.is_empty());
+}
+
+#[test]
+fn errors_from_several_lines_are_all_reported_with_their_positions() {
+    let errs = parse(Phase::Request, &["allow", "bogus", "allow if nosuch"]).unwrap_err();
+    assert_eq!(errs.len(), 2);
+    assert_eq!(errs[0].pos, pos(2));
+    assert_eq!(errs[1].pos, pos(3));
+}
+
+#[test]
+fn set_header_needs_name_and_format() {
+    let e = parse_err(Phase::Request, "set-header X");
+    assert_eq!(e.offset, 12);
+    assert_eq!(e.message, "'set-header' needs a <fmt> argument");
+}
+
+#[test]
+fn header_names_must_be_tokens() {
+    let e = parse_err(Phase::Request, "set-header \"bad name\" x");
+    assert_eq!(e.offset, 11);
+    assert_eq!(e.message, "invalid header name 'bad name'");
+}
+
+#[test]
+fn del_header_method_is_checked() {
+    let e = parse_err(Phase::Request, "del-header X -m bogus");
+    assert_eq!(e.offset, 16);
+    assert_eq!(e.message, "unknown matching method 'bogus'");
+    parse_ok(Phase::Request, "del-header X -m beg");
+    parse_ok(Phase::Response, "del-header X");
+}
+
+#[test]
+fn replace_header_regex_errors_point_at_the_regex() {
+    let e = parse_err(Phase::Request, "replace-header X ( y");
+    assert_eq!(e.offset, 17);
+    assert!(e.message.starts_with("invalid regex"), "{}", e.message);
+}
+
+#[test]
+fn replace_header_backreference_must_exist_in_the_regex() {
+    let e = parse_err(Phase::Request, "replace-header X (a) \\2");
+    assert_eq!(e.offset, 21);
+    assert!(e.message.contains("backreference \\2"), "{}", e.message);
+    parse_ok(Phase::Request, "replace-header X (a) \\1-\\0");
+}
+
+#[test]
+fn set_var_checks_name_and_conditions() {
+    let e = parse_err(Phase::Request, "set-var(foo) str(x)");
+    assert_eq!(e.offset, 0);
+    assert_eq!(e.message, "invalid variable name 'foo'");
+    let e = parse_err(Phase::Request, "set-var(txn.x,ifbogus) str(a)");
+    assert_eq!(e.offset, 0);
+    assert_eq!(e.message, "unknown set-var condition 'ifbogus'");
+    parse_ok(Phase::Request, "set-var(txn.x,ifnotempty,ifgt) str(a)");
+    parse_ok(Phase::Request, "set-var-fmt(txn.x) %[src]:%[src_port]");
+    parse_ok(Phase::Request, "unset-var(txn.x)");
+}
+
+#[test]
+fn set_status_range_and_reason() {
+    let e = parse_err(Phase::Response, "set-status 1000");
+    assert_eq!(e.offset, 11);
+    assert_eq!(e.message, "status code must be between 100 and 999");
+    parse_ok(Phase::Response, "set-status 503 reason \"Slow Down\"");
+}
+
+#[test]
+fn return_status_range_and_string_needs_content_type() {
+    let e = parse_err(Phase::Request, "return status 99");
+    assert_eq!(e.offset, 14);
+    assert_eq!(e.message, "status code must be between 200 and 599");
+    let e = parse_err(Phase::Request, "return string hello");
+    assert_eq!(e.offset, 7);
+    assert_eq!(e.message, "'string' needs a 'content-type'");
+    parse_ok(
+        Phase::Request,
+        "return content-type text/plain string hello",
+    );
+}
+
+#[test]
+fn redirect_code_is_restricted() {
+    let e = parse_err(Phase::Request, "redirect location /x code 304");
+    assert_eq!(e.offset, 26);
+    assert_eq!(
+        e.message,
+        "redirect code must be one of 301, 302, 303, 307, 308"
+    );
+}
+
+#[test]
+fn redirect_in_responses_is_location_only() {
+    let e = parse_err(Phase::Response, "redirect prefix /x");
+    assert_eq!(e.offset, 9);
+    assert_eq!(
+        e.message,
+        "only 'redirect location' is allowed in http-response rules"
+    );
+    parse_ok(Phase::Response, "redirect location /x");
+}
+
+#[test]
+fn capture_id_is_not_implemented_yet() {
+    let e = parse_err(Phase::Request, "capture req.hdr(x) id 0");
+    assert_eq!(e.offset, 19);
+    assert_eq!(e.message, "not implemented yet: capture id");
+    parse_ok(Phase::Request, "capture req.hdr(x) len 16");
+}
+
+#[test]
+fn log_format_errors_point_into_the_line() {
+    let e = parse_err(Phase::Request, "set-header X-A %H");
+    assert_eq!(e.offset, 15);
+    assert!(e.message.contains("%H"), "{}", e.message);
+    let e = parse_err(Phase::Request, "set-header X-A %[nosuch]");
+    assert_eq!(e.offset, 15);
+    assert_eq!(e.message, "unknown sample fetch 'nosuch'");
+}
+
+#[test]
+fn parse_collects_only_real_rules() {
+    let rs = parse(
+        Phase::Request,
+        &["set-header X-A 1", "# c", "allow if { path /x }"],
+    )
+    .expect("parses");
+    assert_eq!(rs.len(), 2);
+    assert_eq!(rs.phase(), Phase::Request);
+}
+
+#[test]
+fn every_implemented_action_parses_in_its_phases() {
+    let cases: &[(Phase, &str)] = &[
+        (Phase::Request, "allow"),
+        (
+            Phase::Request,
+            "deny status 403 content-type text/plain string no hdr X-A 1",
+        ),
+        (
+            Phase::Request,
+            "return status 200 content-type text/plain lf-string ok",
+        ),
+        (Phase::Request, "redirect location /x code 301 drop-query"),
+        (Phase::Request, "tarpit deny_status 429"),
+        (Phase::Request, "auth realm r"),
+        (Phase::Request, "set-header X-A 1"),
+        (Phase::Request, "add-header X-A 1"),
+        (Phase::Request, "del-header X-A -m str"),
+        (Phase::Request, "replace-header X-A (a) b"),
+        (Phase::Request, "replace-value X-A (a) b"),
+        (Phase::Request, "set-path /p"),
+        (Phase::Request, "set-pathq /p"),
+        (Phase::Request, "set-query a=1"),
+        (Phase::Request, "set-uri /u"),
+        (Phase::Request, "set-method GET"),
+        (Phase::Request, "replace-path (a) b"),
+        (Phase::Request, "replace-pathq (a) b"),
+        (Phase::Request, "replace-uri (a) b"),
+        (Phase::Request, "set-var(txn.x) str(a)"),
+        (Phase::Request, "set-var-fmt(txn.x) a"),
+        (Phase::Request, "unset-var(txn.x)"),
+        (Phase::Request, "set-log-level debug"),
+        (Phase::Response, "set-status 503 reason r"),
+        (Phase::Request, "capture req.hdr(x) len 8"),
+        (Phase::Response, "deny"),
+        (Phase::Response, "return status 302"),
+        (Phase::Response, "redirect location /x"),
+        (Phase::Response, "set-header X-A 1"),
+    ];
+    for (phase, line) in cases {
+        parse_ok(*phase, line);
+    }
+    assert_eq!(cases.len(), 29);
+}
+
+#[test]
+fn arity_errors_name_the_missing_argument() {
+    let e = parse_err(Phase::Request, "replace-path (a)");
+    assert_eq!(e.message, "'replace-path' needs a <fmt> argument");
+    let e = parse_err(Phase::Request, "set-method GET extra");
+    assert_eq!(e.offset, 15);
+    assert_eq!(e.message, "unexpected argument 'extra'");
+    let e = parse_err(Phase::Request, "set-log-level loud");
+    assert_eq!(e.offset, 14);
+    assert_eq!(e.message, "unknown log level 'loud'");
+    let e = parse_err(Phase::Response, "set-status 503 reason \"a\\nb\"");
+    assert!(e.message.contains("control characters"), "{}", e.message);
+}
