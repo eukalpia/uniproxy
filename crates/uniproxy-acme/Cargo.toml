@@ -7,6 +7,28 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# ES256 (ECDSA P-256 + SHA-256) for JWS. Same version rustls' ring provider already uses,
+# so the tree gets no second copy. ring signs with raw r||s, which is what JWS wants.
+ring = "0.17.14"
+# CSR and the certificate key. Only the `ring` backend: the default `aws-lc-rs` needs cmake.
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
+# PEM parsing (`PemObject`) for the stored account key and the issued chain.
+rustls-pki-types = { version = "1.16", features = ["std"] }
+# JSON bodies and the directory/order objects. Already in the tree.
+serde_json = "1.0.154"
+# base64url without padding (RFC 4648 section 5), the encoding JOSE requires. Well tested
+# upstream; wrapped in `jws::b64` so the rest of the crate never sees the engine type.
+base64 = "0.23.1"
+# Parses notBefore/notAfter. rustls-webpki 0.103 does not expose validity times, and
+# x509-parser is already in the tree through rcgen. `default-features = false` keeps the
+# verification code (and its extra crypto backend) out.
+x509-parser = { version = "0.18.1", default-features = false }
+uniproxy-buf = { workspace = true }
+uniproxy-h1 = { path = "../uniproxy-h1" }
+uniproxy-rt = { workspace = true }
+uniproxy-tls = { path = "../uniproxy-tls" }
 
 [dev-dependencies]
 proptest = { workspace = true }
+# Same `time` as rcgen's, so test certificates can take `OffsetDateTime` validity bounds.
+time = "0.3.55"

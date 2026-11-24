@@ -1,0 +1,469 @@
+//! A small HTTPS/1.1 client for talking to an ACME CA.
+//!
+//! One request per connection with `Connection: close`: ACME traffic is a handful of requests
+//! per certificate, so keep-alive buys nothing and a fresh TLS session per request keeps the
+//! state machine trivial. The response framing comes from `uniproxy-h1`, which rejects the
+//! ambiguous forms that enable request smuggling (both `Content-Length` and
+//! `Transfer-Encoding`, for example).
+//!
+//! Limits: `https` only, DNS host names only (no IP literals, no user info), bodies capped at
+//! 1 MiB, and one overall deadline per request.
+
+use std::io;
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::Arc;
+use std::time::Duration;
+
+use rustls_pki_types::ServerName;
+use uniproxy_buf::Buf;
+use uniproxy_h1::{
+    BodyKind, ChunkedDecoder, H1Error, Header, Limits, Method, Status, parse_response, response_body,
+};
+use uniproxy_rt::TcpStream;
+use uniproxy_tls::{ClientConfig, RootsChoice, TlsClientStream, client_config};
+
+use crate::error::Error;
+
+/// Largest response body accepted from a CA. Certificate chains are a few kilobytes.
+const MAX_BODY: usize = 1 << 20;
+
+/// A parsed `https://` URL, reduced to what the client needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Url {
+    /// DNS name, used for SNI, certificate checks and the `Host` header.
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    /// Path and query, starting with `/`.
+    pub(crate) target: String,
+}
+
+/// A response with lowercase header names and the whole body in memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Response {
+    pub(crate) status: u16,
+    /// Header fields in wire order, names lowercased.
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: Vec<u8>,
+}
+
+impl Response {
+    /// The first value of a header, looked up case-insensitively.
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// Parses `https://host[:port][/path]`.
+pub(crate) fn parse_url(s: &str) -> Result<Url, Error> {
+    let bad = |why: &str| Error::Config(format!("{why}: {s:?}"));
+    let rest = s.strip_prefix("https://").ok_or_else(|| bad("not an https URL"))?;
+    if s.bytes().any(|b| b.is_ascii_control() || b == b' ') {
+        return Err(bad("control character or space in URL"));
+    }
+    let (authority, target) = match rest.find(['/', '?']) {
+        Some(i) if rest.as_bytes()[i] == b'/' => (&rest[..i], rest[i..].to_string()),
+        Some(i) => (&rest[..i], format!("/{}", &rest[i..])),
+        None => (rest, "/".to_string()),
+    };
+    if authority.is_empty() || authority.contains('@') || authority.starts_with('[') {
+        return Err(bad("empty host, user info or IPv6 literal"));
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => {
+            let port: u16 = p.parse().map_err(|_| bad("invalid port"))?;
+            if port == 0 {
+                return Err(bad("invalid port"));
+            }
+            (h, port)
+        }
+        None => (authority, 443),
+    };
+    // A DNS name: letters, digits, '-' and '.', with at least one letter (so IPv4 literals
+    // are refused).
+    let dns_chars = host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+    if host.is_empty() || !dns_chars || !host.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return Err(bad("host is not a DNS name"));
+    }
+    Ok(Url { host: host.to_ascii_lowercase(), port, target })
+}
+
+/// RFC 9110 `tchar`: the characters a header field name may use.
+fn is_tchar(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
+fn h1_error(e: H1Error) -> Error {
+    Error::Protocol(format!("HTTP framing: {e:?}"))
+}
+
+/// Serializes a request head and body. `method` is `GET`, `HEAD` or `POST`.
+///
+/// # Errors
+///
+/// Returns [`Error::Protocol`] if a header name or value would break the framing (CR, LF, NUL,
+/// or a non-token name).
+pub(crate) fn build_request(
+    method: &str,
+    url: &Url,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+) -> Result<Vec<u8>, Error> {
+    if !matches!(method, "GET" | "HEAD" | "POST") {
+        return Err(Error::Protocol(format!("unsupported method {method}")));
+    }
+    if url.target.bytes().any(|b| b.is_ascii_control() || b == b' ') {
+        return Err(Error::Protocol("request target contains a control character or space".into()));
+    }
+    let host = if url.port == 443 {
+        url.host.clone()
+    } else {
+        format!("{}:{}", url.host, url.port)
+    };
+    let mut head = format!(
+        "{method} {} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: uniproxy-acme\r\nConnection: close\r\n",
+        url.target
+    );
+    for (name, value) in headers {
+        if name.is_empty() || !name.bytes().all(is_tchar) {
+            return Err(Error::Protocol(format!("invalid header name {name:?}")));
+        }
+        if value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+            return Err(Error::Protocol(format!("header {name} value contains CR, LF or NUL")));
+        }
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if body.is_some() || method == "POST" {
+        head.push_str(&format!("Content-Length: {}\r\n", body.map_or(0, <[u8]>::len)));
+    }
+    head.push_str("\r\n");
+    let mut out = head.into_bytes();
+    if let Some(b) = body {
+        out.extend_from_slice(b);
+    }
+    Ok(out)
+}
+
+/// Tries to parse one complete response from `acc`, the bytes received so far.
+///
+/// Returns `Ok(None)` when more input is needed. `eof` says the peer has closed: a body
+/// delimited by close is complete then. `method` is the request method, which decides whether
+/// the response can have a body at all (`HEAD` cannot).
+pub(crate) fn parse_message(acc: &[u8], method: &str, eof: bool) -> Result<Option<Response>, Error> {
+    let limits = Limits::default();
+    let mut fields = vec![Header::default(); limits.max_headers];
+    let (head, head_len) = match parse_response(acc, &limits, &mut fields).map_err(h1_error)? {
+        Status::Partial => return Ok(None),
+        Status::Complete { value, head_len } => (value, head_len),
+    };
+    let status = head.status;
+    let headers: Vec<(String, String)> = head
+        .headers
+        .iter()
+        .map(|h| {
+            (
+                String::from_utf8_lossy(h.name).to_ascii_lowercase(),
+                String::from_utf8_lossy(h.value).into_owned(),
+            )
+        })
+        .collect();
+    // uniproxy-h1 lets Transfer-Encoding win over Content-Length in a response. We refuse the
+    // pair: it is the CL.TE desync shape, and a CA has no reason to send it.
+    let has = |name: &str| headers.iter().any(|(n, _)| n == name);
+    if has("content-length") && has("transfer-encoding") {
+        return Err(Error::Protocol("response has both Content-Length and Transfer-Encoding".into()));
+    }
+    let req_method = if method == "HEAD" { Method::Head } else { Method::Get };
+    let kind = response_body(&head, &req_method).map_err(h1_error)?;
+    let rest = &acc[head_len..];
+    let body = match kind {
+        BodyKind::None => Vec::new(),
+        BodyKind::Length(n) => {
+            let n = usize::try_from(n).ok().filter(|n| *n <= MAX_BODY).ok_or_else(body_too_large)?;
+            if rest.len() < n {
+                return Ok(None);
+            }
+            rest[..n].to_vec()
+        }
+        BodyKind::Chunked => match decode_chunked(rest)? {
+            Some(body) => body,
+            None => return Ok(None),
+        },
+        BodyKind::UntilClose => {
+            if !eof {
+                return Ok(None);
+            }
+            if rest.len() > MAX_BODY {
+                return Err(body_too_large());
+            }
+            rest.to_vec()
+        }
+    };
+    Ok(Some(Response { status, headers, body }))
+}
+
+fn body_too_large() -> Error {
+    Error::Protocol(format!("response body larger than {MAX_BODY} bytes"))
+}
+
+/// Decodes a complete chunked body from `input`, or `None` if it is not complete yet.
+fn decode_chunked(input: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+    let mut decoder = ChunkedDecoder::new(Limits::default());
+    let mut out = Vec::new();
+    let mut pos = 0;
+    loop {
+        let d = decoder.decode(&input[pos..]).map_err(h1_error)?;
+        if let Some(range) = d.data {
+            out.extend_from_slice(&input[pos + range.start..pos + range.end]);
+            if out.len() > MAX_BODY {
+                return Err(body_too_large());
+            }
+        }
+        pos += d.consumed;
+        if d.done {
+            return Ok(Some(out));
+        }
+        if d.consumed == 0 {
+            return Ok(None);
+        }
+    }
+}
+
+/// The HTTPS client. Cheap to clone; holds the TLS configuration and the timeout.
+#[derive(Clone)]
+pub(crate) struct HttpClient {
+    tls: Arc<ClientConfig>,
+    timeout: Duration,
+}
+
+impl HttpClient {
+    pub(crate) fn new(roots: RootsChoice, timeout: Duration) -> Result<HttpClient, Error> {
+        let tls = client_config(roots, &[]).map_err(|e| Error::Tls(e.to_string()))?;
+        Ok(HttpClient { tls, timeout })
+    }
+
+    /// Performs one request. The whole exchange (connect, handshake, send, receive) must finish
+    /// within the timeout.
+    pub(crate) async fn request(
+        &self,
+        method: &str,
+        url: &Url,
+        headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+    ) -> Result<Response, Error> {
+        let request = build_request(method, url, headers, body)?;
+        uniproxy_rt::timeout(self.timeout, self.exchange(method, url, request))
+            .await
+            .map_err(|_| Error::Timeout)?
+    }
+
+    async fn exchange(&self, method: &str, url: &Url, request: Vec<u8>) -> Result<Response, Error> {
+        let tcp = connect(&url.host, url.port).await?;
+        let server = ServerName::try_from(url.host.clone())
+            .map_err(|e| Error::Config(format!("host name {:?}: {e}", url.host)))?;
+        let tls = TlsClientStream::connect(tcp, server, self.tls.clone()).await?;
+        let (sent, _) = tls.send_all(Buf::from_vec(request)).await;
+        sent?;
+        read_response(&tls, method).await
+    }
+}
+
+/// Connects to the first address `host` resolves to that accepts the connection.
+///
+/// Resolution uses the system resolver (`getaddrinfo`), which blocks the calling thread. That
+/// is acceptable for ACME traffic, which is rare; do not call it on a hot path.
+async fn connect(host: &str, port: u16) -> Result<TcpStream, Error> {
+    let addrs: Vec<SocketAddr> = (host, port).to_socket_addrs()?.collect();
+    let mut last = io::Error::new(io::ErrorKind::NotFound, format!("no address for {host}"));
+    for addr in addrs {
+        match TcpStream::connect(addr).await {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last = e,
+        }
+    }
+    Err(last.into())
+}
+
+/// Reads until [`parse_message`] yields a response or the peer closes the connection.
+async fn read_response(tls: &TlsClientStream, method: &str) -> Result<Response, Error> {
+    const READ_CHUNK: usize = 16 * 1024;
+    // Head plus body: anything beyond this is not a response we will accept.
+    const MAX_RAW: usize = MAX_BODY + 64 * 1024;
+    let mut acc: Vec<u8> = Vec::new();
+    let mut eof = false;
+    loop {
+        if let Some(response) = parse_message(&acc, method, eof)? {
+            return Ok(response);
+        }
+        if eof {
+            return Err(Error::Protocol("connection closed before the response was complete".into()));
+        }
+        let mut buf = Buf::from_vec(vec![0u8; READ_CHUNK]);
+        buf.clear();
+        let (received, buf) = tls.recv(buf).await;
+        match received {
+            Ok(0) => eof = true,
+            Ok(_) => {
+                acc.extend_from_slice(buf.as_slice());
+                if acc.len() > MAX_RAW {
+                    return Err(body_too_large());
+                }
+            }
+            // A peer that drops TCP without close_notify. Framing decides whether that is
+            // an error: a body delimited by close is complete, anything else is not.
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => eof = true,
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(s: &str) -> Url {
+        parse_url(s).unwrap()
+    }
+
+    #[test]
+    fn parse_url_defaults_port_and_path() {
+        assert_eq!(
+            url("https://acme-v02.api.letsencrypt.org/directory"),
+            Url { host: "acme-v02.api.letsencrypt.org".into(), port: 443, target: "/directory".into() }
+        );
+        assert_eq!(url("https://example.com").target, "/");
+    }
+
+    #[test]
+    fn parse_url_takes_port_and_query() {
+        assert_eq!(
+            url("https://localhost:14000/dir?x=1"),
+            Url { host: "localhost".into(), port: 14000, target: "/dir?x=1".into() }
+        );
+    }
+
+    #[test]
+    fn parse_url_rejects_what_the_client_cannot_do() {
+        for bad in [
+            "http://example.com/",
+            "example.com/",
+            "https://",
+            "https://user@example.com/",
+            "https://[::1]:443/",
+            "https://192.0.2.1/",
+            "https://example.com:0/",
+            "https://example.com:x/",
+            "https://exa mple.com/",
+            "https://example.com/a b",
+            "https://example.com/a\r\nX: y",
+        ] {
+            assert!(parse_url(bad).is_err(), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn build_request_frames_head_and_body() {
+        let u = url("https://localhost:14000/acme/new-order");
+        let req = build_request(
+            "POST",
+            &u,
+            &[("Content-Type", "application/jose+json")],
+            Some(b"{}"),
+        )
+        .unwrap();
+        let text = String::from_utf8(req).unwrap();
+        assert!(text.starts_with("POST /acme/new-order HTTP/1.1\r\n"), "{text}");
+        assert!(text.contains("\r\nHost: localhost:14000\r\n"), "{text}");
+        assert!(text.contains("\r\nConnection: close\r\n"), "{text}");
+        assert!(text.contains("\r\nContent-Type: application/jose+json\r\n"), "{text}");
+        assert!(text.contains("\r\nContent-Length: 2\r\n"), "{text}");
+        assert!(text.ends_with("\r\n\r\n{}"), "{text}");
+    }
+
+    #[test]
+    fn build_request_omits_default_port_and_length_for_get() {
+        let req = build_request("GET", &url("https://example.com/d"), &[], None).unwrap();
+        let text = String::from_utf8(req).unwrap();
+        assert!(text.contains("\r\nHost: example.com\r\n"), "{text}");
+        assert!(!text.contains("Content-Length"), "{text}");
+        assert!(text.ends_with("\r\n\r\n"), "{text}");
+    }
+
+    #[test]
+    fn build_request_refuses_header_injection() {
+        let u = url("https://example.com/");
+        assert!(build_request("GET", &u, &[("X-A", "1\r\nX-Evil: 1")], None).is_err());
+        assert!(build_request("GET", &u, &[("X A", "1")], None).is_err());
+        assert!(build_request("GET", &u, &[("", "1")], None).is_err());
+    }
+
+    fn parse(raw: &str, method: &str, eof: bool) -> Result<Option<Response>, Error> {
+        parse_message(raw.as_bytes(), method, eof)
+    }
+
+    #[test]
+    fn content_length_body_waits_for_all_bytes() {
+        assert_eq!(parse("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel", "GET", false).unwrap(), None);
+        let r = parse("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", "GET", false).unwrap().unwrap();
+        assert_eq!(r.status, 200);
+        assert_eq!(r.body, b"hello");
+    }
+
+    #[test]
+    fn partial_head_needs_more_input() {
+        assert_eq!(parse("HTTP/1.1 200 OK\r\nContent-Le", "GET", false).unwrap(), None);
+    }
+
+    #[test]
+    fn chunked_body_is_decoded_and_waits_for_the_last_chunk() {
+        let full = "HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
+        let r = parse(full, "POST", false).unwrap().unwrap();
+        assert_eq!(r.status, 201);
+        assert_eq!(r.body, b"hello world");
+        for cut in 1..full.len() {
+            let partial = &full[..cut];
+            if partial.ends_with("0\r\n\r\n") {
+                continue;
+            }
+            assert_eq!(parse(partial, "POST", false).unwrap(), None, "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn body_delimited_by_close_completes_only_at_eof() {
+        let raw = "HTTP/1.1 200 OK\r\n\r\nabc";
+        assert_eq!(parse(raw, "GET", false).unwrap(), None);
+        assert_eq!(parse(raw, "GET", true).unwrap().unwrap().body, b"abc");
+    }
+
+    #[test]
+    fn head_response_has_no_body_even_with_a_length() {
+        let r = parse("HTTP/1.1 200 OK\r\nReplay-Nonce: abc\r\nContent-Length: 10\r\n\r\n", "HEAD", false)
+            .unwrap()
+            .unwrap();
+        assert!(r.body.is_empty());
+        assert_eq!(r.header("replay-nonce"), Some("abc"));
+    }
+
+    #[test]
+    fn header_lookup_is_case_insensitive() {
+        let r = parse("HTTP/1.1 200 OK\r\nRetry-After: 7\r\nContent-Length: 0\r\n\r\n", "GET", false).unwrap().unwrap();
+        assert_eq!(r.header("retry-after"), Some("7"));
+        assert_eq!(r.header("RETRY-AFTER"), Some("7"));
+        assert_eq!(r.header("missing"), None);
+    }
+
+    #[test]
+    fn conflicting_framing_is_refused() {
+        // Content-Length with Transfer-Encoding is the CL.TE smuggling shape.
+        let raw = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+        assert!(parse(raw, "GET", true).is_err());
+    }
+
+    #[test]
+    fn garbage_status_line_is_a_protocol_error() {
+        assert!(matches!(parse("FTP/9 nope\r\n\r\n", "GET", false), Err(Error::Protocol(_))));
+    }
+}
