@@ -1,1 +1,41 @@
-//! uniproxy-tls
+//! TLS for UniProxy.
+//!
+//! Server-side termination ([`TlsStream`], [`server_config`], [`CertStore`]) and client-side TLS
+//! to backends ([`TlsClientStream`], [`client_config`]) over `uniproxy-rt` sockets, using
+//! rustls's sans-IO connections. Nothing here uses tokio: rustls only consumes and produces
+//! bytes, and this crate moves them through owned buffers from `uniproxy-buf`.
+//!
+//! # Choices
+//!
+//! * **rustls 0.23** with the **`ring`** provider. The default `aws-lc-rs` needs a C toolchain
+//!   plus cmake (and nasm on some targets); `ring` needs only a C compiler, which keeps macOS and
+//!   `rust:1-bookworm` builds simple. The cost: no X25519MLKEM768 hybrid key exchange yet.
+//!   Revisit when that matters.
+//! * **TLS 1.2 and 1.3 only.** rustls implements neither TLS 1.0/1.1 nor renegotiation.
+//! * **No tokio.** `rustls::ServerConnection`/`ClientConnection` are driven by hand: read
+//!   ciphertext from the socket, `read_tls` + `process_new_packets`, read plaintext; write
+//!   plaintext, `write_tls`, send ciphertext.
+//!
+//! # Concurrency
+//!
+//! See the `engine` module source for the full argument. In short: rustls state is never borrowed
+//! across an `.await`; reads and writes issue different socket operations; ciphertext reaches the
+//! socket in production order through one lock that `recv` never waits on.
+
+#![forbid(unsafe_code)]
+
+mod cert;
+mod client;
+mod conn;
+mod engine;
+mod error;
+mod lock;
+mod server;
+
+pub use cert::CertStore;
+pub use client::{RootsChoice, TlsClientStream, client_config};
+pub use conn::Conn;
+pub use error::Error;
+pub use rustls::pki_types::ServerName;
+pub use rustls::{ClientConfig, ServerConfig};
+pub use server::{TlsStream, server_config};
