@@ -1,0 +1,351 @@
+use std::cell::RefCell;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream as StdStream};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use uniproxy_buf::Buf;
+use uniproxy_core::lb::{Algo, Pool};
+use uniproxy_core::proxy_protocol::{self, ProxyHeader, ProxyInfo};
+use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
+use uniproxy_rt::{self as rt, LocalAccept, TcpListener};
+
+fn cfg() -> TcpProxyConfig {
+    TcpProxyConfig {
+        connect_timeout: Duration::from_secs(2),
+        idle_timeout: Duration::from_secs(5),
+        retries: 3,
+        accept_proxy: false,
+        send_proxy: SendProxy::Off,
+        max_connections: 10_000,
+        proxy_header_timeout: Duration::from_millis(200),
+    }
+}
+
+fn dead_addr() -> SocketAddr {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
+}
+
+/// Echo backend inside the runtime.
+fn echo_backend() -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = l.local_addr().unwrap();
+    rt::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            rt::spawn(async move {
+                let mut buf = rt::buf_pool().get();
+                loop {
+                    let (r, b) = s.recv(buf).await;
+                    buf = b;
+                    if !matches!(r, Ok(n) if n > 0) {
+                        let _ = s.shutdown_write();
+                        return;
+                    }
+                    let (r, b) = s.send_all(buf).await;
+                    buf = b;
+                    buf.clear();
+                    if r.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
+/// Backend that answers every connection with `id` and closes.
+fn id_backend(id: u8) -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = l.local_addr().unwrap();
+    rt::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            rt::spawn(async move {
+                let _ = s.send_all(Buf::from_vec(vec![id])).await;
+            });
+        }
+    });
+    addr
+}
+
+/// Backend that records the first bytes it receives on each connection (up to EOF).
+fn recording_backend(log: Rc<RefCell<Vec<Vec<u8>>>>) -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = l.local_addr().unwrap();
+    rt::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            let log = log.clone();
+            rt::spawn(async move {
+                let mut got = Vec::new();
+                let mut buf = rt::buf_pool().get();
+                loop {
+                    let (r, b) = s.recv(buf).await;
+                    buf = b;
+                    match r {
+                        Ok(n) if n > 0 => {
+                            got.extend_from_slice(buf.as_slice());
+                            buf.clear();
+                        }
+                        _ => break,
+                    }
+                }
+                log.borrow_mut().push(got);
+                let _ = s.send_all(Buf::from_vec(b"ok".to_vec())).await;
+            });
+        }
+    });
+    addr
+}
+
+/// Starts the proxy on a fresh port; returns its address.
+fn start_proxy(backends: Vec<SocketAddr>, algo: Algo, cfg: TcpProxyConfig) -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = l.local_addr().unwrap();
+    let pool = Pool::new(backends.into_iter().map(|a| (a, 1, false)).collect(), algo);
+    rt::spawn(serve(LocalAccept::Own(l), pool.picker(0), Rc::new(cfg)));
+    addr
+}
+
+/// Runs blocking client code on a std thread while the runtime keeps serving.
+async fn client<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let out = Arc::new(Mutex::new(None));
+    let o = out.clone();
+    let h = std::thread::spawn(move || {
+        let v = f();
+        *o.lock().unwrap() = Some(v);
+    });
+    while !h.is_finished() {
+        rt::sleep(Duration::from_millis(2)).await;
+    }
+    h.join().unwrap();
+    out.lock().unwrap().take().unwrap()
+}
+
+fn read_all(s: &mut StdStream) -> Vec<u8> {
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut v = Vec::new();
+    s.read_to_end(&mut v).unwrap();
+    v
+}
+
+#[test]
+fn proxies_echo_both_ways() {
+    rt::block_on(async {
+        let p = start_proxy(vec![echo_backend()], Algo::RoundRobin, cfg());
+        let got = client(move || {
+            let mut c = StdStream::connect(p).unwrap();
+            let msg: Vec<u8> = (0..1_000_000u32).map(|i| (i % 253) as u8).collect();
+            let mut w = c.try_clone().unwrap();
+            let m2 = msg.clone();
+            let t = std::thread::spawn(move || {
+                w.write_all(&m2).unwrap();
+                w.shutdown(std::net::Shutdown::Write).unwrap();
+            });
+            let got = read_all(&mut c);
+            t.join().unwrap();
+            got == msg
+        })
+        .await;
+        assert!(got);
+    });
+}
+
+#[test]
+fn round_robin_spreads_connections() {
+    rt::block_on(async {
+        let p = start_proxy(vec![id_backend(1), id_backend(2), id_backend(3)], Algo::RoundRobin, cfg());
+        let counts = client(move || {
+            let mut counts = [0u32; 4];
+            for _ in 0..30 {
+                let mut c = StdStream::connect(p).unwrap();
+                let v = read_all(&mut c);
+                counts[v[0] as usize] += 1;
+            }
+            counts
+        })
+        .await;
+        assert_eq!(&counts[1..], &[10, 10, 10]);
+    });
+}
+
+#[test]
+fn retries_on_dead_backend() {
+    rt::block_on(async {
+        let p = start_proxy(vec![dead_addr(), id_backend(7)], Algo::RoundRobin, cfg());
+        let ok = client(move || {
+            (0..10).all(|_| {
+                let mut c = StdStream::connect(p).unwrap();
+                read_all(&mut c) == [7]
+            })
+        })
+        .await;
+        assert!(ok);
+    });
+}
+
+#[test]
+fn all_backends_dead_closes_client_quickly() {
+    rt::block_on(async {
+        let p = start_proxy(vec![dead_addr(), dead_addr()], Algo::RoundRobin, cfg());
+        let (empty, took) = client(move || {
+            let t = Instant::now();
+            let mut c = StdStream::connect(p).unwrap();
+            let v = read_all(&mut c);
+            (v.is_empty(), t.elapsed())
+        })
+        .await;
+        assert!(empty);
+        assert!(took < Duration::from_millis(500), "{took:?}");
+    });
+}
+
+#[test]
+fn half_close_delivers_full_response() {
+    rt::block_on(async {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let p = start_proxy(vec![recording_backend(log.clone())], Algo::RoundRobin, cfg());
+        let resp = client(move || {
+            let mut c = StdStream::connect(p).unwrap();
+            c.write_all(b"question").unwrap();
+            c.shutdown(std::net::Shutdown::Write).unwrap();
+            read_all(&mut c)
+        })
+        .await;
+        assert_eq!(resp, b"ok");
+        assert_eq!(log.borrow().as_slice(), &[b"question".to_vec()]);
+    });
+}
+
+#[test]
+fn idle_timeout_closes_silent_connection() {
+    rt::block_on(async {
+        let mut c = cfg();
+        c.idle_timeout = Duration::from_millis(100);
+        let p = start_proxy(vec![echo_backend()], Algo::RoundRobin, c);
+        let took = client(move || {
+            let t = Instant::now();
+            let mut s = StdStream::connect(p).unwrap();
+            assert!(read_all(&mut s).is_empty());
+            t.elapsed()
+        })
+        .await;
+        assert!(took >= Duration::from_millis(90) && took < Duration::from_secs(1), "{took:?}");
+    });
+}
+
+fn expect_header(got: &[u8]) -> (ProxyHeader, Vec<u8>) {
+    match proxy_protocol::parse(got).unwrap() {
+        Some((ProxyInfo::Proxied(h), n)) => (h, got[n..].to_vec()),
+        other => panic!("no PROXY header: {other:?} in {got:?}"),
+    }
+}
+
+#[test]
+fn send_proxy_v1_and_v2_reach_backend() {
+    for mode in [SendProxy::V1, SendProxy::V2] {
+        rt::block_on(async move {
+            let log = Rc::new(RefCell::new(Vec::new()));
+            let mut c = cfg();
+            c.send_proxy = mode;
+            let p = start_proxy(vec![recording_backend(log.clone())], Algo::RoundRobin, c);
+            let local = client(move || {
+                let mut s = StdStream::connect(p).unwrap();
+                let local = s.local_addr().unwrap();
+                s.write_all(b"payload").unwrap();
+                s.shutdown(std::net::Shutdown::Write).unwrap();
+                read_all(&mut s);
+                local
+            })
+            .await;
+            let (h, rest) = expect_header(&log.borrow()[0]);
+            assert_eq!(h.src, local, "{mode:?}");
+            assert_eq!(h.dst, p, "{mode:?}");
+            assert_eq!(rest, b"payload");
+        });
+    }
+}
+
+#[test]
+fn accept_proxy_header_is_consumed_and_its_addresses_forwarded() {
+    rt::block_on(async {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut c = cfg();
+        c.accept_proxy = true;
+        c.send_proxy = SendProxy::V2;
+        let p = start_proxy(vec![recording_backend(log.clone())], Algo::RoundRobin, c);
+        client(move || {
+            let mut s = StdStream::connect(p).unwrap();
+            // Header and first payload bytes in one write: the leftover must not be lost.
+            s.write_all(b"PROXY TCP4 203.0.113.7 198.51.100.1 4242 443\r\nhello").unwrap();
+            s.shutdown(std::net::Shutdown::Write).unwrap();
+            read_all(&mut s);
+        })
+        .await;
+        let (h, rest) = expect_header(&log.borrow()[0]);
+        assert_eq!(h.src, "203.0.113.7:4242".parse().unwrap());
+        assert_eq!(h.dst, "198.51.100.1:443".parse().unwrap());
+        assert_eq!(rest, b"hello");
+    });
+}
+
+#[test]
+fn garbage_instead_of_proxy_header_closes() {
+    rt::block_on(async {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut c = cfg();
+        c.accept_proxy = true;
+        let p = start_proxy(vec![recording_backend(log.clone())], Algo::RoundRobin, c);
+        let resp = client(move || {
+            let mut s = StdStream::connect(p).unwrap();
+            s.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+            read_all(&mut s)
+        })
+        .await;
+        assert!(resp.is_empty());
+        assert!(log.borrow().is_empty(), "backend must not be contacted");
+    });
+}
+
+#[test]
+fn slow_proxy_header_times_out() {
+    rt::block_on(async {
+        let mut c = cfg();
+        c.accept_proxy = true;
+        let p = start_proxy(vec![echo_backend()], Algo::RoundRobin, c);
+        let took = client(move || {
+            let t = Instant::now();
+            let mut s = StdStream::connect(p).unwrap();
+            s.write_all(b"PROXY TCP4 1.2.3.4").unwrap(); // valid prefix, then silence
+            assert!(read_all(&mut s).is_empty());
+            t.elapsed()
+        })
+        .await;
+        assert!(took >= Duration::from_millis(180) && took < Duration::from_secs(2), "{took:?}");
+    });
+}
+
+#[test]
+fn max_connections_rejects_excess() {
+    rt::block_on(async {
+        let mut c = cfg();
+        c.max_connections = 2;
+        let p = start_proxy(vec![echo_backend()], Algo::RoundRobin, c);
+        let third_closed = client(move || {
+            let a = StdStream::connect(p).unwrap();
+            let b = StdStream::connect(p).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            let mut third = StdStream::connect(p).unwrap();
+            let closed = read_all(&mut third).is_empty();
+            // The first two still work.
+            for mut s in [a, b] {
+                s.write_all(b"x").unwrap();
+                let mut one = [0u8; 1];
+                s.read_exact(&mut one).unwrap();
+            }
+            closed
+        })
+        .await;
+        assert!(third_closed);
+    });
+}

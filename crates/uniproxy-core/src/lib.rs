@@ -6,3 +6,4 @@ pub mod health;
 pub mod lb;
 pub mod pipe;
 pub mod proxy_protocol;
+pub mod tcp;

@@ -1,0 +1,12 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 168fc03909abd7ed4440797c76fa586655ce1498019361aac4228e4fcc69ca7f # shrinks to h = ProxyHeader { src: 0.0.0.0:0, dst: 0.0.0.0:0 }
+cc 6bb864c513703448a43c16c8dc85ce7172c596df88cf67a177683597fcf2573e # shrinks to h = ProxyHeader { src: [::]:0, dst: [::]:0 }
+cc fec1b896403f58617f04673ce4f135ee11faa9acc2870c3c664b04ee6142ef13 # shrinks to h = ProxyHeader { src: [::]:0, dst: [::]:0 }, noop = 0
+cc 8c10d1457a22f9d3c3de408a36eed7e667e271cc0677e707454d885d9805bf89 # shrinks to tail = []
+cc e16f35fe555a8b24e994c3ab0f0cbe08a934efd3b592e0f00a9a856386cbc15d # shrinks to ver_cmd = 0, fam = 0, tail = []
+cc 962ecc82891556fbea43ebe65e833a00ff1095b2c09a80d15769f43a5f67e7e3 # shrinks to bytes = []
