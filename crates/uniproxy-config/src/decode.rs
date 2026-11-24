@@ -18,7 +18,7 @@ use crate::value::{self, ValueError};
 
 const ROOT_KEYS: &[&str] = &["listen", "tls", "log", "limits", "sites", "tcp"];
 const LISTEN_KEYS: &[&str] = &["http", "https", "admin"];
-const TLS_GLOBAL_KEYS: &[&str] = &["acme_email"];
+const TLS_GLOBAL_KEYS: &[&str] = &["acme_email", "acme_ca", "storage"];
 const LOG_KEYS: &[&str] = &["access", "format"];
 const LIMITS_KEYS: &[&str] = &["max_header", "max_body"];
 const SITE_KEYS: &[&str] = &["to", "routes", "tls", "rate_limit"];
@@ -531,7 +531,15 @@ fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls> {
         Some(e) => Some(typed(d, &e.value, validate_email)?),
         None => None,
     };
-    Some(GlobalTls { acme_email })
+    let acme_ca = match get(entries, "acme_ca") {
+        Some(e) => Some(typed(d, &e.value, value::parse_acme_ca)?),
+        None => None,
+    };
+    let storage = match get(entries, "storage") {
+        Some(e) => Some(typed(d, &e.value, value::parse_dir)?),
+        None => None,
+    };
+    Some(GlobalTls { acme_email, acme_ca, storage })
 }
 
 fn decode_log(d: &mut Diags, node: &Node) -> Option<LogConfig> {

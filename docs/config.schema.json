@@ -60,9 +60,18 @@
     "globalTls": {
       "additionalProperties": false,
       "properties": {
+        "acme_ca": {
+          "description": "Каталог ACME, по умолчанию Let's Encrypt.",
+          "pattern": "^https://",
+          "type": "string"
+        },
         "acme_email": {
           "description": "Почта для ACME.",
           "format": "email",
+          "type": "string"
+        },
+        "storage": {
+          "description": "Каталог для аккаунта и сертификатов ACME.",
           "type": "string"
         }
       },

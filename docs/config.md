@@ -85,6 +85,15 @@ tcp:
 ### `tls`
 
 - `acme_email` — почта для ACME (автоматические сертификаты). Не обязательна.
+- `acme_ca` — адрес каталога ACME. По умолчанию Let's Encrypt
+  (`https://acme-v02.api.letsencrypt.org/directory`). Для проверок —
+  `https://acme-staging-v02.api.letsencrypt.org/directory`.
+- `storage` — каталог для ключа аккаунта и сертификатов. По умолчанию
+  `$HOME/.local/share/uniproxy` (или `/var/lib/uniproxy`, если `HOME` не задан).
+
+Сайт в режиме `tls: auto` (по умолчанию) получает сертификат автоматически через HTTP-01:
+HTTP-listener должен быть доступен из интернета на порту 80. Используя `tls: auto`, вы
+принимаете условия использования выбранного удостоверяющего центра.
 
 ### `log`
 

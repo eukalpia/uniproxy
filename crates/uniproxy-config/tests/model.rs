@@ -98,7 +98,7 @@ fn minimal_config_has_visible_global_defaults() {
             admin: None,
         }
     );
-    assert_eq!(c.tls, GlobalTls { acme_email: None });
+    assert_eq!(c.tls, GlobalTls { acme_email: None, acme_ca: None, storage: None });
     assert_eq!(
         c.log,
         LogConfig {

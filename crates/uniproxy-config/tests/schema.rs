@@ -610,3 +610,20 @@ fn admin_port_conflicting_with_http_is_rejected() {
     .unwrap_err();
     assert!(!errs.is_empty());
 }
+
+#[test]
+fn acme_ca_and_storage_are_parsed_and_validated() {
+    let c = uniproxy_config::from_yaml(
+        "tls: { acme_ca: \"https://acme-staging-v02.api.letsencrypt.org/directory\", storage: /var/lib/uniproxy }\nsites:\n  a.test:\n    to: [10.0.0.1:80]\n",
+        "c.yaml",
+    )
+    .unwrap();
+    assert_eq!(c.tls.acme_ca.as_deref(), Some("https://acme-staging-v02.api.letsencrypt.org/directory"));
+    assert_eq!(c.tls.storage.as_deref(), Some(std::path::Path::new("/var/lib/uniproxy")));
+    let errs = uniproxy_config::from_yaml(
+        "tls: { acme_ca: \"http://insecure.example/dir\" }\nsites:\n  a.test:\n    to: [10.0.0.1:80]\n",
+        "c.yaml",
+    )
+    .unwrap_err();
+    assert!(errs[0].to_string().contains("каталога ACME"), "{}", errs[0]);
+}

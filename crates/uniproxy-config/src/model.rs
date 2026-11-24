@@ -35,6 +35,10 @@ pub struct Listen {
 pub struct GlobalTls {
     /// Почта для ACME. Пока не задана, автоматический HTTPS работает без неё.
     pub acme_email: Option<String>,
+    /// Адрес каталога ACME. `None` — Let's Encrypt (боевой).
+    pub acme_ca: Option<String>,
+    /// Каталог для аккаунта и сертификатов ACME. `None` — значение по умолчанию бинарника.
+    pub storage: Option<std::path::PathBuf>,
 }
 
 /// Журнал доступа.

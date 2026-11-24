@@ -69,7 +69,9 @@ fn schema() -> Value {
             }), &[]),
             "listenAddress": address("Адрес слушателя: :порт или IP:порт, по умолчанию :80 и :443."),
             "globalTls": object(json!({
-                "acme_email": { "type": "string", "format": "email", "description": "Почта для ACME." }
+                "acme_email": { "type": "string", "format": "email", "description": "Почта для ACME." },
+                "acme_ca": { "type": "string", "pattern": "^https://", "description": "Каталог ACME, по умолчанию Let's Encrypt." },
+                "storage": { "type": "string", "description": "Каталог для аккаунта и сертификатов ACME." }
             }), &[]),
             "log": object(json!({
                 "access": { "type": "string", "description": "stdout, stderr, off или путь к файлу." },

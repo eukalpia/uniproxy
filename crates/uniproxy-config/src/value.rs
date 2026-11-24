@@ -358,3 +358,24 @@ pub fn parse_balance(s: &str) -> Result<Balance, ValueError> {
         }
     })
 }
+
+/// Каталог ACME: `https://`-адрес без пробелов.
+pub fn parse_acme_ca(s: &str) -> Result<String, ValueError> {
+    if s.starts_with("https://") && s.len() > "https://".len() && !s.contains(char::is_whitespace) {
+        Ok(s.to_string())
+    } else {
+        Err(ValueError::with_hint(
+            format!("неверный адрес каталога ACME \"{s}\""),
+            "нужен https://-адрес, например https://acme-staging-v02.api.letsencrypt.org/directory",
+        ))
+    }
+}
+
+/// Непустой путь к каталогу.
+pub fn parse_dir(s: &str) -> Result<std::path::PathBuf, ValueError> {
+    if s.is_empty() {
+        Err(ValueError::new("путь не может быть пустым"))
+    } else {
+        Ok(std::path::PathBuf::from(s))
+    }
+}
