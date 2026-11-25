@@ -32,10 +32,39 @@ fn method_bytes<'b>(m: &uniproxy_h1::Method<'b>) -> &'b [u8] {
     }
 }
 
+/// Userlist checks for one request. A check that needs a password hash cannot run inside
+/// rule evaluation (it would block the event loop): it is recorded in `pending`, evaluation
+/// is redone once the pool has answered, and the answer is in `known`.
+pub(crate) struct AuthCtx<'a> {
+    pub lists: &'a std::collections::HashMap<String, std::sync::Arc<uniproxy_auth::Userlist>>,
+    /// The request's `Authorization` value.
+    pub header: Option<&'a [u8]>,
+    /// Userlists already verified off-thread for this request: (name, user).
+    pub known: &'a [(String, Option<String>)],
+    pub pending: std::cell::RefCell<Option<String>>,
+}
+
+impl AuthCtx<'_> {
+    fn user(&self, list: &str) -> Option<&str> {
+        if let Some((_, u)) = self.known.iter().find(|(n, _)| n == list) {
+            return u.as_deref();
+        }
+        let ul = self.lists.get(list)?;
+        match ul.check_cached(self.header) {
+            Some(r) => r,
+            None => {
+                self.pending.borrow_mut().get_or_insert_with(|| list.to_string());
+                None
+            }
+        }
+    }
+}
+
 /// A request as seen by `http-request` rules and ACLs.
 pub(crate) struct ReqCtx<'a> {
     pub conn: ConnInfo<'a>,
     pub req: &'a Request<'a, 'a>,
+    pub auth: Option<&'a AuthCtx<'a>>,
     /// The request arrived over HTTP/2 (`req.ver` is then `2.0`).
     pub h2: bool,
     pub counters: Counters<'a>,
@@ -129,6 +158,14 @@ impl Ctx for ReqCtx<'_> {
     fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
         self.counters.get(name, arg)
     }
+    fn http_auth(&self, userlist: &str) -> Option<&str> {
+        self.auth?.user(userlist)
+    }
+    fn http_auth_groups(&self, userlist: &str, f: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+        let Some(a) = self.auth else { return false };
+        let Some(user) = a.user(userlist) else { return false };
+        a.lists.get(userlist).is_some_and(|l| l.groups_of(user).any(|g| f(g.as_bytes())))
+    }
     fn req_header_count(&self) -> usize {
         self.req.headers.len()
     }
@@ -200,6 +237,7 @@ mod tests {
         let ctx = ReqCtx {
             conn: ConnInfo { peer: "10.1.2.3:5555".parse().unwrap(), local: Some("192.0.2.10:443".parse().unwrap()), tls, alpn: None },
             req: &req,
+            auth: None,
             h2: false,
             counters: Counters::default(),
         };

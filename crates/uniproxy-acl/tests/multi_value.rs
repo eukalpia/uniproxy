@@ -63,3 +63,10 @@ fn legacy_aliases_iterate_every_occurrence_too() {
     assert!(holds(&c, "{ fhdr(x-tag) a }"), "fhdr = req.fhdr, all lines");
     assert!(holds(&c, "{ fhdr(x-tag) b }"));
 }
+
+#[test]
+fn http_auth_parses() {
+    let set = AclSet::new();
+    let c = set.condition("{ http_auth(staff) }");
+    assert!(c.is_ok(), "{:?}", c.err());
+}

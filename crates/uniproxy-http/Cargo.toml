@@ -16,6 +16,7 @@ uniproxy-acl = { path = "../uniproxy-acl" }
 uniproxy-rules = { path = "../uniproxy-rules" }
 uniproxy-compress = { path = "../uniproxy-compress" }
 uniproxy-cache = { path = "../uniproxy-cache" }
+uniproxy-auth = { path = "../uniproxy-auth" }
 uniproxy-h2srv = { path = "../uniproxy-h2srv" }
 uniproxy-route = { path = "../uniproxy-route" }
 uniproxy-tls = { path = "../uniproxy-tls" }

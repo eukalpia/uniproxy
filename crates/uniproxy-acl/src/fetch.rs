@@ -222,6 +222,8 @@ static TABLE: &[FetchDef] = &[
     fetch!("req.body_len", NONE, Int, http::req_body_len),
     fetch!("req.body_size", NONE, Int, http::req_body_size),
     fetch!("req.body_param", upto(0, 2), Str, http::req_body_param),
+    fetch!("http_auth", upto(1, 1), Bool, http::http_auth),
+    fetch!("http_auth_group", upto(1, 1), Str, http::http_auth_group, each http::http_auth_group_each),
     fetch!("http_auth_type", NONE, Str, http::http_auth_type),
     fetch!("http_auth_user", NONE, Str, http::http_auth_user),
     fetch!("http_auth_pass", NONE, Str, http::http_auth_pass),

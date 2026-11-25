@@ -29,6 +29,7 @@ pub fn config(sites: Vec<Site>) -> Config {
         },
         sites,
         tcp: Vec::new(),
+        userlists: Vec::new(),
     }
 }
 

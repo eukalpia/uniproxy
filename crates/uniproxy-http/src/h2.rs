@@ -387,6 +387,78 @@ fn start_stream(
         let _ = sh.conn.borrow_mut().send_reset(stream, uniproxy_h2srv::ErrorCode::PROTOCOL_ERROR);
         return;
     };
+    let fe = if tls.is_some() { w.svc.ids.https } else { w.svc.ids.http };
+    let step = decide_view(w, &view, end_stream, peer, local, tls, &[]);
+    match step {
+        Step::Respond { bytes, .. } => respond_now(sh, w, stream, &bytes, fe, started),
+        Step::Tarpit { bytes, delay, .. } => {
+            let (sh2, w2) = (sh.clone(), w.clone());
+            rt::spawn(async move {
+                rt::sleep(delay).await;
+                respond_now(&sh2, &w2, stream, &bytes, fe, started);
+            });
+        }
+        Step::Proxy(plan) => {
+            let (data, writable) = register(sh, stream, end_stream);
+            let (sh2, w2) = (sh.clone(), w.clone());
+            let task = rt::spawn(async move {
+                run_proxy(&sh2, &w2, stream, plan, peer, &data, &writable, fe, started).await;
+            });
+            if let Some(st) = sh.streams.borrow_mut().get_mut(&stream) {
+                st.task = Some(task);
+            }
+        }
+        Step::Verify { list, header } => {
+            // A userlist check needs a password hash: run it off the event loop, then decide
+            // again. The stream is registered now so its DATA frames are kept meanwhile.
+            let (data, writable) = register(sh, stream, end_stream);
+            let (sh2, w2, tls) = (sh.clone(), w.clone(), tls.clone());
+            let task = rt::spawn(async move {
+                let mut known: Vec<(String, Option<String>)> = Vec::new();
+                let mut next = Some((list, header));
+                let step = loop {
+                    let Some((list, header)) = next.take() else { unreachable!() };
+                    let user = match w2.svc.userlists.get(&list) {
+                        Some(ul) if known.len() < 16 => crate::authpool::verify(ul.clone(), header).await,
+                        _ => None,
+                    };
+                    known.push((list, user));
+                    match decide_view(&w2, &view, end_stream, peer, local, &tls, &known) {
+                        Step::Verify { list, header } => next = Some((list, header)),
+                        other => break other,
+                    }
+                };
+                match step {
+                    Step::Proxy(plan) => run_proxy(&sh2, &w2, stream, plan, peer, &data, &writable, fe, started).await,
+                    Step::Respond { bytes, .. } => {
+                        unregister(&sh2, stream);
+                        respond_now(&sh2, &w2, stream, &bytes, fe, started);
+                    }
+                    Step::Tarpit { bytes, delay, .. } => {
+                        unregister(&sh2, stream);
+                        rt::sleep(delay).await;
+                        respond_now(&sh2, &w2, stream, &bytes, fe, started);
+                    }
+                    Step::Verify { .. } => unreachable!("loop above"),
+                }
+            });
+            if let Some(st) = sh.streams.borrow_mut().get_mut(&stream) {
+                st.task = Some(task);
+            }
+        }
+    }
+}
+
+/// The HTTP/1 view of an HTTP/2 request, decided.
+fn decide_view(
+    w: &Worker,
+    view: &H1View,
+    end_stream: bool,
+    peer: SocketAddr,
+    local: Option<SocketAddr>,
+    tls: &Option<Option<String>>,
+    known: &[(String, Option<String>)],
+) -> Step {
     let hs: Vec<Header<'_>> = view.fields.iter().map(|(n, v)| Header { name: n, value: v }).collect();
     let req = Request { method: method_of(&view.method), target: &view.target, version: Version::Http11, headers: &hs };
     let length = hs
@@ -399,49 +471,51 @@ fn start_stream(
         (false, None) => BodyKind::Chunked,
     };
     let proto = crate::conn::Proto { alpn: tls.is_some().then_some(b"h2"), h2: true };
-    let step = decide(w, &req, body, peer, local, tls.as_ref(), proto);
-    let fe = if tls.is_some() { w.svc.ids.https } else { w.svc.ids.http };
-    match step {
-        Step::Respond { bytes, .. } => {
-            let mut ex = Exchange::new();
-            ex.status = respond_from_h1(sh, stream, &bytes);
-            ex.bytes_out = bytes.len() as u64;
-            record_stats(w, fe, None, &ex, started);
-            sh.flush_soon();
-        }
-        Step::Tarpit { bytes, delay, .. } => {
-            let (sh2, w2) = (sh.clone(), w.clone());
-            rt::spawn(async move {
-                rt::sleep(delay).await;
-                let mut ex = Exchange::new();
-                ex.status = respond_from_h1(&sh2, stream, &bytes);
-                ex.bytes_out = bytes.len() as u64;
-                record_stats(&w2, fe, None, &ex, started);
-                sh2.flush_soon();
-            });
-        }
-        Step::Proxy(plan) => {
-            let st = StreamIn { ended: end_stream, ..StreamIn::default() };
-            let (data, writable) = (st.data.clone(), st.writable.clone());
-            sh.streams.borrow_mut().insert(stream, st);
-            let (sh2, w2) = (sh.clone(), w.clone());
-            let task = rt::spawn(async move {
-                let mut ex = Exchange::new();
-                let route = plan.route;
-                proxy_stream(&sh2, &w2, stream, plan, peer, &data, &writable, &mut ex).await;
-                record_stats(&w2, fe, Some(route), &ex, started);
-                if let Some(st) = sh2.streams.borrow_mut().remove(&stream) {
-                    let freed: usize = st.body.iter().map(Vec::len).sum();
-                    sh2.buffered.set(sh2.buffered.get().saturating_sub(freed));
-                }
-                sh2.drained.notify();
-                sh2.flush_soon();
-            });
-            if let Some(st) = sh.streams.borrow_mut().get_mut(&stream) {
-                st.task = Some(task);
-            }
-        }
+    decide(w, &req, body, peer, local, tls.as_ref(), proto, known)
+}
+
+fn respond_now(sh: &Shared, w: &Worker, stream: u32, bytes: &[u8], fe: uniproxy_stats::FrontendId, started: std::time::Instant) {
+    let mut ex = Exchange::new();
+    ex.status = respond_from_h1(sh, stream, bytes);
+    ex.bytes_out = bytes.len() as u64;
+    record_stats(w, fe, None, &ex, started);
+    sh.flush_soon();
+}
+
+/// Starts keeping the stream's request body (DATA frames) for a proxy task.
+fn register(sh: &Shared, stream: u32, end_stream: bool) -> (Rc<Notify>, Rc<Notify>) {
+    let st = StreamIn { ended: end_stream, ..StreamIn::default() };
+    let (data, writable) = (st.data.clone(), st.writable.clone());
+    sh.streams.borrow_mut().insert(stream, st);
+    (data, writable)
+}
+
+fn unregister(sh: &Shared, stream: u32) {
+    if let Some(st) = sh.streams.borrow_mut().remove(&stream) {
+        let freed: usize = st.body.iter().map(Vec::len).sum();
+        sh.buffered.set(sh.buffered.get().saturating_sub(freed));
     }
+    sh.drained.notify();
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_proxy(
+    sh: &Shared,
+    w: &Worker,
+    stream: u32,
+    plan: Plan,
+    peer: SocketAddr,
+    data: &Notify,
+    writable: &Notify,
+    fe: uniproxy_stats::FrontendId,
+    started: std::time::Instant,
+) {
+    let mut ex = Exchange::new();
+    let route = plan.route;
+    proxy_stream(sh, w, stream, plan, peer, data, writable, &mut ex).await;
+    record_stats(w, fe, Some(route), &ex, started);
+    unregister(sh, stream);
+    sh.flush_soon();
 }
 
 /// Sends a proxy-generated HTTP/1 response (errors, redirects) as HTTP/2. Returns the status.

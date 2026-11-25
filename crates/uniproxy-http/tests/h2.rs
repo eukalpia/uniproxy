@@ -296,3 +296,28 @@ fn h2c_misses_are_stored_and_served_from_the_cache() {
         assert_eq!(b.seen.borrow().len(), 1);
     });
 }
+
+#[test]
+fn h2c_auth_with_a_hashed_password_and_a_request_body() {
+    rt::block_on(async {
+        const HASH: &str = "$6$bbe605c2cce4c642$BiBOywFAm9kdv6ZPpj2GaKVqeh/.c21pf1uFBaq.e59KEE2Ej74iJleXaLXURYV6uh5LF4K7dDc4vtRtPiiKB/";
+        let b = backend(|s| ok(&s.body.len().to_string()));
+        let cfg = format!(
+            "userlists:\n  staff:\n    alice: \"{HASH}\"\nsites:\n  a.test:\n    to: [\"{}\"]\n    http_request:\n      - \"auth if !{{ http_auth(staff) }}\"\n",
+            b.addr
+        );
+        let p = proxy(&cfg, HttpOptions::default());
+        let (denied, ok) = client(move || {
+            let mut c = Client::connect(p);
+            let s1 = c.send("GET", "a.test", "/", &[], None);
+            let r1 = c.read(s1);
+            let body = vec![b'x'; 50_000];
+            let s2 = c.send("POST", "a.test", "/up", &[("authorization", "Basic YWxpY2U6Zm9vYmFy"), ("content-length", "50000")], Some(&body));
+            (r1, c.read(s2))
+        })
+        .await;
+        assert_eq!(denied.status, 401);
+        assert_eq!(ok.status, 200);
+        assert_eq!(ok.body, b"50000", "the body that arrived during the check was kept");
+    });
+}

@@ -74,6 +74,16 @@ pub trait Ctx {
     fn var(&self, _scope_and_name: &str) -> Option<Sample<'_>> {
         None
     }
+
+    // --- Userlists (3.4) ---
+    /// `http_auth(<userlist>)`: the user whose Basic credentials are valid in that userlist.
+    fn http_auth(&self, _userlist: &str) -> Option<&str> {
+        None
+    }
+    /// Calls `f` with every group of the user `http_auth` authenticated, until `f` returns true.
+    fn http_auth_groups(&self, _userlist: &str, _f: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+        false
+    }
 }
 
 /// A plain struct implementing [`Ctx`], for tests and tools.

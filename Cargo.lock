@@ -1377,6 +1377,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "uniproxy-dns"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "uniproxy-h1"
 version = "0.0.0"
 dependencies = [
@@ -1408,6 +1415,7 @@ dependencies = [
  "rustls",
  "uniproxy-acl",
  "uniproxy-acme",
+ "uniproxy-auth",
  "uniproxy-buf",
  "uniproxy-cache",
  "uniproxy-compress",
@@ -1450,6 +1458,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "uniproxy-peers"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "uniproxy-route"
 version = "0.0.0"
 dependencies = [
@@ -1473,6 +1488,13 @@ dependencies = [
  "proptest",
  "regex",
  "uniproxy-acl",
+]
+
+[[package]]
+name = "uniproxy-spoe"
+version = "0.0.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]

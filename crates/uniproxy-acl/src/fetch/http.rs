@@ -451,6 +451,24 @@ fn basic_credentials(ctx: &dyn Ctx) -> Option<Vec<u8>> {
     decoded.contains(&b':').then_some(decoded)
 }
 
+/// `http_auth(<userlist>)`: true when the Basic credentials are valid in the userlist.
+pub(super) fn http_auth<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    let list = str_at(args, 0)??;
+    Some(Sample::Bool(ctx.http_auth(list).is_some()))
+}
+
+/// `http_auth_group(<userlist>)`: as a sample, the authenticated user; in an ACL, each of
+/// the user's groups is tried against the patterns (HAProxy matches group names there).
+pub(super) fn http_auth_group<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    let list = str_at(args, 0)??;
+    ctx.http_auth(list).map(|u| Sample::Str(Cow::Borrowed(u.as_bytes())))
+}
+
+pub(super) fn http_auth_group_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: &mut dyn FnMut(Sample<'c>) -> bool) -> bool {
+    let Some(Some(list)) = str_at(args, 0) else { return false };
+    ctx.http_auth_groups(list, &mut |g| f(Sample::Str(Cow::Owned(g.to_vec()))))
+}
+
 pub(super) fn http_auth_type<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
     basic_credentials(ctx)?;
     Some(Sample::Str(Cow::Borrowed(&b"basic"[..])))

@@ -103,6 +103,7 @@ fn slots(name: &str) -> &'static [Slot] {
         "fe_conn" | "fe_req_rate" | "fe_sess_rate" | "be_conn" | "be_conn_free"
         | "be_sess_rate" | "nbsrv" | "avg_queue" | "queue" | "connslots" => COUNTER,
         "srv_conn" | "srv_conn_free" | "srv_queue" => &[Str],
+        "http_auth" | "http_auth_group" => &[Name],
         "query" => &[Choice(&["with_qm"])],
         "url_param" | "urlp" | "urlp_val" => &[Str, Char, Choice(&["i"])],
         "req.body_param" => &[Str, Choice(&["i"])],

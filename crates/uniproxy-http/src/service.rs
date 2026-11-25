@@ -109,6 +109,88 @@ fn compile_rules(
     }
 }
 
+/// Userlists from the config, through the HAProxy userlist syntax of `uniproxy-auth`.
+fn build_userlists(
+    config: &uniproxy_config::Config,
+    errors: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) -> std::collections::HashMap<String, Arc<uniproxy_auth::Userlist>> {
+    use uniproxy_config::model::UserPassword;
+    let mut out = std::collections::HashMap::new();
+    for list in &config.userlists {
+        let mut groups: Vec<&str> = list.users.iter().flat_map(|u| u.groups.iter().map(String::as_str)).collect();
+        groups.sort_unstable();
+        groups.dedup();
+        let mut lines: Vec<String> = groups.iter().map(|g| format!("group {g}")).collect();
+        let first_user = lines.len();
+        for u in &list.users {
+            let (kw, pw) = match &u.password {
+                UserPassword::Hash(h) => ("password", h),
+                UserPassword::Insecure(p) => ("insecure-password", p),
+            };
+            if pw.bytes().any(|b| b.is_ascii_whitespace() || b == b'#' || b == b'\\') {
+                errors.push(format!("{}:{}: userlist {}: password of {} contains whitespace, # or \\", u.file, u.line, list.name, u.name));
+                continue;
+            }
+            let mut l = format!("user {} {kw} {pw}", u.name);
+            if !u.groups.is_empty() {
+                l.push_str(&format!(" groups {}", u.groups.join(",")));
+            }
+            lines.push(l);
+        }
+        match uniproxy_auth::Userlist::parse(lines.iter().map(String::as_str)) {
+            Ok(ul) => {
+                for wmsg in ul.warnings() {
+                    warnings.push(format!("userlist {}: {wmsg}", list.name));
+                }
+                out.insert(list.name.clone(), Arc::new(ul));
+            }
+            Err(e) => {
+                let at = e
+                    .line()
+                    .and_then(|n| n.checked_sub(1 + first_user))
+                    .and_then(|i| list.users.get(i))
+                    .map_or_else(|| format!("userlist {}", list.name), |u| format!("{}:{}: userlist {}", u.file, u.line, list.name));
+                errors.push(format!("{at}: {}", e.message()));
+            }
+        }
+    }
+    out
+}
+
+/// `http_auth(<name>)` / `http_auth_group(<name>)` must name a declared userlist: a typo would
+/// otherwise deny everyone silently.
+fn check_userlist_refs(
+    config: &uniproxy_config::Config,
+    lists: &std::collections::HashMap<String, Arc<uniproxy_auth::Userlist>>,
+    errors: &mut Vec<String>,
+) {
+    let mut check = |text: &str, file: &str, line: usize| {
+        let mut rest = text;
+        while let Some(i) = rest.find("http_auth") {
+            rest = &rest[i + "http_auth".len()..];
+            let after = rest.strip_prefix("_group").unwrap_or(rest);
+            if let Some(args) = after.strip_prefix('(')
+                && let Some(end) = args.find(')')
+            {
+                let name = args[..end].trim();
+                if !lists.contains_key(name) {
+                    errors.push(format!("{file}:{line}: no userlist named \"{name}\""));
+                }
+            }
+        }
+    };
+    for site in &config.sites {
+        for a in &site.acls {
+            check(&a.body.text, &a.body.file, a.body.line);
+        }
+        let route_rules = site.routes.iter().flat_map(|r| r.http_request.iter().chain(&r.http_response));
+        for r in site.http_request.iter().chain(&site.http_response).chain(route_rules) {
+            check(&r.text, &r.file, r.line);
+        }
+    }
+}
+
 fn policy_of(c: &uniproxy_config::model::Compress) -> uniproxy_compress::Policy {
     use uniproxy_compress::Algo;
     use uniproxy_config::model::CompressAlgo;
@@ -170,6 +252,10 @@ pub struct HttpService {
     pub(crate) site_rules: Vec<SiteRules>,
     /// Per site: response cache settings (each thread builds its own cache from them).
     pub(crate) site_caches: Vec<Option<uniproxy_cache::CacheConfig>>,
+    /// Userlists by name (`http_auth(<name>)`).
+    pub(crate) userlists: std::collections::HashMap<String, Arc<uniproxy_auth::Userlist>>,
+    /// Non-fatal findings while building (plaintext passwords, ...), for the operator.
+    pub warnings: Vec<String>,
     /// Per route: (`http_request`, `http_response`) rules.
     pub(crate) route_rules: Vec<(uniproxy_rules::RuleSet, uniproxy_rules::RuleSet)>,
 }
@@ -263,6 +349,9 @@ impl HttpService {
         // ACLs and rules, all errors at once with file:line.
         use uniproxy_rules::Phase;
         let mut errors = Vec::new();
+        let mut warnings = Vec::new();
+        let userlists = build_userlists(config, &mut errors, &mut warnings);
+        check_userlist_refs(config, &userlists, &mut errors);
         let mut site_rules = Vec::with_capacity(config.sites.len());
         for site in &config.sites {
             let mut acls = uniproxy_acl::cond::AclSet::new();
@@ -326,6 +415,8 @@ impl HttpService {
             https_port: None,
             site_rules,
             site_caches,
+            userlists,
+            warnings,
             route_rules,
         })
     }

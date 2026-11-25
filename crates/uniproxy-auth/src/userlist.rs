@@ -205,6 +205,32 @@ impl Userlist {
         }
     }
 
+    /// What can be decided without running a password hash: `Some(Some(user))` when the
+    /// credentials are known good (plaintext password, or a cached success), `Some(None)`
+    /// when they are certainly wrong (no header, malformed, unknown user is *not* certain:
+    /// see below), `None` when only [`check`](Self::check) can tell.
+    ///
+    /// An unknown user returns `None` too, so the slow path runs the dummy hash and timing
+    /// does not reveal which user names exist.
+    pub fn check_cached<'a>(&'a self, authorization: Option<&[u8]>) -> Option<Option<&'a str>> {
+        let Some(header) = authorization else { return Some(None) };
+        let Ok(creds) = parse_basic(header) else { return Some(None) };
+        let password = creds.password();
+        let (name, user) = std::str::from_utf8(creds.user()).ok().and_then(|n| self.users.get_key_value(n))?;
+        match &user.secret {
+            Secret::Plain(stored) => Some(plain_eq(password, stored.as_bytes()).then_some(name.as_str())),
+            Secret::Hashed(hash) => {
+                let cache = self.cache.as_ref()?;
+                cache.contains(&credential_key(name, password, hash.text())).then_some(Some(name.as_str()))
+            }
+        }
+    }
+
+    /// Every group `user` belongs to (no password check).
+    pub fn groups_of(&self, user: &str) -> impl Iterator<Item = &str> {
+        self.users.get(user).into_iter().flat_map(|u| u.groups.iter().map(String::as_str))
+    }
+
     /// True when `user` exists and belongs to at least one of `groups`.
     ///
     /// This is a directory lookup and does not check the password. Call [`check`](Self::check)

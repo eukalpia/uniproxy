@@ -273,6 +273,8 @@ pub(crate) enum MethodKind {
 pub(crate) enum Step {
     /// Answer from the proxy itself; `close` ends the connection afterwards.
     Respond { bytes: Vec<u8>, close: bool },
+    /// A rule needs a password hash checked (off the event loop); decide again with the answer.
+    Verify { list: String, header: Option<Vec<u8>> },
     /// Like `Respond`, after holding the client for `delay` (`tarpit`).
     Tarpit { bytes: Vec<u8>, close: bool, delay: Duration },
     Proxy(Plan),
@@ -300,6 +302,7 @@ fn prepare(
     local: Option<SocketAddr>,
     tls: Option<&Option<String>>,
     proto: Proto,
+    auth_known: &[(String, Option<String>)],
 ) -> Step {
     let mut hs = [Header::default(); 101];
     let req = match parse_request(data, &w.svc.limits, &mut hs) {
@@ -311,12 +314,13 @@ fn prepare(
         Ok(b) => b,
         Err(e) => return error(e.status_code()),
     };
-    decide(w, &req, body, peer, local, tls, proto)
+    decide(w, &req, body, peer, local, tls, proto, auth_known)
 }
 
 /// Everything after parsing, shared by HTTP/1 and HTTP/2 (which builds the same
 /// `Request` from its fields): limits, ACME, redirects, rate limits, SNI check,
 /// routing, and the canonical head for the server.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn decide(
     w: &Worker,
     req: &uniproxy_h1::Request<'_, '_>,
@@ -325,6 +329,7 @@ pub(crate) fn decide(
     local: Option<SocketAddr>,
     tls: Option<&Option<String>>,
     proto: Proto,
+    auth_known: &[(String, Option<String>)],
 ) -> Step {
     let svc = &w.svc;
     let req = *req;
@@ -426,9 +431,17 @@ pub(crate) fn decide(
 
     // http-request rules: the site's first (they may rewrite what the route is chosen by),
     // then the route's. Nothing runs when no rules are configured.
+    let auth_header = req.headers.iter().find(|h| h.name.eq_ignore_ascii_case(b"authorization")).map(|h| h.value);
+    let auth = crate::ctx::AuthCtx {
+        lists: &svc.userlists,
+        header: auth_header,
+        known: auth_known,
+        pending: std::cell::RefCell::new(None),
+    };
     let mut base = crate::ctx::ReqCtx {
         conn: crate::ctx::ConnInfo { peer, local, tls, alpn: proto.alpn },
         req: &req,
+        auth: (!svc.userlists.is_empty()).then_some(&auth),
         h2: proto.h2,
         counters: crate::ctx::Counters { thread: w.thread_index, pool: None },
     };
@@ -437,7 +450,11 @@ pub(crate) fn decide(
     let site_rules = &svc.site_rules[site.index()];
     if !site_rules.req.is_empty() {
         let e = edits.get_or_insert_with(Default::default);
-        if let uniproxy_rules::Verdict::Respond(r) = site_rules.req.eval(&base, &mut scratch, e) {
+        let v = site_rules.req.eval(&base, &mut scratch, e);
+        if let Some(list) = auth.pending.borrow_mut().take() {
+            return Step::Verify { list, header: auth_header.map(<[u8]>::to_vec) };
+        }
+        if let uniproxy_rules::Verdict::Respond(r) = v {
             return reply_step(&r, client_close);
         }
     }
@@ -471,7 +488,11 @@ pub(crate) fn decide(
     }
     if !route_req_rules.is_empty() {
         let e = edits.get_or_insert_with(Default::default);
-        if let uniproxy_rules::Verdict::Respond(r) = route_req_rules.eval(&base, &mut scratch, e) {
+        let v = route_req_rules.eval(&base, &mut scratch, e);
+        if let Some(list) = auth.pending.borrow_mut().take() {
+            return Step::Verify { list, header: auth_header.map(<[u8]>::to_vec) };
+        }
+        if let uniproxy_rules::Verdict::Respond(r) = v {
             return reply_step(&r, client_close);
         }
     }
@@ -638,12 +659,24 @@ async fn handle<C: AsyncStream + 'static>(
         let started = rt::now();
         let data = &inbuf.as_ref().expect("buffer").as_slice()[..head_len];
         let line = w.log.as_ref().map(|_| request_line(data));
-        let step = prepare(w, data, peer, local, tls.as_ref(), proto);
+        let mut known: Vec<(String, Option<String>)> = Vec::new();
+        let mut step = prepare(w, data, peer, local, tls.as_ref(), proto, &known);
+        // Userlist checks that need a hash run off-thread; then decide again. Bounded: each
+        // round settles one more userlist.
+        while let Step::Verify { list, header } = step {
+            let user = match w.svc.userlists.get(&list) {
+                Some(ul) if known.len() < 16 => crate::authpool::verify(ul.clone(), header).await,
+                _ => None,
+            };
+            known.push((list, user));
+            let data = &inbuf.as_ref().expect("buffer").as_slice()[..head_len];
+            step = prepare(w, data, peer, local, tls.as_ref(), proto, &known);
+        }
         inbuf.as_mut().expect("buffer").advance(head_len);
         let mut ex = Exchange::new();
         let route = match &step {
             Step::Proxy(plan) => Some(plan.route),
-            Step::Respond { .. } | Step::Tarpit { .. } => None,
+            Step::Respond { .. } | Step::Tarpit { .. } | Step::Verify { .. } => None,
         };
         let step = match step {
             Step::Tarpit { bytes, close, delay } => {
@@ -653,7 +686,7 @@ async fn handle<C: AsyncStream + 'static>(
             other => other,
         };
         let keep = match step {
-            Step::Tarpit { .. } => unreachable!("resolved above"),
+            Step::Tarpit { .. } | Step::Verify { .. } => unreachable!("resolved above"),
             Step::Respond { bytes, close } => {
                 ex.status = status_of(&bytes);
                 ex.bytes_out = bytes.len() as u64;
@@ -1333,6 +1366,7 @@ pub(crate) fn response_rules(
         req: crate::ctx::ReqCtx {
             conn: crate::ctx::ConnInfo { peer: snap.peer, local: snap.local, tls: snap.tls.as_ref(), alpn: snap.proto.alpn },
             req: &req,
+            auth: None,
             h2: snap.proto.h2,
             counters: crate::ctx::Counters {
                 thread: w.thread_index,

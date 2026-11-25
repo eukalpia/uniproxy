@@ -44,6 +44,24 @@ fn schema() -> Value {
             "tls": { "$ref": "#/$defs/globalTls" },
             "log": { "$ref": "#/$defs/log" },
             "limits": { "$ref": "#/$defs/limits" },
+            "userlists": {
+                "type": "object",
+                "description": "Списки пользователей для http_auth(<имя>) и http-request auth.",
+                "additionalProperties": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "additionalProperties": {
+                        "anyOf": [
+                            { "type": "string", "description": "Хеш crypt(3): $6$, $5$ или $2b$." },
+                            object(json!({
+                                "password": { "type": "string" },
+                                "insecure_password": { "type": "string" },
+                                "groups": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+                            }), &[])
+                        ]
+                    }
+                }
+            },
             "sites": {
                 "type": "object",
                 "description": "Сайты по имени хоста. Имя хоста в нижнем регистре; шаблон *.example.com берите в кавычки.",

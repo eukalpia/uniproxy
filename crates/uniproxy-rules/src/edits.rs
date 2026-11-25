@@ -218,6 +218,12 @@ impl Ctx for EditedCtx<'_> {
     fn dst(&self) -> Option<std::net::SocketAddr> {
         self.base.dst()
     }
+    fn http_auth(&self, userlist: &str) -> Option<&str> {
+        self.base.http_auth(userlist)
+    }
+    fn http_auth_groups(&self, userlist: &str, f: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+        self.base.http_auth_groups(userlist, f)
+    }
     fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
         self.base.counter(name, arg)
     }

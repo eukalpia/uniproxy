@@ -655,6 +655,42 @@
     },
     "tls": {
       "$ref": "#/$defs/globalTls"
+    },
+    "userlists": {
+      "additionalProperties": {
+        "additionalProperties": {
+          "anyOf": [
+            {
+              "description": "Хеш crypt(3): $6$, $5$ или $2b$.",
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "groups": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "insecure_password": {
+                  "type": "string"
+                },
+                "password": {
+                  "type": "string"
+                }
+              },
+              "required": [],
+              "type": "object"
+            }
+          ]
+        },
+        "minProperties": 1,
+        "type": "object"
+      },
+      "description": "Списки пользователей для http_auth(<имя>) и http-request auth.",
+      "type": "object"
     }
   },
   "title": "Конфиг UniProxy, схема v1",
