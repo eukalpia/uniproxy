@@ -511,12 +511,50 @@ async fn send_body(sh: &Shared, stream: u32, mut data: &[u8], end: bool, writabl
     }
 }
 
+/// `send_body` through the response's encoder, when it is compressed.
+#[allow(clippy::too_many_arguments)]
+async fn send_coded(
+    sh: &Shared,
+    stream: u32,
+    data: &[u8],
+    end: bool,
+    writable: &Notify,
+    coding: &mut Option<crate::conn::Coding>,
+    flush: bool,
+    writer: &mut Option<uniproxy_cache::Writer>,
+) -> bool {
+    let Some(c) = coding else {
+        if let Some(wr) = writer.as_mut() {
+            wr.body(data);
+        }
+        return send_body(sh, stream, data, end, writable).await;
+    };
+    let mut out = Vec::new();
+    let r = if end {
+        c.encoder.encode(data, &mut out).and_then(|()| c.encoder.finish(&mut out))
+    } else if flush {
+        c.encoder.encode(data, &mut out).and_then(|()| c.encoder.flush(&mut out))
+    } else {
+        c.encoder.encode(data, &mut out)
+    };
+    if r.is_err() {
+        return false;
+    }
+    if let Some(wr) = writer.as_mut() {
+        wr.body(&out);
+    }
+    if out.is_empty() && !end {
+        return true;
+    }
+    send_body(sh, stream, &out, end, writable).await
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn proxy_stream(
     sh: &Shared,
     w: &Worker,
     stream: u32,
-    plan: Plan,
+    mut plan: Plan,
     peer: SocketAddr,
     data: &Notify,
     writable: &Notify,
@@ -630,6 +668,16 @@ async fn proxy_stream(
     let route_cfg = w.svc.router.route_config(uniproxy_route::RouteId::from_index(plan.route));
     let site_cfg = w.svc.router.site_config(w.svc.router.site_of(uniproxy_route::RouteId::from_index(plan.route)));
     let rules = [&site_cfg.response_headers, &route_cfg.response_headers];
+    let mut coding = crate::conn::compression(w, plan.route, plan.compress.as_deref(), &eff, rbody);
+    let chs;
+    let eff = match &coding {
+        Some(c) => {
+            chs = c.headers.iter().map(|(n, v)| Header { name: n, value: v }).collect::<Vec<_>>();
+            uniproxy_h1::Response { headers: &chs, ..eff }
+        }
+        None => eff,
+    };
+    let flush = matches!(rbody, BodyKind::Chunked | BodyKind::UntilClose);
     let status = eff.status.to_string();
     let mut fields: Vec<(Vec<u8>, Vec<u8>)> = vec![(b":status".to_vec(), status.into_bytes())];
     for h in eff.headers {
@@ -652,11 +700,25 @@ async fn proxy_stream(
     }
     let refs: Vec<(&[u8], &[u8])> = fields.iter().map(|(n, v)| (n.as_slice(), v.as_slice())).collect();
     let no_body = matches!(rbody, BodyKind::None | BodyKind::Length(0));
+    // Cache: store what the client gets (fields after :status), invalidate after unsafe requests.
+    let now = crate::conn::unix_now();
+    let mut writer = plan.cache_ticket.take().and_then(|t| {
+        t.accept_head(&uniproxy_cache::ResponseView { status: eff.status, headers: &refs[1..] }, now)
+    });
+    if let Some(key) = plan.cache_inval.take()
+        && (200..400).contains(&eff.status)
+        && let Some(cache) = w.caches[plan.cache_site].as_ref()
+    {
+        cache.invalidate(&key.view());
+    }
     if sh.conn.borrow_mut().send_headers(stream, &refs, no_body).is_err() {
         return;
     }
     sh.flush_soon();
     if no_body {
+        if let Some(wr) = writer {
+            wr.finish(now);
+        }
         reuse(w, &lease, server, &sbuf, &resp);
         return;
     }
@@ -674,7 +736,7 @@ async fn proxy_stream(
                 let b = sbuf.as_mut().expect("buffer");
                 let take = (b.len() as u64).min(left) as usize;
                 left -= take as u64;
-                if !send_body(sh, stream, &b.as_slice()[..take], left == 0, writable).await {
+                if !send_coded(sh, stream, &b.as_slice()[..take], left == 0, writable, &mut coding, flush, &mut writer).await {
                     ok = false;
                     break;
                 }
@@ -706,7 +768,7 @@ async fn proxy_stream(
                         && !p.is_empty()
                     {
                         sent += p.len() as u64;
-                        if !send_body(sh, stream, &p, false, writable).await {
+                        if !send_coded(sh, stream, &p, false, writable, &mut coding, flush, &mut writer).await {
                             ok = false;
                             break 'outer;
                         }
@@ -719,17 +781,17 @@ async fn proxy_stream(
                     }
                 }
             }
-            ok && send_body(sh, stream, &[], true, writable).await
+            ok && send_coded(sh, stream, &[], true, writable, &mut coding, flush, &mut writer).await
         }
         BodyKind::UntilClose => loop {
             if sbuf.as_ref().expect("buffer").is_empty() && !fill(&server, &mut sbuf, idle).await {
-                break send_body(sh, stream, &[], true, writable).await;
+                break send_coded(sh, stream, &[], true, writable, &mut coding, flush, &mut writer).await;
             }
             let b = sbuf.as_mut().expect("buffer");
             let piece = b.as_slice().to_vec();
             b.clear();
             sent += piece.len() as u64;
-            if !send_body(sh, stream, &piece, false, writable).await {
+            if !send_coded(sh, stream, &piece, false, writable, &mut coding, flush, &mut writer).await {
                 break false;
             }
         },
@@ -741,6 +803,9 @@ async fn proxy_stream(
         let _ = sh.conn.borrow_mut().send_reset(stream, uniproxy_h2srv::ErrorCode::INTERNAL_ERROR);
         sh.flush_soon();
         return;
+    }
+    if let Some(wr) = writer {
+        wr.finish(crate::conn::unix_now());
     }
     if rbody != BodyKind::UntilClose {
         reuse(w, &lease, server, &sbuf, &resp);

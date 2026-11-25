@@ -250,3 +250,49 @@ fn h2c_requests_report_http_version_2() {
         assert_eq!(b.seen.borrow()[0].header("x-ver").as_deref(), Some("2.0"));
     });
 }
+
+#[test]
+fn h2c_responses_are_compressed_when_the_site_compresses() {
+    rt::block_on(async {
+        let page: Vec<u8> = (0..300).flat_map(|i| format!("{{\"n\":{i},\"text\":\"repeated json\"}}\n").into_bytes()).collect();
+        let pg = page.clone();
+        let b = backend(move |_| {
+            let mut r = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n", pg.len()).into_bytes();
+            r.extend_from_slice(&pg);
+            r
+        });
+        let p = proxy(&format!("sites:\n  a.test:\n    to: [\"{}\"]\n    compress: on\n", b.addr), HttpOptions::default());
+        let r = client(move || {
+            let mut c = Client::connect(p);
+            let s = c.send("GET", "a.test", "/", &[("accept-encoding", "gzip")], None);
+            c.read(s)
+        })
+        .await;
+        assert_eq!(r.status, 200);
+        assert!(r.headers.iter().any(|(n, v)| n == "content-encoding" && v == "gzip"), "{:?}", r.headers);
+        assert!(r.headers.iter().all(|(n, _)| n != "content-length"), "{:?}", r.headers);
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&r.body[..]), &mut out).unwrap();
+        assert_eq!(out, page);
+    });
+}
+
+#[test]
+fn h2c_misses_are_stored_and_served_from_the_cache() {
+    rt::block_on(async {
+        let b = backend(|_| b"HTTP/1.1 200 OK\r\ncache-control: max-age=60\r\ncontent-length: 5\r\n\r\nhello".to_vec());
+        let p = proxy(&format!("sites:\n  a.test:\n    to: [\"{}\"]\n    cache: {{ size: 1m }}\n", b.addr), HttpOptions::default());
+        let (r1, r2) = client(move || {
+            let mut c = Client::connect(p);
+            let s1 = c.send("GET", "a.test", "/x", &[], None);
+            let r1 = c.read(s1);
+            let s2 = c.send("GET", "a.test", "/x", &[], None);
+            (r1, c.read(s2))
+        })
+        .await;
+        assert_eq!(r1.body, b"hello");
+        assert_eq!(r2.body, b"hello");
+        assert!(r2.headers.iter().any(|(n, _)| n == "age"), "{:?}", r2.headers);
+        assert_eq!(b.seen.borrow().len(), 1);
+    });
+}

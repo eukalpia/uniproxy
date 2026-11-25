@@ -132,6 +132,8 @@ HTTP-listener должен быть доступен из интернета н�
 | `acls` | нет | именованные ACL в синтаксисе HAProxy: `имя: "criterion [flags] [patterns]"` |
 | `http_request` | нет | список правил `http-request` в синтаксисе HAProxy (выполняются до правил маршрута) |
 | `http_response` | нет | список правил `http-response` (выполняются после правил маршрута) |
+| `compress` | выключено | `on`, `off` или блок `{algorithms, types, min_size, level}`, см. ниже |
+| `cache` | выключен | блок `{size, max_object, max_age, vary}`, см. ниже |
 
 Сайт должен содержать ровно одно из `to` и `routes`. Пустой `routes` — ошибка.
 
@@ -196,6 +198,43 @@ sites:
 `"set-header X-Real-IP %[src]"`, `"redirect scheme https code 301 if !{ ssl_fc }"`. Порядок:
 правила сайта, затем маршрута для запроса; маршрута, затем сайта для ответа. Ошибка в правиле
 сообщается с файлом и строкой. Поддерживаемые действия и выборки — `docs/parity.md`.
+
+**Сжатие (`compress`).** `compress: on` сжимает ответы brotli или gzip — что клиент принимает
+(`Accept-Encoding` с q-значениями), в порядке `algorithms` (по умолчанию `[br, gzip]`). Сжимаются
+только текстовые типы (`text/*`, JSON, JavaScript, XML, SVG, wasm; `types` задаёт свой список),
+тела от `min_size` (1k), ответы 200–203 без `Content-Encoding` и без `Cache-Control: no-transform`.
+Ответ уходит chunked, добавляется `Vary: Accept-Encoding`, сильный `ETag` становится слабым.
+`level` — 1–11 (gzip до 9), по умолчанию 4 для обоих: дальше выигрыш 3–4% за двойной CPU.
+Одновременно сжимается не больше `limits.max_compressions` ответов (256; у каждого ~300 КиБ
+состояния) — сверх лимита ответ идёт без сжатия. Не включайте сжатие для ответов, где секрет
+отражается рядом с данными злоумышленника (BREACH).
+
+```yaml
+sites:
+  example.com:
+    to: app:8080
+    compress: on
+  api.example.com:
+    to: api:8080
+    compress: { algorithms: [gzip], types: [application/json], min_size: 4k }
+```
+
+**Кеш (`cache`).** Кеширует ответы на GET/HEAD по RFC 9111, как секция `cache` HAProxy:
+`size` — объём на поток (обязателен), `max_object` — наибольший ответ (по умолчанию `size/256`,
+не больше `size/2`), `max_age` — предел свежести (60s), `vary` — учитывать `Vary` по
+`Accept-Encoding`, `Referer`, `Origin` (по умолчанию `true`; иначе ответы с `Vary` не кешируются).
+Не кешируются: ответы с `Set-Cookie`, `no-store`, `private`, запросы с `Authorization` (если ответ
+не `public`/`s-maxage`), запросы с телом. Ключ — схема, хост маршрута, путь и запрос. Отвечает
+`304` на `If-None-Match`/`If-Modified-Since`. Успешный POST/PUT/DELETE/PATCH удаляет URL из кеша.
+Сжатые варианты хранятся отдельно (по `Accept-Encoding`).
+
+```yaml
+sites:
+  static.example.com:
+    to: files:8080
+    cache: { size: 256m, max_object: 4m, max_age: 10m }
+    compress: on
+```
 
 `http: redirect` (по умолчанию): если у сайта есть HTTPS (сертификат из файла или ACME), запросы
 по обычному HTTP получают `308` на `https://` с тем же путём и запросом, как в Caddy. Проверки
@@ -372,6 +411,9 @@ config.yaml:12:5: неизвестный ключ "helth" — может быт�
 | `log.format` | `default` |
 | `limits.max_header` | `16k` |
 | `limits.max_body` | нет ограничения |
+| `limits.max_compressions` | `256` |
+| `site.compress` | выключено |
+| `site.cache` | выключен |
 | `site.tls` | `auto` |
 | `site.rate_limit` | нет |
 | `route.path` | `/*` |

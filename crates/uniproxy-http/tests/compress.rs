@@ -1,0 +1,122 @@
+//! `compress:` on a site: negotiation, framing, and both HTTP versions.
+
+mod support;
+
+use std::io::{Read, Write};
+
+use support::*;
+use uniproxy_http::HttpOptions;
+use uniproxy_rt as rt;
+
+fn page() -> Vec<u8> {
+    (0..400).flat_map(|i| format!("<p>line {i} of a compressible page</p>\n").into_bytes()).collect()
+}
+
+fn html(body: &[u8]) -> Vec<u8> {
+    let mut r = format!("HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\netag: \"v1\"\r\ncontent-length: {}\r\n\r\n", body.len())
+        .into_bytes();
+    r.extend_from_slice(body);
+    r
+}
+
+fn gunzip(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(b).read_to_end(&mut out).expect("valid gzip");
+    out
+}
+
+fn unbrotli(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    brotli::Decompressor::new(b, 4096).read_to_end(&mut out).expect("valid brotli");
+    out
+}
+
+fn get(p: std::net::SocketAddr, path: &str, ae: Option<&str>) -> Resp {
+    let ae = ae.map(|v| format!("Accept-Encoding: {v}\r\n")).unwrap_or_default();
+    one(p, format!("GET {path} HTTP/1.1\r\nHost: a.test\r\n{ae}\r\n").as_bytes()).unwrap()
+}
+
+#[test]
+fn negotiated_coding_is_applied_and_framing_is_chunked() {
+    rt::block_on(async {
+        let b = backend(|s| {
+            let path = s.head.split(' ').nth(1).unwrap().to_string();
+            match path.as_str() {
+                "/small" => html(b"tiny"),
+                "/png" => {
+                    let body = vec![7u8; 5000];
+                    let mut r = format!("HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: {}\r\n\r\n", body.len()).into_bytes();
+                    r.extend_from_slice(&body);
+                    r
+                }
+                "/chunked" => {
+                    let mut r = b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n".to_vec();
+                    for part in page().chunks(1000) {
+                        r.extend_from_slice(format!("{:x}\r\n", part.len()).as_bytes());
+                        r.extend_from_slice(part);
+                        r.extend_from_slice(b"\r\n");
+                    }
+                    r.extend_from_slice(b"0\r\n\r\n");
+                    r
+                }
+                _ => html(&page()),
+            }
+        });
+        let p = proxy(&format!("sites:\n  a.test:\n    to: [\"{}\"]\n    compress: on\n", b.addr), HttpOptions::default());
+        let (gz, br, plain, small, png, chunked) = client(move || {
+            (
+                get(p, "/", Some("gzip")),
+                get(p, "/", Some("gzip, br")),
+                get(p, "/", None),
+                get(p, "/small", Some("gzip")),
+                get(p, "/png", Some("gzip")),
+                get(p, "/chunked", Some("gzip;q=1, br;q=0")),
+            )
+        })
+        .await;
+        assert_eq!(gz.header("content-encoding").as_deref(), Some("gzip"));
+        assert_eq!(gz.header("transfer-encoding").as_deref(), Some("chunked"));
+        assert_eq!(gz.header("content-length"), None);
+        assert_eq!(gz.header("vary").as_deref(), Some("Accept-Encoding"));
+        assert_eq!(gz.header("etag").as_deref(), Some("W/\"v1\""), "a strong ETag is weakened");
+        assert_eq!(gunzip(&gz.body), page());
+        assert!(gz.body.len() < page().len() / 3);
+
+        assert_eq!(br.header("content-encoding").as_deref(), Some("br"), "server preference: br first");
+        assert_eq!(unbrotli(&br.body), page());
+
+        assert_eq!(plain.header("content-encoding"), None);
+        assert_eq!(plain.header("content-length").as_deref(), Some(page().len().to_string().as_str()));
+        assert_eq!(plain.body, page());
+
+        assert_eq!(small.header("content-encoding"), None, "below min_size");
+        assert_eq!(png.header("content-encoding"), None, "images are not compressed");
+        assert_eq!(png.body.len(), 5000);
+
+        assert_eq!(chunked.header("content-encoding").as_deref(), Some("gzip"), "br;q=0 refused");
+        assert_eq!(gunzip(&chunked.body), page());
+    });
+}
+
+#[test]
+fn keep_alive_continues_after_a_compressed_response() {
+    rt::block_on(async {
+        let b = backend(|_| html(&page()));
+        let p = proxy(&format!("sites:\n  a.test:\n    to: [\"{}\"]\n    compress: {{ algorithms: [gzip] }}\n", b.addr), HttpOptions::default());
+        let bodies = client(move || {
+            let mut s = connect(p);
+            let mut pending = Vec::new();
+            (0..3)
+                .map(|_| {
+                    s.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\nAccept-Encoding: gzip\r\n\r\n").unwrap();
+                    read_resp(&mut s, &mut pending, false).unwrap().body
+                })
+                .collect::<Vec<_>>()
+        })
+        .await;
+        for body in bodies {
+            assert_eq!(gunzip(&body), page());
+        }
+        assert_eq!(b.connections.get(), 1);
+    });
+}

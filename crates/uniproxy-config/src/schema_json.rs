@@ -79,7 +79,9 @@ fn schema() -> Value {
             }), &[]),
             "limits": object(json!({
                 "max_header": { "$ref": "#/$defs/size", "description": "По умолчанию 16k." },
-                "max_body": { "$ref": "#/$defs/size", "description": "Без ограничения, если не задано." }
+                "max_body": { "$ref": "#/$defs/size", "description": "Без ограничения, если не задано." },
+                "max_connections": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Клиентских HTTP/HTTPS-соединений на процесс. По умолчанию 100000." },
+                "max_compressions": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Одновременно сжимаемых ответов на процесс. По умолчанию 256." }
             }), &[]),
             "site": {
                 "type": "object",
@@ -93,6 +95,24 @@ fn schema() -> Value {
                     "balance": { "$ref": "#/$defs/balance", "description": "Только вместе с to. По умолчанию round-robin." },
                     "health": { "$ref": "#/$defs/health", "description": "Только вместе с to." },
                     "timeouts": { "$ref": "#/$defs/httpTimeouts", "description": "Только вместе с to." },
+                    "compress": {
+                        "description": "Сжатие ответов. По умолчанию выключено.",
+                        "anyOf": [
+                            { "enum": ["on", "off"] },
+                            object(json!({
+                                "algorithms": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["br", "gzip", "deflate"] } },
+                                "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[^/;\\s]+/[^/;\\s]+$" } },
+                                "min_size": { "$ref": "#/$defs/size" },
+                                "level": { "type": "integer", "minimum": 1, "maximum": 11 }
+                            }), &[])
+                        ]
+                    },
+                    "cache": object(json!({
+                        "size": { "$ref": "#/$defs/size", "description": "Объём кеша на поток." },
+                        "max_object": { "$ref": "#/$defs/size", "description": "По умолчанию size/256, не больше size/2." },
+                        "max_age": { "$ref": "#/$defs/duration", "description": "По умолчанию 60s." },
+                        "vary": { "type": "boolean", "default": true }
+                    }), &["size"]),
                     "routes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/route" } },
                     "tls": {
                         "description": "auto (по умолчанию), off или блок с cert и key.",

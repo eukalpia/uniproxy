@@ -25,6 +25,7 @@ pub fn config(sites: Vec<Site>) -> Config {
             max_header: ByteSize(16 * 1024),
             max_body: None,
             max_connections: 100_000,
+            max_compressions: 256,
         },
         sites,
         tcp: Vec::new(),
@@ -42,6 +43,8 @@ pub fn site(host: &str, routes: Vec<Route>) -> Site {
         acls: Vec::new(),
         http_request: Vec::new(),
         http_response: Vec::new(),
+        compress: None,
+        cache: None,
     }
 }
 

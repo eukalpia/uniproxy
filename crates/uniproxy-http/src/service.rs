@@ -41,6 +41,8 @@ pub struct HttpOptions {
     /// Directory of the config file: relative `-f` pattern files and `file` replies resolve
     /// against it.
     pub config_dir: Option<std::path::PathBuf>,
+    /// Responses compressed at once in the process (`limits.max_compressions`).
+    pub max_compressions: u32,
     /// Client connections per process (HTTP and HTTPS together, split evenly over threads).
     /// Beyond it new connections are accepted and closed at once, so descriptors and memory
     /// stay bounded under a flood.
@@ -60,6 +62,7 @@ impl Default for HttpOptions {
             threads: 1,
             max_connections: 100_000,
             config_dir: None,
+            max_compressions: 256,
         }
     }
 }
@@ -72,6 +75,8 @@ pub(crate) enum RouteRt {
         idle: Duration,
         /// How long a request waits for a free server when all are at `max_connections`.
         queue: Duration,
+        /// The site's compression policy, when it compresses.
+        compress: Option<Arc<uniproxy_compress::Policy>>,
         health: Option<CheckParams>,
     },
     Redirect { to: String, code: u16 },
@@ -101,6 +106,26 @@ fn compile_rules(
             errors.extend(es.iter().map(|e| format!("{}: {}", e.pos, e.message)));
             uniproxy_rules::RuleSet::parse(&[], acls, phase).expect("empty rule set")
         }
+    }
+}
+
+fn policy_of(c: &uniproxy_config::model::Compress) -> uniproxy_compress::Policy {
+    use uniproxy_compress::Algo;
+    use uniproxy_config::model::CompressAlgo;
+    uniproxy_compress::Policy {
+        algorithms: c
+            .algorithms
+            .iter()
+            .map(|a| match a {
+                CompressAlgo::Brotli => Algo::Brotli,
+                CompressAlgo::Gzip => Algo::Gzip,
+                CompressAlgo::Deflate => Algo::Deflate,
+            })
+            .collect(),
+        content_types: c.types.clone(),
+        min_size: c.min_size.0,
+        level: c.level,
+        ..uniproxy_compress::Policy::default()
     }
 }
 
@@ -143,6 +168,8 @@ pub struct HttpService {
     pub(crate) https_port: Option<u16>,
     /// Per site: ACLs and `http_request` / `http_response` rules.
     pub(crate) site_rules: Vec<SiteRules>,
+    /// Per site: response cache settings (each thread builds its own cache from them).
+    pub(crate) site_caches: Vec<Option<uniproxy_cache::CacheConfig>>,
     /// Per route: (`http_request`, `http_response`) rules.
     pub(crate) route_rules: Vec<(uniproxy_rules::RuleSet, uniproxy_rules::RuleSet)>,
 }
@@ -180,6 +207,7 @@ impl HttpService {
                     RouteRt::Proxy {
                         pool: Pool::with_limits(servers, algo),
                         queue: p.timeouts.queue,
+                        compress: router.site_config(router.site_of(id)).compress.as_ref().map(|c| Arc::new(policy_of(c))),
                         connect: p.timeouts.connect,
                         request: p.timeouts.request,
                         idle: p.timeouts.idle,
@@ -191,6 +219,7 @@ impl HttpService {
         opts.max_head = (config.limits.max_header.0 as usize).max(1024);
         opts.max_body = config.limits.max_body.map(|b| b.0);
         opts.max_connections = config.limits.max_connections;
+        opts.max_compressions = config.limits.max_compressions;
         let limits = Limits { max_head_bytes: opts.max_head, ..Limits::default() };
         let rate_limits = config
             .sites
@@ -257,6 +286,26 @@ impl HttpService {
             let resp = compile_rules(&r.http_response, acls, Phase::Response, &mut errors);
             route_rules.push((req, resp));
         }
+        let site_caches: Vec<Option<uniproxy_cache::CacheConfig>> = config
+            .sites
+            .iter()
+            .map(|site| {
+                site.cache.as_ref().map(|c| uniproxy_cache::CacheConfig {
+                    total_max_size: c.size.0 as usize,
+                    max_object_size: c.max_object.0 as usize,
+                    max_age: c.max_age.as_secs().max(1),
+                    process_vary: c.vary,
+                    ..uniproxy_cache::CacheConfig::new(c.size.0 as usize)
+                })
+            })
+            .collect();
+        for (site, c) in config.sites.iter().zip(&site_caches) {
+            if let Some(c) = c
+                && let Err(e) = c.validate()
+            {
+                errors.push(format!("site {}: cache: {e}", site.host));
+            }
+        }
         if !errors.is_empty() {
             return Err(errors.join("\n"));
         }
@@ -276,6 +325,7 @@ impl HttpService {
             https_sites: Vec::new(),
             https_port: None,
             site_rules,
+            site_caches,
             route_rules,
         })
     }
@@ -344,6 +394,8 @@ pub struct Worker {
     pub(crate) live: std::cell::Cell<u32>,
     pub(crate) max_live: u32,
     pub(crate) thread_index: usize,
+    /// Per site: this thread's response cache.
+    pub(crate) caches: Vec<Option<uniproxy_cache::Cache>>,
 }
 
 impl Worker {
@@ -360,6 +412,11 @@ impl Worker {
         let idle = IdlePool::new(svc.opts.max_idle_per_server, Duration::from_secs(30));
         let stats = svc.stats.thread(thread_index).expect("one HTTP worker per thread index");
         let max_live = svc.opts.max_connections.div_ceil(svc.opts.threads.max(1) as u32).max(1);
-        Worker { svc, pickers, idle, log, stats, live: std::cell::Cell::new(0), max_live, thread_index }
+        let caches = svc
+            .site_caches
+            .iter()
+            .map(|c| c.and_then(|c| uniproxy_cache::Cache::new(c).ok()))
+            .collect();
+        Worker { svc, pickers, idle, log, stats, live: std::cell::Cell::new(0), max_live, thread_index, caches }
     }
 }

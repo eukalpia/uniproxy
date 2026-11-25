@@ -278,6 +278,8 @@ fn http_frontend(
                 acls: Vec::new(),
                 http_request: Vec::new(),
                 http_response: Vec::new(),
+                compress: None,
+                cache: None,
             },
             *host_line,
         ));

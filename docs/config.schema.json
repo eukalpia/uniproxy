@@ -166,6 +166,18 @@
           "$ref": "#/$defs/size",
           "description": "Без ограничения, если не задано."
         },
+        "max_compressions": {
+          "description": "Одновременно сжимаемых ответов на процесс. По умолчанию 256.",
+          "maximum": 10000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_connections": {
+          "description": "Клиентских HTTP/HTTPS-соединений на процесс. По умолчанию 100000.",
+          "maximum": 10000000,
+          "minimum": 1,
+          "type": "integer"
+        },
         "max_header": {
           "$ref": "#/$defs/size",
           "description": "По умолчанию 16k."
@@ -354,6 +366,77 @@
         "balance": {
           "$ref": "#/$defs/balance",
           "description": "Только вместе с to. По умолчанию round-robin."
+        },
+        "cache": {
+          "additionalProperties": false,
+          "properties": {
+            "max_age": {
+              "$ref": "#/$defs/duration",
+              "description": "По умолчанию 60s."
+            },
+            "max_object": {
+              "$ref": "#/$defs/size",
+              "description": "По умолчанию size/256, не больше size/2."
+            },
+            "size": {
+              "$ref": "#/$defs/size",
+              "description": "Объём кеша на поток."
+            },
+            "vary": {
+              "default": true,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "size"
+          ],
+          "type": "object"
+        },
+        "compress": {
+          "anyOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "algorithms": {
+                  "items": {
+                    "enum": [
+                      "br",
+                      "gzip",
+                      "deflate"
+                    ]
+                  },
+                  "minItems": 1,
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "level": {
+                  "maximum": 11,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "min_size": {
+                  "$ref": "#/$defs/size"
+                },
+                "types": {
+                  "items": {
+                    "pattern": "^[^/;\\s]+/[^/;\\s]+$",
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [],
+              "type": "object"
+            }
+          ],
+          "description": "Сжатие ответов. По умолчанию выключено."
         },
         "health": {
           "$ref": "#/$defs/health",

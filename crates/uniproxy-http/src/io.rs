@@ -4,7 +4,7 @@ use std::io;
 use std::time::Duration;
 
 use uniproxy_buf::Buf;
-use uniproxy_h1::{ChunkedDecoder, H1Error, Limits};
+use uniproxy_h1::{BodyKind, ChunkedDecoder, H1Error, Limits};
 use uniproxy_rt::{self as rt, AsyncStream};
 
 /// Why reading a head stopped without one.
@@ -128,7 +128,13 @@ pub enum BodyError {
 
 /// Sends the first `n` bytes of `buf` (and advances it). Copies only when `n` is less
 /// than what `buf` holds; the common case moves the whole buffer.
-async fn send_prefix<T: AsyncStream>(to: &T, buf: &mut Option<Buf>, n: usize) -> Result<(), BodyError> {
+/// Sees every body byte forwarded to the client (unframed), e.g. to store it in the cache.
+pub type Tap<'a> = Option<&'a mut dyn FnMut(&[u8])>;
+
+async fn send_prefix<T: AsyncStream>(to: &T, buf: &mut Option<Buf>, n: usize, tap: &mut Tap<'_>) -> Result<(), BodyError> {
+    if let Some(t) = tap {
+        t(&buf.as_ref().expect("buffer").as_slice()[..n]);
+    }
     if n == 0 {
         return Ok(());
     }
@@ -175,6 +181,7 @@ pub async fn forward_length<F: AsyncStream, T: AsyncStream>(
     buf: &mut Option<Buf>,
     mut len: u64,
     idle: Duration,
+    mut tap: Tap<'_>,
 ) -> Result<u64, BodyError> {
     let total = len;
     while len > 0 {
@@ -188,7 +195,7 @@ pub async fn forward_length<F: AsyncStream, T: AsyncStream>(
             }
         }
         let n = have.min(len) as usize;
-        send_prefix(to, buf, n).await?;
+        send_prefix(to, buf, n, &mut tap).await?;
         len -= n as u64;
     }
     Ok(total)
@@ -206,6 +213,7 @@ pub async fn forward_chunked<F: AsyncStream, T: AsyncStream>(
     limits: &Limits,
     max_body: Option<u64>,
     idle: Duration,
+    mut tap: Tap<'_>,
 ) -> Result<u64, BodyError> {
     let mut dec = ChunkedDecoder::new(*limits);
     let mut body = 0u64;
@@ -223,6 +231,9 @@ pub async fn forward_chunked<F: AsyncStream, T: AsyncStream>(
                     && r.end > r.start
                 {
                     let chunk = &data[consumed + r.start..consumed + r.end];
+                    if let Some(t) = &mut tap {
+                        t(chunk);
+                    }
                     out.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
                     out.extend_from_slice(chunk);
                     out.extend_from_slice(b"\r\n");
@@ -261,6 +272,107 @@ pub async fn forward_chunked<F: AsyncStream, T: AsyncStream>(
     }
 }
 
+/// Forwards a response body in its original framing (`body`) through `enc`, written to
+/// `to` chunked. Streaming bodies (chunked, until-close) are flushed after every read so a
+/// slow stream is not held back by the compressor; a body of known length is not.
+#[allow(clippy::too_many_arguments)]
+pub async fn forward_encoded<F: AsyncStream, T: AsyncStream>(
+    from: &F,
+    to: &T,
+    buf: &mut Option<Buf>,
+    body: BodyKind,
+    limits: &Limits,
+    enc: &mut uniproxy_compress::Encoder,
+    idle: Duration,
+    mut tap: Tap<'_>,
+) -> Result<u64, BodyError> {
+    let mut dec = ChunkedDecoder::new(*limits);
+    let mut left = match body {
+        BodyKind::Length(n) => n,
+        _ => 0,
+    };
+    let streaming = matches!(body, BodyKind::Chunked | BodyKind::UntilClose);
+    let mut sent = 0u64;
+    let mut eof = false;
+    loop {
+        let mut coded = Vec::new();
+        let mut done = matches!(body, BodyKind::None) || (body == BodyKind::UntilClose && eof);
+        {
+            let b = buf.as_mut().expect("buffer");
+            let data = b.as_slice();
+            let consumed = match body {
+                BodyKind::Length(_) => {
+                    let n = (data.len() as u64).min(left) as usize;
+                    enc.encode(&data[..n], &mut coded).map_err(|_| BodyError::Sink)?;
+                    left -= n as u64;
+                    done = left == 0;
+                    n
+                }
+                BodyKind::UntilClose => {
+                    enc.encode(data, &mut coded).map_err(|_| BodyError::Sink)?;
+                    data.len()
+                }
+                BodyKind::Chunked => {
+                    let mut consumed = 0usize;
+                    while consumed < data.len() {
+                        let d = dec.decode(&data[consumed..]).map_err(BodyError::Framing)?;
+                        if let Some(r) = &d.data
+                            && r.end > r.start
+                        {
+                            enc.encode(&data[consumed + r.start..consumed + r.end], &mut coded)
+                                .map_err(|_| BodyError::Sink)?;
+                        }
+                        consumed += d.consumed;
+                        if d.done {
+                            done = true;
+                            break;
+                        }
+                        if d.consumed == 0 {
+                            break;
+                        }
+                    }
+                    consumed
+                }
+                BodyKind::None => 0,
+            };
+            b.advance(consumed);
+        }
+        if done {
+            enc.finish(&mut coded).map_err(|_| BodyError::Sink)?;
+        } else if streaming {
+            enc.flush(&mut coded).map_err(|_| BodyError::Sink)?;
+        }
+        let mut out = Vec::with_capacity(coded.len() + 16);
+        if let Some(t) = &mut tap
+            && !coded.is_empty()
+        {
+            t(&coded);
+        }
+        if !coded.is_empty() {
+            out.extend_from_slice(format!("{:x}\r\n", coded.len()).as_bytes());
+            out.extend_from_slice(&coded);
+            out.extend_from_slice(b"\r\n");
+        }
+        if done {
+            out.extend_from_slice(b"0\r\n\r\n");
+        }
+        if !out.is_empty() {
+            sent += out.len() as u64;
+            to.send_all(Buf::from_vec(out)).await.0.map_err(|_| BodyError::Sink)?;
+        }
+        if done {
+            return Ok(sent);
+        }
+        match rt::timeout(idle, fill(from, buf)).await {
+            Err(_) => return Err(BodyError::Timeout),
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) if body == BodyKind::UntilClose => eof = true,
+            Ok(Ok(false)) => return Err(BodyError::Source),
+            Ok(Err(e)) => return Err(e),
+        }
+    }
+}
+
 /// Checks the chunked bytes already buffered (usually the whole body of a small request)
 /// before any server is contacted, so malformed framing is answered with 400 without
 /// bothering a server — what HAProxy does by parsing its buffer first.
@@ -284,12 +396,13 @@ pub async fn forward_until_close<F: AsyncStream, T: AsyncStream>(
     to: &T,
     buf: &mut Option<Buf>,
     idle: Duration,
+    mut tap: Tap<'_>,
 ) -> Result<u64, BodyError> {
     let mut sent = 0u64;
     loop {
         let have = buf.as_ref().expect("buffer").len();
         if have > 0 {
-            send_prefix(to, buf, have).await?;
+            send_prefix(to, buf, have, &mut tap).await?;
             sent += have as u64;
         }
         match rt::timeout(idle, fill(from, buf)).await {

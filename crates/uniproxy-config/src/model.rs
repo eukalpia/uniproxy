@@ -71,6 +71,9 @@ pub struct Limits {
     pub max_body: Option<ByteSize>,
     /// Одновременных клиентских HTTP/HTTPS-соединений на процесс. По умолчанию 100 000.
     pub max_connections: u32,
+    /// Одновременно сжимаемых ответов на процесс (у каждого ~300 КиБ состояния). Сверх —
+    /// ответ уходит без сжатия. По умолчанию 256.
+    pub max_compressions: u32,
 }
 
 /// Размер в байтах (`16k` = 16·1024).
@@ -98,6 +101,43 @@ pub struct Site {
     pub http_request: Vec<RuleText>,
     /// Правила `http-response` сайта, после правил маршрута.
     pub http_response: Vec<RuleText>,
+    /// Сжатие ответов. `None` — выключено (по умолчанию).
+    pub compress: Option<Compress>,
+    /// Кеш ответов. `None` — выключен (по умолчанию).
+    pub cache: Option<SiteCache>,
+}
+
+/// Сжатие ответов (`compress: on` или блок).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Compress {
+    /// В порядке предпочтения. По умолчанию `[br, gzip]`.
+    pub algorithms: Vec<CompressAlgo>,
+    /// Типы содержимого (`text/*`, `application/json`). Пусто — список по умолчанию.
+    pub types: Vec<String>,
+    /// Ответы короче не сжимаются. По умолчанию 1k.
+    pub min_size: ByteSize,
+    /// Уровень сжатия. `None` — по умолчанию для алгоритма (gzip 4, br 4).
+    pub level: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompressAlgo {
+    Brotli,
+    Gzip,
+    Deflate,
+}
+
+/// Кеш ответов сайта (HAProxy `cache`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteCache {
+    /// Объём на поток. Обязателен.
+    pub size: ByteSize,
+    /// Наибольший кешируемый ответ. По умолчанию `size / 256`, не больше `size / 2`.
+    pub max_object: ByteSize,
+    /// Наибольший срок хранения. По умолчанию 60s.
+    pub max_age: Duration,
+    /// Учитывать `Vary` (Accept-Encoding, Referer, Origin). По умолчанию `true`.
+    pub vary: bool,
 }
 
 /// Строка правила в синтаксисе HAProxy и её место в файле (для сообщений об ошибках).

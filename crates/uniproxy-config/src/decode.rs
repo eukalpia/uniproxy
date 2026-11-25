@@ -20,10 +20,12 @@ const ROOT_KEYS: &[&str] = &["listen", "tls", "log", "limits", "sites", "tcp"];
 const LISTEN_KEYS: &[&str] = &["http", "https", "admin"];
 const TLS_GLOBAL_KEYS: &[&str] = &["acme_email", "acme_ca", "storage"];
 const LOG_KEYS: &[&str] = &["access", "format"];
-const LIMITS_KEYS: &[&str] = &["max_header", "max_body", "max_connections"];
+const LIMITS_KEYS: &[&str] = &["max_header", "max_body", "max_connections", "max_compressions"];
+const COMPRESS_KEYS: &[&str] = &["algorithms", "types", "min_size", "level"];
+const CACHE_KEYS: &[&str] = &["size", "max_object", "max_age", "vary"];
 const SITE_KEYS: &[&str] = &[
     "to", "balance", "health", "timeouts", "routes", "tls", "rate_limit", "http", "response_headers", "acls",
-    "http_request", "http_response",
+    "http_request", "http_response", "compress", "cache",
 ];
 const ROUTE_KEYS: &[&str] = &[
     "path", "methods", "header", "query", "to", "redirect", "balance", "health", "timeouts",
@@ -386,6 +388,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
             max_header: ByteSize(16 * 1024),
             max_body: None,
             max_connections: 100_000,
+            max_compressions: 256,
         }),
     };
 
@@ -604,7 +607,12 @@ fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         Some(e) => typed(d, &e.value, value::parse_max_connections),
         None => Some(100_000),
     };
+    let max_compressions = match get(entries, "max_compressions") {
+        Some(e) => typed(d, &e.value, value::parse_max_connections),
+        None => Some(256),
+    };
     Some(Limits {
+        max_compressions: max_compressions?,
         max_connections: max_connections?,
         max_header: max_header?,
         max_body: max_body?,
@@ -737,7 +745,17 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option
         (None, Some(r)) => decode_routes(d, &r.value),
         _ => None,
     };
+    let compress = match get(entries, "compress") {
+        Some(e) => decode_compress(d, &e.value),
+        None => Some(None),
+    };
+    let cache = match get(entries, "cache") {
+        Some(e) => decode_cache(d, &e.value).map(Some),
+        None => Some(None),
+    };
     Some(Site {
+        compress: compress?,
+        cache: cache?,
         host,
         tls: tls?,
         rate_limit: rate_limit?,
@@ -748,6 +766,142 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option
         http_request: site_req?,
         http_response: site_resp?,
     })
+}
+
+fn default_compress() -> Compress {
+    Compress {
+        algorithms: vec![CompressAlgo::Brotli, CompressAlgo::Gzip],
+        types: Vec::new(),
+        min_size: ByteSize(1024),
+        level: None,
+    }
+}
+
+/// `compress: on | off | {algorithms, types, min_size, level}`.
+fn decode_compress(d: &mut Diags, node: &Node) -> Option<Option<Compress>> {
+    match &node.kind {
+        Kind::Scalar { text, .. } if text == "on" => Some(Some(default_compress())),
+        Kind::Scalar { text, .. } if text == "off" => Some(None),
+        Kind::Map(_) => {
+            let entries = fields(d, node, COMPRESS_KEYS)?;
+            let mut c = default_compress();
+            let mut ok = true;
+            if let Some(e) = get(entries, "algorithms") {
+                match string_list(d, &e.value, "algorithms") {
+                    Some(list) => {
+                        c.algorithms.clear();
+                        for (name, pos) in list {
+                            let a = match name.as_str() {
+                                "br" => CompressAlgo::Brotli,
+                                "gzip" => CompressAlgo::Gzip,
+                                "deflate" => CompressAlgo::Deflate,
+                                other => {
+                                    d.err(pos, format!("неизвестный алгоритм \"{other}\""), Some("допустимо: br, gzip, deflate".into()));
+                                    ok = false;
+                                    continue;
+                                }
+                            };
+                            if c.algorithms.contains(&a) {
+                                d.err(pos, format!("алгоритм \"{name}\" указан дважды"), None);
+                                ok = false;
+                            }
+                            c.algorithms.push(a);
+                        }
+                    }
+                    None => ok = false,
+                }
+            }
+            if let Some(e) = get(entries, "types") {
+                match string_list(d, &e.value, "types") {
+                    Some(list) => {
+                        for (t, pos) in list {
+                            let valid = t.split_once('/').is_some_and(|(a, b)| {
+                                !a.is_empty() && !b.is_empty() && t.bytes().all(|c| c.is_ascii_graphic() && c != b';')
+                            });
+                            if valid {
+                                c.types.push(t.to_ascii_lowercase());
+                            } else {
+                                d.err(pos, format!("неверный тип содержимого \"{t}\""), Some("вида text/html, text/* или application/json".into()));
+                                ok = false;
+                            }
+                        }
+                    }
+                    None => ok = false,
+                }
+            }
+            if let Some(e) = get(entries, "min_size") {
+                match typed(d, &e.value, value::parse_size) {
+                    Some(v) => c.min_size = v,
+                    None => ok = false,
+                }
+            }
+            if let Some(e) = get(entries, "level") {
+                match plain_typed(d, &e.value, "ожидалось целое число", parse_count) {
+                    Some(v) if (1..=11).contains(&v) => c.level = Some(v as u32),
+                    Some(_) => {
+                        d.err(e.value.pos, "level должен быть от 1 до 11", Some("gzip/deflate: 1–9, br: 1–11; больше — ограничивается".into()));
+                        ok = false;
+                    }
+                    None => ok = false,
+                }
+            }
+            ok.then_some(Some(c))
+        }
+        Kind::Invalid => None,
+        _ => {
+            d.err(node.pos, "ожидалось on, off или блок", Some("например compress: on".into()));
+            None
+        }
+    }
+}
+
+/// `cache: { size, max_object, max_age, vary }`.
+fn decode_cache(d: &mut Diags, node: &Node) -> Option<SiteCache> {
+    let entries = fields(d, node, CACHE_KEYS)?;
+    let size = required(d, entries, node.pos, "size").and_then(|n| typed(d, n, value::parse_size));
+    let max_object = match get(entries, "max_object") {
+        Some(e) => typed(d, &e.value, value::parse_size).map(Some),
+        None => Some(None),
+    };
+    let max_age = match get(entries, "max_age") {
+        Some(e) => typed(d, &e.value, value::parse_duration),
+        None => Some(Duration::from_secs(60)),
+    };
+    let vary = match get(entries, "vary") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(true),
+    };
+    let size = size?;
+    let max_object = match max_object? {
+        Some(m) if m.0 > size.0 / 2 => {
+            d.err(node.pos, "max_object не может быть больше половины size", None);
+            return None;
+        }
+        Some(m) => m,
+        None => ByteSize((size.0 / 256).max(1)),
+    };
+    Some(SiteCache { size, max_object, max_age: max_age?, vary: vary? })
+}
+
+/// A list of plain strings, with their positions.
+fn string_list(d: &mut Diags, node: &Node, what: &str) -> Option<Vec<(String, Pos)>> {
+    let items = match &node.kind {
+        Kind::Seq(items) => items,
+        Kind::Invalid => return None,
+        _ => {
+            d.err(node.pos, LIST_MSG, None);
+            return None;
+        }
+    };
+    if items.is_empty() {
+        d.err(node.pos, format!("список {what} пуст"), None);
+        return None;
+    }
+    let mut out = Vec::new();
+    for item in items {
+        out.push((text(d, item)?.to_string(), item.pos));
+    }
+    Some(out)
 }
 
 fn decode_tls(d: &mut Diags, node: &Node) -> Option<TlsMode> {

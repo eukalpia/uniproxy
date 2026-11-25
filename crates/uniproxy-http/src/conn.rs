@@ -143,6 +143,14 @@ pub(crate) struct Plan {
     pub(crate) client_close: bool,
     pub(crate) expect_continue: bool,
     pub(crate) upgrade: bool,
+    /// Site index (for its per-thread cache).
+    pub(crate) cache_site: usize,
+    /// A cache miss that may be stored once the response head is known.
+    pub(crate) cache_ticket: Option<Box<uniproxy_cache::StoreTicket>>,
+    /// An unsafe request to a cached site: invalidate this URL after a 2xx/3xx answer.
+    pub(crate) cache_inval: Option<Box<CacheKey>>,
+    /// Accept-Encoding and friends, kept only when the route compresses.
+    pub(crate) compress: Option<Box<CompressReq>>,
     /// The request as forwarded, kept only when `http_response` rules need it.
     pub(crate) snapshot: Option<Box<ReqSnapshot>>,
 }
@@ -500,6 +508,36 @@ pub(crate) fn decide(
                 return error(400);
             }
             let upgrade = wants_upgrade;
+            // Response cache: answer a hit here; a miss carries a ticket to store the answer.
+            let mut cache_ticket = None;
+            let mut cache_inval = None;
+            if !upgrade
+                && let Some(cache) = w.caches[site.index()].as_ref()
+            {
+                let hdrs: Vec<(&[u8], &[u8])> = fin_req.headers.iter().map(|h| (h.name, h.value)).collect();
+                let key = CacheKey::of(tls.is_some(), host, fin_req.target);
+                let view = uniproxy_cache::RequestView {
+                    method: method_to_bytes(&fin_req.method),
+                    scheme: &key.scheme,
+                    host: &key.host,
+                    target: &key.target,
+                    version_at_least_1_1: fin_req.version == Version::Http11 || proto.h2,
+                    has_body: !matches!(body, BodyKind::None | BodyKind::Length(0)),
+                    headers: &hdrs,
+                };
+                match cache.lookup(&view, unix_now()) {
+                    uniproxy_cache::Lookup::Hit(c) | uniproxy_cache::Lookup::NotModified(c) => {
+                        return Step::Respond { bytes: cached_bytes(&c, client_close), close: client_close };
+                    }
+                    uniproxy_cache::Lookup::Miss(t) => cache_ticket = Some(Box::new(t)),
+                    uniproxy_cache::Lookup::Bypass => {
+                        let safe = matches!(fin_req.method, Method::Get | Method::Head | Method::Options | Method::Trace);
+                        if !safe {
+                            cache_inval = Some(Box::new(key));
+                        }
+                    }
+                }
+            }
             let rules = svc.router.route_config(route);
             let mut head = Vec::with_capacity(512);
             head::request_head(
@@ -528,6 +566,22 @@ pub(crate) fn decide(
                 expect_continue: expects_continue(req.headers),
                 upgrade,
                 snapshot,
+                cache_site: site.index(),
+                cache_ticket,
+                cache_inval,
+                compress: match &svc.routes[route.index()] {
+                    RouteRt::Proxy { compress: Some(_), .. } => Some(Box::new(CompressReq {
+                        accept: fin_req
+                            .headers
+                            .iter()
+                            .filter(|h| h.name.eq_ignore_ascii_case(b"accept-encoding"))
+                            .map(|h| h.value.to_vec())
+                            .collect(),
+                        head: fin_req.method == Method::Head,
+                        http11: fin_req.version == Version::Http11 || proto.h2,
+                    })),
+                    _ => None,
+                },
             })
         }
     }
@@ -887,9 +941,9 @@ async fn proxy<C: AsyncStream>(
 
         // Request body.
         let body = match plan.body {
-            BodyKind::Length(n) => forward_length(client, &server, inbuf, n - sent_body, idle).await.map(drop),
+            BodyKind::Length(n) => forward_length(client, &server, inbuf, n - sent_body, idle, None).await.map(drop),
             BodyKind::Chunked => {
-                forward_chunked(client, &server, inbuf, &w.svc.limits, w.svc.opts.max_body, idle).await.map(drop)
+                forward_chunked(client, &server, inbuf, &w.svc.limits, w.svc.opts.max_body, idle, None).await.map(drop)
             }
             BodyKind::None | BodyKind::UntilClose => Ok(()),
         };
@@ -968,7 +1022,7 @@ async fn proxy<C: AsyncStream>(
         return false;
     }
     let server_close = connection_tokens(resp.headers).close || resp.version == Version::Http10;
-    let close_client = plan.client_close || rbody == BodyKind::UntilClose;
+    let mut close_client = plan.client_close || rbody == BodyKind::UntilClose;
     ex.status = resp.status;
     // http_response rules (not on a protocol switch: the 101 belongs to the upgrade).
     let edited = if switching { RespRules::Unchanged } else { response_rules(w, plan.route, &plan.snapshot, &resp) };
@@ -996,19 +1050,46 @@ async fn proxy<C: AsyncStream>(
             uniproxy_h1::Response { version: resp.version, status: st, reason: &ereason, headers: ehs.as_deref().unwrap_or(resp.headers) }
         }
     };
+    // Compression: the client then gets the coded body chunked, whatever the server's framing.
+    let mut coding = if switching { None } else { compression(w, plan.route, plan.compress.as_deref(), &resp, rbody) };
+    let chs;
+    let resp = match &coding {
+        Some(c) => {
+            chs = c.headers.iter().map(|(n, v)| Header { name: n, value: v }).collect::<Vec<_>>();
+            close_client = plan.client_close;
+            uniproxy_h1::Response { headers: &chs, ..resp }
+        }
+        None => resp,
+    };
+    let client_body = if coding.is_some() { BodyKind::Chunked } else { rbody };
     let mut out = Vec::with_capacity(resp_head_len + 64);
     let route_cfg = w.svc.router.route_config(uniproxy_route::RouteId::from_index(plan.route));
     let site_cfg = w.svc.router.site_config(w.svc.router.site_of(uniproxy_route::RouteId::from_index(plan.route)));
     head::response_head(
         &resp,
-        rbody,
+        client_body,
         close_client,
         switching,
-        keep_length(&resp, rbody),
+        if coding.is_some() { None } else { keep_length(&resp, rbody) },
         &[&site_cfg.response_headers, &route_cfg.response_headers],
         &mut out,
     );
     sbuf.as_mut().expect("buffer").advance(resp_head_len);
+
+    // A cache miss: offer the head as the client will see it; the body is tapped below.
+    let mut writer = match plan.cache_ticket.take() {
+        Some(t) if !switching => head_fields(&out).and_then(|(status, fields)| {
+            let pairs: Vec<(&[u8], &[u8])> = fields.iter().map(|(n, v)| (n.as_slice(), v.as_slice())).collect();
+            t.accept_head(&uniproxy_cache::ResponseView { status, headers: &pairs }, unix_now())
+        }),
+        _ => None,
+    };
+    if let Some(key) = plan.cache_inval.take()
+        && (200..400).contains(&ex.status)
+        && let Some(cache) = w.caches[plan.cache_site].as_ref()
+    {
+        cache.invalidate(&key.view());
+    }
 
     if switching {
         // WebSocket & co: hand both sockets to the byte pipe.
@@ -1028,11 +1109,16 @@ async fn proxy<C: AsyncStream>(
 
     // Body bytes already here go out with the head (one write for small responses).
     let mut remaining = rbody;
-    if let BodyKind::Length(n) = rbody {
+    if let BodyKind::Length(n) = rbody
+        && coding.is_none()
+    {
         let b = sbuf.as_mut().expect("buffer");
         let take = (b.len() as u64).min(n) as usize;
         if take <= 16 * 1024 {
             out.extend_from_slice(&b.as_slice()[..take]);
+            if let Some(wr) = writer.as_mut() {
+                wr.body(&b.as_slice()[..take]);
+            }
             b.advance(take);
             remaining = BodyKind::Length(n - take as u64);
         }
@@ -1042,12 +1128,31 @@ async fn proxy<C: AsyncStream>(
         ex.term = "CD";
         return false;
     }
-    let body = match remaining {
-        BodyKind::None | BodyKind::Length(0) => Ok(0),
-        BodyKind::Length(n) => forward_length(&server, client, &mut sbuf, n, idle).await,
-        BodyKind::Chunked => forward_chunked(&server, client, &mut sbuf, &limits, None, idle).await,
-        BodyKind::UntilClose => forward_until_close(&server, client, &mut sbuf, idle).await,
+    let mut tapf;
+    let tap: crate::io::Tap<'_> = match writer.as_mut() {
+        Some(wr) => {
+            tapf = |d: &[u8]| {
+                wr.body(d);
+            };
+            Some(&mut tapf)
+        }
+        None => None,
     };
+    let body = match (remaining, &mut coding) {
+        (body, Some(c)) => {
+            crate::io::forward_encoded(&server, client, &mut sbuf, body, &limits, &mut c.encoder, idle, tap).await
+        }
+        (BodyKind::None | BodyKind::Length(0), None) => Ok(0),
+        (BodyKind::Length(n), None) => forward_length(&server, client, &mut sbuf, n, idle, tap).await,
+        (BodyKind::Chunked, None) => forward_chunked(&server, client, &mut sbuf, &limits, None, idle, tap).await,
+        (BodyKind::UntilClose, None) => forward_until_close(&server, client, &mut sbuf, idle, tap).await,
+    };
+    if body.is_ok()
+        && let Some(wr) = writer
+    {
+        wr.finish(unix_now()); // a cut response is never stored: the writer is just dropped
+    }
+    drop(coding); // frees the compression slot
     match body {
         Ok(n) => ex.bytes_out += n,
         Err(_) => {
@@ -1063,6 +1168,144 @@ async fn proxy<C: AsyncStream>(
     }
     drop(lease);
     !close_client
+}
+
+/// The primary cache key: scheme, lowercased host without port, target.
+pub(crate) struct CacheKey {
+    scheme: Vec<u8>,
+    host: Vec<u8>,
+    target: Vec<u8>,
+}
+
+impl CacheKey {
+    fn of(tls: bool, host: &[u8], target: &[u8]) -> CacheKey {
+        CacheKey {
+            scheme: if tls { b"https".to_vec() } else { b"http".to_vec() },
+            host: host_without_port(host).to_ascii_lowercase(),
+            target: target.to_vec(),
+        }
+    }
+
+    pub(crate) fn view(&self) -> uniproxy_cache::RequestView<'_> {
+        uniproxy_cache::RequestView {
+            method: b"GET",
+            scheme: &self.scheme,
+            host: &self.host,
+            target: &self.target,
+            version_at_least_1_1: true,
+            has_body: false,
+            headers: &[],
+        }
+    }
+}
+
+pub(crate) fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// A cache hit (or 304) as HTTP/1.1 bytes, with `Age`.
+fn cached_bytes(c: &uniproxy_cache::CachedResponse, close: bool) -> Vec<u8> {
+    let reason = uniproxy_rules::eval::reason_phrase(c.status);
+    let mut out = format!("HTTP/1.1 {} {}\r\n", c.status, if reason.is_empty() { "-" } else { reason }).into_bytes();
+    for h in &c.headers {
+        out.extend_from_slice(&h.name);
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(&h.value);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(format!("age: {}\r\n", c.age).as_bytes());
+    if let Some(b) = &c.body {
+        out.extend_from_slice(format!("content-length: {}\r\n", b.len()).as_bytes());
+    }
+    if close {
+        out.extend_from_slice(b"connection: close\r\n");
+    }
+    out.extend_from_slice(b"\r\n");
+    if let Some(b) = &c.body {
+        out.extend_from_slice(b);
+    }
+    out
+}
+
+/// Headers of a serialized HTTP/1 response head, for the cache.
+type Fields = Vec<(Vec<u8>, Vec<u8>)>;
+
+fn head_fields(head: &[u8]) -> Option<(u16, Fields)> {
+    let mut hs = [Header::default(); 128];
+    match parse_response(head, &uniproxy_h1::Limits { max_head_bytes: head.len().max(1), ..Default::default() }, &mut hs) {
+        Ok(Status::Complete { value, .. }) => {
+            Some((value.status, value.headers.iter().map(|h| (h.name.to_vec(), h.value.to_vec())).collect()))
+        }
+        _ => None,
+    }
+}
+
+/// Responses being compressed right now in the process (each holds a few hundred KiB).
+static ENCODERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A response being compressed: its encoder, the edited header list, and a slot in the
+/// process-wide limit (`limits.max_compressions`), released on drop.
+pub(crate) struct Coding {
+    pub encoder: uniproxy_compress::Encoder,
+    pub headers: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+impl Drop for Coding {
+    fn drop(&mut self) {
+        ENCODERS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// Request facts compression needs at response time (captured only for routes that compress).
+pub(crate) struct CompressReq {
+    accept: Vec<Vec<u8>>,
+    head: bool,
+    http11: bool,
+}
+
+/// Decides whether to compress this response; `None` sends it as it is. Over the process
+/// limit the response goes uncompressed rather than waiting or failing.
+pub(crate) fn compression(
+    w: &Worker,
+    route: usize,
+    req: Option<&CompressReq>,
+    resp: &uniproxy_h1::Response<'_, '_>,
+    body: BodyKind,
+) -> Option<Coding> {
+    use uniproxy_compress::{Header as CHeader, RequestHead, ResponseHead};
+    let req = req?;
+    let RouteRt::Proxy { compress: Some(policy), .. } = &w.svc.routes[route] else { return None };
+    if matches!(body, BodyKind::None) {
+        return None;
+    }
+    let rh: Vec<CHeader<'_>> = req.accept.iter().map(|v| CHeader::new(b"accept-encoding", v)).collect();
+    let sh: Vec<CHeader<'_>> = resp.headers.iter().map(|h| CHeader::new(h.name, h.value)).collect();
+    let algo = uniproxy_compress::negotiate(
+        policy,
+        &RequestHead { head: req.head, http11: req.http11, headers: &rh },
+        &ResponseHead { status: resp.status, http11: resp.version == Version::Http11, headers: &sh },
+    )?;
+    let max = w.svc.opts.max_compressions as usize;
+    if ENCODERS.fetch_add(1, std::sync::atomic::Ordering::AcqRel) >= max {
+        ENCODERS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        return None;
+    }
+    let mut headers: Vec<(Vec<u8>, Vec<u8>)> = resp.headers.iter().map(|h| (h.name.to_vec(), h.value.to_vec())).collect();
+    for e in uniproxy_compress::response_header_edits(algo, &sh) {
+        use uniproxy_compress::HeaderEdit;
+        match e {
+            HeaderEdit::Remove(n) => headers.retain(|(h, _)| !h.eq_ignore_ascii_case(n.as_bytes())),
+            HeaderEdit::Set(n, v) => {
+                headers.retain(|(h, _)| !h.eq_ignore_ascii_case(n.as_bytes()));
+                headers.push((n.to_ascii_lowercase().into_bytes(), v));
+            }
+            // Framing is ours to write (response_head); only Vary is appended.
+            HeaderEdit::Append(n, _) if n.eq_ignore_ascii_case("transfer-encoding") => {}
+            HeaderEdit::Append(n, v) => headers.push((n.to_ascii_lowercase().into_bytes(), v.as_bytes().to_vec())),
+        }
+    }
+    let level = policy.level.map_or(algo.default_level(), |l| algo.clamp_level(l));
+    Some(Coding { encoder: uniproxy_compress::Encoder::new(algo, level), headers })
 }
 
 /// What the `http_response` rules decided about a backend response.
