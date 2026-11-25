@@ -222,8 +222,6 @@ fn show_errors_events_activity_threads_pools_are_unsupported_not_errors() {
     for (line, name) in [
         ("show errors", "show errors"),
         ("show events", "show events"),
-        ("show activity", "show activity"),
-        ("show threads", "show threads"),
         ("show pools", "show pools"),
     ] {
         assert_eq!(
@@ -232,6 +230,15 @@ fn show_errors_events_activity_threads_pools_are_unsupported_not_errors() {
             "{line}"
         );
     }
+}
+
+#[test]
+fn show_activity_and_threads_parse() {
+    assert_eq!(one("show activity"), Command::ShowActivity { thread: None });
+    assert_eq!(one("show activity -1"), Command::ShowActivity { thread: Some(-1) });
+    assert_eq!(one("show activity 0"), Command::ShowActivity { thread: Some(0) });
+    assert_eq!(one("show threads"), Command::ShowThreads);
+    assert!(matches!(one("show activity x"), Command::Invalid { .. }));
 }
 
 #[test]

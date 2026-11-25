@@ -5,7 +5,7 @@
 //! "nothing to report" (for listings), so a backend only overrides what it supports.
 
 use crate::command::{AdminState, CounterScope, HealthState, MapKind, RateLimit, Weight};
-use crate::model::{Info, MapSummary, ServerState, StatRow, TableSummary};
+use crate::model::{Activity, Info, MapSummary, ServerState, StatRow, TableSummary};
 
 /// A runtime object the executor can ask for `show` data and change.
 pub trait Backend {
@@ -57,6 +57,12 @@ pub trait Backend {
         None
     }
 
+    /// Loop lag and overload level for `show activity` and `show threads`. `None` when the
+    /// backend cannot report them (the command then says it is not implemented).
+    fn activity(&self) -> Option<Activity> {
+        None
+    }
+
     /// Maps or ACLs for `show map` / `show acl` with no name.
     fn maps(&self, _kind: MapKind) -> Vec<MapSummary> {
         Vec::new()
@@ -91,21 +97,47 @@ pub trait FrontendControl {
     fn shutdown(&mut self) -> Result<(), String>;
 }
 
-/// One stick-table entry: its key and stored counters by data type.
+/// One stick-table entry, as `show table` prints it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableEntry {
+    /// Printed in front of the entry (HAProxy prints the entry's address there). The backend
+    /// gives a stable identifier derived from the key, since addresses are not exposed.
+    pub ptr: String,
+    /// The key, as printed after `key=`.
     pub key: String,
-    pub data: Vec<(String, u64)>,
+    /// Connections tracked on the entry (`use=`).
+    pub use_count: u32,
+    /// Milliseconds until the entry expires (`exp=`), 0 when it has.
+    pub expire_ms: u64,
+    /// Stored data in HAProxy's data-type order.
+    pub data: Vec<TableValue>,
+}
+
+/// One stored value of a stick-table entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableValue {
+    /// The data type without its index or period: `conn_rate`, `gpc`, `gpc0`.
+    pub name: String,
+    /// Element index for an array type, 0 otherwise.
+    pub index: u32,
+    /// How the value is printed: `conn_rate(10000)` for a rate with its period, `gpc1` for a
+    /// counter.
+    pub label: String,
+    /// The value, as the `data.<type>` filters compare it.
+    pub value: i128,
 }
 
 /// A stick table.
 pub trait StickTable {
     fn summary(&self) -> TableSummary;
     fn entries(&self) -> Vec<TableEntry>;
-    /// Creates or updates the entry for `key` with the given `data.<type> <value>` pairs.
+    /// Creates or updates the entry for `key` with the given `<type> <value>` pairs (the
+    /// `data.` prefix already removed).
     fn set(&mut self, key: &str, data: &[(String, String)]) -> Result<(), String>;
     /// Removes the entry for `key`. Returns false when there was none.
     fn remove(&mut self, key: &str) -> bool;
+    /// Removes every entry. Returns how many there were.
+    fn clear(&mut self) -> usize;
 }
 
 /// A map or ACL: key/value entries (ACLs have empty values).

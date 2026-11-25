@@ -248,6 +248,11 @@ pub enum Command {
     ShowSess {
         args: Vec<String>,
     },
+    /// `show activity [-1 | 0 | <thread>]`. Only the aggregate is available (`thread` is -1 or 0).
+    ShowActivity {
+        thread: Option<i64>,
+    },
+    ShowThreads,
     ShowTable(TableQuery),
     ClearTable {
         name: String,
@@ -323,6 +328,8 @@ impl Command {
             Command::ShowServersState { .. } => "show servers state",
             Command::ShowBackend => "show backend",
             Command::ShowSess { .. } => "show sess",
+            Command::ShowActivity { .. } => "show activity",
+            Command::ShowThreads => "show threads",
             Command::ShowTable(_) => "show table",
             Command::ClearTable { .. } => "clear table",
             Command::SetTable { .. } => "set table",

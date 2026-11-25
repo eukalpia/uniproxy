@@ -4,13 +4,13 @@
 //! Replies follow HAProxy's texts: `Permission denied`, `No such backend.`, `No such server.`,
 //! `Require 'backend/server'.`, and the `Unknown command` help.
 
-use crate::backend::{Backend, not_implemented};
+use crate::backend::{Backend, TableEntry, TableValue, not_implemented};
 use crate::command::{
     Command, CounterScope, DataFilter, FrontendCmd, MapCmd, MapKind, PromptMode, ServerCmd,
     ServerRef, StatOpts,
 };
 use crate::level::Level;
-use crate::model::{ProxyKind, StatRow};
+use crate::model::{DATA_TYPES, ProxyKind, StatRow, TableSummary};
 use crate::render;
 
 /// Per-connection state: the level the socket was opened with, the level the session has
@@ -153,9 +153,20 @@ pub fn execute(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) 
             Response::ok(render::render_servers_state(&rows))
         }
         Command::ShowBackend => Response::ok(render::render_backends(&backend.backend_names())),
+        Command::ShowActivity { thread } => match backend.activity() {
+            None => Response::err(not_implemented("show activity")),
+            Some(_) if thread.is_some_and(|t| t > 0) => {
+                Response::err("Per-thread activity is not available.\n")
+            }
+            Some(a) => Response::ok(render::render_activity(&a)),
+        },
+        Command::ShowThreads => match backend.activity() {
+            None => Response::err(not_implemented("show threads")),
+            Some(a) => Response::ok(render::render_threads(&a)),
+        },
         Command::ShowSess { .. } => Response::err(not_implemented("show sess")),
 
-        Command::ShowTable(query) => show_table(query, backend),
+        Command::ShowTable(query) => show_table(query, session.level(), backend),
         Command::ClearTable { name, filters, key } => {
             clear_table(name, filters, key.as_deref(), backend)
         }
@@ -337,14 +348,13 @@ fn selects(row: &StatRow, opts: &StatOpts) -> bool {
     true
 }
 
-fn show_table(query: &crate::command::TableQuery, backend: &mut dyn Backend) -> Response {
+/// `show table`: the table list, or one table's header and entries. Users see the header and
+/// the `contents not dumped` line only, as in HAProxy.
+fn show_table(query: &crate::command::TableQuery, level: Level, backend: &mut dyn Backend) -> Response {
     let Some(name) = &query.name else {
         let mut out = String::new();
         for t in backend.tables() {
-            out.push_str(&format!(
-                "# table: {}, type: {}, size:{}, used:{}\n",
-                t.name, t.key_type, t.size, t.used
-            ));
+            out.push_str(&table_head(&t));
         }
         return Response::ok(out);
     };
@@ -352,50 +362,81 @@ fn show_table(query: &crate::command::TableQuery, backend: &mut dyn Backend) -> 
         return Response::err("No such table\n");
     };
     let summary = table.summary();
-    if query
-        .filters
-        .iter()
-        .any(|f| !summary.data_types.contains(&f.data_type))
-    {
-        return Response::err("Unknown data type\n");
+    if let Err(e) = check_filters(&query.filters, &summary, "Filter entry") {
+        return Response::err(e);
     }
-    let mut out = format!(
-        "# table: {}, type: {}, size:{}, used:{}\n",
-        summary.name, summary.key_type, summary.size, summary.used
-    );
+    let mut out = table_head(&summary);
+    if level < Level::Operator {
+        out.push_str("# contents not dumped due to insufficient privileges\n");
+        return Response::ok(out);
+    }
     for entry in table.entries() {
-        if let Some(k) = &query.key
-            && *k != entry.key
-        {
+        if query.key.as_ref().is_some_and(|k| *k != entry.key) {
             continue;
         }
-        if !filters_match(&entry.data, &query.filters) {
-            continue;
+        if filters_match(&entry.data, &query.filters) {
+            out.push_str(&entry_line(&entry));
         }
-        out.push_str(&format!("key={}", entry.key));
-        for (dt, v) in &entry.data {
-            out.push_str(&format!(" data.{dt}={v}"));
-        }
-        out.push('\n');
     }
     Response::ok(out)
 }
 
-fn clear_table(
-    name: &str,
-    filters: &[DataFilter],
-    key: Option<&str>,
-    backend: &mut dyn Backend,
-) -> Response {
+fn table_head(t: &TableSummary) -> String {
+    format!("# table: {}, type: {}, size:{}, used:{}\n", t.name, t.key_type, t.size, t.used)
+}
+
+/// `<ptr>: key=<key> use=<n> exp=<ms> <type>=<value>...`, as HAProxy's dump prints it.
+fn entry_line(e: &TableEntry) -> String {
+    let mut line = format!("{}: key={} use={} exp={}", e.ptr, e.key, e.use_count, e.expire_ms);
+    for v in &e.data {
+        line.push_str(&format!(" {}={}", v.label, v.value));
+    }
+    line.push('\n');
+    line
+}
+
+/// `name` or `name[index]` (HAProxy's spelling of an array element) to the name and index.
+fn split_type(text: &str) -> Option<(&str, u32)> {
+    match text.split_once('[') {
+        None => Some((text, 0)),
+        Some((name, rest)) => Some((name, rest.strip_suffix(']')?.parse().ok()?)),
+    }
+}
+
+/// Checks each `data.<type> <op> <value>` filter: the type must be an HAProxy data type that the
+/// table stores, and the value a 64-bit integer. Errors carry HAProxy's `Filter entry #n` text.
+fn check_filters(filters: &[DataFilter], summary: &TableSummary, what: &str) -> Result<(), String> {
+    for (i, f) in filters.iter().enumerate() {
+        let err = |msg: &str| format!("{what} #{}: {msg}\n", i + 1);
+        let Some((name, _)) = split_type(&f.data_type) else {
+            return Err(err("Unknown data type"));
+        };
+        if !DATA_TYPES.contains(&name) {
+            return Err(err("Unknown data type"));
+        }
+        if !summary.data_types.iter().any(|t| t == name) {
+            return Err(err("Data type not stored in this table"));
+        }
+        if f.value.parse::<i128>().is_err() {
+            return Err(err("Require a valid integer value to compare against"));
+        }
+    }
+    Ok(())
+}
+
+/// `clear table <name>`: everything without arguments, else the entries that match the key and
+/// the data filters (all of them when given).
+fn clear_table(name: &str, filters: &[DataFilter], key: Option<&str>, backend: &mut dyn Backend) -> Response {
     let Some(table) = backend.table(name) else {
         return Response::err("No such table\n");
     };
     let summary = table.summary();
-    if filters
-        .iter()
-        .any(|f| !summary.data_types.contains(&f.data_type))
-    {
-        return Response::err("Unknown data type\n");
+    if let Err(e) = check_filters(filters, &summary, "Filter entry") {
+        return Response::err(e);
+    }
+    if filters.is_empty() && key.is_none() {
+        table.clear();
+        return Response::ok("");
     }
     let victims: Vec<String> = table
         .entries()
@@ -412,21 +453,24 @@ fn clear_table(
 
 /// Checks `data.<type> <op> <value>` filters against one entry. An entry without the data type
 /// never matches.
-fn filters_match(data: &[(String, u64)], filters: &[DataFilter]) -> bool {
+fn filters_match(data: &[TableValue], filters: &[DataFilter]) -> bool {
     filters.iter().all(|f| {
-        let Some((_, v)) = data.iter().find(|(t, _)| *t == f.data_type) else {
+        let Some((name, index)) = split_type(&f.data_type) else {
             return false;
         };
-        let Ok(want) = f.value.parse::<u64>() else {
+        let Some(v) = data.iter().find(|v| v.name == name && v.index == index) else {
+            return false;
+        };
+        let Ok(want) = f.value.parse::<i128>() else {
             return false;
         };
         match f.op.as_str() {
-            "eq" => *v == want,
-            "ne" => *v != want,
-            "le" => *v <= want,
-            "ge" => *v >= want,
-            "lt" => *v < want,
-            "gt" => *v > want,
+            "eq" => v.value == want,
+            "ne" => v.value != want,
+            "le" => v.value <= want,
+            "ge" => v.value >= want,
+            "lt" => v.value < want,
+            "gt" => v.value > want,
             _ => false,
         }
     })

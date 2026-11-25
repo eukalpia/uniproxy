@@ -387,3 +387,45 @@ pub struct MapSummary {
     pub name: String,
     pub entries: usize,
 }
+
+/// Stick-table data type names of HAProxy 2.x (`stktable_data_types`), in its order. A filter
+/// or a `set table` must name one of these; the table decides whether it stores it.
+pub const DATA_TYPES: &[&str] = &[
+    "server_id",
+    "gpt0",
+    "gpc0",
+    "gpc0_rate",
+    "conn_cnt",
+    "conn_rate",
+    "conn_cur",
+    "sess_cnt",
+    "sess_rate",
+    "http_req_cnt",
+    "http_req_rate",
+    "http_err_cnt",
+    "http_err_rate",
+    "bytes_in_cnt",
+    "bytes_in_rate",
+    "bytes_out_cnt",
+    "bytes_out_rate",
+    "gpc1",
+    "gpc1_rate",
+    "server_key",
+    "http_fail_cnt",
+    "http_fail_rate",
+    "gpt",
+    "gpc",
+    "gpc_rate",
+    "glitch_cnt",
+    "glitch_rate",
+];
+
+/// What `show activity` and `show threads` report: the worst event-loop lag over the threads
+/// and the overload level derived from it. HAProxy's per-thread counters have no equivalent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Activity {
+    pub threads: usize,
+    pub loop_lag_max_ms: u64,
+    /// `normal`, `pressure` or `overload`.
+    pub overload: &'static str,
+}

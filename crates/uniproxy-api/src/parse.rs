@@ -251,6 +251,8 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
             args: args.iter().map(|s| (*s).to_string()).collect(),
         },
         ["show", "table", rest @ ..] => parse_show_table(rest),
+        ["show", "activity", rest @ ..] => parse_show_activity(rest),
+        ["show", "threads"] => Command::ShowThreads,
         ["show", kind @ ("map" | "acl"), rest @ ..] => parse_map_show(kind, rest),
         ["show", "ssl", "cert"] => Command::ShowSslCert { file: None },
         ["show", "ssl", "cert", file] => Command::ShowSslCert {
@@ -496,6 +498,17 @@ fn parse_filters(rest: &[&str]) -> Result<(Vec<DataFilter>, Option<String>), Com
         }
     }
     Ok((filters, key))
+}
+
+fn parse_show_activity(rest: &[&str]) -> Command {
+    match rest {
+        [] => Command::ShowActivity { thread: None },
+        [t] => match t.parse::<i64>() {
+            Ok(n) => Command::ShowActivity { thread: Some(n) },
+            Err(_) => invalid("'show activity' expects -1, 0 or a thread number."),
+        },
+        _ => invalid("'show activity' takes at most one argument."),
+    }
 }
 
 fn parse_show_table(rest: &[&str]) -> Command {

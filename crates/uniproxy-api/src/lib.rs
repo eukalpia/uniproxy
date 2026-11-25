@@ -25,7 +25,9 @@ pub mod model;
 pub mod parse;
 pub mod render;
 
-pub use backend::{Backend, FrontendControl, MapTable, ServerControl, StickTable, TableEntry};
+pub use backend::{
+    Backend, FrontendControl, MapTable, ServerControl, StickTable, TableEntry, TableValue,
+};
 pub use command::{
     AdminState, Command, CounterScope, DataFilter, Format, FrontendCmd, HealthState, InfoOpts,
     MapCmd, MapKind, PromptMode, RateLimit, ServerCmd, ServerRef, StatOpts, StatTarget, TableQuery,
@@ -34,9 +36,13 @@ pub use command::{
 pub use exec::{Response, Session, execute};
 pub use level::Level;
 pub use model::{
-    INFO_FIELDS, Info, MapSummary, ProxyKind, STAT_FIELDS, ServerState, StatRow, TableSummary,
+    Activity, DATA_TYPES, INFO_FIELDS, Info, MapSummary, ProxyKind, STAT_FIELDS, ServerState,
+    StatRow, TableSummary,
 };
 pub use parse::{
     Limits, ParseError, parse_line, parse_line_with_payload, parse_with_limits, payload_pattern,
 };
-pub use render::{render_backends, render_help, render_info, render_servers_state, render_stat};
+pub use render::{
+    render_activity, render_backends, render_help, render_info, render_servers_state, render_stat,
+    render_threads,
+};

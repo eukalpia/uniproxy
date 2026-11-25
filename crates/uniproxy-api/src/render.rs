@@ -7,7 +7,7 @@
 //! JSON reports as `Unknown`. Consumers must not treat those tags as authoritative.
 
 use crate::command::Format;
-use crate::model::{Info, STAT_FIELDS, ServerState, StatRow};
+use crate::model::{Activity, Info, STAT_FIELDS, ServerState, StatRow};
 
 /// Tags for the fields shown with tags in management.txt 9.2.
 fn info_tags(name: &str) -> &'static str {
@@ -314,6 +314,22 @@ pub fn render_backends(names: &[String]) -> String {
         out.push('\n');
     }
     out
+}
+
+/// `show activity`. HAProxy's counters have no equivalent here, so this is the loop lag of the
+/// worst thread and the overload level, one `name: value` line each. Not parsed by tools: its
+/// field names and layout are not HAProxy's.
+pub fn render_activity(a: &Activity) -> String {
+    format!("loop_lag_max_ms: {}\noverload_level: {}\n", a.loop_lag_max_ms, a.overload)
+}
+
+/// `show threads`. HAProxy dumps each thread's internal state; this runtime exports only the
+/// worst loop lag, so the output says so. Not parsed by tools.
+pub fn render_threads(a: &Activity) -> String {
+    format!(
+        "# threads: {}\n# per-thread loop lag is not exported; the worst thread is reported\nloop_lag_max_ms: {}\noverload_level: {}\n",
+        a.threads, a.loop_lag_max_ms, a.overload
+    )
 }
 
 /// The reply to an unknown command, built as `cli.c` does: the first word is quoted, then up to
