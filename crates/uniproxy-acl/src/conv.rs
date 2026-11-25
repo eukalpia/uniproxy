@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
 use chrono::format::{Item, StrftimeItems};
 use regex::bytes::Regex;
@@ -31,6 +31,11 @@ use crate::ctx::Ctx;
 use crate::fetch::ArgSpec;
 use crate::pattern::{IpPat, Trie, find_delimited};
 use crate::sample::{Arg, Kind, Sample};
+
+mod crypto;
+mod fix;
+mod net;
+mod proto;
 
 /// Reusable buffer for converters that build bytes. Currently unused by the built-in
 /// converters, which return owned buffers; kept so the evaluation signature is stable.
@@ -63,6 +68,16 @@ pub enum Data {
     Hmac { alg: &'static hmac::Algorithm, key: Option<Arc<[u8]>> },
     Languages(Vec<Vec<u8>>),
     IpMask { v4: Option<u32>, v6: Option<u128> },
+    /// `tr`: a 256-entry table (output byte per input byte, or keep flag with `delete`).
+    Table { delete: bool, table: Box<[u8; 256]> },
+    /// `has_ctl`: the mask of control characters to look for (bit `c` for 0x00-0x1F, bit 32 for DEL).
+    Mask(u64),
+    /// `aes_gcm_dec`: the AEAD parameters, see [`crypto`].
+    Aead(Box<crypto::AeadSpec>),
+    /// `protobuf` and `ungrpc`: the field path and type, see [`proto`].
+    Proto(Box<proto::ProtoSpec>),
+    /// `jwt_verify_secret`: the algorithm and the secret, see [`crypto`].
+    Jwt(Box<crypto::JwtSpec>),
 }
 
 /// Where the configuration-time environment comes from: the directory that relative file names
@@ -144,6 +159,7 @@ pub fn prepare(def: &'static ConvDef, args: &[Arg], env: &PrepEnv) -> Result<Pre
     };
     let out = match &data {
         Data::Json { int: true, .. } => Kind::Int,
+        Data::Proto(spec) => proto::output_kind(spec),
         _ => def.out,
     };
     Ok(Prepared { args: args.to_vec(), data, out })
@@ -693,23 +709,135 @@ fn c_base64<'s>(s: Sample<'s>, _: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Op
     str_out(STANDARD.encode(bytes_of(s)?).into_bytes())
 }
 
+/// Standard base64 decoding as `base64dec` in src/base64.c does it, which differs from RFC 4648
+/// decoders in a few ways: the input length must be a multiple of 4 (empty is fine), padding
+/// may occur in several quanta, and the unused bits of the last character are ignored.
+pub(super) fn b64_std_decode(input: &[u8]) -> Option<Vec<u8>> {
+    if input.is_empty() {
+        return Some(Vec::new());
+    }
+    if !input.len().is_multiple_of(4) {
+        return None;
+    }
+    // The value of a character, with 64 for '=' (B64PADV).
+    fn value(c: u8) -> Option<u8> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => 64,
+            _ => return None,
+        })
+    }
+    let mut out = Vec::with_capacity(input.len() / 4 * 3);
+    let mut t = [0u8; 4];
+    let (mut i, mut pad) = (0usize, 0usize);
+    for &c in input {
+        let b = value(c)?;
+        // Padding is continuous and sits at the end of a quantum, never at its first two places.
+        if pad > 0 && (b != 64 || i < 2) {
+            return None;
+        }
+        if b == 64 {
+            pad += 1;
+        }
+        t[i] = b;
+        i += 1;
+        if i == 4 {
+            let quad = [
+                (t[0] << 2).wrapping_add(t[1] >> 4),
+                (t[1] << 4).wrapping_add(t[2] >> 2),
+                (t[2] << 6).wrapping_add(t[3]),
+            ];
+            out.extend_from_slice(&quad[..3 - pad]);
+            i = 0;
+            pad = 0;
+        }
+    }
+    Some(out)
+}
+
+/// base64url decoding as `base64urldec` in src/base64.c does it: unpadded input is accepted (a
+/// length of 1 mod 4 is not), and '=' is not padding but decodes as 63, the value of '_'.
+pub(super) fn b64_url_decode(input: &[u8]) -> Option<Vec<u8>> {
+    let pad = match input.len() % 4 {
+        0 => 0,
+        2 => 2,
+        3 => 1,
+        _ => return None,
+    };
+    fn value(c: u8) -> Option<u8> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' => 62,
+            b'_' | b'=' => 63,
+            _ => return None,
+        })
+    }
+    let mut vals = input.iter().map(|&c| value(c)).collect::<Option<Vec<u8>>>()?;
+    // The implied padding: values that read as 64 and drop out of the output.
+    vals.extend(std::iter::repeat_n(64u8, pad));
+    let mut out = Vec::with_capacity(vals.len() / 4 * 3);
+    for q in vals.as_chunks::<4>().0 {
+        out.push((q[0] << 2).wrapping_add(q[1] >> 4));
+        out.push((q[1] << 4).wrapping_add(q[2] >> 2));
+        out.push((q[2] << 6).wrapping_add(q[3]));
+    }
+    out.truncate(out.len() - pad);
+    Some(out)
+}
+
 fn c_b64dec<'s>(s: Sample<'s>, _: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
-    let v = STANDARD.decode(bytes_of(s)?).ok()?;
+    let v = b64_std_decode(&bytes_of(s)?)?;
     Some(Sample::Bin(Cow::Owned(v)))
 }
 
+/// base64url without padding (`a2base64url` in src/base64.c writes no '=').
 fn c_ub64enc<'s>(s: Sample<'s>, _: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
-    str_out(URL_SAFE.encode(bytes_of(s)?).into_bytes())
+    str_out(URL_SAFE_NO_PAD.encode(bytes_of(s)?).into_bytes())
+}
+
+/// The reject rules of the HTTP hardening keywords (src/http.c, http_hardening_kws), with their
+/// flag bits (include/haproxy/http-t.h). `HTTP_HRD_ALL_REJECT` is the union of these bits.
+const HDNG_REJECT: [(u32, &str); 11] = [
+    (0x0001, "reject-duplicate-host-header"),
+    (0x0002, "reject-lowercase-method"),
+    (0x0004, "reject-underscore-in-header-name"),
+    (0x0008, "reject-underscore-in-trailer-name"),
+    (0x0200, "reject-header-trailer-folding"),
+    (0x0400, "reject-ctl-in-header-trailer"),
+    (0x0800, "reject-content-length-with-te"),
+    (0x1000, "reject-content-length-leading-zero"),
+    (0x2000, "reject-duplicate-content-length"),
+    (0x4000, "reject-forbidden-payload"),
+    (0x8000, "reject-out-of-range-status"),
+];
+
+/// `hdng_rej_name`: the name of the lowest reject rule in the hardening flags given as an integer
+/// (sample.c's `sample_conv_hdng_rej_name`). No reject rule, no value.
+fn c_hdng_rej_name<'s>(s: Sample<'s>, _: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
+    // The flags are a 32-bit mask of the integer.
+    let mask = (int_of(s)? as u32) & HDNG_REJECT.iter().fold(0, |m, (bit, _)| m | bit);
+    let lowest = mask.isolate_lowest_one();
+    let (_, name) = HDNG_REJECT.iter().find(|(bit, _)| *bit == lowest)?;
+    Some(Sample::Str(Cow::Borrowed(name.as_bytes())))
+}
+
+/// `nbsrv`: the usable servers of the backend named by the input. The count comes from the
+/// context's `nbsrv(<backend>)` counter, which is absent when there is no such backend.
+fn c_nbsrv<'s>(s: Sample<'s>, _: &Prepared, c: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
+    let name = bytes_of(s)?;
+    let name = std::str::from_utf8(&name).ok()?;
+    int_out(c.counter("nbsrv", Some(name))?)
 }
 
 fn c_ub64dec<'s>(s: Sample<'s>, _: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
-    let b = bytes_of(s)?;
-    // JWT segments are unpadded; accept padded input too.
-    let v = URL_SAFE_NO_PAD
-        .decode(b.as_ref())
-        .or_else(|_| URL_SAFE.decode(b.as_ref()))
-        .ok()?;
-    str_out(v)
+    let v = b64_url_decode(&bytes_of(s)?)?;
+    Some(Sample::Bin(Cow::Owned(v)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1541,10 +1669,7 @@ fn c_json_query<'s>(s: Sample<'s>, p: &Prepared, _: &dyn Ctx, _: &mut Scratch) -
 /// The decoded first (header) or second (payload) segment of a compact JWT.
 fn jwt_segment(token: &[u8], index: usize) -> Option<Vec<u8>> {
     let seg = token.split(|&c| c == b'.').nth(index)?;
-    URL_SAFE_NO_PAD
-        .decode(seg)
-        .or_else(|_| URL_SAFE.decode(seg))
-        .ok()
+    b64_url_decode(seg)
 }
 
 fn jwt_query<'s>(s: Sample<'s>, p: &Prepared, index: usize) -> Option<Sample<'s>> {
@@ -1629,12 +1754,10 @@ fn prep_hmac(args: &[Arg], _: &PrepEnv) -> Result<Data, String> {
     // A literal key must be base64; a variable key is decoded at evaluation time.
     let key = match args.get(1) {
         Some(Arg::Str(k)) if !is_var_name(k) => Some(Arc::from(
-            STANDARD.decode(k).map_err(|_| "key must be base64 encoded")?,
+            b64_std_decode(k.as_bytes()).ok_or("key must be base64 encoded")?,
         )),
         Some(Arg::Int(v)) => Some(Arc::from(
-            STANDARD
-                .decode(v.to_string())
-                .map_err(|_| "key must be base64 encoded")?,
+            b64_std_decode(v.to_string().as_bytes()).ok_or("key must be base64 encoded")?,
         )),
         Some(_) => None,
         None => return Err("expects a key".into()),
@@ -1648,7 +1771,7 @@ fn c_hmac<'s>(s: Sample<'s>, p: &Prepared, c: &dyn Ctx, _: &mut Scratch) -> Opti
         Some(k) => k.to_vec(),
         None => {
             let raw = bytes_operand(p, 1, c)?;
-            STANDARD.decode(raw.as_ref()).ok()?
+            b64_std_decode(raw.as_ref())?
         }
     };
     let k = hmac::Key::new(**alg, &key_bytes);
@@ -1667,11 +1790,59 @@ fn c_sha2<'s>(s: Sample<'s>, p: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Opti
     Some(Sample::Bin(Cow::Owned(d.as_ref().to_vec())))
 }
 
-fn prep_no_avalanche(args: &[Arg], _: &PrepEnv) -> Result<Data, String> {
+/// The optional `avalanche` argument of the hashes: a literal integer, and any non-zero value
+/// applies [`full_hash`] to the result (sample.c, `if (arg_p->data.sint)`).
+fn prep_avalanche(args: &[Arg], _: &PrepEnv) -> Result<Data, String> {
     match args.first() {
-        None | Some(Arg::Int(0)) => Ok(Data::None),
-        Some(_) => Err("the avalanche option is not implemented".into()),
+        None => Ok(Data::Flag(false)),
+        Some(Arg::Int(v)) => Ok(Data::Flag(*v != 0)),
+        Some(_) => Err("the avalanche argument must be an integer".into()),
     }
+}
+
+/// HAProxy's `__full_hash` (include/haproxy/intops.h): Bob Jenkins' integer avalanche, then a
+/// multiplication by 3/4 of 2^32 (3221225473) to spread the result over the whole range.
+fn full_hash(a: u32) -> u32 {
+    let mut a = a.wrapping_add(0x7ed5_5d16).wrapping_add(a << 12);
+    a = (a ^ 0xc761_c23c) ^ (a >> 19);
+    a = a.wrapping_add(0x1656_67b1).wrapping_add(a << 5);
+    a = a.wrapping_add(0xd3a2_646c) ^ (a << 9);
+    a = a.wrapping_add(0xfd70_46c5).wrapping_add(a << 3);
+    a = (a ^ 0xb55a_4f09) ^ (a >> 16);
+    a.wrapping_mul(3_221_225_473)
+}
+
+/// The output of a 32-bit hash, avalanched when the converter was configured with a non-zero
+/// argument.
+fn hash_out(p: &Prepared, h: u32) -> Option<Sample<'static>> {
+    let avalanche = matches!(p.data, Data::Flag(true));
+    int_out(i64::from(if avalanche { full_hash(h) } else { h }))
+}
+
+fn wt6(data: &[u8]) -> u32 {
+    let mut h0: u32 = 0xa53c_965a;
+    let mut h1: u32 = 0x5ca6_953a;
+    let mut step0: u32 = 6;
+    let mut step1: u32 = 18;
+    for &t in data {
+        let t = u32::from(t);
+        h0 = !(h0 ^ t);
+        h1 = !(h1.wrapping_add(t));
+        // `(x << n) | (x >> (32 - n))` is a rotation; rotate_left also gives the right answer for
+        // n = 0, where the C expression shifts by 32 (undefined, and h1 on the targets HAProxy
+        // runs on).
+        let t = h1.rotate_left(step0);
+        h1 = h0.rotate_left(step1);
+        h0 = t;
+        let t = ((h0 >> 16) ^ h1) & 0xffff;
+        step0 = t & 0x1f;
+        step1 = t >> 11;
+    }
+    h0 ^ h1
+}
+
+fn c_wt6<'s>(s: Sample<'s>, p: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
+    hash_out(p, wt6(&bytes_of(s)?))
 }
 
 const fn crc_table(poly: u32) -> [u32; 256] {
@@ -1847,25 +2018,26 @@ fn xxh64(data: &[u8], seed: u64) -> u64 {
     h
 }
 
-fn c_djb2<'s>(s: Sample<'s>, _: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
-    int_out(i64::from(djb2(&bytes_of(s)?)))
+fn c_djb2<'s>(s: Sample<'s>, p: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
+    hash_out(p, djb2(&bytes_of(s)?))
 }
 
-fn c_sdbm<'s>(s: Sample<'s>, _: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
-    int_out(i64::from(sdbm(&bytes_of(s)?)))
+fn c_sdbm<'s>(s: Sample<'s>, p: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
+    hash_out(p, sdbm(&bytes_of(s)?))
 }
 
-fn c_crc32<'s>(s: Sample<'s>, _: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
-    int_out(i64::from(crc_with(&CRC32_TABLE, &bytes_of(s)?)))
+fn c_crc32<'s>(s: Sample<'s>, p: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
+    hash_out(p, crc_with(&CRC32_TABLE, &bytes_of(s)?))
 }
 
-fn c_crc32c<'s>(s: Sample<'s>, _: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
-    int_out(i64::from(crc_with(&CRC32C_TABLE, &bytes_of(s)?)))
+fn c_crc32c<'s>(s: Sample<'s>, p: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
+    hash_out(p, crc_with(&CRC32C_TABLE, &bytes_of(s)?))
 }
 
 fn c_xxh32<'s>(s: Sample<'s>, p: &Prepared, c: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
+    // Truncated like the C cast of the signed argument (sample.c stores it as an unsigned int).
     let seed = match p.args.first() {
-        Some(_) => u32::try_from(int_operand(p, 0, c)?).ok()?,
+        Some(_) => int_operand(p, 0, c)? as u32,
         None => 0,
     };
     int_out(i64::from(xxh32(&bytes_of(s)?, seed)))
@@ -1878,6 +2050,15 @@ fn c_xxh64<'s>(s: Sample<'s>, p: &Prepared, c: &dyn Ctx, _: &mut Scratch) -> Opt
     };
     // Signed 64-bit output, as documented.
     int_out(xxh64(&bytes_of(s)?, seed) as i64)
+}
+
+/// XXH3 64-bit with seed (the `xxhash-rust` crate, checked against the C reference in the tests).
+fn c_xxh3<'s>(s: Sample<'s>, p: &Prepared, c: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
+    let seed = match p.args.first() {
+        Some(_) => int_operand(p, 0, c)? as u64,
+        None => 0,
+    };
+    int_out(xxhash_rust::xxh3::xxh3_64_with_seed(&bytes_of(s)?, seed) as i64)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2156,6 +2337,220 @@ fn default_result(p: &Prepared, out: MapOut) -> Option<Sample<'static>> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// tr (sample.c, tr_set_next / sample_conv_tr_check / sample_conv_tr) and has_ctl.
+// ---------------------------------------------------------------------------------------------
+
+/// A `tr` character class: the C library predicate, applied to ASCII characters.
+type TrClass = fn(u8) -> bool;
+
+/// The character classes of `tr`, ASCII only, as the C library's predicates in the C locale.
+const TR_CLASSES: [(&str, TrClass); 12] = [
+    ("alnum", |c| c.is_ascii_alphanumeric()),
+    ("alpha", |c| c.is_ascii_alphabetic()),
+    ("blank", |c| c == b' ' || c == b'\t'),
+    ("cntrl", |c| c.is_ascii_control()),
+    ("digit", |c| c.is_ascii_digit()),
+    ("graph", |c| c.is_ascii_graphic()),
+    ("lower", |c| c.is_ascii_lowercase()),
+    ("print", |c| (0x20..=0x7e).contains(&c)),
+    ("punct", |c| c.is_ascii_punctuation()),
+    ("space", |c| matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')),
+    ("upper", |c| c.is_ascii_uppercase()),
+    ("xdigit", |c| c.is_ascii_hexdigit()),
+];
+
+/// Reads one possibly escaped character at `*pos`: `\NNN` (octal, up to 3 digits), `\a \b \f \n
+/// \r \t \v`, and a backslash before any other character stands for that character.
+fn tr_read_char(set: &[u8], pos: &mut usize) -> u8 {
+    let mut c = set[*pos];
+    *pos += 1;
+    if c == b'\\' && *pos < set.len() {
+        c = set[*pos];
+        *pos += 1;
+        if (b'0'..=b'7').contains(&c) {
+            let mut v = u32::from(c - b'0');
+            let mut digits = 1;
+            while digits < 3 && *pos < set.len() && (b'0'..=b'7').contains(&set[*pos]) {
+                let next = v * 8 + u32::from(set[*pos] - b'0');
+                if next > 255 {
+                    break;
+                }
+                v = next;
+                *pos += 1;
+                digits += 1;
+            }
+            return v as u8;
+        }
+        c = match c {
+            b'a' => 0x07,
+            b'b' => 0x08,
+            b'f' => 0x0c,
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b't' => b'\t',
+            b'v' => 0x0b,
+            other => other,
+        };
+    }
+    c
+}
+
+/// The characters of a `tr` set in the order they are walked: ranges (`a-z`) and classes
+/// (`[:alpha:]`, ascending) are expanded, and a repeated character appears repeatedly.
+fn tr_expand(set: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(set.len());
+    let mut pos = 0;
+    while pos < set.len() {
+        if set.len() - pos >= 4 && set[pos] == b'[' && set[pos + 1] == b':' {
+            let close = (pos + 2..set.len().saturating_sub(1)).find(|&p| set[p] == b':' && set[p + 1] == b']');
+            if let Some(p) = close {
+                let name = &set[pos + 2..p];
+                let (_, pred) = TR_CLASSES
+                    .iter()
+                    .find(|(n, _)| n.as_bytes() == name)
+                    .ok_or_else(|| {
+                        format!("unknown character class '{}'", String::from_utf8_lossy(&set[pos..p + 2]))
+                    })?;
+                out.extend((0u8..0x80).filter(|&c| pred(c)));
+                pos = p + 2;
+                continue;
+            }
+        }
+        let start = pos;
+        let c = tr_read_char(set, &mut pos);
+        if set.len() - pos >= 2 && set[pos] == b'-' {
+            pos += 1;
+            let last = tr_read_char(set, &mut pos);
+            if last < c {
+                return Err(format!(
+                    "range '{}' is in reverse order",
+                    String::from_utf8_lossy(&set[start..pos])
+                ));
+            }
+            out.extend(c..=last);
+        } else {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+/// `tr([-flags,]set1[,set2])`: flags `d` (delete set1) and `c` (complement set1), then the sets.
+/// Each character of set1 maps to the character at the same position in set2, whose last
+/// character repeats; a character listed twice takes its last mapping.
+fn prep_tr(args: &[Arg], _: &PrepEnv) -> Result<Data, String> {
+    let texts: Vec<String> = (0..args.len()).filter_map(|i| arg_literal(args, i)).collect();
+    let mut delete = false;
+    let mut complement = false;
+    let mut first = 0;
+    if let Some(flags) = texts.first().filter(|t| t.len() > 1 && t.starts_with('-')) {
+        for ch in flags[1..].chars() {
+            match ch {
+                'd' => delete = true,
+                'c' => complement = true,
+                other => {
+                    return Err(format!(
+                        "invalid flag '{other}' in '{flags}', only 'c' and 'd' are supported \
+                         (a set starting with '-' must be written '\\-...')"
+                    ));
+                }
+            }
+        }
+        first = 1;
+    } else if texts.len() == 3 {
+        return Err("too many sets, flags must start with '-' (e.g. '-d')".into());
+    }
+    let set1 = match texts.get(first) {
+        Some(t) => tr_expand(t.as_bytes())?,
+        None => Vec::new(),
+    };
+    let set2 = match texts.get(first + 1) {
+        Some(t) if !t.is_empty() => Some(tr_expand(t.as_bytes())?),
+        _ => None,
+    };
+    let mut in_set1 = [false; 256];
+    for &c in &set1 {
+        in_set1[usize::from(c)] = true;
+    }
+    let mut table = Box::new([0u8; 256]);
+    if delete {
+        if set2.is_some() {
+            return Err("a replacement set is not supported with flag 'd'".into());
+        }
+        // 1 keeps the character, 0 deletes it.
+        for c in 0..256 {
+            table[c] = u8::from(!(in_set1[c] ^ complement));
+        }
+        return Ok(Data::Table { delete: true, table });
+    }
+    let Some(replacement) = set2.filter(|r| !r.is_empty()) else {
+        return Err("a non-empty replacement set is required without flag 'd'".into());
+    };
+    for (c, slot) in table.iter_mut().enumerate() {
+        *slot = c as u8;
+    }
+    let walk: Vec<u8> = if complement {
+        (0u8..=255).filter(|&c| !in_set1[usize::from(c)]).collect()
+    } else {
+        set1
+    };
+    for (i, &c) in walk.iter().enumerate() {
+        table[usize::from(c)] = replacement[i.min(replacement.len() - 1)];
+    }
+    Ok(Data::Table { delete: false, table })
+}
+
+fn c_tr<'s>(s: Sample<'s>, p: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
+    let Data::Table { delete, table } = &p.data else { return None };
+    // The input arrives as binary (the declared input type), so the output is binary.
+    let input = bytes_of(s)?;
+    let out: Vec<u8> = if *delete {
+        input.iter().copied().filter(|&c| table[usize::from(c)] != 0).collect()
+    } else {
+        input.iter().map(|&c| table[usize::from(c)]).collect()
+    };
+    Some(Sample::Bin(Cow::Owned(out)))
+}
+
+/// `has_ctl([mask])`: the mask is a decimal or `0x` hex number of 33 bits, or `any` or `http`.
+fn prep_has_ctl(args: &[Arg], _: &PrepEnv) -> Result<Data, String> {
+    const ALL_BUT_TAB: u64 = 0x1_FFFF_FDFF;
+    const ANY: u64 = 0x1_FFFF_FFFF;
+    const HTTP: u64 = 0x2401;
+    let text = arg_literal(args, 0).unwrap_or_default();
+    let mask = match text.as_str() {
+        "" => ALL_BUT_TAB,
+        "any" => ANY,
+        "http" => HTTP,
+        t => {
+            let (digits, radix) = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+                (h, 16)
+            } else if t.len() > 1 && t.starts_with('0') {
+                (&t[1..], 8)
+            } else {
+                (t, 10)
+            };
+            let v = u64::from_str_radix(digits, radix).map_err(|_| {
+                format!("cannot parse value '{t}'; expecting an integer value (decimal or hex with '0x' prefix)")
+            })?;
+            if v & !ANY != 0 {
+                return Err(format!("unsupported excess bits in argument value {t}"));
+            }
+            v
+        }
+    };
+    Ok(Data::Mask(mask))
+}
+
+fn c_has_ctl<'s>(s: Sample<'s>, p: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
+    let Data::Mask(mask) = p.data else { return None };
+    let found = bytes_of(s)?.iter().any(|&c| {
+        (c < 0x20 && mask & (1u64 << c) != 0) || (c == 0x7f && mask & (1u64 << 32) != 0)
+    });
+    bool_out(found)
+}
+
+// ---------------------------------------------------------------------------------------------
 // Table.
 // ---------------------------------------------------------------------------------------------
 
@@ -2226,7 +2621,9 @@ pub static TABLE: &[ConvDef] = &[
     ConvDef { name: "base64", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Str, prep: None, f: c_base64 },
     ConvDef { name: "b64dec", args: ArgSpec::None, sig: "", input: STR_IN, out: Kind::Bin, prep: None, f: c_b64dec },
     ConvDef { name: "ub64enc", args: ArgSpec::None, sig: "", input: STR_IN, out: Kind::Str, prep: None, f: c_ub64enc },
-    ConvDef { name: "ub64dec", args: ArgSpec::None, sig: "", input: STR_IN, out: Kind::Str, prep: None, f: c_ub64dec },
+    ConvDef { name: "hdng_rej_name", args: ArgSpec::None, sig: "", input: INT_IN, out: Kind::Str, prep: None, f: c_hdng_rej_name },
+    ConvDef { name: "nbsrv", args: ArgSpec::None, sig: "", input: STR_IN, out: Kind::Int, prep: None, f: c_nbsrv },
+    ConvDef { name: "ub64dec", args: ArgSpec::None, sig: "", input: STR_IN, out: Kind::Bin, prep: None, f: c_ub64dec },
     ConvDef { name: "field", args: some(2, 3), sig: "isi", input: STR_IN, out: Kind::Str, prep: Some(prep_field), f: c_field },
     ConvDef { name: "word", args: some(2, 3), sig: "isi", input: STR_IN, out: Kind::Str, prep: Some(prep_field), f: c_word },
     ConvDef { name: "regsub", args: some(2, 3), sig: "sss", input: STR_IN, out: Kind::Str, prep: Some(prep_regsub), f: c_regsub },
@@ -2252,12 +2649,58 @@ pub static TABLE: &[ConvDef] = &[
     ConvDef { name: "hmac", args: some(2, 2), sig: "sS", input: BIN_IN, out: Kind::Bin, prep: Some(prep_hmac), f: c_hmac },
     ConvDef { name: "sha1", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Bin, prep: None, f: c_sha1 },
     ConvDef { name: "sha2", args: some(0, 1), sig: "i", input: BIN_IN, out: Kind::Bin, prep: Some(prep_sha2), f: c_sha2 },
-    ConvDef { name: "djb2", args: some(0, 1), sig: "i", input: BIN_IN, out: Kind::Int, prep: Some(prep_no_avalanche), f: c_djb2 },
-    ConvDef { name: "sdbm", args: some(0, 1), sig: "i", input: BIN_IN, out: Kind::Int, prep: Some(prep_no_avalanche), f: c_sdbm },
-    ConvDef { name: "crc32", args: some(0, 1), sig: "i", input: BIN_IN, out: Kind::Int, prep: Some(prep_no_avalanche), f: c_crc32 },
-    ConvDef { name: "crc32c", args: some(0, 1), sig: "i", input: BIN_IN, out: Kind::Int, prep: Some(prep_no_avalanche), f: c_crc32c },
+    ConvDef { name: "djb2", args: some(0, 1), sig: "i", input: BIN_IN, out: Kind::Int, prep: Some(prep_avalanche), f: c_djb2 },
+    ConvDef { name: "sdbm", args: some(0, 1), sig: "i", input: BIN_IN, out: Kind::Int, prep: Some(prep_avalanche), f: c_sdbm },
+    ConvDef { name: "crc32", args: some(0, 1), sig: "i", input: BIN_IN, out: Kind::Int, prep: Some(prep_avalanche), f: c_crc32 },
+    ConvDef { name: "crc32c", args: some(0, 1), sig: "i", input: BIN_IN, out: Kind::Int, prep: Some(prep_avalanche), f: c_crc32c },
     ConvDef { name: "xxh32", args: some(0, 1), sig: "i", input: BIN_IN, out: Kind::Int, prep: None, f: c_xxh32 },
     ConvDef { name: "xxh64", args: some(0, 1), sig: "i", input: BIN_IN, out: Kind::Int, prep: None, f: c_xxh64 },
+    ConvDef { name: "xxh3", args: some(0, 1), sig: "i", input: BIN_IN, out: Kind::Int, prep: None, f: c_xxh3 },
+    ConvDef { name: "wt6", args: some(0, 1), sig: "i", input: BIN_IN, out: Kind::Int, prep: Some(prep_avalanche), f: c_wt6 },
+    ConvDef { name: "tr", args: some(1, 3), sig: "sss", input: BIN_IN, out: Kind::Bin, prep: Some(prep_tr), f: c_tr },
+    ConvDef { name: "has_ctl", args: some(0, 1), sig: "s", input: BIN_IN, out: Kind::Bool, prep: Some(prep_has_ctl), f: c_has_ctl },
+    ConvDef { name: "eth.data", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Bin, prep: None, f: net::c_eth_data },
+    ConvDef { name: "eth.dst", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Bin, prep: None, f: net::c_eth_dst },
+    ConvDef { name: "eth.hdr", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Bin, prep: None, f: net::c_eth_hdr },
+    ConvDef { name: "eth.proto", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Int, prep: None, f: net::c_eth_proto },
+    ConvDef { name: "eth.src", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Bin, prep: None, f: net::c_eth_src },
+    ConvDef { name: "eth.vlan", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Int, prep: None, f: net::c_eth_vlan },
+    ConvDef { name: "ip.data", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Bin, prep: None, f: net::c_ip_data },
+    ConvDef { name: "ip.df", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Int, prep: None, f: net::c_ip_df },
+    ConvDef { name: "ip.dst", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Ip, prep: None, f: net::c_ip_dst },
+    ConvDef { name: "ip.hdr", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Bin, prep: None, f: net::c_ip_hdr },
+    ConvDef { name: "ip.proto", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Int, prep: None, f: net::c_ip_proto },
+    ConvDef { name: "ip.src", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Ip, prep: None, f: net::c_ip_src },
+    ConvDef { name: "ip.tos", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Int, prep: None, f: net::c_ip_tos },
+    ConvDef { name: "ip.ttl", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Int, prep: None, f: net::c_ip_ttl },
+    ConvDef { name: "ip.ver", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Int, prep: None, f: net::c_ip_ver },
+    ConvDef { name: "tcp.dst", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Int, prep: None, f: net::c_tcp_dst },
+    ConvDef { name: "tcp.flags", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Int, prep: None, f: net::c_tcp_flags },
+    ConvDef { name: "tcp.options.mss", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Int, prep: None, f: net::c_tcp_opt_mss },
+    ConvDef { name: "tcp.options.sack", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Int, prep: None, f: net::c_tcp_opt_sack },
+    ConvDef { name: "tcp.options.tsopt", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Int, prep: None, f: net::c_tcp_opt_tsopt },
+    ConvDef { name: "tcp.options.tsval", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Int, prep: None, f: net::c_tcp_opt_tsval },
+    ConvDef { name: "tcp.options.wscale", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Int, prep: None, f: net::c_tcp_opt_wscale },
+    ConvDef { name: "tcp.options.wsopt", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Int, prep: None, f: net::c_tcp_opt_wsopt },
+    ConvDef { name: "tcp.options_list", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Bin, prep: None, f: net::c_tcp_options_list },
+    ConvDef { name: "tcp.seq", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Int, prep: None, f: net::c_tcp_seq },
+    ConvDef { name: "tcp.src", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Int, prep: None, f: net::c_tcp_src },
+    ConvDef { name: "tcp.win", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Int, prep: None, f: net::c_tcp_win },
+    ConvDef { name: "ip.fp", args: some(0, 1), sig: "i", input: BIN_IN, out: Kind::Bin, prep: Some(net::prep_ip_fp), f: net::c_ip_fp },
+    ConvDef { name: "fix_is_valid", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Bool, prep: None, f: fix::c_fix_is_valid },
+    ConvDef { name: "fix_tag_value", args: some(1, 1), sig: "s", input: BIN_IN, out: Kind::Bin, prep: Some(fix::prep_fix_tag_value), f: fix::c_fix_tag_value },
+    ConvDef { name: "jwt_verify_secret", args: some(2, 2), sig: "SS", input: STR_IN, out: Kind::Int, prep: Some(crypto::prep_jwt_verify_secret), f: crypto::c_jwt_verify_secret },
+    ConvDef { name: "protobuf", args: some(1, 2), sig: "ss", input: BIN_IN, out: Kind::Bin, prep: Some(proto::prep_protobuf), f: proto::c_protobuf },
+    ConvDef { name: "ungrpc", args: some(1, 2), sig: "ss", input: BIN_IN, out: Kind::Bin, prep: Some(proto::prep_ungrpc), f: proto::c_ungrpc },
+    ConvDef {
+        name: "aes_gcm_dec",
+        args: some(4, 5),
+        sig: "iSSSS",
+        input: BIN_IN,
+        out: Kind::Bin,
+        prep: Some(crypto::prep_aes_gcm_dec),
+        f: crypto::c_aes_gcm_dec,
+    },
 ];
 
 /// The map converters, one per matching method and output type (7.3.1, map_*), plus `map`
@@ -2307,57 +2750,33 @@ pub static MAP_TABLE: &[ConvDef] = map_defs![
 /// in `TABLE` and `MAP_TABLE`. The parity script reads this list.
 pub static NOT_IMPLEMENTED: &[&str] = &[
     "51d.single:vendor-db",
-    "aes_cbc_dec:cipher",
-    "aes_cbc_enc:cipher",
-    "aes_gcm_dec:cipher",
-    "aes_gcm_enc:cipher",
+    "aes_cbc_dec:ring-cbc",
+    "aes_cbc_enc:ring-cbc",
+    "aes_gcm_enc:var-write",
     "capture-req:capture",
     "capture-res:capture",
-    "curve2name:ssl",
+    "curve2name:openssl",
     "da-csv-conv:vendor-db",
     "debug:debug-sink",
-    "eth.data:packet",
-    "eth.dst:packet",
-    "eth.hdr:packet",
-    "eth.proto:packet",
-    "eth.src:packet",
-    "eth.vlan:packet",
     "fe_exists:runtime-state",
-    "fix_is_valid:protocol",
-    "fix_tag_value:protocol",
-    "has_ctl:todo",
-    "hdng_rej_name:openssl",
     "in_table:stick-table",
-    "ip.data:packet",
-    "ip.df:packet",
-    "ip.dst:packet",
-    "ip.fp:packet",
-    "ip.hdr:packet",
-    "ip.proto:packet",
-    "ip.src:packet",
-    "ip.tos:packet",
-    "ip.ttl:packet",
-    "ip.ver:packet",
     "jwt_decrypt_cert:jwe",
     "jwt_decrypt_jwk:jwe",
     "jwt_decrypt_secret:jwe",
-    "jwt_verify:signature",
-    "jwt_verify_cert:signature",
-    "jwt_verify_secret:signature",
-    "map_match:generic",
-    "map_match_output:generic",
-    "mqtt_field_value:protocol",
-    "mqtt_is_valid:protocol",
-    "nbsrv:runtime-state",
+    "jwt_verify:crt-store",
+    "jwt_verify_cert:crt-store",
+    "map_match:acl-match",
+    "map_match_output:acl-match",
+    "mqtt_field_value:mqtt-parser",
+    "mqtt_is_valid:mqtt-parser",
     "ocsp_check_err_str:openssl",
-    "protobuf:protobuf",
-    "rfc7239_field:rfc7239",
-    "rfc7239_is_valid:rfc7239",
-    "rfc7239_n2nn:rfc7239",
-    "rfc7239_n2np:rfc7239",
-    "rfc7239_nn:rfc7239",
-    "rfc7239_np:rfc7239",
-    "set-var:side-effect",
+    "rfc7239_field:rfc7239-parser",
+    "rfc7239_is_valid:rfc7239-parser",
+    "rfc7239_n2nn:rfc7239-parser",
+    "rfc7239_n2np:rfc7239-parser",
+    "rfc7239_nn:rfc7239-parser",
+    "rfc7239_np:rfc7239-parser",
+    "set-var:var-write",
     "srv_is_up:runtime-state",
     "srv_queue:runtime-state",
     "table_bytes_in_rate:stick-table",
@@ -2395,26 +2814,9 @@ pub static NOT_IMPLEMENTED: &[&str] = &[
     "table_sess_cnt:stick-table",
     "table_sess_rate:stick-table",
     "table_trackers:stick-table",
-    "tcp.dst:packet",
-    "tcp.flags:packet",
-    "tcp.options.mss:packet",
-    "tcp.options.sack:packet",
-    "tcp.options.tsopt:packet",
-    "tcp.options.tsval:packet",
-    "tcp.options.wscale:packet",
-    "tcp.options.wsopt:packet",
-    "tcp.options_list:packet",
-    "tcp.seq:packet",
-    "tcp.src:packet",
-    "tcp.win:packet",
-    "tr:todo",
-    "ungrpc:protobuf",
-    "unset-var:side-effect",
-    "when:condition",
-    "wt6:undocumented",
+    "unset-var:var-write",
+    "when:acl-condition",
     "x509_v_err_str:openssl",
-    "xxh3:crate",
-    "map_regm:todo",
 ];
 
 #[cfg(test)]

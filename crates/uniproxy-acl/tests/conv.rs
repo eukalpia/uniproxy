@@ -294,7 +294,8 @@ fn hex_and_base64() {
     check("str(Hello),base64", st("SGVsbG8="));
     check("str(SGVsbG8=),b64dec,hex", st("48656c6c6f"));
     check("str(SGVsbG8=),b64dec", bin(b"Hello"));
-    check("str(eyJhbGciOiJIUzI1NiJ9),ub64dec", st("{\"alg\":\"HS256\"}"));
+    // ub64dec yields binary (sample.c declares SMP_T_BIN as its output).
+    check("str(eyJhbGciOiJIUzI1NiJ9),ub64dec", bin(b"{\"alg\":\"HS256\"}"));
 }
 
 #[test]
@@ -374,7 +375,6 @@ fn crc_and_simple_hashes() {
     // djb2("a") = 5381*33 + 97; sdbm("a") = 97.
     check("str(a),djb2", int(177_670));
     check("str(a),sdbm", int(97));
-    assert!(set().expr("str(a),crc32(1)").is_err(), "avalanche is not implemented");
 }
 
 #[test]
@@ -657,3 +657,571 @@ fn every_documented_converter_is_accounted_for() {
         assert!(lookup(name).is_none(), "{name} is implemented but listed");
     }
 }
+
+// --- Hash avalanche, WT6, XXH3 and seeds (batch 2) ---------------------------------------------
+
+/// Vectors computed by compiling HAProxy's own C code with `cc`: `hash_wt6` (src/hash.c),
+/// `__full_hash` (include/haproxy/intops.h) and the bundled `XXH32`, `XXH64`,
+/// `XXH3_64bits_withSeed` (include/import/xxhash.h, XXH_IMPLEMENTATION). The 64-bit XXH values
+/// are cast to signed, as sample.c does.
+#[test]
+fn wt6_matches_the_haproxy_hash() {
+    check("str(),wt6", int(4_187_620_192));
+    check("str(a),wt6", int(1_900_802_597));
+    check("str(abc),wt6", int(2_483_038_440));
+    check("str(123456789),wt6", int(2_225_171_485));
+    check("str(hello world),wt6", int(1_866_899_626));
+    check("str(hello world),wt6(0)", int(1_866_899_626));
+    check("str(abc),wt6(1)", int(266_135_527));
+    check("str(hello world),wt6(1)", int(2_174_767_729));
+    assert!(set().expr("str(a),wt6(txn.x)").is_err(), "the avalanche argument is an integer");
+}
+
+#[test]
+fn avalanche_argument_applies_full_hash() {
+    check("str(123456789),crc32", int(0xCBF4_3926));
+    check("str(123456789),crc32(1)", int(1_130_417_534));
+    check("str(a),djb2(1)", int(3_548_763_807));
+    check("str(a),sdbm(1)", int(1_830_748_055));
+    check("str(a),sdbm(-5)", int(1_830_748_055));
+}
+
+#[test]
+fn xxh_seed_is_truncated_like_haproxy() {
+    // An unsigned int seed: -1 is 0xFFFFFFFF, and 2^32 + 7 is 7.
+    check("str(abc),xxh32(-1)", int(2_989_167_648));
+    check("str(abc),xxh32(4294967303)", int(1_473_238_068));
+    check("str(abc),xxh64(-1)", int(2_895_935_887_265_243_510));
+}
+
+#[test]
+fn xxh3_published_and_seeded_vectors() {
+    check("str(),xxh3", int(3_244_421_341_483_603_138));
+    check("str(abc),xxh3", int(8_696_274_497_037_089_104));
+    check("str(abc),xxh3(-1)", int(2_962_310_483_463_817_673));
+    // The 64-bit value is stored as a signed integer.
+    check("str(a),xxh3(7)", int(11_445_204_161_929_584_788u64 as i64));
+}
+
+// --- tr and has_ctl (batch 2) -------------------------------------------------------------------
+
+#[test]
+fn tr_examples_from_the_doc() {
+    // The converter takes a binary input (its declared input type), so the output is binary too.
+    check(r"str(hello),tr('a-z','A-Z')", bin("HELLO".as_bytes()));
+    check(r"str(ab-cd_e),tr(-c,'[:alnum:]',_)", bin("ab_cd_e".as_bytes()));
+    check(r"str(a1 b-2),tr(-dc,'[:digit:] ')", bin("1 2".as_bytes()));
+    check(r"str(abc1),tr('[:lower:]','[:upper:]')", bin("ABC1".as_bytes()));
+}
+
+#[test]
+fn tr_flags_and_sets() {
+    check("str(banana),tr(-d,a)", bin("bnn".as_bytes()));
+    check("str(abcd),tr(ab,x)", bin("xxcd".as_bytes()));
+    check("str(a),tr(aa,xy)", bin("y".as_bytes()));
+    check("str(abc),tr(-c,a,x)", bin("axx".as_bytes()));
+    check("bin(616263),tr(ab,AB)", bin(b"ABc"));
+    check("str(a-b),tr(\\-,+)", bin("a+b".as_bytes()));
+    assert!(set().expr("str(a),tr(-x,a,b)").is_err(), "invalid flag");
+    assert!(set().expr("str(a),tr(z-a,b)").is_err(), "reverse range");
+    assert!(set().expr("str(a),tr(a)").is_err(), "replacement set required");
+    assert!(set().expr("str(a),tr(-d,a,b)").is_err(), "no replacement set with d");
+    assert!(set().expr("str(a),tr(a,b,c)").is_err(), "too many sets");
+    assert!(set().expr("str(a),tr(a,[:nope:])").is_err(), "unknown class");
+}
+
+#[test]
+fn has_ctl_masks() {
+    check("bin(616263),has_ctl", Some(Sample::Bool(false)));
+    check("bin(0d),has_ctl", Some(Sample::Bool(true)));
+    check("bin(09),has_ctl", Some(Sample::Bool(false)));
+    check("bin(09),has_ctl(any)", Some(Sample::Bool(true)));
+    check("bin(7f),has_ctl", Some(Sample::Bool(true)));
+    check("bin(0a),has_ctl(http)", Some(Sample::Bool(true)));
+    check("bin(09),has_ctl(http)", Some(Sample::Bool(false)));
+    check("bin(00),has_ctl(http)", Some(Sample::Bool(true)));
+    check("bin(0d),has_ctl(0x100002401)", Some(Sample::Bool(true)));
+    check("bin(7f),has_ctl(0x2401)", Some(Sample::Bool(false)));
+    check("bin(7f),has_ctl(0x100000000)", Some(Sample::Bool(true)));
+    check("str(),has_ctl", Some(Sample::Bool(false)));
+    assert!(set().expr("str(a),has_ctl(0x200000000)").is_err(), "bit 33 is not a control char");
+    assert!(set().expr("str(a),has_ctl(zz)").is_err(), "not a number");
+}
+
+// --- AES-GCM decryption (batch 2) ---------------------------------------------------------------
+
+#[test]
+fn aes_gcm_dec_published_vectors() {
+    // McGrew and Viega, GCM test cases 2 (AES-128) and 14 (AES-256): zero key, zero nonce,
+    // one zero block of plaintext.
+    let zero_nonce = "AAAAAAAAAAAAAAAA";
+    let key128 = "AAAAAAAAAAAAAAAAAAAAAA==";
+    let tag128 = "q25H1CzsE731OmeyEle93w==";
+    check(
+        &format!("bin(0388dace60b6a392f328c2b971b2fe78),aes_gcm_dec(128,{zero_nonce},{key128},{tag128})"),
+        bin(&[0u8; 16]),
+    );
+    let key256 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    let tag256 = "0NHIp5mZa/AmW5i11Iq5GQ==";
+    check(
+        &format!("bin(cea7403d4d606b6e074ec5d3baf39d18),aes_gcm_dec(256,{zero_nonce},{key256},{tag256})"),
+        bin(&[0u8; 16]),
+    );
+    // A tampered tag, a short tag, a nonce that is not 96 bits and a wrong AAD all give no value.
+    check(
+        &format!("bin(0388dace60b6a392f328c2b971b2fe78),aes_gcm_dec(128,{zero_nonce},{key128},r25H1CzsE731OmeyEle93w==)"),
+        None,
+    );
+    check(
+        &format!("bin(0388dace60b6a392f328c2b971b2fe78),aes_gcm_dec(128,{zero_nonce},{key128},q25H1CzsE731OmeyEle9)"),
+        None,
+    );
+    check(
+        &format!("bin(0388dace60b6a392f328c2b971b2fe78),aes_gcm_dec(128,AAAAAAAAAAAAAAA=,{key128},{tag128})"),
+        None,
+    );
+    check(
+        &format!("bin(0388dace60b6a392f328c2b971b2fe78),aes_gcm_dec(128,{zero_nonce},{key128},{tag128},AAAA)"),
+        None,
+    );
+    // AES-192 is not in ring, and the key size is fixed by the first argument.
+    assert!(set().expr(&format!("str(a),aes_gcm_dec(192,{zero_nonce},{key128},{tag128})")).is_err());
+    assert!(set().expr(&format!("str(a),aes_gcm_dec(64,{zero_nonce},{key128},{tag128})")).is_err());
+    assert!(set().expr(&format!("str(a),aes_gcm_dec(128,{zero_nonce},!!,{tag128})")).is_err(), "key must be base64");
+}
+
+// --- protobuf and ungrpc (batch 2) ---------------------------------------------------------------
+
+/// Wire encodings written by hand from the protocol buffers encoding rules (the field keys are
+/// `number << 3 | wire type`; see the protobuf encoding guide the doc links to).
+#[test]
+fn protobuf_fields_by_type() {
+    // field 1: varint 150 (the encoding guide's example)
+    check("bin(089601),protobuf(1)", bin(&[0x96, 0x01]));
+    check("bin(089601),protobuf(1,uint32)", int(150));
+    check("bin(089601),protobuf(1,int64)", int(150));
+    // field 2: length-delimited "testing"
+    check("bin(120774657374696e67),protobuf(2)", bin(b"testing"));
+    // field 3 holds a message with field 1 = 150
+    check("bin(1a03089601),protobuf(3.1,uint32)", int(150));
+    check("bin(1a03089601),protobuf(3)", bin(&[0x08, 0x96, 0x01]));
+    // field 5: fixed32 0x01020304 (little-endian on the wire), field 6: double 1.5
+    check("bin(2d04030201),protobuf(5,fixed32)", int(0x0102_0304));
+    check("bin(2dffffffff),protobuf(5,sfixed32)", int(-1));
+    check("bin(2d04030201),protobuf(5)", bin(&[4, 3, 2, 1]));
+    // A float is converted to an integer by truncation: this one is tiny, so 0.
+    check("bin(2d04030201),protobuf(5,float)", int(0));
+    check("bin(31000000000000f83f),protobuf(6,double)", int(1));
+    // field 7: fixed64 0x0102030405060708
+    check("bin(390807060504030201),protobuf(7,fixed64)", int(72_623_859_790_382_856));
+    // field 8: zigzag sint32 3 is -2; sint64 1 is -1
+    check("bin(4003),protobuf(8,sint32)", int(-2));
+    check("bin(4001),protobuf(8,sint64)", int(-1));
+    // field 9: an int32 of -1 is ten bytes on the wire, and an int64 of 0xff..ff is -1
+    check("bin(48ffffffffffffffffff01),protobuf(9,int32)", int(-1));
+    // field 10: bool
+    check("bin(5001),protobuf(10,bool)", int(1));
+    // Absent fields, a type that does not match the wire type, cut-off input, and an
+    // intermediate step that is a scalar all give no value.
+    check("bin(089601),protobuf(4)", None);
+    check("bin(089601),protobuf(1,fixed32)", None);
+    check("bin(0896),protobuf(1)", None);
+    check("bin(1a03089601),protobuf(3.2,uint32)", None);
+    check("bin(089601),protobuf(1.1)", None);
+    check("str(),protobuf(1)", None);
+}
+
+#[test]
+fn protobuf_configuration_errors() {
+    assert!(set().expr("str(a),protobuf()").is_err(), "a field number is required");
+    assert!(set().expr("str(a),protobuf(1.)").is_err(), "a dotted path must not end with a dot");
+    assert!(set().expr("str(a),protobuf(a)").is_err(), "field numbers are decimal");
+    assert!(set().expr("str(a),protobuf(1,string)").is_err(), "string is length-delimited, no type");
+    assert!(set().expr("str(a),protobuf(1,frob)").unwrap_err().message.contains("Wrong protocol buffer type"));
+}
+
+#[test]
+fn ungrpc_frames() {
+    // One frame, then two frames: the first has no field 1, the second has 150.
+    check("bin(0000000003089601),ungrpc(1,uint32)", int(150));
+    check("bin(000000000210010000000003089601),ungrpc(1,uint32)", int(150));
+    // A compressed frame is skipped; a frame with a bad flag or a length past the end stops.
+    check("bin(01000000030896010000000003089601),ungrpc(1,uint32)", int(150));
+    check("bin(0200000003089601),ungrpc(1,uint32)", None);
+    check("bin(0000000009089601),ungrpc(1,uint32)", None);
+    check("bin(0000000003089601),ungrpc(1)", bin(&[0x96, 0x01]));
+    assert!(set().expr("str(a),ungrpc()").is_err());
+    assert!(set().expr("str(a),ungrpc(1,frob)").is_err());
+}
+
+// --- Ethernet, IP and TCP header converters (src/net_helper.c) -----------------------------------
+
+/// A TCP segment with MSS, NOP, window scale, SACK-permitted and timestamps (40 bytes), in an IPv4
+/// packet (60 bytes); the IPv6 packet carries the same segment. The reference values were produced
+/// by compiling HAProxy's net_helper.c functions with `cc` (see the tests' notes in the commit).
+const IP4_PACKET: &str = "4510003c1c46400040060000c0000201c63364079c4000500102030400000000a0c2faf000000000020405b4010303070402080a0a0b0c0d00000000";
+const TCP_SEGMENT: &str = "9c4000500102030400000000a0c2faf000000000020405b4010303070402080a0a0b0c0d00000000";
+const IP6_PACKET: &str = "602800000028068020010db800000000000000000000000120010db80000000000000000000000029c4000500102030400000000a0c2faf000000000020405b4010303070402080a0a0b0c0d00000000";
+const IP6_EXT_PACKET: &str = "602800000030008020010db800000000000000000000000120010db800000000000000000000000206000104000000009c4000500102030400000000a0c2faf000000000020405b4010303070402080a0a0b0c0d00000000";
+const ETH_IP4: &str = "00112233445566778899aabb08004510003c1c46400040060000c0000201c63364079c4000500102030400000000a0c2faf000000000020405b4010303070402080a0a0b0c0d00000000";
+const ETH_VLAN: &str = "00112233445566778899aabb8100006408004510003c1c46400040060000c0000201c63364079c4000500102030400000000a0c2faf000000000020405b4010303070402080a0a0b0c0d00000000";
+const ETH_QINQ: &str = "00112233445566778899aabb810000078100006486dd602800000028068020010db800000000000000000000000120010db80000000000000000000000029c4000500102030400000000a0c2faf000000000020405b4010303070402080a0a0b0c0d00000000";
+const ETH_IP6: &str = "00112233445566778899aabb86dd602800000028068020010db800000000000000000000000120010db80000000000000000000000029c4000500102030400000000a0c2faf000000000020405b4010303070402080a0a0b0c0d00000000";
+
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex")).collect()
+}
+
+#[test]
+fn ipv4_header_fields() {
+    check(&format!("bin({IP4_PACKET}),ip.ver"), int(4));
+    check(&format!("bin({IP4_PACKET}),ip.tos"), int(0x10));
+    check(&format!("bin({IP4_PACKET}),ip.ttl"), int(64));
+    check(&format!("bin({IP4_PACKET}),ip.proto"), int(6));
+    check(&format!("bin({IP4_PACKET}),ip.df"), int(1));
+    check(&format!("bin({IP4_PACKET}),ip.src"), Some(Sample::Ip("192.0.2.1".parse().unwrap())));
+    check(&format!("bin({IP4_PACKET}),ip.dst"), Some(Sample::Ip("198.51.100.7".parse().unwrap())));
+    check(&format!("bin({IP4_PACKET}),ip.hdr"), bin(&unhex(&IP4_PACKET[..40])));
+    check(&format!("bin({IP4_PACKET}),ip.data"), bin(&unhex(TCP_SEGMENT)));
+    // Too short for the fields it names.
+    check("bin(45),ip.src", None);
+    check("bin(4500),ip.ttl", None);
+    check("str(),ip.ver", None);
+}
+
+#[test]
+fn ip_fingerprint_modes() {
+    // Byte 0 TOS, byte 1 flags, byte 2 header length and window scale, bytes 3-4 window,
+    // bytes 5-6 MSS, byte 7 option presence; then the TTL, option kinds and source as the mode says.
+    check(&format!("bin({IP4_PACKET}),ip.fp"), bin(&unhex("1053a8faf005b447")));
+    check(&format!("bin({IP4_PACKET}),ip.fp(1)"), bin(&unhex("1053a8faf005b44740")));
+    check(&format!("bin({IP4_PACKET}),ip.fp(2)"), bin(&unhex("1053a8faf005b4470201030408")));
+    check(&format!("bin({IP4_PACKET}),ip.fp(4)"), bin(&unhex("1053a8faf005b447c0000201")));
+    check(&format!("bin({IP4_PACKET}),ip.fp(7)"), bin(&unhex("1053a8faf005b447400201030408c0000201")));
+    check(&format!("bin({IP6_PACKET}),ip.fp"), bin(&unhex("02e3a8faf005b447")));
+    check(&format!("bin({IP6_PACKET}),ip.fp(7)"), bin(&unhex("02e3a8faf005b44780020103040820010db8000000000000000000000001")));
+    // An extension header makes the IPv6 "ext" bit set and the TTL bucket 2 (128).
+    check(&format!("bin({IP6_EXT_PACKET}),ip.fp"), bin(&unhex("02eba8faf005b447")));
+    assert!(set().expr("str(a),ip.fp(txn.x)").is_err(), "the mode is a literal integer");
+    check("bin(0100),ip.fp", None);
+}
+
+#[test]
+fn ipv6_header_fields() {
+    check(&format!("bin({IP6_PACKET}),ip.ver"), int(6));
+    // The traffic class in IPv6 is the low 8 bits of the first 16 bits shifted right by 4.
+    check(&format!("bin({IP6_PACKET}),ip.tos"), int(2));
+    check(&format!("bin({IP6_PACKET}),ip.ttl"), int(128));
+    check(&format!("bin({IP6_PACKET}),ip.proto"), int(6));
+    check(&format!("bin({IP6_PACKET}),ip.df"), int(1));
+    check(&format!("bin({IP6_PACKET}),ip.src"), Some(Sample::Ip("2001:db8::1".parse().unwrap())));
+    check(&format!("bin({IP6_PACKET}),ip.dst"), Some(Sample::Ip("2001:db8::2".parse().unwrap())));
+    // Extension headers: the protocol is the one after them, and ip.data starts at the TCP header.
+    check(&format!("bin({IP6_EXT_PACKET}),ip.proto"), int(6));
+    check(&format!("bin({IP6_EXT_PACKET}),ip.data"), bin(&unhex(TCP_SEGMENT)));
+    check(&format!("bin({IP6_EXT_PACKET}),ip.hdr"), bin(&unhex(&IP6_EXT_PACKET[..96])));
+}
+
+#[test]
+fn tcp_segment_fields() {
+    check(&format!("bin({TCP_SEGMENT}),tcp.src"), int(40_000));
+    check(&format!("bin({TCP_SEGMENT}),tcp.dst"), int(80));
+    check(&format!("bin({TCP_SEGMENT}),tcp.seq"), int(16_909_060));
+    check(&format!("bin({TCP_SEGMENT}),tcp.flags"), int(0xc2));
+    check(&format!("bin({TCP_SEGMENT}),tcp.win"), int(64_240));
+    check(&format!("bin({TCP_SEGMENT}),tcp.options.mss"), int(1460));
+    check(&format!("bin({TCP_SEGMENT}),tcp.options.sack"), int(1));
+    check(&format!("bin({TCP_SEGMENT}),tcp.options.tsopt"), int(1));
+    check(&format!("bin({TCP_SEGMENT}),tcp.options.tsval"), int(168_496_141));
+    check(&format!("bin({TCP_SEGMENT}),tcp.options.wscale"), int(7));
+    check(&format!("bin({TCP_SEGMENT}),tcp.options.wsopt"), int(1));
+    check(&format!("bin({TCP_SEGMENT}),tcp.options_list"), bin(&[2, 1, 3, 4, 8]));
+    // Without options: the option fields are 0 and the list is empty.
+    let plain = "9c40005000000001000000005010100000000000";
+    check(&format!("bin({plain}),tcp.options.mss"), int(0));
+    check(&format!("bin({plain}),tcp.options.sack"), int(0));
+    check(&format!("bin({plain}),tcp.options.tsval"), int(0));
+    check(&format!("bin({plain}),tcp.options_list"), bin(&[]));
+    check("bin(9c40),tcp.src", None);
+    check("bin(9c40005000000001000000005010100000000000),tcp.options.mss", int(0));
+}
+
+#[test]
+fn ethernet_frame_fields() {
+    check(&format!("bin({ETH_IP4}),eth.dst"), bin(&unhex("001122334455")));
+    check(&format!("bin({ETH_IP4}),eth.src"), bin(&unhex("66778899aabb")));
+    check(&format!("bin({ETH_IP4}),eth.proto"), int(0x0800));
+    check(&format!("bin({ETH_IP4}),eth.vlan"), None);
+    check(&format!("bin({ETH_IP4}),eth.hdr"), bin(&unhex("00112233445566778899aabb0800")));
+    check(&format!("bin({ETH_IP4}),eth.data"), bin(&unhex(IP4_PACKET)));
+    // One 802.1Q tag: the VLAN ID, and the EtherType after the tag.
+    check(&format!("bin({ETH_VLAN}),eth.vlan"), int(100));
+    check(&format!("bin({ETH_VLAN}),eth.proto"), int(0x0800));
+    check(&format!("bin({ETH_VLAN}),eth.hdr"), bin(&unhex("00112233445566778899aabb810000640800")));
+    check(&format!("bin({ETH_VLAN}),eth.data"), bin(&unhex(IP4_PACKET)));
+    // Two tags: the innermost VLAN ID counts.
+    check(&format!("bin({ETH_QINQ}),eth.vlan"), int(100));
+    check(&format!("bin({ETH_QINQ}),eth.proto"), int(0x86dd));
+    check(&format!("bin({ETH_IP6}),eth.proto"), int(0x86dd));
+    check(&format!("bin({ETH_IP6}),eth.data"), bin(&unhex(IP6_PACKET)));
+    // A frame cut short.
+    check("bin(00112233),eth.dst", None);
+    check("bin(00112233445566778899aa),eth.src", None);
+}
+
+// --- base64url and time (batch 2) ---------------------------------------------------------------
+
+#[test]
+fn ub64enc_is_unpadded_base64url() {
+    // RFC 4648 section 10 vectors, without the padding; src/base64.c writes no '='.
+    check("str(),ub64enc", st(""));
+    check("str(f),ub64enc", st("Zg"));
+    check("str(fo),ub64enc", st("Zm8"));
+    check("str(foo),ub64enc", st("Zm9v"));
+    check("str(foob),ub64enc", st("Zm9vYg"));
+    check("str(fooba),ub64enc", st("Zm9vYmE"));
+    check("str(foobar),ub64enc", st("Zm9vYmFy"));
+    // 0xfb 0xff is "+/8=" in base64 and "-_8" in base64url.
+    check("bin(fbff),ub64enc", st("-_8"));
+    check("bin(fbff),base64", st("+/8="));
+    check("str(-_8),ub64dec", bin(&[0xfb, 0xff]));
+    check("str(Zm9vYmFy),ub64dec", bin(b"foobar"));
+    // Probed against base64urldec (src/base64.c): '=' decodes as 63 and is not padding, and a length of
+    // 1 mod 4 fails.
+    check("str(Zg),ub64dec", bin(b"f"));
+    check("str(Zg==),ub64dec", bin(&[0x66, 0x0f, 0xff]));
+    check("str(-_8=),ub64dec", bin(&[0xfb, 0xff, 0x3f]));
+    check("str(Z),ub64dec", None);
+    // base64dec: padding only at the end of a quantum, and each quantum is checked on its own.
+    check("str(Zg==),b64dec", bin(b"f"));
+    check("str(Zm8=Zm8=),b64dec", bin(b"fofo"));
+    check("str(Zg),b64dec", None);
+    check("str(+/8=),b64dec", bin(&[0xfb, 0xff]));
+    check("str(),b64dec", bin(&[]));
+    check("str(Z=g),b64dec", None);
+}
+
+/// The C library's `strftime` on `localtime_r` (or `gmtime_r`) of `secs`: the reference the
+/// converters must match (src/sample.c, conv_time_common).
+fn c_strftime(secs: i64, fmt: &str, local: bool) -> String {
+    use std::ffi::{CStr, CString};
+    let t = secs as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: `t` and `tm` are valid for the duration of the calls; the output buffer is sized.
+    unsafe {
+        if local {
+            libc::localtime_r(&t, &mut tm);
+        } else {
+            libc::gmtime_r(&t, &mut tm);
+        }
+        let c_fmt = CString::new(fmt).expect("format");
+        let mut buf = [0 as libc::c_char; 256];
+        let n = libc::strftime(buf.as_mut_ptr(), buf.len(), c_fmt.as_ptr(), &tm);
+        CStr::from_ptr(buf.as_ptr()).to_str().expect("utf8")[..n].to_owned()
+    }
+}
+
+#[test]
+fn ltime_and_utime_match_the_c_library() {
+    let fmt = "%Y-%m-%d %H:%M:%S";
+    for secs in [0i64, 1_700_000_000, 1_234_567_890, 951_782_400] {
+        check(&format!("int({secs}),utime('{fmt}')"), st(&c_strftime(secs, fmt, false)));
+        check(&format!("int({secs}),ltime('{fmt}')"), st(&c_strftime(secs, fmt, true)));
+        // The offset is in the unit of the input and is added before the conversion.
+        check(&format!("int({secs}),ltime('{fmt}',3600)"), st(&c_strftime(secs + 3600, fmt, true)));
+    }
+    check("int(1700000000),utime('%a %b %e %j %%')", st(&c_strftime(1_700_000_000, "%a %b %e %j %%", false)));
+    assert!(set().expr("int(1),utime(%Q)").is_err(), "an invalid strftime conversion is rejected");
+}
+
+#[test]
+fn ms_and_us_ltime_match_the_c_library() {
+    let fmt = "%Y-%m-%d %H:%M:%S";
+    check(
+        &format!("int(1700000000123),ms_ltime('{fmt}')"),
+        st(&c_strftime(1_700_000_000, fmt, true)),
+    );
+    check(
+        &format!("int(1700000000999),ms_utime('{fmt}')"),
+        st(&c_strftime(1_700_000_000, fmt, false)),
+    );
+    check(
+        &format!("int(1700000000123456),us_ltime('{fmt}')"),
+        st(&c_strftime(1_700_000_000, fmt, true)),
+    );
+    check(
+        &format!("int(1700000000123456),us_utime('{fmt}')"),
+        st(&c_strftime(1_700_000_000, fmt, false)),
+    );
+    // Negative inputs round toward the earlier second.
+    check(&format!("int(-1),ms_utime('{fmt}')"), st(&c_strftime(-1, fmt, false)));
+}
+
+#[test]
+fn nbsrv_reads_the_backend_counter() {
+    let ctx = TestCtx {
+        counters: vec![("nbsrv".to_owned(), Some("be1".to_owned()), 3)],
+        ..TestCtx::default()
+    };
+    assert_eq!(run_ctx("str(be1),nbsrv", &ctx), int(3));
+    // An unknown backend has no counter, so there is no value.
+    assert_eq!(run_ctx("str(be2),nbsrv", &ctx), None);
+}
+
+// --- Robustness -----------------------------------------------------------------------------------
+
+/// Every converter, prepared with a few argument shapes, runs on arbitrary input of every sample
+/// type without panicking. Prepare errors are fine (they are configuration errors); a panic is not.
+mod no_panic {
+    use proptest::prelude::*;
+    use std::borrow::Cow;
+    use uniproxy_acl::conv::{MAP_TABLE, PrepEnv, Scratch, TABLE, prepare};
+    use uniproxy_acl::ctx::TestCtx;
+    use uniproxy_acl::fetch::ArgSpec;
+    use uniproxy_acl::sample::{Arg, Sample};
+
+    /// Argument shapes for a signature: integers, plain strings, and variable names.
+    fn args_for(sig: &str, shape: u8) -> Vec<Arg> {
+        sig.bytes()
+            .map(|letter| match (letter, shape % 3) {
+                (b'i', 0) => Arg::Int(3),
+                (b'i', _) => Arg::Str("txn.n".into()),
+                (_, 0) => Arg::Str("ab".into()),
+                (_, 1) => Arg::Str("txn.x".into()),
+                (_, _) => Arg::Int(-1),
+            })
+            .collect()
+    }
+
+    fn samples(bytes: &[u8], n: i64) -> Vec<Sample<'static>> {
+        vec![
+            Sample::Bin(Cow::Owned(bytes.to_vec())),
+            Sample::Str(Cow::Owned(bytes.to_vec())),
+            Sample::Int(n),
+            Sample::Bool(n % 2 == 0),
+            Sample::Ip(std::net::IpAddr::V4(std::net::Ipv4Addr::from(n as u32))),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+        #[test]
+        fn no_converter_panics_on_arbitrary_input(
+            bytes in proptest::collection::vec(any::<u8>(), 0..96),
+            n in any::<i64>(),
+        ) {
+            let ctx = TestCtx::default();
+            for def in TABLE.iter().chain(MAP_TABLE.iter()) {
+                // Arity: the smallest and the largest argument count the signature allows.
+                let counts: Vec<usize> = match def.args {
+                    ArgSpec::None => vec![0],
+                    ArgSpec::Some { min, max } => vec![usize::from(min), usize::from(max)],
+                };
+                for count in counts {
+                    for shape in 0..3u8 {
+                        let args: Vec<Arg> = args_for(def.sig, shape).into_iter().take(count).collect();
+                        if args.len() != count {
+                            continue;
+                        }
+                        let Ok(prep) = prepare(def, &args, &PrepEnv::default()) else { continue };
+                        for sample in samples(&bytes, n) {
+                            let mut scratch = Scratch::default();
+                            let _ = (def.f)(sample, &prep, &ctx, &mut scratch);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn hdng_rej_name_picks_the_lowest_reject_flag() {
+    check("int(1024),hdng_rej_name", st("reject-ctl-in-header-trailer"));
+    check("int(1025),hdng_rej_name", st("reject-duplicate-host-header"));
+    check("int(32768),hdng_rej_name", st("reject-out-of-range-status"));
+    // Delete flags and "all" alone are not reject rules.
+    check("int(256),hdng_rej_name", None);
+    check("int(0),hdng_rej_name", None);
+}
+
+// --- FIX (batch 2) ------------------------------------------------------------------------------
+
+/// FIX messages with their BodyLength and CheckSum computed by hand as the FIX rules define them:
+/// the length counts the bytes after the BodyLength field up to the CheckSum tag, and the checksum
+/// is the byte sum before the CheckSum tag, modulo 256.
+#[test]
+fn fix_is_valid_checks_length_checksum_and_order() {
+    let valid = "383d4649582e342e3201393d33300133353d300134393d53454e4445520135363d5441524745540133343d310131303d31323901";
+    check(&format!("bin({valid}),fix_is_valid"), Some(Sample::Bool(true)));
+    // A wrong checksum, a wrong body length, a wrong version, and BeginString not first.
+    let bad_checksum = "383d4649582e342e3201393d33300133353d300134393d53454e4445520135363d5441524745540133343d310131303d30303101";
+    let bad_length = "383d4649582e342e3201393d330133353d300134393d53454e4445520135363d5441524745540133343d310131303d30383101";
+    let wrong_version = "383d4649582e392e3901393d33300133353d300134393d53454e4445520135363d5441524745540133343d310131303d31343101";
+    // BeginString must come first: this one starts with BodyLength.
+    let not_first = "393d33300133353d300134393d53454e4445520135363d5441524745540133343d3101383d4649582e342e320131303d30303001";
+    for bad in [bad_checksum, bad_length, wrong_version, not_first] {
+        check(&format!("bin({bad}),fix_is_valid"), Some(Sample::Bool(false)));
+    }
+    // A user-defined tag (10000 to 19999) is accepted anywhere; its length and checksum are right.
+    let user_tag = "383d4649582e342e3201393d33380133353d300134393d53454e4445520135363d5441524745540133343d310131303030313d780131303d30343901";
+    check(&format!("bin({user_tag}),fix_is_valid"), Some(Sample::Bool(true)));
+    // Cut short before the CheckSum, or shorter than the minimum: more data is needed.
+    let truncated = "383d4649582e342e3201393d33300133353d300134393d53454e4445520135363d5441524745540133343d3101";
+    check(&format!("bin({truncated}),fix_is_valid"), None);
+    check("bin(383d4649582e342e3201393d350133353d3001),fix_is_valid", None);
+}
+
+#[test]
+fn fix_tag_value_by_number_and_name() {
+    let valid = "383d4649582e342e3201393d33300133353d300134393d53454e4445520135363d5441524745540133343d310131303d31323901";
+    check(&format!("bin({valid}),fix_tag_value(35)"), bin(b"0"));
+    check(&format!("bin({valid}),fix_tag_value(MsgType)"), bin(b"0"));
+    check(&format!("bin({valid}),fix_tag_value(SenderCompID)"), bin(b"SENDER"));
+    check(&format!("bin({valid}),fix_tag_value(8)"), bin(b"FIX.4.2"));
+    check(&format!("bin({valid}),fix_tag_value(BodyLength)"), bin(b"30"));
+    // Not present: no value.
+    check(&format!("bin({valid}),fix_tag_value(52)"), None);
+    // CheckSum is returned like any other tag; only tags after it are not searched.
+    check(&format!("bin({valid}),fix_tag_value(10)"), bin(b"129"));
+    assert!(set().expr("str(a),fix_tag_value(Nope)").unwrap_err().message.contains("Unknown FIX tag"));
+}
+
+// --- jwt_verify_secret (batch 2) ----------------------------------------------------------------
+
+#[test]
+fn jwt_verify_secret_hmac_examples() {
+    // The jwt.io HS256 example, signed with "your-256-bit-secret" (the signature checked with
+    // Python's hmac module).
+    let token = "65794a68624763694f694a49557a49314e694973496e523563434936496b705856434a392e65794a7a645749694f6949784d6a4d304e5459334f446b7749697769626d46745a534936496b7076614734675247396c4969776961574630496a6f784e5445324d6a4d354d44497966512e53666c4b7877524a534d654b4b46325154346677704d654a663336504f6b36794a565f6164517373773563";
+    check(
+        &format!("bin({token}),jwt_verify_secret(HS256,'your-256-bit-secret')"),
+        int(1),
+    );
+    check(
+        &format!("bin({token}),jwt_verify_secret(HS256,'another-secret')"),
+        int(0),
+    );
+    // Algorithms that need a public key, none, and unknown names are refused.
+    check(&format!("bin({token}),jwt_verify_secret(RS256,'your-256-bit-secret')"), int(-2));
+    check(&format!("bin({token}),jwt_verify_secret(none,'your-256-bit-secret')"), int(-2));
+    check(&format!("bin({token}),jwt_verify_secret(HS999,'your-256-bit-secret')"), int(-1));
+    // Not three parts, or an empty or badly encoded signature.
+    check("str(a.b),jwt_verify_secret(HS256,k)", int(-3));
+    check("str(a.b.),jwt_verify_secret(HS256,k)", int(-3));
+    check("str(a.b.!!!),jwt_verify_secret(HS256,k)", int(-3));
+    check("str(a.b.c.d),jwt_verify_secret(HS256,k)", int(-3));
+    // The secret and the algorithm may come from variables.
+    let ctx = TestCtx {
+        vars: vec![
+            ("txn.alg".to_owned(), st("HS256").expect("sample")),
+            ("txn.key".to_owned(), st("your-256-bit-secret").expect("sample")),
+        ],
+        ..TestCtx::default()
+    };
+    assert_eq!(
+        run_ctx(&format!("bin({token}),jwt_verify_secret(txn.alg,txn.key)"), &ctx),
+        int(1)
+    );
+}
+
