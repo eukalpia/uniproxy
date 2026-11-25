@@ -38,7 +38,11 @@ impl<K: Hash + Eq + Clone + Send> RateLimiter<K> {
     /// `limit == 0` denies everything.
     pub fn new(table: Table<K>, limit: u32) -> Self {
         let period = table.rate_period();
-        Self { table, limit, period }
+        Self {
+            table,
+            limit,
+            period,
+        }
     }
 
     /// Maximum events per period.
@@ -67,13 +71,17 @@ impl<K: Hash + Eq + Clone + Send> RateLimiter<K> {
     /// denied with `retry_after = period` (fail closed).
     pub fn check(&self, key: &K, now_ms: u64) -> Decision {
         let Some(entry) = self.table.lookup_or_insert(key, now_ms) else {
-            return Decision::Deny { retry_after: self.period };
+            return Decision::Deny {
+                retry_after: self.period,
+            };
         };
         let counter = entry.req_rate();
         let p = counter.period_ms();
         if self.limit == 0 {
             counter.add(now_ms, 1);
-            return Decision::Deny { retry_after: self.period };
+            return Decision::Deny {
+                retry_after: self.period,
+            };
         }
         let before = counter.total(now_ms);
         let admit = before.saturating_add(p) <= u64::from(self.limit) * p;

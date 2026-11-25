@@ -181,11 +181,91 @@ impl FreqCounter {
     }
 }
 
+/// A counter's state as peers carry it: the start of the current bucket and the events in
+/// the current and previous buckets. Same fields as `uniproxy-peers`' `Freq`. Counts are
+/// `u32` on the wire, so the bucket values saturate at `u32::MAX` when read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FreqSnapshot {
+    /// Start of the current bucket, milliseconds.
+    pub tick_ms: u64,
+    /// Events in the current bucket.
+    pub curr: u32,
+    /// Events in the previous bucket.
+    pub prev: u32,
+}
+
+impl FreqCounter {
+    /// The stored state, for peers. Values above `u32::MAX` are clamped.
+    pub fn snapshot(&self) -> FreqSnapshot {
+        let (start, prev, curr) = self.load();
+        FreqSnapshot {
+            tick_ms: start,
+            curr: u32::try_from(curr).unwrap_or(u32::MAX),
+            prev: u32::try_from(prev).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// Replaces the stored state, as received from a peer. Intended for a counter that
+    /// only the caller writes (stick-table entries are written under their shard lock).
+    pub fn set_snapshot(&self, s: FreqSnapshot) {
+        // Wait out a rotation in progress, then write the buckets before the tick, so a
+        // reader that sees the new tick sees the new counts (same order as a rotation).
+        loop {
+            let t = self.tick.load(Ordering::Acquire);
+            if t & ROTATING == 0
+                && self
+                    .tick
+                    .compare_exchange_weak(t, t | ROTATING, Ordering::Acquire, Ordering::Relaxed)
+                    .is_ok()
+            {
+                break;
+            }
+            hint::spin_loop();
+        }
+        self.curr.store(u64::from(s.curr), Ordering::Relaxed);
+        self.prev.store(u64::from(s.prev), Ordering::Relaxed);
+        self.tick.store(s.tick_ms, Ordering::Release);
+    }
+
+    /// Sliding-window total at `now_ms` with HAProxy's flapping correction, as
+    /// `read_freq_ctr_period` computes it (`pend = -1` in `freq_ctr.c`): when nothing
+    /// happened in the current bucket and the previous one holds at most one event, the
+    /// total is `prev * period`, so a single event reads as one per period instead of
+    /// flapping to zero.
+    pub fn total_flap(&self, now_ms: u64) -> u64 {
+        // Transcription of `_freq_ctr_total_from_values` with pend = -1, signed like the C.
+        let p = i128::from(self.period_ms);
+        let (start, prev, curr) = self.load();
+        let mut remain = p - i128::from(now_ms.saturating_sub(start));
+        let mut past = i128::from(prev);
+        let mut cur = i128::from(curr);
+        if remain < 0 {
+            remain += p;
+            past = if remain >= 0 { cur } else { 0 };
+            cur = 0;
+        }
+        let total = if cur == 0 && past <= 1 {
+            past * p
+        } else {
+            past * remain + cur * p
+        };
+        u64::try_from(total).unwrap_or(u64::MAX)
+    }
+
+    /// Events per period at `now_ms` with the flapping correction. This is the value a
+    /// stick-table `*_rate` data type reports. [`rate`](Self::rate) is the raw floor.
+    pub fn read_rate(&self, now_ms: u64) -> u32 {
+        let r = self.total_flap(now_ms) / self.period_ms;
+        u32::try_from(r).unwrap_or(u32::MAX)
+    }
+}
+
 /// Total (scaled by `p`) for `e` ms elapsed since the current bucket started, given
 /// the two buckets as stored. Shared by the reader and the retry solver.
 fn total_at(p: u64, e: u64, prev: u64, curr: u64) -> u64 {
     if e < p {
-        prev.saturating_mul(p - e).saturating_add(curr.saturating_mul(p))
+        prev.saturating_mul(p - e)
+            .saturating_add(curr.saturating_mul(p))
     } else if e < 2 * p {
         curr.saturating_mul(2 * p - e)
     } else {

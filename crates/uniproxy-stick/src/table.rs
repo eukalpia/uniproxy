@@ -1,9 +1,11 @@
-//! Sharded, size-bounded, expiring table of per-key [`Entry`] data.
+//! Sharded, size-bounded, expiring table of per-key [`Entry`] data: the fixed-shape table
+//! behind [`crate::RateLimiter`]. Schema-driven tables with HAProxy data types are in
+//! [`crate::StickTable`].
 //!
 //! Layout: `shards = next_pow2(4 * threads)`, each shard is a `Mutex` around a hash
-//! index plus an intrusive LRU list stored in a `Vec` (no `unsafe`). The lock is held
-//! only for lookup, insert, touch, eviction and purge. Counters in [`Entry`] are
-//! atomics, so the hot path is `lock -> find/insert -> clone Arc -> unlock -> atomic add`.
+//! index plus an intrusive LRU list (`shard.rs`, no `unsafe`). The lock is held only for
+//! lookup, insert, touch, eviction and purge. Counters in [`Entry`] are atomics, so the hot
+//! path is `lock -> find/insert -> clone Arc -> unlock -> atomic add`.
 //!
 //! Bounds: `max_entries` is split evenly over shards. A full shard evicts its
 //! least-recently-touched unpinned entry (exact LRU within a shard, approximate across
@@ -11,19 +13,13 @@
 //! expired. If a full shard has only pinned entries the insert is refused and the
 //! caller fails closed.
 
-use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash, RandomState};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::freq::FreqCounter;
-
-/// Sentinel for "no slot" in the intrusive LRU list.
-const NIL: usize = usize::MAX;
-
-/// How many LRU candidates an eviction may skip while looking for an unpinned entry.
-const EVICT_SCAN: usize = 32;
+use crate::shard::{Lru, Shard};
 
 /// Default key type: a client address or raw bytes (for header-based keys).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -117,6 +113,16 @@ impl Entry {
     }
 }
 
+impl Lru for Entry {
+    fn order(&self) -> u64 {
+        self.last_touch_ms()
+    }
+
+    fn pinned(&self) -> bool {
+        Entry::pinned(self)
+    }
+}
+
 /// RAII connection tracker: holds one `conn_cur` slot on an entry until dropped.
 #[derive(Debug)]
 pub struct ConnGuard {
@@ -136,24 +142,6 @@ impl Drop for ConnGuard {
     }
 }
 
-struct Slot<K> {
-    key: K,
-    entry: Arc<Entry>,
-    /// Neighbour toward the most recently used end.
-    newer: usize,
-    /// Neighbour toward the least recently used end.
-    older: usize,
-}
-
-/// One shard: hash index, slot arena and an LRU list (`mru` newest, `lru` oldest).
-struct Shard<K> {
-    index: HashMap<K, usize>,
-    slots: Vec<Option<Slot<K>>>,
-    free: Vec<usize>,
-    mru: usize,
-    lru: usize,
-}
-
 /// Per-call limits, copied out of the table so shards need no back-reference.
 #[derive(Clone, Copy)]
 struct Limits {
@@ -162,158 +150,62 @@ struct Limits {
     rate_period: Duration,
 }
 
-impl<K: Hash + Eq + Clone> Shard<K> {
-    fn new() -> Self {
-        Self {
-            index: HashMap::new(),
-            slots: Vec::new(),
-            free: Vec::new(),
-            mru: NIL,
-            lru: NIL,
-        }
-    }
+/// Lazy expiry: idle for more than `expire_ms`.
+fn idle_expired(expire_ms: u64) -> impl Fn(&Entry, u64) -> bool {
+    move |e, now| now.saturating_sub(e.last_touch_ms()) > expire_ms
+}
 
-    fn slot(&self, i: usize) -> &Slot<K> {
-        self.slots[i].as_ref().expect("live slot index")
-    }
+fn never_refresh(_: &Entry, _: u64) -> bool {
+    false
+}
 
-    fn slot_mut(&mut self, i: usize) -> &mut Slot<K> {
-        self.slots[i].as_mut().expect("live slot index")
+/// Returns the slot for `key` in `shard`, inserting a fresh entry (and evicting if full).
+/// Touches the slot at `now_ms`.
+fn find_or_insert<K: Hash + Eq + Clone>(
+    shard: &mut Shard<K, Entry>,
+    key: &K,
+    now_ms: u64,
+    lim: Limits,
+) -> Option<usize> {
+    let expired = idle_expired(lim.expire_ms);
+    let mut drop_hook = |_: &Entry| {};
+    if let Some(i) = shard.find(key, now_ms, &expired, &mut drop_hook) {
+        touch(shard, i, now_ms);
+        return Some(i);
     }
+    let room = shard.ensure_room(
+        lim.cap,
+        now_ms,
+        false,
+        &expired,
+        &never_refresh,
+        &mut drop_hook,
+    );
+    if !room {
+        return None;
+    }
+    Some(shard.insert(key.clone(), Entry::new(now_ms, lim.rate_period)))
+}
 
-    /// Detaches slot `i` from the LRU list.
-    fn unlink(&mut self, i: usize) {
-        let (newer, older) = {
-            let s = self.slot(i);
-            (s.newer, s.older)
-        };
-        if newer != NIL {
-            self.slot_mut(newer).older = older;
-        } else {
-            self.mru = older;
-        }
-        if older != NIL {
-            self.slot_mut(older).newer = newer;
-        } else {
-            self.lru = newer;
-        }
-    }
+fn touch<K: Hash + Eq + Clone>(shard: &mut Shard<K, Entry>, i: usize, now_ms: u64) {
+    shard
+        .value(i)
+        .last_touch_ms
+        .store(now_ms, Ordering::Relaxed);
+    shard.reposition(i);
+}
 
-    /// Attaches slot `i` at the most recently used end.
-    fn link_front(&mut self, i: usize) {
-        let old_mru = self.mru;
-        {
-            let s = self.slot_mut(i);
-            s.newer = NIL;
-            s.older = old_mru;
-        }
-        if old_mru != NIL {
-            self.slot_mut(old_mru).newer = i;
-        } else {
-            self.lru = i;
-        }
-        self.mru = i;
-    }
-
-    fn touch(&mut self, i: usize, now_ms: u64) {
-        self.slot(i).entry.last_touch_ms.store(now_ms, Ordering::Relaxed);
-        if self.mru != i {
-            self.unlink(i);
-            self.link_front(i);
-        }
-    }
-
-    fn remove(&mut self, i: usize) {
-        self.unlink(i);
-        let slot = self.slots[i].take().expect("live slot index");
-        self.index.remove(&slot.key);
-        self.free.push(i);
-    }
-
-    /// Frees one unpinned entry, scanning at most `EVICT_SCAN` candidates from the LRU end.
-    fn evict_one(&mut self) -> bool {
-        let mut cur = self.lru;
-        for _ in 0..EVICT_SCAN {
-            if cur == NIL {
-                break;
-            }
-            let (newer, pinned) = {
-                let s = self.slot(cur);
-                (s.newer, s.entry.pinned())
-            };
-            if !pinned {
-                self.remove(cur);
-                return true;
-            }
-            cur = newer;
-        }
-        false
-    }
-
-    /// Finds a live entry for `key`, lazily removing it if it has expired and is not pinned.
-    fn find(&mut self, key: &K, now_ms: u64, expire_ms: u64) -> Option<usize> {
-        let i = *self.index.get(key)?;
-        let s = self.slot(i);
-        let expired = now_ms.saturating_sub(s.entry.last_touch_ms()) > expire_ms;
-        if expired && !s.entry.pinned() {
-            self.remove(i);
-            return None;
-        }
-        Some(i)
-    }
-
-    /// Returns the slot for `key`, inserting a fresh entry (and evicting if full).
-    fn find_or_insert(&mut self, key: &K, now_ms: u64, lim: Limits) -> Option<usize> {
-        if let Some(i) = self.find(key, now_ms, lim.expire_ms) {
-            self.touch(i, now_ms);
-            return Some(i);
-        }
-        if self.index.len() >= lim.cap && !self.evict_one() {
-            return None;
-        }
-        let slot = Slot {
-            key: key.clone(),
-            entry: Arc::new(Entry::new(now_ms, lim.rate_period)),
-            newer: NIL,
-            older: NIL,
-        };
-        let i = match self.free.pop() {
-            Some(i) => {
-                self.slots[i] = Some(slot);
-                i
-            }
-            None => {
-                self.slots.push(Some(slot));
-                self.slots.len() - 1
-            }
-        };
-        self.index.insert(key.clone(), i);
-        self.link_front(i);
-        Some(i)
-    }
-
-    /// Removes every unpinned entry idle for more than `expire_ms`. Walks from the LRU
-    /// end and stops at the first fresh entry, because the list is in touch order.
-    fn purge(&mut self, now_ms: u64, expire_ms: u64) -> usize {
-        let mut removed = 0;
-        let mut cur = self.lru;
-        while cur != NIL {
-            let (newer, idle, pinned) = {
-                let s = self.slot(cur);
-                let idle = now_ms.saturating_sub(s.entry.last_touch_ms()) > expire_ms;
-                (s.newer, idle, s.entry.pinned())
-            };
-            if !idle {
-                break;
-            }
-            if !pinned {
-                self.remove(cur);
-                removed += 1;
-            }
-            cur = newer;
-        }
-        removed
-    }
+/// Sizing and timing check shared by [`Table::new`].
+fn assert_config(cfg: &TableConfig) -> u64 {
+    assert!(cfg.max_entries >= 1, "max_entries must be at least 1");
+    let expire_ms = u64::try_from(cfg.expire.as_millis()).unwrap_or(u64::MAX);
+    assert!(expire_ms >= 1, "expire must be at least 1 ms");
+    // Rate period is validated by FreqCounter::new, but fail early here too.
+    assert!(
+        cfg.rate_period.as_millis() >= 1,
+        "rate_period must be at least 1 ms"
+    );
+    expire_ms
 }
 
 /// Sharded, size-bounded map from key to [`Entry`], shared by all threads.
@@ -321,7 +213,7 @@ impl<K: Hash + Eq + Clone> Shard<K> {
 /// Generic over the key. The keys used by the proxy are [`StickKey`] (`IpAddr` or
 /// `Box<[u8]>`).
 pub struct Table<K> {
-    shards: Box<[Mutex<Shard<K>>]>,
+    shards: Box<[Mutex<Shard<K, Entry>>]>,
     shard_mask: usize,
     per_shard_cap: usize,
     hasher: RandomState,
@@ -336,11 +228,7 @@ impl<K: Hash + Eq + Clone + Send> Table<K> {
     /// Panics if `max_entries` is zero, or if `expire` or `rate_period` is shorter
     /// than 1 ms.
     pub fn new(cfg: TableConfig) -> Self {
-        assert!(cfg.max_entries >= 1, "max_entries must be at least 1");
-        let expire_ms = u64::try_from(cfg.expire.as_millis()).unwrap_or(u64::MAX);
-        assert!(expire_ms >= 1, "expire must be at least 1 ms");
-        // Rate period is validated by FreqCounter::new, but fail early here too.
-        assert!(cfg.rate_period.as_millis() >= 1, "rate_period must be at least 1 ms");
+        let expire_ms = assert_config(&cfg);
 
         let mut shards = (4 * cfg.threads.max(1)).next_power_of_two();
         // Never more shards than entries, so every shard holds at least one entry.
@@ -348,7 +236,8 @@ impl<K: Hash + Eq + Clone + Send> Table<K> {
             shards /= 2;
         }
         let per_shard_cap = cfg.max_entries / shards;
-        let shards: Box<[Mutex<Shard<K>>]> = (0..shards).map(|_| Mutex::new(Shard::new())).collect();
+        let shards: Box<[Mutex<Shard<K, Entry>>]> =
+            (0..shards).map(|_| Mutex::new(Shard::new())).collect();
         Self {
             shard_mask: shards.len() - 1,
             shards,
@@ -376,7 +265,7 @@ impl<K: Hash + Eq + Clone + Send> Table<K> {
 
     /// Current number of entries (takes every shard lock in turn).
     pub fn len(&self) -> usize {
-        self.shards.iter().map(|m| lock(m).index.len()).sum()
+        self.shards.iter().map(|m| lock(m).len()).sum()
     }
 
     /// Whether the table holds no entries.
@@ -392,7 +281,7 @@ impl<K: Hash + Eq + Clone + Send> Table<K> {
         }
     }
 
-    fn shard_for(&self, key: &K) -> &Mutex<Shard<K>> {
+    fn shard_for(&self, key: &K) -> &Mutex<Shard<K, Entry>> {
         let h = self.hasher.hash_one(key) as usize;
         &self.shards[h & self.shard_mask]
     }
@@ -402,8 +291,8 @@ impl<K: Hash + Eq + Clone + Send> Table<K> {
     /// Returns `None` only if the shard is full of pinned entries (see module docs).
     pub fn lookup_or_insert(&self, key: &K, now_ms: u64) -> Option<Arc<Entry>> {
         let mut shard = lock(self.shard_for(key));
-        let i = shard.find_or_insert(key, now_ms, self.limits())?;
-        Some(Arc::clone(&shard.slot(i).entry))
+        let i = find_or_insert(&mut shard, key, now_ms, self.limits())?;
+        Some(Arc::clone(shard.value(i)))
     }
 
     /// Starts tracking one connection on `key`. The returned guard keeps it counted
@@ -414,8 +303,8 @@ impl<K: Hash + Eq + Clone + Send> Table<K> {
     pub fn track_conn(&self, key: &K, now_ms: u64) -> Option<ConnGuard> {
         let entry = {
             let mut shard = lock(self.shard_for(key));
-            let i = shard.find_or_insert(key, now_ms, self.limits())?;
-            let entry = Arc::clone(&shard.slot(i).entry);
+            let i = find_or_insert(&mut shard, key, now_ms, self.limits())?;
+            let entry = Arc::clone(shard.value(i));
             // Incremented under the shard lock, so eviction and purge see a consistent pin.
             entry.conn_cur.fetch_add(1, Ordering::Relaxed);
             entry
@@ -427,15 +316,17 @@ impl<K: Hash + Eq + Clone + Send> Table<K> {
     /// Removes idle, unpinned entries. Returns how many were removed. Shards are locked
     /// one at a time, so this never blocks the whole table.
     pub fn purge(&self, now_ms: u64) -> usize {
+        let expired = idle_expired(self.expire_ms);
+        let mut drop_hook = |_: &Entry| {};
         self.shards
             .iter()
-            .map(|m| lock(m).purge(now_ms, self.expire_ms))
+            .map(|m| lock(m).purge(usize::MAX, now_ms, &expired, &never_refresh, &mut drop_hook))
             .sum()
     }
 }
 
 /// Takes a shard lock. A panic while holding the lock cannot corrupt the index in a way
 /// that matters here (counters are atomics), so poisoning is ignored.
-fn lock<K>(m: &Mutex<Shard<K>>) -> MutexGuard<'_, Shard<K>> {
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }

@@ -60,8 +60,14 @@ fn lru_keeps_recently_touched_and_evicts_idle() {
         }
     }
     assert!(table.len() <= 64);
-    assert!(Arc::ptr_eq(&hot, &table.lookup_or_insert(&ip(0), 2001).unwrap()));
-    assert!(!Arc::ptr_eq(&cold, &table.lookup_or_insert(&ip(1_000_000), 2002).unwrap()));
+    assert!(Arc::ptr_eq(
+        &hot,
+        &table.lookup_or_insert(&ip(0), 2001).unwrap()
+    ));
+    assert!(!Arc::ptr_eq(
+        &cold,
+        &table.lookup_or_insert(&ip(1_000_000), 2002).unwrap()
+    ));
 }
 
 #[test]
@@ -109,10 +115,16 @@ fn full_table_of_pinned_entries_refuses_new_keys() {
     // max_entries 1 gives one shard with capacity 1.
     let table: Table<StickKey> = Table::new(cfg(8, 1, 1000));
     let guard = table.track_conn(&ip(1), 0).unwrap();
-    assert!(table.track_conn(&ip(2), 0).is_none(), "cannot evict a pinned entry");
+    assert!(
+        table.track_conn(&ip(2), 0).is_none(),
+        "cannot evict a pinned entry"
+    );
     assert!(table.lookup_or_insert(&ip(2), 0).is_none());
     drop(guard);
-    assert!(table.track_conn(&ip(2), 0).is_some(), "unpinned entry is evictable");
+    assert!(
+        table.track_conn(&ip(2), 0).is_some(),
+        "unpinned entry is evictable"
+    );
 }
 
 #[test]

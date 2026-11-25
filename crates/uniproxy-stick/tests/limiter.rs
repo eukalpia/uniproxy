@@ -155,6 +155,12 @@ fn from_config_minute_and_hour_periods() {
         period: Period::Hour,
         key: RateKey::Ip,
     };
-    assert_eq!(RateLimiter::from_config(&minute, 1).period(), Duration::from_secs(60));
-    assert_eq!(RateLimiter::from_config(&hour, 1).period(), Duration::from_secs(3600));
+    assert_eq!(
+        RateLimiter::from_config(&minute, 1).period(),
+        Duration::from_secs(60)
+    );
+    assert_eq!(
+        RateLimiter::from_config(&hour, 1).period(),
+        Duration::from_secs(3600)
+    );
 }
