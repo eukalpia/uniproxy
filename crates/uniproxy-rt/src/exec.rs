@@ -258,6 +258,11 @@ pub fn small_buf_pool() -> BufPool {
 }
 
 /// Loop time, refreshed once per event-loop iteration (cheap; may lag by one iteration).
+/// Like [`now`], or `None` outside a runtime thread.
+pub fn try_now() -> Option<Instant> {
+    try_with(|inner| inner.now.get())
+}
+
 pub fn now() -> Instant {
     with(|cx| cx.now.get())
 }

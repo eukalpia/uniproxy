@@ -54,15 +54,20 @@ pub fn live_connections() -> usize {
 pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>) {
     let picker = Rc::new(picker);
     let live = Rc::new(Cell::new(0u32));
+    let _alive = rt::AcceptLoop::enter();
     loop {
+        // At the limit: stop accepting; clients wait in the kernel backlog (as in HAProxy)
+        // and are taken as soon as a connection ends.
+        while live.get() >= cfg.max_connections || rt::overload::level() == rt::overload::Level::Overload {
+            if rt::shutdown_requested() {
+                return;
+            }
+            rt::sleep(Duration::from_millis(10)).await;
+        }
         let (client, peer) = match accept.accept_until_shutdown().await {
             Some(Ok(v)) => v,
             _ => return, // closed, or graceful shutdown: stop accepting
         };
-        if live.get() >= cfg.max_connections {
-            drop(client); // over the limit: close right away (HAProxy would queue in the kernel)
-            continue;
-        }
         live.set(live.get() + 1);
         LIVE.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let (picker, cfg, live) = (picker.clone(), cfg.clone(), live.clone());

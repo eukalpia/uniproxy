@@ -11,6 +11,7 @@
 #![cfg(unix)]
 
 mod sys;
+pub mod inherit;
 pub mod privs;
 pub mod signal;
 pub mod sock;
@@ -28,4 +29,16 @@ pub use sock::Sock;
 pub fn effective_uid() -> u32 {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() }
+}
+
+/// Offset of local time from UTC at Unix time `secs`, in seconds (east positive), from the
+/// system time zone (TZ / /etc/localtime). 0 if it cannot be determined.
+pub fn utc_offset_secs(secs: i64) -> i32 {
+    let t: libc::time_t = secs as libc::time_t;
+    // SAFETY: an all-zero tm is a valid out-parameter; localtime_r is the thread-safe variant
+    // and only writes into it.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: valid pointers to a time_t and a tm we own.
+    let r = unsafe { libc::localtime_r(&t, &mut tm) };
+    if r.is_null() { 0 } else { tm.tm_gmtoff as i32 }
 }

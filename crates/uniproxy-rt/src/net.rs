@@ -120,6 +120,10 @@ pub struct TcpListener {
 impl TcpListener {
     /// Binds a non-blocking listener (backlog 1024).
     pub fn bind(addr: SocketAddr) -> io::Result<TcpListener> {
+        // A socket inherited from the supervisor takes the place of a new bind.
+        if let Some(mut s) = uniproxy_io::inherit::take(addr) {
+            return Ok(TcpListener::from_sock(s.swap_remove(0)));
+        }
         Ok(TcpListener::from_sock(sock::listen(addr, ListenOpts::default())?))
     }
 

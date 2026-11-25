@@ -328,27 +328,32 @@ fn slow_proxy_header_times_out() {
 }
 
 #[test]
-fn max_connections_rejects_excess() {
+fn max_connections_holds_the_excess_client_until_one_ends() {
     rt::block_on(async {
         let mut c = cfg();
         c.max_connections = 2;
         let p = start_proxy(vec![echo_backend()], Algo::RoundRobin, c);
-        let third_closed = client(move || {
-            let a = StdStream::connect(p).unwrap();
-            let b = StdStream::connect(p).unwrap();
-            std::thread::sleep(Duration::from_millis(100));
-            let mut third = StdStream::connect(p).unwrap();
-            let closed = read_all(&mut third).is_empty();
-            // The first two still work.
-            for mut s in [a, b] {
+        let (waited, echoed) = client(move || {
+            let mut a = StdStream::connect(p).unwrap();
+            let mut b = StdStream::connect(p).unwrap();
+            for s in [&mut a, &mut b] {
                 s.write_all(b"x").unwrap();
                 let mut one = [0u8; 1];
                 s.read_exact(&mut one).unwrap();
             }
-            closed
+            let mut third = StdStream::connect(p).unwrap();
+            third.write_all(b"y").unwrap();
+            third.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+            let mut one = [0u8; 1];
+            let waited = third.read_exact(&mut one).is_err();
+            drop(a);
+            third.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let echoed = third.read_exact(&mut one).is_ok() && one == *b"y";
+            (waited, echoed)
         })
         .await;
-        assert!(third_closed);
+        assert!(waited, "the third client waits while two are connected");
+        assert!(echoed, "and is served when one leaves");
     });
 }
 

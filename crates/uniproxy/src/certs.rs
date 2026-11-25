@@ -80,22 +80,53 @@ pub fn load(config: &Config) -> Result<Option<Certs>, String> {
         names: auto,
         manual,
         storage,
-        ca: config.tls.acme_ca.clone().unwrap_or_else(|| LETS_ENCRYPT.to_string()),
+        ca: config
+            .tls
+            .acme_ca
+            .clone()
+            .unwrap_or_else(|| LETS_ENCRYPT.to_string()),
         email: config.tls.acme_email.clone(),
         resolver: resolver.clone(),
     });
-    Ok(Some(Certs { resolver, acme, hosts }))
+    Ok(Some(Certs {
+        resolver,
+        acme,
+        hosts,
+    }))
 }
 
 /// Can a public CA issue a certificate for `host`? Like Caddy: not for IP literals,
 /// single-label names, `localhost`, or reserved/special-use zones (RFC 2606, 6761, 8375).
+/// Whether the config serves HTTPS (some site has a certificate file or a public ACME name):
+/// exactly when the worker opens the HTTPS listener.
+pub(crate) fn wants_https(config: &uniproxy_config::Config) -> bool {
+    use uniproxy_config::model::TlsMode;
+    config.sites.iter().any(|s| match &s.tls {
+        TlsMode::Manual { .. } => true,
+        TlsMode::Auto => !s.host.starts_with("*.") && publicly_certifiable(&s.host),
+        TlsMode::Off => false,
+    })
+}
+
 pub fn publicly_certifiable(host: &str) -> bool {
-    const RESERVED: &[&str] = &["test", "example", "invalid", "localhost", "local", "internal", "lan", "home.arpa", "onion"];
+    const RESERVED: &[&str] = &[
+        "test",
+        "example",
+        "invalid",
+        "localhost",
+        "local",
+        "internal",
+        "lan",
+        "home.arpa",
+        "onion",
+    ];
     let h = host.trim_end_matches('.').to_ascii_lowercase();
     if h.parse::<std::net::IpAddr>().is_ok() || h.starts_with('[') || !h.contains('.') {
         return false;
     }
-    !RESERVED.iter().any(|z| h == *z || h.ends_with(&format!(".{z}")))
+    !RESERVED
+        .iter()
+        .any(|z| h == *z || h.ends_with(&format!(".{z}")))
 }
 
 fn cert_files(storage: &Path, name: &str) -> (PathBuf, PathBuf) {
@@ -104,10 +135,16 @@ fn cert_files(storage: &Path, name: &str) -> (PathBuf, PathBuf) {
 }
 
 /// Manual certificates plus every ACME certificate already on disk.
-fn build_store(manual: &[(Vec<u8>, Vec<u8>)], auto: &[String], storage: &Path) -> Result<CertStore, String> {
+fn build_store(
+    manual: &[(Vec<u8>, Vec<u8>)],
+    auto: &[String],
+    storage: &Path,
+) -> Result<CertStore, String> {
     let mut store = CertStore::new();
     for (c, k) in manual {
-        store.add_pem(c, k).map_err(|e| format!("certificate: {e}"))?;
+        store
+            .add_pem(c, k)
+            .map_err(|e| format!("certificate: {e}"))?;
     }
     for name in auto {
         let (cp, kp) = cert_files(storage, name);
@@ -115,7 +152,10 @@ fn build_store(manual: &[(Vec<u8>, Vec<u8>)], auto: &[String], storage: &Path) -
             && let Err(e) = store.add_pem(&c, &k)
         {
             // A damaged pair on disk: re-issue instead of refusing to start.
-            eprintln!("uniproxy: warning: {}: {e}; it will be issued again", cp.display());
+            eprintln!(
+                "uniproxy: warning: {}: {e}; it will be issued again",
+                cp.display()
+            );
         }
     }
     Ok(store)
@@ -142,14 +182,21 @@ impl Acme {
                 continue;
             }
             if client.is_none() {
-                let mut cfg = AcmeConfig::new(self.ca.clone(), self.storage.clone(), self.challenges.clone());
+                let mut cfg = AcmeConfig::new(
+                    self.ca.clone(),
+                    self.storage.clone(),
+                    self.challenges.clone(),
+                );
                 cfg.contact = self.email.iter().map(|e| format!("mailto:{e}")).collect();
                 // Test CAs (Pebble, a private ACME server) bring their own root.
                 cfg.roots = match std::env::var_os("UNIPROXY_ACME_CA_ROOT") {
                     Some(p) => match std::fs::read(&p) {
                         Ok(pem) => RootsChoice::CustomCaPem(pem),
                         Err(e) => {
-                            eprintln!("uniproxy: acme: UNIPROXY_ACME_CA_ROOT {}: {e}", Path::new(&p).display());
+                            eprintln!(
+                                "uniproxy: acme: UNIPROXY_ACME_CA_ROOT {}: {e}",
+                                Path::new(&p).display()
+                            );
                             return false;
                         }
                     },
@@ -192,11 +239,30 @@ mod tests {
 
     #[test]
     fn only_public_names_get_acme_certificates() {
-        for good in ["example.com", "www.example.co.uk", "a.b.c.dev", "EXAMPLE.ORG."] {
+        for good in [
+            "example.com",
+            "www.example.co.uk",
+            "a.b.c.dev",
+            "EXAMPLE.ORG.",
+        ] {
             assert!(ok(good), "{good}");
         }
-        for bad in ["localhost", "a.test", "x.localhost", "printer.local", "app.internal", "nas.lan", "box.home.arpa",
-                    "10.0.0.1", "::1", "[::1]", "intranet", "foo.example", "x.invalid", "abc.onion"] {
+        for bad in [
+            "localhost",
+            "a.test",
+            "x.localhost",
+            "printer.local",
+            "app.internal",
+            "nas.lan",
+            "box.home.arpa",
+            "10.0.0.1",
+            "::1",
+            "[::1]",
+            "intranet",
+            "foo.example",
+            "x.invalid",
+            "abc.onion",
+        ] {
             assert!(!ok(bad), "{bad}");
         }
     }

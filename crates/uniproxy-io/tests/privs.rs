@@ -19,3 +19,10 @@ fn an_empty_drop_does_nothing_and_an_unprivileged_drop_fails_loudly() {
         assert!(drop_privileges(&Drop { user: Some(other), ..Drop::default() }).is_err());
     }
 }
+
+#[test]
+fn utc_offset_follows_tz() {
+    // SAFETY-free check: TZ=UTC gives 0; the value is always within a day.
+    let off = uniproxy_io::utc_offset_secs(1_700_000_000);
+    assert!(off.abs() <= 14 * 3600, "{off}");
+}

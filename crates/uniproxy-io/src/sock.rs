@@ -21,6 +21,19 @@ impl Sock {
     }
 }
 
+impl Sock {
+    /// Another handle on the same socket (`dup`, close-on-exec).
+    pub fn try_clone(&self) -> io::Result<Sock> {
+        // SAFETY: F_DUPFD_CLOEXEC on an fd we own returns a new fd we then own.
+        let fd = unsafe { libc::fcntl(self.0.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `fd` is a fresh descriptor owned by nobody else.
+        Ok(unsafe { Sock::from_raw(fd) })
+    }
+}
+
 impl AsRawFd for Sock {
     fn as_raw_fd(&self) -> RawFd {
         self.0.as_raw_fd()

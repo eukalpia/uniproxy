@@ -242,7 +242,8 @@ fn run_user_drops_root_after_binding() {
     if uniproxy_io::effective_uid() != 0 || !cfg!(target_os = "linux") {
         return;
     }
-    let mut child = Command::new(BIN).arg("-c").arg(&c).args(["--threads", "2"]).stderr(Stdio::piped()).spawn().unwrap();
+    // Single process: the uid checked below is the serving process's.
+    let mut child = Command::new(BIN).arg("-c").arg(&c).args(["--threads", "2", "--no-supervisor"]).stderr(Stdio::piped()).spawn().unwrap();
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
     let t = Instant::now();
     let mut s = loop {
@@ -262,4 +263,289 @@ fn run_user_drops_root_after_binding() {
     let _ = child.kill();
     let _ = child.wait();
     assert!(uid_line.split_whitespace().skip(1).all(|u| u == "65534"), "real/effective/saved uid: {uid_line}");
+}
+
+#[test]
+fn log_targets_are_validated_with_positions() {
+    let c = write_config(
+        "log-bad-target",
+        "log:\n  targets:\n    - \"udp@127.0.0.1:514 local9 info\"\nsites:\n  a.test:\n    to: [\"127.0.0.1:1\"]\n",
+    );
+    let out = Command::new(BIN)
+        .arg("-c")
+        .arg(&c)
+        .arg("--check")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(":3:7: неверная директива log: unknown log facility 'local9'"),
+        "{err}"
+    );
+}
+
+/// Starts the proxy with `log_block` (YAML, a `log:` entry), makes one request, and returns the
+/// first syslog datagram that carries it.
+fn syslog_line_for_one_request(name: &str, access: &str) -> String {
+    let backend = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let a = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { continue };
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = s.read(&mut buf) {
+                        if n == 0
+                            || s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi")
+                                .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        a
+    };
+    let syslog = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    syslog
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let syslog_port = syslog.local_addr().unwrap().port();
+    let port = free_port();
+    let c = write_config(
+        name,
+        &format!(
+            "listen: {{ http: \"127.0.0.1:{port}\" }}\nlog: {{ {access}targets: [\"udp@127.0.0.1:{syslog_port} local0 info\"] }}\nsites:\n  a.test:\n    to: [\"{backend}\"]\n    tls: off\n"
+        ),
+    );
+    let _p = Proc(
+        Command::new(BIN)
+            .arg("-c")
+            .arg(&c)
+            .args(["--threads", "2"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap(),
+    );
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let t = Instant::now();
+    let mut s = loop {
+        match TcpStream::connect(addr) {
+            Ok(s) => break s,
+            Err(_) if t.elapsed() < Duration::from_secs(5) => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            Err(e) => panic!("proxy never listened: {e}"),
+        }
+    };
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.write_all(b"GET /hello HTTP/1.1\r\nHost: a.test\r\n\r\n")
+        .unwrap();
+    let mut got = Vec::new();
+    let mut buf = [0u8; 1024];
+    while !got.ends_with(b"hi") {
+        let n = s.read(&mut buf).unwrap();
+        assert!(n > 0, "closed early: {:?}", String::from_utf8_lossy(&got));
+        got.extend_from_slice(&buf[..n]);
+    }
+    // Take the first datagram that carries the request.
+    let mut dgram = [0u8; 2048];
+    loop {
+        let n = syslog.recv(&mut dgram).expect("no syslog datagram arrived");
+        let text = String::from_utf8_lossy(&dgram[..n]).into_owned();
+        if text.contains("GET /hello") {
+            return text;
+        }
+    }
+}
+
+/// The access line of one request goes to a UDP syslog target as an RFC 3164 message, and
+/// the access log on stdout still gets it.
+#[test]
+fn access_line_reaches_a_udp_syslog_target() {
+    let line = syslog_line_for_one_request("syslog-e2e", "");
+    // RFC 3164: <PRI>Mmm dd hh:mm:ss HOST TAG[PID]: MSG. local0.info = 134.
+    assert!(line.starts_with("<134>"), "{line:?}");
+    assert!(line.contains(" uniproxy["), "{line:?}");
+    assert!(
+        line.contains(" 200 "),
+        "status in the access line: {line:?}"
+    );
+    assert!(
+        line.ends_with("\"GET /hello\"\n"),
+        "the request is the message: {line:?}"
+    );
+}
+
+/// `access: off` turns off the stdout copy only; the syslog target still gets every line.
+#[test]
+fn access_off_still_sends_to_syslog() {
+    let line = syslog_line_for_one_request("syslog-off", "access: off, ");
+    assert!(
+        line.starts_with("<134>") && line.ends_with("\"GET /hello\"\n"),
+        "{line:?}"
+    );
+}
+
+
+/// Backend answering every request with `body`.
+fn fixed_backend(body: &'static str) -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let a = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = s.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let r = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+                    if s.write_all(r.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    a
+}
+
+fn get_body(addr: SocketAddr) -> Option<String> {
+    try_body(addr).ok()
+}
+
+fn try_body(addr: SocketAddr) -> Result<String, String> {
+    let mut s = TcpStream::connect(addr).map_err(|e| format!("connect: {e}"))?;
+    s.set_read_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
+    s.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n").map_err(|e| format!("write: {e}"))?;
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).map_err(|e| format!("read: {e} after {:?}", String::from_utf8_lossy(&out)))?;
+    let text = String::from_utf8_lossy(&out).into_owned();
+    if text.starts_with("HTTP/1.1 200") {
+        Ok(text.rsplit("\r\n\r\n").next().unwrap_or("").to_string())
+    } else {
+        Err(format!("response: {text:?}"))
+    }
+}
+
+/// Starts the master; returns it and a channel of its stderr lines.
+fn start_master(c: &std::path::Path, port: u16) -> (std::process::Child, std::sync::mpsc::Receiver<String>) {
+    let mut child = Command::new(BIN).arg("-c").arg(c).args(["--threads", "2"]).stderr(Stdio::piped()).spawn().unwrap();
+    let err = child.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        for l in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+            let _ = tx.send(l);
+        }
+    });
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let t = Instant::now();
+    while get_body(addr).is_none() {
+        assert!(t.elapsed() < Duration::from_secs(10), "master never served");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    (child, rx)
+}
+
+/// The pid in the first stderr line matching `before <pid> after`.
+fn worker_pid(rx: &std::sync::mpsc::Receiver<String>, before: &str, after: &str) -> u32 {
+    let t = Instant::now();
+    loop {
+        let l = rx.recv_timeout(Duration::from_secs(10)).expect("no worker line");
+        if let Some(rest) = l.split(before).nth(1)
+            && let Some((pid, tail)) = rest.split_once(' ').or(Some((rest, "")))
+            && tail.starts_with(after)
+            && let Ok(pid) = pid.parse()
+        {
+            return pid;
+        }
+        assert!(t.elapsed() < Duration::from_secs(10));
+    }
+}
+
+/// Kills the master (and so its worker) even when the test fails.
+struct Reap(std::process::Child);
+
+impl Drop for Reap {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = Command::new("kill").args(["-TERM", &self.0.id().to_string()]).status();
+            let t = Instant::now();
+            while matches!(self.0.try_wait(), Ok(None)) && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = self.0.kill();
+        }
+    }
+}
+
+#[test]
+fn a_killed_worker_is_restarted_and_waiting_clients_are_served() {
+    let b = fixed_backend("ok");
+    let port = free_port();
+    let c = write_config("sup-kill", &format!("listen: {{ http: \"127.0.0.1:{port}\" }}\nlog: {{ access: off }}\nsites:\n  a.test:\n    to: [\"{b}\"]\n    tls: off\n    health: off\n"));
+    let (master, rx) = start_master(&c, port);
+    let mut master = Reap(master);
+    let pid = worker_pid(&rx, "running worker ", "");
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    assert!(Command::new("kill").args(["-KILL", &pid.to_string()]).status().unwrap().success());
+    // The listening socket stays open in the master: this request waits for the new worker.
+    let t = Instant::now();
+    assert_eq!(get_body(addr).as_deref(), Some("ok"), "request during the restart failed");
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    let new_pid = worker_pid(&rx, "worker ", "started");
+    assert_ne!(new_pid, pid);
+    let _ = Command::new("kill").args(["-TERM", &master.0.id().to_string()]).status();
+    let st = master.0.wait().unwrap();
+    assert_eq!(st.code(), Some(0));
+}
+
+#[test]
+fn sighup_reloads_without_failing_a_single_request() {
+    let b1 = fixed_backend("one");
+    let b2 = fixed_backend("two");
+    let port = free_port();
+    let yaml = |b: SocketAddr| format!("listen: {{ http: \"127.0.0.1:{port}\" }}\nlog: {{ access: off }}\nsites:\n  a.test:\n    to: [\"{b}\"]\n    tls: off\n    health: off\n");
+    let c = write_config("sup-reload", &yaml(b1));
+    let (master, _rx) = start_master(&c, port);
+    let mut master = Reap(master);
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let load = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let (mut ok, mut failed, mut seen_two) = (0u32, 0u32, false);
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                match try_body(addr) {
+                    Ok(b) => {
+                        ok += 1;
+                        seen_two |= b == "two";
+                    }
+                    Err(e) => {
+                        eprintln!("reload test: request failed: {e}");
+                        failed += 1;
+                    }
+                }
+            }
+            (ok, failed, seen_two)
+        })
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(&c, yaml(b2)).unwrap();
+    assert!(Command::new("kill").args(["-HUP", &master.0.id().to_string()]).status().unwrap().success());
+    std::thread::sleep(Duration::from_secs(2));
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (ok, failed, seen_two) = load.join().unwrap();
+    assert!(ok > 50, "too few requests: {ok}");
+    assert_eq!(failed, 0, "requests failed during the reload ({ok} ok)");
+    assert!(seen_two, "the new configuration never served");
+    let _ = Command::new("kill").args(["-TERM", &master.0.id().to_string()]).status();
+    assert_eq!(master.0.wait().unwrap().code(), Some(0));
 }

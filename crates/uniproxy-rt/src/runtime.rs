@@ -47,7 +47,15 @@ impl Runtime {
             handles.push(
                 std::thread::Builder::new()
                     .name(format!("uniproxy-{index}"))
-                    .spawn(move || block_on(f(ctx)))?,
+                    .spawn(move || {
+                        crate::overload::start_watchdog();
+                        let index = ctx.index;
+                        block_on(async move {
+                            crate::spawn(crate::overload::monitor(ctx.index, ctx.threads));
+                            f(ctx).await
+                        });
+                        crate::overload::unwatch(index);
+                    })?,
             );
         }
         let mut panic = None;
@@ -69,6 +77,32 @@ impl Runtime {
     /// round-robin, so thread 0 must call [`SharedListener::local`] for anyone to accept.
     pub fn listen(&self, addr: SocketAddr) -> io::Result<SharedListener> {
         let n = self.threads;
+        // Sockets opened by the supervisor and inherited: never bind again (the master keeps
+        // them open across worker restarts and reloads).
+        if let Some(mut inherited) = uniproxy_io::inherit::take(addr) {
+            let addr = sock::local_addr(&inherited[0])?;
+            let inner = if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+                // One per thread; fewer than threads: share by dup (accept is safe on one socket
+                // from several threads; the losers see EAGAIN).
+                while inherited.len() < n {
+                    let k = inherited.len() % inherited.len().max(1);
+                    let c = inherited[k].try_clone()?;
+                    inherited.push(c);
+                }
+                inherited.truncate(n.max(1));
+                Inner::PerThread { socks: Mutex::new(inherited.into_iter().map(Some).collect()), addr }
+            } else {
+                let s = inherited.swap_remove(0);
+                let (txs, rxs): (Vec<_>, Vec<_>) = (0..n).map(|_| channel::<Handoff>()).unzip();
+                Inner::Distributed {
+                    sock: Mutex::new(Some(s)),
+                    txs: Mutex::new(Some(txs)),
+                    rxs: Mutex::new(rxs.into_iter().map(Some).collect()),
+                    addr,
+                }
+            };
+            return Ok(SharedListener { inner: Arc::new(inner) });
+        }
         let inner = if cfg!(any(target_os = "linux", target_os = "freebsd")) {
             let opts = ListenOpts { reuse_port: true, ..ListenOpts::default() };
             let first = sock::listen(addr, opts)?;
@@ -151,10 +185,14 @@ async fn distribute(l: TcpListener, txs: Vec<Sender<Handoff>>) {
         let mut stop = std::pin::pin!(crate::wait_shutdown());
         let got = std::future::poll_fn(|cx| {
             use std::future::Future;
+            // An accepted connection first: dropping it would reset the client.
+            if let std::task::Poll::Ready(v) = acc.as_mut().poll(cx) {
+                return std::task::Poll::Ready(Some(v));
+            }
             if stop.as_mut().poll(cx).is_ready() {
                 return std::task::Poll::Ready(None);
             }
-            acc.as_mut().poll(cx).map(Some)
+            std::task::Poll::Pending
         })
         .await;
         // Graceful shutdown: stop accepting; dropping the listener closes the port.
@@ -186,18 +224,53 @@ pub enum LocalAccept {
     Handed(Receiver<Handoff>),
 }
 
+/// Accept loops still running in the process ([`AcceptLoop`] guards). A graceful shutdown
+/// is complete only when this and the open connections are both zero: an accept loop may
+/// still hold connections that were accepted but not yet handed to a handler.
+static ACCEPT_LOOPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Accept loops still running.
+pub fn accept_loops() -> usize {
+    ACCEPT_LOOPS.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Counts an accept loop while alive.
+pub struct AcceptLoop(());
+
+impl AcceptLoop {
+    pub fn enter() -> AcceptLoop {
+        ACCEPT_LOOPS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        AcceptLoop(())
+    }
+}
+
+impl Drop for AcceptLoop {
+    fn drop(&mut self) {
+        ACCEPT_LOOPS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
 impl LocalAccept {
     /// Like [`LocalAccept::accept`], but `None` once a graceful shutdown starts
     /// ([`crate::begin_shutdown`]), so accept loops stop taking new connections.
     pub async fn accept_until_shutdown(&self) -> Option<io::Result<(TcpStream, SocketAddr)>> {
+        // Handed connections were already accepted by the distributor: never drop them. The
+        // distributor stops at shutdown and closes the channel; until then, keep draining it.
+        if let LocalAccept::Handed(rx) = self {
+            return rx.recv().await.map(|(s, peer)| Ok((TcpStream::from_sock(s), peer)));
+        }
         let mut acc = std::pin::pin!(self.accept());
         let mut stop = std::pin::pin!(crate::wait_shutdown());
         std::future::poll_fn(|cx| {
             use std::future::Future;
+            // A connection the kernel already gave us comes first: dropping it would reset it.
+            if let std::task::Poll::Ready(v) = acc.as_mut().poll(cx) {
+                return std::task::Poll::Ready(Some(v));
+            }
             if stop.as_mut().poll(cx).is_ready() {
                 return std::task::Poll::Ready(None);
             }
-            acc.as_mut().poll(cx).map(Some)
+            std::task::Poll::Pending
         })
         .await
     }
