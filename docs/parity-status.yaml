@@ -227,6 +227,268 @@
   note: "тестов chroot нет; импортёр выводит предупреждение и директиву не переносит"
 
 # ---------------------------------------------------------------- proxy (4.1 / 4.2)
+"global/lua-load":
+  status: n/a
+  ours: "нет"
+  note: "Lua не входит в план: скриптинг будет на WASM (отдельная функция, а не паритет с Lua)"
+
+"global/lua-load-per-thread":
+  status: n/a
+  ours: "нет"
+  note: "Lua не входит в план: скриптинг будет на WASM (отдельная функция, а не паритет с Lua)"
+
+"global/lua-prepend-path":
+  status: n/a
+  ours: "нет"
+  note: "Lua не входит в план: скриптинг будет на WASM (отдельная функция, а не паритет с Lua)"
+
+"global/tune.lua.bool-sample-conversion":
+  status: n/a
+  ours: "нет"
+  note: "Lua не входит в план: скриптинг будет на WASM (отдельная функция, а не паритет с Lua)"
+
+"global/tune.lua.burst-timeout":
+  status: n/a
+  ours: "нет"
+  note: "Lua не входит в план: скриптинг будет на WASM (отдельная функция, а не паритет с Lua)"
+
+"global/tune.lua.forced-yield":
+  status: n/a
+  ours: "нет"
+  note: "Lua не входит в план: скриптинг будет на WASM (отдельная функция, а не паритет с Lua)"
+
+"global/tune.lua.log.loggers":
+  status: n/a
+  ours: "нет"
+  note: "Lua не входит в план: скриптинг будет на WASM (отдельная функция, а не паритет с Lua)"
+
+"global/tune.lua.log.stderr":
+  status: n/a
+  ours: "нет"
+  note: "Lua не входит в план: скриптинг будет на WASM (отдельная функция, а не паритет с Lua)"
+
+"global/tune.lua.maxmem":
+  status: n/a
+  ours: "нет"
+  note: "Lua не входит в план: скриптинг будет на WASM (отдельная функция, а не паритет с Lua)"
+
+"global/tune.lua.openlibs":
+  status: n/a
+  ours: "нет"
+  note: "Lua не входит в план: скриптинг будет на WASM (отдельная функция, а не паритет с Lua)"
+
+"global/tune.lua.service-timeout":
+  status: n/a
+  ours: "нет"
+  note: "Lua не входит в план: скриптинг будет на WASM (отдельная функция, а не паритет с Lua)"
+
+"global/tune.lua.session-timeout":
+  status: n/a
+  ours: "нет"
+  note: "Lua не входит в план: скриптинг будет на WASM (отдельная функция, а не паритет с Lua)"
+
+"global/tune.lua.task-timeout":
+  status: n/a
+  ours: "нет"
+  note: "Lua не входит в план: скриптинг будет на WASM (отдельная функция, а не паритет с Lua)"
+
+"global/httpclient.resolvers.disabled":
+  status: n/a
+  ours: "нет"
+  note: "HTTP-клиент для Lua-скриптов; Lua не входит в план (WASM)"
+
+"global/httpclient.resolvers.id":
+  status: n/a
+  ours: "нет"
+  note: "HTTP-клиент для Lua-скриптов; Lua не входит в план (WASM)"
+
+"global/httpclient.resolvers.prefer":
+  status: n/a
+  ours: "нет"
+  note: "HTTP-клиент для Lua-скриптов; Lua не входит в план (WASM)"
+
+"global/httpclient.retries":
+  status: n/a
+  ours: "нет"
+  note: "HTTP-клиент для Lua-скриптов; Lua не входит в план (WASM)"
+
+"global/httpclient.ssl.ca-file":
+  status: n/a
+  ours: "нет"
+  note: "HTTP-клиент для Lua-скриптов; Lua не входит в план (WASM)"
+
+"global/httpclient.ssl.verify":
+  status: n/a
+  ours: "нет"
+  note: "HTTP-клиент для Lua-скриптов; Lua не входит в план (WASM)"
+
+"global/httpclient.timeout.connect":
+  status: n/a
+  ours: "нет"
+  note: "HTTP-клиент для Lua-скриптов; Lua не входит в план (WASM)"
+
+"global/tune.ssl.ssl-ctx-cache-size":
+  status: n/a
+  ours: "нет"
+  note: "кэш SSL_CTX в OpenSSL; конфиг rustls строится один раз при старте, аналога нет"
+
+"global/tune.ssl.default-dh-param":
+  status: n/a
+  ours: "нет"
+  note: "rustls не поддерживает DHE, DH-параметры не нужны (см. ssl-dh-param-file)"
+
+"global/tune.ssl.capture-buffer-size":
+  status: n/a
+  ours: "нет"
+  note: "отладочный захват данных OpenSSL; у rustls такого нет"
+
+"global/tune.ssl.capture-cipherlist-size":
+  status: n/a
+  ours: "нет"
+  note: "отладочный захват данных OpenSSL; у rustls такого нет"
+
+"global/tune.applet.zero-copy-forwarding":
+  status: n/a
+  ours: "нет"
+  note: "копирование в user space: splice и zero-copy не используются (см. nosplice)"
+
+"global/tune.pt.zero-copy-forwarding":
+  status: n/a
+  ours: "нет"
+  note: "копирование в user space: splice и zero-copy не используются (см. nosplice)"
+
+"global/tune.disable-zero-copy-forwarding":
+  status: n/a
+  ours: "нет"
+  note: "копирование в user space: splice и zero-copy не используются (см. nosplice)"
+
+"global/tune.disable-fast-forward":
+  status: n/a
+  ours: "нет"
+  note: "копирование в user space: splice и zero-copy не используются (см. nosplice)"
+
+"global/tune.h1.zero-copy-fwd-recv":
+  status: n/a
+  ours: "нет"
+  note: "копирование в user space: splice и zero-copy не используются (см. nosplice)"
+
+"global/tune.h1.zero-copy-fwd-send":
+  status: n/a
+  ours: "нет"
+  note: "копирование в user space: splice и zero-copy не используются (см. nosplice)"
+
+"global/tune.h2.zero-copy-fwd-send":
+  status: n/a
+  ours: "нет"
+  note: "копирование в user space: splice и zero-copy не используются (см. nosplice)"
+
+"global/tune.pipesize":
+  status: n/a
+  ours: "нет"
+  note: "копирование в user space: splice и zero-copy не используются (см. nosplice)"
+
+"global/maxpipes":
+  status: n/a
+  ours: "нет"
+  note: "копирование в user space: splice и zero-copy не используются (см. nosplice)"
+
+"global/tune.epoll.mask-events":
+  status: n/a
+  ours: "нет"
+  note: "опрос событий внутри uniproxy-io (epoll/kqueue) не настраивается (см. noepoll)"
+
+"global/tune.fd.edge-triggered":
+  status: n/a
+  ours: "нет"
+  note: "опрос событий внутри uniproxy-io (epoll/kqueue) не настраивается (см. noepoll)"
+
+"global/tune.events.max-events-at-once":
+  status: n/a
+  ours: "нет"
+  note: "опрос событий внутри uniproxy-io (epoll/kqueue) не настраивается (см. noepoll)"
+
+"global/tune.maxpollevents":
+  status: n/a
+  ours: "нет"
+  note: "опрос событий внутри uniproxy-io (epoll/kqueue) не настраивается (см. noepoll)"
+
+"global/tune.fd.tables":
+  status: n/a
+  ours: "нет"
+  note: "таблица дескрипторов HAProxy; дескрипторы выдаёт ядро, таблица не нужна"
+
+"global/thread-group":
+  status: n/a
+  ours: "нет"
+  note: "группы потоков не используются: один уровень потоков (--threads)"
+
+"global/thread-hard-limit":
+  status: n/a
+  ours: "нет"
+  note: "группы потоков не используются: один уровень потоков (--threads)"
+
+"global/max-threads-per-group":
+  status: n/a
+  ours: "нет"
+  note: "группы потоков не используются: один уровень потоков (--threads)"
+
+"global/tune.takeover-other-tg-connections":
+  status: n/a
+  ours: "нет"
+  note: "группы потоков не используются: один уровень потоков (--threads)"
+
+"global/stress-level":
+  status: n/a
+  ours: "нет"
+  note: "отладочный режим HAProxy для его разработчиков; в UniProxy не нужен"
+
+"global/tune.fail-alloc":
+  status: n/a
+  ours: "нет"
+  note: "отладочный режим HAProxy для его разработчиков; в UniProxy не нужен"
+
+"global/ssl-server-verify":
+  status: replaced
+  ours: "backend_tls.verify -> crates/uniproxy-config/src/model.rs (BackendTls); проверка бэкенда по умолчанию включена"
+  note: "ssl-server-verify (none|required) задаёт то же, что backend_tls.verify: false|true"
+
+"global/daemon":
+  status: replaced
+  ours: "нет демонизации: crates/uniproxy/src/supervisor.rs (мастер на переднем плане), run.pidfile"
+  note: "демонизацию делает systemd или контейнер; для этого HAProxy daemon не нужен"
+
+"global/log-tag":
+  status: replaced
+  ours: "log.tag -> crates/uniproxy-config/src/decode.rs (LOG_KEYS), crates/uniproxy/src/main.rs (syslog_targets)"
+  note: "тег syslog, задаётся в log.tag"
+
+"global/thread-groups":
+  status: replaced
+  ours: "--threads -> crates/uniproxy/src/main.rs (parse_args)"
+  note: "групп потоков нет: один уровень потоков, по умолчанию по одному на ядро"
+
+"global/tune.bufsize":
+  status: replaced
+  ours: "crates/uniproxy-rt/src/exec.rs: BUF_SIZE = 16 KiB"
+  note: "размер буферов фиксирован (16 KiB), настройки нет"
+
+"global/pidfile":
+  status: done
+  ours: "run.pidfile -> crates/uniproxy/src/main.rs (write_pidfile), crates/uniproxy/src/supervisor.rs; тест pidfile_holds_the_master_pid_and_is_removed_at_exit"
+
+"global/hard-stop-after":
+  status: done
+  ours: "run.hard_stop_after -> crates/uniproxy/src/main.rs (HARD_STOP, поток сигналов); тест hard_stop_after_cuts_a_long_request"
+
+"global/cpu-map":
+  status: partial
+  ours: "run.cpu_map: auto -> crates/uniproxy-io/src/lib.rs (pin_current_thread), crates/uniproxy/src/main.rs; тест cpu_map_auto_pins_each_runtime_thread_to_its_cpu (Linux)"
+  note: "только auto: поток i на i-й разрешённый CPU; карт группа-CPU как в HAProxy нет; вне Linux игнорируется"
+
+"global/ssl-default-bind-options":
+  status: partial
+  ours: "tls.min_version -> crates/uniproxy-tls/src/server.rs (TLS_1_3_ONLY); тест min_version_1_3_refuses_a_tls12_client"
+  note: "только минимальная версия (ssl-min-ver); остальные опции (no-tls-tickets и т.п.) не реализованы"
 "proxy/balance":
   status: partial
   ours: "route.balance, tcp.balance -> crates/uniproxy-core/src/lb.rs (Algo); uri и header:<имя> -> crates/uniproxy-http/src/service.rs (HashBy) и lb.rs (взвешенный HRW по ключу); тесты round_robin_respects_weights, hash_balance_moves_only_the_keys_of_a_server_that_goes_down, uri_key_table, hdr_key_use_domain_only_table"
@@ -1223,16 +1485,37 @@
 
 # ---------------------------------------------------------------- cli (management 9.3)
 "cli/show stat":
-  status: done
-  ours: "crates/uniproxy-api/src/exec.rs (show_stat); тест user_can_show_stats_and_servers; crates/uniproxy-http/src/api.rs; тест runtime_api_shows_state_and_changes_servers_only_with_the_token"
-  note: "через POST /api (с токеном для изменений не нужен); также /stats.csv и /metrics на admin-порту"
+  status: partial
+  ours: "crates/uniproxy-api/src/exec.rs (show_stat); crates/uniproxy-http/src/api.rs (stats); тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест show_stat_backend_row_has_queue_length_and_no_check_without_health; тест check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks"
+  note: "BACKEND: qcur (очередь пула); check_status L4OK/L7OK у up-сервера, когда у сайта есть проверка (состояние, а не результат последней проверки). Нет smax, rate_max, qlimit, lbtot: снимок статистики их не хранит. Также /stats.csv и /metrics на admin-порту."
 "cli/show info":
-  status: done
-  ours: "crates/uniproxy-http/src/api.rs (Backend::info); тест runtime_api_shows_state_and_changes_servers_only_with_the_token"
+  status: partial
+  ours: "crates/uniproxy-http/src/api.rs (Backend::info); тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест show_info_reports_connection_counters_and_rate"
+  note: "CurrConns, CumConns, CumReq, ConnRate (по фронтендам), Uptime, Start_time_sec. Не заданы: Run_queue (нет счётчика задач планировщика), Idle_pct (задержка цикла не равна времени простоя), Memmax_MB и PoolAlloc_MB (нет аллокатора с учётом)."
 "cli/show servers state":
-  status: done
-  ours: "crates/uniproxy-http/src/api.rs (servers); тест runtime_api_shows_state_and_changes_servers_only_with_the_token"
-  note: "формат HAProxy, первая строка - версия"
+  status: partial
+  ours: "crates/uniproxy-http/src/api.rs (servers); тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks"
+  note: "формат HAProxy, первая строка - версия. srv_check_status и srv_check_result (L4OK/L7OK у up-сервера при проверке сайта), srv_check_state, srv_time_since_last_change. Не заданы srv_fqdn и srvrecord: адрес хранится числом, имени из конфига нет."
+"cli/show table":
+  status: partial
+  ours: "crates/uniproxy-api/src/exec.rs (show_table, entry_line); crates/uniproxy-http/src/api.rs (TableCtl); тест dump_prints_header_then_key_use_exp_and_data_in_order; тест show_table_dumps_entries_in_haproxy_layout_with_rate_periods; тест show_table_filters_by_data_and_by_key; тест show_table_contents_need_operator_level_as_in_haproxy"
+  note: "список таблиц; дамп с фильтрами data.<тип> (также <тип>[n]) и key. Строка как в HAProxy, но без shard=, а указатель в начале строки - стабильный идентификатор от ключа, не адрес. Форма ptr не поддержана. Пользователь без operator видит только заголовок, как в HAProxy."
+"cli/clear table":
+  status: partial
+  ours: "crates/uniproxy-api/src/exec.rs (clear_table); crates/uniproxy-http/src/api.rs (TableCtl::remove, clear); тест clear_table_needs_operator_and_removes_by_key_filter_or_all; тест clear_without_arguments_clears_all_and_keys_and_filters_are_selective"
+  note: "без аргументов, key и data.<тип> <оп> <значение>. Форма ptr не поддержана. Записи, которые держит соединение, удаляются сразу (HAProxy отказывает: Entry currently in use)."
+"cli/set table":
+  status: partial
+  ours: "crates/uniproxy-api/src/exec.rs (SetTable); crates/uniproxy-http/src/api.rs (TableCtl::set); тест set_table_creates_entries_and_checks_types_and_values; тест set_passes_pairs_to_the_table_and_reports_its_errors"
+  note: "key и data.<тип> <значение> создают и меняют записи; все пары проверяются до записи. Скорости (*_rate) и conn_cur задать нельзя. Форма ptr не поддержана."
+"cli/show activity":
+  status: partial
+  ours: "crates/uniproxy-api/src/render.rs (render_activity); crates/uniproxy-http/src/api.rs (activity); тест show_activity_and_threads_are_minimal_and_keep_their_levels; тест activity_and_threads_report_the_backend_or_say_not_implemented"
+  note: "только худшая задержка цикла (uniproxy_rt::overload::max_lag) и уровень перегрузки. Счётчиков HAProxy нет; вывод не разбирается инструментами, поля свои."
+"cli/show threads":
+  status: partial
+  ours: "crates/uniproxy-api/src/render.rs (render_threads); тест show_activity_and_threads_are_minimal_and_keep_their_levels"
+  note: "только число потоков и худшая задержка: дампа состояния потоков нет (uniproxy-rt не отдаёт задержку по каждому потоку). Вывод не разбирается инструментами."
 "cli/enable server":
   status: done
   ours: "crates/uniproxy-api/src/exec.rs; тест disable_enable_and_weight_are_visible_in_stats; crates/uniproxy-http/src/api.rs; тест runtime_api_shows_state_and_changes_servers_only_with_the_token"
@@ -1276,7 +1559,7 @@
   ours: "crates/uniproxy-acl/src/conv.rs; тест concat_and_add_item"
 "converter/b64dec":
   status: done
-  ours: "crates/uniproxy-acl/src/conv.rs; тест hex_and_base64"
+  ours: "crates/uniproxy-acl/src/conv.rs; тест ub64enc_is_unpadded_base64url"
 "converter/base2":
   status: done
   ours: "crates/uniproxy-acl/src/conv.rs; тест base2_and_hex2i"
@@ -1309,10 +1592,10 @@
   ours: "crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators"
 "converter/crc32":
   status: done
-  ours: "crates/uniproxy-acl/src/conv.rs; тест crc_and_simple_hashes"
+  ours: "crates/uniproxy-acl/src/conv.rs; тест crc_and_simple_hashes; тест avalanche_argument_applies_full_hash"
 "converter/crc32c":
   status: done
-  ours: "crates/uniproxy-acl/src/conv.rs; тест crc_and_simple_hashes"
+  ours: "crates/uniproxy-acl/src/conv.rs; тест crc_and_simple_hashes; тест avalanche_argument_applies_full_hash"
 "converter/cut_crlf":
   status: done
   ours: "crates/uniproxy-acl/src/conv.rs; тест case_length_reverse_and_cut"
@@ -1327,7 +1610,7 @@
   ours: "crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators"
 "converter/djb2":
   status: done
-  ours: "crates/uniproxy-acl/src/conv.rs; тест crc_and_simple_hashes"
+  ours: "crates/uniproxy-acl/src/conv.rs; тест crc_and_simple_hashes; тест avalanche_argument_applies_full_hash"
 "converter/even":
   status: done
   ours: "crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators"
@@ -1380,9 +1663,8 @@
   status: done
   ours: "crates/uniproxy-acl/src/conv.rs; тест case_length_reverse_and_cut"
 "converter/ltime":
-  status: partial
-  ours: "crates/uniproxy-acl/src/conv.rs"
-  note: "реализован, теста нет"
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест ltime_and_utime_match_the_c_library"
 "converter/ltrim":
   status: done
   ours: "crates/uniproxy-acl/src/conv.rs; тест trimming_with_character_sets"
@@ -1394,9 +1676,8 @@
   status: done
   ours: "crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators"
 "converter/ms_ltime":
-  status: partial
-  ours: "crates/uniproxy-acl/src/conv.rs"
-  note: "реализован, теста нет"
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест ms_and_us_ltime_match_the_c_library"
 "converter/ms_utime":
   status: done
   ours: "crates/uniproxy-acl/src/conv.rs; тест ms_and_us_utime"
@@ -1435,7 +1716,7 @@
   ours: "crates/uniproxy-acl/src/conv.rs; тест trimming_with_character_sets"
 "converter/sdbm":
   status: done
-  ours: "crates/uniproxy-acl/src/conv.rs; тест crc_and_simple_hashes"
+  ours: "crates/uniproxy-acl/src/conv.rs; тест crc_and_simple_hashes; тест avalanche_argument_applies_full_hash"
 "converter/secure_memcmp":
   status: done
   ours: "crates/uniproxy-acl/src/conv.rs; тест strcmp_and_secure_memcmp_against_a_variable"
@@ -1453,11 +1734,10 @@
   ours: "crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators"
 "converter/ub64dec":
   status: done
-  ours: "crates/uniproxy-acl/src/conv.rs; тест hex_and_base64"
+  ours: "crates/uniproxy-acl/src/conv.rs; тест ub64enc_is_unpadded_base64url"
 "converter/ub64enc":
-  status: partial
-  ours: "crates/uniproxy-acl/src/conv.rs"
-  note: "реализован, теста нет"
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест ub64enc_is_unpadded_base64url"
 "converter/upper":
   status: done
   ours: "crates/uniproxy-acl/src/conv.rs; тест case_length_reverse_and_cut"
@@ -1468,9 +1748,8 @@
   status: done
   ours: "crates/uniproxy-acl/src/conv.rs; тест url_encoding"
 "converter/us_ltime":
-  status: partial
-  ours: "crates/uniproxy-acl/src/conv.rs"
-  note: "реализован, теста нет"
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест ms_and_us_ltime_match_the_c_library"
 "converter/us_utime":
   status: done
   ours: "crates/uniproxy-acl/src/conv.rs; тест ms_and_us_utime"
@@ -1485,10 +1764,10 @@
   ours: "crates/uniproxy-acl/src/conv.rs; тест integer_arithmetic_and_bit_operators"
 "converter/xxh32":
   status: done
-  ours: "crates/uniproxy-acl/src/conv.rs; тест xxhash_published_vectors"
+  ours: "crates/uniproxy-acl/src/conv.rs; тест xxhash_published_vectors; тест xxh_seed_is_truncated_like_haproxy"
 "converter/xxh64":
   status: done
-  ours: "crates/uniproxy-acl/src/conv.rs; тест xxhash_published_vectors"
+  ours: "crates/uniproxy-acl/src/conv.rs; тест xxhash_published_vectors; тест xxh_seed_is_truncated_like_haproxy"
 
 # ---------------------------------------------------------------- fetch-internal (новые ключи)
 "fetch-internal/act_conn":
@@ -1831,6 +2110,178 @@
   ours: "crates/uniproxy-dns ResolversConfig; тест resolv_conf_keeps_nameservers_in_order_and_ignores_the_rest"
   note: "не подключён"
 
+# ---------------------------------------------------------------- fetch-l4/fetch-l5: соединение и TLS (этот проход)
+"fetch-l4/fc_src":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты front_addresses_are_the_accepted_ones, front_addresses_come_from_the_accepted_pair_not_from_src_and_dst"
+
+"fetch-l4/fc_src_port":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты front_addresses_are_the_accepted_ones, front_addresses_come_from_the_accepted_pair_not_from_src_and_dst"
+
+"fetch-l4/fc_dst":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты front_addresses_are_the_accepted_ones, front_addresses_come_from_the_accepted_pair_not_from_src_and_dst"
+
+"fetch-l4/fc_dst_port":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты front_addresses_are_the_accepted_ones, front_addresses_come_from_the_accepted_pair_not_from_src_and_dst"
+
+"fetch-l4/fc_src_is_local":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты front_addresses_are_the_accepted_ones"
+  note: "локальным считается только loopback, как у src_is_local (fetch/conn.rs)"
+
+"fetch-l4/fc_dst_is_local":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты front_addresses_are_the_accepted_ones"
+  note: "локальным считается только loopback, как у src_is_local (fetch/conn.rs)"
+
+"fetch-l4/fc_http_major":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты front_http_version_and_error_fields, h2c_front_connection_reports_http_major_2_and_a_stream_limit_is_unknown"
+
+"fetch-l4/fc_err":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты front_http_version_and_error_fields"
+
+"fetch-l4/fc_err_name":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты front_http_version_and_error_fields"
+
+"fetch-l4/fc_err_str":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты front_http_version_and_error_fields"
+
+"fetch-l4/fc_rcvd_proxy":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты front_http_version_and_error_fields"
+
+"fetch-l4/fc_settings_streams_limit":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты http2_front_connection_has_no_known_stream_limit"
+  note: "HTTP/1.x: 1. Для HTTP/2 лимит согласован с клиентом и не сохраняется, выборка отсутствует"
+
+"fetch-l4/bc_dst":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers"
+
+"fetch-l4/bc_dst_port":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers"
+
+"fetch-l4/bc_src":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers"
+
+"fetch-l4/bc_src_port":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers"
+
+"fetch-l4/bc_http_major":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers"
+
+"fetch-l4/bc_settings_streams_limit":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers"
+
+"fetch-l4/bc_reused":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers"
+
+"fetch-l4/bc_err":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers"
+
+"fetch-l4/bc_err_name":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers"
+
+"fetch-l4/bc_err_str":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers"
+
+"fetch-l4/srv_id":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers"
+
+"fetch-l4/srv_name":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers"
+  note: "В конфигурации серверы заданы адресами, без имён: srv_name возвращает адрес сервера"
+
+"fetch-internal/srv_is_up":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers"
+
+"fetch-internal/srv_iweight":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers"
+
+"fetch-internal/srv_weight":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers"
+
+"fetch-l5/ssl_fc_protocol":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_fc_session_fields_describe_the_negotiated_session, ssl_fc_session_fetches_fail_on_a_plain_connection, negotiated_session_reports_version_cipher_and_resumption_on_both_sides, tls_facts_reach_request_rules_and_the_backend"
+
+"fetch-l5/ssl_fc_cipher":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_fc_session_fields_describe_the_negotiated_session, negotiated_session_reports_version_cipher_and_resumption_on_both_sides"
+  note: "OpenSSL-имена только для наборов шифров rustls; другие наборы дают отсутствие значения"
+
+"fetch-l5/ssl_fc_alg_keysize":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_fc_session_fields_describe_the_negotiated_session"
+
+"fetch-l5/ssl_fc_use_keysize":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_fc_session_fields_describe_the_negotiated_session"
+
+"fetch-l5/ssl_fc_is_resumed":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_fc_is_resumed_follows_the_session, negotiated_session_reports_version_cipher_and_resumption_on_both_sides"
+
+"fetch-l5/ssl_fc_has_crt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_fc_has_crt_is_the_presence_of_a_client_certificate"
+
+"fetch-l5/ssl_fc_has_early":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_fc_session_fields_describe_the_negotiated_session"
+
+"fetch-l5/ssl_bc":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_bc_follows_the_backend_tls_session, plain_backend_is_not_ssl_bc, backend_tls_session_reaches_response_rules"
+
+"fetch-l5/ssl_bc_protocol":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_bc_follows_the_backend_tls_session, plain_backend_is_not_ssl_bc, backend_tls_session_reaches_response_rules"
+
+"fetch-l5/ssl_bc_cipher":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_bc_follows_the_backend_tls_session"
+  note: "OpenSSL-имена только для наборов шифров rustls; другие наборы дают отсутствие значения"
+
+"fetch-l5/ssl_bc_alg_keysize":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_bc_follows_the_backend_tls_session"
+
+"fetch-l5/ssl_bc_use_keysize":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_bc_follows_the_backend_tls_session"
+
+"fetch-l5/ssl_bc_is_resumed":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_bc_follows_the_backend_tls_session"
+
+"fetch-l5/ssl_bc_alpn":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_bc_follows_the_backend_tls_session"
+
+
 # ---------------------------------------------------------------- fetch-l6 (7.3.5, буфер)
 "fetch-l6/req.len":
   status: done
@@ -2130,3 +2581,128 @@
 "global/master-worker":
   status: done
   ours: "мастер-процесс по умолчанию -> crates/uniproxy/src/supervisor.rs; тесты a_killed_worker_is_restarted_and_waiting_clients_are_served, sighup_reloads_without_failing_a_single_request"
+
+
+# ---------------------------------------------------------------- converter (7.3.1), added by the converter batch
+"converter/tr":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест tr_examples_from_the_doc; тест tr_flags_and_sets"
+"converter/has_ctl":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест has_ctl_masks"
+"converter/wt6":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест wt6_matches_the_haproxy_hash; тест avalanche_argument_applies_full_hash"
+"converter/xxh3":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест xxh3_published_and_seeded_vectors"
+"converter/protobuf":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/proto.rs; тест protobuf_fields_by_type; тест protobuf_configuration_errors"
+"converter/ungrpc":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/proto.rs; тест ungrpc_frames"
+"converter/eth.data":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест ethernet_frame_fields"
+"converter/eth.dst":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест ethernet_frame_fields"
+"converter/eth.hdr":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест ethernet_frame_fields"
+"converter/eth.proto":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест ethernet_frame_fields"
+"converter/eth.src":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест ethernet_frame_fields"
+"converter/eth.vlan":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест ethernet_frame_fields"
+"converter/ip.data":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест ipv4_header_fields; тест ipv6_header_fields"
+"converter/ip.df":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест ipv4_header_fields; тест ipv6_header_fields"
+"converter/ip.dst":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест ipv4_header_fields; тест ipv6_header_fields"
+"converter/ip.hdr":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест ipv4_header_fields; тест ipv6_header_fields"
+"converter/ip.proto":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест ipv4_header_fields; тест ipv6_header_fields"
+"converter/ip.src":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест ipv4_header_fields; тест ipv6_header_fields"
+"converter/ip.tos":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест ipv4_header_fields; тест ipv6_header_fields"
+"converter/ip.ttl":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест ipv4_header_fields; тест ipv6_header_fields"
+"converter/ip.ver":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест ipv4_header_fields; тест ipv6_header_fields"
+"converter/ip.fp":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест ip_fingerprint_modes"
+"converter/tcp.dst":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест tcp_segment_fields"
+"converter/tcp.flags":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест tcp_segment_fields"
+"converter/tcp.options.mss":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест tcp_segment_fields"
+"converter/tcp.options.sack":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест tcp_segment_fields"
+"converter/tcp.options.tsopt":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест tcp_segment_fields"
+"converter/tcp.options.tsval":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест tcp_segment_fields"
+"converter/tcp.options.wscale":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест tcp_segment_fields"
+"converter/tcp.options.wsopt":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест tcp_segment_fields"
+"converter/tcp.options_list":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест tcp_segment_fields"
+"converter/tcp.seq":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест tcp_segment_fields"
+"converter/tcp.src":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест tcp_segment_fields"
+"converter/tcp.win":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/net.rs; тест tcp_segment_fields"
+"converter/fix_is_valid":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/fix.rs; тест fix_is_valid_checks_length_checksum_and_order"
+"converter/fix_tag_value":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/fix.rs; тест fix_tag_value_by_number_and_name"
+"converter/jwt_verify_secret":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/crypto.rs; тест jwt_verify_secret_hmac_examples"
+"converter/hdng_rej_name":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv.rs; тест hdng_rej_name_picks_the_lowest_reject_flag"
+"converter/aes_gcm_dec":
+  status: partial
+  ours: "crates/uniproxy-acl/src/conv/crypto.rs; тест aes_gcm_dec_published_vectors"
+  note: "ring не даёт AES-192 и нонс не 96 бит: такие входы дают пустой результат (HAProxy принимает); aes_gcm_enc не реализован"
+"converter/nbsrv":
+  status: partial
+  ours: "crates/uniproxy-acl/src/conv.rs; значение берётся из Ctx::counter('nbsrv', имя); тест nbsrv_reads_the_backend_counter"
+  note: "зависит от реализации счётчика nbsrv в контексте; тест только на тестовом контексте"

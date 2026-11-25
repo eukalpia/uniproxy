@@ -165,9 +165,12 @@ h2_run() { # $1 = ячейка, $2 = сайтов
   grep -E 'Requests/sec|responses' "$CUR/$cell.txt" >&2 || true
 }
 
-mem_snapshot() { # RSS процесса PID 1 прокси и docker stats после 500-сайтового прогона
+mem_snapshot() { # RSS всех процессов прокси (мастер + рабочий у UniProxy) и docker stats после 500-сайтового прогона
   {
-    "${DC[@]}" exec -T proxy sh -c 'grep VmRSS /proc/1/status'
+    # Сумма Pss по всем процессам прокси (у UniProxy это мастер и рабочий): страницы общего
+    # бинарника делятся между процессами, а не считаются дважды, как в сумме VmRSS.
+    # Строка называется VmRSS для report.py; для одного процесса Pss почти равен RSS.
+    "${DC[@]}" exec -T proxy sh -c 't=0; for d in /proc/[0-9]*; do case "$(sed -n "s/^Name:[[:space:]]*//p" "$d/status" 2>/dev/null)" in uniproxy|haproxy) v=$(sed -n "s/^Pss:[[:space:]]*\([0-9]*\).*/\1/p" "$d/smaps_rollup"); t=$((t+${v:-0}));; esac; done; echo "VmRSS: $t kB"'
     echo "docker_stats=$(docker stats --no-stream --format '{{.MemUsage}}' "$("${DC[@]}" ps -q proxy)")"
   } >"$CUR/mem.txt"
 }

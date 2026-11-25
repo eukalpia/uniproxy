@@ -60,7 +60,9 @@ async fn check_loop(server: Arc<Server>, p: CheckParams) {
             rt::sleep_until(started + p.every).await;
             continue;
         }
-        match check_once(&server, &p).await {
+        // Boxed: the connect/TLS state is large (about 5 KiB) and lives only during a check;
+        // inline it would stay in every sleeping task (one per server, 500 sites = 2.5 MB).
+        match Box::pin(check_once(&server, &p)).await {
             Ok(()) => {
                 fail_streak = 0;
                 ok_streak = ok_streak.saturating_add(1);

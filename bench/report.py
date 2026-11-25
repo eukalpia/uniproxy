@@ -209,7 +209,7 @@ def render_detail(d):
         if c["state"] == NA:
             errs = ABSENT
         out.append(f"| {label} | {rps_cell(c)} | {p99_cell(c)} | {errs} |")
-    out.append(f"| Память, 500 сайтов, VmRSS | {mem_cell(d)} | | |")
+    out.append(f"| Память, 500 сайтов, Pss всех процессов | {mem_cell(d)} | | |")
     out.append("")
     out.append("docker stats после прогона 500 сайтов (MEM включает page cache): "
                + ("; ".join(d["dstats"]) if d["dstats"] else ABSENT) + ".\n")
@@ -262,7 +262,7 @@ def render_comparison(dirs):
             c = d["cells"][key]
             row += [rps_cell(c), p99_cell(c)]
         out.append("| " + " | ".join(row) + " |")
-    row = ["Память, 500 сайтов, VmRSS"]
+    row = ["Память, 500 сайтов, Pss всех процессов"]
     for d in dirs:
         row += [mem_cell(d), ""]
     out.append("| " + " | ".join(row) + " |")
