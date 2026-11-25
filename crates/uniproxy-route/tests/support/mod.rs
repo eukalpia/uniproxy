@@ -48,6 +48,7 @@ pub fn site(host: &str, routes: Vec<Route>) -> Site {
         http_response: Vec::new(),
         compress: None,
         cache: None,
+        client_auth: None,
     }
 }
 
