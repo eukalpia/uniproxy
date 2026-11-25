@@ -11,6 +11,8 @@ uniproxy-buf = { workspace = true }
 uniproxy-rt = { workspace = true }
 uniproxy-config = { path = "../uniproxy-config" }
 uniproxy-tls = { path = "../uniproxy-tls" }
+uniproxy-acl = { path = "../uniproxy-acl" }
+uniproxy-rules = { path = "../uniproxy-rules" }
 
 [dev-dependencies]
 libc = { workspace = true }

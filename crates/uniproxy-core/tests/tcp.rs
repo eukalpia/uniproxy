@@ -21,6 +21,7 @@ fn cfg() -> TcpProxyConfig {
         send_proxy: SendProxy::Off,
         max_connections: 10_000,
         proxy_header_timeout: Duration::from_millis(200),
+        rules: None,
     }
 }
 
@@ -349,4 +350,78 @@ fn max_connections_rejects_excess() {
         .await;
         assert!(third_closed);
     });
+}
+
+fn rules(lines: &[&str]) -> Option<Arc<uniproxy_core::tcp_rules::TcpRules>> {
+    let texts: Vec<uniproxy_config::model::RuleText> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, t)| uniproxy_config::model::RuleText { text: t.to_string(), file: "t.yaml".into(), line: i + 1, col: 1 })
+        .collect();
+    uniproxy_core::tcp_rules::TcpRules::compile(&[], &texts, None).unwrap().map(Arc::new)
+}
+
+#[test]
+fn content_rules_inspect_the_first_bytes_before_any_server_is_contacted() {
+    rt::block_on(async {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let b = recording_backend(log.clone());
+        let mut c = cfg();
+        c.rules = rules(&["inspect-delay 2s", "content reject if { req.payload(0,4) -m str EVIL }", "content accept if { req.len ge 4 }"]);
+        let p = start_proxy(vec![b], Algo::RoundRobin, c);
+        let (evil, good) = client(move || {
+            // Bytes arrive in two pieces: the rules wait for the 4 they need.
+            let mut e = StdStream::connect(p).unwrap();
+            e.write_all(b"EV").unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = e.write_all(b"IL and more");
+            e.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut evil = Vec::new();
+            if let Err(err) = e.read_to_end(&mut evil) {
+                assert_eq!(err.kind(), std::io::ErrorKind::ConnectionReset, "{err}");
+            }
+            let mut g = StdStream::connect(p).unwrap();
+            g.write_all(b"GO").unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            g.write_all(b"OD data").unwrap();
+            g.shutdown(std::net::Shutdown::Write).unwrap();
+            (evil, read_all(&mut g))
+        })
+        .await;
+        assert!(evil.is_empty(), "rejected without a reply");
+        assert_eq!(good, b"ok");
+        rt::sleep(Duration::from_millis(50)).await;
+        let seen = log.borrow();
+        assert_eq!(seen.len(), 1, "the rejected client never reached the backend");
+        assert_eq!(seen[0], b"GOOD data", "inspected bytes are forwarded intact");
+    });
+}
+
+#[test]
+fn connection_rules_drop_at_accept_and_bad_rules_are_config_errors() {
+    rt::block_on(async {
+        let mut c = cfg();
+        c.rules = rules(&["connection reject if { src 127.0.0.0/8 }"]);
+        let p = start_proxy(vec![echo_backend()], Algo::RoundRobin, c);
+        let got = client(move || {
+            let mut s = StdStream::connect(p).unwrap();
+            let _ = s.write_all(b"hello");
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut v = Vec::new();
+            // Closed (or reset: we close with the client's bytes unread) without a reply.
+            match s.read_to_end(&mut v) {
+                Ok(_) => v,
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => Vec::new(),
+                Err(e) => panic!("{e}"),
+            }
+        })
+        .await;
+        assert!(got.is_empty());
+    });
+    let texts = vec![
+        uniproxy_config::model::RuleText { text: "content set-header X y".into(), file: "t.yaml".into(), line: 7, col: 1 },
+        uniproxy_config::model::RuleText { text: "frobnicate".into(), file: "t.yaml".into(), line: 8, col: 1 },
+    ];
+    let e = uniproxy_core::tcp_rules::TcpRules::compile(&[], &texts, None).unwrap_err();
+    assert!(e.contains("t.yaml:7") && e.contains("t.yaml:8"), "{e}");
 }

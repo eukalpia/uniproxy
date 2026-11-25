@@ -49,6 +49,8 @@ const TCP_KEYS: &[&str] = &[
     "health",
     "timeouts",
     "backend_tls",
+    "acls",
+    "tcp_request",
     "accept_proxy",
     "send_proxy",
     "max_connections",
@@ -1847,6 +1849,14 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)>
         Some(e) => decode_backend_tls(d, &e.value),
         None => Some(BackendTls::default()),
     };
+    let acls = match get(entries, "acls") {
+        Some(e) => decode_acls(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let tcp_request = match get(entries, "tcp_request") {
+        Some(e) => decode_rule_list(d, &e.value),
+        None => Some(Vec::new()),
+    };
     let accept_proxy = match get(entries, "accept_proxy") {
         Some(e) => bool_value(d, &e.value),
         None => Some(false),
@@ -1878,6 +1888,8 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)>
             health: health?,
             timeouts: timeouts?,
             backend_tls: backend_tls?,
+            acls: acls?,
+            tcp_request: tcp_request?,
             accept_proxy: accept_proxy?,
             send_proxy: send_proxy?,
             max_connections: max_connections?,

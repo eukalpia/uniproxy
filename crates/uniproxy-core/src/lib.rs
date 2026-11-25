@@ -8,4 +8,5 @@ pub mod lb;
 pub mod pipe;
 pub mod proxy_protocol;
 pub mod tcp;
+pub mod tcp_rules;
 pub mod upstream;

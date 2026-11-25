@@ -85,6 +85,7 @@ fn listen_addr(a: &Address) -> Result<SocketAddr, String> {
 }
 
 fn build(t: &TcpListener, rt: &Runtime, threads: usize, config_dir: Option<std::path::PathBuf>) -> Result<Listener, String> {
+    let base_dir = config_dir.clone();
     let mut tls_builder = uniproxy_core::upstream::TlsBuilder::new(config_dir);
     let algo = Algo::try_from(&t.balance).map_err(|e| format!("balance {} is not available for tcp", e.0))?;
     let servers = t
@@ -121,6 +122,7 @@ fn build(t: &TcpListener, rt: &Runtime, threads: usize, config_dir: Option<std::
             send_proxy,
             max_connections: t.max_connections.div_ceil(threads as u32),
             proxy_header_timeout: Duration::from_secs(5),
+            rules: uniproxy_core::tcp_rules::TcpRules::compile(&t.acls, &t.tcp_request, base_dir)?.map(Arc::new),
         },
     })
 }

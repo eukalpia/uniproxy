@@ -413,7 +413,7 @@ fn tcp_rejects_redirect_key() {
     let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    redirect: x\n";
     one(
         src,
-        "config.yaml:4:5: неизвестный ключ \"redirect\" — допустимые ключи: listen, to, balance, health, timeouts, backend_tls, accept_proxy, send_proxy, max_connections, retries",
+        "config.yaml:4:5: неизвестный ключ \"redirect\" — допустимые ключи: listen, to, balance, health, timeouts, backend_tls, acls, tcp_request, accept_proxy, send_proxy, max_connections, retries",
     );
 }
 
@@ -585,7 +585,7 @@ fn tcp_listener_key_hint_lists_proxy_and_limit_keys() {
     let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    proxy: v2\n";
     one(
         src,
-        "config.yaml:4:5: неизвестный ключ \"proxy\" — допустимые ключи: listen, to, balance, health, timeouts, backend_tls, accept_proxy, send_proxy, max_connections, retries",
+        "config.yaml:4:5: неизвестный ключ \"proxy\" — допустимые ключи: listen, to, balance, health, timeouts, backend_tls, acls, tcp_request, accept_proxy, send_proxy, max_connections, retries",
     );
 }
 

@@ -1371,9 +1371,11 @@ version = "0.0.0"
 dependencies = [
  "libc",
  "proptest",
+ "uniproxy-acl",
  "uniproxy-buf",
  "uniproxy-config",
  "uniproxy-rt",
+ "uniproxy-rules",
  "uniproxy-tls",
 ]
 

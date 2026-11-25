@@ -415,6 +415,11 @@ pub struct TcpListener {
     pub timeouts: TcpTimeouts,
     /// Для бэкендов с `tls`.
     pub backend_tls: BackendTls,
+    /// Именованные ACL для `tcp_request`.
+    pub acls: Vec<NamedText>,
+    /// Правила `tcp-request` (без этого слова): `connection ...`, `session ...`, `content ...`,
+    /// `inspect-delay 5s`.
+    pub tcp_request: Vec<RuleText>,
     /// Читать заголовок PROXY protocol от клиента до проксирования. По умолчанию `false`.
     pub accept_proxy: bool,
     /// Отправлять заголовок PROXY protocol бэкенду. По умолчанию `Off`.

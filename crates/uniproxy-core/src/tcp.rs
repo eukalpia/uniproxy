@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use uniproxy_buf::Buf;
-use uniproxy_rt::{self as rt, AsyncStream, LocalAccept, TcpStream};
+use uniproxy_rt::{self as rt, LocalAccept, TcpStream};
 
 use crate::lb::{Lease, Picker};
 use crate::pipe::pipe;
@@ -37,6 +37,8 @@ pub struct TcpProxyConfig {
     pub max_connections: u32,
     /// Time allowed for the client's PROXY header to arrive.
     pub proxy_header_timeout: Duration,
+    /// `tcp_request` rules of the listener.
+    pub rules: Option<std::sync::Arc<crate::tcp_rules::TcpRules>>,
 }
 
 /// Accept loop of one listener on the current thread. Runs until accepting fails
@@ -73,6 +75,13 @@ pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>)
 }
 
 async fn handle(client: TcpStream, peer: SocketAddr, picker: &Picker, cfg: &TcpProxyConfig) {
+    // 0. `tcp-request connection` rules: before anything is read (HAProxy: before the PROXY
+    //    header too, so they see the socket peer).
+    if let Some(r) = &cfg.rules
+        && !crate::tcp_rules::on_connection(r, peer, client.local_addr().ok())
+    {
+        return;
+    }
     // 1. Who the client really is.
     let (origin, leftover) = if cfg.accept_proxy {
         match read_proxy_header(&client, cfg.proxy_header_timeout).await {
@@ -84,22 +93,29 @@ async fn handle(client: TcpStream, peer: SocketAddr, picker: &Picker, cfg: &TcpP
         (ProxyHeader { src: peer, dst: local }, None)
     };
 
-    // 2. A server that accepts the connection.
+    // 2. `tcp-request session` and `content` rules, on the real client address; content
+    //    rules may read the first bytes (they go to the server first).
+    let mut data = leftover.as_ref().map(|b| b.as_slice().to_vec()).unwrap_or_default();
+    if let Some(r) = &cfg.rules
+        && !crate::tcp_rules::on_session_and_content(r, &client, origin.src, Some(origin.dst), &mut data).await
+    {
+        return;
+    }
+
+    // 3. A server that accepts the connection.
     let Some((server, _lease)) = connect_with_retries(picker, origin.src, cfg).await else {
         return;
     };
 
-    // 3. PROXY header and bytes that arrived with the client's header.
+    // 4. PROXY header, then the bytes already read from the client.
     let mut head = Vec::new();
     match cfg.send_proxy {
         SendProxy::Off => {}
         SendProxy::V1 => proxy_protocol::encode_v1(&origin, &mut head),
         SendProxy::V2 => proxy_protocol::encode_v2(&origin, &mut head),
     }
-    if let Some(rest) = &leftover {
-        head.extend_from_slice(rest.as_slice());
-    }
-    if !head.is_empty() && server.send_all(Buf::from_vec(head)).await.0.is_err() {
+    head.extend_from_slice(&data);
+    if !crate::tcp_rules::send_head(&server, head).await {
         return;
     }
 

@@ -935,6 +935,8 @@ fn tcp_frontend(p: &Proxy, backends: &HashMap<&str, &Proxy>, cx: &mut Ctx<'_>) -
             health: health.clone(),
             timeouts: timeouts.clone(),
             backend_tls: tcp_tls.clone(),
+            acls: Vec::new(),
+            tcp_request: Vec::new(),
             accept_proxy: b.accept_proxy,
             send_proxy,
             max_connections,

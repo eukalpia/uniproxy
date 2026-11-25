@@ -566,6 +566,13 @@
           "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false.",
           "type": "boolean"
         },
+        "acls": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Именованные ACL для tcp_request.",
+          "type": "object"
+        },
         "backend_tls": {
           "$ref": "#/$defs/backendTls"
         },
@@ -623,6 +630,13 @@
             "v1",
             "v2"
           ]
+        },
+        "tcp_request": {
+          "description": "Правила tcp-request: connection ..., session ..., content ..., inspect-delay 5s.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "timeouts": {
           "additionalProperties": false,

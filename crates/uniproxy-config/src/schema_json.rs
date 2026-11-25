@@ -268,6 +268,8 @@ fn schema() -> Value {
                     "queue": { "$ref": "#/$defs/duration" }
                 }), &[]),
                 "backend_tls": { "$ref": "#/$defs/backendTls" },
+                "acls": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Именованные ACL для tcp_request." },
+                "tcp_request": { "type": "array", "items": { "type": "string" }, "description": "Правила tcp-request: connection ..., session ..., content ..., inspect-delay 5s." },
                 "accept_proxy": { "type": "boolean", "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false." },
                 "send_proxy": { "enum": ["off", "v1", "v2"], "description": "Отправлять бэкенду заголовок PROXY protocol. По умолчанию off." },
                 "max_connections": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Максимум одновременных соединений. По умолчанию 100000." },

@@ -379,6 +379,27 @@ tcp:
 | `max_connections` | `100000` | максимум одновременных соединений на listener, от 1 до 10000000 |
 | `retries` | `3` | повторы подключения к другим бэкендам при ошибке, от 0 до 10 |
 
+**Правила `tcp_request`** — строки `tcp-request` HAProxy без этого слова: `connection ...` (сразу
+при подключении, до чтения данных и заголовка PROXY), `session ...` (после заголовка PROXY, с
+настоящим адресом клиента), `content ...` (по первым байтам, до подключения к бэкенду) и
+`inspect-delay 5s` — сколько ждать байтов, нужных правилам `content` (без него правила решают по
+тому, что уже пришло). Прочитанные байты уходят бэкенду без изменений. Действия: `accept`,
+`reject`, `silent-drop`, `set-var`, `track-sc*` и др.; выборки уровня 5–6: `req.len`,
+`req.payload`, `req.ssl_sni`, `req.ssl_ver`, `req.ssl_hello_type`, `req.rdp_cookie`.
+
+```yaml
+tcp:
+  - listen: ":443"
+    to: [10.0.0.5:443]
+    acls:
+      internal: "src 10.0.0.0/8"
+    tcp_request:
+      - "connection reject if !internal { src_conn_rate gt 100 }"
+      - "inspect-delay 5s"
+      - "content accept if { req.ssl_hello_type 1 }"
+      - "content reject"
+```
+
 Для TCP не допускаются `uri` и `header:<имя>`: в TCP нет HTTP-признаков. Имя хоста в `listen`
 запрещено, только IP или `:порт`.
 
