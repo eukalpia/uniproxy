@@ -14,6 +14,7 @@ pub use diag::{Diagnostic, Severity};
 mod cond;
 mod diag;
 mod emit;
+mod extras;
 mod interp;
 mod lexer;
 mod routes;
@@ -83,7 +84,13 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
         return failed(diags);
     }
 
-    let body = emit::render(&built.http, &built.https, &built.sites, &built.tcp);
+    let body = emit::render(
+        &built.http,
+        &built.https,
+        &built.sites,
+        &built.tcp,
+        &built.userlists,
+    );
     if let Err(errors) = uniproxy_config::from_yaml(&body, "uniproxy.yaml") {
         let text: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
         diags.error(
@@ -199,6 +206,9 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
         interp::interpret(Kind::Defaults, s.name.clone(), s.line, &own, 0, cx);
     }
 
+    let caches = extras::caches(sections, cx.diags);
+    let userlists = extras::userlists(sections, cx.diags);
+
     let mut proxies: Vec<Proxy> = Vec::new();
     for (i, s) in sections.iter().enumerate() {
         if !matches!(s.kind, Kind::Frontend | Kind::Backend | Kind::Listen) {
@@ -217,7 +227,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
         proxies.push(p);
     }
 
-    Some(routes::build(&proxies, cx))
+    Some(routes::build(&proxies, &caches, userlists, cx))
 }
 
 /// Директивы, которые секция наследует из `defaults`: явного `from NAME` или последней

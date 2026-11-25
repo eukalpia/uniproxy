@@ -10,8 +10,11 @@
 16	warning	option forwardfor не нужна: UniProxy всегда добавляет X-Forwarded-For
 18	warning	timeout client не переносится в HTTP: у UniProxy нет таймаута неактивности клиента
 19	warning	timeout server переносится как полный таймаут запроса: приблизительно
-30	warning	сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/example.pem: проверьте, что UniProxy принимает такой файл
-35	warning	default_backend web_pool: хосты, которых нет в правилах фронтенда, не обслуживаются: у UniProxy нет сайта по умолчанию
-39	warning	сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/api.pem: проверьте, что UniProxy принимает такой файл
-60	warning	timeout server переносится как полный таймаут запроса: приблизительно
-68	warning	timeout client и server в TCP переносятся как один таймаут простоя (меньший): приблизительно
+26	warning	пароль пользователя "bob" открытым текстом (insecure-password): хранить так небезопасно, лучше хеш
+43	warning	сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/example.pem: проверьте, что UniProxy принимает такой файл
+53	warning	default_backend web_pool: хосты, которых нет в правилах фронтенда, не обслуживаются: у UniProxy нет сайта по умолчанию
+57	warning	сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/api.pem: проверьте, что UniProxy принимает такой файл
+76	warning	UniProxy кеширует все GET и HEAD сайта, а не выбранные запросы: cache-use / cache-store заменены кешем сайта
+83	warning	timeout server переносится как полный таймаут запроса: приблизительно
+84	warning	compression offload не переносится: UniProxy сжимает ответы сам
+92	warning	timeout client и server в TCP переносятся как один таймаут простоя (меньший): приблизительно

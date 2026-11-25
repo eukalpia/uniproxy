@@ -1442,7 +1442,11 @@ name = "uniproxy-import"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "uniproxy-acl",
+ "uniproxy-auth",
  "uniproxy-config",
+ "uniproxy-core",
+ "uniproxy-rules",
 ]
 
 [[package]]

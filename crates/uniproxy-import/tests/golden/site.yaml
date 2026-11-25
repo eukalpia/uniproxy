@@ -1,5 +1,5 @@
 # Сгенерировано uniproxy-import из site.cfg.
-# Предупреждения (17):
+# Предупреждения (20):
 #   строка 4: директива "log" не переносится: на поведение маршрутов не влияет
 #   строка 5: директива "maxconn" не переносится: на поведение маршрутов не влияет
 #   строка 6: директива "user" не переносится: на поведение маршрутов не влияет
@@ -12,11 +12,14 @@
 #   строка 16: option forwardfor не нужна: UniProxy всегда добавляет X-Forwarded-For
 #   строка 18: timeout client не переносится в HTTP: у UniProxy нет таймаута неактивности клиента
 #   строка 19: timeout server переносится как полный таймаут запроса: приблизительно
-#   строка 30: сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/example.pem: проверьте, что UniProxy принимает такой файл
-#   строка 35: default_backend web_pool: хосты, которых нет в правилах фронтенда, не обслуживаются: у UniProxy нет сайта по умолчанию
-#   строка 39: сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/api.pem: проверьте, что UniProxy принимает такой файл
-#   строка 60: timeout server переносится как полный таймаут запроса: приблизительно
-#   строка 68: timeout client и server в TCP переносятся как один таймаут простоя (меньший): приблизительно
+#   строка 26: пароль пользователя "bob" открытым текстом (insecure-password): хранить так небезопасно, лучше хеш
+#   строка 43: сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/example.pem: проверьте, что UniProxy принимает такой файл
+#   строка 53: default_backend web_pool: хосты, которых нет в правилах фронтенда, не обслуживаются: у UniProxy нет сайта по умолчанию
+#   строка 57: сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/api.pem: проверьте, что UniProxy принимает такой файл
+#   строка 76: UniProxy кеширует все GET и HEAD сайта, а не выбранные запросы: cache-use / cache-store заменены кешем сайта
+#   строка 83: timeout server переносится как полный таймаут запроса: приблизительно
+#   строка 84: compression offload не переносится: UniProxy сжимает ответы сам
+#   строка 92: timeout client и server в TCP переносятся как один таймаут простоя (меньший): приблизительно
 listen: {http: ":80", https: ":443"}
 sites:
   "old.example.com":
@@ -27,6 +30,12 @@ sites:
   "www.example.com":
     tls: {cert: "/etc/haproxy/certs/example.pem", key: "/etc/haproxy/certs/example.pem"}
     http: serve
+    acls:
+      "admin_area": "path_beg /admin"
+      "staff_only": "http_auth(staff)"
+    http_request:
+      - "auth realm staff if admin_area !staff_only"
+    compress: {algorithms: [gzip, deflate, br], types: ["text/html", "application/json"], min_size: 1k}
     routes:
       - path: "/*"
         to: ["10.0.1.11:8080", "10.0.1.12:8080"]
@@ -36,12 +45,22 @@ sites:
   "blog.example.com":
     tls: {cert: "/etc/haproxy/certs/example.pem", key: "/etc/haproxy/certs/example.pem"}
     http: serve
+    acls:
+      "admin_area": "path_beg /admin"
+      "staff_only": "http_auth(staff)"
+      "internal": "path_beg /internal"
+    http_request:
+      - "auth realm staff if admin_area !staff_only"
+    compress: {algorithms: [gzip, deflate, br], types: ["text/html", "application/json"], min_size: 1k}
+    cache: {size: 128m, max_object: 2m, max_age: "5m", vary: true}
     routes:
       - path: "/*"
         to: ["10.0.2.11:8080"]
         balance: "uri"
         health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
         timeouts: {connect: "5s", request: "1m", idle: "10s", queue: "5s"}
+        http_request:
+          - "deny if internal"
       - path: "/*"
         to: ["10.0.1.11:8080", "10.0.1.12:8080"]
         balance: "round-robin"
@@ -67,3 +86,7 @@ tcp:
     send_proxy: off
     max_connections: 100000
     retries: 3
+userlists:
+  "staff":
+    "alice": {password: "$5$abcdefgh$7wqRNL1mqQh8mDZ.0ZI5hy4AoT9y.NtNbQ7Ld4U0M9A", groups: ["ops", "admins"]}
+    "bob": {insecure_password: "hunter2"}

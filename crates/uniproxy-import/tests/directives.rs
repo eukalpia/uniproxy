@@ -254,23 +254,39 @@ fn redirect_default_code_is_302() {
 }
 
 #[test]
-fn redirect_with_relative_location_is_error() {
-    let src = "frontend plain\n\
-               \x20   bind :80\n\
-               \x20   mode http\n\
-               \x20   http-request redirect location /new if { hdr(host) -i old.example.com }\n";
-    let d = fail(src);
-    assert!(has_error(&d, 4, "абсолют"), "{d:#?}");
+fn redirect_with_relative_location_is_verbatim_rule() {
+    let src = http_site(
+        "    http-request redirect location /new if { hdr(host) -i old.example.com }\n",
+        "",
+    );
+    let (cfg, _) = ok(&src);
+    let r: Vec<&str> = site(&cfg, "a.example.com")
+        .http_request
+        .iter()
+        .map(|r| r.text.as_str())
+        .collect();
+    assert_eq!(
+        r,
+        ["redirect location /new if { hdr(host) -i old.example.com }"]
+    );
 }
 
 #[test]
-fn redirect_scheme_is_error_because_path_would_be_lost() {
-    let src = "frontend plain\n\
-               \x20   bind :80\n\
-               \x20   mode http\n\
-               \x20   http-request redirect scheme https if { hdr(host) -i old.example.com }\n";
-    let d = fail(src);
-    assert!(has_error(&d, 4, "scheme"), "{d:#?}");
+fn redirect_scheme_is_verbatim_rule() {
+    let src = http_site(
+        "    http-request redirect scheme https if { hdr(host) -i old.example.com }\n",
+        "",
+    );
+    let (cfg, _) = ok(&src);
+    let r: Vec<&str> = site(&cfg, "a.example.com")
+        .http_request
+        .iter()
+        .map(|r| r.text.as_str())
+        .collect();
+    assert_eq!(
+        r,
+        ["redirect scheme https if { hdr(host) -i old.example.com }"]
+    );
 }
 
 #[test]
@@ -297,30 +313,45 @@ fn set_and_del_header_apply_to_backend_routes() {
 }
 
 #[test]
-fn conditional_set_header_is_error() {
+fn conditional_set_header_is_verbatim_rule() {
     let src = http_site("    http-request set-header X-Tls 1 if { ssl_fc }\n", "");
-    let d = fail(&src);
-    assert!(has_error(&d, 6, "set-header"), "{d:#?}");
+    let (cfg, _) = ok(&src);
+    let r: Vec<&str> = site(&cfg, "a.example.com")
+        .http_request
+        .iter()
+        .map(|r| r.text.as_str())
+        .collect();
+    assert_eq!(r, ["set-header X-Tls 1 if { ssl_fc }"]);
 }
 
 #[test]
-fn http_request_auth_is_error() {
+fn http_request_auth_is_verbatim_rule() {
     let src = http_site(
         "    http-request auth realm admin if { path_beg /admin }\n",
         "",
     );
-    let d = fail(&src);
-    assert!(has_error(&d, 6, "auth"), "{d:#?}");
+    let (cfg, _) = ok(&src);
+    let r: Vec<&str> = site(&cfg, "a.example.com")
+        .http_request
+        .iter()
+        .map(|r| r.text.as_str())
+        .collect();
+    assert_eq!(r, ["auth realm admin if { path_beg /admin }"]);
 }
 
 #[test]
-fn http_response_rules_are_error_because_response_headers_are_not_supported() {
+fn http_response_rules_are_verbatim_site_rules() {
     let src = http_site(
         "    http-response set-header Strict-Transport-Security max-age=1\n",
         "",
     );
-    let d = fail(&src);
-    assert!(has_error(&d, 6, "http-response"), "{d:#?}");
+    let (cfg, _) = ok(&src);
+    let r: Vec<&str> = site(&cfg, "a.example.com")
+        .http_response
+        .iter()
+        .map(|r| r.text.as_str())
+        .collect();
+    assert_eq!(r, ["set-header Strict-Transport-Security max-age=1"]);
 }
 
 #[test]
@@ -587,10 +618,15 @@ fn rate_limit_by_header_key_uses_header_rate_key() {
 }
 
 #[test]
-fn deny_without_rate_criterion_is_error() {
+fn deny_without_rate_criterion_is_verbatim_rule() {
     let src = http_site("    http-request deny if { src 10.0.0.0/8 }\n", "");
-    let d = fail(&src);
-    assert!(has_error(&d, 6, "deny"), "{d:#?}");
+    let (cfg, _) = ok(&src);
+    let r: Vec<&str> = site(&cfg, "a.example.com")
+        .http_request
+        .iter()
+        .map(|r| r.text.as_str())
+        .collect();
+    assert_eq!(r, ["deny if { src 10.0.0.0/8 }"]);
 }
 
 #[test]

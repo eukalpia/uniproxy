@@ -101,13 +101,13 @@ fn tcp_frontend_with_conditional_use_backend_is_error() {
 }
 
 #[test]
-fn tcp_request_rule_is_error_even_in_tcp_mode() {
+fn tcp_request_rule_is_kept_in_tcp_mode() {
     let src = PG.replace(
         "    default_backend db\n",
         "    tcp-request content reject\n    default_backend db\n",
     );
-    let d = fail(&src);
-    assert!(has_error(&d, 6, "tcp-request"), "{d:#?}");
+    let (cfg, _) = ok(&src);
+    assert_eq!(cfg.tcp[0].tcp_request[0].text, "content reject");
 }
 
 #[test]

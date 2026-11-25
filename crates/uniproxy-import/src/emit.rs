@@ -4,8 +4,9 @@
 use crate::time::format_ms;
 use std::fmt::Write;
 use uniproxy_config::model::{
-    Action, Address, Backend, Balance, HeaderRules, HealthCheck, PathMatch, Period, ProxyProtocol,
-    RateKey, RateLimit, Route, Site, TcpListener, TcpTimeouts, Timeouts, TlsMode, ValueMatch,
+    Action, Address, Backend, Balance, Compress, CompressAlgo, HeaderRules, HealthCheck, NamedText,
+    PathMatch, Period, ProxyProtocol, RateKey, RateLimit, Route, RuleText, Site, SiteCache,
+    TcpListener, TcpTimeouts, Timeouts, TlsMode, UserPassword, UserlistDef, ValueMatch,
 };
 
 /// Строка YAML в двойных кавычках с экранированием.
@@ -85,7 +86,12 @@ fn backends(list: &[Backend]) -> String {
             if b.weight == 1 && !b.backup && b.max_connections.is_none() && !b.tls {
                 quote(&addr(&b.addr))
             } else {
-                let mut s = format!("{{addr: {}, weight: {}, backup: {}", quote(&addr(&b.addr)), b.weight, b.backup);
+                let mut s = format!(
+                    "{{addr: {}, weight: {}, backup: {}",
+                    quote(&addr(&b.addr)),
+                    b.weight,
+                    b.backup
+                );
                 if let Some(m) = b.max_connections {
                     let _ = write!(s, ", max_connections: {m}");
                 }
@@ -165,6 +171,94 @@ fn headers(h: &HeaderRules) -> Option<String> {
     Some(format!("{{{}}}", parts.join(", ")))
 }
 
+fn rule_list(out: &mut String, indent: &str, key: &str, items: &[RuleText]) {
+    if items.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "{indent}{key}:");
+    for r in items {
+        let _ = writeln!(out, "{indent}  - {}", quote(&r.text));
+    }
+}
+
+/// `acls: { имя: тело }` блоком, с именем в кавычках.
+fn acl_block(out: &mut String, indent: &str, acls: &[NamedText]) {
+    if acls.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "{indent}acls:");
+    for a in acls {
+        let _ = writeln!(out, "{indent}  {}: {}", quote(&a.name), quote(&a.body.text));
+    }
+}
+
+fn size(bytes: u64) -> String {
+    const G: u64 = 1 << 30;
+    const M: u64 = 1 << 20;
+    const K: u64 = 1 << 10;
+    if bytes.is_multiple_of(G) {
+        format!("{}g", bytes / G)
+    } else if bytes.is_multiple_of(M) {
+        format!("{}m", bytes / M)
+    } else if bytes.is_multiple_of(K) {
+        format!("{}k", bytes / K)
+    } else {
+        format!("{bytes}b")
+    }
+}
+
+fn compress(c: &Compress) -> String {
+    let algos: Vec<&str> = c
+        .algorithms
+        .iter()
+        .map(|a| match a {
+            CompressAlgo::Brotli => "br",
+            CompressAlgo::Gzip => "gzip",
+            CompressAlgo::Deflate => "deflate",
+        })
+        .collect();
+    let mut parts = vec![format!("algorithms: [{}]", algos.join(", "))];
+    if !c.types.is_empty() {
+        let items: Vec<String> = c.types.iter().map(|t| quote(t)).collect();
+        parts.push(format!("types: [{}]", items.join(", ")));
+    }
+    parts.push(format!("min_size: {}", size(c.min_size.0)));
+    if let Some(l) = c.level {
+        parts.push(format!("level: {l}"));
+    }
+    format!("{{{}}}", parts.join(", "))
+}
+
+fn cache(c: &SiteCache) -> String {
+    format!(
+        "{{size: {}, max_object: {}, max_age: {}, vary: {}}}",
+        size(c.size.0),
+        size(c.max_object.0),
+        quote(&format_ms(c.max_age.as_millis() as u64)),
+        c.vary
+    )
+}
+
+fn userlist(out: &mut String, l: &UserlistDef) {
+    let _ = writeln!(out, "  {}:", quote(&l.name));
+    for u in &l.users {
+        let groups = if u.groups.is_empty() {
+            String::new()
+        } else {
+            let items: Vec<String> = u.groups.iter().map(|g| quote(g)).collect();
+            format!(", groups: [{}]", items.join(", "))
+        };
+        let value = match (&u.password, u.groups.is_empty()) {
+            (UserPassword::Hash(h), true) => quote(h),
+            (UserPassword::Hash(h), false) => format!("{{password: {}{groups}}}", quote(h)),
+            (UserPassword::Insecure(p), _) => {
+                format!("{{insecure_password: {}{groups}}}", quote(p))
+            }
+        };
+        let _ = writeln!(out, "    {}: {value}", quote(&u.name));
+    }
+}
+
 fn route(out: &mut String, r: &Route) {
     let _ = writeln!(out, "      - path: {}", quote(&path(&r.matcher.path)));
     if !r.matcher.methods.is_empty() {
@@ -202,6 +296,8 @@ fn route(out: &mut String, r: &Route) {
             }
         }
     }
+    rule_list(out, "        ", "http_request", &r.http_request);
+    rule_list(out, "        ", "http_response", &r.http_response);
 }
 
 fn site(out: &mut String, s: &Site) {
@@ -222,12 +318,23 @@ fn site(out: &mut String, s: &Site) {
             );
         }
     }
-    if s.http == uniproxy_config::model::HttpMode::Serve && s.tls != uniproxy_config::model::TlsMode::Off {
+    if s.http == uniproxy_config::model::HttpMode::Serve
+        && s.tls != uniproxy_config::model::TlsMode::Off
+    {
         // HAProxy serves both schemes unless the config says otherwise.
         let _ = writeln!(out, "    http: serve");
     }
     if let Some(r) = &s.rate_limit {
         let _ = writeln!(out, "    rate_limit: {}", quote(&rate(r)));
+    }
+    acl_block(out, "    ", &s.acls);
+    rule_list(out, "    ", "http_request", &s.http_request);
+    rule_list(out, "    ", "http_response", &s.http_response);
+    if let Some(c) = &s.compress {
+        let _ = writeln!(out, "    compress: {}", compress(c));
+    }
+    if let Some(c) = &s.cache {
+        let _ = writeln!(out, "    cache: {}", cache(c));
     }
     let _ = writeln!(out, "    routes:");
     for r in &s.routes {
@@ -251,6 +358,8 @@ fn tcp(out: &mut String, l: &TcpListener) {
     if let Some(t) = backend_tls(&l.backend_tls) {
         let _ = writeln!(out, "    backend_tls: {t}");
     }
+    acl_block(out, "    ", &l.acls);
+    rule_list(out, "    ", "tcp_request", &l.tcp_request);
     let _ = writeln!(out, "    accept_proxy: {}", l.accept_proxy);
     let sp = match l.send_proxy {
         ProxyProtocol::Off => "off",
@@ -263,7 +372,13 @@ fn tcp(out: &mut String, l: &TcpListener) {
 }
 
 /// Полный YAML без шапки. Шапку с предупреждениями добавляет вызывающий код.
-pub fn render(http: &Address, https: &Address, sites: &[Site], tcps: &[TcpListener]) -> String {
+pub fn render(
+    http: &Address,
+    https: &Address,
+    sites: &[Site],
+    tcps: &[TcpListener],
+    userlists: &[UserlistDef],
+) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -281,6 +396,12 @@ pub fn render(http: &Address, https: &Address, sites: &[Site], tcps: &[TcpListen
         let _ = writeln!(out, "tcp:");
         for l in tcps {
             tcp(&mut out, l);
+        }
+    }
+    if !userlists.is_empty() {
+        let _ = writeln!(out, "userlists:");
+        for l in userlists {
+            userlist(&mut out, l);
         }
     }
     out

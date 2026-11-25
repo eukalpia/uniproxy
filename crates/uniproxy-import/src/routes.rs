@@ -5,15 +5,24 @@
 //! касаются его хоста (правила без хоста касаются всех сайтов фронтенда).
 
 use crate::cond::{self, Dnf, Prim};
-use crate::interp::{Check, CondSrc, Ctx, HttpAction, HttpRule, Mode, Proxy, Server, TrackKey};
-use crate::time::format_ms;
-use std::collections::HashMap;
-use std::time::Duration;
-use uniproxy_config::model::{
-    Action, Address, Backend, Balance, HeaderRules, HealthCheck, Matcher, PathMatch, Period,
-    Proxy as ProxyOut, ProxyProtocol, RateKey, RateLimit, Redirect, Route, Site, TcpListener,
-    TcpTimeouts, Timeouts, TlsMode,
+use crate::diag::Diags;
+use crate::extras::{CacheDef, SRC_FILE};
+use crate::interp::{
+    AclDef, CacheRef, Check, CondSrc, Ctx, HttpAction, HttpRule, Mode, Proxy, Server, TrackKey,
 };
+use crate::sections::Kind;
+use crate::time::format_ms;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+use uniproxy_acl::cond::AclSet;
+use uniproxy_config::model::{
+    Action, Address, Backend, Balance, ByteSize, Compress, CompressAlgo, HeaderRules, HealthCheck,
+    Matcher, NamedText, PathMatch, Period, Proxy as ProxyOut, ProxyProtocol, RateKey, RateLimit,
+    Redirect, Route, RuleText, Site, SiteCache, TcpListener, TcpTimeouts, Timeouts, TlsMode,
+    UserlistDef,
+};
+use uniproxy_core::tcp_rules::TcpRules;
+use uniproxy_rules::{Phase, Pos, RuleSet};
 
 /// Итог построения: адреса listener-ов, сайты и TCP-листенеры.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,9 +31,16 @@ pub struct Built {
     pub https: Address,
     pub sites: Vec<Site>,
     pub tcp: Vec<TcpListener>,
+    pub userlists: Vec<UserlistDef>,
 }
 
-pub fn build(proxies: &[Proxy], cx: &mut Ctx<'_>) -> Built {
+pub fn build(
+    proxies: &[Proxy],
+    caches: &HashMap<String, CacheDef>,
+    userlists: Vec<UserlistDef>,
+    cx: &mut Ctx<'_>,
+) -> Built {
+    let lists: HashSet<String> = userlists.iter().map(|u| u.name.clone()).collect();
     let backends: HashMap<&str, &Proxy> = proxies
         .iter()
         .filter(|p| p.is_backend())
@@ -55,7 +71,7 @@ pub fn build(proxies: &[Proxy], cx: &mut Ctx<'_>) -> Built {
                         }
                     }
                 }
-                for (site, line) in http_frontend(p, &backends, cx) {
+                for (site, line) in http_frontend(p, &backends, caches, &lists, cx) {
                     if let Some(first) = site_line.get(&site.host) {
                         let msg = format!(
                             "хост {} уже обслуживается фронтендом на строке {first}: UniProxy держит один набор маршрутов на хост",
@@ -68,7 +84,7 @@ pub fn build(proxies: &[Proxy], cx: &mut Ctx<'_>) -> Built {
                     sites.push(site);
                 }
             }
-            Mode::Tcp => tcp.extend(tcp_frontend(p, &backends, cx)),
+            Mode::Tcp => tcp.extend(tcp_frontend(p, &backends, &lists, cx)),
         }
     }
 
@@ -92,6 +108,7 @@ pub fn build(proxies: &[Proxy], cx: &mut Ctx<'_>) -> Built {
         https: https_addr,
         sites,
         tcp,
+        userlists,
     }
 }
 
@@ -127,9 +144,342 @@ enum AltAction {
     Use(String),
 }
 
+/// Текст правила, которое уйдёт в `http_request` / `http_response` сайта или маршрута.
+fn rule_text(text: &str, line: usize) -> RuleText {
+    RuleText {
+        text: text.to_string(),
+        file: SRC_FILE.to_string(),
+        line,
+        col: 1,
+    }
+}
+
+/// Правило `deny` с условием `sc_http_req_rate` (его переводит `rate_of`), а не «как есть».
+fn is_rate(r: &HttpRule, acls: &[AclDef]) -> bool {
+    match (&r.action, &r.cond) {
+        (HttpAction::Deny { .. }, CondSrc::Words(words, _)) => {
+            r.frontend && cond::deny_threshold(words, acls).is_ok()
+        }
+        _ => false,
+    }
+}
+
+/// Правила одной стороны (`response` — для ответа), которые переносятся как есть, в порядке.
+fn verbatim_texts(rules: &[&HttpRule], acls: &[AclDef], response: bool) -> Vec<RuleText> {
+    rules
+        .iter()
+        .filter_map(|r| match &r.action {
+            HttpAction::Verbatim {
+                response: rsp,
+                text,
+            } if *rsp == response => Some(rule_text(text, r.line)),
+            HttpAction::Deny { text } if !response && !is_rate(r, acls) => {
+                Some(rule_text(text, r.line))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Есть ли в тексте правила слово `name` (без учёта регистра): признак, что правило трогает заголовок.
+fn mentions(text: &str, name: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .any(|t| t.eq_ignore_ascii_case(name))
+}
+
+/// Порядок `set-header` / `del-header` относительно правил, которые переносятся как есть. Нативные
+/// заголовки UniProxy применяет к запросу после правил; если правило раньше трогает тот же заголовок,
+/// порядок совпадает. Если правило стоит после и трогает заголовок — порядок не сохранить: ошибка.
+fn header_order(rules: &[&HttpRule], cx: &mut Ctx<'_>) {
+    let mut native: Vec<&str> = Vec::new();
+    for r in rules {
+        match &r.action {
+            HttpAction::SetHeader { name, .. } | HttpAction::DelHeader { name } => {
+                native.push(name)
+            }
+            HttpAction::Verbatim { text, .. } | HttpAction::Deny { text } => {
+                if let Some(h) = native.iter().find(|h| mentions(text, h)) {
+                    cx.diags.error(
+                        r.line,
+                        format!("правило трогает заголовок {h}, который выше задан set-header/del-header: UniProxy применяет их в другом порядке"),
+                    );
+                }
+            }
+            HttpAction::Redirect { .. } => {}
+        }
+    }
+}
+
+/// Условие правила, разобранное без вывода диагностик: `None`, если нативно не переводится.
+fn silent_dnf(cond: &CondSrc, p: &Proxy, cx: &Ctx<'_>) -> Option<Dnf> {
+    let mut tmp = Diags::new();
+    let mut tcx = Ctx {
+        diags: &mut tmp,
+        base_dir: cx.base_dir,
+    };
+    let dnf = rule_dnf(cond, p, &mut tcx)?;
+    if tmp.has_errors() { None } else { Some(dnf) }
+}
+
+/// ACL, которые нужны правилам сайта: строки `acl` фронтенда и бэкендов маршрутов, на которые
+/// ссылаются перенесённые правила. Одно имя — одно условие: разные тела с одним именем — ошибка.
+fn select_acls(texts: &[&str], sources: &[&[AclDef]], cx: &mut Ctx<'_>) -> Vec<NamedText> {
+    let refs: HashSet<&str> = texts
+        .iter()
+        .flat_map(|t| {
+            t.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')))
+        })
+        .filter(|t| !t.is_empty())
+        .collect();
+    let all: Vec<&AclDef> = sources.iter().flat_map(|s| s.iter()).collect();
+    let mut out = Vec::new();
+    let mut done: HashSet<&str> = HashSet::new();
+    for def in &all {
+        if !refs.contains(def.name.as_str()) || !done.insert(def.name.as_str()) {
+            continue;
+        }
+        let mut bodies: Vec<&AclDef> = Vec::new();
+        for d in all.iter().filter(|d| d.name == def.name) {
+            if !bodies.iter().any(|b| b.body == d.body) {
+                bodies.push(d);
+            }
+        }
+        if let [_, second, ..] = bodies.as_slice() {
+            cx.diags.error(
+                second.line,
+                format!("acl {}: строки с одним именем и разным условием дают OR, а UniProxy держит одно условие на имя", def.name),
+            );
+            continue;
+        }
+        out.push(NamedText {
+            name: def.name.clone(),
+            body: rule_text(&def.body, def.line),
+        });
+    }
+    out
+}
+
+/// Сжатие сайта из `compression` фронтенда и его бэкендов. Сайт сжимает одинаково.
+fn site_compress(front: &Proxy, backs: &[&Proxy], cx: &mut Ctx<'_>) -> Option<Compress> {
+    let mut found: Vec<(Compress, usize, bool)> = Vec::new();
+    let sources: Vec<(&Proxy, bool)> = std::iter::once((front, true))
+        .chain(backs.iter().map(|b| (*b, false)))
+        .collect();
+    for (p, from_front) in &sources {
+        if p.compress_algos.is_none() && p.compress_types.is_none() {
+            continue;
+        }
+        let line = p
+            .compress_algos
+            .as_ref()
+            .or(p.compress_types.as_ref())
+            .map_or(p.line, |(_, l)| *l);
+        let algorithms: Vec<CompressAlgo> = match &p.compress_algos {
+            Some((names, _)) => names
+                .iter()
+                .filter_map(|n| match n.as_str() {
+                    "gzip" => Some(CompressAlgo::Gzip),
+                    "deflate" => Some(CompressAlgo::Deflate),
+                    "br" => Some(CompressAlgo::Brotli),
+                    _ => None,
+                })
+                .collect(),
+            None => {
+                cx.diags.warn(line, "compression type без algo: сжатие с алгоритмами UniProxy по умолчанию (br, gzip)");
+                vec![CompressAlgo::Brotli, CompressAlgo::Gzip]
+            }
+        };
+        if algorithms.is_empty() {
+            continue;
+        }
+        let types = p
+            .compress_types
+            .as_ref()
+            .map(|(t, _)| t.clone())
+            .unwrap_or_default();
+        found.push((
+            Compress {
+                algorithms,
+                types,
+                min_size: ByteSize(1024),
+                level: None,
+            },
+            line,
+            *from_front,
+        ));
+    }
+    let (first, _, _) = found.first()?.clone();
+    if let Some((_, line, _)) = found.iter().find(|(c, _, _)| *c != first) {
+        cx.diags.error(
+            *line,
+            "сжатие на фронтенде и бэкендах сайта задано по-разному: UniProxy задаёт одно сжатие на сайт",
+        );
+    }
+    if let Some((_, line, _)) = found.iter().find(|(_, _, front)| !front)
+        && backs
+            .iter()
+            .any(|b| b.compress_algos.is_none() && b.compress_types.is_none())
+    {
+        cx.diags.warn(
+            *line,
+            "сжатие бэкенда применяется ко всем маршрутам сайта: UniProxy задаёт сжатие на сайт",
+        );
+    }
+    Some(first)
+}
+
+/// Кеш сайта из `cache-use` / `cache-store` фронтенда и бэкендов. Одна секция на сайт.
+fn site_cache(
+    front: &Proxy,
+    backs: &[&Proxy],
+    caches: &HashMap<String, CacheDef>,
+    cx: &mut Ctx<'_>,
+) -> Option<SiteCache> {
+    let refs: Vec<&CacheRef> = front
+        .cache_refs
+        .iter()
+        .chain(backs.iter().flat_map(|b| b.cache_refs.iter()))
+        .collect();
+    let first = refs.first()?;
+    if let Some(other) = refs.iter().find(|r| r.name != first.name) {
+        cx.diags.error(
+            other.line,
+            format!(
+                "на сайте может быть одна секция cache: здесь {} и {}",
+                first.name, other.name
+            ),
+        );
+        return None;
+    }
+    let Some(def) = caches.get(&first.name) else {
+        cx.diags.error(
+            first.line,
+            format!("секция cache \"{}\" не найдена", first.name),
+        );
+        return None;
+    };
+    cx.diags.warn(
+        first.line,
+        "UniProxy кеширует все GET и HEAD сайта, а не выбранные запросы: cache-use / cache-store заменены кешем сайта",
+    );
+    Some(SiteCache {
+        size: ByteSize(def.size),
+        max_object: ByteSize(def.max_object),
+        max_age: def.max_age,
+        vary: def.vary,
+    })
+}
+
+/// Проверка правил тем же путём, что сервис: ACL собираются `AclSet`, правила `RuleSet::parse`.
+/// Ошибка идёт с номером строки haproxy.cfg (он же — номер строки правила в `RuleText`).
+fn validate_site(site: &Site, lists: &HashSet<String>, cx: &mut Ctx<'_>) {
+    let mut acls = AclSet::new();
+    if let Some(d) = cx.base_dir {
+        acls = acls.with_base_dir(d);
+    }
+    for a in &site.acls {
+        if let Err(e) = acls.add_line(&format!("acl {} {}", a.name, a.body.text)) {
+            cx.diags
+                .error(a.body.line, format!("acl {}: {}", a.name, e.message));
+        }
+    }
+    check_rules(&site.http_request, Phase::Request, &acls, cx);
+    check_rules(&site.http_response, Phase::Response, &acls, cx);
+    for r in &site.routes {
+        check_rules(&r.http_request, Phase::Request, &acls, cx);
+        check_rules(&r.http_response, Phase::Response, &acls, cx);
+    }
+    for a in &site.acls {
+        check_auth(&a.body.text, a.body.line, lists, cx);
+    }
+    let all_rules = site.http_request.iter().chain(&site.http_response).chain(
+        site.routes
+            .iter()
+            .flat_map(|r| r.http_request.iter().chain(&r.http_response)),
+    );
+    for r in all_rules {
+        check_auth(&r.text, r.line, lists, cx);
+    }
+}
+
+fn check_rules(texts: &[RuleText], phase: Phase, acls: &AclSet, cx: &mut Ctx<'_>) {
+    if texts.is_empty() {
+        return;
+    }
+    let lines: Vec<(&str, Pos)> = texts
+        .iter()
+        .map(|t| {
+            (
+                t.text.as_str(),
+                Pos {
+                    file: t.file.clone(),
+                    line: t.line as u32,
+                },
+            )
+        })
+        .collect();
+    if let Err(errs) = RuleSet::parse(&lines, acls, phase) {
+        for e in errs {
+            let text = texts
+                .iter()
+                .find(|t| t.line as u32 == e.pos.line)
+                .map_or("", |t| t.text.as_str());
+            cx.diags.error(
+                e.pos.line as usize,
+                format!("правило «{text}» не принимает UniProxy: {}", e.message),
+            );
+        }
+    }
+}
+
+/// `http_auth(<список>)` должен ссылаться на объявленную секцию `userlist`.
+fn check_auth(text: &str, line: usize, lists: &HashSet<String>, cx: &mut Ctx<'_>) {
+    let mut rest = text;
+    while let Some(i) = rest.find("http_auth") {
+        rest = &rest[i + "http_auth".len()..];
+        let after = rest.strip_prefix("_group").unwrap_or(rest);
+        if let Some(args) = after.strip_prefix('(')
+            && let Some(end) = args.find(')')
+        {
+            let name = args[..end].trim();
+            if !lists.contains(name) {
+                cx.diags
+                    .error(line, format!("секция userlist \"{name}\" не найдена"));
+            }
+        }
+    }
+}
+
+/// Разбор сообщения вида `haproxy.cfg:N: текст` или `haproxy.cfg:N, byte K: текст` в (строка, текст).
+pub(crate) fn locate(msg: &str) -> (usize, String) {
+    let prefix = format!("{SRC_FILE}:");
+    let Some(rest) = msg.strip_prefix(&prefix) else {
+        return (0, msg.to_string());
+    };
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let Ok(line) = digits.parse::<usize>() else {
+        return (0, msg.to_string());
+    };
+    let mut tail = &rest[digits.len()..];
+    if let Some(t) = tail.strip_prefix(", byte ") {
+        tail = t.trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    (line, tail.strip_prefix(": ").unwrap_or(tail).to_string())
+}
+
+/// Части маршрута, построенные из бэкенда.
+struct Parts {
+    proxy: ProxyOut,
+    headers: HeaderRules,
+    req: Vec<RuleText>,
+    resp: Vec<RuleText>,
+}
+
 fn http_frontend(
     p: &Proxy,
     backends: &HashMap<&str, &Proxy>,
+    caches: &HashMap<String, CacheDef>,
+    lists: &HashSet<String>,
     cx: &mut Ctx<'_>,
 ) -> Vec<(Site, usize)> {
     if p.binds.is_empty() {
@@ -138,6 +488,10 @@ fn http_frontend(
     }
     if let Some(b) = p.binds.iter().find(|b| b.accept_proxy) {
         cx.diags.error(b.line, "accept-proxy в HTTP-фронтенде не переносится: PROXY-заголовок поддержан только для TCP");
+        return Vec::new();
+    }
+    if let Some(r) = p.tcp_rules.iter().find(|r| !r.inherited) {
+        cx.diags.error(r.line, "tcp-request в HTTP-фронтенде не переносится: UniProxy принимает соединения в TCP-листенере");
         return Vec::new();
     }
 
@@ -151,21 +505,57 @@ fn http_frontend(
         None => return Vec::new(),
     };
 
+    let front_rules: Vec<&HttpRule> = p.http_rules.iter().filter(|r| r.frontend).collect();
+    header_order(&front_rules, cx);
+
     let mut alts: Vec<Alt> = Vec::new();
+    let mut site_req: Vec<RuleText> = Vec::new();
+    let mut site_resp: Vec<RuleText> = Vec::new();
+    // Нативный redirect — маршрут, а он выбирается после правил сайта. Правило «как есть» после
+    // него уже не стоит на своём месте: см. проверку ниже.
+    let mut native_redirect: Option<usize> = None;
+    let mut push_req = |text: &str,
+                        line: usize,
+                        native_redirect: Option<usize>,
+                        cx: &mut Ctx<'_>| {
+        if native_redirect.is_some() {
+            cx.diags.error(line, "правило стоит после redirect (location), который переносится маршрутом: UniProxy выполняет правила сайта раньше редиректа, порядок не сохранить");
+        }
+        site_req.push(rule_text(text, line));
+    };
     // Сначала все http-request redirect фронтенда, затем use_backend, затем default.
-    for rule in p.http_rules.iter().filter(|r| is_redirect(r)) {
-        let HttpAction::Redirect { to, code } = &rule.action else {
-            continue;
-        };
-        if let Some(dnf) = rule_dnf(&rule.cond, p, cx) {
-            alts.push(Alt {
-                dnf,
-                action: AltAction::Redirect {
-                    to: to.clone(),
-                    code: *code,
-                },
-                line: rule.line,
-            });
+    for rule in &front_rules {
+        match &rule.action {
+            HttpAction::Redirect { to, code, text } => match silent_dnf(&rule.cond, p, cx) {
+                Some(dnf) => {
+                    native_redirect.get_or_insert(rule.line);
+                    alts.push(Alt {
+                        dnf,
+                        action: AltAction::Redirect {
+                            to: to.clone(),
+                            code: *code,
+                        },
+                        line: rule.line,
+                    });
+                }
+                None => push_req(text, rule.line, native_redirect, cx),
+            },
+            HttpAction::Verbatim {
+                response: true,
+                text,
+            } => {
+                site_resp.push(rule_text(text, rule.line));
+            }
+            HttpAction::Verbatim {
+                response: false,
+                text,
+            } => push_req(text, rule.line, native_redirect, cx),
+            HttpAction::Deny { text } => {
+                if !is_rate(rule, &p.acls) {
+                    push_req(text, rule.line, native_redirect, cx);
+                }
+            }
+            HttpAction::SetHeader { .. } | HttpAction::DelHeader { .. } => {}
         }
     }
     for u in &p.uses {
@@ -225,6 +615,7 @@ fn http_frontend(
     let mut sites = Vec::new();
     for (host, host_line) in &hosts {
         let mut routes: Vec<Route> = Vec::new();
+        let mut used: Vec<&Proxy> = Vec::new();
         for alt in &alts {
             for set in &alt.dnf {
                 if host_of(set).is_some_and(|h| h != host) {
@@ -244,16 +635,21 @@ fn http_frontend(
                         http_response: Vec::new(),
                     }),
                     AltAction::Use(name) => {
-                        proxy_route(p, name, alt.line, backends, &headers_front, cx).map(
-                            |(proxy, headers)| Route {
+                        proxy_route(p, name, alt.line, backends, &headers_front, cx).map(|parts| {
+                            if let Some(b) = backends.get(name.as_str())
+                                && !used.iter().any(|u| std::ptr::eq(*u, *b))
+                            {
+                                used.push(b);
+                            }
+                            Route {
                                 matcher,
-                                action: Action::Proxy(proxy),
-                                headers,
+                                action: Action::Proxy(parts.proxy),
+                                headers: parts.headers,
                                 response_headers: HeaderRules::default(),
-                                http_request: Vec::new(),
-                                http_response: Vec::new(),
-                            },
-                        )
+                                http_request: parts.req,
+                                http_response: parts.resp,
+                            }
+                        })
                     }
                 };
                 if let Some(route) = route
@@ -266,30 +662,74 @@ fn http_frontend(
         if routes.is_empty() {
             continue;
         }
-        sites.push((
-            Site {
-                host: host.clone(),
-                tls: tls.clone(),
-                rate_limit: rate.clone(),
-                routes,
-                // HAProxy never redirects HTTP to HTTPS on its own; keep that behaviour.
-                http: uniproxy_config::model::HttpMode::Serve,
-                response_headers: HeaderRules::default(),
-                acls: Vec::new(),
-                http_request: Vec::new(),
-                http_response: Vec::new(),
-                compress: None,
-                cache: None,
-            },
-            *host_line,
-        ));
+
+        // Нативные set-header/del-header фронтенда UniProxy применяет после всех правил, а HAProxy — до
+        // правил бэкенда: правило бэкенда, которое трогает такой заголовок, даст другой результат.
+        let front_native: Vec<&str> = front_rules
+            .iter()
+            .filter_map(|r| match &r.action {
+                HttpAction::SetHeader { name, .. } | HttpAction::DelHeader { name } => {
+                    Some(name.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        for b in &used {
+            for r in b.http_rules.iter().filter(|r| !r.frontend) {
+                if let HttpAction::Verbatim {
+                    text,
+                    response: false,
+                }
+                | HttpAction::Deny { text } = &r.action
+                    && let Some(h) = front_native.iter().find(|h| mentions(text, h))
+                {
+                    cx.diags.error(
+                        r.line,
+                        format!("правило бэкенда трогает заголовок {h}, который задан set-header/del-header фронтенда: UniProxy применяет его после правил бэкенда, порядок не сохранить"),
+                    );
+                }
+            }
+        }
+
+        let texts: Vec<&str> = site_req
+            .iter()
+            .chain(&site_resp)
+            .chain(
+                routes
+                    .iter()
+                    .flat_map(|r| r.http_request.iter().chain(&r.http_response)),
+            )
+            .map(|r| r.text.as_str())
+            .collect();
+        let mut sources: Vec<&[AclDef]> = vec![&p.acls];
+        sources.extend(used.iter().map(|b| b.acls.as_slice()));
+        let acls = select_acls(&texts, &sources, cx);
+        let compress = site_compress(p, &used, cx);
+        let cache = site_cache(p, &used, caches, cx);
+        let site = Site {
+            host: host.clone(),
+            tls: tls.clone(),
+            rate_limit: rate.clone(),
+            routes,
+            // HAProxy never redirects HTTP to HTTPS on its own; keep that behaviour.
+            http: uniproxy_config::model::HttpMode::Serve,
+            response_headers: HeaderRules::default(),
+            acls,
+            http_request: site_req.clone(),
+            http_response: site_resp.clone(),
+            compress,
+            cache,
+            client_auth: None,
+        };
+        validate_site(&site, lists, cx);
+        sites.push((site, *host_line));
     }
 
     if rate.is_some() && sites.len() > 1 {
         let line = p
             .http_rules
             .iter()
-            .find(|r| matches!(r.action, HttpAction::Deny))
+            .find(|r| matches!(r.action, HttpAction::Deny { .. }))
             .map(|r| r.line)
             .unwrap_or(p.line);
         cx.diags.error(
@@ -302,10 +742,6 @@ fn http_frontend(
         return Vec::new();
     }
     sites
-}
-
-fn is_redirect(r: &HttpRule) -> bool {
-    r.frontend && matches!(r.action, HttpAction::Redirect { .. })
 }
 
 fn host_of(set: &[Prim]) -> Option<&str> {
@@ -373,7 +809,7 @@ fn rate_of(p: &Proxy, cx: &mut Ctx<'_>) -> Option<Option<RateLimit>> {
     let denies: Vec<&HttpRule> = p
         .http_rules
         .iter()
-        .filter(|r| matches!(r.action, HttpAction::Deny))
+        .filter(|r| is_rate(r, &p.acls))
         .collect();
     let Some(deny) = denies.first() else {
         if p.track_sc0.is_some() {
@@ -595,7 +1031,7 @@ fn proxy_route(
     backends: &HashMap<&str, &Proxy>,
     front_headers: &[(String, Option<String>)],
     cx: &mut Ctx<'_>,
-) -> Option<(ProxyOut, HeaderRules)> {
+) -> Option<Parts> {
     let Some(back) = backends.get(name).copied() else {
         cx.diags.error(line, format!("бэкенд \"{name}\" не найден"));
         return None;
@@ -605,6 +1041,13 @@ fn proxy_route(
             line,
             format!("бэкенд \"{name}\" в режиме tcp, фронтенд в режиме http: режимы не совпадают"),
         );
+        return None;
+    }
+    if !std::ptr::eq(front, back)
+        && back.kind == Kind::Listen
+        && back.http_rules.iter().any(|r| r.frontend)
+    {
+        cx.diags.error(back.line, format!("listen \"{name}\" служит бэкендом другого фронтенда: его правила http не переносятся"));
         return None;
     }
     let enabled = enabled_servers(back);
@@ -645,8 +1088,12 @@ fn proxy_route(
         .map(|(b, _)| b.clone())
         .unwrap_or(Balance::RoundRobin);
     let headers = headers_from(front_headers, &backend_header_rules(back));
-    Some((
-        ProxyOut {
+    let back_rules: Vec<&HttpRule> = back.http_rules.iter().filter(|r| !r.frontend).collect();
+    header_order(&back_rules, cx);
+    let req = verbatim_texts(&back_rules, &back.acls, false);
+    let resp = verbatim_texts(&back_rules, &back.acls, true);
+    Some(Parts {
+        proxy: ProxyOut {
             backends: backends_out,
             balance,
             health,
@@ -654,17 +1101,33 @@ fn proxy_route(
             backend_tls: backend_tls_of(&enabled, cx)?,
         },
         headers,
-    ))
+        req,
+        resp,
+    })
 }
 
 /// `verify`, `ca-file` and `sni` of the TLS servers: UniProxy has one setting per route.
-fn backend_tls_of(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<uniproxy_config::model::BackendTls> {
-    let tls: Vec<&&Server> = servers.iter().filter(|s| s.params.ssl == Some(true)).collect();
+fn backend_tls_of(
+    servers: &[&Server],
+    cx: &mut Ctx<'_>,
+) -> Option<uniproxy_config::model::BackendTls> {
+    let tls: Vec<&&Server> = servers
+        .iter()
+        .filter(|s| s.params.ssl == Some(true))
+        .collect();
     let mut out = uniproxy_config::model::BackendTls::default();
-    let Some(first) = tls.first() else { return Some(out) };
+    let Some(first) = tls.first() else {
+        return Some(out);
+    };
     for s in &tls[1..] {
-        if s.params.verify != first.params.verify || s.params.ca_file != first.params.ca_file || s.params.sni != first.params.sni {
-            cx.diags.error(s.line, "verify/ca-file/sni различаются у серверов бэкенда: UniProxy задаёт их на маршрут");
+        if s.params.verify != first.params.verify
+            || s.params.ca_file != first.params.ca_file
+            || s.params.sni != first.params.sni
+        {
+            cx.diags.error(
+                s.line,
+                "verify/ca-file/sni различаются у серверов бэкенда: UniProxy задаёт их на маршрут",
+            );
             return None;
         }
     }
@@ -674,7 +1137,10 @@ fn backend_tls_of(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<uniproxy_conf
     out.ca = first.params.ca_file.as_ref().map(std::path::PathBuf::from);
     out.sni = first.params.sni.clone();
     if !out.verify {
-        cx.diags.warn(first.line, "verify none: сертификаты бэкендов не проверяются — только для тестовых стендов");
+        cx.diags.warn(
+            first.line,
+            "verify none: сертификаты бэкендов не проверяются — только для тестовых стендов",
+        );
         out.ca = None;
     }
     Some(out)
@@ -834,10 +1300,17 @@ fn http_timeouts(front: &Proxy, back: &Proxy) -> Timeouts {
 }
 
 /// TCP-фронтенд: по одному listener-у на bind.
-fn tcp_frontend(p: &Proxy, backends: &HashMap<&str, &Proxy>, cx: &mut Ctx<'_>) -> Vec<TcpListener> {
+fn tcp_frontend(
+    p: &Proxy,
+    backends: &HashMap<&str, &Proxy>,
+    lists: &HashSet<String>,
+    cx: &mut Ctx<'_>,
+) -> Vec<TcpListener> {
     for r in p.http_rules.iter().filter(|r| !r.inherited) {
-        cx.diags
-            .error(r.line, "http-request в TCP-режиме не переносится");
+        cx.diags.error(
+            r.line,
+            "правила http-request и http-response в TCP-режиме не переносятся",
+        );
     }
     if p.binds.is_empty() {
         cx.diags
@@ -849,6 +1322,30 @@ fn tcp_frontend(p: &Proxy, backends: &HashMap<&str, &Proxy>, cx: &mut Ctx<'_>) -
             b.line,
             "ssl в TCP-режиме не поддерживается: TLS терминируется только для HTTP",
         );
+        return Vec::new();
+    }
+
+    // tcp-request → `tcp.tcp_request`, ACL, которые на них ссылаются → `tcp.acls`. Проверка тем же
+    // путём, что сервис: `TcpRules::compile`. Ошибки приходят строками `haproxy.cfg:N: ...`.
+    let tcp_lines: Vec<RuleText> = p
+        .tcp_rules
+        .iter()
+        .map(|r| rule_text(&r.text, r.line))
+        .collect();
+    let tcp_texts: Vec<&str> = tcp_lines.iter().map(|r| r.text.as_str()).collect();
+    let tcp_acls = select_acls(&tcp_texts, &[&p.acls], cx);
+    for a in &tcp_acls {
+        check_auth(&a.body.text, a.body.line, lists, cx);
+    }
+    for r in &tcp_lines {
+        check_auth(&r.text, r.line, lists, cx);
+    }
+    if let Err(msg) = TcpRules::compile(&tcp_acls, &tcp_lines, cx.base_dir.map(|d| d.to_path_buf()))
+    {
+        for m in msg.lines() {
+            let (line, text) = locate(m);
+            cx.diags.error(line, text);
+        }
         return Vec::new();
     }
 
@@ -925,7 +1422,9 @@ fn tcp_frontend(p: &Proxy, backends: &HashMap<&str, &Proxy>, cx: &mut Ctx<'_>) -
         }
     };
 
-    let Some(tcp_tls) = backend_tls_of(&enabled, cx) else { return Vec::new() };
+    let Some(tcp_tls) = backend_tls_of(&enabled, cx) else {
+        return Vec::new();
+    };
     p.binds
         .iter()
         .map(|b| TcpListener {
@@ -941,6 +1440,13 @@ fn tcp_frontend(p: &Proxy, backends: &HashMap<&str, &Proxy>, cx: &mut Ctx<'_>) -
             send_proxy,
             max_connections,
             retries,
+        })
+        .collect::<Vec<TcpListener>>()
+        .into_iter()
+        .map(|mut l| {
+            l.acls = tcp_acls.clone();
+            l.tcp_request = tcp_lines.clone();
+            l
         })
         .collect()
 }
@@ -1010,6 +1516,14 @@ fn tcp_timeouts(p: &Proxy, back: &Proxy, cx: &mut Ctx<'_>) -> Option<TcpTimeouts
             Duration::from_millis((*c).min(*s))
         }
     };
-    let queue = back.timeouts.get("queue").map(|(v, _)| Duration::from_millis(*v)).unwrap_or(connect);
-    Some(TcpTimeouts { connect, idle, queue })
+    let queue = back
+        .timeouts
+        .get("queue")
+        .map(|(v, _)| Duration::from_millis(*v))
+        .unwrap_or(connect);
+    Some(TcpTimeouts {
+        connect,
+        idle,
+        queue,
+    })
 }

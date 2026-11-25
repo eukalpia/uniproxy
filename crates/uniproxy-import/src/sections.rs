@@ -14,6 +14,8 @@ pub enum Kind {
     Frontend,
     Backend,
     Listen,
+    Userlist,
+    Cache,
 }
 
 /// Строка директивы: слова и номер строки в файле.
@@ -21,6 +23,19 @@ pub enum Kind {
 pub struct Directive {
     pub line: usize,
     pub words: Vec<Word>,
+    /// Вся строка как в файле (нужна, чтобы взять исходный текст правила).
+    pub src: String,
+}
+
+impl Directive {
+    /// Исходный текст от слова `from` до конца директивы, без комментария и без
+    /// лишних пробелов по краям. Пусто, если слов нет.
+    pub fn tail(&self, from: usize) -> &str {
+        match (self.words.get(from), self.words.last()) {
+            (Some(a), Some(b)) => &self.src[a.start..b.end],
+            _ => "",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,10 +50,8 @@ pub struct Section {
 /// Секции, которые не переносятся. Их тело пропускается.
 const UNSUPPORTED_SECTIONS: &[&str] = &[
     "peers",
-    "userlist",
     "resolvers",
     "program",
-    "cache",
     "mailers",
     "ring",
     "log-forward",
@@ -91,6 +104,8 @@ pub fn parse(src: &str, diags: &mut Diags) -> Vec<Section> {
             "frontend" => Some(Kind::Frontend),
             "backend" => Some(Kind::Backend),
             "listen" => Some(Kind::Listen),
+            "userlist" => Some(Kind::Userlist),
+            "cache" => Some(Kind::Cache),
             _ => None,
         };
 
@@ -131,7 +146,11 @@ pub fn parse(src: &str, diags: &mut Diags) -> Vec<Section> {
             continue;
         }
         match sections.last_mut() {
-            Some(section) => section.body.push(Directive { line, words }),
+            Some(section) => section.body.push(Directive {
+                line,
+                words,
+                src: raw.to_string(),
+            }),
             None => diags.error(line, format!("директива \"{kw}\" вне секции")),
         }
     }

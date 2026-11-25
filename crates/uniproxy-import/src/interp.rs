@@ -123,15 +123,53 @@ pub struct AclDef {
     pub name: String,
     /// Слова после имени: критерий, флаги, шаблоны.
     pub words: Vec<Word>,
+    /// Исходный текст после имени, как в haproxy.cfg (для переноса в `acls`).
+    pub body: String,
     pub line: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HttpAction {
-    Redirect { to: String, code: u16 },
-    SetHeader { name: String, value: String },
-    DelHeader { name: String },
-    Deny,
+    /// `redirect location` с абсолютным адресом: нативный маршрут. `text` — исходный текст правила,
+    /// он нужен, если условие не переводится нативно и правило уходит в `http_request` как есть.
+    Redirect {
+        to: String,
+        code: u16,
+        text: String,
+    },
+    SetHeader {
+        name: String,
+        value: String,
+    },
+    DelHeader {
+        name: String,
+    },
+    /// `deny`: при условии `sc_http_req_rate` — лимит частоты, иначе переносится как есть.
+    Deny {
+        text: String,
+    },
+    /// Правило, которое переносится в `http_request` (`response: false`) или `http_response`
+    /// (`response: true`) без изменений. `text` — исходный текст без ключевого слова.
+    Verbatim {
+        response: bool,
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TcpRule {
+    /// Текст после `tcp-request`, как в haproxy.cfg.
+    pub text: String,
+    pub inherited: bool,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheRef {
+    pub name: String,
+    /// `cache-store` (ответ), иначе `cache-use` (запрос).
+    pub store: bool,
+    pub line: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,7 +195,16 @@ pub struct Proxy {
     pub default_backend: Option<(String, usize)>,
     pub uses: Vec<UseRule>,
     pub acls: Vec<AclDef>,
+    /// Все правила http-request/http-response в порядке объявления (нативные и как есть).
     pub http_rules: Vec<HttpRule>,
+    /// `tcp-request` в порядке объявления (только фронтенды).
+    pub tcp_rules: Vec<TcpRule>,
+    /// `cache-use` / `cache-store`: ссылки на секции `cache`.
+    pub cache_refs: Vec<CacheRef>,
+    /// `compression algo ...` (имена как в haproxy.cfg, `identity` тоже здесь) и его строка.
+    pub compress_algos: Option<(Vec<String>, usize)>,
+    /// `compression type ...` и его строка.
+    pub compress_types: Option<(Vec<String>, usize)>,
     pub balance: Option<(Balance, usize)>,
     pub check: Option<Check>,
     /// Таймауты в миллисекундах: ключ — имя директивы (`connect`, `server`, ...), значение и строка.
@@ -184,6 +231,10 @@ impl Proxy {
             uses: Vec::new(),
             acls: Vec::new(),
             http_rules: Vec::new(),
+            tcp_rules: Vec::new(),
+            cache_refs: Vec::new(),
+            compress_algos: None,
+            compress_types: None,
             balance: None,
             check: None,
             timeouts: HashMap::new(),
@@ -210,6 +261,8 @@ impl Proxy {
             Kind::Frontend => "frontend",
             Kind::Backend => "backend",
             Kind::Listen => "listen",
+            Kind::Userlist => "userlist",
+            Kind::Cache => "cache",
         }
     }
 }
@@ -271,7 +324,6 @@ const IGNORED_PROXY: &[&str] = &[
     "log-format-sd",
     "errorfile",
     "errorfiles",
-    "compression",
     "stats",
     "hash-type",
     "capture",
@@ -297,14 +349,6 @@ const IGNORED_PROXY: &[&str] = &[
 
 /// Директивы, которые ломают поведение, если их молча убрать: это ошибки, а не предупреждения.
 const REFUSED_PROXY: &[(&str, &str)] = &[
-    (
-        "http-response",
-        "правила ответа не переносятся: заголовки ответа UniProxy не меняет",
-    ),
-    (
-        "tcp-request",
-        "правила tcp-request не переносятся: они решают, принимать ли соединение",
-    ),
     ("tcp-response", "правила tcp-response не переносятся"),
     (
         "use-server",
@@ -477,11 +521,15 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
             [name, rest @ ..] if !rest.is_empty() => p.acls.push(AclDef {
                 name: name.text.clone(),
                 words: rest.to_vec(),
+                body: d.tail(2).to_string(),
                 line,
             }),
             _ => cx.diags.error(line, "acl: нужны имя и критерий"),
         },
-        "http-request" => http_request(p, args, line, cx, inherited),
+        "http-request" => http_request(p, d, cx, inherited),
+        "http-response" => http_response(p, d, cx, inherited),
+        "tcp-request" => tcp_request(p, d, cx, inherited),
+        "compression" => compression(p, args, line, cx),
         "stick-table" => {
             if !wrong_section(
                 p,
@@ -808,11 +856,13 @@ fn server_params(params: &mut ServerParams, args: &[Word], line: usize, cx: &mut
                 match value(&mut i).map(|w| w.parse::<u32>()) {
                     Some(Ok(0)) => {} // 0 = no limit in HAProxy
                     Some(Ok(n)) if n <= 10_000_000 => params.maxconn = Some(n),
-                    _ => cx.diags.error(line, "server: maxconn должен быть числом от 0 до 10000000"),
+                    _ => cx
+                        .diags
+                        .error(line, "server: maxconn должен быть числом от 0 до 10000000"),
                 }
             }
-            "fastinter" | "downinter" | "minconn" | "id" | "slowstart"
-            | "on-marked-down" | "on-marked-up" | "init-state" | "agent-port" => {
+            "fastinter" | "downinter" | "minconn" | "id" | "slowstart" | "on-marked-down"
+            | "on-marked-up" | "init-state" | "agent-port" => {
                 i += 1;
                 cx.diags
                     .warn(line, format!("server: параметр \"{opt}\" не переносится"));
@@ -820,13 +870,13 @@ fn server_params(params: &mut ServerParams, args: &[Word], line: usize, cx: &mut
             "ssl" => params.ssl = Some(true),
             "no-ssl" => params.ssl = Some(false),
             "check-ssl" => {} // our checks use the server's TLS when it has one
-            "verify" => {
-                match value(&mut i).as_deref() {
-                    Some("none") => params.verify = Some(false),
-                    Some("required") => params.verify = Some(true),
-                    _ => cx.diags.error(line, "server: verify должен быть none или required"),
-                }
-            }
+            "verify" => match value(&mut i).as_deref() {
+                Some("none") => params.verify = Some(false),
+                Some("required") => params.verify = Some(true),
+                _ => cx
+                    .diags
+                    .error(line, "server: verify должен быть none или required"),
+            },
             "ca-file" => {
                 match value(&mut i) {
                     Some(w) if w == "@system-ca" => {} // our default roots
@@ -1352,228 +1402,243 @@ fn tcp_check(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
     }
 }
 
-/// `http-request ...`: поддерживаются redirect, set-header, del-header, track-sc0, deny (лимит).
-fn http_request(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>, inherited: bool) {
+/// `http-request ...`. Нативно переводятся: `redirect location` с абсолютным адресом (фронтенд),
+/// `set-header` / `del-header` без условия и с постоянным значением, `track-sc0`, `cache-use`,
+/// `deny` по счётчику (лимит частоты — в `routes`). Всё остальное уходит в `http_request`
+/// как есть: синтаксис проверяет UniProxy при сборке, ошибка даётся с номером строки.
+fn http_request(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
+    let line = d.line;
+    let args = &d.words[1..];
     let Some(action) = args.first().map(|w| w.text.as_str()) else {
         cx.diags.error(line, "http-request: нужно действие");
         return;
     };
     let rest = &args[1..];
     let frontend = p.is_frontend();
-    let frontend_only = |cx: &mut Ctx<'_>| {
-        if !frontend {
-            cx.diags.error(
-                line,
-                format!("http-request {action} в backend не переносится"),
-            );
-            true
-        } else {
-            false
-        }
-    };
     match action {
         "redirect" => {
-            if frontend_only(cx) {
-                return;
-            }
-            if let Some(rule) = redirect(rest, line, cx, inherited) {
+            if frontend && let Some(rule) = native_redirect(rest, line, inherited, d) {
                 p.http_rules.push(rule);
+            } else {
+                push_verbatim(p, d, false, inherited);
             }
         }
         "set-header" | "del-header" => {
-            let (name, value, cond) = match (action, rest) {
-                ("set-header", [n, v]) => (n, Some(v), None),
-                ("set-header", [n, v, kw, c @ ..]) if kw.is("if") && !c.is_empty() => {
-                    (n, Some(v), Some(c))
-                }
-                ("del-header", [n]) => (n, None, None),
-                ("del-header", [n, kw, c @ ..]) if kw.is("if") && !c.is_empty() => {
-                    (n, None, Some(c))
-                }
-                _ => {
-                    cx.diags.error(
-                        line,
-                        format!("http-request {action}: неверная форма или условие не переносится"),
-                    );
-                    return;
-                }
+            let native = match (action, rest) {
+                ("set-header", [n, v]) if !v.text.contains('%') => Some((n, Some(v.text.clone()))),
+                ("del-header", [n]) => Some((n, None)),
+                _ => None,
             };
-            if cond.is_some() {
-                cx.diags.error(line, format!("http-request {action} с условием не переносится: заголовок ставится на все маршруты"));
-                return;
-            }
-            if name.text.to_ascii_lowercase().starts_with("x-forwarded-") {
-                cx.diags.warn(
-                    line,
-                    format!("заголовок {} выставляет UniProxy сам: это переопределение может быть перезаписано", name.text),
-                );
-            }
-            let name = name.text.to_ascii_lowercase();
-            if !valid_header_name(&name) {
-                cx.diags.error(
-                    line,
-                    format!("http-request {action}: недопустимое имя заголовка \"{name}\""),
-                );
-                return;
-            }
-            let action = match value {
-                Some(v) => {
-                    if v.text.contains('%') {
-                        cx.diags.error(
+            let name = native.as_ref().map(|(n, _)| n.text.to_ascii_lowercase());
+            match (native, name) {
+                (Some((n, value)), Some(name)) if valid_header_name(&name) => {
+                    if n.text.to_ascii_lowercase().starts_with("x-forwarded-") {
+                        cx.diags.warn(
                             line,
-                            "http-request set-header: динамическое значение (%...) не переносится",
+                            format!("заголовок {} выставляет UniProxy сам: это переопределение может быть перезаписано", n.text),
                         );
-                        return;
                     }
-                    HttpAction::SetHeader {
-                        name,
-                        value: v.text.clone(),
-                    }
+                    let action = match value {
+                        Some(v) => HttpAction::SetHeader { name, value: v },
+                        None => HttpAction::DelHeader { name },
+                    };
+                    p.http_rules.push(HttpRule {
+                        frontend,
+                        inherited,
+                        action,
+                        cond: CondSrc::Always,
+                        line,
+                    });
                 }
-                None => HttpAction::DelHeader { name },
-            };
-            p.http_rules.push(HttpRule {
-                frontend,
-                inherited,
-                action,
-                cond: CondSrc::Always,
-                line,
-            });
+                _ => push_verbatim(p, d, false, inherited),
+            }
         }
         "track-sc0" => {
-            if frontend_only(cx) {
+            if !frontend {
+                if !inherited {
+                    cx.diags
+                        .error(line, "http-request track-sc0 в backend не переносится");
+                }
                 return;
             }
             track(p, rest, line, cx);
         }
+        "cache-use" => cache_ref(p, rest, line, cx, false),
         "deny" => {
-            if frontend_only(cx) {
-                return;
-            }
-            match rest {
-                [kw, c @ ..] if kw.is("if") && !c.is_empty() => p.http_rules.push(HttpRule {
-                    frontend: true,
-                    inherited,
-                    action: HttpAction::Deny,
-                    cond: CondSrc::Words(c.to_vec(), line),
-                    line,
-                }),
-                [s, n, kw, c @ ..]
-                    if s.is("deny_status")
-                        && n.text.parse::<u16>().is_ok()
-                        && kw.is("if")
-                        && !c.is_empty() =>
-                {
-                    cx.diags.warn(
-                        line,
-                        format!(
-                            "deny_status {} не переносится: UniProxy отвечает своим кодом отказа",
-                            n.text
-                        ),
-                    );
-                    p.http_rules.push(HttpRule {
-                        frontend: true,
-                        inherited,
-                        action: HttpAction::Deny,
-                        cond: CondSrc::Words(c.to_vec(), line),
-                        line,
-                    });
-                }
-                _ => cx.diags.error(
-                    line,
-                    "http-request deny без условия (или с неподдерживаемым) не переносится",
-                ),
-            }
+            let cond = match rest {
+                [kw, c @ ..] if kw.is("if") && !c.is_empty() => CondSrc::Words(c.to_vec(), line),
+                _ => CondSrc::Always,
+            };
+            p.http_rules.push(HttpRule {
+                frontend,
+                inherited,
+                action: HttpAction::Deny {
+                    text: d.tail(1).to_string(),
+                },
+                cond,
+                line,
+            });
         }
-        other => cx
-            .diags
-            .error(line, format!("http-request {other}: не переносится")),
+        _ => push_verbatim(p, d, false, inherited),
     }
 }
 
-/// `redirect location URL [code N]` с условием `if`. Другие формы — ошибка.
-fn redirect(rest: &[Word], line: usize, cx: &mut Ctx<'_>, inherited: bool) -> Option<HttpRule> {
+/// `http-response ...`: `cache-store` — ссылка на кеш, остальное переносится как есть.
+fn http_response(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
+    let args = &d.words[1..];
+    match args.first().map(|w| w.text.as_str()) {
+        Some("cache-store") => cache_ref(p, &args[1..], d.line, cx, true),
+        _ => push_verbatim(p, d, true, inherited),
+    }
+}
+
+fn push_verbatim(p: &mut Proxy, d: &Directive, response: bool, inherited: bool) {
+    p.http_rules.push(HttpRule {
+        frontend: p.is_frontend(),
+        inherited,
+        action: HttpAction::Verbatim {
+            response,
+            text: d.tail(1).to_string(),
+        },
+        cond: CondSrc::Always,
+        line: d.line,
+    });
+}
+
+/// `redirect location URL [code N] [if COND]` с абсолютным адресом. Иные формы — `None`:
+/// они уходят в `http_request` как есть.
+fn native_redirect(rest: &[Word], line: usize, inherited: bool, d: &Directive) -> Option<HttpRule> {
     let [kind, url, tail @ ..] = rest else {
-        cx.diags
-            .error(line, "http-request redirect: нужны location и URL");
         return None;
     };
-    if !kind.is("location") {
-        cx.diags.error(
-            line,
-            format!("http-request redirect {}: не переносится, нужен redirect location с абсолютным адресом", kind.text),
-        );
-        return None;
-    }
-    if !(url.text.starts_with("http://") || url.text.starts_with("https://")) {
-        cx.diags.error(
-            line,
-            format!(
-                "redirect location \"{}\": нужен абсолютный адрес http:// или https://",
-                url.text
-            ),
-        );
-        return None;
-    }
-    if url.text.contains('%') {
-        cx.diags.error(
-            line,
-            "redirect location: динамические значения (%...) не переносятся",
-        );
+    if !kind.is("location")
+        || !(url.text.starts_with("http://") || url.text.starts_with("https://"))
+        || url.text.contains('%')
+    {
         return None;
     }
     let mut code = 302u16;
     let mut i = 0;
-    let cond = loop {
-        match tail.get(i).map(|w| w.text.as_str()) {
-            None => break CondSrc::Always,
-            Some("code") => {
-                let Some(c) = tail.get(i + 1) else {
-                    cx.diags.error(line, "redirect: code требует номер");
-                    return None;
+    let mut cond = CondSrc::Always;
+    while i < tail.len() {
+        match tail[i].text.as_str() {
+            "code" => {
+                let c = tail.get(i + 1)?;
+                code = match c.text.parse::<u16>() {
+                    Ok(n @ (301 | 302 | 303 | 307 | 308)) => n,
+                    _ => return None,
                 };
-                match c.text.parse::<u16>() {
-                    Ok(n @ (301 | 302 | 303 | 307 | 308)) => code = n,
-                    _ => {
-                        cx.diags
-                            .error(line, format!("redirect: код {} не поддерживается", c.text));
-                        return None;
-                    }
-                }
                 i += 2;
             }
-            Some("if") => {
+            "if" => {
                 let c = &tail[i + 1..];
                 if c.is_empty() {
-                    cx.diags.error(line, "redirect: пустое условие после if");
                     return None;
                 }
-                break CondSrc::Words(c.to_vec(), line);
+                cond = CondSrc::Words(c.to_vec(), line);
+                break;
             }
-            Some("unless") => {
-                cx.diags.error(
-                    line,
-                    "unless (отрицание условия) не переносится: UniProxy не умеет «кроме»",
-                );
-                return None;
-            }
-            Some(other) => {
-                cx.diags
-                    .error(line, format!("redirect: опция \"{other}\" не переносится"));
-                return None;
-            }
+            _ => return None,
         }
-    };
+    }
     Some(HttpRule {
         frontend: true,
         inherited,
         action: HttpAction::Redirect {
             to: url.text.clone(),
             code,
+            text: d.tail(1).to_string(),
         },
         cond,
         line,
     })
+}
+
+/// `cache-use NAME` / `cache-store NAME` без условия.
+fn cache_ref(p: &mut Proxy, rest: &[Word], line: usize, cx: &mut Ctx<'_>, store: bool) {
+    let kw = if store { "cache-store" } else { "cache-use" };
+    match rest {
+        [name] => p.cache_refs.push(CacheRef {
+            name: name.text.clone(),
+            store,
+            line,
+        }),
+        [name, kwc, ..] if kwc.is("if") || kwc.is("unless") => cx.diags.error(
+            line,
+            format!(
+                "{kw} {}: условие не переносится: кеш сайта не умеет выбирать запросы",
+                name.text
+            ),
+        ),
+        _ => cx
+            .diags
+            .error(line, format!("{kw}: нужно имя секции cache")),
+    }
+}
+
+/// `tcp-request ...`: только во фронтендах, с переносом как есть (`tcp.tcp_request`).
+fn tcp_request(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
+    if !p.is_frontend() {
+        if !inherited {
+            cx.diags.error(
+                d.line,
+                "tcp-request в backend не переносится: правила приёма задаются во фронтенде",
+            );
+        }
+        return;
+    }
+    p.tcp_rules.push(TcpRule {
+        text: d.tail(1).to_string(),
+        inherited,
+        line: d.line,
+    });
+}
+
+/// `compression algo ...` / `compression type ...` / `compression offload`.
+fn compression(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
+    match args {
+        [kw, names @ ..] if kw.is("algo") && !names.is_empty() => {
+            let mut algos = Vec::new();
+            for w in names {
+                match w.text.as_str() {
+                    a @ ("gzip" | "deflate" | "br" | "identity") => algos.push(a.to_string()),
+                    "raw-deflate" => {
+                        cx.diags.error(line, "compression algo raw-deflate не переносится: UniProxy не умеет raw deflate, нужен gzip, deflate или br");
+                        return;
+                    }
+                    other => {
+                        cx.diags.error(line, format!("compression algo {other}: алгоритм не переносится; поддерживаются gzip, deflate, br"));
+                        return;
+                    }
+                }
+            }
+            p.compress_algos = Some((algos, line));
+        }
+        [kw, types @ ..] if kw.is("type") && !types.is_empty() => {
+            if let Some(bad) = types.iter().find(|t| !t.text.contains('/')) {
+                cx.diags.error(
+                    line,
+                    format!(
+                        "compression type \"{}\": нужен тип вида text/html",
+                        bad.text
+                    ),
+                );
+                return;
+            }
+            p.compress_types = Some((
+                types.iter().map(|t| t.text.to_ascii_lowercase()).collect(),
+                line,
+            ));
+        }
+        [kw] if kw.is("offload") => cx.diags.warn(
+            line,
+            "compression offload не переносится: UniProxy сжимает ответы сам",
+        ),
+        _ => cx.diags.error(
+            line,
+            "compression: ожидалось algo ..., type ... или offload",
+        ),
+    }
 }
 
 /// `track-sc0 src|hdr(имя) [table NAME]`.
