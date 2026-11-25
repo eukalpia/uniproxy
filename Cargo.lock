@@ -1395,6 +1395,7 @@ dependencies = [
 name = "uniproxy-h1"
 version = "0.0.0"
 dependencies = [
+ "memchr",
  "proptest",
 ]
 

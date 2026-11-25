@@ -28,9 +28,32 @@ pub(crate) fn is_tchar(b: u8) -> bool {
     ) || b.is_ascii_alphanumeric()
 }
 
+/// `is_tchar` as a table: one load per byte instead of a chain of comparisons.
+static TCHAR: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut i = 0;
+    while i < 256 {
+        let b = i as u8;
+        t[i] = matches!(b, b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~')
+            || b.is_ascii_alphanumeric();
+        i += 1;
+    }
+    t
+};
+
 /// True when `s` is a non-empty token.
 pub(crate) fn is_token(s: &[u8]) -> bool {
-    !s.is_empty() && s.iter().all(|&b| is_tchar(b))
+    // Branch-free per block (vectorizes); one decision per 16 bytes.
+    !s.is_empty() && s.chunks(16).all(|c| c.iter().fold(true, |ok, &b| ok & TCHAR[usize::from(b)]))
+}
+
+/// True when every byte of `s` may appear in a field value (see [`is_field_value_byte`]).
+/// Bad bytes are the controls other than HTAB, and DEL: tested 16 at a time without
+/// branches, which LLVM turns into SIMD compares.
+pub(crate) fn all_field_value_bytes(s: &[u8]) -> bool {
+    s.chunks(16).all(|c| {
+        c.iter().fold(true, |ok, &b| ok & ((b >= 0x20 && b != 0x7f) | (b == HTAB)))
+    })
 }
 
 /// Optional whitespace: SP or HTAB.
@@ -109,7 +132,8 @@ pub(crate) fn read_line<'b>(
 ) -> Result<Line<'b>, H1Error> {
     let max = limits.max_head_bytes;
     let rest = &buf[pos..];
-    let Some(offset) = rest.iter().position(|&b| b == CR || b == LF) else {
+    // SIMD search for the first CR or LF (memchr picks SSE2/AVX2/NEON at run time).
+    let Some(offset) = memchr::memchr2(CR, LF, rest) else {
         // A terminator would sit at or after buf.len(). Once that is past the limit,
         // the head cannot fit.
         return if buf.len() > max {
@@ -140,4 +164,27 @@ pub(crate) fn read_line<'b>(
         text: &buf[pos..idx],
         next,
     })
+}
+
+#[cfg(test)]
+mod simd_equivalence {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(5000))]
+        #[test]
+        fn blockwise_checks_equal_the_byte_definitions(s in proptest::collection::vec(any::<u8>(), 0..80)) {
+            prop_assert_eq!(all_field_value_bytes(&s), s.iter().all(|&b| is_field_value_byte(b)));
+            prop_assert_eq!(is_token(&s), !s.is_empty() && s.iter().all(|&b| is_tchar(b)));
+        }
+    }
+
+    #[test]
+    fn every_byte_value_is_classified_like_before() {
+        for b in 0..=255u8 {
+            assert_eq!(all_field_value_bytes(&[b]), is_field_value_byte(b), "{b:#x}");
+            assert_eq!(is_token(&[b]), is_tchar(b), "{b:#x}");
+        }
+    }
 }

@@ -153,6 +153,7 @@ fn proxies_http_sites_end_to_end() {
 
 #[test]
 fn sigterm_finishes_in_flight_requests_then_exits_0() {
+    let (got_tx, got_rx) = std::sync::mpsc::channel::<()>();
     // Backend that answers after 500 ms.
     let backend = {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -160,9 +161,11 @@ fn sigterm_finishes_in_flight_requests_then_exits_0() {
         std::thread::spawn(move || {
             for s in l.incoming() {
                 let Ok(mut s) = s else { continue };
+                let got = got_tx.clone();
                 std::thread::spawn(move || {
                     let mut buf = [0u8; 4096];
                     if s.read(&mut buf).unwrap_or(0) > 0 {
+                        let _ = got.send(());
                         std::thread::sleep(Duration::from_millis(500));
                         let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\ndone");
                     }
@@ -188,7 +191,8 @@ fn sigterm_finishes_in_flight_requests_then_exits_0() {
     };
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     s.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
-    std::thread::sleep(Duration::from_millis(150)); // request is now in flight
+    // The request is in flight once the backend has it (not after a guessed delay).
+    got_rx.recv_timeout(Duration::from_secs(10)).expect("the request never reached the backend");
     let term = Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap();
     assert!(term.success());
 

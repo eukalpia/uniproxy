@@ -1,6 +1,6 @@
 //! Header-field parsing shared by requests and responses.
 
-use crate::lex::{Line, is_field_value_byte, is_ows, is_token, read_line, trim_ows};
+use crate::lex::{Line, is_ows, is_token, read_line, trim_ows};
 use crate::{H1Error, Header, Limits};
 
 /// Outcome of reading the field block.
@@ -48,10 +48,7 @@ pub(crate) fn parse_fields<'b>(
 
 /// Parses one `name ":" OWS value OWS` line. The line has no CRLF.
 fn parse_field_line<'b>(text: &'b [u8], limits: &Limits) -> Result<Header<'b>, H1Error> {
-    let colon = text
-        .iter()
-        .position(|&b| b == b':')
-        .ok_or(H1Error::MissingColon)?;
+    let colon = memchr::memchr(b':', text).ok_or(H1Error::MissingColon)?;
     let name = &text[..colon];
     if name.is_empty() {
         return Err(H1Error::EmptyHeaderName);
@@ -67,7 +64,7 @@ fn parse_field_line<'b>(text: &'b [u8], limits: &Limits) -> Result<Header<'b>, H
         return Err(H1Error::InvalidHeaderName);
     }
     let value = trim_ows(&text[colon + 1..]);
-    if !value.iter().all(|&b| is_field_value_byte(b)) {
+    if !crate::lex::all_field_value_bytes(value) {
         return Err(H1Error::InvalidHeaderValue);
     }
     if value.len() > limits.max_header_value_len {
