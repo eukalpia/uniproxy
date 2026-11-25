@@ -92,6 +92,15 @@ pub const MATRIX: &[(&str, [bool; 3])] = &[
 
 /// Actions this crate executes. Each one is also a row of `MATRIX`.
 pub const IMPLEMENTED: &[&str] = &[
+    "track-sc0",
+    "track-sc1",
+    "track-sc2",
+    "sc-add-gpc",
+    "sc-inc-gpc",
+    "sc-inc-gpc0",
+    "sc-inc-gpc1",
+    "sc-set-gpt",
+    "sc-set-gpt0",
     "allow",
     "deny",
     "return",
@@ -146,12 +155,6 @@ pub const NOT_IMPLEMENTED: &[(&str, &str)] = &[
         "reject",
         "needs a close-connection verdict, which Verdict does not have",
     ),
-    ("sc-add-gpc", "stick tables are not implemented"),
-    ("sc-inc-gpc", "stick tables are not implemented"),
-    ("sc-inc-gpc0", "stick tables are not implemented"),
-    ("sc-inc-gpc1", "stick tables are not implemented"),
-    ("sc-set-gpt", "stick tables are not implemented"),
-    ("sc-set-gpt0", "stick tables are not implemented"),
     ("send-spoe-group", "SPOE is not implemented"),
     (
         "set-bandwidth-limit",
@@ -189,9 +192,6 @@ pub const NOT_IMPLEMENTED: &[(&str, &str)] = &[
         "needs a close-connection verdict, which Verdict does not have",
     ),
     ("strict-mode", "strict-mode is not implemented"),
-    ("track-sc0", "stick tables are not implemented"),
-    ("track-sc1", "stick tables are not implemented"),
-    ("track-sc2", "stick tables are not implemented"),
     ("use-service", "built-in services are not implemented"),
     ("wait-for-body", "waiting for the body is not implemented"),
     (

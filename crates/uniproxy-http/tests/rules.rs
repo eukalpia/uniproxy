@@ -135,3 +135,56 @@ fn counter_fetches_see_the_route_backend_and_multi_line_response_headers_all_cou
         assert_eq!(seen[0].header("x-ver").as_deref(), Some("1.1"));
     });
 }
+
+#[test]
+fn stick_tables_track_and_limit_like_haproxy() {
+    rt::block_on(async {
+        let b = backend(|s| {
+            if s.head.contains("/err") {
+                b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n".to_vec()
+            } else {
+                ok("x")
+            }
+        });
+        let cfg = format!(
+            "stick_tables:\n  per_ip: {{ type: ip, size: 1k, expire: 1m, store: [\"http_req_rate(10s)\", \"http_err_cnt\", \"conn_cur\", \"gpc0\"] }}\nsites:\n  a.test:\n    to: [\"{}\"]\n    http_request:\n      - \"track-sc0 src table per_ip\"\n      - \"sc-inc-gpc0(0) if {{ path /mark }}\"\n      - \"deny status 429 if {{ sc0_http_req_rate gt 3 }}\"\n      - \"deny status 403 if {{ sc0_get_gpc0 ge 1 }} {{ path /secret }}\"\n      - \"set-header X-Rate %[sc0_http_req_rate]\"\n      - \"set-header X-Errs %[sc0_http_err_cnt]\"\n",
+            b.addr
+        );
+        let p = proxy(&cfg, HttpOptions::default());
+        let r = client(move || {
+            let get = |path: &str| one(p, format!("GET {path} HTTP/1.1\r\nHost: a.test\r\n\r\n").as_bytes()).unwrap();
+            let first = get("/err");
+            let second = get("/a");
+            let mark = get("/mark");
+            let fourth = get("/secret");
+            let fifth = get("/b");
+            (first.status, second.status, mark.status, fourth.status, fifth.status)
+        })
+        .await;
+        assert_eq!(r.0, 404);
+        assert_eq!(r.1, 200);
+        assert_eq!(r.2, 200, "/mark increments gpc0");
+        assert_eq!(r.3, 429, "4th request in 10s: rate 4 > 3 (the rate check comes first)");
+        assert_eq!(r.4, 429);
+        let seen = b.seen.borrow();
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[1].header("x-rate").as_deref(), Some("2"), "the tracked request counts itself");
+        assert_eq!(seen[1].header("x-errs").as_deref(), Some("1"), "the earlier 404 was counted");
+    });
+}
+
+#[test]
+fn stick_table_config_errors_name_the_line() {
+    let cfg = uniproxy_config::from_yaml(
+        "stick_tables:\n  t: { type: ip, size: 10, store: [\"http_req_rate\", \"nosuch\"] }\nsites:\n  a.test:\n    to: [\"127.0.0.1:1\"]\n",
+        "t.yaml",
+    )
+    .unwrap();
+    let e = HttpService::build(&cfg, HttpOptions::default(), |a| match a {
+        uniproxy_config::model::Address::Ip(sa) => Ok(*sa),
+        o => Err(format!("{o:?}")),
+    })
+    .err()
+    .expect("accepted");
+    assert!(e.contains("t.yaml:2") && e.contains("http_req_rate") && e.contains("nosuch"), "{e}");
+}

@@ -333,6 +333,12 @@ impl Ctx for EditedCtx<'_> {
     fn ssl_client_cert(&self) -> Option<&[u8]> {
         self.base.ssl_client_cert()
     }
+    fn stick(&self, req: uniproxy_acl::ctx::StickRequest<'_>) -> bool {
+        self.base.stick(req)
+    }
+    fn sc_value(&self, counter: u8, name: &str, table: Option<&str>) -> Option<i64> {
+        self.base.sc_value(counter, name, table)
+    }
     fn http_auth_groups(&self, userlist: &str, f: &mut dyn FnMut(&[u8]) -> bool) -> bool {
         self.base.http_auth_groups(userlist, f)
     }

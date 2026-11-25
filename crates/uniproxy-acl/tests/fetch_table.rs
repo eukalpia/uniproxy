@@ -56,7 +56,7 @@ fn not_implemented_names_are_absent_from_the_table_and_unique() {
         assert!(!reason.trim().is_empty(), "{name} has no reason");
     }
     assert!(
-        NOT_IMPLEMENTED.len() > 400,
+        NOT_IMPLEMENTED.len() > 300,
         "{} entries",
         NOT_IMPLEMENTED.len()
     );
@@ -70,12 +70,14 @@ fn not_implemented_lists_known_gaps_with_reasons() {
             .find(|(x, _)| *x == n)
             .map(|(_, r)| *r)
     };
+    assert!(find("sc_http_req_rate").is_none(), "stick counters are implemented");
+    assert!(lookup("sc0_http_req_rate").is_some());
+    assert!(find("sc_tracked").expect("boolean stick fetch").contains("stick"));
     assert!(
-        find("sc_http_req_rate")
-            .expect("stick tables")
-            .contains("stick")
+        find("ssl_c_r_dn").is_some(),
+        "root DN needs the verified chain"
     );
-    assert!(find("ssl_c_s_dn").is_some());
+    assert!(find("ssl_c_s_dn").is_none(), "ssl_c_s_dn is implemented");
     assert!(find("req.timer.hdr").is_some());
     assert!(
         find("res.ver")

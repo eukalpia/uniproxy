@@ -22,3 +22,10 @@ bench = false
 
 # Not part of the UniProxy workspace. Keeps cargo-fuzz from joining the parent workspace.
 [workspace]
+
+[[bin]]
+name = "cert_fetches"
+path = "fuzz_targets/cert_fetches.rs"
+test = false
+doc = false
+bench = false

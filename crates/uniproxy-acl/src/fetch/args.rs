@@ -106,6 +106,8 @@ fn slots(name: &str) -> &'static [Slot] {
         | "be_sess_rate" | "nbsrv" | "avg_queue" | "queue" | "connslots" => COUNTER,
         "srv_conn" | "srv_conn_free" | "srv_queue" => &[Str],
         "http_auth" | "http_auth_group" => &[Name],
+        n if n.starts_with("sc_") => &[Int, Name],
+        n if n.starts_with("sc0_") || n.starts_with("sc1_") || n.starts_with("sc2_") => &[Name],
         "query" => &[Choice(&["with_qm"])],
         "url_param" | "urlp" | "urlp_val" => &[Str, Char, Choice(&["i"])],
         "req.body_param" => &[Str, Choice(&["i"])],
@@ -121,6 +123,7 @@ fn slots(name: &str) -> &'static [Slot] {
         "req.payload" | "payload" | "res.payload" => &[Int, Int],
         "req.payload_lv" | "payload_lv" | "res.payload_lv" => &[Int, Int, Offset],
         "req.rdp_cookie" | "rdp_cookie" => &[Name],
+        "ssl_c_s_dn" | "ssl_c_i_dn" => &[Str, Int, Choice(&["", "rfc2253"])],
         _ => &[],
     }
 }

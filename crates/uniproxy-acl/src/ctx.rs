@@ -96,6 +96,18 @@ pub trait Ctx {
         None
     }
 
+    // --- Stick tables (11.1) ---
+    /// A stick-table action of a rule (`track-sc*`, `sc-inc-gpc*`, `sc-set-gpt*`, `sc-add-gpc`),
+    /// applied at once so that later rules see it. Returns whether it took effect.
+    fn stick(&self, _req: StickRequest<'_>) -> bool {
+        false
+    }
+    /// Data `name` (`http_req_rate`, `gpc0`, ...) of the entry tracked by `sc<counter>`, or of
+    /// the client's entry in `table` when given (HAProxy `sc_*` fetches).
+    fn sc_value(&self, _counter: u8, _name: &str, _table: Option<&str>) -> Option<i64> {
+        None
+    }
+
     // --- Userlists (3.4) ---
     /// `http_auth(<userlist>)`: the user whose Basic credentials are valid in that userlist.
     fn http_auth(&self, _userlist: &str) -> Option<&str> {
@@ -107,12 +119,27 @@ pub trait Ctx {
     }
 }
 
+/// A stick-table action requested by a rule.
+#[derive(Debug, Clone, Copy)]
+pub enum StickRequest<'a> {
+    /// `track-sc<counter> <key> [table <t>]`.
+    Track { counter: u8, table: Option<&'a str>, key: &'a Sample<'a> },
+    /// `sc-inc-gpc(<index>,<counter>)`, and the legacy `sc-inc-gpc0/1`.
+    IncGpc { counter: u8, index: u8 },
+    /// `sc-add-gpc(<index>,<counter>) <value>`.
+    AddGpc { counter: u8, index: u8, value: u32 },
+    /// `sc-set-gpt(<index>,<counter>) <value>`.
+    SetGpt { counter: u8, index: u8, value: u32 },
+}
+
 /// A plain struct implementing [`Ctx`], for tests and tools.
 #[derive(Debug, Default, Clone)]
 pub struct TestCtx {
     pub src: Option<SocketAddr>,
     pub dst: Option<SocketAddr>,
     pub ssl: bool,
+    /// The verified client certificate (DER), see [`Ctx::ssl_client_cert`].
+    pub client_cert: Option<Vec<u8>>,
     pub sni: Option<Vec<u8>>,
     pub alpn: Option<Vec<u8>>,
     pub method: Option<Vec<u8>>,
@@ -166,6 +193,9 @@ impl Ctx for TestCtx {
     }
     fn ssl_sni(&self) -> Option<&[u8]> {
         self.sni.as_deref()
+    }
+    fn ssl_client_cert(&self) -> Option<&[u8]> {
+        self.client_cert.as_deref()
     }
     fn alpn(&self) -> Option<&[u8]> {
         self.alpn.as_deref()

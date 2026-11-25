@@ -253,13 +253,52 @@ impl RuleSet {
             | Action::Expect(_)
             | Action::SwitchMode { .. }
             | Action::UseService(_)
-            | Action::Track { .. }
-            | Action::Stick { .. }
             | Action::SetSrc(_)
             | Action::SetDst(_) => {}
+            Action::Track { counter, table, expr } => {
+                let key = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    expr.eval(&view, scratch).map(Sample::into_owned)
+                };
+                if let Some(key) = key {
+                    let op = StickOp::Track { counter: *counter, table: table.clone(), key };
+                    apply_stick(ctx, &op);
+                    edits.push_stick(op);
+                }
+            }
+            Action::Stick { counter, op } => {
+                let view_value = |value: &_, ctx: &dyn Ctx, edits: &Edits, scratch: &mut Scratch| {
+                    stick_value(value, &EditedCtx::new(ctx, edits), scratch).ok().flatten()
+                };
+                let op = match op {
+                    StickAction::IncGpc { index } => Some(StickOp::IncGpc { counter: *counter, index: *index }),
+                    StickAction::IncGpcLegacy { gpc } => Some(StickOp::IncGpcLegacy { counter: *counter, gpc: *gpc }),
+                    StickAction::AddGpc { index, value } => view_value(value, ctx, edits, scratch)
+                        .map(|value| StickOp::AddGpc { counter: *counter, index: *index, value }),
+                    StickAction::SetGpt { index, value } => view_value(value, ctx, edits, scratch)
+                        .map(|value| StickOp::SetGpt { counter: *counter, index: *index, value }),
+                };
+                if let Some(op) = op {
+                    apply_stick(ctx, &op);
+                    edits.push_stick(op);
+                }
+            }
         }
         Flow::Next
     }
+}
+
+/// Hands a stick action to the context at once, so later rules see its effect.
+fn apply_stick(ctx: &dyn Ctx, op: &StickOp) {
+    use uniproxy_acl::ctx::StickRequest as R;
+    let req = match op {
+        StickOp::Track { counter, table, key } => R::Track { counter: *counter, table: table.as_deref(), key },
+        StickOp::IncGpc { counter, index } => R::IncGpc { counter: *counter, index: *index },
+        StickOp::IncGpcLegacy { counter, gpc } => R::IncGpc { counter: *counter, index: *gpc },
+        StickOp::AddGpc { counter, index, value } => R::AddGpc { counter: *counter, index: *index, value: *value },
+        StickOp::SetGpt { counter, index, value } => R::SetGpt { counter: *counter, index: *index, value: *value },
+    };
+    ctx.stick(req);
 }
 
 impl RuleSet {
@@ -355,6 +394,7 @@ impl RuleSet {
                     return TcpFlow::Wait;
                 }
                 if let Some(key) = key {
+                    apply_stick(ctx, &StickOp::Track { counter: *counter, table: table.clone(), key: key.clone() });
                     edits.push_stick(StickOp::Track {
                         counter: *counter,
                         table: table.clone(),
@@ -396,6 +436,7 @@ impl RuleSet {
                         }
                     }
                 };
+                apply_stick(ctx, &op);
                 edits.push_stick(op);
                 TcpFlow::Next
             }

@@ -17,6 +17,15 @@ ring = "0.17"
 serde_json = "1"
 # Date formatting (utime, ltime, http_date) and parsing support.
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+# Client certificate fields (ssl_c_*: subject, issuer, validity, SAN, algorithms). Already in
+# the tree through rcgen and uniproxy-acme. `default-features = false` keeps signature
+# verification out: the fetches only read certificates, they never trust them.
+x509-parser = { version = "0.18.1", default-features = false }
 
 [dev-dependencies]
 proptest = { workspace = true }
+# Test certificates with known subject, issuer, serial and validity. The same features
+# uniproxy-acme uses: the `ring` backend, since the default aws-lc-rs needs cmake.
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
+# Validity bounds for the test certificates (same `time` as rcgen's).
+time = "0.3.55"

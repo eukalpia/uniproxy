@@ -26,6 +26,11 @@
 //!   `path` and `pathq` fail for `*` and authority-form. `base` uses the `Host` header only.
 //! - `base32` / `url32` use SDBM plus an avalanche step (see `fetch/hash.rs`).
 //! - `src_is_local` / `dst_is_local` are loopback-only approximations (see `fetch/conn.rs`).
+//! - `ssl_c_*` read the verified client certificate (`Ctx::ssl_client_cert`, DER). They
+//!   follow HAProxy's text rules (see `fetch/cert.rs`): `ssl_c_s_dn` / `ssl_c_i_dn` print
+//!   `/sn=value` raw in the default form, RFC 2253 escaped for `rfc2253`. `ssl_c_err`,
+//!   `ssl_c_ca_err` and `ssl_c_ca_err_depth` are always 0 on TLS, since a failed verification
+//!   aborts the handshake here.
 //! - Counters (`fe_conn`, `be_conn(x)`, `srv_conn(b/s)`, ...) are read through
 //!   [`crate::ctx::Ctx::counter`] by HAProxy's fetch name; the argument is passed verbatim.
 //! - `rand` and `uuid` are not cryptographic (see `fetch/misc.rs`). `date` reads the system
@@ -39,12 +44,14 @@
 
 mod args;
 mod buffer;
+mod cert;
 mod conn;
 mod hash;
 mod http;
 mod misc;
 mod not_impl;
 mod parse;
+mod stick;
 
 pub use args::{ArgError, check_args};
 pub use not_impl::NOT_IMPLEMENTED;
@@ -83,6 +90,7 @@ pub enum Volatility {
     Growing,
 }
 
+#[derive(Clone, Copy)]
 pub struct FetchDef {
     pub name: &'static str,
     pub args: ArgSpec,
@@ -96,8 +104,12 @@ pub struct FetchDef {
 
 /// Finds a fetch by its exact HAProxy name.
 pub fn lookup(name: &str) -> Option<&'static FetchDef> {
-    TABLE.iter().find(|d| d.name == name)
+    ALL.iter().find(|d| d.name == name)
 }
+
+/// The main table followed by the generated stick-counter fetches.
+static ALL: std::sync::LazyLock<Vec<FetchDef>> =
+    std::sync::LazyLock::new(|| TABLE.iter().chain(stick::TABLE.iter()).copied().collect());
 
 /// How the answer of `def` with `args` depends on buffered bytes that may still arrive (7.3.5).
 ///
@@ -116,7 +128,7 @@ pub fn volatility(def: &FetchDef, args: &[Arg]) -> Volatility {
 
 /// Every fetch in the table, in table order.
 pub fn table() -> &'static [FetchDef] {
-    TABLE
+    &ALL
 }
 
 macro_rules! fetch {
@@ -192,6 +204,20 @@ static TABLE: &[FetchDef] = &[
     fetch!("ssl_c_used", NONE, Bool, conn::ssl_c_used),
     fetch!("ssl_c_verify", NONE, Int, conn::ssl_c_verify),
     fetch!("ssl_c_der", NONE, Bin, conn::ssl_c_der),
+    // Client certificate fields (7.3.4), read from the verified leaf (see fetch/cert.rs).
+    fetch!("ssl_c_s_dn", upto(0, 3), Str, cert::s_dn),
+    fetch!("ssl_c_i_dn", upto(0, 3), Str, cert::i_dn),
+    fetch!("ssl_c_serial", NONE, Bin, cert::serial),
+    fetch!("ssl_c_sha1", NONE, Bin, cert::sha1),
+    fetch!("ssl_c_notbefore", NONE, Str, cert::notbefore),
+    fetch!("ssl_c_notafter", NONE, Str, cert::notafter),
+    fetch!("ssl_c_version", NONE, Int, cert::version),
+    fetch!("ssl_c_sig_alg", NONE, Str, cert::sig_alg),
+    fetch!("ssl_c_key_alg", NONE, Str, cert::key_alg),
+    fetch!("ssl_c_san", NONE, Str, cert::san),
+    fetch!("ssl_c_err", NONE, Int, cert::zero),
+    fetch!("ssl_c_ca_err", NONE, Int, cert::zero),
+    fetch!("ssl_c_ca_err_depth", NONE, Int, cert::zero),
     fetch!("ssl_fc_sni", NONE, Str, conn::ssl_fc_sni),
     fetch!("ssl_fc_alpn", NONE, Str, conn::ssl_fc_alpn),
     fetch!("ssl_fc_has_sni", NONE, Bool, conn::ssl_fc_has_sni),

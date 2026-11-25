@@ -83,7 +83,7 @@ fn every_http_action_of_the_matrix_is_implemented_or_listed_exactly_once() {
             "{kw} is not in the matrix"
         );
     }
-    assert_eq!(IMPLEMENTED.len(), 25);
+    assert_eq!(IMPLEMENTED.len(), 34, "25 + the 9 stick-table actions");
 }
 
 #[test]
