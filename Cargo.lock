@@ -1416,6 +1416,7 @@ dependencies = [
  "rustls",
  "uniproxy-acl",
  "uniproxy-acme",
+ "uniproxy-api",
  "uniproxy-auth",
  "uniproxy-buf",
  "uniproxy-cache",

@@ -261,6 +261,12 @@ pub struct HttpService {
     pub(crate) ids: StatIds,
     pub(crate) router: Router,
     pub(crate) routes: Vec<RouteRt>,
+    /// Per route: its statistics/API backend name (`<host>#<n>`).
+    pub(crate) backend_names: Vec<String>,
+    /// When the service was built (uptime for `show info`).
+    pub(crate) started: std::time::Instant,
+    /// Bearer token that lifts the runtime API to admin level; `None`: read-only.
+    pub(crate) api_token: Option<String>,
     pub(crate) opts: HttpOptions,
     pub(crate) limits: Limits,
     /// Per site (by `SiteId::index`).
@@ -367,8 +373,10 @@ impl HttpService {
         let mut backends = Vec::with_capacity(routes.len());
         let mut servers = Vec::with_capacity(routes.len());
         let mut per_site = std::collections::HashMap::<&str, usize>::new();
+        let mut backend_names = Vec::with_capacity(routes.len());
         for (i, r) in routes.iter().enumerate() {
             let n = per_site.entry(route_names[i].as_str()).or_insert(0);
+            backend_names.push(format!("{}#{}", route_names[i], *n));
             let be = sb.backend(format!("{}#{}", route_names[i], *n));
             *n += 1;
             backends.push(be);
@@ -443,6 +451,9 @@ impl HttpService {
             stats,
             ids,
             route_names,
+            backend_names,
+            started: std::time::Instant::now(),
+            api_token: config.api.token.clone(),
             router,
             routes,
             opts,

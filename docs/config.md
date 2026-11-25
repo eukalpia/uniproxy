@@ -74,6 +74,20 @@ tcp:
 - `http` — адрес HTTP. По умолчанию `:80`.
 - `https` — адрес HTTPS. По умолчанию `:443`.
 - `admin` — адрес админ-эндпоинта: `/metrics` (Prometheus), `/stats.json`, `/stats.csv`.
+  И runtime API HAProxy: `POST /api` с командами stats-сокета в теле (через `;`):
+  `curl -d 'show stat' http://127.0.0.1:9000/api`, `show info`, `show servers state`,
+  `disable server a.test#0/10.0.0.1:80`, `set server ... state drain`, `set weight ... 50%`,
+  `set maxconn server ...`, `disable health ...`. Имена — как в статистике: бэкенд
+  `<хост>#<номер маршрута>`, сервер `<адрес>#<номер>` или просто `<адрес>`. Без `api.token`
+  доступны только команды чтения; с токеном — все, при заголовке
+  `Authorization: Bearer <токен>`:
+
+  ```yaml
+  listen: { admin: "127.0.0.1:9000" }
+  api: { token: env:UNIPROXY_API_TOKEN }   # не короче 24 символов; openssl rand -hex 24
+  ```
+
+  Токен идёт по обычному HTTP: держите админ-эндпоинт на loopback или во внутренней сети.
   По умолчанию выключен. Ставьте `127.0.0.1:порт` или адрес внутренней сети: эндпоинт не
   требует пароля.
 

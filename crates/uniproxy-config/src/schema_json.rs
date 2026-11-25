@@ -44,6 +44,9 @@ fn schema() -> Value {
             "tls": { "$ref": "#/$defs/globalTls" },
             "log": { "$ref": "#/$defs/log" },
             "limits": { "$ref": "#/$defs/limits" },
+            "api": object(json!({
+                "token": { "type": "string", "description": "Токен для команд runtime API, меняющих состояние (не короче 24 символов), или env:ИМЯ." }
+            }), &[]),
             "run": object(json!({
                 "user": { "type": "string", "description": "Пользователь после открытия портов (вместо root)." },
                 "group": { "type": "string", "description": "Группа; по умолчанию основная группа user." },

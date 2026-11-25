@@ -23,6 +23,16 @@ pub struct Config {
     pub userlists: Vec<UserlistDef>,
     /// От чьего имени работать после открытия портов (HAProxy `user`, `group`, `chroot`).
     pub run: RunAs,
+    /// Runtime API на админ-эндпоинте.
+    pub api: ApiConfig,
+}
+
+/// `api: { token }`. Без токена API только читает (`show ...`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApiConfig {
+    /// Токен (`Authorization: Bearer ...`) для команд, меняющих состояние. Значение
+    /// `env:ИМЯ` читается из переменной окружения при загрузке.
+    pub token: Option<String>,
 }
 
 /// `run: { user, group, chroot }`. Всё необязательно.

@@ -4,6 +4,7 @@
 
 pub mod admin;
 mod conn;
+pub mod api;
 mod authpool;
 mod ctx;
 mod h2;

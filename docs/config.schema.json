@@ -667,6 +667,17 @@
   ],
   "description": "Строгий YAML 1.2. Значения yes, no, on, off — строки; логические значения только true и false. Шаблон хоста с * берите в кавычки.",
   "properties": {
+    "api": {
+      "additionalProperties": false,
+      "properties": {
+        "token": {
+          "description": "Токен для команд runtime API, меняющих состояние (не короче 24 символов), или env:ИМЯ.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
     "limits": {
       "$ref": "#/$defs/limits"
     },

@@ -31,6 +31,7 @@ pub fn config(sites: Vec<Site>) -> Config {
         tcp: Vec::new(),
         userlists: Vec::new(),
         run: Default::default(),
+        api: Default::default(),
     }
 }
 

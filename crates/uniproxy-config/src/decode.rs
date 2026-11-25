@@ -16,7 +16,8 @@ use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 use crate::value::{self, ValueError};
 
-const ROOT_KEYS: &[&str] = &["listen", "tls", "log", "limits", "sites", "tcp", "userlists", "run"];
+const ROOT_KEYS: &[&str] = &["listen", "tls", "log", "limits", "sites", "tcp", "userlists", "run", "api"];
+const API_KEYS: &[&str] = &["token"];
 const RUN_KEYS: &[&str] = &["user", "group", "chroot"];
 const USER_KEYS: &[&str] = &["password", "insecure_password", "groups"];
 const LISTEN_KEYS: &[&str] = &["http", "https", "admin"];
@@ -401,6 +402,10 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         Some(e) => decode_sites(d, &e.value),
         None => Vec::new(),
     };
+    let api = match get(entries, "api") {
+        Some(e) => decode_api(d, &e.value),
+        None => Some(ApiConfig::default()),
+    };
     let run = match get(entries, "run") {
         Some(e) => decode_run(d, &e.value),
         None => Some(RunAs::default()),
@@ -473,7 +478,30 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         tcp: tcp.into_iter().map(|(t, _)| t).collect(),
         userlists,
         run: run?,
+        api: api?,
     })
+}
+
+/// `api: { token: "<секрет>" | "env:ИМЯ" }`.
+fn decode_api(d: &mut Diags, node: &Node) -> Option<ApiConfig> {
+    let entries = fields(d, node, API_KEYS)?;
+    let Some(e) = get(entries, "token") else { return Some(ApiConfig::default()) };
+    let raw = text(d, &e.value)?;
+    let token = match raw.strip_prefix("env:") {
+        Some(var) => match std::env::var(var) {
+            Ok(v) => v,
+            Err(_) => {
+                d.err(e.value.pos, format!("переменная окружения {var} не задана"), None);
+                return None;
+            }
+        },
+        None => raw.to_string(),
+    };
+    if token.len() < 24 || token.bytes().any(|b| !b.is_ascii_graphic()) {
+        d.err(e.value.pos, "токен API: не короче 24 печатных символов без пробелов", Some("например: openssl rand -hex 24".into()));
+        return None;
+    }
+    Some(ApiConfig { token: Some(token) })
 }
 
 /// `run: { user, group, chroot }`.

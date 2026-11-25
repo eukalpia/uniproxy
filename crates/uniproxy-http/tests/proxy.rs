@@ -900,3 +900,63 @@ fn bad_log_format_is_a_config_error() {
     .expect("accepted");
     assert!(e.contains("log.format"), "{e}");
 }
+
+#[test]
+fn runtime_api_shows_state_and_changes_servers_only_with_the_token() {
+    rt::block_on(async {
+        let a = backend(|_| ok("A"));
+        let b = backend(|_| ok("B"));
+        let token = "0123456789abcdef0123456789abcdef";
+        let cfg = uniproxy_config::from_yaml(
+            &format!("api: {{ token: \"{token}\" }}\nsites:\n  a.test:\n    to: [\"{}\", \"{}\"]\n    health: off\n", a.addr, b.addr),
+            "t.yaml",
+        )
+        .unwrap();
+        let svc = std::sync::Arc::new(
+            uniproxy_http::HttpService::build(&cfg, opts(), |x| match x {
+                uniproxy_config::model::Address::Ip(sa) => Ok(*sa),
+                o => Err(format!("{o:?}")),
+            })
+            .unwrap(),
+        );
+        let l = uniproxy_rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let p = l.local_addr().unwrap();
+        rt::spawn(uniproxy_http::serve_http(uniproxy_rt::LocalAccept::Own(l), std::rc::Rc::new(uniproxy_http::Worker::new(svc.clone(), 0, None))));
+        let al = uniproxy_rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let admin = al.local_addr().unwrap();
+        rt::spawn(uniproxy_http::serve_admin(al, svc));
+        let server_a = format!("a.test#0/{}", a.addr);
+        let r = client(move || {
+            let api = |cmd: &str, tok: Option<&str>| {
+                let auth = tok.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
+                let req = format!("POST /api HTTP/1.1\r\nHost: x\r\n{auth}Content-Length: {}\r\n\r\n{cmd}", cmd.len());
+                String::from_utf8(one(admin, req.as_bytes()).unwrap().body).unwrap()
+            };
+            let info = api("show info", None);
+            let stat = api("show stat", None);
+            let state = api("show servers state", None);
+            let denied = api(&format!("disable server {server_a}"), None);
+            let wrong = api(&format!("disable server {server_a}"), Some("not-the-token-at-all-xxxxxxxx"));
+            let done = api(&format!("disable server {server_a}"), Some(token));
+            let bodies: std::collections::HashSet<Vec<u8>> =
+                (0..6).map(|_| one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap().body).collect();
+            let after = api("show servers state", None);
+            let enabled = api(&format!("enable server {server_a}; set weight {server_a} 50%"), Some(token));
+            let weight = api(&format!("get weight {server_a}"), None);
+            (info, stat, state, denied, wrong, done, bodies, after, enabled, weight)
+        })
+        .await;
+        let (info, stat, state, denied, wrong, done, bodies, after, enabled, weight) = r;
+        assert!(info.contains("Name: UniProxy"), "{info}");
+        assert!(stat.starts_with("# pxname,svname,"), "{stat}");
+        assert!(stat.contains("a.test#0,BACKEND,"), "{stat}");
+        assert!(state.starts_with("1\n"), "version line: {state}");
+        assert!(denied.contains("Permission denied"), "{denied}");
+        assert!(wrong.contains("Permission denied"), "{wrong}");
+        assert!(!done.contains("denied"), "{done}");
+        assert_eq!(bodies, std::collections::HashSet::from([b"B".to_vec()]), "disabled server got traffic");
+        assert!(after.lines().any(|l| l.contains(&a.addr.to_string()) && l.split(' ').nth(6) == Some("1")), "admin state maint: {after}");
+        assert!(!enabled.contains("denied"), "{enabled}");
+        assert!(weight.starts_with("0 (initial 1)") || weight.starts_with("1 (initial 1)") , "50% of 1: {weight}");
+    });
+}

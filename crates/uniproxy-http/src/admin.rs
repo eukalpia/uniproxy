@@ -1,8 +1,10 @@
-//! Admin endpoint: `/metrics` (Prometheus), `/stats.json`, `/stats.csv`, `/healthz`.
+//! Admin endpoint: `/metrics` (Prometheus), `/stats.json`, `/stats.csv`, `/healthz`, and
+//! `POST /api` — the HAProxy runtime API (stats-socket commands, `;`-separated, in the body).
 //!
-//! Read-only and unauthenticated (like HAProxy's stats socket on localhost): bind it to
-//! a loopback or internal address. Runs on one thread; a snapshot sums every thread's
-//! counters, which never touches the request hot path.
+//! Reads are unauthenticated (like HAProxy's stats socket on localhost): bind it to a loopback
+//! or internal address. Commands that change state need `api.token` in the config and
+//! `Authorization: Bearer <token>`; without them the API runs at level `user` (show only).
+//! Runs on one thread; a snapshot sums every thread's counters, off the request hot path.
 
 use std::sync::Arc;
 
@@ -12,6 +14,55 @@ use uniproxy_rt::{self as rt, TcpListener, TcpStream};
 
 use crate::HttpService;
 use crate::io::read_head;
+
+/// Runtime API level for a request: admin with the right bearer token, else user (read-only).
+fn level_of(svc: &HttpService, req: &uniproxy_h1::Request<'_, '_>) -> uniproxy_api::Level {
+    let Some(token) = &svc.api_token else { return uniproxy_api::Level::User };
+    let given = req
+        .headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case(b"authorization"))
+        .and_then(|h| h.value.strip_prefix(b"Bearer "));
+    match given {
+        Some(g) if constant_time_eq(g, token.as_bytes()) => uniproxy_api::Level::Admin,
+        _ => uniproxy_api::Level::User,
+    }
+}
+
+/// Equality whose time depends only on the lengths.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// The command text: `Content-Length` bytes (at most 64 KiB), UTF-8.
+async fn read_body(s: &TcpStream, buf: &mut Option<Buf>, req: &uniproxy_h1::Request<'_, '_>) -> Option<String> {
+    let len: usize = req
+        .headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case(b"content-length"))
+        .and_then(|h| std::str::from_utf8(h.value).ok()?.trim().parse().ok())?;
+    if len > 64 * 1024 {
+        return None;
+    }
+    let mut body = buf.as_ref().expect("buffer").as_slice().to_vec();
+    while body.len() < len {
+        let b = buf.take().expect("buffer");
+        let mut b = b;
+        b.clear();
+        let fut = s.recv(b);
+        let (r, b) = rt::timeout(std::time::Duration::from_secs(5), fut).await.ok()?;
+        *buf = Some(b);
+        match r {
+            Ok(n) if n > 0 => body.extend_from_slice(buf.as_ref().expect("buffer").as_slice()),
+            _ => return None,
+        }
+    }
+    body.truncate(len);
+    String::from_utf8(body).ok()
+}
 
 /// Serves the admin endpoint on `l` until accepting fails.
 pub async fn serve_admin(l: TcpListener, svc: Arc<HttpService>) {
@@ -24,9 +75,20 @@ pub async fn serve_admin(l: TcpListener, svc: Arc<HttpService>) {
 async fn answer(s: TcpStream, svc: &HttpService) {
     let mut buf = Some(rt::buf_pool().get());
     let Ok(n) = read_head(&s, &mut buf, 8 * 1024, std::time::Duration::from_secs(5)).await else { return };
-    let data = &buf.as_ref().expect("buffer").as_slice()[..n];
+    let data = buf.as_ref().expect("buffer").as_slice()[..n].to_vec();
+    buf.as_mut().expect("buffer").advance(n);
     let mut hs = [Header::default(); 32];
-    let (status, ctype, body) = match parse_request(data, &Limits::default(), &mut hs) {
+    let (status, ctype, body) = match parse_request(&data, &Limits::default(), &mut hs) {
+        Ok(Status::Complete { value: req, .. }) if req.method == Method::Post && req.target == b"/api" => {
+            match read_body(&s, &mut buf, &req).await {
+                Some(cmds) => {
+                    let level = level_of(svc, &req);
+                    let text = crate::api::Api::new(svc).run(&cmds, level);
+                    (200, "text/plain; charset=utf-8", text)
+                }
+                None => (400, "text/plain; charset=utf-8", "the command body must be UTF-8 text with a Content-Length up to 64 KiB\n".to_string()),
+            }
+        }
         Ok(Status::Complete { value: req, .. }) if req.method == Method::Get => {
             let path = req.target.split(|&b| b == b'?').next().unwrap_or(b"");
             match path {
@@ -48,7 +110,7 @@ async fn answer(s: TcpStream, svc: &HttpService) {
                 _ => (404, "text/plain; charset=utf-8", "not found\n".to_string()),
             }
         }
-        Ok(Status::Complete { .. }) => (405, "text/plain; charset=utf-8", "only GET\n".to_string()),
+        Ok(Status::Complete { .. }) => (405, "text/plain; charset=utf-8", "GET, or POST /api\n".to_string()),
         _ => (400, "text/plain; charset=utf-8", "bad request\n".to_string()),
     };
     let head = format!(
