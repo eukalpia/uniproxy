@@ -94,7 +94,7 @@ check_routes() { # $1 = число сайтов, $2 = h1 | h1h2
     for i in $(seq 1 $n); do
       c1=$(curl -s -o /dev/null -w "%{http_code}" -H "Host: site$i.test" http://proxy:8080/)
       c2=200
-      if [ "$mode" = h1h2 ]; then c2=$(curl -s -o /dev/null -w "%{http_code}" --http2-prior-knowledge -H "Host: site$i.test" http://proxy:${H2_AUTH_PORT}/); fi
+      if [ "$mode" = h1h2 ]; then c2=$(curl -s -o /dev/null -w "%{http_code}" --http2-prior-knowledge -H "Host: site$i.test" http://proxy:'"$H2_AUTH_PORT"'/); fi
       if [ "$c1" != 200 ] || [ "$c2" != 200 ]; then bad=$((bad+1)); echo "site$i h1=$c1 h2=$c2"; fi
     done
     echo "checked=$n mode=$mode bad=$bad"')"
