@@ -15,7 +15,7 @@ use uniproxy_acl::ctx::Ctx;
 use uniproxy_acl::sample::Sample;
 
 use crate::edits::{EditedCtx, Edits};
-use crate::logfmt::{LogFmt, put_safe, put_sample};
+use crate::logfmt::{LogFmt, RuleInfo, put_safe, put_sample};
 use crate::rule::{
     Action, Cookie, ErrorPage, NameMatch, Payload, Redirect, RedirectKind, ReplyKind, ReplySpec,
     RuleSet, UriPart, VarCond,
@@ -179,7 +179,7 @@ impl RuleSet {
                 let stored = {
                     let view = EditedCtx::new(ctx, &*edits);
                     let mut out = Vec::new();
-                    fmt.render(&view, scratch, &mut out);
+                    fmt.render(&view, &RuleInfo(&view), scratch, &mut out);
                     let s = Sample::Str(std::borrow::Cow::Owned(out));
                     var_conds_hold(conds, name, &s, &view, ctx, &*edits).then_some(s)
                 };
@@ -195,7 +195,7 @@ impl RuleSet {
                     let view = EditedCtx::new(ctx, &*edits);
                     expr.eval(&view, scratch).map(|s| {
                         let mut out = Vec::new();
-                        put_sample(&mut out, &s, false);
+                        put_sample(&mut out, s, false);
                         out
                     })
                 };
@@ -236,7 +236,7 @@ impl NameMatch {
 /// Renders a format to a fresh buffer, with the captures of a regular expression when given.
 fn render(fmt: &LogFmt, ctx: &dyn Ctx, scratch: &mut Scratch, caps: Option<&Captures>) -> Vec<u8> {
     let mut out = Vec::new();
-    fmt.render_with(ctx, scratch, caps, &mut out);
+    fmt.render_with(ctx, &RuleInfo(ctx), scratch, caps, &mut out);
     out
 }
 
@@ -307,7 +307,7 @@ fn replace_each_value(
             Some(caps) => {
                 changed = true;
                 out.extend_from_slice(&part[..lead]);
-                fmt.render_with(view, scratch, Some(&caps), &mut out);
+                fmt.render_with(view, &RuleInfo(view), scratch, Some(&caps), &mut out);
                 out.extend_from_slice(&part[part.len() - trail..]);
             }
             None => out.extend_from_slice(part),
@@ -420,7 +420,7 @@ fn build_reply(
             push_content_type(&mut headers, spec);
         }
         Payload::Fmt(fmt) => {
-            fmt.render(view, scratch, &mut body);
+            fmt.render(view, &RuleInfo(view), scratch, &mut body);
             push_content_type(&mut headers, spec);
         }
         Payload::Error(page) => error_page = Some(page.clone()),
@@ -508,7 +508,7 @@ fn build_redirect(r: &Redirect, view: &dyn Ctx, scratch: &mut Scratch) -> Option
         let mut value = Vec::new();
         match cookie {
             Cookie::Raw(text) => put_safe(&mut value, text),
-            Cookie::Fmt(fmt) => fmt.render(view, scratch, &mut value),
+            Cookie::Fmt(fmt) => fmt.render(view, &RuleInfo(view), scratch, &mut value),
             Cookie::Clear(text) => {
                 put_safe(&mut value, text);
                 value.extend_from_slice(b"; Max-Age=0");

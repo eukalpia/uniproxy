@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod log;
+
 use uniproxy_acl::cond::AclSet;
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::TestCtx;

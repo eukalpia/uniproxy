@@ -224,9 +224,9 @@ fn capture_id_is_not_implemented_yet() {
 
 #[test]
 fn log_format_errors_point_into_the_line() {
-    let e = parse_err(Phase::Request, "set-header X-A %H");
+    let e = parse_err(Phase::Request, "set-header X-A %zz");
     assert_eq!(e.offset, 15);
-    assert!(e.message.contains("%H"), "{}", e.message);
+    assert!(e.message.contains("%zz"), "{}", e.message);
     let e = parse_err(Phase::Request, "set-header X-A %[nosuch]");
     assert_eq!(e.offset, 15);
     assert_eq!(e.message, "unknown sample fetch 'nosuch'");

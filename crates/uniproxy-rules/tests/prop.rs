@@ -129,7 +129,7 @@ proptest! {
         let ctx = TestCtx::get("/p").header("X", &value);
         if let Ok(fmt) = LogFmt::compile(&text, &uniproxy_acl::cond::AclSet::new(), true) {
             let mut out = Vec::new();
-            fmt.render(&ctx, &mut uniproxy_acl::conv::Scratch::default(), &mut out);
+            fmt.render(&ctx, &uniproxy_rules::logfmt::RuleInfo(&ctx), &mut uniproxy_acl::conv::Scratch::default(), &mut out);
             prop_assert!(!out.iter().any(|&b| b == b'\r' || b == b'\n' || b == 0));
         }
     }
