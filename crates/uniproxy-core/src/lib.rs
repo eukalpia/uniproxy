@@ -2,8 +2,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod hashing;
 pub mod health;
 pub mod lb;
 pub mod pipe;
 pub mod proxy_protocol;
 pub mod tcp;
+pub mod upstream;
