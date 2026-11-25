@@ -1,0 +1,14 @@
+proxy=haproxy
+date=2026-11-25
+host=Mac
+repeats=1
+duration=15
+connections=256
+threads=4
+cpuset=клиент 0-3 / прокси 4-9 (6 потоков) / бэкенд 10-13
+host_cpus=macOS 14 CPU; Docker VM 14 CPU, 12599529472 байт
+client_tools=wrk debian/4.1.0-3+b2 [epoll] Copyright (C) 2012 Will Glozer; oha 1.17.0
+repo=73edefe, незакоммиченных изменений в дереве: 0 (сборка прокси берёт дерево на момент запуска)
+backend_version=nginx version: nginx/1.30.8
+proxy_version=HAProxy version 3.2.27-24d5d8c 2026/11/18 - https://haproxy.org/
+direct=нет (трафик через прокси)

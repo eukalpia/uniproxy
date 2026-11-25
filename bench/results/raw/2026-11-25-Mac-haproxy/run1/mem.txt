@@ -1,0 +1,2 @@
+VmRSS: 84364 kB
+docker_stats=79.37MiB / 11.73GiB
