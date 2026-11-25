@@ -11,6 +11,7 @@
 #![cfg(unix)]
 
 mod sys;
+pub mod privs;
 pub mod signal;
 pub mod sock;
 mod driver;

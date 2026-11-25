@@ -224,3 +224,42 @@ fn sigterm_finishes_in_flight_requests_then_exits_0() {
     };
     assert_eq!(status.code(), Some(0));
 }
+
+/// As root (the Linux test container): ports are opened as root, then the process runs as
+/// `nobody` and still serves. Elsewhere it only checks that --check resolves the user.
+#[test]
+fn run_user_drops_root_after_binding() {
+    let port = free_port();
+    let c = write_config(
+        "run-user",
+        &format!("run: {{ user: nobody }}\nlisten: {{ http: \"127.0.0.1:{port}\" }}\nlog: {{ access: off }}\nsites:\n  a.test:\n    to: [\"127.0.0.1:1\"]\n    tls: off\n    health: off\n"),
+    );
+    let check = Command::new(BIN).arg("-c").arg(&c).arg("--check").output().unwrap();
+    assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
+    let bad = write_config("run-nouser", "run: { user: no-such-user-xyz }\nsites:\n  a.test:\n    to: [\"127.0.0.1:1\"]\n");
+    let out = Command::new(BIN).arg("-c").arg(&bad).arg("--check").output().unwrap();
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("run.user"));
+    if uniproxy_io::effective_uid() != 0 || !cfg!(target_os = "linux") {
+        return;
+    }
+    let mut child = Command::new(BIN).arg("-c").arg(&c).args(["--threads", "2"]).stderr(Stdio::piped()).spawn().unwrap();
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let t = Instant::now();
+    let mut s = loop {
+        match TcpStream::connect(addr) {
+            Ok(s) => break s,
+            Err(_) if t.elapsed() < Duration::from_secs(5) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+    let mut buf = [0u8; 64];
+    let n = s.read(&mut buf).unwrap();
+    assert!(buf[..n].starts_with(b"HTTP/1.1 503"), "serves after the drop");
+    let status = std::fs::read_to_string(format!("/proc/{}/status", child.id())).unwrap();
+    let uid_line = status.lines().find(|l| l.starts_with("Uid:")).unwrap().to_string();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(uid_line.split_whitespace().skip(1).all(|u| u == "65534"), "real/effective/saved uid: {uid_line}");
+}

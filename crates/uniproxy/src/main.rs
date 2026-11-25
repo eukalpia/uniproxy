@@ -140,6 +140,20 @@ fn https_listener(
     Ok(Some((shared, tls, c.acme, hosts)))
 }
 
+/// `run: { user, group, chroot }`: resolves the names (before any chroot) and drops.
+fn drop_privileges(run: &uniproxy_config::model::RunAs) -> Result<(), String> {
+    use uniproxy_io::privs;
+    if run.user.is_none() && run.group.is_none() && run.chroot.is_none() {
+        return Ok(());
+    }
+    let user = run.user.as_deref().map(privs::lookup_user).transpose().map_err(|e| format!("run.user: {e}"))?;
+    let group = run.group.as_deref().map(privs::lookup_group).transpose().map_err(|e| format!("run.group: {e}"))?;
+    let shown = user.as_ref().map_or_else(|| "the current user".to_string(), |u| format!("{} ({})", u.name, u.uid));
+    privs::drop_privileges(&privs::Drop { user, group, chroot: run.chroot.clone() }).map_err(|e| format!("run: {e}"))?;
+    eprintln!("uniproxy: running as {shown}{}", run.chroot.as_ref().map_or(String::new(), |c| format!(", chroot {}", c.display())));
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let args = parse_args()?;
     let src = std::fs::read_to_string(&args.config).map_err(|e| format!("{}: {e}", args.config))?;
@@ -147,6 +161,13 @@ fn run() -> Result<(), String> {
         errs.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n")
     })?;
     if args.check {
+        // Users and groups must exist (looked up, not switched to).
+        if let Some(u) = &config.run.user {
+            uniproxy_io::privs::lookup_user(u).map_err(|e| format!("run.user: {e}"))?;
+        }
+        if let Some(g) = &config.run.group {
+            uniproxy_io::privs::lookup_group(g).map_err(|e| format!("run.group: {e}"))?;
+        }
         // ACLs and rules are compiled here too, so their errors show up in --check.
         if !config.sites.is_empty() {
             let config_dir = std::path::Path::new(&args.config).parent().map(std::path::Path::to_path_buf);
@@ -220,10 +241,12 @@ fn run() -> Result<(), String> {
              address; anyone who can reach it sees all statistics. Prefer 127.0.0.1 or an internal network."
         );
     }
+    // Every port is open and every key file read: drop root now, before serving.
+    drop_privileges(&config.run)?;
     if uniproxy_io::effective_uid() == 0 {
         eprintln!(
-            "uniproxy: warning: running as root. Prefer a dedicated user with CAP_NET_BIND_SERVICE \
-             (systemd: AmbientCapabilities=CAP_NET_BIND_SERVICE) to bind ports 80/443."
+            "uniproxy: warning: running as root. Set run: {{ user: uniproxy }} to drop root after \
+             the ports are open, or use a dedicated user with CAP_NET_BIND_SERVICE."
         );
     }
     let listeners = Arc::new(listeners);
