@@ -14,6 +14,8 @@ pub(crate) struct ConnInfo<'a> {
     /// `Some(sni)` on TLS connections (the SNI itself may be absent).
     pub tls: Option<&'a Option<String>>,
     pub alpn: Option<&'a [u8]>,
+    /// Verified client certificate (DER), with mutual TLS.
+    pub client_cert: Option<&'a [u8]>,
 }
 
 fn method_bytes<'b>(m: &uniproxy_h1::Method<'b>) -> &'b [u8] {
@@ -140,6 +142,9 @@ impl Ctx for ReqCtx<'_> {
     fn alpn(&self) -> Option<&[u8]> {
         self.conn.alpn
     }
+    fn ssl_client_cert(&self) -> Option<&[u8]> {
+        self.conn.client_cert
+    }
     fn method(&self) -> Option<&[u8]> {
         Some(method_bytes(&self.req.method))
     }
@@ -198,6 +203,9 @@ impl Ctx for ResCtx<'_> {
     fn alpn(&self) -> Option<&[u8]> {
         self.req.alpn()
     }
+    fn ssl_client_cert(&self) -> Option<&[u8]> {
+        self.req.ssl_client_cert()
+    }
     fn method(&self) -> Option<&[u8]> {
         self.req.method()
     }
@@ -235,7 +243,7 @@ mod tests {
         let mut hs = [Header::default(); 16];
         let Ok(Status::Complete { value: req, .. }) = parse_request(raw, &Limits::default(), &mut hs) else { panic!() };
         let ctx = ReqCtx {
-            conn: ConnInfo { peer: "10.1.2.3:5555".parse().unwrap(), local: Some("192.0.2.10:443".parse().unwrap()), tls, alpn: None },
+            conn: ConnInfo { peer: "10.1.2.3:5555".parse().unwrap(), local: Some("192.0.2.10:443".parse().unwrap()), tls, alpn: None, client_cert: None },
             req: &req,
             auth: None,
             h2: false,

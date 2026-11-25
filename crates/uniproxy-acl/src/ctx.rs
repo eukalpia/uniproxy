@@ -30,6 +30,10 @@ pub trait Ctx {
     fn ssl_sni(&self) -> Option<&[u8]> {
         None
     }
+    /// The client's certificate (DER), when it sent one and it was verified (mutual TLS).
+    fn ssl_client_cert(&self) -> Option<&[u8]> {
+        None
+    }
     fn alpn(&self) -> Option<&[u8]> {
         None
     }

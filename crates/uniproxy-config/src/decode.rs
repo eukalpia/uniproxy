@@ -28,8 +28,9 @@ const COMPRESS_KEYS: &[&str] = &["algorithms", "types", "min_size", "level"];
 const CACHE_KEYS: &[&str] = &["size", "max_object", "max_age", "vary"];
 const SITE_KEYS: &[&str] = &[
     "to", "balance", "health", "timeouts", "backend_tls", "routes", "tls", "rate_limit", "http", "response_headers", "acls",
-    "http_request", "http_response", "compress", "cache",
+    "http_request", "http_response", "compress", "cache", "client_auth",
 ];
+const CLIENT_AUTH_KEYS: &[&str] = &["ca", "verify"];
 const ROUTE_KEYS: &[&str] = &[
     "path", "methods", "header", "query", "to", "redirect", "balance", "health", "timeouts", "backend_tls",
     "headers", "response_headers", "http_request", "http_response",
@@ -898,9 +899,14 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option
         Some(e) => decode_cache(d, &e.value).map(Some),
         None => Some(None),
     };
+    let client_auth = match get(entries, "client_auth") {
+        Some(e) => decode_client_auth(d, &e.value).map(Some),
+        None => Some(None),
+    };
     Some(Site {
         compress: compress?,
         cache: cache?,
+        client_auth: client_auth?,
         host,
         tls: tls?,
         rate_limit: rate_limit?,
@@ -998,6 +1004,25 @@ fn decode_compress(d: &mut Diags, node: &Node) -> Option<Option<Compress>> {
             None
         }
     }
+}
+
+/// `client_auth: { ca: <PEM>, verify: required | optional }`.
+fn decode_client_auth(d: &mut Diags, node: &Node) -> Option<ClientAuth> {
+    let entries = fields(d, node, CLIENT_AUTH_KEYS)?;
+    let ca = required(d, entries, node.pos, "ca").and_then(|n| text(d, n)).map(PathBuf::from);
+    let required_ = match get(entries, "verify") {
+        Some(e) => match text(d, &e.value) {
+            Some("required") => Some(true),
+            Some("optional") => Some(false),
+            Some(v) => {
+                d.err(e.value.pos, format!("недопустимое значение \"{v}\""), Some("допустимо: required, optional".into()));
+                None
+            }
+            None => None,
+        },
+        None => Some(true),
+    };
+    Some(ClientAuth { ca: ca?, required: required_? })
 }
 
 /// `cache: { size, max_object, max_age, vary }`.

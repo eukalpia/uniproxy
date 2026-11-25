@@ -189,6 +189,9 @@ static TABLE: &[FetchDef] = &[
     fetch!("dst_conn", NONE, Int, conn::dst_conn),
     // Layer 5 / TLS (7.3.4).
     fetch!("ssl_fc", NONE, Bool, conn::ssl_fc),
+    fetch!("ssl_c_used", NONE, Bool, conn::ssl_c_used),
+    fetch!("ssl_c_verify", NONE, Int, conn::ssl_c_verify),
+    fetch!("ssl_c_der", NONE, Bin, conn::ssl_c_der),
     fetch!("ssl_fc_sni", NONE, Str, conn::ssl_fc_sni),
     fetch!("ssl_fc_alpn", NONE, Str, conn::ssl_fc_alpn),
     fetch!("ssl_fc_has_sni", NONE, Bool, conn::ssl_fc_has_sni),

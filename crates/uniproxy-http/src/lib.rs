@@ -14,5 +14,5 @@ mod pool;
 mod service;
 
 pub use admin::serve_admin;
-pub use conn::{live_connections, serve_http, serve_https};
+pub use conn::{TlsConfigs, live_connections, serve_http, serve_https};
 pub use service::{HttpOptions, HttpService, Worker};

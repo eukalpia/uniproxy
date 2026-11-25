@@ -132,10 +132,23 @@ fn build(t: &TcpListener, rt: &Runtime, threads: usize, config_dir: Option<std::
 fn https_listener(
     config: &uniproxy_config::Config,
     runtime: &Runtime,
-) -> Result<Option<(SharedListener, Arc<uniproxy_tls::ServerConfig>, Option<certs::Acme>, Vec<String>)>, String> {
+    base: &std::path::Path,
+) -> Result<Option<(SharedListener, Arc<uniproxy_http::TlsConfigs>, Option<certs::Acme>, Vec<String>)>, String> {
     let Some(c) = certs::load(config)? else { return Ok(None) };
     let hosts = c.hosts.clone();
-    let tls = uniproxy_tls::server_config_with(c.resolver.clone(), &[b"h2", b"http/1.1"]).map_err(|e| format!("tls: {e}"))?;
+    const ALPN: &[&[u8]] = &[b"h2", b"http/1.1"];
+    let default = uniproxy_tls::server_config_with(c.resolver.clone(), ALPN).map_err(|e| format!("tls: {e}"))?;
+    let mut tls = uniproxy_http::TlsConfigs::new(default);
+    // Mutual TLS per site: its own config, chosen by SNI after the ClientHello.
+    for site in &config.sites {
+        let Some(ca) = &site.client_auth else { continue };
+        let path = if ca.ca.is_relative() { base.join(&ca.ca) } else { ca.ca.clone() };
+        let pem = std::fs::read(&path).map_err(|e| format!("site {}: client_auth.ca {}: {e}", site.host, path.display()))?;
+        let cfg = uniproxy_tls::server_config_client_auth(c.resolver.clone(), ALPN, &pem, ca.required)
+            .map_err(|e| format!("site {}: client_auth: {e}", site.host))?;
+        tls.add(&site.host, cfg);
+    }
+    let tls = Arc::new(tls);
     let addr = listen_addr(&config.listen.https)?;
     let shared = runtime.listen(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     eprintln!("uniproxy: https {}", shared.local_addr());
@@ -189,7 +202,8 @@ fn run() -> Result<(), String> {
         let config_dir = std::path::Path::new(&args.config).parent().map(std::path::Path::to_path_buf);
         let opts = HttpOptions { threads: args.threads, config_dir, ..HttpOptions::default() };
         let mut svc = HttpService::build(&config, opts, resolve_backend)?;
-        let https = https_listener(&config, &runtime)?;
+        let base = std::path::Path::new(&args.config).parent().unwrap_or(std::path::Path::new("."));
+        let https = https_listener(&config, &runtime, base)?;
         let acme = https.as_ref().and_then(|h| h.2.as_ref()).map(|a| a.challenges.clone());
         if let Some(store) = acme {
             svc = svc.with_acme_challenges(store);

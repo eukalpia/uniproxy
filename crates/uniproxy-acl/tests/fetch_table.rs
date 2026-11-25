@@ -75,7 +75,7 @@ fn not_implemented_lists_known_gaps_with_reasons() {
             .expect("stick tables")
             .contains("stick")
     );
-    assert!(find("ssl_c_der").is_some());
+    assert!(find("ssl_c_s_dn").is_some());
     assert!(find("req.timer.hdr").is_some());
     assert!(
         find("res.ver")

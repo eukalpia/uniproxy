@@ -288,6 +288,8 @@ pub struct HttpService {
     pub(crate) https_port: Option<u16>,
     /// Per site: ACLs and `http_request` / `http_response` rules.
     pub(crate) site_rules: Vec<SiteRules>,
+    /// Per site: a verified client certificate is required (`client_auth.verify: required`).
+    pub(crate) client_auth_required: Vec<bool>,
     /// Per site: response cache settings (each thread builds its own cache from them).
     pub(crate) site_caches: Vec<Option<uniproxy_cache::CacheConfig>>,
     /// Userlists by name (`http_auth(<name>)`).
@@ -478,6 +480,7 @@ impl HttpService {
             https_port: None,
             site_rules,
             site_caches,
+            client_auth_required: config.sites.iter().map(|s| s.client_auth.as_ref().is_some_and(|c| c.required)).collect(),
             userlists,
             warnings,
             route_rules,

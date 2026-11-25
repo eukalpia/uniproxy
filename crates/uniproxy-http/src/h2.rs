@@ -104,6 +104,7 @@ pub(crate) async fn serve_h2<C: AsyncStream + 'static>(
     peer: SocketAddr,
     local: Option<SocketAddr>,
     tls: Option<Option<String>>,
+    client_cert: Option<Rc<[u8]>>,
     w: Rc<Worker>,
 ) {
     let sh = Rc::new(Shared {
@@ -136,7 +137,7 @@ pub(crate) async fn serve_h2<C: AsyncStream + 'static>(
             }
             Err(_) => break, // GOAWAY queued; flushed below
         };
-        let events = dispatch(&sh, &w, peer, local, &tls);
+        let events = dispatch(&sh, &w, peer, local, &tls, &client_cert);
         sh.flush_soon();
         if sh.conn.borrow().is_closed() {
             break;
@@ -272,6 +273,7 @@ fn dispatch(
     peer: SocketAddr,
     local: Option<SocketAddr>,
     tls: &Option<Option<String>>,
+    client_cert: &Option<Rc<[u8]>>,
 ) -> usize {
     let mut count = 0;
     loop {
@@ -279,7 +281,7 @@ fn dispatch(
         let Some(ev) = ev else { return count };
         count += 1;
         match ev {
-            Event::Request { stream, headers, end_stream } => start_stream(sh, w, peer, local, tls, stream, headers, end_stream),
+            Event::Request { stream, headers, end_stream } => start_stream(sh, w, peer, local, tls, client_cert, stream, headers, end_stream),
             Event::Data { stream, data, end_stream } => {
                 let mut streams = sh.streams.borrow_mut();
                 if let Some(st) = streams.get_mut(&stream) {
@@ -378,6 +380,7 @@ fn start_stream(
     peer: SocketAddr,
     local: Option<SocketAddr>,
     tls: &Option<Option<String>>,
+    client_cert: &Option<Rc<[u8]>>,
     stream: u32,
     headers: Vec<(Vec<u8>, Vec<u8>)>,
     end_stream: bool,
@@ -388,7 +391,7 @@ fn start_stream(
         return;
     };
     let fe = if tls.is_some() { w.svc.ids.https } else { w.svc.ids.http };
-    let step = decide_view(w, &view, end_stream, peer, local, tls, &[]);
+    let step = decide_view(w, &view, end_stream, peer, local, tls, client_cert, &[]);
     match step {
         Step::Respond { bytes, .. } => respond_now(sh, w, stream, &bytes, fe, started),
         Step::Tarpit { bytes, delay, .. } => {
@@ -412,7 +415,7 @@ fn start_stream(
             // A userlist check needs a password hash: run it off the event loop, then decide
             // again. The stream is registered now so its DATA frames are kept meanwhile.
             let (data, writable) = register(sh, stream, end_stream);
-            let (sh2, w2, tls) = (sh.clone(), w.clone(), tls.clone());
+            let (sh2, w2, tls, cert) = (sh.clone(), w.clone(), tls.clone(), client_cert.clone());
             let task = rt::spawn(async move {
                 let mut known: Vec<(String, Option<String>)> = Vec::new();
                 let mut next = Some((list, header));
@@ -423,7 +426,7 @@ fn start_stream(
                         _ => None,
                     };
                     known.push((list, user));
-                    match decide_view(&w2, &view, end_stream, peer, local, &tls, &known) {
+                    match decide_view(&w2, &view, end_stream, peer, local, &tls, &cert, &known) {
                         Step::Verify { list, header } => next = Some((list, header)),
                         other => break other,
                     }
@@ -450,6 +453,7 @@ fn start_stream(
 }
 
 /// The HTTP/1 view of an HTTP/2 request, decided.
+#[allow(clippy::too_many_arguments)]
 fn decide_view(
     w: &Worker,
     view: &H1View,
@@ -457,6 +461,7 @@ fn decide_view(
     peer: SocketAddr,
     local: Option<SocketAddr>,
     tls: &Option<Option<String>>,
+    client_cert: &Option<Rc<[u8]>>,
     known: &[(String, Option<String>)],
 ) -> Step {
     let hs: Vec<Header<'_>> = view.fields.iter().map(|(n, v)| Header { name: n, value: v }).collect();
@@ -470,7 +475,7 @@ fn decide_view(
         (false, Some(n)) => BodyKind::Length(n),
         (false, None) => BodyKind::Chunked,
     };
-    let proto = crate::conn::Proto { alpn: tls.is_some().then_some(b"h2"), h2: true };
+    let proto = crate::conn::Proto { alpn: tls.is_some().then_some(b"h2"), h2: true, client_cert: client_cert.clone() };
     decide(w, &req, body, peer, local, tls.as_ref(), proto, known)
 }
 

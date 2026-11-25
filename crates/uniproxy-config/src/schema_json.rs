@@ -134,6 +134,10 @@ fn schema() -> Value {
                             }), &[])
                         ]
                     },
+                    "client_auth": object(json!({
+                        "ca": { "type": "string", "minLength": 1, "description": "PEM с CA клиентских сертификатов." },
+                        "verify": { "enum": ["required", "optional"], "default": "required" }
+                    }), &["ca"]),
                     "cache": object(json!({
                         "size": { "$ref": "#/$defs/size", "description": "Объём кеша на поток." },
                         "max_object": { "$ref": "#/$defs/size", "description": "По умолчанию size/256, не больше size/2." },

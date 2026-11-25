@@ -426,6 +426,27 @@
           ],
           "type": "object"
         },
+        "client_auth": {
+          "additionalProperties": false,
+          "properties": {
+            "ca": {
+              "description": "PEM с CA клиентских сертификатов.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "verify": {
+              "default": "required",
+              "enum": [
+                "required",
+                "optional"
+              ]
+            }
+          },
+          "required": [
+            "ca"
+          ],
+          "type": "object"
+        },
         "compress": {
           "anyOf": [
             {

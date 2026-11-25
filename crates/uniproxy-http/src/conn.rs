@@ -43,7 +43,7 @@ pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
         rt::spawn(async move {
             let _slot = slot;
             let local = client.local_addr().ok();
-            handle(client, peer, local, None, None, &w).await
+            handle(client, peer, local, None, None, None, &w).await
         });
     }
 }
@@ -51,7 +51,7 @@ pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
 /// Accept loop for one HTTPS listener: TLS handshake (bounded by the head timeout),
 /// then the same request loop as plain HTTP, with `X-Forwarded-Proto: https` and the
 /// SNI/Host consistency check.
-pub async fn serve_https(accept: LocalAccept, worker: Rc<Worker>, tls: std::sync::Arc<rustls::ServerConfig>) {
+pub async fn serve_https(accept: LocalAccept, worker: Rc<Worker>, tls: std::sync::Arc<TlsConfigs>) {
     loop {
         let Some(Ok((tcp, peer))) = accept.accept_until_shutdown().await else { return };
         let Some(slot) = Slot::take(&worker) else {
@@ -63,15 +63,58 @@ pub async fn serve_https(accept: LocalAccept, worker: Rc<Worker>, tls: std::sync
             let _slot = slot;
             let local = tcp.local_addr().ok();
             let limit = w.svc.opts.head_timeout;
-            let Ok(client) = uniproxy_tls::TlsStream::accept(tcp, tls, limit).await else { return };
+            let Ok(client) = uniproxy_tls::TlsStream::accept_with(tcp, |sni| tls.for_sni(sni), limit).await else { return };
             let sni = client.sni().map(str::to_owned);
+            let client_cert: Option<std::rc::Rc<[u8]>> = client.peer_cert_der().map(|c| std::rc::Rc::from(c.as_ref()));
             if client.alpn() == Some(b"h2") {
-                crate::h2::serve_h2(client, rt::small_buf_pool().get(), peer, local, Some(sni), w).await;
+                crate::h2::serve_h2(client, rt::small_buf_pool().get(), peer, local, Some(sni), client_cert, w).await;
                 return;
             }
             let alpn: Option<&'static [u8]> = (client.alpn() == Some(b"http/1.1")).then_some(b"http/1.1");
-            handle(client, peer, local, Some(sni), alpn, &w).await;
+            handle(client, peer, local, Some(sni), alpn, client_cert, &w).await;
         });
+    }
+}
+
+/// The TLS server configurations of the HTTPS listener: the default one, and one per site with
+/// client authentication, chosen by SNI after the ClientHello.
+pub struct TlsConfigs {
+    default: std::sync::Arc<rustls::ServerConfig>,
+    /// Exact host names, lowercase.
+    exact: std::collections::HashMap<String, std::sync::Arc<rustls::ServerConfig>>,
+    /// `*.suffix` hosts: (".suffix", config).
+    wildcard: Vec<(String, std::sync::Arc<rustls::ServerConfig>)>,
+}
+
+impl TlsConfigs {
+    pub fn new(default: std::sync::Arc<rustls::ServerConfig>) -> TlsConfigs {
+        TlsConfigs { default, exact: Default::default(), wildcard: Vec::new() }
+    }
+
+    /// Uses `cfg` for SNI `host` (`*.example.com` covers one label).
+    pub fn add(&mut self, host: &str, cfg: std::sync::Arc<rustls::ServerConfig>) {
+        match host.strip_prefix('*') {
+            Some(suffix) => self.wildcard.push((suffix.to_ascii_lowercase(), cfg)),
+            None => {
+                self.exact.insert(host.to_ascii_lowercase(), cfg);
+            }
+        }
+    }
+
+    pub(crate) fn for_sni(&self, sni: Option<&str>) -> std::sync::Arc<rustls::ServerConfig> {
+        let Some(name) = sni.map(str::to_ascii_lowercase) else { return self.default.clone() };
+        if let Some(c) = self.exact.get(&name) {
+            return c.clone();
+        }
+        for (suffix, c) in &self.wildcard {
+            if let Some(label) = name.strip_suffix(suffix.as_str())
+                && !label.is_empty()
+                && !label.contains('.')
+            {
+                return c.clone();
+            }
+        }
+        self.default.clone()
     }
 }
 
@@ -170,10 +213,12 @@ pub(crate) struct ReqSnapshot {
 }
 
 /// How the client speaks to us: the TLS ALPN protocol and whether this is HTTP/2.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Proto {
     pub alpn: Option<&'static [u8]>,
     pub h2: bool,
+    /// The client's verified certificate (DER), with mutual TLS.
+    pub client_cert: Option<std::rc::Rc<[u8]>>,
 }
 
 impl ReqSnapshot {
@@ -416,6 +461,11 @@ pub(crate) fn decide(
     {
         return error(421);
     }
+    // Mutual TLS: a site that requires a client certificate is never served on a connection
+    // without one (no SNI, so the handshake did not ask for it).
+    if tls.is_some() && svc.client_auth_required[site.index()] && proto.client_cert.is_none() {
+        return error(421);
+    }
     let method_bytes: &[u8] = match req.method {
         Method::Get => b"GET",
         Method::Head => b"HEAD",
@@ -441,7 +491,7 @@ pub(crate) fn decide(
         pending: std::cell::RefCell::new(None),
     };
     let mut base = crate::ctx::ReqCtx {
-        conn: crate::ctx::ConnInfo { peer, local, tls, alpn: proto.alpn },
+        conn: crate::ctx::ConnInfo { peer, local, tls, alpn: proto.alpn, client_cert: proto.client_cert.as_deref() },
         req: &req,
         auth: (!svc.userlists.is_empty()).then_some(&auth),
         h2: proto.h2,
@@ -514,7 +564,7 @@ pub(crate) fn decide(
         None => host,
     };
     let resp_rules = !svc.route_rules[route.index()].1.is_empty() || !site_rules.resp.is_empty();
-    let snapshot = resp_rules.then(|| Box::new(ReqSnapshot::of(&fin_req, peer, local, tls, proto)));
+    let snapshot = resp_rules.then(|| Box::new(ReqSnapshot::of(&fin_req, peer, local, tls, proto.clone())));
     match &svc.routes[route.index()] {
         RouteRt::Redirect { to, code } => Step::Respond {
             bytes: own_response(*code, &[("location", to)], client_close),
@@ -620,9 +670,10 @@ async fn handle<C: AsyncStream + 'static>(
     local: Option<SocketAddr>,
     tls: Option<Option<String>>,
     alpn: Option<&'static [u8]>,
+    client_cert: Option<std::rc::Rc<[u8]>>,
     w: &Rc<Worker>,
 ) {
-    let proto = Proto { alpn, h2: false };
+    let proto = Proto { alpn, h2: false, client_cert };
     let fe_id = if tls.is_some() { w.svc.ids.https } else { w.svc.ids.http };
     w.stats.frontend(fe_id).connection_opened(w.svc.stats.now_ms());
     struct Closed<'a>(&'a Worker, uniproxy_stats::FrontendId);
@@ -658,7 +709,7 @@ async fn handle<C: AsyncStream + 'static>(
         if first && crate::h2::is_h2_preface(inbuf.as_ref().expect("buffer").as_slice()) {
             drop(_closed);
             let buf = inbuf.take().expect("buffer");
-            crate::h2::serve_h2(client, buf, peer, local, tls, w.clone()).await;
+            crate::h2::serve_h2(client, buf, peer, local, tls, proto.client_cert.clone(), w.clone()).await;
             return;
         }
         first = false;
@@ -666,7 +717,7 @@ async fn handle<C: AsyncStream + 'static>(
         let data = &inbuf.as_ref().expect("buffer").as_slice()[..head_len];
         let line = w.log.as_ref().map(|_| request_line(data));
         let mut known: Vec<(String, Option<String>)> = Vec::new();
-        let mut step = prepare(w, data, peer, local, tls.as_ref(), proto, &known);
+        let mut step = prepare(w, data, peer, local, tls.as_ref(), proto.clone(), &known);
         // Userlist checks that need a hash run off-thread; then decide again. Bounded: each
         // round settles one more userlist.
         while let Step::Verify { list, header } = step {
@@ -676,7 +727,7 @@ async fn handle<C: AsyncStream + 'static>(
             };
             known.push((list, user));
             let data = &inbuf.as_ref().expect("buffer").as_slice()[..head_len];
-            step = prepare(w, data, peer, local, tls.as_ref(), proto, &known);
+            step = prepare(w, data, peer, local, tls.as_ref(), proto.clone(), &known);
         }
         inbuf.as_mut().expect("buffer").advance(head_len);
         let mut ex = Exchange::new();
@@ -1551,7 +1602,13 @@ pub(crate) fn response_rules(
     let req = uniproxy_h1::Request { method: method_from(&snap.method), target: &snap.target, version: snap.version, headers: &hs };
     let ctx = crate::ctx::ResCtx {
         req: crate::ctx::ReqCtx {
-            conn: crate::ctx::ConnInfo { peer: snap.peer, local: snap.local, tls: snap.tls.as_ref(), alpn: snap.proto.alpn },
+            conn: crate::ctx::ConnInfo {
+                peer: snap.peer,
+                local: snap.local,
+                tls: snap.tls.as_ref(),
+                alpn: snap.proto.alpn,
+                client_cert: snap.proto.client_cert.as_deref(),
+            },
             req: &req,
             auth: None,
             h2: snap.proto.h2,

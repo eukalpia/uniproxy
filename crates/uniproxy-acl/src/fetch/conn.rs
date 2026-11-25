@@ -52,6 +52,22 @@ pub(super) fn ssl_fc<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> 
     Some(Sample::Bool(ctx.ssl_fc()))
 }
 
+/// `ssl_c_used`: the client presented a certificate (on a TLS connection).
+pub(super) fn ssl_c_used<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.ssl_fc().then(|| Sample::Bool(ctx.ssl_client_cert().is_some()))
+}
+
+/// `ssl_c_verify`: 0 when the certificate verified. A certificate that fails verification
+/// fails the handshake here (no `crt-ignore-err`), so a TLS connection always reports 0.
+pub(super) fn ssl_c_verify<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.ssl_fc().then_some(Sample::Int(0))
+}
+
+/// `ssl_c_der`: the client certificate, DER.
+pub(super) fn ssl_c_der<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.ssl_client_cert().map(|d| Sample::Bin(std::borrow::Cow::Borrowed(d)))
+}
+
 pub(super) fn ssl_fc_sni<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
     ctx.ssl_sni().map(|s| Sample::Str(s.into()))
 }

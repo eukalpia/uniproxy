@@ -330,6 +330,9 @@ impl Ctx for EditedCtx<'_> {
     fn http_auth(&self, userlist: &str) -> Option<&str> {
         self.base.http_auth(userlist)
     }
+    fn ssl_client_cert(&self) -> Option<&[u8]> {
+        self.base.ssl_client_cert()
+    }
     fn http_auth_groups(&self, userlist: &str, f: &mut dyn FnMut(&[u8]) -> bool) -> bool {
         self.base.http_auth_groups(userlist, f)
     }

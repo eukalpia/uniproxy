@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use uniproxy_buf::Buf;
 use uniproxy_config::model::Address;
-use uniproxy_h1::{BodyKind, ChunkedDecoder, Header, Limits, Status, parse_request, parse_response, request_body};
+use uniproxy_h1::{
+    BodyKind, ChunkedDecoder, Header, Limits, Status, parse_request, parse_response, request_body,
+};
 use uniproxy_http::io::read_head;
 use uniproxy_http::{HttpOptions, HttpService, Worker, serve_http};
 use uniproxy_rt::{self as rt, LocalAccept, TcpListener, TcpStream};
@@ -52,16 +54,24 @@ pub fn backend(respond: impl Fn(&Seen) -> Vec<u8> + 'static) -> Backend {
             rt::spawn(async move {
                 let mut buf = Some(rt::buf_pool().get());
                 loop {
-                    let Ok(n) = read_head(&s, &mut buf, 16 * 1024, Duration::from_secs(10)).await else { return };
+                    let Ok(n) = read_head(&s, &mut buf, 16 * 1024, Duration::from_secs(10)).await
+                    else {
+                        return;
+                    };
                     let data = buf.as_ref().unwrap().as_slice()[..n].to_vec();
                     buf.as_mut().unwrap().advance(n);
                     let mut hs = [Header::default(); 64];
-                    let Ok(Status::Complete { value: req, .. }) = parse_request(&data, &Limits::default(), &mut hs) else {
+                    let Ok(Status::Complete { value: req, .. }) =
+                        parse_request(&data, &Limits::default(), &mut hs)
+                    else {
                         return;
                     };
                     let kind = request_body(&req).unwrap();
                     let body = read_body(&s, &mut buf, kind).await;
-                    let rec = Seen { head: String::from_utf8_lossy(&data).into_owned(), body };
+                    let rec = Seen {
+                        head: String::from_utf8_lossy(&data).into_owned(),
+                        body,
+                    };
                     let out = respond(&rec);
                     seen.borrow_mut().push(rec);
                     if out.is_empty() {
@@ -74,7 +84,11 @@ pub fn backend(respond: impl Fn(&Seen) -> Vec<u8> + 'static) -> Backend {
             });
         }
     });
-    Backend { addr, seen, connections }
+    Backend {
+        addr,
+        seen,
+        connections,
+    }
 }
 
 async fn read_body(s: &TcpStream, buf: &mut Option<Buf>, kind: BodyKind) -> Vec<u8> {
@@ -129,7 +143,11 @@ async fn read_body(s: &TcpStream, buf: &mut Option<Buf>, kind: BodyKind) -> Vec<
 }
 
 pub fn ok(body: &str) -> Vec<u8> {
-    format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len()).into_bytes()
+    format!(
+        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
 }
 
 /// Starts the proxy for `yaml` on a fresh port.
@@ -194,8 +212,13 @@ pub fn read_resp(s: &mut StdStream, pending: &mut Vec<u8>, head_request: bool) -
         if let Some(i) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
             let head_bytes = pending[..i + 4].to_vec();
             let mut hs = [Header::default(); 64];
-            let Ok(Status::Complete { value: r, .. }) = parse_response(&head_bytes, &Limits::default(), &mut hs) else {
-                panic!("bad response head: {:?}", String::from_utf8_lossy(&head_bytes));
+            let Ok(Status::Complete { value: r, .. }) =
+                parse_response(&head_bytes, &Limits::default(), &mut hs)
+            else {
+                panic!(
+                    "bad response head: {:?}",
+                    String::from_utf8_lossy(&head_bytes)
+                );
             };
             let status = r.status;
             let kind = if head_request {
@@ -235,7 +258,11 @@ pub fn read_resp(s: &mut StdStream, pending: &mut Vec<u8>, head_request: bool) -
                     std::mem::take(pending)
                 }
             };
-            return Some(Resp { status, head: String::from_utf8_lossy(&head_bytes).into_owned(), body });
+            return Some(Resp {
+                status,
+                head: String::from_utf8_lossy(&head_bytes).into_owned(),
+                body,
+            });
         }
         fill(s, pending)?;
     }

@@ -152,6 +152,7 @@ HTTP-listener должен быть доступен из интернета н�
 | `http_response` | нет | список правил `http-response` (выполняются после правил маршрута) |
 | `compress` | выключено | `on`, `off` или блок `{algorithms, types, min_size, level}`, см. ниже |
 | `cache` | выключен | блок `{size, max_object, max_age, vary}`, см. ниже |
+| `client_auth` | выключено | mTLS: блок `{ca, verify}`, см. ниже |
 
 Сайт должен содержать ровно одно из `to` и `routes`. Пустой `routes` — ошибка.
 
@@ -244,6 +245,14 @@ sites:
     to: api:8080
     compress: { algorithms: [gzip], types: [application/json], min_size: 4k }
 ```
+
+**Клиентские сертификаты (`client_auth`).** `client_auth: { ca: ./clients-ca.pem }` — сайт
+принимает только клиентов с сертификатом, подписанным этими CA (mutual TLS, HAProxy
+`verify required` + `ca-file`). `verify: optional` — сертификат можно не предъявлять, но
+неверный не пройдёт. Настройка своя у каждого сайта: TLS выбирается по SNI после ClientHello,
+поэтому соседние сайты на том же порту сертификат не спрашивают. Соединение без сертификата
+(например, без SNI) к такому сайту получает 421. В правилах: `ssl_c_used`, `ssl_c_verify`,
+`ssl_c_der`.
 
 **Кеш (`cache`).** Кеширует ответы на GET/HEAD по RFC 9111, как секция `cache` HAProxy:
 `size` — объём на поток (обязателен), `max_object` — наибольший ответ (по умолчанию `size/256`,

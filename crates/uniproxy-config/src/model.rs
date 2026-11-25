@@ -153,6 +153,18 @@ pub struct Site {
     pub compress: Option<Compress>,
     /// Кеш ответов. `None` — выключен (по умолчанию).
     pub cache: Option<SiteCache>,
+    /// Проверка клиентских сертификатов (mTLS). `None` — не запрашиваются.
+    pub client_auth: Option<ClientAuth>,
+}
+
+/// `client_auth: { ca, verify }`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientAuth {
+    /// PEM с CA, которыми подписаны клиентские сертификаты.
+    pub ca: PathBuf,
+    /// `true` (`required`, по умолчанию): без сертификата соединение не принимается.
+    /// `false` (`optional`): без сертификата можно, с неверным — нет.
+    pub required: bool,
 }
 
 /// Сжатие ответов (`compress: on` или блок).
