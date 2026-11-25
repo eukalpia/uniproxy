@@ -105,7 +105,7 @@ fn minimal_config_has_visible_global_defaults() {
             admin: None,
         }
     );
-    assert_eq!(c.tls, GlobalTls { acme_email: None, acme_ca: None, storage: None });
+    assert_eq!(c.tls, GlobalTls { acme_email: None, acme_ca: None, storage: None, min_version: MinTlsVersion::Tls12 });
     assert_eq!(
         c.log,
         LogConfig {
@@ -465,4 +465,38 @@ fn site_shorthand_takes_balance_health_timeouts_and_backend_limits() {
     assert!(e.iter().any(|e| e.message.contains("balance")), "{e:?}");
     let e = uniproxy_config::from_yaml("sites:\n  a.test:\n    to: { addr: \"10.0.0.1:80\", max_connections: 0 }\n", "t.yaml").unwrap_err();
     assert_eq!(e.len(), 1, "{e:?}");
+}
+
+#[test]
+fn run_options_and_tls_min_version_are_decoded() {
+    let src = "run: { pidfile: /run/uniproxy.pid, hard_stop_after: 5s, cpu_map: auto }\ntls: { min_version: \"1.3\" }\nsites:\n  a.com:\n    to: a:1\n";
+    let c = from_yaml(src, "t.yaml").unwrap();
+    assert_eq!(c.run.pidfile.as_deref(), Some(std::path::Path::new("/run/uniproxy.pid")));
+    assert_eq!(c.run.hard_stop_after, Duration::from_secs(5));
+    assert_eq!(c.run.cpu_map, CpuMap::Auto);
+    assert_eq!(c.tls.min_version, MinTlsVersion::Tls13);
+}
+
+#[test]
+fn run_defaults_are_off_30s_and_tls_1_2() {
+    let c = from_yaml("sites:\n  a.com:\n    to: a:1\n", "t.yaml").unwrap();
+    assert_eq!(c.run.pidfile, None);
+    assert_eq!(c.run.hard_stop_after, Duration::from_secs(30));
+    assert_eq!(c.run.cpu_map, CpuMap::Off);
+    assert_eq!(c.tls.min_version, MinTlsVersion::Tls12);
+}
+
+#[test]
+fn run_options_and_tls_min_version_are_checked() {
+    let site = "sites:\n  a.com:\n    to: a:1\n";
+    for (yaml, needle) in [
+        ("run: { pidfile: relative.pid }\n", "pidfile"),
+        ("run: { hard_stop_after: 0s }\n", "длительность"),
+        ("run: { cpu_map: sometimes }\n", "auto"),
+        ("tls: { min_version: \"1.1\" }\n", "1.1"),
+    ] {
+        let errs = from_yaml(&format!("{yaml}{site}"), "t.yaml").unwrap_err();
+        let text: String = errs.iter().map(|e| e.to_string()).collect();
+        assert!(text.contains(needle), "{yaml}: {text}");
+    }
 }

@@ -35,10 +35,13 @@ mod server;
 pub use cert::{CertStore, ReloadableCerts};
 pub use client::{RootsChoice, TlsClientStream, client_config};
 pub use conn::Conn;
+pub use engine::Negotiated;
 pub use error::Error;
 pub use rustls::pki_types::ServerName;
 pub use rustls::{ClientConfig, ServerConfig};
-pub use server::{TlsStream, server_config, server_config_client_auth, server_config_with};
+pub use server::{
+    TLS_1_2_AND_UP, TLS_1_3_ONLY, TlsStream, server_config, server_config_client_auth, server_config_with,
+};
 
 impl uniproxy_rt::AsyncStream for TlsStream {
     async fn recv(&self, buf: uniproxy_buf::Buf) -> (std::io::Result<usize>, uniproxy_buf::Buf) {

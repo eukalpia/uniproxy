@@ -106,6 +106,13 @@
           "format": "email",
           "type": "string"
         },
+        "min_version": {
+          "description": "Наименьшая версия TLS, по умолчанию \"1.2\".",
+          "enum": [
+            "1.2",
+            "1.3"
+          ]
+        },
         "storage": {
           "description": "Каталог для аккаунта и сертификатов ACME.",
           "type": "string"
@@ -747,8 +754,24 @@
           "pattern": "^/",
           "type": "string"
         },
+        "cpu_map": {
+          "description": "auto: поток i привязывается к i-му CPU (только Linux). По умолчанию off.",
+          "enum": [
+            "auto",
+            "off"
+          ]
+        },
         "group": {
           "description": "Группа; по умолчанию основная группа user.",
+          "type": "string"
+        },
+        "hard_stop_after": {
+          "$ref": "#/$defs/duration",
+          "description": "Сколько ждать соединения после SIGTERM/SIGINT, по умолчанию 30s."
+        },
+        "pidfile": {
+          "description": "Файл с pid мастера: пишется при старте, удаляется при выходе.",
+          "pattern": "^/",
           "type": "string"
         },
         "user": {

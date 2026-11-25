@@ -261,6 +261,34 @@ pub fn parse_proxy_protocol(s: &str) -> Result<ProxyProtocol, ValueError> {
     })
 }
 
+/// `tls.min_version`: `"1.2"` или `"1.3"`.
+pub fn parse_min_tls_version(s: &str) -> Result<MinTlsVersion, ValueError> {
+    Ok(match s {
+        "1.2" => MinTlsVersion::Tls12,
+        "1.3" => MinTlsVersion::Tls13,
+        _ => {
+            return Err(ValueError::with_hint(
+                format!("недопустимое значение \"{s}\""),
+                "допустимо: \"1.2\", \"1.3\"",
+            ));
+        }
+    })
+}
+
+/// `run.cpu_map`: `auto` или `off`.
+pub fn parse_cpu_map(s: &str) -> Result<CpuMap, ValueError> {
+    Ok(match s {
+        "auto" => CpuMap::Auto,
+        "off" => CpuMap::Off,
+        _ => {
+            return Err(ValueError::with_hint(
+                format!("недопустимое значение \"{s}\""),
+                "допустимо: auto, off",
+            ));
+        }
+    })
+}
+
 /// Максимум соединений listener-а: от 1 до 10 000 000.
 pub fn parse_max_connections(s: &str) -> Result<u32, ValueError> {
     bounded_count(s, "max_connections", 1, 10_000_000)

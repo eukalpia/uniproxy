@@ -128,6 +128,13 @@ pub(crate) fn run(config_path: &str, threads: usize, args: Vec<String>) -> ExitC
             return ExitCode::FAILURE;
         }
     };
+    // The master writes the pid file (`run.pidfile`); main removes it when this returns.
+    if let Some(p) = &config.run.pidfile
+        && let Err(e) = crate::write_pidfile(p)
+    {
+        eprintln!("uniproxy: {e}");
+        return ExitCode::FAILURE;
+    }
     let mut listeners = Listeners { socks: Vec::new() };
     if let Err(e) = addresses(&config, threads).and_then(|a| listeners.update(&a)) {
         eprintln!("uniproxy: {e}");

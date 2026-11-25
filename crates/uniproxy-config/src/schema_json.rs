@@ -61,7 +61,10 @@ fn schema() -> Value {
             "run": object(json!({
                 "user": { "type": "string", "description": "Пользователь после открытия портов (вместо root)." },
                 "group": { "type": "string", "description": "Группа; по умолчанию основная группа user." },
-                "chroot": { "type": "string", "pattern": "^/", "description": "Каталог chroot." }
+                "chroot": { "type": "string", "pattern": "^/", "description": "Каталог chroot." },
+                "pidfile": { "type": "string", "pattern": "^/", "description": "Файл с pid мастера: пишется при старте, удаляется при выходе." },
+                "hard_stop_after": { "$ref": "#/$defs/duration", "description": "Сколько ждать соединения после SIGTERM/SIGINT, по умолчанию 30s." },
+                "cpu_map": { "enum": ["auto", "off"], "description": "auto: поток i привязывается к i-му CPU (только Linux). По умолчанию off." }
             }), &[]),
             "userlists": {
                 "type": "object",
@@ -108,7 +111,8 @@ fn schema() -> Value {
             "globalTls": object(json!({
                 "acme_email": { "type": "string", "format": "email", "description": "Почта для ACME." },
                 "acme_ca": { "type": "string", "pattern": "^https://", "description": "Каталог ACME, по умолчанию Let's Encrypt." },
-                "storage": { "type": "string", "description": "Каталог для аккаунта и сертификатов ACME." }
+                "storage": { "type": "string", "description": "Каталог для аккаунта и сертификатов ACME." },
+                "min_version": { "enum": ["1.2", "1.3"], "description": "Наименьшая версия TLS, по умолчанию \"1.2\"." }
             }), &[]),
             "log": object(json!({
                 "access": { "type": "string", "description": "stdout, stderr, off или путь к файлу." },

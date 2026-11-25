@@ -12,8 +12,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use std::sync::Mutex;
-use uniproxy_config::model::{Address, ProxyProtocol, TcpListener};
+use std::sync::{Mutex, OnceLock};
+use uniproxy_config::model::{Address, CpuMap, MinTlsVersion, ProxyProtocol, TcpListener};
 use uniproxy_core::health::{CheckParams, run_tcp_checks};
 use uniproxy_core::lb::{Algo, Pool};
 use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
@@ -27,6 +27,28 @@ mod certs;
 mod supervisor;
 
 const USAGE: &str = "usage: uniproxy -c <config.yaml> [--check] [--threads N]";
+
+/// The pid file this process wrote (`run.pidfile`); [`remove_pidfile`] deletes it at exit.
+static PIDFILE: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// Grace period of graceful shutdown (`run.hard_stop_after`), set once the configuration is read.
+static HARD_STOP: OnceLock<Duration> = OnceLock::new();
+
+/// Writes this process's pid to `path` (overwriting it) and remembers the file for removal.
+fn write_pidfile(path: &std::path::Path) -> Result<(), String> {
+    std::fs::write(path, format!("{}\n", std::process::id()))
+        .map_err(|e| format!("run.pidfile {}: {e}", path.display()))?;
+    let _ = PIDFILE.set(path.to_path_buf());
+    Ok(())
+}
+
+/// Removes the pid file this process wrote, if any. Also called before a forced exit, which
+/// skips destructors.
+fn remove_pidfile() {
+    if let Some(p) = PIDFILE.get() {
+        let _ = std::fs::remove_file(p);
+    }
+}
 
 struct Args {
     config: String,
@@ -179,7 +201,11 @@ fn https_listener(
     };
     let hosts = c.hosts.clone();
     const ALPN: &[&[u8]] = &[b"h2", b"http/1.1"];
-    let default = uniproxy_tls::server_config_with(c.resolver.clone(), ALPN)
+    let versions = match config.tls.min_version {
+        MinTlsVersion::Tls12 => uniproxy_tls::TLS_1_2_AND_UP,
+        MinTlsVersion::Tls13 => uniproxy_tls::TLS_1_3_ONLY,
+    };
+    let default = uniproxy_tls::server_config_with(c.resolver.clone(), ALPN, versions)
         .map_err(|e| format!("tls: {e}"))?;
     let mut tls = uniproxy_http::TlsConfigs::new(default);
     // Mutual TLS per site: its own config, chosen by SNI after the ClientHello.
@@ -195,7 +221,7 @@ fn https_listener(
         let pem = std::fs::read(&path)
             .map_err(|e| format!("site {}: client_auth.ca {}: {e}", site.host, path.display()))?;
         let cfg =
-            uniproxy_tls::server_config_client_auth(c.resolver.clone(), ALPN, &pem, ca.required)
+            uniproxy_tls::server_config_client_auth(c.resolver.clone(), ALPN, &pem, ca.required, versions)
                 .map_err(|e| format!("site {}: client_auth: {e}", site.host))?;
         tls.add(&site.host, cfg);
     }
@@ -283,6 +309,13 @@ fn run() -> Result<(), String> {
         return Err("nothing to run: no sites and no tcp listeners".into());
     }
 
+    let _ = HARD_STOP.set(config.run.hard_stop_after);
+    // Single process: this is the master, so it writes the pid file (workers never do).
+    if std::env::var_os(supervisor::WORKER_ENV).is_none()
+        && let Some(p) = &config.run.pidfile
+    {
+        write_pidfile(p)?;
+    }
     let runtime = Runtime::new(args.threads);
     let http = if config.sites.is_empty() {
         None
@@ -397,12 +430,31 @@ fn run() -> Result<(), String> {
              the ports are open, or use a dedicated user with CAP_NET_BIND_SERVICE."
         );
     }
+    // `run.cpu_map: auto`: thread i goes to the i-th CPU this process may use (Linux only).
+    let cpus: Arc<Vec<usize>> = match config.run.cpu_map {
+        CpuMap::Off => Arc::new(Vec::new()),
+        CpuMap::Auto if cfg!(target_os = "linux") => {
+            Arc::new(uniproxy_io::allowed_cpus().map_err(|e| format!("run.cpu_map: {e}"))?)
+        }
+        CpuMap::Auto => {
+            eprintln!("uniproxy: note: run.cpu_map: auto works on Linux only; ignored on this system");
+            Arc::new(Vec::new())
+        }
+    };
     let listeners = Arc::new(listeners);
     let http = Arc::new(http);
+    // The config's parse tree and build temporaries are freed: give their pages back.
+    uniproxy_io::mem::release_free_memory();
     // Every port is open: tell the master (if any) that this worker serves.
     uniproxy_io::inherit::signal_ready();
     runtime
         .run(move |ctx| {
+            if !cpus.is_empty() {
+                let cpu = cpus[ctx.index % cpus.len()];
+                if let Err(e) = uniproxy_io::pin_current_thread(cpu) {
+                    eprintln!("uniproxy: run.cpu_map: cannot pin thread {} to CPU {cpu}: {e}", ctx.index);
+                }
+            }
             let listeners = listeners.clone();
             let http = http.clone();
             let log = log_handles[ctx.index].lock().unwrap().take();
@@ -455,9 +507,8 @@ fn run() -> Result<(), String> {
 }
 
 /// Graceful shutdown: on the first SIGTERM/SIGINT stop accepting and let in-flight
-/// connections finish for up to `GRACE`; a second signal exits at once.
-const GRACE: Duration = Duration::from_secs(30);
-
+/// connections finish for up to `run.hard_stop_after` (30 s by default); a second signal exits
+/// at once.
 fn install_signal_handling() {
     // Must happen before any other thread starts, so they all inherit the mask.
     if let Err(e) = uniproxy_io::signal::block_termination() {
@@ -481,19 +532,23 @@ fn install_signal_handling() {
             std::thread::spawn(|| {
                 if uniproxy_io::signal::wait_termination().is_ok() {
                     eprintln!("uniproxy: second signal: exiting now");
+                    remove_pidfile();
                     std::process::exit(1);
                 }
             });
+            let grace = HARD_STOP.get().copied().unwrap_or(uniproxy_config::model::DEFAULT_HARD_STOP_AFTER);
             let t = std::time::Instant::now();
             loop {
                 let live =
                     uniproxy_http::live_connections() + uniproxy_core::tcp::live_connections();
                 if live == 0 && rt::accept_loops() == 0 {
                     eprintln!("uniproxy: all connections finished; exiting");
+                    remove_pidfile();
                     std::process::exit(0);
                 }
-                if t.elapsed() >= GRACE {
-                    eprintln!("uniproxy: {live} connection(s) still open after {GRACE:?}; exiting");
+                if t.elapsed() >= grace {
+                    eprintln!("uniproxy: {live} connection(s) still open after {grace:?}; exiting");
+                    remove_pidfile();
                     std::process::exit(0);
                 }
                 std::thread::sleep(Duration::from_millis(50));
@@ -527,17 +582,21 @@ fn main() -> ExitCode {
     if !worker && let Ok(a) = parse_args() && !a.check && !a.no_supervisor {
         let mut args: Vec<String> = std::env::args().skip(1).collect();
         args.push("--no-supervisor".into());
-        return supervisor::run(&a.config, a.threads, args);
+        let code = supervisor::run(&a.config, a.threads, args);
+        remove_pidfile();
+        return code;
     }
     install_signal_handling();
     if worker {
         watch_master();
     }
-    match run() {
+    let code = match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
             ExitCode::FAILURE
         }
-    }
+    };
+    remove_pidfile();
+    code
 }

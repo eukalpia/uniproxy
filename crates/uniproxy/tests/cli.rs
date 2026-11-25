@@ -553,3 +553,137 @@ fn sighup_reloads_without_failing_a_single_request() {
     let _ = Command::new("kill").args(["-TERM", &master.0.id().to_string()]).status();
     assert_eq!(master.0.wait().unwrap().code(), Some(0));
 }
+
+/// `run.pidfile`: the master writes its pid when it starts and removes the file when it exits.
+#[test]
+fn pidfile_holds_the_master_pid_and_is_removed_at_exit() {
+    let b = fixed_backend("ok");
+    let port = free_port();
+    let pid_path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("pidfile-{}.pid", std::process::id()));
+    let c = write_config(
+        "pidfile",
+        &format!(
+            "run: {{ pidfile: \"{}\" }}\nlisten: {{ http: \"127.0.0.1:{port}\" }}\nlog: {{ access: off }}\nsites:\n  a.test:\n    to: [\"{b}\"]\n    tls: off\n    health: off\n",
+            pid_path.display()
+        ),
+    );
+    let (master, _rx) = start_master(&c, port);
+    let mut master = Reap(master);
+    let written = std::fs::read_to_string(&pid_path).expect("the pid file exists while serving");
+    assert_eq!(written.trim(), master.0.id().to_string());
+    assert!(Command::new("kill").args(["-TERM", &master.0.id().to_string()]).status().unwrap().success());
+    assert_eq!(master.0.wait().unwrap().code(), Some(0));
+    assert!(!pid_path.exists(), "the pid file was left behind");
+}
+
+/// `run.hard_stop_after`: a request still in flight at shutdown is cut when the grace period
+/// ends, not when the backend would have answered.
+#[test]
+fn hard_stop_after_cuts_a_long_request() {
+    let (got_tx, got_rx) = std::sync::mpsc::channel::<()>();
+    // Backend takes the request and never answers.
+    let backend = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let a = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { continue };
+                let got = got_tx.clone();
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    if s.read(&mut buf).unwrap_or(0) > 0 {
+                        let _ = got.send(());
+                        std::thread::sleep(Duration::from_secs(60));
+                    }
+                });
+            }
+        });
+        a
+    };
+    let port = free_port();
+    let c = write_config(
+        "hard-stop",
+        &format!("run: {{ hard_stop_after: 1s }}\nlisten: {{ http: \"127.0.0.1:{port}\" }}\nlog: {{ access: off }}\nsites:\n  a.test:\n    to: [\"{backend}\"]\n    tls: off\n    health: off\n"),
+    );
+    let mut child = Reap(Command::new(BIN).arg("-c").arg(&c).args(["--threads", "2", "--no-supervisor"]).stderr(Stdio::inherit()).spawn().unwrap());
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let t = Instant::now();
+    let mut s = loop {
+        match TcpStream::connect(addr) {
+            Ok(s) => break s,
+            Err(_) if t.elapsed() < Duration::from_secs(5) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+    got_rx.recv_timeout(Duration::from_secs(10)).expect("the request never reached the backend");
+    let stopped = Instant::now();
+    assert!(Command::new("kill").args(["-TERM", &child.0.id().to_string()]).status().unwrap().success());
+
+    // The client sees the connection end (EOF or reset), not a response and not a timeout.
+    let mut buf = [0u8; 256];
+    match s.read(&mut buf) {
+        Ok(0) => {}
+        Err(e) if e.kind() != std::io::ErrorKind::WouldBlock && e.kind() != std::io::ErrorKind::TimedOut => {}
+        other => panic!("the in-flight request was not cut: {other:?}"),
+    }
+    let status = loop {
+        if let Some(st) = child.0.try_wait().unwrap() {
+            break st;
+        }
+        assert!(stopped.elapsed() < Duration::from_secs(15), "process did not exit after hard_stop_after");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let waited = stopped.elapsed();
+    assert_eq!(status.code(), Some(0));
+    assert!(waited >= Duration::from_millis(900), "exited before the grace period: {waited:?}");
+    assert!(waited < Duration::from_secs(10), "grace period not applied: {waited:?}");
+}
+
+/// Linux only: `run.cpu_map: auto` pins runtime thread i to the i-th allowed CPU. Read back from
+/// `Cpus_allowed_list` of each thread in /proc.
+#[cfg(target_os = "linux")]
+#[test]
+fn cpu_map_auto_pins_each_runtime_thread_to_its_cpu() {
+    fn parse_cpu_list(s: &str) -> Vec<usize> {
+        s.split(',')
+            .flat_map(|part| {
+                let (a, b) = part.split_once('-').unwrap_or((part, part));
+                a.trim().parse::<usize>().unwrap()..=b.trim().parse::<usize>().unwrap()
+            })
+            .collect()
+    }
+    fn cpus_allowed(status: &str) -> Vec<usize> {
+        let line = status.lines().find_map(|l| l.strip_prefix("Cpus_allowed_list:")).expect("Cpus_allowed_list");
+        parse_cpu_list(line.trim())
+    }
+    let b = fixed_backend("ok");
+    let port = free_port();
+    let c = write_config(
+        "cpu-map",
+        &format!("run: {{ cpu_map: auto }}\nlisten: {{ http: \"127.0.0.1:{port}\" }}\nlog: {{ access: off }}\nsites:\n  a.test:\n    to: [\"{b}\"]\n    tls: off\n    health: off\n"),
+    );
+    let mut child = Reap(Command::new(BIN).arg("-c").arg(&c).args(["--threads", "2", "--no-supervisor"]).stderr(Stdio::inherit()).spawn().unwrap());
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let t = Instant::now();
+    while get_body(addr).is_none() {
+        assert!(t.elapsed() < Duration::from_secs(10), "never served");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pid = child.0.id();
+    let process = cpus_allowed(&std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap());
+    let mut threads = Vec::new();
+    for task in std::fs::read_dir(format!("/proc/{pid}/task")).unwrap() {
+        let dir = task.unwrap().path();
+        let comm = std::fs::read_to_string(dir.join("comm")).unwrap();
+        let Some(index) = comm.trim().strip_prefix("uniproxy-").and_then(|n| n.parse::<usize>().ok()) else {
+            continue;
+        };
+        threads.push((index, cpus_allowed(&std::fs::read_to_string(dir.join("status")).unwrap())));
+    }
+    assert_eq!(threads.len(), 2, "runtime threads: {threads:?}");
+    for (index, cpus) in threads {
+        assert_eq!(cpus, vec![process[index % process.len()]], "runtime thread {index}");
+    }
+}

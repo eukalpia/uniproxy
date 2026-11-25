@@ -21,10 +21,10 @@ use crate::value::{self, ValueError};
 const ROOT_KEYS: &[&str] = &["listen", "tls", "log", "limits", "sites", "tcp", "userlists", "run", "api", "stick_tables"];
 const STICK_KEYS: &[&str] = &["type", "len", "size", "expire", "store"];
 const API_KEYS: &[&str] = &["token"];
-const RUN_KEYS: &[&str] = &["user", "group", "chroot"];
+const RUN_KEYS: &[&str] = &["user", "group", "chroot", "pidfile", "hard_stop_after", "cpu_map"];
 const USER_KEYS: &[&str] = &["password", "insecure_password", "groups"];
 const LISTEN_KEYS: &[&str] = &["http", "https", "admin"];
-const TLS_GLOBAL_KEYS: &[&str] = &["acme_email", "acme_ca", "storage"];
+const TLS_GLOBAL_KEYS: &[&str] = &["acme_email", "acme_ca", "storage", "min_version"];
 const LOG_KEYS: &[&str] = &["access", "format", "tag", "targets"];
 const LIMITS_KEYS: &[&str] = &["max_header", "max_body", "max_connections", "max_compressions"];
 const COMPRESS_KEYS: &[&str] = &["algorithms", "types", "min_size", "level"];
@@ -592,6 +592,28 @@ fn decode_run(d: &mut Diags, node: &Node) -> Option<RunAs> {
             None => ok = false,
         }
     }
+    if let Some(e) = get(entries, "pidfile") {
+        match text(d, &e.value) {
+            Some(p) if p.starts_with('/') => r.pidfile = Some(PathBuf::from(p)),
+            Some(p) => {
+                d.err(e.value.pos, format!("pidfile должен быть абсолютным путём: \"{p}\""), None);
+                ok = false;
+            }
+            None => ok = false,
+        }
+    }
+    if let Some(e) = get(entries, "hard_stop_after") {
+        match typed(d, &e.value, value::parse_duration) {
+            Some(t) => r.hard_stop_after = t,
+            None => ok = false,
+        }
+    }
+    if let Some(e) = get(entries, "cpu_map") {
+        match typed(d, &e.value, value::parse_cpu_map) {
+            Some(m) => r.cpu_map = m,
+            None => ok = false,
+        }
+    }
     ok.then_some(r)
 }
 
@@ -747,7 +769,11 @@ fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls> {
         Some(e) => Some(typed(d, &e.value, value::parse_dir)?),
         None => None,
     };
-    Some(GlobalTls { acme_email, acme_ca, storage })
+    let min_version = match get(entries, "min_version") {
+        Some(e) => typed(d, &e.value, value::parse_min_tls_version)?,
+        None => MinTlsVersion::default(),
+    };
+    Some(GlobalTls { acme_email, acme_ca, storage, min_version })
 }
 
 fn decode_log(d: &mut Diags, node: &Node) -> Option<LogConfig> {

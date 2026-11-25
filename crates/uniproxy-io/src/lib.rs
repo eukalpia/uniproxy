@@ -11,6 +11,7 @@
 #![cfg(unix)]
 
 mod sys;
+pub mod mem;
 pub mod inherit;
 pub mod privs;
 pub mod signal;
@@ -31,6 +32,56 @@ pub fn effective_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// CPUs the calling thread may run on, ascending. Linux only; `Unsupported` elsewhere.
+#[cfg(target_os = "linux")]
+pub fn allowed_cpus() -> std::io::Result<Vec<usize>> {
+    // SAFETY: an all-zero cpu_set_t is a valid empty set; sched_getaffinity fills it below.
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    // SAFETY: pid 0 is the calling thread; `set` is a writable cpu_set_t and its size is passed.
+    let r = unsafe { libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) };
+    if r != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut cpus = Vec::new();
+    for cpu in 0..libc::CPU_SETSIZE as usize {
+        // SAFETY: `cpu` is below CPU_SETSIZE, the capacity of `set`; the set is only read.
+        if unsafe { libc::CPU_ISSET(cpu, &set) } {
+            cpus.push(cpu);
+        }
+    }
+    Ok(cpus)
+}
+
+/// Restricts the calling thread to CPU `cpu` (Linux only). Other threads are not affected.
+#[cfg(target_os = "linux")]
+pub fn pin_current_thread(cpu: usize) -> std::io::Result<()> {
+    if cpu >= libc::CPU_SETSIZE as usize {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("CPU {cpu} is beyond CPU_SETSIZE")));
+    }
+    // SAFETY: an all-zero cpu_set_t is a valid empty set.
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    // SAFETY: `cpu` is below CPU_SETSIZE, the capacity of `set`.
+    unsafe { libc::CPU_SET(cpu, &mut set) };
+    // SAFETY: pid 0 is the calling thread; `set` is a valid cpu_set_t and its size is passed.
+    let r = unsafe { libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) };
+    if r != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// CPU affinity is only implemented on Linux.
+#[cfg(not(target_os = "linux"))]
+pub fn allowed_cpus() -> std::io::Result<Vec<usize>> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// CPU affinity is only implemented on Linux.
+#[cfg(not(target_os = "linux"))]
+pub fn pin_current_thread(_cpu: usize) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 /// Offset of local time from UTC at Unix time `secs`, in seconds (east positive), from the
 /// system time zone (TZ / /etc/localtime). 0 if it cannot be determined.
 pub fn utc_offset_secs(secs: i64) -> i32 {
@@ -41,4 +92,27 @@ pub fn utc_offset_secs(secs: i64) -> i32 {
     // SAFETY: valid pointers to a time_t and a tm we own.
     let r = unsafe { libc::localtime_r(&t, &mut tm) };
     if r.is_null() { 0 } else { tm.tm_gmtoff as i32 }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod affinity_tests {
+    use super::{allowed_cpus, pin_current_thread};
+
+    #[test]
+    fn pinned_thread_sees_only_its_cpu() {
+        let cpus = allowed_cpus().unwrap();
+        assert!(!cpus.is_empty());
+        let cpu = cpus[cpus.len() - 1];
+        std::thread::spawn(move || {
+            pin_current_thread(cpu).unwrap();
+            assert_eq!(allowed_cpus().unwrap(), vec![cpu]);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn cpu_beyond_cpu_setsize_is_an_error() {
+        assert!(pin_current_thread(1 << 20).is_err());
+    }
 }

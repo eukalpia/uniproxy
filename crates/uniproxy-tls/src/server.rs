@@ -17,18 +17,26 @@ use crate::error::Error;
 /// renegotiation), the `ring` provider, session tickets on, and the given ALPN protocols in
 /// preference order (for example `[b"h2", b"http/1.1"]`). Empty `alpn` disables ALPN.
 pub fn server_config(store: Arc<CertStore>, alpn: &[&[u8]]) -> Result<Arc<ServerConfig>, Error> {
-    server_config_with(store, alpn)
+    server_config_with(store, alpn, TLS_1_2_AND_UP)
 }
 
-/// Like [`server_config`] with any certificate resolver, e.g. [`crate::ReloadableCerts`].
+/// Protocol versions for a server that accepts TLS 1.2 and newer (the default).
+pub const TLS_1_2_AND_UP: &[&rustls::SupportedProtocolVersion] = &[&rustls::version::TLS12, &rustls::version::TLS13];
+
+/// Protocol versions for a server that accepts TLS 1.3 only (`tls.min_version: "1.3"`).
+pub const TLS_1_3_ONLY: &[&rustls::SupportedProtocolVersion] = &[&rustls::version::TLS13];
+
+/// Like [`server_config`] with any certificate resolver, e.g. [`crate::ReloadableCerts`], and
+/// the protocol versions to accept ([`TLS_1_2_AND_UP`] or [`TLS_1_3_ONLY`]).
 pub fn server_config_with(
     resolver: Arc<dyn rustls::server::ResolvesServerCert>,
     alpn: &[&[u8]],
+    versions: &[&'static rustls::SupportedProtocolVersion],
 ) -> Result<Arc<ServerConfig>, Error> {
     let store = resolver;
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut cfg = ServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])?
+        .with_protocol_versions(versions)?
         .with_no_client_auth()
         .with_cert_resolver(store);
     cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
@@ -40,12 +48,14 @@ pub fn server_config_with(
 
 /// Like [`server_config_with`], and also asks for a client certificate signed by one of the
 /// CAs in `ca_pem` (mutual TLS). `required`: a client without a valid certificate fails the
-/// handshake; otherwise it may connect without one (and then has none).
+/// handshake; otherwise it may connect without one (and then has none). `versions`: as in
+/// [`server_config_with`].
 pub fn server_config_client_auth(
     resolver: Arc<dyn rustls::server::ResolvesServerCert>,
     alpn: &[&[u8]],
     ca_pem: &[u8],
     required: bool,
+    versions: &[&'static rustls::SupportedProtocolVersion],
 ) -> Result<Arc<ServerConfig>, Error> {
     use rustls::pki_types::{CertificateDer, pem::PemObject};
     let mut roots = rustls::RootCertStore::empty();
@@ -64,7 +74,7 @@ pub fn server_config_client_auth(
     }
     let verifier = builder.build().map_err(|e| Error::Roots(e.to_string()))?;
     let mut cfg = ServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])?
+        .with_protocol_versions(versions)?
         .with_client_cert_verifier(verifier)
         .with_cert_resolver(resolver);
     cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
@@ -155,6 +165,11 @@ impl TlsStream {
     /// The client's certificate (leaf, DER), when it sent one and it was verified.
     pub fn peer_cert_der(&self) -> Option<&rustls::pki_types::CertificateDer<'static>> {
         self.eng.info().peer_cert.as_ref()
+    }
+
+    /// The protocol, cipher suite and resumption of the handshake that just completed.
+    pub fn negotiated(&self) -> Option<crate::Negotiated> {
+        self.eng.info().negotiated
     }
 
     /// Receives plaintext into `buf`'s spare space, with the same contract as

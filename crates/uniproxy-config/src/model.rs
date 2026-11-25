@@ -55,12 +55,51 @@ pub struct ApiConfig {
     pub token: Option<String>,
 }
 
-/// `run: { user, group, chroot }`. Всё необязательно.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Сколько ждать соединения после сигнала остановки, если не задано (`run.hard_stop_after`).
+pub const DEFAULT_HARD_STOP_AFTER: Duration = Duration::from_secs(30);
+
+/// `run: { user, group, chroot, pidfile, hard_stop_after, cpu_map }`. Всё необязательно.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunAs {
     pub user: Option<String>,
     pub group: Option<String>,
     pub chroot: Option<PathBuf>,
+    /// Абсолютный путь к файлу с pid мастера: пишется при старте, удаляется при выходе.
+    pub pidfile: Option<PathBuf>,
+    /// Сколько ждать завершения соединений после SIGTERM/SIGINT, прежде чем выйти. По умолчанию 30 с.
+    pub hard_stop_after: Duration,
+    /// Привязка потоков к CPU.
+    pub cpu_map: CpuMap,
+}
+
+impl Default for RunAs {
+    fn default() -> Self {
+        RunAs {
+            user: None,
+            group: None,
+            chroot: None,
+            pidfile: None,
+            hard_stop_after: DEFAULT_HARD_STOP_AFTER,
+            cpu_map: CpuMap::Off,
+        }
+    }
+}
+
+/// `run.cpu_map`: `auto` привязывает поток runtime с индексом i к i-му разрешённому процессу CPU
+/// (только Linux; в других ОС игнорируется).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CpuMap {
+    #[default]
+    Off,
+    Auto,
+}
+
+/// Наименьшая версия TLS, которую принимает сервер (`tls.min_version`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MinTlsVersion {
+    #[default]
+    Tls12,
+    Tls13,
 }
 
 /// Список пользователей.
@@ -105,6 +144,8 @@ pub struct GlobalTls {
     pub acme_ca: Option<String>,
     /// Каталог для аккаунта и сертификатов ACME. `None` — значение по умолчанию бинарника.
     pub storage: Option<std::path::PathBuf>,
+    /// Наименьшая версия TLS у сайтов и TLS-листенера. По умолчанию `1.2`.
+    pub min_version: MinTlsVersion,
 }
 
 /// Журнал доступа.

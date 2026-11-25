@@ -57,7 +57,7 @@ fn mtls_proxy(pki: &Pki, backend: SocketAddr) -> SocketAddr {
     .unwrap();
     let alpn: &[&[u8]] = &[b"http/1.1"];
     let mut tls = TlsConfigs::new(server_config(pki.store.clone(), alpn).unwrap());
-    tls.add("m.test", server_config_client_auth(pki.store.clone(), alpn, pki.ca_pem.as_bytes(), true).unwrap());
+    tls.add("m.test", server_config_client_auth(pki.store.clone(), alpn, pki.ca_pem.as_bytes(), true, uniproxy_tls::TLS_1_2_AND_UP).unwrap());
     let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = l.local_addr().unwrap();
     rt::spawn(serve_https(uniproxy_rt::LocalAccept::Own(l), Rc::new(Worker::new(Arc::new(svc), 0, None)), Arc::new(tls)));
