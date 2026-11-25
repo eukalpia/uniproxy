@@ -1,0 +1,51 @@
+//! Syslog log targets for UniProxy, modelled on HAProxy's `log` directive.
+//!
+//! The crate takes finished log messages (bytes plus level and time), renders them in the
+//! requested format, and sends them to one or more targets: UDP, TCP with octet-counting
+//! framing, unix datagram sockets, stdout/stderr, or an in-memory ring.
+//!
+//! Sending never blocks the caller. UDP and unix datagrams use non-blocking sockets. TCP
+//! and stdio hand frames to a worker thread through a bounded queue. Whenever a line
+//! cannot be taken, the target counts it as dropped, and `LogTargets::stats` reports it.
+//!
+//! ```
+//! use uniproxy_syslog::{Ident, Level, LogRecord, LogTargets, RingSet, Timestamp};
+//!
+//! let rings = RingSet::new();
+//! let ring = rings.create("events", 4096).unwrap();
+//! let mut targets = LogTargets::new(Ident {
+//!     tag: "uniproxy".into(),
+//!     hostname: Some("edge1".into()),
+//!     pid: 7,
+//!     tz_offset_secs: 0,
+//! });
+//! targets.add_line("ring@events format rfc5424 local0 info", &rings).unwrap();
+//! let rec = LogRecord {
+//!     level: Level::Info,
+//!     timestamp: Timestamp::new(1_704_164_645, 123_456),
+//!     tag: None,
+//!     message: b"ready",
+//! };
+//! assert_eq!(targets.send(&rec), 1);
+//! ```
+
+#![forbid(unsafe_code)]
+
+mod directive;
+mod error;
+mod format;
+mod ident;
+mod ring;
+mod sample;
+mod targets;
+mod transport;
+mod types;
+
+pub use directive::{DEFAULT_LEN, DEFAULT_PORT, Destination, LogDirective, MAX_LEN, MIN_LEN};
+pub use error::Error;
+pub use format::render_line;
+pub use ident::{Ident, system_hostname};
+pub use ring::{ReadItem, Ring, RingReader, RingSet, RingStats};
+pub use sample::{SampleSpec, Sampler};
+pub use targets::{DEFAULT_QUEUE_BYTES, LogRecord, LogTargets, TargetStats};
+pub use types::{Facility, Format, Level, Timestamp};

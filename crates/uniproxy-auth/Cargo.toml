@@ -1,0 +1,30 @@
+[package]
+name = "uniproxy-auth"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# sha-crypt (RustCrypto): pure-Rust SHA-256/SHA-512 crypt ($5$, $6$) with glibc-compatible
+# output, plus MCF parsing and constant-time verification. Only the verify path is used.
+sha-crypt = "0.6"
+# bcrypt (Keats/rust-bcrypt): pure-Rust $2a$/$2b$/$2y$ verification. Used only for verify.
+bcrypt = "0.19"
+# md-5 (RustCrypto): the MD5 primitive for MD5-crypt ($1$). Needed only for the opt-in
+# allow_weak_hashes import path; the MD5-crypt wrapper itself is implemented in src/hash.rs.
+md-5 = "0.10"
+# blake3 (keyed mode): PRF for the verification-cache key and for fixed-length digest
+# comparison of plaintext passwords (no length leak).
+blake3 = "1"
+# subtle (RustCrypto-adjacent, widely audited): constant-time equality.
+subtle = "2"
+# lru: the bounded LRU of verified credentials.
+lru = "0.19"
+# getrandom: OS randomness for the per-process cache key (no other source is available
+# without a dependency; std does not expose a 256-bit random key).
+getrandom = "0.3"
+
+[dev-dependencies]
+proptest = { workspace = true }
