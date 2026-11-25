@@ -61,6 +61,8 @@ pub struct Server {
     pub backup: bool,
     /// Лимит одновременных соединений (HAProxy `maxconn`); 0 — без лимита.
     pub max_connections: u32,
+    /// TLS к серверу (HAProxy `ssl`); `None` — обычный TCP.
+    pub tls: Option<crate::upstream::ServerTls>,
     active: AtomicU32,
     up: AtomicBool,
     /// Очередь пула: освобождённое место будит ожидающего.
@@ -111,13 +113,15 @@ impl Server {
 }
 
 /// Описание сервера для [`Pool::with_limits`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ServerSpec {
     pub addr: SocketAddr,
     pub weight: u16,
     pub backup: bool,
     /// `None` — без лимита.
     pub max_connections: Option<u32>,
+    /// TLS к серверу; `None` — обычный TCP.
+    pub tls: Option<crate::upstream::ServerTls>,
 }
 
 /// Почему не удалось получить сервер.
@@ -220,7 +224,7 @@ impl Pool {
     pub fn new(servers: Vec<(SocketAddr, u16, bool)>, balance: Algo) -> Arc<Pool> {
         let specs = servers
             .into_iter()
-            .map(|(addr, weight, backup)| ServerSpec { addr, weight, backup, max_connections: None })
+            .map(|(addr, weight, backup)| ServerSpec { addr, weight, backup, max_connections: None, tls: None })
             .collect();
         Pool::with_limits(specs, balance)
     }
@@ -240,6 +244,7 @@ impl Pool {
                     weight: sp.weight,
                     backup: sp.backup,
                     max_connections: sp.max_connections.unwrap_or(0),
+                    tls: sp.tls,
                     active: AtomicU32::new(0),
                     up: AtomicBool::new(true),
                     queue: queue.clone(),
@@ -277,7 +282,9 @@ pub struct Lease {
 
 impl Lease {
     fn try_new(server: Arc<Server>, index: usize) -> Option<Lease> {
-        server.try_take().then_some(Lease { server, index })
+        // `then`, not `then_some`: a Lease built eagerly and dropped on refusal would release
+        // a slot it never took (found by the cross-thread queue test under load).
+        if server.try_take() { Some(Lease { server, index }) } else { None }
     }
 
     pub fn server(&self) -> &Arc<Server> {
@@ -292,7 +299,8 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.server.active.fetch_sub(1, Ordering::AcqRel);
+        let prev = self.server.active.fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(prev > 0, "lease released on a server with no active connections");
         if self.server.max_connections != 0 {
             self.server.queue.wake_one();
         }
