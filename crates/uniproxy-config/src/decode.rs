@@ -16,7 +16,8 @@ use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 use crate::value::{self, ValueError};
 
-const ROOT_KEYS: &[&str] = &["listen", "tls", "log", "limits", "sites", "tcp", "userlists"];
+const ROOT_KEYS: &[&str] = &["listen", "tls", "log", "limits", "sites", "tcp", "userlists", "run"];
+const RUN_KEYS: &[&str] = &["user", "group", "chroot"];
 const USER_KEYS: &[&str] = &["password", "insecure_password", "groups"];
 const LISTEN_KEYS: &[&str] = &["http", "https", "admin"];
 const TLS_GLOBAL_KEYS: &[&str] = &["acme_email", "acme_ca", "storage"];
@@ -400,6 +401,10 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         Some(e) => decode_sites(d, &e.value),
         None => Vec::new(),
     };
+    let run = match get(entries, "run") {
+        Some(e) => decode_run(d, &e.value),
+        None => Some(RunAs::default()),
+    };
     let userlists = match get(entries, "userlists") {
         Some(e) => decode_userlists(d, &e.value),
         None => Vec::new(),
@@ -467,7 +472,40 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         sites,
         tcp: tcp.into_iter().map(|(t, _)| t).collect(),
         userlists,
+        run: run?,
     })
+}
+
+/// `run: { user, group, chroot }`.
+fn decode_run(d: &mut Diags, node: &Node) -> Option<RunAs> {
+    let entries = fields(d, node, RUN_KEYS)?;
+    let mut r = RunAs::default();
+    let mut ok = true;
+    for (key, slot) in [("user", &mut r.user), ("group", &mut r.group)] {
+        if let Some(e) = get(entries, key) {
+            match text(d, &e.value) {
+                Some(v) if !v.is_empty() && v.len() <= 64 && v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) => {
+                    *slot = Some(v.to_string());
+                }
+                Some(v) => {
+                    d.err(e.value.pos, format!("неверное имя: \"{v}\""), None);
+                    ok = false;
+                }
+                None => ok = false,
+            }
+        }
+    }
+    if let Some(e) = get(entries, "chroot") {
+        match text(d, &e.value) {
+            Some(p) if p.starts_with('/') => r.chroot = Some(PathBuf::from(p)),
+            Some(p) => {
+                d.err(e.value.pos, format!("chroot должен быть абсолютным путём: \"{p}\""), None);
+                ok = false;
+            }
+            None => ok = false,
+        }
+    }
+    ok.then_some(r)
 }
 
 fn valid_ident(s: &str) -> bool {
@@ -649,11 +687,14 @@ fn decode_log(d: &mut Diags, node: &Node) -> Option<LogConfig> {
         Some(e) => match text(d, &e.value) {
             Some("default") => Some(LogFormat::Default),
             Some("json") => Some(LogFormat::Json),
+            Some("httplog") => Some(LogFormat::Haproxy("httplog".into())),
+            Some("clf") => Some(LogFormat::Haproxy("clf".into())),
+            Some(custom) if custom.contains('%') => Some(LogFormat::Haproxy(custom.to_string())),
             Some(other) => {
                 d.err(
                     e.value.pos,
                     format!("недопустимое значение \"{other}\""),
-                    Some("допустимо: default, json".into()),
+                    Some("допустимо: default, json, httplog, clf или строка log-format HAProxy с %-псевдонимами".into()),
                 );
                 None
             }

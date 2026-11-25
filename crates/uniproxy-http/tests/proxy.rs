@@ -836,3 +836,67 @@ fn balance_uri_and_header_send_the_same_key_to_the_same_server() {
         assert!(no_header.len() > 1, "without the header: round-robin");
     });
 }
+
+#[test]
+fn access_log_in_haproxy_httplog_and_custom_formats() {
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("access-hl-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let backend_addr;
+    {
+        let logger = uniproxy_log::Logger::start(uniproxy_log::Sink::File(path.clone()), uniproxy_log::LogOptions::default());
+        let handle = logger.handle();
+        let (h1, h2) = (handle, logger.handle());
+        backend_addr = rt::block_on(async move {
+            let b = backend(|_| ok("hello"));
+            let mk = |format: &str, h: uniproxy_log::LogHandle| {
+                let cfg = uniproxy_config::from_yaml(
+                    &format!("log: {{ format: {format} }}\nsites:\n  a.test:\n    to: [\"{}\"]\n", b.addr),
+                    "t.yaml",
+                )
+                .unwrap();
+                let svc = uniproxy_http::HttpService::build(&cfg, opts(), |a| match a {
+                    uniproxy_config::model::Address::Ip(sa) => Ok(*sa),
+                    o => Err(format!("{o:?}")),
+                })
+                .unwrap();
+                let l = uniproxy_rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+                let p = l.local_addr().unwrap();
+                let w = std::rc::Rc::new(uniproxy_http::Worker::new(std::sync::Arc::new(svc), 0, Some(h)));
+                rt::spawn(uniproxy_http::serve_http(uniproxy_rt::LocalAccept::Own(l), w));
+                p
+            };
+            let p1 = mk("httplog", h1);
+            let p2 = mk("\"%ci %HM %HU %HV %ST %B %b %[src] %{+Q}r\"", h2);
+            client(move || {
+                one(p1, b"GET /x?y=1 HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+                one(p2, b"GET /a%0d%0a HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+            })
+            .await;
+            b.addr
+        });
+    }
+    let text = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    // httplog: "%ci:%cp [%tr] %ft %b/%s %TR/%Tw/%Tc/%Tr/%Ta %ST %B ... %{+Q}r"
+    let l = lines.iter().find(|l| l.contains("\"GET /x?y=1 HTTP/1.1\"")).expect("httplog line");
+    assert!(l.starts_with("127.0.0.1:"), "{l}");
+    assert!(l.contains(" http a.test/"), "{l}");
+    assert!(l.contains(&format!("/{backend_addr} ")), "server name: {l}");
+    assert!(l.contains(" 200 "), "{l}");
+    let custom = lines.iter().find(|l| !l.contains("[")).expect("custom line");
+    assert_eq!(custom, &"127.0.0.1 GET /a%0d%0a HTTP/1.1 200 43 a.test 127.0.0.1 \"GET /a%0d%0a HTTP/1.1\"");
+}
+
+#[test]
+fn bad_log_format_is_a_config_error() {
+    let cfg = uniproxy_config::from_yaml("log: { format: \"%[nosuchfetch]\" }\nsites:\n  a.test:\n    to: [\"127.0.0.1:1\"]\n", "t.yaml").unwrap();
+    let e = uniproxy_http::HttpService::build(&cfg, opts(), |a| match a {
+        uniproxy_config::model::Address::Ip(sa) => Ok(*sa),
+        o => Err(format!("{o:?}")),
+    })
+    .err()
+    .expect("accepted");
+    assert!(e.contains("log.format"), "{e}");
+}

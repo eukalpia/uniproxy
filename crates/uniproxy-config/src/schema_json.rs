@@ -44,6 +44,11 @@ fn schema() -> Value {
             "tls": { "$ref": "#/$defs/globalTls" },
             "log": { "$ref": "#/$defs/log" },
             "limits": { "$ref": "#/$defs/limits" },
+            "run": object(json!({
+                "user": { "type": "string", "description": "Пользователь после открытия портов (вместо root)." },
+                "group": { "type": "string", "description": "Группа; по умолчанию основная группа user." },
+                "chroot": { "type": "string", "pattern": "^/", "description": "Каталог chroot." }
+            }), &[]),
             "userlists": {
                 "type": "object",
                 "description": "Списки пользователей для http_auth(<имя>) и http-request auth.",

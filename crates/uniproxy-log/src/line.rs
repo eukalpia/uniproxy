@@ -71,6 +71,20 @@ impl<'a> LineBuf<'a> {
         }
     }
 
+    /// Appends bytes that are already escaped for a log line (log-format output). Control
+    /// bytes are still written as `#XX`, so nothing can end the line early.
+    pub fn push_logline(&mut self, bytes: &[u8]) {
+        let mut start = 0;
+        for (i, &b) in bytes.iter().enumerate() {
+            if b < 0x20 || b == 0x7f {
+                self.put(&bytes[start..i]);
+                self.put(&[b'#', HEX[usize::from(b >> 4)], HEX[usize::from(b & 15)]]);
+                start = i + 1;
+            }
+        }
+        self.put(&bytes[start..]);
+    }
+
     /// Appends a string verbatim. The caller is responsible for making sure
     /// it contains no request data; use [`push_escaped`](Self::push_escaped)
     /// or [`push_quoted`](Self::push_quoted) for that.

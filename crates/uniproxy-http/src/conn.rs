@@ -702,8 +702,8 @@ async fn handle<C: AsyncStream + 'static>(
             Step::Proxy(plan) => proxy(&client, &mut inbuf, plan, peer, w, &mut ex).await,
         };
         record_stats(w, fe_id, route, &ex, started);
-        if let (Some(log), Some((method, target))) = (&w.log, &line) {
-            write_log(w, log, peer, tls.is_some(), route, method, target, &ex, started);
+        if let (Some(log), Some(line)) = (&w.log, &line) {
+            write_log(w, log, peer, local, tls.is_some(), route, line, &ex, started);
         }
         if !keep || rt::shutdown_requested() {
             return; // graceful shutdown: no further requests on this connection
@@ -776,12 +776,159 @@ fn plain_response(status: u16, body: &str, close: bool) -> Vec<u8> {
 }
 
 /// Method and target of the raw request line (for the log; copies only when logging).
-fn request_line(data: &[u8]) -> (String, String) {
+/// Method, target and version of the request line, for the access log.
+pub(crate) struct LogLine {
+    pub method: String,
+    pub target: String,
+    pub version: String,
+}
+
+fn request_line(data: &[u8]) -> LogLine {
     let line = data.split(|&b| b == b'\r').next().unwrap_or(b"");
     let mut parts = line.splitn(3, |&b| b == b' ');
-    let method = parts.next().unwrap_or(b"-");
-    let target = parts.next().unwrap_or(b"-");
-    (String::from_utf8_lossy(method).into_owned(), String::from_utf8_lossy(target).into_owned())
+    let mut part = |d: &'static [u8]| String::from_utf8_lossy(parts.next().unwrap_or(d)).into_owned();
+    LogLine { method: part(b"-"), target: part(b"-"), version: part(b"") }
+}
+
+/// What the HAProxy log-format aliases see of one exchange.
+struct AccessInfo<'a> {
+    w: &'a Worker,
+    peer: SocketAddr,
+    local: Option<SocketAddr>,
+    tls: bool,
+    backend: &'a str,
+    server: Option<String>,
+    method: &'a str,
+    target: &'a str,
+    version: &'a str,
+    ex: &'a Exchange,
+    accept: std::time::SystemTime,
+    total_ms: i64,
+}
+
+impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
+    fn accept_date(&self) -> Option<uniproxy_rules::logfmt::LogTime> {
+        let d = self.accept.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some(uniproxy_rules::logfmt::LogTime { secs: d.as_secs() as i64, millis: d.subsec_millis() })
+    }
+    fn request_date(&self) -> Option<uniproxy_rules::logfmt::LogTime> {
+        self.accept_date()
+    }
+    fn t_handshake(&self) -> Option<i64> {
+        Some(0)
+    }
+    fn t_idle(&self) -> Option<i64> {
+        Some(0)
+    }
+    fn t_request(&self) -> Option<i64> {
+        Some(0)
+    }
+    fn t_queue(&self) -> Option<i64> {
+        self.ex.server.map(|_| 0)
+    }
+    fn t_connect(&self) -> Option<i64> {
+        match (self.ex.server, self.ex.connect) {
+            (Some(_), Some(c)) => Some(c.as_millis() as i64),
+            (Some(_), None) => Some(0), // reused connection
+            (None, _) => None,
+        }
+    }
+    fn t_response(&self) -> Option<i64> {
+        self.ex.ttfb.map(|d| d.as_millis() as i64)
+    }
+    fn t_active(&self) -> Option<i64> {
+        Some(self.total_ms)
+    }
+    fn t_total(&self) -> Option<i64> {
+        Some(self.total_ms)
+    }
+    fn t_user(&self) -> Option<i64> {
+        Some(self.total_ms)
+    }
+    fn status(&self) -> Option<u32> {
+        (self.ex.status != 0).then_some(u32::from(self.ex.status))
+    }
+    fn bytes_read(&self) -> Option<u64> {
+        Some(self.ex.bytes_out)
+    }
+    fn bytes_uploaded(&self) -> Option<u64> {
+        Some(0)
+    }
+    fn frontend_name(&self) -> Option<&[u8]> {
+        Some(if self.tls { b"https" } else { b"http" })
+    }
+    fn frontend_ssl(&self) -> bool {
+        self.tls
+    }
+    fn backend_name(&self) -> Option<&[u8]> {
+        Some(self.backend.as_bytes())
+    }
+    fn server_name(&self) -> Option<&[u8]> {
+        self.server.as_deref().map(str::as_bytes)
+    }
+    fn term_state(&self) -> Option<[u8; 2]> {
+        let t = self.ex.term.as_bytes();
+        (t.len() == 2).then(|| [t[0], t[1]])
+    }
+    fn actconn(&self) -> Option<u64> {
+        Some((live_connections() + uniproxy_core::tcp::live_connections()) as u64)
+    }
+    fn feconn(&self) -> Option<u64> {
+        Some(live_connections() as u64)
+    }
+    fn retries(&self) -> Option<u32> {
+        Some(self.ex.retries)
+    }
+    fn pid(&self) -> Option<u32> {
+        Some(std::process::id())
+    }
+    fn thread_id(&self) -> Option<u32> {
+        Some(self.w.thread_index as u32)
+    }
+    fn client_addr(&self) -> Option<SocketAddr> {
+        Some(self.peer)
+    }
+    fn frontend_addr(&self) -> Option<SocketAddr> {
+        self.local
+    }
+    fn server_addr(&self) -> Option<SocketAddr> {
+        self.ex.server
+    }
+    fn method(&self) -> Option<&[u8]> {
+        Some(self.method.as_bytes())
+    }
+    fn uri(&self) -> Option<&[u8]> {
+        Some(self.target.as_bytes())
+    }
+    fn http_version(&self) -> Option<&[u8]> {
+        // The aliases print "HTTP/" themselves.
+        let v = self.version.strip_prefix("HTTP/").unwrap_or(self.version);
+        (!v.is_empty()).then_some(v.as_bytes())
+    }
+}
+
+/// The little `%[...]` sees in an access-log line: the connection and the request line.
+struct LogCtx<'a>(&'a AccessInfo<'a>);
+
+impl uniproxy_acl::ctx::Ctx for LogCtx<'_> {
+    fn src(&self) -> Option<SocketAddr> {
+        Some(self.0.peer)
+    }
+    fn dst(&self) -> Option<SocketAddr> {
+        self.0.local
+    }
+    fn ssl_fc(&self) -> bool {
+        self.0.tls
+    }
+    fn method(&self) -> Option<&[u8]> {
+        Some(self.0.method.as_bytes())
+    }
+    fn url(&self) -> Option<&[u8]> {
+        Some(self.0.target.as_bytes())
+    }
+    fn status(&self) -> Option<u16> {
+        Some(self.0.ex.status)
+    }
 }
 
 fn status_of(resp: &[u8]) -> u16 {
@@ -793,14 +940,39 @@ pub(crate) fn write_log(
     w: &Worker,
     log: &uniproxy_log::LogHandle,
     peer: SocketAddr,
+    local: Option<SocketAddr>,
     tls: bool,
     route: Option<usize>,
-    method: &str,
-    target: &str,
+    line: &LogLine,
     ex: &Exchange,
     started: std::time::Instant,
 ) {
     let backend = route.map_or("-", |r| w.svc.route_names[r].as_str());
+    let (method, target, version) = (line.method.as_str(), line.target.as_str(), line.version.as_str());
+    if let Some(fmt) = &w.svc.log_fmt {
+        let total = rt::now().saturating_duration_since(started);
+        let info = AccessInfo {
+            w,
+            peer,
+            local,
+            tls,
+            backend,
+            server: ex.server.map(|s| s.to_string()),
+            method,
+            target,
+            version,
+            ex,
+            accept: std::time::SystemTime::now() - total,
+            total_ms: total.as_millis() as i64,
+        };
+        LOG_SCRATCH.with(|cell| {
+            let (out, scratch) = &mut *cell.borrow_mut();
+            out.clear();
+            fmt.render_log(&LogCtx(&info), &info, scratch, out);
+            log.log(|lb| lb.push_logline(out));
+        });
+        return;
+    }
     let rec = uniproxy_log::AccessRecord {
         ts: std::time::SystemTime::now(),
         client: peer,
@@ -817,8 +989,16 @@ pub(crate) fn write_log(
     };
     match w.svc.log_format {
         uniproxy_config::model::LogFormat::Json => log.log(|lb| uniproxy_log::format_json(&rec, lb)),
-        uniproxy_config::model::LogFormat::Default => log.log(|lb| uniproxy_log::format_default(&rec, lb)),
+        uniproxy_config::model::LogFormat::Default | uniproxy_config::model::LogFormat::Haproxy(_) => {
+            log.log(|lb| uniproxy_log::format_default(&rec, lb))
+        }
     }
+}
+
+thread_local! {
+    /// The line and sample scratch of the log-format access log, reused per thread.
+    static LOG_SCRATCH: std::cell::RefCell<(Vec<u8>, uniproxy_acl::conv::Scratch)> =
+        std::cell::RefCell::new((Vec::with_capacity(512), uniproxy_acl::conv::Scratch::default()));
 }
 
 /// A server connection for this request: an idle one when the request has no body

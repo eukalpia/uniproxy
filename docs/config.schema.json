@@ -676,6 +676,26 @@
     "log": {
       "$ref": "#/$defs/log"
     },
+    "run": {
+      "additionalProperties": false,
+      "properties": {
+        "chroot": {
+          "description": "Каталог chroot.",
+          "pattern": "^/",
+          "type": "string"
+        },
+        "group": {
+          "description": "Группа; по умолчанию основная группа user.",
+          "type": "string"
+        },
+        "user": {
+          "description": "Пользователь после открытия портов (вместо root).",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
     "sites": {
       "additionalProperties": {
         "$ref": "#/$defs/site"

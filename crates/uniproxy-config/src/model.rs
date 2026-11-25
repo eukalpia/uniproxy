@@ -21,6 +21,16 @@ pub struct Config {
     pub tcp: Vec<TcpListener>,
     /// Списки пользователей для `http_auth(<список>)` и `http-request auth` (HAProxy 3.4).
     pub userlists: Vec<UserlistDef>,
+    /// От чьего имени работать после открытия портов (HAProxy `user`, `group`, `chroot`).
+    pub run: RunAs,
+}
+
+/// `run: { user, group, chroot }`. Всё необязательно.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunAs {
+    pub user: Option<String>,
+    pub group: Option<String>,
+    pub chroot: Option<PathBuf>,
 }
 
 /// Список пользователей.
@@ -82,10 +92,12 @@ pub enum AccessLog {
     File(PathBuf),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogFormat {
     Default,
     Json,
+    /// Формат HAProxy `log-format` (8.2.6): `httplog`, `clf` или строка с `%`-псевдонимами.
+    Haproxy(String),
 }
 
 /// Ограничения размеров.

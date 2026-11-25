@@ -266,6 +266,8 @@ pub struct HttpService {
     /// Per site (by `SiteId::index`).
     pub(crate) rate_limits: Vec<Option<SiteLimit>>,
     pub(crate) log_format: LogFormat,
+    /// Compiled `log.format` when it is a HAProxy log-format.
+    pub(crate) log_fmt: Option<uniproxy_rules::LogFmt>,
     /// Log name per route: `host` or `host/path-prefix`.
     pub(crate) route_names: Vec<String>,
     /// Host per site (by `SiteId::index`).
@@ -446,7 +448,19 @@ impl HttpService {
             opts,
             limits,
             rate_limits,
-            log_format: config.log.format,
+            log_format: config.log.format.clone(),
+            log_fmt: match &config.log.format {
+                LogFormat::Haproxy(text) => {
+                    let text = match text.as_str() {
+                        "httplog" => uniproxy_rules::logfmt::builtin::HTTPLOG,
+                        "clf" => uniproxy_rules::logfmt::builtin::HTTPLOG_CLF,
+                        t => t,
+                    };
+                    let acls = uniproxy_acl::cond::AclSet::new();
+                    Some(uniproxy_rules::LogFmt::compile_log(text, &acls).map_err(|e| format!("log.format: {e}"))?)
+                }
+                _ => None,
+            },
             epoch: std::time::Instant::now(),
             acme: None,
             https_sites: Vec::new(),
