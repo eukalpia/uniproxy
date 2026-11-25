@@ -10,19 +10,19 @@
 
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Глобальная секция (3.x) | 319 | 0 | 4 | 7 | 41 | 267 | 3.2% |
+| Глобальная секция (3.x) | 319 | 2 | 4 | 6 | 41 | 266 | 3.6% |
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 9 | 27 | 5 | 3 | 157 | 13.9% |
-| Действия правил (4.3 / 4.4) | 82 | 25 | 18 | 3 | 10 | 26 | 51.4% |
+| Действия правил (4.3 / 4.4) | 82 | 29 | 14 | 3 | 10 | 26 | 54.2% |
 | Опции bind (5.1) | 82 | 1 | 6 | 5 | 7 | 63 | 12.0% |
-| Опции server и default-server (5.2) | 129 | 6 | 10 | 0 | 1 | 112 | 8.6% |
+| Опции server и default-server (5.2) | 129 | 7 | 10 | 0 | 1 | 111 | 9.4% |
 | Секция resolvers (5.3.2) | 7 | 0 | 2 | 0 | 0 | 5 | 14.3% |
 | Кеш (6.2) | 7 | 5 | 1 | 0 | 0 | 1 | 78.6% |
 | Флаги ACL (7.1) | 7 | 5 | 2 | 0 | 0 | 0 | 85.7% |
 | Методы сопоставления ACL, -m (7.1.x) | 11 | 11 | 0 | 0 | 0 | 0 | 100.0% |
 | Конвертеры (7.3.1) | 181 | 69 | 4 | 0 | 0 | 108 | 39.2% |
 | Выборки: внутреннее состояние (7.3.2) | 62 | 15 | 16 | 0 | 0 | 31 | 37.1% |
-| Выборки: уровень 4 (7.3.3) | 239 | 4 | 3 | 0 | 0 | 232 | 2.3% |
-| Выборки: уровень 5 (7.3.4) | 116 | 5 | 2 | 0 | 0 | 109 | 5.2% |
+| Выборки: уровень 4 (7.3.3) | 239 | 7 | 50 | 0 | 0 | 182 | 13.4% |
+| Выборки: уровень 5 (7.3.4) | 116 | 14 | 2 | 0 | 0 | 100 | 12.9% |
 | Выборки: буфер, уровень 6 (7.3.5) | 32 | 13 | 4 | 0 | 0 | 15 | 46.9% |
 | Выборки: HTTP, уровень 7 (7.3.6) | 97 | 48 | 10 | 0 | 0 | 39 | 54.6% |
 | Выборки: для разработчиков (7.3.7) | 14 | 0 | 0 | 0 | 0 | 14 | 0.0% |
@@ -31,7 +31,7 @@
 | Фильтры (9.x) | 21 | 0 | 0 | 0 | 0 | 21 | 0.0% |
 | FastCGI-приложения (10.x) | 13 | 0 | 0 | 0 | 0 | 13 | 0.0% |
 | Параметры FastCGI по умолчанию (10.2) | 19 | 0 | 0 | 0 | 0 | 19 | 0.0% |
-| Stick-таблицы (11.1) | 44 | 0 | 35 | 0 | 0 | 9 | 39.8% |
+| Stick-таблицы (11.1) | 44 | 10 | 28 | 1 | 0 | 5 | 56.8% |
 | Секция peers (11.2) | 11 | 0 | 0 | 0 | 0 | 11 | 0.0% |
 | Секция traces (12.1) | 2 | 0 | 0 | 0 | 0 | 2 | 0.0% |
 | Секция userlist (12.2) | 3 | 2 | 0 | 1 | 0 | 0 | 100.0% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 8 | 3 | 0 | 0 | 143 | 6.2% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 0 | 0 | 10 | 0.0% |
-| **Итого** | **2035** | **263** | **173** | **22** | **62** | **1515** | **18.8%** |
+| **Итого** | **2035** | **292** | **209** | **22** | **62** | **1450** | **21.2%** |
 
 ## Обозначения статусов
 
@@ -175,7 +175,7 @@
 | `max-spread-checks` | 3.x (стр. 1915) | todo |  |  |
 | `maxcompcpuusage` | 3.x (стр. 1916) | todo |  |  |
 | `maxcomprate` | 3.x (стр. 1917) | todo |  |  |
-| `maxconn` | 3.x (стр. 1918) | replaced | limits.max_connections (HTTP/HTTPS, 100000) и tcp[].max_connections; тесты http_connection_limit_closes_excess_connections, max_connections_rejects_excess | лимит на процесс по умолчанию, сверх — соединение закрывается сразу |
+| `maxconn` | 3.x (стр. 1918) | done | limits.max_connections: пауза приёма на лимите; тест http_connection_limit_holds_excess_clients_until_a_slot_frees |  |
 | `maxconnrate` | 3.x (стр. 1919) | todo |  |  |
 | `maxpipes` | 3.x (стр. 1920) | todo |  |  |
 | `maxsessrate` | 3.x (стр. 1921) | todo |  |  |
@@ -354,7 +354,7 @@
 | `close-spread-time` | 3.x (стр. 2393) | todo |  |  |
 | `http-err-codes` | 3.x (стр. 3090) | todo |  |  |
 | `http-fail-codes` | 3.x (стр. 3113) | todo |  |  |
-| `master-worker` | 3.x (стр. 3325) | todo |  |  |
+| `master-worker` | 3.x (стр. 3325) | done | мастер-процесс по умолчанию -> crates/uniproxy/src/supervisor.rs; тесты a_killed_worker_is_restarted_and_waiting_clients_are_served, sighup_reloads_without_failing_a_single_request |  |
 | `ocsp-update.timeout` | 3.x (стр. 3416) | todo |  |  |
 | `set-var-fmt` | 3.x (стр. 3561) | todo |  |  |
 | `setcap` | 3.x (стр. 3578) | n/a | нет | Linux capabilities — ОС-специфика |
@@ -457,7 +457,7 @@
 | `log-steps` | 4.1 (стр. 6618) | todo |  |  |
 | `max-keep-alive-queue` | 4.1 (стр. 6619) | todo |  |  |
 | `max-session-srv-conns` | 4.1 (стр. 6620) | todo |  |  |
-| `maxconn` | 4.1 (стр. 6621) | done | limits.max_connections и tcp[].max_connections; тест http_connection_limit_closes_excess_connections |  |
+| `maxconn` | 4.1 (стр. 6621) | done | limits.max_connections и tcp[].max_connections; тест http_connection_limit_holds_excess_clients_until_a_slot_frees |  |
 | `mode` | 4.1 (стр. 6622) | partial | две секции: sites (HTTP) и tcp (TCP) | режим задаётся секцией, а не ключом mode |
 | `monitor fail` | 4.1 (стр. 6623) | todo |  |  |
 | `monitor-uri` | 4.1 (стр. 6624) | replaced | listen.admin -> /healthz в crates/uniproxy-http/src/admin.rs | отдельный эндпоинт на admin-порту, а не на сайте |
@@ -629,12 +629,12 @@
 | `replace-uri` | 4.3: HTTP Req (стр. 16210) | done | crates/uniproxy-rules/src/eval.rs; тест replace_pathq_and_replace_uri |  |
 | `replace-value` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16211) | done | crates/uniproxy-rules/src/eval.rs; тест replace_value_works_on_each_comma_separated_value_and_keeps_separators |  |
 | `return` | 4.3: HTTP Req, HTTP Res (стр. 16212) | done | crates/uniproxy-rules/src/eval.rs; тест return_string_with_content_type_and_hdr_arguments; crates/uniproxy-http/tests/rules.rs; тест deny_and_return_answer_without_reaching_the_backend |  |
-| `sc-add-gpc` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16213) | partial | crates/uniproxy-rules/src/edits.rs (StickOp); тест gpc_and_gpt_actions_are_recorded_in_order | операция записывается в Edits и в таблицу не попадает |
-| `sc-inc-gpc` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16215) | partial | crates/uniproxy-rules/src/edits.rs (StickOp); тест gpc_and_gpt_actions_are_recorded_in_order | операция записывается в Edits и в таблицу не попадает |
-| `sc-inc-gpc0` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16216) | partial | crates/uniproxy-rules/src/edits.rs (StickOp); тест gpc_and_gpt_actions_are_recorded_in_order | операция записывается в Edits и в таблицу не попадает |
-| `sc-inc-gpc1` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16217) | partial | crates/uniproxy-rules/src/edits.rs (StickOp); тест gpc_and_gpt_actions_are_recorded_in_order | операция записывается в Edits и в таблицу не попадает |
-| `sc-set-gpt` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16218) | partial | crates/uniproxy-rules/src/edits.rs (StickOp); тест gpc_and_gpt_actions_are_recorded_in_order | операция записывается в Edits и в таблицу не попадает |
-| `sc-set-gpt0` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16219) | partial | crates/uniproxy-rules/src/edits.rs (StickOp); тест gpc_and_gpt_actions_are_recorded_in_order | операция записывается в Edits и в таблицу не попадает |
+| `sc-add-gpc` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16213) | partial | crates/uniproxy-http/src/stick.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест есть только для sc-inc-gpc0 |
+| `sc-inc-gpc` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16215) | partial | crates/uniproxy-http/src/stick.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест есть только для sc-inc-gpc0 |
+| `sc-inc-gpc0` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16216) | done | http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy |  |
+| `sc-inc-gpc1` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16217) | partial | crates/uniproxy-http/src/stick.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест есть только для sc-inc-gpc0 |
+| `sc-set-gpt` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16218) | partial | crates/uniproxy-http/src/stick.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест есть только для sc-inc-gpc0 |
+| `sc-set-gpt0` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16219) | partial | crates/uniproxy-http/src/stick.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест есть только для sc-inc-gpc0 |
 | `send-retry` | 4.3: QUIC Ini (стр. 16220) | todo |  |  |
 | `send-spoe-group` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16221) | todo |  |  |
 | `set-bandwidth-limit` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16222) | todo |  |  |
@@ -670,9 +670,9 @@
 | `strict-mode` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16253) | replaced | crates/uniproxy-h1: строгий парсер всегда включён | переключателя нет, строгость по умолчанию |
 | `switch-mode` | 4.3: TCP RqCnt (стр. 16254) | partial | crates/uniproxy-rules/src/eval.rs (TcpVerdict::SwitchHttp); тест switch_mode_http_with_and_without_proto | разбор и вердикт есть; listener вердикт не исполняет, соединение остаётся TCP |
 | `tarpit` | 4.3: HTTP Req (стр. 16255) | done | crates/uniproxy-rules/src/eval.rs; тест tarpit_responds_with_a_delay_and_500_by_default |  |
-| `track-sc0` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req, HTTP Res (стр. 16256) | partial | crates/uniproxy-rules/src/edits.rs (StickOp::Track); тест track_records_the_key_and_table_and_continues | ключ записывается в Edits; таблиц stick в правилах нет, счётчики не меняются |
-| `track-sc1` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req, HTTP Res (стр. 16257) | partial | crates/uniproxy-rules/src/edits.rs (StickOp::Track); тест track_records_the_key_and_table_and_continues | ключ записывается в Edits; таблиц stick в правилах нет, счётчики не меняются |
-| `track-sc2` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req, HTTP Res (стр. 16258) | partial | crates/uniproxy-rules/src/edits.rs (StickOp::Track); тест track_records_the_key_and_table_and_continues | ключ записывается в Edits; таблиц stick в правилах нет, счётчики не меняются |
+| `track-sc0` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req, HTTP Res (стр. 16256) | done | http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy | в tcp_request записываются, но к таблицам не применяются |
+| `track-sc1` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req, HTTP Res (стр. 16257) | done | http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy | в tcp_request записываются, но к таблицам не применяются |
+| `track-sc2` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req, HTTP Res (стр. 16258) | done | http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy | в tcp_request записываются, но к таблицам не применяются |
 | `unset-var` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16259) | done | crates/uniproxy-rules/src/eval.rs; тест unset_var_removes_the_variable_for_later_rules |  |
 | `use-service` | 4.3: TCP RqCnt, HTTP Req (стр. 16260) | partial | crates/uniproxy-rules/src/eval.rs (TcpVerdict::UseService); тест use_service_is_final_and_names_the_service | разбор (prometheus-exporter, lua.*) есть; вердикт не исполняется; метрики отдаются на admin-порту |
 | `wait-for-body` | 4.3: HTTP Req, HTTP Res (стр. 16261) | todo |  |  |
@@ -882,7 +882,7 @@
 | `send-proxy-v2-ssl-cn` | 5.2 (стр. 20895) | todo |  |  |
 | `shard` | 5.2 (стр. 20909) | todo |  |  |
 | `sigalgs` | 5.2 (стр. 20929) | todo |  |  |
-| `slowstart` | 5.2 (стр. 20939) | todo |  |  |
+| `slowstart` | 5.2 (стр. 20939) | done | to[].slowstart -> crates/uniproxy-core/src/lb.rs; тест slowstart_ramps_the_weight_after_coming_back_up |  |
 | `sni` | 5.2 (стр. 20961) | partial | backend_tls.sni -> crates/uniproxy-core/src/upstream.rs; тест https_backend_is_verified_against_the_given_ca_and_name | задаётся на маршрут, не на сервер; импортёр принимает только sni str(<имя>) |
 | `sni-auto` | 5.2 (стр. 20979) | todo |  |  |
 | `source` | 5.2 (стр. 21002) | todo |  |  |
@@ -1303,42 +1303,42 @@
 | `res.bytes_in` | 7.3.3 (стр. 26030) | todo |  |  |
 | `res.bytes_out` | 7.3.3 (стр. 26031) | todo |  |  |
 | `res.timer.data` | 7.3.3 (стр. 26032) | todo |  |  |
-| `sc0_bytes_in_rate` | 7.3.3 (стр. 26033) | todo |  |  |
-| `sc0_bytes_out_rate` | 7.3.3 (стр. 26034) | todo |  |  |
+| `sc0_bytes_in_rate` | 7.3.3 (стр. 26033) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc0_bytes_out_rate` | 7.3.3 (стр. 26034) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
 | `sc0_clr_gpc0` | 7.3.3 (стр. 26035) | todo |  |  |
 | `sc0_clr_gpc1` | 7.3.3 (стр. 26036) | todo |  |  |
-| `sc0_conn_cnt` | 7.3.3 (стр. 26037) | todo |  |  |
-| `sc0_conn_cur` | 7.3.3 (стр. 26038) | todo |  |  |
-| `sc0_conn_rate` | 7.3.3 (стр. 26039) | todo |  |  |
-| `sc0_get_gpc0` | 7.3.3 (стр. 26040) | todo |  |  |
+| `sc0_conn_cnt` | 7.3.3 (стр. 26037) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc0_conn_cur` | 7.3.3 (стр. 26038) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc0_conn_rate` | 7.3.3 (стр. 26039) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc0_get_gpc0` | 7.3.3 (стр. 26040) | done | crates/uniproxy-acl/src/fetch/stick.rs; тест stick_tables_track_and_limit_like_haproxy |  |
 | `sc0_get_gpc1` | 7.3.3 (стр. 26041) | todo |  |  |
 | `sc0_get_gpt0` | 7.3.3 (стр. 26042) | todo |  |  |
 | `sc0_glitch_cnt` | 7.3.3 (стр. 26043) | todo |  |  |
 | `sc0_glitch_rate` | 7.3.3 (стр. 26044) | todo |  |  |
 | `sc0_gpc0_rate` | 7.3.3 (стр. 26045) | todo |  |  |
 | `sc0_gpc1_rate` | 7.3.3 (стр. 26046) | todo |  |  |
-| `sc0_http_err_cnt` | 7.3.3 (стр. 26047) | todo |  |  |
-| `sc0_http_err_rate` | 7.3.3 (стр. 26048) | todo |  |  |
-| `sc0_http_fail_cnt` | 7.3.3 (стр. 26049) | todo |  |  |
-| `sc0_http_fail_rate` | 7.3.3 (стр. 26050) | todo |  |  |
-| `sc0_http_req_cnt` | 7.3.3 (стр. 26051) | todo |  |  |
-| `sc0_http_req_rate` | 7.3.3 (стр. 26052) | todo |  |  |
+| `sc0_http_err_cnt` | 7.3.3 (стр. 26047) | done | crates/uniproxy-acl/src/fetch/stick.rs; тест stick_tables_track_and_limit_like_haproxy |  |
+| `sc0_http_err_rate` | 7.3.3 (стр. 26048) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc0_http_fail_cnt` | 7.3.3 (стр. 26049) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc0_http_fail_rate` | 7.3.3 (стр. 26050) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc0_http_req_cnt` | 7.3.3 (стр. 26051) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc0_http_req_rate` | 7.3.3 (стр. 26052) | done | crates/uniproxy-acl/src/fetch/stick.rs; тест stick_tables_track_and_limit_like_haproxy |  |
 | `sc0_inc_gpc0` | 7.3.3 (стр. 26053) | todo |  |  |
 | `sc0_inc_gpc1` | 7.3.3 (стр. 26054) | todo |  |  |
 | `sc0_kbytes_in` | 7.3.3 (стр. 26055) | todo |  |  |
 | `sc0_kbytes_out` | 7.3.3 (стр. 26056) | todo |  |  |
 | `sc0_key` | 7.3.3 (стр. 26057) | todo |  |  |
-| `sc0_sess_cnt` | 7.3.3 (стр. 26058) | todo |  |  |
-| `sc0_sess_rate` | 7.3.3 (стр. 26059) | todo |  |  |
+| `sc0_sess_cnt` | 7.3.3 (стр. 26058) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc0_sess_rate` | 7.3.3 (стр. 26059) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
 | `sc0_tracked` | 7.3.3 (стр. 26060) | todo |  |  |
 | `sc0_trackers` | 7.3.3 (стр. 26061) | todo |  |  |
-| `sc1_bytes_in_rate` | 7.3.3 (стр. 26062) | todo |  |  |
-| `sc1_bytes_out_rate` | 7.3.3 (стр. 26063) | todo |  |  |
+| `sc1_bytes_in_rate` | 7.3.3 (стр. 26062) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc1_bytes_out_rate` | 7.3.3 (стр. 26063) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
 | `sc1_clr_gpc0` | 7.3.3 (стр. 26064) | todo |  |  |
 | `sc1_clr_gpc1` | 7.3.3 (стр. 26065) | todo |  |  |
-| `sc1_conn_cnt` | 7.3.3 (стр. 26066) | todo |  |  |
-| `sc1_conn_cur` | 7.3.3 (стр. 26067) | todo |  |  |
-| `sc1_conn_rate` | 7.3.3 (стр. 26068) | todo |  |  |
+| `sc1_conn_cnt` | 7.3.3 (стр. 26066) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc1_conn_cur` | 7.3.3 (стр. 26067) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc1_conn_rate` | 7.3.3 (стр. 26068) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
 | `sc1_get_gpc0` | 7.3.3 (стр. 26069) | todo |  |  |
 | `sc1_get_gpc1` | 7.3.3 (стр. 26070) | todo |  |  |
 | `sc1_get_gpt0` | 7.3.3 (стр. 26071) | todo |  |  |
@@ -1347,27 +1347,27 @@
 | `sc1_gpc0_rate` | 7.3.3 (стр. 26074) | todo |  |  |
 | `sc1_gpc1_rate` | 7.3.3 (стр. 26075) | todo |  |  |
 | `sc1_http_err_cnt` | 7.3.3 (стр. 26076) | todo |  |  |
-| `sc1_http_err_rate` | 7.3.3 (стр. 26077) | todo |  |  |
-| `sc1_http_fail_cnt` | 7.3.3 (стр. 26078) | todo |  |  |
-| `sc1_http_fail_rate` | 7.3.3 (стр. 26079) | todo |  |  |
-| `sc1_http_req_cnt` | 7.3.3 (стр. 26080) | todo |  |  |
-| `sc1_http_req_rate` | 7.3.3 (стр. 26081) | todo |  |  |
+| `sc1_http_err_rate` | 7.3.3 (стр. 26077) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc1_http_fail_cnt` | 7.3.3 (стр. 26078) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc1_http_fail_rate` | 7.3.3 (стр. 26079) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc1_http_req_cnt` | 7.3.3 (стр. 26080) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc1_http_req_rate` | 7.3.3 (стр. 26081) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
 | `sc1_inc_gpc0` | 7.3.3 (стр. 26082) | todo |  |  |
 | `sc1_inc_gpc1` | 7.3.3 (стр. 26083) | todo |  |  |
 | `sc1_kbytes_in` | 7.3.3 (стр. 26084) | todo |  |  |
 | `sc1_kbytes_out` | 7.3.3 (стр. 26085) | todo |  |  |
 | `sc1_key` | 7.3.3 (стр. 26086) | todo |  |  |
-| `sc1_sess_cnt` | 7.3.3 (стр. 26087) | todo |  |  |
-| `sc1_sess_rate` | 7.3.3 (стр. 26088) | todo |  |  |
+| `sc1_sess_cnt` | 7.3.3 (стр. 26087) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc1_sess_rate` | 7.3.3 (стр. 26088) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
 | `sc1_tracked` | 7.3.3 (стр. 26089) | todo |  |  |
 | `sc1_trackers` | 7.3.3 (стр. 26090) | todo |  |  |
-| `sc2_bytes_in_rate` | 7.3.3 (стр. 26091) | todo |  |  |
-| `sc2_bytes_out_rate` | 7.3.3 (стр. 26092) | todo |  |  |
+| `sc2_bytes_in_rate` | 7.3.3 (стр. 26091) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc2_bytes_out_rate` | 7.3.3 (стр. 26092) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
 | `sc2_clr_gpc0` | 7.3.3 (стр. 26093) | todo |  |  |
 | `sc2_clr_gpc1` | 7.3.3 (стр. 26094) | todo |  |  |
-| `sc2_conn_cnt` | 7.3.3 (стр. 26095) | todo |  |  |
-| `sc2_conn_cur` | 7.3.3 (стр. 26096) | todo |  |  |
-| `sc2_conn_rate` | 7.3.3 (стр. 26097) | todo |  |  |
+| `sc2_conn_cnt` | 7.3.3 (стр. 26095) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc2_conn_cur` | 7.3.3 (стр. 26096) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc2_conn_rate` | 7.3.3 (стр. 26097) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
 | `sc2_get_gpc0` | 7.3.3 (стр. 26098) | todo |  |  |
 | `sc2_get_gpc1` | 7.3.3 (стр. 26099) | todo |  |  |
 | `sc2_get_gpt0` | 7.3.3 (стр. 26100) | todo |  |  |
@@ -1376,28 +1376,28 @@
 | `sc2_gpc0_rate` | 7.3.3 (стр. 26103) | todo |  |  |
 | `sc2_gpc1_rate` | 7.3.3 (стр. 26104) | todo |  |  |
 | `sc2_http_err_cnt` | 7.3.3 (стр. 26105) | todo |  |  |
-| `sc2_http_err_rate` | 7.3.3 (стр. 26106) | todo |  |  |
-| `sc2_http_fail_cnt` | 7.3.3 (стр. 26107) | todo |  |  |
-| `sc2_http_fail_rate` | 7.3.3 (стр. 26108) | todo |  |  |
-| `sc2_http_req_cnt` | 7.3.3 (стр. 26109) | todo |  |  |
-| `sc2_http_req_rate` | 7.3.3 (стр. 26110) | todo |  |  |
+| `sc2_http_err_rate` | 7.3.3 (стр. 26106) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc2_http_fail_cnt` | 7.3.3 (стр. 26107) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc2_http_fail_rate` | 7.3.3 (стр. 26108) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc2_http_req_cnt` | 7.3.3 (стр. 26109) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc2_http_req_rate` | 7.3.3 (стр. 26110) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
 | `sc2_inc_gpc0` | 7.3.3 (стр. 26111) | todo |  |  |
 | `sc2_inc_gpc1` | 7.3.3 (стр. 26112) | todo |  |  |
 | `sc2_kbytes_in` | 7.3.3 (стр. 26113) | todo |  |  |
 | `sc2_kbytes_out` | 7.3.3 (стр. 26114) | todo |  |  |
 | `sc2_key` | 7.3.3 (стр. 26115) | todo |  |  |
-| `sc2_sess_cnt` | 7.3.3 (стр. 26116) | todo |  |  |
-| `sc2_sess_rate` | 7.3.3 (стр. 26117) | todo |  |  |
+| `sc2_sess_cnt` | 7.3.3 (стр. 26116) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc2_sess_rate` | 7.3.3 (стр. 26117) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
 | `sc2_tracked` | 7.3.3 (стр. 26118) | todo |  |  |
 | `sc2_trackers` | 7.3.3 (стр. 26119) | todo |  |  |
-| `sc_bytes_in_rate` | 7.3.3 (стр. 26120) | todo |  |  |
-| `sc_bytes_out_rate` | 7.3.3 (стр. 26121) | todo |  |  |
+| `sc_bytes_in_rate` | 7.3.3 (стр. 26120) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc_bytes_out_rate` | 7.3.3 (стр. 26121) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
 | `sc_clr_gpc` | 7.3.3 (стр. 26122) | todo |  |  |
 | `sc_clr_gpc0` | 7.3.3 (стр. 26123) | todo |  |  |
 | `sc_clr_gpc1` | 7.3.3 (стр. 26124) | todo |  |  |
-| `sc_conn_cnt` | 7.3.3 (стр. 26125) | todo |  |  |
-| `sc_conn_cur` | 7.3.3 (стр. 26126) | todo |  |  |
-| `sc_conn_rate` | 7.3.3 (стр. 26127) | todo |  |  |
+| `sc_conn_cnt` | 7.3.3 (стр. 26125) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc_conn_cur` | 7.3.3 (стр. 26126) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc_conn_rate` | 7.3.3 (стр. 26127) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
 | `sc_get_gpc` | 7.3.3 (стр. 26128) | todo |  |  |
 | `sc_get_gpc0` | 7.3.3 (стр. 26129) | todo |  |  |
 | `sc_get_gpc1` | 7.3.3 (стр. 26130) | todo |  |  |
@@ -1409,19 +1409,19 @@
 | `sc_gpc1_rate` | 7.3.3 (стр. 26136) | todo |  |  |
 | `sc_gpc_rate` | 7.3.3 (стр. 26137) | todo |  |  |
 | `sc_http_err_cnt` | 7.3.3 (стр. 26138) | todo |  |  |
-| `sc_http_err_rate` | 7.3.3 (стр. 26139) | todo |  |  |
-| `sc_http_fail_cnt` | 7.3.3 (стр. 26140) | todo |  |  |
-| `sc_http_fail_rate` | 7.3.3 (стр. 26141) | todo |  |  |
-| `sc_http_req_cnt` | 7.3.3 (стр. 26142) | todo |  |  |
-| `sc_http_req_rate` | 7.3.3 (стр. 26143) | todo |  |  |
+| `sc_http_err_rate` | 7.3.3 (стр. 26139) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc_http_fail_cnt` | 7.3.3 (стр. 26140) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc_http_fail_rate` | 7.3.3 (стр. 26141) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc_http_req_cnt` | 7.3.3 (стр. 26142) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc_http_req_rate` | 7.3.3 (стр. 26143) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
 | `sc_inc_gpc` | 7.3.3 (стр. 26144) | todo |  |  |
 | `sc_inc_gpc0` | 7.3.3 (стр. 26145) | todo |  |  |
 | `sc_inc_gpc1` | 7.3.3 (стр. 26146) | todo |  |  |
 | `sc_kbytes_in` | 7.3.3 (стр. 26147) | todo |  |  |
 | `sc_kbytes_out` | 7.3.3 (стр. 26148) | todo |  |  |
 | `sc_key` | 7.3.3 (стр. 26149) | todo |  |  |
-| `sc_sess_cnt` | 7.3.3 (стр. 26150) | todo |  |  |
-| `sc_sess_rate` | 7.3.3 (стр. 26151) | todo |  |  |
+| `sc_sess_cnt` | 7.3.3 (стр. 26150) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
+| `sc_sess_rate` | 7.3.3 (стр. 26151) | partial | crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0 |
 | `sc_tracked` | 7.3.3 (стр. 26152) | todo |  |  |
 | `sc_trackers` | 7.3.3 (стр. 26153) | todo |  |  |
 | `so_id` | 7.3.3 (стр. 26154) | todo |  |  |
@@ -1514,20 +1514,20 @@
 | `ssl_c_chain_der` | 7.3.4 (стр. 27472) | todo |  |  |
 | `ssl_c_der` | 7.3.4 (стр. 27473) | partial | crates/uniproxy-acl/src/fetch/conn.rs (ssl_c_der); тестов нет | DER клиентского сертификата из рукопожатия; тестом не покрыт |
 | `ssl_c_err` | 7.3.4 (стр. 27474) | todo |  |  |
-| `ssl_c_i_dn` | 7.3.4 (стр. 27475) | todo |  |  |
-| `ssl_c_key_alg` | 7.3.4 (стр. 27476) | todo |  |  |
-| `ssl_c_notafter` | 7.3.4 (стр. 27477) | todo |  |  |
-| `ssl_c_notbefore` | 7.3.4 (стр. 27478) | todo |  |  |
+| `ssl_c_i_dn` | 7.3.4 (стр. 27475) | done | crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values |  |
+| `ssl_c_key_alg` | 7.3.4 (стр. 27476) | done | crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values |  |
+| `ssl_c_notafter` | 7.3.4 (стр. 27477) | done | crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values |  |
+| `ssl_c_notbefore` | 7.3.4 (стр. 27478) | done | crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values |  |
 | `ssl_c_policies` | 7.3.4 (стр. 27479) | todo |  |  |
 | `ssl_c_r_dn` | 7.3.4 (стр. 27480) | todo |  |  |
-| `ssl_c_s_dn` | 7.3.4 (стр. 27481) | todo |  |  |
+| `ssl_c_s_dn` | 7.3.4 (стр. 27481) | done | crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values |  |
 | `ssl_c_san` | 7.3.4 (стр. 27482) | todo |  |  |
-| `ssl_c_serial` | 7.3.4 (стр. 27483) | todo |  |  |
-| `ssl_c_sha1` | 7.3.4 (стр. 27484) | todo |  |  |
-| `ssl_c_sig_alg` | 7.3.4 (стр. 27485) | todo |  |  |
+| `ssl_c_serial` | 7.3.4 (стр. 27483) | done | crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values |  |
+| `ssl_c_sha1` | 7.3.4 (стр. 27484) | done | crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values |  |
+| `ssl_c_sig_alg` | 7.3.4 (стр. 27485) | done | crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values |  |
 | `ssl_c_used` | 7.3.4 (стр. 27486) | done | crates/uniproxy-acl/src/fetch/conn.rs (ssl_c_used); тест client_certificates_are_required_only_for_the_site_that_asks |  |
 | `ssl_c_verify` | 7.3.4 (стр. 27487) | partial | crates/uniproxy-acl/src/fetch/conn.rs (всегда 0 на TLS-соединении); тестов нет | константа 0: неверный сертификат срывает рукопожатие и до правил не доходит; crt-ignore-err не поддерживается |
-| `ssl_c_version` | 7.3.4 (стр. 27488) | todo |  |  |
+| `ssl_c_version` | 7.3.4 (стр. 27488) | done | crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values |  |
 | `ssl_f_der` | 7.3.4 (стр. 27489) | todo |  |  |
 | `ssl_f_i_dn` | 7.3.4 (стр. 27490) | todo |  |  |
 | `ssl_f_key_alg` | 7.3.4 (стр. 27491) | todo |  |  |
@@ -1935,44 +1935,44 @@
 
 | Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
 |---|---|---|---|---|
-| `stick-table` | 11.1 (стр. 33231) | todo |  |  |
-| `table` | 11.1 (стр. 33237) | todo |  |  |
-| `type` | 11.1 (стр. 33242) | todo |  |  |
-| `ip` | 11.1 (стр. 33246) | partial | crates/uniproxy-stick/src/key.rs (ключ IPv4/IPv6); тест ipv4_key_is_four_bytes_and_ipv6_table_maps_it | модель и тесты; правила её ещё не используют |
+| `stick-table` | 11.1 (стр. 33231) | done | stick_tables: -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy |  |
+| `table` | 11.1 (стр. 33237) | replaced | stick_tables: -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy | таблицы задаются в stick_tables, а не секцией backend |
+| `type` | 11.1 (стр. 33242) | done | stick_tables: -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy |  |
+| `ip` | 11.1 (стр. 33246) | done | stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy |  |
 | `ipv4` | 11.1 (стр. 33253) | partial | crates/uniproxy-stick/src/key.rs (ключ IPv4); тест ipv4_key_is_four_bytes_and_ipv6_table_maps_it | модель и тесты; правила её ещё не используют |
 | `ipv6` | 11.1 (стр. 33258) | partial | crates/uniproxy-stick/src/key.rs (ключ IPv6); тест ipv4_key_is_four_bytes_and_ipv6_table_maps_it | модель и тесты; правила её ещё не используют |
 | `integer` | 11.1 (стр. 33263) | partial | crates/uniproxy-stick/src/key.rs (целый ключ); тест integer_keys_are_exact | модель и тесты; правила её ещё не используют |
 | `string` | 11.1 (стр. 33267) | partial | crates/uniproxy-stick/src/key.rs (строковый ключ); тест string_keys_stop_at_nul_and_truncate_to_len_minus_one | модель и тесты; правила её ещё не используют |
 | `binary` | 11.1 (стр. 33277) | partial | crates/uniproxy-stick/src/key.rs (двоичный ключ); тест binary_keys_pad_short_input_and_cut_long_input | модель и тесты; правила её ещё не используют |
-| `size` | 11.1 (стр. 33287) | partial | crates/uniproxy-stick/src/table.rs (max_entries); тест max_entries_bounds_memory_under_million_key_flood | модель и тесты; правила её ещё не используют |
-| `expire` | 11.1 (стр. 33295) | partial | crates/uniproxy-stick/src/schema.rs (expire); тест touch_refreshes_expiry_and_purge_removes_idle_entries | модель и тесты; правила её ещё не используют |
+| `size` | 11.1 (стр. 33287) | done | stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy |  |
+| `expire` | 11.1 (стр. 33295) | done | stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy |  |
 | `brates-factor` | 11.1 (стр. 33308) | todo |  |  |
 | `nopurge` | 11.1 (стр. 33316) | partial | crates/uniproxy-stick/src/schema.rs (nopurge); тестов поведения нет | модель и тесты; правила её ещё не используют |
 | `recv-only` | 11.1 (стр. 33328) | todo |  |  |
 | `peers` | 11.1 (стр. 33340) | todo |  |  |
 | `srvkey` | 11.1 (стр. 33348) | todo |  |  |
-| `store` | 11.1 (стр. 33359) | todo |  |  |
+| `store` | 11.1 (стр. 33359) | done | stick_tables: -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy |  |
 | `write-to` | 11.1 (стр. 33376) | todo |  |  |
 | `bytes_in_cnt` | 11.1 (стр. 33402) | partial | crates/uniproxy-stick/src/data.rs (BytesInCnt, BytesOutCnt); тест byte_counters_are_64_bit_and_rates_count_bytes | модель и тесты; правила её ещё не используют |
 | `bytes_in_rate` | 11.1 (стр. 33410) | partial | crates/uniproxy-stick/src/table.rs (bytes_in_rate); тест steady_100_per_second_reads_100 | модель и тесты; правила её ещё не используют |
 | `bytes_out_cnt` | 11.1 (стр. 33423) | partial | crates/uniproxy-stick/src/data.rs (BytesInCnt, BytesOutCnt); тест byte_counters_are_64_bit_and_rates_count_bytes | модель и тесты; правила её ещё не используют |
 | `bytes_out_rate` | 11.1 (стр. 33431) | partial | crates/uniproxy-stick/src/table.rs (bytes_out_rate); тест steady_100_per_second_reads_100 | модель и тесты; правила её ещё не используют |
 | `conn_cnt` | 11.1 (стр. 33444) | partial | crates/uniproxy-stick/src/data.rs (ConnCnt); тест conn_counters_and_rate_on_a_fresh_entry | модель и тесты; правила её ещё не используют |
-| `conn_cur` | 11.1 (стр. 33450) | partial | crates/uniproxy-stick/src/table.rs (ConnGuard); тест conn_guard_counts_across_threads | модель и тесты; правила её ещё не используют |
+| `conn_cur` | 11.1 (стр. 33450) | done | stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy |  |
 | `conn_rate` | 11.1 (стр. 33462) | partial | crates/uniproxy-stick/src/table.rs (conn_rate); тест steady_100_per_second_reads_100 | модель и тесты; правила её ещё не используют |
 | `glitch_cnt` | 11.1 (стр. 33471) | partial | crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together | модель и тесты; правила её ещё не используют |
 | `glitch_rate` | 11.1 (стр. 33480) | partial | crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together | модель и тесты; правила её ещё не используют |
 | `gpc` | 11.1 (стр. 33489) | partial | crates/uniproxy-stick/src/data.rs (Gpc1, Gpc1Rate, Gpc, GpcRate); тест gpc_actions_increment_counter_and_rate_then_clear_counter | модель и тесты; правила её ещё не используют |
 | `gpc_rate` | 11.1 (стр. 33506) | partial | crates/uniproxy-stick/src/data.rs (Gpc1, Gpc1Rate, Gpc, GpcRate); тест gpc_actions_increment_counter_and_rate_then_clear_counter | модель и тесты; правила её ещё не используют |
-| `gpc0` | 11.1 (стр. 33527) | partial | crates/uniproxy-stick/src/table.rs (Entry::gpc0_add); тест gpc0_is_shared_and_atomic | модель и тесты; правила её ещё не используют |
+| `gpc0` | 11.1 (стр. 33527) | done | stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy |  |
 | `gpc0_rate` | 11.1 (стр. 33534) | partial | crates/uniproxy-stick/src/freq.rs; тест steady_100_per_second_reads_100 | модель и тесты; правила её ещё не используют |
 | `gpc1` | 11.1 (стр. 33543) | partial | crates/uniproxy-stick/src/data.rs (Gpc1, Gpc1Rate, Gpc, GpcRate); тест gpc_actions_increment_counter_and_rate_then_clear_counter | модель и тесты; правила её ещё не используют |
 | `gpc1_rate` | 11.1 (стр. 33550) | partial | crates/uniproxy-stick/src/data.rs (Gpc1, Gpc1Rate, Gpc, GpcRate); тест gpc_actions_increment_counter_and_rate_then_clear_counter | модель и тесты; правила её ещё не используют |
 | `gpt` | 11.1 (стр. 33559) | partial | crates/uniproxy-stick/src/data.rs (Gpt, Gpt0); тест gpt0_is_set_and_read | модель и тесты; правила её ещё не используют |
 | `gpt0` | 11.1 (стр. 33577) | partial | crates/uniproxy-stick/src/data.rs (Gpt, Gpt0); тест gpt0_is_set_and_read | модель и тесты; правила её ещё не используют |
 | `http_req_cnt` | 11.1 (стр. 33584) | partial | crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together | модель и тесты; правила её ещё не используют |
-| `http_req_rate` | 11.1 (стр. 33591) | partial | crates/uniproxy-stick/src/table.rs (req_rate); тест steady_100_per_second_reads_100 | модель и тесты; правила её ещё не используют |
-| `http_err_cnt` | 11.1 (стр. 33601) | partial | crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together | модель и тесты; правила её ещё не используют |
+| `http_req_rate` | 11.1 (стр. 33591) | done | stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy |  |
+| `http_err_cnt` | 11.1 (стр. 33601) | done | stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy |  |
 | `http_err_rate` | 11.1 (стр. 33610) | partial | crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together | модель и тесты; правила её ещё не используют |
 | `http_fail_cnt` | 11.1 (стр. 33618) | partial | crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together | модель и тесты; правила её ещё не используют |
 | `http_fail_rate` | 11.1 (стр. 33626) | partial | crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together | модель и тесты; правила её ещё не используют |

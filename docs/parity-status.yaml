@@ -38,9 +38,8 @@
   ours: "log.access -> crates/uniproxy-log; тест access_log_records_each_request_and_escapes_paths"
   note: "только stdout, stderr или файл; syslog нет; формат: default, json, httplog, clf или строка log-format"
 "global/maxconn":
-  status: replaced
-  ours: "limits.max_connections (HTTP/HTTPS, 100000) и tcp[].max_connections; тесты http_connection_limit_closes_excess_connections, max_connections_rejects_excess"
-  note: "лимит на процесс по умолчанию, сверх — соединение закрывается сразу"
+  status: done
+  ours: "limits.max_connections: пауза приёма на лимите; тест http_connection_limit_holds_excess_clients_until_a_slot_frees"
 "global/acceptable-http-request-violations":
   status: replaced
   ours: "crates/uniproxy-h1: строгий парсер; тест smuggling_attempts_are_rejected_before_reaching_the_backend"
@@ -345,7 +344,7 @@
   note: "для HTTP не настраивается; повторы только при сбое соединения"
 "proxy/maxconn":
   status: done
-  ours: "limits.max_connections и tcp[].max_connections; тест http_connection_limit_closes_excess_connections"
+  ours: "limits.max_connections и tcp[].max_connections; тест http_connection_limit_holds_excess_clients_until_a_slot_frees"
 "proxy/rate-limit sessions":
   status: partial
   ours: "sites[].rate_limit -> crates/uniproxy-stick/src/limit.rs; тест rate_limit_answers_429_with_retry_after"
@@ -1083,25 +1082,22 @@
 
 # ---------------------------------------------------------------- stick-table (11.1)
 "stick-table/gpc0":
-  status: partial
-  ours: "crates/uniproxy-stick/src/table.rs (Entry::gpc0_add); тест gpc0_is_shared_and_atomic"
-  note: "модель и тесты; правила её ещё не используют"
+  status: done
+  ours: "stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy"
 "stick-table/gpc0_rate":
   status: partial
   ours: "crates/uniproxy-stick/src/freq.rs; тест steady_100_per_second_reads_100"
   note: "модель и тесты; правила её ещё не используют"
 "stick-table/conn_cur":
-  status: partial
-  ours: "crates/uniproxy-stick/src/table.rs (ConnGuard); тест conn_guard_counts_across_threads"
-  note: "модель и тесты; правила её ещё не используют"
+  status: done
+  ours: "stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy"
 "stick-table/conn_rate":
   status: partial
   ours: "crates/uniproxy-stick/src/table.rs (conn_rate); тест steady_100_per_second_reads_100"
   note: "модель и тесты; правила её ещё не используют"
 "stick-table/http_req_rate":
-  status: partial
-  ours: "crates/uniproxy-stick/src/table.rs (req_rate); тест steady_100_per_second_reads_100"
-  note: "модель и тесты; правила её ещё не используют"
+  status: done
+  ours: "stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy"
 "stick-table/bytes_in_rate":
   status: partial
   ours: "crates/uniproxy-stick/src/table.rs (bytes_in_rate); тест steady_100_per_second_reads_100"
@@ -1111,9 +1107,8 @@
   ours: "crates/uniproxy-stick/src/table.rs (bytes_out_rate); тест steady_100_per_second_reads_100"
   note: "модель и тесты; правила её ещё не используют"
 "stick-table/size":
-  status: partial
-  ours: "crates/uniproxy-stick/src/table.rs (max_entries); тест max_entries_bounds_memory_under_million_key_flood"
-  note: "модель и тесты; правила её ещё не используют"
+  status: done
+  ours: "stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy"
 "stick-table/conn_cnt":
   status: partial
   ours: "crates/uniproxy-stick/src/data.rs (ConnCnt); тест conn_counters_and_rate_on_a_fresh_entry"
@@ -1147,9 +1142,8 @@
   ours: "crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together"
   note: "модель и тесты; правила её ещё не используют"
 "stick-table/http_err_cnt":
-  status: partial
-  ours: "crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together"
-  note: "модель и тесты; правила её ещё не используют"
+  status: done
+  ours: "stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy"
 "stick-table/http_err_rate":
   status: partial
   ours: "crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together"
@@ -1191,9 +1185,8 @@
   ours: "crates/uniproxy-stick/src/data.rs (ServerId); тест server_id_is_signed_and_set_by_name"
   note: "модель и тесты; правила её ещё не используют"
 "stick-table/ip":
-  status: partial
-  ours: "crates/uniproxy-stick/src/key.rs (ключ IPv4/IPv6); тест ipv4_key_is_four_bytes_and_ipv6_table_maps_it"
-  note: "модель и тесты; правила её ещё не используют"
+  status: done
+  ours: "stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy"
 "stick-table/ipv4":
   status: partial
   ours: "crates/uniproxy-stick/src/key.rs (ключ IPv4); тест ipv4_key_is_four_bytes_and_ipv6_table_maps_it"
@@ -1215,9 +1208,8 @@
   ours: "crates/uniproxy-stick/src/key.rs (строковый ключ); тест string_keys_stop_at_nul_and_truncate_to_len_minus_one"
   note: "модель и тесты; правила её ещё не используют"
 "stick-table/expire":
-  status: partial
-  ours: "crates/uniproxy-stick/src/schema.rs (expire); тест touch_refreshes_expiry_and_purge_removes_idle_entries"
-  note: "модель и тесты; правила её ещё не используют"
+  status: done
+  ours: "stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy"
 "stick-table/nopurge":
   status: partial
   ours: "crates/uniproxy-stick/src/schema.rs (nopurge); тестов поведения нет"
@@ -1763,41 +1755,40 @@
   ours: "crates/uniproxy-rules/src/eval.rs (TcpVerdict::Close); тест close_in_a_response_rule_is_final"
   note: "только в tcp-response, который конфиг не принимает; вердикт нигде не исполняется"
 "action/track-sc0":
-  status: partial
-  ours: "crates/uniproxy-rules/src/edits.rs (StickOp::Track); тест track_records_the_key_and_table_and_continues"
-  note: "ключ записывается в Edits; таблиц stick в правилах нет, счётчики не меняются"
+  status: done
+  ours: "http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
+  note: "в tcp_request записываются, но к таблицам не применяются"
 "action/track-sc1":
-  status: partial
-  ours: "crates/uniproxy-rules/src/edits.rs (StickOp::Track); тест track_records_the_key_and_table_and_continues"
-  note: "ключ записывается в Edits; таблиц stick в правилах нет, счётчики не меняются"
+  status: done
+  ours: "http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
+  note: "в tcp_request записываются, но к таблицам не применяются"
 "action/track-sc2":
-  status: partial
-  ours: "crates/uniproxy-rules/src/edits.rs (StickOp::Track); тест track_records_the_key_and_table_and_continues"
-  note: "ключ записывается в Edits; таблиц stick в правилах нет, счётчики не меняются"
+  status: done
+  ours: "http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
+  note: "в tcp_request записываются, но к таблицам не применяются"
 "action/sc-inc-gpc":
   status: partial
-  ours: "crates/uniproxy-rules/src/edits.rs (StickOp); тест gpc_and_gpt_actions_are_recorded_in_order"
-  note: "операция записывается в Edits и в таблицу не попадает"
+  ours: "crates/uniproxy-http/src/stick.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест есть только для sc-inc-gpc0"
 "action/sc-inc-gpc0":
-  status: partial
-  ours: "crates/uniproxy-rules/src/edits.rs (StickOp); тест gpc_and_gpt_actions_are_recorded_in_order"
-  note: "операция записывается в Edits и в таблицу не попадает"
+  status: done
+  ours: "http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
 "action/sc-inc-gpc1":
   status: partial
-  ours: "crates/uniproxy-rules/src/edits.rs (StickOp); тест gpc_and_gpt_actions_are_recorded_in_order"
-  note: "операция записывается в Edits и в таблицу не попадает"
+  ours: "crates/uniproxy-http/src/stick.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест есть только для sc-inc-gpc0"
 "action/sc-add-gpc":
   status: partial
-  ours: "crates/uniproxy-rules/src/edits.rs (StickOp); тест gpc_and_gpt_actions_are_recorded_in_order"
-  note: "операция записывается в Edits и в таблицу не попадает"
+  ours: "crates/uniproxy-http/src/stick.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест есть только для sc-inc-gpc0"
 "action/sc-set-gpt":
   status: partial
-  ours: "crates/uniproxy-rules/src/edits.rs (StickOp); тест gpc_and_gpt_actions_are_recorded_in_order"
-  note: "операция записывается в Edits и в таблицу не попадает"
+  ours: "crates/uniproxy-http/src/stick.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест есть только для sc-inc-gpc0"
 "action/sc-set-gpt0":
   status: partial
-  ours: "crates/uniproxy-rules/src/edits.rs (StickOp); тест gpc_and_gpt_actions_are_recorded_in_order"
-  note: "операция записывается в Edits и в таблицу не попадает"
+  ours: "crates/uniproxy-http/src/stick.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест есть только для sc-inc-gpc0"
 "action/set-src":
   status: partial
   ours: "crates/uniproxy-rules/src/edits.rs (set_src); тест set_src_and_set_dst_record_the_addresses"
@@ -1896,3 +1887,246 @@
 "fetch-l6/rdp_cookie":
   status: done
   ours: "crates/uniproxy-acl/src/rdp.rs, fetch/buffer.rs (req_rdp_cookie); тест fetch_with_a_name_matches_case_insensitively"
+"stick-table/stick-table":
+  status: done
+  ours: "stick_tables: -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
+"stick-table/table":
+  status: replaced
+  ours: "stick_tables: -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
+  note: "таблицы задаются в stick_tables, а не секцией backend"
+"stick-table/type":
+  status: done
+  ours: "stick_tables: -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
+"stick-table/store":
+  status: done
+  ours: "stick_tables: -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
+"fetch-l4/sc0_http_req_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
+"fetch-l4/sc0_http_err_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
+"fetch-l4/sc0_get_gpc0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
+"fetch-l4/sc_conn_cur":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc1_conn_cur":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc2_conn_cur":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc0_conn_cur":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc_conn_cnt":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc1_conn_cnt":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc2_conn_cnt":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc0_conn_cnt":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc_conn_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc1_conn_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc2_conn_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc0_conn_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc_http_req_cnt":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc1_http_req_cnt":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc2_http_req_cnt":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc0_http_req_cnt":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc_http_req_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc1_http_req_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc2_http_req_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc_http_err_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc1_http_err_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc2_http_err_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc0_http_err_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc_http_fail_cnt":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc1_http_fail_cnt":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc2_http_fail_cnt":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc0_http_fail_cnt":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc_http_fail_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc1_http_fail_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc2_http_fail_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc0_http_fail_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc_sess_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc1_sess_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc2_sess_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc0_sess_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc_sess_cnt":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc1_sess_cnt":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc2_sess_cnt":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc0_sess_cnt":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc_bytes_in_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc1_bytes_in_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc2_bytes_in_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc0_bytes_in_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc_bytes_out_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc1_bytes_out_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc2_bytes_out_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l4/sc0_bytes_out_rate":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs (сгенерированные sc*_*); тест stick_tables_track_and_limit_like_haproxy"
+  note: "реализовано; сквозной тест только для sc0_http_req_rate, sc0_http_err_cnt, sc0_get_gpc0"
+"fetch-l5/ssl_c_s_dn":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values"
+"fetch-l5/ssl_c_i_dn":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values"
+"fetch-l5/ssl_c_serial":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values"
+"fetch-l5/ssl_c_sha1":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values"
+"fetch-l5/ssl_c_notbefore":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values"
+"fetch-l5/ssl_c_notafter":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values"
+"fetch-l5/ssl_c_version":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values"
+"fetch-l5/ssl_c_sig_alg":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values"
+"fetch-l5/ssl_c_key_alg":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values"
+"server/slowstart":
+  status: done
+  ours: "to[].slowstart -> crates/uniproxy-core/src/lb.rs; тест slowstart_ramps_the_weight_after_coming_back_up"
+"global/master-worker":
+  status: done
+  ours: "мастер-процесс по умолчанию -> crates/uniproxy/src/supervisor.rs; тесты a_killed_worker_is_restarted_and_waiting_clients_are_served, sighup_reloads_without_failing_a_single_request"
