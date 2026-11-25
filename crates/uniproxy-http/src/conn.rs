@@ -141,6 +141,8 @@ pub(crate) struct Plan {
     pub(crate) body: BodyKind,
     pub(crate) method: MethodKind,
     pub(crate) client_close: bool,
+    /// Hash of the request part a `uri` / `header:` balance uses.
+    pub(crate) hash_key: Option<u64>,
     pub(crate) expect_continue: bool,
     pub(crate) upgrade: bool,
     /// Site index (for its per-thread cache).
@@ -588,6 +590,10 @@ pub(crate) fn decide(
                 upgrade,
                 snapshot,
                 cache_site: site.index(),
+                hash_key: match &svc.routes[route.index()] {
+                    RouteRt::Proxy { hash_by: Some(h), .. } => h.key(fin_req.target, fin_req.headers),
+                    _ => None,
+                },
                 cache_ticket,
                 cache_inval,
                 compress: match &svc.routes[route.index()] {
@@ -825,12 +831,13 @@ pub(crate) async fn acquire(
     allow_idle: bool,
     connect: Duration,
     queue: Duration,
+    hash_key: Option<u64>,
     retries: u32,
     ex: &mut Exchange,
 ) -> Option<(uniproxy_core::upstream::Upstream, Lease, bool)> {
     let mut avoid = Vec::new();
     for attempt in 0..=retries {
-        let lease = match picker.pick_wait(client_ip, &avoid, queue).await {
+        let lease = match picker.pick_wait_keyed(client_ip, hash_key, &avoid, queue).await {
             Ok(l) => l,
             Err(uniproxy_core::lb::PickError::QueueTimeout) => {
                 ex.term = "sQ"; // HAProxy: server-side timeout while queued
@@ -911,7 +918,7 @@ async fn proxy<C: AsyncStream>(
     // replayable (bodiless) requests, one more try on a fresh connection is safe.
     let mut allow_idle = bodiless;
     let (server, lease, mut sbuf, resp_head_len) = loop {
-        let Some((server, lease, reused)) = acquire(picker, w, peer.ip(), allow_idle, connect, queue, 3, ex).await else {
+        let Some((server, lease, reused)) = acquire(picker, w, peer.ip(), allow_idle, connect, queue, plan.hash_key, 3, ex).await else {
             let term = if ex.term == "sQ" { "sQ" } else { "SC" };
             reply(client, ex, 503, term).await;
             return false;

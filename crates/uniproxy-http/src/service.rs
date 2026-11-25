@@ -77,6 +77,8 @@ pub(crate) enum RouteRt {
         queue: Duration,
         /// The site's compression policy, when it compresses.
         compress: Option<Arc<uniproxy_compress::Policy>>,
+        /// What `balance: uri` / `header:<name>` hashes.
+        hash_by: Option<HashBy>,
         health: Option<CheckParams>,
     },
     Redirect { to: String, code: u16 },
@@ -191,6 +193,34 @@ fn check_userlist_refs(
     }
 }
 
+/// The request part a hash balance uses.
+pub(crate) enum HashBy {
+    /// The path, without the query (HAProxy `balance uri`).
+    Uri,
+    /// The first value of this header, lowercase name (HAProxy `balance hdr(<name>)`).
+    Header(String),
+}
+
+impl HashBy {
+    /// The key for a request; `None` (header absent) falls back to round-robin.
+    pub(crate) fn key(&self, target: &[u8], headers: &[uniproxy_h1::Header<'_>]) -> Option<u64> {
+        use uniproxy_core::hashing::{HashFunc, gen_hash};
+        let bytes: &[u8] = match self {
+            HashBy::Uri => {
+                // origin-form path; absolute-form targets hash their path too.
+                let origin = match target.windows(3).position(|w| w == b"://") {
+                    Some(i) => target[i + 3..].iter().position(|&b| b == b'/').map_or(&b"/"[..], |j| &target[i + 3 + j..]),
+                    None => target,
+                };
+                origin.split(|&b| b == b'?').next().unwrap_or(origin)
+            }
+            HashBy::Header(name) => headers.iter().find(|h| h.name.eq_ignore_ascii_case(name.as_bytes()))?.value,
+        };
+        // Deterministic (not keyed): every proxy of a cluster sends a URI to the same server.
+        Some(u64::from(gen_hash(HashFunc::Wt6, true, bytes)))
+    }
+}
+
 fn policy_of(c: &uniproxy_config::model::Compress) -> uniproxy_compress::Policy {
     use uniproxy_compress::Algo;
     use uniproxy_config::model::CompressAlgo;
@@ -296,6 +326,11 @@ impl HttpService {
                     RouteRt::Proxy {
                         pool: Pool::with_limits(servers, algo),
                         queue: p.timeouts.queue,
+                        hash_by: match &p.balance {
+                            uniproxy_config::model::Balance::Uri => Some(HashBy::Uri),
+                            uniproxy_config::model::Balance::Header(h) => Some(HashBy::Header(h.to_ascii_lowercase())),
+                            _ => None,
+                        },
                         compress: router.site_config(router.site_of(id)).compress.as_ref().map(|c| Arc::new(policy_of(c))),
                         connect: p.timeouts.connect,
                         request: p.timeouts.request,

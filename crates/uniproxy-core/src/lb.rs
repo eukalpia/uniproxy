@@ -30,6 +30,9 @@ pub enum Algo {
     Source,
     /// Первый доступный сервер в порядке конфига.
     First,
+    /// Взвешенное HRW по ключу запроса, который даёт вызывающий (`uri`, `header:<имя>`).
+    /// Без ключа — round-robin, как в HAProxy.
+    Hash,
 }
 
 /// Алгоритм из конфига, который этот модуль пока не умеет (`uri`, `header:<имя>`).
@@ -48,8 +51,7 @@ impl TryFrom<&Balance> for Algo {
             Balance::Random => Ok(Algo::Random),
             Balance::Source => Ok(Algo::Source),
             Balance::First => Ok(Algo::First),
-            Balance::Uri => Err(UnsupportedBalance("uri")),
-            Balance::Header(_) => Err(UnsupportedBalance("header")),
+            Balance::Uri | Balance::Header(_) => Ok(Algo::Hash),
         }
     }
 }
@@ -384,7 +386,7 @@ impl Picker {
     /// Серверы, занятые до `max_connections`, пропускаются; если заняты все, тоже `None`
     /// (ждать места — [`Picker::pick_wait`]).
     pub fn pick(&self, client: IpAddr, avoid: &[usize]) -> Option<Lease> {
-        match self.attempt(client, avoid) {
+        match self.attempt(client, None, avoid) {
             Attempt::Got(l) => Some(l),
             Attempt::Full | Attempt::None => None,
         }
@@ -393,7 +395,18 @@ impl Picker {
     /// Как [`Picker::pick`], но если все доступные серверы заняты, ждёт в общей FIFO-очереди
     /// пула до `queue_timeout`. Ожидание отменяется вместе с future.
     pub async fn pick_wait(&self, client: IpAddr, avoid: &[usize], queue_timeout: Duration) -> Result<Lease, PickError> {
-        match self.attempt(client, avoid) {
+        self.pick_wait_keyed(client, None, avoid, queue_timeout).await
+    }
+
+    /// Как [`Picker::pick_wait`], с ключом запроса для [`Algo::Hash`] (хеш пути, заголовка).
+    pub async fn pick_wait_keyed(
+        &self,
+        client: IpAddr,
+        key: Option<u64>,
+        avoid: &[usize],
+        queue_timeout: Duration,
+    ) -> Result<Lease, PickError> {
+        match self.attempt(client, key, avoid) {
             Attempt::Got(l) => return Ok(l),
             Attempt::None => return Err(PickError::NoServer),
             Attempt::Full => {}
@@ -404,7 +417,7 @@ impl Picker {
         let wait = std::future::poll_fn(|cx| {
             // Register first, then re-check: a release between the two cannot be missed.
             queue.register(id, cx.waker(), false);
-            match self.attempt(client, avoid) {
+            match self.attempt(client, key, avoid) {
                 Attempt::Got(l) => Poll::Ready(Ok(l)),
                 Attempt::None => Poll::Ready(Err(PickError::NoServer)),
                 Attempt::Full => Poll::Pending,
@@ -418,7 +431,7 @@ impl Picker {
         r
     }
 
-    fn attempt(&self, client: IpAddr, avoid: &[usize]) -> Attempt {
+    fn attempt(&self, client: IpAddr, key: Option<u64>, avoid: &[usize]) -> Attempt {
         // A slot can be taken by another thread between the check and the CAS; re-pick then.
         for _ in 0..=self.pool.servers.len() {
             let mut elig = self.eligible.borrow_mut();
@@ -433,8 +446,12 @@ impl Picker {
                 Algo::RoundRobin => self.pick_round_robin(&tier, elig),
                 Algo::LeastConn => self.pick_least_conn(elig),
                 Algo::Random => self.pick_random(elig),
-                Algo::Source => self.pick_source(elig, client),
+                Algo::Source => self.pick_hrw(elig, client_key(client)),
                 Algo::First => elig.iter().position(|&e| e),
+                Algo::Hash => match key {
+                    Some(k) => self.pick_hrw(elig, k),
+                    None => self.pick_round_robin(&tier, elig),
+                },
             }) else {
                 return Attempt::None;
             };
@@ -559,12 +576,11 @@ impl Picker {
         last
     }
 
-    fn pick_source(&self, elig: &[bool], client: IpAddr) -> Option<usize> {
+    fn pick_hrw(&self, elig: &[bool], key: u64) -> Option<usize> {
         // Взвешенный HRW: у каждого сервера i свой u_i = U(client, i) в (0, 1);
         // score_i = -w_i / ln(u_i). Если -ln(u_i) ~ Exp(1), то P(сервер i максимален) = w_i / sum(w).
         // Сервер, которого нет в наборе, в сравнение не попадает, поэтому переезжают
         // только клиенты упавшего сервера.
-        let key = client_key(client);
         let mut best: Option<(f64, usize)> = None;
         for (i, (s, &e)) in self.pool.servers.iter().zip(elig).enumerate() {
             if !e {

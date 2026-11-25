@@ -212,3 +212,23 @@ fn limit_holds_across_threads_and_every_waiter_is_served() {
     assert!(peak.load(Ordering::Relaxed) <= 3, "limit exceeded: {}", peak.load(Ordering::Relaxed));
     assert_eq!(p.queued(), 0);
 }
+
+#[test]
+fn hash_balance_moves_only_the_keys_of_a_server_that_goes_down() {
+    let p = pool(&[None, None, None, None], Algo::Hash);
+    let pk = p.picker(0);
+    let keys: Vec<u64> = (0..2000u64).map(|i| i.wrapping_mul(0x9e37_79b9_7f4a_7c15)).collect();
+    let pick = |k: u64| rt::block_on(pk.pick_wait_keyed(ip(), Some(k), &[], Duration::from_secs(1))).unwrap().index();
+    let before: Vec<usize> = keys.iter().map(|&k| pick(k)).collect();
+    p.servers()[2].set_up(false);
+    let after: Vec<usize> = keys.iter().map(|&k| pick(k)).collect();
+    for (b, a) in before.iter().zip(&after) {
+        if *b != 2 {
+            assert_eq!(a, b, "a key of a healthy server moved");
+        } else {
+            assert_ne!(*a, 2);
+        }
+    }
+    let moved = before.iter().filter(|&&b| b == 2).count();
+    assert!((300..700).contains(&moved), "about a quarter of the keys were on server 2: {moved}");
+}

@@ -645,7 +645,7 @@ async fn proxy_stream(
         sh.flush_soon();
     };
 
-    let Some((server, lease, _reused)) = acquire(picker, w, peer.ip(), bodiless, connect, queue, 3, ex).await else {
+    let Some((server, lease, _reused)) = acquire(picker, w, peer.ip(), bodiless, connect, queue, plan.hash_key, 3, ex).await else {
         if ex.term != "sQ" {
             ex.term = "SC";
         }

@@ -808,3 +808,31 @@ fn backend_max_connections_queues_requests_and_times_out_with_503() {
         assert_eq!(statuses, vec![200, 503]);
     });
 }
+
+#[test]
+fn balance_uri_and_header_send_the_same_key_to_the_same_server() {
+    rt::block_on(async {
+        let bs: Vec<_> = (0..3).map(|i| backend(move |_| ok(&format!("b{i}")))).collect();
+        let to: Vec<String> = bs.iter().map(|b| format!("\"{}\"", b.addr)).collect();
+        let cfg = format!(
+            "sites:\n  a.test:\n    routes:\n      - path: /h/*\n        to: [{t}]\n        balance: \"header:x-tenant\"\n        health: off\n      - to: [{t}]\n        balance: uri\n        health: off\n",
+            t = to.join(", ")
+        );
+        let p = proxy(&cfg, opts());
+        let (same, spread, tenant, no_header) = client(move || {
+            let get = |path: &str, extra: &str| {
+                one(p, format!("GET {path} HTTP/1.1\r\nHost: a.test\r\n{extra}\r\n").as_bytes()).unwrap().body
+            };
+            let same: Vec<_> = (0..6).map(|i| get(&format!("/img/cat.png?v={i}"), "")).collect();
+            let spread: std::collections::HashSet<_> = (0..60).map(|i| get(&format!("/obj/{i}"), "")).collect();
+            let tenant: Vec<_> = (0..6).map(|i| get(&format!("/h/{i}"), "X-Tenant: acme\r\n")).collect();
+            let no_header: std::collections::HashSet<_> = (0..6).map(|i| get(&format!("/h/{i}"), "")).collect();
+            (same, spread, tenant, no_header)
+        })
+        .await;
+        assert!(same.windows(2).all(|w| w[0] == w[1]), "the query is not part of the uri key: {same:?}");
+        assert_eq!(spread.len(), 3, "different paths use every server");
+        assert!(tenant.windows(2).all(|w| w[0] == w[1]), "same header value, same server");
+        assert!(no_header.len() > 1, "without the header: round-robin");
+    });
+}
