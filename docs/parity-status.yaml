@@ -38,9 +38,9 @@
   ours: "log.access -> crates/uniproxy-log; тест access_log_records_each_request_and_escapes_paths"
   note: "только stdout, stderr или файл; syslog нет; формат фиксированный"
 "global/maxconn":
-  status: partial
-  ours: "tcp[].max_connections; тест max_connections_rejects_excess"
-  note: "лимит только на TCP-listener, глобального лимита процесса нет"
+  status: replaced
+  ours: "limits.max_connections (HTTP/HTTPS, 100000) и tcp[].max_connections; тесты http_connection_limit_closes_excess_connections, max_connections_rejects_excess"
+  note: "лимит на процесс по умолчанию, сверх — соединение закрывается сразу"
 "global/acceptable-http-request-violations":
   status: replaced
   ours: "crates/uniproxy-h1: строгий парсер; тест smuggling_attempts_are_rejected_before_reaching_the_backend"
@@ -241,9 +241,8 @@
   ours: "две секции: sites (HTTP) и tcp (TCP)"
   note: "режим задаётся секцией, а не ключом mode"
 "proxy/http-request":
-  status: partial
-  ours: "routes[].redirect, routes[].headers.set/remove -> crates/uniproxy-http/src/head.rs; тест redirect_route_answers_without_backend"
-  note: "правила http-request как список действий не реализованы"
+  status: done
+  ours: "sites.*.http_request и routes[].http_request -> crates/uniproxy-http/src/conn.rs (decide); тест request_edits_reach_the_backend_and_steer_routing"
 "proxy/redirect":
   status: partial
   ours: "routes[].redirect {to, code} -> crates/uniproxy-http/src/service.rs; тест redirect_route_answers_without_backend"
@@ -333,9 +332,8 @@
   ours: "tcp[].retries; тест retries_on_dead_backend; для HTTP фиксированно 3 (crates/uniproxy-http/src/conn.rs)"
   note: "для HTTP не настраивается; повторы только при сбое соединения"
 "proxy/maxconn":
-  status: partial
-  ours: "tcp[].max_connections; тест max_connections_rejects_excess"
-  note: "только для TCP-listener"
+  status: done
+  ours: "limits.max_connections и tcp[].max_connections; тест http_connection_limit_closes_excess_connections"
 "proxy/rate-limit sessions":
   status: partial
   ours: "sites[].rate_limit -> crates/uniproxy-stick/src/limit.rs; тест rate_limit_answers_429_with_retry_after"
@@ -1426,3 +1424,74 @@
 "acl-flag/--":
   status: done
   ours: "crates/uniproxy-acl/src/cond.rs; тест ignore_case_flag_and_double_dash; тест double_dash_ends_flags"
+"proxy/http-response":
+  status: done
+  ours: "http_response сайта и маршрута -> conn.rs response_rules; тест response_rules_edit_headers_status_and_can_deny"
+"proxy/compression":
+  status: done
+  ours: "sites.*.compress -> crates/uniproxy-compress, conn.rs compression; тесты negotiated_coding_is_applied_and_framing_is_chunked, h2c_responses_are_compressed_when_the_site_compresses"
+  note: "алгоритмы br/gzip/deflate, типы, min_size, level; offload и direction request не настраиваются"
+"proxy/timeout queue":
+  status: done
+  ours: "timeouts.queue (по умолчанию 5s); тест backend_max_connections_queues_requests_and_times_out_with_503"
+"server/maxconn":
+  status: done
+  ours: "to[].max_connections -> crates/uniproxy-core/src/lb.rs (CAS, общая FIFO-очередь); тесты limit_holds_across_threads_and_every_waiter_is_served, backend_max_connections_queues_requests_and_times_out_with_503"
+"server/maxqueue":
+  status: partial
+  ours: "очередь маршрута без лимита длины, ограничена timeouts.queue и limits.max_connections; тест queue_is_first_in_first_out"
+  note: "нет лимита длины очереди на сервер"
+"cache/cache":
+  status: done
+  ours: "sites.*.cache -> crates/uniproxy-cache; тест fresh_responses_are_served_from_the_cache"
+  note: "кеш на поток"
+"cache/total-max-size":
+  status: done
+  ours: "cache.size; тест a_hit_refreshes_recency_so_another_entry_is_evicted"
+  note: "байты, а не мегабайты; объём на поток"
+"cache/max-object-size":
+  status: done
+  ours: "cache.max_object (по умолчанию size/256, не больше size/2); тест cache_config_errors_are_reported"
+"cache/max-age":
+  status: done
+  ours: "cache.max_age (60s); тест fresh_responses_are_served_from_the_cache"
+"cache/process-vary":
+  status: done
+  ours: "cache.vary (по умолчанию true); тест unsafe_requests_invalidate_and_vary_keeps_codings_apart"
+"cache/max-secondary-entries":
+  status: partial
+  ours: "фиксированно 10 (crates/uniproxy-cache CacheConfig)"
+  note: "в конфиге не настраивается"
+"action/cache-use":
+  status: replaced
+  ours: "sites.*.cache включает и выдачу из кеша; тест fresh_responses_are_served_from_the_cache"
+  note: "нет отдельного правила: кеш сайта используется для всех GET/HEAD"
+"action/cache-store":
+  status: replaced
+  ours: "sites.*.cache включает и запись; тест unsafe_requests_invalidate_and_vary_keeps_codings_apart"
+  note: "нет отдельного правила"
+"userlist/userlist":
+  status: done
+  ours: "userlists: -> crates/uniproxy-auth; тест auth_rules_check_passwords_off_thread_and_groups"
+"userlist/user":
+  status: done
+  ours: "userlists.<список>.<пользователь>: хеш или {password|insecure_password, groups}; тест auth_rules_check_passwords_off_thread_and_groups"
+  note: "$6$/$5$/bcrypt; MD5 и DES отвергаются"
+"userlist/group":
+  status: replaced
+  ours: "группы задаются у пользователя (groups: [...]); тест auth_rules_check_passwords_off_thread_and_groups"
+  note: "нет отдельной строки group: членство описывается у пользователя"
+"fetch-l7/http_auth":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs + conn.rs AuthCtx (хеш вне цикла событий); тест auth_rules_check_passwords_off_thread_and_groups"
+"fetch-l7/http_auth_group":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs (each по группам); тест auth_rules_check_passwords_off_thread_and_groups"
+"resolvers/resolvers":
+  status: partial
+  ours: "crates/uniproxy-dns (sans-IO резолвер); тесты crates/uniproxy-dns/tests"
+  note: "не подключён к серверам: нет UDP в рантайме и изменяемых адресов серверов"
+"resolvers/nameserver":
+  status: partial
+  ours: "crates/uniproxy-dns ResolversConfig; тест resolv_conf_keeps_nameservers_in_order_and_ignores_the_rest"
+  note: "не подключён"

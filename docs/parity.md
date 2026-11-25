@@ -10,13 +10,13 @@
 
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Глобальная секция (3.x) | 319 | 0 | 2 | 6 | 41 | 270 | 2.5% |
-| Ключевые слова proxy (4.1 / 4.2) | 201 | 4 | 24 | 5 | 3 | 165 | 10.6% |
-| Действия правил (4.3 / 4.4) | 82 | 23 | 3 | 1 | 10 | 45 | 35.4% |
+| Глобальная секция (3.x) | 319 | 0 | 1 | 7 | 41 | 270 | 2.7% |
+| Ключевые слова proxy (4.1 / 4.2) | 201 | 9 | 22 | 5 | 3 | 162 | 12.6% |
+| Действия правил (4.3 / 4.4) | 82 | 23 | 3 | 3 | 10 | 43 | 38.2% |
 | Опции bind (5.1) | 82 | 1 | 4 | 5 | 7 | 65 | 10.7% |
-| Опции server и default-server (5.2) | 129 | 4 | 4 | 0 | 1 | 120 | 4.7% |
-| Секция resolvers (5.3.2) | 7 | 0 | 0 | 0 | 0 | 7 | 0.0% |
-| Кеш (6.2) | 7 | 0 | 0 | 0 | 0 | 7 | 0.0% |
+| Опции server и default-server (5.2) | 129 | 5 | 5 | 0 | 1 | 118 | 5.9% |
+| Секция resolvers (5.3.2) | 7 | 0 | 2 | 0 | 0 | 5 | 14.3% |
+| Кеш (6.2) | 7 | 5 | 1 | 0 | 0 | 1 | 78.6% |
 | Флаги ACL (7.1) | 7 | 5 | 2 | 0 | 0 | 0 | 85.7% |
 | Методы сопоставления ACL, -m (7.1.x) | 11 | 11 | 0 | 0 | 0 | 0 | 100.0% |
 | Конвертеры (7.3.1) | 181 | 69 | 4 | 0 | 0 | 108 | 39.2% |
@@ -24,7 +24,7 @@
 | Выборки: уровень 4 (7.3.3) | 239 | 4 | 3 | 0 | 0 | 232 | 2.3% |
 | Выборки: уровень 5 (7.3.4) | 116 | 4 | 0 | 0 | 0 | 112 | 3.4% |
 | Выборки: буфер, уровень 6 (7.3.5) | 32 | 0 | 0 | 0 | 0 | 32 | 0.0% |
-| Выборки: HTTP, уровень 7 (7.3.6) | 97 | 46 | 10 | 0 | 0 | 41 | 52.6% |
+| Выборки: HTTP, уровень 7 (7.3.6) | 97 | 48 | 10 | 0 | 0 | 39 | 54.6% |
 | Выборки: для разработчиков (7.3.7) | 14 | 0 | 0 | 0 | 0 | 14 | 0.0% |
 | Предопределённые ACL (7.4) | 23 | 11 | 8 | 0 | 0 | 4 | 65.2% |
 | Псевдонимы log-format, % (8.2.6) | 65 | 0 | 23 | 0 | 0 | 42 | 17.7% |
@@ -34,7 +34,7 @@
 | Stick-таблицы (11.1) | 44 | 0 | 8 | 0 | 0 | 36 | 9.1% |
 | Секция peers (11.2) | 11 | 0 | 0 | 0 | 0 | 11 | 0.0% |
 | Секция traces (12.1) | 2 | 0 | 0 | 0 | 0 | 2 | 0.0% |
-| Секция userlist (12.2) | 3 | 0 | 0 | 0 | 0 | 3 | 0.0% |
+| Секция userlist (12.2) | 3 | 2 | 0 | 1 | 0 | 0 | 100.0% |
 | Секция mailers (12.3) | 3 | 0 | 0 | 0 | 0 | 3 | 0.0% |
 | Секция http-errors (12.4) | 2 | 0 | 0 | 0 | 0 | 2 | 0.0% |
 | Секция ring (12.5) | 9 | 0 | 0 | 0 | 0 | 9 | 0.0% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 0 | 0 | 1 | 0 | 153 | 0.6% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 0 | 0 | 10 | 0.0% |
-| **Итого** | **2035** | **197** | **111** | **19** | **62** | **1646** | **13.8%** |
+| **Итого** | **2035** | **212** | **112** | **23** | **62** | **1626** | **14.7%** |
 
 ## Обозначения статусов
 
@@ -175,7 +175,7 @@
 | `max-spread-checks` | 3.x (стр. 1915) | todo |  |  |
 | `maxcompcpuusage` | 3.x (стр. 1916) | todo |  |  |
 | `maxcomprate` | 3.x (стр. 1917) | todo |  |  |
-| `maxconn` | 3.x (стр. 1918) | partial | tcp[].max_connections; тест max_connections_rejects_excess | лимит только на TCP-listener, глобального лимита процесса нет |
+| `maxconn` | 3.x (стр. 1918) | replaced | limits.max_connections (HTTP/HTTPS, 100000) и tcp[].max_connections; тесты http_connection_limit_closes_excess_connections, max_connections_rejects_excess | лимит на процесс по умолчанию, сверх — соединение закрывается сразу |
 | `maxconnrate` | 3.x (стр. 1919) | todo |  |  |
 | `maxpipes` | 3.x (стр. 1920) | todo |  |  |
 | `maxsessrate` | 3.x (стр. 1921) | todo |  |  |
@@ -398,7 +398,7 @@
 | `clitcpka-cnt` | 4.1 (стр. 6558) | todo |  |  |
 | `clitcpka-idle` | 4.1 (стр. 6559) | todo |  |  |
 | `clitcpka-intvl` | 4.1 (стр. 6560) | todo |  |  |
-| `compression` | 4.1 (стр. 6561) | todo |  |  |
+| `compression` | 4.1 (стр. 6561) | done | sites.*.compress -> crates/uniproxy-compress, conn.rs compression; тесты negotiated_coding_is_applied_and_framing_is_chunked, h2c_responses_are_compressed_when_the_site_compresses | алгоритмы br/gzip/deflate, типы, min_size, level; offload и direction request не настраиваются |
 | `cookie` | 4.1 (стр. 6562) | todo |  |  |
 | `crt` | 4.1 (стр. 6563) | todo |  |  |
 | `declare capture` | 4.1 (стр. 6564) | todo |  |  |
@@ -443,8 +443,8 @@
 | `http-check set-var` | 4.1 (стр. 6604) | todo |  |  |
 | `http-check unset-var` | 4.1 (стр. 6605) | todo |  |  |
 | `http-error` | 4.1 (стр. 6606) | todo |  |  |
-| `http-request` | 4.1 (стр. 6607) | partial | routes[].redirect, routes[].headers.set/remove -> crates/uniproxy-http/src/head.rs; тест redirect_route_answers_without_backend | правила http-request как список действий не реализованы |
-| `http-response` | 4.1 (стр. 6608) | todo |  |  |
+| `http-request` | 4.1 (стр. 6607) | done | sites.*.http_request и routes[].http_request -> crates/uniproxy-http/src/conn.rs (decide); тест request_edits_reach_the_backend_and_steer_routing |  |
+| `http-response` | 4.1 (стр. 6608) | done | http_response сайта и маршрута -> conn.rs response_rules; тест response_rules_edit_headers_status_and_can_deny |  |
 | `http-reuse` | 4.1 (стр. 6609) | partial | crates/uniproxy-http/src/pool.rs: повторное использование для запросов без тела; тест get_with_keepalive_reuses_one_backend_connection | режим фиксированный, настройки нет |
 | `http-send-name-header` | 4.1 (стр. 6610) | todo |  |  |
 | `id` | 4.1 (стр. 6611) | todo |  |  |
@@ -457,7 +457,7 @@
 | `log-steps` | 4.1 (стр. 6618) | todo |  |  |
 | `max-keep-alive-queue` | 4.1 (стр. 6619) | todo |  |  |
 | `max-session-srv-conns` | 4.1 (стр. 6620) | todo |  |  |
-| `maxconn` | 4.1 (стр. 6621) | partial | tcp[].max_connections; тест max_connections_rejects_excess | только для TCP-listener |
+| `maxconn` | 4.1 (стр. 6621) | done | limits.max_connections и tcp[].max_connections; тест http_connection_limit_closes_excess_connections |  |
 | `mode` | 4.1 (стр. 6622) | partial | две секции: sites (HTTP) и tcp (TCP) | режим задаётся секцией, а не ключом mode |
 | `monitor fail` | 4.1 (стр. 6623) | todo |  |  |
 | `monitor-uri` | 4.1 (стр. 6624) | replaced | listen.admin -> /healthz в crates/uniproxy-http/src/admin.rs | отдельный эндпоинт на admin-порту, а не на сайте |
@@ -569,7 +569,7 @@
 | `timeout connect` | 4.1 (стр. 6734) | partial | routes[].timeouts.connect, tcp[].timeouts.connect; тест retries_on_dead_backend | есть для HTTP и TCP; отдельной проверки на HTTP-маршруте нет |
 | `timeout http-keep-alive` | 4.1 (стр. 6735) | partial | HttpOptions.keepalive_timeout = 60 с; тест idle_keepalive_client_is_closed_silently | фиксированные 60 с, не настраивается |
 | `timeout http-request` | 4.1 (стр. 6736) | partial | HttpOptions.head_timeout = 10 с; тест oversized_head_is_431_and_slow_head_is_408 | фиксированные 10 с, не настраивается |
-| `timeout queue` | 4.1 (стр. 6737) | todo |  |  |
+| `timeout queue` | 4.1 (стр. 6737) | done | timeouts.queue (по умолчанию 5s); тест backend_max_connections_queues_requests_and_times_out_with_503 |  |
 | `timeout server` | 4.1 (стр. 6738) | partial | routes[].timeouts.request (чтение заголовков ответа) и idle; crates/uniproxy-http/src/conn.rs | не отдельный server-таймаут на тело; тестов нет |
 | `timeout server-fin` | 4.1 (стр. 6739) | todo |  |  |
 | `timeout tarpit` | 4.1 (стр. 6740) | todo |  |  |
@@ -602,8 +602,8 @@
 | `allow` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16183) | done | crates/uniproxy-rules/src/eval.rs; тест allow_stops_evaluation_of_the_remaining_rules |  |
 | `attach-srv` | 4.3: TCP RqSes (стр. 16184) | todo |  |  |
 | `auth` | 4.3: HTTP Req (стр. 16185) | done | crates/uniproxy-rules/src/eval.rs; тест auth_challenges_with_basic_realm |  |
-| `cache-store` | 4.3: HTTP Res (стр. 16186) | todo |  |  |
-| `cache-use` | 4.3: HTTP Req (стр. 16187) | todo |  |  |
+| `cache-store` | 4.3: HTTP Res (стр. 16186) | replaced | sites.*.cache включает и запись; тест unsafe_requests_invalidate_and_vary_keeps_codings_apart | нет отдельного правила |
+| `cache-use` | 4.3: HTTP Req (стр. 16187) | replaced | sites.*.cache включает и выдачу из кеша; тест fresh_responses_are_served_from_the_cache | нет отдельного правила: кеш сайта используется для всех GET/HEAD |
 | `capture` | 4.3: TCP RqCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16188) | partial | crates/uniproxy-rules/src/eval.rs; тест capture_stores_at_most_len_bytes | значения сохраняются в Edits::captures, но читать их нечем: fetch capture.req.* и log-format для них нет |
 | `close` | 4.3: TCP RsCnt (стр. 16189) | todo |  |  |
 | `del-acl` | 4.3: HTTP Req, HTTP Res (стр. 16190) | todo |  |  |
@@ -825,8 +825,8 @@
 | `ktls` | 5.2 (стр. 20123) | todo |  |  |
 | `log-bufsize` | 5.2 (стр. 20131) | todo |  |  |
 | `log-proto` | 5.2 (стр. 20141) | todo |  |  |
-| `maxconn` | 5.2 (стр. 20149) | todo |  |  |
-| `maxqueue` | 5.2 (стр. 20167) | todo |  |  |
+| `maxconn` | 5.2 (стр. 20149) | done | to[].max_connections -> crates/uniproxy-core/src/lb.rs (CAS, общая FIFO-очередь); тесты limit_holds_across_threads_and_every_waiter_is_served, backend_max_connections_queues_requests_and_times_out_with_503 |  |
+| `maxqueue` | 5.2 (стр. 20167) | partial | очередь маршрута без лимита длины, ограничена timeouts.queue и limits.max_connections; тест queue_is_first_in_first_out | нет лимита длины очереди на сервер |
 | `max-reuse` | 5.2 (стр. 20182) | todo |  |  |
 | `minconn` | 5.2 (стр. 20222) | todo |  |  |
 | `namespace` | 5.2 (стр. 20234) | todo |  |  |
@@ -909,9 +909,9 @@
 
 | Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
 |---|---|---|---|---|
-| `resolvers` | 5.3.2 (стр. 21338) | todo |  |  |
+| `resolvers` | 5.3.2 (стр. 21338) | partial | crates/uniproxy-dns (sans-IO резолвер); тесты crates/uniproxy-dns/tests | не подключён к серверам: нет UDP в рантайме и изменяемых адресов серверов |
 | `accepted_payload_size` | 5.3.2 (стр. 21347) | todo |  |  |
-| `nameserver` | 5.3.2 (стр. 21360) | todo |  |  |
+| `nameserver` | 5.3.2 (стр. 21360) | partial | crates/uniproxy-dns ResolversConfig; тест resolv_conf_keeps_nameservers_in_order_and_ignores_the_rest | не подключён |
 | `parse-resolv-conf` | 5.3.2 (стр. 21391) | todo |  |  |
 | `hold` | 5.3.2 (стр. 21397) | todo |  |  |
 | `resolve_retries` | 5.3.2 (стр. 21448) | todo |  |  |
@@ -923,13 +923,13 @@
 
 | Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
 |---|---|---|---|---|
-| `cache` | 6.2 (стр. 21547) | todo |  |  |
+| `cache` | 6.2 (стр. 21547) | done | sites.*.cache -> crates/uniproxy-cache; тест fresh_responses_are_served_from_the_cache | кеш на поток |
 | `early-hints` | 6.2 (стр. 21551) | todo |  |  |
-| `max-age` | 6.2 (стр. 21578) | todo |  |  |
-| `max-object-size` | 6.2 (стр. 21585) | todo |  |  |
-| `max-secondary-entries` | 6.2 (стр. 21590) | todo |  |  |
-| `process-vary` | 6.2 (стр. 21595) | todo |  |  |
-| `total-max-size` | 6.2 (стр. 21608) | todo |  |  |
+| `max-age` | 6.2 (стр. 21578) | done | cache.max_age (60s); тест fresh_responses_are_served_from_the_cache |  |
+| `max-object-size` | 6.2 (стр. 21585) | done | cache.max_object (по умолчанию size/256, не больше size/2); тест cache_config_errors_are_reported |  |
+| `max-secondary-entries` | 6.2 (стр. 21590) | partial | фиксированно 10 (crates/uniproxy-cache CacheConfig) | в конфиге не настраивается |
+| `process-vary` | 6.2 (стр. 21595) | done | cache.vary (по умолчанию true); тест unsafe_requests_invalidate_and_vary_keeps_codings_apart |  |
+| `total-max-size` | 6.2 (стр. 21608) | done | cache.size; тест a_hit_refreshes_recency_so_another_entry_is_evicted | байты, а не мегабайты; объём на поток |
 
 ## Флаги ACL (7.1)
 
@@ -1652,9 +1652,9 @@
 | `hdr_cnt` | 7.3.6 (стр. 29066) | done | crates/uniproxy-acl/src/fetch/http.rs; тест hdr_keeps_empty_comma_parts |  |
 | `hdr_ip` | 7.3.6 (стр. 29067) | todo |  |  |
 | `hdr_val` | 7.3.6 (стр. 29068) | done | crates/uniproxy-acl/src/fetch/http.rs; тест hdr_val_parses_last_or_selected_part_as_integer |  |
-| `http_auth` | 7.3.6 (стр. 29069) | todo |  |  |
+| `http_auth` | 7.3.6 (стр. 29069) | done | crates/uniproxy-acl/src/fetch/http.rs + conn.rs AuthCtx (хеш вне цикла событий); тест auth_rules_check_passwords_off_thread_and_groups |  |
 | `http_auth_bearer` | 7.3.6 (стр. 29070) | todo |  |  |
-| `http_auth_group` | 7.3.6 (стр. 29071) | todo |  |  |
+| `http_auth_group` | 7.3.6 (стр. 29071) | done | crates/uniproxy-acl/src/fetch/http.rs (each по группам); тест auth_rules_check_passwords_off_thread_and_groups |  |
 | `http_auth_pass` | 7.3.6 (стр. 29072) | done | crates/uniproxy-acl/src/fetch/http.rs; тест basic_credentials_are_decoded |  |
 | `http_auth_type` | 7.3.6 (стр. 29073) | done | crates/uniproxy-acl/src/fetch/http.rs; тест basic_credentials_are_decoded |  |
 | `http_auth_user` | 7.3.6 (стр. 29074) | done | crates/uniproxy-acl/src/fetch/http.rs; тест basic_credentials_are_decoded |  |
@@ -2013,9 +2013,9 @@
 
 | Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
 |---|---|---|---|---|
-| `userlist` | 12.2 (стр. 33922) | todo |  |  |
-| `group` | 12.2 (стр. 33926) | todo |  |  |
-| `user` | 12.2 (стр. 33931) | todo |  |  |
+| `userlist` | 12.2 (стр. 33922) | done | userlists: -> crates/uniproxy-auth; тест auth_rules_check_passwords_off_thread_and_groups |  |
+| `group` | 12.2 (стр. 33926) | replaced | группы задаются у пользователя (groups: [...]); тест auth_rules_check_passwords_off_thread_and_groups | нет отдельной строки group: членство описывается у пользователя |
+| `user` | 12.2 (стр. 33931) | done | userlists.<список>.<пользователь>: хеш или {password\|insecure_password, groups}; тест auth_rules_check_passwords_off_thread_and_groups | $6$/$5$/bcrypt; MD5 и DES отвергаются |
 
 ## Секция mailers (12.3)
 
