@@ -124,8 +124,9 @@ impl IntRange {
 const I64_MIN: i128 = i64::MIN as i128;
 const I64_MAX: i128 = i64::MAX as i128;
 
-/// Parses one integer bound. `a.b` is the two-integer form of 7.1.2, encoded as `a * 256 + b`
-/// (the form `3.1` used for SSL versions, where `3:3.1` covers 0x0300 through 0x0301).
+/// Parses one integer bound. `a.b` is the two-integer form of 7.1.2, encoded as HAProxy's
+/// `pat_parse_dotted_ver` does: `(a << 16) + b` (so `3:3.1` covers 0x30000 through 0x30001,
+/// the values `req.ssl_ver` returns for SSL 3.0 and TLS 1.0).
 pub fn parse_int_bound(text: &str) -> Result<i128, String> {
     if let Some((major, minor)) = text.split_once('.') {
         let a: u8 = major
@@ -134,7 +135,7 @@ pub fn parse_int_bound(text: &str) -> Result<i128, String> {
         let b: u8 = minor
             .parse()
             .map_err(|_| format!("'{text}' is not a valid version number"))?;
-        return Ok(i128::from(a) * 256 + i128::from(b));
+        return Ok((i128::from(a) << 16) + i128::from(b));
     }
     text.parse::<i64>()
         .map(i128::from)
@@ -164,7 +165,7 @@ pub fn parse_int_pattern(text: &str, op: Option<IntOp>) -> Result<IntRange, Stri
     // A bare bound in a decimal range is major.0.
     let bound = |t: &str| -> Result<i128, String> {
         if decimal && !t.is_empty() && !t.contains('.') {
-            Ok(parse_int_bound(t)? * 256)
+            Ok(parse_int_bound(t)? << 16)
         } else {
             parse_int_bound(t)
         }

@@ -24,4 +24,7 @@ pub mod conv;
 pub mod ctx;
 pub mod fetch;
 pub mod pattern;
+pub mod rdp;
 pub mod sample;
+pub mod tls;
+pub mod wire;

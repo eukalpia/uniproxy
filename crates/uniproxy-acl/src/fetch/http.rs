@@ -461,11 +461,18 @@ pub(super) fn http_auth<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>
 /// the user's groups is tried against the patterns (HAProxy matches group names there).
 pub(super) fn http_auth_group<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
     let list = str_at(args, 0)??;
-    ctx.http_auth(list).map(|u| Sample::Str(Cow::Borrowed(u.as_bytes())))
+    ctx.http_auth(list)
+        .map(|u| Sample::Str(Cow::Borrowed(u.as_bytes())))
 }
 
-pub(super) fn http_auth_group_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: &mut dyn FnMut(Sample<'c>) -> bool) -> bool {
-    let Some(Some(list)) = str_at(args, 0) else { return false };
+pub(super) fn http_auth_group_each<'c>(
+    ctx: &'c dyn Ctx,
+    args: &[Arg],
+    f: &mut dyn FnMut(Sample<'c>) -> bool,
+) -> bool {
+    let Some(Some(list)) = str_at(args, 0) else {
+        return false;
+    };
     ctx.http_auth_groups(list, &mut |g| f(Sample::Str(Cow::Owned(g.to_vec()))))
 }
 
@@ -498,36 +505,65 @@ fn each_value<'c>(
     f: &mut dyn FnMut(Sample<'c>) -> bool,
 ) -> bool {
     if args.len() >= 2 {
-        let one = if whole_lines { line_value(ctx, dir, args) } else { comma_part(ctx, dir, args) };
+        let one = if whole_lines {
+            line_value(ctx, dir, args)
+        } else {
+            comma_part(ctx, dir, args)
+        };
         return one.is_some_and(f);
     }
-    let Some(Some(name)) = str_at(args, 0) else { return false };
+    let Some(Some(name)) = str_at(args, 0) else {
+        return false;
+    };
     if whole_lines {
-        fields(ctx, dir, Some(name.as_bytes())).any(|(_, v)| f(Sample::Str(Cow::Borrowed(trim_ows(v)))))
+        fields(ctx, dir, Some(name.as_bytes()))
+            .any(|(_, v)| f(Sample::Str(Cow::Borrowed(trim_ows(v)))))
     } else {
         parts(ctx, dir, Some(name.as_bytes())).any(|v| f(Sample::Str(Cow::Borrowed(v))))
     }
 }
 
-pub(super) fn req_hdr_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: &mut dyn FnMut(Sample<'c>) -> bool) -> bool {
+pub(super) fn req_hdr_each<'c>(
+    ctx: &'c dyn Ctx,
+    args: &[Arg],
+    f: &mut dyn FnMut(Sample<'c>) -> bool,
+) -> bool {
     each_value(ctx, Dir::Req, args, false, f)
 }
 
-pub(super) fn req_fhdr_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: &mut dyn FnMut(Sample<'c>) -> bool) -> bool {
+pub(super) fn req_fhdr_each<'c>(
+    ctx: &'c dyn Ctx,
+    args: &[Arg],
+    f: &mut dyn FnMut(Sample<'c>) -> bool,
+) -> bool {
     each_value(ctx, Dir::Req, args, true, f)
 }
 
-pub(super) fn res_fhdr_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: &mut dyn FnMut(Sample<'c>) -> bool) -> bool {
+pub(super) fn res_fhdr_each<'c>(
+    ctx: &'c dyn Ctx,
+    args: &[Arg],
+    f: &mut dyn FnMut(Sample<'c>) -> bool,
+) -> bool {
     each_value(ctx, Dir::Res, args, true, f)
 }
 
-pub(super) fn res_hdr_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: &mut dyn FnMut(Sample<'c>) -> bool) -> bool {
+pub(super) fn res_hdr_each<'c>(
+    ctx: &'c dyn Ctx,
+    args: &[Arg],
+    f: &mut dyn FnMut(Sample<'c>) -> bool,
+) -> bool {
     each_value(ctx, Dir::Res, args, false, f)
 }
 
 /// Every cookie with that name (all of them for `cook()` without a name).
-pub(super) fn req_cook_each<'c>(ctx: &'c dyn Ctx, args: &[Arg], f: &mut dyn FnMut(Sample<'c>) -> bool) -> bool {
-    let Some(name) = str_at(args, 0) else { return false };
+pub(super) fn req_cook_each<'c>(
+    ctx: &'c dyn Ctx,
+    args: &[Arg],
+    f: &mut dyn FnMut(Sample<'c>) -> bool,
+) -> bool {
+    let Some(name) = str_at(args, 0) else {
+        return false;
+    };
     cookie_pairs(ctx, Dir::Req)
         .filter(|&(k, _)| name.is_none_or(|n| k == n.as_bytes()))
         .any(|(_, v)| f(Sample::Str(Cow::Borrowed(v))))

@@ -38,6 +38,7 @@
 //! with the reason.
 
 mod args;
+mod buffer;
 mod conn;
 mod hash;
 mod http;
@@ -68,6 +69,20 @@ pub type FetchFn = for<'c> fn(&'c dyn Ctx, &[Arg]) -> Option<Sample<'c>>;
 /// Returns whether some call returned `true`.
 pub type EachFn = for<'c> fn(&'c dyn Ctx, &[Arg], &mut dyn FnMut(Sample<'c>) -> bool) -> bool;
 
+/// Whether a fetch's answer can still change while the raw buffer is being filled (7.3.5).
+///
+/// Only meaningful with [`Ctx::payload_may_change`]. HAProxy marks such samples with
+/// `SMP_F_MAY_CHANGE`; here the condition layer reads this instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Volatility {
+    /// The answer does not depend on buffered bytes that may still arrive.
+    Stable,
+    /// Absent while the bytes are incomplete. Once present, the value is final (`payload(0,4)`).
+    Partial,
+    /// The value itself grows with the buffer, so it can change even when present (`req.len`).
+    Growing,
+}
+
 pub struct FetchDef {
     pub name: &'static str,
     pub args: ArgSpec,
@@ -82,6 +97,21 @@ pub struct FetchDef {
 /// Finds a fetch by its exact HAProxy name.
 pub fn lookup(name: &str) -> Option<&'static FetchDef> {
     TABLE.iter().find(|d| d.name == name)
+}
+
+/// How the answer of `def` with `args` depends on buffered bytes that may still arrive (7.3.5).
+///
+/// Kept beside the table rather than in [`FetchDef`], so that the struct keeps its shape for
+/// the crates that build it. Fetches not listed here are [`Volatility::Stable`].
+pub fn volatility(def: &FetchDef, args: &[Arg]) -> Volatility {
+    match def.name {
+        "req.len" | "req_len" | "res.len" => Volatility::Growing,
+        "req.payload" | "payload" | "res.payload" => buffer::payload_window(args),
+        "req.payload_lv" | "payload_lv" | "res.payload_lv" | "req.ssl_sni" | "req_ssl_sni"
+        | "req.ssl_ver" | "req_ssl_ver" | "req.ssl_hello_type" | "req_ssl_hello_type"
+        | "req.rdp_cookie" | "rdp_cookie" => Volatility::Partial,
+        _ => Volatility::Stable,
+    }
 }
 
 /// Every fetch in the table, in table order.
@@ -162,6 +192,24 @@ static TABLE: &[FetchDef] = &[
     fetch!("ssl_fc_sni", NONE, Str, conn::ssl_fc_sni),
     fetch!("ssl_fc_alpn", NONE, Str, conn::ssl_fc_alpn),
     fetch!("ssl_fc_has_sni", NONE, Bool, conn::ssl_fc_has_sni),
+    // Layer 5/6: raw buffer contents (7.3.5). Their answers depend on bytes still arriving.
+    fetch!("req.len", NONE, Int, buffer::req_len),
+    fetch!("req_len", NONE, Int, buffer::req_len),
+    fetch!("res.len", NONE, Int, buffer::res_len),
+    fetch!("req.payload", upto(2, 2), Bin, buffer::req_payload),
+    fetch!("payload", upto(2, 2), Bin, buffer::req_payload),
+    fetch!("res.payload", upto(2, 2), Bin, buffer::res_payload),
+    fetch!("req.payload_lv", upto(2, 3), Bin, buffer::req_payload_lv),
+    fetch!("payload_lv", upto(2, 3), Bin, buffer::req_payload_lv),
+    fetch!("res.payload_lv", upto(2, 3), Bin, buffer::res_payload_lv),
+    fetch!("req.ssl_sni", NONE, Str, buffer::req_ssl_sni),
+    fetch!("req_ssl_sni", NONE, Str, buffer::req_ssl_sni),
+    fetch!("req.ssl_ver", NONE, Int, buffer::req_ssl_ver),
+    fetch!("req_ssl_ver", NONE, Int, buffer::req_ssl_ver),
+    fetch!("req.ssl_hello_type", NONE, Int, buffer::req_ssl_hello_type),
+    fetch!("req_ssl_hello_type", NONE, Int, buffer::req_ssl_hello_type),
+    fetch!("req.rdp_cookie", upto(0, 1), Str, buffer::req_rdp_cookie),
+    fetch!("rdp_cookie", upto(0, 1), Str, buffer::req_rdp_cookie),
     // HTTP request target (7.3.6).
     fetch!("method", NONE, Str, http::method),
     fetch!("url", NONE, Str, http::url),

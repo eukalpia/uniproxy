@@ -1,0 +1,24 @@
+[package]
+name = "uniproxy-acl-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.uniproxy-acl]
+path = ".."
+
+[[bin]]
+name = "client_hello"
+path = "fuzz_targets/client_hello.rs"
+test = false
+doc = false
+bench = false
+
+# Not part of the UniProxy workspace. Keeps cargo-fuzz from joining the parent workspace.
+[workspace]

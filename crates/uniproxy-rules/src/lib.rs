@@ -22,8 +22,8 @@ pub mod parse;
 pub mod rule;
 mod uri;
 
-pub use edits::{EditedCtx, Edits, Header, LogLevel};
-pub use eval::{Reply, Verdict};
+pub use edits::{EditedCtx, Edits, Expect, Header, LogLevel, StickOp};
+pub use eval::{Reply, TcpVerdict, Verdict};
 pub use logfmt::{LogFmt, LogFmtError};
 pub use matrix::NOT_IMPLEMENTED;
 pub use rule::{ErrorPage, Phase, Pos, RuleError, RuleSet};

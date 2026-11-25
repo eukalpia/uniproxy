@@ -70,6 +70,23 @@ pub trait Ctx {
         None
     }
 
+    // --- Raw buffers (layer 5/6, 7.3.5): TCP content and response inspection ---
+    /// The request bytes buffered so far (`req.payload`, `req.ssl_sni`, ...). `None` when the
+    /// context has no raw buffer, as for HTTP rules.
+    fn req_payload(&self) -> Option<&[u8]> {
+        None
+    }
+    /// The response bytes buffered so far (`res.payload`, `res.len`).
+    fn res_payload(&self) -> Option<&[u8]> {
+        None
+    }
+    /// Whether the buffered bytes may still grow. While this is true, a buffer fetch that finds
+    /// too few bytes is not a definitive absence: the condition is a miss and waits (HAProxy's
+    /// `SMP_F_MAY_CHANGE` with no `SMP_OPT_FINAL`). Once it is false, the bytes are final.
+    fn payload_may_change(&self) -> bool {
+        false
+    }
+
     // --- Variables (`var(txn.x)`) ---
     fn var(&self, _scope_and_name: &str) -> Option<Sample<'_>> {
         None
@@ -103,6 +120,12 @@ pub struct TestCtx {
     pub res_headers: Vec<(Vec<u8>, Vec<u8>)>,
     pub counters: Vec<(String, Option<String>, i64)>,
     pub vars: Vec<(String, Sample<'static>)>,
+    /// Bytes buffered from the client, for layer 6 fetches. `None` means no buffer.
+    pub req_payload: Option<Vec<u8>>,
+    /// Bytes buffered from the server.
+    pub res_payload: Option<Vec<u8>>,
+    /// See [`Ctx::payload_may_change`].
+    pub may_change: bool,
 }
 
 impl TestCtx {
@@ -169,6 +192,15 @@ impl Ctx for TestCtx {
     }
     fn res_header(&self, i: usize) -> Option<(&[u8], &[u8])> {
         self.res_headers.get(i).map(|(n, v)| (n.as_slice(), v.as_slice()))
+    }
+    fn req_payload(&self) -> Option<&[u8]> {
+        self.req_payload.as_deref()
+    }
+    fn res_payload(&self) -> Option<&[u8]> {
+        self.res_payload.as_deref()
+    }
+    fn payload_may_change(&self) -> bool {
+        self.may_change
     }
     fn var(&self, name: &str) -> Option<Sample<'_>> {
         self.vars.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone())

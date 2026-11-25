@@ -18,12 +18,13 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::ops::Not as _;
 use std::sync::Arc;
 
 use crate::cast::cast;
 use crate::conv::{self, ConvDef, Prepared, PrepEnv, Scratch};
 use crate::ctx::Ctx;
-use crate::fetch::{self, ArgSpec, FetchDef};
+use crate::fetch::{self, ArgSpec, FetchDef, Volatility};
 use crate::pattern::{IntOp, Method, PatternSet, PatternSetBuilder};
 use crate::sample::{Arg, Kind, Sample};
 
@@ -415,6 +416,30 @@ impl Expr {
         self.convert(s, ctx, scratch)
     }
 
+    /// How the fetch's answer depends on buffered bytes (7.3.5). See [`Volatility`].
+    pub fn volatility(&self) -> Volatility {
+        crate::fetch::volatility(self.fetch, &self.fetch_args)
+    }
+
+    /// Evaluates the expression and reports whether its answer may still change because the
+    /// context's buffer is still filling (`Ctx::payload_may_change`). A missing sample of a
+    /// `Partial` fetch is one such case; a `Growing` fetch always is while data may arrive.
+    pub fn eval_with_change<'c>(
+        &self,
+        ctx: &'c dyn Ctx,
+        scratch: &mut Scratch,
+    ) -> (Option<Sample<'c>>, bool) {
+        let may = ctx.payload_may_change();
+        let sample = self.eval(ctx, scratch);
+        let changing = may
+            && match self.volatility() {
+                Volatility::Stable => false,
+                Volatility::Partial => sample.is_none(),
+                Volatility::Growing => true,
+            };
+        (sample, changing)
+    }
+
     fn convert<'c>(&self, mut s: Sample<'c>, ctx: &'c dyn Ctx, scratch: &mut Scratch) -> Option<Sample<'c>> {
         for step in &self.steps {
             if !step.def.input.contains(&s.kind()) {
@@ -538,6 +563,28 @@ impl Test {
             TestBody::Match { expr, set } => expr.eval_any(ctx, scratch, &mut |s| set.matches(s)),
         }
     }
+
+    /// Three-valued form of [`Test::eval`] (acl.c `acl_exec_cond`, `ACL_TEST_MISS`): a match is
+    /// a pass; a non-match, or a missing sample, of data that may still change is a miss.
+    fn eval_tri(&self, ctx: &dyn Ctx, scratch: &mut Scratch) -> Tri {
+        match &self.body {
+            TestBody::Const(b) => Tri::from(*b),
+            TestBody::Match { expr, set } => {
+                if expr.volatility() == Volatility::Stable {
+                    return Tri::from(expr.eval_any(ctx, scratch, &mut |s| set.matches(s)));
+                }
+                let (sample, changing) = expr.eval_with_change(ctx, scratch);
+                let matched = sample.is_some_and(|s| set.matches(s));
+                if matched {
+                    Tri::Pass
+                } else if changing {
+                    Tri::Miss
+                } else {
+                    Tri::Fail
+                }
+            }
+        }
+    }
 }
 
 /// A named or anonymous ACL: the OR of its declarations.
@@ -550,6 +597,46 @@ impl Acl {
     #[inline]
     pub fn eval(&self, ctx: &dyn Ctx, scratch: &mut Scratch) -> bool {
         self.tests.iter().any(|t| t.eval(ctx, scratch))
+    }
+
+    /// Three-valued OR of the declarations: a pass wins, then a miss.
+    fn eval_tri(&self, ctx: &dyn Ctx, scratch: &mut Scratch) -> Tri {
+        let mut any_miss = false;
+        for t in &self.tests {
+            match t.eval_tri(ctx, scratch) {
+                Tri::Pass => return Tri::Pass,
+                Tri::Miss => any_miss = true,
+                Tri::Fail => {}
+            }
+        }
+        if any_miss { Tri::Miss } else { Tri::Fail }
+    }
+}
+
+/// The result of a condition while its data may still change: `Miss` means "not decided yet"
+/// (HAProxy `ACL_TEST_MISS`), and the caller waits for more data or the final call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tri {
+    Pass,
+    Fail,
+    Miss,
+}
+
+/// Negation. A miss stays a miss.
+impl std::ops::Not for Tri {
+    type Output = Tri;
+    fn not(self) -> Tri {
+        match self {
+            Tri::Pass => Tri::Fail,
+            Tri::Fail => Tri::Pass,
+            Tri::Miss => Tri::Miss,
+        }
+    }
+}
+
+impl From<bool> for Tri {
+    fn from(b: bool) -> Tri {
+        if b { Tri::Pass } else { Tri::Fail }
     }
 }
 
@@ -794,6 +881,41 @@ impl Condition {
             }
         }
         hit != self.unless
+    }
+
+    /// Three-valued evaluation (Kleene logic over the terms): a `Fail` in an AND group, a `Pass`
+    /// in the OR of groups, and `unless` are decisive; a `Miss` is kept while nothing decides.
+    /// Agrees with [`Condition::eval`] whenever no fetch depends on data that may still change.
+    pub fn eval_tri(&self, ctx: &dyn Ctx, scratch: &mut Scratch) -> Tri {
+        let mut hit = Tri::Fail;
+        let mut any_miss = false;
+        for group in &self.groups {
+            let mut all = Tri::Pass;
+            for term in group {
+                let t = term.acl.eval_tri(ctx, scratch);
+                let t = if term.negated { t.not() } else { t };
+                match t {
+                    Tri::Fail => {
+                        all = Tri::Fail;
+                        break;
+                    }
+                    Tri::Miss => all = Tri::Miss,
+                    Tri::Pass => {}
+                }
+            }
+            match all {
+                Tri::Pass => {
+                    hit = Tri::Pass;
+                    break;
+                }
+                Tri::Miss => any_miss = true,
+                Tri::Fail => {}
+            }
+        }
+        if hit != Tri::Pass && any_miss {
+            hit = Tri::Miss;
+        }
+        if self.unless { hit.not() } else { hit }
     }
 }
 

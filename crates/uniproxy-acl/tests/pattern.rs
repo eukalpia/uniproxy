@@ -223,12 +223,12 @@ fn integer_operators() {
 
 #[test]
 fn version_numbers_as_integers() {
-    // "acl sslv3 req.ssl_ver 3:3.1": 3.0 is 0x0300 and 3.1 is 0x0301.
-    int_match(None, &["3:3.1"], 0x0300, true);
-    int_match(None, &["3:3.1"], 0x0301, true);
+    // "acl sslv3 req.ssl_ver 3:3.1": HAProxy encodes 3.0 as 0x30000 and 3.1 as 0x30001.
+    int_match(None, &["3:3.1"], 0x30000, true);
+    int_match(None, &["3:3.1"], 0x30001, true);
     int_match(None, &["3:3.1"], 0x0302, false);
     int_match(None, &["3:3.1"], 0x0200, false);
-    int_match(None, &["3:3.1"], 0x0300 - 1, false);
+    int_match(None, &["3:3.1"], 0x30000 - 1, false);
 }
 
 #[test]

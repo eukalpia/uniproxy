@@ -11,12 +11,12 @@ use regex::bytes::{Regex, RegexBuilder};
 use uniproxy_acl::cond::{AclSet, Expr, ParseError, Word, split_words};
 use uniproxy_acl::conv::is_var_name;
 
-use crate::edits::LogLevel;
+use crate::edits::{Expect, LogLevel};
 use crate::logfmt::LogFmt;
-use crate::matrix::{IMPLEMENTED, MATRIX};
+use crate::matrix::{IMPLEMENTED, MATRIX, TCP_IMPLEMENTED, TCP_MATRIX};
 use crate::rule::{
     Action, Cookie, ErrorPage, NameMatch, Payload, Phase, Pos, Redirect, RedirectKind, ReplyKind,
-    ReplySpec, Rule, RuleError, RuleSet, UriPart, VarCond,
+    ReplySpec, Rule, RuleError, RuleSet, StickAction, UriPart, Value, VarCond,
 };
 
 type PResult<T> = Result<T, ParseError>;
@@ -30,8 +30,11 @@ fn perr<T>(pos: usize, message: impl Into<String>) -> PResult<T> {
 
 impl RuleSet {
     /// Parses rule lines of `phase`. Each line is the rule text without its `http-request`
-    /// (or `http-response`, `http-after-response`) keyword. Blank and comment lines are skipped.
-    /// All errors of all lines are returned.
+    /// (or `http-response`, `http-after-response`, `tcp-request ...`) keyword. Blank and comment
+    /// lines are skipped. All errors of all lines are returned.
+    ///
+    /// In the content phases, `inspect-delay <time>` is a line of its own: it sets the phase's
+    /// [`inspect_delay`](RuleSet::inspect_delay) and is not a rule. At most one per phase.
     pub fn parse(
         lines: &[(&str, Pos)],
         acls: &AclSet,
@@ -39,8 +42,24 @@ impl RuleSet {
     ) -> Result<RuleSet, Vec<RuleError>> {
         let mut rules = Vec::new();
         let mut errors = Vec::new();
+        let mut inspect_delay: Option<Duration> = None;
         for (text, pos) in lines {
-            match parse_line(text, acls, phase) {
+            let result = if phase.is_tcp() && first_word_is(text, "inspect-delay") {
+                match parse_inspect_delay(text, phase) {
+                    Ok(_) if inspect_delay.is_some() => Err(ParseError {
+                        pos: 0,
+                        message: "'inspect-delay' is already set in this rule set".into(),
+                    }),
+                    Ok(delay) => {
+                        inspect_delay = Some(delay);
+                        Ok(None)
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                parse_line(text, acls, phase)
+            };
+            match result {
                 Ok(Some(rule)) => rules.push(rule),
                 Ok(None) => {}
                 Err(e) => errors.push(RuleError {
@@ -55,11 +74,64 @@ impl RuleSet {
                 phase,
                 rules,
                 tarpit_delay: Duration::from_secs(5),
+                inspect_delay,
             })
         } else {
             Err(errors)
         }
     }
+}
+
+/// Whether the first word of `text` is `keyword`.
+fn first_word_is(text: &str, keyword: &str) -> bool {
+    text.split_whitespace().next() == Some(keyword)
+}
+
+/// `inspect-delay <time>`: a time in us, ms, s, m, h or d; a bare number is milliseconds
+/// (configuration.txt 2.4). Only the content phases accept it.
+fn parse_inspect_delay(text: &str, phase: Phase) -> PResult<Duration> {
+    let words = split_words(text)?;
+    if !phase.inspects_content() {
+        return perr(
+            words[0].pos,
+            format!("'inspect-delay' is not valid in {} rules", phase.keyword()),
+        );
+    }
+    let Some(time) = words.get(1) else {
+        return perr(text.len(), "'inspect-delay' needs a <timeout> argument");
+    };
+    if let Some(extra) = words.get(2) {
+        return if extra.text == "if" || extra.text == "unless" {
+            perr(extra.pos, "'inspect-delay' takes no condition")
+        } else {
+            perr(extra.pos, format!("unexpected argument '{}'", extra.text))
+        };
+    }
+    parse_time(&time.text).ok_or_else(|| ParseError {
+        pos: time.pos,
+        message: format!("invalid time '{}'", time.text),
+    })
+}
+
+/// A HAProxy time: digits and an optional unit (`us`, `ms`, `s`, `m`, `h`, `d`). No unit means
+/// milliseconds. `None` on a bad form or an overflow.
+fn parse_time(text: &str) -> Option<Duration> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let value: u64 = text[..digits].parse().ok()?;
+    let micros_per = match &text[digits..] {
+        "us" => 1,
+        "" | "ms" => 1_000,
+        "s" => 1_000_000,
+        "m" => 60 * 1_000_000,
+        "h" => 3_600 * 1_000_000,
+        "d" => 86_400 * 1_000_000,
+        _ => return None,
+    };
+    let micros = value.checked_mul(micros_per)?;
+    Some(Duration::from_micros(micros))
 }
 
 fn parse_line(text: &str, acls: &AclSet, phase: Phase) -> PResult<Option<Rule>> {
@@ -85,21 +157,23 @@ fn parse_line(text: &str, acls: &AclSet, phase: Phase) -> PResult<Option<Rule>> 
     };
 
     let (name, inner) = split_keyword(kw)?;
-    let flags = MATRIX
-        .iter()
-        .find(|(k, _)| *k == name)
-        .map(|(_, f)| *f)
-        .ok_or_else(|| ParseError {
-            pos: kw.pos,
-            message: format!("unknown action '{name}'"),
-        })?;
-    if !flags[phase.column()] {
+    let known =
+        MATRIX.iter().any(|(k, _)| *k == name) || TCP_MATRIX.iter().any(|(k, _)| *k == name);
+    if !known {
+        return perr(kw.pos, format!("unknown action '{name}'"));
+    }
+    if !valid_in(name, phase) {
         return perr(
             kw.pos,
             format!("'{name}' is not valid in {} rules", phase.keyword()),
         );
     }
-    if !IMPLEMENTED.contains(&name) {
+    let implemented = if phase.is_tcp() {
+        TCP_IMPLEMENTED.contains(&name)
+    } else {
+        IMPLEMENTED.contains(&name)
+    };
+    if !implemented {
         return perr(kw.pos, format!("not implemented yet: {name}"));
     }
     let cx = Cx {
@@ -113,6 +187,21 @@ fn parse_line(text: &str, acls: &AclSet, phase: Phase) -> PResult<Option<Rule>> 
     };
     let action = dispatch(&cx)?;
     Ok(Some(Rule { condition, action }))
+}
+
+/// Whether the action keyword `name` is valid in `phase`, by the matrix of that phase's family.
+fn valid_in(name: &str, phase: Phase) -> bool {
+    match (phase.http_column(), phase.tcp_column()) {
+        (Some(c), _) => MATRIX
+            .iter()
+            .find(|(k, _)| *k == name)
+            .is_some_and(|(_, f)| f[c]),
+        (_, Some(c)) => TCP_MATRIX
+            .iter()
+            .find(|(k, _)| *k == name)
+            .is_some_and(|(_, f)| f[c]),
+        _ => false,
+    }
 }
 
 /// `set-var(txn.x,ifgt)` is the keyword `set-var` with the parenthesised argument `txn.x,ifgt`.
@@ -290,8 +379,195 @@ fn dispatch(cx: &Cx) -> PResult<Action> {
         }
         "set-status" => status(cx),
         "capture" => capture(cx),
+        // --- TCP ---
+        "accept" => {
+            cx.no_more(0)?;
+            Ok(Action::TcpAccept)
+        }
+        "close" => {
+            cx.no_more(0)?;
+            Ok(Action::Close)
+        }
+        "reject" => {
+            optional_no_warn(cx, 0)?;
+            Ok(Action::TcpReject)
+        }
+        "silent-drop" => silent_drop(cx),
+        "expect-proxy" => expect(cx, Expect::Proxy),
+        "expect-netscaler-cip" => expect(cx, Expect::NetScalerCip),
+        "switch-mode" => switch_mode(cx),
+        "use-service" => use_service(cx),
+        "track-sc0" | "track-sc1" | "track-sc2" => track(cx),
+        "sc-inc-gpc" => {
+            let (index, counter) = stick_ids(cx)?;
+            cx.no_more(0)?;
+            Ok(stick(counter, StickAction::IncGpc { index }))
+        }
+        "sc-inc-gpc0" | "sc-inc-gpc1" => {
+            let counter = stick_id(cx)?;
+            cx.no_more(0)?;
+            let gpc = u8::from(cx.name == "sc-inc-gpc1");
+            Ok(stick(counter, StickAction::IncGpcLegacy { gpc }))
+        }
+        "sc-add-gpc" => {
+            let (index, counter) = stick_ids(cx)?;
+            let value = stick_value(cx)?;
+            Ok(stick(counter, StickAction::AddGpc { index, value }))
+        }
+        "sc-set-gpt" => {
+            let (index, counter) = stick_ids(cx)?;
+            let value = stick_value(cx)?;
+            Ok(stick(counter, StickAction::SetGpt { index, value }))
+        }
+        "sc-set-gpt0" => {
+            let counter = stick_id(cx)?;
+            let value = stick_value(cx)?;
+            Ok(stick(counter, StickAction::SetGpt { index: 0, value }))
+        }
+        "set-src" | "set-dst" => {
+            let expr = cx.expr(cx.arg(0, "<expr>")?)?;
+            cx.no_more(1)?;
+            Ok(if cx.name == "set-src" {
+                Action::SetSrc(expr)
+            } else {
+                Action::SetDst(expr)
+            })
+        }
         other => perr(cx.kw_pos, format!("not implemented yet: {other}")),
     }
+}
+
+/// `no-warn` (accepted and ignored), at argument `from` or nothing.
+fn optional_no_warn(cx: &Cx, from: usize) -> PResult<()> {
+    match cx.args.get(from) {
+        None => Ok(()),
+        Some(w) if w.text == "no-warn" => cx.no_more(from + 1),
+        Some(w) => perr(w.pos, format!("unexpected argument '{}'", w.text)),
+    }
+}
+
+/// `silent-drop [rst-ttl <ttl>] [no-warn]` (configuration.txt 4.4).
+fn silent_drop(cx: &Cx) -> PResult<Action> {
+    let mut rst_ttl = None;
+    let mut next = 0;
+    if cx.args.first().is_some_and(|w| w.text == "rst-ttl") {
+        let Some(v) = cx.args.get(1) else {
+            return perr(cx.end, "'rst-ttl' needs a <ttl> value");
+        };
+        let ttl = v
+            .text
+            .parse::<u8>()
+            .ok()
+            .filter(|t| *t >= 1)
+            .ok_or_else(|| ParseError {
+                pos: v.pos,
+                message: "rst-ttl must be 1 to 255".into(),
+            })?;
+        rst_ttl = Some(ttl);
+        next = 2;
+    }
+    optional_no_warn(cx, next)?;
+    Ok(Action::SilentDrop { rst_ttl })
+}
+
+/// `expect-proxy layer4`, `expect-netscaler-cip layer4`.
+fn expect(cx: &Cx, which: Expect) -> PResult<Action> {
+    let w = cx.arg(0, "layer4")?;
+    if w.text != "layer4" {
+        return perr(w.pos, format!("unsupported '{}', expected layer4", w.text));
+    }
+    cx.no_more(1)?;
+    Ok(Action::Expect(which))
+}
+
+/// `switch-mode http [proto <name>]`. Only HTTP upgrades exist.
+fn switch_mode(cx: &Cx) -> PResult<Action> {
+    let w = cx.arg(0, "<mode>")?;
+    if w.text != "http" {
+        return perr(w.pos, format!("unsupported switch-mode '{}'", w.text));
+    }
+    let mut proto = None;
+    if let Some(p) = cx.args.get(1) {
+        if p.text != "proto" {
+            return perr(p.pos, format!("unexpected argument '{}'", p.text));
+        }
+        proto = Some(cx.arg(2, "<name>")?.text.clone());
+        cx.no_more(3)?;
+    }
+    Ok(Action::SwitchMode { proto })
+}
+
+/// `use-service <name>`: the built-in services, and Lua services (`lua.<name>`).
+fn use_service(cx: &Cx) -> PResult<Action> {
+    let w = cx.arg(0, "<service-name>")?;
+    if w.text != "prometheus-exporter" && !w.text.starts_with("lua.") {
+        return perr(w.pos, format!("unknown service '{}'", w.text));
+    }
+    cx.no_more(1)?;
+    Ok(Action::UseService(w.text.clone()))
+}
+
+/// `track-sc<N> <key> [table <table>]`.
+fn track(cx: &Cx) -> PResult<Action> {
+    let counter = cx.name.as_bytes()[cx.name.len() - 1] - b'0';
+    let expr = cx.expr(cx.arg(0, "<key>")?)?;
+    let mut table = None;
+    if let Some(w) = cx.args.get(1) {
+        if w.text != "table" {
+            return perr(w.pos, format!("unexpected argument '{}'", w.text));
+        }
+        table = Some(cx.arg(2, "<table>")?.text.clone());
+        cx.no_more(3)?;
+    }
+    Ok(Action::Track {
+        counter,
+        table,
+        expr,
+    })
+}
+
+fn stick(counter: u8, op: StickAction) -> Action {
+    Action::Stick { counter, op }
+}
+
+/// A stick-counter id in `0..=2`, from the parentheses of `sc-*0(<sc-id>)`-style keywords.
+fn bounded_id(cx: &Cx, text: &str, max: u32, what: &str) -> PResult<u8> {
+    match text.parse::<u32>() {
+        Ok(v) if v <= max => Ok(v as u8),
+        _ => perr(cx.kw_pos, format!("{what}, got '{text}'")),
+    }
+}
+
+fn stick_id(cx: &Cx) -> PResult<u8> {
+    let inner = cx.inner()?;
+    bounded_id(cx, inner, 2, "the stick-counter id must be 0..2")
+}
+
+/// `(<idx>,<sc-id>)` of `sc-inc-gpc`, `sc-add-gpc` and `sc-set-gpt`. Returns `(index, counter)`.
+fn stick_ids(cx: &Cx) -> PResult<(u8, u8)> {
+    let inner = cx.inner()?;
+    let Some((index, counter)) = inner.split_once(',') else {
+        return perr(cx.kw_pos, format!("'{}' needs (<idx>,<sc-id>)", cx.name));
+    };
+    let index = bounded_id(cx, index, 99, "the gpc index must be 0..99")?;
+    let counter = bounded_id(cx, counter, 2, "the stick-counter id must be 0..2")?;
+    Ok((index, counter))
+}
+
+/// The `<int> | <expr>` value of `sc-add-gpc` and `sc-set-gpt`.
+fn stick_value(cx: &Cx) -> PResult<Value> {
+    let w = cx.arg(0, "<int> or <expr>")?;
+    let value = if !w.text.is_empty() && w.text.bytes().all(|b| b.is_ascii_digit()) {
+        let v = w.text.parse::<u32>().map_err(|_| ParseError {
+            pos: w.pos,
+            message: "the value must be an unsigned 32-bit integer".into(),
+        })?;
+        Value::Const(v)
+    } else {
+        Value::Expr(cx.expr(w)?)
+    };
+    cx.no_more(1)?;
+    Ok(value)
 }
 
 /// The value of the argument at `i` for the keyword at `i - 1`.

@@ -6,10 +6,11 @@ use std::time::Duration;
 use regex::bytes::Regex;
 use uniproxy_acl::cond::{Condition, Expr};
 
-use crate::edits::LogLevel;
+use crate::edits::{Expect, LogLevel};
 use crate::logfmt::LogFmt;
 
-/// Which rule list a rule belongs to. Each has its own action matrix column (4.3).
+/// Which rule list a rule belongs to. Each has its own column of the action matrix (4.3): the
+/// HTTP phases have three, the TCP phases have four.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Phase {
     /// `http-request`.
@@ -18,6 +19,15 @@ pub enum Phase {
     Response,
     /// `http-after-response`.
     AfterResponse,
+    /// `tcp-request connection`: evaluated on the new connection, before any data is read.
+    TcpRequestConnection,
+    /// `tcp-request session`: evaluated once the session is validated (after the handshakes).
+    TcpRequestSession,
+    /// `tcp-request content`: evaluated as the request bytes arrive, until a verdict or the
+    /// inspect delay.
+    TcpRequestContent,
+    /// `tcp-response content`: evaluated as the response bytes arrive.
+    TcpResponseContent,
 }
 
 impl Phase {
@@ -27,21 +37,54 @@ impl Phase {
             Phase::Request => "http-request",
             Phase::Response => "http-response",
             Phase::AfterResponse => "http-after-response",
+            Phase::TcpRequestConnection => "tcp-request connection",
+            Phase::TcpRequestSession => "tcp-request session",
+            Phase::TcpRequestContent => "tcp-request content",
+            Phase::TcpResponseContent => "tcp-response content",
         }
     }
 
-    /// Index into the three-flag rows of the action matrix.
-    pub(crate) fn column(self) -> usize {
+    /// Index into the three-flag rows of the HTTP action matrix; `None` for TCP phases.
+    pub(crate) fn http_column(self) -> Option<usize> {
         match self {
-            Phase::Request => 0,
-            Phase::Response => 1,
-            Phase::AfterResponse => 2,
+            Phase::Request => Some(0),
+            Phase::Response => Some(1),
+            Phase::AfterResponse => Some(2),
+            _ => None,
         }
     }
 
-    /// Whether header and status actions edit the response (`http-response`, `http-after-response`).
+    /// Index into the four-flag rows of the TCP action matrix (RqCon, RqSes, RqCnt, RsCnt).
+    pub(crate) fn tcp_column(self) -> Option<usize> {
+        match self {
+            Phase::TcpRequestConnection => Some(0),
+            Phase::TcpRequestSession => Some(1),
+            Phase::TcpRequestContent => Some(2),
+            Phase::TcpResponseContent => Some(3),
+            _ => None,
+        }
+    }
+
+    /// Whether this is one of the four TCP rule sets.
+    pub fn is_tcp(self) -> bool {
+        self.tcp_column().is_some()
+    }
+
+    /// Whether this phase can wait for more data: the content phases, with an inspect delay.
+    pub(crate) fn inspects_content(self) -> bool {
+        matches!(self, Phase::TcpRequestContent | Phase::TcpResponseContent)
+    }
+
+    /// Whether header and status actions edit the response (`http-response`, `http-after-response`,
+    /// and the response content rules).
     pub(crate) fn is_response(self) -> bool {
-        self != Phase::Request
+        !matches!(
+            self,
+            Phase::Request
+                | Phase::TcpRequestConnection
+                | Phase::TcpRequestSession
+                | Phase::TcpRequestContent
+        )
     }
 }
 
@@ -79,11 +122,19 @@ pub struct RuleSet {
     pub(crate) phase: Phase,
     pub(crate) rules: Vec<Rule>,
     pub(crate) tarpit_delay: Duration,
+    pub(crate) inspect_delay: Option<Duration>,
 }
 
 impl RuleSet {
     pub fn phase(&self) -> Phase {
         self.phase
+    }
+
+    /// The `tcp-request inspect-delay` (or `tcp-response inspect-delay`) of a content phase: how
+    /// long the rules may wait for data before the final call. `None` when not set, and then the
+    /// rules are final at once (tcp_rules.c: `!inspect_delay` means no waiting).
+    pub fn inspect_delay(&self) -> Option<Duration> {
+        self.inspect_delay
     }
 
     /// The number of rules (blank and comment lines are not rules).
@@ -178,6 +229,58 @@ pub(crate) enum Action {
         expr: Expr,
         len: usize,
     },
+    // --- TCP actions. Only valid in the TCP phases; the HTTP evaluator never sees them. ---
+    /// `accept` (TCP): final.
+    TcpAccept,
+    /// `reject`: final, the connection is closed without a reply.
+    TcpReject,
+    /// `silent-drop [rst-ttl <ttl>]`: final.
+    SilentDrop {
+        rst_ttl: Option<u8>,
+    },
+    /// `close` (`tcp-response content`): final.
+    Close,
+    /// `expect-proxy layer4`, `expect-netscaler-cip layer4`: a connection setting, not final.
+    Expect(Expect),
+    /// `switch-mode http [proto <name>]`: final.
+    SwitchMode {
+        proto: Option<String>,
+    },
+    /// `use-service <name>`: final.
+    UseService(String),
+    /// `track-sc0`, `track-sc1`, `track-sc2 <key> [table <table>]`.
+    Track {
+        counter: u8,
+        table: Option<String>,
+        expr: Expr,
+    },
+    /// The sticky-counter updates `sc-inc-gpc*`, `sc-add-gpc`, `sc-set-gpt*`.
+    Stick {
+        counter: u8,
+        op: StickAction,
+    },
+    /// `set-src <expr>`.
+    SetSrc(Expr),
+    /// `set-dst <expr>`.
+    SetDst(Expr),
+}
+
+/// The update of a general purpose counter or tag (configuration.txt 4.4 `sc-*`).
+pub(crate) enum StickAction {
+    /// `sc-inc-gpc(<idx>,<sc-id>)`: the array counter at `index` plus one.
+    IncGpc { index: u8 },
+    /// `sc-inc-gpc0(<sc-id>)`, `sc-inc-gpc1(<sc-id>)`: the legacy counter `gpc` (0 or 1).
+    IncGpcLegacy { gpc: u8 },
+    /// `sc-add-gpc(<idx>,<sc-id>) <value>`.
+    AddGpc { index: u8, value: Value },
+    /// `sc-set-gpt(<idx>,<sc-id>) <value>`, and `sc-set-gpt0(<sc-id>)` with index 0.
+    SetGpt { index: u8, value: Value },
+}
+
+/// The value of `sc-add-gpc` and `sc-set-gpt`: an integer literal or an expression.
+pub(crate) enum Value {
+    Const(u32),
+    Expr(Expr),
 }
 
 /// Which part of the request target a rewrite touches.

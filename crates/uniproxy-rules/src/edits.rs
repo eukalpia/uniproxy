@@ -7,12 +7,44 @@
 //! used. [`EditedCtx`] presents original plus edits as a [`Ctx`].
 
 use std::fmt;
+use std::net::IpAddr;
 
 use uniproxy_acl::ctx::Ctx;
 use uniproxy_acl::sample::Sample;
 
 /// A header field as name and value bytes.
 pub type Header = (Vec<u8>, Vec<u8>);
+
+/// A connection setting requested by `expect-proxy` or `expect-netscaler-cip` (configuration.txt
+/// 4.4). The caller applies it to the client-facing connection before the first byte is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expect {
+    /// `expect-proxy layer4`: a PROXY protocol header comes first.
+    Proxy,
+    /// `expect-netscaler-cip layer4`: a NetScaler Client IP header comes first.
+    NetScalerCip,
+}
+
+/// A request to update a stick table entry, recorded by a TCP rule for the caller to apply
+/// (configuration.txt 4.4 `track-sc*`, `sc-*`). This crate never touches a stick table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StickOp {
+    /// `track-sc<counter> <key> [table <table>]`: track the entry of `key` in `table` (the
+    /// proxy's own table when `None`) for the rest of the connection.
+    Track {
+        counter: u8,
+        table: Option<String>,
+        key: Sample<'static>,
+    },
+    /// `sc-inc-gpc(<index>,<counter>)`.
+    IncGpc { counter: u8, index: u8 },
+    /// `sc-inc-gpc0(<counter>)` (`gpc` 0) and `sc-inc-gpc1(<counter>)` (`gpc` 1).
+    IncGpcLegacy { counter: u8, gpc: u8 },
+    /// `sc-add-gpc(<index>,<counter>) <value>`.
+    AddGpc { counter: u8, index: u8, value: u32 },
+    /// `sc-set-gpt(<index>,<counter>) <value>`.
+    SetGpt { counter: u8, index: u8, value: u32 },
+}
 
 /// A log level set by `set-log-level` (configuration.txt 4.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +92,10 @@ impl LogLevel {
 }
 
 /// The changes made by a rule set, in the order they were made.
+///
+/// For the TCP phases the same value also carries the position of an evaluation that is waiting
+/// for data (see [`RuleSet::eval_tcp`](crate::RuleSet::eval_tcp)): keep one `Edits` per
+/// connection and phase while it waits.
 #[derive(Clone, Default)]
 pub struct Edits {
     req_headers: Option<Vec<Header>>,
@@ -72,6 +108,15 @@ pub struct Edits {
     vars: Vec<(String, Option<Sample<'static>>)>,
     log_level: Option<LogLevel>,
     captures: Vec<Vec<u8>>,
+    /// TCP: sticky-counter requests, in rule order. A counter is tracked at most once.
+    stick_ops: Vec<StickOp>,
+    /// TCP: the source and destination set by `set-src` and `set-dst`.
+    src: Option<IpAddr>,
+    dst: Option<IpAddr>,
+    /// TCP: the `expect-proxy` or `expect-netscaler-cip` setting.
+    expect: Option<Expect>,
+    /// TCP: the index of the rule to run next when the evaluation resumes after `NeedMoreData`.
+    pub(crate) resume: usize,
 }
 
 impl fmt::Debug for Edits {
@@ -86,6 +131,11 @@ impl fmt::Debug for Edits {
             .field("vars", &self.vars)
             .field("log_level", &self.log_level)
             .field("captures", &self.captures)
+            .field("stick_ops", &self.stick_ops)
+            .field("src", &self.src)
+            .field("dst", &self.dst)
+            .field("expect", &self.expect)
+            .field("resume", &self.resume)
             .finish()
     }
 }
@@ -128,6 +178,52 @@ impl Edits {
     /// Values stored by `capture`, in order, each cut to its `len`.
     pub fn captures(&self) -> &[Vec<u8>] {
         &self.captures
+    }
+
+    /// Stick-table updates requested by the TCP rules, in order. The caller applies them.
+    pub fn stick_ops(&self) -> &[StickOp] {
+        &self.stick_ops
+    }
+
+    /// The source address set by `set-src`, or `None`.
+    pub fn src(&self) -> Option<IpAddr> {
+        self.src
+    }
+
+    /// The destination address set by `set-dst`, or `None`.
+    pub fn dst(&self) -> Option<IpAddr> {
+        self.dst
+    }
+
+    /// The `expect-proxy` / `expect-netscaler-cip` setting, or `None`.
+    pub fn expect(&self) -> Option<Expect> {
+        self.expect
+    }
+
+    /// Records a sticky-counter update. A `track-sc<N>` for a counter already tracked is ignored,
+    /// as HAProxy does: the first track of each counter is the one that counts.
+    pub(crate) fn push_stick(&mut self, op: StickOp) {
+        if let StickOp::Track { counter, .. } = &op
+            && self
+                .stick_ops
+                .iter()
+                .any(|o| matches!(o, StickOp::Track { counter: c, .. } if c == counter))
+        {
+            return;
+        }
+        self.stick_ops.push(op);
+    }
+
+    pub(crate) fn set_src(&mut self, addr: IpAddr) {
+        self.src = Some(addr);
+    }
+
+    pub(crate) fn set_dst(&mut self, addr: IpAddr) {
+        self.dst = Some(addr);
+    }
+
+    pub(crate) fn set_expect(&mut self, expect: Expect) {
+        self.expect = Some(expect);
     }
 
     /// A variable as set by this evaluation. `None` if it was not set here or was unset.
@@ -203,11 +299,24 @@ fn collect<'c>(count: usize, get: impl Fn(usize) -> Option<(&'c [u8], &'c [u8])>
 pub struct EditedCtx<'a> {
     base: &'a dyn Ctx,
     edits: &'a Edits,
+    /// Whether the buffered bytes may still grow. Set by the TCP evaluator from its final-call
+    /// flag; otherwise the base context's answer.
+    may_change: bool,
 }
 
 impl<'a> EditedCtx<'a> {
     pub fn new(base: &'a dyn Ctx, edits: &'a Edits) -> Self {
-        EditedCtx { base, edits }
+        EditedCtx {
+            base,
+            edits,
+            may_change: base.payload_may_change(),
+        }
+    }
+
+    /// The same view with the buffer's changeability set (the TCP evaluator's final-call flag).
+    pub(crate) fn with_may_change(mut self, may_change: bool) -> Self {
+        self.may_change = may_change;
+        self
     }
 }
 
@@ -287,5 +396,14 @@ impl Ctx for EditedCtx<'_> {
             Some((_, None)) => None,
             None => self.base.var(name),
         }
+    }
+    fn req_payload(&self) -> Option<&[u8]> {
+        self.base.req_payload()
+    }
+    fn res_payload(&self) -> Option<&[u8]> {
+        self.base.res_payload()
+    }
+    fn payload_may_change(&self) -> bool {
+        self.may_change
     }
 }

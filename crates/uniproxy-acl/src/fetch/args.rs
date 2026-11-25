@@ -82,6 +82,8 @@ enum Slot {
     /// A string of exactly one byte.
     Char,
     Int,
+    /// An absolute integer offset, or `+N` / `-N` relative to a previous field (7.3.5).
+    Offset,
     /// A non-zero integer (header occurrence).
     Occ,
     /// One of the listed strings.
@@ -116,6 +118,9 @@ fn slots(name: &str) -> &'static [Slot] {
         | "req.cook_val" | "cook_val" | "res.cook_cnt" | "scook_cnt" | "res.cook_val"
         | "scook_val" => &[Name],
         "req.cook_names" | "res.cook_names" => &[Delim],
+        "req.payload" | "payload" | "res.payload" => &[Int, Int],
+        "req.payload_lv" | "payload_lv" | "res.payload_lv" => &[Int, Int, Offset],
+        "req.rdp_cookie" | "rdp_cookie" => &[Name],
         _ => &[],
     }
 }
@@ -168,6 +173,10 @@ fn check_slot(fetch: &'static str, index: usize, slot: Slot, arg: &Arg) -> Resul
         (Slot::Char, Arg::Str(s)) if s.len() == 1 => Ok(()),
         (Slot::Char, Arg::Str(_)) => Err(invalid("the delimiter must be exactly one character")),
         (Slot::Int, Arg::Int(_)) => Ok(()),
+        (Slot::Offset, Arg::Int(_)) => Ok(()),
+        (Slot::Offset, Arg::Str(s)) if is_relative_offset(s) => Ok(()),
+        (Slot::Offset, Arg::Str(_)) => Err(invalid("must be an offset, or +N / -N")),
+        (Slot::Offset, _) => Err(type_error("an integer or a relative offset")),
         (Slot::Occ, Arg::Int(0)) => Err(invalid("the occurrence must not be 0")),
         (Slot::Occ, Arg::Int(_)) => Ok(()),
         (Slot::Choice(allowed), Arg::Str(s)) => {
@@ -196,6 +205,10 @@ fn check_values(fetch: &'static str, args: &[Arg]) -> Result<(), ArgError> {
         reason,
     };
     match fetch {
+        "req.payload_lv" | "payload_lv" | "res.payload_lv" => match args.get(1) {
+            Some(Arg::Int(1..=4)) => Ok(()),
+            _ => Err(invalid(1, "the length field must be 1 to 4 bytes".into())),
+        },
         "bool" => match text(0) {
             "true" | "false" | "1" | "0" => Ok(()),
             _ => Err(invalid(1, "must be one of: true, false, 1, 0".into())),
@@ -257,6 +270,12 @@ fn check_values(fetch: &'static str, args: &[Arg]) -> Result<(), ArgError> {
         }
         _ => Ok(()),
     }
+}
+
+/// `+N` or `-N` with N a decimal number (the relative offsets of `payload_lv`).
+fn is_relative_offset(s: &str) -> bool {
+    let digits = s.strip_prefix(['+', '-']).unwrap_or("");
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// RFC 9110 `token` characters, used for methods.
