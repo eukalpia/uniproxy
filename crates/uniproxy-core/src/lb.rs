@@ -10,7 +10,7 @@ use std::marker::PhantomData;
 use std::net::{IpAddr, SocketAddr};
 use std::rc::Rc;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::task::{Poll, Waker};
 use std::time::Duration;
@@ -59,10 +59,17 @@ impl TryFrom<&Balance> for Algo {
 /// Сервер бэкенда. Вес и флаг backup неизменны; `active` и `up` меняются из разных потоков.
 pub struct Server {
     pub addr: SocketAddr,
-    pub weight: u16,
+    /// Вес из конфига (HAProxy initial weight). Текущий — [`Server::weight`].
+    pub initial_weight: u16,
     pub backup: bool,
+    /// Текущий вес; 0 — сервер не получает новых запросов (runtime API `set weight`).
+    weight: AtomicU16,
     /// Лимит одновременных соединений (HAProxy `maxconn`); 0 — без лимита.
-    pub max_connections: u32,
+    max_connections: AtomicU32,
+    /// [`AdminState`] как u8.
+    admin: AtomicU8,
+    /// Активные проверки включены (runtime API `disable health`).
+    checks: AtomicBool,
     /// TLS к серверу (HAProxy `ssl`); `None` — обычный TCP.
     pub tls: Option<crate::upstream::ServerTls>,
     active: AtomicU32,
@@ -74,7 +81,77 @@ pub struct Server {
     key: u64,
 }
 
+/// Административное состояние сервера (HAProxy `set server ... state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdminState {
+    /// Получает трафик.
+    Ready,
+    /// Новых запросов нет, начатые доживают.
+    Drain,
+    /// Обслуживание: трафика нет, проверки не идут.
+    Maint,
+}
+
 impl Server {
+    /// Текущий вес.
+    pub fn weight(&self) -> u16 {
+        self.weight.load(Relaxed)
+    }
+
+    /// Меняет текущий вес (0..=256).
+    pub fn set_weight(&self, w: u16) {
+        self.weight.store(w.min(256), Relaxed);
+        if w > 0 {
+            self.queue.wake_all();
+        }
+    }
+
+    pub fn max_connections(&self) -> u32 {
+        self.max_connections.load(Relaxed)
+    }
+
+    /// Меняет лимит соединений; 0 — без лимита. Освободившиеся места будят очередь.
+    pub fn set_max_connections(&self, n: u32) {
+        self.max_connections.store(n, Relaxed);
+        self.queue.wake_all();
+    }
+
+    pub fn admin_state(&self) -> AdminState {
+        match self.admin.load(Relaxed) {
+            1 => AdminState::Drain,
+            2 => AdminState::Maint,
+            _ => AdminState::Ready,
+        }
+    }
+
+    pub fn set_admin_state(&self, st: AdminState) {
+        self.admin.store(
+            match st {
+                AdminState::Ready => 0,
+                AdminState::Drain => 1,
+                AdminState::Maint => 2,
+            },
+            Relaxed,
+        );
+        if st == AdminState::Ready {
+            self.queue.wake_all();
+        }
+    }
+
+    /// Активные проверки включены (и сервер не в обслуживании).
+    pub fn checks_enabled(&self) -> bool {
+        self.checks.load(Relaxed) && self.admin_state() != AdminState::Maint
+    }
+
+    pub fn set_checks_enabled(&self, on: bool) {
+        self.checks.store(on, Relaxed);
+    }
+
+    /// Может получать новые запросы: жив, в состоянии ready и с ненулевым весом.
+    pub fn usable(&self) -> bool {
+        self.is_up() && self.admin.load(Relaxed) == 0 && self.weight() > 0
+    }
+
     /// Число соединений, которые сейчас держат `Lease` на этом сервере.
     pub fn active(&self) -> u32 {
         self.active.load(Relaxed)
@@ -92,18 +169,20 @@ impl Server {
     }
 
     fn has_room(&self) -> bool {
-        self.max_connections == 0 || self.active.load(Relaxed) < self.max_connections
+        let max = self.max_connections();
+        max == 0 || self.active.load(Relaxed) < max
     }
 
     /// Takes one slot, never above `max_connections` even under races between threads.
     fn try_take(&self) -> bool {
-        if self.max_connections == 0 {
+        let max = self.max_connections();
+        if max == 0 {
             self.active.fetch_add(1, Relaxed);
             return true;
         }
         let mut cur = self.active.load(Relaxed);
         loop {
-            if cur >= self.max_connections {
+            if cur >= max {
                 return false;
             }
             match self.active.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Relaxed) {
@@ -243,9 +322,12 @@ impl Pool {
                 assert!(sp.weight > 0, "server {}: weight must be positive", sp.addr);
                 Arc::new(Server {
                     addr: sp.addr,
-                    weight: sp.weight,
+                    initial_weight: sp.weight,
+                    weight: AtomicU16::new(sp.weight),
                     backup: sp.backup,
-                    max_connections: sp.max_connections.unwrap_or(0),
+                    max_connections: AtomicU32::new(sp.max_connections.unwrap_or(0)),
+                    admin: AtomicU8::new(0),
+                    checks: AtomicBool::new(true),
                     tls: sp.tls,
                     active: AtomicU32::new(0),
                     up: AtomicBool::new(true),
@@ -303,7 +385,7 @@ impl Drop for Lease {
     fn drop(&mut self) {
         let prev = self.server.active.fetch_sub(1, Ordering::AcqRel);
         debug_assert!(prev > 0, "lease released on a server with no active connections");
-        if self.server.max_connections != 0 {
+        if self.server.max_connections() != 0 {
             self.server.queue.wake_one();
         }
     }
@@ -475,7 +557,7 @@ impl Picker {
         for backup in [false, true] {
             let (mut any, mut usable) = (false, false);
             for (i, ((t, e), s)) in tier.iter_mut().zip(elig.iter_mut()).zip(servers).enumerate() {
-                *t = s.backup == backup && s.is_up();
+                *t = s.backup == backup && s.usable();
                 let ok = *t && !avoid.contains(&i);
                 usable |= ok;
                 *e = ok && s.has_room();
@@ -502,7 +584,7 @@ impl Picker {
             .iter()
             .zip(tier)
             .filter(|(_, t)| **t)
-            .map(|(s, _)| usize::from(s.weight))
+            .map(|(s, _)| usize::from(s.weight()))
             .sum();
         if mask.as_slice() != tier {
             mask.copy_from_slice(tier);
@@ -536,8 +618,8 @@ impl Picker {
                 Some(b) => {
                     // active_i / w_i < active_b / w_b, без деления и без переполнения u64.
                     let (si, sb) = (&servers[i], &servers[b]);
-                    let lhs = u64::from(si.active()) * u64::from(sb.weight);
-                    let rhs = u64::from(sb.active()) * u64::from(si.weight);
+                    let lhs = u64::from(si.active()) * u64::from(sb.weight());
+                    let rhs = u64::from(sb.active()) * u64::from(si.weight());
                     if lhs < rhs { i } else { b }
                 }
             });
@@ -553,7 +635,7 @@ impl Picker {
             .iter()
             .zip(elig)
             .filter(|(_, e)| **e)
-            .map(|(s, _)| u64::from(s.weight))
+            .map(|(s, _)| u64::from(s.weight()))
             .sum();
         if total == 0 {
             return None;
@@ -567,7 +649,7 @@ impl Picker {
             if !e {
                 continue;
             }
-            acc += u64::from(s.weight);
+            acc += u64::from(s.weight());
             last = Some(i);
             if target < acc {
                 return Some(i);
@@ -589,7 +671,7 @@ impl Picker {
             let h = mix64(key ^ s.key);
             // 52 бита: u строго внутри (0, 1), ln(u) не равен 0 и не бесконечен.
             let u = ((h >> 12) as f64 + 0.5) / (1u64 << 52) as f64;
-            let score = -f64::from(s.weight) / u.ln();
+            let score = -f64::from(s.weight()) / u.ln();
             if best.is_none_or(|(bs, _)| score > bs) {
                 best = Some((score, i));
             }
@@ -617,7 +699,7 @@ fn wrr_step(servers: &[Arc<Server>], current: &mut [i64], elig: &[bool]) -> Opti
         if !e {
             continue;
         }
-        let w = i64::from(s.weight);
+        let w = i64::from(s.weight());
         total += w;
         current[i] += w;
         if best.is_none_or(|b| current[i] > current[b]) {

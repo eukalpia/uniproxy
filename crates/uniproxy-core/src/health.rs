@@ -55,6 +55,11 @@ async fn check_loop(server: Arc<Server>, p: CheckParams) {
     let mut fail_streak = 0u32;
     loop {
         let started = rt::now();
+        if !server.checks_enabled() {
+            // Disabled checks (runtime API) or maintenance: keep the last state.
+            rt::sleep_until(started + p.every).await;
+            continue;
+        }
         match check_once(&server, &p).await {
             Ok(()) => {
                 fail_streak = 0;

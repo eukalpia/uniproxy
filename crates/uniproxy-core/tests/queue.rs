@@ -232,3 +232,39 @@ fn hash_balance_moves_only_the_keys_of_a_server_that_goes_down() {
     let moved = before.iter().filter(|&&b| b == 2).count();
     assert!((300..700).contains(&moved), "about a quarter of the keys were on server 2: {moved}");
 }
+
+#[test]
+fn runtime_controls_drain_maint_weight_and_maxconn() {
+    use uniproxy_core::lb::AdminState;
+    let p = pool(&[None, None], Algo::RoundRobin);
+    let pk = p.picker(0);
+    let picks = |n: usize| (0..n).map(|_| pk.pick(ip(), &[]).map(|l| l.index())).collect::<Vec<_>>();
+    // drain: no new requests to server 0, in-flight leases still release normally.
+    let held = pk.pick(ip(), &[]).unwrap();
+    p.servers()[0].set_admin_state(AdminState::Drain);
+    assert!(picks(6).iter().all(|i| *i == Some(1)));
+    drop(held);
+    // maint: also no traffic, and checks are off.
+    p.servers()[0].set_admin_state(AdminState::Maint);
+    assert!(!p.servers()[0].checks_enabled());
+    assert!(picks(4).iter().all(|i| *i == Some(1)));
+    p.servers()[0].set_admin_state(AdminState::Ready);
+    assert!(p.servers()[0].checks_enabled());
+    // weight 0 = no traffic; weight 3:1 = 3 to 1.
+    p.servers()[1].set_weight(0);
+    assert!(picks(4).iter().all(|i| *i == Some(0)));
+    p.servers()[0].set_weight(3);
+    p.servers()[1].set_weight(1);
+    let got = picks(8);
+    assert_eq!(got.iter().filter(|i| **i == Some(0)).count(), 6, "{got:?}");
+    assert_eq!(p.servers()[0].initial_weight, 1, "the configured weight is kept");
+    // maxconn changes at runtime.
+    p.servers()[0].set_max_connections(1);
+    p.servers()[1].set_admin_state(AdminState::Maint);
+    let a = pk.pick(ip(), &[]).unwrap();
+    assert!(pk.pick(ip(), &[]).is_none(), "maxconn 1 reached");
+    drop(a);
+    // Nothing usable at all: maint everywhere.
+    p.servers()[0].set_admin_state(AdminState::Maint);
+    assert!(pk.pick(ip(), &[]).is_none());
+}

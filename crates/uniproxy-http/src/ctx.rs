@@ -106,18 +106,18 @@ impl Counters<'_> {
             "be_conn_free" | "connslots" if bare() => {
                 let p = pool?;
                 let mut free = 0i64;
-                for s in p.servers().iter().filter(|s| s.is_up() && !s.backup) {
-                    if s.max_connections == 0 {
+                for s in p.servers().iter().filter(|s| s.usable() && !s.backup) {
+                    if s.max_connections() == 0 {
                         return Some(-1); // an unlimited server: HAProxy reports -1
                     }
-                    free += i64::from(s.max_connections.saturating_sub(s.active()));
+                    free += i64::from(s.max_connections().saturating_sub(s.active()));
                 }
                 free
             }
             "srv_conn" => i64::from(server(pool?)?.active()),
             "srv_conn_free" => {
                 let s = server(pool?)?;
-                if s.max_connections == 0 { -1 } else { i64::from(s.max_connections.saturating_sub(s.active())) }
+                if s.max_connections() == 0 { -1 } else { i64::from(s.max_connections().saturating_sub(s.active())) }
             }
             _ => return None,
         })
