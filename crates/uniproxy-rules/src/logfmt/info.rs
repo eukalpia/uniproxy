@@ -317,4 +317,12 @@ impl LogInfo for RuleInfo<'_> {
     fn http_version(&self) -> Option<&[u8]> {
         self.0.http_version()
     }
+    // `fc_err` and `ssl_fc_is_resumed` are log-only names in the log-format compiler, so a rule
+    // template reads them here, not from the fetch table. Answer them from the same context.
+    fn fc_err(&self) -> Option<u64> {
+        self.0.front_conn().map(|_| 0)
+    }
+    fn ssl_fc_is_resumed(&self) -> Option<bool> {
+        self.0.tls_session().map(|s| s.resumed)
+    }
 }

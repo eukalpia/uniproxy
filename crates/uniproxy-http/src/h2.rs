@@ -104,7 +104,7 @@ pub(crate) async fn serve_h2<C: AsyncStream + 'static>(
     peer: SocketAddr,
     local: Option<SocketAddr>,
     tls: Option<Option<String>>,
-    client_cert: Option<Rc<[u8]>>,
+    proto: crate::conn::Proto,
     w: Rc<Worker>,
 ) {
     let sh = Rc::new(Shared {
@@ -137,7 +137,7 @@ pub(crate) async fn serve_h2<C: AsyncStream + 'static>(
             }
             Err(_) => break, // GOAWAY queued; flushed below
         };
-        let events = dispatch(&sh, &w, peer, local, &tls, &client_cert);
+        let events = dispatch(&sh, &w, peer, local, &tls, &proto);
         sh.flush_soon();
         if sh.conn.borrow().is_closed() {
             break;
@@ -273,7 +273,7 @@ fn dispatch(
     peer: SocketAddr,
     local: Option<SocketAddr>,
     tls: &Option<Option<String>>,
-    client_cert: &Option<Rc<[u8]>>,
+    proto: &crate::conn::Proto,
 ) -> usize {
     let mut count = 0;
     loop {
@@ -281,7 +281,7 @@ fn dispatch(
         let Some(ev) = ev else { return count };
         count += 1;
         match ev {
-            Event::Request { stream, headers, end_stream } => start_stream(sh, w, peer, local, tls, client_cert, stream, headers, end_stream),
+            Event::Request { stream, headers, end_stream } => start_stream(sh, w, peer, local, tls, proto, stream, headers, end_stream),
             Event::Data { stream, data, end_stream } => {
                 let mut streams = sh.streams.borrow_mut();
                 if let Some(st) = streams.get_mut(&stream) {
@@ -380,7 +380,7 @@ fn start_stream(
     peer: SocketAddr,
     local: Option<SocketAddr>,
     tls: &Option<Option<String>>,
-    client_cert: &Option<Rc<[u8]>>,
+    proto: &crate::conn::Proto,
     stream: u32,
     headers: Vec<(Vec<u8>, Vec<u8>)>,
     end_stream: bool,
@@ -391,7 +391,7 @@ fn start_stream(
         return;
     };
     let fe = if tls.is_some() { w.svc.ids.https } else { w.svc.ids.http };
-    let step = decide_view(w, &view, end_stream, peer, local, tls, client_cert, &[]);
+    let step = decide_view(w, &view, end_stream, peer, local, tls, proto, &[]);
     match step {
         Step::Respond { bytes, .. } => respond_now(sh, w, stream, &bytes, fe, started),
         Step::Tarpit { bytes, delay, .. } => {
@@ -415,7 +415,7 @@ fn start_stream(
             // A userlist check needs a password hash: run it off the event loop, then decide
             // again. The stream is registered now so its DATA frames are kept meanwhile.
             let (data, writable) = register(sh, stream, end_stream);
-            let (sh2, w2, tls, cert) = (sh.clone(), w.clone(), tls.clone(), client_cert.clone());
+            let (sh2, w2, tls, base) = (sh.clone(), w.clone(), tls.clone(), proto.clone());
             let task = rt::spawn(async move {
                 let mut known: Vec<(String, Option<String>)> = Vec::new();
                 let mut next = Some((list, header));
@@ -426,7 +426,7 @@ fn start_stream(
                         _ => None,
                     };
                     known.push((list, user));
-                    match decide_view(&w2, &view, end_stream, peer, local, &tls, &cert, &known) {
+                    match decide_view(&w2, &view, end_stream, peer, local, &tls, &base, &known) {
                         Step::Verify { list, header } => next = Some((list, header)),
                         other => break other,
                     }
@@ -461,7 +461,7 @@ fn decide_view(
     peer: SocketAddr,
     local: Option<SocketAddr>,
     tls: &Option<Option<String>>,
-    client_cert: &Option<Rc<[u8]>>,
+    base: &crate::conn::Proto,
     known: &[(String, Option<String>)],
 ) -> Step {
     let hs: Vec<Header<'_>> = view.fields.iter().map(|(n, v)| Header { name: n, value: v }).collect();
@@ -475,7 +475,7 @@ fn decide_view(
         (false, Some(n)) => BodyKind::Length(n),
         (false, None) => BodyKind::Chunked,
     };
-    let proto = crate::conn::Proto { alpn: tls.is_some().then_some(b"h2"), h2: true, client_cert: client_cert.clone() };
+    let proto = crate::conn::Proto { alpn: tls.is_some().then_some(b"h2"), h2: true, ..base.clone() };
     decide(w, &req, body, peer, local, tls.as_ref(), proto, known)
 }
 
@@ -650,7 +650,7 @@ async fn proxy_stream(
         sh.flush_soon();
     };
 
-    let Some((server, lease, _reused)) = acquire(picker, w, peer.ip(), bodiless, connect, queue, plan.hash_key, 3, ex).await else {
+    let Some((server, lease, reused)) = acquire(picker, w, peer.ip(), bodiless, connect, queue, plan.hash_key, 3, ex).await else {
         if ex.term != "sQ" {
             ex.term = "SC";
         }
@@ -722,7 +722,7 @@ async fn proxy_stream(
     };
     sbuf.as_mut().expect("buffer").advance(n);
     ex.status = resp.status;
-    let edited = crate::conn::response_rules(w, plan.route, &plan.snapshot, &resp);
+    let edited = crate::conn::response_rules(w, plan.route, &plan.snapshot, &resp, Some(crate::conn::backend_view(&server, &lease, reused)));
     let ehs;
     let eff = match &edited {
         crate::conn::RespRules::Unchanged => resp,

@@ -3,7 +3,7 @@
 
 use std::net::SocketAddr;
 
-use uniproxy_acl::ctx::Ctx;
+use uniproxy_acl::ctx::{BackConn, Ctx, FrontConn, TlsSession};
 use uniproxy_h1::{Header, Request, Version};
 
 /// Connection facts that do not change between requests.
@@ -16,6 +16,20 @@ pub(crate) struct ConnInfo<'a> {
     pub alpn: Option<&'a [u8]>,
     /// Verified client certificate (DER), with mutual TLS.
     pub client_cert: Option<&'a [u8]>,
+    /// The negotiated TLS session (`ssl_fc_protocol`, ...); `None` on plain connections.
+    pub session: Option<TlsSession>,
+}
+
+/// The TLS session of a completed handshake, as the rules see it.
+pub(crate) fn session_of(n: uniproxy_tls::Negotiated) -> TlsSession {
+    TlsSession { protocol: n.protocol, cipher: n.cipher, key_bits: n.key_bits, resumed: n.resumed }
+}
+
+/// The backend connection that answered a response, for `http-response` rules.
+pub(crate) struct BackendView<'a> {
+    pub conn: BackConn,
+    /// The ALPN protocol the backend selected, on TLS connections.
+    pub alpn: Option<&'a [u8]>,
 }
 
 fn method_bytes<'b>(m: &uniproxy_h1::Method<'b>) -> &'b [u8] {
@@ -147,6 +161,20 @@ impl Ctx for ReqCtx<'_> {
     fn ssl_client_cert(&self) -> Option<&[u8]> {
         self.conn.client_cert
     }
+    fn front_addrs(&self) -> Option<(SocketAddr, SocketAddr)> {
+        Some((self.conn.peer, self.conn.local?))
+    }
+    fn front_conn(&self) -> Option<FrontConn> {
+        // HTTP/2 negotiates its stream limit with the client, which the rules do not keep.
+        Some(FrontConn {
+            http_major: if self.h2 { 2 } else { 1 },
+            received_proxy: false,
+            streams_limit: (!self.h2).then_some(1),
+        })
+    }
+    fn tls_session(&self) -> Option<TlsSession> {
+        self.conn.session
+    }
     fn method(&self) -> Option<&[u8]> {
         Some(method_bytes(&self.req.method))
     }
@@ -193,9 +221,26 @@ pub(crate) struct ResCtx<'a> {
     pub req: ReqCtx<'a>,
     pub status: u16,
     pub headers: &'a [Header<'a>],
+    /// The backend that answered; `None` for responses the proxy made itself.
+    pub backend: Option<BackendView<'a>>,
 }
 
 impl Ctx for ResCtx<'_> {
+    fn front_addrs(&self) -> Option<(SocketAddr, SocketAddr)> {
+        self.req.front_addrs()
+    }
+    fn front_conn(&self) -> Option<FrontConn> {
+        self.req.front_conn()
+    }
+    fn tls_session(&self) -> Option<TlsSession> {
+        self.req.tls_session()
+    }
+    fn backend_conn(&self) -> Option<BackConn> {
+        self.backend.as_ref().map(|b| b.conn)
+    }
+    fn backend_alpn(&self) -> Option<&[u8]> {
+        self.backend.as_ref().and_then(|b| b.alpn)
+    }
     fn src(&self) -> Option<SocketAddr> {
         self.req.src()
     }
@@ -251,7 +296,14 @@ mod tests {
         let mut hs = [Header::default(); 16];
         let Ok(Status::Complete { value: req, .. }) = parse_request(raw, &Limits::default(), &mut hs) else { panic!() };
         let ctx = ReqCtx {
-            conn: ConnInfo { peer: "10.1.2.3:5555".parse().unwrap(), local: Some("192.0.2.10:443".parse().unwrap()), tls, alpn: None, client_cert: None },
+            conn: ConnInfo {
+                peer: "10.1.2.3:5555".parse().unwrap(),
+                local: Some("192.0.2.10:443".parse().unwrap()),
+                tls,
+                alpn: None,
+                client_cert: None,
+                session: None,
+            },
             req: &req,
             auth: None,
             h2: false,

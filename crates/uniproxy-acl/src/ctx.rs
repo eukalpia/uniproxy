@@ -37,6 +37,29 @@ pub trait Ctx {
     fn alpn(&self) -> Option<&[u8]> {
         None
     }
+    /// The frontend connection's addresses as accepted (`fc_src`, `fc_dst`): `(client, listener)`.
+    /// Unlike [`Ctx::src`] and [`Ctx::dst`], these are not changed by `set-src` / `set-dst`.
+    fn front_addrs(&self) -> Option<(SocketAddr, SocketAddr)> {
+        None
+    }
+    /// The frontend connection's HTTP version and PROXY/stream facts (`fc_http_major`, ...).
+    fn front_conn(&self) -> Option<FrontConn> {
+        None
+    }
+    /// The frontend TLS session (`ssl_fc_protocol`, `ssl_fc_cipher`, ...). `None` on plain
+    /// connections.
+    fn tls_session(&self) -> Option<TlsSession> {
+        None
+    }
+    /// The backend connection of the response being decided (`bc_*`, `srv_*`, `ssl_bc_*`).
+    /// `None` before a backend has answered.
+    fn backend_conn(&self) -> Option<BackConn> {
+        None
+    }
+    /// The ALPN protocol the backend selected, when the backend connection is TLS.
+    fn backend_alpn(&self) -> Option<&[u8]> {
+        None
+    }
 
     // --- Layer 7 request (7.3.6) ---
     fn method(&self) -> Option<&[u8]> {
@@ -119,6 +142,52 @@ pub trait Ctx {
     }
 }
 
+/// A TLS session as HAProxy's `ssl_fc_*` and `ssl_bc_*` fetches report it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TlsSession {
+    /// The protocol version in OpenSSL's spelling: `TLSv1.3` or `TLSv1.2`.
+    pub protocol: &'static str,
+    /// The cipher suite in OpenSSL's spelling (`TLS_AES_256_GCM_SHA384`), when it has one.
+    pub cipher: Option<&'static str>,
+    /// Symmetric key size in bits of `cipher`.
+    pub key_bits: Option<u16>,
+    /// The session was resumed from a session cache or a ticket.
+    pub resumed: bool,
+}
+
+/// The frontend connection of a request (`fc_http_major`, `fc_rcvd_proxy`, ...).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrontConn {
+    /// `1` for HTTP/1.x, `2` for HTTP/2 (on-wire version).
+    pub http_major: u8,
+    /// Whether the client sent a PROXY protocol header on this connection.
+    pub received_proxy: bool,
+    /// `fc_settings_streams_limit`, when it is known. `None` when the limit was negotiated
+    /// with the client and is not kept for the rules.
+    pub streams_limit: Option<i64>,
+}
+
+/// The backend connection that answered the current response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackConn {
+    /// The server address HAProxy connected to (`bc_dst`, `bc_dst_port`, `srv_name`).
+    pub server_addr: SocketAddr,
+    /// The local address the connection was made from (`bc_src`), when the socket has one.
+    pub local_addr: Option<SocketAddr>,
+    /// `srv_id`: the server's 1-based position in its pool.
+    pub server_id: i64,
+    /// `srv_is_up`.
+    pub up: bool,
+    /// `srv_iweight`: the weight from the configuration.
+    pub initial_weight: u16,
+    /// `srv_weight`: the current weight.
+    pub weight: u16,
+    /// `bc_reused`: the connection came from the idle pool.
+    pub reused: bool,
+    /// The backend TLS session, when the connection is TLS (`ssl_bc`).
+    pub tls: Option<TlsSession>,
+}
+
 /// A stick-table action requested by a rule.
 #[derive(Debug, Clone, Copy)]
 pub enum StickRequest<'a> {
@@ -157,14 +226,26 @@ pub struct TestCtx {
     pub res_payload: Option<Vec<u8>>,
     /// See [`Ctx::payload_may_change`].
     pub may_change: bool,
+    /// See [`Ctx::front_addrs`].
+    pub accepted: Option<(SocketAddr, SocketAddr)>,
+    /// See [`Ctx::front_conn`].
+    pub front: Option<FrontConn>,
+    /// See [`Ctx::tls_session`].
+    pub tls_session: Option<TlsSession>,
+    /// See [`Ctx::backend_conn`].
+    pub backend: Option<BackConn>,
+    /// See [`Ctx::backend_alpn`].
+    pub backend_alpn: Option<Vec<u8>>,
 }
 
 impl TestCtx {
     /// A GET request for `url` from 192.0.2.1:40000 to 198.51.100.1:80.
     pub fn get(url: &str) -> TestCtx {
+        let (src, dst) = ("192.0.2.1:40000".parse().expect("addr"), "198.51.100.1:80".parse().expect("addr"));
         TestCtx {
-            src: Some("192.0.2.1:40000".parse().expect("addr")),
-            dst: Some("198.51.100.1:80".parse().expect("addr")),
+            src: Some(src),
+            dst: Some(dst),
+            accepted: Some((src, dst)),
             method: Some(b"GET".to_vec()),
             url: Some(url.as_bytes().to_vec()),
             version: Some(b"1.1".to_vec()),
@@ -199,6 +280,21 @@ impl Ctx for TestCtx {
     }
     fn alpn(&self) -> Option<&[u8]> {
         self.alpn.as_deref()
+    }
+    fn front_addrs(&self) -> Option<(SocketAddr, SocketAddr)> {
+        self.accepted
+    }
+    fn front_conn(&self) -> Option<FrontConn> {
+        self.front
+    }
+    fn tls_session(&self) -> Option<TlsSession> {
+        self.tls_session
+    }
+    fn backend_conn(&self) -> Option<BackConn> {
+        self.backend
+    }
+    fn backend_alpn(&self) -> Option<&[u8]> {
+        self.backend_alpn.as_deref()
     }
     fn method(&self) -> Option<&[u8]> {
         self.method.as_deref()

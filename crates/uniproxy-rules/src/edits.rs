@@ -351,6 +351,21 @@ impl Ctx for EditedCtx<'_> {
     fn ssl_sni(&self) -> Option<&[u8]> {
         self.base.ssl_sni()
     }
+    fn front_addrs(&self) -> Option<(std::net::SocketAddr, std::net::SocketAddr)> {
+        self.base.front_addrs()
+    }
+    fn front_conn(&self) -> Option<uniproxy_acl::ctx::FrontConn> {
+        self.base.front_conn()
+    }
+    fn tls_session(&self) -> Option<uniproxy_acl::ctx::TlsSession> {
+        self.base.tls_session()
+    }
+    fn backend_conn(&self) -> Option<uniproxy_acl::ctx::BackConn> {
+        self.base.backend_conn()
+    }
+    fn backend_alpn(&self) -> Option<&[u8]> {
+        self.base.backend_alpn()
+    }
     fn alpn(&self) -> Option<&[u8]> {
         self.base.alpn()
     }

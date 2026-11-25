@@ -78,3 +78,58 @@ fn sni_and_host_for_different_sites_is_421() {
         assert!(bb.seen.borrow().is_empty() && a.seen.borrow().is_empty());
     });
 }
+
+/// The value of response header `name` (case-insensitive) in a raw HTTP/1.1 response.
+fn raw_header(resp: &[u8], name: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(resp);
+    let head = text.split("\r\n\r\n").next()?;
+    head.lines().skip(1).find_map(|l| {
+        let (n, v) = l.split_once(':')?;
+        n.eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+    })
+}
+
+#[test]
+fn tls_facts_reach_request_rules_and_the_backend() {
+    rt::block_on(async {
+        let b = backend(|_| ok("ok"));
+        let yaml = format!(
+            "sites:\n  a.test:\n    to: [\"{}\"]\n    http_request:\n      - \"set-header X-Proto %[ssl_fc_protocol]\"\n      - \"set-header X-Cipher %[ssl_fc_cipher]\"\n      - \"set-header X-Keysize %[ssl_fc_use_keysize]\"\n      - \"set-header X-Sni %[ssl_fc_sni]\"\n      - \"set-header X-Early %[ssl_fc_has_early]\"\n",
+            b.addr
+        );
+        let p = https_proxy(&yaml, &["a.test"]);
+        let resp = tls_request(p, "a.test", b"GET / HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n").await;
+        assert!(resp.starts_with(b"HTTP/1.1 200 OK\r\n"), "{}", String::from_utf8_lossy(&resp));
+        let seen = b.seen.borrow();
+        assert_eq!(seen[0].header("x-proto").as_deref(), Some("TLSv1.3"));
+        let cipher = seen[0].header("x-cipher").expect("cipher header");
+        assert!(
+            matches!(cipher.as_str(), "TLS_AES_128_GCM_SHA256" | "TLS_AES_256_GCM_SHA384" | "TLS_CHACHA20_POLY1305_SHA256"),
+            "{cipher}"
+        );
+        let keysize = seen[0].header("x-keysize").expect("keysize header");
+        assert!(keysize == "128" || keysize == "256", "{keysize}");
+        assert_eq!(seen[0].header("x-sni").as_deref(), Some("a.test"));
+        assert_eq!(seen[0].header("x-early").as_deref(), Some("0"), "booleans render as 0 or 1");
+    });
+}
+
+#[test]
+fn backend_facts_reach_response_rules_over_https() {
+    rt::block_on(async {
+        let b = backend(|_| ok("ok"));
+        let yaml = format!(
+            "sites:\n  a.test:\n    to: [\"{}\"]\n    http_response:\n      - \"set-header X-Srv-Id %[srv_id]\"\n      - \"set-header X-Srv-Name %[srv_name]\"\n      - \"set-header X-Bc-Port %[bc_dst_port]\"\n      - \"set-header X-Bc-Http %[bc_http_major]\"\n      - \"set-header X-Fc-Http %[fc_http_major]\"\n      - \"set-header X-Fc-Proto %[ssl_fc_protocol]\"\n",
+            b.addr
+        );
+        let p = https_proxy(&yaml, &["a.test"]);
+        let resp = tls_request(p, "a.test", b"GET / HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n").await;
+        assert!(resp.starts_with(b"HTTP/1.1 200 OK\r\n"), "{}", String::from_utf8_lossy(&resp));
+        assert_eq!(raw_header(&resp, "x-srv-id").as_deref(), Some("1"));
+        assert_eq!(raw_header(&resp, "x-srv-name"), Some(b.addr.to_string()));
+        assert_eq!(raw_header(&resp, "x-bc-port"), Some(b.addr.port().to_string()));
+        assert_eq!(raw_header(&resp, "x-bc-http").as_deref(), Some("1"));
+        assert_eq!(raw_header(&resp, "x-fc-http").as_deref(), Some("1"));
+        assert_eq!(raw_header(&resp, "x-fc-proto").as_deref(), Some("TLSv1.3"));
+    });
+}

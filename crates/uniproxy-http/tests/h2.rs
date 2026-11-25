@@ -321,3 +321,28 @@ fn h2c_auth_with_a_hashed_password_and_a_request_body() {
         assert_eq!(ok.body, b"50000", "the body that arrived during the check was kept");
     });
 }
+
+#[test]
+fn h2c_front_connection_reports_http_major_2_and_a_stream_limit_is_unknown() {
+    rt::block_on(async {
+        let b = backend(|_| ok("ok"));
+        let cfg = format!(
+            "sites:\n  a.test:\n    to: [\"{}\"]\n    http_request:\n      - \"set-header X-Fc-Http %[fc_http_major]\"\n      - \"set-header X-Fc-Err %[fc_err]\"\n      - \"set-header X-Fc-Limit %[fc_settings_streams_limit]\"\n",
+            b.addr
+        );
+        let p = proxy(&cfg, HttpOptions::default());
+        let r = client(move || {
+            let mut c = Client::connect(p);
+            let s = c.send("GET", "a.test", "/", &[], None);
+            c.read(s)
+        })
+        .await;
+        assert_eq!(r.status, 200);
+        let seen = b.seen.borrow();
+        assert_eq!(seen[0].header("x-fc-http").as_deref(), Some("2"));
+        assert_eq!(seen[0].header("x-fc-err").as_deref(), Some("0"));
+        // HTTP/2's stream limit is negotiated with the client and not kept: the fetch is absent,
+        // so the header is set empty.
+        assert_eq!(seen[0].header("x-fc-limit").as_deref(), Some(""));
+    });
+}

@@ -330,3 +330,247 @@ fn env_reads_a_variable_that_is_set() {
     );
     assert!(run("env", &c, &[s("UNIPROXY_SURELY_UNSET_VARIABLE")]).is_none());
 }
+
+// --- Frontend connection (7.3.3 `fc_*`) -------------------------------------------------
+
+use uniproxy_acl::ctx::{BackConn, FrontConn, TlsSession};
+
+fn front_ctx(http_major: u8, streams_limit: Option<i64>) -> TestCtx {
+    TestCtx {
+        front: Some(FrontConn { http_major, received_proxy: false, streams_limit }),
+        ..TestCtx::get("/")
+    }
+}
+
+#[test]
+fn front_addresses_are_the_accepted_ones() {
+    let c = front_ctx(1, Some(1));
+    assert_eq!(ip(run("fc_src", &c, &[])).map(|a| a.to_string()).as_deref(), Some("192.0.2.1"));
+    assert_eq!(int(run("fc_src_port", &c, &[])), Some(40000));
+    assert_eq!(ip(run("fc_dst", &c, &[])).map(|a| a.to_string()).as_deref(), Some("198.51.100.1"));
+    assert_eq!(int(run("fc_dst_port", &c, &[])), Some(80));
+    assert_eq!(boolean(run("fc_src_is_local", &c, &[])), Some(false));
+    assert_eq!(boolean(run("fc_dst_is_local", &c, &[])), Some(false));
+}
+
+#[test]
+fn front_addresses_come_from_the_accepted_pair_not_from_src_and_dst() {
+    // `set-src` rewrites `src`; `fc_src` keeps the address the client connected from.
+    let mut c = TestCtx::get("/");
+    c.src = Some("203.0.113.9:1".parse().unwrap());
+    assert_eq!(ip(run("src", &c, &[])).map(|a| a.to_string()).as_deref(), Some("203.0.113.9"));
+    assert_eq!(ip(run("fc_src", &c, &[])).map(|a| a.to_string()).as_deref(), Some("192.0.2.1"));
+    assert_eq!(int(run("fc_src_port", &c, &[])), Some(40000));
+    c.accepted = None;
+    assert!(run("fc_src", &c, &[]).is_none(), "no accepted pair in this context");
+}
+
+#[test]
+fn front_http_version_and_error_fields() {
+    let c = front_ctx(1, Some(1));
+    assert_eq!(int(run("fc_http_major", &c, &[])), Some(1));
+    assert_eq!(int(run("fc_err", &c, &[])), Some(0));
+    assert_eq!(text(run("fc_err_str", &c, &[])).as_deref(), Some("Success"));
+    assert_eq!(text(run("fc_err_name", &c, &[])).as_deref(), Some(""));
+    assert_eq!(boolean(run("fc_rcvd_proxy", &c, &[])), Some(false));
+    assert_eq!(int(run("fc_settings_streams_limit", &c, &[])), Some(1));
+}
+
+#[test]
+fn http2_front_connection_has_no_known_stream_limit() {
+    let c = front_ctx(2, None);
+    assert_eq!(int(run("fc_http_major", &c, &[])), Some(2));
+    assert!(run("fc_settings_streams_limit", &c, &[]).is_none());
+}
+
+#[test]
+fn front_fetches_fail_without_a_front_connection() {
+    let c = TestCtx::default();
+    for name in [
+        "fc_src",
+        "fc_src_port",
+        "fc_dst",
+        "fc_dst_port",
+        "fc_src_is_local",
+        "fc_dst_is_local",
+        "fc_http_major",
+        "fc_err",
+        "fc_err_str",
+        "fc_err_name",
+        "fc_rcvd_proxy",
+        "fc_settings_streams_limit",
+    ] {
+        assert!(run(name, &c, &[]).is_none(), "{name}");
+    }
+}
+
+// --- TLS (7.3.4 `ssl_fc_*`) ---------------------------------------------------------------
+
+fn tls_ctx(session: TlsSession) -> TestCtx {
+    TestCtx { ssl: true, tls_session: Some(session), ..TestCtx::get("/") }
+}
+
+fn tls13(resumed: bool) -> TlsSession {
+    TlsSession {
+        protocol: "TLSv1.3",
+        cipher: Some("TLS_AES_256_GCM_SHA384"),
+        key_bits: Some(256),
+        resumed,
+    }
+}
+
+#[test]
+fn ssl_fc_session_fields_describe_the_negotiated_session() {
+    let c = tls_ctx(tls13(false));
+    assert_eq!(text(run("ssl_fc_protocol", &c, &[])).as_deref(), Some("TLSv1.3"));
+    assert_eq!(text(run("ssl_fc_cipher", &c, &[])).as_deref(), Some("TLS_AES_256_GCM_SHA384"));
+    assert_eq!(int(run("ssl_fc_alg_keysize", &c, &[])), Some(256));
+    assert_eq!(int(run("ssl_fc_use_keysize", &c, &[])), Some(256));
+    assert_eq!(boolean(run("ssl_fc_is_resumed", &c, &[])), Some(false));
+    assert_eq!(boolean(run("ssl_fc_has_early", &c, &[])), Some(false), "the handshake is complete");
+}
+
+#[test]
+fn ssl_fc_is_resumed_follows_the_session() {
+    let c = tls_ctx(tls13(true));
+    assert_eq!(boolean(run("ssl_fc_is_resumed", &c, &[])), Some(true));
+}
+
+#[test]
+fn ssl_fc_cipher_fields_are_absent_when_the_name_is_unknown() {
+    let c = tls_ctx(TlsSession { protocol: "TLSv1.2", cipher: None, key_bits: None, resumed: false });
+    assert_eq!(text(run("ssl_fc_protocol", &c, &[])).as_deref(), Some("TLSv1.2"));
+    assert!(run("ssl_fc_cipher", &c, &[]).is_none());
+    assert!(run("ssl_fc_alg_keysize", &c, &[]).is_none());
+    assert!(run("ssl_fc_use_keysize", &c, &[]).is_none());
+}
+
+#[test]
+fn ssl_fc_has_crt_is_the_presence_of_a_client_certificate() {
+    let mut c = tls_ctx(tls13(false));
+    assert_eq!(boolean(run("ssl_fc_has_crt", &c, &[])), Some(false));
+    c.client_cert = Some(vec![1, 2, 3]);
+    assert_eq!(boolean(run("ssl_fc_has_crt", &c, &[])), Some(true));
+}
+
+#[test]
+fn ssl_fc_session_fetches_fail_on_a_plain_connection() {
+    let c = TestCtx::get("/");
+    for name in [
+        "ssl_fc_protocol",
+        "ssl_fc_cipher",
+        "ssl_fc_alg_keysize",
+        "ssl_fc_use_keysize",
+        "ssl_fc_is_resumed",
+        "ssl_fc_has_crt",
+        "ssl_fc_has_early",
+    ] {
+        assert!(run(name, &c, &[]).is_none(), "{name}");
+    }
+    assert_eq!(boolean(run("ssl_fc", &c, &[])), Some(false));
+}
+
+// --- Backend connection and server (7.3.3 `bc_*`, `srv_*`; 7.3.4 `ssl_bc_*`) -----------------
+
+fn backend_session() -> TlsSession {
+    TlsSession {
+        protocol: "TLSv1.2",
+        cipher: Some("ECDHE-RSA-AES128-GCM-SHA256"),
+        key_bits: Some(128),
+        resumed: false,
+    }
+}
+
+fn backend(tls: Option<TlsSession>) -> BackConn {
+    BackConn {
+        server_addr: "10.0.0.5:8080".parse().unwrap(),
+        local_addr: Some("10.0.0.1:50001".parse().unwrap()),
+        server_id: 2,
+        up: true,
+        initial_weight: 10,
+        weight: 5,
+        reused: true,
+        tls,
+    }
+}
+
+fn answered(tls: Option<TlsSession>) -> TestCtx {
+    TestCtx { backend: Some(backend(tls)), ..TestCtx::get("/") }
+}
+
+#[test]
+fn backend_fetches_describe_the_server_that_answered() {
+    let c = answered(None);
+    assert_eq!(ip(run("bc_dst", &c, &[])).map(|a| a.to_string()).as_deref(), Some("10.0.0.5"));
+    assert_eq!(int(run("bc_dst_port", &c, &[])), Some(8080));
+    assert_eq!(ip(run("bc_src", &c, &[])).map(|a| a.to_string()).as_deref(), Some("10.0.0.1"));
+    assert_eq!(int(run("bc_src_port", &c, &[])), Some(50001));
+    assert_eq!(int(run("bc_http_major", &c, &[])), Some(1));
+    assert_eq!(int(run("bc_settings_streams_limit", &c, &[])), Some(1));
+    assert_eq!(boolean(run("bc_reused", &c, &[])), Some(true));
+    assert_eq!(int(run("bc_err", &c, &[])), Some(0));
+    assert_eq!(text(run("bc_err_str", &c, &[])).as_deref(), Some("Success"));
+    assert_eq!(text(run("bc_err_name", &c, &[])).as_deref(), Some(""));
+    assert_eq!(int(run("srv_id", &c, &[])), Some(2));
+    assert_eq!(text(run("srv_name", &c, &[])).as_deref(), Some("10.0.0.5:8080"));
+    assert_eq!(boolean(run("srv_is_up", &c, &[])), Some(true));
+    assert_eq!(int(run("srv_iweight", &c, &[])), Some(10));
+    assert_eq!(int(run("srv_weight", &c, &[])), Some(5));
+}
+
+#[test]
+fn backend_source_is_absent_when_the_socket_has_no_local_address() {
+    let mut c = answered(None);
+    c.backend.as_mut().unwrap().local_addr = None;
+    assert!(run("bc_src", &c, &[]).is_none());
+    assert!(run("bc_src_port", &c, &[]).is_none());
+    assert_eq!(int(run("bc_dst_port", &c, &[])), Some(8080));
+}
+
+#[test]
+fn backend_fetches_fail_before_a_backend_answers() {
+    let c = TestCtx::get("/");
+    for name in [
+        "bc_dst",
+        "bc_dst_port",
+        "bc_src",
+        "bc_src_port",
+        "bc_http_major",
+        "bc_settings_streams_limit",
+        "bc_reused",
+        "bc_err",
+        "bc_err_str",
+        "bc_err_name",
+        "srv_id",
+        "srv_name",
+        "srv_is_up",
+        "srv_iweight",
+        "srv_weight",
+        "ssl_bc",
+        "ssl_bc_protocol",
+        "ssl_bc_alpn",
+    ] {
+        assert!(run(name, &c, &[]).is_none(), "{name}");
+    }
+}
+
+#[test]
+fn ssl_bc_follows_the_backend_tls_session() {
+    let mut c = answered(Some(backend_session()));
+    c.backend_alpn = Some(b"http/1.1".to_vec());
+    assert_eq!(boolean(run("ssl_bc", &c, &[])), Some(true));
+    assert_eq!(text(run("ssl_bc_protocol", &c, &[])).as_deref(), Some("TLSv1.2"));
+    assert_eq!(text(run("ssl_bc_cipher", &c, &[])).as_deref(), Some("ECDHE-RSA-AES128-GCM-SHA256"));
+    assert_eq!(int(run("ssl_bc_alg_keysize", &c, &[])), Some(128));
+    assert_eq!(int(run("ssl_bc_use_keysize", &c, &[])), Some(128));
+    assert_eq!(boolean(run("ssl_bc_is_resumed", &c, &[])), Some(false));
+    assert_eq!(text(run("ssl_bc_alpn", &c, &[])).as_deref(), Some("http/1.1"));
+}
+
+#[test]
+fn plain_backend_is_not_ssl_bc() {
+    let c = answered(None);
+    assert_eq!(boolean(run("ssl_bc", &c, &[])), Some(false));
+    assert!(run("ssl_bc_protocol", &c, &[]).is_none());
+    assert!(run("ssl_bc_alpn", &c, &[]).is_none());
+}

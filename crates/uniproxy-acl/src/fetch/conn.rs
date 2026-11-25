@@ -4,7 +4,7 @@
 //! is passed as the counter's argument: a frontend, backend or `backend/server` name. An
 //! integer argument makes the fetch fail, because it cannot be a name.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use crate::ctx::Ctx;
 use crate::sample::{Arg, Sample};
@@ -68,6 +68,145 @@ pub(super) fn ssl_c_der<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c
     ctx.ssl_client_cert().map(|d| Sample::Bin(std::borrow::Cow::Borrowed(d)))
 }
 
+/// The TLS session of the frontend, present only on TLS connections.
+fn front_tls(ctx: &dyn Ctx) -> Option<crate::ctx::TlsSession> {
+    ctx.tls_session()
+}
+
+pub(super) fn ssl_fc_protocol<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    front_tls(ctx).map(|s| Sample::Str(std::borrow::Cow::Borrowed(s.protocol.as_bytes())))
+}
+
+pub(super) fn ssl_fc_cipher<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    front_tls(ctx)?.cipher.map(|c| Sample::Str(std::borrow::Cow::Borrowed(c.as_bytes())))
+}
+
+pub(super) fn ssl_fc_alg_keysize<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    front_tls(ctx)?.key_bits.map(|b| Sample::Int(i64::from(b)))
+}
+
+pub(super) fn ssl_fc_use_keysize<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    front_tls(ctx)?.key_bits.map(|b| Sample::Int(i64::from(b)))
+}
+
+pub(super) fn ssl_fc_is_resumed<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    front_tls(ctx).map(|s| Sample::Bool(s.resumed))
+}
+
+/// `ssl_fc_has_crt`: the client presented a certificate on this connection.
+pub(super) fn ssl_fc_has_crt<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.ssl_fc().then(|| Sample::Bool(ctx.ssl_client_cert().is_some()))
+}
+
+/// `ssl_fc_has_early`: early data are only sent before the handshake completes. Rules run
+/// after the handshake, so this is always false on TLS.
+pub(super) fn ssl_fc_has_early<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.ssl_fc().then_some(Sample::Bool(false))
+}
+
+/// The backend connection of the response (`bc_*`, `srv_*`, `ssl_bc_*`).
+fn back(ctx: &dyn Ctx) -> Option<crate::ctx::BackConn> {
+    ctx.backend_conn()
+}
+
+pub(super) fn bc_dst<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back(ctx).map(|b| Sample::Ip(b.server_addr.ip()))
+}
+
+pub(super) fn bc_dst_port<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back(ctx).map(|b| Sample::Int(i64::from(b.server_addr.port())))
+}
+
+pub(super) fn bc_src<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back(ctx)?.local_addr.map(|a| Sample::Ip(a.ip()))
+}
+
+pub(super) fn bc_src_port<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back(ctx)?.local_addr.map(|a| Sample::Int(i64::from(a.port())))
+}
+
+/// `bc_http_major`: backends are spoken to over HTTP/1.1 only.
+pub(super) fn bc_http_major<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back(ctx).map(|_| Sample::Int(1))
+}
+
+/// `bc_settings_streams_limit`: always 1 for HTTP/1.1.
+pub(super) fn bc_settings_streams_limit<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back(ctx).map(|_| Sample::Int(1))
+}
+
+pub(super) fn bc_reused<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back(ctx).map(|b| Sample::Bool(b.reused))
+}
+
+/// `bc_err` / `bc_err_name` / `bc_err_str`: a response came back, so the connection succeeded.
+pub(super) fn bc_err<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back(ctx).map(|_| Sample::Int(0))
+}
+
+pub(super) fn bc_err_name<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back(ctx).map(|_| Sample::Str(std::borrow::Cow::Borrowed(b"")))
+}
+
+pub(super) fn bc_err_str<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back(ctx).map(|_| Sample::Str(std::borrow::Cow::Borrowed(b"Success")))
+}
+
+pub(super) fn srv_id<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back(ctx).map(|b| Sample::Int(b.server_id))
+}
+
+/// `srv_name`: our configuration names servers by address, so that is the name.
+pub(super) fn srv_name<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back(ctx).map(|b| Sample::Str(std::borrow::Cow::Owned(b.server_addr.to_string().into_bytes())))
+}
+
+pub(super) fn srv_is_up<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back(ctx).map(|b| Sample::Bool(b.up))
+}
+
+pub(super) fn srv_iweight<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back(ctx).map(|b| Sample::Int(i64::from(b.initial_weight)))
+}
+
+pub(super) fn srv_weight<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back(ctx).map(|b| Sample::Int(i64::from(b.weight)))
+}
+
+/// `ssl_bc`: the backend connection is TLS.
+pub(super) fn ssl_bc<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back(ctx).map(|b| Sample::Bool(b.tls.is_some()))
+}
+
+fn back_tls(ctx: &dyn Ctx) -> Option<crate::ctx::TlsSession> {
+    back(ctx)?.tls
+}
+
+pub(super) fn ssl_bc_protocol<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back_tls(ctx).map(|s| Sample::Str(std::borrow::Cow::Borrowed(s.protocol.as_bytes())))
+}
+
+pub(super) fn ssl_bc_cipher<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back_tls(ctx)?.cipher.map(|c| Sample::Str(std::borrow::Cow::Borrowed(c.as_bytes())))
+}
+
+pub(super) fn ssl_bc_alg_keysize<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back_tls(ctx)?.key_bits.map(|b| Sample::Int(i64::from(b)))
+}
+
+pub(super) fn ssl_bc_use_keysize<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back_tls(ctx)?.key_bits.map(|b| Sample::Int(i64::from(b)))
+}
+
+pub(super) fn ssl_bc_is_resumed<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back_tls(ctx).map(|s| Sample::Bool(s.resumed))
+}
+
+pub(super) fn ssl_bc_alpn<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back_tls(ctx)?;
+    ctx.backend_alpn().map(|s| Sample::Str(std::borrow::Cow::Borrowed(s)))
+}
+
 pub(super) fn ssl_fc_sni<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
     ctx.ssl_sni().map(|s| Sample::Str(s.into()))
 }
@@ -79,6 +218,66 @@ pub(super) fn ssl_fc_alpn<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<
 /// `ssl_fc_has_sni`: false (not a failed sample) when the client sent no SNI.
 pub(super) fn ssl_fc_has_sni<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
     Some(Sample::Bool(ctx.ssl_sni().is_some()))
+}
+
+/// The frontend connection as accepted (`fc_src`, `fc_dst`, ...). Rules may change `src` and
+/// `dst` with `set-src` / `set-dst`; these keep the original pair.
+fn front_addr(ctx: &dyn Ctx, pick: fn((SocketAddr, SocketAddr)) -> SocketAddr) -> Option<SocketAddr> {
+    ctx.front_addrs().map(pick)
+}
+
+pub(super) fn fc_src<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    front_addr(ctx, |p| p.0).map(|a| Sample::Ip(a.ip()))
+}
+
+pub(super) fn fc_src_port<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    front_addr(ctx, |p| p.0).map(|a| Sample::Int(i64::from(a.port())))
+}
+
+pub(super) fn fc_dst<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    front_addr(ctx, |p| p.1).map(|a| Sample::Ip(a.ip()))
+}
+
+pub(super) fn fc_dst_port<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    front_addr(ctx, |p| p.1).map(|a| Sample::Int(i64::from(a.port())))
+}
+
+pub(super) fn fc_src_is_local<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    front_addr(ctx, |p| p.0).map(|a| Sample::Bool(is_local(a.ip())))
+}
+
+pub(super) fn fc_dst_is_local<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    front_addr(ctx, |p| p.1).map(|a| Sample::Bool(is_local(a.ip())))
+}
+
+/// `fc_http_major`: 1 for HTTP/1.x, 2 for HTTP/2.
+pub(super) fn fc_http_major<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.front_conn().map(|f| Sample::Int(i64::from(f.http_major)))
+}
+
+/// `fc_err`: 0. A request is only decided on a connection that did not fail.
+pub(super) fn fc_err<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.front_conn().map(|_| Sample::Int(0))
+}
+
+/// `fc_err_name`: empty when there is no error.
+pub(super) fn fc_err_name<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.front_conn().map(|_| Sample::Str(std::borrow::Cow::Borrowed(b"")))
+}
+
+/// `fc_err_str`: the message of error 0 in HAProxy's table (8.2.5).
+pub(super) fn fc_err_str<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.front_conn().map(|_| Sample::Str(std::borrow::Cow::Borrowed(b"Success")))
+}
+
+/// `fc_rcvd_proxy`: whether the client sent a PROXY header.
+pub(super) fn fc_rcvd_proxy<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.front_conn().map(|f| Sample::Bool(f.received_proxy))
+}
+
+/// `fc_settings_streams_limit`: absent when the client's limit is not known to the rules.
+pub(super) fn fc_settings_streams_limit<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.front_conn()?.streams_limit.map(Sample::Int)
 }
 
 /// Shared body of the counter fetches. No argument: the Ctx picks the current object.

@@ -115,6 +115,11 @@ impl TlsClientStream {
     pub fn tcp(&self) -> &TcpStream {
         self.eng.tcp()
     }
+
+    /// The protocol, cipher suite and resumption of the handshake (see [`crate::TlsStream::negotiated`]).
+    pub fn negotiated(&self) -> Option<crate::Negotiated> {
+        self.eng.info().negotiated
+    }
 }
 
 /// Verifier for `DangerousInsecureSkipVerifyForTestBackends`: trusts every chain and name, but

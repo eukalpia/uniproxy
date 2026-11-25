@@ -37,12 +37,63 @@ use crate::lock::TxLock;
 /// Largest plaintext handed to rustls per `write` call: one TLS record.
 pub(crate) const WRITE_CHUNK: usize = 16 * 1024;
 
+/// The session a completed handshake negotiated, named as OpenSSL names it (HAProxy's
+/// `ssl_fc_protocol`, `ssl_fc_cipher`, ... print these names).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Negotiated {
+    /// `TLSv1.3` or `TLSv1.2`.
+    pub protocol: &'static str,
+    /// The cipher suite's OpenSSL name, for the suites rustls ships. `None` otherwise.
+    pub cipher: Option<&'static str>,
+    /// Symmetric key size in bits of the cipher, with `cipher`.
+    pub key_bits: Option<u16>,
+    /// The handshake resumed an earlier session (session ticket or ID).
+    pub resumed: bool,
+}
+
+/// OpenSSL name and key size of a rustls cipher suite. Only suites rustls ships are listed.
+fn cipher_names(suite: rustls::CipherSuite) -> Option<(&'static str, u16)> {
+    use rustls::CipherSuite as S;
+    Some(match suite {
+        S::TLS13_AES_128_GCM_SHA256 => ("TLS_AES_128_GCM_SHA256", 128),
+        S::TLS13_AES_256_GCM_SHA384 => ("TLS_AES_256_GCM_SHA384", 256),
+        S::TLS13_CHACHA20_POLY1305_SHA256 => ("TLS_CHACHA20_POLY1305_SHA256", 256),
+        S::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 => ("ECDHE-ECDSA-AES128-GCM-SHA256", 128),
+        S::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 => ("ECDHE-ECDSA-AES256-GCM-SHA384", 256),
+        S::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 => ("ECDHE-ECDSA-CHACHA20-POLY1305", 256),
+        S::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 => ("ECDHE-RSA-AES128-GCM-SHA256", 128),
+        S::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 => ("ECDHE-RSA-AES256-GCM-SHA384", 256),
+        S::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 => ("ECDHE-RSA-CHACHA20-POLY1305", 256),
+        _ => return None,
+    })
+}
+
+/// What the negotiated session looks like, once the handshake is complete.
+fn negotiated_of(conn: &rustls::Connection) -> Option<Negotiated> {
+    let protocol = match conn.protocol_version()? {
+        rustls::ProtocolVersion::TLSv1_3 => "TLSv1.3",
+        rustls::ProtocolVersion::TLSv1_2 => "TLSv1.2",
+        _ => return None,
+    };
+    let (cipher, key_bits) = match conn.negotiated_cipher_suite().map(|s| s.suite()).and_then(cipher_names) {
+        Some((name, bits)) => (Some(name), Some(bits)),
+        None => (None, None),
+    };
+    Some(Negotiated {
+        protocol,
+        cipher,
+        key_bits,
+        resumed: conn.handshake_kind() == Some(rustls::HandshakeKind::Resumed),
+    })
+}
+
 /// What the handshake established; read by the public getters.
 #[derive(Default)]
 pub(crate) struct HandshakeInfo {
     pub sni: Option<String>,
     pub alpn: Option<Vec<u8>>,
     pub peer_cert: Option<CertificateDer<'static>>,
+    pub negotiated: Option<Negotiated>,
 }
 
 pub(crate) struct Engine {
@@ -118,6 +169,7 @@ impl Engine {
                 .peer_certificates()
                 .and_then(|c| c.first())
                 .map(|c| c.clone().into_owned()),
+            negotiated: negotiated_of(&conn),
         };
         drop(conn);
         // Set once; a second handshake on the same engine does not happen.

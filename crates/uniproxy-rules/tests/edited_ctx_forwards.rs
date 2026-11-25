@@ -1,7 +1,7 @@
 //! `EditedCtx` must forward every `Ctx` capability of the base context. A missed method
 //! silently returns the trait default (found in review: `http_auth` always failed).
 
-use uniproxy_acl::ctx::Ctx;
+use uniproxy_acl::ctx::{BackConn, Ctx, FrontConn, TlsSession};
 use uniproxy_rules::{EditedCtx, Edits};
 
 struct Base;
@@ -19,6 +19,30 @@ impl Ctx for Base {
     fn alpn(&self) -> Option<&[u8]> {
         Some(b"h2")
     }
+    fn front_addrs(&self) -> Option<(std::net::SocketAddr, std::net::SocketAddr)> {
+        Some(("192.0.2.9:4000".parse().unwrap(), "198.51.100.9:443".parse().unwrap()))
+    }
+    fn front_conn(&self) -> Option<FrontConn> {
+        Some(FrontConn { http_major: 2, received_proxy: false, streams_limit: None })
+    }
+    fn tls_session(&self) -> Option<TlsSession> {
+        Some(TlsSession { protocol: "TLSv1.3", cipher: Some("TLS_AES_128_GCM_SHA256"), key_bits: Some(128), resumed: true })
+    }
+    fn backend_conn(&self) -> Option<BackConn> {
+        Some(BackConn {
+            server_addr: "10.0.0.5:8080".parse().unwrap(),
+            local_addr: None,
+            server_id: 3,
+            up: false,
+            initial_weight: 10,
+            weight: 0,
+            reused: true,
+            tls: Some(TlsSession { protocol: "TLSv1.2", cipher: None, key_bits: None, resumed: false }),
+        })
+    }
+    fn backend_alpn(&self) -> Option<&[u8]> {
+        Some(b"http/1.1")
+    }
 }
 
 #[test]
@@ -29,4 +53,18 @@ fn edited_ctx_forwards_counters_auth_and_connection_facts() {
     assert_eq!(e.http_auth("staff"), Some("alice"));
     assert!(e.http_auth_groups("staff", &mut |g| g == b"admins"));
     assert_eq!(e.alpn(), Some(&b"h2"[..]));
+}
+
+#[test]
+fn edited_ctx_forwards_frontend_backend_and_tls_session_facts() {
+    let edits = Edits::default();
+    let e = EditedCtx::new(&Base, &edits);
+    assert_eq!(e.front_addrs(), Some(("192.0.2.9:4000".parse().unwrap(), "198.51.100.9:443".parse().unwrap())));
+    assert_eq!(e.front_conn().map(|f| f.http_major), Some(2));
+    let tls = e.tls_session().expect("tls session");
+    assert_eq!((tls.protocol, tls.cipher, tls.key_bits, tls.resumed), ("TLSv1.3", Some("TLS_AES_128_GCM_SHA256"), Some(128), true));
+    let be = e.backend_conn().expect("backend");
+    assert_eq!((be.server_id, be.up, be.weight), (3, false, 0));
+    assert_eq!(be.tls.map(|t| t.protocol), Some("TLSv1.2"));
+    assert_eq!(e.backend_alpn(), Some(&b"http/1.1"[..]));
 }

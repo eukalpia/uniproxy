@@ -845,8 +845,12 @@ pub struct AclSet {
     registry: Registry,
     base_dir: Option<PathBuf>,
     named: HashMap<String, Arc<Acl>>,
-    predefined: HashMap<&'static str, Result<Arc<Acl>, String>>,
+    /// Compiled once per process for the standard registry and shared by every set (a config
+    /// with 500 sites has 500 sets); compiled per set for a custom registry.
+    predefined: Arc<Predefined>,
 }
+
+type Predefined = HashMap<&'static str, Result<Arc<Acl>, String>>;
 
 /// One term of a condition: an ACL, optionally negated.
 #[derive(Clone)]
@@ -932,20 +936,28 @@ impl AclSet {
     }
 
     pub fn with_registry(registry: Registry) -> Self {
-        let mut set = AclSet {
-            registry,
-            base_dir: None,
-            named: HashMap::new(),
-            predefined: HashMap::new(),
+        static SHARED: std::sync::OnceLock<Arc<Predefined>> = std::sync::OnceLock::new();
+        let standard = registry.fetches.is_empty() && registry.convs.is_empty();
+        let mut set = AclSet { registry, base_dir: None, named: HashMap::new(), predefined: Arc::default() };
+        set.predefined = if standard {
+            SHARED.get_or_init(|| Arc::new(set.compile_predefined())).clone()
+        } else {
+            Arc::new(set.compile_predefined())
         };
-        for (name, body) in PREDEFINED {
-            let compiled = set
-                .compile_body(body)
-                .map(Arc::new)
-                .map_err(|e| format!("predefined ACL {name} is not available: {e}"));
-            set.predefined.insert(name, compiled);
-        }
         set
+    }
+
+    fn compile_predefined(&self) -> Predefined {
+        PREDEFINED
+            .iter()
+            .map(|(name, body)| {
+                let compiled = self
+                    .compile_body(body)
+                    .map(Arc::new)
+                    .map_err(|e| format!("predefined ACL {name} is not available: {e}"));
+                (*name, compiled)
+            })
+            .collect()
     }
 
     /// Sets the directory that relative `-f` and `map` file names are resolved against.

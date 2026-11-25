@@ -55,11 +55,31 @@ fn not_implemented_names_are_absent_from_the_table_and_unique() {
         );
         assert!(!reason.trim().is_empty(), "{name} has no reason");
     }
+    // A floor against an accidental mass deletion, not an exact count.
     assert!(
-        NOT_IMPLEMENTED.len() > 300,
+        NOT_IMPLEMENTED.len() > 250,
         "{} entries",
         NOT_IMPLEMENTED.len()
     );
+}
+
+#[test]
+fn connection_and_tls_facts_are_implemented_not_listed() {
+    // The frontend, backend and TLS fetches of 7.3.3 and 7.3.4 that the proxy can answer.
+    for name in [
+        "fc_src", "fc_src_port", "fc_dst", "fc_dst_port", "fc_src_is_local", "fc_dst_is_local",
+        "fc_http_major", "fc_err", "fc_err_name", "fc_err_str", "fc_rcvd_proxy",
+        "fc_settings_streams_limit", "bc_dst", "bc_dst_port", "bc_src", "bc_src_port",
+        "bc_http_major", "bc_settings_streams_limit", "bc_reused", "bc_err", "bc_err_name",
+        "bc_err_str", "srv_id", "srv_name", "srv_is_up", "srv_iweight", "srv_weight",
+        "ssl_fc_protocol", "ssl_fc_cipher", "ssl_fc_alg_keysize", "ssl_fc_use_keysize",
+        "ssl_fc_is_resumed", "ssl_fc_has_crt", "ssl_fc_has_early", "ssl_bc", "ssl_bc_protocol",
+        "ssl_bc_cipher", "ssl_bc_alg_keysize", "ssl_bc_use_keysize", "ssl_bc_is_resumed",
+        "ssl_bc_alpn",
+    ] {
+        assert!(lookup(name).is_some(), "{name} is not in the table");
+        assert!(NOT_IMPLEMENTED.iter().all(|(n, _)| *n != name), "{name} is still listed as missing");
+    }
 }
 
 #[test]

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use uniproxy_buf::Buf;
 use uniproxy_core::lb::{Lease, Picker};
+use uniproxy_core::upstream::Upstream;
 use uniproxy_core::pipe::pipe;
 use uniproxy_h1::{
     BodyKind, Header, Method, Status, Version, connection_tokens, expects_continue, parse_request,
@@ -43,7 +44,7 @@ pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
         rt::spawn(async move {
             let _slot = slot;
             let local = client.local_addr().ok();
-            handle(client, peer, local, None, None, None, &w).await
+            handle(client, peer, local, None, Proto::default(), &w).await
         });
     }
 }
@@ -63,13 +64,17 @@ pub async fn serve_https(accept: LocalAccept, worker: Rc<Worker>, tls: std::sync
             let limit = w.svc.opts.head_timeout;
             let Ok(client) = uniproxy_tls::TlsStream::accept_with(tcp, |sni| tls.for_sni(sni), limit).await else { return };
             let sni = client.sni().map(str::to_owned);
-            let client_cert: Option<std::rc::Rc<[u8]>> = client.peer_cert_der().map(|c| std::rc::Rc::from(c.as_ref()));
+            let proto = Proto {
+                alpn: (client.alpn() == Some(b"http/1.1")).then_some(b"http/1.1"),
+                h2: false,
+                client_cert: client.peer_cert_der().map(|c| std::rc::Rc::from(c.as_ref())),
+                session: client.negotiated().map(crate::ctx::session_of),
+            };
             if client.alpn() == Some(b"h2") {
-                crate::h2::serve_h2(client, rt::small_buf_pool().get(), peer, local, Some(sni), client_cert, w).await;
+                crate::h2::serve_h2(client, rt::small_buf_pool().get(), peer, local, Some(sni), proto, w).await;
                 return;
             }
-            let alpn: Option<&'static [u8]> = (client.alpn() == Some(b"http/1.1")).then_some(b"http/1.1");
-            handle(client, peer, local, Some(sni), alpn, client_cert, &w).await;
+            handle(client, peer, local, Some(sni), proto, &w).await;
         });
     }
 }
@@ -255,6 +260,8 @@ pub(crate) struct Proto {
     pub h2: bool,
     /// The client's verified certificate (DER), with mutual TLS.
     pub client_cert: Option<std::rc::Rc<[u8]>>,
+    /// The negotiated TLS session; `None` on plain connections.
+    pub session: Option<uniproxy_acl::ctx::TlsSession>,
 }
 
 impl ReqSnapshot {
@@ -530,7 +537,14 @@ pub(crate) fn decide(
         .then(|| crate::stick::StickState::new(&svc.stick_tables, rt::now().saturating_duration_since(svc.epoch).as_millis() as u64));
     let mut base = crate::ctx::ReqCtx {
         stick: stick.as_ref(),
-        conn: crate::ctx::ConnInfo { peer, local, tls, alpn: proto.alpn, client_cert: proto.client_cert.as_deref() },
+        conn: crate::ctx::ConnInfo {
+            peer,
+            local,
+            tls,
+            alpn: proto.alpn,
+            client_cert: proto.client_cert.as_deref(),
+            session: proto.session,
+        },
         req: &req,
         auth: (!svc.userlists.is_empty()).then_some(&auth),
         h2: proto.h2,
@@ -715,11 +729,9 @@ async fn handle<C: AsyncStream + 'static>(
     peer: SocketAddr,
     local: Option<SocketAddr>,
     tls: Option<Option<String>>,
-    alpn: Option<&'static [u8]>,
-    client_cert: Option<std::rc::Rc<[u8]>>,
+    proto: Proto,
     w: &Rc<Worker>,
 ) {
-    let proto = Proto { alpn, h2: false, client_cert };
     let fe_id = if tls.is_some() { w.svc.ids.https } else { w.svc.ids.http };
     w.stats.frontend(fe_id).connection_opened(w.svc.stats.now_ms());
     struct Closed<'a>(&'a Worker, uniproxy_stats::FrontendId);
@@ -755,7 +767,7 @@ async fn handle<C: AsyncStream + 'static>(
         if first && crate::h2::is_h2_preface(inbuf.as_ref().expect("buffer").as_slice()) {
             drop(_closed);
             let buf = inbuf.take().expect("buffer");
-            crate::h2::serve_h2(client, buf, peer, local, tls, proto.client_cert.clone(), w.clone()).await;
+            crate::h2::serve_h2(client, buf, peer, local, tls, proto.clone(), w.clone()).await;
             return;
         }
         first = false;
@@ -1212,7 +1224,7 @@ async fn proxy<C: AsyncStream>(
     // A reused idle connection may have been closed by the server in the meantime. For
     // replayable (bodiless) requests, one more try on a fresh connection is safe.
     let mut allow_idle = bodiless;
-    let (server, lease, mut sbuf, resp_head_len) = loop {
+    let (server, lease, backend_reused, mut sbuf, resp_head_len) = loop {
         let Some((server, lease, reused)) = acquire(picker, w, peer.ip(), allow_idle, connect, queue, plan.hash_key, 3, ex).await else {
             let term = if ex.term == "sQ" { "sQ" } else { "SC" };
             reply(client, ex, 503, term).await;
@@ -1271,7 +1283,7 @@ async fn proxy<C: AsyncStream>(
             // The server answered without wanting the body: relay, then close the client
             // since its unread body would be taken for the next request.
             plan.client_close = true;
-            break (server, lease, sbuf, n);
+            break (server, lease, reused, sbuf, n);
         }
 
         // Request body.
@@ -1319,7 +1331,7 @@ async fn proxy<C: AsyncStream>(
         match n.take() {
             Some(n) => {
                 ex.ttfb = Some(sent_at.elapsed());
-                break (server, lease, sbuf, n);
+                break (server, lease, reused, sbuf, n);
             }
             None => {
                 allow_idle = false; // stale idle connection: replay on a fresh one
@@ -1360,7 +1372,11 @@ async fn proxy<C: AsyncStream>(
     let mut close_client = plan.client_close || rbody == BodyKind::UntilClose;
     ex.status = resp.status;
     // http_response rules (not on a protocol switch: the 101 belongs to the upgrade).
-    let edited = if switching { RespRules::Unchanged } else { response_rules(w, plan.route, &plan.snapshot, &resp) };
+    let edited = if switching {
+        RespRules::Unchanged
+    } else {
+        response_rules(w, plan.route, &plan.snapshot, &resp, Some(backend_view(&server, &lease, backend_reused)))
+    };
     let (ehs, ereason);
     let resp = match &edited {
         RespRules::Unchanged => resp,
@@ -1658,11 +1674,34 @@ pub(crate) enum RespRules {
 }
 
 /// Runs the route's then the site's `http_response` rules (HAProxy: backend, then frontend).
+/// The backend connection that answered, as response rules see it (`bc_*`, `srv_*`, `ssl_bc_*`).
+pub(crate) fn backend_view<'a>(server: &'a Upstream, lease: &Lease, reused: bool) -> crate::ctx::BackendView<'a> {
+    let srv = lease.server();
+    let (tls, alpn) = match server {
+        Upstream::Tls(t) => (t.negotiated().map(crate::ctx::session_of), t.alpn()),
+        Upstream::Plain(_) => (None, None),
+    };
+    crate::ctx::BackendView {
+        conn: uniproxy_acl::ctx::BackConn {
+            server_addr: srv.addr,
+            local_addr: server.tcp().local_addr().ok(),
+            server_id: lease.index() as i64 + 1,
+            up: srv.is_up(),
+            initial_weight: srv.initial_weight,
+            weight: srv.weight(),
+            reused,
+            tls,
+        },
+        alpn,
+    }
+}
+
 pub(crate) fn response_rules(
     w: &Worker,
     route: usize,
     snapshot: &Option<Box<ReqSnapshot>>,
     resp: &uniproxy_h1::Response<'_, '_>,
+    backend: Option<crate::ctx::BackendView<'_>>,
 ) -> RespRules {
     let Some(snap) = snapshot else { return RespRules::Unchanged };
     let site = w.svc.router.site_of(uniproxy_route::RouteId::from_index(route)).index();
@@ -1677,6 +1716,7 @@ pub(crate) fn response_rules(
                 tls: snap.tls.as_ref(),
                 alpn: snap.proto.alpn,
                 client_cert: snap.proto.client_cert.as_deref(),
+                session: snap.proto.session,
             },
             req: &req,
             auth: None,
@@ -1692,6 +1732,7 @@ pub(crate) fn response_rules(
         },
         status: resp.status,
         headers: resp.headers,
+        backend,
     };
     let mut edits = uniproxy_rules::Edits::default();
     let mut scratch = uniproxy_acl::conv::Scratch::default();

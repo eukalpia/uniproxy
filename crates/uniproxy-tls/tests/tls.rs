@@ -12,7 +12,9 @@ use common::{
 };
 use rustls::pki_types::ServerName;
 use uniproxy_rt::{self as rt, TcpListener, TcpStream};
-use uniproxy_tls::{CertStore, Conn, RootsChoice, TlsClientStream, TlsStream, client_config};
+use uniproxy_tls::{
+    CertStore, Conn, RootsChoice, TLS_1_2_AND_UP, TLS_1_3_ONLY, TlsClientStream, TlsStream, client_config, server_config_with,
+};
 
 const MB: usize = 1 << 20;
 
@@ -452,4 +454,94 @@ fn insecure_skip_verify_accepts_and_webpki_roots_reject_an_unknown_ca() {
         assert!(c2.is_err(), "webpki roots must not trust a private CA");
         assert!(s2.is_err());
     });
+}
+
+#[test]
+fn negotiated_session_reports_version_cipher_and_resumption_on_both_sides() {
+    run(async {
+        let ca = ca();
+        let srv = leaf(&ca, &["localhost"]);
+        let (l, addr) = listener();
+        let scfg = server_cfg(store_with(&srv), &[b"http/1.1"]);
+        // One client config for both connections, so the second one can resume the first.
+        let ccfg = client_cfg(&ca.pem, &[b"http/1.1"]);
+        let server = async {
+            for expect_resumed in [false, true] {
+                let tls = accept_one(&l, scfg.clone()).await.expect("accept");
+                let n = tls.negotiated().expect("handshake done");
+                assert_eq!(n.protocol, "TLSv1.3");
+                assert!(matches!(n.cipher, Some("TLS_AES_128_GCM_SHA256" | "TLS_AES_256_GCM_SHA384" | "TLS_CHACHA20_POLY1305_SHA256")), "{n:?}");
+                assert_eq!(n.key_bits, Some(if n.cipher == Some("TLS_AES_128_GCM_SHA256") { 128 } else { 256 }));
+                assert_eq!(n.resumed, expect_resumed);
+            }
+        };
+        let client = async {
+            for expect_resumed in [false, true] {
+                let tls = connect_tls(addr, "localhost", ccfg.clone()).await.expect("connect");
+                let n = tls.negotiated().expect("handshake done");
+                assert_eq!(n.protocol, "TLSv1.3");
+                assert_eq!(n.resumed, expect_resumed);
+                // TLS 1.3 session tickets arrive after the handshake and are stored on read;
+                // the server then closes, so this read ends with EOF or an error.
+                let _ = tls.recv(rt::buf_pool().get()).await;
+            }
+        };
+        both(server, client).await;
+    });
+}
+
+/// Server configuration accepting exactly `versions` (`tls.min_version`).
+fn server_cfg_versions(
+    store: CertStore,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+) -> std::sync::Arc<rustls::ServerConfig> {
+    server_config_with(std::sync::Arc::new(store), &[], versions).expect("server config")
+}
+
+/// A client that offers TLS 1.2 and nothing newer, trusting `ca_pem`.
+fn tls12_only_client(ca_pem: &str) -> std::sync::Arc<rustls::ClientConfig> {
+    use rustls::pki_types::{CertificateDer, pem::PemObject};
+    let mut roots = rustls::RootCertStore::empty();
+    for der in CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
+        roots.add(der.expect("pem")).expect("root");
+    }
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let cfg = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS12])
+        .expect("versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    std::sync::Arc::new(cfg)
+}
+
+/// Handshake between a TLS 1.2-only client and a server accepting `versions`: (server, client).
+fn tls12_handshake(versions: &[&'static rustls::SupportedProtocolVersion]) -> (bool, bool) {
+    run(async {
+        let ca = ca();
+        let host = leaf(&ca, &["v.test"]);
+        let mut store = CertStore::new();
+        store.add_pem(host.cert_pem.as_bytes(), host.key_pem.as_bytes()).expect("add");
+        let (l, addr) = listener();
+        let scfg = server_cfg_versions(store, versions);
+        let ccfg = tls12_only_client(&ca.pem);
+        let (s, c) = both(
+            async { accept_one(&l, scfg).await },
+            async { connect_tls(addr, "v.test", ccfg).await },
+        )
+        .await;
+        (s.is_ok(), c.is_ok())
+    })
+}
+
+#[test]
+fn min_version_1_3_refuses_a_tls12_client() {
+    let (server_ok, client_ok) = tls12_handshake(TLS_1_3_ONLY);
+    assert!(!server_ok, "a TLS 1.3-only server accepted a TLS 1.2 client");
+    assert!(!client_ok, "a TLS 1.2 client completed a handshake with a TLS 1.3-only server");
+}
+
+#[test]
+fn min_version_1_2_still_accepts_a_tls12_client() {
+    let (server_ok, client_ok) = tls12_handshake(TLS_1_2_AND_UP);
+    assert!(server_ok && client_ok, "TLS 1.2 must stay accepted by default");
 }

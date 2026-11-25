@@ -115,3 +115,22 @@ fn plain_http_scheme_and_tls_flag_parse() {
     let addrs: Vec<String> = p.backends.iter().map(|b| format!("{:?}/{}", b.addr, b.tls)).collect();
     assert_eq!(addrs, vec!["Ip(127.0.0.1:80)/false", "Ip(127.0.0.1:443)/true", "Ip(127.0.0.1:8443)/true"]);
 }
+
+#[test]
+fn backend_tls_session_reaches_response_rules() {
+    rt::block_on(async {
+        let (b, pem) = tls_backend("backend.internal");
+        let ca = ca_file("facts", &pem);
+        let p = proxy(
+            &format!(
+                "sites:\n  a.test:\n    to: \"https://{b}\"\n    backend_tls: {{ ca: \"{ca}\", sni: backend.internal }}\n    health: off\n    http_response:\n      - \"set-header X-Bc-Proto %[ssl_bc_protocol]\"\n      - \"set-header X-Bc-Tls %[ssl_bc]\"\n"
+            ),
+            HttpOptions::default(),
+        );
+        let r = client(move || get(p)).await;
+        assert_eq!(r.status, 200);
+        assert_eq!(r.body, b"tls:backend.internal");
+        assert_eq!(r.header("x-bc-proto").as_deref(), Some("TLSv1.3"));
+        assert_eq!(r.header("x-bc-tls").as_deref(), Some("1"));
+    });
+}
