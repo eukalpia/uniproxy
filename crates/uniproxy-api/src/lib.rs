@@ -1,0 +1,42 @@
+//! Sans-IO core of the runtime API: the stats socket / master CLI command language of HAProxy
+//! (management.txt 9.3 and 9.4).
+//!
+//! The crate parses command lines into [`Command`] values and executes them against a
+//! [`Backend`] that the embedding runtime implements. It opens no sockets and reads no
+//! configuration. Permission levels are enforced in [`execute`]; see [`keywords::DOCUMENTED`]
+//! for the table.
+//!
+//! ```text
+//! let cmds = parse_line("show info;show stat")?;
+//! let mut session = Session::new(Level::User);
+//! for cmd in &cmds {
+//!     let reply = execute(cmd, &mut session, &mut backend);
+//! }
+//! ```
+
+#![forbid(unsafe_code)]
+
+pub mod backend;
+pub mod command;
+pub mod exec;
+pub mod keywords;
+pub mod level;
+pub mod model;
+pub mod parse;
+pub mod render;
+
+pub use backend::{Backend, FrontendControl, MapTable, ServerControl, StickTable, TableEntry};
+pub use command::{
+    AdminState, Command, CounterScope, DataFilter, Format, FrontendCmd, HealthState, InfoOpts,
+    MapCmd, MapKind, PromptMode, RateLimit, ServerCmd, ServerRef, StatOpts, StatTarget, TableQuery,
+    Weight,
+};
+pub use exec::{Response, Session, execute};
+pub use level::Level;
+pub use model::{
+    INFO_FIELDS, Info, MapSummary, ProxyKind, STAT_FIELDS, ServerState, StatRow, TableSummary,
+};
+pub use parse::{
+    Limits, ParseError, parse_line, parse_line_with_payload, parse_with_limits, payload_pattern,
+};
+pub use render::{render_backends, render_help, render_info, render_servers_state, render_stat};

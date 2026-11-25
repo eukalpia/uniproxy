@@ -1,0 +1,604 @@
+//! Executor tests against a mock `Backend` that keeps real server state. Control commands must
+//! show up in `show stat` and `show servers state`, permission levels are enforced, and the
+//! error texts match HAProxy's.
+
+use std::collections::BTreeMap;
+
+use uniproxy_api::{
+    AdminState, Backend, Command, CounterScope, FrontendControl, HealthState, Info, Level,
+    ProxyKind, Response, ServerCmd, ServerControl, ServerRef, ServerState, Session, StatRow,
+    Weight, execute, parse_line,
+};
+
+// --- mock backend ----------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct MockServer {
+    name: String,
+    addr: String,
+    port: u16,
+    admin: AdminState,
+    uweight: u32,
+    iweight: u32,
+    maxconn: u32,
+    health: HealthState,
+    health_check: bool,
+    agent_check: bool,
+}
+
+struct MockBackend {
+    name: String,
+    servers: Vec<MockServer>,
+}
+
+struct MockFrontend {
+    name: String,
+    enabled: bool,
+    maxconn: u32,
+}
+
+struct Mock {
+    backends: Vec<MockBackend>,
+    frontends: Vec<MockFrontend>,
+    global_maxconn: u32,
+}
+
+fn mock_server(name: &str, addr: &str, port: u16) -> MockServer {
+    MockServer {
+        name: name.into(),
+        addr: addr.into(),
+        port,
+        admin: AdminState::Ready,
+        uweight: 1,
+        iweight: 1,
+        maxconn: 0,
+        health: HealthState::Up,
+        health_check: true,
+        agent_check: false,
+    }
+}
+
+impl Mock {
+    fn new() -> Self {
+        Mock {
+            backends: vec![MockBackend {
+                name: "be1".into(),
+                servers: vec![
+                    mock_server("srv1", "10.0.0.1", 80),
+                    mock_server("srv2", "10.0.0.2", 80),
+                ],
+            }],
+            frontends: vec![MockFrontend {
+                name: "fe1".into(),
+                enabled: true,
+                maxconn: 2000,
+            }],
+            global_maxconn: 4000,
+        }
+    }
+
+    fn backend_mut(&mut self, name: &str) -> Option<&mut MockBackend> {
+        self.backends.iter_mut().find(|b| b.name == name)
+    }
+}
+
+fn status_of(s: &MockServer) -> &'static str {
+    match (s.admin, s.health) {
+        (AdminState::Maint, _) => "MAINT",
+        (AdminState::Drain, _) => "DRAIN",
+        (AdminState::Ready, HealthState::Down) => "DOWN",
+        (AdminState::Ready, HealthState::Stopping) => "UP/STOPPING",
+        (AdminState::Ready, HealthState::Up) => "UP",
+    }
+}
+
+impl ServerControl for MockServer {
+    fn set_admin_state(&mut self, state: AdminState) -> Result<(), String> {
+        self.admin = state;
+        Ok(())
+    }
+    fn set_weight(&mut self, w: Weight) -> Result<(), String> {
+        self.uweight = match w {
+            Weight::Absolute(v) => v,
+            Weight::Percent(p) => self.iweight * p / 100,
+        };
+        Ok(())
+    }
+    fn weights(&self) -> (u32, u32) {
+        (self.uweight, self.iweight)
+    }
+    fn set_addr(&mut self, addr: &str, port: Option<u16>) -> Result<(), String> {
+        self.addr = addr.into();
+        if let Some(p) = port {
+            self.port = p;
+        }
+        Ok(())
+    }
+    fn set_health(&mut self, state: HealthState) -> Result<(), String> {
+        self.health = state;
+        Ok(())
+    }
+    fn set_agent(&mut self, _up: bool) -> Result<(), String> {
+        Ok(())
+    }
+    fn set_health_check(&mut self, enabled: bool) -> Result<(), String> {
+        self.health_check = enabled;
+        Ok(())
+    }
+    fn set_agent_check(&mut self, enabled: bool) -> Result<(), String> {
+        self.agent_check = enabled;
+        Ok(())
+    }
+    fn set_maxconn(&mut self, value: u32) -> Result<(), String> {
+        self.maxconn = value;
+        Ok(())
+    }
+    fn shutdown_sessions(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl FrontendControl for MockFrontend {
+    fn set_enabled(&mut self, enabled: bool) -> Result<(), String> {
+        self.enabled = enabled;
+        Ok(())
+    }
+    fn set_maxconn(&mut self, value: u32) -> Result<(), String> {
+        self.maxconn = value;
+        Ok(())
+    }
+    fn shutdown(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl Backend for Mock {
+    fn info(&self) -> Info {
+        let mut info = Info::default();
+        info.set("Version", "3.0-test");
+        info.set("Name", "UniProxy");
+        info.set("Nbproc", "1");
+        info.set("Maxconn", self.global_maxconn.to_string());
+        info
+    }
+
+    fn stats(&self) -> Vec<StatRow> {
+        let mut rows = Vec::new();
+        for (bi, be) in self.backends.iter().enumerate() {
+            let mut brow = StatRow::new(ProxyKind::Backend);
+            brow.set("pxname", be.name.as_str());
+            brow.set("svname", "BACKEND");
+            brow.set("iid", (bi + 2).to_string());
+            brow.set("sid", "0");
+            brow.set("status", "UP");
+            rows.push(brow);
+            for (si, s) in be.servers.iter().enumerate() {
+                let mut row = StatRow::new(ProxyKind::Server);
+                row.set("pxname", be.name.as_str());
+                row.set("svname", s.name.as_str());
+                row.set("iid", (bi + 2).to_string());
+                row.set("sid", (si + 1).to_string());
+                row.set("weight", s.uweight.to_string());
+                row.set("slim", s.maxconn.to_string());
+                row.set("status", status_of(s));
+                rows.push(row);
+            }
+        }
+        for (fi, fe) in self.frontends.iter().enumerate() {
+            let mut row = StatRow::new(ProxyKind::Frontend);
+            row.set("pxname", fe.name.as_str());
+            row.set("svname", "FRONTEND");
+            row.set("iid", (fi + 1).to_string());
+            row.set("sid", "0");
+            row.set("slim", fe.maxconn.to_string());
+            row.set("status", if fe.enabled { "OPEN" } else { "STOP" });
+            rows.push(row);
+        }
+        rows
+    }
+
+    fn servers(&self) -> Vec<ServerState> {
+        let mut out = Vec::new();
+        for (bi, be) in self.backends.iter().enumerate() {
+            for (si, s) in be.servers.iter().enumerate() {
+                out.push(ServerState {
+                    be_id: (bi + 2) as u32,
+                    be_name: be.name.clone(),
+                    srv_id: (si + 1) as u32,
+                    srv_name: s.name.clone(),
+                    srv_addr: s.addr.clone(),
+                    srv_op_state: 2,
+                    srv_admin_state: match s.admin {
+                        AdminState::Maint => 0x01,
+                        AdminState::Drain => 0x08,
+                        AdminState::Ready => 0,
+                    },
+                    srv_uweight: s.uweight,
+                    srv_iweight: s.iweight,
+                    srv_check_state: u32::from(s.health_check) * 0x04,
+                    srv_port: s.port,
+                    ..ServerState::default()
+                });
+            }
+        }
+        out
+    }
+
+    fn backend_names(&self) -> Vec<String> {
+        self.backends.iter().map(|b| b.name.clone()).collect()
+    }
+
+    fn server(&mut self, backend: &str, server: &str) -> Option<&mut dyn ServerControl> {
+        let be = self.backend_mut(backend)?;
+        be.servers
+            .iter_mut()
+            .find(|s| s.name == server)
+            .map(|s| s as &mut dyn ServerControl)
+    }
+
+    fn frontend(&mut self, name: &str) -> Option<&mut dyn FrontendControl> {
+        self.frontends
+            .iter_mut()
+            .find(|f| f.name == name)
+            .map(|f| f as &mut dyn FrontendControl)
+    }
+
+    fn set_global_maxconn(&mut self, value: u32) -> Result<(), String> {
+        self.global_maxconn = value;
+        Ok(())
+    }
+}
+
+// --- helpers -----------------------------------------------------------------------------------
+
+fn run(backend: &mut Mock, level: Level, line: &str) -> Vec<Response> {
+    let mut session = Session::new(level);
+    parse_line(line)
+        .unwrap()
+        .iter()
+        .map(|cmd| execute(cmd, &mut session, backend))
+        .collect()
+}
+
+fn text(backend: &mut Mock, level: Level, line: &str) -> String {
+    run(backend, level, line)
+        .into_iter()
+        .map(|r| r.text)
+        .collect()
+}
+
+fn server_ref(be: &str, srv: &str) -> ServerRef {
+    ServerRef {
+        backend: be.into(),
+        server: srv.into(),
+    }
+}
+
+/// Parses a `show stat` CSV dump into header-keyed maps, one per data row.
+fn csv_rows(dump: &str) -> Vec<BTreeMap<String, String>> {
+    let mut lines = dump.lines();
+    let header: Vec<String> = lines
+        .next()
+        .expect("header")
+        .trim_start_matches("# ")
+        .strip_suffix(',')
+        .unwrap_or("")
+        .split(',')
+        .map(str::to_owned)
+        .collect();
+    lines
+        .map(|l| {
+            let cells: Vec<&str> = l.strip_suffix(',').unwrap_or(l).split(',').collect();
+            header
+                .iter()
+                .cloned()
+                .zip(cells.into_iter().map(str::to_owned))
+                .collect()
+        })
+        .collect()
+}
+
+fn find_row<'a>(
+    rows: &'a [BTreeMap<String, String>],
+    px: &str,
+    sv: &str,
+) -> &'a BTreeMap<String, String> {
+    rows.iter()
+        .find(|r| r["pxname"] == px && r["svname"] == sv)
+        .unwrap_or_else(|| panic!("no row {px}/{sv}"))
+}
+
+// --- permission levels ------------------------------------------------------------------------
+
+#[test]
+fn user_level_is_refused_admin_commands() {
+    let mut be = Mock::new();
+    assert_eq!(
+        text(&mut be, Level::User, "disable server be1/srv1"),
+        "Permission denied\n"
+    );
+    assert_eq!(
+        text(&mut be, Level::User, "set weight be1/srv1 5"),
+        "Permission denied\n"
+    );
+    assert_eq!(
+        text(&mut be, Level::User, "shutdown session 1"),
+        "Permission denied\n"
+    );
+}
+
+#[test]
+fn operator_is_refused_admin_commands_but_runs_operator_ones() {
+    let mut be = Mock::new();
+    assert_eq!(
+        text(&mut be, Level::Operator, "set server be1/srv1 state drain"),
+        "Permission denied\n"
+    );
+    assert_eq!(
+        text(&mut be, Level::Operator, "clear counters all"),
+        "Permission denied\n"
+    );
+    assert_eq!(text(&mut be, Level::Operator, "clear counters"), "");
+    assert!(
+        text(&mut be, Level::Operator, "publish backend be1")
+            .starts_with("'publish backend' is not implemented")
+    );
+}
+
+#[test]
+fn show_map_needs_admin_as_in_haproxy_source() {
+    let mut be = Mock::new();
+    assert_eq!(
+        text(&mut be, Level::Operator, "show map"),
+        "Permission denied\n"
+    );
+    assert_eq!(text(&mut be, Level::Admin, "show map"), "");
+}
+
+#[test]
+fn user_can_show_stats_and_servers() {
+    let mut be = Mock::new();
+    assert!(!text(&mut be, Level::User, "show stat").is_empty());
+    assert!(!text(&mut be, Level::User, "show servers state").is_empty());
+    assert!(!text(&mut be, Level::User, "show info").is_empty());
+}
+
+#[test]
+fn operator_and_user_commands_lower_the_session_level() {
+    let mut be = Mock::new();
+    let mut session = Session::new(Level::Admin);
+    let mut step = |line: &str, session: &mut Session| {
+        let cmd = parse_line(line).unwrap().remove(0);
+        execute(&cmd, session, &mut be)
+    };
+    assert_eq!(step("operator", &mut session).text, "");
+    assert_eq!(session.level(), Level::Operator);
+    assert_eq!(
+        step("set maxconn global 10", &mut session).text,
+        "Permission denied\n"
+    );
+    assert_eq!(step("user", &mut session).text, "");
+    assert_eq!(session.level(), Level::User);
+    // A user session cannot raise itself back to operator.
+    assert_eq!(step("operator", &mut session).text, "Permission denied\n");
+}
+
+#[test]
+fn expert_and_experimental_mode_are_recorded() {
+    let mut be = Mock::new();
+    let mut session = Session::new(Level::Admin);
+    let cmd = parse_line("expert-mode on").unwrap().remove(0);
+    execute(&cmd, &mut session, &mut be);
+    assert!(session.expert());
+    let cmd = parse_line("experimental-mode on").unwrap().remove(0);
+    execute(&cmd, &mut session, &mut be);
+    assert!(session.experimental());
+}
+
+#[test]
+fn quit_closes_the_connection() {
+    let mut be = Mock::new();
+    let r = run(&mut be, Level::User, "quit");
+    assert!(r[0].close);
+}
+
+// --- error messages ----------------------------------------------------------------------------
+
+#[test]
+fn missing_backend_and_server_messages() {
+    let mut be = Mock::new();
+    assert_eq!(
+        text(&mut be, Level::Admin, "disable server nope/srv1"),
+        "No such backend.\n"
+    );
+    assert_eq!(
+        text(&mut be, Level::Admin, "disable server be1/nope"),
+        "No such server.\n"
+    );
+    assert_eq!(
+        text(&mut be, Level::Admin, "enable server be1"),
+        "Require 'backend/server'.\n"
+    );
+    assert_eq!(
+        text(&mut be, Level::Admin, "set weight nope/x 3"),
+        "No such backend.\n"
+    );
+    assert_eq!(
+        text(&mut be, Level::Admin, "get weight be1/nope"),
+        "No such server.\n"
+    );
+    assert_eq!(
+        text(&mut be, Level::Admin, "disable frontend nofe"),
+        "No such frontend.\n"
+    );
+}
+
+#[test]
+fn unknown_commands_use_haproxy_help_text() {
+    let mut be = Mock::new();
+    // HAProxy only says "Please enter one of ..." for an empty line; any word gets "maybe".
+    assert_eq!(
+        text(&mut be, Level::User, "frobnicate"),
+        "Unknown command: 'frobnicate', but maybe one of the following ones is a better match:\n"
+    );
+    assert_eq!(
+        text(&mut be, Level::User, "shw info"),
+        "Unknown command: 'shw', but maybe one of the following ones is a better match:\n  show acl\n  show activity\n  show anon\n  show backend\n  show cache\n"
+    );
+    let out = text(&mut be, Level::User, "show foo");
+    assert!(
+        out.starts_with(
+            "Unknown command: 'show', but maybe one of the following ones is a better match:\n"
+        ),
+        "{out}"
+    );
+}
+
+#[test]
+fn unsupported_commands_say_not_implemented() {
+    let mut be = Mock::new();
+    let out = text(&mut be, Level::Admin, "show threads");
+    assert!(
+        out.starts_with("'show threads' is not implemented"),
+        "{out}"
+    );
+}
+
+#[test]
+fn help_lists_commands_for_the_level() {
+    let mut be = Mock::new();
+    let out = text(&mut be, Level::User, "help");
+    assert!(out.starts_with("The following commands are valid at this level:\n"));
+    assert!(out.contains("show info\n"));
+    assert!(!out.contains("disable server\n"));
+}
+
+// --- control commands are reflected in show stat / show servers state -------------------------
+
+#[test]
+fn disable_enable_and_weight_are_visible_in_stats() {
+    let mut be = Mock::new();
+    assert_eq!(text(&mut be, Level::Admin, "disable server be1/srv1"), "");
+    let rows = csv_rows(&text(&mut be, Level::User, "show stat"));
+    assert_eq!(find_row(&rows, "be1", "srv1")["status"], "MAINT");
+    assert_eq!(find_row(&rows, "be1", "srv2")["status"], "UP");
+
+    assert_eq!(text(&mut be, Level::Admin, "enable server be1/srv1"), "");
+    let rows = csv_rows(&text(&mut be, Level::User, "show stat"));
+    assert_eq!(find_row(&rows, "be1", "srv1")["status"], "UP");
+
+    assert_eq!(text(&mut be, Level::Admin, "set weight be1/srv2 42"), "");
+    let rows = csv_rows(&text(&mut be, Level::User, "show stat"));
+    assert_eq!(find_row(&rows, "be1", "srv2")["weight"], "42");
+}
+
+#[test]
+fn state_and_maxconn_visible_in_stats_and_servers_state() {
+    let mut be = Mock::new();
+    text(&mut be, Level::Admin, "set server be1/srv1 state drain");
+    text(&mut be, Level::Admin, "set maxconn server be1/srv1 250");
+    text(&mut be, Level::Admin, "set server be1/srv2 health down");
+
+    let rows = csv_rows(&text(&mut be, Level::User, "show stat"));
+    assert_eq!(find_row(&rows, "be1", "srv1")["status"], "DRAIN");
+    assert_eq!(find_row(&rows, "be1", "srv1")["slim"], "250");
+    assert_eq!(find_row(&rows, "be1", "srv2")["status"], "DOWN");
+
+    let state = text(&mut be, Level::User, "show servers state be1");
+    let mut lines = state.lines();
+    assert_eq!(lines.next(), Some("1"));
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .starts_with("# be_id be_name srv_id srv_name")
+    );
+    let row1: Vec<&str> = lines.next().unwrap().split(' ').collect();
+    assert_eq!(row1.len(), 25);
+    assert_eq!(row1[3], "srv1");
+    assert_eq!(row1[5], "2", "op state RUNNING");
+    assert_eq!(row1[6], "8", "drain is admin bit 0x08, printed in decimal");
+}
+
+#[test]
+fn servers_state_reflects_addr_and_weight_changes() {
+    let mut be = Mock::new();
+    text(
+        &mut be,
+        Level::Admin,
+        "set server be1/srv1 addr 10.9.9.9 port 8443",
+    );
+    text(&mut be, Level::Admin, "set server be1/srv1 weight 0%");
+    let state = text(&mut be, Level::User, "show servers state");
+    let row: Vec<&str> = state.lines().nth(2).unwrap().split(' ').collect();
+    assert_eq!(row[4], "10.9.9.9");
+    assert_eq!(row[7], "0", "uweight 0%");
+}
+
+#[test]
+fn get_weight_reports_current_and_initial() {
+    let mut be = Mock::new();
+    text(&mut be, Level::Admin, "set weight be1/srv1 7");
+    assert_eq!(
+        text(&mut be, Level::User, "get weight be1/srv1"),
+        "7 (initial 1)\n"
+    );
+}
+
+#[test]
+fn show_backend_lists_names() {
+    let mut be = Mock::new();
+    assert_eq!(text(&mut be, Level::User, "show backend"), "# name\nbe1\n");
+}
+
+#[test]
+fn maxconn_global_and_frontend_changes_apply() {
+    let mut be = Mock::new();
+    text(&mut be, Level::Admin, "set maxconn global 9000");
+    assert_eq!(be.global_maxconn, 9000);
+    text(&mut be, Level::Admin, "disable frontend fe1");
+    let rows = csv_rows(&text(&mut be, Level::User, "show stat"));
+    assert_eq!(find_row(&rows, "fe1", "FRONTEND")["status"], "STOP");
+    text(&mut be, Level::Admin, "set maxconn frontend fe1 77");
+    let rows = csv_rows(&text(&mut be, Level::User, "show stat"));
+    assert_eq!(find_row(&rows, "fe1", "FRONTEND")["slim"], "77");
+}
+
+#[test]
+fn server_lookup_failures_do_not_touch_state() {
+    let mut be = Mock::new();
+    text(&mut be, Level::Admin, "disable server be1/ghost");
+    assert_eq!(be.backends[0].servers[0].admin, AdminState::Ready);
+}
+
+#[test]
+fn server_cmd_targets_are_structured() {
+    // The structured form is what a caller builds for control commands.
+    let cmd = Command::Server(ServerCmd::Maxconn {
+        target: server_ref("be1", "srv2"),
+        value: 5,
+    });
+    let mut be = Mock::new();
+    let mut session = Session::new(Level::Admin);
+    assert_eq!(execute(&cmd, &mut session, &mut be).text, "");
+    assert_eq!(be.backends[0].servers[1].maxconn, 5);
+}
+
+#[test]
+fn clear_counters_scopes_are_admin_gated() {
+    let mut be = Mock::new();
+    let cmd = Command::ClearCounters(CounterScope::All);
+    let mut session = Session::new(Level::Operator);
+    assert_eq!(
+        execute(&cmd, &mut session, &mut be).text,
+        "Permission denied\n"
+    );
+}
+
+#[test]
+fn set_global_maxconn_directly() {
+    let mut be = Mock::new();
+    let r = run(&mut be, Level::Admin, "set maxconn global 1");
+    assert_eq!(r[0].text, "");
+    assert!(!r[0].error);
+}

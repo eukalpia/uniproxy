@@ -1,0 +1,385 @@
+//! The parsed form of a command line. Parsing never touches live state; `execute` (in `exec`)
+//! applies a `Command` to a `Backend`.
+
+use crate::keywords;
+use crate::level::Level;
+
+/// Output format selected by the `typed` / `json` keyword.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Format {
+    #[default]
+    Default,
+    Typed,
+    Json,
+}
+
+/// Options of `show info [typed|json] [float] [desc]`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InfoOpts {
+    pub format: Format,
+    pub float: bool,
+    pub desc: bool,
+}
+
+/// `<iid>|<proxy> <type> <sid>` selector of `show stat`. `kind_mask` is HAProxy's ORed type
+/// selector (1 frontend, 2 backend, 4 server, -1 everything); `sid` -1 selects all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatTarget {
+    pub proxy: String,
+    pub kind_mask: i32,
+    pub sid: i64,
+}
+
+/// Options of `show stat ...`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StatOpts {
+    pub format: Format,
+    pub target: Option<StatTarget>,
+    pub domain: Option<String>,
+    pub up: bool,
+    pub no_maint: bool,
+    pub desc: bool,
+}
+
+/// `data.<type> <operator> <value>` filter of `show table` / `clear table`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataFilter {
+    pub data_type: String,
+    pub op: String,
+    pub value: String,
+}
+
+/// `show table [<name> [filters] [key <key>]]`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TableQuery {
+    pub name: Option<String>,
+    pub filters: Vec<DataFilter>,
+    pub key: Option<String>,
+}
+
+/// `<backend>/<server>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerRef {
+    pub backend: String,
+    pub server: String,
+}
+
+/// Administrative state of a server (`set server ... state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdminState {
+    Ready,
+    Drain,
+    Maint,
+}
+
+/// Health state forced with `set server ... health`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HealthState {
+    Up,
+    Stopping,
+    Down,
+}
+
+/// A weight change. `Absolute` is 0..=256; `Percent` is relative to the initial weight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Weight {
+    Absolute(u32),
+    Percent(u32),
+}
+
+/// Server-scoped control commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerCmd {
+    /// `set server <b>/<s> state ...`, and `enable server` / `disable server`.
+    State {
+        target: ServerRef,
+        state: AdminState,
+    },
+    /// `set server <b>/<s> weight ...` and the deprecated `set weight`.
+    Weight { target: ServerRef, weight: Weight },
+    /// `set server <b>/<s> addr <ip> [port <p>]`.
+    Addr {
+        target: ServerRef,
+        addr: String,
+        port: Option<u16>,
+    },
+    /// `set server <b>/<s> health up|stopping|down`.
+    Health {
+        target: ServerRef,
+        state: HealthState,
+    },
+    /// `set server <b>/<s> agent up|down`.
+    Agent { target: ServerRef, up: bool },
+    /// `enable health` / `disable health`.
+    HealthCheck { target: ServerRef, enabled: bool },
+    /// `enable agent` / `disable agent`.
+    AgentCheck { target: ServerRef, enabled: bool },
+    /// `set maxconn server <b>/<s> <value>`.
+    Maxconn { target: ServerRef, value: u32 },
+    /// `get weight <b>/<s>`.
+    GetWeight { target: ServerRef },
+    /// `shutdown sessions server <b>/<s>`.
+    ShutdownSessions { target: ServerRef },
+}
+
+/// Frontend-scoped control commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FrontendCmd {
+    Enable(String),
+    Disable(String),
+    Maxconn { name: String, value: u32 },
+    Shutdown(String),
+}
+
+/// Scope of `clear counters`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum CounterScope {
+    /// `clear counters`.
+    #[default]
+    Default,
+    /// `clear counters all`.
+    All,
+    /// `clear counters server <b>/<s> [force]`.
+    Server { server: ServerRef, force: bool },
+}
+
+/// Which namespace a map/ACL command addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapKind {
+    Map,
+    Acl,
+}
+
+/// Map and ACL commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MapCmd {
+    /// `show map|acl [@<ver>] [<name>]`.
+    Show {
+        kind: MapKind,
+        version: Option<String>,
+        name: Option<String>,
+    },
+    /// `add map|acl [@<ver>] <name> <key> [<value>]`.
+    Add {
+        kind: MapKind,
+        version: Option<String>,
+        name: String,
+        key: String,
+        value: String,
+    },
+    /// `add map|acl [@<ver>] <name> <payload>`: one `key value` (or pattern) per payload line.
+    AddPayload {
+        kind: MapKind,
+        version: Option<String>,
+        name: String,
+        payload: String,
+    },
+    /// `del map|acl <name> <key>`.
+    Del {
+        kind: MapKind,
+        name: String,
+        key: String,
+    },
+    /// `set map <name> <key> <value>`.
+    Set {
+        kind: MapKind,
+        name: String,
+        key: String,
+        value: String,
+    },
+    /// `clear map|acl [@<ver>] <name>`.
+    Clear {
+        kind: MapKind,
+        version: Option<String>,
+        name: String,
+    },
+    /// `get map|acl <name> <value>`.
+    Get {
+        kind: MapKind,
+        name: String,
+        value: String,
+    },
+}
+
+/// Settings of `set rate-limit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RateLimit {
+    ConnectionsGlobal,
+    HttpCompressionGlobal,
+    SessionsGlobal,
+    SslSessionsGlobal,
+}
+
+/// Prompt / interactive mode selector of `prompt`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptMode {
+    /// `n`: one command, then the connection closes.
+    NonInteractive,
+    /// `i`: many commands, no prompt.
+    Interactive,
+    /// `p`: many commands with a prompt.
+    Prompt,
+    /// `timed`: prompt with the uptime.
+    Timed,
+}
+
+/// One parsed command. Anything that is not understood is still a `Command`: documented but
+/// unimplemented commands are `Unsupported`, unknown words are `Unknown`, and malformed
+/// arguments are `Invalid`, so a line's other commands still run, as in HAProxy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Help(Option<String>),
+    Prompt(Option<PromptMode>),
+    Quit,
+    Echo(String),
+    /// `expert-mode [on|off]`; `None` means no argument was given.
+    ExpertMode(Option<bool>),
+    /// `experimental-mode [on|off]`; `None` means no argument was given.
+    ExperimentalMode(Option<bool>),
+    /// `operator` or `user`: lowers the session level.
+    SetLevel(Level),
+    ShowCliLevel,
+    ShowInfo(InfoOpts),
+    ShowStat(StatOpts),
+    ShowServersState {
+        backend: Option<String>,
+    },
+    ShowBackend,
+    ShowSess {
+        args: Vec<String>,
+    },
+    ShowTable(TableQuery),
+    ClearTable {
+        name: String,
+        filters: Vec<DataFilter>,
+        key: Option<String>,
+    },
+    SetTable {
+        name: String,
+        key: String,
+        data: Vec<(String, String)>,
+    },
+    ClearCounters(CounterScope),
+    Map(MapCmd),
+    Server(ServerCmd),
+    Frontend(FrontendCmd),
+    MaxconnGlobal(u32),
+    RateLimit {
+        setting: RateLimit,
+        value: u32,
+    },
+    ShutdownSession {
+        id: String,
+    },
+    ShowSslCert {
+        file: Option<String>,
+    },
+    ShowSslCrtList {
+        file: Option<String>,
+        names_only: bool,
+    },
+    SetSslCert {
+        file: String,
+        payload: String,
+    },
+    CommitSslCert {
+        file: String,
+    },
+    AbortSslCert {
+        file: String,
+    },
+    /// A documented command this runtime does not implement. `name` is the command as written,
+    /// up to its literal words (for example `"show threads"`).
+    Unsupported {
+        name: String,
+    },
+    /// A word sequence that matches no documented command.
+    Unknown {
+        words: Vec<String>,
+    },
+    /// A documented command with malformed arguments; `message` is the HAProxy-style reply.
+    Invalid {
+        message: String,
+    },
+}
+
+impl Command {
+    /// The documented keyword this command is an instance of, used for permission checks.
+    /// `None` for `Unknown` and `Invalid`, which need no permission.
+    pub fn keyword(&self) -> Option<String> {
+        use MapKind::{Acl, Map};
+        let k = match self {
+            Command::Help(_) => "help",
+            Command::Prompt(_) => "prompt",
+            Command::Quit => "quit",
+            Command::Echo(_) => "echo",
+            Command::ExpertMode(_) => "expert-mode",
+            Command::ExperimentalMode(_) => "experimental-mode",
+            Command::SetLevel(Level::Operator) => "operator",
+            Command::SetLevel(_) => "user",
+            Command::ShowCliLevel => "show cli level",
+            Command::ShowInfo(_) => "show info",
+            Command::ShowStat(_) => "show stat",
+            Command::ShowServersState { .. } => "show servers state",
+            Command::ShowBackend => "show backend",
+            Command::ShowSess { .. } => "show sess",
+            Command::ShowTable(_) => "show table",
+            Command::ClearTable { .. } => "clear table",
+            Command::SetTable { .. } => "set table",
+            Command::ClearCounters(CounterScope::Default) => "clear counters",
+            Command::ClearCounters(CounterScope::All) => "clear counters all",
+            Command::ClearCounters(CounterScope::Server { .. }) => "clear counters server",
+            Command::Map(m) => match m {
+                MapCmd::Show { kind: Map, .. } => "show map",
+                MapCmd::Show { kind: Acl, .. } => "show acl",
+                MapCmd::Add { kind: Map, .. } | MapCmd::AddPayload { kind: Map, .. } => "add map",
+                MapCmd::Add { kind: Acl, .. } | MapCmd::AddPayload { kind: Acl, .. } => "add acl",
+                MapCmd::Del { kind: Map, .. } => "del map",
+                MapCmd::Del { kind: Acl, .. } => "del acl",
+                MapCmd::Set { .. } => "set map",
+                MapCmd::Clear { kind: Map, .. } => "clear map",
+                MapCmd::Clear { kind: Acl, .. } => "clear acl",
+                MapCmd::Get { kind: Map, .. } => "get map",
+                MapCmd::Get { kind: Acl, .. } => "get acl",
+            },
+            Command::Server(s) => match s {
+                ServerCmd::State { .. }
+                | ServerCmd::Weight { .. }
+                | ServerCmd::Addr { .. }
+                | ServerCmd::Health { .. }
+                | ServerCmd::Agent { .. } => "set server",
+                ServerCmd::HealthCheck { .. } => "disable health",
+                ServerCmd::AgentCheck { .. } => "disable agent",
+                ServerCmd::Maxconn { .. } => "set maxconn server",
+                ServerCmd::GetWeight { .. } => "get weight",
+                ServerCmd::ShutdownSessions { .. } => "shutdown sessions server",
+            },
+            Command::Frontend(f) => match f {
+                FrontendCmd::Enable(_) => "enable frontend",
+                FrontendCmd::Disable(_) => "disable frontend",
+                FrontendCmd::Maxconn { .. } => "set maxconn frontend",
+                FrontendCmd::Shutdown(_) => "shutdown frontend",
+            },
+            Command::MaxconnGlobal(_) => "set maxconn global",
+            Command::RateLimit { .. } => "set rate-limit",
+            Command::ShutdownSession { .. } => "shutdown session",
+            Command::ShowSslCert { .. } => "show ssl cert",
+            Command::ShowSslCrtList { .. } => "show ssl crt-list",
+            Command::SetSslCert { .. } => "set ssl cert",
+            Command::CommitSslCert { .. } => "commit ssl cert",
+            Command::AbortSslCert { .. } => "abort ssl cert",
+            Command::Unsupported { name } => return Some(name.clone()),
+            Command::Unknown { .. } | Command::Invalid { .. } => return None,
+        };
+        Some(k.to_string())
+    }
+
+    /// The level a session needs to run this command. Unknown and invalid commands need `User`
+    /// (they only produce an error text).
+    pub fn required_level(&self) -> Level {
+        match self.keyword() {
+            Some(k) => keywords::level_of(&k).unwrap_or(Level::Admin),
+            None => Level::User,
+        }
+    }
+}

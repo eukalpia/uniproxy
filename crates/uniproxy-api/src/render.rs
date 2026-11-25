@@ -1,0 +1,379 @@
+//! Output rendering. Byte layout follows HAProxy where tools parse it: the `show stat` CSV
+//! header and rows, `show info` "Name: value" lines, `show servers state` version 1, and the
+//! `typed` and `json` shapes of management.txt 9.2 and `stats-json.c`.
+//!
+//! Typed and JSON tags (origin, nature, scope) are only filled in for the `show info` fields in
+//! the management.txt 9.2 examples. Other fields carry the placeholder tag `----`, which
+//! JSON reports as `Unknown`. Consumers must not treat those tags as authoritative.
+
+use crate::command::Format;
+use crate::model::{Info, STAT_FIELDS, ServerState, StatRow};
+
+/// Tags for the fields shown with tags in management.txt 9.2.
+fn info_tags(name: &str) -> &'static str {
+    match name {
+        "Name" | "Version" | "Release_date" => "POSV",
+        "Nbthread" | "Nbproc" => "CGSV",
+        "Process_num" => "KGPV",
+        "Pid" => "SGPV",
+        "Uptime" | "Uptime_sec" => "MDPV",
+        "Memmax_MB" => "CLPV",
+        "PoolAlloc_MB" | "PoolUsed_MB" => "MGPV",
+        "PoolFailed" => "MCPV",
+        _ => "----",
+    }
+}
+
+/// Typed `str` for the fields that hold text; everything else is numeric when it parses.
+fn info_type(name: &str, value: &str) -> &'static str {
+    const TEXT: &[&str] = &[
+        "Name",
+        "Version",
+        "Release_date",
+        "Uptime",
+        "node",
+        "description",
+        "Build info",
+    ];
+    if TEXT.contains(&name) || value.parse::<u64>().is_err() {
+        "str"
+    } else {
+        "u32"
+    }
+}
+
+fn origin_name(c: char) -> &'static str {
+    match c {
+        'M' => "Metric",
+        'S' => "Status",
+        'K' => "Key",
+        'C' => "Config",
+        'P' => "Product",
+        _ => "Unknown",
+    }
+}
+
+fn nature_name(c: char) -> &'static str {
+    match c {
+        'A' => "Age",
+        'a' => "Average",
+        'C' => "Counter",
+        'D' => "Duration",
+        'G' => "Gauge",
+        'L' => "Limit",
+        'M' => "Maximum",
+        'm' => "Minimum",
+        'N' => "Name",
+        'O' => "Output",
+        'R' => "Rate",
+        'T' => "Time",
+        _ => "Unknown",
+    }
+}
+
+fn scope_name(c: char) -> &'static str {
+    match c {
+        'C' => "Cluster",
+        'P' => "Process",
+        'S' => "Service",
+        's' => "System",
+        _ => "Unknown",
+    }
+}
+
+/// `(origin, nature, scope)` names for a 4-character tag such as `POSV`.
+fn tag_names(tags: &str) -> (&'static str, &'static str, &'static str) {
+    let mut chars = tags.chars();
+    let o = chars.next().map_or("Unknown", origin_name);
+    let n = chars.next().map_or("Unknown", nature_name);
+    let s = chars.next().map_or("Unknown", scope_name);
+    (o, n, s)
+}
+
+/// JSON string body with the escapes a JSON parser needs.
+fn json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn json_tags(tags: &str) -> String {
+    let (o, n, s) = tag_names(tags);
+    format!("{{\"origin\":\"{o}\",\"nature\":\"{n}\",\"scope\":\"{s}\"}}")
+}
+
+/// Renders `show info` in the requested format.
+pub fn render_info(info: &Info, format: Format) -> String {
+    match format {
+        Format::Default => {
+            let mut out = String::new();
+            for (_, name, value) in info.ordered() {
+                out.push_str(&format!("{name}: {value}\n"));
+            }
+            out
+        }
+        Format::Typed => {
+            let mut out = String::new();
+            for (pos, name, value) in info.ordered() {
+                out.push_str(&format!(
+                    "{pos}.{name}.1:{}:{}:{value}\n",
+                    info_tags(name),
+                    info_type(name, value)
+                ));
+            }
+            out
+        }
+        Format::Json => {
+            let items: Vec<String> = info
+                .ordered()
+                .map(|(pos, name, value)| {
+                    let ty = info_type(name, value);
+                    let v = if ty == "u32" { value.to_string() } else { json_str(value) };
+                    format!(
+                        "{{\"field\":{{\"pos\":{pos},\"name\":{}}},\"processNum\":1,\"tags\":{},\"value\":{{\"type\":\"{ty}\",\"value\":{v}}}}}",
+                        json_str(name),
+                        json_tags(info_tags(name)),
+                    )
+                })
+                .collect();
+            format!("[{}]\n", items.join(","))
+        }
+    }
+}
+
+/// CSV cell: quoted when it holds a comma, a quote or a newline, with quotes doubled.
+fn csv_cell(s: &str) -> String {
+    if s.contains([',', '"', '\n']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// The `# pxname,svname,...,` header line of `show stat`.
+pub fn stat_csv_header() -> String {
+    let mut out = String::from("# ");
+    for f in STAT_FIELDS {
+        out.push_str(f);
+        out.push(',');
+    }
+    out.push('\n');
+    out
+}
+
+/// Renders `show stat` rows.
+pub fn render_stat(rows: &[StatRow], format: Format) -> String {
+    match format {
+        Format::Default => {
+            let mut out = stat_csv_header();
+            for row in rows {
+                for f in STAT_FIELDS {
+                    out.push_str(&csv_cell(row.cell(f)));
+                    out.push(',');
+                }
+                out.push('\n');
+            }
+            out
+        }
+        Format::Typed => {
+            let mut out = String::new();
+            for row in rows {
+                for (pos, name) in STAT_FIELDS.iter().enumerate() {
+                    let Some(value) = row.get(name) else { continue };
+                    out.push_str(&format!(
+                        "{}.{}.{}.{pos}.1:----:{}:{value}\n",
+                        row.kind.letter(),
+                        row.iid(),
+                        row.sid(),
+                        stat_type(name, value),
+                    ));
+                }
+            }
+            out
+        }
+        Format::Json => {
+            let mut items = Vec::new();
+            for row in rows {
+                for (pos, name) in STAT_FIELDS.iter().enumerate() {
+                    let Some(value) = row.get(name) else { continue };
+                    let ty = stat_type(name, value);
+                    let v = if ty == "u32" {
+                        value.to_string()
+                    } else {
+                        json_str(value)
+                    };
+                    items.push(format!(
+                        "{{\"objType\":\"{}\",\"proxyId\":{},\"id\":{},\"field\":{{\"pos\":{pos},\"name\":{}}},\"processNum\":1,\"tags\":{},\"value\":{{\"type\":\"{ty}\",\"value\":{v}}}}}",
+                        row.kind.json_name(),
+                        row.iid(),
+                        row.sid(),
+                        json_str(name),
+                        json_tags("----"),
+                    ));
+                }
+            }
+            format!("[{}]\n", items.join(","))
+        }
+    }
+}
+
+/// Typed value kind for a stat column.
+fn stat_type(name: &str, value: &str) -> &'static str {
+    const TEXT: &[&str] = &[
+        "pxname",
+        "svname",
+        "status",
+        "check_status",
+        "check_code",
+        "check_desc",
+        "agent_status",
+        "agent_desc",
+        "last_chk",
+        "last_agt",
+        "addr",
+        "cookie",
+        "mode",
+        "algo",
+        "proto",
+        "hanafail",
+        "agent_code",
+        "tracked",
+        "agg_server_status",
+        "agg_server_status_check",
+        "agg_check_status",
+    ];
+    if TEXT.contains(&name) || value.parse::<u64>().is_err() {
+        "str"
+    } else {
+        "u32"
+    }
+}
+
+/// The `show servers state` version 1 dump (`proxy.c`, `cli_io_handler_servers_state`).
+pub fn render_servers_state(servers: &[ServerState]) -> String {
+    let mut out = String::from(
+        "1\n# be_id be_name srv_id srv_name srv_addr srv_op_state srv_admin_state srv_uweight srv_iweight srv_time_since_last_change srv_check_status srv_check_result srv_check_health srv_check_state srv_agent_state bk_f_forced_id srv_f_forced_id srv_fqdn srv_port srvrecord srv_use_ssl srv_check_port srv_check_addr srv_agent_addr srv_agent_port\n",
+    );
+    for s in servers {
+        let dash = |v: &str| {
+            if v.is_empty() {
+                "-".to_string()
+            } else {
+                v.to_string()
+            }
+        };
+        out.push_str(&format!(
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+            s.be_id,
+            s.be_name,
+            s.srv_id,
+            s.srv_name,
+            dash(&s.srv_addr),
+            s.srv_op_state,
+            s.srv_admin_state,
+            s.srv_uweight,
+            s.srv_iweight,
+            s.srv_last_change_secs,
+            s.srv_check_status,
+            s.srv_check_result,
+            s.srv_check_health,
+            s.srv_check_state & 0x0F,
+            s.srv_agent_state & 0x1F,
+            s.bk_f_forced_id,
+            s.srv_f_forced_id,
+            dash(&s.srv_fqdn),
+            s.srv_port,
+            dash(&s.srv_record),
+            s.srv_use_ssl,
+            s.srv_check_port,
+            dash(&s.srv_check_addr),
+            dash(&s.srv_agent_addr),
+            s.srv_agent_port,
+        ));
+    }
+    out
+}
+
+/// `show backend`.
+pub fn render_backends(names: &[String]) -> String {
+    let mut out = String::from("# name\n");
+    for n in names {
+        out.push_str(n);
+        out.push('\n');
+    }
+    out
+}
+
+/// The reply to an unknown command, built as `cli.c` does: the first word is quoted, then up to
+/// five documented commands whose first word is closest to it.
+pub fn unknown_command(words: &[String]) -> String {
+    let first = words.first().map(String::as_str).unwrap_or("");
+    let mut out = format!(
+        "Unknown command: '{first}', but maybe one of the following ones is a better match:\n"
+    );
+    let mut scored: Vec<(usize, &'static str)> = crate::keywords::DOCUMENTED
+        .iter()
+        .map(|(n, _)| {
+            let head = n.split(' ').next().unwrap_or("");
+            (edit_distance(first, head), *n)
+        })
+        .collect();
+    scored.sort_by_key(|(d, n)| (*d, *n));
+    scored.dedup_by(|a, b| a.1 == b.1);
+    // Only near misses are worth listing; a word far from every command lists nothing.
+    let threshold = (first.chars().count() / 2).max(2);
+    for (_, name) in scored.into_iter().filter(|(d, _)| *d <= threshold).take(5) {
+        out.push_str(&format!("  {name}\n"));
+    }
+    out
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let sub = prev[j] + usize::from(ca != *cb);
+            cur[j + 1] = sub.min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// `help`: the commands a session at `level` may run.
+pub fn render_help(level: crate::Level, topic: Option<&str>) -> String {
+    let mut out = String::new();
+    match topic {
+        None => {
+            out.push_str("The following commands are valid at this level:\n");
+            for (name, required) in crate::keywords::DOCUMENTED {
+                if *required <= level {
+                    out.push_str(&format!("  {name}\n"));
+                }
+            }
+        }
+        Some(t) => {
+            out.push_str("The following commands match:\n");
+            for (name, required) in crate::keywords::DOCUMENTED {
+                if name.starts_with(t) {
+                    out.push_str(&format!("  {name} (level {})\n", required.as_str()));
+                }
+            }
+        }
+    }
+    out
+}
