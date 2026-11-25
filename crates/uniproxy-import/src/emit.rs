@@ -82,15 +82,18 @@ fn backends(list: &[Backend]) -> String {
     let items: Vec<String> = list
         .iter()
         .map(|b| {
-            if b.weight == 1 && !b.backup {
+            if b.weight == 1 && !b.backup && b.max_connections.is_none() && !b.tls {
                 quote(&addr(&b.addr))
             } else {
-                format!(
-                    "{{addr: {}, weight: {}, backup: {}}}",
-                    quote(&addr(&b.addr)),
-                    b.weight,
-                    b.backup
-                )
+                let mut s = format!("{{addr: {}, weight: {}, backup: {}", quote(&addr(&b.addr)), b.weight, b.backup);
+                if let Some(m) = b.max_connections {
+                    let _ = write!(s, ", max_connections: {m}");
+                }
+                if b.tls {
+                    s.push_str(", tls: true");
+                }
+                s.push('}');
+                s
             }
         })
         .collect();
@@ -119,11 +122,27 @@ fn health(h: &HealthCheck, tcp: bool) -> String {
 
 fn timeouts(t: &Timeouts) -> String {
     format!(
-        "{{connect: {}, request: {}, idle: {}}}",
+        "{{connect: {}, request: {}, idle: {}, queue: {}}}",
         quote(&format_ms(t.connect.as_millis() as u64)),
         quote(&format_ms(t.request.as_millis() as u64)),
-        quote(&format_ms(t.idle.as_millis() as u64))
+        quote(&format_ms(t.idle.as_millis() as u64)),
+        quote(&format_ms(t.queue.as_millis() as u64))
     )
+}
+
+/// `backend_tls`, only when it differs from the default.
+fn backend_tls(t: &uniproxy_config::model::BackendTls) -> Option<String> {
+    if *t == uniproxy_config::model::BackendTls::default() {
+        return None;
+    }
+    let mut parts = vec![format!("verify: {}", t.verify)];
+    if let Some(ca) = &t.ca {
+        parts.push(format!("ca: {}", quote(&ca.display().to_string())));
+    }
+    if let Some(sni) = &t.sni {
+        parts.push(format!("sni: {}", quote(sni)));
+    }
+    Some(format!("{{{}}}", parts.join(", ")))
 }
 
 fn headers(h: &HeaderRules) -> Option<String> {
@@ -175,6 +194,9 @@ fn route(out: &mut String, r: &Route) {
             let _ = writeln!(out, "        balance: {}", quote(&balance(&p.balance)));
             let _ = writeln!(out, "        health: {}", health(&p.health, false));
             let _ = writeln!(out, "        timeouts: {}", timeouts(&p.timeouts));
+            if let Some(t) = backend_tls(&p.backend_tls) {
+                let _ = writeln!(out, "        backend_tls: {t}");
+            }
             if let Some(h) = headers(&r.headers) {
                 let _ = writeln!(out, "        headers: {h}");
             }
@@ -221,10 +243,14 @@ fn tcp(out: &mut String, l: &TcpListener) {
     let t: &TcpTimeouts = &l.timeouts;
     let _ = writeln!(
         out,
-        "    timeouts: {{connect: {}, idle: {}}}",
+        "    timeouts: {{connect: {}, idle: {}, queue: {}}}",
         quote(&format_ms(t.connect.as_millis() as u64)),
-        quote(&format_ms(t.idle.as_millis() as u64))
+        quote(&format_ms(t.idle.as_millis() as u64)),
+        quote(&format_ms(t.queue.as_millis() as u64))
     );
+    if let Some(t) = backend_tls(&l.backend_tls) {
+        let _ = writeln!(out, "    backend_tls: {t}");
+    }
     let _ = writeln!(out, "    accept_proxy: {}", l.accept_proxy);
     let sp = match l.send_proxy {
         ProxyProtocol::Off => "off",

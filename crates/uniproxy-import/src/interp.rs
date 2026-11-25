@@ -50,6 +50,13 @@ pub struct ServerParams {
     pub port: Option<u16>,
     /// `maxconn` сервера.
     pub maxconn: Option<u32>,
+    /// `ssl`: TLS к серверу.
+    pub ssl: Option<bool>,
+    /// `verify none|required`.
+    pub verify: Option<bool>,
+    pub ca_file: Option<String>,
+    /// `sni str(<имя>)` — только постоянное имя.
+    pub sni: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -798,8 +805,7 @@ fn server_params(params: &mut ServerParams, args: &[Word], line: usize, cx: &mut
             "disabled" => params.disabled = Some(true),
             "enabled" => params.disabled = Some(false),
             "maxconn" => {
-                i += 1;
-                match args.get(i).map(|w| w.text.parse::<u32>()) {
+                match value(&mut i).map(|w| w.parse::<u32>()) {
                     Some(Ok(0)) => {} // 0 = no limit in HAProxy
                     Some(Ok(n)) if n <= 10_000_000 => params.maxconn = Some(n),
                     _ => cx.diags.error(line, "server: maxconn должен быть числом от 0 до 10000000"),
@@ -811,17 +817,36 @@ fn server_params(params: &mut ServerParams, args: &[Word], line: usize, cx: &mut
                 cx.diags
                     .warn(line, format!("server: параметр \"{opt}\" не переносится"));
             }
-            "ssl" | "verify" | "check-ssl" | "sni" | "ca-file" | "crt" | "check-sni"
-            | "ciphers" => {
-                if matches!(
-                    opt,
-                    "verify" | "sni" | "ca-file" | "crt" | "check-sni" | "ciphers"
-                ) {
-                    i += 1;
+            "ssl" => params.ssl = Some(true),
+            "no-ssl" => params.ssl = Some(false),
+            "check-ssl" => {} // our checks use the server's TLS when it has one
+            "verify" => {
+                match value(&mut i).as_deref() {
+                    Some("none") => params.verify = Some(false),
+                    Some("required") => params.verify = Some(true),
+                    _ => cx.diags.error(line, "server: verify должен быть none или required"),
                 }
+            }
+            "ca-file" => {
+                match value(&mut i) {
+                    Some(w) if w == "@system-ca" => {} // our default roots
+                    Some(w) => params.ca_file = Some(w),
+                    None => cx.diags.error(line, "server: ca-file без пути"),
+                }
+            }
+            "sni" => {
+                let v = value(&mut i).unwrap_or_default();
+                let v = v.as_str();
+                match v.strip_prefix("str(").and_then(|r| r.strip_suffix(')')) {
+                    Some(name) => params.sni = Some(name.to_string()),
+                    None => cx.diags.error(line, format!("server: sni \"{v}\" не переносится: только sni str(<имя>); имя из адреса используется и так")),
+                }
+            }
+            "crt" | "check-sni" | "ciphers" => {
+                let _ = value(&mut i);
                 cx.diags.error(
                     line,
-                    format!("server: параметр \"{opt}\" задаёт TLS к бэкенду, UniProxy его не поддерживает: запрос ушёл бы без TLS"),
+                    format!("server: параметр \"{opt}\" (TLS к бэкенду) не переносится: клиентские сертификаты и шифры бэкендов пока не настраиваются"),
                 );
             }
             "send-proxy-v2-ssl" | "send-proxy-v2-ssl-cn" => {

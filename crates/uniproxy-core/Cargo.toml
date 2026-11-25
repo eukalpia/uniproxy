@@ -10,6 +10,7 @@ publish.workspace = true
 uniproxy-buf = { workspace = true }
 uniproxy-rt = { workspace = true }
 uniproxy-config = { path = "../uniproxy-config" }
+uniproxy-tls = { path = "../uniproxy-tls" }
 
 [dev-dependencies]
 libc = { workspace = true }

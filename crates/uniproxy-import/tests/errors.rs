@@ -77,13 +77,27 @@ fn invalid_host_name_is_error() {
 }
 
 #[test]
-fn ssl_server_is_error_because_backend_tls_is_not_supported() {
-    let src = BASE.replace(
-        "server s1 10.0.0.1:8080",
-        "server s1 10.0.0.1:8443 ssl verify none",
-    );
+fn ssl_servers_become_tls_backends_with_their_verify_settings() {
+    let src = BASE.replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8443 ssl verify none sni str(app.internal)");
+    let (cfg, d) = ok(&src);
+    let p = only_proxy(&cfg, "a.example.com");
+    assert!(p.backends[0].tls);
+    assert!(!p.backend_tls.verify);
+    assert_eq!(p.backend_tls.sni.as_deref(), Some("app.internal"));
+    assert!(has_warning(&d, 8, "verify none"), "{d:#?}");
+
+    let src = BASE.replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8443 ssl crt /etc/client.pem");
     let d = fail(&src);
-    assert!(has_error(&d, 8, "ssl"), "{d:#?}");
+    assert!(has_error(&d, 8, "crt"), "{d:#?}");
+}
+
+#[test]
+fn server_maxconn_and_timeout_queue_carry_over() {
+    let src = BASE.replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 maxconn 50");
+    let (cfg, _) = ok(&src);
+    let p = only_proxy(&cfg, "a.example.com");
+    assert_eq!(p.backends[0].max_connections, Some(50));
+    assert_eq!(p.timeouts.queue, p.timeouts.connect, "timeout queue defaults to timeout connect");
 }
 
 #[test]
@@ -228,6 +242,6 @@ fn server_verify_none_consumes_its_argument_once() {
         "server s1 10.0.0.1:8080",
         "server s1 10.0.0.1:8443 ssl verify none",
     );
-    let d = fail(&src);
+    let (_, d) = ok(&src);
     assert!(!d.iter().any(|x| x.message.contains("\"none\"")), "{d:#?}");
 }

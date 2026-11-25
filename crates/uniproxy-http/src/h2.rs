@@ -889,7 +889,7 @@ async fn proxy_stream(
 fn reuse(
     w: &Worker,
     lease: &uniproxy_core::lb::Lease,
-    server: uniproxy_rt::TcpStream,
+    server: uniproxy_core::upstream::Upstream,
     sbuf: &Option<Buf>,
     resp: &uniproxy_h1::Response<'_, '_>,
 ) {
@@ -900,7 +900,7 @@ fn reuse(
 }
 
 /// Reads more server bytes into `sbuf` within `idle`. False on EOF, error or timeout.
-async fn fill(server: &uniproxy_rt::TcpStream, sbuf: &mut Option<Buf>, idle: Duration) -> bool {
+async fn fill(server: &uniproxy_core::upstream::Upstream, sbuf: &mut Option<Buf>, idle: Duration) -> bool {
     let mut b = sbuf.take().expect("buffer");
     b.compact();
     match rt::timeout(idle, server.recv(b)).await {

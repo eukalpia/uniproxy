@@ -44,7 +44,7 @@ fn pool(limits: &[Option<u32>], algo: Algo) -> Arc<Pool> {
     let specs = limits
         .iter()
         .enumerate()
-        .map(|(i, &m)| ServerSpec { addr: addr(i as u16), weight: 1, backup: false, max_connections: m })
+        .map(|(i, &m)| ServerSpec { addr: addr(i as u16), weight: 1, backup: false, max_connections: m, tls: None })
         .collect();
     Pool::with_limits(specs, algo)
 }
@@ -64,8 +64,8 @@ fn full_servers_are_skipped_and_pick_returns_none_when_all_are_full() {
 #[test]
 fn full_primaries_queue_instead_of_spilling_to_backups() {
     let specs = vec![
-        ServerSpec { addr: addr(0), weight: 1, backup: false, max_connections: Some(1) },
-        ServerSpec { addr: addr(1), weight: 1, backup: true, max_connections: None },
+        ServerSpec { addr: addr(0), weight: 1, backup: false, max_connections: Some(1), tls: None },
+        ServerSpec { addr: addr(1), weight: 1, backup: true, max_connections: None, tls: None },
     ];
     let p = Pool::with_limits(specs, Algo::RoundRobin);
     let pk = p.picker(0);

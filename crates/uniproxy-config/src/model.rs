@@ -246,6 +246,7 @@ pub enum ValueMatch {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // модель конфига строится один раз; размер не важен
 pub enum Action {
     /// Проксирование на бэкенды.
     Proxy(Proxy),
@@ -261,6 +262,7 @@ pub struct Proxy {
     pub balance: Balance,
     pub health: HealthCheck,
     pub timeouts: Timeouts,
+    pub backend_tls: BackendTls,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -281,6 +283,26 @@ pub struct Backend {
     /// Сколько соединений одновременно отдаётся этому бэкенду (HAProxy `maxconn`).
     /// Сверх — запрос ждёт в очереди маршрута до `timeouts.queue`. `None` — без лимита.
     pub max_connections: Option<u32>,
+    /// Говорить с бэкендом по TLS (`https://host` или `tls: true`). По умолчанию `false`.
+    pub tls: bool,
+}
+
+/// Как проверять TLS бэкендов (`backend_tls`). По умолчанию: проверять по корням Mozilla,
+/// SNI — имя хоста бэкенда.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackendTls {
+    /// Проверять сертификат и имя. `false` только для тестовых стендов.
+    pub verify: bool,
+    /// PEM с доверенными CA вместо корней Mozilla (частная PKI).
+    pub ca: Option<PathBuf>,
+    /// Имя для SNI и проверки сертификата вместо имени из адреса.
+    pub sni: Option<String>,
+}
+
+impl Default for BackendTls {
+    fn default() -> Self {
+        BackendTls { verify: true, ca: None, sni: None }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -369,6 +391,8 @@ pub struct TcpListener {
     pub balance: Balance,
     pub health: HealthCheck,
     pub timeouts: TcpTimeouts,
+    /// Для бэкендов с `tls`.
+    pub backend_tls: BackendTls,
     /// Читать заголовок PROXY protocol от клиента до проксирования. По умолчанию `false`.
     pub accept_proxy: bool,
     /// Отправлять заголовок PROXY protocol бэкенду. По умолчанию `Off`.

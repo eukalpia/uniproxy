@@ -84,17 +84,20 @@ fn listen_addr(a: &Address) -> Result<SocketAddr, String> {
     }
 }
 
-fn build(t: &TcpListener, rt: &Runtime, threads: usize) -> Result<Listener, String> {
+fn build(t: &TcpListener, rt: &Runtime, threads: usize, config_dir: Option<std::path::PathBuf>) -> Result<Listener, String> {
+    let mut tls_builder = uniproxy_core::upstream::TlsBuilder::new(config_dir);
     let algo = Algo::try_from(&t.balance).map_err(|e| format!("balance {} is not available for tcp", e.0))?;
     let servers = t
         .backends
         .iter()
         .map(|b| {
+            let addr = resolve_backend(&b.addr)?;
             Ok(uniproxy_core::lb::ServerSpec {
-                addr: resolve_backend(&b.addr)?,
+                addr,
                 weight: b.weight,
                 backup: b.backup,
                 max_connections: b.max_connections,
+                tls: tls_builder.server(b, &t.backend_tls, addr)?,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -188,7 +191,7 @@ fn run() -> Result<(), String> {
     let listeners = config
         .tcp
         .iter()
-        .map(|t| build(t, &runtime, args.threads))
+        .map(|t| build(t, &runtime, args.threads, std::path::Path::new(&args.config).parent().map(std::path::Path::to_path_buf)))
         .collect::<Result<Vec<_>, String>>()?;
     for l in &listeners {
         eprintln!(

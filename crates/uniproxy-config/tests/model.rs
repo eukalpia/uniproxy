@@ -79,12 +79,14 @@ fn shorthand_to_becomes_one_catch_all_route_with_defaults_filled() {
                 weight: 1,
                 backup: false,
                 max_connections: None,
+            tls: false,
             },
             Backend {
                 addr: name("db", 8080),
                 weight: 1,
                 backup: false,
                 max_connections: None,
+            tls: false,
             },
         ]
     );
@@ -127,6 +129,7 @@ fn single_backend_scalar_and_object_forms() {
             weight: 4,
             backup: true,
             max_connections: None,
+            tls: false,
         }]
     );
 }
@@ -144,12 +147,14 @@ fn backend_object_form_with_defaults() {
                 weight: 3,
                 backup: false,
                 max_connections: None,
+            tls: false,
             },
             Backend {
                 addr: name("api3", 8080),
                 weight: 1,
                 backup: true,
                 max_connections: None,
+            tls: false,
             },
         ]
     );

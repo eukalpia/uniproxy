@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use uniproxy_buf::Buf;
-use uniproxy_rt::{self as rt, LocalAccept, TcpStream};
+use uniproxy_rt::{self as rt, AsyncStream, LocalAccept, TcpStream};
 
 use crate::lb::{Lease, Picker};
 use crate::pipe::pipe;
@@ -112,14 +112,14 @@ async fn connect_with_retries(
     picker: &Picker,
     client: SocketAddr,
     cfg: &TcpProxyConfig,
-) -> Option<(TcpStream, Lease)> {
+) -> Option<(crate::upstream::Upstream, Lease)> {
     let mut avoid: Vec<usize> = Vec::new();
     for _ in 0..=cfg.retries {
         let lease = picker.pick_wait(client.ip(), &avoid, cfg.queue_timeout).await.ok()?;
         let addr = lease.server().addr;
-        match rt::timeout(cfg.connect_timeout, TcpStream::connect(addr)).await {
-            Ok(Ok(s)) => return Some((s, lease)),
-            _ => avoid.push(lease.index()),
+        match crate::upstream::connect(addr, lease.server().tls.as_ref(), cfg.connect_timeout).await {
+            Ok(s) => return Some((s, lease)),
+            Err(_) => avoid.push(lease.index()),
         }
     }
     None

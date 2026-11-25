@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use uniproxy_rt::{self as rt, TcpStream};
+use uniproxy_rt::{self as rt, AsyncStream};
 
 use crate::lb::{Pool, Server};
 
@@ -80,13 +80,17 @@ async fn check_loop(server: Arc<Server>, p: CheckParams) {
 
 async fn check_once(server: &Server, p: &CheckParams) -> Result<(), String> {
     let timeout = p.timeout;
-    let conn = match rt::timeout(timeout, TcpStream::connect(server.addr)).await {
-        Ok(Ok(conn)) => conn,
-        Ok(Err(e)) => return Err(format!("connect: {e}")),
-        Err(_) => return Err(format!("connect: timeout after {timeout:?}")),
-    };
+    // With TLS the handshake (and certificate check) is part of the check (HAProxy check-ssl).
+    let conn = crate::upstream::connect(server.addr, server.tls.as_ref(), timeout)
+        .await
+        .map_err(|e| format!("connect: {e}"))?;
     let Some(path) = &p.http_path else { return Ok(()) };
-    let req = format!("GET {path} HTTP/1.1\r\nhost: {}\r\nuser-agent: uniproxy-check\r\nconnection: close\r\n\r\n", server.addr);
+    // Host: the TLS name when there is one (virtual-hosted TLS backends), else the address.
+    let host = match server.tls.as_ref().map(|t| &t.name) {
+        Some(uniproxy_tls::ServerName::DnsName(n)) => n.as_ref().to_string(),
+        _ => server.addr.to_string(),
+    };
+    let req = format!("GET {path} HTTP/1.1\r\nhost: {host}\r\nuser-agent: uniproxy-check\r\nconnection: close\r\n\r\n");
     match rt::timeout(timeout, http_status(&conn, req.into_bytes())).await {
         Ok(Ok(code)) if (200..400).contains(&code) => Ok(()),
         Ok(Ok(code)) => Err(format!("http: status {code}")),
@@ -96,7 +100,7 @@ async fn check_once(server: &Server, p: &CheckParams) -> Result<(), String> {
 }
 
 /// Sends `req` and reads just enough of the reply to get the status code.
-async fn http_status(conn: &TcpStream, req: Vec<u8>) -> Result<u16, String> {
+async fn http_status<S: AsyncStream>(conn: &S, req: Vec<u8>) -> Result<u16, String> {
     conn.send_all(uniproxy_buf::Buf::from_vec(req)).await.0.map_err(|e| e.to_string())?;
     let mut buf = rt::buf_pool().get();
     loop {

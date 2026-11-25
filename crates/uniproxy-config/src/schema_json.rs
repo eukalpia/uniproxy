@@ -113,6 +113,7 @@ fn schema() -> Value {
                     "balance": { "$ref": "#/$defs/balance", "description": "Только вместе с to. По умолчанию round-robin." },
                     "health": { "$ref": "#/$defs/health", "description": "Только вместе с to." },
                     "timeouts": { "$ref": "#/$defs/httpTimeouts", "description": "Только вместе с to." },
+                    "backend_tls": { "$ref": "#/$defs/backendTls", "description": "Только вместе с to." },
                     "compress": {
                         "description": "Сжатие ответов. По умолчанию выключено.",
                         "anyOf": [
@@ -172,6 +173,7 @@ fn schema() -> Value {
                     "balance": { "$ref": "#/$defs/balance", "description": "По умолчанию round-robin." },
                     "health": { "$ref": "#/$defs/health" },
                     "timeouts": { "$ref": "#/$defs/httpTimeouts" },
+                    "backend_tls": { "$ref": "#/$defs/backendTls" },
                     "headers": { "$ref": "#/$defs/headerRules", "description": "Только для проксирования." },
                     "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа клиенту." },
                     "http_request": { "type": "array", "items": { "type": "string" } },
@@ -185,6 +187,11 @@ fn schema() -> Value {
                     { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/backendItem" } }
                 ]
             },
+            "backendTls": object(json!({
+                "verify": { "type": "boolean", "default": true, "description": "false — только для тестовых стендов." },
+                "ca": { "type": "string", "minLength": 1, "description": "PEM с доверенными CA (частная PKI)." },
+                "sni": { "type": "string", "minLength": 1, "description": "Имя для SNI и проверки сертификата." }
+            }), &[]),
             "backendItem": {
                 "anyOf": [
                     { "$ref": "#/$defs/address" },
@@ -192,7 +199,8 @@ fn schema() -> Value {
                         "addr": { "$ref": "#/$defs/address" },
                         "weight": { "type": "integer", "minimum": 1, "maximum": 256, "default": 1 },
                         "backup": { "type": "boolean", "default": false },
-                        "max_connections": { "type": "integer", "minimum": 1, "maximum": 10000000 }
+                        "max_connections": { "type": "integer", "minimum": 1, "maximum": 10000000 },
+                        "tls": { "type": "boolean", "default": false, "description": "TLS к бэкенду; то же, что https:// в адресе." }
                     }), &["addr"])
                 ]
             },
@@ -251,6 +259,7 @@ fn schema() -> Value {
                     "idle": { "$ref": "#/$defs/duration" },
                     "queue": { "$ref": "#/$defs/duration" }
                 }), &[]),
+                "backend_tls": { "$ref": "#/$defs/backendTls" },
                 "accept_proxy": { "type": "boolean", "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false." },
                 "send_proxy": { "enum": ["off", "v1", "v2"], "description": "Отправлять бэкенду заголовок PROXY protocol. По умолчанию off." },
                 "max_connections": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Максимум одновременных соединений. По умолчанию 100000." },

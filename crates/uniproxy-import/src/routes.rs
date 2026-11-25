@@ -651,9 +651,33 @@ fn proxy_route(
             balance,
             health,
             timeouts,
+            backend_tls: backend_tls_of(&enabled, cx)?,
         },
         headers,
     ))
+}
+
+/// `verify`, `ca-file` and `sni` of the TLS servers: UniProxy has one setting per route.
+fn backend_tls_of(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<uniproxy_config::model::BackendTls> {
+    let tls: Vec<&&Server> = servers.iter().filter(|s| s.params.ssl == Some(true)).collect();
+    let mut out = uniproxy_config::model::BackendTls::default();
+    let Some(first) = tls.first() else { return Some(out) };
+    for s in &tls[1..] {
+        if s.params.verify != first.params.verify || s.params.ca_file != first.params.ca_file || s.params.sni != first.params.sni {
+            cx.diags.error(s.line, "verify/ca-file/sni различаются у серверов бэкенда: UniProxy задаёт их на маршрут");
+            return None;
+        }
+    }
+    // HAProxy's default is verify required only with ssl-server-verify required (the global
+    // default), which is what we do too.
+    out.verify = first.params.verify.unwrap_or(true);
+    out.ca = first.params.ca_file.as_ref().map(std::path::PathBuf::from);
+    out.sni = first.params.sni.clone();
+    if !out.verify {
+        cx.diags.warn(first.line, "verify none: сертификаты бэкендов не проверяются — только для тестовых стендов");
+        out.ca = None;
+    }
+    Some(out)
 }
 
 fn enabled_servers(back: &Proxy) -> Vec<&Server> {
@@ -681,6 +705,7 @@ fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<Backend>> {
             weight: weight as u16,
             backup: s.params.backup.unwrap_or(false),
             max_connections: s.params.maxconn,
+            tls: s.params.ssl.unwrap_or(false),
         });
     }
     Some(out)
@@ -900,6 +925,7 @@ fn tcp_frontend(p: &Proxy, backends: &HashMap<&str, &Proxy>, cx: &mut Ctx<'_>) -
         }
     };
 
+    let Some(tcp_tls) = backend_tls_of(&enabled, cx) else { return Vec::new() };
     p.binds
         .iter()
         .map(|b| TcpListener {
@@ -908,6 +934,7 @@ fn tcp_frontend(p: &Proxy, backends: &HashMap<&str, &Proxy>, cx: &mut Ctx<'_>) -
             balance: balance.clone(),
             health: health.clone(),
             timeouts: timeouts.clone(),
+            backend_tls: tcp_tls.clone(),
             accept_proxy: b.accept_proxy,
             send_proxy,
             max_connections,

@@ -32,7 +32,7 @@ sites:
         to: ["10.0.1.11:8080", "10.0.1.12:8080"]
         balance: "round-robin"
         health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
-        timeouts: {connect: "5s", request: "1m", idle: "10s"}
+        timeouts: {connect: "5s", request: "1m", idle: "10s", queue: "5s"}
   "blog.example.com":
     tls: {cert: "/etc/haproxy/certs/example.pem", key: "/etc/haproxy/certs/example.pem"}
     http: serve
@@ -41,12 +41,12 @@ sites:
         to: ["10.0.2.11:8080"]
         balance: "uri"
         health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
-        timeouts: {connect: "5s", request: "1m", idle: "10s"}
+        timeouts: {connect: "5s", request: "1m", idle: "10s", queue: "5s"}
       - path: "/*"
         to: ["10.0.1.11:8080", "10.0.1.12:8080"]
         balance: "round-robin"
         health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
-        timeouts: {connect: "5s", request: "1m", idle: "10s"}
+        timeouts: {connect: "5s", request: "1m", idle: "10s", queue: "5s"}
   "api.example.com":
     tls: {cert: "/etc/haproxy/certs/api.pem", key: "/etc/haproxy/certs/api.pem"}
     http: serve
@@ -56,13 +56,13 @@ sites:
         to: ["10.0.3.11:8080", {addr: "10.0.3.12:8080", weight: 2, backup: false}]
         balance: "least-conn"
         health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
-        timeouts: {connect: "5s", request: "30s", idle: "10s"}
+        timeouts: {connect: "5s", request: "30s", idle: "10s", queue: "5s"}
 tcp:
   - listen: ":5432"
     to: ["10.0.5.1:5432", {addr: "10.0.5.2:5432", weight: 1, backup: true}]
     balance: "first"
     health: {every: "3s", timeout: "3s", rise: 2, fall: 2}
-    timeouts: {connect: "5s", idle: "1h"}
+    timeouts: {connect: "5s", idle: "1h", queue: "5s"}
     accept_proxy: false
     send_proxy: off
     max_connections: 100000

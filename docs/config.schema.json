@@ -25,6 +25,11 @@
               "minimum": 1,
               "type": "integer"
             },
+            "tls": {
+              "default": false,
+              "description": "TLS к бэкенду; то же, что https:// в адресе.",
+              "type": "boolean"
+            },
             "weight": {
               "default": 1,
               "maximum": 256,
@@ -38,6 +43,28 @@
           "type": "object"
         }
       ]
+    },
+    "backendTls": {
+      "additionalProperties": false,
+      "properties": {
+        "ca": {
+          "description": "PEM с доверенными CA (частная PKI).",
+          "minLength": 1,
+          "type": "string"
+        },
+        "sni": {
+          "description": "Имя для SNI и проверки сертификата.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "verify": {
+          "default": true,
+          "description": "false — только для тестовых стендов.",
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "type": "object"
     },
     "backends": {
       "anyOf": [
@@ -266,6 +293,9 @@
         }
       ],
       "properties": {
+        "backend_tls": {
+          "$ref": "#/$defs/backendTls"
+        },
         "balance": {
           "$ref": "#/$defs/balance",
           "description": "По умолчанию round-robin."
@@ -362,6 +392,10 @@
           },
           "description": "Именованные ACL в синтаксисе HAProxy.",
           "type": "object"
+        },
+        "backend_tls": {
+          "$ref": "#/$defs/backendTls",
+          "description": "Только вместе с to."
         },
         "balance": {
           "$ref": "#/$defs/balance",
@@ -531,6 +565,9 @@
         "accept_proxy": {
           "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false.",
           "type": "boolean"
+        },
+        "backend_tls": {
+          "$ref": "#/$defs/backendTls"
         },
         "balance": {
           "$ref": "#/$defs/tcpBalance"

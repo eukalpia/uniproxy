@@ -290,9 +290,29 @@ sites:
 | `addr` | — | адрес бэкенда (обязательно) |
 | `weight` | `1` | вес от 1 до 256 |
 | `backup` | `false` | резервный: берётся, только если основные недоступны |
+| `tls` | `false` | говорить с бэкендом по TLS; то же, что `https://` в адресе |
 | `max_connections` | без лимита | сколько запросов одновременно отдаётся бэкенду (HAProxy `maxconn`), от 1 до 10000000. Сверх — запрос ждёт в очереди маршрута (общей для всех потоков, по порядку прихода) до `timeouts.queue`. Занятые основные бэкенды не переключают трафик на `backup`: он только для недоступных |
 
-Адрес бэкенда — `host:port`, `[v6]:port` или `unix:/путь`. `:port` для бэкенда запрещён:
+Адрес бэкенда — `host:port`, `[v6]:port` или `unix:/путь`. Можно писать `https://api.internal`
+(TLS, порт 443 по умолчанию) или `http://app` (порт 80).
+
+**TLS к бэкендам** включается `https://` или `tls: true`. Сертификат бэкенда проверяется всегда —
+по корням Mozilla и по имени хоста из адреса (для IP — по IP в сертификате). Частная PKI —
+`backend_tls: { ca: /etc/uniproxy/ca.pem }`, другое имя для SNI и проверки — `sni: api.internal`.
+`verify: false` отключает проверку (только тестовые стенды: с ней проходит любой «человек
+посередине»). `backend_tls` задаётся на маршрут, на сайт с `to` или на `tcp`-listener.
+Health checks идут по тому же TLS.
+
+```yaml
+sites:
+  example.com:
+    to: https://app.internal          # TLS, проверка по корням Mozilla, SNI app.internal
+  billing.example.com:
+    to: [https://10.0.0.5, https://10.0.0.6]
+    backend_tls: { ca: ./internal-ca.pem, sni: billing.internal }
+```
+
+ `:port` для бэкенда запрещён:
 нужен хост. Два одинаковых адреса в одном списке — ошибка.
 
 ## TCP: `tcp`
@@ -423,6 +443,8 @@ config.yaml:12:5: неизвестный ключ "helth" — может быт�
 | `backend.weight` | `1` |
 | `backend.backup` | `false` |
 | `backend.max_connections` | без лимита |
+| `backend.tls` | `false` |
+| `backend_tls.verify` | `true` |
 | `redirect.code` | `302` |
 | `tcp.balance` | `round-robin` |
 | `tcp.health` | включено: `every 5s`, `timeout 2s`, `rise 2`, `fall 3` |

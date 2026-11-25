@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use uniproxy_rt::TcpStream;
+use uniproxy_core::upstream::Upstream as TcpStream;
 
 pub struct IdlePool {
     conns: RefCell<HashMap<SocketAddr, VecDeque<(TcpStream, Instant)>>>,

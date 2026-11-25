@@ -25,16 +25,17 @@ const LIMITS_KEYS: &[&str] = &["max_header", "max_body", "max_connections", "max
 const COMPRESS_KEYS: &[&str] = &["algorithms", "types", "min_size", "level"];
 const CACHE_KEYS: &[&str] = &["size", "max_object", "max_age", "vary"];
 const SITE_KEYS: &[&str] = &[
-    "to", "balance", "health", "timeouts", "routes", "tls", "rate_limit", "http", "response_headers", "acls",
+    "to", "balance", "health", "timeouts", "backend_tls", "routes", "tls", "rate_limit", "http", "response_headers", "acls",
     "http_request", "http_response", "compress", "cache",
 ];
 const ROUTE_KEYS: &[&str] = &[
-    "path", "methods", "header", "query", "to", "redirect", "balance", "health", "timeouts",
+    "path", "methods", "header", "query", "to", "redirect", "balance", "health", "timeouts", "backend_tls",
     "headers", "response_headers", "http_request", "http_response",
 ];
 const HEADER_RULE_KEYS: &[&str] = &["set", "remove"];
 const REDIRECT_KEYS: &[&str] = &["to", "code"];
-const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections"];
+const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls"];
+const BACKEND_TLS_KEYS: &[&str] = &["verify", "ca", "sni"];
 const HTTP_HEALTH_KEYS: &[&str] = &["path", "every", "timeout", "rise", "fall"];
 const TCP_HEALTH_KEYS: &[&str] = &["every", "timeout", "rise", "fall"];
 const HTTP_TIMEOUT_KEYS: &[&str] = &["connect", "request", "idle", "queue"];
@@ -45,6 +46,7 @@ const TCP_KEYS: &[&str] = &[
     "balance",
     "health",
     "timeouts",
+    "backend_tls",
     "accept_proxy",
     "send_proxy",
     "max_connections",
@@ -762,7 +764,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option
         _ => {}
     }
     if routes_entry.is_some() {
-        for key in ["balance", "health", "timeouts"] {
+        for key in ["balance", "health", "timeouts", "backend_tls"] {
             if let Some(e) = get(entries, key) {
                 d.err(e.key_pos, format!("ключ \"{key}\" задаётся в маршруте, когда у сайта есть routes"), None);
             }
@@ -1082,7 +1084,7 @@ fn decode_route(d: &mut Diags, node: &Node) -> Option<(Route, Pos)> {
 
     let action = match redirect {
         Some(r) => {
-            for key in ["balance", "health", "timeouts", "headers"] {
+            for key in ["balance", "health", "timeouts", "headers", "backend_tls"] {
                 if let Some(e) = get(entries, key) {
                     d.err(
                         e.key_pos,
@@ -1145,12 +1147,53 @@ fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry) -> Option<Action> 
         Some(e) => decode_http_timeouts(d, &e.value),
         None => Some(default_timeouts()),
     };
+    let backend_tls = match get(entries, "backend_tls") {
+        Some(e) => decode_backend_tls(d, &e.value),
+        None => Some(BackendTls::default()),
+    };
     Some(Action::Proxy(Proxy {
         backends: backends?,
         balance: balance?,
         health: health?,
         timeouts: timeouts?,
+        backend_tls: backend_tls?,
     }))
+}
+
+/// `backend_tls: { verify, ca, sni }`.
+fn decode_backend_tls(d: &mut Diags, node: &Node) -> Option<BackendTls> {
+    let entries = fields(d, node, BACKEND_TLS_KEYS)?;
+    let mut t = BackendTls::default();
+    let mut ok = true;
+    if let Some(e) = get(entries, "verify") {
+        match bool_value(d, &e.value) {
+            Some(v) => t.verify = v,
+            None => ok = false,
+        }
+    }
+    if let Some(e) = get(entries, "ca") {
+        match text(d, &e.value) {
+            Some(p) if p.starts_with('/') || p.starts_with('.') || !p.is_empty() => t.ca = Some(PathBuf::from(p)),
+            _ => ok = false,
+        }
+    }
+    if let Some(e) = get(entries, "sni") {
+        match text(d, &e.value) {
+            Some(n) if !n.is_empty() && n.len() <= 253 && n.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')) => {
+                t.sni = Some(n.to_ascii_lowercase());
+            }
+            Some(n) => {
+                d.err(e.value.pos, format!("неверное имя SNI \"{n}\""), None);
+                ok = false;
+            }
+            None => ok = false,
+        }
+    }
+    if !t.verify && t.ca.is_some() {
+        d.err(node.pos, "ca не имеет смысла при verify: false", None);
+        ok = false;
+    }
+    ok.then_some(t)
 }
 
 fn plain_or_text_balance(d: &mut Diags, node: &Node) -> Option<Balance> {
@@ -1464,23 +1507,32 @@ fn decode_backends(d: &mut Diags, node: &Node) -> Option<Vec<Backend>> {
 fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
     match &node.kind {
         Kind::Scalar { text, .. } => {
-            let addr = backend_addr(d, node, text)?;
+            let (tls, rest) = backend_scheme(text);
+            let addr = backend_addr(d, node, &rest)?;
             Some((
                 Backend {
                     addr,
                     weight: 1,
                     backup: false,
                     max_connections: None,
+                    tls,
                 },
                 text.clone(),
             ))
         }
         Kind::Map(_) => {
             let entries = fields(d, node, BACKEND_KEYS)?;
+            let mut scheme_tls = false;
             let addr_found = required(d, entries, node.pos, "addr").and_then(|n| {
                 let t = text(d, n)?;
-                backend_addr(d, n, t).map(|a| (a, t.to_string()))
+                let (tls, rest) = backend_scheme(t);
+                scheme_tls = tls;
+                backend_addr(d, n, &rest).map(|a| (a, t.to_string()))
             });
+            let tls = match get(entries, "tls") {
+                Some(e) => bool_value(d, &e.value).map(|v| v || scheme_tls),
+                None => Some(scheme_tls),
+            };
             let (addr, addr_text) = match addr_found {
                 Some((a, raw)) => (Some(a), raw),
                 None => (None, String::new()),
@@ -1503,6 +1555,7 @@ fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
                     weight: weight?,
                     backup: backup?,
                     max_connections: max_connections?,
+                    tls: tls?,
                 },
                 addr_text,
             ))
@@ -1521,6 +1574,21 @@ fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
         }
         Kind::Invalid => None,
     }
+}
+
+/// `https://host[:port]` → TLS, port 443 by default; `http://host[:port]` → port 80. Anything
+/// else is passed on unchanged.
+fn backend_scheme(t: &str) -> (bool, String) {
+    let (tls, rest, default_port) = if let Some(r) = t.strip_prefix("https://") {
+        (true, r, 443)
+    } else if let Some(r) = t.strip_prefix("http://") {
+        (false, r, 80)
+    } else {
+        return (false, t.to_string());
+    };
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    let has_port = if rest.starts_with('[') { rest.contains("]:") } else { rest.contains(':') };
+    (tls, if has_port { rest.to_string() } else { format!("{rest}:{default_port}") })
 }
 
 fn backend_addr(d: &mut Diags, node: &Node, t: &str) -> Option<Address> {
@@ -1706,6 +1774,10 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)>
         Some(e) => decode_tcp_timeouts(d, &e.value),
         None => Some(default_tcp_timeouts()),
     };
+    let backend_tls = match get(entries, "backend_tls") {
+        Some(e) => decode_backend_tls(d, &e.value),
+        None => Some(BackendTls::default()),
+    };
     let accept_proxy = match get(entries, "accept_proxy") {
         Some(e) => bool_value(d, &e.value),
         None => Some(false),
@@ -1736,6 +1808,7 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)>
             balance: balance?,
             health: health?,
             timeouts: timeouts?,
+            backend_tls: backend_tls?,
             accept_proxy: accept_proxy?,
             send_proxy: send_proxy?,
             max_connections: max_connections?,

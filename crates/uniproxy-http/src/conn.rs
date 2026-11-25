@@ -12,7 +12,7 @@ use uniproxy_h1::{
     parse_response, request_body, response_body,
 };
 use uniproxy_route::{HeaderLookup, RequestView, is_suspicious_path};
-use uniproxy_rt::{self as rt, AsyncStream, LocalAccept, TcpStream};
+use uniproxy_rt::{self as rt, AsyncStream, LocalAccept};
 
 use crate::head::{self, Outgoing, own_response, split_target};
 use crate::io::{BodyError, HeadError, forward_chunked, forward_length, forward_until_close, read_head, send_bytes};
@@ -827,7 +827,7 @@ pub(crate) async fn acquire(
     queue: Duration,
     retries: u32,
     ex: &mut Exchange,
-) -> Option<(TcpStream, Lease, bool)> {
+) -> Option<(uniproxy_core::upstream::Upstream, Lease, bool)> {
     let mut avoid = Vec::new();
     for attempt in 0..=retries {
         let lease = match picker.pick_wait(client_ip, &avoid, queue).await {
@@ -844,8 +844,8 @@ pub(crate) async fn acquire(
             return Some((c, lease, true));
         }
         let t = std::time::Instant::now();
-        match rt::timeout(connect, TcpStream::connect(addr)).await {
-            Ok(Ok(c)) => {
+        match uniproxy_core::upstream::connect(addr, lease.server().tls.as_ref(), connect).await {
+            Ok(c) => {
                 ex.connect = Some(t.elapsed());
                 return Some((c, lease, false));
             }

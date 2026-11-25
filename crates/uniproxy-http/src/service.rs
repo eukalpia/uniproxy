@@ -269,6 +269,7 @@ impl HttpService {
         resolve: impl Fn(&Address) -> Result<SocketAddr, String>,
     ) -> Result<HttpService, String> {
         let router = Router::build(config);
+        let mut tls_builder = uniproxy_core::upstream::TlsBuilder::new(opts.config_dir.clone());
         let mut routes = Vec::with_capacity(router.route_count());
         for id in router.route_ids() {
             let route = router.route_config(id);
@@ -282,11 +283,13 @@ impl HttpService {
                         .backends
                         .iter()
                         .map(|b| {
+                            let addr = resolve(&b.addr)?;
                             Ok(uniproxy_core::lb::ServerSpec {
-                                addr: resolve(&b.addr)?,
+                                addr,
                                 weight: b.weight,
                                 backup: b.backup,
                                 max_connections: b.max_connections,
+                                tls: tls_builder.server(b, &p.backend_tls, addr)?,
                             })
                         })
                         .collect::<Result<Vec<_>, String>>()?;
