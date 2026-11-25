@@ -1,7 +1,7 @@
-//! Output formats: Prometheus text 0.0.4 (checked by a small validator written
-//! here, which has its own negative tests), JSON (parsed back), CSV.
+//! Output formats: Prometheus text 0.0.4 (checked by a strict parser written here,
+//! with negative tests), JSON (parsed back), CSV.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
 use uniproxy_stats::{RegistryBuilder, Snapshot};
@@ -12,6 +12,13 @@ struct Sample {
     name: String,
     labels: Vec<(String, String)>,
     value: f64,
+}
+
+/// A validated document: its samples, and the TYPE of every family it declares.
+#[derive(Debug)]
+struct Doc {
+    samples: Vec<Sample>,
+    types: BTreeMap<String, String>,
 }
 
 fn is_metric_name(s: &str) -> bool {
@@ -48,9 +55,10 @@ fn parse_value(s: &str) -> Result<f64, String> {
     }
 }
 
-/// Parses `{name="value",...}` starting at the `{`. Returns labels and the rest.
 type Labels = Vec<(String, String)>;
 
+/// Parses `{name="value",...}` starting at the `{`. Returns the labels and the rest.
+/// Only `\\`, `\"` and `\n` may follow a backslash in a label value.
 fn parse_labels(s: &str) -> Result<(Labels, &str), String> {
     let mut rest = s.strip_prefix('{').ok_or("expected {")?;
     let mut labels = Vec::new();
@@ -91,43 +99,99 @@ fn parse_labels(s: &str) -> Result<(Labels, &str), String> {
     }
 }
 
-/// Validates a whole exposition document; returns its samples.
-fn validate(text: &str) -> Result<Vec<Sample>, String> {
-    let mut types: HashMap<String, String> = HashMap::new();
-    let mut samples = Vec::new();
-    for (no, line) in text.split('\n').enumerate() {
+/// HELP text: only `\\` and `\n` may be escaped.
+fn check_help_text(text: &str) -> Result<(), String> {
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('\\') | Some('n') => {}
+                other => return Err(format!("bad HELP escape {other:?}")),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The family a sample name belongs to, and the suffix it carries.
+fn family_of<'a>(
+    name: &'a str,
+    types: &BTreeMap<String, String>,
+) -> Option<(&'a str, &'static str)> {
+    if types.contains_key(name) {
+        return Some((name, ""));
+    }
+    ["_bucket", "_sum", "_count"].into_iter().find_map(|suf| {
+        let base = name.strip_suffix(suf)?;
+        (types.get(base).map(String::as_str) == Some("histogram")).then_some((base, suf))
+    })
+}
+
+/// Validates a whole exposition document, strictly, and returns it.
+///
+/// Rules: no blank lines, no comments other than HELP and TYPE; every family has exactly
+/// one HELP followed by one TYPE, both before its first sample; families are contiguous;
+/// counters end in `_total`; histogram samples are `_bucket` (with `le`), `_sum` or
+/// `_count`; no two samples share a name and label set; no timestamps.
+fn validate_doc(text: &str) -> Result<Doc, String> {
+    let mut doc = Doc {
+        samples: Vec::new(),
+        types: BTreeMap::new(),
+    };
+    if text.is_empty() {
+        return Ok(doc);
+    }
+    if !text.ends_with('\n') {
+        return Err("missing final newline".into());
+    }
+    let body = &text[..text.len() - 1];
+    let mut help: HashSet<String> = HashSet::new();
+    let mut started: HashSet<String> = HashSet::new();
+    let mut current: Option<String> = None;
+    let mut series: HashSet<String> = HashSet::new();
+
+    for (no, line) in body.split('\n').enumerate() {
         let err = |m: String| format!("line {}: {m}: {line:?}", no + 1);
         if line.is_empty() {
+            return Err(err("blank line".into()));
+        }
+        if let Some(rest) = line.strip_prefix("# HELP ") {
+            let (name, text) = rest.split_once(' ').unwrap_or((rest, ""));
+            if !is_metric_name(name) {
+                return Err(err("bad HELP name".into()));
+            }
+            check_help_text(text).map_err(err)?;
+            if !help.insert(name.to_string()) {
+                return Err(err("duplicate HELP".into()));
+            }
             continue;
         }
-        if let Some(rest) = line.strip_prefix("# ") {
-            if let Some(help) = rest.strip_prefix("HELP ") {
-                let name = help.split(' ').next().unwrap_or("");
-                if !is_metric_name(name) {
-                    return Err(err("bad HELP name".into()));
-                }
-                continue;
+        if let Some(rest) = line.strip_prefix("# TYPE ") {
+            let (name, kind) = rest
+                .split_once(' ')
+                .ok_or_else(|| err("TYPE without kind".into()))?;
+            if !is_metric_name(name) {
+                return Err(err("bad TYPE name".into()));
             }
-            if let Some(ty) = rest.strip_prefix("TYPE ") {
-                let mut it = ty.split(' ');
-                let name = it.next().unwrap_or("");
-                let kind = it.next().unwrap_or("");
-                if !is_metric_name(name) {
-                    return Err(err("bad TYPE name".into()));
-                }
-                if !["counter", "gauge", "histogram", "summary", "untyped"].contains(&kind) {
-                    return Err(err(format!("bad TYPE kind {kind:?}")));
-                }
-                if types.insert(name.to_string(), kind.to_string()).is_some() {
-                    return Err(err("duplicate TYPE".into()));
-                }
-                continue;
+            if !["counter", "gauge", "histogram", "summary", "untyped"].contains(&kind) {
+                return Err(err(format!("bad TYPE kind {kind:?}")));
             }
-            continue; // other comments are allowed
+            if !help.contains(name) {
+                return Err(err("TYPE without a preceding HELP".into()));
+            }
+            if doc
+                .types
+                .insert(name.to_string(), kind.to_string())
+                .is_some()
+            {
+                return Err(err("duplicate TYPE".into()));
+            }
+            continue;
         }
         if line.starts_with('#') {
-            return Err(err("comment without space".into()));
+            return Err(err("unexpected comment".into()));
         }
+
         let name_end = line
             .find(['{', ' '])
             .ok_or_else(|| err("no value".into()))?;
@@ -144,48 +208,91 @@ fn validate(text: &str) -> Result<Vec<Sample>, String> {
             .strip_prefix(' ')
             .ok_or_else(|| err("missing space before value".into()))?;
         if value_str.contains(' ') {
-            return Err(err("trailing data after value".into()));
+            return Err(err(
+                "trailing data after value (timestamps are not emitted)".into(),
+            ));
         }
         let value = parse_value(value_str).map_err(err)?;
-        // The sample must belong to a family declared before it.
-        let family = ["_bucket", "_sum", "_count"]
-            .iter()
-            .find_map(|suf| {
-                name.strip_suffix(suf)
-                    .filter(|b| types.get(*b).map(String::as_str) == Some("histogram"))
-            })
-            .unwrap_or(name);
-        if !types.contains_key(family) {
-            return Err(err(format!("sample of undeclared family {family:?}")));
+
+        let (family, suffix) = if let Some(kind) = doc.types.get(name) {
+            if kind == "histogram" {
+                return Err(err(
+                    "histogram sample without _bucket, _sum or _count".into()
+                ));
+            }
+            (name, "")
+        } else {
+            family_of(name, &doc.types).ok_or_else(|| err("sample of undeclared family".into()))?
+        };
+        let kind = doc.types[family].as_str();
+
+        if current.as_deref() != Some(family) {
+            if started.contains(family) {
+                return Err(err(format!("family {family:?} is not contiguous")));
+            }
+            started.insert(family.to_string());
+            current = Some(family.to_string());
         }
-        samples.push(Sample {
+        if kind == "counter" && !name.ends_with("_total") {
+            return Err(err("counter without _total suffix".into()));
+        }
+        let mut seen_names = HashSet::new();
+        for (k, _) in &labels {
+            if !is_label_name(k) || !seen_names.insert(k.as_str()) {
+                return Err(err(format!("bad or repeated label name {k:?}")));
+            }
+        }
+        let has_le = labels.iter().any(|(k, _)| k == "le");
+        if (suffix == "_bucket") != has_le {
+            return Err(err(
+                "le label on a non-bucket sample, or missing on a bucket".into(),
+            ));
+        }
+
+        let mut sorted = labels.clone();
+        sorted.sort();
+        if !series.insert(format!("{name}{sorted:?}")) {
+            return Err(err("duplicate series".into()));
+        }
+        doc.samples.push(Sample {
             name: name.to_string(),
             labels,
             value,
         });
     }
-    check_histograms(&samples, &types)?;
-    Ok(samples)
+
+    for name in &help {
+        if !doc.types.contains_key(name) {
+            return Err(format!("HELP for {name:?} without TYPE"));
+        }
+    }
+    check_histograms(&doc.samples, &doc.types)?;
+    Ok(doc)
+}
+
+/// Validates a whole exposition document; returns its samples.
+fn validate(text: &str) -> Result<Vec<Sample>, String> {
+    validate_doc(text).map(|d| d.samples)
 }
 
 /// Histogram invariants per label set (without `le`): buckets cumulative in `le`
 /// order, last bucket `+Inf`, and `+Inf` equals `_count`.
-fn check_histograms(samples: &[Sample], types: &HashMap<String, String>) -> Result<(), String> {
+fn check_histograms(samples: &[Sample], types: &BTreeMap<String, String>) -> Result<(), String> {
     for (family, kind) in types {
         if kind != "histogram" {
             continue;
         }
+        let key = |s: &Sample| {
+            s.labels
+                .iter()
+                .filter(|(k, _)| k != "le")
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
         let mut series: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
         let mut counts: BTreeMap<String, f64> = BTreeMap::new();
         for s in samples {
-            let key = |s: &Sample| {
-                s.labels
-                    .iter()
-                    .filter(|(k, _)| k != "le")
-                    .map(|(k, v)| format!("{k}={v}"))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            };
             if s.name == format!("{family}_bucket") {
                 let le = s
                     .labels
@@ -259,6 +366,70 @@ fn sample_snapshot(site_name: &str) -> Snapshot {
     reg.snapshot(2_000)
 }
 
+/// Every family this renderer declares, under HAProxy's names except the `uniproxy_`
+/// histograms and the frontend HTTP request rate. A rename anywhere shows up here first.
+const FAMILIES: &[(&str, &str)] = &[
+    ("haproxy_process_nbthread", "gauge"),
+    ("haproxy_process_uptime_seconds", "gauge"),
+    ("haproxy_process_current_connections", "gauge"),
+    ("haproxy_process_connections_total", "counter"),
+    ("haproxy_process_requests_total", "counter"),
+    ("haproxy_frontend_current_sessions", "gauge"),
+    ("haproxy_frontend_sessions_total", "counter"),
+    ("haproxy_frontend_connections_total", "counter"),
+    ("haproxy_frontend_http_requests_total", "counter"),
+    ("haproxy_frontend_http_responses_total", "counter"),
+    ("haproxy_frontend_bytes_in_total", "counter"),
+    ("haproxy_frontend_bytes_out_total", "counter"),
+    ("haproxy_frontend_requests_denied_total", "counter"),
+    ("haproxy_frontend_request_errors_total", "counter"),
+    ("haproxy_frontend_current_session_rate", "gauge"),
+    ("uniproxy_frontend_http_requests_rate", "gauge"),
+    ("haproxy_backend_current_sessions", "gauge"),
+    ("haproxy_backend_sessions_total", "counter"),
+    ("haproxy_backend_http_requests_total", "counter"),
+    ("haproxy_backend_http_responses_total", "counter"),
+    ("haproxy_backend_bytes_in_total", "counter"),
+    ("haproxy_backend_bytes_out_total", "counter"),
+    ("haproxy_backend_connection_errors_total", "counter"),
+    ("haproxy_backend_response_errors_total", "counter"),
+    ("haproxy_backend_retry_warnings_total", "counter"),
+    ("haproxy_backend_connect_time_average_seconds", "gauge"),
+    ("haproxy_backend_response_time_average_seconds", "gauge"),
+    ("haproxy_backend_total_time_average_seconds", "gauge"),
+    ("haproxy_backend_current_session_rate", "gauge"),
+    ("uniproxy_backend_connect_time_seconds", "histogram"),
+    ("uniproxy_backend_response_time_seconds", "histogram"),
+    ("uniproxy_backend_total_time_seconds", "histogram"),
+    ("haproxy_backend_status", "gauge"),
+    ("haproxy_backend_active_servers", "gauge"),
+    ("haproxy_backend_backup_servers", "gauge"),
+    ("haproxy_backend_weight", "gauge"),
+    ("haproxy_server_current_sessions", "gauge"),
+    ("haproxy_server_sessions_total", "counter"),
+    ("haproxy_server_http_requests_total", "counter"),
+    ("haproxy_server_http_responses_total", "counter"),
+    ("haproxy_server_bytes_in_total", "counter"),
+    ("haproxy_server_bytes_out_total", "counter"),
+    ("haproxy_server_connection_errors_total", "counter"),
+    ("haproxy_server_response_errors_total", "counter"),
+    ("haproxy_server_retry_warnings_total", "counter"),
+    ("haproxy_server_connect_time_average_seconds", "gauge"),
+    ("haproxy_server_response_time_average_seconds", "gauge"),
+    ("haproxy_server_total_time_average_seconds", "gauge"),
+    ("haproxy_server_current_session_rate", "gauge"),
+    ("uniproxy_server_connect_time_seconds", "histogram"),
+    ("uniproxy_server_response_time_seconds", "histogram"),
+    ("uniproxy_server_total_time_seconds", "histogram"),
+    ("haproxy_server_status", "gauge"),
+    ("haproxy_server_weight", "gauge"),
+    ("haproxy_server_active", "gauge"),
+    ("haproxy_server_backup", "gauge"),
+    ("haproxy_server_check_failures_total", "counter"),
+    ("haproxy_server_check_up_down_total", "counter"),
+    ("haproxy_server_check_last_change_seconds", "gauge"),
+];
+
 #[test]
 fn prometheus_output_is_valid_exposition() {
     let snap = sample_snapshot("site-a");
@@ -268,33 +439,64 @@ fn prometheus_output_is_valid_exposition() {
 
     let req = find(
         &samples,
-        "uniproxy_frontend_http_requests_total",
+        "haproxy_frontend_http_requests_total",
         &[("proxy", "site-a")],
     )
     .expect("fe requests");
     assert_eq!(req.value, 3.0);
     let r5 = find(
         &samples,
-        "uniproxy_frontend_http_responses_total",
+        "haproxy_frontend_http_responses_total",
         &[("proxy", "site-a"), ("code", "5xx")],
     )
     .expect("5xx");
     assert_eq!(r5.value, 3.0);
     let down = find(
         &samples,
-        "uniproxy_server_status",
+        "haproxy_server_status",
         &[("server", "srv-1"), ("state", "DOWN")],
     )
     .expect("status");
     assert_eq!(down.value, 1.0);
     let up = find(
         &samples,
-        "uniproxy_server_status",
+        "haproxy_server_status",
         &[("server", "srv-1"), ("state", "UP")],
     )
     .expect("status");
     assert_eq!(up.value, 0.0);
     assert!(out.contains("# TYPE uniproxy_backend_connect_time_seconds histogram"));
+}
+
+#[test]
+fn every_family_has_help_and_type_and_haproxy_names() {
+    let snap = sample_snapshot("site-a");
+    let mut out = String::new();
+    snap.prometheus(&mut out);
+    let doc = validate_doc(&out).expect("valid");
+
+    let helps: BTreeSet<&str> = out
+        .lines()
+        .filter_map(|l| l.strip_prefix("# HELP "))
+        .filter_map(|l| l.split(' ').next())
+        .collect();
+    let types: BTreeSet<&str> = doc.types.keys().map(String::as_str).collect();
+    assert_eq!(
+        helps, types,
+        "every family needs exactly one HELP and one TYPE"
+    );
+    let want: BTreeMap<String, String> = FAMILIES
+        .iter()
+        .map(|(n, k)| (n.to_string(), k.to_string()))
+        .collect();
+    assert_eq!(doc.types, want, "family names or types drifted");
+
+    // Each family's samples are one contiguous group, and every counter is `_total`.
+    for (name, kind) in &doc.types {
+        if kind == "counter" {
+            assert!(name.ends_with("_total"), "{name}");
+        }
+    }
 }
 
 #[test]
@@ -339,6 +541,14 @@ fn histogram_buckets_cumulative_and_inf_equals_count() {
     )
     .expect("sum");
     assert!((sum.value - 0.003).abs() < 1e-9);
+    // Average connect time, as HAProxy reports it: 1 ms.
+    let avg = find(
+        &samples,
+        "haproxy_server_connect_time_average_seconds",
+        &[("server", "srv-1")],
+    )
+    .expect("average");
+    assert!((avg.value - 0.001).abs() < 1e-12);
 }
 
 #[test]
@@ -354,7 +564,7 @@ fn label_injection_stays_valid() {
     );
     let req = find(
         &samples,
-        "uniproxy_frontend_http_requests_total",
+        "haproxy_frontend_http_requests_total",
         &[("proxy", nasty)],
     );
     assert_eq!(
@@ -371,7 +581,7 @@ fn label_injection_stays_valid() {
     assert!(
         find(
             &samples,
-            "uniproxy_frontend_http_requests_total",
+            "haproxy_frontend_http_requests_total",
             &[("proxy", back)]
         )
         .is_some()
@@ -379,15 +589,240 @@ fn label_injection_stays_valid() {
 }
 
 #[test]
+fn hostile_names_on_every_level_round_trip() {
+    let names = [
+        "quo\"te",
+        "back\\slash",
+        "new\nline",
+        "brace}{,=#",
+        "\u{fc}n\u{ef}\u{2603}",
+        "evil\"} 1\nfake{x=\"y",
+        "trailing\\",
+    ];
+    let mut b = RegistryBuilder::new();
+    let mut frontends = Vec::new();
+    let mut servers = Vec::new();
+    for n in names {
+        frontends.push(b.frontend(n));
+        let be = b.backend(n);
+        servers.push((n, b.server(be, n, false)));
+    }
+    let reg = b.build(1).expect("registry");
+    let ts = reg.thread(0).expect("claim");
+    let now = reg.now_ms();
+    for f in &frontends {
+        ts.frontend(*f).request(now);
+    }
+    for (_, s) in &servers {
+        reg.set_server_up(*s, false, now);
+    }
+    let snap = reg.snapshot(now + 1);
+    let mut out = String::new();
+    snap.prometheus(&mut out);
+    let samples = validate(&out).expect("escaped output must stay valid");
+    assert!(samples.iter().all(|s| s.name != "fake"));
+
+    for n in names {
+        let req = find(
+            &samples,
+            "haproxy_frontend_http_requests_total",
+            &[("proxy", n)],
+        )
+        .unwrap_or_else(|| panic!("frontend {n:?} lost"));
+        assert_eq!(req.value, 1.0);
+        let down = find(
+            &samples,
+            "haproxy_server_status",
+            &[("proxy", n), ("server", n), ("state", "DOWN")],
+        )
+        .unwrap_or_else(|| panic!("server {n:?} lost"));
+        assert_eq!(down.value, 1.0);
+    }
+}
+
+#[test]
+fn server_status_lists_every_haproxy_state() {
+    let snap = sample_snapshot("site-a");
+    let mut out = String::new();
+    snap.prometheus(&mut out);
+    let samples = validate(&out).expect("valid");
+    let states: Vec<(&str, f64)> = samples
+        .iter()
+        .filter(|s| s.name == "haproxy_server_status")
+        .map(|s| {
+            let st = s.labels.iter().find(|(k, _)| k == "state").unwrap();
+            (st.1.as_str(), s.value)
+        })
+        .collect();
+    assert_eq!(
+        states,
+        vec![
+            ("DOWN", 1.0),
+            ("UP", 0.0),
+            ("MAINT", 0.0),
+            ("DRAIN", 0.0),
+            ("NOLB", 0.0)
+        ]
+    );
+}
+
+#[test]
+fn backend_status_and_server_counts_follow_haproxy() {
+    let mut b = RegistryBuilder::new();
+    b.backend("empty");
+    let pool = b.backend("pool");
+    let active = b.server(pool, "a", false);
+    let backup = b.server(pool, "b", true);
+    let dead = b.backend("dead");
+    let d1 = b.server(dead, "x", false);
+    let reg = b.build(1).expect("registry");
+    reg.set_server_weight(active, 5);
+    reg.set_server_weight(backup, 2);
+    reg.set_server_up(d1, false, 1);
+    let snap = reg.snapshot(2);
+    let mut out = String::new();
+    snap.prometheus(&mut out);
+    let samples = validate(&out).expect("valid");
+    let get = |name: &str, want: &[(&str, &str)]| {
+        find(&samples, name, want)
+            .unwrap_or_else(|| panic!("missing {name} {want:?}"))
+            .value
+    };
+    // No servers: HAProxy reports UP.
+    assert_eq!(
+        get(
+            "haproxy_backend_status",
+            &[("proxy", "empty"), ("state", "UP")]
+        ),
+        1.0
+    );
+    // Servers exist but none is usable: DOWN.
+    assert_eq!(
+        get(
+            "haproxy_backend_status",
+            &[("proxy", "dead"), ("state", "DOWN")]
+        ),
+        1.0
+    );
+    assert_eq!(
+        get(
+            "haproxy_backend_status",
+            &[("proxy", "pool"), ("state", "UP")]
+        ),
+        1.0
+    );
+    assert_eq!(
+        get("haproxy_backend_active_servers", &[("proxy", "pool")]),
+        1.0
+    );
+    assert_eq!(
+        get("haproxy_backend_backup_servers", &[("proxy", "pool")]),
+        1.0
+    );
+    assert_eq!(get("haproxy_backend_weight", &[("proxy", "pool")]), 5.0);
+    assert_eq!(
+        get(
+            "haproxy_server_active",
+            &[("proxy", "pool"), ("server", "a")]
+        ),
+        1.0
+    );
+    assert_eq!(
+        get(
+            "haproxy_server_backup",
+            &[("proxy", "pool"), ("server", "b")]
+        ),
+        1.0
+    );
+    assert_eq!(
+        get(
+            "haproxy_server_active",
+            &[("proxy", "pool"), ("server", "b")]
+        ),
+        0.0
+    );
+}
+
+#[test]
+fn empty_registry_renders_process_and_headers_only() {
+    let mut b = RegistryBuilder::new();
+    b.frontend("only");
+    let reg = b.build(2).expect("registry");
+    let snap = reg.snapshot(1_500);
+    let mut out = String::new();
+    snap.prometheus(&mut out);
+    let doc = validate_doc(&out).expect("valid");
+    assert_eq!(
+        find(&doc.samples, "haproxy_process_nbthread", &[]).map(|s| s.value),
+        Some(2.0)
+    );
+    assert_eq!(
+        find(&doc.samples, "haproxy_process_uptime_seconds", &[]).map(|s| s.value),
+        Some(1.0)
+    );
+    assert_eq!(
+        find(
+            &doc.samples,
+            "haproxy_frontend_http_requests_total",
+            &[("proxy", "only")]
+        )
+        .map(|s| s.value),
+        Some(0.0)
+    );
+}
+
+#[test]
+fn output_is_stable_and_the_buffer_is_reusable() {
+    let snap = sample_snapshot("site-a");
+    let mut first = String::new();
+    snap.prometheus(&mut first);
+    let mut again = String::new();
+    snap.prometheus(&mut again);
+    assert_eq!(first, again, "same snapshot must render identically");
+    again.clear();
+    snap.prometheus(&mut again);
+    assert_eq!(first, again, "a cleared buffer must render identically");
+}
+
+#[test]
 fn validator_rejects_malformed_input() {
+    // Name and value grammar.
     assert!(validate("9bad_name 1\n").is_err());
-    assert!(validate("ok_metric{a=\"x\\q\"} 1\n").is_err());
-    assert!(validate("ok_metric{a=\"raw\nnewline\"} 1\n").is_err());
+    assert!(validate("# HELP c_total x\n# TYPE c_total counter\nc_total 1 2 3\n").is_err());
+    assert!(validate("# HELP c_total x\n# TYPE c_total counter\nc_total inf\n").is_err());
+    // Labels.
+    let head = "# HELP g x\n# TYPE g gauge\n";
+    assert!(validate(&format!("{head}g{{a=\"x\\q\"}} 1\n")).is_err());
+    assert!(validate(&format!("{head}g{{a=\"raw\nnewline\"}} 1\n")).is_err());
+    assert!(validate(&format!("{head}g{{a=\"x\",}} 1\n")).is_err());
+    assert!(validate(&format!("{head}g{{9a=\"x\"}} 1\n")).is_err());
+    assert!(validate(&format!("{head}g{{a=\"x\",a=\"y\"}} 1\n")).is_err());
+    // Structure: blank lines, extra comments, missing HELP or TYPE, undeclared families.
+    assert!(validate(&format!("{head}g 1\n\n")).is_err());
+    assert!(validate(&format!("# comment\n{head}g 1\n")).is_err());
+    assert!(validate("# TYPE g gauge\ng 1\n").is_err());
+    assert!(validate("# HELP g x\ng 1\n").is_err());
     assert!(validate("undeclared 1\n").is_err());
-    assert!(validate("# TYPE h histogram\nh_bucket{le=\"1\"} 2\nh_bucket{le=\"+Inf\"} 1\nh_count 1\nh_sum 0\n").is_err());
-    assert!(validate("# TYPE h histogram\nh_bucket{le=\"1\"} 1\nh_count 1\nh_sum 0\n").is_err());
-    assert!(validate("# TYPE c counter\nc 1 2 3\n").is_err());
-    assert!(validate("# TYPE c counter\nc 1\n").is_ok());
+    assert!(validate(&format!("{head}{head}g 1\n")).is_err());
+    assert!(validate(&format!("{head}g 1\n# HELP h x\n# TYPE h gauge\ng 2\n")).is_err());
+    assert!(validate(&format!("{head}g 1\n# HELP h x\n")).is_err());
+    assert!(validate(&format!("{head}g 1\ng 1\n")).is_err());
+    assert!(validate("# HELP g x\n# TYPE g gauge\ng 1").is_err());
+    // Counters are `_total`.
+    assert!(validate("# HELP c x\n# TYPE c counter\nc 1\n").is_err());
+    // Duplicate series.
+    assert!(validate(&format!("{head}g{{a=\"x\"}} 1\ng{{a=\"x\"}} 2\n")).is_err());
+    // Histograms: buckets cumulative, +Inf equals count, le only on buckets.
+    assert!(validate("# HELP h x\n# TYPE h histogram\nh_bucket{le=\"1\"} 2\nh_bucket{le=\"+Inf\"} 1\nh_count 1\nh_sum 0\n").is_err());
+    assert!(
+        validate("# HELP h x\n# TYPE h histogram\nh_bucket{le=\"1\"} 1\nh_count 1\nh_sum 0\n")
+            .is_err()
+    );
+    assert!(validate("# HELP h x\n# TYPE h histogram\nh 1\n").is_err());
+    assert!(validate("# HELP h x\n# TYPE h histogram\nh_bucket 1\nh_count 1\nh_sum 0\n").is_err());
+    // Good documents.
+    assert!(validate("# HELP c_total x\n# TYPE c_total counter\nc_total 1\n").is_ok());
+    assert!(validate("").is_ok());
 }
 
 #[test]

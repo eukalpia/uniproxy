@@ -170,3 +170,71 @@ fn bench_snapshot_500_sites_2_servers() {
         prom.len()
     );
 }
+
+/// 100 frontends, 100 backends of 10 servers each: 1000 servers, with traffic on every one.
+fn thousand_server_registry() -> Registry {
+    let mut b = RegistryBuilder::new();
+    let mut srvs = Vec::new();
+    for i in 0..100 {
+        b.frontend(format!("site-{i}"));
+        let be = b.backend(format!("pool-{i}"));
+        for j in 0..10 {
+            srvs.push(b.server(be, format!("srv-{j}"), j == 9));
+        }
+    }
+    let reg = b.build(8).expect("registry");
+    let ts = reg.thread(0).expect("claim");
+    for (i, s) in srvs.iter().enumerate() {
+        let sv = ts.server(*s);
+        sv.request(0);
+        sv.response(200);
+        sv.connect_time(Duration::from_micros(800 + i as u64));
+        sv.total_time(Duration::from_millis(12));
+        reg.set_server_weight(*s, 1 + (i % 5) as u32);
+        reg.set_server_up(*s, i % 17 != 0, 1_000);
+    }
+    reg
+}
+
+#[test]
+#[ignore = "benchmark: run with --release --ignored --nocapture"]
+fn bench_prometheus_1000_servers() {
+    let reg = thousand_server_registry();
+    let now = reg.now_ms();
+    let runs = 30;
+
+    let snap_ms = median_ms(
+        (0..runs)
+            .map(|_| {
+                let t = Instant::now();
+                black_box(reg.snapshot(black_box(now)));
+                t.elapsed().as_secs_f64() * 1e3
+            })
+            .collect(),
+    );
+    let snap = reg.snapshot(now);
+
+    // One buffer for every scrape, as the admin endpoint does: `clear` keeps capacity.
+    let mut out = String::new();
+    snap.prometheus(&mut out);
+    let lines = out.lines().count();
+    let bytes = out.len();
+    let prom_ms = median_ms(
+        (0..runs)
+            .map(|_| {
+                out.clear();
+                let t = Instant::now();
+                snap.prometheus(&mut out);
+                black_box(&out);
+                t.elapsed().as_secs_f64() * 1e3
+            })
+            .collect(),
+    );
+
+    println!(
+        "1000 servers (100 backends x 10), 100 frontends (median of {runs}): \
+         snapshot() = {snap_ms:.3} ms, prometheus() into a reused String = {prom_ms:.3} ms \
+         ({lines} lines, {bytes} bytes, {:.0} ns per line)",
+        prom_ms * 1e6 / lines as f64
+    );
+}

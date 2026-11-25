@@ -82,7 +82,14 @@ pub struct BackendStats {
     pub servers: u32,
     /// Number of servers that are up.
     pub servers_up: u32,
-    /// Traffic counters. A backend with no server up is reported as DOWN.
+    /// Up, non-backup servers with a non-zero weight (HAProxy's `act`).
+    pub servers_active: u32,
+    /// Up backup servers with a non-zero weight (HAProxy's `bck`).
+    pub servers_backup: u32,
+    /// Total effective weight (HAProxy's `weight`): the weights of the active servers
+    /// that are up, or of the backup servers when no active server is usable.
+    pub weight: u64,
+    /// Traffic counters.
     pub traffic: Traffic,
 }
 
@@ -241,21 +248,50 @@ impl Registry {
             .collect();
 
         // One pass over the servers gives every backend its counts.
-        let mut count = vec![0u32; self.backend_names.len()];
-        let mut up = vec![0u32; self.backend_names.len()];
+        #[derive(Clone, Copy, Default)]
+        struct Agg {
+            count: u32,
+            up: u32,
+            active: u32,
+            backup: u32,
+            active_weight: u64,
+            backup_weight: u64,
+        }
+        let mut agg = vec![Agg::default(); self.backend_names.len()];
         for (s, b) in servers.iter().zip(&self.server_backend) {
-            count[b.index()] += 1;
-            up[b.index()] += u32::from(s.up);
+            let a = &mut agg[b.index()];
+            a.count += 1;
+            a.up += u32::from(s.up);
+            if s.up && s.weight > 0 {
+                let w = u64::from(s.weight);
+                if s.backup {
+                    a.backup += 1;
+                    a.backup_weight += w;
+                } else {
+                    a.active += 1;
+                    a.active_weight += w;
+                }
+            }
         }
         let backends = self
             .backend_names
             .iter()
             .enumerate()
-            .map(|(i, name)| BackendStats {
-                name: name.clone(),
-                servers: count[i],
-                servers_up: up[i],
-                traffic: r.traffic(layout.backend_base(i)),
+            .map(|(i, name)| {
+                let a = agg[i];
+                BackendStats {
+                    name: name.clone(),
+                    servers: a.count,
+                    servers_up: a.up,
+                    servers_active: a.active,
+                    servers_backup: a.backup,
+                    weight: if a.active > 0 {
+                        a.active_weight
+                    } else {
+                        a.backup_weight
+                    },
+                    traffic: r.traffic(layout.backend_base(i)),
+                }
             })
             .collect();
 

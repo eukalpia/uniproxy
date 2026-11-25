@@ -1,345 +1,523 @@
-//! Prometheus text exposition format 0.0.4.
+//! Prometheus text exposition format 0.0.4, named like HAProxy's built-in exporter.
 //!
-//! Names follow the structure of HAProxy's promex exporter (`haproxy_frontend_*`,
-//! `haproxy_backend_*`, `haproxy_server_*`, with `proxy` and `server` labels and
-//! `code` for HTTP response classes), under our own `uniproxy_` prefix.
-//! Histograms use `le` buckets in seconds with cumulative counts.
+//! Families, label names and HELP texts follow HAProxy's promex service
+//! (`addons/promex/service-prometheus.c`) and the `alt_name` and `desc` columns of
+//! `src/stats.c` and `src/stats-proxy.c`:
+//!
+//! - `haproxy_process_*` (no labels), `haproxy_frontend_*` (`proxy`),
+//!   `haproxy_backend_*` (`proxy`), `haproxy_server_*` (`proxy`, `server`);
+//! - `state` on the status families, `code` (`1xx` ... `5xx`, `other`) on HTTP responses.
+//!
+//! HAProxy has no histograms. Our latency histograms stay as `uniproxy_*_seconds`
+//! families. The per-second session rate takes HAProxy's `current_session_rate` name,
+//! and the frontend HTTP request rate, which HAProxy does not export, keeps `uniproxy_`.
+//! See `docs/learn/31-prometheus.md` for the differences that remain.
+//!
+//! Rendering allocates nothing per line: labels live on the stack and numbers are
+//! formatted straight into the caller's `String`. Only the family names built per
+//! family (a few dozen per scrape) allocate.
 
 use std::fmt::{Display, Write as _};
 
-use crate::hist::{BUCKETS, Histogram, bucket_upper_bound};
-use crate::snapshot::{FrontendStats, HTTP_CLASSES, ServerStats, Snapshot, Traffic};
+use crate::hist::{BUCKETS, Histogram};
+use crate::snapshot::{BackendStats, FrontendStats, HTTP_CLASSES, ServerStats, Snapshot, Traffic};
 
-/// Label pairs of one series.
-type Labels<'a> = Vec<(&'static str, &'a str)>;
+/// One `name="value"` label of a series.
+type Pair<'a> = (&'static str, &'a str);
 
+/// `code` label values, in the order of [`Traffic::responses`].
 const CLASS_CODES: [&str; HTTP_CLASSES] = ["1xx", "2xx", "3xx", "4xx", "5xx", "other"];
+
+/// Backend `state` values. Index 1 is UP.
+const BACKEND_STATES: [&str; 2] = ["DOWN", "UP"];
+
+/// Server `state` values, as HAProxy's exporter emits them. Index 1 is UP. The registry
+/// does not model MAINT, DRAIN or NOLB yet, so those series are always 0.
+const SERVER_STATES: [&str; 5] = ["DOWN", "UP", "MAINT", "DRAIN", "NOLB"];
+
+/// The `le` label of each bucket: the bucket bound in seconds, `+Inf` last.
+/// A unit test checks it against [`crate::bucket_upper_bound`].
+const LE: [&str; BUCKETS] = [
+    "0.0005", "0.001", "0.002", "0.004", "0.008", "0.016", "0.032", "0.064", "0.128", "0.256",
+    "0.512", "1.024", "2.048", "4.096", "8.192", "16.384", "32.768", "65.536", "+Inf",
+];
+
+// HELP texts: HAProxy's own, so dashboards and documentation match.
+const HELP_STATUS: &str = "Current status of the service, per state label value.";
+const HELP_SESSIONS_CURRENT: &str = "Number of current sessions on the frontend, backend or server";
+const HELP_SESSIONS_TOTAL: &str = "Total number of sessions since process started";
+const HELP_HTTP_REQUESTS: &str =
+    "Total number of HTTP requests processed by this object since the worker process started";
+// HAProxy prints the HELP of its first status column (1xx) for the whole family, so we
+// do the same: the text names 1xx, the series cover every class via the `code` label.
+const HELP_HTTP_RESPONSES: &str = "Total number of HTTP responses with status 100-199 returned by this object since the worker process started";
+const HELP_BYTES_IN: &str = "Total number of request bytes since process started";
+const HELP_BYTES_OUT: &str = "Total number of response bytes since process started";
+const HELP_WEIGHT: &str =
+    "Server's effective weight, or sum of active servers' effective weights for a backend";
+const HELP_ACTIVE: &str = "Total number of active UP servers with a non-zero weight";
+const HELP_SESSION_RATE: &str = "Total number of sessions processed by this object over the last second (sessions for listeners/frontends, requests for backends/servers)";
+const HELP_BACKUP: &str = "Total number of backup UP servers with a non-zero weight";
+
+/// Which proxy a series belongs to: the `proxy` label, plus `server` for servers.
+#[derive(Clone, Copy)]
+struct Row<'a> {
+    proxy: &'a str,
+    server: Option<&'a str>,
+}
+
+/// The two kinds of proxy that carry the same traffic families.
+#[derive(Clone, Copy)]
+enum Kind {
+    Backend,
+    Server,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Backend => "backend",
+            Kind::Server => "server",
+        }
+    }
+}
 
 impl Snapshot {
     /// Appends the whole snapshot to `out` in Prometheus text format 0.0.4.
     ///
-    /// Every family gets `# HELP` and `# TYPE` lines once. Label values are escaped
-    /// (`\\`, `\"`, `\n`), so any site name yields valid output.
+    /// Every family gets one `# HELP` and one `# TYPE` line, followed by its samples.
+    /// Families and series come in a fixed order, so the output of two equal snapshots is
+    /// byte-identical. Label values are escaped (`\\`, `\"`, `\n`), so any proxy or
+    /// server name yields valid output. Reuse `out` between scrapes with `clear()`.
     pub fn prometheus(&self, out: &mut String) {
+        process(self, out);
         frontends(self, out);
         backends(self, out);
         servers(self, out);
     }
 }
 
-fn frontends(snap: &Snapshot, out: &mut String) {
-    let rows: Vec<(Labels<'_>, &FrontendStats)> = snap
+fn process(snap: &Snapshot, out: &mut String) {
+    let current = snap
         .frontends
         .iter()
-        .map(|f| (vec![("proxy", f.name.as_str())], f))
-        .collect();
-    scalar(
-        out,
-        "uniproxy_frontend_connections_total",
-        "counter",
-        "Connections accepted by the frontend.",
-        &rows,
-        |f| f.connections_total,
-    );
-    scalar(
-        out,
-        "uniproxy_frontend_current_connections",
-        "gauge",
-        "Connections open now on the frontend.",
-        &rows,
-        |f| f.connections_current,
-    );
-    scalar(
-        out,
-        "uniproxy_frontend_http_requests_total",
-        "counter",
-        "Requests received by the frontend.",
-        &rows,
-        |f| f.requests_total,
-    );
-    let responses: Vec<(Labels<'_>, &[u64; HTTP_CLASSES])> = rows
+        .fold(0i64, |a, f| a.wrapping_add(f.connections_current));
+    let connections = snap
+        .frontends
         .iter()
-        .zip(&snap.frontends)
-        .map(|((l, _), f)| (l.clone(), &f.responses))
-        .collect();
-    responses_family(
+        .fold(0u64, |a, f| a.wrapping_add(f.connections_total));
+    let requests = snap
+        .frontends
+        .iter()
+        .fold(0u64, |a, f| a.wrapping_add(f.requests_total));
+
+    plain(
         out,
-        "uniproxy_frontend_http_responses_total",
-        "Responses sent by the frontend, by status class.",
-        &responses,
-    );
-    scalar(
-        out,
-        "uniproxy_frontend_bytes_in_total",
-        "counter",
-        "Request bytes received from clients.",
-        &rows,
-        |f| f.bytes_in,
-    );
-    scalar(
-        out,
-        "uniproxy_frontend_bytes_out_total",
-        "counter",
-        "Response bytes sent to clients.",
-        &rows,
-        |f| f.bytes_out,
-    );
-    scalar(
-        out,
-        "uniproxy_frontend_requests_denied_total",
-        "counter",
-        "Requests refused by a rule.",
-        &rows,
-        |f| f.denied,
-    );
-    scalar(
-        out,
-        "uniproxy_frontend_request_errors_total",
-        "counter",
-        "Requests that failed to parse or were aborted.",
-        &rows,
-        |f| f.errors,
-    );
-    scalar(
-        out,
-        "uniproxy_frontend_connections_rate",
+        "haproxy_process_nbthread",
         "gauge",
-        "Connections per second over the last second.",
-        &rows,
-        |f| f.connections_rate,
+        "Number of started threads (global.nbthread)",
+        snap.threads,
     );
+    plain(
+        out,
+        "haproxy_process_uptime_seconds",
+        "gauge",
+        "How long ago this worker process was started (seconds)",
+        snap.taken_at_ms / 1_000,
+    );
+    plain(
+        out,
+        "haproxy_process_current_connections",
+        "gauge",
+        "Current number of connections on this worker process",
+        current,
+    );
+    plain(
+        out,
+        "haproxy_process_connections_total",
+        "counter",
+        "Total number of connections on this worker process since started",
+        connections,
+    );
+    plain(
+        out,
+        "haproxy_process_requests_total",
+        "counter",
+        "Total number of requests on this worker process since started",
+        requests,
+    );
+}
+
+fn frontends(snap: &Snapshot, out: &mut String) {
+    scalar(
+        out,
+        "haproxy_frontend_current_sessions",
+        "gauge",
+        HELP_SESSIONS_CURRENT,
+        fe_rows(snap).map(|(r, f)| (r, f.connections_current)),
+    );
+    scalar(
+        out,
+        "haproxy_frontend_sessions_total",
+        "counter",
+        HELP_SESSIONS_TOTAL,
+        fe_rows(snap).map(|(r, f)| (r, f.connections_total)),
+    );
+    scalar(
+        out,
+        "haproxy_frontend_connections_total",
+        "counter",
+        "Total number of new connections accepted on this frontend since the worker process started",
+        fe_rows(snap).map(|(r, f)| (r, f.connections_total)),
+    );
+    scalar(
+        out,
+        "haproxy_frontend_http_requests_total",
+        "counter",
+        HELP_HTTP_REQUESTS,
+        fe_rows(snap).map(|(r, f)| (r, f.requests_total)),
+    );
+    codes(
+        out,
+        "haproxy_frontend_http_responses_total",
+        HELP_HTTP_RESPONSES,
+        fe_rows(snap).map(|(r, f)| (r, &f.responses)),
+    );
+    scalar(
+        out,
+        "haproxy_frontend_bytes_in_total",
+        "counter",
+        HELP_BYTES_IN,
+        fe_rows(snap).map(|(r, f)| (r, f.bytes_in)),
+    );
+    scalar(
+        out,
+        "haproxy_frontend_bytes_out_total",
+        "counter",
+        HELP_BYTES_OUT,
+        fe_rows(snap).map(|(r, f)| (r, f.bytes_out)),
+    );
+    scalar(
+        out,
+        "haproxy_frontend_requests_denied_total",
+        "counter",
+        "Total number of denied requests since process started",
+        fe_rows(snap).map(|(r, f)| (r, f.denied)),
+    );
+    scalar(
+        out,
+        "haproxy_frontend_request_errors_total",
+        "counter",
+        "Total number of invalid requests since process started",
+        fe_rows(snap).map(|(r, f)| (r, f.errors)),
+    );
+    // HAProxy's `current_session_rate`: our connections are its sessions on a frontend.
+    scalar(
+        out,
+        "haproxy_frontend_current_session_rate",
+        "gauge",
+        HELP_SESSION_RATE,
+        fe_rows(snap).map(|(r, f)| (r, f.connections_rate)),
+    );
+    // HAProxy has no family for the HTTP request rate of a frontend (`req_rate` has no
+    // alt_name), so it keeps our name.
     scalar(
         out,
         "uniproxy_frontend_http_requests_rate",
         "gauge",
         "Requests per second over the last second.",
-        &rows,
-        |f| f.requests_rate,
+        fe_rows(snap).map(|(r, f)| (r, f.requests_rate)),
     );
 }
 
 fn backends(snap: &Snapshot, out: &mut String) {
-    let rows: Vec<(Labels<'_>, &Traffic)> = snap
-        .backends
-        .iter()
-        .map(|b| (vec![("proxy", b.name.as_str())], &b.traffic))
-        .collect();
-    traffic_families(out, "backend", &rows);
-
-    let status: Vec<(Labels<'_>, bool)> = snap
-        .backends
-        .iter()
-        .map(|b| (vec![("proxy", b.name.as_str())], b.is_up()))
-        .collect();
-    status_family(
+    traffic_families(out, Kind::Backend, || {
+        be_rows(snap).map(|(r, b)| (r, &b.traffic))
+    });
+    // HAProxy's backend status is UP when some usable server has a weight, or when the
+    // backend has no servers at all.
+    states(
         out,
-        "uniproxy_backend_status",
-        "Backend status, one series per state, 1 for the current state.",
-        &status,
+        "haproxy_backend_status",
+        HELP_STATUS,
+        &BACKEND_STATES,
+        be_rows(snap).map(|(r, b)| (r, usize::from(backend_up(b)))),
+    );
+    scalar(
+        out,
+        "haproxy_backend_active_servers",
+        "gauge",
+        HELP_ACTIVE,
+        be_rows(snap).map(|(r, b)| (r, b.servers_active)),
+    );
+    scalar(
+        out,
+        "haproxy_backend_backup_servers",
+        "gauge",
+        HELP_BACKUP,
+        be_rows(snap).map(|(r, b)| (r, b.servers_backup)),
+    );
+    scalar(
+        out,
+        "haproxy_backend_weight",
+        "gauge",
+        HELP_WEIGHT,
+        be_rows(snap).map(|(r, b)| (r, b.weight)),
     );
 }
 
 fn servers(snap: &Snapshot, out: &mut String) {
-    let rows: Vec<(Labels<'_>, &ServerStats)> = snap
-        .servers
-        .iter()
-        .map(|s| {
-            (
-                vec![("proxy", s.backend.as_str()), ("server", s.name.as_str())],
-                s,
-            )
-        })
-        .collect();
-    let traffic: Vec<(Labels<'_>, &Traffic)> =
-        rows.iter().map(|(l, s)| (l.clone(), &s.traffic)).collect();
-    traffic_families(out, "server", &traffic);
-
-    let status: Vec<(Labels<'_>, bool)> = rows.iter().map(|(l, s)| (l.clone(), s.up)).collect();
-    status_family(
+    traffic_families(out, Kind::Server, || {
+        srv_rows(snap).map(|(r, s)| (r, &s.traffic))
+    });
+    states(
         out,
-        "uniproxy_server_status",
-        "Server status, one series per state, 1 for the current state.",
-        &status,
+        "haproxy_server_status",
+        HELP_STATUS,
+        &SERVER_STATES,
+        srv_rows(snap).map(|(r, s)| (r, usize::from(s.up))),
     );
     scalar(
         out,
-        "uniproxy_server_weight",
+        "haproxy_server_weight",
         "gauge",
-        "Effective weight of the server.",
-        &rows,
-        |s| s.weight,
+        HELP_WEIGHT,
+        srv_rows(snap).map(|(r, s)| (r, s.weight)),
     );
+    // HAProxy reports a server as "active" unless it is a backup server.
     scalar(
         out,
-        "uniproxy_server_backup",
+        "haproxy_server_active",
         "gauge",
-        "1 if the server is a backup server.",
-        &rows,
-        |s| u8::from(s.backup),
+        HELP_ACTIVE,
+        srv_rows(snap).map(|(r, s)| (r, u8::from(!s.backup))),
     );
     scalar(
         out,
-        "uniproxy_server_check_failures_total",
+        "haproxy_server_backup",
+        "gauge",
+        HELP_BACKUP,
+        srv_rows(snap).map(|(r, s)| (r, u8::from(s.backup))),
+    );
+    scalar(
+        out,
+        "haproxy_server_check_failures_total",
         "counter",
-        "Failed health checks.",
-        &rows,
-        |s| s.check_failures,
+        "Total number of failed individual health checks per server/backend, since the worker process started",
+        srv_rows(snap).map(|(r, s)| (r, s.check_failures)),
     );
     scalar(
         out,
-        "uniproxy_server_down_transitions_total",
+        "haproxy_server_check_up_down_total",
         "counter",
-        "Transitions from up to down.",
-        &rows,
-        |s| s.down_transitions,
+        "Total number of failed checks causing UP to DOWN server transitions, per server/backend, since the worker process started",
+        srv_rows(snap).map(|(r, s)| (r, s.down_transitions)),
     );
     scalar(
         out,
-        "uniproxy_server_last_status_change_seconds",
+        "haproxy_server_check_last_change_seconds",
         "gauge",
-        "Seconds since the last up/down change.",
-        &rows,
-        |s| s.last_change_secs,
+        "How long ago the last server state changed, in seconds",
+        srv_rows(snap).map(|(r, s)| (r, s.last_change_secs)),
     );
 }
 
-/// Emits the traffic families for `backend` or `server` (`kind`).
-fn traffic_families(out: &mut String, kind: &str, rows: &[(Labels<'_>, &Traffic)]) {
-    let name = |suffix: &str| format!("uniproxy_{kind}_{suffix}");
-    let (sessions_help, requests_help) = if kind == "backend" {
-        (
-            "Sessions started on the backend.",
-            "Requests forwarded by the backend.",
-        )
-    } else {
-        (
-            "Sessions started on the server.",
-            "Requests forwarded to the server.",
-        )
-    };
+/// The traffic families shared by backends and servers, under `haproxy_{kind}_*` names
+/// with HAProxy's HELP texts. Histograms and rates keep `uniproxy_{kind}_*` names.
+///
+/// `rows` is called once per family, so it must be cheap to call again.
+fn traffic_families<'a, I, F>(out: &mut String, kind: Kind, rows: F)
+where
+    F: Fn() -> I,
+    I: Iterator<Item = (Row<'a>, &'a Traffic)>,
+{
+    let hap = |s: &str| format!("haproxy_{}_{s}", kind.name());
+    let uni = |s: &str| format!("uniproxy_{}_{s}", kind.name());
+
     scalar(
         out,
-        &name("sessions_total"),
-        "counter",
-        sessions_help,
-        rows,
-        |t| t.sessions_total,
-    );
-    scalar(
-        out,
-        &name("current_sessions"),
+        &hap("current_sessions"),
         "gauge",
-        "Sessions open now.",
-        rows,
-        |t| t.sessions_current,
+        HELP_SESSIONS_CURRENT,
+        rows().map(|(r, t)| (r, t.sessions_current)),
     );
     scalar(
         out,
-        &name("http_requests_total"),
+        &hap("sessions_total"),
         "counter",
-        requests_help,
-        rows,
-        |t| t.requests_total,
-    );
-    let responses: Vec<(Labels<'_>, &[u64; HTTP_CLASSES])> = rows
-        .iter()
-        .map(|(l, t)| (l.clone(), &t.responses))
-        .collect();
-    responses_family(
-        out,
-        &name("http_responses_total"),
-        "Responses by status class.",
-        &responses,
+        HELP_SESSIONS_TOTAL,
+        rows().map(|(r, t)| (r, t.sessions_total)),
     );
     scalar(
         out,
-        &name("bytes_in_total"),
+        &hap("http_requests_total"),
         "counter",
-        "Request bytes received from clients.",
-        rows,
-        |t| t.bytes_in,
+        HELP_HTTP_REQUESTS,
+        rows().map(|(r, t)| (r, t.requests_total)),
+    );
+    codes(
+        out,
+        &hap("http_responses_total"),
+        HELP_HTTP_RESPONSES,
+        rows().map(|(r, t)| (r, &t.responses)),
     );
     scalar(
         out,
-        &name("bytes_out_total"),
+        &hap("bytes_in_total"),
         "counter",
-        "Response bytes sent to clients.",
-        rows,
-        |t| t.bytes_out,
+        HELP_BYTES_IN,
+        rows().map(|(r, t)| (r, t.bytes_in)),
     );
     scalar(
         out,
-        &name("connection_errors_total"),
+        &hap("bytes_out_total"),
         "counter",
-        "Failed connection attempts.",
-        rows,
-        |t| t.connect_errors,
+        HELP_BYTES_OUT,
+        rows().map(|(r, t)| (r, t.bytes_out)),
     );
     scalar(
         out,
-        &name("response_errors_total"),
+        &hap("connection_errors_total"),
         "counter",
-        "Failed responses.",
-        rows,
-        |t| t.response_errors,
+        "Total number of failed connections to server since the worker process started",
+        rows().map(|(r, t)| (r, t.connect_errors)),
     );
     scalar(
         out,
-        &name("retries_total"),
+        &hap("response_errors_total"),
         "counter",
-        "Retried connections.",
-        rows,
-        |t| t.retries,
+        "Total number of invalid responses since the worker process started",
+        rows().map(|(r, t)| (r, t.response_errors)),
     );
     scalar(
         out,
-        &name("http_requests_rate"),
+        &hap("retry_warnings_total"),
+        "counter",
+        "Total number of server connection retries since the worker process started",
+        rows().map(|(r, t)| (r, t.retries)),
+    );
+    // HAProxy exports averages in seconds. The HELP text is HAProxy's, but our value is
+    // the mean over all observations since start, not over the last 1024.
+    scalar(
+        out,
+        &hap("connect_time_average_seconds"),
         "gauge",
-        "Requests per second over the last second.",
-        rows,
-        |t| t.requests_rate,
+        "Avg. connect time for last 1024 successful connections.",
+        rows().map(|(r, t)| (r, average_secs(&t.connect_time))),
     );
-    let connect: Vec<(Labels<'_>, &Histogram)> = rows
-        .iter()
-        .map(|(l, t)| (l.clone(), &t.connect_time))
-        .collect();
-    histogram_family(
+    scalar(
         out,
-        &name("connect_time_seconds"),
+        &hap("response_time_average_seconds"),
+        "gauge",
+        "Avg. response time for last 1024 successful connections.",
+        rows().map(|(r, t)| (r, average_secs(&t.response_time))),
+    );
+    scalar(
+        out,
+        &hap("total_time_average_seconds"),
+        "gauge",
+        "Avg. total time for last 1024 successful connections.",
+        rows().map(|(r, t)| (r, average_secs(&t.total_time))),
+    );
+    // For backends and servers HAProxy counts requests as sessions, so its
+    // `current_session_rate` is the request rate we have.
+    scalar(
+        out,
+        &hap("current_session_rate"),
+        "gauge",
+        HELP_SESSION_RATE,
+        rows().map(|(r, t)| (r, t.requests_rate)),
+    );
+    histograms(
+        out,
+        &uni("connect_time_seconds"),
         "Time to connect.",
-        &connect,
+        rows().map(|(r, t)| (r, &t.connect_time)),
     );
-    let response: Vec<(Labels<'_>, &Histogram)> = rows
-        .iter()
-        .map(|(l, t)| (l.clone(), &t.response_time))
-        .collect();
-    histogram_family(
+    histograms(
         out,
-        &name("response_time_seconds"),
+        &uni("response_time_seconds"),
         "Time from request to first response byte.",
-        &response,
+        rows().map(|(r, t)| (r, &t.response_time)),
     );
-    let total: Vec<(Labels<'_>, &Histogram)> = rows
-        .iter()
-        .map(|(l, t)| (l.clone(), &t.total_time))
-        .collect();
-    histogram_family(
+    histograms(
         out,
-        &name("total_time_seconds"),
+        &uni("total_time_seconds"),
         "Total time of a request or session.",
-        &total,
+        rows().map(|(r, t)| (r, &t.total_time)),
     );
+}
+
+fn fe_rows(snap: &Snapshot) -> impl Iterator<Item = (Row<'_>, &FrontendStats)> {
+    snap.frontends.iter().map(|f| {
+        (
+            Row {
+                proxy: &f.name,
+                server: None,
+            },
+            f,
+        )
+    })
+}
+
+fn be_rows(snap: &Snapshot) -> impl Iterator<Item = (Row<'_>, &BackendStats)> {
+    snap.backends.iter().map(|b| {
+        (
+            Row {
+                proxy: &b.name,
+                server: None,
+            },
+            b,
+        )
+    })
+}
+
+fn srv_rows(snap: &Snapshot) -> impl Iterator<Item = (Row<'_>, &ServerStats)> {
+    snap.servers.iter().map(|s| {
+        (
+            Row {
+                proxy: &s.backend,
+                server: Some(&s.name),
+            },
+            s,
+        )
+    })
+}
+
+/// HAProxy's backend status rule: UP when some usable server has a weight, or when the
+/// backend has no servers.
+fn backend_up(b: &BackendStats) -> bool {
+    b.servers == 0 || b.weight > 0
+}
+
+/// Mean latency in seconds, or 0 with no observations (as HAProxy reports it).
+fn average_secs(h: &Histogram) -> f64 {
+    let n = h.count();
+    if n == 0 {
+        0.0
+    } else {
+        h.sum_us() as f64 / n as f64 / 1e6
+    }
 }
 
 /// Writes `# HELP` and `# TYPE` for one family.
 fn header(out: &mut String, name: &str, kind: &str, help: &str) {
-    let _ = writeln!(out, "# HELP {name} {help}");
-    let _ = writeln!(out, "# TYPE {name} {kind}");
+    out.push_str("# HELP ");
+    out.push_str(name);
+    out.push(' ');
+    out.push_str(help);
+    out.push('\n');
+    out.push_str("# TYPE ");
+    out.push_str(name);
+    out.push(' ');
+    out.push_str(kind);
+    out.push('\n');
 }
 
-/// Writes one sample line. Label values are escaped; `value` is written as-is.
-fn sample(out: &mut String, name: &str, labels: &[(&str, &str)], value: impl Display) {
+/// Writes one sample line: `name{labels} value`. Label values are escaped.
+fn sample<V: Display>(out: &mut String, name: &str, suffix: &str, labels: &[Pair<'_>], value: V) {
     out.push_str(name);
+    out.push_str(suffix);
     if !labels.is_empty() {
         out.push('{');
         for (i, (k, v)) in labels.iter().enumerate() {
@@ -353,82 +531,165 @@ fn sample(out: &mut String, name: &str, labels: &[(&str, &str)], value: impl Dis
         }
         out.push('}');
     }
-    let _ = writeln!(out, " {value}");
+    out.push(' ');
+    // Formatting into a String cannot fail.
+    let _ = write!(out, "{value}");
+    out.push('\n');
+}
+
+/// A sample for a row: its `proxy` and `server` labels, then `extra` if any.
+fn row_sample<V: Display>(
+    out: &mut String,
+    name: &str,
+    suffix: &str,
+    row: Row<'_>,
+    extra: Option<Pair<'_>>,
+    value: V,
+) {
+    let mut labels: [Pair<'_>; 4] = [("", ""); 4];
+    let mut n = 0;
+    labels[n] = ("proxy", row.proxy);
+    n += 1;
+    if let Some(s) = row.server {
+        labels[n] = ("server", s);
+        n += 1;
+    }
+    if let Some(e) = extra {
+        labels[n] = e;
+        n += 1;
+    }
+    sample(out, name, suffix, &labels[..n], value);
 }
 
 /// Escapes a label value per the exposition format: backslash, double quote, newline.
+/// Those are ASCII, so slicing at their positions keeps the UTF-8 valid.
 fn escape_label_value(out: &mut String, v: &str) {
-    for c in v.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            c => out.push(c),
-        }
+    let mut from = 0;
+    for (i, b) in v.bytes().enumerate() {
+        let esc = match b {
+            b'\\' => "\\\\",
+            b'"' => "\\\"",
+            b'\n' => "\\n",
+            _ => continue,
+        };
+        out.push_str(&v[from..i]);
+        out.push_str(esc);
+        from = i + 1;
     }
+    out.push_str(&v[from..]);
 }
 
-/// One family with one sample per row.
-fn scalar<T, V: Display>(
+/// A family with no labels and one sample.
+fn plain<V: Display>(out: &mut String, name: &str, kind: &str, help: &str, value: V) {
+    header(out, name, kind, help);
+    sample(out, name, "", &[], value);
+}
+
+/// A family with one sample per row.
+fn scalar<'a, V: Display>(
     out: &mut String,
     name: &str,
     kind: &str,
     help: &str,
-    rows: &[(Labels<'_>, &T)],
-    get: impl Fn(&T) -> V,
+    rows: impl Iterator<Item = (Row<'a>, V)>,
 ) {
     header(out, name, kind, help);
-    for (labels, obj) in rows {
-        sample(out, name, labels, get(obj));
+    for (row, v) in rows {
+        row_sample(out, name, "", row, None, v);
     }
 }
 
-/// The `code` label family for HTTP response classes.
-fn responses_family(
+/// A counter family with a `code` label per HTTP status class.
+fn codes<'a>(
     out: &mut String,
     name: &str,
     help: &str,
-    rows: &[(Labels<'_>, &[u64; HTTP_CLASSES])],
+    rows: impl Iterator<Item = (Row<'a>, &'a [u64; HTTP_CLASSES])>,
 ) {
     header(out, name, "counter", help);
-    for (labels, classes) in rows {
-        for (code, n) in CLASS_CODES.iter().zip(classes.iter()) {
-            let mut l = labels.clone();
-            l.push(("code", *code));
-            sample(out, name, &l, n);
+    for (row, classes) in rows {
+        for (&code, &n) in CLASS_CODES.iter().zip(classes.iter()) {
+            row_sample(out, name, "", row, Some(("code", code)), n);
         }
     }
 }
 
-/// One gauge series per state (`UP`, `DOWN`): 1 for the current state, 0 otherwise.
-fn status_family(out: &mut String, name: &str, help: &str, rows: &[(Labels<'_>, bool)]) {
+/// A gauge family with one series per `state`: 1 for the current state, 0 otherwise.
+/// `rows` yields the index of the current state in `states`.
+fn states<'a>(
+    out: &mut String,
+    name: &str,
+    help: &str,
+    states: &[&str],
+    rows: impl Iterator<Item = (Row<'a>, usize)>,
+) {
     header(out, name, "gauge", help);
-    for (labels, up) in rows {
-        for (state, on) in [("UP", *up), ("DOWN", !*up)] {
-            let mut l = labels.clone();
-            l.push(("state", state));
-            sample(out, name, &l, u8::from(on));
+    for (row, current) in rows {
+        for (i, &state) in states.iter().enumerate() {
+            row_sample(
+                out,
+                name,
+                "",
+                row,
+                Some(("state", state)),
+                u8::from(i == current),
+            );
         }
     }
 }
 
-/// Histogram family: cumulative `_bucket{le}` series, then `_sum` in seconds and `_count`.
-fn histogram_family(out: &mut String, name: &str, help: &str, rows: &[(Labels<'_>, &Histogram)]) {
+/// A histogram family: cumulative `_bucket{le}` series, then `_sum` in seconds and `_count`.
+fn histograms<'a>(
+    out: &mut String,
+    name: &str,
+    help: &str,
+    rows: impl Iterator<Item = (Row<'a>, &'a Histogram)>,
+) {
     header(out, name, "histogram", help);
-    let bucket_name = format!("{name}_bucket");
-    for (labels, h) in rows {
+    for (row, h) in rows {
         let mut cumulative = 0u64;
-        for i in 0..BUCKETS {
-            cumulative += h.buckets()[i];
-            let le = match bucket_upper_bound(i) {
+        for (&le, &c) in LE.iter().zip(h.buckets().iter()) {
+            cumulative += c;
+            row_sample(out, name, "_bucket", row, Some(("le", le)), cumulative);
+        }
+        row_sample(out, name, "_sum", row, None, h.sum_us() as f64 / 1e6);
+        row_sample(out, name, "_count", row, None, cumulative);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hist::bucket_upper_bound;
+    use std::time::Duration;
+
+    #[test]
+    fn le_labels_match_bucket_bounds() {
+        for (i, le) in LE.iter().enumerate() {
+            let want = match bucket_upper_bound(i) {
                 Some(d) => format!("{}", d.as_secs_f64()),
                 None => "+Inf".to_string(),
             };
-            let mut l = labels.clone();
-            l.push(("le", le.as_str()));
-            sample(out, &bucket_name, &l, cumulative);
+            assert_eq!(*le, want, "bucket {i}");
         }
-        sample(out, &format!("{name}_sum"), labels, h.sum_us() as f64 / 1e6);
-        sample(out, &format!("{name}_count"), labels, cumulative);
+    }
+
+    #[test]
+    fn escapes_backslash_quote_and_newline_only() {
+        let mut s = String::new();
+        escape_label_value(&mut s, "a\\b\"c\nd\u{e9}}{,=");
+        assert_eq!(s, "a\\\\b\\\"c\\nd\u{e9}}{,=");
+        let mut s = String::new();
+        escape_label_value(&mut s, "");
+        assert_eq!(s, "");
+    }
+
+    #[test]
+    fn average_is_zero_without_observations() {
+        let mut h = Histogram::new();
+        assert_eq!(average_secs(&h), 0.0);
+        h.record(Duration::from_millis(1));
+        h.record(Duration::from_millis(3));
+        assert!((average_secs(&h) - 0.002).abs() < 1e-12);
     }
 }

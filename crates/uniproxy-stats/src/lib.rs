@@ -45,7 +45,7 @@
 //! assert_eq!(snap.frontends[0].requests_total, 1);
 //! let mut prom = String::new();
 //! snap.prometheus(&mut prom);
-//! assert!(prom.contains("uniproxy_frontend_http_requests_total"));
+//! assert!(prom.contains("haproxy_frontend_http_requests_total"));
 //! ```
 
 #![forbid(unsafe_code)]

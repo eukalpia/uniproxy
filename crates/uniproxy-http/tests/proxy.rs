@@ -515,8 +515,11 @@ fn admin_metrics_count_proxied_requests() {
                 .parse::<f64>()
                 .unwrap()
         };
-        assert_eq!(line("uniproxy_frontend_http_requests_total", "proxy=\"http\""), 4.0);
-        assert_eq!(line("uniproxy_backend_http_requests_total", "a.test#0"), 3.0);
+        assert_eq!(
+            line("haproxy_frontend_http_requests_total", "proxy=\"http\""),
+            4.0
+        );
+        assert_eq!(line("haproxy_backend_http_requests_total", "a.test#0"), 3.0);
         assert!(json.trim_start().starts_with('{'));
     });
 }
