@@ -96,12 +96,32 @@ fn is_disconnect(e: &io::Error) -> bool {
 /// Finds the end of the head in `data`, resuming at `*scanned`. Also stops at a bare LF
 /// so the parser can reject it right away instead of waiting for the timeout.
 pub fn find_head_end(data: &[u8], scanned: &mut usize) -> Option<usize> {
+    // SIMD (memchr picks SSE2/AVX2/NEON at run time): jump from LF to LF instead of testing
+    // every byte; only an LF needs a closer look.
+    let start = scanned.saturating_sub(3);
+    for off in memchr::memchr_iter(b'\n', &data[start..]) {
+        let i = start + off;
+        if i == 0 || data[i - 1] != b'\r' {
+            *scanned = data.len();
+            return Some(i + 1); // bare LF: let the parser produce the error
+        }
+        if i >= 3 && &data[i - 3..=i] == b"\r\n\r\n" {
+            return Some(i + 1);
+        }
+    }
+    *scanned = data.len();
+    None
+}
+
+/// The byte-by-byte reference of [`find_head_end`] (tests compare the two).
+#[doc(hidden)]
+pub fn find_head_end_scalar(data: &[u8], scanned: &mut usize) -> Option<usize> {
     let start = scanned.saturating_sub(3);
     for i in start..data.len() {
         if data[i] == b'\n' {
             if i == 0 || data[i - 1] != b'\r' {
                 *scanned = data.len();
-                return Some(i + 1); // bare LF: let the parser produce the error
+                return Some(i + 1);
             }
             if i >= 3 && &data[i - 3..=i] == b"\r\n\r\n" {
                 return Some(i + 1);

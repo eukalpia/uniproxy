@@ -1419,6 +1419,8 @@ version = "0.0.0"
 dependencies = [
  "brotli",
  "flate2",
+ "memchr",
+ "proptest",
  "rcgen",
  "rustls",
  "uniproxy-acl",

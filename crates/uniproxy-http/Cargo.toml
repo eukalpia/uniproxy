@@ -7,6 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# SIMD byte search (SSE2/AVX2/NEON chosen at run time); already used by regex.
+memchr = "2.8"
 uniproxy-buf = { workspace = true }
 uniproxy-rt = { workspace = true }
 uniproxy-config = { path = "../uniproxy-config" }
@@ -29,6 +31,7 @@ uniproxy-acme = { path = "../uniproxy-acme" }
 rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "logging", "ring"] }
 
 [dev-dependencies]
+proptest = { workspace = true }
 rcgen = "0.14.10"
 uniproxy-h2 = { path = "../uniproxy-h2" }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
