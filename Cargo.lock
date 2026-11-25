@@ -1271,6 +1271,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 name = "uniproxy"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "rustls",
  "uniproxy-acme",
  "uniproxy-config",
@@ -1289,9 +1290,12 @@ dependencies = [
  "base64",
  "chrono",
  "proptest",
+ "rcgen",
  "regex",
  "ring",
  "serde_json",
+ "time",
+ "x509-parser",
 ]
 
 [[package]]
@@ -1363,6 +1367,7 @@ dependencies = [
  "proptest",
  "saphyr-parser",
  "serde_json",
+ "uniproxy-syslog",
 ]
 
 [[package]]
@@ -1428,6 +1433,7 @@ dependencies = [
  "uniproxy-h1",
  "uniproxy-h2",
  "uniproxy-h2srv",
+ "uniproxy-io",
  "uniproxy-log",
  "uniproxy-route",
  "uniproxy-rt",
@@ -1463,6 +1469,7 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "serde_json",
+ "uniproxy-syslog",
 ]
 
 [[package]]

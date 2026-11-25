@@ -3,12 +3,14 @@
 use std::fs::OpenOptions;
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
+
+use uniproxy_syslog::{Level, LogRecord, LogTargets, TargetStats, Timestamp};
 
 use crate::LogHandle;
 use crate::ring::Ring;
@@ -64,6 +66,8 @@ pub struct Logger {
     stop: Arc<AtomicBool>,
     writer: Thread,
     join: Option<JoinHandle<()>>,
+    /// Syslog targets shared with the writer. Only the writer sends; `syslog_stats` reads.
+    syslog: Option<Arc<Mutex<LogTargets>>>,
 }
 
 impl Logger {
@@ -75,24 +79,40 @@ impl Logger {
     /// Both are startup errors, and the caller has no sensible way to go on
     /// without the log.
     pub fn start(sink: Sink, opts: LogOptions) -> Logger {
-        let out: Box<dyn Write + Send> = match sink {
-            Sink::Stdout => Box::new(io::stdout()),
-            Sink::Stderr => Box::new(io::stderr()),
-            Sink::Discard => Box::new(io::sink()),
-            Sink::File(path) => Box::new(
-                OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&path)
-                    .unwrap_or_else(|e| {
-                        panic!("uniproxy-log: cannot open {}: {e}", path.display())
-                    }),
-            ),
-        };
-        Self::start_writer(out, opts)
+        Self::spawn(open_sink(sink), opts, None)
     }
 
+    /// Like [`start`](Self::start), and every line is also sent to each syslog target. The
+    /// writer thread does the sending, so a proxy thread never waits on the network. A line
+    /// a target cannot take is counted as dropped there (see [`syslog_stats`](Self::syslog_stats)).
+    /// Build the targets with [`syslog_targets`](crate::syslog_targets).
+    ///
+    /// Each line is sent at `info` level, with no `tag` override and the time the writer took it.
+    /// A target's own `level` (for example `local0 notice`) filters it out.
+    ///
+    /// # Panics
+    ///
+    /// As [`start`](Self::start).
+    pub fn start_with_syslog(sink: Sink, opts: LogOptions, syslog: LogTargets) -> Logger {
+        Self::spawn(open_sink(sink), opts, Some(syslog))
+    }
+
+    /// Counters of each syslog target, in the order they were configured. Empty when the
+    /// logger has no syslog targets.
+    pub fn syslog_stats(&self) -> Vec<TargetStats> {
+        match &self.syslog {
+            Some(t) => lock(t).stats(),
+            None => Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
     fn start_writer(out: Box<dyn Write + Send>, opts: LogOptions) -> Logger {
+        Self::spawn(out, opts, None)
+    }
+
+    fn spawn(out: Box<dyn Write + Send>, opts: LogOptions, syslog: Option<LogTargets>) -> Logger {
+        let syslog = syslog.map(|t| Arc::new(Mutex::new(t)));
         let ring_cap = opts
             .ring_bytes_per_thread
             .max(MIN_RING_BYTES)
@@ -111,6 +131,7 @@ impl Logger {
             scratch: vec![0; SCRATCH_BYTES],
             flush_every: opts.flush_every,
             pending_dropped: 0,
+            syslog: syslog.clone(),
         };
         let join = thread::Builder::new()
             .name("uniproxy-log".into())
@@ -122,6 +143,7 @@ impl Logger {
             stop,
             writer: join.thread().clone(),
             join: Some(join),
+            syslog,
         }
     }
 
@@ -145,6 +167,25 @@ impl Drop for Logger {
             let _ = join.join();
         }
     }
+}
+
+fn open_sink(sink: Sink) -> Box<dyn Write + Send> {
+    match sink {
+        Sink::Stdout => Box::new(io::stdout()),
+        Sink::Stderr => Box::new(io::stderr()),
+        Sink::Discard => Box::new(io::sink()),
+        Sink::File(path) => Box::new(
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .unwrap_or_else(|e| panic!("uniproxy-log: cannot open {}: {e}", path.display())),
+        ),
+    }
+}
+
+fn lock(m: &Mutex<LogTargets>) -> MutexGuard<'_, LogTargets> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Write side of the sink. After the first error it discards output and
@@ -181,6 +222,8 @@ struct Member {
     ring: Arc<Ring>,
     /// Value of the ring's drop counter at the last report.
     seen_dropped: u64,
+    /// Bytes of a line that `drain` has delivered in pieces, waiting for its LF.
+    partial: Vec<u8>,
 }
 
 struct Writer {
@@ -192,6 +235,32 @@ struct Writer {
     flush_every: Duration,
     /// Drops counted since the last `uniproxy: N log lines dropped` report.
     pending_dropped: u64,
+    /// Syslog targets. `None` when the logger was started without them.
+    syslog: Option<Arc<Mutex<LogTargets>>>,
+}
+
+/// Splits drained bytes at LF and sends each complete line to the syslog targets.
+/// `partial` holds the start of a line whose LF has not arrived yet.
+fn forward_lines(partial: &mut Vec<u8>, mut bytes: &[u8], targets: &LogTargets) {
+    while let Some(i) = bytes.iter().position(|&b| b == b'\n') {
+        let send = |message: &[u8]| {
+            targets.send(&LogRecord {
+                level: Level::Info,
+                timestamp: Timestamp::now(),
+                tag: None,
+                message,
+            });
+        };
+        if partial.is_empty() {
+            send(&bytes[..i]);
+        } else {
+            partial.extend_from_slice(&bytes[..i]);
+            send(partial);
+            partial.clear();
+        }
+        bytes = &bytes[i + 1..];
+    }
+    partial.extend_from_slice(bytes);
 }
 
 impl Writer {
@@ -206,13 +275,25 @@ impl Writer {
                 self.rings.push(Member {
                     ring,
                     seen_dropped: 0,
+                    partial: Vec::new(),
                 });
             }
 
             let mut moved = 0;
-            for m in &self.rings {
-                let out = &mut self.out;
-                moved += m.ring.drain(&mut self.scratch, &mut |b| out.put(b));
+            {
+                let syslog = self.syslog.clone();
+                let guard = syslog.as_ref().map(|t| lock(t));
+                for m in &mut self.rings {
+                    let out = &mut self.out;
+                    let partial = &mut m.partial;
+                    let targets = guard.as_deref();
+                    moved += m.ring.drain(&mut self.scratch, &mut |b| {
+                        out.put(b);
+                        if let Some(t) = targets {
+                            forward_lines(partial, b, t);
+                        }
+                    });
+                }
             }
             for m in &mut self.rings {
                 let now = m.ring.dropped.load(Relaxed);

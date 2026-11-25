@@ -877,6 +877,9 @@ async fn proxy_stream(
         BodyKind::None => true,
     };
     ex.bytes_out = sent;
+    if !plan.trackers.is_empty() {
+        crate::stick::on_response(&plan.trackers, ex.status, sent, now_ms(w));
+    }
     if !ok {
         ex.term = "SD";
         let _ = sh.conn.borrow_mut().send_reset(stream, uniproxy_h2srv::ErrorCode::INTERNAL_ERROR);

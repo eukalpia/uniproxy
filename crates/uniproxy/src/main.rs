@@ -12,18 +12,19 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use std::sync::Mutex;
 use uniproxy_config::model::{Address, ProxyProtocol, TcpListener};
 use uniproxy_core::health::{CheckParams, run_tcp_checks};
 use uniproxy_core::lb::{Algo, Pool};
 use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
-use std::sync::Mutex;
 
 use uniproxy_config::model::AccessLog;
-use uniproxy_log::{LogHandle, LogOptions, Logger, Sink};
 use uniproxy_http::{HttpOptions, HttpService, Worker, serve_admin, serve_http, serve_https};
+use uniproxy_log::{LogHandle, LogOptions, Logger, Sink};
 use uniproxy_rt::{self as rt, Runtime, SharedListener};
 
 mod certs;
+mod supervisor;
 
 const USAGE: &str = "usage: uniproxy -c <config.yaml> [--check] [--threads N]";
 
@@ -31,26 +32,39 @@ struct Args {
     config: String,
     check: bool,
     threads: usize,
+    /// Run a single process (no master): for containers whose runtime restarts it, or debugging.
+    no_supervisor: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut config = None;
     let mut check = false;
+    let mut no_supervisor = false;
     let mut threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
             "-c" | "--config" => config = Some(it.next().ok_or("-c needs a file")?),
             "--check" => check = true,
+            "--no-supervisor" => no_supervisor = true,
             "--threads" => {
                 let v = it.next().ok_or("--threads needs a number")?;
-                threads = v.parse().ok().filter(|&n| n > 0).ok_or(format!("bad --threads value: {v}"))?;
+                threads = v
+                    .parse()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or(format!("bad --threads value: {v}"))?;
             }
             "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument: {other}\n{USAGE}")),
         }
     }
-    Ok(Args { config: config.ok_or(USAGE)?, check, threads })
+    Ok(Args {
+        config: config.ok_or(USAGE)?,
+        check,
+        threads,
+        no_supervisor,
+    })
 }
 
 /// One TCP listener, resolved and ready to run on every thread.
@@ -70,7 +84,10 @@ fn resolve_backend(a: &Address) -> Result<SocketAddr, String> {
             .next()
             .ok_or_else(|| format!("cannot resolve backend {host}:{port}: no addresses")),
         Address::Any { port } => Err(format!("backend address needs a host: :{port}")),
-        Address::Unix(p) => Err(format!("unix-socket backends are not supported yet: {}", p.display())),
+        Address::Unix(p) => Err(format!(
+            "unix-socket backends are not supported yet: {}",
+            p.display()
+        )),
     }
 }
 
@@ -79,15 +96,26 @@ fn listen_addr(a: &Address) -> Result<SocketAddr, String> {
         // IPv4 any-address for now; dual-stack listeners come with the HTTP stage.
         Address::Any { port } => Ok(SocketAddr::from(([0, 0, 0, 0], *port))),
         Address::Ip(sa) => Ok(*sa),
-        Address::Name { host, port } => Err(format!("listen address must be an IP, not a name: {host}:{port}")),
-        Address::Unix(p) => Err(format!("unix-socket listeners are not supported yet: {}", p.display())),
+        Address::Name { host, port } => Err(format!(
+            "listen address must be an IP, not a name: {host}:{port}"
+        )),
+        Address::Unix(p) => Err(format!(
+            "unix-socket listeners are not supported yet: {}",
+            p.display()
+        )),
     }
 }
 
-fn build(t: &TcpListener, rt: &Runtime, threads: usize, config_dir: Option<std::path::PathBuf>) -> Result<Listener, String> {
+fn build(
+    t: &TcpListener,
+    rt: &Runtime,
+    threads: usize,
+    config_dir: Option<std::path::PathBuf>,
+) -> Result<Listener, String> {
     let base_dir = config_dir.clone();
     let mut tls_builder = uniproxy_core::upstream::TlsBuilder::new(config_dir);
-    let algo = Algo::try_from(&t.balance).map_err(|e| format!("balance {} is not available for tcp", e.0))?;
+    let algo = Algo::try_from(&t.balance)
+        .map_err(|e| format!("balance {} is not available for tcp", e.0))?;
     let servers = t
         .backends
         .iter()
@@ -99,11 +127,14 @@ fn build(t: &TcpListener, rt: &Runtime, threads: usize, config_dir: Option<std::
                 backup: b.backup,
                 max_connections: b.max_connections,
                 tls: tls_builder.server(b, &t.backend_tls, addr)?,
+                slowstart: b.slowstart,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
     let addr = listen_addr(&t.listen)?;
-    let shared = rt.listen(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+    let shared = rt
+        .listen(addr)
+        .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     let send_proxy = match t.send_proxy {
         ProxyProtocol::Off => SendProxy::Off,
         ProxyProtocol::V1 => SendProxy::V1,
@@ -122,7 +153,8 @@ fn build(t: &TcpListener, rt: &Runtime, threads: usize, config_dir: Option<std::
             send_proxy,
             max_connections: t.max_connections.div_ceil(threads as u32),
             proxy_header_timeout: Duration::from_secs(5),
-            rules: uniproxy_core::tcp_rules::TcpRules::compile(&t.acls, &t.tcp_request, base_dir)?.map(Arc::new),
+            rules: uniproxy_core::tcp_rules::TcpRules::compile(&t.acls, &t.tcp_request, base_dir)?
+                .map(Arc::new),
         },
     })
 }
@@ -133,24 +165,45 @@ fn https_listener(
     config: &uniproxy_config::Config,
     runtime: &Runtime,
     base: &std::path::Path,
-) -> Result<Option<(SharedListener, Arc<uniproxy_http::TlsConfigs>, Option<certs::Acme>, Vec<String>)>, String> {
-    let Some(c) = certs::load(config)? else { return Ok(None) };
+) -> Result<
+    Option<(
+        SharedListener,
+        Arc<uniproxy_http::TlsConfigs>,
+        Option<certs::Acme>,
+        Vec<String>,
+    )>,
+    String,
+> {
+    let Some(c) = certs::load(config)? else {
+        return Ok(None);
+    };
     let hosts = c.hosts.clone();
     const ALPN: &[&[u8]] = &[b"h2", b"http/1.1"];
-    let default = uniproxy_tls::server_config_with(c.resolver.clone(), ALPN).map_err(|e| format!("tls: {e}"))?;
+    let default = uniproxy_tls::server_config_with(c.resolver.clone(), ALPN)
+        .map_err(|e| format!("tls: {e}"))?;
     let mut tls = uniproxy_http::TlsConfigs::new(default);
     // Mutual TLS per site: its own config, chosen by SNI after the ClientHello.
     for site in &config.sites {
-        let Some(ca) = &site.client_auth else { continue };
-        let path = if ca.ca.is_relative() { base.join(&ca.ca) } else { ca.ca.clone() };
-        let pem = std::fs::read(&path).map_err(|e| format!("site {}: client_auth.ca {}: {e}", site.host, path.display()))?;
-        let cfg = uniproxy_tls::server_config_client_auth(c.resolver.clone(), ALPN, &pem, ca.required)
-            .map_err(|e| format!("site {}: client_auth: {e}", site.host))?;
+        let Some(ca) = &site.client_auth else {
+            continue;
+        };
+        let path = if ca.ca.is_relative() {
+            base.join(&ca.ca)
+        } else {
+            ca.ca.clone()
+        };
+        let pem = std::fs::read(&path)
+            .map_err(|e| format!("site {}: client_auth.ca {}: {e}", site.host, path.display()))?;
+        let cfg =
+            uniproxy_tls::server_config_client_auth(c.resolver.clone(), ALPN, &pem, ca.required)
+                .map_err(|e| format!("site {}: client_auth: {e}", site.host))?;
         tls.add(&site.host, cfg);
     }
     let tls = Arc::new(tls);
     let addr = listen_addr(&config.listen.https)?;
-    let shared = runtime.listen(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+    let shared = runtime
+        .listen(addr)
+        .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     eprintln!("uniproxy: https {}", shared.local_addr());
     Ok(Some((shared, tls, c.acme, hosts)))
 }
@@ -161,11 +214,34 @@ fn drop_privileges(run: &uniproxy_config::model::RunAs) -> Result<(), String> {
     if run.user.is_none() && run.group.is_none() && run.chroot.is_none() {
         return Ok(());
     }
-    let user = run.user.as_deref().map(privs::lookup_user).transpose().map_err(|e| format!("run.user: {e}"))?;
-    let group = run.group.as_deref().map(privs::lookup_group).transpose().map_err(|e| format!("run.group: {e}"))?;
-    let shown = user.as_ref().map_or_else(|| "the current user".to_string(), |u| format!("{} ({})", u.name, u.uid));
-    privs::drop_privileges(&privs::Drop { user, group, chroot: run.chroot.clone() }).map_err(|e| format!("run: {e}"))?;
-    eprintln!("uniproxy: running as {shown}{}", run.chroot.as_ref().map_or(String::new(), |c| format!(", chroot {}", c.display())));
+    let user = run
+        .user
+        .as_deref()
+        .map(privs::lookup_user)
+        .transpose()
+        .map_err(|e| format!("run.user: {e}"))?;
+    let group = run
+        .group
+        .as_deref()
+        .map(privs::lookup_group)
+        .transpose()
+        .map_err(|e| format!("run.group: {e}"))?;
+    let shown = user.as_ref().map_or_else(
+        || "the current user".to_string(),
+        |u| format!("{} ({})", u.name, u.uid),
+    );
+    privs::drop_privileges(&privs::Drop {
+        user,
+        group,
+        chroot: run.chroot.clone(),
+    })
+    .map_err(|e| format!("run: {e}"))?;
+    eprintln!(
+        "uniproxy: running as {shown}{}",
+        run.chroot
+            .as_ref()
+            .map_or(String::new(), |c| format!(", chroot {}", c.display()))
+    );
     Ok(())
 }
 
@@ -173,7 +249,10 @@ fn run() -> Result<(), String> {
     let args = parse_args()?;
     let src = std::fs::read_to_string(&args.config).map_err(|e| format!("{}: {e}", args.config))?;
     let config = uniproxy_config::from_yaml(&src, &args.config).map_err(|errs| {
-        errs.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n")
+        errs.iter()
+            .map(|e| e.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
     })?;
     if args.check {
         // Users and groups must exist (looked up, not switched to).
@@ -185,8 +264,17 @@ fn run() -> Result<(), String> {
         }
         // ACLs and rules are compiled here too, so their errors show up in --check.
         if !config.sites.is_empty() {
-            let config_dir = std::path::Path::new(&args.config).parent().map(std::path::Path::to_path_buf);
-            HttpService::build(&config, HttpOptions { config_dir, ..HttpOptions::default() }, resolve_backend)?;
+            let config_dir = std::path::Path::new(&args.config)
+                .parent()
+                .map(std::path::Path::to_path_buf);
+            HttpService::build(
+                &config,
+                HttpOptions {
+                    config_dir,
+                    ..HttpOptions::default()
+                },
+                resolve_backend,
+            )?;
         }
         println!("Configuration is valid");
         return Ok(());
@@ -199,12 +287,23 @@ fn run() -> Result<(), String> {
     let http = if config.sites.is_empty() {
         None
     } else {
-        let config_dir = std::path::Path::new(&args.config).parent().map(std::path::Path::to_path_buf);
-        let opts = HttpOptions { threads: args.threads, config_dir, ..HttpOptions::default() };
+        let config_dir = std::path::Path::new(&args.config)
+            .parent()
+            .map(std::path::Path::to_path_buf);
+        let opts = HttpOptions {
+            threads: args.threads,
+            config_dir,
+            ..HttpOptions::default()
+        };
         let mut svc = HttpService::build(&config, opts, resolve_backend)?;
-        let base = std::path::Path::new(&args.config).parent().unwrap_or(std::path::Path::new("."));
+        let base = std::path::Path::new(&args.config)
+            .parent()
+            .unwrap_or(std::path::Path::new("."));
         let https = https_listener(&config, &runtime, base)?;
-        let acme = https.as_ref().and_then(|h| h.2.as_ref()).map(|a| a.challenges.clone());
+        let acme = https
+            .as_ref()
+            .and_then(|h| h.2.as_ref())
+            .map(|a| a.challenges.clone());
         if let Some(store) = acme {
             svc = svc.with_acme_challenges(store);
         }
@@ -212,7 +311,9 @@ fn run() -> Result<(), String> {
             svc = svc.with_https(hosts, l.local_addr().port());
         }
         let addr = listen_addr(&config.listen.http)?;
-        let shared = runtime.listen(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+        let shared = runtime
+            .listen(addr)
+            .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
         eprintln!(
             "uniproxy: http {} -> {} site(s), {} thread(s)",
             shared.local_addr(),
@@ -228,7 +329,16 @@ fn run() -> Result<(), String> {
     let listeners = config
         .tcp
         .iter()
-        .map(|t| build(t, &runtime, args.threads, std::path::Path::new(&args.config).parent().map(std::path::Path::to_path_buf)))
+        .map(|t| {
+            build(
+                t,
+                &runtime,
+                args.threads,
+                std::path::Path::new(&args.config)
+                    .parent()
+                    .map(std::path::Path::to_path_buf),
+            )
+        })
         .collect::<Result<Vec<_>, String>>()?;
     for l in &listeners {
         eprintln!(
@@ -238,15 +348,37 @@ fn run() -> Result<(), String> {
             args.threads
         );
     }
-    // Access log: one background writer, one lock-free ring per event-loop thread.
-    let logger = match &config.log.access {
+    // Access log: one background writer, one lock-free ring per event-loop thread. The writer
+    // also sends every line to the syslog targets, so no proxy thread waits on the network.
+    let syslog = uniproxy_log::syslog_targets(
+        &config.log.tag,
+        config.log.targets.iter().map(|t| t.text.as_str()),
+    )
+    .map_err(|e| format!("log.targets: {e}"))?;
+    let sink = match &config.log.access {
         AccessLog::Off => None,
-        AccessLog::Stdout => Some(Logger::start(Sink::Stdout, LogOptions::default())),
-        AccessLog::Stderr => Some(Logger::start(Sink::Stderr, LogOptions::default())),
-        AccessLog::File(p) => Some(Logger::start(Sink::File(p.clone()), LogOptions::default())),
+        AccessLog::Stdout => Some(Sink::Stdout),
+        AccessLog::Stderr => Some(Sink::Stderr),
+        AccessLog::File(p) => Some(Sink::File(p.clone())),
+    };
+    let logger = match sink {
+        Some(sink) => Some(Logger::start_with_syslog(
+            sink,
+            LogOptions::default(),
+            syslog,
+        )),
+        // `access: off` with syslog targets: the lines still go to the targets.
+        None if !syslog.is_empty() => Some(Logger::start_with_syslog(
+            Sink::Discard,
+            LogOptions::default(),
+            syslog,
+        )),
+        None => None,
     };
     let log_handles: Arc<Vec<Mutex<Option<LogHandle>>>> = Arc::new(
-        (0..args.threads).map(|_| Mutex::new(logger.as_ref().map(Logger::handle))).collect(),
+        (0..args.threads)
+            .map(|_| Mutex::new(logger.as_ref().map(Logger::handle)))
+            .collect(),
     );
     let admin = config.listen.admin.as_ref().map(listen_addr).transpose()?;
     if let Some(a) = admin
@@ -267,6 +399,8 @@ fn run() -> Result<(), String> {
     }
     let listeners = Arc::new(listeners);
     let http = Arc::new(http);
+    // Every port is open: tell the master (if any) that this worker serves.
+    uniproxy_io::inherit::signal_ready();
     runtime
         .run(move |ctx| {
             let listeners = listeners.clone();
@@ -293,7 +427,11 @@ fn run() -> Result<(), String> {
                     }
                     let worker = Rc::new(Worker::new(svc.clone(), ctx.index, log));
                     if let Some((tls_shared, tls)) = https {
-                        rt::spawn(serve_https(tls_shared.local(&ctx), worker.clone(), tls.clone()));
+                        rt::spawn(serve_https(
+                            tls_shared.local(&ctx),
+                            worker.clone(),
+                            tls.clone(),
+                        ));
                     }
                     rt::spawn(serve_http(shared.local(&ctx), worker));
                 }
@@ -304,7 +442,11 @@ fn run() -> Result<(), String> {
                         rt::spawn(run_tcp_checks(l.pool.clone(), h.clone()));
                     }
                     let accept = l.shared.local(&ctx);
-                    rt::spawn(serve(accept, l.pool.picker(ctx.index), Rc::new(l.cfg.clone())));
+                    rt::spawn(serve(
+                        accept,
+                        l.pool.picker(ctx.index),
+                        Rc::new(l.cfg.clone()),
+                    ));
                 }
                 std::future::pending::<()>().await;
             }
@@ -325,7 +467,15 @@ fn install_signal_handling() {
     std::thread::Builder::new()
         .name("uniproxy-signals".into())
         .spawn(|| {
-            let Ok(sig) = uniproxy_io::signal::wait_termination() else { return };
+            let sig = loop {
+                match uniproxy_io::signal::wait_termination() {
+                    Ok(libc::SIGHUP) => {
+                        eprintln!("uniproxy: SIGHUP: reload is done by the master process (this one runs with --no-supervisor or as a worker)");
+                    }
+                    Ok(sig) => break sig,
+                    Err(_) => return,
+                }
+            };
             eprintln!("uniproxy: signal {sig}: graceful shutdown (another signal exits now)");
             rt::begin_shutdown();
             std::thread::spawn(|| {
@@ -336,8 +486,9 @@ fn install_signal_handling() {
             });
             let t = std::time::Instant::now();
             loop {
-                let live = uniproxy_http::live_connections() + uniproxy_core::tcp::live_connections();
-                if live == 0 {
+                let live =
+                    uniproxy_http::live_connections() + uniproxy_core::tcp::live_connections();
+                if live == 0 && rt::accept_loops() == 0 {
                     eprintln!("uniproxy: all connections finished; exiting");
                     std::process::exit(0);
                 }
@@ -351,8 +502,37 @@ fn install_signal_handling() {
         .expect("signal thread");
 }
 
+/// A worker whose master is gone (killed) finishes its connections and exits, instead of
+/// running unsupervised forever.
+fn watch_master() {
+    let master = uniproxy_io::inherit::parent_pid();
+    std::thread::Builder::new()
+        .name("uniproxy-master-watch".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                if uniproxy_io::inherit::parent_pid() != master {
+                    eprintln!("uniproxy: the master process is gone: graceful shutdown");
+                    let _ = uniproxy_io::inherit::kill(std::process::id(), libc::SIGTERM);
+                    return;
+                }
+            }
+        })
+        .expect("master watch thread");
+}
+
 fn main() -> ExitCode {
+    // Master unless this is a worker, a --check, or --no-supervisor.
+    let worker = std::env::var_os(supervisor::WORKER_ENV).is_some();
+    if !worker && let Ok(a) = parse_args() && !a.check && !a.no_supervisor {
+        let mut args: Vec<String> = std::env::args().skip(1).collect();
+        args.push("--no-supervisor".into());
+        return supervisor::run(&a.config, a.threads, args);
+    }
     install_signal_handling();
+    if worker {
+        watch_master();
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

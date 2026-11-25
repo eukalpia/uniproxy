@@ -70,6 +70,8 @@ pub(crate) struct ReqCtx<'a> {
     /// The request arrived over HTTP/2 (`req.ver` is then `2.0`).
     pub h2: bool,
     pub counters: Counters<'a>,
+    /// Stick tables and this request's tracked entries.
+    pub stick: Option<&'a crate::stick::StickState<'a>>,
 }
 
 /// Live state behind the counter fetches (7.3.2): `fe_conn`, `be_conn`, `nbsrv`, ...
@@ -166,6 +168,12 @@ impl Ctx for ReqCtx<'_> {
     fn http_auth(&self, userlist: &str) -> Option<&str> {
         self.auth?.user(userlist)
     }
+    fn stick(&self, req: uniproxy_acl::ctx::StickRequest<'_>) -> bool {
+        self.stick.is_some_and(|s| s.apply(req))
+    }
+    fn sc_value(&self, counter: u8, name: &str, table: Option<&str>) -> Option<i64> {
+        self.stick?.value(counter, name, table)
+    }
     fn http_auth_groups(&self, userlist: &str, f: &mut dyn FnMut(&[u8]) -> bool) -> bool {
         let Some(a) = self.auth else { return false };
         let Some(user) = a.user(userlist) else { return false };
@@ -248,6 +256,7 @@ mod tests {
             auth: None,
             h2: false,
             counters: Counters::default(),
+            stick: None,
         };
         f(&ctx)
     }

@@ -47,6 +47,17 @@ fn schema() -> Value {
             "api": object(json!({
                 "token": { "type": "string", "description": "Токен для команд runtime API, меняющих состояние (не короче 24 символов), или env:ИМЯ." }
             }), &[]),
+            "stick_tables": {
+                "type": "object",
+                "description": "Stick-таблицы HAProxy для track-sc и sc_*.",
+                "additionalProperties": object(json!({
+                    "type": { "enum": ["ip", "ipv6", "integer", "string", "binary"] },
+                    "len": { "type": "integer", "minimum": 1, "maximum": 1024 },
+                    "size": { "type": ["string", "integer"], "description": "Число записей: 100000, 100k, 1m." },
+                    "expire": { "$ref": "#/$defs/duration" },
+                    "store": { "type": "array", "items": { "type": "string" }, "description": "conn_cur, http_req_rate(10s), gpc0, ..." }
+                }), &["type", "size"])
+            },
             "run": object(json!({
                 "user": { "type": "string", "description": "Пользователь после открытия портов (вместо root)." },
                 "group": { "type": "string", "description": "Группа; по умолчанию основная группа user." },
@@ -101,7 +112,13 @@ fn schema() -> Value {
             }), &[]),
             "log": object(json!({
                 "access": { "type": "string", "description": "stdout, stderr, off или путь к файлу." },
-                "format": { "enum": ["default", "json"] }
+                "format": { "enum": ["default", "json"] },
+                "tag": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,32}$", "description": "Syslog-тег, по умолчанию uniproxy." },
+                "targets": {
+                    "type": "array",
+                    "description": "Директивы syslog в синтаксисе HAProxy `log` без слова log, например \"udp@10.0.0.5:514 local0 info\". Каждая строка журнала доступа уходит во все цели.",
+                    "items": { "type": "string", "minLength": 1 }
+                }
             }), &[]),
             "limits": object(json!({
                 "max_header": { "$ref": "#/$defs/size", "description": "По умолчанию 16k." },
@@ -212,7 +229,8 @@ fn schema() -> Value {
                         "weight": { "type": "integer", "minimum": 1, "maximum": 256, "default": 1 },
                         "backup": { "type": "boolean", "default": false },
                         "max_connections": { "type": "integer", "minimum": 1, "maximum": 10000000 },
-                        "tls": { "type": "boolean", "default": false, "description": "TLS к бэкенду; то же, что https:// в адресе." }
+                        "tls": { "type": "boolean", "default": false, "description": "TLS к бэкенду; то же, что https:// в адресе." },
+                        "slowstart": { "$ref": "#/$defs/duration", "description": "После возврата в строй вес растёт от нуля до полного за это время." }
                     }), &["addr"])
                 ]
             },

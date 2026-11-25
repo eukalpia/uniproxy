@@ -1172,6 +1172,7 @@ fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<Backend>> {
             backup: s.params.backup.unwrap_or(false),
             max_connections: s.params.maxconn,
             tls: s.params.ssl.unwrap_or(false),
+            slowstart: s.params.slowstart.map(Duration::from_millis),
         });
     }
     Some(out)

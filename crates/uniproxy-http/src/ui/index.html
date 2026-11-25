@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:,">
+<title>UniProxy dashboard</title>
+<link rel="stylesheet" href="/ui/app.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="bar">
+  <div class="bar-row">
+    <h1 class="brand">UniProxy <span id="version" class="muted"></span></h1>
+    <span id="conn" class="conn" role="status">Connecting</span>
+    <span id="updated" class="muted small"></span>
+    <div class="bar-actions">
+      <button type="button" id="refresh" class="btn">Refresh</button>
+      <button type="button" id="pause" class="btn" aria-pressed="false">Pause</button>
+    </div>
+  </div>
+
+  <dl class="facts">
+    <div><dt>Uptime</dt><dd id="f-uptime">-</dd></div>
+    <div><dt>Connections</dt><dd id="f-conns">-</dd></div>
+    <div><dt>Threads</dt><dd id="f-threads">-</dd></div>
+    <div><dt>Requests/s</dt><dd id="f-rate">-</dd></div>
+    <div class="facts-spark">
+      <dt>Requests/s, last 5 min</dt>
+      <dd><canvas id="spark-total" class="spark" role="img" aria-label="Requests per second: no data yet"></canvas></dd>
+    </div>
+  </dl>
+
+  <div class="bar-row">
+    <label class="field">
+      <span>Filter</span>
+      <input type="search" id="filter" autocomplete="off" spellcheck="false" placeholder="Name">
+    </label>
+    <label class="field">
+      <span>API token</span>
+      <input type="password" id="token" autocomplete="off" spellcheck="false" aria-describedby="token-hint">
+    </label>
+    <p id="token-hint" class="hint">Needed only for changes. Kept in this tab's sessionStorage.</p>
+  </div>
+</header>
+
+<main id="main">
+  <p id="msg" class="msg" role="status" hidden></p>
+
+  <section class="section" aria-labelledby="h-fe">
+    <h2 id="h-fe">Frontends</h2>
+    <div class="scroll">
+      <table class="grid">
+        <thead id="fe-head"></thead>
+        <tbody id="fe-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="h-be">
+    <h2 id="h-be">Backends</h2>
+    <div id="backends"></div>
+    <p id="empty" class="muted" hidden>Nothing matches the filter.</p>
+  </section>
+</main>
+
+<dialog id="dlg" class="dlg" aria-labelledby="dlg-title" aria-describedby="dlg-text">
+  <h2 id="dlg-title" class="dlg-title"></h2>
+  <p id="dlg-text" class="dlg-text"></p>
+  <label id="dlg-label" class="field" hidden>
+    <span id="dlg-label-text"></span>
+    <input type="text" id="dlg-input" autocomplete="off" spellcheck="false" hidden>
+  </label>
+  <p id="dlg-error" class="dlg-error" role="alert"></p>
+  <div class="dlg-actions">
+    <button type="button" id="dlg-cancel" class="btn">Cancel</button>
+    <button type="button" id="dlg-ok" class="btn primary">Confirm</button>
+  </div>
+</dialog>
+
+<script src="/ui/app.js" defer></script>
+</body>
+</html>

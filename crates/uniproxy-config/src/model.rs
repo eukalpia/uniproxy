@@ -25,6 +25,26 @@ pub struct Config {
     pub run: RunAs,
     /// Runtime API на админ-эндпоинте.
     pub api: ApiConfig,
+    /// Stick-таблицы (HAProxy `stick-table`), общие для всех сайтов.
+    pub stick_tables: Vec<StickTableDef>,
+}
+
+/// `stick_tables: { <имя>: { type, len, size, expire, store } }`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StickTableDef {
+    pub name: String,
+    /// `ip`, `ipv6`, `integer`, `string`, `binary`.
+    pub key_type: String,
+    /// Длина ключа для `string`/`binary` (по умолчанию 32).
+    pub len: Option<u32>,
+    /// Наибольшее число записей.
+    pub size: u64,
+    /// Сколько живёт запись без обращений.
+    pub expire: Duration,
+    /// Хранимые данные: `conn_cur`, `http_req_rate(10s)`, `gpc0`, `gpc(3)` ...
+    pub store: Vec<String>,
+    pub file: String,
+    pub line: usize,
 }
 
 /// `api: { token }`. Без токена API только читает (`show ...`).
@@ -92,6 +112,11 @@ pub struct GlobalTls {
 pub struct LogConfig {
     pub access: AccessLog,
     pub format: LogFormat,
+    /// `tag`: the syslog tag of every line sent to `targets`. Default `uniproxy`.
+    pub tag: String,
+    /// `targets`: syslog directives (HAProxy `log` syntax without the keyword), in the order
+    /// written. Each access line goes to every target. The text is validated at load time.
+    pub targets: Vec<RuleText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,6 +344,8 @@ pub struct Backend {
     pub max_connections: Option<u32>,
     /// Говорить с бэкендом по TLS (`https://host` или `tls: true`). По умолчанию `false`.
     pub tls: bool,
+    /// HAProxy `slowstart`: после возврата в строй вес растёт от нуля до полного за это время.
+    pub slowstart: Option<Duration>,
 }
 
 /// Как проверять TLS бэкендов (`backend_tls`). По умолчанию: проверять по корням Mozilla,

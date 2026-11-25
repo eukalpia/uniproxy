@@ -20,6 +20,8 @@ pub fn config(sites: Vec<Site>) -> Config {
         log: LogConfig {
             access: AccessLog::Off,
             format: LogFormat::Default,
+            tag: "uniproxy".into(),
+            targets: Vec::new(),
         },
         limits: Limits {
             max_header: ByteSize(16 * 1024),
@@ -32,6 +34,7 @@ pub fn config(sites: Vec<Site>) -> Config {
         userlists: Vec::new(),
         run: Default::default(),
         api: Default::default(),
+        stick_tables: Vec::new(),
     }
 }
 
@@ -90,6 +93,7 @@ pub fn proxy_action(backend: &str) -> Action {
             backup: false,
             max_connections: None,
             tls: false,
+            slowstart: None,
         }],
         balance: uniproxy_config::model::Balance::RoundRobin,
         health: HealthCheck {

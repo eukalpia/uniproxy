@@ -12,6 +12,7 @@ pub mod head;
 pub mod io;
 mod pool;
 mod service;
+mod stick;
 
 pub use admin::serve_admin;
 pub use conn::{TlsConfigs, live_connections, serve_http, serve_https};

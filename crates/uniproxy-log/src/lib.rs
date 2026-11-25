@@ -7,6 +7,9 @@
 //! full the line is dropped and counted, which trades completeness under
 //! overload for latency.
 //!
+//! Access lines can also go to syslog targets (see [`syslog_targets`]). The writer thread
+//! sends them without blocking: a target that cannot take a line counts a drop.
+//!
 //! ```
 //! use std::time::{Duration, SystemTime};
 //! use uniproxy_log::{AccessRecord, LogOptions, Logger, Sink, format_default};
@@ -42,3 +45,33 @@ pub use access::{AccessRecord, format_default, format_json};
 pub use line::LineBuf;
 pub use logger::{LogOptions, Logger, Sink};
 pub use ring::LogHandle;
+pub use uniproxy_syslog::{
+    Destination, Ident, LogDirective, LogTargets, TargetStats, system_hostname,
+};
+
+/// Builds the syslog targets for a `log.targets` list: one `log` directive per item, without
+/// the keyword. Every header carries `tag`, this process id, and the system hostname.
+/// Times are UTC. Ring targets are refused here, since no ring reader exists.
+pub fn syslog_targets<'a>(
+    tag: &str,
+    directives: impl IntoIterator<Item = &'a str>,
+) -> Result<LogTargets, uniproxy_syslog::Error> {
+    let ident = Ident {
+        tag: tag.to_string(),
+        hostname: system_hostname(),
+        pid: std::process::id(),
+        tz_offset_secs: 0,
+    };
+    let rings = uniproxy_syslog::RingSet::new();
+    let mut targets = LogTargets::new(ident);
+    for line in directives {
+        let dir = LogDirective::parse(line)?;
+        if matches!(dir.destination, Destination::Ring(_)) {
+            return Err(uniproxy_syslog::Error::Config(format!(
+                "'{line}': ring targets are not available here"
+            )));
+        }
+        targets.add(dir, &rings)?;
+    }
+    Ok(targets)
+}

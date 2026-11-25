@@ -1,5 +1,6 @@
-//! Admin endpoint: `/metrics` (Prometheus), `/stats.json`, `/stats.csv`, `/healthz`, and
-//! `POST /api` — the HAProxy runtime API (stats-socket commands, `;`-separated, in the body).
+//! Admin endpoint: `/metrics` (Prometheus), `/stats.json`, `/stats.csv`, `/healthz`, the web
+//! dashboard at `/ui` (`/` redirects there), and `POST /api` — the HAProxy runtime API
+//! (stats-socket commands, `;`-separated, in the body).
 //!
 //! Reads are unauthenticated (like HAProxy's stats socket on localhost): bind it to a loopback
 //! or internal address. Commands that change state need `api.token` in the config and
@@ -14,6 +15,14 @@ use uniproxy_rt::{self as rt, TcpListener, TcpStream};
 
 use crate::HttpService;
 use crate::io::read_head;
+
+/// The dashboard: one page, its script and its style, embedded in the binary.
+const UI_HTML: &str = include_str!("ui/index.html");
+const UI_JS: &str = include_str!("ui/app.js");
+const UI_CSS: &str = include_str!("ui/app.css");
+/// Extra headers for the dashboard. The script comes from this origin only, nothing is
+/// framed, and no referrer leaves the page. `Cache-Control: no-store` is on every reply.
+const UI_HEADERS: &str = "content-security-policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nx-content-type-options: nosniff\r\nreferrer-policy: no-referrer\r\n";
 
 /// Runtime API level for a request: admin with the right bearer token, else user (read-only).
 fn level_of(svc: &HttpService, req: &uniproxy_h1::Request<'_, '_>) -> uniproxy_api::Level {
@@ -78,44 +87,106 @@ async fn answer(s: TcpStream, svc: &HttpService) {
     let data = buf.as_ref().expect("buffer").as_slice()[..n].to_vec();
     buf.as_mut().expect("buffer").advance(n);
     let mut hs = [Header::default(); 32];
-    let (status, ctype, body) = match parse_request(&data, &Limits::default(), &mut hs) {
+    // Each reply: status, content type, body, and extra header lines (each ending in CRLF).
+    let (status, ctype, body, extra) = match parse_request(&data, &Limits::default(), &mut hs) {
         Ok(Status::Complete { value: req, .. }) if req.method == Method::Post && req.target == b"/api" => {
             match read_body(&s, &mut buf, &req).await {
                 Some(cmds) => {
                     let level = level_of(svc, &req);
                     let text = crate::api::Api::new(svc).run(&cmds, level);
-                    (200, "text/plain; charset=utf-8", text)
+                    (200, "text/plain; charset=utf-8", text, "")
                 }
-                None => (400, "text/plain; charset=utf-8", "the command body must be UTF-8 text with a Content-Length up to 64 KiB\n".to_string()),
+                None => (
+                    400,
+                    "text/plain; charset=utf-8",
+                    "the command body must be UTF-8 text with a Content-Length up to 64 KiB\n"
+                        .to_string(),
+                    "",
+                ),
             }
         }
         Ok(Status::Complete { value: req, .. }) if req.method == Method::Get => {
             let path = req.target.split(|&b| b == b'?').next().unwrap_or(b"");
             match path {
+                b"/" => (
+                    302,
+                    "text/plain; charset=utf-8",
+                    "found: /ui\n".to_string(),
+                    "location: /ui\r\n",
+                ),
+                b"/ui" => (
+                    200,
+                    "text/html; charset=utf-8",
+                    UI_HTML.to_string(),
+                    UI_HEADERS,
+                ),
+                b"/ui/app.js" => (
+                    200,
+                    "text/javascript; charset=utf-8",
+                    UI_JS.to_string(),
+                    UI_HEADERS,
+                ),
+                b"/ui/app.css" => (
+                    200,
+                    "text/css; charset=utf-8",
+                    UI_CSS.to_string(),
+                    UI_HEADERS,
+                ),
                 b"/metrics" => {
                     svc.sync_health();
                     let mut out = String::new();
-                    svc.stats().snapshot(svc.stats().now_ms()).prometheus(&mut out);
-                    (200, "text/plain; version=0.0.4; charset=utf-8", out)
+                    svc.stats()
+                        .snapshot(svc.stats().now_ms())
+                        .prometheus(&mut out);
+                    (200, "text/plain; version=0.0.4; charset=utf-8", out, "")
                 }
                 b"/stats.json" => {
                     svc.sync_health();
-                    (200, "application/json", svc.stats().snapshot(svc.stats().now_ms()).to_json())
+                    (
+                        200,
+                        "application/json",
+                        svc.stats().snapshot(svc.stats().now_ms()).to_json(),
+                        "",
+                    )
                 }
                 b"/stats.csv" => {
                     svc.sync_health();
-                    (200, "text/csv; charset=utf-8", svc.stats().snapshot(svc.stats().now_ms()).csv())
+                    (
+                        200,
+                        "text/csv; charset=utf-8",
+                        svc.stats().snapshot(svc.stats().now_ms()).csv(),
+                        "",
+                    )
                 }
-                b"/healthz" => (200, "text/plain; charset=utf-8", "ok\n".to_string()),
-                _ => (404, "text/plain; charset=utf-8", "not found\n".to_string()),
+                b"/healthz" => (200, "text/plain; charset=utf-8", "ok\n".to_string(), ""),
+                _ => (
+                    404,
+                    "text/plain; charset=utf-8",
+                    "not found\n".to_string(),
+                    "",
+                ),
             }
         }
-        Ok(Status::Complete { .. }) => (405, "text/plain; charset=utf-8", "GET, or POST /api\n".to_string()),
-        _ => (400, "text/plain; charset=utf-8", "bad request\n".to_string()),
+        Ok(Status::Complete { .. }) => (
+            405,
+            "text/plain; charset=utf-8",
+            "GET, or POST /api\n".to_string(),
+            "",
+        ),
+        _ => (
+            400,
+            "text/plain; charset=utf-8",
+            "bad request\n".to_string(),
+            "",
+        ),
+    };
+    let reason = match status {
+        200 => "OK",
+        302 => "Found",
+        _ => "Error",
     };
     let head = format!(
-        "HTTP/1.1 {status} {}\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
-        if status == 200 { "OK" } else { "Error" },
+        "HTTP/1.1 {status} {reason}\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\ncache-control: no-store\r\n{extra}connection: close\r\n\r\n",
         body.len()
     );
     let mut out = head.into_bytes();

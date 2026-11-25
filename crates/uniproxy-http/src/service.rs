@@ -263,6 +263,8 @@ pub struct HttpService {
     pub(crate) routes: Vec<RouteRt>,
     /// Per route: its statistics/API backend name (`<host>#<n>`).
     pub(crate) backend_names: Vec<String>,
+    /// Client connections open on this service (all threads): the `limits.max_connections` gauge.
+    pub(crate) live: std::sync::atomic::AtomicUsize,
     /// When the service was built (uptime for `show info`).
     pub(crate) started: std::time::Instant,
     /// Bearer token that lifts the runtime API to admin level; `None`: read-only.
@@ -292,6 +294,8 @@ pub struct HttpService {
     pub(crate) client_auth_required: Vec<bool>,
     /// Per site: response cache settings (each thread builds its own cache from them).
     pub(crate) site_caches: Vec<Option<uniproxy_cache::CacheConfig>>,
+    /// Stick tables by name, shared by all threads.
+    pub(crate) stick_tables: crate::stick::Tables,
     /// Userlists by name (`http_auth(<name>)`).
     pub(crate) userlists: std::collections::HashMap<String, Arc<uniproxy_auth::Userlist>>,
     /// Non-fatal findings while building (plaintext passwords, ...), for the operator.
@@ -330,6 +334,7 @@ impl HttpService {
                                 backup: b.backup,
                                 max_connections: b.max_connections,
                                 tls: tls_builder.server(b, &p.backend_tls, addr)?,
+                                slowstart: b.slowstart,
                             })
                         })
                         .collect::<Result<Vec<_>, String>>()?;
@@ -401,6 +406,7 @@ impl HttpService {
         let mut errors = Vec::new();
         let mut warnings = Vec::new();
         let userlists = build_userlists(config, &mut errors, &mut warnings);
+        let stick_tables = crate::stick::build_tables(config, opts.threads, &mut errors);
         check_userlist_refs(config, &userlists, &mut errors);
         let mut site_rules = Vec::with_capacity(config.sites.len());
         for site in &config.sites {
@@ -455,6 +461,7 @@ impl HttpService {
             route_names,
             backend_names,
             started: std::time::Instant::now(),
+            live: std::sync::atomic::AtomicUsize::new(0),
             api_token: config.api.token.clone(),
             router,
             routes,
@@ -482,6 +489,7 @@ impl HttpService {
             site_caches,
             client_auth_required: config.sites.iter().map(|s| s.client_auth.as_ref().is_some_and(|c| c.required)).collect(),
             userlists,
+            stick_tables,
             warnings,
             route_rules,
         })
@@ -547,9 +555,8 @@ pub struct Worker {
     pub(crate) idle: IdlePool,
     pub(crate) log: Option<uniproxy_log::LogHandle>,
     pub(crate) stats: uniproxy_stats::ThreadStats,
-    /// Client connections open on this thread, and this thread's share of the limit.
+    /// Client connections open on this thread.
     pub(crate) live: std::cell::Cell<u32>,
-    pub(crate) max_live: u32,
     pub(crate) thread_index: usize,
     /// Per site: this thread's response cache.
     pub(crate) caches: Vec<Option<uniproxy_cache::Cache>>,
@@ -568,12 +575,11 @@ impl Worker {
             .collect();
         let idle = IdlePool::new(svc.opts.max_idle_per_server, Duration::from_secs(30));
         let stats = svc.stats.thread(thread_index).expect("one HTTP worker per thread index");
-        let max_live = svc.opts.max_connections.div_ceil(svc.opts.threads.max(1) as u32).max(1);
         let caches = svc
             .site_caches
             .iter()
             .map(|c| c.and_then(|c| uniproxy_cache::Cache::new(c).ok()))
             .collect();
-        Worker { svc, pickers, idle, log, stats, live: std::cell::Cell::new(0), max_live, thread_index, caches }
+        Worker { svc, pickers, idle, log, stats, live: std::cell::Cell::new(0), thread_index, caches }
     }
 }

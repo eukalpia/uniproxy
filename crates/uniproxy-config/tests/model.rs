@@ -80,6 +80,7 @@ fn shorthand_to_becomes_one_catch_all_route_with_defaults_filled() {
                 backup: false,
                 max_connections: None,
             tls: false,
+            slowstart: None,
             },
             Backend {
                 addr: name("db", 8080),
@@ -87,6 +88,7 @@ fn shorthand_to_becomes_one_catch_all_route_with_defaults_filled() {
                 backup: false,
                 max_connections: None,
             tls: false,
+            slowstart: None,
             },
         ]
     );
@@ -109,6 +111,8 @@ fn minimal_config_has_visible_global_defaults() {
         LogConfig {
             access: AccessLog::Stdout,
             format: LogFormat::Default,
+            tag: "uniproxy".into(),
+            targets: Vec::new(),
         }
     );
     assert_eq!(c.limits.max_header, ByteSize(16 * 1024));
@@ -130,6 +134,7 @@ fn single_backend_scalar_and_object_forms() {
             backup: true,
             max_connections: None,
             tls: false,
+            slowstart: None,
         }]
     );
 }
@@ -148,6 +153,7 @@ fn backend_object_form_with_defaults() {
                 backup: false,
                 max_connections: None,
             tls: false,
+            slowstart: None,
             },
             Backend {
                 addr: name("api3", 8080),
@@ -155,6 +161,7 @@ fn backend_object_form_with_defaults() {
                 backup: true,
                 max_connections: None,
             tls: false,
+            slowstart: None,
             },
         ]
     );

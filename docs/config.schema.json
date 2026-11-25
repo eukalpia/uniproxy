@@ -25,6 +25,10 @@
               "minimum": 1,
               "type": "integer"
             },
+            "slowstart": {
+              "$ref": "#/$defs/duration",
+              "description": "После возврата в строй вес растёт от нуля до полного за это время."
+            },
             "tls": {
               "default": false,
               "description": "TLS к бэкенду; то же, что https:// в адресе.",
@@ -246,6 +250,19 @@
             "default",
             "json"
           ]
+        },
+        "tag": {
+          "description": "Syslog-тег, по умолчанию uniproxy.",
+          "pattern": "^[A-Za-z0-9_.-]{1,32}$",
+          "type": "string"
+        },
+        "targets": {
+          "description": "Директивы syslog в синтаксисе HAProxy `log` без слова log, например \"udp@10.0.0.5:514 local0 info\". Каждая строка журнала доступа уходит во все цели.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [],
@@ -747,6 +764,51 @@
         "$ref": "#/$defs/site"
       },
       "description": "Сайты по имени хоста. Имя хоста в нижнем регистре; шаблон *.example.com берите в кавычки.",
+      "type": "object"
+    },
+    "stick_tables": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "expire": {
+            "$ref": "#/$defs/duration"
+          },
+          "len": {
+            "maximum": 1024,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "size": {
+            "description": "Число записей: 100000, 100k, 1m.",
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "store": {
+            "description": "conn_cur, http_req_rate(10s), gpc0, ...",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": {
+            "enum": [
+              "ip",
+              "ipv6",
+              "integer",
+              "string",
+              "binary"
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "size"
+        ],
+        "type": "object"
+      },
+      "description": "Stick-таблицы HAProxy для track-sc и sc_*.",
       "type": "object"
     },
     "tcp": {

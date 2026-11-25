@@ -721,26 +721,31 @@ fn absolute_form_host_mismatch_and_upgrade_with_body_are_rejected() {
 }
 
 #[test]
-fn http_connection_limit_closes_excess_connections() {
+fn http_connection_limit_holds_excess_clients_until_a_slot_frees() {
     rt::block_on(async {
         let b = backend(|_| ok("x"));
-        let mut o = opts();
-        o.threads = 1;
         let cfg_yaml = format!("limits: {{ max_connections: 2 }}\nsites:\n{}", site("a.test", b.addr));
-        let p = proxy(&cfg_yaml, o);
-        let (third_closed, first_ok) = client(move || {
-            let mut a = connect(p);
-            let _b = connect(p);
-            std::thread::sleep(Duration::from_millis(100));
+        let p = proxy(&cfg_yaml, opts());
+        let (waited, served_after) = client(move || {
+            let a = connect(p);
+            let mut b2 = connect(p);
+            b2.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+            assert_eq!(read_resp(&mut b2, &mut Vec::new(), false).unwrap().status, 200, "within the limit");
+            // The third client is not refused: it waits (kernel backlog) ...
             let mut c = connect(p);
-            let third_closed = closed(&mut c);
-            a.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
-            let first_ok = read_resp(&mut a, &mut Vec::new(), false).map(|r| r.status);
-            (third_closed, first_ok)
+            c.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+            c.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+            let mut tmp = [0u8; 16];
+            let waited = matches!(c.read(&mut tmp), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut);
+            // ... and is served as soon as a slot frees.
+            drop(a);
+            c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let served_after = read_resp(&mut c, &mut Vec::new(), false).map(|r| r.status);
+            (waited, served_after)
         })
         .await;
-        assert!(third_closed, "the connection over the limit must be closed");
-        assert_eq!(first_ok, Some(200), "connections within the limit keep working");
+        assert!(waited, "over the limit, the client waits instead of being served or closed");
+        assert_eq!(served_after, Some(200), "served once a slot freed");
     });
 }
 

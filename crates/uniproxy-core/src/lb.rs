@@ -70,6 +70,10 @@ pub struct Server {
     admin: AtomicU8,
     /// Активные проверки включены (runtime API `disable health`).
     checks: AtomicBool,
+    /// HAProxy `slowstart`, мс; 0 — нет. После возврата в строй вес растёт от ~0 до полного.
+    slowstart_ms: u32,
+    /// Когда сервер последний раз стал UP (мс от `slow_epoch`); `u64::MAX` — не в разгоне.
+    up_at_ms: AtomicU64,
     /// TLS к серверу (HAProxy `ssl`); `None` — обычный TCP.
     pub tls: Option<crate::upstream::ServerTls>,
     active: AtomicU32,
@@ -162,10 +166,32 @@ impl Server {
     }
 
     pub fn set_up(&self, up: bool) {
-        self.up.store(up, Relaxed);
+        let was = self.up.swap(up, Relaxed);
+        if up && !was && self.slowstart_ms > 0 {
+            self.up_at_ms.store(slow_now_ms(), Relaxed);
+        }
         if up {
             self.queue.wake_all(); // new capacity: let queued requests re-pick
         }
+    }
+
+    /// Вес для выбора: текущий вес, во время `slowstart` — его доля (не меньше 1), как в
+    /// HAProxy, где вес растёт линейно от момента возврата в строй.
+    pub fn effective_weight(&self) -> u16 {
+        let w = self.weight();
+        if self.slowstart_ms == 0 || w == 0 {
+            return w;
+        }
+        let since = self.up_at_ms.load(Relaxed);
+        if since == u64::MAX {
+            return w;
+        }
+        let elapsed = slow_now_ms().saturating_sub(since);
+        if elapsed >= u64::from(self.slowstart_ms) {
+            self.up_at_ms.store(u64::MAX, Relaxed);
+            return w;
+        }
+        ((u64::from(w) * elapsed / u64::from(self.slowstart_ms)) as u16).max(1)
     }
 
     fn has_room(&self) -> bool {
@@ -193,6 +219,14 @@ impl Server {
     }
 }
 
+/// Monotonic milliseconds for `slowstart` (the runtime's cached clock when inside one).
+fn slow_now_ms() -> u64 {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let epoch = *EPOCH.get_or_init(std::time::Instant::now);
+    let now = uniproxy_rt::try_now().unwrap_or_else(std::time::Instant::now);
+    now.saturating_duration_since(epoch).as_millis() as u64
+}
+
 /// Описание сервера для [`Pool::with_limits`].
 #[derive(Debug, Clone)]
 pub struct ServerSpec {
@@ -203,6 +237,8 @@ pub struct ServerSpec {
     pub max_connections: Option<u32>,
     /// TLS к серверу; `None` — обычный TCP.
     pub tls: Option<crate::upstream::ServerTls>,
+    /// HAProxy `slowstart`; `None` — нет.
+    pub slowstart: Option<Duration>,
 }
 
 /// Почему не удалось получить сервер.
@@ -305,7 +341,7 @@ impl Pool {
     pub fn new(servers: Vec<(SocketAddr, u16, bool)>, balance: Algo) -> Arc<Pool> {
         let specs = servers
             .into_iter()
-            .map(|(addr, weight, backup)| ServerSpec { addr, weight, backup, max_connections: None, tls: None })
+            .map(|(addr, weight, backup)| ServerSpec { addr, weight, backup, max_connections: None, tls: None, slowstart: None })
             .collect();
         Pool::with_limits(specs, balance)
     }
@@ -328,6 +364,8 @@ impl Pool {
                     max_connections: AtomicU32::new(sp.max_connections.unwrap_or(0)),
                     admin: AtomicU8::new(0),
                     checks: AtomicBool::new(true),
+                    slowstart_ms: sp.slowstart.map_or(0, |d| d.as_millis().min(u32::MAX as u128) as u32),
+                    up_at_ms: AtomicU64::new(u64::MAX),
                     tls: sp.tls,
                     active: AtomicU32::new(0),
                     up: AtomicBool::new(true),
@@ -584,7 +622,7 @@ impl Picker {
             .iter()
             .zip(tier)
             .filter(|(_, t)| **t)
-            .map(|(s, _)| usize::from(s.weight()))
+            .map(|(s, _)| usize::from(s.effective_weight()))
             .sum();
         if mask.as_slice() != tier {
             mask.copy_from_slice(tier);
@@ -618,8 +656,8 @@ impl Picker {
                 Some(b) => {
                     // active_i / w_i < active_b / w_b, без деления и без переполнения u64.
                     let (si, sb) = (&servers[i], &servers[b]);
-                    let lhs = u64::from(si.active()) * u64::from(sb.weight());
-                    let rhs = u64::from(sb.active()) * u64::from(si.weight());
+                    let lhs = u64::from(si.active()) * u64::from(sb.effective_weight());
+                    let rhs = u64::from(sb.active()) * u64::from(si.effective_weight());
                     if lhs < rhs { i } else { b }
                 }
             });
@@ -635,7 +673,7 @@ impl Picker {
             .iter()
             .zip(elig)
             .filter(|(_, e)| **e)
-            .map(|(s, _)| u64::from(s.weight()))
+            .map(|(s, _)| u64::from(s.effective_weight()))
             .sum();
         if total == 0 {
             return None;
@@ -649,7 +687,7 @@ impl Picker {
             if !e {
                 continue;
             }
-            acc += u64::from(s.weight());
+            acc += u64::from(s.effective_weight());
             last = Some(i);
             if target < acc {
                 return Some(i);
@@ -671,7 +709,7 @@ impl Picker {
             let h = mix64(key ^ s.key);
             // 52 бита: u строго внутри (0, 1), ln(u) не равен 0 и не бесконечен.
             let u = ((h >> 12) as f64 + 0.5) / (1u64 << 52) as f64;
-            let score = -f64::from(s.weight()) / u.ln();
+            let score = -f64::from(s.effective_weight()) / u.ln();
             if best.is_none_or(|(bs, _)| score > bs) {
                 best = Some((score, i));
             }
@@ -699,7 +737,7 @@ fn wrr_step(servers: &[Arc<Server>], current: &mut [i64], elig: &[bool]) -> Opti
         if !e {
             continue;
         }
-        let w = i64::from(s.weight());
+        let w = i64::from(s.effective_weight());
         total += w;
         current[i] += w;
         if best.is_none_or(|b| current[i] > current[b]) {

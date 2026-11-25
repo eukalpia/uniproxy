@@ -83,7 +83,7 @@ fn backends(list: &[Backend]) -> String {
     let items: Vec<String> = list
         .iter()
         .map(|b| {
-            if b.weight == 1 && !b.backup && b.max_connections.is_none() && !b.tls {
+            if b.weight == 1 && !b.backup && b.max_connections.is_none() && !b.tls && b.slowstart.is_none() {
                 quote(&addr(&b.addr))
             } else {
                 let mut s = format!(
@@ -97,6 +97,9 @@ fn backends(list: &[Backend]) -> String {
                 }
                 if b.tls {
                     s.push_str(", tls: true");
+                }
+                if let Some(d) = b.slowstart {
+                    let _ = write!(s, ", slowstart: {}", quote(&format_ms(d.as_millis() as u64)));
                 }
                 s.push('}');
                 s

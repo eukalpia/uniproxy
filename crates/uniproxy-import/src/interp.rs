@@ -52,6 +52,8 @@ pub struct ServerParams {
     pub maxconn: Option<u32>,
     /// `ssl`: TLS к серверу.
     pub ssl: Option<bool>,
+    /// `slowstart`, миллисекунды.
+    pub slowstart: Option<u64>,
     /// `verify none|required`.
     pub verify: Option<bool>,
     pub ca_file: Option<String>,
@@ -861,7 +863,11 @@ fn server_params(params: &mut ServerParams, args: &[Word], line: usize, cx: &mut
                         .error(line, "server: maxconn должен быть числом от 0 до 10000000"),
                 }
             }
-            "fastinter" | "downinter" | "minconn" | "id" | "slowstart" | "on-marked-down"
+            "slowstart" => match value(&mut i).as_deref().map(time::parse_ms) {
+                Some(Ok(ms)) => params.slowstart = Some(ms),
+                _ => cx.diags.error(line, "server: slowstart: неверное время"),
+            },
+            "fastinter" | "downinter" | "minconn" | "id" | "on-marked-down"
             | "on-marked-up" | "init-state" | "agent-port" => {
                 i += 1;
                 cx.diags

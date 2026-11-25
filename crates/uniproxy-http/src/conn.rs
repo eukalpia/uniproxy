@@ -32,13 +32,13 @@ pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
             }
         });
     }
+    let _alive = rt::AcceptLoop::enter();
     loop {
+        // At the limit: stop accepting; new clients wait in the kernel's backlog instead of
+        // being refused, and are taken as soon as a slot frees.
+        let Some(slot) = Slot::wait(&worker).await else { return };
         let Some(Ok((client, peer))) = accept.accept_until_shutdown().await else { return };
         accepted.set(accepted.get() + 1);
-        let Some(slot) = Slot::take(&worker) else {
-            drop(client); // over limits.max_connections: close at once
-            continue;
-        };
         let w = worker.clone();
         rt::spawn(async move {
             let _slot = slot;
@@ -52,12 +52,10 @@ pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
 /// then the same request loop as plain HTTP, with `X-Forwarded-Proto: https` and the
 /// SNI/Host consistency check.
 pub async fn serve_https(accept: LocalAccept, worker: Rc<Worker>, tls: std::sync::Arc<TlsConfigs>) {
+    let _alive = rt::AcceptLoop::enter();
     loop {
+        let Some(slot) = Slot::wait(&worker).await else { return };
         let Some(Ok((tcp, peer))) = accept.accept_until_shutdown().await else { return };
-        let Some(slot) = Slot::take(&worker) else {
-            drop(tcp);
-            continue;
-        };
         let (w, tls) = (worker.clone(), tls.clone());
         rt::spawn(async move {
             let _slot = slot;
@@ -160,18 +158,54 @@ pub fn live_connections() -> usize {
 }
 
 impl Slot {
+    /// Takes one of the process-wide `limits.max_connections` slots (never above it, even
+    /// with every thread racing), or `None` when full.
     fn take(w: &Rc<Worker>) -> Option<Slot> {
-        if w.live.get() >= w.max_live {
-            return None;
+        use std::sync::atomic::Ordering;
+        let max = w.svc.opts.max_connections as usize;
+        let live = &w.svc.live;
+        let mut cur = live.load(Ordering::Relaxed);
+        loop {
+            if cur >= max {
+                return None;
+            }
+            match live.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(now) => cur = now,
+            }
         }
         w.live.set(w.live.get() + 1);
-        LIVE.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        LIVE.fetch_add(1, Ordering::AcqRel);
         Some(Slot(w.clone()))
+    }
+
+    /// Waits for a slot (polling every 10 ms while full: cheap, and only at saturation).
+    /// `None` once a graceful shutdown starts.
+    async fn wait(w: &Rc<Worker>) -> Option<Slot> {
+        loop {
+            if rt::shutdown_requested() {
+                // Past any limit: what the accept loop still holds (handed connections) must be
+                // served, not dropped; the loop ends when there is nothing left.
+                w.svc.live.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                w.live.set(w.live.get() + 1);
+                LIVE.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                return Some(Slot(w.clone()));
+            }
+            // Overloaded (an event loop lags by more than 500 ms): accept nothing new until
+            // it recovers; what is already accepted finishes.
+            if rt::overload::level() < rt::overload::Level::Overload
+                && let Some(s) = Slot::take(w)
+            {
+                return Some(s);
+            }
+            rt::sleep(Duration::from_millis(10)).await;
+        }
     }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
+        self.0.svc.live.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
         self.0.live.set(self.0.live.get() - 1);
         LIVE.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     }
@@ -188,6 +222,8 @@ pub(crate) struct Plan {
     pub(crate) hash_key: Option<u64>,
     pub(crate) expect_continue: bool,
     pub(crate) upgrade: bool,
+    /// Stick-table entries tracked by the request rules (released when the request ends).
+    pub(crate) trackers: Vec<uniproxy_stick::TrackGuard>,
     /// Site index (for its per-thread cache).
     pub(crate) cache_site: usize,
     /// A cache miss that may be stored once the response head is known.
@@ -490,7 +526,10 @@ pub(crate) fn decide(
         known: auth_known,
         pending: std::cell::RefCell::new(None),
     };
+    let stick = (!svc.stick_tables.is_empty())
+        .then(|| crate::stick::StickState::new(&svc.stick_tables, rt::now().saturating_duration_since(svc.epoch).as_millis() as u64));
     let mut base = crate::ctx::ReqCtx {
+        stick: stick.as_ref(),
         conn: crate::ctx::ConnInfo { peer, local, tls, alpn: proto.alpn, client_cert: proto.client_cert.as_deref() },
         req: &req,
         auth: (!svc.userlists.is_empty()).then_some(&auth),
@@ -507,6 +546,9 @@ pub(crate) fn decide(
             return Step::Verify { list, header: auth_header.map(<[u8]>::to_vec) };
         }
         if let uniproxy_rules::Verdict::Respond(r) = v {
+            if let Some(st) = &stick {
+                crate::stick::on_response(&st.take_trackers(), r.status, 0, st.now_ms);
+            }
             return reply_step(&r, client_close);
         }
     }
@@ -545,6 +587,9 @@ pub(crate) fn decide(
             return Step::Verify { list, header: auth_header.map(<[u8]>::to_vec) };
         }
         if let uniproxy_rules::Verdict::Respond(r) = v {
+            if let Some(st) = &stick {
+                crate::stick::on_response(&st.take_trackers(), r.status, 0, st.now_ms);
+            }
             return reply_step(&r, client_close);
         }
     }
@@ -639,6 +684,7 @@ pub(crate) fn decide(
                 expect_continue: expects_continue(req.headers),
                 upgrade,
                 snapshot,
+                trackers: stick.as_ref().map(crate::stick::StickState::take_trackers).unwrap_or_default(),
                 cache_site: site.index(),
                 hash_key: match &svc.routes[route.index()] {
                     RouteRt::Proxy { hash_by: Some(h), .. } => h.key(fin_req.target, fin_req.headers),
@@ -756,8 +802,10 @@ async fn handle<C: AsyncStream + 'static>(
         if let (Some(log), Some(line)) = (&w.log, &line) {
             write_log(w, log, peer, local, tls.is_some(), route, line, &ex, started);
         }
-        if !keep || rt::shutdown_requested() {
-            return; // graceful shutdown: no further requests on this connection
+        // Under pressure (a loop lags), idle keep-alive connections are not kept: closing
+        // after the response sheds load without refusing anyone.
+        if !keep || rt::shutdown_requested() || rt::overload::level() >= rt::overload::Level::Pressure {
+            return;
         }
     }
 }
@@ -864,6 +912,22 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
     }
     fn request_date(&self) -> Option<uniproxy_rules::logfmt::LogTime> {
         self.accept_date()
+    }
+    fn local_utc_offset(&self) -> i32 {
+        // The zone offset changes twice a year at most: look it up once a minute per thread.
+        thread_local! {
+            static OFFSET: std::cell::Cell<(i64, i32)> = const { std::cell::Cell::new((i64::MIN, 0)) };
+        }
+        let now = self.accept.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        OFFSET.with(|c| {
+            let (minute, off) = c.get();
+            if minute == now / 60 {
+                return off;
+            }
+            let off = uniproxy_io::utc_offset_secs(now);
+            c.set((now / 60, off));
+            off
+        })
     }
     fn t_handshake(&self) -> Option<i64> {
         Some(0)
@@ -1432,6 +1496,11 @@ async fn proxy<C: AsyncStream>(
         }
     }
 
+    if !plan.trackers.is_empty() {
+        let now = rt::now().saturating_duration_since(w.svc.epoch).as_millis() as u64;
+        crate::stick::on_response(&plan.trackers, ex.status, ex.bytes_out, now);
+    }
+
     // Reuse the server connection when it ended cleanly with nothing extra pending.
     let clean = !server_close && rbody != BodyKind::UntilClose && sbuf.as_ref().is_some_and(|b| b.is_empty());
     if clean {
@@ -1611,6 +1680,7 @@ pub(crate) fn response_rules(
             },
             req: &req,
             auth: None,
+            stick: None,
             h2: snap.proto.h2,
             counters: crate::ctx::Counters {
                 thread: w.thread_index,

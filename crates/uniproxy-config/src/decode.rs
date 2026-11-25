@@ -11,18 +11,21 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use uniproxy_syslog::{Destination, LogDirective};
+
 use crate::error::{Diags, Pos, first_at};
 use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 use crate::value::{self, ValueError};
 
-const ROOT_KEYS: &[&str] = &["listen", "tls", "log", "limits", "sites", "tcp", "userlists", "run", "api"];
+const ROOT_KEYS: &[&str] = &["listen", "tls", "log", "limits", "sites", "tcp", "userlists", "run", "api", "stick_tables"];
+const STICK_KEYS: &[&str] = &["type", "len", "size", "expire", "store"];
 const API_KEYS: &[&str] = &["token"];
 const RUN_KEYS: &[&str] = &["user", "group", "chroot"];
 const USER_KEYS: &[&str] = &["password", "insecure_password", "groups"];
 const LISTEN_KEYS: &[&str] = &["http", "https", "admin"];
 const TLS_GLOBAL_KEYS: &[&str] = &["acme_email", "acme_ca", "storage"];
-const LOG_KEYS: &[&str] = &["access", "format"];
+const LOG_KEYS: &[&str] = &["access", "format", "tag", "targets"];
 const LIMITS_KEYS: &[&str] = &["max_header", "max_body", "max_connections", "max_compressions"];
 const COMPRESS_KEYS: &[&str] = &["algorithms", "types", "min_size", "level"];
 const CACHE_KEYS: &[&str] = &["size", "max_object", "max_age", "vary"];
@@ -37,7 +40,7 @@ const ROUTE_KEYS: &[&str] = &[
 ];
 const HEADER_RULE_KEYS: &[&str] = &["set", "remove"];
 const REDIRECT_KEYS: &[&str] = &["to", "code"];
-const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls"];
+const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "slowstart"];
 const BACKEND_TLS_KEYS: &[&str] = &["verify", "ca", "sni"];
 const HTTP_HEALTH_KEYS: &[&str] = &["path", "every", "timeout", "rise", "fall"];
 const TCP_HEALTH_KEYS: &[&str] = &["every", "timeout", "rise", "fall"];
@@ -388,6 +391,8 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         None => Some(LogConfig {
             access: AccessLog::Stdout,
             format: LogFormat::Default,
+            tag: DEFAULT_LOG_TAG.to_string(),
+            targets: Vec::new(),
         }),
     };
     let limits = match get(entries, "limits") {
@@ -403,6 +408,10 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     let sites_entry = get(entries, "sites");
     let sites = match sites_entry {
         Some(e) => decode_sites(d, &e.value),
+        None => Vec::new(),
+    };
+    let stick_tables = match get(entries, "stick_tables") {
+        Some(e) => decode_stick_tables(d, &e.value),
         None => Vec::new(),
     };
     let api = match get(entries, "api") {
@@ -482,7 +491,54 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         userlists,
         run: run?,
         api: api?,
+        stick_tables,
     })
+}
+
+/// `stick_tables: { <имя>: { type, len, size, expire, store } }`. Значения проверяются при
+/// сборке сервиса (там известны типы данных).
+fn decode_stick_tables(d: &mut Diags, node: &Node) -> Vec<StickTableDef> {
+    let Some(tables) = block(d, node) else { return Vec::new() };
+    let mut out = Vec::new();
+    for t in tables {
+        if !valid_ident(&t.key) {
+            d.err(t.key_pos, format!("неверное имя таблицы \"{}\"", t.key), None);
+            continue;
+        }
+        let Some(f) = fields(d, &t.value, STICK_KEYS) else { continue };
+        let key_type = required(d, f, t.value.pos, "type").and_then(|n| text(d, n)).map(str::to_string);
+        let len = match get(f, "len") {
+            Some(e) => plain_typed(d, &e.value, "ожидалось целое число", parse_count).map(|v| Some(v as u32)),
+            None => Some(None),
+        };
+        let size = required(d, f, t.value.pos, "size").and_then(|n| text(d, n)).and_then(|s| {
+            let (digits, mult) = match s.strip_suffix('k') {
+                Some(x) => (x, 1_000),
+                None => match s.strip_suffix('m') {
+                    Some(x) => (x, 1_000_000),
+                    None => (s, 1),
+                },
+            };
+            match digits.parse::<u64>() {
+                Ok(n) if n > 0 && n.checked_mul(mult).is_some_and(|v| v <= 100_000_000) => Some(n * mult),
+                _ => {
+                    d.err(t.value.pos, format!("size: ожидалось число записей от 1 до 100m, получено \"{s}\""), None);
+                    None
+                }
+            }
+        });
+        let expire = match get(f, "expire") {
+            Some(e) => typed(d, &e.value, value::parse_duration),
+            None => Some(Duration::from_secs(60)),
+        };
+        let store = match get(f, "store") {
+            Some(e) => string_list(d, &e.value, "store").map(|v| v.into_iter().map(|(s, _)| s).collect()),
+            None => Some(Vec::new()),
+        };
+        let (Some(key_type), Some(len), Some(size), Some(expire), Some(store)) = (key_type, len, size, expire, store) else { continue };
+        out.push(StickTableDef { name: t.key.clone(), key_type, len, size, expire, store, file: d.file().to_string(), line: t.key_pos.line });
+    }
+    out
 }
 
 /// `api: { token: "<секрет>" | "env:ИМЯ" }`.
@@ -733,10 +789,73 @@ fn decode_log(d: &mut Diags, node: &Node) -> Option<LogConfig> {
         },
         None => Some(LogFormat::Default),
     };
+    let tag = match get(entries, "tag") {
+        Some(e) => decode_log_tag(d, &e.value),
+        None => Some(DEFAULT_LOG_TAG.to_string()),
+    };
+    let targets = match get(entries, "targets") {
+        Some(e) => decode_log_targets(d, &e.value),
+        None => Some(Vec::new()),
+    };
     Some(LogConfig {
         access: access?,
         format: format?,
+        tag: tag?,
+        targets: targets?,
     })
+}
+
+/// Syslog tag used when `log.tag` is not set.
+const DEFAULT_LOG_TAG: &str = "uniproxy";
+const LOG_TAG_MAX: usize = 32;
+
+fn decode_log_tag(d: &mut Diags, node: &Node) -> Option<String> {
+    let t = text(d, node)?;
+    let ok = !t.is_empty()
+        && t.len() <= LOG_TAG_MAX
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
+    if !ok {
+        d.err(
+            node.pos,
+            format!("недопустимый тег журнала \"{t}\""),
+            Some(format!(
+                "допустимы буквы, цифры, _ . - (до {LOG_TAG_MAX} знаков)"
+            )),
+        );
+        return None;
+    }
+    Some(t.to_string())
+}
+
+const LOG_TARGET_HINT: &str =
+    "как директива log в HAProxy без слова log, например \"udp@10.0.0.5:514 local0 info\"";
+
+/// `log.targets`: each item is checked with the syslog crate's own parser, so every error the
+/// directive can produce is reported here with the file, line and column of the item.
+fn decode_log_targets(d: &mut Diags, node: &Node) -> Option<Vec<RuleText>> {
+    let items = decode_rule_list(d, node)?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let pos = Pos {
+            line: item.line,
+            col: item.col,
+        };
+        match LogDirective::parse(&item.text) {
+            Ok(dir) if matches!(dir.destination, Destination::Ring(_)) => d.err(
+                pos,
+                "цель ring@ недоступна для журнала доступа",
+                Some("допустимы udp@, tcp@, unix:, /путь, stdout, stderr".into()),
+            ),
+            Ok(_) => out.push(item),
+            Err(e) => d.err(
+                pos,
+                format!("неверная директива log: {e}"),
+                Some(LOG_TARGET_HINT.into()),
+            ),
+        }
+    }
+    Some(out)
 }
 
 fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
@@ -1612,6 +1731,7 @@ fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
                     backup: false,
                     max_connections: None,
                     tls,
+                    slowstart: None,
                 },
                 text.clone(),
             ))
@@ -1628,6 +1748,10 @@ fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
             let tls = match get(entries, "tls") {
                 Some(e) => bool_value(d, &e.value).map(|v| v || scheme_tls),
                 None => Some(scheme_tls),
+            };
+            let slowstart = match get(entries, "slowstart") {
+                Some(e) => typed(d, &e.value, value::parse_duration).map(Some),
+                None => Some(None),
             };
             let (addr, addr_text) = match addr_found {
                 Some((a, raw)) => (Some(a), raw),
@@ -1652,6 +1776,7 @@ fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
                     backup: backup?,
                     max_connections: max_connections?,
                     tls: tls?,
+                    slowstart: slowstart?,
                 },
                 addr_text,
             ))
