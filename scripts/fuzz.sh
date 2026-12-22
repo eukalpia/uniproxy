@@ -22,7 +22,8 @@ shift || true
 if [ "$#" -gt 0 ]; then
     CRATES=("$@")
 else
-    CRATES=(uniproxy-core uniproxy-config uniproxy-route uniproxy-h1 uniproxy-h2 uniproxy-h2srv uniproxy-dns uniproxy-api uniproxy-spoe)
+    CRATES=()
+    for d in "$ROOT"/crates/*/fuzz; do CRATES+=("$(basename "$(dirname "$d")")"); done
 fi
 
 if ! rustup run nightly rustc -V >/dev/null 2>&1; then

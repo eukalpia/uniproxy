@@ -512,6 +512,40 @@ fn json_query_examples() {
     assert!(set().expr("str(x),json_query('$.*')").is_err(), "wildcards are rejected");
 }
 
+/// A client chooses the document: nesting must end in "no sample", not in a stack overflow
+/// that takes the whole process down (RUSTSEC-2026-0650). On a stack smaller than a worker's.
+#[test]
+fn deeply_nested_json_is_refused_without_exhausting_the_stack() {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            for (open, close) in [("[", "]"), ("{\"a\":", "}"), ("[{\"a\":", "}]")] {
+                for depth in [200, 100_000] {
+                    let text = format!("{}1{}", open.repeat(depth), close.repeat(depth));
+                    for expr in ["json_query('$.a')", "json_query('$.a','int')", "jwt_payload_query('$.a')"] {
+                        let doc = if expr.starts_with("jwt") { format!("x.{}.y", run_b64(&text)) } else { text.clone() };
+                        let mut c = TestCtx::default();
+                        c.vars.push(("txn.doc".to_owned(), Sample::Str(Cow::Owned(doc.into_bytes()))));
+                        assert_eq!(run_ctx(&format!("var(txn.doc),{expr}"), &c), None, "{open} x{depth} {expr}");
+                    }
+                }
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// `text` in unpadded base64url, by the converter under test.
+fn run_b64(text: &str) -> String {
+    let mut c = TestCtx::default();
+    c.vars.push(("txn.v".to_owned(), Sample::Str(Cow::Owned(text.as_bytes().to_vec()))));
+    match run_ctx("var(txn.v),ub64enc", &c) {
+        Some(Sample::Str(s)) => String::from_utf8(s.into_owned()).unwrap(),
+        other => panic!("ub64enc gave {other:?}"),
+    }
+}
+
 #[test]
 fn jwt_queries() {
     // header {"alg":"HS256"} and payload {"iss":"me"} in base64url, unpadded.

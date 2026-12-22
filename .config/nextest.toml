@@ -14,3 +14,13 @@ processes = { max-threads = 4 }
 filter = "package(uniproxy) & kind(test)"
 test-group = "processes"
 threads-required = 2
+
+# Shared CI machines have fewer and noisier cores.
+[profile.ci]
+fail-fast = false
+slow-timeout = { period = "60s", terminate-after = 3 }
+
+[[profile.ci.overrides]]
+filter = "package(uniproxy) & kind(test)"
+test-group = "processes"
+threads-required = 2
