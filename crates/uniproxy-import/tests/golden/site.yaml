@@ -1,5 +1,5 @@
 # Сгенерировано uniproxy-import из site.cfg.
-# Предупреждения (20):
+# Предупреждения (19):
 #   строка 4: директива "log" не переносится: на поведение маршрутов не влияет
 #   строка 5: директива "maxconn" не переносится: на поведение маршрутов не влияет
 #   строка 6: директива "user" не переносится: на поведение маршрутов не влияет
@@ -14,7 +14,6 @@
 #   строка 19: timeout server переносится как полный таймаут запроса: приблизительно
 #   строка 26: пароль пользователя "bob" открытым текстом (insecure-password): хранить так небезопасно, лучше хеш
 #   строка 43: сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/example.pem: проверьте, что UniProxy принимает такой файл
-#   строка 53: default_backend web_pool: хосты, которых нет в правилах фронтенда, не обслуживаются: у UniProxy нет сайта по умолчанию
 #   строка 57: сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/api.pem: проверьте, что UniProxy принимает такой файл
 #   строка 76: UniProxy кеширует все GET и HEAD сайта, а не выбранные запросы: cache-use / cache-store заменены кешем сайта
 #   строка 83: timeout server переносится как полный таймаут запроса: приблизительно
@@ -61,6 +60,21 @@ sites:
         timeouts: {connect: "5s", request: "1m", idle: "10s", queue: "5s", tarpit: "5s"}
         http_request:
           - "deny if internal"
+      - path: "/*"
+        to: ["10.0.1.11:8080", "10.0.1.12:8080"]
+        balance: "round-robin"
+        health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
+        timeouts: {connect: "5s", request: "1m", idle: "10s", queue: "5s", tarpit: "5s"}
+  "*":
+    tls: {cert: "/etc/haproxy/certs/example.pem", key: "/etc/haproxy/certs/example.pem"}
+    http: serve
+    acls:
+      "admin_area": "path_beg /admin"
+      "staff_only": "http_auth(staff)"
+    http_request:
+      - "auth realm staff if admin_area !staff_only"
+    compress: {algorithms: [gzip, deflate, br], types: ["text/html", "application/json"], min_size: 1k}
+    routes:
       - path: "/*"
         to: ["10.0.1.11:8080", "10.0.1.12:8080"]
         balance: "round-robin"

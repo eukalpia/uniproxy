@@ -30,7 +30,7 @@ fn duplicate_proxy_name_is_error_at_second_declaration() {
 }
 
 #[test]
-fn http_frontend_without_host_rules_is_error() {
+fn http_frontend_without_host_rules_is_a_site_for_every_host() {
     let src = "frontend web\n\
                \x20   bind :8080\n\
                \x20   mode http\n\
@@ -38,8 +38,8 @@ fn http_frontend_without_host_rules_is_error() {
                backend app\n\
                \x20   mode http\n\
                \x20   server s1 10.0.0.1:8080\n";
-    let d = fail(src);
-    assert!(has_error(&d, 1, "по имени хоста"), "{d:#?}");
+    let (cfg, _) = ok(src);
+    assert_eq!(only_proxy(&cfg, "*").backends.len(), 1);
 }
 
 #[test]
@@ -57,16 +57,17 @@ fn use_backend_to_missing_backend_is_error() {
 }
 
 #[test]
-fn same_host_in_two_frontends_is_error() {
+fn same_host_with_other_rules_in_two_frontends_is_error() {
     let src = format!(
         "{BASE}frontend other\n\
          \x20   bind :443 ssl crt /etc/ssl/a.pem\n\
          \x20   mode http\n\
          \x20   acl h hdr(host) -i a.example.com\n\
-         \x20   use_backend app if h\n"
+         \x20   acl p path_beg /api\n\
+         \x20   use_backend app if h p\n"
     );
     let d = fail(&src);
-    assert!(has_error(&d, 13, "a.example.com"), "{d:#?}");
+    assert!(has_error(&d, 14, "a.example.com"), "{d:#?}");
 }
 
 #[test]

@@ -27,7 +27,10 @@ const TWO_HOSTS: &str = "frontend web\n\
 #[test]
 fn host_acl_routes_to_two_backends_and_default_backend() {
     let (cfg, _) = ok(TWO_HOSTS);
-    assert_eq!(hosts(&cfg), ["a.example.com", "b.example.com"]);
+    assert_eq!(hosts(&cfg), ["a.example.com", "b.example.com", "*"]);
+    let rest = site(&cfg, "*");
+    assert_eq!(rest.routes.len(), 1, "остальные хосты: только default_backend");
+    assert_eq!(proxy(&rest.routes[0]).backends[0].addr, Address::Ip("10.0.3.1:8080".parse().unwrap()));
     let a = site(&cfg, "a.example.com");
     assert_eq!(a.routes.len(), 2);
     assert_eq!(proxy(&a.routes[0]).backends.len(), 2);
@@ -54,7 +57,7 @@ fn sites_keep_declaration_order_of_first_appearance() {
         "    use_backend shop if host_b\n    use_backend api if host_a\n",
     );
     let (cfg, _) = ok(&src);
-    assert_eq!(hosts(&cfg), ["b.example.com", "a.example.com"]);
+    assert_eq!(hosts(&cfg), ["b.example.com", "a.example.com", "*"]);
 }
 
 #[test]
@@ -103,8 +106,9 @@ fn redirect_rules_are_evaluated_before_use_backend_rules() {
     );
 }
 
+/// Пара фронтендов HTTP и HTTPS с одними правилами — один сайт, который отвечает на обоих портах.
 #[test]
-fn host_mapped_to_two_frontends_is_error_even_with_identical_routes() {
+fn twin_http_and_https_frontends_become_one_site() {
     let src = "frontend http\n\
                \x20   bind :80\n\
                \x20   mode http\n\
@@ -118,8 +122,13 @@ fn host_mapped_to_two_frontends_is_error_even_with_identical_routes() {
                backend app\n\
                \x20   mode http\n\
                \x20   server s1 10.0.0.1:8080\n";
-    let d = fail(src);
-    assert!(has_error(&d, 10, "a.example.com"), "{d:#?}");
+    let (cfg, _) = ok(src);
+    assert_eq!(hosts(&cfg), ["a.example.com"]);
+    let s = site(&cfg, "a.example.com");
+    assert!(matches!(s.tls, TlsMode::Manual { .. }) && s.http == HttpMode::Serve, "{s:?}");
+    // Правила разошлись: какое из двух имел в виду автор, решать не нам.
+    let d = fail(&src.replace("crt /etc/ssl/a.pem\n    mode http\n    acl h", "crt /etc/ssl/a.pem\n    mode http\n    http-request deny if { path /x }\n    acl h"));
+    assert!(d.iter().any(|x| x.message.contains("a.example.com уже обслуживается")), "{d:#?}");
 }
 
 #[test]

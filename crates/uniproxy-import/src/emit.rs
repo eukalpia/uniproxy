@@ -313,6 +313,13 @@ fn route(out: &mut String, r: &Route) {
     rule_list(out, "        ", "http_response", &r.http_response);
 }
 
+/// Блок сайта, как он выглядит в YAML.
+pub(crate) fn site_text(s: &Site) -> String {
+    let mut out = String::new();
+    site(&mut out, s);
+    out
+}
+
 fn site(out: &mut String, s: &Site) {
     let _ = writeln!(out, "  {}:", quote(&s.host));
     match &s.tls {

@@ -21,7 +21,7 @@ use self::tcp::tcp_frontend;
 use crate::extras::CacheDef;
 use crate::interp::{Ctx, Mode, Proxy};
 use std::collections::{HashMap, HashSet};
-use uniproxy_config::model::{Address, Site, TcpListener, UserlistDef};
+use uniproxy_config::model::{Address, Site, TcpListener, TlsMode, UserlistDef};
 
 /// Итог построения: адреса listener-ов, сайты и TCP-листенеры.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +72,16 @@ pub fn build(
                 }
                 for (site, line) in http_frontend(p, &backends, caches, &lists, cx) {
                     if let Some(first) = site_line.get(&site.host) {
+                        // Пара фронтендов HTTP и HTTPS с одинаковыми правилами — один сайт.
+                        let twin = sites.iter_mut().find(|s| s.host == site.host);
+                        if let Some(twin) = twin
+                            && same_but_tls(twin, &site)
+                        {
+                            if twin.tls == TlsMode::Off {
+                                twin.tls = site.tls;
+                            }
+                            continue;
+                        }
                         let msg = format!(
                             "хост {} уже обслуживается фронтендом на строке {first}: UniProxy держит один набор маршрутов на хост",
                             site.host
@@ -109,6 +119,12 @@ pub fn build(
         tcp,
         userlists,
     }
+}
+
+/// Отличаются ли сайты только TLS (и местом в исходном файле).
+fn same_but_tls(a: &Site, b: &Site) -> bool {
+    let text = |s: &Site| crate::emit::site_text(&Site { tls: TlsMode::Off, ..s.clone() });
+    (a.tls == TlsMode::Off || b.tls == TlsMode::Off || a.tls == b.tls) && text(a) == text(b)
 }
 
 fn addr_text(a: &Address) -> String {

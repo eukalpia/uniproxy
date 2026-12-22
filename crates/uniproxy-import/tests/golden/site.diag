@@ -12,7 +12,6 @@
 19	warning	timeout server переносится как полный таймаут запроса: приблизительно
 26	warning	пароль пользователя "bob" открытым текстом (insecure-password): хранить так небезопасно, лучше хеш
 43	warning	сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/example.pem: проверьте, что UniProxy принимает такой файл
-53	warning	default_backend web_pool: хосты, которых нет в правилах фронтенда, не обслуживаются: у UniProxy нет сайта по умолчанию
 57	warning	сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/api.pem: проверьте, что UniProxy принимает такой файл
 76	warning	UniProxy кеширует все GET и HEAD сайта, а не выбранные запросы: cache-use / cache-store заменены кешем сайта
 83	warning	timeout server переносится как полный таймаут запроса: приблизительно

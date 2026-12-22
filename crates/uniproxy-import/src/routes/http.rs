@@ -93,22 +93,16 @@ pub(super) fn http_frontend(
         );
         return Vec::new();
     }
-    let hosts = host_list(&alts);
-    if hosts.is_empty() {
-        cx.diags.error(
-            p.line,
-            "во фронтенде нет правил по имени хоста (acl с hdr(host) или use_backend if ...): UniProxy маршрутизирует по Host",
-        );
-        return Vec::new();
-    }
-
-    if let Some((name, line)) = &p.default_backend {
-        cx.diags.warn(
-            *line,
-            format!(
-                "default_backend {name}: хосты, которых нет в правилах фронтенда, не обслуживаются: у UniProxy нет сайта по умолчанию"
-            ),
-        );
+    let mut hosts = host_list(&alts);
+    if let Some(line) = any_host(&alts) {
+        if rate.is_some() && !hosts.is_empty() {
+            cx.diags.warn(
+                line,
+                "хосты, которых нет в правилах фронтенда, не обслуживаются: лимит частоты в UniProxy задаётся на сайт, а в HAProxy он один на все хосты",
+            );
+        } else {
+            hosts.push(("*".into(), line));
+        }
     }
 
     let headers_front = frontend_header_rules(p);
@@ -219,8 +213,13 @@ fn use_alternatives(p: &Proxy, alts: &mut Vec<Alt>, cx: &mut Ctx<'_>) {
 
 }
 
-fn host_list(alts: &[Alt]) -> Vec<(String, usize)> {
+/// Строка первого правила, которое подходит любому хосту (`default_backend`, `use_backend` без
+/// условия на хост): из него получается сайт `"*"`.
+fn any_host(alts: &[Alt]) -> Option<usize> {
+    alts.iter().find(|a| a.dnf.iter().any(|set| host_of(set).is_none())).map(|a| a.line)
+}
 
+fn host_list(alts: &[Alt]) -> Vec<(String, usize)> {
     // Хосты в порядке первого появления.
     let mut hosts: Vec<(String, usize)> = Vec::new();
     for alt in alts {

@@ -487,7 +487,7 @@ fn regex_acl_used_in_rule_is_error_but_unused_regex_acl_is_not() {
     assert!(!diags.iter().any(|x| x.severity == Severity::Error));
 }
 
-/// `default_backend` даёт последний маршрут каждому сайту и предупреждает о хостах вне правил.
+/// `default_backend` даёт последний маршрут каждому сайту (и сайт `"*"`: см. routing.rs).
 #[test]
 fn default_backend_adds_catch_all_route_after_host_rules() {
     let src = "frontend web\n\
