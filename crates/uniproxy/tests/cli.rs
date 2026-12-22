@@ -674,7 +674,7 @@ fn cpu_map_auto_pins_each_runtime_thread_to_its_cpu() {
         "cpu-map",
         &format!("run: {{ cpu_map: auto }}\nlisten: {{ http: \"127.0.0.1:{port}\" }}\nlog: {{ access: off }}\nsites:\n  a.test:\n    to: [\"{b}\"]\n    tls: off\n    health: off\n"),
     );
-    let mut child = Reap(Command::new(BIN).arg("-c").arg(&c).args(["--threads", "2", "--no-supervisor"]).stderr(Stdio::inherit()).spawn().unwrap());
+    let child = Reap(Command::new(BIN).arg("-c").arg(&c).args(["--threads", "2", "--no-supervisor"]).stderr(Stdio::inherit()).spawn().unwrap());
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
     let t = Instant::now();
     while get_body(addr).is_none() {

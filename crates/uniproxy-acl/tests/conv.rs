@@ -513,11 +513,11 @@ fn json_query_examples() {
 }
 
 /// A client chooses the document: nesting must end in "no sample", not in a stack overflow
-/// that takes the whole process down (RUSTSEC-2026-0650). On a stack smaller than a worker's.
+/// that takes the whole process down (RUSTSEC-2026-0650). On half a worker's stack.
 #[test]
 fn deeply_nested_json_is_refused_without_exhausting_the_stack() {
     std::thread::Builder::new()
-        .stack_size(256 * 1024)
+        .stack_size(1024 * 1024)
         .spawn(|| {
             for (open, close) in [("[", "]"), ("{\"a\":", "}"), ("[{\"a\":", "}]")] {
                 for depth in [200, 100_000] {

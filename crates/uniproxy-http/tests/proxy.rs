@@ -444,6 +444,7 @@ fn access_log_records_each_request_and_escapes_paths() {
     {
         let logger = uniproxy_log::Logger::start(uniproxy_log::Sink::File(path.clone()), uniproxy_log::LogOptions::default());
         let handle = logger.handle();
+        let written = path.clone();
         rt::block_on(async move {
             let b = backend(|_| ok("x"));
             let cfg = uniproxy_config::from_yaml(&format!("sites:\n{}", site("a.test", b.addr)), "t.yaml").unwrap();
@@ -462,6 +463,11 @@ fn access_log_records_each_request_and_escapes_paths() {
                 one(p, b"GET /a\"b%0a HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
             })
             .await;
+            // The line follows the response: let the proxy write the last one.
+            let t = std::time::Instant::now();
+            while std::fs::read_to_string(&written).is_ok_and(|s| s.lines().count() < 3) && t.elapsed().as_secs() < 5 {
+                rt::sleep(Duration::from_millis(5)).await;
+            }
         });
     } // logger dropped: flushed and joined
     let text = std::fs::read_to_string(&path).unwrap();
