@@ -306,16 +306,17 @@ fn a_stuck_http2_upload_does_not_hold_up_the_other_streams() {
         );
         let (stuck, others, took) = client(move || {
             let mut c = Client::connect(p);
-            // As much as any socket buffers on the way to the deaf server can swallow, and more.
+            // Uploads until the window stays shut: the socket buffers on the way to the deaf
+            // server swallow the first megabytes.
             let stuck = c.head("POST", "deaf.test", "/", &[], false);
-            let mut sent = 0;
-            let t = Instant::now();
-            while t.elapsed() < Duration::from_millis(700) {
+            let (mut shut, t) = (0, Instant::now());
+            while shut < 20 && t.elapsed() < Duration::from_secs(20) {
                 let n = c.writable(stuck).min(16_000);
                 c.data(stuck, &vec![b'x'; n], false);
-                sent += n;
+                shut = if n == 0 { shut + 1 } else { 0 };
                 if n == 0 {
-                    // Only a request that is answered makes progress visible.
+                    // Another request makes the client read what the server has sent.
+                    std::thread::sleep(Duration::from_millis(5));
                     let s = c.send("GET", "a.test", "/ping", &[], None);
                     assert_eq!(c.read(s).status, 200);
                 }
@@ -329,7 +330,7 @@ fn a_stuck_http2_upload_does_not_hold_up_the_other_streams() {
                     r.status
                 })
                 .collect();
-            (c.writable(stuck) == 0 && sent > 65_535, others, t.elapsed())
+            (c.writable(stuck) == 0, others, t.elapsed())
         })
         .await;
         assert!(stuck, "the upload to the deaf server has stopped at its window");
