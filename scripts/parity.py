@@ -530,6 +530,9 @@ def check_status(inv, status, tests):
         if st in ("replaced", "n/a") and not entry.get("note"):
             errors.append("%s:%d: %r needs a 'note' explaining the status" % (STATUS_NAME, line, key))
         ours = entry.get("ours", "")
+        for path in re.findall(r"(?:crates|scripts|docs|difftest)/[\w./-]+\.(?:rs|py|sh|md)", ours + " " + entry.get("note", "")):
+            if not os.path.exists(os.path.join(ROOT, path)):
+                errors.append("%s:%d: %r cites %s which does not exist" % (STATUS_NAME, line, key, path))
         for name in TEST_CITE_RE.findall(ours):
             if name not in tests:
                 errors.append("%s:%d: %r cites test %r which does not exist" % (STATUS_NAME, line, key, name))
