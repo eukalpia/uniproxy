@@ -215,6 +215,16 @@ pub fn tcp_for(addr: &SocketAddr) -> io::Result<Sock> {
     Ok(s)
 }
 
+/// A UDP socket that exchanges datagrams with `addr` only: the kernel drops what others send.
+/// Its port is new and picked by the system.
+pub fn udp_to(addr: &SocketAddr) -> io::Result<Sock> {
+    let any: SocketAddr = if addr.is_ipv4() { ([0u8; 4], 0).into() } else { ([0u16; 8], 0).into() };
+    let s = std::net::UdpSocket::bind(any)?; // the standard library makes it close-on-exec
+    s.connect(addr)?;
+    s.set_nonblocking(true)?;
+    Ok(Sock(s.into()))
+}
+
 /// Like [`tcp_for`], with the connection options applied before connect: keep-alive,
 /// linger, user timeout, `source` (bind) and TCP Fast Open.
 pub fn tcp_for_with(addr: &SocketAddr, opts: &StreamOpts) -> io::Result<Sock> {

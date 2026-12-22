@@ -12,7 +12,8 @@ use crate::driver::{Event, NOTIFY_KEY};
 use crate::sys::cvt;
 
 const NOTIFY_IDENT: libc::uintptr_t = 0;
-const MAX_EVENTS: usize = 1024;
+/// Taken in one go. With more of them, the first would wait until all the others are read.
+const MAX_EVENTS: usize = 128;
 
 struct Shared {
     kq: OwnedFd,
@@ -136,12 +137,14 @@ impl Poller {
             }
             if k.flags & libc::EV_ERROR != 0 {
                 // A failed registration: let the ops run and hit the real error.
-                events.push(Event { key, readable: true, writable: true });
+                events.push(Event { key, readable: true, writable: true, more: true });
                 continue;
             }
             let readable = k.filter == libc::EVFILT_READ;
             let writable = k.filter == libc::EVFILT_WRITE;
-            events.push(Event { key, readable, writable });
+            // Urgent data ends a read as well, and the filter does not tell about it: every read
+            // has to be followed by another.
+            events.push(Event { key, readable, writable, more: true });
         }
         Ok(())
     }

@@ -5,7 +5,7 @@
 //! later if profiles ask for it.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::BinaryHeap;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -14,44 +14,58 @@ use std::time::{Duration, Instant};
 
 use crate::exec::{try_with, with};
 
+/// The number of a slot, and how many timers that slot has had before.
+type TimerId = (u32, u32);
+
 #[derive(Default)]
 pub(crate) struct Timers {
-    heap: BinaryHeap<Reverse<(Instant, u64)>>,
-    live: HashMap<u64, Waker>,
-    next_id: u64,
+    heap: BinaryHeap<Reverse<(Instant, TimerId)>>,
+    slots: Vec<(u32, Option<Waker>)>,
+    free: Vec<u32>,
 }
 
 impl Timers {
-    fn insert(&mut self, deadline: Instant, waker: Waker) -> u64 {
-        let id = self.next_id;
-        self.next_id += 1;
+    fn insert(&mut self, deadline: Instant, waker: Waker) -> TimerId {
+        let i = self.free.pop().unwrap_or_else(|| {
+            self.slots.push((0, None));
+            (self.slots.len() - 1) as u32
+        });
+        let slot = &mut self.slots[i as usize];
+        slot.1 = Some(waker);
+        let id = (i, slot.0);
         self.heap.push(Reverse((deadline, id)));
-        self.live.insert(id, waker);
         id
     }
 
-    fn update_waker(&mut self, id: u64, waker: &Waker) {
-        if let Some(w) = self.live.get_mut(&id)
-            && !w.will_wake(waker)
-        {
-            *w = waker.clone();
-        }
+    /// Who waits for the timer; `None` if it has fired or has been removed.
+    fn waker(&mut self, (i, turn): TimerId) -> Option<&mut Waker> {
+        self.slots.get_mut(i as usize).filter(|s| s.0 == turn)?.1.as_mut()
     }
 
-    fn remove(&mut self, id: u64) {
-        self.live.remove(&id);
+    /// Ends the timer; returns who waited for it.
+    fn end(&mut self, (i, turn): TimerId) -> Option<Waker> {
+        let slot = self.slots.get_mut(i as usize).filter(|s| s.0 == turn)?;
+        let waker = slot.1.take()?;
+        slot.0 = slot.0.wrapping_add(1);
+        self.free.push(i);
+        Some(waker)
+    }
+
+    fn remove(&mut self, id: TimerId) {
+        self.end(id);
         // Keep the heap from growing without bound under heavy cancellation.
-        if self.heap.len() > 64 && self.heap.len() > 4 * self.live.len() {
-            let live = &self.live;
-            self.heap.retain(|Reverse((_, id))| live.contains_key(id));
+        let live = self.slots.len() - self.free.len();
+        if self.heap.len() > 64 && self.heap.len() > 4 * live {
+            let slots = &self.slots;
+            self.heap.retain(|Reverse((_, (i, turn)))| slots[*i as usize].0 == *turn);
         }
     }
 
     /// Earliest live deadline.
     pub(crate) fn next_deadline(&mut self) -> Option<Instant> {
-        while let Some(Reverse((d, id))) = self.heap.peek() {
-            if self.live.contains_key(id) {
-                return Some(*d);
+        while let Some(&Reverse((deadline, id))) = self.heap.peek() {
+            if self.waker(id).is_some() {
+                return Some(deadline);
             }
             self.heap.pop();
         }
@@ -61,15 +75,11 @@ impl Timers {
     /// Removes and returns the wakers of every timer due at `now`, earliest first.
     pub(crate) fn expire(&mut self, now: Instant) -> Vec<Waker> {
         let mut out = Vec::new();
-        while let Some(Reverse((d, id))) = self.heap.peek() {
-            if *d > now {
-                break;
-            }
-            let id = *id;
+        while let Some(&Reverse((deadline, id))) = self.heap.peek()
+            && deadline <= now
+        {
             self.heap.pop();
-            if let Some(w) = self.live.remove(&id) {
-                out.push(w);
-            }
+            out.extend(self.end(id));
         }
         out
     }
@@ -78,7 +88,7 @@ impl Timers {
 /// Future returned by [`sleep`] and [`sleep_until`].
 pub struct Sleep {
     deadline: Instant,
-    id: Option<u64>,
+    id: Option<TimerId>,
 }
 
 /// Completes after `d`.
@@ -94,21 +104,22 @@ pub fn sleep_until(deadline: Instant) -> Sleep {
 impl Future for Sleep {
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        if Instant::now() >= self.deadline {
-            if let Some(id) = self.id.take() {
-                with(|rt| rt.timers.borrow_mut().remove(id));
+        with(|rt| {
+            let mut timers = rt.timers.borrow_mut();
+            match self.id {
+                Some(id) => match timers.waker(id) {
+                    Some(w) => w.clone_from(cx.waker()),
+                    None => {
+                        self.id = None;
+                        return Poll::Ready(());
+                    }
+                },
+                // The loop's clock may be a little late, never early.
+                None if self.deadline <= rt.now.get() => return Poll::Ready(()),
+                None => self.id = Some(timers.insert(self.deadline, cx.waker().clone())),
             }
-            return Poll::Ready(());
-        }
-        let deadline = self.deadline;
-        match self.id {
-            Some(id) => with(|rt| rt.timers.borrow_mut().update_waker(id, cx.waker())),
-            None => {
-                let id = with(|rt| rt.timers.borrow_mut().insert(deadline, cx.waker().clone()));
-                self.id = Some(id);
-            }
-        }
-        Poll::Pending
+            Poll::Pending
+        })
     }
 }
 

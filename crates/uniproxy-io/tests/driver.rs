@@ -129,6 +129,102 @@ fn recv_returns_zero_on_eof() {
     assert!(matches!(one(&mut d, 2), Op::Recv(Ok(0), _)));
 }
 
+/// The read stops short of the room there is, and still it is not the end of what there is.
+#[test]
+fn the_end_that_came_with_the_data_is_not_missed() {
+    let mut d = Driver::new().unwrap();
+    let (s, mut client, _l) = pair(&mut d);
+    // Registered, and waiting for an event: the data and the end come in one.
+    d.recv(&s, pool().get(), 7);
+    d.poll(Some(Duration::ZERO), &mut Vec::new()).unwrap();
+    client.write_all(b"last").unwrap();
+    client.shutdown(std::net::Shutdown::Write).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(matches!(one(&mut d, 7), Op::Recv(Ok(4), _)));
+    d.recv(&s, pool().get(), 8);
+    assert!(matches!(one(&mut d, 8), Op::Recv(Ok(0), _)));
+}
+
+/// The kernel ends a read at urgent data, and says nothing more about what is behind it.
+#[test]
+fn what_follows_urgent_data_is_received() {
+    use std::os::fd::AsRawFd;
+    let mut d = Driver::new().unwrap();
+    let (s, mut client, _l) = pair(&mut d);
+    d.recv(&s, pool().get(), 7);
+    d.poll(Some(Duration::ZERO), &mut Vec::new()).unwrap();
+    client.write_all(b"ab").unwrap();
+    // SAFETY: one byte is read from a valid buffer.
+    let sent = unsafe { libc::send(client.as_raw_fd(), b"!".as_ptr().cast(), 1, libc::MSG_OOB) };
+    assert_eq!(sent, 1);
+    client.write_all(b"cd").unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let mut got = Vec::new();
+    let mut token = 7;
+    while got.len() < 4 {
+        let Op::Recv(Ok(n), b) = one(&mut d, token) else { panic!("recv failed") };
+        assert!(n > 0);
+        got.extend_from_slice(b.as_slice());
+        token += 1;
+        d.recv(&s, pool().get(), token);
+    }
+    assert_eq!(got, b"abcd");
+}
+
+#[test]
+fn a_socket_that_is_full_takes_nothing_at_once_and_the_rest_later() {
+    let mut d = Driver::new().unwrap();
+    let (s, mut client, _l) = pair(&mut d);
+    let (mut sent, mut token) = (0, 9);
+    // The peer's side may take more a moment later: full is when nothing moves for a while.
+    loop {
+        while let Some(r) = d.send_now(&s, &[b'x'; 64 * 1024]) {
+            sent += r.unwrap();
+            assert!(sent < 1 << 30, "the socket never fills up");
+        }
+        d.send(&s, Buf::from_vec(b".".to_vec()), token);
+        let mut out = Vec::new();
+        d.poll(Some(Duration::from_millis(50)), &mut out).unwrap();
+        if out.is_empty() {
+            break;
+        }
+        (sent, token) = (sent + 1, token + 1);
+    }
+    let reader = std::thread::spawn(move || {
+        let mut all = Vec::new();
+        client.read_to_end(&mut all).unwrap();
+        all
+    });
+    assert!(matches!(one(&mut d, token), Op::Send(Ok(1), _)));
+    d.deregister(&s);
+    drop(s);
+    let all = reader.join().unwrap();
+    assert_eq!((all.len(), all.last()), (sent + 1, Some(&b'.')));
+}
+
+/// The first connection with TCP fast open has no cookie yet: the data has to wait.
+#[cfg(target_os = "linux")]
+#[test]
+fn fast_open_without_a_cookie_sends_after_the_handshake() {
+    let mut d = Driver::new().unwrap();
+    let (l, a) = listener();
+    let s = sock::tcp_for_with(&a, &sock::StreamOpts { tfo: true, ..Default::default() }).unwrap();
+    d.connect(&s, a, 1);
+    assert!(matches!(one(&mut d, 1), Op::Connect(Ok(()))));
+    match d.send_now(&s, b"hi") {
+        Some(r) => assert_eq!(r.unwrap(), 2),
+        None => {
+            d.send(&s, Buf::from_vec(b"hi".to_vec()), 2);
+            assert!(matches!(one(&mut d, 2), Op::Send(Ok(2), _)));
+        }
+    }
+    d.accept(&l, 3);
+    let Op::Accept(Ok(mut taken)) = one(&mut d, 3) else { panic!("accept failed") };
+    let (peer, _) = taken.pop().unwrap();
+    d.recv(&peer, pool().get(), 4);
+    assert!(matches!(one(&mut d, 4), Op::Recv(Ok(2), b) if b.as_slice() == b"hi"));
+}
+
 #[test]
 fn send_reports_bytes_written() {
     let mut d = Driver::new().unwrap();
@@ -290,7 +386,7 @@ fn cancelled_recv_produces_no_completion_and_loses_no_data() {
     let mut d = Driver::new().unwrap();
     let (s, mut client, _l) = pair(&mut d);
     d.recv(&s, pool().get(), 7);
-    d.cancel(7);
+    d.cancel(&s, 7);
     client.write_all(b"data").unwrap();
     let mut out = Vec::new();
     d.poll(Some(Duration::from_millis(200)), &mut out).unwrap();
@@ -303,7 +399,8 @@ fn cancelled_recv_produces_no_completion_and_loses_no_data() {
 #[test]
 fn cancel_unknown_token_is_harmless() {
     let mut d = Driver::new().unwrap();
-    d.cancel(12345);
+    let (s, _client, _l) = pair(&mut d);
+    d.cancel(&s, 12345);
     let mut out = Vec::new();
     d.poll(Some(Duration::ZERO), &mut out).unwrap();
     assert!(out.is_empty());

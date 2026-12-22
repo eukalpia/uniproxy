@@ -17,7 +17,7 @@ use uniproxy_buf::Buf;
 use uniproxy_io::sock::{self, ListenOpts, StreamOpts};
 use uniproxy_io::{Op, Sock, Token};
 
-use crate::exec::{OpSlot, try_with, with};
+use crate::exec::{try_with, with};
 
 /// A socket registered with the current thread's driver; deregisters on drop.
 #[derive(Debug)]
@@ -51,6 +51,7 @@ impl Drop for Registered {
 enum Submit {
     Accept,
     Recv(Buf),
+    RecvDatagram(Buf),
     Send(Buf),
     Connect(SocketAddr),
 }
@@ -74,27 +75,26 @@ impl Future for OpFuture<'_> {
         let this = &mut *self;
         with(|rt| {
             if let Some(token) = this.token {
-                let mut ops = rt.ops.borrow_mut();
-                let slot = ops.get_mut(&token).expect("op slot");
-                if let Some(op) = slot.result.take() {
-                    ops.remove(&token);
-                    this.token = None;
-                    return Poll::Ready(op);
-                }
-                match &slot.waker {
-                    Some(w) if w.will_wake(cx.waker()) => {}
-                    _ => slot.waker = Some(cx.waker().clone()),
-                }
-                return Poll::Pending;
+                let Some(op) = rt.ops.borrow_mut().take(token, cx.waker()) else { return Poll::Pending };
+                this.token = None;
+                return Poll::Ready(op);
             }
-            let token = rt.token();
-            rt.ops.borrow_mut().insert(token, OpSlot { waker: Some(cx.waker().clone()), result: None });
-            let mut d = rt.driver.borrow_mut();
-            match this.submit.take().expect("polled after completion") {
-                Submit::Accept => d.accept(this.sock, token),
-                Submit::Recv(b) => d.recv(this.sock, b, token),
-                Submit::Send(b) => d.send(this.sock, b, token),
-                Submit::Connect(a) => d.connect(this.sock, a, token),
+            let mut driver = rt.driver.borrow_mut();
+            let submit = this.submit.take().expect("polled after completion");
+            if let Submit::Send(b) = &submit
+                && rt.may_go_on()
+                && let Some(r) = driver.send_now(this.sock, b.as_slice())
+            {
+                let Submit::Send(b) = submit else { unreachable!() };
+                return Poll::Ready(Op::Send(r, b));
+            }
+            let token = rt.ops.borrow_mut().begin(cx.waker().clone());
+            match submit {
+                Submit::Accept => driver.accept(this.sock, token),
+                Submit::Recv(b) => driver.recv(this.sock, b, token),
+                Submit::RecvDatagram(b) => driver.recv_datagram(this.sock, b, token),
+                Submit::Send(b) => driver.send(this.sock, b, token),
+                Submit::Connect(a) => driver.connect(this.sock, a, token),
             }
             this.token = Some(token);
             Poll::Pending
@@ -106,8 +106,8 @@ impl Drop for OpFuture<'_> {
     fn drop(&mut self) {
         if let Some(token) = self.token.take() {
             try_with(|rt| {
-                rt.driver.borrow_mut().cancel(token);
-                rt.ops.borrow_mut().remove(&token);
+                rt.driver.borrow_mut().cancel(self.sock, token);
+                rt.ops.borrow_mut().give_up(token);
             });
         }
     }
@@ -245,6 +245,39 @@ impl TcpStream {
     /// Detaches the socket from this thread's driver, e.g. to hand it to another thread.
     pub fn into_sock(self) -> Sock {
         self.sock.take()
+    }
+}
+
+/// A UDP socket on the current thread that talks to one address.
+#[derive(Debug)]
+pub struct UdpSocket {
+    sock: Registered,
+}
+
+impl UdpSocket {
+    /// A socket with a port of its own; only datagrams from `addr` arrive on it.
+    pub fn connect(addr: SocketAddr) -> io::Result<UdpSocket> {
+        Ok(UdpSocket { sock: Registered::new(sock::udp_to(&addr)?) })
+    }
+
+    /// Sends `buf.as_slice()` as one datagram.
+    pub async fn send(&self, buf: Buf) -> (io::Result<usize>, Buf) {
+        match OpFuture::new(self.sock.get(), Submit::Send(buf)).await {
+            Op::Send(r, b) => (r, b),
+            _ => unreachable!("send produced another op"),
+        }
+    }
+
+    /// Receives one datagram into `buf`'s spare space. What does not fit is lost.
+    pub async fn recv(&self, buf: Buf) -> (io::Result<usize>, Buf) {
+        match OpFuture::new(self.sock.get(), Submit::RecvDatagram(buf)).await {
+            Op::Recv(r, b) => (r, b),
+            _ => unreachable!("recv produced another op"),
+        }
+    }
+
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        sock::local_addr(self.sock.get())
     }
 }
 

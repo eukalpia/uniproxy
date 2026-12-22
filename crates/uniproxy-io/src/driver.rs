@@ -6,15 +6,16 @@
 //! - every socket is registered once, edge-triggered, for both directions;
 //! - each fd slot remembers whether it is believed readable / writable and holds at most
 //!   one pending read-side op (accept / recv) and one write-side op (send / connect);
-//! - syscalls run only inside `poll()`, never at submission. So a [`Driver::cancel`] that
-//!   happens before the next `poll()` is lossless: no bytes were read on behalf of an
-//!   operation nobody will see.
+//! - nothing is read outside `poll()`. So a [`Driver::cancel`] that happens before the next
+//!   `poll()` is lossless: no bytes were read on behalf of an operation nobody will see;
+//! - what can be sent is sent at once ([`Driver::send_now`]): an answer does not wait until
+//!   everything else that arrived has been read;
+//! - a stream that gave less than there was room for is empty: it is read again after the next
+//!   event, without a system call only to learn that there is nothing.
 //!
 //! Stale events after fd reuse are filtered by a per-slot generation number carried in
 //! the event key (the same trick HAProxy uses in its pollers).
 
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
 use std::io;
 use std::net::SocketAddr;
 use std::os::fd::{AsRawFd, RawFd};
@@ -67,6 +68,9 @@ pub(crate) struct Event {
     pub key: u64,
     pub readable: bool,
     pub writable: bool,
+    /// The end of the stream, an error or urgent data is there: a short read does not mean that
+    /// there is nothing more, and no other event will tell.
+    pub more: bool,
 }
 
 /// Event key reserved for the cross-thread notifier.
@@ -78,24 +82,15 @@ fn key(fd: RawFd, gen_: u32) -> u64 {
 
 enum ReadOp {
     Accept(Token),
-    Recv(Token, Buf),
+    Recv { token: Token, buf: Buf, stream: bool },
 }
 
 enum WriteOp {
     Send(Token, Buf),
-    Connect(Token, ConnectState),
+    /// Under way: over when the socket becomes writable.
+    Connect(Token),
 }
 
-enum ConnectState {
-    Start(SocketAddr),
-    InProgress,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Dir {
-    Read,
-    Write,
-}
 
 #[derive(Default)]
 struct FdState {
@@ -103,34 +98,18 @@ struct FdState {
     registered: bool,
     readable: bool,
     writable: bool,
+    /// See [`Event::more`].
+    more: bool,
     dirty: bool,
     read: Option<ReadOp>,
     write: Option<WriteOp>,
-}
-
-/// Tokens are unique counters, so hashing them is pointless.
-#[derive(Default)]
-struct IdHasher(u64);
-
-impl Hasher for IdHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = self.0.rotate_left(8) ^ u64::from(b);
-        }
-    }
-    fn write_u64(&mut self, v: u64) {
-        self.0 = v;
-    }
 }
 
 /// One per thread. Not `Send`: the fds it tracks belong to its thread.
 pub struct Driver {
     poller: Poller,
     fds: Vec<FdState>,
-    tokens: HashMap<Token, (RawFd, Dir), BuildHasherDefault<IdHasher>>,
+    /// Sockets with an operation that may run without waiting for an event.
     dirty: Vec<RawFd>,
     events: Vec<Event>,
     ready: Vec<Completion>,
@@ -142,9 +121,8 @@ impl Driver {
         Ok(Driver {
             poller: Poller::new()?,
             fds: Vec::new(),
-            tokens: HashMap::default(),
             dirty: Vec::new(),
-            events: Vec::with_capacity(1024),
+            events: Vec::new(),
             ready: Vec::new(),
             _not_send: std::marker::PhantomData,
         })
@@ -158,40 +136,63 @@ impl Driver {
     /// Accepts the connections that wait on `listener`, or the next one. The accepted sockets
     /// are non-blocking, close-on-exec, with `TCP_NODELAY`.
     pub fn accept(&mut self, listener: &Sock, token: Token) {
-        self.submit_read(listener.as_raw_fd(), ReadOp::Accept(token), token);
+        self.submit_read(listener.as_raw_fd(), ReadOp::Accept(token));
     }
 
-    /// Receives into `buf.spare_mut()`.
+    /// Receives from a stream into `buf.spare_mut()`.
     pub fn recv(&mut self, s: &Sock, buf: Buf, token: Token) {
-        self.submit_read(s.as_raw_fd(), ReadOp::Recv(token, buf), token);
+        self.submit_read(s.as_raw_fd(), ReadOp::Recv { token, buf, stream: true });
+    }
+
+    /// Receives one datagram into `buf.spare_mut()`.
+    pub fn recv_datagram(&mut self, s: &Sock, buf: Buf, token: Token) {
+        self.submit_read(s.as_raw_fd(), ReadOp::Recv { token, buf, stream: false });
     }
 
     /// Sends `buf.as_slice()`; may write only part of it.
     pub fn send(&mut self, s: &Sock, buf: Buf, token: Token) {
-        self.submit_write(s.as_raw_fd(), WriteOp::Send(token, buf), token);
+        self.submit_write(s.as_raw_fd(), WriteOp::Send(token, buf));
+    }
+
+    /// Sends `data`, or a part of it, at once. `None`: the socket does not take anything now;
+    /// [`Driver::send`] waits until it does.
+    pub fn send_now(&mut self, s: &Sock, data: &[u8]) -> Option<io::Result<usize>> {
+        let fd = s.as_raw_fd();
+        let st = self.registered(fd);
+        debug_assert!(st.write.is_none(), "second write-side op on fd {fd}");
+        if !st.writable {
+            return None;
+        }
+        let (r, writable) = send(fd, data);
+        st.writable = writable;
+        r.transpose()
     }
 
     /// Connects `s` (from [`sock::tcp_for`]) to `addr`.
     pub fn connect(&mut self, s: &Sock, addr: SocketAddr, token: Token) {
-        self.submit_write(s.as_raw_fd(), WriteOp::Connect(token, ConnectState::Start(addr)), token);
+        let fd = s.as_raw_fd();
+        self.registered(fd);
+        let (storage, len) = sys::sockaddr_from(&addr);
+        // SAFETY: `storage` holds a valid sockaddr of `len` bytes.
+        let r = cvt(unsafe { libc::connect(fd, &storage as *const _ as *const libc::sockaddr, len) });
+        match r {
+            Err(e) if e.raw_os_error() == Some(libc::EINPROGRESS) || e.kind() == io::ErrorKind::Interrupted => {
+                self.fds[fd as usize].writable = false;
+                self.submit_write(fd, WriteOp::Connect(token));
+            }
+            r => self.ready.push(Completion { token, op: Op::Connect(r.map(drop)) }),
+        }
     }
 
-    /// Drops the pending operation for `token`, if any. Its buffer is freed and no
+    /// Drops the pending operation `token` of `s`, if any. Its buffer is freed and no
     /// completion is produced. Unknown or finished tokens are ignored.
-    pub fn cancel(&mut self, token: Token) {
-        let Some((fd, dir)) = self.tokens.remove(&token) else { return };
-        let st = &mut self.fds[fd as usize];
-        match dir {
-            Dir::Read => {
-                if st.read.as_ref().is_some_and(|op| read_token(op) == token) {
-                    st.read = None;
-                }
-            }
-            Dir::Write => {
-                if st.write.as_ref().is_some_and(|op| write_token(op) == token) {
-                    st.write = None;
-                }
-            }
+    pub fn cancel(&mut self, s: &Sock, token: Token) {
+        let Some(st) = self.fds.get_mut(s.as_raw_fd() as usize) else { return };
+        if st.read.as_ref().is_some_and(|op| read_token(op) == token) {
+            st.read = None;
+        }
+        if st.write.as_ref().is_some_and(|op| write_token(op) == token) {
+            st.write = None;
         }
     }
 
@@ -200,12 +201,8 @@ impl Driver {
     pub fn deregister(&mut self, s: &Sock) {
         let fd = s.as_raw_fd();
         let Some(st) = self.fds.get_mut(fd as usize) else { return };
-        if let Some(op) = st.read.take() {
-            self.tokens.remove(&read_token(&op));
-        }
-        if let Some(op) = st.write.take() {
-            self.tokens.remove(&write_token(&op));
-        }
+        st.read = None;
+        st.write = None;
         if st.registered {
             // Errors here only mean the kernel already forgot the fd.
             let _ = self.poller.deregister(fd);
@@ -214,6 +211,7 @@ impl Driver {
         st.registered = false;
         st.readable = false;
         st.writable = false;
+        st.more = false;
     }
 
     /// Runs ready operations, waits up to `timeout` (`None` = forever) for events, and
@@ -244,6 +242,7 @@ impl Driver {
             }
             st.readable |= ev.readable;
             st.writable |= ev.writable;
+            st.more |= ev.more;
             self.run_ops(fd);
         }
         self.events = events;
@@ -252,48 +251,49 @@ impl Driver {
         Ok(())
     }
 
-    fn slot(&mut self, fd: RawFd) -> &mut FdState {
+    /// The slot of `fd`, which the poller knows from now on.
+    fn registered(&mut self, fd: RawFd) -> &mut FdState {
         let i = fd as usize;
         if i >= self.fds.len() {
             self.fds.resize_with(i + 1, FdState::default);
         }
-        &mut self.fds[i]
-    }
-
-    fn prepare(&mut self, fd: RawFd) {
-        let st = self.slot(fd);
+        let st = &mut self.fds[i];
         if !st.registered {
-            let k = key(fd, st.gen_);
             st.registered = true;
             // Optimistic: try the syscall first; EAGAIN will clear the flag.
             st.readable = true;
             st.writable = true;
-            if let Err(e) = self.poller.register(fd, k) {
+            if let Err(e) = self.poller.register(fd, key(fd, st.gen_)) {
                 // Leave it to the operation itself to surface a meaningful error.
                 debug_assert!(false, "register fd {fd}: {e}");
             }
         }
-        let st = &mut self.fds[fd as usize];
-        if !st.dirty {
-            st.dirty = true;
-            self.dirty.push(fd);
+        st
+    }
+
+    fn submit_read(&mut self, fd: RawFd, op: ReadOp) {
+        let st = self.registered(fd);
+        debug_assert!(st.read.is_none(), "second read-side op on fd {fd}");
+        st.read = Some(op);
+        if st.readable {
+            self.run_soon(fd);
         }
     }
 
-    fn submit_read(&mut self, fd: RawFd, op: ReadOp, token: Token) {
-        self.prepare(fd);
-        let st = &mut self.fds[fd as usize];
-        debug_assert!(st.read.is_none(), "second read-side op on fd {fd}");
-        st.read = Some(op);
-        self.tokens.insert(token, (fd, Dir::Read));
-    }
-
-    fn submit_write(&mut self, fd: RawFd, op: WriteOp, token: Token) {
-        self.prepare(fd);
-        let st = &mut self.fds[fd as usize];
+    fn submit_write(&mut self, fd: RawFd, op: WriteOp) {
+        let st = self.registered(fd);
         debug_assert!(st.write.is_none(), "second write-side op on fd {fd}");
         st.write = Some(op);
-        self.tokens.insert(token, (fd, Dir::Write));
+        if st.writable {
+            self.run_soon(fd);
+        }
+    }
+
+    /// The operations of `fd` run with the next `poll`, before it waits.
+    fn run_soon(&mut self, fd: RawFd) {
+        if !std::mem::replace(&mut self.fds[fd as usize].dirty, true) {
+            self.dirty.push(fd);
+        }
     }
 
     fn run_ops(&mut self, fd: RawFd) {
@@ -302,30 +302,27 @@ impl Driver {
             && let Some(op) = st.read.take()
         {
             match do_read(fd, op) {
-                Step::Done(c) => {
-                    self.tokens.remove(&c.token);
-                    self.ready.push(c);
+                Step::Done(done, ready) => {
+                    st.readable = ready || st.more;
+                    self.ready.push(done);
                 }
-                Step::Again { op, ready } => {
-                    let st = &mut self.fds[fd as usize];
+                Step::Again(op) => {
+                    st.readable = false;
                     st.read = Some(op);
-                    st.readable = ready;
                 }
             }
         }
-        let st = &mut self.fds[fd as usize];
         if st.writable
             && let Some(op) = st.write.take()
         {
             match do_write(fd, op) {
-                Step::Done(c) => {
-                    self.tokens.remove(&c.token);
-                    self.ready.push(c);
-                }
-                Step::Again { op, ready } => {
-                    let st = &mut self.fds[fd as usize];
-                    st.write = Some(op);
+                Step::Done(done, ready) => {
                     st.writable = ready;
+                    self.ready.push(done);
+                }
+                Step::Again(op) => {
+                    st.writable = false;
+                    st.write = Some(op);
                 }
             }
         }
@@ -334,26 +331,27 @@ impl Driver {
 
 impl std::fmt::Debug for Driver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Driver").field("pending", &self.tokens.len()).finish()
+        f.debug_struct("Driver").field("fds", &self.fds.len()).finish()
     }
 }
 
 fn read_token(op: &ReadOp) -> Token {
     match op {
-        ReadOp::Accept(t) | ReadOp::Recv(t, _) => *t,
+        ReadOp::Accept(t) | ReadOp::Recv { token: t, .. } => *t,
     }
 }
 
 fn write_token(op: &WriteOp) -> Token {
     match op {
-        WriteOp::Send(t, _) | WriteOp::Connect(t, _) => *t,
+        WriteOp::Send(t, _) | WriteOp::Connect(t) => *t,
     }
 }
 
 enum Step<O> {
-    Done(Completion),
-    /// Not finished; `ready` is the new readiness belief for that direction.
-    Again { op: O, ready: bool },
+    /// Finished, and whether the socket is believed ready for another one.
+    Done(Completion, bool),
+    /// The socket is not ready.
+    Again(O),
 }
 
 fn would_block(e: &io::Error) -> bool {
@@ -371,35 +369,29 @@ fn do_read(fd: RawFd, op: ReadOp) -> Step<ReadOp> {
                     Err(e) if is_transient_accept(&e) => {}
                     // An error comes back with the next accept, if it stays.
                     Err(_) if !taken.is_empty() => break,
-                    Err(e) if would_block(&e) => return Step::Again { op: ReadOp::Accept(token), ready: false },
-                    Err(e) => return Step::Done(Completion { token, op: Op::Accept(Err(e)) }),
+                    Err(e) if would_block(&e) => return Step::Again(ReadOp::Accept(token)),
+                    Err(e) => return Step::Done(Completion { token, op: Op::Accept(Err(e)) }, true),
                 }
             }
-            Step::Done(Completion { token, op: Op::Accept(Ok(taken)) })
+            Step::Done(Completion { token, op: Op::Accept(Ok(taken)) }, true)
         }
-        ReadOp::Recv(token, mut buf) => {
+        ReadOp::Recv { token, mut buf, stream } => {
             let spare = buf.spare_mut();
-            if spare.is_empty() {
+            let room = spare.len();
+            if room == 0 {
                 let e = io::Error::new(io::ErrorKind::InvalidInput, "recv into a full buffer");
-                return Step::Done(Completion { token, op: Op::Recv(Err(e), buf) });
+                return Step::Done(Completion { token, op: Op::Recv(Err(e), buf) }, true);
             }
-            // Readiness stays set after a short read on purpose: clearing it would save one
-            // EAGAIN syscall, but if the FIN arrived together with the data its edge is
-            // already consumed and the next recv would wait forever. Revisit with RDHUP
-            // tracking when we optimize (tokio has the same trade-off).
-            loop {
-                let spare = buf.spare_mut();
-                // SAFETY: `spare` is a valid writable region of `spare.len()` bytes.
-                let r = cvt_size(unsafe { libc::recv(fd, spare.as_mut_ptr().cast(), spare.len(), 0) });
-                match r {
-                    Ok(n) => {
-                        buf.commit(n);
-                        return Step::Done(Completion { token, op: Op::Recv(Ok(n), buf) });
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(e) if would_block(&e) => return Step::Again { op: ReadOp::Recv(token, buf), ready: false },
-                    Err(e) => return Step::Done(Completion { token, op: Op::Recv(Err(e), buf) }),
+            // SAFETY: `spare` is a valid writable region of `room` bytes.
+            let r = uninterrupted(|| unsafe { libc::recv(fd, spare.as_mut_ptr().cast(), room, 0) });
+            match r {
+                Ok(n) => {
+                    buf.commit(n);
+                    let drained = stream && 0 < n && n < room;
+                    Step::Done(Completion { token, op: Op::Recv(Ok(n), buf) }, !drained)
                 }
+                Err(e) if would_block(&e) => Step::Again(ReadOp::Recv { token, buf, stream }),
+                Err(e) => Step::Done(Completion { token, op: Op::Recv(Err(e), buf) }, true),
             }
         }
     }
@@ -408,45 +400,45 @@ fn do_read(fd: RawFd, op: ReadOp) -> Step<ReadOp> {
 fn do_write(fd: RawFd, op: WriteOp) -> Step<WriteOp> {
     match op {
         WriteOp::Send(token, buf) => {
-            let data = buf.as_slice();
-            if data.is_empty() {
-                return Step::Done(Completion { token, op: Op::Send(Ok(0), buf) });
-            }
-            loop {
-                let data = buf.as_slice();
-                // SAFETY: `data` is a valid readable region of `data.len()` bytes.
-                let r = cvt_size(unsafe { libc::send(fd, data.as_ptr().cast(), data.len(), SEND_FLAGS) });
-                match r {
-                    Ok(n) => return Step::Done(Completion { token, op: Op::Send(Ok(n), buf) }),
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(e) if would_block(&e) => return Step::Again { op: WriteOp::Send(token, buf), ready: false },
-                    Err(e) => return Step::Done(Completion { token, op: Op::Send(Err(e), buf) }),
-                }
+            let (r, writable) = send(fd, buf.as_slice());
+            match r.transpose() {
+                Some(r) => Step::Done(Completion { token, op: Op::Send(r, buf) }, writable),
+                None => Step::Again(WriteOp::Send(token, buf)),
             }
         }
-        WriteOp::Connect(token, ConnectState::Start(addr)) => {
-            let (storage, len) = sys::sockaddr_from(&addr);
-            // SAFETY: `storage` holds a valid sockaddr of `len` bytes.
-            let r = cvt(unsafe { libc::connect(fd, &storage as *const _ as *const libc::sockaddr, len) });
-            match r {
-                Ok(_) => Step::Done(Completion { token, op: Op::Connect(Ok(())) }),
-                Err(e)
-                    if e.raw_os_error() == Some(libc::EINPROGRESS)
-                        || e.kind() == io::ErrorKind::Interrupted =>
-                {
-                    // Wait for the writability edge, then read SO_ERROR.
-                    Step::Again { op: WriteOp::Connect(token, ConnectState::InProgress), ready: false }
-                }
-                Err(e) => Step::Done(Completion { token, op: Op::Connect(Err(e)) }),
-            }
-        }
-        WriteOp::Connect(token, ConnectState::InProgress) => {
+        WriteOp::Connect(token) => {
             let r = match sys::getsockopt_int(fd, libc::SOL_SOCKET, libc::SO_ERROR) {
                 Ok(0) => Ok(()),
                 Ok(errno) => Err(io::Error::from_raw_os_error(errno)),
                 Err(e) => Err(e),
             };
-            Step::Done(Completion { token, op: Op::Connect(r) })
+            Step::Done(Completion { token, op: Op::Connect(r) }, true)
+        }
+    }
+}
+
+/// Sends `data` or a part of it: how much, `None` if nothing can be sent now; and whether the
+/// socket takes more.
+fn send(fd: RawFd, data: &[u8]) -> (io::Result<Option<usize>>, bool) {
+    if data.is_empty() {
+        return (Ok(Some(0)), true);
+    }
+    // SAFETY: `data` is a valid readable region of `data.len()` bytes.
+    match uninterrupted(|| unsafe { libc::send(fd, data.as_ptr().cast(), data.len(), SEND_FLAGS) }) {
+        Ok(n) => (Ok(Some(n)), n == data.len()),
+        // In progress: TCP fast open without a cookie from this server yet. The connection is
+        // being opened, and the data goes after that.
+        Err(e) if would_block(&e) || e.raw_os_error() == Some(libc::EINPROGRESS) => (Ok(None), false),
+        Err(e) => (Err(e), true),
+    }
+}
+
+/// The result of a system call, made again if a signal interrupts it.
+fn uninterrupted(mut call: impl FnMut() -> libc::ssize_t) -> io::Result<usize> {
+    loop {
+        match cvt_size(call()) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            r => return r,
         }
     }
 }

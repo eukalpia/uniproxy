@@ -10,7 +10,8 @@ use std::time::Duration;
 use crate::driver::{Event, NOTIFY_KEY};
 use crate::sys::cvt;
 
-const MAX_EVENTS: usize = 1024;
+/// Taken in one go. With more of them, the first would wait until all the others are read.
+const MAX_EVENTS: usize = 128;
 
 struct Shared {
     efd: OwnedFd,
@@ -53,7 +54,7 @@ impl Poller {
     }
 
     pub(crate) fn register(&mut self, fd: RawFd, key: u64) -> io::Result<()> {
-        let ev = libc::EPOLLIN | libc::EPOLLOUT | libc::EPOLLRDHUP | libc::EPOLLET;
+        let ev = libc::EPOLLIN | libc::EPOLLPRI | libc::EPOLLOUT | libc::EPOLLRDHUP | libc::EPOLLET;
         ctl(self.ep.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, ev as u32, key)
     }
 
@@ -91,9 +92,10 @@ impl Poller {
                 continue;
             }
             let err = e & (libc::EPOLLERR | libc::EPOLLHUP) != 0;
-            let readable = err || e & (libc::EPOLLIN | libc::EPOLLRDHUP) != 0;
+            let more = err || e & (libc::EPOLLRDHUP | libc::EPOLLPRI) != 0;
+            let readable = more || e & libc::EPOLLIN != 0;
             let writable = err || e & libc::EPOLLOUT != 0;
-            events.push(Event { key, readable, writable });
+            events.push(Event { key, readable, writable, more });
         }
         Ok(())
     }

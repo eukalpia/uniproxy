@@ -1,7 +1,7 @@
 //! Per-thread executor: tasks, wakers, the event loop in `block_on`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -11,13 +11,18 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::BufPool;
-use uniproxy_io::{Completion, Driver, Notifier, Op, Token};
+use uniproxy_io::{Completion, Driver, Notifier};
 
+use crate::ops::Ops;
 use crate::time::Timers;
 
 /// Tasks run per loop iteration before the driver is polled again, so a burst of
 /// runnable tasks cannot starve I/O (HAProxy's `tune.runqueue-depth` idea).
 const BUDGET: usize = 256;
+
+/// Operations that a task may do at once each time it runs. After these it waits its turn, so
+/// that a peer that takes everything as fast as it is sent does not hold up the others.
+const AT_ONCE: u32 = 32;
 
 /// Buffers handed out by [`buf_pool`].
 const BUF_SIZE: usize = 16 * 1024;
@@ -92,15 +97,11 @@ impl Remote {
     }
 }
 
-pub(crate) struct OpSlot {
-    pub waker: Option<Waker>,
-    pub result: Option<Op>,
-}
-
 pub(crate) struct Inner {
     pub driver: RefCell<Driver>,
-    pub ops: RefCell<HashMap<Token, OpSlot>>,
-    next_token: Cell<Token>,
+    pub ops: RefCell<Ops>,
+    /// What is left of [`AT_ONCE`] to the task that runs.
+    at_once: Cell<u32>,
     pub timers: RefCell<Timers>,
     pub now: Cell<Instant>,
     pub pool: BufPool,
@@ -112,10 +113,11 @@ pub(crate) struct Inner {
 }
 
 impl Inner {
-    pub fn token(&self) -> Token {
-        let t = self.next_token.get();
-        self.next_token.set(t + 1);
-        t
+    /// Whether the task that runs may do one more operation at once.
+    pub fn may_go_on(&self) -> bool {
+        let left = self.at_once.get();
+        self.at_once.set(left.saturating_sub(1));
+        left > 0
     }
 }
 
@@ -297,6 +299,7 @@ fn run_task(cx: &Inner, id: TaskId) {
             }
         }
     };
+    cx.at_once.set(AT_ONCE);
     // A panic in one task (a bug while handling one request) must not take down the
     // thread and every other connection on it: the task is dropped and the loop goes on.
     let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -333,8 +336,8 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
     });
     let inner = Rc::new(Inner {
         driver: RefCell::new(driver),
-        ops: RefCell::new(HashMap::new()),
-        next_token: Cell::new(1),
+        ops: RefCell::default(),
+        at_once: Cell::new(AT_ONCE),
         timers: RefCell::new(Timers::default()),
         now: Cell::new(Instant::now()),
         pool: BufPool::new(BUF_SIZE, BUF_CACHE),
@@ -357,6 +360,7 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
     let mut main = std::pin::pin!(f);
     let mut completions: Vec<Completion> = Vec::new();
     loop {
+        inner.at_once.set(AT_ONCE);
         if inner.main_woken.replace(false)
             && let Poll::Ready(v) = main.as_mut().poll(&mut Context::from_waker(&main_waker))
         {
@@ -403,16 +407,7 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
 
 fn dispatch(cx: &Inner, completions: &mut Vec<Completion>) {
     for c in completions.drain(..) {
-        let waker = {
-            let mut ops = cx.ops.borrow_mut();
-            match ops.get_mut(&c.token) {
-                Some(slot) => {
-                    slot.result = Some(c.op);
-                    slot.waker.take()
-                }
-                None => None, // the op's future was dropped: drop the result
-            }
-        };
+        let waker = cx.ops.borrow_mut().finish(c.token, c.op);
         if let Some(w) = waker {
             w.wake();
         }

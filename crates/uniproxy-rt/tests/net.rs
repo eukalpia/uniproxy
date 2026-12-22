@@ -303,3 +303,46 @@ fn a_panicking_task_is_isolated_and_the_runtime_keeps_serving() {
         assert!(rt::panicked_tasks() >= 1);
     });
 }
+
+#[test]
+fn datagrams_come_one_by_one_and_only_from_the_peer() {
+    rt::block_on(async {
+        let server = std::net::UdpSocket::bind(local()).unwrap();
+        let s = rt::UdpSocket::connect(server.local_addr().unwrap()).unwrap();
+        s.send(Buf::from_vec(b"question".to_vec())).await.0.unwrap();
+        let mut got = [0u8; 64];
+        let (n, from) = server.recv_from(&mut got).unwrap();
+        assert_eq!((&got[..n], from), (&b"question"[..], s.local_addr().unwrap()));
+
+        let stranger = std::net::UdpSocket::bind(local()).unwrap();
+        stranger.send_to(b"forged", from).unwrap();
+        for part in [&b"one"[..], b"", b"three"] {
+            server.send_to(part, from).unwrap();
+        }
+        for part in [&b"one"[..], b"", b"three"] {
+            let (r, b) = rt::timeout(Duration::from_secs(5), s.recv(rt::buf_pool().get())).await.unwrap();
+            assert_eq!((r.unwrap(), b.as_slice()), (part.len(), part));
+        }
+    });
+}
+
+/// Datagrams to a socket nobody reads are taken as fast as they are sent.
+#[test]
+fn a_task_that_can_always_send_lets_the_others_run() {
+    let sink = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let to = sink.local_addr().unwrap();
+    rt::block_on(async move {
+        let sent = Rc::new(Cell::new(0));
+        let counter = sent.clone();
+        rt::spawn(async move {
+            let s = rt::UdpSocket::connect(to).unwrap();
+            let mut buf = Buf::from_vec(b"x".to_vec());
+            loop {
+                buf = s.send(buf).await.1;
+                counter.set(counter.get() + 1);
+            }
+        });
+        rt::sleep(Duration::from_millis(1)).await;
+        assert!(sent.get() > 0);
+    });
+}
