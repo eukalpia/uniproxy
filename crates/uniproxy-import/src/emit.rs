@@ -396,18 +396,19 @@ fn tcp(out: &mut String, l: &TcpListener) {
 
 /// Полный YAML без шапки. Шапку с предупреждениями добавляет вызывающий код.
 pub fn render(
-    http: &Address,
-    https: &Address,
+    http: &Option<Address>,
+    https: &Option<Address>,
     sites: &[Site],
     tcps: &[TcpListener],
     userlists: &[UserlistDef],
 ) -> String {
+    let web = |a: &Option<Address>| a.as_ref().map_or_else(|| "off".to_string(), |a| quote(&addr(a)));
     let mut out = String::new();
     let _ = writeln!(
         out,
         "listen: {{http: {}, https: {}}}",
-        quote(&addr(http)),
-        quote(&addr(https))
+        web(http),
+        web(https)
     );
     if !sites.is_empty() {
         let _ = writeln!(out, "sites:");

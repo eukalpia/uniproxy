@@ -37,8 +37,7 @@ use crate::syntax::{Entry, Kind, Node};
 
 use self::errors_pages::decode_http_errors;
 use self::global::{decode_api, decode_limits, decode_run, decode_trusted_proxies};
-use self::listen::{Listener, check_listener_conflicts, decode_listen, default_http, default_https};
-use self::listen_opts::ListenSockets;
+use self::listen::{ListenBlock, Listener, check_listener_conflicts, decode_listen, match_sites};
 use self::log::{DEFAULT_LOG_TAG, decode_log};
 use self::site::decode_sites;
 use self::stick::decode_stick_tables;
@@ -54,7 +53,9 @@ const ROOT_KEYS: &[&str] =
 pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     let entries = fields(d, root, ROOT_KEYS)?;
 
-    let (listen_pos, http, https, admin, sockets) = decode_listen_block(d, root, entries);
+    let listen_entry = get(entries, "listen");
+    let listen_pos = listen_entry.map_or(root.pos, |e| e.value.pos);
+    let listen = listen_entry.map_or_else(ListenBlock::default, |e| decode_listen(d, &e.value));
     let (tls, log, limits) = decode_global_blocks(d, entries);
 
     let trusted_proxies = match get(entries, "trusted_proxies") {
@@ -62,7 +63,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         None => Some(Vec::new()),
     };
     let sites_entry = get(entries, "sites");
-    let sites = match sites_entry {
+    let mut sites = match sites_entry {
         Some(e) => decode_sites(d, &e.value),
         None => Vec::new(),
     };
@@ -88,7 +89,8 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         None => Vec::new(),
     };
 
-    check_listeners(d, listen_pos, &http, &https, &admin, &tcp);
+    match_sites(d, &listen, sites_entry, &mut sites);
+    check_listeners(d, listen_pos, &listen, &sites, &tcp);
     check_not_empty(d, root, sites_entry, tcp_entry);
 
     let http_errors = match get(entries, "http_errors") {
@@ -97,16 +99,15 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     };
     check_errorfiles(d, root, &sites, &http_errors);
     let (tls, log, limits) = (tls?, log?, limits?);
-    let (http, https) = (http?, https?);
     Some(Config {
         http_errors,
         listen: Listen {
-            http: http.addr,
-            https: https.addr,
-            admin: admin.map(|a| a.addr),
-            http_opts: sockets.http,
-            https_opts: sockets.https,
-            admin_opts: sockets.admin,
+            http: listen.http.listener().map(|l| l.addr.clone()),
+            https: listen.https.listener().map(|l| l.addr.clone()),
+            admin: listen.admin.map(|a| a.addr),
+            http_opts: listen.sockets.http,
+            https_opts: listen.sockets.https,
+            admin_opts: listen.sockets.admin,
         },
         tls,
         log,
@@ -119,20 +120,6 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         api: api?,
         stick_tables,
     })
-}
-
-/// Блок `listen` и позиция, с которой проверяются порты. Без блока — адреса по умолчанию.
-fn decode_listen_block(
-    d: &mut Diags,
-    root: &Node,
-    entries: &[Entry],
-) -> (Pos, Option<Listener>, Option<Listener>, Option<Listener>, ListenSockets) {
-    let listen_pos = get(entries, "listen").map_or(root.pos, |e| e.value.pos);
-    let (http, https, admin, sockets) = match get(entries, "listen") {
-        Some(e) => decode_listen(d, &e.value),
-        None => (Some(default_http()), Some(default_https()), None, ListenSockets::default()),
-    };
-    (listen_pos, http, https, admin, sockets)
 }
 
 /// Блоки `tls`, `log` и `limits`. Без блока — значения по умолчанию.
@@ -162,26 +149,14 @@ fn decode_global_blocks(d: &mut Diags, entries: &[Entry]) -> (Option<GlobalTls>,
     (tls, log, limits)
 }
 
-/// Конфликты портов слушателей: http, https, admin, затем tcp в порядке объявления.
-fn check_listeners(
-    d: &mut Diags,
-    listen_pos: Pos,
-    http: &Option<Listener>,
-    https: &Option<Listener>,
-    admin: &Option<Listener>,
-    tcp: &[(TcpListener, Pos)],
-) {
-    // Порядок проверки: http, https, затем tcp в порядке объявления.
-    let mut listeners: Vec<(Listener, Pos)> = Vec::new();
-    if let Some(h) = http {
-        listeners.push((h.clone(), listen_pos));
-    }
-    if let Some(s) = https {
-        listeners.push((s.clone(), listen_pos));
-    }
-    if let Some(a) = admin {
-        listeners.push((a.clone(), listen_pos));
-    }
+/// Конфликты портов слушателей: http, https, admin, затем tcp в порядке объявления. Порты
+/// сайтов по умолчанию считаются, только если их откроют: без сайтов — ни один, без TLS — `:80`.
+fn check_listeners(d: &mut Diags, listen_pos: Pos, listen: &ListenBlock, sites: &[Site], tcp: &[(TcpListener, Pos)]) {
+    let opened = |l: &&Listener, used: bool| used || l.pos.is_some();
+    let http = listen.http.listener().filter(|l| opened(l, !sites.is_empty()));
+    let https = listen.https.listener().filter(|l| opened(l, sites.iter().any(|s| s.tls != TlsMode::Off)));
+    let mut listeners: Vec<(Listener, Pos)> =
+        http.into_iter().chain(https).chain(&listen.admin).map(|l| (l.clone(), listen_pos)).collect();
     for (t, pos) in tcp {
         listeners.push((
             Listener {

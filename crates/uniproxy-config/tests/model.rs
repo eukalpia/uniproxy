@@ -124,8 +124,8 @@ fn minimal_config_has_visible_global_defaults() {
     assert_eq!(
         c.listen,
         Listen {
-            http: Address::Any { port: 80 },
-            https: Address::Any { port: 443 },
+            http: Some(Address::Any { port: 80 }),
+            https: Some(Address::Any { port: 443 }),
             admin: None,
             http_opts: Default::default(),
             https_opts: Default::default(),
@@ -478,10 +478,10 @@ fn global_sections_are_parsed() {
     let c = load(
         "listen: { http: \":8080\", https: \"127.0.0.1:8443\" }\ntls: { acme_email: ops@example.com }\nlog: { access: /var/log/uniproxy.log, format: json }\nlimits: { max_header: 32k, max_body: 10m }\nsites:\n  a.com:\n    to: a:1\n",
     );
-    assert_eq!(c.listen.http, Address::Any { port: 8080 });
+    assert_eq!(c.listen.http, Some(Address::Any { port: 8080 }));
     assert_eq!(
         c.listen.https,
-        Address::Ip("127.0.0.1:8443".parse().unwrap())
+        Some(Address::Ip("127.0.0.1:8443".parse().unwrap()))
     );
     assert_eq!(c.tls.acme_email.as_deref(), Some("ops@example.com"));
     assert_eq!(
@@ -569,4 +569,21 @@ fn run_options_and_tls_min_version_are_checked() {
         let text: String = errs.iter().map(|e| e.to_string()).collect();
         assert!(text.contains(needle), "{yaml}: {text}");
     }
+}
+
+#[test]
+fn a_listener_can_be_off() {
+    // Without HTTPS a site needs no `tls: off` of its own.
+    let c = load("listen: { https: off }\nsites:\n  a.com:\n    to: a:1\n");
+    assert_eq!((c.listen.http, c.listen.https), (Some(Address::Any { port: 80 }), None));
+    assert_eq!(c.sites[0].tls, TlsMode::Off);
+    let c = load("listen: { http: off, admin: off }\nsites:\n  a.com:\n    tls: { cert: c.pem, key: k.pem }\n    to: a:1\n");
+    assert_eq!((c.listen.http, c.listen.https, c.listen.admin), (None, Some(Address::Any { port: 443 }), None));
+}
+
+#[test]
+fn the_default_ports_are_free_when_no_site_uses_them() {
+    // Only TCP; and sites that all say `tls: off`.
+    load("tcp:\n  - listen: \":80\"\n    to: a:1\n  - listen: \":443\"\n    to: a:1\n");
+    load("sites:\n  a.com:\n    tls: off\n    to: a:1\ntcp:\n  - listen: \":443\"\n    to: a:1\n");
 }

@@ -22,7 +22,7 @@ fn tcp_item(body: &str) -> Result<Config, String> {
 #[test]
 fn string_form_keeps_the_address_and_default_options() {
     let c = http_listen("\":8080\"").unwrap();
-    assert_eq!(c.listen.http, Address::Any { port: 8080 });
+    assert_eq!(c.listen.http, Some(Address::Any { port: 8080 }));
     assert_eq!(c.listen.http_opts.backlog, None);
     assert!(!c.listen.http_opts.nolinger);
     assert_eq!(c.listen.http_opts.keepalive, None);
@@ -36,7 +36,7 @@ fn object_form_decodes_every_bind_option() {
          keepalive: {idle: 2m, interval: 30s, count: 5}\n    nolinger: true\n    proxy_protocol: accept",
     )
     .unwrap();
-    assert_eq!(c.listen.http, Address::Any { port: 8443 });
+    assert_eq!(c.listen.http, Some(Address::Any { port: 8443 }));
     let o = &c.listen.http_opts;
     assert_eq!(o.backlog, Some(4096));
     assert!(o.defer_accept && o.tfo && o.transparent && o.v4v6 && o.nolinger && o.proxy_protocol);

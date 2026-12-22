@@ -35,7 +35,8 @@ type ThreadLogs = Vec<Mutex<Option<LogHandle>>>;
 
 struct Http {
     svc: Arc<HttpService>,
-    shared: SharedListener,
+    /// `None`: `listen.http: off`.
+    shared: Option<SharedListener>,
     /// Clients send a PROXY header first: over HTTP, over HTTPS.
     proxy_protocol: (bool, bool),
     https: Option<Https>,
@@ -76,7 +77,9 @@ impl Services {
             if let Some(s) = &h.https {
                 rt::spawn(serve_https_with(s.shared.local(ctx), worker.clone(), s.tls.clone(), h.proxy_protocol.1));
             }
-            rt::spawn(serve_http_with(h.shared.local(ctx), worker, h.proxy_protocol.0));
+            if let Some(shared) = &h.shared {
+                rt::spawn(serve_http_with(shared.local(ctx), worker, h.proxy_protocol.0));
+            }
         }
         for l in &self.tcp {
             if first && let Some(check) = &l.health {
@@ -109,8 +112,10 @@ fn http(config: &Config, runtime: &Runtime, threads: usize, dir: Option<&Path>) 
     if let Some(h) = &https {
         svc = svc.with_https(&h.hosts, h.shared.local_addr().port());
     }
-    let shared = listen(runtime, &config.listen.http, &config.listen.http_opts)?;
-    eprintln!("uniproxy: http {} -> {} site(s), {threads} thread(s)", shared.local_addr(), config.sites.len());
+    let shared = config.listen.http.as_ref().map(|a| listen(runtime, a, &config.listen.http_opts)).transpose()?;
+    if let Some(s) = &shared {
+        eprintln!("uniproxy: http {} -> {} site(s), {threads} thread(s)", s.local_addr(), config.sites.len());
+    }
     let proxy_protocol = (config.listen.http_opts.proxy_protocol, config.listen.https_opts.proxy_protocol);
     Ok(Http { svc: Arc::new(svc), shared, proxy_protocol, https, acme: Mutex::new(acme) })
 }
@@ -270,7 +275,9 @@ fn https(
                 .map_err(|e| format!("site {}: client_auth: {e}", site.host))?;
         tls.add(&site.host, cfg);
     }
-    let shared = listen(runtime, &config.listen.https, &config.listen.https_opts)?;
+    // `https: off` leaves no site with a certificate, so there is an address here.
+    let Some(address) = &config.listen.https else { return Ok(None) };
+    let shared = listen(runtime, address, &config.listen.https_opts)?;
     eprintln!("uniproxy: https {}", shared.local_addr());
     Ok(Some((Https { shared, tls: Arc::new(tls), hosts: c.hosts }, c.acme)))
 }

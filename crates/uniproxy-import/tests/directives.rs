@@ -25,7 +25,7 @@ fn http_site(frontend_extra: &str, backend_extra: &str) -> String {
 #[test]
 fn bind_port_only_sets_http_listener() {
     let (cfg, _) = ok(&http_site("", ""));
-    assert_eq!(cfg.listen.http, Address::Any { port: 8080 });
+    assert_eq!(cfg.listen.http, Some(Address::Any { port: 8080 }));
     assert_eq!(hosts(&cfg), ["a.example.com"]);
 }
 
@@ -33,14 +33,14 @@ fn bind_port_only_sets_http_listener() {
 fn bind_ip_and_port_sets_listener_address() {
     let src = http_site("", "").replace("bind :8080", "bind 10.0.0.5:80");
     let (cfg, _) = ok(&src);
-    assert_eq!(cfg.listen.http, Address::Ip("10.0.0.5:80".parse().unwrap()));
+    assert_eq!(cfg.listen.http, Some(Address::Ip("10.0.0.5:80".parse().unwrap())));
 }
 
 #[test]
 fn bind_star_is_any_address() {
     let src = http_site("", "").replace("bind :8080", "bind *:8080");
     let (cfg, _) = ok(&src);
-    assert_eq!(cfg.listen.http, Address::Any { port: 8080 });
+    assert_eq!(cfg.listen.http, Some(Address::Any { port: 8080 }));
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn ssl_crt_sets_manual_tls_on_sites_and_warns_about_combined_pem() {
                \x20   mode http\n\
                \x20   server s1 10.0.0.1:8080\n";
     let (cfg, diags) = ok(src);
-    assert_eq!(cfg.listen.https, Address::Any { port: 443 });
+    assert_eq!(cfg.listen.https, Some(Address::Any { port: 443 }));
     assert_eq!(
         site(&cfg, "a.example.com").tls,
         TlsMode::Manual {

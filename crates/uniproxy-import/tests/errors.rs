@@ -183,13 +183,10 @@ fn option_forwardfor_is_warning_not_error() {
 }
 
 #[test]
-fn default_listener_that_is_unused_is_warning() {
+fn a_port_without_a_bind_stays_closed() {
     let (cfg, d) = ok(BASE);
-    assert_eq!(
-        cfg.listen.https.clone(),
-        uniproxy_config::model::Address::Any { port: 443 }
-    );
-    assert!(has_warning(&d, 0, "443"), "{d:#?}");
+    assert_eq!(cfg.listen.https, None);
+    assert!(!has_warning(&d, 0, "443"), "{d:#?}");
 }
 
 #[test]

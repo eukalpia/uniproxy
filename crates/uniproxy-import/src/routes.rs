@@ -26,8 +26,9 @@ use uniproxy_config::model::{Address, Site, TcpListener, TlsMode, UserlistDef};
 /// Итог построения: адреса listener-ов, сайты и TCP-листенеры.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Built {
-    pub http: Address,
-    pub https: Address,
+    /// `None`: в исходном конфиге такого bind нет, порт не открывается.
+    pub http: Option<Address>,
+    pub https: Option<Address>,
     pub sites: Vec<Site>,
     pub tcp: Vec<TcpListener>,
     pub userlists: Vec<UserlistDef>,
@@ -97,24 +98,9 @@ pub fn build(
         }
     }
 
-    let http_addr = match http {
-        Some((a, _)) => a,
-        None => {
-            cx.diags.warn(0, "UniProxy всегда открывает HTTP на :80: в конфиге нет HTTP-bind на этом порту, формат не умеет его отключить — закройте порт файрволом");
-            Address::Any { port: 80 }
-        }
-    };
-    let https_addr = match https {
-        Some((a, _)) => a,
-        None => {
-            cx.diags.warn(0, "UniProxy всегда открывает HTTPS на :443: в конфиге нет TLS-bind, формат не умеет его отключить — закройте порт файрволом");
-            Address::Any { port: 443 }
-        }
-    };
-
     Built {
-        http: http_addr,
-        https: https_addr,
+        http: http.map(|(a, _)| a),
+        https: https.map(|(a, _)| a),
         sites,
         tcp,
         userlists,

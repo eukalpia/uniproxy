@@ -10,8 +10,8 @@ pub fn config(sites: Vec<Site>) -> Config {
     Config {
         http_errors: Vec::new(),
         listen: Listen {
-            http: Address::Any { port: 80 },
-            https: Address::Any { port: 443 },
+            http: Some(Address::Any { port: 80 }),
+            https: Some(Address::Any { port: 443 }),
             admin: None,
             http_opts: Default::default(),
             https_opts: Default::default(),

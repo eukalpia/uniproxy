@@ -455,6 +455,11 @@
         "admin": {
           "anyOf": [
             {
+              "enum": [
+                "off"
+              ]
+            },
+            {
               "$ref": "#/$defs/listenAddress"
             },
             {
@@ -544,6 +549,11 @@
         },
         "http": {
           "anyOf": [
+            {
+              "enum": [
+                "off"
+              ]
+            },
             {
               "$ref": "#/$defs/listenAddress"
             },
@@ -640,6 +650,11 @@
         },
         "https": {
           "anyOf": [
+            {
+              "enum": [
+                "off"
+              ]
+            },
             {
               "$ref": "#/$defs/listenAddress"
             },

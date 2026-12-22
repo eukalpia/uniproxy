@@ -40,9 +40,9 @@ fn addresses(config: &uniproxy_config::Config, threads: usize) -> Result<Vec<Wan
     let l = &config.listen;
     let mut wanted = Vec::new();
     if !config.sites.is_empty() {
-        wanted.push((&l.http, threads, &l.http_opts));
+        wanted.extend(l.http.iter().map(|a| (a, threads, &l.http_opts)));
         if crate::certs::wants_https(config) {
-            wanted.push((&l.https, threads, &l.https_opts));
+            wanted.extend(l.https.iter().map(|a| (a, threads, &l.https_opts)));
         }
     }
     if let Some(a) = &l.admin {

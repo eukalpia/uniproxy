@@ -2,7 +2,7 @@
 
 use crate::error::{Diags, Pos, first_at};
 use crate::model::*;
-use crate::syntax::{Entry, Node};
+use crate::syntax::{Entry, Kind, Node};
 use crate::value;
 
 use super::listen_opts::{ListenSockets, Role, decode_listener};
@@ -49,13 +49,49 @@ impl Listener {
     fn origin(&self) -> String {
         match (self.pos, self.default_label) {
             (Some(p), _) => first_at(p),
-            (None, Some(label)) => format!("первое объявление: {label}, значение по умолчанию"),
+            (None, Some(label)) => format!("первое объявление: {label}, значение по умолчанию (выключить: {label}: off)"),
             (None, None) => String::new(),
         }
     }
 }
 
-pub(super) fn default_http() -> Listener {
+/// Слушатель сайтов.
+pub(super) enum Web {
+    On(Listener),
+    /// `off`: порт не открывается.
+    Off,
+    /// Не разобрался, ошибка уже записана.
+    Bad,
+}
+
+impl Web {
+    pub(super) fn listener(&self) -> Option<&Listener> {
+        match self {
+            Web::On(l) => Some(l),
+            Web::Off | Web::Bad => None,
+        }
+    }
+
+    pub(super) fn is_off(&self) -> bool {
+        matches!(self, Web::Off)
+    }
+}
+
+/// Блок `listen`. `admin` — `None`, если эндпоинт выключен (так по умолчанию) или не разобрался.
+pub(super) struct ListenBlock {
+    pub(super) http: Web,
+    pub(super) https: Web,
+    pub(super) admin: Option<Listener>,
+    pub(super) sockets: ListenSockets,
+}
+
+impl Default for ListenBlock {
+    fn default() -> Self {
+        ListenBlock { http: Web::On(default_http()), https: Web::On(default_https()), admin: None, sockets: ListenSockets::default() }
+    }
+}
+
+fn default_http() -> Listener {
     Listener {
         addr: Address::Any { port: 80 },
         pos: None,
@@ -63,7 +99,7 @@ pub(super) fn default_http() -> Listener {
     }
 }
 
-pub(super) fn default_https() -> Listener {
+fn default_https() -> Listener {
     Listener {
         addr: Address::Any { port: 443 },
         pos: None,
@@ -90,35 +126,57 @@ pub(super) fn check_listener_conflicts(listeners: &[(Listener, Pos)], d: &mut Di
     }
 }
 
-/// Адреса `listen.http`, `listen.https` и `listen.admin`. Каждый может не разобраться
-/// (`None`); `admin` ещё и `None`, если не задан (эндпоинт выключен).
-pub(super) fn decode_listen(
-    d: &mut Diags,
-    node: &Node,
-) -> (Option<Listener>, Option<Listener>, Option<Listener>, ListenSockets) {
+pub(super) fn decode_listen(d: &mut Diags, node: &Node) -> ListenBlock {
     let Some(entries) = fields(d, node, LISTEN_KEYS) else {
-        return (None, None, None, ListenSockets::default());
+        return ListenBlock { http: Web::Bad, https: Web::Bad, ..ListenBlock::default() };
     };
-    let mut sockets = ListenSockets::default();
-    let mut one = |d: &mut Diags, e: &Entry, role: Role| -> Option<Listener> {
-        let (addr, opts) = decode_listener(d, &e.value, role)?;
-        match (role, e.key.as_str()) {
-            (Role::Web, "https") => sockets.https = opts,
-            (Role::Web, _) => sockets.http = opts,
-            _ => sockets.admin = opts,
+    let mut block = ListenBlock::default();
+    let mut one = |key: &str, role: Role, opts: &mut ListenOptions| -> Option<Web> {
+        let node = &get(entries, key)?.value;
+        if matches!(&node.kind, Kind::Scalar { text, .. } if text == "off") {
+            return Some(Web::Off);
         }
-        Some(Listener { addr, pos: Some(e.value.pos), default_label: None })
+        let Some((addr, o)) = decode_listener(d, node, role) else { return Some(Web::Bad) };
+        *opts = o;
+        Some(Web::On(Listener { addr, pos: Some(node.pos), default_label: None }))
     };
-    let admin = get(entries, "admin").and_then(|e| one(d, e, Role::Admin));
-    let http = match get(entries, "http") {
-        Some(e) => one(d, e, Role::Web),
-        None => Some(default_http()),
-    };
-    let https = match get(entries, "https") {
-        Some(e) => one(d, e, Role::Web),
-        None => Some(default_https()),
-    };
-    (http, https, admin, sockets)
+    if let Some(Web::On(l)) = one("admin", Role::Admin, &mut block.sockets.admin) {
+        block.admin = Some(l);
+    }
+    if let Some(w) = one("http", Role::Web, &mut block.sockets.http) {
+        block.http = w;
+    }
+    if let Some(w) = one("https", Role::Web, &mut block.sockets.https) {
+        block.https = w;
+    }
+    block
+}
+
+/// Согласует `tls` сайтов с выключенными слушателями. При `https: off` сайт без своего `tls`
+/// работает по HTTP; всё, что просит недоступный порт явно, — ошибка.
+pub(super) fn match_sites(d: &mut Diags, listen: &ListenBlock, sites_entry: Option<&Entry>, sites: &mut [Site]) {
+    let (http_off, https_off) = (listen.http.is_off(), listen.https.is_off());
+    if https_off {
+        for s in sites.iter_mut().filter(|s| s.tls == TlsMode::Auto) {
+            s.tls = TlsMode::Off;
+        }
+    }
+    let Some(Entry { value: Node { kind: Kind::Map(entries), .. }, .. }) = sites_entry else { return };
+    for site in entries {
+        let Kind::Map(keys) = &site.value.kind else { continue };
+        let tls = get(keys, "tls").map(|e| &e.value);
+        let pos = tls.map_or(site.value.pos, |n| n.pos);
+        let off = matches!(tls, Some(Node { kind: Kind::Scalar { text, .. }, .. }) if text == "off");
+        let files = matches!(tls, Some(Node { kind: Kind::Map(_), .. }));
+        let problem = match (http_off, https_off) {
+            (true, true) => "сайт недоступен: listen.http и listen.https выключены",
+            (_, true) if tls.is_some() && !off => "сайту нужен HTTPS, а listen.https выключен",
+            (true, _) if off => "сайт работает только по HTTP (tls: off), а listen.http выключен",
+            (true, _) if !files => "автоматический сертификат выдаётся через HTTP, а listen.http выключен: задайте tls: {cert, key}",
+            _ => continue,
+        };
+        d.err(pos, problem, None);
+    }
 }
 
 pub(super) fn decode_listen_addr(d: &mut Diags, node: &Node) -> Option<Address> {

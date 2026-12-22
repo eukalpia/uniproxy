@@ -213,9 +213,9 @@ fn tcp_schema() -> Value {
 
 fn listen_schema() -> Value {
     object(json!({
-        "http": { "anyOf": [{ "$ref": "#/$defs/listenAddress" }, listen_object(true)] },
-        "https": { "anyOf": [{ "$ref": "#/$defs/listenAddress" }, listen_object(true)] },
-        "admin": { "anyOf": [{ "$ref": "#/$defs/listenAddress" }, listen_object(false)] }
+        "http": { "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/listenAddress" }, listen_object(true)] },
+        "https": { "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/listenAddress" }, listen_object(true)] },
+        "admin": { "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/listenAddress" }, listen_object(false)] }
     }), &[])
 }
 

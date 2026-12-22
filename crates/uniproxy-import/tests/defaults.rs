@@ -166,7 +166,7 @@ fn listen_is_frontend_and_backend_in_one_section() {
         Address::Ip("10.0.0.1:8080".parse().unwrap())
     );
     assert_eq!(p.timeouts.connect, Duration::from_secs(3));
-    assert_eq!(cfg.listen.http, Address::Any { port: 8080 });
+    assert_eq!(cfg.listen.http, Some(Address::Any { port: 8080 }));
 }
 
 #[test]

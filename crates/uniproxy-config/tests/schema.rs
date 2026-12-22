@@ -380,7 +380,23 @@ fn tcp_port_colliding_with_default_http_port_is_rejected() {
     let src = "tcp:\n  - listen: \":80\"\n    to: 10.0.0.1:5432\nsites:\n  example.com:\n    to: 10.0.0.1:8080\n";
     one(
         src,
-        "config.yaml:2:13: порт 80 уже занят — первое объявление: listen.http, значение по умолчанию",
+        "config.yaml:2:13: порт 80 уже занят — первое объявление: listen.http, значение по умолчанию (выключить: listen.http: off)",
+    );
+}
+
+#[test]
+fn a_site_that_needs_a_listener_that_is_off_is_rejected() {
+    let site = |listen: &str, tls: &str| format!("listen: {{ {listen} }}\nsites:\n  a.com:\n{tls}    to: a:1\n");
+    one(&site("https: off", "    tls: auto\n"), "config.yaml:4:10: сайту нужен HTTPS, а listen.https выключен");
+    one(&site("https: off", "    tls: { cert: c.pem, key: k.pem }\n"), "config.yaml:4:10: сайту нужен HTTPS, а listen.https выключен");
+    one(&site("http: off", "    tls: off\n"), "config.yaml:4:10: сайт работает только по HTTP (tls: off), а listen.http выключен");
+    one(
+        &site("http: off", ""),
+        "config.yaml:4:5: автоматический сертификат выдаётся через HTTP, а listen.http выключен: задайте tls: {cert, key}",
+    );
+    one(
+        &site("http: off, https: off", ""),
+        "config.yaml:4:5: сайт недоступен: listen.http и listen.https выключены",
     );
 }
 

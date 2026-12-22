@@ -4,11 +4,11 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// Адреса HTTP и HTTPS listener-ов. По умолчанию `:80` и `:443`.
+/// Адреса HTTP и HTTPS listener-ов. По умолчанию `:80` и `:443`, `None` — выключен (`off`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listen {
-    pub http: Address,
-    pub https: Address,
+    pub http: Option<Address>,
+    pub https: Option<Address>,
     /// Админ-эндпоинт (`/metrics`, `/stats.json`, `/stats.csv`). По умолчанию выключен.
     pub admin: Option<Address>,
     /// Параметры сокетов `listen.http` (объектная форма). По умолчанию все не заданы.
