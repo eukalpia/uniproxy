@@ -1,0 +1,178 @@
+//! Requests whose body is still on its way: it goes to the server while the answer comes back.
+//!
+//! A server may answer before it has read everything (a 401, a 413), as it reads (an echo, a
+//! conversion, gRPC), or after. Waiting for the end of the upload first would let two full
+//! socket buffers face each other: the server cannot write its answer, so it stops reading.
+//!
+//! Such a request gets one attempt: what has been passed on is not in our hands any more.
+
+use std::cell::Cell;
+use std::future::{Future, poll_fn};
+use std::pin::{Pin, pin};
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+use uniproxy_buf::Buf;
+use uniproxy_core::upstream::Upstream;
+use uniproxy_rt as rt;
+
+use super::acquire::{Choice, Kept, Tries};
+use super::attempt::pass_interim;
+use super::respond::{Answered, Asked, respond};
+use super::{BodyLimits, Exchange, Fail, From, Intake, Outlet, Request};
+use crate::decide::Plan;
+use crate::io::{self, BodyError, HeadError, Idle, send};
+use crate::reply::Pages;
+use crate::service::ProxyRoute;
+
+/// How long to look for the answer of a server that stopped taking the request body.
+const EARLY_ANSWER_WAIT: Duration = Duration::from_millis(500);
+
+/// What the two directions know of each other.
+struct Between {
+    /// When a byte of a body last moved, either way.
+    moved: Cell<Instant>,
+    /// All of the request has gone to the server.
+    sent: Cell<bool>,
+    /// The latest moment for the response head. Unknown while the body is on its way: a server
+    /// owes no answer before the end of the request.
+    head_by: Cell<Option<Instant>>,
+    /// The response head is here.
+    answered: Cell<bool>,
+}
+
+/// Runs the exchange. Returns whether the client connection stays usable.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn run<I: Intake, O: Outlet>(
+    inn: &mut I,
+    out: &mut O,
+    request: &Request,
+    plan: &mut Plan,
+    route: &ProxyRoute,
+    from: From,
+    pages: Pages<'_>,
+    ex: &mut Exchange,
+) -> Result<bool, Fail> {
+    let w = pages.w;
+    let conn = {
+        // A dead kept connection would lose the request; see `attempt` for the first one.
+        let kept = if from.first { Kept::No } else { Kept::Checked };
+        let mut tries = Tries::new(route.retries, route.redispatch);
+        Choice::of(plan, route, from, w).connection(&mut tries, kept, ex).await?
+    };
+    let asked = Instant::now();
+    send(&conn.server, request.bytes_for(conn.lease.server().addr, plan, w), route.idle.into()).await.map_err(|e| match e {
+        BodyError::SinkTimeout => Fail::Answer(504, "sH"),
+        _ => Fail::Answer(502, "SH"),
+    })?;
+
+    let started = Instant::now();
+    let between = Between { moved: Cell::new(started), sent: Cell::new(false), head_by: Cell::new(None), answered: Cell::new(false) };
+    let idle = Idle::shared(route.idle, &between.moved);
+    let limits = BodyLimits { framing: &w.svc.limits, max: w.svc.opts.max_body, idle };
+    let waits_for_100 = plan.expect_continue && request.sent == 0;
+
+    let (passed, sent) = {
+        let mut upload = pin!(inn.send_body(&conn.server, request.body, request.sent, &limits));
+        let mut download = pin!(async {
+            let mut buf = Some(rt::buf_pool().get());
+            let head_len = answer(&conn.server, out, &mut buf, w.svc.opts.max_response_head, &between, route.request).await?;
+            ex.ttfb = Some(asked.elapsed());
+            between.answered.set(true);
+            let asked = match between.sent.get() {
+                true => Asked::Whole,
+                false if waits_for_100 && between.moved.get() == started => Asked::HeadOnly,
+                false => Asked::Partly,
+            };
+            respond(out, plan, route, Answered { conn: &conn, buf, head_len, asked, idle }, pages, ex).await
+        });
+        let mut sent: Option<Result<(), BodyError>> = None;
+        let passed = poll_fn(|cx| {
+            // The upload first: a server that answers at its end finds it ended.
+            if sent.is_none()
+                && let Poll::Ready(r) = upload.as_mut().poll(cx)
+            {
+                let now = Instant::now();
+                match &r {
+                    Ok(()) => {
+                        between.sent.set(true);
+                        between.head_by.set(Some(now + route.request));
+                    }
+                    // A server that stops reading may have answered already (413, 401): that
+                    // answer is better than ours.
+                    Err(BodyError::Sink | BodyError::SinkTimeout) => between.head_by.set(Some(now + EARLY_ANSWER_WAIT)),
+                    Err(e) => return Poll::Ready(Err(clients_fault(e, between.answered.get()))),
+                }
+                sent = Some(r);
+            }
+            download.as_mut().poll(cx)
+        })
+        .await;
+        let passed = match (passed, &sent) {
+            (Err(Fail::Answer(..)), Some(Err(BodyError::SinkTimeout))) if !between.answered.get() => return Err(Fail::Answer(504, "sD")),
+            (Err(Fail::Answer(..)), Some(Err(BodyError::Sink))) if !between.answered.get() => return Err(Fail::Answer(502, "SD")),
+            (passed, _) => passed?,
+        };
+        // A complete answer does not end an upload that the server goes on reading (HAProxy
+        // lets it pass, too): it may be doing something with it.
+        if sent.is_none() && !passed.cut_request {
+            sent = Some(upload.await);
+        }
+        (passed, sent)
+    };
+    ex.request_read = matches!(sent, Some(Ok(())));
+    if ex.request_read && passed.server_clean {
+        conn.keep(route, w);
+    }
+    Ok(ex.request_read && passed.client_open)
+}
+
+/// The response to a request body that the client did not deliver.
+fn clients_fault(e: &BodyError, answered: bool) -> Fail {
+    let (status, term) = match e {
+        BodyError::Framing(_) => (400, "CR"),
+        BodyError::TooLarge => (413, "PR"),
+        BodyError::Timeout => (408, "cD"),
+        BodyError::Source | BodyError::Sink | BodyError::SinkTimeout => return Fail::Gone("CD"),
+    };
+    // Once a response is on its way there is no room for another one.
+    if answered { Fail::Gone(term) } else { Fail::Answer(status, term) }
+}
+
+/// Waits for the final response head, passing interim ones on. Returns its length in `buf`.
+async fn answer<O: Outlet>(
+    server: &Upstream,
+    out: &mut O,
+    buf: &mut Option<Buf>,
+    max_head: usize,
+    between: &Between,
+    limit: Duration,
+) -> Result<usize, Fail> {
+    loop {
+        let got = {
+            let mut head = pin!(io::head(server, buf, max_head));
+            let mut timer = None;
+            poll_fn(|cx| {
+                if let Poll::Ready(r) = head.as_mut().poll(cx) {
+                    return Poll::Ready(Some(r));
+                }
+                match between.head_by.get() {
+                    Some(at) => Pin::new(timer.get_or_insert_with(|| rt::sleep_until(at))).poll(cx).map(|()| None),
+                    None => Poll::Pending, // the end of the upload polls this again
+                }
+            })
+            .await
+        };
+        let len = match got {
+            Some(Ok(n)) => n,
+            None | Some(Err(HeadError::Timeout { .. })) => return Err(Fail::Answer(504, "sH")),
+            Some(Err(_)) => return Err(Fail::Answer(502, "SH")),
+        };
+        if !pass_interim(out, buf, len).await? {
+            return Ok(len);
+        }
+        if between.sent.get() {
+            between.head_by.set(Some(Instant::now() + limit));
+        }
+    }
+}

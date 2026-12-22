@@ -293,3 +293,11 @@ pub fn closed(s: &mut StdStream) -> bool {
     let mut b = [0u8; 1];
     matches!(s.read(&mut b), Ok(0) | Err(_))
 }
+
+/// Waits until the access log at `path` has `n` lines: a request's line follows its response.
+pub async fn logged(path: &std::path::Path, n: usize) {
+    let t = std::time::Instant::now();
+    while std::fs::read_to_string(path).map_or(0, |s| s.lines().count()) < n && t.elapsed() < Duration::from_secs(5) {
+        rt::sleep(Duration::from_millis(5)).await;
+    }
+}

@@ -1,8 +1,8 @@
 //! One HTTP/2 request: its fields as the request the rest of the proxy works with, and the
-//! [`Client`] side of its exchange.
+//! client's two sides of its exchange.
 
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
 use uniproxy_core::upstream::Upstream;
@@ -14,9 +14,9 @@ use super::{Shared, Signals};
 use crate::access_log::{self, LogLine};
 use crate::client_conn::ClientConn;
 use crate::decide::{self, Memo, Plan};
-use crate::exchange::{self, Body, BodyLimits, Client, Coding, Exchange, Gone, Head};
+use crate::exchange::{self, Body, BodyLimits, Coding, Exchange, Gone, Head, Intake, Outlet};
 use crate::head::method_from;
-use crate::io::{BodyError, Tap, send};
+use crate::io::{BodyError, Idle, Tap, send};
 use crate::reply::Halt;
 use crate::service::Worker;
 
@@ -98,12 +98,12 @@ pub(super) fn start(sh: &Rc<Shared>, w: &Rc<Worker>, conn: &Rc<ClientConn>, id: 
 
 async fn serve(sh: &Shared, w: &Worker, conn: &Rc<ClientConn>, id: u32, fields: Fields, ended: bool, signals: Signals) {
     let started = rt::now();
-    let mut side = Http2 { sh, id, signals, done: false, write_timeout: w.svc.opts.write_timeout };
+    let stream = Stream { sh, id, signals: &signals };
     let mut memo = Memo::default();
     let decided = loop {
         match fields.decide(w, conn, ended, &mut memo) {
             Err(Halt::Verify { list, header }) => memo.verify(w, list, header).await,
-            Err(Halt::NeedBody) => match side.see_body(decide::BODY_SEEN, w.svc.opts.head_timeout).await {
+            Err(Halt::NeedBody) => match stream.see_body(decide::BODY_SEEN, w.svc.opts.head_timeout).await {
                 Ok(body) => memo.body = Some(body),
                 Err(_) => break Err(decide::error(w, 408)),
             },
@@ -111,52 +111,66 @@ async fn serve(sh: &Shared, w: &Worker, conn: &Rc<ClientConn>, id: u32, fields: 
         }
     };
     let who = memo.client(conn);
-    let mut ex = Exchange::new();
-    let route = decided.as_ref().ok().map(|p| p.route);
+    let mut done = Finished {
+        w,
+        who,
+        route: decided.as_ref().ok().map(|p| p.route),
+        line: w.log.as_ref().map(|_| fields.log_line()),
+        ex: Exchange::new(),
+        started,
+        reset: true,
+    };
+    let mut out = Http2Out { stream, done: false, write_timeout: w.svc.opts.write_timeout };
     match decided {
         Ok(plan) => {
             let from = exchange::From { peer: who.peer, first: id == 1, last_server: sh.last_server.get() };
-            exchange::run(&mut side, plan, from, w, &mut ex).await;
-            sh.last_server.set(ex.server_index.or(sh.last_server.get()));
+            exchange::run(&mut Http2In(stream), &mut out, plan, from, w, &mut done.ex).await;
+            sh.last_server.set(done.ex.server_index.or(sh.last_server.get()));
         }
         Err(Halt::Reply { bytes, delay, .. }) => {
             if let Some(d) = delay {
                 rt::sleep(d).await;
             }
-            ex.answered(&bytes);
-            let _ = side.answer(bytes, fields.method == b"HEAD").await;
+            done.ex.answered(&bytes);
+            let _ = out.answer(bytes, fields.method == b"HEAD").await;
         }
         Err(Halt::Verify { .. } | Halt::NeedBody) => unreachable!("settled in the loop above"),
     }
-    side.close();
-    let line = w.log.as_ref().map(|_| fields.log_line());
-    access_log::finished(w, who, route, line.as_ref(), &ex, started);
+    out.close();
+    done.reset = false;
 }
 
-/// The client side of one HTTP/2 exchange.
-struct Http2<'a> {
+/// Logs and counts a request when it is over, also when the client resets its stream: that
+/// drops the task wherever it waits.
+struct Finished<'a> {
+    w: &'a Worker,
+    who: &'a ClientConn,
+    route: Option<usize>,
+    line: Option<LogLine>,
+    ex: Exchange,
+    started: Instant,
+    /// The task did not get to its end.
+    reset: bool,
+}
+
+impl Drop for Finished<'_> {
+    fn drop(&mut self) {
+        if self.reset {
+            self.ex.term = "CD";
+        }
+        access_log::finished(self.w, self.who, self.route, self.line.as_ref(), &self.ex, self.started);
+    }
+}
+
+/// The stream of one exchange.
+#[derive(Clone, Copy)]
+struct Stream<'a> {
     sh: &'a Shared,
     id: u32,
-    signals: Signals,
-    /// The response is complete.
-    done: bool,
-    write_timeout: Duration,
+    signals: &'a Signals,
 }
 
-impl Http2<'_> {
-    /// Ends the stream: a response that was cut is reset, and so is a request whose body nobody
-    /// waits for any more (RFC 9113 8.1).
-    fn close(&self) {
-        let body_ended = self.sh.streams.borrow().get(&self.id).is_none_or(|s| s.ended);
-        let code = match (self.done, body_ended) {
-            (true, true) => return,
-            (true, false) => ErrorCode::NO_ERROR,
-            (false, _) => ErrorCode::INTERNAL_ERROR,
-        };
-        let _ = self.sh.conn.borrow_mut().send_reset(self.id, code);
-        self.sh.flush_soon();
-    }
-
+impl Stream<'_> {
     /// The next piece of the request body, if it is already here. `Err` once the body has ended.
     /// Report it with [`Shared::consumed`] when it is on its way to the server.
     fn received(&self) -> Result<Option<Vec<u8>>, ()> {
@@ -189,12 +203,12 @@ impl Http2<'_> {
     }
 
     /// The next piece of the request body; `None` at its end.
-    async fn next_piece(&self, idle: Duration) -> Result<Option<Vec<u8>>, BodyError> {
+    async fn next_piece(&self, idle: Idle<'_>) -> Result<Option<Vec<u8>>, BodyError> {
         loop {
             match self.received() {
                 Ok(Some(piece)) => return Ok(Some(piece)),
                 Err(()) => return Ok(None),
-                Ok(None) => rt::timeout(idle, self.signals.data.wait()).await.map_err(|_| BodyError::Timeout)?,
+                Ok(None) => idle.run(self.signals.data.wait()).await.map_err(|_| BodyError::Timeout)?,
             }
         }
     }
@@ -211,7 +225,7 @@ impl Http2<'_> {
 
     /// Sends response body bytes as the client's window allows. `limit` bounds the wait for
     /// window: a client that grants none must not hold the server connection behind this.
-    async fn send_data(&self, mut data: &[u8], end: bool, limit: Duration) -> Result<(), BodyError> {
+    async fn send_data(&self, mut data: &[u8], end: bool, limit: Idle<'_>) -> Result<(), BodyError> {
         loop {
             let sent = self.sh.conn.borrow_mut().send_data(self.id, data, end).map_err(|_| BodyError::Sink)?;
             self.sh.flush_soon();
@@ -219,12 +233,15 @@ impl Http2<'_> {
                 return Ok(());
             }
             data = &data[sent..];
-            rt::timeout(limit, self.signals.writable.wait()).await.map_err(|_| BodyError::SinkTimeout)?;
+            limit.run(self.signals.writable.wait()).await.map_err(|_| BodyError::SinkTimeout)?;
         }
     }
 }
 
-impl Client for Http2<'_> {
+/// What an HTTP/2 client sends.
+struct Http2In<'a>(Stream<'a>);
+
+impl Intake for Http2In<'_> {
     fn check(&self, _: &Plan, _: &Limits) -> Result<(), u16> {
         Ok(()) // framing is the connection's business
     }
@@ -232,22 +249,18 @@ impl Client for Http2<'_> {
     fn inline_body(&mut self, length: u64, head: &mut Vec<u8>) -> u64 {
         let mut n = 0u64;
         while n < length
-            && let Ok(Some(piece)) = self.received()
+            && let Ok(Some(piece)) = self.0.received()
         {
             head.extend_from_slice(&piece);
-            self.sh.consumed(self.id, piece.len());
+            self.0.sh.consumed(self.0.id, piece.len());
             n += piece.len() as u64;
         }
         n
     }
 
-    fn body_started(&self) -> bool {
-        self.sh.streams.borrow().get(&self.id).is_none_or(|s| s.ended || !s.body.is_empty())
-    }
-
     async fn send_body(&mut self, server: &Upstream, body: BodyKind, sent: u64, limits: &BodyLimits<'_>) -> Result<(), BodyError> {
         let mut total = sent;
-        while let Some(piece) = self.next_piece(limits.idle).await? {
+        while let Some(piece) = self.0.next_piece(limits.idle).await? {
             let n = piece.len();
             total += n as u64;
             if limits.max.is_some_and(|m| total > m) {
@@ -263,14 +276,40 @@ impl Client for Http2<'_> {
                 _ => piece,
             };
             send(server, Buf::from_vec(framed), limits.idle).await?;
-            self.sh.consumed(self.id, n);
+            self.0.sh.consumed(self.0.id, n);
         }
         if body == BodyKind::Chunked {
             send(server, Buf::from_vec(b"0\r\n\r\n".to_vec()), limits.idle).await?;
         }
         Ok(())
     }
+}
 
+/// What an HTTP/2 client gets.
+struct Http2Out<'a> {
+    stream: Stream<'a>,
+    /// The response is complete.
+    done: bool,
+    write_timeout: Duration,
+}
+
+impl Http2Out<'_> {
+    /// Ends the stream: a response that was cut is reset, and so is a request whose body nobody
+    /// waits for any more (RFC 9113 8.1).
+    fn close(&self) {
+        let Stream { sh, id, .. } = self.stream;
+        let body_ended = sh.streams.borrow().get(&id).is_none_or(|s| s.ended);
+        let code = match (self.done, body_ended) {
+            (true, true) => return,
+            (true, false) => ErrorCode::NO_ERROR,
+            (false, _) => ErrorCode::INTERNAL_ERROR,
+        };
+        let _ = sh.conn.borrow_mut().send_reset(id, code);
+        sh.flush_soon();
+    }
+}
+
+impl Outlet for Http2Out<'_> {
     async fn interim(&mut self, _: &[u8]) -> Result<(), Gone> {
         Ok(()) // not passed on: HTTP/2 clients do not wait for 100, and 103 is only advice
     }
@@ -286,7 +325,7 @@ impl Client for Http2<'_> {
             fields.push((b"content-length".to_vec(), l));
         }
         let end = matches!(head.body, BodyKind::None | BodyKind::Length(0));
-        self.send_fields(head.resp.status, &fields, end)?;
+        self.stream.send_fields(head.resp.status, &fields, end)?;
         self.done = end;
         Ok(())
     }
@@ -298,7 +337,7 @@ impl Client for Http2<'_> {
         let Body { server, buf, kind, limits, idle, coding, tap } = body;
         // A stream without a length is passed on as it comes, not when the encoder is full.
         let flush = matches!(kind, BodyKind::Chunked | BodyKind::UntilClose);
-        let mut out = Outflow { side: self, coding, tap, flush, idle, sent: 0 };
+        let mut out = Outflow { stream: self.stream, coding, tap, flush, idle, sent: 0 };
         match kind {
             BodyKind::Length(mut left) => {
                 while left > 0 {
@@ -363,9 +402,9 @@ impl Client for Http2<'_> {
             .collect();
         let body = &response[head_len..];
         let end = head_only || body.is_empty();
-        self.send_fields(resp.status, &fields, end).map_err(|()| Gone)?;
+        self.stream.send_fields(resp.status, &fields, end).map_err(|()| Gone)?;
         if !end {
-            self.send_data(body, true, self.write_timeout).await.map_err(|_| Gone)?;
+            self.stream.send_data(body, true, self.write_timeout.into()).await.map_err(|_| Gone)?;
         }
         self.done = true;
         Ok(())
@@ -374,16 +413,16 @@ impl Client for Http2<'_> {
 
 /// A response body on its way to the client: through the encoder, past the cache, into DATA
 /// frames.
-struct Outflow<'a, 'b, 'w> {
-    side: &'a Http2<'b>,
+struct Outflow<'a, 'w> {
+    stream: Stream<'a>,
     coding: Option<&'w mut Coding>,
     tap: Tap<'w>,
     flush: bool,
-    idle: Duration,
+    idle: Idle<'w>,
     sent: u64,
 }
 
-impl Outflow<'_, '_, '_> {
+impl Outflow<'_, '_> {
     async fn push(&mut self, data: &[u8], end: bool) -> Result<(), BodyError> {
         let coded = match &mut self.coding {
             None => None,
@@ -407,19 +446,19 @@ impl Outflow<'_, '_, '_> {
             t(data);
         }
         self.sent += data.len() as u64;
-        self.side.send_data(data, end, self.idle).await
+        self.stream.send_data(data, end, self.idle).await
     }
 }
 
 /// Makes sure `buf` holds server bytes, reading for up to `idle`. False at the end of the
 /// stream.
-async fn fill(server: &Upstream, buf: &mut Option<Buf>, idle: Duration) -> Result<bool, BodyError> {
+async fn fill(server: &Upstream, buf: &mut Option<Buf>, idle: Idle<'_>) -> Result<bool, BodyError> {
     if !buf.as_ref().expect("buffer").is_empty() {
         return Ok(true);
     }
     let mut b = buf.take().expect("buffer");
     b.compact();
-    match rt::timeout(idle, server.recv(b)).await {
+    match idle.run(server.recv(b)).await {
         Ok((r, b)) => {
             *buf = Some(b);
             r.map(|n| n > 0).map_err(|_| BodyError::Source)

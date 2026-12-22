@@ -466,11 +466,7 @@ fn access_log_records_each_request_and_escapes_paths() {
                 assert_eq!(c.read(s).status, 200);
             })
             .await;
-            // The line follows the response: let the proxy write the last one.
-            let t = std::time::Instant::now();
-            while std::fs::read_to_string(&written).is_ok_and(|s| s.lines().count() < 4) && t.elapsed().as_secs() < 5 {
-                rt::sleep(Duration::from_millis(5)).await;
-            }
+            logged(&written, 4).await;
         });
     } // logger dropped: flushed and joined
     let text = std::fs::read_to_string(&path).unwrap();
@@ -864,6 +860,7 @@ fn access_log_in_haproxy_httplog_and_custom_formats() {
         let logger = uniproxy_log::Logger::start(uniproxy_log::Sink::File(path.clone()), uniproxy_log::LogOptions::default());
         let handle = logger.handle();
         let (h1, h2) = (handle, logger.handle());
+        let written = path.clone();
         backend_addr = rt::block_on(async move {
             let b = backend(|_| ok("hello"));
             let mk = |format: &str, h: uniproxy_log::LogHandle| {
@@ -890,6 +887,7 @@ fn access_log_in_haproxy_httplog_and_custom_formats() {
                 one(p2, b"GET /a%0d%0a HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
             })
             .await;
+            logged(&written, 2).await;
             b.addr
         });
     }

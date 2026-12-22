@@ -1,11 +1,61 @@
 //! Reading message heads and forwarding bodies over owned buffers.
 
+use std::cell::Cell;
+use std::future::{Future, poll_fn};
 use std::io;
-use std::time::Duration;
+use std::pin::pin;
+use std::task::Poll;
+use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
 use uniproxy_h1::{BodyKind, ChunkedDecoder, H1Error, Limits};
 use uniproxy_rt::{self as rt, AsyncStream};
+
+/// The longest silence allowed while bytes are being passed on.
+#[derive(Clone, Copy)]
+pub struct Idle<'a> {
+    limit: Duration,
+    /// When something last moved, for an exchange that goes both ways at once: a long upload
+    /// with a silent server is not idle, and neither is a long answer to a silent client.
+    moved: Option<&'a Cell<Instant>>,
+}
+
+impl From<Duration> for Idle<'_> {
+    fn from(limit: Duration) -> Self {
+        Idle { limit, moved: None }
+    }
+}
+
+impl<'a> Idle<'a> {
+    /// Counts from the last movement of any wait that shares `moved`.
+    pub fn shared(limit: Duration, moved: &'a Cell<Instant>) -> Idle<'a> {
+        Idle { limit, moved: Some(moved) }
+    }
+
+    /// Runs one read or write, giving up after the allowed silence.
+    pub async fn run<F: Future>(self, f: F) -> Result<F::Output, rt::Elapsed> {
+        let Some(moved) = self.moved else { return rt::timeout(self.limit, f).await };
+        let mut f = pin!(f);
+        let started = Instant::now();
+        loop {
+            let deadline = started.max(moved.get()) + self.limit;
+            let mut timer = pin!(rt::sleep_until(deadline));
+            let done = poll_fn(|cx| match f.as_mut().poll(cx) {
+                Poll::Ready(v) => Poll::Ready(Some(v)),
+                Poll::Pending => timer.as_mut().poll(cx).map(|()| None),
+            })
+            .await;
+            match done {
+                Some(v) => {
+                    moved.set(Instant::now());
+                    return Ok(v);
+                }
+                None if started.max(moved.get()) + self.limit <= Instant::now() => return Err(rt::Elapsed),
+                None => {} // the other direction has moved in the meantime
+            }
+        }
+    }
+}
 
 /// Why reading a head stopped without one.
 #[derive(Debug)]
@@ -33,46 +83,48 @@ pub async fn read_head<S: AsyncStream>(
     max_head: usize,
     limit: Duration,
 ) -> Result<usize, HeadError> {
+    match rt::timeout(limit, head(conn, buf, max_head)).await {
+        Ok(r) => r,
+        Err(_) => Err(HeadError::Timeout { started: buf.as_ref().is_some_and(|b| !b.is_empty()) }),
+    }
+}
+
+/// [`read_head`] without a limit of its own.
+pub async fn head<S: AsyncStream>(conn: &S, buf: &mut Option<Buf>, max_head: usize) -> Result<usize, HeadError> {
     let mut scanned = 0usize;
     if let Some(n) = find_head_end(buf.as_ref().expect("buffer").as_slice(), &mut scanned) {
         return Ok(n);
     }
-    let fut = async {
-        loop {
-            let mut b = buf.take().expect("buffer");
-            if b.spare_mut().is_empty() {
-                b.compact();
-            }
-            if b.spare_mut().is_empty() && b.capacity() < max_head {
-                // The head outgrew a small buffer: move it into a full-size one.
-                b = grow(b, max_head);
-            }
-            if b.len() >= max_head || b.spare_mut().is_empty() {
-                *buf = Some(b);
-                return Err(HeadError::TooLarge);
-            }
-            let started = !b.is_empty();
-            let (r, b) = conn.recv(b).await;
-            *buf = Some(b);
-            match r {
-                Ok(0) if started => return Err(HeadError::Truncated),
-                Ok(0) => return Err(HeadError::Closed),
-                Ok(_) => {}
-                Err(e) if !started && is_disconnect(&e) => return Err(HeadError::Closed),
-                Err(e) => return Err(HeadError::Io(e)),
-            }
-            let data = buf.as_ref().expect("buffer").as_slice();
-            if let Some(n) = find_head_end(data, &mut scanned) {
-                return Ok(n);
-            }
-            if data.len() >= max_head {
-                return Err(HeadError::TooLarge);
-            }
+    loop {
+        let mut b = buf.take().expect("buffer");
+        if b.spare_mut().is_empty() {
+            b.compact();
         }
-    };
-    match rt::timeout(limit, fut).await {
-        Ok(r) => r,
-        Err(_) => Err(HeadError::Timeout { started: buf.as_ref().is_some_and(|b| !b.is_empty()) }),
+        if b.spare_mut().is_empty() && b.capacity() < max_head {
+            // The head outgrew a small buffer: move it into a full-size one.
+            b = grow(b, max_head);
+        }
+        if b.len() >= max_head || b.spare_mut().is_empty() {
+            *buf = Some(b);
+            return Err(HeadError::TooLarge);
+        }
+        let started = !b.is_empty();
+        let (r, b) = conn.recv(b).await;
+        *buf = Some(b);
+        match r {
+            Ok(0) if started => return Err(HeadError::Truncated),
+            Ok(0) => return Err(HeadError::Closed),
+            Ok(_) => {}
+            Err(e) if !started && is_disconnect(&e) => return Err(HeadError::Closed),
+            Err(e) => return Err(HeadError::Io(e)),
+        }
+        let data = buf.as_ref().expect("buffer").as_slice();
+        if let Some(n) = find_head_end(data, &mut scanned) {
+            return Ok(n);
+        }
+        if data.len() >= max_head {
+            return Err(HeadError::TooLarge);
+        }
     }
 }
 
@@ -148,10 +200,10 @@ pub enum BodyError {
     Timeout,
 }
 
-/// Sends all of `buf` within `limit`: a peer that stops reading must not hold the sender
+/// Sends all of `buf` within `idle`: a peer that stops reading must not hold the sender
 /// forever. Returns the buffer for reuse.
-pub async fn send<T: AsyncStream>(to: &T, buf: Buf, limit: Duration) -> Result<Buf, BodyError> {
-    match rt::timeout(limit, to.send_all(buf)).await {
+pub async fn send<T: AsyncStream>(to: &T, buf: Buf, idle: Idle<'_>) -> Result<Buf, BodyError> {
+    match idle.run(to.send_all(buf)).await {
         Ok((Ok(()), b)) => Ok(b),
         Ok((Err(_), _)) => Err(BodyError::Sink),
         Err(_) => Err(BodyError::SinkTimeout),
@@ -167,7 +219,7 @@ async fn send_prefix<T: AsyncStream>(
     to: &T,
     buf: &mut Option<Buf>,
     n: usize,
-    idle: Duration,
+    idle: Idle<'_>,
     tap: &mut Tap<'_>,
 ) -> Result<(), BodyError> {
     if let Some(t) = tap {
@@ -218,14 +270,14 @@ pub async fn forward_length<F: AsyncStream, T: AsyncStream>(
     to: &T,
     buf: &mut Option<Buf>,
     mut len: u64,
-    idle: Duration,
+    idle: Idle<'_>,
     mut tap: Tap<'_>,
 ) -> Result<u64, BodyError> {
     let total = len;
     while len > 0 {
         let have = buf.as_ref().expect("buffer").len() as u64;
         if have == 0 {
-            match rt::timeout(idle, fill(from, buf)).await {
+            match idle.run(fill(from, buf)).await {
                 Err(_) => return Err(BodyError::Timeout),
                 Ok(Ok(true)) => continue,
                 Ok(Ok(false)) => return Err(BodyError::Source),
@@ -250,7 +302,7 @@ pub async fn forward_chunked<F: AsyncStream, T: AsyncStream>(
     buf: &mut Option<Buf>,
     limits: &Limits,
     max_body: Option<u64>,
-    idle: Duration,
+    idle: Idle<'_>,
     mut tap: Tap<'_>,
 ) -> Result<u64, BodyError> {
     let mut dec = ChunkedDecoder::new(*limits);
@@ -301,7 +353,7 @@ pub async fn forward_chunked<F: AsyncStream, T: AsyncStream>(
         if done {
             return Ok(sent);
         }
-        match rt::timeout(idle, fill(from, buf)).await {
+        match idle.run(fill(from, buf)).await {
             Err(_) => return Err(BodyError::Timeout),
             Ok(Ok(true)) => {}
             Ok(Ok(false)) => return Err(BodyError::Source),
@@ -321,7 +373,7 @@ pub async fn forward_encoded<F: AsyncStream, T: AsyncStream>(
     body: BodyKind,
     limits: &Limits,
     enc: &mut uniproxy_compress::Encoder,
-    idle: Duration,
+    idle: Idle<'_>,
     mut tap: Tap<'_>,
 ) -> Result<u64, BodyError> {
     let mut dec = ChunkedDecoder::new(*limits);
@@ -401,7 +453,7 @@ pub async fn forward_encoded<F: AsyncStream, T: AsyncStream>(
         if done {
             return Ok(sent);
         }
-        match rt::timeout(idle, fill(from, buf)).await {
+        match idle.run(fill(from, buf)).await {
             Err(_) => return Err(BodyError::Timeout),
             Ok(Ok(true)) => {}
             Ok(Ok(false)) if body == BodyKind::UntilClose => eof = true,
@@ -468,6 +520,50 @@ pub async fn peek_body<S: AsyncStream>(
     rt::timeout(limit, read).await.unwrap_or(Err(BodyError::Timeout))
 }
 
+/// Reads a body of at most `max` bytes and throws it away; what follows it stays in `buf`.
+/// False when it is longer, malformed, or does not come within `limit`.
+pub async fn skip_body<S: AsyncStream>(conn: &S, buf: &mut Option<Buf>, body: BodyKind, max: u64, limits: &Limits, limit: Duration) -> bool {
+    let skip = async {
+        let mut dec = ChunkedDecoder::new(*limits);
+        let mut skipped = 0;
+        loop {
+            let b = buf.as_mut().expect("buffer");
+            match body {
+                BodyKind::None | BodyKind::UntilClose => return true,
+                BodyKind::Length(n) if n > max => return false,
+                BodyKind::Length(n) => {
+                    let here = (b.len() as u64).min(n - skipped);
+                    b.advance(here as usize);
+                    skipped += here;
+                    if skipped == n {
+                        return true;
+                    }
+                }
+                BodyKind::Chunked => {
+                    while !b.is_empty() {
+                        let Ok(d) = dec.decode(b.as_slice()) else { return false };
+                        b.advance(d.consumed);
+                        skipped += d.consumed as u64;
+                        if d.done {
+                            return true;
+                        }
+                        if d.consumed == 0 {
+                            break;
+                        }
+                    }
+                    if skipped > max {
+                        return false;
+                    }
+                }
+            }
+            if !matches!(fill(conn, buf).await, Ok(true)) {
+                return false;
+            }
+        }
+    };
+    rt::timeout(limit, skip).await.unwrap_or(false)
+}
+
 /// Checks the chunked bytes already buffered (usually the whole body of a small request)
 /// before any server is contacted, so malformed framing is answered with 400 without
 /// bothering a server — what HAProxy does by parsing its buffer first.
@@ -490,7 +586,7 @@ pub async fn forward_until_close<F: AsyncStream, T: AsyncStream>(
     from: &F,
     to: &T,
     buf: &mut Option<Buf>,
-    idle: Duration,
+    idle: Idle<'_>,
     mut tap: Tap<'_>,
 ) -> Result<u64, BodyError> {
     let mut sent = 0u64;
@@ -500,7 +596,7 @@ pub async fn forward_until_close<F: AsyncStream, T: AsyncStream>(
             send_prefix(to, buf, have, idle, &mut tap).await?;
             sent += have as u64;
         }
-        match rt::timeout(idle, fill(from, buf)).await {
+        match idle.run(fill(from, buf)).await {
             Err(_) => return Err(BodyError::Timeout),
             Ok(Ok(true)) => {}
             Ok(Ok(false)) => return Ok(sent),
@@ -511,5 +607,30 @@ pub async fn forward_until_close<F: AsyncStream, T: AsyncStream>(
 
 /// Sends a complete message (error page, redirect, cached response) within `limit`.
 pub async fn send_bytes<T: AsyncStream>(to: &T, bytes: Vec<u8>, limit: Duration) -> Result<(), BodyError> {
-    send(to, Buf::from_vec(bytes), limit).await.map(drop)
+    send(to, Buf::from_vec(bytes), limit.into()).await.map(drop)
+}
+
+/// How long a connection stays to let its last response arrive.
+const LINGER: Duration = Duration::from_secs(5);
+
+/// Ends a connection on which the client may still be sending. Closing a socket with unread
+/// data resets it, and the reset destroys the response on its way: the client would see a
+/// broken connection instead of its 413. So only our side is closed, and what still comes is
+/// thrown away until the client closes too, for a few seconds at most.
+pub async fn linger<S: AsyncStream>(conn: &S) {
+    let drain = async {
+        if conn.shutdown_write().await.is_err() {
+            return;
+        }
+        let mut buf = rt::buf_pool().get();
+        loop {
+            buf.clear();
+            let (r, b) = conn.recv(buf).await;
+            buf = b;
+            if !matches!(r, Ok(n) if n > 0) {
+                return;
+            }
+        }
+    };
+    let _ = rt::timeout(LINGER, drain).await;
 }

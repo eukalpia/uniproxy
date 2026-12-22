@@ -1,9 +1,14 @@
 //! One request's exchange with a server, the same for HTTP/1 and HTTP/2 clients.
 //!
-//! The protocol of the client is behind the [`Client`] trait: how its body is read and how a
-//! response is written. Everything else (choosing and connecting to a server, retries, the
+//! The protocol of the client is behind two traits, one per direction: [`Intake`] is how its
+//! body is read, [`Outlet`] how a response is written. Everything else (choosing and connecting to a server, retries, the
 //! response rules, cookies, compression, the cache, reusing the server connection, what an
 //! error means) is here once, so the two protocols cannot drift apart.
+//!
+//! There are two ways through. A request that is in our hands whole (no body, or a small one)
+//! can be sent again, and `attempt` tries servers until one answers. A body that is still on
+//! its way passes through once, and `duplex` passes the answer back at the same time: servers
+//! may answer before they have read everything, or as they read.
 //!
 //! Every wait has a limit: a peer that stops reading or writing costs its own request, never
 //! a server connection or a client slot for good.
@@ -11,6 +16,7 @@
 mod acquire;
 mod attempt;
 mod compress;
+mod duplex;
 mod respond;
 
 use std::net::SocketAddr;
@@ -22,7 +28,7 @@ use uniproxy_core::upstream::Upstream;
 use uniproxy_h1::{BodyKind, Limits, Response};
 
 use crate::decide::Plan;
-use crate::io::{BodyError, Tap};
+use crate::io::{BodyError, Idle, Tap};
 use crate::reply::Pages;
 use crate::service::{RouteRt, Worker};
 
@@ -48,6 +54,8 @@ pub(crate) struct Exchange {
     /// Captured request and response headers, for `%hr` and `%hs`.
     pub req_captures: Vec<Option<Vec<u8>>>,
     pub resp_captures: Vec<Option<Vec<u8>>>,
+    /// The request was read to its end: the next one can follow on the same connection.
+    pub request_read: bool,
 }
 
 impl Exchange {
@@ -64,6 +72,7 @@ impl Exchange {
             unique_id: None,
             req_captures: Vec::new(),
             resp_captures: Vec::new(),
+            request_read: false,
         }
     }
 
@@ -86,8 +95,7 @@ pub(crate) struct BodyLimits<'a> {
     pub framing: &'a Limits,
     /// `limits.max_body`, for bodies whose length is not declared.
     pub max: Option<u64>,
-    /// Longest silence of either side.
-    pub idle: Duration,
+    pub idle: Idle<'a>,
 }
 
 /// A response head for the client.
@@ -113,15 +121,15 @@ pub(crate) struct Body<'a> {
     /// The server's framing.
     pub kind: BodyKind,
     pub limits: &'a Limits,
-    pub idle: Duration,
+    pub idle: Idle<'a>,
     /// Compresses the body, when the response is compressed.
     pub coding: Option<&'a mut Coding>,
     /// Sees every body byte the client gets.
     pub tap: Tap<'a>,
 }
 
-/// The client side of one exchange.
-pub(crate) trait Client {
+/// The request side of a client: what it sends.
+pub(crate) trait Intake {
     /// Checks what has already arrived, before any server is contacted. `Err` is the status to
     /// refuse with.
     fn check(&self, plan: &Plan, limits: &Limits) -> Result<(), u16>;
@@ -130,13 +138,12 @@ pub(crate) trait Client {
     /// request takes one write. Only for a body of known length; returns how many bytes.
     fn inline_body(&mut self, length: u64, head: &mut Vec<u8>) -> u64;
 
-    /// Whether any (more) body bytes are here: a client that waits for `100 Continue` has sent
-    /// none.
-    fn body_started(&self) -> bool;
-
     /// Sends the rest of the request body, of which `sent` bytes went with the head.
     async fn send_body(&mut self, server: &Upstream, body: BodyKind, sent: u64, limits: &BodyLimits<'_>) -> Result<(), BodyError>;
+}
 
+/// The response side of a client: what it gets.
+pub(crate) trait Outlet {
     /// Passes on an interim (1xx) response head.
     async fn interim(&mut self, head: &[u8]) -> Result<(), Gone>;
 
@@ -173,20 +180,65 @@ enum Fail {
     Gone(&'static str),
 }
 
-/// Runs `plan` for `client`. Returns whether the client connection can be used again.
-pub(crate) async fn run<C: Client>(client: &mut C, mut plan: Plan, from: From, w: &Worker, ex: &mut Exchange) -> bool {
+/// A request on its way to a server.
+struct Request {
+    /// The head and the `sent` first bytes of the body.
+    head: Vec<u8>,
+    sent: u64,
+    body: BodyKind,
+}
+
+impl Request {
+    /// Takes the head out of `plan`, and what has already arrived of the body.
+    fn of(plan: &mut Plan, inn: &mut impl Intake) -> Request {
+        let mut head = std::mem::take(&mut plan.head);
+        let sent = match plan.body {
+            BodyKind::Length(n) => inn.inline_body(n, &mut head),
+            _ => 0,
+        };
+        Request { head, sent, body: plan.body }
+    }
+
+    /// Whether all of it is in our hands, so that it can be sent again (HAProxy keeps the same
+    /// copy for its L7 retries).
+    fn whole(&self) -> bool {
+        match self.body {
+            BodyKind::None => true,
+            BodyKind::Length(n) => self.sent == n,
+            BodyKind::Chunked | BodyKind::UntilClose => false,
+        }
+    }
+
+    /// The bytes for the server at `addr`, with the field that tells it its own address
+    /// (`http-send-name-header`).
+    fn bytes_for(&self, addr: SocketAddr, plan: &Plan, w: &Worker) -> Buf {
+        let mut head = self.head.clone();
+        if let Some(name) = w.svc.site_ext[plan.site].options.send_name_header.as_deref() {
+            crate::head::insert_header(&mut head, name.as_bytes(), addr.to_string().as_bytes());
+        }
+        Buf::from_vec(head)
+    }
+}
+
+/// Runs `plan` for a client. Returns whether the client connection can be used again.
+pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan: Plan, from: From, w: &Worker, ex: &mut Exchange) -> bool {
     let RouteRt::Proxy(route) = &w.svc.routes[plan.route] else { unreachable!("redirects are answered while deciding") };
     ex.unique_id = plan.unique_id.take();
     ex.req_captures = std::mem::take(&mut plan.captures);
     let snapshot = plan.snapshot.take();
     let pages = Pages { w, site: plan.site, route: plan.route, snap: snapshot.as_deref() };
 
-    let outcome = match client.check(&plan, &w.svc.limits) {
+    let outcome = match inn.check(&plan, &w.svc.limits) {
         Err(status) => Err(Fail::Answer(status, "CR")),
-        Ok(()) => match attempt::ask(client, &mut plan, route, from, w, ex).await {
-            Ok(answered) => respond::respond(client, &mut plan, route, answered, pages, ex).await,
-            Err(f) => Err(f),
-        },
+        Ok(()) => {
+            let request = Request::of(&mut plan, inn);
+            ex.request_read = request.whole();
+            if request.whole() {
+                attempt::run(out, &request, &mut plan, route, from, pages, ex).await
+            } else {
+                duplex::run(inn, out, &request, &mut plan, route, from, pages, ex).await
+            }
+        }
     };
     let keep = match outcome {
         Ok(keep) => keep,
@@ -199,7 +251,7 @@ pub(crate) async fn run<C: Client>(client: &mut C, mut plan: Plan, from: From, w
             ex.term = term;
             let page = pages.render(status, true);
             ex.bytes_out += page.len() as u64;
-            let _ = client.answer(page, plan.client_head).await;
+            let _ = out.answer(page, plan.client_head).await;
             false
         }
     };

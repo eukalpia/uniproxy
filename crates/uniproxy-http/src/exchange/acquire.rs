@@ -8,8 +8,8 @@ use uniproxy_core::lb::{Lease, PickError, Picker};
 use uniproxy_core::upstream::{self, Upstream};
 use uniproxy_rt as rt;
 
-use super::{Exchange, Fail};
-use crate::decide::Persistence;
+use super::{Exchange, Fail, From};
+use crate::decide::{Persistence, Plan};
 use crate::service::{ProxyRoute, Worker};
 
 /// How a request chooses its server.
@@ -44,7 +44,32 @@ pub(super) struct Acquired {
     pub reused: bool,
 }
 
-impl Choice<'_> {
+impl Acquired {
+    fn new(server: Upstream, lease: Lease, reused: bool, ex: &mut Exchange) -> Acquired {
+        ex.server = Some(lease.server().addr);
+        ex.server_index = Some(lease.index());
+        Acquired { server, lease, reused }
+    }
+
+    /// Keeps the connection for another request, after an exchange that ended cleanly.
+    pub(super) fn keep(self, route: &ProxyRoute, w: &Worker) {
+        w.idle.put(self.lease.server(), self.server, rt::now(), route.pool_max_conn.map(|n| n as usize));
+    }
+}
+
+impl<'a> Choice<'a> {
+    pub(super) fn of(plan: &'a Plan, route: &'a ProxyRoute, from: From, w: &'a Worker) -> Choice<'a> {
+        Choice {
+            w,
+            route,
+            picker: w.pickers[plan.route].as_ref().expect("a picker for every proxy route"),
+            client_ip: from.peer.ip(),
+            hash_key: plan.hash_key,
+            persistence: &plan.persistence,
+            prefer: from.last_server.filter(|_| route.prefer_last_server),
+        }
+    }
+
     /// A server for the next attempt: `use_server`, then the cookie's, then the last one used,
     /// then the balancer's. Waits in the queue when all are busy.
     async fn server(&self, tries: &Tries) -> Result<Lease, Fail> {
@@ -81,7 +106,7 @@ impl Choice<'_> {
             if kept != Kept::No
                 && let Some(c) = self.w.idle.take(server, rt::now(), self.route.pool_purge_delay, kept == Kept::Checked)
             {
-                return Ok(Acquired { server: c, lease, reused: true });
+                return Ok(Acquired::new(c, lease, true, ex));
             }
             let started = Instant::now();
             let connected = upstream::connect(server.addr, server.tls.as_ref(), self.route.connect).await;
@@ -89,7 +114,7 @@ impl Choice<'_> {
             match connected {
                 Ok(c) => {
                     ex.connect = Some(started.elapsed());
-                    return Ok(Acquired { server: c, lease, reused: false });
+                    return Ok(Acquired::new(c, lease, false, ex));
                 }
                 Err(_) if self.route.retry_on.conn_failure && tries.left() => tries.failed(lease.index(), self.is_cookies(&lease)),
                 Err(_) => return Err(Fail::Answer(503, "SC")),

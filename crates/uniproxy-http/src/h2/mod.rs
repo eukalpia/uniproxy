@@ -273,7 +273,7 @@ async fn flush_loop<C: AsyncStream>(client: Rc<C>, sh: Rc<Shared>, limit: Durati
             }
             Some(bytes) => {
                 let n = bytes.len();
-                if crate::io::send(&*client, Buf::from_vec(bytes), limit).await.is_err() {
+                if crate::io::send(&*client, Buf::from_vec(bytes), limit.into()).await.is_err() {
                     sh.closed.set(true);
                     sh.stop.notify();
                     return;

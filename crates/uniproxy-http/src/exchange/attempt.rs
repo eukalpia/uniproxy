@@ -1,42 +1,19 @@
-//! Asking servers until one answers: sending the request, waiting for the response head, and
-//! the retries in between (HAProxy `retries`, `retry-on`).
+//! Requests that are in our hands whole: asking servers until one answers (HAProxy `retries`,
+//! `retry-on`).
 
-use std::net::SocketAddr;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use uniproxy_buf::Buf;
-use uniproxy_core::lb::Lease;
-use uniproxy_core::upstream::Upstream;
-use uniproxy_h1::{BodyKind, Header, Status, parse_response};
+use uniproxy_h1::{Header, Status, parse_response};
 use uniproxy_rt as rt;
 
 use super::acquire::{Acquired, Choice, Kept, Tries};
-use super::{BodyLimits, Client, Exchange, Fail, From};
+use super::respond::{Answered, Asked, respond};
+use super::{Exchange, Fail, From, Outlet, Request};
 use crate::decide::Plan;
 use crate::io::{BodyError, HeadError, read_head, send};
-use crate::reply::status_of;
+use crate::reply::{Pages, status_of};
 use crate::service::{ProxyRoute, Worker};
-
-/// How long to wait for a server's `100 Continue` before sending the body anyway: a server
-/// that ignores Expect would otherwise wait for the body while we wait for its 100 (RFC 9110
-/// 10.1.1 lets the body go after a reasonable time).
-const EXPECT_WAIT: Duration = Duration::from_secs(1);
-
-/// How long to look for the answer of a server that stopped taking the request body.
-const EARLY_ANSWER_WAIT: Duration = Duration::from_millis(500);
-
-/// A server's response, up to its head.
-pub(super) struct Answered {
-    pub server: Upstream,
-    pub lease: Lease,
-    pub reused: bool,
-    /// Holds the head and whatever followed it.
-    pub buf: Option<Buf>,
-    pub head_len: usize,
-    /// The server answered without taking the whole request body: what the client still sends
-    /// belongs to no one.
-    pub body_unread: bool,
-}
 
 /// Why one attempt gave no response.
 enum Miss {
@@ -53,72 +30,65 @@ enum Miss {
 struct GotHead {
     buf: Option<Buf>,
     len: usize,
-    body_unread: bool,
 }
 
-pub(super) async fn ask<C: Client>(
-    client: &mut C,
+/// Runs the exchange. Returns whether the client connection stays usable.
+pub(super) async fn run<O: Outlet>(
+    out: &mut O,
+    request: &Request,
     plan: &mut Plan,
+    route: &ProxyRoute,
+    from: From,
+    pages: Pages<'_>,
+    ex: &mut Exchange,
+) -> Result<bool, Fail> {
+    let (conn, GotHead { buf, len }) = ask(out, request, plan, route, from, pages.w, ex).await?;
+    let answered = Answered { conn: &conn, buf, head_len: len, asked: Asked::Whole, idle: route.idle.into() };
+    let passed = respond(out, plan, route, answered, pages, ex).await?;
+    if passed.server_clean {
+        conn.keep(route, pages.w);
+    }
+    Ok(passed.client_open)
+}
+
+async fn ask<O: Outlet>(
+    out: &mut O,
+    request: &Request,
+    plan: &Plan,
     route: &ProxyRoute,
     from: From,
     w: &Worker,
     ex: &mut Exchange,
-) -> Result<Answered, Fail> {
-    let mut head = std::mem::take(&mut plan.head);
-    let sent = match plan.body {
-        BodyKind::Length(n) => client.inline_body(n, &mut head),
-        _ => 0,
-    };
-    // The request can be sent again only when all of it is in our hands: no body, or a body
-    // that went out with the head (HAProxy keeps the same copy for its L7 retries).
-    let whole = match plan.body {
-        BodyKind::None => true,
-        BodyKind::Length(n) => sent == n,
-        BodyKind::Chunked | BodyKind::UntilClose => false,
-    };
-    let choice = Choice {
-        w,
-        route,
-        picker: w.pickers[plan.route].as_ref().expect("a picker for every proxy route"),
-        client_ip: from.peer.ip(),
-        hash_key: plan.hash_key,
-        persistence: &plan.persistence,
-        prefer: from.last_server.filter(|_| route.prefer_last_server),
-    };
-    let mut request = Request { head, sent, body: plan.body, expect_continue: plan.expect_continue };
+) -> Result<(Acquired, GotHead), Fail> {
+    let choice = Choice::of(plan, route, from, w);
     let retry_on = &route.retry_on;
     let mut tries = Tries::new(route.retries, route.redispatch);
-    // What cannot be repeated takes a kept connection only when it is certainly open, and never
-    // for the first request of a client connection: later ones a client can send again itself
-    // (HAProxy `http-reuse safe`).
-    let repeatable = whole && plan.idempotent;
-    let mut kept = match (repeatable, from.first) {
+    // What must not be repeated takes a kept connection only when it is certainly open, and
+    // never for the first request of a client connection: later ones a client can send again
+    // itself (HAProxy `http-reuse safe`).
+    let mut kept = match (plan.idempotent, from.first) {
         (true, _) => Kept::Any,
         (false, false) => Kept::Checked,
         (false, true) => Kept::No,
     };
     loop {
-        let Acquired { server, lease, reused } = choice.connection(&mut tries, kept, ex).await?;
-        ex.server = Some(lease.server().addr);
-        ex.server_index = Some(lease.index());
+        let conn = choice.connection(&mut tries, kept, ex).await?;
         let asked = Instant::now();
-        let name_header = w.svc.site_ext[plan.site].options.send_name_header.as_deref();
-        let miss = match request.send(client, &server, name_header.map(|n| (n, lease.server().addr)), route, w).await {
+        let miss = match attempt(out, request, &conn, plan, route, w).await {
             Ok(got) => {
                 let bytes = &got.buf.as_ref().expect("buffer").as_slice()[..got.len];
-                let again = whole && tries.left() && (retry_on.statuses.contains(&status_of(bytes)) || (retry_on.junk_response && !parses(bytes, w)));
+                let again = tries.left() && (retry_on.statuses.contains(&status_of(bytes)) || (retry_on.junk_response && !parses(bytes, w)));
                 if !again {
                     ex.ttfb = Some(asked.elapsed());
-                    let GotHead { buf, len, body_unread } = got;
-                    return Ok(Answered { server, lease, reused, buf, head_len: len, body_unread });
+                    return Ok((conn, got));
                 }
-                tries.failed(lease.index(), choice.is_cookies(&lease));
+                tries.failed(conn.lease.index(), choice.is_cookies(&conn.lease));
                 continue;
             }
             Err(m) => m,
         };
         let (retry, failure) = match miss {
-            Miss::NotSent | Miss::Empty if reused && repeatable => {
+            Miss::NotSent | Miss::Empty if conn.reused && plan.idempotent => {
                 kept = Kept::No; // it was dead: one more try on a new connection
                 continue;
             }
@@ -127,10 +97,10 @@ pub(super) async fn ask<C: Client>(
             Miss::Timeout => (retry_on.response_timeout, Fail::Answer(504, "sH")),
             Miss::Final(f) => return Err(f),
         };
-        if !(retry && whole && tries.left()) {
+        if !(retry && tries.left()) {
             return Err(failure);
         }
-        tries.failed(lease.index(), choice.is_cookies(&lease));
+        tries.failed(conn.lease.index(), choice.is_cookies(&conn.lease));
     }
 }
 
@@ -140,102 +110,35 @@ fn parses(head: &[u8], w: &Worker) -> bool {
     matches!(parse_response(head, &limits, &mut [Header::default(); 101]), Ok(Status::Complete { .. }))
 }
 
-/// The request to send, on every attempt.
-struct Request {
-    /// The head and the `sent` first bytes of the body.
-    head: Vec<u8>,
-    sent: u64,
-    body: BodyKind,
-    expect_continue: bool,
-}
-
-impl Request {
-    /// Sends the request and waits for the response head. `name`: the field that tells the
-    /// server its own address (`http-send-name-header`).
-    async fn send<C: Client>(
-        &mut self,
-        client: &mut C,
-        server: &Upstream,
-        name: Option<(&str, SocketAddr)>,
-        route: &ProxyRoute,
-        w: &Worker,
-    ) -> Result<GotHead, Miss> {
-        let mut head = self.head.clone();
-        if let Some((n, addr)) = name {
-            crate::head::insert_header(&mut head, n.as_bytes(), addr.to_string().as_bytes());
-        }
-        send(server, Buf::from_vec(head), route.idle).await.map_err(|e| match e {
-            BodyError::SinkTimeout => Miss::Timeout,
-            _ => Miss::NotSent,
+/// Sends the request and waits for the response head.
+async fn attempt<O: Outlet>(out: &mut O, request: &Request, conn: &Acquired, plan: &Plan, route: &ProxyRoute, w: &Worker) -> Result<GotHead, Miss> {
+    let bytes = request.bytes_for(conn.lease.server().addr, plan, w);
+    send(&conn.server, bytes, route.idle.into()).await.map_err(|e| match e {
+        BodyError::SinkTimeout => Miss::Timeout,
+        _ => Miss::NotSent,
+    })?;
+    let mut buf = Some(rt::buf_pool().get());
+    loop {
+        let len = read_head(&conn.server, &mut buf, w.svc.opts.max_response_head, route.request).await.map_err(|e| match e {
+            HeadError::Closed => Miss::Empty,
+            HeadError::Timeout { .. } => Miss::Timeout,
+            HeadError::Truncated | HeadError::TooLarge | HeadError::Io(_) => Miss::Final(Fail::Answer(502, "SH")),
         })?;
-        let mut buf = Some(rt::buf_pool().get());
-        let max_head = w.svc.opts.max_response_head;
-        let more = match self.body {
-            BodyKind::Length(n) => n > self.sent,
-            BodyKind::Chunked => true,
-            BodyKind::None | BodyKind::UntilClose => false,
-        };
-        // Only while the client is waiting too: once its body flows, it goes on.
-        if more && self.expect_continue && !client.body_started() {
-            match read_head(server, &mut buf, max_head, EXPECT_WAIT).await {
-                Ok(n) if status_of(&buf.as_ref().expect("buffer").as_slice()[..n]) == 100 => pass_interim(client, &mut buf, n).await?,
-                Ok(len) => return Ok(GotHead { buf, len, body_unread: true }),
-                Err(HeadError::Timeout { started: false }) => {
-                    // The cancelled read took the buffer with it; nothing had arrived.
-                    buf.get_or_insert_with(|| rt::buf_pool().get());
-                }
-                Err(e) => return Err(miss_of(e)),
-            }
+        if !pass_interim(out, &mut buf, len).await.map_err(Miss::Final)? {
+            return Ok(GotHead { buf, len });
         }
-        if more {
-            let limits = BodyLimits { framing: &w.svc.limits, max: w.svc.opts.max_body, idle: route.idle };
-            if let Err(e) = client.send_body(server, self.body, self.sent, &limits).await {
-                return self.unsent_body(e, server, buf, max_head).await;
-            }
-        }
-        loop {
-            let n = read_head(server, &mut buf, max_head, route.request).await.map_err(miss_of)?;
-            // Interim responses go on to the client; a 101 is final here.
-            match status_of(&buf.as_ref().expect("buffer").as_slice()[..n]) {
-                100 | 102..=199 => pass_interim(client, &mut buf, n).await?,
-                _ => return Ok(GotHead { buf, len: n, body_unread: false }),
-            }
-        }
-    }
-
-    /// The body did not go through. A server that stops reading may have answered already
-    /// (413, 401): that answer is better than ours.
-    async fn unsent_body(&self, e: BodyError, server: &Upstream, mut buf: Option<Buf>, max_head: usize) -> Result<GotHead, Miss> {
-        let fail = match e {
-            BodyError::Framing(_) => Fail::Answer(400, "CR"),
-            BodyError::TooLarge => Fail::Answer(413, "PR"),
-            BodyError::Timeout => Fail::Answer(408, "cD"),
-            BodyError::Source => Fail::Gone("CD"),
-            BodyError::Sink | BodyError::SinkTimeout => {
-                if let Ok(len) = read_head(server, &mut buf, max_head, EARLY_ANSWER_WAIT).await
-                    && status_of(&buf.as_ref().expect("buffer").as_slice()[..len]) >= 200
-                {
-                    return Ok(GotHead { buf, len, body_unread: true });
-                }
-                if matches!(e, BodyError::SinkTimeout) { Fail::Answer(504, "sD") } else { Fail::Answer(502, "SD") }
-            }
-        };
-        Err(Miss::Final(fail))
     }
 }
 
-/// Passes on the interim response in the first `n` bytes of `buf`.
-async fn pass_interim<C: Client>(client: &mut C, buf: &mut Option<Buf>, n: usize) -> Result<(), Miss> {
+/// Passes on the head in the first `len` bytes of `buf` if it is an interim one, and says
+/// whether it was. A 101 is final here.
+pub(super) async fn pass_interim<O: Outlet>(out: &mut O, buf: &mut Option<Buf>, len: usize) -> Result<bool, Fail> {
     let b = buf.as_mut().expect("buffer");
-    let passed = client.interim(&b.as_slice()[..n]).await;
-    b.advance(n);
-    passed.map_err(|_| Miss::Final(Fail::Gone("CD")))
-}
-
-fn miss_of(e: HeadError) -> Miss {
-    match e {
-        HeadError::Closed => Miss::Empty,
-        HeadError::Timeout { .. } => Miss::Timeout,
-        HeadError::Truncated | HeadError::TooLarge | HeadError::Io(_) => Miss::Final(Fail::Answer(502, "SH")),
+    let head = &b.as_slice()[..len];
+    if !matches!(status_of(head), 100 | 102..=199) {
+        return Ok(false);
     }
+    let passed = out.interim(head).await;
+    b.advance(len);
+    passed.map(|()| true).map_err(|_| Fail::Gone("CD"))
 }

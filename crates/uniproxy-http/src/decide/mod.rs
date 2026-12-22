@@ -27,6 +27,14 @@ pub(crate) use plan::{Persistence, Plan, unix_now, unix_now32};
 /// How much of a body the rules see (HAProxy: what fits into its buffer).
 pub(crate) const BODY_SEEN: usize = 16 * 1024;
 
+/// A request body that has been announced and not read yet.
+#[derive(Clone, Copy)]
+pub(crate) struct Follows {
+    pub framing: BodyKind,
+    /// The client may wait for a `100 Continue` before it sends the body.
+    pub waits: bool,
+}
+
 /// What has been settled about a request across rounds of [`decide`]: a password check leaves
 /// the event loop and the request is then decided again. Nothing counted in the first round
 /// may be counted twice.
@@ -36,6 +44,8 @@ pub(crate) struct Memo {
     auth: Vec<(String, Option<String>)>,
     /// The request's stick-table entries. Tracking an already tracked counter does nothing.
     stick: Option<StickState>,
+    /// The body that follows an HTTP/1 head.
+    pub(crate) follows: Option<Follows>,
     /// The beginning of the body (at most [`BODY_SEEN`] bytes), when the rules look at it.
     pub(crate) body: Option<Vec<u8>>,
     /// Who the request is from, when a trusted proxy passed it on.

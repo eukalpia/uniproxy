@@ -1,18 +1,18 @@
 //! From a server's response to the client's: rules, compression, cookies, the cache, and
 //! whether both connections can be used again.
 
+use uniproxy_buf::Buf;
 use uniproxy_core::lb::Lease;
 use uniproxy_core::upstream::Upstream;
 use uniproxy_h1::{BodyKind, Header, Limits, Method, Response, Status, Version, connection_tokens, parse_response, response_body};
 use uniproxy_route::RouteId;
-use uniproxy_rt as rt;
 
-use super::attempt::Answered;
-use super::{Body, Client, Exchange, Fail, Head, Owned, compress};
+use super::acquire::Acquired;
+use super::{Body, Exchange, Fail, Head, Outlet, Owned, compress};
 use crate::ctx::{BackendView, ResCtx, session_of};
 use crate::decide::{Plan, unix_now, unix_now32};
 use crate::head;
-use crate::io::BodyError;
+use crate::io::{BodyError, Idle};
 use crate::reply::{self, Pages};
 use crate::service::ProxyRoute;
 
@@ -22,17 +22,47 @@ fn borrowed(list: &[(Vec<u8>, Vec<u8>)]) -> Vec<Header<'_>> {
 
 const BAD: Fail = Fail::Answer(502, "SH");
 
-/// Passes `answered` on to the client. Returns whether the client connection stays usable.
-pub(super) async fn respond<C: Client>(
-    client: &mut C,
+/// A server's response, up to its head.
+pub(super) struct Answered<'a> {
+    pub conn: &'a Acquired,
+    /// Holds the head and whatever followed it.
+    pub buf: Option<Buf>,
+    pub head_len: usize,
+    pub asked: Asked,
+    pub idle: Idle<'a>,
+}
+
+/// How much of the request had gone to the server when it answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Asked {
+    Whole,
+    /// The body is still on its way.
+    Partly,
+    /// The client waits for a `100 Continue` before its body, and the server decided without.
+    HeadOnly,
+}
+
+/// How passing on a response ended.
+pub(super) struct Passed {
+    /// The client connection can take another request.
+    pub client_open: bool,
+    /// The server connection can take another request.
+    pub server_clean: bool,
+    /// What the client still sends belongs to no one.
+    pub cut_request: bool,
+}
+
+/// Passes `answered` on to the client.
+pub(super) async fn respond<O: Outlet>(
+    out: &mut O,
     plan: &mut Plan,
     route: &ProxyRoute,
-    answered: Answered,
+    answered: Answered<'_>,
     pages: Pages<'_>,
     ex: &mut Exchange,
-) -> Result<bool, Fail> {
+) -> Result<Passed, Fail> {
     let w = pages.w;
-    let Answered { server, lease, reused, mut buf, head_len, body_unread } = answered;
+    let Answered { conn: Acquired { server, lease, reused }, mut buf, head_len, asked, idle } = answered;
     let limits = Limits { max_head_bytes: w.svc.opts.max_response_head, ..w.svc.limits };
     let mut fields = [Header::default(); 101];
     let bytes = &buf.as_ref().expect("buffer").as_slice()[..head_len];
@@ -46,6 +76,11 @@ pub(super) async fn respond<C: Client>(
     ex.resp_captures = crate::site_opts::capture_all(resp.headers, &w.svc.site_ext[plan.site].captures.response);
     lease.server().passive().report_response(resp.status);
     let server_close = connection_tokens(resp.headers).close || resp.version == Version::Http10;
+    let cut_request = match asked {
+        Asked::Whole => false,
+        Asked::Partly => server_close,
+        Asked::HeadOnly => true,
+    };
     // The client asked with HEAD, or the server was asked with HEAD on its behalf: the body
     // the server sends is not (exactly) what the client gets.
     let muted = plan.client_head && kind != BodyKind::None;
@@ -56,12 +91,13 @@ pub(super) async fn respond<C: Client>(
     };
 
     // A 101 belongs to the upgrade: nothing below touches it.
-    let edited = if upgrade { None } else { response_rules(&pages, &resp, &server, &lease, reused, plan, ex) };
+    let edited = if upgrade { None } else { response_rules(&pages, &resp, server, lease, *reused, plan, ex) };
     let edited = match edited {
         Some(Edited::Reply(bytes)) => {
             // The server's response is discarded together with its connection.
-            let close = plan.client_close || body_unread;
-            return Ok(client.answer(bytes, plan.client_head).await.is_ok() && !close);
+            let cut_request = asked != Asked::Whole;
+            let open = out.answer(bytes, plan.client_head).await.is_ok() && !plan.client_close && !cut_request;
+            return Ok(Passed { client_open: open, server_clean: false, cut_request });
         }
         Some(Edited::Head { status, reason, headers }) => Some((status, reason, headers)),
         None => None,
@@ -91,7 +127,7 @@ pub(super) async fn respond<C: Client>(
         resp.headers = f;
     }
 
-    let with_cookie = if upgrade { None } else { persistence_cookie(plan, route, &lease, &resp) };
+    let with_cookie = if upgrade { None } else { persistence_cookie(plan, route, lease, &resp) };
     let with_cookie = with_cookie.as_deref().map(borrowed);
     if let Some(f) = &with_cookie {
         resp.headers = f;
@@ -105,7 +141,7 @@ pub(super) async fn respond<C: Client>(
         rules: [&router.site_config(router.site_of(id)).response_headers, &router.route_config(id).response_headers],
         body: if coding.is_some() { BodyKind::Chunked } else { shown_kind },
         keep_length,
-        close: plan.client_close || body_unread || (shown_kind == BodyKind::UntilClose && coding.is_none()),
+        close: plan.client_close || cut_request || (shown_kind == BodyKind::UntilClose && coding.is_none()),
         upgrade,
     };
     let close_client = shown.close;
@@ -121,24 +157,24 @@ pub(super) async fn respond<C: Client>(
     {
         cache.invalidate(&key.view());
     }
-    client.start(&shown).map_err(|()| BAD)?;
+    out.start(&shown).map_err(|()| BAD)?;
     buf.as_mut().expect("buffer").advance(head_len);
 
     if upgrade {
         let early = buf.as_ref().expect("buffer").as_slice().to_vec();
-        client.tunnel(&server, &early, route.tunnel).await;
-        return Ok(false);
+        out.tunnel(server, &early, route.tunnel).await;
+        return Ok(Passed { client_open: false, server_clean: false, cut_request });
     }
     let mut store = writer.as_mut().map(|wr| move |d: &[u8]| {
         wr.body(d);
     });
-    let relayed = client
+    let relayed = out
         .relay(Body {
-            server: &server,
+            server,
             buf: &mut buf,
             kind: shown_kind,
             limits: &limits,
-            idle: route.idle,
+            idle,
             coding: coding.as_mut(),
             tap: store.as_mut().map(|s| s as &mut dyn FnMut(&[u8])),
         })
@@ -160,17 +196,14 @@ pub(super) async fn respond<C: Client>(
         wr.finish(unix_now());
     }
 
-    // Keep the server connection when the exchange ended cleanly with nothing extra pending.
-    let clean = !server_close
+    // The server connection can be kept when nothing extra is pending on it.
+    let server_clean = !server_close
         && !muted
-        && !body_unread
+        && !cut_request
         && kind != BodyKind::UntilClose
         && w.svc.site_ext[plan.site].options.connection == uniproxy_config::model::ConnMode::KeepAlive
         && buf.as_ref().is_some_and(|b| b.is_empty());
-    if clean {
-        w.idle.put(lease.server(), server, rt::now(), route.pool_max_conn.map(|n| n as usize));
-    }
-    Ok(!close_client)
+    Ok(Passed { client_open: !close_client, server_clean, cut_request })
 }
 
 /// What the rules made of a response.

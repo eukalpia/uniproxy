@@ -1,5 +1,5 @@
-//! HTTP/1 clients: a connection's requests in a keep-alive loop, and the [`Client`] side of an
-//! exchange over it.
+//! HTTP/1 clients: a connection's requests in a keep-alive loop, and the client's two sides of
+//! an exchange over it.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -12,9 +12,9 @@ use uniproxy_rt::{self as rt, AsyncStream};
 
 use crate::access_log::{self, LogLine};
 use crate::client_conn::ClientConn;
-use crate::decide::{self, Memo, Plan};
-use crate::exchange::{self, Body, BodyLimits, Client, Exchange, Gone, Head};
-use crate::io::{self, BodyError, HeadError, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head, send_bytes};
+use crate::decide::{self, Follows, Memo, Plan};
+use crate::exchange::{self, Body, BodyLimits, Exchange, Gone, Head, Intake, Outlet};
+use crate::io::{self, BodyError, HeadError, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head, send, send_bytes};
 use crate::reply::{self, Halt};
 use crate::service::Worker;
 
@@ -43,7 +43,9 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
             Err(HeadError::Timeout { started: false }) if !first => return,
             Err(e) => {
                 let status = if matches!(e, HeadError::TooLarge) { 431 } else { 408 };
-                let _ = send_bytes(&client, w.svc.errors.generated(None, status, &[], true), opts.write_timeout).await;
+                if send_bytes(&client, w.svc.errors.generated(None, status, &[], true), opts.write_timeout).await.is_ok() {
+                    io::linger(&client).await;
+                }
                 return;
             }
         };
@@ -76,11 +78,12 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
         let who = memo.client(&conn);
         let mut ex = Exchange::new();
         let route = decided.as_ref().ok().map(|p| p.route);
+        let mut out = Http1Out { io: &client, head: Vec::new(), write_timeout: opts.write_timeout };
         let keep = match decided {
             Ok(plan) => {
-                let mut side = Http1 { io: &client, buf: &mut buf, out: Vec::new(), write_timeout: opts.write_timeout };
+                let mut inn = Http1In { io: &client, buf: &mut buf };
                 let from = exchange::From { peer: who.peer, first: first_request, last_server };
-                let keep = exchange::run(&mut side, plan, from, w, &mut ex).await;
+                let keep = exchange::run(&mut inn, &mut out, plan, from, w, &mut ex).await;
                 last_server = ex.server_index.or(last_server);
                 keep
             }
@@ -89,15 +92,20 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
                     rt::sleep(d).await;
                 }
                 ex.answered(&bytes);
-                let mut side = Http1 { io: &client, buf: &mut buf, out: Vec::new(), write_timeout: opts.write_timeout };
-                side.answer(bytes, head_only).await.is_ok() && !close
+                // The body nobody asked for must not be taken for the next request.
+                out.answer(bytes, head_only).await.is_ok() && !close && skip_body(&client, &mut buf, memo.follows, w).await
             }
             Err(Halt::Verify { .. } | Halt::NeedBody) => unreachable!("settled in the loop above"),
         };
         access_log::finished(w, who, route, line.as_ref(), &ex, started);
         // Under pressure (a loop lags), idle keep-alive connections are not kept: closing
         // after the response sheds load without refusing anyone.
-        if !keep || rt::shutdown_requested() || rt::overload::level() >= rt::overload::Level::Pressure {
+        let pressed = rt::overload::level() >= rt::overload::Level::Pressure;
+        if !keep || rt::shutdown_requested() || pressed {
+            let unread = (memo.follows.is_some() && !ex.request_read) || buf.as_ref().is_some_and(|b| !b.is_empty());
+            if unread && !pressed {
+                io::linger(&client).await;
+            }
             return;
         }
     }
@@ -123,6 +131,17 @@ async fn see_body<C: AsyncStream>(client: &C, buf: &mut Option<Buf>, head_len: u
     })
 }
 
+/// Throws away the body of a request that was answered without it. False when that cannot be
+/// done cheaply: then the connection must end.
+async fn skip_body<C: AsyncStream>(client: &C, buf: &mut Option<Buf>, follows: Option<Follows>, w: &Worker) -> bool {
+    const MOST: u64 = 64 * 1024;
+    let Some(Follows { framing, waits }) = follows else { return true };
+    if waits && buf.as_ref().is_some_and(Buf::is_empty) {
+        return false; // it may come, or not
+    }
+    io::skip_body(client, buf, framing, MOST, &w.svc.limits, w.svc.opts.head_timeout).await
+}
+
 /// Parses one request head and decides it. Synchronous: everything borrowed from the buffer
 /// is owned by the result before anything waits.
 fn decide_head(w: &Worker, conn: &Rc<ClientConn>, head: &[u8], memo: &mut Memo) -> Result<Plan, Halt> {
@@ -133,6 +152,7 @@ fn decide_head(w: &Worker, conn: &Rc<ClientConn>, head: &[u8], memo: &mut Memo) 
         Err(e) => return Err(decide::error(w, e.status_code())),
     };
     let body = request_body(&req).map_err(|e| decide::error(w, e.status_code()))?;
+    memo.follows = (body != BodyKind::None).then(|| Follows { framing: body, waits: expects_continue(req.headers) });
     decide::decide(w, conn, &req, body, memo)
 }
 
@@ -156,23 +176,20 @@ impl Drop for Counted {
     }
 }
 
-/// The client side of one HTTP/1 exchange.
-struct Http1<'a, C> {
+/// What an HTTP/1 client sends.
+struct Http1In<'a, C> {
     io: &'a C,
     /// Bytes received and not used yet: the request body, then the next request.
     buf: &'a mut Option<Buf>,
-    /// The response head, until the first body bytes go out with it.
-    out: Vec<u8>,
-    write_timeout: Duration,
 }
 
-impl<C> Http1<'_, C> {
+impl<C> Http1In<'_, C> {
     fn received(&self) -> &[u8] {
         self.buf.as_ref().expect("buffer").as_slice()
     }
 }
 
-impl<C: AsyncStream> Client for Http1<'_, C> {
+impl<C: AsyncStream> Intake for Http1In<'_, C> {
     fn check(&self, plan: &Plan, limits: &Limits) -> Result<(), u16> {
         // Malformed chunked framing that is already here is refused before any server hears
         // of the request.
@@ -195,10 +212,6 @@ impl<C: AsyncStream> Client for Http1<'_, C> {
         n as u64
     }
 
-    fn body_started(&self) -> bool {
-        !self.received().is_empty()
-    }
-
     async fn send_body(&mut self, server: &Upstream, body: BodyKind, sent: u64, limits: &BodyLimits<'_>) -> Result<(), BodyError> {
         if self.buf.as_ref().is_some_and(|b| b.capacity() < STREAM_BUF) {
             let small = self.buf.take().expect("buffer");
@@ -210,20 +223,30 @@ impl<C: AsyncStream> Client for Http1<'_, C> {
             BodyKind::None | BodyKind::UntilClose => Ok(()),
         }
     }
+}
 
+/// What an HTTP/1 client gets.
+struct Http1Out<'a, C> {
+    io: &'a C,
+    /// The response head, until the first body bytes go out with it.
+    head: Vec<u8>,
+    write_timeout: Duration,
+}
+
+impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
     async fn interim(&mut self, head: &[u8]) -> Result<(), Gone> {
         send_bytes(self.io, head.to_vec(), self.write_timeout).await.map_err(|_| Gone)
     }
 
     fn start(&mut self, head: &Head<'_>) -> Result<(), ()> {
-        self.out = Vec::with_capacity(512);
-        crate::head::response_head(head, &mut self.out);
+        self.head = Vec::with_capacity(512);
+        crate::head::response_head(head, &mut self.head);
         Ok(())
     }
 
     async fn relay(&mut self, body: Body<'_>) -> Result<u64, BodyError> {
         let Body { server, buf, kind, limits, idle, coding, mut tap } = body;
-        let mut out = std::mem::take(&mut self.out);
+        let mut out = std::mem::take(&mut self.head);
         // Body bytes that are already here go out with the head: one write for small responses.
         let mut left = kind;
         if let BodyKind::Length(n) = kind
@@ -241,7 +264,7 @@ impl<C: AsyncStream> Client for Http1<'_, C> {
             }
         }
         let written = out.len() as u64;
-        send_bytes(self.io, out, idle).await?;
+        send(self.io, Buf::from_vec(out), idle).await?;
         let rest = match (left, coding) {
             (kind, Some(c)) => forward_encoded(server, self.io, buf, kind, limits, &mut c.encoder, idle, tap).await?,
             (BodyKind::None | BodyKind::Length(0), None) => 0,
@@ -253,15 +276,12 @@ impl<C: AsyncStream> Client for Http1<'_, C> {
     }
 
     async fn tunnel(&mut self, server: &Upstream, early: &[u8], idle: Duration) {
-        let mut out = std::mem::take(&mut self.out);
+        let mut out = std::mem::take(&mut self.head);
         out.extend_from_slice(early);
         if send_bytes(self.io, out, idle).await.is_err() {
             return;
         }
-        let pending = self.received().to_vec();
-        if !pending.is_empty() && send_bytes(server, pending, idle).await.is_err() {
-            return;
-        }
+        // Nothing of the client is waiting: `check` refuses an upgrade that is followed by more.
         pipe(self.io, server, idle).await;
     }
 

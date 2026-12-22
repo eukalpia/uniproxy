@@ -109,6 +109,21 @@ impl Client {
         }
     }
 
+    /// Gives stream `sid` up.
+    pub fn reset(&mut self, sid: u32) {
+        let mut out = Vec::new();
+        frame::encode_rst_stream(&mut out, sid, uniproxy_h2::ErrorCode::CANCEL).unwrap();
+        self.s.write_all(&out).unwrap();
+    }
+
+    /// Reads until `n` bytes of the response body are here, or it ends.
+    pub fn read_part(&mut self, sid: u32, n: usize) -> Vec<u8> {
+        while self.responses[&sid].0.body.len() < n && !self.responses[&sid].1 {
+            self.receive();
+        }
+        self.responses[&sid].0.body.clone()
+    }
+
     /// How many body bytes the server takes on this stream now.
     pub fn writable(&self, sid: u32) -> usize {
         self.window.min(self.stream_windows[&sid]).max(0) as usize
