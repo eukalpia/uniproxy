@@ -2,9 +2,7 @@
 
 [advisories]
 yanked = "deny"
-ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, not vulnerable; it only formats dates here. Replacing it: docs/roadmap.md, 15g" },
-]
+ignore = []
 
 [licenses]
 # All compatible with GPL-3.0, under which binaries are distributed ("GPL-2.0-or-later").

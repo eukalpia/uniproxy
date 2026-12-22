@@ -95,6 +95,8 @@ pub enum Data {
     Aead(Box<crypto::AeadSpec>),
     /// `protobuf` and `ungrpc`: the field path and type, see [`proto`].
     Proto(Box<proto::ProtoSpec>),
+    /// `utime`, `ltime` and their ms and us forms: the format.
+    Time(uniproxy_time::Format),
     /// `jwt_verify_secret`: the algorithm and the secret, see [`crypto`].
     Jwt(Box<crypto::JwtSpec>),
 }

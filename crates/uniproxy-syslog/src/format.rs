@@ -8,7 +8,9 @@
 use crate::directive::LogDirective;
 use crate::ident::Ident;
 use crate::targets::LogRecord;
-use crate::types::{Format, MONTH_NAMES, Timestamp, civil};
+use uniproxy_time::{Civil, month_abbr};
+
+use crate::types::{Format, Timestamp};
 
 /// Renders one record for one directive. See the module docs for what is included.
 pub fn render_line(directive: &LogDirective, ident: &Ident, rec: &LogRecord<'_>) -> Vec<u8> {
@@ -110,7 +112,7 @@ fn push_pri(out: &mut Vec<u8>, pri: u32) {
 
 /// Local calendar fields for a timestamp shifted by the configured offset.
 struct Local {
-    civil: crate::types::Civil,
+    civil: Civil,
     micros: u32,
     offset: i64,
 }
@@ -118,7 +120,7 @@ struct Local {
 impl Local {
     fn new(ts: Timestamp, offset: i64) -> Local {
         Local {
-            civil: civil(ts.secs() + offset),
+            civil: Civil::at(ts.secs() + offset),
             micros: ts.micros(),
             offset,
         }
@@ -130,7 +132,7 @@ fn push_legacy_time(out: &mut Vec<u8>, t: &Local) {
     let c = &t.civil;
     let text = format!(
         "{} {:>2} {:02}:{:02}:{:02} ",
-        MONTH_NAMES[(c.month - 1) as usize],
+        month_abbr(c.month),
         c.day,
         c.hour,
         c.minute,

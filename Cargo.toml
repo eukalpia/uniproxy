@@ -14,6 +14,7 @@ proptest = "1"
 uniproxy-buf = { path = "crates/uniproxy-buf" }
 uniproxy-io = { path = "crates/uniproxy-io" }
 uniproxy-rt = { path = "crates/uniproxy-rt" }
+uniproxy-time = { path = "crates/uniproxy-time" }
 
 [profile.release]
 lto = "fat"

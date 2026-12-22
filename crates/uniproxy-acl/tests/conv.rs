@@ -429,7 +429,6 @@ fn utime_examples() {
     check("int(1405009430),utime(%Y%m%d%H%M%S,3600)", st("20140710172350"));
     check("int(1405009430),utime(%z %Z)", st("+0000 UTC"));
     check("int(1405009430),utime(%Y/%m/%d/%H:%M:%S.%6N)", st("2014/07/10/16:23:50.000000"));
-    // An unknown specifier is a configuration error only when chrono cannot render it.
 }
 
 #[test]

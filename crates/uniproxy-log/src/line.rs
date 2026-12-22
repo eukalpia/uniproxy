@@ -164,20 +164,18 @@ impl<'a> LineBuf<'a> {
             Ok(_) => (MAX_SECS, 999),
             Err(_) => (0, 0),
         };
-        let (year, month, day) = civil_from_days((secs / 86_400) as i64);
-        let sod = secs % 86_400;
-        let (hh, mm, ss) = (sod / 3600, sod % 3600 / 60, sod % 60);
-        self.push_fixed(year as u64, 4);
+        let c = uniproxy_time::Civil::at(secs as i64);
+        self.push_fixed(c.year as u64, 4);
         self.put(b"-");
-        self.push_fixed(month as u64, 2);
+        self.push_fixed(u64::from(c.month), 2);
         self.put(b"-");
-        self.push_fixed(day as u64, 2);
+        self.push_fixed(u64::from(c.day), 2);
         self.put(b"T");
-        self.push_fixed(hh, 2);
+        self.push_fixed(u64::from(c.hour), 2);
         self.put(b":");
-        self.push_fixed(mm, 2);
+        self.push_fixed(u64::from(c.minute), 2);
         self.put(b":");
-        self.push_fixed(ss, 2);
+        self.push_fixed(u64::from(c.second), 2);
         self.put(b".");
         self.push_fixed(u64::from(millis), 3);
         self.put(b"Z");
@@ -197,19 +195,4 @@ impl fmt::Write for LineBuf<'_> {
         self.put(s.as_bytes());
         Ok(())
     }
-}
-
-/// Converts days since 1970-01-01 to a proleptic Gregorian (year, month, day).
-/// Howard Hinnant's `civil_from_days`, public domain.
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    (year, month, day)
 }

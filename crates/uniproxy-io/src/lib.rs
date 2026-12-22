@@ -83,14 +83,31 @@ pub fn pin_current_thread(_cpu: usize) -> std::io::Result<()> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
-/// Offset of local time from UTC at Unix time `secs`, in seconds (east positive), from the
-/// system time zone (TZ / /etc/localtime). 0 if it cannot be determined.
-pub fn utc_offset_secs(secs: i64) -> i32 {
+/// Local time at Unix time `secs`: the offset from UTC in seconds (east positive) and the
+/// zone's abbreviation, from the system time zone (TZ / /etc/localtime). UTC if it cannot be
+/// determined.
+pub fn local_zone(secs: i64) -> (i32, String) {
     let t: libc::time_t = secs as libc::time_t;
     // SAFETY: an all-zero tm is a valid out-parameter; localtime_r is the thread-safe variant
     // and only writes into it.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: valid pointers to a time_t and a tm we own.
+    let r = unsafe { libc::localtime_r(&t, &mut tm) };
+    if r.is_null() || tm.tm_zone.is_null() {
+        return (0, "UTC".to_owned());
+    }
+    // SAFETY: not null, and a NUL-terminated string of the C library's zone data, which stays
+    // in place unless the process changes TZ; nothing here does.
+    let name = unsafe { std::ffi::CStr::from_ptr(tm.tm_zone) };
+    (tm.tm_gmtoff as i32, name.to_string_lossy().into_owned())
+}
+
+/// The offset of [`local_zone`].
+pub fn utc_offset_secs(secs: i64) -> i32 {
+    let t: libc::time_t = secs as libc::time_t;
+    // SAFETY: as in `local_zone`.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: as in `local_zone`.
     let r = unsafe { libc::localtime_r(&t, &mut tm) };
     if r.is_null() { 0 } else { tm.tm_gmtoff as i32 }
 }
