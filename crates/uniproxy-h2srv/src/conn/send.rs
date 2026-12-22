@@ -85,10 +85,13 @@ impl Connection {
         Ok(())
     }
 
-    /// Queues as much of `data` as the flow-control windows allow. Returns the
-    /// number of bytes accepted. END_STREAM is set only when all of `data` was
-    /// accepted. A short write marks the stream blocked; `Writable` follows the
-    /// WINDOW_UPDATE that reopens it.
+    /// Queues as much of `data` as the flow-control windows and the output allow.
+    /// Returns the number of bytes accepted. END_STREAM is set only when all of `data`
+    /// was accepted. A short write marks the stream blocked; `Writable` follows the
+    /// WINDOW_UPDATE that reopens it, or the write that makes room.
+    ///
+    /// The windows alone are no bound: the peer sets them, and one that grants 2 GiB and
+    /// reads nothing would have all of it kept here.
     pub fn send_data(
         &mut self,
         stream: u32,
@@ -106,7 +109,9 @@ impl Connection {
             return Err(SendError::HeadersNotSent);
         }
         let window = st.send_window.min(self.send_window).max(0);
-        let allowed = (data.len() as i64).min(window) as usize;
+        let room = self.cfg.max_pending_output.saturating_sub(self.out_len());
+        let allowed = (data.len() as i64).min(window).min(room as i64) as usize;
+        self.out_blocked |= allowed == room && allowed < data.len();
         let max = self.peer_max_frame as usize;
         let complete = allowed == data.len();
 

@@ -87,6 +87,8 @@ pub struct Connection {
     stream_threshold: u32,
     /// Connection send window: the peer's receive window for our DATA.
     send_window: i64,
+    /// `send_data` found the output full. Cleared when half of it has been written.
+    out_blocked: bool,
     peer_initial_window: i64,
     peer_max_frame: u32,
     peer_max_header_list: Option<u32>,
@@ -187,6 +189,7 @@ impl Connection {
             conn_threshold: (conn_window / 2).max(1),
             stream_threshold: (stream_window / 2).max(1),
             send_window: i64::from(DEFAULT_WINDOW),
+            out_blocked: false,
             peer_initial_window: i64::from(DEFAULT_WINDOW),
             peer_max_frame: DEFAULT_MAX_FRAME_SIZE,
             peer_max_header_list: None,
@@ -326,9 +329,10 @@ impl Connection {
     }
 
     /// Releases `n` bytes from the front of `pending_output`. `n` larger than the
-    /// pending length is clamped.
+    /// pending length is clamped. May queue `Writable` events for streams that waited for
+    /// room in the output.
     pub fn consume_output(&mut self, n: usize) {
-        self.out_start = (self.out_start + n).min(self.out.len());
+        self.out_start = self.out_start.saturating_add(n).min(self.out.len());
         if self.out_start == self.out.len() {
             self.out.clear();
             self.out_start = 0;
@@ -336,10 +340,14 @@ impl Connection {
             self.out.drain(..self.out_start);
             self.out_start = 0;
         }
+        if self.out_blocked && self.out_len() <= self.cfg.max_pending_output / 2 {
+            self.out_blocked = false;
+            self.wake_blocked();
+        }
     }
 
-    /// True if some stream is waiting for a WINDOW_UPDATE. The I/O layer times
-    /// this out; the connection does not.
+    /// True if some stream is waiting for a WINDOW_UPDATE, or for room in the output. The
+    /// I/O layer times this out; the connection does not.
     pub fn is_stalled(&self) -> bool {
         self.streams.values().any(|s| s.send_blocked)
     }

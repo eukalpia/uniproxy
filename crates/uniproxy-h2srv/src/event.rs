@@ -42,6 +42,7 @@ pub enum Event {
         last_stream_id: u32,
         code: ErrorCode,
     },
-    /// The send window of this stream is open again. Call `send_data` again.
+    /// The stream can send again: its window is open and the output has room. Call `send_data`
+    /// again.
     Writable { stream: u32 },
 }

@@ -9,7 +9,8 @@
 //! Memory: request body bytes wait for the stream's task, and the client gets its window back
 //! only as the task passes them on. A slow server therefore stops the one upload that goes to
 //! it; the reader never stops, so the other streams and all control frames go on. One client
-//! can make us hold at most the connection window (1 MiB).
+//! can make us hold at most the connection window (1 MiB). Responses wait in the connection's
+//! output, which is bounded too (`max_pending_output`), whatever windows the client grants.
 
 mod stream;
 
@@ -142,7 +143,7 @@ pub(crate) async fn serve_h2<C: AsyncStream + 'static>(
         last_server: Cell::new(None),
     });
     let client = Rc::new(client);
-    let flusher = rt::spawn(flush_loop(client.clone(), sh.clone(), w.svc.opts.write_timeout));
+    let flusher = rt::spawn(flush_loop(client.clone(), sh.clone(), w.clone(), conn.clone()));
     let ticker = rt::spawn(tick_loop(sh.clone(), w.clone()));
     sh.flush_soon(); // our SETTINGS
 
@@ -251,8 +252,9 @@ async fn tick_loop(sh: Rc<Shared>, w: Rc<Worker>) {
     }
 }
 
-/// Writes the connection's output. A client that takes nothing for `limit` is gone.
-async fn flush_loop<C: AsyncStream>(client: Rc<C>, sh: Rc<Shared>, limit: Duration) {
+/// Writes the connection's output. A client that takes nothing for `write_timeout` is gone.
+async fn flush_loop<C: AsyncStream>(client: Rc<C>, sh: Rc<Shared>, w: Rc<Worker>, conn: Rc<ClientConn>) {
+    let limit = w.svc.opts.write_timeout;
     loop {
         let chunk = {
             let c = sh.conn.borrow();
@@ -279,6 +281,7 @@ async fn flush_loop<C: AsyncStream>(client: Rc<C>, sh: Rc<Shared>, limit: Durati
                     return;
                 }
                 sh.conn.borrow_mut().consume_output(n);
+                dispatch(&sh, &w, &conn); // streams that waited for room in the output
                 sh.flushed.notify();
             }
         }

@@ -29,7 +29,7 @@ impl Connection {
 
     /// Marks streams that are both blocked and writable, and emits `Writable`.
     pub(super) fn wake_blocked(&mut self) {
-        if self.send_window <= 0 {
+        if self.send_window <= 0 || self.out_blocked {
             return;
         }
         let mut woken: Vec<u32> = self
@@ -50,7 +50,7 @@ impl Connection {
     }
 
     pub(super) fn wake_stream(&mut self, sid: u32) {
-        if self.send_window <= 0 {
+        if self.send_window <= 0 || self.out_blocked {
             return;
         }
         if let Some(st) = self.streams.get_mut(&sid)

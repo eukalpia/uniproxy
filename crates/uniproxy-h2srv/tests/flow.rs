@@ -4,7 +4,7 @@
 mod support;
 use support::*;
 
-use uniproxy_h2::frame::MAX_WINDOW_SIZE;
+use uniproxy_h2::frame::{MAX_WINDOW_SIZE, setting_id};
 
 fn server_with_connection_window(window: u32) -> Connection {
     server_with(|s| s.connection_window_size = window)
@@ -305,4 +305,49 @@ fn buffered_request_data_is_bounded_by_the_connection_window() {
     }
     assert!(total_sent > 1024 * 1024, "the test must try to exceed the window");
     assert!(refused, "sending past the connection window must be a FLOW_CONTROL_ERROR");
+}
+
+/// The peer chooses the windows, so they do not bound what we hold for a peer that never reads.
+#[test]
+fn output_nobody_reads_is_bounded_and_streams_go_on_when_it_drains() {
+    const MOST: usize = 100_000;
+    let mut conn = server_with(|s| s.max_pending_output = MOST);
+    let mut client = Client::new();
+    handshake(&mut conn);
+    let mut wire = Client::settings(&[(setting_id::INITIAL_WINDOW_SIZE, MAX_WINDOW_SIZE)]);
+    wire.extend(Client::window_update(0, MAX_WINDOW_SIZE - 65_535));
+    wire.extend(client.headers(1, GET, true));
+    wire.extend(client.headers(3, GET, true));
+    feed_all(&mut conn, &wire).unwrap();
+    take_output(&mut conn);
+    events(&mut conn);
+    for id in [1, 3] {
+        conn.send_headers(id, RESPONSE_200, false).unwrap();
+    }
+
+    let body = vec![b'x'; 10 * MOST];
+    let first = conn.send_data(1, &body, true).unwrap();
+    assert!(first > MOST / 2 && first <= MOST, "{first}");
+    assert_eq!(conn.send_data(3, &body, true).unwrap(), 0);
+    assert!(conn.is_stalled());
+
+    // Nothing is said until half of it is gone; then both streams hear of it, once.
+    conn.consume_output(1000);
+    assert_eq!(events(&mut conn), []);
+    conn.consume_output(MOST * 3 / 5);
+    assert_eq!(events(&mut conn), [Event::Writable { stream: 1 }, Event::Writable { stream: 3 }]);
+
+    let mut sent = [first, 0];
+    let mut most = 0;
+    while sent.iter().any(|&n| n < body.len()) {
+        for (i, id) in [1, 3].into_iter().enumerate() {
+            if sent[i] < body.len() {
+                sent[i] += conn.send_data(id, &body[sent[i]..], true).unwrap();
+            }
+        }
+        most = most.max(conn.pending_output().len());
+        conn.consume_output(usize::MAX);
+    }
+    assert!(most <= MOST + 1000, "{most}");
+    assert_eq!(conn.open_streams(), 0);
 }

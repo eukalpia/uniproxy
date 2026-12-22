@@ -32,8 +32,9 @@ pub struct ServerSettings {
     /// Events not yet taken with `poll_event`. `feed` stops consuming input at
     /// this count. Default 1024.
     pub max_pending_events: usize,
-    /// Bytes waiting in `pending_output`. `feed` stops consuming input at this
-    /// size. Default 1 MiB.
+    /// Bytes waiting in `pending_output`. At this size `feed` stops consuming input and
+    /// `send_data` stops taking data: it bounds what a peer that does not read can make us
+    /// hold. Default 256 KiB.
     pub max_pending_output: usize,
     /// Abuse limits.
     pub abuse: AbuseLimits,
@@ -51,7 +52,7 @@ impl Default for ServerSettings {
             max_header_block_bytes: 128 * 1024,
             max_header_fields: 256,
             max_pending_events: 1024,
-            max_pending_output: 1024 * 1024,
+            max_pending_output: 256 * 1024,
             abuse: AbuseLimits::default(),
         }
     }

@@ -59,6 +59,14 @@ impl Client {
         }
     }
 
+    /// Opens the windows as far as the protocol allows.
+    pub fn grant_everything(&mut self) {
+        let mut out = Vec::new();
+        encode_settings(&mut out, &[(frame::setting_id::INITIAL_WINDOW_SIZE, frame::MAX_WINDOW_SIZE)]).unwrap();
+        frame::encode_window_update(&mut out, 0, frame::MAX_WINDOW_SIZE - WINDOW as u32).unwrap();
+        self.s.write_all(&out).unwrap();
+    }
+
     pub fn send(&mut self, method: &str, authority: &str, path: &str, extra: &[(&str, &str)], body: Option<&[u8]>) -> u32 {
         let sid = self.head(method, authority, path, extra, body.is_none());
         if let Some(b) = body {

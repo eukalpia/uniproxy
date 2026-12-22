@@ -5,7 +5,8 @@ mod support;
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener as StdListener};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use support::h2c::Client;
@@ -364,4 +365,41 @@ fn thread_cpu() -> Duration {
     // SAFETY: `ts` is a valid timespec to write to.
     unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
     Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+}
+
+/// The windows are the client's choice: they must not decide how much of a response we keep in
+/// memory for a client that does not read.
+#[test]
+fn a_huge_http2_window_does_not_pull_the_response_into_memory() {
+    rt::block_on(async {
+        let sent = Arc::new(AtomicUsize::new(0));
+        let l = StdListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let count = sent.clone();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let _ = s.read(&mut [0u8; 4096]);
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 1000000000000\r\n\r\n");
+            let chunk = vec![b'x'; 64 * 1024];
+            while s.write_all(&chunk).is_ok() {
+                count.fetch_add(chunk.len(), Ordering::Relaxed);
+            }
+        });
+        let p = proxy(&format!("sites:\n{}", site("a.test", addr)), HttpOptions::default());
+        let c = client(move || {
+            let mut c = Client::connect(p);
+            c.grant_everything();
+            c.send("GET", "a.test", "/big", &[], None);
+            c
+        })
+        .await;
+        // The socket buffers on the way fill up, and then nothing moves.
+        let (mut before, started) = (usize::MAX, Instant::now());
+        while sent.load(Ordering::Relaxed) != before || before == 0 {
+            before = sent.load(Ordering::Relaxed);
+            assert!(before < 32 << 20 && started.elapsed() < Duration::from_secs(10), "{before} bytes and counting");
+            rt::sleep(Duration::from_millis(200)).await;
+        }
+        drop(c);
+    });
 }
