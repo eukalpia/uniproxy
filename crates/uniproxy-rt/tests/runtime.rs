@@ -157,3 +157,32 @@ fn panic_in_thread_propagates() {
     });
     assert!(r.is_err());
 }
+
+/// A task that is woken several times before it runs again must not take the turns of others.
+#[test]
+fn a_task_woken_twice_runs_once() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::task::Poll;
+
+    async fn run(wakes: usize, turns: Rc<Cell<u32>>) {
+        std::future::poll_fn(|cx| {
+            turns.set(turns.get() + 1);
+            for _ in 0..wakes {
+                cx.waker().wake_by_ref();
+            }
+            Poll::<()>::Pending
+        })
+        .await
+    }
+
+    let (greedy, modest) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let (g, m) = (greedy.clone(), modest.clone());
+    rt::block_on(async move {
+        rt::spawn(run(2, g));
+        rt::spawn(run(1, m));
+        rt::sleep(Duration::from_millis(20)).await;
+    });
+    let (greedy, modest) = (greedy.get(), modest.get());
+    assert!(modest > 100 && greedy.abs_diff(modest) <= 1, "{greedy} and {modest} turns");
+}

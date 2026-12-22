@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use uniproxy_buf::{Buf, BufPool};
 use uniproxy_io::sock::{self, ListenOpts};
-use uniproxy_io::{Completion, Driver, Op, Sock, Token};
+use uniproxy_io::{ACCEPT_BATCH, Completion, Driver, Op, Sock, Token};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -41,7 +41,8 @@ fn pair(d: &mut Driver) -> (Sock, TcpStream, Sock) {
     let (l, a) = listener();
     d.accept(&l, 1);
     let client = TcpStream::connect(a).unwrap();
-    let Op::Accept(Ok((s, _))) = one(d, 1) else { panic!("accept failed") };
+    let Op::Accept(Ok(mut taken)) = one(d, 1) else { panic!("accept failed") };
+    let (s, _) = taken.pop().unwrap();
     (s, client, l)
 }
 
@@ -56,11 +57,29 @@ fn accept_completes_with_peer_addr() {
     d.accept(&l, 1);
     let client = TcpStream::connect(a).unwrap();
     match one(&mut d, 1) {
-        Op::Accept(Ok((_s, peer))) => {
-            assert_eq!(peer, client.local_addr().unwrap());
+        Op::Accept(Ok(taken)) => {
+            let [(_, peer)] = &taken[..] else { panic!("one connection") };
+            assert_eq!(*peer, client.local_addr().unwrap());
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// A burst of connections is taken in a few turns of the loop, not one by one.
+#[test]
+fn waiting_connections_are_accepted_together() {
+    let mut d = Driver::new().unwrap();
+    let (l, a) = listener();
+    let clients: Vec<_> = (0..ACCEPT_BATCH + 3).map(|_| TcpStream::connect(a).unwrap()).collect();
+    let mut peers = Vec::new();
+    for want in [ACCEPT_BATCH, 3] {
+        d.accept(&l, 1);
+        let Op::Accept(Ok(taken)) = one(&mut d, 1) else { panic!("accept failed") };
+        assert_eq!(taken.len(), want);
+        peers.extend(taken.iter().map(|t| t.1));
+    }
+    let want: Vec<_> = clients.iter().map(|c| c.local_addr().unwrap()).collect();
+    assert_eq!(peers, want, "in the order in which they came");
 }
 
 #[test]
@@ -204,7 +223,8 @@ fn connect_then_send_reaches_peer() {
     d.connect(&c, a, 5);
     assert!(matches!(one(&mut d, 5), Op::Connect(Ok(()))));
     d.accept(&l, 6);
-    let Op::Accept(Ok((srv, _))) = one(&mut d, 6) else { panic!() };
+    let Op::Accept(Ok(mut taken)) = one(&mut d, 6) else { panic!() };
+    let (srv, _) = taken.pop().unwrap();
     d.send(&c, Buf::from_vec(b"hi".to_vec()), 7);
     assert!(matches!(one(&mut d, 7), Op::Send(Ok(2), _)));
     d.recv(&srv, pool().get(), 8);

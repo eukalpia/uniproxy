@@ -45,10 +45,16 @@ pub struct Completion {
     pub op: Op,
 }
 
+/// Connections taken from a listener in one go. One at a time would mean one per turn of the
+/// event loop: a busy thread would take only a few hundred new connections a second, and the
+/// rest would wait. (HAProxy has `tune.maxaccept` for the same.)
+pub const ACCEPT_BATCH: usize = 32;
+
 /// Result of an operation. Buffers always come back to the caller.
 #[derive(Debug)]
 pub enum Op {
-    Accept(io::Result<(Sock, SocketAddr)>),
+    /// At least one connection, at most [`ACCEPT_BATCH`].
+    Accept(io::Result<Vec<(Sock, SocketAddr)>>),
     /// Bytes appended to the buffer's data (`commit` already done). `Ok(0)` is EOF.
     Recv(io::Result<usize>, Buf),
     /// Bytes written from `buf.as_slice()`. The driver does not `advance` the buffer.
@@ -149,8 +155,8 @@ impl Driver {
         self.poller.notifier()
     }
 
-    /// Accepts one connection on `listener`. The accepted socket is non-blocking,
-    /// close-on-exec, with `TCP_NODELAY`.
+    /// Accepts the connections that wait on `listener`, or the next one. The accepted sockets
+    /// are non-blocking, close-on-exec, with `TCP_NODELAY`.
     pub fn accept(&mut self, listener: &Sock, token: Token) {
         self.submit_read(listener.as_raw_fd(), ReadOp::Accept(token), token);
     }
@@ -356,15 +362,21 @@ fn would_block(e: &io::Error) -> bool {
 
 fn do_read(fd: RawFd, op: ReadOp) -> Step<ReadOp> {
     match op {
-        ReadOp::Accept(token) => loop {
-            match accept_one(fd) {
-                Ok(Some(r)) => return Step::Done(Completion { token, op: Op::Accept(Ok(r)) }),
-                Ok(None) => continue, // connection died before we could set it up
-                Err(e) if would_block(&e) => return Step::Again { op: ReadOp::Accept(token), ready: false },
-                Err(e) if is_transient_accept(&e) => continue,
-                Err(e) => return Step::Done(Completion { token, op: Op::Accept(Err(e)) }),
+        ReadOp::Accept(token) => {
+            let mut taken = Vec::new();
+            while taken.len() < ACCEPT_BATCH {
+                match accept_one(fd) {
+                    Ok(Some(r)) => taken.push(r),
+                    Ok(None) => {} // connection died before we could set it up
+                    Err(e) if is_transient_accept(&e) => {}
+                    // An error comes back with the next accept, if it stays.
+                    Err(_) if !taken.is_empty() => break,
+                    Err(e) if would_block(&e) => return Step::Again { op: ReadOp::Accept(token), ready: false },
+                    Err(e) => return Step::Done(Completion { token, op: Op::Accept(Err(e)) }),
+                }
             }
-        },
+            Step::Done(Completion { token, op: Op::Accept(Ok(taken)) })
+        }
         ReadOp::Recv(token, mut buf) => {
             let spare = buf.spare_mut();
             if spare.is_empty() {

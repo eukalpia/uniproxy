@@ -62,7 +62,7 @@ pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>)
         // and are taken as soon as a connection ends.
         while live.get() >= cfg.max_connections || rt::overload::level() == rt::overload::Level::Overload {
             if rt::shutdown_requested() {
-                return;
+                break; // past any limit: connections already accepted are served, not dropped
             }
             rt::sleep(Duration::from_millis(10)).await;
         }

@@ -5,6 +5,8 @@
 //! a recv whose completion was already delivered but not yet observed is lost together
 //! with its buffer, so only drop a recv when abandoning the connection or on timeout.
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
@@ -117,6 +119,8 @@ pub struct TcpListener {
     sock: Registered,
     /// Applied to every accepted socket (keep-alive, linger, user timeout).
     accepted: StreamOpts,
+    /// Accepted, and not handed out yet: the driver takes several at a time.
+    waiting: RefCell<VecDeque<(Sock, SocketAddr)>>,
 }
 
 impl TcpListener {
@@ -131,7 +135,7 @@ impl TcpListener {
 
     /// Wraps a listening socket created elsewhere (e.g. with `SO_REUSEPORT`).
     pub fn from_sock(s: Sock) -> TcpListener {
-        TcpListener { sock: Registered::new(s), accepted: StreamOpts::default() }
+        TcpListener { sock: Registered::new(s), accepted: StreamOpts::default(), waiting: RefCell::default() }
     }
 
     /// Sets the options applied to each connection this listener accepts.
@@ -141,16 +145,19 @@ impl TcpListener {
     }
 
     /// Next connection. With accepted options set, a connection whose options cannot be
-    /// applied is closed and the next one is taken.
+    /// applied is closed and the next one is taken. Returns at once while accepted ones wait,
+    /// so whoever polls this before giving the listener up loses none.
     pub async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
         loop {
-            match OpFuture::new(self.sock.get(), Submit::Accept).await {
-                Op::Accept(Ok((s, a))) => {
-                    if uniproxy_io::sock::apply_stream(&s, &self.accepted).is_err() {
-                        continue;
-                    }
+            let next = self.waiting.borrow_mut().pop_front();
+            if let Some((s, a)) = next {
+                if sock::apply_stream(&s, &self.accepted).is_ok() {
                     return Ok((TcpStream::from_sock(s), a));
                 }
+                continue;
+            }
+            match OpFuture::new(self.sock.get(), Submit::Accept).await {
+                Op::Accept(Ok(taken)) => self.waiting.borrow_mut().extend(taken),
                 Op::Accept(Err(e)) => return Err(e),
                 _ => unreachable!("accept produced another op"),
             }
@@ -159,11 +166,6 @@ impl TcpListener {
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         sock::local_addr(self.sock.get())
-    }
-
-    /// Detaches the socket from this thread's driver, e.g. to hand it to another thread.
-    pub fn into_sock(self) -> Sock {
-        self.sock.take()
     }
 }
 

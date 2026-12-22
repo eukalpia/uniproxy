@@ -24,7 +24,7 @@ mod kqueue;
 #[cfg(target_os = "linux")]
 mod epoll;
 
-pub use driver::{Completion, Driver, Notifier, Op, Token};
+pub use driver::{ACCEPT_BATCH, Completion, Driver, Notifier, Op, Token};
 pub use sock::Sock;
 
 /// Effective user id of the process (0 = root).

@@ -41,9 +41,35 @@ enum Slot {
     Running { aborted: bool },
 }
 
+struct Entry {
+    /// Counts the tasks this slot has had, so that wake-ups of an earlier one are ignored.
+    gen_: u32,
+    slot: Slot,
+    /// The task is in the run queue. It is there once, however often it was woken: a task
+    /// that waits for two things at a time would otherwise add entries faster than it uses
+    /// them up, and the queue would grow at the expense of every other task.
+    queued: bool,
+}
+
 struct Tasks {
-    slots: Vec<(u32, Slot)>,
+    slots: Vec<Entry>,
     free: Vec<u32>,
+}
+
+impl Tasks {
+    /// The task `id`, unless it is over.
+    fn get(&mut self, id: TaskId) -> Option<&mut Entry> {
+        self.slots.get_mut((id & 0xffff_ffff) as usize).filter(|e| e.gen_ == (id >> 32) as u32)
+    }
+
+    /// Ends the task in `slot`; returns what is left of it, to be dropped without a borrow.
+    fn release(&mut self, id: TaskId) -> Option<Slot> {
+        let e = self.get(id)?;
+        let old = std::mem::replace(&mut e.slot, Slot::Free);
+        e.gen_ = e.gen_.wrapping_add(1);
+        self.free.push((id & 0xffff_ffff) as u32);
+        Some(old)
+    }
 }
 
 /// State shared with wakers on other threads.
@@ -172,7 +198,9 @@ impl Wake for TaskWaker {
 fn schedule_local(cx: &Inner, id: TaskId) {
     if id == MAIN {
         cx.main_woken.set(true);
-    } else {
+    } else if let Some(task) = cx.tasks.borrow_mut().get(id)
+        && !std::mem::replace(&mut task.queued, true)
+    {
         cx.run_queue.borrow_mut().push_back(id);
     }
 }
@@ -192,26 +220,15 @@ impl JoinHandle {
     /// it is the task currently running).
     pub fn abort(&self) {
         with(|cx| {
-            let slot = (self.id & 0xffff_ffff) as u32;
-            let gen_ = (self.id >> 32) as u32;
             let removed = {
                 let mut tasks = cx.tasks.borrow_mut();
-                let Some((g, s)) = tasks.slots.get_mut(slot as usize) else { return };
-                if *g != gen_ {
-                    return;
-                }
-                match s {
-                    Slot::Free => None,
-                    Slot::Running { aborted } => {
+                match tasks.get(self.id).map(|e| &mut e.slot) {
+                    None | Some(Slot::Free) => None,
+                    Some(Slot::Running { aborted }) => {
                         *aborted = true;
                         None
                     }
-                    Slot::Idle(..) => {
-                        let old = std::mem::replace(s, Slot::Free);
-                        *g = g.wrapping_add(1);
-                        tasks.free.push(slot);
-                        Some(old)
-                    }
+                    Some(Slot::Idle(..)) => tasks.release(self.id),
                 }
             };
             // Drop the future with no borrows held: its destructor may touch the runtime.
@@ -227,14 +244,14 @@ pub fn spawn<F: Future<Output = ()> + 'static>(f: F) -> JoinHandle {
         let slot = match tasks.free.pop() {
             Some(s) => s,
             None => {
-                tasks.slots.push((0, Slot::Free));
+                tasks.slots.push(Entry { gen_: 0, slot: Slot::Free, queued: false });
                 (tasks.slots.len() - 1) as u32
             }
         };
-        let gen_ = tasks.slots[slot as usize].0;
-        let id = (u64::from(gen_) << 32) | u64::from(slot);
-        let waker = waker_for(&cx.remote, id);
-        tasks.slots[slot as usize].1 = Slot::Idle(Box::pin(f), waker);
+        let entry = &mut tasks.slots[slot as usize];
+        let id = (u64::from(entry.gen_) << 32) | u64::from(slot);
+        entry.slot = Slot::Idle(Box::pin(f), waker_for(&cx.remote, id));
+        entry.queued = true;
         drop(tasks);
         cx.run_queue.borrow_mut().push_back(id);
         JoinHandle { id }
@@ -268,18 +285,14 @@ pub fn now() -> Instant {
 }
 
 fn run_task(cx: &Inner, id: TaskId) {
-    let slot = (id & 0xffff_ffff) as usize;
-    let gen_ = (id >> 32) as u32;
     let (mut fut, waker) = {
         let mut tasks = cx.tasks.borrow_mut();
-        let Some((g, s)) = tasks.slots.get_mut(slot) else { return };
-        if *g != gen_ {
-            return; // stale wake-up for a finished task
-        }
-        match std::mem::replace(s, Slot::Running { aborted: false }) {
+        let Some(task) = tasks.get(id) else { return }; // it is over
+        task.queued = false;
+        match std::mem::replace(&mut task.slot, Slot::Running { aborted: false }) {
             Slot::Idle(f, w) => (f, w),
             other => {
-                *s = other; // free, or a re-entrant wake of the running task
+                task.slot = other;
                 return;
             }
         }
@@ -297,15 +310,13 @@ fn run_task(cx: &Inner, id: TaskId) {
         }
     };
     let mut tasks = cx.tasks.borrow_mut();
-    let aborted = matches!(tasks.slots[slot].1, Slot::Running { aborted: true });
-    if done || aborted {
-        tasks.slots[slot].1 = Slot::Free;
-        tasks.slots[slot].0 = gen_.wrapping_add(1);
-        tasks.free.push(slot as u32);
-        drop(tasks);
-        drop(fut);
-    } else {
-        tasks.slots[slot].1 = Slot::Idle(fut, waker);
+    match tasks.get(id) {
+        Some(task) if !done && !matches!(task.slot, Slot::Running { aborted: true }) => task.slot = Slot::Idle(fut, waker),
+        _ => {
+            tasks.release(id);
+            drop(tasks);
+            drop(fut); // with no borrow held, as in `abort`
+        }
     }
 }
 
