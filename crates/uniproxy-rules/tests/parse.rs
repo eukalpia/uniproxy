@@ -215,11 +215,14 @@ fn redirect_in_responses_is_location_only() {
 }
 
 #[test]
-fn capture_id_is_not_implemented_yet() {
-    let e = parse_err(Phase::Request, "capture req.hdr(x) id 0");
-    assert_eq!(e.offset, 19);
-    assert_eq!(e.message, "not implemented yet: capture id");
+fn capture_id_names_a_declared_slot() {
+    parse_ok(Phase::Request, "capture req.hdr(x) id 0");
+    parse_ok(Phase::Response, "capture res.hdr(x) id 3");
     parse_ok(Phase::Request, "capture req.hdr(x) len 16");
+    let e = parse_err(Phase::Request, "capture req.hdr(x) id zero");
+    assert_eq!(e.message, "capture id must be a number");
+    let e = parse_err(Phase::Request, "capture req.hdr(x) id 0 len 4");
+    assert!(e.message.contains("capture id") || e.message.contains("unexpected"), "{}", e.message);
 }
 
 #[test]

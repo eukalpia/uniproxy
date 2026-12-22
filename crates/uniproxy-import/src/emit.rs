@@ -45,8 +45,11 @@ fn balance(b: &Balance) -> String {
         Balance::LeastConn => "least-conn".into(),
         Balance::Random => "random".into(),
         Balance::Source => "source".into(),
-        Balance::Uri => "uri".into(),
+        Balance::Uri(_) => "uri".into(),
+        Balance::RandomDraws(n) => format!("random draws {n}"),
         Balance::Header(name) => format!("header:{name}"),
+        Balance::HeaderDomain(name) => format!("hdr({name}) use_domain_only"),
+        Balance::UrlParam(name) => format!("url_param:{name}"),
         Balance::First => "first".into(),
     }
 }
@@ -131,11 +134,12 @@ fn health(h: &HealthCheck, tcp: bool) -> String {
 
 fn timeouts(t: &Timeouts) -> String {
     format!(
-        "{{connect: {}, request: {}, idle: {}, queue: {}}}",
+        "{{connect: {}, request: {}, idle: {}, queue: {}, tarpit: {}}}",
         quote(&format_ms(t.connect.as_millis() as u64)),
         quote(&format_ms(t.request.as_millis() as u64)),
         quote(&format_ms(t.idle.as_millis() as u64)),
-        quote(&format_ms(t.queue.as_millis() as u64))
+        quote(&format_ms(t.queue.as_millis() as u64)),
+        quote(&format_ms(t.tarpit.as_millis() as u64))
     )
 }
 
@@ -338,6 +342,9 @@ fn site(out: &mut String, s: &Site) {
     }
     if let Some(c) = &s.cache {
         let _ = writeln!(out, "    cache: {}", cache(c));
+    }
+    if s.tarpit != Timeouts::DEFAULT_TARPIT {
+        let _ = writeln!(out, "    timeouts: {{tarpit: {}}}", quote(&format_ms(s.tarpit.as_millis() as u64)));
     }
     let _ = writeln!(out, "    routes:");
     for r in &s.routes {

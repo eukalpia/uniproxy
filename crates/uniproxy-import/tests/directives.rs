@@ -86,7 +86,7 @@ fn balance_algorithms_map_to_model() {
         ("source", Balance::Source),
         ("first", Balance::First),
         ("random", Balance::Random),
-        ("uri", Balance::Uri),
+        ("uri", Balance::Uri(UriOpts::default())),
         ("hdr(X-Tenant)", Balance::Header("x-tenant".into())),
     ];
     for (algo, want) in cases {

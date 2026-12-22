@@ -2,21 +2,49 @@
 # Gate before every commit: the whole workspace builds, all tests pass, clippy is clean.
 # Usage: scripts/check.sh && git commit ...
 #        scripts/check.sh --exclude uniproxy-foo   # skip a crate an agent is mid-way through
+#        CHECK_LINUX=1 scripts/check.sh            # also the Linux container
+# Tests run under cargo-nextest (see .config/nextest.toml); doc tests, which nextest does not
+# run, and clippy go at the same time, once everything is built.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-out=$(cargo test --workspace "$@" -q --no-fail-fast 2>&1)
-errors=$(grep -c '^error' <<<"$out")
-failed=$(grep 'test result' <<<"$out" | awk '{f+=$6} END {print f+0}')
-passed=$(grep 'test result' <<<"$out" | awk '{s+=$4} END {print s+0}')
-if [ "$errors" -ne 0 ] || [ "$failed" -ne 0 ]; then
-  grep -E '^error|FAILED|panicked' -A6 <<<"$out" | head -60
-  echo "check: FAILED (errors=$errors failed=$failed passed=$passed)"
+command -v cargo-nextest >/dev/null || { echo "check: cargo-nextest is missing (cargo install cargo-nextest --locked)"; exit 1; }
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+if ! cargo nextest run --workspace "$@" --no-run >"$tmp/build" 2>&1; then
+  grep -E '^error' -A8 "$tmp/build" | head -60
+  echo "check: FAILED to build"
   exit 1
 fi
-warn=$(cargo clippy --workspace "$@" --all-targets -q 2>&1 | grep -cE '^(warning|error)')
+
+cargo nextest run --workspace "$@" --status-level fail --final-status-level fail >"$tmp/tests" 2>&1 &
+tests=$!
+(
+  cargo clippy --workspace "$@" --all-targets -q >"$tmp/clippy" 2>&1
+  cargo test --workspace "$@" --doc -q --no-fail-fast >"$tmp/doc" 2>&1
+) &
+lint=$!
+wait $tests; tests_rc=$?
+wait $lint; doc_rc=$?
+
+rc=0
+if [ $tests_rc -ne 0 ]; then
+  grep -E '^ +(FAIL|TIMEOUT|SIG)|panicked|^error' -A4 "$tmp/tests" | head -80
+  rc=1
+fi
+if [ $doc_rc -ne 0 ]; then
+  grep -E '^error|FAILED|panicked' -A6 "$tmp/doc" | head -40
+  rc=1
+fi
+warn=$(grep -cE '^(warning|error)' "$tmp/clippy")
 if [ "$warn" -ne 0 ]; then
-  cargo clippy --workspace "$@" --all-targets -q 2>&1 | grep -E '^(warning|error)' -A6 | head -40
+  grep -E '^(warning|error)' -A6 "$tmp/clippy" | head -60
   echo "check: clippy reported $warn issue(s)"
+  rc=1
+fi
+summary=$(grep -E 'Summary' "$tmp/tests" | sed 's/^ *//')
+if [ $rc -ne 0 ]; then
+  echo "check: FAILED ($summary)"
   exit 1
 fi
 if [ "${CHECK_LINUX:-0}" = 1 ]; then
@@ -29,4 +57,4 @@ if [ "${CHECK_LINUX:-0}" = 1 ]; then
     exit 1
   fi
 fi
-echo "check: ok ($passed tests passed, clippy clean${CHECK_LINUX:+, Linux too})"
+echo "check: ok ($summary; clippy clean${CHECK_LINUX:+; Linux too})"

@@ -1,0 +1,223 @@
+//! Socket options of listeners. `listen.http`, `listen.https`, `listen.admin` and the `listen`
+//! of a tcp listener take an address or, in the object form, an address with options. The
+//! server-side keys of a tcp listener (`server_keepalive`, `server_nolinger`, `source`,
+//! `server_tfo`) are decoded here too.
+
+use std::net::{IpAddr, SocketAddr};
+
+use super::*;
+
+/// Ключи объектной формы `listen`. Для tcp-листенера не используется `proxy_protocol`.
+pub(crate) const OBJECT_KEYS: &[&str] = &[
+    "address",
+    "backlog",
+    "defer_accept",
+    "tfo",
+    "mss",
+    "interface",
+    "v4v6",
+    "v6only",
+    "transparent",
+    "tcp_user_timeout",
+    "keepalive",
+    "nolinger",
+    "proxy_protocol",
+];
+const KEEPALIVE_KEYS: &[&str] = &["idle", "interval", "count"];
+const INT_MSG: &str = "ожидалось целое число";
+const KEEPALIVE_HINT: &str = "например: keepalive: {idle: 2m, interval: 30s, count: 5} или keepalive: true";
+
+/// Где стоит слушатель: от этого зависят допустимые ключи.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// `listen.http` и `listen.https`: принимают `proxy_protocol`.
+    Web,
+    /// `listen.admin`: без `proxy_protocol`.
+    Admin,
+    /// `listen` tcp-листенера: PROXY protocol включается `accept_proxy`.
+    Tcp,
+}
+
+/// Параметры сокетов трёх слушателей `listen`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ListenSockets {
+    pub http: ListenOptions,
+    pub https: ListenOptions,
+    pub admin: ListenOptions,
+}
+
+/// Адрес слушателя (строка) или объект с `address` и параметрами сокета.
+pub(crate) fn decode_listener(d: &mut Diags, node: &Node, role: Role) -> Option<(Address, ListenOptions)> {
+    if !matches!(node.kind, Kind::Map(_)) {
+        let addr = decode_listen_addr(d, node)?;
+        return Some((addr, ListenOptions::default()));
+    }
+    let entries = fields(d, node, OBJECT_KEYS)?;
+    let addr = required(d, entries, node.pos, "address").and_then(|n| decode_listen_addr(d, n));
+    let opts = decode_listen_options(d, entries, role);
+    Some((addr?, opts?))
+}
+
+/// Значение ключа, если он есть; иначе `default`.
+fn field<T>(
+    d: &mut Diags,
+    entries: &[Entry],
+    key: &str,
+    default: T,
+    decode: impl FnOnce(&mut Diags, &Node) -> Option<T>,
+) -> Option<T> {
+    match get(entries, key) {
+        Some(e) => decode(d, &e.value),
+        None => Some(default),
+    }
+}
+
+fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role) -> Option<ListenOptions> {
+    if role != Role::Web && let Some(e) = get(entries, "proxy_protocol") {
+        let (msg, hint) = match role {
+            Role::Tcp => ("в tcp-listener PROXY protocol включается ключом accept_proxy", Some("например: accept_proxy: true".into())),
+            _ => ("proxy_protocol поддерживается только для listen.http и listen.https", None),
+        };
+        d.err(e.key_pos, msg, hint);
+        return None;
+    }
+    let backlog = field(d, entries, "backlog", None, |d, n| {
+        plain_typed(d, n, INT_MSG, |s| count_in(s, "backlog", 1, 65535)).map(Some)
+    });
+    let defer_accept = field(d, entries, "defer_accept", false, bool_value);
+    let tfo = field(d, entries, "tfo", false, bool_value);
+    let mss = field(d, entries, "mss", None, |d, n| {
+        plain_typed(d, n, INT_MSG, |s| count_in(s, "mss", 88, 65535)).map(Some)
+    });
+    let interface = field(d, entries, "interface", None, |d, n| typed(d, n, parse_interface).map(Some));
+    let v4v6 = field(d, entries, "v4v6", false, bool_value);
+    let v6only = field(d, entries, "v6only", false, bool_value);
+    let transparent = field(d, entries, "transparent", false, bool_value);
+    let tcp_user_timeout = field(d, entries, "tcp_user_timeout", None, |d, n| {
+        typed(d, n, value::parse_duration).map(Some)
+    });
+    let keepalive = field(d, entries, "keepalive", None, decode_keepalive);
+    let nolinger = field(d, entries, "nolinger", false, bool_value);
+    let proxy_protocol = field(d, entries, "proxy_protocol", false, |d, n| {
+        typed(d, n, parse_accept).map(|()| true)
+    });
+
+    let (v4v6, v6only) = (v4v6?, v6only?);
+    if v4v6 && v6only {
+        if let Some(e) = get(entries, "v6only").or_else(|| get(entries, "v4v6")) {
+            d.err(e.key_pos, "v4v6 и v6only взаимно исключают друг друга", None);
+        }
+        return None;
+    }
+    Some(ListenOptions {
+        backlog: backlog?,
+        defer_accept: defer_accept?,
+        tfo: tfo?,
+        mss: mss?,
+        interface: interface?,
+        v4v6,
+        v6only,
+        transparent: transparent?,
+        tcp_user_timeout: tcp_user_timeout?,
+        keepalive: keepalive?,
+        nolinger: nolinger?,
+        proxy_protocol: proxy_protocol?,
+    })
+}
+
+/// `keepalive: true|false` или блок с `idle`, `interval`, `count`. `false` выключает.
+fn decode_keepalive(d: &mut Diags, node: &Node) -> Option<Option<TcpKeepAlive>> {
+    if !matches!(node.kind, Kind::Map(_)) {
+        let on = bool_value(d, node)?;
+        if !on {
+            return Some(None);
+        }
+        return Some(Some(TcpKeepAlive::default()));
+    }
+    let entries = fields(d, node, KEEPALIVE_KEYS)?;
+    let idle = field(d, entries, "idle", None, |d, n| typed(d, n, parse_at_least_1s).map(Some));
+    let interval = field(d, entries, "interval", None, |d, n| typed(d, n, parse_at_least_1s).map(Some));
+    let count = field(d, entries, "count", None, |d, n| {
+        plain_typed(d, n, INT_MSG, |s| count_in(s, "count", 1, 100)).map(Some)
+    });
+    Some(Some(TcpKeepAlive { idle: idle?, interval: interval?, count: count? }))
+}
+
+/// Server-side keys of a tcp listener.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct ServerOpts {
+    pub keepalive: Option<TcpKeepAlive>,
+    pub nolinger: bool,
+    pub source: Option<SocketAddr>,
+    pub tfo: bool,
+}
+
+pub(crate) fn decode_server(d: &mut Diags, entries: &[Entry]) -> Option<ServerOpts> {
+    let keepalive = field(d, entries, "server_keepalive", None, decode_keepalive);
+    let nolinger = field(d, entries, "server_nolinger", false, bool_value);
+    let source = field(d, entries, "source", None, |d, n| typed(d, n, parse_source).map(Some));
+    let tfo = field(d, entries, "server_tfo", false, bool_value);
+    Some(ServerOpts { keepalive: keepalive?, nolinger: nolinger?, source: source?, tfo: tfo? })
+}
+
+/// A non-negative integer in `min..=max`, without signs, spaces or leading zeros.
+fn count_in(s: &str, name: &str, min: u32, max: u32) -> Result<u32, ValueError> {
+    let bad = || ValueError {
+        message: format!("{name} должен быть целым числом от {min} до {max}: \"{s}\""),
+        hint: None,
+    };
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) || (s.len() > 1 && s.starts_with('0')) {
+        return Err(bad());
+    }
+    match s.parse::<u32>() {
+        Ok(n) if (min..=max).contains(&n) => Ok(n),
+        _ => Err(bad()),
+    }
+}
+
+fn parse_at_least_1s(s: &str) -> Result<Duration, ValueError> {
+    let v = value::parse_duration(s)?;
+    if v < Duration::from_secs(1) {
+        return Err(ValueError {
+            message: format!("ожидался интервал не меньше 1s: \"{s}\""),
+            hint: Some(KEEPALIVE_HINT.into()),
+        });
+    }
+    Ok(v)
+}
+
+/// Имя интерфейса: непустое, до 15 символов, без пробелов и косых черт.
+fn parse_interface(s: &str) -> Result<String, ValueError> {
+    if s.is_empty() || s.len() > 15 || s.contains(char::is_whitespace) || s.contains('/') {
+        return Err(ValueError {
+            message: format!("имя интерфейса должно быть до 15 символов без пробелов: \"{s}\""),
+            hint: None,
+        });
+    }
+    Ok(s.to_string())
+}
+
+fn parse_accept(s: &str) -> Result<(), ValueError> {
+    if s == "accept" {
+        Ok(())
+    } else {
+        Err(ValueError {
+            message: format!("proxy_protocol: ожидалось accept, получено \"{s}\""),
+            hint: Some("единственное значение: accept".into()),
+        })
+    }
+}
+
+/// `source`: IP-адрес, опционально с портом. Без порта: любой порт (0).
+fn parse_source(s: &str) -> Result<SocketAddr, ValueError> {
+    if let Ok(a) = s.parse::<SocketAddr>() {
+        return Ok(a);
+    }
+    match s.parse::<IpAddr>() {
+        Ok(ip) => Ok(SocketAddr::new(ip, 0)),
+        Err(_) => Err(ValueError {
+            message: format!("source должен быть IP-адресом с портом или без него: \"{s}\""),
+            hint: Some("например: 10.0.0.5 или 10.0.0.5:4000".into()),
+        }),
+    }
+}

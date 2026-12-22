@@ -6,6 +6,7 @@
 // Большой литерал JSON Schema в `json!` требует больше глубины рекурсии, чем по умолчанию.
 #![recursion_limit = "512"]
 
+pub mod health_parse;
 pub mod model;
 pub mod value;
 

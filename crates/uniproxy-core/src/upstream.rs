@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use uniproxy_buf::Buf;
+use uniproxy_rt::StreamOpts;
 use uniproxy_rt::{self as rt, AsyncStream, TcpStream};
 use uniproxy_tls::{ClientConfig, ServerName, TlsClientStream};
 
@@ -62,8 +63,18 @@ impl AsyncStream for Upstream {
 
 /// Connects to `addr` and, with `tls`, completes the TLS handshake — all within `limit`.
 pub async fn connect(addr: SocketAddr, tls: Option<&ServerTls>, limit: Duration) -> io::Result<Upstream> {
+    connect_with(addr, tls, limit, &StreamOpts::default()).await
+}
+
+/// Like [`connect`], with the socket options `opts` (keep-alive, linger, `source`, TFO).
+pub async fn connect_with(
+    addr: SocketAddr,
+    tls: Option<&ServerTls>,
+    limit: Duration,
+    opts: &StreamOpts,
+) -> io::Result<Upstream> {
     let fut = async {
-        let tcp = TcpStream::connect(addr).await?;
+        let tcp = TcpStream::connect_with(addr, opts).await?;
         match tls {
             None => Ok(Upstream::Plain(tcp)),
             Some(t) => {

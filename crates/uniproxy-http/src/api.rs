@@ -67,7 +67,7 @@ impl<'a> Api<'a> {
         let (_, route) = self.backends().find(|(n, _)| *n == name)?;
         match &self.svc.routes[route] {
             RouteRt::Proxy { pool, health, .. } => Some((pool, health.as_ref().map(|h| {
-                if h.http_path.is_some() { CheckKind::Http } else { CheckKind::Tcp }
+                if matches!(h.probe, uniproxy_core::health::Probe::Http(_)) { CheckKind::Http } else { CheckKind::Tcp }
             }))),
             RouteRt::Redirect { .. } => None,
         }

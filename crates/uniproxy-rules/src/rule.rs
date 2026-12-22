@@ -152,6 +152,40 @@ impl RuleSet {
         self.tarpit_delay = delay;
         self
     }
+
+    /// Binds the lengths of the declared capture slots (`lens[n]` for slot `n`): a value stored
+    /// by `capture ... id n` is cut to it.
+    pub fn with_capture_lens(mut self, lens: &[usize]) -> Self {
+        for rule in &mut self.rules {
+            if let Action::CaptureSlot { id, len, .. } = &mut rule.action {
+                *len = lens.get(*id).copied().unwrap_or(usize::MAX);
+            }
+        }
+        self
+    }
+
+    /// The declared capture slots this set's `capture <sample> id <n>` rules fill.
+    pub fn capture_ids(&self) -> Vec<usize> {
+        self.rules
+            .iter()
+            .filter_map(|r| match &r.action {
+                Action::CaptureSlot { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The error pages this set's `deny` / `return` / `tarpit` rules name (`errorfile`,
+    /// `errorfiles`), so the HTTP layer can load them before serving.
+    pub fn error_pages(&self) -> Vec<ErrorPage> {
+        self.rules
+            .iter()
+            .filter_map(|r| match &r.action {
+                Action::Reply(ReplySpec { payload: Payload::Error(page), .. }) => Some(page.clone()),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 impl fmt::Debug for RuleSet {
@@ -224,6 +258,13 @@ pub(crate) enum Action {
     SetStatus {
         code: u16,
         reason: Option<String>,
+    },
+    /// `capture <sample> id <n>`: stores the sample in declared capture slot `n` (HTTP only).
+    CaptureSlot {
+        expr: Expr,
+        id: usize,
+        /// The slot's length, bound from the configuration (`usize::MAX` until bound).
+        len: usize,
     },
     Capture {
         expr: Expr,

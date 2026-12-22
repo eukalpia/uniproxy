@@ -1,5 +1,6 @@
 //! One client connection: requests in a keep-alive loop, each routed and proxied.
 
+use crate::ctx::{ConnInfo, ReqCtx, ResCtx};
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::Duration;
@@ -21,6 +22,13 @@ use crate::service::{RouteRt, Worker};
 
 /// Accept loop for one plain-HTTP listener on the current thread.
 pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
+    serve_http_with(accept, worker, false).await
+}
+
+/// [`serve_http`]; with `proxy_protocol` every client sends a PROXY protocol header first
+/// (`listen.http.proxy_protocol: accept`), and its source address is the client address
+/// that rules and logs see. Clients without a valid header are closed.
+pub async fn serve_http_with(accept: LocalAccept, worker: Rc<Worker>, proxy_protocol: bool) {
     // Diagnostics: UNIPROXY_DEBUG_ACCEPTS=1 prints this thread's accepted connections.
     let debug = std::env::var_os("UNIPROXY_DEBUG_ACCEPTS").is_some();
     let accepted = Rc::new(std::cell::Cell::new(0u64));
@@ -43,6 +51,10 @@ pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
         let w = worker.clone();
         rt::spawn(async move {
             let _slot = slot;
+            let peer = match client_address(&client, peer, proxy_protocol, &w).await {
+                Some(p) => p,
+                None => return,
+            };
             let local = client.local_addr().ok();
             handle(client, peer, local, None, Proto::default(), &w).await
         });
@@ -53,6 +65,16 @@ pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
 /// then the same request loop as plain HTTP, with `X-Forwarded-Proto: https` and the
 /// SNI/Host consistency check.
 pub async fn serve_https(accept: LocalAccept, worker: Rc<Worker>, tls: std::sync::Arc<TlsConfigs>) {
+    serve_https_with(accept, worker, tls, false).await
+}
+
+/// [`serve_https`] with the PROXY protocol header option of [`serve_http_with`].
+pub async fn serve_https_with(
+    accept: LocalAccept,
+    worker: Rc<Worker>,
+    tls: std::sync::Arc<TlsConfigs>,
+    proxy_protocol: bool,
+) {
     let _alive = rt::AcceptLoop::enter();
     loop {
         let Some(slot) = Slot::wait(&worker).await else { return };
@@ -60,6 +82,7 @@ pub async fn serve_https(accept: LocalAccept, worker: Rc<Worker>, tls: std::sync
         let (w, tls) = (worker.clone(), tls.clone());
         rt::spawn(async move {
             let _slot = slot;
+            let Some(peer) = client_address(&tcp, peer, proxy_protocol, &w).await else { return };
             let local = tcp.local_addr().ok();
             let limit = w.svc.opts.head_timeout;
             let Ok(client) = uniproxy_tls::TlsStream::accept_with(tcp, |sni| tls.for_sni(sni), limit).await else { return };
@@ -134,17 +157,34 @@ pub(crate) struct Exchange {
     pub ttfb: Option<Duration>,
     pub retries: u32,
     pub term: &'static str,
+    /// The request's unique id (`unique-id-format`), for `%ID`.
+    pub unique_id: Option<Vec<u8>>,
+    /// Captured request and response headers, for `%hr` and `%hs`.
+    pub req_captures: Vec<Option<Vec<u8>>>,
+    pub resp_captures: Vec<Option<Vec<u8>>>,
 }
 
 impl Exchange {
     pub(crate) fn new() -> Exchange {
-        Exchange { status: 0, bytes_out: 0, server: None, server_index: None, connect: None, ttfb: None, retries: 0, term: "--" }
+        Exchange {
+            status: 0,
+            bytes_out: 0,
+            server: None,
+            server_index: None,
+            connect: None,
+            ttfb: None,
+            retries: 0,
+            term: "--",
+            unique_id: None,
+            req_captures: Vec::new(),
+            resp_captures: Vec::new(),
+        }
     }
 }
 
 /// Sends a proxy-generated error and records it.
-async fn reply<C: AsyncStream>(client: &C, ex: &mut Exchange, status: u16, term: &'static str) {
-    let bytes = own_response(status, &[], true);
+async fn reply<C: AsyncStream>(client: &C, ex: &mut Exchange, pages: Pages<'_>, status: u16, term: &'static str) {
+    let bytes = pages.render(status, &[], true);
     ex.status = status;
     ex.bytes_out += bytes.len() as u64;
     ex.term = term;
@@ -220,11 +260,30 @@ impl Drop for Slot {
 pub(crate) struct Plan {
     pub(crate) route: usize,
     pub(crate) head: Vec<u8>,
+    /// `unique-id-format`'s value for this request (`%ID` in the log).
+    pub(crate) unique_id: Option<Vec<u8>>,
+    /// Request header captures (`captures.request`), in configuration order.
+    pub(crate) req_captures: Vec<Option<Vec<u8>>>,
+    /// `http-send-name-header`: the header that carries the chosen server's address.
+    pub(crate) send_name: Option<String>,
+    /// `httpclose` / `http-server-close`: the server connection is never reused.
+    pub(crate) server_close: bool,
     pub(crate) body: BodyKind,
     pub(crate) method: MethodKind,
     pub(crate) client_close: bool,
     /// Hash of the request part a `uri` / `header:` balance uses.
     pub(crate) hash_key: Option<u64>,
+    /// The client's valid persistence cookie (`cookie:` on the route), if it sent one.
+    pub(crate) persist: Option<crate::persist::Req>,
+    /// `use_server` chose this pool server for the request.
+    pub(crate) use_server: Option<usize>,
+    /// `force_persist` applies to this request: the cookie's server is used even when down.
+    pub(crate) force_persist: bool,
+    /// `ignore_persist` applies: no cookie is read, rewritten, or inserted for this request.
+    pub(crate) cookie_ignored: bool,
+    /// `prefer_last_server` on this route, and the server this client connection used last.
+    pub(crate) last_server: Option<usize>,
+    pub(crate) prefer_last: bool,
     pub(crate) expect_continue: bool,
     pub(crate) upgrade: bool,
     /// Stick-table entries tracked by the request rules (released when the request ends).
@@ -243,6 +302,9 @@ pub(crate) struct Plan {
 
 /// An owned copy of a request (and its connection) for response rules.
 pub(crate) struct ReqSnapshot {
+    /// The request's unique id and header capture slots, for the rules of generated replies.
+    unique: Option<Vec<u8>>,
+    caps: Vec<Option<Vec<u8>>>,
     method: Vec<u8>,
     target: Vec<u8>,
     version: Version,
@@ -273,6 +335,8 @@ impl ReqSnapshot {
         proto: Proto,
     ) -> Self {
         ReqSnapshot {
+            unique: None,
+            caps: Vec::new(),
             proto,
             method: method_to_bytes(&r.method).to_vec(),
             target: r.target.to_vec(),
@@ -317,14 +381,26 @@ pub(crate) fn method_from(m: &[u8]) -> Method<'_> {
 
 /// A reply built by a rule (deny, return, redirect, auth, tarpit) as HTTP/1.1 bytes.
 /// Framing and connection fields from the rule are dropped: we set them ourselves.
-pub(crate) fn reply_bytes(r: &uniproxy_rules::Reply, close: bool) -> Vec<u8> {
+pub(crate) fn reply_bytes(
+    store: &crate::errors::ErrorStore,
+    site: Option<usize>,
+    r: &uniproxy_rules::Reply,
+    close: bool,
+) -> Vec<u8> {
+    if let Some(page) = &r.error_page {
+        return store.rule_reply(site, page, r.status, close);
+    }
     let reason = if r.reason.is_empty() { "-" } else { r.reason.as_str() };
-    let body: Vec<u8> = match &r.error_page {
-        Some(_) => format!("{} {}\n", r.status, reason).into_bytes(),
-        None => r.body.clone(),
-    };
-    let mut out = format!("HTTP/1.1 {} {}\r\n", r.status, reason).into_bytes();
-    for (n, v) in &r.headers {
+    serialize(r.status, reason.as_bytes(), &r.headers, &r.body, close)
+}
+
+/// A complete HTTP/1.1 response from its parts. Framing and connection fields of `headers` are
+/// dropped; `content-length` is the body's, and `connection: close` is added when `close`.
+pub(crate) fn serialize(status: u16, reason: &[u8], headers: &[(Vec<u8>, Vec<u8>)], body: &[u8], close: bool) -> Vec<u8> {
+    let mut out = format!("HTTP/1.1 {status} ").into_bytes();
+    out.extend_from_slice(reason);
+    out.extend_from_slice(b"\r\n");
+    for (n, v) in headers {
         let banned = [&b"content-length"[..], b"transfer-encoding", b"connection", b"keep-alive", b"upgrade"]
             .iter()
             .any(|b| n.eq_ignore_ascii_case(b));
@@ -341,16 +417,162 @@ pub(crate) fn reply_bytes(r: &uniproxy_rules::Reply, close: bool) -> Vec<u8> {
         out.extend_from_slice(b"connection: close\r\n");
     }
     out.extend_from_slice(b"\r\n");
-    out.extend_from_slice(&body);
+    out.extend_from_slice(body);
     out
 }
 
-fn reply_step(r: &uniproxy_rules::Reply, close: bool) -> Step {
-    let bytes = reply_bytes(r, close);
+/// What a generated reply needs to run `http-after-response` rules: the request as received.
+pub(crate) struct ReqParts<'a> {
+    pub unique: Option<Vec<u8>>,
+    pub caps: Vec<Option<Vec<u8>>>,
+    pub peer: SocketAddr,
+    pub local: Option<SocketAddr>,
+    pub tls: Option<&'a Option<String>>,
+    pub proto: &'a Proto,
+    pub req: uniproxy_h1::Request<'a, 'a>,
+    pub thread: usize,
+}
+
+impl ReqParts<'_> {
+    /// The request as the rules see it (no authentication or stick-table state: the reply is
+    /// already decided).
+    pub(crate) fn ctx(&self) -> ReqCtx<'_> {
+        ReqCtx {
+            conn: ConnInfo {
+                peer: self.peer,
+                local: self.local,
+                tls: self.tls,
+                alpn: self.proto.alpn,
+                client_cert: self.proto.client_cert.as_deref(),
+                session: self.proto.session,
+            },
+            req: &self.req,
+            auth: None,
+            h2: self.proto.h2,
+            counters: crate::ctx::Counters { thread: self.thread, pool: None },
+            stick: None,
+            id: crate::ctx::Identity { unique: self.unique.as_deref(), caps: &self.caps },
+        }
+    }
+}
+
+/// The request of a snapshot, as the response rules see it.
+fn with_snapshot_ctx<R>(w: &Worker, snap: &ReqSnapshot, route: usize, f: impl FnOnce(&ReqCtx<'_>) -> R) -> R {
+    let hs: Vec<Header<'_>> = snap.headers.iter().map(|(n, v)| Header { name: n, value: v }).collect();
+    let req = uniproxy_h1::Request { method: method_from(&snap.method), target: &snap.target, version: snap.version, headers: &hs };
+    let ctx = ReqCtx {
+        conn: ConnInfo {
+            peer: snap.peer,
+            local: snap.local,
+            tls: snap.tls.as_ref(),
+            alpn: snap.proto.alpn,
+            client_cert: snap.proto.client_cert.as_deref(),
+            session: snap.proto.session,
+        },
+        req: &req,
+        auth: None,
+        id: crate::ctx::Identity { unique: snap.unique.as_deref(), caps: &snap.caps },
+        h2: snap.proto.h2,
+        counters: crate::ctx::Counters {
+            thread: w.thread_index,
+            pool: match &w.svc.routes[route] {
+                RouteRt::Proxy { pool, .. } => Some(pool),
+                RouteRt::Redirect { .. } => None,
+            },
+        },
+        stick: None,
+    };
+    f(&ctx)
+}
+
+/// A copy of a request context (its parts are all `Copy`), for a response context.
+fn copy_req<'a>(c: &ReqCtx<'a>) -> ReqCtx<'a> {
+    ReqCtx { conn: c.conn, req: c.req, auth: c.auth, h2: c.h2, counters: c.counters, stick: c.stick, id: c.id }
+}
+
+/// `http-after-response`, for every response the proxy sends: the route's rules, then the
+/// site's. `site` is `None` before the request is routed to a site: there are no rules then.
+/// A rule that breaks the reply (a status no client accepts, a reply that does not parse, or a
+/// rule that answers) turns it into HAProxy's 500 page for the site, once: the rules do not run
+/// again on that page.
+pub(crate) fn finish(
+    w: &Worker,
+    site: Option<usize>,
+    route: Option<usize>,
+    ctx: Option<&ReqCtx<'_>>,
+    bytes: Vec<u8>,
+    close: bool,
+) -> Vec<u8> {
+    let Some(site) = site else { return bytes };
+    let mut sets: Vec<&uniproxy_rules::RuleSet> = Vec::with_capacity(2);
+    if let Some(r) = route {
+        sets.push(&w.svc.route_after[r]);
+    }
+    sets.push(&w.svc.site_rules[site].after);
+    if sets.iter().all(|s| s.is_empty()) {
+        return bytes;
+    }
+    let Some(ctx) = ctx else { return bytes };
+    match apply_after(&sets, ctx, &bytes, close, &w.svc.site_ext[site].captures.response) {
+        Some(out) => out,
+        None => w.svc.errors.generated(Some(site), 500, &[], close),
+    }
+}
+
+/// The after-response sets over a complete response. `None` when the result is not a final
+/// response (a rule answered, or the status is outside 200..=599) or the bytes do not parse.
+fn apply_after(
+    sets: &[&uniproxy_rules::RuleSet],
+    ctx: &ReqCtx<'_>,
+    bytes: &[u8],
+    close: bool,
+    res_specs: &[uniproxy_config::model::CaptureSpec],
+) -> Option<Vec<u8>> {
+    let mut hs = [Header::default(); 128];
+    let Ok(Status::Complete { value: resp, head_len }) = parse_response(bytes, &uniproxy_h1::Limits::default(), &mut hs)
+    else {
+        return None;
+    };
+    let headers: Vec<Header<'_>> = resp.headers.to_vec();
+    let res_caps = crate::site_opts::capture_all(&headers, res_specs);
+    let rctx = ResCtx { req: copy_req(ctx), status: resp.status, headers: &headers, backend: None, res_caps: &res_caps };
+    let mut edits = uniproxy_rules::Edits::default();
+    let mut scratch = uniproxy_acl::conv::Scratch::default();
+    for set in sets {
+        if let uniproxy_rules::Verdict::Respond(_) = set.eval(&rctx, &mut scratch, &mut edits) {
+            return None;
+        }
+    }
+    let status = edits.status().unwrap_or(resp.status);
+    if !(200..=599).contains(&status) {
+        return None;
+    }
+    let reason: Vec<u8> = match edits.reason() {
+        Some(r) => r.as_bytes().to_vec(),
+        None if status == resp.status => resp.reason.to_vec(),
+        None => crate::head::reason(status).as_bytes().to_vec(),
+    };
+    let out_headers: Vec<(Vec<u8>, Vec<u8>)> = match edits.response_headers() {
+        Some(list) => list.to_vec(),
+        None => headers.iter().map(|h| (h.name.to_vec(), h.value.to_vec())).collect(),
+    };
+    Some(serialize(status, &reason, &out_headers, &bytes[head_len..], close))
+}
+
+/// A reply of a rule (`deny`, `return`, `tarpit`) for `site`, with `http-after-response` applied.
+fn reply_step(w: &Worker, site: usize, route: Option<usize>, rp: &ReqParts<'_>, r: &uniproxy_rules::Reply, close: bool) -> Step {
+    let ctx = rp.ctx();
+    let bytes = finish(w, Some(site), route, Some(&ctx), reply_bytes(&w.svc.errors, Some(site), r, close), close);
     match r.delay {
         Some(delay) => Step::Tarpit { bytes, close, delay },
         None => Step::Respond { bytes, close },
     }
+}
+
+/// A response the proxy made itself for `site`, with `http-after-response` applied.
+fn respond_at(w: &Worker, site: usize, route: Option<usize>, rp: &ReqParts<'_>, bytes: Vec<u8>, close: bool) -> Step {
+    let ctx = rp.ctx();
+    Step::Respond { bytes: finish(w, Some(site), route, Some(&ctx), bytes, close), close }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -360,6 +582,8 @@ pub(crate) enum MethodKind {
     Other,
 }
 
+// One `Step` per request, moved once: boxing the plan would cost every request an allocation.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Step {
     /// Answer from the proxy itself; `close` ends the connection afterwards.
     Respond { bytes: Vec<u8>, close: bool },
@@ -378,8 +602,42 @@ impl HeaderLookup for Headers<'_, '_> {
     }
 }
 
-fn error(status: u16) -> Step {
-    Step::Respond { bytes: own_response(status, &[], true), close: true }
+/// An error answered by the proxy: the site's page for `status` (`None`: before routing).
+fn error(w: &Worker, site: Option<usize>, status: u16) -> Step {
+    Step::Respond { bytes: w.svc.errors.generated(site, status, &[], true), close: true }
+}
+
+/// An error the proxy answers for a routed request: the site's page, with `http-after-response`
+/// (the route too, once known) applied.
+fn error_at(w: &Worker, site: usize, route: Option<usize>, rp: &ReqParts<'_>, status: u16) -> Step {
+    respond_at(w, site, route, rp, w.svc.errors.generated(Some(site), status, &[], true), true)
+}
+
+/// Where a proxy-generated reply of a routed request comes from: the site's pages, and the
+/// request snapshot that `http-after-response` needs.
+#[derive(Clone, Copy)]
+pub(crate) struct Pages<'a> {
+    pub w: &'a Worker,
+    pub site: usize,
+    pub route: usize,
+    pub snap: Option<&'a ReqSnapshot>,
+}
+
+impl Pages<'_> {
+    /// The site's page for `status`, after `http-after-response`.
+    pub(crate) fn render(&self, status: u16, extra: &[(&str, &str)], close: bool) -> Vec<u8> {
+        self.finish(self.w.svc.errors.generated(Some(self.site), status, extra, close), close)
+    }
+
+    /// `http-after-response` over a reply of this request.
+    pub(crate) fn finish(&self, bytes: Vec<u8>, close: bool) -> Vec<u8> {
+        match self.snap {
+            Some(snap) => with_snapshot_ctx(self.w, snap, self.route, |ctx| {
+                finish(self.w, Some(self.site), Some(self.route), Some(ctx), bytes, close)
+            }),
+            None => finish(self.w, Some(self.site), Some(self.route), None, bytes, close),
+        }
+    }
 }
 
 /// Parses and routes one request head. Synchronous: everything borrowed from the
@@ -397,12 +655,12 @@ fn prepare(
     let mut hs = [Header::default(); 101];
     let req = match parse_request(data, &w.svc.limits, &mut hs) {
         Ok(Status::Complete { value, .. }) => value,
-        Ok(Status::Partial) => return error(400),
-        Err(e) => return error(e.status_code()),
+        Ok(Status::Partial) => return error(w, None, 400),
+        Err(e) => return error(w, None, e.status_code()),
     };
     let body = match request_body(&req) {
         Ok(b) => b,
-        Err(e) => return error(e.status_code()),
+        Err(e) => return error(w, None, e.status_code()),
     };
     decide(w, &req, body, peer, local, tls, proto, auth_known)
 }
@@ -423,11 +681,6 @@ pub(crate) fn decide(
 ) -> Step {
     let svc = &w.svc;
     let req = *req;
-    if let (BodyKind::Length(n), Some(max)) = (body, svc.opts.max_body)
-        && n > max
-    {
-        return error(413);
-    }
     let (authority, origin) = split_target(req.target);
     let host = authority
         .or_else(|| req.headers.iter().find(|h| h.name.eq_ignore_ascii_case(b"host")).map(|h| h.value))
@@ -445,11 +698,11 @@ pub(crate) fn decide(
         let close = connection_tokens(req.headers).close || req.version == Version::Http10;
         return match answer {
             Some(key_auth) => Step::Respond { bytes: plain_response(200, &key_auth, close), close },
-            None => error(404),
+            None => error(w, None, 404),
         };
     }
     if is_suspicious_path(path) {
-        return error(400);
+        return error(w, None, 400);
     }
     // Absolute-form: RFC 9112 says to use the target's authority and ignore Host, but a
     // Host that disagrees is a classic way to make two components route differently;
@@ -458,9 +711,27 @@ pub(crate) fn decide(
         && let Some(h) = req.headers.iter().find(|h| h.name.eq_ignore_ascii_case(b"host"))
         && !h.value.eq_ignore_ascii_case(a)
     {
-        return error(400);
+        return error(w, None, 400);
     }
-    let Some(site) = svc.router.site(host) else { return error(404) };
+    let Some(site) = svc.router.site(host) else { return error(w, None, 404) };
+    // What a generated reply needs for `http-after-response`: the request as received.
+    let ext = &svc.site_ext[site.index()];
+    let mut rp = ReqParts {
+        peer,
+        local,
+        tls,
+        proto: &proto,
+        req,
+        thread: w.thread_index,
+        unique: None,
+        caps: crate::site_opts::capture_all(req.headers, &ext.captures.request),
+    };
+    rp.unique = ext.unique_id.as_ref().map(|u| crate::site_opts::render_unique_id(u, &rp.ctx()));
+    if let (BodyKind::Length(n), Some(max)) = (body, svc.opts.max_body)
+        && n > max
+    {
+        return error_at(w, site.index(), None, &rp, 413);
+    }
     // Plain HTTP for a site that has HTTPS: send it there (Caddy's default). Before the
     // rate limit, so redirects do not consume a client's budget.
     if tls.is_none()
@@ -474,7 +745,7 @@ pub(crate) fn decide(
         }
         location.push_str(&String::from_utf8_lossy(origin));
         let close = connection_tokens(req.headers).close || req.version == Version::Http10;
-        return Step::Respond { bytes: own_response(308, &[("location", &location)], close), close };
+        return respond_at(w, site.index(), None, &rp, own_response(308, &[("location", &location)], close), close);
     }
     if let Some(lim) = &svc.rate_limits[site.index()] {
         let key = match &lim.key {
@@ -490,10 +761,8 @@ pub(crate) fn decide(
             if let uniproxy_stick::Decision::Deny { retry_after } = lim.limiter.check(&key, now_ms) {
                 let secs = retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0);
                 let close = connection_tokens(req.headers).close || req.version == Version::Http10;
-                return Step::Respond {
-                    bytes: own_response(429, &[("retry-after", &secs.max(1).to_string())], close),
-                    close,
-                };
+                let bytes = w.svc.errors.generated(Some(site.index()), 429, &[("retry-after", &secs.max(1).to_string())], close);
+                return respond_at(w, site.index(), None, &rp, bytes, close);
             }
         }
     }
@@ -502,12 +771,12 @@ pub(crate) fn decide(
     if let Some(Some(sni)) = tls
         && svc.router.site(sni.as_bytes()) != Some(site)
     {
-        return error(421);
+        return error_at(w, site.index(), None, &rp, 421);
     }
     // Mutual TLS: a site that requires a client certificate is never served on a connection
     // without one (no SNI, so the handshake did not ask for it).
     if tls.is_some() && svc.client_auth_required[site.index()] && proto.client_cert.is_none() {
-        return error(421);
+        return error_at(w, site.index(), None, &rp, 421);
     }
     let method_bytes: &[u8] = match req.method {
         Method::Get => b"GET",
@@ -522,7 +791,9 @@ pub(crate) fn decide(
         Method::Other(t) => t,
     };
     let flags = connection_tokens(req.headers);
-    let client_close = flags.close || req.version == Version::Http10;
+    let client_close = flags.close
+        || req.version == Version::Http10
+        || svc.site_ext[site.index()].options.connection == uniproxy_config::model::ConnMode::Close;
 
     // http-request rules: the site's first (they may rewrite what the route is chosen by),
     // then the route's. Nothing runs when no rules are configured.
@@ -549,6 +820,7 @@ pub(crate) fn decide(
         auth: (!svc.userlists.is_empty()).then_some(&auth),
         h2: proto.h2,
         counters: crate::ctx::Counters { thread: w.thread_index, pool: None },
+        id: crate::ctx::Identity { unique: rp.unique.as_deref(), caps: &rp.caps },
     };
     let mut edits: Option<uniproxy_rules::Edits> = None;
     let mut scratch = uniproxy_acl::conv::Scratch::default();
@@ -563,7 +835,7 @@ pub(crate) fn decide(
             if let Some(st) = &stick {
                 crate::stick::on_response(&st.take_trackers(), r.status, 0, st.now_ms);
             }
-            return reply_step(&r, client_close);
+            return reply_step(w, site.index(), None, &rp, &r, client_close);
         }
     }
     let route = {
@@ -575,7 +847,7 @@ pub(crate) fn decide(
             None => (r_origin, &b""[..]),
         };
         if is_suspicious_path(r_path) {
-            return error(400); // a rewrite must not produce a confusing path either
+            return error_at(w, site.index(), None, &rp, 400); // a rewrite must not produce a confusing path either
         }
         let r_method: &[u8] = e.and_then(|e| e.method()).unwrap_or(method_bytes);
         let r_headers: Vec<Header<'_>>;
@@ -587,7 +859,7 @@ pub(crate) fn decide(
             None => req.headers,
         };
         let view = RequestView { method: r_method, path: r_path, query: r_query, headers: &Headers(headers) };
-        let Some(route) = svc.router.route(site, &view) else { return error(404) };
+        let Some(route) = svc.router.route(site, &view) else { return error_at(w, site.index(), None, &rp, 404) };
         route
     };
     let route_req_rules = &svc.route_rules[route.index()].0;
@@ -604,7 +876,7 @@ pub(crate) fn decide(
             if let Some(st) = &stick {
                 crate::stick::on_response(&st.take_trackers(), r.status, 0, st.now_ms);
             }
-            return reply_step(&r, client_close);
+            return reply_step(w, site.index(), Some(route.index()), &rp, &r, client_close);
         }
     }
     // The request as the rules left it.
@@ -612,32 +884,80 @@ pub(crate) fn decide(
         .as_ref()
         .and_then(|e| e.request_headers())
         .map(|list| list.iter().map(|(n, v)| Header { name: n, value: v }).collect());
+    // http-restrict-req-hdr-names, after the http-request rules (as HAProxy evaluates it).
+    let fin_headers: Option<Vec<Header<'_>>> = {
+        let base: &[Header<'_>] = fin_headers.as_deref().unwrap_or(req.headers);
+        match crate::site_opts::restrict(svc.site_ext[site.index()].options.restrict_req_hdr_names, base) {
+            crate::site_opts::Restricted::Pass => fin_headers,
+            crate::site_opts::Restricted::Reject => return error_at(w, site.index(), Some(route.index()), &rp, 403),
+            crate::site_opts::Restricted::Keep(keep) => Some(keep.into_iter().map(|i| base[i]).collect()),
+        }
+    };
+    // Cookie persistence (`cookie:` on the route): the valid cookie the client sent, and with
+    // `indirect` the request as forwarded without that cookie.
+    // use_server / force_persist / ignore_persist (`RoutePins`), evaluated on this request.
+    let pins = &svc.route_pins[route.index()];
+    let use_server = pins.use_server.iter().find_map(|(idx, cond)| {
+        let on = cond.as_ref().is_none_or(|c| c.eval(&base, &mut scratch));
+        let usable = match &svc.routes[route.index()] {
+            RouteRt::Proxy { pool, .. } => pool
+                .servers()
+                .get(*idx)
+                .is_some_and(|s| s.is_up() && s.admin_state() != uniproxy_core::lb::AdminState::Maint && s.weight() > 0),
+            _ => false,
+        };
+        (on && usable).then_some(*idx)
+    });
+    let force_persist = pins.force_persist.iter().any(|c| c.eval(&base, &mut scratch));
+    let ignore_persist = pins.ignore_persist.iter().any(|c| c.eval(&base, &mut scratch));
+    let cookie_rt = match &svc.routes[route.index()] {
+        RouteRt::Proxy { cookie: Some(c), .. } if !ignore_persist => Some(c.clone()),
+        _ => None,
+    };
+    let base_headers: &[Header<'_>] = fin_headers.as_deref().unwrap_or(req.headers);
+    let persist = cookie_rt
+        .as_ref()
+        .and_then(|c| c.request_cookie(base_headers, u32::try_from(unix_now()).unwrap_or(u32::MAX)));
+    let rewrites = cookie_rt.as_ref().map(|c| c.request_rewrites(base_headers)).unwrap_or_default();
+    let rewritten = (!rewrites.is_empty()).then(|| crate::persist::apply_rewrites(base_headers, &rewrites));
     let fin_req = uniproxy_h1::Request {
         method: edits.as_ref().and_then(|e| e.method()).map_or(req.method, method_from),
         target: edits.as_ref().and_then(|e| e.uri()).unwrap_or(req.target),
         version: req.version,
-        headers: fin_headers.as_deref().unwrap_or(req.headers),
+        headers: rewritten.as_deref().unwrap_or(base_headers),
     };
     let host: &[u8] = match &fin_headers {
         Some(hs) => hs.iter().find(|h| h.name.eq_ignore_ascii_case(b"host")).map_or(host, |h| h.value),
         None => host,
     };
-    let resp_rules = !svc.route_rules[route.index()].1.is_empty() || !site_rules.resp.is_empty();
-    let snapshot = resp_rules.then(|| Box::new(ReqSnapshot::of(&fin_req, peer, local, tls, proto.clone())));
+    let resp_rules = !svc.route_rules[route.index()].1.is_empty()
+        || !site_rules.resp.is_empty()
+        || !svc.route_after[route.index()].is_empty()
+        || !site_rules.after.is_empty();
+    let snapshot = resp_rules.then(|| {
+        let mut snap = ReqSnapshot::of(&fin_req, peer, local, tls, proto.clone());
+        snap.unique = rp.unique.clone();
+        snap.caps = rp.caps.clone();
+        Box::new(snap)
+    });
     match &svc.routes[route.index()] {
-        RouteRt::Redirect { to, code } => Step::Respond {
-            bytes: own_response(*code, &[("location", to)], client_close),
-            close: client_close,
-        },
+        RouteRt::Redirect { to, code } => respond_at(
+            w,
+            site.index(),
+            Some(route.index()),
+            &rp,
+            own_response(*code, &[("location", to)], client_close),
+            client_close,
+        ),
         RouteRt::Proxy { .. } => {
             if req.method == Method::Connect {
-                return error(501); // forward proxying is not a reverse proxy's job
+                return error_at(w, site.index(), Some(route.index()), &rp, 501); // forward proxying is not a reverse proxy's job
             }
             let wants_upgrade = flags.upgrade && req.headers.iter().any(|h| h.name.eq_ignore_ascii_case(b"upgrade"));
             // A protocol switch is a bodiless GET (RFC 6455 4.1); anything else would let
             // body bytes be read as the new protocol's data after the 101.
             if wants_upgrade && (req.method != Method::Get || body != BodyKind::None) {
-                return error(400);
+                return error_at(w, site.index(), Some(route.index()), &rp, 400);
             }
             let upgrade = wants_upgrade;
             // Response cache: answer a hit here; a miss carries a ticket to store the answer.
@@ -671,6 +991,20 @@ pub(crate) fn decide(
                 }
             }
             let rules = svc.router.route_config(route);
+            let ext = &svc.site_ext[site.index()];
+            let unique_id = rp.unique.clone();
+            // The route's `set` headers, plus the site's extras: copied only when there are some.
+            let mut extra = crate::site_opts::server_headers(&ext.options, local);
+            if let (Some(u), Some(id)) = (&ext.unique_id, &unique_id)
+                && let Some(h) = &u.header
+            {
+                extra.push((h.clone(), String::from_utf8_lossy(id).into_owned()));
+            }
+            let set_all: std::borrow::Cow<'_, [(String, String)]> = if extra.is_empty() {
+                std::borrow::Cow::Borrowed(&rules.headers.set[..])
+            } else {
+                std::borrow::Cow::Owned(rules.headers.set.iter().cloned().chain(extra).collect())
+            };
             let mut head = Vec::with_capacity(512);
             head::request_head(
                 &fin_req,
@@ -680,7 +1014,7 @@ pub(crate) fn decide(
                     host,
                     body,
                     upgrade,
-                    set: &rules.headers.set,
+                    set: &set_all,
                     remove: &rules.headers.remove,
                 },
                 &mut head,
@@ -688,6 +1022,10 @@ pub(crate) fn decide(
             Step::Proxy(Plan {
                 route: route.index(),
                 head,
+                unique_id,
+                req_captures: crate::site_opts::header_captures(req.headers, &ext.captures.request),
+                send_name: ext.options.send_name_header.clone(),
+                server_close: ext.options.connection != uniproxy_config::model::ConnMode::KeepAlive,
                 body,
                 method: match req.method {
                     Method::Head => MethodKind::Head,
@@ -700,6 +1038,12 @@ pub(crate) fn decide(
                 snapshot,
                 trackers: stick.as_ref().map(crate::stick::StickState::take_trackers).unwrap_or_default(),
                 cache_site: site.index(),
+                persist,
+                use_server,
+                force_persist,
+                cookie_ignored: ignore_persist,
+                last_server: None,
+                prefer_last: matches!(&svc.routes[route.index()], RouteRt::Proxy { prefer_last_server: true, .. }),
                 hash_key: match &svc.routes[route.index()] {
                     RouteRt::Proxy { hash_by: Some(h), .. } => h.key(fin_req.target, fin_req.headers),
                     _ => None,
@@ -743,6 +1087,8 @@ async fn handle<C: AsyncStream + 'static>(
     let _closed = Closed(w, fe_id);
     let opts = &w.svc.opts;
     let mut inbuf = Some(rt::small_buf_pool().get());
+    // The server this client connection used last (`prefer_last_server`).
+    let mut last_server: Option<usize> = None;
     let mut first = true;
     loop {
         // Between requests an empty connection keeps only a small buffer.
@@ -755,11 +1101,11 @@ async fn handle<C: AsyncStream + 'static>(
             Err(HeadError::Closed | HeadError::Truncated | HeadError::Io(_)) => return,
             Err(HeadError::Timeout { started: false }) if !first => return,
             Err(HeadError::Timeout { .. }) => {
-                let _ = send_bytes(&client, own_response(408, &[], true)).await;
+                let _ = send_bytes(&client, w.svc.errors.generated(None, 408, &[], true)).await;
                 return;
             }
             Err(HeadError::TooLarge) => {
-                let _ = send_bytes(&client, own_response(431, &[], true)).await;
+                let _ = send_bytes(&client, w.svc.errors.generated(None, 431, &[], true)).await;
                 return;
             }
         };
@@ -808,10 +1154,21 @@ async fn handle<C: AsyncStream + 'static>(
                 ex.term = if ex.status >= 400 { "PR" } else { "--" };
                 send_bytes(&client, bytes).await.is_ok() && !close
             }
-            Step::Proxy(plan) => proxy(&client, &mut inbuf, plan, peer, w, &mut ex).await,
+            Step::Proxy(mut plan) => {
+                ex.unique_id = plan.unique_id.clone();
+                ex.req_captures = plan.req_captures.clone();
+                plan.last_server = last_server;
+                let k = proxy(&client, &mut inbuf, plan, peer, w, &mut ex).await;
+                if ex.server_index.is_some() {
+                    last_server = ex.server_index;
+                }
+                k
+            }
         };
         record_stats(w, fe_id, route, &ex, started);
-        if let (Some(log), Some(line)) = (&w.log, &line) {
+        if let (Some(log), Some(line)) = (&w.log, &line)
+            && !skip_log(w, route, &ex)
+        {
             write_log(w, log, peer, local, tls.is_some(), route, line, &ex, started);
         }
         // Under pressure (a loop lags), idle keep-alive connections are not kept: closing
@@ -820,6 +1177,13 @@ async fn handle<C: AsyncStream + 'static>(
             return;
         }
     }
+}
+
+/// `option dontlog-normal`: a routed request of a site with it, answered with less than 400.
+fn skip_log(w: &Worker, route: Option<usize>, ex: &Exchange) -> bool {
+    let Some(r) = route else { return false };
+    let site = w.svc.router.site_of(uniproxy_route::RouteId::from_index(r)).index();
+    w.svc.site_ext[site].options.dontlog_normal && ex.status > 0 && ex.status < 400
 }
 
 pub(crate) fn record_stats(w: &Worker, fe_id: uniproxy_stats::FrontendId, route: Option<usize>, ex: &Exchange, started: std::time::Instant) {
@@ -1024,6 +1388,21 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
     fn method(&self) -> Option<&[u8]> {
         Some(self.method.as_bytes())
     }
+    fn unique_id(&self) -> Option<&[u8]> {
+        self.ex.unique_id.as_deref()
+    }
+    fn request_captures(&self) -> usize {
+        self.ex.req_captures.len()
+    }
+    fn request_capture(&self, i: usize) -> Option<&[u8]> {
+        self.ex.req_captures.get(i)?.as_deref()
+    }
+    fn response_captures(&self) -> usize {
+        self.ex.resp_captures.len()
+    }
+    fn response_capture(&self, i: usize) -> Option<&[u8]> {
+        self.ex.resp_captures.get(i)?.as_deref()
+    }
     fn uri(&self) -> Option<&[u8]> {
         Some(self.target.as_bytes())
     }
@@ -1139,34 +1518,143 @@ pub(crate) async fn acquire(
     connect: Duration,
     queue: Duration,
     hash_key: Option<u64>,
-    retries: u32,
+    att: &mut Attempts,
+    stick: Option<Stick<'_>>,
+    use_srv: Option<usize>,
+    prefer: Option<usize>,
+    idle: IdlePolicy,
     ex: &mut Exchange,
 ) -> Option<(uniproxy_core::upstream::Upstream, Lease, bool)> {
-    let mut avoid = Vec::new();
-    for attempt in 0..=retries {
-        let lease = match picker.pick_wait_keyed(client_ip, hash_key, &avoid, queue).await {
-            Ok(l) => l,
-            Err(uniproxy_core::lb::PickError::QueueTimeout) => {
-                ex.term = "sQ"; // HAProxy: server-side timeout while queued
-                return None;
+    loop {
+        if att.used > att.max {
+            return None;
+        }
+        // `use_server` names the server; a retry that failed on it balances instead.
+        let pinned = use_srv.filter(|&i| att.last != Some(i)).and_then(|i| picker.pick_server(i, &att.avoid));
+        // The cookie's server is tried first, and on retries too, unless this retry redispatches.
+        let due = att.redispatch_now();
+        let cookie_lease = match stick {
+            Some(st) if !due && pinned.is_none() => picker.pick_by_cookie(st.id, &att.avoid, st.forced),
+            _ => None,
+        };
+        let from_cookie = cookie_lease.is_some();
+        // prefer_last_server: the server this client connection used last, if it can take it.
+        let preferred = match prefer {
+            Some(i) if pinned.is_none() && cookie_lease.is_none() && att.last != Some(i) => picker.pick_server(i, &att.avoid),
+            _ => None,
+        };
+        let lease = match pinned.or(cookie_lease).or(preferred) {
+            Some(l) => l,
+            None => {
+                // A balancer pick never chooses the server the previous attempt just failed on.
+                let mut excluded = att.avoid.clone();
+                excluded.extend(att.last);
+                match picker.pick_wait_keyed(client_ip, hash_key, &excluded, queue).await {
+                    Ok(l) => l,
+                    Err(uniproxy_core::lb::PickError::QueueTimeout) => {
+                        ex.term = "sQ"; // HAProxy: server-side timeout while queued
+                        return None;
+                    }
+                    Err(uniproxy_core::lb::PickError::NoServer) => return None,
+                }
             }
-            Err(uniproxy_core::lb::PickError::NoServer) => return None,
         };
         let addr = lease.server().addr;
-        ex.retries = attempt;
-        if allow_idle && let Some(c) = w.idle.take(addr, rt::now()) {
+        ex.retries = att.used;
+        if allow_idle && let Some(c) = w.idle.take(addr, rt::now(), idle.max_age) {
             return Some((c, lease, true));
         }
         let t = std::time::Instant::now();
         match uniproxy_core::upstream::connect(addr, lease.server().tls.as_ref(), connect).await {
             Ok(c) => {
                 ex.connect = Some(t.elapsed());
+                lease.server().passive().report_connect(true);
                 return Some((c, lease, false));
             }
-            _ => avoid.push(lease.index()),
+            _ => {
+                lease.server().passive().report_connect(false);
+                if !att.conn_failure {
+                    ex.term = "SC";
+                    return None;
+                }
+                // A cookie's server stays the target of the next retry unless that retry
+                // redispatches (HAProxy: retries stay on the same server).
+                att.failed(lease.index(), from_cookie);
+            }
         }
     }
-    None
+}
+
+/// HAProxy's redispatch test for retry number `k` (counting from 1), with `retries` the
+/// retry budget: a positive interval redispatches when `k % n == 0`; a negative one counts
+/// from the last retry (`k % (retries + 1 + n) == 0`, so -1 is the last retry).
+pub(crate) fn redispatch_due(interval: i32, k: u32, retries: u32) -> bool {
+    if interval > 0 {
+        return k.is_multiple_of(interval.unsigned_abs());
+    }
+    if interval < 0 {
+        let modulus = i64::from(retries) + 1 + i64::from(interval);
+        return modulus > 0 && i64::from(k) % modulus == 0;
+    }
+    false
+}
+
+/// A request's cookie persistence: the server its cookie names, `option persist` (send there
+/// even when it is down), and the redispatch interval (`None`: off).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Stick<'a> {
+    pub(crate) id: &'a [u8],
+    pub(crate) forced: bool,
+}
+
+/// The idle-connection policy of a route: `pool_max_conn` (`cap`) and `pool_purge_delay`
+/// (`max_age`); `None` keeps this thread's defaults.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct IdlePolicy {
+    pub(crate) cap: Option<usize>,
+    pub(crate) max_age: Option<Duration>,
+}
+
+/// Retry bookkeeping for one request: attempts beyond the first that were spent, the budget
+/// (`retries`), the servers that failed permanently, and the last one that failed.
+#[derive(Debug)]
+pub(crate) struct Attempts {
+    used: u32,
+    max: u32,
+    avoid: Vec<usize>,
+    last: Option<usize>,
+    /// `retry-on conn-failure`: whether a refused or failed connect may be tried elsewhere.
+    conn_failure: bool,
+    /// `option redispatch` interval (`None`: off).
+    redispatch: Option<i32>,
+}
+
+impl Attempts {
+    pub(crate) fn new(max: u32, conn_failure: bool, redispatch: Option<i32>) -> Attempts {
+        Attempts { used: 0, max, avoid: Vec::new(), last: None, conn_failure, redispatch }
+    }
+
+    /// Whether one more attempt may be spent (HAProxy `conn_retries < max_retries`).
+    pub(crate) fn can_retry(&self) -> bool {
+        self.used < self.max
+    }
+
+    /// Whether the next attempt (retry number `used`) redispatches away from a cookie's server.
+    pub(crate) fn redispatch_now(&self) -> bool {
+        self.redispatch.is_some_and(|n| redispatch_due(n, self.used, self.max))
+    }
+
+    /// Records a failed attempt on server `index`, made on the cookie's server when `on_cookie`.
+    /// The balancer avoids the failed server on the next pick. A cookie's server stays the
+    /// target of the next attempt unless that attempt redispatches (HAProxy: retries stay on
+    /// the same server).
+    pub(crate) fn failed(&mut self, index: usize, on_cookie: bool) {
+        self.used += 1;
+        self.last = Some(index);
+        if !(on_cookie && !self.redispatch_now()) {
+            self.avoid.push(index);
+        }
+    }
 }
 
 /// How long to wait for a server's `100 Continue` before sending the body anyway.
@@ -1181,17 +1669,37 @@ async fn proxy<C: AsyncStream>(
     w: &Worker,
     ex: &mut Exchange,
 ) -> bool {
-    let RouteRt::Proxy { connect, request, idle, queue, .. } = &w.svc.routes[plan.route] else { unreachable!() };
-    let (connect, request, idle, queue) = (*connect, *request, *idle, *queue);
+    let RouteRt::Proxy {
+        connect,
+        request,
+        idle,
+        queue,
+        retries,
+        cookie,
+        retry_on,
+        redispatch,
+        persist,
+        pool_max_conn,
+        pool_purge_delay,
+        ..
+    } = &w.svc.routes[plan.route]
+    else {
+        unreachable!()
+    };
+    let policy = IdlePolicy { cap: pool_max_conn.map(|n| n as usize), max_age: *pool_purge_delay };
+    let (connect, request, idle, queue, retries) = (*connect, *request, *idle, *queue, *retries);
+    let cookie = if plan.cookie_ignored { None } else { cookie.clone() };
+    let (retry_on, redispatch) = (retry_on.clone(), *redispatch);
     let picker = w.pickers[plan.route].as_ref().expect("picker for proxy route");
     let bodiless = matches!(plan.body, BodyKind::None);
+    let pages = Pages { w, site: plan.cache_site, route: plan.route, snap: plan.snapshot.as_deref() };
 
     // Malformed chunked framing that is already here is refused before any server is
     // contacted.
     if plan.body == BodyKind::Chunked
         && !crate::io::chunked_prefix_ok(inbuf.as_ref().expect("buffer").as_slice(), &w.svc.limits)
     {
-        reply(client, ex, 400, "CR").await;
+        reply(client, ex, pages, 400, "CR").await;
         return false;
     }
 
@@ -1199,7 +1707,7 @@ async fn proxy<C: AsyncStream>(
     // 4.1). Bytes already here would either be read as a pipelined request or be tunnelled
     // unparsed after a 101, past every rule: refuse, as HAProxy does.
     if plan.upgrade && inbuf.as_ref().is_some_and(|b| !b.is_empty()) {
-        reply(client, ex, 400, "CR").await;
+        reply(client, ex, pages, 400, "CR").await;
         return false;
     }
 
@@ -1224,21 +1732,37 @@ async fn proxy<C: AsyncStream>(
     // A reused idle connection may have been closed by the server in the meantime. For
     // replayable (bodiless) requests, one more try on a fresh connection is safe.
     let mut allow_idle = bodiless;
-    let (server, lease, backend_reused, mut sbuf, resp_head_len) = loop {
-        let Some((server, lease, reused)) = acquire(picker, w, peer.ip(), allow_idle, connect, queue, plan.hash_key, 3, ex).await else {
+    // A request can be sent again only when all of it is in our buffer: no body, or a body
+    // that went out with the head (HAProxy keeps the same copy for its L7 retries).
+    let replayable = matches!(plan.body, BodyKind::None) || matches!(plan.body, BodyKind::Length(n) if sent_body == n);
+    let mut att = Attempts::new(retries, retry_on.conn_failure, redispatch);
+    let prefer = if plan.prefer_last { plan.last_server } else { None };
+    let (server, lease, backend_reused, mut sbuf, resp_head_len) = 'attempt: loop {
+        let stick = plan.persist.as_ref().map(|p| Stick { id: p.server.as_slice(), forced: *persist || plan.force_persist });
+        let Some((server, lease, reused)) =
+            acquire(picker, w, peer.ip(), allow_idle, connect, queue, plan.hash_key, &mut att, stick, plan.use_server, prefer, policy, ex).await
+        else {
             let term = if ex.term == "sQ" { "sQ" } else { "SC" };
-            reply(client, ex, 503, term).await;
+            reply(client, ex, pages, 503, term).await;
             return false;
         };
         ex.server = Some(lease.server().addr);
         ex.server_index = Some(lease.index());
         let sent_at = std::time::Instant::now();
-        if server.send_all(Buf::from_vec(plan.head.clone())).await.0.is_err() {
+        let mut out_head = plan.head.clone();
+        if let Some(name) = &plan.send_name {
+            crate::head::append_header(&mut out_head, name.as_bytes(), lease.server().addr.to_string().as_bytes());
+        }
+        if server.send_all(Buf::from_vec(out_head)).await.0.is_err() {
             if reused {
                 allow_idle = false;
-                continue;
+                continue 'attempt;
             }
-            reply(client, ex, 502, "SH").await;
+            if replayable && retry_on.conn_failure && att.can_retry() {
+                att.failed(lease.index(), stick.is_some_and(|st| lease.server().cookie_id() == Some(st.id)));
+                continue 'attempt;
+            }
+            reply(client, ex, pages, 502, "SH").await;
             return false;
         }
 
@@ -1276,7 +1800,7 @@ async fn proxy<C: AsyncStream>(
                         sbuf = Some(rt::buf_pool().get());
                     }
                 }
-                Err(e) => return fail_head(client, ex, e).await,
+                Err(e) => return fail_head(client, ex, pages, e).await,
             }
         }
         if let Some(n) = early_final {
@@ -1305,7 +1829,7 @@ async fn proxy<C: AsyncStream>(
                 }
                 BodyError::Sink => 502,
             };
-            reply(client, ex, status, "CR").await;
+            reply(client, ex, pages, status, "CR").await;
             return false;
         }
 
@@ -1325,17 +1849,31 @@ async fn proxy<C: AsyncStream>(
                     break Some(n);
                 }
                 Err(HeadError::Closed) if reused && bodiless => break None,
-                Err(e) => return fail_head(client, ex, e).await,
+                Err(HeadError::Closed) if replayable && retry_on.empty_response && att.can_retry() => {
+                    att.failed(lease.index(), stick.is_some_and(|st| lease.server().cookie_id() == Some(st.id)));
+                    continue 'attempt;
+                }
+                Err(HeadError::Timeout { .. }) if replayable && retry_on.response_timeout && att.can_retry() => {
+                    att.failed(lease.index(), stick.is_some_and(|st| lease.server().cookie_id() == Some(st.id)));
+                    continue 'attempt;
+                }
+                Err(e) => return fail_head(client, ex, pages, e).await,
             }
         };
         match n.take() {
             Some(n) => {
+                // retry-on <status>: answer again from another server (the head is still ours).
+                let status = status_of(&sbuf.as_ref().expect("buffer").as_slice()[..n]);
+                if replayable && att.can_retry() && retry_on.statuses.contains(&status) {
+                    att.failed(lease.index(), stick.is_some_and(|st| lease.server().cookie_id() == Some(st.id)));
+                    continue 'attempt;
+                }
                 ex.ttfb = Some(sent_at.elapsed());
                 break (server, lease, reused, sbuf, n);
             }
             None => {
                 allow_idle = false; // stale idle connection: replay on a fresh one
-                continue;
+                continue 'attempt;
             }
         }
     };
@@ -1347,7 +1885,7 @@ async fn proxy<C: AsyncStream>(
     let resp = match parse_response(&data[..resp_head_len], &limits, &mut hs) {
         Ok(Status::Complete { value, .. }) => value,
         _ => {
-            reply(client, ex, 502, "SH").await;
+            reply(client, ex, pages, 502, "SH").await;
             return false;
         }
     };
@@ -1359,18 +1897,20 @@ async fn proxy<C: AsyncStream>(
     let rbody = match response_body(&resp, &req_method) {
         Ok(b) => b,
         Err(_) => {
-            reply(client, ex, 502, "SH").await;
+            reply(client, ex, pages, 502, "SH").await;
             return false;
         }
     };
     let switching = resp.status == 101;
+    ex.resp_captures = crate::site_opts::capture_all(resp.headers, &w.svc.site_ext[plan.cache_site].captures.response);
     if switching && !plan.upgrade {
-        reply(client, ex, 502, "SH").await;
+        reply(client, ex, pages, 502, "SH").await;
         return false;
     }
     let server_close = connection_tokens(resp.headers).close || resp.version == Version::Http10;
     let mut close_client = plan.client_close || rbody == BodyKind::UntilClose;
     ex.status = resp.status;
+    lease.server().passive().report_response(resp.status);
     // http_response rules (not on a protocol switch: the 101 belongs to the upgrade).
     let edited = if switching {
         RespRules::Unchanged
@@ -1382,7 +1922,7 @@ async fn proxy<C: AsyncStream>(
         RespRules::Unchanged => resp,
         RespRules::Reply(r) => {
             // The backend response is discarded together with its connection.
-            let bytes = reply_bytes(r, plan.client_close);
+            let bytes = pages.finish(reply_bytes(&w.svc.errors, Some(plan.cache_site), r, plan.client_close), plan.client_close);
             ex.status = r.status;
             ex.term = "PR";
             ex.bytes_out = bytes.len() as u64;
@@ -1413,6 +1953,38 @@ async fn proxy<C: AsyncStream>(
         None => resp,
     };
     let client_body = if coding.is_some() { BodyKind::Chunked } else { rbody };
+    // Cookie persistence: Set-Cookie (and Cache-Control with nocache) for the server that
+    // answered, when the client does not already hold a valid cookie for it.
+    let server_id = lease.server().cookie_id().unwrap_or_default();
+    // rewrite and prefix modes: the server's own cookie is changed in place.
+    let rewritten = match &cookie {
+        Some(c) if !switching => c.rewrite_response(resp.headers, server_id),
+        _ => None,
+    };
+    let cookie_extra = match &cookie {
+        Some(c) if !switching && rewritten.is_none() => c.response_headers(
+            plan.persist.as_ref(),
+            server_id,
+            u32::try_from(unix_now()).unwrap_or(u32::MAX),
+            resp.headers,
+        ),
+        _ => None,
+    };
+    let rewritten_hdrs: Vec<Header<'_>> = rewritten
+        .iter()
+        .flatten()
+        .map(|(n, v)| Header { name: n.as_slice(), value: v.as_slice() })
+        .collect();
+    let extra: Vec<Header<'_>> = cookie_extra.iter().flatten().map(|(n, v)| Header { name: n, value: v.as_slice() }).collect();
+    let with_extra: Vec<Header<'_>>;
+    let resp = if rewritten.is_some() {
+        uniproxy_h1::Response { headers: &rewritten_hdrs, ..resp }
+    } else if extra.is_empty() {
+        resp
+    } else {
+        with_extra = resp.headers.iter().chain(extra.iter()).copied().collect();
+        uniproxy_h1::Response { headers: &with_extra, ..resp }
+    };
     let mut out = Vec::with_capacity(resp_head_len + 64);
     let route_cfg = w.svc.router.route_config(uniproxy_route::RouteId::from_index(plan.route));
     let site_cfg = w.svc.router.site_config(w.svc.router.site_of(uniproxy_route::RouteId::from_index(plan.route)));
@@ -1428,7 +2000,9 @@ async fn proxy<C: AsyncStream>(
     sbuf.as_mut().expect("buffer").advance(resp_head_len);
 
     // A cache miss: offer the head as the client will see it; the body is tapped below.
-    let mut writer = match plan.cache_ticket.take() {
+    // A response that carries a persistence cookie is never cached: it would be served to others.
+    let ticket = plan.cache_ticket.take().filter(|_| cookie_extra.is_none() && rewritten.is_none());
+    let mut writer = match ticket {
         Some(t) if !switching => head_fields(&out).and_then(|(status, fields)| {
             let pairs: Vec<(&[u8], &[u8])> = fields.iter().map(|(n, v)| (n.as_slice(), v.as_slice())).collect();
             t.accept_head(&uniproxy_cache::ResponseView { status, headers: &pairs }, unix_now())
@@ -1518,9 +2092,12 @@ async fn proxy<C: AsyncStream>(
     }
 
     // Reuse the server connection when it ended cleanly with nothing extra pending.
-    let clean = !server_close && rbody != BodyKind::UntilClose && sbuf.as_ref().is_some_and(|b| b.is_empty());
+    let clean = !server_close
+        && !plan.server_close
+        && rbody != BodyKind::UntilClose
+        && sbuf.as_ref().is_some_and(|b| b.is_empty());
     if clean {
-        w.idle.put(lease.server().addr, server, rt::now());
+        w.idle.put(lease.server().addr, server, rt::now(), policy.cap);
     }
     drop(lease);
     !close_client
@@ -1705,9 +2282,15 @@ pub(crate) fn response_rules(
 ) -> RespRules {
     let Some(snap) = snapshot else { return RespRules::Unchanged };
     let site = w.svc.router.site_of(uniproxy_route::RouteId::from_index(route)).index();
-    let sets = [&w.svc.route_rules[route].1, &w.svc.site_rules[site].resp];
+    let sets = [
+        &w.svc.route_rules[route].1,
+        &w.svc.site_rules[site].resp,
+        &w.svc.route_after[route],
+        &w.svc.site_rules[site].after,
+    ];
     let hs: Vec<Header<'_>> = snap.headers.iter().map(|(n, v)| Header { name: n, value: v }).collect();
     let req = uniproxy_h1::Request { method: method_from(&snap.method), target: &snap.target, version: snap.version, headers: &hs };
+    let res_caps = crate::site_opts::capture_all(resp.headers, &w.svc.site_ext[site].captures.response);
     let ctx = crate::ctx::ResCtx {
         req: crate::ctx::ReqCtx {
             conn: crate::ctx::ConnInfo {
@@ -1721,6 +2304,7 @@ pub(crate) fn response_rules(
             req: &req,
             auth: None,
             stick: None,
+            id: crate::ctx::Identity { unique: snap.unique.as_deref(), caps: &snap.caps },
             h2: snap.proto.h2,
             counters: crate::ctx::Counters {
                 thread: w.thread_index,
@@ -1733,6 +2317,7 @@ pub(crate) fn response_rules(
         status: resp.status,
         headers: resp.headers,
         backend,
+        res_caps: &res_caps,
     };
     let mut edits = uniproxy_rules::Edits::default();
     let mut scratch = uniproxy_acl::conv::Scratch::default();
@@ -1764,10 +2349,26 @@ fn is_status(head: &[u8], code: u16) -> bool {
     head.len() >= 12 && head.starts_with(b"HTTP/1.") && head[9..12] == *format!("{code}").as_bytes()
 }
 
-async fn fail_head<C: AsyncStream>(client: &C, ex: &mut Exchange, e: HeadError) -> bool {
+async fn fail_head<C: AsyncStream>(client: &C, ex: &mut Exchange, pages: Pages<'_>, e: HeadError) -> bool {
     match e {
-        HeadError::Timeout { .. } => reply(client, ex, 504, "sH").await,
-        _ => reply(client, ex, 502, "SH").await,
+        HeadError::Timeout { .. } => reply(client, ex, pages, 504, "sH").await,
+        _ => reply(client, ex, pages, 502, "SH").await,
     }
     false
+}
+
+/// The client address for a new connection: the socket peer, or with `proxy_protocol` the
+/// source of the PROXY header the client sent first (read within the head timeout). `None`
+/// closes the connection.
+async fn client_address(
+    client: &rt::TcpStream,
+    peer: std::net::SocketAddr,
+    proxy_protocol: bool,
+    w: &Rc<Worker>,
+) -> Option<std::net::SocketAddr> {
+    if !proxy_protocol {
+        return Some(peer);
+    }
+    let header = uniproxy_core::proxy_accept::read_client_header(client, w.svc.opts.head_timeout).await?;
+    Some(header.src)
 }

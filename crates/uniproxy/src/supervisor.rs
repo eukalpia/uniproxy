@@ -20,45 +20,73 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use uniproxy_io::inherit;
-use uniproxy_io::sock::Sock;
+use uniproxy_io::sock::{ListenOpts, Sock};
+
+use crate::sockopts;
 
 /// The worker marker.
 pub(crate) const WORKER_ENV: &str = "UNIPROXY_WORKER";
 
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
 
-/// Every address the worker will listen on for `config`, with its socket count.
-fn addresses(config: &uniproxy_config::Config, threads: usize) -> Result<Vec<(SocketAddr, usize)>, String> {
+/// One address the worker listens on: its socket count and the listener options the master
+/// sets when it opens the socket.
+type Want = (SocketAddr, usize, ListenOpts);
+
+/// Every address the worker will listen on for `config`.
+fn addresses(config: &uniproxy_config::Config, threads: usize) -> Result<Vec<Want>, String> {
     let mut out = Vec::new();
     if !config.sites.is_empty() {
-        out.push((crate::listen_addr(&config.listen.http)?, threads));
+        let opts = sockopts::listen_opts(&config.listen.http_opts);
+        out.push((crate::listen_addr(&config.listen.http)?, threads, opts));
         if crate::certs::wants_https(config) {
-            out.push((crate::listen_addr(&config.listen.https)?, threads));
+            let opts = sockopts::listen_opts(&config.listen.https_opts);
+            out.push((crate::listen_addr(&config.listen.https)?, threads, opts));
         }
     }
     if let Some(a) = &config.listen.admin {
-        out.push((crate::listen_addr(a)?, 1));
+        out.push((crate::listen_addr(a)?, 1, sockopts::listen_opts(&config.listen.admin_opts)));
     }
     for t in &config.tcp {
-        out.push((crate::listen_addr(&t.listen)?, threads));
+        out.push((crate::listen_addr(&t.listen)?, threads, sockopts::listen_opts(&t.listen_opts)));
     }
     Ok(out)
 }
 
 struct Listeners {
-    socks: Vec<(SocketAddr, Vec<Sock>)>,
+    socks: Vec<(SocketAddr, Vec<Sock>, ListenOpts)>,
 }
 
 impl Listeners {
-    /// Opens what `want` lists, keeping already open sockets for unchanged addresses.
-    fn update(&mut self, want: &[(SocketAddr, usize)]) -> Result<(), String> {
+    /// Opens what `want` lists, keeping already open sockets for unchanged addresses. A
+    /// socket's listener options cannot change while it is open: that is an error (restart
+    /// the master), and nothing is changed when it happens.
+    fn update(&mut self, want: &[Want]) -> Result<(), String> {
+        for (addr, _, opts) in want {
+            if let Some((_, _, have)) = self.socks.iter().find(|(a, _, _)| a == addr)
+                && have != opts
+            {
+                return Err(format!(
+                    "the listener options of {addr} changed: restart uniproxy to apply them"
+                ));
+            }
+        }
+        // Open the new sockets first: a failure here leaves the running ones untouched.
+        let mut opened = Vec::new();
+        for (addr, n, opts) in want {
+            if self.socks.iter().all(|(a, _, _)| a != addr) {
+                let s = inherit::open_inheritable(*addr, *n, opts)
+                    .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+                opened.push((*addr, s, opts.clone()));
+            }
+        }
         let mut next = Vec::new();
-        for &(addr, n) in want {
-            match self.socks.iter().position(|(a, _)| *a == addr) {
+        for (addr, _, _) in want {
+            match self.socks.iter().position(|(a, _, _)| a == addr) {
                 Some(i) => next.push(self.socks.swap_remove(i)),
                 None => {
-                    let s = inherit::open_inheritable(addr, n).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
-                    next.push((addr, s));
+                    let i = opened.iter().position(|(a, _, _)| a == addr).expect("opened above");
+                    next.push(opened.swap_remove(i));
                 }
             }
         }
@@ -68,7 +96,7 @@ impl Listeners {
 
     fn env(&self) -> String {
         let list: Vec<(SocketAddr, Vec<i32>)> =
-            self.socks.iter().map(|(a, s)| (*a, s.iter().map(AsRawFd::as_raw_fd).collect())).collect();
+            self.socks.iter().map(|(a, s, _)| (*a, s.iter().map(AsRawFd::as_raw_fd).collect())).collect();
         inherit::encode(&list)
     }
 }
@@ -103,7 +131,10 @@ fn start_worker(args: &[String], env: &str) -> Result<Child, String> {
 
 fn load(path: &str) -> Result<uniproxy_config::Config, String> {
     let src = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    uniproxy_config::from_yaml(&src, path).map_err(|errs| errs.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n"))
+    let config = uniproxy_config::from_yaml(&src, path)
+        .map_err(|errs| errs.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n"))?;
+    crate::sockopts::check(&config)?;
+    Ok(config)
 }
 
 /// Runs the master. `args` are the worker's arguments (the same as ours).

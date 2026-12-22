@@ -86,6 +86,16 @@ pub(crate) struct ReqCtx<'a> {
     pub counters: Counters<'a>,
     /// Stick tables and this request's tracked entries.
     pub stick: Option<&'a crate::stick::StickState<'a>>,
+    pub id: Identity<'a>,
+}
+
+/// The request's unique id and its request header capture slots, as the rules read them.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Identity<'a> {
+    /// `unique-id-format` of this request.
+    pub unique: Option<&'a [u8]>,
+    /// Request header capture slots, numbered as configured (`capture.req.hdr(n)`).
+    pub caps: &'a [Option<Vec<u8>>],
 }
 
 /// Live state behind the counter fetches (7.3.2): `fe_conn`, `be_conn`, `nbsrv`, ...
@@ -143,6 +153,12 @@ impl Counters<'_> {
 }
 
 impl Ctx for ReqCtx<'_> {
+    fn unique_id(&self) -> Option<&[u8]> {
+        self.id.unique
+    }
+    fn capture_req(&self, idx: usize) -> Option<&[u8]> {
+        self.id.caps.get(idx)?.as_deref()
+    }
     fn src(&self) -> Option<SocketAddr> {
         Some(self.conn.peer)
     }
@@ -223,9 +239,20 @@ pub(crate) struct ResCtx<'a> {
     pub headers: &'a [Header<'a>],
     /// The backend that answered; `None` for responses the proxy made itself.
     pub backend: Option<BackendView<'a>>,
+    /// Response header capture slots (`capture.res.hdr(n)`).
+    pub res_caps: &'a [Option<Vec<u8>>],
 }
 
 impl Ctx for ResCtx<'_> {
+    fn unique_id(&self) -> Option<&[u8]> {
+        self.req.id.unique
+    }
+    fn capture_req(&self, idx: usize) -> Option<&[u8]> {
+        self.req.id.caps.get(idx)?.as_deref()
+    }
+    fn capture_res(&self, idx: usize) -> Option<&[u8]> {
+        self.res_caps.get(idx)?.as_deref()
+    }
     fn front_addrs(&self) -> Option<(SocketAddr, SocketAddr)> {
         self.req.front_addrs()
     }
@@ -309,6 +336,7 @@ mod tests {
             h2: false,
             counters: Counters::default(),
             stick: None,
+            id: Identity::default(),
         };
         f(&ctx)
     }

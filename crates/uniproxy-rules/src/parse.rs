@@ -964,7 +964,18 @@ fn capture(cx: &Cx) -> PResult<Action> {
             cx.no_more(3)?;
             Ok(Action::Capture { expr, len })
         }
-        "id" => perr(key.pos, "not implemented yet: capture id"),
+        "id" => {
+            if cx.phase.is_tcp() {
+                return perr(key.pos, "capture id is for HTTP rules; TCP captures take len");
+            }
+            let n = cx.arg(2, "<id>")?;
+            let id: usize = n.text.parse().map_err(|_| ParseError {
+                pos: n.pos,
+                message: "capture id must be a number".into(),
+            })?;
+            cx.no_more(3)?;
+            Ok(Action::CaptureSlot { expr, id, len: usize::MAX })
+        }
         other => perr(key.pos, format!("unexpected argument '{other}'")),
     }
 }

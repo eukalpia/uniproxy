@@ -20,10 +20,26 @@
               "default": false,
               "type": "boolean"
             },
+            "cookie": {
+              "description": "Значение persistence-cookie этого сервера.",
+              "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+              "type": "string"
+            },
             "max_connections": {
               "maximum": 10000000,
               "minimum": 1,
               "type": "integer"
+            },
+            "minconn": {
+              "description": "Нижний предел лимита при fullconn.",
+              "maximum": 10000000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "name": {
+              "description": "Имя для use_server.",
+              "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+              "type": "string"
             },
             "slowstart": {
               "$ref": "#/$defs/duration",
@@ -86,8 +102,94 @@
       "description": "Один адрес, один блок или непустой список."
     },
     "balance": {
-      "pattern": "^(round-robin|least-conn|random|source|uri|first|header:[a-z0-9_.-]+)$",
+      "pattern": "^(round-robin|least-conn|random( draws [0-9]+)?|source|uri( len [0-9]+| depth [0-9]+| whole| path-only)*|first|header:[a-z0-9_.-]+|hdr\\([a-z0-9_.-]+\\)( use_domain_only)?|url_param:[^ ]+)$",
       "type": "string"
+    },
+    "captureSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "header": {
+          "description": "Заголовок; без него слот объявлен (declare capture) и заполняется правилом capture ... id.",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
+        "len": {
+          "maximum": 4096,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "len"
+      ],
+      "type": "object"
+    },
+    "cookie": {
+      "additionalProperties": false,
+      "properties": {
+        "domain": {
+          "description": "Атрибут Domain.",
+          "maxLength": 253,
+          "type": "string"
+        },
+        "dynamic": {
+          "default": false,
+          "type": "boolean"
+        },
+        "dynamic_cookie_key": {
+          "description": "Ключ для id серверов; нужен при dynamic: true.",
+          "type": "string"
+        },
+        "httponly": {
+          "default": false,
+          "type": "boolean"
+        },
+        "indirect": {
+          "default": false,
+          "description": "Убрать cookie из запроса к серверу.",
+          "type": "boolean"
+        },
+        "maxidle": {
+          "$ref": "#/$defs/duration",
+          "description": "Просрочка после простоя."
+        },
+        "maxlife": {
+          "$ref": "#/$defs/duration",
+          "description": "Просрочка с первого визита."
+        },
+        "mode": {
+          "default": "insert",
+          "description": "insert: UniProxy ставит cookie; rewrite: значение cookie сервера заменяется id; prefix: id ставится перед значением cookie сервера.",
+          "enum": [
+            "insert",
+            "rewrite",
+            "prefix"
+          ]
+        },
+        "name": {
+          "description": "Имя cookie.",
+          "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+          "type": "string"
+        },
+        "nocache": {
+          "default": false,
+          "description": "Cache-Control: private к ответу с Set-Cookie.",
+          "type": "boolean"
+        },
+        "preserve": {
+          "default": false,
+          "description": "Только insert: cookie, которую ставит сам сервер, не трогается.",
+          "type": "boolean"
+        },
+        "secure": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
     },
     "duration": {
       "pattern": "^[1-9][0-9]*(ms|s|m|h)$",
@@ -150,12 +252,104 @@
         {
           "additionalProperties": false,
           "properties": {
+            "agent": {
+              "additionalProperties": false,
+              "properties": {
+                "inter": {
+                  "$ref": "#/$defs/duration",
+                  "description": "По умолчанию 2s."
+                },
+                "port": {
+                  "maximum": 65535,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "send": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "port"
+              ],
+              "type": "object"
+            },
+            "disable_on_404": {
+              "description": "404 переводит сервер в drain, а не в DOWN.",
+              "type": "boolean"
+            },
+            "downinter": {
+              "$ref": "#/$defs/duration",
+              "description": "Интервал, пока сервер DOWN. По умолчанию как every."
+            },
+            "error_limit": {
+              "description": "Ошибок подряд до действия on_error. По умолчанию 10.",
+              "minimum": 1,
+              "type": "integer"
+            },
             "every": {
               "$ref": "#/$defs/duration"
+            },
+            "expect": {
+              "description": "Правила: status, rstatus, string, rstring, header; ключ с \"!\" инвертирует.",
+              "items": {
+                "maxProperties": 1,
+                "minProperties": 1,
+                "type": "object"
+              },
+              "type": "array"
             },
             "fall": {
               "minimum": 1,
               "type": "integer"
+            },
+            "fastinter": {
+              "$ref": "#/$defs/duration",
+              "description": "Интервал, пока переход состояния не случился. По умолчанию как every."
+            },
+            "headers": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Дополнительные заголовки запроса проверки.",
+              "type": "object"
+            },
+            "host": {
+              "description": "Заголовок Host проверки.",
+              "type": "string"
+            },
+            "init_state": {
+              "description": "Состояние до первой проверки. По умолчанию fully-up.",
+              "enum": [
+                "up",
+                "down",
+                "fully-up",
+                "fully-down"
+              ]
+            },
+            "log_checks": {
+              "description": "Писать сбои и восстановления проверок в лог (option log-health-checks).",
+              "type": "boolean"
+            },
+            "method": {
+              "description": "HTTP-метод проверки. По умолчанию GET.",
+              "pattern": "^[A-Z]+$",
+              "type": "string"
+            },
+            "observe": {
+              "description": "Пассивная проверка по трафику (observe).",
+              "enum": [
+                "layer4",
+                "layer7"
+              ]
+            },
+            "on_error": {
+              "description": "Действие при пороге ошибок. По умолчанию fail-check.",
+              "enum": [
+                "fastinter",
+                "fail-check",
+                "sudden-death",
+                "mark-down"
+              ]
             },
             "path": {
               "pattern": "^/",
@@ -165,8 +359,31 @@
               "minimum": 1,
               "type": "integer"
             },
+            "sni": {
+              "description": "SNI и имя сертификата для проверки по TLS (check_sni).",
+              "type": "string"
+            },
+            "tcp": {
+              "description": "Шаги tcp-check: send, send_binary, expect.",
+              "items": {
+                "maxProperties": 1,
+                "minProperties": 1,
+                "type": "object"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
             "timeout": {
               "$ref": "#/$defs/duration"
+            },
+            "type": {
+              "description": "Вид проверки. По умолчанию http.",
+              "enum": [
+                "tcp",
+                "http",
+                "redis",
+                "smtp"
+              ]
             }
           },
           "type": "object"
@@ -192,6 +409,10 @@
         "request": {
           "$ref": "#/$defs/duration",
           "description": "По умолчанию 30s."
+        },
+        "tarpit": {
+          "$ref": "#/$defs/duration",
+          "description": "Сколько держится соединение, которое tarpit задержал. По умолчанию 5s."
         }
       },
       "required": [],
@@ -228,13 +449,286 @@
       "additionalProperties": false,
       "properties": {
         "admin": {
-          "$ref": "#/$defs/listenAddress"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/listenAddress"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "address": {
+                  "description": "Адрес слушателя: :порт или IP:порт.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "backlog": {
+                  "description": "Очередь listen(2). По умолчанию 1024.",
+                  "maximum": 65535,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "defer_accept": {
+                  "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
+                  "type": "boolean"
+                },
+                "interface": {
+                  "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
+                  "maxLength": 15,
+                  "type": "string"
+                },
+                "keepalive": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "count": {
+                          "maximum": 100,
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "idle": {
+                          "$ref": "#/$defs/duration"
+                        },
+                        "interval": {
+                          "$ref": "#/$defs/duration"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ],
+                  "description": "Keep-alive принятых соединений."
+                },
+                "mss": {
+                  "description": "TCP_MAXSEG слушающего сокета (Linux).",
+                  "maximum": 65535,
+                  "minimum": 88,
+                  "type": "integer"
+                },
+                "nolinger": {
+                  "description": "Принятые соединения закрываются сбросом.",
+                  "type": "boolean"
+                },
+                "tcp_user_timeout": {
+                  "$ref": "#/$defs/duration"
+                },
+                "tfo": {
+                  "description": "TCP Fast Open на слушающем сокете.",
+                  "type": "boolean"
+                },
+                "transparent": {
+                  "description": "IP_TRANSPARENT (Linux, нужен CAP_NET_ADMIN).",
+                  "type": "boolean"
+                },
+                "v4v6": {
+                  "description": "IPv4 и IPv6 на одном сокете.",
+                  "type": "boolean"
+                },
+                "v6only": {
+                  "description": "Только IPv6. По умолчанию для IPv6-адресов.",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "address"
+              ],
+              "type": "object"
+            }
+          ]
         },
         "http": {
-          "$ref": "#/$defs/listenAddress"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/listenAddress"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "address": {
+                  "description": "Адрес слушателя: :порт или IP:порт.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "backlog": {
+                  "description": "Очередь listen(2). По умолчанию 1024.",
+                  "maximum": 65535,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "defer_accept": {
+                  "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
+                  "type": "boolean"
+                },
+                "interface": {
+                  "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
+                  "maxLength": 15,
+                  "type": "string"
+                },
+                "keepalive": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "count": {
+                          "maximum": 100,
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "idle": {
+                          "$ref": "#/$defs/duration"
+                        },
+                        "interval": {
+                          "$ref": "#/$defs/duration"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ],
+                  "description": "Keep-alive принятых соединений."
+                },
+                "mss": {
+                  "description": "TCP_MAXSEG слушающего сокета (Linux).",
+                  "maximum": 65535,
+                  "minimum": 88,
+                  "type": "integer"
+                },
+                "nolinger": {
+                  "description": "Принятые соединения закрываются сбросом.",
+                  "type": "boolean"
+                },
+                "proxy_protocol": {
+                  "description": "Читать заголовок PROXY protocol от клиента.",
+                  "enum": [
+                    "accept"
+                  ]
+                },
+                "tcp_user_timeout": {
+                  "$ref": "#/$defs/duration"
+                },
+                "tfo": {
+                  "description": "TCP Fast Open на слушающем сокете.",
+                  "type": "boolean"
+                },
+                "transparent": {
+                  "description": "IP_TRANSPARENT (Linux, нужен CAP_NET_ADMIN).",
+                  "type": "boolean"
+                },
+                "v4v6": {
+                  "description": "IPv4 и IPv6 на одном сокете.",
+                  "type": "boolean"
+                },
+                "v6only": {
+                  "description": "Только IPv6. По умолчанию для IPv6-адресов.",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "address"
+              ],
+              "type": "object"
+            }
+          ]
         },
         "https": {
-          "$ref": "#/$defs/listenAddress"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/listenAddress"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "address": {
+                  "description": "Адрес слушателя: :порт или IP:порт.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "backlog": {
+                  "description": "Очередь listen(2). По умолчанию 1024.",
+                  "maximum": 65535,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "defer_accept": {
+                  "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
+                  "type": "boolean"
+                },
+                "interface": {
+                  "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
+                  "maxLength": 15,
+                  "type": "string"
+                },
+                "keepalive": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "count": {
+                          "maximum": 100,
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "idle": {
+                          "$ref": "#/$defs/duration"
+                        },
+                        "interval": {
+                          "$ref": "#/$defs/duration"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ],
+                  "description": "Keep-alive принятых соединений."
+                },
+                "mss": {
+                  "description": "TCP_MAXSEG слушающего сокета (Linux).",
+                  "maximum": 65535,
+                  "minimum": 88,
+                  "type": "integer"
+                },
+                "nolinger": {
+                  "description": "Принятые соединения закрываются сбросом.",
+                  "type": "boolean"
+                },
+                "proxy_protocol": {
+                  "description": "Читать заголовок PROXY protocol от клиента.",
+                  "enum": [
+                    "accept"
+                  ]
+                },
+                "tcp_user_timeout": {
+                  "$ref": "#/$defs/duration"
+                },
+                "tfo": {
+                  "description": "TCP Fast Open на слушающем сокете.",
+                  "type": "boolean"
+                },
+                "transparent": {
+                  "description": "IP_TRANSPARENT (Linux, нужен CAP_NET_ADMIN).",
+                  "type": "boolean"
+                },
+                "v4v6": {
+                  "description": "IPv4 и IPv6 на одном сокете.",
+                  "type": "boolean"
+                },
+                "v6only": {
+                  "description": "Только IPv6. По умолчанию для IPv6-адресов.",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "address"
+              ],
+              "type": "object"
+            }
+          ]
         }
       },
       "required": [],
@@ -302,6 +796,74 @@
       ],
       "type": "object"
     },
+    "redispatch": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "integer"
+        }
+      ],
+      "description": "option redispatch: true, false или целое (интервал). По умолчанию false."
+    },
+    "retryOn": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "anyOf": [
+              {
+                "enum": [
+                  "none",
+                  "conn-failure",
+                  "empty-response",
+                  "junk-response",
+                  "response-timeout",
+                  "0rtt-rejected",
+                  "all-retryable-errors"
+                ]
+              },
+              {
+                "enum": [
+                  401,
+                  403,
+                  404,
+                  408,
+                  425,
+                  429,
+                  500,
+                  501,
+                  502,
+                  503,
+                  504
+                ]
+              },
+              {
+                "enum": [
+                  "401",
+                  "403",
+                  "404",
+                  "408",
+                  "425",
+                  "429",
+                  "500",
+                  "501",
+                  "502",
+                  "503",
+                  "504"
+                ],
+                "type": "string"
+              }
+            ]
+          },
+          "type": "array"
+        }
+      ],
+      "description": "Какие отказы повторять (retry-on): слова через пробел или список."
+    },
     "route": {
       "additionalProperties": false,
       "oneOf": [
@@ -317,12 +879,32 @@
         }
       ],
       "properties": {
+        "allbackups": {
+          "default": false,
+          "type": "boolean"
+        },
         "backend_tls": {
           "$ref": "#/$defs/backendTls"
         },
         "balance": {
           "$ref": "#/$defs/balance",
           "description": "По умолчанию round-robin."
+        },
+        "cookie": {
+          "$ref": "#/$defs/cookie",
+          "description": "Постоянство по cookie (только для проксирования)."
+        },
+        "force_persist": {
+          "items": {
+            "pattern": "^(if|unless) ",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fullconn": {
+          "maximum": 10000000,
+          "minimum": 1,
+          "type": "integer"
         },
         "header": {
           "additionalProperties": {
@@ -338,6 +920,13 @@
         "health": {
           "$ref": "#/$defs/health"
         },
+        "http_after_response": {
+          "description": "Правила http-after-response маршрута.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "http_request": {
           "items": {
             "type": "string"
@@ -346,6 +935,13 @@
         },
         "http_response": {
           "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ignore_persist": {
+          "items": {
+            "pattern": "^(if|unless) ",
             "type": "string"
           },
           "type": "array"
@@ -362,6 +958,22 @@
           "pattern": "^/",
           "type": "string"
         },
+        "persist": {
+          "default": false,
+          "description": "option persist: слать на сервер cookie, даже если он недоступен.",
+          "type": "boolean"
+        },
+        "pool_max_conn": {
+          "minimum": -1,
+          "type": "integer"
+        },
+        "pool_purge_delay": {
+          "$ref": "#/$defs/duration"
+        },
+        "prefer_last_server": {
+          "default": false,
+          "type": "boolean"
+        },
         "query": {
           "additionalProperties": {
             "type": "string"
@@ -372,15 +984,34 @@
         "redirect": {
           "$ref": "#/$defs/redirect"
         },
+        "redispatch": {
+          "$ref": "#/$defs/redispatch"
+        },
         "response_headers": {
           "$ref": "#/$defs/headerRules",
           "description": "Заголовки ответа клиенту."
+        },
+        "retries": {
+          "description": "Повторы при отказе подключения. По умолчанию 3.",
+          "maximum": 10,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retry_on": {
+          "$ref": "#/$defs/retryOn"
         },
         "timeouts": {
           "$ref": "#/$defs/httpTimeouts"
         },
         "to": {
           "$ref": "#/$defs/backends"
+        },
+        "use_server": {
+          "description": "Строки «имя [if|unless условие]».",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -417,6 +1048,11 @@
           "description": "Именованные ACL в синтаксисе HAProxy.",
           "type": "object"
         },
+        "allbackups": {
+          "default": false,
+          "description": "Только вместе с to.",
+          "type": "boolean"
+        },
         "backend_tls": {
           "$ref": "#/$defs/backendTls",
           "description": "Только вместе с to."
@@ -448,6 +1084,27 @@
           "required": [
             "size"
           ],
+          "type": "object"
+        },
+        "captures": {
+          "additionalProperties": false,
+          "properties": {
+            "request": {
+              "items": {
+                "$ref": "#/$defs/captureSpec"
+              },
+              "maxItems": 16,
+              "type": "array"
+            },
+            "response": {
+              "items": {
+                "$ref": "#/$defs/captureSpec"
+              },
+              "maxItems": 16,
+              "type": "array"
+            }
+          },
+          "required": [],
           "type": "object"
         },
         "client_auth": {
@@ -517,6 +1174,87 @@
           ],
           "description": "Сжатие ответов. По умолчанию выключено."
         },
+        "cookie": {
+          "$ref": "#/$defs/cookie",
+          "description": "Только вместе с to."
+        },
+        "errorfiles": {
+          "description": "Имя секции http_errors, которую сайт импортирует.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "errors": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "code": {
+                    "default": 302,
+                    "enum": [
+                      302,
+                      303
+                    ]
+                  },
+                  "loc": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "loc"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "description": "Страницы этого сайта; перекрывают импортированную секцию.",
+          "propertyNames": {
+            "enum": [
+              "200",
+              "400",
+              "401",
+              "403",
+              "404",
+              "405",
+              "407",
+              "408",
+              "410",
+              "411",
+              "413",
+              "414",
+              "421",
+              "422",
+              "425",
+              "429",
+              "431",
+              "500",
+              "501",
+              "502",
+              "503",
+              "504"
+            ]
+          },
+          "type": "object"
+        },
+        "force_persist": {
+          "description": "Только вместе с to.",
+          "items": {
+            "pattern": "^(if|unless) ",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fullconn": {
+          "description": "Только вместе с to.",
+          "maximum": 10000000,
+          "minimum": 1,
+          "type": "integer"
+        },
         "health": {
           "$ref": "#/$defs/health",
           "description": "Только вместе с to."
@@ -527,6 +1265,13 @@
             "redirect",
             "serve"
           ]
+        },
+        "http_after_response": {
+          "description": "Правила http-after-response: после http-response, на каждом ответе.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "http_request": {
           "description": "Правила http-request (синтаксис HAProxy).",
@@ -542,12 +1287,88 @@
           },
           "type": "array"
         },
+        "ignore_persist": {
+          "description": "Только вместе с to.",
+          "items": {
+            "pattern": "^(if|unless) ",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "options": {
+          "additionalProperties": false,
+          "properties": {
+            "connection": {
+              "default": "keep-alive",
+              "enum": [
+                "keep-alive",
+                "close",
+                "server-close"
+              ]
+            },
+            "dontlog_normal": {
+              "default": false,
+              "type": "boolean"
+            },
+            "originalto": {
+              "default": false,
+              "type": "boolean"
+            },
+            "restrict_req_hdr_names": {
+              "default": "preserve",
+              "enum": [
+                "preserve",
+                "delete",
+                "reject"
+              ]
+            },
+            "send_name_header": {
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "persist": {
+          "default": false,
+          "description": "Только вместе с to. option persist.",
+          "type": "boolean"
+        },
+        "pool_max_conn": {
+          "description": "Только вместе с to. -1 — без лимита.",
+          "minimum": -1,
+          "type": "integer"
+        },
+        "pool_purge_delay": {
+          "$ref": "#/$defs/duration",
+          "description": "Только вместе с to."
+        },
+        "prefer_last_server": {
+          "default": false,
+          "description": "Только вместе с to.",
+          "type": "boolean"
+        },
         "rate_limit": {
           "$ref": "#/$defs/rate"
+        },
+        "redispatch": {
+          "$ref": "#/$defs/redispatch",
+          "description": "Только вместе с to."
         },
         "response_headers": {
           "$ref": "#/$defs/headerRules",
           "description": "Заголовки ответа для всех маршрутов сайта."
+        },
+        "retries": {
+          "description": "Только вместе с to. Повторы при отказе подключения. По умолчанию 3.",
+          "maximum": 10,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retry_on": {
+          "$ref": "#/$defs/retryOn",
+          "description": "Только вместе с to."
         },
         "routes": {
           "items": {
@@ -592,6 +1413,32 @@
         "to": {
           "$ref": "#/$defs/backends",
           "description": "Короткая форма: один маршрут /*."
+        },
+        "unique_id": {
+          "additionalProperties": false,
+          "properties": {
+            "format": {
+              "description": "Строка log-format: id запроса.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "header": {
+              "description": "Заголовок, в который уходит id на бэкенд.",
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "format"
+          ],
+          "type": "object"
+        },
+        "use_server": {
+          "description": "Только вместе с to. Строки «имя [if|unless условие]».",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -634,6 +1481,36 @@
             {
               "additionalProperties": false,
               "properties": {
+                "agent": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "inter": {
+                      "$ref": "#/$defs/duration",
+                      "description": "По умолчанию 2s."
+                    },
+                    "port": {
+                      "maximum": 65535,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "send": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "port"
+                  ],
+                  "type": "object"
+                },
+                "downinter": {
+                  "$ref": "#/$defs/duration",
+                  "description": "Интервал, пока сервер DOWN. По умолчанию как every."
+                },
+                "error_limit": {
+                  "description": "Ошибок подряд до действия on_error. По умолчанию 10.",
+                  "minimum": 1,
+                  "type": "integer"
+                },
                 "every": {
                   "$ref": "#/$defs/duration"
                 },
@@ -641,12 +1518,67 @@
                   "minimum": 1,
                   "type": "integer"
                 },
+                "fastinter": {
+                  "$ref": "#/$defs/duration",
+                  "description": "Интервал, пока переход состояния не случился. По умолчанию как every."
+                },
+                "init_state": {
+                  "description": "Состояние до первой проверки. По умолчанию fully-up.",
+                  "enum": [
+                    "up",
+                    "down",
+                    "fully-up",
+                    "fully-down"
+                  ]
+                },
+                "log_checks": {
+                  "description": "Писать сбои и восстановления проверок в лог (option log-health-checks).",
+                  "type": "boolean"
+                },
+                "observe": {
+                  "description": "Пассивная проверка по трафику (observe).",
+                  "enum": [
+                    "layer4",
+                    "layer7"
+                  ]
+                },
+                "on_error": {
+                  "description": "Действие при пороге ошибок. По умолчанию fail-check.",
+                  "enum": [
+                    "fastinter",
+                    "fail-check",
+                    "sudden-death",
+                    "mark-down"
+                  ]
+                },
                 "rise": {
                   "minimum": 1,
                   "type": "integer"
                 },
+                "sni": {
+                  "description": "SNI и имя сертификата для проверки по TLS (check_sni).",
+                  "type": "string"
+                },
+                "tcp": {
+                  "description": "Шаги tcp-check: send, send_binary, expect.",
+                  "items": {
+                    "maxProperties": 1,
+                    "minProperties": 1,
+                    "type": "object"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                },
                 "timeout": {
                   "$ref": "#/$defs/duration"
+                },
+                "type": {
+                  "description": "Вид проверки. По умолчанию tcp.",
+                  "enum": [
+                    "tcp",
+                    "redis",
+                    "smtp"
+                  ]
                 }
               },
               "type": "object"
@@ -654,7 +1586,94 @@
           ]
         },
         "listen": {
-          "$ref": "#/$defs/address"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/address"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "address": {
+                  "description": "Адрес слушателя: :порт или IP:порт.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "backlog": {
+                  "description": "Очередь listen(2). По умолчанию 1024.",
+                  "maximum": 65535,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "defer_accept": {
+                  "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
+                  "type": "boolean"
+                },
+                "interface": {
+                  "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
+                  "maxLength": 15,
+                  "type": "string"
+                },
+                "keepalive": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "count": {
+                          "maximum": 100,
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "idle": {
+                          "$ref": "#/$defs/duration"
+                        },
+                        "interval": {
+                          "$ref": "#/$defs/duration"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ],
+                  "description": "Keep-alive принятых соединений."
+                },
+                "mss": {
+                  "description": "TCP_MAXSEG слушающего сокета (Linux).",
+                  "maximum": 65535,
+                  "minimum": 88,
+                  "type": "integer"
+                },
+                "nolinger": {
+                  "description": "Принятые соединения закрываются сбросом.",
+                  "type": "boolean"
+                },
+                "tcp_user_timeout": {
+                  "$ref": "#/$defs/duration"
+                },
+                "tfo": {
+                  "description": "TCP Fast Open на слушающем сокете.",
+                  "type": "boolean"
+                },
+                "transparent": {
+                  "description": "IP_TRANSPARENT (Linux, нужен CAP_NET_ADMIN).",
+                  "type": "boolean"
+                },
+                "v4v6": {
+                  "description": "IPv4 и IPv6 на одном сокете.",
+                  "type": "boolean"
+                },
+                "v6only": {
+                  "description": "Только IPv6. По умолчанию для IPv6-адресов.",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "address"
+              ],
+              "type": "object"
+            }
+          ]
         },
         "max_connections": {
           "description": "Максимум одновременных соединений. По умолчанию 100000.",
@@ -675,6 +1694,43 @@
             "v1",
             "v2"
           ]
+        },
+        "server_keepalive": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "count": {
+                  "maximum": 100,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "idle": {
+                  "$ref": "#/$defs/duration"
+                },
+                "interval": {
+                  "$ref": "#/$defs/duration"
+                }
+              },
+              "type": "object"
+            }
+          ],
+          "description": "Keep-alive соединений к бэкендам (option srvtcpka)."
+        },
+        "server_nolinger": {
+          "description": "Соединения к бэкендам закрываются сбросом (option nolinger).",
+          "type": "boolean"
+        },
+        "server_tfo": {
+          "description": "TCP Fast Open при подключении к бэкендам (Linux).",
+          "type": "boolean"
+        },
+        "source": {
+          "description": "IP-адрес, с которого подключаться к бэкендам, с портом или без (source).",
+          "type": "string"
         },
         "tcp_request": {
           "description": "Правила tcp-request: connection ..., session ..., content ..., inspect-delay 5s.",
@@ -735,6 +1791,69 @@
         }
       },
       "required": [],
+      "type": "object"
+    },
+    "http_errors": {
+      "additionalProperties": {
+        "additionalProperties": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "default": 302,
+                  "enum": [
+                    302,
+                    303
+                  ]
+                },
+                "loc": {
+                  "description": "Адрес для Location.",
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "loc"
+              ],
+              "type": "object"
+            }
+          ],
+          "description": "Путь к файлу с полным HTTP-ответом (errorfile) или блок {loc, code} (errorloc, errorloc303)."
+        },
+        "propertyNames": {
+          "enum": [
+            "200",
+            "400",
+            "401",
+            "403",
+            "404",
+            "405",
+            "407",
+            "408",
+            "410",
+            "411",
+            "413",
+            "414",
+            "421",
+            "422",
+            "425",
+            "429",
+            "431",
+            "500",
+            "501",
+            "502",
+            "503",
+            "504"
+          ]
+        },
+        "type": "object"
+      },
+      "description": "Секции страниц ошибок HAProxy (http-errors): имя → коды. Сайт импортирует секцию через errorfiles.",
       "type": "object"
     },
     "limits": {

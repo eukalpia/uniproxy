@@ -29,3 +29,10 @@ path = "fuzz_targets/cert_fetches.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "converters"
+path = "fuzz_targets/converters.rs"
+test = false
+doc = false
+bench = false

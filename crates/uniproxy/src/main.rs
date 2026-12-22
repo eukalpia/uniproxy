@@ -19,11 +19,12 @@ use uniproxy_core::lb::{Algo, Pool};
 use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
 
 use uniproxy_config::model::AccessLog;
-use uniproxy_http::{HttpOptions, HttpService, Worker, serve_admin, serve_http, serve_https};
+use uniproxy_http::{HttpOptions, HttpService, Worker, serve_admin, serve_http_with, serve_https_with};
 use uniproxy_log::{LogHandle, LogOptions, Logger, Sink};
 use uniproxy_rt::{self as rt, Runtime, SharedListener};
 
 mod certs;
+mod sockopts;
 mod supervisor;
 
 const USAGE: &str = "usage: uniproxy -c <config.yaml> [--check] [--threads N]";
@@ -150,12 +151,14 @@ fn build(
                 max_connections: b.max_connections,
                 tls: tls_builder.server(b, &t.backend_tls, addr)?,
                 slowstart: b.slowstart,
+                cookie: None,
+                minconn: None,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
     let addr = listen_addr(&t.listen)?;
     let shared = rt
-        .listen(addr)
+        .listen_with(addr, &sockopts::listen_opts(&t.listen_opts), sockopts::accepted_opts(&t.listen_opts))
         .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     let send_proxy = match t.send_proxy {
         ProxyProtocol::Off => SendProxy::Off,
@@ -177,6 +180,7 @@ fn build(
             proxy_header_timeout: Duration::from_secs(5),
             rules: uniproxy_core::tcp_rules::TcpRules::compile(&t.acls, &t.tcp_request, base_dir)?
                 .map(Arc::new),
+            server_opts: sockopts::server_opts(t),
         },
     })
 }
@@ -228,7 +232,11 @@ fn https_listener(
     let tls = Arc::new(tls);
     let addr = listen_addr(&config.listen.https)?;
     let shared = runtime
-        .listen(addr)
+        .listen_with(
+            addr,
+            &sockopts::listen_opts(&config.listen.https_opts),
+            sockopts::accepted_opts(&config.listen.https_opts),
+        )
         .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     eprintln!("uniproxy: https {}", shared.local_addr());
     Ok(Some((shared, tls, c.acme, hosts)))
@@ -280,6 +288,10 @@ fn run() -> Result<(), String> {
             .collect::<Vec<_>>()
             .join("\n")
     })?;
+    sockopts::check(&config)?;
+    if let Some(note) = sockopts::backlog_note(&config, uniproxy_io::sock::max_backlog()) {
+        eprintln!("uniproxy: note: {note}");
+    }
     if args.check {
         // Users and groups must exist (looked up, not switched to).
         if let Some(u) = &config.run.user {
@@ -345,7 +357,11 @@ fn run() -> Result<(), String> {
         }
         let addr = listen_addr(&config.listen.http)?;
         let shared = runtime
-            .listen(addr)
+            .listen_with(
+                addr,
+                &sockopts::listen_opts(&config.listen.http_opts),
+                sockopts::accepted_opts(&config.listen.http_opts),
+            )
             .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
         eprintln!(
             "uniproxy: http {} -> {} site(s), {} thread(s)",
@@ -442,6 +458,9 @@ fn run() -> Result<(), String> {
         }
     };
     let listeners = Arc::new(listeners);
+    let (http_proxy, https_proxy) =
+        (config.listen.http_opts.proxy_protocol, config.listen.https_opts.proxy_protocol);
+    let admin_accepted = sockopts::accepted_opts(&config.listen.admin_opts);
     let http = Arc::new(http);
     // The config's parse tree and build temporaries are freed: give their pages back.
     uniproxy_io::mem::release_free_memory();
@@ -457,6 +476,7 @@ fn run() -> Result<(), String> {
             }
             let listeners = listeners.clone();
             let http = http.clone();
+            let admin_accepted = admin_accepted.clone();
             let log = log_handles[ctx.index].lock().unwrap().take();
             async move {
                 if let Some((svc, shared, https, acme)) = http.as_ref() {
@@ -468,7 +488,7 @@ fn run() -> Result<(), String> {
                             rt::spawn(a.run());
                         }
                         if let Some(addr) = admin {
-                            match rt::TcpListener::bind(addr) {
+                            match rt::TcpListener::bind(addr).map(|l| l.with_accepted(admin_accepted.clone())) {
                                 Ok(l) => {
                                     eprintln!("uniproxy: admin http://{addr}/metrics");
                                     rt::spawn(serve_admin(l, svc.clone()));
@@ -479,13 +499,14 @@ fn run() -> Result<(), String> {
                     }
                     let worker = Rc::new(Worker::new(svc.clone(), ctx.index, log));
                     if let Some((tls_shared, tls)) = https {
-                        rt::spawn(serve_https(
+                        rt::spawn(serve_https_with(
                             tls_shared.local(&ctx),
                             worker.clone(),
                             tls.clone(),
+                            https_proxy,
                         ));
                     }
-                    rt::spawn(serve_http(shared.local(&ctx), worker));
+                    rt::spawn(serve_http_with(shared.local(&ctx), worker, http_proxy));
                 }
                 for l in listeners.iter() {
                     if ctx.index == 0

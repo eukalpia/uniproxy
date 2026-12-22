@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use uniproxy_io::Sock;
-use uniproxy_io::sock::{self, ListenOpts};
+use uniproxy_io::sock::{self, ListenOpts, StreamOpts};
 
 use crate::channel::{Receiver, Sender, channel};
 use crate::exec::{block_on, spawn};
@@ -76,6 +76,18 @@ impl Runtime {
     /// connections. Elsewhere (macOS): thread 0 accepts and hands sockets to threads
     /// round-robin, so thread 0 must call [`SharedListener::local`] for anyone to accept.
     pub fn listen(&self, addr: SocketAddr) -> io::Result<SharedListener> {
+        self.listen_with(addr, &ListenOpts::default(), StreamOpts::default())
+    }
+
+    /// Like [`Runtime::listen`] with listener options `opts` (applied when the socket is
+    /// created, unless the supervisor already opened it) and connection options `accepted`
+    /// applied to every connection taken.
+    pub fn listen_with(
+        &self,
+        addr: SocketAddr,
+        opts: &ListenOpts,
+        accepted: StreamOpts,
+    ) -> io::Result<SharedListener> {
         let n = self.threads;
         // Sockets opened by the supervisor and inherited: never bind again (the master keeps
         // them open across worker restarts and reloads).
@@ -101,20 +113,20 @@ impl Runtime {
                     addr,
                 }
             };
-            return Ok(SharedListener { inner: Arc::new(inner) });
+            return Ok(SharedListener { inner: Arc::new(inner), accepted });
         }
         let inner = if cfg!(any(target_os = "linux", target_os = "freebsd")) {
-            let opts = ListenOpts { reuse_port: true, ..ListenOpts::default() };
-            let first = sock::listen(addr, opts)?;
+            let o = ListenOpts { reuse_port: true, ..opts.clone() };
+            let first = sock::listen(addr, o.clone())?;
             // Port 0 must resolve to the same port for every thread's socket.
             let addr = sock::local_addr(&first)?;
             let mut socks = vec![Some(first)];
             for _ in 1..n {
-                socks.push(Some(sock::listen(addr, opts)?));
+                socks.push(Some(sock::listen(addr, o.clone())?));
             }
             Inner::PerThread { socks: Mutex::new(socks), addr }
         } else {
-            let s = sock::listen(addr, ListenOpts::default())?;
+            let s = sock::listen(addr, opts.clone())?;
             let addr = sock::local_addr(&s)?;
             let (txs, rxs): (Vec<_>, Vec<_>) = (0..n).map(|_| channel::<Handoff>()).unzip();
             Inner::Distributed {
@@ -124,7 +136,7 @@ impl Runtime {
                 addr,
             }
         };
-        Ok(SharedListener { inner: Arc::new(inner) })
+        Ok(SharedListener { inner: Arc::new(inner), accepted })
     }
 }
 
@@ -148,6 +160,7 @@ enum Inner {
 #[derive(Clone)]
 pub struct SharedListener {
     inner: Arc<Inner>,
+    accepted: StreamOpts,
 }
 
 impl SharedListener {
@@ -162,13 +175,13 @@ impl SharedListener {
         match &*self.inner {
             Inner::PerThread { socks, .. } => {
                 let s = socks.lock().unwrap()[ctx.index].take().expect("local() called twice on a thread");
-                LocalAccept::Own(TcpListener::from_sock(s))
+                LocalAccept::Own(TcpListener::from_sock(s).with_accepted(self.accepted.clone()))
             }
             Inner::Distributed { sock, txs, rxs, .. } => {
                 if ctx.index == 0 {
                     let s = sock.lock().unwrap().take().expect("local() called twice on thread 0");
                     let txs = txs.lock().unwrap().take().expect("senders");
-                    spawn(distribute(TcpListener::from_sock(s), txs));
+                    spawn(distribute(TcpListener::from_sock(s).with_accepted(self.accepted.clone()), txs));
                 }
                 let rx = rxs.lock().unwrap()[ctx.index].take().expect("local() called twice on a thread");
                 LocalAccept::Handed(rx)

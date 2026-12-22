@@ -86,6 +86,20 @@ pub trait Ctx {
         None
     }
 
+    // --- Ids and captures (`unique-id`, `capture.req.hdr(n)`, `capture.res.hdr(n)`) ---
+    /// The request's unique id, from `unique-id-format` (`unique-id`).
+    fn unique_id(&self) -> Option<&[u8]> {
+        None
+    }
+    /// Captured request header slot `idx`, numbered as configured (`capture.req.hdr(idx)`).
+    fn capture_req(&self, _idx: usize) -> Option<&[u8]> {
+        None
+    }
+    /// Captured response header slot `idx` (`capture.res.hdr(idx)`).
+    fn capture_res(&self, _idx: usize) -> Option<&[u8]> {
+        None
+    }
+
     // --- Layer 7 response (`res.*`) ---
     fn status(&self) -> Option<u16> {
         None

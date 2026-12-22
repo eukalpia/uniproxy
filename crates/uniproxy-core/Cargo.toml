@@ -13,6 +13,7 @@ uniproxy-config = { path = "../uniproxy-config" }
 uniproxy-tls = { path = "../uniproxy-tls" }
 uniproxy-acl = { path = "../uniproxy-acl" }
 uniproxy-rules = { path = "../uniproxy-rules" }
+regex = "1.13"
 
 [dev-dependencies]
 libc = { workspace = true }

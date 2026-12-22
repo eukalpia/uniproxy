@@ -299,6 +299,9 @@ static TABLE: &[FetchDef] = &[
     fetch!("req.ver", NONE, Str, http::req_ver),
     fetch!("req_ver", NONE, Str, http::req_ver),
     fetch!("status", NONE, Int, http::status),
+    fetch!("unique-id", NONE, Str, http::unique_id),
+    fetch!("capture.req.hdr", upto(1, 1), Str, http::capture_req_hdr),
+    fetch!("capture.res.hdr", upto(1, 1), Str, http::capture_res_hdr),
     // Request headers (7.3.6).
     fetch!("hdr", upto(1, 2), Str, http::req_hdr, each http::req_hdr_each),
     fetch!("req.hdr", upto(1, 2), Str, http::req_hdr, each http::req_hdr_each),

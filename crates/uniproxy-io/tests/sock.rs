@@ -34,7 +34,7 @@ fn accepts_std_client_connection() {
 #[test]
 fn two_listeners_same_port_with_reuse_port() {
     let opts = ListenOpts { reuse_port: true, ..ListenOpts::default() };
-    let a = sock::listen(addr("127.0.0.1:0"), opts).unwrap();
+    let a = sock::listen(addr("127.0.0.1:0"), opts.clone()).unwrap();
     let port = sock::local_addr(&a).unwrap().port();
     let b = sock::listen(addr(&format!("127.0.0.1:{port}")), opts);
     assert!(b.is_ok(), "{b:?}");

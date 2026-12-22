@@ -17,7 +17,7 @@ fn one(src: &str, expected: &str) {
 }
 
 const ALLOWED_ROUTE_KEYS: &str =
-    "path, methods, header, query, to, redirect, balance, health, timeouts, backend_tls, headers, response_headers, http_request, http_response";
+    "path, methods, header, query, to, redirect, balance, health, timeouts, backend_tls, cookie, retries, retry_on, redispatch, persist, use_server, force_persist, ignore_persist, allbackups, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay, headers, response_headers, http_request, http_response, http_after_response";
 
 #[test]
 fn unknown_route_key_suggests_nearest_name() {
@@ -34,7 +34,7 @@ fn unknown_top_level_key_without_near_match_lists_allowed_keys() {
     let src = "zzz: 1\nsites:\n  a.com:\n    to: a:1\n";
     one(
         src,
-        "config.yaml:1:1: неизвестный ключ \"zzz\" — допустимые ключи: listen, tls, log, limits, sites, tcp, userlists, run, api, stick_tables",
+        "config.yaml:1:1: неизвестный ключ \"zzz\" — допустимые ключи: listen, tls, log, limits, sites, tcp, userlists, run, api, stick_tables, http_errors",
     );
 }
 
@@ -413,7 +413,7 @@ fn tcp_rejects_redirect_key() {
     let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    redirect: x\n";
     one(
         src,
-        "config.yaml:4:5: неизвестный ключ \"redirect\" — допустимые ключи: listen, to, balance, health, timeouts, backend_tls, acls, tcp_request, accept_proxy, send_proxy, max_connections, retries",
+        "config.yaml:4:5: неизвестный ключ \"redirect\" — допустимые ключи: listen, to, balance, health, timeouts, backend_tls, acls, tcp_request, accept_proxy, send_proxy, max_connections, retries, server_keepalive, server_nolinger, source, server_tfo",
     );
 }
 
@@ -422,7 +422,7 @@ fn tcp_health_has_no_path() {
     let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    health: {path: /x}\n";
     one(
         src,
-        "config.yaml:4:14: неизвестный ключ \"path\" — допустимые ключи: every, timeout, rise, fall",
+        "config.yaml:4:14: неизвестный ключ \"path\" — допустимые ключи: every, timeout, rise, fall, fastinter, downinter, init_state, log_checks, type, tcp, agent, sni, observe, error_limit, on_error",
     );
 }
 
@@ -585,7 +585,7 @@ fn tcp_listener_key_hint_lists_proxy_and_limit_keys() {
     let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    proxy: v2\n";
     one(
         src,
-        "config.yaml:4:5: неизвестный ключ \"proxy\" — допустимые ключи: listen, to, balance, health, timeouts, backend_tls, acls, tcp_request, accept_proxy, send_proxy, max_connections, retries",
+        "config.yaml:4:5: неизвестный ключ \"proxy\" — допустимые ключи: listen, to, balance, health, timeouts, backend_tls, acls, tcp_request, accept_proxy, send_proxy, max_connections, retries, server_keepalive, server_nolinger, source, server_tfo",
     );
 }
 

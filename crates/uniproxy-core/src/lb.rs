@@ -26,6 +26,8 @@ pub enum Algo {
     LeastConn,
     /// Взвешенный случайный выбор, генератор на поток.
     Random,
+    /// Наименее загруженный из N случайных серверов (`random draws N`).
+    RandomDraws(u32),
     /// Взвешенное rendezvous (HRW) хеширование по IP клиента.
     Source,
     /// Первый доступный сервер в порядке конфига.
@@ -49,9 +51,10 @@ impl TryFrom<&Balance> for Algo {
             Balance::RoundRobin => Ok(Algo::RoundRobin),
             Balance::LeastConn => Ok(Algo::LeastConn),
             Balance::Random => Ok(Algo::Random),
+            Balance::RandomDraws(n) => Ok(Algo::RandomDraws(*n)),
             Balance::Source => Ok(Algo::Source),
             Balance::First => Ok(Algo::First),
-            Balance::Uri | Balance::Header(_) => Ok(Algo::Hash),
+            Balance::Uri(_) | Balance::Header(_) | Balance::HeaderDomain(_) | Balance::UrlParam(_) => Ok(Algo::Hash),
         }
     }
 }
@@ -83,6 +86,18 @@ pub struct Server {
     /// Hash of `addr`: Source hashing keys on the address, so reordering or adding
     /// servers in the config does not move unrelated clients.
     key: u64,
+    /// Passive health counters (observe / error-limit / on-error), see [`crate::passive`].
+    passive: crate::passive::Passive,
+    /// Persistence cookie value that names this server (HAProxy `cookie <value>`); `None`
+    /// when the route has no cookie persistence.
+    cookie: Option<Box<[u8]>>,
+    /// `minconn`: the lowest dynamic limit (0: static `max_connections`).
+    minconn: u32,
+    /// `fullconn` of the pool (0: none). The dynamic limit ramps from `minconn` to
+    /// `max_connections` as the pool's connections go from 0 to `fullconn`.
+    fullconn: u32,
+    /// Connections held on all servers of this pool (for the dynamic limit).
+    beconn: Arc<AtomicU32>,
 }
 
 /// Административное состояние сервера (HAProxy `set server ... state`).
@@ -114,6 +129,11 @@ impl Server {
         self.max_connections.load(Relaxed)
     }
 
+    /// Persistence cookie value that names this server, if the route has cookie persistence.
+    pub fn cookie_id(&self) -> Option<&[u8]> {
+        self.cookie.as_deref()
+    }
+
     /// Меняет лимит соединений; 0 — без лимита. Освободившиеся места будят очередь.
     pub fn set_max_connections(&self, n: u32) {
         self.max_connections.store(n, Relaxed);
@@ -140,6 +160,11 @@ impl Server {
         if st == AdminState::Ready {
             self.queue.wake_all();
         }
+    }
+
+    /// Пассивные счётчики ошибок (observe, error-limit, on-error).
+    pub fn passive(&self) -> &crate::passive::Passive {
+        &self.passive
     }
 
     /// Активные проверки включены (и сервер не в обслуживании).
@@ -194,14 +219,29 @@ impl Server {
         ((u64::from(w) * elapsed / u64::from(self.slowstart_ms)) as u16).max(1)
     }
 
-    fn has_room(&self) -> bool {
+    /// The connection limit now: `max_connections`, or with `minconn` and `fullconn` a limit
+    /// that follows the pool's load (HAProxy `srv_dynamic_maxconn`).
+    fn limit(&self) -> u32 {
         let max = self.max_connections();
+        if self.minconn == 0 || self.fullconn == 0 || max == 0 || self.minconn >= max {
+            return max;
+        }
+        let load = self.beconn.load(Relaxed);
+        if load >= self.fullconn {
+            return max;
+        }
+        let ramp = u64::from(load) * u64::from(max) / u64::from(self.fullconn);
+        ramp.max(u64::from(self.minconn)).min(u64::from(max)) as u32
+    }
+
+    fn has_room(&self) -> bool {
+        let max = self.limit();
         max == 0 || self.active.load(Relaxed) < max
     }
 
-    /// Takes one slot, never above `max_connections` even under races between threads.
+    /// Takes one slot, never above the limit even under races between threads.
     fn try_take(&self) -> bool {
-        let max = self.max_connections();
+        let max = self.limit();
         if max == 0 {
             self.active.fetch_add(1, Relaxed);
             return true;
@@ -227,6 +267,21 @@ fn slow_now_ms() -> u64 {
     now.saturating_duration_since(epoch).as_millis() as u64
 }
 
+/// Опции пула (HTTP-маршрута): `allbackups` и `fullconn` (см. [`Pool::with_options`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolOptions {
+    /// Резервные серверы: все, а не только первый доступный (HAProxy `allbackups`).
+    pub allbackups: bool,
+    /// Число соединений, при котором `minconn` серверов достигает `max_connections`.
+    pub fullconn: Option<u32>,
+}
+
+impl Default for PoolOptions {
+    fn default() -> Self {
+        PoolOptions { allbackups: true, fullconn: None }
+    }
+}
+
 /// Описание сервера для [`Pool::with_limits`].
 #[derive(Debug, Clone)]
 pub struct ServerSpec {
@@ -239,6 +294,10 @@ pub struct ServerSpec {
     pub tls: Option<crate::upstream::ServerTls>,
     /// HAProxy `slowstart`; `None` — нет.
     pub slowstart: Option<Duration>,
+    /// Значение persistence-cookie, которое называет этот сервер; `None` — нет.
+    pub cookie: Option<String>,
+    /// `minconn`; `None` — лимит статический.
+    pub minconn: Option<u32>,
 }
 
 /// Почему не удалось получить сервер.
@@ -331,6 +390,8 @@ pub struct Pool {
     servers: Vec<Arc<Server>>,
     algo: Algo,
     queue: Arc<WaitQueue>,
+    /// All backup servers are used, not only the first usable one.
+    allbackups: bool,
 }
 
 impl Pool {
@@ -341,7 +402,16 @@ impl Pool {
     pub fn new(servers: Vec<(SocketAddr, u16, bool)>, balance: Algo) -> Arc<Pool> {
         let specs = servers
             .into_iter()
-            .map(|(addr, weight, backup)| ServerSpec { addr, weight, backup, max_connections: None, tls: None, slowstart: None })
+            .map(|(addr, weight, backup)| ServerSpec {
+                addr,
+                weight,
+                backup,
+                max_connections: None,
+                tls: None,
+                slowstart: None,
+                cookie: None,
+                minconn: None,
+            })
             .collect();
         Pool::with_limits(specs, balance)
     }
@@ -351,7 +421,19 @@ impl Pool {
     /// # Panics
     /// Если вес сервера равен 0.
     pub fn with_limits(servers: Vec<ServerSpec>, balance: Algo) -> Arc<Pool> {
+        Pool::with_options(servers, balance, PoolOptions::default())
+    }
+
+    /// Как [`Pool::with_limits`], с опциями пула (`allbackups`, `fullconn`).
+    ///
+    /// Без `allbackups` резервная группа — только первый доступный резервный сервер.
+    ///
+    /// # Panics
+    /// Если вес сервера равен 0.
+    pub fn with_options(servers: Vec<ServerSpec>, balance: Algo, opts: PoolOptions) -> Arc<Pool> {
         let queue = Arc::new(WaitQueue::default());
+        let beconn = Arc::new(AtomicU32::new(0));
+        let fullconn = opts.fullconn.unwrap_or(0);
         let servers = servers
             .into_iter()
             .map(|sp| {
@@ -371,10 +453,15 @@ impl Pool {
                     up: AtomicBool::new(true),
                     queue: queue.clone(),
                     key: addr_key(sp.addr),
+                    passive: crate::passive::Passive::default(),
+                    cookie: sp.cookie.map(|c| c.into_bytes().into_boxed_slice()),
+                    minconn: sp.minconn.unwrap_or(0),
+                    fullconn,
+                    beconn: beconn.clone(),
                 })
             })
             .collect();
-        Arc::new(Pool { servers, algo: balance, queue })
+        Arc::new(Pool { servers, algo: balance, queue, allbackups: opts.allbackups })
     }
 
     /// Запросов, ждущих места в очереди пула (все потоки).
@@ -385,6 +472,7 @@ impl Pool {
     pub fn servers(&self) -> &[Arc<Server>] {
         &self.servers
     }
+
 
     pub fn algo(&self) -> Algo {
         self.algo
@@ -406,7 +494,12 @@ impl Lease {
     fn try_new(server: Arc<Server>, index: usize) -> Option<Lease> {
         // `then`, not `then_some`: a Lease built eagerly and dropped on refusal would release
         // a slot it never took (found by the cross-thread queue test under load).
-        if server.try_take() { Some(Lease { server, index }) } else { None }
+        if server.try_take() {
+            server.beconn.fetch_add(1, Ordering::AcqRel);
+            Some(Lease { server, index })
+        } else {
+            None
+        }
     }
 
     pub fn server(&self) -> &Arc<Server> {
@@ -423,6 +516,7 @@ impl Drop for Lease {
     fn drop(&mut self) {
         let prev = self.server.active.fetch_sub(1, Ordering::AcqRel);
         debug_assert!(prev > 0, "lease released on a server with no active connections");
+        self.server.beconn.fetch_sub(1, Ordering::AcqRel);
         if self.server.max_connections() != 0 {
             self.server.queue.wake_one();
         }
@@ -518,6 +612,42 @@ impl Picker {
         self.pick_wait_keyed(client, None, avoid, queue_timeout).await
     }
 
+    /// `use-server`: the server at `index`, if it can take the request now: up, not in
+    /// maintenance, weight above zero, not in `avoid`, and with a free slot. A draining server
+    /// still takes it, as in HAProxy.
+    pub fn pick_server(&self, index: usize, avoid: &[usize]) -> Option<Lease> {
+        let s = self.pool.servers.get(index)?;
+        if avoid.contains(&index) || !(s.is_up() && s.admin_state() != AdminState::Maint && s.weight() > 0) {
+            return None;
+        }
+        Lease::try_new(Arc::clone(s), index)
+    }
+
+    /// Persistence: the server whose cookie value is `id`, if it can take the request.
+    ///
+    /// As in HAProxy (`stream.c`), a server in DOWN or maintenance does not get its cookie's
+    /// clients, unless `forced` (`option persist`). A DRAIN server still does: draining only
+    /// stops new load-balanced traffic. Weight 0 takes no traffic at all. Servers in `avoid`
+    /// are never chosen. `None` means the cookie is ignored and the normal balancer picks.
+    pub fn pick_by_cookie(&self, id: &[u8], avoid: &[usize], forced: bool) -> Option<Lease> {
+        if id.is_empty() {
+            return None;
+        }
+        for (i, s) in self.pool.servers.iter().enumerate() {
+            if s.cookie.as_deref() != Some(id) || avoid.contains(&i) {
+                continue;
+            }
+            let ok = forced || (s.is_up() && s.admin_state() != AdminState::Maint && s.weight() > 0);
+            if !ok {
+                continue;
+            }
+            if let Some(l) = Lease::try_new(Arc::clone(s), i) {
+                return Some(l);
+            }
+        }
+        None
+    }
+
     /// Как [`Picker::pick_wait`], с ключом запроса для [`Algo::Hash`] (хеш пути, заголовка).
     pub async fn pick_wait_keyed(
         &self,
@@ -566,6 +696,7 @@ impl Picker {
                 Algo::RoundRobin => self.pick_round_robin(&tier, elig),
                 Algo::LeastConn => self.pick_least_conn(elig),
                 Algo::Random => self.pick_random(elig),
+                Algo::RandomDraws(n) => self.pick_random_draws(elig, n),
                 Algo::Source => self.pick_hrw(elig, client_key(client)),
                 Algo::First => elig.iter().position(|&e| e),
                 Algo::Hash => match key {
@@ -592,10 +723,13 @@ impl Picker {
     /// rather than spill over to backups).
     fn snapshot(&self, tier: &mut [bool], elig: &mut [bool], avoid: &[usize]) -> Snap {
         let servers = &self.pool.servers;
+        // Without allbackups only the first usable backup server is in the backup tier.
+        let first_backup = if self.pool.allbackups { None } else { servers.iter().position(|s| s.backup && s.usable()) };
         for backup in [false, true] {
             let (mut any, mut usable) = (false, false);
             for (i, ((t, e), s)) in tier.iter_mut().zip(elig.iter_mut()).zip(servers).enumerate() {
-                *t = s.backup == backup && s.usable();
+                let in_tier = if backup && !self.pool.allbackups { Some(i) == first_backup } else { s.backup == backup };
+                *t = in_tier && s.usable();
                 let ok = *t && !avoid.contains(&i);
                 usable |= ok;
                 *e = ok && s.has_room();
@@ -665,6 +799,31 @@ impl Picker {
         let b = best?;
         self.lc_next.set((b + 1) % n);
         Some(b)
+    }
+
+    /// Power of N choices: N servers drawn at random among the eligible (with replacement); the
+    /// one with the lowest `active / weight` wins.
+    fn pick_random_draws(&self, elig: &[bool], draws: u32) -> Option<usize> {
+        let servers = &self.pool.servers;
+        let count = elig.iter().filter(|&&e| e).count();
+        if count == 0 {
+            return None;
+        }
+        let mut best: Option<usize> = None;
+        for _ in 0..draws.max(1) {
+            let r = ((u128::from(self.next_random()) * count as u128) >> 64) as usize;
+            let i = elig.iter().enumerate().filter(|(_, e)| **e).nth(r).map(|(i, _)| i)?;
+            best = Some(match best {
+                None => i,
+                Some(b) => {
+                    let (si, sb) = (&servers[i], &servers[b]);
+                    let lhs = u64::from(si.active()) * u64::from(sb.effective_weight());
+                    let rhs = u64::from(sb.active()) * u64::from(si.effective_weight());
+                    if lhs < rhs { i } else { b }
+                }
+            });
+        }
+        best
     }
 
     fn pick_random(&self, elig: &[bool]) -> Option<usize> {

@@ -35,9 +35,19 @@ fn echo_backend() -> SocketAddr {
     addr
 }
 
+/// A running uniproxy. Stopped with SIGTERM first: the master forwards it to its worker. A
+/// bare SIGKILL of the master would leave the worker draining on its own (up to
+/// `hard_stop_after`) and holding the port for later tests. SIGKILL only after 5 s.
 struct Proc(Child);
 impl Drop for Proc {
     fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = Command::new("kill").args(["-TERM", &self.0.id().to_string()]).status();
+            let t = Instant::now();
+            while matches!(self.0.try_wait(), Ok(None)) && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -686,4 +696,189 @@ fn cpu_map_auto_pins_each_runtime_thread_to_its_cpu() {
     for (index, cpus) in threads {
         assert_eq!(cpus, vec![process[index % process.len()]], "runtime thread {index}");
     }
+}
+
+// ---------------------------------------------------------------- listener socket options
+
+/// Backend answering every request with the value of its `X-Forwarded-For` header as body.
+fn xff_backend() -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let a = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            std::thread::spawn(move || {
+                let mut req = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf) {
+                        Ok(n) if n > 0 => req.extend_from_slice(&buf[..n]),
+                        _ => return,
+                    }
+                }
+                let text = String::from_utf8_lossy(&req).into_owned();
+                let mut xff = String::new();
+                for line in text.lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.eq_ignore_ascii_case("x-forwarded-for")
+                    {
+                        xff = v.trim().to_string();
+                    }
+                }
+                let _ = s.write_all(
+                    format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{xff}", xff.len())
+                        .as_bytes(),
+                );
+            });
+        }
+    });
+    a
+}
+
+/// Sends `prefix` then a GET for `a.test` and returns everything the server wrote back.
+fn raw_exchange(addr: SocketAddr, prefix: &[u8]) -> String {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.write_all(prefix).unwrap();
+    s.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n").unwrap();
+    let mut out = Vec::new();
+    let _ = s.read_to_end(&mut out);
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn wait_listening(addr: SocketAddr) {
+    let t = Instant::now();
+    while TcpStream::connect(addr).is_err() {
+        assert!(t.elapsed() < Duration::from_secs(5), "listener never came up on {addr}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn http_listener_object_form_serves_with_socket_options() {
+    let backend = fixed_backend("hi");
+    let port = free_port();
+    let c = write_config(
+        "listen-obj",
+        &format!(
+            "listen:\n  http:\n    address: \"127.0.0.1:{port}\"\n    backlog: 64\n    \
+             keepalive: {{idle: 30s, interval: 10s, count: 3}}\n\
+             log: {{ access: off }}\nsites:\n  a.test:\n    to: [\"{backend}\"]\n    tls: off\n"
+        ),
+    );
+    let _p = Proc(Command::new(BIN).arg("-c").arg(&c).args(["--threads", "2"]).stderr(Stdio::inherit()).spawn().unwrap());
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    wait_listening(addr);
+    assert_eq!(try_body(addr).unwrap(), "hi");
+}
+
+#[test]
+fn tcp_listener_object_form_proxies_with_server_options() {
+    let backend = echo_backend();
+    let port = free_port();
+    let c = write_config(
+        "tcp-obj",
+        &format!(
+            "tcp:\n  - listen:\n      address: \"127.0.0.1:{port}\"\n      backlog: 64\n      \
+             keepalive: true\n    server_keepalive: {{idle: 60s}}\n    server_nolinger: true\n    \
+             source: \"127.0.0.1\"\n    to: [\"{backend}\"]\n"
+        ),
+    );
+    let _p = Proc(Command::new(BIN).arg("-c").arg(&c).args(["--threads", "2"]).stderr(Stdio::inherit()).spawn().unwrap());
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    wait_listening(addr);
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.write_all(b"socket options").unwrap();
+    let mut got = [0u8; 14];
+    s.read_exact(&mut got).unwrap();
+    assert_eq!(&got, b"socket options");
+}
+
+#[test]
+fn an_option_the_system_refuses_fails_startup_with_its_name() {
+    // A device that does not exist: Linux refuses SO_BINDTODEVICE, macOS has no such option.
+    let port = free_port();
+    let c = write_config(
+        "refused-opt",
+        &format!(
+            "listen:\n  http:\n    address: \"127.0.0.1:{port}\"\n    interface: nosuchdev0\n\
+             log: {{ access: off }}\nsites:\n  a.test:\n    to: [\"127.0.0.1:1\"]\n    tls: off\n"
+        ),
+    );
+    let out = Command::new(BIN).arg("-c").arg(&c).args(["--threads", "2"]).output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("cannot listen on"), "{err}");
+    assert!(err.contains("127.0.0.1"), "{err}");
+}
+
+#[test]
+fn accept_proxy_takes_the_client_address_from_the_header() {
+    let backend = xff_backend();
+    let port = free_port();
+    let c = write_config(
+        "accept-proxy",
+        &format!(
+            "listen:\n  http:\n    address: \"127.0.0.1:{port}\"\n    proxy_protocol: accept\n\
+             log: {{ access: off }}\nsites:\n  a.test:\n    to: [\"{backend}\"]\n    tls: off\n"
+        ),
+    );
+    let _p = Proc(Command::new(BIN).arg("-c").arg(&c).args(["--threads", "2"]).stderr(Stdio::inherit()).spawn().unwrap());
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    wait_listening(addr);
+    let text = raw_exchange(addr, b"PROXY TCP4 203.0.113.7 127.0.0.1 40000 80\r\n");
+    assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+    assert!(text.ends_with("\r\n\r\n203.0.113.7"), "{text}");
+}
+
+#[test]
+fn accept_proxy_refuses_a_client_without_the_header() {
+    let backend = xff_backend();
+    let port = free_port();
+    let c = write_config(
+        "accept-proxy-required",
+        &format!(
+            "listen:\n  http:\n    address: \"127.0.0.1:{port}\"\n    proxy_protocol: accept\n\
+             log: {{ access: off }}\nsites:\n  a.test:\n    to: [\"{backend}\"]\n    tls: off\n"
+        ),
+    );
+    let _p = Proc(Command::new(BIN).arg("-c").arg(&c).args(["--threads", "2"]).stderr(Stdio::inherit()).spawn().unwrap());
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    wait_listening(addr);
+    let text = raw_exchange(addr, b"");
+    assert!(!text.contains("200 OK"), "{text}");
+}
+
+#[test]
+fn without_accept_proxy_the_socket_peer_is_the_client() {
+    let backend = xff_backend();
+    let port = free_port();
+    let c = write_config(
+        "no-accept-proxy",
+        &format!(
+            "listen:\n  http:\n    address: \"127.0.0.1:{port}\"\n    backlog: 128\n\
+             log: {{ access: off }}\nsites:\n  a.test:\n    to: [\"{backend}\"]\n    tls: off\n"
+        ),
+    );
+    let _p = Proc(Command::new(BIN).arg("-c").arg(&c).args(["--threads", "2"]).stderr(Stdio::inherit()).spawn().unwrap());
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    wait_listening(addr);
+    assert_eq!(try_body(addr).unwrap(), "127.0.0.1");
+}
+
+#[test]
+fn a_source_address_that_is_not_local_fails_startup() {
+    let port = free_port();
+    // 192.0.2.0/24 is documentation space: never assigned to this host.
+    let c = write_config(
+        "bad-source",
+        &format!(
+            "tcp:\n  - listen: \"127.0.0.1:{port}\"\n    source: \"192.0.2.77\"\n    to: [\"127.0.0.1:1\"]\n"
+        ),
+    );
+    let out = Command::new(BIN).arg("-c").arg(&c).args(["--threads", "2"]).output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("server side"), "{err}");
 }

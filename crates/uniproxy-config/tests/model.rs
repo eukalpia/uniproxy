@@ -33,6 +33,22 @@ fn default_health() -> HealthCheck {
         timeout: Duration::from_secs(2),
         rise: 2,
         fall: 3,
+        fastinter: None,
+        downinter: None,
+        init_state: InitState::FullyUp,
+        log_checks: false,
+        kind: CheckKind::Http,
+        expect: Vec::new(),
+        disable_on_404: false,
+        tcp_steps: Vec::new(),
+        agent: None,
+        method: "GET".into(),
+        host: None,
+        headers: Vec::new(),
+        sni: None,
+        observe: None,
+        error_limit: 10,
+        on_error: OnError::FailCheck,
     }
 }
 
@@ -42,6 +58,7 @@ fn default_timeouts() -> Timeouts {
         request: Duration::from_secs(30),
         idle: Duration::from_secs(60),
         queue: Duration::from_secs(5),
+        tarpit: Duration::from_secs(5),
     }
 }
 
@@ -81,6 +98,9 @@ fn shorthand_to_becomes_one_catch_all_route_with_defaults_filled() {
                 max_connections: None,
             tls: false,
             slowstart: None,
+            cookie: None,
+            name: None,
+            minconn: None,
             },
             Backend {
                 addr: name("db", 8080),
@@ -89,6 +109,9 @@ fn shorthand_to_becomes_one_catch_all_route_with_defaults_filled() {
                 max_connections: None,
             tls: false,
             slowstart: None,
+            cookie: None,
+            name: None,
+            minconn: None,
             },
         ]
     );
@@ -103,6 +126,9 @@ fn minimal_config_has_visible_global_defaults() {
             http: Address::Any { port: 80 },
             https: Address::Any { port: 443 },
             admin: None,
+            http_opts: Default::default(),
+            https_opts: Default::default(),
+            admin_opts: Default::default(),
         }
     );
     assert_eq!(c.tls, GlobalTls { acme_email: None, acme_ca: None, storage: None, min_version: MinTlsVersion::Tls12 });
@@ -135,6 +161,9 @@ fn single_backend_scalar_and_object_forms() {
             max_connections: None,
             tls: false,
             slowstart: None,
+            cookie: None,
+            name: None,
+            minconn: None,
         }]
     );
 }
@@ -154,6 +183,9 @@ fn backend_object_form_with_defaults() {
                 max_connections: None,
             tls: false,
             slowstart: None,
+            cookie: None,
+            name: None,
+            minconn: None,
             },
             Backend {
                 addr: name("api3", 8080),
@@ -162,6 +194,9 @@ fn backend_object_form_with_defaults() {
                 max_connections: None,
             tls: false,
             slowstart: None,
+            cookie: None,
+            name: None,
+            minconn: None,
             },
         ]
     );
@@ -251,7 +286,7 @@ fn balance_variants_parse() {
         ("least-conn", Balance::LeastConn),
         ("random", Balance::Random),
         ("source", Balance::Source),
-        ("uri", Balance::Uri),
+        ("uri", Balance::Uri(UriOpts::default())),
         ("first", Balance::First),
         ("header:X-Id", Balance::Header("x-id".into())),
     ];
@@ -294,6 +329,22 @@ fn health_block_overrides_only_given_fields() {
             timeout: Duration::from_secs(2),
             rise: 1,
             fall: 3,
+            fastinter: None,
+            downinter: None,
+            init_state: InitState::FullyUp,
+            log_checks: false,
+            kind: CheckKind::Http,
+            expect: Vec::new(),
+            disable_on_404: false,
+            tcp_steps: Vec::new(),
+            agent: None,
+            method: "GET".into(),
+            host: None,
+            headers: Vec::new(),
+            sni: None,
+            observe: None,
+            error_limit: 10,
+            on_error: OnError::FailCheck,
         }
     );
 }
@@ -310,6 +361,7 @@ fn timeouts_override_partially() {
             request: Duration::from_secs(30),
             idle: Duration::from_secs(60),
             queue: Duration::from_secs(5),
+            tarpit: Duration::from_secs(5),
         }
     );
 }
@@ -390,6 +442,22 @@ fn tcp_listener_defaults() {
             timeout: Duration::from_secs(2),
             rise: 2,
             fall: 3,
+            fastinter: None,
+            downinter: None,
+            init_state: InitState::FullyUp,
+            log_checks: false,
+            kind: CheckKind::Tcp,
+            expect: Vec::new(),
+            disable_on_404: false,
+            tcp_steps: Vec::new(),
+            agent: None,
+            method: "GET".into(),
+            host: None,
+            headers: Vec::new(),
+            sni: None,
+            observe: None,
+            error_limit: 10,
+            on_error: OnError::FailCheck,
         }
     );
     assert_eq!(

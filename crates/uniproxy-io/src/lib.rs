@@ -11,6 +11,7 @@
 #![cfg(unix)]
 
 mod sys;
+mod sockopt;
 pub mod mem;
 pub mod inherit;
 pub mod privs;

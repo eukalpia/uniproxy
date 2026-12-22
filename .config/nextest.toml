@@ -1,0 +1,16 @@
+# scripts/check.sh runs the suite with cargo-nextest: every test in its own process, all
+# crates in parallel. Each group below holds tests that must not be crowded.
+
+[profile.default]
+fail-fast = false
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+# Real uniproxy processes (master + worker, signals, reload, ports): few at a time, so that a
+# busy machine does not turn their deadlines into failures.
+[test-groups]
+processes = { max-threads = 4 }
+
+[[profile.default.overrides]]
+filter = "package(uniproxy) & kind(test)"
+test-group = "processes"
+threads-required = 2

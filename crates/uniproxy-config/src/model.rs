@@ -27,6 +27,101 @@ pub struct Config {
     pub api: ApiConfig,
     /// Stick-таблицы (HAProxy `stick-table`), общие для всех сайтов.
     pub stick_tables: Vec<StickTableDef>,
+    /// Секции `http_errors` (HAProxy `http-errors`), в порядке объявления.
+    pub http_errors: Vec<HttpErrors>,
+}
+
+/// Статусы, которые HAProxy умеет отдавать сам (`errorfile`, `errorloc`, `errorfiles`).
+pub const ERROR_CODES: [u16; 22] =
+    [200, 400, 401, 403, 404, 405, 407, 408, 410, 411, 413, 414, 421, 422, 425, 429, 431, 500, 501, 502, 503, 504];
+
+/// `http_errors: { <имя>: { <код>: <файл> | { loc: <url>, code: 302|303 } } }`: секция,
+/// которую сайт импортирует через `errorfiles: <имя>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpErrors {
+    pub name: String,
+    pub entries: Vec<ErrorEntry>,
+    pub file: String,
+    pub line: usize,
+}
+
+/// Замена встроенной страницы ошибки HAProxy для одного статуса.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorEntry {
+    pub code: u16,
+    pub action: ErrorAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ErrorAction {
+    /// `errorfile`: файл с полным HTTP-ответом (проверяется при загрузке).
+    File(PathBuf),
+    /// `errorloc` (302) и `errorloc303`: редирект на `url`.
+    Loc { url: String, code: u16 },
+}
+
+/// `unique_id: { format, header }`: `unique-id-format` и `unique-id-header` HAProxy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UniqueId {
+    /// Строка log-format (`%[...]`, `%ID` и т.д.), из которой строится id.
+    pub format: String,
+    /// Имя заголовка, в который уходит id на бэкенд. `None`: только `%ID` в журнале.
+    pub header: Option<String>,
+}
+
+/// Один слот захвата: `capture request|response header <имя> len <n>` (заголовок) или
+/// `declare capture request|response len <n>` (без заголовка: слот заполняет правило
+/// `capture <выражение> id <номер>`). Номер слота — его позиция в списке.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureSpec {
+    /// Имя заголовка в нижнем регистре; `None` для объявленного слота.
+    pub header: Option<String>,
+    /// Наибольшая длина сохраняемого значения (байт).
+    pub len: usize,
+}
+
+/// `captures: { request: [...], response: [...] }`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Captures {
+    pub request: Vec<CaptureSpec>,
+    pub response: Vec<CaptureSpec>,
+}
+
+/// Режим соединения (`option httpclose`, `http-server-close`, `http-keep-alive`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ConnMode {
+    /// `option http-keep-alive`: соединения живут (по умолчанию).
+    #[default]
+    KeepAlive,
+    /// `option httpclose`: `Connection: close` клиенту и серверу.
+    Close,
+    /// `option http-server-close`: клиентское соединение живёт, серверное закрывается после ответа.
+    ServerClose,
+}
+
+/// `http-restrict-req-hdr-names`: что делать с именами заголовков запроса вне допустимого набора.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RestrictHdrNames {
+    /// Не трогать (по умолчанию).
+    #[default]
+    Preserve,
+    /// Удалять такие заголовки.
+    Delete,
+    /// Отвечать 400.
+    Reject,
+}
+
+/// Опции HTTP-сайта (`options: { ... }`), подмножество `option ...` HAProxy.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SiteOptions {
+    pub connection: ConnMode,
+    /// `option dontlog-normal`: не писать в журнал успешные (статус < 400) ответы.
+    pub dontlog_normal: bool,
+    /// `option originalto`: заголовок `X-Original-To` с адресом, на который пришло соединение.
+    pub originalto: bool,
+    /// `http-send-name-header <имя>`: заголовок с адресом выбранного сервера.
+    pub send_name_header: Option<String>,
+    pub restrict_req_hdr_names: RestrictHdrNames,
 }
 
 /// `stick_tables: { <имя>: { type, len, size, expire, store } }`.
@@ -133,6 +228,55 @@ pub struct Listen {
     pub https: Address,
     /// Админ-эндпоинт (`/metrics`, `/stats.json`, `/stats.csv`). По умолчанию выключен.
     pub admin: Option<Address>,
+    /// Параметры сокетов `listen.http` (объектная форма). По умолчанию все не заданы.
+    pub http_opts: ListenOptions,
+    /// Параметры сокетов `listen.https`.
+    pub https_opts: ListenOptions,
+    /// Параметры сокетов `listen.admin`.
+    pub admin_opts: ListenOptions,
+}
+
+/// Параметры сокета слушателя: объектная форма `listen: {http: {address: ..., backlog: ...}}`.
+/// Сокетные (`backlog`, `defer_accept`, `tfo`, `mss`, `interface`, `v4v6`/`v6only`,
+/// `transparent`) задаются один раз, когда мастер открывает сокет. Соединные (`keepalive`,
+/// `nolinger`, `tcp_user_timeout`) применяются к каждому принятому соединению.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ListenOptions {
+    /// Очередь `listen(2)`, от 1 до 65535. `None`: 1024.
+    pub backlog: Option<u32>,
+    /// Linux `TCP_DEFER_ACCEPT`: принимать только когда пришли данные.
+    pub defer_accept: bool,
+    /// TCP Fast Open на слушающем сокете.
+    pub tfo: bool,
+    /// `TCP_MAXSEG` слушающего сокета (Linux), от 88 до 65535.
+    pub mss: Option<u32>,
+    /// Интерфейс (`SO_BINDTODEVICE`, Linux).
+    pub interface: Option<String>,
+    /// IPv4 и IPv6 на одном сокете (`IPV6_V6ONLY` выключен).
+    pub v4v6: bool,
+    /// Только IPv6 (по умолчанию для IPv6-адресов и так включено).
+    pub v6only: bool,
+    /// `IP_TRANSPARENT` (Linux, нужен CAP_NET_ADMIN).
+    pub transparent: bool,
+    /// `TCP_USER_TIMEOUT` (Linux) для принятых соединений.
+    pub tcp_user_timeout: Option<Duration>,
+    /// Keep-alive принятых соединений.
+    pub keepalive: Option<TcpKeepAlive>,
+    /// Закрывать принятые соединения сбросом (`SO_LINGER` с нулём).
+    pub nolinger: bool,
+    /// Читать заголовок PROXY protocol от клиента (только HTTP и HTTPS listener).
+    pub proxy_protocol: bool,
+}
+
+/// Keep-alive TCP: что и как часто проверять. Незаданные поля — значения ОС.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TcpKeepAlive {
+    /// Простой до первой проверки (`TCP_KEEPIDLE`, на macOS `TCP_KEEPALIVE`).
+    pub idle: Option<Duration>,
+    /// Пауза между проверками (`TCP_KEEPINTVL`).
+    pub interval: Option<Duration>,
+    /// Сколько проверок без ответа до разрыва (`TCP_KEEPCNT`), от 1 до 100.
+    pub count: Option<u32>,
 }
 
 /// Глобальные настройки TLS.
@@ -215,12 +359,27 @@ pub struct Site {
     pub http_request: Vec<RuleText>,
     /// Правила `http-response` сайта, после правил маршрута.
     pub http_response: Vec<RuleText>,
+    /// Правила `http-after-response` сайта: после всех `http-response`, на каждом ответе.
+    pub http_after_response: Vec<RuleText>,
     /// Сжатие ответов. `None` — выключено (по умолчанию).
     pub compress: Option<Compress>,
     /// Кеш ответов. `None` — выключен (по умолчанию).
     pub cache: Option<SiteCache>,
     /// Проверка клиентских сертификатов (mTLS). `None` — не запрашиваются.
     pub client_auth: Option<ClientAuth>,
+    /// `timeouts.tarpit` правил сайта (`http_request` и т.д.). Для короткой формы `to` это
+    /// tarpit единственного маршрута. С `routes` — блок `timeouts: { tarpit }` сайта.
+    pub tarpit: Duration,
+    /// `errorfiles <имя>`: секция `http_errors`, которую сайт импортирует.
+    pub errorfiles: Option<String>,
+    /// `errorfile` / `errorloc` сайта; перекрывают импортированную секцию.
+    pub errors: Vec<ErrorEntry>,
+    /// `unique_id`: id запроса (`unique-id-format`, `unique-id-header`).
+    pub unique_id: Option<UniqueId>,
+    /// `captures`: заголовки, которые сохраняются для журнала (`%hr`, `%hs`).
+    pub captures: Captures,
+    /// `options`: режим соединения и прочие `option` HAProxy.
+    pub options: SiteOptions,
 }
 
 /// `client_auth: { ca, verify }`.
@@ -315,6 +474,8 @@ pub struct Route {
     pub http_request: Vec<RuleText>,
     /// Правила `http-response` маршрута, до правил сайта.
     pub http_response: Vec<RuleText>,
+    /// Правила `http-after-response` маршрута: после `http-response`, на каждом ответе.
+    pub http_after_response: Vec<RuleText>,
 }
 
 /// Условия совпадения. Пустой список значит «любой».
@@ -363,6 +524,132 @@ pub struct Proxy {
     pub health: HealthCheck,
     pub timeouts: Timeouts,
     pub backend_tls: BackendTls,
+    /// Постоянство по cookie (HAProxy `cookie <имя> insert ...`). `None` — выключено.
+    pub cookie: Option<CookiePersist>,
+    /// Повторы при ошибке подключения к другому бэкенду (HAProxy `retries`). По умолчанию 3.
+    pub retries: u32,
+    /// Какие отказы повторять (HAProxy `retry-on`). По умолчанию только `conn-failure`.
+    pub retry_on: RetryOn,
+    /// HAProxy `option redispatch`: `None` — выключено (по умолчанию). `Some(n)` — на повторе
+    /// номер k (считая от 1) запрос может уйти с сервера, который называет cookie: при
+    /// `n > 0` когда `k % n == 0`; при `n < 0` когда `k % (retries + 1 + n) == 0` (-1: последний
+    /// повтор). `0` в конфиге — то же, что выключено.
+    pub redispatch: Option<i32>,
+    /// Правила `use_server`, по порядку; первое подходящее и доступное побеждает.
+    pub use_server: Vec<UseServer>,
+    /// `allbackups`: использовать все резервные серверы, а не только первый доступный.
+    pub allbackups: bool,
+    /// `prefer_last_server`: клиент, который уже был на сервере, идёт на него снова, если тот может.
+    pub prefer_last_server: bool,
+    /// `fullconn`: число соединений бэкенда, при котором `minconn` сравнивается с `max_connections`.
+    pub fullconn: Option<u32>,
+    /// `pool_max_conn`: сколько простаивающих соединений держать на сервер; `None` — без лимита.
+    pub pool_max_conn: Option<u32>,
+    /// `pool_purge_delay`: сколько простаивающее соединение может ждать повторного использования;
+    /// `None` — по умолчанию (как `keepalive`).
+    pub pool_purge_delay: Option<Duration>,
+    /// `force_persist`: `if|unless <условие>`; при выполнении cookie-сервер берётся даже если он недоступен.
+    pub force_persist: Vec<String>,
+    /// `ignore_persist`: `if|unless <условие>`; при выполнении cookie игнорируется.
+    pub ignore_persist: Vec<String>,
+    /// HAProxy `option persist`: запрос с cookie идёт на её сервер, даже если тот недоступен
+    /// (down или maint). По умолчанию `false`.
+    pub persist: bool,
+}
+
+impl Proxy {
+    /// Прокси на `backends` со значениями по умолчанию.
+    pub fn new(backends: Vec<Backend>) -> Self {
+        Proxy {
+            backends,
+            balance: Balance::RoundRobin,
+            health: HealthCheck::default(),
+            timeouts: Timeouts::default(),
+            backend_tls: BackendTls::default(),
+            cookie: None,
+            retries: 3,
+            retry_on: RetryOn::default(),
+            redispatch: None,
+            use_server: Vec::new(),
+            allbackups: false,
+            prefer_last_server: false,
+            fullconn: None,
+            pool_max_conn: None,
+            pool_purge_delay: None,
+            force_persist: Vec::new(),
+            ignore_persist: Vec::new(),
+            persist: false,
+        }
+    }
+}
+
+/// Какие отказы повторяются (HAProxy `retry-on`). Ключевые слова и коды статусов.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetryOn {
+    /// Соединение или TLS-рукопожатие не удалось, запрос не ушёл.
+    pub conn_failure: bool,
+    /// Сервер закрыл соединение после отправки запроса и ничего не ответил.
+    pub empty_response: bool,
+    /// Ответ не похож на HTTP-ответ.
+    pub junk_response: bool,
+    /// Сервер не ответил за таймаут запроса.
+    pub response_timeout: bool,
+    /// Ранние данные (0-RTT) отвергнуты сервером.
+    pub zero_rtt_rejected: bool,
+    /// Коды статуса из списка HAProxy: 401, 403, 404, 408, 425, 429, 500, 501, 502, 503, 504.
+    pub statuses: Vec<u16>,
+}
+
+impl Default for RetryOn {
+    fn default() -> Self {
+        RetryOn {
+            conn_failure: true,
+            empty_response: false,
+            junk_response: false,
+            response_timeout: false,
+            zero_rtt_rejected: false,
+            statuses: Vec::new(),
+        }
+    }
+}
+
+/// Режим `cookie:` (HAProxy `insert`, `rewrite`, `prefix`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CookieMode {
+    /// UniProxy вставляет свою cookie `Set-Cookie` с id сервера.
+    Insert,
+    /// Значение cookie, которое ставит сам сервер, заменяется на id сервера.
+    Rewrite,
+    /// Перед значением cookie сервера ставится `<id>~`; префикс снимается из запросов.
+    Prefix,
+}
+
+/// `cookie:` маршрута: сервер, выбранный один раз, запоминается клиентом в cookie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookiePersist {
+    /// Имя cookie. Буквы, цифры, `_`, `-`, `.`; до 64 символов.
+    pub name: String,
+    /// Режим: `insert` (по умолчанию), `rewrite` или `prefix`.
+    pub mode: CookieMode,
+    /// `preserve` (только `insert`): если сервер сам ставит эту cookie, UniProxy её не трогает.
+    pub preserve: bool,
+    /// Не отдавать cookie клиенту, у которого она уже есть для обслужившего сервера, и
+    /// убирать её из запроса к серверу (HAProxy `indirect`).
+    pub indirect: bool,
+    /// Добавлять `Cache-Control: private` к ответу с `Set-Cookie` (HAProxy `nocache`).
+    pub nocache: bool,
+    /// Атрибут `HttpOnly` (HAProxy `httponly`).
+    pub httponly: bool,
+    /// Атрибут `Secure` (HAProxy `secure`).
+    pub secure: bool,
+    /// Атрибут `Domain` (HAProxy `domain`).
+    pub domain: Option<String>,
+    /// Сколько cookie живёт без визитов (HAProxy `maxidle`).
+    pub maxidle: Option<Duration>,
+    /// Сколько cookie живёт с первого визита (HAProxy `maxlife`).
+    pub maxlife: Option<Duration>,
+    /// Ключ для id серверов, считаемых по адресу (HAProxy `dynamic` + `dynamic_cookie_key`).
+    pub dynamic_cookie_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -387,6 +674,40 @@ pub struct Backend {
     pub tls: bool,
     /// HAProxy `slowstart`: после возврата в строй вес растёт от нуля до полного за это время.
     pub slowstart: Option<Duration>,
+    /// Значение persistence-cookie, которое называет этот сервер (`cookie: <значение>`).
+    /// `None` — значение выводится из адреса.
+    pub cookie: Option<String>,
+    /// Имя сервера для `use_server` (`name: <имя>`). Уникально в бэкендах маршрута.
+    pub name: Option<String>,
+    /// `minconn`: при `fullconn` лимит соединений плавно растёт от этого до `max_connections`.
+    pub minconn: Option<u32>,
+}
+
+impl Backend {
+    /// Бэкенд с адресом и значениями по умолчанию.
+    pub fn new(addr: Address) -> Self {
+        Backend {
+            addr,
+            weight: 1,
+            backup: false,
+            max_connections: None,
+            tls: false,
+            slowstart: None,
+            cookie: None,
+            name: None,
+            minconn: None,
+        }
+    }
+}
+
+/// `use_server: ["имя [if|unless <условие>]"]`: направить запрос на сервер по имени (HAProxy
+/// `use-server <сервер> if|unless <условие>`). Условие — ACL из `acls:`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UseServer {
+    /// Имя бэкенда (`name:`).
+    pub server: String,
+    /// `if ...` или `unless ...`; `None` — без условия.
+    pub cond: Option<String>,
 }
 
 /// Как проверять TLS бэкендов (`backend_tls`). По умолчанию: проверять по корням Mozilla,
@@ -411,12 +732,33 @@ impl Default for BackendTls {
 pub enum Balance {
     RoundRobin,
     LeastConn,
+    /// `random`: взвешенный случайный выбор.
     Random,
+    /// `random draws N`: наименее загруженный из N случайных серверов (power of N choices).
+    RandomDraws(u32),
     Source,
-    Uri,
-    /// `header:<имя>`, имя в нижнем регистре.
+    /// `uri [len N] [depth N] [whole] [path-only]`.
+    Uri(UriOpts),
+    /// `header:<имя>` или `hdr(<имя>)`, имя в нижнем регистре.
     Header(String),
+    /// `hdr(<имя>) use_domain_only`: ключ — домен значения заголовка.
+    HeaderDomain(String),
+    /// `url_param:<имя>`: значение параметра строки запроса.
+    UrlParam(String),
     First,
+}
+
+/// Параметры `balance uri` (HAProxy `uri len`, `depth`, `whole`, `path-only`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UriOpts {
+    /// Ключ обрывается на N байтах.
+    pub len: Option<usize>,
+    /// Ключ обрывается перед (N+1)-м `/`.
+    pub depth: Option<usize>,
+    /// Строка запроса входит в ключ.
+    pub whole: bool,
+    /// Ключ — только путь, без схемы и authority.
+    pub path_only: bool,
 }
 
 /// Проверки здоровья бэкендов. По умолчанию включены: каждые 5s, таймаут 2s, rise 2, fall 3.
@@ -432,6 +774,178 @@ pub struct HealthCheck {
     pub rise: u32,
     /// Сколько неудач подряд нужно, чтобы бэкенд стал нездоровым. Не меньше 1.
     pub fall: u32,
+    /// HAProxy `fastinter`: интервал, пока переход состояния ещё не случился. `None` — как `every`.
+    pub fastinter: Option<Duration>,
+    /// HAProxy `downinter`: интервал, пока бэкенд DOWN и счётчик на нуле. `None` — как `every`.
+    pub downinter: Option<Duration>,
+    /// HAProxy `init-state`: состояние до первой проверки.
+    pub init_state: InitState,
+    /// HAProxy `option log-health-checks`: писать каждый сбой и успех проверки в лог.
+    pub log_checks: bool,
+    /// Вид проверки (`health.type`).
+    pub kind: CheckKind,
+    /// `health.expect` для HTTP: правила `http-check expect`. Пусто — статус 2xx/3xx.
+    pub expect: Vec<HttpRule>,
+    /// HAProxy `http-check disable-on-404`: ответ 404 переводит сервер в drain, а не в DOWN.
+    pub disable_on_404: bool,
+    /// `health.tcp`: шаги `tcp-check send` / `expect` (для вида `tcp` с последовательностью).
+    pub tcp_steps: Vec<TcpStep>,
+    /// `health.agent`: проверка агентом (HAProxy `agent-check`).
+    pub agent: Option<AgentCheck>,
+    /// HTTP-метод проверки (`health.method`), по умолчанию `GET`.
+    pub method: String,
+    /// `health.host`: значение заголовка Host; по умолчанию адрес (или TLS-имя).
+    pub host: Option<String>,
+    /// `health.headers`: дополнительные заголовки запроса проверки (имя, значение).
+    pub headers: Vec<(String, String)>,
+    /// `health.sni`: SNI и имя для проверки сертификата при TLS-проверке (HAProxy `check_sni`).
+    pub sni: Option<String>,
+    /// `health.observe`: пассивная проверка по трафику (HAProxy `observe`); `None` — выключена.
+    pub observe: Option<ObserveMode>,
+    /// `health.error_limit`: сколько ошибок подряд включают `on_error` (HAProxy `error-limit`).
+    pub error_limit: u32,
+    /// `health.on_error`: что делать при пороге ошибок (HAProxy `on-error`).
+    pub on_error: OnError,
+}
+
+/// Значения по умолчанию для HTTP-маршрута: `GET /` каждые 5 с, 2 успеха / 3 неудачи.
+impl Default for HealthCheck {
+    fn default() -> Self {
+        HealthCheck {
+            enabled: true,
+            path: Some("/".into()),
+            every: Duration::from_secs(5),
+            timeout: Duration::from_secs(2),
+            rise: 2,
+            fall: 3,
+            fastinter: None,
+            downinter: None,
+            init_state: InitState::FullyUp,
+            log_checks: false,
+            kind: CheckKind::Http,
+            expect: Vec::new(),
+            disable_on_404: false,
+            tcp_steps: Vec::new(),
+            agent: None,
+            method: "GET".into(),
+            host: None,
+            headers: Vec::new(),
+            sni: None,
+            observe: None,
+            error_limit: 10,
+            on_error: OnError::FailCheck,
+        }
+    }
+}
+
+impl HealthCheck {
+    /// Значения по умолчанию для TCP-listener-а: проверка соединением.
+    pub fn tcp() -> Self {
+        HealthCheck { path: None, kind: CheckKind::Tcp, ..HealthCheck::default() }
+    }
+}
+
+/// HAProxy `observe`: по каким ответам судить о здоровье по трафику.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObserveMode {
+    /// Ошибка соединения с сервером.
+    Layer4,
+    /// Ответ сервера 5xx.
+    Layer7,
+}
+
+/// HAProxy `on-error`: действие при пороге ошибок `error_limit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnError {
+    /// `fastinter`: проверять чаще (интервал fastinter).
+    FastInter,
+    /// `fail-check` (по умолчанию): считать это неудачной проверкой.
+    #[default]
+    FailCheck,
+    /// `sudden-death`: один следующий сбой переводит сервер в DOWN.
+    SuddenDeath,
+    /// `mark-down`: сразу DOWN.
+    MarkDown,
+}
+
+/// HAProxy `init-state`: как сервер выглядит до первой проверки.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InitState {
+    /// `up`: в строю, но первая неудача сразу переводит в DOWN.
+    Up,
+    /// `down`: не в строю, первый успех сразу переводит в UP.
+    Down,
+    /// `fully-up` (по умолчанию, как было до init-state): в строю, DOWN после `fall` неудач.
+    #[default]
+    FullyUp,
+    /// `fully-down`: не в строю, UP после `rise` успехов.
+    FullyDown,
+}
+
+/// Вид проверки здоровья.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CheckKind {
+    /// Только TCP-соединение (или последовательность `health.tcp`, если она задана).
+    #[default]
+    Tcp,
+    /// HTTP-запрос к `path` с правилами `expect`.
+    Http,
+    /// Redis: `PING`, ожидается `+PONG`.
+    Redis,
+    /// SMTP: баннер 3-значного кода, `HELO localhost`, ответ 2xx.
+    Smtp,
+}
+
+/// Одно правило `expect` HTTP-проверки. `negate` — префикс `!`: правило должно НЕ совпасть.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpRule {
+    pub negate: bool,
+    pub test: HttpTest,
+}
+
+/// Что проверяется в ответе HTTP-проверки.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HttpTest {
+    /// `status <список>`: код из списка; диапазоны `200-299` и отдельные коды через запятую.
+    Status(Vec<(u16, u16)>),
+    /// `rstatus <regex>`: код, записанный десятичной строкой, совпадает с регулярным выражением.
+    RStatus(String),
+    /// `string <подстрока>`: подстрока в теле (первые 16 KiB).
+    String(Vec<u8>),
+    /// `rstring <regex>`: регулярное выражение по телу (первые 16 KiB).
+    RString(String),
+    /// `header <имя> [value <значение>]`: заголовок есть (и равен значению, если задано).
+    Header { name: String, value: Option<String> },
+}
+
+/// Один шаг последовательности `health.tcp` (HAProxy `tcp-check`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TcpStep {
+    /// `send`: байты (строка, экранирование `\r\n` уже раскрыто) или hex через `send_binary`.
+    Send(Vec<u8>),
+    /// `expect`: ждать ответ, который совпадает с правилом (в пределах одного шага).
+    Expect(TcpExpect),
+}
+
+/// Что ждать в ответе шага `expect`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TcpExpect {
+    /// `string`: подстрока в ответе.
+    String(Vec<u8>),
+    /// `rstring`: регулярное выражение по ответу (`^` — от начала ответа этого шага).
+    RString(String),
+    /// `binary` (hex): подстрока в ответе.
+    Binary(Vec<u8>),
+}
+
+/// `health.agent`: проверка агентом. Агент отвечает строкой с весом, состоянием и лимитом.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentCheck {
+    pub port: u16,
+    /// HAProxy `agent-inter`.
+    pub inter: Duration,
+    /// Строка, которую отправить агенту после соединения (с переводом строки, если нужен).
+    pub send: Option<Vec<u8>>,
 }
 
 /// Таймауты HTTP-маршрута. По умолчанию connect 5s, request 30s, idle 60s.
@@ -442,6 +956,25 @@ pub struct Timeouts {
     pub idle: Duration,
     /// Сколько запрос ждёт в очереди, когда все бэкенды заняты (`max_connections`). 5s.
     pub queue: Duration,
+    /// `timeout tarpit`: сколько держать соединение, которое tarpit-правило задержало. 5s.
+    pub tarpit: Duration,
+}
+
+impl Timeouts {
+    /// `timeout tarpit` when not set: 5 s.
+    pub const DEFAULT_TARPIT: Duration = Duration::from_secs(5);
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Timeouts {
+            connect: Duration::from_secs(5),
+            request: Duration::from_secs(30),
+            idle: Duration::from_secs(60),
+            queue: Duration::from_secs(5),
+            tarpit: Timeouts::DEFAULT_TARPIT,
+        }
+    }
 }
 
 /// Таймауты TCP-listener-а. По умолчанию connect 5s, idle 60s.
@@ -508,6 +1041,16 @@ pub struct TcpListener {
     pub max_connections: u32,
     /// Повторы подключения к другим бэкендам при ошибке. От 0 до 10, по умолчанию 3.
     pub retries: u32,
+    /// Параметры сокета слушателя (объектная форма `listen`).
+    pub listen_opts: ListenOptions,
+    /// Keep-alive соединений к бэкендам (HAProxy `option srvtcpka`).
+    pub server_keepalive: Option<TcpKeepAlive>,
+    /// Соединения к бэкендам закрываются сбросом (HAProxy `option nolinger`, сторона сервера).
+    pub server_nolinger: bool,
+    /// Адрес, с которого подключаться к бэкендам (HAProxy `source`). Порт 0: любой.
+    pub source: Option<SocketAddr>,
+    /// TCP Fast Open при подключении к бэкендам (Linux).
+    pub server_tfo: bool,
 }
 
 /// Версия заголовка PROXY protocol, который отправляется бэкенду.

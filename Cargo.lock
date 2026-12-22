@@ -1367,6 +1367,7 @@ name = "uniproxy-config"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "regex",
  "saphyr-parser",
  "serde_json",
  "uniproxy-syslog",
@@ -1378,6 +1379,7 @@ version = "0.0.0"
 dependencies = [
  "libc",
  "proptest",
+ "regex",
  "uniproxy-acl",
  "uniproxy-buf",
  "uniproxy-config",

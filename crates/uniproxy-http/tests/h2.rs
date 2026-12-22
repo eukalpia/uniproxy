@@ -346,3 +346,81 @@ fn h2c_front_connection_reports_http_major_2_and_a_stream_limit_is_unknown() {
         assert_eq!(seen[0].header("x-fc-limit").as_deref(), Some(""));
     });
 }
+
+#[test]
+fn h2c_generated_errors_use_the_site_pages() {
+    rt::block_on(async {
+        let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("h2_error_pages");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("deny403.http");
+        std::fs::write(&file, b"HTTP/1.1 403 Forbidden\r\nContent-length: 7\r\nContent-Type: text/plain\r\n\r\ndenied\n").unwrap();
+        let b = backend(|_| ok("ok"));
+        let cfg = format!(
+            "http_errors:\n  gen:\n    403: {f}\nsites:\n  a.test:\n    to: [\"{be}\"]\n    errorfiles: gen\n    http_request:\n      - \"deny status 403 if {{ path_beg /admin }}\"\n      - \"deny status 404 if {{ path_beg /gone }}\"\n",
+            f = file.display(),
+            be = b.addr
+        );
+        let p = proxy(&cfg, HttpOptions::default());
+        let (file_page, builtin_page, ok_page) = client(move || {
+            let mut c = Client::connect(p);
+            let s1 = c.send("GET", "a.test", "/admin", &[], None);
+            let s2 = c.send("GET", "a.test", "/gone", &[], None);
+            let s3 = c.send("GET", "a.test", "/x", &[], None);
+            (c.read(s1), c.read(s2), c.read(s3))
+        })
+        .await;
+        assert_eq!(file_page.status, 403);
+        assert_eq!(file_page.body, b"denied\n");
+        assert_eq!(file_page.header("content-type"), Some("text/plain"));
+        assert_eq!(builtin_page.status, 404);
+        assert_eq!(builtin_page.body, b"<html><body><h1>404 Not Found</h1>\nThe resource could not be found.\n</body></html>\n");
+        assert_eq!(ok_page.status, 200);
+        assert_eq!(b.seen.borrow().len(), 1, "denied requests reached the backend");
+    });
+}
+
+#[test]
+fn h2c_unique_id_reaches_the_backend_and_restricted_names_are_rejected() {
+    rt::block_on(async {
+        let b = backend(|_| ok("ok"));
+        let cfg = format!(
+            "sites:\n  a.test:\n    to: [\"{}\"]\n    unique_id:\n      format: \"h2-%[src]\"\n      header: x-uid\n    options:\n      restrict_req_hdr_names: reject\n",
+            b.addr
+        );
+        let p = proxy(&cfg, HttpOptions::default());
+        let (rejected, ok_resp) = client(move || {
+            let mut c = Client::connect(p);
+            let s1 = c.send("GET", "a.test", "/", &[("x_bad", "1")], None);
+            let s2 = c.send("GET", "a.test", "/", &[], None);
+            (c.read(s1), c.read(s2))
+        })
+        .await;
+        assert_eq!(rejected.status, 403);
+        assert_eq!(ok_resp.status, 200);
+        let seen = b.seen.borrow();
+        assert_eq!(seen.len(), 1, "the rejected request reached the backend");
+        assert_eq!(seen[0].header("x-uid").as_deref(), Some("h2-127.0.0.1"));
+    });
+}
+
+#[test]
+fn h2c_after_response_rules_edit_generated_replies() {
+    rt::block_on(async {
+        let b = backend(|_| ok("ok"));
+        let cfg = format!(
+            "sites:\n  a.test:\n    to: [\"{}\"]\n    http_request:\n      - \"deny status 403 if {{ path_beg /admin }}\"\n    http_after_response:\n      - \"set-header X-After yes\"\n",
+            b.addr
+        );
+        let p = proxy(&cfg, HttpOptions::default());
+        let (denied, ok_resp) = client(move || {
+            let mut c = Client::connect(p);
+            let s1 = c.send("GET", "a.test", "/admin", &[], None);
+            let s2 = c.send("GET", "a.test", "/x", &[], None);
+            (c.read(s1), c.read(s2))
+        })
+        .await;
+        assert_eq!(denied.status, 403);
+        assert_eq!(denied.header("x-after"), Some("yes"));
+        assert_eq!(ok_resp.header("x-after"), Some("yes"));
+    });
+}

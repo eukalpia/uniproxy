@@ -19,17 +19,18 @@ pub const ENV: &str = "UNIPROXY_LISTEN_FDS";
 /// The environment variable that carries the readiness pipe's write end.
 pub const READY_ENV: &str = "UNIPROXY_READY_FD";
 
-/// Opens `count` listening sockets on `addr` (several with `SO_REUSEPORT` where the kernel
-/// spreads connections over them), without close-on-exec so a child inherits them.
-pub fn open_inheritable(addr: SocketAddr, count: usize) -> io::Result<Vec<Sock>> {
+/// Opens `count` listening sockets on `addr` with the listener options `base` (several with
+/// `SO_REUSEPORT` where the kernel spreads connections over them), without close-on-exec so a
+/// child inherits them.
+pub fn open_inheritable(addr: SocketAddr, count: usize, base: &ListenOpts) -> io::Result<Vec<Sock>> {
     let reuse = cfg!(any(target_os = "linux", target_os = "freebsd"));
-    let opts = ListenOpts { reuse_port: reuse, ..ListenOpts::default() };
-    let first = sock::listen(addr, opts)?;
+    let opts = ListenOpts { reuse_port: reuse, ..base.clone() };
+    let first = sock::listen(addr, opts.clone())?;
     let addr = sock::local_addr(&first)?;
     let mut out = vec![first];
     if reuse {
         for _ in 1..count.max(1) {
-            out.push(sock::listen(addr, opts)?);
+            out.push(sock::listen(addr, opts.clone())?);
         }
     }
     for s in &out {

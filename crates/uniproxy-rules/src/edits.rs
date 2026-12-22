@@ -108,6 +108,7 @@ pub struct Edits {
     vars: Vec<(String, Option<Sample<'static>>)>,
     log_level: Option<LogLevel>,
     captures: Vec<Vec<u8>>,
+    capture_slots: Vec<(bool, usize, Vec<u8>)>,
     /// TCP: sticky-counter requests, in rule order. A counter is tracked at most once.
     stick_ops: Vec<StickOp>,
     /// TCP: the source and destination set by `set-src` and `set-dst`.
@@ -287,6 +288,22 @@ impl Edits {
     pub(crate) fn push_capture(&mut self, value: Vec<u8>) {
         self.captures.push(value);
     }
+
+    /// Stores `value` in declared capture slot `id` of the request (or response) phase.
+    pub(crate) fn push_capture_slot(&mut self, response: bool, id: usize, value: Vec<u8>) {
+        self.capture_slots.retain(|s| !(s.0 == response && s.1 == id));
+        self.capture_slots.push((response, id, value));
+    }
+
+    /// The declared slots set by `capture ... id`: (response phase?, slot, value).
+    pub fn capture_slots(&self) -> &[(bool, usize, Vec<u8>)] {
+        &self.capture_slots
+    }
+
+    /// The value of declared slot `id` set in this direction, if a rule set it.
+    fn slot(&self, response: bool, id: usize) -> Option<&[u8]> {
+        self.capture_slots.iter().find(|s| s.0 == response && s.1 == id).map(|s| s.2.as_slice())
+    }
 }
 
 fn collect<'c>(count: usize, get: impl Fn(usize) -> Option<(&'c [u8], &'c [u8])>) -> Vec<Header> {
@@ -401,6 +418,15 @@ impl Ctx for EditedCtx<'_> {
     }
     fn status(&self) -> Option<u16> {
         self.edits.status.or_else(|| self.base.status())
+    }
+    fn unique_id(&self) -> Option<&[u8]> {
+        self.base.unique_id()
+    }
+    fn capture_req(&self, idx: usize) -> Option<&[u8]> {
+        self.edits.slot(false, idx).or_else(|| self.base.capture_req(idx))
+    }
+    fn capture_res(&self, idx: usize) -> Option<&[u8]> {
+        self.edits.slot(true, idx).or_else(|| self.base.capture_res(idx))
     }
     fn res_header_count(&self) -> usize {
         match &self.edits.res_headers {

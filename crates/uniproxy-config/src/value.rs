@@ -367,24 +367,89 @@ pub(crate) fn is_host_name(host: &str) -> bool {
 /// Алгоритм балансировки: `round-robin`, `least-conn`, `random`, `source`, `uri`,
 /// `header:<имя>`, `first`.
 pub fn parse_balance(s: &str) -> Result<Balance, ValueError> {
-    Ok(match s {
-        "round-robin" => Balance::RoundRobin,
-        "least-conn" => Balance::LeastConn,
-        "random" => Balance::Random,
-        "source" => Balance::Source,
-        "uri" => Balance::Uri,
-        "first" => Balance::First,
+    let words: Vec<&str> = s.split_whitespace().collect();
+    let Some(&head) = words.first() else {
+        return Err(ValueError::with_hint("пустой алгоритм балансировки", BALANCE_HINT));
+    };
+    let rest = &words[1..];
+    let bad = |what: String| ValueError::with_hint(what, BALANCE_HINT);
+    match head {
+        "round-robin" | "least-conn" | "source" | "first" | "random" if !rest.is_empty() && head != "random" => {
+            Err(bad(format!("у \"{head}\" нет параметров: \"{s}\"")))
+        }
+        "round-robin" => Ok(Balance::RoundRobin),
+        "least-conn" => Ok(Balance::LeastConn),
+        "source" => Ok(Balance::Source),
+        "first" => Ok(Balance::First),
+        "random" => match rest {
+            [] => Ok(Balance::Random),
+            ["draws", n] => {
+                let n: u32 = n.parse().map_err(|_| bad(format!("draws: ожидалось целое число, а не \"{n}\"")))?;
+                if (1..=32).contains(&n) {
+                    Ok(Balance::RandomDraws(n))
+                } else {
+                    Err(bad(format!("draws должно быть от 1 до 32, а не {n}")))
+                }
+            }
+            _ => Err(bad(format!("random: ожидалось \"random\" или \"random draws N\": \"{s}\""))),
+        },
+        "uri" => parse_uri_opts(rest).map(Balance::Uri).map_err(bad),
+        "rdp-cookie" => Err(bad("rdp-cookie пока не поддерживается".into())),
         _ => {
-            if let Some(name) = s.strip_prefix("header:") {
-                Balance::Header(header_name(name)?)
+            if let Some(name) = head.strip_prefix("header:") {
+                if !rest.is_empty() {
+                    return Err(bad(format!("header:<имя> без параметров: \"{s}\"")));
+                }
+                Ok(Balance::Header(header_name(name)?))
+            } else if let Some(name) = head.strip_prefix("url_param:") {
+                if name.is_empty() || !rest.is_empty() {
+                    return Err(bad(format!("url_param:<имя>: \"{s}\"")));
+                }
+                Ok(Balance::UrlParam(name.to_string()))
+            } else if let Some(inner) = head.strip_prefix("hdr(").and_then(|t| t.strip_suffix(')')) {
+                let name = header_name(inner)?;
+                match rest {
+                    [] => Ok(Balance::Header(name)),
+                    ["use_domain_only"] => Ok(Balance::HeaderDomain(name)),
+                    _ => Err(bad(format!("hdr(<имя>): после него только use_domain_only: \"{s}\""))),
+                }
             } else {
-                return Err(ValueError::with_hint(
-                    format!("неизвестный алгоритм балансировки \"{s}\""),
-                    "допустимо: round-robin, least-conn, random, source, uri, header:<имя>, first",
-                ));
+                Err(bad(format!("неизвестный алгоритм балансировки \"{s}\"")))
             }
         }
-    })
+    }
+}
+
+const BALANCE_HINT: &str = "допустимо: round-robin, least-conn, random [draws N], source, uri [len N] [depth N] [whole] [path-only], url_param:<имя>, header:<имя> или hdr(<имя>) [use_domain_only], first";
+
+/// Модификаторы `uri`: `len N`, `depth N`, `whole`, `path-only`, в любом порядке.
+fn parse_uri_opts(words: &[&str]) -> Result<UriOpts, String> {
+    let mut o = UriOpts::default();
+    let mut i = 0;
+    while i < words.len() {
+        match words[i] {
+            "whole" => o.whole = true,
+            "path-only" => o.path_only = true,
+            kw @ ("len" | "depth") => {
+                let Some(v) = words.get(i + 1) else {
+                    return Err(format!("uri {kw}: нужно число"));
+                };
+                let n: usize = v.parse().map_err(|_| format!("uri {kw}: ожидалось целое число, а не \"{v}\""))?;
+                if n == 0 {
+                    return Err(format!("uri {kw} должно быть больше нуля"));
+                }
+                if kw == "len" {
+                    o.len = Some(n);
+                } else {
+                    o.depth = Some(n);
+                }
+                i += 1;
+            }
+            other => return Err(format!("uri: неизвестный параметр \"{other}\"")),
+        }
+        i += 1;
+    }
+    Ok(o)
 }
 
 /// Каталог ACME: `https://`-адрес без пробелов.

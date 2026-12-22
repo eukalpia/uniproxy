@@ -12,7 +12,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use uniproxy_buf::Buf;
-use uniproxy_io::sock::{self, ListenOpts};
+use uniproxy_io::sock::{self, ListenOpts, StreamOpts};
 use uniproxy_io::{Op, Sock, Token};
 
 use crate::exec::{OpSlot, try_with, with};
@@ -115,6 +115,8 @@ impl Drop for OpFuture<'_> {
 #[derive(Debug)]
 pub struct TcpListener {
     sock: Registered,
+    /// Applied to every accepted socket (keep-alive, linger, user timeout).
+    accepted: StreamOpts,
 }
 
 impl TcpListener {
@@ -129,13 +131,29 @@ impl TcpListener {
 
     /// Wraps a listening socket created elsewhere (e.g. with `SO_REUSEPORT`).
     pub fn from_sock(s: Sock) -> TcpListener {
-        TcpListener { sock: Registered::new(s) }
+        TcpListener { sock: Registered::new(s), accepted: StreamOpts::default() }
     }
 
+    /// Sets the options applied to each connection this listener accepts.
+    pub fn with_accepted(mut self, opts: StreamOpts) -> TcpListener {
+        self.accepted = opts;
+        self
+    }
+
+    /// Next connection. With accepted options set, a connection whose options cannot be
+    /// applied is closed and the next one is taken.
     pub async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
-        match OpFuture::new(self.sock.get(), Submit::Accept).await {
-            Op::Accept(r) => r.map(|(s, a)| (TcpStream::from_sock(s), a)),
-            _ => unreachable!("accept produced another op"),
+        loop {
+            match OpFuture::new(self.sock.get(), Submit::Accept).await {
+                Op::Accept(Ok((s, a))) => {
+                    if uniproxy_io::sock::apply_stream(&s, &self.accepted).is_err() {
+                        continue;
+                    }
+                    return Ok((TcpStream::from_sock(s), a));
+                }
+                Op::Accept(Err(e)) => return Err(e),
+                _ => unreachable!("accept produced another op"),
+            }
         }
     }
 
@@ -161,7 +179,12 @@ impl TcpStream {
     }
 
     pub async fn connect(addr: SocketAddr) -> io::Result<TcpStream> {
-        let s = TcpStream::from_sock(sock::tcp_for(&addr)?);
+        TcpStream::connect_with(addr, &StreamOpts::default()).await
+    }
+
+    /// Connects with the connection options `opts` (keep-alive, linger, `source`, TFO).
+    pub async fn connect_with(addr: SocketAddr, opts: &StreamOpts) -> io::Result<TcpStream> {
+        let s = TcpStream::from_sock(sock::tcp_for_with(&addr, opts)?);
         match OpFuture::new(s.sock.get(), Submit::Connect(addr)).await {
             Op::Connect(r) => r.map(|()| s),
             _ => unreachable!("connect produced another op"),

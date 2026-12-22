@@ -633,6 +633,7 @@ fn http_frontend(
                         response_headers: HeaderRules::default(),
                         http_request: Vec::new(),
                         http_response: Vec::new(),
+                        http_after_response: Vec::new(),
                     }),
                     AltAction::Use(name) => {
                         proxy_route(p, name, alt.line, backends, &headers_front, cx).map(|parts| {
@@ -648,6 +649,7 @@ fn http_frontend(
                                 response_headers: HeaderRules::default(),
                                 http_request: parts.req,
                                 http_response: parts.resp,
+                                http_after_response: Vec::new(),
                             }
                         })
                     }
@@ -717,6 +719,13 @@ fn http_frontend(
             acls,
             http_request: site_req.clone(),
             http_response: site_resp.clone(),
+            http_after_response: Vec::new(),
+            tarpit: tarpit_of(p),
+            errorfiles: None,
+            errors: Vec::new(),
+            unique_id: None,
+            captures: Default::default(),
+            options: Default::default(),
             compress,
             cache,
             client_auth: None,
@@ -1094,11 +1103,11 @@ fn proxy_route(
     let resp = verbatim_texts(&back_rules, &back.acls, true);
     Some(Parts {
         proxy: ProxyOut {
-            backends: backends_out,
             balance,
             health,
             timeouts,
             backend_tls: backend_tls_of(&enabled, cx)?,
+            ..ProxyOut::new(backends_out)
         },
         headers,
         req,
@@ -1167,12 +1176,12 @@ fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<Backend>> {
             return None;
         }
         out.push(Backend {
-            addr,
             weight: weight as u16,
             backup: s.params.backup.unwrap_or(false),
             max_connections: s.params.maxconn,
             tls: s.params.ssl.unwrap_or(false),
             slowstart: s.params.slowstart.map(Duration::from_millis),
+            ..Backend::new(addr)
         });
     }
     Some(out)
@@ -1196,16 +1205,10 @@ fn health_of(
         .iter()
         .map(|s| s.params.check.unwrap_or(false))
         .collect();
-    let path_default = if tcp { None } else { Some("/".to_string()) };
+    let defaults = if tcp { HealthCheck::tcp() } else { HealthCheck::default() };
+    let path_default = defaults.path.clone();
     if checked.iter().all(|c| !c) {
-        return Some(HealthCheck {
-            enabled: false,
-            path: path_default,
-            every: Duration::from_secs(5),
-            timeout: Duration::from_secs(2),
-            rise: 2,
-            fall: 3,
-        });
+        return Some(HealthCheck { enabled: false, ..defaults });
     }
     if let Some(i) = checked.iter().position(|c| !c) {
         cx.diags.error(
@@ -1265,6 +1268,7 @@ fn health_of(
         timeout: Duration::from_millis(timeout),
         rise,
         fall,
+        ..defaults
     })
 }
 
@@ -1287,6 +1291,14 @@ fn uniform<T: PartialEq + Copy + std::fmt::Display>(
     Some(first)
 }
 
+/// `timeout tarpit` of a proxy; HAProxy falls back to `timeout connect`.
+fn tarpit_of(p: &Proxy) -> Duration {
+    ["tarpit", "connect"]
+        .iter()
+        .find_map(|k| p.timeouts.get(*k))
+        .map_or(Timeouts::DEFAULT_TARPIT, |(ms, _)| Duration::from_millis(*ms))
+}
+
 fn http_timeouts(front: &Proxy, back: &Proxy) -> Timeouts {
     let ms = |m: &Proxy, k: &str| m.timeouts.get(k).map(|(v, _)| Duration::from_millis(*v));
     let ka = ms(front, "http-keep-alive").or_else(|| ms(back, "http-keep-alive"));
@@ -1297,6 +1309,7 @@ fn http_timeouts(front: &Proxy, back: &Proxy) -> Timeouts {
         idle: ka.unwrap_or(Duration::from_secs(60)),
         // HAProxy: timeout queue defaults to timeout connect.
         queue: ms(back, "queue").unwrap_or(connect),
+        tarpit: tarpit_of(back),
     }
 }
 
@@ -1441,6 +1454,11 @@ fn tcp_frontend(
             send_proxy,
             max_connections,
             retries,
+            listen_opts: Default::default(),
+            server_keepalive: None,
+            server_nolinger: false,
+            source: None,
+            server_tfo: false,
         })
         .collect::<Vec<TcpListener>>()
         .into_iter()
@@ -1464,7 +1482,7 @@ fn tcp_balance(back: &Proxy, cx: &mut Ctx<'_>) -> Option<Balance> {
         | Balance::First => Some(b.clone()),
         other => {
             let name = match other {
-                Balance::Uri => "uri".to_string(),
+                Balance::Uri(_) => "uri".to_string(),
                 Balance::Header(h) => format!("hdr({h})"),
                 _ => "?".to_string(),
             };

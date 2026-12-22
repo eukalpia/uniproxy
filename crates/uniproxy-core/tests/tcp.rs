@@ -22,6 +22,7 @@ fn cfg() -> TcpProxyConfig {
         max_connections: 10_000,
         proxy_header_timeout: Duration::from_millis(200),
         rules: None,
+        server_opts: Default::default(),
     }
 }
 

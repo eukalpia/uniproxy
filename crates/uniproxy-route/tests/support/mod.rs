@@ -1,20 +1,21 @@
 //! Общие помощники для построения конфигов в тестах.
 #![allow(dead_code)]
 
-use std::time::Duration;
-
 use uniproxy_config::model::{
-    AccessLog, Action, Address, Backend, ByteSize, Config, GlobalTls, HeaderRules, HealthCheck,
-    Limits, Listen, LogConfig, LogFormat, Matcher, PathMatch, Proxy, Redirect, Route, Site,
-    TlsMode, Timeouts, ValueMatch,
+    AccessLog, Action, Address, Backend, ByteSize, Config, GlobalTls, HeaderRules, HealthCheck, Limits, Listen,
+    LogConfig, LogFormat, Matcher, PathMatch, Proxy, Redirect, Route, Site, TlsMode, ValueMatch,
 };
 
 pub fn config(sites: Vec<Site>) -> Config {
     Config {
+        http_errors: Vec::new(),
         listen: Listen {
             http: Address::Any { port: 80 },
             https: Address::Any { port: 443 },
             admin: None,
+            http_opts: Default::default(),
+            https_opts: Default::default(),
+            admin_opts: Default::default(),
         },
         tls: GlobalTls::default(),
         log: LogConfig {
@@ -49,6 +50,13 @@ pub fn site(host: &str, routes: Vec<Route>) -> Site {
         acls: Vec::new(),
         http_request: Vec::new(),
         http_response: Vec::new(),
+        http_after_response: Vec::new(),
+        tarpit: std::time::Duration::from_secs(5),
+        errorfiles: None,
+        errors: Vec::new(),
+        unique_id: None,
+        captures: Default::default(),
+        options: Default::default(),
         compress: None,
         cache: None,
         client_auth: None,
@@ -79,39 +87,14 @@ pub fn route(
         response_headers: HeaderRules::default(),
         http_request: Vec::new(),
         http_response: Vec::new(),
+        http_after_response: Vec::new(),
     }
 }
 
 pub fn proxy_action(backend: &str) -> Action {
-    Action::Proxy(Proxy {
-        backends: vec![Backend {
-            addr: Address::Name {
-                host: backend.to_string(),
-                port: 80,
-            },
-            weight: 1,
-            backup: false,
-            max_connections: None,
-            tls: false,
-            slowstart: None,
-        }],
-        balance: uniproxy_config::model::Balance::RoundRobin,
-        health: HealthCheck {
-            enabled: false,
-            path: None,
-            every: Duration::from_secs(5),
-            timeout: Duration::from_secs(2),
-            rise: 2,
-            fall: 3,
-        },
-        timeouts: Timeouts {
-            connect: Duration::from_secs(5),
-            request: Duration::from_secs(30),
-            idle: Duration::from_secs(60),
-            queue: Duration::from_secs(5),
-        },
-        backend_tls: Default::default(),
-    })
+    let addr = Address::Name { host: backend.to_string(), port: 80 };
+    let health = HealthCheck { enabled: false, ..HealthCheck::tcp() };
+    Action::Proxy(Proxy { health, ..Proxy::new(vec![Backend::new(addr)]) })
 }
 
 pub fn redirect_action(to: &str) -> Action {

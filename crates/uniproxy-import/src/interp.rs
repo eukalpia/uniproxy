@@ -952,7 +952,7 @@ fn parse_balance(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<Balance
         "first" => Some(Balance::First),
         "source" => Some(Balance::Source),
         "random" => Some(Balance::Random),
-        "uri" => Some(Balance::Uri),
+        "uri" => Some(Balance::Uri(Default::default())),
         _ => None,
     };
     if let Some(b) = plain {
@@ -1187,7 +1187,7 @@ fn timeout(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
     };
     let name = name.text.as_str();
     match name {
-        "connect" | "client" | "server" | "http-keep-alive" | "check" | "queue" => match time::parse_ms(&value.text) {
+        "connect" | "client" | "server" | "http-keep-alive" | "check" | "queue" | "tarpit" => match time::parse_ms(&value.text) {
             Ok(ms) => {
                 p.timeouts.insert(name.to_string(), (ms, line));
             }
@@ -1197,7 +1197,7 @@ fn timeout(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
             line,
             "timeout http-request не переносится: нет таймаута на приём заголовков, защита от медленных запросов была бы потеряна",
         ),
-        "client-hs" | "client-fin" | "server-fin" | "tarpit" | "tunnel" => {
+        "client-hs" | "client-fin" | "server-fin" | "tunnel" => {
             cx.diags.warn(line, format!("timeout {name} не переносится: у UniProxy нет такого таймаута"));
         }
         other => cx.diags.error(line, format!("timeout {other}: неизвестный таймаут")),

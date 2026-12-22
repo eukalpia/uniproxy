@@ -19,5 +19,6 @@ pub use exec::{
     wait_shutdown,
 };
 pub use net::{AsyncStream, TcpListener, TcpStream};
+pub use uniproxy_io::sock::{KeepAlive, ListenOpts, StreamOpts};
 pub use runtime::{AcceptLoop, LocalAccept, Runtime, SharedListener, ThreadCtx, accept_loops};
 pub use time::{Elapsed, Sleep, sleep, sleep_until, timeout};

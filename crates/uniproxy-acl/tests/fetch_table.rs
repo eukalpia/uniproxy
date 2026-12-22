@@ -104,7 +104,7 @@ fn not_implemented_lists_known_gaps_with_reasons() {
             .expect("response version gap")
             .contains("ctx")
     );
-    assert!(find("capture.req.hdr").is_some());
+    assert!(find("wait_end").is_some());
     assert!(find("acl").is_some());
 }
 

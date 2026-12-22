@@ -231,6 +231,20 @@ impl RuleSet {
             Action::UnsetVar(name) => edits.set_var(name, None),
             Action::SetLogLevel(level) => edits.set_log_level(*level),
             Action::SetStatus { code, reason } => edits.set_status(*code, reason.clone()),
+            Action::CaptureSlot { expr, id, len } => {
+                let value = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    expr.eval(&view, scratch).map(|s| {
+                        let mut out = Vec::new();
+                        put_sample(&mut out, s, false);
+                        out
+                    })
+                };
+                if let Some(mut value) = value {
+                    value.truncate(*len);
+                    edits.push_capture_slot(response, *id, value);
+                }
+            }
             Action::Capture { expr, len } => {
                 let value = {
                     let view = EditedCtx::new(ctx, &*edits);
@@ -440,6 +454,7 @@ impl RuleSet {
                 edits.push_stick(op);
                 TcpFlow::Next
             }
+            Action::CaptureSlot { .. } => TcpFlow::Next,
             Action::Capture { expr, len } => {
                 let (value, changing) = {
                     let view = EditedCtx::new(ctx, &*edits).with_may_change(may_change);

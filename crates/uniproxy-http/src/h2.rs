@@ -516,6 +516,8 @@ async fn run_proxy(
     started: std::time::Instant,
 ) {
     let mut ex = Exchange::new();
+    ex.unique_id = plan.unique_id.clone();
+    ex.req_captures = plan.req_captures.clone();
     let route = plan.route;
     proxy_stream(sh, w, stream, plan, peer, data, writable, &mut ex).await;
     record_stats(w, fe, Some(route), &ex, started);
@@ -525,7 +527,8 @@ async fn run_proxy(
 
 /// Sends a proxy-generated HTTP/1 response (errors, redirects) as HTTP/2. Returns the status.
 fn respond_from_h1(sh: &Shared, stream: u32, bytes: &[u8]) -> u16 {
-    let mut hs = [Header::default(); 16];
+    // As many fields as an error file may carry (see `errors::MAX_ERRORFILE_HEADERS`).
+    let mut hs = [Header::default(); 128];
     let Ok(Status::Complete { value: r, head_len }) = parse_response(bytes, &uniproxy_h1::Limits::default(), &mut hs) else {
         let _ = sh.conn.borrow_mut().send_reset(stream, uniproxy_h2srv::ErrorCode::INTERNAL_ERROR);
         return 0;
@@ -639,18 +642,28 @@ async fn proxy_stream(
     writable: &Notify,
     ex: &mut Exchange,
 ) {
-    let RouteRt::Proxy { connect, request, idle, queue, .. } = &w.svc.routes[plan.route] else { return };
-    let (connect, request, idle, queue) = (*connect, *request, *idle, *queue);
+    let RouteRt::Proxy { connect, request, idle, queue, retries, redispatch, retry_on, persist, .. } = &w.svc.routes[plan.route]
+    else {
+        return;
+    };
+    let (connect, request, idle, queue, retries, redispatch, persist) =
+        (*connect, *request, *idle, *queue, *retries, *redispatch, *persist);
+    let conn_failure = retry_on.conn_failure;
     let picker = w.pickers[plan.route].as_ref().expect("picker");
     let bodiless = plan.body == BodyKind::None;
+    let pages = crate::conn::Pages { w, site: plan.cache_site, route: plan.route, snap: plan.snapshot.as_deref() };
     let reply = |ex: &mut Exchange, status: u16| {
         ex.status = status;
-        let bytes = crate::head::own_response(status, &[], false);
+        let bytes = pages.render(status, &[], false);
         respond_from_h1(sh, stream, &bytes);
         sh.flush_soon();
     };
 
-    let Some((server, lease, reused)) = acquire(picker, w, peer.ip(), bodiless, connect, queue, plan.hash_key, 3, ex).await else {
+    let stick = plan.persist.as_ref().map(|p| crate::conn::Stick { id: p.server.as_slice(), forced: persist || plan.force_persist });
+    let mut att = crate::conn::Attempts::new(retries, conn_failure, redispatch);
+    let Some((server, lease, reused)) =
+        acquire(picker, w, peer.ip(), bodiless, connect, queue, plan.hash_key, &mut att, stick, plan.use_server, None, crate::conn::IdlePolicy::default(), ex).await
+    else {
         if ex.term != "sQ" {
             ex.term = "SC";
         }
@@ -658,7 +671,11 @@ async fn proxy_stream(
     };
     ex.server = Some(lease.server().addr);
     ex.server_index = Some(lease.index());
-    if server.send_all(Buf::from_vec(plan.head)).await.0.is_err() {
+    let mut out_head = plan.head;
+    if let Some(name) = &plan.send_name {
+        crate::head::append_header(&mut out_head, name.as_bytes(), lease.server().addr.to_string().as_bytes());
+    }
+    if server.send_all(Buf::from_vec(out_head)).await.0.is_err() {
         ex.term = "SH";
         return reply(ex, 502);
     }
@@ -722,13 +739,14 @@ async fn proxy_stream(
     };
     sbuf.as_mut().expect("buffer").advance(n);
     ex.status = resp.status;
+    ex.resp_captures = crate::site_opts::capture_all(resp.headers, &w.svc.site_ext[plan.cache_site].captures.response);
     let edited = crate::conn::response_rules(w, plan.route, &plan.snapshot, &resp, Some(crate::conn::backend_view(&server, &lease, reused)));
     let ehs;
     let eff = match &edited {
         crate::conn::RespRules::Unchanged => resp,
         crate::conn::RespRules::Reply(r) => {
             // Answer with the rule's reply; the backend connection is dropped, not reused.
-            let bytes = crate::conn::reply_bytes(r, false);
+            let bytes = pages.finish(crate::conn::reply_bytes(&w.svc.errors, Some(plan.cache_site), r, false), false);
             ex.status = respond_from_h1(sh, stream, &bytes);
             ex.term = "PR";
             ex.bytes_out = bytes.len() as u64;
@@ -798,7 +816,7 @@ async fn proxy_stream(
         if let Some(wr) = writer {
             wr.finish(now);
         }
-        reuse(w, &lease, server, &sbuf, &resp);
+        reuse(w, &lease, server, &sbuf, &resp, plan.server_close, pool_cap(w, plan.route));
         return;
     }
 
@@ -890,7 +908,15 @@ async fn proxy_stream(
         wr.finish(crate::conn::unix_now());
     }
     if rbody != BodyKind::UntilClose {
-        reuse(w, &lease, server, &sbuf, &resp);
+        reuse(w, &lease, server, &sbuf, &resp, plan.server_close, pool_cap(w, plan.route));
+    }
+}
+
+/// The route's `pool_max_conn` as an idle-connection cap (`None`: this thread's default).
+fn pool_cap(w: &Worker, route: usize) -> Option<usize> {
+    match &w.svc.routes[route] {
+        RouteRt::Proxy { pool_max_conn, .. } => pool_max_conn.map(|n| n as usize),
+        _ => None,
     }
 }
 
@@ -900,10 +926,12 @@ fn reuse(
     server: uniproxy_core::upstream::Upstream,
     sbuf: &Option<Buf>,
     resp: &uniproxy_h1::Response<'_, '_>,
+    server_close: bool,
+    cap: Option<usize>,
 ) {
     let close = uniproxy_h1::connection_tokens(resp.headers).close || resp.version == Version::Http10;
-    if !close && sbuf.as_ref().is_some_and(|b| b.is_empty()) {
-        w.idle.put(lease.server().addr, server, rt::now());
+    if !close && !server_close && sbuf.as_ref().is_some_and(|b| b.is_empty()) {
+        w.idle.put(lease.server().addr, server, rt::now(), cap);
     }
 }
 

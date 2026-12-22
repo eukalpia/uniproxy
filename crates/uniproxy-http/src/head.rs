@@ -111,6 +111,15 @@ pub fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut Vec<u8>
     buf.extend_from_slice(b"\r\n");
 }
 
+/// Adds one header line to a serialized request head (before its final blank line).
+pub fn append_header(head: &mut Vec<u8>, name: &[u8], value: &[u8]) {
+    if head.ends_with(b"\r\n\r\n") {
+        head.truncate(head.len() - 2);
+        header(head, name, value);
+        head.extend_from_slice(b"\r\n");
+    }
+}
+
 /// Serializes a response head for the client.
 ///
 /// `body` is the framing we will use towards the client; `close` adds
@@ -237,7 +246,7 @@ pub fn own_response(status: u16, extra: &[(&str, &str)], close: bool) -> Vec<u8>
     v
 }
 
-fn reason(status: u16) -> &'static str {
+pub fn reason(status: u16) -> &'static str {
     match status {
         301 => "Moved Permanently",
         302 => "Found",

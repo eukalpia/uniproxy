@@ -91,6 +91,30 @@ tcp:
   По умолчанию выключен. Ставьте `127.0.0.1:порт` или адрес внутренней сети: эндпоинт не
   требует пароля.
 
+Адрес можно задать объектом с параметрами сокета. Строковая форма `http: ":8080"` работает как раньше:
+
+```yaml
+listen:
+  http:
+    address: ":8080"
+    backlog: 4096                 # очередь listen(2), 1–65535, по умолчанию 1024
+    defer_accept: true            # Linux: принимать, когда пришли данные
+    tfo: true                     # TCP Fast Open на слушающем сокете
+    mss: 1400                     # Linux: TCP_MAXSEG слушающего сокета
+    interface: eth0               # Linux: SO_BINDTODEVICE, нужны права
+    v4v6: true                    # IPv4 и IPv6 на одном сокете, для адреса [::] (v6only: true — только IPv6)
+    transparent: true             # Linux: IP_TRANSPARENT, нужен CAP_NET_ADMIN
+    tcp_user_timeout: 30s         # Linux: TCP_USER_TIMEOUT принятых соединений
+    keepalive: {idle: 2m, interval: 30s, count: 5}   # или true: SO_KEEPALIVE с настройками ОС
+    nolinger: true                # закрытие сбросом, см. раздел «Сокеты»
+    proxy_protocol: accept        # только http и https: заголовок PROXY от клиента
+```
+
+Опции `backlog`, `defer_accept`, `tfo`, `mss`, `interface`, `v4v6`/`v6only`, `transparent`
+задаёт мастер, когда открывает сокет. Их нельзя поменять на SIGHUP: перезагрузка с другими
+значениями отклоняется, и нужен перезапуск. `keepalive`, `nolinger` и `tcp_user_timeout`
+применяются к каждому принятому соединению и обновляются при перезагрузке.
+
 Адрес в виде `:порт` означает все адреса. Имя хоста здесь не допускается, только IP или `:порт`.
 Порты всех listener-ов (`http`, `https`, `tcp`) не должны конфликтовать. Два listener-а
 конфликтуют, если порты совпадают и адреса пересекаются: один из них подстановочный (`:порт`,
@@ -183,6 +207,12 @@ HTTP-listener должен быть доступен из интернета н�
 | `compress` | выключено | `on`, `off` или блок `{algorithms, types, min_size, level}`, см. ниже |
 | `cache` | выключен | блок `{size, max_object, max_age, vary}`, см. ниже |
 | `client_auth` | выключено | mTLS: блок `{ca, verify}`, см. ниже |
+| `http_after_response` | нет | правила `http-after-response`: выполняются после `http-response` на каждом ответе, в том числе на ответы, которые сам прокси дал (`deny`, `return`) |
+| `errorfiles` | нет | имя секции `http_errors`, страницы которой сайт импортирует (HAProxy `errorfiles`), см. «Страницы ошибок» |
+| `errors` | нет | блок `{код: файл \| {loc, code}}`: страницы этого сайта (HAProxy `errorfile`, `errorloc`, `errorloc303`); перекрывают импортированную секцию |
+| `unique_id` | нет | блок `{format, header}`: HAProxy `unique-id-format` и `unique-id-header`, см. «Идентификатор запроса» |
+| `captures` | нет | блок `{request: [...], response: [...]}`: HAProxy `capture request|response header`, см. «Идентификатор запроса» |
+| `options` | по умолчанию | блок с опциями HAProxy `option`, см. «Опции сайта» |
 
 Сайт должен содержать ровно одно из `to` и `routes`. Пустой `routes` — ошибка.
 
@@ -222,11 +252,24 @@ sites:
 
 | Ключ | По умолчанию | Значения |
 |---|---|---|
-| `balance` | `round-robin` | `round-robin`, `least-conn`, `random`, `source`, `uri`, `header:<имя>`, `first` |
-| `health` | включено | `off` или блок `{path, every, timeout, rise, fall}` |
-| `timeouts` | см. ниже | блок `{connect, request, idle, queue}` |
+| `balance` | `round-robin` | `round-robin`, `least-conn`, `random` (или `random draws N`), `source`, `uri` (с `len N`, `depth N`, `whole`, `path-only`), `url_param:<имя>`, `header:<имя>` или `hdr(<имя>) use_domain_only`, `first` |
+| `use_server` | нет | список `имя [if\|unless <условие>]`: направить запрос на бэкенд с этим `name:`; см. «Выбор сервера» |
+| `force_persist` | нет | список `if\|unless <условие>`: слать на сервер cookie, даже если он недоступен |
+| `ignore_persist` | нет | список `if\|unless <условие>`: cookie в этом запросе игнорируется |
+| `allbackups` | `false` | все резервные серверы участвуют, а не только первый доступный |
+| `prefer_last_server` | `false` | клиент, чьё соединение уже было на сервере, идёт на него снова, если тот может |
+| `fullconn` | нет | число соединений бэкенда; вместе с `minconn` серверов задаёт плавный лимит |
+| `pool_max_conn` | без лимита | сколько простаивающих соединений держать на сервер; `0` — ни одного; `-1` — без лимита |
+| `pool_purge_delay` | по умолчанию | сколько простаивающее соединение ждёт повторного использования |
+| `health` | включено | `off` или блок с полями проверки (см. раздел «Проверки здоровья») |
+| `timeouts` | см. ниже | блок `{connect, request, idle, queue, tarpit}` |
 | `headers` | нет | блок `{set, remove}` |
 | `response_headers` | нет | блок `{set, remove}` для ответа клиенту, после правил сайта |
+| `cookie` | выключено | постоянство по cookie, блок `{name, ...}`; см. «Постоянство по cookie» |
+| `retries` | `3` | сколько раз пробовать другой бэкенд при отказе (см. «Повторы»), от 0 до 10 |
+| `retry_on` | `conn-failure` | какие отказы повторять (HAProxy `retry-on`), см. «Повторы» |
+| `redispatch` | `false` | уйти при повторе с сервера, который называет cookie (HAProxy `option redispatch`), см. «Повторы» |
+| `persist` | `false` | слать запрос с cookie на её сервер, даже если тот недоступен (HAProxy `option persist`) |
 
 Балансировка: `round-robin` — взвешенный по кругу; `least-conn` — меньше всего активных
 соединений на единицу веса; `random` — взвешенный случайный; `source` — по IP клиента;
@@ -239,7 +282,10 @@ sites:
 Значения по умолчанию для `health`: `path: /`, `every: 5s`, `timeout: 2s`, `rise: 2`, `fall: 3`.
 Значения `rise` и `fall` не меньше 1. Выключенные проверки тоже получают эти значения.
 
-Таймауты по умолчанию: `connect: 5s`, `request: 30s`, `idle: 60s`, `queue: 5s`. `queue` — сколько
+Таймауты по умолчанию: `connect: 5s`, `request: 30s`, `idle: 60s`, `queue: 5s`, `tarpit: 5s`.
+`tarpit` — сколько держится соединение, которое правило `tarpit` задержало (HAProxy `timeout tarpit`).
+Правила сайта (`http_request`, `http_response`, `http_after_response`) берут `tarpit` первого
+маршрута сайта. `queue` — сколько
 запрос ждёт свободного бэкенда, когда все заняты до своего `max_connections`; по истечении — 503
 (в журнале `sQ`). Можно переопределить
 отдельные поля.
@@ -328,6 +374,105 @@ sites:
 них сработает первым. (Семантика выбора маршрута задаётся на этапе исполнения, здесь описан
 только формат.)
 
+## Повторы: `retries`, `retry_on`, `redispatch`
+
+`retries` — сколько раз пробовать другой бэкенд (всего попыток `retries + 1`). `retry_on` задаёт,
+какие отказы повторяются, как HAProxy `retry-on`:
+
+| Слово | Повтор при |
+|---|---|
+| `conn-failure` (по умолчанию) | подключение или TLS-рукопожатие не удалось, запрос не ушёл |
+| `empty-response` | сервер закрыл соединение после отправки запроса и ничего не ответил |
+| `response-timeout` | сервер не ответил за `timeouts.request` |
+| `503`, `502`, ... | ответ с этим кодом (из списка 401, 403, 404, 408, 425, 429, 500, 501, 502, 503, 504) |
+| `all-retryable-errors` | все ошибочные слова выше |
+| `none` | никогда не повторять |
+
+`junk-response` и `0rtt-rejected` принимаются, но пока не повторяются.
+
+Повтор после отправки запроса возможен только если весь запрос есть в буфере UniProxy: без тела
+или с телом, которое ушло вместе с заголовками (до 16 КБ). Тело, которое уже потоком ушло
+бэкенду, не повторяется. Метод не проверяется, как в HAProxy: `POST` с маленьким телом повторяется.
+Повтор идёт на другой бэкенд; исключение — повторы к серверу cookie без `redispatch` (см. ниже).
+
+`redispatch` (HAProxy `option redispatch`, по умолчанию выключено) решает, может ли повтор уйти с
+сервера, который называет cookie клиента, после ошибки подключения к нему. Без него все повторы
+идут на тот же сервер. С ним на повторе номер `k` (считая от 1) запрос уходит на другой сервер:
+при `redispatch: N > 0` — когда `k % N == 0` (1: на каждом повторе); при `N < 0` — когда
+`k % (retries + 1 + N) == 0`, т.е. -1 — на последнем повторе. `redispatch: true` равно -1, `false`
+и `0` выключают. Сервер, на котором уже отказало, при переназначении не выбирается.
+
+## Выбор сервера: `use_server`, `force_persist`, `ignore_persist`
+
+`use_server` проверяется по порядку: первое правило, чьё условие выполнено и чей сервер сейчас
+доступен (не DOWN и не в maintenance), направляет запрос на свой бэкенд. Если ни одно не подошло,
+работает балансировщик. Условия — ACL из `acls:`, как у правил `http_request`.
+
+```yaml
+sites:
+  a.example.com:
+    to:
+      - addr: 10.0.0.1:8080
+        name: main
+      - addr: 10.0.0.2:8080
+        name: admin
+    use_server: ["admin if is_admin"]
+    acls:
+      is_admin: "hdr(x-admin) -m found"
+```
+
+`force_persist` и `ignore_persist` действуют на cookie-персистентность (см. ниже): при выполнении
+условия cookie-сервер берётся даже при DOWN (`force_persist`), либо cookie не читается и не ставится
+(`ignore_persist`). Имя сервера в статистике пока не используется.
+
+## Постоянство по cookie
+
+`cookie` на сайте (или маршруте с `to`) привязывает клиента к бэкенду: первый ответ несёт
+`Set-Cookie`, следующие запросы с этой cookie идут на тот же сервер. Поддерживается только
+режимы HAProxy: `insert` (по умолчанию), `rewrite` и `prefix`.
+
+```yaml
+sites:
+  shop.example.com:
+    to:
+      - addr: 10.0.0.1:8080
+        cookie: s1
+      - addr: 10.0.0.2:8080
+        cookie: s2
+    cookie: { name: SRV, indirect: true, nocache: true, maxidle: 30m, maxlife: 8h }
+```
+
+| Ключ | По умолчанию | Смысл |
+|---|---|---|
+| `name` | — | имя cookie (обязательно) |
+| `mode` | `insert` | `insert`: UniProxy ставит свою cookie; `rewrite`: значение cookie сервера заменяется его id (`SRV=s1`); `prefix`: перед значением cookie сервера ставится `s1~` и префикс снимается из запросов |
+| `preserve` | `false` | только `insert`: если сервер сам ставит эту cookie, UniProxy её не трогает и своей не добавляет |
+| `indirect` | `false` | убрать persistence-cookie из запроса к серверу; клиенту не отдавать её повторно, если у него уже есть верная |
+| `nocache` | `false` | к ответу с `Set-Cookie` добавить `Cache-Control: private` (HAProxy `nocache`) |
+| `httponly` | `false` | атрибут `HttpOnly` |
+| `secure` | `false` | атрибут `Secure` |
+| `domain` | нет | атрибут `Domain=` |
+| `maxidle` | нет | cookie, не использованная дольше этого, считается просроченной (HAProxy `maxidle`) |
+| `maxlife` | нет | cookie старше этого с первого визита считается просроченной (HAProxy `maxlife`) |
+| `dynamic` | `false` | `true` требует `dynamic_cookie_key`: id серверов без `cookie:` считаются от этого ключа |
+| `dynamic_cookie_key` | нет | ключ для `dynamic` |
+
+Формат значения — как в HAProxy: `SRV=<сервер>; path=/`. С `maxidle` или `maxlife` значение
+несёт даты: `SRV=s1|<последний визит>|<первый визит>`, пять символов base64 на дату (секунды
+с эпохи, деленные на 4, с округлением как в HAProxy). Атрибуты идут в порядке `path`, `domain`,
+`HttpOnly`, `Secure`.
+
+Сервер без `cookie:` получает id, выведенный из его адреса (стабилен между запусками). Отличие
+от HAProxy: там такой сервер cookie не получает совсем.
+
+Выбор сервера, как в HAProxy (`stream.c`): сервер, который называет cookie клиента, используется, если
+он не в состоянии DOWN и не в maintenance, есть вес больше нуля и свободное место под
+`max_connections`. Сервер в `drain` по-прежнему принимает своих клиентов: `drain` лишь прекращает
+новые соединения от балансировщика. Недоступный сервер cookie игнорируется, и запрос идёт по
+обычному балансировщику. Исключение — `persist: true` (HAProxy `option persist`): тогда запрос
+уходит на сервер cookie, даже если тот DOWN или maintenance, и при неудаче повторы остаются на нём.
+Просроченная cookie считается отсутствующей.
+
 ## Бэкенды
 
 `to` принимает один адрес, один блок или список:
@@ -357,7 +502,10 @@ sites:
 | `backup` | `false` | резервный: берётся, только если основные недоступны |
 | `tls` | `false` | говорить с бэкендом по TLS; то же, что `https://` в адресе |
 | `slowstart` | нет | после возврата в строй (health check, `enable server`) вес растёт от нуля до полного за это время, как `slowstart` HAProxy: холодный бэкенд не получает сразу полную нагрузку |
+| `name` | нет | имя бэкенда для `use_server`; уникально в маршруте |
+| `minconn` | нет | нижний предел лимита соединений при `fullconn`; не больше `max_connections`, и только с ним |
 | `max_connections` | без лимита | сколько запросов одновременно отдаётся бэкенду (HAProxy `maxconn`), от 1 до 10000000. Сверх — запрос ждёт в очереди маршрута (общей для всех потоков, по порядку прихода) до `timeouts.queue`. Занятые основные бэкенды не переключают трафик на `backup`: он только для недоступных |
+| `cookie` | нет | значение persistence-cookie этого сервера (HAProxy `cookie <значение>` в `server`). Только буквы, цифры, `_`, `-`, `.`, до 64 символов. Без него значение выводится из адреса (см. «Постоянство по cookie») |
 
 Адрес бэкенда — `host:port`, `[v6]:port` или `unix:/путь`. Можно писать `https://api.internal`
 (TLS, порт 443 по умолчанию) или `http://app` (порт 80).
@@ -380,6 +528,82 @@ sites:
 
  `:port` для бэкенда запрещён:
 нужен хост. Два одинаковых адреса в одном списке — ошибка.
+
+## Проверки здоровья: `health`
+
+Блок `health` есть у маршрута (`routes`, `sites.<сайт>.to`) и у `tcp`-listener. `off` выключает
+проверки, блок задаёт параметры. Проверка идёт по TLS, если у бэкенда включён TLS.
+
+| Ключ | По умолчанию | Смысл (HAProxy) |
+|---|---|---|
+| `every` | `5s` | интервал, пока состояние устойчиво (`inter`) |
+| `fastinter` | `every` | интервал, пока переход состояния ещё не случился (`fastinter`) |
+| `downinter` | `every` | интервал, пока сервер DOWN и счётчик на нуле (`downinter`) |
+| `timeout` | `2s` | таймаут соединения и всей проверки (`timeout check`) |
+| `rise` / `fall` | `2` / `3` | успехов для UP / неудач для DOWN (`rise`, `fall`) |
+| `init_state` | `fully-up` | `up`, `down`, `fully-up`, `fully-down`: состояние до первой проверки |
+| `log_checks` | `false` | писать сбои и восстановления в лог (`option log-health-checks`) |
+| `type` | `http` у маршрута, `tcp` у listener | `tcp`, `http` (только маршрут), `redis`, `smtp` |
+| `path` | `/` | путь HTTP-проверки |
+| `method` | `GET` | метод HTTP-проверки (`http-check send meth`) |
+| `host` | адрес или TLS-имя | заголовок `Host` (`http-check send hdr host`) |
+| `headers` | нет | дополнительные заголовки: `{имя: значение}` |
+| `expect` | статус 2xx/3xx | правила ответа (см. ниже) |
+| `disable_on_404` | `false` | 404 переводит сервер в drain, а не в DOWN (`http-check disable-on-404`) |
+| `tcp` | нет | шаги `tcp-check` (см. ниже); задают вид `tcp` с последовательностью |
+| `sni` | нет | имя SNI для проверки по TLS (`check_sni`) |
+| `agent` | нет | проверка агентом: `{port, inter, send}` |
+| `observe` | нет | пассивная проверка по трафику: `layer4` или `layer7` (только маршрут) |
+| `error_limit` | `10` | ошибок подряд до действия `on_error` |
+| `on_error` | `fail-check` | `fastinter`, `fail-check`, `sudden-death`, `mark-down` |
+
+Правила `expect` (каждое — блок с одним ключом; все правила должны выполниться):
+
+```yaml
+expect:
+  - status: "200-299, 301"        # код или диапазоны через запятую
+  - rstatus: "^2[0-9]{2}$"        # регулярное выражение по коду
+  - string: "ready"               # подстрока в теле (первые 16 KiB)
+  - rstring: "^ok"                # регулярное выражение по телу
+  - header: {name: x-up, value: "yes"}   # value можно опустить: заголовок должен быть
+  - "!string": "maintenance"      # префикс ! инвертирует правило
+```
+
+Шаги `tcp` (`send` со спецсимволами `\r\n`, `send_binary` в hex, `expect` со `string`, `rstring` или `binary`):
+
+```yaml
+tcp:
+  - send: "PING\\r\\n"
+  - expect: {string: "+PONG"}
+```
+
+Виды `redis` (PING, ждём `+PONG`) и `smtp` (баннер 3-значного кода, `HELO localhost`, ответ 2xx)
+собраны из тех же шагов. Каждое чтение ответа ограничено 16 KiB и таймаутом проверки.
+
+`agent` опрашивает порт агента (`agent-inter` по умолчанию 2s). Ответ агента, одна строка:
+`NN%` (вес в процентах от настроенного), `maxconn:N`, `ready`, `drain`, `maint`; слова через
+пробел или запятую, `#` начинает комментарий. Состояния `up`, `down`, `fail`, `stopped` читаются,
+но пока не применяются (см. docs/parity-status.yaml).
+
+`observe` считает ошибки живого трафика: `layer4` — неудачные соединения, `layer7` — ответы 5xx.
+После `error_limit` ошибок подряд выполняется `on_error`: `fail-check` засчитывает неудачную
+проверку, `sudden-death` делает следующий сбой фатальным, `mark-down` сразу переводит в DOWN.
+`fastinter` ставит следующую проверку раньше обычного.
+
+Строки журнала (`log_checks: true`):
+
+```
+Health check for server 10.0.0.5:8080 failed, reason: Layer4 connection problem, check duration: 3ms, status: 1/2 DOWN
+Server 10.0.0.5:8080 is DOWN, reason: ...
+Server 10.0.0.5:8080 is UP
+```
+
+Переходы состояния пишутся в лог всегда; строки о каждой неудаче — только с `log_checks`.
+
+**Не сделано**: `connect` в `tcp` (порт и TLS берутся у сервера); виды `mysql`, `pgsql`, `ldap`,
+`ssl_hello` (в конфиге это ошибка с пояснением); `check_alpn`, `check_proto`, `check-ssl` для
+бэкенда без TLS; `check-send-proxy`; `track`; `on-marked-down` и `on-marked-up`. Все они
+перечислены в docs/parity-status.yaml.
 
 ## Stick-таблицы: `stick_tables`
 
@@ -454,12 +678,17 @@ tcp:
 | `listen` | — | `:порт`, `IP:порт`, `[v6]:порт` или `unix:/путь` (обязательно) |
 | `to` | — | бэкенды (обязательно) |
 | `balance` | `round-robin` | `round-robin`, `least-conn`, `random`, `source`, `first` |
-| `health` | включено | `off` или блок `{every, timeout, rise, fall}`; `path` здесь не нужен |
+| `health` | включено | `off` или блок с полями проверки (см. раздел «Проверки здоровья»); `path` здесь не нужен |
 | `timeouts` | `connect: 5s`, `idle: 60s`, `queue: 5s` | блок `{connect, idle, queue}` |
 | `accept_proxy` | `false` | читать заголовок PROXY protocol (v1 или v2) от клиента до проксирования |
 | `send_proxy` | `off` | `off`, `v1` или `v2`: отправить бэкенду заголовок PROXY protocol с адресом клиента |
 | `max_connections` | `100000` | максимум одновременных соединений на listener, от 1 до 10000000 |
 | `retries` | `3` | повторы подключения к другим бэкендам при ошибке, от 0 до 10 |
+| `listen` | — | также объектом с параметрами сокета (см. `listen`, кроме `proxy_protocol`: для TCP — `accept_proxy`) |
+| `server_keepalive` | выключено | keep-alive соединений к бэкендам: `true` или `{idle, interval, count}` |
+| `server_nolinger` | `false` | соединения к бэкендам закрываются сбросом |
+| `source` | — | IP-адрес (с портом или без), с которого подключаться к бэкендам |
+| `server_tfo` | `false` | TCP Fast Open при подключении к бэкендам (Linux) |
 
 **Правила `tcp_request`** — строки `tcp-request` HAProxy без этого слова: `connection ...` (сразу
 при подключении, до чтения данных и заголовка PROXY), `session ...` (после заголовка PROXY, с
@@ -485,11 +714,120 @@ tcp:
 Для TCP не допускаются `uri` и `header:<имя>`: в TCP нет HTTP-признаков. Имя хоста в `listen`
 запрещено, только IP или `:порт`.
 
+## Сокеты: параметры слушателей и соединений
+
+Опции проверяются при загрузке. Ядро применяет каждую к пробному сокету, и если оно отказывает,
+конфиг не загружается с именем опции (например, `listen.http: interface: ... is not supported
+on this system`). Так недоступная опция не теряется молча.
+
+| Опция | Linux | macOS |
+|---|---|---|
+| `backlog`, `v4v6`, `v6only` | да | да |
+| `keepalive` (`idle`, `interval`, `count`) | да | да (idle — `TCP_KEEPALIVE`) |
+| `nolinger` | да | да |
+| `tfo` на слушающем сокете | да (длина очереди 128) | да (включение) |
+| `server_tfo` (клиентская сторона) | да (`TCP_FASTOPEN_CONNECT`) | нет |
+| `defer_accept` | да | нет |
+| `mss` (слушающий сокет) | да | нет (`TCP_MAXSEG` на macOS только у соединённого сокета) |
+| `interface` | да, нужны права | нет |
+| `transparent` | да, нужен `CAP_NET_ADMIN` | нет |
+| `tcp_user_timeout` | да | нет |
+| `source`, `server_keepalive`, `server_nolinger` | да | да |
+
+`nolinger` закрывает соединение сбросом (`SO_LINGER` с нулём): неотправленные данные теряются, и
+клиент может не получить ответ. Это то же, что `option nolinger` в HAProxy; включайте осознанно.
+
+`proxy_protocol: accept` на `http` или `https`: клиент обязан прислать заголовок PROXY v1 или v2
+первым. Заголовок читается не дольше таймаута заголовков запроса; без заголовка или с мусором
+соединение закрывается. Адрес из заголовка видят правила и журнал.
+
+**Не сделано** (остаются todo, с причинами):
+
+- `bind namespace` — нужен вход в сетевое пространство имён на каждом потоке и открытие сокетов
+  внутри него; в целевых сценариях пока не нужно.
+- `tcp-md5sig` — нужен ключ на каждого TCP-пира (`struct tcp_md5sig`); в конфиге пока нет раздела
+  для секретов пиров.
+- `option tcp-smart-accept`, `option tcp-smart-connect` — тонкая настройка задержки: `TCP_QUICKACK`
+  переключается по состоянию каждого соединения. Главный эффект smart-accept на Linux даёт
+  `defer_accept`.
+- Серверные опции (`server_keepalive`, `server_nolinger`, `source`, `server_tfo`) применяются
+  только к `tcp`-листенерам. HTTP-бэкенды (`conn.rs`, `h2.rs`) пока их не получают.
+- Отдельный лимит соединений для HTTP-листенера (`maxconn` на `bind`): есть только общий
+  `limits.max_connections`. Лимит `tcp` работает.
+
 ## TLS на сайте
 
 - `tls: auto` — сертификат выпускается автоматически (ACME). Значение по умолчанию.
 - `tls: off` — только HTTP для этого сайта.
 - `tls: { cert: путь, key: путь }` — сертификат и ключ из файлов. Оба поля обязательны.
+
+## Страницы ошибок: `http_errors`
+
+Прокси сам отвечает на ошибки: 400, 403, 404, 408, 413, 421, 429, 500, 502, 503, 504 и другие. По
+умолчанию это встроенные страницы HAProxy, байт в байт (`http_err_msgs`, `Cache-Control: no-cache`,
+текст вида `<html><body><h1>404 Not Found</h1>...`). Их можно заменить на уровне сайта.
+
+```yaml
+http_errors:
+  generic:
+    403: /etc/uniproxy/errors/403.http            # errorfile: полный HTTP-ответ из файла
+    503: { loc: /maintenance, code: 303 }          # errorloc303; code по умолчанию 302
+sites:
+  example.com:
+    to: backend:8080
+    errorfiles: generic                            # импорт секции
+    errors:                                        # перекрывает секцию для этих кодов
+      404: /etc/uniproxy/errors/404-site.http
+```
+
+- Коды: `200, 400, 401, 403, 404, 405, 407, 408, 410, 411, 413, 414, 421, 422, 425, 429, 431, 500,
+  501, 502, 503, 504`. Другой код — ошибка конфига.
+- Файл `errorfile` — полный HTTP/1.x-ответ: строка статуса, заголовки и тело. Обязателен
+  `Content-Length`, равный длине тела; `Transfer-Encoding` недопустим. Размер до 16 KiB. Файл
+  проверяется при старте: ошибка в нём или отсутствие файла останавливают запуск, файл не
+  обрезается (HAProxy обрезает с предупреждением).
+- Статус, которого у HAProxy нет (например 418 или 505 для собственного ответа), отвечается
+  страницей 500, как в HAProxy.
+- `errorloc` и `errorloc303` (302 и 303): редирект на `loc` с `Content-length: 0`.
+- Правило `deny status 429 errorfile /путь` или `errorfiles <имя>` берёт страницу из файла или
+  секции; `deny` без файла берёт страницу сайта.
+- Ответы, которые прокси делает до выбора сайта (неверный запрос, неизвестный хост), берут
+  встроенные страницы: у сайта их ещё нет. Страницы подставляются и для 503/504 при отказе
+  бэкенда, и для ответов, которые прокси формирует при лимитах (429).
+
+## Опции сайта: `options`
+
+| Ключ | По умолчанию | Описание (HAProxy) |
+|---|---|---|
+| `connection` | `keep-alive` | `keep-alive` (`option http-keep-alive`); `close` (`option httpclose`): `Connection: close` клиенту и бэкенду, соединения закрываются после ответа; `server-close` (`option http-server-close`): клиентское соединение живёт, серверное не используется повторно |
+| `dontlog_normal` | `false` | `option dontlog-normal`: не писать в журнал ответы со статусом меньше 400 |
+| `originalto` | `false` | `option originalto`: заголовок `X-Original-To` с адресом, на который пришло соединение |
+| `send_name_header` | нет | `http-send-name-header <имя>`: заголовок с адресом выбранного сервера |
+| `restrict_req_hdr_names` | `preserve` | `option http-restrict-req-hdr-names`: `preserve` (без проверки), `delete` (убрать заголовки, чьи имена не из `[A-Za-z0-9-]`), `reject` (ответить 403) |
+
+Проверка имён идёт после правил `http-request`, как в HAProxy.
+
+## Идентификатор запроса и захваты
+
+```yaml
+sites:
+  example.com:
+    to: backend:8080
+    unique_id:
+      format: "id-%[src]"         # строка log-format (выборки %[...] и псевдонимы)
+      header: X-Request-Id        # заголовок на бэкенд; без него id только в журнале (%ID)
+    captures:
+      request:
+        - { header: user-agent, len: 64 }
+      response:
+        - { header: x-cache, len: 16 }
+```
+
+- `unique_id.format` строится один раз на запрос, по запросу как он пришёл. Значение уходит на
+  бэкенд в `header`, а в журнале доступна как `%ID`.
+- `captures`: `len` от 1 до 4096 байт, не больше 16 захватов на направление. Значение берётся
+  из первого заголовка с этим именем и обрезается по `len`. В журнале: `%hr` и `%hs`
+  (`{значение}`, список через `|`), `%hrl` и `%hsl`.
 
 ## Значения
 
@@ -587,7 +925,7 @@ config.yaml:12:5: неизвестный ключ "helth" — может быт�
 | `route.path` | `/*` |
 | `route.balance` | `round-robin` |
 | `route.health` | включено: `path /`, `every 5s`, `timeout 2s`, `rise 2`, `fall 3` |
-| `route.timeouts` | `connect 5s`, `request 30s`, `idle 60s`, `queue 5s` |
+| `route.timeouts` | `connect 5s`, `request 30s`, `idle 60s`, `queue 5s`, `tarpit 5s` |
 | `backend.weight` | `1` |
 | `backend.backup` | `false` |
 | `backend.max_connections` | без лимита |

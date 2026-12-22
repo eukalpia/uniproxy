@@ -77,8 +77,10 @@ fn echo_on_all_threads(threads: usize, clients: usize) -> Vec<usize> {
     let served = Arc::new(AtomicUsize::new(0));
 
     let client = std::thread::spawn(move || {
-        let hs: Vec<_> = (0..clients)
-            .map(|i| {
+        // In waves below the kernel's accept queue: macOS caps it at `kern.ipc.somaxconn`
+        // (128) whatever `listen(2)` asked for, and resets the connections beyond it.
+        const WAVE: usize = 100;
+        let one = move |i: usize| {
                 std::thread::spawn(move || {
                     let mut c = std::net::TcpStream::connect(addr).unwrap();
                     c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -88,22 +90,28 @@ fn echo_on_all_threads(threads: usize, clients: usize) -> Vec<usize> {
                     c.read_exact(&mut got).unwrap();
                     assert_eq!(got, msg.as_bytes());
                 })
-            })
-            .collect();
-        for h in hs {
-            h.join().unwrap();
+        };
+        for from in (0..clients).step_by(WAVE) {
+            let wave: Vec<_> = (from..clients.min(from + WAVE)).map(one).collect();
+            for h in wave {
+                h.join().unwrap();
+            }
         }
     });
+    let client = Arc::new(client);
 
     let pt = per_thread.clone();
     let sv = served.clone();
+    let watch = client.clone();
     rt.run(move |ctx| {
         let shared = shared.clone();
         let pt = pt.clone();
         let sv = sv.clone();
+        let client = watch.clone();
         async move {
             let acc = shared.local(&ctx);
-            while sv.load(Ordering::Acquire) < clients {
+            // A failed client ends its thread: stop then too, and let the join report it.
+            while sv.load(Ordering::Acquire) < clients && !client.is_finished() {
                 let Ok(Ok((s, _))) = rt::timeout(Duration::from_millis(50), acc.accept()).await else {
                     continue;
                 };
@@ -120,7 +128,7 @@ fn echo_on_all_threads(threads: usize, clients: usize) -> Vec<usize> {
         }
     })
     .unwrap();
-    client.join().unwrap();
+    Arc::into_inner(client).expect("the runtime has stopped").join().unwrap();
     per_thread.iter().map(|c| c.load(Ordering::Relaxed)).collect()
 }
 

@@ -67,6 +67,8 @@ impl Default for HttpOptions {
     }
 }
 
+// Built once per config and kept in a small Vec: the size difference costs nothing here.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum RouteRt {
     Proxy {
         pool: Arc<Pool>,
@@ -80,8 +82,34 @@ pub(crate) enum RouteRt {
         /// What `balance: uri` / `header:<name>` hashes.
         hash_by: Option<HashBy>,
         health: Option<CheckParams>,
+        /// Connect retries to other servers after a refused connection (HAProxy `retries`).
+        retries: u32,
+        /// Cookie persistence (HAProxy `cookie`), when the route has it.
+        cookie: Option<Arc<crate::persist::CookieRt>>,
+        /// Which failures are retried (HAProxy `retry-on`).
+        retry_on: uniproxy_config::model::RetryOn,
+        /// `option redispatch`: `None` pins a cookie to its server; `Some` lets a retry leave it.
+        redispatch: Option<i32>,
+        /// `option persist`: a cookie's server gets the request even when it is down.
+        persist: bool,
+        /// `prefer_last_server`: a client connection goes back to the server it used last.
+        prefer_last_server: bool,
+        /// `pool_max_conn`: idle connections kept per server (`None`: this thread's default).
+        pool_max_conn: Option<u32>,
+        /// `pool_purge_delay`: how long an idle connection may wait (`None`: the default).
+        pool_purge_delay: Option<Duration>,
     },
     Redirect { to: String, code: u16 },
+}
+
+/// A route's compiled `use_server`, `force_persist` and `ignore_persist` rules. `None` as a
+/// condition means unconditional.
+#[derive(Default)]
+pub(crate) struct RoutePins {
+    /// (index of the server in the pool, condition), in config order.
+    pub(crate) use_server: Vec<(usize, Option<uniproxy_acl::cond::Condition>)>,
+    pub(crate) force_persist: Vec<uniproxy_acl::cond::Condition>,
+    pub(crate) ignore_persist: Vec<uniproxy_acl::cond::Condition>,
 }
 
 /// Everything immutable the HTTP proxy needs; built once per config, shared by threads.
@@ -90,12 +118,34 @@ pub(crate) struct SiteRules {
     pub acls: uniproxy_acl::cond::AclSet,
     pub req: uniproxy_rules::RuleSet,
     pub resp: uniproxy_rules::RuleSet,
+    /// `http-after-response`: after `resp`, on every response (the proxy's own too).
+    pub after: uniproxy_rules::RuleSet,
+}
+
+/// Compiles an `if ...` / `unless ...` condition against the site's ACLs. `Ok(None)` for no
+/// condition; `None` with an error recorded when the condition does not parse.
+fn compile_condition(
+    text: Option<&str>,
+    acls: &uniproxy_acl::cond::AclSet,
+    errors: &mut Vec<String>,
+) -> Option<Option<uniproxy_acl::cond::Condition>> {
+    match text {
+        None => Some(None),
+        Some(t) => match acls.condition(t) {
+            Ok(c) => Some(Some(c)),
+            Err(e) => {
+                errors.push(format!("условие \"{t}\": {}", e.message));
+                None
+            }
+        },
+    }
 }
 
 fn compile_rules(
     texts: &[uniproxy_config::model::RuleText],
     acls: &uniproxy_acl::cond::AclSet,
     phase: uniproxy_rules::Phase,
+    tarpit: Duration,
     errors: &mut Vec<String>,
 ) -> uniproxy_rules::RuleSet {
     let lines: Vec<(&str, uniproxy_rules::Pos)> = texts
@@ -103,10 +153,39 @@ fn compile_rules(
         .map(|t| (t.text.as_str(), uniproxy_rules::Pos { file: t.file.clone(), line: t.line as u32 }))
         .collect();
     match uniproxy_rules::RuleSet::parse(&lines, acls, phase) {
-        Ok(r) => r,
+        Ok(r) => r.with_tarpit_delay(tarpit),
         Err(es) => {
             errors.extend(es.iter().map(|e| format!("{}: {}", e.pos, e.message)));
             uniproxy_rules::RuleSet::parse(&[], acls, phase).expect("empty rule set")
+        }
+    }
+}
+
+/// Rule sets of a route with the route's own `timeout tarpit`.
+fn route_tarpit(route: &uniproxy_config::model::Route) -> Duration {
+    match &route.action {
+        uniproxy_config::model::Action::Proxy(p) => p.timeouts.tarpit,
+        _ => uniproxy_config::model::Timeouts::DEFAULT_TARPIT,
+    }
+}
+
+/// The length of each capture slot, by slot number.
+fn slot_lens(specs: &[uniproxy_config::model::CaptureSpec]) -> Vec<usize> {
+    specs.iter().map(|s| s.len).collect()
+}
+
+/// Every `capture ... id <n>` of `set` names a declared slot in `specs`.
+fn check_capture_ids(
+    host: &str,
+    set: &uniproxy_rules::RuleSet,
+    specs: &[uniproxy_config::model::CaptureSpec],
+    errors: &mut Vec<String>,
+) {
+    for id in set.capture_ids() {
+        if !matches!(specs.get(id), Some(spec) if spec.header.is_none()) {
+            errors.push(format!(
+                "site {host}: capture id {id} is not a declared capture slot (add `len` without `header` to captures)"
+            ));
         }
     }
 }
@@ -195,30 +274,35 @@ fn check_userlist_refs(
 
 /// The request part a hash balance uses.
 pub(crate) enum HashBy {
-    /// The path, without the query (HAProxy `balance uri`).
-    Uri,
+    /// The path (`balance uri`, with its `len`, `depth`, `whole`, `path-only` options).
+    Uri(uniproxy_config::model::UriOpts),
     /// The first value of this header, lowercase name (HAProxy `balance hdr(<name>)`).
     Header(String),
+    /// The domain of the header's value (`hdr(<name>) use_domain_only`).
+    HeaderDomain(String),
+    /// The value of a query parameter (`url_param:<name>`).
+    UrlParam(String),
 }
 
 impl HashBy {
-    /// The key for a request; `None` (header absent) falls back to round-robin.
+    /// The key for a request; `None` (header or parameter absent) falls back to round-robin.
     pub(crate) fn key(&self, target: &[u8], headers: &[uniproxy_h1::Header<'_>]) -> Option<u64> {
-        use uniproxy_core::hashing::{HashFunc, gen_hash};
+        use uniproxy_core::hashing::{HashFunc, gen_hash, hdr_key, uri_key, url_param_key};
+        let header = |name: &str| headers.iter().find(|h| h.name.eq_ignore_ascii_case(name.as_bytes())).map(|h| h.value);
         let bytes: &[u8] = match self {
-            HashBy::Uri => {
-                // origin-form path; absolute-form targets hash their path too.
-                let origin = match target.windows(3).position(|w| w == b"://") {
-                    Some(i) => target[i + 3..].iter().position(|&b| b == b'/').map_or(&b"/"[..], |j| &target[i + 3 + j..]),
-                    None => target,
-                };
-                origin.split(|&b| b == b'?').next().unwrap_or(origin)
-            }
-            HashBy::Header(name) => headers.iter().find(|h| h.name.eq_ignore_ascii_case(name.as_bytes()))?.value,
+            HashBy::Uri(o) => uri_key(target, o.whole, o.len, o.depth, o.path_only),
+            HashBy::Header(name) => header(name)?,
+            HashBy::HeaderDomain(name) => hdr_key(header(name)?, true)?,
+            HashBy::UrlParam(name) => url_param_key(query_of(target), name.as_bytes())?,
         };
         // Deterministic (not keyed): every proxy of a cluster sends a URI to the same server.
         Some(u64::from(gen_hash(HashFunc::Wt6, true, bytes)))
     }
+}
+
+/// The query string of a request target (after the first `?`), empty when there is none.
+fn query_of(target: &[u8]) -> &[u8] {
+    target.iter().position(|&b| b == b'?').map_or(&b""[..], |i| &target[i + 1..])
 }
 
 fn policy_of(c: &uniproxy_config::model::Compress) -> uniproxy_compress::Policy {
@@ -302,6 +386,14 @@ pub struct HttpService {
     pub warnings: Vec<String>,
     /// Per route: (`http_request`, `http_response`) rules.
     pub(crate) route_rules: Vec<(uniproxy_rules::RuleSet, uniproxy_rules::RuleSet)>,
+    /// Per route: `use_server`, `force_persist` and `ignore_persist` (see `RoutePins`).
+    pub(crate) route_pins: Vec<RoutePins>,
+    /// The error pages the proxy generates itself (per site, over the built-ins).
+    pub(crate) errors: crate::errors::ErrorStore,
+    /// Per site: options, unique id and captures.
+    pub(crate) site_ext: Vec<crate::site_opts::SiteExt>,
+    /// Per route: `http-after-response` rules.
+    pub(crate) route_after: Vec<uniproxy_rules::RuleSet>,
 }
 
 impl HttpService {
@@ -335,15 +427,28 @@ impl HttpService {
                                 max_connections: b.max_connections,
                                 tls: tls_builder.server(b, &p.backend_tls, addr)?,
                                 slowstart: b.slowstart,
+                                // A server without `cookie:` gets an id derived from its address.
+                                minconn: b.minconn,
+                                cookie: p.cookie.as_ref().map(|ck| {
+                                    b.cookie.clone().unwrap_or_else(|| {
+                                        uniproxy_core::cookie::default_id(addr, ck.dynamic_cookie_key.as_deref().map(str::as_bytes))
+                                    })
+                                }),
                             })
                         })
                         .collect::<Result<Vec<_>, String>>()?;
                     RouteRt::Proxy {
-                        pool: Pool::with_limits(servers, algo),
+                        pool: Pool::with_options(
+                            servers,
+                            algo,
+                            uniproxy_core::lb::PoolOptions { allbackups: p.allbackups, fullconn: p.fullconn },
+                        ),
                         queue: p.timeouts.queue,
                         hash_by: match &p.balance {
-                            uniproxy_config::model::Balance::Uri => Some(HashBy::Uri),
+                            uniproxy_config::model::Balance::Uri(o) => Some(HashBy::Uri(o.clone())),
                             uniproxy_config::model::Balance::Header(h) => Some(HashBy::Header(h.to_ascii_lowercase())),
+                            uniproxy_config::model::Balance::HeaderDomain(h) => Some(HashBy::HeaderDomain(h.to_ascii_lowercase())),
+                            uniproxy_config::model::Balance::UrlParam(p) => Some(HashBy::UrlParam(p.clone())),
                             _ => None,
                         },
                         compress: router.site_config(router.site_of(id)).compress.as_ref().map(|c| Arc::new(policy_of(c))),
@@ -351,6 +456,14 @@ impl HttpService {
                         request: p.timeouts.request,
                         idle: p.timeouts.idle,
                         health: p.health.enabled.then(|| CheckParams::from(&p.health)),
+                        retries: p.retries,
+                        cookie: p.cookie.as_ref().map(|ck| Arc::new(crate::persist::CookieRt::new(ck))),
+                        retry_on: p.retry_on.clone(),
+                        redispatch: p.redispatch,
+                        persist: p.persist,
+                        prefer_last_server: p.prefer_last_server,
+                        pool_max_conn: p.pool_max_conn,
+                        pool_purge_delay: p.pool_purge_delay,
                     }
                 }
             });
@@ -419,17 +532,57 @@ impl HttpService {
                     errors.push(format!("{}:{}: acl {}: {}", a.body.file, a.body.line, a.name, e.message));
                 }
             }
-            let req = compile_rules(&site.http_request, &acls, Phase::Request, &mut errors);
-            let resp = compile_rules(&site.http_response, &acls, Phase::Response, &mut errors);
-            site_rules.push(SiteRules { acls, req, resp });
+            let tarpit = site.tarpit;
+            let req_lens = slot_lens(&site.captures.request);
+            let resp_lens = slot_lens(&site.captures.response);
+            let req = compile_rules(&site.http_request, &acls, Phase::Request, tarpit, &mut errors).with_capture_lens(&req_lens);
+            let resp = compile_rules(&site.http_response, &acls, Phase::Response, tarpit, &mut errors).with_capture_lens(&resp_lens);
+            let after = compile_rules(&site.http_after_response, &acls, Phase::AfterResponse, tarpit, &mut errors)
+                .with_capture_lens(&resp_lens);
+            site_rules.push(SiteRules { acls, req, resp, after });
         }
         let mut route_rules = Vec::with_capacity(router.route_count());
+        let mut route_after = Vec::with_capacity(router.route_count());
         for id in router.route_ids() {
             let r = router.route_config(id);
             let acls = &site_rules[router.site_of(id).index()].acls;
-            let req = compile_rules(&r.http_request, acls, Phase::Request, &mut errors);
-            let resp = compile_rules(&r.http_response, acls, Phase::Response, &mut errors);
+            let tarpit = route_tarpit(r);
+            let site_cfg = &config.sites[router.site_of(id).index()];
+            let req_lens = slot_lens(&site_cfg.captures.request);
+            let resp_lens = slot_lens(&site_cfg.captures.response);
+            let req = compile_rules(&r.http_request, acls, Phase::Request, tarpit, &mut errors).with_capture_lens(&req_lens);
+            let resp = compile_rules(&r.http_response, acls, Phase::Response, tarpit, &mut errors).with_capture_lens(&resp_lens);
+            route_after.push(
+                compile_rules(&r.http_after_response, acls, Phase::AfterResponse, tarpit, &mut errors)
+                    .with_capture_lens(&resp_lens),
+            );
             route_rules.push((req, resp));
+        }
+        let mut route_pins = Vec::with_capacity(router.route_count());
+        for id in router.route_ids() {
+            let r = router.route_config(id);
+            let acls = &site_rules[router.site_of(id).index()].acls;
+            let mut pins = RoutePins::default();
+            if let uniproxy_config::model::Action::Proxy(p) = &r.action {
+                for u in &p.use_server {
+                    let Some(idx) = p.backends.iter().position(|b| b.name.as_deref() == Some(u.server.as_str())) else {
+                        errors.push(format!("use_server: нет бэкенда \"{}\"", u.server));
+                        continue;
+                    };
+                    match compile_condition(u.cond.as_deref(), acls, &mut errors) {
+                        Some(c) => pins.use_server.push((idx, c)),
+                        None if u.cond.is_none() => pins.use_server.push((idx, None)),
+                        None => {}
+                    }
+                }
+                for c in p.force_persist.iter().flat_map(|t| compile_condition(Some(t), acls, &mut errors).flatten()) {
+                    pins.force_persist.push(c);
+                }
+                for c in p.ignore_persist.iter().flat_map(|t| compile_condition(Some(t), acls, &mut errors).flatten()) {
+                    pins.ignore_persist.push(c);
+                }
+            }
+            route_pins.push(pins);
         }
         let site_caches: Vec<Option<uniproxy_cache::CacheConfig>> = config
             .sites
@@ -451,10 +604,60 @@ impl HttpService {
                 errors.push(format!("site {}: cache: {e}", site.host));
             }
         }
+        // `capture <expr> id <n>` must name a declared slot (`captures` without a header).
+        for (site, sr) in config.sites.iter().zip(&site_rules) {
+            check_capture_ids(&site.host, &sr.req, &site.captures.request, &mut errors);
+            check_capture_ids(&site.host, &sr.resp, &site.captures.response, &mut errors);
+            check_capture_ids(&site.host, &sr.after, &site.captures.response, &mut errors);
+        }
+        for id in router.route_ids() {
+            let site = &config.sites[router.site_of(id).index()];
+            let (req, resp) = &route_rules[id.index()];
+            check_capture_ids(&site.host, req, &site.captures.request, &mut errors);
+            check_capture_ids(&site.host, resp, &site.captures.response, &mut errors);
+            check_capture_ids(&site.host, &route_after[id.index()], &site.captures.response, &mut errors);
+        }
+        let mut site_ext = Vec::with_capacity(config.sites.len());
+        for (site, rules) in config.sites.iter().zip(&site_rules) {
+            let unique_id = match &site.unique_id {
+                Some(u) => match uniproxy_rules::LogFmt::compile(&u.format, &rules.acls, false) {
+                    Ok(fmt) => Some(crate::site_opts::UniqueIdRt { fmt, header: u.header.clone() }),
+                    Err(e) => {
+                        errors.push(format!("site {}: unique_id format: {e}", site.host));
+                        None
+                    }
+                },
+                None => None,
+            };
+            site_ext.push(crate::site_opts::SiteExt {
+                options: site.options.clone(),
+                unique_id,
+                captures: site.captures.clone(),
+            });
+        }
+        let mut rule_pages = Vec::new();
+        for sr in &site_rules {
+            rule_pages.extend(sr.req.error_pages());
+            rule_pages.extend(sr.resp.error_pages());
+        }
+        for (req, resp) in &route_rules {
+            rule_pages.extend(req.error_pages());
+            rule_pages.extend(resp.error_pages());
+        }
+        let error_store = match crate::errors::ErrorStore::build(config, opts.config_dir.as_deref(), &rule_pages) {
+            Ok(store) => store,
+            Err(es) => {
+                errors.extend(es);
+                crate::errors::ErrorStore::default()
+            }
+        };
         if !errors.is_empty() {
             return Err(errors.join("\n"));
         }
         Ok(HttpService {
+            route_after,
+            errors: error_store,
+            site_ext,
             site_hosts,
             stats,
             ids,
@@ -474,6 +677,7 @@ impl HttpService {
                     let text = match text.as_str() {
                         "httplog" => uniproxy_rules::logfmt::builtin::HTTPLOG,
                         "clf" => uniproxy_rules::logfmt::builtin::HTTPLOG_CLF,
+                        "httpslog" => uniproxy_rules::logfmt::builtin::HTTPSLOG,
                         t => t,
                     };
                     let acls = uniproxy_acl::cond::AclSet::new();
@@ -492,6 +696,7 @@ impl HttpService {
             stick_tables,
             warnings,
             route_rules,
+            route_pins,
         })
     }
 

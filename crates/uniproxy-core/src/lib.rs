@@ -2,10 +2,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod agent;
+pub mod cookie;
 pub mod hashing;
 pub mod health;
 pub mod lb;
+pub mod passive;
 pub mod pipe;
+pub mod proxy_accept;
 pub mod proxy_protocol;
 pub mod tcp;
 pub mod tcp_rules;

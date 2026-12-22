@@ -309,7 +309,7 @@ fn balance_table() {
         ("least-conn", Ok(Balance::LeastConn)),
         ("random", Ok(Balance::Random)),
         ("source", Ok(Balance::Source)),
-        ("uri", Ok(Balance::Uri)),
+        ("uri", Ok(Balance::Uri(UriOpts::default()))),
         ("first", Ok(Balance::First)),
         ("header:X-Id", Ok(Balance::Header("x-id".into()))),
         ("header:", Err(e("неверное имя заголовка \"\"", None))),
@@ -318,7 +318,7 @@ fn balance_table() {
             Err(e(
                 "неизвестный алгоритм балансировки \"hash\"",
                 Some(
-                    "допустимо: round-robin, least-conn, random, source, uri, header:<имя>, first",
+                    "допустимо: round-robin, least-conn, random [draws N], source, uri [len N] [depth N] [whole] [path-only], url_param:<имя>, header:<имя> или hdr(<имя>) [use_domain_only], first",
                 ),
             )),
         ),

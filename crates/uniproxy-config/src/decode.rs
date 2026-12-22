@@ -18,7 +18,11 @@ use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 use crate::value::{self, ValueError};
 
-const ROOT_KEYS: &[&str] = &["listen", "tls", "log", "limits", "sites", "tcp", "userlists", "run", "api", "stick_tables"];
+mod listen_opts;
+use listen_opts::{ListenSockets, Role, decode_listener, decode_server};
+
+const ROOT_KEYS: &[&str] =
+    &["listen", "tls", "log", "limits", "sites", "tcp", "userlists", "run", "api", "stick_tables", "http_errors"];
 const STICK_KEYS: &[&str] = &["type", "len", "size", "expire", "store"];
 const API_KEYS: &[&str] = &["token"];
 const RUN_KEYS: &[&str] = &["user", "group", "chroot", "pidfile", "hard_stop_after", "cpu_map"];
@@ -30,21 +34,63 @@ const LIMITS_KEYS: &[&str] = &["max_header", "max_body", "max_connections", "max
 const COMPRESS_KEYS: &[&str] = &["algorithms", "types", "min_size", "level"];
 const CACHE_KEYS: &[&str] = &["size", "max_object", "max_age", "vary"];
 const SITE_KEYS: &[&str] = &[
-    "to", "balance", "health", "timeouts", "backend_tls", "routes", "tls", "rate_limit", "http", "response_headers", "acls",
-    "http_request", "http_response", "compress", "cache", "client_auth",
+    "to", "balance", "health", "timeouts", "backend_tls", "routes", "tls", "rate_limit", "http", "response_headers", "acls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay",
+    "http_request", "http_response", "http_after_response", "compress", "cache", "client_auth", "errorfiles", "errors",
+    "unique_id", "captures", "options",
 ];
 const CLIENT_AUTH_KEYS: &[&str] = &["ca", "verify"];
 const ROUTE_KEYS: &[&str] = &[
-    "path", "methods", "header", "query", "to", "redirect", "balance", "health", "timeouts", "backend_tls",
-    "headers", "response_headers", "http_request", "http_response",
+    "path", "methods", "header", "query", "to", "redirect", "balance", "health", "timeouts", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay",
+    "headers", "response_headers", "http_request", "http_response", "http_after_response",
 ];
 const HEADER_RULE_KEYS: &[&str] = &["set", "remove"];
 const REDIRECT_KEYS: &[&str] = &["to", "code"];
-const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "slowstart"];
+const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "slowstart", "cookie", "name", "minconn"];
+const COOKIE_KEYS: &[&str] = &[
+    "name", "mode", "preserve", "indirect", "nocache", "httponly", "secure", "domain", "maxidle", "maxlife", "dynamic", "dynamic_cookie_key",
+];
 const BACKEND_TLS_KEYS: &[&str] = &["verify", "ca", "sni"];
-const HTTP_HEALTH_KEYS: &[&str] = &["path", "every", "timeout", "rise", "fall"];
-const TCP_HEALTH_KEYS: &[&str] = &["every", "timeout", "rise", "fall"];
-const HTTP_TIMEOUT_KEYS: &[&str] = &["connect", "request", "idle", "queue"];
+const HTTP_HEALTH_KEYS: &[&str] = &[
+    "path",
+    "every",
+    "timeout",
+    "rise",
+    "fall",
+    "fastinter",
+    "downinter",
+    "init_state",
+    "log_checks",
+    "type",
+    "expect",
+    "disable_on_404",
+    "tcp",
+    "agent",
+    "method",
+    "host",
+    "headers",
+    "sni",
+    "observe",
+    "error_limit",
+    "on_error",
+];
+const TCP_HEALTH_KEYS: &[&str] = &[
+    "every",
+    "timeout",
+    "rise",
+    "fall",
+    "fastinter",
+    "downinter",
+    "init_state",
+    "log_checks",
+    "type",
+    "tcp",
+    "agent",
+    "sni",
+    "observe",
+    "error_limit",
+    "on_error",
+];
+const HTTP_TIMEOUT_KEYS: &[&str] = &["connect", "request", "idle", "queue", "tarpit"];
 const TCP_TIMEOUT_KEYS: &[&str] = &["connect", "idle", "queue"];
 const TCP_KEYS: &[&str] = &[
     "listen",
@@ -59,6 +105,10 @@ const TCP_KEYS: &[&str] = &[
     "send_proxy",
     "max_connections",
     "retries",
+    "server_keepalive",
+    "server_nolinger",
+    "source",
+    "server_tfo",
 ];
 const MANUAL_TLS_KEYS: &[&str] = &["cert", "key"];
 
@@ -314,30 +364,15 @@ fn listeners_conflict(a: &Address, b: &Address) -> bool {
 }
 
 fn default_http_health() -> HealthCheck {
-    HealthCheck {
-        enabled: true,
-        path: Some("/".into()),
-        every: Duration::from_secs(5),
-        timeout: Duration::from_secs(2),
-        rise: 2,
-        fall: 3,
-    }
+    HealthCheck::default()
 }
 
 fn default_tcp_health() -> HealthCheck {
-    HealthCheck {
-        path: None,
-        ..default_http_health()
-    }
+    HealthCheck::tcp()
 }
 
 fn default_timeouts() -> Timeouts {
-    Timeouts {
-        connect: Duration::from_secs(5),
-        request: Duration::from_secs(30),
-        idle: Duration::from_secs(60),
-        queue: Duration::from_secs(5),
-    }
+    Timeouts::default()
 }
 
 fn default_tcp_timeouts() -> TcpTimeouts {
@@ -377,9 +412,9 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     let entries = fields(d, root, ROOT_KEYS)?;
 
     let listen_pos = get(entries, "listen").map_or(root.pos, |e| e.value.pos);
-    let (http, https, admin) = match get(entries, "listen") {
+    let (http, https, admin, sockets) = match get(entries, "listen") {
         Some(e) => decode_listen(d, &e.value),
-        None => (Some(default_http()), Some(default_https()), None),
+        None => (Some(default_http()), Some(default_https()), None, ListenSockets::default()),
     };
 
     let tls = match get(entries, "tls") {
@@ -475,13 +510,28 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         );
     }
 
+    let http_errors = match get(entries, "http_errors") {
+        Some(e) => decode_http_errors(d, &e.value),
+        None => Vec::new(),
+    };
+    for site in sites.iter() {
+        if let Some(name) = &site.errorfiles
+            && !http_errors.iter().any(|s| &s.name == name)
+        {
+            d.err(root.pos, format!("сайт \"{}\": секция http_errors \"{name}\" не объявлена", site.host), None);
+        }
+    }
     let (tls, log, limits) = (tls?, log?, limits?);
     let (http, https) = (http?, https?);
     Some(Config {
+        http_errors,
         listen: Listen {
             http: http.addr,
             https: https.addr,
             admin: admin.map(|a| a.addr),
+            http_opts: sockets.http,
+            https_opts: sockets.https,
+            admin_opts: sockets.admin,
         },
         tls,
         log,
@@ -720,30 +770,33 @@ fn check_listener_conflicts(listeners: &[(Listener, Pos)], d: &mut Diags) {
 
 /// Адреса `listen.http`, `listen.https` и `listen.admin`. Каждый может не разобраться
 /// (`None`); `admin` ещё и `None`, если не задан (эндпоинт выключен).
-fn decode_listen(d: &mut Diags, node: &Node) -> (Option<Listener>, Option<Listener>, Option<Listener>) {
+fn decode_listen(
+    d: &mut Diags,
+    node: &Node,
+) -> (Option<Listener>, Option<Listener>, Option<Listener>, ListenSockets) {
     let Some(entries) = fields(d, node, LISTEN_KEYS) else {
-        return (None, None, None);
+        return (None, None, None, ListenSockets::default());
     };
-    let admin = get(entries, "admin").and_then(|e| {
-        decode_listen_addr(d, &e.value).map(|addr| Listener { addr, pos: Some(e.value.pos), default_label: None })
-    });
+    let mut sockets = ListenSockets::default();
+    let mut one = |d: &mut Diags, e: &Entry, role: Role| -> Option<Listener> {
+        let (addr, opts) = decode_listener(d, &e.value, role)?;
+        match (role, e.key.as_str()) {
+            (Role::Web, "https") => sockets.https = opts,
+            (Role::Web, _) => sockets.http = opts,
+            _ => sockets.admin = opts,
+        }
+        Some(Listener { addr, pos: Some(e.value.pos), default_label: None })
+    };
+    let admin = get(entries, "admin").and_then(|e| one(d, e, Role::Admin));
     let http = match get(entries, "http") {
-        Some(e) => decode_listen_addr(d, &e.value).map(|addr| Listener {
-            addr,
-            pos: Some(e.value.pos),
-            default_label: None,
-        }),
+        Some(e) => one(d, e, Role::Web),
         None => Some(default_http()),
     };
     let https = match get(entries, "https") {
-        Some(e) => decode_listen_addr(d, &e.value).map(|addr| Listener {
-            addr,
-            pos: Some(e.value.pos),
-            default_label: None,
-        }),
+        Some(e) => one(d, e, Role::Web),
         None => Some(default_https()),
     };
-    (http, https, admin)
+    (http, https, admin, sockets)
 }
 
 fn decode_listen_addr(d: &mut Diags, node: &Node) -> Option<Address> {
@@ -802,12 +855,13 @@ fn decode_log(d: &mut Diags, node: &Node) -> Option<LogConfig> {
             Some("json") => Some(LogFormat::Json),
             Some("httplog") => Some(LogFormat::Haproxy("httplog".into())),
             Some("clf") => Some(LogFormat::Haproxy("clf".into())),
+            Some("httpslog") => Some(LogFormat::Haproxy("httpslog".into())),
             Some(custom) if custom.contains('%') => Some(LogFormat::Haproxy(custom.to_string())),
             Some(other) => {
                 d.err(
                     e.value.pos,
                     format!("недопустимое значение \"{other}\""),
-                    Some("допустимо: default, json, httplog, clf или строка log-format HAProxy с %-псевдонимами".into()),
+                    Some("допустимо: default, json, httplog, httpslog, clf или строка log-format HAProxy с %-псевдонимами".into()),
                 );
                 None
             }
@@ -967,6 +1021,15 @@ fn decode_sites(d: &mut Diags, node: &Node) -> Vec<Site> {
     sites
 }
 
+/// `timeouts: { tarpit }` of a site with `routes`: the only timeout a site has of its own.
+fn decode_site_timeouts(d: &mut Diags, node: &Node) -> Option<Duration> {
+    let entries = fields(d, node, &["tarpit"])?;
+    match get(entries, "tarpit") {
+        Some(e) => typed(d, &e.value, value::parse_duration),
+        None => Some(Timeouts::DEFAULT_TARPIT),
+    }
+}
+
 fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option<Site> {
     let entries = fields(d, node, SITE_KEYS)?;
     let to = get(entries, "to");
@@ -981,7 +1044,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option
         _ => {}
     }
     if routes_entry.is_some() {
-        for key in ["balance", "health", "timeouts", "backend_tls"] {
+        for key in ["balance", "health", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay"] {
             if let Some(e) = get(entries, key) {
                 d.err(e.key_pos, format!("ключ \"{key}\" задаётся в маршруте, когда у сайта есть routes"), None);
             }
@@ -1016,6 +1079,10 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option
         Some(e) => decode_rule_list(d, &e.value),
         None => Some(Vec::new()),
     };
+    let site_after = match get(entries, "http_after_response") {
+        Some(e) => decode_rule_list(d, &e.value),
+        None => Some(Vec::new()),
+    };
     let routes = match (to, routes_entry) {
         // Shorthand: `to` (with `balance`, `health`, `timeouts`) is one route for every path.
         (Some(t), None) => decode_proxy(d, entries, t).map(|action| {
@@ -1031,6 +1098,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option
                 response_headers: HeaderRules::default(),
                 http_request: Vec::new(),
                 http_response: Vec::new(),
+                http_after_response: Vec::new(),
             }]
         }),
         (None, Some(r)) => decode_routes(d, &r.value),
@@ -1048,7 +1116,56 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option
         Some(e) => decode_client_auth(d, &e.value).map(Some),
         None => Some(None),
     };
+    let errorfiles = match get(entries, "errorfiles") {
+        Some(e) => match text(d, &e.value) {
+            Some(t) if valid_ident(t) => Some(Some(t.to_string())),
+            Some(t) => {
+                d.err(e.value.pos, format!("неверное имя секции \"{t}\""), None);
+                None
+            }
+            None => None,
+        },
+        None => Some(None),
+    };
+    let errors = match get(entries, "errors") {
+        Some(e) => decode_error_entries(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let unique_id = match get(entries, "unique_id") {
+        Some(e) => decode_unique_id(d, &e.value).map(Some),
+        None => Some(None),
+    };
+    let captures = match get(entries, "captures") {
+        Some(e) => decode_captures(d, &e.value),
+        None => Some(Captures::default()),
+    };
+    let options = match get(entries, "options") {
+        Some(e) => decode_site_options(d, &e.value),
+        None => Some(SiteOptions::default()),
+    };
+    // `timeouts.tarpit` of the site's own rules. Shorthand (`to`): the one route's value, which
+    // the route's rules use too. With `routes`: the site's `timeouts` block (tarpit only).
+    let site_tarpit = match (to, routes_entry) {
+        (Some(_), _) => routes
+            .as_ref()
+            .and_then(|r| r.first())
+            .and_then(|r| match &r.action {
+                Action::Proxy(p) => Some(p.timeouts.tarpit),
+                _ => None,
+            })
+            .unwrap_or(Timeouts::DEFAULT_TARPIT),
+        _ => match get(entries, "timeouts") {
+            Some(e) => decode_site_timeouts(d, &e.value).unwrap_or(Timeouts::DEFAULT_TARPIT),
+            None => Timeouts::DEFAULT_TARPIT,
+        },
+    };
     Some(Site {
+        tarpit: site_tarpit,
+        errorfiles: errorfiles?,
+        errors: errors?,
+        unique_id: unique_id?,
+        captures: captures?,
+        options: options?,
         compress: compress?,
         cache: cache?,
         client_auth: client_auth?,
@@ -1061,6 +1178,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option
         acls: acls?,
         http_request: site_req?,
         http_response: site_resp?,
+        http_after_response: site_after?,
     })
 }
 
@@ -1325,7 +1443,7 @@ fn decode_route(d: &mut Diags, node: &Node) -> Option<(Route, Pos)> {
 
     let action = match redirect {
         Some(r) => {
-            for key in ["balance", "health", "timeouts", "headers", "backend_tls"] {
+            for key in ["balance", "health", "timeouts", "headers", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay"] {
                 if let Some(e) = get(entries, key) {
                     d.err(
                         e.key_pos,
@@ -1355,6 +1473,10 @@ fn decode_route(d: &mut Diags, node: &Node) -> Option<(Route, Pos)> {
         Some(e) => decode_rule_list(d, &e.value),
         None => Some(Vec::new()),
     };
+    let route_after = match get(entries, "http_after_response") {
+        Some(e) => decode_rule_list(d, &e.value),
+        None => Some(Vec::new()),
+    };
 
     Some((
         Route {
@@ -1369,6 +1491,7 @@ fn decode_route(d: &mut Diags, node: &Node) -> Option<(Route, Pos)> {
             response_headers: response_rules?,
             http_request: route_req?,
             http_response: route_resp?,
+            http_after_response: route_after?,
         },
         pos,
     ))
@@ -1392,13 +1515,422 @@ fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry) -> Option<Action> 
         Some(e) => decode_backend_tls(d, &e.value),
         None => Some(BackendTls::default()),
     };
+    let cookie = match get(entries, "cookie") {
+        Some(e) => decode_cookie(d, &e.value).map(Some),
+        None => Some(None),
+    };
+    let retries = match get(entries, "retries") {
+        Some(e) => plain_typed(d, &e.value, "ожидалось целое число", value::parse_retries),
+        None => Some(3),
+    };
+    let retry_on = match get(entries, "retry_on") {
+        Some(e) => decode_retry_on(d, &e.value),
+        None => Some(RetryOn::default()),
+    };
+    let redispatch = match get(entries, "redispatch") {
+        Some(e) => decode_redispatch(d, &e.value),
+        None => Some(None),
+    };
+    let persist = match get(entries, "persist") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(false),
+    };
+    let use_server = match get(entries, "use_server") {
+        Some(e) => decode_use_server(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let force_persist = match get(entries, "force_persist") {
+        Some(e) => decode_conditions(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let ignore_persist = match get(entries, "ignore_persist") {
+        Some(e) => decode_conditions(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let allbackups = match get(entries, "allbackups") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(false),
+    };
+    let prefer_last_server = match get(entries, "prefer_last_server") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(false),
+    };
+    let fullconn = match get(entries, "fullconn") {
+        Some(e) => typed(d, &e.value, value::parse_max_connections).map(Some),
+        None => Some(None),
+    };
+    let pool_max_conn = match get(entries, "pool_max_conn") {
+        Some(e) => decode_pool_max_conn(d, &e.value),
+        None => Some(None),
+    };
+    let pool_purge_delay = match get(entries, "pool_purge_delay") {
+        Some(e) => typed(d, &e.value, value::parse_duration).map(Some),
+        None => Some(None),
+    };
+    let backends = backends?;
+    let (use_server, force_persist, ignore_persist) = (use_server?, force_persist?, ignore_persist?);
+    let (allbackups, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay) =
+        (allbackups?, prefer_last_server?, fullconn?, pool_max_conn?, pool_purge_delay?);
+    if !check_minconn(d, &backends, fullconn, to.value.pos) {
+        return None;
+    }
+    if !check_server_names(d, &backends, &use_server, to.value.pos) {
+        return None;
+    }
     Some(Action::Proxy(Proxy {
-        backends: backends?,
+        backends,
+        allbackups,
+        prefer_last_server,
+        fullconn,
+        pool_max_conn,
+        pool_purge_delay,
+        use_server,
+        force_persist,
+        ignore_persist,
         balance: balance?,
         health: health?,
         timeouts: timeouts?,
         backend_tls: backend_tls?,
+        cookie: cookie?,
+        retries: retries?,
+        retry_on: retry_on?,
+        redispatch: redispatch?,
+        persist: persist?,
     }))
+}
+
+/// `cookie: { name, mode, indirect, nocache, httponly, secure, domain, maxidle, maxlife,
+/// dynamic, dynamic_cookie_key }`. Only `mode: insert` (the default) is implemented.
+fn decode_cookie(d: &mut Diags, node: &Node) -> Option<CookiePersist> {
+    let entries = fields(d, node, COOKIE_KEYS)?;
+    let mut ok = true;
+    let name = match get(entries, "name") {
+        Some(e) => match text(d, &e.value) {
+            Some(n) if cookie_token(n) => Some(n.to_string()),
+            Some(n) => {
+                d.err(e.value.pos, format!("неверное имя cookie \"{n}\""), Some("допустимы буквы, цифры, _, - и . до 64 символов".into()));
+                None
+            }
+            None => None,
+        },
+        None => {
+            d.err(node.pos, "у cookie нет ключа name", None);
+            None
+        }
+    };
+    let mut mode = CookieMode::Insert;
+    if let Some(e) = get(entries, "mode") {
+        match text(d, &e.value) {
+            Some("insert") => mode = CookieMode::Insert,
+            Some("rewrite") => mode = CookieMode::Rewrite,
+            Some("prefix") => mode = CookieMode::Prefix,
+            _ => {
+                d.err(e.value.pos, "неизвестный режим cookie, допустимо: insert, rewrite, prefix", None);
+                ok = false;
+            }
+        }
+    }
+    let mut flag = |key: &str| match get(entries, key) {
+        Some(e) => bool_value(d, &e.value).unwrap_or_else(|| {
+            ok = false;
+            false
+        }),
+        None => false,
+    };
+    let preserve = flag("preserve");
+    let indirect = flag("indirect");
+    let nocache = flag("nocache");
+    let httponly = flag("httponly");
+    let secure = flag("secure");
+    let dynamic = flag("dynamic");
+    let domain = match get(entries, "domain") {
+        Some(e) => match text(d, &e.value) {
+            Some(dom) if !dom.is_empty() && dom.len() <= 253 && dom.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') => {
+                Some(dom.to_ascii_lowercase())
+            }
+            Some(dom) => {
+                d.err(e.value.pos, format!("неверный домен cookie \"{dom}\""), None);
+                ok = false;
+                None
+            }
+            None => {
+                ok = false;
+                None
+            }
+        },
+        None => None,
+    };
+    let maxidle = match get(entries, "maxidle") {
+        Some(e) => match typed(d, &e.value, value::parse_duration) {
+            Some(v) => Some(v),
+            None => {
+                ok = false;
+                None
+            }
+        },
+        None => None,
+    };
+    let maxlife = match get(entries, "maxlife") {
+        Some(e) => match typed(d, &e.value, value::parse_duration) {
+            Some(v) => Some(v),
+            None => {
+                ok = false;
+                None
+            }
+        },
+        None => None,
+    };
+    let dynamic_cookie_key = match (dynamic, get(entries, "dynamic_cookie_key")) {
+        (true, Some(e)) => match text(d, &e.value) {
+            Some(k) => Some(k.to_string()),
+            None => {
+                ok = false;
+                None
+            }
+        },
+        (true, None) => {
+            d.err(node.pos, "dynamic: true требует dynamic_cookie_key", None);
+            ok = false;
+            None
+        }
+        (false, Some(e)) => {
+            d.err(e.key_pos, "dynamic_cookie_key имеет смысл только с dynamic: true", None);
+            ok = false;
+            None
+        }
+        (false, None) => None,
+    };
+    if !ok {
+        return None;
+    }
+    if preserve && mode != CookieMode::Insert {
+        d.err(node.pos, "preserve имеет смысл только с mode: insert", None);
+        return None;
+    }
+    Some(CookiePersist {
+        name: name?,
+        mode,
+        preserve,
+        indirect,
+        nocache,
+        httponly,
+        secure,
+        domain,
+        maxidle,
+        maxlife,
+        dynamic_cookie_key,
+    })
+}
+
+/// `use_server`: строки `имя`, `имя if <условие>`, `имя unless <условие>`.
+fn decode_use_server(d: &mut Diags, node: &Node) -> Option<Vec<UseServer>> {
+    let items: Vec<&Node> = match &node.kind {
+        Kind::Seq(items) => items.iter().collect(),
+        _ => vec![node],
+    };
+    let mut out = Vec::new();
+    let mut ok = true;
+    for item in items {
+        let t = text(d, item)?;
+        let mut parts = t.splitn(2, char::is_whitespace);
+        let server = parts.next().unwrap_or_default().to_string();
+        let rest = parts.next().map(str::trim).filter(|r| !r.is_empty());
+        if server.is_empty() {
+            d.err(item.pos, "use_server: не указан сервер", None);
+            ok = false;
+            continue;
+        }
+        let cond = match rest {
+            None => None,
+            Some(r) if r.starts_with("if ") || r.starts_with("unless ") => Some(r.to_string()),
+            Some(r) => {
+                d.err(item.pos, format!("use_server: после имени сервера ждали if или unless, а не \"{r}\""), None);
+                ok = false;
+                None
+            }
+        };
+        out.push(UseServer { server, cond });
+    }
+    ok.then_some(out)
+}
+
+/// `force_persist` / `ignore_persist`: каждая строка — `if <условие>` или `unless <условие>`.
+fn decode_conditions(d: &mut Diags, node: &Node) -> Option<Vec<String>> {
+    let items: Vec<&Node> = match &node.kind {
+        Kind::Seq(items) => items.iter().collect(),
+        _ => vec![node],
+    };
+    let mut out = Vec::new();
+    let mut ok = true;
+    for item in items {
+        let t = text(d, item)?.trim();
+        if t.starts_with("if ") || t.starts_with("unless ") {
+            out.push(t.to_string());
+        } else {
+            d.err(item.pos, format!("условие должно начинаться с if или unless: \"{t}\""), None);
+            ok = false;
+        }
+    }
+    ok.then_some(out)
+}
+
+/// `pool_max_conn`: `-1` — без лимита (`None`), `0` и больше — лимит.
+fn decode_pool_max_conn(d: &mut Diags, node: &Node) -> Option<Option<u32>> {
+    let t = text(d, node)?;
+    match t.parse::<i64>() {
+        Ok(-1) => Some(None),
+        Ok(n) if (0..=i64::from(u32::MAX)).contains(&n) => Some(Some(n as u32)),
+        _ => {
+            d.err(node.pos, format!("pool_max_conn: ожидалось -1 или целое число от 0, а не \"{t}\""), None);
+            None
+        }
+    }
+}
+
+/// `minconn` требует `max_connections` не меньше и `fullconn` у маршрута.
+fn check_minconn(d: &mut Diags, backends: &[Backend], fullconn: Option<u32>, pos: Pos) -> bool {
+    let mut ok = true;
+    for b in backends {
+        if let Some(min) = b.minconn {
+            match b.max_connections {
+                Some(max) if min <= max => {}
+                Some(max) => {
+                    d.err(pos, format!("minconn {min} больше max_connections {max}"), None);
+                    ok = false;
+                }
+                None => {
+                    d.err(pos, "minconn имеет смысл только с max_connections", None);
+                    ok = false;
+                }
+            }
+            if fullconn.is_none() {
+                d.err(pos, "minconn имеет смысл только с fullconn у маршрута", None);
+                ok = false;
+            }
+        }
+    }
+    ok
+}
+
+/// Backend names are unique in a route, and every `use_server` names one of them.
+fn check_server_names(d: &mut Diags, backends: &[Backend], use_server: &[UseServer], pos: Pos) -> bool {
+    let mut ok = true;
+    let mut seen: Vec<&str> = Vec::new();
+    for name in backends.iter().filter_map(|b| b.name.as_deref()) {
+        if seen.contains(&name) {
+            d.err(pos, format!("имя сервера \"{name}\" уже есть в этом маршруте"), None);
+            ok = false;
+        }
+        seen.push(name);
+    }
+    for u in use_server {
+        if !seen.contains(&u.server.as_str()) {
+            d.err(pos, format!("use_server: нет бэкенда с именем \"{}\"", u.server), Some("задайте name: у бэкенда в to".into()));
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// `retry_on`: список слов через пробел или YAML-список. `none` — без повторов вовсе.
+fn decode_retry_on(d: &mut Diags, node: &Node) -> Option<RetryOn> {
+    let mut words: Vec<String> = Vec::new();
+    match &node.kind {
+        Kind::Seq(items) => {
+            for item in items {
+                words.push(text(d, item)?.to_string());
+            }
+        }
+        _ => words.push(text(d, node)?.to_string()),
+    }
+    let tokens: Vec<String> = words.iter().flat_map(|w| w.split_whitespace().map(str::to_string)).collect();
+    if tokens.is_empty() {
+        d.err(node.pos, "retry-on пуст", None);
+        return None;
+    }
+    if tokens.iter().any(|t| t == "none") && tokens.len() > 1 {
+        d.err(node.pos, "none нельзя сочетать с другими значениями retry_on", None);
+        return None;
+    }
+    let mut r = RetryOn {
+        conn_failure: false,
+        empty_response: false,
+        junk_response: false,
+        response_timeout: false,
+        zero_rtt_rejected: false,
+        statuses: Vec::new(),
+    };
+    let mut ok = true;
+    for t in &tokens {
+        match t.as_str() {
+            "none" => {}
+            "conn-failure" => r.conn_failure = true,
+            "empty-response" => r.empty_response = true,
+            "junk-response" => r.junk_response = true,
+            "response-timeout" => r.response_timeout = true,
+            "0rtt-rejected" => r.zero_rtt_rejected = true,
+            "all-retryable-errors" => {
+                r.conn_failure = true;
+                r.empty_response = true;
+                r.junk_response = true;
+                r.response_timeout = true;
+                r.zero_rtt_rejected = true;
+            }
+            code => match code.parse::<u16>() {
+                Ok(c) if RETRY_STATUSES.contains(&c) => {
+                    if !r.statuses.contains(&c) {
+                        r.statuses.push(c);
+                    }
+                }
+                _ => {
+                    d.err(
+                        node.pos,
+                        format!("неизвестное значение retry_on \"{t}\""),
+                        Some("допустимо: none, conn-failure, empty-response, junk-response, response-timeout, 0rtt-rejected, all-retryable-errors или код 401, 403, 404, 408, 425, 429, 500, 501, 502, 503, 504".into()),
+                    );
+                    ok = false;
+                }
+            },
+        }
+    }
+    ok.then_some(r)
+}
+
+/// Коды статуса, на которых HAProxy повторяет (`retry-on <код>`).
+const RETRY_STATUSES: &[u16] = &[401, 403, 404, 408, 425, 429, 500, 501, 502, 503, 504];
+
+/// `redispatch: true | false | <целое>`. `true` — на последнем повторе (-1), целое — интервал,
+/// `0` и `false` — выключено.
+fn decode_redispatch(d: &mut Diags, node: &Node) -> Option<Option<i32>> {
+    let t = text(d, node)?;
+    match t {
+        "true" => Some(Some(-1)),
+        "false" => Some(None),
+        _ => match t.parse::<i32>() {
+            Ok(0) => Some(None),
+            Ok(n) => Some(Some(n)),
+            Err(_) => {
+                d.err(node.pos, format!("redispatch: ожидалось true, false или целое число, не \"{t}\""), None);
+                None
+            }
+        },
+    }
+}
+
+/// Значение cookie сервера: непустое, безопасное в заголовке `Set-Cookie` и в `Cookie`.
+fn server_cookie(d: &mut Diags, node: &Node) -> Option<String> {
+    let v = text(d, node)?;
+    if cookie_token(v) {
+        Some(v.to_string())
+    } else {
+        d.err(node.pos, format!("неверное значение cookie сервера \"{v}\""), Some("допустимы буквы, цифры, _, - и . до 64 символов".into()));
+        None
+    }
+}
+
+/// A cookie name or server value: 1 to 64 of ASCII letters, digits, `_`, `-` and `.`.
+fn cookie_token(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
 /// `backend_tls: { verify, ca, sni }`.
@@ -1751,14 +2283,7 @@ fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
             let (tls, rest) = backend_scheme(text);
             let addr = backend_addr(d, node, &rest)?;
             Some((
-                Backend {
-                    addr,
-                    weight: 1,
-                    backup: false,
-                    max_connections: None,
-                    tls,
-                    slowstart: None,
-                },
+                Backend { tls, ..Backend::new(addr) },
                 text.clone(),
             ))
         }
@@ -1795,6 +2320,18 @@ fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
                 Some(e) => typed(d, &e.value, value::parse_max_connections).map(Some),
                 None => Some(None),
             };
+            let cookie = match get(entries, "cookie") {
+                Some(e) => server_cookie(d, &e.value).map(Some),
+                None => Some(None),
+            };
+            let minconn = match get(entries, "minconn") {
+                Some(e) => typed(d, &e.value, value::parse_max_connections).map(Some),
+                None => Some(None),
+            };
+            let name_of = match get(entries, "name") {
+                Some(e) => server_cookie(d, &e.value).map(Some),
+                None => Some(None),
+            };
             Some((
                 Backend {
                     addr: addr?,
@@ -1803,6 +2340,9 @@ fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
                     max_connections: max_connections?,
                     tls: tls?,
                     slowstart: slowstart?,
+                    cookie: cookie?,
+                    name: name_of?,
+                    minconn: minconn?,
                 },
                 addr_text,
             ))
@@ -1897,6 +2437,7 @@ fn decode_health(d: &mut Diags, node: &Node, tcp: bool) -> Option<HealthCheck> {
             if let Some(e) = get(entries, "fall") {
                 hc.fall = count_at_least_one(d, &e.value, "fall").unwrap_or(hc.fall);
             }
+            decode_health_extra(d, entries, &mut hc, tcp);
             Some(hc)
         }
         Kind::Seq(_) => {
@@ -1939,6 +2480,373 @@ fn count_at_least_one(d: &mut Diags, node: &Node, name: &str) -> Option<u32> {
     }
 }
 
+/// Ключи проверки здоровья сверх every/timeout/rise/fall: тайминги, вид, правила, агент.
+/// Ошибки пишутся в `d`; при ошибке поле остаётся по умолчанию (конфиг всё равно не пройдёт).
+fn decode_health_extra(d: &mut Diags, entries: &[Entry], hc: &mut HealthCheck, tcp: bool) {
+    if let Some(e) = get(entries, "fastinter") {
+        hc.fastinter = typed(d, &e.value, value::parse_duration);
+    }
+    if let Some(e) = get(entries, "downinter") {
+        hc.downinter = typed(d, &e.value, value::parse_duration);
+    }
+    if let Some(e) = get(entries, "init_state") {
+        hc.init_state = decode_init_state(d, &e.value).unwrap_or(hc.init_state);
+    }
+    if let Some(e) = get(entries, "log_checks") {
+        hc.log_checks = bool_value(d, &e.value).unwrap_or(false);
+    }
+    match get(entries, "type") {
+        Some(e) => hc.kind = decode_check_kind(d, &e.value, tcp).unwrap_or(hc.kind),
+        // A `tcp:` sequence without `type` is a TCP check, not the route's HTTP default.
+        None if get(entries, "tcp").is_some() => hc.kind = CheckKind::Tcp,
+        None => {}
+    }
+    if let Some(e) = get(entries, "expect") {
+        hc.expect = decode_expect(d, &e.value).unwrap_or_default();
+    }
+    if let Some(e) = get(entries, "disable_on_404") {
+        hc.disable_on_404 = bool_value(d, &e.value).unwrap_or(false);
+    }
+    if let Some(e) = get(entries, "tcp") {
+        hc.tcp_steps = decode_tcp_steps(d, &e.value).unwrap_or_default();
+    }
+    if let Some(e) = get(entries, "agent") {
+        hc.agent = decode_agent(d, &e.value);
+    }
+    if let Some(m) = get(entries, "method").and_then(|e| decode_method(d, &e.value)) {
+        hc.method = m;
+    }
+    if let Some(e) = get(entries, "host") {
+        hc.host = text(d, &e.value).map(str::to_string);
+    }
+    if let Some(e) = get(entries, "headers") {
+        hc.headers = decode_check_headers(d, &e.value).unwrap_or_default();
+    }
+    if let Some(e) = get(entries, "sni") {
+        hc.sni = text(d, &e.value).map(str::to_string);
+    }
+    if let Some(e) = get(entries, "observe") {
+        hc.observe = decode_observe(d, &e.value, tcp).ok().flatten();
+    }
+    if let Some(e) = get(entries, "error_limit") {
+        hc.error_limit = count_at_least_one(d, &e.value, "error_limit").unwrap_or(hc.error_limit);
+    }
+    if let Some(e) = get(entries, "on_error") {
+        hc.on_error = decode_on_error(d, &e.value).unwrap_or(hc.on_error);
+    }
+}
+
+fn decode_method(d: &mut Diags, node: &Node) -> Option<String> {
+    let t = text(d, node)?;
+    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_uppercase()) {
+        d.err(node.pos, format!("недопустимый метод \"{t}\""), Some("например GET или HEAD".into()));
+        return None;
+    }
+    Some(t.to_string())
+}
+
+/// `headers: {имя: значение}` для запроса проверки.
+fn decode_check_headers(d: &mut Diags, node: &Node) -> Option<Vec<(String, String)>> {
+    let entries = block(d, node)?;
+    let mut out = Vec::new();
+    for e in entries {
+        let valid = !e.key.is_empty() && e.key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        if !valid {
+            d.err(e.key_pos, format!("недопустимое имя заголовка \"{}\"", e.key), None);
+            return None;
+        }
+        out.push((e.key.clone(), text(d, &e.value)?.to_string()));
+    }
+    Some(out)
+}
+
+/// `observe`: `layer4` или `layer7` (layer7 только у маршрута, где есть HTTP-ответы).
+fn decode_observe(d: &mut Diags, node: &Node, tcp: bool) -> Result<Option<ObserveMode>, ()> {
+    let Some(t) = plain(d, node, "ожидался режим observe") else { return Err(()) };
+    match t {
+        "layer4" => Ok(Some(ObserveMode::Layer4)),
+        "layer7" if !tcp => Ok(Some(ObserveMode::Layer7)),
+        "layer7" => {
+            d.err(node.pos, "observe layer7 задаётся только для маршрута", None);
+            Err(())
+        }
+        _ => {
+            d.err(node.pos, format!("недопустимый режим \"{t}\""), Some("допустимо: layer4, layer7".into()));
+            Err(())
+        }
+    }
+}
+
+fn decode_on_error(d: &mut Diags, node: &Node) -> Option<OnError> {
+    let t = plain(d, node, "ожидался режим on_error")?;
+    match t {
+        "fastinter" => Some(OnError::FastInter),
+        "fail-check" => Some(OnError::FailCheck),
+        "sudden-death" => Some(OnError::SuddenDeath),
+        "mark-down" => Some(OnError::MarkDown),
+        _ => {
+            d.err(
+                node.pos,
+                format!("недопустимый режим \"{t}\""),
+                Some("допустимо: fastinter, fail-check, sudden-death, mark-down".into()),
+            );
+            None
+        }
+    }
+}
+
+fn decode_init_state(d: &mut Diags, node: &Node) -> Option<InitState> {
+    let t = plain(d, node, "ожидалось состояние")?;
+    match t {
+        "up" => Some(InitState::Up),
+        "down" => Some(InitState::Down),
+        "fully-up" => Some(InitState::FullyUp),
+        "fully-down" => Some(InitState::FullyDown),
+        _ => {
+            d.err(
+                node.pos,
+                format!("недопустимое состояние \"{t}\""),
+                Some("допустимо: up, down, fully-up, fully-down".into()),
+            );
+            None
+        }
+    }
+}
+
+fn decode_check_kind(d: &mut Diags, node: &Node, tcp: bool) -> Option<CheckKind> {
+    let t = plain(d, node, "ожидался вид проверки")?;
+    match t {
+        "tcp" => Some(CheckKind::Tcp),
+        "redis" => Some(CheckKind::Redis),
+        "smtp" => Some(CheckKind::Smtp),
+        "http" if !tcp => Some(CheckKind::Http),
+        "http" => {
+            d.err(node.pos, "вид \"http\" задаётся только для маршрута", None);
+            None
+        }
+        "mysql" | "pgsql" | "ldap" | "ssl_hello" => {
+            d.err(
+                node.pos,
+                format!("вид \"{t}\" пока не поддерживается"),
+                Some("поддерживаются: tcp, http (маршрут), redis, smtp".into()),
+            );
+            None
+        }
+        _ => {
+            d.err(
+                node.pos,
+                format!("неизвестный вид проверки \"{t}\""),
+                Some("допустимо: tcp, http (маршрут), redis, smtp".into()),
+            );
+            None
+        }
+    }
+}
+
+/// `expect`: список правил. Каждое правило — блок с одним ключом; префикс `!` инвертирует.
+fn decode_expect(d: &mut Diags, node: &Node) -> Option<Vec<HttpRule>> {
+    let items = match &node.kind {
+        Kind::Seq(items) => items,
+        Kind::Invalid => return None,
+        _ => {
+            d.err(node.pos, LIST_MSG, None);
+            return None;
+        }
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(entries) = block(d, item) else { continue };
+        let [entry] = entries else {
+            d.err(
+                item.pos,
+                "правило expect задаётся одним ключом",
+                Some("например {status: \"200-399\"} или {\"!string\": \"down\"}".into()),
+            );
+            continue;
+        };
+        let (negate, key) = match entry.key.strip_prefix('!') {
+            Some(k) => (true, k),
+            None => (false, entry.key.as_str()),
+        };
+        let test = match key {
+            "status" => text(d, &entry.value).and_then(|t| match crate::health_parse::parse_status_list(t) {
+                Ok(v) => Some(HttpTest::Status(v)),
+                Err(m) => {
+                    d.err(entry.value.pos, m, None);
+                    None
+                }
+            }),
+            "rstatus" => regex_text(d, &entry.value).map(HttpTest::RStatus),
+            "string" => text(d, &entry.value).and_then(|t| {
+                if t.is_empty() {
+                    d.err(entry.value.pos, "пустая строка для string", None);
+                    return None;
+                }
+                Some(HttpTest::String(t.as_bytes().to_vec()))
+            }),
+            "rstring" => regex_text(d, &entry.value).map(HttpTest::RString),
+            "header" => decode_header_test(d, &entry.value),
+            _ => {
+                d.err(
+                    entry.key_pos,
+                    format!("неизвестное правило \"{key}\""),
+                    Some("допустимо: status, rstatus, string, rstring, header; префикс \"!\" инвертирует".into()),
+                );
+                None
+            }
+        };
+        if let Some(test) = test {
+            out.push(HttpRule { negate, test });
+        }
+    }
+    Some(out)
+}
+
+fn decode_header_test(d: &mut Diags, node: &Node) -> Option<HttpTest> {
+    let entries = fields(d, node, &["name", "value"])?;
+    let name = required(d, entries, node.pos, "name")?;
+    let name = text(d, name)?;
+    if name.is_empty() {
+        d.err(node.pos, "имя заголовка не может быть пустым", None);
+        return None;
+    }
+    let value = match get(entries, "value") {
+        Some(e) => Some(text(d, &e.value)?.to_string()),
+        None => None,
+    };
+    Some(HttpTest::Header { name: name.to_string(), value })
+}
+
+fn regex_text(d: &mut Diags, node: &Node) -> Option<String> {
+    let t = text(d, node)?;
+    match crate::health_parse::validate_regex(t) {
+        Ok(()) => Some(t.to_string()),
+        Err(m) => {
+            d.err(node.pos, m, None);
+            None
+        }
+    }
+}
+
+/// `tcp`: шаги `{send: ...}`, `{send_binary: hex}`, `{expect: {string|rstring|binary: ...}}`.
+fn decode_tcp_steps(d: &mut Diags, node: &Node) -> Option<Vec<TcpStep>> {
+    let items = match &node.kind {
+        Kind::Seq(items) => items,
+        Kind::Invalid => return None,
+        _ => {
+            d.err(node.pos, LIST_MSG, None);
+            return None;
+        }
+    };
+    if items.is_empty() {
+        d.err(node.pos, "список tcp пуст", None);
+        return None;
+    }
+    let mut out = Vec::new();
+    for item in items {
+        let entries = block(d, item)?;
+        let [entry] = entries else {
+            d.err(item.pos, "шаг tcp задаётся одним ключом", Some("send, send_binary или expect".into()));
+            return None;
+        };
+        let step = match entry.key.as_str() {
+            "send" => {
+                let t = text(d, &entry.value)?;
+                match crate::health_parse::parse_escaped(t) {
+                    Ok(b) => TcpStep::Send(b),
+                    Err(m) => {
+                        d.err(entry.value.pos, m, None);
+                        return None;
+                    }
+                }
+            }
+            "send_binary" => {
+                let t = text(d, &entry.value)?;
+                match crate::health_parse::parse_hex(t) {
+                    Ok(b) => TcpStep::Send(b),
+                    Err(m) => {
+                        d.err(entry.value.pos, m, None);
+                        return None;
+                    }
+                }
+            }
+            "expect" => TcpStep::Expect(decode_tcp_expect(d, &entry.value)?),
+            "connect" => {
+                d.err(
+                    entry.key_pos,
+                    "шаг connect пока не поддерживается",
+                    Some("порт и TLS проверки берутся из сервера".into()),
+                );
+                return None;
+            }
+            other => {
+                d.err(entry.key_pos, format!("неизвестный шаг \"{other}\""), Some("допустимо: send, send_binary, expect".into()));
+                return None;
+            }
+        };
+        out.push(step);
+    }
+    Some(out)
+}
+
+fn decode_tcp_expect(d: &mut Diags, node: &Node) -> Option<TcpExpect> {
+    let entries = block(d, node)?;
+    let [entry] = entries else {
+        d.err(node.pos, "expect задаётся одним ключом", Some("string, rstring или binary".into()));
+        return None;
+    };
+    match entry.key.as_str() {
+        "string" => Some(TcpExpect::String(text(d, &entry.value)?.as_bytes().to_vec())),
+        "rstring" => regex_text(d, &entry.value).map(TcpExpect::RString),
+        "binary" => {
+            let t = text(d, &entry.value)?;
+            match crate::health_parse::parse_hex(t) {
+                Ok(b) => Some(TcpExpect::Binary(b)),
+                Err(m) => {
+                    d.err(entry.value.pos, m, None);
+                    None
+                }
+            }
+        }
+        other => {
+            d.err(entry.key_pos, format!("неизвестный expect \"{other}\""), Some("допустимо: string, rstring, binary".into()));
+            None
+        }
+    }
+}
+
+/// `agent: {port, inter, send}`. `inter` по умолчанию 2s, как у HAProxy `agent-inter`.
+fn decode_agent(d: &mut Diags, node: &Node) -> Option<AgentCheck> {
+    let entries = fields(d, node, &["port", "inter", "send"])?;
+    let port_node = required(d, entries, node.pos, "port")?;
+    let port = typed(d, port_node, value::parse_port)?;
+    let inter = match get(entries, "inter") {
+        Some(e) => {
+            let v = typed(d, &e.value, value::parse_duration)?;
+            if v.is_zero() {
+                d.err(e.value.pos, "inter должен быть больше 0", None);
+                return None;
+            }
+            v
+        }
+        None => Duration::from_secs(2),
+    };
+    let send = match get(entries, "send") {
+        Some(e) => {
+            let t = text(d, &e.value)?;
+            match crate::health_parse::parse_escaped(t) {
+                Ok(b) => Some(b),
+                Err(m) => {
+                    d.err(e.value.pos, m, None);
+                    return None;
+                }
+            }
+        }
+        None => None,
+    };
+    Some(AgentCheck { port, inter, send })
+}
+
 fn decode_http_timeouts(d: &mut Diags, node: &Node) -> Option<Timeouts> {
     let entries = fields(d, node, HTTP_TIMEOUT_KEYS)?;
     let mut t = default_timeouts();
@@ -1948,6 +2856,7 @@ fn decode_http_timeouts(d: &mut Diags, node: &Node) -> Option<Timeouts> {
         ("request", &mut t.request),
         ("idle", &mut t.idle),
         ("queue", &mut t.queue),
+        ("tarpit", &mut t.tarpit),
     ] {
         if let Some(e) = get(entries, key) {
             match typed(d, &e.value, value::parse_duration) {
@@ -2006,7 +2915,7 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)>
     let listen_node = required(d, entries, node.pos, "listen");
     let to_node = required(d, entries, node.pos, "to");
 
-    let listen = listen_node.and_then(|n| decode_listen_addr(d, n).map(|a| (a, n.pos)));
+    let listen = listen_node.and_then(|n| decode_listener(d, n, Role::Tcp).map(|(a, o)| (a, o, n.pos)));
     let backends = to_node.and_then(|n| decode_backends(d, n));
 
     let balance = match get(entries, "balance") {
@@ -2055,10 +2964,16 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)>
         None => Some(3),
     };
 
-    let (addr, listen_pos) = listen?;
+    let server = decode_server(d, entries)?;
+    let (addr, listen_opts, listen_pos) = listen?;
     Some((
         TcpListener {
             listen: addr,
+            listen_opts,
+            server_keepalive: server.keepalive,
+            server_nolinger: server.nolinger,
+            source: server.source,
+            server_tfo: server.tfo,
             backends: backends?,
             balance: balance?,
             health: health?,
@@ -2080,7 +2995,7 @@ fn decode_tcp_balance(d: &mut Diags, node: &Node) -> Option<Balance> {
     let t = text(d, node)?;
     let b = report(d, node.pos, value::parse_balance(t))?;
     match b {
-        Balance::Uri | Balance::Header(_) => {
+        Balance::Uri(_) | Balance::Header(_) | Balance::HeaderDomain(_) | Balance::UrlParam(_) => {
             d.err(
                 node.pos,
                 format!("балансировка \"{t}\" недопустима для tcp"),
@@ -2090,4 +3005,271 @@ fn decode_tcp_balance(d: &mut Diags, node: &Node) -> Option<Balance> {
         }
         other => Some(other),
     }
+}
+
+// ---------------------------------------------------------------------------
+// HTTP: errorfile / errorloc / errorfiles, unique_id, captures, options
+// ---------------------------------------------------------------------------
+
+const ERRORLOC_KEYS: &[&str] = &["loc", "code"];
+const UNIQUE_ID_KEYS: &[&str] = &["format", "header"];
+const CAPTURES_KEYS: &[&str] = &["request", "response"];
+const CAPTURE_KEYS: &[&str] = &["header", "len"];
+const SITE_OPTIONS_KEYS: &[&str] =
+    &["connection", "dontlog_normal", "originalto", "send_name_header", "restrict_req_hdr_names"];
+
+/// Largest `len` of one capture (bytes). Bounds what a request can make the log keep.
+pub const CAPTURE_MAX_LEN: u64 = 4096;
+/// Most captures per direction.
+pub const CAPTURE_MAX_COUNT: usize = 16;
+
+/// Текст без управляющих символов (для значений, которые уйдут в заголовок или журнал).
+fn has_ctl(s: &str) -> bool {
+    s.bytes().any(|b| b < 0x20 || b == 0x7f)
+}
+
+/// Имя HTTP-заголовка (токен): буквы, цифры, `-` и `_`.
+fn valid_header_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 256 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn codes_list() -> String {
+    ERROR_CODES.iter().map(u16::to_string).collect::<Vec<_>>().join(", ")
+}
+
+/// `http_errors: { <имя>: { <код>: <файл> | { loc, code } } }`.
+fn decode_http_errors(d: &mut Diags, node: &Node) -> Vec<HttpErrors> {
+    let Some(entries) = block(d, node) else {
+        return Vec::new();
+    };
+    let mut out: Vec<HttpErrors> = Vec::new();
+    for entry in entries {
+        if !valid_ident(&entry.key) {
+            d.err(
+                entry.key_pos,
+                format!("неверное имя секции \"{}\"", entry.key),
+                Some("допустимы буквы, цифры, '_', '-' и '.'".into()),
+            );
+            continue;
+        }
+        if out.iter().any(|s| s.name == entry.key) {
+            d.err(entry.key_pos, format!("секция \"{}\" уже объявлена", entry.key), None);
+            continue;
+        }
+        let Some(items) = decode_error_entries(d, &entry.value) else {
+            continue;
+        };
+        out.push(HttpErrors {
+            name: entry.key.clone(),
+            entries: items,
+            file: d.file().to_string(),
+            line: entry.key_pos.line,
+        });
+    }
+    out
+}
+
+/// Страницы ошибок одного блока: `{ <код>: <файл> | { loc: <url>, code: 302|303 } }`.
+/// Повтор кода в блоке: побеждает последний (как у HAProxy).
+fn decode_error_entries(d: &mut Diags, node: &Node) -> Option<Vec<ErrorEntry>> {
+    let entries = block(d, node)?;
+    let mut out = Vec::new();
+    for e in entries {
+        let code = match e.key.parse::<u16>() {
+            Ok(c) if ERROR_CODES.contains(&c) => c,
+            _ => {
+                d.err(
+                    e.key_pos,
+                    format!("статус \"{}\" не поддерживается", e.key),
+                    Some(format!("поддерживаются: {}", codes_list())),
+                );
+                continue;
+            }
+        };
+        let action = match &e.value.kind {
+            Kind::Map(_) => decode_errorloc(d, &e.value).map(|(url, code)| ErrorAction::Loc { url, code }),
+            _ => path_text(d, &e.value).map(ErrorAction::File),
+        };
+        if let Some(action) = action {
+            out.push(ErrorEntry { code, action });
+        }
+    }
+    Some(out)
+}
+
+/// `{ loc: <url>, code: 302 | 303 }`: `errorloc` (302) и `errorloc303`.
+fn decode_errorloc(d: &mut Diags, node: &Node) -> Option<(String, u16)> {
+    let entries = fields(d, node, ERRORLOC_KEYS)?;
+    let loc = required(d, entries, node.pos, "loc")?;
+    let url = text(d, loc)?;
+    if url.is_empty() || has_ctl(url) {
+        d.err(loc.pos, "адрес перенаправления пуст или содержит управляющие символы", None);
+        return None;
+    }
+    let code = match get(entries, "code") {
+        None => 302,
+        Some(e) => match text(d, &e.value)? {
+            "302" => 302,
+            "303" => 303,
+            _ => {
+                d.err(e.value.pos, "код перенаправления: 302 или 303", None);
+                return None;
+            }
+        },
+    };
+    Some((url.to_string(), code))
+}
+
+/// `unique_id: { format, header }`.
+fn decode_unique_id(d: &mut Diags, node: &Node) -> Option<UniqueId> {
+    let entries = fields(d, node, UNIQUE_ID_KEYS)?;
+    let fmt = required(d, entries, node.pos, "format")?;
+    let format = text(d, fmt)?;
+    if format.is_empty() || has_ctl(format) {
+        d.err(fmt.pos, "формат пуст или содержит управляющие символы", None);
+        return None;
+    }
+    let header = match get(entries, "header") {
+        None => None,
+        Some(e) => {
+            let h = text(d, &e.value)?;
+            if !valid_header_name(h) {
+                d.err(e.value.pos, format!("неверное имя заголовка \"{h}\""), None);
+                return None;
+            }
+            Some(h.to_string())
+        }
+    };
+    Some(UniqueId { format: format.to_string(), header })
+}
+
+/// `captures: { request: [ { header, len } ], response: [...] }`.
+fn decode_captures(d: &mut Diags, node: &Node) -> Option<Captures> {
+    let entries = fields(d, node, CAPTURES_KEYS)?;
+    let request = match get(entries, "request") {
+        Some(e) => decode_capture_list(d, &e.value)?,
+        None => Vec::new(),
+    };
+    let response = match get(entries, "response") {
+        Some(e) => decode_capture_list(d, &e.value)?,
+        None => Vec::new(),
+    };
+    Some(Captures { request, response })
+}
+
+fn decode_capture_list(d: &mut Diags, node: &Node) -> Option<Vec<CaptureSpec>> {
+    let items = match &node.kind {
+        Kind::Seq(items) => items,
+        Kind::Invalid => return None,
+        Kind::Null => {
+            null_error(d, node);
+            return None;
+        }
+        Kind::Scalar { .. } | Kind::Map(_) => {
+            d.err(node.pos, LIST_MSG, Some("каждый захват — блок вида { header: x-id, len: 16 }".into()));
+            return None;
+        }
+    };
+    if items.len() > CAPTURE_MAX_COUNT {
+        d.err(node.pos, format!("захватов больше {CAPTURE_MAX_COUNT}"), None);
+        return None;
+    }
+    let mut out = Vec::new();
+    for item in items {
+        let Some(entries) = fields(d, item, CAPTURE_KEYS) else {
+            continue;
+        };
+        // With a header: a header capture. Without: a declared slot (`declare capture`).
+        let header = match get(entries, "header") {
+            None => None,
+            Some(h) => {
+                let Some(header) = text(d, &h.value) else {
+                    continue;
+                };
+                if !valid_header_name(header) {
+                    d.err(h.value.pos, format!("неверное имя заголовка \"{header}\""), None);
+                    continue;
+                }
+                Some(header.to_ascii_lowercase())
+            }
+        };
+        let Some(l) = required(d, entries, item.pos, "len") else {
+            continue;
+        };
+        let Some(len) = plain_typed(d, l, "ожидалось целое число", parse_count) else {
+            continue;
+        };
+        if len == 0 || len > CAPTURE_MAX_LEN {
+            d.err(l.pos, format!("len должен быть от 1 до {CAPTURE_MAX_LEN}"), None);
+            continue;
+        }
+        out.push(CaptureSpec { header, len: len as usize });
+    }
+    Some(out)
+}
+
+/// `options: { connection, dontlognull, dontlog_normal, originalto, send_name_header,
+/// restrict_req_hdr_names }`.
+fn decode_site_options(d: &mut Diags, node: &Node) -> Option<SiteOptions> {
+    let entries = fields(d, node, SITE_OPTIONS_KEYS)?;
+    let mut o = SiteOptions::default();
+    let mut ok = true;
+    if let Some(e) = get(entries, "connection") {
+        let conn = match text(d, &e.value) {
+            Some("keep-alive") => Some(ConnMode::KeepAlive),
+            Some("close") => Some(ConnMode::Close),
+            Some("server-close") => Some(ConnMode::ServerClose),
+            Some(other) => {
+                d.err(
+                    e.value.pos,
+                    format!("connection \"{other}\" неизвестен"),
+                    Some("keep-alive, close или server-close".into()),
+                );
+                None
+            }
+            None => None,
+        };
+        match conn {
+            Some(c) => o.connection = c,
+            None => ok = false,
+        }
+    }
+    for (key, slot) in [
+        ("dontlog_normal", &mut o.dontlog_normal),
+        ("originalto", &mut o.originalto),
+    ] {
+        if let Some(e) = get(entries, key) {
+            match bool_value(d, &e.value) {
+                Some(v) => *slot = v,
+                None => ok = false,
+            }
+        }
+    }
+    if let Some(e) = get(entries, "send_name_header") {
+        match text(d, &e.value) {
+            Some(h) if valid_header_name(h) => o.send_name_header = Some(h.to_string()),
+            Some(h) => {
+                d.err(e.value.pos, format!("неверное имя заголовка \"{h}\""), None);
+                ok = false;
+            }
+            None => ok = false,
+        }
+    }
+    if let Some(e) = get(entries, "restrict_req_hdr_names") {
+        match text(d, &e.value) {
+            Some("preserve") => o.restrict_req_hdr_names = RestrictHdrNames::Preserve,
+            Some("delete") => o.restrict_req_hdr_names = RestrictHdrNames::Delete,
+            Some("reject") => o.restrict_req_hdr_names = RestrictHdrNames::Reject,
+            Some(other) => {
+                d.err(
+                    e.value.pos,
+                    format!("restrict_req_hdr_names \"{other}\" неизвестен"),
+                    Some("preserve, delete или reject".into()),
+                );
+                ok = false;
+            }
+            None => ok = false,
+        }
+    }
+    ok.then_some(o)
 }

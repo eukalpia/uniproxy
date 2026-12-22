@@ -2,17 +2,29 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use uniproxy_core::health::{CheckParams, run_tcp_checks};
+use uniproxy_config::model::{InitState, OnError};
+use uniproxy_core::health::{CheckParams, HttpProbe, Probe, run_tcp_checks};
 use uniproxy_core::lb::{Algo, Pool};
 use uniproxy_rt::{self as rt, TcpListener};
 
-const FAST: CheckParams = CheckParams {
-    every: Duration::from_millis(20),
-    timeout: Duration::from_millis(50),
-    rise: 2,
-    fall: 3,
-    http_path: None,
-};
+fn fast_params() -> CheckParams {
+    CheckParams {
+        every: Duration::from_millis(20),
+        timeout: Duration::from_millis(50),
+        rise: 2,
+        fall: 3,
+        fastinter: None,
+        downinter: None,
+        init_state: InitState::FullyUp,
+        log_checks: false,
+        probe: Probe::Connect,
+        agent: None,
+        sni: None,
+        observe: None,
+        error_limit: 10,
+        on_error: OnError::FailCheck,
+    }
+}
 
 /// A port that refuses connections (bound and released).
 fn dead_addr() -> SocketAddr {
@@ -37,7 +49,7 @@ fn server_goes_down_after_fall_failures() {
     rt::block_on(async {
         let pool = Pool::new(vec![(dead_addr(), 1, false)], Algo::RoundRobin);
         assert!(pool.servers()[0].is_up(), "servers start up");
-        rt::spawn(run_tcp_checks(pool.clone(), FAST.clone()));
+        rt::spawn(run_tcp_checks(pool.clone(), fast_params()));
         let p = pool.clone();
         let took = wait_for(Duration::from_secs(2), move || !p.servers()[0].is_up()).await;
         let took = took.expect("never went down");
@@ -51,7 +63,7 @@ fn server_comes_back_after_rise_successes() {
     rt::block_on(async {
         let addr = dead_addr();
         let pool = Pool::new(vec![(addr, 1, false)], Algo::RoundRobin);
-        rt::spawn(run_tcp_checks(pool.clone(), FAST.clone()));
+        rt::spawn(run_tcp_checks(pool.clone(), fast_params()));
         let p = pool.clone();
         wait_for(Duration::from_secs(2), move || !p.servers()[0].is_up()).await.expect("down");
         // Bring the server up on the same port.
@@ -71,7 +83,7 @@ fn unreachable_server_times_out_and_goes_down() {
     rt::block_on(async {
         // TEST-NET-1 (RFC 5737): never routed, connect hangs until our timeout.
         let pool = Pool::new(vec![("192.0.2.1:9".parse().unwrap(), 1, false)], Algo::RoundRobin);
-        rt::spawn(run_tcp_checks(pool.clone(), FAST.clone()));
+        rt::spawn(run_tcp_checks(pool.clone(), fast_params()));
         let p = pool.clone();
         wait_for(Duration::from_secs(3), move || !p.servers()[0].is_up()).await.expect("never went down");
     });
@@ -88,7 +100,7 @@ fn healthy_server_stays_up() {
             }
         });
         let pool = Pool::new(vec![(addr, 1, false)], Algo::RoundRobin);
-        rt::spawn(run_tcp_checks(pool.clone(), FAST.clone()));
+        rt::spawn(run_tcp_checks(pool.clone(), fast_params()));
         let t = Instant::now();
         while t.elapsed() < Duration::from_millis(300) {
             assert!(pool.servers()[0].is_up());
@@ -108,7 +120,7 @@ fn each_server_is_checked_independently() {
             }
         });
         let pool: Arc<Pool> = Pool::new(vec![(live, 1, false), (dead_addr(), 1, false)], Algo::RoundRobin);
-        rt::spawn(run_tcp_checks(pool.clone(), FAST.clone()));
+        rt::spawn(run_tcp_checks(pool.clone(), fast_params()));
         let p = pool.clone();
         wait_for(Duration::from_secs(2), move || !p.servers()[1].is_up()).await.expect("dead never down");
         assert!(pool.servers()[0].is_up());
@@ -134,7 +146,7 @@ fn http_backend(status: u16) -> SocketAddr {
 }
 
 fn http_params(path: &str) -> CheckParams {
-    CheckParams { http_path: Some(path.into()), ..FAST.clone() }
+    CheckParams { probe: Probe::Http(Arc::new(HttpProbe::new(path, &[], false))), ..fast_params() }
 }
 
 #[test]

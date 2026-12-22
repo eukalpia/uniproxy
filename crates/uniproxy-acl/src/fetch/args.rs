@@ -115,6 +115,7 @@ fn slots(name: &str) -> &'static [Slot] {
         | "shdr" | "res.hdr_val" | "shdr_val" | "res.fhdr" => &[Name, Occ],
         "hdr_cnt" | "req.hdr_cnt" | "req.fhdr_cnt" | "res.hdr_cnt" | "shdr_cnt"
         | "res.fhdr_cnt" => &[Name],
+        "capture.req.hdr" | "capture.res.hdr" => &[Int],
         "req.hdr_names" | "res.hdr_names" => &[Delim],
         "req.cook" | "cook" | "res.cook" | "scook" | "set-cookie" | "req.cook_cnt" | "cook_cnt"
         | "req.cook_val" | "cook_val" | "res.cook_cnt" | "scook_cnt" | "res.cook_val"

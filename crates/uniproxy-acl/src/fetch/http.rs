@@ -294,6 +294,23 @@ pub(super) fn req_ver<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>>
     (digits(major) && digits(minor)).then_some(Sample::Str(Cow::Borrowed(version)))
 }
 
+/// `unique-id`: the request's id (`unique-id-format`).
+pub(super) fn unique_id<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    borrowed(ctx.unique_id()?)
+}
+
+/// `capture.req.hdr(idx)`: request header capture slot `idx`.
+pub(super) fn capture_req_hdr<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    let idx = usize::try_from(int_at(args, 0)??).ok()?;
+    borrowed(ctx.capture_req(idx)?)
+}
+
+/// `capture.res.hdr(idx)`: response header capture slot `idx`.
+pub(super) fn capture_res_hdr<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    let idx = usize::try_from(int_at(args, 0)??).ok()?;
+    borrowed(ctx.capture_res(idx)?)
+}
+
 pub(super) fn status<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
     ctx.status().map(|s| Sample::Int(i64::from(s)))
 }

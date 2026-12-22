@@ -41,6 +41,22 @@ pub(crate) fn setsockopt_int(fd: RawFd, level: libc::c_int, opt: libc::c_int, v:
     .map(drop)
 }
 
+/// `setsockopt` with a plain value (a `struct linger`, a `c_int`, ...).
+pub(crate) fn setsockopt_val<T>(fd: RawFd, level: libc::c_int, opt: libc::c_int, v: &T) -> io::Result<()> {
+    // SAFETY: `v` lives for the duration of the call; the length is the size of `T`.
+    cvt(unsafe {
+        libc::setsockopt(fd, level, opt, v as *const T as *const libc::c_void, mem::size_of::<T>() as libc::socklen_t)
+    })
+    .map(drop)
+}
+
+/// `setsockopt` with a byte string (a device name).
+#[cfg(target_os = "linux")]
+pub(crate) fn setsockopt_bytes(fd: RawFd, level: libc::c_int, opt: libc::c_int, v: &[u8]) -> io::Result<()> {
+    // SAFETY: the pointer and length describe `v`, which lives for the duration of the call.
+    cvt(unsafe { libc::setsockopt(fd, level, opt, v.as_ptr().cast(), v.len() as libc::socklen_t) }).map(drop)
+}
+
 pub(crate) fn getsockopt_int(fd: RawFd, level: libc::c_int, opt: libc::c_int) -> io::Result<libc::c_int> {
     let mut v: libc::c_int = 0;
     let mut len = mem::size_of::<libc::c_int>() as libc::socklen_t;

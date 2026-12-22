@@ -39,6 +39,8 @@ pub struct TcpProxyConfig {
     pub proxy_header_timeout: Duration,
     /// `tcp_request` rules of the listener.
     pub rules: Option<std::sync::Arc<crate::tcp_rules::TcpRules>>,
+    /// Options of the connections to servers (keep-alive, linger, `source`, TFO).
+    pub server_opts: uniproxy_rt::StreamOpts,
 }
 
 /// Accept loop of one listener on the current thread. Runs until accepting fails
@@ -138,7 +140,9 @@ async fn connect_with_retries(
     for _ in 0..=cfg.retries {
         let lease = picker.pick_wait(client.ip(), &avoid, cfg.queue_timeout).await.ok()?;
         let addr = lease.server().addr;
-        match crate::upstream::connect(addr, lease.server().tls.as_ref(), cfg.connect_timeout).await {
+        match crate::upstream::connect_with(addr, lease.server().tls.as_ref(), cfg.connect_timeout, &cfg.server_opts)
+            .await
+        {
             Ok(s) => return Some((s, lease)),
             Err(_) => avoid.push(lease.index()),
         }

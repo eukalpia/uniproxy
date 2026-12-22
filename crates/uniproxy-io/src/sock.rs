@@ -40,20 +40,88 @@ impl AsRawFd for Sock {
     }
 }
 
-/// Listener options.
-#[derive(Debug, Clone, Copy)]
+/// Listener options: they apply to the listening socket itself (set once, before `listen`).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListenOpts {
     /// Accept queue length passed to `listen(2)`.
     pub backlog: i32,
     /// Let several sockets bind the same address so the kernel spreads connections
     /// (`SO_REUSEPORT`; `SO_REUSEPORT_LB` on FreeBSD).
     pub reuse_port: bool,
+    /// IPv6 only (`IPV6_V6ONLY`). `None` is on, as before; `Some(false)` is dual-stack (`v4v6`).
+    pub v6only: Option<bool>,
+    /// Linux `TCP_DEFER_ACCEPT`, in seconds: accept only once data has arrived.
+    pub defer_accept: Option<u32>,
+    /// `TCP_FASTOPEN` (Linux: queue length; macOS: on).
+    pub tfo_queue: Option<u32>,
+    /// `TCP_MAXSEG` set on the listener.
+    pub mss: Option<u32>,
+    /// `SO_BINDTODEVICE` (Linux).
+    pub interface: Option<String>,
+    /// `IP_TRANSPARENT` / `IPV6_TRANSPARENT` (Linux, needs CAP_NET_ADMIN).
+    pub transparent: bool,
 }
 
 impl Default for ListenOpts {
     fn default() -> Self {
-        ListenOpts { backlog: 1024, reuse_port: false }
+        ListenOpts {
+            backlog: 1024,
+            reuse_port: false,
+            v6only: None,
+            defer_accept: None,
+            tfo_queue: None,
+            mss: None,
+            interface: None,
+            transparent: false,
+        }
     }
+}
+
+/// The longest accept queue the kernel allows (Linux `net.core.somaxconn`, macOS / FreeBSD
+/// `kern.ipc.somaxconn`). `listen(2)` silently cuts a longer `backlog` down to it, and a burst
+/// beyond it is dropped (Linux) or reset (macOS). `None` when it cannot be read.
+pub fn max_backlog() -> Option<i32> {
+    #[cfg(target_os = "linux")]
+    return std::fs::read_to_string("/proc/sys/net/core/somaxconn").ok()?.trim().parse().ok();
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    {
+        let mut v: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>();
+        // SAFETY: the name is NUL-terminated; `v` is writable and `len` holds its size; no new
+        // value is passed.
+        let r = unsafe {
+            libc::sysctlbyname(c"kern.ipc.somaxconn".as_ptr(), &mut v as *mut _ as *mut _, &mut len, std::ptr::null_mut(), 0)
+        };
+        return (r == 0 && len == std::mem::size_of::<libc::c_int>()).then_some(v);
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+/// TCP keep-alive probing of one socket. Unset fields keep the OS default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KeepAlive {
+    /// Idle seconds before the first probe (`TCP_KEEPIDLE`; `TCP_KEEPALIVE` on macOS).
+    pub idle: Option<u32>,
+    /// Seconds between probes (`TCP_KEEPINTVL`).
+    pub interval: Option<u32>,
+    /// Unanswered probes before the connection is dropped (`TCP_KEEPCNT`).
+    pub count: Option<u32>,
+}
+
+/// Options of one connection, applied to an accepted socket (`apply_stream`) or to a socket
+/// made for connect (`tcp_for_with`, which also reads `source` and `tfo`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StreamOpts {
+    pub keepalive: Option<KeepAlive>,
+    /// Close with a reset: `SO_LINGER` on with a zero timeout.
+    pub nolinger: bool,
+    /// `TCP_USER_TIMEOUT` in milliseconds (Linux).
+    pub user_timeout: Option<u32>,
+    /// Local address bound before connect (connect side only).
+    pub source: Option<SocketAddr>,
+    /// TCP Fast Open on connect (connect side only; Linux).
+    pub tfo: bool,
 }
 
 fn family(addr: &SocketAddr) -> libc::c_int {
@@ -101,14 +169,30 @@ pub fn listen(addr: SocketAddr, opts: ListenOpts) -> io::Result<Sock> {
         setsockopt_int(fd, libc::SOL_SOCKET, libc::SO_REUSEPORT, 1)?;
     }
     if addr.is_ipv6() {
-        // Explicit v6-only: dual-stack behaviour differs by OS default.
-        setsockopt_int(fd, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, 1)?;
+        // Explicit: dual-stack behaviour differs by OS default. On unless `v4v6`.
+        crate::sockopt::set_v6only(fd, opts.v6only.unwrap_or(true))?;
+    }
+    if let Some(name) = &opts.interface {
+        crate::sockopt::bind_to_device(fd, name)?;
+    }
+    if opts.transparent {
+        crate::sockopt::set_transparent(fd, addr.is_ipv6())?;
+    }
+    if let Some(mss) = opts.mss {
+        crate::sockopt::set_mss(fd, mss)?;
+    }
+    if let Some(secs) = opts.defer_accept {
+        crate::sockopt::set_defer_accept(fd, secs)?;
     }
     let (storage, len) = sys::sockaddr_from(&addr);
     // SAFETY: `storage` holds a valid sockaddr of `len` bytes.
     cvt(unsafe { libc::bind(fd, &storage as *const _ as *const libc::sockaddr, len) })?;
     // SAFETY: listen(2) has no memory preconditions.
     cvt(unsafe { libc::listen(fd, opts.backlog) })?;
+    // After listen: macOS refuses TCP_FASTOPEN on a socket that is not listening yet.
+    if let Some(q) = opts.tfo_queue {
+        crate::sockopt::set_tfo_listen(fd, q)?;
+    }
     Ok(s)
 }
 
@@ -117,6 +201,37 @@ pub fn tcp_for(addr: &SocketAddr) -> io::Result<Sock> {
     let s = new_socket(family(addr))?;
     prepare_stream(s.as_raw_fd())?;
     Ok(s)
+}
+
+/// Like [`tcp_for`], with the connection options applied before connect: keep-alive,
+/// linger, user timeout, `source` (bind) and TCP Fast Open.
+pub fn tcp_for_with(addr: &SocketAddr, opts: &StreamOpts) -> io::Result<Sock> {
+    let s = tcp_for(addr)?;
+    apply_stream(&s, opts)?;
+    let fd = s.as_raw_fd();
+    if opts.tfo {
+        crate::sockopt::set_tfo_connect(fd)?;
+    }
+    if let Some(src) = &opts.source {
+        crate::sockopt::bind_source(fd, src)?;
+    }
+    Ok(s)
+}
+
+/// Applies the per-connection options that do not depend on the direction (keep-alive,
+/// linger, user timeout). Used on accepted sockets and on connect sockets.
+pub fn apply_stream(s: &Sock, opts: &StreamOpts) -> io::Result<()> {
+    let fd = s.as_raw_fd();
+    if let Some(ka) = &opts.keepalive {
+        crate::sockopt::set_keepalive(fd, ka)?;
+    }
+    if opts.nolinger {
+        crate::sockopt::set_nolinger(fd)?;
+    }
+    if let Some(ms) = opts.user_timeout {
+        crate::sockopt::set_user_timeout(fd, ms)?;
+    }
+    Ok(())
 }
 
 /// The address a socket is bound to.
