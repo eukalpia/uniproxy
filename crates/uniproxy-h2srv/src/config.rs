@@ -15,8 +15,7 @@ pub struct ServerSettings {
     /// start. Clamped to `[65535, 2^31-1]`. Default 1 MiB.
     ///
     /// This is also the most request-body data one connection can make us hold before
-    /// the proxy has forwarded it (credit returns only when the application takes the
-    /// bytes), so it bounds memory per client: 16 MiB × 10 000 clients would be 160 GB.
+    /// the proxy has forwarded it (`Connection::consumed`), so it bounds memory per client: 16 MiB × 10 000 clients would be 160 GB.
     pub connection_window_size: u32,
     /// SETTINGS_MAX_FRAME_SIZE. Clamped to `[16384, 2^24-1]`. Default 16384.
     pub max_frame_size: u32,

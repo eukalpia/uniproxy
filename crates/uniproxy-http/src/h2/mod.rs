@@ -6,9 +6,10 @@
 //! with its request is in [`stream`]; the rest of the proxy sees the same request and the same
 //! exchange as for HTTP/1.
 //!
-//! Memory: request body chunks wait in a per-connection queue until the stream task forwards
-//! them; past `MAX_BUFFERED` the reader stops reading from the client (HTTP/2 flow control
-//! then stops the client), so a slow server cannot make us buffer unbounded.
+//! Memory: request body bytes wait for the stream's task, and the client gets its window back
+//! only as the task passes them on. A slow server therefore stops the one upload that goes to
+//! it; the reader never stops, so the other streams and all control frames go on. One client
+//! can make us hold at most the connection window (1 MiB).
 
 mod stream;
 
@@ -26,9 +27,6 @@ use uniproxy_rt::{self as rt, AsyncStream, JoinHandle};
 use crate::client_conn::ClientConn;
 use crate::h1::Counted;
 use crate::service::Worker;
-
-/// Request body bytes buffered per connection before the reader pauses.
-const MAX_BUFFERED: usize = 1024 * 1024;
 
 /// A single-waiter wake-up flag.
 #[derive(Default)]
@@ -72,9 +70,6 @@ struct Shared {
     streams: RefCell<HashMap<u32, StreamIn>>,
     /// Output is pending.
     out: Notify,
-    /// A stream task took body bytes (the reader may resume).
-    drained: Notify,
-    buffered: Cell<usize>,
     closed: Cell<bool>,
     /// Asks the reader to stop (idle timeout, timer failure).
     stop: Notify,
@@ -102,14 +97,14 @@ impl Shared {
     /// Forgets a stream, and the body bytes nobody took. Returns its task, if it still runs.
     fn unregister(&self, id: u32) -> Option<JoinHandle> {
         let st = self.streams.borrow_mut().remove(&id)?;
-        self.release(st.body.iter().map(Vec::len).sum());
+        self.consumed(id, st.body.iter().map(Vec::len).sum());
         st.task
     }
 
-    /// `n` buffered body bytes are gone: the reader may go on.
-    fn release(&self, n: usize) {
-        self.buffered.set(self.buffered.get().saturating_sub(n));
-        self.drained.notify();
+    /// `n` bytes of a stream's body have left our memory: the client may send as many more.
+    fn consumed(&self, id: u32, n: usize) {
+        self.conn.borrow_mut().consumed(id, n);
+        self.flush_soon();
     }
 }
 
@@ -138,8 +133,6 @@ pub(crate) async fn serve_h2<C: AsyncStream + 'static>(
         conn: RefCell::new(Connection::new(ServerSettings::default())),
         streams: RefCell::new(HashMap::new()),
         out: Notify::default(),
-        drained: Notify::default(),
-        buffered: Cell::new(0),
         closed: Cell::new(false),
         stop: Notify::default(),
         flushed: Notify::default(),
@@ -169,9 +162,6 @@ pub(crate) async fn serve_h2<C: AsyncStream + 'static>(
         sh.flush_soon();
         if sh.conn.borrow().is_closed() {
             break;
-        }
-        while sh.buffered.get() > MAX_BUFFERED {
-            sh.drained.wait().await;
         }
         let leftover = !buf.as_ref().expect("buffer").is_empty();
         if leftover && (consumed > 0 || events > 0) {
@@ -303,13 +293,17 @@ fn dispatch(sh: &Rc<Shared>, w: &Rc<Worker>, conn: &Rc<ClientConn>) -> usize {
         match ev {
             Event::Request { stream, headers, end_stream } => stream::start(sh, w, conn, stream, headers, end_stream),
             Event::Data { stream, data, end_stream } => {
-                if let Some(st) = sh.streams.borrow_mut().get_mut(&stream) {
-                    if !data.is_empty() {
-                        sh.buffered.set(sh.buffered.get() + data.len());
-                        st.body.push_back(data);
+                let n = data.len();
+                let mut streams = sh.streams.borrow_mut();
+                match streams.get_mut(&stream) {
+                    Some(st) => {
+                        if n > 0 {
+                            st.body.push_back(data);
+                        }
+                        st.ended |= end_stream;
+                        st.data.notify();
                     }
-                    st.ended |= end_stream;
-                    st.data.notify();
+                    None => sh.consumed(stream, n), // nobody waits for it any more
                 }
             }
             // Request trailers are not forwarded to HTTP/1 servers (rarely used; gRPC needs

@@ -1,5 +1,6 @@
 //! A blocking HTTP/2 client (h2c prior knowledge) for tests.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream as StdStream};
 use std::time::Duration;
@@ -21,14 +22,23 @@ impl H2Resp {
     }
 }
 
-/// A tiny blocking HTTP/2 client: one connection, several requests (one per stream).
+/// A tiny blocking HTTP/2 client: one connection, several requests (one per stream). It keeps
+/// to the windows the server grants, and grants window for every byte it reads.
 pub struct Client {
     pub s: StdStream,
     enc: Encoder,
     dec: Decoder,
     pending: Vec<u8>,
     next: u32,
+    /// What the server allows us to send: the connection, and each stream.
+    window: i64,
+    stream_windows: HashMap<u32, i64>,
+    /// Responses so far, with whether they are complete.
+    responses: HashMap<u32, (H2Resp, bool)>,
 }
+
+/// The initial window of RFC 9113, which our server keeps.
+const WINDOW: i64 = 65_535;
 
 impl Client {
     pub fn connect(addr: SocketAddr) -> Client {
@@ -37,10 +47,28 @@ impl Client {
         let mut out = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
         encode_settings(&mut out, &[]).unwrap();
         s.write_all(&out).unwrap();
-        Client { s, enc: Encoder::new(4096), dec: Decoder::new(4096), pending: Vec::new(), next: 1 }
+        Client {
+            s,
+            enc: Encoder::new(4096),
+            dec: Decoder::new(4096),
+            pending: Vec::new(),
+            next: 1,
+            window: WINDOW,
+            stream_windows: HashMap::new(),
+            responses: HashMap::new(),
+        }
     }
 
     pub fn send(&mut self, method: &str, authority: &str, path: &str, extra: &[(&str, &str)], body: Option<&[u8]>) -> u32 {
+        let sid = self.head(method, authority, path, extra, body.is_none());
+        if let Some(b) = body {
+            self.data(sid, b, true);
+        }
+        sid
+    }
+
+    /// Sends the head of a request; its body follows with [`Client::data`] unless `end`.
+    pub fn head(&mut self, method: &str, authority: &str, path: &str, extra: &[(&str, &str)], end: bool) -> u32 {
         let sid = self.next;
         self.next += 2;
         let mut fields: Vec<(&[u8], &[u8], Indexing)> = vec![
@@ -55,70 +83,110 @@ impl Client {
         let mut block = Vec::new();
         self.enc.encode(fields, &mut block);
         let mut out = Vec::new();
-        encode_headers(&mut out, sid, body.is_none(), true, None, &block).unwrap();
-        if let Some(b) = body {
-            for chunk in b.chunks(16_000) {
-                encode_data(&mut out, sid, false, chunk).unwrap();
-            }
-            encode_data(&mut out, sid, true, &[]).unwrap();
-        }
+        encode_headers(&mut out, sid, end, true, None, &block).unwrap();
         self.s.write_all(&out).unwrap();
+        self.stream_windows.insert(sid, WINDOW);
+        self.responses.insert(sid, (H2Resp::default(), false));
         sid
     }
 
-    /// Reads frames until stream `sid` ends; answers SETTINGS/PING and grants window.
-    pub fn read(&mut self, sid: u32) -> H2Resp {
-        let mut r = H2Resp::default();
-        loop {
-            while let Some((_, used)) = decode_frame(&self.pending, 1 << 24).unwrap() {
-                // Re-decode from an owned copy so `pending` can be drained.
-                let owned = self.pending[..used].to_vec();
-                self.pending.drain(..used);
-                let (f, _) = decode_frame(&owned, 1 << 24).unwrap().unwrap();
-                match f {
-                    Frame::Settings { ack: false, .. } => {
-                        let mut out = Vec::new();
-                        encode_settings_ack(&mut out).unwrap();
-                        self.s.write_all(&out).unwrap();
-                    }
-                    Frame::Headers { stream_id, end_stream, block, .. } if stream_id == sid => {
-                        let mut hs = Vec::new();
-                        self.dec
-                            .decode(block, &DecodeLimits::default(), &mut |n: &[u8], v: &[u8], _| {
-                                hs.push((String::from_utf8_lossy(n).into_owned(), String::from_utf8_lossy(v).into_owned()))
-                            })
-                            .unwrap();
-                        if r.status == 0 {
-                            r.status = hs.iter().find(|(n, _)| n == ":status").unwrap().1.parse().unwrap();
-                            r.headers = hs;
-                        }
-                        if end_stream {
-                            return r;
-                        }
-                    }
-                    Frame::Data { stream_id, end_stream, data, flow_len } if stream_id == sid => {
-                        r.body.extend_from_slice(data);
-                        if flow_len > 0 {
-                            let mut out = Vec::new();
-                            frame::encode_window_update(&mut out, 0, flow_len).unwrap();
-                            frame::encode_window_update(&mut out, sid, flow_len).unwrap();
-                            self.s.write_all(&out).unwrap();
-                        }
-                        if end_stream {
-                            return r;
-                        }
-                    }
-                    Frame::RstStream { stream_id, .. } if stream_id == sid => {
-                        r.reset = true;
-                        return r;
-                    }
-                    _ => {}
+    /// Sends body bytes as the windows allow; stops when the server has answered already.
+    pub fn data(&mut self, sid: u32, mut body: &[u8], end: bool) {
+        while !body.is_empty() {
+            let n = self.writable(sid).min(body.len()).min(16_000);
+            if n == 0 {
+                if self.responses[&sid].1 {
+                    return;
                 }
+                self.receive();
+                continue;
             }
-            let mut b = [0u8; 65536];
-            let n = self.s.read(&mut b).expect("read");
-            assert!(n > 0, "connection closed while waiting for stream {sid}");
-            self.pending.extend_from_slice(&b[..n]);
+            self.push(sid, &body[..n], false);
+            body = &body[n..];
+        }
+        if end {
+            self.push(sid, &[], true);
+        }
+    }
+
+    /// How many body bytes the server takes on this stream now.
+    pub fn writable(&self, sid: u32) -> usize {
+        self.window.min(self.stream_windows[&sid]).max(0) as usize
+    }
+
+    fn push(&mut self, sid: u32, data: &[u8], end: bool) {
+        let mut out = Vec::new();
+        encode_data(&mut out, sid, end, data).unwrap();
+        self.s.write_all(&out).unwrap();
+        self.window -= data.len() as i64;
+        *self.stream_windows.get_mut(&sid).unwrap() -= data.len() as i64;
+    }
+
+    /// Reads frames until stream `sid` ends.
+    pub fn read(&mut self, sid: u32) -> H2Resp {
+        loop {
+            self.frames();
+            if self.responses[&sid].1 {
+                return self.responses[&sid].0.clone();
+            }
+            self.receive();
+        }
+    }
+
+    fn receive(&mut self) {
+        let mut b = [0u8; 65536];
+        let n = self.s.read(&mut b).expect("read");
+        assert!(n > 0, "the connection was closed");
+        self.pending.extend_from_slice(&b[..n]);
+        self.frames();
+    }
+
+    /// Handles every complete frame that has arrived.
+    fn frames(&mut self) {
+        while let Some((_, used)) = decode_frame(&self.pending, 1 << 24).unwrap() {
+            let bytes: Vec<u8> = self.pending.drain(..used).collect();
+            let (f, _) = decode_frame(&bytes, 1 << 24).unwrap().unwrap();
+            let mut out = Vec::new();
+            match f {
+                Frame::Settings { ack: false, .. } => encode_settings_ack(&mut out).unwrap(),
+                Frame::WindowUpdate { stream_id: 0, increment } => self.window += i64::from(increment),
+                Frame::WindowUpdate { stream_id, increment } => {
+                    *self.stream_windows.get_mut(&stream_id).unwrap() += i64::from(increment);
+                }
+                Frame::Headers { stream_id, end_stream, block, .. } => {
+                    let mut hs = Vec::new();
+                    self.dec
+                        .decode(block, &DecodeLimits::default(), &mut |n: &[u8], v: &[u8], _| {
+                            hs.push((String::from_utf8_lossy(n).into_owned(), String::from_utf8_lossy(v).into_owned()))
+                        })
+                        .unwrap();
+                    let (r, done) = self.responses.get_mut(&stream_id).unwrap();
+                    if r.status == 0 {
+                        r.status = hs.iter().find(|(n, _)| n == ":status").unwrap().1.parse().unwrap();
+                        r.headers = hs;
+                    }
+                    *done |= end_stream;
+                }
+                Frame::Data { stream_id, end_stream, data, flow_len } => {
+                    let (r, done) = self.responses.get_mut(&stream_id).unwrap();
+                    r.body.extend_from_slice(data);
+                    *done |= end_stream;
+                    if flow_len > 0 {
+                        frame::encode_window_update(&mut out, 0, flow_len).unwrap();
+                        if !end_stream {
+                            frame::encode_window_update(&mut out, stream_id, flow_len).unwrap();
+                        }
+                    }
+                }
+                Frame::RstStream { stream_id, .. } => {
+                    let (r, done) = self.responses.get_mut(&stream_id).unwrap();
+                    r.reset |= !*done;
+                    *done = true;
+                }
+                _ => {}
+            }
+            // The server may have closed already; the next read tells.
+            let _ = self.s.write_all(&out);
         }
     }
 }

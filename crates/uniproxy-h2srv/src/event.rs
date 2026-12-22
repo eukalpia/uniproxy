@@ -17,7 +17,8 @@ pub enum Event {
         end_stream: bool,
     },
     /// A chunk of request body, with padding removed. `end_stream` is set on the
-    /// last chunk, which may be empty.
+    /// last chunk, which may be empty. Report the bytes with `Connection::consumed`
+    /// once they are out of memory: only then may the peer send more.
     Data {
         stream: u32,
         data: Vec<u8>,

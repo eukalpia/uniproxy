@@ -56,7 +56,7 @@ pub struct Connection {
 
     out: Vec<u8>,
     out_start: usize,
-    events: VecDeque<Queued>,
+    events: VecDeque<Event>,
 
     streams: HashMap<u32, Stream>,
     /// Highest client stream id seen. Ids above it are idle.
@@ -141,17 +141,6 @@ enum Kind {
     Refused { after_shutdown: bool },
     /// A block for a tombstoned stream. It is decoded and dropped.
     Discard,
-}
-
-enum Queued {
-    Event(Event),
-    /// Body bytes. The window credit is returned when the application takes them.
-    Data {
-        stream: u32,
-        data: Vec<u8>,
-        end_stream: bool,
-        credit: u32,
-    },
 }
 
 /// Connection-level failure inside the state machine.
@@ -284,25 +273,17 @@ impl Connection {
         Ok(pos)
     }
 
-    /// Returns the next event, if any. Taking body bytes also returns their
-    /// window credit to the peer as WINDOW_UPDATE frames.
+    /// Returns the next event, if any.
     pub fn poll_event(&mut self) -> Option<Event> {
-        match self.events.pop_front()? {
-            Queued::Event(e) => Some(e),
-            Queued::Data {
-                stream,
-                data,
-                end_stream,
-                credit,
-            } => {
-                self.release(Some(stream), credit);
-                Some(Event::Data {
-                    stream,
-                    data,
-                    end_stream,
-                })
-            }
-        }
+        self.events.pop_front()
+    }
+
+    /// The application is done with `n` bytes of `stream`'s request body: the peer may send as
+    /// many more. Until then they count against the windows, so a stream whose bytes nobody
+    /// takes stops by itself while the others go on. Call it for every byte of `Event::Data`,
+    /// also when the stream is gone by then (its share of the connection window comes back).
+    pub fn consumed(&mut self, stream: u32, n: usize) {
+        self.release(Some(stream), u32::try_from(n).unwrap_or(u32::MAX));
     }
 
     /// Queues HEADERS (and CONTINUATION if needed) for a response or for
@@ -622,10 +603,10 @@ impl Connection {
                 code,
                 ..
             } => {
-                self.events.push_back(Queued::Event(Event::GoAway {
+                self.events.push_back(Event::GoAway {
                     last_stream_id,
                     code,
-                }));
+                });
                 Ok(())
             }
             Frame::WindowUpdate {
@@ -749,11 +730,11 @@ impl Connection {
         }
         if self.streams.remove(&sid).is_some() {
             self.tombstone(sid);
-            self.events.push_back(Queued::Event(Event::Reset {
+            self.events.push_back(Event::Reset {
                 stream: sid,
                 code,
                 by_peer: true,
-            }));
+            });
             return Ok(());
         }
         if sid > self.highest {
@@ -812,15 +793,10 @@ impl Connection {
             return self.stream_error(sid, code);
         }
 
-        // Padding is consumed now; the data itself is returned when taken.
+        // Padding is consumed now, the data when the application says so.
         let padding = flow_len - data.len() as u32;
         self.release(Some(sid), padding);
-        self.events.push_back(Queued::Data {
-            stream: sid,
-            data: data.to_vec(),
-            end_stream,
-            credit: data.len() as u32,
-        });
+        self.events.push_back(Event::Data { stream: sid, data: data.to_vec(), end_stream });
         if end_stream {
             self.end_client_side(sid);
         }
@@ -964,11 +940,11 @@ impl Connection {
         };
         st.content_length = content_length;
         self.streams.insert(sid, st);
-        self.events.push_back(Queued::Event(Event::Request {
+        self.events.push_back(Event::Request {
             stream: sid,
             headers: fields,
             end_stream,
-        }));
+        });
         Ok(())
     }
 
@@ -990,10 +966,10 @@ impl Connection {
         if content_length.is_some_and(|n| n != received) {
             return self.stream_error(sid, ErrorCode::PROTOCOL_ERROR);
         }
-        self.events.push_back(Queued::Event(Event::Trailers {
+        self.events.push_back(Event::Trailers {
             stream: sid,
             headers: fields,
-        }));
+        });
         self.end_client_side(sid);
         Ok(())
     }
@@ -1042,11 +1018,11 @@ impl Connection {
         self.tombstone(sid);
         self.write_rst(sid, code);
         if existed {
-            self.events.push_back(Queued::Event(Event::Reset {
+            self.events.push_back(Event::Reset {
                 stream: sid,
                 code,
                 by_peer: false,
-            }));
+            });
         }
         if self.own_resets.hit(self.last_now, self.cfg.abuse.window_ms)
             > self.cfg.abuse.own_resets_per_window
@@ -1186,7 +1162,7 @@ impl Connection {
         woken.sort_unstable();
         for stream in woken {
             self.events
-                .push_back(Queued::Event(Event::Writable { stream }));
+                .push_back(Event::Writable { stream });
         }
     }
 
@@ -1200,7 +1176,7 @@ impl Connection {
         {
             st.send_blocked = false;
             self.events
-                .push_back(Queued::Event(Event::Writable { stream: sid }));
+                .push_back(Event::Writable { stream: sid });
         }
     }
 

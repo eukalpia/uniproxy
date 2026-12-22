@@ -155,9 +155,18 @@ pub fn take_raw(conn: &mut Connection) -> Vec<u8> {
     bytes
 }
 
-/// Drains the event queue.
+/// Drains the event queue as an application that is done with body bytes at once.
 pub fn events(conn: &mut Connection) -> Vec<Event> {
-    std::iter::from_fn(|| conn.poll_event()).collect()
+    std::iter::from_fn(|| take(conn)).collect()
+}
+
+/// The next event; body bytes are consumed.
+pub fn take(conn: &mut Connection) -> Option<Event> {
+    let ev = conn.poll_event()?;
+    if let Event::Data { stream, data, .. } = &ev {
+        conn.consumed(*stream, data.len());
+    }
+    Some(ev)
 }
 
 /// Feeds `bytes` and asserts that all of them were consumed.

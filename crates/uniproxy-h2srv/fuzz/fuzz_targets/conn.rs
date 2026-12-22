@@ -32,6 +32,9 @@ fuzz_target!(|data: &[u8]| {
 
         // Request headers: pseudo-headers come first, as the Event docs promise.
         while let Some(event) = conn.poll_event() {
+            if let Event::Data { stream, data, .. } = &event {
+                conn.consumed(*stream, data.len());
+            }
             if let Event::Request { headers, .. } = &event {
                 let mut seen_regular = false;
                 for (name, _) in headers {

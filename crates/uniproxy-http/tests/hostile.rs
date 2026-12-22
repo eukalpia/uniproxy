@@ -293,6 +293,51 @@ fn posts_reuse_a_live_server_connection_and_avoid_a_closed_one() {
     });
 }
 
+/// One upload goes to a server that takes nothing. It stops within its own window; the other
+/// streams of the connection do not notice.
+#[test]
+fn a_stuck_http2_upload_does_not_hold_up_the_other_streams() {
+    rt::block_on(async {
+        let deaf = deaf_server();
+        let b = backend(|s| ok(&s.body.len().to_string()));
+        let p = proxy(
+            &format!("sites:\n  deaf.test:\n    to: [\"{deaf}\"]\n{}", site("a.test", b.addr)),
+            HttpOptions::default(),
+        );
+        let (stuck, others, took) = client(move || {
+            let mut c = Client::connect(p);
+            // As much as any socket buffers on the way to the deaf server can swallow, and more.
+            let stuck = c.head("POST", "deaf.test", "/", &[], false);
+            let mut sent = 0;
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_millis(700) {
+                let n = c.writable(stuck).min(16_000);
+                c.data(stuck, &vec![b'x'; n], false);
+                sent += n;
+                if n == 0 {
+                    // Only a request that is answered makes progress visible.
+                    let s = c.send("GET", "a.test", "/ping", &[], None);
+                    assert_eq!(c.read(s).status, 200);
+                }
+            }
+            let t = Instant::now();
+            let others: Vec<u16> = (0..5)
+                .map(|_| {
+                    let s = c.send("POST", "a.test", "/", &[], Some(&vec![b'y'; 300_000]));
+                    let r = c.read(s);
+                    assert_eq!(r.body, b"300000");
+                    r.status
+                })
+                .collect();
+            (c.writable(stuck) == 0 && sent > 65_535, others, t.elapsed())
+        })
+        .await;
+        assert!(stuck, "the upload to the deaf server has stopped at its window");
+        assert_eq!(others, [200; 5]);
+        assert!(took < Duration::from_secs(3), "the others took {took:?}");
+    });
+}
+
 #[test]
 fn an_http2_body_without_a_length_is_counted_against_max_body() {
     rt::block_on(async {

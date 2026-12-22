@@ -154,15 +154,12 @@ impl Http2<'_> {
     }
 
     /// The next piece of the request body, if it is already here. `Err` once the body has ended.
+    /// Report it with [`Shared::consumed`] when it is on its way to the server.
     fn received(&self) -> Result<Option<Vec<u8>>, ()> {
         let mut streams = self.sh.streams.borrow_mut();
         let st = streams.get_mut(&self.id).ok_or(())?;
         match st.body.pop_front() {
-            Some(piece) => {
-                drop(streams);
-                self.sh.release(piece.len());
-                Ok(Some(piece))
-            }
+            Some(piece) => Ok(Some(piece)),
             None if st.ended => Err(()),
             None => Ok(None),
         }
@@ -215,6 +212,7 @@ impl Client for Http2<'_> {
             && let Ok(Some(piece)) = self.received()
         {
             head.extend_from_slice(&piece);
+            self.sh.consumed(self.id, piece.len());
             n += piece.len() as u64;
         }
         n
@@ -227,7 +225,8 @@ impl Client for Http2<'_> {
     async fn send_body(&mut self, server: &Upstream, body: BodyKind, sent: u64, limits: &BodyLimits<'_>) -> Result<(), BodyError> {
         let mut total = sent;
         while let Some(piece) = self.next_piece(limits.idle).await? {
-            total += piece.len() as u64;
+            let n = piece.len();
+            total += n as u64;
             if limits.max.is_some_and(|m| total > m) {
                 return Err(BodyError::TooLarge);
             }
@@ -241,6 +240,7 @@ impl Client for Http2<'_> {
                 _ => piece,
             };
             send(server, Buf::from_vec(framed), limits.idle).await?;
+            self.sh.consumed(self.id, n);
         }
         if body == BodyKind::Chunked {
             send(server, Buf::from_vec(b"0\r\n\r\n".to_vec()), limits.idle).await?;
