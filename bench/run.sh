@@ -2,8 +2,11 @@
 # Стенд: прогон сценариев против прокси или против nginx напрямую.
 #
 #   bench/run.sh <haproxy|uniproxy|nginx-direct> [--duration 30] [--connections 256] [--repeat 1]
+#                [--ref HEAD] [--label имя]
 #
 # nginx-direct бьёт в бэкенд мимо прокси: это потолок стенда.
+# --ref REF: коммит UniProxy, который собирается и меряется. --label: имя вместо uniproxy в путях
+# результатов (сравнение двух версий: bench/ab.py). STAND_ENV: другой файл раскладки CPU.
 # --repeat N: весь набор сценариев N раз подряд; в таблице медиана и разброс.
 # Результаты:
 #   bench/results/<дата>-<host>-<proxy>.md      подробный отчёт прокси;
@@ -21,18 +24,23 @@ shift
 DURATION=30
 CONN=256
 REPEAT=1
+REF=HEAD
+LABEL=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --duration) DURATION="$2"; shift 2 ;;
     --connections) CONN="$2"; shift 2 ;;
     --repeat) REPEAT="$2"; shift 2 ;;
+    --ref) REF="$2"; shift 2 ;;
+    --label) LABEL="$2"; shift 2 ;;
     *) echo "неизвестный аргумент: $1" >&2; exit 2 ;;
   esac
 done
 
 set -a
 # shellcheck disable=SC1091
-. "$BENCH_DIR/stand.env"
+. "${STAND_ENV:=$BENCH_DIR/stand.env}"
+export STAND_ENV
 set +a
 
 # Сборка и конфиг по прокси. Контекст сборки: для uniproxy — корень репозитория.
@@ -44,7 +52,7 @@ case "$PROXY" in
     # Сборка из HEAD: архив коммита + Dockerfile из дерева bench/ (bench пока не закоммичен).
     UNI_SRC="$(mktemp -d "${TMPDIR:-/tmp}/uniproxy-src.XXXXXX")"
     trap 'rm -rf "$UNI_SRC"' EXIT
-    git -C "$REPO_DIR" archive HEAD | tar -x -C "$UNI_SRC"
+    git -C "$REPO_DIR" archive "$REF" | tar -x -C "$UNI_SRC"
     mkdir -p "$UNI_SRC/bench/proxies/uniproxy"
     cp "$BENCH_DIR/proxies/uniproxy/Dockerfile" "$BENCH_DIR/proxies/uniproxy/Dockerfile.dockerignore" "$UNI_SRC/bench/proxies/uniproxy/"
     export PROXY_IMPL=uniproxy PROXY_CONTEXT="$UNI_SRC" PROXY_DOCKERFILE="$UNI_SRC/bench/proxies/uniproxy/Dockerfile"
@@ -57,13 +65,14 @@ esac
 PROXY_THREADS="$(python3 "$BENCH_DIR/gen.py" --proxy-threads)"
 export PROXY_THREADS
 
-THREADS=4                  # -t для wrk; совпадает с CPUSET_CLIENT (4 CPU). oha: -c соединений, -p 10 на соединение
+THREADS="$(python3 "$BENCH_DIR/gen.py" --client-threads)"  # -t для wrk: число CPU клиента. oha: -c соединений, -p 10 на соединение
 DC=(docker compose -f "$BENCH_DIR/compose.yaml" -p uniproxy-bench)
 STAMP="$(date +%F)"
 HOST="$(hostname -s)"
-OUT="$BENCH_DIR/results/${STAMP}-${HOST}-${PROXY}.md"
+LABEL="${LABEL:-$PROXY}"
+OUT="$BENCH_DIR/results/${STAMP}-${HOST}-${LABEL}.md"
 COMPARISON="$BENCH_DIR/results/${STAMP}-${HOST}-comparison.md"
-RAW="$BENCH_DIR/results/raw/${STAMP}-${HOST}-${PROXY}"
+RAW="$BENCH_DIR/results/raw/${STAMP}-${HOST}-${LABEL}"
 rm -rf "$RAW"
 mkdir -p "$RAW"
 CUR=""  # каталог текущего прогона

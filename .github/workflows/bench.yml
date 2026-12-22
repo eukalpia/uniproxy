@@ -1,0 +1,55 @@
+# Speed of two versions and of HAProxy, measured in turns on one machine. The numbers are per
+# proxy core of a shared runner: compare the columns, not the absolute values.
+name: bench
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Commit to compare with
+        default: HEAD~1
+      rounds:
+        description: Rounds (each measures every side once)
+        default: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      BASE: ${{ inputs.base }}
+      ROUNDS: ${{ inputs.rounds }}
+      STAND_ENV: ${{ github.workspace }}/bench/stand.ci.env
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          base=$(git rev-parse --verify "$BASE^{commit}")
+          mkdir runs
+          for r in $(seq 1 "$ROUNDS"); do
+            for side in base head haproxy; do
+              case $side in
+                base) bench/run.sh uniproxy --ref "$base" --label base --duration 10 ;;
+                head) bench/run.sh uniproxy --ref HEAD --label head --duration 10 ;;
+                haproxy) bench/run.sh haproxy --duration 10 ;;
+              esac
+              mv bench/results/raw/*-"$side" "runs/$side-$r"
+            done
+          done
+          list() { ls -d runs/"$1"-* | paste -sd, -; }
+          {
+            echo "base: $(git log -1 --format='%h %s' "$base" | cut -c1-100)"
+            echo
+            echo "head: $(git log -1 --format='%h %s' | cut -c1-100)"
+            echo
+            python3 bench/ab.py "base=$(list base)" "head=$(list head)" "haproxy=$(list haproxy)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench
+          path: runs

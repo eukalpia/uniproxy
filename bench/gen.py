@@ -38,7 +38,7 @@ def cpuset_count(spec: str) -> int:
 
 def read_stand_env() -> dict:
     env = {}
-    with open(os.path.join(HERE, "stand.env"), encoding="utf-8") as f:
+    with open(os.environ.get("STAND_ENV") or os.path.join(HERE, "stand.env"), encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
@@ -94,6 +94,7 @@ GENERATORS = {
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--proxy-threads", action="store_true", help="напечатать число CPU прокси и выйти")
+    ap.add_argument("--client-threads", action="store_true", help="напечатать число CPU клиента и выйти")
     ap.add_argument("--proxy", choices=sorted(GENERATORS))
     ap.add_argument("--mode", choices=["http", "tcp"], default="http")
     ap.add_argument("--sites", type=int, choices=[1, 500], default=1)
@@ -105,6 +106,9 @@ def main() -> int:
 
     if args.proxy_threads:
         print(cpuset_count(read_stand_env()["CPUSET_PROXY"]))
+        return 0
+    if args.client_threads:
+        print(cpuset_count(read_stand_env()["CPUSET_CLIENT"]))
         return 0
     if not args.proxy or not args.out:
         ap.error("нужны --proxy и --out")
