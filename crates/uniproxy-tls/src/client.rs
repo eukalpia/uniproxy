@@ -82,7 +82,7 @@ impl TlsClientStream {
         let conn = ClientConnection::new(cfg, server_name)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         let eng = Engine::new(tcp, rustls::Connection::from(conn));
-        eng.handshake().await?;
+        eng.handshake().await.map_err(crate::reason::explained)?;
         Ok(TlsClientStream { eng })
     }
 

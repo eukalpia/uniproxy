@@ -241,6 +241,13 @@ impl Picker {
             }
             if let Some(factor) = self.bounded_factor() {
                 bound(servers, tier, elig, factor);
+                // The bound chooses among servers. When those within it are ruled out (this
+                // request was refused there), the others are better than waiting.
+                if !elig.contains(&true) {
+                    for (i, (e, s)) in elig.iter_mut().zip(servers).enumerate() {
+                        *e = tier[i] && !avoid.contains(&i) && s.has_room();
+                    }
+                }
             }
             if elig.iter().any(|&e| e) {
                 return Snap::Some;

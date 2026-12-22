@@ -348,8 +348,8 @@ fn allbackups_uses_every_backup_and_default_uses_the_first() {
     use uniproxy_core::lb::PoolOptions;
     let specs = |_| {
         vec![
-            uniproxy_core::lb::ServerSpec { addr: sa(2001), weight: 1, backup: true, max_connections: None, tls: None, http2: false, slowstart: None, cookie: None, minconn: None },
-            uniproxy_core::lb::ServerSpec { addr: sa(2002), weight: 1, backup: true, max_connections: None, tls: None, http2: false, slowstart: None, cookie: None, minconn: None },
+            uniproxy_core::lb::ServerSpec { backup: true, ..uniproxy_core::lb::ServerSpec::new(sa(2001)) },
+            uniproxy_core::lb::ServerSpec { backup: true, ..uniproxy_core::lb::ServerSpec::new(sa(2002)) },
         ]
     };
     let only_first = Pool::with_options(specs(0), Algo::RoundRobin, PoolOptions { allbackups: false, fullconn: None, ..Default::default() });
@@ -371,17 +371,7 @@ fn allbackups_uses_every_backup_and_default_uses_the_first() {
 #[test]
 fn minconn_ramps_the_limit_with_the_pool_load() {
     use uniproxy_core::lb::PoolOptions;
-    let spec = uniproxy_core::lb::ServerSpec {
-        addr: sa(3001),
-        weight: 1,
-        backup: false,
-        max_connections: Some(4),
-        tls: None,
-        http2: false,
-        slowstart: None,
-        cookie: None,
-        minconn: Some(1),
-    };
+    let spec = uniproxy_core::lb::ServerSpec { max_connections: Some(4), minconn: Some(1), ..uniproxy_core::lb::ServerSpec::new(sa(3001)) };
     // fullconn 4: an idle pool takes one connection (minconn), the second waits.
     let p = Pool::with_options(vec![spec.clone()], Algo::RoundRobin, PoolOptions { allbackups: true, fullconn: Some(4), ..Default::default() });
     let picker = p.picker(0);

@@ -78,7 +78,7 @@ pub(super) fn retire(link: &Link<Origin>) {
 #[derive(Default)]
 struct Gate {
     done: Cell<bool>,
-    failed: Cell<Option<io::ErrorKind>>,
+    failed: Cell<bool>,
     waiting: RefCell<Vec<Waker>>,
 }
 
@@ -121,8 +121,8 @@ pub(crate) enum Opened {
     Http2 { call: Box<Call>, reused: bool },
     /// The server chose HTTP/1.1.
     Http1(Upstream),
-    /// `ours`: this request made the attempt; otherwise it waited for another's.
-    Failed { ours: bool },
+    /// Why, if this request made the attempt; `None` if it waited for another's.
+    Failed(Option<io::Error>),
 }
 
 /// The HTTP/2 connections of a thread to all servers.
@@ -162,18 +162,18 @@ impl Sessions {
             let gate = self.opening.borrow().get(&key).cloned().filter(|_| !self.http1.borrow().contains(&key));
             let Some(gate) = gate else { break };
             let left = by.saturating_duration_since(rt::now());
-            if rt::timeout(left, gate.wait()).await.is_err() || gate.failed.get().is_some() {
-                return Opened::Failed { ours: false };
+            if rt::timeout(left, gate.wait()).await.is_err() || gate.failed.get() {
+                return Opened::Failed(None);
             }
         }
         let gate = Rc::new(Gate::default());
         self.opening.borrow_mut().insert(key.clone(), gate.clone());
         let opening = Opening { of: self, key: &key, gate };
-        let io = match upstream::connect(server.addr, server.tls.as_ref(), limit).await {
+        let io = match upstream::connect(server, limit).await {
             Ok(io) => io,
             Err(e) => {
-                opening.gate.failed.set(Some(e.kind()));
-                return Opened::Failed { ours: true };
+                opening.gate.failed.set(true);
+                return Opened::Failed(Some(e));
             }
         };
         // In the clear there is no negotiation: the configuration says so.

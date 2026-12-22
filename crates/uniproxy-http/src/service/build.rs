@@ -2,6 +2,7 @@
 //! pages is collected, so that one run reports them all.
 
 use uniproxy_config::model::{Proxy, Site};
+use uniproxy_core::lb::{Addrs, ServerSpec};
 use uniproxy_core::upstream::TlsBuilder;
 use uniproxy_rules::{Phase, RuleSet};
 
@@ -9,9 +10,8 @@ use super::*;
 use crate::errors::ErrorStore;
 use crate::site_opts::{SiteExt, UniqueIdRt};
 
-/// Turns a server address of the configuration into a socket address.
-trait Resolve: Fn(&Address) -> Result<SocketAddr, String> {}
-impl<F: Fn(&Address) -> Result<SocketAddr, String>> Resolve for F {}
+/// Turns a server address of the configuration into socket addresses.
+type Resolve<'a> = &'a dyn Fn(&Address) -> Result<Addrs, String>;
 
 /// Rule sets of one route: `http_request`, `http_response`, `http_after_response`.
 struct RouteRules {
@@ -23,17 +23,17 @@ struct RouteRules {
 impl HttpService {
     /// Compiles `config.sites`. `resolve` turns backend addresses into socket addresses
     /// (DNS at startup in the binary, identity in tests).
-    pub fn build(
+    pub fn build<A: Into<Addrs>>(
         config: &Config,
         mut opts: HttpOptions,
-        resolve: impl Fn(&Address) -> Result<SocketAddr, String>,
+        resolve: impl Fn(&Address) -> Result<A, String>,
     ) -> Result<HttpService, String> {
         opts.max_head = (config.limits.max_header.0 as usize).max(1024);
         opts.max_body = config.limits.max_body.map(|b| b.0);
         opts.max_connections = config.limits.max_connections;
         opts.max_compressions = config.limits.max_compressions;
         let router = Router::build(config);
-        let routes = routes(&router, &opts, resolve)?;
+        let routes = routes(&router, &opts, &|a| resolve(a).map(Into::into))?;
         let route_names: Vec<String> =
             router.route_ids().map(|id| router.site_config(router.site_of(id)).host.clone()).collect();
         let (stats, ids, backend_names) = statistics(&routes, &route_names, opts.threads)?;
@@ -94,7 +94,7 @@ impl HttpService {
     }
 }
 
-fn routes(router: &Router, opts: &HttpOptions, resolve: impl Resolve) -> Result<Vec<RouteRt>, String> {
+fn routes(router: &Router, opts: &HttpOptions, resolve: Resolve<'_>) -> Result<Vec<RouteRt>, String> {
     let mut tls = TlsBuilder::new(opts.config_dir.clone());
     router
         .route_ids()
@@ -102,7 +102,7 @@ fn routes(router: &Router, opts: &HttpOptions, resolve: impl Resolve) -> Result<
             Action::Redirect(r) => Ok(RouteRt::Redirect { to: r.to.clone(), code: r.code }),
             Action::Proxy(p) => {
                 let compress = router.site_config(router.site_of(id)).compress.as_ref();
-                proxy_route(p, compress, &mut tls, &resolve).map(|r| RouteRt::Proxy(Box::new(r)))
+                proxy_route(p, compress, &mut tls, resolve).map(|r| RouteRt::Proxy(Box::new(r)))
             }
         })
         .collect()
@@ -112,16 +112,16 @@ fn proxy_route(
     p: &Proxy,
     compress: Option<&uniproxy_config::model::Compress>,
     tls_builder: &mut TlsBuilder,
-    resolve: &impl Resolve,
+    resolve: Resolve<'_>,
 ) -> Result<ProxyRoute, String> {
     let algo = Algo::try_from(&p.balance).map_err(|e| format!("balance {} is not implemented yet for HTTP routes", e.0))?;
     let servers = p
         .backends
         .iter()
         .map(|b| {
-            let addr = resolve(&b.addr)?;
-            Ok(uniproxy_core::lb::ServerSpec {
-                addr,
+            let addrs = resolve(&b.addr)?;
+            let addr = addrs.first;
+            Ok(ServerSpec {
                 weight: b.weight,
                 backup: b.backup,
                 max_connections: b.max_connections,
@@ -135,6 +135,7 @@ fn proxy_route(
                         uniproxy_core::cookie::default_id(addr, ck.dynamic_cookie_key.as_deref().map(str::as_bytes))
                     })
                 }),
+                ..ServerSpec::new(addrs)
             })
         })
         .collect::<Result<Vec<_>, String>>()?;

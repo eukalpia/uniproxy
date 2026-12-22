@@ -1,6 +1,5 @@
 //! Configuration of the HTTP proxy: routes compiled to server pools, shared by threads.
 
-use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;

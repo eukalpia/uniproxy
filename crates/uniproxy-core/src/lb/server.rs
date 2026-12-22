@@ -2,13 +2,33 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering, Ordering::Relaxed};
 
 use super::queue::WaitQueue;
 
+/// Where a server is: the address it is known by, and the others that its name has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Addrs {
+    pub first: SocketAddr,
+    pub others: Vec<SocketAddr>,
+}
+
+impl From<SocketAddr> for Addrs {
+    fn from(first: SocketAddr) -> Addrs {
+        Addrs { first, others: Vec::new() }
+    }
+}
+
 /// Сервер бэкенда. Вес и флаг backup неизменны; `active` и `up` меняются из разных потоков.
 pub struct Server {
+    /// The address the server is known by: in the log, in statistics, for hashing.
     pub addr: SocketAddr,
+    /// Other addresses of its name, for when nobody answers at `addr`.
+    pub(super) others: Vec<SocketAddr>,
+    /// Which address answered last: 0 is `addr`, then `others` in order.
+    pub(super) answers_at: AtomicUsize,
+    /// When the operator was last told why the server cannot be reached; [`NEVER`] at first.
+    pub(super) told_at_ms: AtomicU64,
     /// Вес из конфига (HAProxy initial weight). Текущий — [`Server::weight`].
     pub initial_weight: u16,
     pub backup: bool,
@@ -63,7 +83,38 @@ pub enum AdminState {
     Maint,
 }
 
+/// A time that has not come.
+pub(super) const NEVER: u64 = u64::MAX;
+
 impl Server {
+    /// The addresses to try, each with its number, beginning with the one that answered last.
+    pub(crate) fn addrs(&self) -> impl ExactSizeIterator<Item = (usize, SocketAddr)> + '_ {
+        let n = 1 + self.others.len();
+        let first = self.answers_at.load(Relaxed);
+        (0..n).map(move |k| {
+            let i = (first + k) % n;
+            (i, if i == 0 { self.addr } else { self.others[i - 1] })
+        })
+    }
+
+    /// Address number `i` answered.
+    pub(crate) fn answered(&self, i: usize) {
+        if self.answers_at.load(Relaxed) != i {
+            self.answers_at.store(i, Relaxed);
+        }
+    }
+
+    /// Tells the operator why a request did not get a connection. At most once in ten seconds:
+    /// a server that is gone fails every request.
+    pub fn unreachable(&self, why: &std::io::Error) {
+        const EVERY_MS: u64 = 10_000;
+        let (now, last) = (monotonic_ms(), self.told_at_ms.load(Relaxed));
+        let due = last == NEVER || now.saturating_sub(last) >= EVERY_MS;
+        if due && self.told_at_ms.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
+            eprintln!("uniproxy: server {}: no connection: {why}", self.addr);
+        }
+    }
+
     /// Текущий вес.
     pub fn weight(&self) -> u16 {
         self.weight.load(Relaxed)
@@ -163,7 +214,7 @@ impl Server {
             return;
         }
         if !was && self.slowstart_ms > 0 {
-            self.up_at_ms.store(slow_now_ms(), Relaxed);
+            self.up_at_ms.store(monotonic_ms(), Relaxed);
         }
         self.queue.wake_all(); // new capacity: let queued requests re-pick
     }
@@ -176,12 +227,12 @@ impl Server {
             return w;
         }
         let since = self.up_at_ms.load(Relaxed);
-        if since == u64::MAX {
+        if since == NEVER {
             return w;
         }
-        let elapsed = slow_now_ms().saturating_sub(since);
+        let elapsed = monotonic_ms().saturating_sub(since);
         if elapsed >= u64::from(self.slowstart_ms) {
-            self.up_at_ms.store(u64::MAX, Relaxed);
+            self.up_at_ms.store(NEVER, Relaxed);
             return w;
         }
         ((u64::from(w) * elapsed / u64::from(self.slowstart_ms)) as u16).max(1)
@@ -227,8 +278,8 @@ impl Server {
     }
 }
 
-/// Monotonic milliseconds for `slowstart` (the runtime's cached clock when inside one).
-fn slow_now_ms() -> u64 {
+/// Milliseconds since the first call (the runtime's cached clock when inside one).
+fn monotonic_ms() -> u64 {
     static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     let epoch = *EPOCH.get_or_init(std::time::Instant::now);
     let now = uniproxy_rt::try_now().unwrap_or_else(std::time::Instant::now);

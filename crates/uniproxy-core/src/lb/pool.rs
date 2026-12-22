@@ -2,7 +2,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use super::Algo;
@@ -10,7 +10,7 @@ use super::hashed::HashOptions;
 use super::keys::addr_key;
 use super::picker::Picker;
 use super::queue::WaitQueue;
-use super::server::Server;
+use super::server::{Addrs, NEVER, Server};
 
 /// Опции пула (HTTP-маршрута): `allbackups` и `fullconn` (см. [`Pool::with_options`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +33,8 @@ impl Default for PoolOptions {
 #[derive(Debug, Clone)]
 pub struct ServerSpec {
     pub addr: SocketAddr,
+    /// Other addresses of its name (see [`Addrs`]).
+    pub others: Vec<SocketAddr>,
     pub weight: u16,
     pub backup: bool,
     /// `None` — без лимита.
@@ -47,6 +49,25 @@ pub struct ServerSpec {
     pub cookie: Option<String>,
     /// `minconn`; `None` — лимит статический.
     pub minconn: Option<u32>,
+}
+
+impl ServerSpec {
+    /// A plain server of weight 1 without limits.
+    pub fn new(addrs: impl Into<Addrs>) -> ServerSpec {
+        let Addrs { first, others } = addrs.into();
+        ServerSpec {
+            addr: first,
+            others,
+            weight: 1,
+            backup: false,
+            max_connections: None,
+            tls: None,
+            http2: false,
+            slowstart: None,
+            cookie: None,
+            minconn: None,
+        }
+    }
 }
 
 /// Пул серверов одного бэкенда. Разделяется через `Arc`, без блокировок на пути выбора.
@@ -67,17 +88,7 @@ impl Pool {
     pub fn new(servers: Vec<(SocketAddr, u16, bool)>, balance: Algo) -> Arc<Pool> {
         let specs = servers
             .into_iter()
-            .map(|(addr, weight, backup)| ServerSpec {
-                addr,
-                weight,
-                backup,
-                max_connections: None,
-                tls: None,
-                http2: false,
-                slowstart: None,
-                cookie: None,
-                minconn: None,
-            })
+            .map(|(addr, weight, backup)| ServerSpec { weight, backup, ..ServerSpec::new(addr) })
             .collect();
         Pool::with_limits(specs, balance)
     }
@@ -106,6 +117,9 @@ impl Pool {
                 assert!(sp.weight > 0, "server {}: weight must be positive", sp.addr);
                 Arc::new(Server {
                     addr: sp.addr,
+                    others: sp.others,
+                    answers_at: AtomicUsize::new(0),
+                    told_at_ms: AtomicU64::new(NEVER),
                     initial_weight: sp.weight,
                     weight: AtomicU16::new(sp.weight),
                     backup: sp.backup,
@@ -113,7 +127,7 @@ impl Pool {
                     admin: AtomicU8::new(0),
                     checks: AtomicBool::new(true),
                     slowstart_ms: sp.slowstart.map_or(0, |d| d.as_millis().min(u32::MAX as u128) as u32),
-                    up_at_ms: AtomicU64::new(u64::MAX),
+                    up_at_ms: AtomicU64::new(NEVER),
                     tls: sp.tls,
                     http2: sp.http2,
                     active: AtomicU32::new(0),

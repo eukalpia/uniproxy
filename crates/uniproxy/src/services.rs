@@ -1,7 +1,7 @@
 //! What the process serves: the sites over HTTP and HTTPS, TCP listeners, the admin endpoint and
 //! the access log, built from the configuration and run on every event-loop thread.
 
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::ToSocketAddrs;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -10,7 +10,7 @@ use std::time::Duration;
 use uniproxy_config::Config;
 use uniproxy_config::model::{AccessLog, Address, ListenOptions, MinTlsVersion, ProxyProtocol, TcpListener};
 use uniproxy_core::health::{CheckParams, run_tcp_checks};
-use uniproxy_core::lb::{Algo, Pool};
+use uniproxy_core::lb::{Addrs, Algo, Pool, ServerSpec};
 use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
 use uniproxy_http::{HttpOptions, HttpService, Worker, serve_admin, serve_http_with, serve_https_with};
 use uniproxy_log::{LogHandle, LogOptions, Logger, Sink};
@@ -164,14 +164,16 @@ pub(crate) struct Tcp {
     cfg: TcpProxyConfig,
 }
 
-fn resolve_backend(a: &Address) -> Result<SocketAddr, String> {
+fn resolve_backend(a: &Address) -> Result<Addrs, String> {
     match a {
-        Address::Ip(sa) => Ok(*sa),
-        Address::Name { host, port } => (host.as_str(), *port)
-            .to_socket_addrs()
-            .map_err(|e| format!("cannot resolve backend {host}:{port}: {e}"))?
-            .next()
-            .ok_or_else(|| format!("cannot resolve backend {host}:{port}: no addresses")),
+        Address::Ip(sa) => Ok((*sa).into()),
+        Address::Name { host, port } => {
+            let mut found = (host.as_str(), *port)
+                .to_socket_addrs()
+                .map_err(|e| format!("cannot resolve backend {host}:{port}: {e}"))?;
+            let first = found.next().ok_or_else(|| format!("cannot resolve backend {host}:{port}: no addresses"))?;
+            Ok(Addrs { first, others: found.filter(|a| *a != first).collect() })
+        }
         Address::Any { port } => Err(format!("backend address needs a host: :{port}")),
         Address::Unix(p) => Err(format!(
             "unix-socket backends are not supported yet: {}",
@@ -194,17 +196,15 @@ fn tcp(
         .backends
         .iter()
         .map(|b| {
-            let addr = resolve_backend(&b.addr)?;
-            Ok(uniproxy_core::lb::ServerSpec {
-                addr,
+            let addrs = resolve_backend(&b.addr)?;
+            Ok(ServerSpec {
                 weight: b.weight,
                 backup: b.backup,
                 max_connections: b.max_connections,
-                tls: tls_builder.server(b, &t.backend_tls, addr)?,
+                tls: tls_builder.server(b, &t.backend_tls, addrs.first)?,
                 http2: b.http2,
                 slowstart: b.slowstart,
-                cookie: None,
-                minconn: None,
+                ..ServerSpec::new(addrs)
             })
         })
         .collect::<Result<Vec<_>, String>>()?;

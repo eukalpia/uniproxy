@@ -20,4 +20,4 @@ pub use hashed::{HashMethod, HashOptions};
 pub use lease::Lease;
 pub use picker::{PickError, Picker};
 pub use pool::{Pool, PoolOptions, ServerSpec};
-pub use server::{AdminState, Server};
+pub use server::{Addrs, AdminState, Server};

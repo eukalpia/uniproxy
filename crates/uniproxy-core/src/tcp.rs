@@ -139,12 +139,13 @@ async fn connect_with_retries(
     let mut avoid: Vec<usize> = Vec::new();
     for _ in 0..=cfg.retries {
         let lease = picker.pick_wait(client.ip(), &avoid, cfg.queue_timeout).await.ok()?;
-        let addr = lease.server().addr;
-        match crate::upstream::connect_with(addr, lease.server().tls.as_ref(), cfg.connect_timeout, &cfg.server_opts)
-            .await
-        {
+        let server = lease.server();
+        match crate::upstream::connect_with(server, server.tls.as_ref(), cfg.connect_timeout, &cfg.server_opts).await {
             Ok(s) => return Some((s, lease)),
-            Err(_) => avoid.push(lease.index()),
+            Err(e) => {
+                server.unreachable(&e);
+                avoid.push(lease.index());
+            }
         }
     }
     None

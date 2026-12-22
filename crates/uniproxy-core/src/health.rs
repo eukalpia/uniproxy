@@ -446,7 +446,7 @@ async fn check_once(server: &Server, p: &CheckParams) -> Result<Outcome, String>
         }
         _ => server.tls.as_ref(),
     };
-    let conn = match crate::upstream::connect(server.addr, tls, timeout).await {
+    let conn = match crate::upstream::connect_with(server, tls, timeout, &Default::default()).await {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return Err("Layer4 timeout".into()),
         Err(e) => return Err(format!("Layer4 connection problem: {e}")),

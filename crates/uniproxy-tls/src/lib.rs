@@ -30,6 +30,7 @@ mod conn;
 mod engine;
 mod error;
 mod lock;
+mod reason;
 mod server;
 
 pub use cert::{CertStore, ReloadableCerts};

@@ -125,17 +125,20 @@ impl<'a> Choice<'a> {
             let started = Instant::now();
             let opened = match http2 {
                 true => self.w.sessions.connect(server, self.route.connect, self.timing()).await,
-                false => match upstream::connect(server.addr, server.tls.as_ref(), self.route.connect).await {
+                false => match upstream::connect(server, self.route.connect).await {
                     Ok(c) => Opened::Http1(c),
-                    Err(_) => Opened::Failed { ours: true },
+                    Err(e) => Opened::Failed(Some(e)),
                 },
             };
             let (conn, reused) = match opened {
                 Opened::Http2 { call, reused } => (ServerConn::Http2(call), reused),
                 Opened::Http1(c) => (ServerConn::Http1(c), false),
-                Opened::Failed { ours } => {
-                    if ours {
+                Opened::Failed(why) => {
+                    // The log names the server that could not be reached, as HAProxy's does.
+                    ex.server = Some(server.addr);
+                    if let Some(why) = why {
                         server.passive().report_connect(false);
+                        server.unreachable(&why);
                     }
                     if !(self.route.retry_on.conn_failure && tries.left()) {
                         return Err(Fail::Answer(503, "SC"));

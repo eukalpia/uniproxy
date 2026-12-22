@@ -299,3 +299,15 @@ fn site_timeouts_accept_only_tarpit() {
     let src = "sites:\n  a.test:\n    timeouts:\n      connect: 1s\n    routes:\n      - to: [\"10.0.0.1:80\"]\n";
     assert!(uniproxy_config::from_yaml(src, "t.yaml").is_err());
 }
+
+/// The log line names the server that could not be reached; `-` would hide where to look.
+#[test]
+fn a_server_that_cannot_be_reached_is_named_in_the_log() {
+    let (text, _b) = with_access_log(
+        |_| ok("x"),
+        |_| "sites:\n  a.test:\n    to: [\"127.0.0.1:1\"]\n    health: off\n".into(),
+        |p| assert_eq!(one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap().status, 503),
+        1,
+    );
+    assert!(text.contains("a.test/127.0.0.1:1 503"), "{text}");
+}

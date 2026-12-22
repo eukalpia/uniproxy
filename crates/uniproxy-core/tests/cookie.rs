@@ -15,17 +15,7 @@ fn addr(i: u16) -> SocketAddr {
 /// Three servers with ids `s0`, `s1`, `s2`; all up.
 fn pool3() -> Arc<Pool> {
     let specs = (0..3)
-        .map(|i| ServerSpec {
-            addr: addr(i),
-            weight: 1,
-            backup: false,
-            max_connections: None,
-            tls: None,
-            http2: false,
-            slowstart: None,
-            cookie: Some(format!("s{i}")),
-            minconn: None,
-        })
+        .map(|i| ServerSpec { cookie: Some(format!("s{i}")), ..ServerSpec::new(addr(i)) })
         .collect();
     Pool::with_limits(specs, Algo::RoundRobin)
 }
@@ -207,17 +197,7 @@ fn pick_by_cookie_forced_persist_takes_a_down_server() {
 
 #[test]
 fn pick_by_cookie_respects_max_connections() {
-    let specs = vec![ServerSpec {
-        addr: addr(0),
-        weight: 1,
-        backup: false,
-        max_connections: Some(1),
-        tls: None,
-        http2: false,
-        slowstart: None,
-        cookie: Some("s0".into()),
-        minconn: None,
-    }];
+    let specs = vec![ServerSpec { max_connections: Some(1), cookie: Some("s0".into()), ..ServerSpec::new(addr(0)) }];
     let pool = Pool::with_limits(specs, Algo::RoundRobin);
     let picker = pool.picker(0);
     let held = picker.pick_by_cookie(b"s0", &[], false).expect("first slot");

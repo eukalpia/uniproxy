@@ -12,17 +12,7 @@ use uniproxy_rt as rt;
 const METHODS: [HashMethod; 3] = [HashMethod::Rendezvous, HashMethod::MapBased, HashMethod::Consistent];
 
 fn spec(port: u16, weight: u16, max_connections: Option<u32>) -> ServerSpec {
-    ServerSpec {
-        addr: SocketAddr::from(([127, 0, 0, 1], port)),
-        weight,
-        backup: false,
-        max_connections,
-        tls: None,
-        http2: false,
-        slowstart: None,
-        cookie: None,
-        minconn: None,
-    }
+    ServerSpec { weight, max_connections, ..ServerSpec::new(SocketAddr::from(([127, 0, 0, 1], port))) }
 }
 
 fn pool_with(specs: Vec<ServerSpec>, method: HashMethod, factor: Option<u32>) -> Arc<Pool> {
@@ -214,4 +204,20 @@ fn table_is_rebuilt_only_when_the_set_or_a_weight_changes() {
     let r = pool(&[1, 1], HashMethod::Rendezvous, None).picker(0);
     index(&r, key_of(0), &[]);
     assert_eq!(r.table_rebuilds(), 0);
+}
+
+/// The bound is a preference: a request that was refused by the only server within it takes
+/// another one at once, and does not wait for a slot.
+#[test]
+fn a_retry_goes_beyond_the_balance_factor_rather_than_wait() {
+    for method in [HashMethod::Rendezvous, HashMethod::Consistent] {
+        let p = pool(&[1, 1], method, Some(100));
+        let picker = p.picker(0);
+        let busy = lease(&picker, 7, &[]);
+        let other = 1 - busy.index();
+        // One request on `busy` of two in all: only `other` is within the bound.
+        assert_eq!(index(&picker, 7, &[]), other, "{method:?}");
+        let got = picker.pick(client(), &[other]).map(|l| l.index());
+        assert_eq!(got, Some(busy.index()), "{method:?}");
+    }
 }

@@ -3,12 +3,14 @@
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
 use uniproxy_rt::StreamOpts;
 use uniproxy_rt::{self as rt, AsyncStream, TcpStream};
 use uniproxy_tls::{ClientConfig, ServerName, TlsClientStream};
+
+use crate::lb::Server;
 
 /// TLS settings of one server: the client config (trust roots, ALPN) and the name to send
 /// as SNI and to verify the certificate against.
@@ -61,31 +63,58 @@ impl AsyncStream for Upstream {
     }
 }
 
-/// Connects to `addr` and, with `tls`, completes the TLS handshake — all within `limit`.
-pub async fn connect(addr: SocketAddr, tls: Option<&ServerTls>, limit: Duration) -> io::Result<Upstream> {
-    connect_with(addr, tls, limit, &StreamOpts::default()).await
+/// Connects to `server` within `limit`, TLS handshake included.
+pub async fn connect(server: &Server, limit: Duration) -> io::Result<Upstream> {
+    connect_with(server, server.tls.as_ref(), limit, &StreamOpts::default()).await
 }
 
-/// Like [`connect`], with the socket options `opts` (keep-alive, linger, `source`, TFO).
+/// Like [`connect`], with these TLS settings instead of the server's, and the socket options
+/// `opts` (keep-alive, linger, `source`, TFO).
+///
+/// A name with several addresses is tried address by address, beginning with the one that
+/// answered last: `localhost` is `::1` first on many systems, and the server listens on
+/// `127.0.0.1` only. Each gets an equal share of the time that is left.
 pub async fn connect_with(
-    addr: SocketAddr,
+    server: &Server,
     tls: Option<&ServerTls>,
     limit: Duration,
     opts: &StreamOpts,
 ) -> io::Result<Upstream> {
-    let fut = async {
-        let tcp = TcpStream::connect_with(addr, opts).await?;
-        match tls {
-            None => Ok(Upstream::Plain(tcp)),
-            Some(t) => {
-                let s = TlsClientStream::connect(tcp, t.name.clone(), t.config.clone()).await?;
-                Ok(Upstream::Tls(Box::new(s)))
+    let by = Instant::now() + limit;
+    let mut failed: Option<io::Error> = None;
+    let addrs = server.addrs();
+    let several = addrs.len() > 1;
+    let mut left = addrs.len() as u32;
+    for (i, addr) in addrs {
+        let share = by.saturating_duration_since(Instant::now()) / left;
+        left -= 1;
+        match rt::timeout(share, connect_to(addr, tls, opts)).await.unwrap_or_else(|_| Err(late(share))) {
+            Ok(c) => {
+                server.answered(i);
+                return Ok(c);
             }
+            Err(e) if several => {
+                let before = failed.map(|f| format!("{f}; ")).unwrap_or_default();
+                failed = Some(io::Error::new(e.kind(), format!("{before}{addr}: {e}")));
+            }
+            Err(e) => failed = Some(e),
         }
-    };
-    match rt::timeout(limit, fut).await {
-        Ok(r) => r,
-        Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, format!("connect to {addr}: timeout after {limit:?}"))),
+    }
+    Err(failed.unwrap_or_else(|| late(limit)))
+}
+
+fn late(limit: Duration) -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, format!("no answer within {limit:.1?}"))
+}
+
+async fn connect_to(addr: SocketAddr, tls: Option<&ServerTls>, opts: &StreamOpts) -> io::Result<Upstream> {
+    let tcp = TcpStream::connect_with(addr, opts).await?;
+    match tls {
+        None => Ok(Upstream::Plain(tcp)),
+        Some(t) => {
+            let s = TlsClientStream::connect(tcp, t.name.clone(), t.config.clone()).await?;
+            Ok(Upstream::Tls(Box::new(s)))
+        }
     }
 }
 

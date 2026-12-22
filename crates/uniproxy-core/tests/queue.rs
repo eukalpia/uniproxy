@@ -44,7 +44,7 @@ fn pool(limits: &[Option<u32>], algo: Algo) -> Arc<Pool> {
     let specs = limits
         .iter()
         .enumerate()
-        .map(|(i, &m)| ServerSpec { addr: addr(i as u16), weight: 1, backup: false, max_connections: m, tls: None, http2: false, slowstart: None, cookie: None, minconn: None })
+        .map(|(i, &m)| ServerSpec { max_connections: m, ..ServerSpec::new(addr(i as u16)) })
         .collect();
     Pool::with_limits(specs, algo)
 }
@@ -64,8 +64,8 @@ fn full_servers_are_skipped_and_pick_returns_none_when_all_are_full() {
 #[test]
 fn full_primaries_queue_instead_of_spilling_to_backups() {
     let specs = vec![
-        ServerSpec { addr: addr(0), weight: 1, backup: false, max_connections: Some(1), tls: None, http2: false, slowstart: None, cookie: None, minconn: None },
-        ServerSpec { addr: addr(1), weight: 1, backup: true, max_connections: None, tls: None, http2: false, slowstart: None, cookie: None, minconn: None },
+        ServerSpec { max_connections: Some(1), ..ServerSpec::new(addr(0)) },
+        ServerSpec { backup: true, ..ServerSpec::new(addr(1)) },
     ];
     let p = Pool::with_limits(specs, Algo::RoundRobin);
     let pk = p.picker(0);
@@ -271,17 +271,7 @@ fn runtime_controls_drain_maint_weight_and_maxconn() {
 
 #[test]
 fn slowstart_ramps_the_weight_after_coming_back_up() {
-    let specs = vec![ServerSpec {
-        addr: addr(0),
-        weight: 100,
-        backup: false,
-        max_connections: None,
-        tls: None,
-        http2: false,
-        slowstart: Some(Duration::from_millis(300)),
-        cookie: None,
-        minconn: None,
-    }];
+    let specs = vec![ServerSpec { weight: 100, slowstart: Some(Duration::from_millis(300)), ..ServerSpec::new(addr(0)) }];
     let p = Pool::with_limits(specs, Algo::RoundRobin);
     let s = &p.servers()[0];
     assert_eq!(s.effective_weight(), 100, "a server that starts up is not ramped");
