@@ -16,8 +16,16 @@ pub(super) fn client_key(ip: IpAddr) -> u64 {
     }
 }
 
+/// The hash of a server's name; of an address, if that is what the name is.
+pub(super) fn name_key(name: &str) -> u64 {
+    match name.parse() {
+        Ok(addr) => addr_key(addr),
+        Err(_) => name.bytes().fold(0x9e37_79b9_7f4a_7c15, |h, b| mix64(h ^ u64::from(b))),
+    }
+}
+
 /// Финализатор SplitMix64: дешёвое перемешивание битов без зависимостей.
-pub(super) fn addr_key(addr: SocketAddr) -> u64 {
+fn addr_key(addr: SocketAddr) -> u64 {
     let ip = client_key(addr.ip());
     mix64(ip ^ mix64(u64::from(addr.port()) ^ 0x9e37_79b9_7f4a_7c15))
 }

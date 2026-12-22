@@ -96,7 +96,7 @@ fn lease_drop_decrements_active() {
 
     let lease = picker.pick(client(0), &[]).expect("lease");
     assert_eq!(p.servers()[0].active(), 1);
-    assert_eq!(lease.server().addr, sa(1001));
+    assert_eq!(lease.server().addr(), sa(1001));
     drop(lease);
     assert_eq!(p.servers()[0].active(), 0);
 }
@@ -316,8 +316,8 @@ fn source_mapping_survives_reordering_servers() {
     let (pa, pb) = (a.picker(0), b.picker(0));
     for i in 0..2000u32 {
         let ip = IpAddr::from(std::net::Ipv4Addr::from(0x0a00_0000 + i * 7919));
-        let sa = pa.pick(ip, &[]).unwrap().server().addr;
-        let sb = pb.pick(ip, &[]).unwrap().server().addr;
+        let sa = pa.pick(ip, &[]).unwrap().server().addr();
+        let sb = pb.pick(ip, &[]).unwrap().server().addr();
         assert_eq!(sa, sb, "client {ip} moved after reordering");
     }
 }

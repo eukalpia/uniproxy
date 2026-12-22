@@ -308,6 +308,14 @@ impl HttpService {
         }
     }
 
+    /// The servers of every route that has any.
+    pub fn pools(&self) -> impl Iterator<Item = &Arc<Pool>> {
+        self.routes.iter().filter_map(|r| match r {
+            RouteRt::Proxy(p) => Some(&p.pool),
+            RouteRt::Redirect { .. } => None,
+        })
+    }
+
     /// Pools that need health checks (run them on one thread).
     pub fn health_tasks(&self) -> Vec<(Arc<Pool>, CheckParams)> {
         self.routes
@@ -319,6 +327,9 @@ impl HttpService {
             .collect()
     }
 }
+
+/// How often [`Worker::sweep`] looks.
+const SWEEP: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Per-thread state: pickers for every route and the idle server connections.
 pub struct Worker {
@@ -347,7 +358,7 @@ impl Worker {
                 RouteRt::Redirect { .. } => None,
             })
             .collect();
-        let idle = IdlePool::new(svc.opts.max_idle_per_server, crate::pool::MAX_AGE);
+        let idle = IdlePool::new(svc.opts.max_idle_per_server);
         let stats = svc.stats.thread(thread_index).expect("one HTTP worker per thread index");
         let caches = svc
             .site_caches
@@ -355,6 +366,15 @@ impl Worker {
             .map(|c| c.and_then(|c| uniproxy_cache::Cache::new(c).ok()))
             .collect();
         Worker { svc, pickers, idle, sessions: Rc::default(), log, stats, live: std::cell::Cell::new(0), thread_index, caches }
+    }
+
+    /// Closes idle connections to servers when their time is over. Runs for as long as the
+    /// worker does.
+    pub async fn sweep(self: Rc<Self>) {
+        loop {
+            uniproxy_rt::sleep(SWEEP).await;
+            self.idle.sweep(uniproxy_rt::now());
+        }
     }
 
     /// The statistics frontend a client connection belongs to.

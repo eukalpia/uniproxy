@@ -77,13 +77,34 @@ fn missing_config_file_is_a_clear_error() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("/nonexistent/uniproxy.yaml"));
 }
 
+/// The other servers work, and this one will when its name is there.
 #[test]
-fn unresolvable_backend_fails_startup_with_name() {
+fn a_server_whose_name_is_not_found_does_not_prevent_the_start() {
+    let backend = echo_backend();
     let port = free_port();
-    let c = write_config("unres", &format!("tcp:\n  - listen: \"127.0.0.1:{port}\"\n    to: [no-such-host.invalid:80]\n"));
-    let out = Command::new(BIN).arg("-c").arg(&c).output().unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("no-such-host.invalid"));
+    let c = write_config(
+        "unres",
+        &format!("tcp:\n  - listen: \"127.0.0.1:{port}\"\n    to: [\"no-such-host.invalid:80\", \"{backend}\"]\n"),
+    );
+    let out = Command::new(BIN).arg("-c").arg(&c).arg("--check").output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("the name no-such-host.invalid is not found"), "{said}");
+
+    let _p = Proc(Command::new(BIN).arg("-c").arg(&c).spawn().unwrap());
+    let t = Instant::now();
+    let mut s = loop {
+        match TcpStream::connect(("127.0.0.1", port)) {
+            Ok(s) => break s,
+            Err(_) if t.elapsed() < Duration::from_secs(15) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => panic!("proxy never listened: {e}"),
+        }
+    };
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.write_all(b"hello").unwrap();
+    let mut got = [0u8; 5];
+    s.read_exact(&mut got).unwrap();
+    assert_eq!(&got, b"hello");
 }
 
 #[test]

@@ -2,31 +2,15 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, Ordering::Relaxed};
 
+use super::place::Place;
 use super::queue::WaitQueue;
-
-/// Where a server is: the address it is known by, and the others that its name has.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Addrs {
-    pub first: SocketAddr,
-    pub others: Vec<SocketAddr>,
-}
-
-impl From<SocketAddr> for Addrs {
-    fn from(first: SocketAddr) -> Addrs {
-        Addrs { first, others: Vec::new() }
-    }
-}
 
 /// Сервер бэкенда. Вес и флаг backup неизменны; `active` и `up` меняются из разных потоков.
 pub struct Server {
-    /// The address the server is known by: in the log, in statistics, for hashing.
-    pub addr: SocketAddr,
-    /// Other addresses of its name, for when nobody answers at `addr`.
-    pub(super) others: Vec<SocketAddr>,
-    /// Which address answered last: 0 is `addr`, then `others` in order.
-    pub(super) answers_at: AtomicUsize,
+    /// Its name and its addresses.
+    pub(super) place: Place,
     /// When the operator was last told why the server cannot be reached; [`NEVER`] at first.
     pub(super) told_at_ms: AtomicU64,
     /// Вес из конфига (HAProxy initial weight). Текущий — [`Server::weight`].
@@ -55,8 +39,8 @@ pub struct Server {
     pub(super) agent_down: AtomicBool,
     /// Очередь пула: освобождённое место будит ожидающего.
     pub(super) queue: Arc<WaitQueue>,
-    /// Hash of `addr`: Source hashing keys on the address, so reordering or adding
-    /// servers in the config does not move unrelated clients.
+    /// Hash of the name: reordering or adding servers in the config, or a server that moves,
+    /// does not send unrelated clients elsewhere.
     pub(super) key: u64,
     /// Passive health counters (observe / error-limit / on-error), see [`crate::passive`].
     pub(super) passive: crate::passive::Passive,
@@ -87,31 +71,61 @@ pub enum AdminState {
 pub(super) const NEVER: u64 = u64::MAX;
 
 impl Server {
-    /// The addresses to try, each with its number, beginning with the one that answered last.
-    pub(crate) fn addrs(&self) -> impl ExactSizeIterator<Item = (usize, SocketAddr)> + '_ {
-        let n = 1 + self.others.len();
-        let first = self.answers_at.load(Relaxed);
-        (0..n).map(move |k| {
-            let i = (first + k) % n;
-            (i, if i == 0 { self.addr } else { self.others[i - 1] })
-        })
+    /// How the configuration names it: `app:8080`, `10.0.0.5:80`. For logs and statistics.
+    pub fn name(&self) -> &str {
+        self.place.name()
     }
 
-    /// Address number `i` answered.
-    pub(crate) fn answered(&self, i: usize) {
-        if self.answers_at.load(Relaxed) != i {
-            self.answers_at.store(i, Relaxed);
+    /// Where requests go now. `0.0.0.0:0` while its name has no address; then it is not up.
+    pub fn addr(&self) -> SocketAddr {
+        self.place.current()
+    }
+
+    /// The other addresses of its name.
+    pub(crate) fn others(&self, but: SocketAddr) -> Vec<SocketAddr> {
+        self.place.others(but)
+    }
+
+    /// `addr` answered.
+    pub(crate) fn answered(&self, addr: SocketAddr) {
+        self.place.answered(addr);
+    }
+
+    /// Whether its name has an address.
+    pub fn is_placed(&self) -> bool {
+        self.place.is_known()
+    }
+
+    /// Its name has these addresses now.
+    pub fn move_to(&self, list: Vec<SocketAddr>) {
+        let (was_up, before) = (self.is_up(), self.is_placed().then(|| self.addr()));
+        let Some(now) = self.place.set(list) else { return };
+        match before {
+            Some(before) => eprintln!("uniproxy: server {} has moved from {before} to {now}", self.name()),
+            None => eprintln!("uniproxy: server {} is at {now}", self.name()),
         }
+        self.came_up(was_up);
     }
 
-    /// Tells the operator why a request did not get a connection. At most once in ten seconds:
-    /// a server that is gone fails every request.
+    /// What finds out whether the server has moved, when it cannot be reached.
+    pub(crate) fn when_unreachable(&self, ask: Box<dyn Fn() + Send + Sync>) {
+        self.place.ask_with(ask);
+    }
+
+    /// The server could not be reached: its name is looked up again.
+    pub fn lost(&self) {
+        self.place.ask();
+    }
+
+    /// [`Server::lost`], and tells the operator why a request did not get a connection. At most
+    /// once in ten seconds: a server that is gone fails every request.
     pub fn unreachable(&self, why: &std::io::Error) {
         const EVERY_MS: u64 = 10_000;
+        self.lost();
         let (now, last) = (monotonic_ms(), self.told_at_ms.load(Relaxed));
         let due = last == NEVER || now.saturating_sub(last) >= EVERY_MS;
         if due && self.told_at_ms.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
-            eprintln!("uniproxy: server {}: no connection: {why}", self.addr);
+            eprintln!("uniproxy: server {}: no connection: {why}", self.name());
         }
     }
 
@@ -189,9 +203,9 @@ impl Server {
         self.active.load(Relaxed)
     }
 
-    /// Жив: и проверки проходят, и агент (если он есть) не против.
+    /// Жив: есть адрес, проверки проходят, и агент (если он есть) не против.
     pub fn is_up(&self) -> bool {
-        self.up.load(Relaxed) && !self.agent_down.load(Relaxed)
+        self.up.load(Relaxed) && !self.agent_down.load(Relaxed) && self.is_placed()
     }
 
     /// Итог проверок здоровья.

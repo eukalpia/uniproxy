@@ -205,15 +205,15 @@ fn interval_follows_stability_and_state() {
 fn log_lines_use_haproxy_wording() {
     let addr: SocketAddr = "10.0.0.5:8080".parse().unwrap();
     assert_eq!(
-        failure_line(addr, "Layer4 connection problem", Duration::from_millis(3), 1, 2, 3),
+        failure_line(&addr.to_string(), "Layer4 connection problem", Duration::from_millis(3), 1, 2, 3),
         "Health check for server 10.0.0.5:8080 failed, reason: Layer4 connection problem, check duration: 3ms, status: 1/2 DOWN"
     );
     assert_eq!(
-        failure_line(addr, "Layer7 timeout", Duration::from_millis(200), 3, 2, 3),
+        failure_line(&addr.to_string(), "Layer7 timeout", Duration::from_millis(200), 3, 2, 3),
         "Health check for server 10.0.0.5:8080 failed, reason: Layer7 timeout, check duration: 200ms, status: 2/3 UP"
     );
     assert_eq!(
-        success_line(addr, Duration::from_millis(1), 2, 2, 3),
+        success_line(&addr.to_string(), Duration::from_millis(1), 2, 2, 3),
         "Health check for server 10.0.0.5:8080 succeeded, reason: passed, check duration: 1ms, status: 1/3 UP"
     );
 }

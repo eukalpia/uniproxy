@@ -120,19 +120,18 @@ fn proxy_route(
         .iter()
         .map(|b| {
             let addrs = resolve(&b.addr)?;
-            let addr = addrs.first;
             Ok(ServerSpec {
                 weight: b.weight,
                 backup: b.backup,
                 max_connections: b.max_connections,
-                tls: tls_builder.server(b, &p.backend_tls, addr)?,
+                tls: tls_builder.server(b, &p.backend_tls)?,
                 http2: b.http2,
                 slowstart: b.slowstart,
                 // A server without `cookie:` gets an id derived from its address.
                 minconn: b.minconn,
                 cookie: p.cookie.as_ref().map(|ck| {
                     b.cookie.clone().unwrap_or_else(|| {
-                        uniproxy_core::cookie::default_id(addr, ck.dynamic_cookie_key.as_deref().map(str::as_bytes))
+                        uniproxy_core::cookie::id_of(&addrs.name, ck.dynamic_cookie_key.as_deref().map(str::as_bytes))
                     })
                 }),
                 ..ServerSpec::new(addrs)
@@ -197,7 +196,7 @@ fn statistics(routes: &[RouteRt], route_names: &[String], threads: usize) -> Res
                 .servers()
                 .iter()
                 .enumerate()
-                .map(|(k, srv)| sb.server(be, format!("{}#{k}", srv.addr), srv.backup))
+                .map(|(k, srv)| sb.server(be, format!("{}#{k}", srv.name()), srv.backup))
                 .collect(),
             RouteRt::Redirect { .. } => Vec::new(),
         });

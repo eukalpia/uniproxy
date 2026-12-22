@@ -2,15 +2,16 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 use super::Algo;
 use super::hashed::HashOptions;
-use super::keys::addr_key;
+use super::keys::name_key;
 use super::picker::Picker;
+use super::place::{Addrs, Place};
 use super::queue::WaitQueue;
-use super::server::{Addrs, NEVER, Server};
+use super::server::{NEVER, Server};
 
 /// Опции пула (HTTP-маршрута): `allbackups` и `fullconn` (см. [`Pool::with_options`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,9 +33,7 @@ impl Default for PoolOptions {
 /// Описание сервера для [`Pool::with_limits`].
 #[derive(Debug, Clone)]
 pub struct ServerSpec {
-    pub addr: SocketAddr,
-    /// Other addresses of its name (see [`Addrs`]).
-    pub others: Vec<SocketAddr>,
+    pub addrs: Addrs,
     pub weight: u16,
     pub backup: bool,
     /// `None` — без лимита.
@@ -54,10 +53,8 @@ pub struct ServerSpec {
 impl ServerSpec {
     /// A plain server of weight 1 without limits.
     pub fn new(addrs: impl Into<Addrs>) -> ServerSpec {
-        let Addrs { first, others } = addrs.into();
         ServerSpec {
-            addr: first,
-            others,
+            addrs: addrs.into(),
             weight: 1,
             backup: false,
             max_connections: None,
@@ -114,11 +111,10 @@ impl Pool {
         let servers = servers
             .into_iter()
             .map(|sp| {
-                assert!(sp.weight > 0, "server {}: weight must be positive", sp.addr);
+                assert!(sp.weight > 0, "server {}: weight must be positive", sp.addrs.name);
                 Arc::new(Server {
-                    addr: sp.addr,
-                    others: sp.others,
-                    answers_at: AtomicUsize::new(0),
+                    key: name_key(&sp.addrs.name),
+                    place: Place::new(sp.addrs),
                     told_at_ms: AtomicU64::new(NEVER),
                     initial_weight: sp.weight,
                     weight: AtomicU16::new(sp.weight),
@@ -134,7 +130,6 @@ impl Pool {
                     up: AtomicBool::new(true),
                     agent_down: AtomicBool::new(false),
                     queue: queue.clone(),
-                    key: addr_key(sp.addr),
                     passive: crate::passive::Passive::default(),
                     cookie: sp.cookie.map(|c| c.into_bytes().into_boxed_slice()),
                     minconn: sp.minconn.unwrap_or(0),

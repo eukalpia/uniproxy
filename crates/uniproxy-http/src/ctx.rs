@@ -101,9 +101,9 @@ impl Counters<'_> {
         let pool = self.pool;
         let up = |p: &uniproxy_core::lb::Pool| p.servers().iter().filter(|s| s.is_up()).count() as i64;
         let server = |p: &'_ uniproxy_core::lb::Pool| {
-            // `srv_*("<addr>")`: our servers are named by their address.
+            // `srv_*("<addr>")`: our servers are named as in the configuration.
             let a = arg?;
-            p.servers().iter().find(|s| s.addr.to_string() == a).cloned()
+            p.servers().iter().find(|s| s.name() == a || s.addr().to_string() == a).cloned()
         };
         // Backend-wide counters take no argument here: there are no backend names yet.
         let bare = || arg.is_none();

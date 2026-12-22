@@ -26,8 +26,14 @@ impl std::fmt::Debug for ServerTls {
     }
 }
 
-/// A connection to a backend server.
-pub enum Upstream {
+/// A connection to a server.
+pub struct Upstream {
+    /// The address it was made to. The server's own may have changed since.
+    pub addr: SocketAddr,
+    link: Transport,
+}
+
+enum Transport {
     Plain(TcpStream),
     Tls(Box<TlsClientStream>),
 }
@@ -35,30 +41,38 @@ pub enum Upstream {
 impl Upstream {
     /// The TCP socket underneath.
     pub fn tcp(&self) -> &TcpStream {
-        match self {
-            Upstream::Plain(s) => s,
-            Upstream::Tls(s) => s.tcp(),
+        match &self.link {
+            Transport::Plain(s) => s,
+            Transport::Tls(s) => s.tcp(),
+        }
+    }
+
+    /// The TLS session; `None` in the clear.
+    pub fn tls(&self) -> Option<&TlsClientStream> {
+        match &self.link {
+            Transport::Plain(_) => None,
+            Transport::Tls(s) => Some(s),
         }
     }
 }
 
 impl AsyncStream for Upstream {
     async fn recv(&self, buf: Buf) -> (io::Result<usize>, Buf) {
-        match self {
-            Upstream::Plain(s) => s.recv(buf).await,
-            Upstream::Tls(s) => s.recv(buf).await,
+        match &self.link {
+            Transport::Plain(s) => s.recv(buf).await,
+            Transport::Tls(s) => s.recv(buf).await,
         }
     }
     async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf) {
-        match self {
-            Upstream::Plain(s) => s.send_all(buf).await,
-            Upstream::Tls(s) => s.send_all(buf).await,
+        match &self.link {
+            Transport::Plain(s) => s.send_all(buf).await,
+            Transport::Tls(s) => s.send_all(buf).await,
         }
     }
     async fn shutdown_write(&self) -> io::Result<()> {
-        match self {
-            Upstream::Plain(s) => AsyncStream::shutdown_write(s).await,
-            Upstream::Tls(s) => s.shutdown_write().await,
+        match &self.link {
+            Transport::Plain(s) => AsyncStream::shutdown_write(s).await,
+            Transport::Tls(s) => s.shutdown_write().await,
         }
     }
 }
@@ -80,18 +94,23 @@ pub async fn connect_with(
     limit: Duration,
     opts: &StreamOpts,
 ) -> io::Result<Upstream> {
+    if !server.is_placed() {
+        server.lost();
+        return Err(io::Error::new(io::ErrorKind::NotFound, "its name has no address"));
+    }
     let by = Instant::now() + limit;
+    let first = server.addr();
+    let others = server.others(first);
+    let mut left = 1 + others.len() as u32;
+    let several = left > 1;
     let mut failed: Option<io::Error> = None;
-    let addrs = server.addrs();
-    let several = addrs.len() > 1;
-    let mut left = addrs.len() as u32;
-    for (i, addr) in addrs {
+    for addr in std::iter::once(first).chain(others) {
         let share = by.saturating_duration_since(Instant::now()) / left;
         left -= 1;
         match rt::timeout(share, connect_to(addr, tls, opts)).await.unwrap_or_else(|_| Err(late(share))) {
-            Ok(c) => {
-                server.answered(i);
-                return Ok(c);
+            Ok(link) => {
+                server.answered(addr);
+                return Ok(Upstream { addr, link });
             }
             Err(e) if several => {
                 let before = failed.map(|f| format!("{f}; ")).unwrap_or_default();
@@ -107,13 +126,13 @@ fn late(limit: Duration) -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, format!("no answer within {limit:.1?}"))
 }
 
-async fn connect_to(addr: SocketAddr, tls: Option<&ServerTls>, opts: &StreamOpts) -> io::Result<Upstream> {
+async fn connect_to(addr: SocketAddr, tls: Option<&ServerTls>, opts: &StreamOpts) -> io::Result<Transport> {
     let tcp = TcpStream::connect_with(addr, opts).await?;
     match tls {
-        None => Ok(Upstream::Plain(tcp)),
+        None => Ok(Transport::Plain(tcp)),
         Some(t) => {
             let s = TlsClientStream::connect(tcp, t.name.clone(), t.config.clone()).await?;
-            Ok(Upstream::Tls(Box::new(s)))
+            Ok(Transport::Tls(Box::new(s)))
         }
     }
 }
@@ -131,12 +150,11 @@ impl TlsBuilder {
         TlsBuilder { base_dir, configs: std::collections::HashMap::new() }
     }
 
-    /// TLS settings for backend `b` resolved to `addr`, or `None` for a plain backend.
+    /// TLS settings for backend `b`, or `None` for a plain one.
     pub fn server(
         &mut self,
         b: &uniproxy_config::model::Backend,
         opts: &uniproxy_config::model::BackendTls,
-        addr: SocketAddr,
     ) -> Result<Option<ServerTls>, String> {
         if !b.tls {
             return Ok(None);
@@ -171,7 +189,8 @@ impl TlsBuilder {
             (None, uniproxy_config::model::Address::Name { host, .. }) => {
                 ServerName::try_from(host.clone()).map_err(|e| format!("backend {host}: {e}"))?
             }
-            (None, _) => ServerName::IpAddress(addr.ip().into()),
+            (None, uniproxy_config::model::Address::Ip(addr)) => ServerName::IpAddress(addr.ip().into()),
+            (None, _) => return Err("a server with TLS and no host name needs backend_tls.sni".into()),
         };
         Ok(Some(ServerTls { config, name }))
     }

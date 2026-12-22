@@ -137,7 +137,7 @@ pub(crate) struct Sessions {
 impl Sessions {
     /// A stream on a connection to `server` that is already there.
     pub fn join(&self, server: &Server) -> Option<Box<Call>> {
-        self.join_key(&Key::of(server))
+        self.join_key(&Key::of(server, server.addr()))
     }
 
     fn join_key(&self, key: &Key) -> Option<Box<Call>> {
@@ -153,7 +153,7 @@ impl Sessions {
     /// Reaches `server` within `limit`. At most one connection to it is being made at a time: a
     /// burst of requests shares the first one, and opens more only as they fill up.
     pub async fn connect(self: &Rc<Self>, server: &Server, limit: Duration, timing: Timing) -> Opened {
-        let key = Key::of(server);
+        let key = Key::of(server, server.addr());
         let by = rt::now() + limit;
         loop {
             if let Some(call) = self.join_key(&key) {
@@ -177,16 +177,13 @@ impl Sessions {
             }
         };
         // In the clear there is no negotiation: the configuration says so.
-        let http2 = match &io {
-            Upstream::Plain(_) => true,
-            Upstream::Tls(t) => t.alpn() == Some(b"h2"),
-        };
+        let http2 = io.tls().is_none_or(|t| t.alpn() == Some(b"h2"));
         if !http2 {
             self.http1.borrow_mut().insert(key.clone());
             return Opened::Http1(io);
         }
         self.http1.borrow_mut().remove(&key);
-        let link = self.start(key.clone(), io, timing);
+        let link = self.start(Key::of(server, io.addr), io, timing);
         link.side.promised.set(1);
         Opened::Http2 { call: Box::new(Call::new(link)), reused: false }
     }

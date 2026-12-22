@@ -11,6 +11,7 @@ use uniproxy_rt as rt;
 use super::{Exchange, Fail, From};
 use crate::decide::{Persistence, Plan};
 use crate::h2::{Opened, Timing};
+use crate::pool::{Keep, MAX_AGE};
 use crate::server_conn::ServerConn;
 use crate::service::{ProxyRoute, Worker};
 
@@ -50,7 +51,7 @@ pub(super) struct Acquired {
 
 impl Acquired {
     fn new(server: ServerConn, lease: Lease, reused: bool, ex: &mut Exchange) -> Acquired {
-        ex.server = Some(lease.server().addr);
+        ex.server = Some(server.transport().addr);
         ex.server_index = Some(lease.index());
         Acquired { server, lease, reused }
     }
@@ -59,7 +60,11 @@ impl Acquired {
     /// stream of a shared connection needs nothing.)
     pub(super) fn keep(self, route: &ProxyRoute, w: &Worker) {
         if let ServerConn::Http1(conn) = self.server {
-            w.idle.put(self.lease.server(), conn, rt::now(), route.pool_max_conn.map(|n| n as usize));
+            let keep = Keep {
+                most: route.pool_max_conn.map(|n| n as usize),
+                age: route.pool_purge_delay.unwrap_or(MAX_AGE),
+            };
+            w.idle.put(self.lease.server(), conn, rt::now(), keep);
         }
     }
 }
@@ -118,7 +123,7 @@ impl<'a> Choice<'a> {
                 return Ok(Acquired::new(ServerConn::Http2(call), lease, true, ex));
             }
             if kept != Kept::No
-                && let Some(c) = self.w.idle.take(server, rt::now(), self.route.pool_purge_delay, kept == Kept::Checked)
+                && let Some(c) = self.w.idle.take(server, rt::now(), kept == Kept::Checked)
             {
                 return Ok(Acquired::new(ServerConn::Http1(c), lease, true, ex));
             }
@@ -135,7 +140,7 @@ impl<'a> Choice<'a> {
                 Opened::Http1(c) => (ServerConn::Http1(c), false),
                 Opened::Failed(why) => {
                     // The log names the server that could not be reached, as HAProxy's does.
-                    ex.server = Some(server.addr);
+                    ex.server = Some(server.addr());
                     if let Some(why) = why {
                         server.passive().report_connect(false);
                         server.unreachable(&why);
@@ -158,7 +163,7 @@ impl<'a> Choice<'a> {
     fn timing(&self) -> Timing {
         Timing {
             epoch: self.w.svc.epoch,
-            max_idle: self.route.pool_purge_delay.unwrap_or(crate::pool::MAX_AGE),
+            max_idle: self.route.pool_purge_delay.unwrap_or(MAX_AGE),
             write_timeout: self.w.svc.opts.write_timeout,
         }
     }

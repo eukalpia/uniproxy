@@ -73,7 +73,7 @@ impl<'a> Api<'a> {
 }
 
 fn server_name(srv: &Server, k: usize) -> String {
-    format!("{}#{k}", srv.addr)
+    format!("{}#{k}", srv.name())
 }
 
 /// How far the health check of a site goes.
@@ -526,7 +526,7 @@ impl Backend for Api<'_> {
                     be_name: be.to_string(),
                     srv_id: (k + 1) as u32,
                     srv_name: name,
-                    srv_addr: srv.addr.ip().to_string(),
+                    srv_addr: if srv.is_placed() { srv.addr().ip().to_string() } else { "-".into() },
                     srv_op_state: if srv.is_up() { 2 } else { 0 },
                     srv_admin_state: match srv.admin_state() {
                         AdminState::Ready => 0,
@@ -544,7 +544,7 @@ impl Backend for Api<'_> {
                         Some(_) => 2 + if srv.checks_enabled() { 4 } else { 0 },
                         None => 0,
                     },
-                    srv_port: srv.addr.port(),
+                    srv_port: srv.addr().port(),
                     srv_use_ssl: u32::from(srv.tls.is_some()),
                     ..ServerState::default()
                 });
@@ -564,7 +564,7 @@ impl Backend for Api<'_> {
             .servers()
             .iter()
             .enumerate()
-            .find(|(k, s)| server_name(s, *k) == server || s.addr.to_string() == server)
+            .find(|(k, s)| server_name(s, *k) == server || s.name() == server || s.addr().to_string() == server)
             .map(|(_, s)| s.clone())?;
         self.current = Some(ServerCtl(found));
         self.current.as_mut().map(|c| c as &mut dyn ServerControl)

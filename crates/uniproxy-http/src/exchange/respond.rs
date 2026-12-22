@@ -255,22 +255,19 @@ fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &ServerCon
 /// The connection that answered, as response rules see it (`bc_*`, `srv_*`, `ssl_bc_*`).
 fn backend_view<'a>(server: &'a Upstream, lease: &Lease, reused: bool) -> BackendView<'a> {
     let srv = lease.server();
-    let (tls, alpn) = match server {
-        Upstream::Tls(t) => (t.negotiated().map(session_of), t.alpn()),
-        Upstream::Plain(_) => (None, None),
-    };
+    let tls = server.tls();
     BackendView {
         conn: uniproxy_acl::ctx::BackConn {
-            server_addr: srv.addr,
+            server_addr: server.addr,
             local_addr: server.tcp().local_addr().ok(),
             server_id: lease.index() as i64 + 1,
             up: srv.is_up(),
             initial_weight: srv.initial_weight,
             weight: srv.weight(),
             reused,
-            tls,
+            tls: tls.and_then(|t| t.negotiated()).map(session_of),
         },
-        alpn,
+        alpn: tls.and_then(|t| t.alpn()),
     }
 }
 

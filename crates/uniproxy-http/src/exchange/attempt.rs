@@ -126,7 +126,7 @@ fn parses(head: &[u8], w: &Worker) -> bool {
 
 /// Sends the request and waits for the response head.
 async fn attempt<O: Outlet>(out: &mut O, request: &Request, conn: &Acquired, plan: &Plan, route: &ProxyRoute, w: &Worker) -> Result<GotHead, Miss> {
-    let bytes = request.bytes_for(conn.lease.server().addr, plan, w);
+    let bytes = request.bytes_for(conn.server.transport().addr, plan, w);
     match send(&conn.server, bytes, route.idle.into()).await {
         Ok(_) => {}
         Err(BodyError::SinkTimeout) => return Err(Miss::Timeout),

@@ -170,6 +170,17 @@ pub fn default_id(addr: SocketAddr, key: Option<&[u8]>) -> String {
     format!("{h:016x}")
 }
 
+/// [`default_id`] for a server given by name: the id stays when the server moves.
+pub fn id_of(name: &str, key: Option<&[u8]>) -> String {
+    match name.parse() {
+        Ok(addr) => default_id(addr, key),
+        Err(_) => {
+            let bytes = key.unwrap_or_default().iter().chain(b"\0").copied().chain(name.bytes());
+            format!("{:016x}", bytes.fold(0x6a09_e667_f3bc_c908u64, |h, b| mix64(h ^ u64::from(b))))
+        }
+    }
+}
+
 fn mix64(mut z: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);

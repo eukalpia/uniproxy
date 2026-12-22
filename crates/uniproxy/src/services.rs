@@ -1,16 +1,16 @@
 //! What the process serves: the sites over HTTP and HTTPS, TCP listeners, the admin endpoint and
 //! the access log, built from the configuration and run on every event-loop thread.
 
-use std::net::ToSocketAddrs;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use uniproxy_config::Config;
-use uniproxy_config::model::{AccessLog, Address, ListenOptions, MinTlsVersion, ProxyProtocol, TcpListener};
+use uniproxy_config::model::{AccessLog, Action, Address, ListenOptions, MinTlsVersion, ProxyProtocol, TcpListener};
 use uniproxy_core::health::{CheckParams, run_tcp_checks};
 use uniproxy_core::lb::{Addrs, Algo, Pool, ServerSpec};
+use uniproxy_core::names::{self, Names, Pace};
 use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
 use uniproxy_http::{HttpOptions, HttpService, Worker, serve_admin, serve_http_with, serve_https_with};
 use uniproxy_log::{LogHandle, LogOptions, Logger, Sink};
@@ -26,6 +26,8 @@ pub(crate) struct Services {
     /// The admin endpoint, taken by the thread that serves it.
     admin: Mutex<Option<SharedListener>>,
     logs: ThreadLogs,
+    /// Follows the addresses of the servers until dropped.
+    _names: Names,
     /// Writes the access log until dropped.
     _logger: Option<Logger>,
 }
@@ -46,15 +48,20 @@ struct Http {
 
 impl Services {
     pub(crate) fn build(config: &Config, runtime: &Runtime, threads: usize, dir: Option<&Path>) -> Result<Services, String> {
-        let http = if config.sites.is_empty() { None } else { Some(http(config, runtime, threads, dir)?) };
-        let tcp = config.tcp.iter().map(|t| tcp(t, runtime, threads, dir.map(Path::to_path_buf))).collect::<Result<Vec<_>, _>>()?;
+        let names = names(config);
+        let http = if config.sites.is_empty() { None } else { Some(http(config, &names, runtime, threads, dir)?) };
+        let tcp = config.tcp.iter().map(|t| tcp(t, &names, runtime, threads, dir.map(Path::to_path_buf))).collect::<Result<Vec<_>, _>>()?;
         for l in &tcp {
             eprintln!("uniproxy: tcp {} -> {} server(s), {threads} thread(s)", l.shared.local_addr(), l.pool.servers().len());
         }
         let logger = logger(config)?;
         let logs = (0..threads).map(|_| Mutex::new(logger.as_ref().map(Logger::handle))).collect();
         let admin = config.listen.admin.as_ref().map(|a| admin(a, &config.listen.admin_opts)).transpose()?;
-        Ok(Services { http, tcp, admin: Mutex::new(admin), logs, _logger: logger })
+        let of_sites = http.iter().flat_map(|h| h.svc.pools());
+        for server in of_sites.chain(tcp.iter().map(|t| &t.pool)).flat_map(|p| p.servers()) {
+            names.attach(server);
+        }
+        Ok(Services { http, tcp, _names: names, admin: Mutex::new(admin), logs, _logger: logger })
     }
 
     /// Starts this thread's share. Work that must happen once is done by thread 0.
@@ -74,6 +81,7 @@ impl Services {
                 }
             }
             let worker = Rc::new(Worker::new(h.svc.clone(), ctx.index, log));
+            rt::spawn(worker.clone().sweep());
             if let Some(s) = &h.https {
                 rt::spawn(serve_https_with(s.shared.local(ctx), worker.clone(), s.tls.clone(), h.proxy_protocol.1));
             }
@@ -92,16 +100,18 @@ impl Services {
 
 /// Compiles the sites without opening anything: `--check` reports errors in ACLs and rules too.
 pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
+    // Tells about names that are not found: a typo, or a server that is not there yet.
+    let names = names(config);
     if config.sites.is_empty() {
         return Ok(());
     }
     let opts = HttpOptions { config_dir: dir.map(Path::to_path_buf), ..HttpOptions::default() };
-    HttpService::build(config, opts, resolve_backend).map(drop)
+    HttpService::build(config, opts, |a| resolve_backend(&names, a)).map(drop)
 }
 
-fn http(config: &Config, runtime: &Runtime, threads: usize, dir: Option<&Path>) -> Result<Http, String> {
+fn http(config: &Config, names: &Names, runtime: &Runtime, threads: usize, dir: Option<&Path>) -> Result<Http, String> {
     let opts = HttpOptions { threads, config_dir: dir.map(Path::to_path_buf), ..HttpOptions::default() };
-    let mut svc = HttpService::build(config, opts, resolve_backend)?;
+    let mut svc = HttpService::build(config, opts, |a| resolve_backend(names, a))?;
     let (https, acme) = match https(config, runtime, dir.unwrap_or(Path::new(".")))? {
         Some((h, a)) => (Some(h), a),
         None => (None, None),
@@ -164,16 +174,37 @@ pub(crate) struct Tcp {
     cfg: TcpProxyConfig,
 }
 
-fn resolve_backend(a: &Address) -> Result<Addrs, String> {
+/// The names of all servers that are not given by address.
+fn names(config: &Config) -> Names {
+    let of_sites = config.sites.iter().flat_map(|s| &s.routes).filter_map(|r| match &r.action {
+        Action::Proxy(p) => Some(&p.backends),
+        Action::Redirect(_) => None,
+    });
+    let servers = of_sites.chain(config.tcp.iter().map(|t| &t.backends)).flatten();
+    let names = servers.filter_map(|b| match &b.addr {
+        Address::Name { host, port } => Some((host.clone(), *port)),
+        _ => None,
+    });
+    let names: Vec<_> = names.collect();
+    if let Some(dir) = &config.run.chroot
+        && !names.is_empty()
+        && !dir.join("etc/resolv.conf").exists()
+    {
+        eprintln!(
+            "uniproxy: warning: servers that move will not be found: run.chroot leaves {} without etc/resolv.conf",
+            dir.display()
+        );
+    }
+    let names = Names::watch(names, Pace::default(), Arc::new(names::system));
+    // Whoever is not found by then gets no requests until it is.
+    names.settle(Duration::from_secs(5));
+    names
+}
+
+fn resolve_backend(names: &Names, a: &Address) -> Result<Addrs, String> {
     match a {
         Address::Ip(sa) => Ok((*sa).into()),
-        Address::Name { host, port } => {
-            let mut found = (host.as_str(), *port)
-                .to_socket_addrs()
-                .map_err(|e| format!("cannot resolve backend {host}:{port}: {e}"))?;
-            let first = found.next().ok_or_else(|| format!("cannot resolve backend {host}:{port}: no addresses"))?;
-            Ok(Addrs { first, others: found.filter(|a| *a != first).collect() })
-        }
+        Address::Name { host, port } => Ok(names.addrs(host, *port)),
         Address::Any { port } => Err(format!("backend address needs a host: :{port}")),
         Address::Unix(p) => Err(format!(
             "unix-socket backends are not supported yet: {}",
@@ -184,6 +215,7 @@ fn resolve_backend(a: &Address) -> Result<Addrs, String> {
 
 fn tcp(
     t: &TcpListener,
+    names: &Names,
     rt: &Runtime,
     threads: usize,
     config_dir: Option<std::path::PathBuf>,
@@ -196,12 +228,12 @@ fn tcp(
         .backends
         .iter()
         .map(|b| {
-            let addrs = resolve_backend(&b.addr)?;
+            let addrs = resolve_backend(names, &b.addr)?;
             Ok(ServerSpec {
                 weight: b.weight,
                 backup: b.backup,
                 max_connections: b.max_connections,
-                tls: tls_builder.server(b, &t.backend_tls, addrs.first)?,
+                tls: tls_builder.server(b, &t.backend_tls)?,
                 http2: b.http2,
                 slowstart: b.slowstart,
                 ..ServerSpec::new(addrs)

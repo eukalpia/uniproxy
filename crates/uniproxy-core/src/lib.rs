@@ -7,6 +7,7 @@ pub mod cookie;
 pub mod hashing;
 pub mod health;
 pub mod lb;
+pub mod names;
 pub mod passive;
 pub mod pipe;
 pub mod proxy_accept;

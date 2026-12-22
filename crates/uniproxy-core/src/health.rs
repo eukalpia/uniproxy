@@ -271,7 +271,7 @@ fn status_part(health: u32, rise: u32, fall: u32) -> String {
 }
 
 /// Log line for a failed check (`option log-health-checks`).
-pub fn failure_line(addr: SocketAddr, reason: &str, took: Duration, health: u32, rise: u32, fall: u32) -> String {
+pub fn failure_line(addr: &str, reason: &str, took: Duration, health: u32, rise: u32, fall: u32) -> String {
     format!(
         "Health check for server {addr} failed, reason: {reason}, check duration: {}ms, {}",
         took.as_millis(),
@@ -280,7 +280,7 @@ pub fn failure_line(addr: SocketAddr, reason: &str, took: Duration, health: u32,
 }
 
 /// Log line for a successful check after failures (`option log-health-checks`).
-pub fn success_line(addr: SocketAddr, took: Duration, health: u32, rise: u32, fall: u32) -> String {
+pub fn success_line(addr: &str, took: Duration, health: u32, rise: u32, fall: u32) -> String {
     format!(
         "Health check for server {addr} succeeded, reason: passed, check duration: {}ms, {}",
         took.as_millis(),
@@ -319,8 +319,8 @@ async fn check_loop(server: Arc<Server>, p: CheckParams) {
     let mut drained_by_check = false;
     loop {
         let started = rt::now();
-        if !server.checks_enabled() {
-            // Disabled checks (runtime API) or maintenance: keep the last state.
+        if !server.checks_enabled() || !server.is_placed() {
+            // Disabled checks (runtime API), maintenance, or no address yet: keep the last state.
             rt::sleep_until(started + p.every).await;
             continue;
         }
@@ -344,7 +344,7 @@ async fn check_loop(server: Arc<Server>, p: CheckParams) {
                         up = false;
                         health = 0;
                         server.set_up(false);
-                        eprintln!("uniproxy: Server {} is DOWN, reason: passive error (mark-down)", server.addr);
+                        eprintln!("uniproxy: Server {} is DOWN, reason: passive error (mark-down)", server.name());
                     }
                 }
             }
@@ -376,11 +376,11 @@ async fn check_loop(server: Arc<Server>, p: CheckParams) {
         if p.log_checks {
             match &result {
                 Err(why) if last_failure.as_deref() != Some(why.as_str()) => {
-                    eprintln!("uniproxy: {}", failure_line(server.addr, why, took, health, p.rise, p.fall));
+                    eprintln!("uniproxy: {}", failure_line(server.name(), why, took, health, p.rise, p.fall));
                     last_failure = Some(why.clone());
                 }
                 Ok(_) if last_failure.is_some() => {
-                    eprintln!("uniproxy: {}", success_line(server.addr, took, health, p.rise, p.fall));
+                    eprintln!("uniproxy: {}", success_line(server.name(), took, health, p.rise, p.fall));
                     last_failure = None;
                 }
                 _ => {}
@@ -417,9 +417,9 @@ fn apply_result(server: &Server, p: &CheckParams, up: &mut bool, health: &mut u3
     if changed {
         server.set_up(new_up);
         if new_up {
-            eprintln!("uniproxy: Server {} is UP", server.addr);
+            eprintln!("uniproxy: Server {} is UP", server.name());
         } else {
-            eprintln!("uniproxy: Server {} is DOWN, reason: {why}", server.addr);
+            eprintln!("uniproxy: Server {} is DOWN, reason: {why}", server.name());
         }
     }
 }
@@ -448,8 +448,13 @@ async fn check_once(server: &Server, p: &CheckParams) -> Result<Outcome, String>
     };
     let conn = match crate::upstream::connect_with(server, tls, timeout, &Default::default()).await {
         Ok(c) => c,
-        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return Err("Layer4 timeout".into()),
-        Err(e) => return Err(format!("Layer4 connection problem: {e}")),
+        Err(e) => {
+            server.lost();
+            return Err(match e.kind() {
+                std::io::ErrorKind::TimedOut => "Layer4 timeout".into(),
+                _ => format!("Layer4 connection problem: {e}"),
+            });
+        }
     };
     match &p.probe {
         Probe::Connect => Ok(Outcome::Pass),
@@ -469,7 +474,7 @@ async fn check_once(server: &Server, p: &CheckParams) -> Result<Outcome, String>
             let host = match (&h.host, server.tls.as_ref().map(|t| &t.name)) {
                 (Some(host), _) => host.clone(),
                 (None, Some(uniproxy_tls::ServerName::DnsName(n))) => n.as_ref().to_string(),
-                (None, _) => server.addr.to_string(),
+                (None, _) => server.name().to_string(),
             };
             let mut req = format!("{} {} HTTP/1.1\r\nhost: {host}\r\nuser-agent: uniproxy-check\r\n", h.method, h.path);
             for (name, value) in &h.headers {
@@ -636,16 +641,18 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 async fn agent_loop(server: Arc<Server>, a: AgentCheck, timeout: Duration) {
     loop {
         let started = rt::now();
-        match agent_once(&server, &a, timeout).await {
-            Ok(reply) => agent::apply(&server, &reply),
-            Err(why) => eprintln!("uniproxy: agent check for server {} failed: {why}", server.addr),
+        if server.is_placed() {
+            match agent_once(&server, &a, timeout).await {
+                Ok(reply) => agent::apply(&server, &reply),
+                Err(why) => eprintln!("uniproxy: agent check for server {} failed: {why}", server.name()),
+            }
         }
         rt::sleep_until(started + a.inter).await;
     }
 }
 
 async fn agent_once(server: &Server, a: &AgentCheck, timeout: Duration) -> Result<AgentReply, String> {
-    let addr = SocketAddr::new(server.addr.ip(), a.port);
+    let addr = SocketAddr::new(server.addr().ip(), a.port);
     let exchange = async {
         let stream = TcpStream::connect(addr).await.map_err(|e| format!("connect: {e}"))?;
         if let Some(send) = &a.send {

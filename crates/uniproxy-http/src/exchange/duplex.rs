@@ -62,7 +62,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
         Choice::of(plan, route, from, w).connection(&mut tries, kept, ex).await?
     };
     let asked = Instant::now();
-    send(&conn.server, request.bytes_for(conn.lease.server().addr, plan, w), route.idle.into()).await.map_err(|e| match e {
+    send(&conn.server, request.bytes_for(conn.server.transport().addr, plan, w), route.idle.into()).await.map_err(|e| match e {
         BodyError::SinkTimeout => Fail::Answer(504, "sH"),
         _ => Fail::Answer(502, "SH"),
     })?;

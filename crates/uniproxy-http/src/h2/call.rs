@@ -145,7 +145,7 @@ impl Call {
         };
         let body = request_body(&req).map_err(|_| bad("the request's framing"))?;
 
-        let https = matches!(*self.link.side.io, Upstream::Tls(_));
+        let https = self.link.side.io.tls().is_some();
         let mut names: Vec<(Vec<u8>, &[u8])> = Vec::with_capacity(req.headers.len());
         let mut authority: &[u8] = b"";
         for h in req.headers {

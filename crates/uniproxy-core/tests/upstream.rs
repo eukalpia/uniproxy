@@ -20,7 +20,7 @@ fn closed() -> SocketAddr {
 }
 
 fn server(first: SocketAddr, others: &[SocketAddr]) -> Arc<Server> {
-    let spec = ServerSpec::new(Addrs { first, others: others.to_vec() });
+    let spec = ServerSpec::new(Addrs { name: "app:80".into(), list: [&[first], others].concat() });
     Pool::with_limits(vec![spec], Algo::RoundRobin).servers()[0].clone()
 }
 
@@ -32,8 +32,8 @@ fn the_address_that_answers_is_found_and_remembered() {
         let (first, second) = (closed(), listener());
         let s = server(first, &[second.1]);
         let c = connect(&s, LIMIT).await.expect("the second address answers");
-        assert_eq!(c.tcp().peer_addr().unwrap(), second.1);
-        assert_eq!(s.addr, first, "the server keeps its name in the log");
+        assert_eq!((c.addr, c.tcp().peer_addr().unwrap()), (second.1, second.1));
+        assert_eq!((s.name(), s.addr()), ("app:80", second.1));
 
         // Now the first address answers too, and the one that worked is asked first.
         let Ok(_back) = TcpListener::bind(first) else { return };
