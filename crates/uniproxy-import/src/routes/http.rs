@@ -391,6 +391,7 @@ fn proxy_route(
         .as_ref()
         .map(|(b, _)| b.clone())
         .unwrap_or(Balance::RoundRobin);
+    let hash = hash_of(back);
     let headers = headers_from(front_headers, &backend_header_rules(back));
     let back_rules: Vec<&HttpRule> = back.http_rules.iter().filter(|r| !r.frontend).collect();
     header_order(&back_rules, cx);
@@ -399,6 +400,7 @@ fn proxy_route(
     Some(Parts {
         proxy: ProxyOut {
             balance,
+            hash,
             health,
             timeouts,
             backend_tls: backend_tls_of(&enabled, cx)?,
@@ -408,4 +410,14 @@ fn proxy_route(
         req,
         resp,
     })
+}
+
+/// `hash-type` and `hash-balance-factor` of the backend. Without them the route keeps our default
+/// (rendezvous); HAProxy's own default is map-based, so the keys of such a route map differently.
+fn hash_of(back: &crate::interp::Proxy) -> uniproxy_config::model::HashConfig {
+    let mut h = back.hash_type.as_ref().map(|(h, _)| *h).unwrap_or_default();
+    if let Some((factor, _)) = back.hash_factor {
+        h.balance_factor = factor;
+    }
+    h
 }

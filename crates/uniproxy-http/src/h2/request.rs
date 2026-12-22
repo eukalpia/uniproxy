@@ -1,0 +1,516 @@
+//! One HTTP/2 request: its fields as the request the rest of the proxy works with, and the
+//! client's two sides of its exchange.
+
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use uniproxy_buf::Buf;
+use uniproxy_h1::{BodyKind, Header, Limits, Request, Status, Version, is_forbidden_trailer, parse_response};
+use uniproxy_h2conn::ErrorCode;
+use uniproxy_rt::{self as rt, AsyncStream};
+
+use super::link::{Inbox, Link};
+use super::serve::{Served, Serving};
+use crate::access_log::{self, LogLine};
+use crate::client_conn::ClientConn;
+use crate::decide::{self, Memo, Plan};
+use crate::exchange::{self, Body, Coding, Exchange, Gone, Head, Inlined, Intake, Outlet};
+use crate::head::method_from;
+use crate::io::{BodyError, BodyLimits, Idle, Tap, last_chunk, send};
+use crate::reply::Halt;
+use crate::server_conn::ServerConn;
+use crate::service::Worker;
+
+/// The fields of a request, in HTTP/1 terms.
+struct Fields {
+    method: Vec<u8>,
+    target: Vec<u8>,
+    /// `host` first (from `:authority`), cookies joined (RFC 9113 8.2.3).
+    headers: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+impl Fields {
+    /// `None` without a method. (The connection has validated the fields already.)
+    fn of(headers: Vec<(Vec<u8>, Vec<u8>)>) -> Option<Fields> {
+        let (mut method, mut path, mut authority) = (None, None, None);
+        let mut fields = Vec::with_capacity(headers.len() + 1);
+        let mut cookies: Vec<Vec<u8>> = Vec::new();
+        for (n, v) in headers {
+            match n.as_slice() {
+                b":method" => method = Some(v),
+                b":path" => path = Some(v),
+                b":authority" => authority = Some(v),
+                b":scheme" | b":protocol" => {}
+                b"cookie" => cookies.push(v),
+                b"host" => {
+                    authority.get_or_insert(v);
+                }
+                _ => fields.push((n, v)),
+            }
+        }
+        if let Some(a) = authority {
+            fields.insert(0, (b"host".to_vec(), a));
+        }
+        if !cookies.is_empty() {
+            fields.push((b"cookie".to_vec(), cookies.join(&b"; "[..])));
+        }
+        Some(Fields { method: method?, target: path.unwrap_or_else(|| b"*".to_vec()), headers: fields })
+    }
+
+    fn decide(&self, w: &Worker, conn: &Rc<ClientConn>, ended: bool, memo: &mut Memo) -> Result<Plan, Halt> {
+        let headers: Vec<Header<'_>> = self.headers.iter().map(|(n, v)| Header { name: n, value: v }).collect();
+        let req = Request { method: method_from(&self.method), target: &self.target, version: Version::Http11, headers: &headers };
+        // The connection checks the DATA frames against `content-length`.
+        let length = headers
+            .iter()
+            .find(|h| h.name == b"content-length")
+            .and_then(|h| std::str::from_utf8(h.value).ok()?.parse::<u64>().ok());
+        let body = match (ended, length) {
+            (true, _) => BodyKind::None,
+            (false, Some(n)) => BodyKind::Length(n),
+            (false, None) => BodyKind::Chunked,
+        };
+        decide::decide(w, conn, &req, body, memo)
+    }
+
+    fn log_line(&self) -> LogLine {
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        LogLine { method: text(&self.method), target: text(&self.target), version: "HTTP/2.0".into() }
+    }
+}
+
+/// Starts serving a request in a task of its own; a reset of the stream ends the task.
+pub(super) fn start(link: &Rc<Link<Serving>>, id: u32, headers: Vec<(Vec<u8>, Vec<u8>)>, ended: bool) {
+    let Some(fields) = Fields::of(headers) else {
+        let _ = link.conn.borrow_mut().send_reset(id, ErrorCode::PROTOCOL_ERROR);
+        return;
+    };
+    let served = Rc::new(Served::default());
+    if ended {
+        served.inbox.end();
+    }
+    link.register(id, served.clone());
+    let (link, stream) = (link.clone(), served.clone());
+    served.task.set(Some(rt::spawn(async move {
+        serve(&link, id, fields, ended, &stream.inbox).await;
+        link.unregister(id);
+        link.flush_soon();
+    })));
+}
+
+async fn serve(link: &Link<Serving>, id: u32, fields: Fields, ended: bool, inbox: &Inbox) {
+    let Serving { w, conn, last_server } = &link.side;
+    let started = rt::now();
+    let stream = Stream { link, id, inbox };
+    let mut memo = Memo::default();
+    let decided = loop {
+        match fields.decide(w, conn, ended, &mut memo) {
+            Err(Halt::Verify { list, header }) => memo.verify(w, list, header).await,
+            Err(Halt::NeedBody) => match stream.see_body(decide::BODY_SEEN, w.svc.opts.head_timeout).await {
+                Ok(body) => memo.body = Some(body),
+                Err(_) => break Err(decide::error(w, 408)),
+            },
+            other => break other,
+        }
+    };
+    let who = memo.client(conn);
+    let mut done = Finished {
+        w,
+        who,
+        route: decided.as_ref().ok().map(|p| p.route),
+        line: w.log.as_ref().map(|_| fields.log_line()),
+        ex: Exchange::new(),
+        started,
+        reset: true,
+    };
+    let mut out = Http2Out { stream, done: false, write_timeout: w.svc.opts.write_timeout };
+    match decided {
+        Ok(plan) => {
+            let from = exchange::From { peer: who.peer, first: id == 1, last_server: last_server.get() };
+            exchange::run(&mut Http2In(stream), &mut out, plan, from, w, &mut done.ex).await;
+            last_server.set(done.ex.server_index.or(last_server.get()));
+        }
+        Err(Halt::Reply { bytes, delay, .. }) => {
+            if let Some(d) = delay {
+                rt::sleep(d).await;
+            }
+            done.ex.answered(&bytes);
+            let _ = out.answer(bytes, fields.method == b"HEAD").await;
+        }
+        Err(Halt::Verify { .. } | Halt::NeedBody) => unreachable!("settled in the loop above"),
+    }
+    out.close();
+    done.reset = false;
+}
+
+/// Logs and counts a request when it is over, also when the client resets its stream: that
+/// drops the task wherever it waits.
+struct Finished<'a> {
+    w: &'a Worker,
+    who: &'a ClientConn,
+    route: Option<usize>,
+    line: Option<LogLine>,
+    ex: Exchange,
+    started: Instant,
+    /// The task did not get to its end.
+    reset: bool,
+}
+
+impl Drop for Finished<'_> {
+    fn drop(&mut self) {
+        if self.reset {
+            self.ex.term = "CD";
+        }
+        access_log::finished(self.w, self.who, self.route, self.line.as_ref(), &self.ex, self.started);
+    }
+}
+
+/// The stream of one exchange.
+#[derive(Clone, Copy)]
+struct Stream<'a> {
+    link: &'a Link<Serving>,
+    id: u32,
+    inbox: &'a Inbox,
+}
+
+impl Stream<'_> {
+    /// The first `max` bytes of the body, once they or its end have arrived. They stay queued.
+    async fn see_body(&self, max: usize, limit: Duration) -> Result<Vec<u8>, rt::Elapsed> {
+        rt::timeout(limit, async {
+            while !self.inbox.has_ended() && self.inbox.waiting() < max {
+                self.inbox.arrived.wait().await;
+            }
+            self.inbox.peek(max)
+        })
+        .await
+    }
+
+    /// The next piece of the request body; `None` at its end. Report it with
+    /// [`Link::consumed`] when it is on its way to the server.
+    async fn next_piece(&self, idle: Idle<'_>) -> Result<Option<Vec<u8>>, BodyError> {
+        loop {
+            if let Some(piece) = self.inbox.pop() {
+                return Ok(Some(piece));
+            }
+            if self.inbox.has_ended() {
+                return Ok(None);
+            }
+            idle.run(self.inbox.arrived.wait()).await.map_err(|_| BodyError::Timeout)?;
+        }
+    }
+
+    fn send_fields(&self, status: u16, fields: &[(Vec<u8>, &[u8])], end: bool) -> Result<(), ()> {
+        let status = status.to_string();
+        let mut all: Vec<(&[u8], &[u8])> = Vec::with_capacity(fields.len() + 1);
+        all.push((b":status", status.as_bytes()));
+        all.extend(fields.iter().map(|(n, v)| (n.as_slice(), *v)));
+        self.link.conn.borrow_mut().send_headers(self.id, &all, end).map_err(drop)?;
+        self.link.flush_soon();
+        Ok(())
+    }
+
+    /// Ends the response with those of `trailers` that may be passed on.
+    async fn end(&self, trailers: impl Iterator<Item = (&[u8], &[u8])>, limit: Idle<'_>) -> Result<(), BodyError> {
+        let fields: Vec<(Vec<u8>, &[u8])> =
+            trailers.filter(|(n, _)| !is_forbidden_trailer(n)).map(|(n, v)| (n.to_ascii_lowercase(), v)).collect();
+        if fields.is_empty() {
+            return self.send_data(&[], true, limit).await;
+        }
+        let fields: Vec<(&[u8], &[u8])> = fields.iter().map(|(n, v)| (n.as_slice(), *v)).collect();
+        self.link.conn.borrow_mut().send_headers(self.id, &fields, true).map_err(|_| BodyError::Sink)?;
+        self.link.flush_soon();
+        Ok(())
+    }
+
+    /// Sends response body bytes as the client's window allows. `limit` bounds the wait for
+    /// window: a client that grants none must not hold the server connection behind this.
+    async fn send_data(&self, mut data: &[u8], end: bool, limit: Idle<'_>) -> Result<(), BodyError> {
+        loop {
+            let sent = self.link.conn.borrow_mut().send_data(self.id, data, end).map_err(|_| BodyError::Sink)?;
+            self.link.flush_soon();
+            if sent == data.len() {
+                return Ok(());
+            }
+            data = &data[sent..];
+            limit.run(self.inbox.writable.wait()).await.map_err(|_| BodyError::SinkTimeout)?;
+        }
+    }
+}
+
+/// What an HTTP/2 client sends.
+struct Http2In<'a>(Stream<'a>);
+
+impl Intake for Http2In<'_> {
+    fn check(&self, _: &Plan, _: &Limits) -> Result<(), u16> {
+        Ok(()) // framing is the connection's business
+    }
+
+    fn inline_body(&mut self, body: BodyKind, most: usize, head: &mut Vec<u8>) -> Inlined {
+        let Stream { link, id, inbox } = self.0;
+        // Without a length, a body that is not here to its end waits for `send_body`; so do
+        // trailers, which not every server gets.
+        let all = inbox.has_ended() && inbox.waiting() <= most && !inbox.has_trailers();
+        if body == BodyKind::Chunked && !all {
+            return Inlined { sent: 0, whole: false };
+        }
+        let mut sent = 0;
+        while inbox.waiting() > 0 && sent < most
+            && let Some(piece) = inbox.pop()
+        {
+            match body {
+                BodyKind::Chunked => chunk(&piece, head),
+                _ => head.extend_from_slice(&piece),
+            }
+            link.consumed(id, piece.len());
+            sent += piece.len();
+        }
+        if body == BodyKind::Chunked {
+            last_chunk(std::iter::empty(), head);
+        }
+        Inlined { sent: sent as u64, whole: inbox.has_ended() && inbox.waiting() == 0 }
+    }
+
+    async fn send_body(&mut self, server: &ServerConn, body: BodyKind, sent: u64, how: &BodyLimits<'_>) -> Result<(), BodyError> {
+        let Stream { link, id, inbox } = self.0;
+        let mut total = sent;
+        while let Some(piece) = self.0.next_piece(how.idle).await? {
+            let n = piece.len();
+            total += n as u64;
+            if how.max.is_some_and(|m| total > m) {
+                return Err(BodyError::TooLarge);
+            }
+            let framed = match body {
+                BodyKind::Chunked => {
+                    let mut f = Vec::with_capacity(n + 16);
+                    chunk(&piece, &mut f);
+                    f
+                }
+                _ => piece,
+            };
+            send(server, Buf::from_vec(framed), how.idle).await?;
+            link.consumed(id, n);
+        }
+        if body == BodyKind::Chunked {
+            let trailers = if how.trailers { inbox.take_trailers() } else { Vec::new() };
+            let mut last = Vec::new();
+            last_chunk(as_fields(&trailers), &mut last);
+            send(server, Buf::from_vec(last), how.idle).await?;
+        }
+        Ok(())
+    }
+}
+
+/// `data` as one chunk of a chunked body.
+fn chunk(data: &[u8], out: &mut Vec<u8>) {
+    out.extend_from_slice(format!("{:x}\r\n", data.len()).as_bytes());
+    out.extend_from_slice(data);
+    out.extend_from_slice(b"\r\n");
+}
+
+fn as_fields(list: &[(Vec<u8>, Vec<u8>)]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    list.iter().map(|(n, v)| (n.as_slice(), v.as_slice()))
+}
+
+/// What an HTTP/2 client gets.
+struct Http2Out<'a> {
+    stream: Stream<'a>,
+    /// The response is complete.
+    done: bool,
+    write_timeout: Duration,
+}
+
+impl Http2Out<'_> {
+    /// Ends the stream: a response that was cut is reset, and so is a request whose body nobody
+    /// waits for any more (RFC 9113 8.1).
+    fn close(&self) {
+        let Stream { link, id, inbox } = self.stream;
+        let body_ended = inbox.has_ended();
+        let code = match (self.done, body_ended) {
+            (true, true) => return,
+            (true, false) => ErrorCode::NO_ERROR,
+            (false, _) => ErrorCode::INTERNAL_ERROR,
+        };
+        let _ = link.conn.borrow_mut().send_reset(id, code);
+        link.flush_soon();
+    }
+}
+
+impl Outlet for Http2Out<'_> {
+    async fn interim(&mut self, _: &[u8]) -> Result<(), Gone> {
+        Ok(()) // not passed on: HTTP/2 clients do not wait for 100, and 103 is only advice
+    }
+
+    fn start(&mut self, head: &Head<'_>) -> Result<(), ()> {
+        let mut fields: Vec<(Vec<u8>, &[u8])> = Vec::with_capacity(head.resp.headers.len() + 1);
+        crate::head::end_to_end(&head.resp, &head.rules, false, |n, v| fields.push((n.to_ascii_lowercase(), v)));
+        let length = match head.body {
+            BodyKind::Length(n) => Some(n.to_string().into_bytes()),
+            _ => None,
+        };
+        if let Some(l) = length.as_deref().or(head.keep_length) {
+            fields.push((b"content-length".to_vec(), l));
+        }
+        let end = matches!(head.body, BodyKind::None | BodyKind::Length(0));
+        self.stream.send_fields(head.resp.status, &fields, end)?;
+        self.done = end;
+        Ok(())
+    }
+
+    async fn relay(&mut self, body: Body<'_>) -> Result<u64, BodyError> {
+        if self.done {
+            return Ok(0);
+        }
+        let Body { server, buf, kind, limits, idle, coding, tap, trailers: _ } = body;
+        let how = BodyLimits { framing: limits, max: None, idle, trailers: true };
+        // A stream without a length is passed on as it comes, not when the encoder is full.
+        let flush = matches!(kind, BodyKind::Chunked | BodyKind::UntilClose);
+        let mut out = Outflow { stream: self.stream, coding, tap, flush, idle, sent: 0 };
+        match kind {
+            BodyKind::Length(mut left) => {
+                while left > 0 {
+                    fill(server, buf, idle).await?.then_some(()).ok_or(BodyError::Source)?;
+                    let b = buf.as_mut().expect("buffer");
+                    let n = (b.len() as u64).min(left) as usize;
+                    left -= n as u64;
+                    out.push(&b.as_slice()[..n], left == 0).await?;
+                    b.advance(n);
+                }
+            }
+            BodyKind::Chunked => {
+                let mut dec = how.decoder();
+                let mut done = false;
+                while !done {
+                    fill(server, buf, idle).await?.then_some(()).ok_or(BodyError::Source)?;
+                    let b = buf.as_mut().expect("buffer");
+                    while !b.is_empty() && !done {
+                        let d = dec.decode(b.as_slice()).map_err(BodyError::Framing)?;
+                        if let Some(r) = d.data.clone().filter(|r| !r.is_empty()) {
+                            out.push(&b.as_slice()[r], false).await?;
+                        }
+                        b.advance(d.consumed);
+                        done = d.done;
+                        if d.consumed == 0 {
+                            break;
+                        }
+                    }
+                }
+                out.finish(dec.trailers().map(|h| (h.name, h.value))).await?;
+            }
+            BodyKind::UntilClose => {
+                while fill(server, buf, idle).await? {
+                    let b = buf.as_mut().expect("buffer");
+                    out.push(b.as_slice(), false).await?;
+                    b.clear();
+                }
+                out.push(&[], true).await?;
+            }
+            BodyKind::None => out.push(&[], true).await?,
+        }
+        let sent = out.sent;
+        self.done = true;
+        Ok(sent)
+    }
+
+    async fn tunnel(&mut self, _: &ServerConn, _: &[u8], _: Duration) {
+        // Never asked for: HTTP/2 has no Upgrade (RFC 9113 8.6).
+    }
+
+    fn refuse(&mut self) -> bool {
+        let Stream { link, id, .. } = self.stream;
+        let refused = link.conn.borrow_mut().send_reset(id, ErrorCode::REFUSED_STREAM).is_ok();
+        link.flush_soon();
+        refused
+    }
+
+    async fn answer(&mut self, response: Vec<u8>, head_only: bool) -> Result<(), Gone> {
+        // As many fields as an error file may carry (see `errors::MAX_ERRORFILE_HEADERS`).
+        let mut parsed = [Header::default(); 128];
+        let Ok(Status::Complete { value: resp, head_len }) = parse_response(&response, &Limits::default(), &mut parsed) else {
+            return Err(Gone);
+        };
+        let fields: Vec<(Vec<u8>, &[u8])> = resp
+            .headers
+            .iter()
+            .filter(|h| !uniproxy_h1::is_hop_by_hop(h.name))
+            .map(|h| (h.name.to_ascii_lowercase(), h.value))
+            .collect();
+        let body = &response[head_len..];
+        let end = head_only || body.is_empty();
+        self.stream.send_fields(resp.status, &fields, end).map_err(|()| Gone)?;
+        if !end {
+            self.stream.send_data(body, true, self.write_timeout.into()).await.map_err(|_| Gone)?;
+        }
+        self.done = true;
+        Ok(())
+    }
+}
+
+/// A response body on its way to the client: through the encoder, past the cache, into DATA
+/// frames.
+struct Outflow<'a, 'w> {
+    stream: Stream<'a>,
+    coding: Option<&'w mut Coding>,
+    tap: Tap<'w>,
+    flush: bool,
+    idle: Idle<'w>,
+    sent: u64,
+}
+
+impl Outflow<'_, '_> {
+    /// Ends the body with `trailers`.
+    async fn finish(&mut self, trailers: impl Iterator<Item = (&[u8], &[u8])>) -> Result<(), BodyError> {
+        if let Some(c) = &mut self.coding {
+            let mut rest = Vec::new();
+            c.encoder.finish(&mut rest).map_err(|_| BodyError::Source)?;
+            self.coding = None;
+            self.push(&rest, false).await?;
+        }
+        self.stream.end(trailers, self.idle).await
+    }
+
+    async fn push(&mut self, data: &[u8], end: bool) -> Result<(), BodyError> {
+        let coded = match &mut self.coding {
+            None => None,
+            Some(c) => {
+                let mut out = Vec::new();
+                let mut r = c.encoder.encode(data, &mut out);
+                if r.is_ok() && end {
+                    r = c.encoder.finish(&mut out);
+                } else if r.is_ok() && self.flush {
+                    r = c.encoder.flush(&mut out);
+                }
+                r.map_err(|_| BodyError::Source)?;
+                Some(out)
+            }
+        };
+        let data = coded.as_deref().unwrap_or(data);
+        if data.is_empty() && !end {
+            return Ok(()); // the encoder keeps it for later
+        }
+        if let Some(t) = &mut self.tap {
+            t(data);
+        }
+        self.sent += data.len() as u64;
+        self.stream.send_data(data, end, self.idle).await
+    }
+}
+
+/// Makes sure `buf` holds server bytes, reading for up to `idle`. False at the end of the
+/// stream.
+async fn fill(server: &ServerConn, buf: &mut Option<Buf>, idle: Idle<'_>) -> Result<bool, BodyError> {
+    if !buf.as_ref().expect("buffer").is_empty() {
+        return Ok(true);
+    }
+    let mut b = buf.take().expect("buffer");
+    b.compact();
+    match idle.run(server.recv(b)).await {
+        Ok((r, b)) => {
+            *buf = Some(b);
+            r.map(|n| n > 0).map_err(|_| BodyError::Source)
+        }
+        Err(_) => {
+            *buf = Some(rt::buf_pool().get()); // the cancelled read took the old one with it
+            Err(BodyError::Timeout)
+        }
+    }
+}

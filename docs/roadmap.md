@@ -16,7 +16,7 @@
 | # | Блок | Пункты parity | Статус |
 |---|---|---|---|
 | 1 | Движок ACL: методы сопоставления, условия, конвертеры, sample fetches | 7.1–7.4 (~750) | в работе (2 агента) |
-| 2 | HTTP/2 к клиентам: подключить `uniproxy-h2srv` к HTTP-слою, h2 по ALPN и h2c | proxy/bind h2 | в работе (я) |
+| 2 | HTTP/2 к клиентам: подключить `uniproxy-h2conn` к HTTP-слою, h2 по ALPN и h2c | proxy/bind h2 | в работе (я) |
 | 3 | Правила `http-request` / `http-response` / `http-after-response` / `tcp-request` на ACL: deny, allow, return, redirect (location/prefix/scheme), set/add/del/replace-header, set-path/query/uri, set-var, track-sc, capture, set-log-level | 4.3/4.4 (82) | |
 | 4 | Опции server: maxconn, maxqueue + очередь, slowstart, on-marked-down/up, disabled/maintenance, init-addr, resolvers, ssl/verify/sni/alpn к бэкендам, check-ssl, agent-check, observe, error-limit, track, redir, cookie | 5.2 (129) | |
 | 5 | Балансировка: uri, hdr, url_param, rdp-cookie, consistent hash (hash-type), hash-balance-factor, persistence (stick on, cookie) | proxy | |
@@ -35,8 +35,8 @@
 | 15d | Аудит: `show table` собирает все записи в память разом (HAProxy выдаёт потоком); для больших таблиц — постраничная выдача или потоковый ответ | uniproxy-http/api.rs | |
 | 15e | Мастер-процесс держит разобранный конфиг ради адресов листенеров; после `addresses()` его можно освободить | uniproxy/supervisor.rs | |
 | 15f | p99 с журналом доступа 11 мс против 3,3 мс без него (пропускная 433k против 501k): гипотеза — поток-писатель вытесняет поток событий на занятых ядрах; проверить на стенде с `--repeat 3`, затем пониженный приоритет писателя или запись из потоков событий | uniproxy-log | |
-| 15h | Дробление больших файлов и функций: сделано для config, acl, import, http, h2srv; осталось `rules/parse.rs`, `rules/eval.rs`, `stick.rs`, `core/lb.rs`, `peers/session.rs`, `dns/resolver.rs` (850–980 строк) | все | частично |
-| 15l | HTTP/2 к серверам (для gRPC). Обмен в обе стороны сразу готов: `exchange/duplex.rs` | uniproxy-http/exchange | |
+| 15h | Дробление больших файлов и функций: сделано для config, acl, import, http, h2conn; осталось `rules/parse.rs`, `rules/eval.rs`, `stick.rs`, `peers/session.rs`, `dns/resolver.rs` (850–980 строк) | все | частично |
+| 15l | HTTP/2 к серверам: проверка `grpc.health.v1` и `check-proto h2`; websocket поверх HTTP/2 (RFC 8441); стык с чужими серверами (nginx, Go, HAProxy) в ночном прогоне | uniproxy-http/h2, core/health | сам обмен готов |
 | 15a | Плавающий тест: один раз упал на Linux (uniproxy/uniproxy-rt/uniproxy-http, 2026-11-25), не воспроизвёлся в 9 повторах — найти длинным циклом | tests | |
 | 16 | Охота на уязвимости: длинный фаззинг всех парсеров, difftest на все функции, CVE-регрессии HAProxy | — | частично (фаззер, difftest) |
 | 17 | Независимый аудит агентом на Opus | — | |

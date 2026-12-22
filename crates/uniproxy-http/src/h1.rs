@@ -6,16 +6,16 @@ use std::time::Duration;
 
 use uniproxy_buf::Buf;
 use uniproxy_core::pipe::pipe;
-use uniproxy_core::upstream::Upstream;
 use uniproxy_h1::{BodyKind, Header, Limits, Status, expects_continue, parse_request, request_body};
 use uniproxy_rt::{self as rt, AsyncStream};
 
 use crate::access_log::{self, LogLine};
 use crate::client_conn::ClientConn;
 use crate::decide::{self, Follows, Memo, Plan};
-use crate::exchange::{self, Body, BodyLimits, Exchange, Gone, Head, Intake, Outlet};
-use crate::io::{self, BodyError, HeadError, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head, send, send_bytes};
+use crate::exchange::{self, Body, Exchange, Gone, Head, Inlined, Intake, Outlet};
+use crate::io::{self, BodyError, BodyLimits, HeadError, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head, send, send_bytes};
 use crate::reply::{self, Halt};
+use crate::server_conn::ServerConn;
 use crate::service::Worker;
 
 /// Bodies stream through a buffer of at least this size, and small messages up to it go out in
@@ -201,25 +201,44 @@ impl<C: AsyncStream> Intake for Http1In<'_, C> {
         if framing_ok && upgrade_ok { Ok(()) } else { Err(400) }
     }
 
-    fn inline_body(&mut self, length: u64, head: &mut Vec<u8>) -> u64 {
+    fn inline_body(&mut self, body: BodyKind, most: usize, head: &mut Vec<u8>) -> Inlined {
+        const NOTHING: Inlined = Inlined { sent: 0, whole: false };
         let b = self.buf.as_mut().expect("buffer");
-        let n = (b.len() as u64).min(length) as usize;
-        if n > STREAM_BUF {
-            return 0;
+        match body {
+            BodyKind::None | BodyKind::UntilClose => Inlined { sent: 0, whole: true },
+            BodyKind::Length(length) => {
+                let n = (b.len() as u64).min(length) as usize;
+                if n > most {
+                    return NOTHING;
+                }
+                head.extend_from_slice(&b.as_slice()[..n]);
+                b.advance(n);
+                Inlined { sent: n as u64, whole: n as u64 == length }
+            }
+            BodyKind::Chunked => match io::whole_chunked(b.as_slice(), most) {
+                Some((data, used)) => {
+                    if !data.is_empty() {
+                        head.extend_from_slice(format!("{:x}\r\n", data.len()).as_bytes());
+                        head.extend_from_slice(&data);
+                        head.extend_from_slice(b"\r\n");
+                    }
+                    io::last_chunk(std::iter::empty(), head);
+                    b.advance(used);
+                    Inlined { sent: data.len() as u64, whole: true }
+                }
+                None => NOTHING,
+            },
         }
-        head.extend_from_slice(&b.as_slice()[..n]);
-        b.advance(n);
-        n as u64
     }
 
-    async fn send_body(&mut self, server: &Upstream, body: BodyKind, sent: u64, limits: &BodyLimits<'_>) -> Result<(), BodyError> {
+    async fn send_body(&mut self, server: &ServerConn, body: BodyKind, sent: u64, how: &BodyLimits<'_>) -> Result<(), BodyError> {
         if self.buf.as_ref().is_some_and(|b| b.capacity() < STREAM_BUF) {
             let small = self.buf.take().expect("buffer");
             *self.buf = Some(io::grow(small, STREAM_BUF));
         }
         match body {
-            BodyKind::Length(n) => forward_length(self.io, server, self.buf, n - sent, limits.idle, None).await.map(drop),
-            BodyKind::Chunked => forward_chunked(self.io, server, self.buf, limits.framing, limits.max, limits.idle, None).await.map(drop),
+            BodyKind::Length(n) => forward_length(self.io, server, self.buf, n - sent, how.idle, None).await.map(drop),
+            BodyKind::Chunked => forward_chunked(self.io, server, self.buf, how, None).await.map(drop),
             BodyKind::None | BodyKind::UntilClose => Ok(()),
         }
     }
@@ -245,7 +264,7 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
     }
 
     async fn relay(&mut self, body: Body<'_>) -> Result<u64, BodyError> {
-        let Body { server, buf, kind, limits, idle, coding, mut tap } = body;
+        let Body { server, buf, kind, limits, idle, coding, mut tap, trailers } = body;
         let mut out = std::mem::take(&mut self.head);
         // Body bytes that are already here go out with the head: one write for small responses.
         let mut left = kind;
@@ -269,13 +288,13 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
             (kind, Some(c)) => forward_encoded(server, self.io, buf, kind, limits, &mut c.encoder, idle, tap).await?,
             (BodyKind::None | BodyKind::Length(0), None) => 0,
             (BodyKind::Length(n), None) => forward_length(server, self.io, buf, n, idle, tap).await?,
-            (BodyKind::Chunked, None) => forward_chunked(server, self.io, buf, limits, None, idle, tap).await?,
+            (BodyKind::Chunked, None) => forward_chunked(server, self.io, buf, &BodyLimits { framing: limits, max: None, idle, trailers }, tap).await?,
             (BodyKind::UntilClose, None) => forward_until_close(server, self.io, buf, idle, tap).await?,
         };
         Ok(written + rest)
     }
 
-    async fn tunnel(&mut self, server: &Upstream, early: &[u8], idle: Duration) {
+    async fn tunnel(&mut self, server: &ServerConn, early: &[u8], idle: Duration) {
         let mut out = std::mem::take(&mut self.head);
         out.extend_from_slice(early);
         if send_bytes(self.io, out, idle).await.is_err() {

@@ -126,6 +126,7 @@ fn schema() -> Value {
             "httpTimeouts": http_timeouts_schema(),
             "headerRules": header_rules_schema(),
             "tcpListener": tcp_listener_schema(),
+            "hash": sites::hash_schema(),
         }
     })
 }

@@ -11,20 +11,28 @@ use super::acquire::{Acquired, Choice, Kept, Tries};
 use super::respond::{Answered, Asked, respond};
 use super::{Exchange, Fail, From, Outlet, Request};
 use crate::decide::Plan;
+use crate::h2::is_refusal;
 use crate::io::{BodyError, HeadError, read_head, send};
 use crate::reply::{Pages, status_of};
+use crate::server_conn::ServerConn;
 use crate::service::{ProxyRoute, Worker};
 
 /// Why one attempt gave no response.
 enum Miss {
     /// The request could not be sent, or the server closed before it.
     NotSent,
-    /// The server closed without an answer.
+    /// The server closed the connection without an answer.
     Empty,
+    /// The server has not looked at the request, and says so (HTTP/2).
+    Refused,
     Timeout,
     /// Not a retryable failure.
     Final(Fail),
 }
+
+/// How often a server may refuse one request before that is the answer. A refusal is not a
+/// failure: the server is going away, or has enough to do on that connection.
+const REFUSALS: u32 = 3;
 
 /// The response head of one attempt.
 struct GotHead {
@@ -71,6 +79,7 @@ async fn ask<O: Outlet>(
         (false, false) => Kept::Checked,
         (false, true) => Kept::No,
     };
+    let mut refusals = 0;
     loop {
         let conn = choice.connection(&mut tries, kept, ex).await?;
         let asked = Instant::now();
@@ -88,11 +97,16 @@ async fn ask<O: Outlet>(
             Err(m) => m,
         };
         let (retry, failure) = match miss {
-            Miss::NotSent | Miss::Empty if conn.reused && plan.idempotent => {
+            Miss::NotSent | Miss::Empty if conn.reused && kept == Kept::Any => {
                 kept = Kept::No; // it was dead: one more try on a new connection
                 continue;
             }
+            Miss::Refused if refusals < REFUSALS => {
+                refusals += 1;
+                continue;
+            }
             Miss::NotSent => (retry_on.conn_failure, Fail::Answer(502, "SH")),
+            Miss::Refused => (retry_on.conn_failure, Fail::Answer(503, "SC")),
             Miss::Empty => (retry_on.empty_response, Fail::Answer(502, "SH")),
             Miss::Timeout => (retry_on.response_timeout, Fail::Answer(504, "sH")),
             Miss::Final(f) => return Err(f),
@@ -113,15 +127,21 @@ fn parses(head: &[u8], w: &Worker) -> bool {
 /// Sends the request and waits for the response head.
 async fn attempt<O: Outlet>(out: &mut O, request: &Request, conn: &Acquired, plan: &Plan, route: &ProxyRoute, w: &Worker) -> Result<GotHead, Miss> {
     let bytes = request.bytes_for(conn.lease.server().addr, plan, w);
-    send(&conn.server, bytes, route.idle.into()).await.map_err(|e| match e {
-        BodyError::SinkTimeout => Miss::Timeout,
-        _ => Miss::NotSent,
-    })?;
+    match send(&conn.server, bytes, route.idle.into()).await {
+        Ok(_) => {}
+        Err(BodyError::SinkTimeout) => return Err(Miss::Timeout),
+        // An HTTP/2 server can end a request that it has not read to its end, with an answer or
+        // without: reading tells.
+        Err(BodyError::Sink) if matches!(conn.server, ServerConn::Http2(_)) => {}
+        Err(_) => return Err(Miss::NotSent),
+    }
     let mut buf = Some(rt::buf_pool().get());
     loop {
         let len = read_head(&conn.server, &mut buf, w.svc.opts.max_response_head, route.request).await.map_err(|e| match e {
             HeadError::Closed => Miss::Empty,
             HeadError::Timeout { .. } => Miss::Timeout,
+            HeadError::Io(e) if is_refusal(&e) => Miss::Refused,
+            HeadError::Io(e) if e.kind() == std::io::ErrorKind::ConnectionReset => Miss::Empty,
             HeadError::Truncated | HeadError::TooLarge | HeadError::Io(_) => Miss::Final(Fail::Answer(502, "SH")),
         })?;
         if !pass_interim(out, &mut buf, len).await.map_err(Miss::Final)? {

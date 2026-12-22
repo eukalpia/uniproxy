@@ -1,0 +1,32 @@
+[package]
+name = "uniproxy-h2conn-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-2.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.uniproxy-h2conn]
+path = ".."
+
+# Not part of the UniProxy workspace. Keeps cargo-fuzz from joining the parent workspace.
+[workspace]
+
+[[bin]]
+name = "conn"
+path = "fuzz_targets/conn.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "client"
+path = "fuzz_targets/client.rs"
+test = false
+doc = false
+bench = false

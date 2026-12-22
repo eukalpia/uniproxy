@@ -30,6 +30,8 @@ const HTTP_HEALTH_KEYS: &[&str] = &[
     "observe",
     "error_limit",
     "on_error",
+    "user",
+    "mysql",
 ];
 const TCP_HEALTH_KEYS: &[&str] = &[
     "every",
@@ -47,6 +49,8 @@ const TCP_HEALTH_KEYS: &[&str] = &[
     "observe",
     "error_limit",
     "on_error",
+    "user",
+    "mysql",
 ];
 
 pub(super) fn default_http_health() -> HealthCheck {
@@ -108,6 +112,7 @@ pub(super) fn decode_health(d: &mut Diags, node: &Node, tcp: bool) -> Option<Hea
                 hc.fall = count_at_least_one(d, &e.value, "fall").unwrap_or(hc.fall);
             }
             decode_health_extra(d, entries, &mut hc, tcp);
+            decode_wire_keys(d, node, entries, &mut hc);
             Some(hc)
         }
         Kind::Seq(_) => {
@@ -166,7 +171,7 @@ fn decode_health_extra(d: &mut Diags, entries: &[Entry], hc: &mut HealthCheck, t
         hc.log_checks = bool_value(d, &e.value).unwrap_or(false);
     }
     match get(entries, "type") {
-        Some(e) => hc.kind = decode_check_kind(d, &e.value, tcp).unwrap_or(hc.kind),
+        Some(e) => hc.kind = decode_check_kind(d, &e.value, tcp).unwrap_or_else(|| hc.kind.clone()),
         // A `tcp:` sequence without `type` is a TCP check, not the route's HTTP default.
         None if get(entries, "tcp").is_some() => hc.kind = CheckKind::Tcp,
         None => {}
@@ -203,6 +208,64 @@ fn decode_health_extra(d: &mut Diags, entries: &[Entry], hc: &mut HealthCheck, t
     }
     if let Some(e) = get(entries, "on_error") {
         hc.on_error = decode_on_error(d, &e.value).unwrap_or(hc.on_error);
+    }
+}
+
+/// `user` и `mysql`: данные для входа в проверках mysql и pgsql (tcpcheck.c). Ключи других видов — ошибка.
+/// Пустой или слишком длинный `user` не попадает в пакет: проверка отказывает при декодировании.
+fn decode_wire_keys(d: &mut Diags, node: &Node, entries: &[Entry], hc: &mut HealthCheck) {
+    let user_key = get(entries, "user");
+    let mode_key = get(entries, "mysql");
+    let user = user_key.and_then(|e| text(d, &e.value)).map(str::to_string);
+    let mode = mode_key.and_then(|e| decode_mysql_mode(d, &e.value));
+    match hc.kind.clone() {
+        CheckKind::Mysql { .. } => {
+            if mode_key.is_some() && user_key.is_none() {
+                d.err(mode_key.map_or(node.pos, |e| e.key_pos), "mysql задаётся только вместе с user", None);
+            }
+            let mode = mode.unwrap_or_default();
+            let problem = user.as_deref().and_then(|name| user_problem(&CheckKind::Mysql { user: None, mode }, name));
+            if let Some(problem) = problem {
+                d.err(user_key.map_or(node.pos, |e| e.value.pos), problem, None);
+            }
+            hc.kind = CheckKind::Mysql { user, mode };
+        }
+        CheckKind::Pgsql { .. } => {
+            if mode_key.is_some() {
+                d.err(mode_key.map_or(node.pos, |e| e.key_pos), "mysql задаётся только для вида mysql", None);
+            }
+            let Some(name) = user else {
+                if user_key.is_none() {
+                    d.err(node.pos, "вид \"pgsql\" требует user", Some("пример: health: {type: pgsql, user: haproxy}".into()));
+                }
+                return;
+            };
+            if let Some(problem) = user_problem(&hc.kind, &name) {
+                d.err(user_key.map_or(node.pos, |e| e.value.pos), problem, None);
+            }
+            hc.kind = CheckKind::Pgsql { user: name };
+        }
+        _ => {
+            if let Some(e) = user_key {
+                d.err(e.key_pos, "user задаётся только для видов mysql и pgsql", None);
+            }
+            if let Some(e) = mode_key {
+                d.err(e.key_pos, "mysql задаётся только для вида mysql", None);
+            }
+        }
+    }
+}
+
+/// `mysql: post41 | pre41`.
+fn decode_mysql_mode(d: &mut Diags, node: &Node) -> Option<MysqlMode> {
+    let t = plain(d, node, "ожидался режим mysql")?;
+    match t {
+        "post41" => Some(MysqlMode::Post41),
+        "pre41" => Some(MysqlMode::Pre41),
+        _ => {
+            d.err(node.pos, format!("недопустимый режим \"{t}\""), Some("допустимо: post41, pre41".into()));
+            None
+        }
     }
 }
 
@@ -294,19 +357,16 @@ fn decode_check_kind(d: &mut Diags, node: &Node, tcp: bool) -> Option<CheckKind>
             d.err(node.pos, "вид \"http\" задаётся только для маршрута", None);
             None
         }
-        "mysql" | "pgsql" | "ldap" | "ssl_hello" => {
-            d.err(
-                node.pos,
-                format!("вид \"{t}\" пока не поддерживается"),
-                Some("поддерживаются: tcp, http (маршрут), redis, smtp".into()),
-            );
-            None
-        }
+        // The user and mode come from their own keys; see decode_wire_keys.
+        "mysql" => Some(CheckKind::Mysql { user: None, mode: MysqlMode::Post41 }),
+        "pgsql" => Some(CheckKind::Pgsql { user: String::new() }),
+        "ldap" => Some(CheckKind::Ldap),
+        "ssl_hello" => Some(CheckKind::SslHello),
         _ => {
             d.err(
                 node.pos,
                 format!("неизвестный вид проверки \"{t}\""),
-                Some("допустимо: tcp, http (маршрут), redis, smtp".into()),
+                Some("допустимо: tcp, http (маршрут), redis, smtp, mysql, pgsql, ldap, ssl_hello".into()),
             );
             None
         }

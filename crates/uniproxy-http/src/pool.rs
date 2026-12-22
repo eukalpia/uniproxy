@@ -13,11 +13,11 @@ use std::time::{Duration, Instant};
 use uniproxy_core::lb::Server;
 use uniproxy_core::upstream::Upstream;
 
-/// What a kept connection was opened as. Two routes may name the same address with different
+/// What a connection to a server was opened as. Two routes may name the same address with different
 /// TLS settings: a connection made without checking the certificate, or for another name, must
 /// never carry a request of a route that asked for the check.
 #[derive(PartialEq, Eq, Hash, Clone)]
-struct Key {
+pub(crate) struct Key {
     addr: SocketAddr,
     /// The client configuration (one per distinct trust setting, alive as long as its servers)
     /// and the verified name.
@@ -25,10 +25,14 @@ struct Key {
 }
 
 impl Key {
-    fn of(s: &Server) -> Key {
+    pub fn of(s: &Server) -> Key {
         Key { addr: s.addr, tls: s.tls.as_ref().map(|t| (Arc::as_ptr(&t.config) as usize, t.name.clone())) }
     }
 }
+
+/// How long a connection to a server is kept without a request, unless the route says
+/// otherwise (`pool_purge_delay`).
+pub(crate) const MAX_AGE: Duration = Duration::from_secs(30);
 
 pub struct IdlePool {
     conns: RefCell<HashMap<Key, VecDeque<(Upstream, Instant)>>>,

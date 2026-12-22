@@ -9,7 +9,7 @@ simpler configuration, memory safety, and more speed.
 
 ## What works
 
-- HTTP/1.1 and HTTP/2 to clients, HTTP/1.1 to servers, WebSocket, raw TCP
+- HTTP/1.1 and HTTP/2 to clients and to servers (gRPC with trailers and streaming both ways), WebSocket, raw TCP
 - TLS with SNI, automatic certificates (ACME), client certificates (mTLS), TLS to servers
 - Routing by host, path, method, header and query
 - HAProxy ACLs, sample fetches and converters; `http-request`, `http-response`,

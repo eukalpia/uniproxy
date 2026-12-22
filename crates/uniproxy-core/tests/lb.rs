@@ -348,11 +348,11 @@ fn allbackups_uses_every_backup_and_default_uses_the_first() {
     use uniproxy_core::lb::PoolOptions;
     let specs = |_| {
         vec![
-            uniproxy_core::lb::ServerSpec { addr: sa(2001), weight: 1, backup: true, max_connections: None, tls: None, slowstart: None, cookie: None, minconn: None },
-            uniproxy_core::lb::ServerSpec { addr: sa(2002), weight: 1, backup: true, max_connections: None, tls: None, slowstart: None, cookie: None, minconn: None },
+            uniproxy_core::lb::ServerSpec { addr: sa(2001), weight: 1, backup: true, max_connections: None, tls: None, http2: false, slowstart: None, cookie: None, minconn: None },
+            uniproxy_core::lb::ServerSpec { addr: sa(2002), weight: 1, backup: true, max_connections: None, tls: None, http2: false, slowstart: None, cookie: None, minconn: None },
         ]
     };
-    let only_first = Pool::with_options(specs(0), Algo::RoundRobin, PoolOptions { allbackups: false, fullconn: None });
+    let only_first = Pool::with_options(specs(0), Algo::RoundRobin, PoolOptions { allbackups: false, fullconn: None, ..Default::default() });
     let picker = only_first.picker(0);
     let picks: std::collections::HashSet<usize> = (0..20).filter_map(|_| picker.pick(client(3), &[]).map(|l| l.index())).collect();
     assert_eq!(picks, std::collections::HashSet::from([0]), "only the first backup");
@@ -360,7 +360,7 @@ fn allbackups_uses_every_backup_and_default_uses_the_first() {
     let picks: std::collections::HashSet<usize> = (0..20).filter_map(|_| picker.pick(client(3), &[]).map(|l| l.index())).collect();
     assert_eq!(picks, std::collections::HashSet::from([1]), "the next usable backup when the first is down");
 
-    let all = Pool::with_options(specs(0), Algo::RoundRobin, PoolOptions { allbackups: true, fullconn: None });
+    let all = Pool::with_options(specs(0), Algo::RoundRobin, PoolOptions { allbackups: true, fullconn: None, ..Default::default() });
     let picker = all.picker(0);
     let picks: std::collections::HashSet<usize> = (0..20).filter_map(|_| picker.pick(client(3), &[]).map(|l| l.index())).collect();
     assert_eq!(picks, std::collections::HashSet::from([0, 1]), "allbackups spreads over both");
@@ -377,18 +377,19 @@ fn minconn_ramps_the_limit_with_the_pool_load() {
         backup: false,
         max_connections: Some(4),
         tls: None,
+        http2: false,
         slowstart: None,
         cookie: None,
         minconn: Some(1),
     };
     // fullconn 4: an idle pool takes one connection (minconn), the second waits.
-    let p = Pool::with_options(vec![spec.clone()], Algo::RoundRobin, PoolOptions { allbackups: true, fullconn: Some(4) });
+    let p = Pool::with_options(vec![spec.clone()], Algo::RoundRobin, PoolOptions { allbackups: true, fullconn: Some(4), ..Default::default() });
     let picker = p.picker(0);
     let first = picker.pick(client(4), &[]).expect("first");
     assert!(picker.pick(client(4), &[]).is_none(), "limit is minconn while the pool is nearly idle");
     drop(first);
     // fullconn 2: the limit grows sooner, so the second and third are accepted.
-    let q = Pool::with_options(vec![spec], Algo::RoundRobin, PoolOptions { allbackups: true, fullconn: Some(2) });
+    let q = Pool::with_options(vec![spec], Algo::RoundRobin, PoolOptions { allbackups: true, fullconn: Some(2), ..Default::default() });
     let picker = q.picker(0);
     let held: Vec<_> = (0..3).filter_map(|_| picker.pick(client(4), &[])).collect();
     assert_eq!(held.len(), 3, "the ramp reaches max_connections at fullconn");

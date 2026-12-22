@@ -23,6 +23,7 @@ pub(super) fn site_schema() -> Value {
         "properties": {
             "to": { "$ref": "#/$defs/backends", "description": "Короткая форма: один маршрут /*." },
             "balance": { "$ref": "#/$defs/balance", "description": "Только вместе с to. По умолчанию round-robin." },
+            "hash": { "$ref": "#/$defs/hash", "description": "Только вместе с to. Для balance source|uri|url_param|hdr." },
             "health": { "$ref": "#/$defs/health", "description": "Только вместе с to." },
             "timeouts": { "$ref": "#/$defs/httpTimeouts", "description": "Только вместе с to." },
             "backend_tls": { "$ref": "#/$defs/backendTls", "description": "Только вместе с to." },
@@ -131,6 +132,7 @@ pub(super) fn route_schema() -> Value {
             "to": { "$ref": "#/$defs/backends" },
             "redirect": { "$ref": "#/$defs/redirect" },
             "balance": { "$ref": "#/$defs/balance", "description": "По умолчанию round-robin." },
+            "hash": { "$ref": "#/$defs/hash", "description": "Для balance source|uri|url_param|hdr." },
             "health": { "$ref": "#/$defs/health" },
             "timeouts": { "$ref": "#/$defs/httpTimeouts" },
             "backend_tls": { "$ref": "#/$defs/backendTls" },
@@ -222,6 +224,7 @@ pub(super) fn backend_item_schema() -> Value {
                 "backup": { "type": "boolean", "default": false },
                 "max_connections": { "type": "integer", "minimum": 1, "maximum": 10000000 },
                 "tls": { "type": "boolean", "default": false, "description": "TLS к бэкенду; то же, что https:// в адресе." },
+                "http2": { "type": "boolean", "default": false, "description": "HTTP/2 к серверу (gRPC); то же, что h2:// (с TLS) или h2c:// (без TLS) в адресе. С TLS сервер может выбрать HTTP/1.1." },
                 "slowstart": { "$ref": "#/$defs/duration", "description": "После возврата в строй вес растёт от нуля до полного за это время." },
                 "cookie": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Значение persistence-cookie этого сервера." },
                 "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Имя для use_server." },
@@ -229,4 +232,13 @@ pub(super) fn backend_item_schema() -> Value {
             }), &["addr"])
         ]
     })
+}
+
+pub(super) fn hash_schema() -> Value {
+    object(json!({
+        "method": { "enum": ["rendezvous", "map-based", "consistent"], "default": "rendezvous", "description": "Выбор сервера по хешу. rendezvous — наш выбор по умолчанию." },
+        "function": { "enum": ["sdbm", "djb2", "wt6", "crc32", "none"], "default": "wt6", "description": "Хеш-функция ключа запроса (balance uri, header, url_param). none: ключ — десятичное число." },
+        "avalanche": { "type": "boolean", "description": "Дополнительно перемешать результат функции. По умолчанию true, при function: none — false." },
+        "balance_factor": { "type": "integer", "minimum": 0, "maximum": 4294967295u32, "description": "Ограничение нагрузки сервера в процентах от средней (HAProxy hash-balance-factor). 0 — выключено; 1..100 отвергается, как в HAProxy. Для consistent и rendezvous; map-based игнорирует." }
+    }), &[])
 }

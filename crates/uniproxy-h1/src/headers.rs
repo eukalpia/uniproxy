@@ -60,3 +60,45 @@ pub fn expects_continue(headers: &[Header<'_>]) -> bool {
         .filter(|h| eq_ci(h.name, "expect"))
         .any(|h| list_elements(h.value).any(|token| eq_ci(token, "100-continue")))
 }
+
+/// True for fields that must not be taken from a trailer section and passed on (RFC 9110
+/// 6.5.1): framing, routing, authentication, what the body is, and caching. A receiver that
+/// merges trailers into the head would let a server, or a client, set them behind every check.
+#[must_use]
+pub fn is_forbidden_trailer(name: &[u8]) -> bool {
+    const NAMES: [&str; 27] = [
+        "content-length",
+        "host",
+        "authorization",
+        "proxy-authorization",
+        "www-authenticate",
+        "proxy-authenticate",
+        "proxy-authentication-info",
+        "authentication-info",
+        "cookie",
+        "set-cookie",
+        "content-encoding",
+        "content-type",
+        "content-range",
+        "content-disposition",
+        "content-security-policy",
+        "cache-control",
+        "expires",
+        "age",
+        "vary",
+        "location",
+        "expect",
+        "range",
+        "forwarded",
+        "via",
+        "strict-transport-security",
+        "max-forwards",
+        "x-real-ip",
+    ];
+    let starts = |prefix: &[u8]| name.get(..prefix.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefix));
+    is_hop_by_hop(name)
+        || starts(b"x-forwarded-")
+        || starts(b"access-control-")
+        || starts(b"if-")
+        || NAMES.iter().any(|candidate| eq_ci(name, candidate))
+}

@@ -63,12 +63,10 @@ impl<'a> Api<'a> {
     }
 
     /// The pool of a backend, and the kind of its health check (`None`: the site has none).
-    fn proxy_named(&self, name: &str) -> Option<(&'a Pool, Option<CheckKind>)> {
+    fn proxy_named(&self, name: &str) -> Option<(&'a Pool, Option<CheckLayer>)> {
         let (_, route) = self.backends().find(|(n, _)| *n == name)?;
         match &self.svc.routes[route] {
-            RouteRt::Proxy(p) => Some((&p.pool, p.health.as_ref().map(|h| {
-                if matches!(h.probe, uniproxy_core::health::Probe::Http(_)) { CheckKind::Http } else { CheckKind::Tcp }
-            }))),
+            RouteRt::Proxy(p) => Some((&p.pool, p.health.as_ref().map(|h| CheckLayer::of(&h.probe)))),
             RouteRt::Redirect { .. } => None,
         }
     }
@@ -78,11 +76,22 @@ fn server_name(srv: &Server, k: usize) -> String {
     format!("{}#{k}", srv.addr)
 }
 
-/// The health check a site runs: a TCP connect, or an HTTP request.
+/// How far the health check of a site goes.
 #[derive(Clone, Copy)]
-enum CheckKind {
-    Tcp,
-    Http,
+enum CheckLayer {
+    /// The connection is the check.
+    Four,
+    /// Something is asked and the answer judged: HTTP, `tcp-check` steps, MySQL and the like.
+    Seven,
+}
+
+impl CheckLayer {
+    fn of(probe: &uniproxy_core::health::Probe) -> CheckLayer {
+        match probe {
+            uniproxy_core::health::Probe::Connect => CheckLayer::Four,
+            _ => CheckLayer::Seven,
+        }
+    }
 }
 
 /// HAProxy's check codes for the states a server can show here (`check.c`, `HCHK_STATUS_*`):
@@ -93,17 +102,17 @@ const HCHK_L7OKD: u32 = 15;
 const CHK_RES_PASSED: u32 = 3;
 
 /// The check status of a server whose site runs health checks, whose checks are enabled, and
-/// which is up: `L4OK` for TCP checks, `L7OK` for HTTP ones. The runtime keeps no record of the
+/// which is up: `L4OK` for a connection, `L7OK` for a check with an answer. The runtime keeps no record of the
 /// last probe's result, so this reports the state the probes maintain, not one probe's outcome.
 /// Down servers and sites without checks report no status.
-fn check_of(kind: Option<CheckKind>, srv: &Server) -> Option<(&'static str, u32)> {
+fn check_of(kind: Option<CheckLayer>, srv: &Server) -> Option<(&'static str, u32)> {
     let kind = kind?;
     if !(srv.checks_enabled() && srv.is_up()) {
         return None;
     }
     Some(match kind {
-        CheckKind::Tcp => ("L4OK", HCHK_L4OK),
-        CheckKind::Http => ("L7OK", HCHK_L7OKD),
+        CheckLayer::Four => ("L4OK", HCHK_L4OK),
+        CheckLayer::Seven => ("L7OK", HCHK_L7OKD),
     })
 }
 

@@ -124,7 +124,7 @@ pub enum InitState {
 }
 
 /// Вид проверки здоровья.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum CheckKind {
     /// Только TCP-соединение (или последовательность `health.tcp`, если она задана).
     #[default]
@@ -135,6 +135,49 @@ pub enum CheckKind {
     Redis,
     /// SMTP: баннер 3-значного кода, `HELO localhost`, ответ 2xx.
     Smtp,
+    /// MySQL (`option mysql-check`). С `user` — ответ на подключение и ответ сервера на вход;
+    /// без `user` — только приветствие сервера.
+    Mysql { user: Option<String>, mode: MysqlMode },
+    /// PostgreSQL (`option pgsql-check user`): стартовое сообщение с пользователем, ответ `R` или `E`.
+    Pgsql { user: String },
+    /// LDAP (`option ldap-check`): анонимный bind, ожидается resultCode 0.
+    Ldap,
+    /// SSL hello (`option ssl-hello-chk`): ClientHello SSLv3, ожидается запись TLS.
+    SslHello,
+}
+
+/// `health.mysql`: форма пакета входа MySQL (HAProxy `post-41` / `pre-41`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MysqlMode {
+    /// Протокол 4.1 и новее: `post41`, по умолчанию.
+    #[default]
+    Post41,
+    /// Протокол 4.0: `pre41`.
+    Pre41,
+}
+
+/// Почему `user` не помещается в пакет проверки (пределы tcpcheck.c), или `None`.
+/// Используется и декодером конфига, и импортом, и самой проверкой.
+pub fn user_problem(kind: &CheckKind, user: &str) -> Option<&'static str> {
+    let (overhead, max) = match kind {
+        // tcpcheck.c: packetlen = userlen + 7 + 27 (post-41), userlen + 7 (pre-41); 3-byte length.
+        CheckKind::Mysql { mode: MysqlMode::Post41, .. } => (34, 0xFF_FFFF),
+        CheckKind::Mysql { mode: MysqlMode::Pre41, .. } => (7, 0xFF_FFFF),
+        // tcpcheck.c: packetlen = 15 + userlen; 4-byte length.
+        CheckKind::Pgsql { .. } => (15, u32::MAX as usize),
+        _ => return None,
+    };
+    if user.is_empty() {
+        return Some("user пустой");
+    }
+    // The username is NUL-terminated on the wire; a NUL would cut it short.
+    if user.contains('\0') {
+        return Some("user содержит NUL");
+    }
+    if user.len() + overhead > max {
+        return Some("user не помещается в пакет проверки");
+    }
+    None
 }
 
 /// Одно правило `expect` HTTP-проверки. `negate` — префикс `!`: правило должно НЕ совпасть.

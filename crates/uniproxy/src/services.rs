@@ -201,6 +201,7 @@ fn tcp(
                 backup: b.backup,
                 max_connections: b.max_connections,
                 tls: tls_builder.server(b, &t.backend_tls, addr)?,
+                http2: b.http2,
                 slowstart: b.slowstart,
                 cookie: None,
                 minconn: None,

@@ -1,6 +1,7 @@
 //! Configuration of the HTTP proxy: routes compiled to server pools, shared by threads.
 
 use std::net::SocketAddr;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -92,7 +93,7 @@ pub(crate) struct ProxyRoute {
     /// The site's compression policy, when it compresses.
     pub(crate) compress: Option<Arc<uniproxy_compress::Policy>>,
     /// What `balance: uri` / `header:<name>` hashes.
-    pub(crate) hash_by: Option<HashBy>,
+    pub(crate) hash_by: Option<HashKey>,
     pub(crate) health: Option<CheckParams>,
     /// Connect retries to other servers after a refused connection (HAProxy `retries`).
     pub(crate) retries: u32,
@@ -132,8 +133,15 @@ pub(crate) struct SiteRules {
     pub after: uniproxy_rules::RuleSet,
 }
 
+/// How a hash balance makes its key from a request.
+pub(crate) struct HashKey {
+    pub part: HashPart,
+    pub function: uniproxy_core::hashing::HashFunc,
+    pub avalanche: bool,
+}
+
 /// The request part a hash balance uses.
-pub(crate) enum HashBy {
+pub(crate) enum HashPart {
     /// The path (`balance uri`, with its `len`, `depth`, `whole`, `path-only` options).
     Uri(uniproxy_config::model::UriOpts),
     /// The first value of this header, lowercase name (HAProxy `balance hdr(<name>)`).
@@ -144,19 +152,40 @@ pub(crate) enum HashBy {
     UrlParam(String),
 }
 
-impl HashBy {
-    /// The key for a request; `None` (header or parameter absent) falls back to round-robin.
-    pub(crate) fn key(&self, target: &[u8], headers: &[uniproxy_h1::Header<'_>]) -> Option<u64> {
-        use uniproxy_core::hashing::{HashFunc, gen_hash, hdr_key, uri_key, url_param_key};
-        let header = |name: &str| headers.iter().find(|h| h.name.eq_ignore_ascii_case(name.as_bytes())).map(|h| h.value);
-        let bytes: &[u8] = match self {
-            HashBy::Uri(o) => uri_key(target, o.whole, o.len, o.depth, o.path_only),
-            HashBy::Header(name) => header(name)?,
-            HashBy::HeaderDomain(name) => hdr_key(header(name)?, true)?,
-            HashBy::UrlParam(name) => url_param_key(query_of(target), name.as_bytes())?,
+impl HashKey {
+    /// The key of `balance` with the options `hash`; `None` for one that needs none.
+    pub(crate) fn of(balance: &uniproxy_config::model::Balance, hash: &uniproxy_config::model::HashConfig) -> Option<HashKey> {
+        use uniproxy_config::model::{Balance, HashFunction};
+        use uniproxy_core::hashing::HashFunc;
+        let part = match balance {
+            Balance::Uri(o) => HashPart::Uri(o.clone()),
+            Balance::Header(h) => HashPart::Header(h.to_ascii_lowercase()),
+            Balance::HeaderDomain(h) => HashPart::HeaderDomain(h.to_ascii_lowercase()),
+            Balance::UrlParam(p) => HashPart::UrlParam(p.clone()),
+            _ => return None,
         };
-        // Deterministic (not keyed): every proxy of a cluster sends a URI to the same server.
-        Some(u64::from(gen_hash(HashFunc::Wt6, true, bytes)))
+        let function = match hash.function {
+            HashFunction::Sdbm => HashFunc::Sdbm,
+            HashFunction::Djb2 => HashFunc::Djb2,
+            HashFunction::Wt6 => HashFunc::Wt6,
+            HashFunction::Crc32 => HashFunc::Crc32,
+            HashFunction::None => HashFunc::None,
+        };
+        Some(HashKey { part, function, avalanche: hash.avalanche })
+    }
+
+    /// The key for a request; `None` (header or parameter absent) falls back to round-robin.
+    /// Deterministic (not keyed): every proxy of a cluster sends a URI to the same server.
+    pub(crate) fn key(&self, target: &[u8], headers: &[uniproxy_h1::Header<'_>]) -> Option<u64> {
+        use uniproxy_core::hashing::{gen_hash, hdr_key, uri_key, url_param_key};
+        let header = |name: &str| headers.iter().find(|h| h.name.eq_ignore_ascii_case(name.as_bytes())).map(|h| h.value);
+        let bytes: &[u8] = match &self.part {
+            HashPart::Uri(o) => uri_key(target, o.whole, o.len, o.depth, o.path_only),
+            HashPart::Header(name) => header(name)?,
+            HashPart::HeaderDomain(name) => hdr_key(header(name)?, true)?,
+            HashPart::UrlParam(name) => url_param_key(query_of(target), name.as_bytes())?,
+        };
+        Some(u64::from(gen_hash(self.function, self.avalanche, bytes)))
     }
 }
 
@@ -297,6 +326,8 @@ pub struct Worker {
     pub(crate) svc: Arc<HttpService>,
     pub(crate) pickers: Vec<Option<Picker>>,
     pub(crate) idle: IdlePool,
+    /// The HTTP/2 connections to servers.
+    pub(crate) sessions: Rc<crate::h2::Sessions>,
     pub(crate) log: Option<uniproxy_log::LogHandle>,
     pub(crate) stats: uniproxy_stats::ThreadStats,
     /// Client connections open on this thread.
@@ -317,14 +348,14 @@ impl Worker {
                 RouteRt::Redirect { .. } => None,
             })
             .collect();
-        let idle = IdlePool::new(svc.opts.max_idle_per_server, Duration::from_secs(30));
+        let idle = IdlePool::new(svc.opts.max_idle_per_server, crate::pool::MAX_AGE);
         let stats = svc.stats.thread(thread_index).expect("one HTTP worker per thread index");
         let caches = svc
             .site_caches
             .iter()
             .map(|c| c.and_then(|c| uniproxy_cache::Cache::new(c).ok()))
             .collect();
-        Worker { svc, pickers, idle, log, stats, live: std::cell::Cell::new(0), thread_index, caches }
+        Worker { svc, pickers, idle, sessions: Rc::default(), log, stats, live: std::cell::Cell::new(0), thread_index, caches }
     }
 
     /// The statistics frontend a client connection belongs to.

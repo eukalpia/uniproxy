@@ -24,6 +24,8 @@ pub struct ServerParams {
     pub maxconn: Option<u32>,
     /// `ssl`: TLS к серверу.
     pub ssl: Option<bool>,
+    /// `proto h2`, or `alpn` with `h2` in it: HTTP/2 to the server.
+    pub http2: Option<bool>,
     /// `slowstart`, миллисекунды.
     pub slowstart: Option<u64>,
     /// `verify none|required`.
@@ -172,11 +174,20 @@ fn server_params(params: &mut ServerParams, args: &[Word], line: usize, cx: &mut
                 cx.diags
                     .warn(line, format!("server: параметр \"{opt}\" не переносится"));
             }
+            "proto" => match next_value(args, &mut i).as_deref() {
+                Some("h2") => params.http2 = Some(true),
+                Some("h1") => params.http2 = Some(false),
+                v => cx.diags.error(line, format!("server: proto {} не переносится: только h1 и h2", v.unwrap_or(""))),
+            },
+            "alpn" => {
+                let list = next_value(args, &mut i).unwrap_or_default();
+                params.http2 = Some(list.split(',').any(|p| p == "h2"));
+            }
             "ssl" | "no-ssl" | "check-ssl" | "verify" | "ca-file" | "sni" | "crt" | "check-sni" | "ciphers" | "send-proxy-v2-ssl" | "send-proxy-v2-ssl-cn" => {
                 server_tls(params, opt, args, &mut i, line, cx)
             }
             "cookie" | "track" | "resolvers" | "init-addr" | "source" | "redir" | "addr"
-            | "check-port" | "agent-check" | "observe" | "error-limit" | "socks4" => {
+            | "check-port" | "check-proto" | "check-alpn" | "agent-check" | "observe" | "error-limit" | "socks4" => {
                 if matches!(
                     opt,
                     "cookie"
@@ -187,6 +198,8 @@ fn server_params(params: &mut ServerParams, args: &[Word], line: usize, cx: &mut
                         | "source"
                         | "addr"
                         | "check-port"
+                        | "check-proto"
+                        | "check-alpn"
                         | "agent-check"
                         | "observe"
                         | "error-limit"

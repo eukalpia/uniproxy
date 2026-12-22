@@ -13,16 +13,17 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
-use uniproxy_core::upstream::Upstream;
 use uniproxy_rt as rt;
 
 use super::acquire::{Choice, Kept, Tries};
 use super::attempt::pass_interim;
 use super::respond::{Answered, Asked, respond};
-use super::{BodyLimits, Exchange, Fail, From, Intake, Outlet, Request};
+use super::{Exchange, Fail, From, Intake, Outlet, Request};
 use crate::decide::Plan;
-use crate::io::{self, BodyError, HeadError, Idle, send};
+use crate::h2::is_refusal;
+use crate::io::{self, BodyError, BodyLimits, HeadError, Idle, send};
 use crate::reply::Pages;
+use crate::server_conn::ServerConn;
 use crate::service::ProxyRoute;
 
 /// How long to look for the answer of a server that stopped taking the request body.
@@ -69,7 +70,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
     let started = Instant::now();
     let between = Between { moved: Cell::new(started), sent: Cell::new(false), head_by: Cell::new(None), answered: Cell::new(false) };
     let idle = Idle::shared(route.idle, &between.moved);
-    let limits = BodyLimits { framing: &w.svc.limits, max: w.svc.opts.max_body, idle };
+    let limits = BodyLimits { framing: &w.svc.limits, max: w.svc.opts.max_body, idle, trailers: conn.server.takes_trailers() };
     let waits_for_100 = plan.expect_continue && request.sent == 0;
 
     let (passed, sent) = {
@@ -141,7 +142,7 @@ fn clients_fault(e: &BodyError, answered: bool) -> Fail {
 
 /// Waits for the final response head, passing interim ones on. Returns its length in `buf`.
 async fn answer<O: Outlet>(
-    server: &Upstream,
+    server: &ServerConn,
     out: &mut O,
     buf: &mut Option<Buf>,
     max_head: usize,
@@ -166,6 +167,7 @@ async fn answer<O: Outlet>(
         let len = match got {
             Some(Ok(n)) => n,
             None | Some(Err(HeadError::Timeout { .. })) => return Err(Fail::Answer(504, "sH")),
+            Some(Err(HeadError::Io(e))) if is_refusal(&e) => return Err(Fail::Refused),
             Some(Err(_)) => return Err(Fail::Answer(502, "SH")),
         };
         if !pass_interim(out, buf, len).await? {

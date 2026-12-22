@@ -17,7 +17,7 @@ fn one(src: &str, expected: &str) {
 }
 
 const ALLOWED_ROUTE_KEYS: &str =
-    "path, methods, header, query, to, redirect, balance, health, timeouts, backend_tls, cookie, retries, retry_on, redispatch, persist, use_server, force_persist, ignore_persist, allbackups, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay, headers, response_headers, http_request, http_response, http_after_response";
+    "path, methods, header, query, to, redirect, balance, hash, health, timeouts, backend_tls, cookie, retries, retry_on, redispatch, persist, use_server, force_persist, ignore_persist, allbackups, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay, headers, response_headers, http_request, http_response, http_after_response";
 
 #[test]
 fn unknown_route_key_suggests_nearest_name() {
@@ -438,7 +438,7 @@ fn tcp_health_has_no_path() {
     let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    health: {path: /x}\n";
     one(
         src,
-        "config.yaml:4:14: неизвестный ключ \"path\" — допустимые ключи: every, timeout, rise, fall, fastinter, downinter, init_state, log_checks, type, tcp, agent, sni, observe, error_limit, on_error",
+        "config.yaml:4:14: неизвестный ключ \"path\" — допустимые ключи: every, timeout, rise, fall, fastinter, downinter, init_state, log_checks, type, tcp, agent, sni, observe, error_limit, on_error, user, mysql",
     );
 }
 

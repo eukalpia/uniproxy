@@ -2,6 +2,7 @@
 
 use super::{Ctx, Proxy};
 use crate::lexer::Word;
+use uniproxy_config::model::CheckKind;
 
 /// Проверка здоровья: HTTP (`option httpchk`) или TCP (`option tcp-check` / голый `check`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,6 +13,11 @@ pub enum Check {
         line: usize,
     },
     Tcp {
+        line: usize,
+    },
+    /// `option mysql-check`, `pgsql-check`, `ldap-check`, `ssl-hello-chk`: a wire check.
+    Wire {
+        kind: CheckKind,
         line: usize,
     },
 }

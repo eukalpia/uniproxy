@@ -1,0 +1,193 @@
+//! Selection strategies: round-robin, least-conn, random, rendezvous (HRW).
+
+use std::sync::Arc;
+
+use super::hashed::HashMethod;
+use super::keys::mix64;
+use super::picker::Picker;
+use super::server::Server;
+
+/// Состояние smooth-WRR одного потока.
+pub(super) struct RrState {
+    /// Допустимость на момент последнего выбора. Если набор меняется, состояние сбрасывается.
+    pub(super) mask: Vec<bool>,
+    /// Текущие веса smooth-WRR по индексам серверов.
+    pub(super) current: Vec<i64>,
+}
+
+/// Один шаг smooth-WRR по допустимым серверам (как в nginx): каждому прибавить вес,
+/// выбрать максимум (ничья — меньший индекс), у выбранного вычесть сумму весов.
+fn wrr_step(servers: &[Arc<Server>], current: &mut [i64], elig: &[bool]) -> Option<usize> {
+    let mut total: i64 = 0;
+    let mut best: Option<usize> = None;
+    for (i, (s, &e)) in servers.iter().zip(elig).enumerate() {
+        if !e {
+            continue;
+        }
+        let w = i64::from(s.effective_weight());
+        total += w;
+        current[i] += w;
+        if best.is_none_or(|b| current[i] > current[b]) {
+            best = Some(i);
+        }
+    }
+    let b = best?;
+    current[b] -= total;
+    Some(b)
+}
+
+impl Picker {
+    /// Smooth WRR over the tier. Avoided servers are stepped over without resetting
+    /// the state, so retries do not disturb the rotation.
+    pub(super) fn pick_round_robin(&self, tier: &[bool], elig: &[bool]) -> Option<usize> {
+        let servers = &self.pool.servers;
+        let mut st = self.rr.borrow_mut();
+        let RrState { mask, current } = &mut *st;
+
+        let total: usize = servers
+            .iter()
+            .zip(tier)
+            .filter(|(_, t)| **t)
+            .map(|(s, _)| usize::from(s.effective_weight()))
+            .sum();
+        if mask.as_slice() != tier {
+            mask.copy_from_slice(tier);
+            current.iter_mut().for_each(|c| *c = 0);
+            for _ in 0..self.thread_index % total.max(1) {
+                wrr_step(servers, current, tier);
+            }
+        }
+        // Every server of the tier comes up within one full cycle of `total` steps.
+        for _ in 0..total.max(1) {
+            let i = wrr_step(servers, current, tier)?;
+            if elig[i] {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    pub(super) fn pick_least_conn(&self, elig: &[bool]) -> Option<usize> {
+        let servers = &self.pool.servers;
+        let n = servers.len();
+        let start = self.lc_next.get();
+        let mut best: Option<usize> = None;
+        for k in 0..n {
+            let i = (start + k) % n;
+            if !elig[i] {
+                continue;
+            }
+            best = Some(match best {
+                None => i,
+                Some(b) => {
+                    // active_i / w_i < active_b / w_b, без деления и без переполнения u64.
+                    let (si, sb) = (&servers[i], &servers[b]);
+                    let lhs = u64::from(si.active()) * u64::from(sb.effective_weight());
+                    let rhs = u64::from(sb.active()) * u64::from(si.effective_weight());
+                    if lhs < rhs { i } else { b }
+                }
+            });
+        }
+        let b = best?;
+        self.lc_next.set((b + 1) % n);
+        Some(b)
+    }
+
+    /// Power of N choices: N servers drawn at random among the eligible (with replacement); the
+    /// one with the lowest `active / weight` wins.
+    pub(super) fn pick_random_draws(&self, elig: &[bool], draws: u32) -> Option<usize> {
+        let servers = &self.pool.servers;
+        let count = elig.iter().filter(|&&e| e).count();
+        if count == 0 {
+            return None;
+        }
+        let mut best: Option<usize> = None;
+        for _ in 0..draws.max(1) {
+            let r = ((u128::from(self.next_random()) * count as u128) >> 64) as usize;
+            let i = elig.iter().enumerate().filter(|(_, e)| **e).nth(r).map(|(i, _)| i)?;
+            best = Some(match best {
+                None => i,
+                Some(b) => {
+                    let (si, sb) = (&servers[i], &servers[b]);
+                    let lhs = u64::from(si.active()) * u64::from(sb.effective_weight());
+                    let rhs = u64::from(sb.active()) * u64::from(si.effective_weight());
+                    if lhs < rhs { i } else { b }
+                }
+            });
+        }
+        best
+    }
+
+    pub(super) fn pick_random(&self, elig: &[bool]) -> Option<usize> {
+        let servers = &self.pool.servers;
+        let total: u64 = servers
+            .iter()
+            .zip(elig)
+            .filter(|(_, e)| **e)
+            .map(|(s, _)| u64::from(s.effective_weight()))
+            .sum();
+        if total == 0 {
+            return None;
+        }
+        let r = self.next_random();
+        // Равномерное целое в [0, total) через умножение (без взятия остатка).
+        let target = ((u128::from(r) * u128::from(total)) >> 64) as u64;
+        let mut acc = 0u64;
+        let mut last = None;
+        for (i, (s, &e)) in servers.iter().zip(elig).enumerate() {
+            if !e {
+                continue;
+            }
+            acc += u64::from(s.effective_weight());
+            last = Some(i);
+            if target < acc {
+                return Some(i);
+            }
+        }
+        last
+    }
+
+    /// Hash-selected pick for `balance source|uri|url_param|hdr`: rendezvous, or the table of
+    /// `hash-type map-based|consistent`. `elig` is the eligibility snapshot, `tier` the servers in use.
+    pub(super) fn pick_keyed(&self, elig: &[bool], tier: &[bool], key: u64) -> Option<usize> {
+        match self.pool.hash.method {
+            HashMethod::Rendezvous => self.pick_hrw(elig, key),
+            method => {
+                let mut table = self.table.borrow_mut();
+                table.sync(method, &self.pool.servers, tier);
+                table.pick(elig, key as u32)
+            }
+        }
+    }
+
+    pub(super) fn pick_hrw(&self, elig: &[bool], key: u64) -> Option<usize> {
+        // Взвешенный HRW: у каждого сервера i свой u_i = U(client, i) в (0, 1);
+        // score_i = -w_i / ln(u_i). Если -ln(u_i) ~ Exp(1), то P(сервер i максимален) = w_i / sum(w).
+        // Сервер, которого нет в наборе, в сравнение не попадает, поэтому переезжают
+        // только клиенты упавшего сервера.
+        let mut best: Option<(f64, usize)> = None;
+        for (i, (s, &e)) in self.pool.servers.iter().zip(elig).enumerate() {
+            if !e {
+                continue;
+            }
+            let h = mix64(key ^ s.key);
+            // 52 бита: u строго внутри (0, 1), ln(u) не равен 0 и не бесконечен.
+            let u = ((h >> 12) as f64 + 0.5) / (1u64 << 52) as f64;
+            let score = -f64::from(s.effective_weight()) / u.ln();
+            if best.is_none_or(|(bs, _)| score > bs) {
+                best = Some((score, i));
+            }
+        }
+        best.map(|(_, i)| i)
+    }
+
+    pub(super) fn next_random(&self) -> u64 {
+        // xorshift64 (Marsaglia), состояние ненулевое по построению.
+        let mut x = self.rng.get();
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng.set(x);
+        x
+    }
+}

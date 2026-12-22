@@ -14,6 +14,7 @@ use crate::decide::{Plan, unix_now, unix_now32};
 use crate::head;
 use crate::io::{BodyError, Idle};
 use crate::reply::{self, Pages};
+use crate::server_conn::ServerConn;
 use crate::service::ProxyRoute;
 
 fn borrowed(list: &[(Vec<u8>, Vec<u8>)]) -> Vec<Header<'_>> {
@@ -177,6 +178,7 @@ pub(super) async fn respond<O: Outlet>(
             idle,
             coding: coding.as_mut(),
             tap: store.as_mut().map(|s| s as &mut dyn FnMut(&[u8])),
+            trailers: plan.wants_trailers,
         })
         .await;
     match relayed {
@@ -217,14 +219,14 @@ enum Edited {
 /// Runs the rules on a server's response: `http-response` of the route then of the site
 /// (HAProxy: backend, then frontend), then `http-after-response` in the same order. `None`
 /// when they change nothing.
-fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &Upstream, lease: &Lease, reused: bool, plan: &Plan, ex: &mut Exchange) -> Option<Edited> {
+fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &ServerConn, lease: &Lease, reused: bool, plan: &Plan, ex: &mut Exchange) -> Option<Edited> {
     let w = pages.w;
     let snap = pages.snap?;
     let site = &w.svc.site_rules[plan.site];
     let sets = [&w.svc.route_rules[plan.route].1, &site.resp, &w.svc.route_after[plan.route], &site.after];
     let mut edits = uniproxy_rules::Edits::default();
     let answer = snap.with_ctx(w, plan.route, |req| {
-        let ctx = ResCtx { req, status: resp.status, headers: resp.headers, backend: Some(backend_view(server, lease, reused)), res_caps: &ex.resp_captures };
+        let ctx = ResCtx { req, status: resp.status, headers: resp.headers, backend: Some(backend_view(server.transport(), lease, reused)), res_caps: &ex.resp_captures };
         let mut scratch = uniproxy_acl::conv::Scratch::default();
         sets.iter().filter(|s| !s.is_empty()).find_map(|s| match s.eval(&ctx, &mut scratch, &mut edits) {
             uniproxy_rules::Verdict::Respond(r) => Some(r),

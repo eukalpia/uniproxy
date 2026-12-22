@@ -6,8 +6,8 @@
 
 use core::ops::Range;
 
-use crate::lex::{CR, HTAB, LF, SP, is_field_value_byte, is_tchar};
-use crate::{H1Error, Limits};
+use crate::lex::{CR, HTAB, LF, SP, is_field_value_byte, is_tchar, trim_ows};
+use crate::{H1Error, Header, Limits};
 
 /// Largest number of bytes allowed on one chunk-size line after the size digits
 /// (extensions, `;`, and BWS together).
@@ -79,7 +79,8 @@ enum State {
 /// returns any body bytes as a range of that input. Call it again with the bytes it did not
 /// consume and any newly received input.
 ///
-/// Trailer fields are validated and then discarded. The decoder does not expose them.
+/// Trailer fields are validated. They are discarded, unless the decoder was made to keep them
+/// ([`keeping_trailers`](Self::keeping_trailers)).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChunkedDecoder {
     limits: Limits,
@@ -100,6 +101,8 @@ pub struct ChunkedDecoder {
     name_len: usize,
     /// Length of the current trailer field value, raw and including OWS.
     value_len: usize,
+    /// The trailer section so far, as received.
+    kept: Option<Vec<u8>>,
 }
 
 impl ChunkedDecoder {
@@ -118,7 +121,25 @@ impl ChunkedDecoder {
             trailer_fields: 0,
             name_len: 0,
             value_len: 0,
+            kept: None,
         }
+    }
+
+    /// Like [`new`](Self::new), for a caller that wants the [`trailers`](Self::trailers).
+    #[must_use]
+    pub fn keeping_trailers(limits: Limits) -> Self {
+        Self { kept: Some(Vec::new()), ..Self::new(limits) }
+    }
+
+    /// The trailer fields of a body that is `done`, if the decoder keeps them.
+    pub fn trailers(&self) -> impl Iterator<Item = Header<'_>> {
+        let section = self.kept.as_deref().unwrap_or_default();
+        // Every line has passed the checks of `step`: a name, a colon, a value, CRLF.
+        section.split(|&b| b == LF).filter_map(|line| {
+            let line = line.strip_suffix(&[CR])?;
+            let colon = line.iter().position(|&b| b == b':')?;
+            Some(Header { name: &line[..colon], value: trim_ows(&line[colon + 1..]) })
+        })
     }
 
     /// Consumes as much of `input` as it can.
@@ -192,6 +213,9 @@ impl ChunkedDecoder {
             self.trailer_bytes += 1;
             if self.trailer_bytes > self.limits.max_head_bytes {
                 return Err(H1Error::HeadTooLarge);
+            }
+            if let Some(kept) = &mut self.kept {
+                kept.push(b);
             }
         }
         match self.state {

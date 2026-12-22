@@ -301,3 +301,25 @@ fn input_split_into_single_bytes_decodes_the_same() {
     assert!(pending.is_empty());
     assert_eq!(out, expected);
 }
+
+#[test]
+fn trailers_are_kept_on_request_however_they_are_cut() {
+    let body = b"3\r\nabc\r\n0\r\ngrpc-status: 0\r\nX-Empty:\r\nx-a: \t b c \r\n\r\nGET /next";
+    for cut in 1..body.len() {
+        let mut d = ChunkedDecoder::keeping_trailers(Limits::default());
+        let (mut pos, mut done) = (0, false);
+        for end in [cut, body.len()] {
+            while pos < end && !done {
+                let r = d.decode(&body[pos..end]).unwrap();
+                pos += r.consumed;
+                done = r.done;
+            }
+        }
+        assert!(done && &body[pos..] == b"GET /next");
+        let got: Vec<_> = d.trailers().map(|h| (h.name, h.value)).collect();
+        assert_eq!(got, [(&b"grpc-status"[..], &b"0"[..]), (b"X-Empty", b""), (b"x-a", b"b c")], "cut at {cut}");
+    }
+    let mut d = ChunkedDecoder::new(Limits::default());
+    assert!(d.decode(b"0\r\na: b\r\n\r\n").unwrap().done);
+    assert_eq!(d.trailers().count(), 0);
+}

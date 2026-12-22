@@ -1,0 +1,89 @@
+//! HTTP/2 connections of clients: their timers, and a task for every request.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use uniproxy_buf::Buf;
+use uniproxy_h2conn::{Connection, ErrorCode, HeaderField, Settings};
+use uniproxy_rt::{self as rt, AsyncStream, JoinHandle};
+
+use super::link::{End, Inbox, Link, Side};
+use super::request;
+use crate::client_conn::ClientConn;
+use crate::h1::Counted;
+use crate::service::Worker;
+
+/// Our side of a client's connection.
+pub(super) struct Serving {
+    pub w: Rc<Worker>,
+    pub conn: Rc<ClientConn>,
+    /// The server this connection used last (`prefer_last_server`).
+    pub last_server: Cell<Option<usize>>,
+}
+
+/// A stream while its request is being served.
+#[derive(Default)]
+pub(super) struct Served {
+    pub inbox: Inbox,
+    pub task: Cell<Option<JoinHandle>>,
+}
+
+impl Side for Serving {
+    type Stream = Served;
+
+    fn inbox(stream: &Served) -> &Inbox {
+        &stream.inbox
+    }
+
+    fn head(link: &Rc<Link<Self>>, id: u32, headers: Vec<HeaderField>, end: bool) {
+        request::start(link, id, headers, end);
+    }
+
+    /// Nobody waits for the response any more: the task ends wherever it is.
+    fn ended(stream: &Served, _: End) {
+        if let Some(task) = stream.task.take() {
+            task.abort();
+        }
+    }
+}
+
+/// Serves one HTTP/2 connection. `first` holds bytes already read (h2c preface).
+pub(crate) async fn serve_h2<C: AsyncStream + 'static>(client: C, first: Buf, conn: ClientConn, w: Rc<Worker>) {
+    let _counted = Counted::open(&w, &conn);
+    let (epoch, write_timeout) = (w.svc.epoch, w.svc.opts.write_timeout);
+    let side = Serving { w, conn: Rc::new(conn), last_server: Cell::new(None) };
+    let link = Link::new(Connection::server(Settings::default()), side, epoch);
+    let ticker = rt::spawn(tick(link.clone()));
+    link.run(Rc::new(client), first, write_timeout).await;
+    ticker.abort();
+}
+
+/// Connection timers: the SETTINGS ACK timeout (inside `Connection::tick`) and the keep-alive
+/// idle timeout when no stream is open.
+async fn tick(link: Rc<Link<Serving>>) {
+    let keepalive = link.side.w.svc.opts.keepalive_timeout;
+    while !link.is_closed() {
+        rt::sleep(Duration::from_millis(500)).await;
+        let now_ms = link.now_ms();
+        let failed = link.conn.borrow_mut().tick(now_ms).is_err();
+        let unused = link.open_streams() == 0;
+        let stopping = rt::shutdown_requested();
+        let idle = unused && rt::now().saturating_duration_since(link.last_read()) >= keepalive;
+        if stopping || idle {
+            // Requests on their way are finished first.
+            link.conn.borrow_mut().go_away(ErrorCode::NO_ERROR);
+        }
+        link.flush_soon();
+        if failed || idle || (stopping && unused) {
+            link.stop();
+            return;
+        }
+    }
+}
+
+/// True when `b` starts with the HTTP/2 connection preface (h2c prior knowledge).
+pub(crate) fn is_preface(b: &[u8]) -> bool {
+    const P: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    b.len() >= 16 && P.starts_with(&b[..b.len().min(P.len())])
+}

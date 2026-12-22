@@ -25,6 +25,11 @@
               "pattern": "^[A-Za-z0-9_.-]{1,64}$",
               "type": "string"
             },
+            "http2": {
+              "default": false,
+              "description": "HTTP/2 к серверу (gRPC); то же, что h2:// (с TLS) или h2c:// (без TLS) в адресе. С TLS сервер может выбрать HTTP/1.1.",
+              "type": "boolean"
+            },
             "max_connections": {
               "maximum": 10000000,
               "minimum": 1,
@@ -223,6 +228,43 @@
       "required": [],
       "type": "object"
     },
+    "hash": {
+      "additionalProperties": false,
+      "properties": {
+        "avalanche": {
+          "description": "Дополнительно перемешать результат функции. По умолчанию true, при function: none — false.",
+          "type": "boolean"
+        },
+        "balance_factor": {
+          "description": "Ограничение нагрузки сервера в процентах от средней (HAProxy hash-balance-factor). 0 — выключено; 1..100 отвергается, как в HAProxy. Для consistent и rendezvous; map-based игнорирует.",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "function": {
+          "default": "wt6",
+          "description": "Хеш-функция ключа запроса (balance uri, header, url_param). none: ключ — десятичное число.",
+          "enum": [
+            "sdbm",
+            "djb2",
+            "wt6",
+            "crc32",
+            "none"
+          ]
+        },
+        "method": {
+          "default": "rendezvous",
+          "description": "Выбор сервера по хешу. rendezvous — наш выбор по умолчанию.",
+          "enum": [
+            "rendezvous",
+            "map-based",
+            "consistent"
+          ]
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
     "headerRules": {
       "additionalProperties": false,
       "properties": {
@@ -335,6 +377,13 @@
               "pattern": "^[A-Z]+$",
               "type": "string"
             },
+            "mysql": {
+              "description": "Форма входа MySQL, только вместе с user. По умолчанию post41.",
+              "enum": [
+                "post41",
+                "pre41"
+              ]
+            },
             "observe": {
               "description": "Пассивная проверка по трафику (observe).",
               "enum": [
@@ -377,13 +426,22 @@
               "$ref": "#/$defs/duration"
             },
             "type": {
-              "description": "Вид проверки. По умолчанию http.",
+              "description": "Вид проверки. По умолчанию http. mysql и pgsql берут user; mysql берёт mysql.",
               "enum": [
                 "tcp",
                 "http",
                 "redis",
-                "smtp"
+                "smtp",
+                "mysql",
+                "pgsql",
+                "ldap",
+                "ssl_hello"
               ]
+            },
+            "user": {
+              "description": "Пользователь для mysql (необязательно; без него только приветствие) и pgsql (обязательно).",
+              "minLength": 1,
+              "type": "string"
             }
           },
           "type": "object"
@@ -925,6 +983,10 @@
           "minimum": 1,
           "type": "integer"
         },
+        "hash": {
+          "$ref": "#/$defs/hash",
+          "description": "Для balance source|uri|url_param|hdr."
+        },
         "header": {
           "additionalProperties": {
             "type": "string"
@@ -1273,6 +1335,10 @@
           "maximum": 10000000,
           "minimum": 1,
           "type": "integer"
+        },
+        "hash": {
+          "$ref": "#/$defs/hash",
+          "description": "Только вместе с to. Для balance source|uri|url_param|hdr."
         },
         "health": {
           "$ref": "#/$defs/health",

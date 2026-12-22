@@ -1,0 +1,251 @@
+//! HTTP/2 connections to servers. The requests of one thread share them: many streams, few
+//! connections.
+//!
+//! A slow reader must not hold the others up. Every stream has its own window, and the
+//! connection's is their sum ([`Settings::client`]), so the bytes that wait for one client never
+//! use up what another needs.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::future::poll_fn;
+use std::io;
+use std::rc::Rc;
+use std::task::{Poll, Waker};
+use std::time::{Duration, Instant};
+
+use uniproxy_core::lb::Server;
+use uniproxy_core::upstream::{self, Upstream};
+use uniproxy_h2conn::{Connection, ErrorCode, HeaderField, Settings};
+use uniproxy_rt as rt;
+
+use super::call::{Call, Reply};
+use super::link::{End, Inbox, Link, Side};
+use crate::pool::Key;
+
+/// Our side of a connection to a server.
+pub(super) struct Origin {
+    pub io: Rc<Upstream>,
+    /// Streams promised to requests that have not opened them yet.
+    promised: Cell<usize>,
+    /// It takes no more requests.
+    retired: Cell<bool>,
+    /// How long it stays without a request.
+    max_idle: Duration,
+    last_used: Cell<Instant>,
+}
+
+impl Origin {
+    /// A promised stream has been opened, or is not needed.
+    pub fn redeem(&self) {
+        self.promised.set(self.promised.get() - 1);
+        self.last_used.set(rt::now());
+    }
+}
+
+impl Side for Origin {
+    type Stream = Reply;
+
+    fn inbox(stream: &Reply) -> &Inbox {
+        &stream.inbox
+    }
+
+    fn head(link: &Rc<Link<Self>>, id: u32, headers: Vec<HeaderField>, end: bool) {
+        let Some(reply) = link.stream(id) else { return };
+        reply.heads.borrow_mut().push_back((headers, end));
+        if end {
+            reply.inbox.end();
+        }
+        reply.inbox.arrived.notify();
+    }
+
+    fn ended(stream: &Reply, why: End) {
+        stream.end(why);
+    }
+
+    fn going_away(&self) {
+        self.retired.set(true);
+    }
+}
+
+/// Takes no more requests on `link`; those on their way go on.
+pub(super) fn retire(link: &Link<Origin>) {
+    link.side.retired.set(true);
+    link.conn.borrow_mut().go_away(ErrorCode::NO_ERROR);
+    link.flush_soon();
+}
+
+/// Someone is connecting; the others wait for the result.
+#[derive(Default)]
+struct Gate {
+    done: Cell<bool>,
+    failed: Cell<Option<io::ErrorKind>>,
+    waiting: RefCell<Vec<Waker>>,
+}
+
+impl Gate {
+    async fn wait(&self) {
+        poll_fn(|cx| {
+            if self.done.get() {
+                return Poll::Ready(());
+            }
+            let mut waiting = self.waiting.borrow_mut();
+            if !waiting.iter().any(|w| w.will_wake(cx.waker())) {
+                waiting.push(cx.waker().clone());
+            }
+            Poll::Pending
+        })
+        .await
+    }
+}
+
+/// Opens the gate of `key` when the attempt is over, also when its request is given up.
+struct Opening<'a> {
+    of: &'a Sessions,
+    key: &'a Key,
+    gate: Rc<Gate>,
+}
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        self.of.opening.borrow_mut().remove(self.key);
+        self.gate.done.set(true);
+        for w in self.gate.waiting.take() {
+            w.wake();
+        }
+    }
+}
+
+/// What an attempt to reach a server gave.
+pub(crate) enum Opened {
+    /// A stream on a connection that is new, or was there already.
+    Http2 { call: Box<Call>, reused: bool },
+    /// The server chose HTTP/1.1.
+    Http1(Upstream),
+    /// `ours`: this request made the attempt; otherwise it waited for another's.
+    Failed { ours: bool },
+}
+
+/// The HTTP/2 connections of a thread to all servers.
+#[derive(Default)]
+pub(crate) struct Sessions {
+    open: RefCell<HashMap<Key, Vec<Rc<Link<Origin>>>>>,
+    opening: RefCell<HashMap<Key, Rc<Gate>>>,
+    /// Servers that chose HTTP/1.1 when they last had the choice.
+    http1: RefCell<HashSet<Key>>,
+}
+
+impl Sessions {
+    /// A stream on a connection to `server` that is already there.
+    pub fn join(&self, server: &Server) -> Option<Box<Call>> {
+        self.join_key(&Key::of(server))
+    }
+
+    fn join_key(&self, key: &Key) -> Option<Box<Call>> {
+        let open = self.open.borrow();
+        let link = open.get(key)?.iter().find(|l| {
+            let side = &l.side;
+            !side.retired.get() && !l.is_closed() && l.conn.borrow().capacity() > side.promised.get()
+        })?;
+        link.side.promised.set(link.side.promised.get() + 1);
+        Some(Box::new(Call::new(link.clone())))
+    }
+
+    /// Reaches `server` within `limit`. At most one connection to it is being made at a time: a
+    /// burst of requests shares the first one, and opens more only as they fill up.
+    pub async fn connect(self: &Rc<Self>, server: &Server, limit: Duration, timing: Timing) -> Opened {
+        let key = Key::of(server);
+        let by = rt::now() + limit;
+        loop {
+            if let Some(call) = self.join_key(&key) {
+                return Opened::Http2 { call, reused: true };
+            }
+            let gate = self.opening.borrow().get(&key).cloned().filter(|_| !self.http1.borrow().contains(&key));
+            let Some(gate) = gate else { break };
+            let left = by.saturating_duration_since(rt::now());
+            if rt::timeout(left, gate.wait()).await.is_err() || gate.failed.get().is_some() {
+                return Opened::Failed { ours: false };
+            }
+        }
+        let gate = Rc::new(Gate::default());
+        self.opening.borrow_mut().insert(key.clone(), gate.clone());
+        let opening = Opening { of: self, key: &key, gate };
+        let io = match upstream::connect(server.addr, server.tls.as_ref(), limit).await {
+            Ok(io) => io,
+            Err(e) => {
+                opening.gate.failed.set(Some(e.kind()));
+                return Opened::Failed { ours: true };
+            }
+        };
+        // In the clear there is no negotiation: the configuration says so.
+        let http2 = match &io {
+            Upstream::Plain(_) => true,
+            Upstream::Tls(t) => t.alpn() == Some(b"h2"),
+        };
+        if !http2 {
+            self.http1.borrow_mut().insert(key.clone());
+            return Opened::Http1(io);
+        }
+        self.http1.borrow_mut().remove(&key);
+        let link = self.start(key.clone(), io, timing);
+        link.side.promised.set(1);
+        Opened::Http2 { call: Box::new(Call::new(link)), reused: false }
+    }
+
+    fn start(self: &Rc<Self>, key: Key, io: Upstream, timing: Timing) -> Rc<Link<Origin>> {
+        let io = Rc::new(io);
+        let side = Origin {
+            io: io.clone(),
+            promised: Cell::new(0),
+            retired: Cell::new(false),
+            max_idle: timing.max_idle,
+            last_used: Cell::new(rt::now()),
+        };
+        let link = Link::new(Connection::client(Settings::client()), side, timing.epoch);
+        self.open.borrow_mut().entry(key.clone()).or_default().push(link.clone());
+        let (all, running) = (self.clone(), link.clone());
+        rt::spawn(async move {
+            let ticker = rt::spawn(tick(running.clone()));
+            running.run(io, rt::buf_pool().get(), timing.write_timeout).await;
+            ticker.abort();
+            let mut open = all.open.borrow_mut();
+            if let Some(links) = open.get_mut(&key) {
+                links.retain(|l| !Rc::ptr_eq(l, &running));
+                if links.is_empty() {
+                    open.remove(&key);
+                }
+            }
+        });
+        link
+    }
+}
+
+/// The clocks of a connection.
+#[derive(Clone, Copy)]
+pub(crate) struct Timing {
+    pub epoch: Instant,
+    /// How long it stays without a request.
+    pub max_idle: Duration,
+    /// How long the server may take no bytes at all.
+    pub write_timeout: Duration,
+}
+
+/// Connection timers: the SETTINGS ACK timeout, and the end of a connection nobody uses.
+async fn tick(link: Rc<Link<Origin>>) {
+    while !link.is_closed() {
+        rt::sleep(Duration::from_millis(500)).await;
+        let now_ms = link.now_ms();
+        let failed = link.conn.borrow_mut().tick(now_ms).is_err();
+        let side = &link.side;
+        let unused = link.open_streams() == 0 && side.promised.get() == 0;
+        let idle = rt::now().saturating_duration_since(side.last_used.get()) >= side.max_idle;
+        let ends = unused && (idle || side.retired.get() || rt::shutdown_requested());
+        if ends {
+            retire(&link);
+        }
+        link.flush_soon();
+        if failed || ends {
+            link.stop();
+            return;
+        }
+    }
+}

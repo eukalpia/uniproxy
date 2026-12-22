@@ -11,10 +11,10 @@
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Глобальная секция (3.x) | 319 | 4 | 6 | 11 | 85 | 213 | 7.7% |
-| Ключевые слова proxy (4.1 / 4.2) | 201 | 36 | 53 | 8 | 3 | 101 | 35.6% |
+| Ключевые слова proxy (4.1 / 4.2) | 201 | 42 | 52 | 8 | 3 | 96 | 38.4% |
 | Действия правил (4.3 / 4.4) | 82 | 29 | 14 | 3 | 10 | 26 | 54.2% |
 | Опции bind (5.1) | 82 | 11 | 6 | 5 | 2 | 58 | 23.8% |
-| Опции server и default-server (5.2) | 129 | 15 | 17 | 0 | 0 | 97 | 18.2% |
+| Опции server и default-server (5.2) | 129 | 15 | 19 | 0 | 0 | 95 | 19.0% |
 | Секция resolvers (5.3.2) | 7 | 0 | 2 | 0 | 0 | 5 | 14.3% |
 | Кеш (6.2) | 7 | 5 | 1 | 0 | 0 | 1 | 78.6% |
 | Флаги ACL (7.1) | 7 | 5 | 2 | 0 | 0 | 0 | 85.7% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 5 | 11 | 0 | 0 | 138 | 6.8% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 0 | 0 | 10 | 0.0% |
-| **Итого** | **2035** | **420** | **254** | **30** | **100** | **1231** | **29.8%** |
+| **Итого** | **2035** | **426** | **255** | **30** | **100** | **1224** | **30.2%** |
 
 ## Обозначения статусов
 
@@ -389,7 +389,7 @@
 |---|---|---|---|---|
 | `acl` | 4.1 (стр. 6550) | todo |  |  |
 | `backlog` | 4.1 (стр. 6551) | todo |  |  |
-| `balance` | 4.1 (стр. 6552) | partial | route.balance, tcp.balance -> crates/uniproxy-core/src/lb.rs (Algo); uri [len\|depth\|whole\|path-only], url_param:<имя>, hdr(<имя>) use_domain_only, random draws N (Algo::RandomDraws) -> crates/uniproxy-config/src/value.rs, crates/uniproxy-http/src/service.rs (HashBy); тесты uri_modifiers_are_read, url_param_and_hdr_domain_are_read, random_with_draws_is_power_of_n_choices, random_draws_prefers_the_less_loaded_server, uri_len_ignores_the_part_after_the_length, url_param_hashes_the_named_parameter_only, hdr_use_domain_only_sends_one_domain_to_one_backend | round-robin, least-conn, random, random draws N, source, first, uri, url_param, hdr; rdp-cookie не реализован (для TCP и HTTP); hash-type и hash-balance-factor не влияют на выбор (см. их записи); uri и hdr только для HTTP |
+| `balance` | 4.1 (стр. 6552) | partial | route.balance, tcp.balance -> crates/uniproxy-core/src/lb/algo.rs (Algo); uri [len\|depth\|whole\|path-only], url_param:<имя>, hdr(<имя>) use_domain_only, random draws N (Algo::RandomDraws) -> crates/uniproxy-config/src/value.rs, crates/uniproxy-http/src/service.rs (HashBy); тесты uri_modifiers_are_read, url_param_and_hdr_domain_are_read, random_with_draws_is_power_of_n_choices, random_draws_prefers_the_less_loaded_server, uri_len_ignores_the_part_after_the_length, url_param_hashes_the_named_parameter_only, hdr_use_domain_only_sends_one_domain_to_one_backend | round-robin, least-conn, random, random draws N, source, first, uri, url_param, hdr; rdp-cookie не реализован (для TCP и HTTP); uri и hdr только для HTTP |
 | `be-unpublished` | 4.1 (стр. 6553) | todo |  |  |
 | `bind` | 4.1 (стр. 6554) | partial | listen.http, listen.https, tcp[].listen; тест proxies_tcp_end_to_end | адрес без опций bind; опции см. раздел bind |
 | `capture cookie` | 4.1 (стр. 6555) | todo |  |  |
@@ -428,11 +428,11 @@
 | `filter-disable` | 4.1 (стр. 6589) | todo |  |  |
 | `filter-enable` | 4.1 (стр. 6590) | todo |  |  |
 | `filter-sequence` | 4.1 (стр. 6591) | todo |  |  |
-| `fullconn` | 4.1 (стр. 6592) | partial | fullconn -> crates/uniproxy-core/src/lb.rs (Server::limit); тест minconn_ramps_the_limit_with_the_pool_load; конфиг options_are_read | только HTTP; учитывается вместе с minconn |
+| `fullconn` | 4.1 (стр. 6592) | partial | fullconn -> crates/uniproxy-core/src/lb/pool.rs (Server::limit); тест minconn_ramps_the_limit_with_the_pool_load; конфиг options_are_read | только HTTP; учитывается вместе с minconn |
 | `guid` | 4.1 (стр. 6593) | todo |  |  |
-| `hash-balance-factor` | 4.1 (стр. 6594) | todo |  |  |
+| `hash-balance-factor` | 4.1 (стр. 6594) | done | hash.balance_factor -> crates/uniproxy-core/src/lb/hashed.rs (bound); импорт: crates/uniproxy-import/src/interp/hash.rs; тесты a_popular_key_spills_over_when_its_server_has_more_than_its_share, balance_factor_is_never_exceeded_while_leases_are_held | для consistent и rendezvous; map-based не учитывает, как HAProxy; для random и TCP нет |
 | `hash-preserve-affinity` | 4.1 (стр. 6595) | todo |  |  |
-| `hash-type` | 4.1 (стр. 6596) | partial | crates/uniproxy-core/src/hashing.rs (sdbm, djb2, wt6, crc32, avalanche); тест full_hash_matches_c | директива игнорируется импортёром; в конфиге выбора функции нет, хеш фиксирован (wt6 с avalanche) |
+| `hash-type` | 4.1 (стр. 6596) | done | hash.method/function/avalanche -> crates/uniproxy-core/src/lb/hashed.rs, crates/uniproxy-http/src/service.rs (HashKey); импорт: crates/uniproxy-import/src/interp/hash.rs; тесты hash_method_and_function_decide_the_server, map_based_picks_the_slot_of_hash_mod_len, consistent_moves_only_the_keys_of_a_server_that_goes_down, table_is_rebuilt_only_when_the_set_or_a_weight_changes | по умолчанию у нас rendezvous и wt6 с avalanche, у HAProxy map-based и sdbm; для source функция не используется; в TCP блока hash нет |
 | `http-after-response` | 4.1 (стр. 6597) | done | crates/uniproxy-http/src/exchange/respond.rs (response_rules, after_reply); тесты after_response_edits_proxied_responses_after_http_response, route_after_response_rules_run_for_that_route_only, after_response_also_edits_the_replies_of_deny_rules | правила выполняются на ответах бэкенда и на ответах deny/return/tarpit. Ответы, которые прокси делает сам без правила (404 неизвестного хоста, 400, 421, 403 из restrict, 503 при отказе бэкенда), правилам не передаются |
 | `http-check comment` | 4.1 (стр. 6598) | todo |  |  |
 | `http-check connect` | 4.1 (стр. 6599) | partial | health.path (GET) -> crates/uniproxy-core/src/health.rs; тест http_check_500_goes_down_and_200_stays_up | без comment, ssl и expect |
@@ -462,7 +462,7 @@
 | `monitor fail` | 4.1 (стр. 6623) | todo |  |  |
 | `monitor-uri` | 4.1 (стр. 6624) | replaced | listen.admin -> /healthz в crates/uniproxy-http/src/admin.rs | отдельный эндпоинт на admin-порту, а не на сайте |
 | `option abortonclose` | 4.1 (стр. 6625) | todo |  |  |
-| `option allbackups` | 4.1 (стр. 6626) | partial | allbackups -> crates/uniproxy-core/src/lb.rs (PoolOptions, snapshot); тест allbackups_uses_every_backup_and_default_uses_the_first; конфиг options_are_read | по умолчанию (без allbackups) только первый доступный резервный сервер, как в HAProxy; TCP-маршруты пока без этой опции |
+| `option allbackups` | 4.1 (стр. 6626) | partial | allbackups -> crates/uniproxy-core/src/lb/pool.rs (PoolOptions, snapshot); тест allbackups_uses_every_backup_and_default_uses_the_first; конфиг options_are_read | по умолчанию (без allbackups) только первый доступный резервный сервер, как в HAProxy; TCP-маршруты пока без этой опции |
 | `option checkcache` | 4.1 (стр. 6627) | todo |  |  |
 | `option clitcpka` | 4.1 (стр. 6628) | done | listen.*.keepalive -> crates/uniproxy-io/src/sockopt.rs set_keepalive; тест keepalive_values_are_read_back | Задаётся на листенере (объектная форма listen), а не на прокси. Применяется к каждому принятому соединению. |
 | `option contstats` | 4.1 (стр. 6629) | todo |  |  |
@@ -490,15 +490,15 @@
 | `option httpslog` | 4.1 (стр. 6652) | partial | crates/uniproxy-config/src/decode.rs (log.format: httpslog); тест httpslog_format_is_selected_by_name | формат выбирается глобально (log.format), не на сайте |
 | `option idle-close-on-response` | 4.1 (стр. 6653) | todo |  |  |
 | `option independent-streams` | 4.1 (стр. 6654) | todo |  |  |
-| `option ldap-check` | 4.1 (стр. 6655) | todo |  |  |
+| `option ldap-check` | 4.1 (стр. 6655) | done | health.type: ldap -> crates/uniproxy-core/src/health/protocols.rs (LDAP_BIND_REQUEST, ldap_bind_reply); импорт: crates/uniproxy-import/src/interp/option.rs (wire_kind); тесты ldap_success_error_split_truncated_and_garbage, ldap_bind_request_is_the_anonymous_bind_of_tcpcheck_c, ldap_length_beyond_the_read_limit_fails_at_once, ldap_check_through_the_health_loop_marks_the_server_up | анонимный bind, проходит resultCode 0; длина сообщения ограничена 16 KiB |
 | `option log-health-checks` | 4.1 (стр. 6656) | partial | health.log_checks -> crates/uniproxy-core/src/health.rs (log_lines_use_haproxy_wording); строки смены состояния пишутся всегда | тест проверяет текст строк, запись из цикла проверок тестом не покрыта |
 | `option log-separate-errors` | 4.1 (стр. 6657) | todo |  |  |
 | `option logasap` | 4.1 (стр. 6658) | partial | crates/uniproxy-http/src/access_log.rs (write_log после обмена) | строка пишется по окончании обмена, а не при получении заголовков ответа; клиент разницы не видит, журнал — да |
-| `option mysql-check` | 4.1 (стр. 6659) | todo |  |  |
+| `option mysql-check` | 4.1 (стр. 6659) | done | health.type: mysql (user, mysql: post41\|pre41) -> crates/uniproxy-core/src/health/protocols.rs (mysql_request, mysql_greeting, mysql_reply); импорт: crates/uniproxy-import/src/interp/option.rs (wire_kind); тесты mysql_success_error_split_truncated_and_garbage, mysql_request_is_the_handshake_of_tcpcheck_c, mysql_without_user_judges_only_the_greeting, mysql_check_with_user_and_mode_becomes_the_listener_health | приветствие, вход post-41 и pre-41, ответ OK или ERR с текстом ошибки, как в tcpcheck.c; post-80 и post-80-sha2 (AuthSwitchRequest) не переносятся |
 | `option nolinger` | 4.1 (стр. 6660) | partial | listen.*.nolinger и tcp[].server_nolinger -> crates/uniproxy-io/src/sockopt.rs set_nolinger; тесты nolinger_sets_linger_on_with_zero_timeout, tcp_listener_object_form_proxies_with_server_options | Клиентская сторона на всех листенерах; серверная только для tcp[] (HTTP-бэкенды не получают опций). Сброс отбрасывает неотправленные данные, как в HAProxy. |
 | `option originalto` | 4.1 (стр. 6661) | done | crates/uniproxy-http/src/site_opts.rs (server_headers); тест originalto_names_the_address_the_client_connected_to | адрес слушателя; параметров except и header у HAProxy нет |
-| `option persist` | 4.1 (стр. 6662) | partial | persist -> crates/uniproxy-config decode.rs, crates/uniproxy-core/src/lb.rs (pick_by_cookie forced), conn.rs; тесты persist_keeps_sending_to_a_down_cookie_server, pick_by_cookie_forced_persist_takes_a_down_server, persist_is_a_boolean_on_the_route | касается только cookie-персистентности; постоянство по источнику и другие методы не связаны с этой опцией |
-| `option pgsql-check` | 4.1 (стр. 6663) | todo |  |  |
+| `option persist` | 4.1 (стр. 6662) | partial | persist -> crates/uniproxy-config decode.rs, crates/uniproxy-core/src/lb/picker.rs (pick_by_cookie forced), conn.rs; тесты persist_keeps_sending_to_a_down_cookie_server, pick_by_cookie_forced_persist_takes_a_down_server, persist_is_a_boolean_on_the_route | касается только cookie-персистентности; постоянство по источнику и другие методы не связаны с этой опцией |
+| `option pgsql-check` | 4.1 (стр. 6663) | done | health.type: pgsql (user) -> crates/uniproxy-core/src/health/protocols.rs (pgsql_request, pgsql_reply); импорт: crates/uniproxy-import/src/interp/option.rs (wire_kind); тесты pgsql_success_error_split_truncated_and_garbage, pgsql_request_is_the_startup_message_of_tcpcheck_c, pgsql_error_message_is_bounded_and_clean, pgsql_ldap_and_ssl_hello_checks_import | стартовое сообщение с user, ответ R или E (текст поля M), как в tcpcheck.c |
 | `option prefer-last-server` | 4.1 (стр. 6664) | partial | prefer_last_server -> crates/uniproxy-http/src/exchange/acquire.rs (last_server, acquire); тест prefer_last_server_keeps_a_client_connection_on_its_server | только HTTP, на уровне клиентского соединения; cookie и use_server важнее |
 | `option redispatch` | 4.1 (стр. 6665) | done | redispatch -> crates/uniproxy-config decode.rs, crates/uniproxy-http/src/exchange/acquire.rs (redispatch_due, Tries); тесты redispatch_true_moves_the_last_retry_to_another_server, redispatch_interval_one_moves_on_the_first_retry, without_redispatch_retries_stay_on_the_cookie_server, redispatch_true_uses_the_last_retry_interval_and_integer_sets_it | интервал N как в stream.c (k % N, отрицательный N от конца); по умолчанию выключено, как в HAProxy |
 | `option redis-check` | 4.1 (стр. 6666) | done | health.type: redis -> crates/uniproxy-core/src/health.rs (redis_steps); тест redis_check_passes_on_pong_and_fails_on_error | PING и ожидание +PONG, как в tcpcheck.c |
@@ -509,7 +509,7 @@
 | `option splice-response` | 4.1 (стр. 6671) | n/a | crates/uniproxy-core/src/pipe.rs: user-space копирование | splice(2) — Linux-специфика |
 | `option spop-check` | 4.1 (стр. 6672) | todo |  |  |
 | `option srvtcpka` | 4.1 (стр. 6673) | partial | tcp[].server_keepalive -> crates/uniproxy-core/src/upstream.rs connect_with; тест tcp_listener_object_form_proxies_with_server_options | Только для tcp[]: HTTP-бэкенды (conn.rs, h2.rs) не получают серверные опции сокета. |
-| `option ssl-hello-chk` | 4.1 (стр. 6674) | todo |  |  |
+| `option ssl-hello-chk` | 4.1 (стр. 6674) | done | health.type: ssl_hello -> crates/uniproxy-core/src/health/protocols.rs (ssl_hello_request, ssl_hello_reply); импорт: crates/uniproxy-import/src/interp/option.rs (wire_kind); тесты ssl_hello_accepts_a_tls_record_and_rejects_other_bytes, ssl_hello_request_is_the_client_hello_of_tcpcheck_c | ClientHello SSLv3 с 39 наборами шифров; ответ записи 0x15 или 0x16, как в tcpcheck.c |
 | `option tcp-check` | 4.1 (стр. 6676) | partial | health.tcp -> crates/uniproxy-core/src/health.rs; тест redis_check_passes_on_pong_and_fails_on_error | шаги send и expect есть; шаг connect нет (порт и TLS берутся у сервера) |
 | `option tcp-smart-accept` | 4.1 (стр. 6677) | todo |  |  |
 | `option tcp-smart-connect` | 4.1 (стр. 6678) | todo |  |  |
@@ -781,8 +781,8 @@
 | `agent-addr` | 5.2 (стр. 19471) | todo |  |  |
 | `agent-port` | 5.2 (стр. 19481) | done | health.agent.port -> crates/uniproxy-core/src/health.rs (agent_once); тест agent_reply_sets_weight_maxconn_and_drain | адрес агента всегда IP сервера |
 | `allow-0rtt` | 5.2 (стр. 19488) | todo |  |  |
-| `alpn` | 5.2 (стр. 19497) | todo |  |  |
-| `backup` | 5.2 (стр. 19517) | done | backend.backup -> crates/uniproxy-core/src/lb.rs; тест down_servers_are_skipped_and_backup_used_only_when_all_primary_down | резервный бэкенд берётся, только если основные недоступны |
+| `alpn` | 5.2 (стр. 19497) | partial | http2: true с TLS предлагает h2,http/1.1 -> crates/uniproxy-core/src/upstream.rs (TlsBuilder); импорт: crates/uniproxy-import/src/interp/server.rs; тест proto_and_alpn_of_a_server_say_http2 | только h2 и http/1.1, порядок задать нельзя |
+| `backup` | 5.2 (стр. 19517) | done | backend.backup -> crates/uniproxy-core/src/lb/server.rs; тест down_servers_are_skipped_and_backup_used_only_when_all_primary_down | резервный бэкенд берётся, только если основные недоступны |
 | `ca-file` | 5.2 (стр. 19527) | partial | backend_tls.ca -> crates/uniproxy-core/src/upstream.rs; тест https_backend_is_verified_against_the_given_ca_and_name | задаётся на маршрут, не на сервер; @system-ca принимается как корни по умолчанию |
 | `cc` | 5.2 (стр. 19540) | todo |  |  |
 | `check` | 5.2 (стр. 19556) | partial | health: проверки включены по умолчанию -> crates/uniproxy-core/src/health.rs; вид и правила: health.type, health.expect (crates/uniproxy-config/src/decode.rs) | нет ключа check на сервере: проверки задаются на маршруте или TCP-listener; check-proto и check-alpn нет |
@@ -798,7 +798,7 @@
 | `ciphers` | 5.2 (стр. 19753) | todo |  |  |
 | `ciphersuites` | 5.2 (стр. 19765) | todo |  |  |
 | `client-sigalgs` | 5.2 (стр. 19778) | todo |  |  |
-| `cookie` | 5.2 (стр. 19787) | done | to[].cookie -> crates/uniproxy-config decode.rs (Backend.cookie), crates/uniproxy-core/src/lb.rs (pick_by_cookie); тесты pick_by_cookie_returns_the_named_server, dead cookie redispatch a_cookie_for_a_dead_server_is_redispatched_and_the_cookie_moves | значение cookie сервера; без него id выводится из адреса (default_id), в HAProxy такой сервер cookie не получает |
+| `cookie` | 5.2 (стр. 19787) | done | to[].cookie -> crates/uniproxy-config decode.rs (Backend.cookie), crates/uniproxy-core/src/lb/server.rs (pick_by_cookie); тесты pick_by_cookie_returns_the_named_server, dead cookie redispatch a_cookie_for_a_dead_server_is_redispatched_and_the_cookie_moves | значение cookie сервера; без него id выводится из адреса (default_id), в HAProxy такой сервер cookie не получает |
 | `crl-file` | 5.2 (стр. 19798) | todo |  |  |
 | `crt` | 5.2 (стр. 19805) | todo |  |  |
 | `curves` | 5.2 (стр. 19818) | todo |  |  |
@@ -825,10 +825,10 @@
 | `ktls` | 5.2 (стр. 20123) | todo |  |  |
 | `log-bufsize` | 5.2 (стр. 20131) | todo |  |  |
 | `log-proto` | 5.2 (стр. 20141) | todo |  |  |
-| `maxconn` | 5.2 (стр. 20149) | done | to[].max_connections -> crates/uniproxy-core/src/lb.rs (CAS, общая FIFO-очередь); тесты limit_holds_across_threads_and_every_waiter_is_served, backend_max_connections_queues_requests_and_times_out_with_503 |  |
+| `maxconn` | 5.2 (стр. 20149) | done | to[].max_connections -> crates/uniproxy-core/src/lb/server.rs (CAS, общая FIFO-очередь); тесты limit_holds_across_threads_and_every_waiter_is_served, backend_max_connections_queues_requests_and_times_out_with_503 |  |
 | `maxqueue` | 5.2 (стр. 20167) | partial | очередь маршрута без лимита длины, ограничена timeouts.queue и limits.max_connections; тест queue_is_first_in_first_out | нет лимита длины очереди на сервер |
 | `max-reuse` | 5.2 (стр. 20182) | todo |  |  |
-| `minconn` | 5.2 (стр. 20222) | partial | to[].minconn -> crates/uniproxy-core/src/lb.rs (Server::limit); тест minconn_is_a_backend_option_below_maxconn (конфиг), minconn_ramps_the_limit_with_the_pool_load (ядро) | только вместе с fullconn и max_connections; только HTTP |
+| `minconn` | 5.2 (стр. 20222) | partial | to[].minconn -> crates/uniproxy-core/src/lb/server.rs (Server::limit); тест minconn_is_a_backend_option_below_maxconn (конфиг), minconn_ramps_the_limit_with_the_pool_load (ядро) | только вместе с fullconn и max_connections; только HTTP |
 | `namespace` | 5.2 (стр. 20234) | todo |  |  |
 | `no-agent-check` | 5.2 (стр. 20242) | todo |  |  |
 | `no-backup` | 5.2 (стр. 20251) | todo |  |  |
@@ -856,7 +856,7 @@
 | `non-stick` | 5.2 (стр. 20471) | todo |  |  |
 | `npn` | 5.2 (стр. 20478) | todo |  |  |
 | `observe` | 5.2 (стр. 20491) | partial | health.observe -> crates/uniproxy-core/src/passive.rs; вызовы crates/uniproxy-http/src/exchange/acquire.rs (report_connect, report_response); тест on_error_mark_down_takes_a_server_down_without_waiting_for_every | layer4 и layer7 только для HTTP/1 и HTTPS маршрута; h2.rs не подключён |
-| `on-error` | 5.2 (стр. 20504) | partial | health.on_error -> crates/uniproxy-core/src/health.rs (check_loop); тест on_error_mark_down_takes_a_server_down_without_waiting_for_every; тест on_error_fail_check_counts_as_one_failed_check | fail-check и mark-down проверены тестами; fastinter и sudden-death тестом не проверены; h2.rs не подключён |
+| `on-error` | 5.2 (стр. 20504) | partial | health.on_error -> crates/uniproxy-core/src/health.rs (check_loop); тест on_error_mark_down_takes_a_server_down_without_waiting_for_every; тест on_error_fail_check_counts_as_one_failed_check | fail-check и mark-down проверены тестами; fastinter и sudden-death тестом не проверены |
 | `on-marked-down` | 5.2 (стр. 20517) | todo |  |  |
 | `on-marked-up` | 5.2 (стр. 20533) | todo |  |  |
 | `pha` | 5.2 (стр. 20549) | todo |  |  |
@@ -865,7 +865,7 @@
 | `pool-max-conn` | 5.2 (стр. 20610) | partial | pool_max_conn -> crates/uniproxy-http/src/pool.rs (IdlePool::put), тесты pool_max_conn_zero_opens_a_new_server_connection_every_time, pool_max_conn_minus_one_is_unlimited_and_zero_is_none | лимит задаётся на маршрут, а не на сервер; проверены 0 и -1; значения больше нуля не проверены |
 | `pool-purge-delay` | 5.2 (стр. 20620) | todo |  |  |
 | `port` | 5.2 (стр. 20627) | todo |  |  |
-| `proto` | 5.2 (стр. 20637) | todo |  |  |
+| `proto` | 5.2 (стр. 20637) | partial | to: h2:// или h2c://, либо http2: true -> crates/uniproxy-http/src/h2/origin.rs, h2/call.rs; импорт: crates/uniproxy-import/src/interp/server.rs; тесты crates/uniproxy-http/tests/h2_backend.rs | h1 и h2; fcgi и none нет |
 | `quic-cc-algo` | 5.2 (стр. 20674) | todo |  |  |
 | `redir` | 5.2 (стр. 20684) | todo |  |  |
 | `renegotiate` | 5.2 (стр. 20704) | todo |  |  |
@@ -882,7 +882,7 @@
 | `send-proxy-v2-ssl-cn` | 5.2 (стр. 20895) | todo |  |  |
 | `shard` | 5.2 (стр. 20909) | todo |  |  |
 | `sigalgs` | 5.2 (стр. 20929) | todo |  |  |
-| `slowstart` | 5.2 (стр. 20939) | done | to[].slowstart -> crates/uniproxy-core/src/lb.rs; тест slowstart_ramps_the_weight_after_coming_back_up |  |
+| `slowstart` | 5.2 (стр. 20939) | done | to[].slowstart -> crates/uniproxy-core/src/lb/server.rs; тест slowstart_ramps_the_weight_after_coming_back_up |  |
 | `sni` | 5.2 (стр. 20961) | partial | backend_tls.sni -> crates/uniproxy-core/src/upstream.rs; тест https_backend_is_verified_against_the_given_ca_and_name | задаётся на маршрут, не на сервер; импортёр принимает только sni str(<имя>) |
 | `sni-auto` | 5.2 (стр. 20979) | todo |  |  |
 | `source` | 5.2 (стр. 21002) | todo |  |  |
@@ -900,7 +900,7 @@
 | `tls-tickets` | 5.2 (стр. 21145) | todo |  |  |
 | `verify` | 5.2 (стр. 21157) | partial | backend_tls.verify -> crates/uniproxy-config/src/decode.rs; тест unverifiable_backends_are_refused_by_default | задаётся на маршрут (backend_tls), не на сервер; значения none и required |
 | `verifyhost` | 5.2 (стр. 21174) | todo |  |  |
-| `weight` | 5.2 (стр. 21187) | done | backend.weight 1..256 -> crates/uniproxy-core/src/lb.rs; тест round_robin_respects_weights | взвешенный round-robin |
+| `weight` | 5.2 (стр. 21187) | done | backend.weight 1..256 -> crates/uniproxy-core/src/lb/server.rs; тест round_robin_respects_weights | взвешенный round-robin |
 | `ws` | 5.2 (стр. 21200) | todo |  |  |
 
 ## Секция resolvers (5.3.2)
@@ -1684,8 +1684,8 @@
 | `req.timer.idle` | 7.3.6 (стр. 29098) | todo |  |  |
 | `req.timer.queue` | 7.3.6 (стр. 29099) | todo |  |  |
 | `req.timer.tq` | 7.3.6 (стр. 29100) | todo |  |  |
-| `req.ver` | 7.3.6 (стр. 29101) | partial | crates/uniproxy-acl/src/fetch/http.rs; тест req_ver_is_major_dot_minor_or_fails | запросы HTTP/2 приходят как 1.1 (crates/uniproxy-http/src/h2/stream.rs), HAProxy отдаёт 2.0 |
-| `req_ver` | 7.3.6 (стр. 29102) | partial | crates/uniproxy-acl/src/fetch/http.rs; тест req_ver_is_major_dot_minor_or_fails | запросы HTTP/2 приходят как 1.1 (crates/uniproxy-http/src/h2/stream.rs), HAProxy отдаёт 2.0 |
+| `req.ver` | 7.3.6 (стр. 29101) | partial | crates/uniproxy-acl/src/fetch/http.rs; тест req_ver_is_major_dot_minor_or_fails | запросы HTTP/2 приходят как 1.1 (crates/uniproxy-http/src/h2/request.rs), HAProxy отдаёт 2.0 |
+| `req_ver` | 7.3.6 (стр. 29102) | partial | crates/uniproxy-acl/src/fetch/http.rs; тест req_ver_is_major_dot_minor_or_fails | запросы HTTP/2 приходят как 1.1 (crates/uniproxy-http/src/h2/request.rs), HAProxy отдаёт 2.0 |
 | `request_date` | 7.3.6 (стр. 29103) | todo |  |  |
 | `res.body` | 7.3.6 (стр. 29104) | todo |  |  |
 | `res.body_len` | 7.3.6 (стр. 29105) | todo |  |  |

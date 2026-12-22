@@ -7,6 +7,7 @@
 
 mod acl;
 mod balance;
+mod hash;
 mod bind;
 mod cache;
 mod checks;
@@ -30,6 +31,7 @@ pub(crate) use self::use_backend::CondSrc;
 
 use self::acl::acl;
 use self::balance::balance_directive;
+use self::hash::{hash_factor_directive, hash_type_directive};
 use self::bind::{Bind, bind};
 use self::checks::{http_check, tcp_check};
 use self::compression::compression;
@@ -83,6 +85,10 @@ pub struct Proxy {
     /// `compression type ...` и его строка.
     pub compress_types: Option<(Vec<String>, usize)>,
     pub balance: Option<(Balance, usize)>,
+    /// `hash-type`: метод, функция и модификатор (без ограничения нагрузки), и строка.
+    pub hash_type: Option<(uniproxy_config::model::HashConfig, usize)>,
+    /// `hash-balance-factor`: `None` — 0 (выключено); и строка.
+    pub hash_factor: Option<(Option<u32>, usize)>,
     pub check: Option<Check>,
     /// Таймауты в миллисекундах: ключ — имя директивы (`connect`, `server`, ...), значение и строка.
     pub timeouts: HashMap<String, (u64, usize)>,
@@ -113,6 +119,8 @@ impl Proxy {
             compress_algos: None,
             compress_types: None,
             balance: None,
+            hash_type: None,
+            hash_factor: None,
             check: None,
             timeouts: HashMap::new(),
             maxconn: None,
@@ -224,6 +232,8 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         }
         "default-server" => default_server(p, d, cx, inherited),
         "balance" => balance_directive(p, d, cx, inherited),
+        "hash-type" => hash_type_directive(p, d, cx, inherited),
+        "hash-balance-factor" => hash_factor_directive(p, d, cx, inherited),
         "default_backend" => default_backend(p, d, cx, inherited),
         "use_backend" => {
             if !wrong_section(p, d, cx, inherited, FRONT) {

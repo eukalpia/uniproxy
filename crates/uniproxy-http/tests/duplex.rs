@@ -176,7 +176,7 @@ fn a_long_answer_outlives_the_idle_time_of_an_open_request() {
             (r.body, r.reset)
         })
         .await;
-        assert_eq!((body.as_slice(), reset), (&b"xxxxxxxx"[..], false));
+        assert_eq!((body.as_slice(), reset), (&b"xxxxxxxx"[..], None));
     });
 }
 

@@ -61,3 +61,13 @@ fn expect_100_continue_is_detected() {
     assert!(!expects_continue(&[h(b"Host", b"100-continue")]));
     assert!(!expects_continue(&[]));
 }
+
+#[test]
+fn trailers_cannot_set_what_was_checked_in_the_head() {
+    for name in ["Content-Length", "transfer-encoding", "HOST", "Set-Cookie", "X-Forwarded-For", "access-control-allow-origin", "If-Match", "Connection"] {
+        assert!(uniproxy_h1::is_forbidden_trailer(name.as_bytes()), "{name}");
+    }
+    for name in ["grpc-status", "grpc-message", "Server-Timing", "Digest", "x-checksum", "x-forwarded", "i"] {
+        assert!(!uniproxy_h1::is_forbidden_trailer(name.as_bytes()), "{name}");
+    }
+}

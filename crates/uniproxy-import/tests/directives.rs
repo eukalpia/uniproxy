@@ -159,6 +159,36 @@ fn server_check_sets_health_with_inter_fall_rise_and_httpchk_uri() {
     assert_eq!((h.rise, h.fall), (1, 4));
 }
 
+/// `check` alone is a connection, and `option httpchk` alone asks with OPTIONS, as in HAProxy.
+#[test]
+fn a_check_is_the_check_haproxy_makes() {
+    let of = |option: &str| {
+        let src = http_site("", option).replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 check");
+        only_proxy(&ok(&src).0, "a.example.com").health.clone()
+    };
+    assert_eq!(of("").kind, CheckKind::Tcp);
+    assert_eq!(of("    option tcp-check\n").kind, CheckKind::Tcp);
+    let h = of("    option httpchk\n");
+    assert_eq!((h.kind, h.method.as_str(), h.path.as_deref()), (CheckKind::Http, "OPTIONS", Some("/")));
+    let h = of("    option httpchk HEAD /up\n");
+    assert_eq!((h.kind, h.method.as_str(), h.path.as_deref()), (CheckKind::Http, "HEAD", Some("/up")));
+}
+
+#[test]
+fn proto_and_alpn_of_a_server_say_http2() {
+    let of = |params: &str| {
+        let src = http_site("", "").replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 {params}"));
+        let p = only_proxy(&ok(&src).0, "a.example.com").clone();
+        (p.backends[0].tls, p.backends[0].http2)
+    };
+    assert_eq!(of("proto h2"), (false, true));
+    assert_eq!(of("ssl alpn h2,http/1.1"), (true, true));
+    assert_eq!(of("ssl alpn http/1.1"), (true, false));
+    assert_eq!(of("proto h1"), (false, false));
+    let d = fail(&http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 proto fcgi"));
+    assert!(has_error(&d, 8, "fcgi"), "{d:#?}");
+}
+
 #[test]
 fn servers_without_check_disable_health() {
     let (cfg, _) = ok(&http_site("", ""));

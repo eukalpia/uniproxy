@@ -69,6 +69,7 @@ pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<
             backup: s.params.backup.unwrap_or(false),
             max_connections: s.params.maxconn,
             tls: s.params.ssl.unwrap_or(false),
+            http2: s.params.http2.unwrap_or(false),
             slowstart: s.params.slowstart.map(Duration::from_millis),
             ..Backend::new(addr)
         });

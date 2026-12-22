@@ -1,0 +1,217 @@
+//! Тесты хеш-балансировки: `hash-type` (map-based, consistent, rendezvous) и
+//! `hash-balance-factor`. Без сети.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use uniproxy_core::hashing::MapTable;
+use uniproxy_core::lb::{Algo, HashMethod, HashOptions, Lease, Picker, Pool, PoolOptions, ServerSpec};
+use uniproxy_rt as rt;
+
+const METHODS: [HashMethod; 3] = [HashMethod::Rendezvous, HashMethod::MapBased, HashMethod::Consistent];
+
+fn spec(port: u16, weight: u16, max_connections: Option<u32>) -> ServerSpec {
+    ServerSpec {
+        addr: SocketAddr::from(([127, 0, 0, 1], port)),
+        weight,
+        backup: false,
+        max_connections,
+        tls: None,
+        http2: false,
+        slowstart: None,
+        cookie: None,
+        minconn: None,
+    }
+}
+
+fn pool_with(specs: Vec<ServerSpec>, method: HashMethod, factor: Option<u32>) -> Arc<Pool> {
+    let opts = PoolOptions { hash: HashOptions { method, balance_factor: factor }, ..Default::default() };
+    Pool::with_options(specs, Algo::Hash, opts)
+}
+
+/// Servers on ports 3001.. with the given weights, no connection limit.
+fn pool(weights: &[u16], method: HashMethod, factor: Option<u32>) -> Arc<Pool> {
+    let specs = weights.iter().enumerate().map(|(i, &w)| spec(3001 + i as u16, w, None)).collect();
+    pool_with(specs, method, factor)
+}
+
+fn client() -> IpAddr {
+    IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))
+}
+
+/// Keys spread like a hash, so consecutive `i` do not land on neighbouring servers.
+fn key_of(i: u64) -> u64 {
+    let mut z = i.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// A keyed pick; the lease is returned so the caller decides how long it is held.
+fn lease(picker: &Picker, key: u64, avoid: &[usize]) -> Lease {
+    rt::block_on(picker.pick_wait_keyed(client(), Some(key), avoid, Duration::from_secs(1))).expect("a server")
+}
+
+fn index(picker: &Picker, key: u64, avoid: &[usize]) -> usize {
+    lease(picker, key, avoid).index()
+}
+
+/// Share of the keys 0..n that go to server 0.
+fn share_of_first(picker: &Picker, n: u64) -> f64 {
+    let hits = (0..n).filter(|&i| index(picker, key_of(i), &[]) == 0).count();
+    hits as f64 / n as f64
+}
+
+#[test]
+fn distribution_follows_weights_within_tolerance() {
+    const N: u64 = 30_000;
+    for (method, tolerance) in [
+        (HashMethod::Rendezvous, 0.01),
+        (HashMethod::MapBased, 0.01),
+        (HashMethod::Consistent, 0.05),
+    ] {
+        let p = pool(&[1, 2, 3], method, None);
+        let picker = p.picker(0);
+        let mut counts = [0u64; 3];
+        for i in 0..N {
+            counts[index(&picker, key_of(i), &[])] += 1;
+        }
+        for (i, want) in [1.0 / 6.0, 2.0 / 6.0, 3.0 / 6.0].into_iter().enumerate() {
+            let got = counts[i] as f64 / N as f64;
+            assert!((got - want).abs() <= tolerance, "{method:?}: server {i} got {got:.4}, want {want:.4}");
+        }
+    }
+}
+
+#[test]
+fn consistent_moves_only_the_keys_of_a_server_that_goes_down() {
+    let p = pool(&[1, 1, 1, 1], HashMethod::Consistent, None);
+    let picker = p.picker(0);
+    let keys: Vec<u64> = (0..20_000).map(key_of).collect();
+    let before: Vec<usize> = keys.iter().map(|&k| index(&picker, k, &[])).collect();
+
+    p.servers()[2].set_up(false);
+    let after: Vec<usize> = keys.iter().map(|&k| index(&picker, k, &[])).collect();
+
+    let mut moved = 0;
+    for (b, a) in before.iter().zip(&after) {
+        if *b == 2 {
+            assert_ne!(*a, 2);
+            moved += 1;
+        } else {
+            assert_eq!(a, b, "a key that was not on the downed server moved");
+        }
+    }
+    assert!(moved > 0, "server 2 had no keys, the test proves nothing");
+}
+
+#[test]
+fn map_based_picks_the_slot_of_hash_mod_len() {
+    let weights = [3u16, 1, 2];
+    let p = pool(&weights, HashMethod::MapBased, None);
+    let picker = p.picker(0);
+    let table = MapTable::build(&weights, &[true; 3]);
+    let slots = table.slots();
+    for i in 0..5_000u64 {
+        // Only the low 32 bits of the key are the hash; the high bits must not matter.
+        let key = key_of(i) ^ (i << 40);
+        let want = slots[(key as u32 as usize) % slots.len()];
+        assert_eq!(index(&picker, key, &[]), want, "key {key:#x}");
+    }
+}
+
+#[test]
+fn balance_factor_is_never_exceeded_while_leases_are_held() {
+    // Load ceiling: ceil(average * factor / 100), average = held / servers, with the new request counted.
+    const FACTOR: u64 = 150;
+    const SERVERS: u64 = 4;
+    for method in [HashMethod::Rendezvous, HashMethod::Consistent] {
+        let p = pool(&[1, 1, 1, 1], method, Some(FACTOR as u32));
+        let pickers: Vec<Picker> = (0..3).map(|t| p.picker(t)).collect();
+        let mut held = Vec::new();
+        for i in 0..2_000u64 {
+            held.push(lease(&pickers[i as usize % pickers.len()], key_of(i), &[]));
+            let total = held.len() as u64;
+            let cap = (total * FACTOR).div_ceil(100 * SERVERS);
+            let max = p.servers().iter().map(|s| u64::from(s.active())).max().unwrap_or(0);
+            assert!(max <= cap, "{method:?}: after {total} leases a server holds {max}, cap {cap}");
+        }
+    }
+}
+
+#[test]
+fn retries_go_to_a_stable_second_choice() {
+    for method in METHODS {
+        let p = pool(&[1, 2, 1, 1], method, None);
+        let picker = p.picker(0);
+        let other_thread = p.picker(7);
+        for i in 0..2_000u64 {
+            let key = key_of(i);
+            let first = index(&picker, key, &[]);
+            let second = index(&picker, key, &[first]);
+            assert_ne!(second, first, "{method:?}: retry must not repeat the refused server");
+            assert_eq!(index(&picker, key, &[first]), second, "{method:?}: second choice moved");
+            assert_eq!(index(&other_thread, key, &[first]), second, "{method:?}: second choice depends on the thread");
+        }
+    }
+}
+
+#[test]
+fn a_full_server_is_stepped_over_like_a_retry() {
+    for method in METHODS {
+        let specs = vec![spec(3001, 1, Some(1)), spec(3002, 1, None), spec(3003, 1, None)];
+        let p = pool_with(specs, method, None);
+        let picker = p.picker(0);
+        // Server 0 is at its limit for the whole loop.
+        let _held = picker.pick_server(0, &[]).expect("server 0 is free");
+        for i in 0..1_000u64 {
+            let key = key_of(i);
+            let with_full = index(&picker, key, &[]);
+            assert_ne!(with_full, 0, "{method:?}: a full server was picked");
+            assert_eq!(index(&picker, key, &[0]), with_full, "{method:?}: full and retry disagree");
+        }
+    }
+}
+
+#[test]
+fn changing_a_weight_at_run_time_takes_effect() {
+    for (method, tolerance) in [(HashMethod::MapBased, 0.01), (HashMethod::Consistent, 0.05)] {
+        let p = pool(&[1, 1], method, None);
+        let picker = p.picker(0);
+        assert!((share_of_first(&picker, 20_000) - 0.5).abs() <= tolerance, "{method:?} before");
+
+        p.servers()[0].set_weight(3);
+        let after = share_of_first(&picker, 20_000);
+        assert!((after - 0.75).abs() <= tolerance, "{method:?}: weight 3 of 4 gives {after:.4}");
+    }
+}
+
+#[test]
+fn table_is_rebuilt_only_when_the_set_or_a_weight_changes() {
+    let p = pool(&[1, 2, 1], HashMethod::MapBased, None);
+    let picker = p.picker(0);
+    for i in 0..1_000 {
+        index(&picker, key_of(i), &[]);
+    }
+    assert_eq!(picker.table_rebuilds(), 1);
+
+    // A retry changes only `avoid`, which is not part of the table.
+    for i in 0..1_000 {
+        index(&picker, key_of(i), &[1]);
+    }
+    assert_eq!(picker.table_rebuilds(), 1);
+
+    p.servers()[1].set_weight(3);
+    index(&picker, key_of(0), &[]);
+    assert_eq!(picker.table_rebuilds(), 2);
+
+    p.servers()[2].set_up(false);
+    index(&picker, key_of(0), &[]);
+    assert_eq!(picker.table_rebuilds(), 3);
+
+    // Rendezvous keeps no table.
+    let r = pool(&[1, 1], HashMethod::Rendezvous, None).picker(0);
+    index(&r, key_of(0), &[]);
+    assert_eq!(r.table_rebuilds(), 0);
+}

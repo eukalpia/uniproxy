@@ -491,8 +491,8 @@
   note: "только минимальная версия (ssl-min-ver); остальные опции (no-tls-tickets и т.п.) не реализованы"
 "proxy/balance":
   status: partial
-  ours: "route.balance, tcp.balance -> crates/uniproxy-core/src/lb.rs (Algo); uri [len|depth|whole|path-only], url_param:<имя>, hdr(<имя>) use_domain_only, random draws N (Algo::RandomDraws) -> crates/uniproxy-config/src/value.rs, crates/uniproxy-http/src/service.rs (HashBy); тесты uri_modifiers_are_read, url_param_and_hdr_domain_are_read, random_with_draws_is_power_of_n_choices, random_draws_prefers_the_less_loaded_server, uri_len_ignores_the_part_after_the_length, url_param_hashes_the_named_parameter_only, hdr_use_domain_only_sends_one_domain_to_one_backend"
-  note: "round-robin, least-conn, random, random draws N, source, first, uri, url_param, hdr; rdp-cookie не реализован (для TCP и HTTP); hash-type и hash-balance-factor не влияют на выбор (см. их записи); uri и hdr только для HTTP"
+  ours: "route.balance, tcp.balance -> crates/uniproxy-core/src/lb/algo.rs (Algo); uri [len|depth|whole|path-only], url_param:<имя>, hdr(<имя>) use_domain_only, random draws N (Algo::RandomDraws) -> crates/uniproxy-config/src/value.rs, crates/uniproxy-http/src/service.rs (HashBy); тесты uri_modifiers_are_read, url_param_and_hdr_domain_are_read, random_with_draws_is_power_of_n_choices, random_draws_prefers_the_less_loaded_server, uri_len_ignores_the_part_after_the_length, url_param_hashes_the_named_parameter_only, hdr_use_domain_only_sends_one_domain_to_one_backend"
+  note: "round-robin, least-conn, random, random draws N, source, first, uri, url_param, hdr; rdp-cookie не реализован (для TCP и HTTP); uri и hdr только для HTTP"
 "proxy/use-server":
   status: partial
   ours: "use_server -> crates/uniproxy-config decode.rs (UseServer), crates/uniproxy-http/src/service.rs (RoutePins), conn.rs (plan, acquire); тесты use_server_sends_matching_requests_to_the_named_backend, use_server_skips_a_down_server_and_the_balancer_picks, use_server_lists_name_and_optional_condition"
@@ -507,7 +507,7 @@
   note: "только HTTP; для запроса не читаются, не переписываются и не ставятся cookie"
 "proxy/option allbackups":
   status: partial
-  ours: "allbackups -> crates/uniproxy-core/src/lb.rs (PoolOptions, snapshot); тест allbackups_uses_every_backup_and_default_uses_the_first; конфиг options_are_read"
+  ours: "allbackups -> crates/uniproxy-core/src/lb/pool.rs (PoolOptions, snapshot); тест allbackups_uses_every_backup_and_default_uses_the_first; конфиг options_are_read"
   note: "по умолчанию (без allbackups) только первый доступный резервный сервер, как в HAProxy; TCP-маршруты пока без этой опции"
 "proxy/option prefer-last-server":
   status: partial
@@ -515,11 +515,11 @@
   note: "только HTTP, на уровне клиентского соединения; cookie и use_server важнее"
 "proxy/fullconn":
   status: partial
-  ours: "fullconn -> crates/uniproxy-core/src/lb.rs (Server::limit); тест minconn_ramps_the_limit_with_the_pool_load; конфиг options_are_read"
+  ours: "fullconn -> crates/uniproxy-core/src/lb/pool.rs (Server::limit); тест minconn_ramps_the_limit_with_the_pool_load; конфиг options_are_read"
   note: "только HTTP; учитывается вместе с minconn"
 "server/minconn":
   status: partial
-  ours: "to[].minconn -> crates/uniproxy-core/src/lb.rs (Server::limit); тест minconn_is_a_backend_option_below_maxconn (конфиг), minconn_ramps_the_limit_with_the_pool_load (ядро)"
+  ours: "to[].minconn -> crates/uniproxy-core/src/lb/server.rs (Server::limit); тест minconn_is_a_backend_option_below_maxconn (конфиг), minconn_ramps_the_limit_with_the_pool_load (ядро)"
   note: "только вместе с fullconn и max_connections; только HTTP"
 "server/pool-max-conn":
   status: partial
@@ -613,6 +613,22 @@
   status: done
   ours: "health.type: smtp -> crates/uniproxy-core/src/health.rs (smtp_steps); тест smtp_check_needs_the_banner_and_a_two_xx_reply_to_helo"
   note: "баннер, HELO localhost, 2xx; QUIT не посылается"
+"proxy/option mysql-check":
+  status: done
+  ours: "health.type: mysql (user, mysql: post41|pre41) -> crates/uniproxy-core/src/health/protocols.rs (mysql_request, mysql_greeting, mysql_reply); импорт: crates/uniproxy-import/src/interp/option.rs (wire_kind); тесты mysql_success_error_split_truncated_and_garbage, mysql_request_is_the_handshake_of_tcpcheck_c, mysql_without_user_judges_only_the_greeting, mysql_check_with_user_and_mode_becomes_the_listener_health"
+  note: "приветствие, вход post-41 и pre-41, ответ OK или ERR с текстом ошибки, как в tcpcheck.c; post-80 и post-80-sha2 (AuthSwitchRequest) не переносятся"
+"proxy/option pgsql-check":
+  status: done
+  ours: "health.type: pgsql (user) -> crates/uniproxy-core/src/health/protocols.rs (pgsql_request, pgsql_reply); импорт: crates/uniproxy-import/src/interp/option.rs (wire_kind); тесты pgsql_success_error_split_truncated_and_garbage, pgsql_request_is_the_startup_message_of_tcpcheck_c, pgsql_error_message_is_bounded_and_clean, pgsql_ldap_and_ssl_hello_checks_import"
+  note: "стартовое сообщение с user, ответ R или E (текст поля M), как в tcpcheck.c"
+"proxy/option ldap-check":
+  status: done
+  ours: "health.type: ldap -> crates/uniproxy-core/src/health/protocols.rs (LDAP_BIND_REQUEST, ldap_bind_reply); импорт: crates/uniproxy-import/src/interp/option.rs (wire_kind); тесты ldap_success_error_split_truncated_and_garbage, ldap_bind_request_is_the_anonymous_bind_of_tcpcheck_c, ldap_length_beyond_the_read_limit_fails_at_once, ldap_check_through_the_health_loop_marks_the_server_up"
+  note: "анонимный bind, проходит resultCode 0; длина сообщения ограничена 16 KiB"
+"proxy/option ssl-hello-chk":
+  status: done
+  ours: "health.type: ssl_hello -> crates/uniproxy-core/src/health/protocols.rs (ssl_hello_request, ssl_hello_reply); импорт: crates/uniproxy-import/src/interp/option.rs (wire_kind); тесты ssl_hello_accepts_a_tls_record_and_rejects_other_bytes, ssl_hello_request_is_the_client_hello_of_tcpcheck_c"
+  note: "ClientHello SSLv3 с 39 наборами шифров; ответ записи 0x15 или 0x16, как в tcpcheck.c"
 "proxy/option httplog":
   status: partial
   ours: "log.format: httplog -> crates/uniproxy-rules/src/logfmt/builtin.rs; тест option_httplog_matches_the_example_of_8_2_3"
@@ -691,7 +707,7 @@
   note: "интервал N как в stream.c (k % N, отрицательный N от конца); по умолчанию выключено, как в HAProxy"
 "proxy/option persist":
   status: partial
-  ours: "persist -> crates/uniproxy-config decode.rs, crates/uniproxy-core/src/lb.rs (pick_by_cookie forced), conn.rs; тесты persist_keeps_sending_to_a_down_cookie_server, pick_by_cookie_forced_persist_takes_a_down_server, persist_is_a_boolean_on_the_route"
+  ours: "persist -> crates/uniproxy-config decode.rs, crates/uniproxy-core/src/lb/picker.rs (pick_by_cookie forced), conn.rs; тесты persist_keeps_sending_to_a_down_cookie_server, pick_by_cookie_forced_persist_takes_a_down_server, persist_is_a_boolean_on_the_route"
   note: "касается только cookie-персистентности; постоянство по источнику и другие методы не связаны с этой опцией"
 "proxy/cookie":
   status: partial
@@ -995,11 +1011,11 @@
 # ---------------------------------------------------------------- server (5.2)
 "server/backup":
   status: done
-  ours: "backend.backup -> crates/uniproxy-core/src/lb.rs; тест down_servers_are_skipped_and_backup_used_only_when_all_primary_down"
+  ours: "backend.backup -> crates/uniproxy-core/src/lb/server.rs; тест down_servers_are_skipped_and_backup_used_only_when_all_primary_down"
   note: "резервный бэкенд берётся, только если основные недоступны"
 "server/weight":
   status: done
-  ours: "backend.weight 1..256 -> crates/uniproxy-core/src/lb.rs; тест round_robin_respects_weights"
+  ours: "backend.weight 1..256 -> crates/uniproxy-core/src/lb/server.rs; тест round_robin_respects_weights"
   note: "взвешенный round-robin"
 "server/check":
   status: partial
@@ -1070,7 +1086,7 @@
 "server/on-error":
   status: partial
   ours: "health.on_error -> crates/uniproxy-core/src/health.rs (check_loop); тест on_error_mark_down_takes_a_server_down_without_waiting_for_every; тест on_error_fail_check_counts_as_one_failed_check"
-  note: "fail-check и mark-down проверены тестами; fastinter и sudden-death тестом не проверены; h2.rs не подключён"
+  note: "fail-check и mark-down проверены тестами; fastinter и sudden-death тестом не проверены"
 "server/send-proxy":
   status: partial
   ours: "tcp[].send_proxy: v1 или v2; тест send_proxy_v1_and_v2_reach_backend"
@@ -1230,11 +1246,11 @@
 "fetch-l7/req.ver":
   status: partial
   ours: "crates/uniproxy-acl/src/fetch/http.rs; тест req_ver_is_major_dot_minor_or_fails"
-  note: "запросы HTTP/2 приходят как 1.1 (crates/uniproxy-http/src/h2/stream.rs), HAProxy отдаёт 2.0"
+  note: "запросы HTTP/2 приходят как 1.1 (crates/uniproxy-http/src/h2/request.rs), HAProxy отдаёт 2.0"
 "fetch-l7/req_ver":
   status: partial
   ours: "crates/uniproxy-acl/src/fetch/http.rs; тест req_ver_is_major_dot_minor_or_fails"
-  note: "запросы HTTP/2 приходят как 1.1 (crates/uniproxy-http/src/h2/stream.rs), HAProxy отдаёт 2.0"
+  note: "запросы HTTP/2 приходят как 1.1 (crates/uniproxy-http/src/h2/request.rs), HAProxy отдаёт 2.0"
 "fetch-l7/res.cook":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/http.rs; тест response_cookie_is_first_segment_of_set_cookie"
@@ -2140,9 +2156,9 @@
   status: done
   ours: "timeouts.queue (по умолчанию 5s); тест backend_max_connections_queues_requests_and_times_out_with_503"
 "proxy/hash-type":
-  status: partial
-  ours: "crates/uniproxy-core/src/hashing.rs (sdbm, djb2, wt6, crc32, avalanche); тест full_hash_matches_c"
-  note: "директива игнорируется импортёром; в конфиге выбора функции нет, хеш фиксирован (wt6 с avalanche)"
+  status: done
+  ours: "hash.method/function/avalanche -> crates/uniproxy-core/src/lb/hashed.rs, crates/uniproxy-http/src/service.rs (HashKey); импорт: crates/uniproxy-import/src/interp/hash.rs; тесты hash_method_and_function_decide_the_server, map_based_picks_the_slot_of_hash_mod_len, consistent_moves_only_the_keys_of_a_server_that_goes_down, table_is_rebuilt_only_when_the_set_or_a_weight_changes"
+  note: "по умолчанию у нас rendezvous и wt6 с avalanche, у HAProxy map-based и sdbm; для source функция не используется; в TCP блока hash нет"
 "proxy/log-format":
   status: partial
   ours: "log.format: строка с %-псевдонимами и %[выборками] -> crates/uniproxy-rules/src/logfmt; тест every_alias_of_the_table_compiles"
@@ -2161,11 +2177,19 @@
   note: "тест на истечение задержки в core отсутствует; решение по пришедшим байтам проверено на уровне правил (тест final_call_decides_with_the_data_it_has)"
 "server/maxconn":
   status: done
-  ours: "to[].max_connections -> crates/uniproxy-core/src/lb.rs (CAS, общая FIFO-очередь); тесты limit_holds_across_threads_and_every_waiter_is_served, backend_max_connections_queues_requests_and_times_out_with_503"
+  ours: "to[].max_connections -> crates/uniproxy-core/src/lb/server.rs (CAS, общая FIFO-очередь); тесты limit_holds_across_threads_and_every_waiter_is_served, backend_max_connections_queues_requests_and_times_out_with_503"
 "server/maxqueue":
   status: partial
   ours: "очередь маршрута без лимита длины, ограничена timeouts.queue и limits.max_connections; тест queue_is_first_in_first_out"
   note: "нет лимита длины очереди на сервер"
+"server/proto":
+  status: partial
+  ours: "to: h2:// или h2c://, либо http2: true -> crates/uniproxy-http/src/h2/origin.rs, h2/call.rs; импорт: crates/uniproxy-import/src/interp/server.rs; тесты crates/uniproxy-http/tests/h2_backend.rs"
+  note: "h1 и h2; fcgi и none нет"
+"server/alpn":
+  status: partial
+  ours: "http2: true с TLS предлагает h2,http/1.1 -> crates/uniproxy-core/src/upstream.rs (TlsBuilder); импорт: crates/uniproxy-import/src/interp/server.rs; тест proto_and_alpn_of_a_server_say_http2"
+  note: "только h2 и http/1.1, порядок задать нельзя"
 "server/ssl":
   status: done
   ours: "backend.tls (https:// или tls: true) -> crates/uniproxy-core/src/upstream.rs; тест https_backend_is_verified_against_the_given_ca_and_name"
@@ -2777,11 +2801,11 @@
   ours: "crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values"
 "server/cookie":
   status: done
-  ours: "to[].cookie -> crates/uniproxy-config decode.rs (Backend.cookie), crates/uniproxy-core/src/lb.rs (pick_by_cookie); тесты pick_by_cookie_returns_the_named_server, dead cookie redispatch a_cookie_for_a_dead_server_is_redispatched_and_the_cookie_moves"
+  ours: "to[].cookie -> crates/uniproxy-config decode.rs (Backend.cookie), crates/uniproxy-core/src/lb/server.rs (pick_by_cookie); тесты pick_by_cookie_returns_the_named_server, dead cookie redispatch a_cookie_for_a_dead_server_is_redispatched_and_the_cookie_moves"
   note: "значение cookie сервера; без него id выводится из адреса (default_id), в HAProxy такой сервер cookie не получает"
 "server/slowstart":
   status: done
-  ours: "to[].slowstart -> crates/uniproxy-core/src/lb.rs; тест slowstart_ramps_the_weight_after_coming_back_up"
+  ours: "to[].slowstart -> crates/uniproxy-core/src/lb/server.rs; тест slowstart_ramps_the_weight_after_coming_back_up"
 "global/master-worker":
   status: done
   ours: "мастер-процесс по умолчанию -> crates/uniproxy/src/supervisor.rs; тесты a_killed_worker_is_restarted_and_waiting_clients_are_served, sighup_reloads_without_failing_a_single_request"
@@ -3057,3 +3081,7 @@
   status: replaced
   ours: "правила с req.body* сами ждут тело (первые 16 КиБ): crates/uniproxy-http/src/decide/mod.rs (NeedBody), crates/uniproxy-http/src/io.rs (peek_body); тест rules_see_the_request_body_on_both_protocols"
   note: "отдельная опция не нужна: в HAProxy без неё такие правила молча не срабатывают"
+"proxy/hash-balance-factor":
+  status: done
+  ours: "hash.balance_factor -> crates/uniproxy-core/src/lb/hashed.rs (bound); импорт: crates/uniproxy-import/src/interp/hash.rs; тесты a_popular_key_spills_over_when_its_server_has_more_than_its_share, balance_factor_is_never_exceeded_while_leases_are_held"
+  note: "для consistent и rendezvous; map-based не учитывает, как HAProxy; для random и TCP нет"

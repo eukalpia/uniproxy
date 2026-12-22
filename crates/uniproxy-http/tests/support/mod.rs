@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod h2c;
+pub mod h2s;
 
 use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};

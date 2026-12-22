@@ -1,7 +1,7 @@
 //! Compiling the configuration into an [`HttpService`]. Every error in rules, ACLs, tables and
 //! pages is collected, so that one run reports them all.
 
-use uniproxy_config::model::{Balance, Proxy, Site};
+use uniproxy_config::model::{Proxy, Site};
 use uniproxy_core::upstream::TlsBuilder;
 use uniproxy_rules::{Phase, RuleSet};
 
@@ -126,6 +126,7 @@ fn proxy_route(
                 backup: b.backup,
                 max_connections: b.max_connections,
                 tls: tls_builder.server(b, &p.backend_tls, addr)?,
+                http2: b.http2,
                 slowstart: b.slowstart,
                 // A server without `cookie:` gets an id derived from its address.
                 minconn: b.minconn,
@@ -141,16 +142,10 @@ fn proxy_route(
         pool: Pool::with_options(
             servers,
             algo,
-            uniproxy_core::lb::PoolOptions { allbackups: p.allbackups, fullconn: p.fullconn },
+            uniproxy_core::lb::PoolOptions { allbackups: p.allbackups, fullconn: p.fullconn, hash: hash_options(&p.hash) },
         ),
         queue: p.timeouts.queue,
-        hash_by: match &p.balance {
-            Balance::Uri(o) => Some(HashBy::Uri(o.clone())),
-            Balance::Header(h) => Some(HashBy::Header(h.to_ascii_lowercase())),
-            Balance::HeaderDomain(h) => Some(HashBy::HeaderDomain(h.to_ascii_lowercase())),
-            Balance::UrlParam(p) => Some(HashBy::UrlParam(p.clone())),
-            _ => None,
-        },
+        hash_by: HashKey::of(&p.balance, &p.hash),
         compress: compress.map(|c| Arc::new(policy_of(c))),
         connect: p.timeouts.connect,
         request: p.timeouts.request,
@@ -166,6 +161,17 @@ fn proxy_route(
         pool_max_conn: p.pool_max_conn,
         pool_purge_delay: p.pool_purge_delay,
     })
+}
+
+fn hash_options(h: &uniproxy_config::model::HashConfig) -> uniproxy_core::lb::HashOptions {
+    use uniproxy_config::model::HashMethod as Config;
+    use uniproxy_core::lb::HashMethod;
+    let method = match h.method {
+        Config::Rendezvous => HashMethod::Rendezvous,
+        Config::MapBased => HashMethod::MapBased,
+        Config::Consistent => HashMethod::Consistent,
+    };
+    uniproxy_core::lb::HashOptions { method, balance_factor: h.balance_factor }
 }
 
 /// The statistics registry: frontends = listeners, backends = routes, servers = their pool

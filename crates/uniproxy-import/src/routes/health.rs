@@ -2,7 +2,7 @@
 
 use crate::interp::{Check, Ctx, Proxy, Server};
 use std::time::Duration;
-use uniproxy_config::model::HealthCheck;
+use uniproxy_config::model::{CheckKind, HealthCheck};
 
 /// Проверки здоровья бэкенда. Все включённые серверы должны быть одинаковы.
 pub(super) fn health_of(
@@ -23,7 +23,6 @@ pub(super) fn health_of(
         .map(|s| s.params.check.unwrap_or(false))
         .collect();
     let defaults = if tcp { HealthCheck::tcp() } else { HealthCheck::default() };
-    let path_default = defaults.path.clone();
     if checked.iter().all(|c| !c) {
         return Some(HealthCheck { enabled: false, ..defaults });
     }
@@ -38,40 +37,16 @@ pub(super) fn health_of(
     let fall = uniform(servers, |s| s.params.fall.unwrap_or(3), "fall", cx)?;
     let rise = uniform(servers, |s| s.params.rise.unwrap_or(2), "rise", cx)?;
 
-    let path = match &back.check {
-        Some(Check::Http { method, uri, line }) => {
-            match method.as_deref() {
-                Some("GET") => {}
-                Some(m) => cx.diags.warn(
-                    *line,
-                    format!("метод проверки {m} заменён на GET: UniProxy проверяет GET"),
-                ),
-                None => cx.diags.warn(
-                    *line,
-                    "option httpchk без метода: HAProxy использует OPTIONS, UniProxy проверяет GET",
-                ),
-            }
-            if tcp {
-                None
-            } else {
-                Some(uri.clone().unwrap_or_else(|| "/".to_string()))
-            }
-        }
-        Some(Check::Tcp { line }) => {
-            if !tcp {
-                cx.diags.warn(
-                    *line,
-                    "TCP-проверка заменена HTTP GET /: UniProxy проверяет HTTP",
-                );
-            }
-            path_default
-        }
-        None => {
-            if !tcp {
-                cx.diags.warn(servers[0].line, "check без option httpchk: HAProxy делает TCP-проверку, UniProxy делает HTTP GET /");
-            }
-            path_default
-        }
+    let (kind, path, method) = match &back.check {
+        // HAProxy asks with OPTIONS unless a method is named.
+        Some(Check::Http { method, uri, .. }) => (
+            CheckKind::Http,
+            Some(uri.clone().unwrap_or_else(|| "/".to_string())),
+            method.clone().unwrap_or_else(|| "OPTIONS".to_string()),
+        ),
+        Some(Check::Wire { kind, .. }) => (kind.clone(), None, defaults.method.clone()),
+        // `check` alone, or `option tcp-check`: the connection is the check.
+        Some(Check::Tcp { .. }) | None => (CheckKind::Tcp, None, defaults.method.clone()),
     };
     let timeout = back
         .timeouts
@@ -85,6 +60,8 @@ pub(super) fn health_of(
         timeout: Duration::from_millis(timeout),
         rise,
         fall,
+        kind,
+        method,
         ..defaults
     })
 }

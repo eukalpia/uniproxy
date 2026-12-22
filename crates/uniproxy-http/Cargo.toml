@@ -21,7 +21,7 @@ uniproxy-cache = { path = "../uniproxy-cache" }
 uniproxy-auth = { path = "../uniproxy-auth" }
 uniproxy-io = { workspace = true }
 uniproxy-api = { path = "../uniproxy-api" }
-uniproxy-h2srv = { path = "../uniproxy-h2srv" }
+uniproxy-h2conn = { path = "../uniproxy-h2conn" }
 uniproxy-route = { path = "../uniproxy-route" }
 uniproxy-tls = { path = "../uniproxy-tls" }
 uniproxy-log = { path = "../uniproxy-log" }

@@ -28,6 +28,7 @@ mod persist;
 mod pool;
 mod reply;
 mod serve;
+mod server_conn;
 mod service;
 pub mod site_opts;
 mod stick;

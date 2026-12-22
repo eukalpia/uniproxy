@@ -4,7 +4,8 @@
 //! connect (optionally over TLS), then one probe:
 //! - [`Probe::Connect`]: the connect is the whole check;
 //! - [`Probe::Http`]: `GET path`, then the `expect` rules (default: status 2xx/3xx);
-//! - [`Probe::Sequence`]: tcp-check `send`/`expect` steps (also the `redis` and `smtp` kinds).
+//! - [`Probe::Sequence`]: tcp-check `send`/`expect` steps (also the `redis` and `smtp` kinds);
+//! - [`Probe::Protocol`]: a wire check of `mysql`, `pgsql`, `ldap`, `ssl_hello` (see `protocols`).
 //!
 //! State follows HAProxy's health counter: it runs from 0 to `rise + fall - 1`; a server is UP
 //! while the counter is at least `rise`. A failure takes it down one step; reaching the bottom
@@ -27,6 +28,9 @@ use uniproxy_rt::{self as rt, AsyncStream, TcpStream};
 
 use crate::agent::{self, AgentReply, REPLY_LIMIT};
 use crate::lb::{AdminState, Pool, Server};
+
+pub mod protocols;
+use protocols::Protocol;
 
 /// Most bytes one check reads from a backend for an expect (HAProxy-like bound, 16 KiB).
 pub const READ_LIMIT: usize = 16 * 1024;
@@ -64,6 +68,7 @@ pub enum Probe {
     Connect,
     Http(Arc<HttpProbe>),
     Sequence(Arc<[Step]>),
+    Protocol(Arc<Protocol>),
 }
 
 /// One tcp-check step, compiled for matching.
@@ -181,7 +186,7 @@ fn smtp_steps() -> Vec<TcpStep> {
 
 impl From<&HealthCheck> for CheckParams {
     fn from(h: &HealthCheck) -> Self {
-        let probe = match h.kind {
+        let probe = match &h.kind {
             CheckKind::Http => {
                 let mut http = HttpProbe::new(h.path.as_deref().unwrap_or("/"), &h.expect, h.disable_on_404);
                 http.method = h.method.clone();
@@ -193,6 +198,10 @@ impl From<&HealthCheck> for CheckParams {
             CheckKind::Smtp => Probe::Sequence(compile_steps(&smtp_steps())),
             CheckKind::Tcp if h.tcp_steps.is_empty() => Probe::Connect,
             CheckKind::Tcp => Probe::Sequence(compile_steps(&h.tcp_steps)),
+            CheckKind::Mysql { user, mode } => Probe::Protocol(Arc::new(Protocol::Mysql { user: user.clone(), mode: *mode })),
+            CheckKind::Pgsql { user } => Probe::Protocol(Arc::new(Protocol::Pgsql { user: user.clone() })),
+            CheckKind::Ldap => Probe::Protocol(Arc::new(Protocol::Ldap)),
+            CheckKind::SslHello => Probe::Protocol(Arc::new(Protocol::SslHello)),
         };
         CheckParams {
             every: h.every,
@@ -445,6 +454,11 @@ async fn check_once(server: &Server, p: &CheckParams) -> Result<Outcome, String>
     match &p.probe {
         Probe::Connect => Ok(Outcome::Pass),
         Probe::Sequence(steps) => match rt::timeout(timeout, run_steps(&conn, steps)).await {
+            Ok(Ok(())) => Ok(Outcome::Pass),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err("Layer7 timeout".into()),
+        },
+        Probe::Protocol(proto) => match rt::timeout(timeout, protocols::run(&conn, proto)).await {
             Ok(Ok(())) => Ok(Outcome::Pass),
             Ok(Err(e)) => Err(e),
             Err(_) => Err("Layer7 timeout".into()),

@@ -10,7 +10,7 @@ use crate::value;
 use super::cookie::server_cookie;
 use super::util::{bool_value, fields, get, null_error, plain_typed, report, required, text, typed};
 
-const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "slowstart", "cookie", "name", "minconn"];
+const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn"];
 
 const BACKEND_TLS_KEYS: &[&str] = &["verify", "ca", "sni"];
 
@@ -89,25 +89,29 @@ pub(super) fn decode_backends(d: &mut Diags, node: &Node) -> Option<Vec<Backend>
 fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
     match &node.kind {
         Kind::Scalar { text, .. } => {
-            let (tls, rest) = backend_scheme(text);
+            let Scheme { tls, http2, rest } = Scheme::of(text);
             let addr = backend_addr(d, node, &rest)?;
             Some((
-                Backend { tls, ..Backend::new(addr) },
+                Backend { tls, http2, ..Backend::new(addr) },
                 text.clone(),
             ))
         }
         Kind::Map(_) => {
             let entries = fields(d, node, BACKEND_KEYS)?;
-            let mut scheme_tls = false;
+            let (mut scheme_tls, mut scheme_http2) = (false, false);
             let addr_found = required(d, entries, node.pos, "addr").and_then(|n| {
                 let t = text(d, n)?;
-                let (tls, rest) = backend_scheme(t);
-                scheme_tls = tls;
+                let Scheme { tls, http2, rest } = Scheme::of(t);
+                (scheme_tls, scheme_http2) = (tls, http2);
                 backend_addr(d, n, &rest).map(|a| (a, t.to_string()))
             });
             let tls = match get(entries, "tls") {
                 Some(e) => bool_value(d, &e.value).map(|v| v || scheme_tls),
                 None => Some(scheme_tls),
+            };
+            let http2 = match get(entries, "http2") {
+                Some(e) => bool_value(d, &e.value).map(|v| v || scheme_http2),
+                None => Some(scheme_http2),
             };
             let slowstart = match get(entries, "slowstart") {
                 Some(e) => typed(d, &e.value, value::parse_duration).map(Some),
@@ -148,6 +152,7 @@ fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
                     backup: backup?,
                     max_connections: max_connections?,
                     tls: tls?,
+                    http2: http2?,
                     slowstart: slowstart?,
                     cookie: cookie?,
                     name: name_of?,
@@ -172,19 +177,29 @@ fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
     }
 }
 
-/// `https://host[:port]` → TLS, port 443 by default; `http://host[:port]` → port 80. Anything
-/// else is passed on unchanged.
-fn backend_scheme(t: &str) -> (bool, String) {
-    let (tls, rest, default_port) = if let Some(r) = t.strip_prefix("https://") {
-        (true, r, 443)
-    } else if let Some(r) = t.strip_prefix("http://") {
-        (false, r, 80)
-    } else {
-        return (false, t.to_string());
-    };
-    let rest = rest.strip_suffix('/').unwrap_or(rest);
-    let has_port = if rest.starts_with('[') { rest.contains("]:") } else { rest.contains(':') };
-    (tls, if has_port { rest.to_string() } else { format!("{rest}:{default_port}") })
+/// What the scheme of a backend address says.
+struct Scheme {
+    tls: bool,
+    http2: bool,
+    /// The address, with the scheme's port where it names none.
+    rest: String,
+}
+
+impl Scheme {
+    /// `https://` and `h2://` are TLS, port 443 by default; `http://` and `h2c://` are in the
+    /// clear, port 80. Anything else is an address as it is.
+    fn of(t: &str) -> Scheme {
+        const SCHEMES: [(&str, bool, bool); 4] =
+            [("https://", true, false), ("http://", false, false), ("h2://", true, true), ("h2c://", false, true)];
+        let known = SCHEMES.iter().find_map(|&(s, tls, http2)| t.strip_prefix(s).map(|rest| (tls, http2, rest)));
+        let Some((tls, http2, rest)) = known else {
+            return Scheme { tls: false, http2: false, rest: t.to_string() };
+        };
+        let rest = rest.strip_suffix('/').unwrap_or(rest);
+        let has_port = if rest.starts_with('[') { rest.contains("]:") } else { rest.contains(':') };
+        let port = if tls { 443 } else { 80 };
+        Scheme { tls, http2, rest: if has_port { rest.to_string() } else { format!("{rest}:{port}") } }
+    }
 }
 
 fn backend_addr(d: &mut Diags, node: &Node, t: &str) -> Option<Address> {

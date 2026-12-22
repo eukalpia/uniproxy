@@ -17,6 +17,9 @@ pub struct Backend {
     pub max_connections: Option<u32>,
     /// Говорить с бэкендом по TLS (`https://host` или `tls: true`). По умолчанию `false`.
     pub tls: bool,
+    /// Speak HTTP/2 to the server: `h2c://host:port` in the clear, `h2://host` over TLS (there
+    /// a server that only knows HTTP/1.1 gets that), or `http2: true`.
+    pub http2: bool,
     /// HAProxy `slowstart`: после возврата в строй вес растёт от нуля до полного за это время.
     pub slowstart: Option<Duration>,
     /// Значение persistence-cookie, которое называет этот сервер (`cookie: <значение>`).
@@ -37,6 +40,7 @@ impl Backend {
             backup: false,
             max_connections: None,
             tls: false,
+            http2: false,
             slowstart: None,
             cookie: None,
             name: None,

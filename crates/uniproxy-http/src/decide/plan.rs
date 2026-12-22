@@ -31,6 +31,8 @@ pub(crate) struct Plan {
     pub client_close: bool,
     pub expect_continue: bool,
     pub upgrade: bool,
+    /// `TE: trailers`: the client takes trailers, and knows what to do with them.
+    pub wants_trailers: bool,
     /// Hash of the request part that `balance uri`, `header:` and the like use.
     pub hash_key: Option<u64>,
     pub persistence: Persistence,
@@ -115,6 +117,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided, memo: &Memo) -> Resul
         client_close: d.close,
         expect_continue: expects_continue(received.headers),
         upgrade,
+        wants_trailers: header(received.headers, b"te").is_some_and(names_trailers),
         hash_key: proxy.hash_by.as_ref().and_then(|h| h.key(req.target, req.headers)),
         persistence,
         captures: crate::site_opts::header_captures(received.headers, &d.w.svc.site_ext[d.site.index()].captures.request),
@@ -125,6 +128,11 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided, memo: &Memo) -> Resul
         snapshot: rules_on_response(d, route).then(|| Box::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
         unique_id: d.parts.unique.clone(),
     })
+}
+
+/// Whether a `TE` value lists `trailers`.
+fn names_trailers(te: &[u8]) -> bool {
+    te.split(|&b| b == b',').any(|p| p.trim_ascii().eq_ignore_ascii_case(b"trailers"))
 }
 
 /// Whether an `Upgrade` value offers HTTP/2. Passing that offer on would let the client talk

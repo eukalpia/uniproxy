@@ -493,3 +493,47 @@ pub fn parse_http_mode(s: &str) -> Result<crate::model::HttpMode, ValueError> {
         _ => Err(ValueError::with_hint(format!("недопустимое значение \"{s}\""), "допустимо: redirect, serve")),
     }
 }
+
+/// `hash.method`: `rendezvous`, `map-based` или `consistent`.
+pub fn parse_hash_method(s: &str) -> Result<HashMethod, ValueError> {
+    match s {
+        "rendezvous" => Ok(HashMethod::Rendezvous),
+        "map-based" => Ok(HashMethod::MapBased),
+        "consistent" => Ok(HashMethod::Consistent),
+        _ => Err(ValueError::with_hint(
+            format!("неизвестный метод хеширования \"{s}\""),
+            "допустимо: rendezvous, map-based, consistent",
+        )),
+    }
+}
+
+/// `hash.function`: `sdbm`, `djb2`, `wt6`, `crc32` или `none`.
+pub fn parse_hash_function(s: &str) -> Result<HashFunction, ValueError> {
+    match s {
+        "sdbm" => Ok(HashFunction::Sdbm),
+        "djb2" => Ok(HashFunction::Djb2),
+        "wt6" => Ok(HashFunction::Wt6),
+        "crc32" => Ok(HashFunction::Crc32),
+        "none" => Ok(HashFunction::None),
+        _ => Err(ValueError::with_hint(
+            format!("неизвестная хеш-функция \"{s}\""),
+            "допустимо: sdbm, djb2, wt6, crc32, none",
+        )),
+    }
+}
+
+/// `hash.balance_factor`: `0` выключает ограничение. Как в HAProxy (`cfgparse-listen.c`), иначе
+/// значение должно быть больше 100: 1..=100 отвергается.
+pub fn parse_hash_balance_factor(s: &str) -> Result<Option<u32>, ValueError> {
+    let n: u32 = s
+        .parse()
+        .map_err(|_| ValueError::new(format!("balance_factor: ожидалось целое число, а не \"{s}\"")))?;
+    match n {
+        0 => Ok(None),
+        1..=100 => Err(ValueError::with_hint(
+            format!("balance_factor {n}: должно быть 0 или больше 100"),
+            "150 означает, что сервер не получит больше 1.5 средней нагрузки",
+        )),
+        _ => Ok(Some(n)),
+    }
+}

@@ -14,6 +14,7 @@ mod check_rules;
 mod compress;
 mod cookie;
 mod errors_pages;
+mod hash;
 mod global;
 mod health;
 mod listen;

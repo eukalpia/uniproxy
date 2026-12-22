@@ -93,7 +93,7 @@ pub async fn connect_with(
 /// (verify, CA file) pair.
 pub struct TlsBuilder {
     base_dir: Option<std::path::PathBuf>,
-    configs: std::collections::HashMap<(bool, Option<std::path::PathBuf>), Arc<ClientConfig>>,
+    configs: std::collections::HashMap<(bool, Option<std::path::PathBuf>, bool), Arc<ClientConfig>>,
 }
 
 impl TlsBuilder {
@@ -116,7 +116,7 @@ impl TlsBuilder {
             (Some(base), true) => base.join(p),
             _ => p.clone(),
         });
-        let key = (opts.verify, ca.clone());
+        let key = (opts.verify, ca.clone(), b.http2);
         let config = match self.configs.get(&key) {
             Some(c) => c.clone(),
             None => {
@@ -128,7 +128,8 @@ impl TlsBuilder {
                     ),
                     (true, None) => RootsChoice::WebPki,
                 };
-                let c = uniproxy_tls::client_config(roots, &[b"http/1.1"])
+                let alpn: &[&[u8]] = if b.http2 { &[b"h2", b"http/1.1"] } else { &[b"http/1.1"] };
+                let c = uniproxy_tls::client_config(roots, alpn)
                     .map_err(|e| format!("backend_tls: {e}"))?;
                 self.configs.insert(key, c.clone());
                 c

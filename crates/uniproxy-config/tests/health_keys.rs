@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use uniproxy_config::from_yaml;
 use uniproxy_config::model::{
-    Action, AgentCheck, CheckKind, Config, HealthCheck, HttpRule, HttpTest, InitState, Proxy, TcpExpect, TcpStep,
+    Action, AgentCheck, CheckKind, Config, HealthCheck, HttpRule, HttpTest, InitState, MysqlMode, Proxy, TcpExpect, TcpStep,
 };
 
 fn route_health(health: &str) -> Result<HealthCheck, String> {
@@ -87,12 +87,43 @@ fn kinds_redis_smtp_tcp_and_http_on_routes() {
 }
 
 #[test]
-fn unsupported_kinds_are_errors_with_a_reason() {
-    for kind in ["mysql", "pgsql", "ldap", "ssl_hello", "nonsense"] {
-        let e = route_health(&format!("{{type: {kind}}}")).unwrap_err();
-        assert!(e.contains("проверки") || e.contains("вид"), "{kind}: {e}");
-    }
+fn unknown_kinds_are_errors_with_a_reason() {
+    let e = route_health("{type: nonsense}").unwrap_err();
+    assert!(e.contains("проверки") || e.contains("вид"), "{e}");
     assert!(listener_health("{type: http}").is_err(), "http is for routes only");
+}
+
+#[test]
+fn wire_kinds_take_their_user_and_mode() {
+    let mysql = |user: Option<&str>, mode| CheckKind::Mysql { user: user.map(str::to_string), mode };
+    assert_eq!(route_health("{type: mysql}").unwrap().kind, mysql(None, MysqlMode::Post41));
+    assert_eq!(route_health("{type: mysql, user: haproxy}").unwrap().kind, mysql(Some("haproxy"), MysqlMode::Post41));
+    assert_eq!(route_health("{type: mysql, user: haproxy, mysql: pre41}").unwrap().kind, mysql(Some("haproxy"), MysqlMode::Pre41));
+    assert_eq!(route_health("{type: pgsql, user: haproxy}").unwrap().kind, CheckKind::Pgsql { user: "haproxy".into() });
+    assert_eq!(route_health("{type: ldap}").unwrap().kind, CheckKind::Ldap);
+    assert_eq!(route_health("{type: ssl_hello}").unwrap().kind, CheckKind::SslHello);
+    assert_eq!(listener_health("{type: mysql, user: haproxy, mysql: post41}").unwrap().kind, mysql(Some("haproxy"), MysqlMode::Post41));
+    assert_eq!(listener_health("{type: pgsql, user: haproxy}").unwrap().kind, CheckKind::Pgsql { user: "haproxy".into() });
+}
+
+#[test]
+fn wire_keys_need_their_kind_and_a_user_that_fits() {
+    let cases = [
+        ("{type: pgsql}", "требует user"),
+        ("{type: pgsql, user: \"\"}", "user пустой"),
+        ("{type: pgsql, user: \"a\\0b\"}", "NUL"),
+        ("{type: mysql, user: \"\"}", "user пустой"),
+        ("{type: mysql, mysql: pre41}", "вместе с user"),
+        ("{type: mysql, user: haproxy, mysql: post80}", "режим"),
+        ("{type: ldap, user: haproxy}", "только для видов mysql и pgsql"),
+        ("{type: redis, user: haproxy}", "только для видов mysql и pgsql"),
+        ("{user: haproxy}", "только для видов mysql и pgsql"),
+        ("{type: ssl_hello, mysql: post41}", "только для вида mysql"),
+    ];
+    for (health, want) in cases {
+        let e = route_health(health).unwrap_err();
+        assert!(e.contains(want), "{health}: {e}");
+    }
 }
 
 #[test]

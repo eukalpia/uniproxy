@@ -24,12 +24,12 @@ use std::time::Duration;
 
 use uniproxy_buf::Buf;
 use uniproxy_config::model::HeaderRules;
-use uniproxy_core::upstream::Upstream;
 use uniproxy_h1::{BodyKind, Limits, Response};
 
 use crate::decide::Plan;
-use crate::io::{BodyError, Idle, Tap};
+use crate::io::{BodyError, BodyLimits, Idle, Tap};
 use crate::reply::Pages;
+use crate::server_conn::ServerConn;
 use crate::service::{RouteRt, Worker};
 
 pub(crate) use compress::{Coding, CompressReq};
@@ -90,14 +90,6 @@ type Owned = Vec<(Vec<u8>, Vec<u8>)>;
 /// The client connection can no longer be written to.
 pub(crate) struct Gone;
 
-/// Limits on a request body on its way to the server.
-pub(crate) struct BodyLimits<'a> {
-    pub framing: &'a Limits,
-    /// `limits.max_body`, for bodies whose length is not declared.
-    pub max: Option<u64>,
-    pub idle: Idle<'a>,
-}
-
 /// A response head for the client.
 pub(crate) struct Head<'a> {
     pub resp: Response<'a, 'a>,
@@ -115,7 +107,7 @@ pub(crate) struct Head<'a> {
 
 /// A response body on its way from the server.
 pub(crate) struct Body<'a> {
-    pub server: &'a Upstream,
+    pub server: &'a ServerConn,
     /// Bytes already read from the server.
     pub buf: &'a mut Option<Buf>,
     /// The server's framing.
@@ -126,7 +118,20 @@ pub(crate) struct Body<'a> {
     pub coding: Option<&'a mut Coding>,
     /// Sees every body byte the client gets.
     pub tap: Tap<'a>,
+    /// An HTTP/1 client asked for the trailers (`TE: trailers`). HTTP/2 clients always get them.
+    pub trailers: bool,
 }
+
+/// What [`Intake::inline_body`] moved.
+pub(crate) struct Inlined {
+    /// Bytes of the body.
+    pub sent: u64,
+    /// That was all of it.
+    pub whole: bool,
+}
+
+/// A request body up to this size goes out with its head.
+const INLINE_BODY: usize = 16 * 1024;
 
 /// The request side of a client: what it sends.
 pub(crate) trait Intake {
@@ -134,12 +139,13 @@ pub(crate) trait Intake {
     /// refuse with.
     fn check(&self, plan: &Plan, limits: &Limits) -> Result<(), u16>;
 
-    /// Moves body bytes that have already arrived behind the request head, so that a small
-    /// request takes one write. Only for a body of known length; returns how many bytes.
-    fn inline_body(&mut self, length: u64, head: &mut Vec<u8>) -> u64;
+    /// Moves body bytes that have already arrived behind the request head, about `most` of
+    /// them, so that a small request takes one write and can be sent again. A chunked body
+    /// moves whole or not at all.
+    fn inline_body(&mut self, body: BodyKind, most: usize, head: &mut Vec<u8>) -> Inlined;
 
     /// Sends the rest of the request body, of which `sent` bytes went with the head.
-    async fn send_body(&mut self, server: &Upstream, body: BodyKind, sent: u64, limits: &BodyLimits<'_>) -> Result<(), BodyError>;
+    async fn send_body(&mut self, server: &ServerConn, body: BodyKind, sent: u64, how: &BodyLimits<'_>) -> Result<(), BodyError>;
 }
 
 /// The response side of a client: what it gets.
@@ -155,11 +161,17 @@ pub(crate) trait Outlet {
     async fn relay(&mut self, body: Body<'_>) -> Result<u64, BodyError>;
 
     /// Writes the queued head of a 101 and connects both sides until one ends.
-    async fn tunnel(&mut self, server: &Upstream, early: &[u8], idle: Duration);
+    async fn tunnel(&mut self, server: &ServerConn, early: &[u8], idle: Duration);
 
     /// Sends a complete response of the proxy itself (HTTP/1.1 bytes); without its body when
     /// `head_only`.
     async fn answer(&mut self, response: Vec<u8>, head_only: bool) -> Result<(), Gone>;
+
+    /// Tells the client that no server has looked at the request, if the protocol can. HTTP/2
+    /// clients then send it again by themselves, whatever it is.
+    fn refuse(&mut self) -> bool {
+        false
+    }
 }
 
 /// Where a request comes from, as far as choosing a server connection goes.
@@ -178,6 +190,9 @@ enum Fail {
     Answer(u16, &'static str),
     /// Nothing can be answered.
     Gone(&'static str),
+    /// The server has not looked at the request (HTTP/2), and we cannot send it again: its body
+    /// has passed through. The client can.
+    Refused,
 }
 
 /// A request on its way to a server.
@@ -186,27 +201,25 @@ struct Request {
     head: Vec<u8>,
     sent: u64,
     body: BodyKind,
+    /// All of it is in our hands, so that it can be sent again (HAProxy keeps the same copy for
+    /// its L7 retries).
+    whole: bool,
 }
 
 impl Request {
     /// Takes the head out of `plan`, and what has already arrived of the body.
-    fn of(plan: &mut Plan, inn: &mut impl Intake) -> Request {
+    fn of(plan: &mut Plan, inn: &mut impl Intake, w: &Worker) -> Request {
         let mut head = std::mem::take(&mut plan.head);
-        let sent = match plan.body {
-            BodyKind::Length(n) => inn.inline_body(n, &mut head),
-            _ => 0,
+        let most = match (plan.body, w.svc.opts.max_body) {
+            // Its size is checked on the way (a declared length has been already).
+            (BodyKind::Chunked, Some(max)) => INLINE_BODY.min(usize::try_from(max).unwrap_or(usize::MAX)),
+            _ => INLINE_BODY,
         };
-        Request { head, sent, body: plan.body }
-    }
-
-    /// Whether all of it is in our hands, so that it can be sent again (HAProxy keeps the same
-    /// copy for its L7 retries).
-    fn whole(&self) -> bool {
-        match self.body {
-            BodyKind::None => true,
-            BodyKind::Length(n) => self.sent == n,
-            BodyKind::Chunked | BodyKind::UntilClose => false,
-        }
+        let Inlined { sent, whole } = match plan.body {
+            BodyKind::None => Inlined { sent: 0, whole: true },
+            body => inn.inline_body(body, most, &mut head),
+        };
+        Request { head, sent, body: plan.body, whole }
     }
 
     /// The bytes for the server at `addr`, with the field that tells it its own address
@@ -231,9 +244,9 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
     let outcome = match inn.check(&plan, &w.svc.limits) {
         Err(status) => Err(Fail::Answer(status, "CR")),
         Ok(()) => {
-            let request = Request::of(&mut plan, inn);
-            ex.request_read = request.whole();
-            if request.whole() {
+            let request = Request::of(&mut plan, inn, w);
+            ex.request_read = request.whole;
+            if request.whole {
                 attempt::run(out, &request, &mut plan, route, from, pages, ex).await
             } else {
                 duplex::run(inn, out, &request, &mut plan, route, from, pages, ex).await
@@ -246,7 +259,15 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
             ex.term = term;
             false
         }
-        Err(Fail::Answer(status, term)) => {
+        Err(Fail::Refused) if out.refuse() => {
+            (ex.status, ex.term) = (503, "SC");
+            false
+        }
+        Err(fail) => {
+            let (status, term) = match fail {
+                Fail::Answer(status, term) => (status, term),
+                _ => (503, "SC"),
+            };
             ex.status = status;
             ex.term = term;
             let page = pages.render(status, true);

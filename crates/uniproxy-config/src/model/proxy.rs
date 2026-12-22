@@ -13,6 +13,8 @@ pub struct Proxy {
     pub backends: Vec<Backend>,
     /// По умолчанию `RoundRobin`.
     pub balance: Balance,
+    /// `hash`: how `balance source|uri|url_param|hdr` picks a server (HAProxy `hash-type`, `hash-balance-factor`).
+    pub hash: HashConfig,
     pub health: HealthCheck,
     pub timeouts: Timeouts,
     pub backend_tls: BackendTls,
@@ -55,6 +57,7 @@ impl Proxy {
         Proxy {
             backends,
             balance: Balance::RoundRobin,
+            hash: HashConfig::default(),
             health: HealthCheck::default(),
             timeouts: Timeouts::default(),
             backend_tls: BackendTls::default(),
@@ -146,4 +149,49 @@ pub struct UriOpts {
     pub whole: bool,
     /// Ключ — только путь, без схемы и authority.
     pub path_only: bool,
+}
+
+/// `hash`: как хеширующий балансировщик выбирает сервер (HAProxy `hash-type`, `hash-balance-factor`).
+/// Читается при `balance source|uri|url_param|hdr`; для остальных алгоритмов не используется.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HashConfig {
+    pub method: HashMethod,
+    pub function: HashFunction,
+    /// HAProxy modifier `avalanche`: every bit of the hash depends on every bit of the function's
+    /// result. On, unless the key is a number that is taken as it is (`function: none`).
+    pub avalanche: bool,
+    /// `balance_factor`: процент от средней нагрузки; `None` — выключено (`0` в конфиге).
+    pub balance_factor: Option<u32>,
+}
+
+impl Default for HashConfig {
+    fn default() -> Self {
+        HashConfig { method: HashMethod::default(), function: HashFunction::default(), avalanche: true, balance_factor: None }
+    }
+}
+
+/// Метод выбора сервера по хешу (`hash-type <метод>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HashMethod {
+    /// Взвешенный rendezvous: наш выбор по умолчанию.
+    #[default]
+    Rendezvous,
+    /// HAProxy `map-based`.
+    MapBased,
+    /// HAProxy `consistent`.
+    Consistent,
+}
+
+/// Хеш-функция (`hash-type <метод> <функция>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HashFunction {
+    /// HAProxy's default. Similar short keys get similar values.
+    Sdbm,
+    Djb2,
+    /// Ours: spreads well.
+    #[default]
+    Wt6,
+    Crc32,
+    /// `none`: ключ читается как десятичное число.
+    None,
 }

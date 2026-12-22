@@ -5,11 +5,13 @@ use std::net::IpAddr;
 use std::time::Instant;
 
 use uniproxy_core::lb::{Lease, PickError, Picker};
-use uniproxy_core::upstream::{self, Upstream};
+use uniproxy_core::upstream;
 use uniproxy_rt as rt;
 
 use super::{Exchange, Fail, From};
 use crate::decide::{Persistence, Plan};
+use crate::h2::{Opened, Timing};
+use crate::server_conn::ServerConn;
 use crate::service::{ProxyRoute, Worker};
 
 /// How a request chooses its server.
@@ -22,6 +24,8 @@ pub(super) struct Choice<'a> {
     pub persistence: &'a Persistence,
     /// `prefer_last_server`: where this client connection went before.
     pub prefer: Option<usize>,
+    /// The request asks for another protocol, which only HTTP/1.1 can switch to.
+    pub upgrade: bool,
 }
 
 /// Which kept connections a request may take. The server may have closed one in the meantime,
@@ -38,22 +42,25 @@ pub(super) enum Kept {
 
 /// A connection to a server, for one request.
 pub(super) struct Acquired {
-    pub server: Upstream,
+    pub server: ServerConn,
     pub lease: Lease,
     /// The connection was kept from an earlier request: the server may have closed it.
     pub reused: bool,
 }
 
 impl Acquired {
-    fn new(server: Upstream, lease: Lease, reused: bool, ex: &mut Exchange) -> Acquired {
+    fn new(server: ServerConn, lease: Lease, reused: bool, ex: &mut Exchange) -> Acquired {
         ex.server = Some(lease.server().addr);
         ex.server_index = Some(lease.index());
         Acquired { server, lease, reused }
     }
 
-    /// Keeps the connection for another request, after an exchange that ended cleanly.
+    /// Keeps the connection for another request, after an exchange that ended cleanly. (A
+    /// stream of a shared connection needs nothing.)
     pub(super) fn keep(self, route: &ProxyRoute, w: &Worker) {
-        w.idle.put(self.lease.server(), self.server, rt::now(), route.pool_max_conn.map(|n| n as usize));
+        if let ServerConn::Http1(conn) = self.server {
+            w.idle.put(self.lease.server(), conn, rt::now(), route.pool_max_conn.map(|n| n as usize));
+        }
     }
 }
 
@@ -67,6 +74,7 @@ impl<'a> Choice<'a> {
             hash_key: plan.hash_key,
             persistence: &plan.persistence,
             prefer: from.last_server.filter(|_| route.prefer_last_server),
+            upgrade: plan.upgrade,
         }
     }
 
@@ -103,22 +111,52 @@ impl<'a> Choice<'a> {
             let lease = self.server(tries).await?;
             let server = lease.server();
             ex.retries = tries.used;
+            let http2 = server.http2 && !self.upgrade;
+            // A shared connection is safe for every request: when the server closes it, it says
+            // which requests it has not looked at.
+            if http2 && let Some(call) = self.w.sessions.join(server) {
+                return Ok(Acquired::new(ServerConn::Http2(call), lease, true, ex));
+            }
             if kept != Kept::No
                 && let Some(c) = self.w.idle.take(server, rt::now(), self.route.pool_purge_delay, kept == Kept::Checked)
             {
-                return Ok(Acquired::new(c, lease, true, ex));
+                return Ok(Acquired::new(ServerConn::Http1(c), lease, true, ex));
             }
             let started = Instant::now();
-            let connected = upstream::connect(server.addr, server.tls.as_ref(), self.route.connect).await;
-            server.passive().report_connect(connected.is_ok());
-            match connected {
-                Ok(c) => {
-                    ex.connect = Some(started.elapsed());
-                    return Ok(Acquired::new(c, lease, false, ex));
+            let opened = match http2 {
+                true => self.w.sessions.connect(server, self.route.connect, self.timing()).await,
+                false => match upstream::connect(server.addr, server.tls.as_ref(), self.route.connect).await {
+                    Ok(c) => Opened::Http1(c),
+                    Err(_) => Opened::Failed { ours: true },
+                },
+            };
+            let (conn, reused) = match opened {
+                Opened::Http2 { call, reused } => (ServerConn::Http2(call), reused),
+                Opened::Http1(c) => (ServerConn::Http1(c), false),
+                Opened::Failed { ours } => {
+                    if ours {
+                        server.passive().report_connect(false);
+                    }
+                    if !(self.route.retry_on.conn_failure && tries.left()) {
+                        return Err(Fail::Answer(503, "SC"));
+                    }
+                    tries.failed(lease.index(), self.is_cookies(&lease));
+                    continue;
                 }
-                Err(_) if self.route.retry_on.conn_failure && tries.left() => tries.failed(lease.index(), self.is_cookies(&lease)),
-                Err(_) => return Err(Fail::Answer(503, "SC")),
+            };
+            if !reused {
+                server.passive().report_connect(true);
+                ex.connect = Some(started.elapsed());
             }
+            return Ok(Acquired::new(conn, lease, reused, ex));
+        }
+    }
+
+    fn timing(&self) -> Timing {
+        Timing {
+            epoch: self.w.svc.epoch,
+            max_idle: self.route.pool_purge_delay.unwrap_or(crate::pool::MAX_AGE),
+            write_timeout: self.w.svc.opts.write_timeout,
         }
     }
 

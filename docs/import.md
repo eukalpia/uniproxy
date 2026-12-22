@@ -85,7 +85,11 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `balance roundrobin` / `leastconn` / `first` / `source` / `random` / `uri` / `hdr(X)` | `balance` | `round-robin`, `least-conn`, `first`, `source`, `random`, `uri`, `header:x`; у `uri` и `hdr` в TCP — ошибка |
 | `server NAME ADDR:PORT [weight W] [backup]` | `to` с `weight` и `backup` | вес 0 — ошибка; `disabled` — пропуск с предупреждением |
 | `server ... check` и `inter`, `fall`, `rise` | `health` | проверки общие для бэкенда: все серверы должны совпадать |
-| `option httpchk GET /p` / `http-check send meth GET uri /p` | `health.path` | метод кроме GET — предупреждение |
+| `server ... proto h2`, `server ... ssl alpn h2,http/1.1` | `to` с `http2: true` | `proto fcgi` — ошибка |
+| `option httpchk [МЕТОД] /p` / `http-check send meth GET uri /p` | `health.path`, `health.method` | без метода — `OPTIONS`, как в HAProxy |
+| `check` без `option httpchk`, `option tcp-check` | `health.type: tcp` | проверка — само соединение |
+| `option mysql-check`, `pgsql-check`, `ldap-check`, `ssl-hello-chk` | `health.type`, `user`, `mysql` | |
+| `hash-type`, `hash-balance-factor` | `hash` | без `hash-type` остаётся наш `rendezvous`: ключи попадут не на те же серверы, что у HAProxy, но при отказе сервера переедут только его ключи |
 | `timeout connect` | `timeouts.connect` | |
 | `timeout server` | `timeouts.request` | приближение, предупреждение |
 | `timeout http-keep-alive` | `timeouts.idle` | |
@@ -204,8 +208,6 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
   а HAProxy по строке, так что `/xy` совпадает там и не совпадает здесь.
 - `hdr_dom(host)`: HAProxy совпадает с любой доменной частью, здесь — `X` и `*.X`.
 - `timeout server` переносится как полный таймаут запроса, а не таймаут простоя.
-- TCP-проверка (`check` без `option httpchk`) переносится как `GET /` по HTTP.
-- `option httpchk` без метода: HAProxy использует `OPTIONS`, UniProxy проверяет `GET`.
 - `expect status` переносится: критерий успеха проверки в UniProxy свой.
 - Лимит частоты округляется вниз, если точного значения нет.
 - Хост в `acl` без `-i` переносится в нижний регистр, с предупреждением.

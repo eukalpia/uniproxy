@@ -200,6 +200,36 @@ pub enum BodyError {
     Timeout,
 }
 
+/// How a message body is passed on.
+pub struct BodyLimits<'a> {
+    /// Limits on chunked framing, the trailers included.
+    pub framing: &'a Limits,
+    /// The largest body, where no length is declared.
+    pub max: Option<u64>,
+    pub idle: Idle<'a>,
+    /// Pass trailer fields on (those that may be: see `last_chunk`): the receiver asked for them.
+    pub trailers: bool,
+}
+
+impl BodyLimits<'_> {
+    /// A decoder that keeps the trailers when they are wanted.
+    pub(crate) fn decoder(&self) -> ChunkedDecoder {
+        if self.trailers { ChunkedDecoder::keeping_trailers(*self.framing) } else { ChunkedDecoder::new(*self.framing) }
+    }
+}
+
+/// Adds the last chunk to `out`, with those trailer fields that may be passed on.
+pub(crate) fn last_chunk<'a>(trailers: impl Iterator<Item = (&'a [u8], &'a [u8])>, out: &mut Vec<u8>) {
+    out.extend_from_slice(b"0\r\n");
+    for (name, value) in trailers.filter(|(n, _)| !uniproxy_h1::is_forbidden_trailer(n)) {
+        out.extend_from_slice(name);
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(value);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"\r\n");
+}
+
 /// Sends all of `buf` within `idle`: a peer that stops reading must not hold the sender
 /// forever. Returns the buffer for reuse.
 pub async fn send<T: AsyncStream>(to: &T, buf: Buf, idle: Idle<'_>) -> Result<Buf, BodyError> {
@@ -293,19 +323,18 @@ pub async fn forward_length<F: AsyncStream, T: AsyncStream>(
 
 /// Forwards a chunked body, validating it strictly with `ChunkedDecoder` and
 /// **re-encoding** it canonically: lowercase hex sizes without leading zeros, no chunk
-/// extensions, trailers dropped. Odd framing that two parsers might read differently
+/// extensions, trailers dropped unless `how` wants them. Odd framing that two parsers might read differently
 /// (extensions, huge or zero-padded sizes, whitespace) therefore never reaches the other
 /// side — the same reason heads are re-serialized.
 pub async fn forward_chunked<F: AsyncStream, T: AsyncStream>(
     from: &F,
     to: &T,
     buf: &mut Option<Buf>,
-    limits: &Limits,
-    max_body: Option<u64>,
-    idle: Idle<'_>,
+    how: &BodyLimits<'_>,
     mut tap: Tap<'_>,
 ) -> Result<u64, BodyError> {
-    let mut dec = ChunkedDecoder::new(*limits);
+    let idle = how.idle;
+    let mut dec = how.decoder();
     let mut body = 0u64;
     let mut sent = 0u64;
     loop {
@@ -340,11 +369,11 @@ pub async fn forward_chunked<F: AsyncStream, T: AsyncStream>(
             }
             b.advance(consumed);
         }
-        if max_body.is_some_and(|m| body > m) {
+        if how.max.is_some_and(|m| body > m) {
             return Err(BodyError::TooLarge);
         }
         if done {
-            out.extend_from_slice(b"0\r\n\r\n");
+            last_chunk(dec.trailers().map(|h| (h.name, h.value)), &mut out);
         }
         if !out.is_empty() {
             sent += out.len() as u64;
@@ -579,6 +608,27 @@ pub fn chunked_prefix_ok(data: &[u8], limits: &Limits) -> bool {
         }
     }
     true
+}
+
+/// The data of the chunked body at the front of `bytes`, and how many bytes it takes, if all
+/// of it is there, it has at most `most` bytes, and no trailers follow it.
+pub fn whole_chunked(bytes: &[u8], most: usize) -> Option<(Vec<u8>, usize)> {
+    let mut dec = ChunkedDecoder::keeping_trailers(Limits::default());
+    let (mut data, mut pos) = (Vec::new(), 0);
+    while pos < bytes.len() {
+        let d = dec.decode(&bytes[pos..]).ok()?;
+        if let Some(r) = d.data {
+            data.extend_from_slice(&bytes[pos + r.start..pos + r.end]);
+        }
+        pos += d.consumed;
+        if data.len() > most {
+            return None;
+        }
+        if d.done {
+            return dec.trailers().next().is_none().then_some((data, pos));
+        }
+    }
+    None
 }
 
 /// Forwards everything until `from` closes (response bodies without framing).

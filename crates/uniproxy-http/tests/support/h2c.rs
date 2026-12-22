@@ -13,7 +13,9 @@ pub struct H2Resp {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
-    pub reset: bool,
+    pub trailers: Vec<(String, String)>,
+    /// The code of a reset that came before the end of the response.
+    pub reset: Option<uniproxy_h2::ErrorCode>,
 }
 
 impl H2Resp {
@@ -33,6 +35,8 @@ pub struct Client {
     /// What the server allows us to send: the connection, and each stream.
     window: i64,
     stream_windows: HashMap<u32, i64>,
+    /// Frames that wait to be written together.
+    held: Option<Vec<u8>>,
     /// Responses so far, with whether they are complete.
     responses: HashMap<u32, (H2Resp, bool)>,
 }
@@ -55,6 +59,7 @@ impl Client {
             next: 1,
             window: WINDOW,
             stream_windows: HashMap::new(),
+            held: None,
             responses: HashMap::new(),
         }
     }
@@ -68,11 +73,27 @@ impl Client {
     }
 
     pub fn send(&mut self, method: &str, authority: &str, path: &str, extra: &[(&str, &str)], body: Option<&[u8]>) -> u32 {
+        self.held = Some(Vec::new());
         let sid = self.head(method, authority, path, extra, body.is_none());
         if let Some(b) = body {
             self.data(sid, b, true);
         }
+        self.release();
         sid
+    }
+
+    fn write(&mut self, out: &[u8]) {
+        match &mut self.held {
+            Some(held) => held.extend_from_slice(out),
+            None => self.s.write_all(out).unwrap(),
+        }
+    }
+
+    /// Writes the frames that were held back, in one go.
+    fn release(&mut self) {
+        if let Some(held) = self.held.take() {
+            self.s.write_all(&held).unwrap();
+        }
     }
 
     /// Sends the head of a request; its body follows with [`Client::data`] unless `end`.
@@ -92,10 +113,19 @@ impl Client {
         self.enc.encode(fields, &mut block);
         let mut out = Vec::new();
         encode_headers(&mut out, sid, end, true, None, &block).unwrap();
-        self.s.write_all(&out).unwrap();
+        self.write(&out);
         self.stream_windows.insert(sid, WINDOW);
         self.responses.insert(sid, (H2Resp::default(), false));
         sid
+    }
+
+    /// Ends a request with trailers.
+    pub fn trailers(&mut self, sid: u32, fields: &[(&str, &str)]) {
+        let mut block = Vec::new();
+        self.enc.encode(fields.iter().map(|(n, v)| (n.as_bytes(), v.as_bytes(), Indexing::Incremental)), &mut block);
+        let mut out = Vec::new();
+        encode_headers(&mut out, sid, true, true, None, &block).unwrap();
+        self.s.write_all(&out).unwrap();
     }
 
     /// Sends body bytes as the windows allow; stops when the server has answered already.
@@ -140,7 +170,7 @@ impl Client {
     fn push(&mut self, sid: u32, data: &[u8], end: bool) {
         let mut out = Vec::new();
         encode_data(&mut out, sid, end, data).unwrap();
-        self.s.write_all(&out).unwrap();
+        self.write(&out);
         self.window -= data.len() as i64;
         *self.stream_windows.get_mut(&sid).unwrap() -= data.len() as i64;
     }
@@ -157,6 +187,7 @@ impl Client {
     }
 
     fn receive(&mut self) {
+        self.release();
         let mut b = [0u8; 65536];
         let n = self.s.read(&mut b).expect("read");
         assert!(n > 0, "the connection was closed");
@@ -184,9 +215,12 @@ impl Client {
                         })
                         .unwrap();
                     let (r, done) = self.responses.get_mut(&stream_id).unwrap();
-                    if r.status == 0 {
-                        r.status = hs.iter().find(|(n, _)| n == ":status").unwrap().1.parse().unwrap();
-                        r.headers = hs;
+                    match hs.iter().find(|(n, _)| n == ":status") {
+                        Some((_, status)) => {
+                            r.status = status.parse().unwrap();
+                            r.headers = hs;
+                        }
+                        None => r.trailers = hs,
                     }
                     *done |= end_stream;
                 }
@@ -201,9 +235,11 @@ impl Client {
                         }
                     }
                 }
-                Frame::RstStream { stream_id, .. } => {
+                Frame::RstStream { stream_id, code: error_code } => {
                     let (r, done) = self.responses.get_mut(&stream_id).unwrap();
-                    r.reset |= !*done;
+                    if !*done {
+                        r.reset = Some(error_code);
+                    }
                     *done = true;
                 }
                 _ => {}

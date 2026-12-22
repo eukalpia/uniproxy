@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::io::Write;
+
 use std::io::Read;
 use std::net::{SocketAddr, TcpListener as StdListener};
 
@@ -95,13 +97,26 @@ fn a_small_post_body_is_replayed_as_haproxy_does_for_a_buffered_request() {
 }
 
 #[test]
-fn a_chunked_body_is_not_replayed() {
+fn a_chunked_body_is_replayed_only_when_all_of_it_is_here() {
+    const HEAD: &[u8] = b"POST /x HTTP/1.1\r\nHost: a.test\r\nTransfer-Encoding: chunked\r\n\r\n";
+    rt::block_on(async {
+        let b0 = backend(|_| status_503("b0"));
+        let b1 = backend(|_| ok("b1"));
+        let p = proxy(&two(&b0.addr.to_string(), b1.addr, "    retry_on: [503]\n"), opts());
+        let r = client(move || one(p, &[HEAD, b"2\r\nhe\r\n3;x\r\nllo\r\n0\r\n\r\n"].concat()).unwrap()).await;
+        assert_eq!(r.status, 200);
+        assert_eq!(b1.seen.borrow()[0].body, b"hello", "the replayed request carries the body");
+    });
     rt::block_on(async {
         let b0 = backend(|_| status_503("b0"));
         let b1 = backend(|_| ok("b1"));
         let p = proxy(&two(&b0.addr.to_string(), b1.addr, "    retry_on: [503]\n"), opts());
         let r = client(move || {
-            one(p, b"POST /x HTTP/1.1\r\nHost: a.test\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n").unwrap()
+            let mut s = connect(p);
+            s.write_all(&[HEAD, b"5\r\nhello\r\n"].concat()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            s.write_all(b"0\r\n\r\n").unwrap();
+            read_resp(&mut s, &mut Vec::new(), false).unwrap()
         })
         .await;
         assert_eq!(r.status, 503, "a body that was streamed cannot be sent again");

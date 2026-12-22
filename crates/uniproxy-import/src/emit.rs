@@ -4,9 +4,9 @@
 use crate::time::format_ms;
 use std::fmt::Write;
 use uniproxy_config::model::{
-    Action, Address, Backend, Balance, Compress, CompressAlgo, HeaderRules, HealthCheck, NamedText,
-    PathMatch, Period, ProxyProtocol, RateKey, RateLimit, Route, RuleText, Site, SiteCache,
-    TcpListener, TcpTimeouts, Timeouts, TlsMode, UserPassword, UserlistDef, ValueMatch,
+    Action, Address, Backend, Balance, CheckKind, Compress, CompressAlgo, HashConfig, HashFunction, HashMethod, HeaderRules, HealthCheck,
+    MysqlMode, NamedText, PathMatch, Period, ProxyProtocol, RateKey, RateLimit, Route, RuleText, Site,
+    SiteCache, TcpListener, TcpTimeouts, Timeouts, TlsMode, UserPassword, UserlistDef, ValueMatch,
 };
 
 /// Строка YAML в двойных кавычках с экранированием.
@@ -37,6 +37,23 @@ pub fn addr(a: &Address) -> String {
         Address::Name { host, port } => format!("{host}:{port}"),
         Address::Unix(path) => format!("unix:{}", path.display()),
     }
+}
+
+fn hash(h: &HashConfig) -> String {
+    let method = match h.method {
+        HashMethod::Rendezvous => "rendezvous",
+        HashMethod::MapBased => "map-based",
+        HashMethod::Consistent => "consistent",
+    };
+    let function = match h.function {
+        HashFunction::Sdbm => "sdbm",
+        HashFunction::Djb2 => "djb2",
+        HashFunction::Wt6 => "wt6",
+        HashFunction::Crc32 => "crc32",
+        HashFunction::None => "none",
+    };
+    let factor = h.balance_factor.map_or(String::new(), |f| format!(", balance_factor: {f}"));
+    format!("{{method: {method}, function: {function}, avalanche: {}{factor}}}", h.avalanche)
 }
 
 fn balance(b: &Balance) -> String {
@@ -86,7 +103,7 @@ fn backends(list: &[Backend]) -> String {
     let items: Vec<String> = list
         .iter()
         .map(|b| {
-            if b.weight == 1 && !b.backup && b.max_connections.is_none() && !b.tls && b.slowstart.is_none() {
+            if b.weight == 1 && !b.backup && b.max_connections.is_none() && !b.tls && !b.http2 && b.slowstart.is_none() {
                 quote(&addr(&b.addr))
             } else {
                 let mut s = format!(
@@ -100,6 +117,9 @@ fn backends(list: &[Backend]) -> String {
                 }
                 if b.tls {
                     s.push_str(", tls: true");
+                }
+                if b.http2 {
+                    s.push_str(", http2: true");
                 }
                 if let Some(d) = b.slowstart {
                     let _ = write!(s, ", slowstart: {}", quote(&format_ms(d.as_millis() as u64)));
@@ -117,9 +137,30 @@ fn health(h: &HealthCheck, tcp: bool) -> String {
         return "off".into();
     }
     let mut out = String::from("{");
-    if !tcp {
-        let path = h.path.clone().unwrap_or_else(|| "/".into());
-        let _ = write!(out, "path: {}, ", quote(&path));
+    match &h.kind {
+        CheckKind::Http => {
+            let _ = write!(out, "path: {}, ", quote(h.path.as_deref().unwrap_or("/")));
+            if h.method != "GET" {
+                let _ = write!(out, "method: {}, ", h.method);
+            }
+        }
+        CheckKind::Tcp if !tcp => out.push_str("type: tcp, "),
+        CheckKind::Mysql { user, mode } => {
+            out.push_str("type: mysql, ");
+            if let Some(user) = user {
+                let _ = write!(out, "user: {}, ", quote(user));
+                if *mode == MysqlMode::Pre41 {
+                    out.push_str("mysql: pre41, ");
+                }
+            }
+        }
+        CheckKind::Pgsql { user } => {
+            let _ = write!(out, "type: pgsql, user: {}, ", quote(user));
+        }
+        CheckKind::Ldap => out.push_str("type: ldap, "),
+        CheckKind::SslHello => out.push_str("type: ssl_hello, "),
+        // The default of a TCP listener; the importer makes no others.
+        CheckKind::Tcp | CheckKind::Redis | CheckKind::Smtp => {}
     }
     let _ = write!(
         out,
@@ -299,6 +340,9 @@ fn route(out: &mut String, r: &Route) {
         Action::Proxy(p) => {
             let _ = writeln!(out, "        to: {}", backends(&p.backends));
             let _ = writeln!(out, "        balance: {}", quote(&balance(&p.balance)));
+            if p.hash != HashConfig::default() {
+                let _ = writeln!(out, "        hash: {}", hash(&p.hash));
+            }
             let _ = writeln!(out, "        health: {}", health(&p.health, false));
             let _ = writeln!(out, "        timeouts: {}", timeouts(&p.timeouts));
             if let Some(t) = backend_tls(&p.backend_tls) {

@@ -9,7 +9,6 @@ pub(super) const IGNORED_PROXY: &[&str] = &[
     "errorfile",
     "errorfiles",
     "stats",
-    "hash-type",
     "capture",
     "declare",
     "description",
