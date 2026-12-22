@@ -15,13 +15,15 @@
 use std::io::Read;
 use std::net::SocketAddr;
 use std::os::fd::AsRawFd;
-use std::process::{Child, Command, ExitCode};
+use std::process::{Child, Command};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use uniproxy_io::inherit;
 use uniproxy_io::sock::{ListenOpts, Sock};
 
+use crate::cli::Args;
 use crate::sockopts;
 
 /// The worker marker.
@@ -35,63 +37,41 @@ type Want = (SocketAddr, usize, ListenOpts);
 
 /// Every address the worker will listen on for `config`.
 fn addresses(config: &uniproxy_config::Config, threads: usize) -> Result<Vec<Want>, String> {
-    let mut out = Vec::new();
+    let l = &config.listen;
+    let mut wanted = Vec::new();
     if !config.sites.is_empty() {
-        let opts = sockopts::listen_opts(&config.listen.http_opts);
-        out.push((crate::listen_addr(&config.listen.http)?, threads, opts));
+        wanted.push((&l.http, threads, &l.http_opts));
         if crate::certs::wants_https(config) {
-            let opts = sockopts::listen_opts(&config.listen.https_opts);
-            out.push((crate::listen_addr(&config.listen.https)?, threads, opts));
+            wanted.push((&l.https, threads, &l.https_opts));
         }
     }
-    if let Some(a) = &config.listen.admin {
-        out.push((crate::listen_addr(a)?, 1, sockopts::listen_opts(&config.listen.admin_opts)));
+    if let Some(a) = &l.admin {
+        wanted.push((a, 1, &l.admin_opts));
     }
-    for t in &config.tcp {
-        out.push((crate::listen_addr(&t.listen)?, threads, sockopts::listen_opts(&t.listen_opts)));
-    }
-    Ok(out)
+    wanted.extend(config.tcp.iter().map(|t| (&t.listen, threads, &t.listen_opts)));
+    wanted.into_iter().map(|(a, n, o)| sockopts::listener(a, o).map(|(addr, opts)| (addr, n, opts))).collect()
 }
 
+/// The sockets the master holds open across workers.
+#[derive(Default)]
 struct Listeners {
-    socks: Vec<(SocketAddr, Vec<Sock>, ListenOpts)>,
+    socks: Vec<(SocketAddr, Rc<Vec<Sock>>, ListenOpts)>,
 }
 
 impl Listeners {
-    /// Opens what `want` lists, keeping already open sockets for unchanged addresses. A
-    /// socket's listener options cannot change while it is open: that is an error (restart
-    /// the master), and nothing is changed when it happens.
-    fn update(&mut self, want: &[Want]) -> Result<(), String> {
-        for (addr, _, opts) in want {
-            if let Some((_, _, have)) = self.socks.iter().find(|(a, _, _)| a == addr)
-                && have != opts
-            {
-                return Err(format!(
-                    "the listener options of {addr} changed: restart uniproxy to apply them"
-                ));
-            }
-        }
-        // Open the new sockets first: a failure here leaves the running ones untouched.
-        let mut opened = Vec::new();
+    /// The sockets for `want`: those already open are shared, the rest are opened. `self` is
+    /// left as it is, for the case that the worker they are meant for does not start.
+    fn with(&self, want: Vec<Want>) -> Result<Listeners, String> {
+        let mut socks = Vec::with_capacity(want.len());
         for (addr, n, opts) in want {
-            if self.socks.iter().all(|(a, _, _)| a != addr) {
-                let s = inherit::open_inheritable(*addr, *n, opts)
-                    .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
-                opened.push((*addr, s, opts.clone()));
-            }
+            let open = match self.socks.iter().find(|(a, _, _)| *a == addr) {
+                Some((_, s, have)) if *have == opts => s.clone(),
+                Some(_) => return Err(format!("the listener options of {addr} changed: restart uniproxy to apply them")),
+                None => Rc::new(inherit::open_inheritable(addr, n, &opts).map_err(|e| sockopts::listen_error(addr, &e))?),
+            };
+            socks.push((addr, open, opts));
         }
-        let mut next = Vec::new();
-        for (addr, _, _) in want {
-            match self.socks.iter().position(|(a, _, _)| a == addr) {
-                Some(i) => next.push(self.socks.swap_remove(i)),
-                None => {
-                    let i = opened.iter().position(|(a, _, _)| a == addr).expect("opened above");
-                    next.push(opened.swap_remove(i));
-                }
-            }
-        }
-        self.socks = next; // addresses no longer wanted close here
-        Ok(())
+        Ok(Listeners { socks })
     }
 
     fn env(&self) -> String {
@@ -129,20 +109,10 @@ fn start_worker(args: &[String], env: &str) -> Result<Child, String> {
     }
 }
 
-fn load(path: &str) -> Result<uniproxy_config::Config, String> {
-    let src = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    let config = uniproxy_config::from_yaml(&src, path)
-        .map_err(|errs| errs.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n"))?;
-    crate::sockopts::check(&config)?;
-    Ok(config)
-}
-
-/// Runs the master. `args` are the worker's arguments (the same as ours).
-pub(crate) fn run(config_path: &str, threads: usize, args: Vec<String>) -> ExitCode {
-    if let Err(e) = uniproxy_io::signal::block_termination() {
-        eprintln!("uniproxy: cannot block signals: {e}");
-        return ExitCode::FAILURE;
-    }
+/// Runs the master: opens the ports, keeps a worker running, reloads on SIGHUP, and passes on
+/// the signal that ends it all.
+pub(crate) fn run(args: &Args) -> Result<(), String> {
+    uniproxy_io::signal::block_termination().map_err(|e| format!("cannot block signals: {e}"))?;
     std::thread::Builder::new()
         .name("uniproxy-master-signals".into())
         .spawn(|| {
@@ -152,32 +122,17 @@ pub(crate) fn run(config_path: &str, threads: usize, args: Vec<String>) -> ExitC
         })
         .expect("signal thread");
 
-    let config = match load(config_path) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("{e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    // The master writes the pid file (`run.pidfile`); main removes it when this returns.
-    if let Some(p) = &config.run.pidfile
-        && let Err(e) = crate::write_pidfile(p)
-    {
-        eprintln!("uniproxy: {e}");
-        return ExitCode::FAILURE;
+    // The worker gets our arguments and reads the configuration itself: the master needs only
+    // the addresses from it, and does not keep the rest.
+    let worker_args: Vec<String> = std::env::args().skip(1).chain(["--no-supervisor".into()]).collect();
+    let config = args.source.load()?;
+    if let Some(p) = &config.run.pidfile {
+        crate::lifecycle::write_pidfile(p)?;
     }
-    let mut listeners = Listeners { socks: Vec::new() };
-    if let Err(e) = addresses(&config, threads).and_then(|a| listeners.update(&a)) {
-        eprintln!("uniproxy: {e}");
-        return ExitCode::FAILURE;
-    }
-    let mut worker = match start_worker(&args, &listeners.env()) {
-        Ok(w) => w,
-        Err(e) => {
-            eprintln!("uniproxy: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
+    sockopts::note_backlog(&config);
+    let mut listeners = Listeners::default().with(addresses(&config, args.threads)?)?;
+    drop(config);
+    let mut worker = start_worker(&worker_args, &listeners.env())?;
     eprintln!("uniproxy: master {} running worker {}", std::process::id(), worker.id());
     let mut started = Instant::now();
     let mut backoff = Duration::from_millis(100);
@@ -188,10 +143,15 @@ pub(crate) fn run(config_path: &str, threads: usize, args: Vec<String>) -> ExitC
         match SIGNAL.swap(0, Ordering::SeqCst) {
             0 => {}
             libc::SIGHUP => {
-                eprintln!("uniproxy: SIGHUP: reloading {config_path}");
-                let next = load(config_path).and_then(|c| addresses(&c, threads)).and_then(|a| listeners.update(&a));
-                match next.and_then(|()| start_worker(&args, &listeners.env())) {
-                    Ok(new) => {
+                eprintln!("uniproxy: SIGHUP: reloading {}", args.source.name());
+                let next = args
+                    .source
+                    .load()
+                    .and_then(|c| listeners.with(addresses(&c, args.threads)?))
+                    .and_then(|l| start_worker(&worker_args, &l.env()).map(|w| (l, w)));
+                match next {
+                    Ok((open, new)) => {
+                        listeners = open; // addresses no longer wanted close with the old worker
                         eprintln!("uniproxy: reloaded: worker {} replaces {}", new.id(), worker.id());
                         let _ = uniproxy_io::inherit::kill(worker.id(), libc::SIGTERM);
                         retiring.push(std::mem::replace(&mut worker, new));
@@ -206,11 +166,11 @@ pub(crate) fn run(config_path: &str, threads: usize, args: Vec<String>) -> ExitC
                 for c in &retiring {
                     let _ = uniproxy_io::inherit::kill(c.id(), libc::SIGTERM);
                 }
-                let code = worker.wait().ok().and_then(|s| s.code()).unwrap_or(1);
+                let status = worker.wait().map_err(|e| format!("waiting for the worker: {e}"))?;
                 for mut c in retiring {
                     let _ = c.wait();
                 }
-                return ExitCode::from(code as u8);
+                return if status.success() { Ok(()) } else { Err(format!("the worker ended with {status}")) };
             }
         }
         if let Ok(Some(status)) = worker.try_wait() {
@@ -220,7 +180,7 @@ pub(crate) fn run(config_path: &str, threads: usize, args: Vec<String>) -> ExitC
             eprintln!("uniproxy: worker {} exited ({status}); restarting in {backoff:?}", worker.id());
             std::thread::sleep(backoff);
             backoff = (backoff * 2).min(Duration::from_secs(10));
-            match start_worker(&args, &listeners.env()) {
+            match start_worker(&worker_args, &listeners.env()) {
                 Ok(w) => {
                     eprintln!("uniproxy: worker {} started", w.id());
                     worker = w;

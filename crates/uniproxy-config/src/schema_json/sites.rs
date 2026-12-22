@@ -7,7 +7,7 @@ use super::object;
 pub(super) fn sites_schema() -> Value {
     json!({
         "type": "object",
-        "description": "Сайты по имени хоста. Имя хоста в нижнем регистре; шаблон *.example.com берите в кавычки.",
+        "description": "Сайты по имени хоста. Имя хоста в нижнем регистре; шаблон \"*.example.com\" берите в кавычки; \"*\" — все остальные хосты.",
         "additionalProperties": { "$ref": "#/$defs/site" }
     })
 }

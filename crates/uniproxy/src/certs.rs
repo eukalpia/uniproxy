@@ -52,6 +52,10 @@ pub fn load(config: &Config) -> Result<Option<Certs>, String> {
                 let k = std::fs::read(key).map_err(|e| format!("{}: {e}", key.display()))?;
                 manual.push((c, k));
             }
+            TlsMode::Auto if site.host == "*" => eprintln!(
+                "uniproxy: note: site \"*\": there is no name to get a certificate for; serving HTTP only \
+                 (set tls: {{ cert, key }} for HTTPS)"
+            ),
             TlsMode::Auto if site.host.starts_with("*.") => eprintln!(
                 "uniproxy: warning: site {}: wildcard certificates need DNS-01, which is not supported yet; \
                  give it tls: {{ cert, key }} or tls: off",
@@ -103,7 +107,7 @@ pub(crate) fn wants_https(config: &uniproxy_config::Config) -> bool {
     use uniproxy_config::model::TlsMode;
     config.sites.iter().any(|s| match &s.tls {
         TlsMode::Manual { .. } => true,
-        TlsMode::Auto => !s.host.starts_with("*.") && publicly_certifiable(&s.host),
+        TlsMode::Auto => !s.host.starts_with('*') && publicly_certifiable(&s.host),
         TlsMode::Off => false,
     })
 }

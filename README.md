@@ -29,17 +29,24 @@ tested yet.
 
 ```sh
 cargo build --release
-cat > config.yaml <<'YAML'
+target/release/uniproxy --to 127.0.0.1:3000      # everything on :8080 goes to your app
+```
+
+With a configuration file (`./uniproxy.yaml` is found by itself):
+
+```sh
+cat > uniproxy.yaml <<'YAML'
 listen: { http: ":8080" }
 sites:
   localhost:
     tls: off
     to: ["127.0.0.1:3000", "127.0.0.1:3001"]
 YAML
-target/release/uniproxy -c config.yaml
+target/release/uniproxy
 ```
 
-`uniproxy -c config.yaml --check` validates a configuration without starting. All keys are in
+`uniproxy --check` validates the configuration without starting; `kill -HUP` reloads it without
+dropping connections. All keys are in
 [docs/config.md](docs/config.md) (Russian); [docs/config.schema.json](docs/config.schema.json)
 gives completion in editors.
 

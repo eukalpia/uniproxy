@@ -83,6 +83,8 @@ pub struct Router {
     exact: HashMap<Box<[u8]>, SiteId>,
     /// Шаблоны `*.example.com`, ключ — суффикс без первой метки (`example.com`).
     wildcard: HashMap<Box<[u8]>, SiteId>,
+    /// Сайт `*`: для запросов, чей хост не подошёл никому.
+    fallback: Option<SiteId>,
     /// Для сайта: `RouteId` его первого маршрута.
     route_base: Vec<u32>,
     /// Для `RouteId`: сайт и индекс маршрута в нём.
@@ -101,6 +103,7 @@ impl Router {
         let sites = config.sites.clone();
         let mut exact = HashMap::with_capacity(sites.len());
         let mut wildcard = HashMap::new();
+        let mut fallback = None;
         let mut route_base = Vec::with_capacity(sites.len());
         let mut route_slots = Vec::new();
 
@@ -108,6 +111,9 @@ impl Router {
             let id = SiteId(u32::try_from(i).expect("слишком много сайтов"));
             let host = site.host.to_ascii_lowercase();
             match host.strip_prefix("*.") {
+                _ if host == "*" => {
+                    fallback.get_or_insert(id);
+                }
                 Some(suffix) => {
                     wildcard.entry(suffix.as_bytes().into()).or_insert(id);
                 }
@@ -130,6 +136,7 @@ impl Router {
             sites,
             exact,
             wildcard,
+            fallback,
             route_base,
             route_slots,
         }
@@ -137,10 +144,14 @@ impl Router {
 
     /// Находит сайт по значению заголовка `Host` или `:authority`.
     ///
-    /// Порядок: точное имя, затем `*.` шаблон (ровно одна метка). Порт, завершающая точка
-    /// и регистр игнорируются. Имя длиннее 255 байт, пустое или с лишними двоеточиями
-    /// не совпадает ни с чем.
+    /// Порядок: точное имя, затем `*.` шаблон (ровно одна метка), затем сайт `*`. Порт,
+    /// завершающая точка и регистр игнорируются. Имя длиннее 255 байт, пустое или с лишними
+    /// двоеточиями подходит только сайту `*`.
     pub fn site(&self, host: &[u8]) -> Option<SiteId> {
+        self.named(host).or(self.fallback)
+    }
+
+    fn named(&self, host: &[u8]) -> Option<SiteId> {
         let mut buf = [0u8; host::MAX_HOST_LEN];
         let name = host::normalize(host, &mut buf)?;
         if let Some(&id) = self.exact.get(name) {

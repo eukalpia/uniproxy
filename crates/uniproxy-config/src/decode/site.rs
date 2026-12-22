@@ -25,7 +25,7 @@ const SITE_KEYS: &[&str] = &[
     "unique_id", "captures", "options",
 ];
 
-const WILDCARD_HINT: &str = "например \"*.example.com\"";
+const WILDCARD_HINT: &str = "например \"*.example.com\", или просто \"*\" для всех остальных хостов";
 const HOST_HINT: &str = "допустимы буквы, цифры, дефис и точки; шаблон: \"*.example.com\"";
 
 /// Приводит имя хоста к нижнему регистру и проверяет шаблон.
@@ -33,6 +33,9 @@ fn normalize_host(raw: &str) -> Result<String, ValueError> {
     let lower = raw.to_ascii_lowercase();
     if lower.contains('*') {
         let rest = lower.strip_prefix("*.").unwrap_or("");
+        if lower == "*" {
+            return Ok(lower); // все хосты, которых нет у других сайтов
+        }
         if lower.starts_with("*.") && !rest.contains('*') && value::is_host_name(rest) {
             return Ok(lower);
         }

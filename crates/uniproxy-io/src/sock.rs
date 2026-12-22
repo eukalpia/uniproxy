@@ -77,6 +77,18 @@ impl Default for ListenOpts {
     }
 }
 
+/// Whether the system has IPv6 at all (it may be switched off).
+pub fn has_ipv6() -> bool {
+    // SAFETY: socket(2) has no memory preconditions.
+    let fd = unsafe { libc::socket(libc::AF_INET6, libc::SOCK_STREAM, 0) };
+    if fd < 0 {
+        return false;
+    }
+    // SAFETY: `fd` was just returned by socket(2) and belongs to no one else.
+    drop(unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd) });
+    true
+}
+
 /// The longest accept queue the kernel allows (Linux `net.core.somaxconn`, macOS / FreeBSD
 /// `kern.ipc.somaxconn`). `listen(2)` silently cuts a longer `backlog` down to it, and a burst
 /// beyond it is dropped (Linux) or reset (macOS). `None` when it cannot be read.

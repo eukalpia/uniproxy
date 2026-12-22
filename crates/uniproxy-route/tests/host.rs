@@ -148,3 +148,18 @@ fn non_ascii_host_does_not_match_ascii_site() {
     assert!(r.site("exämple.com".as_bytes()).is_none());
     assert!(r.site(&[0xff, 0xfe, b'.', b'c']).is_none());
 }
+
+#[test]
+fn the_star_site_takes_every_host_nobody_else_has() {
+    let r = Router::build(&config(vec![
+        site("*", vec![proxy_route(PathMatch::Prefix("/".into()), "rest")]),
+        site("a.test", vec![proxy_route(PathMatch::Prefix("/".into()), "a")]),
+        site("*.b.test", vec![proxy_route(PathMatch::Prefix("/".into()), "b")]),
+    ]));
+    let index = |h: &str| r.site(h.as_bytes()).map(|s| s.index());
+    assert_eq!(index("a.test:8080"), Some(1));
+    assert_eq!(index("x.b.test"), Some(2));
+    for other in ["other.test", "x.y.b.test", "", "127.0.0.1", "[::1]:80", "::1"] {
+        assert_eq!(index(other), Some(0), "{other}");
+    }
+}

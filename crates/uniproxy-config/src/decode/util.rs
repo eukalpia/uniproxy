@@ -15,19 +15,25 @@ pub(super) const LIST_MSG: &str = "ожидался список";
 const BOOL_MSG: &str = "ожидалось true или false";
 const BOOL_HINT: &str = "в YAML 1.2 yes, no, on и off — это строки; используйте true или false";
 
-/// Расстояние Левенштейна между двумя ключами.
+/// Сколько правок превращают один ключ в другой: вставка, удаление, замена или перестановка
+/// соседних букв (`tsl` и `tls` отличаются на одну).
 fn edit_distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut cur = vec![i + 1; b.len() + 1];
-        for (j, cb) in b.iter().enumerate() {
-            let cost = usize::from(ca != *cb);
-            cur[j + 1] = (prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1);
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut rows = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for i in 0..=a.len() {
+        for j in 0..=b.len() {
+            rows[i][j] = match (i, j) {
+                (0, _) => j,
+                (_, 0) => i,
+                _ => {
+                    let replaced = rows[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1]);
+                    let swapped = if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] { rows[i - 2][j - 2] + 1 } else { usize::MAX };
+                    replaced.min(swapped).min(rows[i - 1][j] + 1).min(rows[i][j - 1] + 1)
+                }
+            };
         }
-        prev = cur;
     }
-    prev[b.len()]
+    rows[a.len()][b.len()]
 }
 
 /// Узел-блок: пары ключ-значение. Ошибки типа сообщаются здесь.

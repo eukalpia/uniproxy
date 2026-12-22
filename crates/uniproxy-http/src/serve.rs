@@ -119,6 +119,7 @@ impl TlsConfigs {
     /// Uses `cfg` for SNI `host` (`*.example.com` covers one label).
     pub fn add(&mut self, host: &str, cfg: std::sync::Arc<rustls::ServerConfig>) {
         match host.strip_prefix('*') {
+            Some("") => self.default = cfg,
             Some(suffix) => self.wildcard.push((suffix.to_ascii_lowercase(), cfg)),
             None => {
                 self.exact.insert(host.to_ascii_lowercase(), cfg);

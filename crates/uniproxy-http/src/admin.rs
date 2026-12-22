@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use uniproxy_buf::Buf;
 use uniproxy_h1::{Header, Limits, Method, Status, parse_request};
-use uniproxy_rt::{self as rt, TcpListener, TcpStream};
+use uniproxy_rt::{self as rt, LocalAccept, TcpStream};
 
 use crate::HttpService;
 use crate::io::read_head;
@@ -73,9 +73,10 @@ async fn read_body(s: &TcpStream, buf: &mut Option<Buf>, req: &uniproxy_h1::Requ
     String::from_utf8(body).ok()
 }
 
-/// Serves the admin endpoint on `l` until accepting fails.
-pub async fn serve_admin(l: TcpListener, svc: Arc<HttpService>) {
-    while let Ok((s, _)) = l.accept().await {
+/// Serves the admin endpoint until accepting fails.
+pub async fn serve_admin(accept: impl Into<LocalAccept>, svc: Arc<HttpService>) {
+    let accept: LocalAccept = accept.into();
+    while let Ok((s, _)) = accept.accept().await {
         let svc = svc.clone();
         rt::spawn(async move { answer(s, &svc).await });
     }

@@ -230,7 +230,7 @@ fn wildcard_not_in_first_label_is_rejected() {
     let src = "sites:\n  \"a.*.com\":\n    to: 10.0.0.1:8080\n";
     one(
         src,
-        "config.yaml:2:3: \"*\" допустим только в начале имени хоста — например \"*.example.com\"",
+        "config.yaml:2:3: \"*\" допустим только в начале имени хоста — например \"*.example.com\", или просто \"*\" для всех остальных хостов",
     );
 }
 
@@ -694,4 +694,16 @@ fn trusted_proxies_are_addresses_or_ranges() {
     ] {
         one(&src(bad), why);
     }
+}
+
+#[test]
+fn a_star_alone_is_the_site_for_all_other_hosts() {
+    let c = from_yaml("sites:\n  a.com:\n    to: 10.0.0.1:80\n  \"*\":\n    tls: off\n    to: 10.0.0.2:80\n", "c.yaml").unwrap();
+    assert_eq!(c.sites[1].host, "*");
+    assert!(from_yaml("sites:\n  \"a.*\":\n    to: 10.0.0.1:80\n", "c.yaml").is_err());
+}
+
+#[test]
+fn swapped_letters_count_as_one_mistake() {
+    one("sites:\n  a.com:\n    tsl: off\n    to: 10.0.0.1:80\n", "config.yaml:3:5: неизвестный ключ \"tsl\" — может быть, \"tls\"?");
 }

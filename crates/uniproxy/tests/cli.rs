@@ -882,3 +882,55 @@ fn a_source_address_that_is_not_local_fails_startup() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("server side"), "{err}");
 }
+
+#[test]
+fn to_proxies_every_host_over_ipv4_and_ipv6_without_a_file() {
+    let b = fixed_backend("quick");
+    let port = free_port();
+    let child = Command::new(BIN)
+        .args(["--to", &b.to_string(), "--listen", &format!(":{port}"), "--threads", "2"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _p = Proc(child);
+    let get = |ip: &str, host: &str| {
+        let mut s = TcpStream::connect(format!("{ip}:{port}")).ok()?;
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
+        let mut out = String::new();
+        s.read_to_string(&mut out).ok()?;
+        Some(out)
+    };
+    let t = Instant::now();
+    while get("127.0.0.1", "a.test").is_none() {
+        assert!(t.elapsed() < Duration::from_secs(10), "never served");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for (ip, host) in [("127.0.0.1", "anything.example"), ("[::1]", "a.test"), ("127.0.0.1", "[::1]:80")] {
+        let r = get(ip, host).unwrap_or_default();
+        assert!(r.starts_with("HTTP/1.1 200") && r.ends_with("quick"), "{ip} {host}: {r}");
+    }
+}
+
+#[test]
+fn help_and_version_succeed_and_mistakes_do_not() {
+    let run = |args: &[&str]| Command::new(BIN).args(args).current_dir(env!("CARGO_TARGET_TMPDIR")).output().unwrap();
+    let help = run(&["--help"]);
+    assert!(help.status.success() && String::from_utf8_lossy(&help.stdout).contains("--check"));
+    let version = run(&["--version"]);
+    assert!(version.status.success() && String::from_utf8_lossy(&version.stdout).starts_with("uniproxy "));
+    let wrong = run(&["--bogus"]);
+    assert_eq!(wrong.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("--help"));
+}
+
+#[test]
+fn a_busy_port_is_explained() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = taken.local_addr().unwrap();
+    let out = Command::new(BIN).args(["--to", "127.0.0.1:9", "--listen", &addr.to_string()]).output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(err.contains(&format!("cannot listen on {addr}")) && err.contains("already listens there"), "{err}");
+}

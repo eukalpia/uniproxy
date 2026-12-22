@@ -102,10 +102,11 @@ fn one_way_stream_is_not_idle() {
     rt::block_on(async {
         let (a, mut client) = pair().await;
         let (b, mut server) = pair().await;
-        // The client is silent; the server streams for 600 ms with idle = 150 ms.
+        // The client is silent; the server streams for 600 ms or more with idle = 150 ms. The
+        // number of pieces is fixed: a busy machine makes it slower, not shorter.
+        const TICKS: usize = 30;
         let srv = std::thread::spawn(move || {
-            let until = Instant::now() + Duration::from_millis(600);
-            while Instant::now() < until {
+            for _ in 0..TICKS {
                 server.write_all(b"tick").unwrap();
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -133,7 +134,7 @@ fn one_way_stream_is_not_idle() {
         drop((a, b));
         assert_eq!(stats.end, End::Closed, "{stats:?}");
         srv.join().unwrap();
-        assert!(cli.join().unwrap() >= 4 * 25);
+        assert_eq!(cli.join().unwrap(), 4 * TICKS);
     });
 }
 

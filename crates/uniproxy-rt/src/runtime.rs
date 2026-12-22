@@ -237,6 +237,12 @@ pub enum LocalAccept {
     Handed(Receiver<Handoff>),
 }
 
+impl From<TcpListener> for LocalAccept {
+    fn from(l: TcpListener) -> LocalAccept {
+        LocalAccept::Own(l)
+    }
+}
+
 /// Accept loops still running in the process ([`AcceptLoop`] guards). A graceful shutdown
 /// is complete only when this and the open connections are both zero: an accept loop may
 /// still hold connections that were accepted but not yet handed to a handler.

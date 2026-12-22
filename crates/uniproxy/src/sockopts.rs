@@ -7,7 +7,7 @@ use std::io;
 use std::net::SocketAddr;
 
 use uniproxy_config::Config;
-use uniproxy_config::model::{ListenOptions, TcpKeepAlive, TcpListener};
+use uniproxy_config::model::{Address, ListenOptions, TcpKeepAlive, TcpListener};
 use uniproxy_io::sock::{self, KeepAlive, ListenOpts, StreamOpts};
 
 /// Seconds for a keep-alive setting (the config keeps these at least one second).
@@ -19,8 +19,38 @@ fn keepalive(k: &TcpKeepAlive) -> KeepAlive {
     }
 }
 
+/// The address and socket options of a listener. `:80` means every address of the machine, IPv6
+/// and IPv4 in one socket (IPv4 only where the system has no IPv6).
+pub(crate) fn listener(address: &Address, o: &ListenOptions) -> Result<(SocketAddr, ListenOpts), String> {
+    let mut opts = listen_opts(o);
+    let addr = match address {
+        Address::Any { port } if sock::has_ipv6() => {
+            opts.v6only = Some(o.v6only);
+            SocketAddr::from(([0u16; 8], *port))
+        }
+        Address::Any { port } => SocketAddr::from(([0u8; 4], *port)),
+        Address::Ip(a) => *a,
+        Address::Name { host, port } => return Err(format!("listen address must be an IP, not a name: {host}:{port}")),
+        Address::Unix(p) => return Err(format!("unix-socket listeners are not supported yet: {}", p.display())),
+    };
+    Ok((addr, opts))
+}
+
+/// Why a listener could not be opened, with what to do about the usual reasons.
+pub(crate) fn listen_error(addr: SocketAddr, e: &io::Error) -> String {
+    let hint = match e.kind() {
+        io::ErrorKind::PermissionDenied if addr.port() < 1024 => {
+            " (ports below 1024 need root, or on Linux: setcap cap_net_bind_service=+ep uniproxy; or choose a port above 1023)"
+        }
+        io::ErrorKind::AddrInUse => " (another program, or another uniproxy, already listens there)",
+        io::ErrorKind::AddrNotAvailable => " (this machine has no such address)",
+        _ => "",
+    };
+    format!("cannot listen on {addr}: {e}{hint}")
+}
+
 /// Options of a listening socket, applied once by the master when it opens it.
-pub(crate) fn listen_opts(o: &ListenOptions) -> ListenOpts {
+fn listen_opts(o: &ListenOptions) -> ListenOpts {
     ListenOpts {
         backlog: o.backlog.map_or(1024, |b| b as i32),
         reuse_port: false,
@@ -63,7 +93,7 @@ pub(crate) fn server_opts(t: &TcpListener) -> StreamOpts {
 
 /// The warning for a kernel limit below the accept queue we ask for: without it a burst of
 /// connections is refused with no trace on our side.
-pub(crate) fn backlog_note(config: &Config, kernel: Option<i32>) -> Option<String> {
+fn backlog_note(config: &Config, kernel: Option<i32>) -> Option<String> {
     let l = &config.listen;
     let wanted = [&l.http_opts, &l.https_opts]
         .into_iter()
@@ -76,6 +106,13 @@ pub(crate) fn backlog_note(config: &Config, kernel: Option<i32>) -> Option<Strin
         "the system caps the accept queue at {kernel} (asked for {wanted}): a burst of more new \
          connections than that is refused. Raise it with: sysctl -w {name}={wanted}"
     ))
+}
+
+/// Prints [`backlog_note`], if there is one.
+pub(crate) fn note_backlog(config: &Config) {
+    if let Some(note) = backlog_note(config, sock::max_backlog()) {
+        eprintln!("uniproxy: note: {note}");
+    }
 }
 
 /// Asks the system to apply every connection option, once, to a throwaway socket.

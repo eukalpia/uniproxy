@@ -74,6 +74,8 @@ tcp:
 
 - `http` — адрес HTTP. По умолчанию `:80`.
 - `https` — адрес HTTPS. По умолчанию `:443`.
+- `:80` без адреса — все адреса машины, IPv4 и IPv6. `0.0.0.0:80` — только IPv4, `[::]:80` —
+  только IPv6.
 - `admin` — адрес админ-эндпоинта: `/metrics` (Prometheus), `/stats.json`, `/stats.csv`.
   И runtime API HAProxy: `POST /api` с командами stats-сокета в теле (через `;`):
   `curl -d 'show stat' http://127.0.0.1:9000/api`, `show info`, `show servers state`,

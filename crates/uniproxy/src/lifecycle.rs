@@ -1,0 +1,143 @@
+//! The life of the process: its pid file, signals, privileges, and a worker that outlives its
+//! master.
+
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use uniproxy_rt as rt;
+
+/// The pid file this process wrote (`run.pidfile`); [`remove_pidfile`] deletes it at exit.
+static PIDFILE: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// Grace period of graceful shutdown (`run.hard_stop_after`), set once the configuration is read.
+pub(crate) static HARD_STOP: OnceLock<Duration> = OnceLock::new();
+
+/// Writes this process's pid to `path` (overwriting it) and remembers the file for removal.
+pub(crate) fn write_pidfile(path: &std::path::Path) -> Result<(), String> {
+    std::fs::write(path, format!("{}\n", std::process::id()))
+        .map_err(|e| format!("run.pidfile {}: {e}", path.display()))?;
+    let _ = PIDFILE.set(path.to_path_buf());
+    Ok(())
+}
+
+/// Removes the pid file this process wrote, if any. Also called before a forced exit, which
+/// skips destructors.
+pub(crate) fn remove_pidfile() {
+    if let Some(p) = PIDFILE.get() {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// `run: { user, group, chroot }`: resolves the names (before any chroot) and drops. Warns when
+/// the process stays root.
+pub(crate) fn drop_privileges(run: &uniproxy_config::model::RunAs) -> Result<(), String> {
+    use uniproxy_io::privs;
+    if run.user.is_none() && run.group.is_none() && run.chroot.is_none() {
+        if uniproxy_io::effective_uid() == 0 {
+            eprintln!(
+                "uniproxy: warning: running as root. Set run: {{ user: uniproxy }} to drop root after \
+                 the ports are open, or use a dedicated user with CAP_NET_BIND_SERVICE."
+            );
+        }
+        return Ok(());
+    }
+    let user = run
+        .user
+        .as_deref()
+        .map(privs::lookup_user)
+        .transpose()
+        .map_err(|e| format!("run.user: {e}"))?;
+    let group = run
+        .group
+        .as_deref()
+        .map(privs::lookup_group)
+        .transpose()
+        .map_err(|e| format!("run.group: {e}"))?;
+    let shown = user.as_ref().map_or_else(
+        || "the current user".to_string(),
+        |u| format!("{} ({})", u.name, u.uid),
+    );
+    privs::drop_privileges(&privs::Drop {
+        user,
+        group,
+        chroot: run.chroot.clone(),
+    })
+    .map_err(|e| format!("run: {e}"))?;
+    eprintln!(
+        "uniproxy: running as {shown}{}",
+        run.chroot
+            .as_ref()
+            .map_or(String::new(), |c| format!(", chroot {}", c.display()))
+    );
+    Ok(())
+}
+
+/// Graceful shutdown: on the first SIGTERM/SIGINT stop accepting and let in-flight
+/// connections finish for up to `run.hard_stop_after` (30 s by default); a second signal exits
+/// at once.
+pub(crate) fn install_signal_handling() {
+    // Must happen before any other thread starts, so they all inherit the mask.
+    if let Err(e) = uniproxy_io::signal::block_termination() {
+        eprintln!("uniproxy: warning: cannot block termination signals: {e}");
+        return;
+    }
+    std::thread::Builder::new()
+        .name("uniproxy-signals".into())
+        .spawn(|| {
+            let sig = loop {
+                match uniproxy_io::signal::wait_termination() {
+                    Ok(libc::SIGHUP) => {
+                        eprintln!("uniproxy: SIGHUP: reload is done by the master process (this one runs with --no-supervisor or as a worker)");
+                    }
+                    Ok(sig) => break sig,
+                    Err(_) => return,
+                }
+            };
+            eprintln!("uniproxy: signal {sig}: graceful shutdown (another signal exits now)");
+            rt::begin_shutdown();
+            std::thread::spawn(|| {
+                if uniproxy_io::signal::wait_termination().is_ok() {
+                    eprintln!("uniproxy: second signal: exiting now");
+                    remove_pidfile();
+                    std::process::exit(1);
+                }
+            });
+            let grace = HARD_STOP.get().copied().unwrap_or(uniproxy_config::model::DEFAULT_HARD_STOP_AFTER);
+            let t = std::time::Instant::now();
+            loop {
+                let live =
+                    uniproxy_http::live_connections() + uniproxy_core::tcp::live_connections();
+                if live == 0 && rt::accept_loops() == 0 {
+                    eprintln!("uniproxy: all connections finished; exiting");
+                    remove_pidfile();
+                    std::process::exit(0);
+                }
+                if t.elapsed() >= grace {
+                    eprintln!("uniproxy: {live} connection(s) still open after {grace:?}; exiting");
+                    remove_pidfile();
+                    std::process::exit(0);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        })
+        .expect("signal thread");
+}
+
+/// A worker whose master is gone (killed) finishes its connections and exits, instead of
+/// running unsupervised forever.
+pub(crate) fn watch_master() {
+    let master = uniproxy_io::inherit::parent_pid();
+    std::thread::Builder::new()
+        .name("uniproxy-master-watch".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                if uniproxy_io::inherit::parent_pid() != master {
+                    eprintln!("uniproxy: the master process is gone: graceful shutdown");
+                    let _ = uniproxy_io::inherit::kill(std::process::id(), libc::SIGTERM);
+                    return;
+                }
+            }
+        })
+        .expect("master watch thread");
+}
