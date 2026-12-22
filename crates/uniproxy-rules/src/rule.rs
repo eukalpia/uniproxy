@@ -146,6 +146,11 @@ impl RuleSet {
         self.rules.is_empty()
     }
 
+    /// Whether a rule sets or removes a variable.
+    pub fn changes_vars(&self) -> bool {
+        self.rules.iter().any(|r| matches!(r.action, Action::SetVar { .. } | Action::SetVarFmt { .. } | Action::UnsetVar(_)))
+    }
+
     /// The time `tarpit` holds a request before answering. HAProxy takes it from `timeout
     /// tarpit`, or `timeout connect` when that is unset. Defaults to 5 seconds.
     pub fn with_tarpit_delay(mut self, delay: Duration) -> Self {

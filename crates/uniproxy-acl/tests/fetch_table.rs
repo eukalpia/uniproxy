@@ -57,7 +57,7 @@ fn not_implemented_names_are_absent_from_the_table_and_unique() {
     }
     // A floor against an accidental mass deletion, not an exact count.
     assert!(
-        NOT_IMPLEMENTED.len() > 250,
+        NOT_IMPLEMENTED.len() > 200,
         "{} entries",
         NOT_IMPLEMENTED.len()
     );
@@ -92,7 +92,8 @@ fn not_implemented_lists_known_gaps_with_reasons() {
     };
     assert!(find("sc_http_req_rate").is_none(), "stick counters are implemented");
     assert!(lookup("sc0_http_req_rate").is_some());
-    assert!(find("sc_tracked").expect("boolean stick fetch").contains("stick"));
+    assert!(find("sc_tracked").is_none(), "sc_tracked is implemented");
+    assert!(lookup("sc_tracked").is_some());
     assert!(
         find("ssl_c_r_dn").is_some(),
         "root DN needs the verified chain"

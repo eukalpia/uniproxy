@@ -72,6 +72,11 @@ impl FreqCounter {
         self.period_ms
     }
 
+    /// Events in the current bucket, as HAProxy's `curr_ctr`.
+    pub fn current(&self) -> u64 {
+        self.curr.load(Ordering::Relaxed)
+    }
+
     /// Records `n` events at time `now_ms`.
     pub fn add(&self, now_ms: u64, n: u64) {
         let t = self.tick.load(Ordering::Acquire);

@@ -18,7 +18,9 @@ QUIET = 0.3          # секунд тишины после последнего
 MAX = 5.0            # жёсткий предел на соединение
 EMPTY_WAIT = 1.0     # соединение без единого байта: ждём столько и закрываем
 LOG = os.environ.get("ECHO_LOG", "/log/echo.jsonl")
-RESPONSE = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+# Соединение закрывается после ответа, и ответ об этом говорит. Иначе исход для следующего запроса
+# конвейера зависит от того, что HAProxy увидит раньше: конец ответа или закрытие.
+RESPONSE = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
 
 _lock = threading.Lock()
 _seq = 0

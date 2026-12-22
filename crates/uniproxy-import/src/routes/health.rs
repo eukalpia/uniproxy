@@ -4,8 +4,19 @@ use crate::interp::{Check, Ctx, Proxy, Server};
 use std::time::Duration;
 use uniproxy_config::model::{CheckKind, HealthCheck};
 
-/// Проверки здоровья бэкенда. Все включённые серверы должны быть одинаковы.
+/// Health check of a backend: kind and intervals, then the extras from health_more.
 pub(super) fn health_of(
+    back: &Proxy,
+    servers: &[&Server],
+    tcp: bool,
+    cx: &mut Ctx<'_>,
+) -> Option<HealthCheck> {
+    let base = base_health(back, servers, tcp, cx)?;
+    super::health_more::apply(base, back, servers, tcp, cx)
+}
+
+/// Base check: the check flag of the servers, the kind, inter, fall and rise.
+fn base_health(
     back: &Proxy,
     servers: &[&Server],
     tcp: bool,

@@ -3,6 +3,7 @@
 use super::backend::{backend_list, backend_tls_of, enabled_servers};
 use super::default_target;
 use super::health::health_of;
+use super::persist::check_tcp;
 use super::rules::{rule_text, select_acls};
 use super::timeouts::tcp_timeouts;
 use super::validate::check_auth;
@@ -46,6 +47,10 @@ fn tcp_front_checks(p: &Proxy, cx: &mut Ctx<'_>) -> bool {
             b.line,
             "ssl в TCP-режиме не поддерживается: TLS терминируется только для HTTP",
         );
+        return false;
+    }
+    if let Some(b) = p.binds.iter().find(|b| b.extra.verify.is_some() || b.extra.ssl_min.is_some()) {
+        cx.diags.error(b.line, "verify и ssl-min-ver в TCP-режиме не переносятся: TLS терминируется только для HTTP");
         return false;
     }
     true
@@ -166,6 +171,10 @@ pub(super) fn tcp_frontend(
     let Some(tcp_tls) = backend_tls_of(&enabled, cx) else {
         return Vec::new();
     };
+    if !check_tcp(back, &enabled, cx) {
+        return Vec::new();
+    }
+    warn_tcp_pool(&enabled, cx);
     p.binds
         .iter()
         .map(|b| TcpListener {
@@ -181,7 +190,7 @@ pub(super) fn tcp_frontend(
             send_proxy,
             max_connections,
             retries,
-            listen_opts: Default::default(),
+            listen_opts: b.extra.sock.clone(),
             server_keepalive: None,
             server_nolinger: false,
             source: None,
@@ -253,4 +262,17 @@ fn send_proxy_of(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<ProxyProtocol>
         }
     }
     Some(first.unwrap_or(ProxyProtocol::Off))
+}
+
+/// Pool and minconn of servers are not carried to TCP: a warning, traffic does not change.
+fn warn_tcp_pool(servers: &[&Server], cx: &mut Ctx<'_>) {
+    for s in servers {
+        let m = &s.params.more;
+        if m.pool_max_conn.is_some() || m.pool_purge_delay.is_some() {
+            cx.diags.warn(s.line, "pool-max-conn и pool-purge-delay в TCP не переносятся: пул соединений только у HTTP");
+        }
+        if m.minconn.is_some() {
+            cx.diags.warn(s.line, "minconn в TCP не переносится: лимит соединений сервера задан maxconn");
+        }
+    }
 }

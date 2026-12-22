@@ -29,16 +29,17 @@ impl<R: Rng> Resolvers<R> {
                     target: None,
                     port: 0,
                     weight: None,
+                    dns_weight: None,
                     addr: None,
                 });
                 continue;
             };
-            let weight = entry
+            let dns_weight = entry
                 .srv_items
                 .iter()
                 .find(|i| &i.target == target && i.port == *port)
                 .filter(|_| !entry.ignore_weight)
-                .map(|i| ha_weight(i.weight));
+                .map(|i| i.weight);
             // An additional record wins over an address query of the target.
             let mut candidates: Vec<IpAddr> = entry
                 .ar_items
@@ -60,11 +61,18 @@ impl<R: Rng> Resolvers<R> {
                 index,
                 target: Some(target.to_string()),
                 port: *port,
-                weight,
+                weight: dns_weight.map(ha_weight),
+                dns_weight,
                 addr,
             });
         }
         out
+    }
+
+    /// How many servers the SRV records name. There may be more than slots.
+    pub fn srv_count(&self, name: &str) -> usize {
+        let Ok(name) = Name::parse(name) else { return 0 };
+        self.entries.get(&Key { name, srv: true }).map_or(0, |e| e.srv_items.len())
     }
 
     /// Status of an SRV name's last resolution.

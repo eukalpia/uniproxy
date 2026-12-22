@@ -1,6 +1,6 @@
 //! Проверка готового сайта тем же путём, что сервис: правила, ACL и `userlist`.
 
-use crate::interp::Ctx;
+use crate::interp::{Ctx, Proxy};
 use std::collections::HashSet;
 use uniproxy_acl::cond::AclSet;
 use uniproxy_config::model::{RuleText, Site};
@@ -8,7 +8,7 @@ use uniproxy_rules::{Phase, Pos, RuleSet};
 
 /// Проверка правил тем же путём, что сервис: ACL собираются `AclSet`, правила `RuleSet::parse`.
 /// Ошибка идёт с номером строки haproxy.cfg (он же — номер строки правила в `RuleText`).
-pub(super) fn validate_site(site: &Site, lists: &HashSet<String>, cx: &mut Ctx<'_>) {
+pub(super) fn validate_site(site: &Site, used: &[&Proxy], lists: &HashSet<String>, cx: &mut Ctx<'_>) {
     let mut acls = AclSet::new();
     if let Some(d) = cx.base_dir {
         acls = acls.with_base_dir(d);
@@ -21,17 +21,25 @@ pub(super) fn validate_site(site: &Site, lists: &HashSet<String>, cx: &mut Ctx<'
     }
     check_rules(&site.http_request, Phase::Request, &acls, cx);
     check_rules(&site.http_response, Phase::Response, &acls, cx);
+    check_rules(&site.http_after_response, Phase::AfterResponse, &acls, cx);
     for r in &site.routes {
         check_rules(&r.http_request, Phase::Request, &acls, cx);
         check_rules(&r.http_response, Phase::Response, &acls, cx);
+        check_rules(&r.http_after_response, Phase::AfterResponse, &acls, cx);
+    }
+    for c in used.iter().flat_map(|b| b.persist.conditions()) {
+        if let Err(e) = acls.condition(&c.text) {
+            cx.diags.error(c.line, format!("условие «{}» не принимает UniProxy: {}", c.text, e.message));
+        }
+        check_auth(&c.text, c.line, lists, cx);
     }
     for a in &site.acls {
         check_auth(&a.body.text, a.body.line, lists, cx);
     }
-    let all_rules = site.http_request.iter().chain(&site.http_response).chain(
+    let all_rules = site.http_request.iter().chain(&site.http_response).chain(&site.http_after_response).chain(
         site.routes
             .iter()
-            .flat_map(|r| r.http_request.iter().chain(&r.http_response)),
+            .flat_map(|r| r.http_request.iter().chain(&r.http_response).chain(&r.http_after_response)),
     );
     for r in all_rules {
         check_auth(&r.text, r.line, lists, cx);

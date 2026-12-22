@@ -9,6 +9,7 @@ use uniproxy_config::model::IpNet;
 use uniproxy_h1::Header;
 
 use crate::ctx::ConnInfo;
+use crate::txn::SessionVars;
 
 /// A client connection, shared by its requests (`Rc`: they never leave the thread).
 #[derive(Clone, Debug)]
@@ -28,6 +29,8 @@ pub(crate) struct ClientConn {
     pub session: Option<TlsSession>,
     /// The request came through trusted proxies (`trusted_proxies`).
     pub via: Option<Via>,
+    /// What the rules set for the whole connection.
+    pub vars: SessionVars,
 }
 
 /// What trusted proxies say about a request.
@@ -44,7 +47,7 @@ pub(crate) struct Via {
 impl ClientConn {
     /// A plain HTTP/1 connection.
     pub(crate) fn plain(peer: SocketAddr, local: Option<SocketAddr>) -> ClientConn {
-        ClientConn { peer, local, tls: None, alpn: None, h2: false, cert: None, session: None, via: None }
+        ClientConn { peer, local, tls: None, alpn: None, h2: false, cert: None, session: None, via: None, vars: SessionVars::default() }
     }
 
     pub(crate) fn info(&self) -> ConnInfo<'_> {

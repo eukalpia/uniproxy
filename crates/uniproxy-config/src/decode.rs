@@ -13,6 +13,7 @@ mod captures;
 mod check_rules;
 mod compress;
 mod cookie;
+mod dns;
 mod errors_pages;
 mod hash;
 mod global;
@@ -36,6 +37,7 @@ use crate::error::{Diags, Pos};
 use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 
+use self::dns::decode_dns;
 use self::errors_pages::decode_http_errors;
 use self::global::{decode_api, decode_limits, decode_run, decode_trusted_proxies};
 use self::listen::{ListenBlock, Listener, check_listener_conflicts, decode_listen, match_sites};
@@ -48,7 +50,7 @@ use self::userlists::decode_userlists;
 use self::util::{fields, get};
 
 const ROOT_KEYS: &[&str] =
-    &["listen", "tls", "log", "limits", "sites", "tcp", "userlists", "run", "api", "stick_tables", "http_errors", "trusted_proxies"];
+    &["listen", "tls", "log", "limits", "sites", "tcp", "userlists", "run", "api", "stick_tables", "http_errors", "trusted_proxies", "dns"];
 
 /// Разбирает корень. Возвращает `None` только при ошибках (они уже записаны).
 pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
@@ -71,6 +73,10 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     let stick_tables = match get(entries, "stick_tables") {
         Some(e) => decode_stick_tables(d, &e.value),
         None => Vec::new(),
+    };
+    let dns = match get(entries, "dns") {
+        Some(e) => decode_dns(d, &e.value),
+        None => Some(Dns::default()),
     };
     let api = match get(entries, "api") {
         Some(e) => decode_api(d, &e.value),
@@ -114,6 +120,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         log,
         limits,
         trusted_proxies: trusted_proxies?,
+        dns: dns?,
         sites,
         tcp: tcp.into_iter().map(|(t, _)| t).collect(),
         userlists,
@@ -140,12 +147,7 @@ fn decode_global_blocks(d: &mut Diags, entries: &[Entry]) -> (Option<GlobalTls>,
     };
     let limits = match get(entries, "limits") {
         Some(e) => decode_limits(d, &e.value),
-        None => Some(Limits {
-            max_header: ByteSize(16 * 1024),
-            max_body: None,
-            max_connections: 100_000,
-            max_compressions: 256,
-        }),
+        None => Some(Limits::default()),
     };
     (tls, log, limits)
 }

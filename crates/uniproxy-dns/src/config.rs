@@ -20,6 +20,12 @@ pub struct Network {
 }
 
 impl Network {
+    /// `None` if the prefix is longer than the address.
+    pub fn new(addr: IpAddr, prefix: u8) -> Option<Network> {
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        (prefix <= max).then_some(Network { addr, prefix })
+    }
+
     /// Parses `addr/prefix`. A bare address is a host route.
     pub fn parse(s: &str) -> Result<Network, ConfigError> {
         let bad = || ConfigError::BadNetwork(s.to_string());
@@ -29,11 +35,7 @@ impl Network {
         };
         let addr: IpAddr = addr_text.parse().map_err(|_| bad())?;
         let max = if addr.is_ipv4() { 32 } else { 128 };
-        let prefix = prefix.unwrap_or(max);
-        if prefix > max {
-            return Err(bad());
-        }
-        Ok(Network { addr, prefix })
+        Network::new(addr, prefix.unwrap_or(max)).ok_or_else(bad)
     }
 
     /// True when `ip` is in this network. Different families never match.

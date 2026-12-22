@@ -20,6 +20,11 @@ impl IpNet {
         Some(IpNet { addr, prefix })
     }
 
+    /// Адрес и длина префикса.
+    pub fn parts(&self) -> (IpAddr, u8) {
+        (self.addr, self.prefix)
+    }
+
     /// Входит ли адрес в диапазон. IPv4 внутри IPv6 (`::ffff:10.0.0.1`) считается IPv4.
     pub fn contains(&self, ip: IpAddr) -> bool {
         let ((net, width), (ip, ip_width)) = (to_bits(self.addr), to_bits(ip.to_canonical()));

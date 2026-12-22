@@ -17,6 +17,9 @@ pub(super) fn track(cx: &Cx) -> PResult<Action> {
         table = Some(cx.arg(2, "<table>")?.text.clone());
         cx.no_more(3)?;
     }
+    if let Err(m) = cx.acls.check_table(table.as_deref()) {
+        return perr(cx.kw_pos, format!("{}: {m}", cx.name));
+    }
     Ok(Action::Track {
         counter,
         table,

@@ -1,12 +1,18 @@
 //! Запись YAML в формате UniProxy из типизированной модели. Все строки в кавычках,
-//! порядок полей фиксирован: вывод детерминирован.
+//! Fixed field order, so the output is deterministic. Default values are not written.
 
+mod health;
+mod listen;
+mod persist;
+mod site_opts;
+
+use crate::routes::Built;
 use crate::time::format_ms;
 use std::fmt::Write;
 use uniproxy_config::model::{
-    Action, Address, Backend, Balance, CheckKind, Compress, CompressAlgo, HashConfig, HashFunction, HashMethod, HeaderRules, HealthCheck,
-    MysqlMode, NamedText, PathMatch, Period, ProxyProtocol, RateKey, RateLimit, Route, RuleText, Site,
-    SiteCache, TcpListener, TcpTimeouts, Timeouts, TlsMode, UserPassword, UserlistDef, ValueMatch,
+    Action, Address, Backend, Balance, Compress, CompressAlgo, HashConfig, HashFunction, HashMethod, HeaderRules,
+    NamedText, PathMatch, Period, ProxyProtocol, RateKey, RateLimit, Route, RuleText, Site, SiteCache, TcpListener, TcpTimeouts,
+    Timeouts, TlsMode, UserPassword, UserlistDef, ValueMatch,
 };
 
 /// Строка YAML в двойных кавычках с экранированием.
@@ -99,19 +105,24 @@ fn value_match(v: &ValueMatch) -> String {
     }
 }
 
+/// Backends of a route. The short form is used only for an address with default settings.
 fn backends(list: &[Backend]) -> String {
     let items: Vec<String> = list
         .iter()
         .map(|b| {
-            if b.weight == 1 && !b.backup && b.max_connections.is_none() && !b.tls && !b.http2 && b.slowstart.is_none() {
+            let plain = b.weight == 1
+                && !b.backup
+                && b.max_connections.is_none()
+                && !b.tls
+                && !b.http2
+                && b.slowstart.is_none()
+                && b.name.is_none()
+                && b.minconn.is_none()
+                && b.cookie.is_none();
+            if plain {
                 quote(&addr(&b.addr))
             } else {
-                let mut s = format!(
-                    "{{addr: {}, weight: {}, backup: {}",
-                    quote(&addr(&b.addr)),
-                    b.weight,
-                    b.backup
-                );
+                let mut s = format!("{{addr: {}, weight: {}, backup: {}", quote(&addr(&b.addr)), b.weight, b.backup);
                 if let Some(m) = b.max_connections {
                     let _ = write!(s, ", max_connections: {m}");
                 }
@@ -124,53 +135,21 @@ fn backends(list: &[Backend]) -> String {
                 if let Some(d) = b.slowstart {
                     let _ = write!(s, ", slowstart: {}", quote(&format_ms(d.as_millis() as u64)));
                 }
+                if let Some(n) = &b.name {
+                    let _ = write!(s, ", name: {}", quote(n));
+                }
+                if let Some(m) = b.minconn {
+                    let _ = write!(s, ", minconn: {m}");
+                }
+                if let Some(c) = &b.cookie {
+                    let _ = write!(s, ", cookie: {}", quote(c));
+                }
                 s.push('}');
                 s
             }
         })
         .collect();
     format!("[{}]", items.join(", "))
-}
-
-fn health(h: &HealthCheck, tcp: bool) -> String {
-    if !h.enabled {
-        return "off".into();
-    }
-    let mut out = String::from("{");
-    match &h.kind {
-        CheckKind::Http => {
-            let _ = write!(out, "path: {}, ", quote(h.path.as_deref().unwrap_or("/")));
-            if h.method != "GET" {
-                let _ = write!(out, "method: {}, ", h.method);
-            }
-        }
-        CheckKind::Tcp if !tcp => out.push_str("type: tcp, "),
-        CheckKind::Mysql { user, mode } => {
-            out.push_str("type: mysql, ");
-            if let Some(user) = user {
-                let _ = write!(out, "user: {}, ", quote(user));
-                if *mode == MysqlMode::Pre41 {
-                    out.push_str("mysql: pre41, ");
-                }
-            }
-        }
-        CheckKind::Pgsql { user } => {
-            let _ = write!(out, "type: pgsql, user: {}, ", quote(user));
-        }
-        CheckKind::Ldap => out.push_str("type: ldap, "),
-        CheckKind::SslHello => out.push_str("type: ssl_hello, "),
-        // The default of a TCP listener; the importer makes no others.
-        CheckKind::Tcp | CheckKind::Redis | CheckKind::Smtp => {}
-    }
-    let _ = write!(
-        out,
-        "every: {}, timeout: {}, rise: {}, fall: {}}}",
-        quote(&format_ms(h.every.as_millis() as u64)),
-        quote(&format_ms(h.timeout.as_millis() as u64)),
-        h.rise,
-        h.fall
-    );
-    out
 }
 
 fn timeouts(t: &Timeouts) -> String {
@@ -241,8 +220,13 @@ fn acl_block(out: &mut String, indent: &str, acls: &[NamedText]) {
         return;
     }
     let _ = writeln!(out, "{indent}acls:");
-    for a in acls {
-        let _ = writeln!(out, "{indent}  {}: {}", quote(&a.name), quote(&a.body.text));
+    // The lines of one ACL are next to each other.
+    for lines in acls.chunk_by(|a, b| a.name == b.name) {
+        let bodies: Vec<String> = lines.iter().map(|a| quote(&a.body.text)).collect();
+        let _ = match bodies.as_slice() {
+            [one] => writeln!(out, "{indent}  {}: {one}", quote(&lines[0].name)),
+            many => writeln!(out, "{indent}  {}: [{}]", quote(&lines[0].name), many.join(", ")),
+        };
     }
 }
 
@@ -343,7 +327,7 @@ fn route(out: &mut String, r: &Route) {
             if p.hash != HashConfig::default() {
                 let _ = writeln!(out, "        hash: {}", hash(&p.hash));
             }
-            let _ = writeln!(out, "        health: {}", health(&p.health, false));
+            let _ = writeln!(out, "        health: {}", health::health(&p.health, false));
             let _ = writeln!(out, "        timeouts: {}", timeouts(&p.timeouts));
             if let Some(t) = backend_tls(&p.backend_tls) {
                 let _ = writeln!(out, "        backend_tls: {t}");
@@ -351,10 +335,22 @@ fn route(out: &mut String, r: &Route) {
             if let Some(h) = headers(&r.headers) {
                 let _ = writeln!(out, "        headers: {h}");
             }
+            persist::route_lines(out, "        ", p);
         }
     }
     rule_list(out, "        ", "http_request", &r.http_request);
     rule_list(out, "        ", "http_response", &r.http_response);
+    rule_list(out, "        ", "http_after_response", &r.http_after_response);
+}
+
+/// One entry of an `http_errors` section: a file path, or a redirect `{loc, code}`.
+fn error_line(e: &uniproxy_config::model::ErrorEntry) -> String {
+    match &e.action {
+        uniproxy_config::model::ErrorAction::File(p) => format!("{}: {}", quote(&e.code.to_string()), quote(&p.display().to_string())),
+        uniproxy_config::model::ErrorAction::Loc { url, code } => {
+            format!("{}: {{loc: {}, code: {code}}}", quote(&e.code.to_string()), quote(url))
+        }
+    }
 }
 
 /// Блок сайта, как он выглядит в YAML.
@@ -394,6 +390,7 @@ fn site(out: &mut String, s: &Site) {
     acl_block(out, "    ", &s.acls);
     rule_list(out, "    ", "http_request", &s.http_request);
     rule_list(out, "    ", "http_response", &s.http_response);
+    rule_list(out, "    ", "http_after_response", &s.http_after_response);
     if let Some(c) = &s.compress {
         let _ = writeln!(out, "    compress: {}", compress(c));
     }
@@ -403,6 +400,7 @@ fn site(out: &mut String, s: &Site) {
     if s.tarpit != Timeouts::DEFAULT_TARPIT {
         let _ = writeln!(out, "    timeouts: {{tarpit: {}}}", quote(&format_ms(s.tarpit.as_millis() as u64)));
     }
+    site_opts::site_lines(out, "    ", s);
     let _ = writeln!(out, "    routes:");
     for r in &s.routes {
         route(out, r);
@@ -410,10 +408,10 @@ fn site(out: &mut String, s: &Site) {
 }
 
 fn tcp(out: &mut String, l: &TcpListener) {
-    let _ = writeln!(out, "  - listen: {}", quote(&addr(&l.listen)));
+    let _ = writeln!(out, "  - listen: {}", listen::tcp_listen(&l.listen, &l.listen_opts));
     let _ = writeln!(out, "    to: {}", backends(&l.backends));
     let _ = writeln!(out, "    balance: {}", quote(&balance(&l.balance)));
-    let _ = writeln!(out, "    health: {}", health(&l.health, true));
+    let _ = writeln!(out, "    health: {}", health::health(&l.health, true));
     let t: &TcpTimeouts = &l.timeouts;
     let _ = writeln!(
         out,
@@ -439,37 +437,43 @@ fn tcp(out: &mut String, l: &TcpListener) {
 }
 
 /// Полный YAML без шапки. Шапку с предупреждениями добавляет вызывающий код.
-pub fn render(
-    http: &Option<Address>,
-    https: &Option<Address>,
-    sites: &[Site],
-    tcps: &[TcpListener],
-    userlists: &[UserlistDef],
-) -> String {
-    let web = |a: &Option<Address>| a.as_ref().map_or_else(|| "off".to_string(), |a| quote(&addr(a)));
+pub fn render(built: &Built) -> String {
     let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "listen: {{http: {}, https: {}}}",
-        web(http),
-        web(https)
-    );
-    if !sites.is_empty() {
+    out.push_str(&listen::listen(&built.http, &built.https, &built.http_opts, &built.https_opts));
+    if let Some(t) = listen::tls(built.tls_min) {
+        out.push_str(&t);
+    }
+    if let Some(l) = listen::limits(built.max_connections, built.header_timeout) {
+        out.push_str(&l);
+    }
+    if let Some(l) = listen::log(&built.log) {
+        out.push_str(&l);
+    }
+    if !built.sites.is_empty() {
         let _ = writeln!(out, "sites:");
-        for s in sites {
+        for s in &built.sites {
             site(&mut out, s);
         }
     }
-    if !tcps.is_empty() {
+    if !built.tcp.is_empty() {
         let _ = writeln!(out, "tcp:");
-        for l in tcps {
+        for l in &built.tcp {
             tcp(&mut out, l);
         }
     }
-    if !userlists.is_empty() {
+    if !built.userlists.is_empty() {
         let _ = writeln!(out, "userlists:");
-        for l in userlists {
+        for l in &built.userlists {
             userlist(&mut out, l);
+        }
+    }
+    if !built.http_errors.is_empty() {
+        let _ = writeln!(out, "http_errors:");
+        for e in &built.http_errors {
+            let _ = writeln!(out, "  {}:", quote(&e.name));
+            for entry in &e.entries {
+                let _ = writeln!(out, "    {}", error_line(entry));
+            }
         }
     }
     out

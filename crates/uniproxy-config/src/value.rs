@@ -351,13 +351,18 @@ pub fn parse_address(s: &str) -> Result<Address, ValueError> {
     if let Ok(v4) = host.parse::<Ipv4Addr>() {
         return Ok(Address::Ip(SocketAddr::new(IpAddr::V4(v4), port)));
     }
-    if is_host_name(host) {
+    if is_server_name(host) {
         return Ok(Address::Name {
             host: host.to_ascii_lowercase(),
             port,
         });
     }
     Err(format_error())
+}
+
+/// Имя сервера: как имя хоста, но и с подчёркиванием, как у служб Docker Compose (`my_app`).
+pub(crate) fn is_server_name(host: &str) -> bool {
+    is_host_name(&host.replace('_', "x"))
 }
 
 /// Имя хоста: метки из букв, цифр и дефиса, без дефиса в начале и конце метки.

@@ -1,5 +1,6 @@
 //! Директивы `server` и `default-server`: адреса серверов и их параметры.
 
+use super::server_more::{self, ServerMore};
 use super::{wrong_section, Ctx, Proxy};
 use crate::lexer::Word;
 use crate::sections::{Directive, Kind};
@@ -33,6 +34,8 @@ pub struct ServerParams {
     pub ca_file: Option<String>,
     /// `sni str(<имя>)` — только постоянное имя.
     pub sni: Option<String>,
+    /// Server parameters for checks, the pool and cookies (see server_more).
+    pub more: ServerMore,
 }
 
 #[derive(Debug, Clone)]
@@ -137,6 +140,9 @@ fn server_params(params: &mut ServerParams, args: &[Word], line: usize, cx: &mut
     while i < args.len() {
         let opt = args[i].text.as_str();
         i += 1;
+        if server_more::param(&mut params.more, opt, args, &mut i, line, cx) {
+            continue;
+        }
         match opt {
             "check" => params.check = Some(true),
             "no-check" => params.check = Some(false),
@@ -168,8 +174,7 @@ fn server_params(params: &mut ServerParams, args: &[Word], line: usize, cx: &mut
                 Some(Ok(ms)) => params.slowstart = Some(ms),
                 _ => cx.diags.error(line, "server: slowstart: неверное время"),
             },
-            "fastinter" | "downinter" | "minconn" | "id" | "on-marked-down"
-            | "on-marked-up" | "init-state" | "agent-port" => {
+            "id" | "on-marked-down" | "on-marked-up" => {
                 i += 1;
                 cx.diags
                     .warn(line, format!("server: параметр \"{opt}\" не переносится"));
@@ -183,27 +188,15 @@ fn server_params(params: &mut ServerParams, args: &[Word], line: usize, cx: &mut
                 let list = next_value(args, &mut i).unwrap_or_default();
                 params.http2 = Some(list.split(',').any(|p| p == "h2"));
             }
-            "ssl" | "no-ssl" | "check-ssl" | "verify" | "ca-file" | "sni" | "crt" | "check-sni" | "ciphers" | "send-proxy-v2-ssl" | "send-proxy-v2-ssl-cn" => {
+            "ssl" | "no-ssl" | "check-ssl" | "verify" | "ca-file" | "sni" | "crt" | "ciphers" | "send-proxy-v2-ssl" | "send-proxy-v2-ssl-cn" => {
                 server_tls(params, opt, args, &mut i, line, cx)
             }
-            "cookie" | "track" | "resolvers" | "init-addr" | "source" | "redir" | "addr"
-            | "check-port" | "check-proto" | "check-alpn" | "agent-check" | "observe" | "error-limit" | "socks4" => {
+            "track" | "resolvers" | "init-addr" | "source" | "redir" | "addr" | "check-port" | "check-proto"
+            | "check-alpn" | "socks4" => {
                 if matches!(
                     opt,
-                    "cookie"
-                        | "track"
-                        | "resolvers"
-                        | "init-addr"
-                        | "redir"
-                        | "source"
-                        | "addr"
-                        | "check-port"
-                        | "check-proto"
-                        | "check-alpn"
-                        | "agent-check"
-                        | "observe"
-                        | "error-limit"
-                        | "socks4"
+                    "track" | "resolvers" | "init-addr" | "redir" | "source" | "addr" | "check-port" | "check-proto"
+                        | "check-alpn" | "socks4"
                 ) {
                     i += 1;
                 }
@@ -282,7 +275,7 @@ fn server_tls(params: &mut ServerParams, opt: &str, args: &[Word], i: &mut usize
                 None => cx.diags.error(line, format!("server: sni \"{v}\" не переносится: только sni str(<имя>); имя из адреса используется и так")),
             }
         }
-        "crt" | "check-sni" | "ciphers" => {
+        "crt" | "ciphers" => {
             let _ = next_value(args, i);
             cx.diags.error(
                 line,

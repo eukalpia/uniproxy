@@ -34,22 +34,25 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 ## Политика: предупреждение или ошибка
 
 - **Ошибка** — директива меняет безопасность или маршрутизацию, и её молчаливое отбрасывание
-  открыло бы доступ или отправило бы запросы не туда. Примеры: `timeout http-request` (защита от
-  медленных заголовков), `ssl`/`verify` у сервера (запрос ушёл бы без TLS), `cookie` (привязка
-  клиентов), `compression algo raw-deflate` (нет такого алгоритма в UniProxy), `cache-use` с
-  условием (кеш сайта не выбирает запросы), правило, которое UniProxy не принимает.
+  открыло бы доступ или отправило бы запросы не туда. Примеры: `verify` без `ca-file`,
+  `cookie ... postonly` (меняет, когда ставится привязка), `compression algo raw-deflate` (нет такого
+  алгоритма в UniProxy), `cache-use` с условием (кеш сайта не выбирает запросы), правило, которое
+  UniProxy не принимает.
 - **Правило, которое UniProxy не принимает, — ошибка** с номером строки `haproxy.cfg`: неизвестное
   действие, выборка или ACL, правило на несуществующий ACL, `unless` в `use_backend`. Такое правило
   не переносится молча.
 - **Предупреждение** — директива не переносится, но её отсутствие не открывает доступ и не
-  меняет маршрутизацию. Примеры: `log`, `daemon`, `option dontlognull`, `timeout client` в
-  HTTP-фронтенде, `compression offload`. Также предупреждения выдаются для приближённых переносов
+  меняет маршрутизацию. Примеры: `log` в секции (журнал один на процесс), `daemon`,
+  `timeout client` в HTTP-фронтенде, `compression offload`, `retry-on junk-response` (принимается,
+  но такой отказ не повторяется). Также предупреждения выдаются для приближённых переносов
   (см. ниже).
 - **Неизвестная директива — ошибка.** Импортёр не знает, меняет она поведение или нет, поэтому
   выбирает безопасный путь. Список известных безвредных директив явный: `IGNORED_PROXY` и
   `global_directive` в `crates/uniproxy-import/src`.
 
-Все ошибки собираются за один проход, в порядке строк.
+Все ошибки собираются за один проход, в порядке строк. Ошибка в секции, которая не прошла
+проверку (например, в фронтенде с неверным `bind`), может скрыть ошибки в бэкенде, который
+использует её маршрут: такие бэкенды не разбираются дальше.
 
 ## Соответствие HAProxy → UniProxy
 
@@ -63,8 +66,10 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `mode http` / `mode tcp` | режим фронтенда; без `mode` — `tcp` (как в HAProxy) | режимы фронтенда и бэкенда должны совпадать |
 | `bind :80`, `bind IP:PORT` | `listen.http` (единственный адрес) | несколько разных HTTP-адресов — ошибка |
 | `bind :443 ssl crt FILE` | `listen.https` и `tls: {cert: FILE, key: FILE}` у сайтов | предупреждение: PEM с ключом должен приниматься UniProxy |
-| `bind ... accept-proxy` | `tcp.accept_proxy: true` | в HTTP-фронтенде — ошибка |
-| `bind ... verify/ca-file/crt-list` | — | ошибка: клиентские сертификаты не переносятся |
+| `bind ... backlog N`, `defer-accept`, `tfo`, `mss N`, `interface X`, `v4v6`, `v6only`, `transparent`, `tcp-ut T` | `listen.http` / `listen.https` (объектная форма) или `listen` TCP-листенера | сокетные параметры; у HTTP-`bind` одного вида все должны совпадать, иначе ошибка |
+| `bind ... accept-proxy` | `listen.http.proxy_protocol` / `listen.https` или `tcp.accept_proxy: true` | |
+| `bind ... ssl-min-ver TLSv1.2 / TLSv1.3` | `tls: {min_version}` | у всех TLS-`bind` одно значение; `TLSv1.0`, `TLSv1.1`, `SSLv3` — ошибка (UniProxy не принимает TLS ниже 1.2) |
+| `bind ... verify required\|optional ca-file FILE` | `client_auth: {ca, verify}` сайта | на фронтенд один набор; `verify` без `ca-file` — ошибка; `crl-file`, `crt-list` — ошибка |
 | `acl h hdr(host) -i a.com` | сайт `a.com` | имя переносится в нижний регистр |
 | `acl h hdr_dom(host) -i a.com` | сайты `a.com` и `*.a.com` | приближение, предупреждение |
 | `acl h hdr_end(host) -i .a.com` | сайт `*.a.com` | только с ведущей точкой |
@@ -72,7 +77,7 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `acl p path_beg /x/` | `path: /x/*` | приближение: граница сегмента, см. ниже |
 | `acl m method GET POST` | `methods: [GET, POST]` | |
 | `acl k hdr(name) value` | `header: {name: value}` | точное значение; `-m found` даёт `*` |
-| `acl ... || ...` в `use_backend` | несколько маршрутов | |
+| `acl ... \|\| ...` в `use_backend` | несколько маршрутов | |
 | `use_backend B if COND` | маршрут на `B` в порядке объявления | первое совпадение побеждает |
 | `default_backend B` | последний маршрут каждого сайта и сайт `"*"` для остальных хостов | с лимитом частоты сайт `"*"` не создаётся: лимит в HAProxy один на все хосты, предупреждение |
 | фронтенды HTTP и HTTPS с одинаковыми правилами | один сайт на обоих портах | если правила различаются — ошибка |
@@ -82,25 +87,65 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `http-request set-header NAME VALUE` (без условия, без `%`) | `headers.set` на маршрутах | `X-Forwarded-*` — предупреждение |
 | `http-request del-header NAME` (без условия) | `headers.remove` | |
 | `http-request` и `http-response` с условием, `%`-выражениями, `deny`, `auth`, `return`, `replace-*` и др. | `http_request` / `http_response` | текст без ключевого слова, как в haproxy.cfg; см. «ACL и правила» |
+| `http-after-response ...` | `http_after_response` сайта (фронтенд) или маршрута (бэкенд) | как есть, после всех `http-response`; ACL как у остальных правил |
 | `balance roundrobin` / `leastconn` / `first` / `source` / `random` / `uri` / `hdr(X)` | `balance` | `round-robin`, `least-conn`, `first`, `source`, `random`, `uri`, `header:x`; у `uri` и `hdr` в TCP — ошибка |
 | `server NAME ADDR:PORT [weight W] [backup]` | `to` с `weight` и `backup` | вес 0 — ошибка; `disabled` — пропуск с предупреждением |
 | `server ... check` и `inter`, `fall`, `rise` | `health` | проверки общие для бэкенда: все серверы должны совпадать |
+| `server ... fastinter`, `downinter`, `init-state`, `check-sni` | `health.fastinter`, `downinter`, `init_state`, `sni` | общие для бэкенда; без `check` не действуют (предупреждение) |
+| `server ... agent-check`, `agent-port`, `agent-inter`, `agent-send` | `health.agent: {port, inter, send}` | общие для бэкенда; `agent-check` без `agent-port` — ошибка |
+| `server ... observe`, `error-limit`, `on-error` | `health.observe`, `error_limit`, `on_error` | общие для бэкенда; без `check` — ошибка |
+| `server ... pool-max-conn`, `pool-purge-delay` | `pool_max_conn`, `pool_purge_delay` маршрута | общие для бэкенда; в TCP — предупреждение (пула нет) |
+| `server ... minconn N` с `option fullconn` | `to[].minconn` | без `fullconn` или без `maxconn` не действует (предупреждение) |
+| `server ... cookie V` | `to[].cookie` | значение persistence-cookie сервера |
 | `server ... proto h2`, `server ... ssl alpn h2,http/1.1` | `to` с `http2: true` | `proto fcgi` — ошибка |
+| `server ... ssl`, `verify`, `ca-file`, `sni` | `to` с `tls: true`, `backend_tls` маршрута | TLS к бэкенду; `verify`, `ca-file`, `sni str(имя)` и `check-sni` общие для бэкенда |
+| `cookie NAME [insert\|rewrite\|prefix] [флаги] [domain D] [maxidle T] [maxlife T] [dynamic]` | `cookie` маршрута | `indirect`, `nocache`, `httponly`, `secure`, `preserve`; `postonly`, `attr` — ошибка; без `insert`, `rewrite` и `prefix` — `rewrite` с предупреждением |
+| `dynamic-cookie-key K` | `cookie.dynamic_cookie_key` | нужен `dynamic` в `cookie` |
+| `option persist` | `persist: true` | |
+| `force-persist if\|unless УСЛОВИЕ` / `ignore-persist if\|unless УСЛОВИЕ` | `force_persist` / `ignore_persist` | условие целиком, как в haproxy.cfg |
+| `use-server NAME [if\|unless УСЛОВИЕ]` | `use_server` маршрута и `name:` сервера | `name:` ставится только тем серверам, на которые ссылаются |
+| `retries N` | `retries` маршрута | 0..10, по умолчанию 3 |
+| `retry-on КЛЮЧ...` | `retry_on` | `conn-failure`, `empty-response`, `response-timeout`, `all-retryable-errors`, `none`, коды 401–504 из списка; `junk-response`, `0rtt-rejected` — предупреждение |
+| `option redispatch [N]` / `no option redispatch` | `redispatch` | без `N` — `-1` (последний повтор), как в HAProxy |
+| `option allbackups`, `option prefer-last-server` | `allbackups`, `prefer_last_server` | в TCP `allbackups` — ошибка, `prefer-last-server` — предупреждение |
+| `fullconn N` | `fullconn` маршрута | |
+| `timeout connect` | `timeouts.connect` | |
+| `timeout queue`, `timeout tarpit`, `timeout tunnel`, `timeout http-keep-alive` | `timeouts.queue`, `tarpit`, `tunnel`, `idle` | |
+| `timeout http-request T` | `limits.header_timeout` | один на процесс: у фронтендов с разными значениями берётся меньшее, с предупреждением |
+| `timeout server` | `timeouts.request` | приближение, предупреждение |
+| `timeout client` / `timeout server` в TCP | `timeouts.idle` (меньшее из двух) | приближение, предупреждение |
+| `maxconn N` в TCP-фронтенде | `max_connections` | диапазон 1..10 000 000 |
+| `maxconn N` в `global` | `limits.max_connections` | диапазон 1..10 000 000 |
+| `log <цель>` в `global` | `log.targets` и `log.access: off` | цели, в порядке объявления; `ring@` — ошибка; `log` в секции — предупреждение |
+| `log-tag T` | `log.tag` | буквы, цифры, `_`, `.`, `-`; до 32 знаков |
+| `log-format F` | `log.format` | строка в синтаксисе HAProxy; при разных форматах берётся первый, с предупреждением |
+| `option httplog [clf]`, `option httpslog` | `log.format: httplog / clf / httpslog` | формат на процесс |
+| `option dontlognull` | — | соединения без запроса и так не журналируются |
+| `option dontlog-normal` | `options.dontlog_normal` | |
+| `option originalto` | `options.originalto` | `except`/`header` — ошибка |
+| `option forwarded [параметры]` | `options.forwarded` | без параметров — `proto` и `for`; `*-expr` — ошибка |
+| `option forwardfor` | — | UniProxy всегда добавляет `X-Forwarded-For`: предупреждение |
+| `option httpclose`, `option http-server-close`, `option http-keep-alive` | `options.connection` | на сайт; разные режим во фронтенде и бэкендах — ошибка |
+| `http-send-name-header N` | `options.send_name_header` | |
+| `http-restrict-req-hdr-names preserve\|delete\|reject` | `options.restrict_req_hdr_names` | |
+| `capture request\|response header N len L` | `captures` сайта | до 16 на направление, `len` 1..4096; `declare capture`, `capture EXPR id N` — ошибка |
+| `unique-id-format F`, `unique-id-header H` | `unique_id: {format, header}` | только во фронтенде; без формата заголовок не действует (предупреждение) |
+| `errorfile КОД ФАЙЛ`, `errorloc КОД URL`, `errorloc303 КОД URL` | `errors` сайта | во фронтенде; `errorloc` — 302 |
+| `errorfiles ИМЯ` и `http-errors ИМЯ` (секция) | `errorfiles: ИМЯ` сайта и `http_errors` | секция `http-errors` может содержать только `errorfile` и `errorloc*` |
+| `http-check disable-on-404` | `health.disable_on_404` | |
+| `http-check send meth M uri U hdr N V` | `health.method`, `path`, `host`, `headers` | `ver` — предупреждение; `body` — ошибка |
+| `http-check expect [!] status\|rstatus\|string\|rstring\|header` | `health.expect` | `min-recv` — ошибка |
+| `option redis-check`, `option smtpchk` (`HELO localhost` или без аргументов) | `health.type: redis` / `smtp` | |
+| `option log-health-checks` | `health.log_checks` | |
+| `tcp-check connect`, `send`, `send-binary`, `expect string\|rstring\|binary` | `health.tcp` (шаги) | нужен `option tcp-check`; без него шаги не переносятся (предупреждение) |
 | `option httpchk [МЕТОД] /p` / `http-check send meth GET uri /p` | `health.path`, `health.method` | без метода — `OPTIONS`, как в HAProxy |
 | `check` без `option httpchk`, `option tcp-check` | `health.type: tcp` | проверка — само соединение |
 | `option mysql-check`, `pgsql-check`, `ldap-check`, `ssl-hello-chk` | `health.type`, `user`, `mysql` | |
 | `hash-type`, `hash-balance-factor` | `hash` | без `hash-type` остаётся наш `rendezvous`: ключи попадут не на те же серверы, что у HAProxy, но при отказе сервера переедут только его ключи |
-| `timeout connect` | `timeouts.connect` | |
-| `timeout server` | `timeouts.request` | приближение, предупреждение |
-| `timeout http-keep-alive` | `timeouts.idle` | |
-| `timeout client` / `timeout server` в TCP | `timeouts.idle` (меньшее из двух) | приближение, предупреждение |
-| `maxconn N` в TCP-фронтенде | `max_connections` | диапазон 1..10 000 000 |
-| `retries N` в TCP-бэкенде | `retries` | диапазон 0..10 |
-| `server ... send-proxy` / `send-proxy-v2` | `tcp.send_proxy: v1` / `v2` | все серверы бэкенда должны совпадать |
 | `stick-table type ip store http_req_rate(10s)` + `http-request track-sc0 src` + `http-request deny if { sc_http_req_rate(0) gt N }` | `rate_limit: "R/s per ip"` | только для фронтенда с одним сайтом |
 | `hdr(X)` в `track-sc0` с `type string` | `rate_limit: "R/s per header:x"` | |
 | `use_backend %[req.hdr(host),lower,map(FILE)]` | маршрут по записям файла | `map_dom` — приближение; значение по умолчанию не переносится |
-| `tcp-request connection|session|content|inspect-delay` во фронтенде `mode tcp` | `tcp.tcp_request` | как есть; `acl`, на которые они ссылаются, — в `tcp.acls` |
+| `tcp-request connection\|session\|content\|inspect-delay` во фронтенде `mode tcp` | `tcp.tcp_request` | как есть; `acl`, на которые они ссылаются, — в `tcp.acls` |
 | `userlist NAME` с `user` и `group` | `userlists` | см. «Списки пользователей» |
 | `compression algo`, `compression type` | `compress` сайта | см. «Сжатие» |
 | `cache NAME` и `http-request cache-use NAME` / `http-response cache-store NAME` | `cache` сайта | см. «Кеш» |
@@ -116,23 +161,25 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 Правило `deny` переводится в лимит частоты, только если его условие — `sc_http_req_rate` с `gt`
 или `ge` (напрямую или через ACL). Любой другой `deny` переносится как правило `http_request`.
 
-## ACL и правила (`acls`, `http_request`, `http_response`, `tcp.acls`, `tcp.tcp_request`)
+## ACL и правила (`acls`, `http_request`, `http_response`, `http_after_response`, `tcp.acls`, `tcp.tcp_request`)
 
 Правила переносятся **как есть**: текст после ключевого слова (`http-request`, `http-response`,
-`tcp-request`) берётся из `haproxy.cfg` без изменений, включая кавычки. Экранирование в YAML
-делает сам импортёр; проверка — `uniproxy_config::from_yaml` и парсеры правил UniProxy.
+`http-after-response`, `tcp-request`) берётся из `haproxy.cfg` без изменений, включая кавычки.
+Экранирование в YAML делает сам импортёр; проверка — `uniproxy_config::from_yaml` и парсеры правил
+UniProxy.
 
-- **Где правило попадает.** Правило фронтенда (`http-request`, `http-response`) становится
-  правилом сайта, в порядке объявления. Правило бэкенда становится правилом каждого маршрута,
-  который ведёт на этот бэкенд. Порядок UniProxy: сначала правила сайта, затем маршрута для
-  запроса; сначала маршрута, затем сайта для ответа. Это совпадает с порядком HAProxy.
+- **Где правило попадает.** Правило фронтенда (`http-request`, `http-response`,
+  `http-after-response`) становится правилом сайта, в порядке объявления. Правило бэкенда становится
+  правилом каждого маршрута, который ведёт на этот бэкенд. Порядок UniProxy: сначала правила сайта,
+  затем маршрута для запроса; сначала маршрута, затем сайта для ответа. Это совпадает с порядком
+  HAProxy.
 - **ACL.** `acl NAME КРИТЕРИЙ` попадает в `acls` сайта, если на `NAME` ссылается перенесённое
   правило. Фронтенд отдаёт свои ACL всем сайтам, бэкенд — сайтам своих маршрутов. Если правило
   бэкенда ссылается на ACL фронтенда, определение копируется на сайт (это не поведение HAProxy:
   там ACL живёт в своей секции, но UniProxy держит ACL сайта общими для его маршрутов).
-  Одно имя — одно условие: если два источника дают разные тела с одним именем, это ошибка.
-  Несколько строк `acl NAME` с одним именем дают в HAProxy OR, а в UniProxy не выражаются: ошибка,
-  если на ACL ссылается правило.
+  Несколько строк `acl NAME` в одной секции становятся списком условий: подходит любое. Если же
+  две секции сайта дают одному имени разный смысл, это ошибка. ACL, на которые ссылаются `force-persist`, `ignore-persist` и
+  `use-server`, попадают в `acls` так же.
 - **Нативные правила не дублируются.** `redirect location` с абсолютным адресом становится
   маршрутом (`redirect`), `set-header` / `del-header` без условия и без `%` — заголовками маршрута,
   `deny` по счётчику — лимитом частоты. В `http_request` они не попадают.
@@ -199,8 +246,13 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
    Фронтенд с несколькими хостами и лимитом — ошибка.
 2. **Один сертификат на фронтенд.** `crt` объединённого PEM-файла переносится как
    `cert` и `key` с одним путём: нужно подтвердить, что UniProxy такой файл принимает.
-3. **Нет клиентских сертификатов и TLS к бэкенду.** Нужны для части конфигов HAProxy.
-4. **Кеш сайта без выбора запросов.** Кешируются все GET и HEAD сайта (см. «Кеш»).
+3. **Кеш сайта без выбора запросов.** Кешируются все GET и HEAD сайта (см. «Кеш»).
+4. **Журнал один на процесс.** `log`, `log-format`, `log-tag` и `option httplog` из разных секций
+   сводятся в одно значение: берётся первое, о других — предупреждение. Цели `log` берутся только из `global`.
+5. **Страницы ошибок и клиентские сертификаты на сайт.** `errorfile`, `errorfiles` и `verify`
+   относятся к фронтенду; в бэкенде — ошибка.
+6. **Сокет HTTP на процесс.** Параметры сокета `listen.http` и `listen.https` общие для всех
+   `bind` одного вида; разные значения — ошибка.
 
 ## Приближения (с предупреждением)
 
@@ -212,25 +264,31 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 - Лимит частоты округляется вниз, если точного значения нет.
 - Хост в `acl` без `-i` переносится в нижний регистр, с предупреждением.
 - Сжатие и кеш задаются на сайт, а не на бэкенд: лишние маршруты сайта получают то же поведение.
+- `option httplog` и `log-format` задают формат журнала на весь процесс, а не на секцию.
+- `option forwardfor` — UniProxy всегда добавляет `X-Forwarded-For` и перезаписывает присланный
+  клиентом заголовок; `if-none`, `except` и `header` HAProxy не переносятся.
 
 ## Что не переносится и почему
 
 | Директива | Причина |
 |---|---|
-| `timeout http-request` | нет таймаута на чтение заголовков; защита от медленных запросов была бы потеряна |
-| `cookie`, `stick`, `persist`, `dispatch`, `use-server` | привязка клиентов к серверам не поддержана |
-| `server ... ssl`, `verify`, `sni`, `ca-file` | TLS к бэкенду не поддержан: запрос ушёл бы без шифрования |
-| `bind ... verify`, `ca-file`, `crl-file`, `crt-list` | клиентские сертификаты не переносятся в этой версии импортёра |
+| `stick`, `dispatch` | привязка клиента к серверу правилами (`stick-table` без `track-sc` переносится для лимита частоты) |
+| `use_backend ... if` в TCP | в TCP-потоке нет признаков для выбора бэкенда |
 | `unless` в `use_backend` | нативный маршрут не умеет «кроме»; `unless` в правилах `http_request` переносится как есть, если UniProxy его принимает |
 | `tcp-request` в backend или в HTTP-фронтенде | правила приёма соединения задаются в TCP-листенере |
-| `tcp-response`, `http-after-response` | не поддержаны |
-| `use_backend ... if` в TCP | в TCP-потоке нет признаков для выбора бэкенда |
+| `tcp-response` | не поддержаны |
+| `http-error` | подмена тела ответа не поддержана (`errorfile` переносится) |
+| `declare capture`, `capture EXPR id N` | правило заполнения слота захвата в UniProxy нет |
+| `cookie ... postonly`, `cookie ... attr` | в UniProxy нет таких атрибутов |
+| `bind ... crl-file`, `crt-list` | отзыв сертификатов и список сертификатов с фильтрами по имени (crt-list) не поддержаны |
+| `server-template`, `appsession` | динамические серверы и привязка сессий по заголовкам не поддержаны |
 | `lua-load`, `spoe`, `filter`, `external-check` | выполнение кода и внешние фильтры |
 | `default-path`, `crt-base`, `setenv` | меняют пути или окружение, результат нельзя проверить здесь |
 | `.if`, `.endif`, `.notice` | препроцессор: результат зависит от окружения |
 | `peers`, `resolvers`, `mailers`, `ring`, `acme`, `log-profile` и др. секции | не поддержаны |
-| `source`, `monitor-uri`, `errorloc`, `errorfile` | подмена ответов и исходящие адреса |
+| `source` (в HTTP-бэкенде), `monitor-uri`, `monitor` | исходящий адрес HTTP-бэкенда и ответ на мониторинг не переносятся |
 | `stats` и административный сокет | панели и сокеты UniProxy не переносит (предупреждение) |
+| `option tcplog`, `option srvtcpka`, `clitcpka-*` | TCP-журнал и keep-alive сторон не переносятся (предупреждение) |
 
 ## Тесты
 
@@ -246,6 +304,15 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 - `userlist.rs` — `userlist` → `userlists`, группы, открытые пароли, ссылки `http_auth`;
 - `compress_cache.rs` — `compression` → `compress`, `cache` → `cache`, `cache-use` / `cache-store`;
 - `tcp_rules.rs` — `tcp-request` и ACL TCP-фронтенда → `tcp.tcp_request` и `tcp.acls`;
+- `persistence.rs` — `cookie`, `persist`, `force/ignore-persist`, `use-server`, `retry-on`,
+  `redispatch`, `fullconn`/`minconn`, пул серверов;
+- `health_more.rs` — параметры серверов для проверок, агент, `observe`, `http-check`, `tcp-check`,
+  `redis-check`, `smtpchk`;
+- `logging.rs` — `log`, `log-tag`, `maxconn` в `global`; `log-format`, `option httplog|httpslog`;
+- `listen.rs` — сокетные параметры `bind`, `accept-proxy`, `ssl-min-ver`, `verify`/`ca-file`;
+- `site_opts.rs` — режим соединения, `forwarded`, захваты, `unique-id`, `http-after-response`,
+  `errorfile`/`errorloc`, `timeout http-request`;
+- `errorpages.rs` — секции `http-errors`, `errorfiles`;
 - `roundtrip.rs` — враждебные строки правил (кавычки, обратный слеш, `#`, `{}`, `%[...]`, юникод)
   переживают YAML и совпадают побайтно;
 - `errors.rs` — ошибки и предупреждения с номерами строк;

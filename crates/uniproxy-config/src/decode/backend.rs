@@ -4,13 +4,16 @@ use std::path::PathBuf;
 
 use crate::error::{Diags, Pos, first_at};
 use crate::model::*;
-use crate::syntax::{Kind, Node};
-use crate::value;
+use crate::syntax::{Entry, Kind, Node};
+use crate::value::{self, ValueError};
 
 use super::cookie::server_cookie;
-use super::util::{bool_value, fields, get, null_error, plain_typed, report, required, text, typed};
+use super::util::{bool_value, fields, get, null_error, parse_count, plain_typed, report, required, text, typed};
 
-const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn"];
+const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas"];
+
+/// Places for the servers of an SRV name, unless `replicas` says otherwise.
+const SRV_SERVERS: u16 = 10;
 
 const BACKEND_TLS_KEYS: &[&str] = &["verify", "ca", "sni"];
 
@@ -90,9 +93,10 @@ fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
     match &node.kind {
         Kind::Scalar { text, .. } => {
             let Scheme { tls, http2, rest } = Scheme::of(text);
-            let addr = backend_addr(d, node, &rest)?;
+            let (addr, srv) = backend_addr(d, node, &rest)?;
+            let replicas = if srv { Replicas::Records(SRV_SERVERS) } else { Replicas::One };
             Some((
-                Backend { tls, http2, ..Backend::new(addr) },
+                Backend { tls, http2, replicas, ..Backend::new(addr) },
                 text.clone(),
             ))
         }
@@ -145,9 +149,22 @@ fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
                 Some(e) => server_cookie(d, &e.value).map(Some),
                 None => Some(None),
             };
+            let count = match get(entries, "replicas") {
+                Some(e) => plain_typed(d, &e.value, "ожидалось целое число", parse_replicas).map(Some),
+                None => Some(None),
+            };
+            let (addr, srv) = addr?;
+            let replicas = match (count?, srv) {
+                (n, true) => Replicas::Records(n.unwrap_or(SRV_SERVERS)),
+                (None, false) => Replicas::One,
+                (Some(n), false) => Replicas::Addresses(n),
+            };
+            if replicas != Replicas::One && !check_replicas(d, entries, &addr, node.pos) {
+                return None;
+            }
             Some((
                 Backend {
-                    addr: addr?,
+                    addr,
                     weight: weight?,
                     backup: backup?,
                     max_connections: max_connections?,
@@ -157,6 +174,7 @@ fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
                     cookie: cookie?,
                     name: name_of?,
                     minconn: minconn?,
+                    replicas,
                 },
                 addr_text,
             ))
@@ -202,11 +220,43 @@ impl Scheme {
     }
 }
 
-fn backend_addr(d: &mut Diags, node: &Node, t: &str) -> Option<Address> {
+/// `replicas`: from 1 to 1000.
+fn parse_replicas(s: &str) -> Result<u16, ValueError> {
+    match parse_count(s)? {
+        n @ 1..=1000 => Ok(n as u16),
+        n => Err(ValueError { message: format!("replicas {n} вне диапазона 1..1000"), hint: None }),
+    }
+}
+
+/// What cannot be said of several servers at once.
+fn check_replicas(d: &mut Diags, entries: &[Entry], addr: &Address, pos: Pos) -> bool {
+    if !matches!(addr, Address::Name { .. }) {
+        d.err(pos, "replicas имеет смысл только с именем: у IP-адреса один сервер", None);
+        return false;
+    }
+    for key in ["name", "cookie"] {
+        if let Some(e) = get(entries, key) {
+            d.err(e.value.pos, format!("{key} называет один сервер, а здесь их может быть несколько"), None);
+            return false;
+        }
+    }
+    true
+}
+
+/// An address, and whether it is an SRV name: `_http._tcp.app.consul`, without a port.
+fn backend_addr(d: &mut Diags, node: &Node, t: &str) -> Option<(Address, bool)> {
+    let name = t.rsplit_once(':').map_or(t, |(name, _)| name);
+    if name.starts_with('_') && name.contains("._") {
+        if !value::is_server_name(name) {
+            d.err(node.pos, format!("неверное имя SRV \"{name}\""), Some("например _http._tcp.app.consul".into()));
+            return None;
+        }
+        return Some((Address::Name { host: name.to_ascii_lowercase(), port: 0 }, true));
+    }
     let addr = report(d, node.pos, value::parse_address(t))?;
     if let Address::Any { .. } = addr {
         d.err(node.pos, "для бэкенда нужен хост: host:port", None);
         return None;
     }
-    Some(addr)
+    Some((addr, false))
 }

@@ -1,7 +1,7 @@
 //! Compiling the configuration into an [`HttpService`]. Every error in rules, ACLs, tables and
 //! pages is collected, so that one run reports them all.
 
-use uniproxy_config::model::{Proxy, Site};
+use uniproxy_config::model::{Backend, Proxy, Site};
 use uniproxy_core::lb::{Addrs, ServerSpec};
 use uniproxy_core::upstream::TlsBuilder;
 use uniproxy_rules::{Phase, RuleSet};
@@ -10,8 +10,8 @@ use super::*;
 use crate::errors::ErrorStore;
 use crate::site_opts::{SiteExt, UniqueIdRt};
 
-/// Turns a server address of the configuration into socket addresses.
-type Resolve<'a> = &'a dyn Fn(&Address) -> Result<Addrs, String>;
+/// The servers that a backend of the configuration stands for.
+type Servers<'a> = &'a dyn Fn(&Backend) -> Result<Vec<Addrs>, String>;
 
 /// Rule sets of one route: `http_request`, `http_response`, `http_after_response`.
 struct RouteRules {
@@ -21,19 +21,26 @@ struct RouteRules {
 }
 
 impl HttpService {
-    /// Compiles `config.sites`. `resolve` turns backend addresses into socket addresses
-    /// (DNS at startup in the binary, identity in tests).
+    /// [`HttpService::build_with`] where every backend is one server: `resolve` turns its
+    /// address into a socket address.
     pub fn build<A: Into<Addrs>>(
         config: &Config,
-        mut opts: HttpOptions,
+        opts: HttpOptions,
         resolve: impl Fn(&Address) -> Result<A, String>,
     ) -> Result<HttpService, String> {
+        HttpService::build_with(config, opts, &|b| Ok(vec![resolve(&b.addr)?.into()]))
+    }
+
+    /// Compiles `config.sites`. `servers` says which servers a backend stands for: always as
+    /// many as its `replicas`.
+    pub fn build_with(config: &Config, mut opts: HttpOptions, servers: Servers<'_>) -> Result<HttpService, String> {
         opts.max_head = (config.limits.max_header.0 as usize).max(1024);
         opts.max_body = config.limits.max_body.map(|b| b.0);
         opts.max_connections = config.limits.max_connections;
         opts.max_compressions = config.limits.max_compressions;
+        opts.head_timeout = config.limits.header_timeout;
         let router = Router::build(config);
-        let routes = routes(&router, &opts, &|a| resolve(a).map(Into::into))?;
+        let routes = routes(&router, &opts, servers)?;
         let route_names: Vec<String> =
             router.route_ids().map(|id| router.site_config(router.site_of(id)).host.clone()).collect();
         let (stats, ids, backend_names) = statistics(&routes, &route_names, opts.threads)?;
@@ -42,7 +49,11 @@ impl HttpService {
         let userlists = build_userlists(config, &mut errors, &mut warnings);
         let stick_tables = Arc::new(crate::stick::build_tables(config, opts.threads, &mut errors));
         check_userlist_refs(config, &userlists, &mut errors);
-        let site_rules: Vec<SiteRules> = config.sites.iter().map(|s| rules_of_site(s, opts.config_dir.as_deref(), &mut errors)).collect();
+        let mut acls = uniproxy_acl::cond::AclSet::new().with_tables(config.stick_tables.iter().map(|t| t.name.clone()));
+        if let Some(dir) = &opts.config_dir {
+            acls = acls.with_base_dir(dir);
+        }
+        let site_rules: Vec<SiteRules> = config.sites.iter().map(|s| rules_of_site(s, acls.clone(), &mut errors)).collect();
         let route_rules: Vec<RouteRules> =
             router.route_ids().map(|id| rules_of_route(&router, id, &site_rules, &mut errors)).collect();
         let route_pins = router.route_ids().map(|id| pins_of_route(&router, id, &site_rules, &mut errors)).collect();
@@ -52,6 +63,9 @@ impl HttpService {
         if !errors.is_empty() {
             return Err(errors.join("\n"));
         }
+        let keeps_state = !stick_tables.is_empty()
+            || site_rules.iter().flat_map(|s| [&s.req, &s.resp, &s.after]).any(RuleSet::changes_vars)
+            || route_rules.iter().flat_map(|r| [&r.req, &r.resp, &r.after]).any(RuleSet::changes_vars);
         let mut route_after = Vec::with_capacity(route_rules.len());
         let mut route_main = Vec::with_capacity(route_rules.len());
         for r in route_rules {
@@ -76,7 +90,7 @@ impl HttpService {
             rate_limits: config.sites.iter().map(|s| rate_limit(s, opts.threads)).collect(),
             opts,
             log_format: config.log.format.clone(),
-            log_fmt: log_format(&config.log.format)?,
+            log_fmt: log_format(&config.log.format, &acls)?,
             epoch: std::time::Instant::now(),
             acme: None,
             trusted_proxies: config.trusted_proxies.clone(),
@@ -87,6 +101,8 @@ impl HttpService {
             client_auth_required: config.sites.iter().map(|s| s.client_auth.as_ref().is_some_and(|c| c.required)).collect(),
             userlists,
             stick_tables,
+            keeps_state,
+            process_vars: Default::default(),
             warnings,
             route_rules: route_main,
             route_pins,
@@ -94,7 +110,7 @@ impl HttpService {
     }
 }
 
-fn routes(router: &Router, opts: &HttpOptions, resolve: Resolve<'_>) -> Result<Vec<RouteRt>, String> {
+fn routes(router: &Router, opts: &HttpOptions, servers: Servers<'_>) -> Result<Vec<RouteRt>, String> {
     let mut tls = TlsBuilder::new(opts.config_dir.clone());
     router
         .route_ids()
@@ -102,7 +118,7 @@ fn routes(router: &Router, opts: &HttpOptions, resolve: Resolve<'_>) -> Result<V
             Action::Redirect(r) => Ok(RouteRt::Redirect { to: r.to.clone(), code: r.code }),
             Action::Proxy(p) => {
                 let compress = router.site_config(router.site_of(id)).compress.as_ref();
-                proxy_route(p, compress, &mut tls, resolve).map(|r| RouteRt::Proxy(Box::new(r)))
+                proxy_route(p, compress, &mut tls, servers).map(|r| RouteRt::Proxy(Box::new(r)))
             }
         })
         .collect()
@@ -112,35 +128,32 @@ fn proxy_route(
     p: &Proxy,
     compress: Option<&uniproxy_config::model::Compress>,
     tls_builder: &mut TlsBuilder,
-    resolve: Resolve<'_>,
+    servers: Servers<'_>,
 ) -> Result<ProxyRoute, String> {
     let algo = Algo::try_from(&p.balance).map_err(|e| format!("balance {} is not implemented yet for HTTP routes", e.0))?;
-    let servers = p
-        .backends
-        .iter()
-        .map(|b| {
-            let addrs = resolve(&b.addr)?;
-            Ok(ServerSpec {
-                weight: b.weight,
-                backup: b.backup,
-                max_connections: b.max_connections,
-                tls: tls_builder.server(b, &p.backend_tls)?,
-                http2: b.http2,
-                slowstart: b.slowstart,
-                // A server without `cookie:` gets an id derived from its address.
-                minconn: b.minconn,
-                cookie: p.cookie.as_ref().map(|ck| {
-                    b.cookie.clone().unwrap_or_else(|| {
-                        uniproxy_core::cookie::id_of(&addrs.name, ck.dynamic_cookie_key.as_deref().map(str::as_bytes))
-                    })
-                }),
-                ..ServerSpec::new(addrs)
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let mut specs = Vec::new();
+    for b in &p.backends {
+        let tls = tls_builder.server(b, &p.backend_tls)?;
+        specs.extend(servers(b)?.into_iter().map(|addrs| ServerSpec {
+            weight: b.weight,
+            backup: b.backup,
+            max_connections: b.max_connections,
+            tls: tls.clone(),
+            http2: b.http2,
+            slowstart: b.slowstart,
+            minconn: b.minconn,
+            // A server without `cookie:` gets an id derived from its name.
+            cookie: p.cookie.as_ref().map(|ck| {
+                b.cookie.clone().unwrap_or_else(|| {
+                    uniproxy_core::cookie::id_of(&addrs.name, ck.dynamic_cookie_key.as_deref().map(str::as_bytes))
+                })
+            }),
+            ..ServerSpec::new(addrs)
+        }));
+    }
     Ok(ProxyRoute {
         pool: Pool::with_options(
-            servers,
+            specs,
             algo,
             uniproxy_core::lb::PoolOptions { allbackups: p.allbackups, fullconn: p.fullconn, hash: hash_options(&p.hash) },
         ),
@@ -212,11 +225,7 @@ fn rate_limit(site: &Site, threads: usize) -> Option<SiteLimit> {
 }
 
 /// The site's ACLs and rules.
-fn rules_of_site(site: &Site, dir: Option<&std::path::Path>, errors: &mut Vec<String>) -> SiteRules {
-    let mut acls = uniproxy_acl::cond::AclSet::new();
-    if let Some(dir) = dir {
-        acls = acls.with_base_dir(dir);
-    }
+fn rules_of_site(site: &Site, mut acls: uniproxy_acl::cond::AclSet, errors: &mut Vec<String>) -> SiteRules {
     for a in &site.acls {
         if let Err(e) = acls.add_line(&format!("acl {} {}", a.name, a.body.text)) {
             errors.push(format!("{}:{}: acl {}: {}", a.body.file, a.body.line, a.name, e.message));
@@ -260,11 +269,13 @@ fn pins_of_route(router: &Router, id: uniproxy_route::RouteId, site_rules: &[Sit
     let Action::Proxy(p) = &router.route_config(id).action else { return pins };
     let acls = &site_rules[router.site_of(id).index()].acls;
     for u in &p.use_server {
-        let Some(idx) = p.backends.iter().position(|b| b.name.as_deref() == Some(u.server.as_str())) else {
+        let Some(at) = p.backends.iter().position(|b| b.name.as_deref() == Some(u.server.as_str())) else {
             errors.push(format!("use_server: нет бэкенда \"{}\"", u.server));
             continue;
         };
         if let Some(cond) = compile_condition(u.cond.as_deref(), acls, errors) {
+            // A backend before it may be several servers.
+            let idx = p.backends[..at].iter().map(|b| b.replicas.count()).sum();
             pins.use_server.push((idx, cond));
         }
     }
@@ -326,7 +337,7 @@ fn error_pages(config: &Config, opts: &HttpOptions, sites: &[SiteRules], routes:
 }
 
 /// The compiled access-log format, when it is a HAProxy one.
-fn log_format(format: &LogFormat) -> Result<Option<uniproxy_rules::LogFmt>, String> {
+fn log_format(format: &LogFormat, acls: &uniproxy_acl::cond::AclSet) -> Result<Option<uniproxy_rules::LogFmt>, String> {
     use uniproxy_rules::logfmt::builtin;
     let LogFormat::Haproxy(text) = format else { return Ok(None) };
     let text = match text.as_str() {
@@ -335,8 +346,7 @@ fn log_format(format: &LogFormat) -> Result<Option<uniproxy_rules::LogFmt>, Stri
         "httpslog" => builtin::HTTPSLOG,
         custom => custom,
     };
-    let acls = uniproxy_acl::cond::AclSet::new();
-    uniproxy_rules::LogFmt::compile_log(text, &acls).map(Some).map_err(|e| format!("log.format: {e}"))
+    uniproxy_rules::LogFmt::compile_log(text, acls).map(Some).map_err(|e| format!("log.format: {e}"))
 }
 
 /// Compiles an `if ...` / `unless ...` condition against the site's ACLs. `Ok(None)` for no

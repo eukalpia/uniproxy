@@ -14,6 +14,7 @@ pub use diag::{Diagnostic, Severity};
 mod cond;
 mod diag;
 mod emit;
+mod error_pages;
 mod extras;
 mod interp;
 mod lexer;
@@ -22,7 +23,7 @@ mod sections;
 mod time;
 
 use diag::Diags;
-use interp::{Ctx, Proxy};
+use interp::{Ctx, GlobalOpts, Proxy};
 use sections::{Directive, Kind, Section};
 
 /// Результат конвертации.
@@ -84,13 +85,7 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
         return failed(diags);
     }
 
-    let body = emit::render(
-        &built.http,
-        &built.https,
-        &built.sites,
-        &built.tcp,
-        &built.userlists,
-    );
+    let body = emit::render(&built);
     if let Err(errors) = uniproxy_config::from_yaml(&body, "uniproxy.yaml") {
         let text: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
         diags.error(
@@ -192,9 +187,10 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
         }
     }
 
+    let mut globals = GlobalOpts::default();
     for s in sections.iter().filter(|s| s.kind == Kind::Global) {
         for d in &s.body {
-            global_directive(d, cx);
+            global_directive(d, cx, &mut globals);
         }
     }
 
@@ -207,6 +203,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
 
     let caches = extras::caches(sections, cx.diags);
     let userlists = extras::userlists(sections, cx.diags);
+    let pages = error_pages::error_pages(sections, cx);
 
     let mut proxies: Vec<Proxy> = Vec::new();
     for (i, s) in sections.iter().enumerate() {
@@ -226,7 +223,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
         proxies.push(p);
     }
 
-    Some(routes::build(&proxies, &caches, userlists, cx))
+    Some(routes::build(&proxies, &caches, userlists, pages, &globals, cx))
 }
 
 /// Директивы, которые секция наследует из `defaults`: явного `from NAME` или последней
@@ -279,8 +276,11 @@ fn chain<'a>(
     out
 }
 
-fn global_directive(d: &Directive, cx: &mut Ctx<'_>) {
+fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
     let kw = d.words[0].text.as_str();
+    if interp::global_opt(globals, kw, &d.words[1..], d.line, cx) {
+        return;
+    }
     if kw.starts_with("wurfl-") {
         cx.diags.warn(
             d.line,
@@ -307,9 +307,6 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>) {
         | "chroot"
         | "nbthread"
         | "nbproc"
-        | "maxconn"
-        | "log"
-        | "log-tag"
         | "stats"
         | "hard-stop-after"
         | "spread-checks"

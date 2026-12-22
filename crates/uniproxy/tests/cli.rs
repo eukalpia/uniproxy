@@ -1,20 +1,13 @@
+#[path = "support/mod.rs"]
+mod support;
+
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const BIN: &str = env!("CARGO_BIN_EXE_uniproxy");
-
-fn write_config(name: &str, text: &str) -> PathBuf {
-    let p = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}.yaml", std::process::id()));
-    std::fs::write(&p, text).unwrap();
-    p
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
+use support::{BIN, Proc, free_port, write_config};
 
 fn echo_backend() -> SocketAddr {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -33,24 +26,6 @@ fn echo_backend() -> SocketAddr {
         }
     });
     addr
-}
-
-/// A running uniproxy. Stopped with SIGTERM first: the master forwards it to its worker. A
-/// bare SIGKILL of the master would leave the worker draining on its own (up to
-/// `hard_stop_after`) and holding the port for later tests. SIGKILL only after 5 s.
-struct Proc(Child);
-impl Drop for Proc {
-    fn drop(&mut self) {
-        if matches!(self.0.try_wait(), Ok(None)) {
-            let _ = Command::new("kill").args(["-TERM", &self.0.id().to_string()]).status();
-            let t = Instant::now();
-            while matches!(self.0.try_wait(), Ok(None)) && t.elapsed() < Duration::from_secs(5) {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 
 #[test]

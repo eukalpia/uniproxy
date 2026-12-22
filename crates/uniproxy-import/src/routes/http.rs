@@ -1,13 +1,16 @@
 //! HTTP-фронтенд: маршруты сайтов по хостам и бэкенд каждого маршрута.
 
-use super::backend::{backend_list, backend_tls_of, enabled_servers};
+use super::backend::{backend_list, backend_tls_of, enabled_servers, hash_of};
+use super::persist::apply_http;
 use super::default_target;
 use super::headers::{backend_header_rules, frontend_header_rules, headers_from};
 use super::health::health_of;
 use super::host::{host_of, matcher_of};
 use super::rate::rate_of;
-use super::rules::{header_order, is_rate, mentions, rule_dnf, rule_text, silent_dnf, verbatim_texts};
+use super::rules::{check_front_native, header_order, is_rate, rule_dnf, rule_text, silent_dnf, verbatim_texts};
+use super::listen::client_auth_of;
 use super::site::{build_site, tls_of, SiteBase};
+use super::site_opts;
 use super::timeouts::http_timeouts;
 use super::validate::validate_site;
 use crate::cond::Dnf;
@@ -43,15 +46,12 @@ struct Parts {
     headers: HeaderRules,
     req: Vec<RuleText>,
     resp: Vec<RuleText>,
+    after: Vec<RuleText>,
 }
 
 fn http_front_checks(p: &Proxy, cx: &mut Ctx<'_>) -> bool {
     if p.binds.is_empty() {
         cx.diags.warn(p.line, "фронтенд без bind: сайты не созданы");
-        return false;
-    }
-    if let Some(b) = p.binds.iter().find(|b| b.accept_proxy) {
-        cx.diags.error(b.line, "accept-proxy в HTTP-фронтенде не переносится: PROXY-заголовок поддержан только для TCP");
         return false;
     }
     if let Some(r) = p.tcp_rules.iter().find(|r| !r.inherited) {
@@ -66,6 +66,7 @@ pub(super) fn http_frontend(
     backends: &HashMap<&str, &Proxy>,
     caches: &HashMap<String, CacheDef>,
     lists: &HashSet<String>,
+    pages: &HashSet<String>,
     cx: &mut Ctx<'_>,
 ) -> Vec<(Site, usize)> {
     if !http_front_checks(p, cx) {
@@ -105,6 +106,10 @@ pub(super) fn http_frontend(
         }
     }
 
+    let client_auth = match client_auth_of(p, cx) {
+        Ok(c) => c,
+        Err(()) => return Vec::new(),
+    };
     let headers_front = frontend_header_rules(p);
     let base = SiteBase { tls, rate, http_request, http_response };
     let mut sites = Vec::new();
@@ -114,8 +119,11 @@ pub(super) fn http_frontend(
             continue;
         }
         check_front_native(&front_rules, &used, cx);
-        let site = build_site(p, &base, host, routes, &used, caches, cx);
-        validate_site(&site, lists, cx);
+        let mut site = build_site(p, &base, host, routes, &used, caches, cx);
+        if site_opts::apply(&mut site, p, &used, client_auth.clone(), pages, cx).is_none() {
+            continue;
+        }
+        validate_site(&site, &used, lists, cx);
         sites.push((site, *host_line));
     }
 
@@ -279,7 +287,7 @@ fn host_routes<'a>(
                             response_headers: HeaderRules::default(),
                             http_request: parts.req,
                             http_response: parts.resp,
-                            http_after_response: Vec::new(),
+                            http_after_response: parts.after,
                         }
                     })
                 }
@@ -293,38 +301,6 @@ fn host_routes<'a>(
     }
 
     (routes, used)
-}
-
-fn check_front_native(front_rules: &[&HttpRule], used: &[&Proxy], cx: &mut Ctx<'_>) {
-
-    // Нативные set-header/del-header фронтенда UniProxy применяет после всех правил, а HAProxy — до
-    // правил бэкенда: правило бэкенда, которое трогает такой заголовок, даст другой результат.
-    let front_native: Vec<&str> = front_rules
-        .iter()
-        .filter_map(|r| match &r.action {
-            HttpAction::SetHeader { name, .. } | HttpAction::DelHeader { name } => {
-                Some(name.as_str())
-            }
-            _ => None,
-        })
-        .collect();
-    for b in used {
-        for r in b.http_rules.iter().filter(|r| !r.frontend) {
-            if let HttpAction::Verbatim {
-                text,
-                response: false,
-            }
-            | HttpAction::Deny { text } = &r.action
-                && let Some(h) = front_native.iter().find(|h| mentions(text, h))
-            {
-                cx.diags.error(
-                    r.line,
-                    format!("правило бэкенда трогает заголовок {h}, который задан set-header/del-header фронтенда: UniProxy применяет его после правил бэкенда, порядок не сохранить"),
-                );
-            }
-        }
-    }
-
 }
 
 /// Маршрут на бэкенд `name` из фронтенда `front` (HTTP).
@@ -362,7 +338,7 @@ fn proxy_route(
         );
         return None;
     }
-    let backends_out = backend_list(&enabled, cx)?;
+    let mut backends_out = backend_list(&enabled, cx)?;
     let health = health_of(back, &enabled, false, cx)?;
     let timeouts = http_timeouts(front, back);
     if let Some((_, l)) = front.timeouts.get("client") {
@@ -376,9 +352,6 @@ fn proxy_route(
             *l,
             "timeout server переносится как полный таймаут запроса: приблизительно",
         );
-    }
-    if let Some((_, l)) = back.retries {
-        cx.diags.warn(l, "retries для HTTP не переносится: повторы HTTP-запросов в UniProxy не настраиваются так же");
     }
     if let Some((_, l)) = front.maxconn {
         cx.diags.warn(
@@ -397,27 +370,21 @@ fn proxy_route(
     header_order(&back_rules, cx);
     let req = verbatim_texts(&back_rules, &back.acls, false);
     let resp = verbatim_texts(&back_rules, &back.acls, true);
+    let after = site_opts::after_response_of(front, back, cx)?;
+    let mut proxy = ProxyOut::new(Vec::new());
+    apply_http(&mut proxy, back, &enabled, &mut backends_out, cx)?;
+    proxy.backends = backends_out;
+    proxy.balance = balance;
+    proxy.hash = hash;
+    proxy.health = health;
+    proxy.timeouts = timeouts;
+    proxy.backend_tls = backend_tls_of(&enabled, cx)?;
     Some(Parts {
-        proxy: ProxyOut {
-            balance,
-            hash,
-            health,
-            timeouts,
-            backend_tls: backend_tls_of(&enabled, cx)?,
-            ..ProxyOut::new(backends_out)
-        },
+        proxy,
         headers,
         req,
         resp,
+        after,
     })
 }
 
-/// `hash-type` and `hash-balance-factor` of the backend. Without them the route keeps our default
-/// (rendezvous); HAProxy's own default is map-based, so the keys of such a route map differently.
-fn hash_of(back: &crate::interp::Proxy) -> uniproxy_config::model::HashConfig {
-    let mut h = back.hash_type.as_ref().map(|(h, _)| *h).unwrap_or_default();
-    if let Some((factor, _)) = back.hash_factor {
-        h.balance_factor = factor;
-    }
-    h
-}

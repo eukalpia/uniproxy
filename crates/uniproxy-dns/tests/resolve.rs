@@ -790,3 +790,45 @@ fn hold_and_config_defaults_match_configuration_txt() {
     assert_eq!(c.timeout_resolve, Duration::from_secs(1));
     assert_eq!(c.timeout_retry, Duration::from_secs(1));
 }
+
+#[test]
+fn an_answer_over_a_stream_may_be_larger_than_a_datagram() {
+    let base = Instant::now();
+    let mut r = resolvers(1, 5);
+    r.add_name("big.example", Family::Ipv4, &[]).unwrap();
+    let id = sent(&mut r, base)[0].1;
+    let many: Vec<_> = (0..60).map(|i| common::a("big.example", [10, 0, 0, i])).collect();
+    let bytes = common::response(id, 0, false, "big.example", 1, &many, &[]);
+    assert!(bytes.len() > 512);
+    assert_eq!(r.on_datagram(0, &bytes, base), Verdict::Dropped(DropReason::TooLarge));
+    assert_eq!(r.on_message(7, &bytes, base), Verdict::Dropped(DropReason::UnknownNameserver));
+    assert_eq!(r.on_message(0, &bytes, base), Verdict::Valid);
+    assert_eq!(r.results("big.example").addrs.len(), 60);
+}
+
+/// The caller sleeps until `next_due`: at that moment `poll` must have something to send, and a
+/// moment earlier nothing.
+#[test]
+fn next_due_is_when_poll_has_something_to_do() {
+    let base = Instant::now();
+    let ms = Duration::from_millis;
+    let mut r = resolvers(1, 5);
+    assert_eq!(r.next_due(), None);
+    r.add_name("a.example", Family::Ipv4, &[]).unwrap();
+    assert!(r.next_due().unwrap() <= Instant::now());
+    let id = sent(&mut r, base)[0].1;
+    assert!(!r.is_settled());
+
+    let retry = r.next_due().unwrap();
+    assert!(sent(&mut r, retry - ms(1)).is_empty());
+    let id2 = sent(&mut r, retry)[0].1;
+    assert_ne!(id, id2);
+    let answer = common::response(id2, 0, false, "a.example", 1, &[common::a("a.example", [10, 0, 0, 1])], &[]);
+    assert_eq!(r.on_datagram(0, &answer, retry), Verdict::Valid);
+    assert!(r.is_settled());
+
+    let again = r.next_due().unwrap();
+    assert!(sent(&mut r, again - ms(1)).is_empty());
+    r.hurry("a.example", false);
+    assert_eq!(sent(&mut r, again - ms(1)).len(), 1);
+}

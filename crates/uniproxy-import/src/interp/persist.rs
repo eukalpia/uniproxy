@@ -1,0 +1,182 @@
+//! Persistence and retries: cookie, persist, force/ignore-persist, use-server, retry-on,
+//! redispatch, allbackups, prefer-last-server and fullconn.
+
+use super::{Ctx, Proxy};
+use crate::lexer::Word;
+use crate::sections::Directive;
+use uniproxy_config::model::{CookiePersist, RetryOn};
+
+/// `if ...` or `unless ...`, as it is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Condition {
+    pub text: String,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UseServer {
+    pub server: String,
+    pub cond: Option<Condition>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PersistOpts {
+    pub cookie: Option<(CookiePersist, usize)>,
+    pub cookie_dynamic: Option<usize>,
+    pub cookie_key: Option<(String, usize)>,
+    pub persist: Option<usize>,
+    pub force: Vec<Condition>,
+    pub ignore: Vec<Condition>,
+    pub use_server: Vec<UseServer>,
+    pub retry_on: Option<(RetryOn, usize)>,
+    pub redispatch: Option<(Option<i32>, usize)>,
+    pub allbackups: Option<usize>,
+    pub prefer_last: Option<usize>,
+    pub fullconn: Option<(u64, usize)>,
+}
+
+impl PersistOpts {
+    pub fn conditions(&self) -> impl Iterator<Item = &Condition> {
+        let of_servers = self.use_server.iter().filter_map(|u| u.cond.as_ref());
+        self.force.iter().chain(&self.ignore).chain(of_servers)
+    }
+}
+
+/// The condition that begins with word `from` of the directive.
+fn condition(d: &Directive, from: usize, cx: &mut Ctx<'_>) -> Option<Condition> {
+    if !d.words.get(from).is_some_and(|w| w.is("if") || w.is("unless")) || d.words.len() < from + 2 {
+        cx.diags.error(d.line, format!("{}: нужно условие `if ...` или `unless ...`", d.words[0].text));
+        return None;
+    }
+    Some(Condition { text: d.tail(from).to_string(), line: d.line })
+}
+
+pub(super) fn force_or_ignore(p: &mut Proxy, d: &Directive, force: bool, cx: &mut Ctx<'_>) {
+    let Some(cond) = condition(d, 1, cx) else { return };
+    if force {
+        p.persist.force.push(cond);
+    } else {
+        p.persist.ignore.push(cond);
+    }
+}
+
+/// `use-server NAME [if|unless ...]`.
+pub(super) fn use_server(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>) {
+    let Some(name) = d.words.get(1) else {
+        cx.diags.error(d.line, "use-server: нужно имя сервера");
+        return;
+    };
+    let cond = match d.words.len() {
+        2 => None,
+        _ => match condition(d, 2, cx) {
+            Some(c) => Some(c),
+            None => return,
+        },
+    };
+    p.persist.use_server.push(UseServer { server: name.text.clone(), cond, line: d.line });
+}
+
+pub(super) fn retry_on(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
+    let mut r = RetryOn {
+        conn_failure: false,
+        empty_response: false,
+        junk_response: false,
+        response_timeout: false,
+        zero_rtt_rejected: false,
+        statuses: Vec::new(),
+    };
+    if args.is_empty() {
+        cx.diags.error(line, "retry-on: нужен хотя бы один ключ");
+        return;
+    }
+    for w in args {
+        if !retry_word(&mut r, &w.text, line, cx) {
+            return;
+        }
+    }
+    p.persist.retry_on = Some((r, line));
+}
+
+fn retry_word(r: &mut RetryOn, word: &str, line: usize, cx: &mut Ctx<'_>) -> bool {
+    match word {
+        "none" => {}
+        "conn-failure" => r.conn_failure = true,
+        "empty-response" => r.empty_response = true,
+        "response-timeout" => r.response_timeout = true,
+        "junk-response" | "0rtt-rejected" => {
+            cx.diags.warn(line, format!("retry-on {word} принимается, но UniProxy такой отказ не повторяет"));
+            if word == "junk-response" {
+                r.junk_response = true;
+            } else {
+                r.zero_rtt_rejected = true;
+            }
+        }
+        "all-retryable-errors" => {
+            r.conn_failure = true;
+            r.empty_response = true;
+            r.junk_response = true;
+            r.response_timeout = true;
+        }
+        code => match code.parse::<u16>() {
+            Ok(c) if RETRY_STATUSES.contains(&c) => {
+                if !r.statuses.contains(&c) {
+                    r.statuses.push(c);
+                }
+            }
+            _ => {
+                cx.diags.error(line, format!("retry-on: \"{word}\" не переносится: нет такого ключа или кода"));
+                return false;
+            }
+        },
+    }
+    true
+}
+
+const RETRY_STATUSES: [u16; 11] = [401, 403, 404, 408, 425, 429, 500, 501, 502, 503, 504];
+
+/// `fullconn N`.
+pub(super) fn fullconn(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
+    match args {
+        [n] => match uniproxy_config::value::parse_max_connections(&n.text) {
+            Ok(v) => p.persist.fullconn = Some((u64::from(v), line)),
+            Err(e) => cx.diags.error(line, format!("fullconn: {}", e.message)),
+        },
+        _ => cx.diags.error(line, "fullconn принимает ровно одно число"),
+    }
+}
+
+pub(super) fn option(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: &mut Ctx<'_>, negated: bool) -> bool {
+    match name {
+        "persist" => p.persist.persist = (!negated).then_some(line),
+        "allbackups" => p.persist.allbackups = (!negated).then_some(line),
+        "prefer-last-server" => p.persist.prefer_last = (!negated).then_some(line),
+        "redispatch" => redispatch(p, rest, line, cx, negated),
+        _ => return false,
+    }
+    true
+}
+
+fn redispatch(p: &mut Proxy, rest: &[Word], line: usize, cx: &mut Ctx<'_>, negated: bool) {
+    if negated {
+        p.persist.redispatch = Some((None, line));
+        return;
+    }
+    let value = match rest {
+        [] => Some(-1),
+        [n] => match n.text.parse::<i32>() {
+            Ok(v) => Some(v),
+            Err(_) => {
+                cx.diags.error(line, format!("option redispatch: интервал \"{}\" не число", n.text));
+                None
+            }
+        },
+        _ => {
+            cx.diags.error(line, "option redispatch принимает не больше одного аргумента");
+            None
+        }
+    };
+    if let Some(v) = value {
+        p.persist.redispatch = Some((if v == 0 { None } else { Some(v) }, line));
+    }
+}

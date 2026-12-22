@@ -150,38 +150,96 @@ impl StickEntry {
         });
     }
 
-    /// Increments general purpose counter `idx` (gpc0, gpc1, or `gpc[idx]`) and its rate.
-    /// Returns the new value, or `None` if the table does not store that counter or the
-    /// entry is gone.
+    /// Whether the table stores general purpose counter `idx`, as a count or as a rate.
+    fn gpc_stored(&self, idx: u32) -> bool {
+        let c = &*self.table.core;
+        gpc_target(c, idx).is_some_and(|(cnt, rate, _)| c.layout.has(cnt) || c.layout.has(rate))
+    }
+
+    /// `sc-inc-gpc` and the `inc_gpc` fetch: increments general purpose counter `idx` and its
+    /// rate. Returns what HAProxy's fetch returns: the counter after the increment, or the
+    /// current rate bucket when only the rate is stored. `None` when the table stores neither
+    /// (the entry is then not touched) or the entry is gone.
     pub fn inc_gpc(&self, idx: u32, now: u64) -> Option<u32> {
+        if !self.gpc_stored(idx) {
+            return None;
+        }
         self.write(now, |r, c| {
             let (cnt, rate_ty, j) = gpc_target(c, idx)?;
-            let v = counter_at(r, c, cnt, j)?.fetch_add(1, Ordering::AcqRel) + 1;
+            let mut value = None;
             if let Some(f) = rate_at(r, c, rate_ty, j) {
                 f.add(now, 1);
+                value = Some(f.current() as u32);
             }
-            Some(v as u32)
+            if let Some(a) = counter_at(r, c, cnt, j) {
+                let v = (a.load(Ordering::Acquire) as u32).wrapping_add(1);
+                a.store(u64::from(v), Ordering::Release);
+                value = Some(v);
+            }
+            value
         })
         .flatten()
+    }
+
+    /// `sc-add-gpc`: adds `n` to general purpose counter `idx` in one step. The counter wraps at
+    /// 2^32 as HAProxy's does, and the rate counts `n` events. Returns `false`, without touching
+    /// the entry, when the table stores neither the counter nor its rate.
+    pub fn add_gpc(&self, idx: u32, n: u32, now: u64) -> bool {
+        if !self.gpc_stored(idx) {
+            return false;
+        }
+        self.write(now, |r, c| {
+            let Some((cnt, rate_ty, j)) = gpc_target(c, idx) else {
+                return false;
+            };
+            if let Some(a) = counter_at(r, c, cnt, j) {
+                let v = (a.load(Ordering::Acquire) as u32).wrapping_add(n);
+                a.store(u64::from(v), Ordering::Release);
+            }
+            if let Some(f) = rate_at(r, c, rate_ty, j) {
+                f.add(now, u64::from(n));
+            }
+            true
+        })
+        .unwrap_or(false)
     }
 
     /// Sets general purpose counter `idx` to 0. Its rate is kept. Returns whether the table
     /// stores it.
     pub fn clr_gpc(&self, idx: u32, now: u64) -> bool {
+        self.take_gpc(idx, now).is_some()
+    }
+
+    /// `clr_gpc` as the fetch reads it: sets general purpose counter `idx` to 0 and returns its
+    /// previous value. `None` when the table does not store the counter (the entry is then not
+    /// touched).
+    pub fn take_gpc(&self, idx: u32, now: u64) -> Option<u32> {
+        if !self.gpc_stored(idx) {
+            return None;
+        }
         self.write(now, |r, c| {
-            let (cnt, _, j) = match gpc_target(c, idx) {
-                Some(t) => t,
-                None => return false,
-            };
-            match counter_at(r, c, cnt, j) {
-                Some(a) => {
-                    a.store(0, Ordering::Release);
-                    true
-                }
-                None => false,
-            }
+            let (cnt, _, j) = gpc_target(c, idx)?;
+            let a = counter_at(r, c, cnt, j)?;
+            Some(a.swap(0, Ordering::AcqRel) as u32)
         })
-        .unwrap_or(false)
+        .flatten()
+    }
+
+    /// `updt_conn_cnt`: adds one to `conn_cnt` and returns the new value. `None` when the table
+    /// does not store `conn_cnt`.
+    pub fn updt_conn_cnt(&self, now: u64) -> Option<u32> {
+        if !self.table.core.layout.has(DataType::ConnCnt) {
+            return None;
+        }
+        self.write(now, |r, c| match c.cell(r, DataType::ConnCnt)? {
+            Cell::Counter(a) => {
+                let v = (a.load(Ordering::Acquire) as u32).wrapping_add(1);
+                a.store(u64::from(v), Ordering::Release);
+                Some(v)
+            }
+            _ => None,
+        })
+        .flatten()
     }
 
     /// Sets general purpose tag `idx` (gpt0, or `gpt[idx]`) to `value`. Returns whether the

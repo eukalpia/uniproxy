@@ -76,6 +76,9 @@ pub(super) async fn respond<O: Outlet>(
     ex.status = resp.status;
     ex.resp_captures = crate::site_opts::capture_all(resp.headers, &w.svc.site_ext[plan.site].captures.response);
     lease.server().passive().report_response(resp.status);
+    if let Some(txn) = &plan.txn {
+        txn.stick.answered(resp.status);
+    }
     let server_close = connection_tokens(resp.headers).close || resp.version == Version::Http10;
     let cut_request = match asked {
         Asked::Whole => false,
@@ -163,7 +166,9 @@ pub(super) async fn respond<O: Outlet>(
 
     if upgrade {
         let early = buf.as_ref().expect("buffer").as_slice().to_vec();
-        out.tunnel(server, &early, route.tunnel).await;
+        let (up, down) = out.tunnel(server, &early, route.tunnel).await;
+        ex.bytes_in += up;
+        ex.bytes_out += down;
         return Ok(Passed { client_open: false, server_clean: false, cut_request });
     }
     let mut store = writer.as_mut().map(|wr| move |d: &[u8]| {
@@ -233,6 +238,9 @@ fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &ServerCon
             _ => None,
         })
     });
+    if let Some(txn) = &plan.txn {
+        txn.keep(&edits);
+    }
     if let Some(r) = answer {
         let bytes = pages.finish(reply::rule_reply(w, plan.site, &r, plan.client_close), plan.client_close);
         ex.status = reply::status_of(&bytes);

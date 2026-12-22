@@ -7,7 +7,7 @@ use uniproxy_acl::ctx::Ctx;
 use crate::uri;
 use super::render;
 use crate::logfmt::{RuleInfo, put_safe};
-use crate::rule::{Cookie, ErrorPage, Payload, Redirect, RedirectKind, ReplySpec};
+use crate::rule::{Cookie, ErrorPage, Payload, Redirect, RedirectKind, ReplyKind, ReplySpec};
 
 /// A reply built by `deny`, `return`, `tarpit`, `auth` or `redirect`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +23,8 @@ pub struct Reply {
     /// An error page the HTTP layer must render in place of `body` (`errorfile`,
     /// `errorfiles`, `default-errorfiles`). Headers are not used with an error page.
     pub error_page: Option<ErrorPage>,
+    /// The request is refused (`deny`, `tarpit`), not just answered.
+    pub refusal: bool,
 }
 
 pub(super) fn build_reply(
@@ -58,6 +60,7 @@ pub(super) fn build_reply(
         body,
         delay,
         error_page,
+        refusal: matches!(spec.kind, ReplyKind::Deny | ReplyKind::Tarpit),
     }
 }
 
@@ -144,6 +147,7 @@ pub(super) fn build_redirect(r: &Redirect, view: &dyn Ctx, scratch: &mut Scratch
         body: Vec::new(),
         delay: None,
         error_page: None,
+        refusal: false,
     })
 }
 

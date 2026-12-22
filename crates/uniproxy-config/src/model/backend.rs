@@ -29,6 +29,30 @@ pub struct Backend {
     pub name: Option<String>,
     /// `minconn`: при `fullconn` лимит соединений плавно растёт от этого до `max_connections`.
     pub minconn: Option<u32>,
+    /// How many servers the name stands for.
+    pub replicas: Replicas,
+}
+
+/// How many servers stand behind the name of a backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Replicas {
+    /// One. If the name has several addresses, the others are for when the first does not answer.
+    One,
+    /// One for each address of the name, as many as this at most (`replicas`).
+    Addresses(u16),
+    /// One for each SRV record of the name, as many as this at most: the address begins with an
+    /// underscore and has no port (`_http._tcp.app.consul`).
+    Records(u16),
+}
+
+impl Replicas {
+    /// Places for servers.
+    pub fn count(self) -> usize {
+        match self {
+            Replicas::One => 1,
+            Replicas::Addresses(n) | Replicas::Records(n) => usize::from(n),
+        }
+    }
 }
 
 impl Backend {
@@ -45,6 +69,7 @@ impl Backend {
             cookie: None,
             name: None,
             minconn: None,
+            replicas: Replicas::One,
         }
     }
 }

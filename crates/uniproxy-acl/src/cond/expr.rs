@@ -8,7 +8,7 @@ use super::registry::Registry;
 use crate::cast::cast;
 use crate::conv::{self, ConvDef, PrepEnv, Prepared, Scratch};
 use crate::ctx::Ctx;
-use crate::fetch::{ArgSpec, FetchDef, Volatility};
+use crate::fetch::{ArgSpec, FetchDef, Volatility, check_args, tables_in};
 use crate::pattern::Method;
 use crate::sample::{Arg, Kind, Sample};
 
@@ -167,6 +167,10 @@ pub(super) fn compile_expr(
         message: format!("unknown sample fetch '{}'", first.name),
     })?;
     check_arity(fdef.name, fdef.args, first.args.len()).map_err(|m| ParseError { pos, message: m })?;
+    if reg.is_builtin(fdef) {
+        check_args(fdef, &first.args).map_err(|e| ParseError { pos, message: e.to_string() })?;
+    }
+    tables_in(fdef, &first.args).try_for_each(|t| env.check_table(t)).map_err(|m| ParseError { pos, message: m })?;
     // A suffix method only applies when nothing is converted afterwards (7.1).
     let implied = if calls.len() > 1 { None } else { implied };
     let mut out = fdef.out;

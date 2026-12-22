@@ -64,7 +64,7 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
         pending: RefCell::new(None),
     };
     let ctx = ReqCtx {
-        stick: memo.stick.as_ref(),
+        txn: d.parts.txn.as_deref(),
         conn: d.conn.info(),
         req: &d.parts.req,
         auth: (!svc.userlists.is_empty()).then_some(&auth),
@@ -90,6 +90,9 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
         Restricted::Reject => return Err(d.error(Some(route), 403)),
     };
     let persistence = proxy.map(|p| e.persistence(route, p)).unwrap_or_default();
+    if let (Some(t), Some(edits)) = (&d.parts.txn, &e.edits) {
+        t.keep(edits);
+    }
     Ok(Decided { route, edits: e.edits, kept, persistence })
 }
 
@@ -103,8 +106,11 @@ impl Eval<'_> {
             return Err(Halt::Verify { list, header: self.auth.header.map(<[u8]>::to_vec) });
         }
         let Verdict::Respond(r) = verdict else { return Ok(()) };
-        if let Some(st) = self.ctx.stick {
-            crate::stick::on_response(&st.take_trackers(), r.status, 0, st.now_ms);
+        if let Some(t) = self.ctx.txn {
+            self.edits.iter().for_each(|e| t.keep(e));
+            if r.refusal {
+                t.stick.refused();
+            }
         }
         let bytes = reply::rule_reply(self.d.w, self.d.site.index(), &r, self.d.close);
         Err(match self.d.answer(route, bytes, self.d.close) {

@@ -34,7 +34,7 @@ fn unknown_top_level_key_without_near_match_lists_allowed_keys() {
     let src = "zzz: 1\nsites:\n  a.com:\n    to: a:1\n";
     one(
         src,
-        "config.yaml:1:1: неизвестный ключ \"zzz\" — допустимые ключи: listen, tls, log, limits, sites, tcp, userlists, run, api, stick_tables, http_errors, trusted_proxies",
+        "config.yaml:1:1: неизвестный ключ \"zzz\" — допустимые ключи: listen, tls, log, limits, sites, tcp, userlists, run, api, stick_tables, http_errors, trusted_proxies, dns",
     );
 }
 
@@ -669,6 +669,17 @@ fn route_response_headers() {
     )
     .unwrap();
     assert_eq!(c.sites[0].routes[0].response_headers.set, vec![("cache-control".into(), "no-store".into())]);
+}
+
+/// As in HAProxy, lines of one name are alternatives; a name without any could never hold.
+#[test]
+fn an_acl_may_have_several_lines() {
+    let load = |acl: &str| uniproxy_config::from_yaml(&format!("sites:\n  a.com:\n    to: [10.0.0.1:80]\n    acls:\n      inside: {acl}\n      last: always_true\n"), "c.yaml");
+    let c = load("[\"src 10.0.0.0/8\", \"src 192.168.0.0/16\"]").unwrap();
+    let acls: Vec<_> = c.sites[0].acls.iter().map(|a| (a.name.as_str(), a.body.text.as_str())).collect();
+    assert_eq!(acls, [("inside", "src 10.0.0.0/8"), ("inside", "src 192.168.0.0/16"), ("last", "always_true")]);
+    let e = format!("{:?}", load("[]").unwrap_err());
+    assert!(e.contains("inside") && e.contains("нет ни одного условия"), "{e}");
 }
 
 #[test]

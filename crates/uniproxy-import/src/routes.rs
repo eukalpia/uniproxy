@@ -7,11 +7,16 @@
 mod backend;
 mod headers;
 mod health;
+mod health_more;
 mod host;
 mod http;
+mod listen;
+mod logs;
+mod persist;
 mod rate;
 mod rules;
 mod site;
+mod site_opts;
 mod tcp;
 mod timeouts;
 mod validate;
@@ -19,9 +24,10 @@ mod validate;
 use self::http::http_frontend;
 use self::tcp::tcp_frontend;
 use crate::extras::CacheDef;
-use crate::interp::{Ctx, Mode, Proxy};
+use crate::interp::{Ctx, GlobalOpts, Mode, Proxy};
 use std::collections::{HashMap, HashSet};
-use uniproxy_config::model::{Address, Site, TcpListener, TlsMode, UserlistDef};
+use std::time::Duration;
+use uniproxy_config::model::{Address, HttpErrors, ListenOptions, LogConfig, MinTlsVersion, Site, TcpListener, TlsMode, UserlistDef};
 
 /// Итог построения: адреса listener-ов, сайты и TCP-листенеры.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,17 +35,32 @@ pub struct Built {
     /// `None`: в исходном конфиге такого bind нет, порт не открывается.
     pub http: Option<Address>,
     pub https: Option<Address>,
+    /// Socket options of the HTTP and HTTPS listeners (object form of listen).
+    pub http_opts: ListenOptions,
+    pub https_opts: ListenOptions,
+    /// tls.min_version, when ssl-min-ver is set.
+    pub tls_min: Option<MinTlsVersion>,
+    /// limits.max_connections, from maxconn in global.
+    pub max_connections: Option<u32>,
+    /// limits.header_timeout, from timeout http-request.
+    pub header_timeout: Option<Duration>,
+    pub log: LogConfig,
     pub sites: Vec<Site>,
     pub tcp: Vec<TcpListener>,
     pub userlists: Vec<UserlistDef>,
+    /// errors NAME sections, referenced by sites through errorfiles.
+    pub http_errors: Vec<HttpErrors>,
 }
 
 pub fn build(
     proxies: &[Proxy],
     caches: &HashMap<String, CacheDef>,
     userlists: Vec<UserlistDef>,
+    pages: Vec<HttpErrors>,
+    globals: &GlobalOpts,
     cx: &mut Ctx<'_>,
 ) -> Built {
+    let page_names: HashSet<String> = pages.iter().map(|p| p.name.clone()).collect();
     let lists: HashSet<String> = userlists.iter().map(|u| u.name.clone()).collect();
     let backends: HashMap<&str, &Proxy> = proxies
         .iter()
@@ -49,6 +70,9 @@ pub fn build(
 
     let mut http: Option<(Address, usize)> = None;
     let mut https: Option<(Address, usize)> = None;
+    let mut http_opts: listen::Slot<ListenOptions> = None;
+    let mut https_opts: listen::Slot<ListenOptions> = None;
+    let mut tls_min: listen::Slot<MinTlsVersion> = None;
     let mut sites: Vec<Site> = Vec::new();
     let mut site_line: HashMap<String, usize> = HashMap::new();
     let mut tcp: Vec<TcpListener> = Vec::new();
@@ -59,6 +83,11 @@ pub fn build(
                 for b in &p.binds {
                     let slot = if b.ssl { &mut https } else { &mut http };
                     let label = if b.ssl { "HTTPS" } else { "HTTP" };
+                    let sock = if b.ssl { &mut https_opts } else { &mut http_opts };
+                    listen::merge_sock(sock, b, label, cx);
+                    if b.ssl {
+                        listen::merge_tls_min(&mut tls_min, b, cx);
+                    }
                     match slot {
                         None => *slot = Some((b.addr.clone(), b.line)),
                         Some((addr, _)) if *addr == b.addr => {}
@@ -71,7 +100,7 @@ pub fn build(
                         }
                     }
                 }
-                for (site, line) in http_frontend(p, &backends, caches, &lists, cx) {
+                for (site, line) in http_frontend(p, &backends, caches, &lists, &page_names, cx) {
                     if let Some(first) = site_line.get(&site.host) {
                         // Пара фронтендов HTTP и HTTPS с одинаковыми правилами — один сайт.
                         let twin = sites.iter_mut().find(|s| s.host == site.host);
@@ -98,12 +127,20 @@ pub fn build(
         }
     }
 
+    let logs = logs::build(proxies, globals, cx);
     Built {
         http: http.map(|(a, _)| a),
         https: https.map(|(a, _)| a),
+        http_opts: http_opts.map(|(o, _)| o).unwrap_or_default(),
+        https_opts: https_opts.map(|(o, _)| o).unwrap_or_default(),
+        tls_min: tls_min.map(|(v, _)| v),
+        max_connections: logs.max_connections,
+        header_timeout: timeouts::header_timeout(proxies, cx),
+        log: logs.log,
         sites,
         tcp,
         userlists,
+        http_errors: pages,
     }
 }
 

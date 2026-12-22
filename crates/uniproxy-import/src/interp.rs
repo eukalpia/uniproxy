@@ -7,14 +7,22 @@
 
 mod acl;
 mod balance;
-mod hash;
 mod bind;
+mod bind_opts;
 mod cache;
+mod check_more;
 mod checks;
 mod compression;
+mod cookie;
+mod errorpages;
+mod hash;
 mod http_rules;
+mod logging;
 mod option;
+mod persist;
 mod server;
+mod server_more;
+mod site_opts;
 mod stick_table;
 mod tables;
 mod tcp;
@@ -23,17 +31,27 @@ mod use_backend;
 
 pub(crate) use self::acl::AclDef;
 pub(crate) use self::cache::CacheRef;
+pub(crate) use self::check_more::CheckExtra;
 pub(crate) use self::checks::Check;
 pub(crate) use self::http_rules::{HttpAction, HttpRule, valid_header_name};
+pub(crate) use self::logging::{GlobalOpts, LogOpts, global as global_opt};
+pub(crate) use self::persist::PersistOpts;
 pub(crate) use self::server::Server;
+pub(crate) use self::site_opts::SiteOpts;
 pub(crate) use self::stick_table::{StickTable, Track, TrackKey};
 pub(crate) use self::use_backend::CondSrc;
 
 use self::acl::acl;
 use self::balance::balance_directive;
 use self::hash::{hash_factor_directive, hash_type_directive};
-use self::bind::{Bind, bind};
-use self::checks::{http_check, tcp_check};
+pub(crate) use self::bind::Bind;
+use self::bind::bind;
+use self::check_more::{http_check, tcp_check};
+use self::cookie::{cookie, dynamic_cookie_key};
+use self::errorpages::{errorfile, errorloc};
+use self::logging::{log_format, log_tag, section_log};
+use self::persist::{fullconn, force_or_ignore, retry_on, use_server};
+use self::site_opts::{capture, send_name_header, restrict_names, unique_id, after_response};
 use self::compression::compression;
 use self::http_rules::{http_request, http_response};
 use self::option::{no_option, option};
@@ -98,6 +116,18 @@ pub struct Proxy {
     pub track_sc0: Option<Track>,
     /// Секция помечена `disabled`: её не переносим.
     pub disabled: Option<usize>,
+    /// Cookie persistence, retries, use-server and fullconn (see persist).
+    pub persist: PersistOpts,
+    /// Health checks beyond the check kind: http-check send/expect and tcp-check steps.
+    pub checks: CheckExtra,
+    /// Site options: connection mode, captures, unique-id and http-after-response.
+    pub site: SiteOpts,
+    /// Log format and tag.
+    pub logs: LogOpts,
+    /// errorfile / errorloc entries, with their line.
+    pub errors: Vec<(uniproxy_config::model::ErrorEntry, usize)>,
+    /// errorfiles NAME, with its line.
+    pub errorfiles: Option<(String, usize)>,
 }
 
 impl Proxy {
@@ -128,6 +158,12 @@ impl Proxy {
             stick_tables: Vec::new(),
             track_sc0: None,
             disabled: None,
+            persist: PersistOpts::default(),
+            checks: CheckExtra::default(),
+            site: SiteOpts::default(),
+            logs: LogOpts::default(),
+            errors: Vec::new(),
+            errorfiles: None,
         }
     }
 
@@ -148,6 +184,7 @@ impl Proxy {
             Kind::Listen => "listen",
             Kind::Userlist => "userlist",
             Kind::Cache => "cache",
+            Kind::Errors => "http-errors",
         }
     }
 }
@@ -257,6 +294,58 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
             }
         }
         "timeout" => timeout(p, args, line, cx),
+        "cookie" => {
+            if !wrong_section(p, d, cx, inherited, BACK) {
+                cookie(p, args, line, cx);
+            }
+        }
+        "dynamic-cookie-key" => {
+            if !wrong_section(p, d, cx, inherited, BACK) {
+                dynamic_cookie_key(p, args, line, cx);
+            }
+        }
+        "retry-on" => {
+            if !wrong_section(p, d, cx, inherited, BACK) {
+                retry_on(p, args, line, cx);
+            }
+        }
+        "force-persist" | "ignore-persist" => {
+            if !wrong_section(p, d, cx, inherited, BACK) {
+                force_or_ignore(p, d, kw == "force-persist", cx);
+            }
+        }
+        "use-server" => {
+            if !wrong_section(p, d, cx, inherited, BACK) {
+                use_server(p, d, cx);
+            }
+        }
+        "fullconn" => {
+            if !wrong_section(p, d, cx, inherited, BACK) {
+                fullconn(p, args, line, cx);
+            }
+        }
+        "capture" => {
+            if !wrong_section(p, d, cx, inherited, FRONT) {
+                capture(p, args, line, cx);
+            }
+        }
+        "unique-id-format" | "unique-id-header" => {
+            if !wrong_section(p, d, cx, inherited, FRONT) {
+                unique_id(p, kw, args, line, cx);
+            }
+        }
+        "http-send-name-header" => send_name_header(p, args, line),
+        "http-restrict-req-hdr-names" => restrict_names(p, args, line, cx),
+        "http-after-response" => after_response(p, d, inherited),
+        "log-format" => log_format(p, args, line, cx),
+        "log-tag" => log_tag(p, args, line, cx),
+        "log" => section_log(d, cx),
+        "errorfile" => errorfile(p, args, line, cx),
+        "errorloc" | "errorloc302" | "errorloc303" => errorloc(p, kw, args, line, cx),
+        "errorfiles" => match args {
+            [name] => p.errorfiles = Some((name.text.clone(), line)),
+            _ => cx.diags.error(line, "errorfiles: нужно имя секции"),
+        },
         "maxconn" => {
             if let Some(n) = one_number(args, line, "maxconn", cx) {
                 p.maxconn = Some((n, line));

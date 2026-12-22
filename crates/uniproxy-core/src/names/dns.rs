@@ -1,0 +1,311 @@
+//! Asks DNS servers itself, on a thread of its own.
+//!
+//! Every query leaves from a new port that the system picks, and only the server it went to can
+//! answer there: whoever wants to forge an answer has to guess the port as well as the id. An
+//! answer that does not fit into a datagram is asked for again over TCP.
+
+use std::collections::{HashMap, VecDeque};
+use std::io;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use uniproxy_buf::Buf;
+use uniproxy_dns::{Config, Family, Network, Resolvers, Rng, SrvOptions, Status, wire};
+use uniproxy_rt as rt;
+
+use super::table::{Found, Known, Table};
+use super::{Asker, Target};
+
+/// Which servers are asked, and how.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DnsConfig {
+    pub client: Config,
+    /// Which addresses go first: of this family, in one of these networks.
+    pub prefer: Family,
+    pub networks: Vec<Network>,
+}
+
+/// Most queries on their way. Each has a socket.
+const QUERIES: usize = 64;
+/// News is passed on at most this often: hundreds of answers may come at once.
+const REPORT_EVERY: Duration = Duration::from_millis(20);
+/// The least time between two lookups of a name that somebody wants to know at once.
+const SOON: Duration = Duration::from_secs(1);
+
+enum Event {
+    /// A server of this target cannot be reached.
+    Hurry(usize),
+    /// A query is over, with an answer or without.
+    Asked(Option<Answer>),
+    Stop,
+}
+
+struct Answer {
+    server: usize,
+    message: Vec<u8>,
+    /// It came over TCP.
+    stream: bool,
+}
+
+struct Thread(rt::Sender<Event>);
+
+impl Asker for Thread {
+    fn hurry(&self, i: usize) {
+        self.0.send(Event::Hurry(i));
+    }
+    fn stop(&self) {
+        self.0.send(Event::Stop);
+    }
+}
+
+/// Looks up the targets `share` of `table`.
+pub(super) fn start(table: Arc<Table>, share: Vec<usize>, config: DnsConfig) -> Result<Arc<dyn Asker>, String> {
+    let mut resolvers = Resolvers::new(config.client.clone(), OsRng).map_err(|e| format!("dns: {e:?}"))?;
+    for &i in &share {
+        let target = &table.targets()[i];
+        let added = match target {
+            Target::One { host, .. } | Target::Each { host, .. } => resolvers.add_name(host, config.prefer, &config.networks),
+            Target::Srv { name, most } => {
+                let opts = SrvOptions {
+                    family_prefer: config.prefer,
+                    net_prefer: config.networks.clone(),
+                    ignore_weight: false,
+                    allow_dup_ip: true,
+                };
+                resolvers.add_srv(name, *most, opts)
+            }
+        };
+        added.map_err(|e| format!("dns: {}: {e:?}", target.host()))?;
+    }
+    let (to_thread, events) = rt::channel();
+    let answers = to_thread.clone();
+    let run = move || {
+        rt::block_on(async move {
+            let client = Client {
+                table,
+                share,
+                resolvers,
+                servers: config.client.nameservers.iter().map(|n| n.addr).collect(),
+                patience: config.client.timeout_retry,
+                answers,
+                waiting: VecDeque::new(),
+                on_their_way: 0,
+                reported: HashMap::new(),
+                hurries: Vec::new(),
+                hurried: HashMap::new(),
+            };
+            client.run(events).await;
+        });
+    };
+    let thread = std::thread::Builder::new().name("uniproxy-dns".into()).stack_size(1024 * 1024);
+    thread.spawn(run).map_err(|e| format!("cannot start a thread to ask DNS servers: {e}"))?;
+    Ok(Arc::new(Thread(to_thread)))
+}
+
+/// Query ids must not be guessed.
+struct OsRng;
+
+impl Rng for OsRng {
+    fn next_u32(&mut self) -> u32 {
+        getrandom::u32().expect("the system gives random numbers")
+    }
+}
+
+struct Query {
+    server: usize,
+    message: Vec<u8>,
+    since: Instant,
+}
+
+struct Client {
+    table: Arc<Table>,
+    share: Vec<usize>,
+    resolvers: Resolvers<OsRng>,
+    servers: Vec<SocketAddr>,
+    /// How long an answer is waited for.
+    patience: Duration,
+    answers: rt::Sender<Event>,
+    waiting: VecDeque<Query>,
+    on_their_way: usize,
+    /// What the table has been told about each target.
+    reported: HashMap<usize, Report>,
+    /// Targets to look up out of turn, and when.
+    hurries: Vec<(Instant, usize)>,
+    hurried: HashMap<usize, Instant>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Report {
+    status: Status,
+    servers: Vec<Known>,
+    all: usize,
+}
+
+impl Client {
+    async fn run(mut self, events: rt::Receiver<Event>) {
+        let mut report_at = None;
+        loop {
+            let now = Instant::now();
+            self.hurry_due(now);
+            for (server, message) in self.resolvers.poll(now) {
+                self.waiting.push_back(Query { server, message, since: now });
+            }
+            self.send(now);
+            if report_at.is_some_and(|at| at <= now) {
+                report_at = None;
+                self.report();
+            }
+            let turns = [self.resolvers.next_due(), report_at, self.hurries.iter().map(|h| h.0).min()];
+            let next = turns.into_iter().flatten().min().unwrap_or(now + Duration::from_secs(60));
+            // Never quite at once: no mistake in the times may make the thread spin.
+            let wait = next.saturating_duration_since(now).max(Duration::from_millis(1));
+            match rt::timeout(wait, events.recv()).await {
+                Ok(None | Some(Event::Stop)) => return,
+                Ok(Some(Event::Hurry(i))) => {
+                    let at = self.hurried.get(&i).map_or(now, |t| *t + SOON);
+                    self.hurries.push((at, i));
+                }
+                Ok(Some(Event::Asked(answer))) => {
+                    self.on_their_way -= 1;
+                    if let Some(Answer { server, message, stream }) = answer {
+                        let now = Instant::now();
+                        match stream {
+                            true => self.resolvers.on_message(server, &message, now),
+                            false => self.resolvers.on_datagram(server, &message, now),
+                        };
+                    }
+                    report_at.get_or_insert(now + REPORT_EVERY);
+                }
+                // A resolution may have ended for want of an answer.
+                Err(_) => {
+                    report_at.get_or_insert(now);
+                }
+            }
+        }
+    }
+
+    fn hurry_due(&mut self, now: Instant) {
+        let due: Vec<_> = self.hurries.extract_if(.., |(at, _)| *at <= now).collect();
+        for (_, i) in due {
+            self.table.asking(i);
+            self.hurried.insert(i, now);
+            let target = &self.table.targets()[i];
+            self.resolvers.hurry(target.host(), matches!(target, Target::Srv { .. }));
+        }
+    }
+
+    /// Sends what waits, as far as there is room.
+    fn send(&mut self, now: Instant) {
+        while self.on_their_way < QUERIES
+            && let Some(q) = self.waiting.pop_front()
+        {
+            if now.saturating_duration_since(q.since) >= self.patience {
+                continue; // another query has taken its place
+            }
+            self.on_their_way += 1;
+            let (to, patience, answers) = (self.servers[q.server], self.patience, self.answers.clone());
+            rt::spawn(async move {
+                let answer = rt::timeout(patience, ask(to, &q.message)).await;
+                let answer = answer.ok().and_then(Result::ok);
+                answers.send(Event::Asked(answer.map(|(message, stream)| Answer { server: q.server, message, stream })));
+            });
+        }
+    }
+
+    /// Tells the table about every name whose resolution has ended.
+    fn report(&mut self) {
+        for &i in &self.share {
+            let Some(report) = self.look_at(&self.table.targets()[i]) else { continue };
+            if self.reported.get(&i) == Some(&report) {
+                continue;
+            }
+            self.reported.insert(i, report.clone());
+            let trouble = match report.status {
+                Status::Valid | Status::None => None,
+                Status::Nx => Some("there is no such name"),
+                Status::Refused => Some("the DNS server refuses to answer"),
+                Status::Timeout => Some("no answer from the DNS servers"),
+                Status::Other => Some("the DNS servers give no usable answer"),
+            };
+            let found = match &self.table.targets()[i] {
+                Target::Srv { .. } => Found::Servers(report.servers, report.all),
+                _ => Found::Addrs(report.servers.into_iter().flat_map(|k| k.addrs).collect()),
+            };
+            self.table.learn(i, found, trouble.map(str::to_string));
+        }
+    }
+
+    /// What is known about `target`; `None` before its first resolution has ended.
+    fn look_at(&self, target: &Target) -> Option<Report> {
+        let (status, servers, all) = match target {
+            Target::One { host, port } | Target::Each { host, port, .. } => {
+                let found = self.resolvers.results(host);
+                let addrs: Vec<_> = found.addrs.into_iter().map(|ip| SocketAddr::new(ip, *port)).collect();
+                let all = addrs.len();
+                (found.status, vec![Known { addrs, weight: None }], all)
+            }
+            Target::Srv { name, .. } => {
+                let slots = self.resolvers.srv_slots(name);
+                let most = slots.iter().filter_map(|s| s.dns_weight).max().unwrap_or(0);
+                let known = |s: &uniproxy_dns::Slot| Known {
+                    addrs: s.addr.map(|ip| SocketAddr::new(ip, s.port)).into_iter().collect(),
+                    weight: s.dns_weight.map(|w| scaled(w, most)),
+                };
+                // Its targets may have to be resolved first.
+                let half = slots.iter().any(|s| s.target.is_some() && s.addr.is_none());
+                if half && !self.resolvers.is_settled() {
+                    return None;
+                }
+                (self.resolvers.srv_status(name), slots.iter().map(known).collect(), self.resolvers.srv_count(name))
+            }
+        };
+        (status != Status::None).then_some(Report { status, servers, all })
+    }
+}
+
+/// The weight `w` of an SRV record as a server's, 1 to 256, when the greatest one is `most`.
+/// Zero, which some name services give to all, is not "no requests" but the least there is.
+fn scaled(w: u16, most: u16) -> u16 {
+    let w = if most > 256 { (u32::from(w) * 256 / u32::from(most)) as u16 } else { w };
+    w.max(1)
+}
+
+/// The answer to `query` from the server at `to`, and whether it came over TCP.
+async fn ask(to: SocketAddr, query: &[u8]) -> io::Result<(Vec<u8>, bool)> {
+    let socket = rt::UdpSocket::connect(to)?;
+    socket.send(Buf::from_vec(query.to_vec())).await.0?;
+    loop {
+        let (r, buf) = socket.recv(rt::buf_pool().get()).await;
+        r?;
+        let message = buf.as_slice();
+        if !wire::is_reply(query, message) {
+            continue;
+        }
+        if wire::is_truncated(message) {
+            return Ok((ask_over_tcp(to, query).await?, true));
+        }
+        return Ok((message.to_vec(), false));
+    }
+}
+
+async fn ask_over_tcp(to: SocketAddr, query: &[u8]) -> io::Result<Vec<u8>> {
+    let stream = rt::TcpStream::connect(to).await?;
+    let mut framed = (query.len() as u16).to_be_bytes().to_vec();
+    framed.extend_from_slice(query);
+    stream.send_all(Buf::from_vec(framed)).await.0?;
+    let mut got = Vec::new();
+    loop {
+        if let Some((len, message)) = got.split_first_chunk::<2>() {
+            let len = usize::from(u16::from_be_bytes(*len));
+            if message.len() >= len {
+                return Ok(message[..len].to_vec());
+            }
+        }
+        let (r, buf) = stream.recv(rt::buf_pool().get()).await;
+        if r? == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        got.extend_from_slice(buf.as_slice());
+    }
+}

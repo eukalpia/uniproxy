@@ -210,13 +210,6 @@ fn http_check_send_sets_uri_for_health_path() {
 }
 
 #[test]
-fn http_check_expect_string_is_error() {
-    let src = http_site("", "    option httpchk\n    http-check expect string OK\n");
-    let d = fail(&src);
-    assert!(has_error(&d, 9, "expect"), "{d:#?}");
-}
-
-#[test]
 fn timeouts_map_to_route_timeouts() {
     let src = "defaults\n\
                \x20   mode http\n\
@@ -237,10 +230,9 @@ fn timeouts_map_to_route_timeouts() {
 }
 
 #[test]
-fn timeout_http_request_is_error_because_header_deadline_would_be_lost() {
-    let src = http_site("    timeout http-request 5s\n", "");
-    let d = fail(&src);
-    assert!(has_error(&d, 6, "http-request"), "{d:#?}");
+fn timeout_http_request_is_the_header_timeout() {
+    let (cfg, _) = ok(&http_site("    timeout http-request 5s\n", ""));
+    assert_eq!(cfg.limits.header_timeout, Duration::from_secs(5));
 }
 
 #[test]

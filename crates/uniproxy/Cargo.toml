@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 uniproxy-config = { path = "../uniproxy-config" }
 uniproxy-core = { path = "../uniproxy-core" }
+uniproxy-dns = { path = "../uniproxy-dns" }
 uniproxy-http = { path = "../uniproxy-http" }
 uniproxy-tls = { path = "../uniproxy-tls" }
 uniproxy-log = { path = "../uniproxy-log" }

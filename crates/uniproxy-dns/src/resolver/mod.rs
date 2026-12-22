@@ -65,6 +65,8 @@ pub struct Slot {
     pub port: u16,
     /// HAProxy weight mapped from the DNS weight (`(w + 255) / 256`). `None` with `ignore-weight`.
     pub weight: Option<u32>,
+    /// The weight in the SRV record. `None` with `ignore-weight`.
+    pub dns_weight: Option<u16>,
     /// Chosen address, when one is known and not a duplicate (`prevent-dup-ip`).
     pub addr: Option<IpAddr>,
 }
@@ -281,7 +283,8 @@ impl<R: Rng> Resolvers<R> {
 
     /// Returns query datagrams to send, each with its nameserver index.
     pub fn poll(&mut self, now: Instant) -> Vec<(usize, Vec<u8>)> {
-        let keys: Vec<Key> = self.entries.keys().cloned().collect();
+        let due = |e: &Entry| e.due(&self.cfg).is_none_or(|at| at <= now);
+        let keys: Vec<Key> = self.entries.iter().filter(|(_, e)| due(e)).map(|(k, _)| k.clone()).collect();
         for key in keys {
             // An earlier step may have removed this entry (see `gc_auto`).
             let Some(entry) = self.entries.get(&key) else {
@@ -296,6 +299,27 @@ impl<R: Rng> Resolvers<R> {
         std::mem::take(&mut self.outbox)
     }
 
+    /// When [`Resolvers::poll`] has something to do next. `None`: there are no names.
+    pub fn next_due(&self) -> Option<Instant> {
+        self.entries.values().map(|e| e.due(&self.cfg)).min().map(|due| due.unwrap_or_else(Instant::now))
+    }
+
+    /// Resolves an address name (or with `srv`, an SRV name and its targets) at the next
+    /// `poll` instead of at its next turn, unless it is being resolved already.
+    pub fn hurry(&mut self, name: &str, srv: bool) {
+        let Ok(name) = Name::parse(name) else { return };
+        for entry in self.entries.values_mut() {
+            if entry.key == (Key { name: name.clone(), srv }) || srv && entry.auto_target {
+                entry.last_resolution = None;
+            }
+        }
+    }
+
+    /// Whether every name has been resolved once, or has failed to.
+    pub fn is_settled(&self) -> bool {
+        self.entries.values().all(|e| e.status != Status::None)
+    }
+
     /// Feeds one response datagram that arrived from nameserver `nameserver`.
     pub fn on_datagram(&mut self, nameserver: usize, bytes: &[u8], now: Instant) -> Verdict {
         if nameserver >= self.cfg.nameservers.len() {
@@ -303,6 +327,14 @@ impl<R: Rng> Resolvers<R> {
         }
         if bytes.len() > self.cfg.accepted_payload_size as usize {
             return Verdict::Dropped(DropReason::TooLarge);
+        }
+        self.on_message(nameserver, bytes, now)
+    }
+
+    /// Feeds a response that came over a stream, where the size of a datagram is no limit.
+    pub fn on_message(&mut self, nameserver: usize, bytes: &[u8], now: Instant) -> Verdict {
+        if nameserver >= self.cfg.nameservers.len() {
+            return Verdict::Dropped(DropReason::UnknownNameserver);
         }
         let Ok((header, questions)) = Message::decode_questions(bytes) else {
             return Verdict::Dropped(DropReason::Malformed);

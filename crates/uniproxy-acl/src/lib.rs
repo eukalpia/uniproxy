@@ -26,5 +26,6 @@ pub mod fetch;
 pub mod pattern;
 pub mod rdp;
 pub mod sample;
+pub mod stick;
 pub mod tls;
 pub mod wire;

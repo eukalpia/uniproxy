@@ -23,5 +23,7 @@
  "smuggle-te-chunked-no-cl-smuggled-after-zero": "корректный конвейер: UniProxy отвечает и на следующий запрос",
  "smuggle-te-chunked-then-cl-in-trailer": "трейлеры запроса не пересылаются (docs/learn/03-http1.md)",
  "upgrade-upgrade-list": "предложение h2c отбрасывается, запрос идёт дальше как обычный (RFC 9110 7.8); HAProxy отвергает рукопожатие без ключа",
- "version-version-cl-00-http-1-0": "HTTP/1.0 пересылается как HTTP/1.1"
+ "version-version-cl-00-http-1-0": "HTTP/1.0 пересылается как HTTP/1.1",
+ "pipeline-pl-second-bare-lf": "второй запрос с голым LF вместо CRLF отвергается",
+ "pipeline-pl-second-te-cl": "второй запрос с CL и TE отвергается (RFC 9112 6.1)"
 }

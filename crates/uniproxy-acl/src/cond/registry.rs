@@ -40,6 +40,11 @@ impl Registry {
             .or_else(|| fetch::lookup(name))
     }
 
+    /// Whether `def` is of the static table, whose arguments are described there.
+    pub(super) fn is_builtin(&self, def: &'static FetchDef) -> bool {
+        !self.fetches.iter().any(|d| std::ptr::eq(*d, def))
+    }
+
     pub fn conv(&self, name: &str) -> Option<&'static ConvDef> {
         self.convs
             .iter()

@@ -1,8 +1,10 @@
 //! What fetches can observe. Implemented by the HTTP/TCP layers.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use crate::sample::Sample;
+pub use crate::stick::{Change, Entry, Found, Item, StickRequest, StickTables};
 
 /// Read-only view of the current connection and (for HTTP) request/response.
 ///
@@ -134,14 +136,9 @@ pub trait Ctx {
     }
 
     // --- Stick tables (11.1) ---
-    /// A stick-table action of a rule (`track-sc*`, `sc-inc-gpc*`, `sc-set-gpt*`, `sc-add-gpc`),
-    /// applied at once so that later rules see it. Returns whether it took effect.
-    fn stick(&self, _req: StickRequest<'_>) -> bool {
-        false
-    }
-    /// Data `name` (`http_req_rate`, `gpc0`, ...) of the entry tracked by `sc<counter>`, or of
-    /// the client's entry in `table` when given (HAProxy `sc_*` fetches).
-    fn sc_value(&self, _counter: u8, _name: &str, _table: Option<&str>) -> Option<i64> {
+    /// The stick tables of the request. `None` when the context has none, so that every
+    /// stick fetch and converter fails.
+    fn stick_tables(&self) -> Option<&dyn StickTables> {
         None
     }
 
@@ -202,19 +199,6 @@ pub struct BackConn {
     pub tls: Option<TlsSession>,
 }
 
-/// A stick-table action requested by a rule.
-#[derive(Debug, Clone, Copy)]
-pub enum StickRequest<'a> {
-    /// `track-sc<counter> <key> [table <t>]`.
-    Track { counter: u8, table: Option<&'a str>, key: &'a Sample<'a> },
-    /// `sc-inc-gpc(<index>,<counter>)`, and the legacy `sc-inc-gpc0/1`.
-    IncGpc { counter: u8, index: u8 },
-    /// `sc-add-gpc(<index>,<counter>) <value>`.
-    AddGpc { counter: u8, index: u8, value: u32 },
-    /// `sc-set-gpt(<index>,<counter>) <value>`.
-    SetGpt { counter: u8, index: u8, value: u32 },
-}
-
 /// A plain struct implementing [`Ctx`], for tests and tools.
 #[derive(Debug, Default, Clone)]
 pub struct TestCtx {
@@ -238,6 +222,8 @@ pub struct TestCtx {
     pub req_payload: Option<Vec<u8>>,
     /// Bytes buffered from the server.
     pub res_payload: Option<Vec<u8>>,
+    /// Stick tables for the stick fetches and converters. See [`Ctx::stick_tables`].
+    pub stick: Option<StickHandle>,
     /// See [`Ctx::payload_may_change`].
     pub may_change: bool,
     /// See [`Ctx::front_addrs`].
@@ -273,7 +259,20 @@ impl TestCtx {
     }
 }
 
+/// A shared set of stick tables, for [`TestCtx`].
+#[derive(Clone)]
+pub struct StickHandle(pub Arc<dyn StickTables + Send + Sync>);
+
+impl std::fmt::Debug for StickHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StickHandle")
+    }
+}
+
 impl Ctx for TestCtx {
+    fn stick_tables(&self) -> Option<&dyn StickTables> {
+        self.stick.as_ref().map(|s| &*s.0 as &dyn StickTables)
+    }
     fn src(&self) -> Option<SocketAddr> {
         self.src
     }

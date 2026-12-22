@@ -114,13 +114,6 @@ fn server_maxconn_and_timeout_queue_carry_over() {
 }
 
 #[test]
-fn cookie_persistence_is_error() {
-    let src = BASE.replace("    server s1", "    cookie SRV insert\n    server s1");
-    let d = fail(&src);
-    assert!(has_error(&d, 8, "cookie"), "{d:#?}");
-}
-
-#[test]
 fn unsupported_section_is_error_and_its_body_is_skipped() {
     let src = format!("{BASE}peers mypeers\n    peer a 10.0.0.9:1024\n    frobnicate\n");
     let d = fail(&src);
@@ -149,16 +142,6 @@ fn unknown_bind_option_is_error() {
     let src = BASE.replace("bind :8080", "bind :8080 frob");
     let d = fail(&src);
     assert!(has_error(&d, 2, "frob"), "{d:#?}");
-}
-
-#[test]
-fn bind_verify_option_is_error_because_client_auth_is_not_supported() {
-    let src = BASE.replace(
-        "bind :8080",
-        "bind :8443 ssl crt /etc/ssl/a.pem ca-file /etc/ssl/ca.pem verify required",
-    );
-    let d = fail(&src);
-    assert!(has_error(&d, 2, "ca-file"), "{d:#?}");
 }
 
 #[test]

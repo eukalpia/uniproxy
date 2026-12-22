@@ -7,16 +7,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use uniproxy_config::Config;
-use uniproxy_config::model::{AccessLog, Action, Address, ListenOptions, MinTlsVersion, ProxyProtocol, TcpListener};
+use uniproxy_config::model::{AccessLog, Address, ListenOptions, MinTlsVersion, ProxyProtocol, TcpListener};
 use uniproxy_core::health::{CheckParams, run_tcp_checks};
-use uniproxy_core::lb::{Addrs, Algo, Pool, ServerSpec};
-use uniproxy_core::names::{self, Names, Pace};
+use uniproxy_core::lb::{Algo, Pool, ServerSpec};
+use uniproxy_core::names::Names;
 use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
 use uniproxy_http::{HttpOptions, HttpService, Worker, serve_admin, serve_http_with, serve_https_with};
 use uniproxy_log::{LogHandle, LogOptions, Logger, Sink};
 use uniproxy_rt::{self as rt, Runtime, SharedListener, ThreadCtx};
 
-use crate::{certs, sockopts};
+use crate::{certs, servers, sockopts};
 
 /// Everything the process serves. Building it opens every port and reads every key file;
 /// [`Services::run_on`] then needs no privileges.
@@ -48,7 +48,7 @@ struct Http {
 
 impl Services {
     pub(crate) fn build(config: &Config, runtime: &Runtime, threads: usize, dir: Option<&Path>) -> Result<Services, String> {
-        let names = names(config);
+        let names = servers::names(config)?;
         let http = if config.sites.is_empty() { None } else { Some(http(config, &names, runtime, threads, dir)?) };
         let tcp = config.tcp.iter().map(|t| tcp(t, &names, runtime, threads, dir.map(Path::to_path_buf))).collect::<Result<Vec<_>, _>>()?;
         for l in &tcp {
@@ -101,17 +101,17 @@ impl Services {
 /// Compiles the sites without opening anything: `--check` reports errors in ACLs and rules too.
 pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
     // Tells about names that are not found: a typo, or a server that is not there yet.
-    let names = names(config);
+    let names = servers::names(config)?;
     if config.sites.is_empty() {
         return Ok(());
     }
     let opts = HttpOptions { config_dir: dir.map(Path::to_path_buf), ..HttpOptions::default() };
-    HttpService::build(config, opts, |a| resolve_backend(&names, a)).map(drop)
+    HttpService::build_with(config, opts, &|b| servers::of_backend(&names, b)).map(drop)
 }
 
 fn http(config: &Config, names: &Names, runtime: &Runtime, threads: usize, dir: Option<&Path>) -> Result<Http, String> {
     let opts = HttpOptions { threads, config_dir: dir.map(Path::to_path_buf), ..HttpOptions::default() };
-    let mut svc = HttpService::build(config, opts, |a| resolve_backend(names, a))?;
+    let mut svc = HttpService::build_with(config, opts, &|b| servers::of_backend(names, b))?;
     let (https, acme) = match https(config, runtime, dir.unwrap_or(Path::new(".")))? {
         Some((h, a)) => (Some(h), a),
         None => (None, None),
@@ -174,45 +174,6 @@ pub(crate) struct Tcp {
     cfg: TcpProxyConfig,
 }
 
-/// The names of all servers that are not given by address.
-fn names(config: &Config) -> Names {
-    let of_sites = config.sites.iter().flat_map(|s| &s.routes).filter_map(|r| match &r.action {
-        Action::Proxy(p) => Some(&p.backends),
-        Action::Redirect(_) => None,
-    });
-    let servers = of_sites.chain(config.tcp.iter().map(|t| &t.backends)).flatten();
-    let names = servers.filter_map(|b| match &b.addr {
-        Address::Name { host, port } => Some((host.clone(), *port)),
-        _ => None,
-    });
-    let names: Vec<_> = names.collect();
-    if let Some(dir) = &config.run.chroot
-        && !names.is_empty()
-        && !dir.join("etc/resolv.conf").exists()
-    {
-        eprintln!(
-            "uniproxy: warning: servers that move will not be found: run.chroot leaves {} without etc/resolv.conf",
-            dir.display()
-        );
-    }
-    let names = Names::watch(names, Pace::default(), Arc::new(names::system));
-    // Whoever is not found by then gets no requests until it is.
-    names.settle(Duration::from_secs(5));
-    names
-}
-
-fn resolve_backend(names: &Names, a: &Address) -> Result<Addrs, String> {
-    match a {
-        Address::Ip(sa) => Ok((*sa).into()),
-        Address::Name { host, port } => Ok(names.addrs(host, *port)),
-        Address::Any { port } => Err(format!("backend address needs a host: :{port}")),
-        Address::Unix(p) => Err(format!(
-            "unix-socket backends are not supported yet: {}",
-            p.display()
-        )),
-    }
-}
-
 fn tcp(
     t: &TcpListener,
     names: &Names,
@@ -224,22 +185,19 @@ fn tcp(
     let mut tls_builder = uniproxy_core::upstream::TlsBuilder::new(config_dir);
     let algo = Algo::try_from(&t.balance)
         .map_err(|e| format!("balance {} is not available for tcp", e.0))?;
-    let servers = t
-        .backends
-        .iter()
-        .map(|b| {
-            let addrs = resolve_backend(names, &b.addr)?;
-            Ok(ServerSpec {
-                weight: b.weight,
-                backup: b.backup,
-                max_connections: b.max_connections,
-                tls: tls_builder.server(b, &t.backend_tls)?,
-                http2: b.http2,
-                slowstart: b.slowstart,
-                ..ServerSpec::new(addrs)
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let mut specs = Vec::new();
+    for b in &t.backends {
+        let tls = tls_builder.server(b, &t.backend_tls)?;
+        specs.extend(servers::of_backend(names, b)?.into_iter().map(|addrs| ServerSpec {
+            weight: b.weight,
+            backup: b.backup,
+            max_connections: b.max_connections,
+            tls: tls.clone(),
+            http2: b.http2,
+            slowstart: b.slowstart,
+            ..ServerSpec::new(addrs)
+        }));
+    }
     let shared = listen(rt, &t.listen, &t.listen_opts)?;
     let send_proxy = match t.send_proxy {
         ProxyProtocol::Off => SendProxy::Off,
@@ -248,7 +206,7 @@ fn tcp(
     };
     Ok(Tcp {
         shared,
-        pool: Pool::with_limits(servers, algo),
+        pool: Pool::with_limits(specs, algo),
         health: t.health.enabled.then(|| CheckParams::from(&t.health)),
         cfg: TcpProxyConfig {
             connect_timeout: t.timeouts.connect,

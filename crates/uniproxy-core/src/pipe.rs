@@ -39,8 +39,9 @@ pub struct Stats {
 /// The caller closes both sockets afterwards (by dropping them).
 pub async fn pipe<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, idle: Duration) -> Stats {
     let last = Cell::new(Instant::now());
-    let mut up = pin!(one_way(client, server, &last));
-    let mut down = pin!(one_way(server, client, &last));
+    let (moved_up, moved_down) = (Cell::new(0), Cell::new(0));
+    let mut up = pin!(one_way(client, server, &last, &moved_up));
+    let mut down = pin!(one_way(server, client, &last, &moved_down));
     // One timer per connection, re-armed only when it fires (HAProxy keeps a single
     // expiry date per stream the same way), instead of a timer per recv.
     let mut watchdog = pin!(async {
@@ -64,7 +65,7 @@ pub async fn pipe<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, idle: 
         {
             down_res = Some(r);
         }
-        let failed = |r: &Option<(u64, End)>| matches!(r, Some((_, End::Error)));
+        let failed = |r: &Option<End>| *r == Some(End::Error);
         if failed(&up_res) || failed(&down_res) || (up_res.is_some() && down_res.is_some()) {
             return Poll::Ready(false);
         }
@@ -74,24 +75,19 @@ pub async fn pipe<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, idle: 
         Poll::Pending
     })
     .await;
-    let (u, ue) = up_res.unwrap_or((0, End::Idle));
-    let (d, de) = down_res.unwrap_or((0, End::Idle));
     let end = if idle_hit {
         End::Idle
-    } else if ue == End::Error || de == End::Error {
+    } else if up_res == Some(End::Error) || down_res == Some(End::Error) {
         End::Error
     } else {
         End::Closed
     };
-    // A direction cut short by the other's end did not report its bytes; acceptable for
-    // stats since the connection is torn down anyway.
-    Stats { up: u, down: d, end }
+    Stats { up: moved_up.get(), down: moved_down.get(), end }
 }
 
 /// Copies `from` → `to` until EOF (then half-closes `to`) or an error.
-/// Returns the bytes copied and how it ended (`Closed` = clean EOF).
-async fn one_way<F: AsyncStream, T: AsyncStream>(from: &F, to: &T, last: &Cell<Instant>) -> (u64, End) {
-    let mut total = 0u64;
+/// Counts the bytes in `moved`. Returns how it ended (`Closed` = clean EOF).
+async fn one_way<F: AsyncStream, T: AsyncStream>(from: &F, to: &T, last: &Cell<Instant>, moved: &Cell<u64>) -> End {
     let mut buf = rt::buf_pool().get();
     loop {
         let (r, b) = from.recv(buf).await;
@@ -99,22 +95,22 @@ async fn one_way<F: AsyncStream, T: AsyncStream>(from: &F, to: &T, last: &Cell<I
         match r {
             Ok(0) => {
                 return match to.shutdown_write().await {
-                    Ok(()) => (total, End::Closed),
-                    Err(_) => (total, End::Error),
+                    Ok(()) => End::Closed,
+                    Err(_) => End::Error,
                 };
             }
             Ok(n) => {
                 last.set(rt::now());
-                total += n as u64;
+                moved.set(moved.get() + n as u64);
                 let (r, b) = to.send_all(buf).await;
                 buf = b;
                 if r.is_err() {
-                    return (total, End::Error);
+                    return End::Error;
                 }
                 last.set(rt::now());
                 buf.clear();
             }
-            Err(_) => return (total, End::Error),
+            Err(_) => return End::Error,
         }
     }
 }

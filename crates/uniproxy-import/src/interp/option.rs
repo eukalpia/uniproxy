@@ -11,6 +11,9 @@ pub(super) fn option(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
         return;
     };
     let rest = &args[1..];
+    if handled(p, &name.text, rest, line, cx, inherited) {
+        return;
+    }
     match name.text.as_str() {
         "httpchk" => {
             if !p.is_backend() {
@@ -40,11 +43,8 @@ pub(super) fn option(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
         "mysql-check" | "pgsql-check" | "ldap-check" | "ssl-hello-chk" => {
             wire_check(p, &name.text, rest, line, cx, inherited)
         }
-        "smtpchk" | "redis-check" | "ssl-hello" => {
-            cx.diags.error(
-                line,
-                format!("option {}: тип проверки не переносится", name.text),
-            );
+        "ssl-hello" => {
+            cx.diags.error(line, "option ssl-hello: тип проверки не переносится, используйте ssl-hello-chk");
         }
         "accept-invalid-http-request" | "accept-invalid-http-response" => cx.diags.error(
             line,
@@ -53,27 +53,13 @@ pub(super) fn option(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
                 name.text
             ),
         ),
-        "redispatch" | "allbackups" => cx.diags.warn(
-            line,
-            format!(
-                "option {} не переносится: повтор на другой сервер задаёт retries",
-                name.text
-            ),
-        ),
         "tcpka" | "srvtcpka" | "clitcpka" => cx
             .diags
             .warn(line, format!("option {} не переносится", name.text)),
-        "dontlognull"
-        | "httplog"
-        | "tcplog"
-        | "http-keep-alive"
-        | "http-server-close"
-        | "httpclose"
+        "tcplog"
         | "forceclose"
         | "abortonclose"
-        | "log-health-checks"
         | "logasap"
-        | "dontlog-normal"
         | "http-use-htx"
         | "tcp-smart-accept"
         | "tcp-smart-connect"
@@ -86,10 +72,8 @@ pub(super) fn option(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
         | "independent-streams"
         | "http-no-delay"
         | "http-pretend-keepalive"
-        | "http-buffer-request"
         | "http-ignore-probes"
-        | "h1-case-adjust-bogus-client"
-        | "http-restrict-req-hdr-names" => cx.diags.warn(
+        | "h1-case-adjust-bogus-client" => cx.diags.warn(
             line,
             format!(
                 "option {} не переносится: на поведение маршрутов не влияет",
@@ -151,7 +135,35 @@ fn wire_kind(name: &str, rest: &[Word]) -> Result<CheckKind, String> {
     }
 }
 
+/// Options handled by the persist, site and logging modules: option and no option.
+fn handled(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: &mut Ctx<'_>, inherited: bool) -> bool {
+    if super::persist::option(p, name, rest, line, cx, false)
+        || super::site_opts::option(p, name, rest, line, cx, false)
+        || super::logging::option(p, name, rest, line, cx, false)
+    {
+        return true;
+    }
+    // Backend checks. An inherited option is ignored in a frontend, as in HAProxy.
+    if inherited && !p.is_backend() {
+        return matches!(name, "redis-check" | "smtpchk" | "log-health-checks");
+    }
+    super::check_more::option(p, name, rest, line, cx)
+}
+
 pub(super) fn no_option(p: &mut Proxy, rest: &[Word], line: usize, cx: &mut Ctx<'_>) {
+    if let Some((name, args)) = rest.split_first() {
+        let negated = true;
+        if super::persist::option(p, &name.text, args, line, cx, negated)
+            || super::site_opts::option(p, &name.text, args, line, cx, negated)
+            || super::logging::option(p, &name.text, args, line, cx, negated)
+        {
+            return;
+        }
+        if name.text == "log-health-checks" {
+            p.checks.log_checks = None;
+            return;
+        }
+    }
     match rest.first().map(|w| w.text.as_str()) {
         Some("httpchk") | Some("tcp-check") => p.check = None,
         Some(other) => cx.diags.warn(

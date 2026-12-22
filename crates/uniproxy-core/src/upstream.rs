@@ -186,6 +186,9 @@ impl TlsBuilder {
         // the address, else the IP (certificates can carry IP SANs).
         let name = match (&opts.sni, &b.addr) {
             (Some(n), _) => ServerName::try_from(n.clone()).map_err(|e| format!("backend_tls.sni {n}: {e}"))?,
+            (None, _) if matches!(b.replicas, uniproxy_config::model::Replicas::Records(_)) => {
+                return Err(format!("the servers of an SRV name need backend_tls.sni: the name in their certificate ({:?})", b.addr));
+            }
             (None, uniproxy_config::model::Address::Name { host, .. }) => {
                 ServerName::try_from(host.clone()).map_err(|e| format!("backend {host}: {e}"))?
             }

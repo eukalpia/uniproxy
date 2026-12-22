@@ -7,7 +7,7 @@ use std::time::Instant;
 use crate::name::Name;
 use crate::rng::Rng;
 use super::answers::rank;
-use crate::config::{Family, Network};
+use crate::config::{Config, Family, Network};
 use crate::wire::{self, TYPE_SRV};
 use super::{Entry, ID_TRIES, Key, Resolvers, Status, other_family};
 
@@ -35,6 +35,16 @@ impl Entry {
             srv_items: Vec::new(),
             ar_items: Vec::new(),
             auto_target: false,
+        }
+    }
+}
+
+impl Entry {
+    /// When the entry has something to do next: a retry, or the next resolution. `None`: now.
+    pub(super) fn due(&self, cfg: &Config) -> Option<Instant> {
+        match self.query_id {
+            Some(_) => self.last_query.map(|t| t + cfg.timeout_retry),
+            None => self.last_resolution.map(|t| t + cfg.timeout_resolve),
         }
     }
 }

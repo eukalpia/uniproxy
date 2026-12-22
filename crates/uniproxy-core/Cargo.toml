@@ -11,9 +11,12 @@ uniproxy-buf = { workspace = true }
 uniproxy-rt = { workspace = true }
 uniproxy-config = { path = "../uniproxy-config" }
 uniproxy-tls = { path = "../uniproxy-tls" }
+uniproxy-dns = { path = "../uniproxy-dns" }
 uniproxy-acl = { path = "../uniproxy-acl" }
 uniproxy-rules = { path = "../uniproxy-rules" }
 regex = "1.13"
+# Ids of DNS queries must not be guessed.
+getrandom = "0.3"
 
 [dev-dependencies]
 libc = { workspace = true }

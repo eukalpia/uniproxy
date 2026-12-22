@@ -12,7 +12,7 @@ use super::util::{LIST_MSG, fields, get, text, typed};
 const API_KEYS: &[&str] = &["token"];
 const RUN_KEYS: &[&str] = &["user", "group", "chroot", "pidfile", "hard_stop_after", "cpu_map"];
 
-const LIMITS_KEYS: &[&str] = &["max_header", "max_body", "max_connections", "max_compressions"];
+const LIMITS_KEYS: &[&str] = &["max_header", "max_body", "max_connections", "max_compressions", "header_timeout"];
 
 /// `trusted_proxies: [10.0.0.0/8, 192.0.2.7, ...]`.
 pub(super) fn decode_trusted_proxies(d: &mut Diags, node: &Node) -> Option<Vec<IpNet>> {
@@ -102,26 +102,32 @@ pub(super) fn decode_run(d: &mut Diags, node: &Node) -> Option<RunAs> {
 
 pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
     let entries = fields(d, node, LIMITS_KEYS)?;
+    let base = Limits::default();
     let max_header = match get(entries, "max_header") {
         Some(e) => typed(d, &e.value, value::parse_size),
-        None => Some(ByteSize(16 * 1024)),
+        None => Some(base.max_header),
     };
     let max_body = match get(entries, "max_body") {
         Some(e) => typed(d, &e.value, value::parse_size).map(Some),
-        None => Some(None),
+        None => Some(base.max_body),
     };
     let max_connections = match get(entries, "max_connections") {
         Some(e) => typed(d, &e.value, value::parse_max_connections),
-        None => Some(100_000),
+        None => Some(base.max_connections),
     };
     let max_compressions = match get(entries, "max_compressions") {
         Some(e) => typed(d, &e.value, value::parse_max_connections),
-        None => Some(256),
+        None => Some(base.max_compressions),
+    };
+    let header_timeout = match get(entries, "header_timeout") {
+        Some(e) => typed(d, &e.value, value::parse_duration),
+        None => Some(base.header_timeout),
     };
     Some(Limits {
         max_compressions: max_compressions?,
         max_connections: max_connections?,
         max_header: max_header?,
         max_body: max_body?,
+        header_timeout: header_timeout?,
     })
 }

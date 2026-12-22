@@ -4,6 +4,7 @@
 use std::net::SocketAddr;
 
 use uniproxy_acl::ctx::{BackConn, Ctx, FrontConn, TlsSession};
+use uniproxy_acl::sample::Sample;
 use uniproxy_h1::{Header, Request, Version};
 
 use crate::head::method_bytes;
@@ -71,8 +72,8 @@ pub(crate) struct ReqCtx<'a> {
     /// The request arrived over HTTP/2 (`req.ver` is then `2.0`).
     pub h2: bool,
     pub counters: Counters<'a>,
-    /// Stick tables and this request's tracked entries.
-    pub stick: Option<&'a crate::stick::StickState>,
+    /// What the rules keep: tracked stick-table entries and variables.
+    pub txn: Option<&'a crate::txn::Txn>,
     pub id: Identity<'a>,
     /// The beginning of the request body, for sites whose rules look at it.
     pub body: Option<&'a [u8]>,
@@ -204,11 +205,11 @@ impl Ctx for ReqCtx<'_> {
     fn http_auth(&self, userlist: &str) -> Option<&str> {
         self.auth?.user(userlist)
     }
-    fn stick(&self, req: uniproxy_acl::ctx::StickRequest<'_>) -> bool {
-        self.stick.is_some_and(|s| s.apply(req))
+    fn stick_tables(&self) -> Option<&dyn uniproxy_acl::ctx::StickTables> {
+        self.txn.map(|t| &t.stick as &dyn uniproxy_acl::ctx::StickTables)
     }
-    fn sc_value(&self, counter: u8, name: &str, table: Option<&str>) -> Option<i64> {
-        self.stick?.value(counter, name, table)
+    fn var(&self, name: &str) -> Option<Sample<'_>> {
+        self.txn?.var(name)
     }
     fn http_auth_groups(&self, userlist: &str, f: &mut dyn FnMut(&[u8]) -> bool) -> bool {
         let Some(a) = self.auth else { return false };
@@ -236,6 +237,15 @@ pub(crate) struct ResCtx<'a> {
 }
 
 impl Ctx for ResCtx<'_> {
+    fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
+        self.req.counter(name, arg)
+    }
+    fn stick_tables(&self) -> Option<&dyn uniproxy_acl::ctx::StickTables> {
+        self.req.stick_tables()
+    }
+    fn var(&self, name: &str) -> Option<Sample<'_>> {
+        self.req.var(name)
+    }
     fn unique_id(&self) -> Option<&[u8]> {
         self.req.id.unique
     }
@@ -328,7 +338,7 @@ mod tests {
             auth: None,
             h2: false,
             counters: Counters::default(),
-            stick: None,
+            txn: None,
             id: Identity::default(),
         };
         f(&ctx)

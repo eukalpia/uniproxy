@@ -32,6 +32,7 @@ mod server_conn;
 mod service;
 pub mod site_opts;
 mod stick;
+mod txn;
 
 pub use admin::serve_admin;
 pub use serve::{TlsConfigs, live_connections, serve_http, serve_http_with, serve_https, serve_https_with};

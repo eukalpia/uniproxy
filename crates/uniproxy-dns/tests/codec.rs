@@ -5,7 +5,7 @@ mod common;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use common::captured::{self, hex};
-use uniproxy_dns::wire::{DecodeError, Message, RData, encode_query};
+use uniproxy_dns::wire::{self, DecodeError, Message, RData, encode_query};
 use uniproxy_dns::{Name, Rng, SplitMix64};
 
 #[test]
@@ -268,5 +268,26 @@ fn encoder_output_decodes_back() {
         let msg = Message::decode(&encode_query(id, &name, 33, 1232)).unwrap();
         assert_eq!(msg.header.id, id);
         assert_eq!(msg.questions[0].name, name);
+    }
+}
+
+#[test]
+fn a_reply_has_the_id_and_the_question_of_the_query() {
+    let name = |n: &str| uniproxy_dns::Name::parse(n).unwrap();
+    let query = wire::encode_query(0x1234, &name("app.test"), wire::TYPE_A, 1232);
+    let reply = |id, qname: &str, qtype| common::response(id, 0, false, qname, qtype, &[common::a(qname, [10, 0, 0, 1])], &[]);
+    let good = reply(0x1234, "app.test", wire::TYPE_A);
+    assert!(wire::is_reply(&query, &good) && !wire::is_truncated(&good));
+    assert!(wire::is_reply(&query, &reply(0x1234, "APP.test", wire::TYPE_A)), "some servers change the case");
+    assert!(wire::is_truncated(&common::response(1, 0, true, "app.test", wire::TYPE_A, &[], &[])));
+    for (bad, why) in [
+        (reply(0x1235, "app.test", wire::TYPE_A), "id"),
+        (reply(0x1234, "apq.test", wire::TYPE_A), "name"),
+        (reply(0x1234, "app.test", wire::TYPE_AAAA), "type"),
+        (query.clone(), "a query"),
+        (good[..20].to_vec(), "cut"),
+        (Vec::new(), "empty"),
+    ] {
+        assert!(!wire::is_reply(&query, &bad), "{why}");
     }
 }

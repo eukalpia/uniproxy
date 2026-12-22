@@ -79,8 +79,6 @@ pub async fn serve_https_with(
             let Ok(client) = uniproxy_tls::TlsStream::accept_with(tcp, |sni| tls.for_sni(sni), limit).await else { return };
             let h2 = client.alpn() == Some(b"h2");
             let conn = ClientConn {
-                peer,
-                local,
                 tls: Some(client.sni().map(str::to_owned)),
                 alpn: match client.alpn() {
                     Some(b"h2") => Some(b"h2"),
@@ -90,7 +88,7 @@ pub async fn serve_https_with(
                 h2,
                 cert: client.peer_cert_der().map(|c| c.as_ref().to_vec()),
                 session: client.negotiated().map(crate::ctx::session_of),
-                via: None,
+                ..ClientConn::plain(peer, local)
             };
             if h2 {
                 crate::h2::serve_h2(client, rt::small_buf_pool().get(), conn, w).await;

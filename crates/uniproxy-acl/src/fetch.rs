@@ -54,6 +54,7 @@ mod parse;
 mod stick;
 
 pub use args::{ArgError, check_args};
+pub(crate) use args::tables_in;
 pub use not_impl::NOT_IMPLEMENTED;
 
 use crate::ctx::Ctx;
@@ -109,7 +110,7 @@ pub fn lookup(name: &str) -> Option<&'static FetchDef> {
 
 /// The main table followed by the generated stick-counter fetches.
 static ALL: std::sync::LazyLock<Vec<FetchDef>> =
-    std::sync::LazyLock::new(|| TABLE.iter().chain(stick::TABLE.iter()).copied().collect());
+    std::sync::LazyLock::new(|| TABLE.iter().chain(stick::tables()).copied().collect());
 
 /// How the answer of `def` with `args` depends on buffered bytes that may still arrive (7.3.5).
 ///

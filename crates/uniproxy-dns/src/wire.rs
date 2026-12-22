@@ -145,6 +145,28 @@ pub enum DecodeError {
     BadRdata,
 }
 
+/// Whether `message` is a response to `query`, made by [`encode_query`]: its id and its question.
+/// Anything else that arrives where the answer is expected is not worth ending the wait.
+pub fn is_reply(query: &[u8], message: &[u8]) -> bool {
+    const HEADER: usize = 12;
+    let mut end = HEADER;
+    while let Some(&len) = query.get(end).filter(|&&len| len != 0) {
+        end += 1 + usize::from(len);
+    }
+    end += 5; // the root label, type and class
+    match (query.get(HEADER..end), message.get(HEADER..end)) {
+        (Some(asked), Some(answered)) => {
+            message[..2] == query[..2] && message[2] & 0x80 != 0 && answered.eq_ignore_ascii_case(asked)
+        }
+        _ => false,
+    }
+}
+
+/// Whether a response says that it did not fit into the datagram.
+pub fn is_truncated(message: &[u8]) -> bool {
+    message.get(2).is_some_and(|flags| flags & 0x02 != 0)
+}
+
 /// Encodes a recursive query with one question and an OPT record.
 ///
 /// `udp_payload_size` is announced in the OPT class field (RFC 6891).

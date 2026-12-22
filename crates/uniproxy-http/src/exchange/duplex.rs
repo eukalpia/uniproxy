@@ -53,6 +53,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
     from: From,
     pages: Pages<'_>,
     ex: &mut Exchange,
+    arrived: &Cell<u64>,
 ) -> Result<bool, Fail> {
     let w = pages.w;
     let conn = {
@@ -74,7 +75,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
     let waits_for_100 = plan.expect_continue && request.sent == 0;
 
     let (passed, sent) = {
-        let mut upload = pin!(inn.send_body(&conn.server, request.body, request.sent, &limits));
+        let mut upload = pin!(inn.send_body(&conn.server, request.body, request.sent, &limits, arrived));
         let mut download = pin!(async {
             let mut buf = Some(rt::buf_pool().get());
             let head_len = answer(&conn.server, out, &mut buf, w.svc.opts.max_response_head, &between, route.request).await?;

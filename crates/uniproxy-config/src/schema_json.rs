@@ -5,6 +5,7 @@
 
 use serde_json::{Value, json};
 
+mod dns;
 mod health;
 mod sites;
 
@@ -92,6 +93,7 @@ fn schema() -> Value {
                 "items": { "type": "string", "pattern": "^[0-9a-fA-F:.]+(/[0-9]{1,3})?$" },
                 "description": "Прокси перед нами (CDN, балансировщик), чьим X-Forwarded-* верить: адреса и диапазоны."
             },
+            "dns": dns::dns_schema(),
             "api": api_schema(),
             "http_errors": http_errors_schema(),
             "stick_tables": stick_tables_schema(),
@@ -112,6 +114,7 @@ fn schema() -> Value {
             "globalTls": global_tls_schema(),
             "log": log_schema(),
             "limits": limits_schema(),
+            "acls": acls_schema(),
             "site": sites::site_schema(),
             "route": sites::route_schema(),
             "captureSpec": capture_spec_schema(),
@@ -242,12 +245,21 @@ fn log_schema() -> Value {
     }), &[])
 }
 
+fn acls_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": { "anyOf": [{ "type": "string" }, { "type": "array", "minItems": 1, "items": { "type": "string" } }] },
+        "description": "Именованные ACL в синтаксисе HAProxy: условие или список, из которого подходит любое."
+    })
+}
+
 fn limits_schema() -> Value {
     object(json!({
         "max_header": { "$ref": "#/$defs/size", "description": "По умолчанию 16k." },
         "max_body": { "$ref": "#/$defs/size", "description": "Без ограничения, если не задано." },
         "max_connections": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Клиентских HTTP/HTTPS-соединений на процесс. По умолчанию 100000." },
-        "max_compressions": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Одновременно сжимаемых ответов на процесс. По умолчанию 256." }
+        "max_compressions": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Одновременно сжимаемых ответов на процесс. По умолчанию 256." },
+        "header_timeout": { "$ref": "#/$defs/duration", "description": "За сколько клиент должен прислать заголовки запроса. По умолчанию 10s." }
     }), &[])
 }
 
@@ -324,7 +336,7 @@ fn tcp_listener_schema() -> Value {
             "queue": { "$ref": "#/$defs/duration" }
         }), &[]),
         "backend_tls": { "$ref": "#/$defs/backendTls" },
-        "acls": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Именованные ACL для tcp_request." },
+        "acls": { "$ref": "#/$defs/acls" },
         "tcp_request": { "type": "array", "items": { "type": "string" }, "description": "Правила tcp-request: connection ..., session ..., content ..., inspect-delay 5s." },
         "accept_proxy": { "type": "boolean", "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false." },
         "send_proxy": { "enum": ["off", "v1", "v2"], "description": "Отправлять бэкенду заголовок PROXY protocol. По умолчанию off." },

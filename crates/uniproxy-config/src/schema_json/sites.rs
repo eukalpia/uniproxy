@@ -76,7 +76,7 @@ pub(super) fn site_schema() -> Value {
             "rate_limit": { "$ref": "#/$defs/rate" },
             "http": { "enum": ["redirect", "serve"], "description": "Обычный HTTP при наличии HTTPS: redirect (по умолчанию) или serve." },
             "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа для всех маршрутов сайта." },
-            "acls": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Именованные ACL в синтаксисе HAProxy." },
+            "acls": { "$ref": "#/$defs/acls" },
             "http_request": { "type": "array", "items": { "type": "string" }, "description": "Правила http-request (синтаксис HAProxy)." },
             "http_response": { "type": "array", "items": { "type": "string" }, "description": "Правила http-response (синтаксис HAProxy)." },
             "http_after_response": { "type": "array", "items": { "type": "string" }, "description": "Правила http-after-response: после http-response, на каждом ответе." },
@@ -228,7 +228,8 @@ pub(super) fn backend_item_schema() -> Value {
                 "slowstart": { "$ref": "#/$defs/duration", "description": "После возврата в строй вес растёт от нуля до полного за это время." },
                 "cookie": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Значение persistence-cookie этого сервера." },
                 "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Имя для use_server." },
-                "minconn": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Нижний предел лимита при fullconn." }
+                "minconn": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Нижний предел лимита при fullconn." },
+                "replicas": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Каждый адрес имени — отдельный сервер, не больше стольких (HAProxy server-template). Для SRV-имени (_http._tcp.app) — сколько записей брать, по умолчанию 10." }
             }), &["addr"])
         ]
     })

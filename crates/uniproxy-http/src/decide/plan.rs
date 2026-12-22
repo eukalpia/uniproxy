@@ -2,16 +2,18 @@
 //! and what the response will need to know about the request.
 
 use std::borrow::Cow;
+use std::rc::Rc;
 
 use uniproxy_h1::{BodyKind, Header, Method, Request, Version, connection_tokens, expects_continue};
 
 use super::admission::host_without_port;
 use super::rules::Decided;
-use super::{Deciding, Memo, header};
+use super::{Deciding, header};
 use crate::exchange::CompressReq;
 use crate::head::{self, Outgoing, method_bytes, own_response};
 use crate::reply::{self, Halt, ReqSnapshot};
 use crate::service::RouteRt;
+use crate::txn::Txn;
 
 /// A request on its way to a server.
 pub(crate) struct Plan {
@@ -40,8 +42,8 @@ pub(crate) struct Plan {
     pub unique_id: Option<Vec<u8>>,
     /// Captured request headers, in configuration order (`%hr`).
     pub captures: Vec<Option<Vec<u8>>>,
-    /// Stick-table entries tracked by the rules (released when the request ends).
-    pub trackers: Vec<uniproxy_stick::TrackGuard>,
+    /// What the rules keep: tracked stick-table entries and variables.
+    pub txn: Option<Rc<Txn>>,
     /// A cache miss that may be stored once the response head is known.
     pub cache_ticket: Option<Box<uniproxy_cache::StoreTicket>>,
     /// An unsafe request to a cached site: forget this URL after a 2xx/3xx answer.
@@ -65,7 +67,7 @@ pub(crate) struct Persistence {
     pub cookie: Option<crate::persist::Req>,
 }
 
-pub(super) fn make(d: &Deciding<'_>, mut decided: Decided, memo: &Memo) -> Result<Plan, Halt> {
+pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt> {
     let route = decided.route;
     let mut persistence = std::mem::take(&mut decided.persistence);
     let proxy = match &d.w.svc.routes[route] {
@@ -121,7 +123,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided, memo: &Memo) -> Resul
         hash_key: proxy.hash_by.as_ref().and_then(|h| h.key(req.target, req.headers)),
         persistence,
         captures: crate::site_opts::header_captures(received.headers, &d.w.svc.site_ext[d.site.index()].captures.request),
-        trackers: memo.stick.as_ref().map(|s| s.take_trackers()).unwrap_or_default(),
+        txn: d.parts.txn.clone(),
         cache_ticket,
         cache_inval,
         compress: proxy.compress.is_some().then(|| Box::new(CompressReq::of(&req, d.conn.h2))),

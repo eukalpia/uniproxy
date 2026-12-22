@@ -1,6 +1,7 @@
 //! One HTTP/2 request: its fields as the request the rest of the proxy works with, and the
 //! client's two sides of its exchange.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,7 @@ use crate::io::{BodyError, BodyLimits, Idle, Tap, last_chunk, send};
 use crate::reply::Halt;
 use crate::server_conn::ServerConn;
 use crate::service::Worker;
+use crate::txn::Txn;
 
 /// The fields of a request, in HTTP/1 terms.
 struct Fields {
@@ -73,6 +75,12 @@ impl Fields {
         decide::decide(w, conn, &req, body, memo)
     }
 
+    /// The length of the same head in HTTP/1, which tells more than the compressed one.
+    fn size(&self) -> usize {
+        let line = self.method.len() + self.target.len() + b"  HTTP/1.1\r\n\r\n".len();
+        line + self.headers.iter().map(|(n, v)| n.len() + v.len() + b": \r\n".len()).sum::<usize>()
+    }
+
     fn log_line(&self) -> LogLine {
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         LogLine { method: text(&self.method), target: text(&self.target), version: "HTTP/2.0".into() }
@@ -119,7 +127,8 @@ async fn serve(link: &Link<Serving>, id: u32, fields: Fields, ended: bool, inbox
         who,
         route: decided.as_ref().ok().map(|p| p.route),
         line: w.log.as_ref().map(|_| fields.log_line()),
-        ex: Exchange::new(),
+        ex: Exchange::new(fields.size()),
+        txn: memo.txn(),
         started,
         reset: true,
     };
@@ -151,6 +160,7 @@ struct Finished<'a> {
     route: Option<usize>,
     line: Option<LogLine>,
     ex: Exchange,
+    txn: Option<&'a Txn>,
     started: Instant,
     /// The task did not get to its end.
     reset: bool,
@@ -161,7 +171,7 @@ impl Drop for Finished<'_> {
         if self.reset {
             self.ex.term = "CD";
         }
-        access_log::finished(self.w, self.who, self.route, self.line.as_ref(), &self.ex, self.started);
+        access_log::finished(self.w, self.who, self.route, self.line.as_ref(), &self.ex, self.txn, self.started);
     }
 }
 
@@ -270,12 +280,20 @@ impl Intake for Http2In<'_> {
         Inlined { sent: sent as u64, whole: inbox.has_ended() && inbox.waiting() == 0 }
     }
 
-    async fn send_body(&mut self, server: &ServerConn, body: BodyKind, sent: u64, how: &BodyLimits<'_>) -> Result<(), BodyError> {
+    async fn send_body(
+        &mut self,
+        server: &ServerConn,
+        body: BodyKind,
+        sent: u64,
+        how: &BodyLimits<'_>,
+        arrived: &Cell<u64>,
+    ) -> Result<(), BodyError> {
         let Stream { link, id, inbox } = self.0;
         let mut total = sent;
         while let Some(piece) = self.0.next_piece(how.idle).await? {
             let n = piece.len();
             total += n as u64;
+            arrived.set(total - sent);
             if how.max.is_some_and(|m| total > m) {
                 return Err(BodyError::TooLarge);
             }
@@ -411,8 +429,8 @@ impl Outlet for Http2Out<'_> {
         Ok(sent)
     }
 
-    async fn tunnel(&mut self, _: &ServerConn, _: &[u8], _: Duration) {
-        // Never asked for: HTTP/2 has no Upgrade (RFC 9113 8.6).
+    async fn tunnel(&mut self, _: &ServerConn, _: &[u8], _: Duration) -> (u64, u64) {
+        (0, 0) // never asked for: HTTP/2 has no Upgrade (RFC 9113 8.6)
     }
 
     fn refuse(&mut self) -> bool {

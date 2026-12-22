@@ -13,6 +13,7 @@ use crate::client_conn::ClientConn;
 use crate::ctx::{Counters, Identity, ReqCtx, ResCtx};
 use crate::head::{method_bytes, method_from};
 use crate::service::{RouteRt, Worker};
+use crate::txn::Txn;
 
 /// Why a request does not go to a server.
 pub(crate) enum Halt {
@@ -40,11 +41,11 @@ pub(crate) struct ReqParts<'a> {
     pub unique: Option<Vec<u8>>,
     /// Request header capture slots.
     pub caps: Vec<Option<Vec<u8>>>,
+    pub txn: Option<Rc<Txn>>,
 }
 
 impl ReqParts<'_> {
-    /// The request as the rules see it (no authentication or stick-table state: the reply is
-    /// already decided).
+    /// The request as the rules see it (no authentication: the reply is already decided).
     pub(crate) fn ctx(&self) -> ReqCtx<'_> {
         ReqCtx {
             conn: self.conn.info(),
@@ -52,7 +53,7 @@ impl ReqParts<'_> {
             auth: None,
             h2: self.conn.h2,
             counters: Counters { thread: self.thread, pool: None },
-            stick: None,
+            txn: self.txn.as_deref(),
             id: Identity { unique: self.unique.as_deref(), caps: &self.caps },
             body: None,
         }
@@ -68,6 +69,7 @@ pub(crate) struct ReqSnapshot {
     target: Vec<u8>,
     version: Version,
     headers: Vec<(Vec<u8>, Vec<u8>)>,
+    txn: Option<Rc<Txn>>,
 }
 
 impl ReqSnapshot {
@@ -80,6 +82,7 @@ impl ReqSnapshot {
             target: req.target.to_vec(),
             version: req.version,
             headers: req.headers.iter().map(|h| (h.name.to_vec(), h.value.to_vec())).collect(),
+            txn: parts.txn.clone(),
         }
     }
 
@@ -91,7 +94,7 @@ impl ReqSnapshot {
             conn: self.conn.info(),
             req: &req,
             auth: None,
-            stick: None,
+            txn: self.txn.as_deref(),
             id: Identity { unique: self.unique.as_deref(), caps: &self.caps },
             body: None,
             h2: self.conn.h2,
@@ -159,6 +162,9 @@ fn apply_after<'s>(
     let Ok(Status::Complete { value: resp, head_len }) = parse_response(bytes, &uniproxy_h1::Limits::default(), &mut hs) else {
         return None;
     };
+    if let Some(txn) = ctx.txn {
+        txn.stick.answered(resp.status);
+    }
     let res_caps = crate::site_opts::capture_all(resp.headers, captures);
     let rctx = ResCtx { req: *ctx, status: resp.status, headers: resp.headers, backend: None, res_caps: &res_caps };
     let mut edits = uniproxy_rules::Edits::default();
@@ -167,6 +173,9 @@ fn apply_after<'s>(
         if let uniproxy_rules::Verdict::Respond(_) = set.eval(&rctx, &mut scratch, &mut edits) {
             return None;
         }
+    }
+    if let Some(txn) = ctx.txn {
+        txn.keep(&edits);
     }
     let status = edits.status().unwrap_or(resp.status);
     if !(200..=599).contains(&status) {

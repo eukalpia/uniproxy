@@ -9,6 +9,7 @@ use crate::client_conn::ClientConn;
 use crate::exchange::Exchange;
 use crate::serve::live_connections;
 use crate::service::Worker;
+use crate::txn::Txn;
 
 /// The request line for the access log; copied only when logging is on.
 pub(crate) struct LogLine {
@@ -27,14 +28,29 @@ impl LogLine {
     }
 }
 
-/// Records one finished request: counters, and the access-log line unless the site's
-/// `dontlog_normal` drops it.
-pub(crate) fn finished(w: &Worker, conn: &ClientConn, route: Option<usize>, line: Option<&LogLine>, ex: &Exchange, started: Instant) {
+/// Records one finished request: counters, its stick-table entries, and the access-log line
+/// unless the site's `dontlog_normal` drops it.
+pub(crate) fn finished(
+    w: &Worker,
+    conn: &ClientConn,
+    route: Option<usize>,
+    line: Option<&LogLine>,
+    ex: &Exchange,
+    txn: Option<&Txn>,
+    started: Instant,
+) {
     record_stats(w, conn, route, ex, started);
+    if let Some(t) = txn {
+        t.stick.answered(ex.status);
+        t.stick.count_bytes(ex.bytes_in, ex.bytes_out);
+    }
     if let (Some(log), Some(line)) = (&w.log, line)
         && !skipped(w, route, ex)
     {
-        write_log(w, log, conn, route, line, ex, started);
+        write_log(w, log, conn, route, line, ex, txn, started);
+    }
+    if let Some(t) = txn {
+        t.stick.release();
     }
 }
 
@@ -50,6 +66,7 @@ fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchan
     let fe = w.stats.frontend(w.frontend(conn));
     fe.request(now_ms);
     fe.response(ex.status);
+    fe.bytes_in(ex.bytes_in);
     fe.bytes_out(ex.bytes_out);
     match ex.status {
         429 => fe.denied(),
@@ -60,6 +77,7 @@ fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchan
     let total = rt::now().saturating_duration_since(started);
     let apply = |c: uniproxy_stats::BackendCounters<'_>| {
         c.request(now_ms);
+        c.bytes_in(ex.bytes_in);
         c.bytes_out(ex.bytes_out);
         if ex.status != 0 {
             c.response(ex.status);
@@ -86,6 +104,7 @@ fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchan
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_log(
     w: &Worker,
     log: &uniproxy_log::LogHandle,
@@ -93,6 +112,7 @@ fn write_log(
     route: Option<usize>,
     line: &LogLine,
     ex: &Exchange,
+    txn: Option<&Txn>,
     started: Instant,
 ) {
     let (peer, local, tls) = (conn.peer, conn.local, conn.tls.is_some());
@@ -111,6 +131,7 @@ fn write_log(
             target,
             version,
             ex,
+            txn,
             accept: std::time::SystemTime::now() - total,
             total_ms: total.as_millis() as i64,
         };
@@ -131,7 +152,7 @@ fn write_log(
         method,
         path: target,
         status: ex.status,
-        bytes_in: 0,
+        bytes_in: ex.bytes_in,
         bytes_out: ex.bytes_out,
         duration: rt::now().saturating_duration_since(started),
         termination: ex.term,
@@ -162,6 +183,7 @@ struct AccessInfo<'a> {
     target: &'a str,
     version: &'a str,
     ex: &'a Exchange,
+    txn: Option<&'a Txn>,
     accept: std::time::SystemTime,
     total_ms: i64,
 }
@@ -228,7 +250,7 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
         Some(self.ex.bytes_out)
     }
     fn bytes_uploaded(&self) -> Option<u64> {
-        Some(0)
+        Some(self.ex.bytes_in)
     }
     fn frontend_name(&self) -> Option<&[u8]> {
         Some(if self.tls { b"https" } else { b"http" })
@@ -298,7 +320,8 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
     }
 }
 
-/// The little `%[...]` sees in an access-log line: the connection and the request line.
+/// The little `%[...]` sees in an access-log line: the connection, the request line, the
+/// stick tables and the variables.
 struct LogCtx<'a>(&'a AccessInfo<'a>);
 
 impl uniproxy_acl::ctx::Ctx for LogCtx<'_> {
@@ -319,6 +342,12 @@ impl uniproxy_acl::ctx::Ctx for LogCtx<'_> {
     }
     fn status(&self) -> Option<u16> {
         Some(self.0.ex.status)
+    }
+    fn stick_tables(&self) -> Option<&dyn uniproxy_acl::ctx::StickTables> {
+        self.0.txn.map(|t| &t.stick as &dyn uniproxy_acl::ctx::StickTables)
+    }
+    fn var(&self, name: &str) -> Option<uniproxy_acl::sample::Sample<'_>> {
+        self.0.txn?.var(name)
     }
 }
 

@@ -76,3 +76,13 @@ pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<
     }
     Some(out)
 }
+
+/// `hash-type` and `hash-balance-factor` of the backend. Without them the route keeps our default
+/// (rendezvous); HAProxy's own default is map-based, so the keys of such a route map differently.
+pub(super) fn hash_of(back: &crate::interp::Proxy) -> uniproxy_config::model::HashConfig {
+    let mut h = back.hash_type.as_ref().map(|(h, _)| *h).unwrap_or_default();
+    if let Some((factor, _)) = back.hash_factor {
+        h.balance_factor = factor;
+    }
+    h
+}

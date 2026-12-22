@@ -230,6 +230,15 @@ backend app\n\
 }
 
 #[test]
+fn acl_lines_with_one_name_are_alternatives() {
+    let src = FRONT_ACL.replace("path_beg /admin\n", "path_beg /admin\n    acl admin path /root\n");
+    let (cfg, _) = ok(&src);
+    let s = site(&cfg, "a.example.com");
+    let bodies: Vec<&str> = s.acls.iter().filter(|a| a.name == "admin").map(|a| a.body.text.as_str()).collect();
+    assert_eq!(bodies, ["path_beg /admin", "path /root"]);
+}
+
+#[test]
 fn same_acl_name_with_different_bodies_on_one_site_is_error() {
     let src = "frontend web\n\
         \x20   bind :8080\n\

@@ -90,6 +90,26 @@ fn unique_id_is_sent_to_the_backend_and_logged() {
     assert_eq!(text.trim_end(), "id-127.0.0.1 200", "{text}");
 }
 
+/// `%U`, and what the rules left for the log.
+#[test]
+fn the_log_has_the_bytes_received_the_variables_and_the_stick_counters() {
+    let head = "POST / HTTP/1.1\r\nHost: a.test\r\ncontent-length: 5\r\n\r\n";
+    let (text, _b) = with_access_log(
+        |_| ok("x"),
+        |be| {
+            format!(
+                "log:\n  format: \"%U %[var(txn.id)] %[sc0_http_req_cnt]\"\nstick_tables:\n  t: {{ type: ip, size: 1k, expire: 1m, store: [\"http_req_cnt\"] }}\nsites:\n  a.test:\n    to: [\"{be}\"]\n    http_request:\n      - \"track-sc0 src\"\n      - \"set-var(txn.id) str(abc)\"\n"
+            )
+        },
+        move |p| {
+            let r = one(p, format!("{head}hello").as_bytes()).unwrap();
+            assert_eq!(r.status, 200);
+        },
+        1,
+    );
+    assert_eq!(text.trim_end(), format!("{} abc 1", head.len() + 5));
+}
+
 #[test]
 fn request_and_response_header_captures_are_cut_to_their_length() {
     let (text, _b) = with_access_log(

@@ -13,6 +13,7 @@ use uniproxy_rt::Runtime;
 mod certs;
 mod cli;
 mod lifecycle;
+mod servers;
 mod services;
 mod sockopts;
 mod supervisor;

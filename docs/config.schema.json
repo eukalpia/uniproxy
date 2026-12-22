@@ -1,5 +1,23 @@
 {
   "$defs": {
+    "acls": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          }
+        ]
+      },
+      "description": "Именованные ACL в синтаксисе HAProxy: условие или список, из которого подходит любое.",
+      "type": "object"
+    },
     "address": {
       "description": "Адрес: :порт, host:порт, [v6]:порт или unix:/путь.",
       "minLength": 1,
@@ -45,6 +63,12 @@
               "description": "Имя для use_server.",
               "pattern": "^[A-Za-z0-9_.-]{1,64}$",
               "type": "string"
+            },
+            "replicas": {
+              "description": "Каждый адрес имени — отдельный сервер, не больше стольких (HAProxy server-template). Для SRV-имени (_http._tcp.app) — сколько записей брать, по умолчанию 10.",
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
             },
             "slowstart": {
               "$ref": "#/$defs/duration",
@@ -483,6 +507,10 @@
     "limits": {
       "additionalProperties": false,
       "properties": {
+        "header_timeout": {
+          "$ref": "#/$defs/duration",
+          "description": "За сколько клиент должен прислать заголовки запроса. По умолчанию 10s."
+        },
         "max_body": {
           "$ref": "#/$defs/size",
           "description": "Без ограничения, если не задано."
@@ -1123,11 +1151,7 @@
       ],
       "properties": {
         "acls": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "description": "Именованные ACL в синтаксисе HAProxy.",
-          "type": "object"
+          "$ref": "#/$defs/acls"
         },
         "allbackups": {
           "default": false,
@@ -1566,11 +1590,7 @@
           "type": "boolean"
         },
         "acls": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "description": "Именованные ACL для tcp_request.",
-          "type": "object"
+          "$ref": "#/$defs/acls"
         },
         "backend_tls": {
           "$ref": "#/$defs/backendTls"
@@ -1895,6 +1915,247 @@
         "token": {
           "description": "Токен для команд runtime API, меняющих состояние (не короче 24 символов), или env:ИМЯ.",
           "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "dns": {
+      "additionalProperties": false,
+      "description": "Кого и как часто спрашивать об адресах серверов, заданных именем.",
+      "properties": {
+        "attempts": {
+          "default": 3,
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "every": {
+          "$ref": "#/$defs/duration",
+          "description": "Как часто искать имя. По умолчанию 10s."
+        },
+        "hold": {
+          "additionalProperties": false,
+          "properties": {
+            "nx": {
+              "anyOf": [
+                {
+                  "const": "forever"
+                },
+                {
+                  "$ref": "#/$defs/duration"
+                }
+              ],
+              "default": "forever",
+              "description": "Сколько держать последний адрес, если имени больше нет."
+            },
+            "obsolete": {
+              "$ref": "#/$defs/duration",
+              "description": "Сколько держать адрес, которого нет в новом ответе (для DNS, отдающего адреса частями). По умолчанию нисколько."
+            },
+            "other": {
+              "anyOf": [
+                {
+                  "const": "forever"
+                },
+                {
+                  "$ref": "#/$defs/duration"
+                }
+              ],
+              "default": "forever",
+              "description": "То же при любой другой ошибке."
+            },
+            "refused": {
+              "anyOf": [
+                {
+                  "const": "forever"
+                },
+                {
+                  "$ref": "#/$defs/duration"
+                }
+              ],
+              "default": "forever",
+              "description": "То же, если сервер отказался отвечать."
+            },
+            "timeout": {
+              "anyOf": [
+                {
+                  "const": "forever"
+                },
+                {
+                  "$ref": "#/$defs/duration"
+                }
+              ],
+              "default": "forever",
+              "description": "То же, если ответа нет."
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "networks": {
+          "description": "Адреса из этих сетей идут первыми.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "packet_size": {
+          "default": 1232,
+          "description": "Наибольший ответ по UDP; больший придёт по TCP.",
+          "maximum": 8192,
+          "minimum": 512,
+          "type": "integer"
+        },
+        "prefer": {
+          "default": "ipv4",
+          "description": "Какие адреса брать первыми.",
+          "enum": [
+            "ipv4",
+            "ipv6"
+          ]
+        },
+        "servers": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          ],
+          "description": "DNS-серверы: IP-адрес, порт по желанию. system (по умолчанию) — спрашивать систему, вместе с /etc/hosts и доменами поиска."
+        },
+        "timeout": {
+          "$ref": "#/$defs/duration",
+          "description": "Сколько ждать ответа до следующей попытки. По умолчанию 1s."
+        },
+        "zones": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "attempts": {
+                "default": 3,
+                "maximum": 10,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "every": {
+                "$ref": "#/$defs/duration",
+                "description": "Как часто искать имя. По умолчанию 10s."
+              },
+              "hold": {
+                "additionalProperties": false,
+                "properties": {
+                  "nx": {
+                    "anyOf": [
+                      {
+                        "const": "forever"
+                      },
+                      {
+                        "$ref": "#/$defs/duration"
+                      }
+                    ],
+                    "default": "forever",
+                    "description": "Сколько держать последний адрес, если имени больше нет."
+                  },
+                  "obsolete": {
+                    "$ref": "#/$defs/duration",
+                    "description": "Сколько держать адрес, которого нет в новом ответе (для DNS, отдающего адреса частями). По умолчанию нисколько."
+                  },
+                  "other": {
+                    "anyOf": [
+                      {
+                        "const": "forever"
+                      },
+                      {
+                        "$ref": "#/$defs/duration"
+                      }
+                    ],
+                    "default": "forever",
+                    "description": "То же при любой другой ошибке."
+                  },
+                  "refused": {
+                    "anyOf": [
+                      {
+                        "const": "forever"
+                      },
+                      {
+                        "$ref": "#/$defs/duration"
+                      }
+                    ],
+                    "default": "forever",
+                    "description": "То же, если сервер отказался отвечать."
+                  },
+                  "timeout": {
+                    "anyOf": [
+                      {
+                        "const": "forever"
+                      },
+                      {
+                        "$ref": "#/$defs/duration"
+                      }
+                    ],
+                    "default": "forever",
+                    "description": "То же, если ответа нет."
+                  }
+                },
+                "required": [],
+                "type": "object"
+              },
+              "networks": {
+                "description": "Адреса из этих сетей идут первыми.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "packet_size": {
+                "default": 1232,
+                "description": "Наибольший ответ по UDP; больший придёт по TCP.",
+                "maximum": 8192,
+                "minimum": 512,
+                "type": "integer"
+              },
+              "prefer": {
+                "default": "ipv4",
+                "description": "Какие адреса брать первыми.",
+                "enum": [
+                  "ipv4",
+                  "ipv6"
+                ]
+              },
+              "servers": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                ],
+                "description": "DNS-серверы: IP-адрес, порт по желанию. system (по умолчанию) — спрашивать систему, вместе с /etc/hosts и доменами поиска."
+              },
+              "timeout": {
+                "$ref": "#/$defs/duration",
+                "description": "Сколько ждать ответа до следующей попытки. По умолчанию 1s."
+              }
+            },
+            "required": [
+              "servers"
+            ],
+            "type": "object"
+          },
+          "description": "Свои DNS-серверы для домена и всего, что ниже: consul, corp.example. Остальное берётся из dns.",
+          "type": "object"
         }
       },
       "required": [],

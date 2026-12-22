@@ -7,22 +7,26 @@ use uniproxy_acl::sample::Sample;
 use crate::edits::StickOp;
 use crate::rule::Value;
 
-/// Hands a stick action to the context at once, so later rules see its effect.
+/// Hands a stick action to the context at once, so later rules see its effect. The response
+/// status, when the rule runs after the response, is what HAProxy counts 4xx and 5xx by.
 pub(super) fn apply_stick(ctx: &dyn Ctx, op: &StickOp) {
     use uniproxy_acl::ctx::StickRequest as R;
+    let Some(tables) = ctx.stick_tables() else { return };
     let req = match op {
-        StickOp::Track { counter, table, key } => R::Track { counter: *counter, table: table.as_deref(), key },
+        StickOp::Track { counter, table, key } => {
+            R::Track { counter: *counter, table: table.as_deref(), key, status: ctx.status() }
+        }
         StickOp::IncGpc { counter, index } => R::IncGpc { counter: *counter, index: *index },
         StickOp::IncGpcLegacy { counter, gpc } => R::IncGpc { counter: *counter, index: *gpc },
         StickOp::AddGpc { counter, index, value } => R::AddGpc { counter: *counter, index: *index, value: *value },
         StickOp::SetGpt { counter, index, value } => R::SetGpt { counter: *counter, index: *index, value: *value },
     };
-    ctx.stick(req);
+    tables.act(req);
 }
 
-/// A `sc-add-gpc` / `sc-set-gpt` value: `Ok(Some)` for a value in `u32`, `Ok(None)` when the
-/// sample is missing or out of range (the action then does nothing, as HAProxy's does), and
-/// `Err` when the sample may still change.
+/// A `sc-add-gpc` / `sc-set-gpt` value: `Ok(Some)` with the value, `Ok(None)` when the sample is
+/// missing or not an integer (the action then does nothing, as HAProxy's does), and `Err` when the
+/// sample may still change.
 pub(super) fn stick_value(value: &Value, view: &dyn Ctx, scratch: &mut Scratch) -> Result<Option<u32>, ()> {
     match value {
         Value::Const(v) => Ok(Some(*v)),
@@ -31,8 +35,9 @@ pub(super) fn stick_value(value: &Value, view: &dyn Ctx, scratch: &mut Scratch) 
             if changing {
                 return Err(());
             }
+            // HAProxy casts the integer to `unsigned int`: the low 32 bits, so -1 is u32::MAX.
             Ok(match s {
-                Some(Sample::Int(i)) => u32::try_from(i).ok(),
+                Some(Sample::Int(i)) => Some(i as u32),
                 Some(Sample::Bool(b)) => Some(u32::from(b)),
                 _ => None,
             })

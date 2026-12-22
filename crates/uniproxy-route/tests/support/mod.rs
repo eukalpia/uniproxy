@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use uniproxy_config::model::{
-    AccessLog, Action, Address, Backend, ByteSize, Config, GlobalTls, HeaderRules, HealthCheck, Limits, Listen,
+    AccessLog, Action, Address, Backend, Config, GlobalTls, HeaderRules, HealthCheck, Limits, Listen,
     LogConfig, LogFormat, Matcher, PathMatch, Proxy, Redirect, Route, Site, TlsMode, ValueMatch,
 };
 
@@ -24,12 +24,7 @@ pub fn config(sites: Vec<Site>) -> Config {
             tag: "uniproxy".into(),
             targets: Vec::new(),
         },
-        limits: Limits {
-            max_header: ByteSize(16 * 1024),
-            max_body: None,
-            max_connections: 100_000,
-            max_compressions: 256,
-        },
+        limits: Limits::default(),
         sites,
         tcp: Vec::new(),
         userlists: Vec::new(),
@@ -37,6 +32,7 @@ pub fn config(sites: Vec<Site>) -> Config {
         api: Default::default(),
         stick_tables: Vec::new(),
         trusted_proxies: Vec::new(),
+        dns: Default::default(),
     }
 }
 

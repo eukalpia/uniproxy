@@ -62,6 +62,21 @@ pub struct Limits {
     /// Одновременно сжимаемых ответов на процесс (у каждого ~300 КиБ состояния). Сверх —
     /// ответ уходит без сжатия. По умолчанию 256.
     pub max_compressions: u32,
+    /// За сколько клиент должен прислать заголовки запроса (HAProxy `timeout http-request`).
+    /// По умолчанию 10 секунд.
+    pub header_timeout: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            max_header: ByteSize(16 * 1024),
+            max_body: None,
+            max_connections: 100_000,
+            max_compressions: 256,
+            header_timeout: Duration::from_secs(10),
+        }
+    }
 }
 
 /// Размер в байтах (`16k` = 16·1024).

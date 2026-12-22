@@ -1,0 +1,120 @@
+//! The servers of the configuration: which names stand for them, and who is asked about these names.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use uniproxy_config::Config;
+use uniproxy_config::model::{Action, Address, Backend, IpFamily, Replicas, Resolver};
+use uniproxy_core::lb::Addrs;
+use uniproxy_core::names::{self, DnsConfig, Names, Pace, Source, Sources, Target};
+use uniproxy_dns::{Family, Hold, Nameserver, Network};
+
+const RESOLV_CONF: &str = "/etc/resolv.conf";
+
+/// Looks up the names of all servers. Whoever is not found within a few seconds gets no requests
+/// until it is.
+pub(crate) fn names(config: &Config) -> Result<Names, String> {
+    let of_sites = config.sites.iter().flat_map(|s| &s.routes).filter_map(|r| match &r.action {
+        Action::Proxy(p) => Some(&p.backends),
+        Action::Redirect(_) => None,
+    });
+    let backends = of_sites.chain(config.tcp.iter().map(|t| &t.backends)).flatten();
+    let targets: Vec<Target> = backends.filter_map(target).collect();
+    if targets.is_empty() {
+        return Names::watch([], &Sources::system());
+    }
+    let sources = sources(config);
+    warn_of_chroot(config, &sources);
+    let names = Names::watch(targets, &sources)?;
+    names.settle(Duration::from_secs(5));
+    Ok(names)
+}
+
+/// The servers that a backend of the configuration stands for.
+pub(crate) fn of_backend(names: &Names, b: &Backend) -> Result<Vec<Addrs>, String> {
+    if let Some(t) = target(b) {
+        return Ok(names.servers(&t));
+    }
+    match &b.addr {
+        Address::Ip(addr) => Ok(vec![(*addr).into()]),
+        Address::Unix(p) => Err(format!("unix-socket backends are not supported yet: {}", p.display())),
+        Address::Name { .. } | Address::Any { .. } => Err(format!("a backend needs a host: {:?}", b.addr)),
+    }
+}
+
+fn target(b: &Backend) -> Option<Target> {
+    let Address::Name { host, port } = &b.addr else { return None };
+    let (host, port, most) = (host.clone(), *port, b.replicas.count());
+    Some(match b.replicas {
+        Replicas::One => Target::One { host, port },
+        Replicas::Addresses(_) => Target::Each { host, port, most },
+        Replicas::Records(_) => Target::Srv { name: host, most },
+    })
+}
+
+fn sources(config: &Config) -> Sources {
+    let dns = &config.dns;
+    // SRV records cannot be had from the system, only from the servers that it asks itself.
+    let of_system = std::fs::read_to_string(RESOLV_CONF).map(|t| uniproxy_dns::parse_resolv_conf(&t)).unwrap_or_default();
+    let mut zones: Vec<_> = dns.zones.iter().map(|(zone, r)| (zone.clone(), source(r))).collect();
+    const LOCALHOST: &str = "localhost";
+    if !zones.iter().any(|(zone, _)| zone == LOCALHOST) {
+        // This machine, whatever a DNS server says (RFC 6761).
+        zones.push((LOCALHOST.into(), source(&Resolver { servers: None, ..dns.main.clone() })));
+    }
+    Sources {
+        main: source(&dns.main),
+        zones,
+        records: (!of_system.is_empty()).then(|| client(&dns.main, &of_system)),
+    }
+}
+
+fn source(r: &Resolver) -> Source {
+    match &r.servers {
+        Some(servers) => Source::Dns(client(r, servers)),
+        None => Source::System { lookup: Arc::new(names::system), pace: Pace { every: r.every, ..Pace::default() } },
+    }
+}
+
+fn client(r: &Resolver, servers: &[std::net::SocketAddr]) -> DnsConfig {
+    /// Longer than any process runs, and short enough to be added to a time.
+    const FOREVER: Duration = Duration::from_secs(100 * 365 * 24 * 3600);
+    let hold = |d: Option<Duration>| d.unwrap_or(FOREVER);
+    DnsConfig {
+        client: uniproxy_dns::Config {
+            nameservers: servers.iter().map(|&addr| Nameserver { name: addr.to_string(), addr }).collect(),
+            accepted_payload_size: u32::from(r.packet_size),
+            resolve_retries: r.attempts,
+            timeout_resolve: r.every,
+            timeout_retry: r.timeout,
+            hold: Hold {
+                nx: hold(r.hold.nx),
+                refused: hold(r.hold.refused),
+                timeout: hold(r.hold.timeout),
+                other: hold(r.hold.other),
+                obsolete: r.hold.obsolete,
+                ..Hold::default()
+            },
+        },
+        prefer: match r.prefer {
+            IpFamily::V4 => Family::Ipv4,
+            IpFamily::V6 => Family::Ipv6,
+        },
+        networks: r.networks.iter().map(|n| n.parts()).filter_map(|(ip, prefix)| Network::new(ip, prefix)).collect(),
+    }
+}
+
+/// The system reads its settings again and again, and finds none after a chroot.
+fn warn_of_chroot(config: &Config, sources: &Sources) {
+    let asks_system = std::iter::once(&sources.main).chain(sources.zones.iter().map(|z| &z.1)).any(|s| matches!(s, Source::System { .. }));
+    if let Some(dir) = &config.run.chroot
+        && asks_system
+        && !dir.join("etc/resolv.conf").exists()
+    {
+        eprintln!(
+            "uniproxy: warning: servers that move will not be found: run.chroot leaves {} without etc/resolv.conf. \
+             Copy it there, or name the DNS servers in dns.servers",
+            dir.display()
+        );
+    }
+}

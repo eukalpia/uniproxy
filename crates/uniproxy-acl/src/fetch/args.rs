@@ -86,6 +86,12 @@ enum Slot {
     Offset,
     /// A non-zero integer (header occurrence).
     Occ,
+    /// The name of a stick table.
+    Table,
+    /// A counter of `track-sc`: 0, 1 or 2.
+    Counter,
+    /// The index of a general purpose counter or tag.
+    Index,
     /// One of the listed strings.
     Choice(&'static [&'static str]),
 }
@@ -106,8 +112,15 @@ fn slots(name: &str) -> &'static [Slot] {
         | "be_sess_rate" | "nbsrv" | "avg_queue" | "queue" | "connslots" => COUNTER,
         "srv_conn" | "srv_conn_free" | "srv_queue" => &[Str],
         "http_auth" | "http_auth_group" => &[Name],
-        n if n.starts_with("sc_") => &[Int, Name],
-        n if n.starts_with("sc0_") || n.starts_with("sc1_") || n.starts_with("sc2_") => &[Name],
+        "table_cnt" | "table_avl" => &[Table],
+        "sc_key" => &[Counter],
+        "sc_get_gpc" | "sc_get_gpt" | "sc_gpc_rate" | "sc_inc_gpc" | "sc_clr_gpc" => &[Index, Counter, Table],
+        "src_get_gpc" | "src_get_gpt" | "src_gpc_rate" | "src_inc_gpc" | "src_clr_gpc" => &[Index, Table],
+        "src_port" | "src_is_local" => &[],
+        n if n.starts_with("src_") => &[Table],
+        n if n.starts_with("sc_") => &[Counter, Table],
+        "sc0_key" | "sc1_key" | "sc2_key" => &[],
+        n if n.starts_with("sc0_") || n.starts_with("sc1_") || n.starts_with("sc2_") => &[Table],
         "query" => &[Choice(&["with_qm"])],
         "url_param" | "urlp" | "urlp_val" => &[Str, Char, Choice(&["i"])],
         "req.body_param" => &[Str, Choice(&["i"])],
@@ -157,6 +170,14 @@ pub fn check_args(def: &FetchDef, args: &[Arg]) -> Result<(), ArgError> {
     check_values(fetch, args)
 }
 
+/// The stick tables that the arguments of `def` name.
+pub(crate) fn tables_in<'a>(def: &FetchDef, args: &'a [Arg]) -> impl Iterator<Item = &'a str> {
+    slots(def.name).iter().zip(args).filter_map(|(slot, arg)| match (slot, arg) {
+        (Slot::Table, Arg::Str(name)) => Some(name.as_str()),
+        _ => None,
+    })
+}
+
 fn check_slot(fetch: &'static str, index: usize, slot: Slot, arg: &Arg) -> Result<(), ArgError> {
     let type_error = |expected| ArgError::Type {
         fetch,
@@ -170,8 +191,8 @@ fn check_slot(fetch: &'static str, index: usize, slot: Slot, arg: &Arg) -> Resul
     };
     match (slot, arg) {
         (Slot::Str, Arg::Str(_)) => Ok(()),
-        (Slot::Name, Arg::Str(s)) if !s.is_empty() => Ok(()),
-        (Slot::Name, Arg::Str(_)) => Err(invalid("must not be empty")),
+        (Slot::Name | Slot::Table, Arg::Str(s)) if !s.is_empty() => Ok(()),
+        (Slot::Name | Slot::Table, Arg::Str(_)) => Err(invalid("must not be empty")),
         (Slot::Delim, Arg::Str(s)) if !s.is_empty() => Ok(()),
         (Slot::Delim, Arg::Str(_)) => Err(invalid("the delimiter must not be empty")),
         (Slot::Char, Arg::Str(s)) if s.len() == 1 => Ok(()),
@@ -190,10 +211,13 @@ fn check_slot(fetch: &'static str, index: usize, slot: Slot, arg: &Arg) -> Resul
                 Err(invalid(&format!("must be one of: {}", allowed.join(", "))))
             }
         }
-        (Slot::Str | Slot::Name | Slot::Delim | Slot::Char | Slot::Choice(_), _) => {
+        (Slot::Counter, Arg::Int(0..=2)) | (Slot::Index, Arg::Int(0..=99)) => Ok(()),
+        (Slot::Counter, Arg::Int(_)) => Err(invalid("the counter must be 0, 1 or 2")),
+        (Slot::Index, Arg::Int(_)) => Err(invalid("the index must be 0 to 99")),
+        (Slot::Str | Slot::Name | Slot::Table | Slot::Delim | Slot::Char | Slot::Choice(_), _) => {
             Err(type_error("a string"))
         }
-        (Slot::Int | Slot::Occ, _) => Err(type_error("an integer")),
+        (Slot::Int | Slot::Occ | Slot::Counter | Slot::Index, _) => Err(type_error("an integer")),
     }
 }
 

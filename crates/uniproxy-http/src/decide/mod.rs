@@ -10,17 +10,15 @@ mod plan;
 mod rules;
 
 use std::rc::Rc;
-use std::sync::Arc;
 
 use uniproxy_h1::{BodyKind, Header, Request, Version, connection_tokens};
 use uniproxy_route::SiteId;
-use uniproxy_rt as rt;
 
 use crate::client_conn::ClientConn;
 use crate::head::split_target;
 use crate::reply::{self, Halt, ReqParts};
 use crate::service::Worker;
-use crate::stick::StickState;
+use crate::txn::Txn;
 
 pub(crate) use plan::{Persistence, Plan, unix_now, unix_now32};
 
@@ -42,8 +40,8 @@ pub(crate) struct Follows {
 pub(crate) struct Memo {
     /// Userlists already checked for this request: (name, user).
     auth: Vec<(String, Option<String>)>,
-    /// The request's stick-table entries. Tracking an already tracked counter does nothing.
-    stick: Option<StickState>,
+    /// What the rules keep. Tracking an already tracked counter does nothing.
+    txn: Option<Rc<Txn>>,
     /// The body that follows an HTTP/1 head.
     pub(crate) follows: Option<Follows>,
     /// The beginning of the body (at most [`BODY_SEEN`] bytes), when the rules look at it.
@@ -68,6 +66,11 @@ impl Memo {
     /// Who the request is from, once it has been decided; `conn` is its connection.
     pub(crate) fn client<'c>(&'c self, conn: &'c Rc<ClientConn>) -> &'c Rc<ClientConn> {
         self.client.as_ref().unwrap_or(conn)
+    }
+
+    /// What the rules on the request have kept.
+    pub(crate) fn txn(&self) -> Option<&Txn> {
+        self.txn.as_deref()
     }
 
     fn first_round(&self) -> bool {
@@ -137,11 +140,15 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
     let close = connection_tokens(req.headers).close || req.version == Version::Http10;
     let site = admission::site(w, conn, req, &target, close)?;
     let ext = &w.svc.site_ext[site.index()];
+    if w.svc.keeps_state && memo.txn.is_none() {
+        memo.txn = Some(Rc::new(Txn::new(&w.svc, &conn.vars)));
+    }
     let mut parts = ReqParts {
         conn,
         req: *req,
         thread: w.thread_index,
         unique: None,
+        txn: memo.txn.clone(),
         caps: crate::site_opts::capture_all(req.headers, &ext.captures.request),
     };
     parts.unique = ext.unique_id.as_ref().map(|u| crate::site_opts::render_unique_id(u, &parts.ctx()));
@@ -151,10 +158,6 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
     if ext.rules_see_body && body != BodyKind::None && memo.body.is_none() {
         return Err(Halt::NeedBody);
     }
-    if !w.svc.stick_tables.is_empty() && memo.stick.is_none() {
-        let now_ms = rt::now().saturating_duration_since(w.svc.epoch).as_millis() as u64;
-        memo.stick = Some(StickState::new(Arc::clone(&w.svc.stick_tables), now_ms));
-    }
     let decided = rules::run(&d, memo)?;
-    plan::make(&d, decided, memo)
+    plan::make(&d, decided)
 }

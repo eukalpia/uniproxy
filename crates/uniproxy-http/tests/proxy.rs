@@ -203,9 +203,7 @@ fn slow_backend() -> std::net::SocketAddr {
 fn oversized_head_is_431_and_slow_head_is_408() {
     rt::block_on(async {
         let b = backend(|_| ok("x"));
-        let mut o = opts();
-        o.head_timeout = Duration::from_millis(200);
-        let p = proxy(&format!("sites:\n{}", site("a.test", b.addr)), o);
+        let p = proxy(&format!("limits: {{ header_timeout: 200ms }}\nsites:\n{}", site("a.test", b.addr)), opts());
         let (big, slow, took) = client(move || {
             let big = one(p, format!("GET / HTTP/1.1\r\nHost: a.test\r\nX: {}\r\n\r\n", "a".repeat(20_000)).as_bytes())
                 .map(|r| r.status);

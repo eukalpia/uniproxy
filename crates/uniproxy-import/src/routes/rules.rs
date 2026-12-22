@@ -4,7 +4,7 @@ use crate::cond::{self, Dnf};
 use crate::diag::Diags;
 use crate::extras::SRC_FILE;
 use crate::interp::{AclDef, CondSrc, Ctx, HttpAction, HttpRule, Proxy};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uniproxy_config::model::{NamedText, RuleText};
 
 /// Текст правила, которое уйдёт в `http_request` / `http_response` сайта или маршрута.
@@ -85,7 +85,7 @@ pub(super) fn silent_dnf(cond: &CondSrc, p: &Proxy, cx: &Ctx<'_>) -> Option<Dnf>
 }
 
 /// ACL, которые нужны правилам сайта: строки `acl` фронтенда и бэкендов маршрутов, на которые
-/// ссылаются перенесённые правила. Одно имя — одно условие: разные тела с одним именем — ошибка.
+/// ссылаются перенесённые правила. Несколько строк с одним именем — «или», как в HAProxy.
 pub(super) fn select_acls(texts: &[&str], sources: &[&[AclDef]], cx: &mut Ctx<'_>) -> Vec<NamedText> {
     let refs: HashSet<&str> = texts
         .iter()
@@ -94,30 +94,32 @@ pub(super) fn select_acls(texts: &[&str], sources: &[&[AclDef]], cx: &mut Ctx<'_
         })
         .filter(|t| !t.is_empty())
         .collect();
-    let all: Vec<&AclDef> = sources.iter().flat_map(|s| s.iter()).collect();
     let mut out = Vec::new();
-    let mut done: HashSet<&str> = HashSet::new();
-    for def in &all {
-        if !refs.contains(def.name.as_str()) || !done.insert(def.name.as_str()) {
-            continue;
-        }
-        let mut bodies: Vec<&AclDef> = Vec::new();
-        for d in all.iter().filter(|d| d.name == def.name) {
-            if !bodies.iter().any(|b| b.body == d.body) {
-                bodies.push(d);
+    // Lines of a section with one name make one ACL. Sections have ACLs of their own, a site has
+    // one set: where a name means different things, neither can be chosen.
+    let mut done: HashMap<&str, Vec<&str>> = HashMap::new();
+    for source in sources {
+        let mut own: Vec<(&str, Vec<&AclDef>)> = Vec::new();
+        for def in source.iter().filter(|d| refs.contains(d.name.as_str())) {
+            match own.iter_mut().find(|(name, _)| *name == def.name) {
+                Some((_, defs)) => defs.push(def),
+                None => own.push((&def.name, vec![def])),
             }
         }
-        if let [_, second, ..] = bodies.as_slice() {
-            cx.diags.error(
-                second.line,
-                format!("acl {}: строки с одним именем и разным условием дают OR, а UniProxy держит одно условие на имя", def.name),
-            );
-            continue;
+        for (name, defs) in own {
+            let bodies: Vec<&str> = defs.iter().map(|d| d.body.as_str()).collect();
+            match done.get(name) {
+                Some(first) if *first == bodies => {}
+                Some(_) => cx.diags.error(
+                    defs[0].line,
+                    format!("acl {name}: во фронтенде и бэкенде (или в двух бэкендах) это разные условия, а у сайта UniProxy они общие: переименуйте одно"),
+                ),
+                None => {
+                    out.extend(defs.iter().map(|d| NamedText { name: name.to_string(), body: rule_text(&d.body, d.line) }));
+                    done.insert(name, bodies);
+                }
+            }
         }
-        out.push(NamedText {
-            name: def.name.clone(),
-            body: rule_text(&def.body, def.line),
-        });
     }
     out
 }
@@ -128,4 +130,36 @@ pub(super) fn rule_dnf(cond: &CondSrc, p: &Proxy, cx: &mut Ctx<'_>) -> Option<Dn
         CondSrc::Words(words, line) => cond::resolve(words, &p.acls, cx, *line),
         CondSrc::Prims(dnf, _) => Some(dnf.clone()),
     }
+}
+
+pub(super) fn check_front_native(front_rules: &[&HttpRule], used: &[&Proxy], cx: &mut Ctx<'_>) {
+
+    // UniProxy applies the frontend set-header/del-header after all rules, HAProxy applies them in order.
+    // A backend rule that touches such a header would give a different result.
+    let front_native: Vec<&str> = front_rules
+        .iter()
+        .filter_map(|r| match &r.action {
+            HttpAction::SetHeader { name, .. } | HttpAction::DelHeader { name } => {
+                Some(name.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    for b in used {
+        for r in b.http_rules.iter().filter(|r| !r.frontend) {
+            if let HttpAction::Verbatim {
+                text,
+                response: false,
+            }
+            | HttpAction::Deny { text } = &r.action
+                && let Some(h) = front_native.iter().find(|h| mentions(text, h))
+            {
+                cx.diags.error(
+                    r.line,
+                    format!("правило бэкенда трогает заголовок {h}, который задан set-header/del-header фронтенда: UniProxy применяет его после правил бэкенда, порядок не сохранить"),
+                );
+            }
+        }
+    }
+
 }

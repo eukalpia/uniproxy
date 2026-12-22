@@ -1,6 +1,6 @@
 //! Таймауты маршрутов: HTTP, TCP и `tarpit`.
 
-use crate::interp::{Ctx, Proxy};
+use crate::interp::{Ctx, Mode, Proxy};
 use std::time::Duration;
 use uniproxy_config::model::{TcpTimeouts, Timeouts};
 
@@ -10,6 +10,19 @@ pub(super) fn tarpit_of(p: &Proxy) -> Duration {
         .iter()
         .find_map(|k| p.timeouts.get(*k))
         .map_or(Timeouts::DEFAULT_TARPIT, |(ms, _)| Duration::from_millis(*ms))
+}
+
+/// `timeout http-request` of the HTTP frontends. There is one for all: a client has not said yet
+/// which site it wants.
+pub(super) fn header_timeout(proxies: &[Proxy], cx: &mut Ctx<'_>) -> Option<Duration> {
+    let http = proxies.iter().filter(|p| p.mode == Mode::Http && !p.binds.is_empty());
+    let mut all: Vec<(u64, usize)> = http.filter_map(|p| p.timeouts.get("http-request").copied()).collect();
+    all.sort_unstable();
+    let (least, _) = *all.first()?;
+    if let Some((_, line)) = all.iter().find(|(ms, _)| *ms != least) {
+        cx.diags.warn(*line, format!("timeout http-request у фронтендов разный, а в UniProxy он общий: взят меньший, {least} мс"));
+    }
+    Some(Duration::from_millis(least))
 }
 
 pub(super) fn http_timeouts(front: &Proxy, back: &Proxy) -> Timeouts {

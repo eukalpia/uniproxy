@@ -1167,6 +1167,7 @@ dependencies = [
  "uniproxy-acme",
  "uniproxy-config",
  "uniproxy-core",
+ "uniproxy-dns",
  "uniproxy-http",
  "uniproxy-io",
  "uniproxy-log",
@@ -1270,12 +1271,14 @@ dependencies = [
 name = "uniproxy-core"
 version = "0.0.0"
 dependencies = [
+ "getrandom 0.3.4",
  "libc",
  "proptest",
  "regex",
  "uniproxy-acl",
  "uniproxy-buf",
  "uniproxy-config",
+ "uniproxy-dns",
  "uniproxy-rt",
  "uniproxy-rules",
  "uniproxy-tls",

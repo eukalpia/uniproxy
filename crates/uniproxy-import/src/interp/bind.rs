@@ -1,5 +1,6 @@
 //! Директива `bind`: адреса фронтенда, TLS-сертификат и параметры слушателя.
 
+use super::bind_opts::{self, BindExtra};
 use super::{Ctx, Proxy};
 use crate::lexer::Word;
 use uniproxy_config::model::Address;
@@ -12,6 +13,8 @@ pub struct Bind {
     pub crt: Option<String>,
     pub accept_proxy: bool,
     pub line: usize,
+    /// Socket options, client certificates and the minimum TLS version (see bind_opts).
+    pub extra: BindExtra,
 }
 
 /// `bind ADDR[,ADDR...] [параметры]`.
@@ -26,7 +29,7 @@ pub(super) fn bind(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) 
     let Some(opts) = bind_options(args, line, cx) else {
         return;
     };
-    let BindOpts { ssl, crt, accept_proxy } = opts;
+    let BindOpts { ssl, crt, accept_proxy, extra } = opts;
     for addr in addrs {
         p.binds.push(Bind {
             addr,
@@ -34,6 +37,7 @@ pub(super) fn bind(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) 
             crt: crt.clone(),
             accept_proxy,
             line,
+            extra: extra.clone(),
         });
     }
 }
@@ -63,16 +67,21 @@ struct BindOpts {
     ssl: bool,
     crt: Option<String>,
     accept_proxy: bool,
+    extra: BindExtra,
 }
 
 fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts> {
     let mut ssl = false;
     let mut crt: Option<String> = None;
     let mut accept_proxy = false;
+    let mut extra = BindExtra::default();
     let mut i = 1;
     while i < args.len() {
         let opt = args[i].text.as_str();
         i += 1;
+        if bind_opts::option(&mut extra, opt, args, &mut i, line, cx) {
+            continue;
+        }
         match opt {
             "ssl" => ssl = true,
             "crt" => {
@@ -94,15 +103,15 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
                 ssl = true;
             }
             "accept-proxy" => accept_proxy = true,
-            "verify" | "ca-file" | "crl-file" | "crt-list" | "client-sigalgs" => {
+            "crl-file" | "crt-list" | "client-sigalgs" => {
                 cx.diags.error(
                     line,
                     format!("bind: параметр \"{opt}\" задаёт проверку клиентских сертификатов, это не переносится"),
                 );
                 return None;
             }
-            "name" | "user" | "group" | "mode" | "process" | "thread" | "interface"
-            | "namespace" | "backlog" | "mss" | "nice" | "proto" | "id" | "npn" | "ecdhe" => {
+            "name" | "user" | "group" | "mode" | "process" | "thread" | "namespace" | "nice" | "proto" | "id"
+            | "npn" | "ecdhe" => {
                 i += 1;
                 cx.diags.warn(
                     line,
@@ -111,16 +120,11 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
                     ),
                 );
             }
-            "alpn" | "ciphers" | "ciphersuites" | "ssl-min-ver" | "ssl-max-ver" => {
+            "alpn" | "ciphers" | "ciphersuites" | "ssl-max-ver" => {
                 i += 1;
                 cx.diags.warn(line, format!("bind: параметр \"{opt}\" не переносится: TLS-настройки UniProxy заданы его умолчаниями"));
             }
-            "tfo"
-            | "defer-accept"
-            | "transparent"
-            | "v4v6"
-            | "v6only"
-            | "mptcp"
+            "mptcp"
             | "allow-0rtt"
             | "strict-sni"
             | "prefer-client-ciphers"
@@ -146,5 +150,8 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
             .error(line, "bind: ssl без crt: сертификат не указан");
         return None;
     }
-    Some(BindOpts { ssl, crt, accept_proxy })
+    if !bind_opts::finish(&extra, line, cx) {
+        return None;
+    }
+    Some(BindOpts { ssl, crt, accept_proxy, extra })
 }

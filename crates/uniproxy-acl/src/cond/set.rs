@@ -1,6 +1,6 @@
 //! The ACL set: declarations, predefined ACLs, and the parser for `acl`, `if` and `expr`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -23,6 +23,8 @@ use crate::conv::PrepEnv;
 pub struct AclSet {
     registry: Registry,
     base_dir: Option<PathBuf>,
+    /// The stick tables there are; `None`: not known, and no name is checked.
+    tables: Option<Arc<HashSet<String>>>,
     named: HashMap<String, Arc<Acl>>,
     /// Compiled once per process for the standard registry and shared by every set (a config
     /// with 500 sites has 500 sets); compiled per set for a custom registry.
@@ -46,7 +48,7 @@ impl AclSet {
     pub fn with_registry(registry: Registry) -> Self {
         static SHARED: std::sync::OnceLock<Arc<Predefined>> = std::sync::OnceLock::new();
         let standard = registry.fetches.is_empty() && registry.convs.is_empty();
-        let mut set = AclSet { registry, base_dir: None, named: HashMap::new(), predefined: Arc::default() };
+        let mut set = AclSet { registry, base_dir: None, tables: None, named: HashMap::new(), predefined: Arc::default() };
         set.predefined = if standard {
             SHARED.get_or_init(|| Arc::new(set.compile_predefined())).clone()
         } else {
@@ -74,8 +76,24 @@ impl AclSet {
         self
     }
 
+    /// Names the stick tables there are, so that a rule for another one is an error.
+    pub fn with_tables(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        self.tables = Some(Arc::new(names.into_iter().collect()));
+        self
+    }
+
     fn env(&self) -> PrepEnv<'_> {
-        PrepEnv { base_dir: self.base_dir.as_deref() }
+        PrepEnv { base_dir: self.base_dir.as_deref(), tables: self.tables.as_deref() }
+    }
+
+    /// Checks the table of `track-sc`: it has to exist, and without a name there has to be
+    /// exactly one.
+    pub fn check_table(&self, name: Option<&str>) -> Result<(), String> {
+        match (name, &self.tables) {
+            (Some(n), _) => self.env().check_table(n),
+            (None, Some(t)) if t.len() != 1 => Err(format!("there are {} stick tables: name one with 'table <name>'", t.len())),
+            (None, _) => Ok(()),
+        }
     }
 
     fn compile_body(&self, body: &str) -> Result<Acl, ParseError> {

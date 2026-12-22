@@ -2,19 +2,10 @@
 
 /// Директивы, которые не переносятся, но не меняют, какие запросы получают ответ.
 pub(super) const IGNORED_PROXY: &[&str] = &[
-    "log",
-    "log-format",
-    "log-tag",
     "log-format-sd",
-    "errorfile",
-    "errorfiles",
     "stats",
-    "capture",
-    "declare",
     "description",
     "id",
-    "unique-id-format",
-    "unique-id-header",
     "http-reuse",
     "load-server-state-from-file",
     "bind-process",
@@ -27,27 +18,18 @@ pub(super) const IGNORED_PROXY: &[&str] = &[
     "srvtcpka-idle",
     "srvtcpka-intvl",
     "enabled",
-    "fullconn",
 ];
 
 /// Директивы, которые ломают поведение, если их молча убрать: это ошибки, а не предупреждения.
 pub(super) const REFUSED_PROXY: &[(&str, &str)] = &[
+    (
+        "declare",
+        "declare capture не переносится: слот заполняется правилом capture, которого в UniProxy нет",
+    ),
     ("tcp-response", "правила tcp-response не переносятся"),
-    (
-        "use-server",
-        "use-server не переносится: выбор сервера задан явно",
-    ),
-    (
-        "cookie",
-        "cookie-персистентность не переносится: UniProxy не ставит и не читает cookie",
-    ),
     (
         "stick",
         "stick-правила не переносятся: привязка клиента к серверу",
-    ),
-    (
-        "persist",
-        "persist не переносится: привязка клиента к серверу",
     ),
     (
         "dispatch",
@@ -64,10 +46,6 @@ pub(super) const REFUSED_PROXY: &[(&str, &str)] = &[
         "устаревшая форма redirect не переносится: используйте http-request redirect",
     ),
     ("filter", "фильтры (filter) не переносятся"),
-    ("errorloc", "errorloc не переносится: подмена ответов"),
-    ("errorloc302", "errorloc302 не переносится: подмена ответов"),
-    ("errorloc303", "errorloc303 не переносится: подмена ответов"),
-    ("http-after-response", "http-after-response не переносится"),
     ("http-error", "http-error не переносится: подмена ответов"),
     (
         "block",
@@ -118,9 +96,5 @@ pub(super) const REFUSED_PROXY: &[(&str, &str)] = &[
     (
         "server-template",
         "server-template не переносится: динамические серверы",
-    ),
-    (
-        "http-send-name-header",
-        "http-send-name-header не переносится",
     ),
 ];

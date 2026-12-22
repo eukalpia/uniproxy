@@ -1,6 +1,7 @@
 //! HTTP/1 clients: a connection's requests in a keep-alive loop, and the client's two sides of
 //! an exchange over it.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -76,7 +77,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
         buf.as_mut().expect("buffer").advance(head_len);
 
         let who = memo.client(&conn);
-        let mut ex = Exchange::new();
+        let mut ex = Exchange::new(head_len);
         let route = decided.as_ref().ok().map(|p| p.route);
         let mut out = Http1Out { io: &client, head: Vec::new(), write_timeout: opts.write_timeout };
         let keep = match decided {
@@ -97,7 +98,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
             }
             Err(Halt::Verify { .. } | Halt::NeedBody) => unreachable!("settled in the loop above"),
         };
-        access_log::finished(w, who, route, line.as_ref(), &ex, started);
+        access_log::finished(w, who, route, line.as_ref(), &ex, memo.txn(), started);
         // Under pressure (a loop lags), idle keep-alive connections are not kept: closing
         // after the response sheds load without refusing anyone.
         let pressed = rt::overload::level() >= rt::overload::Level::Pressure;
@@ -231,14 +232,22 @@ impl<C: AsyncStream> Intake for Http1In<'_, C> {
         }
     }
 
-    async fn send_body(&mut self, server: &ServerConn, body: BodyKind, sent: u64, how: &BodyLimits<'_>) -> Result<(), BodyError> {
+    async fn send_body(
+        &mut self,
+        server: &ServerConn,
+        body: BodyKind,
+        sent: u64,
+        how: &BodyLimits<'_>,
+        arrived: &Cell<u64>,
+    ) -> Result<(), BodyError> {
+        let mut count = |data: &[u8]| arrived.set(arrived.get() + data.len() as u64);
         if self.buf.as_ref().is_some_and(|b| b.capacity() < STREAM_BUF) {
             let small = self.buf.take().expect("buffer");
             *self.buf = Some(io::grow(small, STREAM_BUF));
         }
         match body {
-            BodyKind::Length(n) => forward_length(self.io, server, self.buf, n - sent, how.idle, None).await.map(drop),
-            BodyKind::Chunked => forward_chunked(self.io, server, self.buf, how, None).await.map(drop),
+            BodyKind::Length(n) => forward_length(self.io, server, self.buf, n - sent, how.idle, Some(&mut count)).await.map(drop),
+            BodyKind::Chunked => forward_chunked(self.io, server, self.buf, how, Some(&mut count)).await.map(drop),
             BodyKind::None | BodyKind::UntilClose => Ok(()),
         }
     }
@@ -294,14 +303,16 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
         Ok(written + rest)
     }
 
-    async fn tunnel(&mut self, server: &ServerConn, early: &[u8], idle: Duration) {
+    async fn tunnel(&mut self, server: &ServerConn, early: &[u8], idle: Duration) -> (u64, u64) {
         let mut out = std::mem::take(&mut self.head);
         out.extend_from_slice(early);
+        let first = out.len() as u64;
         if send_bytes(self.io, out, idle).await.is_err() {
-            return;
+            return (0, 0);
         }
         // Nothing of the client is waiting: `check` refuses an upgrade that is followed by more.
-        pipe(self.io, server, idle).await;
+        let moved = pipe(self.io, server, idle).await;
+        (moved.up, first + moved.down)
     }
 
     async fn answer(&mut self, mut response: Vec<u8>, head_only: bool) -> Result<(), Gone> {

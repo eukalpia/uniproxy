@@ -101,6 +101,7 @@ impl RuleSet {
                     body: Vec::new(),
                     delay: None,
                     error_page: None,
+                    refusal: true,
                 };
                 return Flow::Stop(Verdict::Respond(reply));
             }

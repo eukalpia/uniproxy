@@ -250,6 +250,9 @@ pub struct HttpService {
     pub(crate) site_caches: Vec<Option<uniproxy_cache::CacheConfig>>,
     /// Stick tables by name, shared by all threads.
     pub(crate) stick_tables: Arc<crate::stick::Tables>,
+    /// Requests have state that outlives their rules (`crate::txn`).
+    pub(crate) keeps_state: bool,
+    pub(crate) process_vars: crate::txn::ProcessVars,
     /// Userlists by name (`http_auth(<name>)`).
     pub(crate) userlists: std::collections::HashMap<String, Arc<uniproxy_auth::Userlist>>,
     /// Non-fatal findings while building (plaintext passwords, ...), for the operator.

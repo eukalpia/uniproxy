@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, Ordering::Relaxed};
 
-use super::place::Place;
+use super::place::{Change, Place};
 use super::queue::WaitQueue;
 
 /// Сервер бэкенда. Вес и флаг backup неизменны; `active` и `up` меняются из разных потоков.
@@ -96,13 +96,15 @@ impl Server {
         self.place.is_known()
     }
 
-    /// Its name has these addresses now.
+    /// Its name has these addresses now. Without any it gets no requests.
     pub fn move_to(&self, list: Vec<SocketAddr>) {
-        let (was_up, before) = (self.is_up(), self.is_placed().then(|| self.addr()));
-        let Some(now) = self.place.set(list) else { return };
-        match before {
-            Some(before) => eprintln!("uniproxy: server {} has moved from {before} to {now}", self.name()),
-            None => eprintln!("uniproxy: server {} is at {now}", self.name()),
+        let was_up = self.is_up();
+        let name = self.name();
+        match self.place.set(list) {
+            Change::Same => return,
+            Change::Appeared(at) => eprintln!("uniproxy: server {name} is at {at}"),
+            Change::Moved { from, to } => eprintln!("uniproxy: server {name} has moved from {from} to {to}"),
+            Change::Gone => eprintln!("uniproxy: server {name} is gone: its name has no address for it"),
         }
         self.came_up(was_up);
     }

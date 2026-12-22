@@ -632,7 +632,7 @@
 "proxy/option httplog":
   status: partial
   ours: "log.format: httplog -> crates/uniproxy-rules/src/logfmt/builtin.rs; тест option_httplog_matches_the_example_of_8_2_3"
-  note: "формат примера 8.2.3 совпадает байт в байт; журнал заполняет его значениями UniProxy, часть полей без данных; импортёр директиву игнорирует"
+  note: "формат примера 8.2.3 совпадает байт в байт; журнал заполняет его значениями UniProxy, часть полей без данных; импортёр переносит option httplog в log.format (на процесс: разные форматы в секциях — ошибка)"
 "proxy/option accept-invalid-http-request":
   status: replaced
   ours: "crates/uniproxy-h1: строгий парсер; тест smuggling_attempts_are_rejected_before_reaching_the_backend"
@@ -683,8 +683,8 @@
   note: "не отдельный server-таймаут на тело; тестов нет"
 "proxy/timeout http-request":
   status: partial
-  ours: "HttpOptions.head_timeout = 10 с; тест oversized_head_is_431_and_slow_head_is_408"
-  note: "фиксированные 10 с, не настраивается"
+  ours: "limits.header_timeout (10s); тест oversized_head_is_431_and_slow_head_is_408"
+  note: "одно значение на все сайты: до конца заголовков сайт неизвестен"
 "proxy/timeout http-keep-alive":
   status: partial
   ours: "HttpOptions.keepalive_timeout = 60 с; тест idle_keepalive_client_is_closed_silently"
@@ -849,7 +849,7 @@
   ours: "crates/uniproxy-rules/src/eval/headers.rs; тест replace_pathq_and_replace_uri"
 "action/set-var":
   status: done
-  ours: "crates/uniproxy-rules/src/eval/vars.rs; тест set_var_is_visible_to_later_conditions"
+  ours: "crates/uniproxy-rules/src/eval/vars.rs, crates/uniproxy-http/src/txn.rs; тест the_response_rules_see_what_the_request_rules_set"
 "action/set-var-fmt":
   status: done
   ours: "crates/uniproxy-rules/src/eval/vars.rs; тест set_var_fmt_renders_the_log_format"
@@ -1417,9 +1417,8 @@
   status: done
   ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::bytes_read (байты, отданные клиенту); тест names_ids_and_counters)"
 "log-alias/%U":
-  status: partial
-  ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::bytes_uploaded (всегда 0); тест names_ids_and_counters)"
-  note: "входящие байты не считаются: всегда 0"
+  status: done
+  ours: "crates/uniproxy-http/src/access_log.rs; тест the_log_has_the_bytes_received_the_variables_and_the_stick_counters"
 "log-alias/%b":
   status: done
   ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::backend_name; тест names_ids_and_counters)"
@@ -1764,6 +1763,114 @@
   note: "проверки выключаются флагом; эффект на health-цикл тестом не проверен"
 
 # ---------------------------------------------------------------- converter (новые ключи)
+"converter/table_bytes_in_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_bytes_out_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_conn_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_conn_cur":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_conn_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_gpc0":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_gpc1":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_gpt0":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_gpc0_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_gpc1_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_glitch_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_glitch_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_http_err_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_http_err_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_http_fail_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_http_fail_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_http_req_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_http_req_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_kbytes_in":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_kbytes_out":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_server_id":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_sess_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_sess_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_trackers":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест absent_entry_gives_zero_and_missing_table_fails; тест stored_key_with_unstored_data_fails"
+"converter/table_gpc":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест indexed_and_changing_converters; тест absent_entry_gives_zero_and_missing_table_fails"
+"converter/table_gpt":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест indexed_and_changing_converters; тест absent_entry_gives_zero_and_missing_table_fails"
+"converter/table_gpc_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест indexed_and_changing_converters; тест absent_entry_gives_zero_and_missing_table_fails"
+"converter/table_clr_gpc":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест indexed_and_changing_converters"
+"converter/table_clr_gpc0":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест indexed_and_changing_converters"
+"converter/table_clr_gpc1":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест indexed_and_changing_converters"
+"converter/table_inc_gpc":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест indexed_and_changing_converters"
+"converter/table_inc_gpc0":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест indexed_and_changing_converters"
+"converter/table_inc_gpc1":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест indexed_and_changing_converters"
+"converter/table_expire":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест expire_and_idle_give_their_default_when_the_key_is_absent"
+"converter/table_idle":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест expire_and_idle_give_their_default_when_the_key_is_absent"
+"converter/in_table":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/table.rs; тест in_table_reports_presence"
 "converter/add":
   status: done
   ours: "crates/uniproxy-acl/src/conv.rs; тест integer_add_takes_a_variable_argument"
@@ -2092,9 +2199,8 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест uuid_v4_and_v7_layout"
 "fetch-internal/var":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест variables_return_stored_value_or_default"
-  note: "переменные есть только в условиях правил (EditedCtx, crates/uniproxy-rules/src/edits.rs); ReqCtx их не отдаёт, области proc и sess нет"
+  status: done
+  ours: "crates/uniproxy-http/src/txn.rs (proc, sess, txn, req, res); тесты the_response_rules_see_what_the_request_rules_set, a_session_variable_lasts_as_long_as_the_connection"
 
 # ---------------------------------------------------------------- fetch-l5 (новые ключи)
 "fetch-l5/ssl_fc":
@@ -2162,7 +2268,7 @@
 "proxy/log-format":
   status: partial
   ours: "log.format: строка с %-псевдонимами и %[выборками] -> crates/uniproxy-rules/src/logfmt; тест every_alias_of_the_table_compiles"
-  note: "импортёр директиву игнорирует; часть псевдонимов без данных в журнале, см. раздел log-alias"
+  note: "импортёр переносит log-format в log.format (на процесс: разные форматы в секциях — ошибка); часть псевдонимов без данных в журнале, см. раздел log-alias"
 "proxy/tcp-request session":
   status: partial
   ours: "tcp[].tcp_request (session) -> crates/uniproxy-core/src/tcp_rules.rs (после заголовка PROXY); разбор и вычисление: crates/uniproxy-rules/tests/tcp_eval.rs, тест accept_is_final"
@@ -2259,38 +2365,38 @@
   note: "только в tcp-response, который конфиг не принимает; вердикт нигде не исполняется"
 "action/track-sc0":
   status: done
-  ours: "http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
+  ours: "http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
   note: "в tcp_request записываются, но к таблицам не применяются"
 "action/track-sc1":
   status: done
-  ours: "http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
+  ours: "http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
   note: "в tcp_request записываются, но к таблицам не применяются"
 "action/track-sc2":
   status: done
-  ours: "http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
+  ours: "http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
   note: "в tcp_request записываются, но к таблицам не применяются"
 "action/sc-inc-gpc":
   status: partial
-  ours: "crates/uniproxy-http/src/stick.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
+  ours: "crates/uniproxy-http/src/stick/state.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
   note: "реализовано; сквозной тест есть только для sc-inc-gpc0"
 "action/sc-inc-gpc0":
   status: done
-  ours: "http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
+  ours: "http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
 "action/sc-inc-gpc1":
   status: partial
-  ours: "crates/uniproxy-http/src/stick.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
+  ours: "crates/uniproxy-http/src/stick/state.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
   note: "реализовано; сквозной тест есть только для sc-inc-gpc0"
 "action/sc-add-gpc":
   status: partial
-  ours: "crates/uniproxy-http/src/stick.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
+  ours: "crates/uniproxy-http/src/stick/state.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
   note: "реализовано; сквозной тест есть только для sc-inc-gpc0"
 "action/sc-set-gpt":
   status: partial
-  ours: "crates/uniproxy-http/src/stick.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
+  ours: "crates/uniproxy-http/src/stick/state.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
   note: "реализовано; сквозной тест есть только для sc-inc-gpc0"
 "action/sc-set-gpt0":
   status: partial
-  ours: "crates/uniproxy-http/src/stick.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
+  ours: "crates/uniproxy-http/src/stick/state.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
   note: "реализовано; сквозной тест есть только для sc-inc-gpc0"
 "action/set-src":
   status: partial
@@ -2326,13 +2432,12 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/http.rs (each по группам); тест auth_rules_check_passwords_off_thread_and_groups"
 "resolvers/resolvers":
-  status: partial
-  ours: "crates/uniproxy-dns (sans-IO резолвер); тесты crates/uniproxy-dns/tests"
-  note: "не подключён к серверам: нет UDP в рантайме и изменяемых адресов серверов"
+  status: done
+  ours: "dns и dns.zones -> crates/uniproxy-core/src/names/dns.rs; тест a_server_follows_its_name_and_keeps_it_when_dns_is_down"
 "resolvers/nameserver":
   status: partial
-  ours: "crates/uniproxy-dns ResolversConfig; тест resolv_conf_keeps_nameservers_in_order_and_ignores_the_rest"
-  note: "не подключён"
+  ours: "dns.servers -> crates/uniproxy-core/src/names/dns.rs; тест a_long_answer_is_fetched_over_tcp"
+  note: "UDP с переходом на TCP; только TCP, только UDP и DNS поверх TLS не задаются"
 
 # ---------------------------------------------------------------- fetch-l4/fetch-l5: соединение и TLS (этот проход)
 "fetch-l4/fc_src":
@@ -2564,17 +2669,332 @@
   ours: "crates/uniproxy-acl/src/rdp.rs, fetch/buffer.rs (req_rdp_cookie); тест fetch_with_a_name_matches_case_insensitively"
 "stick-table/stick-table":
   status: done
-  ours: "stick_tables: -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
+  ours: "stick_tables: -> crates/uniproxy-http/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
 "stick-table/table":
   status: replaced
-  ours: "stick_tables: -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
+  ours: "stick_tables: -> crates/uniproxy-http/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
   note: "таблицы задаются в stick_tables, а не секцией backend"
 "stick-table/type":
   status: done
-  ours: "stick_tables: -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
+  ours: "stick_tables: -> crates/uniproxy-http/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
 "stick-table/store":
   status: done
-  ours: "stick_tables: -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
+  ours: "stick_tables: -> crates/uniproxy-http/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
+"fetch-l4/src_conn_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_conn_cur":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_conn_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_sess_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_sess_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_http_req_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_http_req_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc_http_err_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc1_http_err_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc2_http_err_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_http_err_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_http_err_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_http_fail_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_http_fail_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_bytes_in_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_bytes_out_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc_glitch_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc0_glitch_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc1_glitch_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc2_glitch_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_glitch_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc_glitch_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc0_glitch_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc1_glitch_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc2_glitch_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_glitch_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc_gpc0_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc0_gpc0_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc1_gpc0_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc2_gpc0_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_gpc0_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc_gpc1_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc0_gpc1_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc1_gpc1_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc2_gpc1_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_gpc1_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc_get_gpc0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc1_get_gpc0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc2_get_gpc0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_get_gpc0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc_get_gpc1":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc0_get_gpc1":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc1_get_gpc1":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc2_get_gpc1":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_get_gpc1":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc_get_gpt0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc0_get_gpt0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc1_get_gpt0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc2_get_gpt0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_get_gpt0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc_kbytes_in":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc0_kbytes_in":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc1_kbytes_in":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc2_kbytes_in":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_kbytes_in":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc_kbytes_out":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc0_kbytes_out":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc1_kbytes_out":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc2_kbytes_out":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_kbytes_out":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc_trackers":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc0_trackers":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc1_trackers":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc2_trackers":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест tracked_counter_reads_its_value; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc_inc_gpc0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест inc_and_clr_return_the_counter_and_reset_it; тест inc_gpc_on_a_table_without_the_counter_gives_zero"
+"fetch-l4/sc0_inc_gpc0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест inc_and_clr_return_the_counter_and_reset_it; тест inc_gpc_on_a_table_without_the_counter_gives_zero"
+"fetch-l4/sc1_inc_gpc0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест inc_and_clr_return_the_counter_and_reset_it; тест inc_gpc_on_a_table_without_the_counter_gives_zero"
+"fetch-l4/sc2_inc_gpc0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест inc_and_clr_return_the_counter_and_reset_it; тест inc_gpc_on_a_table_without_the_counter_gives_zero"
+"fetch-l4/src_inc_gpc0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_inc_creates_the_entry_and_fails_nothing_when_full"
+"fetch-l4/sc_inc_gpc1":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест inc_and_clr_return_the_counter_and_reset_it; тест inc_gpc_on_a_table_without_the_counter_gives_zero"
+"fetch-l4/sc0_inc_gpc1":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест inc_and_clr_return_the_counter_and_reset_it; тест inc_gpc_on_a_table_without_the_counter_gives_zero"
+"fetch-l4/sc1_inc_gpc1":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест inc_and_clr_return_the_counter_and_reset_it; тест inc_gpc_on_a_table_without_the_counter_gives_zero"
+"fetch-l4/sc2_inc_gpc1":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест inc_and_clr_return_the_counter_and_reset_it; тест inc_gpc_on_a_table_without_the_counter_gives_zero"
+"fetch-l4/src_inc_gpc1":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_inc_creates_the_entry_and_fails_nothing_when_full"
+"fetch-l4/sc_clr_gpc0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест inc_and_clr_return_the_counter_and_reset_it"
+"fetch-l4/sc0_clr_gpc0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест inc_and_clr_return_the_counter_and_reset_it"
+"fetch-l4/sc1_clr_gpc0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест inc_and_clr_return_the_counter_and_reset_it"
+"fetch-l4/sc2_clr_gpc0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест inc_and_clr_return_the_counter_and_reset_it"
+"fetch-l4/src_clr_gpc0":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_inc_creates_the_entry_and_fails_nothing_when_full"
+"fetch-l4/sc_clr_gpc1":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест inc_and_clr_return_the_counter_and_reset_it"
+"fetch-l4/sc0_clr_gpc1":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест inc_and_clr_return_the_counter_and_reset_it"
+"fetch-l4/sc1_clr_gpc1":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест inc_and_clr_return_the_counter_and_reset_it"
+"fetch-l4/sc2_clr_gpc1":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест inc_and_clr_return_the_counter_and_reset_it"
+"fetch-l4/src_clr_gpc1":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_inc_creates_the_entry_and_fails_nothing_when_full"
+"fetch-l4/sc_get_gpc":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест indexed_gpc_checks_the_index; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc_get_gpt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест indexed_gpc_checks_the_index; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc_gpc_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест indexed_gpc_checks_the_index; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc_inc_gpc":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест indexed_gpc_checks_the_index; тест stored_values_read_through_every_spelling"
+"fetch-l4/sc_clr_gpc":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест indexed_gpc_checks_the_index; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_get_gpc":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_get_gpt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_gpc_rate":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест stored_values_read_through_every_spelling"
+"fetch-l4/src_inc_gpc":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_inc_creates_the_entry_and_fails_nothing_when_full"
+"fetch-l4/src_clr_gpc":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_inc_creates_the_entry_and_fails_nothing_when_full"
+"fetch-l4/sc_key":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест key_and_tracked_describe_the_tracked_entry"
+"fetch-l4/sc_tracked":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест key_and_tracked_describe_the_tracked_entry"
+"fetch-l4/sc0_key":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест key_and_tracked_describe_the_tracked_entry"
+"fetch-l4/sc0_tracked":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест key_and_tracked_describe_the_tracked_entry"
+"fetch-l4/sc1_key":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест key_and_tracked_describe_the_tracked_entry"
+"fetch-l4/sc1_tracked":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест key_and_tracked_describe_the_tracked_entry"
+"fetch-l4/sc2_key":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест key_and_tracked_describe_the_tracked_entry"
+"fetch-l4/sc2_tracked":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/sc.rs; тест key_and_tracked_describe_the_tracked_entry"
+"fetch-l4/src_updt_conn_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_updt_conn_cnt_fails_when_the_entry_cannot_be_made_or_stored"
+"fetch-internal/table_avl":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs; тест table_cnt_and_avl_count_entries"
+"fetch-internal/table_cnt":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/stick.rs; тест table_cnt_and_avl_count_entries"
 "fetch-l4/sc0_http_req_rate":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/stick.rs; тест stick_tables_track_and_limit_like_haproxy"
@@ -3085,3 +3505,42 @@
   status: done
   ours: "hash.balance_factor -> crates/uniproxy-core/src/lb/hashed.rs (bound); импорт: crates/uniproxy-import/src/interp/hash.rs; тесты a_popular_key_spills_over_when_its_server_has_more_than_its_share, balance_factor_is_never_exceeded_while_leases_are_held"
   note: "для consistent и rendezvous; map-based не учитывает, как HAProxy; для random и TCP нет"
+
+# ---------------------------------------------------------------- имена серверов и DNS
+"proxy/server-template":
+  status: replaced
+  ours: "to[].replicas -> crates/uniproxy/src/servers.rs; тест every_address_of_a_name_is_a_server_of_its_own"
+  note: "число серверов задаёт replicas; префикс имён не нужен"
+"server/init-addr":
+  status: replaced
+  ours: "crates/uniproxy-core/src/names/mod.rs; тест a_name_that_is_not_there_yet_gets_requests_once_it_is"
+  note: "имени может ещё не быть: запуск не прерывается, сервер включается, когда адрес появится; порядок last, libc, none не настраивается"
+"server/resolvers":
+  status: replaced
+  ours: "dns и dns.zones; тест zones_have_dns_servers_of_their_own"
+  note: "DNS-серверы выбирает домен имени, а не строка сервера"
+"server/resolve-prefer":
+  status: partial
+  ours: "dns.prefer; тест prefer_ipv6_asks_for_aaaa_first"
+  note: "на домен, а не на сервер"
+"server/resolve-net":
+  status: partial
+  ours: "dns.networks; тест resolve_net_moves_matching_addresses_to_the_front"
+  note: "на домен, а не на сервер"
+"resolvers/accepted_payload_size":
+  status: done
+  ours: "dns.packet_size (1232); тест datagram_larger_than_accepted_payload_is_dropped"
+"resolvers/parse-resolv-conf":
+  status: replaced
+  ours: "dns.servers: system; тест without_the_block_the_system_is_asked"
+  note: "систему спрашивают её же средствами, вместе с /etc/hosts и доменами поиска"
+"resolvers/hold":
+  status: partial
+  ours: "dns.hold {nx, refused, timeout, other, obsolete}; тест a_name_that_is_gone_for_longer_than_the_hold_takes_its_server_along"
+  note: "valid нет: do-resolve не сделан; по умолчанию последние адреса служат, пока нет новых, а не 30 с"
+"resolvers/resolve_retries":
+  status: done
+  ours: "dns.attempts (3); тест retries_go_to_every_nameserver_and_give_up_after_resolve_retries"
+"resolvers/timeout":
+  status: done
+  ours: "dns.every (10s, HAProxy timeout resolve) и dns.timeout (1s, timeout retry); тест retries_go_to_every_nameserver_and_give_up_after_resolve_retries"

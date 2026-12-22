@@ -14,6 +14,7 @@
 //! Converters that build a new string allocate it. Pure integer converters do not.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -39,6 +40,7 @@ mod net;
 mod not_impl;
 mod proto;
 mod string;
+mod table;
 mod tr;
 
 pub use json::{JsonPath, JsonStep};
@@ -102,10 +104,21 @@ pub enum Data {
 }
 
 /// Where the configuration-time environment comes from: the directory that relative file names
-/// (`map(...)`) are resolved against.
+/// (`map(...)`) are resolved against, and the stick tables.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PrepEnv<'a> {
     pub base_dir: Option<&'a Path>,
+    /// The stick tables there are, when that is known.
+    pub tables: Option<&'a HashSet<String>>,
+}
+
+impl PrepEnv<'_> {
+    pub(crate) fn check_table(&self, name: &str) -> Result<(), String> {
+        match self.tables {
+            Some(t) if !t.contains(name) => Err(format!("there is no stick table '{name}'")),
+            _ => Ok(()),
+        }
+    }
 }
 
 pub type PrepFn = fn(&[Arg], &PrepEnv) -> Result<Data, String>;
@@ -129,6 +142,7 @@ pub fn lookup(name: &str) -> Option<&'static ConvDef> {
     TABLE
         .iter()
         .chain(MAP_TABLE.iter())
+        .chain(table::tables())
         .find(|d| d.name == name)
 }
 
@@ -170,6 +184,7 @@ pub fn prepare(def: &'static ConvDef, args: &[Arg], env: &PrepEnv) -> Result<Pre
             _ => {}
         }
     }
+    table::check(def, args, env)?;
     let data = if def.name.starts_with("map") {
         prep_map_named(def.name, args, env).map_err(|e| format!("converter '{}': {e}", def.name))?
     } else {

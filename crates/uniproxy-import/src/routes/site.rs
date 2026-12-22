@@ -31,9 +31,12 @@ pub(super) fn build_site(
         .chain(
             routes
                 .iter()
-                .flat_map(|r| r.http_request.iter().chain(&r.http_response)),
+                .flat_map(|r| r.http_request.iter().chain(&r.http_response).chain(&r.http_after_response)),
         )
         .map(|r| r.text.as_str())
+        .chain(p.site.after_response.iter().map(|r| r.text.as_str()))
+        .chain(used.iter().flat_map(|b| b.site.after_response.iter().map(|r| r.text.as_str())))
+        .chain(used.iter().flat_map(|b| persist_conditions(b)))
         .collect();
     let mut sources: Vec<&[AclDef]> = vec![&p.acls];
     sources.extend(used.iter().map(|b| b.acls.as_slice()));
@@ -198,4 +201,9 @@ pub(super) fn tls_of(p: &Proxy, cx: &mut Ctx<'_>) -> Option<TlsMode> {
         cert: crt.clone().into(),
         key: crt.into(),
     })
+}
+
+/// The conditions of force-persist, ignore-persist and use-server of the backend.
+fn persist_conditions(b: &Proxy) -> impl Iterator<Item = &str> {
+    b.persist.conditions().map(|c| c.text.as_str())
 }

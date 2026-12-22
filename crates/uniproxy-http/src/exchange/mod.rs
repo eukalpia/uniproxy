@@ -19,6 +19,7 @@ mod compress;
 mod duplex;
 mod respond;
 
+use std::cell::Cell;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -38,6 +39,8 @@ pub(crate) use compress::{Coding, CompressReq};
 #[derive(Debug)]
 pub(crate) struct Exchange {
     pub status: u16,
+    /// What the client sent for this request: its head, and the body as far as it was read.
+    pub bytes_in: u64,
     pub bytes_out: u64,
     pub server: Option<SocketAddr>,
     /// Pool index of the server that handled the request.
@@ -59,9 +62,11 @@ pub(crate) struct Exchange {
 }
 
 impl Exchange {
-    pub(crate) fn new() -> Exchange {
+    /// The exchange of a request with a head of `head_len` bytes.
+    pub(crate) fn new(head_len: usize) -> Exchange {
         Exchange {
             status: 0,
+            bytes_in: head_len as u64,
             bytes_out: 0,
             server: None,
             server_index: None,
@@ -144,8 +149,16 @@ pub(crate) trait Intake {
     /// moves whole or not at all.
     fn inline_body(&mut self, body: BodyKind, most: usize, head: &mut Vec<u8>) -> Inlined;
 
-    /// Sends the rest of the request body, of which `sent` bytes went with the head.
-    async fn send_body(&mut self, server: &ServerConn, body: BodyKind, sent: u64, how: &BodyLimits<'_>) -> Result<(), BodyError>;
+    /// Sends the rest of the request body, of which `sent` bytes went with the head, and adds
+    /// what arrives of it to `arrived`.
+    async fn send_body(
+        &mut self,
+        server: &ServerConn,
+        body: BodyKind,
+        sent: u64,
+        how: &BodyLimits<'_>,
+        arrived: &Cell<u64>,
+    ) -> Result<(), BodyError>;
 }
 
 /// The response side of a client: what it gets.
@@ -161,7 +174,8 @@ pub(crate) trait Outlet {
     async fn relay(&mut self, body: Body<'_>) -> Result<u64, BodyError>;
 
     /// Writes the queued head of a 101 and connects both sides until one ends.
-    async fn tunnel(&mut self, server: &ServerConn, early: &[u8], idle: Duration);
+    /// Returns the bytes that came from the client, and those that went to it.
+    async fn tunnel(&mut self, server: &ServerConn, early: &[u8], idle: Duration) -> (u64, u64);
 
     /// Sends a complete response of the proxy itself (HTTP/1.1 bytes); without its body when
     /// `head_only`.
@@ -246,14 +260,18 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
         Ok(()) => {
             let request = Request::of(&mut plan, inn, w);
             ex.request_read = request.whole;
+            ex.bytes_in += request.sent;
             if request.whole {
                 attempt::run(out, &request, &mut plan, route, from, pages, ex).await
             } else {
-                duplex::run(inn, out, &request, &mut plan, route, from, pages, ex).await
+                let arrived = Cell::new(0);
+                let outcome = duplex::run(inn, out, &request, &mut plan, route, from, pages, ex, &arrived).await;
+                ex.bytes_in += arrived.get();
+                outcome
             }
         }
     };
-    let keep = match outcome {
+    match outcome {
         Ok(keep) => keep,
         Err(Fail::Gone(term)) => {
             ex.term = term;
@@ -275,10 +293,5 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
             let _ = out.answer(page, plan.client_head).await;
             false
         }
-    };
-    if !plan.trackers.is_empty() && ex.status != 0 {
-        let now_ms = uniproxy_rt::now().saturating_duration_since(w.svc.epoch).as_millis() as u64;
-        crate::stick::on_response(&plan.trackers, ex.status, ex.bytes_out, now_ms);
     }
-    keep
 }

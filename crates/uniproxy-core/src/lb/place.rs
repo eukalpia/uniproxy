@@ -18,6 +18,15 @@ impl From<SocketAddr> for Addrs {
     }
 }
 
+/// What new addresses mean for a server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Change {
+    Same,
+    Appeared(SocketAddr),
+    Moved { from: SocketAddr, to: SocketAddr },
+    Gone,
+}
+
 /// Asks for the name again; see [`Place::ask_with`].
 type Ask = Box<dyn Fn() + Send + Sync>;
 
@@ -78,18 +87,23 @@ impl Place {
         }
     }
 
-    /// The name has these addresses now. The current one stays if it is among them. Returns the
-    /// new address if it changed; an empty list changes nothing.
-    pub fn set(&self, list: Vec<SocketAddr>) -> Option<SocketAddr> {
+    /// The name has these addresses now, or none. The current one stays if it is among them.
+    pub fn set(&self, list: Vec<SocketAddr>) -> Change {
         let mut all = self.all();
-        let first = *list.first()?;
-        let stays = self.is_known() && list.contains(&self.current.get());
-        if !stays {
-            self.current.set(first);
+        let before = self.is_known().then(|| self.current.get());
+        let change = match (before, list.first()) {
+            (Some(b), Some(_)) if list.contains(&b) => Change::Same,
+            (None, None) => Change::Same,
+            (Some(from), Some(&to)) => Change::Moved { from, to },
+            (None, Some(&to)) => Change::Appeared(to),
+            (Some(_), None) => Change::Gone,
+        };
+        if let Change::Moved { to, .. } | Change::Appeared(to) = change {
+            self.current.set(to);
         }
         self.count.store(list.len(), Ordering::Release);
         *all = list;
-        (!stays).then_some(first)
+        change
     }
 
     /// What to do when the server cannot be reached: it may have moved.
@@ -190,21 +204,23 @@ mod tests {
         p.answered(a("10.0.0.2:80"));
         assert_eq!(p.current(), a("10.0.0.2:80"));
         // DNS servers rotate their answers.
-        assert_eq!(p.set(vec![a("10.0.0.3:80"), a("10.0.0.2:80")]), None);
+        assert_eq!(p.set(vec![a("10.0.0.3:80"), a("10.0.0.2:80")]), Change::Same);
         assert_eq!((p.current(), p.others(p.current())), (a("10.0.0.2:80"), vec![a("10.0.0.3:80")]));
-        assert_eq!(p.set(vec![a("10.0.0.4:80")]), Some(a("10.0.0.4:80")));
-        assert_eq!(p.set(vec![]), None, "no answer is no news");
-        assert_eq!(p.current(), a("10.0.0.4:80"));
+        assert_eq!(p.set(vec![a("10.0.0.4:80")]), Change::Moved { from: a("10.0.0.2:80"), to: a("10.0.0.4:80") });
         p.answered(a("10.0.0.2:80"));
         assert_eq!(p.current(), a("10.0.0.4:80"), "a late answer from an address that is gone");
     }
 
     #[test]
-    fn a_name_without_an_address_gets_one_later() {
+    fn a_name_gets_an_address_and_loses_it() {
         let p = Place::new(Addrs { name: "app:80".into(), list: vec![] });
         assert!(!p.is_known());
-        assert_eq!(p.set(vec![a("10.0.0.1:80")]), Some(a("10.0.0.1:80")));
+        assert_eq!(p.set(vec![]), Change::Same);
+        assert_eq!(p.set(vec![a("10.0.0.1:80")]), Change::Appeared(a("10.0.0.1:80")));
         assert!(p.is_known());
+        assert_eq!(p.set(vec![]), Change::Gone);
+        assert!(!p.is_known());
+        assert_eq!(p.set(vec![a("10.0.0.1:80")]), Change::Appeared(a("10.0.0.1:80")));
     }
 
     /// Readers see whole addresses only, never half of one and half of another.

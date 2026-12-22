@@ -6,6 +6,7 @@
 
 mod backend;
 mod cookie;
+mod dns;
 mod errors;
 mod global;
 mod health;
@@ -24,6 +25,7 @@ mod userlists;
 
 pub use self::backend::*;
 pub use self::cookie::*;
+pub use self::dns::*;
 pub use self::errors::*;
 pub use self::global::*;
 pub use self::health::*;
@@ -50,6 +52,8 @@ pub struct Config {
     /// Прокси перед нами (CDN, балансировщик), чьим `X-Forwarded-*` можно верить. Для запросов
     /// от них клиент — тот, кого они назвали, а не они сами.
     pub trusted_proxies: Vec<IpNet>,
+    /// Who is asked for the addresses of servers that are given by name.
+    pub dns: Dns,
     /// Сайты в порядке объявления в файле.
     pub sites: Vec<Site>,
     /// TCP-listener-ы в порядке объявления в файле.

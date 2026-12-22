@@ -103,6 +103,7 @@ fn shorthand_to_becomes_one_catch_all_route_with_defaults_filled() {
             cookie: None,
             name: None,
             minconn: None,
+            replicas: Replicas::One,
             },
             Backend {
                 addr: name("db", 8080),
@@ -115,6 +116,7 @@ fn shorthand_to_becomes_one_catch_all_route_with_defaults_filled() {
             cookie: None,
             name: None,
             minconn: None,
+            replicas: Replicas::One,
             },
         ]
     );
@@ -145,6 +147,7 @@ fn minimal_config_has_visible_global_defaults() {
         }
     );
     assert_eq!(c.limits.max_header, ByteSize(16 * 1024));
+    assert_eq!(c.limits.header_timeout, Duration::from_secs(10));
     assert_eq!(c.limits.max_body, None);
     assert!(c.tcp.is_empty());
 }
@@ -168,6 +171,7 @@ fn single_backend_scalar_and_object_forms() {
             cookie: None,
             name: None,
             minconn: None,
+            replicas: Replicas::One,
         }]
     );
 }
@@ -191,6 +195,7 @@ fn backend_object_form_with_defaults() {
             cookie: None,
             name: None,
             minconn: None,
+            replicas: Replicas::One,
             },
             Backend {
                 addr: name("api3", 8080),
@@ -203,6 +208,7 @@ fn backend_object_form_with_defaults() {
             cookie: None,
             name: None,
             minconn: None,
+            replicas: Replicas::One,
             },
         ]
     );
@@ -481,7 +487,7 @@ fn tcp_listener_defaults() {
 #[test]
 fn global_sections_are_parsed() {
     let c = load(
-        "listen: { http: \":8080\", https: \"127.0.0.1:8443\" }\ntls: { acme_email: ops@example.com }\nlog: { access: /var/log/uniproxy.log, format: json }\nlimits: { max_header: 32k, max_body: 10m }\nsites:\n  a.com:\n    to: a:1\n",
+        "listen: { http: \":8080\", https: \"127.0.0.1:8443\" }\ntls: { acme_email: ops@example.com }\nlog: { access: /var/log/uniproxy.log, format: json }\nlimits: { max_header: 32k, max_body: 10m, header_timeout: 3s }\nsites:\n  a.com:\n    to: a:1\n",
     );
     assert_eq!(c.listen.http, Some(Address::Any { port: 8080 }));
     assert_eq!(
@@ -495,6 +501,7 @@ fn global_sections_are_parsed() {
     );
     assert_eq!(c.log.format, LogFormat::Json);
     assert_eq!(c.limits.max_header, ByteSize(32 * 1024));
+    assert_eq!(c.limits.header_timeout, Duration::from_secs(3));
     assert_eq!(c.limits.max_body, Some(ByteSize(10 * 1024 * 1024)));
 }
 

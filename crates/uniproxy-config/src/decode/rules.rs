@@ -38,7 +38,8 @@ pub(super) fn decode_rule_list(d: &mut Diags, node: &Node) -> Option<Vec<RuleTex
     Some(out)
 }
 
-/// `acls`: блок имя → тело ACL.
+/// `acls`: блок имя → условие или список условий, из которых подходит любое. Каждое условие —
+/// отдельная запись: одинаковые имена складываются, как строки `acl` в HAProxy.
 pub(super) fn decode_acls(d: &mut Diags, node: &Node) -> Option<Vec<NamedText>> {
     let entries = block(d, node)?;
     let mut out = Vec::new();
@@ -49,11 +50,21 @@ pub(super) fn decode_acls(d: &mut Diags, node: &Node) -> Option<Vec<NamedText>> 
             d.err(e.key_pos, format!("неверное имя ACL \"{}\"", e.key), Some("допустимы буквы, цифры, _ - . :".into()));
             continue;
         }
-        let Some(t) = text(d, &e.value) else { continue };
-        out.push(NamedText {
-            name: e.key.clone(),
-            body: RuleText { text: t.to_string(), file: d.file().to_string(), line: e.value.pos.line, col: e.value.pos.col },
-        });
+        let one = std::slice::from_ref(&e.value);
+        let bodies = match &e.value.kind {
+            Kind::Seq(items) => items.as_slice(),
+            _ => one,
+        };
+        if bodies.is_empty() {
+            d.err(e.value.pos, format!("у ACL \"{}\" нет ни одного условия", e.key), None);
+        }
+        for body in bodies {
+            let Some(t) = text(d, body) else { continue };
+            out.push(NamedText {
+                name: e.key.clone(),
+                body: RuleText { text: t.to_string(), file: d.file().to_string(), line: body.pos.line, col: body.pos.col },
+            });
+        }
     }
     Some(out)
 }

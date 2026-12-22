@@ -16,6 +16,7 @@ pub enum Kind {
     Listen,
     Userlist,
     Cache,
+    Errors,
 }
 
 /// Строка директивы: слова и номер строки в файле.
@@ -58,7 +59,6 @@ const UNSUPPORTED_SECTIONS: &[&str] = &[
     "crt-store",
     "fcgi-app",
     "traces",
-    "http-errors",
     "acme",
     "log-profile",
 ];
@@ -106,6 +106,7 @@ pub fn parse(src: &str, diags: &mut Diags) -> Vec<Section> {
             "listen" => Some(Kind::Listen),
             "userlist" => Some(Kind::Userlist),
             "cache" => Some(Kind::Cache),
+            "http-errors" => Some(Kind::Errors),
             _ => None,
         };
 
