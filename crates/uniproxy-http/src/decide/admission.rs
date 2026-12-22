@@ -63,7 +63,7 @@ fn body_size(d: &Deciding<'_>) -> Result<(), Halt> {
 fn https_redirect(d: &Deciding<'_>) -> Result<(), Halt> {
     let svc = &d.w.svc;
     let Some(port) = svc.https_port else { return Ok(()) };
-    if d.conn.tls.is_some()
+    if d.conn.https()
         || !svc.https_sites.get(d.site.index()).copied().unwrap_or(false)
         || svc.router.site_config(d.site).http != uniproxy_config::model::HttpMode::Redirect
     {

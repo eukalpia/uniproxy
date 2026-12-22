@@ -413,6 +413,10 @@
         "tarpit": {
           "$ref": "#/$defs/duration",
           "description": "Сколько держится соединение, которое tarpit задержал. По умолчанию 5s."
+        },
+        "tunnel": {
+          "$ref": "#/$defs/duration",
+          "description": "Допустимое молчание после смены протокола (WebSocket). По умолчанию как idle."
         }
       },
       "required": [],
@@ -1310,6 +1314,28 @@
               "default": false,
               "type": "boolean"
             },
+            "forwarded": {
+              "anyOf": [
+                {
+                  "default": false,
+                  "type": "boolean"
+                },
+                {
+                  "items": {
+                    "enum": [
+                      "proto",
+                      "host",
+                      "by",
+                      "by_port",
+                      "for",
+                      "for_port"
+                    ]
+                  },
+                  "type": "array"
+                }
+              ],
+              "description": "Заголовок Forwarded (RFC 7239) для сервера. true: proto и for."
+            },
             "originalto": {
               "default": false,
               "type": "boolean"
@@ -1962,6 +1988,14 @@
     },
     "tls": {
       "$ref": "#/$defs/globalTls"
+    },
+    "trusted_proxies": {
+      "description": "Прокси перед нами (CDN, балансировщик), чьим X-Forwarded-* верить: адреса и диапазоны.",
+      "items": {
+        "pattern": "^[0-9a-fA-F:.]+(/[0-9]{1,3})?$",
+        "type": "string"
+      },
+      "type": "array"
     },
     "userlists": {
       "additionalProperties": {

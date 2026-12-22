@@ -300,6 +300,18 @@ pub fn parse_retries(s: &str) -> Result<u32, ValueError> {
 }
 
 /// Адрес: `:port`, `host:port`, `[v6]:port`, `unix:/путь`.
+pub fn parse_ip_net(s: &str) -> Result<IpNet, ValueError> {
+    let bad = |hint: &str| ValueError { message: format!("неверный диапазон адресов \"{s}\""), hint: Some(hint.into()) };
+    let (addr, prefix) = s.split_once('/').map_or((s, None), |(a, p)| (a, Some(p)));
+    let addr: std::net::IpAddr = addr.parse().map_err(|_| bad("например 10.0.0.0/8, 2001:db8::/32 или 192.0.2.7"))?;
+    let width = if addr.is_ipv4() { 32 } else { 128 };
+    let prefix = match prefix {
+        None => width,
+        Some(p) => p.parse().map_err(|_| bad(&format!("длина префикса — число от 0 до {width}")))?,
+    };
+    IpNet::new(addr, prefix).ok_or_else(|| bad(&format!("префикс от 0 до {width}, и за ним в адресе только нули")))
+}
+
 pub fn parse_address(s: &str) -> Result<Address, ValueError> {
     let format_error = || ValueError::with_hint(format!("неверный адрес \"{s}\""), ADDRESS_HINT);
 

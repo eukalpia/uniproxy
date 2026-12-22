@@ -33,6 +33,8 @@ pub(crate) struct Memo {
     auth: Vec<(String, Option<String>)>,
     /// The request's stick-table entries. Tracking an already tracked counter does nothing.
     stick: Option<StickState>,
+    /// Who the request is from, when a trusted proxy passed it on.
+    client: Option<Rc<ClientConn>>,
 }
 
 impl Memo {
@@ -46,6 +48,11 @@ impl Memo {
             _ => None,
         };
         self.auth.push((list, user));
+    }
+
+    /// Who the request is from, once it has been decided; `conn` is its connection.
+    pub(crate) fn client<'c>(&'c self, conn: &'c Rc<ClientConn>) -> &'c Rc<ClientConn> {
+        self.client.as_ref().unwrap_or(conn)
     }
 
     fn first_round(&self) -> bool {
@@ -109,6 +116,8 @@ pub(crate) fn error(w: &Worker, status: u16) -> Halt {
 
 /// Decides one request. Everything borrowed from the request's buffer is owned by the result.
 pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, body: BodyKind, memo: &mut Memo) -> Result<Plan, Halt> {
+    let client = memo.client.get_or_insert_with(|| conn.of_request(req.headers, &w.svc.trusted_proxies)).clone();
+    let conn = &client;
     let target = Target::of(req);
     let close = connection_tokens(req.headers).close || req.version == Version::Http10;
     let site = admission::site(w, conn, req, &target, close)?;

@@ -34,7 +34,7 @@ fn unknown_top_level_key_without_near_match_lists_allowed_keys() {
     let src = "zzz: 1\nsites:\n  a.com:\n    to: a:1\n";
     one(
         src,
-        "config.yaml:1:1: неизвестный ключ \"zzz\" — допустимые ключи: listen, tls, log, limits, sites, tcp, userlists, run, api, stick_tables, http_errors",
+        "config.yaml:1:1: неизвестный ключ \"zzz\" — допустимые ключи: listen, tls, log, limits, sites, tcp, userlists, run, api, stick_tables, http_errors, trusted_proxies",
     );
 }
 
@@ -677,4 +677,21 @@ fn rule_lists_must_be_lists_of_nonempty_strings() {
     assert!(empty[0].to_string().contains("пустое правило"), "{}", empty[0]);
     let badname = uniproxy_config::from_yaml("sites:\n  a.com:\n    to: [10.0.0.1:80]\n    acls: { \"bad name\": \"src 1.2.3.4\" }\n", "c.yaml").unwrap_err();
     assert!(badname[0].to_string().contains("имя ACL"), "{}", badname[0]);
+}
+
+#[test]
+fn trusted_proxies_are_addresses_or_ranges() {
+    let src = |list: &str| format!("trusted_proxies: {list}\nsites:\n  a.com:\n    to: 10.0.0.1:80\n");
+    let c = from_yaml(&src("[10.0.0.0/8, 192.0.2.7, \"2001:db8::/32\"]"), "c.yaml").unwrap();
+    let trusts = |ip: &str| c.trusted_proxies.iter().any(|n| n.contains(ip.parse().unwrap()));
+    assert!(trusts("10.255.0.1") && trusts("192.0.2.7") && trusts("2001:db8:1::1") && trusts("::ffff:10.0.0.1"));
+    assert!(!trusts("11.0.0.1") && !trusts("192.0.2.8") && !trusts("2001:db9::1"));
+    for (bad, why) in [
+        ("[10.1.0.0/8]", "config.yaml:1:19: неверный диапазон адресов \"10.1.0.0/8\" — префикс от 0 до 32, и за ним в адресе только нули"),
+        ("[10.0.0.0/33]", "config.yaml:1:19: неверный диапазон адресов \"10.0.0.0/33\" — префикс от 0 до 32, и за ним в адресе только нули"),
+        ("[cdn]", "config.yaml:1:19: неверный диапазон адресов \"cdn\" — например 10.0.0.0/8, 2001:db8::/32 или 192.0.2.7"),
+        ("10.0.0.0/8", "config.yaml:1:18: ожидался список — например [10.0.0.0/8, 192.0.2.7]"),
+    ] {
+        one(&src(bad), why);
+    }
 }

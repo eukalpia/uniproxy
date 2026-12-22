@@ -126,7 +126,7 @@ pub(super) async fn respond<C: Client>(
 
     if upgrade {
         let early = buf.as_ref().expect("buffer").as_slice().to_vec();
-        client.tunnel(&server, &early, route.idle).await;
+        client.tunnel(&server, &early, route.tunnel).await;
         return Ok(false);
     }
     let mut store = writer.as_mut().map(|wr| move |d: &[u8]| {

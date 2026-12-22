@@ -96,6 +96,13 @@ pub(super) fn site_schema() -> Value {
                 "connection": { "enum": ["keep-alive", "close", "server-close"], "default": "keep-alive" },
                 "dontlog_normal": { "type": "boolean", "default": false },
                 "originalto": { "type": "boolean", "default": false },
+                "forwarded": {
+                    "description": "Заголовок Forwarded (RFC 7239) для сервера. true: proto и for.",
+                    "anyOf": [
+                        { "type": "boolean", "default": false },
+                        { "type": "array", "items": { "enum": ["proto", "host", "by", "by_port", "for", "for_port"] } }
+                    ]
+                },
                 "send_name_header": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
                 "restrict_req_hdr_names": { "enum": ["preserve", "delete", "reject"], "default": "preserve" }
             }), &[])

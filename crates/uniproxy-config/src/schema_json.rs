@@ -87,6 +87,11 @@ fn schema() -> Value {
             "tls": { "$ref": "#/$defs/globalTls" },
             "log": { "$ref": "#/$defs/log" },
             "limits": { "$ref": "#/$defs/limits" },
+            "trusted_proxies": {
+                "type": "array",
+                "items": { "type": "string", "pattern": "^[0-9a-fA-F:.]+(/[0-9]{1,3})?$" },
+                "description": "Прокси перед нами (CDN, балансировщик), чьим X-Forwarded-* верить: адреса и диапазоны."
+            },
             "api": api_schema(),
             "http_errors": http_errors_schema(),
             "stick_tables": stick_tables_schema(),
@@ -265,7 +270,8 @@ fn http_timeouts_schema() -> Value {
         "request": { "$ref": "#/$defs/duration", "description": "По умолчанию 30s." },
         "idle": { "$ref": "#/$defs/duration", "description": "По умолчанию 60s." },
         "queue": { "$ref": "#/$defs/duration", "description": "Ожидание в очереди, когда все бэкенды заняты. По умолчанию 5s." },
-        "tarpit": { "$ref": "#/$defs/duration", "description": "Сколько держится соединение, которое tarpit задержал. По умолчанию 5s." }
+        "tarpit": { "$ref": "#/$defs/duration", "description": "Сколько держится соединение, которое tarpit задержал. По умолчанию 5s." },
+        "tunnel": { "$ref": "#/$defs/duration", "description": "Допустимое молчание после смены протокола (WebSocket). По умолчанию как idle." }
     }), &[])
 }
 

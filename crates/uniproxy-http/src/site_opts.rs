@@ -5,12 +5,16 @@
 //! request's own bytes need, and every bound comes from the configuration (capture length and
 //! count are bounded at load time).
 
-use uniproxy_config::model::{CaptureSpec, Captures, RestrictHdrNames, SiteOptions};
+use std::net::SocketAddr;
+
+use uniproxy_config::model::{CaptureSpec, Captures, ForwardedParam, RestrictHdrNames, SiteOptions};
 use uniproxy_h1::Header;
 use uniproxy_rules::LogFmt;
 use uniproxy_rules::logfmt::RuleInfo;
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
+
+use crate::client_conn::ClientConn;
 
 /// The compiled `unique_id`: the format and the header that carries the id to the server.
 pub(crate) struct UniqueIdRt {
@@ -83,18 +87,50 @@ pub(crate) fn render_unique_id(u: &UniqueIdRt, ctx: &dyn Ctx) -> Vec<u8> {
 }
 
 /// Extra request headers for the server, from the site options: `Connection: close` for the
-/// connection modes that close the server side, and `X-Original-To` for `option originalto`.
-pub fn server_headers(opts: &SiteOptions, local: Option<std::net::SocketAddr>) -> Vec<(String, String)> {
+/// connection modes that close the server side, `X-Original-To` for `option originalto`, and
+/// `Forwarded` for `option forwarded`. Copies of these that the client sent are replaced.
+pub(crate) fn server_headers(opts: &SiteOptions, conn: &ClientConn, host: &[u8]) -> Vec<(String, String)> {
     let mut out = Vec::new();
     if opts.connection != uniproxy_config::model::ConnMode::KeepAlive {
         out.push(("connection".to_string(), "close".to_string()));
     }
     if opts.originalto
-        && let Some(addr) = local
+        && let Some(addr) = conn.local
     {
         out.push(("x-original-to".to_string(), addr.to_string()));
     }
+    if !opts.forwarded.is_empty() {
+        out.push(("forwarded".to_string(), forwarded(&opts.forwarded, conn, host)));
+    }
     out
+}
+
+/// The value of a `Forwarded` field (RFC 7239), in HAProxy's order and quoting.
+fn forwarded(params: &[ForwardedParam], conn: &ClientConn, host: &[u8]) -> String {
+    let has = |p| params.contains(&p);
+    let node = |addr: Option<SocketAddr>, with_port: bool| match addr {
+        None => "unknown".to_string(),
+        Some(SocketAddr::V4(a)) if with_port => format!("\"{a}\""),
+        Some(SocketAddr::V4(a)) => a.ip().to_string(),
+        Some(SocketAddr::V6(a)) if with_port => format!("\"[{}]:{}\"", a.ip(), a.port()),
+        Some(SocketAddr::V6(a)) => format!("\"[{}]\"", a.ip()),
+    };
+    let mut parts = Vec::with_capacity(4);
+    if has(ForwardedParam::Proto) {
+        parts.push(format!("proto={}", if conn.https() { "https" } else { "http" }));
+    }
+    if has(ForwardedParam::Host) {
+        // A quoted-string: the client chose these bytes.
+        let quoted = String::from_utf8_lossy(host).replace('\\', "\\\\").replace('"', "\\\"");
+        parts.push(format!("host=\"{quoted}\""));
+    }
+    if has(ForwardedParam::By) {
+        parts.push(format!("by={}", node(conn.local, has(ForwardedParam::ByPort))));
+    }
+    if has(ForwardedParam::For) {
+        parts.push(format!("for={}", node(Some(conn.peer), has(ForwardedParam::ForPort))));
+    }
+    parts.join(";")
 }
 
 #[cfg(test)]
@@ -107,5 +143,23 @@ mod tests {
         assert!(!restricted_name_ok(b"X_Forwarded"));
         assert!(!restricted_name_ok(b""));
         assert!(!restricted_name_ok(b"a b"));
+    }
+
+    #[test]
+    fn forwarded_quotes_what_the_grammar_requires() {
+        use ForwardedParam::*;
+        let conn = |peer: &str| ClientConn::plain(peer.parse().unwrap(), Some("192.0.2.1:443".parse().unwrap()));
+        let v4 = conn("198.51.100.7:60138");
+        assert_eq!(forwarded(&[Proto, For], &v4, b"a.test"), "proto=http;for=198.51.100.7");
+        assert_eq!(
+            forwarded(&[For, ForPort, By, ByPort, Host, Proto], &v4, b"a.test:80"),
+            "proto=http;host=\"a.test:80\";by=\"192.0.2.1:443\";for=\"198.51.100.7:60138\""
+        );
+        let v6 = conn("[2001:db8::1]:5000");
+        assert_eq!(forwarded(&[For], &v6, b""), "for=\"[2001:db8::1]\"");
+        assert_eq!(forwarded(&[For, ForPort], &v6, b""), "for=\"[2001:db8::1]:5000\"");
+        assert_eq!(forwarded(&[Host], &v6, b"a\";for=evil"), "host=\"a\\\";for=evil\"", "a client cannot leave the quotes");
+        let unix = ClientConn { local: None, ..v6 };
+        assert_eq!(forwarded(&[By], &unix, b""), "by=unknown");
     }
 }

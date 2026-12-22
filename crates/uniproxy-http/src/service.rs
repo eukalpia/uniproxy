@@ -83,6 +83,8 @@ pub(crate) struct ProxyRoute {
     pub(crate) connect: Duration,
     pub(crate) request: Duration,
     pub(crate) idle: Duration,
+    /// Silence allowed after a protocol switch (WebSocket).
+    pub(crate) tunnel: Duration,
     /// How long a request waits for a free server when all are at `max_connections`.
     pub(crate) queue: Duration,
     /// The site's compression policy, when it compresses.
@@ -370,6 +372,8 @@ pub struct HttpService {
     pub(crate) route_names: Vec<String>,
     /// Host per site (by `SiteId::index`).
     pub(crate) site_hosts: Vec<String>,
+    /// Proxies before us whose word about the client counts.
+    pub(crate) trusted_proxies: Vec<uniproxy_config::model::IpNet>,
     /// Origin of the millisecond clock the rate limiters use.
     pub(crate) epoch: std::time::Instant,
     /// Pending ACME HTTP-01 challenges, served at `/.well-known/acme-challenge/<token>`.
@@ -461,6 +465,7 @@ impl HttpService {
                         connect: p.timeouts.connect,
                         request: p.timeouts.request,
                         idle: p.timeouts.idle,
+                        tunnel: p.timeouts.tunnel.unwrap_or(p.timeouts.idle),
                         health: p.health.enabled.then(|| CheckParams::from(&p.health)),
                         retries: p.retries,
                         cookie: p.cookie.as_ref().map(|ck| Arc::new(crate::persist::CookieRt::new(ck))),
@@ -694,6 +699,7 @@ impl HttpService {
             },
             epoch: std::time::Instant::now(),
             acme: None,
+            trusted_proxies: config.trusted_proxies.clone(),
             https_sites: Vec::new(),
             https_port: None,
             site_rules,

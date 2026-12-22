@@ -36,7 +36,7 @@ use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 
 use self::errors_pages::decode_http_errors;
-use self::global::{decode_api, decode_limits, decode_run};
+use self::global::{decode_api, decode_limits, decode_run, decode_trusted_proxies};
 use self::listen::{Listener, check_listener_conflicts, decode_listen, default_http, default_https};
 use self::listen_opts::ListenSockets;
 use self::log::{DEFAULT_LOG_TAG, decode_log};
@@ -48,7 +48,7 @@ use self::userlists::decode_userlists;
 use self::util::{fields, get};
 
 const ROOT_KEYS: &[&str] =
-    &["listen", "tls", "log", "limits", "sites", "tcp", "userlists", "run", "api", "stick_tables", "http_errors"];
+    &["listen", "tls", "log", "limits", "sites", "tcp", "userlists", "run", "api", "stick_tables", "http_errors", "trusted_proxies"];
 
 /// Разбирает корень. Возвращает `None` только при ошибках (они уже записаны).
 pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
@@ -57,6 +57,10 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     let (listen_pos, http, https, admin, sockets) = decode_listen_block(d, root, entries);
     let (tls, log, limits) = decode_global_blocks(d, entries);
 
+    let trusted_proxies = match get(entries, "trusted_proxies") {
+        Some(e) => decode_trusted_proxies(d, &e.value),
+        None => Some(Vec::new()),
+    };
     let sites_entry = get(entries, "sites");
     let sites = match sites_entry {
         Some(e) => decode_sites(d, &e.value),
@@ -107,6 +111,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         tls,
         log,
         limits,
+        trusted_proxies: trusted_proxies?,
         sites,
         tcp: tcp.into_iter().map(|(t, _)| t).collect(),
         userlists,

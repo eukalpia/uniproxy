@@ -2,14 +2,41 @@
 
 use crate::error::Diags;
 use crate::model::*;
-use crate::syntax::Node;
+use crate::syntax::{Kind, Node};
 
 use super::util::{bool_value, fields, get, text, valid_header_name};
 
 const SITE_OPTIONS_KEYS: &[&str] =
-    &["connection", "dontlog_normal", "originalto", "send_name_header", "restrict_req_hdr_names"];
+    &["connection", "dontlog_normal", "originalto", "forwarded", "send_name_header", "restrict_req_hdr_names"];
 
-/// `options: { connection, dontlognull, dontlog_normal, originalto, send_name_header,
+const FORWARDED: [(&str, ForwardedParam); 6] = [
+    ("proto", ForwardedParam::Proto),
+    ("host", ForwardedParam::Host),
+    ("by", ForwardedParam::By),
+    ("by_port", ForwardedParam::ByPort),
+    ("for", ForwardedParam::For),
+    ("for_port", ForwardedParam::ForPort),
+];
+
+/// `forwarded: true` (протокол и адрес клиента, как `option forwarded` без аргументов) или
+/// список параметров.
+fn decode_forwarded(d: &mut Diags, node: &Node) -> Option<Vec<ForwardedParam>> {
+    let Kind::Seq(items) = &node.kind else {
+        return bool_value(d, node).map(|on| if on { vec![ForwardedParam::Proto, ForwardedParam::For] } else { Vec::new() });
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let name = text(d, item)?;
+        let Some((_, p)) = FORWARDED.iter().find(|(n, _)| *n == name) else {
+            d.err(item.pos, format!("параметр \"{name}\" неизвестен"), Some("proto, host, by, by_port, for или for_port".into()));
+            return None;
+        };
+        out.push(*p);
+    }
+    Some(out)
+}
+
+/// `options: { connection, dontlog_normal, originalto, forwarded, send_name_header,
 /// restrict_req_hdr_names }`.
 pub(super) fn decode_site_options(d: &mut Diags, node: &Node) -> Option<SiteOptions> {
     let entries = fields(d, node, SITE_OPTIONS_KEYS)?;
@@ -44,6 +71,12 @@ pub(super) fn decode_site_options(d: &mut Diags, node: &Node) -> Option<SiteOpti
                 Some(v) => *slot = v,
                 None => ok = false,
             }
+        }
+    }
+    if let Some(e) = get(entries, "forwarded") {
+        match decode_forwarded(d, &e.value) {
+            Some(v) => o.forwarded = v,
+            None => ok = false,
         }
     }
     if let Some(e) = get(entries, "send_name_header") {

@@ -4,15 +4,25 @@ use std::path::PathBuf;
 
 use crate::error::Diags;
 use crate::model::*;
-use crate::syntax::Node;
+use crate::syntax::{Kind, Node};
 use crate::value;
 
-use super::util::{fields, get, text, typed};
+use super::util::{LIST_MSG, fields, get, text, typed};
 
 const API_KEYS: &[&str] = &["token"];
 const RUN_KEYS: &[&str] = &["user", "group", "chroot", "pidfile", "hard_stop_after", "cpu_map"];
 
 const LIMITS_KEYS: &[&str] = &["max_header", "max_body", "max_connections", "max_compressions"];
+
+/// `trusted_proxies: [10.0.0.0/8, 192.0.2.7, ...]`.
+pub(super) fn decode_trusted_proxies(d: &mut Diags, node: &Node) -> Option<Vec<IpNet>> {
+    let Kind::Seq(items) = &node.kind else {
+        d.err(node.pos, LIST_MSG, Some("например [10.0.0.0/8, 192.0.2.7]".into()));
+        return None;
+    };
+    let nets: Vec<Option<IpNet>> = items.iter().map(|n| typed(d, n, value::parse_ip_net)).collect();
+    nets.into_iter().collect()
+}
 
 /// `api: { token: "<секрет>" | "env:ИМЯ" }`.
 pub(super) fn decode_api(d: &mut Diags, node: &Node) -> Option<ApiConfig> {

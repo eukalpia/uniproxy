@@ -54,8 +54,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
             crate::h2::serve_h2(client, buf.take().expect("buffer"), conn, w.clone()).await;
             return;
         }
-        let from = exchange::From { peer: conn.peer, first, last_server };
-        first = false;
+        let first_request = std::mem::replace(&mut first, false);
         let started = rt::now();
         let head = &buf.as_ref().expect("buffer").as_slice()[..head_len];
         let line = w.log.as_ref().map(|_| LogLine::of_head(head));
@@ -69,11 +68,13 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
         };
         buf.as_mut().expect("buffer").advance(head_len);
 
+        let who = memo.client(&conn);
         let mut ex = Exchange::new();
         let route = decided.as_ref().ok().map(|p| p.route);
         let keep = match decided {
             Ok(plan) => {
                 let mut side = Http1 { io: &client, buf: &mut buf, out: Vec::new(), write_timeout: opts.write_timeout };
+                let from = exchange::From { peer: who.peer, first: first_request, last_server };
                 let keep = exchange::run(&mut side, plan, from, w, &mut ex).await;
                 last_server = ex.server_index.or(last_server);
                 keep
@@ -88,7 +89,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
             }
             Err(Halt::Verify { .. }) => unreachable!("settled in the loop above"),
         };
-        access_log::finished(w, &conn, route, line.as_ref(), &ex, started);
+        access_log::finished(w, who, route, line.as_ref(), &ex, started);
         // Under pressure (a loop lags), idle keep-alive connections are not kept: closing
         // after the response sheds load without refusing anyone.
         if !keep || rt::shutdown_requested() || rt::overload::level() >= rt::overload::Level::Pressure {

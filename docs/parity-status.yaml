@@ -705,9 +705,9 @@
   ours: "sites[].rate_limit -> crates/uniproxy-stick/src/limit.rs; тест rate_limit_answers_429_with_retry_after"
   note: "ограничивается число запросов, а не сессий; ответ 429 с Retry-After"
 "proxy/http-reuse":
-  status: partial
-  ours: "crates/uniproxy-http/src/pool.rs: повторное использование для запросов без тела; тест get_with_keepalive_reuses_one_backend_connection"
-  note: "режим фиксированный, настройки нет"
+  status: done
+  ours: "crates/uniproxy-http/src/pool.rs, crates/uniproxy-http/src/exchange/attempt.rs (Kept); тесты get_with_keepalive_reuses_one_backend_connection, posts_reuse_a_live_server_connection_and_avoid_a_closed_one"
+  note: "поведение режима safe; режимов never, aggressive и always нет"
 "proxy/http-check connect":
   status: partial
   ours: "health.path (GET) -> crates/uniproxy-core/src/health.rs; тест http_check_500_goes_down_and_200_stays_up"
@@ -3032,3 +3032,27 @@
   status: done
   ours: "crates/uniproxy-config/src/decode.rs (timeouts.tarpit); crates/uniproxy-http/src/service.rs (site_tarpit, route_tarpit); тест timeout_tarpit_sets_how_long_a_tarpit_holds_the_client"
   note: "для правил сайта берётся tarpit первого маршрута; по умолчанию 5 с (как timeout connect у HAProxy по умолчанию)"
+
+"proxy/option forwarded":
+  status: partial
+  ours: "options.forwarded -> crates/uniproxy-http/src/site_opts.rs (forwarded); тесты option_forwarded_writes_the_rfc7239_parameters_chosen, forwarded_quotes_what_the_grammar_requires"
+  note: "нет вариантов *-expr; присланный клиентом заголовок заменяется, а не дополняется"
+
+"proxy/option http-drop-request-trailers":
+  status: replaced
+  ours: "тело переписывается без трейлеров всегда: crates/uniproxy-http/src/io.rs (forward_chunked); тест request_trailers_are_not_passed_on"
+  note: "передачи трейлеров пока нет вообще (понадобится для gRPC)"
+
+"proxy/option http-drop-response-trailers":
+  status: replaced
+  ours: "crates/uniproxy-http/src/io.rs (forward_chunked); тест response_trailers_are_not_passed_on"
+  note: "передачи трейлеров пока нет вообще"
+
+"proxy/option disable-h2-upgrade":
+  status: partial
+  ours: "Upgrade: h2c не передаётся бэкенду никогда: crates/uniproxy-http/src/decide/plan.rs (names_h2); тест an_h2c_upgrade_never_reaches_the_server"
+  note: "отключить приём HTTP/2 с prior knowledge на открытом порту пока нельзя"
+
+"proxy/timeout tunnel":
+  status: done
+  ours: "timeouts.tunnel -> crates/uniproxy-http/src/exchange/respond.rs; тест timeout_tunnel_closes_an_idle_upgraded_connection"

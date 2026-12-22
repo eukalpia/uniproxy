@@ -9,7 +9,7 @@ use crate::value;
 
 use super::util::{fields, get, typed};
 
-const HTTP_TIMEOUT_KEYS: &[&str] = &["connect", "request", "idle", "queue", "tarpit"];
+const HTTP_TIMEOUT_KEYS: &[&str] = &["connect", "request", "idle", "queue", "tarpit", "tunnel"];
 const TCP_TIMEOUT_KEYS: &[&str] = &["connect", "idle", "queue"];
 
 pub(super) fn default_timeouts() -> Timeouts {
@@ -28,6 +28,10 @@ pub(super) fn decode_http_timeouts(d: &mut Diags, node: &Node) -> Option<Timeout
     let entries = fields(d, node, HTTP_TIMEOUT_KEYS)?;
     let mut t = default_timeouts();
     let mut ok = true;
+    if let Some(e) = get(entries, "tunnel") {
+        t.tunnel = typed(d, &e.value, value::parse_duration);
+        ok = t.tunnel.is_some();
+    }
     for (key, slot) in [
         ("connect", &mut t.connect),
         ("request", &mut t.request),

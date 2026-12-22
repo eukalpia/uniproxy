@@ -23,6 +23,7 @@ pub(super) fn http_timeouts(front: &Proxy, back: &Proxy) -> Timeouts {
         // HAProxy: timeout queue defaults to timeout connect.
         queue: ms(back, "queue").unwrap_or(connect),
         tarpit: tarpit_of(back),
+        tunnel: ms(back, "tunnel").or_else(|| ms(front, "tunnel")),
     }
 }
 

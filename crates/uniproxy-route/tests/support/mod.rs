@@ -36,6 +36,7 @@ pub fn config(sites: Vec<Site>) -> Config {
         run: Default::default(),
         api: Default::default(),
         stick_tables: Vec::new(),
+        trusted_proxies: Vec::new(),
     }
 }
 

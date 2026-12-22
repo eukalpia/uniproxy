@@ -51,6 +51,17 @@ pub enum RestrictHdrNames {
     Reject,
 }
 
+/// Параметр заголовка `Forwarded` (RFC 7239, HAProxy `option forwarded`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForwardedParam {
+    Proto,
+    Host,
+    By,
+    ByPort,
+    For,
+    ForPort,
+}
+
 /// Опции HTTP-сайта (`options: { ... }`), подмножество `option ...` HAProxy.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SiteOptions {
@@ -62,4 +73,6 @@ pub struct SiteOptions {
     /// `http-send-name-header <имя>`: заголовок с адресом выбранного сервера.
     pub send_name_header: Option<String>,
     pub restrict_req_hdr_names: RestrictHdrNames,
+    /// Какие параметры класть в `Forwarded` для сервера; пусто — заголовка нет.
+    pub forwarded: Vec<ForwardedParam>,
 }

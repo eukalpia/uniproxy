@@ -76,7 +76,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided, memo: &Memo) -> Resul
     if received.method == Method::Connect {
         return Err(d.error(Some(route), 501)); // forward proxying is not a reverse proxy's job
     }
-    let upgrade = connection_tokens(received.headers).upgrade && header(received.headers, b"upgrade").is_some();
+    let upgrade = connection_tokens(received.headers).upgrade && header(received.headers, b"upgrade").is_some_and(|v| !names_h2(v));
     // A protocol switch is a bodiless GET (RFC 6455 4.1); anything else would let body bytes
     // be read as the new protocol's data after the 101.
     if upgrade && (received.method != Method::Get || d.body != BodyKind::None) {
@@ -127,6 +127,16 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided, memo: &Memo) -> Resul
     })
 }
 
+/// Whether an `Upgrade` value offers HTTP/2. Passing that offer on would let the client talk
+/// HTTP/2 straight to a server that takes it up, inside a tunnel no rule looks into ("h2c
+/// smuggling"). It is ignored, as RFC 9110 7.8 allows: the request goes on as HTTP/1.1.
+fn names_h2(upgrade: &[u8]) -> bool {
+    upgrade.split(|&b| b == b',').any(|p| {
+        let name = p.trim_ascii().split(|&b| b == b'/').next().unwrap_or(b"");
+        name.eq_ignore_ascii_case(b"h2c") || name.eq_ignore_ascii_case(b"h2")
+    })
+}
+
 /// Whether any rule runs on the response (and so needs the request).
 fn rules_on_response(d: &Deciding<'_>, route: usize) -> bool {
     let svc = &d.w.svc;
@@ -139,7 +149,7 @@ fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, host: &[u
     let svc = &d.w.svc;
     let rules = &svc.router.route_config(uniproxy_route::RouteId::from_index(route)).headers;
     let ext = &svc.site_ext[d.site.index()];
-    let mut extra = crate::site_opts::server_headers(&ext.options, d.conn.local);
+    let mut extra = crate::site_opts::server_headers(&ext.options, d.conn, host);
     if let (Some(u), Some(id)) = (&ext.unique_id, &d.parts.unique)
         && let Some(h) = &u.header
     {
@@ -152,8 +162,7 @@ fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, host: &[u
     };
     let mut out = Vec::with_capacity(512);
     let how = Outgoing {
-        client_ip: d.conn.peer.ip(),
-        tls: d.conn.tls.is_some(),
+        client: d.conn,
         host,
         body: d.body,
         upgrade,

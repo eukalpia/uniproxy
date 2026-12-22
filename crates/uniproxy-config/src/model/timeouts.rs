@@ -12,6 +12,9 @@ pub struct Timeouts {
     pub queue: Duration,
     /// `timeout tarpit`: сколько держать соединение, которое tarpit-правило задержало. 5s.
     pub tarpit: Duration,
+    /// `timeout tunnel`: сколько молчания допускается после смены протокола (WebSocket).
+    /// `None` — как `idle`.
+    pub tunnel: Option<Duration>,
 }
 
 impl Timeouts {
@@ -27,6 +30,7 @@ impl Default for Timeouts {
             idle: Duration::from_secs(60),
             queue: Duration::from_secs(5),
             tarpit: Timeouts::DEFAULT_TARPIT,
+            tunnel: None,
         }
     }
 }

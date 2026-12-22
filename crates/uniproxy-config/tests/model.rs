@@ -59,6 +59,7 @@ fn default_timeouts() -> Timeouts {
         idle: Duration::from_secs(60),
         queue: Duration::from_secs(5),
         tarpit: Duration::from_secs(5),
+        tunnel: None,
     }
 }
 
@@ -362,6 +363,7 @@ fn timeouts_override_partially() {
             idle: Duration::from_secs(60),
             queue: Duration::from_secs(5),
             tarpit: Duration::from_secs(5),
+            tunnel: None,
         }
     );
 }

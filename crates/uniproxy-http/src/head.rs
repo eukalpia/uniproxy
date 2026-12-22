@@ -9,6 +9,8 @@ use std::net::IpAddr;
 
 use uniproxy_h1::{BodyKind, Header, Method, Request, Response, Version, is_hop_by_hop};
 
+use crate::client_conn::ClientConn;
+
 /// Does `name` appear in any `Connection` header? Such fields are hop-by-hop too
 /// (RFC 9110 7.6.1) and must not be forwarded.
 fn listed_in_connection(headers: &[Header<'_>], name: &[u8]) -> bool {
@@ -29,8 +31,10 @@ fn trim(mut s: &[u8]) -> &[u8] {
     s
 }
 
-/// Headers the proxy sets itself; incoming copies are dropped so clients cannot spoof them.
-const OWN: [&[u8]; 3] = [b"x-forwarded-for", b"x-forwarded-proto", b"x-forwarded-host"];
+/// What a client says about the hops before it is dropped, so that it cannot be spoofed: the
+/// proxy sets these fields itself (`forwarded` with the option of that name). And
+/// `http2-settings` belongs to an upgrade that is never passed on.
+const DROPPED: [&[u8]; 5] = [b"x-forwarded-for", b"x-forwarded-proto", b"x-forwarded-host", b"forwarded", b"http2-settings"];
 
 /// The method as it is written in a request line.
 pub fn method_bytes<'b>(m: &Method<'b>) -> &'b [u8] {
@@ -77,9 +81,9 @@ pub fn split_target(target: &[u8]) -> (Option<&[u8]>, &[u8]) {
 }
 
 /// What the server needs to know about the request being forwarded.
-pub struct Outgoing<'a> {
-    pub client_ip: IpAddr,
-    pub tls: bool,
+pub(crate) struct Outgoing<'a> {
+    /// Who the request is from, for the `X-Forwarded-*` fields.
+    pub client: &'a ClientConn,
     /// Host to send (from the absolute-form target or the Host header).
     pub host: &'a [u8],
     pub body: BodyKind,
@@ -92,7 +96,7 @@ pub struct Outgoing<'a> {
 
 /// Serializes the request head for the server: `HTTP/1.1`, origin-form target, one
 /// canonical framing header, no hop-by-hop fields, proxy headers set by us.
-pub fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut Vec<u8>) {
+pub(crate) fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut Vec<u8>) {
     let (_, path) = split_target(req.target);
     buf.extend_from_slice(method_bytes(&req.method));
     buf.push(b' ');
@@ -106,7 +110,7 @@ pub fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut Vec<u8>
         if name.eq_ignore_ascii_case(b"host")
             || name.eq_ignore_ascii_case(b"content-length")
             || (!keep_upgrade && (is_hop_by_hop(name) || listed_in_connection(req.headers, name)))
-            || OWN.iter().any(|o| name.eq_ignore_ascii_case(o))
+            || DROPPED.iter().any(|o| name.eq_ignore_ascii_case(o))
             || out.remove.iter().any(|r| name.eq_ignore_ascii_case(r.as_bytes()))
             || out.set.iter().any(|(n, _)| name.eq_ignore_ascii_case(n.as_bytes()))
         {
@@ -118,10 +122,11 @@ pub fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut Vec<u8>
     if out.upgrade {
         buf.extend_from_slice(b"connection: upgrade\r\n");
     }
+    let via = out.client.via.as_ref();
     let mut ip = [0u8; 45];
-    header(buf, b"x-forwarded-for", fmt_ip(out.client_ip, &mut ip));
-    header(buf, b"x-forwarded-proto", if out.tls { b"https" } else { b"http" });
-    header(buf, b"x-forwarded-host", out.host);
+    header(buf, b"x-forwarded-for", via.map_or_else(|| fmt_ip(out.client.peer.ip(), &mut ip), |v| v.chain.as_bytes()));
+    header(buf, b"x-forwarded-proto", if out.client.https() { b"https" } else { b"http" });
+    header(buf, b"x-forwarded-host", via.and_then(|v| v.host.as_deref()).unwrap_or(out.host));
     for (n, v) in out.set {
         header(buf, n.as_bytes(), v.as_bytes());
     }

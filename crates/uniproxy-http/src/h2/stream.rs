@@ -105,12 +105,13 @@ async fn serve(sh: &Shared, w: &Worker, conn: &Rc<ClientConn>, id: u32, fields: 
             other => break other,
         }
     };
+    let who = memo.client(conn);
     let mut side = Http2 { sh, id, signals, done: false, write_timeout: w.svc.opts.write_timeout };
     let mut ex = Exchange::new();
     let route = decided.as_ref().ok().map(|p| p.route);
     match decided {
         Ok(plan) => {
-            let from = exchange::From { peer: conn.peer, first: id == 1, last_server: sh.last_server.get() };
+            let from = exchange::From { peer: who.peer, first: id == 1, last_server: sh.last_server.get() };
             exchange::run(&mut side, plan, from, w, &mut ex).await;
             sh.last_server.set(ex.server_index.or(sh.last_server.get()));
         }
@@ -125,7 +126,7 @@ async fn serve(sh: &Shared, w: &Worker, conn: &Rc<ClientConn>, id: u32, fields: 
     }
     side.close();
     let line = w.log.as_ref().map(|_| fields.log_line());
-    access_log::finished(w, conn, route, line.as_ref(), &ex, started);
+    access_log::finished(w, who, route, line.as_ref(), &ex, started);
 }
 
 /// The client side of one HTTP/2 exchange.

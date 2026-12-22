@@ -90,6 +90,7 @@ pub async fn serve_https_with(
                 h2,
                 cert: client.peer_cert_der().map(|c| c.as_ref().to_vec()),
                 session: client.negotiated().map(crate::ctx::session_of),
+                via: None,
             };
             if h2 {
                 crate::h2::serve_h2(client, rt::small_buf_pool().get(), conn, w).await;

@@ -11,6 +11,7 @@ mod global;
 mod health;
 mod listen;
 mod log;
+mod net;
 mod options;
 mod proxy;
 mod route;
@@ -28,6 +29,7 @@ pub use self::global::*;
 pub use self::health::*;
 pub use self::listen::*;
 pub use self::log::*;
+pub use self::net::*;
 pub use self::options::*;
 pub use self::proxy::*;
 pub use self::route::*;
@@ -45,6 +47,9 @@ pub struct Config {
     pub tls: GlobalTls,
     pub log: LogConfig,
     pub limits: Limits,
+    /// Прокси перед нами (CDN, балансировщик), чьим `X-Forwarded-*` можно верить. Для запросов
+    /// от них клиент — тот, кого они назвали, а не они сами.
+    pub trusted_proxies: Vec<IpNet>,
     /// Сайты в порядке объявления в файле.
     pub sites: Vec<Site>,
     /// TCP-listener-ы в порядке объявления в файле.

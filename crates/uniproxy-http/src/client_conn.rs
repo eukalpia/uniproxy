@@ -1,15 +1,20 @@
-//! What is known about a client connection and stays the same for all its requests.
+//! Who is on the other side: what is known about a client connection and stays the same for
+//! all its requests, and who a request is from when it came through a trusted proxy.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
+use std::rc::Rc;
 
 use uniproxy_acl::ctx::TlsSession;
+use uniproxy_config::model::IpNet;
+use uniproxy_h1::Header;
 
 use crate::ctx::ConnInfo;
 
 /// A client connection, shared by its requests (`Rc`: they never leave the thread).
 #[derive(Clone, Debug)]
 pub(crate) struct ClientConn {
-    /// The client address: the socket's, or the one a trusted PROXY header gave.
+    /// The client address: the other end of the connection, or the one that a PROXY header or
+    /// a trusted proxy gave.
     pub peer: SocketAddr,
     pub local: Option<SocketAddr>,
     /// `Some(sni)` on TLS connections (the SNI itself may be absent).
@@ -21,12 +26,25 @@ pub(crate) struct ClientConn {
     pub cert: Option<Vec<u8>>,
     /// The negotiated TLS session; `None` on plain connections.
     pub session: Option<TlsSession>,
+    /// The request came through trusted proxies (`trusted_proxies`).
+    pub via: Option<Via>,
+}
+
+/// What trusted proxies say about a request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Via {
+    /// The client and the trusted proxies after it, for `X-Forwarded-For`: what stood before
+    /// the client is only the client's word and is left out.
+    pub chain: String,
+    /// The client's side is HTTPS (`X-Forwarded-Proto`), when they say.
+    pub https: Option<bool>,
+    pub host: Option<Vec<u8>>,
 }
 
 impl ClientConn {
     /// A plain HTTP/1 connection.
     pub(crate) fn plain(peer: SocketAddr, local: Option<SocketAddr>) -> ClientConn {
-        ClientConn { peer, local, tls: None, alpn: None, h2: false, cert: None, session: None }
+        ClientConn { peer, local, tls: None, alpn: None, h2: false, cert: None, session: None, via: None }
     }
 
     pub(crate) fn info(&self) -> ConnInfo<'_> {
@@ -37,6 +55,106 @@ impl ClientConn {
             alpn: self.alpn,
             client_cert: self.cert.as_deref(),
             session: self.session,
+        }
+    }
+
+    /// Whether the client itself speaks HTTPS, here or to the trusted proxy before us.
+    pub(crate) fn https(&self) -> bool {
+        self.via.as_ref().and_then(|v| v.https).unwrap_or(self.tls.is_some())
+    }
+
+    /// Who the request with these headers is from: the connection as it is, or the client named
+    /// by the `trusted` proxy at its other end.
+    pub(crate) fn of_request(self: &Rc<Self>, headers: &[Header<'_>], trusted: &[IpNet]) -> Rc<ClientConn> {
+        let trusts = |ip: IpAddr| trusted.iter().any(|n| n.contains(ip));
+        if trusted.is_empty() || !trusts(self.peer.ip()) {
+            return self.clone();
+        }
+        // Every proxy appends the address it got the request from: from the right, the hops are
+        // vouched for up to the first one that is not a trusted proxy. That is the client.
+        let hops = || values(headers, b"x-forwarded-for").flat_map(|v| v.split(|&b| b == b',')).map(hop);
+        let mut client = self.peer.ip();
+        let mut chain: Vec<String> = Vec::new();
+        for ip in hops().collect::<Vec<_>>().into_iter().rev() {
+            let Some(ip) = ip else { break }; // not an address: nothing before it can be trusted
+            client = ip;
+            chain.insert(0, ip.to_string());
+            if !trusts(ip) {
+                break;
+            }
+        }
+        chain.push(self.peer.ip().to_string());
+        let last = |name: &'static [u8]| values(headers, name).last().map(<[u8]>::trim_ascii);
+        let https = last(b"x-forwarded-proto").and_then(|v| match () {
+            _ if v.eq_ignore_ascii_case(b"https") => Some(true),
+            _ if v.eq_ignore_ascii_case(b"http") => Some(false),
+            _ => None,
+        });
+        let via = Via { chain: chain.join(", "), https, host: last(b"x-forwarded-host").map(<[u8]>::to_vec) };
+        let peer = if client == self.peer.ip() { self.peer } else { SocketAddr::new(client, 0) };
+        Rc::new(ClientConn { peer, via: Some(via), ..ClientConn::clone(self) })
+    }
+}
+
+fn values<'a>(headers: &'a [Header<'a>], name: &'a [u8]) -> impl Iterator<Item = &'a [u8]> {
+    headers.iter().filter(move |h| h.name.eq_ignore_ascii_case(name)).map(|h| h.value)
+}
+
+/// One `X-Forwarded-For` entry: an address, which some proxies write with a port.
+fn hop(entry: &[u8]) -> Option<IpAddr> {
+    let s = std::str::from_utf8(entry.trim_ascii()).ok()?;
+    let ip = s.parse().ok().or_else(|| s.parse::<SocketAddr>().ok().map(|a| a.ip()));
+    ip.or_else(|| s.strip_prefix('[')?.strip_suffix(']')?.parse().ok()).map(|ip: IpAddr| ip.to_canonical())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn through(peer: &str, trusted: &[(&str, u8)], headers: &[(&str, &str)]) -> Rc<ClientConn> {
+        let nets: Vec<IpNet> = trusted.iter().map(|(a, p)| IpNet::new(a.parse().unwrap(), *p).unwrap()).collect();
+        let hs: Vec<Header<'_>> = headers.iter().map(|(n, v)| Header { name: n.as_bytes(), value: v.as_bytes() }).collect();
+        Rc::new(ClientConn::plain(peer.parse().unwrap(), None)).of_request(&hs, &nets)
+    }
+
+    const TEN: &[(&str, u8)] = &[("10.0.0.0", 8)];
+
+    #[test]
+    fn a_stranger_is_not_believed() {
+        let c = through("198.51.100.9:4000", TEN, &[("X-Forwarded-For", "6.6.6.6"), ("X-Forwarded-Proto", "https")]);
+        assert_eq!(c.peer, "198.51.100.9:4000".parse().unwrap());
+        assert!(c.via.is_none() && !c.https());
+    }
+
+    #[test]
+    fn the_client_is_the_first_hop_from_the_right_that_is_no_proxy() {
+        // The client claimed to be 6.6.6.6 before it reached the first proxy.
+        let xff = [("x-forwarded-for", "6.6.6.6, 203.0.113.5"), ("X-Forwarded-For", "10.0.0.2"), ("x-forwarded-proto", "https")];
+        let c = through("10.0.0.1:4000", TEN, &xff);
+        assert_eq!(c.peer.ip(), "203.0.113.5".parse::<IpAddr>().unwrap());
+        assert_eq!(c.via.as_ref().unwrap().chain, "203.0.113.5, 10.0.0.2, 10.0.0.1");
+        assert!(c.https());
+    }
+
+    #[test]
+    fn garbage_ends_the_chain_and_no_header_means_the_proxy_itself() {
+        let c = through("10.0.0.1:4000", TEN, &[("x-forwarded-for", "203.0.113.5, unknown, 10.0.0.3")]);
+        assert_eq!(c.peer.ip(), "10.0.0.3".parse::<IpAddr>().unwrap());
+        assert_eq!(c.via.as_ref().unwrap().chain, "10.0.0.3, 10.0.0.1");
+        let c = through("10.0.0.1:4000", TEN, &[]);
+        assert_eq!(c.peer, "10.0.0.1:4000".parse().unwrap());
+        assert_eq!(c.via.as_ref().unwrap().chain, "10.0.0.1");
+    }
+
+    #[test]
+    fn addresses_come_with_ports_brackets_and_mapped() {
+        for (entry, ip) in [
+            ("203.0.113.5:1234", "203.0.113.5"),
+            ("[2001:db8::1]:443", "2001:db8::1"),
+            ("[2001:db8::1]", "2001:db8::1"),
+            ("::ffff:203.0.113.5", "203.0.113.5"),
+        ] {
+            assert_eq!(through("[::ffff:10.0.0.1]:1", TEN, &[("x-forwarded-for", entry)]).peer.ip(), ip.parse::<IpAddr>().unwrap(), "{entry}");
         }
     }
 }

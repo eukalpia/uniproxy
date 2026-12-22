@@ -1,17 +1,15 @@
-//! Options of item 5: `http-buffer-request`, `http-ignore-probes`, trailer dropping,
-//! `option forwarded`, `disable-h2-upgrade`, `log-separate-errors` / `error-log-format`, and
-//! `timeout tunnel`. Waits on the wire and in the log are deadlines, never fixed sleeps.
+//! Request options and defaults on the wire: `Forwarded`, trailers, the h2c upgrade, and
+//! `timeouts.tunnel`.
 
 mod support;
 
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener as StdListener, TcpStream as StdStream};
-use std::path::PathBuf;
+use std::net::{SocketAddr, TcpListener as StdListener};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use support::*;
-use uniproxy_http::{HttpOptions, HttpService, Worker};
+use uniproxy_http::HttpOptions;
 use uniproxy_rt as rt;
 
 /// One connection to a raw backend that records the exact bytes it received. It reads a request
@@ -57,102 +55,11 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
-/// Lines of an access log, read while the logger runs: waits (up to 5 s) for `expect` lines,
-/// then a short quiet window for any extra line.
-fn logged_lines(path: &std::path::Path, expect: usize) -> Vec<String> {
-    let started = Instant::now();
-    let mut lines = read_lines(path);
-    while lines.len() < expect && started.elapsed() < Duration::from_secs(5) {
-        std::thread::sleep(Duration::from_millis(10));
-        lines = read_lines(path);
-    }
-    std::thread::sleep(Duration::from_millis(150));
-    read_lines(path)
-}
-
-fn read_lines(path: &std::path::Path) -> Vec<String> {
-    std::fs::read_to_string(path).unwrap_or_default().lines().map(str::to_string).collect()
-}
-
-fn run_with_log(yaml: String, expect: usize, drive: impl FnOnce(SocketAddr) + Send + 'static) -> Vec<String> {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("options-more-{}-{}.log", std::process::id(), expect));
-    let _ = std::fs::remove_file(&path);
-    let logger = uniproxy_log::Logger::start(uniproxy_log::Sink::File(path.clone()), uniproxy_log::LogOptions::default());
-    let handle = logger.handle();
-    rt::block_on(async {
-        let cfg = uniproxy_config::from_yaml(&yaml, "t.yaml").unwrap_or_else(|e| panic!("{e:?}"));
-        let svc = HttpService::build(&cfg, HttpOptions::default(), |a| match a {
-            uniproxy_config::model::Address::Ip(sa) => Ok(*sa),
-            o => Err(format!("{o:?}")),
-        })
-        .unwrap_or_else(|e| panic!("{e}"));
-        let l = uniproxy_rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let p = l.local_addr().unwrap();
-        let w = std::rc::Rc::new(Worker::new(std::sync::Arc::new(svc), 0, Some(handle)));
-        rt::spawn(uniproxy_http::serve_http(uniproxy_rt::LocalAccept::Own(l), w));
-        client(move || drive(p)).await;
-    });
-    let lines = logged_lines(&path, expect);
-    drop(logger);
-    let _ = std::fs::remove_file(&path);
-    lines
-}
-
 #[test]
-#[ignore = "the option is not implemented yet"]
-fn buffer_request_refuses_a_body_over_the_buffer_and_passes_a_small_one() {
-    rt::block_on(async {
-        let b = backend(|_| ok("x"));
-        let yaml = format!(
-            "sites:\n  a.test:\n    to: [\"{}\"]\n    options:\n      http_buffer_request: true\n",
-            b.addr
-        );
-        let p = proxy(&yaml, HttpOptions::default());
-        let big = vec![b'a'; 20_000];
-        let small = b"0123456789".to_vec();
-        let (r_big, r_small) = client(move || {
-            let mut req_big = format!("POST / HTTP/1.1\r\nHost: a.test\r\nContent-Length: {}\r\n\r\n", big.len()).into_bytes();
-            req_big.extend_from_slice(&big);
-            let mut req_small = format!("POST / HTTP/1.1\r\nHost: a.test\r\nContent-Length: {}\r\n\r\n", small.len()).into_bytes();
-            req_small.extend_from_slice(&small);
-            (one(p, &req_big).unwrap(), one(p, &req_small).unwrap())
-        })
-        .await;
-        assert_eq!(r_big.status, 413, "the 16 KiB buffer must refuse a larger body");
-        assert_eq!(r_small.status, 200);
-        let seen = b.seen.borrow();
-        assert_eq!(seen.len(), 1, "only the small request reaches the backend");
-        assert_eq!(seen[0].body, b"0123456789");
-    });
-}
-
-#[test]
-#[ignore = "the option is not implemented yet"]
-fn probes_are_logged_only_when_ignore_probes_is_off() {
-    let probe = |p: SocketAddr| {
-        let s = StdStream::connect(p).unwrap();
-        drop(s);
-    };
-    let on = run_with_log(
-        "log:\n  format: \"%ST\"\nsites:\n  a.test:\n    to: [\"10.0.0.1:80\"]\n".to_string(),
-        0,
-        probe,
-    );
-    assert!(on.is_empty(), "a probe is ignored by default: {on:?}");
-    let off = run_with_log(
-        "log:\n  format: \"%ST\"\n  ignore_probes: false\nsites:\n  a.test:\n    to: [\"10.0.0.1:80\"]\n".to_string(),
-        1,
-        probe,
-    );
-    assert_eq!(off.len(), 1, "with ignore_probes off the probe is logged: {off:?}");
-}
-
-#[test]
-#[ignore = "the option is not implemented yet"]
-fn drop_request_trailers_removes_them_from_the_chunked_body() {
+fn request_trailers_are_not_passed_on() {
     rt::block_on(async {
         let (be, got) = raw_backend(b"HTTP/1.1 200 OK\r\nContent-length: 2\r\n\r\nok");
-        let yaml = format!("sites:\n  a.test:\n    to: [\"{be}\"]\n    options:\n      drop_request_trailers: true\n");
+        let yaml = format!("sites:\n  a.test:\n    to: [\"{be}\"]\n");
         let p = proxy(&yaml, HttpOptions::default());
         let r = client(move || {
             one(p, b"POST / HTTP/1.1\r\nHost: a.test\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nX-Trail: secret\r\n\r\n").unwrap()
@@ -167,13 +74,12 @@ fn drop_request_trailers_removes_them_from_the_chunked_body() {
 }
 
 #[test]
-#[ignore = "the option is not implemented yet"]
-fn drop_response_trailers_removes_them_from_the_chunked_answer() {
+fn response_trailers_are_not_passed_on() {
     rt::block_on(async {
         let (be, _got) = raw_backend(
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nX-Trail: secret\r\n\r\n",
         );
-        let yaml = format!("sites:\n  a.test:\n    to: [\"{be}\"]\n    options:\n      drop_response_trailers: true\n");
+        let yaml = format!("sites:\n  a.test:\n    to: [\"{be}\"]\n");
         let p = proxy(&yaml, HttpOptions::default());
         let raw = client(move || {
             let mut s = connect(p);
@@ -197,40 +103,37 @@ fn drop_response_trailers_removes_them_from_the_chunked_answer() {
 }
 
 #[test]
-#[ignore = "the option is not implemented yet"]
 fn option_forwarded_writes_the_rfc7239_parameters_chosen() {
     rt::block_on(async {
         let b = backend(|_| ok("x"));
         let yaml = format!(
-            "sites:\n  a.test:\n    to: [\"{}\"]\n    options:\n      forwarded:\n        for: true\n        by: true\n        proto: true\n        host: true\n",
+            "sites:\n  a.test:\n    to: [\"{}\"]\n    options:\n      forwarded: [for, by, proto, host]\n",
             b.addr
         );
         let p = proxy(&yaml, HttpOptions::default());
         client(move || one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap()).await;
         let seen = b.seen.borrow();
-        assert_eq!(seen[0].header("forwarded").as_deref(), Some("for=127.0.0.1;by=127.0.0.1;proto=http;host=a.test"));
+        assert_eq!(seen[0].header("forwarded").as_deref(), Some("proto=http;host=\"a.test\";by=127.0.0.1;for=127.0.0.1"));
     });
 }
 
 #[test]
-#[ignore = "the option is not implemented yet"]
 fn option_forwarded_without_parameters_is_for_and_proto() {
     rt::block_on(async {
         let b = backend(|_| ok("x"));
         let yaml = format!("sites:\n  a.test:\n    to: [\"{}\"]\n    options:\n      forwarded: true\n", b.addr);
         let p = proxy(&yaml, HttpOptions::default());
-        client(move || one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap()).await;
+        client(move || one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\nForwarded: for=6.6.6.6\r\n\r\n").unwrap()).await;
         let seen = b.seen.borrow();
-        assert_eq!(seen[0].header("forwarded").as_deref(), Some("for=127.0.0.1;proto=http"));
+        assert_eq!(seen[0].header("forwarded").as_deref(), Some("proto=http;for=127.0.0.1"));
     });
 }
 
 #[test]
-#[ignore = "the option is not implemented yet"]
-fn disable_h2_upgrade_keeps_an_h2c_upgrade_away_from_the_backend() {
+fn an_h2c_upgrade_never_reaches_the_server() {
     rt::block_on(async {
         let b = backend(|_| ok("x"));
-        let yaml = format!("sites:\n  a.test:\n    to: [\"{}\"]\n    options:\n      disable_h2_upgrade: true\n", b.addr);
+        let yaml = format!("sites:\n  a.test:\n    to: [\"{}\"]\n", b.addr);
         let p = proxy(&yaml, HttpOptions::default());
         let r = client(move || {
             one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMAAABkAARAAAAAAAIAAAAA\r\n\r\n").unwrap()
@@ -243,31 +146,8 @@ fn disable_h2_upgrade_keeps_an_h2c_upgrade_away_from_the_backend() {
     });
 }
 
-#[test]
-#[ignore = "the option is not implemented yet"]
-fn log_separate_errors_writes_error_answers_in_the_error_format_only() {
-    let yaml = |be: SocketAddr| {
-        format!(
-            "log:\n  format: \"%ST\"\nsites:\n  a.test:\n    to: [\"{be}\"]\n    options:\n      log_separate_errors: true\n      error_log_format: \"ERR %ST\"\n"
-        )
-    };
-    let b = backend(|s| {
-        if s.head.starts_with("GET /boom") {
-            b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n".to_vec()
-        } else {
-            ok("x")
-        }
-    });
-    let be = b.addr;
-    let lines = run_with_log(yaml(be), 2, move |p| {
-        one(p, b"GET /boom HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
-        one(p, b"GET /fine HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
-    });
-    assert_eq!(lines, vec!["ERR 500".to_string(), "200".to_string()], "{lines:?}");
-}
 
 #[test]
-#[ignore = "the option is not implemented yet"]
 fn timeout_tunnel_closes_an_idle_upgraded_connection() {
     // A backend that switches protocols and then says nothing more.
     let l = StdListener::bind("127.0.0.1:0").unwrap();
@@ -305,5 +185,30 @@ fn timeout_tunnel_closes_an_idle_upgraded_connection() {
         assert!(String::from_utf8_lossy(&head).starts_with("HTTP/1.1 101"));
         assert!(closed_after >= Duration::from_millis(250), "closed before the tunnel timeout: {closed_after:?}");
         assert!(closed_after < Duration::from_secs(5), "the idle tunnel was not closed: {closed_after:?}");
+    });
+}
+
+#[test]
+fn a_trusted_proxy_names_the_client_for_limits_and_the_server() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let yaml = format!(
+            "trusted_proxies: [127.0.0.0/8]\nsites:\n  a.test:\n    to: [\"{}\"]\n    rate_limit: 1/h per ip\n    http_request:\n      - \"set-header X-Src %[src]\"\n",
+            b.addr
+        );
+        let p = proxy(&yaml, HttpOptions::default());
+        let get = move |client: &str| {
+            let req = format!(
+                "GET / HTTP/1.1\r\nHost: a.test\r\nX-Forwarded-For: 6.6.6.6, {client}\r\nX-Forwarded-Proto: https\r\nX-Forwarded-Host: www.test\r\n\r\n"
+            );
+            one(p, req.as_bytes()).unwrap().status
+        };
+        let statuses = client(move || [get("203.0.113.5"), get("203.0.113.6"), get("203.0.113.5")]).await;
+        assert_eq!(statuses, [200, 200, 429], "each client has its own budget");
+        let seen = b.seen.borrow();
+        assert_eq!(seen[0].header("x-src").as_deref(), Some("203.0.113.5"));
+        assert_eq!(seen[0].header("x-forwarded-for").as_deref(), Some("203.0.113.5, 127.0.0.1"), "the spoofed hop is gone");
+        assert_eq!(seen[0].header("x-forwarded-proto").as_deref(), Some("https"));
+        assert_eq!(seen[0].header("x-forwarded-host").as_deref(), Some("www.test"));
     });
 }

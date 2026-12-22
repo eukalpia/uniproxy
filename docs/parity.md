@@ -11,7 +11,7 @@
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Глобальная секция (3.x) | 319 | 4 | 6 | 11 | 85 | 213 | 7.7% |
-| Ключевые слова proxy (4.1 / 4.2) | 201 | 34 | 52 | 5 | 3 | 107 | 32.8% |
+| Ключевые слова proxy (4.1 / 4.2) | 201 | 36 | 53 | 7 | 3 | 102 | 35.1% |
 | Действия правил (4.3 / 4.4) | 82 | 29 | 14 | 3 | 10 | 26 | 54.2% |
 | Опции bind (5.1) | 82 | 11 | 6 | 5 | 2 | 58 | 23.8% |
 | Опции server и default-server (5.2) | 129 | 15 | 17 | 0 | 0 | 97 | 18.2% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 5 | 11 | 0 | 0 | 138 | 6.8% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 0 | 0 | 10 | 0.0% |
-| **Итого** | **2035** | **414** | **257** | **27** | **100** | **1237** | **29.4%** |
+| **Итого** | **2035** | **416** | **258** | **29** | **100** | **1232** | **29.7%** |
 
 ## Обозначения статусов
 
@@ -445,7 +445,7 @@
 | `http-error` | 4.1 (стр. 6606) | todo |  |  |
 | `http-request` | 4.1 (стр. 6607) | done | sites.*.http_request и routes[].http_request -> crates/uniproxy-http/src/decide/rules.rs; тест request_edits_reach_the_backend_and_steer_routing |  |
 | `http-response` | 4.1 (стр. 6608) | done | http_response сайта и маршрута -> conn.rs response_rules; тест response_rules_edit_headers_status_and_can_deny |  |
-| `http-reuse` | 4.1 (стр. 6609) | partial | crates/uniproxy-http/src/pool.rs: повторное использование для запросов без тела; тест get_with_keepalive_reuses_one_backend_connection | режим фиксированный, настройки нет |
+| `http-reuse` | 4.1 (стр. 6609) | done | crates/uniproxy-http/src/pool.rs, crates/uniproxy-http/src/exchange/attempt.rs (Kept); тесты get_with_keepalive_reuses_one_backend_connection, posts_reuse_a_live_server_connection_and_avoid_a_closed_one | поведение режима safe; режимов never, aggressive и always нет |
 | `http-send-name-header` | 4.1 (стр. 6610) | done | crates/uniproxy-http/src/exchange/attempt.rs (insert_header); тест send_name_header_carries_the_chosen_server_address | значение — адрес выбранного сервера |
 | `id` | 4.1 (стр. 6611) | todo |  |  |
 | `ignore-persist` | 4.1 (стр. 6612) | partial | ignore_persist -> crates/uniproxy-http/src/exchange/respond.rs (plan.cookie_ignored); тест ignore_persist_drops_the_cookie_for_matching_requests | только HTTP; для запроса не читаются, не переписываются и не ставятся cookie |
@@ -466,17 +466,17 @@
 | `option checkcache` | 4.1 (стр. 6627) | todo |  |  |
 | `option clitcpka` | 4.1 (стр. 6628) | done | listen.*.keepalive -> crates/uniproxy-io/src/sockopt.rs set_keepalive; тест keepalive_values_are_read_back | Задаётся на листенере (объектная форма listen), а не на прокси. Применяется к каждому принятому соединению. |
 | `option contstats` | 4.1 (стр. 6629) | todo |  |  |
-| `option disable-h2-upgrade` | 4.1 (стр. 6630) | todo |  |  |
+| `option disable-h2-upgrade` | 4.1 (стр. 6630) | partial | Upgrade: h2c не передаётся бэкенду никогда: crates/uniproxy-http/src/decide/plan.rs (names_h2); тест an_h2c_upgrade_never_reaches_the_server | отключить приём HTTP/2 с prior knowledge на открытом порту пока нельзя |
 | `option dontlog-normal` | 4.1 (стр. 6631) | done | crates/uniproxy-http/src/access_log.rs (skipped); тест dontlog_normal_skips_successful_answers |  |
 | `option dontlognull` | 4.1 (стр. 6632) | partial | crates/uniproxy-http/src/h1.rs: соединения без запроса не журналируются всегда | отдельного ключа нет; соединения, которые не прислали запрос, не журналируются и без него; строки 400 на мусор журналируются |
 | `option external-check` | 4.1 (стр. 6634) | todo |  |  |
 | `option forwardfor` | 4.1 (стр. 6635) | done | crates/uniproxy-http/src/head.rs (X-Forwarded-For всегда); тест hop_by_hop_and_spoofed_forwarding_headers_are_dropped | включено всегда, отключить нельзя; подменённый клиентом заголовок перезаписывается |
-| `option forwarded` | 4.1 (стр. 6636) | todo |  |  |
+| `option forwarded` | 4.1 (стр. 6636) | partial | options.forwarded -> crates/uniproxy-http/src/site_opts.rs (forwarded); тесты option_forwarded_writes_the_rfc7239_parameters_chosen, forwarded_quotes_what_the_grammar_requires | нет вариантов *-expr; присланный клиентом заголовок заменяется, а не дополняется |
 | `option h1-case-adjust-bogus-client` | 4.1 (стр. 6637) | todo |  |  |
 | `option h1-case-adjust-bogus-server` | 4.1 (стр. 6638) | todo |  |  |
 | `option http-buffer-request` | 4.1 (стр. 6639) | todo |  |  |
-| `option http-drop-request-trailers` | 4.1 (стр. 6640) | todo |  |  |
-| `option http-drop-response-trailers` | 4.1 (стр. 6641) | todo |  |  |
+| `option http-drop-request-trailers` | 4.1 (стр. 6640) | replaced | тело переписывается без трейлеров всегда: crates/uniproxy-http/src/io.rs (forward_chunked); тест request_trailers_are_not_passed_on | передачи трейлеров пока нет вообще (понадобится для gRPC) |
+| `option http-drop-response-trailers` | 4.1 (стр. 6641) | replaced | crates/uniproxy-http/src/io.rs (forward_chunked); тест response_trailers_are_not_passed_on | передачи трейлеров пока нет вообще |
 | `option http-ignore-probes` | 4.1 (стр. 6642) | todo |  |  |
 | `option http-keep-alive` | 4.1 (стр. 6643) | done | keep-alive на обеих сторонах (crates/uniproxy-http/src/exchange/mod.rs, pool.rs); тест get_with_keepalive_reuses_one_backend_connection | включено всегда |
 | `option http-no-delay` | 4.1 (стр. 6644) | todo |  |  |
@@ -573,7 +573,7 @@
 | `timeout server` | 4.1 (стр. 6738) | partial | routes[].timeouts.request (чтение заголовков ответа) и idle; crates/uniproxy-http/src/exchange/mod.rs | не отдельный server-таймаут на тело; тестов нет |
 | `timeout server-fin` | 4.1 (стр. 6739) | todo |  |  |
 | `timeout tarpit` | 4.1 (стр. 6740) | done | crates/uniproxy-config/src/decode.rs (timeouts.tarpit); crates/uniproxy-http/src/service.rs (site_tarpit, route_tarpit); тест timeout_tarpit_sets_how_long_a_tarpit_holds_the_client | для правил сайта берётся tarpit первого маршрута; по умолчанию 5 с (как timeout connect у HAProxy по умолчанию) |
-| `timeout tunnel` | 4.1 (стр. 6741) | todo |  |  |
+| `timeout tunnel` | 4.1 (стр. 6741) | done | timeouts.tunnel -> crates/uniproxy-http/src/exchange/respond.rs; тест timeout_tunnel_closes_an_idle_upgraded_connection |  |
 | `unique-id-format` | 4.1 (стр. 6742) | done | crates/uniproxy-http/src/site_opts.rs (render_unique_id), crates/uniproxy-http/src/decide/rules.rs; тест unique_id_is_sent_to_the_backend_and_logged | формат строится по запросу как он пришёл; для ответов, которые прокси даёт до маршрутизации, id нет |
 | `unique-id-header` | 4.1 (стр. 6743) | done | crates/uniproxy-http/src/decide/plan.rs (request_head); тесты unique_id_is_sent_to_the_backend_and_logged, h2c_unique_id_reaches_the_backend_and_restricted_names_are_rejected |  |
 | `use_backend` | 4.1 (стр. 6744) | partial | routes[] с matcher-ами (path, methods, header, query) -> crates/uniproxy-route; тест first_matching_route_in_config_order_wins | условий на ACL нет, только простые matcher-ы |

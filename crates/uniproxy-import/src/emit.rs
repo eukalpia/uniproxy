@@ -133,14 +133,20 @@ fn health(h: &HealthCheck, tcp: bool) -> String {
 }
 
 fn timeouts(t: &Timeouts) -> String {
-    format!(
-        "{{connect: {}, request: {}, idle: {}, queue: {}, tarpit: {}}}",
-        quote(&format_ms(t.connect.as_millis() as u64)),
-        quote(&format_ms(t.request.as_millis() as u64)),
-        quote(&format_ms(t.idle.as_millis() as u64)),
-        quote(&format_ms(t.queue.as_millis() as u64)),
-        quote(&format_ms(t.tarpit.as_millis() as u64))
-    )
+    let ms = |d: std::time::Duration| quote(&format_ms(d.as_millis() as u64));
+    let mut out = format!(
+        "{{connect: {}, request: {}, idle: {}, queue: {}, tarpit: {}",
+        ms(t.connect),
+        ms(t.request),
+        ms(t.idle),
+        ms(t.queue),
+        ms(t.tarpit)
+    );
+    if let Some(d) = t.tunnel {
+        let _ = write!(out, ", tunnel: {}", ms(d));
+    }
+    out.push('}');
+    out
 }
 
 /// `backend_tls`, only when it differs from the default.
