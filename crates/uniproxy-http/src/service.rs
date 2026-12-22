@@ -23,6 +23,9 @@ pub struct HttpOptions {
     /// Idle time allowed between requests on a kept-alive client connection
     /// (HAProxy `timeout http-keep-alive`).
     pub keepalive_timeout: Duration,
+    /// Longest time a client may take to accept what we send outside a route's exchange (where
+    /// the route's `timeouts.idle` counts): the proxy's own replies, HTTP/2 output.
+    pub write_timeout: Duration,
     /// Largest request head.
     pub max_head: usize,
     /// Largest request body; `None` = unlimited.
@@ -54,6 +57,7 @@ impl Default for HttpOptions {
         HttpOptions {
             head_timeout: Duration::from_secs(10),
             keepalive_timeout: Duration::from_secs(60),
+            write_timeout: Duration::from_secs(60),
             max_head: 16 * 1024,
             max_body: None,
             max_response_head: 64 * 1024,
@@ -67,39 +71,41 @@ impl Default for HttpOptions {
     }
 }
 
-// Built once per config and kept in a small Vec: the size difference costs nothing here.
-#[allow(clippy::large_enum_variant)]
+/// What a route does with its requests.
 pub(crate) enum RouteRt {
-    Proxy {
-        pool: Arc<Pool>,
-        connect: Duration,
-        request: Duration,
-        idle: Duration,
-        /// How long a request waits for a free server when all are at `max_connections`.
-        queue: Duration,
-        /// The site's compression policy, when it compresses.
-        compress: Option<Arc<uniproxy_compress::Policy>>,
-        /// What `balance: uri` / `header:<name>` hashes.
-        hash_by: Option<HashBy>,
-        health: Option<CheckParams>,
-        /// Connect retries to other servers after a refused connection (HAProxy `retries`).
-        retries: u32,
-        /// Cookie persistence (HAProxy `cookie`), when the route has it.
-        cookie: Option<Arc<crate::persist::CookieRt>>,
-        /// Which failures are retried (HAProxy `retry-on`).
-        retry_on: uniproxy_config::model::RetryOn,
-        /// `option redispatch`: `None` pins a cookie to its server; `Some` lets a retry leave it.
-        redispatch: Option<i32>,
-        /// `option persist`: a cookie's server gets the request even when it is down.
-        persist: bool,
-        /// `prefer_last_server`: a client connection goes back to the server it used last.
-        prefer_last_server: bool,
-        /// `pool_max_conn`: idle connections kept per server (`None`: this thread's default).
-        pool_max_conn: Option<u32>,
-        /// `pool_purge_delay`: how long an idle connection may wait (`None`: the default).
-        pool_purge_delay: Option<Duration>,
-    },
+    Proxy(Box<ProxyRoute>),
     Redirect { to: String, code: u16 },
+}
+
+/// A route to servers: its pool and how requests are sent there.
+pub(crate) struct ProxyRoute {
+    pub(crate) pool: Arc<Pool>,
+    pub(crate) connect: Duration,
+    pub(crate) request: Duration,
+    pub(crate) idle: Duration,
+    /// How long a request waits for a free server when all are at `max_connections`.
+    pub(crate) queue: Duration,
+    /// The site's compression policy, when it compresses.
+    pub(crate) compress: Option<Arc<uniproxy_compress::Policy>>,
+    /// What `balance: uri` / `header:<name>` hashes.
+    pub(crate) hash_by: Option<HashBy>,
+    pub(crate) health: Option<CheckParams>,
+    /// Connect retries to other servers after a refused connection (HAProxy `retries`).
+    pub(crate) retries: u32,
+    /// Cookie persistence (HAProxy `cookie`), when the route has it.
+    pub(crate) cookie: Option<Arc<crate::persist::CookieRt>>,
+    /// Which failures are retried (HAProxy `retry-on`).
+    pub(crate) retry_on: uniproxy_config::model::RetryOn,
+    /// `option redispatch`: `None` pins a cookie to its server; `Some` lets a retry leave it.
+    pub(crate) redispatch: Option<i32>,
+    /// `option persist`: a cookie's server gets the request even when it is down.
+    pub(crate) persist: bool,
+    /// `prefer_last_server`: a client connection goes back to the server it used last.
+    pub(crate) prefer_last_server: bool,
+    /// `pool_max_conn`: idle connections kept per server (`None`: this thread's default).
+    pub(crate) pool_max_conn: Option<u32>,
+    /// `pool_purge_delay`: how long an idle connection may wait (`None`: the default).
+    pub(crate) pool_purge_delay: Option<Duration>,
 }
 
 /// A route's compiled `use_server`, `force_persist` and `ignore_persist` rules. `None` as a
@@ -379,7 +385,7 @@ pub struct HttpService {
     /// Per site: response cache settings (each thread builds its own cache from them).
     pub(crate) site_caches: Vec<Option<uniproxy_cache::CacheConfig>>,
     /// Stick tables by name, shared by all threads.
-    pub(crate) stick_tables: crate::stick::Tables,
+    pub(crate) stick_tables: Arc<crate::stick::Tables>,
     /// Userlists by name (`http_auth(<name>)`).
     pub(crate) userlists: std::collections::HashMap<String, Arc<uniproxy_auth::Userlist>>,
     /// Non-fatal findings while building (plaintext passwords, ...), for the operator.
@@ -437,7 +443,7 @@ impl HttpService {
                             })
                         })
                         .collect::<Result<Vec<_>, String>>()?;
-                    RouteRt::Proxy {
+                    RouteRt::Proxy(Box::new(ProxyRoute {
                         pool: Pool::with_options(
                             servers,
                             algo,
@@ -464,7 +470,7 @@ impl HttpService {
                         prefer_last_server: p.prefer_last_server,
                         pool_max_conn: p.pool_max_conn,
                         pool_purge_delay: p.pool_purge_delay,
-                    }
+                    }))
                 }
             });
         }
@@ -501,7 +507,8 @@ impl HttpService {
             *n += 1;
             backends.push(be);
             servers.push(match r {
-                RouteRt::Proxy { pool, .. } => pool
+                RouteRt::Proxy(p) => p
+                    .pool
                     .servers()
                     .iter()
                     .enumerate()
@@ -519,7 +526,7 @@ impl HttpService {
         let mut errors = Vec::new();
         let mut warnings = Vec::new();
         let userlists = build_userlists(config, &mut errors, &mut warnings);
-        let stick_tables = crate::stick::build_tables(config, opts.threads, &mut errors);
+        let stick_tables = Arc::new(crate::stick::build_tables(config, opts.threads, &mut errors));
         check_userlist_refs(config, &userlists, &mut errors);
         let mut site_rules = Vec::with_capacity(config.sites.len());
         for site in &config.sites {
@@ -733,8 +740,8 @@ impl HttpService {
     pub fn sync_health(&self) {
         let now = self.stats.now_ms();
         for (r, ids) in self.routes.iter().zip(&self.ids.servers) {
-            if let RouteRt::Proxy { pool, .. } = r {
-                for (srv, id) in pool.servers().iter().zip(ids) {
+            if let RouteRt::Proxy(p) = r {
+                for (srv, id) in p.pool.servers().iter().zip(ids) {
                     self.stats.set_server_up(*id, srv.is_up(), now);
                 }
             }
@@ -746,8 +753,8 @@ impl HttpService {
         self.routes
             .iter()
             .filter_map(|r| match r {
-                RouteRt::Proxy { pool, health: Some(h), .. } => Some((pool.clone(), h.clone())),
-                _ => None,
+                RouteRt::Proxy(p) => Some((p.pool.clone(), p.health.clone()?)),
+                RouteRt::Redirect { .. } => None,
             })
             .collect()
     }
@@ -774,7 +781,7 @@ impl Worker {
             .routes
             .iter()
             .map(|r| match r {
-                RouteRt::Proxy { pool, .. } => Some(pool.picker(thread_index)),
+                RouteRt::Proxy(p) => Some(p.pool.picker(thread_index)),
                 RouteRt::Redirect { .. } => None,
             })
             .collect();
@@ -786,5 +793,10 @@ impl Worker {
             .map(|c| c.and_then(|c| uniproxy_cache::Cache::new(c).ok()))
             .collect();
         Worker { svc, pickers, idle, log, stats, live: std::cell::Cell::new(0), thread_index, caches }
+    }
+
+    /// The statistics frontend a client connection belongs to.
+    pub(crate) fn frontend(&self, conn: &crate::client_conn::ClientConn) -> uniproxy_stats::FrontendId {
+        if conn.tls.is_some() { self.svc.ids.https } else { self.svc.ids.http }
     }
 }

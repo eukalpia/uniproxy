@@ -1,0 +1,157 @@
+//! Getting a connection to a server: which server, a kept or a new connection, and what a
+//! failed attempt means for the next one.
+
+use std::net::IpAddr;
+use std::time::Instant;
+
+use uniproxy_core::lb::{Lease, PickError, Picker};
+use uniproxy_core::upstream::{self, Upstream};
+use uniproxy_rt as rt;
+
+use super::{Exchange, Fail};
+use crate::decide::Persistence;
+use crate::service::{ProxyRoute, Worker};
+
+/// How a request chooses its server.
+pub(super) struct Choice<'a> {
+    pub w: &'a Worker,
+    pub route: &'a ProxyRoute,
+    pub picker: &'a Picker,
+    pub client_ip: IpAddr,
+    pub hash_key: Option<u64>,
+    pub persistence: &'a Persistence,
+    /// `prefer_last_server`: where this client connection went before.
+    pub prefer: Option<usize>,
+}
+
+/// A connection to a server, for one request.
+pub(super) struct Acquired {
+    pub server: Upstream,
+    pub lease: Lease,
+    /// The connection was kept from an earlier request: the server may have closed it.
+    pub reused: bool,
+}
+
+impl Choice<'_> {
+    /// A server for the next attempt: `use_server`, then the cookie's, then the last one used,
+    /// then the balancer's. Waits in the queue when all are busy.
+    async fn server(&self, tries: &Tries) -> Result<Lease, Fail> {
+        let picker = self.picker;
+        // A server that has just failed is not insisted on.
+        let pinned = self.persistence.server.filter(|&i| tries.last != Some(i)).and_then(|i| picker.pick_server(i, &tries.avoid));
+        if let Some(l) = pinned {
+            return Ok(l);
+        }
+        // The cookie's server also on retries, unless this retry redispatches.
+        if let Some(c) = &self.persistence.cookie
+            && !tries.redispatch_now()
+            && let Some(l) = picker.pick_by_cookie(&c.server, &tries.avoid, self.persistence.forced)
+        {
+            return Ok(l);
+        }
+        if let Some(l) = self.prefer.filter(|&i| tries.last != Some(i)).and_then(|i| picker.pick_server(i, &tries.avoid)) {
+            return Ok(l);
+        }
+        let mut avoid = tries.avoid.clone();
+        avoid.extend(tries.last);
+        picker.pick_wait_keyed(self.client_ip, self.hash_key, &avoid, self.route.queue).await.map_err(|e| match e {
+            PickError::QueueTimeout => Fail::Answer(503, "sQ"),
+            PickError::NoServer => Fail::Answer(503, "SC"),
+        })
+    }
+
+    /// A connection to a server; connect failures use up `tries`.
+    pub(super) async fn connection(&self, tries: &mut Tries, allow_kept: bool, ex: &mut Exchange) -> Result<Acquired, Fail> {
+        loop {
+            let lease = self.server(tries).await?;
+            let server = lease.server();
+            ex.retries = tries.used;
+            if allow_kept && let Some(c) = self.w.idle.take(server, rt::now(), self.route.pool_purge_delay) {
+                return Ok(Acquired { server: c, lease, reused: true });
+            }
+            let started = Instant::now();
+            let connected = upstream::connect(server.addr, server.tls.as_ref(), self.route.connect).await;
+            server.passive().report_connect(connected.is_ok());
+            match connected {
+                Ok(c) => {
+                    ex.connect = Some(started.elapsed());
+                    return Ok(Acquired { server: c, lease, reused: false });
+                }
+                Err(_) if self.route.retry_on.conn_failure && tries.left() => tries.failed(lease.index(), self.is_cookies(&lease)),
+                Err(_) => return Err(Fail::Answer(503, "SC")),
+            }
+        }
+    }
+
+    /// Whether `lease` is for the server the client's cookie names.
+    pub(super) fn is_cookies(&self, lease: &Lease) -> bool {
+        self.persistence.cookie.as_ref().is_some_and(|c| lease.server().cookie_id() == Some(&c.server))
+    }
+}
+
+/// The attempts of one request beyond the first (`retries`), and where they failed.
+#[derive(Debug)]
+pub(super) struct Tries {
+    used: u32,
+    max: u32,
+    avoid: Vec<usize>,
+    last: Option<usize>,
+    /// `option redispatch` interval (`None`: off).
+    redispatch: Option<i32>,
+}
+
+impl Tries {
+    pub(super) fn new(max: u32, redispatch: Option<i32>) -> Tries {
+        Tries { used: 0, max, avoid: Vec::new(), last: None, redispatch }
+    }
+
+    pub(super) fn left(&self) -> bool {
+        self.used < self.max
+    }
+
+    /// Whether the next attempt leaves the cookie's server.
+    fn redispatch_now(&self) -> bool {
+        self.redispatch.is_some_and(|n| redispatch_due(n, self.used, self.max))
+    }
+
+    /// Records a failed attempt on server `index`. The balancer avoids it from now on; the
+    /// cookie's server stays the target unless the next attempt redispatches (HAProxy: retries
+    /// stay on the same server).
+    pub(super) fn failed(&mut self, index: usize, on_cookie: bool) {
+        self.used += 1;
+        self.last = Some(index);
+        if !on_cookie || self.redispatch_now() {
+            self.avoid.push(index);
+        }
+    }
+}
+
+/// HAProxy's redispatch test for retry number `k` (counting from 1), with `retries` the
+/// retry budget: a positive interval redispatches when `k % n == 0`; a negative one counts
+/// from the last retry (`k % (retries + 1 + n) == 0`, so -1 is the last retry).
+fn redispatch_due(interval: i32, k: u32, retries: u32) -> bool {
+    match interval {
+        0 => false,
+        n if n > 0 => k.is_multiple_of(n.unsigned_abs()),
+        n => {
+            let modulus = i64::from(retries) + 1 + i64::from(n);
+            modulus > 0 && i64::from(k) % modulus == 0
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redispatch_due;
+
+    #[test]
+    fn redispatch_interval_counts_from_either_end() {
+        let due = |n| (1..=4).filter(|&k| redispatch_due(n, k, 4)).collect::<Vec<u32>>();
+        assert_eq!(due(1), [1, 2, 3, 4]);
+        assert_eq!(due(2), [2, 4]);
+        assert_eq!(due(-1), [4]);
+        assert_eq!(due(-2), [3]);
+        assert!(due(0).is_empty());
+        assert!(due(-9).is_empty());
+    }
+}

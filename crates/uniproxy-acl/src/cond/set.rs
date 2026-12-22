@@ -1,0 +1,208 @@
+//! The ACL set: declarations, predefined ACLs, and the parser for `acl`, `if` and `expr`.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use super::acl::Acl;
+use super::build::build_test;
+use super::condition::{Condition, Term};
+use super::expr::{Expr, compile_expr};
+use super::parse::{ParseError, err, parse_expr_calls, split_words};
+use super::predefined::PREDEFINED;
+use super::registry::Registry;
+
+use crate::conv::PrepEnv;
+
+// ---------------------------------------------------------------------------------------------
+// The ACL set: declarations, predefined ACLs and condition parsing.
+// ---------------------------------------------------------------------------------------------
+
+/// A set of named ACLs and the compiler for `acl` lines, conditions and sample expressions.
+#[derive(Clone)]
+pub struct AclSet {
+    registry: Registry,
+    base_dir: Option<PathBuf>,
+    named: HashMap<String, Arc<Acl>>,
+    /// Compiled once per process for the standard registry and shared by every set (a config
+    /// with 500 sites has 500 sets); compiled per set for a custom registry.
+    predefined: Arc<Predefined>,
+}
+
+type Predefined = HashMap<&'static str, Result<Arc<Acl>, String>>;
+
+impl Default for AclSet {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AclSet {
+    /// An empty set with the static fetch and converter tables.
+    pub fn new() -> Self {
+        Self::with_registry(Registry::new())
+    }
+
+    pub fn with_registry(registry: Registry) -> Self {
+        static SHARED: std::sync::OnceLock<Arc<Predefined>> = std::sync::OnceLock::new();
+        let standard = registry.fetches.is_empty() && registry.convs.is_empty();
+        let mut set = AclSet { registry, base_dir: None, named: HashMap::new(), predefined: Arc::default() };
+        set.predefined = if standard {
+            SHARED.get_or_init(|| Arc::new(set.compile_predefined())).clone()
+        } else {
+            Arc::new(set.compile_predefined())
+        };
+        set
+    }
+
+    fn compile_predefined(&self) -> Predefined {
+        PREDEFINED
+            .iter()
+            .map(|(name, body)| {
+                let compiled = self
+                    .compile_body(body)
+                    .map(Arc::new)
+                    .map_err(|e| format!("predefined ACL {name} is not available: {e}"));
+                (*name, compiled)
+            })
+            .collect()
+    }
+
+    /// Sets the directory that relative `-f` and `map` file names are resolved against.
+    pub fn with_base_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.base_dir = Some(dir.into());
+        self
+    }
+
+    fn env(&self) -> PrepEnv<'_> {
+        PrepEnv { base_dir: self.base_dir.as_deref() }
+    }
+
+    fn compile_body(&self, body: &str) -> Result<Acl, ParseError> {
+        let words = split_words(body)?;
+        Ok(Acl { tests: vec![build_test(&self.registry, &self.env(), &words)?] })
+    }
+
+    /// Adds one `acl <name> <criterion> ...` line. A second line with the same name adds another
+    /// test to it, and the tests are ORed (7.1).
+    pub fn add_line(&mut self, line: &str) -> Result<(), ParseError> {
+        let words = split_words(line)?;
+        let (kw, name, body) = match words.as_slice() {
+            [kw, name, body @ ..] => (kw, name, body),
+            _ => return err(0, "an acl line needs a name and a criterion"),
+        };
+        if kw.text != "acl" {
+            return err(kw.pos, format!("expected 'acl', got '{}'", kw.text));
+        }
+        if !valid_acl_name(&name.text) {
+            return err(name.pos, format!("invalid ACL name '{}'", name.text));
+        }
+        if body.is_empty() {
+            return err(name.pos, format!("ACL '{}' needs a criterion", name.text));
+        }
+        let test = build_test(&self.registry, &self.env(), body)?;
+        let entry = self.named.entry(name.text.clone()).or_default();
+        Arc::make_mut(entry).tests.push(test);
+        Ok(())
+    }
+
+    /// Looks up a name: a declared ACL first, then a predefined one.
+    fn lookup(&self, name: &str, pos: usize) -> Result<Arc<Acl>, ParseError> {
+        if let Some(a) = self.named.get(name) {
+            return Ok(Arc::clone(a));
+        }
+        match self.predefined.get(name) {
+            Some(Ok(a)) => Ok(Arc::clone(a)),
+            Some(Err(m)) => err(pos, m.clone()),
+            None => err(pos, format!("no such ACL '{name}'")),
+        }
+    }
+
+    /// Compiles a condition: the words of `if`/`unless` and what follows, or the bare condition.
+    pub fn condition(&self, text: &str) -> Result<Condition, ParseError> {
+        let mut words = split_words(text)?;
+        let mut unless = false;
+        if let Some(first) = words.first() {
+            match first.text.as_str() {
+                "if" => {
+                    words.remove(0);
+                }
+                "unless" => {
+                    unless = true;
+                    words.remove(0);
+                }
+                _ => {}
+            }
+        }
+        let mut groups: Vec<Vec<Term>> = Vec::new();
+        let mut current: Vec<Term> = Vec::new();
+        let mut i = 0;
+        while i < words.len() {
+            let w = &words[i];
+            if w.text == "||" || w.text == "or" {
+                if current.is_empty() {
+                    return err(w.pos, format!("'{}' without a condition before it", w.text));
+                }
+                groups.push(std::mem::take(&mut current));
+                i += 1;
+                continue;
+            }
+            let (negated, body_text, body_pos) = if w.text == "!" {
+                let next = words.get(i + 1).ok_or(ParseError {
+                    pos: w.pos,
+                    message: "'!' without a condition after it".into(),
+                })?;
+                i += 1;
+                (true, next.text.as_str(), next.pos)
+            } else if let Some(rest) = w.text.strip_prefix('!') {
+                (true, rest, w.pos + 1)
+            } else {
+                (false, w.text.as_str(), w.pos)
+            };
+            let acl = if body_text == "{" {
+                // An anonymous ACL: the words up to the closing brace.
+                let start = i + 1;
+                let close = words[start..]
+                    .iter()
+                    .position(|x| x.text == "}")
+                    .map(|p| p + start)
+                    .ok_or(ParseError { pos: body_pos, message: "unterminated '{' (braces must be separate words)".into() })?;
+                let inner = &words[start..close];
+                if inner.is_empty() {
+                    return err(body_pos, "empty anonymous ACL");
+                }
+                i = close;
+                Arc::new(Acl { tests: vec![build_test(&self.registry, &self.env(), inner)?] })
+            } else if body_text == "}" {
+                return err(body_pos, "'}' without '{'");
+            } else if body_text.starts_with('{') || body_text.ends_with('}') {
+                return err(body_pos, "braces must be separate words");
+            } else {
+                self.lookup(body_text, body_pos)?
+            };
+            current.push(Term { negated, acl });
+            i += 1;
+        }
+        if current.is_empty() {
+            return match groups.last() {
+                Some(_) => err(text.len(), "'||' without a condition after it"),
+                None => err(0, "missing condition"),
+            };
+        }
+        groups.push(current);
+        Ok(Condition { groups, unless })
+    }
+
+    /// Compiles a sample expression (`fetch(args)[,conv(args)]*`), as used by actions.
+    pub fn expr(&self, text: &str) -> Result<Expr, ParseError> {
+        let calls = parse_expr_calls(text, 0)?;
+        compile_expr(&self.registry, &self.env(), &calls, 0, false).map(|(e, _)| e)
+    }
+}
+
+fn valid_acl_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b':'))
+}

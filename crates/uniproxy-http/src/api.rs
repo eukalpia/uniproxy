@@ -50,14 +50,14 @@ impl<'a> Api<'a> {
     fn backends(&self) -> impl Iterator<Item = (&'a str, usize)> + 'a {
         let svc = self.svc;
         svc.backend_names.iter().enumerate().filter_map(move |(i, n)| match &svc.routes[i] {
-            RouteRt::Proxy { .. } => Some((n.as_str(), i)),
+            RouteRt::Proxy(_) => Some((n.as_str(), i)),
             RouteRt::Redirect { .. } => None,
         })
     }
 
     fn pool(&self, route: usize) -> Option<&'a Pool> {
         match &self.svc.routes[route] {
-            RouteRt::Proxy { pool, .. } => Some(pool),
+            RouteRt::Proxy(p) => Some(&p.pool),
             RouteRt::Redirect { .. } => None,
         }
     }
@@ -66,7 +66,7 @@ impl<'a> Api<'a> {
     fn proxy_named(&self, name: &str) -> Option<(&'a Pool, Option<CheckKind>)> {
         let (_, route) = self.backends().find(|(n, _)| *n == name)?;
         match &self.svc.routes[route] {
-            RouteRt::Proxy { pool, health, .. } => Some((pool, health.as_ref().map(|h| {
+            RouteRt::Proxy(p) => Some((&p.pool, p.health.as_ref().map(|h| {
                 if matches!(h.probe, uniproxy_core::health::Probe::Http(_)) { CheckKind::Http } else { CheckKind::Tcp }
             }))),
             RouteRt::Redirect { .. } => None,
@@ -405,7 +405,7 @@ impl Backend for Api<'_> {
         let start = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs().saturating_sub(up);
         i.set("Start_time_sec", start.to_string());
         i.set("Maxconn", self.svc.opts.max_connections.to_string());
-        i.set("CurrConns", crate::conn::live_connections().to_string());
+        i.set("CurrConns", crate::serve::live_connections().to_string());
         // Totals and rates over the sites' frontends. Not set: Run_queue (no runnable-task count),
         // Idle_pct (the loop lag is not idle time), Memmax_MB and PoolAlloc_MB (no allocator).
         let snap = self.svc.stats().snapshot(self.svc.stats().now_ms());

@@ -139,6 +139,8 @@ pub enum BodyError {
     Source,
     /// The receiving side failed.
     Sink,
+    /// The receiving side stopped reading.
+    SinkTimeout,
     /// Malformed chunked framing.
     Framing(H1Error),
     /// More than the allowed body size.
@@ -146,12 +148,28 @@ pub enum BodyError {
     Timeout,
 }
 
-/// Sends the first `n` bytes of `buf` (and advances it). Copies only when `n` is less
-/// than what `buf` holds; the common case moves the whole buffer.
+/// Sends all of `buf` within `limit`: a peer that stops reading must not hold the sender
+/// forever. Returns the buffer for reuse.
+pub async fn send<T: AsyncStream>(to: &T, buf: Buf, limit: Duration) -> Result<Buf, BodyError> {
+    match rt::timeout(limit, to.send_all(buf)).await {
+        Ok((Ok(()), b)) => Ok(b),
+        Ok((Err(_), _)) => Err(BodyError::Sink),
+        Err(_) => Err(BodyError::SinkTimeout),
+    }
+}
+
 /// Sees every body byte forwarded to the client (unframed), e.g. to store it in the cache.
 pub type Tap<'a> = Option<&'a mut dyn FnMut(&[u8])>;
 
-async fn send_prefix<T: AsyncStream>(to: &T, buf: &mut Option<Buf>, n: usize, tap: &mut Tap<'_>) -> Result<(), BodyError> {
+/// Sends the first `n` bytes of `buf` (and advances it). Copies only when `n` is less
+/// than what `buf` holds; the common case moves the whole buffer.
+async fn send_prefix<T: AsyncStream>(
+    to: &T,
+    buf: &mut Option<Buf>,
+    n: usize,
+    idle: Duration,
+    tap: &mut Tap<'_>,
+) -> Result<(), BodyError> {
     if let Some(t) = tap {
         t(&buf.as_ref().expect("buffer").as_slice()[..n]);
     }
@@ -160,10 +178,10 @@ async fn send_prefix<T: AsyncStream>(to: &T, buf: &mut Option<Buf>, n: usize, ta
     }
     let b = buf.take().expect("buffer");
     if n == b.len() {
-        let (r, mut b) = to.send_all(b).await;
+        let mut b = send(to, b, idle).await?;
         b.clear();
         *buf = Some(b);
-        return r.map_err(|_| BodyError::Sink);
+        return Ok(());
     }
     let mut part = rt::buf_pool().get();
     let mut b = b;
@@ -175,7 +193,7 @@ async fn send_prefix<T: AsyncStream>(to: &T, buf: &mut Option<Buf>, n: usize, ta
     }
     b.advance(n);
     *buf = Some(b);
-    to.send_all(part).await.0.map_err(|_| BodyError::Sink)
+    send(to, part, idle).await.map(drop)
 }
 
 /// Reads more from `from` into `buf`. Ok(false) on EOF.
@@ -215,7 +233,7 @@ pub async fn forward_length<F: AsyncStream, T: AsyncStream>(
             }
         }
         let n = have.min(len) as usize;
-        send_prefix(to, buf, n, &mut tap).await?;
+        send_prefix(to, buf, n, idle, &mut tap).await?;
         len -= n as u64;
     }
     Ok(total)
@@ -278,7 +296,7 @@ pub async fn forward_chunked<F: AsyncStream, T: AsyncStream>(
         }
         if !out.is_empty() {
             sent += out.len() as u64;
-            to.send_all(Buf::from_vec(out)).await.0.map_err(|_| BodyError::Sink)?;
+            send(to, Buf::from_vec(out), idle).await?;
         }
         if done {
             return Ok(sent);
@@ -378,7 +396,7 @@ pub async fn forward_encoded<F: AsyncStream, T: AsyncStream>(
         }
         if !out.is_empty() {
             sent += out.len() as u64;
-            to.send_all(Buf::from_vec(out)).await.0.map_err(|_| BodyError::Sink)?;
+            send(to, Buf::from_vec(out), idle).await?;
         }
         if done {
             return Ok(sent);
@@ -422,7 +440,7 @@ pub async fn forward_until_close<F: AsyncStream, T: AsyncStream>(
     loop {
         let have = buf.as_ref().expect("buffer").len();
         if have > 0 {
-            send_prefix(to, buf, have, &mut tap).await?;
+            send_prefix(to, buf, have, idle, &mut tap).await?;
             sent += have as u64;
         }
         match rt::timeout(idle, fill(from, buf)).await {
@@ -434,7 +452,7 @@ pub async fn forward_until_close<F: AsyncStream, T: AsyncStream>(
     }
 }
 
-/// Sends a complete small message (error page, redirect, interim response).
-pub async fn send_bytes<T: AsyncStream>(to: &T, bytes: Vec<u8>) -> io::Result<()> {
-    to.send_all(Buf::from_vec(bytes)).await.0
+/// Sends a complete message (error page, redirect, cached response) within `limit`.
+pub async fn send_bytes<T: AsyncStream>(to: &T, bytes: Vec<u8>, limit: Duration) -> Result<(), BodyError> {
+    send(to, Buf::from_vec(bytes), limit).await.map(drop)
 }

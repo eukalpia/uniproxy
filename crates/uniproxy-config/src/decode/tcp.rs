@@ -1,0 +1,152 @@
+//! Блок `tcp`: TCP-листенеры и их балансировка.
+
+use crate::error::{Diags, Pos};
+use crate::model::*;
+use crate::syntax::{Kind, Node};
+use crate::value;
+
+use super::backend::{decode_backend_tls, decode_backends};
+use super::health::{decode_health, default_tcp_health};
+use super::listen_opts::{Role, decode_listener, decode_server};
+use super::rules::{decode_acls, decode_rule_list};
+use super::timeouts::{decode_tcp_timeouts, default_tcp_timeouts};
+use super::util::{LIST_MSG, bool_value, fields, get, null_error, plain_typed, report, required, text, typed};
+
+const TCP_KEYS: &[&str] = &[
+    "listen",
+    "to",
+    "balance",
+    "health",
+    "timeouts",
+    "backend_tls",
+    "acls",
+    "tcp_request",
+    "accept_proxy",
+    "send_proxy",
+    "max_connections",
+    "retries",
+    "server_keepalive",
+    "server_nolinger",
+    "source",
+    "server_tfo",
+];
+
+pub(super) fn decode_tcp_list(d: &mut Diags, node: &Node) -> Vec<(TcpListener, Pos)> {
+    let items = match &node.kind {
+        Kind::Seq(items) => items,
+        Kind::Invalid => return Vec::new(),
+        Kind::Null => {
+            null_error(d, node);
+            return Vec::new();
+        }
+        Kind::Scalar { .. } | Kind::Map(_) => {
+            d.err(node.pos, LIST_MSG, None);
+            return Vec::new();
+        }
+    };
+    if items.is_empty() {
+        d.err(node.pos, "список tcp пуст", None);
+        return Vec::new();
+    }
+    items
+        .iter()
+        .filter_map(|item| decode_tcp_listener(d, item))
+        .collect()
+}
+
+fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)> {
+    let entries = fields(d, node, TCP_KEYS)?;
+    let listen_node = required(d, entries, node.pos, "listen");
+    let to_node = required(d, entries, node.pos, "to");
+
+    let listen = listen_node.and_then(|n| decode_listener(d, n, Role::Tcp).map(|(a, o)| (a, o, n.pos)));
+    let backends = to_node.and_then(|n| decode_backends(d, n));
+
+    let balance = match get(entries, "balance") {
+        Some(e) => decode_tcp_balance(d, &e.value),
+        None => Some(Balance::RoundRobin),
+    };
+    let health = match get(entries, "health") {
+        Some(e) => decode_health(d, &e.value, true),
+        None => Some(default_tcp_health()),
+    };
+    let timeouts = match get(entries, "timeouts") {
+        Some(e) => decode_tcp_timeouts(d, &e.value),
+        None => Some(default_tcp_timeouts()),
+    };
+    let backend_tls = match get(entries, "backend_tls") {
+        Some(e) => decode_backend_tls(d, &e.value),
+        None => Some(BackendTls::default()),
+    };
+    let acls = match get(entries, "acls") {
+        Some(e) => decode_acls(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let tcp_request = match get(entries, "tcp_request") {
+        Some(e) => decode_rule_list(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let accept_proxy = match get(entries, "accept_proxy") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(false),
+    };
+    let send_proxy = match get(entries, "send_proxy") {
+        Some(e) => typed(d, &e.value, value::parse_proxy_protocol),
+        None => Some(ProxyProtocol::Off),
+    };
+    let max_connections = match get(entries, "max_connections") {
+        Some(e) => plain_typed(
+            d,
+            &e.value,
+            "ожидалось целое число",
+            value::parse_max_connections,
+        ),
+        None => Some(100_000),
+    };
+    let retries = match get(entries, "retries") {
+        Some(e) => plain_typed(d, &e.value, "ожидалось целое число", value::parse_retries),
+        None => Some(3),
+    };
+
+    let server = decode_server(d, entries)?;
+    let (addr, listen_opts, listen_pos) = listen?;
+    Some((
+        TcpListener {
+            listen: addr,
+            listen_opts,
+            server_keepalive: server.keepalive,
+            server_nolinger: server.nolinger,
+            source: server.source,
+            server_tfo: server.tfo,
+            backends: backends?,
+            balance: balance?,
+            health: health?,
+            timeouts: timeouts?,
+            backend_tls: backend_tls?,
+            acls: acls?,
+            tcp_request: tcp_request?,
+            accept_proxy: accept_proxy?,
+            send_proxy: send_proxy?,
+            max_connections: max_connections?,
+            retries: retries?,
+        },
+        listen_pos,
+    ))
+}
+
+/// Для TCP допустимы не все алгоритмы: нет HTTP-признаков `uri` и `header:<имя>`.
+fn decode_tcp_balance(d: &mut Diags, node: &Node) -> Option<Balance> {
+    let t = text(d, node)?;
+    let b = report(d, node.pos, value::parse_balance(t))?;
+    match b {
+        Balance::Uri(_) | Balance::Header(_) | Balance::HeaderDomain(_) | Balance::UrlParam(_) => {
+            d.err(
+                node.pos,
+                format!("балансировка \"{t}\" недопустима для tcp"),
+                None,
+            );
+            None
+        }
+        other => Some(other),
+    }
+}

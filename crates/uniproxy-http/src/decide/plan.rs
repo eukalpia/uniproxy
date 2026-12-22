@@ -1,0 +1,232 @@
+//! The plan for a request that goes to a server: the head to send, how to choose the server,
+//! and what the response will need to know about the request.
+
+use std::borrow::Cow;
+
+use uniproxy_h1::{BodyKind, Header, Method, Request, Version, connection_tokens, expects_continue};
+
+use super::admission::host_without_port;
+use super::rules::Decided;
+use super::{Deciding, Memo, header};
+use crate::exchange::CompressReq;
+use crate::head::{self, Outgoing, method_bytes, own_response};
+use crate::reply::{self, Halt, ReqSnapshot};
+use crate::service::RouteRt;
+
+/// A request on its way to a server.
+pub(crate) struct Plan {
+    pub route: usize,
+    pub site: usize,
+    /// The serialized request head.
+    pub head: Vec<u8>,
+    pub body: BodyKind,
+    /// The client sent HEAD: it gets no body.
+    pub client_head: bool,
+    /// The server is sent HEAD (a rule may change the method): it sends no body.
+    pub server_head: bool,
+    /// The method may be sent again when nothing tells whether the server acted on it (RFC
+    /// 9110 9.2.2).
+    pub idempotent: bool,
+    /// The client connection ends after the response.
+    pub client_close: bool,
+    pub expect_continue: bool,
+    pub upgrade: bool,
+    /// Hash of the request part that `balance uri`, `header:` and the like use.
+    pub hash_key: Option<u64>,
+    pub persistence: Persistence,
+    /// `unique-id-format`'s value for this request (`%ID` in the log).
+    pub unique_id: Option<Vec<u8>>,
+    /// Captured request headers, in configuration order (`%hr`).
+    pub captures: Vec<Option<Vec<u8>>>,
+    /// Stick-table entries tracked by the rules (released when the request ends).
+    pub trackers: Vec<uniproxy_stick::TrackGuard>,
+    /// A cache miss that may be stored once the response head is known.
+    pub cache_ticket: Option<Box<uniproxy_cache::StoreTicket>>,
+    /// An unsafe request to a cached site: forget this URL after a 2xx/3xx answer.
+    pub cache_inval: Option<Box<CacheKey>>,
+    /// Accept-Encoding and friends, kept only when the route compresses.
+    pub compress: Option<Box<CompressReq>>,
+    /// The request as forwarded, kept only when rules run on the response.
+    pub snapshot: Option<Box<ReqSnapshot>>,
+}
+
+/// What ties a request to a particular server.
+#[derive(Default)]
+pub(crate) struct Persistence {
+    /// `use_server` chose this server of the pool.
+    pub server: Option<usize>,
+    /// `option persist` or `force_persist`: the cookie's server is used even when it is down.
+    pub forced: bool,
+    /// `ignore_persist`: no cookie is read, rewritten or set for this request.
+    pub ignored: bool,
+    /// The client's valid persistence cookie.
+    pub cookie: Option<crate::persist::Req>,
+}
+
+pub(super) fn make(d: &Deciding<'_>, mut decided: Decided, memo: &Memo) -> Result<Plan, Halt> {
+    let route = decided.route;
+    let mut persistence = std::mem::take(&mut decided.persistence);
+    let proxy = match &d.w.svc.routes[route] {
+        RouteRt::Proxy(p) => p,
+        RouteRt::Redirect { to, code } => {
+            return Err(d.answer(Some(route), own_response(*code, &[("location", to)], d.close), d.close));
+        }
+    };
+    let received = &d.parts.req;
+    if received.method == Method::Connect {
+        return Err(d.error(Some(route), 501)); // forward proxying is not a reverse proxy's job
+    }
+    let upgrade = connection_tokens(received.headers).upgrade && header(received.headers, b"upgrade").is_some();
+    // A protocol switch is a bodiless GET (RFC 6455 4.1); anything else would let body bytes
+    // be read as the new protocol's data after the 101.
+    if upgrade && (received.method != Method::Get || d.body != BodyKind::None) {
+        return Err(d.error(Some(route), 400));
+    }
+
+    let headers = decided.headers(received);
+    let cookie = proxy.cookie.as_deref().filter(|_| !persistence.ignored);
+    persistence.cookie = cookie.and_then(|c| c.request_cookie(&headers, unix_now32()));
+    let rewrites = cookie.map(|c| c.request_rewrites(&headers)).unwrap_or_default();
+    let headers: Cow<'_, [Header<'_>]> = match rewrites.is_empty() {
+        true => headers,
+        false => Cow::Owned(crate::persist::apply_rewrites(&headers, &rewrites)),
+    };
+    let edits = decided.edits.as_ref();
+    let req = Request {
+        method: edits.and_then(|e| e.method()).map_or(received.method, head::method_from),
+        target: edits.and_then(|e| e.uri()).unwrap_or(received.target),
+        version: received.version,
+        headers: &headers,
+    };
+    // A rule may have replaced Host; otherwise the authority of the target counts.
+    let host = match edits.and_then(|e| e.request_headers()) {
+        Some(_) => header(&headers, b"host").unwrap_or(d.target.host),
+        None => d.target.host,
+    };
+    let (cache_ticket, cache_inval) = if upgrade { (None, None) } else { cache(d, &req, host)? };
+    Ok(Plan {
+        route,
+        site: d.site.index(),
+        head: request_head(d, route, &req, host, upgrade),
+        body: d.body,
+        client_head: received.method == Method::Head,
+        server_head: req.method == Method::Head,
+        idempotent: matches!(req.method, Method::Get | Method::Head | Method::Options | Method::Trace | Method::Put | Method::Delete),
+        client_close: d.close,
+        expect_continue: expects_continue(received.headers),
+        upgrade,
+        hash_key: proxy.hash_by.as_ref().and_then(|h| h.key(req.target, req.headers)),
+        persistence,
+        captures: crate::site_opts::header_captures(received.headers, &d.w.svc.site_ext[d.site.index()].captures.request),
+        trackers: memo.stick.as_ref().map(|s| s.take_trackers()).unwrap_or_default(),
+        cache_ticket,
+        cache_inval,
+        compress: proxy.compress.is_some().then(|| Box::new(CompressReq::of(&req, d.conn.h2))),
+        snapshot: rules_on_response(d, route).then(|| Box::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
+        unique_id: d.parts.unique.clone(),
+    })
+}
+
+/// Whether any rule runs on the response (and so needs the request).
+fn rules_on_response(d: &Deciding<'_>, route: usize) -> bool {
+    let svc = &d.w.svc;
+    let site = &svc.site_rules[d.site.index()];
+    !svc.route_rules[route].1.is_empty() || !site.resp.is_empty() || !svc.route_after[route].is_empty() || !site.after.is_empty()
+}
+
+/// The head for the server: the request, the route's `headers`, and the site's own fields.
+fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, host: &[u8], upgrade: bool) -> Vec<u8> {
+    let svc = &d.w.svc;
+    let rules = &svc.router.route_config(uniproxy_route::RouteId::from_index(route)).headers;
+    let ext = &svc.site_ext[d.site.index()];
+    let mut extra = crate::site_opts::server_headers(&ext.options, d.conn.local);
+    if let (Some(u), Some(id)) = (&ext.unique_id, &d.parts.unique)
+        && let Some(h) = &u.header
+    {
+        extra.push((h.clone(), String::from_utf8_lossy(id).into_owned()));
+    }
+    // Copied only when the site adds something.
+    let set: Cow<'_, [(String, String)]> = match extra.is_empty() {
+        true => Cow::Borrowed(&rules.set),
+        false => Cow::Owned(rules.set.iter().cloned().chain(extra).collect()),
+    };
+    let mut out = Vec::with_capacity(512);
+    let how = Outgoing {
+        client_ip: d.conn.peer.ip(),
+        tls: d.conn.tls.is_some(),
+        host,
+        body: d.body,
+        upgrade,
+        set: &set,
+        remove: &rules.remove,
+    };
+    head::request_head(req, &how, &mut out);
+    out
+}
+
+type CacheOutcome = (Option<Box<uniproxy_cache::StoreTicket>>, Option<Box<CacheKey>>);
+
+/// The site's response cache: a hit answers the request; a miss gives the ticket to store the
+/// answer; an unsafe method names the entry to forget.
+fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8]) -> Result<CacheOutcome, Halt> {
+    use uniproxy_cache::{Lookup, RequestView};
+    let Some(cache) = d.w.caches[d.site.index()].as_ref() else { return Ok((None, None)) };
+    let headers: Vec<(&[u8], &[u8])> = req.headers.iter().map(|h| (h.name, h.value)).collect();
+    let key = CacheKey::of(d.conn.tls.is_some(), host, req.target);
+    let view = RequestView {
+        method: method_bytes(&req.method),
+        scheme: &key.scheme,
+        host: &key.host,
+        target: &key.target,
+        version_at_least_1_1: req.version == Version::Http11 || d.conn.h2,
+        has_body: !matches!(d.body, BodyKind::None | BodyKind::Length(0)),
+        headers: &headers,
+    };
+    match cache.lookup(&view, unix_now()) {
+        // Stored as the rules on the response left it: they do not run again.
+        Lookup::Hit(c) | Lookup::NotModified(c) => Err(Halt::reply(reply::cached(&c, d.close), d.close)),
+        Lookup::Miss(t) => Ok((Some(Box::new(t)), None)),
+        Lookup::Bypass => {
+            let safe = matches!(req.method, Method::Get | Method::Head | Method::Options | Method::Trace);
+            Ok((None, (!safe).then(|| Box::new(key))))
+        }
+    }
+}
+
+/// The primary cache key: scheme, lowercased host without port, target.
+pub(crate) struct CacheKey {
+    scheme: Vec<u8>,
+    host: Vec<u8>,
+    target: Vec<u8>,
+}
+
+impl CacheKey {
+    fn of(tls: bool, host: &[u8], target: &[u8]) -> CacheKey {
+        CacheKey {
+            scheme: if tls { b"https".to_vec() } else { b"http".to_vec() },
+            host: host_without_port(host).to_ascii_lowercase(),
+            target: target.to_vec(),
+        }
+    }
+
+    pub(crate) fn view(&self) -> uniproxy_cache::RequestView<'_> {
+        uniproxy_cache::RequestView {
+            method: b"GET",
+            scheme: &self.scheme,
+            host: &self.host,
+            target: &self.target,
+            version_at_least_1_1: true,
+            has_body: false,
+            headers: &[],
+        }
+    }
+}
+
+pub(crate) fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Seconds since the epoch as cookie dates hold them.
+pub(crate) fn unix_now32() -> u32 {
+    u32::try_from(unix_now()).unwrap_or(u32::MAX)
+}

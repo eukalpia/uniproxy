@@ -1,0 +1,190 @@
+//! Проверка здоровья бэкенда.
+
+use std::time::Duration;
+
+/// Проверки здоровья бэкендов. По умолчанию включены: каждые 5s, таймаут 2s, rise 2, fall 3.
+/// Поля заполнены и тогда, когда проверки выключены (`enabled: false`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HealthCheck {
+    pub enabled: bool,
+    /// Путь HTTP-запроса. Для HTTP по умолчанию `/`, для TCP всегда `None`.
+    pub path: Option<String>,
+    pub every: Duration,
+    pub timeout: Duration,
+    /// Сколько успехов подряд нужно, чтобы бэкенд стал здоровым. Не меньше 1.
+    pub rise: u32,
+    /// Сколько неудач подряд нужно, чтобы бэкенд стал нездоровым. Не меньше 1.
+    pub fall: u32,
+    /// HAProxy `fastinter`: интервал, пока переход состояния ещё не случился. `None` — как `every`.
+    pub fastinter: Option<Duration>,
+    /// HAProxy `downinter`: интервал, пока бэкенд DOWN и счётчик на нуле. `None` — как `every`.
+    pub downinter: Option<Duration>,
+    /// HAProxy `init-state`: состояние до первой проверки.
+    pub init_state: InitState,
+    /// HAProxy `option log-health-checks`: писать каждый сбой и успех проверки в лог.
+    pub log_checks: bool,
+    /// Вид проверки (`health.type`).
+    pub kind: CheckKind,
+    /// `health.expect` для HTTP: правила `http-check expect`. Пусто — статус 2xx/3xx.
+    pub expect: Vec<HttpRule>,
+    /// HAProxy `http-check disable-on-404`: ответ 404 переводит сервер в drain, а не в DOWN.
+    pub disable_on_404: bool,
+    /// `health.tcp`: шаги `tcp-check send` / `expect` (для вида `tcp` с последовательностью).
+    pub tcp_steps: Vec<TcpStep>,
+    /// `health.agent`: проверка агентом (HAProxy `agent-check`).
+    pub agent: Option<AgentCheck>,
+    /// HTTP-метод проверки (`health.method`), по умолчанию `GET`.
+    pub method: String,
+    /// `health.host`: значение заголовка Host; по умолчанию адрес (или TLS-имя).
+    pub host: Option<String>,
+    /// `health.headers`: дополнительные заголовки запроса проверки (имя, значение).
+    pub headers: Vec<(String, String)>,
+    /// `health.sni`: SNI и имя для проверки сертификата при TLS-проверке (HAProxy `check_sni`).
+    pub sni: Option<String>,
+    /// `health.observe`: пассивная проверка по трафику (HAProxy `observe`); `None` — выключена.
+    pub observe: Option<ObserveMode>,
+    /// `health.error_limit`: сколько ошибок подряд включают `on_error` (HAProxy `error-limit`).
+    pub error_limit: u32,
+    /// `health.on_error`: что делать при пороге ошибок (HAProxy `on-error`).
+    pub on_error: OnError,
+}
+
+/// Значения по умолчанию для HTTP-маршрута: `GET /` каждые 5 с, 2 успеха / 3 неудачи.
+impl Default for HealthCheck {
+    fn default() -> Self {
+        HealthCheck {
+            enabled: true,
+            path: Some("/".into()),
+            every: Duration::from_secs(5),
+            timeout: Duration::from_secs(2),
+            rise: 2,
+            fall: 3,
+            fastinter: None,
+            downinter: None,
+            init_state: InitState::FullyUp,
+            log_checks: false,
+            kind: CheckKind::Http,
+            expect: Vec::new(),
+            disable_on_404: false,
+            tcp_steps: Vec::new(),
+            agent: None,
+            method: "GET".into(),
+            host: None,
+            headers: Vec::new(),
+            sni: None,
+            observe: None,
+            error_limit: 10,
+            on_error: OnError::FailCheck,
+        }
+    }
+}
+
+impl HealthCheck {
+    /// Значения по умолчанию для TCP-listener-а: проверка соединением.
+    pub fn tcp() -> Self {
+        HealthCheck { path: None, kind: CheckKind::Tcp, ..HealthCheck::default() }
+    }
+}
+
+/// HAProxy `observe`: по каким ответам судить о здоровье по трафику.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObserveMode {
+    /// Ошибка соединения с сервером.
+    Layer4,
+    /// Ответ сервера 5xx.
+    Layer7,
+}
+
+/// HAProxy `on-error`: действие при пороге ошибок `error_limit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnError {
+    /// `fastinter`: проверять чаще (интервал fastinter).
+    FastInter,
+    /// `fail-check` (по умолчанию): считать это неудачной проверкой.
+    #[default]
+    FailCheck,
+    /// `sudden-death`: один следующий сбой переводит сервер в DOWN.
+    SuddenDeath,
+    /// `mark-down`: сразу DOWN.
+    MarkDown,
+}
+
+/// HAProxy `init-state`: как сервер выглядит до первой проверки.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InitState {
+    /// `up`: в строю, но первая неудача сразу переводит в DOWN.
+    Up,
+    /// `down`: не в строю, первый успех сразу переводит в UP.
+    Down,
+    /// `fully-up` (по умолчанию, как было до init-state): в строю, DOWN после `fall` неудач.
+    #[default]
+    FullyUp,
+    /// `fully-down`: не в строю, UP после `rise` успехов.
+    FullyDown,
+}
+
+/// Вид проверки здоровья.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CheckKind {
+    /// Только TCP-соединение (или последовательность `health.tcp`, если она задана).
+    #[default]
+    Tcp,
+    /// HTTP-запрос к `path` с правилами `expect`.
+    Http,
+    /// Redis: `PING`, ожидается `+PONG`.
+    Redis,
+    /// SMTP: баннер 3-значного кода, `HELO localhost`, ответ 2xx.
+    Smtp,
+}
+
+/// Одно правило `expect` HTTP-проверки. `negate` — префикс `!`: правило должно НЕ совпасть.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpRule {
+    pub negate: bool,
+    pub test: HttpTest,
+}
+
+/// Что проверяется в ответе HTTP-проверки.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HttpTest {
+    /// `status <список>`: код из списка; диапазоны `200-299` и отдельные коды через запятую.
+    Status(Vec<(u16, u16)>),
+    /// `rstatus <regex>`: код, записанный десятичной строкой, совпадает с регулярным выражением.
+    RStatus(String),
+    /// `string <подстрока>`: подстрока в теле (первые 16 KiB).
+    String(Vec<u8>),
+    /// `rstring <regex>`: регулярное выражение по телу (первые 16 KiB).
+    RString(String),
+    /// `header <имя> [value <значение>]`: заголовок есть (и равен значению, если задано).
+    Header { name: String, value: Option<String> },
+}
+
+/// Один шаг последовательности `health.tcp` (HAProxy `tcp-check`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TcpStep {
+    /// `send`: байты (строка, экранирование `\r\n` уже раскрыто) или hex через `send_binary`.
+    Send(Vec<u8>),
+    /// `expect`: ждать ответ, который совпадает с правилом (в пределах одного шага).
+    Expect(TcpExpect),
+}
+
+/// Что ждать в ответе шага `expect`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TcpExpect {
+    /// `string`: подстрока в ответе.
+    String(Vec<u8>),
+    /// `rstring`: регулярное выражение по ответу (`^` — от начала ответа этого шага).
+    RString(String),
+    /// `binary` (hex): подстрока в ответе.
+    Binary(Vec<u8>),
+}
+
+/// `health.agent`: проверка агентом. Агент отвечает строкой с весом, состоянием и лимитом.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentCheck {
+    pub port: u16,
+    /// HAProxy `agent-inter`.
+    pub inter: Duration,
+    /// Строка, которую отправить агенту после соединения (с переводом строки, если нужен).
+    pub send: Option<Vec<u8>>,
+}

@@ -8,7 +8,8 @@ use std::borrow::Cow;
 
 use ring::{aead, hmac};
 
-use super::{Data, Prepared, PrepEnv, Scratch, arg_literal, b64_std_decode, b64_url_decode, bytes_of, is_var_name};
+use super::encode::{b64_std_decode, b64_url_decode};
+use super::{Data, Prepared, PrepEnv, Scratch, arg_literal, bytes_of, is_var_name};
 use crate::ctx::Ctx;
 use crate::sample::{Arg, Sample};
 
@@ -204,4 +205,3 @@ pub fn c_jwt_verify_secret<'s>(s: Sample<'s>, p: &Prepared, ctx: &dyn Ctx, _: &m
     let token = bytes_of(s)?;
     Some(Sample::Int(jwt_verify_secret(&token, &alg, &key)))
 }
-

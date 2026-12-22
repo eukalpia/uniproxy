@@ -1,0 +1,69 @@
+//! Глобальные настройки: `api`, `run`, `limits`, размеры.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// `api: { token }`. Без токена API только читает (`show ...`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApiConfig {
+    /// Токен (`Authorization: Bearer ...`) для команд, меняющих состояние. Значение
+    /// `env:ИМЯ` читается из переменной окружения при загрузке.
+    pub token: Option<String>,
+}
+
+/// Сколько ждать соединения после сигнала остановки, если не задано (`run.hard_stop_after`).
+pub const DEFAULT_HARD_STOP_AFTER: Duration = Duration::from_secs(30);
+
+/// `run: { user, group, chroot, pidfile, hard_stop_after, cpu_map }`. Всё необязательно.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunAs {
+    pub user: Option<String>,
+    pub group: Option<String>,
+    pub chroot: Option<PathBuf>,
+    /// Абсолютный путь к файлу с pid мастера: пишется при старте, удаляется при выходе.
+    pub pidfile: Option<PathBuf>,
+    /// Сколько ждать завершения соединений после SIGTERM/SIGINT, прежде чем выйти. По умолчанию 30 с.
+    pub hard_stop_after: Duration,
+    /// Привязка потоков к CPU.
+    pub cpu_map: CpuMap,
+}
+
+impl Default for RunAs {
+    fn default() -> Self {
+        RunAs {
+            user: None,
+            group: None,
+            chroot: None,
+            pidfile: None,
+            hard_stop_after: DEFAULT_HARD_STOP_AFTER,
+            cpu_map: CpuMap::Off,
+        }
+    }
+}
+
+/// `run.cpu_map`: `auto` привязывает поток runtime с индексом i к i-му разрешённому процессу CPU
+/// (только Linux; в других ОС игнорируется).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CpuMap {
+    #[default]
+    Off,
+    Auto,
+}
+
+/// Ограничения размеров.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Limits {
+    /// Максимальный размер заголовков запроса. По умолчанию 16k.
+    pub max_header: ByteSize,
+    /// Максимальный размер тела запроса. `None` значит без ограничения.
+    pub max_body: Option<ByteSize>,
+    /// Одновременных клиентских HTTP/HTTPS-соединений на процесс. По умолчанию 100 000.
+    pub max_connections: u32,
+    /// Одновременно сжимаемых ответов на процесс (у каждого ~300 КиБ состояния). Сверх —
+    /// ответ уходит без сжатия. По умолчанию 256.
+    pub max_compressions: u32,
+}
+
+/// Размер в байтах (`16k` = 16·1024).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ByteSize(pub u64);

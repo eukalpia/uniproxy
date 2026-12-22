@@ -461,11 +461,14 @@ fn access_log_records_each_request_and_escapes_paths() {
                 one(p, b"GET /ok HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
                 one(p, b"GET /missing HTTP/1.1\r\nHost: nope.test\r\n\r\n").unwrap();
                 one(p, b"GET /a\"b%0a HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+                let mut c = support::h2c::Client::connect(p);
+                let s = c.send("GET", "a.test", "/over-h2", &[], None);
+                assert_eq!(c.read(s).status, 200);
             })
             .await;
             // The line follows the response: let the proxy write the last one.
             let t = std::time::Instant::now();
-            while std::fs::read_to_string(&written).is_ok_and(|s| s.lines().count() < 3) && t.elapsed().as_secs() < 5 {
+            while std::fs::read_to_string(&written).is_ok_and(|s| s.lines().count() < 4) && t.elapsed().as_secs() < 5 {
                 rt::sleep(Duration::from_millis(5)).await;
             }
         });
@@ -473,7 +476,8 @@ fn access_log_records_each_request_and_escapes_paths() {
     let text = std::fs::read_to_string(&path).unwrap();
     let _ = std::fs::remove_file(&path);
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 3, "{text}");
+    assert_eq!(lines.len(), 4, "{text}");
+    assert!(lines[3].contains(" 200 ") && lines[3].contains("/over-h2"), "HTTP/2 requests are logged too: {}", lines[3]);
     assert!(lines[0].contains(" 200 ") && lines[0].contains("/ok") && lines[0].contains("a.test"), "{}", lines[0]);
     assert!(lines[1].contains(" 404 "), "{}", lines[1]);
     assert!(!lines[2].contains("a\"b"), "quote not escaped: {}", lines[2]);

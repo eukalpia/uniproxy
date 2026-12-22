@@ -31,6 +31,7 @@ uniproxy-acme = { path = "../uniproxy-acme" }
 rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "logging", "ring"] }
 
 [dev-dependencies]
+libc = { workspace = true }
 proptest = { workspace = true }
 rcgen = "0.14.10"
 uniproxy-h2 = { path = "../uniproxy-h2" }

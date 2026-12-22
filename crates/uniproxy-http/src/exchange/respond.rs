@@ -1,0 +1,273 @@
+//! From a server's response to the client's: rules, compression, cookies, the cache, and
+//! whether both connections can be used again.
+
+use uniproxy_core::lb::Lease;
+use uniproxy_core::upstream::Upstream;
+use uniproxy_h1::{BodyKind, Header, Limits, Method, Response, Status, Version, connection_tokens, parse_response, response_body};
+use uniproxy_route::RouteId;
+use uniproxy_rt as rt;
+
+use super::attempt::Answered;
+use super::{Body, Client, Exchange, Fail, Head, Owned, compress};
+use crate::ctx::{BackendView, ResCtx, session_of};
+use crate::decide::{Plan, unix_now, unix_now32};
+use crate::head;
+use crate::io::BodyError;
+use crate::reply::{self, Pages};
+use crate::service::ProxyRoute;
+
+fn borrowed(list: &[(Vec<u8>, Vec<u8>)]) -> Vec<Header<'_>> {
+    list.iter().map(|(n, v)| Header { name: n, value: v }).collect()
+}
+
+const BAD: Fail = Fail::Answer(502, "SH");
+
+/// Passes `answered` on to the client. Returns whether the client connection stays usable.
+pub(super) async fn respond<C: Client>(
+    client: &mut C,
+    plan: &mut Plan,
+    route: &ProxyRoute,
+    answered: Answered,
+    pages: Pages<'_>,
+    ex: &mut Exchange,
+) -> Result<bool, Fail> {
+    let w = pages.w;
+    let Answered { server, lease, reused, mut buf, head_len, body_unread } = answered;
+    let limits = Limits { max_head_bytes: w.svc.opts.max_response_head, ..w.svc.limits };
+    let mut fields = [Header::default(); 101];
+    let bytes = &buf.as_ref().expect("buffer").as_slice()[..head_len];
+    let Ok(Status::Complete { value: resp, .. }) = parse_response(bytes, &limits, &mut fields) else { return Err(BAD) };
+    let kind = response_body(&resp, if plan.server_head { &Method::Head } else { &Method::Get }).map_err(|_| BAD)?;
+    let upgrade = resp.status == 101;
+    if upgrade && !plan.upgrade {
+        return Err(BAD);
+    }
+    ex.status = resp.status;
+    ex.resp_captures = crate::site_opts::capture_all(resp.headers, &w.svc.site_ext[plan.site].captures.response);
+    lease.server().passive().report_response(resp.status);
+    let server_close = connection_tokens(resp.headers).close || resp.version == Version::Http10;
+    // The client asked with HEAD, or the server was asked with HEAD on its behalf: the body
+    // the server sends is not (exactly) what the client gets.
+    let muted = plan.client_head && kind != BodyKind::None;
+    let shown_kind = match (plan.client_head, plan.server_head) {
+        (true, _) => BodyKind::None,
+        (false, true) if kind == BodyKind::None => BodyKind::Length(0),
+        (false, _) => kind,
+    };
+
+    // A 101 belongs to the upgrade: nothing below touches it.
+    let edited = if upgrade { None } else { response_rules(&pages, &resp, &server, &lease, reused, plan, ex) };
+    let edited = match edited {
+        Some(Edited::Reply(bytes)) => {
+            // The server's response is discarded together with its connection.
+            let close = plan.client_close || body_unread;
+            return Ok(client.answer(bytes, plan.client_head).await.is_ok() && !close);
+        }
+        Some(Edited::Head { status, reason, headers }) => Some((status, reason, headers)),
+        None => None,
+    };
+    let edited_fields;
+    let mut resp = match &edited {
+        None => resp,
+        Some((status, reason, headers)) => {
+            edited_fields = headers.as_deref().map(borrowed);
+            Response { status: *status, reason, headers: edited_fields.as_deref().unwrap_or(resp.headers), ..resp }
+        }
+    };
+    ex.status = resp.status;
+
+    let coded = match (&route.compress, &plan.compress) {
+        (Some(policy), Some(req)) if !upgrade && shown_kind != BodyKind::None => {
+            compress::compression(w.svc.opts.max_compressions as usize, policy, req, &resp, shown_kind)
+        }
+        _ => None,
+    };
+    let (mut coding, coded_fields) = match coded {
+        Some((c, fields)) => (Some(c), Some(fields)),
+        None => (None, None),
+    };
+    let coded_fields = coded_fields.as_deref().map(borrowed);
+    if let Some(f) = &coded_fields {
+        resp.headers = f;
+    }
+
+    let with_cookie = if upgrade { None } else { persistence_cookie(plan, route, &lease, &resp) };
+    let with_cookie = with_cookie.as_deref().map(borrowed);
+    if let Some(f) = &with_cookie {
+        resp.headers = f;
+    }
+
+    let id = RouteId::from_index(plan.route);
+    let router = &w.svc.router;
+    let keep_length = keep_length(&resp, shown_kind, plan.server_head && !plan.client_head);
+    let shown = Head {
+        resp,
+        rules: [&router.site_config(router.site_of(id)).response_headers, &router.route_config(id).response_headers],
+        body: if coding.is_some() { BodyKind::Chunked } else { shown_kind },
+        keep_length,
+        close: plan.client_close || body_unread || (shown_kind == BodyKind::UntilClose && coding.is_none()),
+        upgrade,
+    };
+    let close_client = shown.close;
+    // A response with a persistence cookie is never stored: others would get the cookie.
+    let ticket = plan.cache_ticket.take().filter(|_| with_cookie.is_none() && !upgrade && !muted);
+    let mut writer = ticket.and_then(|t| {
+        let fields = stored_fields(&shown);
+        t.accept_head(&uniproxy_cache::ResponseView { status: shown.resp.status, headers: &fields }, unix_now())
+    });
+    if let Some(key) = plan.cache_inval.take()
+        && (200..400).contains(&ex.status)
+        && let Some(cache) = w.caches[plan.site].as_ref()
+    {
+        cache.invalidate(&key.view());
+    }
+    client.start(&shown).map_err(|()| BAD)?;
+    buf.as_mut().expect("buffer").advance(head_len);
+
+    if upgrade {
+        let early = buf.as_ref().expect("buffer").as_slice().to_vec();
+        client.tunnel(&server, &early, route.idle).await;
+        return Ok(false);
+    }
+    let mut store = writer.as_mut().map(|wr| move |d: &[u8]| {
+        wr.body(d);
+    });
+    let relayed = client
+        .relay(Body {
+            server: &server,
+            buf: &mut buf,
+            kind: shown_kind,
+            limits: &limits,
+            idle: route.idle,
+            coding: coding.as_mut(),
+            tap: store.as_mut().map(|s| s as &mut dyn FnMut(&[u8])),
+        })
+        .await;
+    match relayed {
+        Ok(n) => ex.bytes_out += n,
+        // The response is cut, and the client can only see that it ends. A cut response is
+        // never stored: the writer is dropped.
+        Err(e) => {
+            return Err(Fail::Gone(match e {
+                BodyError::Sink => "CD",
+                BodyError::SinkTimeout => "cD",
+                BodyError::Timeout => "sD",
+                BodyError::Source | BodyError::Framing(_) | BodyError::TooLarge => "SD",
+            }));
+        }
+    }
+    if let Some(wr) = writer {
+        wr.finish(unix_now());
+    }
+
+    // Keep the server connection when the exchange ended cleanly with nothing extra pending.
+    let clean = !server_close
+        && !muted
+        && !body_unread
+        && kind != BodyKind::UntilClose
+        && w.svc.site_ext[plan.site].options.connection == uniproxy_config::model::ConnMode::KeepAlive
+        && buf.as_ref().is_some_and(|b| b.is_empty());
+    if clean {
+        w.idle.put(lease.server(), server, rt::now(), route.pool_max_conn.map(|n| n as usize));
+    }
+    Ok(!close_client)
+}
+
+/// What the rules made of a response.
+enum Edited {
+    /// The head as the rules left it.
+    Head { status: u16, reason: Vec<u8>, headers: Option<Owned> },
+    /// A rule answers instead of the server.
+    Reply(Vec<u8>),
+}
+
+/// Runs the rules on a server's response: `http-response` of the route then of the site
+/// (HAProxy: backend, then frontend), then `http-after-response` in the same order. `None`
+/// when they change nothing.
+fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &Upstream, lease: &Lease, reused: bool, plan: &Plan, ex: &mut Exchange) -> Option<Edited> {
+    let w = pages.w;
+    let snap = pages.snap?;
+    let site = &w.svc.site_rules[plan.site];
+    let sets = [&w.svc.route_rules[plan.route].1, &site.resp, &w.svc.route_after[plan.route], &site.after];
+    let mut edits = uniproxy_rules::Edits::default();
+    let answer = snap.with_ctx(w, plan.route, |req| {
+        let ctx = ResCtx { req, status: resp.status, headers: resp.headers, backend: Some(backend_view(server, lease, reused)), res_caps: &ex.resp_captures };
+        let mut scratch = uniproxy_acl::conv::Scratch::default();
+        sets.iter().filter(|s| !s.is_empty()).find_map(|s| match s.eval(&ctx, &mut scratch, &mut edits) {
+            uniproxy_rules::Verdict::Respond(r) => Some(r),
+            _ => None,
+        })
+    });
+    if let Some(r) = answer {
+        let bytes = pages.finish(reply::rule_reply(w, plan.site, &r, plan.client_close), plan.client_close);
+        ex.status = reply::status_of(&bytes);
+        ex.term = "PR";
+        ex.bytes_out = bytes.len() as u64;
+        return Some(Edited::Reply(bytes));
+    }
+    let (status, reason, headers) = (edits.status(), edits.reason(), edits.response_headers());
+    if status.is_none() && reason.is_none() && headers.is_none() {
+        return None;
+    }
+    let reason = match (status, reason) {
+        (_, Some(r)) => r.as_bytes().to_vec(),
+        (Some(code), None) => uniproxy_rules::eval::reason_phrase(code).as_bytes().to_vec(),
+        (None, None) => resp.reason.to_vec(),
+    };
+    Some(Edited::Head { status: status.unwrap_or(resp.status), reason, headers: headers.map(<[_]>::to_vec) })
+}
+
+/// The connection that answered, as response rules see it (`bc_*`, `srv_*`, `ssl_bc_*`).
+fn backend_view<'a>(server: &'a Upstream, lease: &Lease, reused: bool) -> BackendView<'a> {
+    let srv = lease.server();
+    let (tls, alpn) = match server {
+        Upstream::Tls(t) => (t.negotiated().map(session_of), t.alpn()),
+        Upstream::Plain(_) => (None, None),
+    };
+    BackendView {
+        conn: uniproxy_acl::ctx::BackConn {
+            server_addr: srv.addr,
+            local_addr: server.tcp().local_addr().ok(),
+            server_id: lease.index() as i64 + 1,
+            up: srv.is_up(),
+            initial_weight: srv.initial_weight,
+            weight: srv.weight(),
+            reused,
+            tls,
+        },
+        alpn,
+    }
+}
+
+/// The headers with the persistence cookie for the server that answered: added (insert mode,
+/// when the client does not hold a valid one yet), or put into the server's own cookie.
+fn persistence_cookie(plan: &Plan, route: &ProxyRoute, lease: &Lease, resp: &Response<'_, '_>) -> Option<Owned> {
+    let cookie = route.cookie.as_deref().filter(|_| !plan.persistence.ignored)?;
+    let id = lease.server().cookie_id().unwrap_or_default();
+    if let Some(all) = cookie.rewrite_response(resp.headers, id) {
+        return Some(all);
+    }
+    let added = cookie.response_headers(plan.persistence.cookie.as_ref(), id, unix_now32(), resp.headers)?;
+    let own = resp.headers.iter().map(|h| (h.name.to_vec(), h.value.to_vec()));
+    Some(own.chain(added.into_iter().map(|(n, v)| (n.to_vec(), v))).collect())
+}
+
+/// The server's `Content-Length` on a response without a body, where it describes the would-be
+/// body (HEAD, 304), since clients use it. `emptied`: it does not (the body was never asked
+/// for).
+fn keep_length<'a>(resp: &Response<'a, '_>, body: BodyKind, emptied: bool) -> Option<&'a [u8]> {
+    if emptied || body != BodyKind::None || resp.status == 204 || resp.status < 200 {
+        return None;
+    }
+    resp.headers.iter().find(|h| h.name.eq_ignore_ascii_case(b"content-length")).map(|h| h.value)
+}
+
+/// The header list the cache stores: what the client gets, with the length when it is known.
+fn stored_fields<'a>(shown: &'a Head<'_>) -> Vec<(&'a [u8], &'a [u8])> {
+    let mut out = Vec::with_capacity(shown.resp.headers.len());
+    head::end_to_end(&shown.resp, &shown.rules, false, |n, v| out.push((n, v)));
+    if let (BodyKind::Length(_), Some(h)) = (shown.body, shown.resp.headers.iter().find(|h| h.name.eq_ignore_ascii_case(b"content-length"))) {
+        out.push((b"content-length", h.value));
+    }
+    out
+}

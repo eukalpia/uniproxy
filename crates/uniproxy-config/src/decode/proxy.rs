@@ -1,0 +1,311 @@
+//! Настройки прокси маршрута: очереди, повторы, `use_server`, `redispatch`.
+
+use crate::error::{Diags, Pos};
+use crate::model::*;
+use crate::syntax::{Entry, Kind, Node};
+use crate::value;
+
+use super::backend::{decode_backend_tls, decode_backends};
+use super::cookie::decode_cookie;
+use super::health::{decode_health, default_http_health};
+use super::timeouts::{decode_http_timeouts, default_timeouts};
+use super::util::{bool_value, get, plain_or_text_balance, plain_typed, text, typed};
+
+pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry) -> Option<Action> {
+    let backends = decode_backends(d, &to.value);
+    let balance = match get(entries, "balance") {
+        Some(e) => plain_or_text_balance(d, &e.value),
+        None => Some(Balance::RoundRobin),
+    };
+    let health = match get(entries, "health") {
+        Some(e) => decode_health(d, &e.value, false),
+        None => Some(default_http_health()),
+    };
+    let timeouts = match get(entries, "timeouts") {
+        Some(e) => decode_http_timeouts(d, &e.value),
+        None => Some(default_timeouts()),
+    };
+    let backend_tls = match get(entries, "backend_tls") {
+        Some(e) => decode_backend_tls(d, &e.value),
+        None => Some(BackendTls::default()),
+    };
+    let cookie = match get(entries, "cookie") {
+        Some(e) => decode_cookie(d, &e.value).map(Some),
+        None => Some(None),
+    };
+    let retries = match get(entries, "retries") {
+        Some(e) => plain_typed(d, &e.value, "ожидалось целое число", value::parse_retries),
+        None => Some(3),
+    };
+    let retry_on = match get(entries, "retry_on") {
+        Some(e) => decode_retry_on(d, &e.value),
+        None => Some(RetryOn::default()),
+    };
+    let redispatch = match get(entries, "redispatch") {
+        Some(e) => decode_redispatch(d, &e.value),
+        None => Some(None),
+    };
+    let persist = match get(entries, "persist") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(false),
+    };
+    let use_server = match get(entries, "use_server") {
+        Some(e) => decode_use_server(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let force_persist = match get(entries, "force_persist") {
+        Some(e) => decode_conditions(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let ignore_persist = match get(entries, "ignore_persist") {
+        Some(e) => decode_conditions(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let allbackups = match get(entries, "allbackups") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(false),
+    };
+    let prefer_last_server = match get(entries, "prefer_last_server") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(false),
+    };
+    let fullconn = match get(entries, "fullconn") {
+        Some(e) => typed(d, &e.value, value::parse_max_connections).map(Some),
+        None => Some(None),
+    };
+    let pool_max_conn = match get(entries, "pool_max_conn") {
+        Some(e) => decode_pool_max_conn(d, &e.value),
+        None => Some(None),
+    };
+    let pool_purge_delay = match get(entries, "pool_purge_delay") {
+        Some(e) => typed(d, &e.value, value::parse_duration).map(Some),
+        None => Some(None),
+    };
+    let backends = backends?;
+    let (use_server, force_persist, ignore_persist) = (use_server?, force_persist?, ignore_persist?);
+    let (allbackups, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay) =
+        (allbackups?, prefer_last_server?, fullconn?, pool_max_conn?, pool_purge_delay?);
+    if !check_proxy_targets(d, &backends, fullconn, &use_server, to.value.pos) {
+        return None;
+    }
+    Some(Action::Proxy(Proxy {
+        backends,
+        allbackups,
+        prefer_last_server,
+        fullconn,
+        pool_max_conn,
+        pool_purge_delay,
+        use_server,
+        force_persist,
+        ignore_persist,
+        balance: balance?,
+        health: health?,
+        timeouts: timeouts?,
+        backend_tls: backend_tls?,
+        cookie: cookie?,
+        retries: retries?,
+        retry_on: retry_on?,
+        redispatch: redispatch?,
+        persist: persist?,
+    }))
+}
+
+/// Проверки бэкендов маршрута: `minconn` и имена серверов в `use_server`. Первая ошибка останавливает проверку.
+fn check_proxy_targets(d: &mut Diags, backends: &[Backend], fullconn: Option<u32>, use_server: &[UseServer], pos: Pos) -> bool {
+    check_minconn(d, backends, fullconn, pos) && check_server_names(d, backends, use_server, pos)
+}
+
+/// `use_server`: строки `имя`, `имя if <условие>`, `имя unless <условие>`.
+fn decode_use_server(d: &mut Diags, node: &Node) -> Option<Vec<UseServer>> {
+    let items: Vec<&Node> = match &node.kind {
+        Kind::Seq(items) => items.iter().collect(),
+        _ => vec![node],
+    };
+    let mut out = Vec::new();
+    let mut ok = true;
+    for item in items {
+        let t = text(d, item)?;
+        let mut parts = t.splitn(2, char::is_whitespace);
+        let server = parts.next().unwrap_or_default().to_string();
+        let rest = parts.next().map(str::trim).filter(|r| !r.is_empty());
+        if server.is_empty() {
+            d.err(item.pos, "use_server: не указан сервер", None);
+            ok = false;
+            continue;
+        }
+        let cond = match rest {
+            None => None,
+            Some(r) if r.starts_with("if ") || r.starts_with("unless ") => Some(r.to_string()),
+            Some(r) => {
+                d.err(item.pos, format!("use_server: после имени сервера ждали if или unless, а не \"{r}\""), None);
+                ok = false;
+                None
+            }
+        };
+        out.push(UseServer { server, cond });
+    }
+    ok.then_some(out)
+}
+
+/// `force_persist` / `ignore_persist`: каждая строка — `if <условие>` или `unless <условие>`.
+fn decode_conditions(d: &mut Diags, node: &Node) -> Option<Vec<String>> {
+    let items: Vec<&Node> = match &node.kind {
+        Kind::Seq(items) => items.iter().collect(),
+        _ => vec![node],
+    };
+    let mut out = Vec::new();
+    let mut ok = true;
+    for item in items {
+        let t = text(d, item)?.trim();
+        if t.starts_with("if ") || t.starts_with("unless ") {
+            out.push(t.to_string());
+        } else {
+            d.err(item.pos, format!("условие должно начинаться с if или unless: \"{t}\""), None);
+            ok = false;
+        }
+    }
+    ok.then_some(out)
+}
+
+/// `pool_max_conn`: `-1` — без лимита (`None`), `0` и больше — лимит.
+fn decode_pool_max_conn(d: &mut Diags, node: &Node) -> Option<Option<u32>> {
+    let t = text(d, node)?;
+    match t.parse::<i64>() {
+        Ok(-1) => Some(None),
+        Ok(n) if (0..=i64::from(u32::MAX)).contains(&n) => Some(Some(n as u32)),
+        _ => {
+            d.err(node.pos, format!("pool_max_conn: ожидалось -1 или целое число от 0, а не \"{t}\""), None);
+            None
+        }
+    }
+}
+
+/// `minconn` требует `max_connections` не меньше и `fullconn` у маршрута.
+fn check_minconn(d: &mut Diags, backends: &[Backend], fullconn: Option<u32>, pos: Pos) -> bool {
+    let mut ok = true;
+    for b in backends {
+        if let Some(min) = b.minconn {
+            match b.max_connections {
+                Some(max) if min <= max => {}
+                Some(max) => {
+                    d.err(pos, format!("minconn {min} больше max_connections {max}"), None);
+                    ok = false;
+                }
+                None => {
+                    d.err(pos, "minconn имеет смысл только с max_connections", None);
+                    ok = false;
+                }
+            }
+            if fullconn.is_none() {
+                d.err(pos, "minconn имеет смысл только с fullconn у маршрута", None);
+                ok = false;
+            }
+        }
+    }
+    ok
+}
+
+/// Backend names are unique in a route, and every `use_server` names one of them.
+fn check_server_names(d: &mut Diags, backends: &[Backend], use_server: &[UseServer], pos: Pos) -> bool {
+    let mut ok = true;
+    let mut seen: Vec<&str> = Vec::new();
+    for name in backends.iter().filter_map(|b| b.name.as_deref()) {
+        if seen.contains(&name) {
+            d.err(pos, format!("имя сервера \"{name}\" уже есть в этом маршруте"), None);
+            ok = false;
+        }
+        seen.push(name);
+    }
+    for u in use_server {
+        if !seen.contains(&u.server.as_str()) {
+            d.err(pos, format!("use_server: нет бэкенда с именем \"{}\"", u.server), Some("задайте name: у бэкенда в to".into()));
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// `retry_on`: список слов через пробел или YAML-список. `none` — без повторов вовсе.
+fn decode_retry_on(d: &mut Diags, node: &Node) -> Option<RetryOn> {
+    let mut words: Vec<String> = Vec::new();
+    match &node.kind {
+        Kind::Seq(items) => {
+            for item in items {
+                words.push(text(d, item)?.to_string());
+            }
+        }
+        _ => words.push(text(d, node)?.to_string()),
+    }
+    let tokens: Vec<String> = words.iter().flat_map(|w| w.split_whitespace().map(str::to_string)).collect();
+    if tokens.is_empty() {
+        d.err(node.pos, "retry-on пуст", None);
+        return None;
+    }
+    if tokens.iter().any(|t| t == "none") && tokens.len() > 1 {
+        d.err(node.pos, "none нельзя сочетать с другими значениями retry_on", None);
+        return None;
+    }
+    let mut r = RetryOn {
+        conn_failure: false,
+        empty_response: false,
+        junk_response: false,
+        response_timeout: false,
+        zero_rtt_rejected: false,
+        statuses: Vec::new(),
+    };
+    let mut ok = true;
+    for t in &tokens {
+        match t.as_str() {
+            "none" => {}
+            "conn-failure" => r.conn_failure = true,
+            "empty-response" => r.empty_response = true,
+            "junk-response" => r.junk_response = true,
+            "response-timeout" => r.response_timeout = true,
+            "0rtt-rejected" => r.zero_rtt_rejected = true,
+            "all-retryable-errors" => {
+                r.conn_failure = true;
+                r.empty_response = true;
+                r.junk_response = true;
+                r.response_timeout = true;
+                r.zero_rtt_rejected = true;
+            }
+            code => match code.parse::<u16>() {
+                Ok(c) if RETRY_STATUSES.contains(&c) => {
+                    if !r.statuses.contains(&c) {
+                        r.statuses.push(c);
+                    }
+                }
+                _ => {
+                    d.err(
+                        node.pos,
+                        format!("неизвестное значение retry_on \"{t}\""),
+                        Some("допустимо: none, conn-failure, empty-response, junk-response, response-timeout, 0rtt-rejected, all-retryable-errors или код 401, 403, 404, 408, 425, 429, 500, 501, 502, 503, 504".into()),
+                    );
+                    ok = false;
+                }
+            },
+        }
+    }
+    ok.then_some(r)
+}
+
+/// Коды статуса, на которых HAProxy повторяет (`retry-on <код>`).
+const RETRY_STATUSES: &[u16] = &[401, 403, 404, 408, 425, 429, 500, 501, 502, 503, 504];
+
+/// `redispatch: true | false | <целое>`. `true` — на последнем повторе (-1), целое — интервал,
+/// `0` и `false` — выключено.
+fn decode_redispatch(d: &mut Diags, node: &Node) -> Option<Option<i32>> {
+    let t = text(d, node)?;
+    match t {
+        "true" => Some(Some(-1)),
+        "false" => Some(None),
+        _ => match t.parse::<i32>() {
+            Ok(0) => Some(None),
+            Ok(n) => Some(Some(n)),
+            Err(_) => {
+                d.err(node.pos, format!("redispatch: ожидалось true, false или целое число, не \"{t}\""), None);
+                None
+            }
+        },
+    }
+}

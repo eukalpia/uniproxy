@@ -1,0 +1,39 @@
+//! Схема проверки здоровья бэкенда.
+
+use serde_json::{Value, json};
+
+pub(super) fn health_schema() -> Value {
+    json!({
+        "description": "off или блок. По умолчанию включено: every 5s, timeout 2s, rise 2, fall 3.",
+        "anyOf": [
+            { "enum": ["off"] },
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "path": { "type": "string", "pattern": "^/" },
+                    "every": { "$ref": "#/$defs/duration" },
+                    "timeout": { "$ref": "#/$defs/duration" },
+                    "rise": { "type": "integer", "minimum": 1 },
+                    "fall": { "type": "integer", "minimum": 1 },
+                    "fastinter": { "$ref": "#/$defs/duration", "description": "Интервал, пока переход состояния не случился. По умолчанию как every." },
+                    "downinter": { "$ref": "#/$defs/duration", "description": "Интервал, пока сервер DOWN. По умолчанию как every." },
+                    "init_state": { "enum": ["up", "down", "fully-up", "fully-down"], "description": "Состояние до первой проверки. По умолчанию fully-up." },
+                    "log_checks": { "type": "boolean", "description": "Писать сбои и восстановления проверок в лог (option log-health-checks)." },
+                    "agent": { "type": "object", "additionalProperties": false, "required": ["port"], "properties": { "port": { "type": "integer", "minimum": 1, "maximum": 65535 }, "inter": { "$ref": "#/$defs/duration", "description": "По умолчанию 2s." }, "send": { "type": "string" } } },
+                    "sni": { "type": "string", "description": "SNI и имя сертификата для проверки по TLS (check_sni)." },
+                    "observe": { "enum": ["layer4", "layer7"], "description": "Пассивная проверка по трафику (observe)." },
+                    "error_limit": { "type": "integer", "minimum": 1, "description": "Ошибок подряд до действия on_error. По умолчанию 10." },
+                    "on_error": { "enum": ["fastinter", "fail-check", "sudden-death", "mark-down"], "description": "Действие при пороге ошибок. По умолчанию fail-check." },
+                    "type": { "enum": ["tcp", "http", "redis", "smtp"], "description": "Вид проверки. По умолчанию http." },
+                    "expect": { "type": "array", "items": { "type": "object", "minProperties": 1, "maxProperties": 1 }, "description": "Правила: status, rstatus, string, rstring, header; ключ с \"!\" инвертирует." },
+                    "disable_on_404": { "type": "boolean", "description": "404 переводит сервер в drain, а не в DOWN." },
+                    "method": { "type": "string", "pattern": "^[A-Z]+$", "description": "HTTP-метод проверки. По умолчанию GET." },
+                    "host": { "type": "string", "description": "Заголовок Host проверки." },
+                    "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Дополнительные заголовки запроса проверки." },
+                    "tcp": { "type": "array", "minItems": 1, "items": { "type": "object", "minProperties": 1, "maxProperties": 1 }, "description": "Шаги tcp-check: send, send_binary, expect." }
+                }
+            }
+        ]
+    })
+}

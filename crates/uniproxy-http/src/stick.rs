@@ -103,14 +103,14 @@ fn store_item(item: &str) -> Result<(DataType, Option<u32>, Option<u32>), String
 type Slot = Option<(Arc<StickTable>, TrackGuard)>;
 
 /// The entries one request tracks (`sc0`..`sc2`).
-pub(crate) struct StickState<'a> {
-    pub tables: &'a Tables,
+pub(crate) struct StickState {
+    tables: Arc<Tables>,
     pub now_ms: u64,
     slots: RefCell<[Slot; 3]>,
 }
 
-impl<'a> StickState<'a> {
-    pub(crate) fn new(tables: &'a Tables, now_ms: u64) -> Self {
+impl StickState {
+    pub(crate) fn new(tables: Arc<Tables>, now_ms: u64) -> Self {
         StickState { tables, now_ms, slots: RefCell::new([None, None, None]) }
     }
 

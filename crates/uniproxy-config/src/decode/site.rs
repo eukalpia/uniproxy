@@ -1,0 +1,282 @@
+//! Сайты: блок `sites`, хосты и поля сайта.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use crate::error::{Diags, Pos, first_at};
+use crate::model::*;
+use crate::syntax::{Entry, Node};
+use crate::value::{self, ValueError};
+
+use super::cache::decode_cache;
+use super::captures::{decode_captures, decode_unique_id};
+use super::compress::decode_compress;
+use super::errors_pages::decode_error_entries;
+use super::options::decode_site_options;
+use super::proxy::decode_proxy;
+use super::route::decode_routes;
+use super::rules::{decode_acls, decode_header_rules, decode_rule_list};
+use super::tls::{decode_client_auth, decode_tls};
+use super::util::{block, fields, get, text, typed, valid_ident};
+
+const SITE_KEYS: &[&str] = &[
+    "to", "balance", "health", "timeouts", "backend_tls", "routes", "tls", "rate_limit", "http", "response_headers", "acls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay",
+    "http_request", "http_response", "http_after_response", "compress", "cache", "client_auth", "errorfiles", "errors",
+    "unique_id", "captures", "options",
+];
+
+const WILDCARD_HINT: &str = "например \"*.example.com\"";
+const HOST_HINT: &str = "допустимы буквы, цифры, дефис и точки; шаблон: \"*.example.com\"";
+
+/// Приводит имя хоста к нижнему регистру и проверяет шаблон.
+fn normalize_host(raw: &str) -> Result<String, ValueError> {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains('*') {
+        let rest = lower.strip_prefix("*.").unwrap_or("");
+        if lower.starts_with("*.") && !rest.contains('*') && value::is_host_name(rest) {
+            return Ok(lower);
+        }
+        return Err(ValueError {
+            message: "\"*\" допустим только в начале имени хоста".into(),
+            hint: Some(WILDCARD_HINT.into()),
+        });
+    }
+    if value::is_host_name(&lower) {
+        Ok(lower)
+    } else {
+        Err(ValueError {
+            message: format!("неверное имя хоста \"{raw}\""),
+            hint: Some(HOST_HINT.into()),
+        })
+    }
+}
+
+pub(super) fn decode_sites(d: &mut Diags, node: &Node) -> Vec<Site> {
+    let Some(entries) = block(d, node) else {
+        return Vec::new();
+    };
+    let mut seen: HashMap<String, Pos> = HashMap::new();
+    let mut sites = Vec::new();
+    for entry in entries {
+        let host = match normalize_host(&entry.key) {
+            Ok(h) => h,
+            Err(e) => {
+                d.err(entry.key_pos, e.message, e.hint);
+                continue;
+            }
+        };
+        if let Some(first) = seen.get(&host) {
+            d.err(
+                entry.key_pos,
+                format!("сайт \"{host}\" уже объявлен"),
+                Some(first_at(*first)),
+            );
+            continue;
+        }
+        seen.insert(host.clone(), entry.key_pos);
+        if let Some(site) = decode_site(d, host, entry.key_pos, &entry.value) {
+            sites.push(site);
+        }
+    }
+    sites
+}
+
+/// `timeouts: { tarpit }` of a site with `routes`: the only timeout a site has of its own.
+fn decode_site_timeouts(d: &mut Diags, node: &Node) -> Option<Duration> {
+    let entries = fields(d, node, &["tarpit"])?;
+    match get(entries, "tarpit") {
+        Some(e) => typed(d, &e.value, value::parse_duration),
+        None => Some(Timeouts::DEFAULT_TARPIT),
+    }
+}
+
+fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option<Site> {
+    let entries = fields(d, node, SITE_KEYS)?;
+    let to = get(entries, "to");
+    let routes_entry = get(entries, "routes");
+    check_site_targets(d, key_pos, entries, to, routes_entry);
+
+    let tls = match get(entries, "tls") {
+        Some(e) => decode_tls(d, &e.value),
+        None => Some(TlsMode::Auto),
+    };
+    let rate_limit = match get(entries, "rate_limit") {
+        Some(e) => typed(d, &e.value, value::parse_rate).map(Some),
+        None => Some(None),
+    };
+    let http = match get(entries, "http") {
+        Some(e) => typed(d, &e.value, value::parse_http_mode),
+        None => Some(HttpMode::Redirect),
+    };
+    let site_response = match get(entries, "response_headers") {
+        Some(e) => decode_header_rules(d, &e.value),
+        None => Some(HeaderRules::default()),
+    };
+    let acls = match get(entries, "acls") {
+        Some(e) => decode_acls(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let site_req = match get(entries, "http_request") {
+        Some(e) => decode_rule_list(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let site_resp = match get(entries, "http_response") {
+        Some(e) => decode_rule_list(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let site_after = match get(entries, "http_after_response") {
+        Some(e) => decode_rule_list(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let routes = decode_site_routes(d, entries, to, routes_entry);
+    let compress = match get(entries, "compress") {
+        Some(e) => decode_compress(d, &e.value),
+        None => Some(None),
+    };
+    let cache = match get(entries, "cache") {
+        Some(e) => decode_cache(d, &e.value).map(Some),
+        None => Some(None),
+    };
+    let client_auth = match get(entries, "client_auth") {
+        Some(e) => decode_client_auth(d, &e.value).map(Some),
+        None => Some(None),
+    };
+    let errorfiles = decode_errorfiles(d, entries);
+    let errors = match get(entries, "errors") {
+        Some(e) => decode_error_entries(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let unique_id = match get(entries, "unique_id") {
+        Some(e) => decode_unique_id(d, &e.value).map(Some),
+        None => Some(None),
+    };
+    let captures = match get(entries, "captures") {
+        Some(e) => decode_captures(d, &e.value),
+        None => Some(Captures::default()),
+    };
+    let options = match get(entries, "options") {
+        Some(e) => decode_site_options(d, &e.value),
+        None => Some(SiteOptions::default()),
+    };
+    let site_tarpit = decode_site_tarpit(d, entries, to, routes_entry, &routes);
+    Some(Site {
+        tarpit: site_tarpit,
+        errorfiles: errorfiles?,
+        errors: errors?,
+        unique_id: unique_id?,
+        captures: captures?,
+        options: options?,
+        compress: compress?,
+        cache: cache?,
+        client_auth: client_auth?,
+        host,
+        tls: tls?,
+        rate_limit: rate_limit?,
+        routes: routes?,
+        http: http?,
+        response_headers: site_response?,
+        acls: acls?,
+        http_request: site_req?,
+        http_response: site_resp?,
+        http_after_response: site_after?,
+    })
+}
+
+/// Сайт задаёт либо `to` (один маршрут), либо `routes`, но не оба сразу; пустой сайт — ошибка.
+/// С `routes` ключи, которые живут в маршруте, на уровне сайта запрещены.
+fn check_site_targets(
+    d: &mut Diags,
+    key_pos: Pos,
+    entries: &[Entry],
+    to: Option<&Entry>,
+    routes_entry: Option<&Entry>,
+) {
+    match (to, routes_entry) {
+        (Some(_), Some(_)) => {
+            d.err(key_pos, "to и routes нельзя использовать вместе", None);
+        }
+        (None, None) => {
+            d.err(key_pos, "сайт должен содержать to или routes", None);
+        }
+        _ => {}
+    }
+    if routes_entry.is_some() {
+        for key in ["balance", "health", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay"] {
+            if let Some(e) = get(entries, key) {
+                d.err(e.key_pos, format!("ключ \"{key}\" задаётся в маршруте, когда у сайта есть routes"), None);
+            }
+        }
+    }
+}
+
+/// Маршруты сайта: `to` даёт один маршрут на все пути, `routes` — список.
+fn decode_site_routes(
+    d: &mut Diags,
+    entries: &[Entry],
+    to: Option<&Entry>,
+    routes_entry: Option<&Entry>,
+) -> Option<Vec<Route>> {
+    match (to, routes_entry) {
+        // Shorthand: `to` (with `balance`, `health`, `timeouts`) is one route for every path.
+        (Some(t), None) => decode_proxy(d, entries, t).map(|action| {
+            vec![Route {
+                matcher: Matcher {
+                    path: PathMatch::Prefix(String::new()),
+                    methods: Vec::new(),
+                    headers: Vec::new(),
+                    query: Vec::new(),
+                },
+                action,
+                headers: HeaderRules::default(),
+                response_headers: HeaderRules::default(),
+                http_request: Vec::new(),
+                http_response: Vec::new(),
+                http_after_response: Vec::new(),
+            }]
+        }),
+        (None, Some(r)) => decode_routes(d, &r.value),
+        _ => None,
+    }
+}
+
+/// `errorfiles`: имя секции `http_errors` или ничего.
+fn decode_errorfiles(d: &mut Diags, entries: &[Entry]) -> Option<Option<String>> {
+    match get(entries, "errorfiles") {
+        Some(e) => match text(d, &e.value) {
+            Some(t) if valid_ident(t) => Some(Some(t.to_string())),
+            Some(t) => {
+                d.err(e.value.pos, format!("неверное имя секции \"{t}\""), None);
+                None
+            }
+            None => None,
+        },
+        None => Some(None),
+    }
+}
+
+/// Таймаут `tarpit` сайта. При `to` — значение маршрута, который и так использует правила;
+/// при `routes` — блок `timeouts` сайта (только tarpit).
+fn decode_site_tarpit(
+    d: &mut Diags,
+    entries: &[Entry],
+    to: Option<&Entry>,
+    routes_entry: Option<&Entry>,
+    routes: &Option<Vec<Route>>,
+) -> Duration {
+    // `timeouts.tarpit` of the site's own rules. Shorthand (`to`): the one route's value, which
+    // the route's rules use too. With `routes`: the site's `timeouts` block (tarpit only).
+    match (to, routes_entry) {
+        (Some(_), _) => routes
+            .as_ref()
+            .and_then(|r| r.first())
+            .and_then(|r| match &r.action {
+                Action::Proxy(p) => Some(p.timeouts.tarpit),
+                _ => None,
+            })
+            .unwrap_or(Timeouts::DEFAULT_TARPIT),
+        _ => match get(entries, "timeouts") {
+            Some(e) => decode_site_timeouts(d, &e.value).unwrap_or(Timeouts::DEFAULT_TARPIT),
+            None => Timeouts::DEFAULT_TARPIT,
+        },
+    }
+}

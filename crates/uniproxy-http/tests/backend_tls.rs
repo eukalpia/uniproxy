@@ -104,6 +104,30 @@ fn unverifiable_backends_are_refused_by_default() {
     });
 }
 
+/// Two sites, one server address. The connection the careless site opened without checking the
+/// certificate waits in the pool: the strict site must not send its request there.
+#[test]
+fn a_kept_unverified_connection_never_serves_a_route_that_verifies() {
+    rt::block_on(async {
+        let (b, _) = tls_backend("backend.internal");
+        let p = proxy(
+            &format!(
+                "sites:\n  a.test:\n    to: \"https://{b}\"\n    backend_tls: {{ verify: false, sni: backend.internal }}\n    health: off\n  \
+                 strict.test:\n    to: \"https://{b}\"\n    health: off\n"
+            ),
+            HttpOptions::default(),
+        );
+        let (careless, strict, again) = client(move || {
+            let strict = || one(p, b"GET / HTTP/1.1\r\nHost: strict.test\r\n\r\n").unwrap();
+            (get(p), strict(), get(p))
+        })
+        .await;
+        assert_eq!(careless.status, 200);
+        assert_eq!(strict.status, 503, "the certificate is not trusted, whoever connected first");
+        assert_eq!(again.status, 200);
+    });
+}
+
 #[test]
 fn plain_http_scheme_and_tls_flag_parse() {
     let c = uniproxy_config::from_yaml(

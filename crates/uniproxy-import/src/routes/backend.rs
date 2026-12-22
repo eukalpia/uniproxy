@@ -1,0 +1,77 @@
+//! Бэкенд: список серверов и TLS к серверам.
+
+use crate::interp::{Ctx, Proxy, Server};
+use std::time::Duration;
+use uniproxy_config::model::Backend;
+
+/// `verify`, `ca-file` and `sni` of the TLS servers: UniProxy has one setting per route.
+pub(super) fn backend_tls_of(
+    servers: &[&Server],
+    cx: &mut Ctx<'_>,
+) -> Option<uniproxy_config::model::BackendTls> {
+    let tls: Vec<&&Server> = servers
+        .iter()
+        .filter(|s| s.params.ssl == Some(true))
+        .collect();
+    let mut out = uniproxy_config::model::BackendTls::default();
+    let Some(first) = tls.first() else {
+        return Some(out);
+    };
+    for s in &tls[1..] {
+        if s.params.verify != first.params.verify
+            || s.params.ca_file != first.params.ca_file
+            || s.params.sni != first.params.sni
+        {
+            cx.diags.error(
+                s.line,
+                "verify/ca-file/sni различаются у серверов бэкенда: UniProxy задаёт их на маршрут",
+            );
+            return None;
+        }
+    }
+    // HAProxy's default is verify required only with ssl-server-verify required (the global
+    // default), which is what we do too.
+    out.verify = first.params.verify.unwrap_or(true);
+    out.ca = first.params.ca_file.as_ref().map(std::path::PathBuf::from);
+    out.sni = first.params.sni.clone();
+    if !out.verify {
+        cx.diags.warn(
+            first.line,
+            "verify none: сертификаты бэкендов не проверяются — только для тестовых стендов",
+        );
+        out.ca = None;
+    }
+    Some(out)
+}
+
+pub(super) fn enabled_servers(back: &Proxy) -> Vec<&Server> {
+    back.servers
+        .iter()
+        .filter(|s| s.params.disabled != Some(true))
+        .collect()
+}
+
+pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<Backend>> {
+    let mut out: Vec<Backend> = Vec::new();
+    for s in servers {
+        let addr = s.addr.clone()?;
+        let weight = s.params.weight.unwrap_or(1);
+        if !(1..=256).contains(&weight) {
+            cx.diags.error(s.line, format!("weight сервера \"{}\" = {weight} вне диапазона 1..256: для выключенного сервера используйте disabled", s.name));
+            return None;
+        }
+        if out.iter().any(|b| b.addr == addr) {
+            cx.diags.error(s.line, format!("адрес сервера \"{}\" повторяет другой сервер бэкенда: UniProxy требует разные адреса", s.name));
+            return None;
+        }
+        out.push(Backend {
+            weight: weight as u16,
+            backup: s.params.backup.unwrap_or(false),
+            max_connections: s.params.maxconn,
+            tls: s.params.ssl.unwrap_or(false),
+            slowstart: s.params.slowstart.map(Duration::from_millis),
+            ..Backend::new(addr)
+        });
+    }
+    Some(out)
+}

@@ -32,7 +32,8 @@ fn trim(mut s: &[u8]) -> &[u8] {
 /// Headers the proxy sets itself; incoming copies are dropped so clients cannot spoof them.
 const OWN: [&[u8]; 3] = [b"x-forwarded-for", b"x-forwarded-proto", b"x-forwarded-host"];
 
-fn method_bytes<'b>(m: &Method<'b>) -> &'b [u8] {
+/// The method as it is written in a request line.
+pub fn method_bytes<'b>(m: &Method<'b>) -> &'b [u8] {
     match m {
         Method::Get => b"GET",
         Method::Head => b"HEAD",
@@ -44,6 +45,22 @@ fn method_bytes<'b>(m: &Method<'b>) -> &'b [u8] {
         Method::Trace => b"TRACE",
         Method::Patch => b"PATCH",
         Method::Other(t) => t,
+    }
+}
+
+/// The method written as `m`.
+pub fn method_from(m: &[u8]) -> Method<'_> {
+    match m {
+        b"GET" => Method::Get,
+        b"HEAD" => Method::Head,
+        b"POST" => Method::Post,
+        b"PUT" => Method::Put,
+        b"DELETE" => Method::Delete,
+        b"CONNECT" => Method::Connect,
+        b"OPTIONS" => Method::Options,
+        b"TRACE" => Method::Trace,
+        b"PATCH" => Method::Patch,
+        other => Method::Other(other),
     }
 }
 
@@ -111,68 +128,64 @@ pub fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut Vec<u8>
     buf.extend_from_slice(b"\r\n");
 }
 
-/// Adds one header line to a serialized request head (before its final blank line).
-pub fn append_header(head: &mut Vec<u8>, name: &[u8], value: &[u8]) {
-    if head.ends_with(b"\r\n\r\n") {
-        head.truncate(head.len() - 2);
-        header(head, name, value);
-        head.extend_from_slice(b"\r\n");
-    }
+/// Adds one header line to a serialized request, whose head may be followed by a body.
+pub fn insert_header(request: &mut Vec<u8>, name: &[u8], value: &[u8]) {
+    let Some(end) = memchr::memmem::find(request, b"\r\n\r\n") else { return };
+    let mut line = Vec::with_capacity(name.len() + value.len() + 4);
+    header(&mut line, name, value);
+    request.splice(end + 2..end + 2, line);
 }
 
-/// Serializes a response head for the client.
-///
-/// `body` is the framing we will use towards the client; `close` adds
-/// `Connection: close`; `upgrade` keeps the `Upgrade` header (101 responses);
-/// `keep_length` is the server's `Content-Length` to keep on a bodiless response
-/// (HEAD, 304), where it describes the representation rather than this message.
-pub fn response_head(
-    resp: &Response<'_, '_>,
-    body: BodyKind,
-    close: bool,
+/// The end-to-end fields of a response, as the client gets them: without hop-by-hop fields and
+/// `Content-Length` (each protocol frames the body itself) and without the fields that `rules`
+/// (the site's, then the route's) remove or replace; the rules' own fields come last, and a
+/// later rule wins. `upgrade` keeps the `Upgrade` field of a 101.
+pub fn end_to_end<'a>(
+    resp: &Response<'a, 'a>,
+    rules: &[&'a uniproxy_config::model::HeaderRules],
     upgrade: bool,
-    keep_length: Option<Vec<u8>>,
-    rules: &[&uniproxy_config::model::HeaderRules],
-    buf: &mut Vec<u8>,
+    mut field: impl FnMut(&'a [u8], &'a [u8]),
 ) {
-    buf.extend_from_slice(b"HTTP/1.1 ");
-    push_u16(buf, resp.status);
-    buf.push(b' ');
-    buf.extend_from_slice(resp.reason);
-    buf.extend_from_slice(b"\r\n");
+    let replaced = |name: &[u8]| {
+        rules.iter().any(|r| {
+            r.remove.iter().any(|n| name.eq_ignore_ascii_case(n.as_bytes()))
+                || r.set.iter().any(|(n, _)| name.eq_ignore_ascii_case(n.as_bytes()))
+        })
+    };
     for h in resp.headers {
-        let name = h.name;
-        let keep_upgrade = upgrade && name.eq_ignore_ascii_case(b"upgrade");
-        if name.eq_ignore_ascii_case(b"content-length")
-            || (!keep_upgrade && (is_hop_by_hop(name) || listed_in_connection(resp.headers, name)))
-            || rules.iter().any(|r| {
-                r.remove.iter().any(|n| name.eq_ignore_ascii_case(n.as_bytes()))
-                    || r.set.iter().any(|(n, _)| name.eq_ignore_ascii_case(n.as_bytes()))
-            })
-        {
-            continue;
+        let hop = is_hop_by_hop(h.name) || listed_in_connection(resp.headers, h.name);
+        let kept = !hop || (upgrade && h.name.eq_ignore_ascii_case(b"upgrade"));
+        if kept && !h.name.eq_ignore_ascii_case(b"content-length") && !replaced(h.name) {
+            field(h.name, h.value);
         }
-        header(buf, name, h.value);
     }
-    // Site rules first, then route rules: a later `set` of the same name wins.
     for (i, r) in rules.iter().enumerate() {
         for (n, v) in &r.set {
             let overridden = rules[i + 1..].iter().any(|later| {
-                later.set.iter().any(|(m, _)| m.eq_ignore_ascii_case(n))
-                    || later.remove.iter().any(|m| m.eq_ignore_ascii_case(n))
+                later.set.iter().any(|(m, _)| m.eq_ignore_ascii_case(n)) || later.remove.iter().any(|m| m.eq_ignore_ascii_case(n))
             });
             if !overridden {
-                header(buf, n.as_bytes(), v.as_bytes());
+                field(n.as_bytes(), v.as_bytes());
             }
         }
     }
-    framing(buf, body);
-    if let Some(len) = keep_length {
-        header(buf, b"content-length", &len);
+}
+
+/// Serializes a response head for an HTTP/1.1 client.
+pub(crate) fn response_head(h: &crate::exchange::Head<'_>, buf: &mut Vec<u8>) {
+    buf.extend_from_slice(b"HTTP/1.1 ");
+    push_u64(buf, u64::from(h.resp.status));
+    buf.push(b' ');
+    buf.extend_from_slice(h.resp.reason);
+    buf.extend_from_slice(b"\r\n");
+    end_to_end(&h.resp, &h.rules, h.upgrade, |n, v| header(buf, n, v));
+    framing(buf, h.body);
+    if let Some(len) = h.keep_length {
+        header(buf, b"content-length", len);
     }
-    if upgrade {
+    if h.upgrade {
         buf.extend_from_slice(b"connection: upgrade\r\n");
-    } else if close {
+    } else if h.close {
         buf.extend_from_slice(b"connection: close\r\n");
     }
     buf.extend_from_slice(b"\r\n");
@@ -211,10 +224,6 @@ fn push_u64(buf: &mut Vec<u8>, mut n: u64) {
     buf.extend_from_slice(&tmp[i..]);
 }
 
-fn push_u16(buf: &mut Vec<u8>, n: u16) {
-    push_u64(buf, u64::from(n));
-}
-
 fn fmt_ip(ip: IpAddr, out: &mut [u8; 45]) -> &[u8] {
     use std::io::Write;
     let mut cur = std::io::Cursor::new(&mut out[..]);
@@ -229,7 +238,7 @@ pub fn own_response(status: u16, extra: &[(&str, &str)], close: bool) -> Vec<u8>
     let body = format!("{status} {reason}\n");
     let mut v = Vec::with_capacity(160 + body.len());
     v.extend_from_slice(b"HTTP/1.1 ");
-    push_u16(&mut v, status);
+    push_u64(&mut v, u64::from(status));
     v.push(b' ');
     v.extend_from_slice(reason.as_bytes());
     v.extend_from_slice(b"\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: ");

@@ -1,0 +1,111 @@
+//! ACL tests and ACLs: the OR of their declarations, and the three-valued result.
+
+use std::sync::Arc;
+
+use super::expr::Expr;
+
+use crate::conv::Scratch;
+use crate::ctx::Ctx;
+use crate::fetch::Volatility;
+use crate::pattern::PatternSet;
+
+// ---------------------------------------------------------------------------------------------
+// ACLs.
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone)]
+pub(super) enum TestBody {
+    Const(bool),
+    Match { expr: Expr, set: Arc<PatternSet> },
+}
+
+/// One test of an ACL: an expression and the pattern list it is matched against.
+#[derive(Clone)]
+pub(super) struct Test {
+    pub(super) body: TestBody,
+}
+
+impl Test {
+    #[inline]
+    fn eval(&self, ctx: &dyn Ctx, scratch: &mut Scratch) -> bool {
+        match &self.body {
+            TestBody::Const(b) => *b,
+            TestBody::Match { expr, set } => expr.eval_any(ctx, scratch, &mut |s| set.matches(s)),
+        }
+    }
+
+    /// Three-valued form of [`Test::eval`] (acl.c `acl_exec_cond`, `ACL_TEST_MISS`): a match is
+    /// a pass; a non-match, or a missing sample, of data that may still change is a miss.
+    fn eval_tri(&self, ctx: &dyn Ctx, scratch: &mut Scratch) -> Tri {
+        match &self.body {
+            TestBody::Const(b) => Tri::from(*b),
+            TestBody::Match { expr, set } => {
+                if expr.volatility() == Volatility::Stable {
+                    return Tri::from(expr.eval_any(ctx, scratch, &mut |s| set.matches(s)));
+                }
+                let (sample, changing) = expr.eval_with_change(ctx, scratch);
+                let matched = sample.is_some_and(|s| set.matches(s));
+                if matched {
+                    Tri::Pass
+                } else if changing {
+                    Tri::Miss
+                } else {
+                    Tri::Fail
+                }
+            }
+        }
+    }
+}
+
+/// A named or anonymous ACL: the OR of its declarations.
+#[derive(Clone, Default)]
+pub struct Acl {
+    pub(super) tests: Vec<Test>,
+}
+
+impl Acl {
+    #[inline]
+    pub fn eval(&self, ctx: &dyn Ctx, scratch: &mut Scratch) -> bool {
+        self.tests.iter().any(|t| t.eval(ctx, scratch))
+    }
+
+    /// Three-valued OR of the declarations: a pass wins, then a miss.
+    pub(super) fn eval_tri(&self, ctx: &dyn Ctx, scratch: &mut Scratch) -> Tri {
+        let mut any_miss = false;
+        for t in &self.tests {
+            match t.eval_tri(ctx, scratch) {
+                Tri::Pass => return Tri::Pass,
+                Tri::Miss => any_miss = true,
+                Tri::Fail => {}
+            }
+        }
+        if any_miss { Tri::Miss } else { Tri::Fail }
+    }
+}
+
+/// The result of a condition while its data may still change: `Miss` means "not decided yet"
+/// (HAProxy `ACL_TEST_MISS`), and the caller waits for more data or the final call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tri {
+    Pass,
+    Fail,
+    Miss,
+}
+
+/// Negation. A miss stays a miss.
+impl std::ops::Not for Tri {
+    type Output = Tri;
+    fn not(self) -> Tri {
+        match self {
+            Tri::Pass => Tri::Fail,
+            Tri::Fail => Tri::Pass,
+            Tri::Miss => Tri::Miss,
+        }
+    }
+}
+
+impl From<bool> for Tri {
+    fn from(b: bool) -> Tri {
+        if b { Tri::Pass } else { Tri::Fail }
+    }
+}

@@ -1,0 +1,197 @@
+//! Бэкенды: адреса, веса, TLS к бэкенду.
+
+use std::path::PathBuf;
+
+use crate::error::{Diags, Pos, first_at};
+use crate::model::*;
+use crate::syntax::{Kind, Node};
+use crate::value;
+
+use super::cookie::server_cookie;
+use super::util::{bool_value, fields, get, null_error, plain_typed, report, required, text, typed};
+
+const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "slowstart", "cookie", "name", "minconn"];
+
+const BACKEND_TLS_KEYS: &[&str] = &["verify", "ca", "sni"];
+
+/// `backend_tls: { verify, ca, sni }`.
+pub(super) fn decode_backend_tls(d: &mut Diags, node: &Node) -> Option<BackendTls> {
+    let entries = fields(d, node, BACKEND_TLS_KEYS)?;
+    let mut t = BackendTls::default();
+    let mut ok = true;
+    if let Some(e) = get(entries, "verify") {
+        match bool_value(d, &e.value) {
+            Some(v) => t.verify = v,
+            None => ok = false,
+        }
+    }
+    if let Some(e) = get(entries, "ca") {
+        match text(d, &e.value) {
+            Some(p) if p.starts_with('/') || p.starts_with('.') || !p.is_empty() => t.ca = Some(PathBuf::from(p)),
+            _ => ok = false,
+        }
+    }
+    if let Some(e) = get(entries, "sni") {
+        match text(d, &e.value) {
+            Some(n) if !n.is_empty() && n.len() <= 253 && n.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')) => {
+                t.sni = Some(n.to_ascii_lowercase());
+            }
+            Some(n) => {
+                d.err(e.value.pos, format!("неверное имя SNI \"{n}\""), None);
+                ok = false;
+            }
+            None => ok = false,
+        }
+    }
+    if !t.verify && t.ca.is_some() {
+        d.err(node.pos, "ca не имеет смысла при verify: false", None);
+        ok = false;
+    }
+    ok.then_some(t)
+}
+
+/// `to`: список, один адрес или один блок.
+pub(super) fn decode_backends(d: &mut Diags, node: &Node) -> Option<Vec<Backend>> {
+    let items: Vec<&Node> = match &node.kind {
+        Kind::Seq(items) => {
+            if items.is_empty() {
+                d.err(node.pos, "список to пуст", None);
+                return None;
+            }
+            items.iter().collect()
+        }
+        Kind::Scalar { .. } | Kind::Map(_) => vec![node],
+        Kind::Null => {
+            null_error(d, node);
+            return None;
+        }
+        Kind::Invalid => return None,
+    };
+    let mut out: Vec<(Backend, Pos)> = Vec::new();
+    for item in items {
+        let Some((backend, raw)) = decode_backend(d, item) else {
+            continue;
+        };
+        if let Some((_, first)) = out.iter().find(|(b, _)| b.addr == backend.addr) {
+            d.err(
+                item.pos,
+                format!("адрес \"{raw}\" уже есть в списке to"),
+                Some(first_at(*first)),
+            );
+            continue;
+        }
+        out.push((backend, item.pos));
+    }
+    Some(out.into_iter().map(|(b, _)| b).collect())
+}
+
+/// Один бэкенд. Возвращает сам бэкенд и исходный текст адреса для сообщений.
+fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
+    match &node.kind {
+        Kind::Scalar { text, .. } => {
+            let (tls, rest) = backend_scheme(text);
+            let addr = backend_addr(d, node, &rest)?;
+            Some((
+                Backend { tls, ..Backend::new(addr) },
+                text.clone(),
+            ))
+        }
+        Kind::Map(_) => {
+            let entries = fields(d, node, BACKEND_KEYS)?;
+            let mut scheme_tls = false;
+            let addr_found = required(d, entries, node.pos, "addr").and_then(|n| {
+                let t = text(d, n)?;
+                let (tls, rest) = backend_scheme(t);
+                scheme_tls = tls;
+                backend_addr(d, n, &rest).map(|a| (a, t.to_string()))
+            });
+            let tls = match get(entries, "tls") {
+                Some(e) => bool_value(d, &e.value).map(|v| v || scheme_tls),
+                None => Some(scheme_tls),
+            };
+            let slowstart = match get(entries, "slowstart") {
+                Some(e) => typed(d, &e.value, value::parse_duration).map(Some),
+                None => Some(None),
+            };
+            let (addr, addr_text) = match addr_found {
+                Some((a, raw)) => (Some(a), raw),
+                None => (None, String::new()),
+            };
+            let weight = match get(entries, "weight") {
+                Some(e) => plain_typed(d, &e.value, "ожидалось целое число", value::parse_weight),
+                None => Some(1),
+            };
+            let backup = match get(entries, "backup") {
+                Some(e) => bool_value(d, &e.value),
+                None => Some(false),
+            };
+            let max_connections = match get(entries, "max_connections") {
+                Some(e) => typed(d, &e.value, value::parse_max_connections).map(Some),
+                None => Some(None),
+            };
+            let cookie = match get(entries, "cookie") {
+                Some(e) => server_cookie(d, &e.value).map(Some),
+                None => Some(None),
+            };
+            let minconn = match get(entries, "minconn") {
+                Some(e) => typed(d, &e.value, value::parse_max_connections).map(Some),
+                None => Some(None),
+            };
+            let name_of = match get(entries, "name") {
+                Some(e) => server_cookie(d, &e.value).map(Some),
+                None => Some(None),
+            };
+            Some((
+                Backend {
+                    addr: addr?,
+                    weight: weight?,
+                    backup: backup?,
+                    max_connections: max_connections?,
+                    tls: tls?,
+                    slowstart: slowstart?,
+                    cookie: cookie?,
+                    name: name_of?,
+                    minconn: minconn?,
+                },
+                addr_text,
+            ))
+        }
+        Kind::Seq(_) => {
+            d.err(
+                node.pos,
+                "ожидался адрес или блок вида ключ: значение",
+                None,
+            );
+            None
+        }
+        Kind::Null => {
+            null_error(d, node);
+            None
+        }
+        Kind::Invalid => None,
+    }
+}
+
+/// `https://host[:port]` → TLS, port 443 by default; `http://host[:port]` → port 80. Anything
+/// else is passed on unchanged.
+fn backend_scheme(t: &str) -> (bool, String) {
+    let (tls, rest, default_port) = if let Some(r) = t.strip_prefix("https://") {
+        (true, r, 443)
+    } else if let Some(r) = t.strip_prefix("http://") {
+        (false, r, 80)
+    } else {
+        return (false, t.to_string());
+    };
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    let has_port = if rest.starts_with('[') { rest.contains("]:") } else { rest.contains(':') };
+    (tls, if has_port { rest.to_string() } else { format!("{rest}:{default_port}") })
+}
+
+fn backend_addr(d: &mut Diags, node: &Node, t: &str) -> Option<Address> {
+    let addr = report(d, node.pos, value::parse_address(t))?;
+    if let Address::Any { .. } = addr {
+        d.err(node.pos, "для бэкенда нужен хост: host:port", None);
+        return None;
+    }
+    Some(addr)
+}

@@ -1,0 +1,42 @@
+//! Липкие сессии: `cookie` бэкенда.
+
+use std::time::Duration;
+
+/// Режим `cookie:` (HAProxy `insert`, `rewrite`, `prefix`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CookieMode {
+    /// UniProxy вставляет свою cookie `Set-Cookie` с id сервера.
+    Insert,
+    /// Значение cookie, которое ставит сам сервер, заменяется на id сервера.
+    Rewrite,
+    /// Перед значением cookie сервера ставится `<id>~`; префикс снимается из запросов.
+    Prefix,
+}
+
+/// `cookie:` маршрута: сервер, выбранный один раз, запоминается клиентом в cookie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookiePersist {
+    /// Имя cookie. Буквы, цифры, `_`, `-`, `.`; до 64 символов.
+    pub name: String,
+    /// Режим: `insert` (по умолчанию), `rewrite` или `prefix`.
+    pub mode: CookieMode,
+    /// `preserve` (только `insert`): если сервер сам ставит эту cookie, UniProxy её не трогает.
+    pub preserve: bool,
+    /// Не отдавать cookie клиенту, у которого она уже есть для обслужившего сервера, и
+    /// убирать её из запроса к серверу (HAProxy `indirect`).
+    pub indirect: bool,
+    /// Добавлять `Cache-Control: private` к ответу с `Set-Cookie` (HAProxy `nocache`).
+    pub nocache: bool,
+    /// Атрибут `HttpOnly` (HAProxy `httponly`).
+    pub httponly: bool,
+    /// Атрибут `Secure` (HAProxy `secure`).
+    pub secure: bool,
+    /// Атрибут `Domain` (HAProxy `domain`).
+    pub domain: Option<String>,
+    /// Сколько cookie живёт без визитов (HAProxy `maxidle`).
+    pub maxidle: Option<Duration>,
+    /// Сколько cookie живёт с первого визита (HAProxy `maxlife`).
+    pub maxlife: Option<Duration>,
+    /// Ключ для id серверов, считаемых по адресу (HAProxy `dynamic` + `dynamic_cookie_key`).
+    pub dynamic_cookie_key: Option<String>,
+}

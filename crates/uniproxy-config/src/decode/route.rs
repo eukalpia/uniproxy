@@ -1,0 +1,251 @@
+//! Маршруты: пути, методы, перенаправления и условия.
+
+use crate::error::{Diags, Pos, first_at};
+use crate::model::*;
+use crate::syntax::{Kind, Node};
+use crate::value::ValueError;
+
+use super::proxy::decode_proxy;
+use super::rules::{decode_header_rules, decode_matchers, decode_rule_list};
+use super::util::{LIST_MSG, fields, get, null_error, parse_count, plain_typed, required, text};
+
+const ROUTE_KEYS: &[&str] = &[
+    "path", "methods", "header", "query", "to", "redirect", "balance", "health", "timeouts", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay",
+    "headers", "response_headers", "http_request", "http_response", "http_after_response",
+];
+
+const REDIRECT_KEYS: &[&str] = &["to", "code"];
+
+pub(super) fn decode_routes(d: &mut Diags, node: &Node) -> Option<Vec<Route>> {
+    let items = match &node.kind {
+        Kind::Seq(items) => items,
+        Kind::Invalid => return None,
+        Kind::Null => {
+            null_error(d, node);
+            return None;
+        }
+        Kind::Scalar { .. } | Kind::Map(_) => {
+            d.err(node.pos, LIST_MSG, None);
+            return None;
+        }
+    };
+    if items.is_empty() {
+        d.err(node.pos, "список routes пуст", None);
+        return None;
+    }
+    let mut routes: Vec<(Route, Pos)> = Vec::new();
+    for item in items {
+        let Some((route, pos)) = decode_route(d, item) else {
+            continue;
+        };
+        if let Some((_, first)) = routes.iter().find(|(r, _)| *r == route) {
+            d.err(
+                pos,
+                "идентичный маршрут уже объявлен в этом сайте",
+                Some(first_at(*first)),
+            );
+            continue;
+        }
+        routes.push((route, pos));
+    }
+    Some(routes.into_iter().map(|(r, _)| r).collect())
+}
+
+fn decode_route(d: &mut Diags, node: &Node) -> Option<(Route, Pos)> {
+    let entries = fields(d, node, ROUTE_KEYS)?;
+    let pos = node.pos;
+    let to = get(entries, "to");
+    let redirect = get(entries, "redirect");
+    match (to, redirect) {
+        (Some(_), Some(_)) => {
+            d.err(pos, "to и redirect нельзя использовать вместе", None);
+            return None;
+        }
+        (None, None) => {
+            d.err(pos, "маршрут должен содержать to или redirect", None);
+            return None;
+        }
+        _ => {}
+    }
+
+    let path = match get(entries, "path") {
+        Some(e) => decode_path(d, &e.value),
+        None => Some(PathMatch::Prefix(String::new())),
+    };
+    let methods = match get(entries, "methods") {
+        Some(e) => decode_methods(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let headers = decode_matchers(d, get(entries, "header"), true);
+    let query = decode_matchers(d, get(entries, "query"), false);
+
+    let action = match redirect {
+        Some(r) => {
+            for key in ["balance", "health", "timeouts", "headers", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay"] {
+                if let Some(e) = get(entries, key) {
+                    d.err(
+                        e.key_pos,
+                        format!("ключ \"{key}\" нельзя использовать вместе с redirect"),
+                        None,
+                    );
+                }
+            }
+            decode_redirect(d, &r.value).map(Action::Redirect)
+        }
+        None => decode_proxy(d, entries, to?),
+    };
+
+    let rules = match (redirect, get(entries, "headers")) {
+        (None, Some(e)) => decode_header_rules(d, &e.value),
+        _ => Some(HeaderRules::default()),
+    };
+    let response_rules = match get(entries, "response_headers") {
+        Some(e) => decode_header_rules(d, &e.value),
+        None => Some(HeaderRules::default()),
+    };
+    let route_req = match get(entries, "http_request") {
+        Some(e) => decode_rule_list(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let route_resp = match get(entries, "http_response") {
+        Some(e) => decode_rule_list(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let route_after = match get(entries, "http_after_response") {
+        Some(e) => decode_rule_list(d, &e.value),
+        None => Some(Vec::new()),
+    };
+
+    Some((
+        Route {
+            matcher: Matcher {
+                path: path?,
+                methods: methods?,
+                headers: headers?,
+                query: query?,
+            },
+            action: action?,
+            headers: rules?,
+            response_headers: response_rules?,
+            http_request: route_req?,
+            http_response: route_resp?,
+            http_after_response: route_after?,
+        },
+        pos,
+    ))
+}
+
+fn decode_path(d: &mut Diags, node: &Node) -> Option<PathMatch> {
+    let p = text(d, node)?;
+    if !p.starts_with('/') {
+        d.err(node.pos, "путь должен начинаться с \"/\"", None);
+        return None;
+    }
+    if p.chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '?' || c == '#')
+    {
+        d.err(
+            node.pos,
+            format!("недопустимые символы в пути: \"{p}\""),
+            None,
+        );
+        return None;
+    }
+    let stars = p.matches('*').count();
+    if stars == 0 {
+        return Some(PathMatch::Exact(p.to_string()));
+    }
+    if stars == 1 && p.ends_with("/*") {
+        return Some(PathMatch::Prefix(p[..p.len() - 2].to_string()));
+    }
+    d.err(
+        node.pos,
+        "\"*\" допустим только как последний сегмент: /v1/*",
+        None,
+    );
+    None
+}
+
+fn decode_methods(d: &mut Diags, node: &Node) -> Option<Vec<String>> {
+    let items = match &node.kind {
+        Kind::Seq(items) => items,
+        Kind::Invalid => return None,
+        Kind::Null => {
+            null_error(d, node);
+            return None;
+        }
+        Kind::Scalar { .. } | Kind::Map(_) => {
+            d.err(node.pos, LIST_MSG, None);
+            return None;
+        }
+    };
+    if items.is_empty() {
+        d.err(node.pos, "список methods пуст", None);
+        return None;
+    }
+    let mut out = Vec::new();
+    for item in items {
+        let Some(m) = text(d, item) else { continue };
+        if !m.is_empty() && m.bytes().all(|b| b.is_ascii_uppercase()) {
+            out.push(m.to_string());
+        } else {
+            d.err(
+                item.pos,
+                format!("метод должен быть заглавными латинскими буквами: \"{m}\""),
+                None,
+            );
+        }
+    }
+    Some(out)
+}
+
+fn decode_redirect(d: &mut Diags, node: &Node) -> Option<Redirect> {
+    let entries = fields(d, node, REDIRECT_KEYS)?;
+    let to = match required(d, entries, node.pos, "to") {
+        Some(n) => {
+            let t = text(d, n);
+            match t {
+                Some(url) if is_http_url(url) => Some(url.to_string()),
+                Some(_) => {
+                    d.err(
+                        n.pos,
+                        "адрес редиректа должен начинаться с http:// или https://",
+                        None,
+                    );
+                    None
+                }
+                None => None,
+            }
+        }
+        None => None,
+    };
+    let code = match get(entries, "code") {
+        Some(e) => plain_typed(d, &e.value, "ожидалось целое число", parse_redirect_code),
+        None => Some(302),
+    };
+    Some(Redirect {
+        to: to?,
+        code: code?,
+    })
+}
+
+fn is_http_url(s: &str) -> bool {
+    let rest = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"));
+    match rest {
+        Some(r) => !r.is_empty() && !s.chars().any(char::is_whitespace),
+        None => false,
+    }
+}
+
+fn parse_redirect_code(s: &str) -> Result<u16, ValueError> {
+    let n = parse_count(s)?;
+    match n {
+        301 | 302 | 303 | 307 | 308 => Ok(n as u16),
+        _ => Err(ValueError {
+            message: "код редиректа должен быть одним из 301, 302, 303, 307, 308".into(),
+            hint: None,
+        }),
+    }
+}

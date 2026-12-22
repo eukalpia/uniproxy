@@ -1,0 +1,225 @@
+//! Схема сайтов: `sites`, маршруты, бэкенды и их блоки.
+
+use serde_json::{Value, json};
+
+use super::object;
+
+pub(super) fn sites_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Сайты по имени хоста. Имя хоста в нижнем регистре; шаблон *.example.com берите в кавычки.",
+        "additionalProperties": { "$ref": "#/$defs/site" }
+    })
+}
+
+pub(super) fn site_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "oneOf": [
+            { "required": ["to"], "not": { "required": ["routes"] } },
+            { "required": ["routes"], "not": { "required": ["to"] } }
+        ],
+        "properties": {
+            "to": { "$ref": "#/$defs/backends", "description": "Короткая форма: один маршрут /*." },
+            "balance": { "$ref": "#/$defs/balance", "description": "Только вместе с to. По умолчанию round-robin." },
+            "health": { "$ref": "#/$defs/health", "description": "Только вместе с to." },
+            "timeouts": { "$ref": "#/$defs/httpTimeouts", "description": "Только вместе с to." },
+            "backend_tls": { "$ref": "#/$defs/backendTls", "description": "Только вместе с to." },
+            "cookie": { "$ref": "#/$defs/cookie", "description": "Только вместе с to." },
+            "retries": { "type": "integer", "minimum": 0, "maximum": 10, "description": "Только вместе с to. Повторы при отказе подключения. По умолчанию 3." },
+            "retry_on": { "$ref": "#/$defs/retryOn", "description": "Только вместе с to." },
+            "redispatch": { "$ref": "#/$defs/redispatch", "description": "Только вместе с to." },
+            "persist": { "type": "boolean", "default": false, "description": "Только вместе с to. option persist." },
+            "use_server": { "type": "array", "items": { "type": "string" }, "description": "Только вместе с to. Строки «имя [if|unless условие]»." },
+            "force_persist": { "type": "array", "items": { "type": "string", "pattern": "^(if|unless) " }, "description": "Только вместе с to." },
+            "ignore_persist": { "type": "array", "items": { "type": "string", "pattern": "^(if|unless) " }, "description": "Только вместе с to." },
+            "allbackups": { "type": "boolean", "default": false, "description": "Только вместе с to." },
+            "prefer_last_server": { "type": "boolean", "default": false, "description": "Только вместе с to." },
+            "fullconn": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Только вместе с to." },
+            "pool_max_conn": { "type": "integer", "minimum": -1, "description": "Только вместе с to. -1 — без лимита." },
+            "pool_purge_delay": { "$ref": "#/$defs/duration", "description": "Только вместе с to." },
+            "compress": {
+                "description": "Сжатие ответов. По умолчанию выключено.",
+                "anyOf": [
+                    { "enum": ["on", "off"] },
+                    object(json!({
+                        "algorithms": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["br", "gzip", "deflate"] } },
+                        "types": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[^/;\\s]+/[^/;\\s]+$" } },
+                        "min_size": { "$ref": "#/$defs/size" },
+                        "level": { "type": "integer", "minimum": 1, "maximum": 11 }
+                    }), &[])
+                ]
+            },
+            "client_auth": object(json!({
+                "ca": { "type": "string", "minLength": 1, "description": "PEM с CA клиентских сертификатов." },
+                "verify": { "enum": ["required", "optional"], "default": "required" }
+            }), &["ca"]),
+            "cache": object(json!({
+                "size": { "$ref": "#/$defs/size", "description": "Объём кеша на поток." },
+                "max_object": { "$ref": "#/$defs/size", "description": "По умолчанию size/256, не больше size/2." },
+                "max_age": { "$ref": "#/$defs/duration", "description": "По умолчанию 60s." },
+                "vary": { "type": "boolean", "default": true }
+            }), &["size"]),
+            "routes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/route" } },
+            "tls": {
+                "description": "auto (по умолчанию), off или блок с cert и key.",
+                "anyOf": [
+                    { "enum": ["auto", "off"] },
+                    object(json!({
+                        "cert": { "type": "string", "minLength": 1 },
+                        "key": { "type": "string", "minLength": 1 }
+                    }), &["cert", "key"])
+                ]
+            },
+            "rate_limit": { "$ref": "#/$defs/rate" },
+            "http": { "enum": ["redirect", "serve"], "description": "Обычный HTTP при наличии HTTPS: redirect (по умолчанию) или serve." },
+            "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа для всех маршрутов сайта." },
+            "acls": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Именованные ACL в синтаксисе HAProxy." },
+            "http_request": { "type": "array", "items": { "type": "string" }, "description": "Правила http-request (синтаксис HAProxy)." },
+            "http_response": { "type": "array", "items": { "type": "string" }, "description": "Правила http-response (синтаксис HAProxy)." },
+            "http_after_response": { "type": "array", "items": { "type": "string" }, "description": "Правила http-after-response: после http-response, на каждом ответе." },
+            "errorfiles": { "type": "string", "minLength": 1, "description": "Имя секции http_errors, которую сайт импортирует." },
+            "errors": { "description": "Страницы этого сайта; перекрывают импортированную секцию.", "type": "object",
+                "propertyNames": { "enum": ["200", "400", "401", "403", "404", "405", "407", "408", "410", "411", "413", "414", "421", "422", "425", "429", "431", "500", "501", "502", "503", "504"] },
+                "additionalProperties": { "anyOf": [ { "type": "string", "minLength": 1 }, object(json!({ "loc": { "type": "string", "minLength": 1 }, "code": { "enum": [302, 303], "default": 302 } }), &["loc"]) ] }
+            },
+            "unique_id": object(json!({
+                "format": { "type": "string", "minLength": 1, "description": "Строка log-format: id запроса." },
+                "header": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$", "description": "Заголовок, в который уходит id на бэкенд." }
+            }), &["format"]),
+            "captures": object(json!({
+                "request": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/captureSpec" } },
+                "response": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/captureSpec" } }
+            }), &[]),
+            "options": object(json!({
+                "connection": { "enum": ["keep-alive", "close", "server-close"], "default": "keep-alive" },
+                "dontlog_normal": { "type": "boolean", "default": false },
+                "originalto": { "type": "boolean", "default": false },
+                "send_name_header": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
+                "restrict_req_hdr_names": { "enum": ["preserve", "delete", "reject"], "default": "preserve" }
+            }), &[])
+        }
+    })
+}
+
+pub(super) fn route_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "oneOf": [{ "required": ["to"] }, { "required": ["redirect"] }],
+        "properties": {
+            "path": { "type": "string", "pattern": "^/", "description": "Точный путь или префикс /v1/*. По умолчанию /*." },
+            "methods": { "type": "array", "items": { "type": "string", "pattern": "^[A-Z]+$" } },
+            "header": {
+                "type": "object",
+                "description": "Условия по заголовкам запроса. * — заголовок должен быть.",
+                "additionalProperties": { "type": "string" }
+            },
+            "query": {
+                "type": "object",
+                "description": "Условия по параметрам запроса. * — параметр должен быть.",
+                "additionalProperties": { "type": "string" }
+            },
+            "to": { "$ref": "#/$defs/backends" },
+            "redirect": { "$ref": "#/$defs/redirect" },
+            "balance": { "$ref": "#/$defs/balance", "description": "По умолчанию round-robin." },
+            "health": { "$ref": "#/$defs/health" },
+            "timeouts": { "$ref": "#/$defs/httpTimeouts" },
+            "backend_tls": { "$ref": "#/$defs/backendTls" },
+            "cookie": { "$ref": "#/$defs/cookie", "description": "Постоянство по cookie (только для проксирования)." },
+            "retries": { "type": "integer", "minimum": 0, "maximum": 10, "description": "Повторы при отказе подключения. По умолчанию 3." },
+            "retry_on": { "$ref": "#/$defs/retryOn" },
+            "redispatch": { "$ref": "#/$defs/redispatch" },
+            "persist": { "type": "boolean", "default": false, "description": "option persist: слать на сервер cookie, даже если он недоступен." },
+            "use_server": { "type": "array", "items": { "type": "string" }, "description": "Строки «имя [if|unless условие]»." },
+            "force_persist": { "type": "array", "items": { "type": "string", "pattern": "^(if|unless) " } },
+            "ignore_persist": { "type": "array", "items": { "type": "string", "pattern": "^(if|unless) " } },
+            "allbackups": { "type": "boolean", "default": false },
+            "prefer_last_server": { "type": "boolean", "default": false },
+            "fullconn": { "type": "integer", "minimum": 1, "maximum": 10000000 },
+            "pool_max_conn": { "type": "integer", "minimum": -1 },
+            "pool_purge_delay": { "$ref": "#/$defs/duration" },
+            "headers": { "$ref": "#/$defs/headerRules", "description": "Только для проксирования." },
+            "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа клиенту." },
+            "http_request": { "type": "array", "items": { "type": "string" } },
+            "http_response": { "type": "array", "items": { "type": "string" } },
+            "http_after_response": { "type": "array", "items": { "type": "string" }, "description": "Правила http-after-response маршрута." }
+        }
+    })
+}
+
+pub(super) fn backends_schema() -> Value {
+    json!({
+        "description": "Один адрес, один блок или непустой список.",
+        "anyOf": [
+            { "$ref": "#/$defs/backendItem" },
+            { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/backendItem" } }
+        ]
+    })
+}
+
+pub(super) fn retry_on_schema() -> Value {
+    json!({
+        "description": "Какие отказы повторять (retry-on): слова через пробел или список.",
+        "anyOf": [
+            { "type": "string" },
+            { "type": "array", "items": { "anyOf": [
+                { "enum": ["none", "conn-failure", "empty-response", "junk-response", "response-timeout", "0rtt-rejected", "all-retryable-errors"] },
+                { "enum": [401, 403, 404, 408, 425, 429, 500, 501, 502, 503, 504] },
+                { "type": "string", "enum": ["401", "403", "404", "408", "425", "429", "500", "501", "502", "503", "504"] }
+            ] } }
+        ]
+    })
+}
+
+pub(super) fn redispatch_schema() -> Value {
+    json!({
+        "description": "option redispatch: true, false или целое (интервал). По умолчанию false.",
+        "anyOf": [ { "type": "boolean" }, { "type": "integer" } ]
+    })
+}
+
+pub(super) fn cookie_schema() -> Value {
+    object(json!({
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Имя cookie." },
+        "mode": { "enum": ["insert", "rewrite", "prefix"], "default": "insert", "description": "insert: UniProxy ставит cookie; rewrite: значение cookie сервера заменяется id; prefix: id ставится перед значением cookie сервера." },
+        "preserve": { "type": "boolean", "default": false, "description": "Только insert: cookie, которую ставит сам сервер, не трогается." },
+        "indirect": { "type": "boolean", "default": false, "description": "Убрать cookie из запроса к серверу." },
+        "nocache": { "type": "boolean", "default": false, "description": "Cache-Control: private к ответу с Set-Cookie." },
+        "httponly": { "type": "boolean", "default": false },
+        "secure": { "type": "boolean", "default": false },
+        "domain": { "type": "string", "maxLength": 253, "description": "Атрибут Domain." },
+        "maxidle": { "$ref": "#/$defs/duration", "description": "Просрочка после простоя." },
+        "maxlife": { "$ref": "#/$defs/duration", "description": "Просрочка с первого визита." },
+        "dynamic": { "type": "boolean", "default": false },
+        "dynamic_cookie_key": { "type": "string", "description": "Ключ для id серверов; нужен при dynamic: true." }
+    }), &["name"])
+}
+
+pub(super) fn backend_tls_schema() -> Value {
+    object(json!({
+        "verify": { "type": "boolean", "default": true, "description": "false — только для тестовых стендов." },
+        "ca": { "type": "string", "minLength": 1, "description": "PEM с доверенными CA (частная PKI)." },
+        "sni": { "type": "string", "minLength": 1, "description": "Имя для SNI и проверки сертификата." }
+    }), &[])
+}
+
+pub(super) fn backend_item_schema() -> Value {
+    json!({
+        "anyOf": [
+            { "$ref": "#/$defs/address" },
+            object(json!({
+                "addr": { "$ref": "#/$defs/address" },
+                "weight": { "type": "integer", "minimum": 1, "maximum": 256, "default": 1 },
+                "backup": { "type": "boolean", "default": false },
+                "max_connections": { "type": "integer", "minimum": 1, "maximum": 10000000 },
+                "tls": { "type": "boolean", "default": false, "description": "TLS к бэкенду; то же, что https:// в адресе." },
+                "slowstart": { "$ref": "#/$defs/duration", "description": "После возврата в строй вес растёт от нуля до полного за это время." },
+                "cookie": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Значение persistence-cookie этого сервера." },
+                "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Имя для use_server." },
+                "minconn": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Нижний предел лимита при fullconn." }
+            }), &["addr"])
+        ]
+    })
+}

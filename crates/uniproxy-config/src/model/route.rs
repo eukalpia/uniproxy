@@ -1,0 +1,122 @@
+//! Маршруты: условия, действия, перенаправления, правила заголовков и частоты.
+
+use super::proxy::Proxy;
+
+/// Строка правила в синтаксисе HAProxy и её место в файле (для сообщений об ошибках).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleText {
+    pub text: String,
+    pub file: String,
+    pub line: usize,
+    pub col: usize,
+}
+
+/// Именованная строка (`acls`): имя и текст тела в синтаксисе HAProxy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedText {
+    pub name: String,
+    pub body: RuleText,
+}
+
+/// Обработка обычного HTTP для сайта с HTTPS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HttpMode {
+    /// `308` на `https://` с тем же путём (как в Caddy). Проверки ACME HTTP-01 не затрагиваются.
+    #[default]
+    Redirect,
+    /// Обслуживать и по HTTP тоже.
+    Serve,
+}
+
+/// Маршрут: условия совпадения, действие и правила заголовков.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Route {
+    pub matcher: Matcher,
+    pub action: Action,
+    /// Правила для запроса к бэкенду.
+    pub headers: HeaderRules,
+    /// Правила для ответа клиенту (после правил сайта).
+    pub response_headers: HeaderRules,
+    /// Правила `http-request` маршрута, после правил сайта.
+    pub http_request: Vec<RuleText>,
+    /// Правила `http-response` маршрута, до правил сайта.
+    pub http_response: Vec<RuleText>,
+    /// Правила `http-after-response` маршрута: после `http-response`, на каждом ответе.
+    pub http_after_response: Vec<RuleText>,
+}
+
+/// Условия совпадения. Пустой список значит «любой».
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Matcher {
+    pub path: PathMatch,
+    /// Заглавные имена методов, например `GET`.
+    pub methods: Vec<String>,
+    /// Пары (имя заголовка в нижнем регистре, условие).
+    pub headers: Vec<(String, ValueMatch)>,
+    /// Пары (имя параметра, условие).
+    pub query: Vec<(String, ValueMatch)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathMatch {
+    /// Точное совпадение пути.
+    Exact(String),
+    /// Префикс по границе сегмента: `/v1/*` даёт `Prefix("/v1")`, `/*` даёт `Prefix("")`.
+    Prefix(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValueMatch {
+    /// Значение `*`: параметр или заголовок должен присутствовать.
+    Present,
+    /// Точное значение.
+    Exact(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // модель конфига строится один раз; размер не важен
+pub enum Action {
+    /// Проксирование на бэкенды.
+    Proxy(Proxy),
+    /// Ответ редиректом.
+    Redirect(Redirect),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Redirect {
+    /// Абсолютный адрес `http://` или `https://`.
+    pub to: String,
+    /// Код ответа: 301, 302, 303, 307 или 308. По умолчанию 302.
+    pub code: u16,
+}
+
+/// Правила заголовков маршрута.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HeaderRules {
+    /// Пары (имя в нижнем регистре, значение), которые выставляются.
+    pub set: Vec<(String, String)>,
+    /// Имена заголовков, которые удаляются.
+    pub remove: Vec<String>,
+}
+
+/// Ограничение частоты: `N/период per ключ`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RateLimit {
+    pub count: u32,
+    pub period: Period,
+    pub key: RateKey,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Period {
+    Second,
+    Minute,
+    Hour,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RateKey {
+    Ip,
+    /// `header:<имя>`, имя в нижнем регистре.
+    Header(String),
+}

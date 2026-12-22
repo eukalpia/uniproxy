@@ -1,0 +1,149 @@
+//! Прокси маршрута: бэкенды, балансировка, повторы, `use_server`.
+
+use std::time::Duration;
+
+use super::backend::{Backend, BackendTls};
+use super::cookie::CookiePersist;
+use super::health::HealthCheck;
+use super::timeouts::Timeouts;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proxy {
+    /// Непустой список бэкендов.
+    pub backends: Vec<Backend>,
+    /// По умолчанию `RoundRobin`.
+    pub balance: Balance,
+    pub health: HealthCheck,
+    pub timeouts: Timeouts,
+    pub backend_tls: BackendTls,
+    /// Постоянство по cookie (HAProxy `cookie <имя> insert ...`). `None` — выключено.
+    pub cookie: Option<CookiePersist>,
+    /// Повторы при ошибке подключения к другому бэкенду (HAProxy `retries`). По умолчанию 3.
+    pub retries: u32,
+    /// Какие отказы повторять (HAProxy `retry-on`). По умолчанию только `conn-failure`.
+    pub retry_on: RetryOn,
+    /// HAProxy `option redispatch`: `None` — выключено (по умолчанию). `Some(n)` — на повторе
+    /// номер k (считая от 1) запрос может уйти с сервера, который называет cookie: при
+    /// `n > 0` когда `k % n == 0`; при `n < 0` когда `k % (retries + 1 + n) == 0` (-1: последний
+    /// повтор). `0` в конфиге — то же, что выключено.
+    pub redispatch: Option<i32>,
+    /// Правила `use_server`, по порядку; первое подходящее и доступное побеждает.
+    pub use_server: Vec<UseServer>,
+    /// `allbackups`: использовать все резервные серверы, а не только первый доступный.
+    pub allbackups: bool,
+    /// `prefer_last_server`: клиент, который уже был на сервере, идёт на него снова, если тот может.
+    pub prefer_last_server: bool,
+    /// `fullconn`: число соединений бэкенда, при котором `minconn` сравнивается с `max_connections`.
+    pub fullconn: Option<u32>,
+    /// `pool_max_conn`: сколько простаивающих соединений держать на сервер; `None` — без лимита.
+    pub pool_max_conn: Option<u32>,
+    /// `pool_purge_delay`: сколько простаивающее соединение может ждать повторного использования;
+    /// `None` — по умолчанию (как `keepalive`).
+    pub pool_purge_delay: Option<Duration>,
+    /// `force_persist`: `if|unless <условие>`; при выполнении cookie-сервер берётся даже если он недоступен.
+    pub force_persist: Vec<String>,
+    /// `ignore_persist`: `if|unless <условие>`; при выполнении cookie игнорируется.
+    pub ignore_persist: Vec<String>,
+    /// HAProxy `option persist`: запрос с cookie идёт на её сервер, даже если тот недоступен
+    /// (down или maint). По умолчанию `false`.
+    pub persist: bool,
+}
+
+impl Proxy {
+    /// Прокси на `backends` со значениями по умолчанию.
+    pub fn new(backends: Vec<Backend>) -> Self {
+        Proxy {
+            backends,
+            balance: Balance::RoundRobin,
+            health: HealthCheck::default(),
+            timeouts: Timeouts::default(),
+            backend_tls: BackendTls::default(),
+            cookie: None,
+            retries: 3,
+            retry_on: RetryOn::default(),
+            redispatch: None,
+            use_server: Vec::new(),
+            allbackups: false,
+            prefer_last_server: false,
+            fullconn: None,
+            pool_max_conn: None,
+            pool_purge_delay: None,
+            force_persist: Vec::new(),
+            ignore_persist: Vec::new(),
+            persist: false,
+        }
+    }
+}
+
+/// Какие отказы повторяются (HAProxy `retry-on`). Ключевые слова и коды статусов.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetryOn {
+    /// Соединение или TLS-рукопожатие не удалось, запрос не ушёл.
+    pub conn_failure: bool,
+    /// Сервер закрыл соединение после отправки запроса и ничего не ответил.
+    pub empty_response: bool,
+    /// Ответ не похож на HTTP-ответ.
+    pub junk_response: bool,
+    /// Сервер не ответил за таймаут запроса.
+    pub response_timeout: bool,
+    /// Ранние данные (0-RTT) отвергнуты сервером.
+    pub zero_rtt_rejected: bool,
+    /// Коды статуса из списка HAProxy: 401, 403, 404, 408, 425, 429, 500, 501, 502, 503, 504.
+    pub statuses: Vec<u16>,
+}
+
+impl Default for RetryOn {
+    fn default() -> Self {
+        RetryOn {
+            conn_failure: true,
+            empty_response: false,
+            junk_response: false,
+            response_timeout: false,
+            zero_rtt_rejected: false,
+            statuses: Vec::new(),
+        }
+    }
+}
+
+/// `use_server: ["имя [if|unless <условие>]"]`: направить запрос на сервер по имени (HAProxy
+/// `use-server <сервер> if|unless <условие>`). Условие — ACL из `acls:`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UseServer {
+    /// Имя бэкенда (`name:`).
+    pub server: String,
+    /// `if ...` или `unless ...`; `None` — без условия.
+    pub cond: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Balance {
+    RoundRobin,
+    LeastConn,
+    /// `random`: взвешенный случайный выбор.
+    Random,
+    /// `random draws N`: наименее загруженный из N случайных серверов (power of N choices).
+    RandomDraws(u32),
+    Source,
+    /// `uri [len N] [depth N] [whole] [path-only]`.
+    Uri(UriOpts),
+    /// `header:<имя>` или `hdr(<имя>)`, имя в нижнем регистре.
+    Header(String),
+    /// `hdr(<имя>) use_domain_only`: ключ — домен значения заголовка.
+    HeaderDomain(String),
+    /// `url_param:<имя>`: значение параметра строки запроса.
+    UrlParam(String),
+    First,
+}
+
+/// Параметры `balance uri` (HAProxy `uri len`, `depth`, `whole`, `path-only`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UriOpts {
+    /// Ключ обрывается на N байтах.
+    pub len: Option<usize>,
+    /// Ключ обрывается перед (N+1)-м `/`.
+    pub depth: Option<usize>,
+    /// Строка запроса входит в ключ.
+    pub whole: bool,
+    /// Ключ — только путь, без схемы и authority.
+    pub path_only: bool,
+}

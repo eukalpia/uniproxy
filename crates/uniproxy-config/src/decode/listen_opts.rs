@@ -4,8 +4,15 @@
 //! `server_tfo`) are decoded here too.
 
 use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
 
-use super::*;
+use crate::error::Diags;
+use crate::model::*;
+use crate::syntax::{Entry, Kind, Node};
+use crate::value::{self, ValueError};
+
+use super::listen::decode_listen_addr;
+use super::util::{bool_value, fields, get, plain_typed, required, typed};
 
 /// Ключи объектной формы `listen`. Для tcp-листенера не используется `proxy_protocol`.
 pub(crate) const OBJECT_KEYS: &[&str] = &[

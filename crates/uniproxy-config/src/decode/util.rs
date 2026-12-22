@@ -1,0 +1,267 @@
+//! Общие помощники разбора: ключи, скаляры, блоки, сообщения об ошибках.
+
+use std::path::PathBuf;
+
+use crate::error::{Diags, Pos};
+use crate::model::*;
+use crate::syntax::{Entry, Kind, Node};
+use crate::value::{self, ValueError};
+
+const NULL_MSG: &str = "значение не может быть пустым";
+const NULL_HINT: &str = "удалите ключ или укажите значение";
+const NO_QUOTES_MSG: &str = "значение должно быть без кавычек";
+const BLOCK_MSG: &str = "ожидался блок вида ключ: значение";
+pub(super) const LIST_MSG: &str = "ожидался список";
+const BOOL_MSG: &str = "ожидалось true или false";
+const BOOL_HINT: &str = "в YAML 1.2 yes, no, on и off — это строки; используйте true или false";
+
+/// Расстояние Левенштейна между двумя ключами.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != *cb);
+            cur[j + 1] = (prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// Узел-блок: пары ключ-значение. Ошибки типа сообщаются здесь.
+pub(super) fn block<'n>(d: &mut Diags, node: &'n Node) -> Option<&'n [Entry]> {
+    match &node.kind {
+        Kind::Map(entries) => Some(entries),
+        Kind::Invalid => None,
+        Kind::Null => {
+            null_error(d, node);
+            None
+        }
+        Kind::Scalar { .. } | Kind::Seq(_) => {
+            d.err(node.pos, BLOCK_MSG, None);
+            None
+        }
+    }
+}
+
+/// Блок с проверкой ключей: неизвестные ключи дают ошибку с подсказкой.
+pub(super) fn fields<'n>(d: &mut Diags, node: &'n Node, allowed: &[&str]) -> Option<&'n [Entry]> {
+    let entries = block(d, node)?;
+    for entry in entries {
+        if !allowed.contains(&entry.key.as_str()) {
+            unknown_key(d, entry, allowed);
+        }
+    }
+    Some(entries)
+}
+
+fn unknown_key(d: &mut Diags, entry: &Entry, allowed: &[&str]) {
+    let best = allowed
+        .iter()
+        .map(|a| (edit_distance(&entry.key, a), *a))
+        .min_by_key(|(dist, _)| *dist);
+    let hint = match best {
+        Some((dist, name)) if dist <= 2 => format!("может быть, \"{name}\"?"),
+        _ => format!("допустимые ключи: {}", allowed.join(", ")),
+    };
+    d.err(
+        entry.key_pos,
+        format!("неизвестный ключ \"{}\"", entry.key),
+        Some(hint),
+    );
+}
+
+pub(super) fn get<'n>(entries: &'n [Entry], key: &str) -> Option<&'n Entry> {
+    entries.iter().find(|e| e.key == key)
+}
+
+/// Обязательный ключ. Ошибка ставится на блок-родитель.
+pub(super) fn required<'n>(d: &mut Diags, entries: &'n [Entry], parent: Pos, key: &str) -> Option<&'n Node> {
+    match get(entries, key) {
+        Some(e) => Some(&e.value),
+        None => {
+            d.err(
+                parent,
+                format!("обязательный ключ \"{key}\" отсутствует"),
+                None,
+            );
+            None
+        }
+    }
+}
+
+pub(super) fn null_error(d: &mut Diags, node: &Node) {
+    d.err(node.pos, NULL_MSG, Some(NULL_HINT.into()));
+}
+
+/// Скаляр любого стиля. `msg` — текст ошибки для блока или списка.
+fn scalar<'n>(d: &mut Diags, node: &'n Node, msg: &str) -> Option<(&'n str, bool)> {
+    match &node.kind {
+        Kind::Scalar { text, quoted } => Some((text.as_str(), *quoted)),
+        Kind::Null => {
+            null_error(d, node);
+            None
+        }
+        Kind::Invalid => None,
+        Kind::Seq(_) | Kind::Map(_) => {
+            d.err(node.pos, msg, None);
+            None
+        }
+    }
+}
+
+/// Строка любого стиля.
+pub(super) fn text<'n>(d: &mut Diags, node: &'n Node) -> Option<&'n str> {
+    scalar(d, node, "ожидалась строка").map(|(t, _)| t)
+}
+
+/// Значение, которое должно быть без кавычек: `true`, числа.
+pub(super) fn plain<'n>(d: &mut Diags, node: &'n Node, msg: &str) -> Option<&'n str> {
+    let (t, quoted) = scalar(d, node, msg)?;
+    if quoted {
+        d.err(node.pos, NO_QUOTES_MSG, None);
+        return None;
+    }
+    Some(t)
+}
+
+/// Строка, которую разбирает функция из модуля `value` (или своя).
+pub(super) fn typed<T>(
+    d: &mut Diags,
+    node: &Node,
+    parse: impl Fn(&str) -> Result<T, ValueError>,
+) -> Option<T> {
+    let t = text(d, node)?;
+    report(d, node.pos, parse(t))
+}
+
+/// Значение без кавычек, которое разбирает функция.
+pub(super) fn plain_typed<T>(
+    d: &mut Diags,
+    node: &Node,
+    msg: &str,
+    parse: impl Fn(&str) -> Result<T, ValueError>,
+) -> Option<T> {
+    let t = plain(d, node, msg)?;
+    report(d, node.pos, parse(t))
+}
+
+pub(super) fn report<T>(d: &mut Diags, pos: Pos, r: Result<T, ValueError>) -> Option<T> {
+    match r {
+        Ok(v) => Some(v),
+        Err(e) => {
+            d.err(pos, e.message, e.hint);
+            None
+        }
+    }
+}
+
+pub(super) fn bool_value(d: &mut Diags, node: &Node) -> Option<bool> {
+    let t = plain(d, node, BOOL_MSG)?;
+    match t {
+        "true" => Some(true),
+        "false" => Some(false),
+        "yes" | "Yes" | "YES" | "no" | "No" | "NO" | "on" | "On" | "ON" | "off" | "Off" | "OFF"
+        | "y" | "Y" | "n" | "N" => {
+            d.err(node.pos, BOOL_MSG, Some(BOOL_HINT.into()));
+            None
+        }
+        _ => {
+            d.err(node.pos, BOOL_MSG, None);
+            None
+        }
+    }
+}
+
+/// Целое число без знака, без ведущих нулей.
+pub(super) fn parse_count(s: &str) -> Result<u64, ValueError> {
+    let not_int = || ValueError {
+        message: "ожидалось целое число".into(),
+        hint: None,
+    };
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(not_int());
+    }
+    if s.len() > 1 && s.starts_with('0') {
+        return Err(ValueError {
+            message: format!("ведущие нули недопустимы: \"{s}\""),
+            hint: Some(format!("напишите {}", s.trim_start_matches('0'))),
+        });
+    }
+    s.parse::<u64>().map_err(|_| ValueError {
+        message: format!("число слишком большое: \"{s}\""),
+        hint: None,
+    })
+}
+
+pub(super) fn validate_email(s: &str) -> Result<String, ValueError> {
+    let ok = match s.split_once('@') {
+        Some((local, domain)) => {
+            !local.is_empty()
+                && !domain.contains('@')
+                && domain.contains('.')
+                && !domain.starts_with('.')
+                && !domain.ends_with('.')
+                && !s.chars().any(char::is_whitespace)
+        }
+        None => false,
+    };
+    if ok {
+        Ok(s.to_string())
+    } else {
+        Err(ValueError {
+            message: format!("неверный email \"{s}\""),
+            hint: None,
+        })
+    }
+}
+
+pub(super) fn path_text(d: &mut Diags, node: &Node) -> Option<PathBuf> {
+    let t = text(d, node)?;
+    if t.is_empty() || t.contains('\0') {
+        d.err(node.pos, "путь не может быть пустым", None);
+        return None;
+    }
+    Some(PathBuf::from(t))
+}
+
+pub(super) fn valid_ident(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+/// A list of plain strings, with their positions.
+pub(super) fn string_list(d: &mut Diags, node: &Node, what: &str) -> Option<Vec<(String, Pos)>> {
+    let items = match &node.kind {
+        Kind::Seq(items) => items,
+        Kind::Invalid => return None,
+        _ => {
+            d.err(node.pos, LIST_MSG, None);
+            return None;
+        }
+    };
+    if items.is_empty() {
+        d.err(node.pos, format!("список {what} пуст"), None);
+        return None;
+    }
+    let mut out = Vec::new();
+    for item in items {
+        out.push((text(d, item)?.to_string(), item.pos));
+    }
+    Some(out)
+}
+
+pub(super) fn plain_or_text_balance(d: &mut Diags, node: &Node) -> Option<Balance> {
+    typed(d, node, value::parse_balance)
+}
+
+/// Текст без управляющих символов (для значений, которые уйдут в заголовок или журнал).
+pub(super) fn has_ctl(s: &str) -> bool {
+    s.bytes().any(|b| b < 0x20 || b == 0x7f)
+}
+
+/// Имя HTTP-заголовка (токен): буквы, цифры, `-` и `_`.
+pub(super) fn valid_header_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 256 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}

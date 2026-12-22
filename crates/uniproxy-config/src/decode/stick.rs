@@ -1,0 +1,58 @@
+//! Блок `stick_tables`.
+
+use std::time::Duration;
+
+use crate::error::Diags;
+use crate::model::*;
+use crate::syntax::Node;
+use crate::value;
+
+use super::util::{block, fields, get, parse_count, plain_typed, required, string_list, text, typed, valid_ident};
+
+const STICK_KEYS: &[&str] = &["type", "len", "size", "expire", "store"];
+
+/// `stick_tables: { <имя>: { type, len, size, expire, store } }`. Значения проверяются при
+/// сборке сервиса (там известны типы данных).
+pub(super) fn decode_stick_tables(d: &mut Diags, node: &Node) -> Vec<StickTableDef> {
+    let Some(tables) = block(d, node) else { return Vec::new() };
+    let mut out = Vec::new();
+    for t in tables {
+        if !valid_ident(&t.key) {
+            d.err(t.key_pos, format!("неверное имя таблицы \"{}\"", t.key), None);
+            continue;
+        }
+        let Some(f) = fields(d, &t.value, STICK_KEYS) else { continue };
+        let key_type = required(d, f, t.value.pos, "type").and_then(|n| text(d, n)).map(str::to_string);
+        let len = match get(f, "len") {
+            Some(e) => plain_typed(d, &e.value, "ожидалось целое число", parse_count).map(|v| Some(v as u32)),
+            None => Some(None),
+        };
+        let size = required(d, f, t.value.pos, "size").and_then(|n| text(d, n)).and_then(|s| {
+            let (digits, mult) = match s.strip_suffix('k') {
+                Some(x) => (x, 1_000),
+                None => match s.strip_suffix('m') {
+                    Some(x) => (x, 1_000_000),
+                    None => (s, 1),
+                },
+            };
+            match digits.parse::<u64>() {
+                Ok(n) if n > 0 && n.checked_mul(mult).is_some_and(|v| v <= 100_000_000) => Some(n * mult),
+                _ => {
+                    d.err(t.value.pos, format!("size: ожидалось число записей от 1 до 100m, получено \"{s}\""), None);
+                    None
+                }
+            }
+        });
+        let expire = match get(f, "expire") {
+            Some(e) => typed(d, &e.value, value::parse_duration),
+            None => Some(Duration::from_secs(60)),
+        };
+        let store = match get(f, "store") {
+            Some(e) => string_list(d, &e.value, "store").map(|v| v.into_iter().map(|(s, _)| s).collect()),
+            None => Some(Vec::new()),
+        };
+        let (Some(key_type), Some(len), Some(size), Some(expire), Some(store)) = (key_type, len, size, expire, store) else { continue };
+        out.push(StickTableDef { name: t.key.clone(), key_type, len, size, expire, store, file: d.file().to_string(), line: t.key_pos.line });
+    }
+    out
+}

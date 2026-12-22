@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod h2c;
+
 use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream as StdStream};

@@ -6,6 +6,8 @@ use std::net::SocketAddr;
 use uniproxy_acl::ctx::{BackConn, Ctx, FrontConn, TlsSession};
 use uniproxy_h1::{Header, Request, Version};
 
+use crate::head::method_bytes;
+
 /// Connection facts that do not change between requests.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ConnInfo<'a> {
@@ -30,22 +32,6 @@ pub(crate) struct BackendView<'a> {
     pub conn: BackConn,
     /// The ALPN protocol the backend selected, on TLS connections.
     pub alpn: Option<&'a [u8]>,
-}
-
-fn method_bytes<'b>(m: &uniproxy_h1::Method<'b>) -> &'b [u8] {
-    use uniproxy_h1::Method::*;
-    match m {
-        Get => b"GET",
-        Head => b"HEAD",
-        Post => b"POST",
-        Put => b"PUT",
-        Delete => b"DELETE",
-        Connect => b"CONNECT",
-        Options => b"OPTIONS",
-        Trace => b"TRACE",
-        Patch => b"PATCH",
-        Other(t) => t,
-    }
 }
 
 /// Userlist checks for one request. A check that needs a password hash cannot run inside
@@ -77,6 +63,7 @@ impl AuthCtx<'_> {
 }
 
 /// A request as seen by `http-request` rules and ACLs.
+#[derive(Clone, Copy)]
 pub(crate) struct ReqCtx<'a> {
     pub conn: ConnInfo<'a>,
     pub req: &'a Request<'a, 'a>,
@@ -85,7 +72,7 @@ pub(crate) struct ReqCtx<'a> {
     pub h2: bool,
     pub counters: Counters<'a>,
     /// Stick tables and this request's tracked entries.
-    pub stick: Option<&'a crate::stick::StickState<'a>>,
+    pub stick: Option<&'a crate::stick::StickState>,
     pub id: Identity<'a>,
 }
 
@@ -108,7 +95,7 @@ pub(crate) struct Counters<'a> {
 
 impl Counters<'_> {
     fn get(&self, name: &str, arg: Option<&str>) -> Option<i64> {
-        let live = || crate::conn::live_connections() as i64;
+        let live = || crate::serve::live_connections() as i64;
         let pool = self.pool;
         let up = |p: &uniproxy_core::lb::Pool| p.servers().iter().filter(|s| s.is_up()).count() as i64;
         let server = |p: &'_ uniproxy_core::lb::Pool| {

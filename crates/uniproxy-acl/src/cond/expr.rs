@@ -1,0 +1,193 @@
+//! Compiled sample expressions: a fetch followed by converters, with the cast rules.
+
+use std::fmt;
+
+use super::parse::{Call, ParseError, err};
+use super::registry::Registry;
+
+use crate::cast::cast;
+use crate::conv::{self, ConvDef, PrepEnv, Prepared, Scratch};
+use crate::ctx::Ctx;
+use crate::fetch::{ArgSpec, FetchDef, Volatility};
+use crate::pattern::Method;
+use crate::sample::{Arg, Kind, Sample};
+
+// ---------------------------------------------------------------------------------------------
+// Compiled sample expressions.
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct Step {
+    def: &'static ConvDef,
+    prep: Prepared,
+}
+
+/// A compiled sample expression: a fetch followed by converters.
+#[derive(Clone)]
+pub struct Expr {
+    fetch: &'static FetchDef,
+    fetch_args: Vec<Arg>,
+    steps: Vec<Step>,
+    out: Kind,
+}
+
+impl fmt::Debug for Expr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let convs: Vec<&str> = self.steps.iter().map(|s| s.def.name).collect();
+        write!(f, "Expr({}", self.fetch.name)?;
+        for c in convs {
+            write!(f, ",{c}")?;
+        }
+        write!(f, " -> {:?})", self.out)
+    }
+}
+
+impl Expr {
+    /// The type of the sample this expression produces.
+    pub fn out(&self) -> Kind {
+        self.out
+    }
+
+    /// ACL matching: true when some value of the fetch, after the converters, satisfies
+    /// `pred`. Multi-valued fetches (`hdr`, `cook`, ...) try every value, as HAProxy does;
+    /// others behave like [`Expr::eval`]. A missing sample is `false`.
+    pub fn eval_any<'c>(
+        &self,
+        ctx: &'c dyn Ctx,
+        scratch: &mut Scratch,
+        pred: &mut dyn FnMut(Sample<'c>) -> bool,
+    ) -> bool {
+        match self.fetch.each {
+            Some(each) => each(ctx, &self.fetch_args, &mut |s| self.convert(s, ctx, scratch).is_some_and(&mut *pred)),
+            None => self.eval(ctx, scratch).is_some_and(pred),
+        }
+    }
+
+    /// Evaluates the expression. `None` means the sample is missing.
+    pub fn eval<'c>(&self, ctx: &'c dyn Ctx, scratch: &mut Scratch) -> Option<Sample<'c>> {
+        let s = (self.fetch.f)(ctx, &self.fetch_args)?;
+        self.convert(s, ctx, scratch)
+    }
+
+    /// How the fetch's answer depends on buffered bytes (7.3.5). See [`Volatility`].
+    pub fn volatility(&self) -> Volatility {
+        crate::fetch::volatility(self.fetch, &self.fetch_args)
+    }
+
+    /// Evaluates the expression and reports whether its answer may still change because the
+    /// context's buffer is still filling (`Ctx::payload_may_change`). A missing sample of a
+    /// `Partial` fetch is one such case; a `Growing` fetch always is while data may arrive.
+    pub fn eval_with_change<'c>(
+        &self,
+        ctx: &'c dyn Ctx,
+        scratch: &mut Scratch,
+    ) -> (Option<Sample<'c>>, bool) {
+        let may = ctx.payload_may_change();
+        let sample = self.eval(ctx, scratch);
+        let changing = may
+            && match self.volatility() {
+                Volatility::Stable => false,
+                Volatility::Partial => sample.is_none(),
+                Volatility::Growing => true,
+            };
+        (sample, changing)
+    }
+
+    fn convert<'c>(&self, mut s: Sample<'c>, ctx: &'c dyn Ctx, scratch: &mut Scratch) -> Option<Sample<'c>> {
+        for step in &self.steps {
+            if !step.def.input.contains(&s.kind()) {
+                s = cast(s, step.def.input[0])?;
+            }
+            s = (step.def.f)(s, &step.prep, ctx, scratch)?;
+        }
+        Some(s)
+    }
+}
+
+/// Whether HAProxy's implicit cast can turn a sample of `from` into `to` (7.3 cast rules).
+fn castable(from: Kind, to: Kind) -> bool {
+    use Kind::*;
+    from == to
+        || matches!(
+            (from, to),
+            (Bool, Int) | (Bool, Str) | (Int, Bool) | (Int, Str) | (Ip, Int) | (Ip, Str)
+                | (Str, Int) | (Str, Bool) | (Str, Ip) | (Str, Bin) | (Bin, Str)
+        )
+}
+
+/// Resolves a fetch name, accepting the ACL-only declinations (`hdr_beg` is `hdr` with `beg`).
+/// Returns the fetch and the match method that the name implies, if any.
+fn resolve_fetch(reg: &Registry, name: &str, allow_suffix: bool) -> Option<(&'static FetchDef, Option<Method>)> {
+    if let Some(def) = reg.fetch(name) {
+        return Some((def, None));
+    }
+    if !allow_suffix {
+        return None;
+    }
+    for (suffix, method) in [
+        ("_beg", Method::Beg),
+        ("_end", Method::End),
+        ("_sub", Method::Sub),
+        ("_dir", Method::Dir),
+        ("_dom", Method::Dom),
+        ("_reg", Method::Reg),
+        ("_len", Method::Len),
+    ] {
+        if let Some(base) = name.strip_suffix(suffix)
+            && let Some(def) = reg.fetch(base)
+        {
+            return Some((def, Some(method)));
+        }
+    }
+    None
+}
+
+fn check_arity(name: &str, spec: ArgSpec, got: usize) -> Result<(), String> {
+    match spec {
+        ArgSpec::None if got > 0 => Err(format!("'{name}' takes no arguments")),
+        ArgSpec::Some { min, max } if got < usize::from(min) || got > usize::from(max) => Err(format!(
+            "'{name}' expects {}..{} argument(s), got {got}",
+            min, max
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Compiles a sample expression from its calls. `pos` is for error messages.
+pub(super) fn compile_expr(
+    reg: &Registry,
+    env: &PrepEnv,
+    calls: &[Call],
+    pos: usize,
+    fetch_suffix: bool,
+) -> Result<(Expr, Option<Method>), ParseError> {
+    let first = calls.first().ok_or(ParseError { pos, message: "empty sample expression".into() })?;
+    let (fdef, implied) = resolve_fetch(reg, &first.name, fetch_suffix).ok_or_else(|| ParseError {
+        pos,
+        message: format!("unknown sample fetch '{}'", first.name),
+    })?;
+    check_arity(fdef.name, fdef.args, first.args.len()).map_err(|m| ParseError { pos, message: m })?;
+    // A suffix method only applies when nothing is converted afterwards (7.1).
+    let implied = if calls.len() > 1 { None } else { implied };
+    let mut out = fdef.out;
+    let mut steps = Vec::new();
+    for call in &calls[1..] {
+        let def = reg.conv(&call.name).ok_or_else(|| ParseError {
+            pos,
+            message: format!("unknown converter '{}'", call.name),
+        })?;
+        let prep = conv::prepare(def, &call.args, env).map_err(|m| ParseError { pos, message: m })?;
+        if !def.input.iter().any(|&k| castable(out, k)) {
+            return err(
+                pos,
+                format!("converter '{}' expects {:?} input but gets {:?}", def.name, def.input, out),
+            );
+        }
+        out = prep.out;
+        steps.push(Step { def, prep });
+    }
+    Ok((
+        Expr { fetch: fdef, fetch_args: first.args.clone(), steps, out },
+        implied,
+    ))
+}
