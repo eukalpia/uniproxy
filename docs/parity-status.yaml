@@ -744,13 +744,13 @@
 # ---------------------------------------------------------------- action (4.3 / 4.4)
 "action/redirect":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест redirect_scheme_builds_https_url_from_host_and_uri"
+  ours: "crates/uniproxy-rules/src/eval/reply.rs; тест redirect_scheme_builds_https_url_from_host_and_uri"
 "action/set-header":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест set_header_replaces_all_case_insensitive_occurrences_and_appends; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing"
+  ours: "crates/uniproxy-rules/src/eval/mod.rs; тест set_header_replaces_all_case_insensitive_occurrences_and_appends; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing"
 "action/del-header":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест del_header_matching_methods; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing"
+  ours: "crates/uniproxy-rules/src/eval/headers.rs; тест del_header_matching_methods; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing"
 "action/expect-proxy":
   status: partial
   ours: "tcp[].accept_proxy; тест accept_proxy_header_is_consumed_and_its_addresses_forwarded"
@@ -801,71 +801,71 @@
   note: "nice приоритет процесса — ОС-специфика"
 "action/allow":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест allow_stops_evaluation_of_the_remaining_rules"
+  ours: "crates/uniproxy-rules/src/eval/mod.rs; тест allow_stops_evaluation_of_the_remaining_rules"
 "action/deny":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест deny_defaults_to_403_in_requests_and_502_in_responses; crates/uniproxy-http/tests/rules.rs; тест deny_and_return_answer_without_reaching_the_backend"
+  ours: "crates/uniproxy-rules/src/eval/reply.rs; тест deny_defaults_to_403_in_requests_and_502_in_responses; crates/uniproxy-http/tests/rules.rs; тест deny_and_return_answer_without_reaching_the_backend"
 "action/return":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест return_string_with_content_type_and_hdr_arguments; crates/uniproxy-http/tests/rules.rs; тест deny_and_return_answer_without_reaching_the_backend"
+  ours: "crates/uniproxy-rules/src/eval/reply.rs; тест return_string_with_content_type_and_hdr_arguments; crates/uniproxy-http/tests/rules.rs; тест deny_and_return_answer_without_reaching_the_backend"
 "action/tarpit":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест tarpit_responds_with_a_delay_and_500_by_default"
+  ours: "crates/uniproxy-rules/src/eval/reply.rs; тест tarpit_responds_with_a_delay_and_500_by_default"
 "action/auth":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест auth_challenges_with_basic_realm"
+  ours: "crates/uniproxy-rules/src/eval/mod.rs; тест auth_challenges_with_basic_realm"
 "action/add-header":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест add_header_keeps_existing_values"
+  ours: "crates/uniproxy-rules/src/eval/mod.rs; тест add_header_keeps_existing_values"
 "action/replace-header":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест replace_header_uses_backreferences_and_replaces_whole_value"
+  ours: "crates/uniproxy-rules/src/eval/headers.rs; тест replace_header_uses_backreferences_and_replaces_whole_value"
 "action/replace-value":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест replace_value_works_on_each_comma_separated_value_and_keeps_separators"
+  ours: "crates/uniproxy-rules/src/eval/headers.rs; тест replace_value_works_on_each_comma_separated_value_and_keeps_separators"
 "action/set-path":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест set_path_keeps_the_query_and_set_query_edits_it"
+  ours: "crates/uniproxy-rules/src/eval/headers.rs; тест set_path_keeps_the_query_and_set_query_edits_it"
 "action/set-pathq":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест set_pathq_removes_the_query_when_empty_path_is_given"
+  ours: "crates/uniproxy-rules/src/eval/headers.rs; тест set_pathq_removes_the_query_when_empty_path_is_given"
 "action/set-query":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест set_query_with_empty_value_keeps_the_question_mark"
+  ours: "crates/uniproxy-rules/src/eval/headers.rs; тест set_query_with_empty_value_keeps_the_question_mark"
 "action/set-uri":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест set_uri_and_set_method_are_visible_to_later_conditions"
+  ours: "crates/uniproxy-rules/src/eval/headers.rs; тест set_uri_and_set_method_are_visible_to_later_conditions"
 "action/set-method":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест set_uri_and_set_method_are_visible_to_later_conditions"
+  ours: "crates/uniproxy-rules/src/eval/mod.rs; тест set_uri_and_set_method_are_visible_to_later_conditions"
 "action/replace-path":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест replace_path_prefixes_and_strips; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing"
+  ours: "crates/uniproxy-rules/src/eval/headers.rs; тест replace_path_prefixes_and_strips; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing"
 "action/replace-pathq":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест replace_pathq_and_replace_uri"
+  ours: "crates/uniproxy-rules/src/eval/headers.rs; тест replace_pathq_and_replace_uri"
 "action/replace-uri":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест replace_pathq_and_replace_uri"
+  ours: "crates/uniproxy-rules/src/eval/headers.rs; тест replace_pathq_and_replace_uri"
 "action/set-var":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест set_var_is_visible_to_later_conditions"
+  ours: "crates/uniproxy-rules/src/eval/vars.rs; тест set_var_is_visible_to_later_conditions"
 "action/set-var-fmt":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест set_var_fmt_renders_the_log_format"
+  ours: "crates/uniproxy-rules/src/eval/vars.rs; тест set_var_fmt_renders_the_log_format"
 "action/unset-var":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест unset_var_removes_the_variable_for_later_rules"
+  ours: "crates/uniproxy-rules/src/eval/mod.rs; тест unset_var_removes_the_variable_for_later_rules"
 "action/set-status":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs; тест set_status_and_reason_in_response_are_visible_to_later_conditions; crates/uniproxy-http/tests/rules.rs; тест response_rules_edit_headers_status_and_can_deny"
+  ours: "crates/uniproxy-rules/src/eval/mod.rs; тест set_status_and_reason_in_response_are_visible_to_later_conditions; crates/uniproxy-http/tests/rules.rs; тест response_rules_edit_headers_status_and_can_deny"
 "action/capture":
   status: partial
-  ours: "crates/uniproxy-rules/src/eval.rs; тест capture_stores_at_most_len_bytes"
+  ours: "crates/uniproxy-rules/src/eval/mod.rs; тест capture_stores_at_most_len_bytes"
   note: "значения сохраняются в Edits::captures, но читать их нечем: fetch capture.req.* и log-format для них нет"
 "action/set-log-level":
   status: partial
-  ours: "crates/uniproxy-rules/src/eval.rs; тест set_log_level_last_one_wins"
+  ours: "crates/uniproxy-rules/src/eval/mod.rs; тест set_log_level_last_one_wins"
   note: "уровень сохраняется в Edits (crates/uniproxy-rules/src/edits.rs), журнал и логгер его не читают"
 
 # ---------------------------------------------------------------- bind (5.1)
@@ -2245,7 +2245,7 @@
   note: "нет отдельного правила"
 "action/accept":
   status: done
-  ours: "crates/uniproxy-rules/src/eval.rs (TcpVerdict::Accept); тест accept_is_final; crates/uniproxy-core/src/tcp_rules.rs; тест content_rules_inspect_the_first_bytes_before_any_server_is_contacted"
+  ours: "crates/uniproxy-rules/src/eval/tcp.rs (TcpVerdict::Accept); тест accept_is_final; crates/uniproxy-core/src/tcp_rules.rs; тест content_rules_inspect_the_first_bytes_before_any_server_is_contacted"
 "action/reject":
   status: done
   ours: "crates/uniproxy-core/src/tcp_rules.rs (соединение закрывается без ответа); тест connection_rules_drop_at_accept_and_bad_rules_are_config_errors; тест content_rules_inspect_the_first_bytes_before_any_server_is_contacted"
@@ -2255,7 +2255,7 @@
   note: "соединение закрывается без ответа, но rst-ttl не применяется и поведение совпадает с reject"
 "action/close":
   status: partial
-  ours: "crates/uniproxy-rules/src/eval.rs (TcpVerdict::Close); тест close_in_a_response_rule_is_final"
+  ours: "crates/uniproxy-rules/src/eval/tcp.rs (TcpVerdict::Close); тест close_in_a_response_rule_is_final"
   note: "только в tcp-response, который конфиг не принимает; вердикт нигде не исполняется"
 "action/track-sc0":
   status: done
@@ -2302,11 +2302,11 @@
   note: "адрес записывается в Edits, соединение его не использует"
 "action/switch-mode":
   status: partial
-  ours: "crates/uniproxy-rules/src/eval.rs (TcpVerdict::SwitchHttp); тест switch_mode_http_with_and_without_proto"
+  ours: "crates/uniproxy-rules/src/eval/tcp.rs (TcpVerdict::SwitchHttp); тест switch_mode_http_with_and_without_proto"
   note: "разбор и вердикт есть; listener вердикт не исполняет, соединение остаётся TCP"
 "action/use-service":
   status: partial
-  ours: "crates/uniproxy-rules/src/eval.rs (TcpVerdict::UseService); тест use_service_is_final_and_names_the_service"
+  ours: "crates/uniproxy-rules/src/eval/tcp.rs (TcpVerdict::UseService); тест use_service_is_final_and_names_the_service"
   note: "разбор (prometheus-exporter, lua.*) есть; вердикт не исполняется; метрики отдаются на admin-порту"
 "userlist/userlist":
   status: done

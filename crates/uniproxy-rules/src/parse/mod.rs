@@ -1,0 +1,381 @@
+//! Parsing of rule lines in HAProxy syntax: `<action> [args...] [{ if | unless } <condition>]`.
+//!
+//! The line is split into words with [`split_words`]. The condition starts at the first word
+//! `if` or `unless` after the keyword and is compiled by [`AclSet::condition`]. Every error
+//! carries the byte offset of the word it concerns in the line. A word that is quoted or escaped
+//! has its offset at its first character in the raw line.
+
+use std::time::Duration;
+use crate::logfmt::LogFmt;
+use regex::bytes::{Regex, RegexBuilder};
+use uniproxy_acl::cond::{AclSet, Expr, ParseError, Word, split_words};
+use crate::edits::{Expect, LogLevel};
+use crate::matrix::{IMPLEMENTED, MATRIX, TCP_IMPLEMENTED, TCP_MATRIX};
+use crate::rule::{Action, Phase, Pos, ReplyKind, Rule, RuleError, RuleSet, StickAction, UriPart};
+use self::flow::{expect, optional_no_warn, switch_mode, use_service};
+use self::headers::{capture, del_header, replace_uri, uri_fmt};
+use self::reply::{auth, redirect, reply, silent_drop, status};
+use self::stick::{stick, stick_id, stick_ids, stick_value, track};
+use self::vars::{set_var, set_var_fmt, var_name};
+use self::words::{first_word_is, is_tchar, one_line, parse_inspect_delay};
+
+mod flow;
+mod headers;
+mod reply;
+mod stick;
+mod vars;
+mod words;
+
+type PResult<T> = Result<T, ParseError>;
+
+fn perr<T>(pos: usize, message: impl Into<String>) -> PResult<T> {
+    Err(ParseError {
+        pos,
+        message: message.into(),
+    })
+}
+
+impl RuleSet {
+    /// Parses rule lines of `phase`. Each line is the rule text without its `http-request`
+    /// (or `http-response`, `http-after-response`, `tcp-request ...`) keyword. Blank and comment
+    /// lines are skipped. All errors of all lines are returned.
+    ///
+    /// In the content phases, `inspect-delay <time>` is a line of its own: it sets the phase's
+    /// [`inspect_delay`](RuleSet::inspect_delay) and is not a rule. At most one per phase.
+    pub fn parse(
+        lines: &[(&str, Pos)],
+        acls: &AclSet,
+        phase: Phase,
+    ) -> Result<RuleSet, Vec<RuleError>> {
+        let mut rules = Vec::new();
+        let mut errors = Vec::new();
+        let mut inspect_delay: Option<Duration> = None;
+        for (text, pos) in lines {
+            let result = if phase.is_tcp() && first_word_is(text, "inspect-delay") {
+                match parse_inspect_delay(text, phase) {
+                    Ok(_) if inspect_delay.is_some() => Err(ParseError {
+                        pos: 0,
+                        message: "'inspect-delay' is already set in this rule set".into(),
+                    }),
+                    Ok(delay) => {
+                        inspect_delay = Some(delay);
+                        Ok(None)
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                parse_line(text, acls, phase)
+            };
+            match result {
+                Ok(Some(rule)) => rules.push(rule),
+                Ok(None) => {}
+                Err(e) => errors.push(RuleError {
+                    pos: pos.clone(),
+                    offset: e.pos,
+                    message: e.message,
+                }),
+            }
+        }
+        if errors.is_empty() {
+            Ok(RuleSet {
+                phase,
+                rules,
+                tarpit_delay: Duration::from_secs(5),
+                inspect_delay,
+            })
+        } else {
+            Err(errors)
+        }
+    }
+}
+
+fn parse_line(text: &str, acls: &AclSet, phase: Phase) -> PResult<Option<Rule>> {
+    let words = split_words(text)?;
+    let Some(kw) = words.first() else {
+        return Ok(None);
+    };
+    let cond_at = words
+        .iter()
+        .position(|w| w.text == "if" || w.text == "unless")
+        .filter(|&i| i > 0);
+    let args_end = cond_at.unwrap_or(words.len());
+    let condition = match cond_at {
+        Some(i) => {
+            let start = words[i].pos;
+            let cond = acls.condition(&text[start..]).map_err(|e| ParseError {
+                pos: start + e.pos,
+                message: e.message,
+            })?;
+            Some(cond)
+        }
+        None => None,
+    };
+
+    let (name, inner) = split_keyword(kw)?;
+    let known =
+        MATRIX.iter().any(|(k, _)| *k == name) || TCP_MATRIX.iter().any(|(k, _)| *k == name);
+    if !known {
+        return perr(kw.pos, format!("unknown action '{name}'"));
+    }
+    if !valid_in(name, phase) {
+        return perr(
+            kw.pos,
+            format!("'{name}' is not valid in {} rules", phase.keyword()),
+        );
+    }
+    let implemented = if phase.is_tcp() {
+        TCP_IMPLEMENTED.contains(&name)
+    } else {
+        IMPLEMENTED.contains(&name)
+    };
+    if !implemented {
+        return perr(kw.pos, format!("not implemented yet: {name}"));
+    }
+    let cx = Cx {
+        acls,
+        phase,
+        name,
+        inner,
+        kw_pos: kw.pos,
+        args: &words[1..args_end],
+        end: text.len(),
+    };
+    let action = dispatch(&cx)?;
+    Ok(Some(Rule { condition, action }))
+}
+
+/// Whether the action keyword `name` is valid in `phase`, by the matrix of that phase's family.
+fn valid_in(name: &str, phase: Phase) -> bool {
+    match (phase.http_column(), phase.tcp_column()) {
+        (Some(c), _) => MATRIX
+            .iter()
+            .find(|(k, _)| *k == name)
+            .is_some_and(|(_, f)| f[c]),
+        (_, Some(c)) => TCP_MATRIX
+            .iter()
+            .find(|(k, _)| *k == name)
+            .is_some_and(|(_, f)| f[c]),
+        _ => false,
+    }
+}
+
+/// `set-var(txn.x,ifgt)` is the keyword `set-var` with the parenthesised argument `txn.x,ifgt`.
+fn split_keyword(kw: &Word) -> PResult<(&str, Option<&str>)> {
+    match kw.text.find('(') {
+        None => Ok((&kw.text, None)),
+        Some(i) => match kw.text[i + 1..].strip_suffix(')') {
+            Some(inner) => Ok((&kw.text[..i], Some(inner))),
+            None => perr(kw.pos + i, "missing ')' after the action argument"),
+        },
+    }
+}
+
+/// What an action's parser needs about its line.
+struct Cx<'a> {
+    acls: &'a AclSet,
+    phase: Phase,
+    name: &'a str,
+    inner: Option<&'a str>,
+    kw_pos: usize,
+    /// The words between the keyword and the condition.
+    args: &'a [Word],
+    /// Length of the line, for errors about missing arguments.
+    end: usize,
+}
+
+impl Cx<'_> {
+    fn no_more(&self, n: usize) -> PResult<()> {
+        match self.args.get(n) {
+            Some(w) => perr(w.pos, format!("unexpected argument '{}'", w.text)),
+            None => Ok(()),
+        }
+    }
+
+    fn arg(&self, i: usize, what: &str) -> PResult<&Word> {
+        match self.args.get(i) {
+            Some(w) => Ok(w),
+            None => perr(self.end, format!("'{}' needs a {what} argument", self.name)),
+        }
+    }
+
+    fn inner(&self) -> PResult<&str> {
+        match self.inner {
+            Some(s) => Ok(s),
+            None => perr(
+                self.kw_pos,
+                format!("'{}' needs its variable name in parentheses", self.name),
+            ),
+        }
+    }
+
+    fn fmt(&self, w: &Word, backrefs: bool) -> PResult<LogFmt> {
+        LogFmt::compile(&w.text, self.acls, backrefs).map_err(|e| ParseError {
+            pos: w.pos,
+            message: e.message,
+        })
+    }
+
+    fn expr(&self, w: &Word) -> PResult<Expr> {
+        self.acls.expr(&w.text).map_err(|e| ParseError {
+            pos: w.pos,
+            message: e.message,
+        })
+    }
+
+    fn token(&self, w: &Word) -> PResult<String> {
+        if !w.text.is_empty() && w.text.bytes().all(is_tchar) {
+            Ok(w.text.clone())
+        } else {
+            perr(w.pos, format!("invalid header name '{}'", w.text))
+        }
+    }
+
+    fn regex(&self, w: &Word) -> PResult<Regex> {
+        RegexBuilder::new(&w.text).build().map_err(|e| ParseError {
+            pos: w.pos,
+            message: format!("invalid regex: {}", one_line(&e.to_string())),
+        })
+    }
+
+    /// `\N` in a replacement must name a group of the regular expression.
+    fn check_backrefs(&self, fmt: &LogFmt, re: &Regex, w: &Word) -> PResult<()> {
+        if let Some(n) = fmt.max_backref() {
+            let groups = re.captures_len() - 1;
+            if n > groups {
+                return perr(
+                    w.pos,
+                    format!("backreference \\{n} but the regex has {groups} capture group(s)"),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn dispatch(cx: &Cx) -> PResult<Action> {
+    match cx.name {
+        "allow" => match cx.args.first() {
+            Some(w) => perr(w.pos, "'allow' takes no arguments"),
+            None => Ok(Action::Allow),
+        },
+        "deny" => reply(cx, ReplyKind::Deny),
+        "return" => reply(cx, ReplyKind::Return),
+        "tarpit" => reply(cx, ReplyKind::Tarpit),
+        "redirect" => redirect(cx),
+        "auth" => auth(cx),
+        "set-header" | "add-header" => {
+            let name = cx.token(cx.arg(0, "<name>")?)?;
+            let fmt = cx.fmt(cx.arg(1, "<fmt>")?, false)?;
+            cx.no_more(2)?;
+            Ok(if cx.name == "set-header" {
+                Action::SetHeader { name, fmt }
+            } else {
+                Action::AddHeader { name, fmt }
+            })
+        }
+        "del-header" => del_header(cx),
+        "replace-header" | "replace-value" => {
+            let name = cx.token(cx.arg(0, "<name>")?)?;
+            let re_w = cx.arg(1, "<regex>")?;
+            let re = cx.regex(re_w)?;
+            let fmt_w = cx.arg(2, "<fmt>")?;
+            let fmt = cx.fmt(fmt_w, true)?;
+            cx.check_backrefs(&fmt, &re, fmt_w)?;
+            cx.no_more(3)?;
+            Ok(Action::ReplaceHeader {
+                name,
+                re,
+                fmt,
+                per_value: cx.name == "replace-value",
+            })
+        }
+        "set-path" => uri_fmt(cx, UriPart::Path),
+        "set-pathq" => uri_fmt(cx, UriPart::PathQ),
+        "set-query" => uri_fmt(cx, UriPart::Query),
+        "set-uri" => uri_fmt(cx, UriPart::Uri),
+        "set-method" => {
+            let fmt = cx.fmt(cx.arg(0, "<fmt>")?, false)?;
+            cx.no_more(1)?;
+            Ok(Action::SetMethod(fmt))
+        }
+        "replace-path" => replace_uri(cx, UriPart::Path),
+        "replace-pathq" => replace_uri(cx, UriPart::PathQ),
+        "replace-uri" => replace_uri(cx, UriPart::Uri),
+        "set-var" => set_var(cx),
+        "set-var-fmt" => set_var_fmt(cx),
+        "unset-var" => {
+            let name = var_name(cx)?;
+            if cx.inner()?.contains(',') {
+                return perr(cx.kw_pos, "'unset-var' takes no conditions");
+            }
+            cx.no_more(0)?;
+            Ok(Action::UnsetVar(name))
+        }
+        "set-log-level" => {
+            let w = cx.arg(0, "<level>")?;
+            let level = LogLevel::from_name(&w.text).ok_or_else(|| ParseError {
+                pos: w.pos,
+                message: format!("unknown log level '{}'", w.text),
+            })?;
+            cx.no_more(1)?;
+            Ok(Action::SetLogLevel(level))
+        }
+        "set-status" => status(cx),
+        "capture" => capture(cx),
+        // --- TCP ---
+        "accept" => {
+            cx.no_more(0)?;
+            Ok(Action::TcpAccept)
+        }
+        "close" => {
+            cx.no_more(0)?;
+            Ok(Action::Close)
+        }
+        "reject" => {
+            optional_no_warn(cx, 0)?;
+            Ok(Action::TcpReject)
+        }
+        "silent-drop" => silent_drop(cx),
+        "expect-proxy" => expect(cx, Expect::Proxy),
+        "expect-netscaler-cip" => expect(cx, Expect::NetScalerCip),
+        "switch-mode" => switch_mode(cx),
+        "use-service" => use_service(cx),
+        "track-sc0" | "track-sc1" | "track-sc2" => track(cx),
+        "sc-inc-gpc" => {
+            let (index, counter) = stick_ids(cx)?;
+            cx.no_more(0)?;
+            Ok(stick(counter, StickAction::IncGpc { index }))
+        }
+        "sc-inc-gpc0" | "sc-inc-gpc1" => {
+            let counter = stick_id(cx)?;
+            cx.no_more(0)?;
+            let gpc = u8::from(cx.name == "sc-inc-gpc1");
+            Ok(stick(counter, StickAction::IncGpcLegacy { gpc }))
+        }
+        "sc-add-gpc" => {
+            let (index, counter) = stick_ids(cx)?;
+            let value = stick_value(cx)?;
+            Ok(stick(counter, StickAction::AddGpc { index, value }))
+        }
+        "sc-set-gpt" => {
+            let (index, counter) = stick_ids(cx)?;
+            let value = stick_value(cx)?;
+            Ok(stick(counter, StickAction::SetGpt { index, value }))
+        }
+        "sc-set-gpt0" => {
+            let counter = stick_id(cx)?;
+            let value = stick_value(cx)?;
+            Ok(stick(counter, StickAction::SetGpt { index: 0, value }))
+        }
+        "set-src" | "set-dst" => {
+            let expr = cx.expr(cx.arg(0, "<expr>")?)?;
+            cx.no_more(1)?;
+            Ok(if cx.name == "set-src" {
+                Action::SetSrc(expr)
+            } else {
+                Action::SetDst(expr)
+            })
+        }
+        other => perr(cx.kw_pos, format!("not implemented yet: {other}")),
+    }
+}

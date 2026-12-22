@@ -1,0 +1,265 @@
+//! Evaluation of a rule list against a request or response (configuration.txt 4.4 rule
+//! semantics).
+//!
+//! Rules run in order. A rule whose condition holds runs its action. A final action ends the
+//! evaluation: `allow` with [`Verdict::Continue`], `deny`, `return`, `tarpit`, `auth` and
+//! `redirect` with [`Verdict::Respond`]. The others record their effect in [`Edits`] and the
+//! next rule runs. Every condition and every format sees the original message with the edits
+//! so far laid over it ([`EditedCtx`]), as HAProxy applies actions immediately.
+
+use regex::bytes::Captures;
+use uniproxy_acl::conv::Scratch;
+use uniproxy_acl::ctx::Ctx;
+use uniproxy_acl::sample::Sample;
+use self::vars::var_conds_hold;
+use crate::edits::{EditedCtx, Edits, StickOp};
+use crate::logfmt::{LogFmt, RuleInfo, put_sample};
+use crate::rule::{Action, ReplyKind, RuleSet, StickAction};
+use self::headers::{header_updates, replace_uri_part, set_uri_part};
+use self::reply::{build_redirect, build_reply, put_quoted_string};
+use self::stick::{apply_stick, stick_value};
+
+mod headers;
+mod reply;
+mod stick;
+mod tcp;
+mod vars;
+
+pub use reply::{Reply, reason_phrase};
+pub use tcp::TcpVerdict;
+
+/// The outcome of evaluating a rule list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// No rule answered: the message goes on (after `allow`, or when no rule matched).
+    Continue,
+    /// Stop and answer with this reply instead of forwarding.
+    Respond(Reply),
+}
+
+enum Flow {
+    Next,
+    Stop(Verdict),
+}
+
+impl RuleSet {
+    /// Runs the rules against `ctx`, recording header, path, variable and other changes in
+    /// `edits`. Returns the first final action's verdict, or [`Verdict::Continue`].
+    ///
+    /// For an HTTP rule set. A TCP rule set gives [`Verdict::Continue`] here and nothing is
+    /// done; use [`RuleSet::eval_tcp`].
+    pub fn eval(&self, ctx: &dyn Ctx, scratch: &mut Scratch, edits: &mut Edits) -> Verdict {
+        if self.phase.is_tcp() {
+            return Verdict::Continue;
+        }
+        for rule in &self.rules {
+            if let Some(cond) = &rule.condition {
+                let matched = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    cond.eval(&view, scratch)
+                };
+                if !matched {
+                    continue;
+                }
+            }
+            match self.run(&rule.action, ctx, scratch, edits) {
+                Flow::Next => {}
+                Flow::Stop(verdict) => return verdict,
+            }
+        }
+        Verdict::Continue
+    }
+
+    fn run(
+        &self,
+        action: &Action,
+        ctx: &dyn Ctx,
+        scratch: &mut Scratch,
+        edits: &mut Edits,
+    ) -> Flow {
+        let response = self.phase.is_response();
+        match action {
+            Action::Allow => return Flow::Stop(Verdict::Continue),
+            Action::Reply(spec) => {
+                let delay = (spec.kind == ReplyKind::Tarpit).then_some(self.tarpit_delay);
+                let reply = build_reply(spec, delay, &EditedCtx::new(ctx, &*edits), scratch);
+                return Flow::Stop(Verdict::Respond(reply));
+            }
+            Action::Redirect(r) => {
+                return match build_redirect(r, &EditedCtx::new(ctx, &*edits), scratch) {
+                    Some(reply) => Flow::Stop(Verdict::Respond(reply)),
+                    None => Flow::Next,
+                };
+            }
+            Action::Auth { realm } => {
+                let mut value = b"Basic realm=".to_vec();
+                put_quoted_string(&mut value, realm.as_bytes());
+                let reply = Reply {
+                    status: 401,
+                    reason: reason_phrase(401).to_owned(),
+                    headers: vec![(b"WWW-Authenticate".to_vec(), value)],
+                    body: Vec::new(),
+                    delay: None,
+                    error_page: None,
+                };
+                return Flow::Stop(Verdict::Respond(reply));
+            }
+            Action::SetHeader { name, fmt } => {
+                let value = render(fmt, &EditedCtx::new(ctx, &*edits), scratch, None);
+                let list = edits.headers_mut(response, ctx);
+                list.retain(|(n, _)| !n.eq_ignore_ascii_case(name.as_bytes()));
+                list.push((name.as_bytes().to_vec(), value));
+            }
+            Action::AddHeader { name, fmt } => {
+                let value = render(fmt, &EditedCtx::new(ctx, &*edits), scratch, None);
+                edits
+                    .headers_mut(response, ctx)
+                    .push((name.as_bytes().to_vec(), value));
+            }
+            Action::DelHeader(matcher) => {
+                edits
+                    .headers_mut(response, ctx)
+                    .retain(|(n, _)| !matcher.matches(n));
+            }
+            Action::ReplaceHeader {
+                name,
+                re,
+                fmt,
+                per_value,
+            } => {
+                let updates = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    header_updates(&view, response, name, re, fmt, *per_value, scratch)
+                };
+                let list = edits.headers_mut(response, ctx);
+                for (i, value) in updates {
+                    list[i].1 = value;
+                }
+            }
+            Action::SetUri { part, fmt } => {
+                let new = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    let value = render(fmt, &view, scratch, None);
+                    set_uri_part(&view, *part, value)
+                };
+                edits.set_uri(new);
+            }
+            Action::SetMethod(fmt) => {
+                let value = render(fmt, &EditedCtx::new(ctx, &*edits), scratch, None);
+                edits.set_method(value);
+            }
+            Action::ReplaceUri { part, re, fmt } => {
+                let new = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    replace_uri_part(&view, *part, re, fmt, scratch)
+                };
+                if let Some(new) = new {
+                    edits.set_uri(new);
+                }
+            }
+            Action::SetVar { name, conds, expr } => {
+                let stored = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    match expr.eval(&view, scratch) {
+                        Some(s) if var_conds_hold(conds, name, &s, &view, ctx, &*edits) => {
+                            Some(s.into_owned())
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some(s) = stored {
+                    edits.set_var(name, Some(s));
+                }
+            }
+            Action::SetVarFmt { name, conds, fmt } => {
+                let stored = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    let mut out = Vec::new();
+                    fmt.render(&view, &RuleInfo(&view), scratch, &mut out);
+                    let s = Sample::Str(std::borrow::Cow::Owned(out));
+                    var_conds_hold(conds, name, &s, &view, ctx, &*edits).then_some(s)
+                };
+                if let Some(s) = stored {
+                    edits.set_var(name, Some(s));
+                }
+            }
+            Action::UnsetVar(name) => edits.set_var(name, None),
+            Action::SetLogLevel(level) => edits.set_log_level(*level),
+            Action::SetStatus { code, reason } => edits.set_status(*code, reason.clone()),
+            Action::CaptureSlot { expr, id, len } => {
+                let value = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    expr.eval(&view, scratch).map(|s| {
+                        let mut out = Vec::new();
+                        put_sample(&mut out, s, false);
+                        out
+                    })
+                };
+                if let Some(mut value) = value {
+                    value.truncate(*len);
+                    edits.push_capture_slot(response, *id, value);
+                }
+            }
+            Action::Capture { expr, len } => {
+                let value = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    expr.eval(&view, scratch).map(|s| {
+                        let mut out = Vec::new();
+                        put_sample(&mut out, s, false);
+                        out
+                    })
+                };
+                if let Some(mut value) = value {
+                    value.truncate(*len);
+                    edits.push_capture(value);
+                }
+            }
+            // TCP-only actions: the parser never puts them in an HTTP rule set.
+            Action::TcpAccept
+            | Action::TcpReject
+            | Action::SilentDrop { .. }
+            | Action::Close
+            | Action::Expect(_)
+            | Action::SwitchMode { .. }
+            | Action::UseService(_)
+            | Action::SetSrc(_)
+            | Action::SetDst(_) => {}
+            Action::Track { counter, table, expr } => {
+                let key = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    expr.eval(&view, scratch).map(Sample::into_owned)
+                };
+                if let Some(key) = key {
+                    let op = StickOp::Track { counter: *counter, table: table.clone(), key };
+                    apply_stick(ctx, &op);
+                    edits.push_stick(op);
+                }
+            }
+            Action::Stick { counter, op } => {
+                let view_value = |value: &_, ctx: &dyn Ctx, edits: &Edits, scratch: &mut Scratch| {
+                    stick_value(value, &EditedCtx::new(ctx, edits), scratch).ok().flatten()
+                };
+                let op = match op {
+                    StickAction::IncGpc { index } => Some(StickOp::IncGpc { counter: *counter, index: *index }),
+                    StickAction::IncGpcLegacy { gpc } => Some(StickOp::IncGpcLegacy { counter: *counter, gpc: *gpc }),
+                    StickAction::AddGpc { index, value } => view_value(value, ctx, edits, scratch)
+                        .map(|value| StickOp::AddGpc { counter: *counter, index: *index, value }),
+                    StickAction::SetGpt { index, value } => view_value(value, ctx, edits, scratch)
+                        .map(|value| StickOp::SetGpt { counter: *counter, index: *index, value }),
+                };
+                if let Some(op) = op {
+                    apply_stick(ctx, &op);
+                    edits.push_stick(op);
+                }
+            }
+        }
+        Flow::Next
+    }
+}
+
+/// Renders a format to a fresh buffer, with the captures of a regular expression when given.
+fn render(fmt: &LogFmt, ctx: &dyn Ctx, scratch: &mut Scratch, caps: Option<&Captures>) -> Vec<u8> {
+    let mut out = Vec::new();
+    fmt.render_with(ctx, &RuleInfo(ctx), scratch, caps, &mut out);
+    out
+}

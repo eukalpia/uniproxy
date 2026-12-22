@@ -1,0 +1,161 @@
+//! Header and URI edits: `replace-header`, `replace-value`, `replace-path`, `replace-uri`, and
+//! the name matching of `del-header`.
+
+use regex::bytes::Regex;
+use uniproxy_acl::conv::Scratch;
+use uniproxy_acl::ctx::Ctx;
+use crate::uri;
+use super::render;
+use crate::logfmt::{LogFmt, RuleInfo};
+use crate::rule::{NameMatch, UriPart};
+
+impl NameMatch {
+    /// Whether a header name matches. Exact, prefix, suffix and substring tests ignore ASCII
+    /// case; `reg` is applied as written.
+    pub(super) fn matches(&self, name: &[u8]) -> bool {
+        match self {
+            NameMatch::Str(s) => name.eq_ignore_ascii_case(s.as_bytes()),
+            NameMatch::Beg(s) => {
+                name.len() >= s.len() && name[..s.len()].eq_ignore_ascii_case(s.as_bytes())
+            }
+            NameMatch::End(s) => {
+                name.len() >= s.len()
+                    && name[name.len() - s.len()..].eq_ignore_ascii_case(s.as_bytes())
+            }
+            NameMatch::Sub(s) => {
+                s.is_empty()
+                    || name
+                        .windows(s.len())
+                        .any(|w| w.eq_ignore_ascii_case(s.as_bytes()))
+            }
+            NameMatch::Reg(re) => re.is_match(name),
+        }
+    }
+}
+
+/// The new `(index, value)` pairs for `replace-header` / `replace-value`, computed against the
+/// current view so the format sees the state before this action.
+pub(super) fn header_updates(
+    view: &dyn Ctx,
+    response: bool,
+    name: &str,
+    re: &Regex,
+    fmt: &LogFmt,
+    per_value: bool,
+    scratch: &mut Scratch,
+) -> Vec<(usize, Vec<u8>)> {
+    let count = if response {
+        view.res_header_count()
+    } else {
+        view.req_header_count()
+    };
+    let mut updates = Vec::new();
+    for i in 0..count {
+        let header = if response {
+            view.res_header(i)
+        } else {
+            view.req_header(i)
+        };
+        let Some((n, v)) = header else { continue };
+        if !n.eq_ignore_ascii_case(name.as_bytes()) {
+            continue;
+        }
+        if per_value {
+            if let Some(new) = replace_each_value(v, re, fmt, view, scratch) {
+                updates.push((i, new));
+            }
+        } else if let Some(caps) = re.captures(v) {
+            updates.push((i, render(fmt, view, scratch, Some(&caps))));
+        }
+    }
+    updates
+}
+
+/// `replace-value`: each comma-separated value is matched on its text without surrounding
+/// blanks, and only that text is replaced. Returns `None` when nothing matched.
+fn replace_each_value(
+    value: &[u8],
+    re: &Regex,
+    fmt: &LogFmt,
+    view: &dyn Ctx,
+    scratch: &mut Scratch,
+) -> Option<Vec<u8>> {
+    let mut changed = false;
+    let mut out = Vec::with_capacity(value.len());
+    for (k, part) in value.split(|&b| b == b',').enumerate() {
+        if k > 0 {
+            out.push(b',');
+        }
+        let lead = part
+            .iter()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+        let trail = part[lead..]
+            .iter()
+            .rev()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+        let core = &part[lead..part.len() - trail];
+        match re.captures(core) {
+            Some(caps) => {
+                changed = true;
+                out.extend_from_slice(&part[..lead]);
+                fmt.render_with(view, &RuleInfo(view), scratch, Some(&caps), &mut out);
+                out.extend_from_slice(&part[part.len() - trail..]);
+            }
+            None => out.extend_from_slice(part),
+        }
+    }
+    changed.then_some(out)
+}
+
+/// The request target with one part replaced by `value`.
+pub(super) fn set_uri_part(view: &dyn Ctx, part: UriPart, value: Vec<u8>) -> Vec<u8> {
+    let url = view.url().unwrap_or(b"");
+    let parts = uri::split(url);
+    let no_path = parts.path.is_empty() || parts.path == b"*";
+    match part {
+        UriPart::Uri => value,
+        UriPart::Path if no_path => value,
+        UriPart::Path => uri::join(parts.prefix, &value, parts.query),
+        UriPart::PathQ if no_path => value,
+        UriPart::PathQ => uri::join(parts.prefix, &value, None),
+        UriPart::Query => {
+            if parts.query.is_none() && value.is_empty() {
+                uri::join(parts.prefix, parts.path, None)
+            } else {
+                uri::join(parts.prefix, parts.path, Some(&value))
+            }
+        }
+    }
+}
+
+/// `replace-path`, `replace-pathq`, `replace-uri`: the regex is matched against the part, and a
+/// match replaces the whole part with the format. `None` when there is no match.
+pub(super) fn replace_uri_part(
+    view: &dyn Ctx,
+    part: UriPart,
+    re: &Regex,
+    fmt: &LogFmt,
+    scratch: &mut Scratch,
+) -> Option<Vec<u8>> {
+    let url = view.url().unwrap_or(b"");
+    let parts = uri::split(url);
+    match part {
+        UriPart::Uri => re
+            .captures(url)
+            .map(|caps| render(fmt, view, scratch, Some(&caps))),
+        UriPart::Path => {
+            let caps = re.captures(parts.path)?;
+            let new_path = render(fmt, view, scratch, Some(&caps));
+            Some(uri::join(parts.prefix, &new_path, parts.query))
+        }
+        UriPart::PathQ => {
+            let subject = uri::join(b"", parts.path, parts.query);
+            let caps = re.captures(&subject)?;
+            let new = render(fmt, view, scratch, Some(&caps));
+            Some(uri::join(parts.prefix, &new, None))
+        }
+        UriPart::Query => None,
+    }
+}

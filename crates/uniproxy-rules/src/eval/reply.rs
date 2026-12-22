@@ -1,0 +1,209 @@
+//! Replies built by `deny`, `return`, `tarpit`, `auth` and `redirect`: the reply itself, its
+//! redirect target, and the quoting and reason phrases of the status line.
+
+use std::time::Duration;
+use uniproxy_acl::conv::Scratch;
+use uniproxy_acl::ctx::Ctx;
+use crate::uri;
+use super::render;
+use crate::logfmt::{RuleInfo, put_safe};
+use crate::rule::{Cookie, ErrorPage, Payload, Redirect, RedirectKind, ReplySpec};
+
+/// A reply built by `deny`, `return`, `tarpit`, `auth` or `redirect`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub status: u16,
+    /// The default reason phrase for `status`, or empty for an unknown code.
+    pub reason: String,
+    /// Header fields in order. Values are safe for a header line (see [`crate::logfmt`]).
+    pub headers: Vec<(Vec<u8>, Vec<u8>)>,
+    pub body: Vec<u8>,
+    /// How long to hold the request before answering (`tarpit` only).
+    pub delay: Option<Duration>,
+    /// An error page the HTTP layer must render in place of `body` (`errorfile`,
+    /// `errorfiles`, `default-errorfiles`). Headers are not used with an error page.
+    pub error_page: Option<ErrorPage>,
+}
+
+pub(super) fn build_reply(
+    spec: &ReplySpec,
+    delay: Option<Duration>,
+    view: &dyn Ctx,
+    scratch: &mut Scratch,
+) -> Reply {
+    let mut headers = Vec::new();
+    let mut body = Vec::new();
+    let mut error_page = None;
+    match &spec.payload {
+        Payload::None => {}
+        Payload::Raw(bytes) => {
+            body.extend_from_slice(bytes);
+            push_content_type(&mut headers, spec);
+        }
+        Payload::Fmt(fmt) => {
+            fmt.render(view, &RuleInfo(view), scratch, &mut body);
+            push_content_type(&mut headers, spec);
+        }
+        Payload::Error(page) => error_page = Some(page.clone()),
+    }
+    if error_page.is_none() {
+        for (name, fmt) in &spec.headers {
+            headers.push((name.as_bytes().to_vec(), render(fmt, view, scratch, None)));
+        }
+    }
+    Reply {
+        status: spec.status,
+        reason: reason_phrase(spec.status).to_owned(),
+        headers,
+        body,
+        delay,
+        error_page,
+    }
+}
+
+fn push_content_type(headers: &mut Vec<(Vec<u8>, Vec<u8>)>, spec: &ReplySpec) {
+    if let Some(ct) = &spec.content_type {
+        headers.push((b"Content-Type".to_vec(), ct.as_bytes().to_vec()));
+    }
+}
+
+/// The redirect reply, or `None` when `ignore-empty` skips an empty target.
+pub(super) fn build_redirect(r: &Redirect, view: &dyn Ctx, scratch: &mut Scratch) -> Option<Reply> {
+    let target = render(&r.target, view, scratch, None);
+    if r.ignore_empty && target.is_empty() {
+        return None;
+    }
+    let url = view.url().unwrap_or(b"");
+    let parts = uri::split(url);
+    let mut location = match r.kind {
+        RedirectKind::Location => {
+            let mut loc = target;
+            if let Some(q) = parts.query.filter(|q| r.keep_query && !q.is_empty()) {
+                loc.push(if loc.contains(&b'?') { b'&' } else { b'?' });
+                loc.extend_from_slice(q);
+            }
+            loc
+        }
+        RedirectKind::Prefix => {
+            let path_part = uri::join(
+                b"",
+                parts.path,
+                if r.drop_query { None } else { parts.query },
+            );
+            if target == b"/" {
+                path_part
+            } else {
+                let mut loc = target;
+                loc.extend_from_slice(&path_part);
+                loc
+            }
+        }
+        RedirectKind::Scheme => {
+            let host = header_value(view, b"host").unwrap_or(b"");
+            let path = if parts.path.is_empty() || parts.path == b"*" {
+                &b"/"[..]
+            } else {
+                parts.path
+            };
+            let path_part = uri::join(b"", path, if r.drop_query { None } else { parts.query });
+            let mut loc = target;
+            loc.extend_from_slice(b"://");
+            loc.extend_from_slice(host);
+            loc.extend_from_slice(&path_part);
+            loc
+        }
+    };
+    if r.drop_query
+        && r.append_slash
+        && r.kind != RedirectKind::Location
+        && !parts.path.ends_with(b"/")
+    {
+        location.push(b'/');
+    }
+
+    let mut headers = Vec::with_capacity(1 + r.cookies.len());
+    let mut safe = Vec::with_capacity(location.len());
+    put_safe(&mut safe, &location);
+    headers.push((b"Location".to_vec(), safe));
+    for cookie in &r.cookies {
+        let mut value = Vec::new();
+        match cookie {
+            Cookie::Raw(text) => put_safe(&mut value, text),
+            Cookie::Fmt(fmt) => fmt.render(view, &RuleInfo(view), scratch, &mut value),
+            Cookie::Clear(text) => {
+                put_safe(&mut value, text);
+                value.extend_from_slice(b"; Max-Age=0");
+            }
+        }
+        headers.push((b"Set-Cookie".to_vec(), value));
+    }
+    Some(Reply {
+        status: r.code,
+        reason: reason_phrase(r.code).to_owned(),
+        headers,
+        body: Vec::new(),
+        delay: None,
+        error_page: None,
+    })
+}
+
+fn header_value<'c>(view: &'c dyn Ctx, name: &[u8]) -> Option<&'c [u8]> {
+    (0..view.req_header_count())
+        .filter_map(|i| view.req_header(i))
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v)
+}
+
+/// A quoted-string as RFC 9110 allows it: `"` and `\` are escaped, control bytes encoded.
+pub(super) fn put_quoted_string(out: &mut Vec<u8>, s: &[u8]) {
+    out.push(b'"');
+    for &b in s {
+        if b == b'"' || b == b'\\' {
+            out.push(b'\\');
+            out.push(b);
+        } else {
+            put_safe(out, &[b]);
+        }
+    }
+    out.push(b'"');
+}
+
+/// The default reason phrase of a status code (RFC 9110 and the codes HAProxy uses).
+pub fn reason_phrase(code: u16) -> &'static str {
+    match code {
+        100 => "Continue",
+        101 => "Switching Protocols",
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        206 => "Partial Content",
+        300 => "Multiple Choices",
+        301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        407 => "Proxy Authentication Required",
+        408 => "Request Timeout",
+        410 => "Gone",
+        411 => "Length Required",
+        413 => "Content Too Large",
+        414 => "URI Too Long",
+        425 => "Too Early",
+        429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "",
+    }
+}

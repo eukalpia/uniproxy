@@ -1,0 +1,314 @@
+//! Sans-IO peers session: one TCP connection to one remote peer, with no sockets.
+//!
+//! The host pushes bytes in with [`Session::feed`], pulls bytes out with
+//! [`Session::poll_output`] until it returns `None`, and calls [`Session::on_tick`] with the
+//! current time in milliseconds. Every method is synchronous and deterministic. The host
+//! holds the clock, the sockets and the reconnect policy.
+//!
+//! Local tables are shared as `Arc<Mutex<TableStore>>`. Several sessions (one per remote
+//! peer) can share the same table, as HAProxy shares one stick table across peer sessions.
+//! Writes made by the host go into the table's update log, and each session pushes from that
+//! log at its own cursor. Values learned from a peer are applied to the table of the same name.
+//!
+//! The clock used by `feed` and `poll_output` is the one from the last `on_tick`.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use crate::error::Error;
+use crate::store::TableStore;
+use crate::table::check_name;
+use crate::handshake::DEFAULT_RELATIVE_PID;
+use crate::timing::{HANDSHAKE_TIMEOUT_MS, HEARTBEAT_INTERVAL_MS, PEER_RECONNECT_TIMEOUT_MS};
+use crate::wire::{CTRL_RESYNC_REQUEST, control_frame};
+use self::state::{LocalTable, Phase, Step};
+
+mod event;
+mod receive;
+mod send;
+mod state;
+
+pub use event::{CloseReason, Event, Role};
+
+/// Most tables a session can define or hold (`number of tables per session <= 256`).
+pub const MAX_TABLES: usize = 256;
+
+/// One peers session. See the module docs for the calling convention.
+#[derive(Debug)]
+pub struct Session {
+    role: Role,
+    local_name: String,
+    remote_name: String,
+    known_peers: Vec<String>,
+    busy: bool,
+    pid: u32,
+    rel_pid: u32,
+    downgraded: bool,
+    hello_pending: bool,
+    up_to_date: bool,
+    teach_on_connect: bool,
+    progress_in: BTreeMap<String, u32>,
+    phase: Phase,
+    rx: Vec<u8>,
+    rx_pos: usize,
+    out: VecDeque<Vec<u8>>,
+    events: Vec<Event>,
+    now: u64,
+    started_at: Option<u64>,
+    last_rx: u64,
+    last_tx: u64,
+    heartbeat_pending: bool,
+    tables: Vec<LocalTable>,
+    defined_ids: BTreeSet<u32>,
+    rx_table: Option<usize>,
+    tx_table: Option<usize>,
+    rr: usize,
+    teaching: bool,
+    teach_finished: bool,
+    learning: bool,
+}
+
+fn lock(store: &Arc<Mutex<TableStore>>) -> MutexGuard<'_, TableStore> {
+    store.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Session {
+    /// A new session between `local_name` and `remote_name`. A connecting session queues its
+    /// hello at once. An accepting session expects the peer's hello first.
+    ///
+    /// Names are 1 to 256 bytes with no whitespace or control characters.
+    pub fn new(role: Role, local_name: &str, remote_name: &str) -> Result<Self, Error> {
+        check_name(local_name.as_bytes())?;
+        check_name(remote_name.as_bytes())?;
+        let step = match role {
+            Role::Connect => Step::ConnectStatus,
+            Role::Accept => Step::AcceptVersion,
+        };
+        Ok(Self {
+            role,
+            local_name: local_name.to_owned(),
+            remote_name: remote_name.to_owned(),
+            known_peers: vec![remote_name.to_owned()],
+            busy: false,
+            pid: 0,
+            rel_pid: DEFAULT_RELATIVE_PID,
+            downgraded: false,
+            hello_pending: role == Role::Connect,
+            up_to_date: true,
+            teach_on_connect: false,
+            progress_in: BTreeMap::new(),
+            phase: Phase::Handshake(step),
+            rx: Vec::new(),
+            rx_pos: 0,
+            out: VecDeque::new(),
+            events: Vec::new(),
+            now: 0,
+            started_at: None,
+            last_rx: 0,
+            last_tx: 0,
+            heartbeat_pending: false,
+            tables: Vec::new(),
+            defined_ids: BTreeSet::new(),
+            rx_table: None,
+            tx_table: None,
+            rr: 0,
+            teaching: false,
+            teach_finished: false,
+            learning: false,
+        })
+    }
+
+    /// Which side opened the connection.
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    /// Process id and relative process id for the hello (`<local> <pid> <rel>`).
+    pub fn with_process(mut self, pid: u32, relative_pid: u32) -> Self {
+        self.pid = pid;
+        self.rel_pid = relative_pid;
+        self
+    }
+
+    /// Accepting side: the peer names we accept in the third hello line. Default: the
+    /// remote name given to [`Session::new`].
+    pub fn with_known_peers(mut self, names: &[&str]) -> Self {
+        self.known_peers = names.iter().map(|s| (*s).to_owned()).collect();
+        self
+    }
+
+    /// Accepting side: answer 300 (try again) because another session with this peer is
+    /// already up.
+    pub fn with_busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self
+    }
+
+    /// Speak protocol minor 0. Used after the peer refused 2.1 with 502. Updates then go out
+    /// untimed.
+    pub fn with_downgrade(mut self) -> Self {
+        self.downgraded = true;
+        self
+    }
+
+    /// Whether we are not up to date. Sets FINISHED (true) or PARTIAL (false) in the resync.
+    pub fn with_up_to_date(mut self, up_to_date: bool) -> Self {
+        self.up_to_date = up_to_date;
+        self
+    }
+
+    /// Teach the peer everything as soon as the handshake completes. This is what an old local
+    /// process does for the new one during a reload.
+    pub fn with_teach_on_connect(mut self) -> Self {
+        self.teach_on_connect = true;
+        self
+    }
+
+    /// Acknowledged update per table name, carried over from a previous session with the same
+    /// peer. Only updates after these ids are resent on connect. See [`Session::progress`].
+    pub fn with_progress(mut self, progress: BTreeMap<String, u32>) -> Self {
+        self.progress_in = progress;
+        self
+    }
+
+    /// Adds a local table. Returns its local id (1-based). A table must have a unique name.
+    pub fn add_table(&mut self, store: Arc<Mutex<TableStore>>) -> Result<u32, Error> {
+        if self.tables.len() >= MAX_TABLES {
+            return Err(Error::TooManyTables);
+        }
+        let (name, key_type, key_len) = {
+            let s = lock(&store);
+            let d = s.def();
+            (d.name.clone(), d.key_type, d.key_len)
+        };
+        if self.tables.iter().any(|t| t.name == name) {
+            return Err(Error::Config("duplicate table name"));
+        }
+        let id = self.tables.len() as u32 + 1;
+        self.tables.push(LocalTable {
+            id,
+            store,
+            name,
+            key_type,
+            key_len,
+            last_pushed: 0,
+            acked: 0,
+            last_get: 0,
+            last_acked: 0,
+            remote_id: 0,
+            layout: None,
+            force_id: true,
+        });
+        Ok(id)
+    }
+
+    /// Asks the peer for a full resync (HAProxy's learner side). Only valid once established.
+    /// Returns `false` otherwise.
+    pub fn request_resync(&mut self) -> bool {
+        if !matches!(self.phase, Phase::Established) {
+            return false;
+        }
+        self.learning = true;
+        self.out.push_back(control_frame(CTRL_RESYNC_REQUEST));
+        true
+    }
+
+    /// Marks this session as learning from the peer without sending a request. The new
+    /// process uses this when the old one teaches on connect.
+    pub fn expect_resync(&mut self) {
+        self.learning = true;
+    }
+
+    /// Acknowledged update per table name. Store it, then pass it to
+    /// [`Session::with_progress`] when the peer reconnects.
+    pub fn progress(&self) -> BTreeMap<String, u32> {
+        self.tables
+            .iter()
+            .map(|t| (t.name.clone(), t.acked))
+            .collect()
+    }
+
+    /// The peer's name: from the hello for an accepting session, the target for a connecting one.
+    pub fn remote_name(&self) -> &str {
+        &self.remote_name
+    }
+
+    /// Whether this session is learning from the peer (a resync is in progress).
+    pub fn is_learning(&self) -> bool {
+        self.learning
+    }
+
+    /// Whether the handshake completed and the session has not ended.
+    pub fn is_established(&self) -> bool {
+        matches!(self.phase, Phase::Established)
+    }
+
+    /// Whether the session has ended.
+    pub fn is_closed(&self) -> bool {
+        matches!(self.phase, Phase::Closed(_))
+    }
+
+    /// Why the session ended, if it did.
+    pub fn close_reason(&self) -> Option<&CloseReason> {
+        match &self.phase {
+            Phase::Closed(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    /// Ends the session without sending anything.
+    pub fn close(&mut self) {
+        self.fail(CloseReason::Shutdown, None);
+    }
+
+    /// Feeds bytes received from the peer. Returns the events they produced.
+    pub fn feed(&mut self, data: &[u8]) -> Vec<Event> {
+        if self.is_closed() {
+            return std::mem::take(&mut self.events);
+        }
+        self.rx.extend_from_slice(data);
+        self.process();
+        if self.rx_pos > 0 {
+            self.rx.drain(..self.rx_pos);
+            self.rx_pos = 0;
+        }
+        std::mem::take(&mut self.events)
+    }
+
+    /// Next bytes to send, one message per call. `None` when nothing is pending. Frames that
+    /// were queued before the session ended (error or status messages) are still returned.
+    pub fn poll_output(&mut self) -> Option<Vec<u8>> {
+        let frame = self.next_output()?;
+        self.last_tx = self.now;
+        Some(frame)
+    }
+
+    /// Advances the clock to `now` (milliseconds, monotonic). Runs timeouts, schedules
+    /// heartbeats, and expires table entries. Returns the events this produced.
+    pub fn on_tick(&mut self, now: u64) -> Vec<Event> {
+        self.now = now;
+        let started = *self.started_at.get_or_insert(now);
+        match self.phase.clone() {
+            Phase::Handshake(_) => {
+                if now.saturating_sub(started) >= HANDSHAKE_TIMEOUT_MS {
+                    self.fail(CloseReason::Timeout, None);
+                }
+            }
+            Phase::Established => {
+                if now.saturating_sub(self.last_rx) >= PEER_RECONNECT_TIMEOUT_MS {
+                    self.fail(CloseReason::Timeout, None);
+                } else {
+                    if !self.heartbeat_pending
+                        && now.saturating_sub(self.last_tx) >= HEARTBEAT_INTERVAL_MS
+                    {
+                        self.heartbeat_pending = true;
+                    }
+                    for t in &self.tables {
+                        lock(&t.store).expire(now);
+                    }
+                }
+            }
+            Phase::Closed(_) => {}
+        }
+        std::mem::take(&mut self.events)
+    }
+}

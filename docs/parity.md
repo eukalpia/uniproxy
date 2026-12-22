@@ -595,22 +595,22 @@
 
 | Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
 |---|---|---|---|---|
-| `accept` | 4.3: QUIC Ini, TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt (стр. 16179) | done | crates/uniproxy-rules/src/eval.rs (TcpVerdict::Accept); тест accept_is_final; crates/uniproxy-core/src/tcp_rules.rs; тест content_rules_inspect_the_first_bytes_before_any_server_is_contacted |  |
+| `accept` | 4.3: QUIC Ini, TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt (стр. 16179) | done | crates/uniproxy-rules/src/eval/tcp.rs (TcpVerdict::Accept); тест accept_is_final; crates/uniproxy-core/src/tcp_rules.rs; тест content_rules_inspect_the_first_bytes_before_any_server_is_contacted |  |
 | `add-acl` | 4.3: HTTP Req, HTTP Res (стр. 16180) | todo |  |  |
-| `add-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16181) | done | crates/uniproxy-rules/src/eval.rs; тест add_header_keeps_existing_values |  |
+| `add-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16181) | done | crates/uniproxy-rules/src/eval/mod.rs; тест add_header_keeps_existing_values |  |
 | `add-headers-bin` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16182) | todo |  |  |
-| `allow` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16183) | done | crates/uniproxy-rules/src/eval.rs; тест allow_stops_evaluation_of_the_remaining_rules |  |
+| `allow` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16183) | done | crates/uniproxy-rules/src/eval/mod.rs; тест allow_stops_evaluation_of_the_remaining_rules |  |
 | `attach-srv` | 4.3: TCP RqSes (стр. 16184) | todo |  |  |
-| `auth` | 4.3: HTTP Req (стр. 16185) | done | crates/uniproxy-rules/src/eval.rs; тест auth_challenges_with_basic_realm |  |
+| `auth` | 4.3: HTTP Req (стр. 16185) | done | crates/uniproxy-rules/src/eval/mod.rs; тест auth_challenges_with_basic_realm |  |
 | `cache-store` | 4.3: HTTP Res (стр. 16186) | replaced | sites.*.cache включает и запись; тест unsafe_requests_invalidate_and_vary_keeps_codings_apart | нет отдельного правила |
 | `cache-use` | 4.3: HTTP Req (стр. 16187) | replaced | sites.*.cache включает и выдачу из кеша; тест fresh_responses_are_served_from_the_cache | нет отдельного правила: кеш сайта используется для всех GET/HEAD |
-| `capture` | 4.3: TCP RqCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16188) | partial | crates/uniproxy-rules/src/eval.rs; тест capture_stores_at_most_len_bytes | значения сохраняются в Edits::captures, но читать их нечем: fetch capture.req.* и log-format для них нет |
-| `close` | 4.3: TCP RsCnt (стр. 16189) | partial | crates/uniproxy-rules/src/eval.rs (TcpVerdict::Close); тест close_in_a_response_rule_is_final | только в tcp-response, который конфиг не принимает; вердикт нигде не исполняется |
+| `capture` | 4.3: TCP RqCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16188) | partial | crates/uniproxy-rules/src/eval/mod.rs; тест capture_stores_at_most_len_bytes | значения сохраняются в Edits::captures, но читать их нечем: fetch capture.req.* и log-format для них нет |
+| `close` | 4.3: TCP RsCnt (стр. 16189) | partial | crates/uniproxy-rules/src/eval/tcp.rs (TcpVerdict::Close); тест close_in_a_response_rule_is_final | только в tcp-response, который конфиг не принимает; вердикт нигде не исполняется |
 | `del-acl` | 4.3: HTTP Req, HTTP Res (стр. 16190) | todo |  |  |
-| `del-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16191) | done | crates/uniproxy-rules/src/eval.rs; тест del_header_matching_methods; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing |  |
+| `del-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16191) | done | crates/uniproxy-rules/src/eval/headers.rs; тест del_header_matching_methods; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing |  |
 | `del-headers-bin` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16192) | todo |  |  |
 | `del-map` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16193) | todo |  |  |
-| `deny` | 4.3: HTTP Req, HTTP Res (стр. 16194) | done | crates/uniproxy-rules/src/eval.rs; тест deny_defaults_to_403_in_requests_and_502_in_responses; crates/uniproxy-http/tests/rules.rs; тест deny_and_return_answer_without_reaching_the_backend |  |
+| `deny` | 4.3: HTTP Req, HTTP Res (стр. 16194) | done | crates/uniproxy-rules/src/eval/reply.rs; тест deny_defaults_to_403_in_requests_and_502_in_responses; crates/uniproxy-http/tests/rules.rs; тест deny_and_return_answer_without_reaching_the_backend |  |
 | `dgram-drop` | 4.3: QUIC Ini (стр. 16195) | todo |  |  |
 | `disable-l7-retry` | 4.3: HTTP Req (стр. 16196) | todo |  |  |
 | `do-log` | 4.3: QUIC Ini, TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16197) | todo |  |  |
@@ -621,14 +621,14 @@
 | `expect-proxy` | 4.3: TCP RqCon (стр. 16202) | partial | tcp[].accept_proxy; тест accept_proxy_header_is_consumed_and_its_addresses_forwarded | работает tcp[].accept_proxy; правило expect-proxy записывает настройку, listener её не читает |
 | `normalize-uri` | 4.3: HTTP Req (стр. 16203) | todo |  |  |
 | `pause` | 4.3: HTTP Req, HTTP Res (стр. 16204) | todo |  |  |
-| `redirect` | 4.3: HTTP Req, HTTP Res (стр. 16205) | done | crates/uniproxy-rules/src/eval.rs; тест redirect_scheme_builds_https_url_from_host_and_uri |  |
+| `redirect` | 4.3: HTTP Req, HTTP Res (стр. 16205) | done | crates/uniproxy-rules/src/eval/reply.rs; тест redirect_scheme_builds_https_url_from_host_and_uri |  |
 | `reject` | 4.3: QUIC Ini, TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req (стр. 16206) | done | crates/uniproxy-core/src/tcp_rules.rs (соединение закрывается без ответа); тест connection_rules_drop_at_accept_and_bad_rules_are_config_errors; тест content_rules_inspect_the_first_bytes_before_any_server_is_contacted |  |
-| `replace-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16207) | done | crates/uniproxy-rules/src/eval.rs; тест replace_header_uses_backreferences_and_replaces_whole_value |  |
-| `replace-path` | 4.3: HTTP Req (стр. 16208) | done | crates/uniproxy-rules/src/eval.rs; тест replace_path_prefixes_and_strips; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing |  |
-| `replace-pathq` | 4.3: HTTP Req (стр. 16209) | done | crates/uniproxy-rules/src/eval.rs; тест replace_pathq_and_replace_uri |  |
-| `replace-uri` | 4.3: HTTP Req (стр. 16210) | done | crates/uniproxy-rules/src/eval.rs; тест replace_pathq_and_replace_uri |  |
-| `replace-value` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16211) | done | crates/uniproxy-rules/src/eval.rs; тест replace_value_works_on_each_comma_separated_value_and_keeps_separators |  |
-| `return` | 4.3: HTTP Req, HTTP Res (стр. 16212) | done | crates/uniproxy-rules/src/eval.rs; тест return_string_with_content_type_and_hdr_arguments; crates/uniproxy-http/tests/rules.rs; тест deny_and_return_answer_without_reaching_the_backend |  |
+| `replace-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16207) | done | crates/uniproxy-rules/src/eval/headers.rs; тест replace_header_uses_backreferences_and_replaces_whole_value |  |
+| `replace-path` | 4.3: HTTP Req (стр. 16208) | done | crates/uniproxy-rules/src/eval/headers.rs; тест replace_path_prefixes_and_strips; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing |  |
+| `replace-pathq` | 4.3: HTTP Req (стр. 16209) | done | crates/uniproxy-rules/src/eval/headers.rs; тест replace_pathq_and_replace_uri |  |
+| `replace-uri` | 4.3: HTTP Req (стр. 16210) | done | crates/uniproxy-rules/src/eval/headers.rs; тест replace_pathq_and_replace_uri |  |
+| `replace-value` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16211) | done | crates/uniproxy-rules/src/eval/headers.rs; тест replace_value_works_on_each_comma_separated_value_and_keeps_separators |  |
+| `return` | 4.3: HTTP Req, HTTP Res (стр. 16212) | done | crates/uniproxy-rules/src/eval/reply.rs; тест return_string_with_content_type_and_hdr_arguments; crates/uniproxy-http/tests/rules.rs; тест deny_and_return_answer_without_reaching_the_backend |  |
 | `sc-add-gpc` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16213) | partial | crates/uniproxy-http/src/stick.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест есть только для sc-inc-gpc0 |
 | `sc-inc-gpc` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16215) | partial | crates/uniproxy-http/src/stick.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест есть только для sc-inc-gpc0 |
 | `sc-inc-gpc0` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16216) | done | http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy |  |
@@ -644,37 +644,37 @@
 | `set-dst-port` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req (стр. 16226) | todo |  |  |
 | `set-fc-mark` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16227) | n/a | нет | SO_MARK — Linux-специфика |
 | `set-fc-tos` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16228) | n/a | нет | IP ToS — ОС-специфика |
-| `set-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16229) | done | crates/uniproxy-rules/src/eval.rs; тест set_header_replaces_all_case_insensitive_occurrences_and_appends; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing |  |
+| `set-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16229) | done | crates/uniproxy-rules/src/eval/mod.rs; тест set_header_replaces_all_case_insensitive_occurrences_and_appends; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing |  |
 | `set-headers-bin` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16230) | todo |  |  |
-| `set-log-level` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16231) | partial | crates/uniproxy-rules/src/eval.rs; тест set_log_level_last_one_wins | уровень сохраняется в Edits (crates/uniproxy-rules/src/edits.rs), журнал и логгер его не читают |
+| `set-log-level` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16231) | partial | crates/uniproxy-rules/src/eval/mod.rs; тест set_log_level_last_one_wins | уровень сохраняется в Edits (crates/uniproxy-rules/src/edits.rs), журнал и логгер его не читают |
 | `set-map` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16232) | todo |  |  |
 | `set-mark` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16233) | n/a | нет | SO_MARK — Linux-специфика (netfilter) |
-| `set-method` | 4.3: HTTP Req (стр. 16234) | done | crates/uniproxy-rules/src/eval.rs; тест set_uri_and_set_method_are_visible_to_later_conditions |  |
+| `set-method` | 4.3: HTTP Req (стр. 16234) | done | crates/uniproxy-rules/src/eval/mod.rs; тест set_uri_and_set_method_are_visible_to_later_conditions |  |
 | `set-nice` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16235) | n/a | нет | nice приоритет процесса — ОС-специфика |
-| `set-path` | 4.3: HTTP Req (стр. 16236) | done | crates/uniproxy-rules/src/eval.rs; тест set_path_keeps_the_query_and_set_query_edits_it |  |
-| `set-pathq` | 4.3: HTTP Req (стр. 16237) | done | crates/uniproxy-rules/src/eval.rs; тест set_pathq_removes_the_query_when_empty_path_is_given |  |
+| `set-path` | 4.3: HTTP Req (стр. 16236) | done | crates/uniproxy-rules/src/eval/headers.rs; тест set_path_keeps_the_query_and_set_query_edits_it |  |
+| `set-pathq` | 4.3: HTTP Req (стр. 16237) | done | crates/uniproxy-rules/src/eval/headers.rs; тест set_pathq_removes_the_query_when_empty_path_is_given |  |
 | `set-priority-class` | 4.3: TCP RqCnt, HTTP Req (стр. 16238) | n/a | нет | приоритеты QoS — Linux-специфика |
 | `set-priority-offset` | 4.3: TCP RqCnt, HTTP Req (стр. 16239) | n/a | нет | приоритеты QoS — Linux-специфика |
-| `set-query` | 4.3: HTTP Req (стр. 16241) | done | crates/uniproxy-rules/src/eval.rs; тест set_query_with_empty_value_keeps_the_question_mark |  |
+| `set-query` | 4.3: HTTP Req (стр. 16241) | done | crates/uniproxy-rules/src/eval/headers.rs; тест set_query_with_empty_value_keeps_the_question_mark |  |
 | `set-retries` | 4.3: TCP RqCnt, HTTP Req (стр. 16242) | todo |  |  |
 | `set-src` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req (стр. 16243) | partial | crates/uniproxy-rules/src/edits.rs (set_src); тест set_src_and_set_dst_record_the_addresses | адрес записывается в Edits, соединение его не использует |
 | `set-src-port` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req (стр. 16244) | todo |  |  |
-| `set-status` | 4.3: HTTP Res, HTTP Aft (стр. 16245) | done | crates/uniproxy-rules/src/eval.rs; тест set_status_and_reason_in_response_are_visible_to_later_conditions; crates/uniproxy-http/tests/rules.rs; тест response_rules_edit_headers_status_and_can_deny |  |
+| `set-status` | 4.3: HTTP Res, HTTP Aft (стр. 16245) | done | crates/uniproxy-rules/src/eval/mod.rs; тест set_status_and_reason_in_response_are_visible_to_later_conditions; crates/uniproxy-http/tests/rules.rs; тест response_rules_edit_headers_status_and_can_deny |  |
 | `set-timeout` | 4.3: HTTP Req, HTTP Res (стр. 16246) | todo |  |  |
 | `set-tos` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16247) | n/a | нет | IP ToS/DSCP — ОС-специфика |
-| `set-uri` | 4.3: HTTP Req (стр. 16248) | done | crates/uniproxy-rules/src/eval.rs; тест set_uri_and_set_method_are_visible_to_later_conditions |  |
-| `set-var` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16249) | done | crates/uniproxy-rules/src/eval.rs; тест set_var_is_visible_to_later_conditions |  |
-| `set-var-fmt` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16250) | done | crates/uniproxy-rules/src/eval.rs; тест set_var_fmt_renders_the_log_format |  |
+| `set-uri` | 4.3: HTTP Req (стр. 16248) | done | crates/uniproxy-rules/src/eval/headers.rs; тест set_uri_and_set_method_are_visible_to_later_conditions |  |
+| `set-var` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16249) | done | crates/uniproxy-rules/src/eval/vars.rs; тест set_var_is_visible_to_later_conditions |  |
+| `set-var-fmt` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16250) | done | crates/uniproxy-rules/src/eval/vars.rs; тест set_var_fmt_renders_the_log_format |  |
 | `set-vars-from-map` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16251) | todo |  |  |
 | `silent-drop` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16252) | partial | crates/uniproxy-core/src/tcp_rules.rs (закрытие без ответа); разбор и вердикт: тест silent_drop_with_and_without_rst_ttl | соединение закрывается без ответа, но rst-ttl не применяется и поведение совпадает с reject |
 | `strict-mode` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16253) | replaced | crates/uniproxy-h1: строгий парсер всегда включён | переключателя нет, строгость по умолчанию |
-| `switch-mode` | 4.3: TCP RqCnt (стр. 16254) | partial | crates/uniproxy-rules/src/eval.rs (TcpVerdict::SwitchHttp); тест switch_mode_http_with_and_without_proto | разбор и вердикт есть; listener вердикт не исполняет, соединение остаётся TCP |
-| `tarpit` | 4.3: HTTP Req (стр. 16255) | done | crates/uniproxy-rules/src/eval.rs; тест tarpit_responds_with_a_delay_and_500_by_default |  |
+| `switch-mode` | 4.3: TCP RqCnt (стр. 16254) | partial | crates/uniproxy-rules/src/eval/tcp.rs (TcpVerdict::SwitchHttp); тест switch_mode_http_with_and_without_proto | разбор и вердикт есть; listener вердикт не исполняет, соединение остаётся TCP |
+| `tarpit` | 4.3: HTTP Req (стр. 16255) | done | crates/uniproxy-rules/src/eval/reply.rs; тест tarpit_responds_with_a_delay_and_500_by_default |  |
 | `track-sc0` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req, HTTP Res (стр. 16256) | done | http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy | в tcp_request записываются, но к таблицам не применяются |
 | `track-sc1` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req, HTTP Res (стр. 16257) | done | http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy | в tcp_request записываются, но к таблицам не применяются |
 | `track-sc2` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req, HTTP Res (стр. 16258) | done | http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick.rs; тест stick_tables_track_and_limit_like_haproxy | в tcp_request записываются, но к таблицам не применяются |
-| `unset-var` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16259) | done | crates/uniproxy-rules/src/eval.rs; тест unset_var_removes_the_variable_for_later_rules |  |
-| `use-service` | 4.3: TCP RqCnt, HTTP Req (стр. 16260) | partial | crates/uniproxy-rules/src/eval.rs (TcpVerdict::UseService); тест use_service_is_final_and_names_the_service | разбор (prometheus-exporter, lua.*) есть; вердикт не исполняется; метрики отдаются на admin-порту |
+| `unset-var` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16259) | done | crates/uniproxy-rules/src/eval/mod.rs; тест unset_var_removes_the_variable_for_later_rules |  |
+| `use-service` | 4.3: TCP RqCnt, HTTP Req (стр. 16260) | partial | crates/uniproxy-rules/src/eval/tcp.rs (TcpVerdict::UseService); тест use_service_is_final_and_names_the_service | разбор (prometheus-exporter, lua.*) есть; вердикт не исполняется; метрики отдаются на admin-порту |
 | `wait-for-body` | 4.3: HTTP Req, HTTP Res (стр. 16261) | todo |  |  |
 | `wait-for-handshake` | 4.3: HTTP Req (стр. 16262) | todo |  |  |
 
