@@ -1,4 +1,5 @@
-# The slow hunts: every fuzz target, and the same malformed requests to HAProxy and UniProxy.
+# The slow hunts: every fuzz target, the same malformed requests to HAProxy and UniProxy, and the
+# tests on macOS.
 name: nightly
 on:
   schedule:
@@ -81,3 +82,22 @@ jobs:
         with:
           name: difftest
           path: difftest/results
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: haproxy/haproxy
+          ref: e796a922661b0ddc8c7d8849b8a6728811cc8170
+          path: reference/haproxy
+          persist-credentials: false
+      - run: rustup toolchain install 1.99.1 --profile minimal && rustup default 1.99.1
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: nextest@0.9.150
+      - run: cargo nextest run --workspace --locked --profile ci

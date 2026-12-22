@@ -18,6 +18,7 @@ set -euo pipefail
 BENCH_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "$BENCH_DIR/.." && pwd)"
 cd "$BENCH_DIR"
+mkdir -p .gen # иначе каталог создаст Docker, от имени root
 
 PROXY="${1:?usage: run.sh <haproxy|uniproxy|nginx-direct> [--duration N] [--connections N] [--repeat N]}"
 shift
