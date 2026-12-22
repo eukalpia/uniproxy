@@ -30,6 +30,7 @@ jobs:
       - run: |
           base=$(git rev-parse --verify "$BASE^{commit}")
           mkdir runs
+          rm -rf bench/results/raw # older results kept in the repository
           for r in $(seq 1 "$ROUNDS"); do
             for side in base head haproxy; do
               case $side in
@@ -40,7 +41,7 @@ jobs:
               mv bench/results/raw/*-"$side" "runs/$side-$r"
             done
           done
-          list() { ls -d runs/"$1"-* | paste -sd, -; }
+          list() { find runs -maxdepth 1 -name "$1-*" | sort | paste -sd, -; }
           {
             echo "base: $(git log -1 --format='%h %s' "$base" | cut -c1-100)"
             echo
