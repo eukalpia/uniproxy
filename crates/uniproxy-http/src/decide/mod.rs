@@ -24,6 +24,9 @@ use crate::stick::StickState;
 
 pub(crate) use plan::{Persistence, Plan, unix_now, unix_now32};
 
+/// How much of a body the rules see (HAProxy: what fits into its buffer).
+pub(crate) const BODY_SEEN: usize = 16 * 1024;
+
 /// What has been settled about a request across rounds of [`decide`]: a password check leaves
 /// the event loop and the request is then decided again. Nothing counted in the first round
 /// may be counted twice.
@@ -33,6 +36,8 @@ pub(crate) struct Memo {
     auth: Vec<(String, Option<String>)>,
     /// The request's stick-table entries. Tracking an already tracked counter does nothing.
     stick: Option<StickState>,
+    /// The beginning of the body (at most [`BODY_SEEN`] bytes), when the rules look at it.
+    pub(crate) body: Option<Vec<u8>>,
     /// Who the request is from, when a trusted proxy passed it on.
     client: Option<Rc<ClientConn>>,
 }
@@ -56,7 +61,7 @@ impl Memo {
     }
 
     fn first_round(&self) -> bool {
-        self.auth.is_empty()
+        self.auth.is_empty() && self.body.is_none()
     }
 }
 
@@ -133,6 +138,9 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
     let close = close || ext.options.connection == uniproxy_config::model::ConnMode::Close;
     let d = Deciding { w, conn, target, body, site, close, parts };
     admission::admit(&d, memo.first_round())?;
+    if ext.rules_see_body && body != BodyKind::None && memo.body.is_none() {
+        return Err(Halt::NeedBody);
+    }
     if !w.svc.stick_tables.is_empty() && memo.stick.is_none() {
         let now_ms = rt::now().saturating_duration_since(w.svc.epoch).as_millis() as u64;
         memo.stick = Some(StickState::new(Arc::clone(&w.svc.stick_tables), now_ms));

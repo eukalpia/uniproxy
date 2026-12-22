@@ -411,6 +411,63 @@ pub async fn forward_encoded<F: AsyncStream, T: AsyncStream>(
     }
 }
 
+/// Reads until `buf`, which holds a request head of `head_len` bytes, also holds the body or
+/// its first `max` bytes, and returns those (unframed). `buf` keeps everything. The work is
+/// linear in what arrives, however small the pieces.
+pub async fn peek_body<S: AsyncStream>(
+    conn: &S,
+    buf: &mut Option<Buf>,
+    head_len: usize,
+    body: BodyKind,
+    max: usize,
+    limits: &Limits,
+    limit: Duration,
+) -> Result<Vec<u8>, BodyError> {
+    let read = async {
+        let mut dec = ChunkedDecoder::new(*limits);
+        // Chunked: the data so far, and how far the framing has been read.
+        let (mut data, mut pos) = (Vec::new(), head_len);
+        loop {
+            let all = buf.as_ref().expect("buffer").as_slice();
+            match body {
+                BodyKind::Length(n) => {
+                    let want = n.min(max as u64) as usize;
+                    if all.len() - head_len >= want {
+                        return Ok(all[head_len..head_len + want].to_vec());
+                    }
+                }
+                BodyKind::Chunked => {
+                    while pos < all.len() {
+                        let d = dec.decode(&all[pos..]).map_err(BodyError::Framing)?;
+                        if let Some(r) = &d.data {
+                            data.extend_from_slice(&all[pos + r.start..pos + r.end]);
+                        }
+                        pos += d.consumed;
+                        if d.done || data.len() >= max {
+                            data.truncate(max);
+                            return Ok(data);
+                        }
+                        if d.consumed == 0 {
+                            break;
+                        }
+                    }
+                }
+                BodyKind::None | BodyKind::UntilClose => return Ok(Vec::new()),
+            }
+            let mut b = buf.take().expect("buffer");
+            if b.spare_mut().is_empty() {
+                let bigger = (2 * b.capacity()).max(head_len + max + 1024);
+                b = grow(b, bigger);
+            }
+            *buf = Some(b);
+            if !fill(conn, buf).await? {
+                return Err(BodyError::Source);
+            }
+        }
+    };
+    rt::timeout(limit, read).await.unwrap_or(Err(BodyError::Timeout))
+}
+
 /// Checks the chunked bytes already buffered (usually the whole body of a small request)
 /// before any server is contacted, so malformed framing is answered with 400 without
 /// bothering a server — what HAProxy does by parsing its buffer first.

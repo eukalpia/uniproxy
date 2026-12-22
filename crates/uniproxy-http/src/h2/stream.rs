@@ -98,15 +98,19 @@ pub(super) fn start(sh: &Rc<Shared>, w: &Rc<Worker>, conn: &Rc<ClientConn>, id: 
 
 async fn serve(sh: &Shared, w: &Worker, conn: &Rc<ClientConn>, id: u32, fields: Fields, ended: bool, signals: Signals) {
     let started = rt::now();
+    let mut side = Http2 { sh, id, signals, done: false, write_timeout: w.svc.opts.write_timeout };
     let mut memo = Memo::default();
     let decided = loop {
         match fields.decide(w, conn, ended, &mut memo) {
             Err(Halt::Verify { list, header }) => memo.verify(w, list, header).await,
+            Err(Halt::NeedBody) => match side.see_body(decide::BODY_SEEN, w.svc.opts.head_timeout).await {
+                Ok(body) => memo.body = Some(body),
+                Err(_) => break Err(decide::error(w, 408)),
+            },
             other => break other,
         }
     };
     let who = memo.client(conn);
-    let mut side = Http2 { sh, id, signals, done: false, write_timeout: w.svc.opts.write_timeout };
     let mut ex = Exchange::new();
     let route = decided.as_ref().ok().map(|p| p.route);
     match decided {
@@ -122,7 +126,7 @@ async fn serve(sh: &Shared, w: &Worker, conn: &Rc<ClientConn>, id: u32, fields: 
             ex.answered(&bytes);
             let _ = side.answer(bytes, fields.method == b"HEAD").await;
         }
-        Err(Halt::Verify { .. }) => unreachable!("settled in the loop above"),
+        Err(Halt::Verify { .. } | Halt::NeedBody) => unreachable!("settled in the loop above"),
     }
     side.close();
     let line = w.log.as_ref().map(|_| fields.log_line());
@@ -159,10 +163,29 @@ impl Http2<'_> {
         let mut streams = self.sh.streams.borrow_mut();
         let st = streams.get_mut(&self.id).ok_or(())?;
         match st.body.pop_front() {
-            Some(piece) => Ok(Some(piece)),
+            Some(piece) => {
+                st.waiting -= piece.len();
+                Ok(Some(piece))
+            }
             None if st.ended => Err(()),
             None => Ok(None),
         }
+    }
+
+    /// The first `max` bytes of the body, once they or its end have arrived. They stay queued.
+    async fn see_body(&self, max: usize, limit: Duration) -> Result<Vec<u8>, rt::Elapsed> {
+        rt::timeout(limit, async {
+            loop {
+                let seen: Option<Vec<u8>> = self.sh.streams.borrow().get(&self.id).and_then(|st| {
+                    (st.ended || st.waiting >= max).then(|| st.body.iter().flatten().take(max).copied().collect())
+                });
+                match seen {
+                    Some(body) => return body,
+                    None => self.signals.data.wait().await,
+                }
+            }
+        })
+        .await
     }
 
     /// The next piece of the request body; `None` at its end.

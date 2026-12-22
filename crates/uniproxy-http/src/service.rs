@@ -645,6 +645,7 @@ impl HttpService {
                 options: site.options.clone(),
                 unique_id,
                 captures: site.captures.clone(),
+                rules_see_body: crate::site_opts::rules_see_body(site),
             });
         }
         let mut rule_pages = Vec::new();

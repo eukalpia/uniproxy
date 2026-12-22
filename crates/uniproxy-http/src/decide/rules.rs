@@ -71,6 +71,7 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
         h2: d.conn.h2,
         counters: Counters { thread: d.w.thread_index, pool: None },
         id: Identity { unique: d.parts.unique.as_deref(), caps: &d.parts.caps },
+        body: memo.body.as_deref(),
     };
     let mut e = Eval { d, ctx, auth: &auth, edits: None, scratch: Scratch::default() };
     e.rules(&svc.site_rules[d.site.index()].req, None)?;

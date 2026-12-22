@@ -1186,21 +1186,17 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/http.rs; тест query_is_after_first_question_mark"
 "fetch-l7/req.body":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест req_body_is_the_buffered_bytes"
-  note: "ReqCtx не реализует Ctx::req_body (crates/uniproxy-http/src/ctx.rs), тело не попадает в ACL; тест только на TestCtx"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тесты req_body_is_the_buffered_bytes, rules_see_the_request_body_on_both_protocols"
 "fetch-l7/req.body_len":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест req_body_is_the_buffered_bytes"
-  note: "ReqCtx не реализует Ctx::req_body (crates/uniproxy-http/src/ctx.rs), тело не попадает в ACL; тест только на TestCtx"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тесты req_body_is_the_buffered_bytes, rules_see_the_request_body_on_both_protocols"
 "fetch-l7/req.body_param":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест body_param_is_first_or_named_and_not_decoded"
-  note: "ReqCtx не реализует Ctx::req_body (crates/uniproxy-http/src/ctx.rs), тело не попадает в ACL; тест только на TestCtx"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тесты body_param_is_first_or_named_and_not_decoded, rules_see_the_request_body_on_both_protocols"
 "fetch-l7/req.body_size":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест body_size_is_advertised_content_length"
-  note: "ReqCtx не реализует Ctx::req_body (crates/uniproxy-http/src/ctx.rs), тело не попадает в ACL; тест только на TestCtx"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs; тесты body_size_is_advertised_content_length, rules_see_the_request_body_on_both_protocols"
 "fetch-l7/req.cook":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/http.rs; тест named_lookup_returns_last_match"
@@ -3056,3 +3052,8 @@
 "proxy/timeout tunnel":
   status: done
   ours: "timeouts.tunnel -> crates/uniproxy-http/src/exchange/respond.rs; тест timeout_tunnel_closes_an_idle_upgraded_connection"
+
+"proxy/option http-buffer-request":
+  status: replaced
+  ours: "правила с req.body* сами ждут тело (первые 16 КиБ): crates/uniproxy-http/src/decide/mod.rs (NeedBody), crates/uniproxy-http/src/io.rs (peek_body); тест rules_see_the_request_body_on_both_protocols"
+  note: "отдельная опция не нужна: в HAProxy без неё такие правила молча не срабатывают"

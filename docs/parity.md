@@ -11,7 +11,7 @@
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Глобальная секция (3.x) | 319 | 4 | 6 | 11 | 85 | 213 | 7.7% |
-| Ключевые слова proxy (4.1 / 4.2) | 201 | 36 | 53 | 7 | 3 | 102 | 35.1% |
+| Ключевые слова proxy (4.1 / 4.2) | 201 | 36 | 53 | 8 | 3 | 101 | 35.6% |
 | Действия правил (4.3 / 4.4) | 82 | 29 | 14 | 3 | 10 | 26 | 54.2% |
 | Опции bind (5.1) | 82 | 11 | 6 | 5 | 2 | 58 | 23.8% |
 | Опции server и default-server (5.2) | 129 | 15 | 17 | 0 | 0 | 97 | 18.2% |
@@ -24,7 +24,7 @@
 | Выборки: уровень 4 (7.3.3) | 239 | 27 | 54 | 0 | 0 | 158 | 22.6% |
 | Выборки: уровень 5 (7.3.4) | 116 | 26 | 4 | 0 | 0 | 86 | 24.1% |
 | Выборки: буфер, уровень 6 (7.3.5) | 32 | 13 | 4 | 0 | 0 | 15 | 46.9% |
-| Выборки: HTTP, уровень 7 (7.3.6) | 97 | 48 | 13 | 0 | 0 | 36 | 56.2% |
+| Выборки: HTTP, уровень 7 (7.3.6) | 97 | 52 | 9 | 0 | 0 | 36 | 58.2% |
 | Выборки: для разработчиков (7.3.7) | 14 | 0 | 0 | 0 | 0 | 14 | 0.0% |
 | Предопределённые ACL (7.4) | 23 | 13 | 7 | 0 | 0 | 3 | 71.7% |
 | Псевдонимы log-format, % (8.2.6) | 65 | 25 | 18 | 0 | 0 | 22 | 52.3% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 5 | 11 | 0 | 0 | 138 | 6.8% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 0 | 0 | 10 | 0.0% |
-| **Итого** | **2035** | **416** | **258** | **29** | **100** | **1232** | **29.7%** |
+| **Итого** | **2035** | **420** | **254** | **30** | **100** | **1231** | **29.8%** |
 
 ## Обозначения статусов
 
@@ -474,7 +474,7 @@
 | `option forwarded` | 4.1 (стр. 6636) | partial | options.forwarded -> crates/uniproxy-http/src/site_opts.rs (forwarded); тесты option_forwarded_writes_the_rfc7239_parameters_chosen, forwarded_quotes_what_the_grammar_requires | нет вариантов *-expr; присланный клиентом заголовок заменяется, а не дополняется |
 | `option h1-case-adjust-bogus-client` | 4.1 (стр. 6637) | todo |  |  |
 | `option h1-case-adjust-bogus-server` | 4.1 (стр. 6638) | todo |  |  |
-| `option http-buffer-request` | 4.1 (стр. 6639) | todo |  |  |
+| `option http-buffer-request` | 4.1 (стр. 6639) | replaced | правила с req.body* сами ждут тело (первые 16 КиБ): crates/uniproxy-http/src/decide/mod.rs (NeedBody), crates/uniproxy-http/src/io.rs (peek_body); тест rules_see_the_request_body_on_both_protocols | отдельная опция не нужна: в HAProxy без неё такие правила молча не срабатывают |
 | `option http-drop-request-trailers` | 4.1 (стр. 6640) | replaced | тело переписывается без трейлеров всегда: crates/uniproxy-http/src/io.rs (forward_chunked); тест request_trailers_are_not_passed_on | передачи трейлеров пока нет вообще (понадобится для gRPC) |
 | `option http-drop-response-trailers` | 4.1 (стр. 6641) | replaced | crates/uniproxy-http/src/io.rs (forward_chunked); тест response_trailers_are_not_passed_on | передачи трейлеров пока нет вообще |
 | `option http-ignore-probes` | 4.1 (стр. 6642) | todo |  |  |
@@ -1663,10 +1663,10 @@
 | `path` | 7.3.6 (стр. 29077) | done | crates/uniproxy-acl/src/fetch/http.rs; тест path_stops_before_the_question_mark |  |
 | `pathq` | 7.3.6 (стр. 29078) | done | crates/uniproxy-acl/src/fetch/http.rs; тест pathq_is_path_plus_query_in_origin_form |  |
 | `query` | 7.3.6 (стр. 29079) | done | crates/uniproxy-acl/src/fetch/http.rs; тест query_is_after_first_question_mark |  |
-| `req.body` | 7.3.6 (стр. 29080) | partial | crates/uniproxy-acl/src/fetch/http.rs; тест req_body_is_the_buffered_bytes | ReqCtx не реализует Ctx::req_body (crates/uniproxy-http/src/ctx.rs), тело не попадает в ACL; тест только на TestCtx |
-| `req.body_len` | 7.3.6 (стр. 29081) | partial | crates/uniproxy-acl/src/fetch/http.rs; тест req_body_is_the_buffered_bytes | ReqCtx не реализует Ctx::req_body (crates/uniproxy-http/src/ctx.rs), тело не попадает в ACL; тест только на TestCtx |
-| `req.body_param` | 7.3.6 (стр. 29082) | partial | crates/uniproxy-acl/src/fetch/http.rs; тест body_param_is_first_or_named_and_not_decoded | ReqCtx не реализует Ctx::req_body (crates/uniproxy-http/src/ctx.rs), тело не попадает в ACL; тест только на TestCtx |
-| `req.body_size` | 7.3.6 (стр. 29083) | partial | crates/uniproxy-acl/src/fetch/http.rs; тест body_size_is_advertised_content_length | ReqCtx не реализует Ctx::req_body (crates/uniproxy-http/src/ctx.rs), тело не попадает в ACL; тест только на TestCtx |
+| `req.body` | 7.3.6 (стр. 29080) | done | crates/uniproxy-acl/src/fetch/http.rs; тесты req_body_is_the_buffered_bytes, rules_see_the_request_body_on_both_protocols |  |
+| `req.body_len` | 7.3.6 (стр. 29081) | done | crates/uniproxy-acl/src/fetch/http.rs; тесты req_body_is_the_buffered_bytes, rules_see_the_request_body_on_both_protocols |  |
+| `req.body_param` | 7.3.6 (стр. 29082) | done | crates/uniproxy-acl/src/fetch/http.rs; тесты body_param_is_first_or_named_and_not_decoded, rules_see_the_request_body_on_both_protocols |  |
+| `req.body_size` | 7.3.6 (стр. 29083) | done | crates/uniproxy-acl/src/fetch/http.rs; тесты body_size_is_advertised_content_length, rules_see_the_request_body_on_both_protocols |  |
 | `req.cook` | 7.3.6 (стр. 29084) | done | crates/uniproxy-acl/src/fetch/http.rs; тест named_lookup_returns_last_match |  |
 | `req.cook_cnt` | 7.3.6 (стр. 29085) | done | crates/uniproxy-acl/src/fetch/http.rs; тест pairs_without_equals_and_with_empty_name_are_not_cookies |  |
 | `req.cook_names` | 7.3.6 (стр. 29086) | done | crates/uniproxy-acl/src/fetch/http.rs; тест cook_names_lists_names_with_delimiter |  |

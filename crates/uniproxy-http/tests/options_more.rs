@@ -212,3 +212,64 @@ fn a_trusted_proxy_names_the_client_for_limits_and_the_server() {
         assert_eq!(seen[0].header("x-forwarded-host").as_deref(), Some("www.test"));
     });
 }
+
+/// Rules that look at the body wait for it, however it is sent; the server still gets all of it.
+#[test]
+fn rules_see_the_request_body_on_both_protocols() {
+    rt::block_on(async {
+        let b = backend(|s| ok(&s.body.len().to_string()));
+        let yaml = format!(
+            "sites:\n  a.test:\n    to: [\"{}\"]\n    acls:\n      evil: \"req.body -m sub attack\"\n    http_request:\n      - \"deny deny_status 403 if evil\"\n      - \"set-header X-User %[req.body,json_query('$.user')]\"\n",
+            b.addr
+        );
+        let p = proxy(&yaml, HttpOptions::default());
+        let (split, chunked, evil, waits, big) = client(move || {
+            // The body comes later, in pieces.
+            let slowly = |head: &str, pieces: &[&str]| {
+                let mut c = connect(p);
+                c.write_all(head.as_bytes()).unwrap();
+                for piece in pieces {
+                    std::thread::sleep(Duration::from_millis(20));
+                    c.write_all(piece.as_bytes()).unwrap();
+                }
+                read_resp(&mut c, &mut Vec::new(), false).unwrap()
+            };
+            let head = "POST / HTTP/1.1\r\nHost: a.test\r\n";
+            let split = slowly(&format!("{head}Content-Length: 14\r\n\r\n"), &["{\"user\":", "\"ann\"}"]);
+            let chunked = slowly(&format!("{head}Transfer-Encoding: chunked\r\n\r\n"), &["8\r\n{\"user\":\r\n5\r", "\n\"bob\"\r\n1\r\n}\r\n0\r\n\r\n"]);
+            let evil = slowly(&format!("{head}Transfer-Encoding: chunked\r\n\r\n"), &["3\r\natt\r\n", "3\r\nack\r\n0\r\n\r\n"]);
+            // A client that waits for a 100 gets it from us.
+            let mut c = connect(p);
+            c.write_all(format!("{head}Content-Length: 2\r\nExpect: 100-continue\r\n\r\n").as_bytes()).unwrap();
+            let mut got = [0u8; 25];
+            c.read_exact(&mut got).unwrap();
+            c.write_all(b"{}").unwrap();
+            let waits = (got.starts_with(b"HTTP/1.1 100"), read_resp(&mut c, &mut Vec::new(), false).unwrap().status);
+            // Only the beginning is waited for and looked at.
+            let big = one(p, &[format!("{head}Content-Length: 300006\r\n\r\n").as_bytes(), &[b'x'; 300_000], b"attack"].concat()).unwrap();
+            (split, chunked, evil, waits, big)
+        })
+        .await;
+        assert_eq!((split.status, split.body.as_slice()), (200, &b"14"[..]));
+        assert_eq!((chunked.status, chunked.body.as_slice()), (200, &b"14"[..]));
+        assert_eq!(evil.status, 403);
+        assert_eq!(waits, (true, 200));
+        assert_eq!((big.status, big.body.as_slice()), (200, &b"300006"[..]));
+        let user = |i: usize| b.seen.borrow()[i].header("x-user");
+        assert_eq!((user(0).as_deref(), user(1).as_deref()), (Some("ann"), Some("bob")));
+
+        let (fine, evil) = client(move || {
+            let mut c = support::h2c::Client::connect(p);
+            let s = c.send("POST", "a.test", "/", &[], Some(b"{\"user\":\"eve\"}"));
+            let fine = c.read(s);
+            let s = c.head("POST", "a.test", "/", &[], false);
+            c.data(s, b"att", false);
+            std::thread::sleep(Duration::from_millis(20));
+            c.data(s, b"ack", true);
+            (fine, c.read(s))
+        })
+        .await;
+        assert_eq!((fine.status, fine.body.as_slice(), evil.status), (200, &b"14"[..], 403));
+        assert_eq!(b.seen.borrow().last().unwrap().header("x-user").as_deref(), Some("eve"));
+    });
+}

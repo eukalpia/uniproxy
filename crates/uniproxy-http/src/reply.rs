@@ -19,6 +19,8 @@ pub(crate) enum Halt {
     /// The proxy answers itself with `bytes`; `close` ends the connection afterwards. The
     /// client is held for `delay` first (`tarpit`).
     Reply { bytes: Vec<u8>, close: bool, delay: Option<Duration> },
+    /// The rules look at the request body: decide again with its beginning.
+    NeedBody,
     /// A rule needs a password hash checked (off the event loop): decide again with the answer.
     Verify { list: String, header: Option<Vec<u8>> },
 }
@@ -52,6 +54,7 @@ impl ReqParts<'_> {
             counters: Counters { thread: self.thread, pool: None },
             stick: None,
             id: Identity { unique: self.unique.as_deref(), caps: &self.caps },
+            body: None,
         }
     }
 }
@@ -90,6 +93,7 @@ impl ReqSnapshot {
             auth: None,
             stick: None,
             id: Identity { unique: self.unique.as_deref(), caps: &self.caps },
+            body: None,
             h2: self.conn.h2,
             counters: Counters {
                 thread: w.thread_index,

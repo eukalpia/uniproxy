@@ -7,7 +7,7 @@ use std::time::Duration;
 use uniproxy_buf::Buf;
 use uniproxy_core::pipe::pipe;
 use uniproxy_core::upstream::Upstream;
-use uniproxy_h1::{BodyKind, Header, Limits, Status, parse_request, request_body};
+use uniproxy_h1::{BodyKind, Header, Limits, Status, expects_continue, parse_request, request_body};
 use uniproxy_rt::{self as rt, AsyncStream};
 
 use crate::access_log::{self, LogLine};
@@ -63,6 +63,11 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
         let decided = loop {
             match decide_head(w, &conn, &buf.as_ref().expect("buffer").as_slice()[..head_len], &mut memo) {
                 Err(Halt::Verify { list, header }) => memo.verify(w, list, header).await,
+                Err(Halt::NeedBody) => match see_body(&client, &mut buf, head_len, w).await {
+                    Ok(body) => memo.body = Some(body),
+                    Err(Some(status)) => break Err(decide::error(w, status)),
+                    Err(None) => return,
+                },
                 other => break other,
             }
         };
@@ -87,7 +92,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
                 let mut side = Http1 { io: &client, buf: &mut buf, out: Vec::new(), write_timeout: opts.write_timeout };
                 side.answer(bytes, head_only).await.is_ok() && !close
             }
-            Err(Halt::Verify { .. }) => unreachable!("settled in the loop above"),
+            Err(Halt::Verify { .. } | Halt::NeedBody) => unreachable!("settled in the loop above"),
         };
         access_log::finished(w, who, route, line.as_ref(), &ex, started);
         // Under pressure (a loop lags), idle keep-alive connections are not kept: closing
@@ -96,6 +101,26 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
             return;
         }
     }
+}
+
+/// Waits for the beginning of the body, for rules that look at it. `Err` is the status to refuse
+/// with, or `None` when the client has gone.
+async fn see_body<C: AsyncStream>(client: &C, buf: &mut Option<Buf>, head_len: usize, w: &Worker) -> Result<Vec<u8>, Option<u16>> {
+    let mut fields = [Header::default(); 101];
+    let head = &buf.as_ref().expect("buffer").as_slice()[..head_len];
+    let Ok(Status::Complete { value: req, .. }) = parse_request(head, &w.svc.limits, &mut fields) else { return Err(Some(400)) };
+    let body = request_body(&req).map_err(|e| Some(e.status_code()))?;
+    // A client that waits for a 100 would wait for us, and we for it.
+    let waits = expects_continue(req.headers) && buf.as_ref().is_some_and(|b| b.len() == head_len);
+    let limit = w.svc.opts.head_timeout;
+    if waits {
+        send_bytes(client, b"HTTP/1.1 100 Continue\r\n\r\n".to_vec(), limit).await.map_err(|_| None)?;
+    }
+    io::peek_body(client, buf, head_len, body, decide::BODY_SEEN, &w.svc.limits, limit).await.map_err(|e| match e {
+        BodyError::Framing(_) | BodyError::TooLarge => Some(400),
+        BodyError::Timeout => Some(408),
+        BodyError::Source | BodyError::Sink | BodyError::SinkTimeout => None,
+    })
 }
 
 /// Parses one request head and decides it. Synchronous: everything borrowed from the buffer

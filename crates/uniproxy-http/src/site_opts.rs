@@ -27,6 +27,16 @@ pub(crate) struct SiteExt {
     pub options: SiteOptions,
     pub unique_id: Option<UniqueIdRt>,
     pub captures: Captures,
+    /// A request rule or ACL of the site looks at the request body.
+    pub rules_see_body: bool,
+}
+
+/// Whether any of the site's request rules or ACLs uses a `req.body` fetch. HAProxy has `option
+/// http-buffer-request` for this, and rules that silently never match without it.
+pub(crate) fn rules_see_body(site: &uniproxy_config::model::Site) -> bool {
+    let acls = site.acls.iter().map(|a| &a.body);
+    let routes = site.routes.iter().flat_map(|r| &r.http_request);
+    acls.chain(&site.http_request).chain(routes).any(|t| t.text.contains("req.body"))
 }
 
 /// `http-restrict-req-hdr-names`: may a request header name be forwarded? Only the characters

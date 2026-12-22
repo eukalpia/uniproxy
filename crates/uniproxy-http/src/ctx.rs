@@ -74,6 +74,8 @@ pub(crate) struct ReqCtx<'a> {
     /// Stick tables and this request's tracked entries.
     pub stick: Option<&'a crate::stick::StickState>,
     pub id: Identity<'a>,
+    /// The beginning of the request body, for sites whose rules look at it.
+    pub body: Option<&'a [u8]>,
 }
 
 /// The request's unique id and its request header capture slots, as the rules read them.
@@ -140,6 +142,9 @@ impl Counters<'_> {
 }
 
 impl Ctx for ReqCtx<'_> {
+    fn req_body(&self) -> Option<&[u8]> {
+        self.body
+    }
     fn unique_id(&self) -> Option<&[u8]> {
         self.id.unique
     }
@@ -310,6 +315,7 @@ mod tests {
         let mut hs = [Header::default(); 16];
         let Ok(Status::Complete { value: req, .. }) = parse_request(raw, &Limits::default(), &mut hs) else { panic!() };
         let ctx = ReqCtx {
+            body: None,
             conn: ConnInfo {
                 peer: "10.1.2.3:5555".parse().unwrap(),
                 local: Some("192.0.2.10:443".parse().unwrap()),

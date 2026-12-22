@@ -59,6 +59,8 @@ impl Notify {
 #[derive(Default)]
 struct StreamIn {
     body: VecDeque<Vec<u8>>,
+    /// Bytes in `body`.
+    waiting: usize,
     ended: bool,
     data: Rc<Notify>,
     writable: Rc<Notify>,
@@ -97,7 +99,7 @@ impl Shared {
     /// Forgets a stream, and the body bytes nobody took. Returns its task, if it still runs.
     fn unregister(&self, id: u32) -> Option<JoinHandle> {
         let st = self.streams.borrow_mut().remove(&id)?;
-        self.consumed(id, st.body.iter().map(Vec::len).sum());
+        self.consumed(id, st.waiting);
         st.task
     }
 
@@ -298,6 +300,7 @@ fn dispatch(sh: &Rc<Shared>, w: &Rc<Worker>, conn: &Rc<ClientConn>) -> usize {
                 match streams.get_mut(&stream) {
                     Some(st) => {
                         if n > 0 {
+                            st.waiting += n;
                             st.body.push_back(data);
                         }
                         st.ended |= end_stream;
