@@ -1,0 +1,12 @@
+POST /returned HTTP/1.1
+Host: t.test
+Transfer-Encoding: chunked
+
+28;a=b
+GET /smuggled HTTP/1.1
+Host: t.test
+
+
+0
+X: y
+

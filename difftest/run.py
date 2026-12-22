@@ -591,6 +591,17 @@ def write_report(date, cases, rows, args, versions):
     return "\n".join(L) + "\n"
 
 
+def new_differences(rows):
+    """Сколько опасных расхождений (b и c: бэкенд UniProxy получил не то, что бэкенд HAProxy)
+    нет в known.json. Каждое печатается; известные объяснены там же."""
+    with open(os.path.join(HERE, "known.json"), encoding="utf-8") as f:
+        known = json.load(f)
+    fresh = [r for r in rows if r["bucket"] in ("b", "c") and r["case"].split("-", 1)[1] not in known]
+    for r in fresh:
+        print("НОВОЕ РАСХОЖДЕНИЕ [%s] %s: %s" % (r["bucket"], r["case"], "; ".join(r["notes"])), file=sys.stderr)
+    return 1 if fresh else 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--limit", type=int, default=0, help="только первые N кейсов")
@@ -693,6 +704,7 @@ def main():
         f.write(write_report(date, files, rows, args, versions))
     counts = {k: sum(1 for r in rows if r["bucket"] == k) for k in ("agree", "a", "b", "c")}
     print("готово: %s; отчёт %s.md" % (counts, base), file=sys.stderr)
+    sys.exit(new_differences(rows))
 
 
 if __name__ == "__main__":

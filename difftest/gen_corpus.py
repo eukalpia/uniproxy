@@ -582,6 +582,30 @@ def gen_path_confusion_extra():
     add("path", "path-semicolon-segment", msg("GET /admin;/x HTTP/1.1"), "точка с запятой в сегменте")
 
 
+def gen_own_answers():
+    """Прокси отвечает сам (redirect, deny, return), а у запроса есть тело, похожее на запрос.
+
+    Бэкенд не должен увидеть ничего: непрочитанное тело — не следующий запрос.
+    """
+    chunk = b"%x\r\n%s\r\n0\r\n\r\n" % (len(SMUGGLED), SMUGGLED)
+    cl = "Content-Length: %d"
+    te = "Transfer-Encoding: chunked"
+    pad = b"x" * 70000
+    for path in ("/moved", "/denied", "/returned"):
+        name = path[1:]
+        line = "POST %s HTTP/1.1" % path
+        note = "ответ прокси на %s, в теле запрос" % path
+        add("own", name + "-cl", msg(line, [HOST, cl % len(SMUGGLED)], SMUGGLED), note)
+        add("own", name + "-get-cl", msg("GET %s HTTP/1.1" % path, [HOST, cl % len(SMUGGLED)], SMUGGLED), note)
+        add("own", name + "-http10-keepalive", msg("POST %s HTTP/1.0" % path, [HOST, "Connection: keep-alive", cl % len(SMUGGLED)], SMUGGLED), note)
+        add("own", name + "-te", msg(line, [HOST, te], chunk), note)
+        add("own", name + "-te-ext", msg(line, [HOST, te], b"%x;a=b\r\n%s\r\n0\r\nX: y\r\n\r\n" % (len(SMUGGLED), SMUGGLED)), note)
+        add("own", name + "-te-malformed", msg(line, [HOST, te], b"zz\r\n" + SMUGGLED), note)
+        add("own", name + "-cl-long", msg(line, [HOST, cl % (len(pad) + len(SMUGGLED))], pad + SMUGGLED), note)
+        add("own", name + "-cl-unfinished", msg(line, [HOST, cl % (len(SMUGGLED) + 9)], SMUGGLED), note)
+        add("own", name + "-expect", msg(line, [HOST, "Expect: 100-continue", cl % len(SMUGGLED)], SMUGGLED), note)
+
+
 def gen():
     gen_baseline()
     gen_smuggling()
@@ -605,6 +629,7 @@ def gen():
     gen_garbage()
     gen_misc_headers()
     gen_path_confusion_extra()
+    gen_own_answers()
 
 
 def main():

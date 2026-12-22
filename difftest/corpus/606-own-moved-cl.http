@@ -1,0 +1,7 @@
+POST /moved HTTP/1.1
+Host: t.test
+Content-Length: 40
+
+GET /smuggled HTTP/1.1
+Host: t.test
+

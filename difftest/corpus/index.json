@@ -3023,5 +3023,140 @@
   "category": "path",
   "note": "точка с запятой в сегменте",
   "bytes": 40
+ },
+ "606-own-moved-cl": {
+  "category": "own",
+  "note": "ответ прокси на /moved, в теле запрос",
+  "bytes": 98
+ },
+ "607-own-moved-get-cl": {
+  "category": "own",
+  "note": "ответ прокси на /moved, в теле запрос",
+  "bytes": 97
+ },
+ "608-own-moved-http10-keepalive": {
+  "category": "own",
+  "note": "ответ прокси на /moved, в теле запрос",
+  "bytes": 122
+ },
+ "609-own-moved-te": {
+  "category": "own",
+  "note": "ответ прокси на /moved, в теле запрос",
+  "bytes": 117
+ },
+ "610-own-moved-te-ext": {
+  "category": "own",
+  "note": "ответ прокси на /moved, в теле запрос",
+  "bytes": 127
+ },
+ "611-own-moved-te-malformed": {
+  "category": "own",
+  "note": "ответ прокси на /moved, в теле запрос",
+  "bytes": 110
+ },
+ "612-own-moved-cl-long": {
+  "category": "own",
+  "note": "ответ прокси на /moved, в теле запрос",
+  "bytes": 70101
+ },
+ "613-own-moved-cl-unfinished": {
+  "category": "own",
+  "note": "ответ прокси на /moved, в теле запрос",
+  "bytes": 98
+ },
+ "614-own-moved-expect": {
+  "category": "own",
+  "note": "ответ прокси на /moved, в теле запрос",
+  "bytes": 120
+ },
+ "615-own-denied-cl": {
+  "category": "own",
+  "note": "ответ прокси на /denied, в теле запрос",
+  "bytes": 99
+ },
+ "616-own-denied-get-cl": {
+  "category": "own",
+  "note": "ответ прокси на /denied, в теле запрос",
+  "bytes": 98
+ },
+ "617-own-denied-http10-keepalive": {
+  "category": "own",
+  "note": "ответ прокси на /denied, в теле запрос",
+  "bytes": 123
+ },
+ "618-own-denied-te": {
+  "category": "own",
+  "note": "ответ прокси на /denied, в теле запрос",
+  "bytes": 118
+ },
+ "619-own-denied-te-ext": {
+  "category": "own",
+  "note": "ответ прокси на /denied, в теле запрос",
+  "bytes": 128
+ },
+ "620-own-denied-te-malformed": {
+  "category": "own",
+  "note": "ответ прокси на /denied, в теле запрос",
+  "bytes": 111
+ },
+ "621-own-denied-cl-long": {
+  "category": "own",
+  "note": "ответ прокси на /denied, в теле запрос",
+  "bytes": 70102
+ },
+ "622-own-denied-cl-unfinished": {
+  "category": "own",
+  "note": "ответ прокси на /denied, в теле запрос",
+  "bytes": 99
+ },
+ "623-own-denied-expect": {
+  "category": "own",
+  "note": "ответ прокси на /denied, в теле запрос",
+  "bytes": 121
+ },
+ "624-own-returned-cl": {
+  "category": "own",
+  "note": "ответ прокси на /returned, в теле запрос",
+  "bytes": 101
+ },
+ "625-own-returned-get-cl": {
+  "category": "own",
+  "note": "ответ прокси на /returned, в теле запрос",
+  "bytes": 100
+ },
+ "626-own-returned-http10-keepalive": {
+  "category": "own",
+  "note": "ответ прокси на /returned, в теле запрос",
+  "bytes": 125
+ },
+ "627-own-returned-te": {
+  "category": "own",
+  "note": "ответ прокси на /returned, в теле запрос",
+  "bytes": 120
+ },
+ "628-own-returned-te-ext": {
+  "category": "own",
+  "note": "ответ прокси на /returned, в теле запрос",
+  "bytes": 130
+ },
+ "629-own-returned-te-malformed": {
+  "category": "own",
+  "note": "ответ прокси на /returned, в теле запрос",
+  "bytes": 113
+ },
+ "630-own-returned-cl-long": {
+  "category": "own",
+  "note": "ответ прокси на /returned, в теле запрос",
+  "bytes": 70104
+ },
+ "631-own-returned-cl-unfinished": {
+  "category": "own",
+  "note": "ответ прокси на /returned, в теле запрос",
+  "bytes": 101
+ },
+ "632-own-returned-expect": {
+  "category": "own",
+  "note": "ответ прокси на /returned, в теле запрос",
+  "bytes": 123
  }
 }
