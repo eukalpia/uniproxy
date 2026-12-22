@@ -80,7 +80,10 @@ pub struct Server {
     /// TLS к серверу (HAProxy `ssl`); `None` — обычный TCP.
     pub tls: Option<crate::upstream::ServerTls>,
     active: AtomicU32,
+    /// Состояние по активным и пассивным проверкам.
     up: AtomicBool,
+    /// Агент сервера ответил `down`, `fail` или `stopped` (HAProxy `agent-check`).
+    agent_down: AtomicBool,
     /// Очередь пула: освобождённое место будит ожидающего.
     queue: Arc<WaitQueue>,
     /// Hash of `addr`: Source hashing keys on the address, so reordering or adding
@@ -186,18 +189,34 @@ impl Server {
         self.active.load(Relaxed)
     }
 
+    /// Жив: и проверки проходят, и агент (если он есть) не против.
     pub fn is_up(&self) -> bool {
-        self.up.load(Relaxed)
+        self.up.load(Relaxed) && !self.agent_down.load(Relaxed)
     }
 
+    /// Итог проверок здоровья.
     pub fn set_up(&self, up: bool) {
-        let was = self.up.swap(up, Relaxed);
-        if up && !was && self.slowstart_ms > 0 {
+        let was = self.is_up();
+        self.up.store(up, Relaxed);
+        self.came_up(was);
+    }
+
+    /// Ответ агента: `up` или `down`.
+    pub fn set_agent_up(&self, up: bool) {
+        let was = self.is_up();
+        self.agent_down.store(!up, Relaxed);
+        self.came_up(was);
+    }
+
+    /// После изменения состояния; `was` — был ли сервер жив до него.
+    fn came_up(&self, was: bool) {
+        if !self.is_up() {
+            return;
+        }
+        if !was && self.slowstart_ms > 0 {
             self.up_at_ms.store(slow_now_ms(), Relaxed);
         }
-        if up {
-            self.queue.wake_all(); // new capacity: let queued requests re-pick
-        }
+        self.queue.wake_all(); // new capacity: let queued requests re-pick
     }
 
     /// Вес для выбора: текущий вес, во время `slowstart` — его доля (не меньше 1), как в
@@ -451,6 +470,7 @@ impl Pool {
                     tls: sp.tls,
                     active: AtomicU32::new(0),
                     up: AtomicBool::new(true),
+                    agent_down: AtomicBool::new(false),
                     queue: queue.clone(),
                     key: addr_key(sp.addr),
                     passive: crate::passive::Passive::default(),

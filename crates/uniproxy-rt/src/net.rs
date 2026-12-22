@@ -230,6 +230,11 @@ impl TcpStream {
         sock::peer_addr(self.sock.get())
     }
 
+    /// Whether the connection is silent and open: nothing received, not closed by the peer.
+    pub fn is_quiet(&self) -> bool {
+        sock::is_quiet(self.sock.get())
+    }
+
     /// Half-closes: the peer sees EOF, receiving on this side keeps working.
     pub fn shutdown_write(&self) -> io::Result<()> {
         sock::shutdown_write(self.sock.get())

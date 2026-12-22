@@ -14,7 +14,7 @@
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 34 | 52 | 5 | 3 | 107 | 32.8% |
 | Действия правил (4.3 / 4.4) | 82 | 29 | 14 | 3 | 10 | 26 | 54.2% |
 | Опции bind (5.1) | 82 | 11 | 6 | 5 | 2 | 58 | 23.8% |
-| Опции server и default-server (5.2) | 129 | 14 | 18 | 0 | 0 | 97 | 17.8% |
+| Опции server и default-server (5.2) | 129 | 15 | 17 | 0 | 0 | 97 | 18.2% |
 | Секция resolvers (5.3.2) | 7 | 0 | 2 | 0 | 0 | 5 | 14.3% |
 | Кеш (6.2) | 7 | 5 | 1 | 0 | 0 | 1 | 78.6% |
 | Флаги ACL (7.1) | 7 | 5 | 2 | 0 | 0 | 0 | 85.7% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 5 | 11 | 0 | 0 | 138 | 6.8% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 0 | 0 | 10 | 0.0% |
-| **Итого** | **2035** | **413** | **258** | **27** | **100** | **1237** | **29.4%** |
+| **Итого** | **2035** | **414** | **257** | **27** | **100** | **1237** | **29.4%** |
 
 ## Обозначения статусов
 
@@ -775,7 +775,7 @@
 |---|---|---|---|---|
 | `from` | 5.2 (стр. 19319) | todo |  |  |
 | `addr` | 5.2 (стр. 19356) | todo |  |  |
-| `agent-check` | 5.2 (стр. 19366) | partial | health.agent -> crates/uniproxy-core/src/health.rs (agent_loop), разбор ответа crates/uniproxy-core/src/agent.rs; тест agent_reply_sets_weight_maxconn_and_drain; тест parser_never_panics | применяются NN%, maxconn, ready, drain, maint. up, down, fail и stopped читаются, но не применяются: нужен флаг агента в выборе сервера, а это код балансировки |
+| `agent-check` | 5.2 (стр. 19366) | done | health.agent -> crates/uniproxy-core/src/health.rs (agent_loop), crates/uniproxy-core/src/agent.rs; тесты agent_reply_sets_weight_maxconn_and_drain, a_server_gets_traffic_only_when_checks_and_agent_both_allow_it |  |
 | `agent-send` | 5.2 (стр. 19444) | partial | health.agent.send -> crates/uniproxy-core/src/health.rs (agent_once) | тестов нет; строка отправляется после соединения |
 | `agent-inter` | 5.2 (стр. 19453) | done | health.agent.inter -> crates/uniproxy-core/src/health.rs (agent_loop); тест agent_reply_sets_weight_maxconn_and_drain | по умолчанию 2s, как у HAProxy |
 | `agent-addr` | 5.2 (стр. 19471) | todo |  |  |

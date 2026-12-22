@@ -24,6 +24,18 @@ pub(super) struct Choice<'a> {
     pub prefer: Option<usize>,
 }
 
+/// Which kept connections a request may take. The server may have closed one in the meantime,
+/// and then nothing tells whether it saw the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kept {
+    /// Any: the request can be sent again.
+    Any,
+    /// One that is certainly still open at the moment of sending.
+    Checked,
+    /// None: only a new connection.
+    No,
+}
+
 /// A connection to a server, for one request.
 pub(super) struct Acquired {
     pub server: Upstream,
@@ -61,12 +73,14 @@ impl Choice<'_> {
     }
 
     /// A connection to a server; connect failures use up `tries`.
-    pub(super) async fn connection(&self, tries: &mut Tries, allow_kept: bool, ex: &mut Exchange) -> Result<Acquired, Fail> {
+    pub(super) async fn connection(&self, tries: &mut Tries, kept: Kept, ex: &mut Exchange) -> Result<Acquired, Fail> {
         loop {
             let lease = self.server(tries).await?;
             let server = lease.server();
             ex.retries = tries.used;
-            if allow_kept && let Some(c) = self.w.idle.take(server, rt::now(), self.route.pool_purge_delay) {
+            if kept != Kept::No
+                && let Some(c) = self.w.idle.take(server, rt::now(), self.route.pool_purge_delay, kept == Kept::Checked)
+            {
                 return Ok(Acquired { server: c, lease, reused: true });
             }
             let started = Instant::now();

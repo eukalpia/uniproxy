@@ -1039,9 +1039,8 @@
   note: "тестов нет; без TLS у бэкенда ключ ничего не делает; на маршруте, не на сервере"
 
 "server/agent-check":
-  status: partial
-  ours: "health.agent -> crates/uniproxy-core/src/health.rs (agent_loop), разбор ответа crates/uniproxy-core/src/agent.rs; тест agent_reply_sets_weight_maxconn_and_drain; тест parser_never_panics"
-  note: "применяются NN%, maxconn, ready, drain, maint. up, down, fail и stopped читаются, но не применяются: нужен флаг агента в выборе сервера, а это код балансировки"
+  status: done
+  ours: "health.agent -> crates/uniproxy-core/src/health.rs (agent_loop), crates/uniproxy-core/src/agent.rs; тесты agent_reply_sets_weight_maxconn_and_drain, a_server_gets_traffic_only_when_checks_and_agent_both_allow_it"
 
 "server/agent-inter":
   status: done

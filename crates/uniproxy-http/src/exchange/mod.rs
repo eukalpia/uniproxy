@@ -155,6 +155,16 @@ pub(crate) trait Client {
     async fn answer(&mut self, response: Vec<u8>, head_only: bool) -> Result<(), Gone>;
 }
 
+/// Where a request comes from, as far as choosing a server connection goes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct From {
+    pub peer: SocketAddr,
+    /// The first request of its client connection.
+    pub first: bool,
+    /// The server this client connection used last (`prefer_last_server`).
+    pub last_server: Option<usize>,
+}
+
 /// Why an exchange ended before its response could be passed on.
 enum Fail {
     /// The proxy answers with its page for the status; the second part is the termination state.
@@ -163,9 +173,8 @@ enum Fail {
     Gone(&'static str),
 }
 
-/// Runs `plan` for `client`. `last` is the server this client connection used before
-/// (`prefer_last_server`). Returns whether the client connection can be used again.
-pub(crate) async fn run<C: Client>(client: &mut C, mut plan: Plan, peer: SocketAddr, last: Option<usize>, w: &Worker, ex: &mut Exchange) -> bool {
+/// Runs `plan` for `client`. Returns whether the client connection can be used again.
+pub(crate) async fn run<C: Client>(client: &mut C, mut plan: Plan, from: From, w: &Worker, ex: &mut Exchange) -> bool {
     let RouteRt::Proxy(route) = &w.svc.routes[plan.route] else { unreachable!("redirects are answered while deciding") };
     ex.unique_id = plan.unique_id.take();
     ex.req_captures = std::mem::take(&mut plan.captures);
@@ -174,7 +183,7 @@ pub(crate) async fn run<C: Client>(client: &mut C, mut plan: Plan, peer: SocketA
 
     let outcome = match client.check(&plan, &w.svc.limits) {
         Err(status) => Err(Fail::Answer(status, "CR")),
-        Ok(()) => match attempt::ask(client, &mut plan, route, peer, last, w, ex).await {
+        Ok(()) => match attempt::ask(client, &mut plan, route, from, w, ex).await {
             Ok(answered) => respond::respond(client, &mut plan, route, answered, pages, ex).await,
             Err(f) => Err(f),
         },

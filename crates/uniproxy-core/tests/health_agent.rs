@@ -73,3 +73,22 @@ proptest! {
         let _ = parse_reply(words.join(" ").as_bytes());
     }
 }
+
+#[test]
+fn a_server_gets_traffic_only_when_checks_and_agent_both_allow_it() {
+    let pool = Pool::new(vec![(([127, 0, 0, 1], 9).into(), 1, false)], Algo::RoundRobin);
+    let s = &pool.servers()[0];
+    let say = |w: &str| apply(s, &parse_reply(w.as_bytes()).unwrap());
+    assert!(s.usable());
+    say("down");
+    assert!(!s.is_up() && !s.usable());
+    s.set_up(true);
+    assert!(!s.is_up(), "a passing check does not overrule the agent");
+    say("50%");
+    assert!(!s.is_up(), "a reply without a state changes no state");
+    say("up");
+    assert!(s.usable());
+    s.set_up(false);
+    say("up");
+    assert!(!s.is_up(), "the agent does not overrule a failing check");
+}

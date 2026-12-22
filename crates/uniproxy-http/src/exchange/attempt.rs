@@ -10,8 +10,8 @@ use uniproxy_core::upstream::Upstream;
 use uniproxy_h1::{BodyKind, Header, Status, parse_response};
 use uniproxy_rt as rt;
 
-use super::acquire::{Acquired, Choice, Tries};
-use super::{BodyLimits, Client, Exchange, Fail};
+use super::acquire::{Acquired, Choice, Kept, Tries};
+use super::{BodyLimits, Client, Exchange, Fail, From};
 use crate::decide::Plan;
 use crate::io::{BodyError, HeadError, read_head, send};
 use crate::reply::status_of;
@@ -60,8 +60,7 @@ pub(super) async fn ask<C: Client>(
     client: &mut C,
     plan: &mut Plan,
     route: &ProxyRoute,
-    peer: SocketAddr,
-    last: Option<usize>,
+    from: From,
     w: &Worker,
     ex: &mut Exchange,
 ) -> Result<Answered, Fail> {
@@ -81,19 +80,25 @@ pub(super) async fn ask<C: Client>(
         w,
         route,
         picker: w.pickers[plan.route].as_ref().expect("a picker for every proxy route"),
-        client_ip: peer.ip(),
+        client_ip: from.peer.ip(),
         hash_key: plan.hash_key,
         persistence: &plan.persistence,
-        prefer: last.filter(|_| route.prefer_last_server),
+        prefer: from.last_server.filter(|_| route.prefer_last_server),
     };
-    let mut request = Request { head, sent, body: plan.body, expect_continue: plan.expect_continue, idempotent: plan.idempotent };
+    let mut request = Request { head, sent, body: plan.body, expect_continue: plan.expect_continue };
     let retry_on = &route.retry_on;
     let mut tries = Tries::new(route.retries, route.redispatch);
-    // A kept connection may have been closed by the server in the meantime, and then nothing
-    // tells whether it saw the request: only requests that may be repeated go there.
-    let mut allow_kept = plan.body == BodyKind::None && request.idempotent;
+    // What cannot be repeated takes a kept connection only when it is certainly open, and never
+    // for the first request of a client connection: later ones a client can send again itself
+    // (HAProxy `http-reuse safe`).
+    let repeatable = whole && plan.idempotent;
+    let mut kept = match (repeatable, from.first) {
+        (true, _) => Kept::Any,
+        (false, false) => Kept::Checked,
+        (false, true) => Kept::No,
+    };
     loop {
-        let Acquired { server, lease, reused } = choice.connection(&mut tries, allow_kept, ex).await?;
+        let Acquired { server, lease, reused } = choice.connection(&mut tries, kept, ex).await?;
         ex.server = Some(lease.server().addr);
         ex.server_index = Some(lease.index());
         let asked = Instant::now();
@@ -113,8 +118,8 @@ pub(super) async fn ask<C: Client>(
             Err(m) => m,
         };
         let (retry, failure) = match miss {
-            Miss::NotSent | Miss::Empty if reused => {
-                allow_kept = false; // the kept connection was dead: one more try on a new one
+            Miss::NotSent | Miss::Empty if reused && repeatable => {
+                kept = Kept::No; // it was dead: one more try on a new connection
                 continue;
             }
             Miss::NotSent => (retry_on.conn_failure, Fail::Answer(502, "SH")),
@@ -142,7 +147,6 @@ struct Request {
     sent: u64,
     body: BodyKind,
     expect_continue: bool,
-    idempotent: bool,
 }
 
 impl Request {

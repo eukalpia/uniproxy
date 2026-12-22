@@ -70,12 +70,17 @@ pub fn parse_reply(bytes: &[u8]) -> Result<AgentReply, AgentError> {
     Ok(out)
 }
 
-/// Applies a reply to `server`: weight (percent of the configured weight), admin state and
-/// `maxconn`. The agent's up/down state is parsed but not applied yet: applying it needs the
-/// picker to see a separate agent flag, which is the load balancer's code (see parity notes).
+/// Applies a reply to `server`: up or down (the server gets traffic only when its checks and
+/// its agent both allow it), weight (percent of the configured weight), admin state and
+/// `maxconn`.
 pub fn apply(server: &Server, reply: &AgentReply) {
+    if let Some(state) = reply.state {
+        server.set_agent_up(state == AgentState::Up);
+    }
     if let Some(p) = reply.weight_percent {
-        let w = u32::from(server.initial_weight) * u32::from(p) / 100;
+        // Rounded up: only 0% takes a server out of rotation. (HAProxy rounds down, so 50% of
+        // the default weight 1 would stop all traffic to it.)
+        let w = (u32::from(server.initial_weight) * u32::from(p)).div_ceil(100);
         server.set_weight(w as u16);
     }
     if let Some(n) = reply.maxconn {

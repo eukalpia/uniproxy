@@ -54,6 +54,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
             crate::h2::serve_h2(client, buf.take().expect("buffer"), conn, w.clone()).await;
             return;
         }
+        let from = exchange::From { peer: conn.peer, first, last_server };
         first = false;
         let started = rt::now();
         let head = &buf.as_ref().expect("buffer").as_slice()[..head_len];
@@ -73,7 +74,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
         let keep = match decided {
             Ok(plan) => {
                 let mut side = Http1 { io: &client, buf: &mut buf, out: Vec::new(), write_timeout: opts.write_timeout };
-                let keep = exchange::run(&mut side, plan, conn.peer, last_server, w, &mut ex).await;
+                let keep = exchange::run(&mut side, plan, from, w, &mut ex).await;
                 last_server = ex.server_index.or(last_server);
                 keep
             }

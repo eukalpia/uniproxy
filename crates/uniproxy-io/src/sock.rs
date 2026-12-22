@@ -234,6 +234,23 @@ pub fn apply_stream(s: &Sock, opts: &StreamOpts) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether a connected socket is silent and open: nothing to read, no end of stream, no error.
+/// Takes nothing from the socket and does not wait.
+pub fn is_quiet(s: &Sock) -> bool {
+    let mut byte = 0u8;
+    loop {
+        // SAFETY: `byte` is one writable byte, and its size is passed.
+        let r = unsafe { libc::recv(s.as_raw_fd(), (&mut byte as *mut u8).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) };
+        if r >= 0 {
+            return false; // the peer closed (0), or sent something nobody asked for
+        }
+        match io::Error::last_os_error().kind() {
+            io::ErrorKind::Interrupted => {}
+            kind => return kind == io::ErrorKind::WouldBlock,
+        }
+    }
+}
+
 /// The address a socket is bound to.
 pub fn local_addr(s: &Sock) -> io::Result<SocketAddr> {
     let mut storage = sys::zeroed_storage();
@@ -260,5 +277,41 @@ pub fn shutdown_write(s: &Sock) -> io::Result<()> {
         Ok(_) => Ok(()),
         Err(e) if e.raw_os_error() == Some(libc::ENOTCONN) => Ok(()),
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::os::fd::OwnedFd;
+    use std::time::{Duration, Instant};
+
+    /// Waits for what the peer just did to arrive.
+    fn until_quiet(s: &Sock, want: bool) {
+        let t = Instant::now();
+        while is_quiet(s) != want {
+            assert!(t.elapsed() < Duration::from_secs(5), "still {}", !want);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_socket_is_quiet_until_the_peer_sends_or_closes() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ours = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = l.accept().unwrap();
+        let mut reader = ours.try_clone().unwrap();
+        let ours = Sock(OwnedFd::from(ours));
+        assert!(is_quiet(&ours));
+        peer.write_all(b"x").unwrap();
+        until_quiet(&ours, false);
+        let mut b = [0u8; 1];
+        reader.read_exact(&mut b).unwrap();
+        assert_eq!(&b, b"x", "peeking took nothing");
+        assert!(is_quiet(&ours));
+        drop(peer);
+        until_quiet(&ours, false);
     }
 }

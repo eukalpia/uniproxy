@@ -241,6 +241,58 @@ fn an_http2_client_that_leaves_with_output_pending_costs_no_cpu() {
     });
 }
 
+/// Requests that cannot be repeated share a server connection too, but never one that the
+/// server has already closed.
+#[test]
+fn posts_reuse_a_live_server_connection_and_avoid_a_closed_one() {
+    rt::block_on(async {
+        let b = backend(|s| ok(&s.body.len().to_string()));
+        let p = proxy(&format!("sites:\n{}", site("a.test", b.addr)), HttpOptions::default());
+        let post = |c: &mut std::net::TcpStream| {
+            c.write_all(b"POST / HTTP/1.1\r\nHost: a.test\r\nContent-Length: 3\r\n\r\nabc").unwrap();
+            read_resp(c, &mut Vec::new(), false).unwrap().status
+        };
+        let statuses = client(move || {
+            let mut c = connect(p);
+            [post(&mut c), post(&mut c), post(&mut c)]
+        })
+        .await;
+        assert_eq!(statuses, [200, 200, 200]);
+        assert_eq!(b.connections.get(), 1, "one client connection, one server connection");
+        // A new client's first POST does not gamble on a kept connection.
+        let status = client(move || post(&mut connect(p))).await;
+        assert_eq!((status, b.connections.get()), (200, 2));
+
+        // This server closes 20 ms after each answer, without announcing it.
+        let l = StdListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            while let Ok((mut s, _)) = l.accept() {
+                std::thread::spawn(move || {
+                    let mut b = [0u8; 4096];
+                    if s.read(&mut b).unwrap_or(0) > 0 {
+                        let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok");
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                });
+            }
+        });
+        let p = proxy(&format!("sites:\n{}", site("a.test", addr)), HttpOptions::default());
+        let statuses = client(move || {
+            let mut c = connect(p);
+            (0..4)
+                .map(|_| {
+                    let s = post(&mut c);
+                    std::thread::sleep(Duration::from_millis(100));
+                    s
+                })
+                .collect::<Vec<_>>()
+        })
+        .await;
+        assert_eq!(statuses, [200, 200, 200, 200]);
+    });
+}
+
 #[test]
 fn an_http2_body_without_a_length_is_counted_against_max_body() {
     rt::block_on(async {

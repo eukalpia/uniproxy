@@ -382,8 +382,12 @@ async fn check_loop(server: Arc<Server>, p: CheckParams) {
     }
 }
 
-/// Sleeps until `until`, or earlier when live traffic queues a passive action (polled every 25 ms).
+/// Sleeps until `until`, or earlier when live traffic queues a passive action (polled every
+/// 25 ms, only for servers that are observed).
 async fn sleep_until_or_passive(server: &Server, until: std::time::Instant) {
+    if !server.passive().enabled() {
+        return rt::sleep_until(until).await;
+    }
     loop {
         if server.passive().has_pending() {
             return;

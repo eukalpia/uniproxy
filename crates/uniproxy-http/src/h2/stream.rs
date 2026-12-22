@@ -110,7 +110,8 @@ async fn serve(sh: &Shared, w: &Worker, conn: &Rc<ClientConn>, id: u32, fields: 
     let route = decided.as_ref().ok().map(|p| p.route);
     match decided {
         Ok(plan) => {
-            exchange::run(&mut side, plan, conn.peer, sh.last_server.get(), w, &mut ex).await;
+            let from = exchange::From { peer: conn.peer, first: id == 1, last_server: sh.last_server.get() };
+            exchange::run(&mut side, plan, from, w, &mut ex).await;
             sh.last_server.set(ex.server_index.or(sh.last_server.get()));
         }
         Err(Halt::Reply { bytes, delay, .. }) => {

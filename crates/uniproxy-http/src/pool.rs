@@ -42,16 +42,19 @@ impl IdlePool {
     }
 
     /// Most recently used idle connection to `server` that is not older than `max_age` (the
-    /// route's `pool_purge_delay`, or this pool's default).
-    pub fn take(&self, server: &Server, now: Instant, max_age: Option<Duration>) -> Option<Upstream> {
+    /// route's `pool_purge_delay`, or this pool's default). `checked`: only one the server has
+    /// not closed, as far as this side can tell (one system call); needed when the request
+    /// cannot be sent again.
+    pub fn take(&self, server: &Server, now: Instant, max_age: Option<Duration>, checked: bool) -> Option<Upstream> {
         let max_age = max_age.unwrap_or(self.max_age);
         let mut map = self.conns.borrow_mut();
         let list = map.get_mut(&Key::of(server))?;
         while let Some((c, since)) = list.pop_back() {
-            if now.duration_since(since) < max_age {
+            // Dropping closes the connection: too old (the server has probably closed it
+            // already), or closed, or holding bytes that belong to no response of ours.
+            if now.duration_since(since) < max_age && (!checked || c.tcp().is_quiet()) {
                 return Some(c);
             }
-            // Too old: the server has probably closed it already. Dropping closes it.
         }
         None
     }
