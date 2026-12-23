@@ -36,7 +36,7 @@ fn site_options(all: &[&Proxy], cx: &mut Ctx<'_>) -> Option<SiteOptions> {
     let names: Vec<(String, usize)> = all.iter().filter_map(|p| p.site.send_name.clone()).collect();
     o.send_name_header = unify(names, "http-send-name-header", cx)?;
     let restrict: Vec<(RestrictHdrNames, usize)> = all.iter().filter_map(|p| p.site.restrict).collect();
-    o.restrict_req_hdr_names = unify(restrict, "http-restrict-req-hdr-names", cx)?.unwrap_or_default();
+    o.restrict_req_hdr_names = unify(restrict, "http-restrict-req-hdr-names", cx)?;
     Some(o)
 }
 

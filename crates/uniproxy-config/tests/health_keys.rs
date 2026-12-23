@@ -57,10 +57,10 @@ fn expect_rules_map_status_string_header_and_negation() {
     assert_eq!(
         h.expect,
         vec![
-            HttpRule { negate: false, test: HttpTest::Status(vec![(200, 299), (301, 301)]) },
-            HttpRule { negate: true, test: HttpTest::String(b"down".to_vec()) },
-            HttpRule { negate: false, test: HttpTest::Header { name: "x-up".into(), value: Some("yes".into()) } },
-            HttpRule { negate: false, test: HttpTest::RString("^ok".into()) },
+            HttpRule { negate: false, test: HttpTest::Status(vec![(200, 299), (301, 301)]), comment: None },
+            HttpRule { negate: true, test: HttpTest::String(b"down".to_vec()), comment: None },
+            HttpRule { negate: false, test: HttpTest::Header { name: "x-up".into(), value: Some("yes".into()) }, comment: None },
+            HttpRule { negate: false, test: HttpTest::RString("^ok".into()), comment: None },
         ]
     );
 }
@@ -136,9 +136,9 @@ fn tcp_sequence_steps_decode_send_and_expect() {
         vec![
             TcpStep::Send(b"PING\r\n".to_vec()),
             TcpStep::Send(vec![0x00, 0xff]),
-            TcpStep::Expect(TcpExpect::String(b"+PONG".to_vec())),
-            TcpStep::Expect(TcpExpect::RString("^ok".into())),
-            TcpStep::Expect(TcpExpect::Binary(vec![0x0a, 0x0b])),
+            TcpStep::Expect(TcpExpect::String(b"+PONG".to_vec()), None),
+            TcpStep::Expect(TcpExpect::RString("^ok".into()), None),
+            TcpStep::Expect(TcpExpect::Binary(vec![0x0a, 0x0b]), None),
         ]
     );
 }

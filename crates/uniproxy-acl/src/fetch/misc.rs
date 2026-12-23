@@ -23,6 +23,11 @@ pub(super) fn always_false<'c>(_ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sampl
     Some(Sample::Bool(false))
 }
 
+/// `wait_end`: nothing more is waited for. No value until then, so that a rule with it waits.
+pub(super) fn wait_end<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    (!ctx.payload_may_change()).then_some(Sample::Bool(true))
+}
+
 fn str_arg(args: &[Arg]) -> Option<&str> {
     match args {
         [Arg::Str(s), ..] => Some(s.as_str()),

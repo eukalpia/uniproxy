@@ -15,10 +15,13 @@ mod compress;
 mod cookie;
 mod dns;
 mod errors_pages;
-mod hash;
+mod fastcgi;
 mod global;
+mod hash;
+mod http2;
 mod health;
 mod server_check;
+mod sockets;
 mod listen;
 mod log;
 mod options;
@@ -40,6 +43,8 @@ use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 
 use self::dns::decode_dns;
+use self::fastcgi::{check_uses, decode_fastcgi_apps};
+use self::health::decode_named_checks;
 use self::errors_pages::decode_http_errors;
 use self::global::{decode_api, decode_limits, decode_run, decode_trusted_proxies};
 use self::listen::{ListenBlock, Listener, check_listener_conflicts, decode_listen, match_sites};
@@ -52,7 +57,7 @@ use self::userlists::decode_userlists;
 use self::util::{fields, get};
 
 const ROOT_KEYS: &[&str] =
-    &["listen", "tls", "log", "limits", "sites", "tcp", "userlists", "run", "api", "stick_tables", "http_errors", "trusted_proxies", "dns"];
+    &["listen", "tls", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "stick_tables", "http_errors", "trusted_proxies", "dns", "fastcgi_apps"];
 
 /// Разбирает корень. Возвращает `None` только при ошибках (они уже записаны).
 pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
@@ -65,11 +70,15 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
 
     let trusted_proxies = match get(entries, "trusted_proxies") {
         Some(e) => decode_trusted_proxies(d, &e.value),
-        None => Some(Vec::new()),
+        None => Some(Trusted::default()),
+    };
+    let named = match get(entries, "checks") {
+        Some(e) => decode_named_checks(d, &e.value),
+        None => Vec::new(),
     };
     let sites_entry = get(entries, "sites");
     let mut sites = match sites_entry {
-        Some(e) => decode_sites(d, &e.value),
+        Some(e) => decode_sites(d, &e.value, &named),
         None => Vec::new(),
     };
     let stick_tables = match get(entries, "stick_tables") {
@@ -92,9 +101,14 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         Some(e) => decode_userlists(d, &e.value),
         None => Vec::new(),
     };
+    let fastcgi_entry = get(entries, "fastcgi_apps");
+    let fastcgi_apps = match fastcgi_entry {
+        Some(e) => decode_fastcgi_apps(d, &e.value),
+        None => Some(Vec::new()),
+    };
     let tcp_entry = get(entries, "tcp");
     let tcp = match tcp_entry {
-        Some(e) => decode_tcp_list(d, &e.value),
+        Some(e) => decode_tcp_list(d, &e.value, &named),
         None => Vec::new(),
     };
 
@@ -107,6 +121,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         None => Vec::new(),
     };
     check_errorfiles(d, root, &sites, &http_errors);
+    check_uses(d, fastcgi_apps.as_deref().unwrap_or(&[]), &sites);
     track::check_tracks(d, &sites);
     let (tls, log, limits) = (tls?, log?, limits?);
     Some(Config {
@@ -131,6 +146,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         run: run?,
         api: api?,
         stick_tables,
+        fastcgi_apps: fastcgi_apps?,
     })
 }
 

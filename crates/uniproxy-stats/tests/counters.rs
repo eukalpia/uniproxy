@@ -52,7 +52,7 @@ fn gauges_go_up_and_down_across_threads() {
         s.spawn(move || {
             let ts = reg.thread(0).expect("claim");
             for _ in 0..1000 {
-                ts.server(srv).session_opened();
+                ts.server(srv).session_opened(0);
             }
         });
         s.spawn(move || {

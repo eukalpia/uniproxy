@@ -9,10 +9,23 @@ use super::*;
 /// True when the HTTP reply passes: the expect rules (all must hold; `!` inverts), or with no
 /// rules, a 2xx or 3xx status. Pure, so tests can call it with any input.
 pub fn http_expect_ok(p: &HttpProbe, status: u16, headers: &[(String, String)], body: &[u8]) -> bool {
+    http_expect_failure(p, status, headers, body).is_ok()
+}
+
+/// `Ok` when the reply passes. `Err` carries the `comment` of the first rule that fails (if it has one).
+pub(super) fn http_expect_failure<'a>(
+    p: &'a HttpProbe,
+    status: u16,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Result<(), Option<&'a str>> {
     if p.rules.is_empty() {
-        return (200..400).contains(&status);
+        return if (200..400).contains(&status) { Ok(()) } else { Err(None) };
     }
-    p.rules.iter().all(|r| test_matches(&r.test, status, headers, body) != r.negate)
+    match p.rules.iter().find(|r| test_matches(&r.test, status, headers, body) == r.negate) {
+        None => Ok(()),
+        Some(r) => Err(r.comment.as_deref()),
+    }
 }
 
 pub(super) fn test_matches(t: &Test, status: u16, headers: &[(String, String)], body: &[u8]) -> bool {
@@ -57,13 +70,13 @@ pub(super) async fn run_steps<S: AsyncStream>(conn: &S, steps: &[Step]) -> Resul
                 let (r, _) = conn.send_all(Buf::from_vec(bytes.clone())).await;
                 r.map_err(|e| format!("Layer4 write error: {e}"))?;
             }
-            Step::Expect(want) => {
+            Step::Expect(want, comment) => {
                 while !want.matches(&window) {
                     if window.len() >= READ_LIMIT {
-                        return Err("Layer7 unexpected reply: no match within 16 KiB".into());
+                        return Err(with_comment("Layer7 unexpected reply: no match within 16 KiB".into(), comment.as_deref()));
                     }
                     if recv_into(conn, &mut window, READ_LIMIT).await? == 0 {
-                        return Err("Layer4 closed before the expected reply".into());
+                        return Err(with_comment("Layer4 closed before the expected reply".into(), comment.as_deref()));
                     }
                 }
             }

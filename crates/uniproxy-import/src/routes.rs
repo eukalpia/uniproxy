@@ -31,7 +31,7 @@ use crate::resolvers::ResolversDef;
 use crate::interp::{Ctx, GlobalOpts, ListenTls, Mode, Proxy};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
-use uniproxy_config::model::{Address, Dns, HttpErrors, ListenOptions, LogConfig, Site, StickTableDef, TcpListener, TlsMode, UserlistDef};
+use uniproxy_config::model::{Address, Dns, FastcgiAppDef, HttpErrors, ListenOptions, LogConfig, Site, StickTableDef, TcpListener, TlsMode, UserlistDef};
 
 /// Итог построения: адреса listener-ов, сайты и TCP-листенеры.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +62,15 @@ pub struct Built {
     pub dns: Dns,
     /// The stick tables that `stick` lines keep clients in (`stick_tables` of the output).
     pub stick_tables: Vec<StickTableDef>,
+    /// run.node and run.description, from `node` and `description` of global.
+    pub node: Option<String>,
+    pub description: Option<String>,
+    /// `tune.h2.*` and `tune.http.maxhdr`: the limits block of the output.
+    pub tune: crate::interp::Tune,
+    /// `user`, `group` and the limits of the process: the run block of the output.
+    pub process: crate::interp::Process,
+    /// The `fcgi-app` sections, as `fastcgi_apps` of the output.
+    pub fastcgi_apps: Vec<FastcgiAppDef>,
 }
 
 pub fn build(
@@ -171,6 +180,11 @@ pub fn build(
         http_errors: pages,
         dns,
         stick_tables: stick::tables(proxies, cx),
+        node: globals.node.as_ref().map(|(n, _)| n.clone()),
+        description: globals.description.as_ref().map(|(t, _)| t.clone()),
+        tune: globals.tune.clone(),
+        process: globals.process.clone(),
+        fastcgi_apps: Vec::new(),
     }
 }
 
@@ -181,12 +195,7 @@ fn same_but_tls(a: &Site, b: &Site) -> bool {
 }
 
 fn addr_text(a: &Address) -> String {
-    match a {
-        Address::Any { port } => format!(":{port}"),
-        Address::Ip(sa) => sa.to_string(),
-        Address::Name { host, port } => format!("{host}:{port}"),
-        Address::Unix(path) => format!("unix:{}", path.display()),
-    }
+    a.to_string()
 }
 
 /// Цель маршрутизации по умолчанию: `default_backend`, а для `listen` — сам себя.

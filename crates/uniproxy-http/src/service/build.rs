@@ -1,7 +1,7 @@
 //! Compiling the configuration into an [`HttpService`]. Every error in rules, ACLs, tables and
 //! pages is collected, so that one run reports them all.
 
-use uniproxy_config::model::{Backend, Proxy, Site};
+use uniproxy_config::model::{Backend, FastcgiAppDef, FastcgiSource, Proxy, Site};
 use uniproxy_core::health::ChecksBuilder;
 use uniproxy_core::lb::{Addrs, ServerSpec};
 use uniproxy_core::upstream::TlsBuilder;
@@ -12,6 +12,8 @@ use super::*;
 #[path = "track_links.rs"]
 mod track_links;
 use track_links::link_tracks;
+#[path = "names.rs"]
+mod names;
 use crate::errors::ErrorStore;
 use crate::site_opts::{CaptureSlots, SiteExt, UniqueIdRt};
 
@@ -44,10 +46,12 @@ impl HttpService {
         opts.max_connections = config.limits.max_connections;
         opts.max_compressions = config.limits.max_compressions;
         opts.head_timeout = config.limits.header_timeout;
+        opts.h2 = crate::h2::settings::server(&config.limits.http2, config.limits.max_header_fields);
+        opts.h2_client = crate::h2::settings::client(&config.limits.http2_upstream, config.limits.max_header_fields);
+        opts.h2_enabled = config.limits.http2.enabled;
         let router = Router::build(config);
         let routes = routes(&router, &opts, servers)?;
-        let route_names: Vec<String> =
-            router.route_ids().map(|id| router.site_config(router.site_of(id)).host.clone()).collect();
+        let route_names = names::of_routes(&router)?;
         let Statistics { registry: stats, ids, backends } = statistics(&routes, &route_names, opts.threads)?;
 
         let (mut errors, mut warnings) = (Vec::new(), Vec::new());
@@ -56,10 +60,16 @@ impl HttpService {
         check_userlist_refs(config, &userlists, &mut errors);
         let mut acls = uniproxy_acl::cond::AclSet::new()
             .with_tables(config.stick_tables.iter().map(|t| t.name.clone()))
-            .with_lists(Arc::clone(&opts.lists));
+            .with_lists(Arc::clone(&opts.lists))
+            .with_names(names::of_rules(&route_names, &routes));
         if let Some(dir) = &opts.config_dir {
             acls = acls.with_base_dir(dir);
         }
+        let route_fastcgi = router
+            .route_ids()
+            .zip(&route_names)
+            .map(|(id, name)| fastcgi_of_route(&router.route_config(id).action, name, &config.fastcgi_apps, &acls, &mut errors))
+            .collect();
         let mut site_rules: Vec<SiteRules> = config.sites.iter().map(|s| rules_of_site(s, acls.clone(), &mut errors)).collect();
         let route_rules: Vec<RouteRules> =
             router.route_ids().map(|id| rules_of_route(&router, id, &mut site_rules, &mut errors)).collect();
@@ -76,6 +86,7 @@ impl HttpService {
             return Err(errors.join("\n"));
         }
         let keeps_state = !stick_tables.is_empty()
+            || names::reads_last_rule(config)
             || site_ext.iter().any(|s| s.unique_id.is_some() || s.captures.iter().any(|c| c.count > 0))
             || site_rules.iter().flat_map(|s| [&s.req, &s.resp, &s.after]).any(RuleSet::leaves_state)
             || route_rules.iter().flat_map(|r| [&r.req, &r.resp, &r.after]).any(RuleSet::leaves_state);
@@ -87,11 +98,7 @@ impl HttpService {
         }
         let log_fmt = log_format(&config.log.format, &acls)?;
         let global = uniproxy_core::gate::Global::new(opts.max_connections);
-        // Named as the frontends of the statistics are.
-        let gates = [
-            uniproxy_core::gate::Gate::new("http", opts.max_connections, global.clone()),
-            uniproxy_core::gate::Gate::new("https", opts.max_connections, global),
-        ];
+        let gates = names::FRONTENDS.map(|name| uniproxy_core::gate::Gate::new(name, opts.max_connections, global.clone()));
         Ok(HttpService {
             gates,
             route_after,
@@ -100,11 +107,12 @@ impl HttpService {
             site_hosts: config.sites.iter().map(|s| s.host.clone()).collect(),
             stats,
             ids,
+            routes_by_name: route_names.iter().cloned().zip(0..).collect(),
             route_names,
             backends,
             router,
             routes,
-            limits: Limits { max_head_bytes: opts.max_head, ..Limits::default() },
+            limits: Limits { max_head_bytes: opts.max_head, max_headers: config.limits.max_header_fields as usize, ..Limits::default() },
             rate_limits: config.sites.iter().map(|s| rate_limit(s, opts.threads)).collect(),
             opts,
             log_format: config.log.format.clone(),
@@ -127,6 +135,7 @@ impl HttpService {
             route_rules: route_main,
             route_pins,
             route_sticks,
+            route_fastcgi,
         })
     }
 }
@@ -218,7 +227,7 @@ fn hash_options(h: &uniproxy_config::model::HashConfig) -> uniproxy_core::lb::Ha
     uniproxy_core::lb::HashOptions { method, balance_factor: h.balance_factor }
 }
 
-/// The counters: frontends are the listeners, backends the routes (`<host>#<n>`).
+/// The counters: frontends are the listeners, backends the routes.
 struct Statistics {
     registry: Arc<uniproxy_stats::Registry>,
     ids: StatIds,
@@ -226,22 +235,17 @@ struct Statistics {
     backends: Vec<overview::Backend>,
 }
 
-fn statistics(routes: &[RouteRt], hosts: &[String], threads: usize) -> Result<Statistics, String> {
+fn statistics(routes: &[RouteRt], names: &[String], threads: usize) -> Result<Statistics, String> {
     let mut registry = uniproxy_stats::RegistryBuilder::new();
-    let (http, https) = (registry.frontend("http"), registry.frontend("https"));
+    let [http, https] = names::FRONTENDS.map(|name| registry.frontend(name));
     let mut ids = StatIds { http, https, backends: Vec::new(), servers: Vec::new() };
     let mut backends = Vec::new();
-    let mut of_host = std::collections::HashMap::<&str, usize>::new();
-    for (route, host) in routes.iter().zip(hosts) {
-        let n = of_host.entry(host).or_insert(0);
-        let name = format!("{host}#{n}");
-        *n += 1;
-        let id = registry.backend(&name);
+    for (route, name) in routes.iter().zip(names) {
+        let id = registry.backend(name);
         let mut servers = Vec::new();
         if let RouteRt::Proxy(p) = route {
-            let all = p.pool.servers().iter().enumerate();
-            servers.extend(all.map(|(k, s)| registry.server(id, overview::server_name(s, k), s.backup)));
-            backends.push(overview::Backend { id, name, pool: p.pool.clone(), servers: servers.clone(), check: p.checks.layer() });
+            servers.extend(p.pool.servers().iter().map(|s| registry.server(id, s.name(), s.backup)));
+            backends.push(overview::Backend { id, name: name.clone(), pool: p.pool.clone(), servers: servers.clone(), check: p.checks.layer() });
         }
         ids.backends.push(id);
         ids.servers.push(servers);
@@ -317,6 +321,23 @@ fn pins_of_route(router: &Router, id: uniproxy_route::RouteId, site_rules: &[Sit
     pins.force_persist = conditions(&p.force_persist);
     pins.ignore_persist = conditions(&p.ignore_persist);
     pins
+}
+
+/// The application that the servers of a route run. `route` names one that has no name.
+fn fastcgi_of_route(
+    action: &Action,
+    route: &str,
+    apps: &[FastcgiAppDef],
+    acls: &uniproxy_acl::cond::AclSet,
+    errors: &mut Vec<String>,
+) -> Option<Arc<crate::fastcgi::App>> {
+    let Action::Proxy(p) = action else { return None };
+    let (name, app) = match &p.fastcgi.as_ref()?.source {
+        FastcgiSource::Inline(app) => (route, app),
+        // Checked when the configuration was read.
+        FastcgiSource::Named(name) => (name.as_str(), &apps.iter().find(|a| a.name == *name)?.app),
+    };
+    crate::fastcgi::App::compile(name, app, acls.clone(), errors)
 }
 
 /// The `stick:` rules of a route, against the tables of the configuration.

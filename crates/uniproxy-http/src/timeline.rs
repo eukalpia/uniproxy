@@ -13,6 +13,10 @@ use crate::service::Worker;
 pub(crate) struct Arrival {
     /// The number of the request ([`Worker::number`]).
     pub number: u64,
+    /// It is the first one of its connection.
+    pub first: bool,
+    /// The stream of an HTTP/2 client; for HTTP/1, which request of the connection it is.
+    pub stream: u32,
     /// The connection was accepted, or the request before this one was over.
     pub since: Instant,
     /// The handshakes were over: the same moment for every request but the first.
@@ -48,9 +52,9 @@ impl Stages {
 
 impl Arrival {
     /// The request of `conn` that began at `began`; `last` is when the one before it was over.
-    pub fn new(w: &Worker, conn: &ClientConn, last: Option<Instant>, began: Instant, read: Option<Instant>) -> Arrival {
+    pub fn new(w: &Worker, conn: &ClientConn, stream: u32, last: Option<Instant>, began: Instant, read: Option<Instant>) -> Arrival {
         let (since, ready) = last.map_or((conn.accepted, conn.ready), |t| (t, t));
-        Arrival { number: w.number(), since, ready, began, read }
+        Arrival { number: w.number(), first: last.is_none(), stream, since, ready, began, read }
     }
 
     /// The time since its first byte.
@@ -85,7 +89,7 @@ impl Arrival {
     /// A request that came just now.
     pub fn now() -> Arrival {
         let now = Instant::now();
-        Arrival { number: 0, since: now, ready: now, began: now, read: Some(now) }
+        Arrival { number: 0, first: true, stream: 1, since: now, ready: now, began: now, read: Some(now) }
     }
 }
 
@@ -97,7 +101,7 @@ mod tests {
     fn the_parts_add_up_to_the_total() {
         let since = Instant::now();
         let at = |us: u64| since + Duration::from_micros(us);
-        let came = Arrival { number: 1, since, ready: at(1_900), began: at(3_800), read: Some(at(5_700)) };
+        let came = Arrival { number: 1, first: true, stream: 1, since, ready: at(1_900), began: at(3_800), read: Some(at(5_700)) };
         let stages = Stages { queued: Some(at(7_600)), connected: Some(at(9_500)), answered: Some(at(11_400)) };
         let t = came.timers(&stages, at(13_300));
         let parts = [t.handshake, t.idle, t.header, t.queue, t.connect, t.response, t.data].map(Option::unwrap);
@@ -110,7 +114,7 @@ mod tests {
     fn a_stage_that_was_not_reached_has_no_time() {
         let since = Instant::now();
         let later = since + Duration::from_millis(5);
-        let came = Arrival { number: 1, since, ready: since, began: since, read: None };
+        let came = Arrival { number: 1, first: true, stream: 1, since, ready: since, began: since, read: None };
         let t = came.timers(&Stages::default(), later);
         assert_eq!((t.idle, t.header, t.request(), t.queue, t.connect, t.response, t.data), (Some(0), None, None, None, None, None, None));
         // No connection to the server that was chosen.

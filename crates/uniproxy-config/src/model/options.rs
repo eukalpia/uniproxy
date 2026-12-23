@@ -72,7 +72,8 @@ pub struct SiteOptions {
     pub originalto: bool,
     /// `http-send-name-header <имя>`: заголовок с адресом выбранного сервера.
     pub send_name_header: Option<String>,
-    pub restrict_req_hdr_names: RestrictHdrNames,
+    /// `None`: `delete` for a route to FastCGI, `preserve` for the others, as in HAProxy.
+    pub restrict_req_hdr_names: Option<RestrictHdrNames>,
     /// Какие параметры класть в `Forwarded` для сервера; пусто — заголовка нет.
     pub forwarded: Vec<ForwardedParam>,
 }

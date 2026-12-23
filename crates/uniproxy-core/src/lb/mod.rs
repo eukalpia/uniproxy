@@ -6,10 +6,12 @@
 //! потока свой. Подробности и обоснование — в `docs/learn/07-load-balancing.md`.
 
 mod algo;
+mod counters;
 mod hashed;
 mod history;
 mod keys;
 mod lease;
+mod names;
 mod picker;
 mod place;
 mod pool;
@@ -18,6 +20,7 @@ mod server;
 mod strategy;
 mod track;
 
+pub use names::names;
 pub use algo::{Algo, UnsupportedBalance};
 pub use hashed::{HashMethod, HashOptions};
 pub use history::Past;

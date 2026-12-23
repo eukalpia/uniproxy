@@ -3,6 +3,7 @@
 
 mod announce;
 mod cookie;
+mod counters;
 mod cut;
 mod fuzz_regression_v1_ipv6;
 mod gate;
@@ -10,6 +11,7 @@ mod hashing;
 mod health;
 mod health_agent;
 mod health_checks;
+mod health_comments;
 mod health_protocols;
 mod health_target;
 mod lb;

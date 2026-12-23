@@ -11,13 +11,16 @@ mod plan;
 mod rules;
 mod settle;
 
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 use uniproxy_h1::{BodyKind, Header, Request, Version, connection_tokens};
 use uniproxy_route::SiteId;
 
 use crate::client_conn::ClientConn;
+use crate::exchange::Exchange;
 use crate::head::split_target;
+use crate::place::Place;
 use crate::reply::{self, Halt, OwnReply, ReqParts, Resume, Wait};
 use crate::service::Worker;
 use crate::timeline::Arrival;
@@ -43,6 +46,8 @@ pub(crate) struct Memo {
     came: Arrival,
     /// Userlists already checked for this request: (name, user).
     auth: Vec<(String, Option<String>)>,
+    /// The user whose password was right, whichever rule asked.
+    user: OnceCell<String>,
     /// What the rules keep. Tracking an already tracked counter does nothing.
     txn: Option<Rc<Txn>>,
     /// The body that follows an HTTP/1 head.
@@ -59,7 +64,7 @@ pub(crate) struct Memo {
 
 impl Memo {
     pub(crate) fn new(came: Arrival) -> Memo {
-        Memo { came, auth: Vec::new(), txn: None, follows: None, body: None, client: None, site: None, resume: None }
+        Memo { came, auth: Vec::new(), user: OnceCell::new(), txn: None, follows: None, body: None, client: None, site: None, resume: None }
     }
 
     /// More rounds than any sane rule set needs; past it every check fails.
@@ -129,7 +134,11 @@ struct Deciding<'a> {
 impl Deciding<'_> {
     /// A response of the proxy to this request, after `http-after-response`.
     fn answer(&self, route: Option<usize>, bytes: Vec<u8>, close: bool) -> Halt {
-        Halt::reply(reply::after_response(self.w, self.site.index(), route, &self.parts.ctx(), bytes, close), close)
+        let mut ctx = self.parts.ctx();
+        ctx.place.route = route;
+        let mut ex = Exchange::new(0);
+        ex.answered(&bytes);
+        Halt::reply(reply::after_response(&ctx, &ex, bytes, close), close)
     }
 
     /// The site's error page for `status`; the connection ends.
@@ -144,7 +153,7 @@ pub(crate) fn error(w: &Worker, status: u16) -> Halt {
 }
 
 fn own_error(w: &Worker, status: u16) -> OwnReply {
-    OwnReply { bytes: w.svc.errors.generated(None, status, &[], true), close: true, delay: None }
+    OwnReply { bytes: w.svc.errors.generated(None, status, &[], true), close: true, delay: None, cached: false }
 }
 
 /// Decides one request. Everything borrowed from the request's buffer is owned by the result.
@@ -165,7 +174,7 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
         conn,
         came: memo.came,
         req: *req,
-        counters: w.counters(conn.tls.is_some(), None),
+        place: Place { w, tls: conn.tls.is_some(), site: Some(site.index()), route: None },
         txn: memo.txn.clone(),
     };
     if let (Some(u), Some(txn)) = (&ext.unique_id, &parts.txn) {

@@ -86,7 +86,7 @@ fn rate_limit(d: &Deciding<'_>) -> Result<(), Halt> {
     let svc = &d.w.svc;
     let Some(lim) = &svc.rate_limits[d.site.index()] else { return Ok(()) };
     let key = match &lim.key {
-        RateKey::Ip => Some(StickKey::Ip(d.conn.peer.ip())),
+        RateKey::Ip => d.conn.peer.ip().map(StickKey::Ip),
         RateKey::Header(name) => header(d.parts.req.headers, name.as_bytes()).map(|v| StickKey::Bytes(v.into())),
     };
     let Some(key) = key else { return Ok(()) };

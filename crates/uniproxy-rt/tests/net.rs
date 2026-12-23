@@ -266,7 +266,7 @@ fn shutdown_write_sends_eof_but_keeps_reading() {
             c.local_addr().unwrap()
         });
         let (s, peer) = l.accept().await.unwrap();
-        assert_eq!(s.peer_addr().unwrap(), peer);
+        assert_eq!(s.peer_addr().ok(), peer.inet());
         let (r, _) = s.send_all(Buf::from_vec(b"bye".to_vec())).await;
         r.unwrap();
         s.shutdown_write().unwrap();
@@ -282,7 +282,7 @@ fn shutdown_write_sends_eof_but_keeps_reading() {
             buf.clear();
         }
         assert_eq!(got, b"late");
-        assert_eq!(client.join().unwrap(), peer);
+        assert_eq!(Some(client.join().unwrap()), peer.inet());
     });
 }
 

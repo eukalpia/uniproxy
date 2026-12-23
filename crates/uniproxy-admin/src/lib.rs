@@ -52,6 +52,10 @@ pub struct Admin {
     /// Where the endpoint listens, for `show cli sockets`.
     pub listen: String,
     pub started: Instant,
+    /// `run.node`: the name of this node in `show info` and the statistics.
+    pub node: String,
+    /// `run.description`, shown next to the node.
+    pub description: Option<String>,
 }
 
 impl Admin {

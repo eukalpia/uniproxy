@@ -3,16 +3,17 @@
 use super::server_dns::{self, ServerDns};
 use super::server_more::{self, ServerMore};
 use super::server_tls::{self, ServerTls};
-use super::{wrong_section, Ctx, Proxy};
+use super::{wrong_section, Ctx, Proxy, place};
 use crate::lexer::Word;
 use crate::sections::{Directive, Kind};
 use crate::time;
 use uniproxy_config::model::{Address, ProxyProtocol, Replicas};
-use uniproxy_config::value::parse_address;
 
 /// Параметры сервера. Значения из `default-server` перекрываются параметрами строки `server`.
 #[derive(Debug, Clone, Default)]
 pub struct ServerParams {
+    /// `proto fcgi`: the server speaks FastCGI with the application of its backend.
+    pub fcgi: bool,
     pub check: Option<bool>,
     /// `inter`, миллисекунды.
     pub inter: Option<u64>,
@@ -97,7 +98,7 @@ pub(super) fn server(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
     };
     let mut params = p.default_server.clone();
     server_params(&mut params, &args[2..], line, cx);
-    let addr = resolve_server_addr(&addr_word.text, None, line, cx);
+    let addr = server_addr(&addr_word.text, None, line, cx);
     p.servers.push(Server {
         name: name.text.clone(),
         addr,
@@ -107,53 +108,8 @@ pub(super) fn server(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
     });
 }
 
-pub(super) fn resolve_server_addr(
-    text: &str,
-    port: Option<u16>,
-    line: usize,
-    cx: &mut Ctx<'_>,
-) -> Option<Address> {
-    if let Some(path) = text.strip_prefix("unix@") {
-        if path.starts_with('/') {
-            return Some(Address::Unix(path.into()));
-        }
-        cx.diags
-            .error(line, format!("server: адрес \"{text}\" не поддерживается"));
-        return None;
-    }
-    let has_port = if text.starts_with('[') {
-        text.contains("]:")
-    } else {
-        text.contains(':')
-    };
-    let full = match (has_port, port) {
-        (true, _) => text.to_string(),
-        (false, Some(p)) => format!("{text}:{p}"),
-        (false, None) => {
-            cx.diags.error(
-                line,
-                format!("server: у адреса \"{text}\" нет порта: укажите host:port"),
-            );
-            return None;
-        }
-    };
-    match parse_address(&full) {
-        Ok(Address::Any { .. }) => {
-            cx.diags.error(
-                line,
-                format!("server: \":порт\" не подходит для сервера, нужен хост: \"{text}\""),
-            );
-            None
-        }
-        Ok(addr) => Some(addr),
-        Err(e) => {
-            cx.diags.error(
-                line,
-                format!("server: адрес \"{text}\" не разобран: {}", e.message),
-            );
-            None
-        }
-    }
+pub(super) fn server_addr(text: &str, port: Option<u16>, line: usize, cx: &mut Ctx<'_>) -> Option<Address> {
+    place::of_server(text, port).map_err(|why| cx.diags.error(line, format!("server: адрес \"{text}\": {why}"))).ok()
 }
 
 pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
@@ -223,7 +179,8 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
             "proto" => match next_value(args, &mut i).as_deref() {
                 Some("h2") => params.http2 = Some(true),
                 Some("h1") => params.http2 = Some(false),
-                v => cx.diags.error(line, format!("server: proto {} не переносится: только h1 и h2", v.unwrap_or(""))),
+                Some("fcgi") => params.fcgi = true,
+                v => cx.diags.error(line, format!("server: proto {} не переносится: только h1, h2 и fcgi", v.unwrap_or(""))),
             },
             "alpn" => {
                 let list = next_value(args, &mut i).unwrap_or_default();

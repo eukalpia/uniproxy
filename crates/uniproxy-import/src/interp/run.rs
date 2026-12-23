@@ -1,0 +1,32 @@
+//! `node` and `description` of the global section (configuration.txt 3.x): the name and the text
+//! of this node, shown by `show info` and the statistics. They become `run.node` and
+//! `run.description`.
+
+use super::logging::GlobalOpts;
+use super::Ctx;
+use crate::lexer::Word;
+
+pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) -> bool {
+    match kw {
+        "node" => match args {
+            [n] => match uniproxy_config::value::parse_node_name(&n.text) {
+                Ok(name) => g.node = Some((name, line)),
+                Err(e) => cx.diags.error(line, format!("node: {}", e.message)),
+            },
+            _ => cx.diags.error(line, "node принимает ровно одно имя"),
+        },
+        "description" => {
+            if args.is_empty() {
+                cx.diags.error(line, "description: нужен текст");
+            } else {
+                let text = args.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+                match uniproxy_config::value::parse_description(&text) {
+                    Ok(t) => g.description = Some((t, line)),
+                    Err(e) => cx.diags.error(line, format!("description: {}", e.message)),
+                }
+            }
+        }
+        _ => return false,
+    }
+    true
+}

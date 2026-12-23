@@ -6,8 +6,9 @@
 
 use crate::model::*;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::PathBuf;
 use std::time::Duration;
+
+use uniproxy_addr::{BadUnixAddr, UnixAddr};
 
 /// Ошибка разбора значения: сообщение и необязательная подсказка.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,6 +228,20 @@ pub fn parse_weight(s: &str) -> Result<u16, ValueError> {
     }
 }
 
+/// Размер в байтах (`64k`, `1m`) от `min` до `max` включительно.
+pub fn parse_size_between(s: &str, name: &str, min: u64, max: u64) -> Result<u32, ValueError> {
+    let ByteSize(n) = parse_size(s)?;
+    if (min..=max).contains(&n) {
+        return Ok(n as u32);
+    }
+    Err(ValueError::new(format!("{name} должен быть от {min} до {max} байт: \"{s}\"")))
+}
+
+/// Целое число в диапазоне `min..=max` без ведущих нулей, для ключа `name` в сообщении.
+pub fn parse_count_in(s: &str, name: &str, min: u32, max: u32) -> Result<u32, ValueError> {
+    bounded_count(s, name, min, max)
+}
+
 /// Целое число в диапазоне `min..=max` без ведущих нулей. `name` — ключ для сообщения.
 fn bounded_count(s: &str, name: &str, min: u32, max: u32) -> Result<u32, ValueError> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
@@ -296,6 +311,25 @@ pub fn parse_cpu_map(s: &str) -> Result<CpuMap, ValueError> {
     })
 }
 
+/// Имя узла: до 63 символов из букв, цифр, `-` и `_` (как DNS-метка, configuration.txt `node`).
+pub fn parse_node_name(s: &str) -> Result<String, ValueError> {
+    if s.is_empty() || s.len() > 63 || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Err(ValueError::with_hint(
+            format!("недопустимое имя узла \"{s}\""),
+            "до 63 символов: буквы, цифры, «-» и «_»",
+        ));
+    }
+    Ok(s.to_string())
+}
+
+/// Описание узла: непустой текст до 256 байт без управляющих символов.
+pub fn parse_description(s: &str) -> Result<String, ValueError> {
+    if s.is_empty() || s.len() > 256 || s.chars().any(char::is_control) {
+        return Err(ValueError::new("описание: от 1 до 256 байт без управляющих символов"));
+    }
+    Ok(s.to_string())
+}
+
 /// Максимум соединений listener-а: от 1 до 10 000 000.
 pub fn parse_max_connections(s: &str) -> Result<u32, ValueError> {
     bounded_count(s, "max_connections", 1, 10_000_000)
@@ -306,7 +340,7 @@ pub fn parse_retries(s: &str) -> Result<u32, ValueError> {
     bounded_count(s, "retries", 0, 10)
 }
 
-/// Адрес: `:port`, `host:port`, `[v6]:port`, `unix:/путь`.
+/// Диапазон адресов: `10.0.0.0/8`, `2001:db8::/32`, один адрес.
 pub fn parse_ip_net(s: &str) -> Result<IpNet, ValueError> {
     let bad = |hint: &str| ValueError { message: format!("неверный диапазон адресов \"{s}\""), hint: Some(hint.into()) };
     let (addr, prefix) = s.split_once('/').map_or((s, None), |(a, p)| (a, Some(p)));
@@ -319,16 +353,42 @@ pub fn parse_ip_net(s: &str) -> Result<IpNet, ValueError> {
     IpNet::new(addr, prefix).ok_or_else(|| bad(&format!("префикс от 0 до {width}, и за ним в адресе только нули")))
 }
 
+/// Имя или номер пользователя или группы.
+pub fn parse_account(s: &str) -> Result<String, ValueError> {
+    let fits = !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+    match fits {
+        true => Ok(s.to_string()),
+        false => Err(ValueError::new(format!("неверное имя: \"{s}\""))),
+    }
+}
+
+/// Права на файл в восьмеричном виде, как у `chmod`: `660`, `0600`.
+pub fn parse_mode(s: &str) -> Result<u32, ValueError> {
+    let digits = s.strip_prefix('0').filter(|rest| rest.len() == 3).unwrap_or(s);
+    match u32::from_str_radix(digits, 8) {
+        Ok(mode) if digits.len() == 3 && !digits.starts_with('+') => Ok(mode),
+        _ => Err(ValueError::with_hint(
+            format!("mode: ожидались права на файл, три восьмеричные цифры: \"{s}\""),
+            "например 660 — владельцу и группе, 666 — всем",
+        )),
+    }
+}
+
+fn bad_unix(e: BadUnixAddr, s: &str) -> String {
+    match e {
+        BadUnixAddr::Empty => format!("у unix-сокета нет имени: \"{s}\""),
+        BadUnixAddr::Relative => format!("unix-сокет должен задавать абсолютный путь: \"{s}\""),
+        BadUnixAddr::TooLong => format!("имя unix-сокета не длиннее {} байт: \"{s}\"", uniproxy_addr::MOST),
+        BadUnixAddr::Character(c) => format!("в имени unix-сокета не может быть {c:?}: \"{s}\""),
+    }
+}
+
+/// Адрес: `:port`, `host:port`, `[v6]:port`, `unix:/путь`, `abns:имя`, `abnsz:имя`.
 pub fn parse_address(s: &str) -> Result<Address, ValueError> {
     let format_error = || ValueError::with_hint(format!("неверный адрес \"{s}\""), ADDRESS_HINT);
 
-    if let Some(path) = s.strip_prefix("unix:") {
-        if !path.starts_with('/') {
-            return Err(ValueError::new(format!(
-                "unix-сокет должен задавать абсолютный путь: \"{s}\""
-            )));
-        }
-        return Ok(Address::Unix(PathBuf::from(path)));
+    if let Some(unix) = UnixAddr::parse(s) {
+        return unix.map(Address::Unix).map_err(|e| ValueError::new(bad_unix(e, s)));
     }
 
     if let Some(rest) = s.strip_prefix('[') {

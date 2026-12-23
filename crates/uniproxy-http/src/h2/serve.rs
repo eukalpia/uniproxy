@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
-use uniproxy_h2conn::{Connection, ErrorCode, HeaderField, Settings};
+use uniproxy_h2conn::{Connection, ErrorCode, HeaderField};
 use uniproxy_rt::{self as rt, AsyncStream, JoinHandle};
 
 use super::link::{End, Inbox, Link, Side};
@@ -54,8 +54,9 @@ impl Side for Serving {
 pub(crate) async fn serve_h2<C: AsyncStream + 'static>(client: C, first: Buf, conn: ClientConn, w: Rc<Worker>) {
     let _counted = Counted::open(&w, &conn);
     let (epoch, write_timeout) = (w.svc.epoch, w.svc.opts.write_timeout);
+    let settings = w.svc.opts.h2.clone();
     let side = Serving { w, conn: Rc::new(conn), last_server: Cell::new(None), last_request: Cell::new(None) };
-    let link = Link::new(Connection::server(Settings::default()), side, epoch);
+    let link = Link::new(Connection::server(settings), side, epoch);
     let ticker = rt::spawn(tick(link.clone()));
     link.run(Rc::new(client), first, write_timeout).await;
     ticker.abort();

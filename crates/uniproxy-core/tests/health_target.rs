@@ -72,7 +72,7 @@ fn answer_forever(l: StdListener) {
 }
 
 fn pool_of(addr: SocketAddr, send_proxy: SendProxy) -> Arc<Pool> {
-    let spec = ServerSpec { send_proxy, ..ServerSpec::new(Addrs { name: "app".into(), list: vec![addr] }) };
+    let spec = ServerSpec { send_proxy, ..ServerSpec::new(Addrs::named("app", vec![addr])) };
     Pool::with_limits(vec![spec], Algo::RoundRobin)
 }
 
@@ -218,7 +218,7 @@ fn each_server_is_checked_in_its_own_way() {
         for b in &l.backends {
             let Address::Ip(addr) = b.addr else { panic!("{b:?}") };
             checks.add(b, 1, &mut TlsBuilder::new(None)).unwrap();
-            specs.push(ServerSpec::of(b, Addrs { name: addr.to_string(), list: vec![addr] }, None));
+            specs.push(ServerSpec::of(b, Addrs::named(addr.to_string(), vec![addr]), None));
         }
         let pool = Pool::with_limits(specs, Algo::RoundRobin);
         rt::spawn(run_checks(pool.clone(), checks.done()));

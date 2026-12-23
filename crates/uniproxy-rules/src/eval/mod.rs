@@ -106,7 +106,10 @@ impl RuleSet {
             }
             match flow {
                 Flow::Next => {}
-                Flow::Stop(verdict) => return verdict,
+                Flow::Stop(verdict) => {
+                    edits.ended_by(&rule.pos);
+                    return verdict;
+                }
             }
         }
         Verdict::Continue

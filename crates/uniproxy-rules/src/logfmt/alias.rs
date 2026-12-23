@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 
+use uniproxy_addr::Addr;
 use crate::uri;
 
 use super::emit::{Sink, Value};
@@ -242,10 +243,18 @@ fn hex_count(v: Option<u64>, width: usize) -> Value<'static> {
     }
 }
 
-/// A port: decimal, or four hex digits with `X`.
-fn port(addr: Option<std::net::SocketAddr>) -> Value<'static> {
+/// An IP address, or `unix`.
+fn host(addr: Option<Addr>) -> Value<'static> {
+    match addr {
+        Some(Addr::Unix(_)) => Value::Raw(b"unix"),
+        addr => Value::Ip(addr.and_then(Addr::ip)),
+    }
+}
+
+/// A port: decimal, or four hex digits with `X`. A unix socket has 0.
+fn port(addr: Option<Addr>) -> Value<'static> {
     Value::Num {
-        value: addr.map(|a| i64::from(a.port())),
+        value: addr.map(|a| i64::from(a.port().unwrap_or(0))),
         timer: false,
         plus: false,
         pad: 0,
@@ -279,13 +288,13 @@ pub(crate) fn write(s: &mut Sink<'_>, info: &dyn LogInfo, alias: Alias) {
     let mut buf = [0u8; DATE_LEN];
     match alias {
         // ---- connection addresses
-        ClientIp => s.emit(Value::Ip(info.client_addr().map(|a| a.ip()))),
+        ClientIp => s.emit(host(info.client_addr())),
         ClientPort => s.emit(port(info.client_addr())),
-        FrontendIp => s.emit(Value::Ip(info.frontend_addr().map(|a| a.ip()))),
+        FrontendIp => s.emit(host(info.frontend_addr())),
         FrontendPort => s.emit(port(info.frontend_addr())),
-        BackendIp => s.emit(Value::Ip(info.backend_addr().map(|a| a.ip()))),
+        BackendIp => s.emit(host(info.backend_addr())),
         BackendPort => s.emit(port(info.backend_addr())),
-        ServerIp => s.emit(Value::Ip(info.server_addr().map(|a| a.ip()))),
+        ServerIp => s.emit(host(info.server_addr())),
         ServerPort => s.emit(port(info.server_addr())),
 
         // ---- dates
@@ -364,23 +373,16 @@ pub(crate) fn write(s: &mut Sink<'_>, info: &dyn LogInfo, alias: Alias) {
             }),
             None => s.emit(Value::Missing),
         },
-        Frontend => single(s, info.frontend_name()),
-        Backend => single(s, info.backend_name()),
-        Server => single(s, info.server_name()),
-        Hostname => single(s, info.hostname()),
+        Frontend => named(s, info.frontend_name()),
+        Backend => named(s, info.backend_name()),
+        Server => named(s, info.server_name()),
+        Hostname => named(s, info.hostname()),
         UniqueId => single(s, info.unique_id()),
         SslCipher => single(s, info.ssl_cipher()),
         SslVersion => single(s, info.ssl_version()),
         FrontendXprt => match info.frontend_name() {
-            Some(name) if info.frontend_ssl() => s.emit(Value::Text {
-                parts: &[name, TILDE],
-                hdr: false,
-            }),
-            Some(name) => s.emit(Value::Text {
-                parts: &[name],
-                hdr: false,
-            }),
-            None => s.emit(Value::Missing),
+            Some(name) if info.frontend_ssl() => s.emit(Value::Name(&[name, TILDE])),
+            name => named(s, name),
         },
         ReqCookie => single(s, info.request_cookie()),
         RespCookie => single(s, info.response_cookie()),
@@ -477,6 +479,13 @@ pub(crate) fn write(s: &mut Sink<'_>, info: &dyn LogInfo, alias: Alias) {
             |i| info.response_capture(i),
             true,
         ),
+    }
+}
+
+fn named(s: &mut Sink<'_>, name: Option<&[u8]>) {
+    match name {
+        Some(name) => s.emit(Value::Name(&[name])),
+        None => s.emit(Value::Missing),
     }
 }
 

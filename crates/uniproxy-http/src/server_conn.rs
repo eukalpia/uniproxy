@@ -1,56 +1,135 @@
 //! A connection to a server for one request, whatever protocol is underneath.
 
+use std::cell::Cell;
 use std::io;
 
 use uniproxy_buf::Buf;
 use uniproxy_core::upstream::Upstream;
 use uniproxy_rt::AsyncStream;
 
-use crate::h2::Call;
+use crate::{fastcgi, h2};
 
 /// What an exchange talks HTTP/1 to.
-pub(crate) enum ServerConn {
+pub(crate) struct ServerConn {
+    wire: Wire,
+    /// Bytes to the server and from it, that nobody has [taken](Self::take_moved) yet.
+    moved: Cell<(u64, u64)>,
+}
+
+enum Wire {
     /// A connection of its own.
     Http1(Upstream),
     /// A stream of a shared HTTP/2 connection.
-    Http2(Box<Call>),
+    Http2(Box<h2::Call>),
+    /// A connection of its own to a FastCGI application.
+    Fastcgi(Box<fastcgi::Call>),
+}
+
+/// The server has not looked at the request: it can be sent again, whatever it is.
+#[derive(Debug)]
+pub(crate) struct Refusal;
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the server did not take the request")
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// Whether `e` says that the server has not looked at the request.
+pub(crate) fn is_refusal(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|e| e.is::<Refusal>())
 }
 
 impl ServerConn {
+    pub fn http1(conn: Upstream) -> ServerConn {
+        ServerConn { wire: Wire::Http1(conn), moved: Cell::default() }
+    }
+
+    pub fn http2(call: Box<h2::Call>) -> ServerConn {
+        ServerConn { wire: Wire::Http2(call), moved: Cell::default() }
+    }
+
+    pub fn fastcgi(call: fastcgi::Call) -> ServerConn {
+        ServerConn { wire: Wire::Fastcgi(Box::new(call)), moved: Cell::default() }
+    }
+
+    pub fn is_http2(&self) -> bool {
+        matches!(self.wire, Wire::Http2(_))
+    }
+
+    /// How many streams the connection may have, if it is HTTP/2.
+    pub fn http2_streams(&self) -> Option<u32> {
+        match &self.wire {
+            Wire::Http2(call) => Some(call.streams_limit()),
+            Wire::Http1(_) | Wire::Fastcgi(_) => None,
+        }
+    }
+
+    /// The connection for another request, unless it is a shared one or cannot take any.
+    pub fn into_idle(self) -> Option<Upstream> {
+        match self.wire {
+            Wire::Http1(conn) => Some(conn),
+            Wire::Http2(_) => None,
+            Wire::Fastcgi(call) => call.into_idle(),
+        }
+    }
+
+    /// The bytes to the server and from it since the last time, as HTTP/1 has them.
+    pub fn take_moved(&self) -> (u64, u64) {
+        self.moved.take()
+    }
+
     /// The connection underneath, for what rules and logs say about it.
     pub fn transport(&self) -> &Upstream {
-        match self {
-            ServerConn::Http1(u) => u,
-            ServerConn::Http2(c) => c.transport(),
+        match &self.wire {
+            Wire::Http1(u) => u,
+            Wire::Http2(c) => c.transport(),
+            Wire::Fastcgi(c) => c.transport(),
         }
     }
 
     /// Whether the server gets the trailers of a request. HTTP/1 servers do not: too many of
-    /// them merge trailers into the head.
+    /// them merge trailers into the head. FastCGI has none.
     pub fn takes_trailers(&self) -> bool {
-        matches!(self, ServerConn::Http2(_))
+        self.is_http2()
     }
 }
 
 impl AsyncStream for ServerConn {
     async fn recv(&self, buf: Buf) -> (io::Result<usize>, Buf) {
-        match self {
-            ServerConn::Http1(u) => u.recv(buf).await,
-            ServerConn::Http2(c) => c.recv(buf).await,
+        let (got, buf) = match &self.wire {
+            Wire::Http1(u) => u.recv(buf).await,
+            Wire::Http2(c) => c.recv(buf).await,
+            Wire::Fastcgi(c) => c.recv(buf).await,
+        };
+        if let Ok(n) = got {
+            let (up, down) = self.moved.get();
+            self.moved.set((up, down + n as u64));
         }
+        (got, buf)
     }
 
     async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf) {
-        match self {
-            ServerConn::Http1(u) => u.send_all(buf).await,
-            ServerConn::Http2(c) => c.send_all(buf).await,
+        let n = buf.len() as u64;
+        let (done, buf) = match &self.wire {
+            Wire::Http1(u) => u.send_all(buf).await,
+            Wire::Http2(c) => c.send_all(buf).await,
+            Wire::Fastcgi(c) => c.send_all(buf).await,
+        };
+        if done.is_ok() {
+            let (up, down) = self.moved.get();
+            self.moved.set((up + n, down));
         }
+        (done, buf)
     }
 
     async fn shutdown_write(&self) -> io::Result<()> {
-        match self {
-            ServerConn::Http1(u) => u.shutdown_write().await,
-            ServerConn::Http2(c) => c.shutdown_write().await,
+        match &self.wire {
+            Wire::Http1(u) => u.shutdown_write().await,
+            Wire::Http2(c) => c.shutdown_write().await,
+            Wire::Fastcgi(c) => c.shutdown_write().await,
         }
     }
 }

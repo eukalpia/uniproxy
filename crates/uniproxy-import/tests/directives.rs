@@ -689,7 +689,7 @@ fn daemon_is_warning_only() {
 }
 
 #[test]
-fn env_variable_in_quotes_is_kept_and_warned() {
+fn undefined_env_variable_in_quotes_is_empty_and_warned() {
     let src = format!(
         "global\n    pidfile \"${{RUN_DIR}}/x.pid\"\n{}",
         http_site("", "")

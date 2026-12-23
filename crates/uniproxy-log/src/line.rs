@@ -6,8 +6,10 @@
 //! helpers use when no ring is involved.
 
 use std::fmt;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use uniproxy_addr::Addr;
 
 use crate::ring::RingCursor;
 
@@ -125,8 +127,9 @@ impl<'a> LineBuf<'a> {
         let _ = fmt::write(self, format_args!("{ip}"));
     }
 
-    /// Appends `ip:port`, using `[ip]:port` for IPv6 (no allocation).
-    pub fn push_addr(&mut self, addr: SocketAddr) {
+    /// Appends `ip:port`, using `[ip]:port` for IPv6, or `unix:/path` (no allocation). There is
+    /// nothing to escape in any of them.
+    pub fn push_addr(&mut self, addr: Addr) {
         let _ = fmt::write(self, format_args!("{addr}"));
     }
 

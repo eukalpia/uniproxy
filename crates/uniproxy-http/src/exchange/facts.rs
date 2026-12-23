@@ -1,0 +1,42 @@
+//! What rules and logs can ask of an exchange: how far it has got, and how.
+
+use uniproxy_acl::fact::{Fact, Of, Stage};
+use uniproxy_acl::sample::Sample;
+
+use super::Exchange;
+use crate::place::in_ms;
+
+impl Exchange {
+    pub(crate) fn fact(&self, which: Fact) -> Option<Sample<'static>> {
+        let text = |s: &'static str| Sample::Str(s.as_bytes().into());
+        let bytes = |n: u64| Sample::Int(i64::try_from(n).unwrap_or(i64::MAX));
+        Some(match which {
+            Fact::Status => Sample::Int(i64::from(Some(self.status).filter(|&s| s != 0)?)),
+            Fact::ServerStatus => Sample::Int(i64::from(self.answer.as_ref()?.status)),
+            Fact::ServerVersion => text(self.answer.as_ref()?.version),
+            Fact::Compression => text(self.coding?),
+            Fact::Retries => Sample::Int(i64::from(self.retries)),
+            Fact::Redispatched => Sample::Bool(self.redispatched),
+            Fact::End => text(self.term),
+            Fact::QueuedForBackend => bytes(self.ahead.pool as u64),
+            Fact::QueuedForServer => bytes(self.ahead.server as u64),
+            Fact::FromClient => bytes(self.bytes_in),
+            Fact::ToClient => bytes(self.bytes_out),
+            Fact::ToServer => bytes(self.to_server),
+            Fact::FromServer => bytes(self.from_server),
+            Fact::CacheHit => Sample::Bool(self.cached),
+            Fact::MaxRetries(Of::Request) => Sample::Int(i64::from(self.times?.retries)),
+            Fact::Timeout(stage, Of::Request) => {
+                let times = self.times?;
+                in_ms(match stage {
+                    Stage::Connect => times.connect,
+                    Stage::Queue => times.queue,
+                    Stage::Server => times.request,
+                    Stage::Tunnel => times.tunnel,
+                    Stage::Tarpit => return None,
+                })
+            }
+            _ => return None,
+        })
+    }
+}

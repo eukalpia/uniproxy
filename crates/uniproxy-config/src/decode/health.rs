@@ -1,12 +1,13 @@
 //! Проверки здоровья бэкендов: блок `health`, каналы и тайминги.
 
-use crate::error::Diags;
+use crate::error::{Diags, Pos};
 use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 use crate::value;
 
 use super::check_rules::{decode_agent, decode_expect, decode_tcp_steps};
-use super::util::{block, bool_value, fields, get, null_error, parse_count, plain, plain_typed, text, typed};
+use super::track::NAME_HINT;
+use super::util::{block, bool_value, fields, get, null_error, parse_count, plain, plain_typed, text, typed, valid_ident};
 
 const KEYS: &[&str] = &[
     "path",
@@ -50,7 +51,7 @@ pub(super) fn default_tcp_health() -> HealthCheck {
 
 /// Проверка здоровья. `off` выключает, блок задаёт поля. `tcp`: у TCP-listener вид по умолчанию —
 /// соединение.
-pub(super) fn decode_health(d: &mut Diags, node: &Node, tcp: bool) -> Option<HealthCheck> {
+pub(super) fn decode_health(d: &mut Diags, node: &Node, tcp: bool, named: &[Named]) -> Option<HealthCheck> {
     let mut hc = if tcp {
         default_tcp_health()
     } else {
@@ -61,14 +62,7 @@ pub(super) fn decode_health(d: &mut Diags, node: &Node, tcp: bool) -> Option<Hea
             hc.enabled = false;
             Some(hc)
         }
-        Kind::Scalar { text, .. } => {
-            d.err(
-                node.pos,
-                format!("недопустимое значение \"{text}\""),
-                Some("допустимо: off или блок с полями path, every, timeout, rise, fall".into()),
-            );
-            None
-        }
+        Kind::Scalar { text, .. } => lookup(d, named, text, node.pos).map(|n| n.check.clone()),
         Kind::Map(_) => {
             let entries = fields(d, node, KEYS)?;
             if let Some(e) = get(entries, "path") {
@@ -196,9 +190,63 @@ fn decode_health_extra(d: &mut Diags, entries: &[Entry], hc: &mut HealthCheck, t
     }
 }
 
+/// A check of the section `checks`: `health` of a route or a TCP listener and `check` of a server
+/// can name it.
+pub(super) struct Named {
+    name: String,
+    check: HealthCheck,
+    /// It says itself what kind of check it is ([`names_a_kind`]).
+    of_a_kind: bool,
+}
+
+/// The check called `name`; without one an error at `pos`.
+fn lookup<'a>(d: &mut Diags, named: &'a [Named], name: &str, pos: Pos) -> Option<&'a Named> {
+    let found = named.iter().find(|n| n.name == name);
+    if found.is_none() {
+        d.err(pos, format!("проверки \"{name}\" нет в разделе checks"), Some("допустимо: off, имя из раздела checks или блок".into()));
+    }
+    found
+}
+
+/// The section `checks`. A check that does not say its kind is an HTTP check.
+pub(super) fn decode_named_checks(d: &mut Diags, node: &Node) -> Vec<Named> {
+    let mut named = Vec::new();
+    // The YAML reader has refused a repeated key already.
+    for e in block(d, node).unwrap_or_default() {
+        if e.key == "off" || !valid_ident(&e.key) {
+            d.err(e.key_pos, format!("неверное имя проверки: \"{}\"", e.key), Some(format!("{NAME_HINT}; off — это «не проверять»")));
+            continue;
+        }
+        if let Some(check) = decode_health(d, &e.value, false, &[]) {
+            named.push(Named { name: e.key.clone(), check, of_a_kind: names_a_kind(&e.value, &[]) });
+        }
+    }
+    named
+}
+
+/// `check: NAME` of a server that speaks HTTP/2 or does not.
+pub(super) fn named_for_server(d: &mut Diags, named: &[Named], name: &str, pos: Pos, http2: bool) -> Option<HealthCheck> {
+    let of = lookup(d, named, name, pos)?;
+    Some(if http2 && !of.of_a_kind { by_connection(of.check.clone()) } else { of.check.clone() })
+}
+
+/// Servers that speak HTTP/2 are checked with a connection, unless the configuration names a kind
+/// of check itself: the usual `GET /` is HTTP/1.1, which they need not know.
+pub(super) fn by_connection(mut check: HealthCheck) -> HealthCheck {
+    if check.kind == CheckKind::Http {
+        check.kind = CheckKind::Tcp;
+        check.path = None;
+    }
+    check
+}
+
 /// Whether `health` says what kind of check it is.
-pub(super) fn names_a_kind(entries: &[Entry]) -> bool {
-    ["type", "tcp"].iter().chain(HTTP_KEYS).any(|k| get(entries, k).is_some())
+pub(super) fn names_a_kind(health: &Node, named: &[Named]) -> bool {
+    match &health.kind {
+        Kind::Map(entries) => ["type", "tcp"].iter().chain(HTTP_KEYS).any(|k| get(entries, k).is_some()),
+        Kind::Scalar { text, .. } => named.iter().any(|n| n.name == *text && n.of_a_kind),
+        _ => false,
+    }
 }
 
 /// The kind of check, by `type` or by the keys that only one kind has. Such a key in a check of

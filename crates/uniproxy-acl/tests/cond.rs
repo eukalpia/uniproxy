@@ -337,8 +337,6 @@ fn predefined_acls_needing_missing_fetches_report_it() {
     let s = set();
     let e = err_of(&s, "RDP_COOKIE");
     assert!(e.message.contains("req.rdp_cookie_cnt"), "{e}");
-    let e = err_of(&s, "WAIT_END");
-    assert!(e.message.contains("wait_end"), "{e}");
 }
 
 #[test]

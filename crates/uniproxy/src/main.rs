@@ -15,6 +15,7 @@ use uniproxy_rt::Runtime;
 mod certs;
 mod cli;
 mod lifecycle;
+mod open_files;
 mod servers;
 mod services;
 mod sockopts;
@@ -26,7 +27,6 @@ use uniproxy_rt::note;
 
 fn main() -> ExitCode {
     let started = std::time::Instant::now();
-    uniproxy_acl::fetch::set_process(uniproxy_acl::fetch::Process { started, stopping: uniproxy_rt::shutdown_requested });
     let args = match cli::parse(std::env::args().skip(1), |p| p.is_file()) {
         Ok(Command::Run(args)) => args,
         Ok(Command::Help) => {
@@ -52,7 +52,7 @@ fn main() -> ExitCode {
         if worker {
             lifecycle::watch_master();
         }
-        serve(&args, worker)
+        serve(&args, worker, started)
     };
     lifecycle::remove_pidfile();
     let code = match done {
@@ -87,9 +87,14 @@ fn say(text: &str) {
 }
 
 /// Serves until a signal ends the process.
-fn serve(args: &Args, worker: bool) -> Result<(), String> {
-    let config = args.source.load()?;
+fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), String> {
+    let mut config = args.source.load()?;
+    let h2 = config.limits.http2.enabled;
+    uniproxy_acl::fetch::set_process(uniproxy_acl::fetch::Process { started, stopping: uniproxy_rt::shutdown_requested, h2 });
     let _ = lifecycle::HARD_STOP.set(config.run.hard_stop_after);
+    config.limits.max_connections = open_files::connections(&config.run, config.limits.max_connections)?;
+    let [client, server] = sockopts::buffers(&config);
+    uniproxy_io::sockbuf::set(client, server);
     // Without a master this process writes the pid file; a worker never does.
     if !worker && let Some(p) = &config.run.pidfile {
         lifecycle::write_pidfile(p)?;

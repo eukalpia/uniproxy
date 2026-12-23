@@ -65,6 +65,9 @@ pub struct HealthCheck {
 pub struct ServerCheck {
     /// `check: off`: сервер не проверяется и считается живым (у HAProxy — `server` без `check`).
     pub off: bool,
+    /// `check: имя`: проверка из раздела `checks`, которой проверяется этот сервер вместо проверки
+    /// маршрута (у HAProxy — `healthcheck NAME` в строке `server`). Поля ниже её уточняют.
+    pub base: Option<Box<HealthCheck>>,
     pub port: Option<u16>,
     pub addr: Option<std::net::IpAddr>,
     pub tls: Option<bool>,
@@ -218,6 +221,8 @@ pub fn user_problem(kind: &CheckKind, user: &str) -> Option<&'static str> {
 pub struct HttpRule {
     pub negate: bool,
     pub test: HttpTest,
+    /// `comment <msg>`: добавляется к причине, если правило не выполнилось (HAProxy `comment`).
+    pub comment: Option<String>,
 }
 
 /// Что проверяется в ответе HTTP-проверки.
@@ -240,8 +245,9 @@ pub enum HttpTest {
 pub enum TcpStep {
     /// `send`: байты (строка, экранирование `\r\n` уже раскрыто) или hex через `send_binary`.
     Send(Vec<u8>),
-    /// `expect`: ждать ответ, который совпадает с правилом (в пределах одного шага).
-    Expect(TcpExpect),
+    /// `expect`: ждать ответ, который совпадает с правилом (в пределах одного шага). `comment`
+    /// добавляется к причине, если правило не выполнилось.
+    Expect(TcpExpect, Option<String>),
 }
 
 /// Что ждать в ответе шага `expect`.

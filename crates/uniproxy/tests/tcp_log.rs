@@ -78,6 +78,13 @@ fn the_format_of_the_sites_is_not_that_of_the_listeners() {
     assert_eq!(seen, ["127.0.0.1 5 6 --"]);
 }
 
+#[test]
+fn a_line_has_what_the_proxy_knows_of_the_connection() {
+    let format = "%[be_name] %[srv_name] %[nbsrv] %[req.bytes_in] %[res.bytes_out] %[txn.sess_term_state] %[txn.conn_retries]";
+    let (seen, port, to) = lines("tcp-log-facts", &format!("access: stdout, tcp_format: \"{format}\""), "", &["hello"], 1);
+    assert_eq!(seen, [format!("tcp:127.0.0.1:{port} {to} 1 5 6 -- 0")]);
+}
+
 /// Its stages make up the time of a connection: here the PROXY header is late, and the only
 /// place at the server is taken by the client before.
 #[test]

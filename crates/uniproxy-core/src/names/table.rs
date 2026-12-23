@@ -95,7 +95,7 @@ impl Table {
         drop(self.answered.wait_timeout_while(self.state(), limit, waiting));
     }
 
-    /// The addresses of the server that is called `name`.
+    /// The addresses of the server that the configuration has at `name`.
     pub fn addresses(&self, name: &str) -> Vec<SocketAddr> {
         let Some(&(i, k)) = self.index.get(name) else { return Vec::new() };
         self.state()[i].slots[k].known.addrs.clone()
@@ -108,7 +108,7 @@ impl Table {
 
     /// `server` gets the news about its name from now on. Returns the target.
     pub fn attach(&self, server: &Arc<Server>) -> Option<usize> {
-        let &(i, k) = self.index.get(server.name())?;
+        let &(i, k) = self.index.get(server.host())?;
         let mut state = self.state();
         let slot = &mut state[i].slots[k];
         tell(server, &slot.known, true);

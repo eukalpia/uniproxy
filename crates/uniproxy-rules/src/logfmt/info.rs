@@ -5,10 +5,10 @@
 //! `-1`, as HAProxy does (configuration.txt 8.2.6 and log.c).
 
 use std::borrow::Cow;
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use uniproxy_acl::ctx::{Ctx, Timers};
+use uniproxy_addr::Addr;
 
 /// A Unix time with its millisecond part (`0..=999`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,19 +165,19 @@ pub trait LogInfo {
     // ---- addresses
 
     /// `ci`, `cp`: client address.
-    fn client_addr(&self) -> Option<SocketAddr> {
+    fn client_addr(&self) -> Option<Addr> {
         None
     }
     /// `fi`, `fp`: address the frontend accepted the connection on.
-    fn frontend_addr(&self) -> Option<SocketAddr> {
+    fn frontend_addr(&self) -> Option<Addr> {
         None
     }
     /// `bi`, `bp`: source address of the connection to the server.
-    fn backend_addr(&self) -> Option<SocketAddr> {
+    fn backend_addr(&self) -> Option<Addr> {
         None
     }
     /// `si`, `sp`: address of the server.
-    fn server_addr(&self) -> Option<SocketAddr> {
+    fn server_addr(&self) -> Option<Addr> {
         None
     }
 
@@ -272,11 +272,11 @@ pub trait LogInfo {
 pub struct RuleInfo<'a>(pub &'a dyn Ctx);
 
 impl LogInfo for RuleInfo<'_> {
-    fn client_addr(&self) -> Option<SocketAddr> {
-        self.0.src()
+    fn client_addr(&self) -> Option<Addr> {
+        self.0.src().map(Addr::Ip)
     }
-    fn frontend_addr(&self) -> Option<SocketAddr> {
-        self.0.dst()
+    fn frontend_addr(&self) -> Option<Addr> {
+        self.0.dst().map(Addr::Ip)
     }
     fn method(&self) -> Option<&[u8]> {
         self.0.method()

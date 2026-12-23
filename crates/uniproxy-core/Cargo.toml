@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+uniproxy-addr = { workspace = true }
 uniproxy-buf = { workspace = true }
 uniproxy-rt = { workspace = true }
 uniproxy-config = { path = "../uniproxy-config" }

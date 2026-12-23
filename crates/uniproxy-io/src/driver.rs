@@ -21,10 +21,12 @@ use std::net::SocketAddr;
 use std::os::fd::{AsRawFd, RawFd};
 use std::time::Duration;
 
+use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 
 use crate::sock::{self, Sock};
 use crate::sys::{self, cvt, cvt_size};
+use crate::unix;
 
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 use crate::kqueue::Poller;
@@ -51,11 +53,14 @@ pub struct Completion {
 /// rest would wait. (HAProxy has `tune.maxaccept` for the same.)
 pub const ACCEPT_BATCH: usize = 32;
 
+/// A connection, and the address of the client: `None` if it came through a unix socket.
+pub type Accepted = (Sock, Option<SocketAddr>);
+
 /// Result of an operation. Buffers always come back to the caller.
 #[derive(Debug)]
 pub enum Op {
     /// At least one connection, at most [`ACCEPT_BATCH`].
-    Accept(io::Result<Vec<(Sock, SocketAddr)>>),
+    Accept(io::Result<Vec<Accepted>>),
     /// Bytes appended to the buffer's data (`commit` already done). `Ok(0)` is EOF.
     Recv(io::Result<usize>, Buf),
     /// Bytes written from `buf.as_slice()`. The driver does not `advance` the buffer.
@@ -168,11 +173,15 @@ impl Driver {
         r.transpose()
     }
 
-    /// Connects `s` (from [`sock::tcp_for`]) to `addr`.
-    pub fn connect(&mut self, s: &Sock, addr: SocketAddr, token: Token) {
+    /// Connects `s` (from [`sock::stream_for`]) to `addr`.
+    pub fn connect(&mut self, s: &Sock, addr: Addr, token: Token) {
+        let addr = match addr {
+            Addr::Ip(a) => a,
+            Addr::Unix(a) => return self.ready.push(Completion { token, op: Op::Connect(unix::connect(s, a)) }),
+        };
         let fd = s.as_raw_fd();
         self.registered(fd);
-        let (storage, len) = sys::sockaddr_from(&addr);
+        let (storage, len) = sys::inet_from(&addr);
         // SAFETY: `storage` holds a valid sockaddr of `len` bytes.
         let r = cvt(unsafe { libc::connect(fd, &storage as *const _ as *const libc::sockaddr, len) });
         match r {
@@ -459,7 +468,7 @@ fn is_transient_accept(e: &io::Error) -> bool {
 
 /// `Ok(None)`: a connection was accepted but could not be configured (usually already
 /// reset by the peer); it has been closed and the caller should try again.
-fn accept_one(fd: RawFd) -> io::Result<Option<(Sock, SocketAddr)>> {
+fn accept_one(fd: RawFd) -> io::Result<Option<Accepted>> {
     let mut storage = sys::zeroed_storage();
     let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
     let addr_ptr = &mut storage as *mut _ as *mut libc::sockaddr;
@@ -477,11 +486,14 @@ fn accept_one(fd: RawFd) -> io::Result<Option<(Sock, SocketAddr)>> {
     if sys::set_nonblock_cloexec(nfd).is_err() {
         return Ok(None);
     }
+    if libc::c_int::from(storage.ss_family) == libc::AF_UNIX {
+        return Ok(sock::prepare(nfd).is_ok().then_some((s, None)));
+    }
     if sock::prepare_stream(nfd).is_err() {
         return Ok(None);
     }
     match sys::sockaddr_to(&storage) {
-        Ok(peer) => Ok(Some((s, peer))),
+        Ok(peer) => Ok(Some((s, Some(peer)))),
         Err(_) => Ok(None),
     }
 }

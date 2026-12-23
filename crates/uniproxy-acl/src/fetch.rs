@@ -46,6 +46,7 @@ mod args;
 mod buffer;
 mod cert;
 mod conn;
+mod facts;
 mod hash;
 mod http;
 mod http_bearer;
@@ -61,7 +62,7 @@ mod timer;
 
 pub use args::{ArgError, check_args};
 pub use process::{Process, set_process};
-pub(crate) use args::tables_in;
+pub(crate) use args::check_names;
 pub use not_impl::NOT_IMPLEMENTED;
 
 use crate::ctx::Ctx;
@@ -111,7 +112,7 @@ pub struct FetchDef {
 }
 
 impl FetchDef {
-    /// Whether it is about the server or the connection to it.
+    /// Whether it is about the server or the connection to it, when no argument names another one.
     pub fn of_server(&self) -> bool {
         const SERVER: &[&str] = &["srv_id", "srv_name", "srv_is_up", "srv_iweight", "srv_weight"];
         SERVER.contains(&self.name) || ["bc_", "bc.", "ssl_bc"].iter().any(|p| self.name.starts_with(p))
@@ -121,10 +122,11 @@ impl FetchDef {
     /// is one.
     pub fn of_response(&self) -> bool {
         let n = self.name;
-        if self.of_server() || n == "req.timer.queue" {
+        const LATER: &[&str] = &["req.timer.queue", "req.bytes_out", "txn.status", "server_status", "txn.conn_retries", "txn.redispatched"];
+        if self.of_server() || LATER.contains(&n) {
             return true;
         }
-        matches!(n, "status" | "set-cookie" | "rep_ssl_hello_type") || ["res.", "capture.res.", "shdr", "scook"].iter().any(|p| n.starts_with(p))
+        matches!(n, "status" | "set-cookie" | "rep_ssl_hello_type" | "resp_ver") || ["res.", "capture.res.", "shdr", "scook"].iter().any(|p| n.starts_with(p))
     }
 }
 
@@ -136,7 +138,8 @@ impl FetchDef {
             "req.", "req_len", "req_ssl", "res.", "rep_ssl", "payload", "hdr", "fhdr", "shdr", "cook", "scook", "set-cookie", "base", "url32", "http_auth",
             "rdp_cookie",
         ];
-        self.name != "req.ver" && !self.name.contains(".timer.") && PARTS.iter().any(|p| self.name.starts_with(p))
+        let stays = self.name == "req.ver" || self.name.contains(".timer.") || facts::stays(self.name);
+        !stays && PARTS.iter().any(|p| self.name.starts_with(p))
     }
 }
 
@@ -145,9 +148,9 @@ pub fn lookup(name: &str) -> Option<&'static FetchDef> {
     ALL.iter().find(|d| d.name == name)
 }
 
-/// The main table followed by the generated stick-counter fetches.
+/// The main table, the facts, and the generated stick-counter fetches.
 static ALL: std::sync::LazyLock<Vec<FetchDef>> =
-    std::sync::LazyLock::new(|| TABLE.iter().chain(stick::tables()).copied().collect());
+    std::sync::LazyLock::new(|| TABLE.iter().chain(facts::FACTS).chain(stick::tables()).copied().collect());
 
 /// How the answer of `def` with `args` depends on buffered bytes that may still arrive (7.3.5).
 ///
@@ -160,7 +163,7 @@ pub fn volatility(def: &FetchDef, args: &[Arg]) -> Volatility {
         "req.payload_lv" | "payload_lv" | "res.payload_lv" | "req.ssl_sni" | "req_ssl_sni"
         | "req.ssl_ver" | "req_ssl_ver" | "req.ssl_hello_type" | "req_ssl_hello_type"
         | "req.ssl_alpn" | "req.ssl_ec_ext" | "req.ssl_st_ext" | "res.ssl_hello_type"
-        | "rep_ssl_hello_type" | "req.rdp_cookie" | "rdp_cookie" => Volatility::Partial,
+        | "rep_ssl_hello_type" | "req.rdp_cookie" | "rdp_cookie" | "wait_end" => Volatility::Partial,
         _ => Volatility::Stable,
     }
 }
@@ -227,6 +230,7 @@ static TABLE: &[FetchDef] = &[
     fetch!("date_us", NONE, Int, misc::date_us),
     fetch!("rand", upto(0, 1), Int, misc::rand),
     fetch!("uuid", upto(0, 1), Str, misc::uuid),
+    fetch!("wait_end", NONE, Bool, misc::wait_end),
     fetch!("pid", NONE, Int, misc::pid),
     fetch!("env", upto(1, 1), Str, misc::env),
     fetch!("thread", NONE, Int, conn::thread),
@@ -241,6 +245,8 @@ static TABLE: &[FetchDef] = &[
     fetch!("avg_queue", upto(0, 1), Int, conn::avg_queue),
     fetch!("queue", upto(0, 1), Int, conn::queue),
     fetch!("connslots", upto(0, 1), Int, conn::connslots),
+    fetch!("srv_sess_rate", upto(1, 1), Int, conn::srv_sess_rate),
+    fetch!("srv_uweight", upto(1, 1), Int, conn::srv_uweight),
     fetch!("srv_conn", upto(1, 1), Int, conn::srv_conn),
     fetch!("srv_conn_free", upto(1, 1), Int, conn::srv_conn_free),
     fetch!("srv_queue", upto(1, 1), Int, conn::srv_queue),
@@ -285,10 +291,11 @@ static TABLE: &[FetchDef] = &[
     fetch!("bc_err_name", NONE, Str, conn::bc_err_name),
     fetch!("bc_err_str", NONE, Str, conn::bc_err_str),
     fetch!("srv_id", NONE, Int, conn::srv_id),
-    fetch!("srv_name", NONE, Str, conn::srv_name),
-    fetch!("srv_is_up", NONE, Bool, conn::srv_is_up),
-    fetch!("srv_iweight", NONE, Int, conn::srv_iweight),
-    fetch!("srv_weight", NONE, Int, conn::srv_weight),
+    fetch!("srv_is_up", upto(0, 1), Bool, conn::srv_is_up),
+    fetch!("srv_iweight", upto(0, 1), Int, conn::srv_iweight),
+    fetch!("srv_weight", upto(0, 1), Int, conn::srv_weight),
+    fetch!("capture.res.ver", NONE, Str, facts::response_version),
+    fetch!("res.comp", NONE, Bool, facts::compressed),
     // Layer 5 / TLS (7.3.4).
     fetch!("ssl_fc", NONE, Bool, conn::ssl_fc),
     fetch!("ssl_c_used", NONE, Bool, conn::ssl_c_used),

@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use uniproxy_api::{Activity, Backend, CliSocket, CounterScope, FrontendControl, Info, Level, RateLimit, ServerConns, ServerControl, ServerState, Session, StatRow, TableSummary};
 use uniproxy_core::lb::Pool;
-use uniproxy_core::overview::{self, server_name};
+use uniproxy_core::overview;
 use uniproxy_rt::overload;
 use uniproxy_stats::{Registry, ServerId};
 
@@ -24,13 +24,9 @@ use frontends::FrontendCtl;
 use servers::ServerCtl;
 use tables::TableCtl;
 
-/// Index of the server of `pool` that `name` names: `<name>#<k>`, the name, or the address.
+/// Index of the server of `pool` that `name` names, also by its address.
 fn position(pool: &Pool, name: &str) -> Option<usize> {
-    pool.servers()
-        .iter()
-        .enumerate()
-        .find(|(k, s)| server_name(s, *k) == name || s.name() == name || s.addr().to_string() == name)
-        .map(|(k, _)| k)
+    pool.server_named(name).or_else(|| pool.servers().iter().position(|s| s.addr().to_string() == name))
 }
 
 /// One request's view of the proxy. Cheap to make.
@@ -90,7 +86,10 @@ impl Backend for Api<'_> {
         i.set("CumConns", all.iter().map(|f| f.connections_total).sum::<u64>().to_string());
         i.set("ConnRate", all.iter().map(|f| f.connections_rate).sum::<u64>().to_string());
         i.set("CumReq", all.iter().map(|f| f.requests_total).sum::<u64>().to_string());
-        i.set("node", "uniproxy");
+        i.set("node", self.admin.node.clone());
+        if let Some(d) = &self.admin.description {
+            i.set("description", d.clone());
+        }
         i
     }
 

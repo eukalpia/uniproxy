@@ -195,3 +195,19 @@ fn a_line_is_sent_at_its_level() {
     assert!(first.starts_with("<131>") && first.ends_with(" bad\n"), "{first:?}");
     assert!(second.starts_with("<128>") && second.ends_with(" worst\n"), "{second:?}");
 }
+
+#[test]
+fn the_hostname_of_the_header_is_the_one_given() {
+    let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+    rx.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let port = rx.local_addr().unwrap().port();
+    let directive = format!("udp@127.0.0.1:{port} local1 info");
+    let targets = uniproxy_log::syslog_targets_as("edge", Some("edge-7".to_string()), [directive.as_str()]).unwrap();
+    let logger = Logger::start_with_syslog(Sink::Discard, LogOptions::default(), targets);
+    logger.handle().log(|lb| lb.push_str("one"));
+    drop(logger);
+    let mut buf = [0u8; 2048];
+    let (n, _) = rx.recv_from(&mut buf).unwrap();
+    let text = std::str::from_utf8(&buf[..n]).unwrap();
+    assert!(text.contains(" edge-7 edge["), "{text}");
+}

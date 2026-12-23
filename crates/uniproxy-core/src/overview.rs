@@ -7,7 +7,7 @@ use uniproxy_stats::{BackendId, Registry, ServerId, ServerState, Snapshot};
 
 use crate::gate::Gate;
 use crate::health::Probe;
-use crate::lb::{Pool, Server};
+use crate::lb::Pool;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -62,11 +62,6 @@ impl CheckLayer {
             _ => CheckLayer::Seven,
         }
     }
-}
-
-/// The name of server `k` of a pool in the statistics: two servers may have the same address.
-pub fn server_name(server: &Server, k: usize) -> String {
-    format!("{}#{k}", server.name())
 }
 
 impl Overview {

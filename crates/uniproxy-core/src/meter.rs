@@ -8,7 +8,7 @@ use uniproxy_stats::{BackendId, FrontendId, Registry, RegistryBuilder, ServerId,
 
 use crate::gate::Gate;
 use crate::lb::Pool;
-use crate::overview::{Backend, CheckLayer, Mode, Overview, server_name};
+use crate::overview::{Backend, CheckLayer, Mode, Overview};
 use crate::pipe::Way;
 
 /// A TCP listener whose connections are counted.
@@ -39,8 +39,7 @@ impl Meters {
         let (mut ids, mut frontends, mut backends) = (Vec::new(), Vec::new(), Vec::new());
         for l in listeners {
             let (frontend, backend) = (registry.frontend(&l.name), registry.backend(&l.name));
-            let named = l.pool.servers().iter().enumerate();
-            let servers: Vec<_> = named.map(|(k, s)| registry.server(backend, server_name(s, k), s.backup)).collect();
+            let servers: Vec<_> = l.pool.servers().iter().map(|s| registry.server(backend, s.name(), s.backup)).collect();
             ids.push(Arc::new(Ids { frontend, backend, servers: servers.clone() }));
             frontends.push(l.gate);
             backends.push(Backend { id: backend, name: l.name, pool: l.pool, servers, check: l.check });
@@ -86,6 +85,20 @@ impl Meter {
         self.0.as_ref().map_or(0, |c| c.registry.connections(c.ids.frontend))
     }
 
+    /// Clients per second, on all threads.
+    pub fn connection_rate(&self) -> Option<u64> {
+        self.0.as_ref().map(|c| c.registry.connection_rate(c.ids.frontend))
+    }
+
+    /// Sessions with servers per second: of all of them, or of one.
+    pub fn session_rate(&self, server: Option<usize>) -> Option<u64> {
+        let c = self.0.as_ref()?;
+        Some(match server {
+            Some(k) => c.registry.server_rate(*c.ids.servers.get(k)?),
+            None => c.registry.backend_rate(c.ids.backend),
+        })
+    }
+
     /// A rule has turned a client away.
     pub fn denied(&self) {
         if let Some(c) = &self.0 {
@@ -116,7 +129,7 @@ impl Meter {
     pub fn session(&self, server: usize, connect: Duration) -> Session {
         if let Some(c) = &self.0 {
             for b in [c.stats.backend(c.ids.backend), c.stats.server(c.ids.servers[server])] {
-                b.session_opened();
+                b.session_opened(c.registry.now_ms());
                 b.connect_time(connect);
             }
         }

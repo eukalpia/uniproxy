@@ -66,6 +66,8 @@ pub struct ServerSpec {
     pub cut_backups_when_back: bool,
     /// HAProxy `max-reuse`: requests after the first one that a connection to it may carry.
     pub max_reuse: Option<u32>,
+    /// `name`: what it is called; `None`: as its address.
+    pub name: Option<String>,
 }
 
 impl ServerSpec {
@@ -87,6 +89,7 @@ impl ServerSpec {
             cut_when_down: false,
             cut_backups_when_back: false,
             max_reuse: None,
+            name: None,
         }
     }
 
@@ -109,6 +112,7 @@ impl ServerSpec {
             cut_when_down: b.shutdown_when_down,
             cut_backups_when_back: b.shutdown_backups_when_up,
             max_reuse: b.max_reuse,
+            name: b.name.clone(),
         }
     }
 }
@@ -147,10 +151,13 @@ impl Pool {
         let beconn = Arc::new(AtomicU32::new(0));
         let fullconn = opts.fullconn.unwrap_or(0);
         let cutters: Vec<bool> = servers.iter().map(|sp| sp.cut_backups_when_back && !sp.backup).collect();
+        let names = super::names(servers.iter().map(ServerSpec::wanted_name));
         let servers: Vec<_> = servers
             .into_iter()
-            .map(|sp| {
+            .zip(names)
+            .map(|(sp, name)| {
                 Arc::new(Server {
+                    name: name.into_boxed_str(),
                     key: name_key(&sp.addrs.name),
                     place: Place::new(sp.addrs),
                     told_at_ms: AtomicU64::new(NEVER),

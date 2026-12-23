@@ -8,6 +8,7 @@
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+use crate::conv::PrepEnv;
 use crate::fetch::{ArgSpec, FetchDef};
 use crate::sample::Arg;
 
@@ -88,6 +89,12 @@ enum Slot {
     Occ,
     /// The name of a stick table.
     Table,
+    /// The name of a frontend.
+    Frontend,
+    /// The name of a backend.
+    Backend,
+    /// `[<backend>/]<server>`
+    Server,
     /// A counter of `track-sc`: 0, 1 or 2.
     Counter,
     /// The index of a general purpose counter or tag.
@@ -100,7 +107,6 @@ enum Slot {
 /// maximum argument count). Names not listed take no arguments.
 fn slots(name: &str) -> &'static [Slot] {
     use Slot::*;
-    const COUNTER: &[Slot] = &[Str];
     match name {
         "int" => &[Int],
         "str" | "bool" | "ipv4" | "ipv6" | "bin" | "meth" => &[Str],
@@ -109,9 +115,9 @@ fn slots(name: &str) -> &'static [Slot] {
         "accept_date" | "request_date" => &[Choice(&["s", "ms", "us"])],
         "rand" | "uuid" => &[Int],
         "env" => &[Name],
-        "fe_conn" | "fe_req_rate" | "fe_sess_rate" | "be_conn" | "be_conn_free"
-        | "be_sess_rate" | "nbsrv" | "avg_queue" | "queue" | "connslots" => COUNTER,
-        "srv_conn" | "srv_conn_free" | "srv_queue" => &[Str],
+        "fe_conn" | "fe_req_rate" | "fe_sess_rate" => &[Frontend],
+        "be_conn" | "be_conn_free" | "be_sess_rate" | "nbsrv" | "avg_queue" | "queue" | "connslots" => &[Backend],
+        "srv_conn" | "srv_conn_free" | "srv_queue" | "srv_sess_rate" | "srv_uweight" | "srv_is_up" | "srv_iweight" | "srv_weight" => &[Server],
         "http_auth" | "http_auth_group" | "http_auth_bearer" => &[Name],
         "table_cnt" | "table_avl" => &[Table],
         "sc_key" => &[Counter],
@@ -173,11 +179,14 @@ pub fn check_args(def: &FetchDef, args: &[Arg]) -> Result<(), ArgError> {
     check_values(fetch, args)
 }
 
-/// The stick tables that the arguments of `def` name.
-pub(crate) fn tables_in<'a>(def: &FetchDef, args: &'a [Arg]) -> impl Iterator<Item = &'a str> {
-    slots(def.name).iter().zip(args).filter_map(|(slot, arg)| match (slot, arg) {
-        (Slot::Table, Arg::Str(name)) => Some(name.as_str()),
-        _ => None,
+/// Checks that what the arguments of `def` name is there.
+pub(crate) fn check_names(def: &FetchDef, args: &[Arg], env: &PrepEnv<'_>) -> Result<(), String> {
+    slots(def.name).iter().zip(args).try_for_each(|(slot, arg)| match (slot, arg) {
+        (Slot::Table, Arg::Str(name)) => env.check_table(name),
+        (Slot::Frontend, Arg::Str(name)) => env.names.map_or(Ok(()), |n| n.check_frontend(name)),
+        (Slot::Backend, Arg::Str(name)) => env.names.map_or(Ok(()), |n| n.check_backend(name)),
+        (Slot::Server, Arg::Str(name)) => env.names.map_or(Ok(()), |n| n.check_server(name)),
+        _ => Ok(()),
     })
 }
 
@@ -194,8 +203,8 @@ fn check_slot(fetch: &'static str, index: usize, slot: Slot, arg: &Arg) -> Resul
     };
     match (slot, arg) {
         (Slot::Str, Arg::Str(_)) => Ok(()),
-        (Slot::Name | Slot::Table, Arg::Str(s)) if !s.is_empty() => Ok(()),
-        (Slot::Name | Slot::Table, Arg::Str(_)) => Err(invalid("must not be empty")),
+        (Slot::Name | Slot::Table | Slot::Frontend | Slot::Backend | Slot::Server, Arg::Str(s)) if !s.is_empty() => Ok(()),
+        (Slot::Name | Slot::Table | Slot::Frontend | Slot::Backend | Slot::Server, Arg::Str(_)) => Err(invalid("must not be empty")),
         (Slot::Delim, Arg::Str(s)) if !s.is_empty() => Ok(()),
         (Slot::Delim, Arg::Str(_)) => Err(invalid("the delimiter must not be empty")),
         (Slot::Char, Arg::Str(s)) if s.len() == 1 => Ok(()),
@@ -217,7 +226,10 @@ fn check_slot(fetch: &'static str, index: usize, slot: Slot, arg: &Arg) -> Resul
         (Slot::Counter, Arg::Int(0..=2)) | (Slot::Index, Arg::Int(0..=99)) => Ok(()),
         (Slot::Counter, Arg::Int(_)) => Err(invalid("the counter must be 0, 1 or 2")),
         (Slot::Index, Arg::Int(_)) => Err(invalid("the index must be 0 to 99")),
-        (Slot::Str | Slot::Name | Slot::Table | Slot::Delim | Slot::Char | Slot::Choice(_), _) => {
+        (
+            Slot::Str | Slot::Name | Slot::Table | Slot::Frontend | Slot::Backend | Slot::Server | Slot::Delim | Slot::Char | Slot::Choice(_),
+            _,
+        ) => {
             Err(type_error("a string"))
         }
         (Slot::Int | Slot::Occ | Slot::Counter | Slot::Index, _) => Err(type_error("an integer")),

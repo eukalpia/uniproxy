@@ -3,10 +3,11 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
+use uniproxy_addr::Addr;
 use uniproxy_api::{AdminState as ApiAdmin, HealthState, ServerConn, ServerConns, ServerControl, ServerState, Weight};
 use uniproxy_core::cut::Why;
 use uniproxy_core::lb::{AdminState, Server};
-use uniproxy_core::overview::{Backend, CheckLayer, Overview, server_name};
+use uniproxy_core::overview::{Backend, CheckLayer, Overview};
 
 /// HAProxy's check codes for the states a server can show here (`check.c`, `HCHK_STATUS_*`):
 /// L4OK is 6, L7OK (a layer-7 check that passed) is 15.
@@ -52,12 +53,12 @@ pub(super) fn conns(proxies: &[Overview]) -> ServerConns {
         before += p.frontends.len();
         for b in &p.backends {
             for (k, srv) in b.pool.servers().iter().enumerate() {
-                let (addr, port) = if srv.is_placed() { (srv.addr().ip().to_string(), srv.addr().port()) } else { ("-".into(), 0) };
+                let (addr, port) = place(srv);
                 rows.push(ServerConn {
                     be_id: (before + b.id.index() + 1) as u32,
                     be_name: b.name.clone(),
                     srv_id: (k + 1) as u32,
-                    srv_name: server_name(srv, k),
+                    srv_name: srv.name().to_owned(),
                     addr,
                     port,
                     used: srv.active(),
@@ -69,14 +70,24 @@ pub(super) fn conns(proxies: &[Overview]) -> ServerConns {
     ServerConns { threads: 0, rows }
 }
 
+/// The IP address of a server and its port: `-` and 0 for a unix socket and as long as the address
+/// is not known.
+fn place(srv: &Server) -> (String, u16) {
+    match srv.addr() {
+        Addr::Ip(a) if srv.is_placed() => (a.ip().to_string(), a.port()),
+        _ => ("-".into(), 0),
+    }
+}
+
 fn state(b: &Backend, id: usize, k: usize, srv: &Server) -> ServerState {
+    let (srv_addr, srv_port) = place(srv);
     let check = check_of(b.check, srv);
     ServerState {
         be_id: id as u32,
         be_name: b.name.clone(),
         srv_id: (k + 1) as u32,
-        srv_name: server_name(srv, k),
-        srv_addr: if srv.is_placed() { srv.addr().ip().to_string() } else { "-".into() },
+        srv_name: srv.name().to_owned(),
+        srv_addr,
         srv_op_state: if srv.is_up() { 2 } else { 0 },
         srv_admin_state: match srv.admin_state() {
             AdminState::Ready => 0,
@@ -93,7 +104,7 @@ fn state(b: &Backend, id: usize, k: usize, srv: &Server) -> ServerState {
             true => CHK_CONFIGURED,
             false => 0,
         },
-        srv_port: srv.addr().port(),
+        srv_port,
         srv_use_ssl: u32::from(srv.tls.is_some()),
         ..ServerState::default()
     }
@@ -128,7 +139,10 @@ impl ServerControl for ServerCtl {
     }
     fn set_addr(&mut self, addr: &str, port: Option<u16>) -> Result<String, String> {
         let ip: IpAddr = addr.parse().map_err(|_| format!("Invalid addr '{addr}'"))?;
-        let (placed, now) = (self.0.is_placed(), self.0.addr());
+        let Addr::Ip(now) = self.0.addr() else {
+            return Err("This server is a unix socket: its address cannot be changed.".into());
+        };
+        let placed = self.0.is_placed();
         // A server whose name has no address yet keeps no port of its own: the port must be given.
         let port = match (port, placed) {
             (Some(p), _) => p,

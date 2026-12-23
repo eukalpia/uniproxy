@@ -91,6 +91,7 @@ pub(super) fn site_schema() -> Value {
                 "format": { "type": "string", "minLength": 1, "description": "Строка log-format: id запроса." },
                 "header": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$", "description": "Заголовок, в который уходит id на бэкенд." }
             }), &["format"]),
+            "fastcgi": { "$ref": "#/$defs/fastcgiUse", "description": "Сервер говорит FastCGI: имя из fastcgi_apps или блок приложения." },
             "captures": object(json!({
                 "request": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/captureSpec" } },
                 "response": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/captureSpec" } }
@@ -107,7 +108,7 @@ pub(super) fn site_schema() -> Value {
                     ]
                 },
                 "send_name_header": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
-                "restrict_req_hdr_names": { "enum": ["preserve", "delete", "reject"], "default": "preserve" }
+                "restrict_req_hdr_names": { "enum": ["preserve", "delete", "reject"], "description": "По умолчанию preserve, а для FastCGI delete." }
             }), &[])
         }
     })
@@ -157,7 +158,8 @@ pub(super) fn route_schema() -> Value {
             "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа клиенту." },
             "http_request": { "type": "array", "items": { "type": "string" } },
             "http_response": { "type": "array", "items": { "type": "string" } },
-            "http_after_response": { "type": "array", "items": { "type": "string" }, "description": "Правила http-after-response маршрута." }
+            "http_after_response": { "type": "array", "items": { "type": "string" }, "description": "Правила http-after-response маршрута." },
+            "fastcgi": { "$ref": "#/$defs/fastcgiUse", "description": "Сервер говорит FastCGI: имя из fastcgi_apps или блок приложения." }
         }
     })
 }

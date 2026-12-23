@@ -2,15 +2,17 @@
 //! failed attempt means for the next one.
 
 use std::net::IpAddr;
+use std::rc::Rc;
 
 use uniproxy_core::announce::{Announce, Client};
 use uniproxy_core::lb::{Lease, Meant, PickError, Picker, in_line};
-use uniproxy_core::upstream;
+use uniproxy_core::upstream::{self, Upstream};
 use uniproxy_rt as rt;
 
 use super::respond::backend_view;
 use super::{Ahead, Back, Exchange, Fail, From};
 use crate::decide::{Persistence, Plan, Times};
+use crate::fastcgi;
 use crate::h2::{Opened, Timing};
 use crate::pool::{Keep, MAX_AGE};
 use crate::server_conn::ServerConn;
@@ -23,7 +25,7 @@ pub(super) struct Choice<'a> {
     pub w: &'a Worker,
     pub route: &'a ProxyRoute,
     pub picker: &'a Picker,
-    pub client_ip: IpAddr,
+    pub client_ip: Option<IpAddr>,
     /// The client's addresses, for a server that wants the PROXY header.
     pub client: Option<Client>,
     pub hash_key: Option<u64>,
@@ -34,6 +36,8 @@ pub(super) struct Choice<'a> {
     pub prefer: Option<usize>,
     /// The request asks for another protocol, which only HTTP/1.1 can switch to.
     pub upgrade: bool,
+    /// The servers are of a FastCGI application, which is told this.
+    pub fastcgi: Option<&'a Rc<fastcgi::Asked>>,
     pub times: Times,
 }
 
@@ -61,7 +65,7 @@ impl Acquired {
     fn new(w: &Worker, server: ServerConn, lease: Lease, reused: bool, ex: &mut Exchange) -> Acquired {
         let transport = server.transport();
         if w.svc.log_asks_of_server {
-            let view = backend_view(transport, &lease, reused);
+            let view = backend_view(&server, &lease, reused);
             ex.back = Some(Box::new(Back { conn: view.conn, alpn: view.alpn.map(<[u8]>::to_vec) }));
         }
         ex.server = Some(transport.addr);
@@ -75,7 +79,7 @@ impl Acquired {
     /// Keeps the connection for another request, after an exchange that ended cleanly. (A
     /// stream of a shared connection needs nothing.)
     pub(super) fn keep(self, route: &ProxyRoute, w: &Worker) {
-        if let ServerConn::Http1(conn) = self.server {
+        if let Some(conn) = self.server.into_idle() {
             let keep = Keep {
                 most: route.pool_max_conn.map(|n| n as usize),
                 age: route.pool_purge_delay.unwrap_or(MAX_AGE),
@@ -98,6 +102,7 @@ impl<'a> Choice<'a> {
             sticking: plan.sticking.as_deref(),
             prefer: from.last_server.filter(|_| route.prefer_last_server),
             upgrade: plan.upgrade,
+            fastcgi: plan.fastcgi.as_ref(),
             times: plan.times,
         }
     }
@@ -153,18 +158,19 @@ impl<'a> Choice<'a> {
             let server = lease.server();
             ex.retries = tries.used;
             ex.tried = Some(lease.index());
+            ex.redispatched |= tries.last.is_some_and(|i| i != lease.index());
             let http2 = server.http2 && !self.upgrade;
             // A connection that announced another client's addresses is no use to this one.
             let proxy = Announce::of(server.send_proxy(), self.client);
             // A shared connection is safe for every request: when the server closes it, it says
             // which requests it has not looked at.
             if http2 && let Some(call) = self.w.sessions.join(server, proxy) {
-                return Ok(Acquired::new(self.w, ServerConn::Http2(call), lease, true, ex));
+                return Ok(Acquired::new(self.w, ServerConn::http2(call), lease, true, ex));
             }
             if kept != Kept::No
                 && let Some(c) = self.w.idle.take(server, rt::now(), kept == Kept::Checked, proxy)
             {
-                return Ok(Acquired::new(self.w, ServerConn::Http1(c), lease, true, ex));
+                return Ok(Acquired::new(self.w, self.alone(c), lease, true, ex));
             }
             let opened = match http2 {
                 true => self.w.sessions.connect(server, self.client, self.times.connect, self.timing()).await,
@@ -174,8 +180,8 @@ impl<'a> Choice<'a> {
                 },
             };
             let (conn, reused) = match opened {
-                Opened::Http2 { call, reused } => (ServerConn::Http2(call), reused),
-                Opened::Http1(c) => (ServerConn::Http1(c), false),
+                Opened::Http2 { call, reused } => (ServerConn::http2(call), reused),
+                Opened::Http1(c) => (self.alone(c), false),
                 Opened::Failed(why) => {
                     // The log names the server that could not be reached, as HAProxy's does.
                     ex.server = Some(server.addr());
@@ -194,6 +200,14 @@ impl<'a> Choice<'a> {
                 server.passive().report_connect(true);
             }
             return Ok(Acquired::new(self.w, conn, lease, reused, ex));
+        }
+    }
+
+    /// A connection that carries this request only.
+    fn alone(&self, conn: Upstream) -> ServerConn {
+        match self.fastcgi {
+            None => ServerConn::http1(conn),
+            Some(asked) => ServerConn::fastcgi(fastcgi::Call::new(conn, asked.clone(), self.w.svc.opts.max_response_head)),
         }
     }
 

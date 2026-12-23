@@ -154,11 +154,11 @@ fn back(ctx: &dyn Ctx) -> Option<crate::ctx::BackConn> {
 }
 
 pub(super) fn bc_dst<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    back(ctx).map(|b| Sample::Ip(b.server_addr.ip()))
+    back(ctx)?.server_addr.map(|a| Sample::Ip(a.ip()))
 }
 
 pub(super) fn bc_dst_port<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    back(ctx).map(|b| Sample::Int(i64::from(b.server_addr.port())))
+    back(ctx)?.server_addr.map(|a| Sample::Int(i64::from(a.port())))
 }
 
 pub(super) fn bc_src<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
@@ -169,14 +169,14 @@ pub(super) fn bc_src_port<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<
     back(ctx)?.local_addr.map(|a| Sample::Int(i64::from(a.port())))
 }
 
-/// `bc_http_major`: backends are spoken to over HTTP/1.1 only.
+/// `bc_http_major`: 1 or 2.
 pub(super) fn bc_http_major<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    back(ctx).map(|_| Sample::Int(1))
+    back(ctx).map(|b| Sample::Int(if b.http2_streams.is_some() { 2 } else { 1 }))
 }
 
-/// `bc_settings_streams_limit`: always 1 for HTTP/1.1.
+/// `bc_settings_streams_limit`: always 1 for HTTP/1.
 pub(super) fn bc_settings_streams_limit<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    back(ctx).map(|_| Sample::Int(1))
+    back(ctx).map(|b| Sample::Int(i64::from(b.http2_streams.unwrap_or(1))))
 }
 
 pub(super) fn bc_reused<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
@@ -200,21 +200,26 @@ pub(super) fn srv_id<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> 
     back(ctx).map(|b| Sample::Int(b.server_id))
 }
 
-/// `srv_name`: our configuration names servers by address, so that is the name.
-pub(super) fn srv_name<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    back(ctx).map(|b| Sample::Str(std::borrow::Cow::Owned(b.server_addr.to_string().into_bytes())))
+/// `srv_is_up([<backend>/]<server>)`; without an argument, of the server that answered.
+pub(super) fn srv_is_up<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    if args.is_empty() {
+        return back(ctx).map(|b| Sample::Bool(b.up));
+    }
+    counter(ctx, "srv_is_up", args).map(|s| Sample::Bool(matches!(s, Sample::Int(1))))
 }
 
-pub(super) fn srv_is_up<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    back(ctx).map(|b| Sample::Bool(b.up))
+pub(super) fn srv_iweight<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    if args.is_empty() {
+        return back(ctx).map(|b| Sample::Int(i64::from(b.initial_weight)));
+    }
+    counter(ctx, "srv_iweight", args)
 }
 
-pub(super) fn srv_iweight<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    back(ctx).map(|b| Sample::Int(i64::from(b.initial_weight)))
-}
-
-pub(super) fn srv_weight<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    back(ctx).map(|b| Sample::Int(i64::from(b.weight)))
+pub(super) fn srv_weight<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    if args.is_empty() {
+        return back(ctx).map(|b| Sample::Int(i64::from(b.weight)));
+    }
+    counter(ctx, "srv_weight", args)
 }
 
 /// `ssl_bc`: the backend connection is TLS.
@@ -359,6 +364,8 @@ counter_fetches! {
     srv_conn => "srv_conn",
     srv_conn_free => "srv_conn_free",
     srv_queue => "srv_queue",
+    srv_sess_rate => "srv_sess_rate",
+    srv_uweight => "srv_uweight",
     act_conn => "act_conn",
     dst_conn => "dst_conn",
     thread => "thread",

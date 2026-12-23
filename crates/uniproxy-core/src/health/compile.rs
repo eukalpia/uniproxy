@@ -17,7 +17,7 @@ pub(super) fn compile_rule(r: &HttpRule) -> Rule {
         HttpTest::RString(p) => Test::RString(compile(p)),
         HttpTest::Header { name, value } => Test::Header { name: name.to_ascii_lowercase(), value: value.clone() },
     };
-    Rule { negate: r.negate, test }
+    Rule { negate: r.negate, test, comment: r.comment.clone() }
 }
 
 pub(super) fn compile(pattern: &str) -> Option<Regex> {
@@ -29,10 +29,10 @@ pub(super) fn compile_steps(steps: &[TcpStep]) -> Arc<[Step]> {
         .iter()
         .map(|s| match s {
             TcpStep::Send(b) => Step::Send(b.clone()),
-            TcpStep::Expect(TcpExpect::String(b)) | TcpStep::Expect(TcpExpect::Binary(b)) => {
-                Step::Expect(Want::Bytes(b.clone()))
+            TcpStep::Expect(TcpExpect::String(b) | TcpExpect::Binary(b), comment) => {
+                Step::Expect(Want::Bytes(b.clone()), comment.clone())
             }
-            TcpStep::Expect(TcpExpect::RString(p)) => Step::Expect(Want::Regex(compile(p))),
+            TcpStep::Expect(TcpExpect::RString(p), comment) => Step::Expect(Want::Regex(compile(p)), comment.clone()),
         })
         .collect()
 }
@@ -41,16 +41,16 @@ pub(super) fn compile_steps(steps: &[TcpStep]) -> Arc<[Step]> {
 pub(super) fn redis_steps() -> Vec<TcpStep> {
     vec![
         TcpStep::Send(b"*1\r\n$4\r\nPING\r\n".to_vec()),
-        TcpStep::Expect(TcpExpect::String(b"+PONG\r\n".to_vec())),
+        TcpStep::Expect(TcpExpect::String(b"+PONG\r\n".to_vec()), None),
     ]
 }
 
 /// tcp-check of `option smtpchk`: the 3-digit banner, `HELO localhost`, then a 2xx reply (tcpcheck.c).
 pub(super) fn smtp_steps() -> Vec<TcpStep> {
     vec![
-        TcpStep::Expect(TcpExpect::RString("^[0-9]{3}[ \r]".into())),
+        TcpStep::Expect(TcpExpect::RString("^[0-9]{3}[ \r]".into()), None),
         TcpStep::Send(b"HELO localhost\r\n".to_vec()),
-        TcpStep::Expect(TcpExpect::RString("^2[0-9]{2}[ \r]".into())),
+        TcpStep::Expect(TcpExpect::RString("^2[0-9]{2}[ \r]".into()), None),
     ]
 }
 

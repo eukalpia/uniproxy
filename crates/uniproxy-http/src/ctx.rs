@@ -5,17 +5,21 @@ use std::borrow::Cow;
 use std::net::SocketAddr;
 
 use uniproxy_acl::ctx::{BackConn, Ctx, FrontConn, Timers, TlsSession};
+use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
+use uniproxy_addr::Addr;
 use uniproxy_h1::{Header, Request, Version};
 
+use crate::exchange::Exchange;
 use crate::head::method_bytes;
+use crate::place::{Known, Place};
 use crate::timeline::{Arrival, Stages};
 
 /// Connection facts that do not change between requests.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ConnInfo<'a> {
-    pub peer: SocketAddr,
-    pub local: Option<SocketAddr>,
+    pub peer: Addr,
+    pub local: Option<Addr>,
     /// `Some(sni)` on TLS connections (the SNI itself may be absent).
     pub tls: Option<&'a Option<String>>,
     pub alpn: Option<&'a [u8]>,
@@ -65,11 +69,21 @@ pub(crate) struct AuthCtx<'a> {
     pub header: Option<&'a [u8]>,
     /// Userlists already verified off-thread for this request: (name, user).
     pub known: &'a [(String, Option<String>)],
+    /// The first user whose password was right.
+    pub confirmed: &'a std::cell::OnceCell<String>,
     pub pending: std::cell::RefCell<Option<String>>,
 }
 
 impl AuthCtx<'_> {
     fn user(&self, list: &str) -> Option<&str> {
+        let user = self.check(list);
+        if let Some(name) = user {
+            self.confirmed.get_or_init(|| name.to_string());
+        }
+        user
+    }
+
+    fn check(&self, list: &str) -> Option<&str> {
         if let Some((_, u)) = self.known.iter().find(|(n, _)| n == list) {
             return u.as_deref();
         }
@@ -93,64 +107,16 @@ pub(crate) struct ReqCtx<'a> {
     pub auth: Option<&'a AuthCtx<'a>>,
     /// The request arrived over HTTP/2 (`req.ver` is then `2.0`).
     pub h2: bool,
-    pub counters: Counters<'a>,
+    pub place: Place<'a>,
     /// What is kept of the request: its id, captures, tracked stick-table entries, variables.
     pub txn: Option<&'a crate::txn::Txn>,
     /// The beginning of the request body, for sites whose rules look at it.
     pub body: Option<&'a [u8]>,
 }
 
-/// Live state behind the counter fetches (7.3.2): `fe_conn`, `be_conn`, `nbsrv`, ...
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Counters<'a> {
-    pub thread: usize,
-    /// The frontend that the client came through.
-    pub gate: Option<&'a uniproxy_core::gate::Gate>,
-    /// The backend of the route, once one is chosen (route rules, response rules).
-    pub pool: Option<&'a uniproxy_core::lb::Pool>,
-}
-
-impl Counters<'_> {
-    pub fn get(&self, name: &str, arg: Option<&str>) -> Option<i64> {
-        let pool = self.pool;
-        let up = |p: &uniproxy_core::lb::Pool| p.servers().iter().filter(|s| s.is_up()).count() as i64;
-        let server = |p: &'_ uniproxy_core::lb::Pool| {
-            // `srv_*("<addr>")`: our servers are named as in the configuration.
-            let a = arg?;
-            p.servers().iter().find(|s| s.name() == a || s.addr().to_string() == a).cloned()
-        };
-        // Backend-wide counters take no argument here: there are no backend names yet.
-        let bare = || arg.is_none();
-        Some(match name {
-            "fe_conn" | "dst_conn" if arg.is_none() => self.gate?.open() as i64,
-            "act_conn" => self.gate?.global().open() as i64,
-            "thread" => self.thread as i64,
-            "be_conn" if bare() => pool?.servers().iter().map(|s| i64::from(s.active())).sum(),
-            "nbsrv" if bare() => up(pool?),
-            "queue" if bare() => pool?.queued() as i64,
-            "avg_queue" if bare() => {
-                let p = pool?;
-                let n = up(p);
-                if n == 0 { 0 } else { p.queued() as i64 / n }
-            }
-            "be_conn_free" | "connslots" if bare() => {
-                let p = pool?;
-                let mut free = 0i64;
-                for s in p.servers().iter().filter(|s| s.usable() && !s.backup) {
-                    if s.max_connections() == 0 {
-                        return Some(-1); // an unlimited server: HAProxy reports -1
-                    }
-                    free += i64::from(s.max_connections().saturating_sub(s.active()));
-                }
-                free
-            }
-            "srv_conn" => i64::from(server(pool?)?.active()),
-            "srv_conn_free" => {
-                let s = server(pool?)?;
-                if s.max_connections() == 0 { -1 } else { i64::from(s.max_connections().saturating_sub(s.active())) }
-            }
-            _ => return None,
-        })
+impl<'a> ReqCtx<'a> {
+    fn known(&self, ex: Option<&'a Exchange>) -> Known<'_> {
+        Known { place: self.place, came: &self.came, txn: self.txn, ex }
     }
 }
 
@@ -165,10 +131,10 @@ impl Ctx for ReqCtx<'_> {
         self.txn?.captured(false, idx)
     }
     fn src(&self) -> Option<SocketAddr> {
-        Some(self.conn.peer)
+        self.conn.peer.inet()
     }
     fn dst(&self) -> Option<SocketAddr> {
-        self.conn.local
+        self.conn.local?.inet()
     }
     fn ssl_fc(&self) -> bool {
         self.conn.tls.is_some()
@@ -186,7 +152,7 @@ impl Ctx for ReqCtx<'_> {
         self.conn.own_cert
     }
     fn front_addrs(&self) -> Option<(SocketAddr, SocketAddr)> {
-        Some((self.conn.peer, self.conn.local?))
+        Some((self.conn.peer.inet()?, self.conn.local?.inet()?))
     }
     fn front_conn(&self) -> Option<FrontConn> {
         Some(self.conn.front(self.h2))
@@ -216,7 +182,10 @@ impl Ctx for ReqCtx<'_> {
         })
     }
     fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
-        self.counters.get(name, arg)
+        self.place.counter(name, arg)
+    }
+    fn fact(&self, which: Fact) -> Option<Sample<'_>> {
+        self.known(None).fact(which)
     }
     fn undecided(&self) -> bool {
         self.auth.is_some_and(|a| a.pending.borrow().is_some())
@@ -250,7 +219,7 @@ pub(crate) struct ResCtx<'a> {
     pub req: ReqCtx<'a>,
     pub status: u16,
     pub headers: &'a [Header<'a>],
-    pub stages: Stages,
+    pub ex: &'a Exchange,
     /// The backend that answered; `None` for responses the proxy made itself.
     pub backend: Option<BackendView<'a>>,
 }
@@ -258,6 +227,9 @@ pub(crate) struct ResCtx<'a> {
 impl Ctx for ResCtx<'_> {
     fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
         self.req.counter(name, arg)
+    }
+    fn fact(&self, which: Fact) -> Option<Sample<'_>> {
+        self.req.known(Some(self.ex)).fact(which)
     }
     fn stick_tables(&self) -> Option<&dyn uniproxy_acl::ctx::StickTables> {
         self.req.stick_tables()
@@ -284,7 +256,7 @@ impl Ctx for ResCtx<'_> {
         self.req.request_number()
     }
     fn timers(&self) -> Option<Timers> {
-        Some(self.req.came.timers(&self.stages, uniproxy_rt::now()))
+        Some(self.req.came.timers(&self.ex.stages, uniproxy_rt::now()))
     }
     fn tls_session(&self) -> Option<TlsSession> {
         self.req.tls_session()
@@ -349,6 +321,13 @@ mod tests {
     use uniproxy_acl::conv::Scratch;
     use uniproxy_h1::{Limits, Status, parse_request};
 
+    fn worker() -> crate::Worker {
+        let config = uniproxy_config::from_yaml("sites: { a.test: { to: [\"127.0.0.1:1\"] } }", "test.yaml").unwrap();
+        let address = |_: &uniproxy_config::model::Address| Ok(SocketAddr::from(([127, 0, 0, 1], 1)));
+        let svc = crate::HttpService::build(&config, crate::HttpOptions::default(), address).unwrap();
+        crate::Worker::new(std::sync::Arc::new(svc), 0, None)
+    }
+
     fn with_req<R>(raw: &[u8], tls: Option<&Option<String>>, f: impl FnOnce(&ReqCtx<'_>) -> R) -> R {
         let mut hs = [Header::default(); 16];
         let Ok(Status::Complete { value: req, .. }) = parse_request(raw, &Limits::default(), &mut hs) else { panic!() };
@@ -368,7 +347,7 @@ mod tests {
             req: &req,
             auth: None,
             h2: false,
-            counters: Counters::default(),
+            place: Place { w: &worker(), tls: tls.is_some(), site: None, route: None },
             txn: None,
         };
         f(&ctx)

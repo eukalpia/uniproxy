@@ -4,7 +4,10 @@ use std::io;
 use std::net::SocketAddr;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
+use uniproxy_addr::Addr;
+
 use crate::sys::{self, cvt, setsockopt_int};
+use crate::unix::{self, Access};
 
 /// An owned socket. Closing happens on drop; deregister it from its driver first.
 #[derive(Debug)]
@@ -60,6 +63,8 @@ pub struct ListenOpts {
     pub interface: Option<String>,
     /// `IP_TRANSPARENT` / `IPV6_TRANSPARENT` (Linux, needs CAP_NET_ADMIN).
     pub transparent: bool,
+    /// Who may connect to a unix socket. The other options but `backlog` are for IP.
+    pub access: Access,
 }
 
 impl Default for ListenOpts {
@@ -73,6 +78,7 @@ impl Default for ListenOpts {
             mss: None,
             interface: None,
             transparent: false,
+            access: Access::default(),
         }
     }
 }
@@ -96,18 +102,20 @@ pub fn max_backlog() -> Option<i32> {
     #[cfg(target_os = "linux")]
     return std::fs::read_to_string("/proc/sys/net/core/somaxconn").ok()?.trim().parse().ok();
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-    {
-        let mut v: libc::c_int = 0;
-        let mut len = std::mem::size_of::<libc::c_int>();
-        // SAFETY: the name is NUL-terminated; `v` is writable and `len` holds its size; no new
-        // value is passed.
-        let r = unsafe {
-            libc::sysctlbyname(c"kern.ipc.somaxconn".as_ptr(), &mut v as *mut _ as *mut _, &mut len, std::ptr::null_mut(), 0)
-        };
-        return (r == 0 && len == std::mem::size_of::<libc::c_int>()).then_some(v);
-    }
+    return sysctl_int(c"kern.ipc.somaxconn");
     #[allow(unreachable_code)]
     None
+}
+
+/// A setting of the kernel that is a number.
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+pub(crate) fn sysctl_int(name: &std::ffi::CStr) -> Option<i32> {
+    let mut v: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>();
+    // SAFETY: the name is NUL-terminated; `v` is writable and `len` holds its size; no new
+    // value is passed.
+    let r = unsafe { libc::sysctlbyname(name.as_ptr(), &mut v as *mut _ as *mut _, &mut len, std::ptr::null_mut(), 0) };
+    (r == 0 && len == std::mem::size_of::<libc::c_int>()).then_some(v)
 }
 
 /// TCP keep-alive probing of one socket. Unset fields keep the OS default.
@@ -140,7 +148,7 @@ fn family(addr: &SocketAddr) -> libc::c_int {
     if addr.is_ipv4() { libc::AF_INET } else { libc::AF_INET6 }
 }
 
-fn new_socket(domain: libc::c_int) -> io::Result<Sock> {
+pub(crate) fn new_socket(domain: libc::c_int) -> io::Result<Sock> {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
         let ty = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
@@ -161,12 +169,41 @@ fn new_socket(domain: libc::c_int) -> io::Result<Sock> {
     }
 }
 
-/// Per-connection options applied to both connected and accepted sockets.
+/// Per-connection options applied to both connected and accepted TCP sockets.
 pub(crate) fn prepare_stream(fd: RawFd) -> io::Result<()> {
     setsockopt_int(fd, libc::IPPROTO_TCP, libc::TCP_NODELAY, 1)?;
+    prepare(fd)
+}
+
+/// The same for sockets of every kind.
+pub(crate) fn prepare(_fd: RawFd) -> io::Result<()> {
     #[cfg(target_os = "macos")]
-    setsockopt_int(fd, libc::SOL_SOCKET, libc::SO_NOSIGPIPE, 1)?;
+    setsockopt_int(_fd, libc::SOL_SOCKET, libc::SO_NOSIGPIPE, 1)?;
     Ok(())
+}
+
+/// Whether the system spreads the connections to `addr` over several sockets.
+pub fn is_spread(addr: Addr) -> bool {
+    cfg!(any(target_os = "linux", target_os = "freebsd")) && addr.inet().is_some()
+}
+
+/// Listens at `addr` with `count` sockets if the system spreads the connections over them, or
+/// else with one.
+pub fn open(addr: Addr, count: usize, opts: &ListenOpts) -> io::Result<Vec<Sock>> {
+    let addr = match addr {
+        Addr::Ip(a) => a,
+        Addr::Unix(a) => return Ok(vec![unix::listen(a, opts)?]),
+    };
+    let opts = ListenOpts { reuse_port: is_spread(addr.into()), ..opts.clone() };
+    let mut socks = vec![listen(addr, opts.clone())?];
+    if opts.reuse_port {
+        // Port 0 has become a port, which must be the same for all.
+        let addr = local_addr(&socks[0])?;
+        for _ in 1..count {
+            socks.push(listen(addr, opts.clone())?);
+        }
+    }
+    Ok(socks)
 }
 
 /// Creates a bound, listening socket.
@@ -196,7 +233,7 @@ pub fn listen(addr: SocketAddr, opts: ListenOpts) -> io::Result<Sock> {
     if let Some(secs) = opts.defer_accept {
         crate::sockopt::set_defer_accept(fd, secs)?;
     }
-    let (storage, len) = sys::sockaddr_from(&addr);
+    let (storage, len) = sys::inet_from(&addr);
     // SAFETY: `storage` holds a valid sockaddr of `len` bytes.
     cvt(unsafe { libc::bind(fd, &storage as *const _ as *const libc::sockaddr, len) })?;
     // SAFETY: listen(2) has no memory preconditions.
@@ -225,12 +262,22 @@ pub fn udp_to(addr: &SocketAddr) -> io::Result<Sock> {
     Ok(Sock(s.into()))
 }
 
+/// An unconnected socket to connect to `addr`. The options are for TCP: a unix socket has none of
+/// them.
+pub fn stream_for(addr: Addr, opts: &StreamOpts) -> io::Result<Sock> {
+    match addr {
+        Addr::Ip(a) => tcp_for_with(&a, opts),
+        Addr::Unix(_) => unix::socket(),
+    }
+}
+
 /// Like [`tcp_for`], with the connection options applied before connect: keep-alive,
 /// linger, user timeout, `source` (bind) and TCP Fast Open.
 pub fn tcp_for_with(addr: &SocketAddr, opts: &StreamOpts) -> io::Result<Sock> {
     let s = tcp_for(addr)?;
     apply_stream(&s, opts)?;
     let fd = s.as_raw_fd();
+    crate::sockbuf::apply_server(fd)?;
     if opts.tfo {
         crate::sockopt::set_tfo_connect(fd)?;
     }
@@ -242,7 +289,7 @@ pub fn tcp_for_with(addr: &SocketAddr, opts: &StreamOpts) -> io::Result<Sock> {
 
 /// Applies the per-connection options that do not depend on the direction (keep-alive,
 /// linger, user timeout). Used on accepted sockets and on connect sockets.
-pub fn apply_stream(s: &Sock, opts: &StreamOpts) -> io::Result<()> {
+pub(crate) fn apply_stream(s: &Sock, opts: &StreamOpts) -> io::Result<()> {
     let fd = s.as_raw_fd();
     if let Some(ka) = &opts.keepalive {
         crate::sockopt::set_keepalive(fd, ka)?;
@@ -254,6 +301,12 @@ pub fn apply_stream(s: &Sock, opts: &StreamOpts) -> io::Result<()> {
         crate::sockopt::set_user_timeout(fd, ms)?;
     }
     Ok(())
+}
+
+/// The options of an accepted TCP connection.
+pub fn prepare_accepted(s: &Sock, opts: &StreamOpts) -> io::Result<()> {
+    apply_stream(s, opts)?;
+    crate::sockbuf::apply_client(s.as_raw_fd())
 }
 
 /// Whether a connected socket is silent and open: nothing to read, no end of stream, no error.
@@ -273,13 +326,24 @@ pub fn is_quiet(s: &Sock) -> bool {
     }
 }
 
-/// The address a socket is bound to.
+/// The IP address a socket is bound to.
 pub fn local_addr(s: &Sock) -> io::Result<SocketAddr> {
+    sys::sockaddr_to(&name_of(s)?.0)
+}
+
+/// The address a socket is bound to. `None` for a unix socket without a name, as those of clients
+/// are.
+pub fn bound_to(s: &Sock) -> Option<Addr> {
+    let (storage, len) = name_of(s).ok()?;
+    sys::unix_to(&storage, len).map(Addr::Unix).or_else(|| sys::sockaddr_to(&storage).ok().map(Addr::Ip))
+}
+
+fn name_of(s: &Sock) -> io::Result<(libc::sockaddr_storage, libc::socklen_t)> {
     let mut storage = sys::zeroed_storage();
     let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
     // SAFETY: `storage`/`len` are valid for writes of the advertised size.
     cvt(unsafe { libc::getsockname(s.as_raw_fd(), &mut storage as *mut _ as *mut libc::sockaddr, &mut len) })?;
-    sys::sockaddr_to(&storage)
+    Ok((storage, len))
 }
 
 /// The address of the connected peer.

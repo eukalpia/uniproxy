@@ -27,13 +27,14 @@ fn on(curve: &'static str) -> TlsSession {
 
 fn backend(tls: Option<TlsSession>) -> BackConn {
     BackConn {
-        server_addr: "198.51.100.7:443".parse().expect("addr"),
+        server_addr: "198.51.100.7:443".parse().ok(),
         local_addr: None,
         server_id: 1,
         up: true,
         initial_weight: 1,
         weight: 1,
         reused: false,
+        http2_streams: None,
         tls,
     }
 }

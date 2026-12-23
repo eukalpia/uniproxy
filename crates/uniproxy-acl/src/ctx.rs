@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::fact::Fact;
 use crate::sample::Sample;
 pub use crate::stick::{Change, Entry, Found, Item, StickRequest, StickTables};
 
@@ -24,6 +25,11 @@ pub trait Ctx {
     /// Internal-state counters (`fe_conn`, `be_conn(name)`, `nbsrv(name)`, ...) by
     /// HAProxy's fetch name, with its optional argument.
     fn counter(&self, _name: &str, _arg: Option<&str>) -> Option<i64> {
+        None
+    }
+
+    /// A name, a limit or a count of the request, its frontend or its backend.
+    fn fact(&self, _which: Fact) -> Option<Sample<'_>> {
         None
     }
 
@@ -247,8 +253,8 @@ impl Timers {
 /// The backend connection that answered the current response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BackConn {
-    /// The server address HAProxy connected to (`bc_dst`, `bc_dst_port`, `srv_name`).
-    pub server_addr: SocketAddr,
+    /// The address of the server (`bc_dst`, `bc_dst_port`); a unix socket has none.
+    pub server_addr: Option<SocketAddr>,
     /// The local address the connection was made from (`bc_src`), when the socket has one.
     pub local_addr: Option<SocketAddr>,
     /// `srv_id`: the server's 1-based position in its pool.
@@ -261,6 +267,8 @@ pub struct BackConn {
     pub weight: u16,
     /// `bc_reused`: the connection came from the idle pool.
     pub reused: bool,
+    /// Over HTTP/2: how many streams the connection may have. `None`: it is HTTP/1.
+    pub http2_streams: Option<u32>,
     /// The backend TLS session, when the connection is TLS (`ssl_bc`).
     pub tls: Option<TlsSession>,
 }
@@ -285,6 +293,7 @@ pub struct TestCtx {
     pub status: Option<u16>,
     pub res_headers: Vec<(Vec<u8>, Vec<u8>)>,
     pub counters: Vec<(String, Option<String>, i64)>,
+    pub facts: Vec<(Fact, Sample<'static>)>,
     pub vars: Vec<(String, Sample<'static>)>,
     /// Bytes buffered from the client, for layer 6 fetches. `None` means no buffer.
     pub req_payload: Option<Vec<u8>>,
@@ -353,6 +362,9 @@ impl Ctx for TestCtx {
     }
     fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
         self.counters.iter().find(|(n, a, _)| n == name && a.as_deref() == arg).map(|c| c.2)
+    }
+    fn fact(&self, which: Fact) -> Option<Sample<'_>> {
+        self.facts.iter().find(|(f, _)| *f == which).map(|(_, v)| v.clone())
     }
     fn ssl_fc(&self) -> bool {
         self.ssl

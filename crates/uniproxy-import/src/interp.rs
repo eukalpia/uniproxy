@@ -20,9 +20,13 @@ mod http_rules;
 mod logging;
 mod option;
 mod persist;
+mod place;
 mod server;
 mod server_dns;
 mod server_more;
+mod process;
+mod run;
+mod tune;
 mod server_template;
 mod server_tls;
 mod site_opts;
@@ -41,7 +45,11 @@ pub(crate) use self::check_more::CheckExtra;
 pub(crate) use self::checks::Check;
 pub(crate) use self::http_rules::{HttpAction, HttpRule, valid_header_name};
 pub(crate) use self::logging::{GlobalOpts, LogOpts, global as global_opt};
+pub(crate) use self::run::global as global_run;
+pub(crate) use self::tune::{Side, Tune, global as global_tune};
+pub(crate) use self::process::{Process, global as global_process};
 pub(crate) use self::persist::PersistOpts;
+pub(crate) use self::place::{UnixBind, global as global_place};
 pub(crate) use self::server::Server;
 pub(crate) use self::site_opts::SiteOpts;
 pub(crate) use self::stick_table::{StickLine, StickTable, Track, TrackKey};
@@ -79,6 +87,8 @@ use uniproxy_config::model::Balance;
 pub struct Ctx<'a> {
     pub diags: &'a mut Diags,
     pub base_dir: Option<&'a Path>,
+    /// `unix-bind` of the global section.
+    pub unix_bind: UnixBind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +115,8 @@ pub struct Proxy {
     pub tcp_rules: Vec<TcpRule>,
     /// `cache-use` / `cache-store`: ссылки на секции `cache`.
     pub cache_refs: Vec<CacheRef>,
+    /// `use-fcgi-app NAME` and its line: the backend talks FastCGI with that application.
+    pub fcgi_app: Option<(String, usize)>,
     /// `compression algo ...` (имена как в haproxy.cfg, `identity` тоже здесь) и его строка.
     pub compress_algos: Option<(Vec<String>, usize)>,
     /// `compression type ...` и его строка.
@@ -174,6 +186,7 @@ impl Proxy {
             logs: LogOpts::default(),
             errors: Vec::new(),
             errorfiles: None,
+            fcgi_app: None,
         }
     }
 
@@ -199,6 +212,7 @@ impl Proxy {
             Kind::CrtStore => "crt-store",
             Kind::Acme => "acme",
             Kind::Healthcheck => "healthcheck",
+            Kind::FcgiApp => "fcgi-app",
         }
     }
 }
@@ -294,6 +308,11 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "use_backend" => {
             if !wrong_section(p, d, cx, inherited, FRONT) {
                 use_backend(p, args, line, cx);
+            }
+        }
+        "use-fcgi-app" => {
+            if !wrong_section(p, d, cx, inherited, BACK) {
+                crate::fcgi::use_fcgi_app(p, args, line, cx.diags);
             }
         }
         "acl" => acl(p, d, cx),

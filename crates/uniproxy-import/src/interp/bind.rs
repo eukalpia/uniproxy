@@ -1,10 +1,9 @@
 //! Директива `bind`: адреса фронтенда, TLS-сертификат и параметры слушателя.
 
 use super::bind_opts::{self, BindExtra};
-use super::{Ctx, Proxy};
+use super::{Ctx, Proxy, place};
 use crate::lexer::Word;
 use uniproxy_config::model::Address;
-use uniproxy_config::value::parse_address;
 
 /// One certificate source of a `bind` line, in the order it has in the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,12 +42,12 @@ pub(super) fn bind(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) 
     let BindOpts { ssl, certs, accept_proxy, extra } = opts;
     for addr in addrs {
         p.binds.push(Bind {
-            addr,
             ssl,
             certs: certs.clone(),
             accept_proxy,
             line,
-            extra: extra.clone(),
+            extra: extra.for_socket(&addr, line, cx),
+            addr,
         });
     }
 }
@@ -56,17 +55,10 @@ pub(super) fn bind(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) 
 fn bind_addrs(first: &Word, line: usize, cx: &mut Ctx<'_>) -> Option<Vec<Address>> {
     let mut addrs = Vec::new();
     for part in first.text.split(',') {
-        let text = match part.strip_prefix("*:") {
-            Some(rest) => format!(":{rest}"),
-            None => part.to_string(),
-        };
-        match parse_address(&text) {
+        match place::of_bind(part, &cx.unix_bind) {
             Ok(addr) => addrs.push(addr),
-            Err(e) => {
-                cx.diags.error(
-                    line,
-                    format!("bind: адрес \"{part}\" не поддерживается: {}", e.message),
-                );
+            Err(why) => {
+                cx.diags.error(line, format!("bind: адрес \"{part}\" не поддерживается: {why}"));
                 return None;
             }
         }
@@ -122,7 +114,7 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
                 );
                 return None;
             }
-            "name" | "user" | "group" | "mode" | "process" | "thread" | "namespace" | "nice" | "proto" | "id" => {
+            "name" | "process" | "thread" | "namespace" | "nice" | "proto" | "id" => {
                 i += 1;
                 cx.diags.warn(
                     line,

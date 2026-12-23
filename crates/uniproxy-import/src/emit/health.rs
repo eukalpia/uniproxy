@@ -165,10 +165,14 @@ fn rule(r: &HttpRule) -> String {
         HttpTest::Header { name, value: None } => ("header", format!("{{name: {}}}", quote(name))),
         HttpTest::Header { name, value: Some(v) } => ("header", format!("{{name: {}, value: {}}}", quote(name), quote(v))),
     };
-    if r.negate {
-        format!("{{{}: {value}}}", quote(&format!("!{key}")))
-    } else {
-        format!("{{{key}: {value}}}")
+    let key = if r.negate { quote(&format!("!{key}")) } else { key.to_string() };
+    with_comment(&key, &value, r.comment.as_deref())
+}
+
+fn with_comment(key: &str, value: &str, comment: Option<&str>) -> String {
+    match comment {
+        Some(c) => format!("{{{key}: {value}, comment: {}}}", quote(c)),
+        None => format!("{{{key}: {value}}}"),
     }
 }
 
@@ -182,11 +186,16 @@ fn ranges(list: &[(u16, u16)]) -> String {
 fn step(s: &TcpStep) -> String {
     match s {
         TcpStep::Send(bytes) => format!("{{send: {}}}", quote(&escape(bytes))),
-        TcpStep::Expect(TcpExpect::String(b)) => format!("{{expect: {{string: {}}}}}", quote(&escape(b))),
-        TcpStep::Expect(TcpExpect::RString(re)) => format!("{{expect: {{rstring: {}}}}}", quote(re)),
-        TcpStep::Expect(TcpExpect::Binary(b)) => {
-            let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
-            format!("{{expect: {{binary: {}}}}}", quote(&hex))
+        TcpStep::Expect(want, comment) => {
+            let (key, value) = match want {
+                TcpExpect::RString(re) => ("rstring", quote(re)),
+                // The text of `string` is taken as it is written.
+                TcpExpect::String(b) if b.iter().all(|c| matches!(c, 0x20..=0x7e)) => ("string", quote(&String::from_utf8_lossy(b))),
+                TcpExpect::String(b) | TcpExpect::Binary(b) => {
+                    ("binary", quote(&b.iter().map(|x| format!("{x:02x}")).collect::<String>()))
+                }
+            };
+            format!("{{expect: {}}}", with_comment(key, &value, comment.as_deref()))
         }
     }
 }

@@ -1,0 +1,246 @@
+//! FastCGI: `fastcgi_apps` (the applications), `fastcgi` on a route (the use of one), and the
+//! checks of both.
+
+use crate::error::{Diags, Pos};
+use crate::model::*;
+use crate::syntax::{Entry, Kind, Node};
+
+use super::rules::decode_acls;
+use super::util::{block, bool_value, fields, get, null_error, text, valid_header_name, valid_ident};
+
+const APP_KEYS: &[&str] = &["docroot", "index", "path_info", "log_stderr", "pass_header", "set_param", "acls", "keep_conn"];
+const SET_PARAM_KEYS: &[&str] = &["name", "value", "if", "unless"];
+const PASS_HEADER_KEYS: &[&str] = &["name", "if", "unless"];
+
+/// `fastcgi_apps: { NAME: { ... } }`.
+pub(super) fn decode_fastcgi_apps(d: &mut Diags, node: &Node) -> Option<Vec<FastcgiAppDef>> {
+    let entries = block(d, node)?;
+    let mut out: Vec<FastcgiAppDef> = Vec::new();
+    for e in entries {
+        if !valid_ident(&e.key) {
+            d.err(e.key_pos, format!("неверное имя приложения \"{}\"", e.key), Some("допустимы буквы, цифры, _ - .".into()));
+            continue;
+        }
+        if let Some(prev) = out.iter().find(|a| a.name == e.key) {
+            d.err(e.key_pos, format!("приложение \"{}\" уже объявлено", e.key), Some(format!("строка {}", prev.line)));
+            continue;
+        }
+        let Some(app) = decode_app(d, &e.value) else { continue };
+        out.push(FastcgiAppDef { name: e.key.clone(), app, line: e.key_pos.line, col: e.key_pos.col });
+    }
+    Some(out)
+}
+
+/// `fastcgi` of a route: a name, or an application written in place.
+pub(super) fn decode_use(d: &mut Diags, entry: &Entry) -> Option<FastcgiUse> {
+    let pos = entry.key_pos;
+    let source = match &entry.value.kind {
+        Kind::Scalar { .. } => {
+            let name = text(d, &entry.value)?;
+            if !valid_ident(name) {
+                d.err(entry.value.pos, format!("неверное имя приложения \"{name}\""), None);
+                return None;
+            }
+            FastcgiSource::Named(name.to_string())
+        }
+        Kind::Map(_) => FastcgiSource::Inline(decode_app(d, &entry.value)?),
+        Kind::Null => {
+            null_error(d, &entry.value);
+            return None;
+        }
+        Kind::Seq(_) | Kind::Invalid => {
+            d.err(entry.value.pos, "ожидалось имя приложения или блок с docroot", None);
+            return None;
+        }
+    };
+    Some(FastcgiUse { source, line: pos.line, col: pos.col })
+}
+
+/// The body of an application: the keys of `fcgi-app`.
+fn decode_app(d: &mut Diags, node: &Node) -> Option<FastcgiApp> {
+    let entries = fields(d, node, APP_KEYS)?;
+    let docroot = match get(entries, "docroot") {
+        Some(e) => decode_docroot(d, &e.value),
+        None => {
+            d.err(node.pos, "приложение FastCGI должно задавать docroot", None);
+            None
+        }
+    };
+    let index = match get(entries, "index") {
+        Some(e) => decode_index(d, &e.value).map(Some),
+        None => Some(None),
+    };
+    let path_info = match get(entries, "path_info") {
+        Some(e) => decode_path_info(d, &e.value).map(Some),
+        None => Some(None),
+    };
+    let log_stderr = match get(entries, "log_stderr") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(false),
+    };
+    let acls = match get(entries, "acls") {
+        Some(e) => decode_acls(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let pass_header = match get(entries, "pass_header") {
+        Some(e) => decode_pass_headers(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let set_param = match get(entries, "set_param") {
+        Some(e) => decode_set_params(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let keep_conn = match get(entries, "keep_conn") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(true),
+    };
+    Some(FastcgiApp {
+        docroot: docroot?,
+        index: index?,
+        path_info: path_info?,
+        log_stderr: log_stderr?,
+        pass_header: pass_header?,
+        set_param: set_param?,
+        acls: acls?,
+        keep_conn: keep_conn?,
+    })
+}
+
+fn decode_docroot(d: &mut Diags, node: &Node) -> Option<String> {
+    let path = text(d, node)?;
+    if !path.starts_with('/') || path.bytes().any(|b| b < 0x20 || b == 0x7F) {
+        d.err(node.pos, format!("docroot должен быть абсолютным путём: \"{path}\""), None);
+        return None;
+    }
+    Some(path.to_string())
+}
+
+fn decode_index(d: &mut Diags, node: &Node) -> Option<String> {
+    let name = text(d, node)?;
+    if name.is_empty() || name.contains('/') || name.bytes().any(|b| b < 0x20 || b == 0x7F) {
+        d.err(node.pos, format!("index — имя файла без «/»: \"{name}\""), None);
+        return None;
+    }
+    Some(name.to_string())
+}
+
+/// `path_info`: a regular expression with one or two groups: the script name, and the path info.
+fn decode_path_info(d: &mut Diags, node: &Node) -> Option<String> {
+    let src = text(d, node)?;
+    match regex::Regex::new(src) {
+        Ok(re) if (2..=3).contains(&re.captures_len()) => Some(src.to_string()),
+        Ok(_) => {
+            d.err(
+                node.pos,
+                "path_info: выражение должно содержать одну или две группы",
+                Some("первая группа — имя скрипта, вторая (необязательная) — PATH_INFO".into()),
+            );
+            None
+        }
+        Err(e) => {
+            d.err(node.pos, format!("path_info: неверное регулярное выражение: {e}"), None);
+            None
+        }
+    }
+}
+
+/// `pass_header`: a list of names, or of `{ name, if | unless }`.
+fn decode_pass_headers(d: &mut Diags, node: &Node) -> Option<Vec<PassHeader>> {
+    let mut out = Vec::new();
+    for item in list_items(d, node, "pass_header")? {
+        let (name, cond) = match &item.kind {
+            Kind::Map(_) => {
+                let Some(entries) = fields(d, item, PASS_HEADER_KEYS) else { continue };
+                let name = get(entries, "name").and_then(|e| text(d, &e.value).map(str::to_string));
+                (name, decode_condition(d, entries))
+            }
+            _ => (text(d, item).map(str::to_string), Some(None)),
+        };
+        let (Some(name), Some(cond)) = (name, cond) else { continue };
+        if !valid_header_name(&name) {
+            d.err(item.pos, format!("неверное имя заголовка \"{name}\""), None);
+            continue;
+        }
+        if name.eq_ignore_ascii_case("proxy") {
+            d.err(
+                item.pos,
+                "заголовок Proxy не передаётся приложению: через него подменяют HTTP_PROXY (httpoxy)",
+                None,
+            );
+            continue;
+        }
+        out.push(PassHeader { name, cond });
+    }
+    Some(out)
+}
+
+/// `set_param`: a list of `{ name, value, if | unless }`.
+fn decode_set_params(d: &mut Diags, node: &Node) -> Option<Vec<SetParam>> {
+    let mut out = Vec::new();
+    for item in list_items(d, node, "set_param")? {
+        let Some(entries) = fields(d, item, SET_PARAM_KEYS) else { continue };
+        let name = get(entries, "name").and_then(|e| text(d, &e.value).map(str::to_string));
+        let value = get(entries, "value").and_then(|e| text(d, &e.value).map(str::to_string));
+        let cond = decode_condition(d, entries);
+        let (Some(name), Some(value), Some(cond)) = (name, value, cond) else { continue };
+        if !valid_header_name(&name) {
+            d.err(item.pos, format!("неверное имя параметра \"{name}\""), None);
+            continue;
+        }
+        out.push(SetParam { name, value, cond });
+    }
+    Some(out)
+}
+
+/// `if: <condition>` or `unless: <condition>` in an entry of a map. `Some(None)` when there is none.
+fn decode_condition(d: &mut Diags, entries: &[Entry]) -> Option<Option<String>> {
+    match (get(entries, "if"), get(entries, "unless")) {
+        (None, None) => Some(None),
+        (Some(e), None) | (None, Some(e)) => Some(Some(format!("{} {}", e.key, text(d, &e.value)?))),
+        (Some(_), Some(second)) => {
+            d.err(second.key_pos, "условие может быть только одно: if или unless", None);
+            None
+        }
+    }
+}
+
+/// The items of a list. A non-list is an error.
+fn list_items<'n>(d: &mut Diags, node: &'n Node, key: &str) -> Option<&'n [Node]> {
+    match &node.kind {
+        Kind::Seq(items) => Some(items.as_slice()),
+        Kind::Null => {
+            null_error(d, node);
+            None
+        }
+        Kind::Invalid => None,
+        Kind::Scalar { .. } | Kind::Map(_) => {
+            d.err(node.pos, format!("\"{key}\": ожидался список"), None);
+            None
+        }
+    }
+}
+
+/// Every application that a route uses is declared.
+pub(super) fn check_uses(d: &mut Diags, apps: &[FastcgiAppDef], sites: &[Site]) {
+    for route in sites.iter().flat_map(|s| &s.routes) {
+        let Action::Proxy(Proxy { fastcgi: Some(u), .. }) = &route.action else { continue };
+        if let FastcgiSource::Named(name) = &u.source
+            && !apps.iter().any(|a| a.name == *name)
+        {
+            d.err(Pos { line: u.line, col: u.col }, format!("fastcgi: приложение \"{name}\" не объявлено в fastcgi_apps"), None);
+        }
+    }
+}
+
+/// What a route to FastCGI servers cannot have.
+pub(super) fn check_route(d: &mut Diags, used: &FastcgiUse, backends: &[Backend], health: &HealthCheck) {
+    let pos = Pos { line: used.line, col: used.col };
+    if backends.iter().any(|b| b.http2) {
+        d.err(pos, "fastcgi: сервер не может говорить и FastCGI, и HTTP/2", None);
+    }
+    // A server may name another check than the route's.
+    let of_servers = backends.iter().filter_map(|b| b.check.as_ref()?.base.as_deref());
+    if of_servers.chain([health]).any(|h| h.enabled && h.kind == CheckKind::Http) {
+        d.err(pos, "fastcgi: проверка по HTTP серверу FastCGI не подходит", Some("задайте type: tcp".into()));
+    }
+}

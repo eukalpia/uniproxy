@@ -1220,3 +1220,44 @@ fn fix_tag_value_by_number_and_name() {
     assert!(set().expr("str(a),fix_tag_value(Nope)").unwrap_err().message.contains("Unknown FIX tag"));
 }
 
+
+// --- curve2name ----------------------------------------------------------------------------------
+
+#[test]
+fn curve2name_gives_the_name_in_the_asked_convention() {
+    // RFC 8422 and RFC 7919: P-256 is group 23, x25519 is 29, ffdhe2048 is 256.
+    check("int(23),curve2name(iana)", st("secp256r1"));
+    check("int(23),curve2name(ansi)", st("prime256v1"));
+    check("int(23),curve2name(nist)", st("P-256"));
+    check("int(29),curve2name(iana)", st("x25519"));
+    check("int(256),curve2name(iana)", st("ffdhe2048"));
+    // A name is matched without regard to case, and an alias gives the canonical name.
+    check("str(SECP256R1),curve2name(ansi)", st("prime256v1"));
+    check("str(ecdh_x25519),curve2name(iana)", st("x25519"));
+    check("str(P-384),curve2name(iana)", st("secp384r1"));
+    // A group with no name in the asked convention gives its number.
+    check("int(24),curve2name(ansi)", st("24"));
+    // Unknown input is returned as it is.
+    check("int(999),curve2name(iana)", st("999"));
+    check("str(nosuchgroup),curve2name(iana)", st("nosuchgroup"));
+    // The format is fixed when the configuration is read.
+    assert!(set().expr("int(23),curve2name(der)").is_err());
+}
+
+// --- x509_v_err_str ------------------------------------------------------------------------------
+
+#[test]
+fn x509_v_err_str_names_the_openssl_code() {
+    // The codes of OpenSSL's x509_vfy.h (X509_V_ERR_*); the output is the macro name.
+    check("int(0),x509_v_err_str", st("X509_V_OK"));
+    check("int(2),x509_v_err_str", st("X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT"));
+    check("int(9),x509_v_err_str", st("X509_V_ERR_CERT_NOT_YET_VALID"));
+    check("int(10),x509_v_err_str", st("X509_V_ERR_CERT_HAS_EXPIRED"));
+    check("int(18),x509_v_err_str", st("X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT"));
+    check("int(19),x509_v_err_str", st("X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN"));
+    check("int(20),x509_v_err_str", st("X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY"));
+    check("int(28),x509_v_err_str", st("X509_V_ERR_CERT_REJECTED"));
+    // A number OpenSSL does not define is printed as a number.
+    check("int(-7),x509_v_err_str", st("-7"));
+    check("int(9999),x509_v_err_str", st("9999"));
+}

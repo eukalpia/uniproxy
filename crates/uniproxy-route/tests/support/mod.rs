@@ -9,6 +9,7 @@ use uniproxy_config::model::{
 pub fn config(sites: Vec<Site>) -> Config {
     Config {
         http_errors: Vec::new(),
+        fastcgi_apps: Vec::new(),
         listen: Listen {
             http: Some(Address::Any { port: 80 }),
             https: Some(Address::Any { port: 443 }),
@@ -34,7 +35,7 @@ pub fn config(sites: Vec<Site>) -> Config {
         run: Default::default(),
         api: Default::default(),
         stick_tables: Vec::new(),
-        trusted_proxies: Vec::new(),
+        trusted_proxies: Default::default(),
         dns: Default::default(),
     }
 }

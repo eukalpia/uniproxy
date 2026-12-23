@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use uniproxy_core::announce::{Announce, Client};
 use uniproxy_core::lb::Server;
 use uniproxy_core::upstream::{self, Upstream};
-use uniproxy_h2conn::{Connection, ErrorCode, HeaderField, Settings};
+use uniproxy_h2conn::{Connection, ErrorCode, HeaderField};
 use uniproxy_rt as rt;
 
 use super::call::{Call, Reply};
@@ -134,15 +134,20 @@ type Shared = (Key, Option<Announce>);
 const MOST_ANNOUNCED: usize = 1024;
 
 /// The HTTP/2 connections of a thread to all servers.
-#[derive(Default)]
 pub(crate) struct Sessions {
     open: RefCell<HashMap<Shared, Vec<Rc<Link<Origin>>>>>,
     opening: RefCell<HashMap<Shared, Rc<Gate>>>,
     /// Servers that chose HTTP/1.1 when they last had the choice.
     http1: RefCell<HashSet<Key>>,
+    /// The settings of our side of each connection to a server (`limits.http2_upstream`).
+    client: uniproxy_h2conn::Settings,
 }
 
 impl Sessions {
+    pub(crate) fn new(client: uniproxy_h2conn::Settings) -> Self {
+        Sessions { open: RefCell::default(), opening: RefCell::default(), http1: RefCell::default(), client }
+    }
+
     /// A stream on a connection to `server` that is already there and announced `proxy`.
     pub fn join(&self, server: &Server, proxy: Option<Announce>) -> Option<Box<Call>> {
         self.join_key(server, &(Key::of(server, server.addr()), proxy))
@@ -207,7 +212,7 @@ impl Sessions {
             max_idle: if stays { timing.max_idle } else { Duration::ZERO },
             last_used: Cell::new(rt::now()),
         };
-        let link = Link::new(Connection::client(Settings::client()), side, timing.epoch);
+        let link = Link::new(Connection::client(self.client.clone()), side, timing.epoch);
         self.open.borrow_mut().entry(key.clone()).or_default().push(link.clone());
         let (all, running) = (self.clone(), link.clone());
         rt::spawn(async move {

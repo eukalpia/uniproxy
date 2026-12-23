@@ -9,10 +9,16 @@ use std::time::Duration;
 use uniproxy_acl::cond::AclSet;
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
+use uniproxy_acl::fact::Fact;
+use uniproxy_acl::sample::Sample;
 use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, AsyncStream, TcpStream};
 use uniproxy_rules::{Edits, Phase, Pos, RuleSet, TcpVerdict};
 
+use crate::gate::Gate;
+use crate::lb::Pool;
+use crate::meter::Meter;
+use crate::proxy_accept::Ends;
 use crate::visit::Said;
 
 /// Compiled rules of one listener.
@@ -87,20 +93,59 @@ impl TcpRules {
     }
 }
 
+/// Where a client is: the counters and names that the rules and the log read.
+#[derive(Clone, Copy)]
+pub struct Place<'a> {
+    pub gate: &'a Gate,
+    pub pool: &'a Pool,
+    pub meter: &'a Meter,
+}
+
+impl<'a> Place<'a> {
+    /// The listener is the frontend and the backend, and there is no other: only servers are named.
+    pub fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
+        let known = |rate: Option<u64>| rate.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+        if name.starts_with("srv_") {
+            let k = self.pool.server_named(arg?)?;
+            return match name {
+                "srv_sess_rate" => known(self.meter.session_rate(Some(k))),
+                _ => self.pool.servers()[k].counter(name),
+            };
+        }
+        match name {
+            "fe_conn" | "dst_conn" => Some(self.gate.open() as i64),
+            "act_conn" => Some(self.gate.global().open() as i64),
+            "fe_sess_rate" => known(self.meter.connection_rate()),
+            "be_sess_rate" => known(self.meter.session_rate(None)),
+            _ => self.pool.counter(name),
+        }
+    }
+
+    pub fn fact(&self, which: Fact) -> Option<Sample<'a>> {
+        matches!(which, Fact::FrontendName | Fact::BackendName).then(|| Sample::Str(self.gate.name().as_bytes().into()))
+    }
+}
+
 /// What the rules see of a TCP connection.
 struct TcpCtx<'a> {
-    src: SocketAddr,
-    dst: Option<SocketAddr>,
+    at: Place<'a>,
+    ends: Ends,
     payload: Option<&'a [u8]>,
     may_change: bool,
 }
 
 impl Ctx for TcpCtx<'_> {
     fn src(&self) -> Option<SocketAddr> {
-        Some(self.src)
+        self.ends.client.inet()
     }
     fn dst(&self) -> Option<SocketAddr> {
-        self.dst
+        self.ends.local?.inet()
+    }
+    fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
+        self.at.counter(name, arg)
+    }
+    fn fact(&self, which: Fact) -> Option<Sample<'_>> {
+        self.at.fact(which)
     }
     fn req_payload(&self) -> Option<&[u8]> {
         self.payload
@@ -115,8 +160,8 @@ fn refused(v: &TcpVerdict) -> bool {
 }
 
 /// `connection` rules, at accept. `false`: drop the connection.
-pub(crate) fn on_connection(r: &TcpRules, src: SocketAddr, dst: Option<SocketAddr>) -> bool {
-    let ctx = TcpCtx { src, dst, payload: None, may_change: false };
+pub(crate) fn on_connection(r: &TcpRules, at: Place<'_>, ends: Ends) -> bool {
+    let ctx = TcpCtx { at, ends, payload: None, may_change: false };
     !refused(&r.connection.eval_tcp(&ctx, &mut Scratch::default(), &mut Edits::default(), true))
 }
 
@@ -124,13 +169,13 @@ pub(crate) fn on_connection(r: &TcpRules, src: SocketAddr, dst: Option<SocketAdd
 /// (up to `inspect-delay`) and appends them to `head`. `false`: drop the connection.
 pub(crate) async fn on_session_and_content(
     r: &TcpRules,
+    at: Place<'_>,
     client: &TcpStream,
-    src: SocketAddr,
-    dst: Option<SocketAddr>,
+    ends: Ends,
     head: &mut Vec<u8>,
     said: &mut Said,
 ) -> bool {
-    let ctx = TcpCtx { src, dst, payload: None, may_change: false };
+    let ctx = TcpCtx { at, ends, payload: None, may_change: false };
     if refused(&r.session.eval_tcp(&ctx, &mut Scratch::default(), &mut Edits::default(), true)) {
         return false;
     }
@@ -144,7 +189,7 @@ pub(crate) async fn on_session_and_content(
     let mut eof = false;
     loop {
         let final_call = delay.is_zero() || eof || head.len() >= MAX_INSPECT || rt::now() >= deadline;
-        let ctx = TcpCtx { src, dst, payload: Some(head), may_change: !final_call };
+        let ctx = TcpCtx { at, ends, payload: Some(head), may_change: !final_call };
         match r.content.eval_tcp(&ctx, &mut scratch, &mut edits, final_call) {
             TcpVerdict::NeedMoreData if !final_call => {}
             v => {

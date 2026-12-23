@@ -5,6 +5,8 @@ use std::mem::{self, MaybeUninit};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::os::fd::RawFd;
 
+use uniproxy_addr::{Addr, Kind, UnixAddr};
+
 /// Turns a `-1` syscall result into `io::Error::last_os_error()`.
 pub(crate) fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
     if r == -1 { Err(io::Error::last_os_error()) } else { Ok(r) }
@@ -66,7 +68,45 @@ pub(crate) fn getsockopt_int(fd: RawFd, level: libc::c_int, opt: libc::c_int) ->
 }
 
 /// Encodes `addr` as a `sockaddr_storage` plus the length to pass to the kernel.
-pub(crate) fn sockaddr_from(addr: &SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
+pub(crate) fn sockaddr_from(addr: &Addr) -> io::Result<(libc::sockaddr_storage, libc::socklen_t)> {
+    match addr {
+        Addr::Ip(a) => Ok(inet_from(a)),
+        Addr::Unix(a) => unix_from(*a),
+    }
+}
+
+/// Where the name begins in a `sockaddr_un`.
+const UNIX_NAME: usize = mem::offset_of!(libc::sockaddr_un, sun_path);
+
+fn unix_from(addr: UnixAddr) -> io::Result<(libc::sockaddr_storage, libc::socklen_t)> {
+    if addr.kind() != Kind::File && !cfg!(target_os = "linux") {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "only Linux has unix sockets without a file"));
+    }
+    let mut storage = zeroed_storage();
+    // SAFETY: sockaddr_storage is large and aligned enough for sockaddr_un.
+    let sun = unsafe { &mut *(&mut storage as *mut _ as *mut libc::sockaddr_un) };
+    sun.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    // A zero byte comes after a path, and before a name that is not one.
+    let at = usize::from(addr.kind() != Kind::File);
+    let name = addr.name().as_bytes();
+    if name.len() + 1 > sun.sun_path.len() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    for (to, from) in sun.sun_path[at..].iter_mut().zip(name) {
+        *to = *from as libc::c_char;
+    }
+    let len = match addr.kind() {
+        Kind::Padded => mem::size_of::<libc::sockaddr_un>(),
+        Kind::File | Kind::Abstract => UNIX_NAME + name.len() + 1,
+    };
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    {
+        sun.sun_len = len as u8;
+    }
+    Ok((storage, len as libc::socklen_t))
+}
+
+pub(crate) fn inet_from(addr: &SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
     // SAFETY: an all-zero sockaddr_storage is a valid value.
     let mut storage: libc::sockaddr_storage = unsafe { mem::zeroed() };
     let len = match addr {
@@ -98,6 +138,26 @@ pub(crate) fn sockaddr_from(addr: &SocketAddr) -> (libc::sockaddr_storage, libc:
         }
     };
     (storage, len as libc::socklen_t)
+}
+
+/// The name in a kernel-filled `sockaddr_storage` of `len` bytes, if it is a unix socket with a
+/// name that we have given it ourselves.
+pub(crate) fn unix_to(storage: &libc::sockaddr_storage, len: libc::socklen_t) -> Option<UnixAddr> {
+    if libc::c_int::from(storage.ss_family) != libc::AF_UNIX {
+        return None;
+    }
+    // SAFETY: the family says the storage holds a sockaddr_un, and all of the storage is
+    // initialized, whatever part of it the kernel has filled.
+    let sun = unsafe { &*(storage as *const _ as *const libc::sockaddr_un) };
+    let len = (len as usize).checked_sub(UNIX_NAME)?.min(sun.sun_path.len());
+    let name: Vec<u8> = sun.sun_path[..len].iter().map(|c| *c as u8).collect();
+    let known = |kind, name: &[u8]| UnixAddr::known(kind, std::str::from_utf8(name).ok()?);
+    let until_zero = |b: &[u8]| b.iter().position(|b| *b == 0).unwrap_or(b.len());
+    match name.split_first()? {
+        (0, name) if name.len() + 1 == sun.sun_path.len() => known(Kind::Padded, &name[..until_zero(name)]),
+        (0, name) => known(Kind::Abstract, name),
+        _ => known(Kind::File, &name[..until_zero(&name)]),
+    }
 }
 
 /// Decodes a kernel-filled `sockaddr_storage`.

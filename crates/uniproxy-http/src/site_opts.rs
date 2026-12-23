@@ -8,6 +8,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use uniproxy_addr::Addr;
 use uniproxy_config::model::{CaptureSpec, ForwardedParam, RestrictHdrNames, SiteOptions};
 use uniproxy_h1::Header;
 use uniproxy_rules::LogFmt;
@@ -120,7 +121,7 @@ pub(crate) fn server_headers(opts: &SiteOptions, conn: &ClientConn, host: &[u8])
         out.push(("connection".to_string(), "close".to_string()));
     }
     if opts.originalto
-        && let Some(addr) = conn.local
+        && let Some(addr) = conn.local.and_then(Addr::inet)
     {
         out.push(("x-original-to".to_string(), addr.to_string()));
     }
@@ -150,16 +151,18 @@ fn forwarded(params: &[ForwardedParam], conn: &ClientConn, host: &[u8]) -> Strin
         parts.push(format!("host=\"{quoted}\""));
     }
     if has(ForwardedParam::By) {
-        parts.push(format!("by={}", node(conn.local, has(ForwardedParam::ByPort))));
+        parts.push(format!("by={}", node(conn.local.and_then(Addr::inet), has(ForwardedParam::ByPort))));
     }
     if has(ForwardedParam::For) {
-        parts.push(format!("for={}", node(Some(conn.peer), has(ForwardedParam::ForPort))));
+        parts.push(format!("for={}", node(conn.peer.inet(), has(ForwardedParam::ForPort))));
     }
     parts.join(";")
 }
 
 #[cfg(test)]
 mod tests {
+    use uniproxy_core::proxy_accept::Ends;
+
     use super::*;
 
     #[test]
@@ -173,7 +176,10 @@ mod tests {
     #[test]
     fn forwarded_quotes_what_the_grammar_requires() {
         use ForwardedParam::*;
-        let conn = |peer: &str| ClientConn::plain(peer.parse().unwrap(), Some("192.0.2.1:443".parse().unwrap()), std::time::Instant::now());
+        let conn = |client: &str| {
+            let ends = Ends { client: client.parse().unwrap(), local: "192.0.2.1:443".parse().ok() };
+            ClientConn::plain(ends, std::time::Instant::now())
+        };
         let v4 = conn("198.51.100.7:60138");
         assert_eq!(forwarded(&[Proto, For], &v4, b"a.test"), "proto=http;for=198.51.100.7");
         assert_eq!(

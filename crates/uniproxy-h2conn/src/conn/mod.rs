@@ -77,6 +77,8 @@ pub struct Connection {
     streams: HashMap<u32, Stream>,
     /// Highest stream id in use (only clients open streams). Ids above it are idle.
     highest: u32,
+    /// Streams the peer has opened on this connection (for `max_total_streams`).
+    opened: u32,
     tombstones: VecDeque<u32>,
     block: Option<Block>,
 
@@ -209,6 +211,7 @@ impl Connection {
             events: VecDeque::new(),
             streams: HashMap::new(),
             highest: 0,
+            opened: 0,
             tombstones: VecDeque::new(),
             block: None,
             expect_table_update: false,
@@ -399,8 +402,12 @@ impl Connection {
         if !usable {
             return 0;
         }
-        let most = self.cfg.max_concurrent_streams.min(self.peer_max_streams) as usize;
-        most.saturating_sub(self.streams.len())
+        (self.streams_limit() as usize).saturating_sub(self.streams.len())
+    }
+
+    /// How many streams a client may have open at a time, by its own limit and the server's.
+    pub fn streams_limit(&self) -> u32 {
+        self.cfg.max_concurrent_streams.min(self.peer_max_streams)
     }
 
     /// True once the connection has failed or sent a final GOAWAY.

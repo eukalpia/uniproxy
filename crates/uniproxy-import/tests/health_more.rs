@@ -195,9 +195,9 @@ fn tcp_check_steps_map_to_health_tcp() {
     let steps = &cfg.tcp[0].health.tcp_steps;
     assert_eq!(steps.len(), 4);
     assert_eq!(steps[0], TcpStep::Send(b"EHLO test\r\n".to_vec()));
-    assert_eq!(steps[1], TcpStep::Expect(TcpExpect::RString("^250".into())));
+    assert_eq!(steps[1], TcpStep::Expect(TcpExpect::RString("^250".into()), None));
     assert_eq!(steps[2], TcpStep::Send(vec![0x0a, 0x0d]));
-    assert_eq!(steps[3], TcpStep::Expect(TcpExpect::Binary(b"OK".to_vec())));
+    assert_eq!(steps[3], TcpStep::Expect(TcpExpect::Binary(b"OK".to_vec()), None));
 }
 
 #[test]
@@ -247,4 +247,55 @@ fn a_tcp_backend_may_be_checked_over_http() {
     assert_eq!((&h.kind, &*h.method, h.path.as_deref(), h.port, h.expect.len()), (&CheckKind::Http, "OPTIONS", Some("/primary"), Some(8008), 1));
     assert_eq!((h.every, h.fall, h.rise), (Duration::from_secs(3), 3, 2));
     assert!(l.backends.iter().all(|b| b.shutdown_when_down && b.check.is_none() && b.max_connections == Some(100)));
+}
+
+/// `http-check comment` is for the expect after it: its text is the reason of that rule's failure.
+#[test]
+fn http_check_comment_goes_to_the_next_expect_rule() {
+    let backend = "    option httpchk GET /ready\n\
+                   \x20   http-check comment ready-wait\n\
+                   \x20   http-check expect status 200\n\
+                   \x20   http-check expect ! string down comment not-down\n";
+    let (cfg, diags) = ok(&app(backend, CHECKED));
+    let h = only_proxy(&cfg, "a.example.com").health;
+    assert_eq!(h.expect[0].comment.as_deref(), Some("ready-wait"));
+    assert_eq!(h.expect[1].comment.as_deref(), Some("not-down"));
+    assert!(!diags.iter().any(|d| d.message.contains("comment не переносится")), "{diags:#?}");
+}
+
+#[test]
+fn http_check_comment_before_a_send_is_dropped_with_the_send() {
+    let backend = "    option httpchk GET /ready\n\
+                   \x20   http-check comment for-nothing\n\
+                   \x20   http-check send meth HEAD\n\
+                   \x20   http-check expect status 200\n";
+    let h = health(&app(backend, CHECKED));
+    assert_eq!(h.expect[0].comment, None);
+}
+
+/// As HAProxy has it (`check_tcpcheck_rules`): a comment is for all the rules of one kind that follow.
+#[test]
+fn a_tcp_check_comment_is_for_the_expects_up_to_the_next_send() {
+    let src = "frontend mail\n\
+               \x20   bind :2525\n\
+               \x20   mode tcp\n\
+               \x20   default_backend mx\n\
+               backend mx\n\
+               \x20   mode tcp\n\
+               \x20   option tcp-check\n\
+               \x20   tcp-check send PING\n\
+               \x20   tcp-check comment pong-wait\n\
+               \x20   tcp-check expect string +PONG\n\
+               \x20   tcp-check expect string OK comment last-word\n\
+               \x20   tcp-check expect string yes\n\
+               \x20   tcp-check send QUIT\n\
+               \x20   tcp-check expect string bye\n\
+               \x20   server m1 10.0.0.5:25 check\n";
+    let (cfg, diags) = ok(src);
+    let comments: Vec<_> = cfg.tcp[0].health.tcp_steps.iter().filter_map(|s| match s {
+        TcpStep::Expect(_, comment) => Some(comment.as_deref()),
+        TcpStep::Send(_) => None,
+    }).collect();
+    assert_eq!(comments, [Some("pong-wait"), Some("last-word"), Some("pong-wait"), None]);
+    assert!(!diags.iter().any(|d| d.message.contains("comment не переносится")), "{diags:#?}");
 }

@@ -14,7 +14,6 @@ use uniproxy_route::Router;
 
 use uniproxy_stick::{RateLimiter, StickKey};
 
-use crate::ctx::Counters;
 use crate::pool::IdlePool;
 
 mod build;
@@ -52,6 +51,12 @@ pub struct HttpOptions {
     pub lists: Arc<uniproxy_acl::lists::Lists>,
     /// Responses compressed at once in the process (`limits.max_compressions`).
     pub max_compressions: u32,
+    /// HTTP/2 settings of our side of a client connection (`limits.http2`).
+    pub h2: uniproxy_h2conn::Settings,
+    /// HTTP/2 settings of our side of a server connection (`limits.http2_upstream`).
+    pub h2_client: uniproxy_h2conn::Settings,
+    /// `false`: no HTTP/2 to clients, neither in ALPN nor with prior knowledge.
+    pub h2_enabled: bool,
     /// Client connections per process (HTTP and HTTPS together, split evenly over threads).
     /// Beyond it new connections are accepted and closed at once, so descriptors and memory
     /// stay bounded under a flood.
@@ -74,6 +79,9 @@ impl Default for HttpOptions {
             config_dir: None,
             lists: Arc::default(),
             max_compressions: 256,
+            h2: uniproxy_h2conn::Settings::default(),
+            h2_client: uniproxy_h2conn::Settings::client(),
+            h2_enabled: true,
         }
     }
 }
@@ -236,12 +244,15 @@ pub struct HttpService {
     pub(crate) log_asks_of_server: bool,
     /// `log.separate_errors`: lines about something that went wrong have the level `err`.
     pub(crate) separate_errors: bool,
-    /// Log name per route: `host` or `host/path-prefix`.
+    /// What each route is called in the log, the statistics and the rules: its `name`, or
+    /// `<host>`, `<host>_2`, ...
     pub(crate) route_names: Vec<String>,
+    /// The routes by those names.
+    pub(crate) routes_by_name: std::collections::HashMap<String, usize>,
     /// Host per site (by `SiteId::index`).
     pub(crate) site_hosts: Vec<String>,
     /// Proxies before us whose word about the client counts.
-    pub(crate) trusted_proxies: Vec<uniproxy_config::model::IpNet>,
+    pub(crate) trusted_proxies: uniproxy_config::model::Trusted,
     /// Origin of the millisecond clock the rate limiters use.
     pub(crate) epoch: std::time::Instant,
     /// Pending ACME HTTP-01 challenges, served at `/.well-known/acme-challenge/<token>`.
@@ -275,6 +286,8 @@ pub struct HttpService {
     pub(crate) site_ext: Vec<crate::site_opts::SiteExt>,
     /// Per route: `http-after-response` rules.
     pub(crate) route_after: Vec<uniproxy_rules::RuleSet>,
+    /// Per route: the FastCGI application of its servers.
+    pub(crate) route_fastcgi: Vec<Option<Arc<crate::fastcgi::App>>>,
     /// Per route: its `stick:` rules, when it has any.
     pub(crate) route_sticks: Vec<Option<Box<crate::stick::RouteSticks>>>,
 }
@@ -388,12 +401,8 @@ impl Worker {
             .iter()
             .map(|c| c.and_then(|c| uniproxy_cache::Cache::new(c).ok()))
             .collect();
-        Worker { svc, pickers, idle, sessions: Rc::default(), log, stats, thread_index, requests: std::cell::Cell::new(0), caches }
-    }
-
-    /// What the counter fetches read, for a client with or without TLS.
-    pub(crate) fn counters<'a>(&'a self, tls: bool, pool: Option<&'a Pool>) -> Counters<'a> {
-        Counters { thread: self.thread_index, gate: Some(self.svc.gate(tls)), pool }
+        let sessions = Rc::new(crate::h2::Sessions::new(svc.opts.h2_client.clone()));
+        Worker { svc, pickers, idle, sessions, log, stats, thread_index, requests: std::cell::Cell::new(0), caches }
     }
 
     /// The number of the next request: no other thread of the process gives the same one.

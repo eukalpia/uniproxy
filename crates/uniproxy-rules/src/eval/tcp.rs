@@ -91,6 +91,7 @@ impl RuleSet {
                 TcpFlow::Next => {}
                 TcpFlow::Stop(verdict) => {
                     edits.resume = 0;
+                    edits.ended_by(&rule.pos);
                     return verdict;
                 }
                 TcpFlow::Wait => return TcpVerdict::NeedMoreData,

@@ -37,7 +37,7 @@ mod target;
 pub use per_server::{Checks, ChecksBuilder};
 pub use http_probe::http_expect_ok;
 use agent_check::agent_loop;
-use http_probe::{contains, http_exchange, run_steps};
+use http_probe::{contains, http_exchange, http_expect_failure, run_steps};
 use protocols::Protocol;
 use uniproxy_rt::note;
 
@@ -101,7 +101,8 @@ pub enum Probe {
 #[derive(Debug, Clone)]
 pub enum Step {
     Send(Vec<u8>),
-    Expect(Want),
+    /// With the comment for the reason, when nothing of the kind comes.
+    Expect(Want, Option<String>),
 }
 
 /// What an `expect` step waits for in the reply to the last `send`.
@@ -141,6 +142,7 @@ pub struct HttpProbe {
 struct Rule {
     negate: bool,
     test: Test,
+    comment: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -373,6 +375,14 @@ fn apply_result(server: &Server, p: &CheckParams, up: &mut bool, health: &mut u3
     }
 }
 
+/// Adds a rule's `comment` to a failure reason, as HAProxy's tcpcheck.c does.
+pub(super) fn with_comment(reason: String, comment: Option<&str>) -> String {
+    match comment {
+        Some(c) => format!("{reason} comment: {c}"),
+        None => reason,
+    }
+}
+
 /// Result of a check that passed the connect and the probe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
@@ -432,10 +442,9 @@ async fn check_once(server: &Server, p: &CheckParams) -> Result<Outcome, String>
                     if status == 404 && h.disable_on_404 {
                         return Ok(Outcome::Drain);
                     }
-                    if http_expect_ok(h, status, &headers, &body) {
-                        Ok(Outcome::Pass)
-                    } else {
-                        Err(format!("Layer7 wrong status or expectation (status {status})"))
+                    match http_expect_failure(h, status, &headers, &body) {
+                        Ok(()) => Ok(Outcome::Pass),
+                        Err(comment) => Err(with_comment(format!("Layer7 wrong status or expectation (status {status})"), comment)),
                     }
                 }
                 Ok(Err(e)) => Err(e),

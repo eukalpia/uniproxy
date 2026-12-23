@@ -4,7 +4,8 @@ use super::{Ctx};
 use crate::lexer::Word;
 use crate::time;
 use std::time::Duration;
-use uniproxy_config::model::{ListenOptions, TlsVersion};
+use uniproxy_config::model::{Address, ListenOptions, TlsVersion};
+use uniproxy_config::value;
 
 #[derive(Debug, Clone, Default)]
 pub struct BindExtra {
@@ -17,6 +18,30 @@ pub struct BindExtra {
     pub no_versions: Vec<(TlsVersion, usize)>,
     /// `tls-tickets` (true) or `no-tls-tickets` (false).
     pub tickets: Option<(bool, usize)>,
+}
+
+impl BindExtra {
+    /// The options that a socket at `addr` has: HAProxy ignores the others.
+    pub(super) fn for_socket(&self, addr: &Address, line: usize, cx: &mut Ctx<'_>) -> BindExtra {
+        let all = &self.sock;
+        let mut ours = match addr {
+            Address::Unix(a) => {
+                let mut ours = ListenOptions { backlog: all.backlog, ..ListenOptions::default() };
+                if a.path().is_some() {
+                    (ours.mode, ours.user, ours.group) = (all.mode, all.user.clone(), all.group.clone());
+                }
+                ours
+            }
+            _ => ListenOptions { mode: None, user: None, group: None, ..all.clone() },
+        };
+        if ours != *all {
+            cx.diags.warn(line, format!("bind {addr}: параметры другого вида сокетов опущены, HAProxy их не применяет"));
+        }
+        if matches!(addr, Address::Unix(a) if a.path().is_some()) {
+            cx.unix_bind.complete(&mut ours);
+        }
+        BindExtra { sock: ours, ..self.clone() }
+    }
 }
 
 /// The TLS settings of a listener. UniProxy has one listener per port, so all TLS binds of it agree.
@@ -92,6 +117,17 @@ pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize,
         "v4v6" => b.sock.v4v6 = true,
         "v6only" => b.sock.v6only = true,
         "transparent" => b.sock.transparent = true,
+        "mode" => {
+            if let Some(v) = value(args, i, opt, line, cx) {
+                b.sock.mode = checked(value::parse_mode(&v.text), opt, line, cx);
+            }
+        }
+        "user" | "uid" | "group" | "gid" => {
+            if let Some(v) = value(args, i, opt, line, cx) {
+                let name = checked(value::parse_account(&v.text), opt, line, cx);
+                *(if matches!(opt, "user" | "uid") { &mut b.sock.user } else { &mut b.sock.group }) = name;
+            }
+        }
         "verify" => verify(b, args, i, line, cx),
         "ca-file" => {
             if let Some(v) = value(args, i, opt, line, cx) {
@@ -137,6 +173,10 @@ fn value(args: &[Word], i: &mut usize, opt: &str, line: usize, cx: &mut Ctx<'_>)
         cx.diags.error(line, format!("bind: {opt} без значения"));
     }
     w
+}
+
+fn checked<T>(r: Result<T, value::ValueError>, opt: &str, line: usize, cx: &mut Ctx<'_>) -> Option<T> {
+    r.map_err(|e| cx.diags.error(line, format!("bind {opt}: {}", e.message))).ok()
 }
 
 fn bounded(w: Word, lo: u32, hi: u32, opt: &str, line: usize, cx: &mut Ctx<'_>) -> Option<u32> {

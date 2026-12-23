@@ -2,7 +2,7 @@
 //! known in advance. The whole line becomes one backend entry with `replicas`: one place for each
 //! address of the name, or for each SRV record (`_http._tcp.app`).
 
-use super::server::{resolve_server_addr, server_params, Server};
+use super::server::{server_addr, server_params, Server};
 use super::{Ctx, Proxy};
 use crate::lexer::Word;
 use uniproxy_config::model::{Address, Replicas};
@@ -79,7 +79,7 @@ fn template_addr(text: &str, port: Option<u16>, count: u32, line: usize, cx: &mu
         }
         return Some((Address::Name { host: srv.to_ascii_lowercase(), port: 0 }, Replicas::Records(places(count))));
     }
-    let addr = resolve_server_addr(text, port, line, cx)?;
+    let addr = server_addr(text, port, line, cx)?;
     let replicas = match addr {
         Address::Name { .. } => Replicas::Addresses(places(count)),
         _ if count > 1 => {

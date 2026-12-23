@@ -42,6 +42,9 @@ pub(crate) enum Value<'a> {
         parts: &'a [&'a [u8]],
         hdr: bool,
     },
+    /// A name from the configuration, in pieces: nobody can put anything into the line with it,
+    /// and `#` stays as it is.
+    Name(&'a [&'a [u8]]),
     /// Fixed ASCII from the item itself (dates, termination states). Plain text does not quote
     /// it; JSON and CBOR write it as a string.
     Raw(&'a [u8]),
@@ -151,24 +154,8 @@ impl Sink<'_> {
                     let _ = write!(self.out, "{v}");
                 }
             }
-            Value::Text { parts, hdr } => {
-                let empty = parts.iter().all(|p| p.is_empty());
-                if self.quote() {
-                    self.out.push(b'"');
-                    for part in parts {
-                        put_escaped(self.out, self.style, self.flags, hdr, part);
-                    }
-                    self.out.push(b'"');
-                } else if empty {
-                    if self.flags & MANDATORY != 0 {
-                        self.out.push(b'-');
-                    }
-                } else {
-                    for part in parts {
-                        put_escaped(self.out, self.style, self.flags, hdr, part);
-                    }
-                }
-            }
+            Value::Text { parts, hdr } => self.plain_text(parts, self.style, hdr),
+            Value::Name(parts) => self.plain_text(parts, Style::Header, false),
             Value::Raw(bytes) => self.out.extend_from_slice(bytes),
             Value::Ip(Some(ip)) => {
                 if self.flags & HEXA != 0 {
@@ -223,6 +210,25 @@ impl Sink<'_> {
         }
     }
 
+    fn plain_text(&mut self, parts: &[&[u8]], style: Style, hdr: bool) {
+        let quote = self.quote();
+        if parts.iter().all(|p| p.is_empty()) && !quote {
+            if self.flags & MANDATORY != 0 {
+                self.out.push(b'-');
+            }
+            return;
+        }
+        if quote {
+            self.out.push(b'"');
+        }
+        for part in parts {
+            put_escaped(self.out, style, self.flags, hdr, part);
+        }
+        if quote {
+            self.out.push(b'"');
+        }
+    }
+
     // ---- JSON
 
     fn emit_json(&mut self, value: Value<'_>) {
@@ -257,7 +263,7 @@ impl Sink<'_> {
                     self.json_int(v);
                 }
             }
-            Value::Text { parts, .. } => {
+            Value::Text { parts, .. } | Value::Name(parts) => {
                 self.out.push(b'"');
                 for part in parts {
                     json_piece(self.out, part, self.flags & UTF8 != 0);
@@ -369,7 +375,7 @@ impl Sink<'_> {
                     self.cbor_int(v);
                 }
             }
-            Value::Text { parts, .. } => self.cbor_text(parts),
+            Value::Text { parts, .. } | Value::Name(parts) => self.cbor_text(parts),
             Value::Raw(bytes) => self.cbor_text(&[bytes]),
             Value::Ip(Some(ip)) => {
                 let s = if self.flags & HEXA != 0 {

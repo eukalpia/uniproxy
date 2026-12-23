@@ -16,6 +16,7 @@ use crate::access_log::{self, LogLine, Reached};
 use crate::client_conn::ClientConn;
 use crate::decide::{self, Broken, Memo, Plan, Waiting};
 use crate::exchange::{self, Body, Coding, Exchange, Gone, Head, Inlined, Intake, Outlet};
+use crate::fields::Room;
 use crate::head::method_from;
 use crate::io::{BodyError, BodyLimits, Idle, Tap, last_chunk, send};
 use crate::reply::{Halt, OwnReply};
@@ -101,7 +102,7 @@ pub(super) fn start(link: &Rc<Link<Serving>>, id: u32, headers: Vec<(Vec<u8>, Ve
     link.register(id, served.clone());
     // The head comes at once: how long it took is not known.
     let now = rt::now();
-    let came = Arrival::new(&link.side.w, &link.side.conn, link.side.last_request.replace(Some(now)), now, Some(now));
+    let came = Arrival::new(&link.side.w, &link.side.conn, id, link.side.last_request.replace(Some(now)), now, Some(now));
     let (link, stream) = (link.clone(), served.clone());
     served.task.set(Some(rt::spawn(async move {
         serve(&link, id, came, fields, ended, &stream.inbox).await;
@@ -177,11 +178,12 @@ async fn serve(link: &Link<Serving>, id: u32, came: Arrival, fields: Fields, end
             exchange::run(&mut Http2In(stream), &mut out, plan, from, w, &mut done.ex).await;
             last_server.set(done.ex.server_index.or(last_server.get()));
         }
-        Err(OwnReply { bytes, delay, .. }) => {
+        Err(OwnReply { bytes, delay, cached, .. }) => {
             if let Some(d) = delay {
                 rt::sleep(d).await;
             }
             done.ex.answered(&bytes);
+            done.ex.cached = cached;
             let _ = out.answer(bytes, fields.method == b"HEAD").await;
         }
     }
@@ -467,9 +469,8 @@ impl Outlet for Http2Out<'_> {
     }
 
     async fn answer(&mut self, response: Vec<u8>, head_only: bool) -> Result<(), Gone> {
-        // As many fields as an error file may carry (see `errors::MAX_ERRORFILE_HEADERS`).
-        let mut parsed = [Header::default(); 128];
-        let Ok(Status::Complete { value: resp, head_len }) = parse_response(&response, &Limits::default(), &mut parsed) else {
+        let (mut parsed, limits) = Room::for_own(&response);
+        let Ok(Status::Complete { value: resp, head_len }) = parse_response(&response, &limits, parsed.get()) else {
             return Err(Gone);
         };
         let fields: Vec<(Vec<u8>, &[u8])> = resp

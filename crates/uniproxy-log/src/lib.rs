@@ -56,9 +56,18 @@ pub fn syslog_targets<'a>(
     tag: &str,
     directives: impl IntoIterator<Item = &'a str>,
 ) -> Result<LogTargets, uniproxy_syslog::Error> {
+    syslog_targets_as(tag, system_hostname(), directives)
+}
+
+/// As [`syslog_targets`], with the hostname of the header given: `run.node` when it is set.
+pub fn syslog_targets_as<'a>(
+    tag: &str,
+    hostname: Option<String>,
+    directives: impl IntoIterator<Item = &'a str>,
+) -> Result<LogTargets, uniproxy_syslog::Error> {
     let ident = Ident {
         tag: tag.to_string(),
-        hostname: system_hostname(),
+        hostname,
         pid: std::process::id(),
         tz_offset_secs: 0,
     };

@@ -9,6 +9,7 @@ use crate::cut::{self, Why};
 use crate::tcp::SendProxy;
 use super::place::{Change, Place};
 use super::queue::{WaitQueue, wake_oldest};
+use uniproxy_addr::Addr;
 use uniproxy_rt::note;
 
 /// The numbers of servers, for this process.
@@ -20,7 +21,9 @@ pub(super) fn next_number() -> u64 {
 
 /// Сервер бэкенда. Вес и флаг backup неизменны; `active` и `up` меняются из разных потоков.
 pub struct Server {
-    /// Its name and its addresses.
+    /// No other server of the pool has it.
+    pub(super) name: Box<str>,
+    /// What its address is looked up by, and its addresses.
     pub(super) place: Place,
     /// When the operator was last told why the server cannot be reached; [`NEVER`] at first.
     pub(super) told_at_ms: AtomicU64,
@@ -108,23 +111,28 @@ pub enum AdminState {
 pub(super) const NEVER: u64 = u64::MAX;
 
 impl Server {
-    /// How the configuration names it: `app:8080`, `10.0.0.5:80`. For logs and statistics.
+    /// What it is called in the log, the statistics and the rules: see [`names`](super::names()).
     pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Its address as the configuration has it: `app:8080`, `10.0.0.5:80`.
+    pub fn host(&self) -> &str {
         self.place.name()
     }
 
     /// Where requests go now. `0.0.0.0:0` while its name has no address; then it is not up.
-    pub fn addr(&self) -> SocketAddr {
+    pub fn addr(&self) -> Addr {
         self.place.current()
     }
 
     /// The other addresses of its name.
-    pub(crate) fn others(&self, but: SocketAddr) -> Vec<SocketAddr> {
+    pub(crate) fn others(&self, but: Addr) -> Vec<Addr> {
         self.place.others(but)
     }
 
     /// `addr` answered.
-    pub(crate) fn answered(&self, addr: SocketAddr) {
+    pub(crate) fn answered(&self, addr: Addr) {
         self.place.answered(addr);
     }
 
@@ -138,7 +146,8 @@ impl Server {
         self.place.is_asked()
     }
 
-    /// Its name has these addresses now. Without any it gets no requests.
+    /// Its name has these addresses now. Without any it gets no requests. A unix socket has a name
+    /// of another kind: nothing changes for it.
     pub fn move_to(&self, list: Vec<SocketAddr>) {
         let name = self.name();
         self.change(|| match self.place.set(list) {
@@ -203,7 +212,8 @@ impl Server {
         self.cookie.as_deref()
     }
 
-    /// The id that stick tables keep for this server: the low 32 bits of its name's hash. It
+    /// The id that stick tables keep for this server: the low 32 bits of the hash of its
+    /// address in the configuration. It
     /// does not change when servers are added or reordered in the configuration.
     pub fn stick_id(&self) -> i32 {
         self.key as u32 as i32

@@ -3,12 +3,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use uniproxy_addr::Addr;
 use uniproxy_config::Config;
 use uniproxy_config::model::{Action, Address, Backend, IpFamily, Replicas, Resolver};
 use uniproxy_core::lb::Addrs;
 use uniproxy_core::names::{self, DnsConfig, Names, Pace, Source, Sources, Target};
 use uniproxy_dns::{Family, Hold, Nameserver, Network};
 use uniproxy_rt::note;
+
+use crate::sockopts::known_here;
 
 const RESOLV_CONF: &str = "/etc/resolv.conf";
 
@@ -20,6 +23,7 @@ pub(crate) fn names(config: &Config) -> Result<Names, String> {
         Action::Redirect(_) => None,
     });
     let backends = of_sites.chain(config.tcp.iter().map(|t| &t.backends)).flatten();
+    warn_of_files(config, backends.clone());
     let targets: Vec<Target> = backends.filter_map(target).collect();
     if targets.is_empty() {
         return Names::watch([], &Sources::system());
@@ -38,8 +42,8 @@ pub(crate) fn of_backend(names: &Names, b: &Backend) -> Result<Vec<Addrs>, Strin
     }
     match &b.addr {
         Address::Ip(addr) => Ok(vec![(*addr).into()]),
-        Address::Unix(p) => Err(format!("unix-socket backends are not supported yet: {}", p.display())),
-        Address::Name { .. } | Address::Any { .. } => Err(format!("a backend needs a host: {:?}", b.addr)),
+        Address::Unix(a) => Ok(vec![Addr::Unix(known_here(*a)?).into()]),
+        Address::Name { .. } | Address::Any { .. } => Err(format!("a backend needs a host: {}", b.addr)),
     }
 }
 
@@ -102,6 +106,18 @@ fn client(r: &Resolver, servers: &[std::net::SocketAddr]) -> DnsConfig {
             IpFamily::V6 => Family::Ipv6,
         },
         networks: r.networks.iter().map(|n| n.parts()).filter_map(|(ip, prefix)| Network::new(ip, prefix)).collect(),
+    }
+}
+
+/// The file of a unix socket is looked for again with every connection, from inside a chroot.
+fn warn_of_files<'a>(config: &Config, mut backends: impl Iterator<Item = &'a Backend>) {
+    let Some(dir) = &config.run.chroot else { return };
+    let missing = backends.find_map(|b| match b.addr {
+        Address::Unix(a) => a.path().filter(|p| !dir.join(p.strip_prefix("/").unwrap_or(p)).exists()),
+        _ => None,
+    });
+    if let Some(path) = missing {
+        note!("warning: run.chroot: the server unix:{0} is looked for in {1}{0}, and nothing is there now", path.display(), dir.display());
     }
 }
 

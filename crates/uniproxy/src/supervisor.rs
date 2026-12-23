@@ -13,15 +13,16 @@
 //! - SIGTERM / SIGINT: forwarded to the worker (graceful shutdown); the master exits with it.
 
 use std::io::Read;
-use std::net::SocketAddr;
 use std::os::fd::AsRawFd;
 use std::process::{Child, Command};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
+use uniproxy_addr::Addr;
 use uniproxy_io::inherit;
 use uniproxy_io::sock::{ListenOpts, Sock};
+use uniproxy_io::unix::SocketFile;
 
 use crate::cli::Args;
 use crate::sockopts;
@@ -34,7 +35,7 @@ static SIGNAL: AtomicI32 = AtomicI32::new(0);
 
 /// One address the worker listens on: its socket count and the listener options the master
 /// sets when it opens the socket.
-type Want = (SocketAddr, usize, ListenOpts);
+type Want = (Addr, usize, ListenOpts);
 
 /// Every address the worker will listen on for `config`.
 fn addresses(config: &uniproxy_config::Config, threads: usize) -> Result<Vec<Want>, String> {
@@ -53,31 +54,40 @@ fn addresses(config: &uniproxy_config::Config, threads: usize) -> Result<Vec<Wan
     wanted.into_iter().map(|(a, n, o)| sockopts::listener(a, o).map(|(addr, opts)| (addr, n, opts))).collect()
 }
 
+/// The sockets of one address. The file of a unix socket goes before them: nobody finds a file that
+/// no one listens to.
+struct Open {
+    addr: Addr,
+    opts: ListenOpts,
+    _file: Option<SocketFile>,
+    socks: Vec<Sock>,
+}
+
+impl Open {
+    fn new((addr, count, opts): Want) -> Result<Open, String> {
+        let socks = inherit::open_inheritable(addr, count, &opts).map_err(|e| sockopts::listen_error(addr, &e))?;
+        Ok(Open { addr, opts, _file: SocketFile::of(addr), socks })
+    }
+}
+
 /// The sockets the master holds open across workers.
 #[derive(Default)]
-struct Listeners {
-    socks: Vec<(SocketAddr, Rc<Vec<Sock>>, ListenOpts)>,
-}
+struct Listeners(Vec<Rc<Open>>);
 
 impl Listeners {
     /// The sockets for `want`: those already open are shared, the rest are opened. `self` is
     /// left as it is, for the case that the worker they are meant for does not start.
     fn with(&self, want: Vec<Want>) -> Result<Listeners, String> {
-        let mut socks = Vec::with_capacity(want.len());
-        for (addr, n, opts) in want {
-            let open = match self.socks.iter().find(|(a, _, _)| *a == addr) {
-                Some((_, s, have)) if *have == opts => s.clone(),
-                Some(_) => return Err(format!("the listener options of {addr} changed: restart uniproxy to apply them")),
-                None => Rc::new(inherit::open_inheritable(addr, n, &opts).map_err(|e| sockopts::listen_error(addr, &e))?),
-            };
-            socks.push((addr, open, opts));
-        }
-        Ok(Listeners { socks })
+        let open = |want: Want| match self.0.iter().find(|o| o.addr == want.0) {
+            Some(o) if o.opts == want.2 => Ok(o.clone()),
+            Some(o) => Err(format!("the listener options of {} changed: restart uniproxy to apply them", o.addr)),
+            None => Open::new(want).map(Rc::new),
+        };
+        want.into_iter().map(open).collect::<Result<_, _>>().map(Listeners)
     }
 
     fn env(&self) -> String {
-        let list: Vec<(SocketAddr, Vec<i32>)> =
-            self.socks.iter().map(|(a, s, _)| (*a, s.iter().map(AsRawFd::as_raw_fd).collect())).collect();
+        let list: Vec<(Addr, Vec<i32>)> = self.0.iter().map(|o| (o.addr, o.socks.iter().map(AsRawFd::as_raw_fd).collect())).collect();
         inherit::encode(&list)
     }
 }

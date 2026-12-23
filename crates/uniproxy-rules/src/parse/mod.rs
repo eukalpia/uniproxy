@@ -5,6 +5,7 @@
 //! carries the byte offset of the word it concerns in the line. A word that is quoted or escaped
 //! has its offset at its first character in the raw line.
 
+use std::sync::Arc;
 use std::time::Duration;
 use crate::logfmt::LogFmt;
 use regex::bytes::{Regex, RegexBuilder};
@@ -70,7 +71,7 @@ impl RuleSet {
                     Err(e) => Err(e),
                 }
             } else {
-                parse_line(text, acls, phase)
+                parse_line(text, pos, acls, phase)
             };
             match result {
                 Ok(Some(rule)) => rules.push(rule),
@@ -95,7 +96,7 @@ impl RuleSet {
     }
 }
 
-fn parse_line(text: &str, acls: &AclSet, phase: Phase) -> PResult<Option<Rule>> {
+fn parse_line(text: &str, pos: &Pos, acls: &AclSet, phase: Phase) -> PResult<Option<Rule>> {
     let words = split_words(text)?;
     let Some(kw) = words.first() else {
         return Ok(None);
@@ -149,7 +150,7 @@ fn parse_line(text: &str, acls: &AclSet, phase: Phase) -> PResult<Option<Rule>> 
     let action = dispatch(&cx)?;
     // The fetch `acl(...)`, once it is there, may look at a password as well.
     let asks = cx.args.iter().any(|w| w.text.contains("http_auth") || w.text.contains("acl("));
-    Ok(Some(Rule { condition, action, asks }))
+    Ok(Some(Rule { condition, action, pos: Arc::new(pos.clone()), asks }))
 }
 
 /// Whether the action keyword `name` is valid in `phase`, by the matrix of that phase's family.

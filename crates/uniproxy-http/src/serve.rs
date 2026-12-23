@@ -1,16 +1,15 @@
 //! Accepting clients: the listeners' accept loops, connection limits, the TLS configuration
 //! per site, and the PROXY protocol header.
 
-use std::net::SocketAddr;
 use std::rc::Rc;
-use std::time::Duration;
 
+use uniproxy_addr::Addr;
+use uniproxy_core::proxy_accept::{Ends, read_client_header};
 use uniproxy_rt::{self as rt, LocalAccept};
 
 use crate::client_conn::ClientConn;
 use crate::h1::serve_connection;
 use crate::service::Worker;
-use uniproxy_rt::note;
 
 /// Accept loop for one plain-HTTP listener on the current thread.
 pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
@@ -21,32 +20,15 @@ pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
 /// (`listen.http.proxy_protocol: accept`), and its source address is the client address
 /// that rules and logs see. Clients without a valid header are closed.
 pub async fn serve_http_with(accept: LocalAccept, worker: Rc<Worker>, proxy_protocol: bool) {
-    // Diagnostics: UNIPROXY_DEBUG_ACCEPTS=1 prints this thread's accepted connections.
-    let debug = std::env::var_os("UNIPROXY_DEBUG_ACCEPTS").is_some();
-    let accepted = Rc::new(std::cell::Cell::new(0u64));
-    if debug {
-        let a = accepted.clone();
-        rt::spawn(async move {
-            loop {
-                rt::sleep(Duration::from_secs(5)).await;
-                note!("debug: thread {:?} accepted {}", std::thread::current().name(), a.get());
-            }
-        });
-    }
     let _alive = rt::AcceptLoop::enter();
     while let Some(Ok((client, peer))) = accept.accept_until_shutdown().await {
         let place = worker.svc.gate(false).enter().await;
-        accepted.set(accepted.get() + 1);
         let since = rt::now();
         let w = worker.clone();
         rt::spawn(async move {
             let _place = place;
-            let peer = match client_address(&client, peer, proxy_protocol, &w).await {
-                Some(p) => p,
-                None => return,
-            };
-            let local = client.local_addr().ok();
-            let conn = ClientConn { announced: proxy_protocol, ready: rt::now(), ..ClientConn::plain(peer, local, since) };
+            let Some(ends) = ends_of(&client, peer, proxy_protocol, &w).await else { return };
+            let conn = ClientConn { announced: proxy_protocol, ready: rt::now(), ..ClientConn::plain(ends, since) };
             serve_connection(client, conn, &w).await
         });
     }
@@ -73,8 +55,7 @@ pub async fn serve_https_with(
         let (w, tls) = (worker.clone(), tls.clone());
         rt::spawn(async move {
             let _place = place;
-            let Some(peer) = client_address(&tcp, peer, proxy_protocol, &w).await else { return };
-            let local = tcp.local_addr().ok();
+            let Some(ends) = ends_of(&tcp, peer, proxy_protocol, &w).await else { return };
             let limit = w.svc.opts.head_timeout;
             let Ok(client) = uniproxy_tls::TlsStream::accept_with(tcp, |sni| tls.for_sni(sni), limit).await else { return };
             let h2 = client.alpn() == Some(b"h2");
@@ -91,9 +72,9 @@ pub async fn serve_https_with(
                 shown: client.presented().cloned(),
                 announced: proxy_protocol,
                 ready: rt::now(),
-                ..ClientConn::plain(peer, local, since)
+                ..ClientConn::plain(ends, since)
             };
-            if h2 {
+            if h2 && w.svc.opts.h2_enabled {
                 crate::h2::serve_h2(client, rt::small_buf_pool().get(), conn, w).await;
             } else {
                 serve_connection(client, conn, &w).await;
@@ -145,18 +126,13 @@ impl TlsConfigs {
     }
 }
 
-/// The client address for a new connection: the socket peer, or with `proxy_protocol` the
-/// source of the PROXY header the client sent first (read within the head timeout). `None`
-/// closes the connection.
-async fn client_address(
-    client: &rt::TcpStream,
-    peer: SocketAddr,
-    proxy_protocol: bool,
-    w: &Rc<Worker>,
-) -> Option<SocketAddr> {
-    if !proxy_protocol {
-        return Some(peer);
+/// The ends of a new connection: those of the socket, or with `proxy_protocol` what the PROXY
+/// header says that the client sent first (read within the head timeout). `None` closes the
+/// connection.
+async fn ends_of(client: &rt::TcpStream, peer: Addr, proxy_protocol: bool, w: &Rc<Worker>) -> Option<Ends> {
+    let ends = Ends { client: peer, local: client.bound_to() };
+    match proxy_protocol {
+        true => read_client_header(client, ends, w.svc.opts.head_timeout).await,
+        false => Some(ends),
     }
-    let header = uniproxy_core::proxy_accept::read_client_header(client, w.svc.opts.head_timeout).await?;
-    Some(header.src)
 }

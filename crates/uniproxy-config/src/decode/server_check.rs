@@ -5,17 +5,20 @@ use crate::model::*;
 use crate::syntax::{Kind, Node};
 use crate::value;
 
-use super::health::{check_addr, count_at_least_one};
+use super::health::{Named, check_addr, count_at_least_one, named_for_server};
 use super::util::{bool_value, fields, text, typed};
 
 const KEYS: &[&str] = &["port", "addr", "tls", "send_proxy", "sni", "every", "timeout", "fastinter", "downinter", "rise", "fall"];
 
-/// `off`, or a block. Empty is an error: it would do nothing.
-pub(super) fn decode_server_check(d: &mut Diags, node: &Node) -> Option<ServerCheck> {
-    if let Kind::Scalar { text, .. } = &node.kind
-        && text == "off"
-    {
-        return Some(ServerCheck { off: true, ..ServerCheck::default() });
+/// `off`, the name of a check of the `checks` section, or a block. Empty is an error: it would do nothing.
+pub(super) fn decode_server_check(d: &mut Diags, node: &Node, named: &[Named], http2: bool) -> Option<ServerCheck> {
+    if let Kind::Scalar { text, .. } = &node.kind {
+        if text == "off" {
+            return Some(ServerCheck { off: true, ..ServerCheck::default() });
+        }
+        let check = named_for_server(d, named, text, node.pos, http2)?;
+        let off = !check.enabled;
+        return Some(ServerCheck { off, base: (!off).then(|| Box::new(check)), ..ServerCheck::default() });
     }
     let entries = fields(d, node, KEYS)?;
     if entries.is_empty() {
@@ -50,14 +53,37 @@ fn set<T>(to: &mut Option<T>, value: Option<T>) -> bool {
     to.is_some()
 }
 
+/// Checks of a unix socket that go elsewhere: nothing is "next to it", so both the address and the
+/// port have to be known.
+fn check_unix_servers(d: &mut Diags, backends: &[Backend], health: &HealthCheck, pos: Pos) -> bool {
+    let of_unix = backends.iter().filter(|b| matches!(b.addr, Address::Unix(_)) && b.track.is_none());
+    let mut good = true;
+    for b in of_unix {
+        let own = b.check.clone().unwrap_or_default();
+        let base = own.base.as_deref().unwrap_or(health);
+        let half = own.port.or(base.port).is_some() != own.addr.or(base.addr).is_some();
+        if half && base.enabled && !own.off {
+            d.err(pos, format!("проверка сервера {} в другом месте: нужны и addr, и port", b.addr), None);
+            good = false;
+        }
+        if base.agent.is_some() {
+            d.err(pos, format!("health.agent спрашивает порт на адресе сервера, а у {} его нет", b.addr), None);
+            good = false;
+        }
+    }
+    good
+}
+
 /// A server's `check` needs checks to change, and a server of its own state.
 pub(super) fn check_server_checks(d: &mut Diags, backends: &[Backend], health: &HealthCheck, pos: Pos) -> bool {
-    let mut good = true;
+    let mut good = check_unix_servers(d, backends, health, pos);
     for (i, b) in backends.iter().enumerate().filter(|(_, b)| b.check.as_ref().is_some_and(|c| !c.off)) {
-        let wrong = if !health.enabled {
-            "проверки выключены (health: off)"
-        } else if b.track.is_some() {
+        // A server with a named check of its own is checked whatever the route says.
+        let own_check = b.check.as_ref().is_some_and(|c| c.base.is_some());
+        let wrong = if b.track.is_some() {
             "его состояние берётся у другого сервера (track)"
+        } else if !health.enabled && !own_check {
+            "проверки выключены (health: off)"
         } else {
             continue;
         };

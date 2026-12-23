@@ -56,7 +56,7 @@ fn main() {
     std::thread::spawn(move || {
         let rt = Runtime::new(1);
         let l = rt.listen("127.0.0.1:0".parse().unwrap()).unwrap();
-        tx.send(l.local_addr()).unwrap();
+        tx.send(l.local_addr().inet().unwrap()).unwrap();
         let pool = Pool::new(vec![(server, 1, false)], Algo::RoundRobin);
         rt.run(move |ctx| {
             let (l, pool) = (l.clone(), pool.clone());

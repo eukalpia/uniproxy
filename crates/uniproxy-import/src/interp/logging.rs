@@ -20,6 +20,18 @@ pub struct GlobalOpts {
     pub maxconn: Option<(u32, usize)>,
     /// `crt-base` of the global section and its line.
     pub crt_base: Option<(String, usize)>,
+    /// `ca-base`, `key-base` and `default-path origin` of the global section and their lines.
+    pub ca_base: Option<(String, usize)>,
+    pub key_base: Option<(String, usize)>,
+    pub origin: Option<(String, usize)>,
+    /// `tune.h2.*` and `tune.http.maxhdr`.
+    pub tune: super::tune::Tune,
+    /// `user`, `group`, `ulimit-n`, `fd-hard-limit`, `strict-limits`.
+    pub process: super::process::Process,
+    pub unix_bind: super::place::UnixBind,
+    /// `node` and `description` of the global section and their lines.
+    pub node: Option<(String, usize)>,
+    pub description: Option<(String, usize)>,
 }
 
 pub(super) fn option(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: &mut Ctx<'_>, negated: bool) -> bool {

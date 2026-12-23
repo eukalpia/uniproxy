@@ -2,6 +2,8 @@
 //! silently returns the trait default (found in review: `http_auth` always failed).
 
 use uniproxy_acl::ctx::{BackConn, Ctx, FrontConn, TlsSession};
+use uniproxy_acl::fact::{Fact, Of, Stage};
+use uniproxy_acl::sample::Sample;
 use uniproxy_rules::{EditedCtx, Edits};
 
 struct Base;
@@ -9,6 +11,13 @@ struct Base;
 impl Ctx for Base {
     fn counter(&self, name: &str, _arg: Option<&str>) -> Option<i64> {
         (name == "be_conn").then_some(7)
+    }
+    fn fact(&self, which: Fact) -> Option<Sample<'_>> {
+        match which {
+            Fact::BackendName => Some(Sample::Str(b"app"[..].into())),
+            Fact::Timeout(Stage::Server, _) => Some(Sample::Int(3000)),
+            _ => None,
+        }
     }
     fn http_auth(&self, list: &str) -> Option<&str> {
         (list == "staff").then_some("alice")
@@ -30,13 +39,14 @@ impl Ctx for Base {
     }
     fn backend_conn(&self) -> Option<BackConn> {
         Some(BackConn {
-            server_addr: "10.0.0.5:8080".parse().unwrap(),
+            server_addr: "10.0.0.5:8080".parse().ok(),
             local_addr: None,
             server_id: 3,
             up: false,
             initial_weight: 10,
             weight: 0,
             reused: true,
+            http2_streams: Some(100),
             tls: Some(TlsSession { protocol: "TLSv1.2", cipher: None, key_bits: None, resumed: false, curve: None }),
         })
     }
@@ -59,6 +69,8 @@ fn edited_ctx_forwards_counters_auth_and_connection_facts() {
     assert_eq!(e.http_auth("staff"), Some("alice"));
     assert!(e.http_auth_groups("staff", &mut |g| g == b"admins"));
     assert_eq!(e.alpn(), Some(&b"h2"[..]));
+    assert_eq!(e.fact(Fact::BackendName), Some(Sample::Str(b"app"[..].into())));
+    assert_eq!(e.fact(Fact::Timeout(Stage::Server, Of::Request)), Some(Sample::Int(3000)));
 }
 
 #[test]
@@ -70,7 +82,7 @@ fn edited_ctx_forwards_frontend_backend_and_tls_session_facts() {
     let tls = e.tls_session().expect("tls session");
     assert_eq!((tls.protocol, tls.cipher, tls.key_bits, tls.resumed), ("TLSv1.3", Some("TLS_AES_128_GCM_SHA256"), Some(128), true));
     let be = e.backend_conn().expect("backend");
-    assert_eq!((be.server_id, be.up, be.weight), (3, false, 0));
+    assert_eq!((be.server_id, be.up, be.weight, be.http2_streams), (3, false, 0, Some(100)));
     assert_eq!(be.tls.map(|t| t.protocol), Some("TLSv1.2"));
     assert_eq!(e.backend_alpn(), Some(&b"http/1.1"[..]));
     assert_eq!((e.ssl_client_cert(), e.ssl_front_cert()), (Some(&b"the client's"[..]), Some(&b"ours"[..])));

@@ -59,7 +59,7 @@ fn accept_completes_with_peer_addr() {
     match one(&mut d, 1) {
         Op::Accept(Ok(taken)) => {
             let [(_, peer)] = &taken[..] else { panic!("one connection") };
-            assert_eq!(*peer, client.local_addr().unwrap());
+            assert_eq!(*peer, client.local_addr().ok());
         }
         other => panic!("{other:?}"),
     }
@@ -78,7 +78,7 @@ fn waiting_connections_are_accepted_together() {
         assert_eq!(taken.len(), want);
         peers.extend(taken.iter().map(|t| t.1));
     }
-    let want: Vec<_> = clients.iter().map(|c| c.local_addr().unwrap()).collect();
+    let want: Vec<_> = clients.iter().map(|c| c.local_addr().ok()).collect();
     assert_eq!(peers, want, "in the order in which they came");
 }
 
@@ -209,7 +209,7 @@ fn fast_open_without_a_cookie_sends_after_the_handshake() {
     let mut d = Driver::new().unwrap();
     let (l, a) = listener();
     let s = sock::tcp_for_with(&a, &sock::StreamOpts { tfo: true, ..Default::default() }).unwrap();
-    d.connect(&s, a, 1);
+    d.connect(&s, a.into(), 1);
     assert!(matches!(one(&mut d, 1), Op::Connect(Ok(()))));
     match d.send_now(&s, b"hi") {
         Some(r) => assert_eq!(r.unwrap(), 2),
@@ -307,7 +307,7 @@ fn connect_succeeds_to_listener() {
     let mut d = Driver::new().unwrap();
     let (_l, a) = listener();
     let c = sock::tcp_for(&a).unwrap();
-    d.connect(&c, a, 5);
+    d.connect(&c, a.into(), 5);
     assert!(matches!(one(&mut d, 5), Op::Connect(Ok(()))));
 }
 
@@ -316,7 +316,7 @@ fn connect_then_send_reaches_peer() {
     let mut d = Driver::new().unwrap();
     let (l, a) = listener();
     let c = sock::tcp_for(&a).unwrap();
-    d.connect(&c, a, 5);
+    d.connect(&c, a.into(), 5);
     assert!(matches!(one(&mut d, 5), Op::Connect(Ok(()))));
     d.accept(&l, 6);
     let Op::Accept(Ok(mut taken)) = one(&mut d, 6) else { panic!() };
@@ -335,7 +335,7 @@ fn connect_to_closed_port_is_refused() {
         a
     };
     let c = sock::tcp_for(&a).unwrap();
-    d.connect(&c, a, 5);
+    d.connect(&c, a.into(), 5);
     match one(&mut d, 5) {
         Op::Connect(Err(e)) => assert_eq!(e.kind(), io::ErrorKind::ConnectionRefused),
         other => panic!("{other:?}"),

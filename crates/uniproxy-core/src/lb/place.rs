@@ -4,17 +4,36 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+use uniproxy_addr::{Addr, UnixAddr};
+
 /// A name and its addresses. An empty list: the name is not known yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Addrs {
     /// As the configuration has it: `app:8080`, `10.0.0.5:80`.
     pub name: String,
     pub list: Vec<SocketAddr>,
+    /// A unix socket, and then nothing else.
+    pub unix: Option<UnixAddr>,
+}
+
+impl Addrs {
+    pub fn named(name: impl Into<String>, list: Vec<SocketAddr>) -> Addrs {
+        Addrs { name: name.into(), list, unix: None }
+    }
 }
 
 impl From<SocketAddr> for Addrs {
     fn from(addr: SocketAddr) -> Addrs {
-        Addrs { name: addr.to_string(), list: vec![addr] }
+        Addrs::named(addr.to_string(), vec![addr])
+    }
+}
+
+impl From<Addr> for Addrs {
+    fn from(addr: Addr) -> Addrs {
+        match addr {
+            Addr::Ip(addr) => addr.into(),
+            Addr::Unix(unix) => Addrs { name: unix.to_string(), list: Vec::new(), unix: Some(unix) },
+        }
     }
 }
 
@@ -33,6 +52,8 @@ type Ask = Box<dyn Fn() + Send + Sync>;
 /// The addresses change while requests are on their way: [`Place::current`] takes no lock.
 pub(super) struct Place {
     name: Box<str>,
+    /// A unix socket never moves.
+    unix: Option<UnixAddr>,
     current: AddrCell,
     /// How many addresses there are.
     count: AtomicUsize,
@@ -46,6 +67,7 @@ impl Place {
         let nowhere = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
         Place {
             name: addrs.name.into_boxed_str(),
+            unix: addrs.unix,
             current: AddrCell::new(addrs.list.first().copied().unwrap_or(nowhere)),
             count: AtomicUsize::new(addrs.list.len()),
             all: Mutex::new(addrs.list),
@@ -59,24 +81,32 @@ impl Place {
 
     pub fn is_known(&self) -> bool {
         // Whoever sees that there is an address sees the address too.
-        self.count.load(Ordering::Acquire) > 0
+        self.unix.is_some() || self.count.load(Ordering::Acquire) > 0
     }
 
-    pub fn current(&self) -> SocketAddr {
-        self.current.get()
+    pub fn is_unix(&self) -> bool {
+        self.unix.is_some()
+    }
+
+    pub fn current(&self) -> Addr {
+        match self.unix {
+            Some(unix) => Addr::Unix(unix),
+            None => Addr::Ip(self.current.get()),
+        }
     }
 
     /// The addresses other than `but`, for when nobody answers there. Every new connection
     /// asks: with one address, as most servers have, it takes no lock.
-    pub fn others(&self, but: SocketAddr) -> Vec<SocketAddr> {
+    pub fn others(&self, but: Addr) -> Vec<Addr> {
         if self.count.load(Ordering::Relaxed) < 2 {
             return Vec::new();
         }
-        self.all().iter().copied().filter(|a| *a != but).collect()
+        self.all().iter().copied().map(Addr::Ip).filter(|a| *a != but).collect()
     }
 
     /// `addr` answered: it is asked first from now on.
-    pub fn answered(&self, addr: SocketAddr) {
+    pub fn answered(&self, addr: Addr) {
+        let Addr::Ip(addr) = addr else { return };
         if self.current.get() == addr {
             return;
         }
@@ -89,6 +119,9 @@ impl Place {
 
     /// The name has these addresses now, or none. The current one stays if it is among them.
     pub fn set(&self, list: Vec<SocketAddr>) -> Change {
+        if self.is_unix() {
+            return Change::Same;
+        }
         let mut all = self.all();
         let before = self.is_known().then(|| self.current.get());
         let change = match (before, list.first()) {
@@ -205,20 +238,20 @@ mod tests {
 
     #[test]
     fn the_address_in_use_stays_while_the_name_has_it() {
-        let p = Place::new(Addrs { name: "app:80".into(), list: vec![a("10.0.0.1:80"), a("10.0.0.2:80")] });
-        p.answered(a("10.0.0.2:80"));
-        assert_eq!(p.current(), a("10.0.0.2:80"));
+        let p = Place::new(Addrs::named("app:80", vec![a("10.0.0.1:80"), a("10.0.0.2:80")]));
+        p.answered(a("10.0.0.2:80").into());
+        assert_eq!(p.current(), a("10.0.0.2:80").into());
         // DNS servers rotate their answers.
         assert_eq!(p.set(vec![a("10.0.0.3:80"), a("10.0.0.2:80")]), Change::Same);
-        assert_eq!((p.current(), p.others(p.current())), (a("10.0.0.2:80"), vec![a("10.0.0.3:80")]));
+        assert_eq!((p.current(), p.others(p.current())), (a("10.0.0.2:80").into(), vec![a("10.0.0.3:80").into()]));
         assert_eq!(p.set(vec![a("10.0.0.4:80")]), Change::Moved { from: a("10.0.0.2:80"), to: a("10.0.0.4:80") });
-        p.answered(a("10.0.0.2:80"));
-        assert_eq!(p.current(), a("10.0.0.4:80"), "a late answer from an address that is gone");
+        p.answered(a("10.0.0.2:80").into());
+        assert_eq!(p.current(), a("10.0.0.4:80").into(), "a late answer from an address that is gone");
     }
 
     #[test]
     fn a_name_gets_an_address_and_loses_it() {
-        let p = Place::new(Addrs { name: "app:80".into(), list: vec![] });
+        let p = Place::new(Addrs::named("app:80", vec![]));
         assert!(!p.is_known());
         assert_eq!(p.set(vec![]), Change::Same);
         assert_eq!(p.set(vec![a("10.0.0.1:80")]), Change::Appeared(a("10.0.0.1:80")));
@@ -226,6 +259,15 @@ mod tests {
         assert_eq!(p.set(vec![]), Change::Gone);
         assert!(!p.is_known());
         assert_eq!(p.set(vec![a("10.0.0.1:80")]), Change::Appeared(a("10.0.0.1:80")));
+    }
+
+    #[test]
+    fn a_unix_socket_stays_where_it_is() {
+        let at: Addr = "unix:/run/app.sock".parse().unwrap();
+        let p = Place::new(at.into());
+        assert_eq!((p.name(), p.is_known(), p.current()), ("unix:/run/app.sock", true, at));
+        assert_eq!(p.set(vec![a("10.0.0.1:80")]), Change::Same);
+        assert_eq!((p.current(), p.others(at)), (at, vec![]));
     }
 
     /// Readers see whole addresses only, never half of one and half of another.

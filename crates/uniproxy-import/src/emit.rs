@@ -5,8 +5,10 @@ mod backend;
 mod dns;
 mod health;
 mod rules;
+mod limits;
 mod listen;
 mod persist;
+mod run;
 mod site_opts;
 mod stick;
 
@@ -16,9 +18,9 @@ use crate::routes::Built;
 use crate::time::format_ms;
 use std::fmt::Write;
 use uniproxy_config::model::{
-    Action, Address, Balance, Compress, CompressAlgo, Dns, HashConfig, HashFunction, HashMethod, PathMatch, Period,
-    RateKey, RateLimit, Route, Site, SiteCache, TcpListener, TcpTimeouts, Timeouts, TlsMode, UserPassword,
-    UserlistDef, ValueMatch,
+    Action, Address, Balance, Compress, CompressAlgo, Dns, FastcgiAppDef, FastcgiSource, FastcgiUse,
+    HashConfig, HashFunction, HashMethod, PathMatch, Period, RateKey, RateLimit, Route, Site, SiteCache, TcpListener,
+    TcpTimeouts, Timeouts, TlsMode, UserPassword, UserlistDef, ValueMatch,
 };
 
 /// Строка YAML в двойных кавычках с экранированием.
@@ -43,14 +45,7 @@ pub fn quote(s: &str) -> String {
 }
 
 pub fn addr(a: &Address) -> String {
-    match a {
-        Address::Any { port } => format!(":{port}"),
-        Address::Ip(sa) => sa.to_string(),
-        // Port 0: an SRV name, the port comes from the record.
-        Address::Name { host, port: 0 } => host.clone(),
-        Address::Name { host, port } => format!("{host}:{port}"),
-        Address::Unix(path) => format!("unix:{}", path.display()),
-    }
+    a.to_string()
 }
 
 fn hash(h: &HashConfig) -> String {
@@ -130,7 +125,7 @@ fn timeouts(t: &Timeouts) -> String {
     out
 }
 
-fn size(bytes: u64) -> String {
+pub(super) fn size(bytes: u64) -> String {
     const G: u64 = 1 << 30;
     const M: u64 = 1 << 20;
     const K: u64 = 1 << 10;
@@ -197,6 +192,57 @@ fn userlist(out: &mut String, l: &UserlistDef) {
     }
 }
 
+/// `fastcgi_apps:` — the `fcgi-app` sections.
+fn fastcgi_apps(out: &mut String, apps: &[FastcgiAppDef]) {
+    let _ = writeln!(out, "fastcgi_apps:");
+    for a in apps {
+        let _ = writeln!(out, "  {}:", quote(&a.name));
+        let _ = writeln!(out, "    docroot: {}", quote(&a.app.docroot));
+        if let Some(index) = &a.app.index {
+            let _ = writeln!(out, "    index: {}", quote(index));
+        }
+        if let Some(re) = &a.app.path_info {
+            let _ = writeln!(out, "    path_info: {}", quote(re));
+        }
+        if a.app.log_stderr {
+            let _ = writeln!(out, "    log_stderr: true");
+        }
+        if !a.app.pass_header.is_empty() {
+            let _ = writeln!(out, "    pass_header:");
+            for h in &a.app.pass_header {
+                let _ = writeln!(out, "      - {}", cond_map(&quote(&h.name), &h.cond));
+            }
+        }
+        if !a.app.set_param.is_empty() {
+            let _ = writeln!(out, "    set_param:");
+            for sp in &a.app.set_param {
+                let _ = writeln!(out, "      - {{name: {}, value: {}{}}}", quote(&sp.name), quote(&sp.value), cond_suffix(&sp.cond));
+            }
+        }
+        if !a.app.acls.is_empty() {
+            let _ = writeln!(out, "    acls:");
+            for acl in &a.app.acls {
+                let _ = writeln!(out, "      {}: {}", quote(&acl.name), quote(&acl.body.text));
+            }
+        }
+        if !a.app.keep_conn {
+            let _ = writeln!(out, "    keep_conn: false");
+        }
+    }
+}
+
+/// `{name: ..., if: ...}` for a pass_header entry.
+fn cond_map(name: &str, cond: &Option<String>) -> String {
+    format!("{{name: {name}{}}}", cond_suffix(cond))
+}
+
+fn cond_suffix(cond: &Option<String>) -> String {
+    match cond.as_deref().and_then(|c| c.split_once(' ')) {
+        None => String::new(),
+        Some((how, what)) => format!(", {how}: {}", quote(what)),
+    }
+}
+
 fn route(out: &mut String, r: &Route) {
     let _ = writeln!(out, "      - path: {}", quote(&path(&r.matcher.path)));
     if !r.matcher.methods.is_empty() {
@@ -222,6 +268,9 @@ fn route(out: &mut String, r: &Route) {
             );
         }
         Action::Proxy(p) => {
+            if let Some(FastcgiUse { source: FastcgiSource::Named(name), .. }) = &p.fastcgi {
+                let _ = writeln!(out, "        fastcgi: {}", quote(name));
+            }
             let _ = writeln!(out, "        to: {}", backends(&p.backends));
             let _ = writeln!(out, "        balance: {}", quote(&balance(&p.balance)));
             if p.hash != HashConfig::default() {
@@ -341,17 +390,21 @@ pub fn render(built: &Built) -> String {
     if let Some(t) = listen::tls(built.tls, &built.tls_certs, &built.acme) {
         out.push_str(&t);
     }
-    if let Some(l) = listen::limits(built.max_connections, built.header_timeout) {
+    if let Some(l) = limits::limits(built) {
         out.push_str(&l);
     }
     if let Some(l) = listen::log(&built.log) {
         out.push_str(&l);
     }
+    run::run(&mut out, built);
     if built.dns != Dns::default() {
         dns::dns(&mut out, &built.dns);
     }
     if !built.stick_tables.is_empty() {
         stick::tables(&mut out, &built.stick_tables);
+    }
+    if !built.fastcgi_apps.is_empty() {
+        fastcgi_apps(&mut out, &built.fastcgi_apps);
     }
     if !built.sites.is_empty() {
         let _ = writeln!(out, "sites:");

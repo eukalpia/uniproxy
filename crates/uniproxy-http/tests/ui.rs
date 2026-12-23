@@ -185,8 +185,8 @@ fn dashboard_reads_the_fields_it_needs_and_its_commands_work_with_the_names_stat
     rt::block_on(async {
         let b = backend(|_| ok("x"));
         let admin = admin_for(&b, Some(TOKEN));
-        let srv = format!("{}#0", b.addr);
-        let be = "a.test#0";
+        let srv = b.addr.to_string();
+        let be = "a.test";
         let cmd = format!("set server {be}/{srv} state maint");
         let (stats, info, state_before, denied, done, state_after) = client(move || {
             (
@@ -219,7 +219,7 @@ fn dashboard_reads_the_fields_it_needs_and_its_commands_work_with_the_names_stat
         );
         assert!(
             stats.contains(&format!("\"name\":\"{be}\""))
-                || stats.contains("\"backend\":\"a.test#0\""),
+                || stats.contains("\"backend\":\"a.test\""),
             "backend name: {stats}"
         );
         // show info: the "Name: value" lines the header reads.

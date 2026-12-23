@@ -17,19 +17,20 @@ mod acquire;
 mod attempt;
 mod compress;
 mod duplex;
+mod facts;
 mod respond;
 
 use std::cell::Cell;
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use uniproxy_acl::ctx::BackConn;
+use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_config::model::HeaderRules;
 use uniproxy_core::cut::Fate;
 use uniproxy_h1::{BodyKind, Limits, Response};
 
-use crate::decide::Plan;
+use crate::decide::{Plan, Times};
 use crate::io::{BodyError, BodyLimits, Idle, Tap};
 use crate::reply::Pages;
 use crate::server_conn::ServerConn;
@@ -45,7 +46,7 @@ pub(crate) struct Exchange {
     /// What the client sent for this request: its head, and the body as far as it was read.
     pub bytes_in: u64,
     pub bytes_out: u64,
-    pub server: Option<SocketAddr>,
+    pub server: Option<Addr>,
     /// Pool index of the server that handled the request.
     pub server_index: Option<usize>,
     /// The last server that was tried, reached or not.
@@ -57,6 +58,19 @@ pub(crate) struct Exchange {
     pub fresh: bool,
     pub stages: Stages,
     pub retries: u32,
+    /// A retry went to another server.
+    pub redispatched: bool,
+    /// Bytes to servers and from them.
+    pub to_server: u64,
+    pub from_server: u64,
+    /// The limits that apply, once a server was to be asked.
+    pub times: Option<Times>,
+    /// What the server answered.
+    pub answer: Option<Answer>,
+    /// How the response was compressed here.
+    pub coding: Option<&'static str>,
+    /// The response came from the cache.
+    pub cached: bool,
     /// HAProxy's two-letter termination state: who ended the exchange, and when.
     pub term: &'static str,
     /// Whether the connection to the server was cut, which `term` cannot tell from the server
@@ -72,6 +86,14 @@ pub(crate) struct Exchange {
 pub(crate) struct Ahead {
     pub server: usize,
     pub pool: usize,
+}
+
+/// What a server answered, before the rules on the response.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Answer {
+    pub status: u16,
+    /// `1.1`
+    pub version: &'static str,
 }
 
 /// What stays of a connection to a server.
@@ -96,10 +118,24 @@ impl Exchange {
             fresh: false,
             stages: Stages::default(),
             retries: 0,
+            redispatched: false,
+            to_server: 0,
+            from_server: 0,
+            times: None,
+            answer: None,
+            coding: None,
+            cached: false,
             term: "--",
             fate: Fate::default(),
             request_read: false,
         }
+    }
+
+    /// Counts the bytes that have gone to `server` and come from it.
+    fn moved(&mut self, server: &ServerConn) {
+        let (up, down) = server.take_moved();
+        self.to_server += up;
+        self.from_server += down;
     }
 
     /// The proxy answered by itself with `response`, before any server was chosen.
@@ -212,7 +248,7 @@ pub(crate) trait Outlet {
 /// Where a request comes from, as far as choosing a server connection goes.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct From {
-    pub peer: SocketAddr,
+    pub peer: Addr,
     /// The client's addresses (peer and local); `None` if the local address is unknown.
     pub client: Option<uniproxy_core::announce::Client>,
     /// The first request of its client connection.
@@ -261,7 +297,7 @@ impl Request {
 
     /// The bytes for the server at `addr`, with the field that tells it its own address
     /// (`http-send-name-header`).
-    fn bytes_for(&self, addr: SocketAddr, plan: &Plan, w: &Worker) -> Buf {
+    fn bytes_for(&self, addr: Addr, plan: &Plan, w: &Worker) -> Buf {
         let mut head = self.head.clone();
         if let Some(name) = w.svc.site_ext[plan.site].options.send_name_header.as_deref() {
             crate::head::insert_header(&mut head, name.as_bytes(), addr.to_string().as_bytes());
@@ -273,6 +309,7 @@ impl Request {
 /// Runs `plan` for a client. Returns whether the client connection can be used again.
 pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan: Plan, from: From, w: &Worker, ex: &mut Exchange) -> bool {
     let RouteRt::Proxy(route) = &w.svc.routes[plan.route] else { unreachable!("redirects are answered while deciding") };
+    ex.times = Some(plan.times);
     let snapshot = plan.snapshot.take();
     let pages = Pages { w, site: plan.site, route: plan.route, snap: snapshot.as_deref() };
 
@@ -282,7 +319,10 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
             let request = Request::of(&mut plan, inn, w);
             ex.request_read = request.whole;
             ex.bytes_in += request.sent;
-            if request.whole {
+            if plan.fastcgi.is_some() && request.body == BodyKind::Chunked && !request.whole {
+                // An application reads as much as it is told: PHP would take the body for empty.
+                Err(Fail::Answer(411, "PR"))
+            } else if request.whole {
                 attempt::run(out, &request, &mut plan, route, from, pages, ex).await
             } else {
                 let arrived = Cell::new(0);
@@ -308,8 +348,8 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
                 _ => (503, "SC"),
             };
             ex.status = status;
-            ex.term = term;
-            let page = pages.render(status, true);
+            ex.term = ex.fate.end(term);
+            let page = pages.render(status, true, ex);
             ex.bytes_out += page.len() as u64;
             let _ = out.answer(page, plan.client_head).await;
             false

@@ -1,0 +1,165 @@
+//! Where a request is: the frontend it came through, the site it is for and, once it is chosen,
+//! its route; and what rules and logs can ask of them.
+
+use uniproxy_acl::fact::{Fact, Of, Stage};
+use uniproxy_acl::sample::Sample;
+use uniproxy_core::gate::Gate;
+use uniproxy_core::lb::Pool;
+
+use crate::exchange::Exchange;
+use crate::service::{ProxyRoute, RouteRt, Worker};
+use crate::timeline::Arrival;
+use crate::txn::Txn;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Place<'a> {
+    pub w: &'a Worker,
+    /// The frontend is that of the clients that speak TLS.
+    pub tls: bool,
+    pub site: Option<usize>,
+    pub route: Option<usize>,
+}
+
+impl<'a> Place<'a> {
+    fn gate(&self) -> &'a Gate {
+        self.w.svc.gate(self.tls)
+    }
+
+    fn proxy(&self, route: Option<usize>) -> Option<&'a ProxyRoute> {
+        match &self.w.svc.routes[route?] {
+            RouteRt::Proxy(p) => Some(p),
+            RouteRt::Redirect { .. } => None,
+        }
+    }
+
+    /// The servers of the route.
+    pub fn pool(&self) -> Option<&'a Pool> {
+        self.proxy(self.route).map(|p| &*p.pool)
+    }
+
+    /// The name of the route in the log and in the statistics.
+    pub fn backend(&self) -> Option<&'a str> {
+        self.route.map(|r| self.w.svc.route_names[r].as_str())
+    }
+
+    /// The counter that the fetch `name` gives (7.3.2). `arg` names the frontend, the backend or
+    /// the server; without it, it is that of the request.
+    pub fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
+        match name.split('_').next()? {
+            "srv" => self.of_server(name, arg?),
+            "fe" => self.of_frontend(name, arg),
+            _ => match name {
+                "dst_conn" => Some(self.gate().open() as i64),
+                "act_conn" => Some(self.gate().global().open() as i64),
+                "thread" => Some(self.w.thread_index as i64),
+                _ => {
+                    let route = self.named(arg)?;
+                    match name {
+                        "be_sess_rate" => i64::try_from(self.w.svc.stats.backend_rate(self.w.svc.ids.backends[route])).ok(),
+                        _ => self.proxy(Some(route))?.pool.counter(name),
+                    }
+                }
+            },
+        }
+    }
+
+    /// The route of that name, or that of the request.
+    fn named(&self, backend: Option<&str>) -> Option<usize> {
+        match backend {
+            Some(name) => self.w.svc.routes_by_name.get(name).copied(),
+            None => self.route,
+        }
+    }
+
+    fn of_frontend(&self, name: &str, frontend: Option<&str>) -> Option<i64> {
+        let svc = &self.w.svc;
+        let tls = match frontend {
+            Some(f) => svc.gates.iter().position(|g| g.name() == f)? == 1,
+            None => self.tls,
+        };
+        let id = if tls { svc.ids.https } else { svc.ids.http };
+        i64::try_from(match name {
+            "fe_conn" => svc.gate(tls).open() as u64,
+            "fe_sess_rate" => svc.stats.connection_rate(id),
+            "fe_req_rate" => svc.stats.request_rate(id),
+            _ => return None,
+        })
+        .ok()
+    }
+
+    /// `server`: `[<backend>/]<server>`.
+    fn of_server(&self, name: &str, server: &str) -> Option<i64> {
+        let (backend, server) = server.split_once('/').map_or((None, server), |(b, s)| (Some(b), s));
+        let route = self.named(backend)?;
+        let pool = &self.proxy(Some(route))?.pool;
+        let k = pool.server_named(server)?;
+        match name {
+            "srv_sess_rate" => i64::try_from(self.w.svc.stats.server_rate(self.w.svc.ids.servers[route][k])).ok(),
+            _ => pool.servers()[k].counter(name),
+        }
+    }
+
+    /// Names and limits, as they are in the configuration.
+    pub fn fact(&self, which: Fact) -> Option<Sample<'a>> {
+        let svc = &self.w.svc;
+        let frontend = || (self.gate().name(), if self.tls { svc.ids.https } else { svc.ids.http }.index() + 1);
+        // The numbers of `show stat`: the frontends come first.
+        let backend = || match self.route {
+            Some(r) => (svc.route_names[r].as_str(), svc.gates.len() + svc.ids.backends[r].index() + 1),
+            None => frontend(),
+        };
+        let route = || self.proxy(self.route);
+        let time = match which {
+            Fact::FrontendName => return Some(Sample::Str(frontend().0.as_bytes().into())),
+            Fact::FrontendId => return Some(Sample::Int(frontend().1 as i64)),
+            Fact::BackendName => return Some(Sample::Str(backend().0.as_bytes().into())),
+            Fact::BackendId => return Some(Sample::Int(backend().1 as i64)),
+            Fact::MaxRetries(_) => return Some(Sample::Int(i64::from(route()?.retries))),
+            Fact::Timeout(Stage::Tarpit, of) => {
+                let of_route = self.route.filter(|_| of != Of::Frontend).map(|r| &svc.route_rules[r].0);
+                of_route.or_else(|| Some(&svc.site_rules[self.site?].req))?.tarpit_delay()
+            }
+            Fact::Timeout(Stage::Connect, _) => route()?.connect,
+            Fact::Timeout(Stage::Queue, _) => route()?.queue,
+            Fact::Timeout(Stage::Server, _) => route()?.request,
+            Fact::Timeout(Stage::Tunnel, _) => route()?.tunnel,
+            _ => return None,
+        };
+        Some(in_ms(time))
+    }
+}
+
+/// All that is known of a request: where it is, and how far it has got.
+pub(crate) struct Known<'a> {
+    pub place: Place<'a>,
+    pub came: &'a Arrival,
+    pub txn: Option<&'a Txn>,
+    /// `None` as long as the rules on the request run.
+    pub ex: Option<&'a Exchange>,
+}
+
+impl<'a> Known<'a> {
+    pub fn fact(&self, which: Fact) -> Option<Sample<'a>> {
+        let last_rule = || self.txn?.last_rule();
+        match which {
+            Fact::FirstRequest => Some(Sample::Bool(self.came.first)),
+            Fact::ClientStream => Some(Sample::Int(i64::from(self.came.stream))),
+            Fact::LastRuleFile => Some(Sample::Str(last_rule()?.file.clone().into_bytes().into())),
+            Fact::LastRuleLine => Some(Sample::Int(i64::from(last_rule()?.line))),
+            Fact::ServerName => {
+                let server = &self.place.pool()?.servers()[self.ex?.tried?];
+                Some(Sample::Str(server.name().as_bytes().into()))
+            }
+            // A cache is known by the site that it belongs to.
+            Fact::CacheName => {
+                let host = &self.place.w.svc.site_hosts[self.place.site?];
+                self.ex?.cached.then(|| Sample::Str(host.as_bytes().into()))
+            }
+            _ => self.ex.and_then(|ex| ex.fact(which)).or_else(|| self.place.fact(which)),
+        }
+    }
+}
+
+pub(crate) fn in_ms(time: std::time::Duration) -> Sample<'static> {
+    Sample::Int(i64::try_from(time.as_millis()).unwrap_or(i64::MAX))
+}

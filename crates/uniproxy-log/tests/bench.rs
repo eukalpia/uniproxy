@@ -1,7 +1,6 @@
 //! Micro-benchmark: cost of one `LogHandle::log` call for a typical access line.
 //! Run with: cargo test -p uniproxy-log --release --test all -- bench:: --ignored --nocapture
 
-use std::net::SocketAddr;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use uniproxy_log::{AccessRecord, LineBuf, LogOptions, Logger, Request, Sink, format_default};
@@ -14,7 +13,7 @@ fn log_call_cost_default_format() {
     let h = logger.handle();
     let rec = AccessRecord {
         ts: UNIX_EPOCH + Duration::from_millis(1_700_000_000_123),
-        client: "192.0.2.7:40000".parse::<SocketAddr>().unwrap(),
+        client: "192.0.2.7:40000".parse().unwrap(),
         frontend: "https-in",
         backend: "api",
         server: Some("10.1.2.3:8080".parse().unwrap()),

@@ -6,6 +6,8 @@
 
 use std::net::SocketAddr;
 
+use uniproxy_addr::Addr;
+
 use super::CheckParams;
 use crate::announce::Announce;
 use crate::lb::Server;
@@ -30,7 +32,7 @@ fn header_for(said: Option<bool>, moved: bool, server: SendProxy) -> Option<Send
 /// Where and how one check connects.
 pub(super) struct Plan {
     /// The addresses to try, in order.
-    pub addrs: Vec<SocketAddr>,
+    pub addrs: Vec<Addr>,
     pub tls: Option<ServerTls>,
     pub announced: Option<Announce>,
 }
@@ -40,7 +42,10 @@ pub(super) fn plan(server: &Server, p: &CheckParams) -> Result<Plan, String> {
     let moved = p.is_moved();
     let current = server.addr();
     let addrs = if moved {
-        vec![SocketAddr::new(p.addr.unwrap_or(current.ip()), p.port.unwrap_or(current.port()))]
+        let (Some(ip), Some(port)) = (p.addr.or(current.ip()), p.port.or(current.port())) else {
+            return Err("the server is a unix socket: a check elsewhere needs both an address and a port".into());
+        };
+        vec![SocketAddr::new(ip, port).into()]
     } else {
         std::iter::once(current).chain(server.others(current)).collect()
     };

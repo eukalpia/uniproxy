@@ -10,7 +10,7 @@ fn addr(port: u16) -> SocketAddr {
 }
 
 fn spec(port: u16, disabled: bool) -> ServerSpec {
-    ServerSpec { disabled, ..ServerSpec::new(Addrs { name: format!("s{port}"), list: vec![addr(port)] }) }
+    ServerSpec { disabled, ..ServerSpec::new(Addrs::named(format!("s{port}"), vec![addr(port)])) }
 }
 
 fn client() -> IpAddr {

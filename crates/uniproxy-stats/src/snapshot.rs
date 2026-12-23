@@ -12,7 +12,7 @@ use crate::block::{self, Block};
 use crate::hist::Histogram;
 use crate::layout::{Layout, be, fe};
 use crate::rate::{self, PERIOD_MS};
-use crate::registry::{FrontendId, Registry, ServerState};
+use crate::registry::{BackendId, FrontendId, Registry, ServerId, ServerState};
 
 /// Number of HTTP response classes: 1xx, 2xx, 3xx, 4xx, 5xx, other.
 pub const HTTP_CLASSES: usize = 6;
@@ -65,7 +65,7 @@ pub struct Traffic {
     pub response_errors: u64,
     /// Retried connections.
     pub retries: u64,
-    /// Requests per second over the last second.
+    /// Requests (of a TCP listener: sessions) per second over the last second.
     pub requests_rate: u64,
     /// Time to connect.
     pub connect_time: Histogram,
@@ -213,13 +213,33 @@ impl Reader<'_> {
 }
 
 impl Registry {
+    fn reader(&self, now_ms: u64) -> Reader<'_> {
+        Reader { blocks: self.blocks(), baseline: self.baseline(), now_ms }
+    }
+
+    /// Connections of `frontend` per second, over the last second, on all threads.
+    pub fn connection_rate(&self, frontend: FrontendId) -> u64 {
+        self.reader(self.now_ms()).rate(self.layout().frontend_base(frontend.index()) + fe::CONN_RATE)
+    }
+
+    /// Requests of `frontend` per second.
+    pub fn request_rate(&self, frontend: FrontendId) -> u64 {
+        self.reader(self.now_ms()).rate(self.layout().frontend_base(frontend.index()) + fe::REQ_RATE)
+    }
+
+    /// Requests, or sessions, of `backend` per second.
+    pub fn backend_rate(&self, backend: BackendId) -> u64 {
+        self.reader(self.now_ms()).rate(self.layout().backend_base(backend.index()) + be::REQ_RATE)
+    }
+
+    /// Requests, or sessions, of `server` per second.
+    pub fn server_rate(&self, server: ServerId) -> u64 {
+        self.reader(self.now_ms()).rate(self.layout().server_base(server.index()) + be::REQ_RATE)
+    }
+
     /// How many connections of `frontend` are open.
     pub fn connections(&self, frontend: FrontendId) -> u64 {
-        let r = Reader {
-            blocks: self.blocks(),
-            baseline: self.baseline(),
-            now_ms: 0,
-        };
+        let r = self.reader(0);
         // A thread closes only what it has opened, but may do it between two reads of ours.
         r.gauge(self.layout().frontend_base(frontend.index()) + fe::CONNECTIONS_CURRENT).max(0) as u64
     }
@@ -234,11 +254,7 @@ impl Registry {
     /// however, monotonic across successive snapshots.
     pub fn snapshot(&self, now_ms: u64) -> Snapshot {
         let layout: Layout = self.layout();
-        let r = Reader {
-            blocks: self.blocks(),
-            baseline: self.baseline(),
-            now_ms,
-        };
+        let r = self.reader(now_ms);
 
         let frontends = self
             .frontend_names

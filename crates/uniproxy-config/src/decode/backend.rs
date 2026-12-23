@@ -8,6 +8,7 @@ use crate::syntax::{Entry, Kind, Node};
 use crate::value::{self, ValueError};
 
 use super::cookie::server_cookie;
+use super::health::Named;
 use super::server_check::decode_server_check;
 use super::track::track_of;
 use super::tls::{check_versions, decode_curves, decode_suites};
@@ -132,7 +133,7 @@ pub(super) fn decode_backend_tls(d: &mut Diags, node: &Node) -> Option<BackendTl
 }
 
 /// `to`: список, один адрес или один блок. `send_proxy` — для серверов, где он не задан.
-pub(super) fn decode_backends(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol) -> Option<Vec<Backend>> {
+pub(super) fn decode_backends(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, named: &[Named]) -> Option<Vec<Backend>> {
     let items: Vec<&Node> = match &node.kind {
         Kind::Seq(items) => {
             if items.is_empty() {
@@ -150,7 +151,7 @@ pub(super) fn decode_backends(d: &mut Diags, node: &Node, send_proxy: ProxyProto
     };
     let mut out: Vec<(Backend, Pos)> = Vec::new();
     for item in items {
-        let Some((backend, raw)) = decode_backend(d, item, send_proxy) else {
+        let Some((backend, raw)) = decode_backend(d, item, send_proxy, named) else {
             continue;
         };
         if let Some((_, first)) = out.iter().find(|(b, _)| b.addr == backend.addr) {
@@ -167,7 +168,7 @@ pub(super) fn decode_backends(d: &mut Diags, node: &Node, send_proxy: ProxyProto
 }
 
 /// Один бэкенд. Возвращает сам бэкенд и исходный текст адреса для сообщений.
-fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol) -> Option<(Backend, String)> {
+fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, named: &[Named]) -> Option<(Backend, String)> {
     match &node.kind {
         Kind::Scalar { text, .. } => {
             let Scheme { tls, http2, rest } = Scheme::of(text);
@@ -232,7 +233,7 @@ fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol) -> Opti
                 None => Some(false),
             };
             let check = match get(entries, "check") {
-                Some(e) => decode_server_check(d, &e.value).map(Some),
+                Some(e) => decode_server_check(d, &e.value, named, http2 == Some(true)).map(Some),
                 None => Some(None),
             };
             let track = match get(entries, "track") {

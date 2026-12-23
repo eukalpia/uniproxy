@@ -214,17 +214,253 @@
   ours: "нет"
   note: "WURFL — проприетарная библиотека определения устройств; вне scope"
 "global/user":
-  status: partial
-  ours: "run.user -> crates/uniproxy-io/src/privs.rs; тесты run_user_drops_root_after_binding (crates/uniproxy/tests/cli.rs) и root_drops_to_nobody_and_cannot_come_back (только под root)"
-  note: "только имя пользователя, числовой uid не принимается; импортёр выводит предупреждение и директиву не переносит"
+  status: done
+  ours: "run.user -> crates/uniproxy-io/src/privs.rs (lookup_user: имя или число), импортёр: crates/uniproxy-import/src/interp/process.rs; тесты: uniproxy-import tests/process_keys.rs user_and_group_become_the_account_of_the_process, a_bad_account_name_is_an_error_at_its_line; uniproxy tests/run_identity.rs numeric_user_and_group_pass_the_check"
+  note: "имя или числовой uid; смена пользователя после открытия портов — как у run.user"
 "global/group":
-  status: partial
-  ours: "run.group -> crates/uniproxy-io/src/privs.rs; тест run_user_drops_root_after_binding (crates/uniproxy/tests/cli.rs)"
-  note: "только имя группы; импортёр выводит предупреждение и директиву не переносит"
+  status: done
+  ours: "run.group -> crates/uniproxy-io/src/privs.rs; импортёр: crates/uniproxy-import/src/interp/process.rs; тесты: uniproxy-import tests/process_keys.rs user_and_group_become_the_account_of_the_process, uniproxy tests/run_identity.rs numeric_user_and_group_pass_the_check"
+  note: "имя или числовой gid"
 "global/chroot":
   status: partial
   ours: "run.chroot -> crates/uniproxy-io/src/privs.rs (chroot, затем chdir)"
   note: "тестов chroot нет; импортёр выводит предупреждение и директиву не переносит"
+
+"global/setenv":
+  status: replaced
+  ours: "crates/uniproxy-import/src/env.rs, sections.rs (apply_env_directive), lexer.rs (подстановка ${VAR}); тесты: tests/env.rs setenv_is_seen_by_the_lines_after_it, a_line_before_setenv_keeps_the_default"
+  note: "UniProxy не меняет своё окружение: переменные задаёт запуск (systemd, shell); импортёр применяет директиву при чтении файла, как HAProxy"
+"global/presetenv":
+  status: replaced
+  ours: "crates/uniproxy-import/src/env.rs (preset), sections.rs; тест: tests/env.rs presetenv_keeps_a_value_that_is_already_set"
+  note: "UniProxy не меняет своё окружение: переменные задаёт запуск (systemd, shell); импортёр применяет директиву при чтении файла, как HAProxy"
+"global/unsetenv":
+  status: replaced
+  ours: "crates/uniproxy-import/src/env.rs (unset), sections.rs; тест: tests/env.rs unsetenv_removes_the_variable_for_the_lines_after_it"
+  note: "UniProxy не меняет своё окружение: переменные задаёт запуск (systemd, shell); импортёр применяет директиву при чтении файла, как HAProxy"
+"global/resetenv":
+  status: replaced
+  ours: "crates/uniproxy-import/src/env.rs (reset), sections.rs; тест: tests/env.rs resetenv_with_no_names_clears_everything_set_before_it"
+  note: "UniProxy не меняет своё окружение: переменные задаёт запуск (systemd, shell); импортёр применяет директиву при чтении файла, как HAProxy"
+"global/description":
+  status: done
+  ours: "run.description -> crates/uniproxy-config/src/decode/global.rs (run), crates/uniproxy-admin/src/api/mod.rs (show info), ui/app.js (заголовок); тесты: uniproxy/tests/run_identity.rs show_info_names_the_node_and_describes_it, uniproxy-config/tests/run_identity.rs, uniproxy-import/tests/bases.rs node_and_description_become_run_settings"
+  note: "в show info и на странице статистики; в журнале не выводится (HAProxy тоже)"
+"global/node":
+  status: done
+  ours: "run.node -> crates/uniproxy-config/src/decode/global.rs (run), crates/uniproxy-admin/src/api/mod.rs (show info), uniproxy-log syslog_targets_as (имя узла в заголовке syslog); тесты: uniproxy/tests/run_identity.rs, uniproxy-log/tests/syslog.rs the_hostname_of_the_header_is_the_one_given"
+  note: "по умолчанию имя машины, как в HAProxy; в syslog-заголовке заменяет имя машины"
+"global/default-path":
+  status: partial
+  ours: "crates/uniproxy-import/src/bases.rs (global); тесты: tests/bases.rs default_path_origin_is_the_base_of_ca_files_too, default_path_parent_is_a_warning_not_an_error"
+  note: "current и config — как у UniProxy: относительные пути от каталога конфига; origin DIR ставит базу для crt, ca и key; parent — предупреждение, не переносится"
+"global/ca-base":
+  status: done
+  ours: "crates/uniproxy-import/src/bases.rs (apply_ca); тесты: tests/bases.rs ca_base_is_put_in_front_of_a_relative_ca_file, an_absolute_ca_file_ignores_ca_base"
+  note: "относится к ca-file и crl-file у bind (client_auth); ca-file у server не переносится"
+"global/key-base":
+  status: partial
+  ours: "crates/uniproxy-import/src/certstore.rs (load, store_line); тесты: tests/bases.rs key_base_accepts_a_relative_key_that_sits_next_to_the_certificate, key_base_with_a_key_elsewhere_is_refused_with_the_reason, tests/store_acme.rs the_global_key_base_without_a_key_line_is_accepted"
+  note: "ключ берётся из FILE.key рядом с сертификатом; key-base, который уводит ключ в другой каталог, — ошибка импорта: UniProxy не читает ключ отдельно от сертификата"
+
+"global/tune.h2.max-concurrent-streams":
+  status: done
+  ours: "crates/uniproxy-config/src/model/http2.rs, decode/http2.rs (limits.http2, limits.http2_upstream); crates/uniproxy-http/src/h2/settings.rs; crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; тесты: uniproxy-import tests/tune_h2.rs the_global_streams_and_window_apply_to_both_sides, uniproxy-http tests/h2.rs (существующие)"
+  note: "общий для клиентов и серверов, если tune.h2.fe/be не задают свой; предел 1–10 000"
+
+"global/tune.h2.fe.max-concurrent-streams":
+  status: done
+  ours: "crates/uniproxy-config/src/model/http2.rs, decode/http2.rs (limits.http2, limits.http2_upstream); crates/uniproxy-http/src/h2/settings.rs; crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; тест: uniproxy-import tests/tune_h2.rs a_frontend_setting_wins_over_the_global_one_whatever_the_order; uniproxy-h2conn tests/total_streams.rs"
+  note: "отказ потокам сверх предела — REFUSED_STREAM (uniproxy-h2conn tests/streams.rs one_hundred_streams_are_accepted_and_the_101st_is_refused)"
+
+"global/tune.h2.be.max-concurrent-streams":
+  status: done
+  ours: "crates/uniproxy-config/src/model/http2.rs, decode/http2.rs (limits.http2, limits.http2_upstream); crates/uniproxy-http/src/h2/settings.rs; crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; тест: uniproxy-import tests/tune_h2.rs the_backend_side_comes_across"
+  note: "потоков к серверу на соединение"
+
+"global/tune.h2.initial-window-size":
+  status: done
+  ours: "crates/uniproxy-config/src/model/http2.rs, decode/http2.rs (limits.http2, limits.http2_upstream); crates/uniproxy-http/src/h2/settings.rs; crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; тест: uniproxy-import tests/tune_h2.rs the_global_streams_and_window_apply_to_both_sides"
+  note: "от 64k до 1m"
+
+"global/tune.h2.fe.initial-window-size":
+  status: done
+  ours: "crates/uniproxy-config/src/model/http2.rs, decode/http2.rs (limits.http2, limits.http2_upstream); crates/uniproxy-http/src/h2/settings.rs; crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; тест: uniproxy-import tests/tune_h2.rs a_frontend_setting_wins_over_the_global_one_whatever_the_order"
+  note: "от 64k до 1m"
+
+"global/tune.h2.be.initial-window-size":
+  status: done
+  ours: "crates/uniproxy-config/src/model/http2.rs, decode/http2.rs (limits.http2, limits.http2_upstream); crates/uniproxy-http/src/h2/settings.rs; crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; тест: uniproxy-import tests/tune_h2.rs the_global_streams_and_window_apply_to_both_sides"
+  note: "от 64k до 1m"
+
+"global/tune.h2.max-frame-size":
+  status: partial
+  ours: "crates/uniproxy-config/src/model/http2.rs, decode/http2.rs (limits.http2, limits.http2_upstream); crates/uniproxy-http/src/h2/settings.rs; crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; тест: uniproxy-import tests/tune_h2.rs the_frontend_limits_against_attacks_come_across"
+  note: "только для клиентов: к серверам UniProxy запрашивает 16k"
+
+"global/tune.h2.header-table-size":
+  status: done
+  ours: "crates/uniproxy-config/src/model/http2.rs, decode/http2.rs (limits.http2, limits.http2_upstream); crates/uniproxy-http/src/h2/settings.rs; crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; тест: uniproxy-import tests/tune_h2.rs the_frontend_limits_against_attacks_come_across"
+  note: "HPACK-таблица не больше 64k: большая таблица — сверх границы, ошибка импорта"
+
+"global/tune.h2.fe.max-total-streams":
+  status: done
+  ours: "crates/uniproxy-config/src/model/http2.rs, decode/http2.rs (limits.http2, limits.http2_upstream); crates/uniproxy-http/src/h2/settings.rs; crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; uniproxy-h2conn tests/total_streams.rs the_stream_that_reaches_the_limit_is_served_and_then_a_graceful_goaway_follows, a_stream_after_the_limit_is_refused"
+  note: "GOAWAY после N потоков: последний принятый поток дообслуживается"
+
+"global/tune.h2.fe.glitches-threshold":
+  status: done
+  ours: "crates/uniproxy-config/src/model/http2.rs, decode/http2.rs (limits.http2, limits.http2_upstream); crates/uniproxy-http/src/h2/settings.rs; crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; тест: uniproxy-import tests/tune_h2.rs the_frontend_limits_against_attacks_come_across"
+  note: "по умолчанию 100, а не 0 (выключено): нарушения протокола всегда ограничены"
+
+"global/tune.h2.be.glitches-threshold":
+  status: done
+  ours: "crates/uniproxy-config/src/model/http2.rs, decode/http2.rs (limits.http2, limits.http2_upstream); crates/uniproxy-http/src/h2/settings.rs; crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; тест: uniproxy-import tests/tune_h2.rs the_backend_side_comes_across"
+
+"global/tune.h2.fe.rxbuf":
+  status: partial
+  ours: "crates/uniproxy-config/src/model/http2.rs, decode/http2.rs (limits.http2, limits.http2_upstream); crates/uniproxy-http/src/h2/settings.rs; crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; тест: uniproxy-import tests/tune_h2.rs the_frontend_limits_against_attacks_come_across"
+  note: "окно соединения (limits.http2.connection_window): сколько данных одного клиента держит прокси; в HAProxy буфер делится по tune.bufsize, здесь — окно"
+
+"global/tune.h2.be.rxbuf":
+  status: partial
+  ours: "crates/uniproxy-config/src/model/http2.rs, decode/http2.rs (limits.http2, limits.http2_upstream); crates/uniproxy-http/src/h2/settings.rs; crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; тест: uniproxy-import tests/tune_h2.rs the_backend_side_comes_across"
+  note: "окно соединения к серверу (limits.http2_upstream.connection_window); делится по окну, а не по tune.bufsize"
+
+"global/tune.h2.fe.max-rst-at-once":
+  status: replaced
+  ours: "crates/uniproxy-h2conn/src/conn/frames.rs (peer_resets_per_window), limits.http2.max_resets_per_second; тест: uniproxy-h2conn tests/abuse.rs rapid_reset_over_the_limit_closes_with_enhance_your_calm"
+  note: "UniProxy не ставит RST-флуд в очередь, а закрывает соединение по лимиту в секунду (не выше 1000)"
+
+"global/tune.h2.fe.max-frames-at-once":
+  status: n/a
+  ours: "нет"
+  note: "очерёдность кадров между соединениями задаёт планировщик потоков; число кадров за раз не ограничивается"
+
+"global/tune.h2.be.max-frames-at-once":
+  status: n/a
+  ours: "нет"
+  note: "очерёдность кадров между соединениями задаёт планировщик потоков; число кадров за раз не ограничивается"
+
+"global/tune.h2.fe.enabled":
+  status: done
+  ours: "crates/uniproxy-config/src/model/http2.rs, decode/http2.rs (limits.http2, limits.http2_upstream); crates/uniproxy-http/src/h2/settings.rs; crates/uniproxy/src/services.rs (ALPN без h2), crates/uniproxy-http/src/h1.rs и serve.rs (h2c); тест: uniproxy-http tests/http2_limits.rs with_http2_disabled_a_client_that_starts_with_the_preface_gets_no_http2; uniproxy-import tests/tune_h2.rs the_kill_switch_takes_http2_off"
+  note: "off: h2 убран из ALPN и не принимается с предисловием"
+
+"global/tune.http.maxhdr":
+  status: done
+  ours: "limits.max_header_fields: crates/uniproxy-h1/src/limits.rs, crates/uniproxy-http/src/service/build.rs; crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; тесты: uniproxy-http tests/http2_limits.rs a_request_with_more_header_fields_than_allowed_is_refused, uniproxy-import tests/tune_h2.rs maxhdr_is_the_header_field_count"
+  note: "по умолчанию 101 для HTTP/1.1 и HTTP/2 (раньше в HTTP/2 было 256); отказ — 431, как и прежде"
+
+"global/tune.http.cookielen":
+  status: replaced
+  ours: "captures.len: crates/uniproxy-config/src/decode/captures.rs"
+  note: "длина захвата у каждого захвата своя, ограничена сверху"
+
+"global/tune.http.logurilen":
+  status: replaced
+  ours: "limits.max_header: crates/uniproxy-http (журнал пишет адрес целиком)"
+  note: "адрес в журнале не обрезается; длину ограничивает limits.max_header"
+
+"global/tune.maxrewrite":
+  status: n/a
+  ours: "нет"
+  note: "резерв под переписывание в буферах: у UniProxy нет буфера фиксированного размера, переписывание ограничено limits.max_header"
+
+"global/tune.bufsize.small":
+  status: n/a
+  ours: "нет"
+  note: "классов буферов нет: размер буфера задаёт UniProxy (uniproxy-buf)"
+
+"global/tune.bufsize.large":
+  status: n/a
+  ours: "нет"
+  note: "классов буферов нет: размер буфера задаёт UniProxy (uniproxy-buf)"
+
+"global/uid":
+  status: done
+  ours: "run.user; импортёр: crates/uniproxy-import/src/interp/process.rs; тест: uniproxy-import tests/process_keys.rs uid_and_gid_take_numbers"
+  note: "синоним user"
+
+"global/gid":
+  status: done
+  ours: "run.group; импортёр: crates/uniproxy-import/src/interp/process.rs; тест: uniproxy-import tests/process_keys.rs uid_and_gid_take_numbers"
+  note: "синоним group"
+
+"global/ulimit-n":
+  status: done
+  ours: "run.max_open_files -> crates/uniproxy-io/src/rlimit.rs (set_open_files), crates/uniproxy/src/open_files.rs; тесты: uniproxy-io rlimit::tests::keeping_the_current_limits_succeeds, uniproxy tests/run_identity.rs a_refused_open_files_limit_stops_the_start_only_when_strict; uniproxy-import tests/process_keys.rs ulimit_n_fd_hard_limit_and_strict_limits_come_across"
+  note: "мягкий предел RLIMIT_NOFILE; без ключа поднимается сам под limits.max_connections, а если система не даёт, уменьшается число соединений; жёсткий предел — fd-hard-limit"
+
+"global/fd-hard-limit":
+  status: done
+  ours: "run.open_files_hard -> crates/uniproxy-io/src/rlimit.rs; тест: uniproxy-import tests/process_keys.rs ulimit_n_fd_hard_limit_and_strict_limits_come_across"
+  note: "жёсткий предел; повысить его без root нельзя, это ошибка системы"
+
+"global/strict-limits":
+  status: done
+  ours: "run.strict_limits -> crates/uniproxy/src/open_files.rs; тесты: a_refused_open_files_limit_stops_the_start_only_when_strict, connections_that_have_no_room_under_the_limit_on_open_files_are_not_taken (crates/uniproxy/tests/run_identity.rs)"
+  note: "true: лимит, который система отказала выставить, — ошибка запуска; иначе заметка в журнале"
+
+"global/noreuseport":
+  status: replaced
+  ours: "crates/uniproxy-io/src/sock.rs (SO_REUSEPORT / SO_REUSEPORT_LB на каждом слушателе потока); импортёр: crates/uniproxy-import/src/interp/process.rs"
+  note: "каждый поток принимает со своего сокета, ядро распределяет соединения; общего сокета с выключенным reuseport нет"
+
+"global/tune.maxaccept":
+  status: n/a
+  ours: "нет"
+  note: "предела принятых соединений за проход цикла нет: распределяет планировщик потоков; импортёр предупреждает"
+
+"global/tune.rcvbuf.frontend":
+  status: done
+  ours: "limits.sockets.client.rcvbuf -> crates/uniproxy-io/src/sockbuf.rs (apply_client, в uniproxy-rt net.rs accept); тест: uniproxy-io sockbuf::tests::a_requested_receive_buffer_is_at_least_what_was_asked; uniproxy-import tests/tune_sockets.rs frontend_and_backend_name_the_client_and_server_sides"
+  note: "принятые соединения"
+
+"global/tune.rcvbuf.client":
+  status: done
+  ours: "limits.sockets.client.rcvbuf (см. tune.rcvbuf.frontend); тест: uniproxy-import tests/tune_sockets.rs frontend_and_backend_name_the_client_and_server_sides"
+  note: "синоним frontend"
+
+"global/tune.rcvbuf.backend":
+  status: done
+  ours: "limits.sockets.server.rcvbuf -> crates/uniproxy-io/src/sockbuf.rs (apply_server, в tcp_for_with); тест: uniproxy-import tests/tune_sockets.rs frontend_and_backend_name_the_client_and_server_sides"
+  note: "соединения к серверам"
+
+"global/tune.rcvbuf.server":
+  status: done
+  ours: "limits.sockets.server.rcvbuf (см. tune.rcvbuf.backend); тест: uniproxy-import tests/tune_sockets.rs"
+  note: "синоним backend"
+
+"global/tune.sndbuf.frontend":
+  status: done
+  ours: "limits.sockets.client.sndbuf -> crates/uniproxy-io/src/sockbuf.rs; тест: uniproxy-import tests/tune_sockets.rs frontend_and_backend_name_the_client_and_server_sides"
+  note: "принятые соединения"
+
+"global/tune.sndbuf.client":
+  status: done
+  ours: "limits.sockets.client.sndbuf; тест: uniproxy-import tests/tune_sockets.rs a_buffer_out_of_bounds_becomes_the_nearest_one_with_a_warning"
+  note: "синоним frontend"
+
+"global/tune.sndbuf.backend":
+  status: done
+  ours: "limits.sockets.server.sndbuf -> crates/uniproxy-io/src/sockbuf.rs; тест: uniproxy-import tests/tune_sockets.rs"
+  note: "соединения к серверам"
+
+"global/tune.sndbuf.server":
+  status: done
+  ours: "limits.sockets.server.sndbuf; тест: uniproxy-import tests/tune_sockets.rs"
+  note: "синоним backend"
+
+"global/tune.notsent-lowat.client":
+  status: done
+  ours: "limits.sockets.client.notsent_lowat -> crates/uniproxy-io/src/sockbuf.rs; тест: uniproxy-import tests/tune_sockets.rs notsent_lowat_has_its_own_side_setting; uniproxy-config tests/http2_limits.rs socket_buffers_are_read_per_side_and_bounded"
+  note: "только Linux; на других ОС ошибка выставления"
+
+"global/tune.notsent-lowat.server":
+  status: done
+  ours: "limits.sockets.server.notsent_lowat; тест: uniproxy-import tests/tune_sockets.rs notsent_lowat_has_its_own_side_setting"
+  note: "только Linux"
 
 # ---------------------------------------------------------------- proxy (4.1 / 4.2)
 "global/lua-load":
@@ -597,8 +833,13 @@
 
 "proxy/http-check expect":
   status: partial
-  ours: "health.expect -> crates/uniproxy-core/src/health.rs (http_expect_ok); тест http_expect_status_list_and_rstatus; тест http_expect_string_and_negation_on_the_body; тест http_expect_header_with_and_without_value"
-  note: "status, rstatus, string, rstring, header и ! поддержаны; rstring отдельным тестом не покрыт; min-recv и error-status нет"
+  ours: "health.expect -> crates/uniproxy-core/src/health.rs (http_expect_ok, http_expect_failure); тест http_expect_status_list_and_rstatus; тест http_expect_string_and_negation_on_the_body; тест http_expect_header_with_and_without_value; тест the_comment_of_a_failed_http_rule_is_in_the_reason (crates/uniproxy-core/tests/health_comments.rs)"
+  note: "status, rstatus, string, rstring, header, ! и comment поддержаны; rstring отдельным тестом не покрыт; min-recv, error-status, ok-status, on-success и переменные нет"
+
+"proxy/http-check comment":
+  status: partial
+  ours: "health.expect[].comment -> crates/uniproxy-core/src/health/http_probe.rs (http_expect_failure), crates/uniproxy-import/src/interp/check_more.rs; тест the_comment_of_a_failed_http_rule_is_in_the_reason (crates/uniproxy-core/tests/health_comments.rs)"
+  note: "относится к следующему expect и попадает в причину сбоя (comment: ...); для send не действует, как в HAProxy"
 
 "proxy/http-check disable-on-404":
   status: done
@@ -608,7 +849,7 @@
 "proxy/tcp-check send":
   status: partial
   ours: "health.tcp (send) -> crates/uniproxy-core/src/health.rs (run_steps); тест redis_check_passes_on_pong_and_fails_on_error"
-  note: "send и send_binary; send-lf и переменные (set-var) нет"
+  note: "send и send_binary; send-lf, send-binary-lf, comment у send и переменные (set-var) нет"
 
 "proxy/tcp-check send-binary":
   status: partial
@@ -617,8 +858,13 @@
 
 "proxy/tcp-check expect":
   status: partial
-  ours: "health.tcp (expect) -> crates/uniproxy-core/src/health.rs (run_steps); тест redis_check_passes_on_pong_and_fails_on_error; тест tcp_sequence_expect_is_bounded_by_the_read_limit"
-  note: "string и rstring в работе; binary проверено только декодером; min-recv, error-status и on-error нет"
+  ours: "health.tcp (expect) -> crates/uniproxy-core/src/health.rs (run_steps); тест redis_check_passes_on_pong_and_fails_on_error; тест tcp_sequence_expect_is_bounded_by_the_read_limit; тест the_comment_of_a_failed_expect_is_in_the_reason (crates/uniproxy-core/tests/health_comments.rs)"
+  note: "string и rstring в работе; binary проверено только декодером; comment в причине сбоя есть; min-recv, error-status и on-error нет"
+
+"proxy/tcp-check comment":
+  status: partial
+  ours: "health.tcp (comment step) -> crates/uniproxy-core/src/health/http_probe.rs (run_steps); тест the_comment_of_a_failed_expect_is_in_the_reason, тест a_tcp_check_comment_is_for_the_expects_up_to_the_next_send (crates/uniproxy-core/tests/health_comments.rs)"
+  note: "относится к следующему expect; после send не действует"
 
 "proxy/option redis-check":
   status: done
@@ -1073,6 +1319,16 @@
   status: done
   ours: "backend.weight 0..256 -> crates/uniproxy-core/src/lb/server.rs; тесты round_robin_respects_weights, a_server_with_weight_0_serves_only_its_own_clients"
   note: "взвешенный round-robin"
+"server/healthcheck":
+  status: partial
+  ours: "to[].check: имя -> crates/uniproxy-config/src/decode/server_check.rs (decode_server_check), crates/uniproxy-core/src/health/per_server.rs (ChecksBuilder::add); тесты a_server_takes_the_named_check_as_its_base, a_server_with_an_off_named_check_is_not_checked (crates/uniproxy-config/tests/health_named.rs)"
+  note: "импорт server ... healthcheck NAME пока не переносится: проверка по имени задаётся в разделе checks"
+
+"healthcheck/healthcheck":
+  status: partial
+  ours: "checks: верхнего уровня -> crates/uniproxy-config/src/decode/health.rs (decode_named_checks), health: имя на маршруте и listener; тесты a_route_takes_the_named_check, an_unknown_name_is_an_error_at_its_place (crates/uniproxy-config/tests/health_named.rs)"
+  note: "раздел healthcheck HAProxy пока не переносится импортом; в своём конфиге проверка по имени есть. Вид проверки задаётся в самом блоке (по умолчанию http)"
+
 "server/check":
   status: partial
   ours: "health: проверки включены по умолчанию; у сервера to[].check: off или свои параметры -> crates/uniproxy-core/src/health/per_server.rs; тесты each_server_is_checked_in_its_own_way, what_is_different_stays_with_the_server, clients_go_with_the_primary"
@@ -2513,9 +2769,8 @@
 
 # ---------------------------------------------------------------- fetch-internal (новые ключи)
 "fetch-internal/act_conn":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs"
-  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+  status: done
+  ours: "crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs, crates/uniproxy-stats/src/snapshot.rs; тест the_rates_are_those_of_the_last_second (crates/uniproxy-http/tests/facts.rs)"
 "fetch-internal/always_false":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types"
@@ -2523,21 +2778,17 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types"
 "fetch-internal/avg_queue":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест backend_counters_take_optional_backend_name"
-  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+  status: done
+  ours: "crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs; тест rules_count_the_servers_of_any_backend_by_its_name (crates/uniproxy-http/tests/facts.rs)"
 "fetch-internal/be_conn":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест backend_counters_take_optional_backend_name"
-  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+  status: done
+  ours: "crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs; тест rules_count_the_servers_of_any_backend_by_its_name (crates/uniproxy-http/tests/facts.rs)"
 "fetch-internal/be_conn_free":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs"
-  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+  status: done
+  ours: "crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs; тест rules_count_the_servers_of_any_backend_by_its_name (crates/uniproxy-http/tests/facts.rs)"
 "fetch-internal/be_sess_rate":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест backend_counters_take_optional_backend_name"
-  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+  status: done
+  ours: "crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs, crates/uniproxy-stats/src/snapshot.rs; тест the_rates_are_those_of_the_last_second (crates/uniproxy-http/tests/facts.rs)"
 "fetch-internal/bin":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types"
@@ -2545,9 +2796,8 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types"
 "fetch-internal/connslots":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест backend_counters_take_optional_backend_name"
-  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+  status: done
+  ours: "crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs; тест rules_count_the_servers_of_any_backend_by_its_name (crates/uniproxy-http/tests/facts.rs)"
 "fetch-internal/date":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест date_is_epoch_seconds_plus_offset"
@@ -2558,17 +2808,14 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест env_reads_a_variable_that_is_set"
 "fetch-internal/fe_conn":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест frontend_counters_default_to_current_frontend"
-  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+  status: done
+  ours: "crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs, crates/uniproxy-stats/src/snapshot.rs; тест the_rates_are_those_of_the_last_second (crates/uniproxy-http/tests/facts.rs)"
 "fetch-internal/fe_req_rate":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест frontend_counters_default_to_current_frontend"
-  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+  status: done
+  ours: "crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs, crates/uniproxy-stats/src/snapshot.rs; тест the_rates_are_those_of_the_last_second (crates/uniproxy-http/tests/facts.rs)"
 "fetch-internal/fe_sess_rate":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест frontend_counters_default_to_current_frontend"
-  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+  status: done
+  ours: "crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs, crates/uniproxy-stats/src/snapshot.rs; тест the_rates_are_those_of_the_last_second (crates/uniproxy-http/tests/facts.rs)"
 "fetch-internal/int":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types"
@@ -2582,9 +2829,8 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types"
 "fetch-internal/nbsrv":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест backend_counters_take_optional_backend_name"
-  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+  status: done
+  ours: "crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs; тест rules_count_the_servers_of_any_backend_by_its_name (crates/uniproxy-http/tests/facts.rs)"
 "fetch-internal/pid":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест pid_is_this_process"
@@ -2592,9 +2838,8 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/process.rs; тест constants_for_one_process_and_one_thread_group"
 "fetch-internal/h2_enabled":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/process.rs; тест constants_for_one_process_and_one_thread_group"
-  note: "HTTP/2 собран и подаётся на фронтендах; tune.h2.fe.enabled не реализован, значение всегда true"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/process.rs (limits.http2.enabled); тест what_the_program_says_of_itself"
 "fetch-internal/quic_enabled":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/process.rs; тест constants_for_one_process_and_one_thread_group"
@@ -2612,36 +2857,31 @@
   ours: "crates/uniproxy-acl/src/fetch/process.rs; тест hostname_is_the_system_name"
 "fetch-internal/uptime":
   status: done
-  ours: "crates/uniproxy-acl/src/fetch/process.rs; тест uptime_and_stopping_are_what_the_program_says"
+  ours: "crates/uniproxy-acl/src/fetch/process.rs; тест what_the_program_says_of_itself"
 "fetch-internal/stopping":
   status: done
-  ours: "crates/uniproxy-acl/src/fetch/process.rs; тест uptime_and_stopping_are_what_the_program_says"
+  ours: "crates/uniproxy-acl/src/fetch/process.rs; тест what_the_program_says_of_itself"
 "fetch-internal/queue":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs"
-  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+  status: done
+  ours: "crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs; тест rules_count_the_servers_of_any_backend_by_its_name (crates/uniproxy-http/tests/facts.rs)"
 "fetch-internal/rand":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест rand_stays_in_range_and_covers_it"
 "fetch-internal/srv_conn":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест server_counter_takes_backend_slash_server"
-  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+  status: done
+  ours: "crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs; тест rules_count_the_servers_of_any_backend_by_its_name (crates/uniproxy-http/tests/facts.rs)"
 "fetch-internal/srv_conn_free":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs"
-  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+  status: done
+  ours: "crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs; тест rules_count_the_servers_of_any_backend_by_its_name (crates/uniproxy-http/tests/facts.rs)"
 "fetch-internal/srv_queue":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs"
-  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+  status: done
+  ours: "crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs; тест rules_count_the_servers_of_any_backend_by_its_name (crates/uniproxy-http/tests/facts.rs)"
 "fetch-internal/str":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест constants_produce_their_declared_types"
 "fetch-internal/thread":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тест thread_comes_from_the_context_counter"
-  note: "счётчик не передаётся в ctx: Ctx::counter не реализован ни в ReqCtx, ни в ResCtx (crates/uniproxy-http/src/ctx.rs), значение всегда отсутствует; тест только на TestCtx"
+  status: done
+  ours: "crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs, crates/uniproxy-stats/src/snapshot.rs; тест the_rates_are_those_of_the_last_second (crates/uniproxy-http/tests/facts.rs)"
 "fetch-internal/uuid":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест uuid_v4_and_v7_layout"
@@ -2738,7 +2978,7 @@
 "server/proto":
   status: partial
   ours: "to: h2:// или h2c://, либо http2: true -> crates/uniproxy-http/src/h2/origin.rs, h2/call.rs; импорт: crates/uniproxy-import/src/interp/server.rs; тесты crates/uniproxy-http/tests/h2_backend.rs"
-  note: "h1 и h2; fcgi и none нет"
+  note: "h1, h2 и fcgi (fastcgi: <приложение>); none нет"
 "server/ssl":
   status: done
   ours: "backend.tls (https:// или tls: true) -> crates/uniproxy-core/src/upstream.rs; тест https_backend_is_verified_against_the_given_ca_and_name"
@@ -2971,11 +3211,11 @@
 
 "fetch-l4/bc_http_major":
   status: done
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers"
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers; тест an_http1_request_goes_out_as_http2_and_its_answer_comes_back (crates/uniproxy-http/tests/h2_backend.rs)"
 
 "fetch-l4/bc_settings_streams_limit":
   status: done
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers"
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers; тест an_http1_request_goes_out_as_http2_and_its_answer_comes_back (crates/uniproxy-http/tests/h2_backend.rs)"
 
 "fetch-l4/bc_reused":
   status: done
@@ -2998,9 +3238,8 @@
   ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers"
 
 "fetch-l4/srv_name":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers"
-  note: "В конфигурации серверы заданы адресами, без имён: srv_name возвращает адрес сервера"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_knows_how_a_request_went (crates/uniproxy-http/tests/facts.rs)"
 
 "fetch-internal/srv_is_up":
   status: done
@@ -4056,6 +4295,14 @@
   status: partial
   ours: "crates/uniproxy-acl/src/conv/crypto.rs; тест aes_gcm_dec_published_vectors"
   note: "ring не даёт AES-192 и нонс не 96 бит: такие входы дают пустой результат (HAProxy принимает); aes_gcm_enc не реализован"
+"converter/curve2name":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/curve.rs; тест curve2name_gives_the_name_in_the_asked_convention"
+  note: "таблица групп из ssl_utils.c (curves_list); IANA, ansi и nist; имя без соответствия в формате дает номер"
+"converter/x509_v_err_str":
+  status: done
+  ours: "crates/uniproxy-acl/src/conv/x509_err.rs; тест x509_v_err_str_names_the_openssl_code"
+  note: "коды и имена из x509_vfy.h OpenSSL; неизвестный код выводится числом"
 "converter/rfc7239_field":
   status: done
   ours: "crates/uniproxy-acl/src/conv/rfc7239.rs, crates/uniproxy-acl/src/conv/rfc7239_parse.rs; тест field_examples_from_the_doc; тесты once_all_four_fields_are_read_the_rest_is_not_looked_at, ports_need_quotes_and_are_1_to_65535"
@@ -4501,3 +4748,318 @@
 "fetch-l7/request_date":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/timer.rs; тест the_dates_come_in_three_units"
+
+# ---------------------------------------------------------------- fcgi (10.x)
+"fcgi/fcgi-app":
+  status: done
+  ours: "fastcgi_apps -> crates/uniproxy-http/src/fastcgi/, crates/uniproxy-fcgi; импорт: crates/uniproxy-import/src/fcgi.rs; тест a_request_becomes_parameters_and_the_answer_http (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi/acl":
+  status: done
+  ours: "fastcgi_apps.<имя>.acls; тест parameters_and_headers_of_the_configuration (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi/docroot":
+  status: done
+  ours: "fastcgi_apps.<имя>.docroot; тест a_request_becomes_parameters_and_the_answer_http (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi/index":
+  status: done
+  ours: "fastcgi_apps.<имя>.index; тест the_script_the_path_info_and_the_index (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi/log-stderr":
+  status: partial
+  ours: "fastcgi_apps.<имя>.log_stderr; тест stderr_goes_to_the_operator_when_asked (crates/uniproxy-http/tests/fastcgi.rs)"
+  note: "строки идут в сообщения прокси; своей цели (адрес, формат, уровень) у них нет"
+"fcgi/pass-header":
+  status: done
+  ours: "fastcgi_apps.<имя>.pass_header; тест parameters_and_headers_of_the_configuration (crates/uniproxy-http/tests/fastcgi.rs)"
+  note: "Proxy не передаётся никогда (httpoxy)"
+"fcgi/path-info":
+  status: done
+  ours: "fastcgi_apps.<имя>.path_info; тест the_script_the_path_info_and_the_index (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi/option get-values":
+  status: replaced
+  ours: "пул соединений на поток, один запрос на соединение -> crates/uniproxy-http/src/fastcgi/call.rs"
+  note: "спрашивать приложение о мультиплексировании незачем: оно не используется"
+"fcgi/option keep-conn":
+  status: done
+  ours: "fastcgi_apps.<имя>.keep_conn; тесты connections_carry_one_request_after_another, without_keep_conn_every_request_has_its_own_connection (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi/option max-reqs":
+  status: replaced
+  ours: "пул соединений на поток, один запрос на соединение; max_connections у сервера"
+  note: "как значение HAProxy по умолчанию (1); PHP-FPM больше не умеет"
+"fcgi/option mpxs-conns":
+  status: replaced
+  ours: "пул соединений на поток, один запрос на соединение"
+  note: "по умолчанию выключено и в HAProxy"
+"fcgi/set-param":
+  status: done
+  ours: "fastcgi_apps.<имя>.set_param; тест parameters_and_headers_of_the_configuration (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi/use-fcgi-app":
+  status: done
+  ours: "fastcgi: <имя> на маршруте или сайте; тесты applications_are_named_once_and_their_mistakes_are_told (crates/uniproxy-http/tests/fastcgi.rs), a_php_backend_becomes_a_route_that_names_the_application (crates/uniproxy-import/tests/fcgi.rs)"
+
+# ---------------------------------------------------------------- fcgi-param (10.2)
+"fcgi-param/AUTH_TYPE":
+  status: done
+  ours: "crates/uniproxy-fcgi/src/params.rs (write_defaults); тест the_user_is_one_whose_password_was_checked (crates/uniproxy-http/tests/fastcgi.rs)"
+  note: "только когда прокси проверил пароль"
+"fcgi-param/CONTENT_LENGTH":
+  status: done
+  ours: "crates/uniproxy-fcgi/src/params.rs (write_defaults); тест a_body_arrives_with_its_length (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi-param/CONTENT_TYPE":
+  status: done
+  ours: "crates/uniproxy-fcgi/src/params.rs (write_defaults); тест a_body_arrives_with_its_length (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi-param/DOCUMENT_ROOT":
+  status: done
+  ours: "crates/uniproxy-fcgi/src/params.rs (write_defaults); тест a_request_becomes_parameters_and_the_answer_http (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi-param/GATEWAY_INTERFACE":
+  status: done
+  ours: "crates/uniproxy-fcgi/src/params.rs (write_defaults); тест a_request_becomes_parameters_and_the_answer_http (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi-param/PATH_INFO":
+  status: done
+  ours: "crates/uniproxy-fcgi/src/params.rs (write_defaults); тест the_script_the_path_info_and_the_index (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi-param/PATH_TRANSLATED":
+  status: done
+  ours: "crates/uniproxy-fcgi/src/params.rs (write_defaults); тест the_script_the_path_info_and_the_index (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi-param/QUERY_STRING":
+  status: done
+  ours: "crates/uniproxy-fcgi/src/params.rs (write_defaults); тест a_request_becomes_parameters_and_the_answer_http (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi-param/REMOTE_ADDR":
+  status: done
+  ours: "crates/uniproxy-fcgi/src/params.rs (write_defaults); тест a_request_becomes_parameters_and_the_answer_http (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi-param/REMOTE_USER":
+  status: done
+  ours: "crates/uniproxy-fcgi/src/params.rs (write_defaults); тест the_user_is_one_whose_password_was_checked (crates/uniproxy-http/tests/fastcgi.rs)"
+  note: "только когда прокси проверил пароль; HAProxy передаёт имя без проверки"
+"fcgi-param/REQUEST_METHOD":
+  status: done
+  ours: "crates/uniproxy-fcgi/src/params.rs (write_defaults); тест a_request_becomes_parameters_and_the_answer_http (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi-param/REQUEST_URI":
+  status: done
+  ours: "crates/uniproxy-fcgi/src/params.rs (write_defaults); тест a_request_becomes_parameters_and_the_answer_http (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi-param/SCRIPT_FILENAME":
+  status: done
+  ours: "crates/uniproxy-fcgi/src/params.rs (write_defaults); тест a_request_becomes_parameters_and_the_answer_http (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi-param/SCRIPT_NAME":
+  status: done
+  ours: "crates/uniproxy-fcgi/src/params.rs (write_defaults); тест a_request_becomes_parameters_and_the_answer_http (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi-param/SERVER_NAME":
+  status: done
+  ours: "crates/uniproxy-fcgi/src/params.rs (write_defaults); тест a_request_becomes_parameters_and_the_answer_http (crates/uniproxy-http/tests/fastcgi.rs)"
+  note: "без порта (RFC 3875); HAProxy передаёт Host целиком"
+"fcgi-param/SERVER_PORT":
+  status: done
+  ours: "crates/uniproxy-fcgi/src/params.rs (write_defaults); тест the_cgi_variables_of_a_php_request_are_all_there (crates/uniproxy-fcgi/tests/params.rs)"
+"fcgi-param/SERVER_PROTOCOL":
+  status: done
+  ours: "crates/uniproxy-fcgi/src/params.rs (write_defaults); тест a_request_becomes_parameters_and_the_answer_http (crates/uniproxy-http/tests/fastcgi.rs)"
+"fcgi-param/SERVER_SOFTWARE":
+  status: done
+  ours: "crates/uniproxy-fcgi/src/params.rs (write_defaults); тест the_cgi_variables_of_a_php_request_are_all_there (crates/uniproxy-fcgi/tests/params.rs)"
+"fcgi-param/HTTPS":
+  status: done
+  ours: "crates/uniproxy-fcgi/src/params.rs (write_defaults); тест the_cgi_variables_of_a_php_request_are_all_there (crates/uniproxy-fcgi/tests/params.rs)"
+
+"fetch-internal/wait_end":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/misc.rs; тест wait_end_holds_a_client_until_the_delay_is_over (crates/uniproxy-core/tests/tcp.rs)"
+
+"predef-acl/WAIT_END":
+  status: done
+  ours: "crates/uniproxy-acl/src/cond/predefined.rs; тест wait_end_holds_a_client_until_the_delay_is_over (crates/uniproxy-core/tests/tcp.rs)"
+
+"fetch-internal/srv_uweight":
+  status: done
+  ours: "crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs; тест rules_count_the_servers_of_any_backend_by_its_name (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-internal/srv_sess_rate":
+  status: done
+  ours: "crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs, crates/uniproxy-stats/src/snapshot.rs; тест the_rates_are_those_of_the_last_second (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-internal/last_rule_file":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_names_the_last_rule_and_the_cache (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-internal/last_rule_line":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_names_the_last_rule_and_the_cache (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/be_name":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест rules_know_the_names_and_the_limits_of_their_route (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/be_id":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест rules_know_the_names_and_the_limits_of_their_route (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/fe_name":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест rules_know_the_names_and_the_limits_of_their_route (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/fe_id":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест rules_know_the_names_and_the_limits_of_their_route (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/be_connect_timeout":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест rules_know_the_names_and_the_limits_of_their_route (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/be_server_timeout":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест rules_know_the_names_and_the_limits_of_their_route (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/be_queue_timeout":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест rules_know_the_names_and_the_limits_of_their_route (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/be_tunnel_timeout":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест rules_know_the_names_and_the_limits_of_their_route (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/be_max_retries":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест rules_know_the_names_and_the_limits_of_their_route (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/cur_connect_timeout":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест a_rule_sees_the_limits_as_the_rules_before_it_left_them (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/cur_server_timeout":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест a_rule_sees_the_limits_as_the_rules_before_it_left_them (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/cur_queue_timeout":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест a_rule_sees_the_limits_as_the_rules_before_it_left_them (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/cur_tunnel_timeout":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест a_rule_sees_the_limits_as_the_rules_before_it_left_them (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/cur_max_retries":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест a_rule_sees_the_limits_as_the_rules_before_it_left_them (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/fe_tarpit_timeout":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_tarpit_of_the_site_and_that_of_the_request (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/be_tarpit_timeout":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_tarpit_of_the_site_and_that_of_the_request (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/cur_tarpit_timeout":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_tarpit_of_the_site_and_that_of_the_request (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/bytes_in":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест bytes_are_counted_on_both_sides (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/bytes_out":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест bytes_are_counted_on_both_sides (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/req.bytes_in":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест bytes_are_counted_on_both_sides (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/req.bytes_out":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест bytes_are_counted_on_both_sides (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/res.bytes_in":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест bytes_are_counted_on_both_sides (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/res.bytes_out":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест bytes_are_counted_on_both_sides (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/txn.redispatched":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_knows_how_a_request_went (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/txn.conn_retries":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_knows_how_a_request_went (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-internal/txn.sess_term_state":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_knows_how_a_request_went (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/bc_be_queue":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_knows_how_a_request_went (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/bc_srv_queue":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_knows_how_a_request_went (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l5/fs.id":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_knows_how_a_request_went (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l7/http_first_req":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_knows_how_a_request_went (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l7/server_status":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_knows_how_a_request_went (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l7/txn.status":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_knows_how_a_request_went (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l7/res.ver":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_knows_how_a_request_went (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l7/resp_ver":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_knows_how_a_request_went (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l7/capture.res.ver":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_knows_how_a_request_went (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l7/res.cache_hit":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_names_the_last_rule_and_the_cache (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l7/res.cache_name":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_names_the_last_rule_and_the_cache (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l7/res.comp":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_says_how_a_response_was_compressed (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l7/res.comp_algo":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_log_says_how_a_response_was_compressed (crates/uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/fe_defbe":
+  status: n/a
+  ours: ""
+  note: "У сайта нет бэкенда по умолчанию: маршрут выбирается по пути, методу и заголовкам. Имя выбранного — be_name"
+
+# ---- unix sockets
+"global/unix-bind":
+  status: replaced
+  ours: "listen.*.mode, user, group -> crates/uniproxy-config/src/decode/listen_opts.rs; импорт: crates/uniproxy-import/src/interp/place.rs; тест unix_bind_completes_the_unix_sockets_only"
+  note: "общих умолчаний нет: импортёр дописывает prefix, mode, user и group каждому unix-сокету, у которого их нет"
+"bind/mode":
+  status: done
+  ours: "listen.*.mode и tcp[].listen.mode -> crates/uniproxy-io/src/unix.rs listen(); тесты clients_and_servers_meet_through_files_that_go_with_the_listener, the_file_has_rights_and_an_owner"
+  note: "по умолчанию 660, а не по umask"
+"bind/user":
+  status: done
+  ours: "listen.*.user -> crates/uniproxy/src/sockopts.rs access(); тест the_file_has_rights_and_an_owner"
+"bind/uid":
+  status: done
+  ours: "listen.*.user (номер) -> crates/uniproxy/src/sockopts.rs access(); тест the_file_has_rights_and_an_owner"
+"bind/group":
+  status: done
+  ours: "listen.*.group -> crates/uniproxy/src/sockopts.rs access(); тест the_file_has_rights_and_an_owner"
+"bind/gid":
+  status: done
+  ours: "listen.*.group (номер) -> crates/uniproxy/src/sockopts.rs access(); тест the_file_has_rights_and_an_owner"

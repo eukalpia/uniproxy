@@ -18,14 +18,16 @@ use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
 use uniproxy_core::upstream::Upstream;
-use uniproxy_h1::{BodyKind, ChunkedDecoder, Header, Limits, Status, is_hop_by_hop, parse_request, request_body};
+use uniproxy_h1::{BodyKind, ChunkedDecoder, Status, is_hop_by_hop, parse_request, request_body};
 use uniproxy_h2conn::{ErrorCode, HeaderField, SendError};
 use uniproxy_rt::{self as rt, AsyncStream};
 
 use super::link::{End, Inbox, Link};
 use super::origin::Origin;
+use crate::fields::Room;
 use crate::head::{method_bytes, reason};
 use crate::io::last_chunk;
+use crate::server_conn::Refusal;
 
 /// A request that waited this long on a connection without a sign of life makes it suspect.
 const SILENCE: Duration = Duration::from_secs(1);
@@ -46,23 +48,6 @@ impl Reply {
         self.inbox.arrived.notify();
         self.inbox.writable.notify();
     }
-}
-
-/// The server has not looked at the request: it can be sent again, whatever it is.
-#[derive(Debug)]
-struct Refusal;
-
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the server did not take the request")
-    }
-}
-
-impl std::error::Error for Refusal {}
-
-/// Whether `e` says that the server has not looked at the request.
-pub(crate) fn is_refusal(e: &io::Error) -> bool {
-    e.get_ref().is_some_and(|e| e.is::<Refusal>())
 }
 
 /// Where the request is in its HTTP/1 form.
@@ -135,12 +120,16 @@ impl Call {
         &self.link.side.io
     }
 
+    /// How many streams the connection may have, by the word of the server and by ours.
+    pub(crate) fn streams_limit(&self) -> u32 {
+        self.link.conn.borrow().streams_limit()
+    }
+
     /// Opens the stream with the request head at the front of `buf`.
     fn open(&self, buf: &mut Buf) -> io::Result<()> {
         let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidInput, what.to_string());
-        let mut parsed = [Header::default(); 256];
-        let limits = Limits { max_head_bytes: usize::MAX, max_headers: parsed.len(), ..Limits::default() };
-        let Ok(Status::Complete { value: req, head_len }) = parse_request(buf.as_slice(), &limits, &mut parsed) else {
+        let (mut parsed, limits) = Room::for_own(buf.as_slice());
+        let Ok(Status::Complete { value: req, head_len }) = parse_request(buf.as_slice(), &limits, parsed.get()) else {
             return Err(bad("the request head"));
         };
         let body = request_body(&req).map_err(|_| bad("the request's framing"))?;

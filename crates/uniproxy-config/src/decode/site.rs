@@ -14,6 +14,7 @@ use super::compress::decode_compress;
 use super::errors_pages::decode_error_entries;
 use super::options::decode_site_options;
 use super::proxy::decode_proxy;
+use super::health::Named;
 use super::route::decode_routes;
 use super::rules::{decode_acls, decode_header_rules, decode_rule_list};
 use super::tls::{decode_client_auth, decode_tls};
@@ -22,7 +23,7 @@ use super::util::{block, fields, get, text, typed, valid_ident};
 const SITE_KEYS: &[&str] = &[
     "to", "balance", "hash", "health", "timeouts", "backend_tls", "routes", "tls", "rate_limit", "http", "response_headers", "acls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay",
     "http_request", "http_response", "http_after_response", "compress", "cache", "client_auth", "errorfiles", "errors",
-    "unique_id", "captures", "options",
+    "unique_id", "captures", "options", "fastcgi",
 ];
 
 const WILDCARD_HINT: &str = "например \"*.example.com\", или просто \"*\" для всех остальных хостов";
@@ -54,7 +55,7 @@ fn normalize_host(raw: &str) -> Result<String, ValueError> {
     }
 }
 
-pub(super) fn decode_sites(d: &mut Diags, node: &Node) -> Vec<Site> {
+pub(super) fn decode_sites(d: &mut Diags, node: &Node, named: &[Named]) -> Vec<Site> {
     let Some(entries) = block(d, node) else {
         return Vec::new();
     };
@@ -77,7 +78,7 @@ pub(super) fn decode_sites(d: &mut Diags, node: &Node) -> Vec<Site> {
             continue;
         }
         seen.insert(host.clone(), entry.key_pos);
-        if let Some(site) = decode_site(d, host, entry.key_pos, &entry.value) {
+        if let Some(site) = decode_site(d, host, entry.key_pos, &entry.value, named) {
             sites.push(site);
         }
     }
@@ -93,7 +94,7 @@ fn decode_site_timeouts(d: &mut Diags, node: &Node) -> Option<Duration> {
     }
 }
 
-fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option<Site> {
+fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[Named]) -> Option<Site> {
     let entries = fields(d, node, SITE_KEYS)?;
     let to = get(entries, "to");
     let routes_entry = get(entries, "routes");
@@ -131,7 +132,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node) -> Option
         Some(e) => decode_rule_list(d, &e.value),
         None => Some(Vec::new()),
     };
-    let routes = decode_site_routes(d, entries, to, routes_entry);
+    let routes = decode_site_routes(d, entries, to, routes_entry, named);
     let compress = match get(entries, "compress") {
         Some(e) => decode_compress(d, &e.value),
         None => Some(None),
@@ -204,7 +205,7 @@ fn check_site_targets(
         _ => {}
     }
     if routes_entry.is_some() {
-        for key in ["balance", "hash", "health", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay"] {
+        for key in ["balance", "hash", "health", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "fastcgi"] {
             if let Some(e) = get(entries, key) {
                 d.err(e.key_pos, format!("ключ \"{key}\" задаётся в маршруте, когда у сайта есть routes"), None);
             }
@@ -218,10 +219,11 @@ fn decode_site_routes(
     entries: &[Entry],
     to: Option<&Entry>,
     routes_entry: Option<&Entry>,
+    named: &[Named],
 ) -> Option<Vec<Route>> {
     match (to, routes_entry) {
         // Shorthand: `to` (with `balance`, `health`, `timeouts`) is one route for every path.
-        (Some(t), None) => decode_proxy(d, entries, t).map(|action| {
+        (Some(t), None) => decode_proxy(d, entries, t, named).map(|action| {
             vec![Route {
                 name: None,
                 matcher: Matcher {
@@ -238,7 +240,7 @@ fn decode_site_routes(
                 http_after_response: Vec::new(),
             }]
         }),
-        (None, Some(r)) => decode_routes(d, &r.value),
+        (None, Some(r)) => decode_routes(d, &r.value, named),
         _ => None,
     }
 }

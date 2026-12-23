@@ -57,7 +57,7 @@ fn not_implemented_names_are_absent_from_the_table_and_unique() {
     }
     // A floor against an accidental mass deletion, not an exact count.
     assert!(
-        NOT_IMPLEMENTED.len() > 150,
+        NOT_IMPLEMENTED.len() > 100,
         "{} entries",
         NOT_IMPLEMENTED.len()
     );
@@ -99,12 +99,9 @@ fn not_implemented_lists_known_gaps_with_reasons() {
         "root DN needs the verified chain"
     );
     assert!(find("ssl_c_s_dn").is_none(), "ssl_c_s_dn is implemented");
-    assert!(
-        find("res.ver")
-            .expect("response version gap")
-            .contains("ctx")
-    );
-    assert!(find("wait_end").is_some());
+    for implemented in ["res.ver", "wait_end", "fe_name", "be_name", "txn.sess_term_state"] {
+        assert!(find(implemented).is_none() && lookup(implemented).is_some(), "{implemented}");
+    }
     assert!(find("acl").is_some());
 }
 

@@ -5,8 +5,8 @@
 //! TLS frontend). [`Info::empty`] knows nothing, so every value is missing.
 
 use std::borrow::Cow;
-use std::net::SocketAddr;
 
+use uniproxy_addr::Addr;
 use uniproxy_acl::ctx::Timers;
 use uniproxy_rules::logfmt::{LogInfo, LogTime};
 
@@ -39,10 +39,10 @@ pub struct Info {
     pub log_counter: Option<u64>,
     pub pid: Option<u32>,
     pub thread_id: Option<u32>,
-    pub client_addr: Option<SocketAddr>,
-    pub frontend_addr: Option<SocketAddr>,
-    pub backend_addr: Option<SocketAddr>,
-    pub server_addr: Option<SocketAddr>,
+    pub client_addr: Option<Addr>,
+    pub frontend_addr: Option<Addr>,
+    pub backend_addr: Option<Addr>,
+    pub server_addr: Option<Addr>,
     pub request_cookie: Option<Vec<u8>>,
     pub response_cookie: Option<Vec<u8>>,
     pub req_caps: Vec<Option<Vec<u8>>>,
@@ -61,7 +61,7 @@ pub struct Info {
     pub ssl_fc_is_resumed: Option<bool>,
 }
 
-fn addr(s: &str) -> Option<SocketAddr> {
+fn addr(s: &str) -> Option<Addr> {
     Some(s.parse().expect("socket address"))
 }
 
@@ -266,16 +266,16 @@ impl LogInfo for Info {
     fn thread_id(&self) -> Option<u32> {
         self.thread_id
     }
-    fn client_addr(&self) -> Option<SocketAddr> {
+    fn client_addr(&self) -> Option<Addr> {
         self.client_addr
     }
-    fn frontend_addr(&self) -> Option<SocketAddr> {
+    fn frontend_addr(&self) -> Option<Addr> {
         self.frontend_addr
     }
-    fn backend_addr(&self) -> Option<SocketAddr> {
+    fn backend_addr(&self) -> Option<Addr> {
         self.backend_addr
     }
-    fn server_addr(&self) -> Option<SocketAddr> {
+    fn server_addr(&self) -> Option<Addr> {
         self.server_addr
     }
     fn request_cookie(&self) -> Option<&[u8]> {

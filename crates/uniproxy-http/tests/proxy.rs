@@ -521,7 +521,7 @@ fn admin_metrics_count_proxied_requests() {
             line("haproxy_frontend_http_requests_total", "proxy=\"http\""),
             4.0
         );
-        assert_eq!(line("haproxy_backend_http_requests_total", "a.test#0"), 3.0);
+        assert_eq!(line("haproxy_backend_http_requests_total", "a.test"), 3.0);
         assert!(json.trim_start().starts_with('{'));
     });
 }
@@ -903,7 +903,7 @@ fn runtime_api_shows_state_and_changes_servers_only_with_the_token() {
         let p = l.local_addr().unwrap();
         rt::spawn(uniproxy_http::serve_http(uniproxy_rt::LocalAccept::Own(l), std::rc::Rc::new(uniproxy_http::Worker::new(svc.clone(), 0, None))));
         let admin = admin_of(&svc, Some(token));
-        let server_a = format!("a.test#0/{}", a.addr);
+        let server_a = format!("a.test/{}", a.addr);
         let r = client(move || {
             let api = |cmd: &str, tok: Option<&str>| {
                 let auth = tok.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
@@ -927,7 +927,7 @@ fn runtime_api_shows_state_and_changes_servers_only_with_the_token() {
         let (info, stat, state, denied, wrong, done, bodies, after, enabled, weight) = r;
         assert!(info.contains("Name: UniProxy"), "{info}");
         assert!(stat.starts_with("# pxname,svname,"), "{stat}");
-        assert!(stat.contains("a.test#0,BACKEND,"), "{stat}");
+        assert!(stat.contains("a.test,BACKEND,"), "{stat}");
         assert!(state.starts_with("1\n"), "version line: {state}");
         assert!(denied.contains("Permission denied"), "{denied}");
         assert!(wrong.contains("Permission denied"), "{wrong}");

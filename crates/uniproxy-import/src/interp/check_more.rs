@@ -15,6 +15,8 @@ pub struct CheckExtra {
     pub host: Option<(String, usize)>,
     pub disable_on_404: Option<usize>,
     pub log_checks: Option<usize>,
+    /// `http-check comment` and `tcp-check comment`: for the rules of one kind that follow.
+    pub comment: Option<String>,
 }
 
 pub(super) fn option(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: &mut Ctx<'_>) -> bool {
@@ -54,22 +56,29 @@ pub(super) fn http_check(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx
     match kw {
         "send" => http_send(p, &args[1..], line, cx),
         "expect" => {
-            if let Some(rule) = expect_rule(&args[1..], line, cx) {
+            if let Some(mut rule) = expect_rule(&args[1..], line, cx) {
+                rule.comment = rule.comment.or_else(|| p.checks.comment.clone());
                 p.checks.expect.push((rule, line));
             }
         }
         "disable-on-404" if args.len() == 1 => p.checks.disable_on_404 = Some(line),
         "connect" => {
+            p.checks.comment = None;
             if args.len() > 1 {
                 cx.diags.error(line, "http-check connect с параметрами (ssl, port, addr) не переносится");
             }
         }
-        "comment" => cx.diags.warn(line, "http-check comment не переносится: на проверку не влияет"),
+        "comment" => match &args[1..] {
+            [text] => p.checks.comment = Some(text.text.clone()),
+            _ => cx.diags.error(line, "http-check comment: нужна одна строка"),
+        },
         other => cx.diags.error(line, format!("http-check {other}: не переносится")),
     }
 }
 
 fn http_send(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
+    // A comment before it was for it, and we say nothing of a request that was not sent.
+    p.checks.comment = None;
     let mut method = None;
     let mut uri = None;
     let mut i = 0;
@@ -117,7 +126,16 @@ fn http_send(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
     p.check = Some(Check::Http { method: method.or(prev_method), uri: uri.or(prev_uri), line });
 }
 
+/// Splits a trailing `comment <msg>` off the words of an expect rule.
+fn split_comment(args: &[Word]) -> (&[Word], Option<String>) {
+    match args {
+        [rest @ .., c, msg] if c.text == "comment" => (rest, Some(msg.text.clone())),
+        _ => (args, None),
+    }
+}
+
 fn expect_rule(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<HttpRule> {
+    let (args, comment) = split_comment(args);
     let (negate, args) = match args.first() {
         Some(w) if w.text == "!" => (true, &args[1..]),
         _ => (false, args),
@@ -144,7 +162,7 @@ fn expect_rule(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<HttpRule>
             return None;
         }
     };
-    Some(HttpRule { negate, test })
+    Some(HttpRule { negate, test, comment })
 }
 
 fn status_ranges(text: &str, line: usize, cx: &mut Ctx<'_>) -> Option<Vec<(u16, u16)>> {
@@ -171,6 +189,9 @@ pub(super) fn tcp_check(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<
         return;
     };
     let rest = &args[1..];
+    if matches!(kw, "connect" | "send" | "send-binary") {
+        p.checks.comment = None;
+    }
     match (kw, rest) {
         ("connect", []) => {
             if !p.checks.tcp_steps.is_empty() {
@@ -186,39 +207,43 @@ pub(super) fn tcp_check(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<
             None => cx.diags.error(line, "tcp-check send-binary: ожидалась hex-строка с парами цифр"),
         },
         ("expect", [mode, pattern, tail @ ..]) => {
-            if let Some(step) = expect_step(mode, pattern, tail, line, cx) {
-                p.checks.tcp_steps.push((TcpStep::Expect(step), line));
+            if let Some((comment, step)) = expect_step(mode, pattern, tail, line, cx) {
+                let comment = comment.or_else(|| p.checks.comment.clone());
+                p.checks.tcp_steps.push((TcpStep::Expect(step, comment), line));
             }
         }
-        ("comment", _) => cx.diags.warn(line, "tcp-check comment не переносится: на проверку не влияет"),
+        ("comment", [text]) => p.checks.comment = Some(text.text.clone()),
+        ("comment", _) => cx.diags.error(line, "tcp-check comment: нужна одна строка"),
         (other, _) => cx.diags.error(line, format!("tcp-check {other}: скрипты проверки не переносятся")),
     }
 }
 
-fn expect_step(mode: &Word, pattern: &Word, tail: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<TcpExpect> {
-    match tail {
-        [] => {}
-        [c, _] if c.text == "comment" => cx.diags.warn(line, "tcp-check expect comment не переносится: на проверку не влияет"),
+/// `expect MODE PATTERN [comment MSG]`: the comment (if any) and the expect.
+fn expect_step(mode: &Word, pattern: &Word, tail: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<(Option<String>, TcpExpect)> {
+    let comment = match tail {
+        [] => None,
+        [c, msg] if c.text == "comment" => Some(msg.text.clone()),
         _ => {
             cx.diags.error(line, "tcp-check expect: дополнительные условия (min-recv, ok-status и др.) не переносятся");
             return None;
         }
-    }
-    match mode.text.as_str() {
-        "string" => Some(TcpExpect::String(pattern.text.as_bytes().to_vec())),
-        "rstring" => Some(TcpExpect::RString(pattern.text.clone())),
+    };
+    let expect = match mode.text.as_str() {
+        "string" => TcpExpect::String(pattern.text.as_bytes().to_vec()),
+        "rstring" => TcpExpect::RString(pattern.text.clone()),
         "binary" => match unhex(&pattern.text) {
-            Some(b) => Some(TcpExpect::Binary(b)),
+            Some(b) => TcpExpect::Binary(b),
             None => {
                 cx.diags.error(line, "tcp-check expect binary: ожидалась hex-строка");
-                None
+                return None;
             }
         },
         other => {
             cx.diags.error(line, format!("tcp-check expect {other}: не переносится"));
-            None
+            return None;
         }
-    }
+    };
+    Some((comment, expect))
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {

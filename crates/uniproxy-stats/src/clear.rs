@@ -88,7 +88,7 @@ mod tests {
         let some_traffic = || {
             t.frontend(site).connection_opened(0);
             for id in [one, two] {
-                t.server(id).session_opened();
+                t.server(id).session_opened(0);
                 t.server(id).connect_time(std::time::Duration::from_millis(3));
             }
         };

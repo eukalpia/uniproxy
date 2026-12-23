@@ -8,7 +8,7 @@ use super::registry::Registry;
 use crate::cast::cast;
 use crate::conv::{self, ConvDef, PrepEnv, Prepared, Scratch};
 use crate::ctx::Ctx;
-use crate::fetch::{ArgSpec, FetchDef, Volatility, check_args, tables_in};
+use crate::fetch::{ArgSpec, FetchDef, Volatility, check_args, check_names};
 use crate::pattern::Method;
 use crate::sample::{Arg, Kind, Sample};
 
@@ -58,12 +58,17 @@ impl Expr {
 
     /// The name of the fetch, if it reads the response.
     pub fn response_fetch(&self) -> Option<&'static str> {
-        self.fetch.of_response().then_some(self.fetch.name)
+        (self.fetch.of_response() && !self.names_server()).then_some(self.fetch.name)
     }
 
     /// Whether the fetch is about the server or the connection to it.
     pub fn asks_of_server(&self) -> bool {
-        self.fetch.of_server()
+        self.fetch.of_server() && !self.names_server()
+    }
+
+    /// `srv_is_up(web/one)` and the like: whichever server answers this request.
+    fn names_server(&self) -> bool {
+        self.fetch.name.starts_with("srv_") && !self.fetch_args.is_empty()
     }
 
     /// The name of the fetch, if it reads a message that is gone once the answer is sent.
@@ -193,7 +198,7 @@ pub(super) fn compile_expr(
     if reg.is_builtin(fdef) {
         check_args(fdef, &first.args).map_err(|e| ParseError { pos, message: e.to_string() })?;
     }
-    tables_in(fdef, &first.args).try_for_each(|t| env.check_table(t)).map_err(|m| ParseError { pos, message: m })?;
+    check_names(fdef, &first.args, env).map_err(|m| ParseError { pos, message: m })?;
     // A suffix method only applies when nothing is converted afterwards (7.1).
     let implied = if calls.len() > 1 { None } else { implied };
     let mut out = fdef.out;

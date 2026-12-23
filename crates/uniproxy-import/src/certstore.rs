@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use crate::interp::{CertSource, Ctx, GlobalOpts, Proxy};
+use crate::bases::{self, join};
 use crate::lexer::Word;
 use crate::sections::{Directive, Kind, Section};
 
@@ -16,6 +17,8 @@ use crate::sections::{Directive, Kind, Section};
 pub struct Store {
     /// `crt-base` of the store; it replaces the global one for its entries.
     pub crt_base: Option<String>,
+    /// `key-base` of the store; it replaces the global one for its keys.
+    pub key_base: Option<String>,
     /// Files with their aliases; a reference is by alias or by file name.
     pub entries: Vec<Entry>,
 }
@@ -49,7 +52,7 @@ pub fn global_crt_base(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts
 }
 
 /// Builds the stores from the `crt-store` sections. A store name is given once.
-pub fn build(sections: &[Section], cx: &mut Ctx<'_>) -> Stores {
+pub fn build(sections: &[Section], cx: &mut Ctx<'_>, key_base: Option<&str>) -> Stores {
     let mut stores: Stores = HashMap::new();
     for s in sections.iter().filter(|s| s.kind == Kind::CrtStore) {
         let name = s.name.clone().unwrap_or_default();
@@ -59,13 +62,13 @@ pub fn build(sections: &[Section], cx: &mut Ctx<'_>) -> Stores {
         }
         let store = stores.entry(name).or_default();
         for d in &s.body {
-            store_line(store, d, cx);
+            store_line(store, d, cx, key_base);
         }
     }
     stores
 }
 
-fn store_line(store: &mut Store, d: &Directive, cx: &mut Ctx<'_>) {
+fn store_line(store: &mut Store, d: &Directive, cx: &mut Ctx<'_>, global_key_base: Option<&str>) {
     let Some(first) = d.words.first() else { return };
     match first.text.as_str() {
         "crt-base" => match d.words.as_slice() {
@@ -78,12 +81,19 @@ fn store_line(store: &mut Store, d: &Directive, cx: &mut Ctx<'_>) {
             }
             _ => cx.diags.error(d.line, "crt-base: нужен один путь к каталогу"),
         },
-        "key-base" => cx.diags.error(
-            d.line,
-            "key-base не переносится: ключ берётся из файла FILE.key рядом с сертификатом, каталог ключей UniProxy не задаёт",
-        ),
+        "key-base" => match d.words.as_slice() {
+            [_, dir] => {
+                if store.key_base.is_some() {
+                    cx.diags.error(d.line, "key-base задан дважды в crt-store");
+                } else {
+                    store.key_base = Some(dir.text.clone());
+                }
+            }
+            _ => cx.diags.error(d.line, "key-base: нужен один путь к каталогу"),
+        },
         "load" => {
-            if let Some(entry) = load(d, cx) {
+            let key_base = store.key_base.as_deref().or(global_key_base);
+            if let Some(entry) = load(d, cx, key_base) {
                 if let Some(alias) = &entry.alias
                     && store.entries.iter().any(|e| e.alias.as_ref() == Some(alias))
                 {
@@ -98,7 +108,7 @@ fn store_line(store: &mut Store, d: &Directive, cx: &mut Ctx<'_>) {
 }
 
 /// `load crt FILE [key FILE] [alias NAME]`. Other options are errors.
-fn load(d: &Directive, cx: &mut Ctx<'_>) -> Option<Entry> {
+fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry> {
     let mut words = d.words[1..].iter();
     let Some(kind) = words.next() else {
         cx.diags.error(d.line, "load: нужен crt FILE");
@@ -131,8 +141,9 @@ fn load(d: &Directive, cx: &mut Ctx<'_>) -> Option<Entry> {
             }
         }
     }
+    // `key-base` gives the directory of a relative key; UniProxy still needs it next to the cert.
     if let Some(key) = key
-        && key.text != format!("{}.key", file.text)
+        && join(key_base, &key.text) != format!("{}.key", file.text)
     {
         cx.diags.error(
             d.line,
@@ -146,7 +157,8 @@ fn load(d: &Directive, cx: &mut Ctx<'_>) -> Option<Entry> {
 /// Rewrites the `crt` sources of the frontends: `@NAME/REF` becomes the file of the entry, and a
 /// relative path gets the `crt-base` (the store's own, else the global one).
 pub fn apply(proxies: &mut [Proxy], stores: &Stores, globals: &GlobalOpts, cx: &mut Ctx<'_>) {
-    let global = globals.crt_base.as_ref().map(|(d, _)| d.as_str());
+    let global = bases::of(globals).crt;
+    let global = global.as_deref();
     for p in proxies.iter_mut() {
         for b in p.binds.iter_mut() {
             for source in b.certs.iter_mut() {
@@ -188,16 +200,3 @@ fn lookup<'a>(stores: &'a Stores, reference: &str) -> Option<(&'a Store, &'a Ent
     Some((store, entry))
 }
 
-/// A relative file starts from `base`; an absolute one is kept.
-fn join(base: Option<&str>, file: &str) -> String {
-    match base {
-        Some(dir) if !file.starts_with('/') => {
-            if dir.ends_with('/') {
-                format!("{dir}{file}")
-            } else {
-                format!("{dir}/{file}")
-            }
-        }
-        _ => file.to_string(),
-    }
-}

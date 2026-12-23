@@ -5,16 +5,16 @@ use std::time::Duration;
 
 use uniproxy_buf::Buf;
 use uniproxy_core::lb::Lease;
-use uniproxy_core::upstream::Upstream;
 use uniproxy_h1::{BodyKind, Header, Limits, Method, Response, Status, Version, connection_tokens, parse_response, response_body};
 use uniproxy_route::RouteId;
 use uniproxy_rt as rt;
 use uniproxy_rules::{Suspend, TimeoutKind, Verdict};
 
 use super::acquire::Acquired;
-use super::{Body, Exchange, Fail, Head, Outlet, Owned, compress};
+use super::{Answer, Body, Exchange, Fail, Head, Outlet, Owned, compress};
 use crate::ctx::{BackendView, ResCtx, session_of};
 use crate::decide::{Plan, unix_now, unix_now32};
+use crate::fields::Room;
 use crate::head;
 use crate::io::{BodyError, Idle};
 use crate::reply::{self, Pages};
@@ -69,15 +69,16 @@ pub(super) async fn respond<O: Outlet>(
     let w = pages.w;
     let Answered { conn: Acquired { server, lease, reused }, mut buf, head_len, asked, idle } = answered;
     let limits = Limits { max_head_bytes: w.svc.opts.max_response_head, ..w.svc.limits };
-    let mut fields = [Header::default(); 101];
+    let mut fields = Room::within(&limits);
     let bytes = &buf.as_ref().expect("buffer").as_slice()[..head_len];
-    let Ok(Status::Complete { value: resp, .. }) = parse_response(bytes, &limits, &mut fields) else { return Err(BAD) };
+    let Ok(Status::Complete { value: resp, .. }) = parse_response(bytes, &limits, fields.get()) else { return Err(BAD) };
     let kind = response_body(&resp, if plan.server_head { &Method::Head } else { &Method::Get }).map_err(|_| BAD)?;
     let upgrade = resp.status == 101;
     if upgrade && !plan.upgrade {
         return Err(BAD);
     }
     ex.status = resp.status;
+    ex.answer = Some(Answer { status: resp.status, version: version_of(server, &resp) });
     lease.server().passive().report_response(resp.status);
     if let Some(txn) = &plan.txn {
         txn.stick.answered(resp.status);
@@ -132,6 +133,7 @@ pub(super) async fn respond<O: Outlet>(
         Some((c, fields)) => (Some(c), Some(fields)),
         None => (None, None),
     };
+    ex.coding = coding.as_ref().map(|c| c.encoder.algo().token());
     let coded_fields = coded_fields.as_deref().map(borrowed);
     if let Some(f) = &coded_fields {
         resp.headers = f;
@@ -228,8 +230,8 @@ fn stick_stores(pages: &Pages<'_>, plan: &mut Plan, resp: &Response<'_, '_>, ser
     let Some(rs) = w.svc.route_sticks[plan.route].as_deref() else { return };
     let mut scratch = uniproxy_acl::conv::Scratch::default();
     if let Some(snap) = pages.snap.filter(|_| rs.stores_response) {
-        snap.with_ctx(w, plan.route, |req| {
-            let ctx = ResCtx { req, status: resp.status, headers: resp.headers, backend: Some(backend_view(server.transport(), lease, reused)), stages: ex.stages };
+        snap.with_ctx(w, plan.site, plan.route, |req| {
+            let ctx = ResCtx { req, status: resp.status, headers: resp.headers, backend: Some(backend_view(server, lease, reused)), ex };
             rs.on_response(&ctx, &mut scratch, &mut st);
         });
     }
@@ -265,8 +267,8 @@ async fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &Ser
     // The list that a `pause` stopped, and the rule in it that is next.
     let (mut list, mut rule) = (0, 0);
     let answer = loop {
-        let verdict = snap.with_ctx(w, plan.route, |req| {
-            let ctx = ResCtx { req, status: resp.status, headers: resp.headers, backend: Some(backend_view(server.transport(), lease, reused)), stages: ex.stages };
+        let verdict = snap.with_ctx(w, plan.site, plan.route, |req| {
+            let ctx = ResCtx { req, status: resp.status, headers: resp.headers, backend: Some(backend_view(server, lease, reused)), ex };
             let mut scratch = uniproxy_acl::conv::Scratch::default();
             while let Some(set) = sets.get(list) {
                 let verdict = set.eval_from(&ctx, &mut scratch, &mut edits, rule);
@@ -292,7 +294,7 @@ async fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &Ser
         txn.keep(&edits);
     }
     if let Some(r) = answer {
-        let bytes = pages.finish(reply::rule_reply(w, plan.site, &r, plan.client_close), plan.client_close);
+        let bytes = pages.finish(reply::rule_reply(w, plan.site, &r, plan.client_close), plan.client_close, ex);
         ex.status = reply::status_of(&bytes);
         ex.term = "PR";
         ex.bytes_out = bytes.len() as u64;
@@ -310,19 +312,29 @@ async fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &Ser
     Ruled { edited: Some(Edited::Head { status: status.unwrap_or(resp.status), reason, headers: headers.map(<[_]>::to_vec) }), idle }
 }
 
+/// The version of HTTP that a server speaks.
+fn version_of(server: &ServerConn, resp: &Response<'_, '_>) -> &'static str {
+    match resp.version {
+        _ if server.is_http2() => "2.0",
+        Version::Http10 => "1.0",
+        Version::Http11 => "1.1",
+    }
+}
+
 /// The connection that answered, as response rules see it (`bc_*`, `srv_*`, `ssl_bc_*`).
-pub(super) fn backend_view<'a>(server: &'a Upstream, lease: &Lease, reused: bool) -> BackendView<'a> {
-    let srv = lease.server();
+pub(super) fn backend_view<'a>(conn: &'a ServerConn, lease: &Lease, reused: bool) -> BackendView<'a> {
+    let (srv, server) = (lease.server(), conn.transport());
     let tls = server.tls();
     BackendView {
         conn: uniproxy_acl::ctx::BackConn {
-            server_addr: server.addr,
+            server_addr: server.addr.inet(),
             local_addr: server.tcp().local_addr().ok(),
             server_id: lease.index() as i64 + 1,
             up: srv.is_up(),
             initial_weight: srv.initial_weight,
             weight: srv.weight(),
             reused,
+            http2_streams: conn.http2_streams(),
             tls: tls.and_then(|t| t.negotiated()).map(session_of),
         },
         alpn: tls.and_then(|t| t.alpn()),

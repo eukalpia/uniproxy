@@ -1,8 +1,10 @@
 //! Адреса и параметры слушателей, PROXY protocol.
 
+use std::fmt;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::time::Duration;
+
+use uniproxy_addr::UnixAddr;
 
 use super::tls::AdminTls;
 
@@ -53,6 +55,11 @@ pub struct ListenOptions {
     pub nolinger: bool,
     /// Читать заголовок PROXY protocol от клиента (только HTTP и HTTPS listener).
     pub proxy_protocol: bool,
+    /// Права на файл unix-сокета. `None`: 0660.
+    pub mode: Option<u32>,
+    /// Владелец и группа файла unix-сокета: имя или номер. `None`: те, от кого открыт сокет.
+    pub user: Option<String>,
+    pub group: Option<String>,
 }
 
 /// Keep-alive TCP: что и как часто проверять. Незаданные поля — значения ОС.
@@ -74,7 +81,7 @@ pub enum ProxyProtocol {
     V2,
 }
 
-/// Адрес: `:port`, `host:port`, `[v6]:port`, `unix:/путь`.
+/// Адрес: `:port`, `host:port`, `[v6]:port`, `unix:/путь`, `abns:имя`, `abnsz:имя`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Address {
     /// `:port`, все адреса.
@@ -84,5 +91,44 @@ pub enum Address {
     /// Имя хоста и порт. Допустимо только для бэкендов.
     Name { host: String, port: u16 },
     /// Unix-сокет.
-    Unix(PathBuf),
+    Unix(UnixAddr),
+}
+
+impl Address {
+    /// Порт; у unix-сокета его нет.
+    pub fn port(&self) -> Option<u16> {
+        match self {
+            Address::Any { port } | Address::Name { port, .. } => Some(*port),
+            Address::Ip(a) => Some(a.port()),
+            Address::Unix(_) => None,
+        }
+    }
+
+    /// Все ли это адреса машины.
+    fn is_wildcard(&self) -> bool {
+        match self {
+            Address::Any { .. } => true,
+            Address::Ip(a) => a.ip().is_unspecified(),
+            _ => false,
+        }
+    }
+
+    /// Не открыть ли на обоих адресах сразу: порт один, а адреса равны или один из них — все адреса
+    /// машины. Unix-сокеты мешают друг другу, только если это один и тот же.
+    pub fn overlaps(&self, other: &Address) -> bool {
+        self == other || (self.port().is_some() && self.port() == other.port() && (self.is_wildcard() || other.is_wildcard()))
+    }
+}
+
+/// Как в конфиге. У имени SRV порта нет: он придёт из записи.
+impl fmt::Display for Address {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Address::Any { port } => write!(f, ":{port}"),
+            Address::Ip(a) => a.fmt(f),
+            Address::Name { host, port: 0 } => f.write_str(host),
+            Address::Name { host, port } => write!(f, "{host}:{port}"),
+            Address::Unix(a) => a.fmt(f),
+        }
+    }
 }

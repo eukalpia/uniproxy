@@ -15,9 +15,12 @@ mod sockopt;
 pub mod mem;
 pub mod inherit;
 pub mod privs;
+pub mod rlimit;
+pub mod sockbuf;
 pub mod signal;
 pub mod sock;
 mod driver;
+pub mod unix;
 mod readers;
 
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
@@ -25,7 +28,7 @@ mod kqueue;
 #[cfg(target_os = "linux")]
 mod epoll;
 
-pub use driver::{ACCEPT_BATCH, Completion, Driver, Notifier, Op, Token};
+pub use driver::{ACCEPT_BATCH, Accepted, Completion, Driver, Notifier, Op, Token};
 pub use readers::ManyReaders;
 pub use sock::Sock;
 

@@ -22,7 +22,7 @@ fn address(desc: &str) -> Value {
 /// Объектная форма `listen`: адрес и параметры сокета. PROXY protocol только у HTTP.
 fn listen_object(web: bool) -> Value {
     let mut props = json!({
-        "address": address("Адрес слушателя: :порт или IP:порт."),
+        "address": address("Адрес слушателя: :порт, IP:порт или unix:/путь."),
         "backlog": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Очередь listen(2). По умолчанию 1024." },
         "defer_accept": { "type": "boolean", "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные." },
         "tfo": { "type": "boolean", "description": "TCP Fast Open на слушающем сокете." },
@@ -33,7 +33,10 @@ fn listen_object(web: bool) -> Value {
         "transparent": { "type": "boolean", "description": "IP_TRANSPARENT (Linux, нужен CAP_NET_ADMIN)." },
         "tcp_user_timeout": { "$ref": "#/$defs/duration" },
         "keepalive": keepalive_schema("Keep-alive принятых соединений."),
-        "nolinger": { "type": "boolean", "description": "Принятые соединения закрываются сбросом." }
+        "nolinger": { "type": "boolean", "description": "Принятые соединения закрываются сбросом." },
+        "mode": { "type": ["string", "integer"], "pattern": "^0?[0-7]{3}$", "description": "Права на файл unix-сокета, восьмеричные. По умолчанию 660: владельцу и группе." },
+        "user": { "type": ["string", "integer"], "description": "Владелец файла unix-сокета." },
+        "group": { "type": ["string", "integer"], "description": "Группа файла unix-сокета." }
     });
     if web {
         props["proxy_protocol"] = json!({ "enum": ["accept"], "description": "Читать заголовок PROXY protocol от клиента." });
@@ -111,15 +114,22 @@ fn schema() -> Value {
             "limits": { "$ref": "#/$defs/limits" },
             "trusted_proxies": {
                 "type": "array",
-                "items": { "type": "string", "pattern": "^[0-9a-fA-F:.]+(/[0-9]{1,3})?$" },
-                "description": "Прокси перед нами (CDN, балансировщик), чьим X-Forwarded-* верить: адреса и диапазоны."
+                "items": { "type": "string", "pattern": "^([0-9a-fA-F:.]+(/[0-9]{1,3})?|unix)$" },
+                "description": "Прокси перед нами (CDN, балансировщик), чьим X-Forwarded-* верить: адреса, диапазоны и unix — все, кто подключается через unix-сокет."
             },
             "dns": dns::dns_schema(),
             "api": api_schema(),
             "http_errors": http_errors_schema(),
+            "fastcgi_apps": fastcgi_apps_schema(),
             "stick_tables": stick_tables_schema(),
             "run": run_schema(),
             "userlists": userlists_schema(),
+            "checks": {
+                "type": "object",
+                "minProperties": 1,
+                "description": "Проверки, которые маршруты (health: имя) и серверы (check: имя) берут по имени. Каждая — блок health.",
+                "additionalProperties": { "$ref": "#/$defs/health" }
+            },
             "sites": sites::sites_schema(),
             "tcp": tcp_schema(),
         },
@@ -138,6 +148,14 @@ fn schema() -> Value {
             "acls": acls_schema(),
             "site": sites::site_schema(),
             "route": sites::route_schema(),
+            "fastcgiApp": fastcgi_app_schema(),
+            "fastcgiUse": {
+                "description": "Имя приложения из fastcgi_apps или блок приложения, объявленный здесь.",
+                "oneOf": [
+                    { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$" },
+                    { "$ref": "#/$defs/fastcgiApp" }
+                ]
+            },
             "captureSpec": capture_spec_schema(),
             "backends": sites::backends_schema(),
             "retryOn": sites::retry_on_schema(),
@@ -159,6 +177,56 @@ fn api_schema() -> Value {
     object(json!({
         "token": { "type": "string", "description": "Токен для команд runtime API, меняющих состояние (не короче 24 символов), или env:ИМЯ." }
     }), &[])
+}
+
+/// Приложение FastCGI (HAProxy fcgi-app). docroot обязателен.
+fn fastcgi_app_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["docroot"],
+        "properties": {
+            "docroot": { "type": "string", "pattern": "^/", "description": "Корень документов на хосте приложения (DOCUMENT_ROOT). Обязателен." },
+            "index": { "type": "string", "pattern": "^[^/]+$", "description": "Имя, которое дописывается к пути, оканчивающемуся на «/» (index.php)." },
+            "path_info": { "type": "string", "description": "Регулярное выражение пути: группа 1 — имя скрипта, группа 2 — PATH_INFO (необязательна)." },
+            "log_stderr": { "type": "boolean", "default": false, "description": "Строки STDERR приложения — в журнал." },
+            "pass_header": {
+                "type": "array",
+                "description": "Заголовки, которые передаются, хотя по умолчанию скрыты (Authorization). Proxy не передаётся никогда.",
+                "items": { "oneOf": [
+                    { "type": "string" },
+                    { "type": "object", "additionalProperties": false, "required": ["name"], "properties": {
+                        "name": { "type": "string" },
+                        "if": { "type": "string", "description": "Условие: ACL приложения или { выражение }." },
+                        "unless": { "type": "string", "description": "Условие: ACL приложения или { выражение }." }
+                    } }
+                ] }
+            },
+            "set_param": {
+                "type": "array",
+                "description": "Параметры, которые задаются или заменяют переменные CGI. Значение — строка в формате журнала.",
+                "items": { "type": "object", "additionalProperties": false, "required": ["name", "value"], "properties": {
+                    "name": { "type": "string" },
+                    "value": { "type": "string" },
+                    "if": { "type": "string", "description": "Условие: ACL приложения или { выражение }." },
+                    "unless": { "type": "string", "description": "Условие: ACL приложения или { выражение }." }
+                } }
+            },
+            "acls": { "type": "object", "additionalProperties": { "oneOf": [
+                { "type": "string" }, { "type": "array", "items": { "type": "string" } }
+            ] }, "description": "ACL только этого приложения: имя → условие в синтаксисе HAProxy." },
+            "keep_conn": { "type": "boolean", "default": true, "description": "Соединение с приложением остаётся для следующих запросов." }
+        }
+    })
+}
+
+/// `fastcgi_apps`: имя → приложение. Приложение объявляет docroot и то, что уходит в PARAMS.
+fn fastcgi_apps_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Приложения FastCGI (HAProxy fcgi-app): имя → приложение. Маршрут берёт его по имени: fastcgi: имя.",
+        "additionalProperties": { "$ref": "#/$defs/fastcgiApp" }
+    })
 }
 
 fn http_errors_schema() -> Value {
@@ -203,7 +271,12 @@ fn run_schema() -> Value {
         "chroot": { "type": "string", "pattern": "^/", "description": "Каталог chroot." },
         "pidfile": { "type": "string", "pattern": "^/", "description": "Файл с pid мастера: пишется при старте, удаляется при выходе." },
         "hard_stop_after": { "$ref": "#/$defs/duration", "description": "Сколько ждать соединения после SIGTERM/SIGINT, по умолчанию 30s." },
-        "cpu_map": { "enum": ["auto", "off"], "description": "auto: поток i привязывается к i-му CPU (только Linux). По умолчанию off." }
+        "cpu_map": { "enum": ["auto", "off"], "description": "auto: поток i привязывается к i-му CPU (только Linux). По умолчанию off." },
+        "node": { "type": "string", "maxLength": 63, "pattern": "^[A-Za-z0-9_-]+$", "description": "Имя узла в show info, статистике и журнале. По умолчанию — имя машины." },
+        "description": { "type": "string", "minLength": 1, "maxLength": 256, "description": "Описание узла в show info и статистике." },
+        "max_open_files": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Мягкий лимит открытых файлов (RLIMIT_NOFILE). По умолчанию — лимит системы." },
+        "open_files_hard": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Жёсткий лимит открытых файлов." },
+        "strict_limits": { "type": "boolean", "description": "true: лимиты, которые не выставились, — ошибка запуска. По умолчанию false." }
     }), &[])
 }
 
@@ -293,7 +366,50 @@ fn limits_schema() -> Value {
         "max_body": { "$ref": "#/$defs/size", "description": "Без ограничения, если не задано." },
         "max_connections": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Клиентских HTTP/HTTPS-соединений на процесс. По умолчанию 100000." },
         "max_compressions": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Одновременно сжимаемых ответов на процесс. По умолчанию 256." },
-        "header_timeout": { "$ref": "#/$defs/duration", "description": "За сколько клиент должен прислать заголовки запроса. По умолчанию 10s." }
+        "header_timeout": { "$ref": "#/$defs/duration", "description": "За сколько клиент должен прислать заголовки запроса. По умолчанию 10s." },
+        "max_header_fields": { "type": "integer", "minimum": 1, "maximum": 32767, "description": "Полей в заголовках запроса и ответа, HTTP/1.1 и HTTP/2. По умолчанию 101." },
+        "http2": http2_schema(),
+        "http2_upstream": http2_upstream_schema(),
+        "sockets": sockets_schema()
+    }), &[])
+}
+
+fn sockets_schema() -> Value {
+    let side = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "rcvbuf": { "$ref": "#/$defs/size", "description": "SO_RCVBUF, от 4k до 16m. По умолчанию — системный." },
+            "sndbuf": { "$ref": "#/$defs/size", "description": "SO_SNDBUF, от 4k до 16m. По умолчанию — системный." },
+            "notsent_lowat": { "$ref": "#/$defs/size", "description": "TCP_NOTSENT_LOWAT, только Linux. По умолчанию — системный." }
+        }
+    });
+    object(json!({
+        "client": side.clone(),
+        "server": side
+    }), &[])
+}
+
+fn http2_schema() -> Value {
+    object(json!({
+        "enabled": { "type": "boolean", "description": "false: HTTP/2 к клиентам выключен, h2 не объявляется в ALPN. По умолчанию true." },
+        "max_streams": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "Потоков на соединение одновременно. По умолчанию 100." },
+        "initial_window": { "$ref": "#/$defs/size", "description": "Окно потока, от 64k до 1m. По умолчанию 64k." },
+        "max_frame_size": { "$ref": "#/$defs/size", "description": "Наибольший принимаемый кадр, от 16k до 1m. По умолчанию 16k." },
+        "header_table_size": { "$ref": "#/$defs/size", "description": "Таблица HPACK, до 64k. По умолчанию 4k." },
+        "max_total_streams": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Потоков на одно соединение, затем GOAWAY. Без ключа — без ограничения." },
+        "max_resets_per_second": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "RST_STREAM от клиента в секунду, сверх — соединение закрывается. По умолчанию 100." },
+        "glitches_threshold": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Нарушений протокола на соединение, затем оно закрывается. По умолчанию 100." },
+        "connection_window": { "$ref": "#/$defs/size", "description": "Окно соединения, от 64k до 4m: сколько данных одного клиента держит прокси. По умолчанию 1m." }
+    }), &[])
+}
+
+fn http2_upstream_schema() -> Value {
+    object(json!({
+        "max_streams": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "Потоков на соединение к серверу одновременно. По умолчанию 100." },
+        "initial_window": { "$ref": "#/$defs/size", "description": "Окно потока, от 64k до 1m. По умолчанию 128k." },
+        "connection_window": { "$ref": "#/$defs/size", "description": "Окно соединения к серверу, от 64k до 16m. По умолчанию 12800k." },
+        "glitches_threshold": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Нарушений протокола на соединение с сервером. По умолчанию 1000." }
     }), &[])
 }
 

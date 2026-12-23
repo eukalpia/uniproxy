@@ -1,0 +1,40 @@
+//! The `run` block of the output: the name and the text of this node, and the account and the
+//! limits the process runs with.
+
+use std::fmt::Write;
+
+use super::quote;
+use crate::routes::Built;
+
+pub(super) fn run(out: &mut String, built: &Built) {
+    let p = &built.process;
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(n) = &built.node {
+        lines.push(format!("  node: {}", quote(n)));
+    }
+    if let Some(t) = &built.description {
+        lines.push(format!("  description: {}", quote(t)));
+    }
+    if let Some((u, _)) = &p.user {
+        lines.push(format!("  user: {}", quote(u)));
+    }
+    if let Some((g, _)) = &p.group {
+        lines.push(format!("  group: {}", quote(g)));
+    }
+    if let Some((n, _)) = p.max_open_files {
+        lines.push(format!("  max_open_files: {n}"));
+    }
+    if let Some((n, _)) = p.open_files_hard {
+        lines.push(format!("  open_files_hard: {n}"));
+    }
+    if let Some((true, _)) = p.strict_limits {
+        lines.push("  strict_limits: true".to_string());
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "run:");
+    for l in lines {
+        let _ = writeln!(out, "{l}");
+    }
+}

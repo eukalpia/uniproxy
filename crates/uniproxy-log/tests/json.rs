@@ -1,6 +1,5 @@
 //! format_json output must be valid JSON that round-trips the record.
 
-use std::net::SocketAddr;
 use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -12,7 +11,7 @@ fn json_lines_parse_back_with_correct_values() {
     let cases: Vec<AccessRecord<'_>> = vec![
         AccessRecord {
             ts: UNIX_EPOCH + Duration::from_millis(1_700_000_000_456),
-            client: "192.0.2.1:1".parse::<SocketAddr>().unwrap(),
+            client: "192.0.2.1:1".parse().unwrap(),
             frontend: "fe",
             backend: "be",
             server: Some("[2001:db8::1]:443".parse().unwrap()),
@@ -24,7 +23,7 @@ fn json_lines_parse_back_with_correct_values() {
         },
         AccessRecord {
             ts: UNIX_EPOCH,
-            client: "[::1]:65535".parse::<SocketAddr>().unwrap(),
+            client: "[::1]:65535".parse().unwrap(),
             frontend: "fe",
             backend: "-",
             server: None,

@@ -87,10 +87,10 @@ fn a_store_load_option_that_is_not_supported_is_an_error() {
 }
 
 #[test]
-fn a_store_key_base_is_an_error_with_its_line() {
-    let src = format!("crt-store\n    key-base /etc/keys\n{}", https(":443 ssl crt \"@/x\""));
+fn a_store_key_base_puts_a_key_elsewhere_out_of_reach_and_is_an_error_at_its_line() {
+    let src = format!("crt-store\n    key-base /etc/keys\n    load crt \"/a.pem\" key a.pem.key alias \"x\"\n{}", https(":443 ssl crt \"@/x\""));
     let d = fail(&src);
-    assert!(has_error(&d, 2, "key-base не переносится"), "{d:#?}");
+    assert!(has_error(&d, 3, "не переносится"), "{d:#?}");
 }
 
 #[test]
@@ -101,10 +101,9 @@ fn a_reference_to_a_missing_entry_is_an_error_at_the_bind_line() {
 }
 
 #[test]
-fn the_global_key_base_is_an_error() {
+fn the_global_key_base_without_a_key_line_is_accepted() {
     let src = format!("global\n    key-base /etc/keys\n{}", https(":443 ssl crt /etc/a.pem"));
-    let d = fail(&src);
-    assert!(has_error(&d, 2, "key-base не переносится"), "{d:#?}");
+    let _ = ok(&src);
 }
 
 #[test]

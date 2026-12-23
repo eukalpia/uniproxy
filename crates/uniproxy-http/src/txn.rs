@@ -9,7 +9,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use uniproxy_acl::sample::Sample;
 use uniproxy_h1::Header;
-use uniproxy_rules::{Edits, LogLevel};
+use uniproxy_rules::{Edits, LogLevel, Pos};
 
 use crate::service::HttpService;
 use crate::site_opts::CaptureSlots;
@@ -50,6 +50,7 @@ pub(crate) struct Txn {
     /// `txn.` and `res.`; those of the scope `req.` end with the rules on the request.
     own: RefCell<Vars>,
     log_level: Cell<Option<LogLevel>>,
+    last_rule: RefCell<Option<Arc<Pos>>>,
     /// `unique_id`
     id: OnceCell<Vec<u8>>,
     /// The capture slots of the request, and those of the response.
@@ -64,6 +65,7 @@ impl Txn {
             stick: StickState::new(Arc::clone(&service.stick_tables), service.epoch),
             own: RefCell::default(),
             log_level: Cell::new(None),
+            last_rule: RefCell::default(),
             id: OnceCell::new(),
             captured: Default::default(),
             session: Rc::clone(session),
@@ -111,6 +113,11 @@ impl Txn {
         self.log_level.get()
     }
 
+    /// The last rule that ended a list.
+    pub(crate) fn last_rule(&self) -> Option<Arc<Pos>> {
+        self.last_rule.borrow().clone()
+    }
+
     /// Keeps what an evaluation of rules has set: variables, captures, and the level of the log
     /// line.
     pub(crate) fn keep(&self, edits: &Edits) {
@@ -120,6 +127,9 @@ impl Txn {
             }
         }
         self.log_level.set(edits.log_level().or(self.log_level.get()));
+        if let Some(rule) = edits.last_rule() {
+            *self.last_rule.borrow_mut() = Some(Arc::clone(rule));
+        }
         for (name, value) in edits.vars() {
             match scope(name) {
                 "req" => {}

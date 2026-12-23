@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 libc = { workspace = true }
+uniproxy-addr = { workspace = true }
 uniproxy-buf = { workspace = true }
 
 [dev-dependencies]

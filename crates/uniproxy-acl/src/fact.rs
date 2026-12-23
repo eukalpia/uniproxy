@@ -1,0 +1,82 @@
+//! What a fetch only passes on: names, limits and counts that the proxy knows of a request, its
+//! frontend and its backend. They come through one method, [`Ctx::fact`](crate::ctx::Ctx::fact),
+//! so that a new one needs no change in the contexts that wrap another.
+
+/// A fact, by the fetches that give it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Fact {
+    /// `fe_name`
+    FrontendName,
+    /// `fe_id`: the number that `show stat` has for it.
+    FrontendId,
+    /// `be_name`; the frontend's before a backend is chosen.
+    BackendName,
+    /// `be_id`
+    BackendId,
+    /// `be_connect_timeout`, `cur_connect_timeout`, ... in milliseconds.
+    Timeout(Stage, Of),
+    /// `be_max_retries`, `cur_max_retries`
+    MaxRetries(Of),
+    /// `http_first_req`
+    FirstRequest,
+    /// `fs.id`: the number of the stream of an HTTP/2 client, or how many requests an HTTP/1
+    /// client has sent on its connection.
+    ClientStream,
+    /// `srv_name`: of the server that was asked last.
+    ServerName,
+    /// `txn.status`: as in the log.
+    Status,
+    /// `server_status`: what the server said, whatever the rules made of it.
+    ServerStatus,
+    /// `res.ver`: `1.1`.
+    ServerVersion,
+    /// `txn.conn_retries`
+    Retries,
+    /// `txn.redispatched`
+    Redispatched,
+    /// `txn.sess_term_state`
+    End,
+    /// `bc_be_queue`: how many waited for any server of the backend.
+    QueuedForBackend,
+    /// `bc_srv_queue`: how many waited for that server.
+    QueuedForServer,
+    /// `req.bytes_in`
+    FromClient,
+    /// `req.bytes_out`
+    ToServer,
+    /// `res.bytes_in`
+    FromServer,
+    /// `res.bytes_out`
+    ToClient,
+    /// `res.cache_hit`
+    CacheHit,
+    /// `res.cache_name`
+    CacheName,
+    /// `res.comp_algo`; without one the response is not compressed (`res.comp`).
+    Compression,
+    /// `last_rule_file`
+    LastRuleFile,
+    /// `last_rule_line`
+    LastRuleLine,
+}
+
+/// What a timeout is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Stage {
+    Connect,
+    Queue,
+    Server,
+    Tarpit,
+    Tunnel,
+}
+
+/// Whose value of a limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Of {
+    /// That of the configuration of the frontend.
+    Frontend,
+    /// That of the configuration of the backend.
+    Backend,
+    /// The one that applies to this request, as the rules have changed it.
+    Request,
+}

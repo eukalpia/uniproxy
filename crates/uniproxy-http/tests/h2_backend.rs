@@ -40,7 +40,8 @@ fn an_http1_request_goes_out_as_http2_and_its_answer_comes_back() {
                 c.body(id, b"hello", Some(&[]));
             }
         });
-        let p = proxy(&site_h2(b.addr, ""), opts());
+        let rule = "    http_response:\n      - 'set-header x-spoken \"%[bc_http_major] %[res.ver] %[bc_settings_streams_limit]\"'\n";
+        let p = proxy(&site_h2(b.addr, rule), opts());
         let r = client(move || {
             one(p, b"POST /a?b=c HTTP/1.1\r\nHost: a.test\r\nX-Mixed: Case\r\nConnection: x-gone\r\nX-Gone: 1\r\nTE: gzip\r\nContent-Length: 4\r\n\r\nbody").unwrap()
         })
@@ -48,6 +49,7 @@ fn an_http1_request_goes_out_as_http2_and_its_answer_comes_back() {
         assert_eq!((r.status, &r.body[..]), (200, &b"hello"[..]));
         assert!(r.head.starts_with("HTTP/1.1 200 OK\r\n"), "{}", r.head);
         assert_eq!(r.head.matches("x-one: ").count(), 2);
+        assert_eq!(r.header("x-spoken").as_deref(), Some("2 2.0 100"));
         let seen = &b.seen.borrow()[0];
         for (name, value) in [(":method", "POST"), (":scheme", "http"), (":authority", "a.test"), (":path", "/a?b=c"), ("x-mixed", "Case"), ("te", "trailers"), ("content-length", "4"), ("x-forwarded-for", "127.0.0.1")] {
             assert_eq!(seen.header(name), Some(value), "{name}");
@@ -602,8 +604,8 @@ fn a_connection_that_names_a_client_is_shared_by_its_requests_only() {
         };
         let clients = Rc::new(std::cell::RefCell::new(Vec::new()));
         let told = clients.clone();
-        let journal: uniproxy_core::visit::Journal = Rc::new(move |v| told.borrow_mut().push(v.client));
-        let to = lb::Pool::with_limits(vec![lb::ServerSpec::new(lb::Addrs { name: b.addr.to_string(), list: vec![b.addr] })], lb::Algo::RoundRobin);
+        let journal: uniproxy_core::visit::Journal = Rc::new(move |v| told.borrow_mut().push(v.ends.client.inet().unwrap()));
+        let to = lb::Pool::with_limits(vec![lb::ServerSpec::new(lb::Addrs::named(b.addr.to_string(), vec![b.addr]))], lb::Algo::RoundRobin);
         rt::spawn(tcp::serve(rt::LocalAccept::Own(door), to.picker(0), Rc::new(cfg), Default::default(), Some(journal)));
 
         let yaml = format!("sites:\n  a.test:\n    pool_purge_delay: 1s\n    to:\n      - addr: \"h2c://{addr}\"\n        send_proxy: v2\n");

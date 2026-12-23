@@ -89,7 +89,7 @@ fn http_with(rules: Vec<HttpRule>, disable_on_404: bool) -> Probe {
 }
 
 fn rule(negate: bool, test: HttpTest) -> HttpRule {
-    HttpRule { negate, test }
+    HttpRule { negate, test, comment: None }
 }
 
 // ---------------------------------------------------------------- timing
@@ -348,7 +348,7 @@ fn redis_check_passes_on_pong_and_fails_on_error() {
         });
         let redis_probe = Probe::Sequence(Arc::from(vec![
             uniproxy_core::health::Step::Send(b"*1\r\n$4\r\nPING\r\n".to_vec()),
-            uniproxy_core::health::Step::Expect(Want::Bytes(b"+PONG\r\n".to_vec())),
+            uniproxy_core::health::Step::Expect(Want::Bytes(b"+PONG\r\n".to_vec()), None),
         ]));
         let pool = Pool::new(vec![(redis, 1, false), (err, 1, false)], Algo::RoundRobin);
         rt::spawn(check_all(&pool, base(20, redis_probe)));
@@ -370,9 +370,9 @@ fn smtp_check_needs_the_banner_and_a_two_xx_reply_to_helo() {
             let _ = s.send_all(Buf::from_vec(b"554 go away\r\n".to_vec())).await;
         });
         let mut p = base(20, Probe::Sequence(Arc::from(vec![
-            uniproxy_core::health::Step::Expect(Want::Regex(regex::bytes::Regex::new("^[0-9]{3}[ \r]").ok())),
+            uniproxy_core::health::Step::Expect(Want::Regex(regex::bytes::Regex::new("^[0-9]{3}[ \r]").ok()), None),
             uniproxy_core::health::Step::Send(b"HELO localhost\r\n".to_vec()),
-            uniproxy_core::health::Step::Expect(Want::Regex(regex::bytes::Regex::new("^2[0-9]{2}[ \r]").ok())),
+            uniproxy_core::health::Step::Expect(Want::Regex(regex::bytes::Regex::new("^2[0-9]{2}[ \r]").ok()), None),
         ])));
         p.timeout = Duration::from_millis(500);
         let pool = Pool::new(vec![(good, 1, false), (bad_banner, 1, false)], Algo::RoundRobin);
@@ -398,7 +398,7 @@ fn tcp_sequence_expect_is_bounded_by_the_read_limit() {
             }
             rt::sleep(Duration::from_secs(5)).await;
         });
-        let steps = Arc::from(vec![uniproxy_core::health::Step::Expect(Want::Bytes(b"+PONG".to_vec()))]);
+        let steps = Arc::from(vec![uniproxy_core::health::Step::Expect(Want::Bytes(b"+PONG".to_vec()), None)]);
         let mut p = base(20, Probe::Sequence(steps));
         p.timeout = Duration::from_secs(2);
         let pool = Pool::new(vec![(flood, 1, false)], Algo::RoundRobin);

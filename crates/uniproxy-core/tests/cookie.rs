@@ -195,7 +195,7 @@ fn a_server_with_weight_0_serves_only_its_own_clients() {
         let pool = Pool::with_limits(specs, algo);
         let picker = pool.picker(0);
         for _ in 0..10 {
-            assert_eq!(picker.pick("10.0.0.1".parse().unwrap(), &[]).map(|l| l.index()), Some(1));
+            assert_eq!(picker.pick(std::net::IpAddr::from([10, 0, 0, 1]), &[]).map(|l| l.index()), Some(1));
         }
         for meant in [Meant::Cookie(b"s0"), Meant::Stick(pool.servers()[0].stick_id()), Meant::Index(0)] {
             assert_eq!(picker.find(meant, &[], false), Some(0), "{meant:?}");

@@ -8,9 +8,10 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::SocketAddr;
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::Mutex;
+
+use uniproxy_addr::Addr;
 
 use crate::sock::{self, ListenOpts, Sock};
 
@@ -19,24 +20,13 @@ pub const ENV: &str = "UNIPROXY_LISTEN_FDS";
 /// The environment variable that carries the readiness pipe's write end.
 pub const READY_ENV: &str = "UNIPROXY_READY_FD";
 
-/// Opens `count` listening sockets on `addr` with the listener options `base` (several with
-/// `SO_REUSEPORT` where the kernel spreads connections over them), without close-on-exec so a
-/// child inherits them.
-pub fn open_inheritable(addr: SocketAddr, count: usize, base: &ListenOpts) -> io::Result<Vec<Sock>> {
-    let reuse = cfg!(any(target_os = "linux", target_os = "freebsd"));
-    let opts = ListenOpts { reuse_port: reuse, ..base.clone() };
-    let first = sock::listen(addr, opts.clone())?;
-    let addr = sock::local_addr(&first)?;
-    let mut out = vec![first];
-    if reuse {
-        for _ in 1..count.max(1) {
-            out.push(sock::listen(addr, opts.clone())?);
-        }
-    }
-    for s in &out {
+/// Like [`sock::open`], without close-on-exec so a child inherits the sockets.
+pub fn open_inheritable(addr: Addr, count: usize, opts: &ListenOpts) -> io::Result<Vec<Sock>> {
+    let socks = sock::open(addr, count, opts)?;
+    for s in &socks {
         set_cloexec(s.as_raw_fd(), false)?;
     }
-    Ok(out)
+    Ok(socks)
 }
 
 fn set_cloexec(fd: RawFd, on: bool) -> io::Result<()> {
@@ -54,7 +44,7 @@ fn set_cloexec(fd: RawFd, on: bool) -> io::Result<()> {
 }
 
 /// The value of [`ENV`] for `listeners`.
-pub fn encode(listeners: &[(SocketAddr, Vec<RawFd>)]) -> String {
+pub fn encode(listeners: &[(Addr, Vec<RawFd>)]) -> String {
     listeners
         .iter()
         .map(|(a, fds)| format!("{a}={}", fds.iter().map(i32::to_string).collect::<Vec<_>>().join(":")))
@@ -62,16 +52,16 @@ pub fn encode(listeners: &[(SocketAddr, Vec<RawFd>)]) -> String {
         .join(",")
 }
 
-static INHERITED: Mutex<Option<HashMap<SocketAddr, Vec<Sock>>>> = Mutex::new(None);
+static INHERITED: Mutex<Option<HashMap<Addr, Vec<Sock>>>> = Mutex::new(None);
 
-fn inherited() -> std::sync::MutexGuard<'static, Option<HashMap<SocketAddr, Vec<Sock>>>> {
+fn inherited() -> std::sync::MutexGuard<'static, Option<HashMap<Addr, Vec<Sock>>>> {
     let mut g = INHERITED.lock().unwrap_or_else(|p| p.into_inner());
     if g.is_none() {
         let mut map = HashMap::new();
         if let Ok(v) = std::env::var(ENV) {
             for item in v.split(',').filter(|s| !s.is_empty()) {
                 let Some((addr, fds)) = item.rsplit_once('=') else { continue };
-                let Ok(addr) = addr.parse::<SocketAddr>() else { continue };
+                let Ok(addr) = addr.parse::<Addr>() else { continue };
                 let mut socks = Vec::new();
                 for fd in fds.split(':').filter_map(|f| f.parse::<RawFd>().ok()) {
                     // Valid only if the fd really is a socket bound to `addr` (never trust
@@ -79,7 +69,7 @@ fn inherited() -> std::sync::MutexGuard<'static, Option<HashMap<SocketAddr, Vec<
                     // SAFETY: we take ownership only after checking it is a listening socket
                     // on that address; nothing else in the process uses inherited fds.
                     let s = unsafe { Sock::from_raw(fd) };
-                    if sock::local_addr(&s).ok() == Some(addr) {
+                    if sock::bound_to(&s) == Some(addr) {
                         let _ = set_cloexec(fd, true);
                         socks.push(s);
                     } else {
@@ -95,7 +85,7 @@ fn inherited() -> std::sync::MutexGuard<'static, Option<HashMap<SocketAddr, Vec<
 }
 
 /// The inherited listening sockets for `addr`, if the master passed any.
-pub fn take(addr: SocketAddr) -> Option<Vec<Sock>> {
+pub fn take(addr: Addr) -> Option<Vec<Sock>> {
     inherited().as_mut()?.remove(&addr).filter(|v| !v.is_empty())
 }
 

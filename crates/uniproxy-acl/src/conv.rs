@@ -29,6 +29,7 @@ use crate::sample::{Arg, Kind, Sample};
 
 mod addr;
 mod crypto;
+mod curve;
 mod date;
 mod encode;
 mod fingerprint;
@@ -48,6 +49,7 @@ mod rfc7239_parse;
 mod string;
 mod table;
 mod tr;
+mod x509_err;
 
 pub use json::{JsonPath, JsonStep};
 pub use map::Lookup;
@@ -60,6 +62,7 @@ use json::{c_json, c_json_query, c_jwt_header_query, c_jwt_payload_query, prep_j
 use map::{c_map, prep_map_named};
 use string::{c_add_item, c_concat, c_cut_crlf, c_field, c_language, c_length, c_lower, c_ltrim, c_nbsrv, c_regsub, c_reverse, c_reverse_dom, c_rtrim, c_secure_memcmp, c_strcmp, c_upper, c_word, prep_add_item, prep_char_set, prep_field, prep_language, prep_regsub};
 use tr::{c_has_ctl, c_tr, prep_has_ctl, prep_tr};
+use x509_err::c_x509_v_err_str;
 
 #[cfg(test)]
 use hash::{xxh32, xxh64};
@@ -101,6 +104,8 @@ pub enum Data {
     Mask(u64),
     /// `aes_gcm_dec`: the AEAD parameters, see [`crypto`].
     Aead(Box<crypto::AeadSpec>),
+    /// `curve2name`: the naming convention of the output.
+    Curve(curve::Format),
     /// `protobuf` and `ungrpc`: the field path and type, see [`proto`].
     Proto(Box<proto::ProtoSpec>),
     /// `utime`, `ltime` and their ms and us forms: the format.
@@ -116,6 +121,8 @@ pub struct PrepEnv<'a> {
     pub base_dir: Option<&'a Path>,
     /// The stick tables there are, when that is known.
     pub tables: Option<&'a HashSet<String>>,
+    /// The frontends and the backends there are, when that is known.
+    pub names: Option<&'a crate::names::Names>,
     /// The lists of the configuration. Without, each use of a file has a list of its own.
     pub lists: Option<&'a Lists>,
 }
@@ -462,6 +469,24 @@ pub static TABLE: &[ConvDef] = &[
         out: Kind::Bin,
         prep: Some(crypto::prep_aes_gcm_dec),
         f: crypto::c_aes_gcm_dec,
+    },
+    ConvDef {
+        name: "curve2name",
+        args: some(1, 1),
+        sig: "s",
+        input: &[Kind::Int, Kind::Str],
+        out: Kind::Str,
+        prep: Some(curve::prep_curve2name),
+        f: curve::c_curve2name,
+    },
+    ConvDef {
+        name: "x509_v_err_str",
+        args: ArgSpec::None,
+        sig: "",
+        input: INT_IN,
+        out: Kind::Str,
+        prep: None,
+        f: c_x509_v_err_str,
     },
 ];
 

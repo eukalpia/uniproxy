@@ -6,7 +6,7 @@ use crate::syntax::{Kind, Node};
 use crate::value;
 
 use super::backend::{decode_backend_tls, decode_backends};
-use super::health::{decode_health, default_tcp_health};
+use super::health::{Named, decode_health, default_tcp_health};
 use super::server_check::check_server_checks;
 use super::listen_opts::{Role, decode_listener, decode_server};
 use super::rules::{decode_acls, decode_rule_list};
@@ -35,7 +35,7 @@ const TCP_KEYS: &[&str] = &[
     "dontlog_null",
 ];
 
-pub(super) fn decode_tcp_list(d: &mut Diags, node: &Node) -> Vec<(TcpListener, Pos)> {
+pub(super) fn decode_tcp_list(d: &mut Diags, node: &Node, named: &[Named]) -> Vec<(TcpListener, Pos)> {
     let items = match &node.kind {
         Kind::Seq(items) => items,
         Kind::Invalid => return Vec::new(),
@@ -54,11 +54,11 @@ pub(super) fn decode_tcp_list(d: &mut Diags, node: &Node) -> Vec<(TcpListener, P
     }
     items
         .iter()
-        .filter_map(|item| decode_tcp_listener(d, item))
+        .filter_map(|item| decode_tcp_listener(d, item, named))
         .collect()
 }
 
-fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)> {
+fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named]) -> Option<(TcpListener, Pos)> {
     let entries = fields(d, node, TCP_KEYS)?;
     let listen_node = required(d, entries, node.pos, "listen");
     let to_node = required(d, entries, node.pos, "to");
@@ -68,7 +68,7 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)>
         Some(e) => typed(d, &e.value, value::parse_proxy_protocol),
         None => Some(ProxyProtocol::Off),
     };
-    let backends = to_node.zip(send_proxy).and_then(|(n, send_proxy)| decode_backends(d, n, send_proxy)).and_then(|list| {
+    let backends = to_node.zip(send_proxy).and_then(|(n, send_proxy)| decode_backends(d, n, send_proxy, named)).and_then(|list| {
         // What the TCP listeners do not do is an error, not a key without effect. `maxqueue` is for
         // clients that belong to a server, and nothing ties them to one here.
         if list.iter().any(|b| b.track.is_some() || b.maxqueue > 0 || b.cookie.is_some() || b.minconn.is_some()) {
@@ -83,7 +83,7 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)>
         None => Some(Balance::RoundRobin),
     };
     let health = match get(entries, "health") {
-        Some(e) => decode_health(d, &e.value, true),
+        Some(e) => decode_health(d, &e.value, true, named),
         None => Some(default_tcp_health()),
     };
     let timeouts = match get(entries, "timeouts") {

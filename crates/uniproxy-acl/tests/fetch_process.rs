@@ -12,7 +12,6 @@ fn constants_for_one_process_and_one_thread_group() {
     assert_eq!(int(run("tgroup", &c, &[])), Some(0));
     assert_eq!(int(run("prio_class", &c, &[])), Some(0));
     assert_eq!(int(run("prio_offset", &c, &[])), Some(0));
-    assert_eq!(boolean(run("h2_enabled", &c, &[])), Some(true));
     assert_eq!(boolean(run("quic_enabled", &c, &[])), Some(false));
 }
 
@@ -23,7 +22,7 @@ fn hostname_is_the_system_name() {
 }
 
 #[test]
-fn uptime_and_stopping_are_what_the_program_says() {
+fn what_the_program_says_of_itself() {
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     static STOPS: AtomicBool = AtomicBool::new(false);
     let c = TestCtx::default();
@@ -31,7 +30,9 @@ fn uptime_and_stopping_are_what_the_program_says() {
     assert_eq!(int(run("uptime", &c, &[])), None);
     assert_eq!(boolean(run("stopping", &c, &[])), Some(false));
     let started = std::time::Instant::now() - std::time::Duration::from_secs(90);
-    set_process(Process { started, stopping: || STOPS.load(Relaxed) });
+    assert_eq!(boolean(run("h2_enabled", &c, &[])), Some(true));
+    set_process(Process { started, stopping: || STOPS.load(Relaxed), h2: false });
+    assert_eq!(boolean(run("h2_enabled", &c, &[])), Some(false));
     assert!((90..150).contains(&int(run("uptime", &c, &[])).unwrap()));
     assert_eq!(boolean(run("stopping", &c, &[])), Some(false));
     STOPS.store(true, Relaxed);

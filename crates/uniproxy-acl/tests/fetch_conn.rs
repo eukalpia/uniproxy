@@ -485,13 +485,14 @@ fn backend_session() -> TlsSession {
 
 fn backend(tls: Option<TlsSession>) -> BackConn {
     BackConn {
-        server_addr: "10.0.0.5:8080".parse().unwrap(),
+        server_addr: "10.0.0.5:8080".parse().ok(),
         local_addr: Some("10.0.0.1:50001".parse().unwrap()),
         server_id: 2,
         up: true,
         initial_weight: 10,
         weight: 5,
         reused: true,
+        http2_streams: None,
         tls,
     }
 }
@@ -514,10 +515,12 @@ fn backend_fetches_describe_the_server_that_answered() {
     assert_eq!(text(run("bc_err_str", &c, &[])).as_deref(), Some("Success"));
     assert_eq!(text(run("bc_err_name", &c, &[])).as_deref(), Some(""));
     assert_eq!(int(run("srv_id", &c, &[])), Some(2));
-    assert_eq!(text(run("srv_name", &c, &[])).as_deref(), Some("10.0.0.5:8080"));
     assert_eq!(boolean(run("srv_is_up", &c, &[])), Some(true));
     assert_eq!(int(run("srv_iweight", &c, &[])), Some(10));
     assert_eq!(int(run("srv_weight", &c, &[])), Some(5));
+    let http2 = TestCtx { backend: Some(BackConn { http2_streams: Some(100), ..backend(None) }), ..TestCtx::get("/") };
+    assert_eq!(int(run("bc_http_major", &http2, &[])), Some(2));
+    assert_eq!(int(run("bc_settings_streams_limit", &http2, &[])), Some(100));
 }
 
 #[test]

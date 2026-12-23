@@ -9,7 +9,7 @@ use crate::syntax::Node;
 
 use super::util::{text, valid_ident};
 
-const NAME_HINT: &str = "допустимы буквы, цифры, _, - и . до 64 символов";
+pub(super) const NAME_HINT: &str = "допустимы буквы, цифры, _, - и . до 64 символов";
 
 /// A name of a route or a server.
 pub(super) fn name_token(d: &mut Diags, node: &Node, what: &str) -> Option<String> {

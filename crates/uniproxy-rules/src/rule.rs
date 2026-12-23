@@ -1,6 +1,7 @@
 //! Rule data: phases, positions, errors, and the compiled form of each action.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use regex::bytes::Regex;
@@ -176,6 +177,10 @@ impl RuleSet {
         self
     }
 
+    pub fn tarpit_delay(&self) -> Duration {
+        self.tarpit_delay
+    }
+
     /// Binds the rules to the capture slots, of which `lens` has the lengths: what `capture ...
     /// id n` stores is cut to that of slot `n`, and every `capture ... len` gets a new slot at
     /// the end.
@@ -231,6 +236,8 @@ impl fmt::Debug for RuleSet {
 pub(crate) struct Rule {
     pub(crate) condition: Option<Condition>,
     pub(crate) action: Action,
+    /// Where it is written.
+    pub(crate) pos: Arc<Pos>,
     /// The action itself (not its condition) may ask for what is not known yet.
     pub(crate) asks: bool,
 }

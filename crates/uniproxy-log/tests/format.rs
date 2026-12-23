@@ -1,6 +1,5 @@
 //! Exact layout of the default format and of timestamps.
 
-use std::net::SocketAddr;
 use std::time::{Duration, UNIX_EPOCH};
 
 use proptest::prelude::*;
@@ -9,7 +8,7 @@ use uniproxy_log::{AccessRecord, LineBuf, Request, format_default};
 fn sample(ts_ms: u64) -> AccessRecord<'static> {
     AccessRecord {
         ts: UNIX_EPOCH + Duration::from_millis(ts_ms),
-        client: "192.0.2.7:40000".parse::<SocketAddr>().unwrap(),
+        client: "192.0.2.7:40000".parse().unwrap(),
         frontend: "https-in",
         backend: "api",
         server: Some("10.1.2.3:8080".parse().unwrap()),

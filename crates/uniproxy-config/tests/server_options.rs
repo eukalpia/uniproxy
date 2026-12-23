@@ -76,6 +76,7 @@ fn a_server_says_what_is_different_in_its_checks() {
     let secs = |n| Some(std::time::Duration::from_secs(n));
     let want = ServerCheck {
         off: false,
+        base: None,
         port: Some(8008),
         addr: Some("::1".parse().unwrap()),
         tls: Some(true),

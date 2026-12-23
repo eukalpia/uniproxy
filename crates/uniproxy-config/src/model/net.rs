@@ -2,11 +2,34 @@
 
 use std::net::IpAddr;
 
+use uniproxy_addr::Addr;
+
 /// `10.0.0.0/8`, `2001:db8::/32` или один адрес.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IpNet {
     addr: IpAddr,
     prefix: u8,
+}
+
+/// Прокси, которым верят.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Trusted {
+    pub nets: Vec<IpNet>,
+    /// Все, кто подключается через unix-сокет: к нему пускают права на файл.
+    pub unix: bool,
+}
+
+impl Trusted {
+    pub fn has(&self, peer: Addr) -> bool {
+        match peer {
+            Addr::Ip(a) => self.has_ip(a.ip()),
+            Addr::Unix(_) => self.unix,
+        }
+    }
+
+    pub fn has_ip(&self, ip: IpAddr) -> bool {
+        self.nets.iter().any(|n| n.contains(ip))
+    }
 }
 
 impl IpNet {

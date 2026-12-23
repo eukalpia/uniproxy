@@ -177,11 +177,12 @@ impl BackendCounters<'_> {
         self.block.add_owner(self.base + slot, n);
     }
 
-    /// A session was started on this object.
+    /// A session was started on this object at `now_ms`.
     #[inline]
-    pub fn session_opened(&self) {
+    pub fn session_opened(&self, now_ms: u64) {
         self.add(be::SESSIONS_TOTAL, 1);
         self.add(be::SESSIONS_CURRENT, 1);
+        rate::record(self.block, self.base + be::REQ_RATE, now_ms, 1);
     }
 
     /// A session that was started by this thread ended.

@@ -19,6 +19,8 @@
 
   var ui = {
     version: $('version'),
+    node: $('node'),
+    description: $('description'),
     conn: $('conn'),
     updated: $('updated'),
     refresh: $('refresh'),
@@ -577,6 +579,9 @@
     var shown = 0;
 
     ui.version.textContent = info.Version ? 'v' + info.Version : '';
+    ui.node.textContent = info.node || '';
+    ui.description.textContent = info.description || '';
+    ui.description.hidden = !info.description;
     ui.uptime.textContent = info.Uptime || '-';
     ui.conns.textContent = (info.CurrConns || '0') + ' / ' + (info.Maxconn || '-');
     ui.threads.textContent = info.Nbthread || '-';

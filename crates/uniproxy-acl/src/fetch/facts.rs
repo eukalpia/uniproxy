@@ -1,0 +1,74 @@
+//! The fetches that only pass on a [`Fact`]: names, limits, and how the request has gone so far
+//! (7.3.2, 7.3.3 and 7.3.6).
+
+use std::borrow::Cow;
+
+use super::{ArgSpec, FetchDef};
+use crate::ctx::Ctx;
+use crate::fact::{Fact, Of, Stage};
+use crate::sample::{Kind, Sample};
+
+macro_rules! facts {
+    ($($name:literal $out:ident $fact:expr;)*) => {
+        &[$(FetchDef { name: $name, args: ArgSpec::None, out: Kind::$out, f: |ctx, _| ctx.fact($fact), each: None }),*]
+    };
+}
+
+pub(super) static FACTS: &[FetchDef] = facts![
+    "fe_name" Str Fact::FrontendName;
+    "fe_id" Int Fact::FrontendId;
+    "be_name" Str Fact::BackendName;
+    "be_id" Int Fact::BackendId;
+    "fe_tarpit_timeout" Int Fact::Timeout(Stage::Tarpit, Of::Frontend);
+    "be_connect_timeout" Int Fact::Timeout(Stage::Connect, Of::Backend);
+    "be_queue_timeout" Int Fact::Timeout(Stage::Queue, Of::Backend);
+    "be_server_timeout" Int Fact::Timeout(Stage::Server, Of::Backend);
+    "be_tarpit_timeout" Int Fact::Timeout(Stage::Tarpit, Of::Backend);
+    "be_tunnel_timeout" Int Fact::Timeout(Stage::Tunnel, Of::Backend);
+    "cur_connect_timeout" Int Fact::Timeout(Stage::Connect, Of::Request);
+    "cur_queue_timeout" Int Fact::Timeout(Stage::Queue, Of::Request);
+    "cur_server_timeout" Int Fact::Timeout(Stage::Server, Of::Request);
+    "cur_tarpit_timeout" Int Fact::Timeout(Stage::Tarpit, Of::Request);
+    "cur_tunnel_timeout" Int Fact::Timeout(Stage::Tunnel, Of::Request);
+    "be_max_retries" Int Fact::MaxRetries(Of::Backend);
+    "cur_max_retries" Int Fact::MaxRetries(Of::Request);
+    "http_first_req" Bool Fact::FirstRequest;
+    "fs.id" Int Fact::ClientStream;
+    "srv_name" Str Fact::ServerName;
+    "txn.status" Int Fact::Status;
+    "server_status" Int Fact::ServerStatus;
+    "res.ver" Str Fact::ServerVersion;
+    "resp_ver" Str Fact::ServerVersion;
+    "txn.conn_retries" Int Fact::Retries;
+    "txn.redispatched" Bool Fact::Redispatched;
+    "txn.sess_term_state" Str Fact::End;
+    "bc_be_queue" Int Fact::QueuedForBackend;
+    "bc_srv_queue" Int Fact::QueuedForServer;
+    "bytes_in" Int Fact::FromClient;
+    "bytes_out" Int Fact::FromServer;
+    "req.bytes_in" Int Fact::FromClient;
+    "req.bytes_out" Int Fact::ToServer;
+    "res.bytes_in" Int Fact::FromServer;
+    "res.bytes_out" Int Fact::ToClient;
+    "res.cache_hit" Bool Fact::CacheHit;
+    "res.cache_name" Str Fact::CacheName;
+    "res.comp_algo" Str Fact::Compression;
+    "last_rule_file" Str Fact::LastRuleFile;
+    "last_rule_line" Int Fact::LastRuleLine;
+];
+
+/// Whether the fetch `name` still has its value when the message is gone.
+pub(super) fn stays(name: &str) -> bool {
+    name == "res.comp" || FACTS.iter().any(|f| f.name == name)
+}
+
+/// `capture.res.ver`: `HTTP/1.1`.
+pub(super) fn response_version<'c>(ctx: &'c dyn Ctx, _: &[crate::sample::Arg]) -> Option<Sample<'c>> {
+    let Sample::Str(version) = ctx.fact(Fact::ServerVersion)? else { return None };
+    Some(Sample::Str(Cow::Owned([b"HTTP/", &*version].concat())))
+}
+
+/// `res.comp`
+pub(super) fn compressed<'c>(ctx: &'c dyn Ctx, _: &[crate::sample::Arg]) -> Option<Sample<'c>> {
+    Some(Sample::Bool(ctx.fact(Fact::Compression).is_some()))
+}

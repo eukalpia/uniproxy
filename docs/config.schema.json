@@ -46,6 +46,11 @@
                   ]
                 },
                 {
+                  "description": "Имя проверки из раздела checks.",
+                  "pattern": "^[^\\s]+$",
+                  "type": "string"
+                },
+                {
                   "additionalProperties": false,
                   "minProperties": 1,
                   "properties": {
@@ -90,7 +95,7 @@
                   "type": "object"
                 }
               ],
-              "description": "Что в проверках этого сервера иначе, чем в health. off: сервер не проверяется и считается живым."
+              "description": "Что в проверках этого сервера иначе, чем в health. off: сервер не проверяется и считается живым. Имя: проверка из раздела checks вместо проверки маршрута."
             },
             "cookie": {
               "description": "Значение persistence-cookie этого сервера.",
@@ -375,6 +380,127 @@
       "pattern": "^[1-9][0-9]*(ms|s|m|h)$",
       "type": "string"
     },
+    "fastcgiApp": {
+      "additionalProperties": false,
+      "properties": {
+        "acls": {
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            ]
+          },
+          "description": "ACL только этого приложения: имя → условие в синтаксисе HAProxy.",
+          "type": "object"
+        },
+        "docroot": {
+          "description": "Корень документов на хосте приложения (DOCUMENT_ROOT). Обязателен.",
+          "pattern": "^/",
+          "type": "string"
+        },
+        "index": {
+          "description": "Имя, которое дописывается к пути, оканчивающемуся на «/» (index.php).",
+          "pattern": "^[^/]+$",
+          "type": "string"
+        },
+        "keep_conn": {
+          "default": true,
+          "description": "Соединение с приложением остаётся для следующих запросов.",
+          "type": "boolean"
+        },
+        "log_stderr": {
+          "default": false,
+          "description": "Строки STDERR приложения — в журнал.",
+          "type": "boolean"
+        },
+        "pass_header": {
+          "description": "Заголовки, которые передаются, хотя по умолчанию скрыты (Authorization). Proxy не передаётся никогда.",
+          "items": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "if": {
+                    "description": "Условие: ACL приложения или { выражение }.",
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "unless": {
+                    "description": "Условие: ACL приложения или { выражение }.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "path_info": {
+          "description": "Регулярное выражение пути: группа 1 — имя скрипта, группа 2 — PATH_INFO (необязательна).",
+          "type": "string"
+        },
+        "set_param": {
+          "description": "Параметры, которые задаются или заменяют переменные CGI. Значение — строка в формате журнала.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "if": {
+                "description": "Условие: ACL приложения или { выражение }.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "unless": {
+                "description": "Условие: ACL приложения или { выражение }.",
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "value"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "docroot"
+      ],
+      "type": "object"
+    },
+    "fastcgiUse": {
+      "description": "Имя приложения из fastcgi_apps или блок приложения, объявленный здесь.",
+      "oneOf": [
+        {
+          "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/fastcgiApp"
+        }
+      ]
+    },
     "globalTls": {
       "additionalProperties": false,
       "properties": {
@@ -503,6 +629,11 @@
           ]
         },
         {
+          "description": "Имя проверки из раздела checks.",
+          "pattern": "^[^\\s]+$",
+          "type": "string"
+        },
+        {
           "additionalProperties": false,
           "properties": {
             "addr": {
@@ -547,9 +678,9 @@
               "$ref": "#/$defs/duration"
             },
             "expect": {
-              "description": "Правила: status, rstatus, string, rstring, header; ключ с \"!\" инвертирует.",
+              "description": "Правила: status, rstatus, string, rstring, header; ключ с \"!\" инвертирует; comment: текст к причине сбоя.",
               "items": {
-                "maxProperties": 1,
+                "maxProperties": 2,
                 "minProperties": 1,
                 "type": "object"
               },
@@ -638,7 +769,7 @@
               "type": "string"
             },
             "tcp": {
-              "description": "Шаги tcp-check: send, send_binary, expect.",
+              "description": "Шаги tcp-check: send, send_binary, expect (string, rstring или binary; необязательно comment).",
               "items": {
                 "maxProperties": 1,
                 "minProperties": 1,
@@ -676,7 +807,7 @@
           "type": "object"
         }
       ],
-      "description": "off или блок. По умолчанию включено: every 5s, timeout 2s, rise 2, fall 3."
+      "description": "off, имя проверки из раздела checks или блок. По умолчанию включено: every 5s, timeout 2s, rise 2, fall 3."
     },
     "httpTimeouts": {
       "additionalProperties": false,
@@ -716,6 +847,84 @@
           "$ref": "#/$defs/duration",
           "description": "За сколько клиент должен прислать заголовки запроса. По умолчанию 10s."
         },
+        "http2": {
+          "additionalProperties": false,
+          "properties": {
+            "connection_window": {
+              "$ref": "#/$defs/size",
+              "description": "Окно соединения, от 64k до 4m: сколько данных одного клиента держит прокси. По умолчанию 1m."
+            },
+            "enabled": {
+              "description": "false: HTTP/2 к клиентам выключен, h2 не объявляется в ALPN. По умолчанию true.",
+              "type": "boolean"
+            },
+            "glitches_threshold": {
+              "description": "Нарушений протокола на соединение, затем оно закрывается. По умолчанию 100.",
+              "maximum": 100000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "header_table_size": {
+              "$ref": "#/$defs/size",
+              "description": "Таблица HPACK, до 64k. По умолчанию 4k."
+            },
+            "initial_window": {
+              "$ref": "#/$defs/size",
+              "description": "Окно потока, от 64k до 1m. По умолчанию 64k."
+            },
+            "max_frame_size": {
+              "$ref": "#/$defs/size",
+              "description": "Наибольший принимаемый кадр, от 16k до 1m. По умолчанию 16k."
+            },
+            "max_resets_per_second": {
+              "description": "RST_STREAM от клиента в секунду, сверх — соединение закрывается. По умолчанию 100.",
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "max_streams": {
+              "description": "Потоков на соединение одновременно. По умолчанию 100.",
+              "maximum": 10000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "max_total_streams": {
+              "description": "Потоков на одно соединение, затем GOAWAY. Без ключа — без ограничения.",
+              "maximum": 10000000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "http2_upstream": {
+          "additionalProperties": false,
+          "properties": {
+            "connection_window": {
+              "$ref": "#/$defs/size",
+              "description": "Окно соединения к серверу, от 64k до 16m. По умолчанию 12800k."
+            },
+            "glitches_threshold": {
+              "description": "Нарушений протокола на соединение с сервером. По умолчанию 1000.",
+              "maximum": 100000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "initial_window": {
+              "$ref": "#/$defs/size",
+              "description": "Окно потока, от 64k до 1m. По умолчанию 128k."
+            },
+            "max_streams": {
+              "description": "Потоков на соединение к серверу одновременно. По умолчанию 100.",
+              "maximum": 10000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
         "max_body": {
           "$ref": "#/$defs/size",
           "description": "Без ограничения, если не задано."
@@ -735,6 +944,55 @@
         "max_header": {
           "$ref": "#/$defs/size",
           "description": "По умолчанию 16k."
+        },
+        "max_header_fields": {
+          "description": "Полей в заголовках запроса и ответа, HTTP/1.1 и HTTP/2. По умолчанию 101.",
+          "maximum": 32767,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "sockets": {
+          "additionalProperties": false,
+          "properties": {
+            "client": {
+              "additionalProperties": false,
+              "properties": {
+                "notsent_lowat": {
+                  "$ref": "#/$defs/size",
+                  "description": "TCP_NOTSENT_LOWAT, только Linux. По умолчанию — системный."
+                },
+                "rcvbuf": {
+                  "$ref": "#/$defs/size",
+                  "description": "SO_RCVBUF, от 4k до 16m. По умолчанию — системный."
+                },
+                "sndbuf": {
+                  "$ref": "#/$defs/size",
+                  "description": "SO_SNDBUF, от 4k до 16m. По умолчанию — системный."
+                }
+              },
+              "type": "object"
+            },
+            "server": {
+              "additionalProperties": false,
+              "properties": {
+                "notsent_lowat": {
+                  "$ref": "#/$defs/size",
+                  "description": "TCP_NOTSENT_LOWAT, только Linux. По умолчанию — системный."
+                },
+                "rcvbuf": {
+                  "$ref": "#/$defs/size",
+                  "description": "SO_RCVBUF, от 4k до 16m. По умолчанию — системный."
+                },
+                "sndbuf": {
+                  "$ref": "#/$defs/size",
+                  "description": "SO_SNDBUF, от 4k до 16m. По умолчанию — системный."
+                }
+              },
+              "type": "object"
+            }
+          },
+          "required": [],
+          "type": "object"
         }
       },
       "required": [],
@@ -757,7 +1015,7 @@
               "additionalProperties": false,
               "properties": {
                 "address": {
-                  "description": "Адрес слушателя: :порт или IP:порт.",
+                  "description": "Адрес слушателя: :порт, IP:порт или unix:/путь.",
                   "minLength": 1,
                   "type": "string"
                 },
@@ -797,6 +1055,13 @@
                   "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
                   "type": "boolean"
                 },
+                "group": {
+                  "description": "Группа файла unix-сокета.",
+                  "type": [
+                    "string",
+                    "integer"
+                  ]
+                },
                 "interface": {
                   "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
                   "maxLength": 15,
@@ -826,6 +1091,14 @@
                     }
                   ],
                   "description": "Keep-alive принятых соединений."
+                },
+                "mode": {
+                  "description": "Права на файл unix-сокета, восьмеричные. По умолчанию 660: владельцу и группе.",
+                  "pattern": "^0?[0-7]{3}$",
+                  "type": [
+                    "string",
+                    "integer"
+                  ]
                 },
                 "mss": {
                   "description": "TCP_MAXSEG слушающего сокета (Linux).",
@@ -868,6 +1141,13 @@
                   "description": "IP_TRANSPARENT (Linux, нужен CAP_NET_ADMIN).",
                   "type": "boolean"
                 },
+                "user": {
+                  "description": "Владелец файла unix-сокета.",
+                  "type": [
+                    "string",
+                    "integer"
+                  ]
+                },
                 "v4v6": {
                   "description": "IPv4 и IPv6 на одном сокете.",
                   "type": "boolean"
@@ -898,7 +1178,7 @@
               "additionalProperties": false,
               "properties": {
                 "address": {
-                  "description": "Адрес слушателя: :порт или IP:порт.",
+                  "description": "Адрес слушателя: :порт, IP:порт или unix:/путь.",
                   "minLength": 1,
                   "type": "string"
                 },
@@ -911,6 +1191,13 @@
                 "defer_accept": {
                   "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
                   "type": "boolean"
+                },
+                "group": {
+                  "description": "Группа файла unix-сокета.",
+                  "type": [
+                    "string",
+                    "integer"
+                  ]
                 },
                 "interface": {
                   "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
@@ -942,6 +1229,14 @@
                   ],
                   "description": "Keep-alive принятых соединений."
                 },
+                "mode": {
+                  "description": "Права на файл unix-сокета, восьмеричные. По умолчанию 660: владельцу и группе.",
+                  "pattern": "^0?[0-7]{3}$",
+                  "type": [
+                    "string",
+                    "integer"
+                  ]
+                },
                 "mss": {
                   "description": "TCP_MAXSEG слушающего сокета (Linux).",
                   "maximum": 65535,
@@ -968,6 +1263,13 @@
                 "transparent": {
                   "description": "IP_TRANSPARENT (Linux, нужен CAP_NET_ADMIN).",
                   "type": "boolean"
+                },
+                "user": {
+                  "description": "Владелец файла unix-сокета.",
+                  "type": [
+                    "string",
+                    "integer"
+                  ]
                 },
                 "v4v6": {
                   "description": "IPv4 и IPv6 на одном сокете.",
@@ -999,7 +1301,7 @@
               "additionalProperties": false,
               "properties": {
                 "address": {
-                  "description": "Адрес слушателя: :порт или IP:порт.",
+                  "description": "Адрес слушателя: :порт, IP:порт или unix:/путь.",
                   "minLength": 1,
                   "type": "string"
                 },
@@ -1012,6 +1314,13 @@
                 "defer_accept": {
                   "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
                   "type": "boolean"
+                },
+                "group": {
+                  "description": "Группа файла unix-сокета.",
+                  "type": [
+                    "string",
+                    "integer"
+                  ]
                 },
                 "interface": {
                   "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
@@ -1043,6 +1352,14 @@
                   ],
                   "description": "Keep-alive принятых соединений."
                 },
+                "mode": {
+                  "description": "Права на файл unix-сокета, восьмеричные. По умолчанию 660: владельцу и группе.",
+                  "pattern": "^0?[0-7]{3}$",
+                  "type": [
+                    "string",
+                    "integer"
+                  ]
+                },
                 "mss": {
                   "description": "TCP_MAXSEG слушающего сокета (Linux).",
                   "maximum": 65535,
@@ -1069,6 +1386,13 @@
                 "transparent": {
                   "description": "IP_TRANSPARENT (Linux, нужен CAP_NET_ADMIN).",
                   "type": "boolean"
+                },
+                "user": {
+                  "description": "Владелец файла unix-сокета.",
+                  "type": [
+                    "string",
+                    "integer"
+                  ]
                 },
                 "v4v6": {
                   "description": "IPv4 и IPv6 на одном сокете.",
@@ -1283,6 +1607,10 @@
         "cookie": {
           "$ref": "#/$defs/cookie",
           "description": "Постоянство по cookie (только для проксирования)."
+        },
+        "fastcgi": {
+          "$ref": "#/$defs/fastcgiUse",
+          "description": "Сервер говорит FastCGI: имя из fastcgi_apps или блок приложения."
         },
         "force_persist": {
           "items": {
@@ -1648,6 +1976,10 @@
           },
           "type": "object"
         },
+        "fastcgi": {
+          "$ref": "#/$defs/fastcgiUse",
+          "description": "Сервер говорит FastCGI: имя из fastcgi_apps или блок приложения."
+        },
         "force_persist": {
           "description": "Только вместе с to.",
           "items": {
@@ -1748,7 +2080,7 @@
               "type": "boolean"
             },
             "restrict_req_hdr_names": {
-              "default": "preserve",
+              "description": "По умолчанию preserve, а для FastCGI delete.",
               "enum": [
                 "preserve",
                 "delete",
@@ -1928,7 +2260,7 @@
               "additionalProperties": false,
               "properties": {
                 "address": {
-                  "description": "Адрес слушателя: :порт или IP:порт.",
+                  "description": "Адрес слушателя: :порт, IP:порт или unix:/путь.",
                   "minLength": 1,
                   "type": "string"
                 },
@@ -1941,6 +2273,13 @@
                 "defer_accept": {
                   "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
                   "type": "boolean"
+                },
+                "group": {
+                  "description": "Группа файла unix-сокета.",
+                  "type": [
+                    "string",
+                    "integer"
+                  ]
                 },
                 "interface": {
                   "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
@@ -1972,6 +2311,14 @@
                   ],
                   "description": "Keep-alive принятых соединений."
                 },
+                "mode": {
+                  "description": "Права на файл unix-сокета, восьмеричные. По умолчанию 660: владельцу и группе.",
+                  "pattern": "^0?[0-7]{3}$",
+                  "type": [
+                    "string",
+                    "integer"
+                  ]
+                },
                 "mss": {
                   "description": "TCP_MAXSEG слушающего сокета (Linux).",
                   "maximum": 65535,
@@ -1992,6 +2339,13 @@
                 "transparent": {
                   "description": "IP_TRANSPARENT (Linux, нужен CAP_NET_ADMIN).",
                   "type": "boolean"
+                },
+                "user": {
+                  "description": "Владелец файла unix-сокета.",
+                  "type": [
+                    "string",
+                    "integer"
+                  ]
                 },
                 "v4v6": {
                   "description": "IPv4 и IPv6 на одном сокете.",
@@ -2129,6 +2483,14 @@
         }
       },
       "required": [],
+      "type": "object"
+    },
+    "checks": {
+      "additionalProperties": {
+        "$ref": "#/$defs/health"
+      },
+      "description": "Проверки, которые маршруты (health: имя) и серверы (check: имя) берут по имени. Каждая — блок health.",
+      "minProperties": 1,
       "type": "object"
     },
     "dns": {
@@ -2372,6 +2734,13 @@
       "required": [],
       "type": "object"
     },
+    "fastcgi_apps": {
+      "additionalProperties": {
+        "$ref": "#/$defs/fastcgiApp"
+      },
+      "description": "Приложения FastCGI (HAProxy fcgi-app): имя → приложение. Маршрут берёт его по имени: fastcgi: имя.",
+      "type": "object"
+    },
     "http_errors": {
       "additionalProperties": {
         "additionalProperties": {
@@ -2459,6 +2828,12 @@
             "off"
           ]
         },
+        "description": {
+          "description": "Описание узла в show info и статистике.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
         "group": {
           "description": "Группа; по умолчанию основная группа user.",
           "type": "string"
@@ -2467,10 +2842,32 @@
           "$ref": "#/$defs/duration",
           "description": "Сколько ждать соединения после SIGTERM/SIGINT, по умолчанию 30s."
         },
+        "max_open_files": {
+          "description": "Мягкий лимит открытых файлов (RLIMIT_NOFILE). По умолчанию — лимит системы.",
+          "maximum": 10000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "node": {
+          "description": "Имя узла в show info, статистике и журнале. По умолчанию — имя машины.",
+          "maxLength": 63,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
+        "open_files_hard": {
+          "description": "Жёсткий лимит открытых файлов.",
+          "maximum": 10000000,
+          "minimum": 1,
+          "type": "integer"
+        },
         "pidfile": {
           "description": "Файл с pid мастера: пишется при старте, удаляется при выходе.",
           "pattern": "^/",
           "type": "string"
+        },
+        "strict_limits": {
+          "description": "true: лимиты, которые не выставились, — ошибка запуска. По умолчанию false.",
+          "type": "boolean"
         },
         "user": {
           "description": "Пользователь после открытия портов (вместо root).",
@@ -2543,9 +2940,9 @@
       "$ref": "#/$defs/globalTls"
     },
     "trusted_proxies": {
-      "description": "Прокси перед нами (CDN, балансировщик), чьим X-Forwarded-* верить: адреса и диапазоны.",
+      "description": "Прокси перед нами (CDN, балансировщик), чьим X-Forwarded-* верить: адреса, диапазоны и unix — все, кто подключается через unix-сокет.",
       "items": {
-        "pattern": "^[0-9a-fA-F:.]+(/[0-9]{1,3})?$",
+        "pattern": "^([0-9a-fA-F:.]+(/[0-9]{1,3})?|unix)$",
         "type": "string"
       },
       "type": "array"

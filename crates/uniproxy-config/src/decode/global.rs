@@ -7,20 +7,62 @@ use crate::model::*;
 use crate::syntax::{Kind, Node};
 use crate::value;
 
-use super::util::{LIST_MSG, fields, get, text, typed};
+use super::http2::{decode_http2, decode_http2_upstream};
+use super::util::{LIST_MSG, bool_value, fields, get, text, typed};
 
 const API_KEYS: &[&str] = &["token"];
-const RUN_KEYS: &[&str] = &["user", "group", "chroot", "pidfile", "hard_stop_after", "cpu_map"];
+const RUN_KEYS: &[&str] = &[
+    "user",
+    "group",
+    "chroot",
+    "pidfile",
+    "hard_stop_after",
+    "cpu_map",
+    "node",
+    "description",
+    "max_open_files",
+    "open_files_hard",
+    "strict_limits",
+];
 
-const LIMITS_KEYS: &[&str] = &["max_header", "max_body", "max_connections", "max_compressions", "header_timeout"];
+const LIMITS_KEYS: &[&str] = &[
+    "max_header",
+    "max_body",
+    "max_connections",
+    "max_compressions",
+    "header_timeout",
+    "max_header_fields",
+    "http2",
+    "http2_upstream",
+    "sockets",
+];
 
-/// `trusted_proxies: [10.0.0.0/8, 192.0.2.7, ...]`.
-pub(super) fn decode_trusted_proxies(d: &mut Diags, node: &Node) -> Option<Vec<IpNet>> {
-    let Kind::Seq(items) = &node.kind else {
-        d.err(node.pos, LIST_MSG, Some("например [10.0.0.0/8, 192.0.2.7]".into()));
-        return None;
-    };
-    let nets: Vec<Option<IpNet>> = items.iter().map(|n| typed(d, n, value::parse_ip_net)).collect();
+/// `trusted_proxies: [10.0.0.0/8, 192.0.2.7, unix, ...]`.
+pub(super) fn decode_trusted_proxies(d: &mut Diags, node: &Node) -> Option<Trusted> {
+    let is_unix = |n: &Node| matches!(&n.kind, Kind::Scalar { text, .. } if text == "unix");
+    let items = networks_of(d, node)?;
+    let (unix, nets): (Vec<&Node>, Vec<&Node>) = items.iter().partition(|n| is_unix(n));
+    Some(Trusted { nets: parse_networks(d, nets)?, unix: !unix.is_empty() })
+}
+
+/// `[10.0.0.0/8, 192.0.2.7, ...]`.
+pub(super) fn decode_networks(d: &mut Diags, node: &Node) -> Option<Vec<IpNet>> {
+    let items = networks_of(d, node)?;
+    parse_networks(d, items)
+}
+
+fn networks_of<'a>(d: &mut Diags, node: &'a Node) -> Option<&'a [Node]> {
+    match &node.kind {
+        Kind::Seq(items) => Some(items),
+        _ => {
+            d.err(node.pos, LIST_MSG, Some("например [10.0.0.0/8, 192.0.2.7]".into()));
+            None
+        }
+    }
+}
+
+fn parse_networks<'a>(d: &mut Diags, items: impl IntoIterator<Item = &'a Node>) -> Option<Vec<IpNet>> {
+    let nets: Vec<Option<IpNet>> = items.into_iter().map(|n| typed(d, n, value::parse_ip_net)).collect();
     nets.into_iter().collect()
 }
 
@@ -53,16 +95,8 @@ pub(super) fn decode_run(d: &mut Diags, node: &Node) -> Option<RunAs> {
     let mut ok = true;
     for (key, slot) in [("user", &mut r.user), ("group", &mut r.group)] {
         if let Some(e) = get(entries, key) {
-            match text(d, &e.value) {
-                Some(v) if !v.is_empty() && v.len() <= 64 && v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) => {
-                    *slot = Some(v.to_string());
-                }
-                Some(v) => {
-                    d.err(e.value.pos, format!("неверное имя: \"{v}\""), None);
-                    ok = false;
-                }
-                None => ok = false,
-            }
+            *slot = typed(d, &e.value, value::parse_account);
+            ok &= slot.is_some();
         }
     }
     if let Some(e) = get(entries, "chroot") {
@@ -97,6 +131,32 @@ pub(super) fn decode_run(d: &mut Diags, node: &Node) -> Option<RunAs> {
             None => ok = false,
         }
     }
+    if let Some(e) = get(entries, "node") {
+        match typed(d, &e.value, value::parse_node_name) {
+            Some(n) => r.node = Some(n),
+            None => ok = false,
+        }
+    }
+    if let Some(e) = get(entries, "description") {
+        match typed(d, &e.value, value::parse_description) {
+            Some(t) => r.description = Some(t),
+            None => ok = false,
+        }
+    }
+    for (key, slot) in [("max_open_files", &mut r.max_open_files), ("open_files_hard", &mut r.open_files_hard)] {
+        if let Some(e) = get(entries, key) {
+            match typed(d, &e.value, |s| value::parse_count_in(s, key, 1, 10_000_000)) {
+                Some(n) => *slot = Some(u64::from(n)),
+                None => ok = false,
+            }
+        }
+    }
+    if let Some(e) = get(entries, "strict_limits") {
+        match bool_value(d, &e.value) {
+            Some(b) => r.strict_limits = b,
+            None => ok = false,
+        }
+    }
     ok.then_some(r)
 }
 
@@ -123,11 +183,31 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         Some(e) => typed(d, &e.value, value::parse_duration),
         None => Some(base.header_timeout),
     };
+    let max_header_fields = match get(entries, "max_header_fields") {
+        Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, "max_header_fields", 1, 32_767)),
+        None => Some(base.max_header_fields),
+    };
+    let http2 = match get(entries, "http2") {
+        Some(e) => decode_http2(d, &e.value),
+        None => Some(base.http2.clone()),
+    };
+    let http2_upstream = match get(entries, "http2_upstream") {
+        Some(e) => decode_http2_upstream(d, &e.value),
+        None => Some(base.http2_upstream.clone()),
+    };
+    let sockets = match get(entries, "sockets") {
+        Some(e) => super::sockets::decode_sockets(d, &e.value),
+        None => Some(base.sockets),
+    };
     Some(Limits {
+        sockets: sockets?,
         max_compressions: max_compressions?,
         max_connections: max_connections?,
         max_header: max_header?,
         max_body: max_body?,
         header_timeout: header_timeout?,
+        max_header_fields: max_header_fields?,
+        http2: http2?,
+        http2_upstream: http2_upstream?,
     })
 }

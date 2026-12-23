@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod fcgi;
 pub mod h2c;
 pub mod h2s;
 
@@ -200,6 +201,8 @@ pub fn admin_of(svc: &HttpService, token: Option<&str>) -> SocketAddr {
         global: svc.global(),
         listen: addr.to_string(),
         started: std::time::Instant::now(),
+        node: "uniproxy".to_string(),
+        description: None,
     };
     rt::spawn(uniproxy_admin::serve(l, admin, |tcp| async move { Some(tcp) }));
     addr
@@ -251,9 +254,9 @@ pub fn read_resp(s: &mut StdStream, pending: &mut Vec<u8>, head_request: bool) -
     loop {
         if let Some(i) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
             let head_bytes = pending[..i + 4].to_vec();
-            let mut hs = [Header::default(); 64];
+            let mut hs = [Header::default(); 256];
             let Ok(Status::Complete { value: r, .. }) =
-                parse_response(&head_bytes, &Limits::default(), &mut hs)
+                parse_response(&head_bytes, &Limits { max_headers: 256, ..Limits::default() }, &mut hs)
             else {
                 panic!(
                     "bad response head: {:?}",
@@ -365,16 +368,25 @@ pub fn until_status(p: SocketAddr, host: &str, want: u16) -> bool {
 
 /// A blocking backend on its own thread: answers after `delay`, records peak concurrency.
 pub fn counting_backend(delay: Duration) -> (std::net::SocketAddr, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    threaded_backend(delay, b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+}
+
+/// A blocking backend on its own thread that has one answer for every request.
+pub fn answering(answer: &[u8]) -> std::net::SocketAddr {
+    threaded_backend(Duration::ZERO, answer).0
+}
+
+fn threaded_backend(delay: Duration, answer: &[u8]) -> (std::net::SocketAddr, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let a = l.local_addr().unwrap();
     let peak = std::sync::Arc::new(AtomicUsize::new(0));
     let live = std::sync::Arc::new(AtomicUsize::new(0));
-    let p = peak.clone();
+    let (p, answer) = (peak.clone(), answer.to_vec());
     std::thread::spawn(move || {
         for s in l.incoming() {
             let Ok(mut s) = s else { continue };
-            let (p, live) = (p.clone(), live.clone());
+            let (p, live, answer) = (p.clone(), live.clone(), answer.clone());
             std::thread::spawn(move || {
                 let mut buf = [0u8; 4096];
                 while let Ok(n) = s.read(&mut buf) {
@@ -385,7 +397,7 @@ pub fn counting_backend(delay: Duration) -> (std::net::SocketAddr, std::sync::Ar
                     p.fetch_max(now, Ordering::SeqCst);
                     std::thread::sleep(delay);
                     live.fetch_sub(1, Ordering::SeqCst);
-                    if s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok").is_err() {
+                    if s.write_all(&answer).is_err() {
                         break;
                     }
                 }
@@ -393,4 +405,26 @@ pub fn counting_backend(delay: Duration) -> (std::net::SocketAddr, std::sync::Ar
         }
     });
     (a, peak)
+}
+
+/// The `n` log lines of `format` that `talk` leaves behind at a proxy with `rest` in its
+/// configuration, sorted by the words that `format` begins with.
+pub fn log_lines(format: &str, rest: &str, n: usize, talk: impl FnOnce(SocketAddr) + Send + 'static) -> Vec<String> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static FILES: AtomicU32 = AtomicU32::new(0);
+    let name = format!("log-lines-{}-{}.log", std::process::id(), FILES.fetch_add(1, Ordering::Relaxed));
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let logger = uniproxy_log::Logger::start(uniproxy_log::Sink::File(path.clone()), uniproxy_log::LogOptions::default());
+    let yaml = format!("log:\n  format: \"{format}\"\nsites:\n  a.test:\n{rest}");
+    let (handle, written) = (logger.handle(), path.clone());
+    rt::block_on(async move {
+        let p = front(&service(&yaml, HttpOptions::default()), Some(handle));
+        client(move || talk(p)).await;
+        logged(&written, n).await;
+    });
+    let text = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    assert_eq!(lines.len(), n, "{text}");
+    lines
 }

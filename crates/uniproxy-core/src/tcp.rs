@@ -14,7 +14,9 @@ use crate::gate::Gate;
 use crate::lb::{Lease, PickError, Picker, in_line};
 use crate::meter::Meter;
 use crate::pipe::{End, Way, pipe};
-use crate::proxy_protocol::{self, ProxyHeader, ProxyInfo};
+use crate::proxy_accept::Ends;
+use crate::proxy_protocol::{self, ProxyInfo};
+use crate::tcp_rules::{self, Place, TcpRules};
 use crate::visit::{Journal, Reported};
 
 /// PROXY protocol version sent to servers.
@@ -51,7 +53,7 @@ pub struct TcpProxyConfig {
     /// Time allowed for the client's PROXY header to arrive.
     pub proxy_header_timeout: Duration,
     /// `tcp_request` rules of the listener.
-    pub rules: Option<std::sync::Arc<crate::tcp_rules::TcpRules>>,
+    pub rules: Option<std::sync::Arc<TcpRules>>,
     /// Options of the connections to servers (keep-alive, linger, `source`, TFO).
     pub server_opts: uniproxy_rt::StreamOpts,
 }
@@ -67,17 +69,19 @@ pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>,
         let (picker, cfg, meter, journal) = (picker.clone(), cfg.clone(), meter.clone(), journal.clone());
         rt::spawn(async move {
             let (_place, _connected) = (place, meter.connected());
-            let visit = Reported::new(peer, client.local_addr().ok(), journal);
+            let ends = Ends { client: peer, local: client.bound_to() };
+            let visit = Reported::new(ends, journal);
             handle(client, visit, &picker, &cfg, &meter).await;
         });
     }
 }
 
 async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &TcpProxyConfig, meter: &Meter) {
+    let at = Place { gate: &cfg.gate, pool: picker.pool(), meter };
     // 0. `tcp-request connection` rules: before anything is read (HAProxy: before the PROXY
     //    header too, so they see the socket peer).
     if let Some(r) = &cfg.rules
-        && !crate::tcp_rules::on_connection(r, visit.client, visit.local)
+        && !tcp_rules::on_connection(r, at, visit.ends)
     {
         // Such rules are there to make a flood cheap: no line in the log either.
         visit.forget();
@@ -85,21 +89,14 @@ async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &T
         return;
     }
     // 1. Who the client really is.
-    let (origin, leftover) = if cfg.accept_proxy {
-        match read_proxy_header(&client, cfg.proxy_header_timeout).await {
-            Some(v) => v,
-            None => {
-                visit.end = "PR";
-                meter.bad_client();
-                return;
-            }
-        }
-    } else {
-        let Some(local) = visit.local else { return };
-        (ProxyHeader { src: visit.client, dst: local }, None)
-    };
-    (visit.client, visit.local) = (origin.src, Some(origin.dst));
+    let mut leftover = None;
     if cfg.accept_proxy {
+        let Some((info, rest)) = read_proxy_header(&client, cfg.proxy_header_timeout).await else {
+            visit.end = "PR";
+            meter.bad_client();
+            return;
+        };
+        (visit.ends, leftover) = (visit.ends.told(info), rest);
         visit.greeted = visit.since.elapsed();
     }
 
@@ -107,7 +104,7 @@ async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &T
     //    rules may read the first bytes (they go to the server first).
     let mut data = leftover.as_ref().map(|b| b.as_slice().to_vec()).unwrap_or_default();
     if let Some(r) = &cfg.rules
-        && !crate::tcp_rules::on_session_and_content(r, &client, origin.src, Some(origin.dst), &mut data, &mut visit.said).await
+        && !tcp_rules::on_session_and_content(r, at, &client, visit.ends, &mut data, &mut visit.said).await
     {
         visit.end = "PR";
         meter.denied();
@@ -128,7 +125,7 @@ async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &T
 
     // 4. The bytes already read from the client.
     let read = data.len() as u64;
-    if !crate::tcp_rules::send_head(&server, data).await {
+    if !tcp_rules::send_head(&server, data).await {
         visit.end = server.fate().end("SD");
         return;
     }
@@ -158,7 +155,7 @@ async fn connect_with_retries(
         (visit.end, visit.retries) = ("KQ", attempt);
         let started = Instant::now();
         let mut ahead = 0;
-        let pick = picker.pick_wait(visit.client.ip(), &avoid, cfg.queue_timeout);
+        let pick = picker.pick_wait(visit.ends.client.ip(), &avoid, cfg.queue_timeout);
         let picked = in_line(pick, || picker.pool().queued_for_any(), &mut ahead).await;
         visit.ahead = ahead;
         visit.queued = Some(visit.queued.unwrap_or_default() + started.elapsed());
@@ -172,7 +169,7 @@ async fn connect_with_retries(
         let server = lease.server();
         (visit.end, visit.server) = ("KC", Some(lease.index()));
         let started = Instant::now();
-        let client = visit.local.map(|dst| Client { src: visit.client, dst });
+        let client = visit.ends.local.map(|dst| Client { src: visit.ends.client, dst });
         let connected = crate::upstream::connect_with(server, server.tls.as_ref(), client, cfg.connect_timeout, &cfg.server_opts).await;
         visit.connect = Some(visit.connect.unwrap_or_default() + started.elapsed());
         match connected {
@@ -191,9 +188,9 @@ async fn connect_with_retries(
     None
 }
 
-/// Reads the client's PROXY header. Returns the addresses it carries (or the socket's
-/// own for `LOCAL`) and any bytes that arrived after it. `None`: garbage, timeout or EOF.
-async fn read_proxy_header(client: &TcpStream, limit: Duration) -> Option<(ProxyHeader, Option<Buf>)> {
+/// Reads the client's PROXY header. Returns it and any bytes that arrived after it. `None`:
+/// garbage, timeout or EOF.
+async fn read_proxy_header(client: &TcpStream, limit: Duration) -> Option<(ProxyInfo, Option<Buf>)> {
     let fut = async {
         let mut buf = rt::buf_pool().get();
         loop {
@@ -206,13 +203,9 @@ async fn read_proxy_header(client: &TcpStream, limit: Duration) -> Option<(Proxy
             match proxy_protocol::parse(buf.as_slice()) {
                 Ok(None) => continue, // valid prefix; the header fits in one buffer by spec
                 Ok(Some((info, len))) => {
-                    let origin = match info {
-                        ProxyInfo::Proxied(h) => h,
-                        ProxyInfo::Local => ProxyHeader { src: client.peer_addr().ok()?, dst: client.local_addr().ok()? },
-                    };
                     buf.advance(len);
                     let rest = (!buf.is_empty()).then_some(buf);
-                    return Some((origin, rest));
+                    return Some((info, rest));
                 }
                 Err(_) => return None,
             }

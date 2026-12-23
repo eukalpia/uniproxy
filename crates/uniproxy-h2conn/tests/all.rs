@@ -10,4 +10,5 @@ mod hpack_table;
 mod proptest_bytes;
 mod requests;
 mod streams;
+mod total_streams;
 mod support;

@@ -17,7 +17,7 @@ fn one(src: &str, expected: &str) {
 }
 
 const ALLOWED_ROUTE_KEYS: &str =
-    "name, path, methods, header, query, to, redirect, balance, hash, health, timeouts, backend_tls, cookie, retries, retry_on, redispatch, persist, use_server, force_persist, ignore_persist, stick, allbackups, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay, headers, response_headers, http_request, http_response, http_after_response";
+    "name, path, methods, header, query, to, redirect, balance, hash, health, timeouts, backend_tls, cookie, retries, retry_on, redispatch, persist, use_server, force_persist, ignore_persist, stick, allbackups, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay, headers, response_headers, http_request, http_response, http_after_response, fastcgi";
 
 #[test]
 fn unknown_route_key_suggests_nearest_name() {
@@ -34,7 +34,7 @@ fn unknown_top_level_key_without_near_match_lists_allowed_keys() {
     let src = "zzz: 1\nsites:\n  a.com:\n    to: a:1\n";
     one(
         src,
-        "config.yaml:1:1: неизвестный ключ \"zzz\" — допустимые ключи: listen, tls, log, limits, sites, tcp, userlists, run, api, stick_tables, http_errors, trusted_proxies, dns",
+        "config.yaml:1:1: неизвестный ключ \"zzz\" — допустимые ключи: listen, tls, log, limits, checks, sites, tcp, userlists, run, api, stick_tables, http_errors, trusted_proxies, dns, fastcgi_apps",
     );
 }
 
@@ -347,7 +347,7 @@ fn health_on_is_not_valid() {
     let src = "sites:\n  example.com:\n    routes:\n      - path: /a\n        to: 10.0.0.1:8080\n        health: on\n";
     one(
         src,
-        "config.yaml:6:17: недопустимое значение \"on\" — допустимо: off или блок с полями path, every, timeout, rise, fall",
+        "config.yaml:6:17: проверки \"on\" нет в разделе checks — допустимо: off, имя из раздела checks или блок",
     );
 }
 
@@ -405,7 +405,7 @@ fn listen_must_be_port_or_ip_not_hostname() {
     let src = "tcp:\n  - listen: db:5432\n    to: 10.0.0.1:5432\n";
     one(
         src,
-        "config.yaml:2:13: адрес listen должен быть :порт или IP:порт",
+        "config.yaml:2:13: адрес listen должен быть :порт, IP:порт или unix:/путь",
     );
 }
 
@@ -701,7 +701,7 @@ fn rule_lists_must_be_lists_of_nonempty_strings() {
 fn trusted_proxies_are_addresses_or_ranges() {
     let src = |list: &str| format!("trusted_proxies: {list}\nsites:\n  a.com:\n    to: 10.0.0.1:80\n");
     let c = from_yaml(&src("[10.0.0.0/8, 192.0.2.7, \"2001:db8::/32\"]"), "c.yaml").unwrap();
-    let trusts = |ip: &str| c.trusted_proxies.iter().any(|n| n.contains(ip.parse().unwrap()));
+    let trusts = |ip: &str| c.trusted_proxies.has_ip(ip.parse().unwrap());
     assert!(trusts("10.255.0.1") && trusts("192.0.2.7") && trusts("2001:db8:1::1") && trusts("::ffff:10.0.0.1"));
     assert!(!trusts("11.0.0.1") && !trusts("192.0.2.8") && !trusts("2001:db9::1"));
     for (bad, why) in [

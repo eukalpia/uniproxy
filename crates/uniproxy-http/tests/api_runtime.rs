@@ -36,7 +36,7 @@ fn start() -> Rig {
     let svc = service(&yaml, HttpOptions::default());
     let front = support::front(&svc, None);
     let admin = admin_of(&svc, Some(TOKEN));
-    Rig { front, admin, backend: b.addr, server: format!("a.test#0/{}", b.addr) }
+    Rig { front, admin, backend: b.addr, server: format!("a.test/{}", b.addr) }
 }
 
 /// A site whose route `ra` takes the state of server `s2` of route `rb`, which has a check.
@@ -68,7 +68,7 @@ fn start_tracking() -> Tracking {
     );
     let svc = service(&yaml, HttpOptions::default());
     let admin = admin_of(&svc, Some(TOKEN));
-    Tracking { admin, tracked: format!("a.test#0/{}", b.addr) }
+    Tracking { admin, tracked: "ra/s1".to_owned() }
 }
 
 fn with_rig<T: Send + 'static>(f: impl FnOnce(Rig) -> T + Send + 'static) -> T {
@@ -141,7 +141,7 @@ fn clear_counters_server_resets_one_server_and_names_it_or_refuses() {
         let denied = api(r.admin, &format!("clear counters server {}", r.server), None);
         let cleared = api(r.admin, &format!("clear counters server {}", r.server), Some(TOKEN));
         let stat_after = api(r.admin, "show stat", None);
-        let unknown = api(r.admin, "clear counters server a.test#0/nobody", Some(TOKEN));
+        let unknown = api(r.admin, "clear counters server a.test/nobody", Some(TOKEN));
         let unknown_backend = api(r.admin, "clear counters server nope/x", Some(TOKEN));
         (stat_before, denied, cleared, stat_after, unknown, unknown_backend)
     });
@@ -217,7 +217,7 @@ fn set_server_health_is_refused_on_a_tracking_server_and_state_is_not() {
         .await;
         assert_eq!(health, "cannot change health on a tracking server.\n");
         assert_eq!(state, "", "HAProxy accepts a state change on a tracking server");
-        assert!(health_ok.lines().any(|l| l.contains(" a.test#0 ")), "{health_ok}");
+        assert!(health_ok.lines().any(|l| l.contains(" ra ")), "{health_ok}");
     });
 }
 
@@ -332,7 +332,7 @@ fn show_servers_conn_keeps_haproxy_columns_and_checks_the_backend() {
     let row = lines.next().unwrap_or_else(|| panic!("no server row: {out}"));
     let cells: Vec<&str> = row.split(' ').collect();
     assert_eq!(cells.len(), 16, "{row}");
-    assert!(cells[0].starts_with("a.test#0/"), "{row}");
+    assert!(cells[0].starts_with("a.test/"), "{row}");
     assert_eq!(cells[4], "-", "{row}");
     assert_eq!(cells[6], "0", "the request is over: nothing is in use: {row}");
     assert_eq!(unknown, "No such backend.\n");

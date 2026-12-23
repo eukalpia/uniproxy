@@ -1167,6 +1167,7 @@ dependencies = [
  "rustls",
  "uniproxy-acl",
  "uniproxy-acme",
+ "uniproxy-addr",
  "uniproxy-admin",
  "uniproxy-config",
  "uniproxy-core",
@@ -1217,10 +1218,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "uniproxy-addr"
+version = "0.0.0"
+
+[[package]]
 name = "uniproxy-admin"
 version = "0.0.0"
 dependencies = [
  "uniproxy-acl",
+ "uniproxy-addr",
  "uniproxy-api",
  "uniproxy-buf",
  "uniproxy-core",
@@ -1284,6 +1290,7 @@ dependencies = [
  "regex",
  "saphyr-parser",
  "serde_json",
+ "uniproxy-addr",
  "uniproxy-syslog",
  "uniproxy-tls",
 ]
@@ -1297,6 +1304,7 @@ dependencies = [
  "proptest",
  "regex",
  "uniproxy-acl",
+ "uniproxy-addr",
  "uniproxy-buf",
  "uniproxy-config",
  "uniproxy-dns",
@@ -1309,6 +1317,13 @@ dependencies = [
 
 [[package]]
 name = "uniproxy-dns"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
+name = "uniproxy-fcgi"
 version = "0.0.0"
 dependencies = [
  "proptest",
@@ -1347,9 +1362,11 @@ dependencies = [
  "memchr",
  "proptest",
  "rcgen",
+ "regex",
  "rustls",
  "uniproxy-acl",
  "uniproxy-acme",
+ "uniproxy-addr",
  "uniproxy-admin",
  "uniproxy-auth",
  "uniproxy-buf",
@@ -1357,6 +1374,7 @@ dependencies = [
  "uniproxy-compress",
  "uniproxy-config",
  "uniproxy-core",
+ "uniproxy-fcgi",
  "uniproxy-h1",
  "uniproxy-h2",
  "uniproxy-h2conn",
@@ -1367,6 +1385,7 @@ dependencies = [
  "uniproxy-rules",
  "uniproxy-stats",
  "uniproxy-stick",
+ "uniproxy-time",
  "uniproxy-tls",
 ]
 
@@ -1387,6 +1406,7 @@ name = "uniproxy-io"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "uniproxy-addr",
  "uniproxy-buf",
 ]
 
@@ -1396,6 +1416,7 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "serde_json",
+ "uniproxy-addr",
  "uniproxy-syslog",
  "uniproxy-time",
 ]
@@ -1420,6 +1441,7 @@ name = "uniproxy-rt"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "uniproxy-addr",
  "uniproxy-buf",
  "uniproxy-io",
 ]
@@ -1431,6 +1453,7 @@ dependencies = [
  "proptest",
  "regex",
  "uniproxy-acl",
+ "uniproxy-addr",
  "uniproxy-syslog",
  "uniproxy-time",
 ]

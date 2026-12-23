@@ -7,13 +7,14 @@ use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
 use uniproxy_core::pipe::pipe;
-use uniproxy_h1::{BodyKind, Header, Limits, Status, expects_continue, parse_request, request_body};
+use uniproxy_h1::{BodyKind, Limits, Status, expects_continue, parse_request, request_body};
 use uniproxy_rt::{self as rt, AsyncStream};
 
 use crate::access_log::{self, LogLine, Reached};
 use crate::client_conn::ClientConn;
 use crate::decide::{self, Broken, Follows, Memo, Plan, Waiting};
 use crate::exchange::{self, Body, Exchange, Gone, Head, Inlined, Intake, Outlet};
+use crate::fields::Room;
 use crate::io::{self, BodyError, BodyLimits, HeadError, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head_from, send, send_bytes};
 use crate::reply::{self, Halt, OwnReply};
 use crate::server_conn::ServerConn;
@@ -34,8 +35,11 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
     let mut last_server: Option<usize> = None;
     // When the last request was over.
     let mut last: Option<Instant> = None;
+    // Its requests, counted.
+    let mut stream = 0u32;
     loop {
         let first = last.is_none();
+        stream = stream.wrapping_add(1);
         // Between requests an empty connection keeps only a small buffer.
         if buf.as_ref().is_some_and(|b| b.is_empty() && b.capacity() > 2 * 1024) {
             buf = Some(rt::small_buf_pool().get());
@@ -43,7 +47,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
         let limit = if first { opts.head_timeout } else { opts.keepalive_timeout };
         let began = Cell::new(None);
         let read = read_head_from(&client, &mut buf, opts.max_head, limit, &began).await;
-        let mut came = Arrival::new(w, &conn, last, began.get().unwrap_or_else(rt::now), None);
+        let mut came = Arrival::new(w, &conn, stream, last, began.get().unwrap_or_else(rt::now), None);
         let head_len = match read {
             Ok(n) => n,
             Err(HeadError::Closed | HeadError::Io(_)) => return,
@@ -70,7 +74,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
         };
         came.read = Some(rt::now());
         // h2c with prior knowledge: the HTTP/2 preface instead of a request line.
-        if first && crate::h2::is_preface(buf.as_ref().expect("buffer").as_slice()) {
+        if first && w.svc.opts.h2_enabled && crate::h2::is_preface(buf.as_ref().expect("buffer").as_slice()) {
             drop(counted);
             let conn = ClientConn { h2: true, ..Rc::unwrap_or_clone(conn) };
             crate::h2::serve_h2(client, buf.take().expect("buffer"), conn, w.clone()).await;
@@ -104,11 +108,12 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
                 last_server = ex.server_index.or(last_server);
                 keep
             }
-            Err(OwnReply { bytes, close, delay }) => {
+            Err(OwnReply { bytes, close, delay, cached }) => {
                 if let Some(d) = delay {
                     rt::sleep(d).await;
                 }
                 ex.answered(&bytes);
+                ex.cached = cached;
                 // The body nobody asked for must not be taken for the next request.
                 out.answer(bytes, head_only).await.is_ok() && !close && skip_body(&client, &mut buf, memo.follows, w).await
             }
@@ -157,8 +162,8 @@ impl<C: AsyncStream> Waiting for Asked<'_, C> {
 
     async fn body(&mut self, enough: usize, time: Duration) -> Result<Vec<u8>, Broken> {
         let limits = &self.w.svc.limits;
-        let mut fields = [Header::default(); 101];
-        let Ok(Status::Complete { value: req, .. }) = parse_request(self.head(), limits, &mut fields) else { return Err(Broken::Refused(400)) };
+        let mut fields = Room::within(limits);
+        let Ok(Status::Complete { value: req, .. }) = parse_request(self.head(), limits, fields.get()) else { return Err(Broken::Refused(400)) };
         let body = request_body(&req).map_err(|e| Broken::Refused(e.status_code()))?;
         // A client that waits for a 100 would wait for us, and we for it.
         if expects_continue(req.headers) && self.buf.as_ref().is_some_and(|b| b.len() == self.head_len) {
@@ -187,8 +192,8 @@ async fn skip_body<C: AsyncStream>(client: &C, buf: &mut Option<Buf>, follows: O
 /// Parses one request head and decides it. Synchronous: everything borrowed from the buffer
 /// is owned by the result before anything waits.
 fn decide_head(w: &Worker, conn: &Rc<ClientConn>, head: &[u8], memo: &mut Memo) -> Result<Plan, Halt> {
-    let mut fields = [Header::default(); 101];
-    let req = match parse_request(head, &w.svc.limits, &mut fields) {
+    let mut fields = Room::within(&w.svc.limits);
+    let req = match parse_request(head, &w.svc.limits, fields.get()) {
         Ok(Status::Complete { value, .. }) => value,
         Ok(Status::Partial) => return Err(decide::error(w, 400)),
         Err(e) => return Err(decide::error(w, e.status_code())),

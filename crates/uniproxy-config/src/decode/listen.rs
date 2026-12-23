@@ -11,31 +11,6 @@ use super::util::{fields, get, typed};
 
 const LISTEN_KEYS: &[&str] = &["http", "https", "admin"];
 
-fn is_wildcard(addr: &Address) -> bool {
-    match addr {
-        Address::Any { .. } => true,
-        Address::Ip(sa) => sa.ip().is_unspecified(),
-        _ => false,
-    }
-}
-
-fn port_of(addr: &Address) -> Option<u16> {
-    match addr {
-        Address::Any { port } | Address::Name { port, .. } => Some(*port),
-        Address::Ip(sa) => Some(sa.port()),
-        Address::Unix(_) => None,
-    }
-}
-
-/// Два listener-а конфликтуют, если порты совпадают, а адреса пересекаются:
-/// один из них — подстановочный или адреса равны.
-fn listeners_conflict(a: &Address, b: &Address) -> bool {
-    match (port_of(a), port_of(b)) {
-        (Some(pa), Some(pb)) if pa == pb => is_wildcard(a) || is_wildcard(b) || a == b,
-        _ => false,
-    }
-}
-
 /// Слушатель для проверки конфликтов портов.
 #[derive(Clone)]
 pub(super) struct Listener {
@@ -114,12 +89,12 @@ pub(super) fn check_listener_conflicts(listeners: &[(Listener, Pos)], d: &mut Di
         for j in 0..i {
             let (earlier, _) = &listeners[j];
             let (later, fallback) = &listeners[i];
-            if listeners_conflict(&earlier.addr, &later.addr) {
-                let port = port_of(&later.addr).unwrap_or(0);
+            if earlier.addr.overlaps(&later.addr) {
+                let what = later.addr.port().map_or_else(|| format!("сокет {}", later.addr), |p| format!("порт {p}"));
                 let pos = later.pos.unwrap_or(*fallback);
                 d.err(
                     pos,
-                    format!("порт {port} уже занят"),
+                    format!("{what} уже занят"),
                     Some(earlier.origin()),
                 );
                 break;
@@ -187,7 +162,7 @@ pub(super) fn match_sites(d: &mut Diags, listen: &ListenBlock, sites_entry: Opti
 pub(super) fn decode_listen_addr(d: &mut Diags, node: &Node) -> Option<Address> {
     let addr = typed(d, node, value::parse_address)?;
     if let Address::Name { .. } = addr {
-        d.err(node.pos, "адрес listen должен быть :порт или IP:порт", None);
+        d.err(node.pos, "адрес listen должен быть :порт, IP:порт или unix:/путь", None);
         return None;
     }
     Some(addr)

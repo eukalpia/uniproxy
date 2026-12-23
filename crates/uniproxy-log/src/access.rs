@@ -1,7 +1,8 @@
 //! Access-log record and its two layouts.
 
-use std::net::SocketAddr;
 use std::time::{Duration, SystemTime};
+
+use uniproxy_addr::Addr;
 
 use crate::line::LineBuf;
 
@@ -10,14 +11,14 @@ use crate::line::LineBuf;
 pub struct AccessRecord<'a> {
     /// When it ended.
     pub ts: SystemTime,
-    /// Client peer address.
-    pub client: SocketAddr,
+    /// Client peer address; that of the listener if it is a unix socket.
+    pub client: Addr,
     /// Name of the listener that accepted the request.
     pub frontend: &'a str,
     /// Name of the backend that handled the request, or `-`.
     pub backend: &'a str,
     /// Upstream server address, if one was selected.
-    pub server: Option<SocketAddr>,
+    pub server: Option<Addr>,
     /// `None`: a connection of a TCP listener.
     pub request: Option<Request<'a>>,
     /// Bytes received from the client.
@@ -54,7 +55,7 @@ pub struct Request<'a> {
 /// ```
 ///
 /// - `ts`: RFC 3339, UTC, milliseconds, always `Z`.
-/// - `client`, `server`: `ip:port`, IPv6 as `[ip]:port`. `server` is `-` when no upstream was chosen.
+/// - `client`, `server`: `ip:port`, IPv6 as `[ip]:port`, or `unix:/path`. `server` is `-` when no upstream was chosen.
 /// - `frontend`, `backend`, `termination`, `method`, `path`: escaped with
 ///   [`LineBuf::push_escaped`], so they never contain spaces or control characters.
 /// - `ms`: duration in milliseconds with microsecond precision.

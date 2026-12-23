@@ -2,17 +2,17 @@
 //! `retry-on`).
 
 use uniproxy_buf::Buf;
-use uniproxy_h1::{Header, Status, parse_response};
+use uniproxy_h1::{Status, parse_response};
 use uniproxy_rt as rt;
 
 use super::acquire::{Acquired, Choice, Kept, Tries};
 use super::respond::{Answered, Asked, respond};
 use super::{Exchange, Fail, From, Outlet, Request};
 use crate::decide::Plan;
-use crate::h2::is_refusal;
+use crate::fields::Room;
 use crate::io::{BodyError, HeadError, read_head, send};
 use crate::reply::{Pages, status_of};
-use crate::server_conn::ServerConn;
+use crate::server_conn::is_refusal;
 use crate::service::{ProxyRoute, Worker};
 
 /// Why one attempt gave no response.
@@ -50,7 +50,9 @@ pub(super) async fn run<O: Outlet>(
 ) -> Result<bool, Fail> {
     let (conn, GotHead { buf, len }) = ask(out, request, plan, route, from, pages.w, ex).await?;
     let answered = Answered { conn: &conn, buf, head_len: len, asked: Asked::Whole, idle: plan.times.idle.into() };
-    let passed = respond(out, plan, route, answered, pages, ex).await?;
+    let passed = respond(out, plan, route, answered, pages, ex).await;
+    ex.moved(&conn.server);
+    let passed = passed?;
     if passed.server_clean {
         conn.keep(route, pages.w);
     }
@@ -80,7 +82,9 @@ async fn ask<O: Outlet>(
     let mut refusals = 0;
     loop {
         let conn = choice.connection(&mut tries, kept, ex).await?;
-        let miss = match attempt(out, request, &conn, plan, w).await {
+        let got = attempt(out, request, &conn, plan, w).await;
+        ex.moved(&conn.server);
+        let miss = match got {
             Ok(got) => {
                 let bytes = &got.buf.as_ref().expect("buffer").as_slice()[..got.len];
                 let again = answers && tries.left() && (retry_on.statuses.contains(&status_of(bytes)) || (retry_on.junk_response && !parses(bytes, w)));
@@ -118,7 +122,7 @@ async fn ask<O: Outlet>(
 /// Whether a response head parses (`retry-on junk-response`).
 fn parses(head: &[u8], w: &Worker) -> bool {
     let limits = uniproxy_h1::Limits { max_head_bytes: w.svc.opts.max_response_head, ..w.svc.limits };
-    matches!(parse_response(head, &limits, &mut [Header::default(); 101]), Ok(Status::Complete { .. }))
+    matches!(parse_response(head, &limits, Room::within(&limits).get()), Ok(Status::Complete { .. }))
 }
 
 /// Sends the request and waits for the response head.
@@ -129,7 +133,7 @@ async fn attempt<O: Outlet>(out: &mut O, request: &Request, conn: &Acquired, pla
         Err(BodyError::SinkTimeout) => return Err(Miss::Timeout),
         // An HTTP/2 server can end a request that it has not read to its end, with an answer or
         // without: reading tells.
-        Err(BodyError::Sink) if matches!(conn.server, ServerConn::Http2(_)) => {}
+        Err(BodyError::Sink) if conn.server.is_http2() => {}
         Err(_) => return Err(Miss::NotSent),
     }
     let mut buf = Some(rt::buf_pool().get());

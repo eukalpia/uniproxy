@@ -69,7 +69,7 @@ fn resolver(d: &mut Diags, entries: &[Entry], base: &Resolver) -> Option<Resolve
         None => Some(base.prefer),
     };
     let networks = match get(entries, "networks") {
-        Some(e) => super::global::decode_trusted_proxies(d, &e.value),
+        Some(e) => super::global::decode_networks(d, &e.value),
         None => Some(base.networks.clone()),
     };
     let hold = match get(entries, "hold") {

@@ -39,7 +39,7 @@ fn handshake_ok(port: u16, name: &str) -> bool {
     let cfg = uniproxy_tls::client_config(uniproxy_tls::RootsChoice::DangerousInsecureSkipVerifyForTestBackends, &[]).unwrap();
     let name = name.to_string();
     uniproxy_rt::block_on(async move {
-        let Ok(tcp) = uniproxy_rt::TcpStream::connect(format!("127.0.0.1:{port}").parse().unwrap()).await else { return false };
+        let Ok(tcp) = uniproxy_rt::TcpStream::connect(std::net::SocketAddr::from(([127, 0, 0, 1], port))).await else { return false };
         let sni = ServerName::try_from(name).unwrap();
         uniproxy_rt::timeout(Duration::from_secs(3), uniproxy_tls::TlsClientStream::connect(tcp, sni, Arc::clone(&cfg)))
             .await

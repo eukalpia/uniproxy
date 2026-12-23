@@ -173,7 +173,7 @@ impl Names {
 
     /// The servers of `target`, with the addresses that are known by now.
     pub fn servers(&self, target: &Target) -> Vec<Addrs> {
-        let list_of = |name: String| Addrs { list: self.table.addresses(&name), name };
+        let list_of = |name: String| Addrs { list: self.table.addresses(&name), name, unix: None };
         target.servers().into_iter().map(list_of).collect()
     }
 

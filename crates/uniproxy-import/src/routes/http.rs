@@ -380,6 +380,7 @@ fn proxy_route(
     proxy.health = health;
     proxy.timeouts = timeouts;
     proxy.backend_tls = backend_tls_of(&all, cx)?;
+    proxy.fastcgi = crate::fcgi::use_of(back, &all, &proxy.health, cx.diags)?;
     Some(Parts {
         proxy,
         headers,

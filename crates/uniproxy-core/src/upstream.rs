@@ -2,11 +2,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::io;
-use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_config::model::BackendTls;
 use uniproxy_rt::StreamOpts;
@@ -34,7 +34,7 @@ impl std::fmt::Debug for ServerTls {
 /// A connection to a server.
 pub struct Upstream {
     /// The address it was made to. The server's own may have changed since.
-    pub addr: SocketAddr,
+    pub addr: Addr,
     /// The PROXY header sent first on it, if the server takes one.
     pub announced: Option<Announce>,
     /// Requests it has carried that ended cleanly (see [`Upstream::count_ended_request`]).
@@ -94,7 +94,7 @@ impl Drop for Link {
 }
 
 impl Upstream {
-    fn new(addr: SocketAddr, announced: Option<Announce>, transport: Transport) -> Upstream {
+    fn new(addr: Addr, announced: Option<Announce>, transport: Transport) -> Upstream {
         let link = Rc::new(Link { transport, servers: RefCell::default(), fate: Fate::default() });
         Upstream { addr, announced, requests: Cell::new(0), link }
     }
@@ -194,7 +194,7 @@ pub async fn connect_with(
         return Err(io::Error::new(io::ErrorKind::NotFound, "its name has no address"));
     }
     let (first, cuts) = (server.addr(), server.cuts());
-    let addrs: Vec<SocketAddr> = std::iter::once(first).chain(server.others(first)).collect();
+    let addrs: Vec<Addr> = std::iter::once(first).chain(server.others(first)).collect();
     let up = connect_first(&addrs, tls, Announce::of(server.send_proxy(), client), limit, opts).await?;
     up.serve(server);
     cut::remember(&up.link);
@@ -209,7 +209,7 @@ pub async fn connect_with(
 /// Connects to the first of `addrs` that answers: each in turn, with an equal share of `limit`
 /// for the ones that are left. `announced` is the PROXY header sent first, if any.
 pub async fn connect_first(
-    addrs: &[SocketAddr],
+    addrs: &[Addr],
     tls: Option<&ServerTls>,
     announced: Option<Announce>,
     limit: Duration,
@@ -239,9 +239,9 @@ fn late(limit: Duration) -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, format!("no answer within {limit:.1?}"))
 }
 
-/// One address: TCP, the PROXY header if any, then TLS. The header is the first thing on the
+/// One address: the connection, the PROXY header if any, then TLS. The header is the first thing on the
 /// wire, before the handshake.
-async fn connect_to(addr: SocketAddr, tls: Option<&ServerTls>, announced: Option<Announce>, opts: &StreamOpts) -> io::Result<Transport> {
+async fn connect_to(addr: Addr, tls: Option<&ServerTls>, announced: Option<Announce>, opts: &StreamOpts) -> io::Result<Transport> {
     let tcp = TcpStream::connect_with(addr, opts).await?;
     if let Some(a) = announced {
         let mut head = Vec::new();

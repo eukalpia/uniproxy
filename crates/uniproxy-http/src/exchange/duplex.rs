@@ -20,10 +20,9 @@ use super::attempt::pass_interim;
 use super::respond::{Answered, Asked, respond};
 use super::{Exchange, Fail, From, Intake, Outlet, Request};
 use crate::decide::Plan;
-use crate::h2::is_refusal;
 use crate::io::{self, BodyError, BodyLimits, HeadError, Idle, send};
 use crate::reply::Pages;
-use crate::server_conn::ServerConn;
+use crate::server_conn::{ServerConn, is_refusal};
 use crate::service::ProxyRoute;
 
 /// How long to look for the answer of a server that stopped taking the request body.
@@ -74,7 +73,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
     let limits = BodyLimits { framing: &w.svc.limits, max: w.svc.opts.max_body, idle, trailers: conn.server.takes_trailers() };
     let waits_for_100 = plan.expect_continue && request.sent == 0;
 
-    let (passed, sent) = {
+    let ended = {
         let mut upload = pin!(inn.send_body(&conn.server, request.body, request.sent, &limits, arrived));
         let mut download = pin!(async {
             let mut buf = Some(rt::buf_pool().get());
@@ -111,17 +110,19 @@ pub(super) async fn run<I: Intake, O: Outlet>(
         })
         .await;
         let passed = match (passed, &sent) {
-            (Err(Fail::Answer(..)), Some(Err(BodyError::SinkTimeout))) if !between.answered.get() => return Err(Fail::Answer(504, "sD")),
-            (Err(Fail::Answer(..)), Some(Err(BodyError::Sink))) if !between.answered.get() => return Err(Fail::Answer(502, "SD")),
-            (passed, _) => passed?,
+            (Err(Fail::Answer(..)), Some(Err(BodyError::SinkTimeout))) if !between.answered.get() => Err(Fail::Answer(504, "sD")),
+            (Err(Fail::Answer(..)), Some(Err(BodyError::Sink))) if !between.answered.get() => Err(Fail::Answer(502, "SD")),
+            (passed, _) => passed,
         };
         // A complete answer does not end an upload that the server goes on reading (HAProxy
         // lets it pass, too): it may be doing something with it.
-        if sent.is_none() && !passed.cut_request {
+        if sent.is_none() && passed.as_ref().is_ok_and(|p| !p.cut_request) {
             sent = Some(upload.await);
         }
-        (passed, sent)
+        passed.map(|p| (p, sent))
     };
+    ex.moved(&conn.server);
+    let (passed, sent) = ended?;
     ex.request_read = matches!(sent, Some(Ok(())));
     if ex.request_read && passed.server_clean {
         conn.keep(route, w);

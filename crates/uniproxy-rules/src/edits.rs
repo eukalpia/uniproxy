@@ -9,11 +9,15 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use uniproxy_acl::ctx::Ctx;
+use uniproxy_acl::fact::{Fact, Of, Stage};
 use uniproxy_acl::sample::Sample;
 use uniproxy_syslog::Level;
+
+use crate::rule::Pos;
 
 mod timing;
 
@@ -124,6 +128,8 @@ pub struct Edits {
     l7_retry_off: bool,
     /// The wait that stopped the evaluation, if one did.
     suspend: Option<Suspend>,
+    /// The last rule that ended a list (`last_rule_line`).
+    last_rule: Option<Arc<Pos>>,
 }
 
 impl fmt::Debug for Edits {
@@ -297,6 +303,32 @@ impl Edits {
         &self.captures
     }
 
+    /// A rule ended its list.
+    pub(crate) fn ended_by(&mut self, rule: &Arc<Pos>) {
+        self.last_rule = Some(Arc::clone(rule));
+    }
+
+    /// The last rule that ended a list: `allow`, `deny`, `redirect` and the like.
+    pub fn last_rule(&self) -> Option<&Arc<Pos>> {
+        self.last_rule.as_ref()
+    }
+
+    /// The limits that the rules have changed, and the last rule of an earlier list.
+    fn fact(&self, which: Fact) -> Option<Sample<'static>> {
+        let kind = match which {
+            Fact::LastRuleFile => return Some(Sample::Str(self.last_rule()?.file.clone().into_bytes().into())),
+            Fact::LastRuleLine => return Some(Sample::Int(i64::from(self.last_rule()?.line))),
+            Fact::MaxRetries(Of::Request) => return self.retries.map(|n| Sample::Int(i64::from(n))),
+            Fact::Timeout(Stage::Connect, Of::Request) => TimeoutKind::Connect,
+            Fact::Timeout(Stage::Queue, Of::Request) => TimeoutKind::Queue,
+            Fact::Timeout(Stage::Server, Of::Request) => TimeoutKind::Server,
+            Fact::Timeout(Stage::Tarpit, Of::Request) => TimeoutKind::Tarpit,
+            Fact::Timeout(Stage::Tunnel, Of::Request) => TimeoutKind::Tunnel,
+            _ => return None,
+        };
+        self.timeout(kind).map(|t| Sample::Int(i64::try_from(t.as_millis()).unwrap_or(i64::MAX)))
+    }
+
     /// The value of declared slot `id` set in this direction, if a rule set it.
     fn slot(&self, response: bool, id: usize) -> Option<&[u8]> {
         self.captures.iter().find(|s| s.0 == response && s.1 == id).map(|s| s.2.as_slice())
@@ -358,6 +390,9 @@ impl Ctx for EditedCtx<'_> {
     }
     fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
         self.base.counter(name, arg)
+    }
+    fn fact(&self, which: Fact) -> Option<Sample<'_>> {
+        self.edits.fact(which).or_else(|| self.base.fact(which))
     }
     fn ssl_fc(&self) -> bool {
         self.base.ssl_fc()

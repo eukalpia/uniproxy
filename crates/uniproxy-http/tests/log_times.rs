@@ -2,43 +2,18 @@
 //! stages of a request: the queues, the server, the connection to it.
 
 use std::io::Write;
-use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::sleep;
 use std::time::Duration;
 
 use crate::support;
 
 use support::*;
-use uniproxy_http::HttpOptions;
-use uniproxy_rt as rt;
 
 const TIMES: &str = "%Th %Ti %TR %Tw %Tc %Tr %Td %Tq %Ta %Tt %Tu";
 const GET: &[u8] = b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n";
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
-}
-
-/// The `n` log lines of `format` that `talk` leaves behind at a proxy with `rest` in its
-/// configuration, sorted by the words that `format` begins with.
-fn lines(format: &str, rest: &str, n: usize, talk: impl FnOnce(SocketAddr) + Send + 'static) -> Vec<String> {
-    static FILES: AtomicU32 = AtomicU32::new(0);
-    let name = format!("log-times-{}-{}.log", std::process::id(), FILES.fetch_add(1, Ordering::Relaxed));
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let logger = uniproxy_log::Logger::start(uniproxy_log::Sink::File(path.clone()), uniproxy_log::LogOptions::default());
-    let yaml = format!("log:\n  format: \"{format}\"\nsites:\n  a.test:\n{rest}");
-    let (handle, written) = (logger.handle(), path.clone());
-    rt::block_on(async move {
-        let p = front(&service(&yaml, HttpOptions::default()), Some(handle));
-        client(move || talk(p)).await;
-        logged(&written, n).await;
-    });
-    let text = std::fs::read_to_string(&path).unwrap();
-    let _ = std::fs::remove_file(&path);
-    let lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    assert_eq!(lines.len(), n, "{text}");
-    lines
 }
 
 /// The numbers of a line of [`TIMES`], after checking that the parts make up the sums.
@@ -55,7 +30,7 @@ fn times(line: &str) -> [i64; 7] {
 #[test]
 fn every_stage_of_a_request_has_its_time() {
     let (server, _) = counting_backend(ms(90));
-    let seen = lines(TIMES, &format!("    to: [\"{server}\"]\n"), 2, |p| {
+    let seen = log_lines(TIMES, &format!("    to: [\"{server}\"]\n"), 2, |p| {
         let (mut c, mut rest) = (connect(p), Vec::new());
         sleep(ms(60));
         c.write_all(GET).unwrap();
@@ -76,7 +51,7 @@ fn every_stage_of_a_request_has_its_time() {
 #[test]
 fn the_idle_time_of_an_http2_request_is_that_since_the_last_one() {
     let (server, _) = counting_backend(ms(1));
-    let seen = lines(TIMES, &format!("    to: [\"{server}\"]\n"), 2, |p| {
+    let seen = log_lines(TIMES, &format!("    to: [\"{server}\"]\n"), 2, |p| {
         let mut c = h2c::Client::connect(p);
         for _ in 0..2 {
             let id = c.send("GET", "a.test", "/", &[], None);
@@ -91,7 +66,7 @@ fn the_idle_time_of_an_http2_request_is_that_since_the_last_one() {
 fn a_request_that_waits_in_the_queue_says_how_long_and_behind_how_many() {
     let (server, _) = counting_backend(ms(120));
     let site = format!("    to: {{ addr: \"{server}\", max_connections: 1 }}\n    timeouts: {{ queue: 5s }}\n    health: off\n");
-    let seen = lines("%HP %Tw %bq %sc %bc", &site, 3, |p| {
+    let seen = log_lines("%HP %Tw %bq %sc %bc", &site, 3, |p| {
         let clients: Vec<_> = ["/a", "/b", "/c"]
             .map(|path| {
                 let one = std::thread::spawn(move || one(p, format!("GET {path} HTTP/1.1\r\nHost: a.test\r\n\r\n").as_bytes()).unwrap().status);
@@ -114,7 +89,7 @@ fn a_stage_that_was_not_reached_prints_minus_one() {
     // Nobody listens there: the server is named, and there was no connection.
     let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let site = format!("    to: {{ addr: \"{nobody}\" }}\n    health: off\n    http_request:\n      - \"deny if {{ path /no }}\"\n");
-    let seen = lines("%ST %ts %s %Tw %Tc %Tr %Td", &site, 2, |p| {
+    let seen = log_lines("%ST %ts %s %Tw %Tc %Tr %Td", &site, 2, |p| {
         assert_eq!(one(p, b"GET /no HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap().status, 403);
         assert_eq!(one(p, GET).unwrap().status, 503);
     });
@@ -126,7 +101,7 @@ fn a_stage_that_was_not_reached_prints_minus_one() {
 #[test]
 fn a_head_that_never_ends_is_a_bad_request() {
     let site = "    to: [\"127.0.0.1:9\"]\n    health: off\n";
-    let seen = lines("%ST %ts %U %TR %{+Q}r", site, 2, |p| {
+    let seen = log_lines("%ST %ts %U %TR %{+Q}r", site, 2, |p| {
         connect(p).write_all(&GET[..20]).unwrap();
         sleep(ms(50));
         // One that sends nothing leaves no line.
@@ -143,7 +118,7 @@ fn a_head_that_never_ends_is_a_bad_request() {
 fn every_request_has_a_number_of_its_own() {
     let (server, _) = counting_backend(ms(1));
     let site = format!("    to: [\"{server}\"]\n    unique_id: {{ format: \"%rt:%pid\", header: x-id }}\n");
-    let seen = lines("%rt %pid %ID %[txn.id32]", &site, 2, |p| {
+    let seen = log_lines("%rt %pid %ID %[txn.id32]", &site, 2, |p| {
         let (mut c, mut rest) = (connect(p), Vec::new());
         for _ in 0..2 {
             c.write_all(GET).unwrap();
@@ -175,7 +150,7 @@ fn what_the_rules_capture_is_there_until_the_log_line() {
         ),
         server
     );
-    let seen = lines("%HU %ST %hr %hs %[capture.req.hdr(2)] %ID", &site, 2, |p| {
+    let seen = log_lines("%HU %ST %hr %hs %[capture.req.hdr(2)] %ID", &site, 2, |p| {
         let answer = one(p, b"PUT /longer HTTP/1.1\r\nHost: a.test\r\ncontent-length: 0\r\n\r\n").unwrap();
         assert_eq!(answer.header("x-seen").as_deref(), Some("PUT,/long,/long"));
         assert_eq!(one(p, b"GET /denied HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap().status, 403);
@@ -189,7 +164,7 @@ fn what_the_rules_capture_is_there_until_the_log_line() {
 #[test]
 fn a_line_knows_the_connection_to_the_server() {
     let (server, _) = counting_backend(ms(1));
-    let seen = lines("%s %bi %bp %[bc_src]:%[bc_src_port] %[bc_reused] %[srv_id] %[be_conn]", &format!("    to: [\"{server}\"]\n"), 2, |p| {
+    let seen = log_lines("%s %bi %bp %[bc_src]:%[bc_src_port] %[bc_reused] %[srv_id] %[be_conn]", &format!("    to: [\"{server}\"]\n"), 2, |p| {
         let (mut c, mut rest) = (connect(p), Vec::new());
         for _ in 0..2 {
             c.write_all(GET).unwrap();
@@ -208,7 +183,7 @@ fn the_rules_see_the_times_so_far() {
     let site = format!(
         "    to: [\"{server}\"]\n    http_request:\n      - \"set-var(txn.idle) req.timer.idle\"\n    http_response:\n      - \"set-header X-Times '%[var(txn.idle)] %[req.timer.queue] %[res.timer.hdr] %[txn.timer.total]'\"\n"
     );
-    lines("%ST", &site, 1, |p| {
+    log_lines("%ST", &site, 1, |p| {
         let mut c = connect(p);
         sleep(ms(50));
         c.write_all(GET).unwrap();

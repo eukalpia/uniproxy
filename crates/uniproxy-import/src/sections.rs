@@ -4,6 +4,7 @@
 //! секции пропускается целиком: разбирать его нет смысла, и каждая строка дала бы шум.
 
 use crate::diag::Diags;
+use crate::env::{self, Env};
 use crate::lexer::{self, LexError, Word};
 use std::collections::HashSet;
 
@@ -24,6 +25,8 @@ pub enum Kind {
     Acme,
     /// `healthcheck NAME`: a named check for `server ... healthcheck NAME`.
     Healthcheck,
+    /// `fcgi-app NAME`: a FastCGI application for `use-fcgi-app NAME`.
+    FcgiApp,
 }
 
 /// Строка директивы: слова и номер строки в файле.
@@ -62,7 +65,6 @@ const UNSUPPORTED_SECTIONS: &[&str] = &[
     "mailers",
     "ring",
     "log-forward",
-    "fcgi-app",
     "traces",
     "log-profile",
 ];
@@ -71,25 +73,31 @@ pub fn parse(src: &str, diags: &mut Diags) -> Vec<Section> {
     let mut sections: Vec<Section> = Vec::new();
     let mut names: HashSet<String> = HashSet::new();
     let mut skipping = false;
+    // HAProxy expands `${VAR}` while it reads the file, so global `setenv` and friends apply to
+    // the lines after them.
+    let mut environment = Env::from_process();
 
     for (idx, raw) in src.lines().enumerate() {
         let line = idx + 1;
-        let words = match lexer::split(raw) {
-            Ok(words) => words,
+        let split = match lexer::split(raw, &environment) {
+            Ok(split) => split,
             Err(LexError(msg)) => {
                 diags.error(line, msg);
                 continue;
             }
         };
+        for name in &split.undefined {
+            diags.warn(line, format!("переменная окружения \"{name}\" не задана: подставлена пустая строка"));
+        }
+        let words = split.words;
         let Some(first) = words.first() else {
             continue;
         };
         let kw = first.text.as_str();
-        if let Some(env) = words.iter().find(|w| w.env) {
-            diags.warn(
-                line,
-                format!("переменная окружения в «{}» не подставлена: значение записано как есть, проверьте его", env.text),
-            );
+        let in_global = sections.last().is_some_and(|s| s.kind == Kind::Global);
+        if in_global && is_env_directive(kw) {
+            apply_env_directive(kw, &words, &mut environment, line, diags);
+            continue;
         }
 
         if kw.starts_with('.') {
@@ -115,6 +123,7 @@ pub fn parse(src: &str, diags: &mut Diags) -> Vec<Section> {
             "crt-store" => Some(Kind::CrtStore),
             "acme" => Some(Kind::Acme),
             "healthcheck" => Some(Kind::Healthcheck),
+            "fcgi-app" => Some(Kind::FcgiApp),
             _ => None,
         };
 
@@ -123,7 +132,7 @@ pub fn parse(src: &str, diags: &mut Diags) -> Vec<Section> {
             let (name, from) = header_args(kind, &words[1..], line, diags);
             // A store, an ACME section and a healthcheck have names of their own.
             let key = match kind {
-                Kind::CrtStore | Kind::Acme | Kind::Healthcheck => name.as_ref().map(|n| format!("{}:{n}", kind_word(kind))),
+                Kind::CrtStore | Kind::Acme | Kind::Healthcheck | Kind::FcgiApp => name.as_ref().map(|n| format!("{}:{n}", kind_word(kind))),
                 _ => name.clone(),
             };
             if let Some(n) = &key
@@ -163,12 +172,51 @@ pub fn parse(src: &str, diags: &mut Diags) -> Vec<Section> {
             Some(section) => section.body.push(Directive {
                 line,
                 words,
-                src: raw.to_string(),
+                src: split.src,
             }),
             None => diags.error(line, format!("директива \"{kw}\" вне секции")),
         }
     }
     sections
+}
+
+fn is_env_directive(kw: &str) -> bool {
+    matches!(kw, "setenv" | "presetenv" | "unsetenv" | "resetenv")
+}
+
+/// `setenv NAME VALUE`, `presetenv NAME VALUE`, `unsetenv [NAME ...]`, `resetenv [NAME ...]`.
+fn apply_env_directive(kw: &str, words: &[Word], environment: &mut Env, line: usize, diags: &mut Diags) {
+    let args = &words[1..];
+    match kw {
+        "setenv" | "presetenv" => {
+            let [name, value] = args else {
+                diags.error(line, format!("{kw}: нужны имя и значение"));
+                return;
+            };
+            if !env::valid_name(&name.text) {
+                diags.error(line, format!("{kw}: неверное имя переменной \"{}\"", name.text));
+                return;
+            }
+            if kw == "setenv" {
+                environment.set(&name.text, &value.text);
+            } else {
+                environment.preset(&name.text, &value.text);
+            }
+        }
+        "unsetenv" | "resetenv" => {
+            let names: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
+            if let Some(bad) = names.iter().find(|n| !env::valid_name(n)) {
+                diags.error(line, format!("{kw}: неверное имя переменной \"{bad}\""));
+                return;
+            }
+            if kw == "unsetenv" {
+                names.iter().for_each(|n| environment.unset(n));
+            } else {
+                environment.reset(&names);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Аргументы заголовка: `NAME [from DEFAULTS]` для proxy, `[NAME] [from DEFAULTS]` для defaults.
@@ -227,6 +275,7 @@ fn kind_word(kind: Kind) -> &'static str {
         Kind::CrtStore => "crt-store",
         Kind::Acme => "acme",
         Kind::Healthcheck => "healthcheck",
+        Kind::FcgiApp => "fcgi-app",
         _ => "",
     }
 }

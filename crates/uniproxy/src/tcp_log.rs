@@ -1,7 +1,7 @@
 //! The access log of the TCP listeners: a line for each connection, when it is over.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -10,9 +10,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uniproxy_acl::cond::AclSet;
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::{Ctx, Timers};
+use uniproxy_acl::fact::Fact;
+use uniproxy_acl::sample::Sample;
+use uniproxy_addr::Addr;
 use uniproxy_config::model::{LogFormat, TcpLogging};
 use uniproxy_core::gate::Gate;
 use uniproxy_core::lb::{Pool, Server};
+use uniproxy_core::meter::Meter;
+use uniproxy_core::tcp_rules::Place;
 use uniproxy_core::visit::{Journal, Visit};
 use uniproxy_log::{AccessRecord, Level, LogHandle, format_default, format_json, is_anomaly};
 use uniproxy_rules::{LogFmt, LogLevel};
@@ -45,6 +50,7 @@ pub(crate) struct Listener {
     pub name: String,
     pub pool: Arc<Pool>,
     pub gate: Arc<Gate>,
+    pub meter: Meter,
     pub logging: TcpLogging,
     /// `log.separate_errors`: lines about something that went wrong have the level `err`.
     pub separate_errors: bool,
@@ -92,6 +98,10 @@ impl Seen<'_> {
         self.listener.pool.servers().get(self.visit.server?).map(|s| &**s)
     }
 
+    fn place(&self) -> Place<'_> {
+        Place { gate: &self.listener.gate, pool: &self.listener.pool, meter: &self.listener.meter }
+    }
+
     /// There is no request, and so no idle time either; the data flows from the connection on.
     fn times(&self) -> Timers {
         let ended = self.ended.duration_since(UNIX_EPOCH).unwrap_or_default();
@@ -118,7 +128,7 @@ impl Seen<'_> {
     fn record(&self) -> AccessRecord<'_> {
         AccessRecord {
             ts: self.ended,
-            client: self.visit.client,
+            client: self.visit.ends.client,
             frontend: &self.listener.name,
             backend: &self.listener.name,
             server: self.server().map(Server::addr),
@@ -191,27 +201,43 @@ impl LogInfo for Seen<'_> {
     fn pid(&self) -> Option<u32> {
         Some(std::process::id())
     }
-    fn client_addr(&self) -> Option<SocketAddr> {
-        Some(self.visit.client)
+    fn client_addr(&self) -> Option<Addr> {
+        Some(self.visit.ends.client)
     }
-    fn frontend_addr(&self) -> Option<SocketAddr> {
-        self.visit.local
+    fn frontend_addr(&self) -> Option<Addr> {
+        self.visit.ends.local
     }
-    fn server_addr(&self) -> Option<SocketAddr> {
+    fn server_addr(&self) -> Option<Addr> {
         self.server().map(Server::addr)
     }
 }
 
-/// `%[...]` in the format sees the addresses and the times.
+/// `%[...]` in the format sees the addresses, the times, the counters and how it went.
 impl Ctx for Seen<'_> {
     fn src(&self) -> Option<SocketAddr> {
-        Some(self.visit.client)
+        self.visit.ends.client.inet()
     }
     fn dst(&self) -> Option<SocketAddr> {
-        self.visit.local
+        self.visit.ends.local?.inet()
     }
     fn timers(&self) -> Option<Timers> {
         Some(self.times())
+    }
+    fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
+        self.place().counter(name, arg)
+    }
+    fn fact(&self, which: Fact) -> Option<Sample<'_>> {
+        let bytes = |n: &Cell<u64>| Some(Sample::Int(i64::try_from(n.get()).unwrap_or(i64::MAX)));
+        match which {
+            Fact::ServerName => Some(Sample::Str(self.server()?.name().as_bytes().into())),
+            Fact::Retries => Some(Sample::Int(i64::from(self.visit.retries))),
+            Fact::End => Some(Sample::Str(self.visit.end.as_bytes().into())),
+            Fact::QueuedForBackend => Some(Sample::Int(self.visit.ahead as i64)),
+            // Nothing is changed on the way.
+            Fact::FromClient | Fact::ToServer => bytes(&self.visit.up),
+            Fact::FromServer | Fact::ToClient => bytes(&self.visit.down),
+            _ => self.place().fact(which),
+        }
     }
     fn capture_req(&self, slot: usize) -> Option<Cow<'_, [u8]>> {
         self.request_capture(slot)

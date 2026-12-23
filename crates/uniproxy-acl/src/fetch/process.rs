@@ -13,11 +13,13 @@ pub struct Process {
     pub started: Instant,
     /// Whether a graceful shutdown has begun.
     pub stopping: fn() -> bool,
+    /// `limits.http2.enabled`
+    pub h2: bool,
 }
 
 static PROCESS: OnceLock<Process> = OnceLock::new();
 
-/// Tells about this process, for `uptime` and `stopping`. The first call counts.
+/// Tells about this process, for `uptime`, `stopping` and `h2_enabled`. The first call counts.
 pub fn set_process(p: Process) {
     let _ = PROCESS.set(p);
 }
@@ -32,9 +34,9 @@ pub(super) fn tgroup<'c>(_ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>>
     Some(Sample::Int(0))
 }
 
-/// `h2_enabled`: HTTP/2 is compiled in and served on frontends; there is no switch for it.
+/// `h2_enabled`: whether clients may speak HTTP/2.
 pub(super) fn h2_enabled<'c>(_ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    Some(Sample::Bool(true))
+    Some(Sample::Bool(PROCESS.get().is_none_or(|p| p.h2)))
 }
 
 /// `quic_enabled`: QUIC is not implemented.

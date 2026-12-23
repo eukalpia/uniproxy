@@ -10,11 +10,14 @@ use std::time::Duration;
 use uniproxy_h1::{Header, Request, Status, Version, parse_response};
 
 use crate::client_conn::ClientConn;
-use crate::ctx::{Counters, ReqCtx, ResCtx};
+use crate::ctx::{ReqCtx, ResCtx};
+use crate::exchange::Exchange;
+use crate::fields::Room;
 use crate::head::{method_bytes, method_from};
-use crate::service::{RouteRt, Worker};
+use crate::place::Place;
+use crate::service::Worker;
 use crate::site_opts::CaptureSlots;
-use crate::timeline::{Arrival, Stages};
+use crate::timeline::Arrival;
 use crate::txn::Txn;
 
 /// Why a request does not go to a server, or not yet.
@@ -33,6 +36,8 @@ pub(crate) struct OwnReply {
     pub close: bool,
     /// The client is held this long first (`tarpit`).
     pub delay: Option<Duration>,
+    /// It comes from the cache.
+    pub cached: bool,
 }
 
 /// What a request waits for.
@@ -55,7 +60,7 @@ pub(crate) struct Resume {
 
 impl Halt {
     pub(crate) fn reply(bytes: Vec<u8>, close: bool) -> Halt {
-        Halt::Reply(OwnReply { bytes, close, delay: None })
+        Halt::Reply(OwnReply { bytes, close, delay: None, cached: false })
     }
 }
 
@@ -64,7 +69,7 @@ pub(crate) struct ReqParts<'a> {
     pub conn: &'a ClientConn,
     pub came: Arrival,
     pub req: Request<'a, 'a>,
-    pub counters: Counters<'a>,
+    pub place: Place<'a>,
     pub txn: Option<Rc<Txn>>,
 }
 
@@ -77,7 +82,7 @@ impl ReqParts<'_> {
             req: &self.req,
             auth: None,
             h2: self.conn.h2,
-            counters: self.counters,
+            place: self.place,
             txn: self.txn.as_deref(),
             body: None,
         }
@@ -109,7 +114,7 @@ impl ReqSnapshot {
     }
 
     /// Runs `f` with the request as the response rules of `route` see it.
-    pub(crate) fn with_ctx<R>(&self, w: &Worker, route: usize, f: impl FnOnce(ReqCtx<'_>) -> R) -> R {
+    pub(crate) fn with_ctx<R>(&self, w: &Worker, site: usize, route: usize, f: impl FnOnce(ReqCtx<'_>) -> R) -> R {
         let headers: Vec<Header<'_>> = self.headers.iter().map(|(n, v)| Header { name: n, value: v }).collect();
         let req = Request { method: method_from(&self.method), target: &self.target, version: self.version, headers: &headers };
         f(ReqCtx {
@@ -120,13 +125,7 @@ impl ReqSnapshot {
             txn: self.txn.as_deref(),
             body: None,
             h2: self.conn.h2,
-            counters: w.counters(
-                self.conn.tls.is_some(),
-                match &w.svc.routes[route] {
-                    RouteRt::Proxy(p) => Some(&p.pool),
-                    RouteRt::Redirect { .. } => None,
-                },
-            ),
+            place: Place { w, tls: self.conn.tls.is_some(), site: Some(site), route: Some(route) },
         })
     }
 }
@@ -143,14 +142,14 @@ pub(crate) struct Pages<'a> {
 
 impl Pages<'_> {
     /// The site's page for `status`, after `http-after-response`.
-    pub(crate) fn render(&self, status: u16, close: bool) -> Vec<u8> {
-        self.finish(self.w.svc.errors.generated(Some(self.site), status, &[], close), close)
+    pub(crate) fn render(&self, status: u16, close: bool, ex: &Exchange) -> Vec<u8> {
+        self.finish(self.w.svc.errors.generated(Some(self.site), status, &[], close), close, ex)
     }
 
     /// `bytes` after `http-after-response`.
-    pub(crate) fn finish(&self, bytes: Vec<u8>, close: bool) -> Vec<u8> {
+    pub(crate) fn finish(&self, bytes: Vec<u8>, close: bool, ex: &Exchange) -> Vec<u8> {
         match self.snap {
-            Some(s) => s.with_ctx(self.w, self.route, |ctx| after_response(self.w, self.site, Some(self.route), &ctx, bytes, close)),
+            Some(s) => s.with_ctx(self.w, self.site, self.route, |ctx| after_response(&ctx, ex, bytes, close)),
             // No snapshot: neither the site nor the route has rules for responses.
             None => bytes,
         }
@@ -161,14 +160,15 @@ impl Pages<'_> {
 /// A rule that breaks the reply (a status no client accepts, a reply that does not parse, or a
 /// rule that answers) turns it into HAProxy's 500 page for the site, once: the rules do not run
 /// again on that page.
-pub(crate) fn after_response(w: &Worker, site: usize, route: Option<usize>, ctx: &ReqCtx<'_>, bytes: Vec<u8>, close: bool) -> Vec<u8> {
+pub(crate) fn after_response(ctx: &ReqCtx<'_>, ex: &Exchange, bytes: Vec<u8>, close: bool) -> Vec<u8> {
+    let Place { w, site: Some(site), route, .. } = ctx.place else { return bytes };
     let own = [route.map(|r| &w.svc.route_after[r]), Some(&w.svc.site_rules[site].after)];
     let sets = || own.iter().flatten().filter(|s| !s.is_empty());
     if sets().next().is_none() {
         return bytes;
     }
     let [_, slots] = &w.svc.site_ext[site].captures;
-    apply_after(sets().copied(), ctx, &bytes, close, slots).unwrap_or_else(|| w.svc.errors.generated(Some(site), 500, &[], close))
+    apply_after(sets().copied(), ctx, ex, &bytes, close, slots).unwrap_or_else(|| w.svc.errors.generated(Some(site), 500, &[], close))
 }
 
 /// The after-response sets over a complete response. `None` when the result is not a final
@@ -176,19 +176,20 @@ pub(crate) fn after_response(w: &Worker, site: usize, route: Option<usize>, ctx:
 fn apply_after<'s>(
     sets: impl Iterator<Item = &'s uniproxy_rules::RuleSet>,
     ctx: &ReqCtx<'_>,
+    ex: &Exchange,
     bytes: &[u8],
     close: bool,
     slots: &CaptureSlots,
 ) -> Option<Vec<u8>> {
-    let mut hs = [Header::default(); 128];
-    let Ok(Status::Complete { value: resp, head_len }) = parse_response(bytes, &uniproxy_h1::Limits::default(), &mut hs) else {
+    let (mut hs, limits) = Room::for_own(bytes);
+    let Ok(Status::Complete { value: resp, head_len }) = parse_response(bytes, &limits, hs.get()) else {
         return None;
     };
     if let Some(txn) = ctx.txn {
         txn.stick.answered(resp.status);
         txn.capture(true, slots, resp.headers);
     }
-    let rctx = ResCtx { req: *ctx, status: resp.status, headers: resp.headers, backend: None, stages: Stages::default() };
+    let rctx = ResCtx { req: *ctx, status: resp.status, headers: resp.headers, backend: None, ex };
     let mut edits = uniproxy_rules::Edits::default();
     let mut scratch = uniproxy_acl::conv::Scratch::default();
     for set in sets {

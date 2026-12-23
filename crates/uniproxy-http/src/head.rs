@@ -123,8 +123,11 @@ pub(crate) fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut 
         buf.extend_from_slice(b"connection: upgrade\r\n");
     }
     let via = out.client.via.as_ref();
-    let mut ip = [0u8; 45];
-    header(buf, b"x-forwarded-for", via.map_or_else(|| fmt_ip(out.client.peer.ip(), &mut ip), |v| v.chain.as_bytes()));
+    match (via, out.client.peer.ip()) {
+        (Some(via), _) if !via.chain.is_empty() => header(buf, b"x-forwarded-for", via.chain.as_bytes()),
+        (_, Some(ip)) => header(buf, b"x-forwarded-for", fmt_ip(ip, &mut [0u8; 45])),
+        (_, None) => {}
+    }
     header(buf, b"x-forwarded-proto", if out.client.https() { b"https" } else { b"http" });
     header(buf, b"x-forwarded-host", via.and_then(|v| v.host.as_deref()).unwrap_or(out.host));
     for (n, v) in out.set {
@@ -284,6 +287,7 @@ pub fn reason(status: u16) -> &'static str {
         408 => "Request Timeout",
         409 => "Conflict",
         410 => "Gone",
+        411 => "Length Required",
         412 => "Precondition Failed",
         413 => "Content Too Large",
         414 => "URI Too Long",

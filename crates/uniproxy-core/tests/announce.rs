@@ -28,7 +28,7 @@ fn reader(n: impl FnOnce(SocketAddr) -> usize) -> (SocketAddr, std::thread::Join
 }
 
 fn server(addr: SocketAddr, version: SendProxy) -> std::sync::Arc<uniproxy_core::lb::Server> {
-    let spec = ServerSpec { send_proxy: version, ..ServerSpec::new(Addrs { name: "app:80".into(), list: vec![addr] }) };
+    let spec = ServerSpec { send_proxy: version, ..ServerSpec::new(Addrs::named("app:80", vec![addr])) };
     Pool::with_limits(vec![spec], Algo::RoundRobin).servers()[0].clone()
 }
 
@@ -37,7 +37,7 @@ fn the_header_of_the_client_comes_before_the_first_payload() {
     let line = |addr: SocketAddr| format!("PROXY TCP4 10.0.0.1 127.0.0.1 1000 {}\r\n", addr.port());
     let (addr, h) = reader(|a| line(a).len() + 2);
     let line = line(addr);
-    let client = Client { src: "10.0.0.1:1000".parse().unwrap(), dst: addr };
+    let client = Client { src: "10.0.0.1:1000".parse().unwrap(), dst: addr.into() };
     rt::block_on(async {
         let s = server(addr, SendProxy::V1);
         let c = connect_for(&s, Some(client), LIMIT).await.unwrap();
@@ -65,7 +65,7 @@ fn a_server_without_send_proxy_gets_no_header() {
     let (addr, h) = reader(|_| 2);
     rt::block_on(async {
         let s = server(addr, SendProxy::Off);
-        let c = connect_for(&s, Some(Client { src: addr, dst: addr }), LIMIT).await.unwrap();
+        let c = connect_for(&s, Some(Client { src: addr.into(), dst: addr.into() }), LIMIT).await.unwrap();
         assert_eq!(c.announced, None);
         let (r, _) = c.send_all(uniproxy_buf::Buf::from_vec(b"hi".to_vec())).await;
         r.unwrap();

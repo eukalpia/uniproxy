@@ -52,6 +52,7 @@ fn of_server(s: &Server, back: &Proxy) -> ServerCheck {
     let timeout = back.timeouts.get("check").map_or(every, |(ms, _)| *ms);
     ServerCheck {
         off: false,
+        base: None,
         port: m.check_port,
         addr: m.check_addr,
         tls: m.check_ssl,

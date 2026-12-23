@@ -1,11 +1,12 @@
 //! What becomes of each client of a TCP listener, for the access log.
 
 use std::cell::Cell;
-use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use uniproxy_rules::LogLevel;
+
+use crate::proxy_accept::Ends;
 
 /// Is told about every client when it has gone. Must be quick: it runs on the event loop.
 pub type Journal = Rc<dyn Fn(&Visit)>;
@@ -24,8 +25,7 @@ pub struct Said {
 pub struct Visit {
     pub since: Instant,
     /// The client and the address it connected to: as its PROXY header says, if there is one.
-    pub client: SocketAddr,
-    pub local: Option<SocketAddr>,
+    pub ends: Ends,
     /// How long its PROXY header took.
     pub greeted: Duration,
     /// The last server that was tried, by its place in the pool.
@@ -59,11 +59,10 @@ pub(crate) struct Reported {
 }
 
 impl Reported {
-    pub fn new(client: SocketAddr, local: Option<SocketAddr>, journal: Option<Journal>) -> Reported {
+    pub fn new(ends: Ends, journal: Option<Journal>) -> Reported {
         let visit = Visit {
             since: Instant::now(),
-            client,
-            local,
+            ends,
             greeted: Duration::ZERO,
             server: None,
             queued: None,

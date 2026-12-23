@@ -1,0 +1,177 @@
+//! `tune.h2.*`, `tune.http.maxhdr` and the socket buffers of the global section. They become
+//! `limits.http2`, `limits.http2_upstream`, `limits.max_header_fields` and `limits.sockets`.
+//!
+//! These settings trade memory for speed, so one that UniProxy does not go as far with is not an
+//! error: the nearest value is taken, with a warning.
+
+use super::Ctx;
+use super::logging::GlobalOpts;
+use crate::lexer::Word;
+
+/// What the section says. `None`: nothing.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Tune {
+    /// `tune.h2.max-concurrent-streams` and `tune.h2.initial-window-size`: for a side that has
+    /// none of its own, whatever the order of the lines.
+    pub streams: Option<u32>,
+    pub window: Option<u32>,
+    pub h2: Option<bool>,
+    pub max_total_streams: Option<u32>,
+    pub max_frame_size: Option<u32>,
+    pub header_table_size: Option<u32>,
+    pub max_header_fields: Option<u32>,
+    /// `fe`, `frontend`, `client`
+    pub client: Side,
+    /// `be`, `backend`, `server`
+    pub server: Side,
+}
+
+/// The connections of clients, or those to servers.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Side {
+    pub streams: Option<u32>,
+    pub window: Option<u32>,
+    pub glitches: Option<u32>,
+    /// What all streams of a connection may receive ahead (`rxbuf`).
+    pub connection_window: Option<u32>,
+    pub rcvbuf: Option<u32>,
+    pub sndbuf: Option<u32>,
+    pub notsent_lowat: Option<u32>,
+}
+
+/// The values that UniProxy takes.
+struct Range {
+    min: u32,
+    max: u32,
+    /// Bytes, which may be written `16k`.
+    size: bool,
+    /// Zero is "no limit" in HAProxy. Where it is not, it means "not set".
+    endless: bool,
+}
+
+const fn count(min: u32, max: u32, endless: bool) -> Range {
+    Range { min, max, size: false, endless }
+}
+
+const fn size(min: u32, max: u32) -> Range {
+    Range { min, max, size: true, endless: false }
+}
+
+const STREAMS: Range = count(1, 10_000, true);
+const TOTAL_STREAMS: Range = count(1, 10_000_000, false);
+const GLITCHES: Range = count(1, 100_000, true);
+const FIELDS: Range = count(1, 32_767, false);
+const WINDOW: Range = size(65_535, 1 << 20);
+const FRAME: Range = size(16 << 10, 1 << 20);
+const TABLE: Range = size(0, 64 << 10);
+const BUFFER: Range = size(4 << 10, 16 << 20);
+const LOWAT: Range = size(1, 16 << 20);
+
+/// Handles the keywords of this module. `false`: not one of them.
+pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) -> bool {
+    if let Some(why) = not_taken(kw) {
+        cx.diags.warn(line, format!("{kw} не переносится: {why}"));
+        return true;
+    }
+    let t = &mut g.tune;
+    let (slot, range) = match kw {
+        "tune.h2.fe.enabled" => {
+            match args {
+                [w] if w.is("on") => t.h2 = Some(true),
+                [w] if w.is("off") => t.h2 = Some(false),
+                _ => cx.diags.error(line, format!("{kw}: on или off")),
+            }
+            return true;
+        }
+        "tune.h2.max-concurrent-streams" => (&mut t.streams, STREAMS),
+        "tune.h2.fe.max-concurrent-streams" => (&mut t.client.streams, STREAMS),
+        "tune.h2.be.max-concurrent-streams" => (&mut t.server.streams, STREAMS),
+        "tune.h2.initial-window-size" => (&mut t.window, WINDOW),
+        "tune.h2.fe.initial-window-size" => (&mut t.client.window, WINDOW),
+        "tune.h2.be.initial-window-size" => (&mut t.server.window, WINDOW),
+        "tune.h2.fe.glitches-threshold" => (&mut t.client.glitches, GLITCHES),
+        "tune.h2.be.glitches-threshold" => (&mut t.server.glitches, GLITCHES),
+        "tune.h2.fe.rxbuf" => (&mut t.client.connection_window, size(64 << 10, 4 << 20)),
+        "tune.h2.be.rxbuf" => (&mut t.server.connection_window, size(64 << 10, 16 << 20)),
+        "tune.h2.fe.max-total-streams" => (&mut t.max_total_streams, TOTAL_STREAMS),
+        "tune.h2.max-frame-size" => (&mut t.max_frame_size, FRAME),
+        "tune.h2.header-table-size" => (&mut t.header_table_size, TABLE),
+        "tune.http.maxhdr" => (&mut t.max_header_fields, FIELDS),
+        "tune.rcvbuf.frontend" | "tune.rcvbuf.client" => (&mut t.client.rcvbuf, BUFFER),
+        "tune.rcvbuf.backend" | "tune.rcvbuf.server" => (&mut t.server.rcvbuf, BUFFER),
+        "tune.sndbuf.frontend" | "tune.sndbuf.client" => (&mut t.client.sndbuf, BUFFER),
+        "tune.sndbuf.backend" | "tune.sndbuf.server" => (&mut t.server.sndbuf, BUFFER),
+        "tune.notsent-lowat.client" => (&mut t.client.notsent_lowat, LOWAT),
+        "tune.notsent-lowat.server" => (&mut t.server.notsent_lowat, LOWAT),
+        _ => return false,
+    };
+    match args {
+        [w] => match number(&w.text, range.size) {
+            Some(n) => *slot = within(n, &range, kw, line, cx),
+            None if range.size => cx.diags.error(line, format!("{kw}: \"{}\" — не размер (65536, 64k, 1m)", w.text)),
+            None => cx.diags.error(line, format!("{kw}: \"{}\" — не число", w.text)),
+        },
+        _ => cx.diags.error(line, format!("{kw} принимает одно значение")),
+    }
+    true
+}
+
+/// Why a keyword has no counterpart.
+fn not_taken(kw: &str) -> Option<&'static str> {
+    Some(match kw {
+        "tune.h2.fe.max-rst-at-once" => "соединение, которое сбрасывает потоки слишком часто, UniProxy закрывает (limits.http2.max_resets_per_second)",
+        "tune.h2.fe.max-frames-at-once" | "tune.h2.be.max-frames-at-once" => "очерёдность соединений задаёт планировщик UniProxy",
+        "tune.h2.log-errors" => "ошибки HTTP/2 пока не пишутся в журнал",
+        "tune.http.cookielen" => "длину захвата задаёт сам захват (captures, len)",
+        "tune.http.logurilen" => "адрес запроса в журнале не обрезается, его длину ограничивает limits.max_header",
+        "tune.maxaccept" => "сколько соединений принять за один проход, решает планировщик UniProxy",
+        "tune.maxrewrite" | "tune.bufsize.small" | "tune.bufsize.large" => "размеры буферов UniProxy выбирает сам, резерва под переписывание нет",
+        _ => return None,
+    })
+}
+
+/// `65536`; a size also as `64k`, `1M`, `1g`.
+fn number(text: &str, size: bool) -> Option<u64> {
+    let digits = text.trim_end_matches(|c: char| !c.is_ascii_digit());
+    let unit = match &text[digits.len()..] {
+        "" => 1,
+        "k" | "K" if size => 1 << 10,
+        "m" | "M" if size => 1 << 20,
+        "g" | "G" if size => 1 << 30,
+        _ => return None,
+    };
+    let plain = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    digits.parse::<u64>().ok().filter(|_| plain)?.checked_mul(unit)
+}
+
+/// `n`, or the nearest value that UniProxy takes.
+fn within(n: u64, range: &Range, kw: &str, line: usize, cx: &mut Ctx<'_>) -> Option<u32> {
+    if n == 0 && range.min > 0 {
+        if range.endless {
+            cx.diags.warn(line, format!("{kw} 0: в UniProxy этот предел есть всегда, остаётся обычный"));
+        }
+        return None;
+    }
+    let near = u32::try_from(n).unwrap_or(u32::MAX).clamp(range.min, range.max);
+    if u64::from(near) != n {
+        cx.diags.warn(line, format!("{kw}: UniProxy принимает от {} до {}, взято {near}", range.min, range.max));
+    }
+    Some(near)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::number;
+
+    #[test]
+    fn sizes_are_written_as_in_haproxy() {
+        for (text, n) in [("0", 0), ("65536", 65_536), ("64k", 65_536), ("2M", 2 << 20), ("1g", 1 << 30)] {
+            assert_eq!(number(text, true), Some(n), "{text}");
+        }
+        for text in ["", "k", "1kb", "-1", "+1", "1 k", "1.5k", "0x10", "99999999999999999999", "99999999999g"] {
+            assert_eq!(number(text, true), None, "{text}");
+        }
+        assert_eq!(number("16k", false), None);
+        assert_eq!(number("16", false), Some(16));
+    }
+}

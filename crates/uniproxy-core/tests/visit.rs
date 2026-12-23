@@ -37,7 +37,7 @@ fn dead() -> SocketAddr {
 }
 
 fn spec(addr: SocketAddr) -> ServerSpec {
-    ServerSpec::new(uniproxy_core::lb::Addrs { name: addr.to_string(), list: vec![addr] })
+    ServerSpec::new(uniproxy_core::lb::Addrs::named(addr.to_string(), vec![addr]))
 }
 
 fn rules(texts: &[&str]) -> Option<Arc<TcpRules>> {
@@ -79,7 +79,7 @@ fn after(servers: Vec<ServerSpec>, cfg: TcpProxyConfig, client: impl FnOnce(Sock
     let journal = Rc::new(move |v: &Visit| {
         let (up, down) = (v.up.get(), v.down.get());
         let (waited, connected) = (v.queued.is_some_and(|q| q >= Duration::from_millis(50)), v.connect.is_some());
-        t.borrow_mut().push(Told { end: v.end, server: v.server, retries: v.retries, up, down, client: v.client, waited, connected });
+        t.borrow_mut().push(Told { end: v.end, server: v.server, retries: v.retries, up, down, client: v.ends.client.inet().unwrap(), waited, connected });
     });
     rt::block_on(async move {
         let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();

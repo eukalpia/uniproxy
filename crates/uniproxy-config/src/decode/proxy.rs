@@ -7,15 +7,16 @@ use crate::value;
 
 use super::backend::{decode_backend_tls, decode_backends};
 use super::cookie::decode_cookie;
+use super::fastcgi::{check_route, decode_use};
 use super::hash::decode_hash;
 use super::rules::decode_rule_list;
-use super::health::{decode_health, default_http_health, names_a_kind};
+use super::health::{Named, by_connection, decode_health, default_http_health, names_a_kind};
 use super::server_check::check_server_checks;
 use super::timeouts::{decode_http_timeouts, default_timeouts};
 use super::util::{bool_value, get, plain_or_text_balance, plain_typed, text, typed};
 
-pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry) -> Option<Action> {
-    let backends = decode_backends(d, &to.value, ProxyProtocol::Off);
+pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: &[Named]) -> Option<Action> {
+    let backends = decode_backends(d, &to.value, ProxyProtocol::Off, named);
     let balance = match get(entries, "balance") {
         Some(e) => plain_or_text_balance(d, &e.value),
         None => Some(Balance::RoundRobin),
@@ -25,7 +26,7 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry) -> Opti
         None => Some(HashConfig::default()),
     };
     let health = match get(entries, "health") {
-        Some(e) => decode_health(d, &e.value, false),
+        Some(e) => decode_health(d, &e.value, false, named),
         None => Some(default_http_health()),
     };
     let timeouts = match get(entries, "timeouts") {
@@ -96,7 +97,16 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry) -> Opti
     let (use_server, force_persist, ignore_persist, stick) = (use_server?, force_persist?, ignore_persist?, stick?);
     let (allbackups, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay) =
         (allbackups?, prefer_last_server?, fullconn?, pool_max_conn?, pool_purge_delay?);
-    let health = health.map(|h| health_of_http2(h, &backends, get(entries, "health")));
+    let its_kind = get(entries, "health").is_some_and(|e| names_a_kind(&e.value, named));
+    let fastcgi = match get(entries, "fastcgi") {
+        Some(e) => Some(decode_use(d, e)?),
+        None => None,
+    };
+    let no_http1 = fastcgi.is_some() || backends.iter().any(|b| b.http2);
+    let health = health.map(|h| if no_http1 && !its_kind { by_connection(h) } else { h });
+    if let (Some(used), Some(h)) = (&fastcgi, &health) {
+        check_route(d, used, &backends, h);
+    }
     if let Some(h) = &health
         && !check_server_checks(d, &backends, h, to.value.pos)
     {
@@ -106,6 +116,7 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry) -> Opti
         return None;
     }
     Some(Action::Proxy(Proxy {
+        fastcgi,
         backends,
         allbackups,
         prefer_last_server,
@@ -127,20 +138,6 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry) -> Opti
         persist: persist?,
         stick,
     }))
-}
-
-/// Servers that speak HTTP/2 are checked with a connection, unless `health` names a kind of
-/// check itself: the usual `GET /` is HTTP/1.1, which they need not know.
-fn health_of_http2(mut health: HealthCheck, backends: &[Backend], given: Option<&Entry>) -> HealthCheck {
-    let named = match given.map(|e| &e.value.kind) {
-        Some(Kind::Map(entries)) => names_a_kind(entries),
-        _ => false,
-    };
-    if health.kind == CheckKind::Http && !named && backends.iter().any(|b| b.http2) {
-        health.kind = CheckKind::Tcp;
-        health.path = None;
-    }
-    health
 }
 
 /// Проверки бэкендов маршрута: `minconn` и имена серверов в `use_server`. Первая ошибка останавливает проверку.

@@ -29,7 +29,24 @@ pub(crate) const OBJECT_KEYS: &[&str] = &[
     "keepalive",
     "nolinger",
     "proxy_protocol",
+    "mode",
+    "user",
+    "group",
 ];
+/// Ключи, которые есть только у IP-сокетов, и те, которые есть только у файла unix-сокета.
+const IP_KEYS: &[&str] = &[
+    "defer_accept",
+    "tfo",
+    "mss",
+    "interface",
+    "v4v6",
+    "v6only",
+    "transparent",
+    "tcp_user_timeout",
+    "keepalive",
+    "nolinger",
+];
+const FILE_KEYS: &[&str] = &["mode", "user", "group"];
 /// Ключи, которые есть только у `listen.admin`: TLS эндпоинта.
 const ADMIN_EXTRA_KEYS: &[&str] = &["tls", "client_auth"];
 const KEEPALIVE_KEYS: &[&str] = &["idle", "interval", "count"];
@@ -68,7 +85,17 @@ pub(crate) fn decode_listener(d: &mut Diags, node: &Node, role: Role) -> Option<
     let entries = fields(d, node, &keys)?;
     let addr = required(d, entries, node.pos, "address").and_then(|n| decode_listen_addr(d, n));
     let opts = decode_listen_options(d, entries, role);
-    Some((addr?, opts?))
+    let addr = addr?;
+    let foreign = match &addr {
+        Address::Unix(a) if a.path().is_some() => IP_KEYS.to_vec(),
+        Address::Unix(_) => [IP_KEYS, FILE_KEYS].concat(),
+        _ => FILE_KEYS.to_vec(),
+    };
+    if let Some(e) = entries.iter().find(|e| foreign.contains(&e.key.as_str())) {
+        d.err(e.key_pos, format!("у сокета {addr} нет параметра {}", e.key), None);
+        return None;
+    }
+    Some((addr, opts?))
 }
 
 /// Значение ключа, если он есть; иначе `default`.
@@ -114,6 +141,9 @@ fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role) -> Option
     let proxy_protocol = field(d, entries, "proxy_protocol", false, |d, n| {
         typed(d, n, parse_accept).map(|()| true)
     });
+    let mode = field(d, entries, "mode", None, |d, n| typed(d, n, value::parse_mode).map(Some));
+    let user = field(d, entries, "user", None, |d, n| typed(d, n, value::parse_account).map(Some));
+    let group = field(d, entries, "group", None, |d, n| typed(d, n, value::parse_account).map(Some));
 
     let (v4v6, v6only) = (v4v6?, v6only?);
     if v4v6 && v6only {
@@ -135,6 +165,9 @@ fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role) -> Option
         keepalive: keepalive?,
         nolinger: nolinger?,
         proxy_protocol: proxy_protocol?,
+        mode: mode?,
+        user: user?,
+        group: group?,
     })
 }
 

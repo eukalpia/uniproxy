@@ -1,7 +1,5 @@
 # Сгенерировано uniproxy-import из site.cfg.
-# Предупреждения (14):
-#   строка 6: директива "user" не переносится: на поведение маршрутов не влияет
-#   строка 7: директива "group" не переносится: на поведение маршрутов не влияет
+# Предупреждения (12):
 #   строка 8: директива "daemon" не переносится: на поведение маршрутов не влияет
 #   строка 9: директива "pidfile" не переносится: на поведение маршрутов не влияет
 #   строка 16: option forwardfor не нужна: UniProxy всегда добавляет X-Forwarded-For
@@ -17,6 +15,9 @@
 listen: {http: ":80", https: ":443"}
 limits: {max_connections: 20000}
 log: {access: off, format: "httplog", targets: ["/dev/log local0"]}
+run:
+  user: "haproxy"
+  group: "haproxy"
 sites:
   "old.example.com":
     tls: off

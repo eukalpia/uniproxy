@@ -109,7 +109,7 @@ fn start_proxy(backends: Vec<SocketAddr>, algo: Algo, cfg: TcpProxyConfig) -> So
 
 /// A proxy to one server that gets a PROXY header.
 fn announcing_proxy(backend: SocketAddr, send_proxy: SendProxy, cfg: TcpProxyConfig) -> SocketAddr {
-    let spec = ServerSpec { send_proxy, ..ServerSpec::new(Addrs { name: "app".into(), list: vec![backend] }) };
+    let spec = ServerSpec { send_proxy, ..ServerSpec::new(Addrs::named("app", vec![backend])) };
     front(Pool::with_limits(vec![spec], Algo::RoundRobin), cfg)
 }
 
@@ -431,6 +431,49 @@ fn content_rules_inspect_the_first_bytes_before_any_server_is_contacted() {
         let seen = log.borrow();
         assert_eq!(seen.len(), 1, "the rejected client never reached the backend");
         assert_eq!(seen[0], b"GOOD data", "inspected bytes are forwarded intact");
+    });
+}
+
+/// The example of the manual: with `WAIT_END` a client waits for the whole delay.
+#[test]
+fn wait_end_holds_a_client_until_the_delay_is_over() {
+    rt::block_on(async {
+        let mut c = cfg();
+        c.rules = rules(&["inspect-delay 200ms", "content accept if { src 10.0.0.0/8 }", "content accept if WAIT_END"]);
+        let p = start_proxy(vec![echo_backend()], Algo::RoundRobin, c);
+        let took = client(move || {
+            let mut s = StdStream::connect(p).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let started = std::time::Instant::now();
+            s.write_all(b"x").unwrap();
+            s.read_exact(&mut [0]).unwrap();
+            started.elapsed()
+        })
+        .await;
+        assert!(took >= Duration::from_millis(190), "{took:?}");
+    });
+}
+
+#[test]
+fn rules_count_what_the_listener_does() {
+    // One client is served; the next one finds a connection to the server and goes.
+    rt::block_on(async {
+        let mut c = cfg();
+        c.rules = rules(&["session reject if { be_conn ge 1 } { fe_conn ge 2 } { nbsrv 1 }"]);
+        let p = start_proxy(vec![echo_backend()], Algo::RoundRobin, c);
+        let (first, second) = client(move || {
+            let mut one = [0u8; 1];
+            let mut a = StdStream::connect(p).unwrap();
+            a.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            a.write_all(b"x").unwrap();
+            let first = a.read_exact(&mut one).is_ok();
+            let mut b = StdStream::connect(p).unwrap();
+            b.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let _ = b.write_all(b"y");
+            (first, b.read_exact(&mut one).is_ok())
+        })
+        .await;
+        assert!(first && !second, "{first} {second}");
     });
 }
 

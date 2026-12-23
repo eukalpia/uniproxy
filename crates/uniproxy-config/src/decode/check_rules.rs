@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::error::Diags;
 use crate::model::*;
-use crate::syntax::{Kind, Node};
+use crate::syntax::{Entry, Kind, Node};
 use crate::value;
 
 use super::util::{LIST_MSG, block, fields, get, required, text, typed};
@@ -21,11 +21,12 @@ pub(super) fn decode_expect(d: &mut Diags, node: &Node) -> Option<Vec<HttpRule>>
     };
     let mut out = Vec::new();
     for item in items {
-        let Some(entries) = block(d, item) else { continue };
-        let [entry] = entries else {
+        let Some(all) = block(d, item) else { continue };
+        let Some((comment, rule)) = with_comment(d, all) else { continue };
+        let [entry] = rule.as_slice() else {
             d.err(
                 item.pos,
-                "правило expect задаётся одним ключом",
+                "правило expect задаётся одним ключом (и необязательным comment)",
                 Some("например {status: \"200-399\"} или {\"!string\": \"down\"}".into()),
             );
             continue;
@@ -62,7 +63,7 @@ pub(super) fn decode_expect(d: &mut Diags, node: &Node) -> Option<Vec<HttpRule>>
             }
         };
         if let Some(test) = test {
-            out.push(HttpRule { negate, test });
+            out.push(HttpRule { negate, test, comment });
         }
     }
     Some(out)
@@ -136,7 +137,7 @@ pub(super) fn decode_tcp_steps(d: &mut Diags, node: &Node) -> Option<Vec<TcpStep
                     }
                 }
             }
-            "expect" => TcpStep::Expect(decode_tcp_expect(d, &entry.value)?),
+            "expect" => decode_tcp_expect(d, &entry.value)?,
             "connect" => {
                 d.err(
                     entry.key_pos,
@@ -155,30 +156,42 @@ pub(super) fn decode_tcp_steps(d: &mut Diags, node: &Node) -> Option<Vec<TcpStep
     Some(out)
 }
 
-fn decode_tcp_expect(d: &mut Diags, node: &Node) -> Option<TcpExpect> {
-    let entries = block(d, node)?;
-    let [entry] = entries else {
-        d.err(node.pos, "expect задаётся одним ключом", Some("string, rstring или binary".into()));
+/// The `comment` of a rule, and the keys that are the rule.
+fn with_comment<'a>(d: &mut Diags, all: &'a [Entry]) -> Option<(Option<String>, Vec<&'a Entry>)> {
+    let comment = match get(all, "comment") {
+        Some(e) => Some(text(d, &e.value)?.to_string()),
+        None => None,
+    };
+    Some((comment, all.iter().filter(|e| e.key != "comment").collect()))
+}
+
+/// `expect: {string|rstring|binary: ..., comment: ...}`.
+fn decode_tcp_expect(d: &mut Diags, node: &Node) -> Option<TcpStep> {
+    let all = block(d, node)?;
+    let (comment, rule) = with_comment(d, all)?;
+    let [entry] = rule.as_slice() else {
+        d.err(node.pos, "expect задаётся одним ключом", Some("string, rstring или binary; необязательно comment".into()));
         return None;
     };
-    match entry.key.as_str() {
-        "string" => Some(TcpExpect::String(text(d, &entry.value)?.as_bytes().to_vec())),
-        "rstring" => regex_text(d, &entry.value).map(TcpExpect::RString),
+    let expect = match entry.key.as_str() {
+        "string" => TcpExpect::String(text(d, &entry.value)?.as_bytes().to_vec()),
+        "rstring" => TcpExpect::RString(regex_text(d, &entry.value)?),
         "binary" => {
             let t = text(d, &entry.value)?;
             match crate::health_parse::parse_hex(t) {
-                Ok(b) => Some(TcpExpect::Binary(b)),
+                Ok(b) => TcpExpect::Binary(b),
                 Err(m) => {
                     d.err(entry.value.pos, m, None);
-                    None
+                    return None;
                 }
             }
         }
         other => {
             d.err(entry.key_pos, format!("неизвестный expect \"{other}\""), Some("допустимо: string, rstring, binary".into()));
-            None
+            return None;
         }
-    }
+    };
+    Some(TcpStep::Expect(expect, comment))
 }
 
 /// `agent: {port, inter, send}`. `inter` по умолчанию 2s, как у HAProxy `agent-inter`.

@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use super::backend::{Backend, BackendTls};
 use super::cookie::CookiePersist;
+use super::fastcgi::FastcgiUse;
 use super::health::HealthCheck;
 use super::route::RuleText;
 use super::timeouts::Timeouts;
@@ -53,6 +54,9 @@ pub struct Proxy {
     /// Строки `stick:` (HAProxy `stick match|on|store-request|store-response`, без слова
     /// `stick`), по порядку.
     pub stick: Vec<RuleText>,
+    /// `fastcgi`: the route's servers speak FastCGI with this application (HAProxy `use-fcgi-app`
+    /// with `proto fcgi`). `None`: HTTP.
+    pub fastcgi: Option<FastcgiUse>,
 }
 
 impl Proxy {
@@ -79,6 +83,7 @@ impl Proxy {
             ignore_persist: Vec::new(),
             persist: false,
             stick: Vec::new(),
+            fastcgi: None,
         }
     }
 }

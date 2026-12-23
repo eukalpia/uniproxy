@@ -216,3 +216,79 @@ fn npn_and_ecdhe_on_a_bind_are_refused() {
         assert!(d.iter().any(|x| x.message.contains(word.split(' ').next().unwrap())), "{word}: {d:#?}");
     }
 }
+
+fn listens(bind: &str) -> String {
+    ok(&web(bind)).0.listen.http.expect("an address").to_string()
+}
+
+/// configuration.txt 11.1.
+#[test]
+fn every_form_of_an_ip_address_is_known() {
+    for (bind, ours) in [
+        ("*:8080", ":8080"),
+        ("ipv4@:8080", "0.0.0.0:8080"),
+        ("ipv4@*:8080", "0.0.0.0:8080"),
+        ("ipv6@:8080", "[::]:8080"),
+        (":::8080", "[::]:8080"),
+        ("tcp4@192.0.2.1:8080", "192.0.2.1:8080"),
+        ("2001:db8::1:8080", "[2001:db8::1]:8080"),
+        ("ipv6@[2001:db8::1]:8080", "[2001:db8::1]:8080"),
+    ] {
+        assert_eq!(listens(bind), ours, "{bind}");
+    }
+    for (bind, why) in [("quic4@:443", "семейство quic4@"), ("fd@3", "семейство fd@"), ("ipv4@[::1]:80", "не адрес IPv4")] {
+        let d = fail(&web(bind));
+        assert!(has_error(&d, 2, why), "{bind}: {d:#?}");
+    }
+}
+
+#[test]
+fn a_unix_bind_has_the_rights_of_its_line() {
+    let (cfg, d) = ok(&web("/run/up.sock mode 600 user www group 33 backlog 64 accept-proxy"));
+    assert_eq!(cfg.listen.http.as_ref().unwrap().to_string(), "unix:/run/up.sock");
+    let o = &cfg.listen.http_opts;
+    assert_eq!((o.mode, o.user.as_deref(), o.group.as_deref()), (Some(0o600), Some("www"), Some("33")));
+    assert_eq!((o.backlog, o.proxy_protocol), (Some(64), true));
+    assert!(!d.iter().any(|d| d.message.contains("опущены")), "{d:#?}");
+    assert_eq!(listens("unix@/run/up.sock"), "unix:/run/up.sock");
+    assert_eq!(listens("abns@up"), "abns:up");
+}
+
+#[test]
+fn options_of_other_sockets_are_left_out_with_a_warning() {
+    let (cfg, d) = ok(&web("/run/up.sock tfo mss 1400"));
+    assert_eq!(cfg.listen.http_opts, ListenOptions::default());
+    assert!(d.iter().any(|d| d.severity == Severity::Warning && d.message.contains("опущены")), "{d:#?}");
+    let (cfg, _) = ok(&web(":8080 mode 600"));
+    assert_eq!(cfg.listen.http_opts.mode, None);
+}
+
+#[test]
+fn unix_bind_completes_the_unix_sockets_only() {
+    let global = "global\n    unix-bind prefix /srv/jail mode 666 user www gid 33\n";
+    let (cfg, _) = ok(&(global.to_string() + &web("/run/up.sock mode 600")));
+    let o = &cfg.listen.http_opts;
+    assert_eq!(cfg.listen.http.as_ref().unwrap().to_string(), "unix:/srv/jail/run/up.sock");
+    assert_eq!((o.mode, o.user.as_deref(), o.group.as_deref()), (Some(0o600), Some("www"), Some("33")));
+    let (cfg, d) = ok(&(global.to_string() + &web(":8080")));
+    assert_eq!(cfg.listen.http_opts, ListenOptions::default());
+    assert!(!d.iter().any(|d| d.message.contains("опущены")), "{d:#?}");
+    for (line, why) in [("mode 9", "mode"), ("prefix", "без значения"), ("colour red", "неизвестный параметр")] {
+        let d = fail(&(format!("global\n    unix-bind {line}\n") + &web(":8080")));
+        assert!(has_error(&d, 2, why), "{line}: {d:#?}");
+    }
+}
+
+#[test]
+fn servers_may_be_unix_sockets() {
+    let servers = |addr: &str| web(":8080").replace("10.0.0.1:8080", addr);
+    for (addr, ours) in [("/run/app.sock", "unix:/run/app.sock"), ("unix@/run/app.sock", "unix:/run/app.sock"), ("abnsz@app", "abnsz:app")] {
+        let (cfg, _) = ok(&servers(addr));
+        let Action::Proxy(p) = &cfg.sites[0].routes[0].action else { panic!("{addr}") };
+        assert_eq!(p.backends[0].addr.to_string(), ours);
+    }
+    for (addr, why) in [("unix@app.sock", "абсолютный путь"), ("ipv4@app:80", "dns.prefer"), ("10.0.0.1", "нет порта")] {
+        let d = fail(&servers(addr));
+        assert!(has_error(&d, 8, why), "{addr}: {d:#?}");
+    }
+}

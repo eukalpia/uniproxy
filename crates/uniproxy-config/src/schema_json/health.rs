@@ -4,9 +4,10 @@ use serde_json::{Value, json};
 
 pub(super) fn health_schema() -> Value {
     json!({
-        "description": "off или блок. По умолчанию включено: every 5s, timeout 2s, rise 2, fall 3.",
+        "description": "off, имя проверки из раздела checks или блок. По умолчанию включено: every 5s, timeout 2s, rise 2, fall 3.",
         "anyOf": [
             { "enum": ["off"] },
+            { "type": "string", "pattern": "^[^\\s]+$", "description": "Имя проверки из раздела checks." },
             {
                 "type": "object",
                 "additionalProperties": false,
@@ -32,12 +33,12 @@ pub(super) fn health_schema() -> Value {
                     "type": { "enum": ["tcp", "http", "redis", "smtp", "mysql", "pgsql", "ldap", "ssl_hello"], "description": "Вид проверки. По умолчанию http у маршрута и tcp у TCP-listener. mysql и pgsql берут user; mysql берёт mysql." },
                     "user": { "type": "string", "minLength": 1, "description": "Пользователь для mysql (необязательно; без него только приветствие) и pgsql (обязательно)." },
                     "mysql": { "enum": ["post41", "pre41"], "description": "Форма входа MySQL, только вместе с user. По умолчанию post41." },
-                    "expect": { "type": "array", "items": { "type": "object", "minProperties": 1, "maxProperties": 1 }, "description": "Правила: status, rstatus, string, rstring, header; ключ с \"!\" инвертирует." },
+                    "expect": { "type": "array", "items": { "type": "object", "minProperties": 1, "maxProperties": 2 }, "description": "Правила: status, rstatus, string, rstring, header; ключ с \"!\" инвертирует; comment: текст к причине сбоя." },
                     "disable_on_404": { "type": "boolean", "description": "404 переводит сервер в drain, а не в DOWN." },
                     "method": { "type": "string", "pattern": "^[A-Z]+$", "description": "HTTP-метод проверки. По умолчанию GET." },
                     "host": { "type": "string", "description": "Заголовок Host проверки." },
                     "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Дополнительные заголовки запроса проверки." },
-                    "tcp": { "type": "array", "minItems": 1, "items": { "type": "object", "minProperties": 1, "maxProperties": 1 }, "description": "Шаги tcp-check: send, send_binary, expect." }
+                    "tcp": { "type": "array", "minItems": 1, "items": { "type": "object", "minProperties": 1, "maxProperties": 1 }, "description": "Шаги tcp-check: send, send_binary, expect (string, rstring или binary; необязательно comment)." }
                 }
             }
         ]
@@ -47,9 +48,10 @@ pub(super) fn health_schema() -> Value {
 /// `to[].check`.
 pub(super) fn server_check_schema() -> Value {
     json!({
-        "description": "Что в проверках этого сервера иначе, чем в health. off: сервер не проверяется и считается живым.",
+        "description": "Что в проверках этого сервера иначе, чем в health. off: сервер не проверяется и считается живым. Имя: проверка из раздела checks вместо проверки маршрута.",
         "anyOf": [
             { "enum": ["off"] },
+            { "type": "string", "pattern": "^[^\\s]+$", "description": "Имя проверки из раздела checks." },
             {
                 "type": "object",
                 "minProperties": 1,

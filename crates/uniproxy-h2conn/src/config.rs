@@ -22,6 +22,9 @@ pub struct Settings {
     pub max_frame_size: u32,
     /// SETTINGS_MAX_HEADER_LIST_SIZE. Default 64 KiB.
     pub max_header_list_size: u32,
+    /// Streams the peer may open on one connection. The stream that reaches the limit is served,
+    /// then a graceful GOAWAY sends the client to a new connection. `None`: no limit.
+    pub max_total_streams: Option<u32>,
     /// SETTINGS_HEADER_TABLE_SIZE, also the local HPACK table bound. Clamped to
     /// at most 1 MiB, because the peer chooses how much of it to fill. Default 4096.
     pub header_table_size: u32,
@@ -50,6 +53,7 @@ impl Default for Settings {
             max_frame_size: 16_384,
             max_header_list_size: 64 * 1024,
             header_table_size: 4096,
+            max_total_streams: None,
             max_header_block_bytes: 128 * 1024,
             max_header_fields: 256,
             max_pending_events: 1024,

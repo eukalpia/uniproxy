@@ -113,8 +113,9 @@ impl Picker {
     ///
     /// Серверы, занятые до `max_connections`, пропускаются; если заняты все, тоже `None`
     /// (ждать места — [`Picker::pick_wait`]).
-    pub fn pick(&self, client: IpAddr, avoid: &[usize]) -> Option<Lease> {
-        match self.attempt(client, None, avoid) {
+    /// Without an address (a client of a unix socket) [`Algo::Source`] takes the servers in turn.
+    pub fn pick(&self, client: impl Into<Option<IpAddr>>, avoid: &[usize]) -> Option<Lease> {
+        match self.attempt(client.into(), None, avoid) {
             Attempt::Got(l) => Some(l),
             Attempt::Full | Attempt::None => None,
         }
@@ -122,7 +123,12 @@ impl Picker {
 
     /// Как [`Picker::pick`], но если все доступные серверы заняты, ждёт в общей FIFO-очереди
     /// пула до `queue_timeout`. Ожидание отменяется вместе с future.
-    pub async fn pick_wait(&self, client: IpAddr, avoid: &[usize], queue_timeout: Duration) -> Result<Lease, PickError> {
+    pub async fn pick_wait(
+        &self,
+        client: impl Into<Option<IpAddr>>,
+        avoid: &[usize],
+        queue_timeout: Duration,
+    ) -> Result<Lease, PickError> {
         self.pick_wait_keyed(client, None, avoid, queue_timeout).await
     }
 
@@ -166,11 +172,12 @@ impl Picker {
     /// Как [`Picker::pick_wait`], с ключом запроса для [`Algo::Hash`] (хеш пути, заголовка).
     pub async fn pick_wait_keyed(
         &self,
-        client: IpAddr,
+        client: impl Into<Option<IpAddr>>,
         key: Option<u64>,
         avoid: &[usize],
         limit: Duration,
     ) -> Result<Lease, PickError> {
+        let client = client.into();
         let attempt = || match self.attempt(client, key, avoid) {
             Attempt::Got(l) => Some(Ok(l)),
             Attempt::None => Some(Err(PickError::NoServer)),
@@ -192,7 +199,7 @@ impl Picker {
         uniproxy_rt::timeout(limit, answer).await.map_err(|_| PickError::QueueTimeout)
     }
 
-    fn attempt(&self, client: IpAddr, key: Option<u64>, avoid: &[usize]) -> Attempt {
+    fn attempt(&self, client: Option<IpAddr>, key: Option<u64>, avoid: &[usize]) -> Attempt {
         // A slot can be taken by another thread between the check and the CAS; re-pick then.
         for _ in 0..=self.pool.servers.len() {
             let mut elig = self.eligible.borrow_mut();
@@ -208,12 +215,13 @@ impl Picker {
                 Algo::LeastConn => self.pick_least_conn(elig),
                 Algo::Random => self.pick_random(elig),
                 Algo::RandomDraws(n) => self.pick_random_draws(elig, n),
-                Algo::Source => self.pick_keyed(elig, &tier, client_key(client)),
                 Algo::First => elig.iter().position(|&e| e),
-                Algo::Hash => match key {
-                    Some(k) => self.pick_keyed(elig, &tier, k),
-                    None => self.pick_round_robin(&tier, elig),
-                },
+                algo @ (Algo::Source | Algo::Hash) => {
+                    match if algo == Algo::Source { client.map(client_key) } else { key } {
+                        Some(k) => self.pick_keyed(elig, &tier, k),
+                        None => self.pick_round_robin(&tier, elig),
+                    }
+                }
             }) else {
                 return Attempt::None;
             };

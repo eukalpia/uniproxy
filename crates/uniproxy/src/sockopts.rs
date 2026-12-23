@@ -6,9 +6,13 @@
 use std::io;
 use std::net::SocketAddr;
 
+use uniproxy_addr::{Addr, UnixAddr};
 use uniproxy_config::Config;
 use uniproxy_config::model::{Address, ListenOptions, TcpKeepAlive, TcpListener};
+use uniproxy_io::privs;
 use uniproxy_io::sock::{self, KeepAlive, ListenOpts, StreamOpts};
+use uniproxy_io::sockbuf::Buffers;
+use uniproxy_io::unix::Access;
 use uniproxy_rt::note;
 
 /// Seconds for a keep-alive setting (the config keeps these at least one second).
@@ -22,27 +26,51 @@ fn keepalive(k: &TcpKeepAlive) -> KeepAlive {
 
 /// The address and socket options of a listener. `:80` means every address of the machine, IPv6
 /// and IPv4 in one socket (IPv4 only where the system has no IPv6).
-pub(crate) fn listener(address: &Address, o: &ListenOptions) -> Result<(SocketAddr, ListenOpts), String> {
+pub(crate) fn listener(address: &Address, o: &ListenOptions) -> Result<(Addr, ListenOpts), String> {
     let mut opts = listen_opts(o);
     let addr = match address {
         Address::Any { port } if sock::has_ipv6() => {
             opts.v6only = Some(o.v6only);
-            SocketAddr::from(([0u16; 8], *port))
+            Addr::Ip(([0u16; 8], *port).into())
         }
-        Address::Any { port } => SocketAddr::from(([0u8; 4], *port)),
-        Address::Ip(a) => *a,
+        Address::Any { port } => Addr::Ip(([0u8; 4], *port).into()),
+        Address::Ip(a) => Addr::Ip(*a),
         Address::Name { host, port } => return Err(format!("listen address must be an IP, not a name: {host}:{port}")),
-        Address::Unix(p) => return Err(format!("unix-socket listeners are not supported yet: {}", p.display())),
+        Address::Unix(a) => {
+            opts.access = access(o).map_err(|e| format!("cannot listen on {a}: {e}"))?;
+            Addr::Unix(known_here(*a)?)
+        }
     };
     Ok((addr, opts))
 }
 
+/// `a`, unless it is a socket without a file and this system has no such thing.
+pub(crate) fn known_here(a: UnixAddr) -> Result<UnixAddr, String> {
+    match a.path() {
+        None if !cfg!(target_os = "linux") => Err(format!("{a}: only Linux has unix sockets without a file, use unix:/path")),
+        _ => Ok(a),
+    }
+}
+
+fn access(o: &ListenOptions) -> io::Result<Access> {
+    let of_us = Access::default();
+    Ok(Access {
+        mode: o.mode.unwrap_or(of_us.mode),
+        uid: o.user.as_deref().map(privs::lookup_user).transpose()?.map(|a| a.uid),
+        gid: o.group.as_deref().map(privs::lookup_group).transpose()?,
+    })
+}
+
 /// Why a listener could not be opened, with what to do about the usual reasons.
-pub(crate) fn listen_error(addr: SocketAddr, e: &io::Error) -> String {
+pub(crate) fn listen_error(addr: Addr, e: &io::Error) -> String {
     let hint = match e.kind() {
-        io::ErrorKind::PermissionDenied if addr.port() < 1024 => {
+        io::ErrorKind::PermissionDenied if addr.port().is_some_and(|p| p < 1024) => {
             " (ports below 1024 need root, or on Linux: setcap cap_net_bind_service=+ep uniproxy; or choose a port above 1023)"
         }
+        io::ErrorKind::PermissionDenied if addr.unix().is_some() => {
+            " (it takes the right to write in the directory, and root to give the socket to another user)"
+        }
+        io::ErrorKind::NotFound if addr.unix().is_some() => " (there is no such directory)",
         io::ErrorKind::AddrInUse => " (another program, or another uniproxy, already listens there)",
         io::ErrorKind::AddrNotAvailable => " (this machine has no such address)",
         _ => "",
@@ -67,6 +95,7 @@ fn listen_opts(o: &ListenOptions) -> ListenOpts {
         mss: o.mss,
         interface: o.interface.clone(),
         transparent: o.transparent,
+        access: Access::default(),
     }
 }
 
@@ -116,18 +145,28 @@ pub(crate) fn note_backlog(config: &Config) {
     }
 }
 
+/// `limits.sockets`: of accepted connections, and of connections to servers.
+pub(crate) fn buffers(config: &Config) -> [Buffers; 2] {
+    let s = &config.limits.sockets;
+    [&s.client, &s.server].map(|s| Buffers { rcvbuf: s.rcvbuf, sndbuf: s.sndbuf, notsent_lowat: s.notsent_lowat })
+}
+
 /// Asks the system to apply every connection option, once, to a throwaway socket.
 pub(crate) fn check(config: &Config) -> Result<(), String> {
-    let web = [
-        ("listen.http", &config.listen.http_opts),
-        ("listen.https", &config.listen.https_opts),
-        ("listen.admin", &config.listen.admin_opts),
-    ];
-    for (name, o) in web {
+    for (side, b) in ["client", "server"].into_iter().zip(buffers(config)) {
+        b.check().map_err(|e| format!("limits.sockets.{side}: {e}"))?;
+    }
+    let l = &config.listen;
+    let web = [("listen.http", &l.http, &l.http_opts), ("listen.https", &l.https, &l.https_opts), ("listen.admin", &l.admin, &l.admin_opts)];
+    for (name, address, o) in web {
+        if let Some(address) = address {
+            listener(address, o).map_err(|e| format!("{name}: {e}"))?;
+        }
         probe_accepted(&accepted_opts(o)).map_err(|e| format!("{name}: {e}"))?;
     }
     for (i, t) in config.tcp.iter().enumerate() {
         let n = i + 1;
+        listener(&t.listen, &t.listen_opts).map_err(|e| format!("tcp listener {n}: {e}"))?;
         probe_accepted(&accepted_opts(&t.listen_opts)).map_err(|e| format!("tcp listener {n}: {e}"))?;
         // The probe binds `source` on port 0: it checks that the address is local, and does not
         // fail on a port an old worker still uses during a reload. The family follows `source`;
@@ -149,12 +188,26 @@ pub(crate) fn check(config: &Config) -> Result<(), String> {
 
 fn probe_accepted(opts: &StreamOpts) -> io::Result<()> {
     let s = sock::tcp_for(&SocketAddr::from(([127, 0, 0, 1], 0)))?;
-    sock::apply_stream(&s, opts)
+    sock::prepare_accepted(&s, opts)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_socket_setting_that_the_system_refuses_fails_the_check() {
+        let load = |sockets: &str| {
+            let text = format!("limits: {{sockets: {sockets}}}\nsites:\n  a.test:\n    to: [10.0.0.1:80]\n    tls: off\n");
+            check(&uniproxy_config::from_yaml(&text, "t.yaml").unwrap())
+        };
+        assert_eq!(load("{server: {rcvbuf: 64k, sndbuf: 64k}}"), Ok(()));
+        let lowat = load("{server: {notsent_lowat: 16k}}");
+        match cfg!(target_os = "linux") {
+            true => assert_eq!(lowat, Ok(())),
+            false => assert!(lowat.unwrap_err().starts_with("limits.sockets.server: "), ""),
+        }
+    }
 
     #[test]
     fn a_kernel_limit_below_the_backlog_is_reported() {

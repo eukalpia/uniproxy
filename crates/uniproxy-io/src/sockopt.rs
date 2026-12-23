@@ -150,7 +150,7 @@ pub(crate) fn set_transparent(fd: RawFd, v6: bool) -> io::Result<()> {
 
 /// Binds an unconnected socket to a local address before connect (`source`).
 pub(crate) fn bind_source(fd: RawFd, addr: &SocketAddr) -> io::Result<()> {
-    let (storage, len) = sys::sockaddr_from(addr);
+    let (storage, len) = sys::inet_from(addr);
     // SAFETY: `storage` holds a valid sockaddr of `len` bytes for the duration of the call.
     cvt(unsafe { libc::bind(fd, &storage as *const _ as *const libc::sockaddr, len) }).map(drop)
 }
@@ -343,7 +343,7 @@ mod tests {
             let fl = libc::fcntl(fd, libc::F_GETFL);
             assert_eq!(libc::fcntl(fd, libc::F_SETFL, fl & !libc::O_NONBLOCK), 0);
         }
-        let (storage, len) = crate::sys::sockaddr_from(&target);
+        let (storage, len) = crate::sys::inet_from(&target);
         // SAFETY: `storage` holds a valid sockaddr of `len` bytes.
         let r = unsafe { libc::connect(fd, &storage as *const _ as *const libc::sockaddr, len) };
         assert_eq!(r, 0, "{}", std::io::Error::last_os_error());

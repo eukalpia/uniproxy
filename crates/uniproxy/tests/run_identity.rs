@@ -1,0 +1,96 @@
+//! `run`: the name of this node in `show info`, who the process runs as, and its limits.
+
+use crate::support::{api, free_port, start, write_config};
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+#[test]
+fn show_info_names_the_node_and_describes_it() {
+    let (admin, http) = (free_port(), free_port());
+    let text = format!(
+        "listen: {{http: \"127.0.0.1:{http}\", https: off, admin: \"127.0.0.1:{admin}\"}}\napi: {{token: {TOKEN}}}\n\
+         run: {{node: edge-7, description: \"Edge in Rome\"}}\n\
+         sites:\n  a.com:\n    to: 127.0.0.1:1\n"
+    );
+    let _running = start(&write_config("run-identity", &text));
+    let info = api(admin, TOKEN, "show info");
+    assert!(info.contains("node: edge-7\n"), "{info}");
+    assert!(info.contains("description: Edge in Rome\n"), "{info}");
+}
+
+#[test]
+fn without_them_show_info_has_no_description_line() {
+    let (admin, http) = (free_port(), free_port());
+    let text = format!(
+        "listen: {{http: \"127.0.0.1:{http}\", https: off, admin: \"127.0.0.1:{admin}\"}}\napi: {{token: {TOKEN}}}\n\
+         sites:\n  a.com:\n    to: 127.0.0.1:1\n"
+    );
+    let _running = start(&write_config("run-identity-default", &text));
+    let info = api(admin, TOKEN, "show info");
+    assert!(info.contains("node: "), "{info}");
+    assert!(!info.contains("description:"), "{info}");
+}
+
+/// A hard limit below the soft one is refused by the system: with `strict_limits` the start fails
+/// and says why; without it the proxy starts with the system's limit.
+#[test]
+fn a_refused_open_files_limit_stops_the_start_only_when_strict() {
+    let admin = free_port();
+    let base = format!(
+        "listen: {{http: \"127.0.0.1:{}\", https: off, admin: \"127.0.0.1:{admin}\"}}\napi: {{token: {TOKEN}}}\n\
+         sites:\n  a.com:\n    to: 127.0.0.1:1\n",
+        free_port()
+    );
+    let strict = format!("run: {{max_open_files: 2000, open_files_hard: 1000, strict_limits: true}}\n{base}");
+    let out = std::process::Command::new(crate::support::BIN)
+        .arg("-c")
+        .arg(write_config("run-identity-strict", &strict))
+        .args(["--threads", "1"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("run.max_open_files"), "{out:?}");
+
+    let lenient = format!("run: {{max_open_files: 2000, open_files_hard: 1000}}\n{base}");
+    let _running = start(&write_config("run-identity-lenient", &lenient));
+    assert!(api(admin, TOKEN, "show info").contains("node: "));
+}
+
+/// `run.user` and `run.group` take a number as well as a name; `--check` looks both up.
+#[test]
+fn numeric_user_and_group_pass_the_check() {
+    let text = "run: {user: \"0\", group: \"0\"}\nsites:\n  a.com:\n    to: 127.0.0.1:1\n";
+    let out = std::process::Command::new(crate::support::BIN)
+        .arg("-c")
+        .arg(write_config("run-identity-numeric", text))
+        .arg("--check")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+/// The system lets the process open 512 files, limit and all: it takes as many clients as it can
+/// serve with them, and says so. With `strict_limits` it does not start.
+#[test]
+fn connections_that_have_no_room_under_the_limit_on_open_files_are_not_taken() {
+    let (admin, http) = (free_port(), free_port());
+    let start_with = |name: &str, run: &str| {
+        let text = format!(
+            "listen: {{http: \"127.0.0.1:{http}\", https: off, admin: \"127.0.0.1:{admin}\"}}\napi: {{token: {TOKEN}}}\n{run}\
+             limits: {{max_connections: 5000}}\nsites:\n  a.com:\n    to: 127.0.0.1:1\n"
+        );
+        let mut shell = std::process::Command::new("sh");
+        shell.args(["-c", "ulimit -n 512 && exec \"$0\" \"$@\"", crate::support::BIN, "--threads", "1", "--no-supervisor", "-c"]);
+        shell.arg(write_config(name, &text)).stderr(std::process::Stdio::piped());
+        shell
+    };
+    let running = crate::support::Proc(start_with("open-files", "").spawn().unwrap());
+    let info = api(admin, TOKEN, "show info");
+    drop(running);
+    assert!(info.contains("Maxconn: 192\n"), "{info}");
+
+    let out = start_with("open-files-strict", "run: {strict_limits: true}\n").output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(said.contains("512 open files are allowed") && said.contains("limits.max_connections: 5000"), "{said}");
+}

@@ -4,6 +4,9 @@ use std::borrow::Cow;
 use std::net::SocketAddr;
 
 use uniproxy_acl::ctx::Timers;
+use uniproxy_acl::fact::Fact;
+use uniproxy_acl::sample::Sample;
+use uniproxy_addr::Addr;
 use uniproxy_core::lb::{Pool, Server};
 use uniproxy_log::{Level, LogHandle, is_anomaly};
 use uniproxy_route::SiteId;
@@ -13,7 +16,8 @@ use uniproxy_rules::LogLevel;
 use crate::client_conn::ClientConn;
 use crate::ctx::ConnInfo;
 use crate::exchange::Exchange;
-use crate::service::{RouteRt, Worker};
+use crate::place::{Known, Place};
+use crate::service::Worker;
 use crate::timeline::Arrival;
 use crate::txn::Txn;
 
@@ -70,7 +74,7 @@ pub(crate) fn finished(
     if let (Some(log), Some(line)) = (&w.log, line)
         && let Some(level) = level(w, site, ex, txn)
     {
-        write_log(w, log, level, conn, route, line, ex, txn, came);
+        write_log(w, log, level, conn, reached, line, ex, txn, came);
     }
     if let Some(t) = txn {
         t.stick.release();
@@ -136,31 +140,25 @@ fn write_log(
     log: &LogHandle,
     level: Level,
     conn: &ClientConn,
-    route: Option<usize>,
+    reached: Reached,
     line: &LogLine,
     ex: &Exchange,
     txn: Option<&Txn>,
     came: &Arrival,
 ) {
     let (peer, tls) = (conn.peer, conn.tls.is_some());
-    let backend = route.map_or("-", |r| w.svc.route_names[r].as_str());
+    let place = Place { w, tls, site: reached.site.map(SiteId::index), route: reached.route };
     let (method, target, version) = (line.method.as_str(), line.target.as_str(), line.version.as_str());
     if let Some(fmt) = &w.svc.log_fmt {
-        let pool = route.and_then(|r| match &w.svc.routes[r] {
-            RouteRt::Proxy(p) => Some(&*p.pool),
-            RouteRt::Redirect { .. } => None,
-        });
         let info = AccessInfo {
-            w,
-            backend,
-            pool,
+            place,
             method,
             target,
             version,
             ex,
             txn,
             conn: conn.info(),
-            number: came.number,
+            came,
             timers: came.timers(&ex.stages, rt::now()),
         };
         LOG_SCRATCH.with(|cell| {
@@ -174,8 +172,8 @@ fn write_log(
     let rec = uniproxy_log::AccessRecord {
         ts: std::time::SystemTime::now(),
         client: peer,
-        frontend: if tls { "https" } else { "http" },
-        backend,
+        frontend: w.svc.gate(tls).name(),
+        backend: place.backend().unwrap_or("-"),
         server: ex.server,
         request: Some(uniproxy_log::Request { method, path: target, status: ex.status }),
         bytes_in: ex.bytes_in,
@@ -199,23 +197,21 @@ thread_local! {
 
 /// What the HAProxy log-format aliases see of one exchange.
 struct AccessInfo<'a> {
-    w: &'a Worker,
-    backend: &'a str,
-    pool: Option<&'a Pool>,
+    place: Place<'a>,
     method: &'a str,
     target: &'a str,
     version: &'a str,
     ex: &'a Exchange,
     txn: Option<&'a Txn>,
     conn: ConnInfo<'a>,
-    number: u64,
+    came: &'a Arrival,
     timers: Timers,
 }
 
 impl AccessInfo<'_> {
     /// The last server that was tried.
     fn server(&self) -> Option<&Server> {
-        self.pool?.servers().get(self.ex.tried?).map(|s| &**s)
+        self.place.pool()?.servers().get(self.ex.tried?).map(|s| &**s)
     }
 
     /// 1 if the request was on a server: it has left it by now, but the line counts it.
@@ -256,13 +252,13 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
         Some(self.ex.bytes_in)
     }
     fn frontend_name(&self) -> Option<&[u8]> {
-        Some(if self.conn.tls.is_some() { b"https" } else { b"http" })
+        Some(self.place.w.svc.gate(self.place.tls).name().as_bytes())
     }
     fn frontend_ssl(&self) -> bool {
         self.conn.tls.is_some()
     }
     fn backend_name(&self) -> Option<&[u8]> {
-        Some(self.backend.as_bytes())
+        Some(self.place.backend().unwrap_or("-").as_bytes())
     }
     fn server_name(&self) -> Option<&[u8]> {
         Some(self.server()?.name().as_bytes())
@@ -272,38 +268,41 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
         (t.len() == 2).then(|| [t[0], t[1]])
     }
     fn actconn(&self) -> Option<u64> {
-        Some(self.w.svc.global().open() as u64)
+        Some(self.place.w.svc.global().open() as u64)
     }
     fn feconn(&self) -> Option<u64> {
-        Some(self.w.svc.gate(self.conn.tls.is_some()).open() as u64)
+        Some(self.place.w.svc.gate(self.place.tls).open() as u64)
     }
     fn retries(&self) -> Option<u32> {
         Some(self.ex.retries)
+    }
+    fn redispatched(&self) -> bool {
+        self.ex.redispatched
     }
     fn pid(&self) -> Option<u32> {
         Some(std::process::id())
     }
     fn thread_id(&self) -> Option<u32> {
-        Some(self.w.thread_index as u32)
+        Some(self.place.w.thread_index as u32)
     }
-    fn client_addr(&self) -> Option<SocketAddr> {
+    fn client_addr(&self) -> Option<Addr> {
         Some(self.conn.peer)
     }
-    fn frontend_addr(&self) -> Option<SocketAddr> {
+    fn frontend_addr(&self) -> Option<Addr> {
         self.conn.local
     }
-    fn server_addr(&self) -> Option<SocketAddr> {
+    fn server_addr(&self) -> Option<Addr> {
         self.ex.server
     }
-    fn backend_addr(&self) -> Option<SocketAddr> {
-        self.ex.back.as_ref()?.conn.local_addr
+    fn backend_addr(&self) -> Option<Addr> {
+        self.ex.back.as_ref()?.conn.local_addr.map(Addr::Ip)
     }
     fn request_counter(&self) -> Option<u64> {
-        Some(self.number)
+        Some(self.came.number)
     }
     fn beconn(&self) -> Option<u64> {
         let active = |p: &Pool| p.servers().iter().map(|s| u64::from(s.active())).sum::<u64>();
-        Some(self.pool.map_or(0, active) + self.reached())
+        Some(self.place.pool().map_or(0, active) + self.reached())
     }
     fn srv_conn(&self) -> Option<u64> {
         Some(self.server().map_or(0, |s| u64::from(s.active())) + self.reached())
@@ -348,10 +347,10 @@ struct LogCtx<'a>(&'a AccessInfo<'a>);
 
 impl uniproxy_acl::ctx::Ctx for LogCtx<'_> {
     fn src(&self) -> Option<SocketAddr> {
-        Some(self.0.conn.peer)
+        self.0.conn.peer.inet()
     }
     fn dst(&self) -> Option<SocketAddr> {
-        self.0.conn.local
+        self.0.conn.local?.inet()
     }
     fn ssl_fc(&self) -> bool {
         self.0.conn.tls.is_some()
@@ -372,7 +371,7 @@ impl uniproxy_acl::ctx::Ctx for LogCtx<'_> {
         self.0.conn.session
     }
     fn front_addrs(&self) -> Option<(SocketAddr, SocketAddr)> {
-        Some((self.0.conn.peer, self.0.conn.local?))
+        Some((self.0.conn.peer.inet()?, self.0.conn.local?.inet()?))
     }
     fn front_conn(&self) -> Option<uniproxy_acl::ctx::FrontConn> {
         Some(self.0.conn.front(self.0.version.starts_with("HTTP/2")))
@@ -387,10 +386,13 @@ impl uniproxy_acl::ctx::Ctx for LogCtx<'_> {
         Some(self.0.timers)
     }
     fn request_number(&self) -> Option<u64> {
-        Some(self.0.number)
+        Some(self.0.came.number)
     }
     fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
-        self.0.w.counters(self.0.conn.tls.is_some(), self.0.pool).get(name, arg)
+        self.0.place.counter(name, arg)
+    }
+    fn fact(&self, which: Fact) -> Option<Sample<'_>> {
+        Known { place: self.0.place, came: self.0.came, txn: self.0.txn, ex: Some(self.0.ex) }.fact(which)
     }
     fn unique_id(&self) -> Option<&[u8]> {
         self.0.txn?.id()
@@ -416,7 +418,7 @@ impl uniproxy_acl::ctx::Ctx for LogCtx<'_> {
     fn stick_tables(&self) -> Option<&dyn uniproxy_acl::ctx::StickTables> {
         self.0.txn.map(|t| &t.stick as &dyn uniproxy_acl::ctx::StickTables)
     }
-    fn var(&self, name: &str) -> Option<uniproxy_acl::sample::Sample<'_>> {
+    fn var(&self, name: &str) -> Option<Sample<'_>> {
         self.0.txn?.var(name)
     }
 }

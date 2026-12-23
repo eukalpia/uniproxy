@@ -1,6 +1,5 @@
 //! Log-injection defense: request data can never split or forge a line.
 
-use std::net::SocketAddr;
 use std::time::{Duration, UNIX_EPOCH};
 
 use uniproxy_log::{AccessRecord, LineBuf, Request, format_default, format_json};
@@ -8,7 +7,7 @@ use uniproxy_log::{AccessRecord, LineBuf, Request, format_default, format_json};
 fn record<'a>(path: &'a str, method: &'a str) -> AccessRecord<'a> {
     AccessRecord {
         ts: UNIX_EPOCH + Duration::from_millis(1_000_000_123),
-        client: "192.0.2.1:51234".parse::<SocketAddr>().unwrap(),
+        client: "192.0.2.1:51234".parse().unwrap(),
         frontend: "http-in",
         backend: "api",
         server: Some("10.0.0.5:8080".parse().unwrap()),

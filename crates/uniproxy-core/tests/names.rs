@@ -85,18 +85,18 @@ fn a_server_follows_its_name() {
     hosts.set("app", &["10.0.0.1:80", "10.0.0.2:80"]);
     let (_names, pool) = follow(one("app", 80), &hosts.sources(OFTEN));
     let s = &pool.servers()[0];
-    assert_eq!((s.name(), s.addr()), ("app:80", addr("10.0.0.1:80")));
+    assert_eq!((s.name(), s.addr()), ("app:80", addr("10.0.0.1:80").into()));
 
     hosts.set("app", &["10.0.0.2:80", "10.0.0.1:80"]);
     hosts.settle();
-    assert_eq!(s.addr(), addr("10.0.0.1:80"), "another order is not a move");
+    assert_eq!(s.addr(), addr("10.0.0.1:80").into(), "another order is not a move");
 
     hosts.set("app", &["10.0.0.7:80"]);
-    until("the move", || s.addr() == addr("10.0.0.7:80"));
+    until("the move", || s.addr() == addr("10.0.0.7:80").into());
 
     hosts.names.lock().unwrap().clear();
     hosts.settle();
-    assert_eq!(s.addr(), addr("10.0.0.7:80"), "the last address stays while the name is not found");
+    assert_eq!(s.addr(), addr("10.0.0.7:80").into(), "the last address stays while the name is not found");
     assert!(s.is_up());
 }
 
@@ -105,7 +105,7 @@ fn a_name_that_is_not_there_yet_gets_requests_once_it_is() {
     let hosts = Arc::new(Hosts::default());
     let (_names, pool) = follow(one("late", 80), &hosts.sources(OFTEN));
     let picker = pool.picker(0);
-    let client = "192.0.2.1".parse().unwrap();
+    let client: std::net::IpAddr = "192.0.2.1".parse().unwrap();
     assert!(!pool.servers()[0].is_up());
     assert!(picker.pick(client, &[]).is_none());
     hosts.set("late", &["10.0.0.1:80"]);
@@ -127,8 +127,8 @@ fn an_unreachable_server_is_looked_for_at_once() {
         let limit = Duration::from_secs(1);
         let e = connect(s, limit).await.err().expect("nobody is at the old address");
         s.unreachable(&e);
-        until("the new address", || s.addr() == live_at);
-        assert_eq!(connect(s, limit).await.unwrap().addr, live_at);
+        until("the new address", || s.addr() == live_at.into());
+        assert_eq!(connect(s, limit).await.unwrap().addr, live_at.into());
     });
 }
 

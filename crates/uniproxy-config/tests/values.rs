@@ -2,8 +2,8 @@
 //! порты, веса, балансировка. Проверяются точные сообщения и подсказки.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::time::Duration;
+use uniproxy_addr::UnixAddr;
 use uniproxy_config::model::*;
 use uniproxy_config::value::{self, ValueError};
 
@@ -203,7 +203,7 @@ fn address_table() {
         ),
         (
             "unix:/run/app.sock",
-            Ok(Address::Unix(PathBuf::from("/run/app.sock"))),
+            Ok(Address::Unix(UnixAddr::parse("unix:/run/app.sock").unwrap().unwrap())),
         ),
         (
             "unix:run.sock",

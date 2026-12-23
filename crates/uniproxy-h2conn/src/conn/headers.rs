@@ -134,6 +134,11 @@ impl Connection {
         if end_stream && content_length.is_some_and(|n| n != 0) {
             return self.stream_error(sid, ErrorCode::PROTOCOL_ERROR);
         }
+        self.opened = self.opened.saturating_add(1);
+        if self.cfg.max_total_streams.is_some_and(|max| self.opened >= max) {
+            // The stream that reaches the limit is served; the peer gets no more after it.
+            self.go_away(ErrorCode::NO_ERROR);
+        }
         let mut st = Stream::new(self.cfg.initial_window_size, self.peer_initial_window);
         st.state = if end_stream {
             State::HalfClosedRemote

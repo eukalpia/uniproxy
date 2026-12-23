@@ -56,7 +56,7 @@ fn tcp_listeners_are_in_the_statistics_and_the_runtime_api_without_any_site() {
     assert_eq!(through(port, "12345"), "54321");
 
     // The counts of a connection are complete once both of its ends are closed.
-    let (proxy, one) = (format!("tcp:127.0.0.1:{port}"), format!("127.0.0.1:{server}#0"));
+    let (proxy, one) = (format!("tcp:127.0.0.1:{port}"), format!("127.0.0.1:{server}"));
     let started = Instant::now();
     let stat = loop {
         let stat = api(admin, TOKEN, "show stat");

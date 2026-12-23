@@ -71,7 +71,7 @@ fn send_name_header_and_restrict_names_map() {
     let (cfg, _) = ok(&src);
     let o = &site(&cfg, "a.example.com").options;
     assert_eq!(o.send_name_header.as_deref(), Some("X-Srv"));
-    assert_eq!(o.restrict_req_hdr_names, RestrictHdrNames::Reject);
+    assert_eq!(o.restrict_req_hdr_names, Some(RestrictHdrNames::Reject));
 }
 
 #[test]

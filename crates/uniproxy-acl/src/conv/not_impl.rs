@@ -10,7 +10,6 @@ pub static NOT_IMPLEMENTED: &[&str] = &[
     "aes_gcm_enc:var-write",
     "capture-req:capture",
     "capture-res:capture",
-    "curve2name:openssl",
     "da-csv-conv:vendor-db",
     "debug:debug-sink",
     "fe_exists:runtime-state",
@@ -25,5 +24,4 @@ pub static NOT_IMPLEMENTED: &[&str] = &[
     "srv_queue:runtime-state",
     "unset-var:var-write",
     "when:acl-condition",
-    "x509_v_err_str:openssl",
 ];

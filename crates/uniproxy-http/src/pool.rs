@@ -6,10 +6,10 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use uniproxy_addr::Addr;
 use uniproxy_core::announce::Announce;
 use uniproxy_core::lb::Server;
 use uniproxy_core::upstream::Upstream;
@@ -19,7 +19,7 @@ use uniproxy_core::upstream::Upstream;
 /// never carry a request of a route that asked for the check.
 #[derive(PartialEq, Eq, Hash, Clone)]
 pub(crate) struct Key {
-    addr: SocketAddr,
+    addr: Addr,
     /// The client configuration (one per distinct trust setting, alive as long as its servers)
     /// and the verified name.
     tls: Option<(usize, uniproxy_tls::ServerName<'static>)>,
@@ -27,7 +27,7 @@ pub(crate) struct Key {
 
 impl Key {
     /// Connections to `s` at `addr`: not always where the server is now.
-    pub fn of(s: &Server, addr: SocketAddr) -> Key {
+    pub fn of(s: &Server, addr: Addr) -> Key {
         Key { addr, tls: s.tls.as_ref().map(|t| (Arc::as_ptr(&t.config) as usize, t.name.clone())) }
     }
 }
@@ -127,7 +127,7 @@ mod tests {
         rt::block_on(async {
             let listeners = [(); 2].map(|()| rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap());
             let [old, new] = [0, 1].map(|i| listeners[i].local_addr().unwrap());
-            let spec = ServerSpec::new(Addrs { name: "app:80".into(), list: vec![old] });
+            let spec = ServerSpec::new(Addrs::named("app:80", vec![old]));
             let pool = Pool::with_limits(vec![spec], Algo::RoundRobin);
             let server = &pool.servers()[0];
             let idle = IdlePool::new(8);
@@ -145,7 +145,7 @@ mod tests {
             let held = || idle.conns.borrow().values().map(VecDeque::len).collect::<Vec<_>>();
             idle.sweep(now + second);
             assert_eq!(held().iter().sum::<usize>(), 2);
-            assert_eq!(idle.take(server, now + second, false, None).map(|c| c.addr), Some(new));
+            assert_eq!(idle.take(server, now + second, false, None).map(|c| c.addr), Some(new.into()));
             idle.sweep(now + second * 3);
             assert!(held().is_empty());
         });
@@ -159,14 +159,14 @@ mod tests {
             let addr = listener.local_addr().unwrap();
             let spec = ServerSpec {
                 send_proxy: SendProxy::V1,
-                ..ServerSpec::new(Addrs { name: "app:80".into(), list: vec![addr] })
+                ..ServerSpec::new(Addrs::named("app:80", vec![addr]))
             };
             let pool = Pool::with_limits(vec![spec], Algo::RoundRobin);
             let server = &pool.servers()[0];
             let idle = IdlePool::new(8);
             let now = rt::now();
             let keep = Keep { most: None, age: Duration::from_secs(30) };
-            let to = |src: &str| Client { src: src.parse().unwrap(), dst: addr };
+            let to = |src: &str| Client { src: src.parse().unwrap(), dst: addr.into() };
             let (a, b) = (to("10.0.0.1:1000"), to("10.0.0.2:1000"));
 
             let conn = connect_for(server, Some(a), Duration::from_secs(1)).await.unwrap();
@@ -188,7 +188,7 @@ mod tests {
             let addr = listener.local_addr().unwrap();
             let spec = ServerSpec {
                 max_reuse: Some(1),
-                ..ServerSpec::new(Addrs { name: "app:80".into(), list: vec![addr] })
+                ..ServerSpec::new(Addrs::named("app:80", vec![addr]))
             };
             let pool = Pool::with_limits(vec![spec], Algo::RoundRobin);
             let server = &pool.servers()[0];
@@ -210,12 +210,12 @@ mod tests {
             let addr = listener.local_addr().unwrap();
             let spec = ServerSpec {
                 send_proxy: SendProxy::V2,
-                ..ServerSpec::new(Addrs { name: "app:80".into(), list: vec![addr] })
+                ..ServerSpec::new(Addrs::named("app:80", vec![addr]))
             };
             let pool = Pool::with_limits(vec![spec], Algo::RoundRobin);
             let server = &pool.servers()[0];
             let (idle, now) = (IdlePool::new(2), rt::now());
-            let client = |port| Client { src: SocketAddr::from(([10, 0, 0, 1], port)), dst: addr };
+            let client = |port| Client { src: Addr::Ip(([10, 0, 0, 1], port).into()), dst: addr.into() };
             for port in 1..=4 {
                 let conn = connect_for(server, Some(client(port)), Duration::from_secs(1)).await.unwrap();
                 idle.put(server, conn, now, Keep { most: None, age: Duration::from_secs(30) });

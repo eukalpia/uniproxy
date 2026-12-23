@@ -2,7 +2,6 @@
 //! of a TCP listener.
 use super::{addr, quote};
 use crate::time::format_ms;
-use std::time::Duration;
 use uniproxy_config::model::{AccessLog, Address, ListenOptions, LogConfig, LogFormat, TlsVersion};
 use crate::interp::ListenTls;
 
@@ -37,6 +36,14 @@ pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
     }
     if o.proxy_protocol {
         f.push("proxy_protocol: accept".into());
+    }
+    if let Some(mode) = o.mode {
+        f.push(format!("mode: \"{mode:o}\""));
+    }
+    for (key, name) in [("user", &o.user), ("group", &o.group)] {
+        if let Some(name) = name {
+            f.push(format!("{key}: {}", quote(name)));
+        }
     }
     f
 }
@@ -88,13 +95,6 @@ pub(super) fn tls(listener: Option<ListenTls>, certs: &[String], acme: &crate::a
         parts.push(format!("acme_email: {}", quote(mail)));
     }
     (!parts.is_empty()).then(|| format!("tls: {{{}}}\n", parts.join(", ")))
-}
-
-pub(super) fn limits(max_connections: Option<u32>, header_timeout: Option<Duration>) -> Option<String> {
-    let connections = max_connections.map(|n| format!("max_connections: {n}"));
-    let timeout = header_timeout.map(|d| format!("header_timeout: {}", quote(&format_ms(d.as_millis() as u64))));
-    let parts: Vec<String> = connections.into_iter().chain(timeout).collect();
-    (!parts.is_empty()).then(|| format!("limits: {{{}}}\n", parts.join(", ")))
 }
 
 pub(super) fn log(l: &LogConfig) -> Option<String> {

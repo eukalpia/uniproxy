@@ -14,7 +14,8 @@ mod link;
 mod origin;
 mod request;
 mod serve;
+pub mod settings;
 
-pub(crate) use call::{Call, is_refusal};
+pub(crate) use call::Call;
 pub(crate) use origin::{Opened, Sessions, Timing};
 pub(crate) use serve::{is_preface, serve_h2};

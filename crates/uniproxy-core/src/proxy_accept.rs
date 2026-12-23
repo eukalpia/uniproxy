@@ -4,18 +4,36 @@
 
 use std::time::Duration;
 
+use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, TcpStream};
 
-use crate::proxy_protocol::{self, ProxyHeader, ProxyInfo};
+use crate::proxy_protocol::{self, ProxyInfo};
 
 /// Longest header accepted: a v1 line is at most 107 bytes; a v2 header is 16 bytes and a
 /// payload of at most 512, which the parser checks as well.
 const MAX_HEADER: usize = 528;
 
-/// Reads the client's PROXY header within `limit`. `None` for garbage, an oversized or
-/// unfinished header, a closed connection, or the limit passing.
-pub async fn read_client_header(client: &TcpStream, limit: Duration) -> Option<ProxyHeader> {
+/// Who is at the two ends of a client connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ends {
+    pub client: Addr,
+    pub local: Option<Addr>,
+}
+
+impl Ends {
+    /// What a PROXY header says about them. `LOCAL` (health checks) means the socket's own.
+    pub(crate) fn told(self, info: ProxyInfo) -> Ends {
+        match info {
+            ProxyInfo::Proxied(h) => Ends { client: h.src.into(), local: Some(h.dst.into()) },
+            ProxyInfo::Local => self,
+        }
+    }
+}
+
+/// Reads the client's PROXY header within `limit`: who the ends are then. `None` for garbage, an
+/// oversized or unfinished header, a closed connection, or the limit passing.
+pub async fn read_client_header(client: &TcpStream, ends: Ends, limit: Duration) -> Option<Ends> {
     let fut = async {
         let mut head: Vec<u8> = Vec::with_capacity(108);
         // A one-byte buffer: each recv returns exactly one byte, so nothing past the header is read.
@@ -30,18 +48,10 @@ pub async fn read_client_header(client: &TcpStream, limit: Duration) -> Option<P
             head.push(one.as_slice()[0]);
             match proxy_protocol::parse(&head) {
                 Ok(None) if head.len() < MAX_HEADER => continue,
-                Ok(Some((info, len))) if len == head.len() => return origin(client, info),
+                Ok(Some((info, len))) if len == head.len() => return Some(ends.told(info)),
                 _ => return None,
             }
         }
     };
     rt::timeout(limit, fut).await.ok().flatten()
-}
-
-/// The addresses a header carries; a `LOCAL` header (health checks) means the socket's own.
-fn origin(client: &TcpStream, info: ProxyInfo) -> Option<ProxyHeader> {
-    match info {
-        ProxyInfo::Proxied(h) => Some(h),
-        ProxyInfo::Local => Some(ProxyHeader { src: client.peer_addr().ok()?, dst: client.local_addr().ok()? }),
-    }
 }

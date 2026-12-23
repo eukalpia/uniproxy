@@ -12,8 +12,9 @@ use super::admission::host_without_port;
 use super::rules::Decided;
 use super::{Deciding, header};
 use crate::exchange::CompressReq;
+use crate::fastcgi::Asked;
 use crate::head::{self, Outgoing, method_bytes, own_response};
-use crate::reply::{self, Halt, ReqSnapshot};
+use crate::reply::{self, Halt, OwnReply, ReqSnapshot};
 use crate::service::{ProxyRoute, RouteRt};
 use crate::stick::Sticking;
 use crate::txn::Txn;
@@ -36,6 +37,8 @@ pub(crate) struct Plan {
     pub client_close: bool,
     pub expect_continue: bool,
     pub upgrade: bool,
+    /// What the application is told, on a route to FastCGI.
+    pub fastcgi: Option<Rc<Asked>>,
     /// `TE: trailers`: the client takes trailers, and knows what to do with them.
     pub wants_trailers: bool,
     /// Hash of the request part that `balance uri`, `header:` and the like use.
@@ -57,7 +60,7 @@ pub(crate) struct Plan {
 }
 
 /// The timeouts and retries of one request: those of its route, as the rules have changed them.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Times {
     pub connect: Duration,
     pub queue: Duration,
@@ -125,7 +128,8 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     if received.method == Method::Connect {
         return Err(d.error(Some(route), 501)); // forward proxying is not a reverse proxy's job
     }
-    let upgrade = connection_tokens(received.headers).upgrade && header(received.headers, b"upgrade").is_some_and(|v| !names_h2(v));
+    let fastcgi = decided.fastcgi.take().map(Rc::new);
+    let upgrade = fastcgi.is_none() && connection_tokens(received.headers).upgrade && header(received.headers, b"upgrade").is_some_and(|v| !names_h2(v));
     // A protocol switch is a bodiless GET (RFC 6455 4.1); anything else would let body bytes
     // be read as the new protocol's data after the 101.
     if upgrade && (received.method != Method::Get || d.body != BodyKind::None) {
@@ -164,6 +168,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         client_close: d.close,
         expect_continue: expects_continue(received.headers),
         upgrade,
+        fastcgi,
         wants_trailers: header(received.headers, b"te").is_some_and(names_trailers),
         hash_key: proxy.hash_by.as_ref().and_then(|h| h.key(req.target, req.headers)),
         persistence,
@@ -252,7 +257,9 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8]) -> Result<CacheOu
     };
     match cache.lookup(&view, unix_now()) {
         // Stored as the rules on the response left it: they do not run again.
-        Lookup::Hit(c) | Lookup::NotModified(c) => Err(Halt::reply(reply::cached(&c, d.close), d.close)),
+        Lookup::Hit(c) | Lookup::NotModified(c) => {
+            Err(Halt::Reply(OwnReply { bytes: reply::cached(&c, d.close), close: d.close, delay: None, cached: true }))
+        }
         Lookup::Miss(t) => Ok((Some(Box::new(t)), None)),
         Lookup::Bypass => {
             let safe = matches!(req.method, Method::Get | Method::Head | Method::Options | Method::Trace);

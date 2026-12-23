@@ -12,7 +12,9 @@ mod lists;
 #[allow(dead_code)]
 #[path = "../../uniproxy-core/tests/support/dns.rs"]
 mod name_server;
+mod run_identity;
 mod stderr;
 mod support;
 mod tcp_checks;
 mod tcp_log;
+mod unix;

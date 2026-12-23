@@ -45,9 +45,13 @@ impl<'a> ChecksBuilder<'a> {
 
     /// The next `servers` servers are those of `b`.
     pub fn add(&mut self, b: &Backend, servers: usize, tls: &mut TlsBuilder) -> Result<(), String> {
-        let check = match &self.route {
-            Some(route) => of_server(route, b, self.backend_tls, tls)?,
-            None => None,
+        // A server with a named check (`check: NAME`) is checked by it, whatever the route says.
+        let named = b.check.as_ref().and_then(|c| c.base.as_deref());
+        let check = match (named, &self.route) {
+            (Some(base), _) if base.enabled => of_server(&CheckParams::from(base), b, self.backend_tls, tls)?,
+            (Some(_), _) => None,
+            (None, Some(route)) => of_server(route, b, self.backend_tls, tls)?,
+            (None, None) => None,
         };
         self.each.extend(std::iter::repeat_n(check, servers));
         Ok(())

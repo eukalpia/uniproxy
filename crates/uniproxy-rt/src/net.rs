@@ -1,4 +1,4 @@
-//! TCP on top of the driver. Buffers are owned: you pass a `Buf` in and get it back.
+//! TCP and unix sockets on top of the driver. Buffers are owned: you pass a `Buf` in and get it back.
 //!
 //! Dropping an operation future before it completes cancels the operation. With the
 //! readiness backends no data is lost if that happens before the next loop iteration;
@@ -13,9 +13,10 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_io::sock::{self, ListenOpts, StreamOpts};
-use uniproxy_io::{Op, Sock, Token};
+use uniproxy_io::{Accepted, Op, Sock, Token};
 
 use crate::exec::{try_with, with};
 
@@ -53,7 +54,7 @@ enum Submit {
     Recv(Buf),
     RecvDatagram(Buf),
     Send(Buf),
-    Connect(SocketAddr),
+    Connect(Addr),
 }
 
 /// One in-flight driver operation.
@@ -113,29 +114,37 @@ impl Drop for OpFuture<'_> {
     }
 }
 
-/// A listening TCP socket on the current thread.
+/// A listening socket on the current thread.
 #[derive(Debug)]
 pub struct TcpListener {
     sock: Registered,
+    /// Clients of a unix socket have no address of their own: this one stands for them.
+    at: Option<Addr>,
     /// Applied to every accepted socket (keep-alive, linger, user timeout).
     accepted: StreamOpts,
     /// Accepted, and not handed out yet: the driver takes several at a time.
-    waiting: RefCell<VecDeque<(Sock, SocketAddr)>>,
+    waiting: RefCell<VecDeque<Accepted>>,
 }
 
 impl TcpListener {
     /// Binds a non-blocking listener (backlog 1024).
     pub fn bind(addr: SocketAddr) -> io::Result<TcpListener> {
+        TcpListener::bind_to(addr.into())
+    }
+
+    /// Like [`TcpListener::bind`], also for a unix socket.
+    pub fn bind_to(addr: Addr) -> io::Result<TcpListener> {
         // A socket inherited from the supervisor takes the place of a new bind.
         if let Some(mut s) = uniproxy_io::inherit::take(addr) {
             return Ok(TcpListener::from_sock(s.swap_remove(0)));
         }
-        Ok(TcpListener::from_sock(sock::listen(addr, ListenOpts::default())?))
+        Ok(TcpListener::from_sock(sock::open(addr, 1, &ListenOpts::default())?.swap_remove(0)))
     }
 
     /// Wraps a listening socket created elsewhere (e.g. with `SO_REUSEPORT`).
     pub fn from_sock(s: Sock) -> TcpListener {
-        TcpListener { sock: Registered::new(s), accepted: StreamOpts::default(), waiting: RefCell::default() }
+        let at = sock::bound_to(&s);
+        TcpListener { sock: Registered::new(s), at, accepted: StreamOpts::default(), waiting: RefCell::default() }
     }
 
     /// Sets the options applied to each connection this listener accepts.
@@ -147,12 +156,15 @@ impl TcpListener {
     /// Next connection. With accepted options set, a connection whose options cannot be
     /// applied is closed and the next one is taken. Returns at once while accepted ones wait,
     /// so whoever polls this before giving the listener up loses none.
-    pub async fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
+    ///
+    /// The address is that of the client, or of the listener if that is a unix socket.
+    pub async fn accept(&self) -> io::Result<(TcpStream, Addr)> {
         loop {
             let next = self.waiting.borrow_mut().pop_front();
-            if let Some((s, a)) = next {
-                if sock::apply_stream(&s, &self.accepted).is_ok() {
-                    return Ok((TcpStream::from_sock(s), a));
+            if let Some((s, client)) = next {
+                let ready = client.is_none() || sock::prepare_accepted(&s, &self.accepted).is_ok();
+                if ready && let Some(from) = client.map(Addr::Ip).or(self.at) {
+                    return Ok((TcpStream::from_sock(s), from));
                 }
                 continue;
             }
@@ -169,7 +181,7 @@ impl TcpListener {
     }
 }
 
-/// A connected TCP socket on the current thread.
+/// A connected TCP or unix socket on the current thread.
 #[derive(Debug)]
 pub struct TcpStream {
     sock: Registered,
@@ -180,13 +192,15 @@ impl TcpStream {
         TcpStream { sock: Registered::new(s) }
     }
 
-    pub async fn connect(addr: SocketAddr) -> io::Result<TcpStream> {
+    pub async fn connect(addr: impl Into<Addr>) -> io::Result<TcpStream> {
         TcpStream::connect_with(addr, &StreamOpts::default()).await
     }
 
-    /// Connects with the connection options `opts` (keep-alive, linger, `source`, TFO).
-    pub async fn connect_with(addr: SocketAddr, opts: &StreamOpts) -> io::Result<TcpStream> {
-        let s = TcpStream::from_sock(sock::tcp_for_with(&addr, opts)?);
+    /// Connects with the connection options `opts` (keep-alive, linger, `source`, TFO), which are
+    /// for TCP only.
+    pub async fn connect_with(addr: impl Into<Addr>, opts: &StreamOpts) -> io::Result<TcpStream> {
+        let addr = addr.into();
+        let s = TcpStream::from_sock(sock::stream_for(addr, opts)?);
         match OpFuture::new(s.sock.get(), Submit::Connect(addr)).await {
             Op::Connect(r) => r.map(|()| s),
             _ => unreachable!("connect produced another op"),
@@ -230,6 +244,11 @@ impl TcpStream {
 
     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
         sock::peer_addr(self.sock.get())
+    }
+
+    /// The address of this end, if it has one: the client's end of a unix socket has none.
+    pub fn bound_to(&self) -> Option<Addr> {
+        sock::bound_to(self.sock.get())
     }
 
     /// Whether the connection is silent and open: nothing received, not closed by the peer.

@@ -14,7 +14,8 @@ pub struct ApiConfig {
 /// Сколько ждать соединения после сигнала остановки, если не задано (`run.hard_stop_after`).
 pub const DEFAULT_HARD_STOP_AFTER: Duration = Duration::from_secs(30);
 
-/// `run: { user, group, chroot, pidfile, hard_stop_after, cpu_map }`. Всё необязательно.
+/// `run: { user, group, chroot, pidfile, hard_stop_after, cpu_map, node, description }`. Всё
+/// необязательно.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunAs {
     pub user: Option<String>,
@@ -26,6 +27,20 @@ pub struct RunAs {
     pub hard_stop_after: Duration,
     /// Привязка потоков к CPU.
     pub cpu_map: CpuMap,
+    /// Имя узла в `show info`, статистике и заголовках журнала (HAProxy `node`). `None` — имя
+    /// машины.
+    pub node: Option<String>,
+    /// Описание узла в `show info` и статистике (HAProxy `description`).
+    pub description: Option<String>,
+    /// Открытых файлов (дескрипторов) на процесс: мягкий лимит RLIMIT_NOFILE (HAProxy `ulimit-n`).
+    /// `None` — лимит, который дала система.
+    pub max_open_files: Option<u64>,
+    /// Жёсткий лимит RLIMIT_NOFILE (HAProxy `fd-hard-limit`). `None` — как мягкий, если задан,
+    /// иначе жёсткий лимит системы.
+    pub open_files_hard: Option<u64>,
+    /// `true`: лимиты, которые не удалось выставить, — ошибка запуска. `false` (по умолчанию):
+    /// предупреждение в журнале (HAProxy `strict-limits`).
+    pub strict_limits: bool,
 }
 
 impl Default for RunAs {
@@ -37,6 +52,11 @@ impl Default for RunAs {
             pidfile: None,
             hard_stop_after: DEFAULT_HARD_STOP_AFTER,
             cpu_map: CpuMap::Off,
+            node: None,
+            description: None,
+            max_open_files: None,
+            open_files_hard: None,
+            strict_limits: false,
         }
     }
 }
@@ -65,6 +85,15 @@ pub struct Limits {
     /// За сколько клиент должен прислать заголовки запроса (HAProxy `timeout http-request`).
     /// По умолчанию 10 секунд.
     pub header_timeout: Duration,
+    /// Полей в заголовках запроса и ответа, HTTP/1.1 и HTTP/2 (HAProxy `tune.http.maxhdr`).
+    /// От 1 до 32767, по умолчанию 101.
+    pub max_header_fields: u32,
+    /// HTTP/2 к клиентам.
+    pub http2: super::Http2,
+    /// HTTP/2 к серверам.
+    pub http2_upstream: super::Http2Upstream,
+    /// Буферы и порог записи TCP-сокетов (HAProxy `tune.rcvbuf.*`, `tune.sndbuf.*`, `tune.notsent-lowat.*`).
+    pub sockets: super::Sockets,
 }
 
 impl Default for Limits {
@@ -75,6 +104,10 @@ impl Default for Limits {
             max_connections: 100_000,
             max_compressions: 256,
             header_timeout: Duration::from_secs(10),
+            max_header_fields: 101,
+            http2: super::Http2::default(),
+            http2_upstream: super::Http2Upstream::default(),
+            sockets: super::Sockets::default(),
         }
     }
 }

@@ -91,9 +91,9 @@ pub(super) fn decode_site_options(d: &mut Diags, node: &Node) -> Option<SiteOpti
     }
     if let Some(e) = get(entries, "restrict_req_hdr_names") {
         match text(d, &e.value) {
-            Some("preserve") => o.restrict_req_hdr_names = RestrictHdrNames::Preserve,
-            Some("delete") => o.restrict_req_hdr_names = RestrictHdrNames::Delete,
-            Some("reject") => o.restrict_req_hdr_names = RestrictHdrNames::Reject,
+            Some("preserve") => o.restrict_req_hdr_names = Some(RestrictHdrNames::Preserve),
+            Some("delete") => o.restrict_req_hdr_names = Some(RestrictHdrNames::Delete),
+            Some("reject") => o.restrict_req_hdr_names = Some(RestrictHdrNames::Reject),
             Some(other) => {
                 d.err(
                     e.value.pos,

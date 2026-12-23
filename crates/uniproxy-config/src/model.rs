@@ -8,8 +8,11 @@ mod backend;
 mod cookie;
 mod dns;
 mod errors;
+mod fastcgi;
 mod global;
 mod health;
+mod http2;
+mod sockets;
 mod listen;
 mod log;
 mod net;
@@ -27,8 +30,11 @@ pub use self::backend::*;
 pub use self::cookie::*;
 pub use self::dns::*;
 pub use self::errors::*;
+pub use self::fastcgi::*;
 pub use self::global::*;
 pub use self::health::*;
+pub use self::http2::*;
+pub use self::sockets::*;
 pub use self::listen::*;
 pub use self::log::*;
 pub use self::net::*;
@@ -51,7 +57,7 @@ pub struct Config {
     pub limits: Limits,
     /// Прокси перед нами (CDN, балансировщик), чьим `X-Forwarded-*` можно верить. Для запросов
     /// от них клиент — тот, кого они назвали, а не они сами.
-    pub trusted_proxies: Vec<IpNet>,
+    pub trusted_proxies: Trusted,
     /// Who is asked for the addresses of servers that are given by name.
     pub dns: Dns,
     /// Сайты в порядке объявления в файле.
@@ -68,4 +74,6 @@ pub struct Config {
     pub stick_tables: Vec<StickTableDef>,
     /// Секции `http_errors` (HAProxy `http-errors`), в порядке объявления.
     pub http_errors: Vec<HttpErrors>,
+    /// Приложения FastCGI (`fastcgi_apps`, HAProxy `fcgi-app`), в порядке объявления.
+    pub fastcgi_apps: Vec<FastcgiAppDef>,
 }

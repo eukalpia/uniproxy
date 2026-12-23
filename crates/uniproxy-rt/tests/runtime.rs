@@ -72,7 +72,7 @@ fn channel_recv_returns_none_after_senders_dropped() {
 fn echo_on_all_threads(threads: usize, clients: usize) -> Vec<usize> {
     let rt = Runtime::new(threads);
     let shared = rt.listen("127.0.0.1:0".parse().unwrap()).unwrap();
-    let addr = shared.local_addr();
+    let addr = shared.local_addr().inet().unwrap();
     let per_thread: Arc<Vec<AtomicUsize>> = Arc::new((0..threads).map(|_| AtomicUsize::new(0)).collect());
     let served = Arc::new(AtomicUsize::new(0));
 

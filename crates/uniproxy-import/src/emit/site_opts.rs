@@ -50,9 +50,10 @@ fn options(o: &SiteOptions) -> Option<String> {
         parts.push(format!("send_name_header: {}", quote(h)));
     }
     match o.restrict_req_hdr_names {
-        RestrictHdrNames::Preserve => {}
-        RestrictHdrNames::Delete => parts.push("restrict_req_hdr_names: delete".into()),
-        RestrictHdrNames::Reject => parts.push("restrict_req_hdr_names: reject".into()),
+        None => {}
+        Some(RestrictHdrNames::Preserve) => parts.push("restrict_req_hdr_names: preserve".into()),
+        Some(RestrictHdrNames::Delete) => parts.push("restrict_req_hdr_names: delete".into()),
+        Some(RestrictHdrNames::Reject) => parts.push("restrict_req_hdr_names: reject".into()),
     }
     if parts.is_empty() {
         None

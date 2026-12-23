@@ -13,12 +13,15 @@ use std::path::Path;
 pub use diag::{Diagnostic, Severity};
 
 mod acme;
+mod bases;
 mod certstore;
 mod cond;
 mod diag;
 mod emit;
+mod env;
 mod error_pages;
 mod extras;
+mod fcgi;
 mod interp;
 mod lexer;
 mod resolvers;
@@ -66,6 +69,7 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
         let mut cx = Ctx {
             diags: &mut diags,
             base_dir,
+            unix_bind: interp::UnixBind::default(),
         };
         run(&sections, &mut cx)
     };
@@ -142,34 +146,13 @@ fn check_listeners(built: &routes::Built, diags: &mut Diags) {
     }
     for (i, (la, a)) in all.iter().enumerate() {
         for (lb, b) in &all[i + 1..] {
-            if listeners_overlap(a, b) {
+            if a.overlaps(b) {
                 diags.error(
                     0,
                     format!("слушатели {la} и {lb} конфликтуют: один порт и пересекающиеся адреса"),
                 );
             }
         }
-    }
-}
-
-fn listeners_overlap(
-    a: &uniproxy_config::model::Address,
-    b: &uniproxy_config::model::Address,
-) -> bool {
-    use uniproxy_config::model::Address;
-    let port = |x: &Address| match x {
-        Address::Any { port } => Some(*port),
-        Address::Ip(sa) => Some(sa.port()),
-        _ => None,
-    };
-    let wildcard = |x: &Address| match x {
-        Address::Any { .. } => true,
-        Address::Ip(sa) => sa.ip().is_unspecified(),
-        _ => false,
-    };
-    match (port(a), port(b)) {
-        (Some(pa), Some(pb)) if pa == pb => wildcard(a) || wildcard(b) || a == b,
-        _ => false,
     }
 }
 
@@ -197,6 +180,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
             global_directive(d, cx, &mut globals);
         }
     }
+    cx.unix_bind = globals.unix_bind.clone();
 
     // Секции defaults разбираем сами по себе, чтобы ошибки в них не терялись,
     // даже если их никто не наследует. Повторы схлопываются в накопителе.
@@ -219,9 +203,10 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
             ),
         );
     }
-    let stores = certstore::build(sections, cx);
+    let stores = certstore::build(sections, cx, bases::of(&globals).key.as_deref());
     let acme = acme::build(sections, cx.diags);
 
+    let fastcgi_apps = fcgi::apps(sections, cx.diags);
     let mut proxies: Vec<Proxy> = Vec::new();
     for (i, s) in sections.iter().enumerate() {
         if !matches!(s.kind, Kind::Frontend | Kind::Backend | Kind::Listen) {
@@ -242,6 +227,9 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
 
     certstore::apply(&mut proxies, &stores, &globals, cx);
     let mut built = routes::build(&proxies, &caches, userlists, pages, &globals, &resolvers, cx);
+    fcgi::check_refs(&built.sites, &fastcgi_apps, cx.diags);
+    built.fastcgi_apps = fastcgi_apps;
+    bases::apply_ca(&mut built.sites, bases::of(&globals).ca.as_deref());
     built.acme = acme.unwrap_or_default();
     Some(built)
 }
@@ -298,7 +286,16 @@ fn chain<'a>(
 
 fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
     let kw = d.words[0].text.as_str();
-    if interp::global_opt(globals, kw, &d.words[1..], d.line, cx) {
+    let args = &d.words[1..];
+    let known = [
+        interp::global_opt,
+        interp::global_place,
+        interp::global_run,
+        interp::global_process,
+        interp::global_tune,
+        bases::global,
+    ];
+    if known.iter().any(|takes| takes(globals, kw, args, d.line, cx)) {
         return;
     }
     if kw.starts_with("wurfl-") {
@@ -322,8 +319,6 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
     match kw {
         "daemon"
         | "pidfile"
-        | "user"
-        | "group"
         | "chroot"
         | "nbthread"
         | "nbproc"
@@ -332,8 +327,6 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
         | "spread-checks"
         | "server-state-base"
         | "server-state-file-name"
-        | "description"
-        | "node"
         | "zero-warning"
         | "h1-case-adjust"
         | "master-worker"
@@ -342,10 +335,6 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
         | "numa-cpu-mapping"
         | "cpu-map"
         | "ssl-server-verify"
-        | "uid"
-        | "gid"
-        | "ulimit-n"
-        | "strict-limits"
         | "expose-experimental-directives" => {
             cx.diags.warn(
                 d.line,
@@ -353,15 +342,7 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
             );
         }
         "crt-base" => certstore::global_crt_base(d, cx, globals),
-        "key-base" => cx.diags.error(
-            d.line,
-            "key-base не переносится: ключ берётся из FILE.key рядом с сертификатом, каталог ключей UniProxy не задаёт",
-        ),
-        "default-path"
-        | "ca-base"
-        | "setenv"
-        | "unsetenv"
-        | "lua-load"
+        "lua-load"
         | "lua-load-per-thread"
         | "external-check" => {
             cx.diags.error(d.line, format!("глобальная директива \"{kw}\" меняет пути, окружение или выполняет код: не переносится"));

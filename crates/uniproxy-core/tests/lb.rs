@@ -96,7 +96,7 @@ fn lease_drop_decrements_active() {
 
     let lease = picker.pick(client(0), &[]).expect("lease");
     assert_eq!(p.servers()[0].active(), 1);
-    assert_eq!(lease.server().addr(), sa(1001));
+    assert_eq!(lease.server().addr(), sa(1001).into());
     drop(lease);
     assert_eq!(p.servers()[0].active(), 0);
 }
@@ -303,9 +303,10 @@ fn all_primaries_avoided_falls_back_to_backup() {
         Algo::RoundRobin,
     );
     let p = pool.picker(0);
-    let l = p.pick("1.2.3.4".parse().unwrap(), &[0, 1]).expect("backup must be tried");
+    let client: std::net::IpAddr = "1.2.3.4".parse().unwrap();
+    let l = p.pick(client, &[0, 1]).expect("backup must be tried");
     assert_eq!(l.index(), 2);
-    assert!(p.pick("1.2.3.4".parse().unwrap(), &[0, 1, 2]).is_none());
+    assert!(p.pick(client, &[0, 1, 2]).is_none());
 }
 
 #[test]

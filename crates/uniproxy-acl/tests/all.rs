@@ -23,6 +23,7 @@ mod fetch_url;
 mod jwt;
 mod mqtt;
 mod multi_value;
+mod names;
 mod pattern;
 mod payload_fetch;
 mod proptest_parse;

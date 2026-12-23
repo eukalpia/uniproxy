@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 saphyr-parser = "0.4"
+uniproxy-addr = { workspace = true }
 uniproxy-syslog = { path = "../uniproxy-syslog" }
 # Names of cipher suites, curves and TLS versions: one table, shared with the runtime.
 uniproxy-tls = { path = "../uniproxy-tls" }
