@@ -29,10 +29,10 @@ fn sends(port: u16, text: &str) {
 
 #[test]
 fn each_failure_has_its_reason_and_who_only_looks_is_left_out() {
-    let [https, tls, quiet, behind] = [(); 4].map(|()| free_port());
+    let [http, https, tls, quiet, behind] = [(); 5].map(|()| free_port());
     let tcp = |port: u16, more: &str| format!("  - {{ listen: \"127.0.0.1:{port}\", to: \"127.0.0.1:9\", health: off, {more} }}\n");
     let config = format!(
-        "listen: {{ https: \"127.0.0.1:{https}\" }}\n\
+        "listen: {{ http: \"127.0.0.1:{http}\", https: \"127.0.0.1:{https}\" }}\n\
          log: {{ access: stdout, error_format: \"%ft %fp %ci %[fc_err] %[fc_err_name]\" }}\n\
          sites:\n  one.test: {{ to: \"127.0.0.1:9\", health: off, tls: CERT }}\n\
          tcp:\n{}{}{}",

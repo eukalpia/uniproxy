@@ -413,7 +413,7 @@ fn content_rules_inspect_the_first_bytes_before_any_server_is_contacted() {
             e.write_all(b"EV").unwrap();
             std::thread::sleep(Duration::from_millis(50));
             let _ = e.write_all(b"IL and more");
-            e.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            patient(&e);
             let mut evil = Vec::new();
             if let Err(err) = e.read_to_end(&mut evil) {
                 assert_eq!(err.kind(), std::io::ErrorKind::ConnectionReset, "{err}");
@@ -455,6 +455,15 @@ fn wait_end_holds_a_client_until_the_delay_is_over() {
     });
 }
 
+/// Limits the reads of a client that the listener may have turned away already. macOS refuses the
+/// option on a connection that has been reset; there a read returns at once without it.
+fn patient(s: &StdStream) {
+    match s.set_read_timeout(Some(Duration::from_secs(5))) {
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {}
+        set => set.unwrap(),
+    }
+}
+
 #[test]
 fn rules_count_what_the_listener_does() {
     // One client is served; the next one finds a connection to the server and goes.
@@ -469,7 +478,7 @@ fn rules_count_what_the_listener_does() {
             a.write_all(b"x").unwrap();
             let first = a.read_exact(&mut one).is_ok();
             let mut b = StdStream::connect(p).unwrap();
-            b.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            patient(&b);
             let _ = b.write_all(b"y");
             (first, b.read_exact(&mut one).is_ok())
         })
@@ -487,7 +496,7 @@ fn connection_rules_drop_at_accept_and_bad_rules_are_config_errors() {
         let got = client(move || {
             let mut s = StdStream::connect(p).unwrap();
             let _ = s.write_all(b"hello");
-            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            patient(&s);
             let mut v = Vec::new();
             // Closed (or reset: we close with the client's bytes unread) without a reply.
             match s.read_to_end(&mut v) {
