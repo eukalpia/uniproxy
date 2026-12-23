@@ -166,17 +166,31 @@ impl Driver {
 
     /// Receives from a stream into `buf.spare_mut()`.
     pub fn recv(&mut self, s: &Sock, buf: Buf, token: Token) {
-        self.submit_read(s.as_raw_fd(), ReadOp::Recv { token, buf, stream: true });
+        self.submit_recv(s, buf, token, true);
     }
 
     /// Receives one datagram into `buf.spare_mut()`.
     pub fn recv_datagram(&mut self, s: &Sock, buf: Buf, token: Token) {
-        self.submit_read(s.as_raw_fd(), ReadOp::Recv { token, buf, stream: false });
+        self.submit_recv(s, buf, token, false);
+    }
+
+    /// A buffer without room is a mistake that is told at once: it would otherwise wait for bytes
+    /// that it cannot take.
+    fn submit_recv(&mut self, s: &Sock, mut buf: Buf, token: Token, stream: bool) {
+        if buf.spare_mut().is_empty() {
+            let e = io::Error::new(io::ErrorKind::InvalidInput, "recv into a full buffer");
+            return self.ready.push(Completion { token, op: Op::Recv(Err(e), buf) });
+        }
+        self.submit_read(s.as_raw_fd(), ReadOp::Recv { token, buf, stream });
     }
 
     /// Receives the datagrams that wait at `s`, or the next one, into `buf.spare_mut()`, as long
     /// as `longest` bytes are free there. What a datagram has beyond `longest` bytes is lost.
-    pub fn recv_datagrams(&mut self, s: &Sock, buf: Buf, longest: usize, token: Token) {
+    pub fn recv_datagrams(&mut self, s: &Sock, mut buf: Buf, longest: usize, token: Token) {
+        if longest == 0 || buf.spare_mut().len() < longest {
+            let e = io::Error::new(io::ErrorKind::InvalidInput, "no room for a datagram");
+            return self.ready.push(Completion { token, op: Op::Datagrams(Err(e), buf) });
+        }
         self.submit_read(s.as_raw_fd(), ReadOp::Datagrams { token, buf, longest });
     }
 
@@ -443,10 +457,6 @@ fn do_read(fd: RawFd, op: ReadOp) -> Step<ReadOp> {
         ReadOp::Recv { token, mut buf, stream } => {
             let spare = buf.spare_mut();
             let room = spare.len();
-            if room == 0 {
-                let e = io::Error::new(io::ErrorKind::InvalidInput, "recv into a full buffer");
-                return Step::Done(Completion { token, op: Op::Recv(Err(e), buf) }, true);
-            }
             // SAFETY: `spare` is a valid writable region of `room` bytes.
             let r = uninterrupted(|| unsafe { libc::recv(fd, spare.as_mut_ptr().cast(), room, 0) });
             match r {
@@ -464,9 +474,8 @@ fn do_read(fd: RawFd, op: ReadOp) -> Step<ReadOp> {
             let mut ready = true;
             let result = loop {
                 let spare = buf.spare_mut();
-                if longest == 0 || spare.len() < longest {
-                    let full = io::Error::new(io::ErrorKind::InvalidInput, "no room for a datagram");
-                    break if taken.is_empty() { Err(full) } else { Ok(taken) };
+                if spare.len() < longest {
+                    break Ok(taken); // there was room for the first
                 }
                 match recv_from(fd, &mut spare[..longest]) {
                     Ok((n, from)) => {

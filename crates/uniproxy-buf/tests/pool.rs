@@ -141,3 +141,29 @@ fn compact_moves_window_to_front_and_frees_spare() {
     assert_eq!(b.as_slice(), b"ef");
     assert_eq!(b.spare_mut().len(), 6);
 }
+
+#[test]
+fn a_pool_knows_how_many_buffers_are_out() {
+    let p = BufPool::new(8, 1);
+    let (a, b) = (p.get(), p.get());
+    assert_eq!(p.handed_out(), 2);
+    drop(a);
+    assert_eq!(p.handed_out(), 1);
+    drop(b);
+    assert_eq!((p.handed_out(), p.cached()), (0, 1));
+}
+
+#[test]
+fn bytes_go_in_front_where_there_is_room() {
+    let mut b = Buf::from_vec(b"headbody".to_vec());
+    assert!(!b.prepend(b"x"), "nothing is consumed yet");
+    b.advance(4);
+    assert!(!b.prepend(b"longer"));
+    assert_eq!(b.as_slice(), b"body", "a refusal changes nothing");
+    assert!(b.prepend(b"a "));
+    assert_eq!(b.as_slice(), b"a body");
+    assert!(b.prepend(b"in"));
+    assert_eq!(b.as_slice(), b"ina body");
+    assert!(b.prepend(b""));
+    assert!(!b.prepend(b"x"));
+}

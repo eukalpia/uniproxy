@@ -20,7 +20,7 @@ use crate::decide::{self, Broken, Memo, Plan, Waiting};
 use crate::exchange::{self, Body, Coding, Exchange, Gone, Head, Inlined, Intake, Outlet};
 use crate::fields::Room;
 use crate::head::method_from;
-use crate::io::{BodyError, BodyLimits, Idle, Tap, last_chunk, send};
+use crate::io::{BodyError, BodyLimits, Idle, Tap, is_full, last_chunk, send, widen};
 use crate::reply::{Halt, OwnReply};
 use crate::server_conn::ServerConn;
 use crate::service::Worker;
@@ -428,6 +428,7 @@ impl Outlet for Http2Out<'_> {
         match kind {
             BodyKind::Length(mut left) => {
                 while left > 0 {
+                    widen(buf, left);
                     fill(server, buf, idle).await?.then_some(()).ok_or(BodyError::Source)?;
                     let b = buf.as_mut().expect("buffer");
                     let n = (b.len() as u64).min(left) as usize;
@@ -460,7 +461,7 @@ impl Outlet for Http2Out<'_> {
                 while fill(server, buf, idle).await? {
                     let b = buf.as_mut().expect("buffer");
                     out.push(b.as_slice(), false).await?;
-                    b.clear();
+                    b.advance(b.len());
                 }
                 out.push(&[], true).await?;
             }
@@ -560,8 +561,11 @@ async fn fill(server: &ServerConn, buf: &mut Option<Buf>, idle: Idle<'_>) -> Res
     if !buf.as_ref().expect("buffer").is_empty() {
         return Ok(true);
     }
+    if is_full(buf) {
+        widen(buf, u64::MAX);
+    }
     let mut b = buf.take().expect("buffer");
-    b.compact();
+    b.clear();
     match idle.read(server.recv(b)).await {
         Ok((r, b)) => {
             *buf = Some(b);

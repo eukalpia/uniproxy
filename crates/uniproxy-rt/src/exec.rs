@@ -33,6 +33,11 @@ const FEW: usize = 4;
 const BUF_SIZE: usize = 16 * 1024;
 /// Free buffers kept per thread (8 MiB). Larger bursts allocate and free normally.
 const BUF_CACHE: usize = 512;
+/// The size of a [`large_buf`]: for bodies that come fast, four times fewer system calls.
+pub const LARGE_BUF_SIZE: usize = 64 * 1024;
+/// As many are in use at a time per thread, at most: 16 MiB, whatever the clients do.
+const LARGE_BUF_MOST: usize = 256;
+const LARGE_BUF_CACHE: usize = 32;
 /// Small buffers for message heads ([`small_buf_pool`]): most request heads fit in 2 KiB, so
 /// an idle keep-alive connection holds 2 KiB instead of 16 KiB.
 const SMALL_BUF_SIZE: usize = 2 * 1024;
@@ -115,6 +120,8 @@ pub(crate) struct Inner {
     slept: Cell<Duration>,
     pub pool: BufPool,
     pub small_pool: BufPool,
+    /// Never cloned: its buffers are counted.
+    pub large_pool: BufPool,
     tasks: RefCell<Tasks>,
     run_queue: RefCell<VecDeque<TaskId>>,
     main_woken: Cell<bool>,
@@ -304,6 +311,12 @@ pub fn buf_pool() -> BufPool {
     with(|cx| cx.pool.clone())
 }
 
+/// A 64 KiB buffer for a body that comes faster than an ordinary buffer takes it. `None`: this
+/// thread has given out as many as it may.
+pub fn large_buf() -> Option<uniproxy_buf::Buf> {
+    with(|cx| (cx.large_pool.handed_out() < LARGE_BUF_MOST).then(|| cx.large_pool.get()))
+}
+
 /// How many spawned tasks on this thread panicked (and were dropped instead of taking
 /// the thread down). For diagnostics and metrics.
 pub fn panicked_tasks() -> u64 {
@@ -388,6 +401,7 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
         slept: Cell::default(),
         pool: BufPool::new(BUF_SIZE, BUF_CACHE),
         small_pool: BufPool::new(SMALL_BUF_SIZE, SMALL_BUF_CACHE),
+        large_pool: BufPool::new(LARGE_BUF_SIZE, LARGE_BUF_CACHE),
         tasks: RefCell::new(Tasks { slots: Vec::new(), free: Vec::new() }),
         run_queue: RefCell::new(VecDeque::new()),
         main_woken: Cell::new(true),

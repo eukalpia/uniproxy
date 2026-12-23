@@ -375,6 +375,24 @@ async fn send_prefix<T: AsyncStream>(
     send(to, part, idle).await.map(drop)
 }
 
+/// A larger buffer in the place of an empty one for the rest of a body, `left` bytes long.
+/// Not when it fits, and not when too many exchanges have one.
+pub(crate) fn widen(buf: &mut Option<Buf>, left: u64) {
+    let b = buf.as_mut().expect("buffer");
+    if b.is_empty()
+        && b.capacity() < rt::LARGE_BUF_SIZE
+        && left > b.capacity() as u64
+        && let Some(large) = rt::large_buf()
+    {
+        *b = large;
+    }
+}
+
+/// Whether the last read has filled `buf`: there was more to read.
+pub(crate) fn is_full(buf: &mut Option<Buf>) -> bool {
+    buf.as_mut().expect("buffer").spare_mut().is_empty()
+}
+
 /// Reads more from `from` into `buf`. Ok(false) on EOF.
 async fn fill<F: AsyncStream>(from: &F, buf: &mut Option<Buf>) -> Result<bool, BodyError> {
     let mut b = buf.take().expect("buffer");
@@ -404,6 +422,7 @@ pub async fn forward_length<F: AsyncStream, T: AsyncStream>(
     while len > 0 {
         let have = buf.as_ref().expect("buffer").len() as u64;
         if have == 0 {
+            widen(buf, len);
             match idle.read(fill(from, buf)).await {
                 Err(_) => return Err(BodyError::Timeout),
                 Ok(Ok(true)) => continue,
@@ -466,6 +485,7 @@ pub async fn forward_chunked<F: AsyncStream, T: AsyncStream>(
             }
             b.advance(consumed);
         }
+        let fast = is_full(buf);
         if how.max.is_some_and(|m| body > m) {
             return Err(BodyError::TooLarge);
         }
@@ -478,6 +498,9 @@ pub async fn forward_chunked<F: AsyncStream, T: AsyncStream>(
         }
         if done {
             return Ok(sent);
+        }
+        if fast {
+            widen(buf, u64::MAX);
         }
         match idle.read(fill(from, buf)).await {
             Err(_) => return Err(BodyError::Timeout),
@@ -743,8 +766,12 @@ pub async fn forward_until_close<F: AsyncStream, T: AsyncStream>(
     loop {
         let have = buf.as_ref().expect("buffer").len();
         if have > 0 {
+            let fast = is_full(buf);
             send_prefix(to, buf, have, idle, &mut tap).await?;
             sent += have as u64;
+            if fast {
+                widen(buf, u64::MAX);
+            }
         }
         match idle.read(fill(from, buf)).await {
             Err(_) => return Err(BodyError::Timeout),

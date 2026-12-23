@@ -207,6 +207,7 @@ async fn one_way<F: AsyncStream, T: AsyncStream>(
                 moves(rt::now());
                 waits.set(Waits::Sink);
                 moved(n as u64);
+                let filled = buf.spare_mut().is_empty();
                 while pace.limits(way) && !buf.is_empty() {
                     let n = pace.some(way, buf.len(), moves).await;
                     if n == buf.len() {
@@ -226,6 +227,13 @@ async fn one_way<F: AsyncStream, T: AsyncStream>(
                 }
                 moves(rt::now());
                 buf.clear();
+                // Much at once gets a larger buffer until less comes: there are not many of them,
+                // and a tunnel can last for hours.
+                if buf.capacity() < rt::LARGE_BUF_SIZE && filled {
+                    buf = rt::large_buf().unwrap_or(buf);
+                } else if buf.capacity() == rt::LARGE_BUF_SIZE && n <= rt::LARGE_BUF_SIZE / 4 {
+                    buf = rt::buf_pool().get();
+                }
             }
             Err(_) => return from_lost,
         }

@@ -186,3 +186,20 @@ fn a_task_woken_twice_runs_once() {
     let (greedy, modest) = (greedy.get(), modest.get());
     assert!(modest > 100 && greedy.abs_diff(modest) <= 1, "{greedy} and {modest} turns");
 }
+
+#[test]
+fn large_buffers_are_limited_and_come_back() {
+    rt::block_on(async {
+        let mut held = Vec::new();
+        while let Some(b) = rt::large_buf() {
+            assert_eq!(b.capacity(), rt::LARGE_BUF_SIZE);
+            held.push(b);
+            assert!(held.len() <= 1024, "no limit");
+        }
+        assert!(!held.is_empty());
+        held.pop();
+        assert!(rt::large_buf().is_some(), "one came back");
+        held.clear();
+        assert!(rt::large_buf().is_some());
+    });
+}

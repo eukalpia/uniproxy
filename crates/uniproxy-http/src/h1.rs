@@ -340,23 +340,35 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
         // Body bytes that are already here go out with the head: one write for small responses.
         // Those that have to wait for their turn do not keep the head waiting.
         let mut left = kind;
+        let mut in_place = false;
         if let BodyKind::Length(n) = kind
             && coding.is_none()
             && !idle.is_limited()
         {
             let b = buf.as_mut().expect("buffer");
             let take = (b.len() as u64).min(n) as usize;
-            if take <= STREAM_BUF {
+            if let Some(t) = &mut tap {
+                t(&b.as_slice()[..take]);
+            }
+            left = BodyKind::Length(n - take as u64);
+            // Where the head of the server was there is mostly room for ours.
+            in_place = take == b.len() && b.prepend(&out);
+            if !in_place {
                 out.extend_from_slice(&b.as_slice()[..take]);
-                if let Some(t) = &mut tap {
-                    t(&b.as_slice()[..take]);
-                }
                 b.advance(take);
-                left = BodyKind::Length(n - take as u64);
             }
         }
-        let written = out.len() as u64;
-        send(self.io, Buf::from_vec(out), idle.at_once()).await?;
+        let written;
+        if in_place {
+            let whole = buf.take().expect("buffer");
+            written = whole.len() as u64;
+            let mut empty = send(self.io, whole, idle.at_once()).await?;
+            empty.clear();
+            *buf = Some(empty);
+        } else {
+            written = out.len() as u64;
+            send(self.io, Buf::from_vec(out), idle.at_once()).await?;
+        }
         let rest = match (left, coding) {
             (kind, Some(c)) => forward_encoded(server, self.io, buf, kind, limits, c, idle, tap).await?,
             (BodyKind::None | BodyKind::Length(0), None) => 0,

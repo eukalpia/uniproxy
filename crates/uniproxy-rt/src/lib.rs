@@ -18,7 +18,7 @@ mod time;
 
 pub use channel::{Receiver, Sender, channel};
 pub use exec::{
-    JoinHandle, begin_shutdown, block_on, buf_pool, now, panicked_tasks, shutdown_requested, small_buf_pool, spawn, try_now,
+    JoinHandle, LARGE_BUF_SIZE, begin_shutdown, block_on, buf_pool, large_buf, now, panicked_tasks, shutdown_requested, small_buf_pool, spawn, try_now,
     wait_shutdown,
 };
 pub use net::{AsyncStream, Ender, TcpListener, TcpStream, UdpListener, UdpSocket};

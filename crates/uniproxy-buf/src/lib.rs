@@ -59,6 +59,12 @@ impl BufPool {
         self.inner.free.borrow().len()
     }
 
+    /// Buffers handed out and not given back yet, counted by what refers to the cache: this is
+    /// for a pool that was not cloned.
+    pub fn handed_out(&self) -> usize {
+        Rc::strong_count(&self.inner) - 1
+    }
+
     /// Capacity of every buffer this pool hands out.
     pub fn buf_size(&self) -> usize {
         self.inner.buf_size
@@ -126,6 +132,14 @@ impl Buf {
     pub fn advance(&mut self, n: usize) {
         assert!(n <= self.len(), "Buf::advance({n}) past data (len {})", self.len());
         self.pos += n;
+    }
+
+    /// Puts `bytes` in front of the data, where consumed data was. False if there is no room.
+    pub fn prepend(&mut self, bytes: &[u8]) -> bool {
+        let Some(pos) = self.pos.checked_sub(bytes.len()) else { return false };
+        self.data[pos..self.pos].copy_from_slice(bytes);
+        self.pos = pos;
+        true
     }
 
     /// Empties the buffer and makes the whole capacity spare again.
