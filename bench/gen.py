@@ -17,6 +17,8 @@ import argparse
 import os
 import sys
 
+import others
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 UPSTREAM = "backend:8080"  # сервис nginx в compose.yaml
 MAP_NAME = "sites.map"     # имя карты относительно каталога конфига (default-path config)
@@ -88,6 +90,7 @@ def gen_uniproxy(args, out_dir: str) -> str:
 GENERATORS = {
     "haproxy": gen_haproxy,
     "uniproxy": gen_uniproxy,
+    **{name: lambda args, out_dir, f=getattr(others, name): f(args, out_dir, UPSTREAM) for name in ("nginx", "caddy", "traefik", "envoy")},
 }
 
 

@@ -2,8 +2,9 @@
 
 Стенд меряет прокси по сценариям из таблицы «Цели» в
 `docs/superpowers/specs/2026-11-25-uniproxy-design.md`: HTTP/1.1 и HTTP/2 (h2c), 1 и 500 сайтов,
-файл 64 КБ, журнал, память, плюс L4 (TCP). Прокси: `haproxy` (эталон), `uniproxy` (наш),
-`nginx-direct` (бэкенд без прокси, потолок стенда).
+файл 64 КБ, журнал, память, плюс L4 (TCP). Прокси: `haproxy` (эталон), `uniproxy` (наш), `nginx`,
+`caddy`, `traefik`, `envoy` (их конфиги — в `others.py`), `nginx-direct` (бэкенд без прокси, потолок
+стенда). На GitHub: `gh workflow run bench -f refs=main -f others="haproxy nginx caddy traefik envoy"`.
 
 ## Запуск
 
@@ -27,7 +28,7 @@ bench/run.sh haproxy --duration 5                 # короткая прове�
 
 ```sh
 python3 bench/gen.py --proxy haproxy --sites 500 --log off --out bench/.gen/haproxy.cfg
-docker run --rm --add-host backend:127.0.0.1 -v "$PWD/bench/.gen:/c" haproxy:3.2 haproxy -c -V -f /c/haproxy.cfg
+docker run --rm --add-host backend:127.0.0.1 -v "$PWD/bench/.gen:/c" haproxy:3.5.1 haproxy -c -V -f /c/haproxy.cfg
 python3 bench/gen.py --proxy uniproxy --sites 500 --log off --out bench/.gen/uniproxy.yaml
 docker run --rm -v "$PWD/bench/.gen:/cfg:ro" uniproxy-bench-uniproxy uniproxy -c /cfg/uniproxy.yaml --check
 ```
@@ -49,7 +50,7 @@ docker compose -f bench/compose.yaml -p uniproxy-bench down -v
 | `stand.env` | раскладка CPU (непересекающиеся cpuset) |
 | `backend/` | nginx: `/` отдаёт 13 байт, `/64k` отдаёт файл 64 КиБ, `access_log off`, 4 воркера |
 | `client/` | образ клиента: wrk, curl, oha (версия и sha256 зафиксированы); `rotate.lua` |
-| `proxies/haproxy/` | `Dockerfile` (`haproxy:3.2`, LTS-ветка), `template.cfg` (HTTP), `template_tcp.cfg` (L4) |
+| `proxies/haproxy/` | `Dockerfile` (версия закреплена), `template.cfg` (HTTP), `template_tcp.cfg` (L4) |
 | `proxies/uniproxy/` | `Dockerfile` (multi-stage: сборка `cargo build --release -p uniproxy` в `rust:1-bookworm`, рантайм `debian:bookworm-slim`), `Dockerfile.dockerignore` |
 | `gen.py` | генерация конфига: `--proxy {haproxy,uniproxy} --mode {http,tcp} --sites {1,500} --log {on,off}` |
 | `report.py` | разбор вывода инструментов, таблицы результатов и сравнения |
@@ -76,7 +77,7 @@ docker compose -f bench/compose.yaml -p uniproxy-bench down -v
 - **Ошибки:** non-2xx и ошибки сокетов в любом прогоне дают «ПРОВЕРКА НЕ ПРОЙДЕНА» и код выхода 1.
   Запросы oha, не завершённые к концу прогона (`aborted due to deadline`), считаются отдельно.
 - **«не реализовано»:** если прокси не умеет сценарий, ячейка помечается маркером `NOT_IMPLEMENTED`
-  и не считается ошибкой. Сейчас у UniProxy нет HTTP/2 и журнала доступа.
+  и не считается ошибкой. Сейчас это TCP у Caddy: в стандартной сборке его нет.
 
 ## Топология и CPU
 

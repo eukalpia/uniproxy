@@ -1,4 +1,4 @@
-# Speed of several versions and of HAProxy. A scenario is measured for all of them in turns on one
+# Speed of several versions and of other proxies. A scenario is measured for all of them in turns on one
 # machine; the parts of the set have a machine each. The numbers are per proxy core of a shared
 # runner: compare the columns, not the rows and not the absolute values.
 name: bench
@@ -8,6 +8,9 @@ on:
       refs:
         description: Commits to compare; the first is the base
         default: HEAD~1 HEAD
+      others:
+        description: Other proxies (haproxy nginx caddy traefik envoy)
+        default: haproxy
       rounds:
         description: Rounds (each measures every side once)
         default: "3"
@@ -23,9 +26,10 @@ jobs:
         part: [site, many, "log,tcp"]
     name: measure ${{ matrix.part }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       REFS: ${{ inputs.refs }}
+      OTHERS: ${{ inputs.others }}
       ROUNDS: ${{ inputs.rounds }}
       PART: ${{ matrix.part }}
       STAND_ENV: ${{ github.workspace }}/bench/stand.ci.env
@@ -46,8 +50,10 @@ jobs:
               bench/run.sh uniproxy --ref "$c" --label "$c" --only "$PART" --duration 10
               mv bench/results/raw/*-"$c" "runs/$c-$r"
             done
-            bench/run.sh haproxy --only "$PART" --duration 10
-            mv bench/results/raw/*-haproxy "runs/haproxy-$r"
+            for p in $OTHERS; do
+              bench/run.sh "$p" --only "$PART" --duration 10
+              mv bench/results/raw/*-"$p" "runs/$p-$r"
+            done
           done
           printf '%s\n' "${commits[@]}" > runs/commits
       - id: name
@@ -64,6 +70,8 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      OTHERS: ${{ inputs.others }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,7 +86,7 @@ jobs:
           mapfile -t commits < runs/commits
           list() { find runs -maxdepth 1 -name "$1-*" | sort | paste -sd, -; }
           sides=()
-          for c in "${commits[@]}" haproxy; do sides+=("$c=$(list "$c")"); done
+          for c in "${commits[@]}" $OTHERS; do sides+=("$c=$(list "$c")"); done
           {
             for c in "${commits[@]}"; do git log -1 --format='- %h %s' "$c" | cut -c1-120; done
             echo

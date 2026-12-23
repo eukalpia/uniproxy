@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Стенд: прогон сценариев против прокси или против nginx напрямую.
 #
-#   bench/run.sh <haproxy|uniproxy|nginx-direct> [--duration 30] [--connections 256] [--repeat 1]
+#   bench/run.sh <haproxy|uniproxy|nginx|caddy|traefik|envoy|nginx-direct> [--duration 30] [--connections 256] [--repeat 1]
 #                [--ref HEAD] [--label имя] [--only site,many,log,tcp]
 #
 # nginx-direct бьёт в бэкенд мимо прокси: это потолок стенда.
@@ -21,7 +21,7 @@ REPO_DIR="$(cd "$BENCH_DIR/.." && pwd)"
 cd "$BENCH_DIR"
 mkdir -p .gen # иначе каталог создаст Docker, от имени root
 
-PROXY="${1:?usage: run.sh <haproxy|uniproxy|nginx-direct> [--duration N] [--connections N] [--repeat N]}"
+PROXY="${1:?usage: run.sh <haproxy|uniproxy|nginx|caddy|traefik|envoy|nginx-direct> [--duration N] [--connections N] [--repeat N]}"
 shift
 DURATION=30
 CONN=256
@@ -61,10 +61,13 @@ case "$PROXY" in
     cp "$BENCH_DIR/proxies/uniproxy/Dockerfile" "$BENCH_DIR/proxies/uniproxy/Dockerfile.dockerignore" "$UNI_SRC/bench/proxies/uniproxy/"
     export PROXY_IMPL=uniproxy PROXY_CONTEXT="$UNI_SRC" PROXY_DOCKERFILE="$UNI_SRC/bench/proxies/uniproxy/Dockerfile"
     CFG_FILE=uniproxy.yaml ;;
+  nginx | caddy | traefik | envoy)
+    export PROXY_IMPL="$PROXY" PROXY_CONTEXT="./proxies/$PROXY" PROXY_DOCKERFILE=Dockerfile
+    case "$PROXY" in nginx) CFG_FILE=nginx.conf ;; caddy) CFG_FILE=Caddyfile ;; *) CFG_FILE="$PROXY.yaml" ;; esac ;;
   nginx-direct)
     export PROXY_IMPL=haproxy PROXY_CONTEXT=./proxies/haproxy PROXY_DOCKERFILE=Dockerfile
     CFG_FILE=haproxy.cfg ;;
-  *) echo "неизвестный прокси: $PROXY (есть: haproxy, uniproxy, nginx-direct)" >&2; exit 2 ;;
+  *) echo "неизвестный прокси: $PROXY (есть: haproxy, uniproxy, nginx, caddy, traefik, envoy, nginx-direct)" >&2; exit 2 ;;
 esac
 for part in ${ONLY//,/ }; do
   case "$part" in site | many | log | tcp) ;; *) echo "неизвестная часть: $part (есть: site, many, log, tcp)" >&2; exit 2 ;; esac
@@ -186,7 +189,7 @@ mem_snapshot() { # RSS всех процессов прокси (мастер + 
     # Сумма Pss по всем процессам прокси (у UniProxy это мастер и рабочий): страницы общего
     # бинарника делятся между процессами, а не считаются дважды, как в сумме VmRSS.
     # Строка называется VmRSS для report.py; для одного процесса Pss почти равен RSS.
-    "${DC[@]}" exec -T proxy sh -c 't=0; for d in /proc/[0-9]*; do case "$(sed -n "s/^Name:[[:space:]]*//p" "$d/status" 2>/dev/null)" in uniproxy|haproxy) v=$(sed -n "s/^Pss:[[:space:]]*\([0-9]*\).*/\1/p" "$d/smaps_rollup"); t=$((t+${v:-0}));; esac; done; echo "VmRSS: $t kB"'
+    "${DC[@]}" exec -T proxy sh -c 't=0; for d in /proc/[0-9]*; do case "$(sed -n "s/^Name:[[:space:]]*//p" "$d/status" 2>/dev/null)" in uniproxy|haproxy|nginx|caddy|traefik|envoy) v=$(sed -n "s/^Pss:[[:space:]]*\([0-9]*\).*/\1/p" "$d/smaps_rollup"); t=$((t+${v:-0}));; esac; done; echo "VmRSS: $t kB"'
     echo "docker_stats=$(docker stats --no-stream --format '{{.MemUsage}}' "$("${DC[@]}" ps -q proxy)")"
   } >"$CUR/mem.txt"
 }
@@ -222,6 +225,7 @@ part_log() {
 }
 
 part_tcp() {
+  if [[ "$PROXY" == caddy ]]; then na_cell tcp_1site "TCP нет в стандартной сборке Caddy"; return; fi
   log "TCP (L4), 1 сайт"
   start_proxy 1 off tcp
   wrk_run tcp_1site "$TCP_URL" 1 "/"
@@ -265,10 +269,14 @@ case "$PROXY" in
     "${DC[@]}" up -d --build proxy >/dev/null
     echo "proxy_version=$("${DC[@]}" exec -T proxy haproxy -v | head -1)" >>"$RAW/meta.txt"
     echo "direct=нет (трафик через прокси)" >>"$RAW/meta.txt" ;;
+  nginx | caddy | traefik | envoy)
+    "${DC[@]}" up -d --build proxy >/dev/null
+    echo "proxy_version=$PROXY, $(sed -n 's/^FROM //p' "$BENCH_DIR/proxies/$PROXY/Dockerfile")" >>"$RAW/meta.txt"
+    echo "direct=нет (трафик через прокси)" >>"$RAW/meta.txt" ;;
   uniproxy)
     "${DC[@]}" up -d --build proxy >/dev/null
     echo "proxy_version=UniProxy, сборка из коммита $REV (archive HEAD)" >>"$RAW/meta.txt"
-    echo "direct=нет (трафик через прокси; HTTP/2 не реализован)" >>"$RAW/meta.txt" ;;
+    echo "direct=нет (трафик через прокси)" >>"$RAW/meta.txt" ;;
   nginx-direct)
     echo "proxy_version=не запускался" >>"$RAW/meta.txt"
     echo "direct=бэкенд nginx напрямую, без прокси (потолок стенда)" >>"$RAW/meta.txt" ;;
@@ -281,8 +289,8 @@ for ((rep = 1; rep <= REPEAT; rep++)); do
   uptime | sed 's/.*load averages\?: //' >"$CUR/load.txt"
   case "$PROXY" in
     haproxy) scenarios ;;
-    # h2c (prior knowledge) у UniProxy на том же порту, что и HTTP/1.1.
-    uniproxy) H2_AUTH_PORT=8080 scenarios ;;
+    # h2c (prior knowledge) у остальных на том же порту, что и HTTP/1.1.
+    uniproxy | nginx | caddy | traefik | envoy) H2_AUTH_PORT=8080 scenarios ;;
     nginx-direct) scenarios_nginx_direct ;;
   esac
 done
@@ -290,7 +298,7 @@ done
 # Подробный отчёт прокси и сравнение со всеми прокси этой даты, у которых есть сырые данные.
 python3 "$BENCH_DIR/report.py" --raw "$RAW" --out "$OUT" || log "есть ПРОВЕРКА НЕ ПРОЙДЕНА, см. $OUT"
 RAWS=()
-for p in haproxy uniproxy nginx-direct; do
+for p in haproxy uniproxy nginx caddy traefik envoy nginx-direct; do
   d="$BENCH_DIR/results/raw/${STAMP}-${HOST}-${p}"
   [[ -f "$d/meta.txt" ]] && RAWS+=(--raw "$d")
 done
