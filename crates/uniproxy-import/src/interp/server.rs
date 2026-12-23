@@ -2,6 +2,7 @@
 
 use super::server_dns::{self, ServerDns};
 use super::server_more::{self, ServerMore};
+use super::server_tls::{self, ServerTls};
 use super::{wrong_section, Ctx, Proxy};
 use crate::lexer::Word;
 use crate::sections::{Directive, Kind};
@@ -19,7 +20,10 @@ pub struct ServerParams {
     pub rise: Option<u32>,
     pub weight: Option<u32>,
     pub backup: Option<bool>,
-    pub send_proxy: Option<ProxyProtocol>,
+    /// `send-proxy` (v1) and `send-proxy-v2` (v2) are separate flags in HAProxy, and v2 wins when
+    /// both are set: see [`ServerParams::send_proxy`].
+    pub pp_v1: Option<bool>,
+    pub pp_v2: Option<bool>,
     pub disabled: Option<bool>,
     /// `maxconn` сервера.
     pub maxconn: Option<u32>,
@@ -28,6 +32,8 @@ pub struct ServerParams {
     pub ssl: Option<bool>,
     /// `proto h2`, or `alpn` with `h2` in it: HTTP/2 to the server.
     pub http2: Option<bool>,
+    /// `max-reuse`: `Some(None)` is `-1`, no limit.
+    pub max_reuse: Option<Option<u32>>,
     /// `slowstart`, миллисекунды.
     pub slowstart: Option<u64>,
     /// `verify none|required`.
@@ -39,6 +45,21 @@ pub struct ServerParams {
     pub more: ServerMore,
     /// Name resolution: `resolvers`, `resolve-prefer`, `resolve-net` (see server_dns).
     pub dns: ServerDns,
+    /// TLS versions, `verifyhost`, session reuse (see server_tls).
+    pub tls: ServerTls,
+}
+
+impl ServerParams {
+    /// The PROXY header the server gets: v2 if its flag is set, otherwise v1, as HAProxy chooses.
+    pub fn send_proxy(&self) -> ProxyProtocol {
+        if self.pp_v2 == Some(true) {
+            ProxyProtocol::V2
+        } else if self.pp_v1 == Some(true) {
+            ProxyProtocol::V1
+        } else {
+            ProxyProtocol::Off
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -146,6 +167,9 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
         if server_dns::param(&mut params.dns, opt, args, &mut i, line, cx) {
             continue;
         }
+        if server_tls::param(params, opt, args, &mut i, line, cx) {
+            continue;
+        }
         match opt {
             "check" => params.check = Some(true),
             "no-check" => params.check = Some(false),
@@ -160,8 +184,12 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
             },
             "fall" | "rise" | "weight" => server_number(params, opt, args, &mut i, line, cx),
             "backup" => params.backup = Some(true),
-            "send-proxy" => params.send_proxy = Some(ProxyProtocol::V1),
-            "send-proxy-v2" => params.send_proxy = Some(ProxyProtocol::V2),
+            "no-backup" => params.backup = Some(false),
+            "send-proxy" => params.pp_v1 = Some(true),
+            "no-send-proxy" => params.pp_v1 = Some(false),
+            "send-proxy-v2" => params.pp_v2 = Some(true),
+            // HAProxy clears the v2 flag for these too, so they undo the v2 header as well.
+            "no-send-proxy-v2" | "no-send-proxy-v2-ssl" | "no-send-proxy-v2-ssl-cn" => params.pp_v2 = Some(false),
             "disabled" => params.disabled = Some(true),
             "enabled" => params.disabled = Some(false),
             "maxqueue" => match next_value(args, &mut i).map(|w| w.parse::<u32>()) {
@@ -183,11 +211,15 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
                 Some(Ok(ms)) => params.slowstart = Some(ms),
                 _ => cx.diags.error(line, "server: slowstart: неверное время"),
             },
-            "id" => {
-                i += 1;
-                cx.diags
-                    .warn(line, format!("server: параметр \"{opt}\" не переносится"));
+            "id" | "guid" | "npn" | "pool-low-conn" | "pool-conn-name" | "ws" => {
+                let _ = next_value(args, &mut i);
+                cx.diags.error(line, format!("server: параметр \"{opt}\" не переносится: {}", unsupported_reason(opt)));
             }
+            "max-reuse" => match next_value(args, &mut i).map(|w| w.parse::<i64>()) {
+                Some(Ok(-1)) => params.max_reuse = Some(None),
+                Some(Ok(n)) if (0..=i64::from(u32::MAX)).contains(&n) => params.max_reuse = Some(Some(n as u32)),
+                _ => cx.diags.error(line, "server: max-reuse должен быть -1 или числом от 0"),
+            },
             "proto" => match next_value(args, &mut i).as_deref() {
                 Some("h2") => params.http2 = Some(true),
                 Some("h1") => params.http2 = Some(false),
@@ -195,10 +227,15 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
             },
             "alpn" => {
                 let list = next_value(args, &mut i).unwrap_or_default();
-                params.http2 = Some(list.split(',').any(|p| p == "h2"));
-            }
-            "ssl" | "no-ssl" | "verify" | "ca-file" | "sni" | "crt" | "ciphers" | "send-proxy-v2-ssl" | "send-proxy-v2-ssl-cn" => {
-                server_tls(params, opt, args, &mut i, line, cx)
+                let mut h2 = false;
+                for name in list.split(',') {
+                    match name {
+                        "h2" => h2 = true,
+                        "http/1.1" => {}
+                        _ => cx.diags.error(line, format!("server: alpn \"{name}\" не переносится: только h2 и http/1.1")),
+                    }
+                }
+                params.http2 = Some(h2);
             }
             "track" | "source" | "redir" | "check-port" | "check-proto" | "check-alpn" | "socks4" => {
                 if matches!(
@@ -250,48 +287,19 @@ fn server_number(params: &mut ServerParams, opt: &str, args: &[Word], i: &mut us
     }
 }
 
-fn server_tls(params: &mut ServerParams, opt: &str, args: &[Word], i: &mut usize, line: usize, cx: &mut Ctx<'_>) {
+/// Why a parameter that takes a value is not carried over; shown in the error.
+fn unsupported_reason(opt: &str) -> &'static str {
     match opt {
-        "ssl" => params.ssl = Some(true),
-        "no-ssl" => params.ssl = Some(false),
-        "verify" => match next_value(args, i).as_deref() {
-            Some("none") => params.verify = Some(false),
-            Some("required") => params.verify = Some(true),
-            _ => cx
-                .diags
-                .error(line, "server: verify должен быть none или required"),
-        },
-        "ca-file" => {
-            match next_value(args, i) {
-                Some(w) if w == "@system-ca" => {} // our default roots
-                Some(w) => params.ca_file = Some(w),
-                None => cx.diags.error(line, "server: ca-file без пути"),
-            }
-        }
-        "sni" => {
-            let v = next_value(args, i).unwrap_or_default();
-            let v = v.as_str();
-            match v.strip_prefix("str(").and_then(|r| r.strip_suffix(')')) {
-                Some(name) => params.sni = Some(name.to_string()),
-                None => cx.diags.error(line, format!("server: sni \"{v}\" не переносится: только sni str(<имя>); имя из адреса используется и так")),
-            }
-        }
-        "crt" | "ciphers" => {
-            let _ = next_value(args, i);
-            cx.diags.error(
-                line,
-                format!("server: параметр \"{opt}\" (TLS к бэкенду) не переносится: клиентские сертификаты и шифры бэкендов пока не настраиваются"),
-            );
-        }
-        "send-proxy-v2-ssl" | "send-proxy-v2-ssl-cn" => {
-            cx.diags
-                .error(line, format!("server: параметр \"{opt}\" не переносится"));
-        }
-        _ => {}
+        "id" => "серверы UniProxy адресуются именами; хеш по id (hash-key id) не повторяется",
+        "guid" => "глобальных идентификаторов серверов нет",
+        "npn" => "NPN устарел и заменён ALPN; UniProxy NPN не реализует",
+        "pool-low-conn" => "простаивающие соединения не переходят между потоками, порог не нужен",
+        "pool-conn-name" => "соединения группируются по адресу и имени TLS; свою группу задать нельзя",
+        _ => "UniProxy переносит websocket только через HTTP/1.1 Upgrade, выбрать протокол нельзя",
     }
 }
 
-fn next_value(args: &[Word], i: &mut usize) -> Option<String> {
+pub(super) fn next_value(args: &[Word], i: &mut usize) -> Option<String> {
     let v = args.get(*i).map(|w| w.text.clone());
     *i += 1;
     v

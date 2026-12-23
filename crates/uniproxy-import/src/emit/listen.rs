@@ -4,6 +4,7 @@ use super::{addr, quote};
 use crate::time::format_ms;
 use std::time::Duration;
 use uniproxy_config::model::{AccessLog, Address, ListenOptions, LogConfig, LogFormat, TlsVersion};
+use crate::interp::ListenTls;
 
 pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
     let mut f = Vec::new();
@@ -62,15 +63,29 @@ pub(super) fn listen(http: &Option<Address>, https: &Option<Address>, http_opts:
     )
 }
 
-/// The global `tls` block: `min_version` when ssl-min-ver is set, and the set of `certs`.
-pub(super) fn tls(min: Option<TlsVersion>, certs: &[String]) -> Option<String> {
+/// The global `tls` block: the versions and tickets of the listener when a bind sets them, and
+/// the set of `certs`.
+pub(super) fn tls(listener: Option<ListenTls>, certs: &[String], acme: &crate::acme::AcmeOut) -> Option<String> {
     let mut parts = Vec::new();
-    if min == Some(TlsVersion::Tls13) {
-        parts.push("min_version: \"1.3\"".to_string());
+    if let Some(t) = listener {
+        if t.min != TlsVersion::Tls12 || t.max != TlsVersion::Tls13 {
+            let text = |v: TlsVersion| if v == TlsVersion::Tls12 { "1.2" } else { "1.3" };
+            parts.push(format!("min_version: {}", quote(text(t.min))));
+            parts.push(format!("max_version: {}", quote(text(t.max))));
+        }
+        if !t.tickets {
+            parts.push("tickets: false".to_string());
+        }
     }
     if !certs.is_empty() {
         let items: Vec<String> = certs.iter().map(|c| quote(c)).collect();
         parts.push(format!("certs: [{}]", items.join(", ")));
+    }
+    if let Some(ca) = &acme.directory {
+        parts.push(format!("acme_ca: {}", quote(ca)));
+    }
+    if let Some(mail) = &acme.contact {
+        parts.push(format!("acme_email: {}", quote(mail)));
     }
     (!parts.is_empty()).then(|| format!("tls: {{{}}}\n", parts.join(", ")))
 }

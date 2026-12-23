@@ -34,21 +34,19 @@ pub async fn serve_http_with(accept: LocalAccept, worker: Rc<Worker>, proxy_prot
         });
     }
     let _alive = rt::AcceptLoop::enter();
-    loop {
-        // At the limit: stop accepting; new clients wait in the kernel's backlog instead of
-        // being refused, and are taken as soon as a slot frees.
-        let Some(slot) = Slot::wait(&worker).await else { return };
-        let Some(Ok((client, peer))) = accept.accept_until_shutdown().await else { return };
+    while let Some(Ok((client, peer))) = accept.accept_until_shutdown().await {
+        let place = worker.svc.gate(false).enter().await;
         accepted.set(accepted.get() + 1);
+        let since = rt::now();
         let w = worker.clone();
         rt::spawn(async move {
-            let _slot = slot;
+            let _place = place;
             let peer = match client_address(&client, peer, proxy_protocol, &w).await {
                 Some(p) => p,
                 None => return,
             };
             let local = client.local_addr().ok();
-            let conn = ClientConn { announced: proxy_protocol, ..ClientConn::plain(peer, local) };
+            let conn = ClientConn { announced: proxy_protocol, ready: rt::now(), ..ClientConn::plain(peer, local, since) };
             serve_connection(client, conn, &w).await
         });
     }
@@ -69,12 +67,12 @@ pub async fn serve_https_with(
     proxy_protocol: bool,
 ) {
     let _alive = rt::AcceptLoop::enter();
-    loop {
-        let Some(slot) = Slot::wait(&worker).await else { return };
-        let Some(Ok((tcp, peer))) = accept.accept_until_shutdown().await else { return };
+    while let Some(Ok((tcp, peer))) = accept.accept_until_shutdown().await {
+        let place = worker.svc.gate(true).enter().await;
+        let since = rt::now();
         let (w, tls) = (worker.clone(), tls.clone());
         rt::spawn(async move {
-            let _slot = slot;
+            let _place = place;
             let Some(peer) = client_address(&tcp, peer, proxy_protocol, &w).await else { return };
             let local = tcp.local_addr().ok();
             let limit = w.svc.opts.head_timeout;
@@ -92,7 +90,8 @@ pub async fn serve_https_with(
                 session: client.negotiated().map(crate::ctx::session_of),
                 shown: client.presented().cloned(),
                 announced: proxy_protocol,
-                ..ClientConn::plain(peer, local)
+                ready: rt::now(),
+                ..ClientConn::plain(peer, local, since)
             };
             if h2 {
                 crate::h2::serve_h2(client, rt::small_buf_pool().get(), conn, w).await;
@@ -143,71 +142,6 @@ impl TlsConfigs {
             }
         }
         self.default.clone()
-    }
-}
-
-/// One client connection counted against this thread's share of `max_connections`.
-struct Slot(Rc<Worker>);
-
-/// Client connections open in this process (all threads), for graceful shutdown.
-static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Open client HTTP/HTTPS connections in the process.
-pub fn live_connections() -> usize {
-    LIVE.load(std::sync::atomic::Ordering::Acquire)
-}
-
-impl Slot {
-    /// Takes one of the process-wide `limits.max_connections` slots (never above it, even
-    /// with every thread racing), or `None` when full.
-    fn take(w: &Rc<Worker>) -> Option<Slot> {
-        use std::sync::atomic::Ordering;
-        let max = w.svc.opts.max_connections as usize;
-        let live = &w.svc.live;
-        let mut cur = live.load(Ordering::Relaxed);
-        loop {
-            if cur >= max {
-                return None;
-            }
-            match live.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Relaxed) {
-                Ok(_) => break,
-                Err(now) => cur = now,
-            }
-        }
-        w.live.set(w.live.get() + 1);
-        LIVE.fetch_add(1, Ordering::AcqRel);
-        Some(Slot(w.clone()))
-    }
-
-    /// Waits for a slot (polling every 10 ms while full: cheap, and only at saturation).
-    /// `None` once a graceful shutdown starts.
-    async fn wait(w: &Rc<Worker>) -> Option<Slot> {
-        loop {
-            if rt::shutdown_requested() {
-                // Past any limit: what the accept loop still holds (handed connections) must be
-                // served, not dropped; the loop ends when there is nothing left.
-                w.svc.live.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                w.live.set(w.live.get() + 1);
-                LIVE.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                return Some(Slot(w.clone()));
-            }
-            // Overloaded (an event loop lags by more than 500 ms): accept nothing new until
-            // it recovers; what is already accepted finishes.
-            if rt::overload::level() < rt::overload::Level::Overload
-                && let Some(s) = Slot::take(w)
-            {
-                return Some(s);
-            }
-            rt::sleep(Duration::from_millis(10)).await;
-        }
-    }
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        self.0.svc.live.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-        self.0.live.set(self.0.live.get() - 1);
-        LIVE.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     }
 }
 

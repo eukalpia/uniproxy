@@ -115,18 +115,7 @@ pub(super) fn date<'c>(_ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
         Some(Arg::Int(o)) => *o,
         Some(_) => return None,
     };
-    let unit = match args.get(1) {
-        None => "s",
-        Some(Arg::Str(u)) => u.as_str(),
-        Some(_) => return None,
-    };
-    let now = now()?;
-    let base = match unit {
-        "s" => i64::try_from(now.as_secs()).ok()?,
-        "ms" => i64::try_from(now.as_millis()).ok()?,
-        "us" => i64::try_from(now.as_micros()).ok()?,
-        _ => return None,
-    };
+    let Sample::Int(base) = super::timer::in_unit(now()?, args.get(1))? else { return None };
     base.checked_add(offset).map(Sample::Int)
 }
 

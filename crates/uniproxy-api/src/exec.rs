@@ -5,66 +5,20 @@
 //! `Require 'backend/server'.`, and the `Unknown command` help.
 
 mod env;
+mod feedback;
 mod maps;
+mod session;
 mod ssl;
+
+pub use session::Session;
 
 use crate::backend::{Backend, TableEntry, TableValue, not_implemented};
 use crate::command::{
-    Command, CounterScope, DataFilter, FrontendCmd, PromptMode, ServerCmd,
-    ServerRef, StatOpts,
+    Command, CounterScope, DataFilter, FrontendCmd, ServerCmd, ServerRef, StatOpts,
 };
 use crate::level::Level;
 use crate::model::{DATA_TYPES, ProxyKind, StatRow, TableSummary};
 use crate::render;
-
-/// Per-connection state: the level the socket was opened with, the level the session has
-/// lowered to (`operator` / `user`), and the modes the client switched on.
-#[derive(Debug, Clone)]
-pub struct Session {
-    socket_level: Level,
-    level: Level,
-    expert: bool,
-    experimental: bool,
-    prompt: Option<PromptMode>,
-}
-
-impl Session {
-    /// A session opened on a socket with the given level.
-    pub fn new(socket_level: Level) -> Self {
-        Session {
-            socket_level,
-            level: socket_level,
-            expert: false,
-            experimental: false,
-            prompt: None,
-        }
-    }
-
-    /// The current level (never above the socket's level).
-    pub fn level(&self) -> Level {
-        self.level
-    }
-
-    /// The level the socket was opened with.
-    pub fn socket_level(&self) -> Level {
-        self.socket_level
-    }
-
-    /// Whether `expert-mode on` is recorded.
-    pub fn expert(&self) -> bool {
-        self.expert
-    }
-
-    /// Whether `experimental-mode on` is recorded.
-    pub fn experimental(&self) -> bool {
-        self.experimental
-    }
-
-    /// The last prompt mode selected with `prompt`.
-    pub fn prompt(&self) -> Option<PromptMode> {
-        self.prompt
-    }
-}
 
 /// The reply to one command.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -100,6 +54,12 @@ const PERMISSION_DENIED: &str = "Permission denied\n";
 
 /// Applies `cmd` to `backend` for `session`.
 pub fn execute(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Response {
+    let mut reply = run(cmd, session, backend);
+    feedback::prefix(cmd, session, &mut reply);
+    reply
+}
+
+fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Response {
     match cmd {
         Command::Invalid { message } => return Response::err(message.clone()),
         Command::Unknown { words } => return Response::err(render::unknown_command(words)),
@@ -135,6 +95,16 @@ pub fn execute(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) 
             Response::ok("")
         }
         Command::ShowCliLevel => Response::ok(format!("{}\n", session.level.as_str())),
+        Command::ShowCliSockets => Response::ok(render::render_cli_sockets(&backend.cli_sockets())),
+        Command::ShowLibs => Response::ok(render::render_libs(&backend.libs())),
+        Command::SetTimeoutCli(secs) => {
+            session.timeout_cli = Some(*secs);
+            Response::ok("")
+        }
+        Command::SetSeverity(s) => {
+            session.severity = *s;
+            Response::ok("")
+        }
 
         Command::ShowInfo(opts) => {
             if opts.desc {
@@ -157,6 +127,16 @@ pub fn execute(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) 
             Response::ok(render::render_servers_state(&rows))
         }
         Command::ShowBackend => Response::ok(render::render_backends(&backend.backend_names())),
+        Command::ShowServersConn { backend: be } => {
+            if let Some(name) = be
+                && !backend.backend_names().iter().any(|n| n == name)
+            {
+                return Response::err("No such backend.\n");
+            }
+            let mut all = backend.server_conns();
+            all.rows.retain(|c| be.as_ref().is_none_or(|name| &c.be_name == name));
+            Response::ok(render::render_servers_conn(&all))
+        }
         Command::ShowActivity { thread } => match backend.activity() {
             None => Response::err(not_implemented("show activity")),
             Some(_) if thread.is_some_and(|t| t > 0) => {

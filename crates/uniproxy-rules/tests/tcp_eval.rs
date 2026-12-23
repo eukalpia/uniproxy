@@ -245,9 +245,9 @@ fn expect_records_the_connection_setting() {
 
 #[test]
 fn capture_stores_the_cut_sample() {
-    let rs = parse_ok_list(CNT, &["capture src len 5"]);
+    let rs = parse_ok_list(CNT, &["capture src len 5"]).bind_captures(&mut Vec::new());
     let (_, edits) = once(&rs, &conn());
-    assert_eq!(edits.captures(), &[b"192.0".to_vec()]);
+    assert_eq!(edits.captures(), [(false, 0, b"192.0".to_vec())]);
 }
 
 #[test]
@@ -356,7 +356,8 @@ fn a_capture_on_a_key_still_arriving_waits_for_it() {
             "capture req.payload(0,4) len 4",
             "accept",
         ],
-    );
+    )
+    .bind_captures(&mut Vec::new());
     let mut edits = Edits::default();
     assert_eq!(
         eval(&rs, &with_request(b"GE"), &mut edits, false),

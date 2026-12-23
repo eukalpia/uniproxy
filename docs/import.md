@@ -68,7 +68,7 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `bind :443 ssl crt FILE` | `listen.https` и `tls: {cert: FILE, key: FILE}` у сайтов | предупреждение: PEM с ключом должен приниматься UniProxy |
 | `bind ... backlog N`, `defer-accept`, `tfo`, `mss N`, `interface X`, `v4v6`, `v6only`, `transparent`, `tcp-ut T` | `listen.http` / `listen.https` (объектная форма) или `listen` TCP-листенера | сокетные параметры; у HTTP-`bind` одного вида все должны совпадать, иначе ошибка |
 | `bind ... accept-proxy` | `listen.http.proxy_protocol` / `listen.https` или `tcp.accept_proxy: true` | |
-| `bind ... ssl-min-ver TLSv1.2 / TLSv1.3` | `tls: {min_version}` | у всех TLS-`bind` одно значение; `TLSv1.0`, `TLSv1.1`, `SSLv3` — ошибка (UniProxy не принимает TLS ниже 1.2) |
+| `bind ... ssl-min-ver`, `ssl-max-ver`, `no-tlsv12`, `no-tlsv13`, `tls-tickets`, `no-tls-tickets` | `tls: {min_version, max_version, tickets}` | у всех TLS-`bind` одно значение (`bind` без этих ключей — умолчания); `TLSv1.0`, `TLSv1.1`, `SSLv3` — ошибка (UniProxy не принимает TLS ниже 1.2); `no-sslv3`, `no-tlsv10`, `no-tlsv11` — принимаются, ничего не меняют; `strict-sni`, `npn`, `ecdhe` — ошибка |
 | `bind ... verify required\|optional ca-file FILE` | `client_auth: {ca, verify}` сайта | на фронтенд один набор; `verify` без `ca-file` — ошибка; `crl-file`, `crt-list` — ошибка |
 | `acl h hdr(host) -i a.com` | сайт `a.com` | имя переносится в нижний регистр |
 | `acl h hdr_dom(host) -i a.com` | сайты `a.com` и `*.a.com` | приближение, предупреждение |
@@ -99,6 +99,9 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `server ... cookie V` | `to[].cookie` | значение persistence-cookie сервера |
 | `server ... proto h2`, `server ... ssl alpn h2,http/1.1` | `to` с `http2: true` | `proto fcgi` — ошибка |
 | `server ... ssl`, `verify`, `ca-file`, `sni` | `to` с `tls: true`, `backend_tls` маршрута | TLS к бэкенду; `verify`, `ca-file`, `sni str(имя)` и `check-sni` общие для бэкенда |
+| `server ... verifyhost`, `no-verifyhost`, `ssl-reuse`, `no-ssl-reuse`, `force-tlsv12`, `force-tlsv13`, `no-tlsv12`, `no-tlsv13` | `backend_tls`: `verify_host`, `session_reuse`, `min_version`, `max_version` | общие для бэкенда: все TLS-серверы должны совпадать; `force-sslv3`, `force-tlsv10`, `force-tlsv11` — ошибка; `no-sslv3`, `no-tlsv10`, `no-tlsv11` — принимаются, ничего не меняют |
+| `server ... max-reuse N`, `no-backup`, `no-send-proxy`, `no-send-proxy-v2`, `enabled`, `no-sni-auto` | `to[].max_reuse`, `backup`, `send_proxy`, `disabled` | `max-reuse` с `proto h2` — ошибка; `send-proxy-v2` побеждает `send-proxy`, как в HAProxy; `no-sni-auto` принимается: SNI и так берётся из адреса |
+| `server ... sni-auto`, `send-proxy-v2-ssl`, `id`, `guid`, `npn`, `ws`, `pool-low-conn`, `pool-conn-name`, `tls-tickets`, `no-tls-tickets` | нет | ошибка: этих параметров UniProxy не выполняет, а молча пропускать их нельзя |
 | `server ... resolvers ИМЯ`, `resolve-prefer`, `resolve-net` | `dns` или `dns.zones.<имя>` | выбор по имени, а не по серверу; см. «Резолвинг имён» |
 | `server ... resolve-opts` | нет | `allow-dup-ip` молча; `prevent-dup-ip` и `ignore-weight` — предупреждение |
 | `server ... init-addr` | нет | без `none` и с `last` — предупреждение: UniProxy не отказывается запускаться из-за имени; IP-адрес игнорируется, с предупреждением |
@@ -133,7 +136,7 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `option httpclose`, `option http-server-close`, `option http-keep-alive` | `options.connection` | на сайт; разные режим во фронтенде и бэкендах — ошибка |
 | `http-send-name-header N` | `options.send_name_header` | |
 | `http-restrict-req-hdr-names preserve\|delete\|reject` | `options.restrict_req_hdr_names` | |
-| `capture request\|response header N len L` | `captures` сайта | до 16 на направление, `len` 1..4096; `declare capture`, `capture EXPR id N` — ошибка |
+| `capture request\|response header N len L` | `captures` сайта | до 16 на направление, `len` 1..4096; `declare capture request\|response len L` — захват без `header`, его заполняет правило `capture EXPR id N` |
 | `unique-id-format F`, `unique-id-header H` | `unique_id: {format, header}` | только во фронтенде; без формата заголовок не действует (предупреждение) |
 | `errorfile КОД ФАЙЛ`, `errorloc КОД URL`, `errorloc303 КОД URL` | `errors` сайта | во фронтенде; `errorloc` — 302 |
 | `errorfiles ИМЯ` и `http-errors ИМЯ` (секция) | `errorfiles: ИМЯ` сайта и `http_errors` | секция `http-errors` может содержать только `errorfile` и `errorloc*` |
@@ -322,7 +325,6 @@ HAProxy выбирает секцию `resolvers` для каждого серв
 | `tcp-request` в backend или в HTTP-фронтенде | правила приёма соединения задаются в TCP-листенере |
 | `tcp-response` | не поддержаны |
 | `http-error` | подмена тела ответа не поддержана (`errorfile` переносится) |
-| `declare capture`, `capture EXPR id N` | правило заполнения слота захвата в UniProxy нет |
 | `cookie ... postonly`, `cookie ... attr` | в UniProxy нет таких атрибутов |
 | `bind ... crl-file`, `crt-list` | отзыв сертификатов и список сертификатов с фильтрами по имени (crt-list) не поддержаны |
 | `appsession` | привязка сессий по заголовкам не поддержана |

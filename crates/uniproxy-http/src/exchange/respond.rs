@@ -78,10 +78,10 @@ pub(super) async fn respond<O: Outlet>(
         return Err(BAD);
     }
     ex.status = resp.status;
-    ex.resp_captures = crate::site_opts::capture_all(resp.headers, &w.svc.site_ext[plan.site].captures.response);
     lease.server().passive().report_response(resp.status);
     if let Some(txn) = &plan.txn {
         txn.stick.answered(resp.status);
+        txn.capture(true, &w.svc.site_ext[plan.site].captures[1], resp.headers);
     }
     stick_stores(&pages, plan, &resp, server, lease, *reused, ex);
     let server_close = connection_tokens(resp.headers).close || resp.version == Version::Http10;
@@ -229,7 +229,7 @@ fn stick_stores(pages: &Pages<'_>, plan: &mut Plan, resp: &Response<'_, '_>, ser
     let mut scratch = uniproxy_acl::conv::Scratch::default();
     if let Some(snap) = pages.snap.filter(|_| rs.stores_response) {
         snap.with_ctx(w, plan.route, |req| {
-            let ctx = ResCtx { req, status: resp.status, headers: resp.headers, backend: Some(backend_view(server.transport(), lease, reused)), res_caps: &ex.resp_captures };
+            let ctx = ResCtx { req, status: resp.status, headers: resp.headers, backend: Some(backend_view(server.transport(), lease, reused)), stages: ex.stages };
             rs.on_response(&ctx, &mut scratch, &mut st);
         });
     }
@@ -266,7 +266,7 @@ async fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &Ser
     let (mut list, mut rule) = (0, 0);
     let answer = loop {
         let verdict = snap.with_ctx(w, plan.route, |req| {
-            let ctx = ResCtx { req, status: resp.status, headers: resp.headers, backend: Some(backend_view(server.transport(), lease, reused)), res_caps: &ex.resp_captures };
+            let ctx = ResCtx { req, status: resp.status, headers: resp.headers, backend: Some(backend_view(server.transport(), lease, reused)), stages: ex.stages };
             let mut scratch = uniproxy_acl::conv::Scratch::default();
             while let Some(set) = sets.get(list) {
                 let verdict = set.eval_from(&ctx, &mut scratch, &mut edits, rule);
@@ -311,7 +311,7 @@ async fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &Ser
 }
 
 /// The connection that answered, as response rules see it (`bc_*`, `srv_*`, `ssl_bc_*`).
-fn backend_view<'a>(server: &'a Upstream, lease: &Lease, reused: bool) -> BackendView<'a> {
+pub(super) fn backend_view<'a>(server: &'a Upstream, lease: &Lease, reused: bool) -> BackendView<'a> {
     let srv = lease.server();
     let tls = server.tls();
     BackendView {

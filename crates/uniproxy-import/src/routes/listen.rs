@@ -1,8 +1,8 @@
-//! Listeners: socket options of HTTP and HTTPS, the minimum TLS version and client certificates.
+//! Listeners: socket options of HTTP and HTTPS, the TLS settings and client certificates.
 //! UniProxy has one listener per port, so all binds of one kind must agree.
-use crate::interp::{Bind, Ctx, Proxy};
+use crate::interp::{Bind, Ctx, ListenTls, Proxy, listen_tls};
 use std::path::PathBuf;
-use uniproxy_config::model::{ClientAuth, ListenOptions, TlsVersion};
+use uniproxy_config::model::{ClientAuth, ListenOptions};
 
 pub(super) type Slot<T> = Option<(T, usize)>;
 
@@ -26,16 +26,23 @@ pub(super) fn merge_sock(slot: &mut Slot<ListenOptions>, b: &Bind, label: &str, 
     }
 }
 
-pub(super) fn merge_tls_min(slot: &mut Slot<TlsVersion>, b: &Bind, cx: &mut Ctx<'_>) {
-    let Some((ver, line)) = b.extra.ssl_min else {
-        return;
+/// The TLS settings of the HTTPS binds: all of them agree, as the listener has one set. A bind
+/// without TLS settings has the defaults, so it does not agree with one that narrows them.
+pub(super) fn merge_tls(slot: &mut Slot<ListenTls>, b: &Bind, cx: &mut Ctx<'_>) {
+    let res = listen_tls(&b.extra).unwrap_or(Ok(ListenTls::DEFAULT));
+    let tls = match res {
+        Ok(tls) => tls,
+        Err(msg) => {
+            cx.diags.error(b.line, msg);
+            return;
+        }
     };
     match slot {
-        None => *slot = Some((ver, line)),
-        Some((first, first_line)) if *first != ver => {
+        None => *slot = Some((tls, b.line)),
+        Some((first, first_line)) if *first != tls => {
             cx.diags.error(
-                line,
-                format!("ssl-min-ver различается (строка {first_line}): UniProxy задаёт минимальную версию TLS один раз"),
+                b.line,
+                format!("ssl-min-ver/ssl-max-ver/no-tlsv12/no-tlsv13/tls-tickets различаются (строка {first_line}): UniProxy задаёт TLS-настройки слушателя один раз"),
             );
         }
         Some(_) => {}

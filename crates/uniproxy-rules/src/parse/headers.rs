@@ -57,8 +57,11 @@ pub(super) fn capture(cx: &Cx) -> PResult<Action> {
                 pos: n.pos,
                 message: "capture length must be a number".into(),
             })?;
+            if len == 0 {
+                return perr(n.pos, "capture length must be at least 1");
+            }
             cx.no_more(3)?;
-            Ok(Action::Capture { expr, len })
+            Ok(Action::Capture { expr, id: None, len: Some(len) })
         }
         "id" => {
             if cx.phase.is_tcp() {
@@ -70,7 +73,7 @@ pub(super) fn capture(cx: &Cx) -> PResult<Action> {
                 message: "capture id must be a number".into(),
             })?;
             cx.no_more(3)?;
-            Ok(Action::CaptureSlot { expr, id, len: usize::MAX })
+            Ok(Action::Capture { expr, id: Some(id), len: None })
         }
         other => perr(key.pos, format!("unexpected argument '{other}'")),
     }

@@ -338,7 +338,7 @@ fn tcp(out: &mut String, l: &TcpListener) {
 pub fn render(built: &Built) -> String {
     let mut out = String::new();
     out.push_str(&listen::listen(&built.http, &built.https, &built.http_opts, &built.https_opts));
-    if let Some(t) = listen::tls(built.tls_min, &built.tls_certs) {
+    if let Some(t) = listen::tls(built.tls, &built.tls_certs, &built.acme) {
         out.push_str(&t);
     }
     if let Some(l) = listen::limits(built.max_connections, built.header_timeout) {

@@ -4,8 +4,10 @@
 //! [`Info::tcp_example`] the one of 8.2.2 and [`Info::https_example`] the one of 8.2.4 (with a
 //! TLS frontend). [`Info::empty`] knows nothing, so every value is missing.
 
+use std::borrow::Cow;
 use std::net::SocketAddr;
 
+use uniproxy_acl::ctx::Timers;
 use uniproxy_rules::logfmt::{LogInfo, LogTime};
 
 #[derive(Clone, Debug, Default)]
@@ -13,17 +15,7 @@ pub struct Info {
     pub accept_date: Option<LogTime>,
     pub request_date: Option<LogTime>,
     pub local_utc_offset: i32,
-    pub t_handshake: Option<i64>,
-    pub t_idle: Option<i64>,
-    pub t_request: Option<i64>,
-    pub t_queue: Option<i64>,
-    pub t_connect: Option<i64>,
-    pub t_response: Option<i64>,
-    pub t_active: Option<i64>,
-    pub t_data: Option<i64>,
-    pub t_total: Option<i64>,
-    pub t_user: Option<i64>,
-    pub t_tq: Option<i64>,
+    pub timers: Timers,
     pub partial: bool,
     pub status: Option<u32>,
     pub bytes_read: Option<u64>,
@@ -89,17 +81,18 @@ impl Info {
         Info {
             accept_date: Some(at),
             request_date: Some(at),
-            t_handshake: Some(0),
-            t_idle: Some(0),
-            t_request: Some(10),
-            t_queue: Some(0),
-            t_connect: Some(30),
-            t_response: Some(69),
-            t_active: Some(109),
-            t_data: Some(0),
-            t_total: Some(109),
-            t_user: Some(109),
-            t_tq: Some(10),
+            timers: Timers {
+                handshake: Some(0),
+                idle: Some(0),
+                header: Some(10),
+                queue: Some(0),
+                connect: Some(30),
+                response: Some(69),
+                active: Some(109),
+                data: Some(0),
+                total: Some(109),
+                ..Timers::default()
+            },
             status: Some(200),
             bytes_read: Some(2750),
             bytes_uploaded: Some(96),
@@ -143,12 +136,14 @@ impl Info {
         };
         Info {
             accept_date: Some(at),
-            t_handshake: Some(0),
-            t_queue: Some(0),
-            t_connect: Some(0),
-            t_total: Some(5007),
-            t_active: Some(5007),
-            t_user: Some(5007),
+            timers: Timers {
+                handshake: Some(0),
+                queue: Some(0),
+                connect: Some(0),
+                total: Some(5007),
+                active: Some(5007),
+                ..Timers::default()
+            },
             bytes_read: Some(212),
             bytes_uploaded: Some(0),
             frontend_name: bytes("fnt"),
@@ -199,38 +194,8 @@ impl LogInfo for Info {
     fn local_utc_offset(&self) -> i32 {
         self.local_utc_offset
     }
-    fn t_handshake(&self) -> Option<i64> {
-        self.t_handshake
-    }
-    fn t_idle(&self) -> Option<i64> {
-        self.t_idle
-    }
-    fn t_request(&self) -> Option<i64> {
-        self.t_request
-    }
-    fn t_queue(&self) -> Option<i64> {
-        self.t_queue
-    }
-    fn t_connect(&self) -> Option<i64> {
-        self.t_connect
-    }
-    fn t_response(&self) -> Option<i64> {
-        self.t_response
-    }
-    fn t_active(&self) -> Option<i64> {
-        self.t_active
-    }
-    fn t_data(&self) -> Option<i64> {
-        self.t_data
-    }
-    fn t_total(&self) -> Option<i64> {
-        self.t_total
-    }
-    fn t_user(&self) -> Option<i64> {
-        self.t_user
-    }
-    fn t_tq(&self) -> Option<i64> {
-        self.t_tq
+    fn timers(&self) -> Option<Timers> {
+        Some(self.timers)
     }
     fn partial(&self) -> bool {
         self.partial
@@ -322,14 +287,14 @@ impl LogInfo for Info {
     fn request_captures(&self) -> usize {
         self.req_caps.len()
     }
-    fn request_capture(&self, i: usize) -> Option<&[u8]> {
-        self.req_caps.get(i)?.as_deref()
+    fn request_capture(&self, i: usize) -> Option<Cow<'_, [u8]>> {
+        self.req_caps.get(i)?.as_deref().map(Cow::Borrowed)
     }
     fn response_captures(&self) -> usize {
         self.resp_caps.len()
     }
-    fn response_capture(&self, i: usize) -> Option<&[u8]> {
-        self.resp_caps.get(i)?.as_deref()
+    fn response_capture(&self, i: usize) -> Option<Cow<'_, [u8]>> {
+        self.resp_caps.get(i)?.as_deref().map(Cow::Borrowed)
     }
     fn method(&self) -> Option<&[u8]> {
         self.method.as_deref()

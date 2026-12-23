@@ -1,6 +1,8 @@
 //! The aliases of configuration.txt 8.2.6 and the value each one writes, and the log-only
 //! sample fetches (`%[fc_err]` and friends) that the 8.2.4 and 8.2.5 formats use.
 
+use std::borrow::Cow;
+
 use crate::uri;
 
 use super::emit::{Sink, Value};
@@ -271,8 +273,9 @@ fn zone_value<'b>(buf: &'b mut [u8; DATE_LEN], at: Option<LogTime>, offset: i32)
 pub(crate) fn write(s: &mut Sink<'_>, info: &dyn LogInfo, alias: Alias) {
     use Alias::*;
     let offset = info.local_utc_offset();
-    let accept = info.accept_date();
-    let request = info.request_date();
+    let accept = || info.accept_date();
+    let request = || info.request_date();
+    let times = || info.timers().unwrap_or_default();
     let mut buf = [0u8; DATE_LEN];
     match alias {
         // ---- connection addresses
@@ -286,21 +289,21 @@ pub(crate) fn write(s: &mut Sink<'_>, info: &dyn LogInfo, alias: Alias) {
         ServerPort => s.emit(port(info.server_addr())),
 
         // ---- dates
-        DateMs => s.emit(local_ms_value(&mut buf, accept, offset)),
-        DateGmt => s.emit(zone_value(&mut buf, accept, 0)),
-        DateLocal => s.emit(zone_value(&mut buf, accept, offset)),
-        DateReq => s.emit(local_ms_value(&mut buf, request, offset)),
-        DateReqGmt => s.emit(zone_value(&mut buf, request, 0)),
-        DateReqLocal => s.emit(zone_value(&mut buf, request, offset)),
+        DateMs => s.emit(local_ms_value(&mut buf, accept(), offset)),
+        DateGmt => s.emit(zone_value(&mut buf, accept(), 0)),
+        DateLocal => s.emit(zone_value(&mut buf, accept(), offset)),
+        DateReq => s.emit(local_ms_value(&mut buf, request(), offset)),
+        DateReqGmt => s.emit(zone_value(&mut buf, request(), 0)),
+        DateReqLocal => s.emit(zone_value(&mut buf, request(), offset)),
         AcceptSecs => s.emit(Value::Num {
-            value: accept.map(|t| t.secs),
+            value: accept().map(|t| t.secs),
             timer: false,
             plus: false,
             pad: 0,
             hex: 4,
         }),
         Millis => s.emit(Value::Num {
-            value: accept.map(|t| i64::from(t.millis)),
+            value: accept().map(|t| i64::from(t.millis)),
             timer: false,
             plus: false,
             pad: 3,
@@ -308,17 +311,17 @@ pub(crate) fn write(s: &mut Sink<'_>, info: &dyn LogInfo, alias: Alias) {
         }),
 
         // ---- timers, milliseconds
-        Handshake => s.emit(timer(info.t_handshake(), false)),
-        Idle => s.emit(timer(info.t_idle(), false)),
-        ReqTime => s.emit(timer(info.t_request(), false)),
-        Queue => s.emit(timer(info.t_queue(), false)),
-        Connect => s.emit(timer(info.t_connect(), false)),
-        RespTime => s.emit(timer(info.t_response(), false)),
-        ActiveTime => s.emit(timer(info.t_active(), info.partial())),
-        Data => s.emit(timer(info.t_data(), false)),
-        Total => s.emit(timer(info.t_total(), info.partial())),
-        User => s.emit(timer(info.t_user(), info.partial())),
-        TimeQ => s.emit(timer(info.t_tq(), false)),
+        Handshake => s.emit(timer(times().handshake, false)),
+        Idle => s.emit(timer(times().idle, false)),
+        ReqTime => s.emit(timer(times().header, false)),
+        Queue => s.emit(timer(times().queue, false)),
+        Connect => s.emit(timer(times().connect, false)),
+        RespTime => s.emit(timer(times().response, false)),
+        ActiveTime => s.emit(timer(times().active, info.partial())),
+        Data => s.emit(timer(times().data, false)),
+        Total => s.emit(timer(times().total, info.partial())),
+        User => s.emit(timer(times().user(), info.partial())),
+        TimeQ => s.emit(timer(times().request(), false)),
 
         // ---- status, bytes, counters
         Status => s.emit(Value::Num {
@@ -395,6 +398,7 @@ pub(crate) fn write(s: &mut Sink<'_>, info: &dyn LogInfo, alias: Alias) {
         }
 
         // ---- request line
+        Method | Uri | Path | PathOnly | Version | RequestLine if info.bad_request() => single(s, Some(b"<BADREQ>")),
         Method => single(s, info.method()),
         Uri => single(s, info.uri()),
         Path => match info.uri() {
@@ -491,7 +495,7 @@ fn single(s: &mut Sink<'_>, v: Option<&[u8]>) {
 fn captures<'a>(
     s: &mut Sink<'_>,
     count: usize,
-    get: impl Fn(usize) -> Option<&'a [u8]>,
+    get: impl Fn(usize) -> Option<Cow<'a, [u8]>>,
     list: bool,
 ) {
     if count == 0 {
@@ -506,7 +510,7 @@ fn captures<'a>(
             }
             s.str_begin();
             match get(i) {
-                Some(v) => s.str_part(v, true),
+                Some(v) => s.str_part(&v, true),
                 None if !s.quoted() => s.str_lit(b"-"),
                 None => {}
             }
@@ -521,7 +525,7 @@ fn captures<'a>(
                 s.str_lit(b"|");
             }
             if let Some(v) = get(i) {
-                s.str_part(v, true);
+                s.str_part(&v, true);
             }
         }
         s.str_lit(b"}");

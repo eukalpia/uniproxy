@@ -5,9 +5,9 @@
 use std::collections::BTreeMap;
 
 use uniproxy_api::{
-    AdminState, Backend, Command, CounterScope, FrontendControl, HealthState, Info, Level,
-    ProxyKind, Response, ServerCmd, ServerControl, ServerRef, ServerState, Session, StatRow,
-    Weight, execute, parse_line,
+    AdminState, Backend, CliSocket, Command, CounterScope, FrontendControl, HealthState, Info,
+    Level, ProxyKind, Response, ServerCmd, ServerControl, ServerRef, ServerState, Session,
+    StatRow, Weight, execute, parse_line,
 };
 
 // --- mock backend ----------------------------------------------------------------------------
@@ -246,6 +246,13 @@ impl Backend for Mock {
     fn set_global_maxconn(&mut self, value: u32) -> Result<(), String> {
         self.global_maxconn = value;
         Ok(())
+    }
+
+    fn cli_sockets(&self) -> Vec<CliSocket> {
+        vec![
+            CliSocket { address: "/run/admin.sock".into(), level: Level::Admin },
+            CliSocket { address: "127.0.0.1:9999".into(), level: Level::User },
+        ]
     }
 }
 
@@ -601,4 +608,79 @@ fn set_global_maxconn_directly() {
     let r = run(&mut be, Level::Admin, "set maxconn global 1");
     assert_eq!(r[0].text, "");
     assert!(!r[0].error);
+}
+
+#[test]
+fn a_user_session_cannot_change_its_settings_or_raise_its_level() {
+    let mut be = Mock::new();
+    let mut session = Session::new(Level::Admin);
+    let mut step = |line: &str, session: &mut Session| {
+        let cmd = parse_line(line).unwrap().remove(0);
+        execute(&cmd, session, &mut be)
+    };
+    assert_eq!(step("user", &mut session).text, "");
+    for line in [
+        "set severity-output string",
+        "set timeout cli 30",
+        "set maxconn global 5",
+        "disable frontend http",
+        "operator",
+        "expert-mode on",
+    ] {
+        let r = step(line, &mut session);
+        assert_eq!(r.text, "Permission denied\n", "{line}");
+        assert!(r.error, "{line}");
+    }
+    assert_eq!(session.level(), Level::User);
+    assert!(!session.expert());
+    assert_eq!(session.severity(), uniproxy_api::Severity::None);
+    assert_eq!(step("show cli level", &mut session).text, "user\n");
+    assert!(!step("show cli sockets", &mut session).error);
+}
+
+#[test]
+fn show_cli_sockets_lists_address_and_level_with_the_header() {
+    let mut be = Mock::new();
+    assert_eq!(
+        text(&mut be, Level::User, "show cli sockets"),
+        "# socket lvl processes\n/run/admin.sock admin all\n127.0.0.1:9999 user all\n"
+    );
+}
+
+#[test]
+fn set_timeout_cli_takes_whole_seconds_and_is_kept_by_the_session() {
+    let mut be = Mock::new();
+    let mut session = Session::new(Level::Admin);
+    let mut step = |line: &str, session: &mut Session| {
+        let cmd = parse_line(line).unwrap().remove(0);
+        execute(&cmd, session, &mut be)
+    };
+    assert_eq!(step("set timeout cli 30", &mut session).text, "");
+    assert_eq!(session.timeout_cli(), Some(30));
+    for bad in ["set timeout cli 0", "set timeout cli -3", "set timeout cli 1s"] {
+        assert_eq!(step(bad, &mut session).text, "Invalid timeout value.\n", "{bad}");
+    }
+    assert_eq!(step("set timeout cli", &mut session).text, "Expects an integer value.\n");
+    assert_eq!(step("set timeout server 5", &mut session).text, "'set timeout' only supports 'cli'.\n");
+    assert_eq!(session.timeout_cli(), Some(30));
+}
+
+#[test]
+fn severity_output_prefixes_feedback_and_errors_but_not_show_output() {
+    let mut be = Mock::new();
+    let mut session = Session::new(Level::Admin);
+    let mut step = |line: &str, session: &mut Session| {
+        let cmd = parse_line(line).unwrap().remove(0);
+        execute(&cmd, session, &mut be)
+    };
+    assert_eq!(step("set severity-output number", &mut session).text, "");
+    assert_eq!(session.severity(), uniproxy_api::Severity::Number);
+    assert_eq!(step("set maxconn global 0", &mut session).text, "");
+    assert_eq!(step("disable frontend nope", &mut session).text, "[3]: No such frontend.\n");
+    assert!(step("show backend", &mut session).text.starts_with("# name\n"));
+    assert_eq!(step("set severity-output string", &mut session).text, "");
+    assert_eq!(step("disable frontend nope", &mut session).text, "[ERR]: No such frontend.\n");
+    assert_eq!(step("set severity-output none", &mut session).text, "");
+    assert_eq!(step("disable frontend nope", &mut session).text, "No such frontend.\n");
+    assert!(step("set severity-output loud", &mut session).error);
 }

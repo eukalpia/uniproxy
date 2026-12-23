@@ -13,7 +13,7 @@ use uniproxy_rules::{Edits, RuleSet, Suspend, Verdict};
 use super::plan::Persistence;
 use crate::stick::Sticking;
 use super::{Deciding, Memo, header};
-use crate::ctx::{AuthCtx, Counters, Identity, ReqCtx};
+use crate::ctx::{AuthCtx, ReqCtx};
 use crate::head::{method_bytes, split_target};
 use crate::reply::{self, Halt, OwnReply, Resume, Wait};
 use crate::service::{ProxyRoute, RouteRt};
@@ -79,11 +79,11 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
     let ctx = ReqCtx {
         txn: d.parts.txn.as_deref(),
         conn: d.conn.info(),
+        came: d.parts.came,
         req: &d.parts.req,
         auth: (!svc.userlists.is_empty()).then_some(&auth),
         h2: d.conn.h2,
-        counters: Counters { thread: d.w.thread_index, pool: None },
-        id: Identity { unique: d.parts.unique.as_deref(), caps: &d.parts.caps },
+        counters: d.parts.counters,
         body: memo.body.as_deref(),
     };
     let mut e = Eval { d, ctx, auth: &auth, edits: None, scratch: Scratch::default() };
@@ -103,6 +103,9 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
     };
     e.ctx.counters.pool = proxy.map(|p| &*p.pool);
     e.rules(&svc.route_rules[route].0, Some(route), Some(route_from))?;
+    if let (Some(t), Some(edits)) = (&d.parts.txn, &e.edits) {
+        t.keep(edits);
+    }
     // The rules of the route may have made a confusing path out of a clear one.
     if e.edits.as_ref().and_then(Edits::uri).is_some_and(|u| is_suspicious_path(split_path(u).0)) {
         return Err(d.error(Some(route), 400));
@@ -117,9 +120,6 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
     let persistence = proxy.map(|p| e.persistence(route, p)).unwrap_or_default();
     if e.ctx.undecided() {
         return Err(e.wait(e.password(), true, svc.route_rules[route].0.len())); // all of them have run
-    }
-    if let (Some(t), Some(edits)) = (&d.parts.txn, &e.edits) {
-        t.keep(edits);
     }
     let sticking = svc.route_sticks[route].as_deref().map(|rs| rs.on_request(&e.ctx, &mut e.scratch, crate::stick::clock(svc.epoch)));
     Ok(Decided { route, edits: e.edits, kept, persistence, sticking })

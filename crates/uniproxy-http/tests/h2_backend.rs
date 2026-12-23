@@ -595,7 +595,7 @@ fn a_connection_that_names_a_client_is_shared_by_its_requests_only() {
             idle_timeout: second * 10,
             retries: 0,
             accept_proxy: true,
-            max_connections: 100,
+            gate: uniproxy_core::gate::Gate::new("t", 100, uniproxy_core::gate::Global::new(100)),
             proxy_header_timeout: second,
             rules: None,
             server_opts: Default::default(),

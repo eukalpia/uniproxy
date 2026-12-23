@@ -1,14 +1,18 @@
-//! What the rules of a request leave for later: the stick-table entries it tracks, the
-//! variables they set, and the level of its log line. It lasts from the first rule on the request to its log line.
+//! What is kept of a request for later: its id, the captured fields, the stick-table entries it
+//! tracks, the variables that rules set, and the level of its log line. It lasts from the first
+//! rule on the request to its log line.
 
-use std::cell::{Cell, RefCell};
+use std::borrow::Cow;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use uniproxy_acl::sample::Sample;
+use uniproxy_h1::Header;
 use uniproxy_rules::{Edits, LogLevel};
 
 use crate::service::HttpService;
+use crate::site_opts::CaptureSlots;
 use crate::stick::StickState;
 
 /// Variables by their full names (`txn.id`). There are never more than the rules name.
@@ -46,6 +50,10 @@ pub(crate) struct Txn {
     /// `txn.` and `res.`; those of the scope `req.` end with the rules on the request.
     own: RefCell<Vars>,
     log_level: Cell<Option<LogLevel>>,
+    /// `unique_id`
+    id: OnceCell<Vec<u8>>,
+    /// The capture slots of the request, and those of the response.
+    captured: [RefCell<Vec<Option<Vec<u8>>>>; 2],
     session: SessionVars,
     service: Arc<HttpService>,
 }
@@ -56,6 +64,8 @@ impl Txn {
             stick: StickState::new(Arc::clone(&service.stick_tables), service.epoch),
             own: RefCell::default(),
             log_level: Cell::new(None),
+            id: OnceCell::new(),
+            captured: Default::default(),
             session: Rc::clone(session),
             service: Arc::clone(service),
         }
@@ -69,13 +79,46 @@ impl Txn {
         }
     }
 
+    /// Gives the request its id, unless it has one.
+    pub(crate) fn identify(&self, id: impl FnOnce() -> Vec<u8>) {
+        self.id.get_or_init(id);
+    }
+
+    pub(crate) fn id(&self) -> Option<&[u8]> {
+        self.id.get().map(Vec::as_slice)
+    }
+
+    /// Fills the slots of the request (or of the response) from its headers. Only once: what the
+    /// server sent is not forgotten when we answer something else.
+    pub(crate) fn capture(&self, response: bool, slots: &CaptureSlots, headers: &[Header<'_>]) {
+        let mut captured = self.captured[usize::from(response)].borrow_mut();
+        if captured.is_empty() {
+            *captured = slots.fill(headers);
+        }
+    }
+
+    /// How many slots there are.
+    pub(crate) fn captures(&self, response: bool) -> usize {
+        self.captured[usize::from(response)].borrow().len()
+    }
+
+    pub(crate) fn captured(&self, response: bool, slot: usize) -> Option<Cow<'_, [u8]>> {
+        self.captured[usize::from(response)].borrow().get(slot)?.clone().map(Cow::Owned)
+    }
+
     /// What `set-log-level` said last.
     pub(crate) fn log_level(&self) -> Option<LogLevel> {
         self.log_level.get()
     }
 
-    /// Keeps what an evaluation of rules has set: variables, and the level of the log line.
+    /// Keeps what an evaluation of rules has set: variables, captures, and the level of the log
+    /// line.
     pub(crate) fn keep(&self, edits: &Edits) {
+        for (response, slot, value) in edits.captures() {
+            if let Some(at) = self.captured[usize::from(*response)].borrow_mut().get_mut(*slot) {
+                *at = Some(value.clone());
+            }
+        }
         self.log_level.set(edits.log_level().or(self.log_level.get()));
         for (name, value) in edits.vars() {
             match scope(name) {

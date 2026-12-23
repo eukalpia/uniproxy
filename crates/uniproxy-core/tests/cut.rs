@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use uniproxy_core::gate::{Gate, Global};
 use uniproxy_core::cut::Why;
 use uniproxy_core::lb::{AdminState, Algo, Pool, Server, ServerSpec};
 use uniproxy_core::meter::Meter;
@@ -37,7 +38,7 @@ fn cfg() -> TcpProxyConfig {
         idle_timeout: Duration::from_secs(30),
         retries: 2,
         accept_proxy: false,
-        max_connections: 100,
+        gate: Gate::new("t", 100, Global::new(100)),
         proxy_header_timeout: Duration::from_millis(50),
         rules: None,
         server_opts: Default::default(),

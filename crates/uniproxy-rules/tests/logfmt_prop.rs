@@ -62,7 +62,7 @@ proptest! {
         info.request_cookie = Some(a.clone());
         info.req_caps = vec![Some(a.clone()), None, Some(b.clone())];
         info.resp_caps = vec![None];
-        info.t_queue = Some(n);
+        info.timers.queue = Some(n);
         info.retries = Some(n as u32);
         info.status = Some(n as u32);
         let mut ctx = TestCtx::get("/x");

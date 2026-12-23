@@ -99,6 +99,7 @@ fn serve(args: &Args, worker: bool) -> Result<(), String> {
     }
     let runtime = Runtime::new(args.threads);
     let services = services::Services::build(&config, &runtime, args.threads, args.source.dir())?;
+    let _ = lifecycle::CONNECTIONS.set(services.global.clone());
     // Every port is open and every key file read: drop root now, before serving.
     lifecycle::drop_privileges(&config.run)?;
     let cpus = pinned_cpus(&config)?;

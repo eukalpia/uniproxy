@@ -55,6 +55,9 @@ pub struct ClientOptions {
     pub crl_pem: Option<Vec<u8>>,
     /// The name the server certificate must carry, instead of the SNI (`verify_host`).
     pub verify_host: Option<ServerName<'static>>,
+    /// Resume sessions with the server (TLS 1.2 session IDs and tickets, TLS 1.3 tickets). `false`
+    /// makes every connection a full handshake (`no-ssl-reuse`).
+    pub session_reuse: bool,
 }
 
 // Not derived: `identity` holds a private key, which must not reach a log through `Debug`.
@@ -67,6 +70,7 @@ impl std::fmt::Debug for ClientOptions {
             .field("identity", &self.identity.as_ref().map(|_| "<redacted>"))
             .field("crl_pem", &self.crl_pem.as_ref().map(|c| c.len()))
             .field("verify_host", &self.verify_host)
+            .field("session_reuse", &self.session_reuse)
             .finish()
     }
 }
@@ -80,6 +84,7 @@ impl Default for ClientOptions {
             identity: None,
             crl_pem: None,
             verify_host: None,
+            session_reuse: true,
         }
     }
 }
@@ -127,6 +132,9 @@ pub fn client_config_with(o: ClientOptions) -> Result<Arc<ClientConfig>, Error> 
         }
     };
     cfg.alpn_protocols = o.alpn;
+    if !o.session_reuse {
+        cfg.resumption = rustls::client::Resumption::disabled();
+    }
     Ok(Arc::new(cfg))
 }
 

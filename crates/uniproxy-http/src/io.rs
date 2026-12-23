@@ -91,7 +91,18 @@ pub async fn read_head<S: AsyncStream>(
     max_head: usize,
     limit: Duration,
 ) -> Result<usize, HeadError> {
-    match rt::timeout(limit, head(conn, buf, max_head)).await {
+    read_head_from(conn, buf, max_head, limit, &Cell::new(None)).await
+}
+
+/// [`read_head`]; `began` is set when the first byte is there.
+pub async fn read_head_from<S: AsyncStream>(
+    conn: &S,
+    buf: &mut Option<Buf>,
+    max_head: usize,
+    limit: Duration,
+    began: &Cell<Option<Instant>>,
+) -> Result<usize, HeadError> {
+    match rt::timeout(limit, head_from(conn, buf, max_head, began)).await {
         Ok(r) => r,
         Err(_) => Err(HeadError::Timeout { started: buf.as_ref().is_some_and(|b| !b.is_empty()) }),
     }
@@ -99,7 +110,14 @@ pub async fn read_head<S: AsyncStream>(
 
 /// [`read_head`] without a limit of its own.
 pub async fn head<S: AsyncStream>(conn: &S, buf: &mut Option<Buf>, max_head: usize) -> Result<usize, HeadError> {
+    head_from(conn, buf, max_head, &Cell::new(None)).await
+}
+
+async fn head_from<S: AsyncStream>(conn: &S, buf: &mut Option<Buf>, max_head: usize, began: &Cell<Option<Instant>>) -> Result<usize, HeadError> {
     let mut scanned = 0usize;
+    if buf.as_ref().is_some_and(|b| !b.is_empty()) {
+        began.set(Some(rt::now()));
+    }
     if let Some(n) = find_head_end(buf.as_ref().expect("buffer").as_slice(), &mut scanned) {
         return Ok(n);
     }
@@ -122,6 +140,7 @@ pub async fn head<S: AsyncStream>(conn: &S, buf: &mut Option<Buf>, max_head: usi
         match r {
             Ok(0) if started => return Err(HeadError::Truncated),
             Ok(0) => return Err(HeadError::Closed),
+            Ok(_) if !started => began.set(Some(rt::now())),
             Ok(_) => {}
             Err(e) if !started && is_disconnect(&e) => return Err(HeadError::Closed),
             Err(e) => return Err(HeadError::Io(e)),

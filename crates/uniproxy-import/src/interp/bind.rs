@@ -122,8 +122,7 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
                 );
                 return None;
             }
-            "name" | "user" | "group" | "mode" | "process" | "thread" | "namespace" | "nice" | "proto" | "id"
-            | "npn" | "ecdhe" => {
+            "name" | "user" | "group" | "mode" | "process" | "thread" | "namespace" | "nice" | "proto" | "id" => {
                 i += 1;
                 cx.diags.warn(
                     line,
@@ -132,20 +131,11 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
                     ),
                 );
             }
-            "alpn" | "ciphers" | "ciphersuites" | "ssl-max-ver" => {
+            "alpn" | "ciphers" | "ciphersuites" => {
                 i += 1;
                 cx.diags.warn(line, format!("bind: параметр \"{opt}\" не переносится: TLS-настройки UniProxy заданы его умолчаниями"));
             }
-            "mptcp"
-            | "allow-0rtt"
-            | "strict-sni"
-            | "prefer-client-ciphers"
-            | "no-tls-tickets"
-            | "no-sslv3"
-            | "no-tlsv10"
-            | "no-tlsv11"
-            | "no-tlsv12"
-            | "no-tlsv13" => {
+            "mptcp" | "allow-0rtt" | "prefer-client-ciphers" => {
                 cx.diags
                     .warn(line, format!("bind: параметр \"{opt}\" не переносится"));
             }
@@ -163,6 +153,10 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
         return None;
     }
     if !bind_opts::finish(&extra, line, cx) {
+        return None;
+    }
+    if !ssl && bind_opts::listen_tls(&extra).is_some() {
+        cx.diags.error(line, "bind: параметры TLS (ssl-min-ver, ssl-max-ver, no-tlsv12/13, tickets) без ssl не действуют");
         return None;
     }
     Some(BindOpts { ssl, certs, accept_proxy, extra })

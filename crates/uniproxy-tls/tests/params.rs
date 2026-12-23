@@ -180,6 +180,24 @@ fn resumption_works_with_tickets_on_and_with_tickets_off() {
     });
 }
 
+#[test]
+fn session_reuse_off_makes_every_handshake_a_full_one() {
+    // `session_reuse: false` (HAProxy `no-ssl-reuse`): the same client configuration resumes
+    // only while reuse is on.
+    run(async {
+        let ca = ca();
+        let srv = leaf(&ca, &["localhost"]);
+        for reuse in [true, false] {
+            let cfg = server(&srv, &TlsParams::default(), None);
+            let client = client_config_with(ClientOptions { session_reuse: reuse, ..trusting(&ca) }).unwrap();
+            let (s, c) = ok_both(handshake(cfg.clone(), client.clone(), "localhost").await);
+            both(send_bytes(&s, b"x"), recv_exact(&c, 1)).await.0.expect("send");
+            let (_s, c) = ok_both(handshake(cfg, client, "localhost").await);
+            assert_eq!(c.negotiated().unwrap().resumed, reuse, "session_reuse: {reuse}");
+        }
+    });
+}
+
 /// A server requiring client certificates, with `crl_pem` (if any) for them.
 fn mtls_server(ca: &Ca, srv: &Leaf, crl_pem: Option<&[u8]>, required: bool) -> Arc<ServerConfig> {
     server(

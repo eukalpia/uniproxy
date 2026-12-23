@@ -1,7 +1,9 @@
 //! What fetches can observe. Implemented by the HTTP/TCP layers.
 
+use std::borrow::Cow;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::sample::Sample;
 pub use crate::stick::{Change, Entry, Found, Item, StickRequest, StickTables};
@@ -52,6 +54,14 @@ pub trait Ctx {
     fn front_conn(&self) -> Option<FrontConn> {
         None
     }
+    /// The number of the request: no other request of this process has it (`txn.id32`, `%rt`).
+    fn request_number(&self) -> Option<u64> {
+        None
+    }
+    /// The times of the request so far (`req.timer.hdr`, `fc.timer.total`, ...).
+    fn timers(&self) -> Option<Timers> {
+        None
+    }
     /// The frontend TLS session (`ssl_fc_protocol`, `ssl_fc_cipher`, ...). `None` on plain
     /// connections.
     fn tls_session(&self) -> Option<TlsSession> {
@@ -98,11 +108,11 @@ pub trait Ctx {
         None
     }
     /// Captured request header slot `idx`, numbered as configured (`capture.req.hdr(idx)`).
-    fn capture_req(&self, _idx: usize) -> Option<&[u8]> {
+    fn capture_req(&self, _idx: usize) -> Option<Cow<'_, [u8]>> {
         None
     }
     /// Captured response header slot `idx` (`capture.res.hdr(idx)`).
-    fn capture_res(&self, _idx: usize) -> Option<&[u8]> {
+    fn capture_res(&self, _idx: usize) -> Option<Cow<'_, [u8]>> {
         None
     }
 
@@ -190,6 +200,50 @@ pub struct FrontConn {
     pub streams_limit: Option<i64>,
 }
 
+/// How long the stages of a request or a connection took, in milliseconds (configuration.txt
+/// 8.4). `None`: it has not got there.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Timers {
+    /// When the connection was accepted, or the request before this one was over (Unix time).
+    pub accepted: Duration,
+    /// `Th`: the handshakes, before the first request.
+    pub handshake: Option<i64>,
+    /// `Ti`: then nothing came for so long.
+    pub idle: Option<i64>,
+    /// `TR`: from the first byte of the request to the end of its head.
+    pub header: Option<i64>,
+    /// `Tw`: in the queues.
+    pub queue: Option<i64>,
+    /// `Tc`: until there was a connection to the server.
+    pub connect: Option<i64>,
+    /// `Tr`: until the head of the answer was there.
+    pub response: Option<i64>,
+    /// `Td`: since then.
+    pub data: Option<i64>,
+    /// `Ta`: since the first byte of the request.
+    pub active: Option<i64>,
+    /// `Tt`: everything.
+    pub total: Option<i64>,
+}
+
+impl Timers {
+    /// `Tq`: everything before the end of the request's head.
+    pub fn request(&self) -> Option<i64> {
+        Some(self.handshake? + self.idle? + self.header?)
+    }
+
+    /// `Tu`: everything but the idle time.
+    pub fn user(&self) -> Option<i64> {
+        Some(self.total? - self.idle.unwrap_or(0))
+    }
+
+    /// When the first byte of the request came (Unix time).
+    pub fn requested(&self) -> Duration {
+        let before = self.idle.map_or(0, |idle| self.handshake.unwrap_or(0) + idle);
+        self.accepted + Duration::from_millis(before.max(0) as u64)
+    }
+}
+
 /// The backend connection that answered the current response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BackConn {
@@ -244,6 +298,10 @@ pub struct TestCtx {
     pub accepted: Option<(SocketAddr, SocketAddr)>,
     /// See [`Ctx::front_conn`].
     pub front: Option<FrontConn>,
+    /// See [`Ctx::timers`].
+    pub timers: Option<Timers>,
+    /// See [`Ctx::request_number`].
+    pub number: Option<u64>,
     /// See [`Ctx::tls_session`].
     pub tls_session: Option<TlsSession>,
     /// See [`Ctx::backend_conn`].
@@ -316,6 +374,12 @@ impl Ctx for TestCtx {
     }
     fn front_conn(&self) -> Option<FrontConn> {
         self.front
+    }
+    fn timers(&self) -> Option<Timers> {
+        self.timers
+    }
+    fn request_number(&self) -> Option<u64> {
+        self.number
     }
     fn tls_session(&self) -> Option<TlsSession> {
         self.tls_session

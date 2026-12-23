@@ -4,6 +4,8 @@
 //! `<addr>#<k>` (or just `<addr>`).
 
 mod certs;
+mod frontends;
+mod libs;
 mod lists;
 mod servers;
 mod stat;
@@ -11,13 +13,14 @@ mod tables;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use uniproxy_api::{Activity, Backend, CounterScope, FrontendControl, Info, Level, ServerControl, ServerState, Session, StatRow, TableSummary};
+use uniproxy_api::{Activity, Backend, CliSocket, CounterScope, FrontendControl, Info, Level, RateLimit, ServerConns, ServerControl, ServerState, Session, StatRow, TableSummary};
 use uniproxy_core::lb::Pool;
 use uniproxy_core::overview::{self, server_name};
 use uniproxy_rt::overload;
 use uniproxy_stats::{Registry, ServerId};
 
 use crate::Admin;
+use frontends::FrontendCtl;
 use servers::ServerCtl;
 use tables::TableCtl;
 
@@ -35,11 +38,12 @@ pub(crate) struct Api<'a> {
     admin: &'a Admin,
     server: Option<ServerCtl>,
     table: Option<TableCtl>,
+    frontend: Option<FrontendCtl>,
 }
 
 impl<'a> Api<'a> {
     pub(crate) fn new(admin: &'a Admin) -> Self {
-        Api { admin, server: None, table: None }
+        Api { admin, server: None, table: None, frontend: None }
     }
 
     /// Runs the commands of a request body at `level` and returns the reply text. A payload
@@ -78,7 +82,7 @@ impl Backend for Api<'_> {
         i.set("Uptime", format!("{}d {}h{:02}m{:02}s", up / 86400, up / 3600 % 24, up / 60 % 60, up % 60));
         let start = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs().saturating_sub(up);
         i.set("Start_time_sec", start.to_string());
-        i.set("Maxconn", self.admin.max_connections.to_string());
+        i.set("Maxconn", self.admin.global.max_connections().to_string());
         // Not set: Run_queue (no runnable-task count), Idle_pct (the loop lag is not idle time),
         // Memmax_MB and PoolAlloc_MB (no allocator).
         let all = self.admin.snapshot().frontends;
@@ -96,6 +100,16 @@ impl Backend for Api<'_> {
 
     fn servers(&self) -> Vec<ServerState> {
         servers::states(&self.admin.proxies)
+    }
+
+    fn libs(&self) -> Vec<(String, String)> {
+        libs::packages()
+    }
+
+    fn server_conns(&self) -> ServerConns {
+        let mut all = servers::conns(&self.admin.proxies);
+        all.threads = self.admin.threads;
+        all
     }
 
     fn backend_names(&self) -> Vec<String> {
@@ -126,8 +140,24 @@ impl Backend for Api<'_> {
         }
     }
 
-    fn frontend(&mut self, _name: &str) -> Option<&mut dyn FrontendControl> {
-        None
+    fn frontend(&mut self, name: &str) -> Option<&mut dyn FrontendControl> {
+        let admin = self.admin;
+        let gate = admin.proxies.iter().flat_map(|p| &p.frontends).find(|g| g.name() == name)?;
+        Some(self.frontend.insert(FrontendCtl(gate.clone())))
+    }
+
+    fn set_global_maxconn(&mut self, value: u32) -> Result<(), String> {
+        frontends::set_global_maxconn(&self.admin.global, value)
+    }
+
+    fn set_rate_limit(&mut self, setting: RateLimit, value: u32) -> Result<(), String> {
+        frontends::set_rate_limit(&self.admin.global, setting, value)
+    }
+
+    fn cli_sockets(&self) -> Vec<CliSocket> {
+        // The endpoint takes requests at user level, and at admin level with the token.
+        let level = if self.admin.token.is_some() { Level::Admin } else { Level::User };
+        vec![CliSocket { address: self.admin.listen.clone(), level }]
     }
 
     fn certs(&mut self) -> Option<&mut dyn uniproxy_api::CertFiles> {

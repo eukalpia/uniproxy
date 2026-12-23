@@ -18,6 +18,8 @@ pub struct GlobalOpts {
     pub targets: Vec<(String, usize)>,
     pub tag: Option<(String, usize)>,
     pub maxconn: Option<(u32, usize)>,
+    /// `crt-base` of the global section and its line.
+    pub crt_base: Option<(String, usize)>,
 }
 
 pub(super) fn option(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: &mut Ctx<'_>, negated: bool) -> bool {

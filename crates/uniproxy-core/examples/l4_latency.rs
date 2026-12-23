@@ -21,7 +21,7 @@ fn config() -> TcpProxyConfig {
         idle_timeout: Duration::from_secs(30),
         retries: 1,
         accept_proxy: false,
-        max_connections: 100_000,
+        gate: uniproxy_core::gate::Gate::new("bench", 100_000, uniproxy_core::gate::Global::new(100_000)),
         proxy_header_timeout: Duration::from_secs(5),
         rules: None,
         server_opts: Default::default(),

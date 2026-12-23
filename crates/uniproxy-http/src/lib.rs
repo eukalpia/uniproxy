@@ -31,7 +31,8 @@ mod server_conn;
 mod service;
 pub mod site_opts;
 mod stick;
+mod timeline;
 mod txn;
 
-pub use serve::{TlsConfigs, live_connections, serve_http, serve_http_with, serve_https, serve_https_with};
+pub use serve::{TlsConfigs, serve_http, serve_http_with, serve_https, serve_https_with};
 pub use service::{HttpOptions, HttpService, Worker};

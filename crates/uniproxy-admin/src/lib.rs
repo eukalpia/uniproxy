@@ -47,7 +47,10 @@ pub struct Admin {
     /// Lifts the runtime API to the admin level; `None`: it only shows.
     pub token: Option<String>,
     pub threads: usize,
-    pub max_connections: u32,
+    /// Limits shared by the frontends: `set maxconn global`, `set rate-limit connections`.
+    pub global: Arc<uniproxy_core::gate::Global>,
+    /// Where the endpoint listens, for `show cli sockets`.
+    pub listen: String,
     pub started: Instant,
 }
 

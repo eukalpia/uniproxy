@@ -876,9 +876,8 @@
   status: done
   ours: "crates/uniproxy-rules/src/eval/mod.rs; тест set_status_and_reason_in_response_are_visible_to_later_conditions; crates/uniproxy-http/tests/rules.rs; тест response_rules_edit_headers_status_and_can_deny"
 "action/capture":
-  status: partial
-  ours: "crates/uniproxy-rules/src/eval/mod.rs; тест capture_stores_at_most_len_bytes"
-  note: "значения сохраняются в Edits::captures, но читать их нечем: fetch capture.req.* и log-format для них нет"
+  status: done
+  ours: "crates/uniproxy-rules/src/rule.rs (bind_captures), crates/uniproxy-http/src/txn.rs, crates/uniproxy-core/src/tcp_rules.rs; тесты capture_stores_at_most_len_bytes, what_the_rules_capture_is_there_until_the_log_line, the_rules_of_a_listener_capture_for_its_line"
 "action/set-log-level":
   status: done
   ours: "crates/uniproxy-rules/src/edits.rs (LogLevel), crates/uniproxy-http/src/txn.rs, crates/uniproxy-core/src/tcp_rules.rs; тесты set_log_level_last_one_wins, set_log_level_silent_leaves_out_the_line, syslog_gets_the_level_of_each_connection"
@@ -947,9 +946,9 @@
   ours: "crates/uniproxy-tls: ALPN; тест alpn_http11_is_negotiated_when_only_it_is_offered"
   note: "движок умеет h2 и http/1.1, сервер предлагает только http/1.1"
 "bind/strict-sni":
-  status: done
-  ours: "crates/uniproxy-tls/src/server.rs; тест unknown_sni_without_default_fails_the_handshake"
-  note: "неизвестный SNI без сертификата по умолчанию отвергается всегда"
+  status: partial
+  ours: "crates/uniproxy-tls/src/server.rs; тест unknown_sni_without_default_fails_the_handshake; импорт: crates/uniproxy-import/src/interp/bind_opts.rs (ошибка)"
+  note: "неизвестный SNI без сертификата по умолчанию отвергается; при сертификате по умолчанию он получает его, а strict-sni как ключ — ошибка конфигурации"
 "bind/no-sslv3":
   status: replaced
   ours: "crates/uniproxy-tls/src/server.rs: TLS 1.2 и 1.3 только (rustls)"
@@ -963,9 +962,9 @@
   ours: "crates/uniproxy-tls/src/server.rs: TLS 1.2 и 1.3 только"
   note: "TLS 1.1 не поддерживается"
 "bind/ecdhe":
-  status: replaced
-  ours: "tls.curves -> crates/uniproxy-tls/src/params.rs (CURVES); тест negotiated_suite_and_curve_are_the_configured_ones_in_tls12"
-  note: "кривая задаётся списком curves, а не одним именем ecdhe; выбор между кривыми делает rustls по списку клиента"
+  status: partial
+  ours: "tls.curves -> crates/uniproxy-tls/src/params.rs (CURVES); тест negotiated_suite_and_curve_are_the_configured_ones_in_tls12; импорт: ошибка в bind_opts.rs"
+  note: "ключ ecdhe — ошибка конфигурации, задайте curves; выбор между кривыми делает rustls по списку клиента"
 "bind/http-hardening":
   status: replaced
   ours: "crates/uniproxy-h1: строгий парсер"
@@ -1151,6 +1150,107 @@
   status: partial
   ours: "to[].send_proxy: v2 (HTTP), tcp[].send_proxy: v2; тест the_header_of_the_client_comes_before_the_first_payload (v1), send_proxy_v1_and_v2_reach_backend (v2)"
   note: "TLV-поля не отправляются; ALPN не передаётся"
+
+"server/no-backup":
+  status: done
+  ours: "to[].backup -> crates/uniproxy-import/src/interp/server.rs; тест backup_negation_undoes_default_server"
+  note: "снимает backup из default-server"
+"server/enabled":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/server.rs; тест enabled_undoes_default_server_disabled"
+  note: "снимает disabled из default-server"
+"server/no-send-proxy":
+  status: done
+  ours: "to[].send_proxy -> crates/uniproxy-import/src/interp/server.rs (ServerParams::send_proxy); тест send_proxy_negations_undo_default_server_and_v2_wins_as_in_haproxy"
+  note: "флаги v1 и v2 раздельные, как в HAProxy: v2 побеждает, если заданы оба"
+"server/no-send-proxy-v2":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/server.rs; тест send_proxy_negations_undo_default_server_and_v2_wins_as_in_haproxy"
+  note: ""
+"server/no-send-proxy-v2-ssl":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/server.rs; тест send_proxy_negations_undo_default_server_and_v2_wins_as_in_haproxy"
+  note: "снимает флаг v2, как в HAProxy; TLV SSL не отправляются никогда, send-proxy-v2-ssl — ошибка"
+"server/no-send-proxy-v2-ssl-cn":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/server.rs"
+  note: "как no-send-proxy-v2-ssl: снимает флаг v2"
+"server/no-verifyhost":
+  status: done
+  ours: "backend_tls.verify_host -> crates/uniproxy-import/src/interp/server_tls.rs; тест ssl_reuse_and_verifyhost_are_route_settings_of_the_tls_servers"
+  note: "на маршрут: TLS-серверы маршрута должны иметь одно значение"
+"server/ssl-reuse":
+  status: done
+  ours: "backend_tls.session_reuse -> crates/uniproxy-tls/src/client.rs (ClientOptions::session_reuse); тест session_reuse_off_makes_every_handshake_a_full_one"
+  note: "по умолчанию возобновление включено; на маршрут, не на сервер"
+"server/no-ssl-reuse":
+  status: done
+  ours: "backend_tls.session_reuse: false -> crates/uniproxy-tls/src/client.rs (ClientOptions::session_reuse); тесты session_reuse_off_makes_every_handshake_a_full_one, session_reuse_is_a_backend_tls_switch_on_by_default"
+  note: "каждое соединение к серверу — полное рукопожатие; на маршрут, не на сервер"
+"server/force-tlsv12":
+  status: done
+  ours: "backend_tls.min_version/max_version -> crates/uniproxy-import/src/routes/backend.rs; тест tls_versions_of_a_server_become_the_route_range"
+  note: "версии задаются на маршрут; TLS-серверы маршрута должны совпадать"
+"server/force-tlsv13":
+  status: done
+  ours: "backend_tls.min_version/max_version -> crates/uniproxy-import/src/routes/backend.rs; тест tls_versions_of_a_server_become_the_route_range"
+  note: "как force-tlsv12: на маршрут"
+"server/no-tlsv12":
+  status: done
+  ours: "backend_tls.min_version/max_version -> crates/uniproxy-import/src/routes/backend.rs; тест tls_versions_of_a_server_become_the_route_range"
+  note: "без 1.2 остаётся только 1.3; без обеих версий — ошибка"
+"server/no-tlsv13":
+  status: done
+  ours: "backend_tls.min_version/max_version -> crates/uniproxy-import/src/routes/backend.rs; тест tls_versions_of_a_server_become_the_route_range"
+  note: "без 1.3 остаётся только 1.2; без обеих версий — ошибка"
+"server/no-sslv3":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/server_tls.rs (принимается, ничего не меняет)"
+  note: "UniProxy не говорит по SSLv3 никогда"
+"server/no-tlsv10":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/server_tls.rs (принимается, ничего не меняет)"
+  note: "UniProxy не говорит по TLS 1.0 никогда"
+"server/no-tlsv11":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/server_tls.rs (принимается, ничего не меняет)"
+  note: "UniProxy не говорит по TLS 1.1 никогда"
+"server/force-sslv3":
+  status: n/a
+  ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/server_tls.rs; тест tls_1_0_1_1_and_ssl3_asked_for_are_refused_by_name"
+  note: "rustls не реализует SSLv3, TLS 1.0 и TLS 1.1; строка с ними не переносится"
+"server/force-tlsv10":
+  status: n/a
+  ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/server_tls.rs; тест tls_1_0_1_1_and_ssl3_asked_for_are_refused_by_name"
+  note: "rustls не реализует TLS 1.0"
+"server/force-tlsv11":
+  status: n/a
+  ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/server_tls.rs; тест tls_1_0_1_1_and_ssl3_asked_for_are_refused_by_name"
+  note: "rustls не реализует TLS 1.1"
+"server/no-sni-auto":
+  status: partial
+  ours: "crates/uniproxy-import/src/interp/server_tls.rs; тест sni_auto_is_refused_and_its_negation_is_accepted"
+  note: "SNI берётся из адреса сервера и не берётся из заголовка Host; sni-auto (автоматический SNI из Host) не реализован и выдаёт ошибку"
+"server/max-reuse":
+  status: partial
+  ours: "to[].max_reuse -> crates/uniproxy-http/src/pool.rs (IdlePool::put), crates/uniproxy-core/src/upstream.rs (count_ended_request); тесты max_reuse_closes_a_connection_after_that_many_requests (pool), max_reuse_closes_a_connection_after_that_many_requests и max_reuse_zero_means_no_keep_alive (server_reuse)"
+  note: "только HTTP/1; с proto h2 — ошибка, общее соединение HTTP/2 по счётчику не закрывается"
+"server/pool-purge-delay":
+  status: partial
+  ours: "pool_purge_delay маршрута (одно значение на все серверы) -> crates/uniproxy-http/src/exchange/acquire.rs; тест pool_purge_delay_ends_an_idle_connection_in_time"
+  note: "задаётся на маршрут, не на сервер; по умолчанию 30s, в HAProxy 5s"
+"server/pool-low-conn":
+  status: n/a
+  ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/server.rs"
+  note: "порог для кражи простаивающих соединений между потоками; у UniProxy соединения не переходят между потоками"
+"server/npn":
+  status: n/a
+  ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/server.rs"
+  note: "NPN устарел, ALPN его заменил; rustls NPN не реализует"
+"server/alpn":
+  status: partial
+  ours: "http2: true с TLS предлагает h2,http/1.1 -> crates/uniproxy-core/src/upstream.rs (TlsBuilder); импорт: crates/uniproxy-import/src/interp/server.rs; тест alpn_takes_h2_and_http11_and_nothing_else"
+  note: "только h2 и http/1.1 (другие значения — ошибка), порядок задать нельзя"
 
 # ---------------------------------------------------------------- acl-match (7.1)
 "acl-match/str":
@@ -1564,11 +1664,10 @@
   note: "выставляются часть кодов завершения (PR, sQ, SC, CD, --); остальные коды HAProxy не выставляются"
 "log-alias/%Tt":
   status: done
-  ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::t_total; тест timers_of_the_http_example)"
+  ours: "crates/uniproxy-http/src/timeline.rs, crates/uniproxy/src/tcp_log.rs (times); тесты every_stage_of_a_request_has_its_time, the_times_of_a_connection, the_parts_add_up_to_the_total"
 "log-alias/%t":
-  status: partial
-  ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::accept_date в локальном времени; тест local_time_uses_the_offset_from_log_info)"
-  note: "AccessInfo не передаёт локальный сдвиг (local_utc_offset = 0): в журнале время в UTC"
+  status: done
+  ours: "crates/uniproxy-http/src/timeline.rs, сдвиг часового пояса из uniproxy_io::utc_offset_secs; тест local_time_uses_the_offset_from_log_info"
 "log-alias/%T":
   status: done
   ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::accept_date (дата GMT); тест accept_and_request_dates_in_gmt_and_local_time)"
@@ -1604,20 +1703,16 @@
   ours: "crates/uniproxy-rules/src/logfmt/alias.rs (%ID); crates/uniproxy-http/src/access_log.rs (AccessInfo::unique_id); тест unique_id_is_the_id_of_the_request_or_nothing (crates/uniproxy-rules/tests/logfmt_alias.rs)"
 "log-alias/%hr":
   status: done
-  ours: "crates/uniproxy-rules/src/logfmt/alias.rs (captures); crates/uniproxy-http/src/access_log.rs (AccessInfo::request_capture); тест captured_request_headers_default_and_clf_styles (crates/uniproxy-rules/tests/logfmt_alias.rs)"
-  note: "тест только формата логфмта; захваты берутся из Exchange"
+  ours: "crates/uniproxy-rules/src/logfmt/alias.rs (captures); тесты request_and_response_header_captures_are_cut_to_their_length, what_the_rules_capture_is_there_until_the_log_line"
 "log-alias/%hrl":
   status: done
-  ours: "crates/uniproxy-rules/src/logfmt/alias.rs (captures); crates/uniproxy-http/src/access_log.rs (AccessInfo::request_capture); тест captured_request_headers_default_and_clf_styles (crates/uniproxy-rules/tests/logfmt_alias.rs)"
-  note: "тест только формата логфмта; захваты берутся из Exchange"
+  ours: "crates/uniproxy-rules/src/logfmt/alias.rs (captures); тесты request_and_response_header_captures_are_cut_to_their_length, what_the_rules_capture_is_there_until_the_log_line"
 "log-alias/%hs":
   status: done
-  ours: "crates/uniproxy-rules/src/logfmt/alias.rs (captures); crates/uniproxy-http/src/access_log.rs (AccessInfo::response_capture); тест captured_response_headers_default_and_clf_styles (crates/uniproxy-rules/tests/logfmt_alias.rs)"
-  note: "тест только формата логфмта; захваты берутся из Exchange"
+  ours: "crates/uniproxy-rules/src/logfmt/alias.rs (captures); тесты request_and_response_header_captures_are_cut_to_their_length, what_the_rules_capture_is_there_until_the_log_line"
 "log-alias/%hsl":
   status: done
-  ours: "crates/uniproxy-rules/src/logfmt/alias.rs (captures); crates/uniproxy-http/src/access_log.rs (AccessInfo::response_capture); тест captured_response_headers_default_and_clf_styles (crates/uniproxy-rules/tests/logfmt_alias.rs)"
-  note: "тест только формата логфмта; захваты берутся из Exchange"
+  ours: "crates/uniproxy-rules/src/logfmt/alias.rs (captures); тесты request_and_response_header_captures_are_cut_to_their_length, what_the_rules_capture_is_there_until_the_log_line"
 "log-alias/%sslc":
   status: done
   ours: "crates/uniproxy-rules/src/logfmt/alias.rs (sslc); crates/uniproxy-http/src/access_log.rs (AccessInfo::ssl_cipher из ClientConn::session); тест ssl_cipher_and_version_of_the_client_connection (crates/uniproxy-rules/tests/logfmt_alias.rs)"
@@ -1631,13 +1726,11 @@
   ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::log_origin); тест log_origin_and_hostname (crates/uniproxy-rules/tests/logfmt_alias.rs)"
   note: "всегда txn_close; HAProxy пишет место: sess_error, txn_request, txn_response и др."
 "log-alias/%Td":
-  status: partial
-  ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::t_data, data_time); тесты data_and_queue_timers_print_minus_one_when_unknown (crates/uniproxy-rules/tests/logfmt_alias.rs), data_time_is_total_less_the_parts_before_it (crates/uniproxy-http/src/access_log.rs)"
-  note: "Tt - (Tq + Tw + Tc + Tr) по нашим значениям; Tr здесь время до первого байта ответа; без ответа или сервера -1"
+  status: done
+  ours: "crates/uniproxy-http/src/timeline.rs, crates/uniproxy/src/tcp_log.rs (times); тесты every_stage_of_a_request_has_its_time, the_times_of_a_connection, the_parts_add_up_to_the_total"
 "log-alias/%Tq":
-  status: partial
-  ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::t_tq); тест data_and_queue_timers_print_minus_one_when_unknown (crates/uniproxy-rules/tests/logfmt_alias.rs)"
-  note: "Th, Ti и TR не измеряются: Tq всегда 0"
+  status: done
+  ours: "crates/uniproxy-http/src/timeline.rs, crates/uniproxy/src/tcp_log.rs (times); тесты every_stage_of_a_request_has_its_time, the_times_of_a_connection, the_parts_add_up_to_the_total"
 "log-alias/%CC":
   status: partial
   ours: "crates/uniproxy-rules/src/logfmt/alias.rs (ReqCookie); тест cookies_are_captured_strings_or_nothing (crates/uniproxy-rules/tests/logfmt_alias.rs)"
@@ -1667,53 +1760,43 @@
   ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::term_state; тест termination_states_and_cookies)"
   note: "вторая пара (cookie) всегда --"
 "log-alias/%Tl":
-  status: partial
-  ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::accept_date в локальном времени; тест local_time_uses_the_offset_from_log_info)"
-  note: "AccessInfo не передаёт локальный сдвиг: в журнале время в UTC"
+  status: done
+  ours: "crates/uniproxy-http/src/timeline.rs, сдвиг часового пояса из uniproxy_io::utc_offset_secs; тест local_time_uses_the_offset_from_log_info"
 "log-alias/%tr":
-  status: partial
-  ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::request_date (равна accept_date); тест accept_and_request_dates_in_gmt_and_local_time)"
-  note: "дата запроса совпадает с датой принятия соединения"
+  status: done
+  ours: "crates/uniproxy-acl/src/ctx.rs (Timers::requested); тесты accept_and_request_dates_in_gmt_and_local_time, the_dates_come_in_three_units"
 "log-alias/%trg":
-  status: partial
-  ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::request_date (равна accept_date); тест accept_and_request_dates_in_gmt_and_local_time)"
-  note: "дата запроса совпадает с датой принятия соединения"
+  status: done
+  ours: "crates/uniproxy-acl/src/ctx.rs (Timers::requested); тесты accept_and_request_dates_in_gmt_and_local_time, the_dates_come_in_three_units"
 "log-alias/%trl":
-  status: partial
-  ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::request_date (равна accept_date); тест accept_and_request_dates_in_gmt_and_local_time)"
-  note: "дата запроса совпадает с датой принятия соединения; локальный сдвиг не передаётся"
+  status: done
+  ours: "crates/uniproxy-acl/src/ctx.rs (Timers::requested); тесты accept_and_request_dates_in_gmt_and_local_time, the_dates_come_in_three_units"
 "log-alias/%Ta":
-  status: partial
-  ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::t_active (равно t_total); тест timers_of_the_http_example)"
-  note: "активного времени отдельно нет: равно полному времени"
+  status: done
+  ours: "crates/uniproxy-http/src/timeline.rs, crates/uniproxy/src/tcp_log.rs (times); тесты every_stage_of_a_request_has_its_time, the_times_of_a_connection, the_parts_add_up_to_the_total"
 "log-alias/%Tu":
-  status: partial
-  ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::t_user (равно t_total); тест timers_of_the_http_example)"
-  note: "пользовательского времени отдельно нет: равно полному времени"
+  status: done
+  ours: "crates/uniproxy-http/src/timeline.rs, crates/uniproxy/src/tcp_log.rs (times); тесты every_stage_of_a_request_has_its_time, the_times_of_a_connection, the_parts_add_up_to_the_total"
 "log-alias/%Tc":
-  status: partial
-  ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::t_connect; тест timers_of_the_http_example)"
-  note: "для переиспользованного соединения выводится 0; поведение HAProxy в этом случае не сверено"
+  status: done
+  ours: "crates/uniproxy-http/src/timeline.rs, crates/uniproxy/src/tcp_log.rs (times); тесты every_stage_of_a_request_has_its_time, the_times_of_a_connection, the_parts_add_up_to_the_total"
+  note: "повторы на том же сервере входят в Tc, смена сервера начинает отсчёт заново, как в HAProxy"
 "log-alias/%Tr":
-  status: partial
-  ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::t_response (время до первого байта ответа); тест timers_of_the_http_example)"
-  note: "это время до первого байта, а не полное время ответа сервера"
+  status: done
+  ours: "crates/uniproxy-http/src/timeline.rs, crates/uniproxy/src/tcp_log.rs (times); тесты every_stage_of_a_request_has_its_time, the_times_of_a_connection, the_parts_add_up_to_the_total"
 "log-alias/%Th":
-  status: partial
-  ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::t_handshake (всегда 0); тест timers_of_the_http_example)"
-  note: "замера рукопожатия нет: всегда 0"
+  status: done
+  ours: "crates/uniproxy-http/src/timeline.rs, crates/uniproxy/src/tcp_log.rs (times); тесты every_stage_of_a_request_has_its_time, the_times_of_a_connection, the_parts_add_up_to_the_total"
 "log-alias/%Ti":
-  status: partial
-  ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::t_idle (всегда 0); тест timers_of_the_http_example)"
-  note: "замера простоя нет: всегда 0"
+  status: done
+  ours: "crates/uniproxy-http/src/timeline.rs, crates/uniproxy/src/tcp_log.rs (times); тесты every_stage_of_a_request_has_its_time, the_times_of_a_connection, the_parts_add_up_to_the_total"
 "log-alias/%TR":
-  status: partial
-  ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::t_request (всегда 0); тест timers_of_the_http_example)"
-  note: "замера времени запроса нет: всегда 0"
+  status: done
+  ours: "crates/uniproxy-http/src/timeline.rs, crates/uniproxy/src/tcp_log.rs (times); тесты every_stage_of_a_request_has_its_time, the_times_of_a_connection, the_parts_add_up_to_the_total"
+  note: "в HTTP/2 заголовки приходят сразу целиком: 0"
 "log-alias/%Tw":
-  status: partial
-  ours: "crates/uniproxy-http/src/access_log.rs (AccessInfo::t_queue (0, если есть сервер); тест timers_of_the_http_example)"
-  note: "очередь не измеряется: 0 при наличии сервера"
+  status: done
+  ours: "crates/uniproxy-http/src/timeline.rs, crates/uniproxy/src/tcp_log.rs (times); тесты a_request_that_waits_in_the_queue_says_how_long_and_behind_how_many, the_times_of_a_connection"
 
 # ---------------------------------------------------------------- stick-table (11.1)
 "stick-table/gpc0":
@@ -1986,6 +2069,81 @@
   status: partial
   ours: "crates/uniproxy-admin/src/api/servers.rs (set_health_check); флаг читает health.rs (crates/uniproxy-core/src/health.rs); тестов эффекта нет"
   note: "проверки выключаются флагом; эффект на health-цикл тестом не проверен"
+
+"cli/help":
+  status: partial
+  ours: "crates/uniproxy-api/src/render.rs (render_help); тест session_commands; тест help_lists_commands_for_the_level"
+  note: "список команд своего уровня и поиск по началу слова (`help show`). Описания команд нет: только имена, как в HAProxy-списке без текста."
+"cli/prompt":
+  status: partial
+  ours: "crates/uniproxy-api/src/exec.rs (Session::prompt); тест session_commands"
+  note: "режим запоминается в сессии. Запрос HTTP - это одна сессия, приглашения и интерактивного режима нет."
+"cli/quit":
+  status: done
+  ours: "crates/uniproxy-api/src/exec.rs; тест quit_closes_the_connection"
+"cli/echo":
+  status: done
+  ours: "crates/uniproxy-api/src/exec.rs; тест session_commands"
+"cli/expert-mode":
+  status: partial
+  ours: "crates/uniproxy-api/src/exec.rs (Session::expert); тест expert_and_experimental_mode_are_recorded"
+  note: "режим запоминается; команд, которые HAProxy открывает в экспертном режиме (httpclient), здесь нет."
+"cli/experimental-mode":
+  status: partial
+  ours: "crates/uniproxy-api/src/exec.rs (Session::experimental); тест expert_and_experimental_mode_are_recorded"
+  note: "режим запоминается; ничего не открывает."
+"cli/operator":
+  status: done
+  ours: "crates/uniproxy-api/src/exec.rs (SetLevel); тест operator_and_user_commands_lower_the_session_level; тест a_user_session_cannot_change_its_settings_or_raise_its_level"
+"cli/user":
+  status: done
+  ours: "crates/uniproxy-api/src/exec.rs (SetLevel); тест operator_and_user_commands_lower_the_session_level; тест a_user_session_cannot_change_its_settings_or_raise_its_level"
+"cli/show cli level":
+  status: done
+  ours: "crates/uniproxy-api/src/exec.rs (ShowCliLevel); тест a_user_session_cannot_change_its_settings_or_raise_its_level"
+"cli/show cli sockets":
+  status: partial
+  ours: "crates/uniproxy-admin/src/api/mod.rs (cli_sockets); тест show_cli_sockets_lists_the_endpoint_with_its_level"
+  note: "один сокет: HTTP-адрес API. Уровень admin, если задан api.token, иначе user. Unix-сокетов и списка процессов нет (всегда all)."
+"cli/set timeout cli":
+  status: partial
+  ours: "crates/uniproxy-api/src/exec.rs (SetTimeoutCli); тест set_timeout_cli_takes_whole_seconds_and_is_kept_by_the_session"
+  note: "значение запоминается в сессии и нигде не действует: запрос HTTP заканчивается по таймауту сервера, а не по этой команде."
+"cli/set severity-output":
+  status: partial
+  ours: "crates/uniproxy-api/src/exec/feedback.rs; тест severity_output_prefixes_feedback_and_errors_but_not_show_output"
+  note: "[ERR] или [3] у ошибок и [INFO] или [6] у отчётов команд; у show, get и help префикса нет. HAProxy выбирает уровень для каждого сообщения, здесь два уровня по виду ответа."
+"cli/disable frontend":
+  status: done
+  ours: "crates/uniproxy-core/src/gate.rs; тесты a_disabled_frontend_takes_no_new_connections_until_enabled, a_disabled_frontend_keeps_its_clients_and_takes_no_new_ones_until_enabled, a_change_of_the_limits_is_felt_at_once"
+  note: "действует сразу; открытые соединения живут, новые клиенты ждут, в show stat статус STOP. Порт не освобождается: для другого процесса его освободит shutdown frontend"
+"cli/enable frontend":
+  status: done
+  ours: "crates/uniproxy-core/src/gate.rs; тест a_disabled_frontend_takes_no_new_connections_until_enabled"
+  note: "те, кто ждал, обслуживаются сразу"
+"cli/set maxconn frontend":
+  status: done
+  ours: "crates/uniproxy-core/src/gate.rs; тесты set_maxconn_frontend_shows_in_stats_and_global_is_bounded_by_the_configuration, max_connections_holds_the_excess_client_until_one_ends, a_change_of_the_limits_is_felt_at_once, the_limits_are_exact_across_threads"
+  note: "фронтенды: http, https, tcp:адрес. 0 не принимает никого"
+"cli/set maxconn global":
+  status: done
+  ours: "crates/uniproxy-core/src/gate.rs; тесты set_maxconn_frontend_shows_in_stats_and_global_is_bounded_by_the_configuration, a_frontend_that_is_full_does_not_close_the_others, the_limits_are_exact_across_threads"
+  note: "HTTP, HTTPS и TCP вместе, как maxconn процесса в HAProxy; 0 возвращает настроенный лимит, больше настроенного нельзя"
+"cli/set rate-limit connections global":
+  status: done
+  ours: "crates/uniproxy-core/src/gate.rs; тесты set_rate_limit_connections_applies_and_the_other_settings_say_so, connections_that_come_too_fast_wait"
+  note: "скользящая секунда, как freq_ctr HAProxy; лишние соединения ждут, а не отбрасываются; при гонке потоков возможно превышение на несколько соединений"
+"cli/show backend":
+  status: done
+  ours: "crates/uniproxy-api/src/render.rs (render_backends); тест show_backend_lists_names"
+"cli/show servers conn":
+  status: partial
+  ours: "crates/uniproxy-admin/src/api/servers.rs (conns); тест show_servers_conn_keeps_haproxy_columns_and_checks_the_backend"
+  note: "столбцы HAProxy. served и used_cur - соединения в использовании; used_max - текущее значение (максимум не ведётся). Простаивающие соединения держат воркеры по потокам и не считаются: idle-колонки, need_est, purge_delay и idle_lim - нули."
+"cli/show libs":
+  status: partial
+  ours: "crates/uniproxy-admin/src/api/libs.rs; тест show_libs_lists_the_build_and_needs_operator"
+  note: "пакеты и версии из Cargo.lock, вкомпилированного в бинарник. Разделяемых объектов с диапазонами адресов нет; формат строки свой, первая строка - заголовок."
 
 # ---------------------------------------------------------------- converter (новые ключи)
 "cli/show ssl cert":
@@ -2581,10 +2739,6 @@
   status: partial
   ours: "to: h2:// или h2c://, либо http2: true -> crates/uniproxy-http/src/h2/origin.rs, h2/call.rs; импорт: crates/uniproxy-import/src/interp/server.rs; тесты crates/uniproxy-http/tests/h2_backend.rs"
   note: "h1 и h2; fcgi и none нет"
-"server/alpn":
-  status: partial
-  ours: "http2: true с TLS предлагает h2,http/1.1 -> crates/uniproxy-core/src/upstream.rs (TlsBuilder); импорт: crates/uniproxy-import/src/interp/server.rs; тест proto_and_alpn_of_a_server_say_http2"
-  note: "только h2 и http/1.1, порядок задать нельзя"
 "server/ssl":
   status: done
   ours: "backend.tls (https:// или tls: true) -> crates/uniproxy-core/src/upstream.rs; тест https_backend_is_verified_against_the_given_ca_and_name"
@@ -3978,6 +4132,10 @@
   ours: "crates/uniproxy-rules/src/logfmt/alias.rs (%ID); crates/uniproxy-http/src/access_log.rs (AccessInfo::unique_id); тест unique_id_is_sent_to_the_backend_and_logged"
   note: "%ID в журнале есть; выборка unique-id есть (crates/uniproxy-acl/src/fetch/http.rs), теста нет: TestCtx не задаёт id"
 
+"proxy/declare capture":
+  status: done
+  ours: "sites.captures без header -> crates/uniproxy-http/src/txn.rs; тесты what_the_rules_capture_is_there_until_the_log_line, declared_slots_are_numbered_with_the_captured_headers"
+  note: "не больше 16 слотов на направление"
 "proxy/capture request header":
   status: done
   ours: "crates/uniproxy-http/src/site_opts.rs (capture_value), crates/uniproxy-config/src/decode.rs (captures); тест request_and_response_header_captures_are_cut_to_their_length"
@@ -3989,14 +4147,12 @@
   note: "захват ответа берётся с ответа бэкенда; для ответов самого прокси захватов нет"
 
 "fetch-l7/capture.req.hdr":
-  status: partial
-  ours: "crates/uniproxy-rules/src/logfmt/alias.rs (%hr); тест request_and_response_header_captures_are_cut_to_their_length"
-  note: "захваты видны в журнале (%hr); выборка capture.req.hdr(n) есть (crates/uniproxy-acl/src/fetch/http.rs), теста нет: TestCtx не задаёт захваты"
+  status: done
+  ours: "crates/uniproxy-http/src/txn.rs (captured); тесты capture_req_hdr_fetch_reads_the_header_capture_cut_to_its_length, what_the_rules_capture_is_there_until_the_log_line"
 
 "fetch-l7/capture.res.hdr":
-  status: partial
-  ours: "crates/uniproxy-rules/src/logfmt/alias.rs (%hs); тест request_and_response_header_captures_are_cut_to_their_length"
-  note: "захваты видны в журнале (%hs); выборки capture.res.hdr(n) в правилах нет"
+  status: done
+  ours: "crates/uniproxy-http/src/txn.rs (captured); тест capture_res_hdr_fetch_reads_the_response_capture_in_response_rules"
 
 "proxy/option httpclose":
   status: done
@@ -4158,7 +4314,7 @@
   note: "TLS 1.0 и 1.1 не поддерживаются (ошибка конфигурации с пояснением)"
 "bind/ssl-max-ver":
   status: done
-  ours: "tls.max_version -> crates/uniproxy-tls/src/params.rs (TlsParams::versions); тесты max_1_2_refuses_a_client_that_offers_only_1_3, min_above_max_is_an_error"
+  ours: "tls.max_version -> crates/uniproxy-tls/src/params.rs (TlsParams::versions); тесты max_1_2_refuses_a_client_that_offers_only_1_3, min_above_max_is_an_error; импорт: crates/uniproxy-import/src/interp/bind_opts.rs, тест ssl_max_ver_tls12_sets_the_global_maximum"
   note: "наибольшая версия; min выше max — ошибка конфигурации"
 "global/ssl-default-bind-ciphers":
   status: partial
@@ -4219,3 +4375,129 @@
 "log-alias/%H":
   status: done
   ours: "crates/uniproxy-http/src/access_log.rs; тест the_log_line_of_a_tls_request_has_the_facts_of_its_connection"
+
+# ---------------------------------------------------------------- crt-store, acme, healthcheck (импорт)
+"global/crt-base":
+  status: partial
+  ours: "crates/uniproxy-import/src/certstore.rs (global_crt_base, apply); тест global_crt_base_starts_the_relative_crt_paths (crates/uniproxy-import/tests/store_acme.rs)"
+  note: "относительный путь идёт от каталога конфига UniProxy, а HAProxy — от текущего каталога; у crt-store свой crt-base, глобальный на его записи не действует"
+"crt-store/crt-store":
+  status: partial
+  ours: "crates/uniproxy-import/src/certstore.rs (build, apply); тест crt_store_entries_are_referenced_by_alias_and_start_from_their_base (crates/uniproxy-import/tests/store_acme.rs)"
+  note: "записи переносятся в tls.certs или в сертификат сайта; без ocsp, issuer, sctl, ocsp-update, jwt, generate-dummy, domains, ips, acme по сертификату"
+"crt-store/crt-base":
+  status: partial
+  ours: "crates/uniproxy-import/src/certstore.rs (store_line); тест the_store_crt_base_replaces_the_global_one_for_its_entries"
+  note: "отменяет глобальный crt-base для своих записей, как в HAProxy; относительный путь — от каталога конфига UniProxy"
+"crt-store/load":
+  status: partial
+  ours: "crates/uniproxy-import/src/certstore.rs (load); тесты a_store_load_option_that_is_not_supported_is_an_error, a_store_key_named_file_key_is_the_convention_and_is_accepted"
+  note: "load crt FILE с alias и key FILE.key; остальные параметры — ошибка с номером строки"
+"crt-store/crt":
+  status: partial
+  ours: "crates/uniproxy-import/src/certstore.rs (load); тест crt_store_entries_are_referenced_by_alias_and_start_from_their_base"
+  note: "файл PEM с цепочкой и ключом, или ключ в FILE.key; другой файл ключа — ошибка"
+"crt-store/alias":
+  status: done
+  ours: "crates/uniproxy-import/src/certstore.rs (load, lookup); тест crt_store_entries_are_referenced_by_alias_and_start_from_their_base"
+  note: "ссылка crt \"@NAME/ALIAS\" или \"@/ALIAS\" для безымянного хранилища; повтор alias в хранилище — ошибка"
+"crt-store/key":
+  status: partial
+  ours: "crates/uniproxy-import/src/certstore.rs (load); тест a_store_key_that_is_not_the_file_key_is_an_error_with_its_line"
+  note: "принимается только key, равный FILE.key; отдельный ключ не переносится"
+"acme/acme":
+  status: partial
+  ours: "crates/uniproxy-import/src/acme.rs (build); тест acme_directory_and_contact_become_the_tls_block (crates/uniproxy-import/tests/store_acme.rs)"
+  note: "секция даёт глобальные acme_ca и acme_email для всех tls: auto сайтов; одна секция на конфиг; crt-store acme, 'acme NAME' по сертификату и expose-experimental-directives не переносятся"
+"acme/directory":
+  status: done
+  ours: "crates/uniproxy-import/src/acme.rs (keyword); тест acme_directory_and_contact_become_the_tls_block"
+  note: "https-адрес становится tls.acme_ca"
+"acme/contact":
+  status: done
+  ours: "crates/uniproxy-import/src/acme.rs (keyword); тест acme_directory_and_contact_become_the_tls_block"
+  note: "почта (mailto: снимается) становится tls.acme_email; вторая почта — ошибка"
+"acme/challenge":
+  status: partial
+  ours: "crates/uniproxy-import/src/acme.rs (keyword); тест acme_keywords_that_uniproxy_does_not_do_are_errors_with_their_line"
+  note: "только http-01; dns-01 и dns-persist-01 — ошибка"
+"acme/keytype":
+  status: partial
+  ours: "crates/uniproxy-import/src/acme.rs (keyword); тесты acme_keywords_that_uniproxy_does_not_do_are_errors_with_their_line, an_acme_section_without_a_key_type_warns_that_the_key_is_p256"
+  note: "только ECDSA, и ключ P-256; по умолчанию HAProxy берёт P-384 — предупреждение; RSA — ошибка"
+"acme/curves":
+  status: partial
+  ours: "crates/uniproxy-import/src/acme.rs (keyword); тест acme_keywords_that_uniproxy_does_not_do_are_errors_with_their_line"
+  note: "P-256, prime256v1 и secp256r1 принимаются; другие кривые — ошибка"
+"acme/reuse-key":
+  status: partial
+  ours: "crates/uniproxy-import/src/acme.rs (keyword); тест acme_keywords_that_uniproxy_does_not_do_are_errors_with_their_line"
+  note: "off (новый ключ при каждом выпуске) принимается; on — ошибка"
+"log-alias/%bq":
+  status: done
+  ours: "crates/uniproxy-core/src/lb/queue.rs (in_line); тесты a_request_that_waits_in_the_queue_says_how_long_and_behind_how_many, the_times_of_a_connection"
+"log-alias/%sq":
+  status: done
+  ours: "crates/uniproxy-core/src/lb/queue.rs (in_line); тесты a_request_that_waits_in_the_queue_says_how_long_and_behind_how_many, the_times_of_a_connection"
+"log-alias/%bc":
+  status: done
+  ours: "crates/uniproxy-http/src/access_log.rs; тесты a_request_that_waits_in_the_queue_says_how_long_and_behind_how_many, the_times_of_a_connection"
+"log-alias/%sc":
+  status: done
+  ours: "crates/uniproxy-http/src/access_log.rs; тесты a_request_that_waits_in_the_queue_says_how_long_and_behind_how_many, the_times_of_a_connection"
+"log-alias/%bi":
+  status: done
+  ours: "crates/uniproxy-http/src/access_log.rs (backend_addr); тест a_line_knows_the_connection_to_the_server"
+"log-alias/%bp":
+  status: done
+  ours: "crates/uniproxy-http/src/access_log.rs (backend_addr); тест a_line_knows_the_connection_to_the_server"
+"log-alias/%rt":
+  status: done
+  ours: "crates/uniproxy-http/src/service.rs (Worker::number); тест every_request_has_a_number_of_its_own"
+  note: "номер свой у каждого запроса процесса, но не подряд: потоки считают отдельно, чтобы не делить счётчик; в журнале TCP его нет"
+"fetch-internal/txn.id32":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/timer.rs; тесты every_request_has_a_number_of_its_own, each_timer_has_its_fetch"
+"fetch-l4/bc.timer.connect":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/timer.rs; тесты each_timer_has_its_fetch, the_rules_see_the_times_so_far"
+"fetch-l4/fc.timer.handshake":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/timer.rs; тесты each_timer_has_its_fetch, the_rules_see_the_times_so_far"
+"fetch-l4/fc.timer.total":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/timer.rs; тесты each_timer_has_its_fetch, the_rules_see_the_times_so_far"
+  note: "в правилах показывает время к этому моменту"
+"fetch-l4/res.timer.data":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/timer.rs; тесты each_timer_has_its_fetch, the_rules_see_the_times_so_far"
+  note: "в правилах показывает время к этому моменту"
+"fetch-l5/txn.timer.user":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/timer.rs; тесты each_timer_has_its_fetch, the_rules_see_the_times_so_far"
+  note: "в правилах показывает время к этому моменту"
+"fetch-l7/req.timer.hdr":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/timer.rs; тесты each_timer_has_its_fetch, the_rules_see_the_times_so_far"
+"fetch-l7/req.timer.idle":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/timer.rs; тесты each_timer_has_its_fetch, the_rules_see_the_times_so_far"
+"fetch-l7/req.timer.queue":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/timer.rs; тесты each_timer_has_its_fetch, the_rules_see_the_times_so_far"
+"fetch-l7/req.timer.tq":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/timer.rs; тесты each_timer_has_its_fetch, the_rules_see_the_times_so_far"
+"fetch-l7/res.timer.hdr":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/timer.rs; тесты each_timer_has_its_fetch, the_rules_see_the_times_so_far"
+"fetch-l7/txn.timer.total":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/timer.rs; тесты each_timer_has_its_fetch, the_rules_see_the_times_so_far"
+  note: "в правилах показывает время к этому моменту"
+"fetch-l4/accept_date":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/timer.rs; тест the_dates_come_in_three_units"
+"fetch-l7/request_date":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/timer.rs; тест the_dates_come_in_three_units"

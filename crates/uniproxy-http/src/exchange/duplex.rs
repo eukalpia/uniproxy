@@ -63,7 +63,6 @@ pub(super) async fn run<I: Intake, O: Outlet>(
         let mut tries = Tries::new(times.retries, route.redispatch);
         Choice::of(plan, route, from, w).connection(&mut tries, kept, ex).await?
     };
-    let asked = Instant::now();
     send(&conn.server, request.bytes_for(conn.server.transport().addr, plan, w), times.idle.into()).await.map_err(|e| match e {
         BodyError::SinkTimeout => Fail::Answer(504, "sH"),
         _ => Fail::Answer(502, "SH"),
@@ -80,7 +79,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
         let mut download = pin!(async {
             let mut buf = Some(rt::buf_pool().get());
             let head_len = answer(&conn.server, out, &mut buf, w.svc.opts.max_response_head, &between, times.request).await?;
-            ex.ttfb = Some(asked.elapsed());
+            ex.stages.answered = Some(rt::now());
             between.answered.set(true);
             let asked = match between.sent.get() {
                 true => Asked::Whole,

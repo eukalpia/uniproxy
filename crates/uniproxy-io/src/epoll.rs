@@ -10,8 +10,10 @@ use std::time::Duration;
 use crate::driver::{Event, NOTIFY_KEY};
 use crate::sys::cvt;
 
-/// Taken in one go. With more of them, the first would wait until all the others are read.
-const MAX_EVENTS: usize = 256;
+/// Taken in one go. With more of them, the first would wait until all the others are read: with
+/// 256, 1 in 100 requests over TCP missed a whole turn of the loop and took twice the time of the
+/// others. Fewer than 128 only cost speed.
+const MAX_EVENTS: usize = 128;
 
 struct Shared {
     efd: OwnedFd,

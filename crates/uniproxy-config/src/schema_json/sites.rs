@@ -222,7 +222,8 @@ pub(super) fn backend_tls_schema() -> Value {
         "min_version": { "enum": ["1.2", "1.3"], "default": "1.2" },
         "max_version": { "enum": ["1.2", "1.3"], "default": "1.3" },
         "cipher_suites": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Наборы шифров TLS 1.2 и 1.3, по IANA или OpenSSL." },
-        "curves": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "X25519, P-256, P-384 (и их синонимы)." }
+        "curves": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "X25519, P-256, P-384 (и их синонимы)." },
+        "session_reuse": { "type": "boolean", "default": true, "description": "Возобновлять сессии TLS с серверами. false — полное рукопожатие на каждое соединение (HAProxy no-ssl-reuse)." }
     }), &[])
 }
 
@@ -243,6 +244,7 @@ pub(super) fn backend_item_schema() -> Value {
                 "minconn": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Нижний предел лимита при fullconn." },
                 "check": super::health::server_check_schema(),
                 "track": { "type": "string", "pattern": "^([A-Za-z0-9_.-]{1,64}/)?[A-Za-z0-9_.-]{1,64}$", "description": "Состояние этого сервера берётся у другого: [маршрут/]имя сервера. Без своих проверок." },
+                "max_reuse": { "type": "integer", "minimum": -1, "description": "Сколько раз соединение к этому серверу используется повторно после первого запроса, потом закрывается. -1 — без лимита, 0 — без keep-alive (HAProxy max-reuse)." },
                 "maxqueue": { "type": "integer", "minimum": 0, "maximum": 10000000, "description": "Сколько закреплённых клиентов (cookie, stick, use_server) может ждать занятый сервер; остальных берёт другой. 0 — без лимита." },
                 "disabled": { "type": "boolean", "default": false, "description": "Сервер стартует выключенным (maintenance): трафика нет, пока `enable server` в runtime API не включит его. Перезагрузка читает конфиг заново." },
                 "on_marked_down": { "enum": ["shutdown-sessions"], "description": "Когда сервер упал или ушёл в обслуживание, его сессии закрываются сразу." },

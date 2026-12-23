@@ -23,6 +23,7 @@ pub use hashed::{HashMethod, HashOptions};
 pub use history::Past;
 pub use lease::Lease;
 pub use picker::{Meant, PickError, Picker};
+pub use queue::in_line;
 pub use pool::{Pool, PoolOptions, ServerSpec};
 pub use place::Addrs;
 pub use server::{AdminState, Server};

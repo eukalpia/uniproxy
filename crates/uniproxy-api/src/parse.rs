@@ -12,6 +12,7 @@
 
 mod maps;
 mod server;
+mod session;
 mod ssl;
 mod table;
 mod text;
@@ -28,6 +29,7 @@ use crate::level::Level;
 pub use text::parse_text;
 
 use server::{agent_toggle, health_toggle, parse_set_server, parse_target, server_toggle_state, server_weight};
+use session::{parse_severity, parse_timeout_cli};
 use ssl::{parse_cert, parse_crt_list};
 use table::{parse_filters, parse_set_table, parse_show_table};
 
@@ -261,12 +263,22 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["operator"] => Command::SetLevel(Level::Operator),
         ["user"] => Command::SetLevel(Level::User),
         ["show", "cli", "level"] => Command::ShowCliLevel,
+        ["show", "cli", "sockets"] => Command::ShowCliSockets,
+        ["show", "libs"] => Command::ShowLibs,
+        ["set", "timeout", "cli", rest @ ..] => parse_timeout_cli(rest),
+        ["set", "timeout", ..] => invalid("'set timeout' only supports 'cli'."),
+        ["set", "severity-output", rest @ ..] => parse_severity(rest),
         ["show", "info", opts @ ..] => parse_info(opts),
         ["show", "stat", opts @ ..] => parse_stat(opts),
         ["show", "servers", "state"] => Command::ShowServersState { backend: None },
         ["show", "servers", "state", be] => Command::ShowServersState {
             backend: Some((*be).to_string()),
         },
+        ["show", "servers", "conn"] => Command::ShowServersConn { backend: None },
+        ["show", "servers", "conn", be] => Command::ShowServersConn {
+            backend: Some((*be).to_string()),
+        },
+        ["show", "servers", "conn", ..] => invalid("'show servers conn' takes at most one backend."),
         ["show", "backend"] => Command::ShowBackend,
         ["show", "sess", args @ ..] => Command::ShowSess {
             args: args.iter().map(|s| (*s).to_string()).collect(),

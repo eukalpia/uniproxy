@@ -17,6 +17,7 @@ mod fetch_headers;
 mod fetch_process;
 mod fetch_props;
 mod fetch_table;
+mod fetch_timers;
 mod fetch_tls_facts;
 mod fetch_url;
 mod jwt;

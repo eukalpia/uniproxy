@@ -13,7 +13,7 @@ use super::*;
 mod track_links;
 use track_links::link_tracks;
 use crate::errors::ErrorStore;
-use crate::site_opts::{SiteExt, UniqueIdRt};
+use crate::site_opts::{CaptureSlots, SiteExt, UniqueIdRt};
 
 /// The servers that a backend of the configuration stands for.
 type Servers<'a> = &'a dyn Fn(&Backend) -> Result<Vec<Addrs>, String>;
@@ -60,9 +60,9 @@ impl HttpService {
         if let Some(dir) = &opts.config_dir {
             acls = acls.with_base_dir(dir);
         }
-        let site_rules: Vec<SiteRules> = config.sites.iter().map(|s| rules_of_site(s, acls.clone(), &mut errors)).collect();
+        let mut site_rules: Vec<SiteRules> = config.sites.iter().map(|s| rules_of_site(s, acls.clone(), &mut errors)).collect();
         let route_rules: Vec<RouteRules> =
-            router.route_ids().map(|id| rules_of_route(&router, id, &site_rules, &mut errors)).collect();
+            router.route_ids().map(|id| rules_of_route(&router, id, &mut site_rules, &mut errors)).collect();
         let route_pins = router.route_ids().map(|id| pins_of_route(&router, id, &site_rules, &mut errors)).collect();
         let route_sticks = router.route_ids().map(|id| sticks_of_route(&router, id, &routes, &site_rules, &stick_tables, &mut errors)).collect();
         let mut site_ext: Vec<SiteExt> = config.sites.iter().zip(&site_rules).map(|(s, r)| extras_of_site(s, r, &mut errors)).collect();
@@ -76,6 +76,7 @@ impl HttpService {
             return Err(errors.join("\n"));
         }
         let keeps_state = !stick_tables.is_empty()
+            || site_ext.iter().any(|s| s.unique_id.is_some() || s.captures.iter().any(|c| c.count > 0))
             || site_rules.iter().flat_map(|s| [&s.req, &s.resp, &s.after]).any(RuleSet::leaves_state)
             || route_rules.iter().flat_map(|r| [&r.req, &r.resp, &r.after]).any(RuleSet::leaves_state);
         let mut route_after = Vec::with_capacity(route_rules.len());
@@ -84,7 +85,15 @@ impl HttpService {
             route_after.push(r.after);
             route_main.push((r.req, r.resp));
         }
+        let log_fmt = log_format(&config.log.format, &acls)?;
+        let global = uniproxy_core::gate::Global::new(opts.max_connections);
+        // Named as the frontends of the statistics are.
+        let gates = [
+            uniproxy_core::gate::Gate::new("http", opts.max_connections, global.clone()),
+            uniproxy_core::gate::Gate::new("https", opts.max_connections, global),
+        ];
         Ok(HttpService {
+            gates,
             route_after,
             errors: pages,
             site_ext,
@@ -93,14 +102,14 @@ impl HttpService {
             ids,
             route_names,
             backends,
-            live: std::sync::atomic::AtomicUsize::new(0),
             router,
             routes,
             limits: Limits { max_head_bytes: opts.max_head, ..Limits::default() },
             rate_limits: config.sites.iter().map(|s| rate_limit(s, opts.threads)).collect(),
             opts,
             log_format: config.log.format.clone(),
-            log_fmt: log_format(&config.log.format, &acls)?,
+            log_asks_of_server: log_fmt.as_ref().is_some_and(uniproxy_rules::LogFmt::asks_of_server),
+            log_fmt,
             separate_errors: config.log.separate_errors,
             epoch: std::time::Instant::now(),
             acme: None,
@@ -254,34 +263,37 @@ fn rules_of_site(site: &Site, mut acls: uniproxy_acl::cond::AclSet, errors: &mut
         }
     }
     let sets = [&site.http_request, &site.http_response, &site.http_after_response];
-    let RouteRules { req, resp, after } = rule_sets(sets, &acls, site.tarpit, site, errors);
-    SiteRules { acls, req, resp, after }
+    let mut slots = [&site.captures.request, &site.captures.response].map(|specs| specs.iter().map(|s| s.len).collect());
+    let RouteRules { req, resp, after } = rule_sets(sets, &acls, site.tarpit, site, &mut slots, errors);
+    SiteRules { acls, req, resp, after, slots }
 }
 
-fn rules_of_route(router: &Router, id: uniproxy_route::RouteId, site_rules: &[SiteRules], errors: &mut Vec<String>) -> RouteRules {
+fn rules_of_route(router: &Router, id: uniproxy_route::RouteId, site_rules: &mut [SiteRules], errors: &mut Vec<String>) -> RouteRules {
     let (route, site) = (router.route_config(id), router.site_of(id));
     let sets = [&route.http_request, &route.http_response, &route.http_after_response];
-    rule_sets(sets, &site_rules[site.index()].acls, route_tarpit(route), router.site_config(site), errors)
+    let SiteRules { acls, slots, .. } = &mut site_rules[site.index()];
+    rule_sets(sets, acls, route_tarpit(route), router.site_config(site), slots, errors)
 }
 
-/// Compiles request, response and after-response rules; `capture ... id` must name a slot that
-/// `captures` of the site declares.
+/// Compiles request, response and after-response rules. `capture ... id` must name a slot that
+/// `captures` of the site declares; `capture ... len` adds one to `slots`.
 fn rule_sets(
     [req, resp, after]: [&Vec<uniproxy_config::model::RuleText>; 3],
     acls: &uniproxy_acl::cond::AclSet,
     tarpit: Duration,
     site: &Site,
+    [of_request, of_response]: &mut [Vec<usize>; 2],
     errors: &mut Vec<String>,
 ) -> RouteRules {
-    let mut compile = |texts, phase, slots: &[uniproxy_config::model::CaptureSpec]| {
-        let set = compile_rules(texts, acls, phase, tarpit, errors).with_capture_lens(&slot_lens(slots));
-        check_capture_ids(&site.host, &set, slots, errors);
-        set
+    let mut compile = |texts, phase, declared: &[uniproxy_config::model::CaptureSpec], slots: &mut Vec<usize>| {
+        let set = compile_rules(texts, acls, phase, tarpit, errors);
+        check_capture_ids(&site.host, &set, declared, errors);
+        set.bind_captures(slots)
     };
     RouteRules {
-        req: compile(req, Phase::Request, &site.captures.request),
-        resp: compile(resp, Phase::Response, &site.captures.response),
-        after: compile(after, Phase::AfterResponse, &site.captures.response),
+        req: compile(req, Phase::Request, &site.captures.request, of_request),
+        resp: compile(resp, Phase::Response, &site.captures.response, of_response),
+        after: compile(after, Phase::AfterResponse, &site.captures.response, of_response),
     }
 }
 
@@ -333,10 +345,11 @@ fn extras_of_site(site: &Site, rules: &SiteRules, errors: &mut Vec<String>) -> S
             None
         }
     });
+    let slots = |specs: &Vec<_>, lens: &Vec<_>| CaptureSlots { specs: specs.clone(), count: lens.len() };
     SiteExt {
         options: site.options.clone(),
         unique_id,
-        captures: site.captures.clone(),
+        captures: [slots(&site.captures.request, &rules.slots[0]), slots(&site.captures.response, &rules.slots[1])],
         rules_see_body: crate::site_opts::rules_see_body(site),
         body_wait: rules.req.longest_body_wait(),
         normalizes_uri: rules.req.normalizes_uri(),
@@ -437,11 +450,6 @@ fn route_tarpit(route: &uniproxy_config::model::Route) -> Duration {
         uniproxy_config::model::Action::Proxy(p) => p.timeouts.tarpit,
         _ => uniproxy_config::model::Timeouts::DEFAULT_TARPIT,
     }
-}
-
-/// The length of each capture slot, by slot number.
-fn slot_lens(specs: &[uniproxy_config::model::CaptureSpec]) -> Vec<usize> {
-    specs.iter().map(|s| s.len).collect()
 }
 
 /// Every `capture ... id <n>` of `set` names a declared slot in `specs`.

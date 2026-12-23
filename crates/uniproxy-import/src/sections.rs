@@ -18,6 +18,12 @@ pub enum Kind {
     Cache,
     Errors,
     Resolvers,
+    /// `crt-store [NAME]`: certificate files for `crt "@NAME/..."` references.
+    CrtStore,
+    /// `acme NAME`: the ACME settings of the global `tls` block.
+    Acme,
+    /// `healthcheck NAME`: a named check for `server ... healthcheck NAME`.
+    Healthcheck,
 }
 
 /// Строка директивы: слова и номер строки в файле.
@@ -56,10 +62,8 @@ const UNSUPPORTED_SECTIONS: &[&str] = &[
     "mailers",
     "ring",
     "log-forward",
-    "crt-store",
     "fcgi-app",
     "traces",
-    "acme",
     "log-profile",
 ];
 
@@ -108,13 +112,21 @@ pub fn parse(src: &str, diags: &mut Diags) -> Vec<Section> {
             "cache" => Some(Kind::Cache),
             "http-errors" => Some(Kind::Errors),
             "resolvers" => Some(Kind::Resolvers),
+            "crt-store" => Some(Kind::CrtStore),
+            "acme" => Some(Kind::Acme),
+            "healthcheck" => Some(Kind::Healthcheck),
             _ => None,
         };
 
         if let Some(kind) = header {
             skipping = false;
             let (name, from) = header_args(kind, &words[1..], line, diags);
-            if let Some(n) = &name
+            // A store, an ACME section and a healthcheck have names of their own.
+            let key = match kind {
+                Kind::CrtStore | Kind::Acme | Kind::Healthcheck => name.as_ref().map(|n| format!("{}:{n}", kind_word(kind))),
+                _ => name.clone(),
+            };
+            if let Some(n) = &key
                 && kind != Kind::Global
                 && !names.insert(n.clone())
             {
@@ -192,7 +204,7 @@ fn header_args(
     }
 
     let name = match (kind, name) {
-        (Kind::Defaults, n) => n.map(str::to_string),
+        (Kind::Defaults | Kind::CrtStore, n) => n.map(str::to_string),
         (_, Some(n)) => Some(n.to_string()),
         (_, None) => {
             diags.error(line, "у секции нет имени");
@@ -208,6 +220,15 @@ fn header_args(
         );
     }
     (name, from)
+}
+
+fn kind_word(kind: Kind) -> &'static str {
+    match kind {
+        Kind::CrtStore => "crt-store",
+        Kind::Acme => "acme",
+        Kind::Healthcheck => "healthcheck",
+        _ => "",
+    }
 }
 
 fn valid_proxy_name(name: &str) -> bool {

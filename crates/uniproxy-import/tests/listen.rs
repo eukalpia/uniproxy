@@ -159,3 +159,60 @@ fn verify_on_tcp_bind_is_error() {
     let d = fail(src);
     assert!(has_error(&d, 2, "verify"), "{d:#?}");
 }
+
+#[test]
+fn ssl_max_ver_tls12_sets_the_global_maximum() {
+    let (cfg, _) = ok(&web(":8443 ssl crt /etc/ssl/a.pem ssl-max-ver TLSv1.2"));
+    assert_eq!((cfg.tls.min_version, cfg.tls.max_version), (TlsVersion::Tls12, TlsVersion::Tls12));
+}
+
+#[test]
+fn no_tlsv13_and_no_tlsv12_narrow_the_listener_and_both_is_an_error() {
+    let (cfg, _) = ok(&web(":8443 ssl crt /etc/ssl/a.pem no-tlsv13"));
+    assert_eq!((cfg.tls.min_version, cfg.tls.max_version), (TlsVersion::Tls12, TlsVersion::Tls12));
+    let (cfg, _) = ok(&web(":8443 ssl crt /etc/ssl/a.pem no-tlsv12"));
+    assert_eq!((cfg.tls.min_version, cfg.tls.max_version), (TlsVersion::Tls13, TlsVersion::Tls13));
+    let d = fail(&web(":8443 ssl crt /etc/ssl/a.pem no-tlsv12 no-tlsv13"));
+    assert!(has_error(&d, 2, "ни одной версии"), "{d:#?}");
+}
+
+#[test]
+fn no_tls_tickets_turns_tickets_off_and_the_old_versions_are_accepted_silently() {
+    let (cfg, d) = ok(&web(":8443 ssl crt /etc/ssl/a.pem no-tls-tickets no-sslv3 no-tlsv10 no-tlsv11"));
+    assert!(!cfg.tls.tickets);
+    assert!(!d.iter().any(|x| x.severity == Severity::Error), "{d:#?}");
+    let (cfg, _) = ok(&web(":8443 ssl crt /etc/ssl/a.pem"));
+    assert!(cfg.tls.tickets, "tickets are on by default");
+}
+
+#[test]
+fn tls_settings_of_binds_must_agree_and_need_ssl() {
+    let src = "frontend web\n\
+               \x20   bind :8443 ssl crt /etc/ssl/a.pem ssl-max-ver TLSv1.2\n\
+               \x20   bind :8443 ssl crt /etc/ssl/a.pem\n\
+               \x20   mode http\n\
+               \x20   acl h hdr(host) -i a.example.com\n\
+               \x20   use_backend app if h\n\
+               backend app\n\
+               \x20   mode http\n\
+               \x20   server s1 10.0.0.1:8080\n";
+    let d = fail(src);
+    assert!(has_error(&d, 3, "различаются"), "{d:#?}");
+    let d = fail(&web(":8080 ssl-max-ver TLSv1.2"));
+    assert!(d.iter().any(|x| x.message.contains("без ssl")), "{d:#?}");
+}
+
+#[test]
+fn strict_sni_is_refused_and_no_strict_sni_is_accepted() {
+    let d = fail(&web(":8443 ssl crt /etc/ssl/a.pem strict-sni"));
+    assert!(d.iter().any(|x| x.message.contains("strict-sni")), "{d:#?}");
+    ok(&web(":8443 ssl crt /etc/ssl/a.pem no-strict-sni"));
+}
+
+#[test]
+fn npn_and_ecdhe_on_a_bind_are_refused() {
+    for word in ["npn h2", "ecdhe prime256v1"] {
+        let d = fail(&web(&format!(":8443 ssl crt /etc/ssl/a.pem {word}")));
+        assert!(d.iter().any(|x| x.message.contains(word.split(' ').next().unwrap())), "{word}: {d:#?}");
+    }
+}

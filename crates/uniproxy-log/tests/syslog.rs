@@ -126,7 +126,8 @@ fn down_targets_count_drops_and_errors_without_slowing_the_writer() {
     let deadline = Instant::now() + Duration::from_secs(10);
     let stats = loop {
         let s = logger.syslog_stats();
-        let done = s.iter().all(|t| t.dropped + t.errors > 0);
+        // The error of the first attempt comes before the queue is full.
+        let done = s[0].dropped > 0 && s[1].errors > 0;
         if done || Instant::now() > deadline {
             break s;
         }

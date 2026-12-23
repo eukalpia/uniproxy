@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use uniproxy_stats::{BackendId, FrontendId, Registry, RegistryBuilder, ServerId, ThreadStats};
 
+use crate::gate::Gate;
 use crate::lb::Pool;
 use crate::overview::{Backend, CheckLayer, Mode, Overview, server_name};
 use crate::pipe::Way;
@@ -14,7 +15,8 @@ use crate::pipe::Way;
 pub struct Listener {
     pub name: String,
     pub pool: Arc<Pool>,
-    pub max_connections: u32,
+    /// The frontend the listener is accepted by.
+    pub gate: Arc<Gate>,
     pub check: Option<CheckLayer>,
 }
 
@@ -34,17 +36,17 @@ struct Ids {
 impl Meters {
     pub fn new(listeners: Vec<Listener>, threads: usize) -> Result<Meters, String> {
         let mut registry = RegistryBuilder::new();
-        let (mut ids, mut max_connections, mut backends) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut ids, mut frontends, mut backends) = (Vec::new(), Vec::new(), Vec::new());
         for l in listeners {
             let (frontend, backend) = (registry.frontend(&l.name), registry.backend(&l.name));
             let named = l.pool.servers().iter().enumerate();
             let servers: Vec<_> = named.map(|(k, s)| registry.server(backend, server_name(s, k), s.backup)).collect();
             ids.push(Arc::new(Ids { frontend, backend, servers: servers.clone() }));
-            max_connections.push(l.max_connections);
+            frontends.push(l.gate);
             backends.push(Backend { id: backend, name: l.name, pool: l.pool, servers, check: l.check });
         }
         let stats = Arc::new(registry.build(threads.max(1)).map_err(|e| format!("stats: {e}"))?);
-        Ok(Meters { overview: Overview { mode: Mode::Tcp, stats, max_connections, backends }, ids })
+        Ok(Meters { overview: Overview { mode: Mode::Tcp, stats, frontends, backends }, ids })
     }
 
     pub fn overview(&self) -> &Overview {

@@ -95,38 +95,43 @@ fn forwarded(site: &mut SiteOpts, rest: &[Word], line: usize, cx: &mut Ctx<'_>, 
     site.forwarded = Some((params, line));
 }
 
-pub(super) fn capture(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
-    let [dir, h, name, l, len] = args else {
-        cx.diags.error(line, "capture: переносится только форма `capture request|response header <имя> len <n>`");
-        return;
+/// `capture request|response header <name> len <n>`, and `declare capture request|response len
+/// <n>`: a slot for a `capture ... id` rule. The numbers of both kinds go by the order of the lines.
+pub(super) fn capture(p: &mut Proxy, keyword: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
+    let words: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
+    let (dir, header, len) = match (keyword, words.as_slice()) {
+        ("capture", [dir, "header", name, "len", len]) => (*dir, Some(name.to_ascii_lowercase()), *len),
+        ("declare", ["capture", dir, "len", len]) => (*dir, None, *len),
+        ("capture", _) => {
+            cx.diags.error(line, "capture: переносится только форма `capture request|response header <имя> len <n>`");
+            return;
+        }
+        _ => {
+            cx.diags.error(line, "declare: ожидалось `declare capture request|response len <n>`");
+            return;
+        }
     };
-    if !(h.is("header") && l.is("len")) {
-        cx.diags.error(line, "capture: переносится только форма `capture request|response header <имя> len <n>`");
-        return;
-    }
-    let response = if dir.is("request") {
-        false
-    } else if dir.is("response") {
-        true
-    } else {
-        cx.diags.error(line, "capture: ожидалось request или response");
-        return;
+    let response = match dir {
+        "request" => false,
+        "response" => true,
+        _ => {
+            cx.diags.error(line, format!("{keyword}: ожидалось request или response, получено \"{dir}\""));
+            return;
+        }
     };
-    let Ok(n) = len.text.parse::<usize>() else {
-        cx.diags.error(line, format!("capture len: ожидалось число, получено \"{}\"", len.text));
-        return;
+    let len = match len.parse::<usize>() {
+        Ok(n) if (1..=4096).contains(&n) => n,
+        _ => {
+            cx.diags.error(line, format!("{keyword}: len \"{len}\" вне диапазона 1..4096"));
+            return;
+        }
     };
-    if !(1..=4096).contains(&n) {
-        cx.diags.error(line, format!("capture len {n} вне диапазона 1..4096"));
-        return;
-    }
-    let spec = CaptureSpec { header: Some(name.text.to_ascii_lowercase()), len: n };
     let slots = p.site.captures.iter().filter(|(_, r, _)| *r == response).count();
     if slots >= 16 {
         cx.diags.error(line, "больше 16 захватов в одном направлении не переносится");
         return;
     }
-    p.site.captures.push((spec, response, line));
+    p.site.captures.push((CaptureSpec { header, len }, response, line));
 }
 
 pub(super) fn unique_id(p: &mut Proxy, name: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) {

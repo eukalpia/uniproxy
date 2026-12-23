@@ -6,7 +6,8 @@
 
 use crate::certs::CertFiles;
 use crate::command::{AdminState, CounterScope, HealthState, MapEntry, MapKind, RateLimit, Weight};
-use crate::model::{Activity, Info, MapSummary, Resolver, ServerState, StatRow, TableSummary};
+use crate::level::Level;
+use crate::model::{Activity, Info, MapSummary, Resolver, ServerConns, ServerState, StatRow, TableSummary};
 
 /// A runtime object the executor can ask for `show` data and change.
 pub trait Backend {
@@ -18,6 +19,11 @@ pub trait Backend {
 
     /// Server state rows for `show servers state`.
     fn servers(&self) -> Vec<ServerState>;
+
+    /// Connections in use per server, for `show servers conn`.
+    fn server_conns(&self) -> ServerConns {
+        ServerConns::default()
+    }
 
     /// Names of all backends, in configuration order.
     fn backend_names(&self) -> Vec<String>;
@@ -70,6 +76,16 @@ pub trait Backend {
         None
     }
 
+    /// The packages the program is built from (name, version), for `show libs`.
+    fn libs(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    /// The sockets the runtime API is reached on, for `show cli sockets`.
+    fn cli_sockets(&self) -> Vec<CliSocket> {
+        Vec::new()
+    }
+
     /// The environment variables of the process, for `show env`.
     fn env(&self) -> Vec<(String, String)> {
         Vec::new()
@@ -89,6 +105,13 @@ pub trait Backend {
     fn map(&self, _kind: MapKind, _name: &str) -> Option<Box<dyn MapTable>> {
         None
     }
+}
+
+/// A socket of the runtime API: its address, and the level that a session on it starts with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliSocket {
+    pub address: String,
+    pub level: Level,
 }
 
 /// Control of one server. Each method returns `Err` with a HAProxy-style message when the

@@ -99,7 +99,6 @@ fn not_implemented_lists_known_gaps_with_reasons() {
         "root DN needs the verified chain"
     );
     assert!(find("ssl_c_s_dn").is_none(), "ssl_c_s_dn is implemented");
-    assert!(find("req.timer.hdr").is_some());
     assert!(
         find("res.ver")
             .expect("response version gap")

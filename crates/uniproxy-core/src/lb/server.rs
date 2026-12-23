@@ -47,6 +47,8 @@ pub struct Server {
     pub http2: bool,
     /// PROXY header sent first on each new connection to it (HAProxy `send-proxy`).
     pub(super) send_proxy: SendProxy,
+    /// HAProxy `max-reuse`; `None` — no limit.
+    pub(super) max_reuse: Option<u32>,
     pub(super) active: AtomicU32,
     /// Состояние по активным и пассивным проверкам.
     pub(super) up: AtomicBool,
@@ -185,6 +187,11 @@ impl Server {
     /// The PROXY header version sent on each new connection; `Off`: none.
     pub fn send_proxy(&self) -> SendProxy {
         self.send_proxy
+    }
+
+    /// How many requests after the first one a connection to this server may carry; `None`: any.
+    pub fn max_reuse(&self) -> Option<u32> {
+        self.max_reuse
     }
 
     pub fn max_connections(&self) -> u32 {

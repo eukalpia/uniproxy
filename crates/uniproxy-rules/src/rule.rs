@@ -176,23 +176,30 @@ impl RuleSet {
         self
     }
 
-    /// Binds the lengths of the declared capture slots (`lens[n]` for slot `n`): a value stored
-    /// by `capture ... id n` is cut to it.
-    pub fn with_capture_lens(mut self, lens: &[usize]) -> Self {
+    /// Binds the rules to the capture slots, of which `lens` has the lengths: what `capture ...
+    /// id n` stores is cut to that of slot `n`, and every `capture ... len` gets a new slot at
+    /// the end.
+    pub fn bind_captures(mut self, lens: &mut Vec<usize>) -> Self {
         for rule in &mut self.rules {
-            if let Action::CaptureSlot { id, len, .. } = &mut rule.action {
-                *len = lens.get(*id).copied().unwrap_or(usize::MAX);
+            match &mut rule.action {
+                Action::Capture { id: Some(id), len, .. } if len.is_none() => *len = lens.get(*id).copied(),
+                Action::Capture { id: id @ None, len: Some(len), .. } => {
+                    *id = Some(lens.len());
+                    lens.push(*len);
+                }
+                _ => {}
             }
         }
         self
     }
 
-    /// The declared capture slots this set's `capture <sample> id <n>` rules fill.
+    /// The capture slots that the rules fill: before [`bind_captures`](Self::bind_captures),
+    /// those that `capture <sample> id <n>` names.
     pub fn capture_ids(&self) -> Vec<usize> {
         self.rules
             .iter()
             .filter_map(|r| match &r.action {
-                Action::CaptureSlot { id, .. } => Some(*id),
+                Action::Capture { id, .. } => *id,
                 _ => None,
             })
             .collect()
@@ -286,16 +293,13 @@ pub(crate) enum Action {
         code: u16,
         reason: Option<String>,
     },
-    /// `capture <sample> id <n>`: stores the sample in declared capture slot `n` (HTTP only).
-    CaptureSlot {
-        expr: Expr,
-        id: usize,
-        /// The slot's length, bound from the configuration (`usize::MAX` until bound).
-        len: usize,
-    },
+    /// `capture <sample> id <n>` stores the sample in the declared slot `n` (HTTP only),
+    /// `capture <sample> len <length>` in one of its own. [`RuleSet::bind_captures`] fills in what
+    /// is not known here: the length of the one, and the number of the other.
     Capture {
         expr: Expr,
-        len: usize,
+        id: Option<usize>,
+        len: Option<usize>,
     },
     // --- TCP actions. Only valid in the TCP phases; the HTTP evaluator never sees them. ---
     /// `accept` (TCP): final.

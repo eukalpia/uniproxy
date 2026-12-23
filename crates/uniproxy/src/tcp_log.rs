@@ -1,5 +1,6 @@
 //! The access log of the TCP listeners: a line for each connection, when it is over.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::net::SocketAddr;
 use std::rc::Rc;
@@ -8,14 +9,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use uniproxy_acl::cond::AclSet;
 use uniproxy_acl::conv::Scratch;
-use uniproxy_acl::ctx::Ctx;
+use uniproxy_acl::ctx::{Ctx, Timers};
 use uniproxy_config::model::{LogFormat, TcpLogging};
+use uniproxy_core::gate::Gate;
 use uniproxy_core::lb::{Pool, Server};
-use uniproxy_core::meter::Meter;
 use uniproxy_core::visit::{Journal, Visit};
 use uniproxy_log::{AccessRecord, Level, LogHandle, format_default, format_json, is_anomaly};
 use uniproxy_rules::{LogFmt, LogLevel};
-use uniproxy_rules::logfmt::{LogInfo, LogTime, builtin};
+use uniproxy_rules::logfmt::{LogInfo, builtin};
 
 pub(crate) enum TcpFormat {
     Default,
@@ -43,7 +44,7 @@ impl TcpFormat {
 pub(crate) struct Listener {
     pub name: String,
     pub pool: Arc<Pool>,
-    pub meter: Meter,
+    pub gate: Arc<Gate>,
     pub logging: TcpLogging,
     /// `log.separate_errors`: lines about something that went wrong have the level `err`.
     pub separate_errors: bool,
@@ -75,7 +76,7 @@ fn level(listener: &Listener, visit: &Visit) -> Option<Level> {
     if logging.dontlog_normal && !anomaly || logging.dontlog_null && visit.up.get() == 0 {
         return None;
     }
-    LogLevel::of_line(visit.log_level, anomaly, listener.separate_errors)
+    LogLevel::of_line(visit.said.level, anomaly, listener.separate_errors)
 }
 
 /// A connection that is over.
@@ -89,6 +90,29 @@ struct Seen<'a> {
 impl Seen<'_> {
     fn server(&self) -> Option<&Server> {
         self.listener.pool.servers().get(self.visit.server?).map(|s| &**s)
+    }
+
+    /// There is no request, and so no idle time either; the data flows from the connection on.
+    fn times(&self) -> Timers {
+        let ended = self.ended.duration_since(UNIX_EPOCH).unwrap_or_default();
+        // A connection that never came to be has no time of its own.
+        let connect = self.visit.connect.filter(|_| self.visit.was_served());
+        let before = self.visit.greeted + self.visit.queued.unwrap_or_default() + connect.unwrap_or_default();
+        Timers {
+            accepted: ended.saturating_sub(self.lasted),
+            handshake: Some(ms(self.visit.greeted)),
+            queue: self.visit.queued.map(ms),
+            connect: connect.map(ms),
+            data: connect.map(|_| ms(self.lasted.saturating_sub(before))),
+            active: Some(ms(self.lasted.saturating_sub(self.visit.greeted))),
+            total: Some(ms(self.lasted)),
+            ..Timers::default()
+        }
+    }
+
+    /// 1 if the client was on a server: it has left it by now, but the line counts it.
+    fn served(&self) -> u64 {
+        u64::from(self.visit.was_served())
     }
 
     fn record(&self) -> AccessRecord<'_> {
@@ -112,28 +136,11 @@ fn ms(d: Duration) -> i64 {
 }
 
 impl LogInfo for Seen<'_> {
-    fn accept_date(&self) -> Option<LogTime> {
-        let at = (self.ended - self.lasted).duration_since(UNIX_EPOCH).ok()?;
-        Some(LogTime { secs: at.as_secs() as i64, millis: at.subsec_millis() })
-    }
     fn local_utc_offset(&self) -> i32 {
         uniproxy_io::utc_offset_secs(self.accept_date().map_or(0, |d| d.secs))
     }
-    fn t_handshake(&self) -> Option<i64> {
-        Some(0)
-    }
-    fn t_queue(&self) -> Option<i64> {
-        self.visit.queued.map(ms)
-    }
-    fn t_connect(&self) -> Option<i64> {
-        // A connection that never came to be has no time of its own.
-        self.visit.connect.filter(|_| !matches!(self.visit.end, "SC" | "sC" | "KC")).map(ms)
-    }
-    fn t_total(&self) -> Option<i64> {
-        Some(ms(self.lasted))
-    }
-    fn t_user(&self) -> Option<i64> {
-        self.t_total()
+    fn timers(&self) -> Option<Timers> {
+        Some(self.times())
     }
     fn bytes_read(&self) -> Option<u64> {
         Some(self.visit.down.get())
@@ -154,19 +161,32 @@ impl LogInfo for Seen<'_> {
         self.visit.end.as_bytes().try_into().ok()
     }
     fn actconn(&self) -> Option<u64> {
-        Some((uniproxy_http::live_connections() + uniproxy_core::tcp::live_connections()) as u64)
+        Some(self.listener.gate.global().open() as u64)
     }
     fn feconn(&self) -> Option<u64> {
-        Some(self.listener.meter.connections())
+        Some(self.listener.gate.open() as u64)
     }
     fn beconn(&self) -> Option<u64> {
-        Some(self.listener.pool.servers().iter().map(|s| u64::from(s.active())).sum())
+        Some(self.listener.pool.servers().iter().map(|s| u64::from(s.active())).sum::<u64>() + self.served())
     }
     fn srv_conn(&self) -> Option<u64> {
-        Some(self.server().map_or(0, |s| u64::from(s.active())))
+        Some(self.server().map_or(0, |s| u64::from(s.active())) + self.served())
+    }
+    /// A listener has no server of its own choice to wait for.
+    fn srv_queue(&self) -> Option<u64> {
+        Some(0)
+    }
+    fn backend_queue(&self) -> Option<u64> {
+        Some(self.visit.ahead as u64)
     }
     fn retries(&self) -> Option<u32> {
         Some(self.visit.retries)
+    }
+    fn request_captures(&self) -> usize {
+        self.visit.said.captures.len()
+    }
+    fn request_capture(&self, i: usize) -> Option<Cow<'_, [u8]>> {
+        self.visit.said.captures.get(i)?.as_deref().map(Cow::Borrowed)
     }
     fn pid(&self) -> Option<u32> {
         Some(std::process::id())
@@ -182,12 +202,18 @@ impl LogInfo for Seen<'_> {
     }
 }
 
-/// `%[...]` in the format sees the addresses.
+/// `%[...]` in the format sees the addresses and the times.
 impl Ctx for Seen<'_> {
     fn src(&self) -> Option<SocketAddr> {
         Some(self.visit.client)
     }
     fn dst(&self) -> Option<SocketAddr> {
         self.visit.local
+    }
+    fn timers(&self) -> Option<Timers> {
+        Some(self.times())
+    }
+    fn capture_req(&self, slot: usize) -> Option<Cow<'_, [u8]>> {
+        self.request_capture(slot)
     }
 }

@@ -7,7 +7,7 @@ use common::log::Info;
 use common::request;
 use uniproxy_acl::cond::AclSet;
 use uniproxy_acl::conv::Scratch;
-use uniproxy_acl::ctx::TestCtx;
+use uniproxy_acl::ctx::{TestCtx, Timers};
 use uniproxy_rules::LogFmt;
 use uniproxy_rules::logfmt::{LogTime, RuleInfo};
 
@@ -432,7 +432,7 @@ fn unknown_timers_print_minus_one() {
         "-1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1"
     );
     let negative = Info {
-        t_queue: Some(-1),
+        timers: Timers { queue: Some(-1), ..Timers::default() },
         ..http()
     };
     assert_eq!(log("%Tw", &negative, &ctx), "-1");

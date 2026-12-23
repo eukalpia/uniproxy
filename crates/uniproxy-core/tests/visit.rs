@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use uniproxy_config::model::RuleText;
+use uniproxy_core::gate::{Gate, Global};
 use uniproxy_core::lb::{Algo, Pool, ServerSpec};
 use uniproxy_core::meter::Meter;
 use uniproxy_core::tcp::{TcpProxyConfig, serve};
@@ -51,7 +52,7 @@ fn cfg() -> TcpProxyConfig {
         idle_timeout: Duration::from_millis(300),
         retries: 2,
         accept_proxy: false,
-        max_connections: 100,
+        gate: Gate::new("t", 100, Global::new(100)),
         proxy_header_timeout: Duration::from_millis(50),
         rules: None,
         server_opts: Default::default(),
@@ -84,9 +85,10 @@ fn after(servers: Vec<ServerSpec>, cfg: TcpProxyConfig, client: impl FnOnce(Sock
         let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = l.local_addr().unwrap();
         let pool = Pool::with_limits(servers, Algo::RoundRobin);
+        let gate = cfg.gate.clone();
         rt::spawn(serve(LocalAccept::Own(l), pool.picker(0), Rc::new(cfg), Meter::default(), Some(journal)));
         let client = std::thread::spawn(move || client(addr));
-        while !client.is_finished() || uniproxy_core::tcp::live_connections() > 0 {
+        while !client.is_finished() || gate.open() > 0 {
             rt::sleep(Duration::from_millis(2)).await;
         }
         client.join().unwrap();

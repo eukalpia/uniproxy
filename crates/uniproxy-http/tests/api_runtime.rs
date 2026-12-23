@@ -1,9 +1,13 @@
 //! Runtime API over HTTP: `clear counters` (all, one server), `set server ... addr` (what it
-//! reports and what it moves), and `set server ... health` on a server that tracks another one.
+//! reports and what it moves), `set server ... health` on a server that tracks another one, the
+//! frontends (`disable|enable frontend`, `set maxconn frontend|global`, `set rate-limit`), and
+//! `show cli sockets`.
 
 use crate::support;
 
+use std::io::{Read, Write};
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use support::*;
 use uniproxy_http::HttpOptions;
@@ -161,9 +165,9 @@ fn clear_counters_server_with_force_is_accepted() {
 fn set_server_addr_reports_haproxy_text_and_moves_the_server() {
     let out = with_rig(|r| {
         let port = r.backend.port();
-        // Nobody listens on 127.0.0.2: the server is not reached until it is moved back.
         let moved = api(r.admin, &format!("set server {} addr 127.0.0.2 port {port}", r.server), Some(TOKEN));
-        let gone = hit(r.front, 1);
+        // No request there: some systems leave a client of such an address without an answer.
+        let away = api(r.admin, "show servers state", None);
         let back = api(r.admin, &format!("set server {} addr 127.0.0.1", r.server), Some(TOKEN));
         let reached = hit(r.front, 1);
         let port_only = api(r.admin, &format!("set server {} addr 127.0.0.1 port 1", r.server), Some(TOKEN));
@@ -171,11 +175,11 @@ fn set_server_addr_reports_haproxy_text_and_moves_the_server() {
         let nothing = api(r.admin, &format!("set server {} addr 127.0.0.1 port 1", r.server), Some(TOKEN));
         let restored = api(r.admin, &format!("set server {} addr 127.0.0.1 port {port}", r.server), Some(TOKEN));
         let state = api(r.admin, "show servers state", None);
-        (moved, gone, back, reached, port_only, closed, nothing, restored, state, port)
+        (moved, away, back, reached, port_only, closed, nothing, restored, state, port)
     });
-    let (moved, gone, back, reached, port_only, closed, nothing, restored, state, port) = out;
+    let (moved, away, back, reached, port_only, closed, nothing, restored, state, port) = out;
     assert_eq!(moved, "IP changed from '127.0.0.1' to '127.0.0.2' by 'stats socket command'\n");
-    assert_eq!(gone, vec![503], "a server at an address nobody listens on is not reached");
+    assert!(away.contains(" 127.0.0.2 "), "{away}");
     assert_eq!(back, "IP changed from '127.0.0.2' to '127.0.0.1' by 'stats socket command'\n");
     assert_eq!(reached, vec![200], "the server is reached at its address again");
     assert_eq!(port_only, format!("port changed from '{port}' to '1' by 'stats socket command'\n"));
@@ -215,4 +219,138 @@ fn set_server_health_is_refused_on_a_tracking_server_and_state_is_not() {
         assert_eq!(state, "", "HAProxy accepts a state change on a tracking server");
         assert!(health_ok.lines().any(|l| l.contains(" a.test#0 ")), "{health_ok}");
     });
+}
+
+/// The `show stat` row of frontend `pxname` (its `FRONTEND` line) with its cell `name`.
+fn frontend_cell(stat: &str, pxname: &str, name: &str) -> Option<String> {
+    let mut lines = stat.lines();
+    let header: Vec<&str> = lines.next()?.trim_start_matches("# ").split(',').collect();
+    let col = header.iter().position(|h| *h == name)?;
+    lines
+        .map(|l| l.split(',').collect::<Vec<_>>())
+        .find(|cells| cells.first() == Some(&pxname) && cells.get(1) == Some(&"FRONTEND"))
+        .and_then(|cells| cells.get(col).map(|c| (*c).to_string()))
+}
+
+/// Sends a request on a new connection and tells whether any answer comes within `wait`.
+fn answered_within(front: SocketAddr, wait: Duration) -> bool {
+    let mut s = connect(front);
+    s.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+    s.set_read_timeout(Some(wait)).unwrap();
+    let mut first = [0u8; 1];
+    s.read(&mut first).is_ok_and(|n| n > 0)
+}
+
+#[test]
+fn a_disabled_frontend_takes_no_new_connections_until_enabled() {
+    let (refused_while_off, status_off, enabled, served_after, status_on) = with_rig(|r| {
+        let off = api(r.admin, "disable frontend http", Some(TOKEN));
+        assert_eq!(off, "", "disable frontend is silent on success");
+        let refused_while_off = !answered_within(r.front, Duration::from_millis(400));
+        let status_off = frontend_cell(&api(r.admin, "show stat", None), "http", "status");
+        let enabled = api(r.admin, "enable frontend http", Some(TOKEN));
+        let served_after = answered_within(r.front, Duration::from_secs(5));
+        let status_on = frontend_cell(&api(r.admin, "show stat", None), "http", "status");
+        (refused_while_off, status_off, enabled, served_after, status_on)
+    });
+    assert!(refused_while_off, "a disabled frontend answers nothing");
+    assert_eq!(status_off.as_deref(), Some("STOP"));
+    assert_eq!(enabled, "");
+    assert!(served_after, "an enabled frontend answers again");
+    assert_eq!(status_on.as_deref(), Some("OPEN"));
+}
+
+#[test]
+fn frontend_controls_need_admin() {
+    let (disable, maxconn, global) = with_rig(|r| {
+        (
+            api(r.admin, "disable frontend http", None),
+            api(r.admin, "set maxconn frontend http 5", None),
+            api(r.admin, "set maxconn global 5", None),
+        )
+    });
+    assert!(disable.contains("Permission denied"), "{disable}");
+    assert!(maxconn.contains("Permission denied"), "{maxconn}");
+    assert!(global.contains("Permission denied"), "{global}");
+}
+
+#[test]
+fn set_maxconn_frontend_shows_in_stats_and_global_is_bounded_by_the_configuration() {
+    let (frontend, out_of_range, restored, info_before, info_after, unknown) = with_rig(|r| {
+        let frontend = api(r.admin, "set maxconn frontend http 7", Some(TOKEN));
+        let shown = frontend_cell(&api(r.admin, "show stat", None), "http", "slim");
+        let out_of_range = api(r.admin, "set maxconn global 100001", Some(TOKEN));
+        let info_before = api(r.admin, "show info", None);
+        assert_eq!(api(r.admin, "set maxconn global 50", Some(TOKEN)), "");
+        let info_after = api(r.admin, "show info", None);
+        let restored = api(r.admin, "set maxconn global 0", Some(TOKEN));
+        let unknown = api(r.admin, "disable frontend nope", Some(TOKEN));
+        (format!("{frontend}|{}", shown.unwrap_or_default()), out_of_range, restored, info_before, info_after, unknown)
+    });
+    assert_eq!(frontend, "|7", "the new limit is in show stat");
+    assert_eq!(out_of_range, "Value out of range.\n", "above the configured limit is refused");
+    assert_eq!(restored, "");
+    assert_eq!(info_field(&info_before, "Maxconn"), Some("100000"), "{info_before}");
+    assert_eq!(info_field(&info_after, "Maxconn"), Some("50"), "{info_after}");
+    assert_eq!(unknown, "No such frontend.\n");
+}
+
+#[test]
+fn set_rate_limit_connections_applies_and_the_other_settings_say_so() {
+    let (ok_rate, other, served) = with_rig(|r| {
+        let ok_rate = api(r.admin, "set rate-limit connections global 1", Some(TOKEN));
+        let other = api(r.admin, "set rate-limit sessions global 5", Some(TOKEN));
+        // A limit delays connections until the next second; none is dropped.
+        let served = (0..2).all(|_| answered_within(r.front, Duration::from_secs(5)));
+        (ok_rate, other, served)
+    });
+    assert_eq!(ok_rate, "");
+    assert_eq!(other, "'set rate-limit sessions global' is not implemented.\n");
+    assert!(served, "every connection is served, only later");
+}
+
+#[test]
+fn show_cli_sockets_lists_the_endpoint_with_its_level() {
+    let (with_token, without) = with_rig(|r| (api(r.admin, "show cli sockets", Some(TOKEN)), api(r.admin, "show cli sockets", None)));
+    assert!(with_token.starts_with("# socket lvl processes\n"), "{with_token}");
+    assert!(with_token.trim_end().ends_with(" admin all"), "{with_token}");
+    assert_eq!(with_token, without, "the socket's level does not depend on who asks");
+}
+
+#[test]
+fn show_servers_conn_keeps_haproxy_columns_and_checks_the_backend() {
+    let (out, unknown) = with_rig(|r| {
+        hit(r.front, 1);
+        (api(r.admin, "show servers conn", None), api(r.admin, "show servers conn nope", None))
+    });
+    let mut lines = out.lines();
+    assert_eq!(
+        lines.next(),
+        Some("# bkname/svname bkid/svid addr port - purge_delay served used_cur used_max need_est idle_sess unsafe_nb safe_nb idle_lim idle_cur idle_per_thr[1]"),
+        "{out}"
+    );
+    let row = lines.next().unwrap_or_else(|| panic!("no server row: {out}"));
+    let cells: Vec<&str> = row.split(' ').collect();
+    assert_eq!(cells.len(), 16, "{row}");
+    assert!(cells[0].starts_with("a.test#0/"), "{row}");
+    assert_eq!(cells[4], "-", "{row}");
+    assert_eq!(cells[6], "0", "the request is over: nothing is in use: {row}");
+    assert_eq!(unknown, "No such backend.\n");
+}
+
+#[test]
+fn show_libs_lists_the_build_and_needs_operator() {
+    let (user, operator) = with_rig(|r| (api(r.admin, "show libs", None), api(r.admin, "show libs", Some(TOKEN))));
+    assert!(user.contains("Permission denied"), "{user}");
+    assert!(operator.starts_with("# name version\n"), "{operator}");
+    assert!(operator.lines().any(|l| l.starts_with("uniproxy-admin ")), "{operator}");
+}
+
+#[test]
+fn set_rate_limit_and_disable_frontend_are_refused_for_users() {
+    let (rate, frontend) = with_rig(|r| {
+        (api(r.admin, "set rate-limit connections global 9", None), api(r.admin, "enable frontend https", None))
+    });
+    assert!(rate.contains("Permission denied"), "{rate}");
+    assert!(frontend.contains("Permission denied"), "{frontend}");
 }

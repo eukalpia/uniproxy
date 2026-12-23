@@ -153,20 +153,47 @@ pub fn shutdown_requested() -> bool {
 }
 
 /// Completes once a graceful shutdown starts.
-pub async fn wait_shutdown() {
-    std::future::poll_fn(|cx| {
+pub fn wait_shutdown() -> WaitShutdown {
+    WaitShutdown(None)
+}
+
+/// See [`wait_shutdown`]. An accept loop makes one for every connection it accepts, so it leaves
+/// nothing behind when it is dropped.
+pub struct WaitShutdown(Option<u64>);
+
+impl Future for WaitShutdown {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         if shutdown_requested() {
             return Poll::Ready(());
         }
-        SHUTDOWN_WAITERS.with(|w| w.borrow_mut().push(cx.waker().clone()));
+        SHUTDOWN_WAITERS.with_borrow_mut(|(last, waiters)| {
+            let number = *self.0.get_or_insert_with(|| {
+                *last += 1;
+                *last
+            });
+            match waiters.iter_mut().find(|(n, _)| *n == number) {
+                Some((_, waker)) => waker.clone_from(cx.waker()),
+                None => waiters.push((number, cx.waker().clone())),
+            }
+        });
         Poll::Pending
-    })
-    .await
+    }
+}
+
+impl Drop for WaitShutdown {
+    fn drop(&mut self) {
+        let Some(number) = self.0 else { return };
+        // The thread may be on its way out, and the list gone with it.
+        let _ = SHUTDOWN_WAITERS.try_with(|w| w.borrow_mut().1.retain(|(n, _)| *n != number));
+    }
 }
 
 thread_local! {
-    /// Tasks waiting in `wait_shutdown` on this thread.
-    static SHUTDOWN_WAITERS: RefCell<Vec<Waker>> = const { RefCell::new(Vec::new()) };
+    /// Who waits in [`wait_shutdown`] on this thread (a few accept loops), and the last number
+    /// that was given to one.
+    static SHUTDOWN_WAITERS: RefCell<(u64, Vec<(u64, Waker)>)> = const { RefCell::new((0, Vec::new())) };
     /// Tasks on this thread that panicked and were dropped (see `run_task`).
     static PANICKED: Cell<u64> = const { Cell::new(0) };
     static CURRENT: RefCell<Option<Rc<Inner>>> = const { RefCell::new(None) };
@@ -409,8 +436,8 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
             w.wake();
         }
         if shutdown_requested() {
-            let waiters = SHUTDOWN_WAITERS.with(|w| std::mem::take(&mut *w.borrow_mut()));
-            for w in waiters {
+            let waiters = SHUTDOWN_WAITERS.with(|w| std::mem::take(&mut w.borrow_mut().1));
+            for (_, w) in waiters {
                 w.wake();
             }
         }
@@ -440,5 +467,29 @@ impl Drop for ExitGuard {
         drop(slots);
         CURRENT.with(|c| c.borrow_mut().take());
         CURRENT_REMOTE.with(|c| c.set(0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An accept loop asks for the shutdown once for every connection, for as long as the proxy
+    /// runs.
+    #[test]
+    fn those_who_no_longer_wait_for_the_shutdown_are_forgotten() {
+        let waiting = || SHUTDOWN_WAITERS.with(|w| w.borrow().1.len());
+        block_on(async {
+            let mut kept = Box::pin(wait_shutdown());
+            for _ in 0..100 {
+                let turn = crate::time::timeout(Duration::from_micros(10), wait_shutdown());
+                assert!(turn.await.is_err());
+                let once = std::future::poll_fn(|cx| Poll::Ready(kept.as_mut().poll(cx).is_pending()));
+                assert!(once.await);
+            }
+            assert_eq!(waiting(), 1);
+            drop(kept);
+            assert_eq!(waiting(), 0);
+        });
     }
 }

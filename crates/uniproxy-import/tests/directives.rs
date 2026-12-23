@@ -822,3 +822,126 @@ fn on_marked_down_and_up_are_carried_over() {
     let wrong = fail(&http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 on-marked-down reboot"));
     assert!(wrong.iter().any(|d| d.message.contains("shutdown-sessions")), "{wrong:#?}");
 }
+
+/// The first server of the backend, from the HTTP site with `params` on its line and `extra` lines
+/// (`default-server`) before it.
+fn server_with(params: &str, extra: &str) -> Backend {
+    let src = http_site("", extra).replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 {params}"));
+    let (cfg, _) = ok(&src);
+    only_proxy(&cfg, "a.example.com").backends[0].clone()
+}
+
+/// The error messages of a configuration that must not convert.
+fn errors_of(src: &str) -> Vec<String> {
+    fail(src).into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.message).collect()
+}
+
+#[test]
+fn send_proxy_negations_undo_default_server_and_v2_wins_as_in_haproxy() {
+    let v2 = "         default-server send-proxy-v2\n";
+    assert_eq!(server_with("no-send-proxy-v2", v2).send_proxy, ProxyProtocol::Off);
+    assert_eq!(server_with("send-proxy", v2).send_proxy, ProxyProtocol::V2, "the v2 flag still wins");
+    let v1 = "         default-server send-proxy\n";
+    assert_eq!(server_with("no-send-proxy", v1).send_proxy, ProxyProtocol::Off);
+    assert_eq!(server_with("send-proxy-v2", v1).send_proxy, ProxyProtocol::V2);
+    assert_eq!(server_with("no-send-proxy-v2-ssl", v2).send_proxy, ProxyProtocol::Off, "clears the v2 flag");
+}
+
+#[test]
+fn send_proxy_v2_ssl_is_refused_by_name() {
+    let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 send-proxy-v2-ssl"));
+    assert!(e.iter().any(|m| m.contains("send-proxy-v2-ssl")), "{e:?}");
+}
+
+#[test]
+fn backup_negation_undoes_default_server() {
+    assert!(server_with("", "         default-server backup\n").backup);
+    assert!(!server_with("no-backup", "         default-server backup\n").backup);
+}
+
+#[test]
+fn ssl_reuse_and_verifyhost_are_route_settings_of_the_tls_servers() {
+    assert!(server_with("ssl", "").tls);
+    let site = |params: &str| {
+        let src = http_site("", "").replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 ssl {params}"));
+        let (cfg, _) = ok(&src);
+        only_proxy(&cfg, "a.example.com").backend_tls
+    };
+    assert!(site("").session_reuse);
+    assert!(!site("no-ssl-reuse").session_reuse);
+    assert!(site("no-ssl-reuse ssl-reuse").session_reuse);
+    assert_eq!(site("verifyhost api.example.com").verify_host.as_deref(), Some("api.example.com"));
+    assert_eq!(site("verifyhost api.example.com no-verifyhost").verify_host, None);
+    let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 ssl verifyhost bad_name!"));
+    assert!(e.iter().any(|m| m.contains("verifyhost")), "{e:?}");
+}
+
+#[test]
+fn tls_versions_of_a_server_become_the_route_range() {
+    let range = |params: &str| {
+        let src = http_site("", "").replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 ssl {params}"));
+        let (cfg, _) = ok(&src);
+        let t = only_proxy(&cfg, "a.example.com").backend_tls;
+        (t.min_version, t.max_version)
+    };
+    assert_eq!(range(""), (TlsVersion::Tls12, TlsVersion::Tls13));
+    assert_eq!(range("no-tlsv13"), (TlsVersion::Tls12, TlsVersion::Tls12));
+    assert_eq!(range("no-tlsv12"), (TlsVersion::Tls13, TlsVersion::Tls13));
+    assert_eq!(range("force-tlsv13"), (TlsVersion::Tls13, TlsVersion::Tls13));
+    assert_eq!(range("force-tlsv12"), (TlsVersion::Tls12, TlsVersion::Tls12));
+    assert_eq!(range("no-sslv3 no-tlsv10 no-tlsv11"), (TlsVersion::Tls12, TlsVersion::Tls13), "never spoken: nothing to undo");
+    let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 ssl force-tlsv12 no-tlsv12"));
+    assert!(e.iter().any(|m| m.contains("ни одной версии")), "{e:?}");
+}
+
+#[test]
+fn tls_1_0_1_1_and_ssl3_asked_for_are_refused_by_name() {
+    for word in ["force-sslv3", "force-tlsv10", "force-tlsv11"] {
+        let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 ssl {word}")));
+        assert!(e.iter().any(|m| m.contains(word)), "{word}: {e:?}");
+    }
+}
+
+#[test]
+fn max_reuse_is_carried_over_per_server() {
+    assert_eq!(server_with("max-reuse 3", "").max_reuse, Some(3));
+    assert_eq!(server_with("max-reuse -1", "").max_reuse, None);
+    assert_eq!(server_with("", "         default-server max-reuse 0\n").max_reuse, Some(0));
+    assert_eq!(server_with("max-reuse -1", "         default-server max-reuse 0\n").max_reuse, None);
+    let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 max-reuse -2"));
+    assert!(e.iter().any(|m| m.contains("max-reuse")), "{e:?}");
+    let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 max-reuse 2 proto h2"));
+    assert!(e.iter().any(|m| m.contains("proto h2")), "{e:?}");
+}
+
+#[test]
+fn sni_auto_is_refused_and_its_negation_is_accepted() {
+    let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 ssl sni-auto"));
+    assert!(e.iter().any(|m| m.contains("sni-auto")), "{e:?}");
+    let _ = server_with("ssl no-sni-auto", "");
+}
+
+#[test]
+fn keys_that_cannot_act_here_are_errors_not_silence() {
+    for word in ["id 7", "guid abc", "npn h2", "pool-low-conn 4", "pool-conn-name x", "ws auto", "tls-tickets", "no-tls-tickets"] {
+        let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 {word}")));
+        assert!(!e.is_empty(), "{word} must be an error");
+    }
+}
+
+#[test]
+fn alpn_takes_h2_and_http11_and_nothing_else() {
+    assert!(server_with("alpn h2,http/1.1", "").http2);
+    assert!(!server_with("alpn http/1.1", "").http2);
+    let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 alpn spdy/3"));
+    assert!(e.iter().any(|m| m.contains("spdy/3")), "{e:?}");
+    // HAProxy has no-alpn for binds only: on a server line it is an unknown keyword there too.
+    let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 no-alpn"));
+    assert!(e.iter().any(|m| m.contains("no-alpn")), "{e:?}");
+}
+
+#[test]
+fn enabled_undoes_default_server_disabled() {
+    assert!(server_with("", "         default-server disabled\n").disabled);
+    assert!(!server_with("enabled", "         default-server disabled\n").disabled);
+}

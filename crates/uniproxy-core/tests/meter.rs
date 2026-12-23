@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use uniproxy_config::model::RuleText;
+use uniproxy_core::gate::{Gate, Global};
 use uniproxy_core::lb::{Algo, Pool};
 use uniproxy_core::meter::{Listener, Meters};
 use uniproxy_core::tcp::{TcpProxyConfig, serve};
@@ -36,7 +37,7 @@ fn after(clients: usize, servers: Vec<SocketAddr>, rules: &[&str], accept_proxy:
         idle_timeout: Duration::from_secs(5),
         retries: 3,
         accept_proxy,
-        max_connections: 100,
+        gate: Gate::new("t", 100, Global::new(100)),
         proxy_header_timeout: Duration::from_secs(2),
         rules: TcpRules::compile(&[], &rules, Default::default()).unwrap().map(Arc::new),
         server_opts: Default::default(),
@@ -45,7 +46,8 @@ fn after(clients: usize, servers: Vec<SocketAddr>, rules: &[&str], accept_proxy:
         let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = l.local_addr().unwrap();
         let pool = Pool::new(servers.into_iter().map(|a| (a, 1, false)).collect(), Algo::RoundRobin);
-        let listener = Listener { name: "db".into(), pool: pool.clone(), max_connections: 100, check: None };
+        let gate = Gate::new("db", 100, Global::new(100));
+        let listener = Listener { name: "db".into(), pool: pool.clone(), gate, check: None };
         let meters = Meters::new(vec![listener], 1).unwrap();
         let meter = meters.of_thread(0).remove(0);
         rt::spawn(serve(LocalAccept::Own(l), pool.picker(0), Rc::new(cfg), meter, None));

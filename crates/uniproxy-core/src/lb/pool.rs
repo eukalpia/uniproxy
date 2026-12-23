@@ -64,6 +64,8 @@ pub struct ServerSpec {
     /// HAProxy `on-marked-up shutdown-backup-sessions`: those of the backup servers end when it is
     /// back. Nothing for a backup server.
     pub cut_backups_when_back: bool,
+    /// HAProxy `max-reuse`: requests after the first one that a connection to it may carry.
+    pub max_reuse: Option<u32>,
 }
 
 impl ServerSpec {
@@ -84,6 +86,7 @@ impl ServerSpec {
             minconn: None,
             cut_when_down: false,
             cut_backups_when_back: false,
+            max_reuse: None,
         }
     }
 
@@ -105,6 +108,7 @@ impl ServerSpec {
             minconn: b.minconn,
             cut_when_down: b.shutdown_when_down,
             cut_backups_when_back: b.shutdown_backups_when_up,
+            max_reuse: b.max_reuse,
         }
     }
 }
@@ -162,6 +166,7 @@ impl Pool {
                     tls: sp.tls,
                     http2: sp.http2,
                     send_proxy: sp.send_proxy,
+                    max_reuse: sp.max_reuse,
                     active: AtomicU32::new(0),
                     up: AtomicBool::new(true),
                     history: History::from(monotonic_ms()),
@@ -194,6 +199,11 @@ impl Pool {
     /// Запросов, ждущих места: в очереди пула и в очередях серверов (все потоки).
     pub fn queued(&self) -> usize {
         self.queue.len() + self.servers.iter().map(|s| s.queued()).sum::<usize>()
+    }
+
+    /// Those of them that any server will do for.
+    pub fn queued_for_any(&self) -> usize {
+        self.queue.len()
     }
 
     pub fn servers(&self) -> &[Arc<Server>] {

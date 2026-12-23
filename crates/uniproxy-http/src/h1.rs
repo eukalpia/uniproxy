@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
 use uniproxy_core::pipe::pipe;
@@ -14,10 +14,11 @@ use crate::access_log::{self, LogLine, Reached};
 use crate::client_conn::ClientConn;
 use crate::decide::{self, Broken, Follows, Memo, Plan, Waiting};
 use crate::exchange::{self, Body, Exchange, Gone, Head, Inlined, Intake, Outlet};
-use crate::io::{self, BodyError, BodyLimits, HeadError, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head, send, send_bytes};
+use crate::io::{self, BodyError, BodyLimits, HeadError, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head_from, send, send_bytes};
 use crate::reply::{self, Halt, OwnReply};
 use crate::server_conn::ServerConn;
 use crate::service::Worker;
+use crate::timeline::Arrival;
 
 /// Bodies stream through a buffer of at least this size, and small messages up to it go out in
 /// one write with their head.
@@ -31,25 +32,43 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
     let mut buf = Some(rt::small_buf_pool().get());
     // The server this connection used last (`prefer_last_server`).
     let mut last_server: Option<usize> = None;
-    let mut first = true;
+    // When the last request was over.
+    let mut last: Option<Instant> = None;
     loop {
+        let first = last.is_none();
         // Between requests an empty connection keeps only a small buffer.
         if buf.as_ref().is_some_and(|b| b.is_empty() && b.capacity() > 2 * 1024) {
             buf = Some(rt::small_buf_pool().get());
         }
         let limit = if first { opts.head_timeout } else { opts.keepalive_timeout };
-        let head_len = match read_head(&client, &mut buf, opts.max_head, limit).await {
+        let began = Cell::new(None);
+        let read = read_head_from(&client, &mut buf, opts.max_head, limit, &began).await;
+        let mut came = Arrival::new(w, &conn, last, began.get().unwrap_or_else(rt::now), None);
+        let head_len = match read {
             Ok(n) => n,
-            Err(HeadError::Closed | HeadError::Truncated | HeadError::Io(_)) => return,
+            Err(HeadError::Closed | HeadError::Io(_)) => return,
             Err(HeadError::Timeout { started: false }) if !first => return,
             Err(e) => {
-                let status = if matches!(e, HeadError::TooLarge) { 431 } else { 408 };
-                if send_bytes(&client, w.svc.errors.generated(None, status, &[], true), opts.write_timeout).await.is_ok() {
+                let (status, term) = match e {
+                    HeadError::TooLarge => (431, "PR"),
+                    HeadError::Truncated => (400, "CR"),
+                    _ => (408, "cR"),
+                };
+                let page = w.svc.errors.generated(None, status, &[], true);
+                let sent = buf.as_ref().map_or(0, Buf::len);
+                let line = w.log.as_ref().filter(|_| sent > 0).map(|_| LogLine::unread());
+                let mut ex = Exchange::new(sent);
+                ex.answered(&page);
+                ex.term = term;
+                let nowhere = Reached { site: None, route: None };
+                access_log::finished(w, &conn, nowhere, line.as_ref(), &ex, None, &came);
+                if term != "CR" && send_bytes(&client, page, opts.write_timeout).await.is_ok() {
                     io::linger(&client).await;
                 }
                 return;
             }
         };
+        came.read = Some(rt::now());
         // h2c with prior knowledge: the HTTP/2 preface instead of a request line.
         if first && crate::h2::is_preface(buf.as_ref().expect("buffer").as_slice()) {
             drop(counted);
@@ -57,12 +76,10 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
             crate::h2::serve_h2(client, buf.take().expect("buffer"), conn, w.clone()).await;
             return;
         }
-        let first_request = std::mem::replace(&mut first, false);
-        let started = rt::now();
         let head = &buf.as_ref().expect("buffer").as_slice()[..head_len];
         let line = w.log.as_ref().map(|_| LogLine::of_head(head));
         let head_only = head.starts_with(b"HEAD ");
-        let mut memo = Memo::default();
+        let mut memo = Memo::new(came);
         let mut asked = Asked { w, conn: &conn, client: &client, buf: &mut buf, head_len };
         let decided = match asked.decide(&mut memo) {
             Ok(plan) => Ok(plan),
@@ -82,7 +99,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
             Ok(plan) => {
                 let mut inn = Http1In { io: &client, buf: &mut buf };
                 let client = who.local.map(|dst| uniproxy_core::announce::Client { src: who.peer, dst });
-                let from = exchange::From { peer: who.peer, client, first: first_request, last_server };
+                let from = exchange::From { peer: who.peer, client, first, last_server };
                 let keep = exchange::run(&mut inn, &mut out, plan, from, w, &mut ex).await;
                 last_server = ex.server_index.or(last_server);
                 keep
@@ -96,7 +113,8 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
                 out.answer(bytes, head_only).await.is_ok() && !close && skip_body(&client, &mut buf, memo.follows, w).await
             }
         };
-        access_log::finished(w, who, reached, line.as_ref(), &ex, memo.txn(), started);
+        access_log::finished(w, who, reached, line.as_ref(), &ex, memo.txn(), &came);
+        last = Some(rt::now());
         // Under pressure (a loop lags), idle keep-alive connections are not kept: closing
         // after the response sheds load without refusing anyone.
         let pressed = rt::overload::level() >= rt::overload::Level::Pressure;

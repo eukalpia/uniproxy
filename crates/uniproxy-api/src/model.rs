@@ -335,6 +335,26 @@ impl StatRow {
     }
 }
 
+/// One line of `show servers conn`: a server and its connections in use.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerConn {
+    pub be_id: u32,
+    pub be_name: String,
+    pub srv_id: u32,
+    pub srv_name: String,
+    pub addr: String,
+    pub port: u16,
+    /// Connections in use (leases held on the server).
+    pub used: u32,
+}
+
+/// The rows of `show servers conn`, and the number of threads, which sets its last columns.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerConns {
+    pub threads: usize,
+    pub rows: Vec<ServerConn>,
+}
+
 /// One line of `show servers state` (format version 1). Field order follows management.txt.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerState {

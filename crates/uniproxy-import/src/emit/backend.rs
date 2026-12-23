@@ -4,7 +4,7 @@ use super::health::server_check;
 use super::{addr, quote};
 use crate::time::format_ms;
 use std::fmt::Write;
-use uniproxy_config::model::{Backend, ProxyProtocol, Replicas};
+use uniproxy_config::model::{Backend, ProxyProtocol, Replicas, TlsVersion};
 
 /// Backends of a route. The short form is used only for an address with default settings.
 pub(super) fn backends(list: &[Backend]) -> String {
@@ -54,6 +54,9 @@ pub(super) fn backends(list: &[Backend]) -> String {
                 if b.shutdown_backups_when_up {
                     s.push_str(", on_marked_up: shutdown-backup-sessions");
                 }
+                if let Some(m) = b.max_reuse {
+                    let _ = write!(s, ", max_reuse: {m}");
+                }
                 match b.send_proxy {
                     ProxyProtocol::Off => {}
                     ProxyProtocol::V1 => s.push_str(", send_proxy: v1"),
@@ -79,6 +82,22 @@ pub(super) fn backend_tls(t: &uniproxy_config::model::BackendTls) -> Option<Stri
     if let Some(sni) = &t.sni {
         parts.push(format!("sni: {}", quote(sni)));
     }
+    if let Some(name) = &t.verify_host {
+        parts.push(format!("verify_host: {}", quote(name)));
+    }
+    if !t.session_reuse {
+        parts.push("session_reuse: false".to_string());
+    }
+    if t.min_version != TlsVersion::Tls12 || t.max_version != TlsVersion::Tls13 {
+        parts.push(format!("min_version: {}", quote(version_text(t.min_version))));
+        parts.push(format!("max_version: {}", quote(version_text(t.max_version))));
+    }
     Some(format!("{{{}}}", parts.join(", ")))
 }
 
+fn version_text(v: TlsVersion) -> &'static str {
+    match v {
+        TlsVersion::Tls12 => "1.2",
+        TlsVersion::Tls13 => "1.3",
+    }
+}

@@ -78,6 +78,45 @@ fn the_format_of_the_sites_is_not_that_of_the_listeners() {
     assert_eq!(seen, ["127.0.0.1 5 6 --"]);
 }
 
+/// Its stages make up the time of a connection: here the PROXY header is late, and the only
+/// place at the server is taken by the client before.
+#[test]
+fn the_times_of_a_connection() {
+    let (port, to) = (free_port(), echo());
+    let format = "%Th %Tw %Tc %Td %Ta %Tt %sq/%bq %sc/%bc";
+    let text = format!(
+        "log: {{ access: stdout, tcp_format: \"{format}\" }}\ntcp:\n  - listen: \"127.0.0.1:{port}\"\n    to: {{ addr: \"{to}\", max_connections: 1 }}\n    health: off\n    accept_proxy: true\n    timeouts: {{ queue: 5s }}\n"
+    );
+    let (_p, out) = start("tcp-log-times", &text);
+    let header = b"PROXY TCP4 192.0.2.1 192.0.2.2 1000 2000\r\n";
+    let mut holds = connect(port);
+    holds.write_all(header).and_then(|()| holds.write_all(b"a")).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let mut waits = connect(port);
+    std::thread::sleep(Duration::from_millis(80));
+    waits.write_all(header).unwrap();
+    std::thread::sleep(Duration::from_millis(90));
+    for mut c in [holds, waits] {
+        c.shutdown(Shutdown::Write).unwrap();
+        c.read_to_string(&mut String::new()).unwrap();
+    }
+    let seen = first(out, 2);
+    let words: Vec<&str> = seen[1].split(' ').collect();
+    let t: Vec<i64> = words[..6].iter().map(|w| w.parse().unwrap()).collect();
+    let [th, tw, tc, td, ta, tt] = t[..] else { panic!("{seen:?}") };
+    assert!(th >= 75 && tw >= 80, "{seen:?}");
+    // Each is cut to a whole millisecond.
+    assert!((0..=4).contains(&(tt - th - tw - tc - td)) && (0..=1).contains(&(tt - th - ta)), "{seen:?}");
+    assert_eq!(words[6..], ["0/0", "1/1"], "{seen:?}");
+}
+
+#[test]
+fn the_rules_of_a_listener_capture_for_its_line() {
+    let rules = "    tcp_request:\n      - \"inspect-delay 5s\"\n      - \"content capture src len 3\"\n      - \"content capture req.payload(0,4) len 2\"\n";
+    let (seen, ..) = lines("tcp-log-capture", "access: stdout, tcp_format: \"%hr %[capture.req.hdr(1)]\"", rules, &["hello"], 1);
+    assert_eq!(seen, ["{127|he} he"]);
+}
+
 #[test]
 fn json_has_no_fields_of_a_request() {
     let (seen, ..) = lines("tcp-log-json", "access: stdout, format: json", "", &["hello"], 1);

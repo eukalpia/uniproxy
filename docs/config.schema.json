@@ -112,6 +112,11 @@
               "minimum": 1,
               "type": "integer"
             },
+            "max_reuse": {
+              "description": "Сколько раз соединение к этому серверу используется повторно после первого запроса, потом закрывается. -1 — без лимита, 0 — без keep-alive (HAProxy max-reuse).",
+              "minimum": -1,
+              "type": "integer"
+            },
             "maxqueue": {
               "description": "Сколько закреплённых клиентов (cookie, stick, use_server) может ждать занятый сервер; остальных берёт другой. 0 — без лимита.",
               "maximum": 10000000,
@@ -236,6 +241,11 @@
             "1.2",
             "1.3"
           ]
+        },
+        "session_reuse": {
+          "default": true,
+          "description": "Возобновлять сессии TLS с серверами. false — полное рукопожатие на каждое соединение (HAProxy no-ssl-reuse).",
+          "type": "boolean"
         },
         "sni": {
           "description": "Имя для SNI и проверки сертификата.",

@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use uniproxy_buf::Buf;
 use uniproxy_h1::{BodyKind, Header, Limits, Request, Status, Version, is_forbidden_trailer, parse_response};
@@ -21,6 +21,7 @@ use crate::io::{BodyError, BodyLimits, Idle, Tap, last_chunk, send};
 use crate::reply::{Halt, OwnReply};
 use crate::server_conn::ServerConn;
 use crate::service::Worker;
+use crate::timeline::Arrival;
 use crate::txn::Txn;
 
 /// The fields of a request, in HTTP/1 terms.
@@ -98,9 +99,12 @@ pub(super) fn start(link: &Rc<Link<Serving>>, id: u32, headers: Vec<(Vec<u8>, Ve
         served.inbox.end();
     }
     link.register(id, served.clone());
+    // The head comes at once: how long it took is not known.
+    let now = rt::now();
+    let came = Arrival::new(&link.side.w, &link.side.conn, link.side.last_request.replace(Some(now)), now, Some(now));
     let (link, stream) = (link.clone(), served.clone());
     served.task.set(Some(rt::spawn(async move {
-        serve(&link, id, fields, ended, &stream.inbox).await;
+        serve(&link, id, came, fields, ended, &stream.inbox).await;
         link.unregister(id);
         link.flush_soon();
     })));
@@ -141,11 +145,10 @@ impl Waiting for Asked<'_> {
     }
 }
 
-async fn serve(link: &Link<Serving>, id: u32, fields: Fields, ended: bool, inbox: &Inbox) {
-    let Serving { w, conn, last_server } = &link.side;
-    let started = rt::now();
+async fn serve(link: &Link<Serving>, id: u32, came: Arrival, fields: Fields, ended: bool, inbox: &Inbox) {
+    let Serving { w, conn, last_server, .. } = &link.side;
     let stream = Stream { link, id, inbox };
-    let mut memo = Memo::default();
+    let mut memo = Memo::new(came);
     let mut asked = Asked { w, conn, fields: &fields, ended, inbox };
     let decided = match asked.decide(&mut memo) {
         Ok(plan) => Ok(plan),
@@ -163,7 +166,7 @@ async fn serve(link: &Link<Serving>, id: u32, fields: Fields, ended: bool, inbox
         line: w.log.as_ref().map(|_| fields.log_line()),
         ex: Exchange::new(fields.size()),
         txn: memo.txn(),
-        started,
+        came,
         reset: true,
     };
     let mut out = Http2Out { stream, done: false, write_timeout: w.svc.opts.write_timeout };
@@ -195,7 +198,7 @@ struct Finished<'a> {
     line: Option<LogLine>,
     ex: Exchange,
     txn: Option<&'a Txn>,
-    started: Instant,
+    came: Arrival,
     /// The task did not get to its end.
     reset: bool,
 }
@@ -205,7 +208,7 @@ impl Drop for Finished<'_> {
         if self.reset {
             self.ex.term = "CD";
         }
-        access_log::finished(self.w, self.who, self.reached, self.line.as_ref(), &self.ex, self.txn, self.started);
+        access_log::finished(self.w, self.who, self.reached, self.line.as_ref(), &self.ex, self.txn, &self.came);
     }
 }
 

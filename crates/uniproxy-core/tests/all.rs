@@ -5,6 +5,7 @@ mod announce;
 mod cookie;
 mod cut;
 mod fuzz_regression_v1_ipv6;
+mod gate;
 mod hashing;
 mod health;
 mod health_agent;

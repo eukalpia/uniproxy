@@ -14,6 +14,7 @@ use uniproxy_route::Router;
 
 use uniproxy_stick::{RateLimiter, StickKey};
 
+use crate::ctx::Counters;
 use crate::pool::IdlePool;
 
 mod build;
@@ -134,6 +135,9 @@ pub(crate) struct SiteRules {
     pub resp: uniproxy_rules::RuleSet,
     /// `http-after-response`: after `resp`, on every response (the proxy's own too).
     pub after: uniproxy_rules::RuleSet,
+    /// The lengths of the capture slots of the requests and of the responses, by their numbers:
+    /// those of `captures`, then those that the rules of the site and of its routes add.
+    pub slots: [Vec<usize>; 2],
 }
 
 /// How a hash balance makes its key from a request.
@@ -219,8 +223,8 @@ pub struct HttpService {
     pub(crate) ids: StatIds,
     pub(crate) router: Router,
     pub(crate) routes: Vec<RouteRt>,
-    /// Client connections open on this service (all threads): the `limits.max_connections` gauge.
-    pub(crate) live: std::sync::atomic::AtomicUsize,
+    /// The plain-HTTP and the HTTPS frontend, in that order.
+    pub(crate) gates: [Arc<uniproxy_core::gate::Gate>; 2],
     pub(crate) opts: HttpOptions,
     pub(crate) limits: Limits,
     /// Per site (by `SiteId::index`).
@@ -228,6 +232,8 @@ pub struct HttpService {
     pub(crate) log_format: LogFormat,
     /// Compiled `log.format` when it is a HAProxy log-format.
     pub(crate) log_fmt: Option<uniproxy_rules::LogFmt>,
+    /// It says something of the connection to the server.
+    pub(crate) log_asks_of_server: bool,
     /// `log.separate_errors`: lines about something that went wrong have the level `err`.
     pub(crate) separate_errors: bool,
     /// Log name per route: `host` or `host/path-prefix`.
@@ -298,13 +304,22 @@ impl HttpService {
         &self.site_hosts[i]
     }
 
+    /// The limits shared by the frontends of the process, as the runtime API changes them.
+    pub fn global(&self) -> Arc<uniproxy_core::gate::Global> {
+        self.gates[0].global().clone()
+    }
+
+    /// The frontend of the clients that speak TLS, or of the others.
+    pub(crate) fn gate(&self, tls: bool) -> &Arc<uniproxy_core::gate::Gate> {
+        &self.gates[usize::from(tls)]
+    }
+
     /// The counters and the servers, for the statistics and the runtime API.
     pub fn overview(&self) -> Overview {
-        let frontends = [self.ids.http, self.ids.https];
         Overview {
             mode: overview::Mode::Http,
             stats: self.stats.clone(),
-            max_connections: frontends.map(|_| self.opts.max_connections).to_vec(),
+            frontends: self.gates.to_vec(),
             backends: self.backends.clone(),
         }
     }
@@ -348,9 +363,9 @@ pub struct Worker {
     pub(crate) sessions: Rc<crate::h2::Sessions>,
     pub(crate) log: Option<uniproxy_log::LogHandle>,
     pub(crate) stats: uniproxy_stats::ThreadStats,
-    /// Client connections open on this thread.
-    pub(crate) live: std::cell::Cell<u32>,
     pub(crate) thread_index: usize,
+    /// Requests that this thread has seen.
+    requests: std::cell::Cell<u64>,
     /// Per site: this thread's response cache.
     pub(crate) caches: Vec<Option<uniproxy_cache::Cache>>,
 }
@@ -373,7 +388,19 @@ impl Worker {
             .iter()
             .map(|c| c.and_then(|c| uniproxy_cache::Cache::new(c).ok()))
             .collect();
-        Worker { svc, pickers, idle, sessions: Rc::default(), log, stats, live: std::cell::Cell::new(0), thread_index, caches }
+        Worker { svc, pickers, idle, sessions: Rc::default(), log, stats, thread_index, requests: std::cell::Cell::new(0), caches }
+    }
+
+    /// What the counter fetches read, for a client with or without TLS.
+    pub(crate) fn counters<'a>(&'a self, tls: bool, pool: Option<&'a Pool>) -> Counters<'a> {
+        Counters { thread: self.thread_index, gate: Some(self.svc.gate(tls)), pool }
+    }
+
+    /// The number of the next request: no other thread of the process gives the same one.
+    pub(crate) fn number(&self) -> u64 {
+        let n = self.requests.get();
+        self.requests.set(n + 1);
+        n * self.svc.stats.threads() as u64 + self.thread_index as u64
     }
 
     /// Closes idle connections to servers when their time is over. Runs for as long as the

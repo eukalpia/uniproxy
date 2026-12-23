@@ -2,20 +2,21 @@
 //! failed attempt means for the next one.
 
 use std::net::IpAddr;
-use std::time::Instant;
 
 use uniproxy_core::announce::{Announce, Client};
-use uniproxy_core::lb::{Lease, Meant, PickError, Picker};
+use uniproxy_core::lb::{Lease, Meant, PickError, Picker, in_line};
 use uniproxy_core::upstream;
 use uniproxy_rt as rt;
 
-use super::{Exchange, Fail, From};
+use super::respond::backend_view;
+use super::{Ahead, Back, Exchange, Fail, From};
 use crate::decide::{Persistence, Plan, Times};
 use crate::h2::{Opened, Timing};
 use crate::pool::{Keep, MAX_AGE};
 use crate::server_conn::ServerConn;
 use crate::service::{ProxyRoute, Worker};
 use crate::stick::Sticking;
+use crate::timeline::Stages;
 
 /// How a request chooses its server.
 pub(super) struct Choice<'a> {
@@ -57,10 +58,16 @@ pub(super) struct Acquired {
 }
 
 impl Acquired {
-    fn new(server: ServerConn, lease: Lease, reused: bool, ex: &mut Exchange) -> Acquired {
+    fn new(w: &Worker, server: ServerConn, lease: Lease, reused: bool, ex: &mut Exchange) -> Acquired {
         let transport = server.transport();
+        if w.svc.log_asks_of_server {
+            let view = backend_view(transport, &lease, reused);
+            ex.back = Some(Box::new(Back { conn: view.conn, alpn: view.alpn.map(<[u8]>::to_vec) }));
+        }
         ex.server = Some(transport.addr);
         ex.server_index = Some(lease.index());
+        ex.fresh = !reused;
+        ex.stages.connected = Some(rt::now());
         ex.fate = transport.fate().clone();
         Acquired { server, lease, reused }
     }
@@ -111,14 +118,15 @@ impl<'a> Choice<'a> {
 
     /// A server for the next attempt: the one this request is [meant for](Self::meant), then the
     /// last one used, then the balancer's. Waits in the queue when it, or all, are busy.
-    async fn server(&self, tries: &Tries) -> Result<Lease, Fail> {
+    async fn server(&self, tries: &Tries, ahead: &mut Ahead) -> Result<Lease, Fail> {
         let picker = self.picker;
         let failure = |e| match e {
             PickError::QueueTimeout => Fail::Answer(503, "sQ"),
             PickError::NoServer => Fail::Answer(503, "SC"),
         };
         if let Some(i) = self.meant(tries)
-            && let Some(l) = picker.wait_for(i, self.persistence.forced, self.times.queue).await.map_err(failure)?
+            && let pick = picker.wait_for(i, self.persistence.forced, self.times.queue)
+            && let Some(l) = in_line(pick, || self.route.pool.servers()[i].queued(), &mut ahead.server).await.map_err(failure)?
         {
             return Ok(l);
         }
@@ -127,29 +135,37 @@ impl<'a> Choice<'a> {
         }
         let mut avoid = tries.avoid.clone();
         avoid.extend(tries.last);
-        picker.pick_wait_keyed(self.client_ip, self.hash_key, &avoid, self.times.queue).await.map_err(failure)
+        let pick = picker.pick_wait_keyed(self.client_ip, self.hash_key, &avoid, self.times.queue);
+        in_line(pick, || self.route.pool.queued_for_any(), &mut ahead.pool).await.map_err(failure)
     }
 
     /// A connection to a server; connect failures use up `tries`.
     pub(super) async fn connection(&self, tries: &mut Tries, kept: Kept, ex: &mut Exchange) -> Result<Acquired, Fail> {
         loop {
-            let lease = self.server(tries).await?;
+            let lease = self.server(tries, &mut ex.ahead).await;
+            let stays = ex.stages.queued.is_some() && ex.stages.connected.is_none();
+            match &lease {
+                Ok(l) if stays && tries.last == Some(l.index()) => {}
+                Err(Fail::Answer(_, "SC")) => {} // there was nothing to wait for
+                _ => ex.stages = Stages { queued: Some(rt::now()), ..Stages::default() },
+            }
+            let lease = lease?;
             let server = lease.server();
             ex.retries = tries.used;
+            ex.tried = Some(lease.index());
             let http2 = server.http2 && !self.upgrade;
             // A connection that announced another client's addresses is no use to this one.
             let proxy = Announce::of(server.send_proxy(), self.client);
             // A shared connection is safe for every request: when the server closes it, it says
             // which requests it has not looked at.
             if http2 && let Some(call) = self.w.sessions.join(server, proxy) {
-                return Ok(Acquired::new(ServerConn::Http2(call), lease, true, ex));
+                return Ok(Acquired::new(self.w, ServerConn::Http2(call), lease, true, ex));
             }
             if kept != Kept::No
                 && let Some(c) = self.w.idle.take(server, rt::now(), kept == Kept::Checked, proxy)
             {
-                return Ok(Acquired::new(ServerConn::Http1(c), lease, true, ex));
+                return Ok(Acquired::new(self.w, ServerConn::Http1(c), lease, true, ex));
             }
-            let started = Instant::now();
             let opened = match http2 {
                 true => self.w.sessions.connect(server, self.client, self.times.connect, self.timing()).await,
                 false => match upstream::connect_for(server, self.client, self.times.connect).await {
@@ -176,9 +192,8 @@ impl<'a> Choice<'a> {
             };
             if !reused {
                 server.passive().report_connect(true);
-                ex.connect = Some(started.elapsed());
             }
-            return Ok(Acquired::new(conn, lease, reused, ex));
+            return Ok(Acquired::new(self.w, conn, lease, reused, ex));
         }
     }
 

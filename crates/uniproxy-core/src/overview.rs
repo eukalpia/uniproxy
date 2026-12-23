@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use uniproxy_stats::{BackendId, Registry, ServerId, ServerState, Snapshot};
 
+use crate::gate::Gate;
 use crate::health::Probe;
 use crate::lb::{Pool, Server};
 
@@ -29,8 +30,8 @@ impl Mode {
 pub struct Overview {
     pub mode: Mode,
     pub stats: Arc<Registry>,
-    /// The most connections that each frontend accepts, in the order of the counters.
-    pub max_connections: Vec<u32>,
+    /// The frontends, in the order of the counters: what each accepts and whether it is on.
+    pub frontends: Vec<Arc<Gate>>,
     /// Backends that have servers, in the order of the counters.
     pub backends: Vec<Backend>,
 }

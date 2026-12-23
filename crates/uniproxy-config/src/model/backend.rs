@@ -51,6 +51,9 @@ pub struct Backend {
     /// `on_marked_up: shutdown-backup-sessions`: the sessions of the backup servers end when it is
     /// back.
     pub shutdown_backups_when_up: bool,
+    /// HAProxy `max-reuse`: a connection to it carries at most this many requests after the first
+    /// one, then it is closed. `None`: no limit. 0: no keep-alive.
+    pub max_reuse: Option<u32>,
 }
 
 /// `track: [<маршрут>/]<имя сервера>`: whose state this server takes. Without a route, the server is
@@ -107,6 +110,7 @@ impl Backend {
             maxqueue: 0,
             shutdown_when_down: false,
             shutdown_backups_when_up: false,
+            max_reuse: None,
         }
     }
 }
@@ -137,6 +141,9 @@ pub struct BackendTls {
     pub cipher_suites: Vec<String>,
     /// Кривые (`curves`). Пусто — все.
     pub curves: Vec<String>,
+    /// Возобновлять сессии TLS с сервером (`session_reuse`). `false` — каждое соединение
+    /// делает полное рукопожатие (HAProxy `no-ssl-reuse`).
+    pub session_reuse: bool,
 }
 
 impl Default for BackendTls {
@@ -153,6 +160,7 @@ impl Default for BackendTls {
             max_version: TlsVersion::Tls13,
             cipher_suites: Vec::new(),
             curves: Vec::new(),
+            session_reuse: true,
         }
     }
 }

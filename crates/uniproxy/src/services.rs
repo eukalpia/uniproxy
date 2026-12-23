@@ -10,6 +10,7 @@ use uniproxy_acl::cond::AclSet;
 use uniproxy_admin::Admin;
 use uniproxy_config::Config;
 use uniproxy_config::model::{AccessLog, Address, ListenOptions, TcpListener, TcpLogging};
+use uniproxy_core::gate::{Gate, Global};
 use uniproxy_core::health::{Checks, ChecksBuilder, run_checks};
 use uniproxy_core::lb::{Algo, Pool, ServerSpec};
 use uniproxy_core::meter::{Listener, Meters};
@@ -34,6 +35,8 @@ const ADMIN_HANDSHAKE: std::time::Duration = std::time::Duration::from_secs(10);
 /// Everything the process serves. Building it opens every port and reads every key file;
 /// [`Services::run_on`] then needs no privileges.
 pub(crate) struct Services {
+    /// The limits that all frontends share.
+    pub(crate) global: Arc<Global>,
     http: Option<Http>,
     tcp: Vec<Tcp>,
     /// Counts what the listeners in `tcp` do.
@@ -74,7 +77,13 @@ impl Services {
         let names = servers::names(config)?;
         let acls = acls(dir);
         let http = if config.sites.is_empty() { None } else { Some(http(config, &names, runtime, threads, dir, &acls)?) };
-        let tcp = config.tcp.iter().map(|t| tcp(t, &names, runtime, threads, dir.map(Path::to_path_buf), &acls)).collect::<Result<Vec<_>, _>>()?;
+        // The sites and the listeners share the limits of the process.
+        let global = http.as_ref().map_or_else(|| Global::new(config.limits.max_connections), |h| h.svc.global());
+        let tcp = config
+            .tcp
+            .iter()
+            .map(|t| tcp(t, &names, runtime, dir.map(Path::to_path_buf), &acls, &global))
+            .collect::<Result<Vec<_>, _>>()?;
         unread_lists(&acls)?;
         for l in &tcp {
             note!("tcp {} -> {} server(s), {threads} thread(s)", l.shared.local_addr(), l.pool.servers().len());
@@ -102,7 +111,9 @@ impl Services {
                         shared.local_addr()
                     );
                 }
-                Some((shared, admin(config, http.as_ref(), &meters, &names, &acls, threads), tls))
+                let listen = shared.local_addr().to_string();
+                let admin = Admin { listen, ..admin(config, http.as_ref(), &meters, &names, &acls, threads, global.clone()) };
+                Some((shared, admin, tls))
             }
             None => None,
         };
@@ -110,7 +121,7 @@ impl Services {
         for server in of_sites.chain(tcp.iter().map(|t| &t.pool)).flat_map(|p| p.servers()) {
             names.attach(server);
         }
-        Ok(Services { http, tcp, meters, _names: names, admin: Mutex::new(admin), logs, tcp_logs, _logger: logger })
+        Ok(Services { global, http, tcp, meters, _names: names, admin: Mutex::new(admin), logs, tcp_logs, _logger: logger })
     }
 
     /// Starts this thread's share. Work that must happen once is done by thread 0.
@@ -154,7 +165,7 @@ impl Services {
                 let told = tcp_log::Listener {
                     name: l.name(),
                     pool: l.pool.clone(),
-                    meter: meter.clone(),
+                    gate: l.cfg.gate.clone(),
                     logging: l.logging,
                     separate_errors: self.tcp_logs.separate_errors,
                 };
@@ -238,7 +249,7 @@ fn logger(config: &Config) -> Result<Option<Logger>, String> {
 }
 
 /// What the admin endpoint shows: the sites, if there are any, and the TCP listeners.
-fn admin(config: &Config, http: Option<&Http>, meters: &Meters, names: &Names, acls: &AclSet, threads: usize) -> Admin {
+fn admin(config: &Config, http: Option<&Http>, meters: &Meters, names: &Names, acls: &AclSet, threads: usize, global: Arc<Global>) -> Admin {
     // Without HTTPS there are no certificates; the commands for them still answer.
     let certs = http.and_then(|h| h.https.as_ref()).map_or_else(|| Arc::new(uniproxy_tls::ServedCerts::empty()), |h| h.certs.clone());
     let mut proxies: Vec<_> = http.iter().map(|h| h.svc.overview()).collect();
@@ -258,7 +269,8 @@ fn admin(config: &Config, http: Option<&Http>, meters: &Meters, names: &Names, a
         resolvers: names.resolvers().to_vec(),
         token: config.api.token.clone(),
         threads,
-        max_connections: config.limits.max_connections,
+        global,
+        listen: String::new(),
         started: Instant::now(),
     }
 }
@@ -289,8 +301,6 @@ pub(crate) struct Tcp {
     pool: Arc<Pool>,
     checks: Checks,
     cfg: TcpProxyConfig,
-    /// For all threads together.
-    max_connections: u32,
     logging: TcpLogging,
 }
 
@@ -304,7 +314,7 @@ impl Tcp {
         Listener {
             name: self.name(),
             pool: self.pool.clone(),
-            max_connections: self.max_connections,
+            gate: self.cfg.gate.clone(),
             check: self.checks.layer(),
         }
     }
@@ -314,9 +324,9 @@ fn tcp(
     t: &TcpListener,
     names: &Names,
     rt: &Runtime,
-    threads: usize,
     config_dir: Option<std::path::PathBuf>,
     acls: &AclSet,
+    global: &Arc<Global>,
 ) -> Result<Tcp, String> {
     let mut tls_builder = uniproxy_core::upstream::TlsBuilder::new(config_dir);
     let algo = Algo::try_from(&t.balance)
@@ -330,19 +340,19 @@ fn tcp(
         specs.extend(addrs.into_iter().map(|a| ServerSpec::of(b, a, tls.clone())));
     }
     let shared = listen(rt, &t.listen, &t.listen_opts)?;
+    let gate = Gate::new(format!("tcp:{}", shared.local_addr()), t.max_connections, global.clone());
     Ok(Tcp {
         shared,
         pool: Pool::with_limits(specs, algo),
         checks: checks.done(),
-        max_connections: t.max_connections,
         logging: t.logging,
         cfg: TcpProxyConfig {
+            gate,
             connect_timeout: t.timeouts.connect,
             queue_timeout: t.timeouts.queue,
             idle_timeout: t.timeouts.idle,
             retries: t.retries,
             accept_proxy: t.accept_proxy,
-            max_connections: t.max_connections.div_ceil(threads as u32),
             proxy_header_timeout: Duration::from_secs(5),
             rules: TcpRules::compile(&t.acls, &t.tcp_request, acls.clone())?
                 .map(Arc::new),

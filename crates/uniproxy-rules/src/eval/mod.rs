@@ -231,7 +231,7 @@ impl RuleSet {
             Action::ChangeList(c) => change_list(c, ctx, &*edits, scratch),
             Action::SetLogLevel(level) => edits.set_log_level(*level),
             Action::SetStatus { code, reason } => edits.set_status(*code, reason.clone()),
-            Action::CaptureSlot { expr, id, len } => {
+            Action::Capture { expr, id, len } => {
                 let value = {
                     let view = EditedCtx::new(ctx, &*edits);
                     expr.eval(&view, scratch).map(|s| {
@@ -240,23 +240,9 @@ impl RuleSet {
                         out
                     })
                 };
-                if let Some(mut value) = value {
-                    value.truncate(*len);
-                    edits.push_capture_slot(response, *id, value);
-                }
-            }
-            Action::Capture { expr, len } => {
-                let value = {
-                    let view = EditedCtx::new(ctx, &*edits);
-                    expr.eval(&view, scratch).map(|s| {
-                        let mut out = Vec::new();
-                        put_sample(&mut out, s, false);
-                        out
-                    })
-                };
-                if let Some(mut value) = value {
-                    value.truncate(*len);
-                    edits.push_capture(value);
+                if let (Some(id), Some(mut value)) = (*id, value) {
+                    value.truncate(len.unwrap_or(usize::MAX));
+                    edits.capture(response, id, value);
                 }
             }
             Action::Normalize(n) => {

@@ -61,6 +61,11 @@ impl Expr {
         self.fetch.of_response().then_some(self.fetch.name)
     }
 
+    /// Whether the fetch is about the server or the connection to it.
+    pub fn asks_of_server(&self) -> bool {
+        self.fetch.of_server()
+    }
+
     /// The name of the fetch, if it reads a message that is gone once the answer is sent.
     pub fn message_fetch(&self) -> Option<&'static str> {
         self.fetch.of_message().then_some(self.fetch.name)

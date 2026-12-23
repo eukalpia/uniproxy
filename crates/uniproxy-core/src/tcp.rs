@@ -1,8 +1,8 @@
 //! L4 (TCP) proxying: accept, optional PROXY header in, pick a server with retries,
 //! optional PROXY header out, then forward bytes both ways.
 
-use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
@@ -10,7 +10,8 @@ use uniproxy_config::model::ProxyProtocol;
 use uniproxy_rt::{self as rt, LocalAccept, TcpStream};
 
 use crate::announce::Client;
-use crate::lb::{Lease, PickError, Picker};
+use crate::gate::Gate;
+use crate::lb::{Lease, PickError, Picker, in_line};
 use crate::meter::Meter;
 use crate::pipe::{End, Way, pipe};
 use crate::proxy_protocol::{self, ProxyHeader, ProxyInfo};
@@ -45,8 +46,8 @@ pub struct TcpProxyConfig {
     pub retries: u32,
     /// Expect a PROXY protocol header from the client before anything else.
     pub accept_proxy: bool,
-    /// Connections this thread may hold at once; extra ones are accepted and closed.
-    pub max_connections: u32,
+    /// The frontend: its limit on connections, and whether it accepts at all.
+    pub gate: Arc<Gate>,
     /// Time allowed for the client's PROXY header to arrive.
     pub proxy_header_timeout: Duration,
     /// `tcp_request` rules of the listener.
@@ -55,59 +56,20 @@ pub struct TcpProxyConfig {
     pub server_opts: uniproxy_rt::StreamOpts,
 }
 
-/// Open proxied TCP connections in the process, for graceful shutdown.
-static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Open proxied TCP connections in the process (all listeners, all threads).
-pub fn live_connections() -> usize {
-    LIVE.load(std::sync::atomic::Ordering::Acquire)
-}
-
 /// Accept loop of one listener on the current thread. Runs until accepting fails
 /// for good (listener closed). `journal` is told about every client that was not turned away by
 /// a `connection` rule.
 pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>, meter: Meter, journal: Option<Journal>) {
     let picker = Rc::new(picker);
-    let live = Rc::new(Cell::new(0u32));
     let _alive = rt::AcceptLoop::enter();
-    loop {
-        // At the limit: stop accepting; clients wait in the kernel backlog (as in HAProxy)
-        // and are taken as soon as a connection ends.
-        while live.get() >= cfg.max_connections || rt::overload::level() == rt::overload::Level::Overload {
-            if rt::shutdown_requested() {
-                break; // past any limit: connections already accepted are served, not dropped
-            }
-            rt::sleep(Duration::from_millis(10)).await;
-        }
-        let (client, peer) = match accept.accept_until_shutdown().await {
-            Some(Ok(v)) => v,
-            _ => return, // closed, or graceful shutdown: stop accepting
-        };
-        let open = Open::count(&live);
+    while let Some(Ok((client, peer))) = accept.accept_until_shutdown().await {
+        let place = cfg.gate.enter().await;
         let (picker, cfg, meter, journal) = (picker.clone(), cfg.clone(), meter.clone(), journal.clone());
         rt::spawn(async move {
-            let (_open, _connected) = (open, meter.connected());
+            let (_place, _connected) = (place, meter.connected());
             let visit = Reported::new(peer, client.local_addr().ok(), journal);
             handle(client, visit, &picker, &cfg, &meter).await;
         });
-    }
-}
-
-/// A connection that counts against the limit, until dropped: also when its task panics.
-struct Open(Rc<Cell<u32>>);
-
-impl Open {
-    fn count(live: &Rc<Cell<u32>>) -> Open {
-        live.set(live.get() + 1);
-        LIVE.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        Open(live.clone())
-    }
-}
-
-impl Drop for Open {
-    fn drop(&mut self) {
-        self.0.set(self.0.get() - 1);
-        LIVE.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     }
 }
 
@@ -137,12 +99,15 @@ async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &T
         (ProxyHeader { src: visit.client, dst: local }, None)
     };
     (visit.client, visit.local) = (origin.src, Some(origin.dst));
+    if cfg.accept_proxy {
+        visit.greeted = visit.since.elapsed();
+    }
 
     // 2. `tcp-request session` and `content` rules, on the real client address; content
     //    rules may read the first bytes (they go to the server first).
     let mut data = leftover.as_ref().map(|b| b.as_slice().to_vec()).unwrap_or_default();
     if let Some(r) = &cfg.rules
-        && !crate::tcp_rules::on_session_and_content(r, &client, origin.src, Some(origin.dst), &mut data, &mut visit.log_level).await
+        && !crate::tcp_rules::on_session_and_content(r, &client, origin.src, Some(origin.dst), &mut data, &mut visit.said).await
     {
         visit.end = "PR";
         meter.denied();
@@ -150,6 +115,7 @@ async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &T
     }
 
     // 3. A server that accepts the connection.
+    visit.queued = Some(visit.since.elapsed().saturating_sub(visit.greeted));
     let Some((server, lease, took)) = connect_with_retries(picker, &mut visit, cfg, meter).await else {
         return;
     };
@@ -191,7 +157,10 @@ async fn connect_with_retries(
     for attempt in 0..=cfg.retries {
         (visit.end, visit.retries) = ("KQ", attempt);
         let started = Instant::now();
-        let picked = picker.pick_wait(visit.client.ip(), &avoid, cfg.queue_timeout).await;
+        let mut ahead = 0;
+        let pick = picker.pick_wait(visit.client.ip(), &avoid, cfg.queue_timeout);
+        let picked = in_line(pick, || picker.pool().queued_for_any(), &mut ahead).await;
+        visit.ahead = ahead;
         visit.queued = Some(visit.queued.unwrap_or_default() + started.elapsed());
         let lease = match picked {
             Ok(lease) => lease,

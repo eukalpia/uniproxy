@@ -83,8 +83,13 @@ impl IdlePool {
         None
     }
 
-    /// Returns a connection that finished a response cleanly and may be reused.
+    /// Returns a connection that finished a response cleanly and may be reused. A connection that
+    /// has carried the server's `max-reuse` requests is closed instead.
     pub fn put(&self, server: &Server, conn: Upstream, now: Instant, keep: Keep) {
+        let ended = conn.count_ended_request();
+        if server.max_reuse().is_some_and(|max| ended > max) {
+            return;
+        }
         let most = keep.most.unwrap_or(self.max_idle_per_server);
         if most == 0 {
             return; // dropped: the connection closes
@@ -172,6 +177,28 @@ mod tests {
             assert!(idle.take(server, now, false, None).is_none());
             assert!(idle.take(server, now, false, announced(a)).is_some());
             assert!(idle.take(server, now, false, announced(a)).is_none(), "it was the only one");
+        });
+    }
+
+    /// max-reuse: a connection carries the first request and that many more, then it is closed.
+    #[test]
+    fn max_reuse_closes_a_connection_after_that_many_requests() {
+        rt::block_on(async {
+            let listener = rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let spec = ServerSpec {
+                max_reuse: Some(1),
+                ..ServerSpec::new(Addrs { name: "app:80".into(), list: vec![addr] })
+            };
+            let pool = Pool::with_limits(vec![spec], Algo::RoundRobin);
+            let server = &pool.servers()[0];
+            let idle = IdlePool::new(8);
+            let (now, keep) = (rt::now(), Keep { most: None, age: Duration::from_secs(30) });
+            let conn = connect(server, Duration::from_secs(1)).await.unwrap();
+            idle.put(server, conn, now, keep);
+            let conn = idle.take(server, now, false, None).expect("one reuse is allowed");
+            idle.put(server, conn, now, keep);
+            assert!(idle.take(server, now, false, None).is_none(), "no reuse after max-reuse");
         });
     }
 

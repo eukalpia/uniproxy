@@ -1,0 +1,26 @@
+//! Severity prefixes for feedback (`set severity-output`): HAProxy puts `[ERR]: ` or `[6]: ` in
+//! front of messages of commands and errors, but not in the output of `show`.
+
+use crate::command::{Command, Severity};
+use crate::exec::{Response, Session};
+
+/// Syslog names, as HAProxy prints them for `set severity-output string`.
+const LOG_LEVELS: [&str; 8] = ["EMERG", "ALERT", "CRIT", "ERR", "WARNING", "NOTICE", "INFO", "DEBUG"];
+
+/// Commands whose text is data for a tool to read, not feedback.
+fn is_output(cmd: &Command) -> bool {
+    cmd.keyword().is_some_and(|k| k.starts_with("show ") || k.starts_with("get ") || k == "help")
+}
+
+/// Adds the prefix that the session asks for to the text of a reply.
+pub(super) fn prefix(cmd: &Command, session: &Session, reply: &mut Response) {
+    if session.severity == Severity::None || reply.text.is_empty() || is_output(cmd) {
+        return;
+    }
+    let level = if reply.error { 3 } else { 6 };
+    let tag = match session.severity {
+        Severity::String => LOG_LEVELS[level].to_string(),
+        _ => level.to_string(),
+    };
+    reply.text = format!("[{tag}]: {}", reply.text);
+}

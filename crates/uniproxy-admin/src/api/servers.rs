@@ -3,7 +3,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use uniproxy_api::{AdminState as ApiAdmin, HealthState, ServerControl, ServerState, Weight};
+use uniproxy_api::{AdminState as ApiAdmin, HealthState, ServerConn, ServerConns, ServerControl, ServerState, Weight};
 use uniproxy_core::cut::Why;
 use uniproxy_core::lb::{AdminState, Server};
 use uniproxy_core::overview::{Backend, CheckLayer, Overview, server_name};
@@ -34,7 +34,7 @@ pub(super) fn check_of(layer: Option<CheckLayer>, srv: &Server) -> Option<(&'sta
 pub(super) fn states(proxies: &[Overview]) -> Vec<ServerState> {
     let (mut out, mut before) = (Vec::new(), 0);
     for p in proxies {
-        before += p.max_connections.len();
+        before += p.frontends.len();
         for b in &p.backends {
             let servers = b.pool.servers().iter().enumerate();
             out.extend(servers.map(|(k, srv)| state(b, before + b.id.index() + 1, k, srv)));
@@ -42,6 +42,31 @@ pub(super) fn states(proxies: &[Overview]) -> Vec<ServerState> {
         before += p.stats.backends();
     }
     out
+}
+
+/// Connections in use per server, numbered as `show servers state` numbers them. The caller sets
+/// the thread count.
+pub(super) fn conns(proxies: &[Overview]) -> ServerConns {
+    let (mut rows, mut before) = (Vec::new(), 0);
+    for p in proxies {
+        before += p.frontends.len();
+        for b in &p.backends {
+            for (k, srv) in b.pool.servers().iter().enumerate() {
+                let (addr, port) = if srv.is_placed() { (srv.addr().ip().to_string(), srv.addr().port()) } else { ("-".into(), 0) };
+                rows.push(ServerConn {
+                    be_id: (before + b.id.index() + 1) as u32,
+                    be_name: b.name.clone(),
+                    srv_id: (k + 1) as u32,
+                    srv_name: server_name(srv, k),
+                    addr,
+                    port,
+                    used: srv.active(),
+                });
+            }
+        }
+        before += p.stats.backends();
+    }
+    ServerConns { threads: 0, rows }
 }
 
 fn state(b: &Backend, id: usize, k: usize, srv: &Server) -> ServerState {

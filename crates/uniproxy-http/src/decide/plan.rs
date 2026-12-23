@@ -41,11 +41,7 @@ pub(crate) struct Plan {
     /// Hash of the request part that `balance uri`, `header:` and the like use.
     pub hash_key: Option<u64>,
     pub persistence: Persistence,
-    /// `unique-id-format`'s value for this request (`%ID` in the log).
-    pub unique_id: Option<Vec<u8>>,
-    /// Captured request headers, in configuration order (`%hr`).
-    pub captures: Vec<Option<Vec<u8>>>,
-    /// What the rules keep: tracked stick-table entries and variables.
+    /// What is kept of the request: its id, captures, tracked stick-table entries, variables.
     pub txn: Option<Rc<Txn>>,
     /// The route's `stick:` state for this request, when the route has stick rules.
     pub sticking: Option<Box<Sticking>>,
@@ -171,14 +167,12 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         wants_trailers: header(received.headers, b"te").is_some_and(names_trailers),
         hash_key: proxy.hash_by.as_ref().and_then(|h| h.key(req.target, req.headers)),
         persistence,
-        captures: crate::site_opts::header_captures(received.headers, &d.w.svc.site_ext[d.site.index()].captures.request),
         txn: d.parts.txn.clone(),
         sticking,
         cache_ticket,
         cache_inval,
         compress: proxy.compress.is_some().then(|| Box::new(CompressReq::of(&req, d.conn.h2))),
         snapshot: rules_on_response(d, route).then(|| Box::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
-        unique_id: d.parts.unique.clone(),
         times: Times::of(proxy, edits),
     })
 }
@@ -215,7 +209,7 @@ fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, host: &[u
     let rules = &svc.router.route_config(uniproxy_route::RouteId::from_index(route)).headers;
     let ext = &svc.site_ext[d.site.index()];
     let mut extra = crate::site_opts::server_headers(&ext.options, d.conn, host);
-    if let (Some(u), Some(id)) = (&ext.unique_id, &d.parts.unique)
+    if let (Some(u), Some(id)) = (&ext.unique_id, d.parts.txn.as_ref().and_then(|t| t.id()))
         && let Some(h) = &u.header
     {
         extra.push((h.clone(), String::from_utf8_lossy(id).into_owned()));

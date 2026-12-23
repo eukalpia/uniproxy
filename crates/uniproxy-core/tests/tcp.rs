@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
+use uniproxy_core::gate::{Gate, Global};
 use uniproxy_core::lb::{Addrs, Algo, Pool, ServerSpec};
 use uniproxy_core::proxy_protocol::{self, ProxyHeader, ProxyInfo};
 use uniproxy_core::meter::Meter;
@@ -19,7 +20,7 @@ fn cfg() -> TcpProxyConfig {
         idle_timeout: Duration::from_secs(5),
         retries: 3,
         accept_proxy: false,
-        max_connections: 10_000,
+        gate: Gate::new("t", 10_000, Global::new(10_000)),
         proxy_header_timeout: Duration::from_millis(200),
         rules: None,
         server_opts: Default::default(),
@@ -337,8 +338,8 @@ fn slow_proxy_header_times_out() {
 #[test]
 fn max_connections_holds_the_excess_client_until_one_ends() {
     rt::block_on(async {
-        let mut c = cfg();
-        c.max_connections = 2;
+        let c = cfg();
+        c.gate.set_max_connections(2);
         let p = start_proxy(vec![echo_backend()], Algo::RoundRobin, c);
         let (waited, echoed) = client(move || {
             let mut a = StdStream::connect(p).unwrap();
@@ -361,6 +362,30 @@ fn max_connections_holds_the_excess_client_until_one_ends() {
         .await;
         assert!(waited, "the third client waits while two are connected");
         assert!(echoed, "and is served when one leaves");
+    });
+}
+
+#[test]
+fn a_disabled_frontend_keeps_its_clients_and_takes_no_new_ones_until_enabled() {
+    rt::block_on(async {
+        let c = cfg();
+        let gate = c.gate.clone();
+        let p = start_proxy(vec![echo_backend()], Algo::RoundRobin, c);
+        let (refused, served) = client(move || {
+            gate.set_enabled(false);
+            let mut c = StdStream::connect(p).unwrap();
+            c.write_all(b"x").unwrap();
+            c.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+            let mut one = [0u8; 1];
+            let refused = c.read_exact(&mut one).is_err();
+            gate.set_enabled(true);
+            c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let served = c.read_exact(&mut one).is_ok() && one == *b"x";
+            (refused, served)
+        })
+        .await;
+        assert!(refused, "a disabled frontend does not accept the waiting client");
+        assert!(served, "and accepts it once it is enabled again");
     });
 }
 

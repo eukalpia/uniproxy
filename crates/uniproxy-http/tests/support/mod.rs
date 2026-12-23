@@ -197,7 +197,8 @@ pub fn admin_of(svc: &HttpService, token: Option<&str>) -> SocketAddr {
         resolvers: Vec::new(),
         token: token.map(str::to_owned),
         threads: 1,
-        max_connections: 100_000,
+        global: svc.global(),
+        listen: addr.to_string(),
         started: std::time::Instant::now(),
     };
     rt::spawn(uniproxy_admin::serve(l, admin, |tcp| async move { Some(tcp) }));

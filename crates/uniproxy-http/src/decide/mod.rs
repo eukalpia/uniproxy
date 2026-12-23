@@ -20,6 +20,7 @@ use crate::client_conn::ClientConn;
 use crate::head::split_target;
 use crate::reply::{self, Halt, OwnReply, ReqParts, Resume, Wait};
 use crate::service::Worker;
+use crate::timeline::Arrival;
 use crate::txn::Txn;
 
 pub(crate) use plan::{Persistence, Plan, Times, unix_now, unix_now32};
@@ -38,8 +39,8 @@ pub(crate) struct Follows {
 
 /// What has been settled about a request across rounds of [`decide`]. Nothing counted in the
 /// first round may be counted twice.
-#[derive(Default)]
 pub(crate) struct Memo {
+    came: Arrival,
     /// Userlists already checked for this request: (name, user).
     auth: Vec<(String, Option<String>)>,
     /// What the rules keep. Tracking an already tracked counter does nothing.
@@ -54,11 +55,13 @@ pub(crate) struct Memo {
     pub(crate) site: Option<SiteId>,
     /// Where the rules stopped to wait, to go on from there.
     resume: Option<Box<Resume>>,
-    /// The request's id (`unique_id`): one, however many rounds there are.
-    unique: Option<Vec<u8>>,
 }
 
 impl Memo {
+    pub(crate) fn new(came: Arrival) -> Memo {
+        Memo { came, auth: Vec::new(), txn: None, follows: None, body: None, client: None, site: None, resume: None }
+    }
+
     /// More rounds than any sane rule set needs; past it every check fails.
     const MAX_ROUNDS: usize = 16;
 
@@ -154,19 +157,19 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
     memo.site = Some(site);
     let ext = &w.svc.site_ext[site.index()];
     if w.svc.keeps_state && memo.txn.is_none() {
-        memo.txn = Some(Rc::new(Txn::new(&w.svc, &conn.vars)));
+        let txn = Txn::new(&w.svc, &conn.vars);
+        txn.capture(false, &ext.captures[0], req.headers);
+        memo.txn = Some(Rc::new(txn));
     }
-    let mut parts = ReqParts {
+    let parts = ReqParts {
         conn,
+        came: memo.came,
         req: *req,
-        thread: w.thread_index,
-        unique: None,
+        counters: w.counters(conn.tls.is_some(), None),
         txn: memo.txn.clone(),
-        caps: crate::site_opts::capture_all(req.headers, &ext.captures.request),
     };
-    if let Some(u) = &ext.unique_id {
-        let id = memo.unique.get_or_insert_with(|| crate::site_opts::render_unique_id(u, &parts.ctx()));
-        parts.unique = Some(id.clone());
+    if let (Some(u), Some(txn)) = (&ext.unique_id, &parts.txn) {
+        txn.identify(|| crate::site_opts::render_unique_id(u, &parts.ctx()));
     }
     let close = close || ext.options.connection == uniproxy_config::model::ConnMode::Close;
     let d = Deciding { w, conn, target, body, site, close, parts };

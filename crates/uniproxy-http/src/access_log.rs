@@ -1,8 +1,10 @@
 //! What is written down about a finished request: statistics and the access log.
 
+use std::borrow::Cow;
 use std::net::SocketAddr;
-use std::time::Instant;
 
+use uniproxy_acl::ctx::Timers;
+use uniproxy_core::lb::{Pool, Server};
 use uniproxy_log::{Level, LogHandle, is_anomaly};
 use uniproxy_route::SiteId;
 use uniproxy_rt as rt;
@@ -11,8 +13,8 @@ use uniproxy_rules::LogLevel;
 use crate::client_conn::ClientConn;
 use crate::ctx::ConnInfo;
 use crate::exchange::Exchange;
-use crate::serve::live_connections;
-use crate::service::Worker;
+use crate::service::{RouteRt, Worker};
+use crate::timeline::Arrival;
 use crate::txn::Txn;
 
 /// The request line for the access log; copied only when logging is on.
@@ -22,7 +24,15 @@ pub(crate) struct LogLine {
     pub version: String,
 }
 
+/// What the log has in place of a request that could not be read.
+const BADREQ: &str = "<BADREQ>";
+
 impl LogLine {
+    /// Of a request whose head never came to its end.
+    pub(crate) fn unread() -> LogLine {
+        LogLine { method: BADREQ.into(), target: "-".into(), version: String::new() }
+    }
+
     /// From the raw head of an HTTP/1 request (which may be malformed).
     pub(crate) fn of_head(data: &[u8]) -> LogLine {
         let line = data.split(|&b| b == b'\r').next().unwrap_or(b"");
@@ -49,10 +59,10 @@ pub(crate) fn finished(
     line: Option<&LogLine>,
     ex: &Exchange,
     txn: Option<&Txn>,
-    started: Instant,
+    came: &Arrival,
 ) {
     let Reached { site, route } = reached;
-    record_stats(w, conn, route, ex, started);
+    record_stats(w, conn, route, ex, came);
     if let Some(t) = txn {
         t.stick.answered(ex.status);
         t.stick.count_bytes(ex.bytes_in, ex.bytes_out);
@@ -60,7 +70,7 @@ pub(crate) fn finished(
     if let (Some(log), Some(line)) = (&w.log, line)
         && let Some(level) = level(w, site, ex, txn)
     {
-        write_log(w, log, level, conn, route, line, ex, txn, started);
+        write_log(w, log, level, conn, route, line, ex, txn, came);
     }
     if let Some(t) = txn {
         t.stick.release();
@@ -77,7 +87,7 @@ fn level(w: &Worker, site: Option<SiteId>, ex: &Exchange, txn: Option<&Txn>) -> 
     LogLevel::of_line(txn.and_then(Txn::log_level), anomaly, w.svc.separate_errors)
 }
 
-fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchange, started: Instant) {
+fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchange, came: &Arrival) {
     let now_ms = w.svc.stats.now_ms();
     let fe = w.stats.frontend(w.frontend(conn));
     fe.request(now_ms);
@@ -86,11 +96,11 @@ fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchan
     fe.bytes_out(ex.bytes_out);
     match ex.status {
         429 => fe.denied(),
-        400..=499 if ex.term == "PR" => fe.error(),
+        400..=499 if matches!(ex.term, "PR" | "cR" | "CR") => fe.error(),
         _ => {}
     }
     let Some(r) = route else { return };
-    let total = rt::now().saturating_duration_since(started);
+    let total = came.active(rt::now());
     let apply = |c: uniproxy_stats::BackendCounters<'_>| {
         c.request(now_ms);
         c.bytes_in(ex.bytes_in);
@@ -106,16 +116,16 @@ fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchan
             "SH" | "SD" | "sH" | "sD" => c.response_error(),
             _ => {}
         }
-        if let Some(d) = ex.connect {
+        if let Some(d) = ex.stages.connect_time().filter(|_| ex.fresh) {
             c.connect_time(d);
         }
-        if let Some(d) = ex.ttfb {
+        if let Some(d) = ex.stages.response_time() {
             c.response_time(d);
         }
         c.total_time(total);
     };
     apply(w.stats.backend(w.svc.ids.backends[r]));
-    if let Some(i) = ex.server_index {
+    if let Some(i) = ex.tried {
         apply(w.stats.server(w.svc.ids.servers[r][i]));
     }
 }
@@ -130,25 +140,28 @@ fn write_log(
     line: &LogLine,
     ex: &Exchange,
     txn: Option<&Txn>,
-    started: Instant,
+    came: &Arrival,
 ) {
     let (peer, tls) = (conn.peer, conn.tls.is_some());
     let backend = route.map_or("-", |r| w.svc.route_names[r].as_str());
     let (method, target, version) = (line.method.as_str(), line.target.as_str(), line.version.as_str());
     if let Some(fmt) = &w.svc.log_fmt {
-        let total = rt::now().saturating_duration_since(started);
+        let pool = route.and_then(|r| match &w.svc.routes[r] {
+            RouteRt::Proxy(p) => Some(&*p.pool),
+            RouteRt::Redirect { .. } => None,
+        });
         let info = AccessInfo {
             w,
             backend,
-            server: ex.server.map(|s| s.to_string()),
+            pool,
             method,
             target,
             version,
             ex,
             txn,
             conn: conn.info(),
-            accept: std::time::SystemTime::now() - total,
-            total_ms: total.as_millis() as i64,
+            number: came.number,
+            timers: came.timers(&ex.stages, rt::now()),
         };
         LOG_SCRATCH.with(|cell| {
             let (out, scratch) = &mut *cell.borrow_mut();
@@ -167,7 +180,7 @@ fn write_log(
         request: Some(uniproxy_log::Request { method, path: target, status: ex.status }),
         bytes_in: ex.bytes_in,
         bytes_out: ex.bytes_out,
-        duration: rt::now().saturating_duration_since(started),
+        duration: came.active(rt::now()),
         termination: ex.term,
     };
     match w.svc.log_format {
@@ -188,71 +201,38 @@ thread_local! {
 struct AccessInfo<'a> {
     w: &'a Worker,
     backend: &'a str,
-    server: Option<String>,
+    pool: Option<&'a Pool>,
     method: &'a str,
     target: &'a str,
     version: &'a str,
     ex: &'a Exchange,
     txn: Option<&'a Txn>,
     conn: ConnInfo<'a>,
-    accept: std::time::SystemTime,
-    total_ms: i64,
+    number: u64,
+    timers: Timers,
 }
 
-/// `%Td`: the total time less the parts before the data (Tq, Tw, Tc and Tr), `None` when one
-/// of them is unknown.
-fn data_time(total: i64, tq: Option<i64>, queue: Option<i64>, connect: Option<i64>, response: Option<i64>) -> Option<i64> {
-    Some(total - (tq? + queue? + connect? + response?))
+impl AccessInfo<'_> {
+    /// The last server that was tried.
+    fn server(&self) -> Option<&Server> {
+        self.pool?.servers().get(self.ex.tried?).map(|s| &**s)
+    }
+
+    /// 1 if the request was on a server: it has left it by now, but the line counts it.
+    fn reached(&self) -> u64 {
+        u64::from(self.ex.server_index.is_some())
+    }
 }
 
 impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
-    fn accept_date(&self) -> Option<uniproxy_rules::logfmt::LogTime> {
-        let d = self.accept.duration_since(std::time::UNIX_EPOCH).ok()?;
-        Some(uniproxy_rules::logfmt::LogTime { secs: d.as_secs() as i64, millis: d.subsec_millis() })
-    }
-    fn request_date(&self) -> Option<uniproxy_rules::logfmt::LogTime> {
-        self.accept_date()
-    }
     fn local_utc_offset(&self) -> i32 {
         uniproxy_io::utc_offset_secs(self.accept_date().map_or(0, |d| d.secs))
     }
-    fn t_handshake(&self) -> Option<i64> {
-        Some(0)
+    fn timers(&self) -> Option<Timers> {
+        Some(self.timers)
     }
-    fn t_idle(&self) -> Option<i64> {
-        Some(0)
-    }
-    fn t_request(&self) -> Option<i64> {
-        Some(0)
-    }
-    fn t_queue(&self) -> Option<i64> {
-        self.ex.server.map(|_| 0)
-    }
-    fn t_connect(&self) -> Option<i64> {
-        match (self.ex.server, self.ex.connect) {
-            (Some(_), Some(c)) => Some(c.as_millis() as i64),
-            (Some(_), None) => Some(0), // reused connection
-            (None, _) => None,
-        }
-    }
-    fn t_response(&self) -> Option<i64> {
-        self.ex.ttfb.map(|d| d.as_millis() as i64)
-    }
-    fn t_active(&self) -> Option<i64> {
-        Some(self.total_ms)
-    }
-    fn t_total(&self) -> Option<i64> {
-        Some(self.total_ms)
-    }
-    fn t_user(&self) -> Option<i64> {
-        Some(self.total_ms)
-    }
-    // Th, Ti and TR are not measured: they are all zero, so Tq is zero too.
-    fn t_tq(&self) -> Option<i64> {
-        Some(0)
-    }
-    fn t_data(&self) -> Option<i64> {
-        data_time(self.total_ms, self.t_tq(), self.t_queue(), self.t_connect(), self.t_response())
+    fn bad_request(&self) -> bool {
+        self.method == BADREQ
     }
     fn log_origin(&self) -> Option<&str> {
         Some("txn_close")
@@ -285,17 +265,17 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
         Some(self.backend.as_bytes())
     }
     fn server_name(&self) -> Option<&[u8]> {
-        self.server.as_deref().map(str::as_bytes)
+        Some(self.server()?.name().as_bytes())
     }
     fn term_state(&self) -> Option<[u8; 2]> {
         let t = self.ex.term.as_bytes();
         (t.len() == 2).then(|| [t[0], t[1]])
     }
     fn actconn(&self) -> Option<u64> {
-        Some((live_connections() + uniproxy_core::tcp::live_connections()) as u64)
+        Some(self.w.svc.global().open() as u64)
     }
     fn feconn(&self) -> Option<u64> {
-        Some(live_connections() as u64)
+        Some(self.w.svc.gate(self.conn.tls.is_some()).open() as u64)
     }
     fn retries(&self) -> Option<u32> {
         Some(self.ex.retries)
@@ -315,23 +295,42 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
     fn server_addr(&self) -> Option<SocketAddr> {
         self.ex.server
     }
+    fn backend_addr(&self) -> Option<SocketAddr> {
+        self.ex.back.as_ref()?.conn.local_addr
+    }
+    fn request_counter(&self) -> Option<u64> {
+        Some(self.number)
+    }
+    fn beconn(&self) -> Option<u64> {
+        let active = |p: &Pool| p.servers().iter().map(|s| u64::from(s.active())).sum::<u64>();
+        Some(self.pool.map_or(0, active) + self.reached())
+    }
+    fn srv_conn(&self) -> Option<u64> {
+        Some(self.server().map_or(0, |s| u64::from(s.active())) + self.reached())
+    }
+    fn srv_queue(&self) -> Option<u64> {
+        Some(self.ex.ahead.server as u64)
+    }
+    fn backend_queue(&self) -> Option<u64> {
+        Some(self.ex.ahead.pool as u64)
+    }
     fn method(&self) -> Option<&[u8]> {
         Some(self.method.as_bytes())
     }
     fn unique_id(&self) -> Option<&[u8]> {
-        self.ex.unique_id.as_deref()
+        self.txn?.id()
     }
     fn request_captures(&self) -> usize {
-        self.ex.req_captures.len()
+        self.txn.map_or(0, |t| t.captures(false))
     }
-    fn request_capture(&self, i: usize) -> Option<&[u8]> {
-        self.ex.req_captures.get(i)?.as_deref()
+    fn request_capture(&self, i: usize) -> Option<Cow<'_, [u8]>> {
+        self.txn?.captured(false, i)
     }
     fn response_captures(&self) -> usize {
-        self.ex.resp_captures.len()
+        self.txn.map_or(0, |t| t.captures(true))
     }
-    fn response_capture(&self, i: usize) -> Option<&[u8]> {
-        self.ex.resp_captures.get(i)?.as_deref()
+    fn response_capture(&self, i: usize) -> Option<Cow<'_, [u8]>> {
+        self.txn?.captured(true, i)
     }
     fn uri(&self) -> Option<&[u8]> {
         Some(self.target.as_bytes())
@@ -378,14 +377,29 @@ impl uniproxy_acl::ctx::Ctx for LogCtx<'_> {
     fn front_conn(&self) -> Option<uniproxy_acl::ctx::FrontConn> {
         Some(self.0.conn.front(self.0.version.starts_with("HTTP/2")))
     }
+    fn backend_conn(&self) -> Option<uniproxy_acl::ctx::BackConn> {
+        self.0.ex.back.as_ref().map(|b| b.conn)
+    }
+    fn backend_alpn(&self) -> Option<&[u8]> {
+        self.0.ex.back.as_ref()?.alpn.as_deref()
+    }
+    fn timers(&self) -> Option<Timers> {
+        Some(self.0.timers)
+    }
+    fn request_number(&self) -> Option<u64> {
+        Some(self.0.number)
+    }
+    fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
+        self.0.w.counters(self.0.conn.tls.is_some(), self.0.pool).get(name, arg)
+    }
     fn unique_id(&self) -> Option<&[u8]> {
-        self.0.ex.unique_id.as_deref()
+        self.0.txn?.id()
     }
-    fn capture_req(&self, i: usize) -> Option<&[u8]> {
-        self.0.ex.req_captures.get(i)?.as_deref()
+    fn capture_req(&self, i: usize) -> Option<Cow<'_, [u8]>> {
+        self.0.txn?.captured(false, i)
     }
-    fn capture_res(&self, i: usize) -> Option<&[u8]> {
-        self.0.ex.resp_captures.get(i)?.as_deref()
+    fn capture_res(&self, i: usize) -> Option<Cow<'_, [u8]>> {
+        self.0.txn?.captured(true, i)
     }
     fn http_version(&self) -> Option<&[u8]> {
         uniproxy_rules::logfmt::LogInfo::http_version(self.0)
@@ -404,19 +418,5 @@ impl uniproxy_acl::ctx::Ctx for LogCtx<'_> {
     }
     fn var(&self, name: &str) -> Option<uniproxy_acl::sample::Sample<'_>> {
         self.0.txn?.var(name)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::data_time;
-
-    #[test]
-    fn data_time_is_total_less_the_parts_before_it() {
-        // Tt 100, Tq 0, Tw 0, Tc 10, Tr 30: Td = 60.
-        assert_eq!(data_time(100, Some(0), Some(0), Some(10), Some(30)), Some(60));
-        // Without a response there is no data time (the line prints -1).
-        assert_eq!(data_time(100, Some(0), Some(0), Some(10), None), None);
-        assert_eq!(data_time(100, Some(0), Some(0), None, Some(30)), None);
     }
 }

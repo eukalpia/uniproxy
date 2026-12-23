@@ -1,6 +1,6 @@
 //! Connections to backend servers: plain TCP, or TLS on top of it (HAProxy `server ... ssl`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::net::SocketAddr;
 use std::rc::Rc;
@@ -37,6 +37,8 @@ pub struct Upstream {
     pub addr: SocketAddr,
     /// The PROXY header sent first on it, if the server takes one.
     pub announced: Option<Announce>,
+    /// Requests it has carried that ended cleanly (see [`Upstream::count_ended_request`]).
+    requests: Cell<u32>,
     link: Rc<Link>,
 }
 
@@ -94,7 +96,7 @@ impl Drop for Link {
 impl Upstream {
     fn new(addr: SocketAddr, announced: Option<Announce>, transport: Transport) -> Upstream {
         let link = Rc::new(Link { transport, servers: RefCell::default(), fate: Fate::default() });
-        Upstream { addr, announced, link }
+        Upstream { addr, announced, requests: Cell::new(0), link }
     }
 
     /// The TCP socket underneath.
@@ -113,6 +115,13 @@ impl Upstream {
     /// Whether it has been cut; to be asked now or when it is gone.
     pub fn fate(&self) -> &Fate {
         &self.link.fate
+    }
+
+    /// Counts one request that ended cleanly on it and returns how many have ended so far.
+    pub fn count_ended_request(&self) -> u32 {
+        let n = self.requests.get().saturating_add(1);
+        self.requests.set(n);
+        n
     }
 
     /// From now on it carries the requests of `server` and of no other.
@@ -313,6 +322,7 @@ impl TlsBuilder {
                     identity,
                     crl_pem,
                     verify_host,
+                    session_reuse: opts.session_reuse,
                 })
                 .map_err(|e| format!("backend_tls: {e}"))?;
                 self.configs.insert(key, c.clone());

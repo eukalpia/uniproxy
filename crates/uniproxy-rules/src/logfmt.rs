@@ -137,6 +137,15 @@ impl LogFmt {
         self.max_backref
     }
 
+    /// Whether it says anything of the connection to the server (`%bi`, `%[bc_src]`, ...).
+    pub fn asks_of_server(&self) -> bool {
+        self.nodes.iter().any(|n| match &n.what {
+            What::Expr(e) => e.asks_of_server(),
+            What::Alias(a) => matches!(a, Alias::BackendIp | Alias::BackendPort),
+            _ => false,
+        })
+    }
+
     /// A format that is only literal bytes: no `%` items and no back-references.
     pub fn literal(bytes: &[u8]) -> LogFmt {
         let nodes = if bytes.is_empty() {

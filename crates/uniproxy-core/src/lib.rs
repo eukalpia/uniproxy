@@ -7,6 +7,7 @@ pub mod agent;
 pub mod announce;
 pub mod cookie;
 pub mod cut;
+pub mod gate;
 pub mod hashing;
 pub mod health;
 pub mod lb;

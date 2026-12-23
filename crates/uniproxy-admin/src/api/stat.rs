@@ -1,6 +1,7 @@
 //! The rows of `show stat`.
 
 use uniproxy_api::{ProxyKind, StatRow};
+use uniproxy_core::gate::Gate;
 use uniproxy_core::overview::{Backend, Mode, Overview};
 use uniproxy_stats::{BackendStats, FrontendStats, ServerStats, Traffic};
 
@@ -13,9 +14,9 @@ pub(super) fn rows(proxies: &[Overview]) -> Vec<StatRow> {
     for p in proxies {
         out.mode = p.mode;
         let mut snap = p.snapshot();
-        for (f, max) in snap.frontends.iter().zip(&p.max_connections) {
+        for (f, gate) in snap.frontends.iter().zip(&p.frontends) {
             out.iid += 1;
-            out.frontend(f, *max);
+            out.frontend(f, gate);
         }
         let mut with_servers = p.backends.iter().peekable();
         for (i, b) in snap.backends.iter().enumerate() {
@@ -55,16 +56,16 @@ impl Out {
         r
     }
 
-    fn frontend(&mut self, f: &FrontendStats, max: u32) {
+    fn frontend(&mut self, f: &FrontendStats, gate: &Gate) {
         let mut r = self.row(ProxyKind::Frontend, &f.name, "FRONTEND", 0);
         r.set("scur", f.connections_current.to_string());
         r.set("stot", f.connections_total.to_string());
-        r.set("slim", max.to_string());
+        r.set("slim", gate.max_connections().to_string());
         r.set("bin", f.bytes_in.to_string());
         r.set("bout", f.bytes_out.to_string());
         r.set("dreq", f.denied.to_string());
         r.set("ereq", f.errors.to_string());
-        r.set("status", "OPEN");
+        r.set("status", if gate.enabled() { "OPEN" } else { "STOP" });
         r.set("rate", f.connections_rate.to_string());
         if self.mode == Mode::Http {
             r.set("req_rate", f.requests_rate.to_string());

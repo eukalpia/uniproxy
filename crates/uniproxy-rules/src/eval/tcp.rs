@@ -183,8 +183,7 @@ impl RuleSet {
                 edits.push_stick(op);
                 TcpFlow::Next
             }
-            Action::CaptureSlot { .. } => TcpFlow::Next,
-            Action::Capture { expr, len } => {
+            Action::Capture { expr, id, len } => {
                 let (value, changing) = {
                     let view = EditedCtx::new(ctx, &*edits).with_may_change(may_change);
                     let (s, changing) = expr.eval_with_change(&view, scratch);
@@ -198,9 +197,9 @@ impl RuleSet {
                 if changing {
                     return TcpFlow::Wait;
                 }
-                if let Some(mut value) = value {
-                    value.truncate(*len);
-                    edits.push_capture(value);
+                if let (Some(id), Some(mut value)) = (*id, value) {
+                    value.truncate(len.unwrap_or(usize::MAX));
+                    edits.capture(false, id, value);
                 }
                 TcpFlow::Next
             }

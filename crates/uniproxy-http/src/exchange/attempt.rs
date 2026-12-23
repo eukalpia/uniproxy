@@ -1,8 +1,6 @@
 //! Requests that are in our hands whole: asking servers until one answers (HAProxy `retries`,
 //! `retry-on`).
 
-use std::time::Instant;
-
 use uniproxy_buf::Buf;
 use uniproxy_h1::{Header, Status, parse_response};
 use uniproxy_rt as rt;
@@ -82,13 +80,12 @@ async fn ask<O: Outlet>(
     let mut refusals = 0;
     loop {
         let conn = choice.connection(&mut tries, kept, ex).await?;
-        let asked = Instant::now();
         let miss = match attempt(out, request, &conn, plan, w).await {
             Ok(got) => {
                 let bytes = &got.buf.as_ref().expect("buffer").as_slice()[..got.len];
                 let again = answers && tries.left() && (retry_on.statuses.contains(&status_of(bytes)) || (retry_on.junk_response && !parses(bytes, w)));
                 if !again {
-                    ex.ttfb = Some(asked.elapsed());
+                    ex.stages.answered = Some(rt::now());
                     return Ok((conn, got));
                 }
                 tries.failed(conn.lease.index(), choice.is_pinned(&conn.lease));

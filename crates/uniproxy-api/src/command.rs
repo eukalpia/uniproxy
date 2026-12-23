@@ -217,6 +217,15 @@ pub enum RateLimit {
     SslSessionsGlobal,
 }
 
+/// `set severity-output`: how the feedback of a command is prefixed (`[ERR]: ` or `[3]: `).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Severity {
+    #[default]
+    None,
+    Number,
+    String,
+}
+
 /// Prompt / interactive mode selector of `prompt`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptMode {
@@ -246,9 +255,21 @@ pub enum Command {
     /// `operator` or `user`: lowers the session level.
     SetLevel(Level),
     ShowCliLevel,
+    /// `show cli sockets`.
+    ShowCliSockets,
+    /// `show libs`: the packages the program is built from.
+    ShowLibs,
+    /// `set timeout cli <seconds>`: the session's own idle limit.
+    SetTimeoutCli(u32),
+    /// `set severity-output none|number|string`.
+    SetSeverity(Severity),
     ShowInfo(InfoOpts),
     ShowStat(StatOpts),
     ShowServersState {
+        backend: Option<String>,
+    },
+    /// `show servers conn [<backend>]`.
+    ShowServersConn {
         backend: Option<String>,
     },
     ShowBackend,
@@ -346,9 +367,14 @@ impl Command {
             Command::SetLevel(Level::Operator) => "operator",
             Command::SetLevel(_) => "user",
             Command::ShowCliLevel => "show cli level",
+            Command::ShowCliSockets => "show cli sockets",
+            Command::ShowLibs => "show libs",
+            Command::SetTimeoutCli(_) => "set timeout cli",
+            Command::SetSeverity(_) => "set severity-output",
             Command::ShowInfo(_) => "show info",
             Command::ShowStat(_) => "show stat",
             Command::ShowServersState { .. } => "show servers state",
+            Command::ShowServersConn { .. } => "show servers conn",
             Command::ShowBackend => "show backend",
             Command::ShowSess { .. } => "show sess",
             Command::ShowActivity { .. } => "show activity",

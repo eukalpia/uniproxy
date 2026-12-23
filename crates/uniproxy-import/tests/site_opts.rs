@@ -98,10 +98,19 @@ fn capture_length_out_of_range_is_error() {
 }
 
 #[test]
-fn capture_in_backend_and_declare_capture_are_refused() {
+fn a_capture_belongs_to_the_frontend() {
     let d = fail(&site_with("", "    capture request header x len 8\n"));
     assert!(has_error(&d, 8, "backend"), "{d:#?}");
-    let d = fail(&site_with("    declare capture request len 8\n", ""));
+}
+
+#[test]
+fn declared_slots_are_numbered_with_the_captured_headers() {
+    let front = "    declare capture request len 8\n    capture request header x-id len 9\n    http-request capture path id 0\n";
+    let (cfg, _) = ok(&site_with(front, ""));
+    let slots = &site(&cfg, "a.example.com").captures.request;
+    let slots: Vec<_> = slots.iter().map(|s| (s.header.as_deref(), s.len)).collect();
+    assert_eq!(slots, [(None, 8), (Some("x-id"), 9)]);
+    let d = fail(&site_with("    declare capture request 8\n", ""));
     assert!(has_error(&d, 5, "declare"), "{d:#?}");
 }
 

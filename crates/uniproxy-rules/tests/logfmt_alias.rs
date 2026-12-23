@@ -7,7 +7,7 @@ use crate::common;
 use common::log::Info;
 use uniproxy_acl::cond::AclSet;
 use uniproxy_acl::conv::Scratch;
-use uniproxy_acl::ctx::TestCtx;
+use uniproxy_acl::ctx::{TestCtx, Timers};
 use uniproxy_rules::LogFmt;
 use uniproxy_rules::logfmt::LogTime;
 
@@ -87,8 +87,7 @@ fn log_origin_and_hostname() {
 #[test]
 fn data_and_queue_timers_print_minus_one_when_unknown() {
     let info = Info {
-        t_data: Some(60),
-        t_tq: Some(0),
+        timers: Timers { handshake: Some(0), idle: Some(0), header: Some(0), data: Some(60), ..Timers::default() },
         ..Info::empty()
     };
     assert_eq!(log("%Td %Tq", &info), "60 0");

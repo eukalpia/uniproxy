@@ -1,9 +1,10 @@
 //! The life of the process: its pid file, signals, privileges, and a worker that outlives its
 //! master.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use uniproxy_core::gate::Global;
 use uniproxy_rt as rt;
 use uniproxy_rt::note;
 
@@ -12,6 +13,8 @@ static PIDFILE: OnceLock<std::path::PathBuf> = OnceLock::new();
 
 /// Grace period of graceful shutdown (`run.hard_stop_after`), set once the configuration is read.
 pub(crate) static HARD_STOP: OnceLock<Duration> = OnceLock::new();
+/// The connections of the clients: the process ends when there are none left.
+pub(crate) static CONNECTIONS: OnceLock<Arc<Global>> = OnceLock::new();
 
 /// Writes this process's pid to `path` (overwriting it) and remembers the file for removal.
 pub(crate) fn write_pidfile(path: &std::path::Path) -> Result<(), String> {
@@ -113,8 +116,7 @@ pub(crate) fn install_signal_handling() {
             let grace = HARD_STOP.get().copied().unwrap_or(uniproxy_config::model::DEFAULT_HARD_STOP_AFTER);
             let t = std::time::Instant::now();
             loop {
-                let live =
-                    uniproxy_http::live_connections() + uniproxy_core::tcp::live_connections();
+                let live = CONNECTIONS.get().map_or(0, |c| c.open());
                 if live == 0 && rt::accept_loops() == 0 {
                     note!("all connections finished; exiting");
                     end(0);

@@ -12,6 +12,8 @@ use std::path::Path;
 
 pub use diag::{Diagnostic, Severity};
 
+mod acme;
+mod certstore;
 mod cond;
 mod diag;
 mod emit;
@@ -208,6 +210,18 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
     let pages = error_pages::error_pages(sections, cx);
     let resolvers = resolvers::build(sections, cx.diags);
 
+    for s in sections.iter().filter(|s| s.kind == Kind::Healthcheck) {
+        cx.diags.error(
+            s.line,
+            format!(
+                "healthcheck \"{}\" пока не переносится: проверка по имени не подключается к серверу, его check задаётся в самом сервере",
+                s.name.as_deref().unwrap_or("")
+            ),
+        );
+    }
+    let stores = certstore::build(sections, cx);
+    let acme = acme::build(sections, cx.diags);
+
     let mut proxies: Vec<Proxy> = Vec::new();
     for (i, s) in sections.iter().enumerate() {
         if !matches!(s.kind, Kind::Frontend | Kind::Backend | Kind::Listen) {
@@ -226,7 +240,10 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
         proxies.push(p);
     }
 
-    Some(routes::build(&proxies, &caches, userlists, pages, &globals, &resolvers, cx))
+    certstore::apply(&mut proxies, &stores, &globals, cx);
+    let mut built = routes::build(&proxies, &caches, userlists, pages, &globals, &resolvers, cx);
+    built.acme = acme.unwrap_or_default();
+    Some(built)
 }
 
 /// Директивы, которые секция наследует из `defaults`: явного `from NAME` или последней
@@ -335,8 +352,12 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
                 format!("директива \"{kw}\" не переносится: на поведение маршрутов не влияет"),
             );
         }
+        "crt-base" => certstore::global_crt_base(d, cx, globals),
+        "key-base" => cx.diags.error(
+            d.line,
+            "key-base не переносится: ключ берётся из FILE.key рядом с сертификатом, каталог ключей UniProxy не задаёт",
+        ),
         "default-path"
-        | "crt-base"
         | "ca-base"
         | "setenv"
         | "unsetenv"

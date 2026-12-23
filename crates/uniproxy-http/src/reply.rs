@@ -10,9 +10,11 @@ use std::time::Duration;
 use uniproxy_h1::{Header, Request, Status, Version, parse_response};
 
 use crate::client_conn::ClientConn;
-use crate::ctx::{Counters, Identity, ReqCtx, ResCtx};
+use crate::ctx::{Counters, ReqCtx, ResCtx};
 use crate::head::{method_bytes, method_from};
 use crate::service::{RouteRt, Worker};
+use crate::site_opts::CaptureSlots;
+use crate::timeline::{Arrival, Stages};
 use crate::txn::Txn;
 
 /// Why a request does not go to a server, or not yet.
@@ -60,12 +62,9 @@ impl Halt {
 /// A request as received: what rules over a generated reply can still ask about.
 pub(crate) struct ReqParts<'a> {
     pub conn: &'a ClientConn,
+    pub came: Arrival,
     pub req: Request<'a, 'a>,
-    pub thread: usize,
-    /// The request's unique id (`unique-id-format`).
-    pub unique: Option<Vec<u8>>,
-    /// Request header capture slots.
-    pub caps: Vec<Option<Vec<u8>>>,
+    pub counters: Counters<'a>,
     pub txn: Option<Rc<Txn>>,
 }
 
@@ -74,12 +73,12 @@ impl ReqParts<'_> {
     pub(crate) fn ctx(&self) -> ReqCtx<'_> {
         ReqCtx {
             conn: self.conn.info(),
+            came: self.came,
             req: &self.req,
             auth: None,
             h2: self.conn.h2,
-            counters: Counters { thread: self.thread, pool: None },
+            counters: self.counters,
             txn: self.txn.as_deref(),
-            id: Identity { unique: self.unique.as_deref(), caps: &self.caps },
             body: None,
         }
     }
@@ -88,8 +87,7 @@ impl ReqParts<'_> {
 /// An owned copy of a request, for the rules that run once its buffer is gone.
 pub(crate) struct ReqSnapshot {
     conn: Rc<ClientConn>,
-    unique: Option<Vec<u8>>,
-    caps: Vec<Option<Vec<u8>>>,
+    came: Arrival,
     method: Vec<u8>,
     target: Vec<u8>,
     version: Version,
@@ -101,8 +99,7 @@ impl ReqSnapshot {
     pub(crate) fn of(req: &Request<'_, '_>, conn: &Rc<ClientConn>, parts: &ReqParts<'_>) -> ReqSnapshot {
         ReqSnapshot {
             conn: conn.clone(),
-            unique: parts.unique.clone(),
-            caps: parts.caps.clone(),
+            came: parts.came,
             method: method_bytes(&req.method).to_vec(),
             target: req.target.to_vec(),
             version: req.version,
@@ -117,19 +114,19 @@ impl ReqSnapshot {
         let req = Request { method: method_from(&self.method), target: &self.target, version: self.version, headers: &headers };
         f(ReqCtx {
             conn: self.conn.info(),
+            came: self.came,
             req: &req,
             auth: None,
             txn: self.txn.as_deref(),
-            id: Identity { unique: self.unique.as_deref(), caps: &self.caps },
             body: None,
             h2: self.conn.h2,
-            counters: Counters {
-                thread: w.thread_index,
-                pool: match &w.svc.routes[route] {
+            counters: w.counters(
+                self.conn.tls.is_some(),
+                match &w.svc.routes[route] {
                     RouteRt::Proxy(p) => Some(&p.pool),
                     RouteRt::Redirect { .. } => None,
                 },
-            },
+            ),
         })
     }
 }
@@ -170,8 +167,8 @@ pub(crate) fn after_response(w: &Worker, site: usize, route: Option<usize>, ctx:
     if sets().next().is_none() {
         return bytes;
     }
-    let captures = &w.svc.site_ext[site].captures.response;
-    apply_after(sets().copied(), ctx, &bytes, close, captures).unwrap_or_else(|| w.svc.errors.generated(Some(site), 500, &[], close))
+    let [_, slots] = &w.svc.site_ext[site].captures;
+    apply_after(sets().copied(), ctx, &bytes, close, slots).unwrap_or_else(|| w.svc.errors.generated(Some(site), 500, &[], close))
 }
 
 /// The after-response sets over a complete response. `None` when the result is not a final
@@ -181,7 +178,7 @@ fn apply_after<'s>(
     ctx: &ReqCtx<'_>,
     bytes: &[u8],
     close: bool,
-    captures: &[uniproxy_config::model::CaptureSpec],
+    slots: &CaptureSlots,
 ) -> Option<Vec<u8>> {
     let mut hs = [Header::default(); 128];
     let Ok(Status::Complete { value: resp, head_len }) = parse_response(bytes, &uniproxy_h1::Limits::default(), &mut hs) else {
@@ -189,9 +186,9 @@ fn apply_after<'s>(
     };
     if let Some(txn) = ctx.txn {
         txn.stick.answered(resp.status);
+        txn.capture(true, slots, resp.headers);
     }
-    let res_caps = crate::site_opts::capture_all(resp.headers, captures);
-    let rctx = ResCtx { req: *ctx, status: resp.status, headers: resp.headers, backend: None, res_caps: &res_caps };
+    let rctx = ResCtx { req: *ctx, status: resp.status, headers: resp.headers, backend: None, stages: Stages::default() };
     let mut edits = uniproxy_rules::Edits::default();
     let mut scratch = uniproxy_acl::conv::Scratch::default();
     for set in sets {

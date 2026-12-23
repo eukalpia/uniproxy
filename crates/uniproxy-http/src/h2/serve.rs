@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
 use uniproxy_h2conn::{Connection, ErrorCode, HeaderField, Settings};
@@ -20,6 +20,8 @@ pub(super) struct Serving {
     pub conn: Rc<ClientConn>,
     /// The server this connection used last (`prefer_last_server`).
     pub last_server: Cell<Option<usize>>,
+    /// When the last request came.
+    pub last_request: Cell<Option<Instant>>,
 }
 
 /// A stream while its request is being served.
@@ -52,7 +54,7 @@ impl Side for Serving {
 pub(crate) async fn serve_h2<C: AsyncStream + 'static>(client: C, first: Buf, conn: ClientConn, w: Rc<Worker>) {
     let _counted = Counted::open(&w, &conn);
     let (epoch, write_timeout) = (w.svc.epoch, w.svc.opts.write_timeout);
-    let side = Serving { w, conn: Rc::new(conn), last_server: Cell::new(None) };
+    let side = Serving { w, conn: Rc::new(conn), last_server: Cell::new(None), last_request: Cell::new(None) };
     let link = Link::new(Connection::server(Settings::default()), side, epoch);
     let ticker = rt::spawn(tick(link.clone()));
     link.run(Rc::new(client), first, write_timeout).await;

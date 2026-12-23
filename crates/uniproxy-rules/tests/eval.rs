@@ -261,9 +261,15 @@ fn set_log_level_last_one_wins() {
 #[test]
 fn capture_stores_at_most_len_bytes() {
     let ctx = request().header("X-C", "abcdef");
-    let rs = parse(Phase::Request, &["capture req.hdr(x-c) len 3"]).expect("parses");
+    // Slots 0 and 1 are declared, with room for 9 and for 2.
+    let mut lens = vec![9, 2];
+    let rules = ["capture req.hdr(x-c) len 3", "capture req.hdr(x-c) id 1", "capture req.hdr(x-none) len 7", "capture req.hdr(x-c) len 4"];
+    let rs = parse(Phase::Request, &rules).expect("parses").bind_captures(&mut lens);
+    assert_eq!(lens, [9, 2, 3, 7, 4]);
     let (_, edits) = run(&rs, &ctx);
-    assert_eq!(edits.captures(), &[b"abc".to_vec()]);
+    let of_request = |slot, value: &[u8]| (false, slot, value.to_vec());
+    assert_eq!(edits.captures(), [of_request(2, b"abc"), of_request(1, b"ab"), of_request(4, b"abcd")]);
+    assert!(parse(Phase::Request, &["capture path len 0"]).is_err());
 }
 
 // --- Header operations ------------------------------------------------------------------------

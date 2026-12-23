@@ -3,6 +3,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::rc::Rc;
+use std::time::Instant;
 
 use uniproxy_acl::ctx::TlsSession;
 use uniproxy_config::model::IpNet;
@@ -32,6 +33,9 @@ pub(crate) struct ClientConn {
     pub shown: Option<Presented>,
     /// A PROXY header came first.
     pub announced: bool,
+    /// When it was accepted, and when its handshakes were over.
+    pub accepted: Instant,
+    pub ready: Instant,
     /// The request came through trusted proxies (`trusted_proxies`).
     pub via: Option<Via>,
     /// What the rules set for the whole connection.
@@ -51,8 +55,22 @@ pub(crate) struct Via {
 
 impl ClientConn {
     /// A plain HTTP/1 connection.
-    pub(crate) fn plain(peer: SocketAddr, local: Option<SocketAddr>) -> ClientConn {
-        ClientConn { peer, local, tls: None, alpn: None, h2: false, cert: None, session: None, shown: None, announced: false, via: None, vars: SessionVars::default() }
+    pub(crate) fn plain(peer: SocketAddr, local: Option<SocketAddr>, accepted: Instant) -> ClientConn {
+        ClientConn {
+            peer,
+            local,
+            tls: None,
+            alpn: None,
+            h2: false,
+            cert: None,
+            session: None,
+            shown: None,
+            announced: false,
+            accepted,
+            ready: accepted,
+            via: None,
+            vars: SessionVars::default(),
+        }
     }
 
     pub(crate) fn info(&self) -> ConnInfo<'_> {
@@ -124,7 +142,7 @@ mod tests {
     fn through(peer: &str, trusted: &[(&str, u8)], headers: &[(&str, &str)]) -> Rc<ClientConn> {
         let nets: Vec<IpNet> = trusted.iter().map(|(a, p)| IpNet::new(a.parse().unwrap(), *p).unwrap()).collect();
         let hs: Vec<Header<'_>> = headers.iter().map(|(n, v)| Header { name: n.as_bytes(), value: v.as_bytes() }).collect();
-        Rc::new(ClientConn::plain(peer.parse().unwrap(), None)).of_request(&hs, &nets)
+        Rc::new(ClientConn::plain(peer.parse().unwrap(), None, Instant::now())).of_request(&hs, &nets)
     }
 
     const TEN: &[(&str, u8)] = &[("10.0.0.0", 8)];

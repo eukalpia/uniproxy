@@ -176,3 +176,29 @@ fn what_happens_to_the_sessions_when_a_server_goes_or_comes() {
     assert!(!b.shutdown_when_down && b.shutdown_backups_when_up);
     assert!(errors(&of("on_marked_down: shutdown-backup-sessions"))[0].contains("shutdown-sessions"));
 }
+
+#[test]
+fn max_reuse_is_per_server_and_minus_one_is_no_limit() {
+    let p = proxy_of(
+        "sites:\n  a.test:\n    to:\n      - addr: 10.0.0.1:8080\n        max_reuse: 0\n      - addr: 10.0.0.2:8080\n        max_reuse: -1\n      - 10.0.0.3:8080\n",
+    );
+    assert_eq!(p.backends[0].max_reuse, Some(0));
+    assert_eq!(p.backends[1].max_reuse, None);
+    assert_eq!(p.backends[2].max_reuse, None);
+    let e = errors("sites:\n  a.test:\n    to:\n      - addr: 10.0.0.1:8080\n        max_reuse: -2\n");
+    assert!(e.iter().any(|m| m.contains("max_reuse")), "{e:?}");
+}
+
+#[test]
+fn session_reuse_is_a_backend_tls_switch_on_by_default() {
+    let on = proxy_of("sites:\n  a.test:\n    backend_tls:\n      verify: true\n    to:\n      - https://10.0.0.1:8443\n");
+    assert!(on.backend_tls.session_reuse);
+    let off = proxy_of("sites:\n  a.test:\n    backend_tls:\n      session_reuse: false\n    to:\n      - https://10.0.0.1:8443\n");
+    assert!(!off.backend_tls.session_reuse);
+}
+
+#[test]
+fn max_reuse_with_http2_is_refused_because_it_would_do_nothing() {
+    let e = errors("sites:\n  a.test:\n    to:\n      - addr: h2c://10.0.0.1:8080\n        max_reuse: 2\n");
+    assert!(e.iter().any(|m| m.contains("max_reuse") && m.contains("HTTP/2")), "{e:?}");
+}

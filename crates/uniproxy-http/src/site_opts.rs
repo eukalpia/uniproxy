@@ -8,7 +8,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use uniproxy_config::model::{CaptureSpec, Captures, ForwardedParam, RestrictHdrNames, SiteOptions};
+use uniproxy_config::model::{CaptureSpec, ForwardedParam, RestrictHdrNames, SiteOptions};
 use uniproxy_h1::Header;
 use uniproxy_rules::LogFmt;
 use uniproxy_rules::logfmt::RuleInfo;
@@ -27,7 +27,8 @@ pub(crate) struct UniqueIdRt {
 pub(crate) struct SiteExt {
     pub options: SiteOptions,
     pub unique_id: Option<UniqueIdRt>,
-    pub captures: Captures,
+    /// Of the requests, and of the responses.
+    pub captures: [CaptureSlots; 2],
     /// A request rule or ACL of the site looks at the request body.
     pub rules_see_body: bool,
     /// The longest `wait-for-body` of its rules (zero: there is none).
@@ -84,14 +85,21 @@ pub fn capture_value(headers: &[Header<'_>], spec: &CaptureSpec) -> Option<Vec<u
     Some(h.value[..h.value.len().min(spec.len)].to_vec())
 }
 
-/// The values of the header captures among `specs` (declared slots are not logged), in order.
-pub fn header_captures(headers: &[Header<'_>], specs: &[CaptureSpec]) -> Vec<Option<Vec<u8>>> {
-    specs.iter().filter(|s| s.header.is_some()).map(|s| capture_value(headers, s)).collect()
+/// The capture slots of the requests (or responses) of a site: those of `captures`, then those
+/// that the `capture <sample> len <n>` rules have for themselves.
+#[derive(Default)]
+pub(crate) struct CaptureSlots {
+    pub specs: Vec<CaptureSpec>,
+    pub count: usize,
 }
 
-/// The captures of every configured request (or response) header, in configuration order.
-pub fn capture_all(headers: &[Header<'_>], specs: &[CaptureSpec]) -> Vec<Option<Vec<u8>>> {
-    specs.iter().map(|s| capture_value(headers, s)).collect()
+impl CaptureSlots {
+    /// The slots as they are before the rules: with the headers that `captures` names.
+    pub(crate) fn fill(&self, headers: &[Header<'_>]) -> Vec<Option<Vec<u8>>> {
+        let mut slots: Vec<_> = self.specs.iter().map(|s| capture_value(headers, s)).collect();
+        slots.resize(self.count, None);
+        slots
+    }
 }
 
 /// The id of a request: the `unique_id` format rendered against the request as it is
@@ -165,7 +173,7 @@ mod tests {
     #[test]
     fn forwarded_quotes_what_the_grammar_requires() {
         use ForwardedParam::*;
-        let conn = |peer: &str| ClientConn::plain(peer.parse().unwrap(), Some("192.0.2.1:443".parse().unwrap()));
+        let conn = |peer: &str| ClientConn::plain(peer.parse().unwrap(), Some("192.0.2.1:443".parse().unwrap()), std::time::Instant::now());
         let v4 = conn("198.51.100.7:60138");
         assert_eq!(forwarded(&[Proto, For], &v4, b"a.test"), "proto=http;for=198.51.100.7");
         assert_eq!(

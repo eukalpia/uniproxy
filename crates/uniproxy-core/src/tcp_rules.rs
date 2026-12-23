@@ -11,13 +11,17 @@ use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
 use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, AsyncStream, TcpStream};
-use uniproxy_rules::{Edits, LogLevel, Phase, Pos, RuleSet, TcpVerdict};
+use uniproxy_rules::{Edits, Phase, Pos, RuleSet, TcpVerdict};
+
+use crate::visit::Said;
 
 /// Compiled rules of one listener.
 pub struct TcpRules {
     connection: RuleSet,
     session: RuleSet,
     content: RuleSet,
+    /// How many of them are `capture`.
+    captures: usize,
 }
 
 /// The most bytes `content` rules may wait for (HAProxy: the request buffer).
@@ -72,10 +76,12 @@ impl TcpRules {
                 }
             }
         };
+        let mut slots = Vec::new();
         let rules = TcpRules {
             connection: compile(&conn, Phase::TcpRequestConnection),
             session: compile(&sess, Phase::TcpRequestSession),
-            content: compile(&cont, Phase::TcpRequestContent),
+            content: compile(&cont, Phase::TcpRequestContent).bind_captures(&mut slots),
+            captures: slots.len(),
         };
         if errors.is_empty() { Ok(Some(rules)) } else { Err(errors.join("\n")) }
     }
@@ -115,15 +121,14 @@ pub(crate) fn on_connection(r: &TcpRules, src: SocketAddr, dst: Option<SocketAdd
 }
 
 /// `session` and `content` rules. Reads the first bytes while `content` rules wait for them
-/// (up to `inspect-delay`) and appends them to `head`. `log_level`: what they say of the log
-/// line. `false`: drop the connection.
+/// (up to `inspect-delay`) and appends them to `head`. `false`: drop the connection.
 pub(crate) async fn on_session_and_content(
     r: &TcpRules,
     client: &TcpStream,
     src: SocketAddr,
     dst: Option<SocketAddr>,
     head: &mut Vec<u8>,
-    log_level: &mut Option<LogLevel>,
+    said: &mut Said,
 ) -> bool {
     let ctx = TcpCtx { src, dst, payload: None, may_change: false };
     if refused(&r.session.eval_tcp(&ctx, &mut Scratch::default(), &mut Edits::default(), true)) {
@@ -143,7 +148,11 @@ pub(crate) async fn on_session_and_content(
         match r.content.eval_tcp(&ctx, &mut scratch, &mut edits, final_call) {
             TcpVerdict::NeedMoreData if !final_call => {}
             v => {
-                *log_level = edits.log_level();
+                said.level = edits.log_level();
+                said.captures.resize(r.captures, None);
+                for (_, slot, value) in edits.captures() {
+                    said.captures[*slot] = Some(value.clone());
+                }
                 return !refused(&v);
             }
         }

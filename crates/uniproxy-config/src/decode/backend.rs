@@ -13,7 +13,7 @@ use super::track::track_of;
 use super::tls::{check_versions, decode_curves, decode_suites};
 use super::util::{bool_value, fields, get, null_error, parse_count, path_text, plain_typed, report, required, text, typed};
 
-const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas", "send_proxy", "disabled", "track", "maxqueue", "check", "on_marked_down", "on_marked_up"];
+const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas", "send_proxy", "disabled", "track", "maxqueue", "check", "on_marked_down", "on_marked_up", "max_reuse"];
 
 /// Places for the servers of an SRV name, unless `replicas` says otherwise.
 const SRV_SERVERS: u16 = 10;
@@ -30,6 +30,7 @@ const BACKEND_TLS_KEYS: &[&str] = &[
     "max_version",
     "cipher_suites",
     "curves",
+    "session_reuse",
 ];
 
 /// `backend_tls: { verify, ca, sni, verify_host, crl, cert, key, min_version, max_version,
@@ -103,6 +104,12 @@ pub(super) fn decode_backend_tls(d: &mut Diags, node: &Node) -> Option<BackendTl
     if let Some(e) = get(entries, "curves") {
         match decode_curves(d, &e.value) {
             Some(list) => t.curves = list,
+            None => ok = false,
+        }
+    }
+    if let Some(e) = get(entries, "session_reuse") {
+        match bool_value(d, &e.value) {
+            Some(v) => t.session_reuse = v,
             None => ok = false,
         }
     }
@@ -236,6 +243,10 @@ fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol) -> Opti
                 Some(e) => plain_typed(d, &e.value, "ожидалось целое число", parse_maxqueue),
                 None => Some(0),
             };
+            let max_reuse = match get(entries, "max_reuse") {
+                Some(e) => plain_typed(d, &e.value, "ожидалось -1 или целое число от 0", parse_max_reuse),
+                None => Some(None),
+            };
             let shutdown_when_down = only_action(d, entries, "on_marked_down", "shutdown-sessions");
             let shutdown_backups_when_up = only_action(d, entries, "on_marked_up", "shutdown-backup-sessions");
             let send_proxy = match get(entries, "send_proxy") {
@@ -247,6 +258,14 @@ fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol) -> Opti
                 None => Some(None),
             };
             let (addr, srv) = addr?;
+            if max_reuse?.is_some() && http2? {
+                d.err(
+                    node.pos,
+                    "max_reuse с HTTP/2 к серверу не поддерживается: общее соединение не закрывается по счётчику",
+                    Some("уберите max_reuse или server по HTTP/1.1".into()),
+                );
+                return None;
+            }
             let replicas = match (count?, srv) {
                 (n, true) => Replicas::Records(n.unwrap_or(SRV_SERVERS)),
                 (None, false) => Replicas::One,
@@ -275,6 +294,7 @@ fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol) -> Opti
                     maxqueue: maxqueue?,
                     shutdown_when_down: shutdown_when_down?,
                     shutdown_backups_when_up: shutdown_backups_when_up?,
+                    max_reuse: max_reuse?,
                 },
                 addr_text,
             ))
@@ -328,6 +348,15 @@ fn only_action(d: &mut Diags, entries: &[Entry], key: &str, action: &str) -> Opt
     }
     d.err(e.value.pos, format!("{key}: допустимо только {action}"), None);
     None
+}
+
+/// `max_reuse`: -1 is no limit, otherwise the number of requests after the first one.
+fn parse_max_reuse(s: &str) -> Result<Option<u32>, ValueError> {
+    match s.parse::<i64>() {
+        Ok(-1) => Ok(None),
+        Ok(n) if (0..=i64::from(u32::MAX)).contains(&n) => Ok(Some(n as u32)),
+        _ => Err(ValueError { message: format!("max_reuse: ожидалось -1 или целое число от 0, а не \"{s}\""), hint: None }),
+    }
 }
 
 /// `maxqueue`: 0 is no limit.

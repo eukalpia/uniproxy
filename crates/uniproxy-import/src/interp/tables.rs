@@ -22,10 +22,6 @@ pub(super) const IGNORED_PROXY: &[&str] = &[
 
 /// Директивы, которые ломают поведение, если их молча убрать: это ошибки, а не предупреждения.
 pub(super) const REFUSED_PROXY: &[(&str, &str)] = &[
-    (
-        "declare",
-        "declare capture не переносится: слот заполняется правилом capture, которого в UniProxy нет",
-    ),
     ("tcp-response", "правила tcp-response не переносятся"),
     (
         "dispatch",

@@ -302,13 +302,13 @@ pub(super) fn unique_id<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c
 /// `capture.req.hdr(idx)`: request header capture slot `idx`.
 pub(super) fn capture_req_hdr<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
     let idx = usize::try_from(int_at(args, 0)??).ok()?;
-    borrowed(ctx.capture_req(idx)?)
+    ctx.capture_req(idx).map(Sample::Str)
 }
 
 /// `capture.res.hdr(idx)`: response header capture slot `idx`.
 pub(super) fn capture_res_hdr<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
     let idx = usize::try_from(int_at(args, 0)??).ok()?;
-    borrowed(ctx.capture_res(idx)?)
+    ctx.capture_res(idx).map(Sample::Str)
 }
 
 pub(super) fn status<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {

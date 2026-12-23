@@ -28,10 +28,10 @@ use self::http::http_frontend;
 use self::tcp::tcp_frontend;
 use crate::extras::CacheDef;
 use crate::resolvers::ResolversDef;
-use crate::interp::{Ctx, GlobalOpts, Mode, Proxy};
+use crate::interp::{Ctx, GlobalOpts, ListenTls, Mode, Proxy};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
-use uniproxy_config::model::{Address, Dns, HttpErrors, ListenOptions, LogConfig, TlsVersion, Site, StickTableDef, TcpListener, TlsMode, UserlistDef};
+use uniproxy_config::model::{Address, Dns, HttpErrors, ListenOptions, LogConfig, Site, StickTableDef, TcpListener, TlsMode, UserlistDef};
 
 /// Итог построения: адреса listener-ов, сайты и TCP-листенеры.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,10 +42,12 @@ pub struct Built {
     /// Socket options of the HTTP and HTTPS listeners (object form of listen).
     pub http_opts: ListenOptions,
     pub https_opts: ListenOptions,
-    /// tls.min_version, when ssl-min-ver is set.
-    pub tls_min: Option<TlsVersion>,
+    /// tls.min_version, max_version and tickets, when a bind sets them.
+    pub tls: Option<ListenTls>,
     /// tls.certs: the files and directories that the frontends with a set of certificates use.
     pub tls_certs: Vec<String>,
+    /// The `acme` section: tls.acme_ca and tls.acme_email.
+    pub acme: crate::acme::AcmeOut,
     /// limits.max_connections, from maxconn in global.
     pub max_connections: Option<u32>,
     /// limits.header_timeout, from timeout http-request.
@@ -83,7 +85,7 @@ pub fn build(
     let mut https: Option<(Address, usize)> = None;
     let mut http_opts: listen::Slot<ListenOptions> = None;
     let mut https_opts: listen::Slot<ListenOptions> = None;
-    let mut tls_min: listen::Slot<TlsVersion> = None;
+    let mut tls: listen::Slot<ListenTls> = None;
     // The set of certificates of tls.certs: one for the whole config, from the frontends that use one.
     let mut tls_certs: Option<(Vec<String>, usize)> = None;
     let mut sites: Vec<Site> = Vec::new();
@@ -99,7 +101,7 @@ pub fn build(
                     let sock = if b.ssl { &mut https_opts } else { &mut http_opts };
                     listen::merge_sock(sock, b, label, cx);
                     if b.ssl {
-                        listen::merge_tls_min(&mut tls_min, b, cx);
+                        listen::merge_tls(&mut tls, b, cx);
                     }
                     match slot {
                         None => *slot = Some((b.addr.clone(), b.line)),
@@ -157,8 +159,9 @@ pub fn build(
         https: https.map(|(a, _)| a),
         http_opts: http_opts.map(|(o, _)| o).unwrap_or_default(),
         https_opts: https_opts.map(|(o, _)| o).unwrap_or_default(),
-        tls_min: tls_min.map(|(v, _)| v),
+        tls: tls.map(|(t, _)| t),
         tls_certs: tls_certs.map(|(paths, _)| paths).unwrap_or_default(),
+        acme: crate::acme::AcmeOut::default(),
         max_connections: logs.max_connections,
         header_timeout: timeouts::header_timeout(proxies, cx),
         log: logs.log,

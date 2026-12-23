@@ -50,7 +50,7 @@ fn tcp_front_checks(p: &Proxy, cx: &mut Ctx<'_>) -> bool {
         );
         return false;
     }
-    if let Some(b) = p.binds.iter().find(|b| b.extra.verify.is_some() || b.extra.ssl_min.is_some()) {
+    if let Some(b) = p.binds.iter().find(|b| b.extra.verify.is_some() || crate::interp::listen_tls(&b.extra).is_some()) {
         cx.diags.error(b.line, "verify и ssl-min-ver в TCP-режиме не переносятся: TLS терминируется только для HTTP");
         return false;
     }

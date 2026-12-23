@@ -24,6 +24,7 @@ mod server;
 mod server_dns;
 mod server_more;
 mod server_template;
+mod server_tls;
 mod site_opts;
 mod stick_table;
 mod tables;
@@ -33,6 +34,8 @@ mod use_backend;
 
 pub(crate) use self::acl::AclDef;
 pub(crate) use self::bind::CertSource;
+pub(crate) use self::bind_opts::{listen_tls, ListenTls};
+pub(crate) use self::server_tls::Versions;
 pub(crate) use self::cache::CacheRef;
 pub(crate) use self::check_more::CheckExtra;
 pub(crate) use self::checks::Check;
@@ -193,6 +196,9 @@ impl Proxy {
             Kind::Cache => "cache",
             Kind::Errors => "http-errors",
             Kind::Resolvers => "resolvers",
+            Kind::CrtStore => "crt-store",
+            Kind::Acme => "acme",
+            Kind::Healthcheck => "healthcheck",
         }
     }
 }
@@ -342,9 +348,9 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
                 fullconn(p, args, line, cx);
             }
         }
-        "capture" => {
+        "capture" | "declare" => {
             if !wrong_section(p, d, cx, inherited, FRONT) {
-                capture(p, args, line, cx);
+                capture(p, kw, args, line, cx);
             }
         }
         "unique-id-format" | "unique-id-header" => {

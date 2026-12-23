@@ -57,6 +57,7 @@ mod not_impl;
 mod parse;
 mod process;
 mod stick;
+mod timer;
 
 pub use args::{ArgError, check_args};
 pub use process::{Process, set_process};
@@ -110,22 +111,32 @@ pub struct FetchDef {
 }
 
 impl FetchDef {
-    /// Whether it reads the response, and so has no value before there is one.
+    /// Whether it is about the server or the connection to it.
+    pub fn of_server(&self) -> bool {
+        const SERVER: &[&str] = &["srv_id", "srv_name", "srv_is_up", "srv_iweight", "srv_weight"];
+        SERVER.contains(&self.name) || ["bc_", "bc.", "ssl_bc"].iter().any(|p| self.name.starts_with(p))
+    }
+
+    /// Whether it reads the response, or what is known by then, and so has no value before there
+    /// is one.
     pub fn of_response(&self) -> bool {
         let n = self.name;
+        if self.of_server() || n == "req.timer.queue" {
+            return true;
+        }
         matches!(n, "status" | "set-cookie" | "rep_ssl_hello_type") || ["res.", "capture.res.", "shdr", "scook"].iter().any(|p| n.starts_with(p))
     }
 }
 
 impl FetchDef {
     /// Whether it reads the headers, a body or the bytes of a connection, which are gone once the
-    /// answer is sent. `req.ver` and the captures stay.
+    /// answer is sent. `req.ver`, the timers and the captures stay.
     pub fn of_message(&self) -> bool {
         const PARTS: &[&str] = &[
             "req.", "req_len", "req_ssl", "res.", "rep_ssl", "payload", "hdr", "fhdr", "shdr", "cook", "scook", "set-cookie", "base", "url32", "http_auth",
             "rdp_cookie",
         ];
-        self.name != "req.ver" && PARTS.iter().any(|p| self.name.starts_with(p))
+        self.name != "req.ver" && !self.name.contains(".timer.") && PARTS.iter().any(|p| self.name.starts_with(p))
     }
 }
 
@@ -199,6 +210,20 @@ static TABLE: &[FetchDef] = &[
     fetch!("meth", upto(1, 1), Str, misc::meth),
     fetch!("var", upto(1, 2), Str, misc::var),
     fetch!("date", upto(0, 2), Int, misc::date),
+    fetch!("accept_date", upto(0, 1), Int, timer::accept_date),
+    fetch!("request_date", upto(0, 1), Int, timer::request_date),
+    fetch!("fc.timer.handshake", NONE, Int, timer::handshake),
+    fetch!("fc.timer.total", NONE, Int, timer::total),
+    fetch!("bc.timer.connect", NONE, Int, timer::connect),
+    fetch!("req.timer.idle", NONE, Int, timer::idle),
+    fetch!("req.timer.hdr", NONE, Int, timer::header),
+    fetch!("req.timer.tq", NONE, Int, timer::request),
+    fetch!("req.timer.queue", NONE, Int, timer::queue),
+    fetch!("res.timer.hdr", NONE, Int, timer::response),
+    fetch!("res.timer.data", NONE, Int, timer::data),
+    fetch!("txn.id32", NONE, Int, timer::id32),
+    fetch!("txn.timer.total", NONE, Int, timer::active),
+    fetch!("txn.timer.user", NONE, Int, timer::user),
     fetch!("date_us", NONE, Int, misc::date_us),
     fetch!("rand", upto(0, 1), Int, misc::rand),
     fetch!("uuid", upto(0, 1), Str, misc::uuid),

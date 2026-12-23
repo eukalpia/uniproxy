@@ -29,24 +29,25 @@ pub mod render;
 
 pub use certs::{CertDetails, CertFiles, CertInfo, CertListing};
 pub use backend::{
-    Backend, FrontendControl, MapMatch, MapRow, MapTable, ServerControl, StickTable, TableEntry, TableValue,
+    Backend, CliSocket, FrontendControl, MapMatch, MapRow, MapTable, ServerControl, StickTable,
+    TableEntry, TableValue,
 };
 pub use command::{
     AdminState, Command, CounterScope, DataFilter, Format, FrontendCmd, HealthState, InfoOpts,
-    MapCmd, MapEntry, MapKind, PromptMode, RateLimit, Secret, ServerCmd, ServerRef, StatOpts, StatTarget,
-    TableQuery, Weight,
+    MapCmd, MapEntry, MapKind, PromptMode, RateLimit, Secret, ServerCmd, ServerRef, Severity,
+    StatOpts, StatTarget, TableQuery, Weight,
 };
 pub use exec::{Response, Session, execute};
 pub use level::Level;
 pub use model::{
     Activity, DATA_TYPES, INFO_FIELDS, Info, MapSummary, ProxyKind, Resolver, STAT_FIELDS,
-    ServerState, StatRow, TableSummary,
+    ServerConn, ServerConns, ServerState, StatRow, TableSummary,
 };
 pub use parse::{
     Limits, ParseError, parse_line, parse_line_with_payload, parse_text, parse_with_limits,
     payload_pattern,
 };
 pub use render::{
-    render_activity, render_backends, render_help, render_info, render_servers_state, render_stat,
-    render_threads,
+    render_activity, render_backends, render_cli_sockets, render_help, render_info,
+    render_libs, render_servers_conn, render_servers_state, render_stat, render_threads,
 };

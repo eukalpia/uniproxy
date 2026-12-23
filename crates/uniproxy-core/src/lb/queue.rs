@@ -3,11 +3,28 @@
 //! A place that gets free goes to whoever has waited longest in either.
 
 use std::collections::VecDeque;
+use std::future::{Future, poll_fn};
+use std::pin::pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::task::Waker;
 
 use super::pool::Pool;
+
+/// Runs `pick`. If it has to wait, `ahead` becomes the number of those that wait already: the
+/// length of the `line`, in which it is by then, without it.
+pub async fn in_line<T>(pick: impl Future<Output = T>, line: impl Fn() -> usize, ahead: &mut usize) -> T {
+    let mut pick = pin!(pick);
+    let mut waits = false;
+    poll_fn(|cx| {
+        let picked = pick.as_mut().poll(cx);
+        if picked.is_pending() && !std::mem::replace(&mut waits, true) {
+            *ahead = line().saturating_sub(1);
+        }
+        picked
+    })
+    .await
+}
 
 /// One queue, shared by all threads, in the order of the numbers of those who wait. While it is
 /// empty it costs the end of a request one atomic load.

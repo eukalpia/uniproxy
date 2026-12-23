@@ -316,6 +316,48 @@ pub fn render_backends(names: &[String]) -> String {
     out
 }
 
+/// `show servers conn`, in HAProxy's columns. Only the connections in use are known: the idle
+/// ones are kept per thread by the workers and are not counted, so their columns are zero, and
+/// `used_max` is the current value (the highest is not kept).
+pub fn render_servers_conn(conns: &crate::ServerConns) -> String {
+    let threads = conns.threads;
+    let mut out = format!(
+        "# bkname/svname bkid/svid addr port - purge_delay served used_cur used_max need_est idle_sess unsafe_nb safe_nb idle_lim idle_cur idle_per_thr[{threads}]\n"
+    );
+    for c in &conns.rows {
+        let idle: String = (0..threads).map(|_| " 0").collect();
+        out.push_str(&format!(
+            "{}/{} {}/{} {} {} - 0 {u} {u} {u} 0 0 0 0 0 0{idle}\n",
+            c.be_name,
+            c.srv_name,
+            c.be_id,
+            c.srv_id,
+            c.addr,
+            c.port,
+            u = c.used,
+        ));
+    }
+    out
+}
+
+/// `show libs`: one package per line, `<name> <version>`, after a header line.
+pub fn render_libs(libs: &[(String, String)]) -> String {
+    let mut out = String::from("# name version\n");
+    for (name, version) in libs {
+        out.push_str(&format!("{name} {version}\n"));
+    }
+    out
+}
+
+/// `show cli sockets`: the header of HAProxy, then `<address> <level> <processes>`.
+pub fn render_cli_sockets(sockets: &[crate::CliSocket]) -> String {
+    let mut out = String::from("# socket lvl processes\n");
+    for s in sockets {
+        out.push_str(&format!("{} {} all\n", s.address, s.level.as_str()));
+    }
+    out
+}
+
 /// `show resolvers`.
 pub(crate) fn render_resolvers(resolvers: &[Resolver]) -> String {
     if resolvers.is_empty() {

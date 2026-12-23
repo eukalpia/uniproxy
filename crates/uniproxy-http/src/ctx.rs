@@ -1,13 +1,15 @@
 //! What ACLs and rules see of a request or response (`uniproxy_acl::ctx::Ctx`), built over
 //! the already-parsed head without copying it.
 
+use std::borrow::Cow;
 use std::net::SocketAddr;
 
-use uniproxy_acl::ctx::{BackConn, Ctx, FrontConn, TlsSession};
+use uniproxy_acl::ctx::{BackConn, Ctx, FrontConn, Timers, TlsSession};
 use uniproxy_acl::sample::Sample;
 use uniproxy_h1::{Header, Request, Version};
 
 use crate::head::method_bytes;
+use crate::timeline::{Arrival, Stages};
 
 /// Connection facts that do not change between requests.
 #[derive(Clone, Copy, Debug)]
@@ -86,38 +88,30 @@ impl AuthCtx<'_> {
 #[derive(Clone, Copy)]
 pub(crate) struct ReqCtx<'a> {
     pub conn: ConnInfo<'a>,
+    pub came: Arrival,
     pub req: &'a Request<'a, 'a>,
     pub auth: Option<&'a AuthCtx<'a>>,
     /// The request arrived over HTTP/2 (`req.ver` is then `2.0`).
     pub h2: bool,
     pub counters: Counters<'a>,
-    /// What the rules keep: tracked stick-table entries and variables.
+    /// What is kept of the request: its id, captures, tracked stick-table entries, variables.
     pub txn: Option<&'a crate::txn::Txn>,
-    pub id: Identity<'a>,
     /// The beginning of the request body, for sites whose rules look at it.
     pub body: Option<&'a [u8]>,
-}
-
-/// The request's unique id and its request header capture slots, as the rules read them.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Identity<'a> {
-    /// `unique-id-format` of this request.
-    pub unique: Option<&'a [u8]>,
-    /// Request header capture slots, numbered as configured (`capture.req.hdr(n)`).
-    pub caps: &'a [Option<Vec<u8>>],
 }
 
 /// Live state behind the counter fetches (7.3.2): `fe_conn`, `be_conn`, `nbsrv`, ...
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Counters<'a> {
     pub thread: usize,
+    /// The frontend that the client came through.
+    pub gate: Option<&'a uniproxy_core::gate::Gate>,
     /// The backend of the route, once one is chosen (route rules, response rules).
     pub pool: Option<&'a uniproxy_core::lb::Pool>,
 }
 
 impl Counters<'_> {
-    fn get(&self, name: &str, arg: Option<&str>) -> Option<i64> {
-        let live = || crate::serve::live_connections() as i64;
+    pub fn get(&self, name: &str, arg: Option<&str>) -> Option<i64> {
         let pool = self.pool;
         let up = |p: &uniproxy_core::lb::Pool| p.servers().iter().filter(|s| s.is_up()).count() as i64;
         let server = |p: &'_ uniproxy_core::lb::Pool| {
@@ -128,9 +122,8 @@ impl Counters<'_> {
         // Backend-wide counters take no argument here: there are no backend names yet.
         let bare = || arg.is_none();
         Some(match name {
-            // Frontend counters count every HTTP/HTTPS client connection of the process.
-            "fe_conn" | "dst_conn" if arg.is_none() => live(),
-            "act_conn" => live() + uniproxy_core::tcp::live_connections() as i64,
+            "fe_conn" | "dst_conn" if arg.is_none() => self.gate?.open() as i64,
+            "act_conn" => self.gate?.global().open() as i64,
             "thread" => self.thread as i64,
             "be_conn" if bare() => pool?.servers().iter().map(|s| i64::from(s.active())).sum(),
             "nbsrv" if bare() => up(pool?),
@@ -166,10 +159,10 @@ impl Ctx for ReqCtx<'_> {
         self.body
     }
     fn unique_id(&self) -> Option<&[u8]> {
-        self.id.unique
+        self.txn?.id()
     }
-    fn capture_req(&self, idx: usize) -> Option<&[u8]> {
-        self.id.caps.get(idx)?.as_deref()
+    fn capture_req(&self, idx: usize) -> Option<Cow<'_, [u8]>> {
+        self.txn?.captured(false, idx)
     }
     fn src(&self) -> Option<SocketAddr> {
         Some(self.conn.peer)
@@ -197,6 +190,12 @@ impl Ctx for ReqCtx<'_> {
     }
     fn front_conn(&self) -> Option<FrontConn> {
         Some(self.conn.front(self.h2))
+    }
+    fn request_number(&self) -> Option<u64> {
+        Some(self.came.number)
+    }
+    fn timers(&self) -> Option<Timers> {
+        Some(self.came.timers(&Stages::default(), uniproxy_rt::now()))
     }
     fn tls_session(&self) -> Option<TlsSession> {
         self.conn.session
@@ -251,10 +250,9 @@ pub(crate) struct ResCtx<'a> {
     pub req: ReqCtx<'a>,
     pub status: u16,
     pub headers: &'a [Header<'a>],
+    pub stages: Stages,
     /// The backend that answered; `None` for responses the proxy made itself.
     pub backend: Option<BackendView<'a>>,
-    /// Response header capture slots (`capture.res.hdr(n)`).
-    pub res_caps: &'a [Option<Vec<u8>>],
 }
 
 impl Ctx for ResCtx<'_> {
@@ -268,19 +266,25 @@ impl Ctx for ResCtx<'_> {
         self.req.var(name)
     }
     fn unique_id(&self) -> Option<&[u8]> {
-        self.req.id.unique
+        self.req.unique_id()
     }
-    fn capture_req(&self, idx: usize) -> Option<&[u8]> {
-        self.req.id.caps.get(idx)?.as_deref()
+    fn capture_req(&self, idx: usize) -> Option<Cow<'_, [u8]>> {
+        self.req.capture_req(idx)
     }
-    fn capture_res(&self, idx: usize) -> Option<&[u8]> {
-        self.res_caps.get(idx)?.as_deref()
+    fn capture_res(&self, idx: usize) -> Option<Cow<'_, [u8]>> {
+        self.req.txn?.captured(true, idx)
     }
     fn front_addrs(&self) -> Option<(SocketAddr, SocketAddr)> {
         self.req.front_addrs()
     }
     fn front_conn(&self) -> Option<FrontConn> {
         self.req.front_conn()
+    }
+    fn request_number(&self) -> Option<u64> {
+        self.req.request_number()
+    }
+    fn timers(&self) -> Option<Timers> {
+        Some(self.req.came.timers(&self.stages, uniproxy_rt::now()))
     }
     fn tls_session(&self) -> Option<TlsSession> {
         self.req.tls_session()
@@ -349,6 +353,7 @@ mod tests {
         let mut hs = [Header::default(); 16];
         let Ok(Status::Complete { value: req, .. }) = parse_request(raw, &Limits::default(), &mut hs) else { panic!() };
         let ctx = ReqCtx {
+            came: Arrival::now(),
             body: None,
             conn: ConnInfo {
                 peer: "10.1.2.3:5555".parse().unwrap(),
@@ -365,7 +370,6 @@ mod tests {
             h2: false,
             counters: Counters::default(),
             txn: None,
-            id: Identity::default(),
         };
         f(&ctx)
     }

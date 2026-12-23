@@ -3,20 +3,25 @@
 //! The HTTP and TCP layers implement [`LogInfo`]. Every method defaults to "unknown", so an
 //! implementation fills in what it has. An unknown value prints `-`, an unknown timer prints
 //! `-1`, as HAProxy does (configuration.txt 8.2.6 and log.c).
-//!
-//! Timers are the values the aliases print, in milliseconds: the implementation computes them
-//! from its own clock marks as the timer section 8.4 describes (for example `TR` is the request
-//! time minus `Ti` and `Th`).
 
+use std::borrow::Cow;
 use std::net::SocketAddr;
+use std::time::Duration;
 
-use uniproxy_acl::ctx::Ctx;
+use uniproxy_acl::ctx::{Ctx, Timers};
 
 /// A Unix time with its millisecond part (`0..=999`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogTime {
     pub secs: i64,
     pub millis: u32,
+}
+
+/// From the time since 1970.
+impl From<Duration> for LogTime {
+    fn from(d: Duration) -> LogTime {
+        LogTime { secs: d.as_secs() as i64, millis: d.subsec_millis() }
+    }
 }
 
 /// Connection, request and timing values for the log-format aliases.
@@ -26,11 +31,11 @@ pub trait LogInfo {
 
     /// Accept date of the connection (`%t`, `%T`, `%Tl`, `%Ts`, `%ms`).
     fn accept_date(&self) -> Option<LogTime> {
-        None
+        self.timers().map(|t| t.accepted.into())
     }
     /// Date of the first byte of the request (`%tr`, `%trg`, `%trl`).
     fn request_date(&self) -> Option<LogTime> {
-        None
+        self.timers().map(|t| t.requested().into())
     }
     /// Offset of local time from UTC in seconds, for `%t`, `%Tl`, `%tr`, `%trl`. Zero when the
     /// implementation has no timezone.
@@ -38,55 +43,20 @@ pub trait LogInfo {
         0
     }
 
-    // ---- timers, milliseconds (section 8.4)
+    // ---- timers
 
-    /// `Th`: connection handshake (SSL, PROXY protocol).
-    fn t_handshake(&self) -> Option<i64> {
-        None
-    }
-    /// `Ti`: idle time before the request.
-    fn t_idle(&self) -> Option<i64> {
-        None
-    }
-    /// `TR`: time to receive the full request from its first byte.
-    fn t_request(&self) -> Option<i64> {
-        None
-    }
-    /// `Tw`: time in the queues.
-    fn t_queue(&self) -> Option<i64> {
-        None
-    }
-    /// `Tc`: time to connect to the server, retries included.
-    fn t_connect(&self) -> Option<i64> {
-        None
-    }
-    /// `Tr`: time for the server to send the response headers.
-    fn t_response(&self) -> Option<i64> {
-        None
-    }
-    /// `Ta`: active time of the request, from its first byte to the last response byte.
-    fn t_active(&self) -> Option<i64> {
-        None
-    }
-    /// `Td`: data time, `Tt - (Tq + Tw + Tc + Tr)`.
-    fn t_data(&self) -> Option<i64> {
-        None
-    }
-    /// `Tt`: accept to last close.
-    fn t_total(&self) -> Option<i64> {
-        None
-    }
-    /// `Tu`: total time seen by the user, `Tt - Ti`.
-    fn t_user(&self) -> Option<i64> {
-        None
-    }
-    /// `Tq`: `Th + Ti + TR`.
-    fn t_tq(&self) -> Option<i64> {
+    /// Those of section 8.4.
+    fn timers(&self) -> Option<Timers> {
         None
     }
     /// True when the line is written before the stream ends (`option logasap`): the timers
     /// `Ta`, `Tt`, `Tu` and the byte count `B` then get a `+` prefix.
     fn partial(&self) -> bool {
+        false
+    }
+
+    /// There was no request that could be read: the aliases of the request line print `<BADREQ>`.
+    fn bad_request(&self) -> bool {
         false
     }
 
@@ -227,7 +197,7 @@ pub trait LogInfo {
         0
     }
     /// Request header capture `i`, `None` when the header was absent.
-    fn request_capture(&self, i: usize) -> Option<&[u8]> {
+    fn request_capture(&self, i: usize) -> Option<Cow<'_, [u8]>> {
         None
     }
     /// Number of response header captures configured.
@@ -235,7 +205,7 @@ pub trait LogInfo {
         0
     }
     /// Response header capture `i`, `None` when the header was absent.
-    fn response_capture(&self, i: usize) -> Option<&[u8]> {
+    fn response_capture(&self, i: usize) -> Option<Cow<'_, [u8]>> {
         None
     }
 
@@ -316,6 +286,15 @@ impl LogInfo for RuleInfo<'_> {
     }
     fn http_version(&self) -> Option<&[u8]> {
         self.0.http_version()
+    }
+    fn timers(&self) -> Option<Timers> {
+        self.0.timers()
+    }
+    fn request_counter(&self) -> Option<u64> {
+        self.0.request_number()
+    }
+    fn pid(&self) -> Option<u32> {
+        Some(std::process::id())
     }
     // `fc_err` and `ssl_fc_is_resumed` are log-only names in the log-format compiler, so a rule
     // template reads them here, not from the fetch table. Answer them from the same context.

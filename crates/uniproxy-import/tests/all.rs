@@ -21,6 +21,7 @@ mod resolvers;
 mod roundtrip;
 mod routing;
 mod stick;
+mod store_acme;
 mod rules;
 mod site_opts;
 mod tcp;

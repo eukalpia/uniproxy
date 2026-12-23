@@ -23,6 +23,7 @@ use std::cell::Cell;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use uniproxy_acl::ctx::BackConn;
 use uniproxy_buf::Buf;
 use uniproxy_config::model::HeaderRules;
 use uniproxy_core::cut::Fate;
@@ -33,6 +34,7 @@ use crate::io::{BodyError, BodyLimits, Idle, Tap};
 use crate::reply::Pages;
 use crate::server_conn::ServerConn;
 use crate::service::{RouteRt, Worker};
+use crate::timeline::Stages;
 
 pub(crate) use compress::{Coding, CompressReq};
 
@@ -46,23 +48,37 @@ pub(crate) struct Exchange {
     pub server: Option<SocketAddr>,
     /// Pool index of the server that handled the request.
     pub server_index: Option<usize>,
-    /// Fresh connections only: time to connect.
-    pub connect: Option<Duration>,
-    /// Time from sending the head to the response head.
-    pub ttfb: Option<Duration>,
+    /// The last server that was tried, reached or not.
+    pub tried: Option<usize>,
+    pub ahead: Ahead,
+    /// The connection to the server, for a log format that asks for it.
+    pub back: Option<Box<Back>>,
+    /// The connection to the server was made for this request.
+    pub fresh: bool,
+    pub stages: Stages,
     pub retries: u32,
     /// HAProxy's two-letter termination state: who ended the exchange, and when.
     pub term: &'static str,
     /// Whether the connection to the server was cut, which `term` cannot tell from the server
     /// closing it.
     pub fate: Fate,
-    /// The request's unique id (`unique-id-format`), for `%ID`.
-    pub unique_id: Option<Vec<u8>>,
-    /// Captured request and response headers, for `%hr` and `%hs`.
-    pub req_captures: Vec<Option<Vec<u8>>>,
-    pub resp_captures: Vec<Option<Vec<u8>>>,
     /// The request was read to its end: the next one can follow on the same connection.
     pub request_read: bool,
+}
+
+/// How many waited in a queue when the request came to it: the queue of its server, and that of
+/// all of them.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Ahead {
+    pub server: usize,
+    pub pool: usize,
+}
+
+/// What stays of a connection to a server.
+#[derive(Debug)]
+pub(crate) struct Back {
+    pub conn: BackConn,
+    pub alpn: Option<Vec<u8>>,
 }
 
 impl Exchange {
@@ -74,14 +90,14 @@ impl Exchange {
             bytes_out: 0,
             server: None,
             server_index: None,
-            connect: None,
-            ttfb: None,
+            tried: None,
+            ahead: Ahead::default(),
+            back: None,
+            fresh: false,
+            stages: Stages::default(),
             retries: 0,
             term: "--",
             fate: Fate::default(),
-            unique_id: None,
-            req_captures: Vec::new(),
-            resp_captures: Vec::new(),
             request_read: false,
         }
     }
@@ -257,8 +273,6 @@ impl Request {
 /// Runs `plan` for a client. Returns whether the client connection can be used again.
 pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan: Plan, from: From, w: &Worker, ex: &mut Exchange) -> bool {
     let RouteRt::Proxy(route) = &w.svc.routes[plan.route] else { unreachable!("redirects are answered while deciding") };
-    ex.unique_id = plan.unique_id.take();
-    ex.req_captures = std::mem::take(&mut plan.captures);
     let snapshot = plan.snapshot.take();
     let pages = Pages { w, site: plan.site, route: plan.route, snap: snapshot.as_deref() };
 

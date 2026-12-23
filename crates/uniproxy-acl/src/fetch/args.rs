@@ -106,6 +106,7 @@ fn slots(name: &str) -> &'static [Slot] {
         "str" | "bool" | "ipv4" | "ipv6" | "bin" | "meth" => &[Str],
         "var" => &[Name, Str],
         "date" => &[Int, Choice(&["s", "ms", "us"])],
+        "accept_date" | "request_date" => &[Choice(&["s", "ms", "us"])],
         "rand" | "uuid" => &[Int],
         "env" => &[Name],
         "fe_conn" | "fe_req_rate" | "fe_sess_rate" | "be_conn" | "be_conn_free"
