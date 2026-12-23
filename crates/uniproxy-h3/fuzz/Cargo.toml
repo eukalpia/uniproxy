@@ -1,0 +1,33 @@
+[package]
+name = "uniproxy-h3-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-2.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+bytes = "1"
+libfuzzer-sys = "0.4"
+
+[dependencies.uniproxy-h3]
+path = ".."
+
+# Not part of the UniProxy workspace. Keeps cargo-fuzz from joining the parent workspace.
+[workspace]
+
+[[bin]]
+name = "server"
+path = "fuzz_targets/server.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "client"
+path = "fuzz_targets/client.rs"
+test = false
+doc = false
+bench = false

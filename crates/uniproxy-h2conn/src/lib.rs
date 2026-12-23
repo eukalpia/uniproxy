@@ -20,7 +20,6 @@ mod config;
 mod conn;
 mod error;
 mod event;
-mod limits;
 mod stream;
 
 pub use config::{AbuseLimits, Settings};

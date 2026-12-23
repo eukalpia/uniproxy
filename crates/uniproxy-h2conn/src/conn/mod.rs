@@ -27,7 +27,7 @@ use uniproxy_h2::preface::{CLIENT_PREFACE, check_client_preface};
 use crate::config::{AbuseLimits, Settings};
 use crate::error::{ConnError, SendError};
 use crate::event::{Event, HeaderField};
-use crate::limits::WindowCounter;
+use uniproxy_h2::window::WindowCounter;
 use crate::stream::{State, Stream};
 
 mod flow;

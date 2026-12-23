@@ -1,0 +1,154 @@
+//! What a listener for QUIC is told, and the library's configuration made of it.
+
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+use quinn_proto::congestion::{BbrConfig, CubicConfig, NewRenoConfig};
+use quinn_proto::crypto::rustls::{QuicClientConfig, QuicServerConfig};
+use quinn_proto::{ClientConfig, EndpointConfig, IdleTimeout, ServerConfig, TransportConfig, VarInt};
+use ring::{hkdf, hmac};
+
+use crate::cid::Cids;
+
+/// Decides how fast a connection sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Congestion {
+    #[default]
+    Cubic,
+    NewReno,
+    Bbr,
+}
+
+/// See the fields. The defaults suit a public web server.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    /// A connection on which nothing arrives for so long is over.
+    pub idle_timeout: Duration,
+    /// How long a client may take for its handshake.
+    pub handshake_timeout: Duration,
+    /// Streams that go both ways (requests) a client may have open at once.
+    pub streams: u32,
+    /// Streams that go one way a client may have open at once. HTTP/3 needs three.
+    pub one_way_streams: u32,
+    /// Bytes that may arrive on one stream before we have read them.
+    pub stream_window: u32,
+    /// Bytes that may arrive on all streams of a connection before we have read them: the most
+    /// that a client can make us keep.
+    pub window: u32,
+    /// Bytes of a connection that we keep because they are not sent, or not acknowledged.
+    pub send_window: u32,
+    pub congestion: Congestion,
+    /// Many datagrams with one system call, where the system can do it.
+    pub segmentation: bool,
+    /// Whether a client may go on from another address.
+    pub migration: bool,
+    /// While as many handshakes of a thread are under way, a client has to show that its address
+    /// is its own, which costs it a round trip (RFC 9000, section 8.1.2). 0: always.
+    pub retry_from: usize,
+    /// Handshakes of a thread that may be under way at once. More are not answered.
+    pub handshakes: usize,
+    /// All keys of the listener come from it. With the same secret, a client whose connection was
+    /// lost with the process hears so at once, and tokens stay valid. Random if not given.
+    pub secret: Option<[u8; 32]>,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            idle_timeout: Duration::from_secs(30),
+            handshake_timeout: Duration::from_secs(10),
+            streams: 100,
+            one_way_streams: 8,
+            stream_window: 512 * 1024,
+            window: 1024 * 1024,
+            send_window: 1024 * 1024,
+            congestion: Congestion::Cubic,
+            segmentation: true,
+            migration: true,
+            retry_from: 100,
+            handshakes: 1000,
+            secret: None,
+        }
+    }
+}
+
+/// The keys of a listener, the same on all of its threads.
+pub(crate) struct Keys {
+    root: hmac::Key,
+}
+
+impl Keys {
+    pub fn new(secret: Option<[u8; 32]>) -> Keys {
+        let secret = secret.unwrap_or_else(|| {
+            let mut random = [0; 32];
+            ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut random)
+                .expect("the system has random numbers");
+            random
+        });
+        Keys { root: hmac::Key::new(hmac::HMAC_SHA256, &secret) }
+    }
+
+    fn derive(&self, purpose: &str) -> [u8; 32] {
+        hmac::sign(&self.root, purpose.as_bytes()).as_ref().try_into().expect("SHA-256 has 32 bytes")
+    }
+
+    pub fn identifiers(&self) -> [u8; 16] {
+        self.derive("connection identifiers")[..16].try_into().expect("16 of 32 bytes")
+    }
+}
+
+/// Why a TLS configuration is not for QUIC (RFC 9001, section 5.2).
+const NO_INITIAL: &str = "TLS 1.3 with TLS_AES_128_GCM_SHA256 is needed";
+
+fn invalid(what: impl std::fmt::Display) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, format!("QUIC: {what}"))
+}
+
+impl Settings {
+    /// For new connections. `tls` must know TLS 1.3 and the protocols (ALPN) of the listener.
+    pub(crate) fn server(&self, tls: Arc<rustls::ServerConfig>, keys: &Keys) -> io::Result<Arc<ServerConfig>> {
+        let tls = QuicServerConfig::try_from(tls).map_err(|_| invalid(NO_INITIAL))?;
+        let tokens = hkdf::Salt::new(hkdf::HKDF_SHA256, &[]).extract(&keys.derive("tokens"));
+        let mut config = ServerConfig::new(Arc::new(tls), Arc::new(tokens));
+        config.transport_config(Arc::new(self.transport()?)).migration(self.migration);
+        // Every attempt is decided as it comes, so nothing waits for a decision.
+        config.max_incoming(1).incoming_buffer_size(0).incoming_buffer_size_total(0);
+        Ok(Arc::new(config))
+    }
+
+    /// For connections that we open.
+    pub(crate) fn client(&self, tls: Arc<rustls::ClientConfig>) -> io::Result<ClientConfig> {
+        let tls = QuicClientConfig::try_from(tls).map_err(|_| invalid(NO_INITIAL))?;
+        let mut config = ClientConfig::new(Arc::new(tls));
+        config.transport_config(Arc::new(self.transport()?));
+        Ok(config)
+    }
+
+    fn transport(&self) -> io::Result<TransportConfig> {
+        let idle = IdleTimeout::try_from(self.idle_timeout).map_err(|_| invalid("the idle timeout is too long"))?;
+        let mut t = TransportConfig::default();
+        t.max_idle_timeout(Some(idle))
+            .max_concurrent_bidi_streams(self.streams.into())
+            .max_concurrent_uni_streams(self.one_way_streams.into())
+            .stream_receive_window(self.stream_window.min(self.window).into())
+            .receive_window(VarInt::from_u32(self.window))
+            .send_window(self.send_window.into())
+            .datagram_receive_buffer_size(None)
+            .enable_segmentation_offload(self.segmentation);
+        match self.congestion {
+            Congestion::Cubic => t.congestion_controller_factory(Arc::new(CubicConfig::default())),
+            Congestion::NewReno => t.congestion_controller_factory(Arc::new(NewRenoConfig::default())),
+            Congestion::Bbr => t.congestion_controller_factory(Arc::new(BbrConfig::default())),
+        };
+        Ok(t)
+    }
+
+    /// For the endpoint of one thread.
+    pub(crate) fn endpoint(&self, keys: &Keys, cids: &Cids, thread: usize) -> Arc<EndpointConfig> {
+        let reset = hmac::Key::new(hmac::HMAC_SHA256, &keys.derive("stateless reset"));
+        let mut config = EndpointConfig::new(Arc::new(reset));
+        config.cid_generator(cids.of_thread(thread));
+        Arc::new(config)
+    }
+}

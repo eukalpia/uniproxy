@@ -1,7 +1,7 @@
 name: ci
 on:
   push:
-    branches: [main]
+    branches: [main, "try/**"] # try/: work that is checked before it gets to main
   pull_request:
 
 permissions:

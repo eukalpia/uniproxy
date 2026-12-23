@@ -1,0 +1,232 @@
+//! How messages and streams end: with full event queues, half way, by either side.
+
+use bytes::Bytes;
+use uniproxy_h3::{Connection, ErrorCode, Event, Output, Settings};
+
+use crate::support::raw::*;
+use crate::support::*;
+
+const CANCELLED: ErrorCode = ErrorCode::H3_REQUEST_CANCELLED;
+
+fn post(length: Option<u64>) -> Vec<uniproxy_h3::HeaderField> {
+    let mut f = fields(&[(":method", "POST"), (":scheme", "https"), (":authority", "a.test"), (":path", "/")]);
+    f.extend(length.map(|n| (b"content-length".to_vec(), n.to_string().into_bytes())));
+    f
+}
+
+/// The bytes of a request as a client sends them.
+fn request(head: &[uniproxy_h3::HeaderField], body: &[&[u8]], trailers: bool) -> Vec<u8> {
+    let mut c = Connection::client(Settings::client());
+    let id = c.open(&pairs(head), false).unwrap();
+    for piece in body {
+        assert_eq!(c.send_data(id, piece, false), Ok(piece.len()));
+    }
+    if trailers {
+        c.send_headers(id, &[(b"x-sum", b"1")], true).unwrap();
+    }
+    let sent = drain_outputs(&mut c).into_iter().filter_map(|o| match o {
+        Output::Data { stream, data, .. } if stream == id => Some(data),
+        _ => None,
+    });
+    sent.flatten().collect()
+}
+
+/// A server that has got `bytes` on stream 0, and what it said about it.
+fn served(bytes: &[u8], fin: bool) -> (Connection, Vec<Event>, Vec<Output>) {
+    let mut s = Connection::server(Settings::default());
+    drain_outputs(&mut s);
+    feed(&mut s, 0, bytes, fin, 0).expect("no error of the connection");
+    let events = std::iter::from_fn(|| s.poll_event()).collect();
+    let outputs = drain_outputs(&mut s);
+    (s, events, outputs)
+}
+
+fn reset(code: ErrorCode) -> Output {
+    Output::Reset { stream: 0, code }
+}
+
+fn stop(code: ErrorCode) -> Output {
+    Output::StopSending { stream: 0, code }
+}
+
+/// Whatever the room for events, all of a request arrives: with its end in the last bytes, or
+/// told afterwards.
+#[test]
+fn the_end_is_not_lost_when_the_events_are_full() {
+    let bytes = request(&post(Some(9)), &[b"one", b"two", b"six"], false);
+    let with_trailers = request(&post(None), &[b"one", b"two", b"six"], true);
+    for max_pending_events in 1..8 {
+        for (bytes, end_after) in [(&bytes, false), (&bytes, true), (&with_trailers, false), (&with_trailers, true)] {
+            let mut s = Connection::server(Settings { max_pending_events, ..Settings::default() });
+            let mut events = Vec::new();
+            let mut rest = Bytes::copy_from_slice(bytes);
+            while !rest.is_empty() {
+                let left = rest.len();
+                s.recv(0, &mut rest, !end_after, 0).unwrap();
+                assert!(s.pending_events() <= max_pending_events + 2);
+                events.extend(std::iter::from_fn(|| s.poll_event()));
+                assert!(rest.len() < left, "nothing was taken with no event waiting");
+            }
+            if end_after {
+                // The application has not taken anything since.
+                s.recv(0, &mut Bytes::new(), true, 0).unwrap();
+                events.extend(std::iter::from_fn(|| s.poll_event()));
+            }
+            let body: Vec<u8> = events.iter().filter_map(|e| if let Event::Data { data, .. } = e { Some(&data[..]) } else { None }).flatten().copied().collect();
+            assert_eq!(body, b"onetwosix");
+            let ends = events.iter().filter(|e| matches!(e, Event::Trailers { .. } | Event::Data { end_stream: true, .. })).count();
+            assert_eq!(ends, 1, "{max_pending_events} {end_after}: {events:?}");
+            assert!(!s.is_closed());
+        }
+    }
+}
+
+/// The end comes while the events are full.
+#[test]
+fn an_end_alone_is_taken_whatever_waits() {
+    let mut s = Connection::server(Settings { max_pending_events: 1, ..Settings::default() });
+    let bytes = request(&post(None), &[], false);
+    assert_eq!(feed(&mut s, 0, &bytes, false, 0), Ok(bytes.len()));
+    assert_eq!(s.pending_events(), 1);
+    s.recv(0, &mut Bytes::new(), true, 0).unwrap();
+    assert!(matches!(s.poll_event(), Some(Event::Request { end_stream: false, .. })));
+    assert!(matches!(s.poll_event(), Some(Event::Data { end_stream: true, .. })));
+}
+
+/// The response has no content; what the client sends has nothing to do with it.
+#[test]
+fn the_content_of_a_request_does_not_depend_on_the_response() {
+    let mut head = post(None);
+    let bytes = request(&head, &[b"first", b"second"], false);
+    let (mut s, _, _) = served(&bytes[..bytes.len() - 6], false);
+    s.send_headers(0, &[(b":status", b"304")], true).unwrap();
+    feed(&mut s, 0, &bytes[bytes.len() - 6..], true, 0).unwrap();
+    assert!(matches!(s.poll_event(), Some(Event::Data { data, end_stream: true, .. }) if data == "second"[..]));
+    head[0].1 = b"HEAD".to_vec();
+    let (_, events, outputs) = served(&request(&head, &[b"odd"], false), true);
+    assert!(matches!(&events[1], Event::Data { end_stream: true, .. }), "{events:?}");
+    assert_eq!(outputs, []);
+}
+
+#[test]
+fn trailers_do_not_hide_that_content_is_missing() {
+    let (_, events, outputs) = served(&request(&post(Some(10)), &[b"four"], true), true);
+    let error = ErrorCode::H3_MESSAGE_ERROR;
+    assert_eq!(events.last(), Some(&Event::Reset { stream: 0, code: error, by_peer: false }));
+    assert_eq!(outputs, [reset(error), stop(error)]);
+    let (_, events, _) = served(&request(&post(Some(4)), &[b"four"], true), true);
+    assert!(matches!(events.last(), Some(Event::Trailers { .. })));
+}
+
+#[test]
+fn a_length_without_content_is_an_error_before_the_application_hears_of_it() {
+    let (_, events, outputs) = served(&request(&post(Some(10)), &[], false), true);
+    assert_eq!(events, []);
+    assert!(outputs.contains(&reset(ErrorCode::H3_MESSAGE_ERROR)));
+}
+
+/// A client that resets its request gives up the response too, and the server's half of the
+/// stream does not stay open.
+#[test]
+fn a_reset_ends_both_ways() {
+    let (mut s, _, _) = served(&request(&post(None), &[b"half"], false), false);
+    s.on_reset(0, CANCELLED, 0).unwrap();
+    assert_eq!(s.poll_event(), Some(Event::Reset { stream: 0, code: CANCELLED, by_peer: true }));
+    assert_eq!(drain_outputs(&mut s), [reset(CANCELLED)]);
+    assert_eq!(s.open_streams(), 0);
+    // The response is complete, only the upload goes on.
+    let (mut s, _, _) = served(&request(&post(None), &[b"half"], false), false);
+    s.send_headers(0, &[(b":status", b"200")], true).unwrap();
+    drain_outputs(&mut s);
+    s.on_reset(0, CANCELLED, 0).unwrap();
+    assert_eq!(drain_outputs(&mut s), []);
+}
+
+#[test]
+fn a_client_that_does_not_want_the_response_cancels_the_request() {
+    for (fin, outputs) in [(true, vec![reset(CANCELLED)]), (false, vec![reset(CANCELLED), stop(CANCELLED)])] {
+        let (mut s, _, _) = served(&request(&post(None), &[b"half"], false), fin);
+        s.on_stop_sending(0, CANCELLED, 0).unwrap();
+        assert_eq!(s.poll_event(), Some(Event::Reset { stream: 0, code: CANCELLED, by_peer: true }));
+        assert_eq!(drain_outputs(&mut s), outputs);
+        assert_eq!(s.open_streams(), 0);
+    }
+}
+
+/// RFC 9114 section 4.1: a server may answer without the rest of the request.
+#[test]
+fn a_response_goes_on_when_the_server_wants_no_more_of_the_request() {
+    let mut link = Link::defaults();
+    let id = link.client.open(&pairs(&post(None)), false).unwrap();
+    link.pump();
+    link.server.send_headers(id, &[(b":status", b"413")], false).unwrap();
+    link.pump();
+    link.client.on_stop_sending(id, ErrorCode::H3_NO_ERROR, 0).unwrap();
+    assert_eq!(link.client.poll_event(), Some(Event::Stopped { stream: id, code: ErrorCode::H3_NO_ERROR }));
+    assert_eq!(drain_outputs(&mut link.client), [reset(ErrorCode::H3_NO_ERROR)]);
+    assert!(link.client.send_data(id, b"more", false).is_err());
+    let mut rest = frame(DATA_T, b"too much");
+    assert_eq!(feed(&mut link.client, id, &rest, true, 0), Ok(rest.len()));
+    assert!(matches!(link.client.poll_event(), Some(Event::Data { data, end_stream: true, .. }) if data == "too much"[..]));
+    assert_eq!(link.client.open_streams(), 0);
+    rest.clear();
+}
+
+/// Giving streams up in the other way costs us as much.
+#[test]
+fn stopped_responses_count_as_resets() {
+    let limit = Settings::default().abuse.peer_resets_per_window;
+    let bytes = request(&get_request(), &[], false);
+    let mut s = Connection::server(Settings::default());
+    for n in 0..=u64::from(limit) {
+        feed(&mut s, 4 * n, &bytes, true, 0).unwrap();
+        let gone = s.on_stop_sending(4 * n, CANCELLED, 0);
+        assert_eq!(gone.is_err(), n == u64::from(limit), "{n}");
+    }
+    assert!(s.is_closed());
+}
+
+/// What is over in one way is ended in the other one only.
+#[test]
+fn only_open_ways_are_ended() {
+    let (mut s, _, _) = served(&request(&post(None), &[b"half"], false), false);
+    s.send_headers(0, &[(b":status", b"200")], true).unwrap();
+    drain_outputs(&mut s);
+    s.send_reset(0, ErrorCode::H3_NO_ERROR).unwrap();
+    assert_eq!(drain_outputs(&mut s), [stop(ErrorCode::H3_NO_ERROR)]);
+    let (mut s, _, _) = served(&request(&get_request(), &[], false), true);
+    s.send_reset(0, ErrorCode::H3_INTERNAL_ERROR).unwrap();
+    assert_eq!(drain_outputs(&mut s), [reset(ErrorCode::H3_INTERNAL_ERROR)]);
+}
+
+#[test]
+fn a_block_that_cannot_be_decoded_ends_the_connection() {
+    for block in [&[][..], &[0x02, 0x00, 0x80], &[0x00, 0x00, 0xff]] {
+        let mut s = Connection::server(Settings::default());
+        let e = feed(&mut s, 0, &frame(HEADERS_T, block), false, 0).unwrap_err();
+        assert_eq!(e.code, ErrorCode::QPACK_DECOMPRESSION_FAILED, "{block:?}");
+    }
+}
+
+/// Requests whose heads do not come to an end hold no more than their share of memory.
+#[test]
+fn heads_that_wait_for_their_end_are_bounded_together() {
+    let settings = Settings { max_header_block_bytes: 1000, max_collected_bytes: 2500, ..Settings::default() };
+    let mut s = Connection::server(settings);
+    drain_outputs(&mut s);
+    let begun = &frame(HEADERS_T, &[0; 1000])[..500];
+    for stream in [0, 4, 8] {
+        feed(&mut s, stream, begun, false, 0).unwrap();
+    }
+    let refused = |stream| {
+        let code = ErrorCode::H3_REQUEST_REJECTED;
+        [Output::Reset { stream, code }, Output::StopSending { stream, code }]
+    };
+    assert_eq!(drain_outputs(&mut s), refused(8));
+    // One that is given up makes room.
+    s.on_reset(0, CANCELLED, 0).unwrap();
+    assert_eq!(s.poll_event(), None, "nobody knew of it");
+    drain_outputs(&mut s);
+    feed(&mut s, 12, begun, false, 0).unwrap();
+    assert_eq!(drain_outputs(&mut s), []);
+}

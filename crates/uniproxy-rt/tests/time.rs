@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -79,4 +79,32 @@ fn now_advances() {
         rt::sleep(Duration::from_millis(20)).await;
         assert!(rt::now() >= a + Duration::from_millis(20));
     });
+}
+
+/// Two tasks that never wait for anything take turns, and timers run in between.
+#[test]
+fn those_who_yield_let_the_others_go_on() {
+    let order = Rc::new(RefCell::new(Vec::new()));
+    let seen = order.clone();
+    rt::block_on(async move {
+        for name in ["a", "b"] {
+            let order = order.clone();
+            rt::spawn(async move {
+                for _ in 0..3 {
+                    order.borrow_mut().push(name);
+                    rt::yield_now().await;
+                }
+            });
+        }
+        let over = Rc::new(Cell::new(false));
+        let ends = over.clone();
+        rt::spawn(async move {
+            rt::sleep(Duration::from_millis(5)).await;
+            ends.set(true);
+        });
+        while !over.get() {
+            rt::yield_now().await;
+        }
+    });
+    assert_eq!(*seen.borrow(), ["a", "b", "a", "b", "a", "b"]);
 }

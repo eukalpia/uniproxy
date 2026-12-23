@@ -1,16 +1,16 @@
-//! Deterministic counters: fixed time windows and the glitch counter.
+//! A counter for limits like "so many resets in a second", for HTTP/2 and HTTP/3 connections.
 
-/// Counts events in a fixed window of `window_ms`. The time is passed in, so the
-/// counter reads no clock. The window restarts when `now_ms` leaves it.
+/// Counts events in a fixed window of time. The time is passed in: no clock is read. The window
+/// restarts when the time leaves it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct WindowCounter {
+pub struct WindowCounter {
     start_ms: u64,
     count: u32,
 }
 
 impl WindowCounter {
     /// Counts one event at `now_ms` and returns the count in the current window.
-    pub(crate) fn hit(&mut self, now_ms: u64, window_ms: u64) -> u32 {
+    pub fn hit(&mut self, now_ms: u64, window_ms: u64) -> u32 {
         if now_ms < self.start_ms || now_ms - self.start_ms >= window_ms {
             self.start_ms = now_ms;
             self.count = 0;

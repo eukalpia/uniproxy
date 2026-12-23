@@ -1,0 +1,154 @@
+//! Streams, their ends and their windows, on one thread.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use uniproxy_quic::{Bytes, Congestion, Event, Lost, NotWanted, Read, Settings};
+use uniproxy_rt as rt;
+
+use crate::support::{NAME, PROTOCOL, Pair, ask, echo, everybody, lost, some_bytes, until, until_with};
+
+fn pair() -> Pair {
+    Pair::new(Settings::default(), Settings::default(), everybody)
+}
+
+#[test]
+fn what_is_sent_comes_back() {
+    rt::block_on(async {
+        let pair = pair();
+        let (client, server) = pair.connect().await;
+        assert_eq!(server.server_name().as_deref(), Some(NAME));
+        assert_eq!(server.protocol().as_deref(), Some(PROTOCOL));
+        assert_eq!(server.peer_cert(), None);
+        assert!(client.peer_cert().is_some());
+        assert_eq!(client.peer_addr(), pair.addr);
+        rt::spawn(async { drop(echo(server).await) });
+        for len in [0, 1, 1200, 70_000, 5_000_000] {
+            let message = some_bytes(len);
+            assert!(ask(&client, message.clone()).await == message, "{len} bytes");
+        }
+    });
+}
+
+#[test]
+fn every_congestion_control_and_single_datagrams_work() {
+    for congestion in [Congestion::Cubic, Congestion::NewReno, Congestion::Bbr] {
+        rt::block_on(async move {
+            let settings = Settings { congestion, segmentation: false, ..Settings::default() };
+            let (client, server) = Pair::new(settings.clone(), settings, everybody).connect().await;
+            rt::spawn(async { drop(echo(server).await) });
+            let message = some_bytes(500_000);
+            assert!(ask(&client, message.clone()).await == message, "{congestion:?}");
+        });
+    }
+}
+
+#[test]
+fn a_peer_opens_no_more_streams_than_it_may() {
+    rt::block_on(async {
+        let settings = Settings { streams: 3, ..Settings::default() };
+        let (client, server) = Pair::new(settings, Settings::default(), everybody).connect().await;
+        let ids: Vec<_> = (0..3).map(|_| client.open(true).unwrap()).collect();
+        assert_eq!(client.open(true), None);
+        rt::spawn(async { drop(echo(server).await) });
+        client.finish(ids[0]).unwrap();
+        // The stream is over when both of its ways are, and then another may be opened.
+        until(&client, |e| (e == Event::Readable(ids[0])).then_some(())).await;
+        assert_eq!(client.read(ids[0], 1), Read::End);
+        until(&client, |e| (e == Event::MayOpen).then_some(())).await;
+        assert!(client.open(true).is_some());
+    });
+}
+
+#[test]
+fn a_peer_that_is_not_read_sends_no_more_than_its_windows() {
+    rt::block_on(async {
+        let (stream_window, window) = (100_000, 250_000);
+        let settings = Settings { stream_window, window, ..Settings::default() };
+        let (client, server) = Pair::new(settings, Settings::default(), everybody).connect().await;
+        let ids: Vec<_> = (0..4).map(|_| client.open(true).unwrap()).collect();
+        let mut taken = Vec::new();
+        for id in &ids {
+            taken.push(client.write(*id, &mut [Bytes::from(vec![7; 1_000_000])]).unwrap());
+        }
+        assert_eq!(taken, [100_000, 100_000, 50_000, 0]);
+        until_with(&server, &client, |e| (e == Event::Readable(ids[0])).then_some(())).await;
+        // What is read is given back.
+        let mut read = 0;
+        while read < 100_000 {
+            match server.read(ids[0], usize::MAX) {
+                Read::Data(b) => read += b.len(),
+                Read::Nothing => until_with(&server, &client, |e| (e == Event::Readable(ids[0])).then_some(())).await,
+                other => panic!("{other:?}"),
+            }
+        }
+        until_with(&client, &server, |e| (e == Event::Writable(ids[0])).then_some(())).await;
+        assert!(client.write(ids[0], &mut [Bytes::from(vec![7; 1_000_000])]).unwrap() > 0);
+    });
+}
+
+#[test]
+fn what_is_not_acknowledged_is_bounded() {
+    rt::block_on(async {
+        let settings = Settings { send_window: 60_000, ..Settings::default() };
+        let (client, _server) = Pair::new(Settings::default(), settings, everybody).connect().await;
+        let id = client.open(true).unwrap();
+        let taken = client.write(id, &mut [Bytes::from(vec![7; 1_000_000])]).unwrap();
+        assert_eq!(taken, 60_000);
+    });
+}
+
+#[test]
+fn codes_reach_the_other_side() {
+    rt::block_on(async {
+        let (client, server) = pair().connect().await;
+        let (given_up, stopped) = (client.open(true).unwrap(), client.open(false).unwrap());
+        client.write(given_up, &mut [Bytes::from_static(b"begun")]).unwrap();
+        client.write(stopped, &mut [Bytes::from_static(b"begun")]).unwrap();
+        client.reset(given_up, 0x10c);
+        let client = Rc::new(client);
+        let task = client.clone();
+        let heard = Rc::new(Cell::new(None));
+        let hears = heard.clone();
+        rt::spawn(async move {
+            hears.set(Some(until(&task, |e| if let Event::Stopped { stream, code } = e { Some((stream, code)) } else { None }).await));
+            drop(until(&task, lost).await);
+        });
+        let id = until(&server, |e| if let Event::Readable(id) = e { (id == given_up).then_some(id) } else { None }).await;
+        let read = loop {
+            match server.read(id, usize::MAX) {
+                Read::Data(_) => {}
+                Read::Nothing => server.changed().await,
+                other => break other,
+            }
+        };
+        assert_eq!(read, Read::Reset(0x10c));
+        assert_eq!(server.read(id, 1), Read::Unknown);
+        server.stop(stopped, 0x103);
+        while heard.get().is_none() {
+            let _ = rt::timeout(Duration::from_millis(20), server.changed()).await;
+        }
+        assert_eq!(heard.get(), Some((stopped, 0x103)));
+        assert_eq!(client.write(stopped, &mut [Bytes::from_static(b"more")]), Err(NotWanted));
+        // Numbers that name nothing.
+        assert_eq!(server.read(u64::MAX, 1), Read::Unknown);
+        assert_eq!(server.write(4000, &mut [Bytes::from_static(b"?")]), Err(NotWanted));
+        server.reset(4000, 0);
+        server.stop(4000, 0);
+    });
+}
+
+#[test]
+fn the_end_of_a_connection_has_a_code() {
+    rt::block_on(async {
+        let pair = pair();
+        let (client, server) = pair.connect().await;
+        server.close(0x100, "done");
+        assert_eq!(until(&server, lost).await, Lost::ByUs);
+        assert_eq!(until(&client, lost).await, Lost::Closed(0x100));
+        let (client, server) = pair.connect().await;
+        drop(server);
+        assert_eq!(until(&client, lost).await, Lost::Closed(0));
+    });
+}
