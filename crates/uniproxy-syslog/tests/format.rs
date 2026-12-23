@@ -27,6 +27,7 @@ fn record(level: Level, msg: &[u8]) -> LogRecord<'_> {
         timestamp: Timestamp::new(UNIX_SECS, MICROS),
         tag: None,
         message: msg,
+        sd: b"",
     }
 }
 
@@ -269,6 +270,7 @@ fn record_tag_overrides_ident_tag() {
         timestamp: Timestamp::new(UNIX_SECS, MICROS),
         tag: Some("proxy-x"),
         message: b"hello",
+        sd: b"",
     };
     let out = String::from_utf8(render_line(&d, &ident(), &rec)).expect("utf8");
     assert_eq!(out, "<134>Jan  2 03:04:05 host1 proxy-x[4242]: hello");

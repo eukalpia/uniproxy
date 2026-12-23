@@ -13,7 +13,7 @@ use uniproxy_rt::StreamOpts;
 use uniproxy_rt::{self as rt, AsyncStream, TcpStream};
 use uniproxy_tls::{ClientConfig, ServerName, TlsClientStream};
 
-use crate::announce::{Announce, Client};
+use crate::announce::Announce;
 use crate::cut::{self, Cuttable, Fate, Why};
 use crate::lb::Server;
 
@@ -167,13 +167,12 @@ impl AsyncStream for Upstream {
 /// Connects to `server` within `limit`, TLS handshake included. For health checks and other
 /// connections with no client: a server with `send-proxy` gets a LOCAL header.
 pub async fn connect(server: &Server, limit: Duration) -> io::Result<Upstream> {
-    connect_for(server, None, limit).await
+    connect_for(server, server.introduction().announce(None, None), limit).await
 }
 
-/// Like [`connect`], for the request of `client`: a server with `send-proxy` gets a header with
-/// the client's addresses first.
-pub async fn connect_for(server: &Server, client: Option<Client>, limit: Duration) -> io::Result<Upstream> {
-    connect_with(server, server.tls.as_ref(), client, limit, &StreamOpts::default()).await
+/// Like [`connect`], for a client: a server with `send-proxy` gets the header `announced` first.
+pub async fn connect_for(server: &Server, announced: Option<Announce>, limit: Duration) -> io::Result<Upstream> {
+    connect_with(server, server.tls.as_ref(), announced, limit, &StreamOpts::default()).await
 }
 
 /// Like [`connect_for`], with these TLS settings instead of the server's, and the socket options
@@ -185,7 +184,7 @@ pub async fn connect_for(server: &Server, client: Option<Client>, limit: Duratio
 pub async fn connect_with(
     server: &Server,
     tls: Option<&ServerTls>,
-    client: Option<Client>,
+    announced: Option<Announce>,
     limit: Duration,
     opts: &StreamOpts,
 ) -> io::Result<Upstream> {
@@ -195,7 +194,7 @@ pub async fn connect_with(
     }
     let (first, cuts) = (server.addr(), server.cuts());
     let addrs: Vec<Addr> = std::iter::once(first).chain(server.others(first)).collect();
-    let up = connect_first(&addrs, tls, Announce::of(server.send_proxy(), client), limit, opts).await?;
+    let up = connect_first(&addrs, tls, announced, limit, opts).await?;
     up.serve(server);
     cut::remember(&up.link);
     // On the list first, and then the look: an order that comes from now on finds it there.
@@ -222,7 +221,7 @@ pub async fn connect_first(
     for &addr in addrs {
         let share = by.saturating_duration_since(Instant::now()) / left;
         left -= 1;
-        let attempt = connect_to(addr, tls, announced, opts);
+        let attempt = connect_to(addr, tls, announced.as_ref(), opts);
         match rt::timeout(share, attempt).await.unwrap_or_else(|_| Err(late(share))) {
             Ok(transport) => return Ok(Upstream::new(addr, announced, transport)),
             Err(e) if several => {
@@ -241,12 +240,10 @@ fn late(limit: Duration) -> io::Error {
 
 /// One address: the connection, the PROXY header if any, then TLS. The header is the first thing on the
 /// wire, before the handshake.
-async fn connect_to(addr: Addr, tls: Option<&ServerTls>, announced: Option<Announce>, opts: &StreamOpts) -> io::Result<Transport> {
+async fn connect_to(addr: Addr, tls: Option<&ServerTls>, announced: Option<&Announce>, opts: &StreamOpts) -> io::Result<Transport> {
     let tcp = TcpStream::connect_with(addr, opts).await?;
     if let Some(a) = announced {
-        let mut head = Vec::new();
-        a.encode(&mut head);
-        tcp.send_all(Buf::from_vec(head)).await.0?;
+        tcp.send_all(Buf::from_vec(a.as_bytes().to_vec())).await.0?;
     }
     match tls {
         None => Ok(Transport::Plain(tcp)),

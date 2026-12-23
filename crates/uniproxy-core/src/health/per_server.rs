@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
+use uniproxy_acl::cond::AclSet;
 use uniproxy_config::model::{Backend, BackendTls, HealthCheck};
 
-use super::CheckParams;
+use super::{CheckParams, HttpProbe, Probe};
 use super::target::wants_tls;
 use crate::overview::CheckLayer;
 use crate::upstream::TlsBuilder;
@@ -35,12 +36,16 @@ pub struct ChecksBuilder<'a> {
     /// `None`: `health: off`.
     route: Option<CheckParams>,
     backend_tls: &'a BackendTls,
+    /// The acl set that formats and expressions of the checks are compiled with.
+    acls: &'a AclSet,
     each: Vec<Option<CheckParams>>,
 }
 
 impl<'a> ChecksBuilder<'a> {
-    pub fn new(health: &HealthCheck, backend_tls: &'a BackendTls) -> ChecksBuilder<'a> {
-        ChecksBuilder { route: health.enabled.then(|| CheckParams::from(health)), backend_tls, each: Vec::new() }
+    /// Compiles the route's check. An error is a format or an expression that does not compile.
+    pub fn new(health: &HealthCheck, backend_tls: &'a BackendTls, acls: &'a AclSet) -> Result<ChecksBuilder<'a>, String> {
+        let route = health.enabled.then(|| CheckParams::compile(health, acls)).transpose()?;
+        Ok(ChecksBuilder { route, backend_tls, acls, each: Vec::new() })
     }
 
     /// The next `servers` servers are those of `b`.
@@ -48,7 +53,7 @@ impl<'a> ChecksBuilder<'a> {
         // A server with a named check (`check: NAME`) is checked by it, whatever the route says.
         let named = b.check.as_ref().and_then(|c| c.base.as_deref());
         let check = match (named, &self.route) {
-            (Some(base), _) if base.enabled => of_server(&CheckParams::from(base), b, self.backend_tls, tls)?,
+            (Some(base), _) if base.enabled => of_server(&CheckParams::compile(base, self.acls)?, b, self.backend_tls, tls)?,
             (Some(_), _) => None,
             (None, Some(route)) => of_server(route, b, self.backend_tls, tls)?,
             (None, None) => None,
@@ -59,6 +64,15 @@ impl<'a> ChecksBuilder<'a> {
 
     pub fn done(self) -> Checks {
         Checks(self.each.into())
+    }
+}
+
+/// Whether the probe speaks HTTP/2: its TLS must offer `h2`.
+pub(super) fn needs_h2(probe: &Probe) -> bool {
+    match probe {
+        Probe::Grpc(_) => true,
+        Probe::Http(h) => h.h2,
+        _ => false,
     }
 }
 
@@ -79,8 +93,27 @@ fn of_server(route: &CheckParams, b: &Backend, backend_tls: &BackendTls, tls: &m
         p.downinter = own.downinter.or(p.downinter);
         p.rise = own.rise.unwrap_or(p.rise);
         p.fall = own.fall.unwrap_or(p.fall);
+        if let Some(agent) = &own.agent {
+            p.agent = agent.clone();
+        }
+        if let Some(h2) = own.h2 {
+            p.probe = match &p.probe {
+                Probe::Http(h) => Probe::Http(Arc::new(HttpProbe { h2, ..(**h).clone() })),
+                _ if h2 => return Err("check-proto h2 is for an HTTP check".into()),
+                other => other.clone(),
+            };
+        }
+        if let Some(observe) = own.observe {
+            p.observe = observe;
+        }
+        p.error_limit = own.error_limit.unwrap_or(p.error_limit);
+        p.on_error = own.on_error.unwrap_or(p.on_error);
+        p.init_state = own.init_state.unwrap_or(p.init_state);
     }
-    if !b.tls && wants_tls(p.tls, p.is_moved(), false) {
+    if needs_h2(&p.probe) && wants_tls(p.tls, p.is_moved(), b.tls) {
+        // HTTP/2 by ALPN: the check's own TLS, whatever the traffic speaks.
+        p.own_tls = tls.server(&Backend { tls: true, http2: true, ..b.clone() }, backend_tls)?;
+    } else if !b.tls && wants_tls(p.tls, p.is_moved(), false) {
         p.own_tls = tls.server(&Backend { tls: true, ..b.clone() }, backend_tls)?;
     }
     Ok(Some(p))

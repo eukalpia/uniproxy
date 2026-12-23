@@ -6,7 +6,7 @@ use crate::common;
 use common::log::Info;
 use uniproxy_acl::cond::AclSet;
 use uniproxy_acl::conv::Scratch;
-use uniproxy_acl::ctx::TestCtx;
+use uniproxy_acl::ctx::{FrontConn, TestCtx, TlsSession};
 use uniproxy_rules::LogFmt;
 use uniproxy_rules::logfmt::{self, LogInfo};
 
@@ -14,6 +14,9 @@ use uniproxy_rules::logfmt::{self, LogInfo};
 fn tls_ctx() -> TestCtx {
     let mut ctx = TestCtx::get("/index.html");
     ctx.sni = Some(b"1wt.eu".to_vec());
+    ctx.ssl = true;
+    ctx.tls_session = Some(TlsSession { protocol: "TLSv1.3", cipher: Some("TLS_AES_256_GCM_SHA384"), key_bits: None, resumed: false, curve: None });
+    ctx.front = Some(FrontConn { http_major: 1, received_proxy: false, streams_limit: None });
     ctx
 }
 

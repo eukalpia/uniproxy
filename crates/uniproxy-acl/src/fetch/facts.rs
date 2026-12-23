@@ -19,12 +19,14 @@ pub(super) static FACTS: &[FetchDef] = facts![
     "fe_id" Int Fact::FrontendId;
     "be_name" Str Fact::BackendName;
     "be_id" Int Fact::BackendId;
+    "fe_client_timeout" Int Fact::Timeout(Stage::Client, Of::Frontend);
     "fe_tarpit_timeout" Int Fact::Timeout(Stage::Tarpit, Of::Frontend);
     "be_connect_timeout" Int Fact::Timeout(Stage::Connect, Of::Backend);
     "be_queue_timeout" Int Fact::Timeout(Stage::Queue, Of::Backend);
     "be_server_timeout" Int Fact::Timeout(Stage::Server, Of::Backend);
     "be_tarpit_timeout" Int Fact::Timeout(Stage::Tarpit, Of::Backend);
     "be_tunnel_timeout" Int Fact::Timeout(Stage::Tunnel, Of::Backend);
+    "cur_client_timeout" Int Fact::Timeout(Stage::Client, Of::Request);
     "cur_connect_timeout" Int Fact::Timeout(Stage::Connect, Of::Request);
     "cur_queue_timeout" Int Fact::Timeout(Stage::Queue, Of::Request);
     "cur_server_timeout" Int Fact::Timeout(Stage::Server, Of::Request);
@@ -55,6 +57,8 @@ pub(super) static FACTS: &[FetchDef] = facts![
     "res.comp_algo" Str Fact::Compression;
     "last_rule_file" Str Fact::LastRuleFile;
     "last_rule_line" Int Fact::LastRuleLine;
+    "fc_pp_authority" Str Fact::Announced(0x02);
+    "fc_pp_unique_id" Str Fact::Announced(0x05);
 ];
 
 /// Whether the fetch `name` still has its value when the message is gone.

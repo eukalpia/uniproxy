@@ -28,7 +28,7 @@ mod kqueue;
 #[cfg(target_os = "linux")]
 mod epoll;
 
-pub use driver::{ACCEPT_BATCH, Accepted, Completion, Driver, Notifier, Op, Token};
+pub use driver::{ACCEPT_BATCH, Accepted, Completion, Driver, Notifier, Op, SockKey, Token};
 pub use readers::ManyReaders;
 pub use sock::Sock;
 

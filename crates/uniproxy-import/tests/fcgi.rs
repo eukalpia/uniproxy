@@ -114,7 +114,9 @@ fn http_checks_of_fcgi_servers_are_refused_at_their_line() {
              fcgi-app php\n    docroot /srv\n"
         )
     };
-    let d = fails(&src("check"));
-    assert!(has_error(&d, 7, "option httpchk"), "{d:#?}");
+    // The route's HTTP check runs the application: the check is the route's, not refused.
+    let (cfg, _) = crate::common::ok(&src("check"));
+    let p = crate::common::only_proxy(&cfg, "*");
+    assert_eq!(p.health.path.as_deref(), Some("/ping"));
     converts(&src("")); // nothing is checked
 }

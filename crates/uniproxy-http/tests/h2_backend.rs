@@ -594,9 +594,9 @@ fn a_connection_that_names_a_client_is_shared_by_its_requests_only() {
         let cfg = tcp::TcpProxyConfig {
             connect_timeout: second,
             queue_timeout: second,
-            idle_timeout: second * 10,
+            patience: (second * 10).into(),
             retries: 0,
-            accept_proxy: true,
+            accept_proxy: true, tls: None,
             gate: uniproxy_core::gate::Gate::new("t", 100, uniproxy_core::gate::Global::new(100)),
             proxy_header_timeout: second,
             rules: None,

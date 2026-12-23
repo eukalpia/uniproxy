@@ -21,6 +21,7 @@
 
 pub mod cast;
 pub mod cond;
+pub mod conn_error;
 pub mod conv;
 pub mod ctx;
 pub mod fact;

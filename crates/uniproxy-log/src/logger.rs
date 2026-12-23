@@ -14,7 +14,7 @@ use uniproxy_syslog::{Level, LogRecord, LogTargets, TargetStats, Timestamp};
 
 use crate::LogHandle;
 use crate::out::Out;
-use crate::ring::Ring;
+use crate::ring::{Ring, SD_SEP};
 
 /// Where log lines go.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,10 +213,16 @@ struct Writer {
 fn forward_lines(partial: &mut Vec<u8>, mut bytes: &[u8], targets: &LogTargets, out: &mut Out) {
     while let Some(i) = bytes.iter().position(|&b| b == b'\n') {
         let mut forward = |line: &[u8]| {
-            let Some((level, message)) = line.split_first() else { return };
+            let Some((level, rest)) = line.split_first() else { return };
             let level = Level::from_number(level.wrapping_sub(b'0')).unwrap_or(Level::Info);
+            // Layout: level, structured data, SEP, message, LF (see `LogHandle::log_sd_at`).
+            let (sd, message) = match rest.iter().position(|&b| b == SD_SEP) {
+                Some(i) => (&rest[..i], &rest[i + 1..]),
+                None => (&rest[..0], rest),
+            };
             out.put(message);
-            targets.send(&LogRecord { level, timestamp: Timestamp::now(), tag: None, message: &message[..message.len() - 1] });
+            let body = &message[..message.len().saturating_sub(1)];
+            targets.send(&LogRecord { level, timestamp: Timestamp::now(), tag: None, message: body, sd });
         };
         let (line, rest) = bytes.split_at(i + 1);
         if partial.is_empty() {

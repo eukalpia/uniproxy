@@ -41,9 +41,9 @@ mod server;
 
 pub use book::{Listing, Status};
 pub use cert::{CertStore, ReloadableCerts, pem_has_key};
-pub use info::Details;
+pub use info::{Details, key_algorithm};
 pub use presented::Presented;
-pub use served::ServedCerts;
+pub use served::{ListenerCerts, ServedCerts};
 pub use client::{ClientOptions, RootsChoice, TlsClientStream, client_config, client_config_with};
 pub use conn::Conn;
 pub use engine::Negotiated;

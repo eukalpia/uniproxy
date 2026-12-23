@@ -21,6 +21,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use pages::Reply;
 use uniproxy_acl::lists::Lists;
 use uniproxy_buf::Buf;
 use uniproxy_core::names::Resolver;
@@ -49,6 +50,10 @@ pub struct Admin {
     pub threads: usize,
     /// Limits shared by the frontends: `set maxconn global`, `set rate-limit connections`.
     pub global: Arc<uniproxy_core::gate::Global>,
+    /// `Hard_maxconn` of `show info`: the connections the configuration allows at most.
+    pub hard_maxconn: u32,
+    /// `Ulimit-n` of `show info`: the soft limit on open files when the process started.
+    pub open_files: Option<u64>,
     /// Where the endpoint listens, for `show cli sockets`.
     pub listen: String,
     pub started: Instant,
@@ -121,7 +126,12 @@ impl Drop for Place {
 
 async fn answer<S: AsyncStream>(s: &S, admin: &Admin) {
     let reply = match request::read(s).await {
-        Ok(request) => pages::reply(admin, &request),
+        Ok(request) => match &request.what {
+            request::What::Commands(line) => {
+                Reply::ok(pages::TEXT, api::run(admin, line, pages::level(admin, &request)).await)
+            }
+            _ => pages::reply(admin, &request),
+        },
         Err(request::Unread::Gone) => return,
         Err(request::Unread::Bad(why)) => pages::bad_request(why),
     };

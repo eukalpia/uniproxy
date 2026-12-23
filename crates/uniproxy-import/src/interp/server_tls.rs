@@ -86,10 +86,6 @@ pub(super) fn param(p: &mut ServerParams, opt: &str, args: &[Word], i: &mut usiz
             line,
             format!("server: параметр \"{opt}\" не переносится: клиент rustls не отключает билеты по одному серверу, только возобновление целиком (ssl-reuse)"),
         ),
-        "send-proxy-v2-ssl" | "send-proxy-v2-ssl-cn" => cx.diags.error(
-            line,
-            format!("server: параметр \"{opt}\" не переносится: TLV SSL в заголовке PROXY v2 пока не отправляются"),
-        ),
         _ => return false,
     }
     true

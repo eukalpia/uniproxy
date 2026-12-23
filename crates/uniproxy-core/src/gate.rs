@@ -1,6 +1,7 @@
 //! How many connections are taken from the clients: each frontend has its own limit and can be
 //! closed (`disable frontend`, `set maxconn frontend`), and all of them share the limits of the
-//! process (`limits.max_connections`, `set maxconn global`, `set rate-limit connections global`).
+//! process (`limits.max_connections`, `limits.max_tls_connections`, how many come in a second, and
+//! what `set maxconn global` and `set rate-limit` make of them).
 //!
 //! An accept loop takes a connection from the kernel, then waits for a [`place`](Gate::enter)
 //! for it. The client cannot tell this from waiting in the kernel's queue, where all those
@@ -17,8 +18,53 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
+use uniproxy_config::model::Limits;
 use uniproxy_rt::{self as rt, overload};
 use uniproxy_stick::FreqCounter;
+
+/// At most so many in a second. Zero: no limit, and nothing is counted.
+struct Rate {
+    most: AtomicU64,
+    came: FreqCounter,
+}
+
+impl Rate {
+    fn new(most: u64) -> Rate {
+        Rate { most: AtomicU64::new(most), came: FreqCounter::new(Duration::from_secs(1)) }
+    }
+
+    fn most(&self) -> u64 {
+        self.most.load(Ordering::Relaxed)
+    }
+
+    /// How long until one more stays within the limit.
+    fn too_soon_by(&self, now_ms: impl Fn() -> u64) -> Duration {
+        match self.most() {
+            0 => Duration::ZERO,
+            // The counter's total has 1000 for each one of the last second.
+            most => Duration::from_millis(self.came.ms_until_total_at_most(now_ms(), (most - 1).saturating_mul(1000))),
+        }
+    }
+
+    fn count(&self, now_ms: impl Fn() -> u64, n: u64) {
+        if self.most() > 0 {
+            self.came.add(now_ms(), n);
+        }
+    }
+}
+
+/// What comes too fast (`set rate-limit <what> global`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fast {
+    /// All that is accepted.
+    Connections,
+    /// Those that the `connection` rules let in.
+    Sessions,
+    /// Those that begin with a TLS handshake.
+    Tls,
+    /// Bytes of responses that are given to be compressed.
+    Compressed,
+}
 
 /// What all frontends share.
 pub struct Global {
@@ -26,21 +72,34 @@ pub struct Global {
     /// `limits.max_connections`: `set maxconn global` may not go above it.
     configured: u32,
     open: AtomicUsize,
-    /// The most connections in a second. Zero: no limit.
-    most_per_second: AtomicU32,
-    accepted: FreqCounter,
+    /// `limits.max_tls_connections`
+    most_tls: u32,
+    open_tls: AtomicUsize,
+    connections: Rate,
+    sessions: Rate,
+    tls: Rate,
+    compressed: Rate,
     began: Instant,
     line: Line,
 }
 
 impl Global {
+    /// No limits but the number of connections.
     pub fn new(max_connections: u32) -> Arc<Global> {
+        Global::of(&Limits { max_connections, ..Limits::default() })
+    }
+
+    pub fn of(l: &Limits) -> Arc<Global> {
         Arc::new(Global {
-            most: AtomicU32::new(max_connections),
-            configured: max_connections,
+            most: AtomicU32::new(l.max_connections),
+            configured: l.max_connections,
             open: AtomicUsize::new(0),
-            most_per_second: AtomicU32::new(0),
-            accepted: FreqCounter::new(Duration::from_secs(1)),
+            most_tls: l.max_tls_connections.unwrap_or(u32::MAX),
+            open_tls: AtomicUsize::new(0),
+            connections: Rate::new(l.max_connections_per_second.into()),
+            sessions: Rate::new(l.max_sessions_per_second.into()),
+            tls: Rate::new(l.max_tls_per_second.into()),
+            compressed: Rate::new(l.max_compression_rate.map_or(0, |b| b.0)),
             began: Instant::now(),
             line: Line::default(),
         })
@@ -60,9 +119,33 @@ impl Global {
         Ok(())
     }
 
-    pub fn set_max_per_second(&self, most: u32) {
-        self.most_per_second.store(most, Ordering::Relaxed);
+    fn rate(&self, what: Fast) -> &Rate {
+        match what {
+            Fast::Connections => &self.connections,
+            Fast::Sessions => &self.sessions,
+            Fast::Tls => &self.tls,
+            Fast::Compressed => &self.compressed,
+        }
+    }
+
+    /// Zero: no limit.
+    pub fn max_per_second(&self, what: Fast) -> u64 {
+        self.rate(what).most()
+    }
+
+    pub fn set_max_per_second(&self, what: Fast, most: u64) {
+        self.rate(what).most.store(most, Ordering::Relaxed);
         self.line.wake_all();
+    }
+
+    /// Whether one more response may be compressed: the rate is not reached.
+    pub fn may_compress(&self) -> bool {
+        self.compressed.too_soon_by(|| self.now_ms()).is_zero()
+    }
+
+    /// So many bytes were given to be compressed.
+    pub fn compressed(&self, bytes: usize) {
+        self.compressed.count(|| self.now_ms(), bytes as u64);
     }
 
     /// Connections open now, through all frontends.
@@ -70,22 +153,26 @@ impl Global {
         self.open.load(Ordering::Acquire)
     }
 
+    /// `limits.max_tls_connections`, if there is such a limit.
+    pub fn max_tls_connections(&self) -> Option<u32> {
+        Some(self.most_tls).filter(|&n| n != u32::MAX)
+    }
+
+    /// Connections of clients that speak TLS, open now.
+    pub fn open_tls(&self) -> usize {
+        self.open_tls.load(Ordering::Acquire)
+    }
+
     fn has_room(&self) -> bool {
         self.open.load(Ordering::Relaxed) < self.max_connections() as usize
     }
 
-    fn now_ms(&self) -> u64 {
-        rt::now().saturating_duration_since(self.began).as_millis() as u64
+    fn has_room_for_tls(&self) -> bool {
+        self.open_tls.load(Ordering::Relaxed) < self.most_tls as usize
     }
 
-    /// How long until one more connection stays within the rate.
-    fn too_soon_by(&self) -> Duration {
-        let most = u64::from(self.most_per_second.load(Ordering::Relaxed));
-        if most == 0 {
-            return Duration::ZERO;
-        }
-        // The counter's total has 1000 for each connection of the last second.
-        Duration::from_millis(self.accepted.ms_until_total_at_most(self.now_ms(), (most - 1) * 1000))
+    fn now_ms(&self) -> u64 {
+        rt::now().saturating_duration_since(self.began).as_millis() as u64
     }
 }
 
@@ -93,12 +180,25 @@ impl Global {
 #[derive(Debug, PartialEq, Eq)]
 pub struct TooMany;
 
+/// What a frontend is to begin with.
+#[derive(Debug, Clone, Copy)]
+pub struct Frontend {
+    pub max_connections: u32,
+    /// Zero: no limit.
+    pub max_per_second: u32,
+    /// Its clients speak TLS.
+    pub tls: bool,
+}
+
 /// One frontend.
 pub struct Gate {
     name: String,
     enabled: AtomicBool,
     most: AtomicU32,
     open: AtomicUsize,
+    /// `max_connections_per_second` of the listener: of those that the rules let in.
+    rate: Rate,
+    tls: bool,
     global: Arc<Global>,
 }
 
@@ -112,11 +212,17 @@ enum No {
 
 impl Gate {
     pub fn new(name: impl Into<String>, max_connections: u32, global: Arc<Global>) -> Arc<Gate> {
+        Gate::of(name, Frontend { max_connections, max_per_second: 0, tls: false }, global)
+    }
+
+    pub fn of(name: impl Into<String>, f: Frontend, global: Arc<Global>) -> Arc<Gate> {
         Arc::new(Gate {
             name: name.into(),
             enabled: AtomicBool::new(true),
-            most: AtomicU32::new(max_connections),
+            most: AtomicU32::new(f.max_connections),
             open: AtomicUsize::new(0),
+            rate: Rate::new(f.max_per_second.into()),
+            tls: f.tls,
             global,
         })
     }
@@ -154,17 +260,52 @@ impl Gate {
         self.open.load(Ordering::Acquire)
     }
 
+    /// The most in a second, of those that the rules let in. Zero: no limit.
+    pub fn max_per_second(&self) -> u64 {
+        self.rate.most()
+    }
+
     fn has_room(&self) -> bool {
-        self.enabled() && self.open.load(Ordering::Relaxed) < self.max_connections() as usize
+        self.enabled()
+            && self.open.load(Ordering::Relaxed) < self.max_connections() as usize
+            && (!self.tls || self.global.has_room_for_tls())
     }
 
     /// A place for a connection that was accepted. Waits for it while the frontend is disabled or
     /// full, while the process is full or overloaded, and while connections come too fast. A
     /// graceful shutdown ends the wait: what was accepted is served, past any limit.
     pub async fn enter(self: &Arc<Self>) -> Open {
-        while overload::level() == overload::Level::Overload && !rt::shutdown_requested() {
-            rt::sleep(Duration::from_millis(10)).await;
+        self.greet().await;
+        self.place().await
+    }
+
+    /// [`enter`](Gate::enter) for those that `welcome` lets in: the others get no place, nor
+    /// wait for one. A panic of `welcome` turns away one client, not the whole accept loop.
+    pub async fn enter_if(self: &Arc<Self>, welcome: impl FnOnce() -> bool) -> Option<Open> {
+        self.greet().await;
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(welcome)) {
+            Ok(true) => Some(self.place().await),
+            _ => None,
         }
+    }
+
+    /// Everybody who comes costs something, also those who are turned away.
+    async fn greet(&self) {
+        let now_ms = || self.global.now_ms();
+        while !rt::shutdown_requested() {
+            let after = match overload::level() {
+                overload::Level::Overload => Duration::from_millis(10),
+                _ => self.global.connections.too_soon_by(now_ms),
+            };
+            if after.is_zero() {
+                break;
+            }
+            pause(after).await;
+        }
+        self.global.connections.count(now_ms, 1);
+    }
+
+    async fn place(self: &Arc<Self>) -> Open {
         match self.take() {
             Ok(place) => place,
             Err(_) => self.wait().await,
@@ -191,8 +332,7 @@ impl Gate {
             .await;
             match taken {
                 Ok(open) => return open,
-                // In short steps, because the limit may be lifted meanwhile.
-                Err(after) => _ = rt::timeout(after.min(Duration::from_millis(100)), rt::wait_shutdown()).await,
+                Err(after) => pause(after).await,
             }
         }
     }
@@ -201,30 +341,47 @@ impl Gate {
         if !self.enabled() {
             return Err(No::Room);
         }
-        let after = self.global.too_soon_by();
+        let global = &self.global;
+        let now_ms = || global.now_ms();
+        let rates = [Some(&global.sessions), Some(&self.rate), self.tls.then_some(&global.tls)].into_iter().flatten();
+        let after = rates.clone().map(|r| r.too_soon_by(now_ms)).max().unwrap_or_default();
         if !after.is_zero() {
             return Err(No::Yet(after));
         }
         if !add_below(&self.open, self.max_connections()) {
             return Err(No::Room);
         }
-        if !add_below(&self.global.open, self.global.max_connections()) {
+        if self.tls && !add_below(&global.open_tls, global.most_tls) {
             self.open.fetch_sub(1, Ordering::AcqRel);
             // Another loop of this frontend may have seen it full just now.
-            self.global.line.wake_next(&self.global);
+            global.line.wake_next(global);
             return Err(No::Room);
         }
-        if self.global.most_per_second.load(Ordering::Relaxed) > 0 {
-            self.global.accepted.add(self.global.now_ms(), 1);
+        if !add_below(&global.open, global.max_connections()) {
+            self.open.fetch_sub(1, Ordering::AcqRel);
+            if self.tls {
+                global.open_tls.fetch_sub(1, Ordering::AcqRel);
+            }
+            global.line.wake_next(global);
+            return Err(No::Room);
         }
+        rates.for_each(|r| r.count(now_ms, 1));
         Ok(Open(self.clone()))
     }
 
     fn take_anyway(self: &Arc<Self>) -> Open {
         self.open.fetch_add(1, Ordering::AcqRel);
         self.global.open.fetch_add(1, Ordering::AcqRel);
+        if self.tls {
+            self.global.open_tls.fetch_add(1, Ordering::AcqRel);
+        }
         Open(self.clone())
     }
+}
+
+/// In short steps, because the limit may be lifted meanwhile.
+async fn pause(time: Duration) {
+    let _ = rt::timeout(time.min(Duration::from_millis(100)), rt::wait_shutdown()).await;
 }
 
 fn add_below(count: &AtomicUsize, most: u32) -> bool {
@@ -251,6 +408,9 @@ impl Drop for Open {
     fn drop(&mut self) {
         let global = &self.0.global;
         self.0.open.fetch_sub(1, Ordering::AcqRel);
+        if self.0.tls {
+            global.open_tls.fetch_sub(1, Ordering::AcqRel);
+        }
         global.open.fetch_sub(1, Ordering::AcqRel);
         global.line.wake_next(global);
     }

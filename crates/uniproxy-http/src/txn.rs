@@ -5,49 +5,24 @@
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 
 use uniproxy_acl::sample::Sample;
 use uniproxy_h1::Header;
-use uniproxy_rules::{Edits, LogLevel, Pos};
+use uniproxy_rules::{Edits, LogLevel, Pos, Vars};
 
 use crate::service::HttpService;
 use crate::site_opts::CaptureSlots;
 use crate::stick::StickState;
 
-/// Variables by their full names (`txn.id`). There are never more than the rules name.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Vars(Vec<(String, Sample<'static>)>);
-
-impl Vars {
-    fn get(&self, name: &str) -> Option<Sample<'static>> {
-        self.0.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone())
-    }
-
-    /// Sets a variable, or removes it.
-    fn put(&mut self, name: &str, value: Option<&Sample<'static>>) {
-        let at = self.0.iter().position(|(n, _)| n == name);
-        match (at, value) {
-            (Some(i), Some(v)) => self.0[i].1 = v.clone(),
-            (Some(i), None) => {
-                self.0.swap_remove(i);
-            }
-            (None, Some(v)) => self.0.push((name.to_owned(), v.clone())),
-            (None, None) => {}
-        }
-    }
-}
-
 /// The variables of a client connection (`sess.`), which its requests share.
 pub(crate) type SessionVars = Rc<RefCell<Vars>>;
-
-/// The variables of the process (`proc.`).
-pub(crate) type ProcessVars = RwLock<Vars>;
 
 /// The state of one request.
 pub(crate) struct Txn {
     pub stick: StickState,
-    /// `txn.` and `res.`; those of the scope `req.` end with the rules on the request.
+    /// `txn.` and `res.`, and through it those of the process; those of the scope `req.` end with
+    /// the rules on the request.
     own: RefCell<Vars>,
     log_level: Cell<Option<LogLevel>>,
     last_rule: RefCell<Option<Arc<Pos>>>,
@@ -56,7 +31,6 @@ pub(crate) struct Txn {
     /// The capture slots of the request, and those of the response.
     captured: [RefCell<Vec<Option<Vec<u8>>>>; 2],
     session: SessionVars,
-    service: Arc<HttpService>,
 }
 
 impl Txn {
@@ -69,14 +43,12 @@ impl Txn {
             id: OnceCell::new(),
             captured: Default::default(),
             session: Rc::clone(session),
-            service: Arc::clone(service),
         }
     }
 
     pub(crate) fn var(&self, name: &str) -> Option<Sample<'static>> {
         match scope(name) {
             "sess" => self.session.borrow().get(name),
-            "proc" => self.service.process_vars.read().unwrap_or_else(PoisonError::into_inner).get(name),
             _ => self.own.borrow().get(name),
         }
     }
@@ -133,9 +105,8 @@ impl Txn {
         for (name, value) in edits.vars() {
             match scope(name) {
                 "req" => {}
-                "sess" => self.session.borrow_mut().put(name, value),
-                "proc" => self.service.process_vars.write().unwrap_or_else(PoisonError::into_inner).put(name, value),
-                _ => self.own.borrow_mut().put(name, value),
+                "sess" => self.session.borrow_mut().put(name, value.cloned()),
+                _ => self.own.borrow_mut().put(name, value.cloned()),
             }
         }
     }

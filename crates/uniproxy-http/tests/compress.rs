@@ -120,3 +120,19 @@ fn keep_alive_continues_after_a_compressed_response() {
         assert_eq!(b.connections.get(), 1);
     });
 }
+
+/// Over the rate a response goes as it is, at once.
+#[test]
+fn above_the_rate_nothing_is_compressed() {
+    rt::block_on(async {
+        let b = backend(|_| html(&page()));
+        let limit = page().len() * 3 / 2;
+        let yaml = format!("limits: {{ max_compression_rate: {limit}b }}\nsites:\n  a.test:\n    to: [\"{}\"]\n    compress: on\n", b.addr);
+        let p = proxy(&yaml, HttpOptions::default());
+        let answers = client(move || (0..4).map(|_| get(p, "/", Some("gzip"))).collect::<Vec<_>>()).await;
+        let coded: Vec<bool> = answers.iter().map(|r| r.header("content-encoding").is_some()).collect();
+        assert_eq!(coded, [true, true, false, false]);
+        assert_eq!(gunzip(&answers[1].body), page());
+        assert_eq!(answers[3].body, page());
+    });
+}

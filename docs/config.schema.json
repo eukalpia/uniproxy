@@ -23,6 +23,31 @@
       "minLength": 1,
       "type": "string"
     },
+    "agent": {
+      "additionalProperties": false,
+      "properties": {
+        "addr": {
+          "description": "Адрес агента (agent-addr). По умолчанию адрес сервера.",
+          "type": "string"
+        },
+        "inter": {
+          "$ref": "#/$defs/duration",
+          "description": "По умолчанию 2s."
+        },
+        "port": {
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "send": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "port"
+      ],
+      "type": "object"
+    },
     "backendItem": {
       "anyOf": [
         {
@@ -57,8 +82,26 @@
                     "addr": {
                       "type": "string"
                     },
+                    "agent": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "off"
+                          ]
+                        },
+                        {
+                          "$ref": "#/$defs/agent"
+                        }
+                      ],
+                      "description": "Проверка агентом этого сервера; off — без агента (no-agent-check)."
+                    },
                     "downinter": {
                       "$ref": "#/$defs/duration"
+                    },
+                    "error_limit": {
+                      "description": "Ошибок подряд до действия on_error этого сервера.",
+                      "minimum": 1,
+                      "type": "integer"
                     },
                     "every": {
                       "$ref": "#/$defs/duration"
@@ -69,6 +112,31 @@
                     },
                     "fastinter": {
                       "$ref": "#/$defs/duration"
+                    },
+                    "init_state": {
+                      "description": "Состояние этого сервера до первой проверки.",
+                      "enum": [
+                        "up",
+                        "down",
+                        "fully-up",
+                        "fully-down"
+                      ]
+                    },
+                    "observe": {
+                      "description": "Пассивная проверка этого сервера (layer4); off — не наблюдать. Layer7 задаётся у маршрута.",
+                      "enum": [
+                        "off",
+                        "layer4"
+                      ]
+                    },
+                    "on_error": {
+                      "description": "Действие при пороге ошибок этого сервера.",
+                      "enum": [
+                        "fastinter",
+                        "fail-check",
+                        "sudden-death",
+                        "mark-down"
+                      ]
                     },
                     "port": {
                       "maximum": 65535,
@@ -90,6 +158,11 @@
                     },
                     "tls": {
                       "type": "boolean"
+                    },
+                    "use": {
+                      "description": "Имя проверки из раздела checks, которую уточняют поля ниже (у HAProxy: healthcheck NAME в строке server).",
+                      "pattern": "^[^\\s]+$",
+                      "type": "string"
                     }
                   },
                   "type": "object"
@@ -150,6 +223,41 @@
               "enum": [
                 "shutdown-backup-sessions"
               ]
+            },
+            "proxy_v2": {
+              "additionalProperties": false,
+              "properties": {
+                "fields": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "Свои поля: тип и формат значения, например 0xE1: \"%[src]\" (HAProxy set-proxy-v2-tlv-fmt).",
+                  "minProperties": 1,
+                  "propertyNames": {
+                    "pattern": "^(0x[0-9a-fA-F]{1,2}|[0-9]{1,3})$"
+                  },
+                  "type": "object"
+                },
+                "send": {
+                  "description": "Поля о клиенте, HAProxy proxy-v2-options: tls — был ли TLS и проверен ли сертификат, tls_cn — имя из сертификата клиента, tls_cipher — шифр, cert_sig_alg и cert_key_alg — подпись и ключ показанного сертификата, authority — имя из SNI, checksum — CRC32C, unique_id.",
+                  "items": {
+                    "enum": [
+                      "tls",
+                      "tls_cn",
+                      "tls_cipher",
+                      "cert_sig_alg",
+                      "cert_key_alg",
+                      "authority",
+                      "checksum",
+                      "unique_id"
+                    ]
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [],
+              "type": "object"
             },
             "replicas": {
               "description": "Каждый адрес имени — отдельный сервер, не больше стольких (HAProxy server-template). Для SRV-имени (_http._tcp.app) — сколько записей брать, по умолчанию 10.",
@@ -306,6 +414,32 @@
       },
       "required": [
         "len"
+      ],
+      "type": "object"
+    },
+    "clientAuth": {
+      "additionalProperties": false,
+      "properties": {
+        "ca": {
+          "description": "PEM с CA клиентских сертификатов.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "crl": {
+          "description": "PEM со списками отзыва (CRL) для этих CA.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "verify": {
+          "default": "required",
+          "enum": [
+            "required",
+            "optional"
+          ]
+        }
+      },
+      "required": [
+        "ca"
       ],
       "type": "object"
     },
@@ -538,6 +672,11 @@
           "minItems": 1,
           "type": "array"
         },
+        "default_cert": {
+          "description": "Сертификат для клиента, чьё имя не покрыто, и клиента без SNI. Файл PEM, как в certs, или каталог: его первый файл.",
+          "minLength": 1,
+          "type": "string"
+        },
         "max_version": {
           "description": "Наибольшая версия TLS, по умолчанию \"1.3\".",
           "enum": [
@@ -641,25 +780,15 @@
               "type": "string"
             },
             "agent": {
-              "additionalProperties": false,
-              "properties": {
-                "inter": {
-                  "$ref": "#/$defs/duration",
-                  "description": "По умолчанию 2s."
-                },
-                "port": {
-                  "maximum": 65535,
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                "send": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "port"
-              ],
-              "type": "object"
+              "$ref": "#/$defs/agent"
+            },
+            "body": {
+              "description": "Тело запроса проверки как текст.",
+              "type": "string"
+            },
+            "body_fmt": {
+              "description": "Тело запроса как формат (body-lf).",
+              "type": "string"
             },
             "disable_on_404": {
               "description": "404 переводит сервер в drain, а не в DOWN.",
@@ -678,9 +807,9 @@
               "$ref": "#/$defs/duration"
             },
             "expect": {
-              "description": "Правила: status, rstatus, string, rstring, header; ключ с \"!\" инвертирует; comment: текст к причине сбоя.",
+              "description": "Правила: status, rstatus, string, rstring, header (name и value; name_beg, name_end, name_sub, name_reg и так же value_… сравнивают иначе; whole: true берёт строку целиком, без деления по запятым); ключ с \"!\" инвертирует. Необязательно: comment (текст к причине сбоя), min_recv (судить, когда пришло столько байт), on_match: drain и on_mismatch: drain (сервер не сбоит, но новых клиентов не получает).",
               "items": {
-                "maxProperties": 2,
+                "maxProperties": 5,
                 "minProperties": 1,
                 "type": "object"
               },
@@ -694,6 +823,10 @@
               "$ref": "#/$defs/duration",
               "description": "Интервал, пока переход состояния не случился. По умолчанию как every."
             },
+            "h2": {
+              "description": "HTTP-проверка по HTTP/2 (h2c, или h2 по ALPN с TLS).",
+              "type": "boolean"
+            },
             "headers": {
               "additionalProperties": {
                 "type": "string"
@@ -702,7 +835,7 @@
               "type": "object"
             },
             "host": {
-              "description": "Заголовок Host проверки.",
+              "description": "Заголовок Host проверки, log-format.",
               "type": "string"
             },
             "init_state": {
@@ -747,7 +880,11 @@
               ]
             },
             "path": {
-              "pattern": "^/",
+              "pattern": "^(/|\\*$)",
+              "type": "string"
+            },
+            "path_fmt": {
+              "description": "Путь запроса как формат (uri-lf). Вместо path.",
               "type": "string"
             },
             "port": {
@@ -764,12 +901,21 @@
               "description": "Заголовок PROXY в проверке (true, check-send-proxy) или без него (false). Без ключа: как трафик, если проверка идёт на адрес сервера.",
               "type": "boolean"
             },
+            "send_state": {
+              "description": "Заголовок X-Haproxy-Server-State с состоянием сервера (http-check send-state).",
+              "type": "boolean"
+            },
+            "service": {
+              "description": "Имя сервиса для grpc (пусто: весь сервер).",
+              "maxLength": 127,
+              "type": "string"
+            },
             "sni": {
               "description": "SNI и имя сертификата для проверки по TLS (check_sni).",
               "type": "string"
             },
             "tcp": {
-              "description": "Шаги tcp-check: send, send_binary, expect (string, rstring или binary; необязательно comment).",
+              "description": "Шаги tcp-check: send, send_binary, send_fmt, send_binary_fmt, expect (string, rstring или binary; \"!\" инвертирует; необязательно comment, min_recv, on_match, on_mismatch), set_var, unset_var.",
               "items": {
                 "maxProperties": 1,
                 "minProperties": 1,
@@ -786,7 +932,7 @@
               "type": "boolean"
             },
             "type": {
-              "description": "Вид проверки. По умолчанию http у маршрута и tcp у TCP-listener. mysql и pgsql берут user; mysql берёт mysql.",
+              "description": "Вид проверки. По умолчанию http у маршрута и tcp у TCP-listener. mysql и pgsql берут user; mysql берёт mysql; grpc — проверка grpc.health.v1 по HTTP/2 с service.",
               "enum": [
                 "tcp",
                 "http",
@@ -795,13 +941,23 @@
                 "mysql",
                 "pgsql",
                 "ldap",
-                "ssl_hello"
+                "ssl_hello",
+                "grpc"
               ]
             },
             "user": {
               "description": "Пользователь для mysql (необязательно; без него только приветствие) и pgsql (обязательно).",
               "minLength": 1,
               "type": "string"
+            },
+            "vars": {
+              "description": "set_var и unset_var до запроса, по порядку.",
+              "items": {
+                "maxProperties": 1,
+                "minProperties": 1,
+                "type": "object"
+              },
+              "type": "array"
             }
           },
           "type": "object"
@@ -812,6 +968,14 @@
     "httpTimeouts": {
       "additionalProperties": false,
       "properties": {
+        "client": {
+          "$ref": "#/$defs/duration",
+          "description": "Допустимое молчание клиента, пока передаются тела. По умолчанию как idle."
+        },
+        "client_fin": {
+          "$ref": "#/$defs/duration",
+          "description": "То же для клиента, которому в туннеле больше ничего не пришлют. По умолчанию как до того."
+        },
         "connect": {
           "$ref": "#/$defs/duration",
           "description": "По умолчанию 5s."
@@ -828,13 +992,17 @@
           "$ref": "#/$defs/duration",
           "description": "По умолчанию 30s."
         },
+        "server_fin": {
+          "$ref": "#/$defs/duration",
+          "description": "То же для сервера."
+        },
         "tarpit": {
           "$ref": "#/$defs/duration",
           "description": "Сколько держится соединение, которое tarpit задержал. По умолчанию 5s."
         },
         "tunnel": {
           "$ref": "#/$defs/duration",
-          "description": "Допустимое молчание после смены протокола (WebSocket). По умолчанию как idle."
+          "description": "Допустимое молчание после смены протокола (WebSocket). По умолчанию как idle и client."
         }
       },
       "required": [],
@@ -843,6 +1011,10 @@
     "limits": {
       "additionalProperties": false,
       "properties": {
+        "handshake_timeout": {
+          "$ref": "#/$defs/duration",
+          "description": "За сколько клиент должен закончить рукопожатие TLS. По умолчанию как header_timeout."
+        },
         "header_timeout": {
           "$ref": "#/$defs/duration",
           "description": "За сколько клиент должен прислать заголовки запроса. По умолчанию 10s."
@@ -925,9 +1097,23 @@
           "required": [],
           "type": "object"
         },
+        "keepalive_timeout": {
+          "$ref": "#/$defs/duration",
+          "description": "Сколько ждать следующего запроса на открытом соединении. По умолчанию 60s."
+        },
         "max_body": {
           "$ref": "#/$defs/size",
           "description": "Без ограничения, если не задано."
+        },
+        "max_compression_cpu": {
+          "description": "Насколько может быть занят поток, в процентах, чтобы начать сжимать ответ. По умолчанию 100.",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_compression_rate": {
+          "$ref": "#/$defs/size",
+          "description": "Сколько байт ответов сжимать за секунду. По умолчанию без предела."
         },
         "max_compressions": {
           "description": "Одновременно сжимаемых ответов на процесс. По умолчанию 256.",
@@ -936,7 +1122,13 @@
           "type": "integer"
         },
         "max_connections": {
-          "description": "Клиентских HTTP/HTTPS-соединений на процесс. По умолчанию 100000.",
+          "description": "Клиентских соединений на процесс. По умолчанию 100000.",
+          "maximum": 10000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_connections_per_second": {
+          "description": "Принятых соединений за секунду. По умолчанию без предела.",
           "maximum": 10000000,
           "minimum": 1,
           "type": "integer"
@@ -948,6 +1140,24 @@
         "max_header_fields": {
           "description": "Полей в заголовках запроса и ответа, HTTP/1.1 и HTTP/2. По умолчанию 101.",
           "maximum": 32767,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_sessions_per_second": {
+          "description": "Соединений за секунду, которые пропустили правила connection. По умолчанию без предела.",
+          "maximum": 10000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_tls_connections": {
+          "description": "Из них с TLS. По умолчанию без отдельного предела.",
+          "maximum": 10000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_tls_per_second": {
+          "description": "Начатых рукопожатий TLS за секунду. По умолчанию без предела.",
+          "maximum": 10000000,
           "minimum": 1,
           "type": "integer"
         },
@@ -1026,30 +1236,7 @@
                   "type": "integer"
                 },
                 "client_auth": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "ca": {
-                      "description": "PEM с CA клиентских сертификатов.",
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "crl": {
-                      "description": "PEM со списками отзыва (CRL) для этих CA.",
-                      "minLength": 1,
-                      "type": "string"
-                    },
-                    "verify": {
-                      "default": "required",
-                      "enum": [
-                        "required",
-                        "optional"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "ca"
-                  ],
-                  "type": "object"
+                  "$ref": "#/$defs/clientAuth"
                 },
                 "defer_accept": {
                   "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
@@ -1229,6 +1416,18 @@
                   ],
                   "description": "Keep-alive принятых соединений."
                 },
+                "max_connections": {
+                  "description": "Соединений одновременно через этот listener. По умолчанию — сколько даёт limits.max_connections.",
+                  "maximum": 10000000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "max_connections_per_second": {
+                  "description": "Новых соединений через этот listener за секунду. По умолчанию без предела.",
+                  "maximum": 10000000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
                 "mode": {
                   "description": "Права на файл unix-сокета, восьмеричные. По умолчанию 660: владельцу и группе.",
                   "pattern": "^0?[0-7]{3}$",
@@ -1352,6 +1551,18 @@
                   ],
                   "description": "Keep-alive принятых соединений."
                 },
+                "max_connections": {
+                  "description": "Соединений одновременно через этот listener. По умолчанию — сколько даёт limits.max_connections.",
+                  "maximum": 10000000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "max_connections_per_second": {
+                  "description": "Новых соединений через этот listener за секунду. По умолчанию без предела.",
+                  "maximum": 10000000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
                 "mode": {
                   "description": "Права на файл unix-сокета, восьмеричные. По умолчанию 660: владельцу и группе.",
                   "pattern": "^0?[0-7]{3}$",
@@ -1426,6 +1637,21 @@
           "description": "stdout, stderr, off или путь к файлу.",
           "type": "string"
         },
+        "error_format": {
+          "anyOf": [
+            {
+              "enum": [
+                "default",
+                "json"
+              ]
+            },
+            {
+              "pattern": "%",
+              "type": "string"
+            }
+          ],
+          "description": "Вид строк о соединениях, которые сорвались до запроса: ошибка TLS-рукопожатия или заголовка PROXY. По умолчанию короткая строка HAProxy."
+        },
         "format": {
           "anyOf": [
             {
@@ -1444,6 +1670,17 @@
             }
           ],
           "description": "Вид строк о запросах. По умолчанию default."
+        },
+        "format_sd": {
+          "description": "Structured data RFC 5424 для строк в формате rfc5424, строка log-format, начинающаяся с [. Значения экранируются, клиент не может закрыть блок.",
+          "maxLength": 4096,
+          "pattern": "^\\[",
+          "type": "string"
+        },
+        "send_hostname": {
+          "description": "Имя узла в заголовке syslog: default (run.node или имя компьютера), off (без имени) или своё имя. По умолчанию default.",
+          "pattern": "^[!-~]{1,255}$",
+          "type": "string"
         },
         "separate_errors": {
           "description": "Строки об ошибках, таймаутах, повторах и ответах 5xx уходят в targets с уровнем err, а не info (option log-separate-errors). По умолчанию false.",
@@ -1838,30 +2075,7 @@
           "type": "object"
         },
         "client_auth": {
-          "additionalProperties": false,
-          "properties": {
-            "ca": {
-              "description": "PEM с CA клиентских сертификатов.",
-              "minLength": 1,
-              "type": "string"
-            },
-            "crl": {
-              "description": "PEM со списками отзыва (CRL) для этих CA.",
-              "minLength": 1,
-              "type": "string"
-            },
-            "verify": {
-              "default": "required",
-              "enum": [
-                "required",
-                "optional"
-              ]
-            }
-          },
-          "required": [
-            "ca"
-          ],
-          "type": "object"
+          "$ref": "#/$defs/clientAuth"
         },
         "compress": {
           "anyOf": [
@@ -2373,6 +2587,12 @@
           "minimum": 1,
           "type": "integer"
         },
+        "max_connections_per_second": {
+          "description": "Новых соединений за секунду, которые пропустили правила connection. По умолчанию без предела.",
+          "maximum": 10000000,
+          "minimum": 1,
+          "type": "integer"
+        },
         "retries": {
           "description": "Повторы подключения к другим бэкендам при ошибке. По умолчанию 3.",
           "maximum": 10,
@@ -2434,14 +2654,114 @@
         "timeouts": {
           "additionalProperties": false,
           "properties": {
+            "client": {
+              "$ref": "#/$defs/duration",
+              "description": "Допустимое молчание клиента."
+            },
+            "client_fin": {
+              "$ref": "#/$defs/duration",
+              "description": "То же для клиента, которому больше ничего не пришлют."
+            },
             "connect": {
               "$ref": "#/$defs/duration"
             },
             "idle": {
-              "$ref": "#/$defs/duration"
+              "$ref": "#/$defs/duration",
+              "description": "Допустимое молчание сервера, и клиента, если у него нет своего client."
             },
             "queue": {
               "$ref": "#/$defs/duration"
+            },
+            "server_fin": {
+              "$ref": "#/$defs/duration",
+              "description": "То же для сервера."
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "tls": {
+          "additionalProperties": false,
+          "anyOf": [
+            {
+              "required": [
+                "cert"
+              ]
+            },
+            {
+              "required": [
+                "certs"
+              ]
+            }
+          ],
+          "description": "Слушатель заканчивает TLS сам. Версии, шифры, кривые и билеты — как в верхнем tls, если не сказано иное.",
+          "properties": {
+            "alpn": {
+              "description": "Протоколы ALPN в порядке предпочтения, например [imap].",
+              "items": {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "cert": {
+              "description": "Файл PEM (или каталог: его первый файл) для клиента, чьё имя не покрыто certs, и клиента без SNI. Без cert им отказ.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "certs": {
+              "description": "Файлы PEM и каталоги с ними; клиент получает сертификат по имени.",
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "cipher_suites": {
+              "description": "Наборы шифров TLS 1.2 и 1.3, по IANA или OpenSSL; пусто — все.",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "client_auth": {
+              "$ref": "#/$defs/clientAuth"
+            },
+            "curves": {
+              "description": "X25519, P-256, P-384; пусто — все.",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "key": {
+              "description": "Ключ cert, если он не в том же файле и не в <файл>.key.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "max_version": {
+              "description": "Наибольшая версия TLS, по умолчанию \"1.3\".",
+              "enum": [
+                "1.2",
+                "1.3"
+              ]
+            },
+            "min_version": {
+              "description": "Наименьшая версия TLS, по умолчанию \"1.2\".",
+              "enum": [
+                "1.2",
+                "1.3"
+              ]
+            },
+            "tickets": {
+              "default": true,
+              "description": "Билеты сессии TLS; false — только кеш session ID.",
+              "type": "boolean"
             }
           },
           "required": [],

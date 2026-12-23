@@ -51,6 +51,7 @@ mod table;
 mod tr;
 mod x509_err;
 
+pub use hash::crc32c;
 pub use json::{JsonPath, JsonStep};
 pub use map::Lookup;
 use addr::{c_host_only, c_ipmask, c_port_only, prep_ipmask};

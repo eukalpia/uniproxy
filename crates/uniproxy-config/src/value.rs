@@ -335,6 +335,11 @@ pub fn parse_max_connections(s: &str) -> Result<u32, ValueError> {
     bounded_count(s, "max_connections", 1, 10_000_000)
 }
 
+/// Новых соединений за секунду: от 1 до 10 000 000.
+pub fn parse_per_second(s: &str) -> Result<u32, ValueError> {
+    bounded_count(s, "max_connections_per_second", 1, 10_000_000)
+}
+
 /// Повторы подключения к бэкендам: от 0 до 10.
 pub fn parse_retries(s: &str) -> Result<u32, ValueError> {
     bounded_count(s, "retries", 0, 10)

@@ -7,6 +7,13 @@
 pub enum Fact {
     /// `fe_name`
     FrontendName,
+    /// `fc_pp_tlv(<type>)`: a field of the PROXY header that came first.
+    Announced(u8),
+    /// `fc_err`, `fc_err_name`, `fc_err_str`: why the client got to no request, as a
+    /// [`ConnError`](crate::conn_error::ConnError) says it.
+    ClientError,
+    ClientErrorName,
+    ClientErrorText,
     /// `fe_id`: the number that `show stat` has for it.
     FrontendId,
     /// `be_name`; the frontend's before a backend is chosen.
@@ -68,6 +75,7 @@ pub enum Stage {
     Server,
     Tarpit,
     Tunnel,
+    Client,
 }
 
 /// Whose value of a limit.

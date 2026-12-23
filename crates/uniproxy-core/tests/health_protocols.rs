@@ -2,6 +2,7 @@
 //! with real protocol bytes: success, an error reply, a reply in single bytes, a truncated reply
 //! followed by close, and garbage. Request bytes are compared with tcpcheck.c.
 
+use uniproxy_acl::cond::AclSet;
 use crate::support::check_all;
 
 use std::sync::Arc;
@@ -268,7 +269,7 @@ fn ldap_check_through_the_health_loop_marks_the_server_up() {
     rt::block_on(async {
         let addr = fake(vec![Step::Recv, Step::Send(ldap_ok())]);
         let h = HealthCheck { kind: CheckKind::Ldap, ..HealthCheck::default() };
-        let params = CheckParams { every: Duration::from_millis(20), timeout: Duration::from_millis(500), rise: 1, fall: 1, init_state: InitState::FullyDown, ..CheckParams::from(&h) };
+        let params = CheckParams { every: Duration::from_millis(20), timeout: Duration::from_millis(500), rise: 1, fall: 1, init_state: InitState::FullyDown, ..CheckParams::compile(&h, &AclSet::new()).unwrap() };
         let pool = Pool::new(vec![(addr, 1, false)], Algo::RoundRobin);
         rt::spawn(check_all(&pool, params));
         for _ in 0..200 {

@@ -24,7 +24,10 @@ pub struct ServerMore {
     /// `port` (HAProxy check port) and `addr` (check address): where the checks go.
     pub check_port: Option<u16>,
     pub check_addr: Option<std::net::IpAddr>,
+    /// `check-proto h2` / `check-alpn h2` (true), `check-proto h1` / `check-alpn http/1.1` (false).
+    pub check_h2: Option<bool>,
     pub agent_check: bool,
+    pub agent_addr: Option<std::net::IpAddr>,
     pub agent_port: Option<u16>,
     pub agent_inter: Option<u64>,
     pub agent_send: Option<String>,
@@ -41,10 +44,10 @@ pub struct ServerMore {
 pub(super) fn param(m: &mut ServerMore, opt: &str, args: &[Word], i: &mut usize, line: usize, cx: &mut Ctx<'_>) -> bool {
     let known = matches!(
         opt,
-        "cookie" | "minconn" | "fastinter" | "downinter" | "init-state" | "check-sni" | "agent-check" | "agent-port"
+        "cookie" | "minconn" | "fastinter" | "downinter" | "init-state" | "check-sni" | "agent-check" | "no-agent-check" | "agent-addr" | "agent-port"
             | "agent-inter" | "agent-send" | "observe" | "error-limit" | "on-error" | "pool-max-conn" | "pool-purge-delay"
             | "check-ssl" | "no-check-ssl" | "check-send-proxy" | "no-check-send-proxy" | "port" | "addr"
-            | "on-marked-down" | "on-marked-up"
+            | "on-marked-down" | "on-marked-up" | "check-proto" | "check-alpn"
     );
     if !known {
         return false;
@@ -52,6 +55,10 @@ pub(super) fn param(m: &mut ServerMore, opt: &str, args: &[Word], i: &mut usize,
     match opt {
         "agent-check" => {
             m.agent_check = true;
+            return true;
+        }
+        "no-agent-check" => {
+            m.agent_check = false;
             return true;
         }
         "check-ssl" => {
@@ -113,6 +120,24 @@ fn set_value(m: &mut ServerMore, opt: &str, v: &str) -> Result<(), String> {
             m.check_addr = Some(
                 v.trim_start_matches('[').trim_end_matches(']').parse().map_err(|_| format!("addr \"{v}\": ожидался IP-адрес проверки"))?,
             )
+        }
+        "check-proto" => {
+            m.check_h2 = Some(match v {
+                "h2" => true,
+                "h1" => false,
+                _ => return Err(format!("check-proto \"{v}\": ожидалось h1 или h2")),
+            });
+        }
+        "check-alpn" => {
+            let list: Vec<&str> = v.split(',').collect();
+            m.check_h2 = Some(match list.as_slice() {
+                ["http/1.1"] => false,
+                protos if protos.iter().all(|p| matches!(*p, "h2" | "http/1.1")) && protos.contains(&"h2") => true,
+                _ => return Err(format!("check-alpn \"{v}\": ожидалось http/1.1 или список с h2")),
+            });
+        }
+        "agent-addr" => {
+            m.agent_addr = Some(v.trim_start_matches('[').trim_end_matches(']').parse().map_err(|_| format!("agent-addr \"{v}\": ожидался IP-адрес агента"))?)
         }
         "agent-port" => {
             m.agent_port = Some(v.parse::<u16>().ok().filter(|p| *p >= 1).ok_or_else(|| format!("agent-port \"{v}\" неверный"))?);

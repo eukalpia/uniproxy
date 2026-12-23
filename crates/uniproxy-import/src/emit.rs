@@ -20,7 +20,7 @@ use std::fmt::Write;
 use uniproxy_config::model::{
     Action, Address, Balance, Compress, CompressAlgo, Dns, FastcgiAppDef, FastcgiSource, FastcgiUse,
     HashConfig, HashFunction, HashMethod, PathMatch, Period, RateKey, RateLimit, Route, Site, SiteCache, TcpListener,
-    TcpTimeouts, Timeouts, TlsMode, UserPassword, UserlistDef, ValueMatch,
+    TcpTimeouts, Timeouts, TlsMode, TlsPolicy, UserPassword, UserlistDef, ValueMatch,
 };
 
 /// Строка YAML в двойных кавычках с экранированием.
@@ -118,11 +118,15 @@ fn timeouts(t: &Timeouts) -> String {
         ms(t.queue),
         ms(t.tarpit)
     );
-    if let Some(d) = t.tunnel {
-        let _ = write!(out, ", tunnel: {}", ms(d));
-    }
+    let optional = [("client", t.client), ("tunnel", t.tunnel), ("client_fin", t.client_fin), ("server_fin", t.server_fin)];
+    out.push_str(&set_timeouts(&optional));
     out.push('}');
     out
+}
+
+/// `, name: time` of those that are set.
+fn set_timeouts(all: &[(&str, Option<std::time::Duration>)]) -> String {
+    all.iter().filter_map(|(name, d)| Some(format!(", {name}: {}", quote(&format_ms((*d)?.as_millis() as u64))))).collect()
 }
 
 pub(super) fn size(bytes: u64) -> String {
@@ -356,18 +360,22 @@ fn site(out: &mut String, s: &Site) {
     }
 }
 
-fn tcp(out: &mut String, l: &TcpListener) {
+fn tcp(out: &mut String, l: &TcpListener, top: &TlsPolicy) {
     let _ = writeln!(out, "  - listen: {}", listen::tcp_listen(&l.listen, &l.listen_opts));
     let _ = writeln!(out, "    to: {}", backends(&l.backends));
     let _ = writeln!(out, "    balance: {}", quote(&balance(&l.balance)));
     let _ = writeln!(out, "    health: {}", health::health(&l.health, true));
+    if let Some(t) = &l.tls {
+        let _ = writeln!(out, "    tls: {}", listen::tcp_tls(t, top));
+    }
     let t: &TcpTimeouts = &l.timeouts;
     let _ = writeln!(
         out,
-        "    timeouts: {{connect: {}, idle: {}, queue: {}}}",
+        "    timeouts: {{connect: {}, idle: {}, queue: {}{}}}",
         quote(&format_ms(t.connect.as_millis() as u64)),
         quote(&format_ms(t.idle.as_millis() as u64)),
-        quote(&format_ms(t.queue.as_millis() as u64))
+        quote(&format_ms(t.queue.as_millis() as u64)),
+        set_timeouts(&[("client", t.client), ("client_fin", t.client_fin), ("server_fin", t.server_fin)])
     );
     if let Some(t) = backend_tls(&l.backend_tls) {
         let _ = writeln!(out, "    backend_tls: {t}");
@@ -376,6 +384,9 @@ fn tcp(out: &mut String, l: &TcpListener) {
     rule_list(out, "    ", "tcp_request", &l.tcp_request);
     let _ = writeln!(out, "    accept_proxy: {}", l.accept_proxy);
     let _ = writeln!(out, "    max_connections: {}", l.max_connections);
+    if let Some(n) = l.max_connections_per_second {
+        let _ = writeln!(out, "    max_connections_per_second: {n}");
+    }
     let _ = writeln!(out, "    retries: {}", l.retries);
     let logging = [("log: false", !l.logging.on), ("dontlog_normal: true", l.logging.dontlog_normal), ("dontlog_null: true", l.logging.dontlog_null)];
     for (line, _) in logging.iter().filter(|(_, set)| *set) {
@@ -387,7 +398,7 @@ fn tcp(out: &mut String, l: &TcpListener) {
 pub fn render(built: &Built) -> String {
     let mut out = String::new();
     out.push_str(&listen::listen(&built.http, &built.https, &built.http_opts, &built.https_opts));
-    if let Some(t) = listen::tls(built.tls, &built.tls_certs, &built.acme) {
+    if let Some(t) = listen::tls(built.tls, &built.tls_certs, &built.sni, &built.acme) {
         out.push_str(&t);
     }
     if let Some(l) = limits::limits(built) {
@@ -406,6 +417,17 @@ pub fn render(built: &Built) -> String {
     if !built.fastcgi_apps.is_empty() {
         fastcgi_apps(&mut out, &built.fastcgi_apps);
     }
+    let backends = built
+        .sites
+        .iter()
+        .flat_map(|s| s.routes.iter())
+        .filter_map(|r| match &r.action {
+            Action::Proxy(p) => Some(p.backends.iter()),
+            _ => None,
+        })
+        .flatten()
+        .chain(built.tcp.iter().flat_map(|l| l.backends.iter()));
+    out.push_str(&health::named_checks(backends));
     if !built.sites.is_empty() {
         let _ = writeln!(out, "sites:");
         for s in &built.sites {
@@ -414,8 +436,9 @@ pub fn render(built: &Built) -> String {
     }
     if !built.tcp.is_empty() {
         let _ = writeln!(out, "tcp:");
+        let top = built.tls.map_or_else(TlsPolicy::default, TlsPolicy::from);
         for l in &built.tcp {
-            tcp(&mut out, l);
+            tcp(&mut out, l, &top);
         }
     }
     if !built.userlists.is_empty() {

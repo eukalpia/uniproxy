@@ -53,11 +53,7 @@ pub(super) fn site_schema() -> Value {
                     }), &[])
                 ]
             },
-            "client_auth": object(json!({
-                "ca": { "type": "string", "minLength": 1, "description": "PEM с CA клиентских сертификатов." },
-                "verify": { "enum": ["required", "optional"], "default": "required" },
-                "crl": { "type": "string", "minLength": 1, "description": "PEM со списками отзыва (CRL) для этих CA." }
-            }), &["ca"]),
+            "client_auth": { "$ref": "#/$defs/clientAuth" },
             "cache": object(json!({
                 "size": { "$ref": "#/$defs/size", "description": "Объём кеша на поток." },
                 "max_object": { "$ref": "#/$defs/size", "description": "По умолчанию size/256, не больше size/2." },
@@ -252,6 +248,10 @@ pub(super) fn backend_item_schema() -> Value {
                 "on_marked_down": { "enum": ["shutdown-sessions"], "description": "Когда сервер упал или ушёл в обслуживание, его сессии закрываются сразу." },
                 "on_marked_up": { "enum": ["shutdown-backup-sessions"], "description": "Когда сервер вернулся, сессии резервных серверов закрываются: клиенты переходят на него." },
                 "send_proxy": { "enum": ["off", "v1", "v2"], "description": "Заголовок PROXY protocol перед каждым новым соединением к этому серверу, с адресами клиента, чей запрос его открыл (HAProxy send-proxy, send-proxy-v2). По умолчанию off." },
+                "proxy_v2": object(json!({
+                    "send": { "type": "array", "minItems": 1, "items": { "enum": crate::decode::proxy_v2::SEND }, "description": "Поля о клиенте, HAProxy proxy-v2-options: tls — был ли TLS и проверен ли сертификат, tls_cn — имя из сертификата клиента, tls_cipher — шифр, cert_sig_alg и cert_key_alg — подпись и ключ показанного сертификата, authority — имя из SNI, checksum — CRC32C, unique_id." },
+                    "fields": { "type": "object", "minProperties": 1, "propertyNames": { "pattern": "^(0x[0-9a-fA-F]{1,2}|[0-9]{1,3})$" }, "additionalProperties": { "type": "string" }, "description": "Свои поля: тип и формат значения, например 0xE1: \"%[src]\" (HAProxy set-proxy-v2-tlv-fmt)." }
+                }), &[]),
                 "replicas": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Каждый адрес имени — отдельный сервер, не больше стольких (HAProxy server-template). Для SRV-имени (_http._tcp.app) — сколько записей брать, по умолчанию 10." }
             }), &["addr"])
         ]

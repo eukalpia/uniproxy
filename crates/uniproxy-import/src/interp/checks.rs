@@ -21,20 +21,30 @@ pub enum Check {
     },
 }
 
-/// `option httpchk [МЕТОД] [URI] [ВЕРСИЯ] [ХОСТ]`. Возвращает метод, uri и флаг «версия проигнорирована».
-pub(super) fn httpchk_args(rest: &[Word]) -> Result<(Option<String>, Option<String>, bool), String> {
-    match rest {
-        [] => Ok((None, None, false)),
-        [one] if one.text.starts_with('/') => Ok((None, Some(one.text.clone()), false)),
-        [method] => Ok((Some(method.text.clone()), None, false)),
-        [method, uri] if uri.text.starts_with('/') => {
-            Ok((Some(method.text.clone()), Some(uri.text.clone()), false))
-        }
-        [method, uri, version]
-            if uri.text.starts_with('/') && version.text.starts_with("HTTP/") =>
-        {
-            Ok((Some(method.text.clone()), Some(uri.text.clone()), true))
-        }
-        _ => Err("option httpchk: заголовок Host в проверке не переносится".into()),
+/// What `option httpchk` says of the request.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Httpchk {
+    pub method: Option<String>,
+    pub uri: Option<String>,
+    /// The version of HTTP, which a check of ours does not take.
+    pub version: Option<String>,
+    /// The Host header, a log-format.
+    pub host: Option<String>,
+}
+
+/// `option httpchk [URI | МЕТОД URI [ВЕРСИЯ [ХОСТ]]]`, as HAProxy reads it: one word is the URI.
+pub(super) fn httpchk_args(rest: &[Word]) -> Result<Httpchk, String> {
+    let word = |i: usize| rest.get(i).map(|w| w.text.clone());
+    let (method, uri) = if rest.len() == 1 { (None, word(0)) } else { (word(0), word(1)) };
+    if rest.len() > 4 {
+        return Err(format!("option httpchk: лишнее слово \"{}\"", rest[4].text));
     }
+    if uri.as_ref().is_some_and(|u| !u.starts_with('/') && u != "*") {
+        return Err("option httpchk: URI должен начинаться с \"/\" (или быть \"*\")".into());
+    }
+    let version = word(2);
+    if version.as_ref().is_some_and(|v| v.contains("\r\n")) {
+        return Err("option httpchk: заголовки после версии HAProxy больше не принимает, для них есть http-check send".into());
+    }
+    Ok(Httpchk { method, uri, version, host: word(3) })
 }

@@ -74,6 +74,11 @@ fn sans(cert: &X509Certificate<'_>) -> String {
         .join(", ")
 }
 
+/// The key of a certificate as `RSA2048` or `EC256`; empty if the certificate is unreadable.
+pub fn key_algorithm(der: &[u8]) -> String {
+    x509_parser::parse_x509_certificate(der).map(|(_, cert)| algorithm(&cert)).unwrap_or_default()
+}
+
 fn algorithm(cert: &X509Certificate<'_>) -> String {
     let key = cert.public_key();
     let bits = match key.parsed() {

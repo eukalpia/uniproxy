@@ -5,7 +5,8 @@ use std::net::IpAddr;
 use std::rc::Rc;
 
 use uniproxy_core::announce::{Announce, Client};
-use uniproxy_core::lb::{Lease, Meant, PickError, Picker, in_line};
+use uniproxy_core::lb::{Lease, Meant, PickError, Picker, Server, in_line};
+use uniproxy_core::sessions::Session;
 use uniproxy_core::upstream::{self, Upstream};
 use uniproxy_rt as rt;
 
@@ -15,6 +16,7 @@ use crate::decide::{Persistence, Plan, Times};
 use crate::fastcgi;
 use crate::h2::{Opened, Timing};
 use crate::pool::{Keep, MAX_AGE};
+use crate::reply::Pages;
 use crate::server_conn::ServerConn;
 use crate::service::{ProxyRoute, Worker};
 use crate::stick::Sticking;
@@ -24,10 +26,12 @@ use crate::timeline::Stages;
 pub(super) struct Choice<'a> {
     pub w: &'a Worker,
     pub route: &'a ProxyRoute,
+    pub pages: Pages<'a>,
     pub picker: &'a Picker,
     pub client_ip: Option<IpAddr>,
     /// The client's addresses, for a server that wants the PROXY header.
-    pub client: Option<Client>,
+    pub client: Option<Client<'a>>,
+    pub session: &'a Session,
     pub hash_key: Option<u64>,
     pub persistence: &'a Persistence,
     /// The stick rules' server, when the route has stick rules.
@@ -62,6 +66,16 @@ pub(super) struct Acquired {
 }
 
 impl Acquired {
+    /// Tells the server's observer when an exchange failed through the fault of the server
+    /// (`S`: it broke off, `s`: it was silent). A response that came has been told already.
+    pub fn observe<T>(&self, ended: &Result<T, Fail>) {
+        if let Err(Fail::Answer(_, how) | Fail::Gone(how)) = ended
+            && how.starts_with(['S', 's'])
+        {
+            self.lease.server().passive().report_response(None);
+        }
+    }
+
     fn new(w: &Worker, server: ServerConn, lease: Lease, reused: bool, ex: &mut Exchange) -> Acquired {
         let transport = server.transport();
         if w.svc.log_asks_of_server {
@@ -90,13 +104,15 @@ impl Acquired {
 }
 
 impl<'a> Choice<'a> {
-    pub(super) fn of(plan: &'a Plan, route: &'a ProxyRoute, from: From, w: &'a Worker) -> Choice<'a> {
+    pub(super) fn of(plan: &'a Plan, route: &'a ProxyRoute, from: From<'a>, pages: Pages<'a>) -> Choice<'a> {
         Choice {
-            w,
+            w: pages.w,
             route,
-            picker: w.pickers[plan.route].as_ref().expect("a picker for every proxy route"),
+            pages,
+            picker: pages.w.pickers[plan.route].as_ref().expect("a picker for every proxy route"),
             client_ip: from.peer.ip(),
             client: from.client,
+            session: from.session,
             hash_key: plan.hash_key,
             persistence: &plan.persistence,
             sticking: plan.sticking.as_deref(),
@@ -104,6 +120,16 @@ impl<'a> Choice<'a> {
             upgrade: plan.upgrade,
             fastcgi: plan.fastcgi.as_ref(),
             times: plan.times,
+        }
+    }
+
+    /// The PROXY header for a connection of this request to `server`, if it gets one.
+    fn announce(&self, server: &Server) -> Option<Announce> {
+        let introduction = server.introduction();
+        let Pages { w, site, route, snap } = self.pages;
+        match snap.filter(|_| introduction.asks()) {
+            Some(snap) => snap.with_ctx(w, site, route, |known| introduction.announce(self.client, Some(&known))),
+            None => introduction.announce(self.client, None),
         }
     }
 
@@ -156,25 +182,26 @@ impl<'a> Choice<'a> {
             }
             let lease = lease?;
             let server = lease.server();
+            self.session.asks(server);
             ex.retries = tries.used;
             ex.tried = Some(lease.index());
             ex.redispatched |= tries.last.is_some_and(|i| i != lease.index());
             let http2 = server.http2 && !self.upgrade;
-            // A connection that announced another client's addresses is no use to this one.
-            let proxy = Announce::of(server.send_proxy(), self.client);
+            // A connection that announced another client is no use to this one.
+            let proxy = self.announce(server);
             // A shared connection is safe for every request: when the server closes it, it says
             // which requests it has not looked at.
-            if http2 && let Some(call) = self.w.sessions.join(server, proxy) {
+            if http2 && let Some(call) = self.w.sessions.join(server, proxy.clone()) {
                 return Ok(Acquired::new(self.w, ServerConn::http2(call), lease, true, ex));
             }
             if kept != Kept::No
-                && let Some(c) = self.w.idle.take(server, rt::now(), kept == Kept::Checked, proxy)
+                && let Some(c) = self.w.idle.take(server, rt::now(), kept == Kept::Checked, proxy.as_ref())
             {
                 return Ok(Acquired::new(self.w, self.alone(c), lease, true, ex));
             }
             let opened = match http2 {
-                true => self.w.sessions.connect(server, self.client, self.times.connect, self.timing()).await,
-                false => match upstream::connect_for(server, self.client, self.times.connect).await {
+                true => self.w.sessions.connect(server, proxy, self.times.connect, self.timing()).await,
+                false => match upstream::connect_for(server, proxy, self.times.connect).await {
                     Ok(c) => Opened::Http1(c),
                     Err(e) => Opened::Failed(Some(e)),
                 },

@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use uniproxy_core::pipe::{End, pipe};
+use uniproxy_core::pipe::{End, Patience, pipe};
 use uniproxy_rt::{self as rt, TcpListener, TcpStream};
 
 /// Returns (runtime-side socket, std-side socket) of a fresh connection.
@@ -91,7 +91,7 @@ fn idle_connection_is_closed() {
         let (b, _server) = pair().await;
         let t = Instant::now();
         let stats = pipe(&a, &b, Duration::from_millis(100), |_, _| {}).await;
-        assert_eq!(stats.end, End::Idle);
+        assert_eq!(stats.end, End::ClientIdle);
         let e = t.elapsed();
         assert!(e >= Duration::from_millis(100) && e < Duration::from_secs(1), "{e:?}");
     });
@@ -136,6 +136,72 @@ fn one_way_stream_is_not_idle() {
         srv.join().unwrap();
         assert_eq!(cli.join().unwrap(), 4 * TICKS);
     });
+}
+
+const SHORT: Duration = Duration::from_millis(150);
+
+/// Runs a pipe to its end: how it ended, and after how long. `peers` gets the other ends.
+fn ends_as(patience: Patience, peers: impl FnOnce(&mut std::net::TcpStream, &mut std::net::TcpStream)) -> (End, Duration) {
+    rt::block_on(async {
+        let (a, mut client) = pair().await;
+        let (b, mut server) = pair().await;
+        peers(&mut client, &mut server);
+        let began = Instant::now();
+        (pipe(&a, &b, patience, |_, _| {}).await.end, began.elapsed())
+    })
+}
+
+#[test]
+fn the_one_that_may_be_silent_for_less_ends_it() {
+    let quiet = |_: &mut std::net::TcpStream, _: &mut std::net::TcpStream| {};
+    let long = Patience::from(IDLE);
+    let (end, took) = ends_as(Patience { client: SHORT, ..long }, quiet);
+    assert!(end == End::ClientIdle && took >= SHORT && took < IDLE, "{end:?} {took:?}");
+    let (end, took) = ends_as(Patience { server: SHORT, ..long }, quiet);
+    assert!(end == End::ServerIdle && took >= SHORT && took < IDLE, "{end:?} {took:?}");
+}
+
+/// Once an end is told that it gets nothing more, it has another limit.
+#[test]
+fn half_closed_connections_have_limits_of_their_own() {
+    let long = Patience::from(IDLE);
+    let shut = |s: &mut std::net::TcpStream| s.shutdown(std::net::Shutdown::Write).unwrap();
+    let after_client = |p| ends_as(p, |client, _| shut(client));
+    let after_server = |p| ends_as(p, |_, server| shut(server));
+    let of_server = Patience { server_fin: SHORT, ..long };
+    let of_client = Patience { client_fin: SHORT, ..long };
+    let (end, took) = after_client(of_server);
+    assert!(end == End::ServerIdle && took >= SHORT && took < IDLE, "{end:?} {took:?}");
+    let (end, took) = after_server(of_client);
+    assert!(end == End::ClientIdle && took >= SHORT && took < IDLE, "{end:?} {took:?}");
+    // The other way round it is the usual limit.
+    let short = Patience { client: SHORT * 2, server: SHORT * 2, ..long };
+    let (end, took) = after_client(Patience { client_fin: SHORT, ..short });
+    assert!(end == End::ServerIdle && took >= SHORT && took < IDLE + SHORT, "{end:?} {took:?}");
+}
+
+/// A client that does not read for longer than the server may be silent: the server is not to
+/// blame, as nothing is read from it meanwhile.
+#[test]
+fn a_server_that_is_not_read_from_is_not_silent() {
+    let patience = Patience { client: IDLE, server: SHORT, ..Patience::from(IDLE) };
+    const SIZE: usize = 32 << 20;
+    let (send, got) = std::sync::mpsc::channel();
+    let (end, _) = ends_as(patience, |client, server| {
+        let (mut client, mut server) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+        std::thread::spawn(move || {
+            server.write_all(&vec![7; SIZE]).unwrap();
+            server.shutdown(std::net::Shutdown::Write).unwrap();
+        });
+        std::thread::spawn(move || {
+            std::thread::sleep(SHORT * 4);
+            let mut all = Vec::new();
+            client.read_to_end(&mut all).unwrap();
+            send.send(all.len()).unwrap();
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+        });
+    });
+    assert_eq!((end, got.recv().unwrap()), (End::Closed, SIZE));
 }
 
 #[test]

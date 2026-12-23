@@ -11,11 +11,14 @@ mod bind;
 mod bind_opts;
 mod cache;
 mod check_more;
+mod check_expect;
+mod check_vars;
 mod checks;
 mod compression;
 mod cookie;
 mod errorpages;
 mod hash;
+mod healthcheck_section;
 mod http_rules;
 mod logging;
 mod option;
@@ -24,6 +27,7 @@ mod place;
 mod server;
 mod server_dns;
 mod server_more;
+mod server_proxy;
 mod process;
 mod run;
 mod tune;
@@ -50,7 +54,7 @@ pub(crate) use self::tune::{Side, Tune, global as global_tune};
 pub(crate) use self::process::{Process, global as global_process};
 pub(crate) use self::persist::PersistOpts;
 pub(crate) use self::place::{UnixBind, global as global_place};
-pub(crate) use self::server::Server;
+pub(crate) use self::server::{NamedRef, Server};
 pub(crate) use self::site_opts::SiteOpts;
 pub(crate) use self::stick_table::{StickLine, StickTable, Track, TrackKey};
 pub(crate) use self::use_backend::CondSrc;
@@ -63,7 +67,7 @@ use self::bind::bind;
 use self::check_more::{http_check, tcp_check};
 use self::cookie::{cookie, dynamic_cookie_key};
 use self::errorpages::{errorfile, errorloc};
-use self::logging::{log_format, log_tag, section_log};
+use self::logging::{error_log_format, log_format, log_format_sd, log_tag, section_log};
 use self::persist::{fullconn, force_or_ignore, retry_on, use_server};
 use self::site_opts::{capture, send_name_header, restrict_names, unique_id, after_response};
 use self::compression::compression;
@@ -130,6 +134,8 @@ pub struct Proxy {
     /// Таймауты в миллисекундах: ключ — имя директивы (`connect`, `server`, ...), значение и строка.
     pub timeouts: HashMap<String, (u64, usize)>,
     pub maxconn: Option<(u64, usize)>,
+    /// `rate-limit sessions`
+    pub session_rate: Option<(u64, usize)>,
     pub retries: Option<(u64, usize)>,
     pub stick_tables: Vec<StickTable>,
     /// `stick` lines: how clients are kept on a server (see routes/stick.rs).
@@ -175,6 +181,7 @@ impl Proxy {
             check: None,
             timeouts: HashMap::new(),
             maxconn: None,
+            session_rate: None,
             retries: None,
             stick_tables: Vec::new(),
             stick: Vec::new(),
@@ -194,8 +201,9 @@ impl Proxy {
         matches!(self.kind, Kind::Frontend | Kind::Listen)
     }
 
+    /// A healthcheck section takes the rules of a backend's check, so it counts as one.
     pub fn is_backend(&self) -> bool {
-        matches!(self.kind, Kind::Backend | Kind::Listen)
+        matches!(self.kind, Kind::Backend | Kind::Listen | Kind::Healthcheck)
     }
 
     fn kind_name(&self) -> &'static str {
@@ -271,6 +279,10 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
     let args = &d.words[1..];
     let line = d.line;
 
+    if p.kind == Kind::Healthcheck {
+        healthcheck_section::directive(p, d, cx);
+        return;
+    }
     if let Some((_, why)) = REFUSED_PROXY.iter().find(|(name, _)| *name == kw) {
         cx.diags.error(line, format!("{kw}: {why}"));
         return;
@@ -381,6 +393,8 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "http-restrict-req-hdr-names" => restrict_names(p, args, line, cx),
         "http-after-response" => after_response(p, d, inherited),
         "log-format" => log_format(p, args, line, cx),
+        "log-format-sd" => log_format_sd(p, args, line, cx),
+        "error-log-format" => error_log_format(p, args, line, cx),
         "log-tag" => log_tag(p, args, line, cx),
         "log" => section_log(p, d, cx),
         "errorfile" => errorfile(p, args, line, cx),
@@ -394,6 +408,14 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
                 p.maxconn = Some((n, line));
             }
         }
+        "rate-limit" => match args {
+            [what, rest @ ..] if what.is("sessions") => {
+                if let Some(n) = one_number(rest, line, "rate-limit sessions", cx) {
+                    p.session_rate = Some((n, line));
+                }
+            }
+            _ => cx.diags.error(line, "rate-limit: поддерживается только rate-limit sessions <число>"),
+        },
         "retries" => {
             if let Some(n) = one_number(args, line, "retries", cx) {
                 p.retries = Some((n, line));
@@ -409,6 +431,8 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
                 "директива с \"no\" не переносится: на поведение маршрутов не влияет",
             ),
         },
+        "http-check" if check_vars::is_var_rule(args.first()) => check_vars::var_rule(p, d, true, cx),
+        "tcp-check" if check_vars::is_var_rule(args.first()) => check_vars::var_rule(p, d, false, cx),
         "http-check" => http_check(p, args, line, cx),
         "tcp-check" => tcp_check(p, args, line, cx),
         _ => cx

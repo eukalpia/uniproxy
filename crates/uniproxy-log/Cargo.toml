@@ -11,6 +11,7 @@ publish.workspace = true
 uniproxy-addr = { workspace = true }
 uniproxy-time = { workspace = true }
 uniproxy-syslog = { path = "../uniproxy-syslog" }
+uniproxy-io = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

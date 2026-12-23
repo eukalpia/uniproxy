@@ -1,6 +1,8 @@
 //! Where a health check connects: its own port or address, the PROXY header it gets, and what
 //! `log-health-checks` tells the operator.
 
+use uniproxy_acl::cond::AclSet;
+use uniproxy_core::announce::Introduction;
 use crate::support::check_all;
 
 use std::io::Read;
@@ -39,7 +41,7 @@ fn build(port: Option<u16>, addr: Option<IpAddr>, send_proxy: Option<bool>, log_
         log_checks,
         ..HealthCheck::tcp()
     };
-    CheckParams::from(&h)
+    CheckParams::compile(&h, &AclSet::new()).unwrap()
 }
 
 /// An address where nothing listens any more.
@@ -72,7 +74,7 @@ fn answer_forever(l: StdListener) {
 }
 
 fn pool_of(addr: SocketAddr, send_proxy: SendProxy) -> Arc<Pool> {
-    let spec = ServerSpec { send_proxy, ..ServerSpec::new(Addrs::named("app", vec![addr])) };
+    let spec = ServerSpec { send_proxy: send_proxy.into(), ..ServerSpec::new(Addrs::named("app", vec![addr])) };
     Pool::with_limits(vec![spec], Algo::RoundRobin)
 }
 
@@ -213,12 +215,13 @@ fn each_server_is_checked_in_its_own_way() {
             closed()
         );
         let l = uniproxy_config::from_yaml(&src, "t.yaml").unwrap().tcp.remove(0);
-        let mut checks = ChecksBuilder::new(&l.health, &l.backend_tls);
+        let acls = AclSet::new();
+        let mut checks = ChecksBuilder::new(&l.health, &l.backend_tls, &acls).unwrap();
         let mut specs = Vec::new();
         for b in &l.backends {
             let Address::Ip(addr) = b.addr else { panic!("{b:?}") };
             checks.add(b, 1, &mut TlsBuilder::new(None)).unwrap();
-            specs.push(ServerSpec::of(b, Addrs::named(addr.to_string(), vec![addr]), None));
+            specs.push(ServerSpec::of(b, Addrs::named(addr.to_string(), vec![addr]), None, Introduction::default()));
         }
         let pool = Pool::with_limits(specs, Algo::RoundRobin);
         rt::spawn(run_checks(pool.clone(), checks.done()));

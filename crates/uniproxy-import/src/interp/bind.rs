@@ -14,6 +14,8 @@ pub enum CertSource {
     Dir(String),
     /// A line of a `crt-list` file: a file with no SNI filter and no options.
     ListLine(String),
+    /// `default-crt FILE`: a file that is also the certificate of clients with no matching name.
+    Default(String),
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +99,15 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
                 certs.push(if is_dir { CertSource::Dir(path.text.clone()) } else { CertSource::File(path.text.clone()) });
                 ssl = true;
             }
+            "default-crt" => {
+                let Some(path) = args.get(i) else {
+                    cx.diags.error(line, "bind: default-crt требует путь к файлу");
+                    return None;
+                };
+                i += 1;
+                certs.push(CertSource::Default(path.text.clone()));
+                ssl = true;
+            }
             "crt-list" => {
                 let Some(file) = args.get(i) else {
                     cx.diags.error(line, "bind: crt-list требует путь к файлу");
@@ -123,7 +134,7 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
                     ),
                 );
             }
-            "alpn" | "ciphers" | "ciphersuites" => {
+            "ciphers" | "ciphersuites" => {
                 i += 1;
                 cx.diags.warn(line, format!("bind: параметр \"{opt}\" не переносится: TLS-настройки UniProxy заданы его умолчаниями"));
             }
@@ -145,6 +156,10 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
         return None;
     }
     if !bind_opts::finish(&extra, line, cx) {
+        return None;
+    }
+    if !ssl && extra.strict_sni.is_some() {
+        cx.diags.error(line, "bind: strict-sni без ssl не действует");
         return None;
     }
     if !ssl && bind_opts::listen_tls(&extra).is_some() {

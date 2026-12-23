@@ -143,7 +143,7 @@ pub fn format_json(rec: &AccessRecord<'_>, lb: &mut LineBuf<'_>) {
     lb.push_str("}");
 }
 
-fn push_json_str(lb: &mut LineBuf<'_>, s: &str) {
+pub(crate) fn push_json_str(lb: &mut LineBuf<'_>, s: &str) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     lb.push_str("\"");
     for c in s.chars() {

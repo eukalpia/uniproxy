@@ -1,10 +1,9 @@
-//! `crt-store`, the global `crt-base`, the `acme` section and the `healthcheck` section.
+//! `crt-store`, the global `crt-base` and the `acme` section.
 //! Each keyword either becomes what it says or is an error with its line: nothing is accepted
 //! and then ignored.
 use crate::common;
 use common::*;
 use std::path::PathBuf;
-use uniproxy_import::Severity;
 
 /// An HTTPS frontend with the given `bind` line, the same routes on :80 (an `auto` site needs
 /// HTTP for ACME), and a backend behind them.
@@ -159,16 +158,4 @@ fn an_acme_section_needs_a_directory_and_one_contact() {
         https(":443 ssl crt /etc/a.pem")
     ));
     assert!(has_error(&d, 4, "одну почту"), "{d:#?}");
-}
-
-#[test]
-fn a_healthcheck_section_is_an_error_and_its_rules_do_not_join_the_backend() {
-    let src = format!(
-        "{}healthcheck hc1\n    type httpchk GET /health\n    http-check expect status 200\n",
-        https(":443 ssl crt /etc/a.pem")
-    );
-    let line = src.lines().position(|l| l.starts_with("healthcheck")).unwrap() + 1;
-    let d = fail(&src);
-    assert!(has_error(&d, line, "healthcheck \"hc1\" пока не переносится"), "{d:#?}");
-    assert!(d.iter().all(|x| x.severity != Severity::Error || x.line == line), "{d:#?}");
 }

@@ -61,11 +61,12 @@ pub(crate) fn finished(
     conn: &ClientConn,
     reached: Reached,
     line: Option<&LogLine>,
-    ex: &Exchange,
+    ex: &mut Exchange,
     txn: Option<&Txn>,
     came: &Arrival,
 ) {
     let Reached { site, route } = reached;
+    ex.term = conn.session.end(ex.term);
     record_stats(w, conn, route, ex, came);
     if let Some(t) = txn {
         t.stick.answered(ex.status);
@@ -149,50 +150,60 @@ fn write_log(
     let (peer, tls) = (conn.peer, conn.tls.is_some());
     let place = Place { w, tls, site: reached.site.map(SiteId::index), route: reached.route };
     let (method, target, version) = (line.method.as_str(), line.target.as_str(), line.version.as_str());
-    if let Some(fmt) = &w.svc.log_fmt {
-        let info = AccessInfo {
-            place,
-            method,
-            target,
-            version,
-            ex,
-            txn,
-            conn: conn.info(),
-            came,
-            timers: came.timers(&ex.stages, rt::now()),
-        };
-        LOG_SCRATCH.with(|cell| {
-            let (out, scratch) = &mut *cell.borrow_mut();
-            out.clear();
-            fmt.render_log(&LogCtx(&info), &info, scratch, out);
-            log.log_at(level, |lb| lb.push_logline(out));
-        });
-        return;
-    }
-    let rec = uniproxy_log::AccessRecord {
-        ts: std::time::SystemTime::now(),
-        client: peer,
-        frontend: w.svc.gate(tls).name(),
-        backend: place.backend().unwrap_or("-"),
-        server: ex.server,
-        request: Some(uniproxy_log::Request { method, path: target, status: ex.status }),
-        bytes_in: ex.bytes_in,
-        bytes_out: ex.bytes_out,
-        duration: came.active(rt::now()),
-        termination: ex.term,
-    };
-    match w.svc.log_format {
-        uniproxy_config::model::LogFormat::Json => log.log_at(level, |lb| uniproxy_log::format_json(&rec, lb)),
-        uniproxy_config::model::LogFormat::Default | uniproxy_config::model::LogFormat::Haproxy(_) => {
-            log.log_at(level, |lb| uniproxy_log::format_default(&rec, lb))
+    // Structured data is only for syslog targets; without them nothing is rendered for it.
+    let sd = w.svc.log_sd.as_ref().filter(|_| log.wants_sd());
+    let fmt = w.svc.log_fmt.as_ref();
+    let info = (fmt.is_some() || sd.is_some()).then(|| AccessInfo {
+        place,
+        method,
+        target,
+        version,
+        ex,
+        txn,
+        conn: conn.info(),
+        came,
+        timers: came.timers(&ex.stages, rt::now()),
+    });
+    LOG_SCRATCH.with(|cell| {
+        let (text, sd_text, scratch) = &mut *cell.borrow_mut();
+        text.clear();
+        sd_text.clear();
+        if let (Some(f), Some(i)) = (fmt, info.as_ref()) {
+            f.render_log(&LogCtx(i), i, scratch, text);
         }
-    }
+        if let (Some(f), Some(i)) = (sd, info.as_ref()) {
+            f.render_log(&LogCtx(i), i, scratch, sd_text);
+        }
+        log.log_sd_at(level, |lb| lb.push_logline(sd_text), |lb| {
+            if fmt.is_some() {
+                return lb.push_logline(text);
+            }
+            let rec = uniproxy_log::AccessRecord {
+                ts: std::time::SystemTime::now(),
+                client: peer,
+                frontend: w.svc.gate(tls).name(),
+                backend: place.backend().unwrap_or("-"),
+                server: ex.server,
+                request: Some(uniproxy_log::Request { method, path: target, status: ex.status }),
+                bytes_in: ex.bytes_in,
+                bytes_out: ex.bytes_out,
+                duration: came.active(rt::now()),
+                termination: ex.term,
+            };
+            match w.svc.log_format {
+                uniproxy_config::model::LogFormat::Json => uniproxy_log::format_json(&rec, lb),
+                uniproxy_config::model::LogFormat::Default | uniproxy_config::model::LogFormat::Haproxy(_) => {
+                    uniproxy_log::format_default(&rec, lb)
+                }
+            }
+        });
+    });
 }
 
 thread_local! {
-    /// The line and sample scratch of the log-format access log, reused per thread.
-    static LOG_SCRATCH: std::cell::RefCell<(Vec<u8>, uniproxy_acl::conv::Scratch)> =
-        std::cell::RefCell::new((Vec::with_capacity(512), uniproxy_acl::conv::Scratch::default()));
+    /// The line, the structured data and the sample scratch of the access log, reused per thread.
+    static LOG_SCRATCH: std::cell::RefCell<(Vec<u8>, Vec<u8>, uniproxy_acl::conv::Scratch)> =
+        std::cell::RefCell::new((Vec::with_capacity(512), Vec::new(), uniproxy_acl::conv::Scratch::default()));
 }
 
 /// What the HAProxy log-format aliases see of one exchange.
@@ -234,10 +245,10 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
         Some("txn_close")
     }
     fn ssl_cipher(&self) -> Option<&[u8]> {
-        self.conn.session?.cipher.map(str::as_bytes)
+        self.conn.session()?.cipher.map(str::as_bytes)
     }
     fn ssl_version(&self) -> Option<&[u8]> {
-        self.conn.session.map(|s| s.protocol.as_bytes())
+        self.conn.session().map(|s| s.protocol.as_bytes())
     }
     fn hostname(&self) -> Option<&[u8]> {
         uniproxy_io::hostname().map(str::as_bytes)
@@ -359,16 +370,16 @@ impl uniproxy_acl::ctx::Ctx for LogCtx<'_> {
         self.0.conn.sni()
     }
     fn alpn(&self) -> Option<&[u8]> {
-        self.0.conn.alpn
+        self.0.conn.alpn()
     }
     fn ssl_client_cert(&self) -> Option<&[u8]> {
-        self.0.conn.client_cert
+        self.0.conn.client_cert()
     }
     fn ssl_front_cert(&self) -> Option<&[u8]> {
-        self.0.conn.own_cert
+        self.0.conn.own_cert()
     }
     fn tls_session(&self) -> Option<uniproxy_acl::ctx::TlsSession> {
-        self.0.conn.session
+        self.0.conn.session()
     }
     fn front_addrs(&self) -> Option<(SocketAddr, SocketAddr)> {
         Some((self.0.conn.peer.inet()?, self.0.conn.local?.inet()?))
@@ -392,7 +403,7 @@ impl uniproxy_acl::ctx::Ctx for LogCtx<'_> {
         self.0.place.counter(name, arg)
     }
     fn fact(&self, which: Fact) -> Option<Sample<'_>> {
-        Known { place: self.0.place, came: self.0.came, txn: self.0.txn, ex: Some(self.0.ex) }.fact(which)
+        Known { place: self.0.place, came: self.0.came, txn: self.0.txn, ex: Some(self.0.ex), announced: self.0.conn.announced }.fact(which)
     }
     fn unique_id(&self) -> Option<&[u8]> {
         self.0.txn?.id()

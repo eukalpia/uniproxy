@@ -54,3 +54,31 @@ fn the_watchdog_aborts_a_process_with_a_stuck_loop() {
     let e = t.elapsed();
     assert!(e >= Duration::from_secs(10) && e < Duration::from_secs(20), "{e:?}");
 }
+
+/// A loop that works about half of the time says so, and one that has nothing to do too.
+#[test]
+fn the_idle_part_of_a_loop_is_measured() {
+    Runtime::new(2)
+        .run(|ctx| async move {
+            let began = Instant::now();
+            let (mut worked, mut least) = (Duration::ZERO, 100);
+            while began.elapsed() < Duration::from_millis(2_200) {
+                if ctx.index == 0 {
+                    let work = Instant::now();
+                    while work.elapsed() < Duration::from_millis(20) {
+                        std::hint::spin_loop();
+                    }
+                    worked += work.elapsed();
+                }
+                rt::sleep(Duration::from_millis(20)).await;
+                least = least.min(overload::idle_here());
+            }
+            let expected = 100 - (worked.as_millis() * 100 / began.elapsed().as_millis()) as i32;
+            // Half a second of a busy machine may differ much from the two seconds around it.
+            match ctx.index {
+                0 => assert!((i32::from(least) - expected).abs() <= 25 && overload::idle() < 100, "{least} of {expected}"),
+                _ => assert!(least >= 80, "{least}"),
+            }
+        })
+        .unwrap();
+}

@@ -10,18 +10,21 @@ use uniproxy_addr::Addr;
 use uniproxy_acl::cond::AclSet;
 use uniproxy_admin::Admin;
 use uniproxy_config::Config;
-use uniproxy_config::model::{AccessLog, Address, ListenOptions, TcpListener, TcpLogging};
-use uniproxy_core::gate::{Gate, Global};
+use uniproxy_config::model::{AccessLog, Address, ListenOptions, SendHostname, TcpListener, TcpLogging};
+use uniproxy_core::announce::Introduction;
+use uniproxy_core::gate::{Frontend, Gate, Global};
 use uniproxy_core::health::{Checks, ChecksBuilder, run_checks};
 use uniproxy_core::lb::{Addrs, Algo, Pool, ServerSpec};
 use uniproxy_core::meter::{Listener, Meters};
 use uniproxy_core::names::Names;
 use uniproxy_core::tcp_rules::TcpRules;
-use uniproxy_core::tcp::{TcpProxyConfig, serve};
+use uniproxy_core::tcp::{Handshake, TcpProxyConfig, serve};
 use uniproxy_http::{HttpOptions, HttpService, Worker, serve_http_with, serve_https_with};
 use uniproxy_log::{LogHandle, LogOptions, Logger, Sink};
 use uniproxy_rt::{self as rt, Runtime, SharedListener, ThreadCtx};
+use uniproxy_tls::ServedCerts;
 
+use crate::certs::Files;
 use crate::tcp_log::{self, TcpFormat};
 use crate::{certs, servers, sockopts};
 use uniproxy_rt::note;
@@ -68,7 +71,7 @@ struct Http {
     shared: Option<SharedListener>,
     /// Clients send a PROXY header first: over HTTP, over HTTPS.
     proxy_protocol: (bool, bool),
-    https: Option<Https>,
+    https: Option<(SharedListener, Arc<uniproxy_http::TlsConfigs>)>,
     /// Gets and renews certificates; runs on one thread.
     acme: Mutex<Option<certs::Acme>>,
 }
@@ -77,13 +80,22 @@ impl Services {
     pub(crate) fn build(config: &Config, runtime: &Runtime, threads: usize, dir: Option<&Path>) -> Result<Services, String> {
         let names = servers::names(config)?;
         let acls = acls(dir);
-        let http = if config.sites.is_empty() { None } else { Some(http(config, &names, runtime, threads, dir, &acls)?) };
+        let files = Files::of(dir);
+        let mut certs = Arc::new(ServedCerts::default());
+        let http = if config.sites.is_empty() { None } else { Some(http(config, &names, runtime, threads, dir, &acls, &certs)?) };
+        if http.as_ref().is_none_or(|h| h.https.is_none()) {
+            // What was read to see whether a site wants HTTPS is served by nobody.
+            certs = Arc::default();
+        }
         // The sites and the listeners share the limits of the process.
-        let global = http.as_ref().map_or_else(|| Global::new(config.limits.max_connections), |h| h.svc.global());
+        let global = http.as_ref().map_or_else(|| Global::of(&config.limits), |h| h.svc.global());
         let tcp = config
             .tcp
             .iter()
-            .map(|t| tcp(t, &names, runtime, dir.map(Path::to_path_buf), &acls, &global))
+            .map(|t| {
+                let tls = tcp_tls(t, config, &certs, files)?;
+                tcp(t, tls, &names, runtime, dir.map(Path::to_path_buf), &acls, &global)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         unread_lists(&acls)?;
         for l in &tcp {
@@ -93,7 +105,7 @@ impl Services {
         let handles = |used: bool| (0..threads).map(|_| Mutex::new(logger.as_ref().filter(|_| used).map(Logger::handle))).collect();
         let logs = handles(http.is_some());
         let tcp_logs = TcpLogs {
-            format: Arc::new(TcpFormat::compile(&config.log.tcp_format, &acls)?),
+            format: Arc::new(TcpFormat::compile(&config.log, &acls)?),
             separate_errors: config.log.separate_errors,
             handles: handles(tcp.iter().any(|t| t.logging.on)),
         };
@@ -101,10 +113,7 @@ impl Services {
         let admin = match &config.listen.admin {
             Some(address) => {
                 let shared = admin_listener(address, &config.listen.admin_opts)?;
-                let tls = match &config.listen.admin_tls {
-                    Some(t) => Some(certs::admin_tls(t, &listener_params(&config.tls))?),
-                    None => None,
-                };
+                let tls = config.listen.admin_tls.as_ref().map(|t| certs::admin(t, &config.tls.policy, files)).transpose()?;
                 if tls.is_none() && config.api.token.is_some() && !shared.local_addr().is_local() {
                     note!(
                         "warning: api.token is set and listen.admin {} is not on loopback without tls: the token \
@@ -113,7 +122,7 @@ impl Services {
                     );
                 }
                 let listen = shared.local_addr().to_string();
-                let admin = Admin { listen, ..admin(config, http.as_ref(), &meters, &names, &acls, threads, global.clone()) };
+                let admin = Admin { listen, certs, ..admin(config, http.as_ref(), &meters, &names, &acls, threads, global.clone()) };
                 Some((shared, admin, tls))
             }
             None => None,
@@ -140,8 +149,8 @@ impl Services {
             }
             let worker = Rc::new(Worker::new(h.svc.clone(), ctx.index, log));
             rt::spawn(worker.clone().sweep());
-            if let Some(s) = &h.https {
-                rt::spawn(serve_https_with(s.shared.local(ctx), worker.clone(), s.tls.clone(), h.proxy_protocol.1));
+            if let Some((shared, tls)) = &h.https {
+                rt::spawn(serve_https_with(shared.local(ctx), worker.clone(), tls.clone(), h.proxy_protocol.1));
             }
             if let Some(shared) = &h.shared {
                 rt::spawn(serve_http_with(shared.local(ctx), worker, h.proxy_protocol.0));
@@ -191,13 +200,28 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
         }
         TcpRules::compile(&t.acls, &t.tcp_request, with_servers(&acls, servers))?;
     }
-    TcpFormat::compile(&config.log.tcp_format, &acls)?;
+    TcpFormat::compile(&config.log, &acls)?;
+    let (files, certs) = (Files::of(dir), Arc::new(ServedCerts::default()));
+    for t in &config.tcp {
+        tcp_tls(t, config, &certs, files)?;
+    }
+    if let Some(t) = &config.listen.admin_tls {
+        certs::admin(t, &config.tls.policy, files)?;
+    }
     if config.sites.is_empty() {
         return unread_lists(&acls);
     }
     let opts = HttpOptions { config_dir: dir.map(Path::to_path_buf), lists: acls.lists().clone(), ..HttpOptions::default() };
     HttpService::build_with(config, opts, &|b| servers::of_backend(&names, b))?;
+    certs::https(config, &certs, files)?;
     unread_lists(&acls)
+}
+
+/// The TLS side of a TCP listener, if it has one.
+fn tcp_tls(t: &TcpListener, config: &Config, certs: &Arc<ServedCerts>, files: Files<'_>) -> Result<Option<Handshake>, String> {
+    let Some(tls) = &t.tls else { return Ok(None) };
+    let limit = config.limits.handshake_timeout.unwrap_or(config.limits.header_timeout);
+    Ok(Some(Handshake { config: certs::tcp(tls, certs, files, &format!("tcp {}", t.listen))?, limit }))
 }
 
 /// A rule that changes a list which nothing reads does nothing: the name is misspelt.
@@ -224,19 +248,21 @@ fn acls(dir: Option<&Path>) -> AclSet {
     }
 }
 
-fn http(config: &Config, names: &Names, runtime: &Runtime, threads: usize, dir: Option<&Path>, acls: &AclSet) -> Result<Http, String> {
+fn http(config: &Config, names: &Names, runtime: &Runtime, threads: usize, dir: Option<&Path>, acls: &AclSet, certs: &Arc<ServedCerts>) -> Result<Http, String> {
     let lists = acls.lists().clone();
     let opts = HttpOptions { threads, config_dir: dir.map(Path::to_path_buf), lists, ..HttpOptions::default() };
     let mut svc = HttpService::build_with(config, opts, &|b| servers::of_backend(names, b))?;
-    let (https, acme) = match https(config, runtime, dir.unwrap_or(Path::new(".")))? {
-        Some((h, a)) => (Some(h), a),
-        None => (None, None),
-    };
-    if let Some(a) = &acme {
-        svc = svc.with_acme_challenges(a.challenges.clone());
-    }
-    if let Some(h) = &https {
-        svc = svc.with_https(&h.hosts, h.shared.local_addr().port().unwrap_or(443));
+    let (mut https, mut acme) = (None, None);
+    // `https: off` leaves no site with a certificate, so there is an address with them.
+    if let Some((h, address)) = certs::https(config, certs, Files::of(dir))?.zip(config.listen.https.as_ref()) {
+        if let Some(a) = &h.acme {
+            svc = svc.with_acme_challenges(a.challenges.clone());
+        }
+        let shared = listen(runtime, address, &config.listen.https_opts)?;
+        note!("https {}", shared.local_addr());
+        svc = svc.with_https(&h.hosts, shared.local_addr().port().unwrap_or(443));
+        acme = h.acme;
+        https = Some((shared, Arc::new(h.tls)));
     }
     let shared = config.listen.http.as_ref().map(|a| listen(runtime, a, &config.listen.http_opts)).transpose()?;
     if let Some(s) = &shared {
@@ -250,7 +276,11 @@ fn http(config: &Config, names: &Names, runtime: &Runtime, threads: usize, dir: 
 /// also sends every line to the syslog targets, so no proxy thread waits on the network.
 fn logger(config: &Config) -> Result<Option<Logger>, String> {
     let targets = config.log.targets.iter().map(|t| t.text.as_str());
-    let hostname = config.run.node.clone().or_else(uniproxy_log::system_hostname);
+    let hostname = match &config.log.send_hostname {
+        SendHostname::Default => config.run.node.clone().or_else(uniproxy_log::system_hostname),
+        SendHostname::Off => None,
+        SendHostname::Name(name) => Some(name.clone()),
+    };
     let syslog = uniproxy_log::syslog_targets_as(&config.log.tag, hostname, targets).map_err(|e| format!("log.targets: {e}"))?;
     let sink = match &config.log.access {
         AccessLog::Stdout => Sink::Stdout,
@@ -263,10 +293,9 @@ fn logger(config: &Config) -> Result<Option<Logger>, String> {
     Ok(Some(Logger::start_with_syslog(sink, LogOptions::default(), syslog)))
 }
 
-/// What the admin endpoint shows: the sites, if there are any, and the TCP listeners.
+/// What the admin endpoint shows: the sites, if there are any, and the TCP listeners. Where it
+/// listens and the certificates are the caller's to fill in.
 fn admin(config: &Config, http: Option<&Http>, meters: &Meters, names: &Names, acls: &AclSet, threads: usize, global: Arc<Global>) -> Admin {
-    // Without HTTPS there are no certificates; the commands for them still answer.
-    let certs = http.and_then(|h| h.https.as_ref()).map_or_else(|| Arc::new(uniproxy_tls::ServedCerts::empty()), |h| h.certs.clone());
     let mut proxies: Vec<_> = http.iter().map(|h| h.svc.overview()).collect();
     if !config.tcp.is_empty() {
         proxies.push(meters.overview().clone());
@@ -280,11 +309,13 @@ fn admin(config: &Config, http: Option<&Http>, meters: &Meters, names: &Names, a
         tables,
         tables_epoch,
         lists: acls.lists().clone(),
-        certs,
+        certs: Arc::default(),
         resolvers: names.resolvers().to_vec(),
         token: config.api.token.clone(),
         threads,
+        hard_maxconn: global.max_connections(),
         global,
+        open_files: uniproxy_io::rlimit::open_files().ok().map(|(soft, _)| soft),
         listen: String::new(),
         started: Instant::now(),
         node: config.run.node.clone().or_else(uniproxy_log::system_hostname).unwrap_or_else(|| "uniproxy".to_string()),
@@ -342,6 +373,7 @@ impl Tcp {
 
 fn tcp(
     t: &TcpListener,
+    tls: Option<Handshake>,
     names: &Names,
     rt: &Runtime,
     config_dir: Option<std::path::PathBuf>,
@@ -352,16 +384,18 @@ fn tcp(
     let algo = Algo::try_from(&t.balance)
         .map_err(|e| format!("balance {} is not available for tcp", e.0))?;
     let mut specs = Vec::new();
-    let mut checks = ChecksBuilder::new(&t.health, &t.backend_tls);
+    let mut checks = ChecksBuilder::new(&t.health, &t.backend_tls, acls)?;
     for b in &t.backends {
-        let tls = tls_builder.server(b, &t.backend_tls)?;
+        let to_server = tls_builder.server(b, &t.backend_tls)?;
+        let introduction = Introduction::compile(b, acls)?;
         let addrs = servers::of_backend(names, b)?;
         checks.add(b, addrs.len(), &mut tls_builder)?;
-        specs.extend(addrs.into_iter().map(|a| ServerSpec::of(b, a, tls.clone())));
+        specs.extend(addrs.into_iter().map(|a| ServerSpec::of(b, a, to_server.clone(), introduction.clone())));
     }
     let rules = TcpRules::compile(&t.acls, &t.tcp_request, with_servers(acls, specs.iter().map(ServerSpec::wanted_name)))?;
     let shared = listen(rt, &t.listen, &t.listen_opts)?;
-    let gate = Gate::new(format!("tcp:{}", shared.local_addr()), t.max_connections, global.clone());
+    let limits = Frontend { max_connections: t.max_connections, max_per_second: t.max_connections_per_second.unwrap_or(0), tls: tls.is_some() };
+    let gate = Gate::of(format!("tcp:{}", shared.local_addr()), limits, global.clone());
     Ok(Tcp {
         shared,
         pool: Pool::with_limits(specs, algo),
@@ -371,80 +405,13 @@ fn tcp(
             gate,
             connect_timeout: t.timeouts.connect,
             queue_timeout: t.timeouts.queue,
-            idle_timeout: t.timeouts.idle,
+            patience: (&t.timeouts).into(),
             retries: t.retries,
             accept_proxy: t.accept_proxy,
+            tls,
             proxy_header_timeout: Duration::from_secs(5),
             rules: rules.map(Arc::new),
             server_opts: sockopts::server_opts(t),
         },
     })
 }
-
-/// The HTTPS side of the sites.
-struct Https {
-    shared: SharedListener,
-    tls: Arc<uniproxy_http::TlsConfigs>,
-    /// Hosts served over HTTPS.
-    hosts: Vec<String>,
-    /// The certificates behind `tls`, changed at run time by the admin endpoint.
-    certs: Arc<uniproxy_tls::ServedCerts>,
-}
-
-/// The listener's TLS settings from the top-level `tls` block.
-fn listener_params(t: &uniproxy_config::model::GlobalTls) -> uniproxy_tls::TlsParams {
-    uniproxy_tls::TlsParams {
-        min: t.min_version,
-        max: t.max_version,
-        cipher_suites: t.cipher_suites.clone(),
-        curves: t.curves.clone(),
-        tickets: t.tickets,
-    }
-}
-
-/// Reads a file named in the configuration; a relative path is relative to the config file.
-fn read_config_file(base: &std::path::Path, path: &std::path::Path, what: &str) -> Result<Vec<u8>, String> {
-    let full = if path.is_relative() { base.join(path) } else { path.to_path_buf() };
-    std::fs::read(&full).map_err(|e| format!("{what} {}: {e}", full.display()))
-}
-
-/// HTTPS listener and certificates (files and ACME). `None` when no site wants HTTPS.
-fn https(
-    config: &uniproxy_config::Config,
-    runtime: &Runtime,
-    base: &std::path::Path,
-) -> Result<Option<(Https, Option<certs::Acme>)>, String> {
-    let Some(c) = certs::load(config)? else {
-        return Ok(None);
-    };
-    // `limits.http2.enabled: false` takes `h2` out of ALPN, as HAProxy's tune.h2.fe.enabled does.
-    const ALPN: &[&[u8]] = &[b"h2", b"http/1.1"];
-    const ALPN_HTTP1: &[&[u8]] = &[b"http/1.1"];
-    let alpn = if config.limits.http2.enabled { ALPN } else { ALPN_HTTP1 };
-    let params = listener_params(&config.tls);
-    let default = uniproxy_tls::server_config_params(c.resolver.clone(), alpn, &params, None)
-        .map_err(|e| format!("tls: {e}"))?;
-    let mut tls = uniproxy_http::TlsConfigs::new(default);
-    // Mutual TLS per site: its own config, chosen by SNI after the ClientHello. The files are
-    // read here, so a reload (a new worker) reads them again, as it does the certificates.
-    for site in &config.sites {
-        let Some(ca) = &site.client_auth else {
-            continue;
-        };
-        let pem = read_config_file(base, &ca.ca, &format!("site {}: client_auth.ca", site.host))?;
-        let crl = match &ca.crl {
-            Some(path) => Some(read_config_file(base, path, &format!("site {}: client_auth.crl", site.host))?),
-            None => None,
-        };
-        let client = uniproxy_tls::ClientAuthPem { ca_pem: &pem, required: ca.required, crl_pem: crl.as_deref() };
-        let cfg = uniproxy_tls::server_config_params(c.resolver.clone(), alpn, &params, Some(client))
-            .map_err(|e| format!("site {}: client_auth: {e}", site.host))?;
-        tls.add(&site.host, cfg);
-    }
-    // `https: off` leaves no site with a certificate, so there is an address here.
-    let Some(address) = &config.listen.https else { return Ok(None) };
-    let shared = listen(runtime, address, &config.listen.https_opts)?;
-    note!("https {}", shared.local_addr());
-    Ok(Some((Https { shared, tls: Arc::new(tls), hosts: c.hosts, certs: c.served }, c.acme)))
-}
-

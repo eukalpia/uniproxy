@@ -1,7 +1,7 @@
 //! Блок `log`: формат, теги и цели syslog.
 
 use std::path::PathBuf;
-use uniproxy_syslog::{Destination, LogDirective};
+use uniproxy_syslog::{Destination, Format, LogDirective};
 
 use crate::error::{Diags, Pos};
 use crate::model::*;
@@ -10,7 +10,7 @@ use crate::syntax::Node;
 use super::rules::decode_rule_list;
 use super::util::{bool_value, fields, get, text};
 
-const LOG_KEYS: &[&str] = &["access", "format", "tcp_format", "separate_errors", "tag", "targets"];
+const LOG_KEYS: &[&str] = &["access", "format", "tcp_format", "error_format", "separate_errors", "tag", "targets", "send_hostname", "format_sd"];
 
 pub(super) fn decode_log(d: &mut Diags, node: &Node) -> Option<LogConfig> {
     let entries = fields(d, node, LOG_KEYS)?;
@@ -40,6 +40,10 @@ pub(super) fn decode_log(d: &mut Diags, node: &Node) -> Option<LogConfig> {
         Some(e) => decode_format(d, &e.value, &["tcplog", "clf"]),
         None => format.as_ref().map(LogFormat::for_tcp),
     };
+    let error_format = match get(entries, "error_format") {
+        Some(e) => decode_format(d, &e.value, &[]),
+        None => Some(LogFormat::Default),
+    };
     let separate_errors = match get(entries, "separate_errors") {
         Some(e) => bool_value(d, &e.value),
         None => Some(false),
@@ -52,14 +56,77 @@ pub(super) fn decode_log(d: &mut Diags, node: &Node) -> Option<LogConfig> {
         Some(e) => decode_log_targets(d, &e.value),
         None => Some(Vec::new()),
     };
+    let send_hostname = match get(entries, "send_hostname") {
+        Some(e) => decode_send_hostname(d, &e.value),
+        None => Some(SendHostname::Default),
+    };
+    let format_sd = match get(entries, "format_sd") {
+        Some(e) => decode_format_sd(d, &e.value, targets.as_deref()).map(Some),
+        None => Some(None),
+    };
     Some(LogConfig {
         access: access?,
         format: format?,
         tcp_format: tcp_format?,
+        error_format: error_format?,
         separate_errors: separate_errors?,
         tag: tag?,
         targets: targets?,
+        send_hostname: send_hostname?,
+        format_sd: format_sd?,
     })
+}
+
+/// `default` (the run node or the system name), `off`, or the name written in the header.
+fn decode_send_hostname(d: &mut Diags, node: &Node) -> Option<SendHostname> {
+    let t = text(d, node)?;
+    match t {
+        "default" => Some(SendHostname::Default),
+        "off" => Some(SendHostname::Off),
+        name if valid_hostname(name) => Some(SendHostname::Name(name.to_string())),
+        _ => {
+            d.err(
+                node.pos,
+                format!("недопустимое имя узла \"{t}\""),
+                Some("допустимы default, off или имя из печатных ASCII-знаков без пробелов, до 255".into()),
+            );
+            None
+        }
+    }
+}
+
+/// A header field of RFC 5424 (HOSTNAME): printable ASCII without spaces, at most 255 bytes.
+fn valid_hostname(name: &str) -> bool {
+    (1..=255).contains(&name.len()) && name.bytes().all(|b| (0x21..0x7f).contains(&b))
+}
+
+const FORMAT_SD_MAX: usize = 4096;
+
+/// `log.format_sd`: the text must be structured data of RFC 5424, which starts with `[`.
+fn decode_format_sd(d: &mut Diags, node: &Node, targets: Option<&[RuleText]>) -> Option<String> {
+    let t = text(d, node)?;
+    if !t.starts_with('[') {
+        d.err(
+            node.pos,
+            "format_sd должен начинаться с [ (structured data RFC 5424)",
+            Some("например \"[exampleSDID@1234 bytes=\\\"%B\\\"]\"".into()),
+        );
+        return None;
+    }
+    if t.len() > FORMAT_SD_MAX || t.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        d.err(node.pos, format!("format_sd: до {FORMAT_SD_MAX} байт, без управляющих знаков"), None);
+        return None;
+    }
+    let wanted = |t: &RuleText| LogDirective::parse(&t.text).is_ok_and(|t| t.format == Format::Rfc5424);
+    if targets.is_some_and(|all| !all.iter().any(wanted)) {
+        d.err(
+            node.pos,
+            "format_sd ни на что не влияет: ни одна цель в targets не пишет в формате rfc5424",
+            Some("например targets: [\"udp@10.0.0.5:514 format rfc5424 local0\"]".into()),
+        );
+        return None;
+    }
+    Some(t.to_string())
 }
 
 /// `default`, `json`, one of the `known` formats of HAProxy, or a log-format string.

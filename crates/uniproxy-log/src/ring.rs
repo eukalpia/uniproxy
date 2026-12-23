@@ -142,6 +142,10 @@ pub struct LogHandle {
     busy: Cell<bool>,
 }
 
+/// Ends the structured data of a line in a ring when syslog targets are there. The writer splits
+/// the line here. No formatter writes it, since control bytes are always escaped.
+pub(crate) const SD_SEP: u8 = 0x1e;
+
 /// Commits between two wake-ups of the writer. Bounds the cost of `unpark`
 /// (a futex syscall when the writer is parked) on the producer path.
 const WAKE_EVERY_COMMITS: u32 = 64;
@@ -175,6 +179,25 @@ impl LogHandle {
     /// A `log` call on the same handle from inside the closure is dropped
     /// (counted), so two lines can never interleave in the ring.
     pub fn log_at(&self, level: Level, f: impl FnOnce(&mut LineBuf<'_>)) {
+        self.log_sd_at(level, |_| {}, f);
+    }
+
+    /// Whether the syslog targets are there to get structured data. Only then is the `sd`
+    /// closure of [`log_sd_at`](Self::log_sd_at) called; rendering it is otherwise wasted.
+    pub fn wants_sd(&self) -> bool {
+        self.levels
+    }
+
+    /// As [`log_at`](Self::log_at), with the structured data of the line first. `sd` writes the
+    /// RFC 5424 SD, such as `[id@1 k="v"]`, and is not called when there are no syslog targets.
+    /// It must not write LF or the separator byte `0x1e`: the log escapes of the formatters
+    /// already keep control bytes out.
+    pub fn log_sd_at(
+        &self,
+        level: Level,
+        sd: impl FnOnce(&mut LineBuf<'_>),
+        f: impl FnOnce(&mut LineBuf<'_>),
+    ) {
         let ring: &Ring = &self.ring;
         if ring.closed.load(Relaxed) || self.busy.get() {
             ring.dropped.fetch_add(1, Relaxed);
@@ -190,6 +213,8 @@ impl LogHandle {
         };
         if self.levels {
             lb.put(&[b'0' + level as u8]);
+            sd(&mut lb);
+            lb.put(&[SD_SEP]);
         }
         f(&mut lb);
         lb.put(b"\n");

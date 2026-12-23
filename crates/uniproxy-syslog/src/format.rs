@@ -49,8 +49,14 @@ pub fn render_line(directive: &LogDirective, ident: &Ident, rec: &LogRecord<'_>)
             push_or_nil(&mut out, Some(tag_of(rec, ident)).filter(|t| !t.is_empty()));
             out.extend_from_slice(ident.pid.to_string().as_bytes());
             out.push(b' ');
-            // MSGID and STRUCTURED-DATA are always nil.
-            out.extend_from_slice(b"- - ");
+            // MSGID is always nil.
+            out.extend_from_slice(b"- ");
+            if rec.sd.is_empty() {
+                out.extend_from_slice(b"- ");
+            } else {
+                out.extend_from_slice(rec.sd);
+                out.push(b' ');
+            }
         }
         Format::Priority => push_pri(&mut out, facility * 8 + level as u32),
         Format::Short => push_pri(&mut out, level as u32),

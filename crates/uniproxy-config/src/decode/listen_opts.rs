@@ -29,6 +29,8 @@ pub(crate) const OBJECT_KEYS: &[&str] = &[
     "keepalive",
     "nolinger",
     "proxy_protocol",
+    "max_connections",
+    "max_connections_per_second",
     "mode",
     "user",
     "group",
@@ -121,6 +123,17 @@ fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role) -> Option
         d.err(e.key_pos, msg, hint);
         return None;
     }
+    let of_web = |e: &&Entry| matches!(e.key.as_str(), "max_connections" | "max_connections_per_second");
+    if role != Role::Web && let Some(e) = entries.iter().find(of_web) {
+        let msg = match role {
+            Role::Tcp => format!("{} пишется рядом с listen, а не внутри", e.key),
+            _ => format!("{} есть только у listen.http и listen.https", e.key),
+        };
+        d.err(e.key_pos, msg, None);
+        return None;
+    }
+    let max_connections = field(d, entries, "max_connections", None, |d, n| typed(d, n, value::parse_max_connections).map(Some));
+    let per_second = field(d, entries, "max_connections_per_second", None, |d, n| typed(d, n, value::parse_per_second).map(Some));
     let backlog = field(d, entries, "backlog", None, |d, n| {
         plain_typed(d, n, INT_MSG, |s| count_in(s, "backlog", 1, 65535)).map(Some)
     });
@@ -165,6 +178,8 @@ fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role) -> Option
         keepalive: keepalive?,
         nolinger: nolinger?,
         proxy_protocol: proxy_protocol?,
+        max_connections: max_connections?,
+        max_connections_per_second: per_second?,
         mode: mode?,
         user: user?,
         group: group?,

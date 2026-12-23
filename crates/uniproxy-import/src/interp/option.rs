@@ -1,6 +1,6 @@
 //! Директивы `option` и `no option`: проверки и поведение, которое не переносится.
 
-use super::checks::{httpchk_args, Check};
+use super::checks::{httpchk_args, Check, Httpchk};
 use super::{Ctx, Proxy};
 use crate::lexer::Word;
 use uniproxy_config::model::{user_problem, CheckKind, MysqlMode};
@@ -23,12 +23,12 @@ pub(super) fn option(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
                 return;
             }
             match httpchk_args(rest) {
-                Ok((method, uri, version_warn)) => {
-                    if version_warn {
-                        cx.diags.warn(
-                            line,
-                            "option httpchk: версия HTTP в проверке не переносится",
-                        );
+                Ok(Httpchk { method, uri, version, host }) => {
+                    if version.is_some_and(|v| v != "HTTP/1.1") {
+                        cx.diags.warn(line, "option httpchk: версия HTTP не переносится, проверка идёт по HTTP/1.1");
+                    }
+                    if let Some(host) = host {
+                        p.checks.host = Some((host, line));
                     }
                     p.check = Some(Check::Http { method, uri, line });
                 }

@@ -43,7 +43,7 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
   не переносится молча.
 - **Предупреждение** — директива не переносится, но её отсутствие не открывает доступ и не
   меняет маршрутизацию. Примеры: `log` в секции (журнал один на процесс), `daemon`,
-  `timeout client` в HTTP-фронтенде, `compression offload`, `retry-on junk-response` (принимается,
+  `compression offload`, `retry-on junk-response` (принимается,
   но такой отказ не повторяется). Также предупреждения выдаются для приближённых переносов
   (см. ниже).
 - **Неизвестная директива — ошибка.** Импортёр не знает, меняет она поведение или нет, поэтому
@@ -66,10 +66,14 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `mode http` / `mode tcp` | режим фронтенда; без `mode` — `tcp` (как в HAProxy) | режимы фронтенда и бэкенда должны совпадать |
 | `bind :80`, `bind IP:PORT` | `listen.http` (единственный адрес) | несколько разных HTTP-адресов — ошибка |
 | `bind :443 ssl crt FILE` | `listen.https` и `tls: {cert: FILE, key: FILE}` у сайтов | предупреждение: PEM с ключом должен приниматься UniProxy |
+| `bind :993 ssl crt ...` во фронтенде `mode tcp` | `tls` TCP-листенера: `cert`, `certs`, `alpn`, `client_auth`, версии | у каждого `bind` свой набор |
+| `default-crt FILE`, первый `crt` | `tls.default_cert` (в TCP — `tls.cert`) | его получает клиент с незнакомым именем или без SNI; у HTTPS-фронтендов он один, у остальных предупреждение |
+| `strict-sni`, `no-strict-sni` | без `default_cert` / с ним | у всех HTTPS-фронтендов одинаково, иначе ошибка |
+| `alpn h2,http/1.1` | так и есть | для HTTPS другое — предупреждение; в TCP любое, в `tls.alpn` |
 | `bind ... backlog N`, `defer-accept`, `tfo`, `mss N`, `interface X`, `v4v6`, `v6only`, `transparent`, `tcp-ut T` | `listen.http` / `listen.https` (объектная форма) или `listen` TCP-листенера | сокетные параметры; у HTTP-`bind` одного вида все должны совпадать, иначе ошибка |
 | `bind ... accept-proxy` | `listen.http.proxy_protocol` / `listen.https` или `tcp.accept_proxy: true` | |
-| `bind ... ssl-min-ver`, `ssl-max-ver`, `no-tlsv12`, `no-tlsv13`, `tls-tickets`, `no-tls-tickets` | `tls: {min_version, max_version, tickets}` | у всех TLS-`bind` одно значение (`bind` без этих ключей — умолчания); `TLSv1.0`, `TLSv1.1`, `SSLv3` — ошибка (UniProxy не принимает TLS ниже 1.2); `no-sslv3`, `no-tlsv10`, `no-tlsv11` — принимаются, ничего не меняют; `strict-sni`, `npn`, `ecdhe` — ошибка |
-| `bind ... verify required\|optional ca-file FILE` | `client_auth: {ca, verify}` сайта | на фронтенд один набор; `verify` без `ca-file` — ошибка; `crl-file`, `crt-list` — ошибка |
+| `bind ... ssl-min-ver`, `ssl-max-ver`, `no-tlsv12`, `no-tlsv13`, `tls-tickets`, `no-tls-tickets` | `tls: {min_version, max_version, tickets}` | у всех TLS-`bind` одно значение (`bind` без этих ключей — умолчания); `TLSv1.0`, `TLSv1.1`, `SSLv3` — ошибка (UniProxy не принимает TLS ниже 1.2); `no-sslv3`, `no-tlsv10`, `no-tlsv11` — принимаются, ничего не меняют; `npn`, `ecdhe` — ошибка |
+| `bind ... verify required\|optional ca-file FILE` | `client_auth: {ca, verify}` сайта или TCP-листенера | на HTTP-фронтенд один набор; `verify` без `ca-file` — ошибка; `crl-file` — ошибка |
 | `acl h hdr(host) -i a.com` | сайт `a.com` | имя переносится в нижний регистр |
 | `acl h hdr_dom(host) -i a.com` | сайты `a.com` и `*.a.com` | приближение, предупреждение |
 | `acl h hdr_end(host) -i .a.com` | сайт `*.a.com` | только с ведущей точкой |
@@ -101,7 +105,8 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `server ... ssl`, `verify`, `ca-file`, `sni` | `to` с `tls: true`, `backend_tls` маршрута | TLS к бэкенду; `verify`, `ca-file`, `sni str(имя)` и `check-sni` общие для бэкенда |
 | `server ... verifyhost`, `no-verifyhost`, `ssl-reuse`, `no-ssl-reuse`, `force-tlsv12`, `force-tlsv13`, `no-tlsv12`, `no-tlsv13` | `backend_tls`: `verify_host`, `session_reuse`, `min_version`, `max_version` | общие для бэкенда: все TLS-серверы должны совпадать; `force-sslv3`, `force-tlsv10`, `force-tlsv11` — ошибка; `no-sslv3`, `no-tlsv10`, `no-tlsv11` — принимаются, ничего не меняют |
 | `server ... max-reuse N`, `no-backup`, `no-send-proxy`, `no-send-proxy-v2`, `enabled`, `no-sni-auto` | `to[].max_reuse`, `backup`, `send_proxy`, `disabled` | `max-reuse` с `proto h2` — ошибка; `send-proxy-v2` побеждает `send-proxy`, как в HAProxy; `no-sni-auto` принимается: SNI и так берётся из адреса |
-| `server ... sni-auto`, `send-proxy-v2-ssl`, `id`, `guid`, `npn`, `ws`, `pool-low-conn`, `pool-conn-name`, `tls-tickets`, `no-tls-tickets` | нет | ошибка: этих параметров UniProxy не выполняет, а молча пропускать их нельзя |
+| `server ... send-proxy-v2-ssl`, `send-proxy-v2-ssl-cn`, `proxy-v2-options`, `set-proxy-v2-tlv-fmt(ТИП) ФОРМАТ` | `to[].proxy_v2` | без `send-proxy-v2` опции ничего не делают (предупреждение, как и в HAProxy они бездействуют); тип `0x03` — ошибка: сумму считает `crc32c` |
+| `server ... sni-auto`, `id`, `guid`, `npn`, `ws`, `pool-low-conn`, `pool-conn-name`, `tls-tickets`, `no-tls-tickets` | нет | ошибка: этих параметров UniProxy не выполняет, а молча пропускать их нельзя |
 | `server ... resolvers ИМЯ`, `resolve-prefer`, `resolve-net` | `dns` или `dns.zones.<имя>` | выбор по имени, а не по серверу; см. «Резолвинг имён» |
 | `server ... resolve-opts` | нет | `allow-dup-ip` молча; `prevent-dup-ip` и `ignore-weight` — предупреждение |
 | `server ... init-addr` | нет | без `none` и с `last` — предупреждение: UniProxy не отказывается запускаться из-за имени; IP-адрес игнорируется, с предупреждением |
@@ -118,11 +123,14 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `option allbackups`, `option prefer-last-server` | `allbackups`, `prefer_last_server` | в TCP `allbackups` — ошибка, `prefer-last-server` — предупреждение |
 | `fullconn N` | `fullconn` маршрута | |
 | `timeout connect` | `timeouts.connect` | |
-| `timeout queue`, `timeout tarpit`, `timeout tunnel`, `timeout http-keep-alive` | `timeouts.queue`, `tarpit`, `tunnel`, `idle` | |
-| `timeout http-request T` | `limits.header_timeout` | один на процесс: у фронтендов с разными значениями берётся меньшее, с предупреждением |
-| `timeout server` | `timeouts.request` | приближение, предупреждение |
-| `timeout client` / `timeout server` в TCP | `timeouts.idle` (меньшее из двух) | приближение, предупреждение |
-| `maxconn N` в TCP-фронтенде | `max_connections` | диапазон 1..10 000 000 |
+| `timeout queue`, `timeout tarpit`, `timeout tunnel`, `timeout client-fin`, `timeout server-fin` | `timeouts.queue`, `tarpit`, `tunnel`, `client_fin`, `server_fin` | в TCP `timeout tunnel` заменяет `client` и `server`, как в HAProxy |
+| `timeout http-request`, `timeout http-keep-alive`, `timeout client-hs` | `limits.header_timeout`, `keepalive_timeout`, `handshake_timeout` | одни на процесс: у фронтендов с разными значениями берётся меньшее, с предупреждением. Без `http-keep-alive` берётся `http-request`, потом `client`, как в HAProxy |
+| `timeout server` | `timeouts.request` и `timeouts.idle` | |
+| `timeout client` | `timeouts.client` | и в HTTP, и в TCP |
+| `maxconn N` во фронтенде | `max_connections` у TCP-слушателя, `listen.http` или `listen.https` | `0` — без своего предела |
+| `rate-limit sessions N` | `max_connections_per_second` там же | `0` — без предела |
+| `maxsslconn`, `maxconnrate`, `maxsessrate`, `maxsslrate` | `limits.max_tls_connections`, `max_connections_per_second`, `max_sessions_per_second`, `max_tls_per_second` | `0` — без предела |
+| `maxcomprate`, `maxcompcpuusage`, `maxzlibmem` | `limits.max_compression_rate`, `max_compression_cpu`, `max_compressions` | память переводится в число ответов, по 300 КиБ на каждый |
 | `maxconn N` в `global` | `limits.max_connections` | диапазон 1..10 000 000 |
 | `log <цель>` в `global` | `log.targets` и `log.access: off` | цели, в порядке объявления; `ring@` — ошибка; `log` в секции — предупреждение |
 | `log-tag T` | `log.tag` | буквы, цифры, `_`, `.`, `-`; до 32 знаков |
@@ -306,7 +314,6 @@ HAProxy выбирает секцию `resolvers` для каждого серв
 - `path_beg /x` (без `/` в конце): UniProxy сопоставляет по границе сегмента (`/x` и `/x/...`),
   а HAProxy по строке, так что `/xy` совпадает там и не совпадает здесь.
 - `hdr_dom(host)`: HAProxy совпадает с любой доменной частью, здесь — `X` и `*.X`.
-- `timeout server` переносится как полный таймаут запроса, а не таймаут простоя.
 - `expect status` переносится: критерий успеха проверки в UniProxy свой.
 - Лимит частоты округляется вниз, если точного значения нет.
 - Хост в `acl` без `-i` переносится в нижний регистр, с предупреждением.

@@ -20,13 +20,13 @@ fi
 
 cargo nextest run --workspace "$@" --status-level fail --final-status-level fail >"$tmp/tests" 2>&1 &
 tests=$!
-(
-  cargo clippy --workspace "$@" --all-targets -q >"$tmp/clippy" 2>&1
-  cargo test --workspace "$@" --doc -q --no-fail-fast >"$tmp/doc" 2>&1
-) &
+cargo test --workspace "$@" --doc -q --no-fail-fast >"$tmp/doc" 2>&1 &
+doc=$!
+cargo clippy --workspace "$@" --all-targets -q >"$tmp/clippy" 2>&1 &
 lint=$!
 wait $tests; tests_rc=$?
-wait $lint; doc_rc=$?
+wait $doc; doc_rc=$?
+wait $lint
 
 rc=0
 if [ $tests_rc -ne 0 ]; then

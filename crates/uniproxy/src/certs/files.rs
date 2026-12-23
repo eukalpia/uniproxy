@@ -1,0 +1,104 @@
+//! The files with certificates and keys that the configuration names.
+
+use std::path::{Path, PathBuf};
+
+use uniproxy_config::model::ClientAuth;
+use uniproxy_tls::ClientAuthPem;
+
+/// Reads files. A relative path starts from the directory of the configuration.
+#[derive(Clone, Copy)]
+pub(crate) struct Files<'a>(&'a Path);
+
+/// A certificate and its key: the name they are served under (the path), and both as PEM.
+pub(super) struct Pair {
+    pub(super) name: String,
+    pub(super) cert: Vec<u8>,
+    pub(super) key: Vec<u8>,
+}
+
+/// What clients must show.
+pub(super) struct ClientPem {
+    ca: Vec<u8>,
+    crl: Option<Vec<u8>>,
+    required: bool,
+}
+
+impl ClientPem {
+    pub(super) fn get(&self) -> ClientAuthPem<'_> {
+        ClientAuthPem { ca_pem: &self.ca, required: self.required, crl_pem: self.crl.as_deref() }
+    }
+}
+
+impl<'a> Files<'a> {
+    /// `dir`: that of the configuration, if it is in a file.
+    pub(crate) fn of(dir: Option<&'a Path>) -> Files<'a> {
+        Files(dir.unwrap_or(Path::new("")))
+    }
+
+    /// `what`: the setting that names the file, for the error.
+    pub(super) fn read(&self, path: &Path, what: &str) -> Result<Vec<u8>, String> {
+        std::fs::read(self.0.join(path)).map_err(|e| format!("{what}: {}: {e}", path.display()))
+    }
+
+    /// The certificate `cert` with its key: in `key`, or without that in the same file or in
+    /// `<cert>.key`.
+    pub(super) fn pair(&self, cert: &Path, key: Option<&Path>, what: &str) -> Result<Pair, String> {
+        let name = cert.display().to_string();
+        let cert = self.read(cert, what)?;
+        let key = match key {
+            Some(key) => self.read(key, what)?,
+            None if uniproxy_tls::pem_has_key(&cert) => cert.clone(),
+            None => {
+                let beside = PathBuf::from(format!("{name}.key"));
+                self.read(&beside, what).map_err(|e| format!("{e} (и в {name} ключа нет)"))?
+            }
+        };
+        Ok(Pair { name, cert, key })
+    }
+
+    /// The certificates of `paths` in order: a file, or the files of a directory in name order.
+    /// Those that HAProxy skips in a directory are skipped too: dot files, `.key`, `.issuer`,
+    /// `.ocsp` and `.sctl`.
+    pub(super) fn set(&self, paths: &[PathBuf], what: &str) -> Result<Vec<Pair>, String> {
+        let mut out = Vec::new();
+        for path in paths {
+            for file in self.files(path, what)? {
+                out.push(self.pair(&file, None, what)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The certificate `path`; of a directory the first one.
+    pub(super) fn first(&self, path: &Path, what: &str) -> Result<Pair, String> {
+        self.pair(&self.files(path, what)?[0], None, what)
+    }
+
+    /// `path` itself, or at least one file of the directory that it is.
+    fn files(&self, path: &Path, what: &str) -> Result<Vec<PathBuf>, String> {
+        let full = self.0.join(path);
+        if !full.is_dir() {
+            return Ok(vec![path.to_path_buf()]);
+        }
+        let failed = |e: std::io::Error| format!("{what}: {}: {e}", path.display());
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(&full).map_err(failed)? {
+            let name = entry.map_err(failed)?.file_name();
+            let text = name.to_string_lossy();
+            let skipped = text.starts_with('.') || [".key", ".issuer", ".ocsp", ".sctl"].iter().any(|s| text.ends_with(s));
+            if !skipped && full.join(&name).is_file() {
+                files.push(path.join(&name));
+            }
+        }
+        if files.is_empty() {
+            return Err(format!("{what}: {}: в каталоге нет сертификатов", path.display()));
+        }
+        files.sort();
+        Ok(files)
+    }
+
+    pub(super) fn client_auth(&self, c: &ClientAuth, place: &str) -> Result<ClientPem, String> {
+        let crl = c.crl.as_ref().map(|p| self.read(p, &format!("{place}: client_auth.crl"))).transpose()?;
+        Ok(ClientPem { ca: self.read(&c.ca, &format!("{place}: client_auth.ca"))?, crl, required: c.required })
+    }
+}

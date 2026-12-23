@@ -16,8 +16,10 @@ use crate::sample::{Kind, Sample};
 /// - int to bool: non-zero is true. int to str: decimal.
 /// - str to int: see [`str_to_int`]. str to bool: the string is parsed as an integer first.
 /// - str to ip: the standard textual form of an address.
-/// - ip to int: only IPv4 (its 32-bit value). ip to str: the textual form.
+/// - ip to int: only IPv4 (its 32-bit value). int to ip: the IPv4 address with that value.
+///   ip to str: the textual form.
 /// - bin to str: truncated at the first NUL. str to bin: free.
+/// - bool and int to bin: 8 bytes, the highest first. ip to bin: its 4 or 16 bytes.
 /// - bin cannot be cast to bool, int or ip.
 pub fn cast<'a>(s: Sample<'a>, to: Kind) -> Option<Sample<'a>> {
     if s.kind() == to {
@@ -30,6 +32,13 @@ pub fn cast<'a>(s: Sample<'a>, to: Kind) -> Option<Sample<'a>> {
         ))),
         (Sample::Int(i), Kind::Bool) => Some(Sample::Bool(i != 0)),
         (Sample::Int(i), Kind::Str) => Some(Sample::Str(Cow::Owned(i.to_string().into_bytes()))),
+        (Sample::Int(i), Kind::Ip) => Some(Sample::Ip(IpAddr::V4((i as u32).into()))),
+        (Sample::Bool(b), Kind::Bin) => Some(Sample::Bin(Cow::Owned(i64::from(b).to_be_bytes().to_vec()))),
+        (Sample::Int(i), Kind::Bin) => Some(Sample::Bin(Cow::Owned(i.to_be_bytes().to_vec()))),
+        (Sample::Ip(ip), Kind::Bin) => Some(Sample::Bin(Cow::Owned(match ip {
+            IpAddr::V4(a) => a.octets().to_vec(),
+            IpAddr::V6(a) => a.octets().to_vec(),
+        }))),
         (Sample::Ip(IpAddr::V4(a)), Kind::Int) => Some(Sample::Int(i64::from(u32::from(a)))),
         (Sample::Ip(ip), Kind::Str) => Some(Sample::Str(Cow::Owned(ip.to_string().into_bytes()))),
         (Sample::Str(s), Kind::Int) => str_to_int(&s).map(Sample::Int),
@@ -60,7 +69,7 @@ pub fn castable(from: Kind, to: Kind) -> bool {
     from == to
         || matches!(
             (from, to),
-            (K::Bool | K::Ip, K::Int | K::Str) | (K::Int, K::Bool | K::Str) | (K::Str, K::Int | K::Bool | K::Ip | K::Bin) | (K::Bin, K::Str)
+            (K::Bool | K::Ip, K::Int | K::Str | K::Bin) | (K::Int, K::Bool | K::Str | K::Ip | K::Bin) | (K::Str, K::Int | K::Bool | K::Ip | K::Bin) | (K::Bin, K::Str)
         )
 }
 

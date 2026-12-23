@@ -14,12 +14,14 @@
 
 mod access_log;
 mod authpool;
+mod bad_message;
 mod client_conn;
 mod ctx;
 mod decide;
 pub mod errors;
 mod exchange;
 mod fields;
+pub mod failure_log;
 mod fastcgi;
 mod h1;
 mod h2;

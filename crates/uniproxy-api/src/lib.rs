@@ -18,6 +18,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod backend;
+pub mod errors;
 pub mod certs;
 pub mod command;
 pub mod exec;
@@ -25,7 +26,9 @@ pub mod keywords;
 pub mod level;
 pub mod model;
 pub mod parse;
+pub mod schema;
 pub mod render;
+pub mod sess;
 
 pub use certs::{CertDetails, CertFiles, CertInfo, CertListing};
 pub use backend::{
@@ -33,13 +36,16 @@ pub use backend::{
     TableEntry, TableValue,
 };
 pub use command::{
-    AdminState, Command, CounterScope, DataFilter, Format, FrontendCmd, HealthState, InfoOpts,
+    AdminState, Command, CounterScope, DataFilter, ErrorSide, Format, WaitCondition, FrontendCmd, HealthState, InfoOpts,
     MapCmd, MapEntry, MapKind, PromptMode, RateLimit, Secret, ServerCmd, ServerRef, Severity,
     StatOpts, StatTarget, TableQuery, Weight,
 };
-pub use exec::{Response, Session, execute};
+pub use exec::{MAX_SESSIONS_SHOWN, Response, Session, WAIT_USAGE, execute};
 pub use level::Level;
+pub use errors::render_errors;
+pub use sess::{SessOf, SessQuery, SessionRow, SessionRows};
 pub use model::{
+    ErrorReport,
     Activity, DATA_TYPES, INFO_FIELDS, Info, MapSummary, ProxyKind, Resolver, STAT_FIELDS,
     ServerConn, ServerConns, ServerState, StatRow, TableSummary,
 };

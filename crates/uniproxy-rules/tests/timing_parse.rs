@@ -58,14 +58,12 @@ fn set_timeout_takes_a_known_timeout_and_a_time_or_expression() {
     ] {
         parse_ok(Phase::Request, line);
     }
+    parse_ok(Phase::Request, "set-timeout client 5s");
     parse_ok(Phase::Response, "set-timeout server 2s");
+    parse_ok(Phase::Response, "set-timeout client 2s");
     assert_eq!(
         msg(Phase::Response, "set-timeout connect 2s"),
-        "only 'server' has a use in http-response rules: the other timeouts are over when they run"
-    );
-    assert_eq!(
-        msg(Phase::Request, "set-timeout client 5s"),
-        "'set-timeout client' is not in this proxy's timeouts (connect, queue, server, tarpit, tunnel)"
+        "only 'server' and 'client' have a use in http-response rules: the other timeouts are over when they run"
     );
     assert_eq!(msg(Phase::Request, "set-timeout read 5s"), "unknown timeout 'read'");
     assert_eq!(msg(Phase::Request, "set-timeout server"), "'set-timeout' needs a <time> or <expr> argument");

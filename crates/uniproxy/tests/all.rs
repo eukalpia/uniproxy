@@ -7,7 +7,9 @@ mod admin_tls;
 mod cert_dirs;
 mod certs;
 mod cli;
+mod default_cert;
 mod dns;
+mod failed_connections;
 mod lists;
 #[allow(dead_code)]
 #[path = "../../uniproxy-core/tests/support/dns.rs"]
@@ -17,4 +19,5 @@ mod stderr;
 mod support;
 mod tcp_checks;
 mod tcp_log;
+mod tcp_tls;
 mod unix;

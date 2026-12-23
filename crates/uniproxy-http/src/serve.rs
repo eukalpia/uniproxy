@@ -4,7 +4,10 @@
 use std::rc::Rc;
 
 use uniproxy_addr::Addr;
-use uniproxy_core::proxy_accept::{Ends, read_client_header};
+use uniproxy_buf::Buf;
+use uniproxy_core::greeting::{ClientTls, Ends, Greeting, handshake_error, read_greeting};
+use uniproxy_core::proxy_protocol::Tlvs;
+use uniproxy_core::sessions::Session;
 use uniproxy_rt::{self as rt, LocalAccept};
 
 use crate::client_conn::ClientConn;
@@ -21,20 +24,22 @@ pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
 /// that rules and logs see. Clients without a valid header are closed.
 pub async fn serve_http_with(accept: LocalAccept, worker: Rc<Worker>, proxy_protocol: bool) {
     let _alive = rt::AcceptLoop::enter();
+    let name = Rc::from(worker.svc.gate(false).name());
     while let Some(Ok((client, peer))) = accept.accept_until_shutdown().await {
         let place = worker.svc.gate(false).enter().await;
-        let since = rt::now();
+        let (since, session) = (rt::now(), Session::begin(&name, &client, peer));
         let w = worker.clone();
         rt::spawn(async move {
             let _place = place;
-            let Some(ends) = ends_of(&client, peer, proxy_protocol, &w).await else { return };
-            let conn = ClientConn { announced: proxy_protocol, ready: rt::now(), ..ClientConn::plain(ends, since) };
-            serve_connection(client, conn, &w).await
+            let Some(Met { ends, announced, early }) = meet(&client, peer, proxy_protocol, false, &w).await else { return };
+            session.is_of(ends.client);
+            let conn = ClientConn { announced, ready: rt::now(), ..ClientConn::plain(ends, since, session) };
+            serve_connection(client, early, conn, &w).await
         });
     }
 }
 
-/// Accept loop for one HTTPS listener: TLS handshake (bounded by the head timeout),
+/// Accept loop for one HTTPS listener: TLS handshake (bounded by the handshake timeout),
 /// then the same request loop as plain HTTP, with `X-Forwarded-Proto: https` and the
 /// SNI/Host consistency check.
 pub async fn serve_https(accept: LocalAccept, worker: Rc<Worker>, tls: std::sync::Arc<TlsConfigs>) {
@@ -49,35 +54,32 @@ pub async fn serve_https_with(
     proxy_protocol: bool,
 ) {
     let _alive = rt::AcceptLoop::enter();
+    let name = Rc::from(worker.svc.gate(true).name());
     while let Some(Ok((tcp, peer))) = accept.accept_until_shutdown().await {
         let place = worker.svc.gate(true).enter().await;
-        let since = rt::now();
+        let (since, session) = (rt::now(), Session::begin(&name, &tcp, peer));
         let (w, tls) = (worker.clone(), tls.clone());
         rt::spawn(async move {
             let _place = place;
-            let Some(ends) = ends_of(&tcp, peer, proxy_protocol, &w).await else { return };
-            let limit = w.svc.opts.head_timeout;
-            let Ok(client) = uniproxy_tls::TlsStream::accept_with(tcp, |sni| tls.for_sni(sni), limit).await else { return };
+            let Some(Met { ends, announced, early }) = meet(&tcp, peer, proxy_protocol, true, &w).await else { return };
+            session.is_of(ends.client);
+            let limit = w.svc.opts.handshake_timeout;
+            let client = match uniproxy_tls::TlsStream::accept_with(tcp, early, |sni| tls.for_sni(sni), limit).await {
+                Ok(client) => client,
+                Err(e) => return w.lost(ends, true, handshake_error(&e)),
+            };
             let h2 = client.alpn() == Some(b"h2");
             let conn = ClientConn {
-                tls: Some(client.sni().map(str::to_owned)),
-                alpn: match client.alpn() {
-                    Some(b"h2") => Some(b"h2"),
-                    Some(b"http/1.1") => Some(b"http/1.1"),
-                    _ => None,
-                },
+                tls: Some(Rc::new(ClientTls::of(&client))),
                 h2,
-                cert: client.peer_cert_der().map(|c| c.as_ref().to_vec()),
-                session: client.negotiated().map(crate::ctx::session_of),
-                shown: client.presented().cloned(),
-                announced: proxy_protocol,
+                announced,
                 ready: rt::now(),
-                ..ClientConn::plain(ends, since)
+                ..ClientConn::plain(ends, since, session)
             };
             if h2 && w.svc.opts.h2_enabled {
                 crate::h2::serve_h2(client, rt::small_buf_pool().get(), conn, w).await;
             } else {
-                serve_connection(client, conn, &w).await;
+                serve_connection(client, None, conn, &w).await;
             }
         });
     }
@@ -126,13 +128,28 @@ impl TlsConfigs {
     }
 }
 
-/// The ends of a new connection: those of the socket, or with `proxy_protocol` what the PROXY
-/// header says that the client sent first (read within the head timeout). `None` closes the
+/// A new connection, before its first own byte.
+struct Met {
+    ends: Ends,
+    /// The fields of the PROXY header, if the client sends one.
+    announced: Option<Tlvs>,
+    /// What has already come after the header.
+    early: Option<Buf>,
+}
+
+/// Who is at the ends of a new connection: those of the socket, or with `proxy_protocol` what the
+/// PROXY header says that the client sent first (read within the head timeout). `None` closes the
 /// connection.
-async fn ends_of(client: &rt::TcpStream, peer: Addr, proxy_protocol: bool, w: &Rc<Worker>) -> Option<Ends> {
+async fn meet(client: &rt::TcpStream, peer: Addr, proxy_protocol: bool, tls: bool, w: &Rc<Worker>) -> Option<Met> {
     let ends = Ends { client: peer, local: client.bound_to() };
-    match proxy_protocol {
-        true => read_client_header(client, ends, w.svc.opts.head_timeout).await,
-        false => Some(ends),
+    if !proxy_protocol {
+        return Some(Met { ends, announced: None, early: None });
+    }
+    match read_greeting(client, ends, w.svc.opts.head_timeout).await {
+        Ok(Greeting { ends, tlvs, rest }) => Some(Met { ends, announced: Some(tlvs), early: rest }),
+        Err(e) => {
+            w.lost(ends, tls, e);
+            None
+        }
     }
 }

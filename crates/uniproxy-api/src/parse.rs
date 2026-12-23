@@ -20,8 +20,8 @@ mod text;
 use std::fmt;
 
 use crate::command::{
-    AdminState, Command, CounterScope, Format, FrontendCmd, InfoOpts, MapKind, PromptMode,
-    RateLimit, ServerCmd, StatOpts, StatTarget,
+    AdminState, Command, CounterScope, ErrorSide, Format, FrontendCmd, InfoOpts, MapKind, PromptMode,
+    RateLimit, ServerCmd, ServerRef, StatOpts, StatTarget, WaitCondition,
 };
 use crate::keywords;
 use crate::level::Level;
@@ -265,6 +265,11 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["show", "cli", "level"] => Command::ShowCliLevel,
         ["show", "cli", "sockets"] => Command::ShowCliSockets,
         ["show", "libs"] => Command::ShowLibs,
+        ["show", "version"] => Command::ShowVersion,
+        ["show", "startup-logs"] => Command::ShowStartupLogs,
+        ["show", "schema", "json"] => Command::ShowSchemaJson,
+        ["wait", rest @ ..] => parse_wait(rest),
+        ["show", "errors", rest @ ..] => parse_show_errors(rest),
         ["set", "timeout", "cli", rest @ ..] => parse_timeout_cli(rest),
         ["set", "timeout", ..] => invalid("'set timeout' only supports 'cli'."),
         ["set", "severity-output", rest @ ..] => parse_severity(rest),
@@ -280,9 +285,7 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         },
         ["show", "servers", "conn", ..] => invalid("'show servers conn' takes at most one backend."),
         ["show", "backend"] => Command::ShowBackend,
-        ["show", "sess", args @ ..] => Command::ShowSess {
-            args: args.iter().map(|s| (*s).to_string()).collect(),
-        },
+        ["show", "sess", rest @ ..] => crate::sess::parse_show(rest),
         ["show", "table", rest @ ..] => parse_show_table(rest),
         ["show", "activity", rest @ ..] => parse_show_activity(rest),
         ["show", "threads"] => Command::ShowThreads,
@@ -356,7 +359,10 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
             Ok(target) => Command::Server(ServerCmd::GetWeight { target }),
             Err(e) => e,
         },
-        ["shutdown", "session", id] => Command::ShutdownSession { id: (*id).into() },
+        ["shutdown", "session", id] => match crate::sess::parse_id(id) {
+            Some(id) => Command::ShutdownSession { id },
+            None => invalid("Session pointer expected (use 'show sess')."),
+        },
         ["shutdown", "sessions", "server", target] => match parse_target(target) {
             Ok(target) => Command::Server(ServerCmd::ShutdownSessions { target }),
             Err(e) => e,
@@ -461,6 +467,92 @@ fn parse_stat(opts: &[&str]) -> Command {
     Command::ShowStat(o)
 }
 
+
+/// Longest wait accepted: a client that waits holds a place of the admin endpoint.
+const MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// `wait {-h | [-u] <delay> [<condition> [<args>]]}`, as `cli_parse_wait` reads it.
+fn parse_wait(rest: &[&str]) -> Command {
+    let mut rest = rest;
+    if rest.first() == Some(&"-h") {
+        return Command::WaitHelp;
+    }
+    let uninterruptible = rest.first() == Some(&"-u");
+    if uninterruptible {
+        rest = &rest[1..];
+    }
+    let Some(delay) = rest.first() else {
+        return invalid("Expects a duration in milliseconds.");
+    };
+    if *delay == "-h" {
+        return Command::WaitHelp;
+    }
+    let Some(delay) = duration(delay, 1_000).filter(|d| !d.is_zero()) else {
+        return invalid("Invalid duration.");
+    };
+    if delay > MAX_WAIT {
+        return invalid("'wait' waits at most 60s here.");
+    }
+    let args = &rest[1..];
+    let condition = match args {
+        [] => None,
+        ["srv-removable" | "srv-unknown", s, ..] => match server_ref(s) {
+            Some(r) if args[0] == "srv-removable" => Some(WaitCondition::SrvRemovable(r)),
+            Some(r) => Some(WaitCondition::SrvUnknown(r)),
+            None => return invalid("Expects a server as <backend>/<server>."),
+        },
+        ["be-removable" | "be-unknown", b, ..] if args[0] == "be-removable" => {
+            Some(WaitCondition::BeRemovable((*b).to_string()))
+        }
+        ["be-removable" | "be-unknown", b, ..] => Some(WaitCondition::BeUnknown((*b).to_string())),
+        ["srv-removable" | "srv-unknown" | "be-removable" | "be-unknown"] => {
+            return invalid("Missing server (<backend>/<server>) or backend name.");
+        }
+        _ => return invalid("Unknown wait condition."),
+    };
+    Command::Wait { delay, condition, uninterruptible }
+}
+
+/// `<number>[us|ms|s|m|h|d]`; without a unit, `unit` is that many microseconds. A number that does
+/// not fit is refused.
+pub(crate) fn duration(word: &str, unit: u64) -> Option<std::time::Duration> {
+    let digits = word.find(|c: char| !c.is_ascii_digit()).unwrap_or(word.len());
+    let n: u64 = word[..digits].parse().ok()?;
+    let micros = match &word[digits..] {
+        "" => n.checked_mul(unit)?,
+        "us" => n,
+        "ms" => n.checked_mul(1_000)?,
+        "s" => n.checked_mul(1_000_000)?,
+        "m" => n.checked_mul(60_000_000)?,
+        "h" => n.checked_mul(3_600_000_000)?,
+        "d" => n.checked_mul(86_400_000_000)?,
+        _ => return None,
+    };
+    Some(std::time::Duration::from_micros(micros))
+}
+
+pub(crate) fn server_ref(word: &str) -> Option<ServerRef> {
+    let (backend, server) = word.split_once('/')?;
+    (!backend.is_empty() && !server.is_empty())
+        .then(|| ServerRef { backend: backend.to_string(), server: server.to_string() })
+}
+
+/// `show errors [<proxy>|-1] [request|response]`, in either order, each at most once.
+fn parse_show_errors(rest: &[&str]) -> Command {
+    let mut proxy = None;
+    let mut side = None;
+    for word in rest {
+        match *word {
+            "request" if side.is_none() => side = Some(ErrorSide::Request),
+            "response" if side.is_none() => side = Some(ErrorSide::Response),
+            "request" | "response" => return invalid("'show errors' takes one of 'request' or 'response'."),
+            name if proxy.is_none() => proxy = Some(name.to_string()),
+            _ => return invalid("'show errors' takes at most a proxy and a side."),
+        }
+    }
+    let proxy = proxy.filter(|p| p != "-1");
+    Command::ShowErrors { proxy, side }
+}
 
 fn parse_show_activity(rest: &[&str]) -> Command {
     match rest {

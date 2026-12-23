@@ -113,6 +113,7 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     uniproxy_io::mem::release_free_memory();
     // Tell the master (if any) that this worker serves.
     uniproxy_io::inherit::signal_ready();
+    uniproxy_rt::note::mark_serving();
     let services = Arc::new(services);
     runtime
         .run(move |ctx| {

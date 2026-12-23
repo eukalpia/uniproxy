@@ -21,7 +21,7 @@ pub use exec::{
     JoinHandle, begin_shutdown, block_on, buf_pool, now, panicked_tasks, shutdown_requested, small_buf_pool, spawn, try_now,
     wait_shutdown,
 };
-pub use net::{AsyncStream, TcpListener, TcpStream, UdpSocket};
+pub use net::{AsyncStream, Ender, TcpListener, TcpStream, UdpSocket};
 pub use uniproxy_io::sock::{KeepAlive, ListenOpts, StreamOpts};
 pub use runtime::{AcceptLoop, LocalAccept, Runtime, SharedListener, ThreadCtx, accept_loops};
 pub use time::{Elapsed, Sleep, sleep, sleep_until, timeout};

@@ -3,16 +3,17 @@
 //! Both directions run concurrently inside one future. EOF in one direction is
 //! propagated as a half-close (`shutdown_write`) to the other side, and forwarding goes
 //! on in the remaining direction until it ends too. The connection is idle when no byte
-//! moved in either direction for `idle` — a long download with a silent client is not idle
-//! (HAProxy advises equal client/server timeouts in TCP mode for the same reason).
+//! moved in either direction for as long as an end that something is expected of may be
+//! silent: a long download with a silent client is not idle.
 
 use std::cell::Cell;
 use std::future::{Future, poll_fn};
 use std::io::ErrorKind;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
+use uniproxy_config::model::{TcpTimeouts, Timeouts};
 use uniproxy_rt::{self as rt, AsyncStream};
 
 /// How forwarding ended.
@@ -20,8 +21,10 @@ use uniproxy_rt::{self as rt, AsyncStream};
 pub enum End {
     /// Both directions reached EOF.
     Closed,
-    /// No traffic in either direction for the idle timeout.
-    Idle,
+    /// No traffic in either direction for as long as the client may be silent.
+    ClientIdle,
+    /// The same with the server.
+    ServerIdle,
     /// Reading from the client or writing to it failed (reset, broken pipe, ...).
     ClientLost,
     /// The same with the server.
@@ -38,6 +41,79 @@ pub struct Stats {
     pub end: End,
 }
 
+/// How long the two ends may be silent when they are expected to send something or to take it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Patience {
+    pub client: Duration,
+    pub server: Duration,
+    /// Once the end has been told that it gets nothing more (HAProxy `timeout client-fin` and
+    /// `server-fin`).
+    pub client_fin: Duration,
+    pub server_fin: Duration,
+}
+
+impl Patience {
+    /// Another limit for both ends. Those of half-closed connections stay, unless they are longer.
+    pub fn with(self, both: Duration) -> Patience {
+        Patience { client: both, server: both, client_fin: self.client_fin.min(both), server_fin: self.server_fin.min(both) }
+    }
+}
+
+impl From<Duration> for Patience {
+    fn from(all: Duration) -> Patience {
+        Patience { client: all, server: all, client_fin: all, server_fin: all }
+    }
+}
+
+impl From<&TcpTimeouts> for Patience {
+    fn from(t: &TcpTimeouts) -> Patience {
+        let client = t.client.unwrap_or(t.idle);
+        Patience { client, server: t.idle, client_fin: t.client_fin.unwrap_or(client), server_fin: t.server_fin.unwrap_or(t.idle) }
+    }
+}
+
+/// Of a tunnel (WebSocket), where `tunnel` counts for both ends.
+impl From<&Timeouts> for Patience {
+    fn from(t: &Timeouts) -> Patience {
+        let client = t.tunnel.or(t.client).unwrap_or(t.idle);
+        let server = t.tunnel.unwrap_or(t.idle);
+        Patience { client, server, client_fin: t.client_fin.unwrap_or(client), server_fin: t.server_fin.unwrap_or(server) }
+    }
+}
+
+/// What one direction waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waits {
+    /// Its source has to send something.
+    Source,
+    /// Its sink has to take something.
+    Sink,
+    /// It is over.
+    Nothing,
+}
+
+/// The two directions, and when a byte last moved.
+struct Course {
+    up: Cell<Waits>,
+    down: Cell<Waits>,
+    last: Cell<Instant>,
+}
+
+impl Course {
+    /// When the silence is too long, and whose silence that is.
+    fn ends(&self, p: &Patience) -> (Instant, End) {
+        let (up, down) = (self.up.get(), self.down.get());
+        let client = if down == Waits::Nothing { p.client_fin } else { p.client };
+        let server = if up == Waits::Nothing { p.server_fin } else { p.server };
+        let of_server = down == Waits::Source || up == Waits::Sink;
+        let of_client = up == Waits::Source || down == Waits::Sink;
+        match of_server && !(of_client && client <= server) {
+            true => (self.last.get() + server, End::ServerIdle),
+            false => (self.last.get() + client, End::ClientIdle),
+        }
+    }
+}
+
 /// Which way bytes go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Way {
@@ -50,27 +126,21 @@ pub enum Way {
 /// Forwards `client` ⇄ `server` until both sides close, one fails, or the pair is idle.
 /// `count` is told about all bytes as they come. The caller closes both sockets afterwards (by
 /// dropping them).
-pub async fn pipe<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, idle: Duration, count: impl Fn(Way, u64)) -> Stats {
-    let last = Cell::new(Instant::now());
+pub async fn pipe<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, patience: impl Into<Patience>, count: impl Fn(Way, u64)) -> Stats {
+    let patience = patience.into();
+    let course = Course { up: Cell::new(Waits::Source), down: Cell::new(Waits::Source), last: Cell::new(Instant::now()) };
     let (moved_up, moved_down) = (Cell::new(0), Cell::new(0));
     let moved = |way, sum: &Cell<u64>, n| {
         sum.set(sum.get() + n);
         count(way, n);
     };
     let (from_client, from_server) = ([End::ClientLost, End::ServerLost], [End::ServerLost, End::ClientLost]);
-    let mut up = pin!(one_way(client, server, from_client, &last, |n| moved(Way::Up, &moved_up, n)));
-    let mut down = pin!(one_way(server, client, from_server, &last, |n| moved(Way::Down, &moved_down, n)));
-    // One timer per connection, re-armed only when it fires (HAProxy keeps a single
-    // expiry date per stream the same way), instead of a timer per recv.
-    let mut watchdog = pin!(async {
-        loop {
-            let deadline = last.get() + idle;
-            rt::sleep_until(deadline).await;
-            if last.get() + idle <= Instant::now() {
-                return;
-            }
-        }
-    });
+    let mut up = pin!(one_way(client, server, from_client, (&course.up, &course.last), |n| moved(Way::Up, &moved_up, n)));
+    let mut down = pin!(one_way(server, client, from_server, (&course.down, &course.last), |n| moved(Way::Down, &moved_down, n)));
+    // One timer per connection, set again only when it fires (HAProxy keeps a single
+    // expiry date per stream the same way) or when it would be late, instead of a timer per recv.
+    let (mut set_for, _) = course.ends(&patience);
+    let mut timer = rt::sleep_until(set_for);
     let (mut up_res, mut down_res) = (None, None);
     let end = poll_fn(|cx| {
         if up_res.is_none()
@@ -88,10 +158,20 @@ pub async fn pipe<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, idle: 
             (Some(lost), _) | (_, Some(lost)) if lost != End::Closed => return Poll::Ready(lost),
             _ => {}
         }
-        if watchdog.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(End::Idle);
+        loop {
+            let (at, _) = course.ends(&patience);
+            if at < set_for {
+                (set_for, timer) = (at, rt::sleep_until(at));
+            }
+            if Pin::new(&mut timer).poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            let (at, end) = course.ends(&patience);
+            if at <= Instant::now() {
+                return Poll::Ready(end);
+            }
+            (set_for, timer) = (at, rt::sleep_until(at));
         }
-        Poll::Pending
     })
     .await;
     Stats { up: moved_up.get(), down: moved_down.get(), end }
@@ -99,14 +179,22 @@ pub async fn pipe<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, idle: 
 
 /// Copies `from` → `to` until EOF, and then half-closes `to`. Tells `moved` about the bytes.
 /// Returns `Closed`, or which of the two is `lost`.
-async fn one_way<F: AsyncStream, T: AsyncStream>(from: &F, to: &T, lost: [End; 2], last: &Cell<Instant>, moved: impl Fn(u64)) -> End {
+async fn one_way<F: AsyncStream, T: AsyncStream>(
+    from: &F,
+    to: &T,
+    lost: [End; 2],
+    (waits, last): (&Cell<Waits>, &Cell<Instant>),
+    moved: impl Fn(u64),
+) -> End {
     let [from_lost, to_lost] = lost;
     let mut buf = rt::buf_pool().get();
     loop {
+        waits.set(Waits::Source);
         let (r, b) = from.recv(buf).await;
         buf = b;
         match r {
             Ok(0) => {
+                waits.set(Waits::Nothing);
                 return match to.shutdown_write().await {
                     // Not connected: it has closed as well, which the other direction finds out.
                     Err(e) if e.kind() != ErrorKind::NotConnected => to_lost,
@@ -115,6 +203,7 @@ async fn one_way<F: AsyncStream, T: AsyncStream>(from: &F, to: &T, lost: [End; 2
             }
             Ok(n) => {
                 last.set(rt::now());
+                waits.set(Waits::Sink);
                 moved(n as u64);
                 let (r, b) = to.send_all(buf).await;
                 buf = b;

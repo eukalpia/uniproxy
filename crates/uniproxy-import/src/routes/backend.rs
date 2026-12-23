@@ -93,6 +93,7 @@ pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<
             cx.diags.error(s.line, format!("адрес сервера \"{}\" повторяет другой сервер бэкенда: UniProxy требует разные адреса", s.name));
             return None;
         }
+        let (send_proxy, proxy_v2) = s.params.introduction.of_server(&s.name, s.line, cx);
         out.push(Backend {
             weight: weight as u16,
             replicas: s.replicas,
@@ -101,7 +102,8 @@ pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<
             tls: s.params.ssl.unwrap_or(false),
             http2: s.params.http2.unwrap_or(false),
             slowstart: s.params.slowstart.map(Duration::from_millis),
-            send_proxy: s.params.send_proxy(),
+            send_proxy,
+            proxy_v2,
             max_reuse: s.params.max_reuse.unwrap_or(None),
             disabled: s.params.disabled == Some(true),
             maxqueue: s.params.maxqueue.unwrap_or(0),

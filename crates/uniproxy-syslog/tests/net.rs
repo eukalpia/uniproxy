@@ -23,6 +23,7 @@ fn rec(level: Level, msg: &'static [u8]) -> LogRecord<'static> {
         timestamp: Timestamp::new(1_704_164_645, 123_456),
         tag: None,
         message: msg,
+        sd: b"",
     }
 }
 
@@ -250,6 +251,7 @@ fn tcp_queue_overflow_with_peer_gone_is_dropped_and_counted() {
             timestamp: Timestamp::new(0, 0),
             tag: None,
             message: &msg,
+            sd: b"",
         };
         accepted += targets.send(&rec);
     }

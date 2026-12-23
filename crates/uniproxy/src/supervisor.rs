@@ -24,6 +24,7 @@ use uniproxy_io::inherit;
 use uniproxy_io::sock::{ListenOpts, Sock};
 use uniproxy_io::unix::SocketFile;
 
+use crate::certs::{Files, wants_https};
 use crate::cli::Args;
 use crate::sockopts;
 use uniproxy_rt::note;
@@ -38,12 +39,13 @@ static SIGNAL: AtomicI32 = AtomicI32::new(0);
 type Want = (Addr, usize, ListenOpts);
 
 /// Every address the worker will listen on for `config`.
-fn addresses(config: &uniproxy_config::Config, threads: usize) -> Result<Vec<Want>, String> {
+fn addresses(config: &uniproxy_config::Config, args: &Args) -> Result<Vec<Want>, String> {
+    let threads = args.threads;
     let l = &config.listen;
     let mut wanted = Vec::new();
     if !config.sites.is_empty() {
         wanted.extend(l.http.iter().map(|a| (a, threads, &l.http_opts)));
-        if crate::certs::wants_https(config) {
+        if wants_https(config, Files::of(args.source.dir())) {
             wanted.extend(l.https.iter().map(|a| (a, threads, &l.https_opts)));
         }
     }
@@ -143,7 +145,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
         crate::lifecycle::write_pidfile(p)?;
     }
     sockopts::note_backlog(&config);
-    let mut listeners = Listeners::default().with(addresses(&config, args.threads)?)?;
+    let mut listeners = Listeners::default().with(addresses(&config, args)?)?;
     drop(config);
     let mut worker = start_worker(&worker_args, &listeners.env())?;
     note!("master {} running worker {}", std::process::id(), worker.id());
@@ -160,7 +162,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
                 let next = args
                     .source
                     .load()
-                    .and_then(|c| listeners.with(addresses(&c, args.threads)?))
+                    .and_then(|c| listeners.with(addresses(&c, args)?))
                     .and_then(|l| start_worker(&worker_args, &l.env()).map(|w| (l, w)));
                 match next {
                     Ok((open, new)) => {

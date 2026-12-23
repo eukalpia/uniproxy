@@ -1,24 +1,37 @@
 //! Listeners: socket options of HTTP and HTTPS, the TLS settings and client certificates.
 //! UniProxy has one listener per port, so all binds of one kind must agree.
 use crate::interp::{Bind, Ctx, ListenTls, Proxy, listen_tls};
-use std::path::PathBuf;
 use uniproxy_config::model::{ClientAuth, ListenOptions};
+
+use super::bind_tls;
 
 pub(super) type Slot<T> = Option<(T, usize)>;
 
-pub(super) fn sock_of(b: &Bind) -> ListenOptions {
+/// The options of a bind, with the limits of its frontend.
+fn sock_of(p: &Proxy, b: &Bind, cx: &mut Ctx<'_>) -> ListenOptions {
     let mut sock = b.extra.sock.clone();
     sock.proxy_protocol = b.accept_proxy;
+    sock.max_connections = limit(p.maxconn, "maxconn", cx);
+    sock.max_connections_per_second = limit(p.session_rate, "rate-limit sessions", cx);
     sock
 }
 
-pub(super) fn merge_sock(slot: &mut Slot<ListenOptions>, b: &Bind, label: &str, cx: &mut Ctx<'_>) {
-    let sock = sock_of(b);
+/// Zero is "no limit of its own", as in HAProxy.
+pub(super) fn limit(n: Option<(u64, usize)>, what: &str, cx: &mut Ctx<'_>) -> Option<u32> {
+    let (n, line) = n.filter(|&(n, _)| n > 0)?;
+    if n > 10_000_000 {
+        cx.diags.warn(line, format!("{what} {n}: UniProxy принимает до 10000000, взято 10000000"));
+    }
+    Some(n.min(10_000_000) as u32)
+}
+
+pub(super) fn merge_sock(slot: &mut Slot<ListenOptions>, p: &Proxy, b: &Bind, label: &str, cx: &mut Ctx<'_>) {
+    let sock = sock_of(p, b, cx);
     match slot {
         None => *slot = Some((sock, b.line)),
         Some((first, first_line)) if *first != sock => {
             let msg = format!(
-                "параметры сокета {label} у разных bind не совпадают (как в строке {first_line}): UniProxy держит один слушатель на порт"
+                "параметры сокета и лимиты {label} у разных bind не совпадают (как в строке {first_line}): UniProxy держит один слушатель на порт"
             );
             cx.diags.error(b.line, msg);
         }
@@ -29,6 +42,9 @@ pub(super) fn merge_sock(slot: &mut Slot<ListenOptions>, b: &Bind, label: &str, 
 /// The TLS settings of the HTTPS binds: all of them agree, as the listener has one set. A bind
 /// without TLS settings has the defaults, so it does not agree with one that narrows them.
 pub(super) fn merge_tls(slot: &mut Slot<ListenTls>, b: &Bind, cx: &mut Ctx<'_>) {
+    if b.extra.alpn.iter().any(|name| name != "h2" && name != "http/1.1") || b.extra.alpn == ["http/1.1"] {
+        cx.diags.warn(b.line, format!("bind: alpn {} не переносится: HTTPS предлагает h2 и http/1.1 (без HTTP/2 — limits.http2.enabled: false)", b.extra.alpn.join(",")));
+    }
     let res = listen_tls(&b.extra).unwrap_or(Ok(ListenTls::DEFAULT));
     let tls = match res {
         Ok(tls) => tls,
@@ -49,17 +65,38 @@ pub(super) fn merge_tls(slot: &mut Slot<ListenTls>, b: &Bind, cx: &mut Ctx<'_>) 
     }
 }
 
+/// The certificate policy of the HTTPS listener: `strict-sni` and the default certificate.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SniPolicy {
+    pub strict: bool,
+    /// The file for clients with no matching name (`tls.default_cert`).
+    pub default_cert: Option<String>,
+}
+
+/// Whether strangers are refused is one setting of the listener: frontends that disagree about it are an error.
+/// Their default certificates may differ, as in HAProxy: the first one is kept, and clients with
+/// no matching name get it; a warning marks the frontend whose default is then not used.
+pub(super) fn merge_sni(slot: &mut Slot<SniPolicy>, policy: SniPolicy, line: usize, cx: &mut Ctx<'_>) {
+    match slot {
+        None => *slot = Some((policy, line)),
+        Some((first, first_line)) if first.strict != policy.strict => cx.diags.error(
+            line,
+            format!("strict-sni различается (строка {first_line}): UniProxy задаёт его один раз на слушатель"),
+        ),
+        Some((first, first_line)) if first.default_cert != policy.default_cert => cx.diags.warn(
+            line,
+            format!(
+                "сертификат по умолчанию этого фронтенда не используется: UniProxy берёт его у первого (строка {first_line}); его файлы обслуживаются под своими именами"
+            ),
+        ),
+        Some(_) => {}
+    }
+}
+
 pub(super) fn client_auth_of(p: &Proxy, cx: &mut Ctx<'_>) -> Result<Option<ClientAuth>, ()> {
     let mut found: Option<(ClientAuth, usize)> = None;
-    for b in p.binds.iter().filter(|b| b.extra.verify.is_some()) {
-        if !b.ssl {
-            cx.diags.error(b.line, "verify в bind без ssl: клиентские сертификаты проверяются только на TLS");
-            return Err(());
-        }
-        let (Some((required, _)), Some((ca, _))) = (b.extra.verify, b.extra.ca_file.as_ref()) else {
-            continue;
-        };
-        let auth = ClientAuth { ca: PathBuf::from(ca), required, crl: None };
+    for b in &p.binds {
+        let Some(auth) = bind_tls::client_auth(b, cx)? else { continue };
         match &found {
             None => found = Some((auth, b.line)),
             Some((first, first_line)) if *first != auth => {

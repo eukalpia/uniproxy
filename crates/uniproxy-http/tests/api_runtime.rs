@@ -7,7 +7,7 @@ use crate::support;
 
 use std::io::{Read, Write};
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use support::*;
 use uniproxy_http::HttpOptions;
@@ -296,17 +296,24 @@ fn set_maxconn_frontend_shows_in_stats_and_global_is_bounded_by_the_configuratio
 }
 
 #[test]
-fn set_rate_limit_connections_applies_and_the_other_settings_say_so() {
-    let (ok_rate, other, served) = with_rig(|r| {
-        let ok_rate = api(r.admin, "set rate-limit connections global 1", Some(TOKEN));
-        let other = api(r.admin, "set rate-limit sessions global 5", Some(TOKEN));
-        // A limit delays connections until the next second; none is dropped.
-        let served = (0..2).all(|_| answered_within(r.front, Duration::from_secs(5)));
-        (ok_rate, other, served)
-    });
-    assert_eq!(ok_rate, "");
-    assert_eq!(other, "'set rate-limit sessions global' is not implemented.\n");
-    assert!(served, "every connection is served, only later");
+fn a_rate_limit_delays_clients_and_drops_none() {
+    for what in ["connections", "sessions", "ssl-sessions"] {
+        let (said, took, lifted) = with_rig(move |r| {
+            let said = api(r.admin, &format!("set rate-limit {what} global 1"), Some(TOKEN));
+            let three = || {
+                let began = Instant::now();
+                assert!((0..3).all(|_| answered_within(r.front, Duration::from_secs(5))), "{what}");
+                began.elapsed()
+            };
+            let took = three();
+            api(r.admin, &format!("set rate-limit {what} global 0"), Some(TOKEN));
+            (said, took, three())
+        });
+        assert_eq!(said, "");
+        let of_all = what != "ssl-sessions";
+        assert_eq!(took > Duration::from_millis(900), of_all, "{what}: {took:?}");
+        assert!(lifted < Duration::from_millis(900), "{what}: {lifted:?}");
+    }
 }
 
 #[test]

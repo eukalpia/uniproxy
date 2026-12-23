@@ -36,18 +36,26 @@
 #![warn(missing_docs)]
 
 mod access;
+mod failure;
 mod line;
 mod logger;
 mod out;
 mod ring;
 
 pub use access::{AccessRecord, Request, format_default, format_json, is_anomaly};
+pub use failure::{FailRecord, format_failure_default, format_failure_json, log_failure};
 pub use line::LineBuf;
 pub use logger::{LogOptions, Logger, Sink};
 pub use ring::LogHandle;
-pub use uniproxy_syslog::{
-    Destination, Ident, Level, LogDirective, LogTargets, TargetStats, system_hostname,
-};
+pub use uniproxy_syslog::{Destination, Ident, Level, LogDirective, LogTargets, TargetStats};
+
+/// The name of this computer for the syslog header, or `None` if it cannot be used there: a
+/// header field holds printable ASCII without spaces.
+pub fn system_hostname() -> Option<String> {
+    let name = uniproxy_io::hostname()?;
+    let ok = name.bytes().all(|b| (0x21..0x7f).contains(&b));
+    ok.then(|| name.to_string())
+}
 
 /// Builds the syslog targets for a `log.targets` list: one `log` directive per item, without
 /// the keyword. Every header carries `tag`, this process id, and the system hostname.

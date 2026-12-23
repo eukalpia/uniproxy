@@ -5,6 +5,7 @@ use std::fmt;
 
 use crate::keywords;
 use crate::level::Level;
+use crate::sess::SessQuery;
 
 /// Text that may hold a private key. It is never printed: `Debug` shows only its size.
 #[derive(Clone, PartialEq, Eq)]
@@ -259,6 +260,18 @@ pub enum Command {
     ShowCliSockets,
     /// `show libs`: the packages the program is built from.
     ShowLibs,
+    /// `show version`: the version of the running program, one line.
+    ShowVersion,
+    /// `wait [-u] <delay> [<condition> [<args>]]`: the driver waits; see `WaitCondition`.
+    Wait { delay: std::time::Duration, condition: Option<WaitCondition>, uninterruptible: bool },
+    /// `wait -h`: the usage text.
+    WaitHelp,
+    /// `show schema json`: the schema of `show info json`.
+    ShowSchemaJson,
+    /// `show startup-logs`: the messages told before the process started serving.
+    ShowStartupLogs,
+    /// `show errors [<proxy>|-1] [request|response]`: the last bad messages.
+    ShowErrors { proxy: Option<String>, side: Option<ErrorSide> },
     /// `set timeout cli <seconds>`: the session's own idle limit.
     SetTimeoutCli(u32),
     /// `set severity-output none|number|string`.
@@ -273,9 +286,9 @@ pub enum Command {
         backend: Option<String>,
     },
     ShowBackend,
-    ShowSess {
-        args: Vec<String>,
-    },
+    /// `show sess [<id> | all] [<options>]`: the open connections, or some of them.
+    ShowSess(SessQuery),
+    ShowSessHelp,
     /// `show activity [-1 | 0 | <thread>]`. Only the aggregate is available (`thread` is -1 or 0).
     ShowActivity {
         thread: Option<i64>,
@@ -309,8 +322,9 @@ pub enum Command {
         setting: RateLimit,
         value: u32,
     },
+    /// `shutdown session <id>`: ends the connection with that id, as `show sess` names it.
     ShutdownSession {
-        id: String,
+        id: u64,
     },
     ShowSslCert {
         file: Option<String>,
@@ -369,6 +383,11 @@ impl Command {
             Command::ShowCliLevel => "show cli level",
             Command::ShowCliSockets => "show cli sockets",
             Command::ShowLibs => "show libs",
+            Command::ShowVersion => "show version",
+            Command::ShowStartupLogs => "show startup-logs",
+            Command::ShowSchemaJson => "show schema json",
+            Command::Wait { .. } | Command::WaitHelp => "wait",
+            Command::ShowErrors { .. } => "show errors",
             Command::SetTimeoutCli(_) => "set timeout cli",
             Command::SetSeverity(_) => "set severity-output",
             Command::ShowInfo(_) => "show info",
@@ -376,7 +395,7 @@ impl Command {
             Command::ShowServersState { .. } => "show servers state",
             Command::ShowServersConn { .. } => "show servers conn",
             Command::ShowBackend => "show backend",
-            Command::ShowSess { .. } => "show sess",
+            Command::ShowSess(_) | Command::ShowSessHelp => "show sess",
             Command::ShowActivity { .. } => "show activity",
             Command::ShowResolvers { .. } => "show resolvers",
             Command::ShowThreads => "show threads",
@@ -446,4 +465,24 @@ impl Command {
             None => Level::User,
         }
     }
+}
+
+/// Which bad message `show errors` reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorSide {
+    Request,
+    Response,
+}
+
+/// What `wait` waits for. The wait succeeds as soon as the condition holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitCondition {
+    /// The server is in maintenance and has no connection left.
+    SrvRemovable(ServerRef),
+    /// The server's name is free.
+    SrvUnknown(ServerRef),
+    /// The backend can be removed.
+    BeRemovable(String),
+    /// The backend's name is free.
+    BeUnknown(String),
 }

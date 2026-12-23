@@ -211,3 +211,59 @@ fn the_hostname_of_the_header_is_the_one_given() {
     let text = std::str::from_utf8(&buf[..n]).unwrap();
     assert!(text.contains(" edge-7 edge["), "{text}");
 }
+
+#[test]
+fn structured_data_goes_into_the_rfc5424_header_of_its_line() {
+    let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+    rx.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let port = rx.local_addr().unwrap().port();
+    let directive = format!("udp@127.0.0.1:{port} format rfc5424 local0");
+    let targets = uniproxy_log::syslog_targets_as("edge", Some("edge-7".to_string()), [directive.as_str()]).unwrap();
+    let logger = Logger::start_with_syslog(Sink::Discard, LogOptions::default(), targets);
+    let h = logger.handle();
+    assert!(h.wants_sd());
+    h.log_sd_at(Level::Info, |lb| lb.push_str("[ex@1 k=\"v\"]"), |lb| lb.push_str("msg"));
+    drop(logger);
+    let mut buf = [0u8; 2048];
+    let (n, _) = rx.recv_from(&mut buf).unwrap();
+    let text = std::str::from_utf8(&buf[..n]).unwrap();
+    // local0.info = 134; RFC 5424: PRI VERSION TIME HOST APP PROCID MSGID SD MSG
+    assert!(text.starts_with("<134>1 "), "{text}");
+    assert!(text.contains(" edge-7 edge "), "hostname, tag, then pid: {text}");
+    assert!(text.ends_with(" - [ex@1 k=\"v\"] msg\n"), "{text:?}");
+}
+
+#[test]
+fn a_line_without_structured_data_has_nil_there_and_the_file_gets_only_the_message() {
+    let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+    rx.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let port = rx.local_addr().unwrap().port();
+    let directive = format!("udp@127.0.0.1:{port} format rfc5424 local0");
+    let targets = syslog_targets("edge", [directive.as_str()]).unwrap();
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("syslog-sd-file-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let logger = Logger::start_with_syslog(Sink::File(path.clone()), LogOptions::default(), targets);
+    let h = logger.handle();
+    h.log_sd_at(Level::Info, |lb| lb.push_str("[ex@1 k=\"v\"]"), |lb| lb.push_str("with"));
+    h.log_sd_at(Level::Info, |lb| lb.push_str(""), |lb| lb.push_str("without"));
+    drop(logger);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "with\nwithout\n");
+    let _ = std::fs::remove_file(&path);
+    let mut buf = [0u8; 2048];
+    let (n, _) = rx.recv_from(&mut buf).unwrap();
+    assert!(std::str::from_utf8(&buf[..n]).unwrap().ends_with(" - [ex@1 k=\"v\"] with\n"));
+    let (n, _) = rx.recv_from(&mut buf).unwrap();
+    let text = std::str::from_utf8(&buf[..n]).unwrap();
+    assert!(text.ends_with(" - - without\n"), "{text:?}");
+}
+
+#[test]
+fn without_syslog_targets_the_structured_data_is_not_rendered() {
+    let logger = Logger::start(Sink::Discard, LogOptions::default());
+    let h = logger.handle();
+    assert!(!h.wants_sd());
+    let mut rendered = false;
+    h.log_sd_at(Level::Info, |_| rendered = true, |lb| lb.push_str("x"));
+    assert!(!rendered);
+}

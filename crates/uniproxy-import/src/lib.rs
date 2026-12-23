@@ -194,15 +194,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
     let pages = error_pages::error_pages(sections, cx);
     let resolvers = resolvers::build(sections, cx.diags);
 
-    for s in sections.iter().filter(|s| s.kind == Kind::Healthcheck) {
-        cx.diags.error(
-            s.line,
-            format!(
-                "healthcheck \"{}\" пока не переносится: проверка по имени не подключается к серверу, его check задаётся в самом сервере",
-                s.name.as_deref().unwrap_or("")
-            ),
-        );
-    }
+    let named_checks = routes::health_named::build(sections, cx);
     let stores = certstore::build(sections, cx, bases::of(&globals).key.as_deref());
     let acme = acme::build(sections, cx.diags);
 
@@ -225,6 +217,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
         proxies.push(p);
     }
 
+    routes::health_named::resolve(&mut proxies, &named_checks, cx);
     certstore::apply(&mut proxies, &stores, &globals, cx);
     let mut built = routes::build(&proxies, &caches, userlists, pages, &globals, &resolvers, cx);
     fcgi::check_refs(&built.sites, &fastcgi_apps, cx.diags);

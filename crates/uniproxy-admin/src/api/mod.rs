@@ -4,18 +4,23 @@
 //! `<addr>#<k>` (or just `<addr>`).
 
 mod certs;
+mod errors;
 mod frontends;
 mod libs;
 mod lists;
 mod servers;
+mod sess;
 mod stat;
 mod tables;
+mod wait;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use uniproxy_api::{Activity, Backend, CliSocket, CounterScope, FrontendControl, Info, Level, RateLimit, ServerConns, ServerControl, ServerState, Session, StatRow, TableSummary};
+use uniproxy_api::{Activity, Backend, CliSocket, Command, CounterScope, ErrorReport, FrontendControl, Info, Level, RateLimit, ServerConns, ServerControl, ServerState, Session, StatRow, TableSummary, WaitCondition, SessQuery, SessionRows};
+use uniproxy_core::gate::Fast;
 use uniproxy_core::lb::Pool;
 use uniproxy_core::overview;
+use uniproxy_core::sessions;
 use uniproxy_rt::overload;
 use uniproxy_stats::{Registry, ServerId};
 
@@ -29,28 +34,56 @@ fn position(pool: &Pool, name: &str) -> Option<usize> {
     pool.server_named(name).or_else(|| pool.servers().iter().position(|s| s.addr().to_string() == name))
 }
 
+/// Runs the commands of a request body at `level` and returns the reply text. A payload (`<<`)
+/// runs over the following lines of the body. The executor does not wait: a `wait` is run here,
+/// and what only the threads can say or do is asked of them before it.
+pub(crate) async fn run(admin: &Admin, body: &str, level: Level) -> String {
+    let commands = match uniproxy_api::parse_text(body) {
+        Ok(c) => c,
+        Err(e) => return format!("{e}\n"),
+    };
+    let mut session = Session::new(level);
+    let mut api = Api::new(admin);
+    let mut out = String::new();
+    for command in &commands {
+        let allowed = session.level() >= command.required_level();
+        match command {
+            Command::Wait { delay, condition, .. } if allowed => {
+                out.push_str(&wait::run(&mut api, *delay, condition.as_ref()).await);
+                continue;
+            }
+            Command::ShowSess(query) if allowed => {
+                api.threads.sessions = Some(sess::list(&api, query, uniproxy_api::MAX_SESSIONS_SHOWN).await);
+            }
+            Command::ShutdownSession { id } if allowed => api.threads.killed = sessions::kill(*id).await,
+            _ => {}
+        }
+        out.push_str(&uniproxy_api::execute(command, &mut session, &mut api).text);
+    }
+    out
+}
+
 /// One request's view of the proxy. Cheap to make.
 pub(crate) struct Api<'a> {
     admin: &'a Admin,
     server: Option<ServerCtl>,
     table: Option<TableCtl>,
     frontend: Option<FrontendCtl>,
+    threads: Said,
+}
+
+/// What the threads of the proxy have said about the command that runs next.
+#[derive(Default)]
+struct Said {
+    /// For `show sess`.
+    sessions: Option<Result<SessionRows, String>>,
+    /// `shutdown session` has found the connection.
+    killed: bool,
 }
 
 impl<'a> Api<'a> {
     pub(crate) fn new(admin: &'a Admin) -> Self {
-        Api { admin, server: None, table: None, frontend: None }
-    }
-
-    /// Runs the commands of a request body at `level` and returns the reply text. A payload
-    /// (`<<`) runs over the following lines of the body.
-    pub(crate) fn run(&mut self, body: &str, level: Level) -> String {
-        let commands = match uniproxy_api::parse_text(body) {
-            Ok(c) => c,
-            Err(e) => return format!("{e}\n"),
-        };
-        let mut session = Session::new(level);
-        commands.iter().map(|c| uniproxy_api::execute(c, &mut session, self).text).collect()
+        Api { admin, server: None, table: None, frontend: None, threads: Said::default() }
     }
 
     fn backends(&self) -> impl Iterator<Item = &'a overview::Backend> + use<'a> {
@@ -71,6 +104,8 @@ impl Backend for Api<'_> {
         let mut i = Info::default();
         i.set("Name", "UniProxy");
         i.set("Version", env!("CARGO_PKG_VERSION"));
+        i.set("Nbproc", "1");
+        i.set("Process_num", "1");
         i.set("Pid", std::process::id().to_string());
         i.set("Nbthread", self.admin.threads.to_string());
         let up = self.admin.started.elapsed().as_secs();
@@ -79,8 +114,20 @@ impl Backend for Api<'_> {
         let start = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs().saturating_sub(up);
         i.set("Start_time_sec", start.to_string());
         i.set("Maxconn", self.admin.global.max_connections().to_string());
-        // Not set: Run_queue (no runnable-task count), Idle_pct (the loop lag is not idle time),
-        // Memmax_MB and PoolAlloc_MB (no allocator).
+        i.set("Hard_maxconn", self.admin.hard_maxconn.to_string());
+        // As the open-files sizing reckons it: two descriptors per connection and room for the rest.
+        i.set("Maxsock", (2 * u64::from(self.admin.hard_maxconn) + 1024).to_string());
+        if let Some(soft) = self.admin.open_files {
+            i.set("Ulimit-n", soft.to_string());
+        }
+        let g = &self.admin.global;
+        i.set("ConnRateLimit", g.max_per_second(Fast::Connections).to_string());
+        i.set("SessRateLimit", g.max_per_second(Fast::Sessions).to_string());
+        i.set("SslRateLimit", g.max_per_second(Fast::Tls).to_string());
+        i.set("CurrSslConns", g.open_tls().to_string());
+        i.set("MaxSslConns", g.max_tls_connections().unwrap_or(0).to_string());
+        i.set("Idle_pct", overload::idle().to_string());
+        // Not set: Run_queue (no runnable-task count), Memmax_MB and PoolAlloc_MB (no allocator).
         let all = self.admin.snapshot().frontends;
         i.set("CurrConns", all.iter().map(|f| f.connections_current).sum::<i64>().max(0).to_string());
         i.set("CumConns", all.iter().map(|f| f.connections_total).sum::<u64>().to_string());
@@ -95,6 +142,26 @@ impl Backend for Api<'_> {
 
     fn stats(&self) -> Vec<StatRow> {
         stat::rows(&self.admin.proxies)
+    }
+
+    fn wait_check(&self, condition: &WaitCondition) -> Result<bool, String> {
+        wait::check(self, condition)
+    }
+
+    fn sessions(&self, _: &SessQuery, _: usize) -> Result<SessionRows, String> {
+        self.threads.sessions.clone().unwrap_or_else(|| Ok(SessionRows::default()))
+    }
+
+    fn shutdown_session(&mut self, _: u64) -> Result<(), String> {
+        if self.threads.killed { Ok(()) } else { Err("No such session (use 'show sess').".into()) }
+    }
+
+    fn errors(&self) -> Vec<ErrorReport> {
+        errors::reports()
+    }
+
+    fn startup_logs(&self) -> String {
+        uniproxy_rt::note::startup_logs()
     }
 
     fn servers(&self) -> Vec<ServerState> {

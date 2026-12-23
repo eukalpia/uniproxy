@@ -4,11 +4,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use uniproxy_acl::conn_error::ConnError;
 use uniproxy_config::Config;
 use uniproxy_config::model::{Action, Address, LogFormat, RateKey};
+use uniproxy_core::greeting::Ends;
 use uniproxy_core::health::Checks;
 use uniproxy_core::lb::{Algo, Picker, Pool};
 use uniproxy_core::overview::{self, Overview};
+use uniproxy_core::pipe::Patience;
 use uniproxy_h1::Limits;
 use uniproxy_route::Router;
 
@@ -23,6 +26,8 @@ mod build;
 pub struct HttpOptions {
     /// Time to receive a complete request head (HAProxy `timeout http-request`).
     pub head_timeout: Duration,
+    /// For the TLS handshake of a client.
+    pub handshake_timeout: Duration,
     /// Idle time allowed between requests on a kept-alive client connection
     /// (HAProxy `timeout http-keep-alive`).
     pub keepalive_timeout: Duration,
@@ -42,7 +47,7 @@ pub struct HttpOptions {
     pub max_idle_per_server: usize,
     /// Whether this listener terminates TLS (sets `X-Forwarded-Proto`).
     pub tls: bool,
-    /// Event-loop threads (sizes the rate-limit tables, splits `max_connections`).
+    /// Event-loop threads (sizes the rate-limit tables).
     pub threads: usize,
     /// Directory of the config file: relative `-f` pattern files and `file` replies resolve
     /// against it.
@@ -51,22 +56,21 @@ pub struct HttpOptions {
     pub lists: Arc<uniproxy_acl::lists::Lists>,
     /// Responses compressed at once in the process (`limits.max_compressions`).
     pub max_compressions: u32,
+    /// How busy a thread may be, in percent, to begin to compress (`limits.max_compression_cpu`).
+    pub max_compression_cpu: u8,
     /// HTTP/2 settings of our side of a client connection (`limits.http2`).
     pub h2: uniproxy_h2conn::Settings,
     /// HTTP/2 settings of our side of a server connection (`limits.http2_upstream`).
     pub h2_client: uniproxy_h2conn::Settings,
     /// `false`: no HTTP/2 to clients, neither in ALPN nor with prior knowledge.
     pub h2_enabled: bool,
-    /// Client connections per process (HTTP and HTTPS together, split evenly over threads).
-    /// Beyond it new connections are accepted and closed at once, so descriptors and memory
-    /// stay bounded under a flood.
-    pub max_connections: u32,
 }
 
 impl Default for HttpOptions {
     fn default() -> Self {
         HttpOptions {
             head_timeout: Duration::from_secs(10),
+            handshake_timeout: Duration::from_secs(10),
             keepalive_timeout: Duration::from_secs(60),
             write_timeout: Duration::from_secs(60),
             max_head: 16 * 1024,
@@ -75,10 +79,10 @@ impl Default for HttpOptions {
             max_idle_per_server: 4096,
             tls: false,
             threads: 1,
-            max_connections: 100_000,
             config_dir: None,
             lists: Arc::default(),
             max_compressions: 256,
+            max_compression_cpu: 100,
             h2: uniproxy_h2conn::Settings::default(),
             h2_client: uniproxy_h2conn::Settings::client(),
             h2_enabled: true,
@@ -95,11 +99,15 @@ pub(crate) enum RouteRt {
 /// A route to servers: its pool and how requests are sent there.
 pub(crate) struct ProxyRoute {
     pub(crate) pool: Arc<Pool>,
+    /// What its servers are told of a client is more than the addresses (`proxy_v2`).
+    pub(crate) introduces: bool,
     pub(crate) connect: Duration,
     pub(crate) request: Duration,
     pub(crate) idle: Duration,
+    /// The longest silence of the client.
+    pub(crate) client: Duration,
     /// Silence allowed after a protocol switch (WebSocket).
-    pub(crate) tunnel: Duration,
+    pub(crate) tunnel: Patience,
     /// How long a request waits for a free server when all are at `max_connections`.
     pub(crate) queue: Duration,
     /// The site's compression policy, when it compresses.
@@ -240,10 +248,14 @@ pub struct HttpService {
     pub(crate) log_format: LogFormat,
     /// Compiled `log.format` when it is a HAProxy log-format.
     pub(crate) log_fmt: Option<uniproxy_rules::LogFmt>,
+    /// Compiled `log.format_sd`: the structured data of the syslog lines.
+    pub(crate) log_sd: Option<uniproxy_rules::LogFmt>,
     /// It says something of the connection to the server.
     pub(crate) log_asks_of_server: bool,
     /// `log.separate_errors`: lines about something that went wrong have the level `err`.
     pub(crate) separate_errors: bool,
+    /// The lines of connections that fail before a request.
+    pub(crate) failures: crate::failure_log::FailureLog,
     /// What each route is called in the log, the statistics and the rules: its `name`, or
     /// `<host>`, `<host>_2`, ...
     pub(crate) route_names: Vec<String>,
@@ -271,7 +283,6 @@ pub struct HttpService {
     pub(crate) stick_tables: Arc<crate::stick::Tables>,
     /// Requests have state that outlives their rules (`crate::txn`).
     pub(crate) keeps_state: bool,
-    pub(crate) process_vars: crate::txn::ProcessVars,
     /// Userlists by name (`http_auth(<name>)`).
     pub(crate) userlists: std::collections::HashMap<String, Arc<uniproxy_auth::Userlist>>,
     /// Non-fatal findings while building (plaintext passwords, ...), for the operator.
@@ -384,6 +395,15 @@ pub struct Worker {
 }
 
 impl Worker {
+    /// The client at `ends` got no further than its PROXY header or its TLS handshake. Who left by
+    /// itself is not worth a line: it is a port scanner, or a load balancer that looks whether the
+    /// port is open.
+    pub(crate) fn lost(&self, ends: Ends, tls: bool, error: ConnError) {
+        if let Some(log) = self.log.as_ref().filter(|_| !error.left()) {
+            self.svc.failures.write(log, self.svc.gate(tls).name(), ends, error);
+        }
+    }
+
     /// `log`: this thread's access-log handle, or `None` to disable access logging.
     pub fn new(svc: Arc<HttpService>, thread_index: usize, log: Option<uniproxy_log::LogHandle>) -> Worker {
         let pickers = svc

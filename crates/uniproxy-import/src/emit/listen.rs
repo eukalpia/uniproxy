@@ -2,7 +2,7 @@
 //! of a TCP listener.
 use super::{addr, quote};
 use crate::time::format_ms;
-use uniproxy_config::model::{AccessLog, Address, ListenOptions, LogConfig, LogFormat, TlsVersion};
+use uniproxy_config::model::{AccessLog, Address, ListenOptions, LogConfig, LogFormat, SendHostname, TcpTls, TlsPolicy, TlsVersion};
 use crate::interp::ListenTls;
 
 pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
@@ -36,6 +36,12 @@ pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
     }
     if o.proxy_protocol {
         f.push("proxy_protocol: accept".into());
+    }
+    if let Some(n) = o.max_connections {
+        f.push(format!("max_connections: {n}"));
+    }
+    if let Some(n) = o.max_connections_per_second {
+        f.push(format!("max_connections_per_second: {n}"));
     }
     if let Some(mode) = o.mode {
         f.push(format!("mode: \"{mode:o}\""));
@@ -72,13 +78,12 @@ pub(super) fn listen(http: &Option<Address>, https: &Option<Address>, http_opts:
 
 /// The global `tls` block: the versions and tickets of the listener when a bind sets them, and
 /// the set of `certs`.
-pub(super) fn tls(listener: Option<ListenTls>, certs: &[String], acme: &crate::acme::AcmeOut) -> Option<String> {
+pub(super) fn tls(listener: Option<ListenTls>, certs: &[String], sni: &crate::routes::SniPolicy, acme: &crate::acme::AcmeOut) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(t) = listener {
         if t.min != TlsVersion::Tls12 || t.max != TlsVersion::Tls13 {
-            let text = |v: TlsVersion| if v == TlsVersion::Tls12 { "1.2" } else { "1.3" };
-            parts.push(format!("min_version: {}", quote(text(t.min))));
-            parts.push(format!("max_version: {}", quote(text(t.max))));
+            parts.push(format!("min_version: {}", quote(version(t.min))));
+            parts.push(format!("max_version: {}", quote(version(t.max))));
         }
         if !t.tickets {
             parts.push("tickets: false".to_string());
@@ -87,6 +92,9 @@ pub(super) fn tls(listener: Option<ListenTls>, certs: &[String], acme: &crate::a
     if !certs.is_empty() {
         let items: Vec<String> = certs.iter().map(|c| quote(c)).collect();
         parts.push(format!("certs: [{}]", items.join(", ")));
+    }
+    if let Some(file) = &sni.default_cert {
+        parts.push(format!("default_cert: {}", quote(file)));
     }
     if let Some(ca) = &acme.directory {
         parts.push(format!("acme_ca: {}", quote(ca)));
@@ -98,7 +106,7 @@ pub(super) fn tls(listener: Option<ListenTls>, certs: &[String], acme: &crate::a
 }
 
 pub(super) fn log(l: &LogConfig) -> Option<String> {
-    let default = matches!(l.access, AccessLog::Stdout) && matches!(l.format, LogFormat::Default) && matches!(l.tcp_format, LogFormat::Default) && l.tag == "uniproxy" && l.targets.is_empty() && !l.separate_errors;
+    let default = matches!(l.access, AccessLog::Stdout) && matches!(l.format, LogFormat::Default) && matches!(l.tcp_format, LogFormat::Default) && matches!(l.error_format, LogFormat::Default) && l.tag == "uniproxy" && l.targets.is_empty() && !l.separate_errors && l.send_hostname == SendHostname::Default && l.format_sd.is_none();
     if default {
         return None;
     }
@@ -114,6 +122,11 @@ pub(super) fn log(l: &LogConfig) -> Option<String> {
     {
         parts.push(format!("tcp_format: {}", quote(f)));
     }
+    match &l.error_format {
+        LogFormat::Default => {}
+        LogFormat::Json => parts.push("error_format: json".to_string()),
+        LogFormat::Haproxy(f) => parts.push(format!("error_format: {}", quote(f))),
+    }
     if l.separate_errors {
         parts.push("separate_errors: true".to_string());
     }
@@ -123,6 +136,14 @@ pub(super) fn log(l: &LogConfig) -> Option<String> {
     if !l.targets.is_empty() {
         let items: Vec<String> = l.targets.iter().map(|t| quote(&t.text)).collect();
         parts.push(format!("targets: [{}]", items.join(", ")));
+    }
+    match &l.send_hostname {
+        SendHostname::Default => {}
+        SendHostname::Off => parts.push("send_hostname: off".to_string()),
+        SendHostname::Name(n) => parts.push(format!("send_hostname: {}", quote(n))),
+    }
+    if let Some(sd) = &l.format_sd {
+        parts.push(format!("format_sd: {}", quote(sd)));
     }
     Some(format!("log: {{{}}}\n", parts.join(", ")))
 }
@@ -134,4 +155,40 @@ pub(super) fn tcp_listen(a: &Address, o: &ListenOptions) -> String {
     } else {
         format!("{{address: {}, {}}}", quote(&addr(a)), fields.join(", "))
     }
+}
+
+fn version(v: TlsVersion) -> &'static str {
+    match v {
+        TlsVersion::Tls12 => "1.2",
+        TlsVersion::Tls13 => "1.3",
+    }
+}
+
+/// `tcp[].tls`. `top`: the policy of the top-level `tls`, which the listener has without a word.
+pub(super) fn tcp_tls(t: &TcpTls, top: &TlsPolicy) -> String {
+    let mut parts = Vec::new();
+    let path = |p: &std::path::Path| quote(&p.display().to_string());
+    if let Some(cert) = &t.cert {
+        parts.push(format!("cert: {}", path(cert)));
+    }
+    if !t.certs.is_empty() {
+        let certs: Vec<_> = t.certs.iter().map(|c| path(c)).collect();
+        parts.push(format!("certs: [{}]", certs.join(", ")));
+    }
+    if (t.policy.min_version, t.policy.max_version) != (top.min_version, top.max_version) {
+        parts.push(format!("min_version: {}", quote(version(t.policy.min_version))));
+        parts.push(format!("max_version: {}", quote(version(t.policy.max_version))));
+    }
+    if t.policy.tickets != top.tickets {
+        parts.push(format!("tickets: {}", t.policy.tickets));
+    }
+    if !t.alpn.is_empty() {
+        let names: Vec<_> = t.alpn.iter().map(|name| quote(name)).collect();
+        parts.push(format!("alpn: [{}]", names.join(", ")));
+    }
+    if let Some(c) = &t.client_auth {
+        let verify = if c.required { "required" } else { "optional" };
+        parts.push(format!("client_auth: {{ca: {}, verify: {verify}}}", path(&c.ca)));
+    }
+    format!("{{{}}}", parts.join(", "))
 }

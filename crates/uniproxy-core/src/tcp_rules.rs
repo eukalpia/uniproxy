@@ -8,18 +8,19 @@ use std::time::Duration;
 
 use uniproxy_acl::cond::AclSet;
 use uniproxy_acl::conv::Scratch;
-use uniproxy_acl::ctx::Ctx;
+use uniproxy_acl::ctx::{Ctx, FrontConn, TlsSession};
 use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
 use uniproxy_buf::Buf;
-use uniproxy_rt::{self as rt, AsyncStream, TcpStream};
-use uniproxy_rules::{Edits, Phase, Pos, RuleSet, TcpVerdict};
+use uniproxy_rt::{self as rt, AsyncStream};
+use uniproxy_rules::{Edits, Phase, Pos, RuleSet, TcpVerdict, Vars};
 
 use crate::gate::Gate;
 use crate::lb::Pool;
 use crate::meter::Meter;
-use crate::proxy_accept::Ends;
-use crate::visit::Said;
+use crate::greeting::{ClientTls, Ends};
+use crate::proxy_protocol::Tlvs;
+use crate::visit::Visit;
 
 /// Compiled rules of one listener.
 pub struct TcpRules {
@@ -127,14 +128,51 @@ impl<'a> Place<'a> {
 }
 
 /// What the rules see of a TCP connection.
-struct TcpCtx<'a> {
+#[derive(Clone, Copy)]
+pub(crate) struct TcpCtx<'a> {
     at: Place<'a>,
     ends: Ends,
+    tls: Option<&'a ClientTls>,
+    announced: Option<&'a Tlvs>,
+    vars: Option<&'a Vars>,
     payload: Option<&'a [u8]>,
     may_change: bool,
 }
 
+impl<'a> TcpCtx<'a> {
+    /// A client that has been greeted.
+    pub(crate) fn of(at: Place<'a>, visit: &'a Visit) -> TcpCtx<'a> {
+        TcpCtx { tls: visit.tls.as_ref(), announced: visit.announced.as_ref(), vars: Some(&visit.vars), ..TcpCtx::accepted(at, visit.ends) }
+    }
+
+    /// One of which nothing is known but where it is from.
+    fn accepted(at: Place<'a>, ends: Ends) -> TcpCtx<'a> {
+        TcpCtx { at, ends, tls: None, announced: None, vars: None, payload: None, may_change: false }
+    }
+}
+
 impl Ctx for TcpCtx<'_> {
+    fn ssl_fc(&self) -> bool {
+        self.tls.is_some()
+    }
+    fn ssl_sni(&self) -> Option<&[u8]> {
+        self.tls?.sni.as_deref().map(str::as_bytes)
+    }
+    fn alpn(&self) -> Option<&[u8]> {
+        self.tls?.alpn.as_deref()
+    }
+    fn ssl_client_cert(&self) -> Option<&[u8]> {
+        self.tls?.cert.as_deref()
+    }
+    fn ssl_front_cert(&self) -> Option<&[u8]> {
+        self.tls?.own_cert()
+    }
+    fn tls_session(&self) -> Option<TlsSession> {
+        self.tls?.session
+    }
+    fn front_conn(&self) -> Option<FrontConn> {
+        Some(front_conn(self.announced))
+    }
     fn src(&self) -> Option<SocketAddr> {
         self.ends.client.inet()
     }
@@ -145,7 +183,16 @@ impl Ctx for TcpCtx<'_> {
         self.at.counter(name, arg)
     }
     fn fact(&self, which: Fact) -> Option<Sample<'_>> {
-        self.at.fact(which)
+        match which {
+            Fact::Announced(kind) => Some(Sample::Str(self.announced?.get(kind)?.into())),
+            _ => self.at.fact(which),
+        }
+    }
+    fn var(&self, name: &str) -> Option<Sample<'_>> {
+        match self.vars {
+            Some(vars) => vars.get(name),
+            None => Vars::default().get(name),
+        }
     }
     fn req_payload(&self) -> Option<&[u8]> {
         self.payload
@@ -155,14 +202,21 @@ impl Ctx for TcpCtx<'_> {
     }
 }
 
+/// What the fetches on the client's connection see of one that carries no HTTP.
+pub fn front_conn(announced: Option<&Tlvs>) -> FrontConn {
+    FrontConn { http_major: 1, received_proxy: announced.is_some(), streams_limit: Some(1) }
+}
+
 fn refused(v: &TcpVerdict) -> bool {
     matches!(v, TcpVerdict::Reject | TcpVerdict::SilentDrop { .. } | TcpVerdict::Close)
 }
 
-/// `connection` rules, at accept. `false`: drop the connection.
-pub(crate) fn on_connection(r: &TcpRules, at: Place<'_>, ends: Ends) -> bool {
-    let ctx = TcpCtx { at, ends, payload: None, may_change: false };
-    !refused(&r.connection.eval_tcp(&ctx, &mut Scratch::default(), &mut Edits::default(), true))
+/// `connection` rules, at accept, and what they set. `false`: drop the connection.
+pub(crate) fn on_connection(r: &TcpRules, at: Place<'_>, ends: Ends, vars: &mut Vars) -> bool {
+    let mut edits = Edits::default();
+    let verdict = r.connection.eval_tcp(&TcpCtx::accepted(at, ends), &mut Scratch::default(), &mut edits, true);
+    vars.keep(&edits);
+    !refused(&verdict)
 }
 
 /// `session` and `content` rules. Reads the first bytes while `content` rules wait for them
@@ -170,13 +224,14 @@ pub(crate) fn on_connection(r: &TcpRules, at: Place<'_>, ends: Ends) -> bool {
 pub(crate) async fn on_session_and_content(
     r: &TcpRules,
     at: Place<'_>,
-    client: &TcpStream,
-    ends: Ends,
+    client: &impl AsyncStream,
+    visit: &mut Visit,
     head: &mut Vec<u8>,
-    said: &mut Said,
 ) -> bool {
-    let ctx = TcpCtx { at, ends, payload: None, may_change: false };
-    if refused(&r.session.eval_tcp(&ctx, &mut Scratch::default(), &mut Edits::default(), true)) {
+    let mut edits = Edits::default();
+    let verdict = r.session.eval_tcp(&TcpCtx::of(at, visit), &mut Scratch::default(), &mut edits, true);
+    visit.vars.keep(&edits);
+    if refused(&verdict) {
         return false;
     }
     if r.content.is_empty() {
@@ -189,10 +244,12 @@ pub(crate) async fn on_session_and_content(
     let mut eof = false;
     loop {
         let final_call = delay.is_zero() || eof || head.len() >= MAX_INSPECT || rt::now() >= deadline;
-        let ctx = TcpCtx { at, ends, payload: Some(head), may_change: !final_call };
+        let ctx = TcpCtx { payload: Some(head), may_change: !final_call, ..TcpCtx::of(at, visit) };
         match r.content.eval_tcp(&ctx, &mut scratch, &mut edits, final_call) {
             TcpVerdict::NeedMoreData if !final_call => {}
             v => {
+                visit.vars.keep(&edits);
+                let said = &mut visit.said;
                 said.level = edits.log_level();
                 said.captures.resize(r.captures, None);
                 for (_, slot, value) in edits.captures() {
@@ -204,7 +261,7 @@ pub(crate) async fn on_session_and_content(
         let left = deadline.saturating_duration_since(rt::now());
         let buf = rt::buf_pool().get();
         match rt::timeout(left, client.recv(buf)).await {
-            Ok((Ok(n), b)) if n > 0 => head.extend_from_slice(&b.as_slice()[..n.min(MAX_INSPECT - head.len())]),
+            Ok((Ok(n), b)) if n > 0 => head.extend_from_slice(b.as_slice()),
             Ok(_) => eof = true,
             Err(_) => {} // delay expired: the next round is final (nothing was being read)
         }

@@ -233,14 +233,37 @@ pub(super) fn check_uses(d: &mut Diags, apps: &[FastcgiAppDef], sites: &[Site]) 
 }
 
 /// What a route to FastCGI servers cannot have.
-pub(super) fn check_route(d: &mut Diags, used: &FastcgiUse, backends: &[Backend], health: &HealthCheck) {
+pub(super) fn check_route(d: &mut Diags, used: &FastcgiUse, backends: &[Backend], _health: &HealthCheck) {
     let pos = Pos { line: used.line, col: used.col };
     if backends.iter().any(|b| b.http2) {
         d.err(pos, "fastcgi: сервер не может говорить и FastCGI, и HTTP/2", None);
     }
-    // A server may name another check than the route's.
+    // The route's own HTTP check runs the application (see attach_checks). A server's named
+    // check cannot: it does not know the application.
     let of_servers = backends.iter().filter_map(|b| b.check.as_ref()?.base.as_deref());
-    if of_servers.chain([health]).any(|h| h.enabled && h.kind == CheckKind::Http) {
-        d.err(pos, "fastcgi: проверка по HTTP серверу FastCGI не подходит", Some("задайте type: tcp".into()));
+    if of_servers.clone().any(|h| h.enabled && h.kind == CheckKind::Http) {
+        d.err(pos, "fastcgi: именованная HTTP-проверка сервера FastCGI не подходит", Some("задайте type: tcp или проверку маршрута".into()));
+    }
+}
+
+/// An HTTP check of a route that uses a FastCGI application runs that application: the check
+/// takes its document root and index. A body is not sent by a FastCGI check.
+pub(super) fn attach_checks(d: &mut Diags, apps: &[FastcgiAppDef], sites: &mut [Site]) {
+    for route in sites.iter_mut().flat_map(|s| s.routes.iter_mut()) {
+        let Action::Proxy(p) = &mut route.action else { continue };
+        let Some(u) = &p.fastcgi else { continue };
+        if !p.health.enabled || p.health.kind != CheckKind::Http {
+            continue;
+        }
+        let app = match &u.source {
+            FastcgiSource::Named(name) => apps.iter().find(|a| a.name == *name).map(|a| &a.app),
+            FastcgiSource::Inline(app) => Some(app),
+        };
+        let Some(app) = app else { continue };
+        if p.health.body.is_some() {
+            d.err(Pos { line: u.line, col: u.col }, "fastcgi: проверка с телом запроса не переносится", None);
+            continue;
+        }
+        p.health.fcgi = Some(FcgiCheck { docroot: app.docroot.clone(), index: app.index.clone().unwrap_or_default() });
     }
 }

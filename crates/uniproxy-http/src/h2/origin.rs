@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
-use uniproxy_core::announce::{Announce, Client};
+use uniproxy_core::announce::Announce;
 use uniproxy_core::lb::Server;
 use uniproxy_core::upstream::{self, Upstream};
 use uniproxy_h2conn::{Connection, ErrorCode, HeaderField};
@@ -164,10 +164,10 @@ impl Sessions {
         Some(Box::new(Call::new(link.clone())))
     }
 
-    /// Reaches `server` within `limit`. At most one connection to it is being made at a time: a
+    /// Reaches `server` within `limit`, and announces `proxy` to it. At most one connection to it is being made at a time: a
     /// burst of requests shares the first one, and opens more only as they fill up.
-    pub async fn connect(self: &Rc<Self>, server: &Server, client: Option<Client>, limit: Duration, timing: Timing) -> Opened {
-        let key = (Key::of(server, server.addr()), Announce::of(server.send_proxy(), client));
+    pub async fn connect(self: &Rc<Self>, server: &Server, proxy: Option<Announce>, limit: Duration, timing: Timing) -> Opened {
+        let key = (Key::of(server, server.addr()), proxy);
         let by = rt::now() + limit;
         loop {
             if let Some(call) = self.join_key(server, &key) {
@@ -183,7 +183,7 @@ impl Sessions {
         let gate = Rc::new(Gate::default());
         self.opening.borrow_mut().insert(key.clone(), gate.clone());
         let opening = Opening { of: self, key: &key, gate };
-        let io = match upstream::connect_for(server, client, limit).await {
+        let io = match upstream::connect_for(server, key.1.clone(), limit).await {
             Ok(io) => io,
             Err(e) => {
                 opening.gate.failed.set(true);
@@ -197,7 +197,7 @@ impl Sessions {
             return Opened::Http1(io);
         }
         self.http1.borrow_mut().remove(&key.0);
-        let link = self.start((Key::of(server, io.addr), io.announced), io, timing);
+        let link = self.start((Key::of(server, io.addr), key.1.clone()), io, timing);
         link.side.promised.set(1);
         Opened::Http2 { call: Box::new(Call::new(link)), reused: false }
     }

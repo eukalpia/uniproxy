@@ -27,6 +27,9 @@ pub struct LogRecord<'a> {
     /// Message bytes. Trailing LF and NUL bytes are removed, as HAProxy does. Empty
     /// messages are not sent.
     pub message: &'a [u8],
+    /// Structured data of RFC 5424, such as `[id@1 k="v"]`, written by `log-format-sd`.
+    /// Empty means nil. Only the RFC 5424 format writes it.
+    pub sd: &'a [u8],
 }
 
 /// Snapshot of one target's counters.

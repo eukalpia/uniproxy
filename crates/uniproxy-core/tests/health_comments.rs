@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
 use uniproxy_config::model::{HttpRule, HttpTest, InitState, OnError};
+use uniproxy_config::model::ExpectOpts;
 use uniproxy_core::health::{CheckParams, HttpProbe, Probe, Step, Want};
 use uniproxy_core::lb::{Algo, Pool};
 use uniproxy_rt::{self as rt, TcpListener};
@@ -89,7 +90,7 @@ fn failing_lines(serve: fn(&'static [u8]) -> SocketAddr, raw: &'static [u8], p: 
 #[test]
 fn the_comment_of_a_failed_expect_is_in_the_reason() {
     let steps = Arc::from(vec![
-        Step::Expect(Want::Bytes(b"+PONG".to_vec()), Some("pong wanted".into())),
+        Step::Expect(Want::Bytes(b"+PONG".to_vec()), Some("pong wanted".into()), ExpectOpts::default()),
     ]);
     // The server answers and closes: the expect fails on the closed connection.
     let lines = failing_lines(greet, b"HELLO\r\n", params(Probe::Sequence(steps)));
@@ -101,8 +102,8 @@ fn the_comment_of_a_failed_expect_is_in_the_reason() {
 fn a_rule_that_held_says_nothing_of_the_one_that_did_not() {
     let steps = Arc::from(vec![
         Step::Send(b"PING\r\n".to_vec()),
-        Step::Expect(Want::Bytes(b"HELLO".to_vec()), Some("hello wanted".into())),
-        Step::Expect(Want::Bytes(b"+PONG".to_vec()), None),
+        Step::Expect(Want::Bytes(b"HELLO".to_vec()), Some("hello wanted".into()), ExpectOpts::default()),
+        Step::Expect(Want::Bytes(b"+PONG".to_vec()), None, ExpectOpts::default()),
     ]);
     let lines = failing_lines(answer, b"HELLO\r\n", params(Probe::Sequence(steps)));
     let failed: Vec<&String> = lines.iter().filter(|l| l.contains("failed, reason:")).collect();
@@ -112,6 +113,7 @@ fn a_rule_that_held_says_nothing_of_the_one_that_did_not() {
 #[test]
 fn the_comment_of_a_failed_http_rule_is_in_the_reason() {
     let rules = vec![HttpRule {
+        opts: ExpectOpts::default(),
         negate: false,
         test: HttpTest::Status(vec![(200, 200)]),
         comment: Some("need 200".into()),

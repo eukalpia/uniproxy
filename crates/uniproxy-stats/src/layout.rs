@@ -25,8 +25,10 @@ pub(crate) mod fe {
     pub(crate) const CONN_RATE: usize = 13;
     /// Request-rate window (3 slots).
     pub(crate) const REQ_RATE: usize = 16;
+    /// Most connections open at once, per thread (gauge maximum). The snapshot sums them.
+    pub(crate) const CONNECTIONS_MAX: usize = REQ_RATE + crate::rate::SLOTS;
     /// Slots per frontend.
-    pub(crate) const SLOTS: usize = REQ_RATE + crate::rate::SLOTS;
+    pub(crate) const SLOTS: usize = CONNECTIONS_MAX + 1;
 }
 
 /// Slot offsets of a backend or a server (relative to its base).
@@ -60,7 +62,10 @@ pub(crate) mod be {
     /// Total-time histogram.
     pub(crate) const TOTAL_HIST: usize = RESPONSE_HIST + hist::SLOTS;
     /// Slots per backend or server.
-    pub(crate) const SLOTS: usize = TOTAL_HIST + hist::SLOTS;
+    /// Most sessions open at once, per thread (gauge maximum). The snapshot sums them.
+    pub(crate) const SESSIONS_MAX: usize = TOTAL_HIST + hist::SLOTS;
+
+    pub(crate) const SLOTS: usize = SESSIONS_MAX + 1;
 }
 
 // Compile-time check that the slot regions are ordered and do not overlap.
@@ -111,10 +116,12 @@ mod tests {
     fn regions_do_not_overlap() {
         assert_eq!(fe::RESPONSES + 6, fe::DENIED);
         assert_eq!(fe::CONN_RATE + crate::rate::SLOTS, fe::REQ_RATE);
-        assert_eq!(fe::REQ_RATE + crate::rate::SLOTS, fe::SLOTS);
+        assert_eq!(fe::REQ_RATE + crate::rate::SLOTS, fe::CONNECTIONS_MAX);
+        assert_eq!(fe::CONNECTIONS_MAX + 1, fe::SLOTS);
         assert_eq!(be::RESPONSES + 6, be::CONNECT_ERRORS);
         assert_eq!(be::REQ_RATE + crate::rate::SLOTS, be::CONNECT_HIST);
-        assert_eq!(be::TOTAL_HIST + hist::SLOTS, be::SLOTS);
+        assert_eq!(be::TOTAL_HIST + hist::SLOTS, be::SESSIONS_MAX);
+        assert_eq!(be::SESSIONS_MAX + 1, be::SLOTS);
     }
 
     #[test]

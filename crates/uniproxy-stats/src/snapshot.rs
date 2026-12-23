@@ -26,6 +26,8 @@ pub struct FrontendStats {
     pub connections_total: u64,
     /// Connections open now.
     pub connections_current: i64,
+    /// Most connections open at once: the sum of each thread's most. At least the true most.
+    pub connections_max: u64,
     /// Requests received.
     pub requests_total: u64,
     /// Bytes received from clients.
@@ -51,6 +53,8 @@ pub struct Traffic {
     pub sessions_total: u64,
     /// Sessions open now.
     pub sessions_current: i64,
+    /// Most sessions open at once: the sum of each thread's most. At least the true most.
+    pub sessions_max: u64,
     /// Requests forwarded.
     pub requests_total: u64,
     /// Request bytes received from clients.
@@ -197,6 +201,7 @@ impl Reader<'_> {
         Traffic {
             sessions_total: self.sum(base + be::SESSIONS_TOTAL),
             sessions_current: self.gauge(base + be::SESSIONS_CURRENT),
+            sessions_max: self.sum(base + be::SESSIONS_MAX),
             requests_total: self.sum(base + be::REQUESTS_TOTAL),
             bytes_in: self.sum(base + be::BYTES_IN),
             bytes_out: self.sum(base + be::BYTES_OUT),
@@ -266,6 +271,7 @@ impl Registry {
                     name: name.clone(),
                     connections_total: r.sum(base + fe::CONNECTIONS_TOTAL),
                     connections_current: r.gauge(base + fe::CONNECTIONS_CURRENT),
+                    connections_max: r.sum(base + fe::CONNECTIONS_MAX),
                     requests_total: r.sum(base + fe::REQUESTS_TOTAL),
                     bytes_in: r.sum(base + fe::BYTES_IN),
                     bytes_out: r.sum(base + fe::BYTES_OUT),

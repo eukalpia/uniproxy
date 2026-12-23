@@ -38,6 +38,40 @@ fn send_proxy_v1_and_v2_only() {
     assert!(e.iter().any(|m| m.contains("\"v3\"") && m.contains("off, v1, v2")), "{e:?}");
 }
 
+/// A server of a route with these options.
+fn server(options: &str) -> String {
+    format!("sites:\n  a.test:\n    to:\n      - {{ addr: 10.0.0.1:8080, {options} }}\n")
+}
+
+#[test]
+fn proxy_v2_says_what_the_header_has_besides_the_addresses() {
+    let b = proxy_of(&server("proxy_v2: { send: [tls_cn, checksum], fields: { 0x20: \"%[src]\", 225: x } }")).backends[0].clone();
+    let v2 = b.proxy_v2.unwrap();
+    assert_eq!(b.send_proxy, ProxyProtocol::V2, "without a word about it");
+    assert!(v2.tls && v2.tls_cn && v2.checksum, "the name is inside of the field on TLS");
+    assert!(!v2.tls_cipher && !v2.cert_sig_alg && !v2.cert_key_alg && !v2.authority && !v2.unique_id);
+    let fields: Vec<_> = v2.fields.iter().map(|(kind, f)| (*kind, f.text.as_str(), f.line)).collect();
+    assert_eq!(fields, [(0x20, "%[src]", 4), (225, "x", 4)]);
+    assert!(proxy_of(&server("send_proxy: v2, proxy_v2: { send: [authority] }")).backends[0].proxy_v2.is_some());
+}
+
+#[test]
+fn a_proxy_v2_that_would_do_nothing_or_harm_is_an_error() {
+    for (options, needle) in [
+        ("send_proxy: v1, proxy_v2: { send: [tls] }", "версии 2"),
+        ("send_proxy: off, proxy_v2: { send: [tls] }", "версии 2"),
+        ("proxy_v2: {}", "пуст"),
+        ("proxy_v2: { send: [] }", "пуст"),
+        ("proxy_v2: { send: [ssl] }", "\"ssl\""),
+        ("proxy_v2: { fields: { 0x03: x } }", "контрольную сумму"),
+        ("proxy_v2: { fields: { 256: x } }", "\"256\""),
+        ("proxy_v2: { fields: { 0x20: x, 32: y } }", "дважды"),
+    ] {
+        let e = errors(&server(options));
+        assert!(e.iter().any(|m| m.contains(needle)), "{options}: {e:?}");
+    }
+}
+
 #[test]
 fn disabled_is_a_backend_option_off_by_default() {
     let p = proxy_of("sites:\n  a.test:\n    to:\n      - addr: 10.0.0.1:8080\n        disabled: true\n      - 10.0.0.2:8080\n");
@@ -77,6 +111,13 @@ fn a_server_says_what_is_different_in_its_checks() {
     let want = ServerCheck {
         off: false,
         base: None,
+        base_name: None,
+        observe: None,
+        h2: None,
+        error_limit: None,
+        on_error: None,
+        init_state: None,
+        agent: None,
         port: Some(8008),
         addr: Some("::1".parse().unwrap()),
         tls: Some(true),

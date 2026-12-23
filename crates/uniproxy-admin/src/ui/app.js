@@ -45,7 +45,12 @@
     dlgInput: $('dlg-input'),
     dlgError: $('dlg-error'),
     dlgOk: $('dlg-ok'),
-    dlgCancel: $('dlg-cancel')
+    dlgCancel: $('dlg-cancel'),
+    sessBody: $('sess-body'),
+    sessEmpty: $('sess-empty'),
+    sessNote: $('sess-note'),
+    errBox: $('err-box'),
+    errText: $('err-text')
   };
 
   // ---- small helpers -------------------------------------------------------
@@ -325,7 +330,7 @@
         function (text) {
           var t = text.trim();
           if (ERROR_WORDS.test(t)) {
-            flash(t + (/denied/i.test(t) ? ' Enter the API token above.' : ''), 'err');
+            flash(t + (t === 'Permission denied' ? ' Enter the API token above.' : ''), 'err');
           } else {
             flash(t || o.done, 'ok');
           }
@@ -664,6 +669,121 @@
     });
   }
 
+  // ---- sessions and errors ----
+
+  // The endpoint lists up to a thousand connections; the page draws this many.
+  var SESSION_ROWS = 200;
+  // Rows are kept by id and updated in place, so focus on a button survives each refresh.
+  var sessRows = new Map();
+
+  // "0x7: proto=tcpv4 src=192.0.2.9:5000 fe=https be=site srv=s1 age=3s requests=2"
+  function parseSession(line) {
+    var m = /^(0x[0-9a-f]{1,16}): (.*)$/.exec(line);
+    if (!m) return null;
+    var f = { id: m[1] };
+    m[2].split(' ').forEach(function (kv) {
+      var i = kv.indexOf('=');
+      if (i > 0) f[kv.slice(0, i)] = kv.slice(i + 1);
+    });
+    return f;
+  }
+
+  function endSession(id) {
+    run({
+      confirm: true,
+      danger: true,
+      title: 'End session ' + id + '?',
+      text: 'The connection is closed at once. Its client sees the connection end.',
+      ok: 'End session',
+      cmd: 'shutdown session ' + id,
+      done: 'Session ' + id + ' ended'
+    });
+  }
+
+  function sessionRow(id) {
+    var row = { tr: el('tr'), id: id };
+    row.th = el('th', { scope: 'row', class: 'name' }, id);
+    row.frontend = el('td', { class: 'left name' });
+    row.client = el('td', { class: 'left name' });
+    row.server = el('td', { class: 'left name' });
+    row.age = el('td');
+    row.requests = el('td');
+    row.end = el('button', { type: 'button', class: 'btn small-btn', 'aria-label': 'End session ' + id }, 'End');
+    row.end.addEventListener('click', function () {
+      endSession(id);
+    });
+    var action = el('td', { class: 'left' });
+    action.appendChild(row.end);
+    [row.th, row.frontend, row.client, row.server, row.age, row.requests, action].forEach(function (c) {
+      row.tr.appendChild(c);
+    });
+    return row;
+  }
+
+  function fillSession(row, f) {
+    row.frontend.textContent = f.fe || '-';
+    row.client.textContent = f.src || '-';
+    row.server.textContent = f.be === '<NONE>' ? '-' : f.be + '/' + f.srv;
+    row.age.textContent = f.age || '-';
+    row.requests.textContent = f.requests || '-';
+  }
+
+  function renderSessions(text) {
+    var t = text.trim();
+    if (t === 'Permission denied') {
+      ui.sessNote.textContent = 'Sessions are shown at operator level: enter the API token above.';
+      ui.sessNote.hidden = false;
+      sessRows.forEach(function (row) {
+        row.tr.remove();
+      });
+      sessRows.clear();
+      ui.sessEmpty.hidden = true;
+      return;
+    }
+    var seen = new Set();
+    var more = false;
+    (t ? t.split('\n') : []).forEach(function (line) {
+      if (line.charAt(0) === '#') {
+        more = true;
+        return;
+      }
+      var f = parseSession(line);
+      if (!f) return;
+      if (seen.size >= SESSION_ROWS) {
+        more = true;
+        return;
+      }
+      seen.add(f.id);
+      var row = sessRows.get(f.id);
+      if (!row) {
+        row = sessionRow(f.id);
+        sessRows.set(f.id, row);
+        ui.sessBody.appendChild(row.tr);
+      }
+      fillSession(row, f);
+    });
+    sessRows.forEach(function (row, id) {
+      if (!seen.has(id)) {
+        row.tr.remove();
+        sessRows.delete(id);
+      }
+    });
+    ui.sessEmpty.hidden = seen.size > 0;
+    ui.sessNote.hidden = !more;
+    if (more) ui.sessNote.textContent = 'Showing ' + SESSION_ROWS + ' connections; more are open.';
+  }
+
+  function renderErrors(text) {
+    var t = text.trim();
+    ui.errText.textContent = t === 'Permission denied'
+      ? 'Shown at operator level: enter the API token above.'
+      : t || 'No bad request or response so far.';
+  }
+
+  ui.errBox.addEventListener('toggle', function () {
+    if (ui.errBox.open) tick();
+  });
+
   // ---- refresh loop ----
 
   function schedule() {
@@ -675,12 +795,16 @@
     if (busy) return;
     busy = true;
     clearTimeout(timer);
-    Promise.all([getJson('/stats.json'), api('show info'), api('show servers state')])
+    var calls = [getJson('/stats.json'), api('show info'), api('show servers state'), api('show sess')];
+    if (ui.errBox.open) calls.push(api('show errors'));
+    Promise.all(calls)
       .then(function (r) {
         var data = { stats: r[0], info: parseInfo(r[1]), admin: parseAdmin(r[2]) };
         sample(data.stats);
         last = data;
         render(data);
+        renderSessions(r[3]);
+        if (r[4] !== undefined) renderErrors(r[4]);
         if (!paused) setConn('live', 'Live');
         ui.updated.textContent = 'Updated ' + new Date().toLocaleTimeString('en-GB');
       })

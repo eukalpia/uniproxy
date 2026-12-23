@@ -94,6 +94,7 @@ fn ring_target_receives_line_without_lf() {
         timestamp: Timestamp::new(0, 0),
         tag: None,
         message: b"hello",
+        sd: b"",
     };
     assert_eq!(targets.send(&rec), 1);
     match ring.reader().next_item() {

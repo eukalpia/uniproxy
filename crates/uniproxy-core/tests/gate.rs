@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use uniproxy_core::gate::{Gate, Global, Open, TooMany};
+use uniproxy_config::model::{ByteSize, Limits};
+use uniproxy_core::gate::{Fast, Frontend, Gate, Global, Open, TooMany};
 use uniproxy_rt as rt;
 
 /// Whether the gate gives a place at once.
@@ -103,7 +104,7 @@ fn connections_that_come_too_fast_wait() {
     rt::block_on(async {
         let global = Global::new(1000);
         let gate = Gate::new("a", 1000, global.clone());
-        global.set_max_per_second(20);
+        global.set_max_per_second(Fast::Connections, 20);
         let began = Instant::now();
         for _ in 0..20 {
             gate.enter().await;
@@ -113,7 +114,7 @@ fn connections_that_come_too_fast_wait() {
             gate.enter().await;
         }
         assert!(began.elapsed() > Duration::from_millis(900), "{:?}", began.elapsed());
-        global.set_max_per_second(0);
+        global.set_max_per_second(Fast::Connections, 0);
         let lifted = Instant::now();
         for _ in 0..200 {
             gate.enter().await;
@@ -184,4 +185,95 @@ fn the_limits_are_exact_across_threads() {
         t.join().unwrap();
     }
     assert_eq!((gates[0].open(), gates[1].open(), global.open()), (0, 0, 0));
+}
+
+/// Each limit holds those that it is about, and no others.
+#[test]
+fn every_rate_has_its_own_clients() {
+    let limits = Frontend { max_connections: 1000, max_per_second: 0, tls: false };
+    let slowed = |what: Option<Fast>, frontend: Frontend| {
+        rt::block_on(async {
+            let global = Global::new(1000);
+            if let Some(what) = what {
+                global.set_max_per_second(what, 5);
+            }
+            let gate = Gate::of("a", frontend, global);
+            let mut kept = Vec::new();
+            for _ in 0..5 {
+                kept.push(enters(&gate).await.expect("within the rate"));
+            }
+            enters(&gate).await.is_none()
+        })
+    };
+    let tls = Frontend { tls: true, ..limits };
+    assert!(!slowed(None, limits));
+    assert!(slowed(None, Frontend { max_per_second: 5, ..limits }));
+    assert!(slowed(Some(Fast::Connections), limits));
+    assert!(slowed(Some(Fast::Sessions), limits));
+    assert!(slowed(Some(Fast::Tls), tls));
+    assert!(!slowed(Some(Fast::Tls), limits), "a client without TLS");
+    assert!(!slowed(Some(Fast::Compressed), tls));
+}
+
+/// Those whom the rules turn away count as connections, and as nothing else.
+#[test]
+fn the_unwelcome_do_not_use_up_the_sessions() {
+    rt::block_on(async {
+        let global = Global::new(1);
+        global.set_max_per_second(Fast::Sessions, 1);
+        let gate = Gate::new("a", 1, global.clone());
+        for _ in 0..50 {
+            assert!(gate.enter_if(|| false).await.is_none());
+        }
+        assert!(gate.enter_if(|| panic!("a bug in a rule")).await.is_none());
+        assert_eq!((gate.open(), global.open()), (0, 0));
+        let place = rt::timeout(Duration::from_millis(20), gate.enter_if(|| true)).await;
+        assert!(place.is_ok_and(|p| p.is_some()));
+
+        global.set_max_per_second(Fast::Connections, 3);
+        let unwelcome = || rt::timeout(Duration::from_millis(20), gate.enter_if(|| false));
+        for _ in 0..3 {
+            assert!(unwelcome().await.is_ok());
+        }
+        assert!(unwelcome().await.is_err());
+    });
+}
+
+#[test]
+fn clients_with_tls_have_a_limit_of_their_own() {
+    rt::block_on(async {
+        let limits = Limits { max_connections: 9, max_tls_connections: Some(1), ..Limits::default() };
+        let global = Global::of(&limits);
+        let tls = Gate::of("tls", Frontend { max_connections: 9, max_per_second: 0, tls: true }, global.clone());
+        let plain = Gate::new("plain", 9, global.clone());
+        let first = enters(&tls).await.unwrap();
+        assert!(enters(&tls).await.is_none());
+        assert_eq!((global.open_tls(), global.open(), tls.open()), (1, 1, 1));
+        let _other = enters(&plain).await.unwrap();
+        let waits = tls.enter();
+        rt::spawn(async move {
+            rt::sleep(Duration::from_millis(10)).await;
+            drop(first);
+        });
+        let second = rt::timeout(Duration::from_millis(500), waits).await.expect("woken when the first has gone");
+        assert_eq!((global.open_tls(), global.max_tls_connections()), (1, Some(1)));
+        drop(second);
+        assert_eq!(global.open_tls(), 0);
+        assert_eq!(Global::new(1).max_tls_connections(), None);
+    });
+}
+
+#[test]
+fn what_is_compressed_is_counted_in_bytes() {
+    rt::block_on(async {
+        let limits = Limits { max_compression_rate: Some(ByteSize(10_000)), ..Limits::default() };
+        let global = Global::of(&limits);
+        assert!(global.may_compress());
+        global.compressed(9_000);
+        assert!(global.may_compress());
+        global.compressed(9_000);
+        assert!(!global.may_compress());
+        global.set_max_per_second(Fast::Compressed, 0);
+        assert!(global.may_compress());
+    });
 }

@@ -5,9 +5,9 @@ use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 use crate::value;
 
-use super::check_rules::{decode_agent, decode_expect, decode_tcp_steps};
+use super::check_rules::{decode_agent, decode_expect, decode_tcp_steps, decode_vars};
 use super::track::NAME_HINT;
-use super::util::{block, bool_value, fields, get, null_error, parse_count, plain, plain_typed, text, typed, valid_ident};
+use super::util::{block, bool_value, fields, get, has_ctl, null_error, parse_count, plain, plain_typed, text, typed, valid_header_name, valid_ident};
 
 const KEYS: &[&str] = &[
     "path",
@@ -37,9 +37,16 @@ const KEYS: &[&str] = &[
     "addr",
     "tls",
     "send_proxy",
+    "path_fmt",
+    "body",
+    "body_fmt",
+    "vars",
+    "send_state",
+    "h2",
+    "service",
 ];
 /// What only an HTTP check has: any of them makes it one, unless `type` says something else.
-const HTTP_KEYS: &[&str] = &["path", "method", "host", "headers", "expect", "disable_on_404"];
+const HTTP_KEYS: &[&str] = &["path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state"];
 
 pub(super) fn default_http_health() -> HealthCheck {
     HealthCheck::default()
@@ -71,6 +78,23 @@ pub(super) fn decode_health(d: &mut Diags, node: &Node, tcp: bool, named: &[Name
                     hc.path = Some(p);
                 }
             }
+            if let Some(e) = get(entries, "path_fmt") {
+                if get(entries, "path").is_some() {
+                    d.err(e.key_pos, "path и path_fmt вместе не задаются", None);
+                } else {
+                    hc.path_fmt = text(d, &e.value).map(str::to_string);
+                }
+            }
+            hc.body = decode_body(d, entries);
+            if let Some(e) = get(entries, "send_state") {
+                hc.send_state = bool_value(d, &e.value).unwrap_or(false);
+            }
+            if let Some(e) = get(entries, "h2") {
+                hc.h2 = bool_value(d, &e.value).unwrap_or(false);
+            }
+            if let Some(e) = get(entries, "vars") {
+                hc.vars = decode_vars(d, &e.value).unwrap_or_default();
+            }
             if let Some(e) = get(entries, "every") {
                 hc.every = typed(d, &e.value, value::parse_duration).unwrap_or(hc.every);
             }
@@ -85,6 +109,9 @@ pub(super) fn decode_health(d: &mut Diags, node: &Node, tcp: bool, named: &[Name
             }
             decode_health_extra(d, entries, &mut hc, tcp);
             decode_wire_keys(d, node, entries, &mut hc);
+            if hc.path.as_deref() == Some("*") && hc.method != "OPTIONS" {
+                d.err(node.pos, "path: \"*\" бывает только с method: OPTIONS", None);
+            }
             Some(hc)
         }
         Kind::Seq(_) => {
@@ -103,10 +130,27 @@ pub(super) fn decode_health(d: &mut Diags, node: &Node, tcp: bool, named: &[Name
     }
 }
 
+/// `body` (text) or `body_fmt` (a log-format string); both at once is an error.
+fn decode_body(d: &mut Diags, entries: &[Entry]) -> Option<HttpBody> {
+    match (get(entries, "body"), get(entries, "body_fmt")) {
+        (Some(e), None) => text(d, &e.value).map(|t| HttpBody::Text(t.to_string())),
+        (None, Some(e)) => text(d, &e.value).map(|t| HttpBody::Fmt(t.to_string())),
+        (Some(e), Some(_)) => {
+            d.err(e.key_pos, "body и body_fmt вместе не задаются", None);
+            None
+        }
+        (None, None) => None,
+    }
+}
+
 fn path_plain(d: &mut Diags, node: &Node) -> Option<String> {
     let p = text(d, node)?;
-    if !p.starts_with('/') {
-        d.err(node.pos, "путь должен начинаться с \"/\"", None);
+    if !p.starts_with('/') && p != "*" {
+        d.err(node.pos, "путь должен начинаться с \"/\"", Some("* — это весь сервер, при method: OPTIONS".into()));
+        return None;
+    }
+    if has_ctl(p) || p.contains(' ') {
+        d.err(node.pos, "в пути запроса не бывает пробелов и управляющих символов", Some("пробел пишется %20".into()));
         return None;
     }
     Some(p.to_string())
@@ -160,6 +204,9 @@ fn decode_health_extra(d: &mut Diags, entries: &[Entry], hc: &mut HealthCheck, t
     }
     if let Some(e) = get(entries, "host") {
         hc.host = text(d, &e.value).map(str::to_string);
+        if hc.host.as_deref().is_some_and(|h| has_ctl(h) || (h.contains(' ') && !h.contains("%["))) {
+            d.err(e.value.pos, "в host не бывает пробелов и управляющих символов", None);
+        }
     }
     if let Some(e) = get(entries, "headers") {
         hc.headers = decode_check_headers(d, &e.value).unwrap_or_default();
@@ -285,6 +332,20 @@ pub(super) fn check_addr(d: &mut Diags, node: &Node) -> Option<std::net::IpAddr>
 /// `user` и `mysql`: данные для входа в проверках mysql и pgsql (tcpcheck.c). Ключи других видов — ошибка.
 /// Пустой или слишком длинный `user` не попадает в пакет: проверка отказывает при декодировании.
 fn decode_wire_keys(d: &mut Diags, node: &Node, entries: &[Entry], hc: &mut HealthCheck) {
+    if let Some(e) = get(entries, "service") {
+        match hc.kind.clone() {
+            CheckKind::Grpc { .. } => match text(d, &e.value) {
+                // One length byte in the message: the name is at most 127 bytes.
+                Some(name) if name.len() <= 127 => hc.kind = CheckKind::Grpc { service: name.to_string() },
+                Some(_) => d.err(e.value.pos, "service длиннее 127 байт", None),
+                None => {}
+            },
+            _ => d.err(e.key_pos, "service задаётся только для вида grpc", None),
+        }
+    }
+    if hc.h2 && !matches!(hc.kind, CheckKind::Http | CheckKind::Grpc { .. }) {
+        d.err(node.pos, "h2 задаётся только для HTTP-проверки и grpc", None);
+    }
     let user_key = get(entries, "user");
     let mode_key = get(entries, "mysql");
     let user = user_key.and_then(|e| text(d, &e.value)).map(str::to_string);
@@ -354,18 +415,22 @@ fn decode_check_headers(d: &mut Diags, node: &Node) -> Option<Vec<(String, Strin
     let entries = block(d, node)?;
     let mut out = Vec::new();
     for e in entries {
-        let valid = !e.key.is_empty() && e.key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-        if !valid {
+        if !valid_header_name(&e.key) {
             d.err(e.key_pos, format!("недопустимое имя заголовка \"{}\"", e.key), None);
             return None;
         }
-        out.push((e.key.clone(), text(d, &e.value)?.to_string()));
+        let value = text(d, &e.value)?;
+        if has_ctl(value) {
+            d.err(e.value.pos, "в значении заголовка не бывает управляющих символов", None);
+            return None;
+        }
+        out.push((e.key.clone(), value.to_string()));
     }
     Some(out)
 }
 
 /// `observe`: `layer4` или `layer7` (layer7 только у маршрута, где есть HTTP-ответы).
-fn decode_observe(d: &mut Diags, node: &Node, tcp: bool) -> Result<Option<ObserveMode>, ()> {
+pub(super) fn decode_observe(d: &mut Diags, node: &Node, tcp: bool) -> Result<Option<ObserveMode>, ()> {
     let Some(t) = plain(d, node, "ожидался режим observe") else { return Err(()) };
     match t {
         "layer4" => Ok(Some(ObserveMode::Layer4)),
@@ -381,7 +446,7 @@ fn decode_observe(d: &mut Diags, node: &Node, tcp: bool) -> Result<Option<Observ
     }
 }
 
-fn decode_on_error(d: &mut Diags, node: &Node) -> Option<OnError> {
+pub(super) fn decode_on_error(d: &mut Diags, node: &Node) -> Option<OnError> {
     let t = plain(d, node, "ожидался режим on_error")?;
     match t {
         "fastinter" => Some(OnError::FastInter),
@@ -399,7 +464,7 @@ fn decode_on_error(d: &mut Diags, node: &Node) -> Option<OnError> {
     }
 }
 
-fn decode_init_state(d: &mut Diags, node: &Node) -> Option<InitState> {
+pub(super) fn decode_init_state(d: &mut Diags, node: &Node) -> Option<InitState> {
     let t = plain(d, node, "ожидалось состояние")?;
     match t {
         "up" => Some(InitState::Up),
@@ -429,11 +494,12 @@ fn decode_check_kind(d: &mut Diags, node: &Node) -> Option<CheckKind> {
         "pgsql" => Some(CheckKind::Pgsql { user: String::new() }),
         "ldap" => Some(CheckKind::Ldap),
         "ssl_hello" => Some(CheckKind::SslHello),
+        "grpc" => Some(CheckKind::Grpc { service: String::new() }),
         _ => {
             d.err(
                 node.pos,
                 format!("неизвестный вид проверки \"{t}\""),
-                Some("допустимо: tcp, http, redis, smtp, mysql, pgsql, ldap, ssl_hello".into()),
+                Some("допустимо: tcp, http, redis, smtp, mysql, pgsql, ldap, ssl_hello, grpc".into()),
             );
             None
         }

@@ -1,12 +1,13 @@
-//! The certificate files the listener knows, and the one transaction that may change a file.
-//! The texts of the answers and the errors are those of `ssl_ckch.c` in HAProxy.
+//! The certificate files the process knows, which listener serves which of them, and the one
+//! transaction that may change a file. The texts of the answers and the errors are those of
+//! `ssl_ckch.c` in HAProxy.
 //!
-//! A file is "served" when the configuration or ACME gives it to the listener. A new file
+//! A file is "served" when the configuration or ACME gives it to a listener. A new file
 //! (`new ssl cert`) is kept but not served. A transaction holds a checked certificate for one
 //! file until it is committed or aborted; the file keeps its old certificate until then. Only
 //! one transaction exists at a time.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::cert::{CertStore, Certified};
@@ -19,7 +20,7 @@ pub enum Status {
     Empty,
     /// The transaction holds a certificate that is not committed.
     Uncommitted,
-    /// Served by the listener.
+    /// Served by a listener.
     Used,
     /// Kept, but not served.
     Unused,
@@ -43,14 +44,19 @@ pub struct Listing {
     pub files: Vec<String>,
 }
 
+/// The files that one listener serves.
 #[derive(Default)]
-struct File {
+struct Shelf {
+    files: HashMap<String, Place>,
+    /// The file whose certificate is for clients that ask for a name which none has.
+    default: Option<String>,
+}
+
+struct Place {
     /// When it came. Of two files with a certificate for one name the first is served.
     number: usize,
     /// The sites the configuration gives it to; none: it is one of many, for whoever it covers.
     sites: Vec<String>,
-    served: bool,
-    cert: Option<Arc<Certified>>,
 }
 
 struct Txn {
@@ -60,26 +66,35 @@ struct Txn {
 
 #[derive(Default)]
 pub struct CertBook {
-    files: BTreeMap<String, File>,
-    /// Files so far, with those that are gone.
-    count: usize,
+    /// The certificate of every file; a new file has none.
+    files: BTreeMap<String, Option<Arc<Certified>>>,
+    /// One for each listener.
+    shelves: Vec<Shelf>,
     txn: Option<Txn>,
 }
 
 impl CertBook {
-    /// Adds or replaces a file that is served, as the configuration and ACME do.
-    pub fn add_served(&mut self, name: &str, cert: Certified, sites: &[String]) {
-        let file = self.file(name);
-        file.served = true;
-        file.sites = sites.to_vec();
-        file.cert = Some(Arc::new(cert));
+    /// One more listener. It is told apart by the number returned.
+    pub fn add_shelf(&mut self) -> usize {
+        self.shelves.push(Shelf::default());
+        self.shelves.len() - 1
     }
 
-    /// The file `name`, which may be new.
-    fn file(&mut self, name: &str) -> &mut File {
-        self.count += 1;
-        let number = self.count;
-        self.files.entry(name.to_string()).or_insert_with(|| File { number, ..File::default() })
+    /// The listener `shelf` serves the file `name`, as the configuration and ACME say. Replaces
+    /// the certificate of a file that is there already.
+    pub fn put(&mut self, shelf: usize, name: &str, cert: Certified, sites: &[String]) {
+        self.files.insert(name.to_string(), Some(Arc::new(cert)));
+        let files = &mut self.shelves[shelf].files;
+        let number = files.len();
+        files.entry(name.to_string()).or_insert(Place { number, sites: Vec::new() }).sites = sites.to_vec();
+    }
+
+    pub fn set_default(&mut self, shelf: usize, name: &str) {
+        self.shelves[shelf].default = Some(name.to_string());
+    }
+
+    fn is_served(&self, name: &str) -> bool {
+        self.shelves.iter().any(|s| s.files.contains_key(name))
     }
 
     pub fn list(&self) -> Listing {
@@ -98,13 +113,13 @@ impl CertBook {
                 _ => return None,
             }
         } else {
-            let file = self.files.get(name)?;
-            let status = match (&file.cert, file.served) {
-                (None, _) => Status::Empty,
-                (Some(_), true) => Status::Used,
-                (Some(_), false) => Status::Unused,
+            let cert = self.files.get(name)?;
+            let status = match cert {
+                None => Status::Empty,
+                Some(_) if self.is_served(name) => Status::Used,
+                Some(_) => Status::Unused,
             };
-            (status, file.cert.clone())
+            (status, cert.clone())
         };
         let details = cert.map(|c| crate::info::describe(&c.key.cert[0]));
         Some((status, details))
@@ -115,7 +130,7 @@ impl CertBook {
         if self.files.contains_key(name) {
             return Err(format!("Certificate '{name}' already exists!\n"));
         }
-        self.file(name);
+        self.files.insert(name.to_string(), None);
         Ok(format!("New empty certificate store '{name}'!\n"))
     }
 
@@ -162,7 +177,7 @@ impl CertBook {
             None => return Err("No ongoing transaction! !\n".to_string()),
         };
         if let Some(file) = self.files.get_mut(name) {
-            file.cert = Some(txn.cert);
+            *file = Some(txn.cert);
         }
         Ok(format!("Committing {name}\nSuccess!\n"))
     }
@@ -191,7 +206,7 @@ impl CertBook {
         }
         match self.files.get(name) {
             None => Err(format!("Can't remove the certificate: certificate '{name}' doesn't exist!\n")),
-            Some(f) if f.served => Err(format!(
+            Some(_) if self.is_served(name) => Err(format!(
                 "Can't remove the certificate: certificate '{name}' in use, can't be deleted!\n"
             )),
             Some(_) => {
@@ -201,15 +216,20 @@ impl CertBook {
         }
     }
 
-    /// The store the listener serves: every served file that has a certificate.
-    pub fn store(&self) -> CertStore {
+    /// What a listener serves: every file of its shelf that has a certificate.
+    pub fn store(&self, shelf: usize) -> CertStore {
         let mut store = CertStore::new();
-        let mut files: Vec<&File> = self.files.values().filter(|f| f.served).collect();
-        files.sort_unstable_by_key(|f| f.number);
-        for file in files {
-            if let Some(cert) = &file.cert {
-                store.insert(cert, &file.sites);
+        let shelf = &self.shelves[shelf];
+        let cert = |name: &String| self.files.get(name).and_then(Option::as_ref);
+        let mut files: Vec<_> = shelf.files.iter().collect();
+        files.sort_unstable_by_key(|(_, place)| place.number);
+        for (name, place) in files {
+            if let Some(cert) = cert(name) {
+                store.insert(cert, &place.sites);
             }
+        }
+        if let Some(cert) = shelf.default.as_ref().and_then(cert) {
+            store.set_default(cert);
         }
         store
     }

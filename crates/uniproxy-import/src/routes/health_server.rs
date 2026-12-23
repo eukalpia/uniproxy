@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use uniproxy_config::model::{Backend, HealthCheck, ServerCheck};
 
-use crate::interp::{Ctx, Proxy, Server};
+use crate::interp::{Ctx, NamedRef, Proxy, Server};
 
 /// HAProxy's `inter`, `rise` and `fall` when they are not given.
 const INTER_MS: u64 = 2_000;
@@ -17,14 +17,20 @@ pub(super) fn is_checked(s: &Server) -> bool {
 }
 
 /// The checks of the servers. `out` are the servers of the route, one for each of `servers`.
-pub(super) fn share(route: &mut HealthCheck, back: &Proxy, servers: &[&Server], out: &mut [Backend]) {
+/// A server with a named check (`healthcheck NAME`) keeps all its values: its check is not the
+/// route's, so nothing is moved to the route for it and the route's values do not reach it.
+pub(super) fn share(route: &mut HealthCheck, back: &Proxy, servers: &[&Server], out: &mut [Backend], cx: &mut Ctx<'_>) -> Option<()> {
     let mut each: Vec<ServerCheck> = servers.iter().map(|s| of_server(s, back)).collect();
-    let Some(first) = each.iter().find(|c| !c.off).cloned() else { return };
+    super::health_values::share(route, servers, &mut each, cx)?;
+    let Some(first) = each.iter().find(|c| !c.off && c.base.is_none()).cloned() else {
+        store(each, out);
+        return Some(());
+    };
     // These have a value in every route: that of the first server.
     let (every, timeout) = (first.every.unwrap_or(route.every), first.timeout.unwrap_or(route.timeout));
     let (rise, fall) = (first.rise.unwrap_or(route.rise), first.fall.unwrap_or(route.fall));
     (route.every, route.timeout, route.rise, route.fall) = (every, timeout, rise, fall);
-    for c in &mut each {
+    for c in each.iter_mut().filter(|c| c.base.is_none()) {
         c.every = c.every.filter(|v| *v != every);
         c.timeout = c.timeout.filter(|v| *v != timeout);
         c.rise = c.rise.filter(|v| *v != rise);
@@ -38,6 +44,11 @@ pub(super) fn share(route: &mut HealthCheck, back: &Proxy, servers: &[&Server], 
     route.tls = common(&mut each, |c| &mut c.tls);
     route.send_proxy = common(&mut each, |c| &mut c.send_proxy);
     route.sni = common(&mut each, |c| &mut c.sni);
+    store(each, out);
+    Some(())
+}
+
+fn store(each: Vec<ServerCheck>, out: &mut [Backend]) {
     for (b, c) in out.iter_mut().zip(each) {
         b.check = (c != ServerCheck::default()).then_some(c);
     }
@@ -50,9 +61,14 @@ fn of_server(s: &Server, back: &Proxy) -> ServerCheck {
     let (p, m) = (&s.params, &s.params.more);
     let every = p.inter.unwrap_or(INTER_MS);
     let timeout = back.timeouts.get("check").map_or(every, |(ms, _)| *ms);
+    let (base, base_name) = match &s.params.named_check {
+        Some(NamedRef { resolved: Some((name, check)), .. }) => (Some(Box::new(check.clone())), Some(name.clone())),
+        _ => (None, None),
+    };
     ServerCheck {
         off: false,
-        base: None,
+        base,
+        base_name,
         port: m.check_port,
         addr: m.check_addr,
         tls: m.check_ssl,
@@ -64,17 +80,19 @@ fn of_server(s: &Server, back: &Proxy) -> ServerCheck {
         downinter: m.downinter.map(Duration::from_millis),
         rise: Some(p.rise.unwrap_or(RISE)),
         fall: Some(p.fall.unwrap_or(FALL)),
+        ..ServerCheck::default()
     }
 }
 
-/// The value that all checked servers have; it is taken from them, for the route has it then.
+/// The value that all checked servers of the route have; it is taken from them, for the route has
+/// it then. Servers with a named check are not counted: they keep their own values.
 fn common<T: PartialEq + Clone>(each: &mut [ServerCheck], field: impl Fn(&mut ServerCheck) -> &mut Option<T>) -> Option<T> {
-    let mut checked = each.iter_mut().filter(|c| !c.off).map(&field);
+    let mut checked = each.iter_mut().filter(|c| !c.off && c.base.is_none()).map(&field);
     let value = checked.next()?.clone()?;
     if !checked.all(|v| v.as_ref() == Some(&value)) {
         return None;
     }
-    each.iter_mut().for_each(|c| *field(c) = None);
+    each.iter_mut().filter(|c| !c.off && c.base.is_none()).for_each(|c| *field(c) = None);
     Some(value)
 }
 
@@ -91,6 +109,12 @@ pub(super) fn warn_unchecked(servers: &[&Server], cx: &mut Ctx<'_>) {
             ("fastinter", m.fastinter.is_some()),
             ("downinter", m.downinter.is_some()),
             ("init-state", m.init_state.is_some()),
+            ("healthcheck", s.params.named_check.is_some()),
+            ("observe", m.observe.is_some()),
+            ("error-limit", m.error_limit.is_some()),
+            ("on-error", m.on_error.is_some()),
+            ("agent-check", m.agent_check),
+            ("check-proto", m.check_h2.is_some()),
         ];
         let named: Vec<&str> = named.iter().filter(|(_, given)| *given).map(|(name, _)| *name).collect();
         if !named.is_empty() {

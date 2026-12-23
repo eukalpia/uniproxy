@@ -1,6 +1,8 @@
 //! Health-check timing, init-state, HTTP expect rules, tcp-check sequences and the protocol
 //! kinds (redis, smtp), against real local TCP fakes.
 
+use uniproxy_acl::cond::AclSet;
+use uniproxy_core::health::Fmt;
 use crate::support::check_all;
 
 use std::net::SocketAddr;
@@ -10,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use proptest::prelude::*;
 use uniproxy_buf::Buf;
-use uniproxy_config::model::{AgentCheck, HttpRule, HttpTest, InitState, ObserveMode, OnError};
+use uniproxy_config::model::{AgentCheck, ExpectOpts, HttpRule, HttpTest, InitState, ObserveMode, OnError, Pattern, PatternHow};
 use uniproxy_core::health::{CheckParams, HttpProbe, Probe, Want, failure_line, http_expect_ok, next_interval, step_state, success_line};
 use uniproxy_core::lb::{AdminState, Algo, Pool};
 use uniproxy_rt::{self as rt, TcpListener};
@@ -89,7 +91,7 @@ fn http_with(rules: Vec<HttpRule>, disable_on_404: bool) -> Probe {
 }
 
 fn rule(negate: bool, test: HttpTest) -> HttpRule {
-    HttpRule { negate, test, comment: None }
+    HttpRule { negate, test, comment: None, opts: ExpectOpts::default() }
 }
 
 // ---------------------------------------------------------------- timing
@@ -248,12 +250,34 @@ fn http_expect_status_list_and_rstatus() {
 #[test]
 fn http_expect_header_with_and_without_value() {
     let headers = vec![("x-up".to_string(), "yes".to_string())];
-    let p = HttpProbe::new("/", &[rule(false, HttpTest::Header { name: "x-up".into(), value: Some("yes".into()) })], false);
+    let p = HttpProbe::new("/", &[rule(false, HttpTest::Header { name: Pattern::is("x-up"), value: Some(Pattern::is("yes")), whole: false })], false);
     assert!(http_expect_ok(&p, 200, &headers, b""));
-    let p = HttpProbe::new("/", &[rule(false, HttpTest::Header { name: "x-up".into(), value: Some("no".into()) })], false);
+    let p = HttpProbe::new("/", &[rule(false, HttpTest::Header { name: Pattern::is("x-up"), value: Some(Pattern::is("no")), whole: false })], false);
     assert!(!http_expect_ok(&p, 200, &headers, b""));
-    let p = HttpProbe::new("/", &[rule(false, HttpTest::Header { name: "x-missing".into(), value: None })], false);
+    let p = HttpProbe::new("/", &[rule(false, HttpTest::Header { name: Pattern::is("x-missing"), value: None, whole: false })], false);
     assert!(!http_expect_ok(&p, 200, &headers, b""));
+}
+
+#[test]
+fn a_header_is_compared_in_the_way_asked_and_by_the_values_of_its_list() {
+    let headers = vec![("x-state".to_string(), "Up, 3 of 4".to_string())];
+    let holds = |name: Pattern, value: Option<Pattern>, whole| {
+        http_expect_ok(&HttpProbe::new("/", &[rule(false, HttpTest::Header { name, value, whole })], false), 200, &headers, b"")
+    };
+    let like = |how, text: &str| Pattern { how, text: text.into() };
+    // The name in any case, the value in its own.
+    assert!(holds(Pattern::is("X-State"), Some(Pattern::is("Up")), false));
+    assert!(!holds(Pattern::is("X-State"), Some(Pattern::is("up")), false));
+    for name in [like(PatternHow::Begins, "X-"), like(PatternHow::Ends, "State"), like(PatternHow::Contains, "-S"), like(PatternHow::Regex, "^X-S")] {
+        assert!(holds(name.clone(), None, false), "{name:?}");
+    }
+    assert!(!holds(like(PatternHow::Begins, "state"), None, false));
+    for value in [like(PatternHow::Begins, "3"), like(PatternHow::Ends, "Up"), like(PatternHow::Contains, " of "), like(PatternHow::Regex, "^[0-9] of")] {
+        assert!(holds(Pattern::is("x-state"), Some(value.clone()), false), "{value:?}");
+        let whole = matches!(value.how, PatternHow::Contains);
+        assert_eq!(holds(Pattern::is("x-state"), Some(value.clone()), true), whole, "{value:?} of the whole line");
+    }
+    assert!(holds(Pattern::is("x-state"), Some(Pattern::is("Up, 3 of 4")), true));
 }
 
 #[test]
@@ -295,8 +319,8 @@ fn http_check_sends_its_method_host_and_headers() {
         });
         let mut http = HttpProbe::new("/probe", &[], false);
         http.method = "HEAD".into();
-        http.host = Some("svc.test".into());
-        http.headers = vec![("x-probe".into(), "yes".into())];
+        http.host = Some(Fmt::compile("%[str(svc)].test", &AclSet::new()).unwrap());
+        http.headers = vec![("x-probe".into(), Fmt::compile("yes", &AclSet::new()).unwrap())];
         let pool = Pool::new(vec![(fake, 1, false)], Algo::RoundRobin);
         rt::spawn(check_all(&pool, base(20, Probe::Http(Arc::new(http)))));
         rt::sleep(Duration::from_millis(300)).await;
@@ -348,7 +372,7 @@ fn redis_check_passes_on_pong_and_fails_on_error() {
         });
         let redis_probe = Probe::Sequence(Arc::from(vec![
             uniproxy_core::health::Step::Send(b"*1\r\n$4\r\nPING\r\n".to_vec()),
-            uniproxy_core::health::Step::Expect(Want::Bytes(b"+PONG\r\n".to_vec()), None),
+            uniproxy_core::health::Step::Expect(Want::Bytes(b"+PONG\r\n".to_vec()), None, ExpectOpts::default()),
         ]));
         let pool = Pool::new(vec![(redis, 1, false), (err, 1, false)], Algo::RoundRobin);
         rt::spawn(check_all(&pool, base(20, redis_probe)));
@@ -370,9 +394,9 @@ fn smtp_check_needs_the_banner_and_a_two_xx_reply_to_helo() {
             let _ = s.send_all(Buf::from_vec(b"554 go away\r\n".to_vec())).await;
         });
         let mut p = base(20, Probe::Sequence(Arc::from(vec![
-            uniproxy_core::health::Step::Expect(Want::Regex(regex::bytes::Regex::new("^[0-9]{3}[ \r]").ok()), None),
+            uniproxy_core::health::Step::Expect(Want::Regex(regex::bytes::Regex::new("^[0-9]{3}[ \r]").ok()), None, ExpectOpts::default()),
             uniproxy_core::health::Step::Send(b"HELO localhost\r\n".to_vec()),
-            uniproxy_core::health::Step::Expect(Want::Regex(regex::bytes::Regex::new("^2[0-9]{2}[ \r]").ok()), None),
+            uniproxy_core::health::Step::Expect(Want::Regex(regex::bytes::Regex::new("^2[0-9]{2}[ \r]").ok()), None, ExpectOpts::default()),
         ])));
         p.timeout = Duration::from_millis(500);
         let pool = Pool::new(vec![(good, 1, false), (bad_banner, 1, false)], Algo::RoundRobin);
@@ -398,7 +422,7 @@ fn tcp_sequence_expect_is_bounded_by_the_read_limit() {
             }
             rt::sleep(Duration::from_secs(5)).await;
         });
-        let steps = Arc::from(vec![uniproxy_core::health::Step::Expect(Want::Bytes(b"+PONG".to_vec()), None)]);
+        let steps = Arc::from(vec![uniproxy_core::health::Step::Expect(Want::Bytes(b"+PONG".to_vec()), None, ExpectOpts::default())]);
         let mut p = base(20, Probe::Sequence(steps));
         p.timeout = Duration::from_secs(2);
         let pool = Pool::new(vec![(flood, 1, false)], Algo::RoundRobin);
@@ -422,7 +446,7 @@ fn agent_reply_sets_weight_maxconn_and_drain() {
         // The agent listens on its own port; the check connects to the server IP on that port.
         let agent_port = agent.port();
         let mut p = base(10_000, Probe::Connect);
-        p.agent = Some(AgentCheck { port: agent_port, inter: Duration::from_millis(50), send: None });
+        p.agent = Some(AgentCheck { addr: None, port: agent_port, inter: Duration::from_millis(50), send: None });
         let pool = Pool::new(vec![(live, 200, false)], Algo::RoundRobin);
         rt::spawn(check_all(&pool, p));
         let s = pool.clone();
@@ -450,8 +474,8 @@ fn on_error_mark_down_takes_a_server_down_without_waiting_for_every() {
         rt::spawn(check_all(&pool, p));
         rt::sleep(Duration::from_millis(50)).await;
         let srv = &pool.servers()[0];
-        srv.passive().report_response(500);
-        srv.passive().report_response(503);
+        srv.passive().report_response(Some(500));
+        srv.passive().report_response(Some(503));
         let s = pool.clone();
         wait_for(Duration::from_millis(500), move || !s.servers()[0].is_up()).await.expect("mark-down not applied");
     });
@@ -482,6 +506,52 @@ fn on_error_fail_check_counts_as_one_failed_check() {
     });
 }
 
+/// A server for the check `p`, its state after `errors` failed connections of clients, 60 ms
+/// apart, and how many checks it has had by then.
+fn watched(on_error: OnError, fastinter: Option<u64>, fail_after: usize, errors: usize) -> (bool, usize) {
+    let mut end = None;
+    rt::block_on(async {
+        let mut p = base(10_000, http_with(Vec::new(), false));
+        (p.observe, p.error_limit, p.on_error) = (Some(ObserveMode::Layer4), 1, on_error);
+        p.fastinter = fastinter.map(Duration::from_millis);
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        let live = serve(move |s| {
+            let nth = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            async move {
+                let _ = s.recv(rt::buf_pool().get()).await;
+                let status = if nth < fail_after { "200 OK" } else { "500 Oops" };
+                let _ = s.send_all(Buf::from_vec(format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\n\r\n").into_bytes())).await;
+            }
+        });
+        let pool = Pool::new(vec![(live, 1, false)], Algo::RoundRobin);
+        rt::spawn(check_all(&pool, p));
+        rt::sleep(Duration::from_millis(100)).await;
+        for _ in 0..errors {
+            pool.servers()[0].passive().report_connect(false);
+            rt::sleep(Duration::from_millis(60)).await;
+        }
+        rt::sleep(Duration::from_millis(100)).await;
+        end = Some((pool.servers()[0].is_up(), asked.load(std::sync::atomic::Ordering::Relaxed)));
+    });
+    end.unwrap()
+}
+
+/// The next check comes sooner, and errors that go on do not put it off.
+#[test]
+fn on_error_fastinter_brings_the_next_check_nearer() {
+    assert_eq!(watched(OnError::FastInter, None, usize::MAX, 1), (true, 1), "there is no fastinter to use");
+    assert_eq!(watched(OnError::FastInter, Some(80), usize::MAX, 1), (true, 2));
+    let (up, checks) = watched(OnError::FastInter, Some(150), usize::MAX, 8);
+    assert!(up && checks >= 3, "{checks} checks in 580 ms");
+}
+
+#[test]
+fn on_error_sudden_death_makes_the_next_failed_check_the_last() {
+    assert_eq!(watched(OnError::SuddenDeath, Some(80), 1, 1), (false, 2));
+    assert_eq!(watched(OnError::SuddenDeath, Some(80), usize::MAX, 1), (true, 2), "a check that passes saves it");
+}
+
 // ---------------------------------------------------------------- properties
 
 proptest! {
@@ -500,7 +570,7 @@ proptest! {
             rule(false, HttpTest::RString(pat.clone())),
             rule(true, HttpTest::RStatus(pat.clone())),
             rule(false, HttpTest::String(pat.as_bytes().to_vec())),
-            rule(false, HttpTest::Header { name: hname.clone(), value: Some(hval.clone()) }),
+            rule(false, HttpTest::Header { name: Pattern::is(hname.clone()), value: Some(Pattern::is(hval.clone())), whole: true }),
             rule(false, HttpTest::Status(vec![(100, 999)])),
         ];
         let p = HttpProbe::new("/", &rules, true);

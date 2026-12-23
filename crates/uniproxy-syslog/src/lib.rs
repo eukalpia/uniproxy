@@ -25,6 +25,7 @@
 //!     timestamp: Timestamp::new(1_704_164_645, 123_456),
 //!     tag: None,
 //!     message: b"ready",
+//!     sd: b"",
 //! };
 //! assert_eq!(targets.send(&rec), 1);
 //! ```

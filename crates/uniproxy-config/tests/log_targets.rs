@@ -131,3 +131,39 @@ fn unknown_log_key_suggests_targets() {
         vec!["config.yaml:2:3: неизвестный ключ \"target\" — может быть, \"targets\"?".to_string()]
     );
 }
+
+#[test]
+fn send_hostname_defaults_to_run_node_or_system_and_takes_off_or_a_name() {
+    assert_eq!(load(&format!("log:\n  access: off\n{SITE}")).log.send_hostname, SendHostname::Default);
+    assert_eq!(load(&format!("log:\n  send_hostname: off\n{SITE}")).log.send_hostname, SendHostname::Off);
+    assert_eq!(
+        load(&format!("log:\n  send_hostname: edge-7.lan\n{SITE}")).log.send_hostname,
+        SendHostname::Name("edge-7.lan".into())
+    );
+}
+
+#[test]
+fn send_hostname_with_a_space_or_control_byte_is_an_error() {
+    let e = errs(&format!("log:\n  send_hostname: \"a b\"\n{SITE}"));
+    assert!(e.iter().any(|m| m.contains("недопустимое имя узла")), "{e:?}");
+}
+
+#[test]
+fn format_sd_is_kept_and_must_start_with_a_bracket() {
+    let line = "log:\n  format_sd: \"[ex@1 bytes=\\\"%B\\\"]\"\n";
+    let c = load(&format!("{line}  targets: [\"udp@127.0.0.1:514 format rfc5424 local0\"]\n{SITE}"));
+    assert_eq!(c.log.format_sd.as_deref(), Some("[ex@1 bytes=\"%B\"]"));
+    let e = errs(&format!("log:\n  format_sd: \"ex@1 k=%B\"\n{SITE}"));
+    assert!(e.iter().any(|m| m.contains("format_sd должен начинаться с [")), "{e:?}");
+    // It would do nothing.
+    for targets in ["", "  targets: [\"udp@127.0.0.1:514 local0\"]\n"] {
+        let e = errs(&format!("{line}{targets}{SITE}"));
+        assert!(e.iter().any(|m| m.contains("2:14: format_sd ни на что не влияет")), "{e:?}");
+    }
+}
+
+#[test]
+fn format_sd_with_a_control_byte_is_an_error() {
+    let e = errs(&format!("log:\n  format_sd: \"[ex@1 k=%B\\n]\"\n{SITE}"));
+    assert!(e.iter().any(|m| m.contains("управляющих")), "{e:?}");
+}

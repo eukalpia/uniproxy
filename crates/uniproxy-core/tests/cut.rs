@@ -35,9 +35,10 @@ fn cfg() -> TcpProxyConfig {
     TcpProxyConfig {
         connect_timeout: Duration::from_secs(2),
         queue_timeout: Duration::from_millis(50),
-        idle_timeout: Duration::from_secs(30),
+        patience: Duration::from_secs(30).into(),
         retries: 2,
         accept_proxy: false,
+        tls: None,
         gate: Gate::new("t", 100, Global::new(100)),
         proxy_header_timeout: Duration::from_millis(50),
         rules: None,

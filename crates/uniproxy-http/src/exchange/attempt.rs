@@ -44,14 +44,15 @@ pub(super) async fn run<O: Outlet>(
     request: &Request,
     plan: &mut Plan,
     route: &ProxyRoute,
-    from: From,
+    from: From<'_>,
     pages: Pages<'_>,
     ex: &mut Exchange,
 ) -> Result<bool, Fail> {
-    let (conn, GotHead { buf, len }) = ask(out, request, plan, route, from, pages.w, ex).await?;
-    let answered = Answered { conn: &conn, buf, head_len: len, asked: Asked::Whole, idle: plan.times.idle.into() };
+    let (conn, GotHead { buf, len }) = ask(out, request, plan, route, from, pages, ex).await?;
+    let answered = Answered { conn: &conn, client: from.peer, buf, head_len: len, asked: Asked::Whole, idle: plan.times.towards_client() };
     let passed = respond(out, plan, route, answered, pages, ex).await;
     ex.moved(&conn.server);
+    conn.observe(&passed);
     let passed = passed?;
     if passed.server_clean {
         conn.keep(route, pages.w);
@@ -64,11 +65,12 @@ async fn ask<O: Outlet>(
     request: &Request,
     plan: &Plan,
     route: &ProxyRoute,
-    from: From,
-    w: &Worker,
+    from: From<'_>,
+    pages: Pages<'_>,
     ex: &mut Exchange,
 ) -> Result<(Acquired, GotHead), Fail> {
-    let choice = Choice::of(plan, route, from, w);
+    let w = pages.w;
+    let choice = Choice::of(plan, route, from, pages);
     let (retry_on, answers) = (&route.retry_on, plan.times.retry_answers);
     let mut tries = Tries::new(plan.times.retries, route.redispatch);
     // What must not be repeated takes a kept connection only when it is certainly open, and
@@ -110,10 +112,12 @@ async fn ask<O: Outlet>(
             Miss::Refused => (retry_on.conn_failure, Fail::Answer(503, "SC")),
             Miss::Empty => (answers && retry_on.empty_response, Fail::Answer(502, "SH")),
             Miss::Timeout => (answers && retry_on.response_timeout, Fail::Answer(504, "sH")),
-            Miss::Final(f) => return Err(f),
+            Miss::Final(f) => (false, f),
         };
+        let failed = Err(failure);
+        conn.observe(&failed);
         if !(retry && tries.left()) {
-            return Err(failure);
+            return failed;
         }
         tries.failed(conn.lease.index(), choice.is_pinned(&conn.lease));
     }

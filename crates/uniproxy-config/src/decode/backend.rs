@@ -9,12 +9,13 @@ use crate::value::{self, ValueError};
 
 use super::cookie::server_cookie;
 use super::health::Named;
+use super::proxy_v2::decode_introduction;
 use super::server_check::decode_server_check;
 use super::track::track_of;
 use super::tls::{check_versions, decode_curves, decode_suites};
 use super::util::{bool_value, fields, get, null_error, parse_count, path_text, plain_typed, report, required, text, typed};
 
-const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas", "send_proxy", "disabled", "track", "maxqueue", "check", "on_marked_down", "on_marked_up", "max_reuse"];
+const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas", "send_proxy", "proxy_v2", "disabled", "track", "maxqueue", "check", "on_marked_down", "on_marked_up", "max_reuse"];
 
 /// Places for the servers of an SRV name, unless `replicas` says otherwise.
 const SRV_SERVERS: u16 = 10;
@@ -250,15 +251,13 @@ fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, named: 
             };
             let shutdown_when_down = only_action(d, entries, "on_marked_down", "shutdown-sessions");
             let shutdown_backups_when_up = only_action(d, entries, "on_marked_up", "shutdown-backup-sessions");
-            let send_proxy = match get(entries, "send_proxy") {
-                Some(e) => typed(d, &e.value, value::parse_proxy_protocol),
-                None => Some(send_proxy),
-            };
+            let introduction = decode_introduction(d, entries, send_proxy);
             let count = match get(entries, "replicas") {
                 Some(e) => plain_typed(d, &e.value, "ожидалось целое число", parse_replicas).map(Some),
                 None => Some(None),
             };
             let (addr, srv) = addr?;
+            let (send_proxy, proxy_v2) = introduction?;
             if max_reuse?.is_some() && http2? {
                 d.err(
                     node.pos,
@@ -288,7 +287,8 @@ fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, named: 
                     name: name_of?,
                     minconn: minconn?,
                     replicas,
-                    send_proxy: send_proxy?,
+                    send_proxy,
+                    proxy_v2,
                     disabled: disabled?,
                     track: track?,
                     check: check?,

@@ -226,7 +226,9 @@ fn httpslog_format_is_selected_by_name() {
         },
         1,
     );
-    assert!(text.contains("\"GET /slog HTTP/1.1\"") && text.contains(" 200 "), "{text}");
+    assert!(text.contains(" 200 "), "{text}");
+    // Without TLS its errors are unknown and nothing is resumed; the connection had no error.
+    assert!(text.ends_with("\"GET /slog HTTP/1.1\" 0/-/-/-/0 -/-/-"), "{text}");
 }
 
 /// The lines about `GET /<path>` for each of `paths`, by a site with these rules and options.

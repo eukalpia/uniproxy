@@ -59,6 +59,7 @@ impl Out {
     fn frontend(&mut self, f: &FrontendStats, gate: &Gate) {
         let mut r = self.row(ProxyKind::Frontend, &f.name, "FRONTEND", 0);
         r.set("scur", f.connections_current.to_string());
+        r.set("smax", f.connections_max.to_string());
         r.set("stot", f.connections_total.to_string());
         r.set("slim", gate.max_connections().to_string());
         r.set("bin", f.bytes_in.to_string());
@@ -100,13 +101,17 @@ impl Out {
         r.set("bck", b.servers_backup.to_string());
         if let Some(l) = live {
             r.set("qcur", l.pool.queued().to_string());
+            r.set("qmax", l.pool.queued_most().to_string());
         }
         self.rows.push(r);
     }
 
     fn traffic(&self, r: &mut StatRow, t: &Traffic) {
         r.set("scur", t.sessions_current.to_string());
+        r.set("smax", t.sessions_max.to_string());
         r.set("stot", t.sessions_total.to_string());
+        // Every session went through the balancer once, so lbtot is the session count here.
+        r.set("lbtot", t.sessions_total.to_string());
         r.set("bin", t.bytes_in.to_string());
         r.set("bout", t.bytes_out.to_string());
         r.set("econ", t.connect_errors.to_string());

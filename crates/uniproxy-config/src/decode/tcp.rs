@@ -11,6 +11,7 @@ use super::server_check::check_server_checks;
 use super::listen_opts::{Role, decode_listener, decode_server};
 use super::rules::{decode_acls, decode_rule_list};
 use super::timeouts::{decode_tcp_timeouts, default_tcp_timeouts};
+use super::tls::decode_tcp_tls;
 use super::util::{LIST_MSG, bool_value, fields, get, null_error, plain_typed, report, required, text, typed};
 
 const TCP_KEYS: &[&str] = &[
@@ -19,12 +20,14 @@ const TCP_KEYS: &[&str] = &[
     "balance",
     "health",
     "timeouts",
+    "tls",
     "backend_tls",
     "acls",
     "tcp_request",
     "accept_proxy",
     "send_proxy",
     "max_connections",
+    "max_connections_per_second",
     "retries",
     "server_keepalive",
     "server_nolinger",
@@ -35,7 +38,7 @@ const TCP_KEYS: &[&str] = &[
     "dontlog_null",
 ];
 
-pub(super) fn decode_tcp_list(d: &mut Diags, node: &Node, named: &[Named]) -> Vec<(TcpListener, Pos)> {
+pub(super) fn decode_tcp_list(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPolicy) -> Vec<(TcpListener, Pos)> {
     let items = match &node.kind {
         Kind::Seq(items) => items,
         Kind::Invalid => return Vec::new(),
@@ -54,11 +57,11 @@ pub(super) fn decode_tcp_list(d: &mut Diags, node: &Node, named: &[Named]) -> Ve
     }
     items
         .iter()
-        .filter_map(|item| decode_tcp_listener(d, item, named))
+        .filter_map(|item| decode_tcp_listener(d, item, named, tls))
         .collect()
 }
 
-fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named]) -> Option<(TcpListener, Pos)> {
+fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPolicy) -> Option<(TcpListener, Pos)> {
     let entries = fields(d, node, TCP_KEYS)?;
     let listen_node = required(d, entries, node.pos, "listen");
     let to_node = required(d, entries, node.pos, "to");
@@ -90,6 +93,10 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named]) -> Option<(T
         Some(e) => decode_tcp_timeouts(d, &e.value),
         None => Some(default_tcp_timeouts()),
     };
+    let tls = match get(entries, "tls") {
+        Some(e) => decode_tcp_tls(d, &e.value, tls).map(Some),
+        None => Some(None),
+    };
     let backend_tls = match get(entries, "backend_tls") {
         Some(e) => decode_backend_tls(d, &e.value),
         None => Some(BackendTls::default()),
@@ -115,6 +122,10 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named]) -> Option<(T
         ),
         None => Some(100_000),
     };
+    let per_second = match get(entries, "max_connections_per_second") {
+        Some(e) => typed(d, &e.value, value::parse_per_second).map(Some),
+        None => Some(None),
+    };
     let retries = match get(entries, "retries") {
         Some(e) => plain_typed(d, &e.value, "ожидалось целое число", value::parse_retries),
         None => Some(3),
@@ -127,6 +138,10 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named]) -> Option<(T
     let (addr, listen_opts, listen_pos) = listen?;
     let (backends, health) = (backends?, health?);
     if !check_server_checks(d, &backends, &health, node.pos) {
+        return None;
+    }
+    if backends.iter().any(|b| b.check.as_ref().is_some_and(|c| c.observe == Some(Some(ObserveMode::Layer7)))) {
+        d.err(node.pos, "observe: layer7 смотрит на ответы HTTP, а у TCP-listener их нет: здесь только layer4", None);
         return None;
     }
     Some((
@@ -142,11 +157,13 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named]) -> Option<(T
             balance: balance?,
             health,
             timeouts: timeouts?,
+            tls: tls?,
             backend_tls: backend_tls?,
             acls: acls?,
             tcp_request: tcp_request?,
             accept_proxy: accept_proxy?,
             max_connections: max_connections?,
+            max_connections_per_second: per_second?,
             retries: retries?,
         },
         listen_pos,

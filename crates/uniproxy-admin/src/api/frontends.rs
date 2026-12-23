@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use uniproxy_api::{FrontendControl, RateLimit};
-use uniproxy_core::gate::{Gate, Global};
+use uniproxy_core::gate::{Fast, Gate, Global};
 
 /// Control of one frontend: the gate that its accept loops read.
 pub(super) struct FrontendCtl(pub Arc<Gate>);
@@ -30,15 +30,15 @@ pub(super) fn set_global_maxconn(global: &Global, value: u32) -> Result<(), Stri
     global.set_max_connections(value).map_err(|_| "Value out of range.\n".into())
 }
 
-/// `set rate-limit <setting> global <value>`. Only the connection rate is kept by this runtime.
+/// `set rate-limit <setting> global <value>`: zero lifts the limit. The compression rate is given
+/// in kilobytes.
 pub(super) fn set_rate_limit(global: &Global, setting: RateLimit, value: u32) -> Result<(), String> {
-    match setting {
-        RateLimit::ConnectionsGlobal => {
-            global.set_max_per_second(value);
-            Ok(())
-        }
-        RateLimit::HttpCompressionGlobal => Err("'set rate-limit http-compression global' is not implemented.\n".into()),
-        RateLimit::SessionsGlobal => Err("'set rate-limit sessions global' is not implemented.\n".into()),
-        RateLimit::SslSessionsGlobal => Err("'set rate-limit ssl-sessions global' is not implemented.\n".into()),
-    }
+    let (what, unit) = match setting {
+        RateLimit::ConnectionsGlobal => (Fast::Connections, 1),
+        RateLimit::SessionsGlobal => (Fast::Sessions, 1),
+        RateLimit::SslSessionsGlobal => (Fast::Tls, 1),
+        RateLimit::HttpCompressionGlobal => (Fast::Compressed, 1024),
+    };
+    global.set_max_per_second(what, u64::from(value) * unit);
+    Ok(())
 }

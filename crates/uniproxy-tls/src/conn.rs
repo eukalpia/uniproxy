@@ -3,7 +3,7 @@
 use std::io;
 
 use uniproxy_buf::Buf;
-use uniproxy_rt::TcpStream;
+use uniproxy_rt::{AsyncStream, TcpStream};
 
 use crate::client::TlsClientStream;
 use crate::server::TlsStream;
@@ -48,6 +48,18 @@ impl Conn {
             Conn::Tls(s) => s.shutdown_write().await,
             Conn::TlsClient(s) => s.shutdown_write().await,
         }
+    }
+}
+
+impl AsyncStream for Conn {
+    async fn recv(&self, buf: Buf) -> (io::Result<usize>, Buf) {
+        Conn::recv(self, buf).await
+    }
+    async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf) {
+        Conn::send_all(self, buf).await
+    }
+    async fn shutdown_write(&self) -> io::Result<()> {
+        Conn::shutdown_write(self).await
     }
 }
 

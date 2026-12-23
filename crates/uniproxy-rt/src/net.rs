@@ -16,7 +16,7 @@ use std::task::{Context, Poll};
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_io::sock::{self, ListenOpts, StreamOpts};
-use uniproxy_io::{Accepted, Op, Sock, Token};
+use uniproxy_io::{Accepted, Op, Sock, SockKey, Token};
 
 use crate::exec::{try_with, with};
 
@@ -267,9 +267,26 @@ impl TcpStream {
         sock::shutdown_both(self.sock.get())
     }
 
+    /// Lets somebody else on this thread end the connection, without keeping it open.
+    pub fn ender(&self) -> Ender {
+        Ender(with(|rt| rt.driver.borrow_mut().key_of(self.sock.get())))
+    }
+
     /// Detaches the socket from this thread's driver, e.g. to hand it to another thread.
     pub fn into_sock(self) -> Sock {
         self.sock.take()
+    }
+}
+
+/// See [`TcpStream::ender`]. Of use only on the thread of the connection.
+#[derive(Debug, Clone, Copy)]
+pub struct Ender(SockKey);
+
+impl Ender {
+    /// Ends the connection for both sides: whoever receives from it, now or later, gets an error,
+    /// as if it had broken. False if it is closed already.
+    pub fn end(self) -> bool {
+        try_with(|rt| rt.driver.borrow_mut().end(self.0)).unwrap_or(false)
     }
 }
 

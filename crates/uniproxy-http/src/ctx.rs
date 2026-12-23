@@ -8,6 +8,8 @@ use uniproxy_acl::ctx::{BackConn, Ctx, FrontConn, Timers, TlsSession};
 use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
 use uniproxy_addr::Addr;
+use uniproxy_core::greeting::ClientTls;
+use uniproxy_core::proxy_protocol::Tlvs;
 use uniproxy_h1::{Header, Request, Version};
 
 use crate::exchange::Exchange;
@@ -20,37 +22,43 @@ use crate::timeline::{Arrival, Stages};
 pub(crate) struct ConnInfo<'a> {
     pub peer: Addr,
     pub local: Option<Addr>,
-    /// `Some(sni)` on TLS connections (the SNI itself may be absent).
-    pub tls: Option<&'a Option<String>>,
-    pub alpn: Option<&'a [u8]>,
-    /// Verified client certificate (DER), with mutual TLS.
-    pub client_cert: Option<&'a [u8]>,
-    /// The negotiated TLS session (`ssl_fc_protocol`, ...); `None` on plain connections.
-    pub session: Option<TlsSession>,
-    /// The certificate that the client was shown (DER).
-    pub own_cert: Option<&'a [u8]>,
-    /// A PROXY header came first.
-    pub announced: bool,
+    /// `None` on plain connections.
+    pub tls: Option<&'a ClientTls>,
+    /// The fields of the PROXY header, if one came first.
+    pub announced: Option<&'a Tlvs>,
 }
 
 impl<'a> ConnInfo<'a> {
     pub fn sni(&self) -> Option<&'a [u8]> {
-        self.tls?.as_deref().map(str::as_bytes)
+        self.tls?.sni.as_deref().map(str::as_bytes)
+    }
+
+    pub fn alpn(&self) -> Option<&'a [u8]> {
+        self.tls?.alpn.as_deref()
+    }
+
+    /// The verified client certificate (DER), with mutual TLS.
+    pub fn client_cert(&self) -> Option<&'a [u8]> {
+        self.tls?.cert.as_deref()
+    }
+
+    /// The certificate that the client was shown (DER).
+    pub fn own_cert(&self) -> Option<&'a [u8]> {
+        self.tls?.own_cert()
+    }
+
+    pub fn session(&self) -> Option<TlsSession> {
+        self.tls?.session
     }
 
     pub fn front(&self, h2: bool) -> FrontConn {
         FrontConn {
             http_major: if h2 { 2 } else { 1 },
-            received_proxy: self.announced,
+            received_proxy: self.announced.is_some(),
             // HTTP/2 negotiates its limit with the client, which is not kept.
             streams_limit: (!h2).then_some(1),
         }
     }
-}
-
-/// The TLS session of a completed handshake, as the rules see it.
-pub(crate) fn session_of(n: uniproxy_tls::Negotiated) -> TlsSession {
-    TlsSession { protocol: n.protocol, cipher: n.cipher, key_bits: n.key_bits, resumed: n.resumed, curve: n.curve }
 }
 
 /// The backend connection that answered a response, for `http-response` rules.
@@ -116,7 +124,7 @@ pub(crate) struct ReqCtx<'a> {
 
 impl<'a> ReqCtx<'a> {
     fn known(&self, ex: Option<&'a Exchange>) -> Known<'_> {
-        Known { place: self.place, came: &self.came, txn: self.txn, ex }
+        Known { place: self.place, came: &self.came, txn: self.txn, ex, announced: self.conn.announced }
     }
 }
 
@@ -143,13 +151,13 @@ impl Ctx for ReqCtx<'_> {
         self.conn.sni()
     }
     fn alpn(&self) -> Option<&[u8]> {
-        self.conn.alpn
+        self.conn.alpn()
     }
     fn ssl_client_cert(&self) -> Option<&[u8]> {
-        self.conn.client_cert
+        self.conn.client_cert()
     }
     fn ssl_front_cert(&self) -> Option<&[u8]> {
-        self.conn.own_cert
+        self.conn.own_cert()
     }
     fn front_addrs(&self) -> Option<(SocketAddr, SocketAddr)> {
         Some((self.conn.peer.inet()?, self.conn.local?.inet()?))
@@ -164,7 +172,7 @@ impl Ctx for ReqCtx<'_> {
         Some(self.came.timers(&Stages::default(), uniproxy_rt::now()))
     }
     fn tls_session(&self) -> Option<TlsSession> {
-        self.conn.session
+        self.conn.session()
     }
     fn method(&self) -> Option<&[u8]> {
         Some(method_bytes(&self.req.method))
@@ -328,7 +336,7 @@ mod tests {
         crate::Worker::new(std::sync::Arc::new(svc), 0, None)
     }
 
-    fn with_req<R>(raw: &[u8], tls: Option<&Option<String>>, f: impl FnOnce(&ReqCtx<'_>) -> R) -> R {
+    fn with_req<R>(raw: &[u8], tls: Option<&ClientTls>, f: impl FnOnce(&ReqCtx<'_>) -> R) -> R {
         let mut hs = [Header::default(); 16];
         let Ok(Status::Complete { value: req, .. }) = parse_request(raw, &Limits::default(), &mut hs) else { panic!() };
         let ctx = ReqCtx {
@@ -338,11 +346,7 @@ mod tests {
                 peer: "10.1.2.3:5555".parse().unwrap(),
                 local: Some("192.0.2.10:443".parse().unwrap()),
                 tls,
-                alpn: None,
-                client_cert: None,
-                session: None,
-                own_cert: None,
-                announced: false,
+                announced: None,
             },
             req: &req,
             auth: None,
@@ -359,8 +363,8 @@ mod tests {
 
     #[test]
     fn acls_see_the_parsed_request() {
-        let sni = Some("a.test".to_string());
-        with_req(b"POST /admin/x?y=1 HTTP/1.1\r\nHost: a.test\r\nX-Tag: a, b\r\n\r\n", Some(&sni), |c| {
+        let tls = ClientTls { sni: Some("a.test".to_string()), ..ClientTls::default() };
+        with_req(b"POST /admin/x?y=1 HTTP/1.1\r\nHost: a.test\r\nX-Tag: a, b\r\n\r\n", Some(&tls), |c| {
             assert!(holds(c, "{ src 10.0.0.0/8 }"));
             assert!(holds(c, "{ dst_port 443 }"));
             assert!(holds(c, "{ path_beg /admin }"));

@@ -21,6 +21,10 @@ pub(crate) enum Style {
     Header,
     /// Access logs: `#XX` for control, high and log-special bytes.
     Log,
+    /// Names of the configuration in an access log: only control bytes are escaped, as `#XX`.
+    Name,
+    /// Bytes of a check that is sent as it is: nothing is escaped.
+    Raw,
 }
 
 /// Type override of an item, `%(name:type)`.
@@ -59,9 +63,6 @@ pub(crate) enum Value<'a> {
         pad: usize,
         hex: usize,
     },
-    Bool(Option<bool>),
-    /// A 64-bit value in 16 hex digits (`%[ssl_fc_err,hex]`).
-    Hex64(Option<u64>),
     /// The result of a sample expression; `None` when it has no value.
     Sample(Option<Sample<'a>>),
 }
@@ -91,8 +92,8 @@ impl Sink<'_> {
         self.flags & QUOTE != 0
     }
 
-    fn header(&self) -> bool {
-        self.style == Style::Header
+    fn terse(&self) -> bool {
+        self.style != Style::Log
     }
 
     /// True when text is quoted (`Q`).
@@ -117,9 +118,7 @@ impl Sink<'_> {
         match value {
             Value::Missing
             | Value::Sample(None)
-            | Value::Ip(None)
-            | Value::Bool(None)
-            | Value::Hex64(None) => {
+            | Value::Ip(None) => {
                 self.plain_missing();
             }
             Value::Num {
@@ -128,7 +127,7 @@ impl Sink<'_> {
                 plus,
                 ..
             } => {
-                if self.header() {
+                if self.terse() {
                     return;
                 }
                 if plus {
@@ -155,7 +154,10 @@ impl Sink<'_> {
                 }
             }
             Value::Text { parts, hdr } => self.plain_text(parts, self.style, hdr),
-            Value::Name(parts) => self.plain_text(parts, Style::Header, false),
+            Value::Name(parts) => {
+                let style = if self.style == Style::Log { Style::Name } else { self.style };
+                self.plain_text(parts, style, false);
+            }
             Value::Raw(bytes) => self.out.extend_from_slice(bytes),
             Value::Ip(Some(ip)) => {
                 if self.flags & HEXA != 0 {
@@ -164,17 +166,13 @@ impl Sink<'_> {
                     self.quoted_display(&ip);
                 }
             }
-            Value::Bool(Some(b)) => self.quoted_display(&u8::from(b)),
-            Value::Hex64(Some(v)) => {
-                let _ = write!(self.out, "{v:016X}");
-            }
             Value::Sample(Some(sample)) => self.sample_plain(sample),
         }
     }
 
     /// The value of an unknown text: nothing in rule fields, `""` when quoted, else `-`.
     fn plain_missing(&mut self) {
-        if self.header() {
+        if self.terse() {
             return;
         }
         if self.quote() {
@@ -235,9 +233,7 @@ impl Sink<'_> {
         match value {
             Value::Missing
             | Value::Sample(None)
-            | Value::Ip(None)
-            | Value::Bool(None)
-            | Value::Hex64(None) => {
+            | Value::Ip(None) => {
                 self.out.extend_from_slice(b"null");
             }
             Value::Num {
@@ -282,20 +278,6 @@ impl Sink<'_> {
                 } else {
                     let _ = write!(self.out, "{ip}");
                 }
-                self.out.push(b'"');
-            }
-            Value::Bool(Some(b)) => match self.cast {
-                Cast::Str => self
-                    .out
-                    .extend_from_slice(if b { b"\"1\"" } else { b"\"0\"" }),
-                Cast::SInt => self.out.push(b'0' + u8::from(b)),
-                _ => self
-                    .out
-                    .extend_from_slice(if b { b"true" } else { b"false" }),
-            },
-            Value::Hex64(Some(v)) => {
-                self.out.push(b'"');
-                let _ = write!(self.out, "{v:016X}");
                 self.out.push(b'"');
             }
             Value::Sample(Some(sample)) => self.sample_json(sample),
@@ -346,9 +328,7 @@ impl Sink<'_> {
         match value {
             Value::Missing
             | Value::Sample(None)
-            | Value::Ip(None)
-            | Value::Bool(None)
-            | Value::Hex64(None) => {
+            | Value::Ip(None) => {
                 self.cbor_byte(0xF6);
             }
             Value::Num {
@@ -386,11 +366,6 @@ impl Sink<'_> {
                     ip.to_string().into_bytes()
                 };
                 self.cbor_text(&[s.as_slice()]);
-            }
-            Value::Bool(Some(b)) => self.cbor_byte(if b { 0xF5 } else { 0xF4 }),
-            Value::Hex64(Some(v)) => {
-                let s = format!("{v:016X}");
-                self.cbor_text(&[s.as_bytes()]);
             }
             Value::Sample(Some(sample)) => match sample {
                 Sample::Str(b) | Sample::Bin(b) => {
@@ -563,7 +538,8 @@ pub(crate) fn put_literal(out: &mut Vec<u8>, style: Style, bytes: &[u8]) {
     for &b in bytes {
         let special = match style {
             Style::Header => (b < 0x20 && b != b'\t') || b == 0x7f,
-            Style::Log => b < 0x20 || b == 0x7f,
+            Style::Log | Style::Name => b < 0x20 || b == 0x7f,
+            Style::Raw => false,
         };
         if special {
             put_hex_byte(out, if style == Style::Header { b'%' } else { b'#' }, b);
@@ -585,11 +561,17 @@ fn put_hex_byte(out: &mut Vec<u8>, prefix: u8, b: u8) {
 fn put_escaped(out: &mut Vec<u8>, style: Style, flags: u16, hdr: bool, bytes: &[u8]) {
     let quote = flags & QUOTE != 0;
     let esc = flags & ESC != 0;
+    if style == Style::Raw {
+        out.extend_from_slice(bytes);
+        return;
+    }
     for &b in bytes {
         match style {
-            Style::Header => {
-                if (b < 0x20 && b != b'\t') || b == 0x7f {
-                    put_hex_byte(out, b'%', b);
+            Style::Raw => {}
+            Style::Header | Style::Name => {
+                let tab = style == Style::Header && b == b'\t';
+                if (b < 0x20 && !tab) || b == 0x7f {
+                    put_hex_byte(out, if style == Style::Header { b'%' } else { b'#' }, b);
                 } else if (b == b'"' || b == b'\\') && (quote || esc) {
                     out.push(b'\\');
                     out.push(b);

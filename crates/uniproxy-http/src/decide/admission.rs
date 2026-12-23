@@ -102,9 +102,9 @@ fn rate_limit(d: &Deciding<'_>) -> Result<(), Halt> {
 /// client certificate is never served on a connection without one.
 fn tls_identity(d: &Deciding<'_>) -> Result<(), Halt> {
     let svc = &d.w.svc;
-    let Some(sni) = &d.conn.tls else { return Ok(()) };
-    let other_site = sni.as_ref().is_some_and(|s| svc.router.site(s.as_bytes()) != Some(d.site));
-    let no_certificate = svc.client_auth_required[d.site.index()] && d.conn.cert.is_none();
+    let Some(tls) = &d.conn.tls else { return Ok(()) };
+    let other_site = tls.sni.as_ref().is_some_and(|s| svc.router.site(s.as_bytes()) != Some(d.site));
+    let no_certificate = svc.client_auth_required[d.site.index()] && tls.cert.is_none();
     if other_site || no_certificate { Err(d.error(None, 421)) } else { Ok(()) }
 }
 

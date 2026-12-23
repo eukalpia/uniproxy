@@ -34,10 +34,10 @@ fn assert_error(src: &str, needle: &str) {
 #[test]
 fn listener_defaults_keep_todays_behaviour() {
     let c = load(SITE);
-    assert_eq!(c.tls.min_version, TlsVersion::Tls12);
-    assert_eq!(c.tls.max_version, TlsVersion::Tls13);
-    assert!(c.tls.cipher_suites.is_empty() && c.tls.curves.is_empty());
-    assert!(c.tls.tickets);
+    assert_eq!(c.tls.policy.min_version, TlsVersion::Tls12);
+    assert_eq!(c.tls.policy.max_version, TlsVersion::Tls13);
+    assert!(c.tls.policy.cipher_suites.is_empty() && c.tls.policy.curves.is_empty());
+    assert!(c.tls.policy.tickets);
 }
 
 #[test]
@@ -45,10 +45,10 @@ fn listener_versions_suites_curves_and_tickets_are_decoded() {
     let c = load(&format!(
         "tls:\n  min_version: \"1.3\"\n  max_version: \"1.3\"\n  cipher_suites: [TLS_AES_128_GCM_SHA256, TLS_CHACHA20_POLY1305_SHA256]\n  curves: [X25519, prime256v1]\n  tickets: false\n{SITE}"
     ));
-    assert_eq!((c.tls.min_version, c.tls.max_version), (TlsVersion::Tls13, TlsVersion::Tls13));
-    assert_eq!(c.tls.cipher_suites, ["TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256"]);
-    assert_eq!(c.tls.curves, ["X25519", "prime256v1"]);
-    assert!(!c.tls.tickets);
+    assert_eq!((c.tls.policy.min_version, c.tls.policy.max_version), (TlsVersion::Tls13, TlsVersion::Tls13));
+    assert_eq!(c.tls.policy.cipher_suites, ["TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256"]);
+    assert_eq!(c.tls.policy.curves, ["X25519", "prime256v1"]);
+    assert!(!c.tls.policy.tickets);
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn openssl_and_iana_spellings_of_suites_are_accepted() {
     let c = load(&format!(
         "tls:\n  cipher_suites: [ECDHE-RSA-AES128-GCM-SHA256, TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, TLS_AES_256_GCM_SHA384]\n{SITE}"
     ));
-    assert_eq!(c.tls.cipher_suites.len(), 3);
+    assert_eq!(c.tls.policy.cipher_suites.len(), 3);
 }
 
 #[test]
@@ -182,4 +182,58 @@ fn backend_tls_suite_coverage_is_checked_like_the_listeners() {
         "sites:\n  a.com:\n    to: https://b.internal:443\n    backend_tls: { cipher_suites: [TLS_AES_128_GCM_SHA256] }\n",
         "нет ни одного набора для TLS 1.2",
     );
+}
+
+#[test]
+fn a_default_certificate_is_a_path() {
+    let c = load(&format!("tls:\n  default_cert: /etc/ssl/default.pem\n{SITE}"));
+    assert_eq!(c.tls.default_cert, Some(PathBuf::from("/etc/ssl/default.pem")));
+    assert_eq!(load(SITE).tls.default_cert, None);
+}
+
+/// A TCP listener with the block `tls`, after the lines `top`.
+fn tcp(top: &str, tls: &str) -> String {
+    format!("{top}tcp:\n  - listen: \":993\"\n    to: 10.0.0.1:143\n    tls: {tls}\n")
+}
+
+#[test]
+fn a_tcp_listener_has_its_own_certificates() {
+    let c = load(&tcp("", "{ cert: /etc/mail.pem, certs: [/etc/more/], alpn: [imap], client_auth: { ca: /etc/ca.pem, verify: optional } }"));
+    let tls = c.tcp[0].tls.clone().unwrap();
+    assert_eq!((tls.cert, tls.key), (Some(PathBuf::from("/etc/mail.pem")), None));
+    assert_eq!(tls.certs, [PathBuf::from("/etc/more/")]);
+    assert_eq!(tls.alpn, ["imap"]);
+    assert!(tls.client_auth.is_some_and(|c| !c.required));
+    let without = load("tcp:\n  - listen: \":993\"\n    to: 10.0.0.1:143\n");
+    assert_eq!(without.tcp[0].tls, None);
+}
+
+/// Said once for all listeners, and otherwise only where it differs.
+#[test]
+fn the_versions_and_suites_of_a_tcp_listener_are_those_of_the_top_level() {
+    let top = "tls: { min_version: \"1.3\", curves: [X25519], tickets: false }\n";
+    let same = load(&tcp(top, "{ cert: /a.pem }"));
+    assert_eq!(same.tcp[0].tls.as_ref().unwrap().policy, same.tls.policy);
+    let other = load(&tcp(top, "{ cert: /a.pem, min_version: \"1.2\", tickets: true }"));
+    let policy = &other.tcp[0].tls.as_ref().unwrap().policy;
+    assert_eq!((policy.min_version, policy.tickets), (TlsVersion::Tls12, true));
+    assert_eq!(policy.curves, ["X25519"]);
+}
+
+#[test]
+fn a_tcp_tls_that_cannot_work_is_an_error() {
+    for (tls, needle) in [
+        ("{}", "tls без сертификата"),
+        ("{ certs: [] }", "tls без сертификата"),
+        ("{ key: /a.key }", "tls без сертификата"),
+        ("{ key: /a.key, certs: [/a.pem] }", "tls без сертификата"),
+        ("{ cert: /a.pem, alpn: [\"\"] }", "ALPN"),
+        ("{ cert: /a.pem, min_version: \"1.3\", max_version: \"1.2\" }", "min_version выше max_version"),
+        ("{ cert: /a.pem, client_auth: { verify: optional } }", "ca"),
+        ("{ cert: /a.pem, acme_email: a@b.test }", "acme_email"),
+    ] {
+        assert_error(&tcp("", tls), needle);
+    }
+    // What the top level allows and what the listener allows make no sense together.
+    assert_error(&tcp("tls: { min_version: \"1.3\" }\n", "{ cert: /a.pem, max_version: \"1.2\" }"), "min_version выше max_version");
 }

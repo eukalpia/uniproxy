@@ -17,9 +17,10 @@ fn cfg() -> TcpProxyConfig {
     TcpProxyConfig {
         connect_timeout: Duration::from_secs(2),
         queue_timeout: Duration::from_secs(2),
-        idle_timeout: Duration::from_secs(5),
+        patience: Duration::from_secs(5).into(),
         retries: 3,
         accept_proxy: false,
+        tls: None,
         gate: Gate::new("t", 10_000, Global::new(10_000)),
         proxy_header_timeout: Duration::from_millis(200),
         rules: None,
@@ -109,7 +110,7 @@ fn start_proxy(backends: Vec<SocketAddr>, algo: Algo, cfg: TcpProxyConfig) -> So
 
 /// A proxy to one server that gets a PROXY header.
 fn announcing_proxy(backend: SocketAddr, send_proxy: SendProxy, cfg: TcpProxyConfig) -> SocketAddr {
-    let spec = ServerSpec { send_proxy, ..ServerSpec::new(Addrs::named("app", vec![backend])) };
+    let spec = ServerSpec { send_proxy: send_proxy.into(), ..ServerSpec::new(Addrs::named("app", vec![backend])) };
     front(Pool::with_limits(vec![spec], Algo::RoundRobin), cfg)
 }
 
@@ -234,7 +235,7 @@ fn half_close_delivers_full_response() {
 fn idle_timeout_closes_silent_connection() {
     rt::block_on(async {
         let mut c = cfg();
-        c.idle_timeout = Duration::from_millis(100);
+        c.patience = Duration::from_millis(100).into();
         let p = start_proxy(vec![echo_backend()], Algo::RoundRobin, c);
         let took = client(move || {
             let t = Instant::now();

@@ -3,7 +3,6 @@
 use uniproxy_api::Level;
 
 use crate::Admin;
-use crate::api::Api;
 use crate::request::{Request, What};
 
 /// The dashboard: one page, its script and its style, embedded in the binary.
@@ -14,7 +13,7 @@ const UI_CSS: &str = include_str!("ui/app.css");
 /// framed, and no referrer leaves the page. `Cache-Control: no-store` is on every reply.
 const UI_HEADERS: &str = "content-security-policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nx-content-type-options: nosniff\r\nreferrer-policy: no-referrer\r\n";
 
-const TEXT: &str = "text/plain; charset=utf-8";
+pub(crate) const TEXT: &str = "text/plain; charset=utf-8";
 
 pub(crate) struct Reply {
     status: &'static str,
@@ -25,7 +24,7 @@ pub(crate) struct Reply {
 }
 
 impl Reply {
-    fn ok(content_type: &'static str, body: String) -> Reply {
+    pub(crate) fn ok(content_type: &'static str, body: String) -> Reply {
         Reply { status: "200 OK", content_type, extra: "", body }
     }
 
@@ -54,7 +53,7 @@ pub(crate) fn bad_request(why: &str) -> Reply {
 
 pub(crate) fn reply(admin: &Admin, request: &Request) -> Reply {
     match &request.what {
-        What::Commands(line) => Reply::ok(TEXT, Api::new(admin).run(line, level(admin, request))),
+        What::Commands(_) => Reply::text("500 Internal Server Error", "commands run in answer()\n"),
         What::Get(path) => page(admin, path),
         What::Other => Reply { extra: "allow: GET, POST\r\n", ..Reply::text("405 Method Not Allowed", "GET, or POST /api\n") },
     }
@@ -79,7 +78,7 @@ fn page(admin: &Admin, path: &[u8]) -> Reply {
 }
 
 /// Admin with the right token, else user (read-only).
-fn level(admin: &Admin, request: &Request) -> Level {
+pub(crate) fn level(admin: &Admin, request: &Request) -> Level {
     match (&admin.token, &request.bearer) {
         (Some(token), Some(given)) if constant_time_eq(given, token.as_bytes()) => Level::Admin,
         _ => Level::User,

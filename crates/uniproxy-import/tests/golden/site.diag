@@ -1,12 +1,9 @@
 8	warning	директива "daemon" не переносится: на поведение маршрутов не влияет
 9	warning	директива "pidfile" не переносится: на поведение маршрутов не влияет
 16	warning	option forwardfor не нужна: UniProxy всегда добавляет X-Forwarded-For
-18	warning	timeout client не переносится в HTTP: у UniProxy нет таймаута неактивности клиента
-19	warning	timeout server переносится как полный таймаут запроса: приблизительно
 26	warning	пароль пользователя "bob" открытым текстом (insecure-password): хранить так небезопасно, лучше хеш
 43	warning	сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/example.pem: проверьте, что UniProxy принимает такой файл
+56	warning	сертификат по умолчанию этого фронтенда не используется: UniProxy берёт его у первого (строка 42); его файлы обслуживаются под своими именами
 57	warning	сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/api.pem: проверьте, что UniProxy принимает такой файл
 76	warning	UniProxy кеширует все GET и HEAD сайта, а не выбранные запросы: cache-use / cache-store заменены кешем сайта
-83	warning	timeout server переносится как полный таймаут запроса: приблизительно
 84	warning	compression offload не переносится: UniProxy сжимает ответы сам
-92	warning	timeout client и server в TCP переносятся как один таймаут простоя (меньший): приблизительно

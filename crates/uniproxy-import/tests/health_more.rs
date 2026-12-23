@@ -111,21 +111,14 @@ fn http_check_expect_status_string_and_negation_map() {
                    \x20   http-check expect status 200,201,300-310\n\
                    \x20   http-check expect ! string maintenance\n\
                    \x20   http-check expect rstring ^ok\n\
-                   \x20   http-check expect header x-up value yes\n";
+                   \x20   http-check expect hdr name x-up value yes\n";
     let h = health(&app(backend, CHECKED));
     assert_eq!(h.expect.len(), 4);
     assert_eq!(h.expect[0].test, HttpTest::Status(vec![(200, 200), (201, 201), (300, 310)]));
     assert!(h.expect[1].negate);
     assert_eq!(h.expect[1].test, HttpTest::String(b"maintenance".to_vec()));
     assert_eq!(h.expect[2].test, HttpTest::RString("^ok".into()));
-    assert_eq!(h.expect[3].test, HttpTest::Header { name: "x-up".into(), value: Some("yes".into()) });
-}
-
-#[test]
-fn http_check_expect_min_recv_is_error() {
-    let backend = "    option httpchk\n    http-check expect status 200 min-recv 10\n";
-    let d = fail(&app(backend, CHECKED));
-    assert!(has_error(&d, 9, "min-recv"), "{d:#?}");
+    assert_eq!(h.expect[3].test, HttpTest::Header { name: Pattern::is("x-up"), value: Some(Pattern::is("yes")), whole: false });
 }
 
 #[test]
@@ -136,12 +129,6 @@ fn http_check_send_maps_method_uri_host_and_headers() {
     assert_eq!(h.path.as_deref(), Some("/health"));
     assert_eq!(h.host.as_deref(), Some("api.internal"));
     assert_eq!(h.headers, [("X-Probe".to_string(), "yes".to_string())]);
-}
-
-#[test]
-fn http_check_send_body_is_refused() {
-    let d = fail(&app("    http-check send meth POST body hello\n", CHECKED));
-    assert!(has_error(&d, 8, "body"), "{d:#?}");
 }
 
 #[test]
@@ -195,9 +182,9 @@ fn tcp_check_steps_map_to_health_tcp() {
     let steps = &cfg.tcp[0].health.tcp_steps;
     assert_eq!(steps.len(), 4);
     assert_eq!(steps[0], TcpStep::Send(b"EHLO test\r\n".to_vec()));
-    assert_eq!(steps[1], TcpStep::Expect(TcpExpect::RString("^250".into()), None));
+    assert_eq!(steps[1], TcpStep::Expect(TcpExpect::RString("^250".into()), None, ExpectOpts::default()));
     assert_eq!(steps[2], TcpStep::Send(vec![0x0a, 0x0d]));
-    assert_eq!(steps[3], TcpStep::Expect(TcpExpect::Binary(b"OK".to_vec()), None));
+    assert_eq!(steps[3], TcpStep::Expect(TcpExpect::Binary(b"OK".to_vec()), None, ExpectOpts::default()));
 }
 
 #[test]
@@ -213,21 +200,6 @@ fn tcp_check_steps_without_option_are_dropped_with_warning() {
     let (cfg, diags) = ok(src);
     assert!(cfg.tcp[0].health.tcp_steps.is_empty());
     assert!(diags.iter().any(|d| d.line == 7 && d.message.contains("option tcp-check")), "{diags:#?}");
-}
-
-#[test]
-fn tcp_check_expect_with_extra_conditions_is_error() {
-    let src = "frontend mail\n\
-               \x20   bind :2525\n\
-               \x20   mode tcp\n\
-               \x20   default_backend mx\n\
-               backend mx\n\
-               \x20   mode tcp\n\
-               \x20   option tcp-check\n\
-               \x20   tcp-check expect string 220 min-recv 3\n\
-               \x20   server m1 10.0.0.5:25 check\n";
-    let d = fail(src);
-    assert!(has_error(&d, 8, "min-recv"), "{d:#?}");
 }
 
 /// The usual configuration for PostgreSQL with Patroni.
@@ -293,8 +265,8 @@ fn a_tcp_check_comment_is_for_the_expects_up_to_the_next_send() {
                \x20   server m1 10.0.0.5:25 check\n";
     let (cfg, diags) = ok(src);
     let comments: Vec<_> = cfg.tcp[0].health.tcp_steps.iter().filter_map(|s| match s {
-        TcpStep::Expect(_, comment) => Some(comment.as_deref()),
-        TcpStep::Send(_) => None,
+        TcpStep::Expect(_, comment, _) => Some(comment.as_deref()),
+        TcpStep::Send(_) | TcpStep::SendFmt(_) | TcpStep::SendBinaryFmt(_) | TcpStep::Var(_) => None,
     }).collect();
     assert_eq!(comments, [Some("pong-wait"), Some("last-word"), Some("pong-wait"), None]);
     assert!(!diags.iter().any(|d| d.message.contains("comment не переносится")), "{diags:#?}");

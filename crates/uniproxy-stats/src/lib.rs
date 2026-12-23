@@ -55,6 +55,7 @@
 mod block;
 mod clear;
 mod csv;
+pub mod errors;
 mod hist;
 mod json;
 mod layout;

@@ -462,11 +462,13 @@ fn ssl_fc_session_fetches_fail_on_a_plain_connection() {
         "ssl_fc_cipher",
         "ssl_fc_alg_keysize",
         "ssl_fc_use_keysize",
-        "ssl_fc_is_resumed",
         "ssl_fc_has_crt",
         "ssl_fc_has_early",
     ] {
         assert!(run(name, &c, &[]).is_none(), "{name}");
+    }
+    for name in ["ssl_fc_is_resumed", "ssl_bc_is_resumed"] {
+        assert_eq!(boolean(run(name, &c, &[])), Some(false), "{name}");
     }
     assert_eq!(boolean(run("ssl_fc", &c, &[])), Some(false));
 }

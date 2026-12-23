@@ -7,7 +7,8 @@
 use crate::certs::CertFiles;
 use crate::command::{AdminState, CounterScope, HealthState, MapEntry, MapKind, RateLimit, Weight};
 use crate::level::Level;
-use crate::model::{Activity, Info, MapSummary, Resolver, ServerConns, ServerState, StatRow, TableSummary};
+use crate::sess::{SessQuery, SessionRows};
+use crate::model::{Activity, ErrorReport, Info, MapSummary, Resolver, ServerConns, ServerState, StatRow, TableSummary};
 
 /// A runtime object the executor can ask for `show` data and change.
 pub trait Backend {
@@ -50,8 +51,13 @@ pub trait Backend {
     }
 
     /// `shutdown session <id>`.
-    fn shutdown_session(&mut self, _id: &str) -> Result<(), String> {
+    fn shutdown_session(&mut self, _id: u64) -> Result<(), String> {
         Err(not_implemented("shutdown session"))
+    }
+
+    /// The open connections of `query`, at most `limit`, for `show sess`.
+    fn sessions(&self, _query: &SessQuery, _limit: usize) -> Result<SessionRows, String> {
+        Err(not_implemented("show sess"))
     }
 
     /// The certificate files for `show|new|set|commit|abort|del ssl cert`. `None`: the backend
@@ -74,6 +80,22 @@ pub trait Backend {
     /// backend cannot report them (the command then says it is not implemented).
     fn activity(&self) -> Option<Activity> {
         None
+    }
+
+    /// Whether a `wait` condition holds: `Ok(true)` when it does, `Ok(false)` while it does not,
+    /// `Err` with the reason when it never will. Checked again while the driver waits.
+    fn wait_check(&self, _condition: &crate::command::WaitCondition) -> Result<bool, String> {
+        Err("'wait' conditions are not supported here.".into())
+    }
+
+    /// The last bad request and response of each proxy, for `show errors`.
+    fn errors(&self) -> Vec<ErrorReport> {
+        Vec::new()
+    }
+
+    /// The messages told during the startup, for `show startup-logs`.
+    fn startup_logs(&self) -> String {
+        String::new()
     }
 
     /// The packages the program is built from (name, version), for `show libs`.

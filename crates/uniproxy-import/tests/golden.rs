@@ -9,16 +9,27 @@ fn realistic_production_config_matches_golden_yaml() {
     assert_eq!(yaml, include_str!("golden/site.yaml"));
 }
 
+fn rendered(c: &uniproxy_import::Conversion) -> String {
+    let severity = |s| match s {
+        uniproxy_import::Severity::Warning => "warning",
+        uniproxy_import::Severity::Error => "error",
+    };
+    c.diagnostics.iter().map(|d| format!("{}\t{}\t{}\n", d.line, severity(d.severity), d.message)).collect()
+}
+
 #[test]
 fn realistic_production_config_matches_golden_diagnostics() {
     let c = uniproxy_import::convert(include_str!("golden/site.cfg"), "site.cfg", None);
-    let mut rendered = String::new();
-    for d in &c.diagnostics {
-        let sev = match d.severity {
-            uniproxy_import::Severity::Warning => "warning",
-            uniproxy_import::Severity::Error => "error",
-        };
-        rendered.push_str(&format!("{}\t{}\t{}\n", d.line, sev, d.message));
-    }
-    assert_eq!(rendered, include_str!("golden/site.diag"));
+    assert_eq!(rendered(&c), include_str!("golden/site.diag"));
+}
+
+/// Writes the expected files anew, for a look at what a change does to them:
+/// `cargo test -p uniproxy-import --test all -- --ignored write_the_golden_files`.
+#[test]
+#[ignore]
+fn write_the_golden_files() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    let c = uniproxy_import::convert(include_str!("golden/site.cfg"), "site.cfg", None);
+    std::fs::write(dir.join("site.yaml"), c.yaml.as_ref().unwrap()).unwrap();
+    std::fs::write(dir.join("site.diag"), rendered(&c)).unwrap();
 }

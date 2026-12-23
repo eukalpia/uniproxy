@@ -342,24 +342,6 @@ fn proxy_route(
     let mut backends_out = backend_list(&all, cx)?;
     let health = health_of(back, &all, &mut backends_out, false, cx)?;
     let timeouts = http_timeouts(front, back);
-    if let Some((_, l)) = front.timeouts.get("client") {
-        cx.diags.warn(
-            *l,
-            "timeout client не переносится в HTTP: у UniProxy нет таймаута неактивности клиента",
-        );
-    }
-    if let Some((_, l)) = back.timeouts.get("server") {
-        cx.diags.warn(
-            *l,
-            "timeout server переносится как полный таймаут запроса: приблизительно",
-        );
-    }
-    if let Some((_, l)) = front.maxconn {
-        cx.diags.warn(
-            l,
-            "maxconn для HTTP-фронтенда не переносится: лимита соединений на HTTP-листенер нет",
-        );
-    }
     let balance = back
         .balance
         .as_ref()
@@ -380,7 +362,7 @@ fn proxy_route(
     proxy.health = health;
     proxy.timeouts = timeouts;
     proxy.backend_tls = backend_tls_of(&all, cx)?;
-    proxy.fastcgi = crate::fcgi::use_of(back, &all, &proxy.health, cx.diags)?;
+    proxy.fastcgi = crate::fcgi::use_of(back, &all, cx.diags)?;
     Some(Parts {
         proxy,
         headers,

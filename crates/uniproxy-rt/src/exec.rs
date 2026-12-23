@@ -111,6 +111,8 @@ pub(crate) struct Inner {
     at_once: Cell<u32>,
     pub timers: RefCell<Timers>,
     pub now: Cell<Instant>,
+    /// How long the loop has slept since it began.
+    slept: Cell<Duration>,
     pub pool: BufPool,
     pub small_pool: BufPool,
     tasks: RefCell<Tasks>,
@@ -323,6 +325,11 @@ pub fn now() -> Instant {
     with(|cx| cx.now.get())
 }
 
+/// How long the loop of this thread has slept since it began.
+pub(crate) fn slept() -> Duration {
+    with(|cx| cx.slept.get())
+}
+
 fn run_task(cx: &Inner, id: TaskId) {
     let (mut fut, waker) = {
         let mut tasks = cx.tasks.borrow_mut();
@@ -378,6 +385,7 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
         at_once: Cell::new(AT_ONCE),
         timers: RefCell::new(Timers::default()),
         now: Cell::new(Instant::now()),
+        slept: Cell::default(),
         pool: BufPool::new(BUF_SIZE, BUF_CACHE),
         small_pool: BufPool::new(SMALL_BUF_SIZE, SMALL_BUF_CACHE),
         tasks: RefCell::new(Tasks { slots: Vec::new(), free: Vec::new() }),
@@ -421,16 +429,19 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
         let busy = inner.main_woken.get()
             || !inner.run_queue.borrow().is_empty()
             || remote.has_work.load(Ordering::Acquire);
-        let timeout = if busy {
-            Some(Duration::ZERO)
-        } else {
-            inner.timers.borrow_mut().next_deadline().map(|d| d.saturating_duration_since(Instant::now()))
+        let sleeps = (!busy).then(Instant::now);
+        let timeout = match sleeps {
+            None => Some(Duration::ZERO),
+            Some(from) => inner.timers.borrow_mut().next_deadline().map(|d| d.saturating_duration_since(from)),
         };
         inner.driver.borrow_mut().poll(timeout, &mut completions).expect("I/O driver poll");
         dispatch(&inner, &mut completions);
 
         let now = Instant::now();
         inner.now.set(now);
+        if let Some(from) = sleeps {
+            inner.slept.set(inner.slept.get() + now.saturating_duration_since(from));
+        }
         let expired = inner.timers.borrow_mut().expire(now);
         for w in expired {
             w.wake();

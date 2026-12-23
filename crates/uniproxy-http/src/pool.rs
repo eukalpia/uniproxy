@@ -65,12 +65,12 @@ impl IdlePool {
     /// PROXY header names a client serves that client only. `checked`: only one the server has
     /// not closed, as far as this side can tell (one system call); needed when the request
     /// cannot be sent again.
-    pub fn take(&self, server: &Server, now: Instant, checked: bool, proxy: Option<Announce>) -> Option<Upstream> {
+    pub fn take(&self, server: &Server, now: Instant, checked: bool, proxy: Option<&Announce>) -> Option<Upstream> {
         let mut map = self.conns.borrow_mut();
         let list = map.get_mut(&Key::of(server, server.addr()))?;
         // Without PROXY headers the last one always fits. With them the clients share a list, and
         // so its limit: a list for each would let their number decide how many stay open.
-        while let Some(i) = list.iter().rposition(|c| c.conn.announced == proxy) {
+        while let Some(i) = list.iter().rposition(|c| c.conn.announced.as_ref() == proxy) {
             let Idle { conn, until } = list.remove(i)?;
             // Dropping closes the connection: too old (the server has probably closed it
             // already), or closed, or holding bytes that belong to no response of ours.
@@ -158,7 +158,7 @@ mod tests {
             let listener = rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
             let addr = listener.local_addr().unwrap();
             let spec = ServerSpec {
-                send_proxy: SendProxy::V1,
+                send_proxy: SendProxy::V1.into(),
                 ..ServerSpec::new(Addrs::named("app:80", vec![addr]))
             };
             let pool = Pool::with_limits(vec![spec], Algo::RoundRobin);
@@ -166,17 +166,16 @@ mod tests {
             let idle = IdlePool::new(8);
             let now = rt::now();
             let keep = Keep { most: None, age: Duration::from_secs(30) };
-            let to = |src: &str| Client { src: src.parse().unwrap(), dst: addr.into() };
+            let to = |src: &str| server.introduction().announce(Some(Client::new(src.parse().unwrap(), addr.into())), None);
             let (a, b) = (to("10.0.0.1:1000"), to("10.0.0.2:1000"));
 
-            let conn = connect_for(server, Some(a), Duration::from_secs(1)).await.unwrap();
-            assert_eq!(conn.announced, Announce::of(SendProxy::V1, Some(a)));
+            let conn = connect_for(server, a.clone(), Duration::from_secs(1)).await.unwrap();
+            assert!(conn.announced.is_some() && conn.announced == a);
             idle.put(server, conn, now, keep);
-            let announced = |c| Announce::of(SendProxy::V1, Some(c));
-            assert!(idle.take(server, now, false, announced(b)).is_none());
+            assert!(idle.take(server, now, false, b.as_ref()).is_none());
             assert!(idle.take(server, now, false, None).is_none());
-            assert!(idle.take(server, now, false, announced(a)).is_some());
-            assert!(idle.take(server, now, false, announced(a)).is_none(), "it was the only one");
+            assert!(idle.take(server, now, false, a.as_ref()).is_some());
+            assert!(idle.take(server, now, false, a.as_ref()).is_none(), "it was the only one");
         });
     }
 
@@ -209,18 +208,18 @@ mod tests {
             let listener = rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
             let addr = listener.local_addr().unwrap();
             let spec = ServerSpec {
-                send_proxy: SendProxy::V2,
+                send_proxy: SendProxy::V2.into(),
                 ..ServerSpec::new(Addrs::named("app:80", vec![addr]))
             };
             let pool = Pool::with_limits(vec![spec], Algo::RoundRobin);
             let server = &pool.servers()[0];
             let (idle, now) = (IdlePool::new(2), rt::now());
-            let client = |port| Client { src: Addr::Ip(([10, 0, 0, 1], port).into()), dst: addr.into() };
+            let client = |port| server.introduction().announce(Some(Client::new(Addr::Ip(([10, 0, 0, 1], port).into()), addr.into())), None);
             for port in 1..=4 {
-                let conn = connect_for(server, Some(client(port)), Duration::from_secs(1)).await.unwrap();
+                let conn = connect_for(server, client(port), Duration::from_secs(1)).await.unwrap();
                 idle.put(server, conn, now, Keep { most: None, age: Duration::from_secs(30) });
             }
-            let kept = |port| idle.take(server, now, false, Announce::of(SendProxy::V2, Some(client(port)))).is_some();
+            let kept = |port| idle.take(server, now, false, client(port).as_ref()).is_some();
             assert_eq!([1, 2, 3, 4].map(kept), [false, false, true, true]);
         });
     }

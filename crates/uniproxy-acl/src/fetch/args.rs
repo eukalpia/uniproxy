@@ -99,6 +99,8 @@ enum Slot {
     Counter,
     /// The index of a general purpose counter or tag.
     Index,
+    /// The type of a field in a PROXY header: a number or its name.
+    HeaderField,
     /// One of the listed strings.
     Choice(&'static [&'static str]),
 }
@@ -147,6 +149,7 @@ fn slots(name: &str) -> &'static [Slot] {
         "req.rdp_cookie" | "rdp_cookie" => &[Name],
         "ssl_c_s_dn" | "ssl_c_i_dn" | "ssl_f_s_dn" | "ssl_f_i_dn" => &[Str, Int, Choice(&["", "rfc2253"])],
         "ssl_c_policies" => &[Str],
+        "fc_pp_tlv" => &[HeaderField],
         _ => &[],
     }
 }
@@ -223,6 +226,9 @@ fn check_slot(fetch: &'static str, index: usize, slot: Slot, arg: &Arg) -> Resul
                 Err(invalid(&format!("must be one of: {}", allowed.join(", "))))
             }
         }
+        (Slot::HeaderField, Arg::Int(0..=255)) => Ok(()),
+        (Slot::HeaderField, Arg::Str(s)) if super::announced::type_of(s).is_some() => Ok(()),
+        (Slot::HeaderField, _) => Err(invalid("must be 0 to 255 or a name such as SSL or AUTHORITY")),
         (Slot::Counter, Arg::Int(0..=2)) | (Slot::Index, Arg::Int(0..=99)) => Ok(()),
         (Slot::Counter, Arg::Int(_)) => Err(invalid("the counter must be 0, 1 or 2")),
         (Slot::Index, Arg::Int(_)) => Err(invalid("the index must be 0 to 99")),
@@ -300,14 +306,14 @@ fn check_values(fetch: &'static str, args: &[Arg]) -> Result<(), ArgError> {
             let name = text(0);
             match name.split_once('.') {
                 Some((scope, rest))
-                    if matches!(scope, "proc" | "sess" | "txn" | "req" | "res")
+                    if matches!(scope, "proc" | "sess" | "txn" | "req" | "res" | "check")
                         && !rest.is_empty() =>
                 {
                     Ok(())
                 }
                 _ => Err(invalid(
                     1,
-                    format!("`{name}` must be scope.name, scope one of proc, sess, txn, req, res"),
+                    format!("`{name}` must be scope.name, scope one of proc, sess, txn, req, res, check"),
                 )),
             }
         }

@@ -34,9 +34,10 @@ fn after(clients: usize, servers: Vec<SocketAddr>, rules: &[&str], accept_proxy:
     let cfg = TcpProxyConfig {
         connect_timeout: Duration::from_secs(2),
         queue_timeout: Duration::from_secs(2),
-        idle_timeout: Duration::from_secs(5),
+        patience: Duration::from_secs(5).into(),
         retries: 3,
         accept_proxy,
+        tls: None,
         gate: Gate::new("t", 100, Global::new(100)),
         proxy_header_timeout: Duration::from_secs(2),
         rules: TcpRules::compile(&[], &rules, Default::default()).unwrap().map(Arc::new),

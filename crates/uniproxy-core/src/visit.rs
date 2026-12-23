@@ -4,9 +4,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use uniproxy_rules::LogLevel;
+use uniproxy_acl::conn_error::ConnError;
+use uniproxy_rules::{LogLevel, Vars};
 
-use crate::proxy_accept::Ends;
+use crate::greeting::{ClientTls, Ends};
+use crate::proxy_protocol::Tlvs;
+use crate::sessions::Session;
 
 /// Is told about every client when it has gone. Must be quick: it runs on the event loop.
 pub type Journal = Rc<dyn Fn(&Visit)>;
@@ -26,7 +29,11 @@ pub struct Visit {
     pub since: Instant,
     /// The client and the address it connected to: as its PROXY header says, if there is one.
     pub ends: Ends,
-    /// How long its PROXY header took.
+    /// The fields of its PROXY header, if there is one.
+    pub announced: Option<Tlvs>,
+    /// What its TLS handshake has told, on a listener with TLS.
+    pub tls: Option<ClientTls>,
+    /// How long its PROXY header and its TLS handshake took.
     pub greeted: Duration,
     /// The last server that was tried, by its place in the pool.
     pub server: Option<usize>,
@@ -41,11 +48,21 @@ pub struct Visit {
     pub up: Cell<u64>,
     pub down: Cell<u64>,
     pub said: Said,
+    /// The variables that the rules have set, of any scope: a client is one session, and one
+    /// transaction.
+    pub vars: Vars,
+    /// Why it got no further than its PROXY header or its TLS handshake.
+    pub lost: Option<ConnError>,
     /// How it ended, in the two letters of HAProxy ("Session state at disconnection").
     pub end: &'static str,
 }
 
 impl Visit {
+    /// It is over: nothing became of it.
+    pub(crate) fn failed(&mut self, error: ConnError) {
+        (self.lost, self.end) = (Some(error), "PR");
+    }
+
     /// Whether it got to a server.
     pub fn was_served(&self) -> bool {
         self.connect.is_some() && !matches!(self.end, "SC" | "sC" | "KC")
@@ -55,14 +72,17 @@ impl Visit {
 /// A visit that is reported when it is dropped: also if the proxy stops before the client goes.
 pub(crate) struct Reported {
     visit: Visit,
+    pub session: Session,
     journal: Option<Journal>,
 }
 
 impl Reported {
-    pub fn new(ends: Ends, journal: Option<Journal>) -> Reported {
+    pub fn new(ends: Ends, vars: Vars, session: Session, journal: Option<Journal>) -> Reported {
         let visit = Visit {
             since: Instant::now(),
             ends,
+            announced: None,
+            tls: None,
             greeted: Duration::ZERO,
             server: None,
             queued: None,
@@ -72,14 +92,11 @@ impl Reported {
             up: Cell::new(0),
             down: Cell::new(0),
             said: Said::default(),
+            vars,
+            lost: None,
             end: "KR",
         };
-        Reported { visit, journal }
-    }
-
-    /// Nobody is told about this one.
-    pub fn forget(&mut self) {
-        self.journal = None;
+        Reported { visit, session, journal }
     }
 }
 

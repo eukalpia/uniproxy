@@ -177,7 +177,7 @@ fn site_with(stick: &str, tables: &str) -> String {
 
 const SESSIONS: &str = "  sessions: { type: string, len: 32, size: 1k, expire: 1m, store: [server_id] }\n";
 const NO_ID: &str = "  plain: { type: ip, size: 1k, expire: 1m, store: [conn_cnt] }\n";
-const BINS: &str = "  bins: { type: binary, len: 4, size: 1k, expire: 1m, store: [server_id] }\n";
+const IPS: &str = "  ips: { type: ip, size: 1k, expire: 1m, store: [server_id] }\n";
 
 #[test]
 fn an_unknown_table_is_an_error() {
@@ -193,8 +193,8 @@ fn a_table_without_server_id_is_an_error() {
 
 #[test]
 fn a_key_that_the_table_type_cannot_take_is_an_error() {
-    let e = build_err(&site_with("on src table bins", BINS));
-    assert!(e.contains("bins") || e.contains("ключ"), "{e}");
+    let e = build_err(&site_with("on ssl_c_sha1 table ips", IPS));
+    assert!(e.contains("ips") || e.contains("ключ"), "{e}");
 }
 
 #[test]

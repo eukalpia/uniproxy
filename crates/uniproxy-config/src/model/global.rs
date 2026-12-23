@@ -79,12 +79,32 @@ pub struct Limits {
     pub max_body: Option<ByteSize>,
     /// Одновременных клиентских HTTP/HTTPS-соединений на процесс. По умолчанию 100 000.
     pub max_connections: u32,
+    /// Из них с TLS (HAProxy `maxsslconn`). `None`: без отдельного предела.
+    pub max_tls_connections: Option<u32>,
+    /// Принятых за секунду (HAProxy `maxconnrate`). 0: без предела.
+    pub max_connections_per_second: u32,
+    /// Пропущенных правилами `tcp_request: connection` за секунду (HAProxy `maxsessrate`).
+    pub max_sessions_per_second: u32,
+    /// Начатых рукопожатий TLS за секунду (HAProxy `maxsslrate`).
+    pub max_tls_per_second: u32,
+    /// Сколько байт ответов сжимать за секунду (HAProxy `maxcomprate`); сверх — ответ уходит
+    /// без сжатия. `None`: без предела.
+    pub max_compression_rate: Option<ByteSize>,
+    /// Насколько может быть занят поток, в процентах, чтобы начать сжимать ответ (HAProxy
+    /// `maxcompcpuusage`). 100: без предела.
+    pub max_compression_cpu: u8,
     /// Одновременно сжимаемых ответов на процесс (у каждого ~300 КиБ состояния). Сверх —
     /// ответ уходит без сжатия. По умолчанию 256.
     pub max_compressions: u32,
     /// За сколько клиент должен прислать заголовки запроса (HAProxy `timeout http-request`).
     /// По умолчанию 10 секунд.
     pub header_timeout: Duration,
+    /// Сколько ждать следующего запроса на открытом соединении (HAProxy `timeout
+    /// http-keep-alive`). По умолчанию 60 секунд.
+    pub keepalive_timeout: Duration,
+    /// За сколько клиент должен закончить рукопожатие TLS (HAProxy `timeout client-hs`).
+    /// `None` — как `header_timeout`.
+    pub handshake_timeout: Option<Duration>,
     /// Полей в заголовках запроса и ответа, HTTP/1.1 и HTTP/2 (HAProxy `tune.http.maxhdr`).
     /// От 1 до 32767, по умолчанию 101.
     pub max_header_fields: u32,
@@ -102,8 +122,16 @@ impl Default for Limits {
             max_header: ByteSize(16 * 1024),
             max_body: None,
             max_connections: 100_000,
+            max_tls_connections: None,
+            max_connections_per_second: 0,
+            max_sessions_per_second: 0,
+            max_tls_per_second: 0,
+            max_compression_rate: None,
+            max_compression_cpu: 100,
             max_compressions: 256,
             header_timeout: Duration::from_secs(10),
+            keepalive_timeout: Duration::from_secs(60),
+            handshake_timeout: None,
             max_header_fields: 101,
             http2: super::Http2::default(),
             http2_upstream: super::Http2Upstream::default(),

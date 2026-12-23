@@ -324,6 +324,7 @@ impl Edits {
             Fact::Timeout(Stage::Server, Of::Request) => TimeoutKind::Server,
             Fact::Timeout(Stage::Tarpit, Of::Request) => TimeoutKind::Tarpit,
             Fact::Timeout(Stage::Tunnel, Of::Request) => TimeoutKind::Tunnel,
+            Fact::Timeout(Stage::Client, Of::Request) => TimeoutKind::Client,
             _ => return None,
         };
         self.timeout(kind).map(|t| Sample::Int(i64::try_from(t.as_millis()).unwrap_or(i64::MAX)))

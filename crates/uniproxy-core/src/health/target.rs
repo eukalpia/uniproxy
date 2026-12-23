@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use uniproxy_addr::Addr;
 
 use super::CheckParams;
-use crate::announce::Announce;
+use crate::announce::{Announce, Introduction};
 use crate::lb::Server;
 use crate::tcp::SendProxy;
 use crate::upstream::ServerTls;
@@ -50,7 +50,8 @@ pub(super) fn plan(server: &Server, p: &CheckParams) -> Result<Plan, String> {
         std::iter::once(current).chain(server.others(current)).collect()
     };
     let tls = if wants_tls(p.tls, moved, server.tls.is_some()) {
-        let known = server.tls.as_ref().or(p.own_tls.as_ref());
+        // A check over HTTP/2 takes its own TLS, which offers h2 by ALPN.
+        let known = if super::per_server::needs_h2(&p.probe) { p.own_tls.as_ref() } else { server.tls.as_ref().or(p.own_tls.as_ref()) };
         Some(known.cloned().ok_or("check over TLS: no TLS settings for this server")?)
     } else {
         None
@@ -62,6 +63,10 @@ pub(super) fn plan(server: &Server, p: &CheckParams) -> Result<Plan, String> {
         }
         (t, _) => t,
     };
-    let announced = header_for(p.send_proxy, moved, server.send_proxy()).and_then(|v| Announce::of(v, None));
+    let own = server.introduction();
+    let announced = header_for(p.send_proxy, moved, own.version()).and_then(|v| match v == own.version() {
+        true => own.announce(None, None),
+        false => Introduction::from(v).announce(None, None),
+    });
     Ok(Plan { addrs, tls, announced })
 }

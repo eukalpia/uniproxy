@@ -5,6 +5,7 @@ use uniproxy_acl::fact::{Fact, Of, Stage};
 use uniproxy_acl::sample::Sample;
 use uniproxy_core::gate::Gate;
 use uniproxy_core::lb::Pool;
+use uniproxy_core::proxy_protocol::Tlvs;
 
 use crate::exchange::Exchange;
 use crate::service::{ProxyRoute, RouteRt, Worker};
@@ -122,7 +123,8 @@ impl<'a> Place<'a> {
             Fact::Timeout(Stage::Connect, _) => route()?.connect,
             Fact::Timeout(Stage::Queue, _) => route()?.queue,
             Fact::Timeout(Stage::Server, _) => route()?.request,
-            Fact::Timeout(Stage::Tunnel, _) => route()?.tunnel,
+            Fact::Timeout(Stage::Tunnel, _) => route()?.tunnel.server,
+            Fact::Timeout(Stage::Client, _) => route()?.client,
             _ => return None,
         };
         Some(in_ms(time))
@@ -136,12 +138,15 @@ pub(crate) struct Known<'a> {
     pub txn: Option<&'a Txn>,
     /// `None` as long as the rules on the request run.
     pub ex: Option<&'a Exchange>,
+    /// The fields of the PROXY header that came first.
+    pub announced: Option<&'a Tlvs>,
 }
 
 impl<'a> Known<'a> {
     pub fn fact(&self, which: Fact) -> Option<Sample<'a>> {
         let last_rule = || self.txn?.last_rule();
         match which {
+            Fact::Announced(kind) => Some(Sample::Str(self.announced?.get(kind)?.into())),
             Fact::FirstRequest => Some(Sample::Bool(self.came.first)),
             Fact::ClientStream => Some(Sample::Int(i64::from(self.came.stream))),
             Fact::LastRuleFile => Some(Sample::Str(last_rule()?.file.clone().into_bytes().into())),

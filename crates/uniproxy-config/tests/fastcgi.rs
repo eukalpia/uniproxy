@@ -55,9 +55,21 @@ fn a_named_application() {
 fn servers_that_speak_something_else_or_are_checked_over_http_are_refused() {
     let site = |more: &str| format!("sites:\n  a.com:\n    fastcgi: {{ docroot: /srv }}\n{more}");
     error_mentions(&site("    to:\n      - addr: a:1\n        http2: true\n"), "HTTP/2");
-    error_mentions(&site("    to: a:1\n    health: { path: /ping }\n"), "не подходит");
     error_mentions(&format!("checks:\n  ping: {{ path: /ping }}\n{}", site("    to:\n      - addr: a:1\n        check: ping\n")), "не подходит");
     valid(&site("    to: a:1\n    health: { type: tcp }\n"));
+}
+
+/// The HTTP check of a route runs its application: the check takes the document root and index.
+#[test]
+fn an_http_check_of_a_fastcgi_route_runs_its_application() {
+    let c = valid("sites:\n  a.com:\n    fastcgi: { docroot: /srv, index: index.php }\n    to: a:1\n    health: { path: /ping }\n");
+    let fcgi = proxy(&c, 0).health.fcgi.clone().expect("the application of the check");
+    assert_eq!((fcgi.docroot.as_str(), fcgi.index.as_str()), ("/srv", "index.php"));
+}
+
+#[test]
+fn an_http_check_with_a_body_is_refused_on_fastcgi() {
+    error_mentions("sites:\n  a.com:\n    fastcgi: { docroot: /srv }\n    to: a:1\n    health: { path: /ping, body: hi }\n", "тело");
 }
 
 #[test]

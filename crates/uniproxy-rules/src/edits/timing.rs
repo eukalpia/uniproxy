@@ -5,8 +5,7 @@ use std::time::Duration;
 
 use super::Edits;
 
-/// The timeouts of a route that `set-timeout` can change (configuration.txt 4.4). `client`
-/// has no counterpart in the route's timeouts, so the parser refuses it.
+/// The timeouts of a route that `set-timeout` can change (configuration.txt 4.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeoutKind {
     Connect,
@@ -15,10 +14,12 @@ pub enum TimeoutKind {
     Server,
     Tarpit,
     Tunnel,
+    /// `timeouts.client`
+    Client,
 }
 
 impl TimeoutKind {
-    pub(crate) const COUNT: usize = 5;
+    pub(crate) const COUNT: usize = 6;
 
     pub(crate) fn index(self) -> usize {
         self as usize

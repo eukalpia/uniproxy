@@ -2,7 +2,8 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
 use proptest::prelude::*;
 use uniproxy_core::proxy_protocol::{
-    MAX_V1_LINE, MAX_V2_HEADER, ProxyError, ProxyHeader, ProxyInfo, encode_v1, encode_v2, parse,
+    MAX_V1_LINE, MAX_V2_HEADER, ProxyError, ProxyHeader, ProxyInfo, Shown, Ssl, Tlvs, V2, encode_v1, encode_v2, fields_of,
+    kind, parse,
 };
 
 const V2_SIG: [u8; 12] = [
@@ -721,20 +722,15 @@ proptest! {
     }
 }
 
+/// As HAProxy does it: the IPv4 address is written as an IPv6 one.
 #[test]
-fn mixed_families_encode_as_unknown_and_local() {
-    let h = hdr(
-        v4([1, 2, 3, 4], 1),
-        v6([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1], 2),
-    );
-    assert_eq!(encoded_v1(&h), b"PROXY UNKNOWN\r\n");
-    assert_eq!(
-        parse(&encoded_v1(&h)).unwrap().unwrap(),
-        (ProxyInfo::Local, 15)
-    );
-    let v2 = encoded_v2(&h);
-    assert_eq!(v2.len(), 16);
-    assert_eq!(parse(&v2).unwrap().unwrap(), (ProxyInfo::Local, 16));
+fn an_ipv4_and_an_ipv6_address_go_as_ipv6() {
+    let h = hdr(v4([1, 2, 3, 4], 1), v6([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1], 2));
+    let mapped = hdr(v6([0, 0, 0, 0, 0, 0xffff, 0x0102, 0x0304], 1), h.dst);
+    assert_eq!(encoded_v1(&h), b"PROXY TCP6 ::ffff:1.2.3.4 2001:db8::1 1 2\r\n");
+    for bytes in [encoded_v1(&h), encoded_v2(&h)] {
+        assert_eq!(parse(&bytes).unwrap().unwrap(), (ProxyInfo::Proxied(mapped), bytes.len()));
+    }
 }
 
 #[test]
@@ -802,4 +798,95 @@ fn v1_tcp6_rejects_groups_wider_than_four_hex_digits() {
 fn v1_unknown_partial_with_cr_waits() {
     assert_eq!(parse(b"PROXY UNKNOWN\r"), Ok(None));
     assert_eq!(parse(b"PROXY UNKNOWN \xff\r"), Ok(None));
+}
+
+/// The fields of `header`, which must be valid as a whole.
+fn fields(header: &[u8]) -> Tlvs {
+    assert_eq!(parse(header).unwrap().unwrap().1, header.len());
+    fields_of(header)
+}
+
+#[test]
+fn fields_are_found_by_their_type() {
+    let ssl = [&[7, 0, 0, 0, 0][..], &tlv(kind::SSL_VERSION, b"TLSv1.3"), &tlv(kind::SSL_CN, b"ann")].concat();
+    let fields_sent = [tlv(kind::NOOP, b"xx"), tlv(kind::AUTHORITY, b"a.test"), tlv(kind::SSL, &ssl), tlv(0xE1, b""), tlv(0xE1, b"second")];
+    let body = [v2_inet_body([10, 0, 0, 1], [10, 0, 0, 2], 1, 2), fields_sent.concat()].concat();
+    let got = fields(&v2_raw(0x21, 0x11, &body));
+    assert_eq!(got.get(kind::AUTHORITY), Some(&b"a.test"[..]));
+    assert_eq!(got.get(kind::SSL), Some(&ssl[..]));
+    assert_eq!(got.get(kind::SSL_VERSION), Some(&b"TLSv1.3"[..]), "inside of the field on TLS");
+    assert_eq!(got.get(kind::SSL_CN), Some(&b"ann"[..]));
+    assert_eq!(got.get(kind::SSL_CIPHER), None);
+    assert_eq!(got.get(0xE1), Some(&b""[..]), "the first of two");
+    assert_eq!(got.get(kind::ALPN), None);
+}
+
+/// The value of a TLS field that is cut short, or whose own fields do not fit.
+#[test]
+fn a_broken_field_on_tls_has_no_fields() {
+    for ssl in [&b""[..], &[7, 0, 0], &[7, 0, 0, 0, 0, kind::SSL_CN], &[7, 0, 0, 0, 0, kind::SSL_CN, 0, 9, b'a']] {
+        let body = [v2_inet_body([1; 4], [2; 4], 1, 2), tlv(kind::SSL, ssl)].concat();
+        let got = fields(&v2_raw(0x21, 0x11, &body));
+        assert_eq!((got.get(kind::SSL), got.get(kind::SSL_CN)), (Some(ssl), None));
+    }
+}
+
+#[test]
+fn what_stands_in_a_header_without_addresses_counts_if_it_makes_sense() {
+    let good = v2_raw(0x20, 0x00, &tlv(kind::AUTHORITY, b"a.test"));
+    assert_eq!(fields(&good).get(kind::AUTHORITY), Some(&b"a.test"[..]));
+    let junk = v2_raw(0x20, 0x00, &[kind::AUTHORITY, 0xFF, 0xFF, 1]);
+    assert_eq!(fields(&junk), Tlvs::default());
+    assert_eq!(fields(b"PROXY UNKNOWN\r\n"), Tlvs::default());
+}
+
+#[test]
+fn a_wrong_checksum_is_refused() {
+    let h = hdr(v4([10, 0, 0, 1], 1), v4([10, 0, 0, 2], 2));
+    let mut v2 = V2::to(Some(&h));
+    v2.checksum();
+    assert!(v2.field(kind::AUTHORITY, b"a.test"));
+    let good = v2.done();
+    assert_eq!(parse(&good).unwrap().unwrap(), (ProxyInfo::Proxied(h), good.len()));
+    assert_eq!(fields(&good).get(kind::AUTHORITY), Some(&b"a.test"[..]));
+    // One bit anywhere behind the lengths: an address, the checksum itself, a name.
+    for at in [16, 32, good.len() - 1] {
+        let mut bad = good.clone();
+        bad[at] ^= 1;
+        assert_eq!(parse(&bad), Err(ProxyError::WrongChecksum), "byte {at}");
+    }
+    let short = [v2_inet_body([1; 4], [2; 4], 1, 2), tlv(kind::CRC32C, b"abc")].concat();
+    assert_eq!(parse(&v2_raw(0x21, 0x11, &short)), Err(ProxyError::MalformedTlv));
+}
+
+/// From the specification of CRC-32C (RFC 3720, B.4): 32 bytes of zeros.
+#[test]
+fn the_checksum_is_crc32c() {
+    assert_eq!(uniproxy_acl::conv::crc32c(&[0; 32]), 0x8A91_36AA);
+}
+
+#[test]
+fn a_field_for_which_there_is_no_room_is_left_out() {
+    let mut v2 = V2::to(Some(&hdr(v4([1; 4], 1), v4([2; 4], 2))));
+    assert!(!v2.field(0xE1, &vec![b'x'; MAX_V2_HEADER]));
+    assert!(!v2.field(0xE1, &vec![b'x'; 70_000]), "nor is its length cut");
+    assert!(v2.field(0xE2, b"short"));
+    let bytes = v2.done();
+    let got = fields(&bytes);
+    assert_eq!((got.get(0xE1), got.get(0xE2)), (None, Some(&b"short"[..])));
+}
+
+/// A server that reads only the result of the check must not take a client without a certificate
+/// for a verified one.
+#[test]
+fn the_field_on_tls_says_who_was_verified() {
+    let of = |ssl: Ssl| {
+        let mut v2 = V2::to(None);
+        v2.ssl(ssl, &[(kind::SSL_CN, b"ann")]);
+        fields(&v2.done()).get(kind::SSL).unwrap()[..5].to_vec()
+    };
+    assert_eq!(of(Ssl { used: true, cert: Some(Shown::Now) }), [7, 0, 0, 0, 0]);
+    assert_eq!(of(Ssl { used: true, cert: Some(Shown::Before) }), [5, 0, 0, 0, 0]);
+    assert_eq!(of(Ssl { used: true, cert: None }), [1, 0, 0, 0, 1]);
+    assert_eq!(of(Ssl { used: false, cert: None }), [0, 0, 0, 0, 1]);
 }

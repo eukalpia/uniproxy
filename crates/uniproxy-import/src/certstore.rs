@@ -182,13 +182,13 @@ pub fn apply(proxies: &mut [Proxy], stores: &Stores, globals: &GlobalOpts, cx: &
 
 fn source_path(s: &CertSource) -> &str {
     match s {
-        CertSource::File(p) | CertSource::Dir(p) | CertSource::ListLine(p) => p,
+        CertSource::File(p) | CertSource::Dir(p) | CertSource::ListLine(p) | CertSource::Default(p) => p,
     }
 }
 
 fn set_path(s: &mut CertSource, path: String) {
     match s {
-        CertSource::File(p) | CertSource::Dir(p) | CertSource::ListLine(p) => *p = path,
+        CertSource::File(p) | CertSource::Dir(p) | CertSource::ListLine(p) | CertSource::Default(p) => *p = path,
     }
 }
 

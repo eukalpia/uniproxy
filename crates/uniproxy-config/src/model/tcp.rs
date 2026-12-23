@@ -9,6 +9,7 @@ use super::listen::{Address, ListenOptions, TcpKeepAlive};
 use super::proxy::Balance;
 use super::route::{NamedText, RuleText};
 use super::timeouts::TcpTimeouts;
+use super::tls::TcpTls;
 
 /// TCP-listener: слушает порт и проксирует поток на бэкенды.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +20,8 @@ pub struct TcpListener {
     pub balance: Balance,
     pub health: HealthCheck,
     pub timeouts: TcpTimeouts,
+    /// `None`: поток клиента идёт к серверам как есть.
+    pub tls: Option<TcpTls>,
     /// Для бэкендов с `tls`.
     pub backend_tls: BackendTls,
     /// Именованные ACL для `tcp_request`.
@@ -30,6 +33,9 @@ pub struct TcpListener {
     pub accept_proxy: bool,
     /// Максимум одновременных соединений на listener. От 1 до 10 000 000, по умолчанию 100 000.
     pub max_connections: u32,
+    /// Новых соединений за секунду, пропущенных правилами `connection` (HAProxy `rate-limit
+    /// sessions`). `None`: без предела.
+    pub max_connections_per_second: Option<u32>,
     /// Повторы подключения к другим бэкендам при ошибке. От 0 до 10, по умолчанию 3.
     pub retries: u32,
     /// Параметры сокета слушателя (объектная форма `listen`).

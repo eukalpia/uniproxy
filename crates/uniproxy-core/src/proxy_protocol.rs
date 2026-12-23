@@ -6,6 +6,12 @@
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
+mod encode;
+pub mod tlv;
+
+pub use encode::{Shown, Ssl, V2, encode_v1, encode_v1_unknown, encode_v2};
+pub use tlv::{Tlvs, kind};
+
 /// Connection endpoints carried by a PROXY header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProxyHeader {
@@ -43,8 +49,10 @@ pub enum ProxyError {
     AddressTooShort { family: u8, len: u16 },
     /// v2 header (16 + length field) exceeds [`MAX_V2_HEADER`]. Carries the total size.
     HeaderTooLarge { len: usize },
-    /// A v2 TLV's length runs past the end of the header.
+    /// A v2 TLV's length runs past the end of the header, or is not that of its type.
     MalformedTlv,
+    /// The checksum in the v2 header is not that of the header.
+    WrongChecksum,
 }
 
 impl fmt::Display for ProxyError {
@@ -67,6 +75,7 @@ impl fmt::Display for ProxyError {
                 write!(f, "PROXY v2 header of {len} bytes exceeds limit")
             }
             Self::MalformedTlv => write!(f, "malformed PROXY v2 TLV"),
+            Self::WrongChecksum => write!(f, "wrong checksum in the PROXY v2 header"),
         }
     }
 }
@@ -77,59 +86,6 @@ impl std::error::Error for ProxyError {}
 pub const MAX_V1_LINE: usize = 107;
 /// Largest accepted v2 header (16-byte fixed part, address block, TLVs).
 pub const MAX_V2_HEADER: usize = 4096;
-
-/// Appends a v1 line for `h`. Mixed IPv4/IPv6 endpoints cannot be written as TCP4 or TCP6,
-/// so they are written as `PROXY UNKNOWN`.
-pub fn encode_v1(h: &ProxyHeader, out: &mut Vec<u8>) {
-    let line = match (h.src, h.dst) {
-        (SocketAddr::V4(s), SocketAddr::V4(d)) => format!(
-            "PROXY TCP4 {} {} {} {}\r\n",
-            s.ip(),
-            d.ip(),
-            s.port(),
-            d.port()
-        ),
-        (SocketAddr::V6(s), SocketAddr::V6(d)) => format!(
-            "PROXY TCP6 {} {} {} {}\r\n",
-            s.ip(),
-            d.ip(),
-            s.port(),
-            d.port()
-        ),
-        _ => String::from("PROXY UNKNOWN\r\n"),
-    };
-    out.extend_from_slice(line.as_bytes());
-}
-
-/// Appends a v2 binary header for `h`. Mixed IPv4/IPv6 endpoints are written as LOCAL.
-pub fn encode_v2(h: &ProxyHeader, out: &mut Vec<u8>) {
-    out.extend_from_slice(&V2_SIG);
-    match (h.src, h.dst) {
-        (SocketAddr::V4(s), SocketAddr::V4(d)) => {
-            out.push(V2_VERSION | CMD_PROXY);
-            out.push(FAM_INET_STREAM);
-            out.extend_from_slice(&(V2_ADDR_LEN_INET as u16).to_be_bytes());
-            out.extend_from_slice(&s.ip().octets());
-            out.extend_from_slice(&d.ip().octets());
-            out.extend_from_slice(&s.port().to_be_bytes());
-            out.extend_from_slice(&d.port().to_be_bytes());
-        }
-        (SocketAddr::V6(s), SocketAddr::V6(d)) => {
-            out.push(V2_VERSION | CMD_PROXY);
-            out.push(FAM_INET6_STREAM);
-            out.extend_from_slice(&(V2_ADDR_LEN_INET6 as u16).to_be_bytes());
-            out.extend_from_slice(&s.ip().octets());
-            out.extend_from_slice(&d.ip().octets());
-            out.extend_from_slice(&s.port().to_be_bytes());
-            out.extend_from_slice(&d.port().to_be_bytes());
-        }
-        _ => {
-            out.push(V2_VERSION | CMD_LOCAL);
-            out.push(FAM_UNSPEC);
-            out.extend_from_slice(&0u16.to_be_bytes());
-        }
-    }
-}
 
 /// Parses a PROXY header at the start of `buf`.
 ///
@@ -236,7 +192,7 @@ fn parse_v2(buf: &[u8]) -> Result<Option<(ProxyInfo, usize)>, ProxyError> {
         (CMD_LOCAL, _) | (_, V2Family::Unspec) => ProxyInfo::Local,
         (_, V2Family::Inet) => {
             let (addrs, tlvs) = body.split_at(V2_ADDR_LEN_INET);
-            check_tlvs(tlvs)?;
+            tlv::check(&buf[..total], tlvs)?;
             let src = Ipv4Addr::new(addrs[0], addrs[1], addrs[2], addrs[3]);
             let dst = Ipv4Addr::new(addrs[4], addrs[5], addrs[6], addrs[7]);
             let sport = u16::from_be_bytes([addrs[8], addrs[9]]);
@@ -248,7 +204,7 @@ fn parse_v2(buf: &[u8]) -> Result<Option<(ProxyInfo, usize)>, ProxyError> {
         }
         (_, V2Family::Inet6) => {
             let (addrs, tlvs) = body.split_at(V2_ADDR_LEN_INET6);
-            check_tlvs(tlvs)?;
+            tlv::check(&buf[..total], tlvs)?;
             let mut src = [0u8; 16];
             let mut dst = [0u8; 16];
             src.copy_from_slice(&addrs[0..16]);
@@ -264,18 +220,19 @@ fn parse_v2(buf: &[u8]) -> Result<Option<(ProxyInfo, usize)>, ProxyError> {
     Ok(Some((info, total)))
 }
 
-/// Walks TLVs (type, 2-byte length, value). Values are not interpreted; a TLV whose
-/// declared length runs past the end of the header is an error.
-fn check_tlvs(mut tlvs: &[u8]) -> Result<(), ProxyError> {
-    while !tlvs.is_empty() {
-        if tlvs.len() < 3 {
-            return Err(ProxyError::MalformedTlv);
-        }
-        let value_len = u16::from_be_bytes([tlvs[1], tlvs[2]]) as usize;
-        let rest = tlvs.get(3 + value_len..).ok_or(ProxyError::MalformedTlv)?;
-        tlvs = rest;
+/// The fields behind the addresses of `header`, which [`parse`] has accepted as a whole. A header
+/// without addresses may say anything instead, so there they count only if they make sense.
+pub fn fields_of(header: &[u8]) -> Tlvs {
+    if header.first() != Some(&V2_FIRST_BYTE) || header.len() < V2_FIXED_LEN {
+        return Tlvs::default();
     }
-    Ok(())
+    let addresses = match (header[12] & 0x0F, header[13]) {
+        (CMD_PROXY, FAM_INET_STREAM) => V2_ADDR_LEN_INET,
+        (CMD_PROXY, FAM_INET6_STREAM) => V2_ADDR_LEN_INET6,
+        (_, FAM_UNSPEC) if tlv::check(header, &header[V2_FIXED_LEN..]).is_ok() => 0,
+        _ => return Tlvs::default(),
+    };
+    Tlvs::checked(header.get(V2_FIXED_LEN + addresses..).unwrap_or_default())
 }
 
 // ------------------------------------------------------------------ v1

@@ -42,6 +42,7 @@ proptest! {
             timestamp: Timestamp::new(secs, micros),
             tag: None,
             message: &msg,
+            sd: b"",
         };
         let line = render_line(&directive, &ident, &rec);
         // The line is written with a trailing LF, so the whole thing stays within len.
@@ -67,6 +68,7 @@ fn extreme_timestamps_do_not_panic() {
                 timestamp: ts,
                 tag: None,
                 message: b"m",
+                sd: b"",
             };
             let line = render_line(&d, &ident, &rec);
             assert!(line.len() < 1024);

@@ -52,6 +52,25 @@ impl Response {
 
 const PERMISSION_DENIED: &str = "Permission denied\n";
 
+/// Connections `show sess` lists at most, the oldest. A listing is bounded: one request must not be able to
+/// make the endpoint write out everything.
+pub const MAX_SESSIONS_SHOWN: usize = 1000;
+
+/// `wait -h`, as HAProxy prints it.
+pub const WAIT_USAGE: &str = "Usage: wait {-h|[-u] <duration>} [condition [args...]]
+  - '-h' displays this help
+  - '-u' activates uninterruptible mode
+  - <duration> is the maximum wait time, optionally suffixed by the unit among
+    'us', 'ms', 's', 'm', 'h', and 'd'. ; the default unit is milliseconds.
+  - <condition> indicates what to wait for, no longer than the specified
+    duration. Supported conditions are:
+    - <none> : by default, just sleep for the specified duration.
+    - srv-removable <px>/<sv> : wait for this server to become removable.
+    - srv-unknown <px>/<sv> : wait for this server name to be available.
+    - be-removable <px> : wait for this backend to become removable.
+    - be-unknown <px> : wait for this backend name to become available.
+";
+
 /// Applies `cmd` to `backend` for `session`.
 pub fn execute(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Response {
     let mut reply = run(cmd, session, backend);
@@ -97,6 +116,10 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
         Command::ShowCliLevel => Response::ok(format!("{}\n", session.level.as_str())),
         Command::ShowCliSockets => Response::ok(render::render_cli_sockets(&backend.cli_sockets())),
         Command::ShowLibs => Response::ok(render::render_libs(&backend.libs())),
+        Command::ShowVersion => {
+            let version = backend.info().get("Version").unwrap_or_default().to_string();
+            Response::ok(format!("{version}\n"))
+        }
         Command::SetTimeoutCli(secs) => {
             session.timeout_cli = Some(*secs);
             Response::ok("")
@@ -113,6 +136,18 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
             Response::ok(render::render_info(&backend.info(), opts.format))
         }
         Command::ShowStat(opts) => show_stat(opts, backend),
+        Command::ShowStartupLogs => Response::ok(backend.startup_logs()),
+        Command::WaitHelp => Response::ok(WAIT_USAGE),
+        Command::Wait { .. } => Response::err("'wait' is run by the runtime API's driver, which waits between checks.\n"),
+        Command::ShowSchemaJson => Response::ok(crate::schema::INFO_SCHEMA),
+        Command::ShowErrors { proxy, side } => {
+            let shown: Vec<_> = backend
+                .errors()
+                .into_iter()
+                .filter(|r| proxy.as_ref().is_none_or(|p| *p == r.proxy) && side.is_none_or(|s| s == r.side))
+                .collect();
+            Response::ok(crate::errors::render_errors(&shown))
+        }
         Command::ShowServersState { backend: be } => {
             if let Some(name) = be
                 && !backend.backend_names().iter().any(|n| n == name)
@@ -158,7 +193,11 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
             }
             Response::ok(render::render_resolvers(&all))
         }
-        Command::ShowSess { .. } => Response::err(not_implemented("show sess")),
+        Command::ShowSess(query) => match backend.sessions(query, MAX_SESSIONS_SHOWN) {
+            Ok(found) => Response::ok(crate::sess::render(query, &found)),
+            Err(why) => Response::err(format!("{why}\n")),
+        },
+        Command::ShowSessHelp => Response::ok(crate::sess::usage()),
         Command::ShowEnv { name } => env::show(name.as_deref(), &backend.env()),
 
         Command::ShowTable(query) => show_table(query, session.level(), backend),
@@ -200,7 +239,7 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
             Ok(()) => Response::ok(""),
             Err(e) => Response::err(with_newline(e)),
         },
-        Command::ShutdownSession { id } => match backend.shutdown_session(id) {
+        Command::ShutdownSession { id } => match backend.shutdown_session(*id) {
             Ok(()) => Response::ok(""),
             Err(e) => Response::err(with_newline(e)),
         },

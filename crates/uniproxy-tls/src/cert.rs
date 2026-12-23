@@ -96,6 +96,11 @@ impl CertStore {
         Ok(certified.key)
     }
 
+    /// The certificate for clients whose name has none.
+    pub(crate) fn set_default(&mut self, certified: &Certified) {
+        self.default = Some(certified.key.clone());
+    }
+
     /// Whether no certificate is registered.
     pub(crate) fn is_empty(&self) -> bool {
         self.exact.is_empty() && self.wildcard.is_empty()
@@ -124,6 +129,11 @@ impl CertStore {
     fn find(&self, sni: &str) -> Option<&Choice> {
         let name = sni.to_ascii_lowercase();
         self.exact.get(&name).or_else(|| self.wildcard.get(name.split_once('.')?.1))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn default_der(&self) -> Option<Vec<u8>> {
+        self.default.as_ref().map(|key| key.cert[0].to_vec())
     }
 
     #[cfg(test)]

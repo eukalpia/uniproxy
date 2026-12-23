@@ -8,8 +8,8 @@
 
 use std::fmt;
 use std::io::Write;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::Duration;
 
@@ -27,6 +27,13 @@ enum Item {
 
 static WRITER: OnceLock<SyncSender<Item>> = OnceLock::new();
 static LOST: AtomicU64 = AtomicU64::new(0);
+
+/// The most startup lines kept for `show startup-logs`.
+const STARTUP_LIMIT: usize = 64 * 1024;
+
+/// The lines told before [`mark_serving`], up to [`STARTUP_LIMIT`] bytes.
+static STARTUP: Mutex<String> = Mutex::new(String::new());
+static SERVING: AtomicBool = AtomicBool::new(false);
 
 /// Tells the operator something: `note!("server {name} is down")`.
 #[macro_export]
@@ -62,9 +69,43 @@ pub fn capture<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
     (out, lines)
 }
 
+/// Ends the startup: from now on lines are not kept for `show startup-logs`. The process calls
+/// it once its listeners are up.
+pub fn mark_serving() {
+    SERVING.store(true, Relaxed);
+}
+
+/// The lines told during the startup, oldest first. Empty after [`mark_serving`] only if
+/// nothing was told before it.
+pub fn startup_logs() -> String {
+    STARTUP.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+fn keep_startup(line: &str) {
+    if SERVING.load(Relaxed) {
+        return;
+    }
+    if let Ok(mut kept) = STARTUP.lock() {
+        keep(&mut kept, line);
+    }
+}
+
+/// Appends `line` to `kept` if it fits in [`STARTUP_LIMIT`]; else says once that lines were
+/// dropped.
+fn keep(kept: &mut String, line: &str) {
+    if kept.len() + line.len() <= STARTUP_LIMIT {
+        kept.push_str(line);
+    } else if !kept.ends_with(TRUNCATED) && kept.len() + TRUNCATED.len() <= STARTUP_LIMIT {
+        kept.push_str(TRUNCATED);
+    }
+}
+
+const TRUNCATED: &str = "uniproxy: more startup messages than are kept here; see the log\n";
+
 #[doc(hidden)]
 pub fn tell(line: fmt::Arguments<'_>) {
     let line = format!("uniproxy: {line}\n");
+    keep_startup(&line);
     let kept = CAPTURED.with(|c| match c.borrow_mut().as_mut() {
         Some(lines) => {
             lines.push(line.clone());
@@ -112,4 +153,26 @@ fn run(rx: &Receiver<Item>) {
 /// One write, so that the lines of two processes do not mix. Nobody can be told if it fails.
 fn put(line: &str) {
     let _ = std::io::stderr().write_all(line.as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_startup_buffer_keeps_what_fits_and_says_once_that_more_was_lost() {
+        let mut kept = String::new();
+        keep(&mut kept, "first\n");
+        let line = "x".repeat(1000) + "\n";
+        while kept.len() + line.len() <= STARTUP_LIMIT {
+            keep(&mut kept, &line);
+        }
+        let full = kept.len();
+        keep(&mut kept, &line);
+        keep(&mut kept, &line);
+        assert!(kept.starts_with("first\n"));
+        assert!(kept.len() <= STARTUP_LIMIT);
+        assert_eq!(kept.matches("more startup messages").count(), 1);
+        assert!(kept.len() >= full);
+    }
 }

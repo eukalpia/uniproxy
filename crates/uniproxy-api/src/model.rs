@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::command::ErrorSide;
+
 /// `show info` field names in HAProxy's order (`stat_cols_info` in `stats.c`). Output lists the
 /// fields a backend sets, in this order; a field name's position here is its typed-output index.
 pub const INFO_FIELDS: &[&str] = &[
@@ -451,6 +453,22 @@ pub struct Resolver {
     pub id: String,
     /// The servers, and the counters of each in the order in which they are printed.
     pub servers: Vec<(String, Vec<(&'static str, u64)>)>,
+}
+
+/// One bad message, as `show errors` shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorReport {
+    /// As in a log line: `04/Mar/2009:15:46:56.081`.
+    pub when: String,
+    pub proxy: String,
+    pub side: ErrorSide,
+    pub reason: String,
+    pub client: String,
+    pub server: Option<String>,
+    /// Length of the whole message; `data` may hold less.
+    pub length: usize,
+    pub position: usize,
+    pub data: Vec<u8>,
 }
 
 /// What `show activity` and `show threads` report: the worst event-loop lag over the threads

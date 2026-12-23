@@ -1,5 +1,4 @@
-//! The aliases of configuration.txt 8.2.6 and the value each one writes, and the log-only
-//! sample fetches (`%[fc_err]` and friends) that the 8.2.4 and 8.2.5 formats use.
+//! The aliases of configuration.txt 8.2.6 and the value each one writes.
 
 use std::borrow::Cow;
 
@@ -155,61 +154,6 @@ pub(crate) fn lookup(name: &str) -> Option<Alias> {
         "tsc" => TermStateCk,
         _ => return None,
     })
-}
-
-/// A log-only sample fetch: a connection error state that `AclSet` does not provide, read from
-/// the [`LogInfo`] instead.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LogSample {
-    FcErr,
-    SslFcErr { hex: bool },
-    SslCErr,
-    SslCCaErr,
-    SslFcIsResumed,
-}
-
-/// Recognises `fc_err`, `ssl_fc_err`, `ssl_c_err`, `ssl_c_ca_err`, `ssl_fc_is_resumed` with an
-/// optional `hex` converter (the only one they take). `None` when `text` is no such fetch.
-pub(crate) fn log_sample(text: &str) -> Option<Result<LogSample, String>> {
-    let (name, conv) = match text.split_once(',') {
-        Some((n, c)) => (n, Some(c)),
-        None => (text, None),
-    };
-    let hex = match conv {
-        None => false,
-        Some("hex") => true,
-        Some(other) => {
-            return match name {
-                "fc_err" | "ssl_fc_err" | "ssl_c_err" | "ssl_c_ca_err" | "ssl_fc_is_resumed" => {
-                    Some(Err(format!("unsupported converter '{other}' on '{name}'")))
-                }
-                _ => None,
-            };
-        }
-    };
-    Some(Ok(match name {
-        "fc_err" if !hex => LogSample::FcErr,
-        "ssl_fc_err" => LogSample::SslFcErr { hex },
-        "ssl_c_err" if !hex => LogSample::SslCErr,
-        "ssl_c_ca_err" if !hex => LogSample::SslCCaErr,
-        "ssl_fc_is_resumed" if !hex => LogSample::SslFcIsResumed,
-        "fc_err" | "ssl_c_err" | "ssl_c_ca_err" | "ssl_fc_is_resumed" => {
-            return Some(Err(format!("unsupported converter 'hex' on '{name}'")));
-        }
-        _ => return None,
-    }))
-}
-
-/// The value of a log-only sample.
-pub(crate) fn log_sample_value(sample: LogSample, info: &dyn LogInfo) -> Value<'static> {
-    match sample {
-        LogSample::FcErr => count(info.fc_err()),
-        LogSample::SslFcErr { hex: true } => Value::Hex64(info.ssl_fc_err()),
-        LogSample::SslFcErr { hex: false } => count(info.ssl_fc_err()),
-        LogSample::SslCErr => count(info.ssl_c_err()),
-        LogSample::SslCCaErr => count(info.ssl_c_ca_err()),
-        LogSample::SslFcIsResumed => Value::Bool(info.ssl_fc_is_resumed()),
-    }
 }
 
 fn count(v: Option<u64>) -> Value<'static> {
@@ -553,16 +497,5 @@ mod tests {
         assert_eq!(lookup("tsc"), Some(Alias::TermStateCk));
         assert_eq!(lookup("o"), None);
         assert_eq!(lookup("zz"), None);
-    }
-
-    #[test]
-    fn log_samples_take_only_hex() {
-        assert_eq!(log_sample("fc_err"), Some(Ok(LogSample::FcErr)));
-        assert_eq!(
-            log_sample("ssl_fc_err,hex"),
-            Some(Ok(LogSample::SslFcErr { hex: true }))
-        );
-        assert!(log_sample("ssl_c_err,hex").unwrap().is_err());
-        assert_eq!(log_sample("src"), None);
     }
 }

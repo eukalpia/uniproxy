@@ -2,7 +2,7 @@
 
 use super::health_server::is_checked;
 use crate::interp::{Check, Ctx, Proxy, Server};
-use uniproxy_config::model::{Backend, CheckKind, HealthCheck};
+use uniproxy_config::model::{Backend, CheckKind, HealthCheck, ObserveMode};
 
 /// Health checks of a backend: what is the same for all of its servers. What is different is put
 /// into `out`, the servers of the route.
@@ -14,9 +14,13 @@ pub(super) fn health_of(
     cx: &mut Ctx<'_>,
 ) -> Option<HealthCheck> {
     super::health_server::warn_unchecked(servers, cx);
+    if let Some(s) = servers.iter().find(|s| tcp && s.params.more.observe == Some(ObserveMode::Layer7)) {
+        cx.diags.error(s.line, "observe layer7: в mode tcp нет ответов HTTP (HAProxy тоже отказывает), возможен только layer4");
+        return None;
+    }
     let mut route = base_health(back, servers, tcp);
     if route.enabled {
-        super::health_server::share(&mut route, back, servers, out);
+        super::health_server::share(&mut route, back, servers, out, cx)?;
     }
     super::health_more::apply(route, back, servers, cx)
 }

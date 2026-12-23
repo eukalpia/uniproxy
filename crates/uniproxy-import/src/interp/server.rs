@@ -2,12 +2,22 @@
 
 use super::server_dns::{self, ServerDns};
 use super::server_more::{self, ServerMore};
+use super::server_proxy::{self, Introduction};
 use super::server_tls::{self, ServerTls};
 use super::{wrong_section, Ctx, Proxy, place};
 use crate::lexer::Word;
 use crate::sections::{Directive, Kind};
 use crate::time;
-use uniproxy_config::model::{Address, ProxyProtocol, Replicas};
+use uniproxy_config::model::{Address, Replicas};
+
+/// `healthcheck NAME` of a server: the name, where it was, and after the sections are read the
+/// check that the name stands for (with the name it has in our configuration).
+#[derive(Debug, Clone)]
+pub struct NamedRef {
+    pub section: String,
+    pub line: usize,
+    pub resolved: Option<(String, uniproxy_config::model::HealthCheck)>,
+}
 
 /// Параметры сервера. Значения из `default-server` перекрываются параметрами строки `server`.
 #[derive(Debug, Clone, Default)]
@@ -15,16 +25,16 @@ pub struct ServerParams {
     /// `proto fcgi`: the server speaks FastCGI with the application of its backend.
     pub fcgi: bool,
     pub check: Option<bool>,
+    /// `healthcheck NAME`: the section that makes the checks of this server.
+    pub named_check: Option<NamedRef>,
     /// `inter`, миллисекунды.
     pub inter: Option<u64>,
     pub fall: Option<u32>,
     pub rise: Option<u32>,
     pub weight: Option<u32>,
     pub backup: Option<bool>,
-    /// `send-proxy` (v1) and `send-proxy-v2` (v2) are separate flags in HAProxy, and v2 wins when
-    /// both are set: see [`ServerParams::send_proxy`].
-    pub pp_v1: Option<bool>,
-    pub pp_v2: Option<bool>,
+    /// The PROXY header it gets (see server_proxy).
+    pub introduction: Introduction,
     pub disabled: Option<bool>,
     /// `maxconn` сервера.
     pub maxconn: Option<u32>,
@@ -48,19 +58,6 @@ pub struct ServerParams {
     pub dns: ServerDns,
     /// TLS versions, `verifyhost`, session reuse (see server_tls).
     pub tls: ServerTls,
-}
-
-impl ServerParams {
-    /// The PROXY header the server gets: v2 if its flag is set, otherwise v1, as HAProxy chooses.
-    pub fn send_proxy(&self) -> ProxyProtocol {
-        if self.pp_v2 == Some(true) {
-            ProxyProtocol::V2
-        } else if self.pp_v1 == Some(true) {
-            ProxyProtocol::V1
-        } else {
-            ProxyProtocol::Off
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -126,8 +123,15 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
         if server_tls::param(params, opt, args, &mut i, line, cx) {
             continue;
         }
+        if server_proxy::param(&mut params.introduction, opt, args, &mut i, line, cx) {
+            continue;
+        }
         match opt {
             "check" => params.check = Some(true),
+            "healthcheck" => match next_value(args, &mut i) {
+                Some(section) => params.named_check = Some(NamedRef { section, line, resolved: None }),
+                None => cx.diags.error(line, "healthcheck: нужно имя секции healthcheck"),
+            },
             "no-check" => params.check = Some(false),
             "inter" => match next_value(args, &mut i).map(|v| time::parse_ms(&v)) {
                 Some(Ok(ms)) => params.inter = Some(ms),
@@ -141,11 +145,6 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
             "fall" | "rise" | "weight" => server_number(params, opt, args, &mut i, line, cx),
             "backup" => params.backup = Some(true),
             "no-backup" => params.backup = Some(false),
-            "send-proxy" => params.pp_v1 = Some(true),
-            "no-send-proxy" => params.pp_v1 = Some(false),
-            "send-proxy-v2" => params.pp_v2 = Some(true),
-            // HAProxy clears the v2 flag for these too, so they undo the v2 header as well.
-            "no-send-proxy-v2" | "no-send-proxy-v2-ssl" | "no-send-proxy-v2-ssl-cn" => params.pp_v2 = Some(false),
             "disabled" => params.disabled = Some(true),
             "enabled" => params.disabled = Some(false),
             "maxqueue" => match next_value(args, &mut i).map(|w| w.parse::<u32>()) {
@@ -194,11 +193,8 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
                 }
                 params.http2 = Some(h2);
             }
-            "track" | "source" | "redir" | "check-port" | "check-proto" | "check-alpn" | "socks4" => {
-                if matches!(
-                    opt,
-                    "track" | "redir" | "source" | "check-port" | "check-proto" | "check-alpn" | "socks4"
-                ) {
+            "track" | "source" | "redir" | "check-port" | "socks4" => {
+                if matches!(opt, "track" | "redir" | "source" | "check-port" | "socks4") {
                     i += 1;
                 }
                 cx.diags

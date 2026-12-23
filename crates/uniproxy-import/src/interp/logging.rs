@@ -10,6 +10,10 @@ pub struct LogOpts {
     pub on: bool,
     pub separate_errors: bool,
     pub format: Option<(String, usize)>,
+    /// `log-format-sd` and its line.
+    pub format_sd: Option<(String, usize)>,
+    /// `error-log-format` and its line.
+    pub error_format: Option<(String, usize)>,
     pub tag: Option<(String, usize)>,
 }
 
@@ -17,6 +21,8 @@ pub struct LogOpts {
 pub struct GlobalOpts {
     pub targets: Vec<(String, usize)>,
     pub tag: Option<(String, usize)>,
+    /// `log-send-hostname`: `None` when it is not written, `Default` without a name.
+    pub send_hostname: Option<(uniproxy_config::model::SendHostname, usize)>,
     pub maxconn: Option<(u32, usize)>,
     /// `crt-base` of the global section and its line.
     pub crt_base: Option<(String, usize)>,
@@ -99,6 +105,20 @@ fn tag_value(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<String> {
     Some(t.text.clone())
 }
 
+pub(super) fn error_log_format(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
+    match args {
+        [f] if !f.text.is_empty() => p.logs.error_format = Some((f.text.clone(), line)),
+        _ => cx.diags.error(line, "error-log-format: нужна одна строка формата (в кавычках, если в ней пробелы)"),
+    }
+}
+
+pub(super) fn log_format_sd(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
+    match args {
+        [f] if f.text.starts_with('[') => p.logs.format_sd = Some((f.text.clone(), line)),
+        _ => cx.diags.error(line, "log-format-sd: нужна одна строка в кавычках, начинающаяся с ["),
+    }
+}
+
 pub(super) fn section_log(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>) {
     p.logs.on = true;
     let args = &d.words[1..];
@@ -126,6 +146,30 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
         "log-tag" => {
             if let Some(t) = tag_value(args, line, cx) {
                 g.tag = Some((t, line));
+            }
+        }
+        "log-send-hostname" => {
+            // Without a name HAProxy writes the name of the system, which is `default` here.
+            let value = match args {
+                [] => Some(uniproxy_config::model::SendHostname::Default),
+                [n] if n.text.len() <= 255 && n.text.bytes().all(|b| (0x21..0x7f).contains(&b)) => {
+                    Some(uniproxy_config::model::SendHostname::Name(n.text.clone()))
+                }
+                [_] => {
+                    cx.diags.error(line, "log-send-hostname: имя из печатных ASCII-знаков без пробелов, до 255");
+                    None
+                }
+                _ => {
+                    cx.diags.error(line, "log-send-hostname принимает не больше одного имени");
+                    None
+                }
+            };
+            if let Some(v) = value {
+                if g.send_hostname.is_some() {
+                    cx.diags.warn(line, "log-send-hostname уже задан: берётся первое значение");
+                } else {
+                    g.send_hostname = Some((v, line));
+                }
             }
         }
         "maxconn" => match args {

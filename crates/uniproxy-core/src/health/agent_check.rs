@@ -28,7 +28,11 @@ pub(super) async fn agent_loop(server: Arc<Server>, a: AgentCheck, timeout: Dura
 }
 
 pub(super) async fn agent_once(server: &Server, a: &AgentCheck, timeout: Duration) -> Result<AgentReply, String> {
-    let ip = server.addr().ip().ok_or("the server is a unix socket: there is no port next to it")?;
+    // `agent-addr` names the agent's address; without it the agent is on the server's.
+    let ip = match a.addr {
+        Some(ip) => ip,
+        None => server.addr().ip().ok_or("the server is a unix socket: there is no port next to it")?,
+    };
     let addr = SocketAddr::new(ip, a.port);
     let exchange = async {
         let stream = TcpStream::connect(addr).await.map_err(|e| format!("connect: {e}"))?;

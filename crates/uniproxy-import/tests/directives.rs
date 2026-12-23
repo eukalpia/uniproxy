@@ -173,6 +173,21 @@ fn a_check_is_the_check_haproxy_makes() {
     assert_eq!((h.kind, h.method.as_str(), h.path.as_deref()), (CheckKind::Http, "OPTIONS", Some("/")));
     let h = of("    option httpchk HEAD /up\n");
     assert_eq!((h.kind, h.method.as_str(), h.path.as_deref()), (CheckKind::Http, "HEAD", Some("/up")));
+    let h = of("    option httpchk OPTIONS * HTTP/1.1 www.example.com\n");
+    assert_eq!((h.method.as_str(), h.path.as_deref(), h.host.as_deref()), ("OPTIONS", Some("*"), Some("www.example.com")));
+}
+
+#[test]
+fn httpchk_refuses_what_haproxy_refuses() {
+    for (args, why) in [
+        ("GET /up HTTP/1.1\\r\\nHost:\\ www", "http-check send"),
+        ("up", "URI"),
+        ("GET /up HTTP/1.1 www more", "лишнее слово"),
+    ] {
+        let src = http_site("", &format!("    option httpchk {args}\n")).replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 check");
+        let d = fail(&src);
+        assert!(d.iter().any(|x| x.message.contains(why)), "{args}: {d:#?}");
+    }
 }
 
 #[test]
@@ -226,8 +241,23 @@ fn timeouts_map_to_route_timeouts() {
     let (cfg, _) = ok(src);
     let t = only_proxy(&cfg, "a.example.com").timeouts;
     assert_eq!(t.connect, Duration::from_secs(3));
-    assert_eq!(t.request, Duration::from_secs(20));
-    assert_eq!(t.idle, Duration::from_secs(45));
+    assert_eq!((t.request, t.idle), (Duration::from_secs(20), Duration::from_secs(20)));
+    assert_eq!((t.client, t.client_fin, t.server_fin), (None, None, None));
+    assert_eq!(cfg.limits.keepalive_timeout, Duration::from_secs(45));
+}
+
+#[test]
+fn both_ends_have_timeouts_of_their_own() {
+    let front = "    timeout client 30s\n    timeout client-fin 2s\n    timeout client-hs 4s\n";
+    let (cfg, d) = ok(&http_site(front, "    timeout server-fin 3s\n    timeout tunnel 1h\n"));
+    let secs = |n| Some(Duration::from_secs(n));
+    let t = only_proxy(&cfg, "a.example.com").timeouts;
+    assert_eq!((t.client, t.client_fin, t.server_fin, t.tunnel), (secs(30), secs(2), secs(3), secs(3600)));
+    // Without timeouts of its own, the wait for the next request has that of the client.
+    let l = &cfg.limits;
+    assert_eq!((l.keepalive_timeout, l.handshake_timeout), (Duration::from_secs(30), secs(4)));
+    assert_eq!(l.header_timeout, Duration::from_secs(10));
+    assert!(!d.iter().any(|d| d.message.contains("timeout")), "{d:#?}");
 }
 
 #[test]
@@ -848,9 +878,35 @@ fn send_proxy_negations_undo_default_server_and_v2_wins_as_in_haproxy() {
 }
 
 #[test]
-fn send_proxy_v2_ssl_is_refused_by_name() {
-    let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 send-proxy-v2-ssl"));
-    assert!(e.iter().any(|m| m.contains("send-proxy-v2-ssl")), "{e:?}");
+fn what_a_proxy_v2_header_says_besides_the_addresses() {
+    let b = server_with("send-proxy-v2-ssl-cn proxy-v2-options ssl-cipher,authority,crc32c set-proxy-v2-tlv-fmt(0x20) %[src] set-proxy-v2-tlv-fmt(225) \"a b\"", "");
+    let v2 = b.proxy_v2.expect("fields");
+    assert_eq!(b.send_proxy, ProxyProtocol::V2);
+    assert!(v2.tls && v2.tls_cn && v2.tls_cipher && v2.authority && v2.checksum);
+    assert!(!v2.cert_sig_alg && !v2.cert_key_alg && !v2.unique_id);
+    let fields: Vec<_> = v2.fields.iter().map(|(kind, f)| (*kind, f.text.as_str())).collect();
+    assert_eq!(fields, [(0x20, "%[src]"), (225, "a b")]);
+    // Of default-server they are kept, and the header is undone as a whole.
+    let all = "         default-server send-proxy-v2 proxy-v2-options cert-key,cert-sig,unique-id\n";
+    let v2 = server_with("", all).proxy_v2.expect("fields");
+    assert!(v2.tls && v2.cert_key_alg && v2.cert_sig_alg && v2.unique_id && !v2.tls_cn);
+    let off = server_with("no-send-proxy-v2", all);
+    assert_eq!((off.send_proxy, off.proxy_v2), (ProxyProtocol::Off, None));
+}
+
+#[test]
+fn options_of_a_proxy_v2_header_that_make_no_sense() {
+    for (params, needle) in [
+        ("proxy-v2-options ssl,nonsense", "nonsense"),
+        ("proxy-v2-options", "proxy-v2-options"),
+        ("set-proxy-v2-tlv-fmt(256) x", "set-proxy-v2-tlv-fmt(256)"),
+        ("set-proxy-v2-tlv-fmt x", "set-proxy-v2-tlv-fmt"),
+        ("set-proxy-v2-tlv-fmt(3) x", "crc32c"),
+        ("set-proxy-v2-tlv-fmt(0x20)", "формат"),
+    ] {
+        let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 send-proxy-v2 {params}")));
+        assert!(e.iter().any(|m| m.contains(needle)), "{params}: {e:?}");
+    }
 }
 
 #[test]

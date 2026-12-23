@@ -54,11 +54,6 @@ pub struct Info {
     pub hostname: Option<Vec<u8>>,
     pub ssl_version: Option<Vec<u8>>,
     pub ssl_cipher: Option<Vec<u8>>,
-    pub fc_err: Option<u64>,
-    pub ssl_fc_err: Option<u64>,
-    pub ssl_c_err: Option<u64>,
-    pub ssl_c_ca_err: Option<u64>,
-    pub ssl_fc_is_resumed: Option<bool>,
 }
 
 fn addr(s: &str) -> Option<Addr> {
@@ -169,11 +164,6 @@ impl Info {
             frontend_ssl: true,
             ssl_version: bytes("TLSv1.3"),
             ssl_cipher: bytes("TLS_AES_256_GCM_SHA384"),
-            fc_err: Some(0),
-            ssl_fc_err: Some(0),
-            ssl_c_err: Some(0),
-            ssl_c_ca_err: Some(0),
-            ssl_fc_is_resumed: Some(false),
             ..Info::http_example()
         }
     }
@@ -316,20 +306,5 @@ impl LogInfo for Info {
     }
     fn ssl_cipher(&self) -> Option<&[u8]> {
         self.ssl_cipher.as_deref()
-    }
-    fn fc_err(&self) -> Option<u64> {
-        self.fc_err
-    }
-    fn ssl_fc_err(&self) -> Option<u64> {
-        self.ssl_fc_err
-    }
-    fn ssl_c_err(&self) -> Option<u64> {
-        self.ssl_c_err
-    }
-    fn ssl_c_ca_err(&self) -> Option<u64> {
-        self.ssl_c_ca_err
-    }
-    fn ssl_fc_is_resumed(&self) -> Option<bool> {
-        self.ssl_fc_is_resumed
     }
 }

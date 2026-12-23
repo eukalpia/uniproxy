@@ -65,6 +65,37 @@
     <div id="backends"></div>
     <p id="empty" class="muted" hidden>Nothing matches the filter.</p>
   </section>
+
+  <section class="section" aria-labelledby="h-sess">
+    <h2 id="h-sess">Sessions</h2>
+    <p id="sess-note" class="muted small" hidden></p>
+    <div class="scroll">
+      <table class="grid">
+        <caption class="sr-only">Open connections. Each one can be ended.</caption>
+        <thead>
+          <tr>
+            <th scope="col">ID</th>
+            <th scope="col" class="left">Frontend</th>
+            <th scope="col" class="left">Client</th>
+            <th scope="col" class="left">Server</th>
+            <th scope="col">Age</th>
+            <th scope="col">Requests</th>
+            <th scope="col"><span class="sr-only">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody id="sess-body"></tbody>
+      </table>
+    </div>
+    <p id="sess-empty" class="muted" hidden>No open connections.</p>
+  </section>
+
+  <section class="section" aria-labelledby="h-err">
+    <h2 id="h-err">Last errors</h2>
+    <details id="err-box">
+      <summary>Show the last bad request and response of each frontend and backend</summary>
+      <pre id="err-text" class="errors" tabindex="0"></pre>
+    </details>
+  </section>
 </main>
 
 <dialog id="dlg" class="dlg" aria-labelledby="dlg-title" aria-describedby="dlg-text">

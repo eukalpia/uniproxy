@@ -5,12 +5,14 @@ use std::borrow::Cow;
 use std::rc::Rc;
 use std::time::Duration;
 
+use uniproxy_core::pipe::Patience;
 use uniproxy_h1::{BodyKind, Header, Method, Request, Version, connection_tokens, expects_continue};
 use uniproxy_rules::{Edits, TimeoutKind};
 
 use super::admission::host_without_port;
 use super::rules::Decided;
 use super::{Deciding, header};
+use crate::io::Idle;
 use crate::exchange::CompressReq;
 use crate::fastcgi::Asked;
 use crate::head::{self, Outgoing, method_bytes, own_response};
@@ -66,9 +68,10 @@ pub(crate) struct Times {
     pub queue: Duration,
     /// The wait for the head of the response.
     pub request: Duration,
-    /// The longest silence of the server.
+    /// The longest silence of the server, and of the client.
     pub idle: Duration,
-    pub tunnel: Duration,
+    pub client: Duration,
+    pub tunnel: Patience,
     pub retries: u32,
     /// An answer, or none, may be a reason to try again (`retry_on`); a connection that failed
     /// always may. `disable-l7-retry` turns it off.
@@ -76,12 +79,18 @@ pub(crate) struct Times {
 }
 
 impl Times {
+    /// While a response goes to the client.
+    pub fn towards_client(&self) -> Idle<'static> {
+        Idle::between(self.idle, self.client)
+    }
+
     fn of(route: &ProxyRoute, edits: Option<&Edits>) -> Times {
         let own = Times {
             connect: route.connect,
             queue: route.queue,
             request: route.request,
             idle: route.idle,
+            client: route.client,
             tunnel: route.tunnel,
             retries: route.retries,
             retry_answers: true,
@@ -94,7 +103,8 @@ impl Times {
             queue: e.timeout(TimeoutKind::Queue).unwrap_or(own.queue),
             request: server.unwrap_or(own.request),
             idle: server.unwrap_or(own.idle),
-            tunnel: e.timeout(TimeoutKind::Tunnel).unwrap_or(own.tunnel),
+            client: e.timeout(TimeoutKind::Client).unwrap_or(own.client),
+            tunnel: e.timeout(TimeoutKind::Tunnel).map_or(own.tunnel, |both| own.tunnel.with(both)),
             retries: e.retries().unwrap_or(own.retries),
             retry_answers: !e.l7_retry_off(),
         }
@@ -177,7 +187,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         cache_ticket,
         cache_inval,
         compress: proxy.compress.is_some().then(|| Box::new(CompressReq::of(&req, d.conn.h2))),
-        snapshot: rules_on_response(d, route).then(|| Box::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
+        snapshot: (rules_on_response(d, route) || proxy.introduces).then(|| Box::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
         times: Times::of(proxy, edits),
     })
 }

@@ -37,6 +37,8 @@ pub struct Backend {
     /// `send-proxy`, `send-proxy-v2`). Its addresses are those of the client whose request opens
     /// the connection.
     pub send_proxy: ProxyProtocol,
+    /// `proxy_v2`: what that header says besides the addresses. Only with version 2.
+    pub proxy_v2: Option<super::ProxyV2>,
     /// Starts in maintenance: no traffic until `enable server` (HAProxy `disabled`).
     pub disabled: bool,
     /// The state of this server comes from another one (HAProxy `track`); it runs no checks.
@@ -104,6 +106,7 @@ impl Backend {
             minconn: None,
             replicas: Replicas::One,
             send_proxy: ProxyProtocol::Off,
+            proxy_v2: None,
             disabled: false,
             track: None,
             check: None,

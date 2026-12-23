@@ -49,7 +49,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
     request: &Request,
     plan: &mut Plan,
     route: &ProxyRoute,
-    from: From,
+    from: From<'_>,
     pages: Pages<'_>,
     ex: &mut Exchange,
     arrived: &Cell<u64>,
@@ -60,7 +60,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
         // A dead kept connection would lose the request; see `attempt` for the first one.
         let kept = if from.first { Kept::No } else { Kept::Checked };
         let mut tries = Tries::new(times.retries, route.redispatch);
-        Choice::of(plan, route, from, w).connection(&mut tries, kept, ex).await?
+        Choice::of(plan, route, from, pages).connection(&mut tries, kept, ex).await?
     };
     send(&conn.server, request.bytes_for(conn.server.transport().addr, plan, w), times.idle.into()).await.map_err(|e| match e {
         BodyError::SinkTimeout => Fail::Answer(504, "sH"),
@@ -69,8 +69,12 @@ pub(super) async fn run<I: Intake, O: Outlet>(
 
     let started = Instant::now();
     let between = Between { moved: Cell::new(started), sent: Cell::new(false), head_by: Cell::new(None), answered: Cell::new(false) };
-    let idle = Idle::shared(times.idle, &between.moved);
-    let limits = BodyLimits { framing: &w.svc.limits, max: w.svc.opts.max_body, idle, trailers: conn.server.takes_trailers() };
+    let limits = BodyLimits {
+        framing: &w.svc.limits,
+        max: w.svc.opts.max_body,
+        idle: Idle::between(times.client, times.idle).sharing(&between.moved),
+        trailers: conn.server.takes_trailers(),
+    };
     let waits_for_100 = plan.expect_continue && request.sent == 0;
 
     let ended = {
@@ -85,7 +89,8 @@ pub(super) async fn run<I: Intake, O: Outlet>(
                 false if waits_for_100 && between.moved.get() == started => Asked::HeadOnly,
                 false => Asked::Partly,
             };
-            respond(out, plan, route, Answered { conn: &conn, buf, head_len, asked, idle }, pages, ex).await
+            let idle = times.towards_client().sharing(&between.moved);
+            respond(out, plan, route, Answered { conn: &conn, client: from.peer, buf, head_len, asked, idle }, pages, ex).await
         });
         let mut sent: Option<Result<(), BodyError>> = None;
         let passed = poll_fn(|cx| {
@@ -122,6 +127,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
         passed.map(|p| (p, sent))
     };
     ex.moved(&conn.server);
+    conn.observe(&ended);
     let (passed, sent) = ended?;
     ex.request_read = matches!(sent, Some(Ok(())));
     if ex.request_read && passed.server_clean {

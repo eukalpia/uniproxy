@@ -224,9 +224,7 @@ fn oversized_head_is_431_and_slow_head_is_408() {
 fn idle_keepalive_client_is_closed_silently() {
     rt::block_on(async {
         let b = backend(|_| ok("x"));
-        let mut o = opts();
-        o.keepalive_timeout = Duration::from_millis(150);
-        let p = proxy(&format!("sites:\n{}", site("a.test", b.addr)), o);
+        let p = proxy(&format!("limits: {{ keepalive_timeout: 150ms }}\nsites:\n{}", site("a.test", b.addr)), opts());
         let closed_quietly = client(move || {
             let mut s = connect(p);
             s.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();

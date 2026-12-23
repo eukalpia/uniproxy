@@ -1,5 +1,5 @@
-//! `tune.h2.*`, `tune.http.maxhdr` and the socket buffers of the global section. They become
-//! `limits.http2`, `limits.http2_upstream`, `limits.max_header_fields` and `limits.sockets`.
+//! `tune.h2.*`, `tune.http.maxhdr`, the socket buffers and the limits on rates (`maxconnrate`,
+//! `maxcomprate`, ...) of the global section. They become `limits`.
 //!
 //! These settings trade memory for speed, so one that UniProxy does not go as far with is not an
 //! error: the nearest value is taken, with a warning.
@@ -20,6 +20,15 @@ pub struct Tune {
     pub max_frame_size: Option<u32>,
     pub header_table_size: Option<u32>,
     pub max_header_fields: Option<u32>,
+    pub max_tls_connections: Option<u32>,
+    pub connections_per_second: Option<u32>,
+    pub sessions_per_second: Option<u32>,
+    pub tls_per_second: Option<u32>,
+    /// `maxcomprate`, in kilobytes.
+    pub compression_rate: Option<u32>,
+    pub compression_cpu: Option<u32>,
+    /// `maxzlibmem`, in megabytes.
+    pub compression_memory: Option<u32>,
     /// `fe`, `frontend`, `client`
     pub client: Side,
     /// `be`, `backend`, `server`
@@ -66,6 +75,7 @@ const FRAME: Range = size(16 << 10, 1 << 20);
 const TABLE: Range = size(0, 64 << 10);
 const BUFFER: Range = size(4 << 10, 16 << 20);
 const LOWAT: Range = size(1, 16 << 20);
+const CONNECTIONS: Range = count(1, 10_000_000, false);
 
 /// Handles the keywords of this module. `false`: not one of them.
 pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) -> bool {
@@ -97,6 +107,13 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
         "tune.h2.max-frame-size" => (&mut t.max_frame_size, FRAME),
         "tune.h2.header-table-size" => (&mut t.header_table_size, TABLE),
         "tune.http.maxhdr" => (&mut t.max_header_fields, FIELDS),
+        "maxsslconn" => (&mut t.max_tls_connections, CONNECTIONS),
+        "maxconnrate" => (&mut t.connections_per_second, CONNECTIONS),
+        "maxsessrate" => (&mut t.sessions_per_second, CONNECTIONS),
+        "maxsslrate" => (&mut t.tls_per_second, CONNECTIONS),
+        "maxcomprate" => (&mut t.compression_rate, CONNECTIONS),
+        "maxcompcpuusage" => (&mut t.compression_cpu, count(1, 100, false)),
+        "maxzlibmem" => (&mut t.compression_memory, count(1, 1 << 20, false)),
         "tune.rcvbuf.frontend" | "tune.rcvbuf.client" => (&mut t.client.rcvbuf, BUFFER),
         "tune.rcvbuf.backend" | "tune.rcvbuf.server" => (&mut t.server.rcvbuf, BUFFER),
         "tune.sndbuf.frontend" | "tune.sndbuf.client" => (&mut t.client.sndbuf, BUFFER),

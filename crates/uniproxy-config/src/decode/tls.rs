@@ -4,12 +4,26 @@ use std::path::PathBuf;
 
 use crate::error::{Diags, Pos};
 use crate::model::*;
-use crate::syntax::{Kind, Node};
+use crate::syntax::{Entry, Kind, Node};
 use crate::value;
 
-use super::util::{bool_value, fields, get, null_error, path_text, required, text, typed};
+use super::util::{bool_value, fields, get, null_error, path_text, required, string_list, text, typed};
 
-const TLS_GLOBAL_KEYS: &[&str] = &["acme_email", "acme_ca", "storage", "certs", "min_version", "max_version", "cipher_suites", "curves", "tickets"];
+const TLS_GLOBAL_KEYS: &[&str] = &[
+    "acme_email",
+    "acme_ca",
+    "storage",
+    "certs",
+    "min_version",
+    "max_version",
+    "cipher_suites",
+    "curves",
+    "tickets",
+    "default_cert",
+];
+
+const TCP_TLS_KEYS: &[&str] =
+    &["cert", "key", "certs", "min_version", "max_version", "cipher_suites", "curves", "tickets", "alpn", "client_auth"];
 
 const CLIENT_AUTH_KEYS: &[&str] = &["ca", "verify", "crl"];
 
@@ -29,32 +43,73 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
         Some(e) => Some(typed(d, &e.value, value::parse_dir)?),
         None => None,
     };
-    let min_version = match get(entries, "min_version") {
-        Some(e) => typed(d, &e.value, value::parse_tls_version)?,
-        None => TlsVersion::Tls12,
-    };
-    let max_version = match get(entries, "max_version") {
-        Some(e) => typed(d, &e.value, value::parse_tls_version)?,
-        None => TlsVersion::Tls13,
-    };
-    let cipher_suites = match get(entries, "cipher_suites") {
-        Some(e) => decode_suites(d, &e.value)?,
-        None => Vec::new(),
-    };
-    let curves = match get(entries, "curves") {
-        Some(e) => decode_curves(d, &e.value)?,
-        None => Vec::new(),
-    };
-    let tickets = match get(entries, "tickets") {
-        Some(e) => bool_value(d, &e.value)?,
-        None => true,
-    };
+    let policy = decode_policy(d, entries, node.pos, &TlsPolicy::default())?;
     let certs = match get(entries, "certs") {
         Some(e) => decode_cert_paths(d, &e.value)?,
         None => Vec::new(),
     };
-    check_versions(d, node.pos, min_version, max_version, &cipher_suites)?;
-    Some(GlobalTls { acme_email, acme_ca, storage, certs, min_version, max_version, cipher_suites, curves, tickets })
+    let default_cert = match get(entries, "default_cert") {
+        Some(e) => Some(path_text(d, &e.value)?),
+        None => None,
+    };
+    Some(GlobalTls { acme_email, acme_ca, storage, policy, certs, default_cert })
+}
+
+/// The versions, suites, curves and tickets that the block `entries` allows; what it does not say
+/// is as in `base`.
+fn decode_policy(d: &mut Diags, entries: &[Entry], pos: Pos, base: &TlsPolicy) -> Option<TlsPolicy> {
+    let mut p = base.clone();
+    if let Some(e) = get(entries, "min_version") {
+        p.min_version = typed(d, &e.value, value::parse_tls_version)?;
+    }
+    if let Some(e) = get(entries, "max_version") {
+        p.max_version = typed(d, &e.value, value::parse_tls_version)?;
+    }
+    if let Some(e) = get(entries, "cipher_suites") {
+        p.cipher_suites = decode_suites(d, &e.value)?;
+    }
+    if let Some(e) = get(entries, "curves") {
+        p.curves = decode_curves(d, &e.value)?;
+    }
+    if let Some(e) = get(entries, "tickets") {
+        p.tickets = bool_value(d, &e.value)?;
+    }
+    check_versions(d, pos, p.min_version, p.max_version, &p.cipher_suites)?;
+    Some(p)
+}
+
+/// `tcp[].tls`. `base`: the policy of the top-level `tls`.
+pub(super) fn decode_tcp_tls(d: &mut Diags, node: &Node, base: &TlsPolicy) -> Option<TcpTls> {
+    let entries = fields(d, node, TCP_TLS_KEYS)?;
+    let mut path = |key: &str| match get(entries, key) {
+        Some(e) => path_text(d, &e.value).map(Some),
+        None => Some(None),
+    };
+    let (cert, key) = (path("cert")?, path("key")?);
+    let certs = match get(entries, "certs") {
+        Some(e) => decode_cert_paths(d, &e.value)?,
+        None => Vec::new(),
+    };
+    if cert.is_none() && (key.is_some() || certs.is_empty()) {
+        d.err(node.pos, "tls без сертификата", Some("cert: <файл PEM с цепочкой и ключом>, cert и key, или certs: [<файлы и каталоги>]".into()));
+        return None;
+    }
+    let policy = decode_policy(d, entries, node.pos, base)?;
+    let mut alpn = Vec::new();
+    if let Some(e) = get(entries, "alpn") {
+        for (name, pos) in string_list(d, &e.value, "протоколов ALPN")? {
+            if name.is_empty() || name.len() > 255 {
+                d.err(pos, "имя протокола ALPN: от 1 до 255 байт", Some("например: alpn: [imap]".into()));
+                return None;
+            }
+            alpn.push(name);
+        }
+    }
+    let client_auth = match get(entries, "client_auth") {
+        Some(e) => Some(decode_client_auth(d, &e.value)?),
+        None => None,
+    };
+    Some(TcpTls { cert, key, certs, policy, alpn, client_auth })
 }
 
 /// `certs: [<file or directory>, ...]`.

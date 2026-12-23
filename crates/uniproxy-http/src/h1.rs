@@ -2,15 +2,17 @@
 //! an exchange over it.
 
 use std::cell::Cell;
+use std::pin::pin;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
-use uniproxy_core::pipe::pipe;
-use uniproxy_h1::{BodyKind, Limits, Status, expects_continue, parse_request, request_body};
+use uniproxy_core::pipe::{Patience, pipe};
+use uniproxy_h1::{BodyKind, H1Error, Limits, Status, expects_continue, parse_request, request_body};
 use uniproxy_rt::{self as rt, AsyncStream};
 
 use crate::access_log::{self, LogLine, Reached};
+use crate::bad_message;
 use crate::client_conn::ClientConn;
 use crate::decide::{self, Broken, Follows, Memo, Plan, Waiting};
 use crate::exchange::{self, Body, Exchange, Gone, Head, Inlined, Intake, Outlet};
@@ -25,12 +27,12 @@ use crate::timeline::Arrival;
 /// one write with their head.
 const STREAM_BUF: usize = 16 * 1024;
 
-/// Serves the requests of one connection until it ends.
-pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: ClientConn, w: &Rc<Worker>) {
+/// Serves the requests of one connection until it ends. `early`: what has been read from it.
+pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early: Option<Buf>, conn: ClientConn, w: &Rc<Worker>) {
     let counted = Counted::open(w, &conn);
     let opts = &w.svc.opts;
     let conn = Rc::new(conn);
-    let mut buf = Some(rt::small_buf_pool().get());
+    let mut buf = Some(early.unwrap_or_else(|| rt::small_buf_pool().get()));
     // The server this connection used last (`prefer_last_server`).
     let mut last_server: Option<usize> = None;
     // When the last request was over.
@@ -65,7 +67,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
                 ex.answered(&page);
                 ex.term = term;
                 let nowhere = Reached { site: None, route: None };
-                access_log::finished(w, &conn, nowhere, line.as_ref(), &ex, None, &came);
+                access_log::finished(w, &conn, nowhere, line.as_ref(), &mut ex, None, &came);
                 if term != "CR" && send_bytes(&client, page, opts.write_timeout).await.is_ok() {
                     io::linger(&client).await;
                 }
@@ -80,6 +82,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
             crate::h2::serve_h2(client, buf.take().expect("buffer"), conn, w.clone()).await;
             return;
         }
+        conn.session.count_request();
         let head = &buf.as_ref().expect("buffer").as_slice()[..head_len];
         let line = w.log.as_ref().map(|_| LogLine::of_head(head));
         let head_only = head.starts_with(b"HEAD ");
@@ -102,9 +105,12 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
         let keep = match decided {
             Ok(plan) => {
                 let mut inn = Http1In { io: &client, buf: &mut buf };
-                let client = who.local.map(|dst| uniproxy_core::announce::Client { src: who.peer, dst });
-                let from = exchange::From { peer: who.peer, client, first, last_server };
-                let keep = exchange::run(&mut inn, &mut out, plan, from, w, &mut ex).await;
+                let from = exchange::From { peer: who.peer, client: who.as_client(), session: &conn.session, first, last_server };
+                let kept = conn.session.unless_killed(pin!(exchange::run(&mut inn, &mut out, plan, from, w, &mut ex))).await;
+                let keep = kept.unwrap_or_else(|| {
+                    ex.term = "CD";
+                    false
+                });
                 last_server = ex.server_index.or(last_server);
                 keep
             }
@@ -118,7 +124,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
                 out.answer(bytes, head_only).await.is_ok() && !close && skip_body(&client, &mut buf, memo.follows, w).await
             }
         };
-        access_log::finished(w, who, reached, line.as_ref(), &ex, memo.txn(), &came);
+        access_log::finished(w, who, reached, line.as_ref(), &mut ex, memo.txn(), &came);
         last = Some(rt::now());
         // Under pressure (a loop lags), idle keep-alive connections are not kept: closing
         // after the response sheds load without refusing anyone.
@@ -196,11 +202,16 @@ fn decide_head(w: &Worker, conn: &Rc<ClientConn>, head: &[u8], memo: &mut Memo) 
     let req = match parse_request(head, &w.svc.limits, fields.get()) {
         Ok(Status::Complete { value, .. }) => value,
         Ok(Status::Partial) => return Err(decide::error(w, 400)),
-        Err(e) => return Err(decide::error(w, e.status_code())),
+        Err(e) => return Err(refused(w, conn, head, e)),
     };
-    let body = request_body(&req).map_err(|e| decide::error(w, e.status_code()))?;
+    let body = request_body(&req).map_err(|e| refused(w, conn, head, e))?;
     memo.follows = (body != BodyKind::None).then(|| Follows { framing: body, waits: expects_continue(req.headers) });
     decide::decide(w, conn, &req, body, memo)
+}
+
+fn refused(w: &Worker, conn: &ClientConn, head: &[u8], error: H1Error) -> Halt {
+    bad_message::request(w, conn, head, error);
+    decide::error(w, error.status_code())
 }
 
 /// A client connection counted in the statistics while it is open.
@@ -340,7 +351,7 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
         let written = out.len() as u64;
         send(self.io, Buf::from_vec(out), idle).await?;
         let rest = match (left, coding) {
-            (kind, Some(c)) => forward_encoded(server, self.io, buf, kind, limits, &mut c.encoder, idle, tap).await?,
+            (kind, Some(c)) => forward_encoded(server, self.io, buf, kind, limits, c, idle, tap).await?,
             (BodyKind::None | BodyKind::Length(0), None) => 0,
             (BodyKind::Length(n), None) => forward_length(server, self.io, buf, n, idle, tap).await?,
             (BodyKind::Chunked, None) => forward_chunked(server, self.io, buf, &BodyLimits { framing: limits, max: None, idle, trailers }, tap).await?,
@@ -349,15 +360,15 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
         Ok(written + rest)
     }
 
-    async fn tunnel(&mut self, server: &ServerConn, early: &[u8], idle: Duration) -> (u64, u64) {
+    async fn tunnel(&mut self, server: &ServerConn, early: &[u8], patience: Patience) -> (u64, u64) {
         let mut out = std::mem::take(&mut self.head);
         out.extend_from_slice(early);
         let first = out.len() as u64;
-        if send_bytes(self.io, out, idle).await.is_err() {
+        if send_bytes(self.io, out, patience.client).await.is_err() {
             return (0, 0);
         }
         // Nothing of the client is waiting: `check` refuses an upgrade that is followed by more.
-        let moved = pipe(self.io, server, idle, |_, _| {}).await;
+        let moved = pipe(self.io, server, patience, |_, _| {}).await;
         (moved.up, first + moved.down)
     }
 

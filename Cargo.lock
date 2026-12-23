@@ -1234,6 +1234,7 @@ dependencies = [
  "uniproxy-rt",
  "uniproxy-stats",
  "uniproxy-stick",
+ "uniproxy-time",
  "uniproxy-tls",
 ]
 
@@ -1308,6 +1309,8 @@ dependencies = [
  "uniproxy-buf",
  "uniproxy-config",
  "uniproxy-dns",
+ "uniproxy-fcgi",
+ "uniproxy-h2conn",
  "uniproxy-rt",
  "uniproxy-rules",
  "uniproxy-stats",
@@ -1417,6 +1420,7 @@ dependencies = [
  "proptest",
  "serde_json",
  "uniproxy-addr",
+ "uniproxy-io",
  "uniproxy-syslog",
  "uniproxy-time",
 ]

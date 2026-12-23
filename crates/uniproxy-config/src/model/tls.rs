@@ -15,14 +15,27 @@ pub struct AdminTls {
 }
 
 /// Глобальные настройки TLS: и для сайтов, и для TLS-листенера.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GlobalTls {
     /// Почта для ACME. Пока не задана, автоматический HTTPS работает без неё.
     pub acme_email: Option<String>,
     /// Адрес каталога ACME. `None` — Let's Encrypt (боевой).
     pub acme_ca: Option<String>,
     /// Каталог для аккаунта и сертификатов ACME. `None` — значение по умолчанию бинарника.
-    pub storage: Option<std::path::PathBuf>,
+    pub storage: Option<PathBuf>,
+    /// Для сайтов, и для TCP-слушателей, у которых не сказано иное.
+    pub policy: TlsPolicy,
+    /// Файлы сертификатов и каталоги с ними (`certs`), по порядку конфигурации.
+    pub certs: Vec<PathBuf>,
+    /// Клиент, чьё имя не покрыто сертификатом, и клиент без SNI, получают сертификат из этого
+    /// файла или каталога (`default_cert`; каталог — его первый файл). Файл тоже обслуживается
+    /// под своими именами. `None` — не получают.
+    pub default_cert: Option<PathBuf>,
+}
+
+/// Какой TLS принимает слушатель.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsPolicy {
     /// Наименьшая версия TLS (`min_version`). По умолчанию `1.2`.
     pub min_version: TlsVersion,
     /// Наибольшая версия TLS (`max_version`). По умолчанию `1.3`.
@@ -32,26 +45,36 @@ pub struct GlobalTls {
     pub cipher_suites: Vec<String>,
     /// Кривые для ECDHE (`curves`). Пусто — все.
     pub curves: Vec<String>,
-    /// Билеты сессии (`tickets`). По умолчанию `true`, как раньше.
+    /// Билеты сессии (`tickets`). По умолчанию `true`.
     pub tickets: bool,
-    /// Файлы сертификатов и каталоги с ними (`certs`), по порядку конфигурации.
-    pub certs: Vec<std::path::PathBuf>,
 }
 
-impl Default for GlobalTls {
+impl Default for TlsPolicy {
     fn default() -> Self {
-        GlobalTls {
-            acme_email: None,
-            acme_ca: None,
-            storage: None,
+        TlsPolicy {
             min_version: TlsVersion::Tls12,
             max_version: TlsVersion::Tls13,
             cipher_suites: Vec::new(),
             curves: Vec::new(),
             tickets: true,
-            certs: Vec::new(),
         }
     }
+}
+
+/// `tcp[].tls`: слушатель заканчивает TLS сам, к серверам идёт расшифрованный поток.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TcpTls {
+    /// Сертификат для клиента, чьё имя не покрыто `certs`, и клиента без SNI: файл или каталог (его
+    /// первый файл). Без него такой клиент получает отказ.
+    pub cert: Option<PathBuf>,
+    /// Ключ `cert`. `None`: он в том же файле или в `<файл>.key`.
+    pub key: Option<PathBuf>,
+    /// Файлы сертификатов и каталоги с ними; клиент получает сертификат по имени.
+    pub certs: Vec<PathBuf>,
+    pub policy: TlsPolicy,
+    /// Протоколы ALPN в порядке предпочтения. Пусто — ALPN клиента не важен.
+    pub alpn: Vec<String>,
+    pub client_auth: Option<ClientAuth>,
 }
 
 /// `client_auth: { ca, verify, crl }`.

@@ -32,7 +32,8 @@ impl Exchange {
                     Stage::Connect => times.connect,
                     Stage::Queue => times.queue,
                     Stage::Server => times.request,
-                    Stage::Tunnel => times.tunnel,
+                    Stage::Tunnel => times.tunnel.server,
+                    Stage::Client => times.client,
                     Stage::Tarpit => return None,
                 })
             }

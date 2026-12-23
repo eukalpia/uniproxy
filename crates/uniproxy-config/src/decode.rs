@@ -26,6 +26,7 @@ mod listen;
 mod log;
 mod options;
 mod proxy;
+pub(crate) mod proxy_v2;
 mod route;
 mod rules;
 mod site;
@@ -43,7 +44,7 @@ use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 
 use self::dns::decode_dns;
-use self::fastcgi::{check_uses, decode_fastcgi_apps};
+use self::fastcgi::{attach_checks, check_uses, decode_fastcgi_apps};
 use self::health::decode_named_checks;
 use self::errors_pages::decode_http_errors;
 use self::global::{decode_api, decode_limits, decode_run, decode_trusted_proxies};
@@ -108,7 +109,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     };
     let tcp_entry = get(entries, "tcp");
     let tcp = match tcp_entry {
-        Some(e) => decode_tcp_list(d, &e.value, &named),
+        Some(e) => decode_tcp_list(d, &e.value, &named, &tls.as_ref().map(|t| t.policy.clone()).unwrap_or_default()),
         None => Vec::new(),
     };
 
@@ -122,6 +123,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     };
     check_errorfiles(d, root, &sites, &http_errors);
     check_uses(d, fastcgi_apps.as_deref().unwrap_or(&[]), &sites);
+    attach_checks(d, fastcgi_apps.as_deref().unwrap_or(&[]), &mut sites);
     track::check_tracks(d, &sites);
     let (tls, log, limits) = (tls?, log?, limits?);
     Some(Config {
@@ -162,9 +164,12 @@ fn decode_global_blocks(d: &mut Diags, entries: &[Entry]) -> (Option<GlobalTls>,
             access: AccessLog::Stdout,
             format: LogFormat::Default,
             tcp_format: LogFormat::Default,
+            error_format: LogFormat::Default,
             separate_errors: false,
             tag: DEFAULT_LOG_TAG.to_string(),
             targets: Vec::new(),
+            send_hostname: SendHostname::Default,
+            format_sd: None,
         }),
     };
     let limits = match get(entries, "limits") {

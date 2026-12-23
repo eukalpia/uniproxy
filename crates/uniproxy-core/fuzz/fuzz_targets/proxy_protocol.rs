@@ -1,13 +1,18 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use uniproxy_core::proxy_protocol::{ProxyInfo, encode_v1, encode_v2, parse};
+use uniproxy_core::proxy_protocol::{ProxyInfo, encode_v1, encode_v2, fields_of, parse};
 
 fuzz_target!(|data: &[u8]| {
     let Ok(Some((info, n))) = parse(data) else {
         return;
     };
     assert!(n > 0 && n <= data.len(), "consumed {n} of {} bytes", data.len());
+
+    let fields = fields_of(&data[..n]);
+    for kind in 0..=255 {
+        assert!(fields.get(kind).is_none_or(|v| v.len() < n), "a field is longer than its header");
+    }
 
     // The consumed bytes alone are a complete header with the same meaning.
     assert_eq!(

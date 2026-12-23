@@ -9,39 +9,53 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use uniproxy_acl::cond::AclSet;
 use uniproxy_acl::conv::Scratch;
-use uniproxy_acl::ctx::{Ctx, Timers};
+use uniproxy_acl::ctx::{Ctx, FrontConn, Timers, TlsSession};
 use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
 use uniproxy_addr::Addr;
-use uniproxy_config::model::{LogFormat, TcpLogging};
+use uniproxy_config::model::{LogConfig, LogFormat, TcpLogging};
 use uniproxy_core::gate::Gate;
 use uniproxy_core::lb::{Pool, Server};
 use uniproxy_core::meter::Meter;
-use uniproxy_core::tcp_rules::Place;
+use uniproxy_core::greeting::ClientTls;
+use uniproxy_core::tcp_rules::{Place, front_conn};
 use uniproxy_core::visit::{Journal, Visit};
+use uniproxy_http::failure_log::FailureLog;
 use uniproxy_log::{AccessRecord, Level, LogHandle, format_default, format_json, is_anomaly};
 use uniproxy_rules::{LogFmt, LogLevel};
 use uniproxy_rules::logfmt::{LogInfo, builtin};
 
-pub(crate) enum TcpFormat {
+/// The line of a connection, and the structured data of its syslog copy.
+pub(crate) struct TcpFormat {
+    line: TcpLine,
+    /// `log.format_sd`, compiled. `None` when it is not set.
+    sd: Option<LogFmt>,
+    /// The lines of clients that got no further than their TLS handshake or PROXY header.
+    failures: FailureLog,
+}
+
+enum TcpLine {
     Default,
     Json,
     Haproxy(LogFmt),
 }
 
 impl TcpFormat {
-    pub(crate) fn compile(format: &LogFormat, acls: &AclSet) -> Result<TcpFormat, String> {
-        let text = match format {
-            LogFormat::Default => return Ok(TcpFormat::Default),
-            LogFormat::Json => return Ok(TcpFormat::Json),
-            LogFormat::Haproxy(text) => text.as_str(),
+    pub(crate) fn compile(log: &LogConfig, acls: &AclSet) -> Result<TcpFormat, String> {
+        let line = match &log.tcp_format {
+            LogFormat::Default => TcpLine::Default,
+            LogFormat::Json => TcpLine::Json,
+            LogFormat::Haproxy(text) => {
+                let text = match text.as_str() {
+                    "tcplog" => builtin::TCPLOG,
+                    "clf" => builtin::TCPLOG_CLF,
+                    custom => custom,
+                };
+                TcpLine::Haproxy(LogFmt::compile_log(text, acls).map_err(|e| format!("log.tcp_format: {e}"))?)
+            }
         };
-        let text = match text {
-            "tcplog" => builtin::TCPLOG,
-            "clf" => builtin::TCPLOG_CLF,
-            custom => custom,
-        };
-        LogFmt::compile_log(text, acls).map(TcpFormat::Haproxy).map_err(|e| format!("log.tcp_format: {e}"))
+        let sd = log.format_sd.as_deref().map(|text| LogFmt::compile_sd(text, acls).map_err(|e| format!("log.format_sd: {e}"))).transpose()?;
+        Ok(TcpFormat { line, sd, failures: FailureLog::of(log, acls)? })
     }
 }
 
@@ -58,20 +72,34 @@ pub(crate) struct Listener {
 
 /// Writes the connections of `listener` to `log`.
 pub(crate) fn journal(listener: Listener, format: Arc<TcpFormat>, log: Rc<LogHandle>) -> Journal {
-    let reused = RefCell::new((Vec::with_capacity(256), Scratch::default()));
+    let reused = RefCell::new((Vec::with_capacity(256), Vec::new(), Scratch::default()));
     Rc::new(move |visit| {
+        if let Some(error) = visit.lost {
+            if !(listener.logging.dontlog_null && error.left()) {
+                format.failures.write(&log, &listener.name, visit.ends, error);
+            }
+            return;
+        }
         let Some(level) = level(&listener, visit) else { return };
         let seen = Seen { listener: &listener, visit, ended: SystemTime::now(), lasted: visit.since.elapsed() };
-        match &*format {
-            TcpFormat::Default => log.log_at(level, |line| format_default(&seen.record(), line)),
-            TcpFormat::Json => log.log_at(level, |line| format_json(&seen.record(), line)),
-            TcpFormat::Haproxy(format) => {
-                let (text, scratch) = &mut *reused.borrow_mut();
-                text.clear();
-                format.render_log(&seen, &seen, scratch, text);
-                log.log_at(level, |line| line.push_logline(text));
-            }
+        let (text, sd_text, scratch) = &mut *reused.borrow_mut();
+        text.clear();
+        sd_text.clear();
+        if let TcpLine::Haproxy(line) = &format.line {
+            line.render_log(&seen, &seen, scratch, text);
         }
+        if let Some(sd) = format.sd.as_ref().filter(|_| log.wants_sd()) {
+            sd.render_log(&seen, &seen, scratch, sd_text);
+        }
+        log.log_sd_at(
+            level,
+            |lb| lb.push_logline(sd_text),
+            |line| match &format.line {
+                TcpLine::Default => format_default(&seen.record(), line),
+                TcpLine::Json => format_json(&seen.record(), line),
+                TcpLine::Haproxy(_) => line.push_logline(text),
+            },
+        );
     })
 }
 
@@ -94,6 +122,10 @@ struct Seen<'a> {
 }
 
 impl Seen<'_> {
+    fn tls(&self) -> Option<&ClientTls> {
+        self.visit.tls.as_ref()
+    }
+
     fn server(&self) -> Option<&Server> {
         self.listener.pool.servers().get(self.visit.server?).map(|s| &**s)
     }
@@ -161,6 +193,15 @@ impl LogInfo for Seen<'_> {
     fn frontend_name(&self) -> Option<&[u8]> {
         Some(self.listener.name.as_bytes())
     }
+    fn frontend_ssl(&self) -> bool {
+        self.tls().is_some()
+    }
+    fn ssl_cipher(&self) -> Option<&[u8]> {
+        self.tls()?.session?.cipher.map(str::as_bytes)
+    }
+    fn ssl_version(&self) -> Option<&[u8]> {
+        self.tls()?.session.map(|s| s.protocol.as_bytes())
+    }
     fn backend_name(&self) -> Option<&[u8]> {
         self.frontend_name()
     }
@@ -220,15 +261,40 @@ impl Ctx for Seen<'_> {
     fn dst(&self) -> Option<SocketAddr> {
         self.visit.ends.local?.inet()
     }
+    fn ssl_fc(&self) -> bool {
+        self.tls().is_some()
+    }
+    fn ssl_sni(&self) -> Option<&[u8]> {
+        self.tls()?.sni.as_deref().map(str::as_bytes)
+    }
+    fn alpn(&self) -> Option<&[u8]> {
+        self.tls()?.alpn.as_deref()
+    }
+    fn ssl_client_cert(&self) -> Option<&[u8]> {
+        self.tls()?.cert.as_deref()
+    }
+    fn ssl_front_cert(&self) -> Option<&[u8]> {
+        self.tls()?.own_cert()
+    }
+    fn tls_session(&self) -> Option<TlsSession> {
+        self.tls()?.session
+    }
+    fn front_conn(&self) -> Option<FrontConn> {
+        Some(front_conn(self.visit.announced.as_ref()))
+    }
     fn timers(&self) -> Option<Timers> {
         Some(self.times())
     }
     fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
         self.place().counter(name, arg)
     }
+    fn var(&self, name: &str) -> Option<Sample<'_>> {
+        self.visit.vars.get(name)
+    }
     fn fact(&self, which: Fact) -> Option<Sample<'_>> {
         let bytes = |n: &Cell<u64>| Some(Sample::Int(i64::try_from(n.get()).unwrap_or(i64::MAX)));
         match which {
+            Fact::Announced(kind) => Some(Sample::Str(self.visit.announced.as_ref()?.get(kind)?.into())),
             Fact::ServerName => Some(Sample::Str(self.server()?.name().as_bytes().into())),
             Fact::Retries => Some(Sample::Int(i64::from(self.visit.retries))),
             Fact::End => Some(Sample::Str(self.visit.end.as_bytes().into())),

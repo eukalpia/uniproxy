@@ -35,7 +35,7 @@ pub struct HealthCheck {
     pub agent: Option<AgentCheck>,
     /// HTTP-метод проверки (`health.method`), по умолчанию `GET`.
     pub method: String,
-    /// `health.host`: значение заголовка Host; по умолчанию адрес (или TLS-имя).
+    /// `health.host`: значение заголовка Host, log-format; по умолчанию адрес (или TLS-имя).
     pub host: Option<String>,
     /// `health.headers`: дополнительные заголовки запроса проверки (имя, значение).
     pub headers: Vec<(String, String)>,
@@ -54,6 +54,20 @@ pub struct HealthCheck {
     /// `health.tls`: проверка по TLS (`true`, HAProxy `check-ssl`) или открытым текстом (`false`,
     /// `no-check-ssl`). Без ключа: как трафик, если проверка идёт на адрес сервера.
     pub tls: Option<bool>,
+    /// `health.path_fmt`: путь запроса как формат (HAProxy `uri-lf`); вместо `path`.
+    pub path_fmt: Option<String>,
+    /// `health.body` / `health.body_fmt`: тело запроса проверки, как текст или как формат (`body-lf`).
+    pub body: Option<HttpBody>,
+    /// `health.vars`: `set-var` и `unset-var` до запроса, по порядку (HAProxy `http-check set-var`).
+    pub vars: Vec<VarAction>,
+    /// `health.h2`: HTTP-проверка по HTTP/2 (`check-proto h2`): h2c без TLS, `h2` по ALPN с TLS.
+    pub h2: bool,
+    /// The FastCGI application of the route, when it uses one: an HTTP check then runs the
+    /// application (FastCGI request, CGI reply), as HAProxy checks FastCGI servers. Set from the
+    /// route's `fastcgi`, not written by hand.
+    pub fcgi: Option<FcgiCheck>,
+    /// `health.send_state`: заголовок `X-Haproxy-Server-State` с состоянием сервера (HAProxy `http-check send-state`).
+    pub send_state: bool,
     /// `health.send_proxy`: заголовок PROXY в проверке (`true`, HAProxy `check-send-proxy`) или без
     /// него (`false`). Без ключа: как трафик, если проверка идёт на адрес сервера.
     pub send_proxy: Option<bool>,
@@ -68,6 +82,9 @@ pub struct ServerCheck {
     /// `check: имя`: проверка из раздела `checks`, которой проверяется этот сервер вместо проверки
     /// маршрута (у HAProxy — `healthcheck NAME` в строке `server`). Поля ниже её уточняют.
     pub base: Option<Box<HealthCheck>>,
+    /// Имя проверки из `checks`, которой взят `base`. Нужно для записи конфига; при загрузке
+    /// задаётся самим `check: NAME` или `use: NAME`.
+    pub base_name: Option<String>,
     pub port: Option<u16>,
     pub addr: Option<std::net::IpAddr>,
     pub tls: Option<bool>,
@@ -79,6 +96,15 @@ pub struct ServerCheck {
     pub downinter: Option<Duration>,
     pub rise: Option<u32>,
     pub fall: Option<u32>,
+    /// `observe` of this server: `Some(None)` is `observe` off here, `None` is the route's.
+    pub observe: Option<Option<ObserveMode>>,
+    /// `check-proto h2` of this server: `Some(true)` HTTP/2, `Some(false)` HTTP/1.1.
+    pub h2: Option<bool>,
+    pub error_limit: Option<u32>,
+    pub on_error: Option<OnError>,
+    pub init_state: Option<InitState>,
+    /// `agent`: `Some(None)` is `no-agent-check` here, `None` is the route's.
+    pub agent: Option<Option<AgentCheck>>,
 }
 
 /// Значения по умолчанию для HTTP-маршрута: `GET /` каждые 5 с, 2 успеха / 3 неудачи.
@@ -111,8 +137,22 @@ impl Default for HealthCheck {
             addr: None,
             tls: None,
             send_proxy: None,
+            path_fmt: None,
+            body: None,
+            vars: Vec::new(),
+            send_state: false,
+            h2: false,
+            fcgi: None,
         }
     }
+}
+
+/// The application that an HTTP check of a FastCGI route runs: its document root and index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FcgiCheck {
+    pub docroot: String,
+    /// Appended to a script name that ends with `/`. Empty when none.
+    pub index: String,
 }
 
 impl HealthCheck {
@@ -180,6 +220,9 @@ pub enum CheckKind {
     Ldap,
     /// SSL hello (`option ssl-hello-chk`): ClientHello SSLv3, ожидается запись TLS.
     SslHello,
+    /// gRPC health (`grpc.health.v1.Health/Check`) over HTTP/2 for `service` (empty: the server as a
+    /// whole). Passes when the reply says SERVING. Not an HAProxy kind.
+    Grpc { service: String },
 }
 
 /// `health.mysql`: форма пакета входа MySQL (HAProxy `post-41` / `pre-41`).
@@ -223,6 +266,62 @@ pub struct HttpRule {
     pub test: HttpTest,
     /// `comment <msg>`: добавляется к причине, если правило не выполнилось (HAProxy `comment`).
     pub comment: Option<String>,
+    /// `min-recv`, `ok-status`, `error-status`, `tout-status` правила.
+    pub opts: ExpectOpts,
+}
+
+/// When an `expect` rule is judged, and what follows from it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExpectOpts {
+    /// `min_recv`: the reply is judged when so many bytes have come, or its end, and that is
+    /// final. `None`: at once, and again with all that comes while there is no match.
+    pub min_recv: Option<u32>,
+    /// `on_match: drain`: when all rules hold and this is the last one, the server keeps the
+    /// clients it has and gets no new ones (HAProxy `ok-status L7OKC`).
+    pub drain_on_match: bool,
+    /// `on_mismatch: drain`: the same when the rule does not hold, in place of a failed check
+    /// (`error-status L7OKC`).
+    pub drain_on_mismatch: bool,
+}
+
+/// What a name or a value of a header must be like.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pattern {
+    pub how: PatternHow,
+    pub text: String,
+}
+
+impl Pattern {
+    /// The text itself.
+    pub fn is(text: impl Into<String>) -> Pattern {
+        Pattern { how: PatternHow::Is, text: text.into() }
+    }
+}
+
+/// How the text of a [`Pattern`] is compared (HAProxy `-m str|beg|end|sub|reg`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatternHow {
+    Is,
+    Begins,
+    Ends,
+    Contains,
+    Regex,
+}
+
+impl PatternHow {
+    /// Each way, with what its key ends in: `name`, `name_beg`, `name_end`, `name_sub`, `name_reg`.
+    pub const ALL: [(PatternHow, &'static str); 5] = [
+        (PatternHow::Is, ""),
+        (PatternHow::Begins, "_beg"),
+        (PatternHow::Ends, "_end"),
+        (PatternHow::Contains, "_sub"),
+        (PatternHow::Regex, "_reg"),
+    ];
+
+    /// What the key of this way ends in.
+    pub fn suffix(self) -> &'static str {
+        PatternHow::ALL.iter().find(|(how, _)| *how == self).map_or("", |(_, suffix)| suffix)
+    }
 }
 
 /// Что проверяется в ответе HTTP-проверки.
@@ -236,8 +335,10 @@ pub enum HttpTest {
     String(Vec<u8>),
     /// `rstring <regex>`: регулярное выражение по телу (первые 16 KiB).
     RString(String),
-    /// `header <имя> [value <значение>]`: заголовок есть (и равен значению, если задано).
-    Header { name: String, value: Option<String> },
+    /// `header`: a header with such a name and, when `value` is given, such a value. Each value of
+    /// a list with commas is looked at by itself; with `whole`, the line is taken as it is
+    /// (HAProxy `hdr` and `fhdr`).
+    Header { name: Pattern, value: Option<Pattern>, whole: bool },
 }
 
 /// Один шаг последовательности `health.tcp` (HAProxy `tcp-check`).
@@ -245,9 +346,50 @@ pub enum HttpTest {
 pub enum TcpStep {
     /// `send`: байты (строка, экранирование `\r\n` уже раскрыто) или hex через `send_binary`.
     Send(Vec<u8>),
+    /// `send_fmt`: формат (HAProxy `send-lf`): его значение уходит как есть.
+    SendFmt(String),
+    /// `send_binary_fmt`: формат из hex-цифр (HAProxy `send-binary-lf`).
+    SendBinaryFmt(String),
     /// `expect`: ждать ответ, который совпадает с правилом (в пределах одного шага). `comment`
     /// добавляется к причине, если правило не выполнилось.
-    Expect(TcpExpect, Option<String>),
+    Expect(TcpExpect, Option<String>, ExpectOpts),
+    /// `set_var` и `unset_var`: переменная проверки.
+    Var(VarAction),
+}
+
+/// `body` of an HTTP check: text as it is, or a log-format string (`body-lf`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HttpBody {
+    Text(String),
+    Fmt(String),
+}
+
+/// A variable action of a check (HAProxy `set-var`, `set-var-fmt`, `unset-var`). `name` has its
+/// scope: `check.x` lives for one run of the check, `proc.x` for the process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VarAction {
+    Set { name: String, conds: Vec<VarCond>, value: VarValue },
+    Unset { name: String },
+}
+
+/// What a `set-var` stores: a sample expression (`expr`) or a log-format string (`fmt`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VarValue {
+    Expr(String),
+    Fmt(String),
+}
+
+/// The conditions of `set-var` (`ifexists`, `ifempty`, `ifset`, `ifgt`, ...): all must hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VarCond {
+    IfExists,
+    IfNotExists,
+    IfSet,
+    IfNotSet,
+    IfEmpty,
+    IfNotEmpty,
+    IfGt,
+    IfLt,
 }
 
 /// Что ждать в ответе шага `expect`.
@@ -259,11 +401,15 @@ pub enum TcpExpect {
     RString(String),
     /// `binary` (hex): подстрока в ответе.
     Binary(Vec<u8>),
+    /// `"!string"`: that is not in the reply.
+    Not(Box<TcpExpect>),
 }
 
 /// `health.agent`: проверка агентом. Агент отвечает строкой с весом, состоянием и лимитом.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentCheck {
+    /// HAProxy `agent-addr`: where the agent listens. `None`: the server's address.
+    pub addr: Option<std::net::IpAddr>,
     pub port: u16,
     /// HAProxy `agent-inter`.
     pub inter: Duration,

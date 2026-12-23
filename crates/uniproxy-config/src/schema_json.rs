@@ -40,6 +40,8 @@ fn listen_object(web: bool) -> Value {
     });
     if web {
         props["proxy_protocol"] = json!({ "enum": ["accept"], "description": "Читать заголовок PROXY protocol от клиента." });
+        props["max_connections"] = count_schema("Соединений одновременно через этот listener. По умолчанию — сколько даёт limits.max_connections.");
+        props["max_connections_per_second"] = count_schema("Новых соединений через этот listener за секунду. По умолчанию без предела.");
     }
     object(props, &["address"])
 }
@@ -54,14 +56,7 @@ fn admin_listen_object() -> Value {
         }),
         &["cert", "key"],
     );
-    v["properties"]["client_auth"] = object(
-        json!({
-            "ca": { "type": "string", "minLength": 1, "description": "PEM с CA клиентских сертификатов." },
-            "verify": { "enum": ["required", "optional"], "default": "required" },
-            "crl": { "type": "string", "minLength": 1, "description": "PEM со списками отзыва (CRL) для этих CA." }
-        }),
-        &["ca"],
-    );
+    v["properties"]["client_auth"] = json!({ "$ref": "#/$defs/clientAuth" });
     v
 }
 
@@ -165,9 +160,15 @@ fn schema() -> Value {
             "backendItem": sites::backend_item_schema(),
             "redirect": redirect_schema(),
             "health": health::health_schema(),
+            "agent": health::agent_schema(),
             "httpTimeouts": http_timeouts_schema(),
             "headerRules": header_rules_schema(),
             "tcpListener": tcp_listener_schema(),
+            "clientAuth": object(json!({
+                "ca": { "type": "string", "minLength": 1, "description": "PEM с CA клиентских сертификатов." },
+                "verify": { "enum": ["required", "optional"], "default": "required" },
+                "crl": { "type": "string", "minLength": 1, "description": "PEM со списками отзыва (CRL) для этих CA." }
+            }), &["ca"]),
             "hash": sites::hash_schema(),
         }
     })
@@ -317,18 +318,29 @@ fn listen_schema() -> Value {
     }), &[])
 }
 
-fn global_tls_schema() -> Value {
-    object(json!({
-        "acme_email": { "type": "string", "format": "email", "description": "Почта для ACME." },
-        "acme_ca": { "type": "string", "pattern": "^https://", "description": "Каталог ACME, по умолчанию Let's Encrypt." },
-        "storage": { "type": "string", "description": "Каталог для аккаунта и сертификатов ACME." },
-        "certs": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Файлы PEM (цепочка и ключ вместе, или рядом <файл>.key) и каталоги с ними." },
+/// The keys of a TLS block that say what a listener accepts.
+fn with_tls_policy(mut keys: Value) -> Value {
+    let policy = json!({
         "min_version": { "enum": ["1.2", "1.3"], "description": "Наименьшая версия TLS, по умолчанию \"1.2\"." },
         "max_version": { "enum": ["1.2", "1.3"], "description": "Наибольшая версия TLS, по умолчанию \"1.3\"." },
         "cipher_suites": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Наборы шифров TLS 1.2 и 1.3, по IANA или OpenSSL; пусто — все." },
         "curves": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "X25519, P-256, P-384; пусто — все." },
         "tickets": { "type": "boolean", "default": true, "description": "Билеты сессии TLS; false — только кеш session ID." }
-    }), &[])
+    });
+    if let (Value::Object(keys), Value::Object(policy)) = (&mut keys, policy) {
+        keys.extend(policy);
+    }
+    keys
+}
+
+fn global_tls_schema() -> Value {
+    object(with_tls_policy(json!({
+        "acme_email": { "type": "string", "format": "email", "description": "Почта для ACME." },
+        "acme_ca": { "type": "string", "pattern": "^https://", "description": "Каталог ACME, по умолчанию Let's Encrypt." },
+        "storage": { "type": "string", "description": "Каталог для аккаунта и сертификатов ACME." },
+        "certs": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Файлы PEM (цепочка и ключ вместе, или рядом <файл>.key) и каталоги с ними." },
+        "default_cert": { "type": "string", "minLength": 1, "description": "Сертификат для клиента, чьё имя не покрыто, и клиента без SNI. Файл PEM, как в certs, или каталог: его первый файл." }
+    })), &[])
 }
 
 fn log_schema() -> Value {
@@ -336,13 +348,16 @@ fn log_schema() -> Value {
         "access": { "type": "string", "description": "stdout, stderr, off или путь к файлу." },
         "format": log_format(&["httplog", "httpslog", "tcplog", "clf"], "Вид строк о запросах. По умолчанию default."),
         "tcp_format": log_format(&["tcplog", "clf"], "Вид строк о соединениях tcp-слушателей. По умолчанию как format, а при формате HAProxy — tcplog."),
+        "error_format": log_format(&[], "Вид строк о соединениях, которые сорвались до запроса: ошибка TLS-рукопожатия или заголовка PROXY. По умолчанию короткая строка HAProxy."),
         "separate_errors": { "type": "boolean", "description": "Строки об ошибках, таймаутах, повторах и ответах 5xx уходят в targets с уровнем err, а не info (option log-separate-errors). По умолчанию false." },
         "tag": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,32}$", "description": "Syslog-тег, по умолчанию uniproxy." },
         "targets": {
             "type": "array",
             "description": "Директивы syslog в синтаксисе HAProxy `log` без слова log, например \"udp@10.0.0.5:514 local0 info\". Каждая строка журнала доступа уходит во все цели.",
             "items": { "type": "string", "minLength": 1 }
-        }
+        },
+        "send_hostname": { "type": "string", "pattern": "^[!-~]{1,255}$", "description": "Имя узла в заголовке syslog: default (run.node или имя компьютера), off (без имени) или своё имя. По умолчанию default." },
+        "format_sd": { "type": "string", "pattern": "^\\[", "maxLength": 4096, "description": "Structured data RFC 5424 для строк в формате rfc5424, строка log-format, начинающаяся с [. Значения экранируются, клиент не может закрыть блок." }
     }), &[])
 }
 
@@ -360,13 +375,25 @@ fn acls_schema() -> Value {
     })
 }
 
+fn count_schema(about: &str) -> Value {
+    json!({ "type": "integer", "minimum": 1, "maximum": 10000000, "description": about })
+}
+
 fn limits_schema() -> Value {
     object(json!({
         "max_header": { "$ref": "#/$defs/size", "description": "По умолчанию 16k." },
         "max_body": { "$ref": "#/$defs/size", "description": "Без ограничения, если не задано." },
-        "max_connections": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Клиентских HTTP/HTTPS-соединений на процесс. По умолчанию 100000." },
-        "max_compressions": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Одновременно сжимаемых ответов на процесс. По умолчанию 256." },
+        "max_connections": count_schema("Клиентских соединений на процесс. По умолчанию 100000."),
+        "max_tls_connections": count_schema("Из них с TLS. По умолчанию без отдельного предела."),
+        "max_connections_per_second": count_schema("Принятых соединений за секунду. По умолчанию без предела."),
+        "max_sessions_per_second": count_schema("Соединений за секунду, которые пропустили правила connection. По умолчанию без предела."),
+        "max_tls_per_second": count_schema("Начатых рукопожатий TLS за секунду. По умолчанию без предела."),
+        "max_compressions": count_schema("Одновременно сжимаемых ответов на процесс. По умолчанию 256."),
+        "max_compression_rate": { "$ref": "#/$defs/size", "description": "Сколько байт ответов сжимать за секунду. По умолчанию без предела." },
+        "max_compression_cpu": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Насколько может быть занят поток, в процентах, чтобы начать сжимать ответ. По умолчанию 100." },
         "header_timeout": { "$ref": "#/$defs/duration", "description": "За сколько клиент должен прислать заголовки запроса. По умолчанию 10s." },
+        "keepalive_timeout": { "$ref": "#/$defs/duration", "description": "Сколько ждать следующего запроса на открытом соединении. По умолчанию 60s." },
+        "handshake_timeout": { "$ref": "#/$defs/duration", "description": "За сколько клиент должен закончить рукопожатие TLS. По умолчанию как header_timeout." },
         "max_header_fields": { "type": "integer", "minimum": 1, "maximum": 32767, "description": "Полей в заголовках запроса и ответа, HTTP/1.1 и HTTP/2. По умолчанию 101." },
         "http2": http2_schema(),
         "http2_upstream": http2_upstream_schema(),
@@ -434,7 +461,10 @@ fn http_timeouts_schema() -> Value {
         "idle": { "$ref": "#/$defs/duration", "description": "По умолчанию 60s." },
         "queue": { "$ref": "#/$defs/duration", "description": "Ожидание в очереди, когда все бэкенды заняты. По умолчанию 5s." },
         "tarpit": { "$ref": "#/$defs/duration", "description": "Сколько держится соединение, которое tarpit задержал. По умолчанию 5s." },
-        "tunnel": { "$ref": "#/$defs/duration", "description": "Допустимое молчание после смены протокола (WebSocket). По умолчанию как idle." }
+        "client": { "$ref": "#/$defs/duration", "description": "Допустимое молчание клиента, пока передаются тела. По умолчанию как idle." },
+        "tunnel": { "$ref": "#/$defs/duration", "description": "Допустимое молчание после смены протокола (WebSocket). По умолчанию как idle и client." },
+        "client_fin": { "$ref": "#/$defs/duration", "description": "То же для клиента, которому в туннеле больше ничего не пришлют. По умолчанию как до того." },
+        "server_fin": { "$ref": "#/$defs/duration", "description": "То же для сервера." }
     }), &[])
 }
 
@@ -443,6 +473,19 @@ fn header_rules_schema() -> Value {
         "set": { "type": "object", "additionalProperties": { "type": "string" } },
         "remove": { "type": "array", "items": { "type": "string" } }
     }), &[])
+}
+
+fn tcp_tls_schema() -> Value {
+    let mut v = object(with_tls_policy(json!({
+        "cert": { "type": "string", "minLength": 1, "description": "Файл PEM (или каталог: его первый файл) для клиента, чьё имя не покрыто certs, и клиента без SNI. Без cert им отказ." },
+        "key": { "type": "string", "minLength": 1, "description": "Ключ cert, если он не в том же файле и не в <файл>.key." },
+        "certs": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "Файлы PEM и каталоги с ними; клиент получает сертификат по имени." },
+        "alpn": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1, "maxLength": 255 }, "description": "Протоколы ALPN в порядке предпочтения, например [imap]." },
+        "client_auth": { "$ref": "#/$defs/clientAuth" }
+    })), &[]);
+    v["anyOf"] = json!([{ "required": ["cert"] }, { "required": ["certs"] }]);
+    v["description"] = json!("Слушатель заканчивает TLS сам. Версии, шифры, кривые и билеты — как в верхнем tls, если не сказано иное.");
+    v
 }
 
 fn tcp_listener_schema() -> Value {
@@ -457,15 +500,20 @@ fn tcp_listener_schema() -> Value {
         "health": { "$ref": "#/$defs/health", "description": "По умолчанию проверка соединением (type: tcp)." },
         "timeouts": object(json!({
             "connect": { "$ref": "#/$defs/duration" },
-            "idle": { "$ref": "#/$defs/duration" },
+            "idle": { "$ref": "#/$defs/duration", "description": "Допустимое молчание сервера, и клиента, если у него нет своего client." },
+            "client": { "$ref": "#/$defs/duration", "description": "Допустимое молчание клиента." },
+            "client_fin": { "$ref": "#/$defs/duration", "description": "То же для клиента, которому больше ничего не пришлют." },
+            "server_fin": { "$ref": "#/$defs/duration", "description": "То же для сервера." },
             "queue": { "$ref": "#/$defs/duration" }
         }), &[]),
+        "tls": tcp_tls_schema(),
         "backend_tls": { "$ref": "#/$defs/backendTls" },
         "acls": { "$ref": "#/$defs/acls" },
         "tcp_request": { "type": "array", "items": { "type": "string" }, "description": "Правила tcp-request: connection ..., session ..., content ..., inspect-delay 5s." },
         "accept_proxy": { "type": "boolean", "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false." },
         "send_proxy": { "enum": ["off", "v1", "v2"], "description": "Отправлять серверам заголовок PROXY protocol; у сервера может быть свой send_proxy. По умолчанию off." },
-        "max_connections": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Максимум одновременных соединений. По умолчанию 100000." },
+        "max_connections": count_schema("Максимум одновременных соединений. По умолчанию 100000."),
+        "max_connections_per_second": count_schema("Новых соединений за секунду, которые пропустили правила connection. По умолчанию без предела."),
         "retries": { "type": "integer", "minimum": 0, "maximum": 10, "description": "Повторы подключения к другим бэкендам при ошибке. По умолчанию 3." },
         "log": { "type": "boolean", "description": "Писать соединения в журнал доступа. По умолчанию true." },
         "dontlog_normal": { "type": "boolean", "description": "Не писать соединения, которые закончились хорошо (option dontlog-normal)." },

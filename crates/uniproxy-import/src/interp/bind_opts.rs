@@ -18,6 +18,10 @@ pub struct BindExtra {
     pub no_versions: Vec<(TlsVersion, usize)>,
     /// `tls-tickets` (true) or `no-tls-tickets` (false).
     pub tickets: Option<(bool, usize)>,
+    /// `alpn`: only TCP listeners have a choice of protocols.
+    pub alpn: Vec<String>,
+    /// `strict-sni` (true) or `no-strict-sni` (false).
+    pub strict_sni: Option<(bool, usize)>,
 }
 
 impl BindExtra {
@@ -150,12 +154,14 @@ pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize,
         "no-sslv3" | "no-tlsv10" | "no-tlsv11" => {}
         "tls-tickets" => b.tickets = Some((true, line)),
         "no-tls-tickets" => b.tickets = Some((false, line)),
-        "strict-sni" => cx.diags.error(
-            line,
-            "bind: параметр \"strict-sni\" не переносится: неизвестный SNI получает сертификат по умолчанию, отказа рукопожатия нет",
-        ),
-        // Without strict-sni that is what UniProxy does already.
-        "no-strict-sni" => {}
+        "alpn" => {
+            if let Some(names) = value(args, i, opt, line, cx) {
+                b.alpn = names.text.split(',').map(str::to_string).collect();
+            }
+        }
+        "no-alpn" => b.alpn.clear(),
+        "strict-sni" => b.strict_sni = Some((true, line)),
+        "no-strict-sni" => b.strict_sni = Some((false, line)),
         "ecdhe" | "npn" => {
             let _ = value(args, i, opt, line, cx);
             let why = if opt == "npn" { "NPN заменён ALPN и не поддерживается" } else { "задайте кривые в curves" };

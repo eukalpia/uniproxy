@@ -368,8 +368,12 @@ pub fn shutdown_both(s: &Sock) -> io::Result<()> {
 }
 
 fn shutdown(s: &Sock, how: libc::c_int) -> io::Result<()> {
+    shutdown_fd(s.as_raw_fd(), how)
+}
+
+pub(crate) fn shutdown_fd(fd: RawFd, how: libc::c_int) -> io::Result<()> {
     // SAFETY: shutdown(2) has no memory preconditions.
-    match cvt(unsafe { libc::shutdown(s.as_raw_fd(), how) }) {
+    match cvt(unsafe { libc::shutdown(fd, how) }) {
         Ok(_) => Ok(()),
         Err(e) if e.raw_os_error() == Some(libc::ENOTCONN) => Ok(()),
         Err(e) => Err(e),

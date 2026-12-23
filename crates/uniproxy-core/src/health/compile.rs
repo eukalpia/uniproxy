@@ -4,9 +4,12 @@
 use std::sync::Arc;
 
 use regex::bytes::Regex;
-use uniproxy_config::model::{CheckKind, HealthCheck, HttpRule, TcpExpect, TcpStep};
+use uniproxy_acl::cond::AclSet;
+use uniproxy_config::model::{CheckKind, ExpectOpts, HealthCheck, HttpBody, HttpRule, TcpExpect, TcpStep};
 
+use super::fmt::Fmt;
 use super::protocols::Protocol;
+use super::vars::Action;
 use super::*;
 
 pub(super) fn compile_rule(r: &HttpRule) -> Rule {
@@ -15,65 +18,108 @@ pub(super) fn compile_rule(r: &HttpRule) -> Rule {
         HttpTest::RStatus(p) => Test::RStatus(compile(p)),
         HttpTest::String(b) => Test::Bytes(b.clone()),
         HttpTest::RString(p) => Test::RString(compile(p)),
-        HttpTest::Header { name, value } => Test::Header { name: name.to_ascii_lowercase(), value: value.clone() },
+        HttpTest::Header { name, value, whole } => Test::Header {
+            name: compile_like(name, true),
+            value: value.as_ref().map(|v| compile_like(v, false)),
+            whole: *whole,
+        },
     };
-    Rule { negate: r.negate, test, comment: r.comment.clone() }
+    Rule { negate: r.negate, test, comment: r.comment.clone(), opts: r.opts.clone() }
 }
 
 pub(super) fn compile(pattern: &str) -> Option<Regex> {
     Regex::new(pattern).ok()
 }
 
-pub(super) fn compile_steps(steps: &[TcpStep]) -> Arc<[Step]> {
+/// Names of headers are compared in lower case, so the text of one is put in it (`name`).
+fn compile_like(p: &Pattern, name: bool) -> Like {
+    match p.how {
+        PatternHow::Regex if name => Like::Regex(compile(&format!("(?i){}", p.text))),
+        PatternHow::Regex => Like::Regex(compile(&p.text)),
+        how if name => Like::Text(how, p.text.to_ascii_lowercase()),
+        how => Like::Text(how, p.text.clone()),
+    }
+}
+
+fn compile_want(want: &TcpExpect) -> Want {
+    match want {
+        TcpExpect::String(b) | TcpExpect::Binary(b) => Want::Bytes(b.clone()),
+        TcpExpect::RString(p) => Want::Regex(compile(p)),
+        TcpExpect::Not(want) => Want::Not(Box::new(compile_want(want))),
+    }
+}
+
+pub(super) fn compile_steps(steps: &[TcpStep], acls: &AclSet) -> Result<Arc<[Step]>, String> {
     steps
         .iter()
-        .map(|s| match s {
-            TcpStep::Send(b) => Step::Send(b.clone()),
-            TcpStep::Expect(TcpExpect::String(b) | TcpExpect::Binary(b), comment) => {
-                Step::Expect(Want::Bytes(b.clone()), comment.clone())
-            }
-            TcpStep::Expect(TcpExpect::RString(p), comment) => Step::Expect(Want::Regex(compile(p)), comment.clone()),
+        .map(|s| {
+            Ok(match s {
+                TcpStep::Send(b) => Step::Send(b.clone()),
+                TcpStep::SendFmt(f) => Step::SendFmt(Fmt::compile(f, acls)?),
+                TcpStep::SendBinaryFmt(f) => Step::SendBinaryFmt(Fmt::compile(f, acls)?),
+                TcpStep::Expect(want, comment, opts) => Step::Expect(compile_want(want), comment.clone(), opts.clone()),
+                TcpStep::Var(a) => Step::Var(Action::compile(a, acls)?),
+            })
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()
+        .map(Into::into)
 }
 
 /// tcp-check of `option redis-check`: `PING`, expect `+PONG` (tcpcheck.c).
 pub(super) fn redis_steps() -> Vec<TcpStep> {
     vec![
         TcpStep::Send(b"*1\r\n$4\r\nPING\r\n".to_vec()),
-        TcpStep::Expect(TcpExpect::String(b"+PONG\r\n".to_vec()), None),
+        TcpStep::Expect(TcpExpect::String(b"+PONG\r\n".to_vec()), None, ExpectOpts::default()),
     ]
 }
 
 /// tcp-check of `option smtpchk`: the 3-digit banner, `HELO localhost`, then a 2xx reply (tcpcheck.c).
 pub(super) fn smtp_steps() -> Vec<TcpStep> {
     vec![
-        TcpStep::Expect(TcpExpect::RString("^[0-9]{3}[ \r]".into()), None),
+        TcpStep::Expect(TcpExpect::RString("^[0-9]{3}[ \r]".into()), None, ExpectOpts::default()),
         TcpStep::Send(b"HELO localhost\r\n".to_vec()),
-        TcpStep::Expect(TcpExpect::RString("^2[0-9]{2}[ \r]".into()), None),
+        TcpStep::Expect(TcpExpect::RString("^2[0-9]{2}[ \r]".into()), None, ExpectOpts::default()),
     ]
 }
 
-impl From<&HealthCheck> for CheckParams {
-    fn from(h: &HealthCheck) -> Self {
+impl CheckParams {
+    /// The check of a `HealthCheck`, with its formats and expressions compiled. An error is the
+    /// text of the first one that does not compile.
+    pub fn compile(h: &HealthCheck, acls: &AclSet) -> Result<CheckParams, String> {
         let probe = match &h.kind {
             CheckKind::Http => {
                 let mut http = HttpProbe::new(h.path.as_deref().unwrap_or("/"), &h.expect, h.disable_on_404);
                 http.method = h.method.clone();
-                http.host = h.host.clone();
-                http.headers = h.headers.clone();
+                http.host = h.host.as_deref().map(|f| Fmt::compile(f, acls)).transpose()?;
+                http.send_state = h.send_state;
+                http.h2 = h.h2;
+                http.fcgi = h.fcgi.clone();
+                http.path_fmt = h.path_fmt.as_deref().map(|f| Fmt::compile(f, acls)).transpose()?;
+                http.body = match &h.body {
+                    None => None,
+                    Some(HttpBody::Text(t)) => Some(Body::Text(t.clone().into_bytes())),
+                    Some(HttpBody::Fmt(f)) => Some(Body::Fmt(Fmt::compile(f, acls)?)),
+                };
+                http.headers = h.headers.iter().map(|(n, v)| Ok((n.clone(), Fmt::compile(v, acls)?))).collect::<Result<_, String>>()?;
+                http.pre = h.vars.iter().map(|a| Action::compile(a, acls)).collect::<Result<Vec<_>, _>>()?;
                 Probe::Http(Arc::new(http))
             }
-            CheckKind::Redis => Probe::Sequence(compile_steps(&redis_steps())),
-            CheckKind::Smtp => Probe::Sequence(compile_steps(&smtp_steps())),
+            CheckKind::Redis => Probe::Sequence(compile_steps(&redis_steps(), acls)?),
+            CheckKind::Smtp => Probe::Sequence(compile_steps(&smtp_steps(), acls)?),
             CheckKind::Tcp if h.tcp_steps.is_empty() => Probe::Connect,
-            CheckKind::Tcp => Probe::Sequence(compile_steps(&h.tcp_steps)),
+            CheckKind::Tcp => Probe::Sequence(compile_steps(&h.tcp_steps, acls)?),
+            CheckKind::Grpc { service } => {
+                if service.len() >= 128 {
+                    return Err("grpc service longer than 127 bytes".into());
+                }
+                Probe::Grpc(Arc::new(GrpcProbe { service: service.clone() }))
+            }
             CheckKind::Mysql { user, mode } => Probe::Protocol(Arc::new(Protocol::Mysql { user: user.clone(), mode: *mode })),
             CheckKind::Pgsql { user } => Probe::Protocol(Arc::new(Protocol::Pgsql { user: user.clone() })),
             CheckKind::Ldap => Probe::Protocol(Arc::new(Protocol::Ldap)),
             CheckKind::SslHello => Probe::Protocol(Arc::new(Protocol::SslHello)),
         };
-        CheckParams {
+        Ok(CheckParams {
             every: h.every,
             timeout: h.timeout,
             rise: h.rise,
@@ -93,6 +139,6 @@ impl From<&HealthCheck> for CheckParams {
             observe: h.observe,
             error_limit: h.error_limit,
             on_error: h.on_error,
-        }
+        })
     }
 }

@@ -13,7 +13,7 @@ use super::picker::Picker;
 use super::place::{Addrs, Place};
 use super::queue::{Numbers, WaitQueue};
 use super::server::{AdminState, NEVER, Server, monotonic_ms, next_number};
-use crate::tcp::SendProxy;
+use crate::announce::Introduction;
 use crate::upstream::ServerTls;
 use uniproxy_config::model::Backend;
 
@@ -46,8 +46,8 @@ pub struct ServerSpec {
     pub tls: Option<ServerTls>,
     /// HTTP/2 to the server (see [`Server::http2`]).
     pub http2: bool,
-    /// PROXY header sent first on each new connection (see [`Server::send_proxy`]).
-    pub send_proxy: SendProxy,
+    /// PROXY header sent first on each new connection (see [`Server::introduction`]).
+    pub send_proxy: Introduction,
     /// Starts in maintenance (HAProxy `disabled`): no traffic until the admin state is set to ready.
     pub disabled: bool,
     /// HAProxy `maxqueue`: how many of the requests meant for this server may wait for it when it
@@ -80,7 +80,7 @@ impl ServerSpec {
             max_connections: None,
             tls: None,
             http2: false,
-            send_proxy: SendProxy::Off,
+            send_proxy: Introduction::default(),
             disabled: false,
             maxqueue: 0,
             slowstart: None,
@@ -93,9 +93,9 @@ impl ServerSpec {
         }
     }
 
-    /// The server at `addrs` that `b` of the configuration stands for. The cookie is not set: it
-    /// depends on the route.
-    pub fn of(b: &Backend, addrs: Addrs, tls: Option<ServerTls>) -> ServerSpec {
+    /// The server at `addrs` that `b` of the configuration stands for; `send_proxy` is how it is
+    /// told of its clients. The cookie is not set: it depends on the route.
+    pub fn of(b: &Backend, addrs: Addrs, tls: Option<ServerTls>, send_proxy: Introduction) -> ServerSpec {
         ServerSpec {
             addrs,
             weight: b.weight,
@@ -103,7 +103,7 @@ impl ServerSpec {
             max_connections: b.max_connections,
             tls,
             http2: b.http2,
-            send_proxy: b.send_proxy.into(),
+            send_proxy,
             disabled: b.disabled,
             maxqueue: b.maxqueue,
             slowstart: b.slowstart,
@@ -201,6 +201,12 @@ impl Pool {
             server.cut_when_back.set(backups).expect("set once, here");
         }
         Arc::new(Pool { servers, algo: balance, queue, numbers: Numbers::default(), allbackups: opts.allbackups, hash: opts.hash })
+    }
+
+    /// The most requests that waited in the pool's own queue at once (`qmax` of `show stat`).
+    /// Queues of single servers are not counted.
+    pub fn queued_most(&self) -> usize {
+        self.queue.most()
     }
 
     /// Запросов, ждущих места: в очереди пула и в очередях серверов (все потоки).

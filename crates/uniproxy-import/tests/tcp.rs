@@ -36,11 +36,17 @@ fn postgres_style_tcp_listener_with_backup_and_health() {
 }
 
 #[test]
-fn tcp_idle_timeout_is_smaller_of_client_and_server_with_approximation_warning() {
-    let (cfg, diags) = ok(PG);
-    // client 30m и server 10m: берём меньший, 10m.
-    assert_eq!(cfg.tcp[0].timeouts.idle, Duration::from_secs(10 * 60));
-    assert!(has_warning(&diags, 5, "приблизительно"), "{diags:#?}");
+fn tcp_timeouts_are_those_of_the_client_and_of_the_server() {
+    let of = |src: &str| ok(src).0.tcp[0].timeouts.clone();
+    let minutes = |n: u64| Duration::from_secs(n * 60);
+    let t = of(PG);
+    assert_eq!((t.client, t.idle), (Some(minutes(30)), minutes(10)));
+    assert_eq!((t.client_fin, t.server_fin), (None, None));
+
+    let t = of(&PG.replace("timeout client 30m\n", "timeout client 30m\n    timeout client-fin 1m\n"));
+    assert_eq!(t.client_fin, Some(minutes(1)));
+    let t = of(&PG.replace("timeout client 30m\n", "timeout client 30m\n    timeout tunnel 60m\n"));
+    assert_eq!((t.client, t.idle), (None, minutes(60)));
 }
 
 #[test]
@@ -140,4 +146,52 @@ fn maxqueue_in_tcp_is_left_out_and_said_so() {
     let (cfg, diags) = ok("listen db\n    mode tcp\n    bind :5432\n    server a 10.0.0.1:5432 maxconn 5 maxqueue 7\n");
     assert_eq!((cfg.tcp[0].backends[0].max_connections, cfg.tcp[0].backends[0].maxqueue), (Some(5), 0));
     assert!(diags.iter().any(|d| d.message.contains("maxqueue")), "{diags:#?}");
+}
+
+/// The block `tls` of the TCP listener with these options on its `bind`.
+fn tls_with(options: &str) -> TcpTls {
+    ok(&PG.replace("bind :5432", &format!("bind :5432 {options}"))).0.tcp[0].tls.clone().expect("tls")
+}
+
+#[test]
+fn ssl_on_a_tcp_bind_becomes_the_tls_of_its_listener() {
+    assert_eq!(ok(PG).0.tcp[0].tls, None);
+    let t = tls_with("ssl crt /etc/db.pem");
+    assert_eq!((t.cert, t.key, t.certs), (Some("/etc/db.pem".into()), None, vec![]));
+    assert_eq!((t.policy, t.client_auth), (TlsPolicy::default(), None));
+
+    let t = tls_with("ssl crt /etc/a.pem crt /etc/certs/ default-crt /etc/d.pem alpn imap,pop3 ca-file /etc/ca.pem verify optional ssl-min-ver TLSv1.3 no-tls-tickets");
+    assert_eq!(t.cert, Some("/etc/d.pem".into()));
+    assert_eq!(t.certs, [std::path::PathBuf::from("/etc/a.pem"), "/etc/certs/".into()]);
+    assert_eq!(t.alpn, ["imap", "pop3"]);
+    assert_eq!(t.client_auth, Some(ClientAuth { ca: "/etc/ca.pem".into(), required: false, crl: None }));
+    assert_eq!((t.policy.min_version, t.policy.tickets), (TlsVersion::Tls13, false));
+
+    let strict = tls_with("ssl crt /etc/a.pem strict-sni");
+    assert_eq!((strict.cert, strict.certs), (None, vec!["/etc/a.pem".into()]));
+}
+
+/// Every bind has its own TLS, and what an HTTPS frontend says is not for them.
+#[test]
+fn the_tls_of_a_tcp_bind_is_its_own() {
+    let web = "frontend web\n    mode http\n    bind :443 ssl crt /etc/w.pem ssl-min-ver TLSv1.3\n    default_backend app\n\
+               backend app\n    mode http\n    server s1 10.0.0.1:8080\n";
+    let two = PG.replace("bind :5432", "bind :5432\n    bind :5433 ssl crt /etc/db.pem");
+    let cfg = ok(&format!("{web}{two}")).0;
+    assert_eq!(cfg.tls.policy.min_version, TlsVersion::Tls13);
+    assert_eq!(cfg.tcp[0].tls, None);
+    assert_eq!(cfg.tcp[1].tls.as_ref().unwrap().policy, TlsPolicy::default());
+}
+
+#[test]
+fn tls_settings_of_a_tcp_bind_that_make_no_sense() {
+    for (options, needle) in [
+        ("ssl crt /etc/a.pem ssl-min-ver TLSv1.3 no-tlsv13", "ни одной версии TLS"),
+        ("verify required ca-file /etc/ca.pem", "без ssl"),
+        ("strict-sni", "strict-sni без ssl"),
+        ("ssl", "ssl без crt"),
+    ] {
+        let d = fail(&PG.replace("bind :5432", &format!("bind :5432 {options}")));
+        assert!(has_error(&d, 2, needle), "{options}: {d:#?}");
+    }
 }

@@ -55,6 +55,16 @@
 
 [hidden] { display: none !important; }
 
+/* Text for screen readers only: a table caption or a button name that is not shown. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
 body {
   margin: 0;
   background: var(--bg);
@@ -343,4 +353,19 @@ main { padding: 14px 16px 32px; }
   .field { flex: 1 1 100%; }
   .facts-spark { flex-basis: 100%; max-width: none; }
   .card-head .spark { margin-left: 0; }
+}
+
+/* Bad messages as the runtime API dumps them: fixed width, long ones scroll. */
+.errors {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre;
+  overflow: auto;
+  max-height: 50vh;
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
 }

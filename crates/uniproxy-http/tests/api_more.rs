@@ -11,13 +11,13 @@ use support::*;
 use uniproxy_http::HttpOptions;
 use uniproxy_rt as rt;
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+pub(crate) const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 /// Everything a test drives: the proxy port, the admin port, and the backend's server name.
-struct Rig {
-    front: SocketAddr,
-    admin: SocketAddr,
-    server: String,
+pub(crate) struct Rig {
+    pub(crate) front: SocketAddr,
+    pub(crate) admin: SocketAddr,
+    pub(crate) server: String,
 }
 
 /// Starts a backend, a proxy whose site tracks clients in the ip table `per_ip` (the string
@@ -52,7 +52,7 @@ fn start_with(health: &str) -> Rig {
 }
 
 /// Runs `f` on a client thread against a freshly started rig, inside one runtime.
-fn with_rig<T: Send + 'static>(f: impl FnOnce(Rig) -> T + Send + 'static) -> T {
+pub(crate) fn with_rig<T: Send + 'static>(f: impl FnOnce(Rig) -> T + Send + 'static) -> T {
     rt::block_on(async move {
         let rig = start();
         client(move || f(rig)).await
@@ -68,7 +68,7 @@ fn with_rig_health<T: Send + 'static>(health: &'static str, f: impl FnOnce(Rig) 
 }
 
 /// Runs one command line through `POST /api`, with or without the admin token.
-fn api(admin: SocketAddr, cmd: &str, token: Option<&str>) -> String {
+pub(crate) fn api(admin: SocketAddr, cmd: &str, token: Option<&str>) -> String {
     let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
     let req = format!("POST /api HTTP/1.1\r\nHost: x\r\n{auth}Content-Length: {}\r\n\r\n{cmd}", cmd.len());
     String::from_utf8(one(admin, req.as_bytes()).unwrap().body).unwrap()
@@ -248,6 +248,17 @@ fn show_info_reports_connection_counters_and_rate() {
     // Not known to the runtime, so not printed (never a made-up number).
     assert!(info_field(&info, "Memmax_MB").is_none(), "{info}");
     assert!(info_field(&info, "PoolAlloc_MB").is_none(), "{info}");
+    // One process, and it is process 1, as in HAProxy without a master.
+    assert_eq!(info_field(&info, "Nbproc"), Some("1"), "{info}");
+    assert_eq!(info_field(&info, "Process_num"), Some("1"), "{info}");
+    // The limits the process was started with, and the rates and TLS counts it keeps now.
+    let hard: u64 = info_field(&info, "Hard_maxconn").and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("{info}"));
+    let maxsock: u64 = info_field(&info, "Maxsock").and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("{info}"));
+    assert_eq!(maxsock, 2 * hard + 1024, "{info}");
+    for name in ["ConnRateLimit", "SessRateLimit", "SslRateLimit", "CurrSslConns", "MaxSslConns"] {
+        assert!(info_field(&info, name).is_some(), "{name}: {info}");
+    }
+    assert_eq!(info_field(&info, "ConnRateLimit"), Some("0"), "no limit set: {info}");
 }
 
 #[test]

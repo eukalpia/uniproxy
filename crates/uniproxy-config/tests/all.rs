@@ -17,6 +17,7 @@ mod json_schema;
 mod listen_options;
 mod log_targets;
 mod model;
+mod rates;
 mod retry_on;
 mod run_identity;
 mod review;

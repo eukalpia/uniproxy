@@ -17,3 +17,4 @@ uniproxy-rt = { workspace = true }
 uniproxy-stats = { path = "../uniproxy-stats" }
 uniproxy-stick = { path = "../uniproxy-stick" }
 uniproxy-tls = { path = "../uniproxy-tls" }
+uniproxy-time = { workspace = true }

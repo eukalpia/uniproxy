@@ -4,7 +4,7 @@ use super::health::server_check;
 use super::{addr, quote};
 use crate::time::format_ms;
 use std::fmt::Write;
-use uniproxy_config::model::{Backend, ProxyProtocol, Replicas, TlsVersion};
+use uniproxy_config::model::{Backend, ProxyProtocol, ProxyV2, Replicas, TlsVersion};
 
 /// Backends of a route. The short form is used only for an address with default settings.
 pub(super) fn backends(list: &[Backend]) -> String {
@@ -57,10 +57,13 @@ pub(super) fn backends(list: &[Backend]) -> String {
                 if let Some(m) = b.max_reuse {
                     let _ = write!(s, ", max_reuse: {m}");
                 }
-                match b.send_proxy {
-                    ProxyProtocol::Off => {}
-                    ProxyProtocol::V1 => s.push_str(", send_proxy: v1"),
-                    ProxyProtocol::V2 => s.push_str(", send_proxy: v2"),
+                match (b.send_proxy, &b.proxy_v2) {
+                    (ProxyProtocol::Off, _) => {}
+                    (ProxyProtocol::V1, _) => s.push_str(", send_proxy: v1"),
+                    (ProxyProtocol::V2, None) => s.push_str(", send_proxy: v2"),
+                    (ProxyProtocol::V2, Some(more)) => {
+                        let _ = write!(s, ", proxy_v2: {}", proxy_v2(more));
+                    }
                 }
                 s.push('}');
                 s
@@ -68,6 +71,30 @@ pub(super) fn backends(list: &[Backend]) -> String {
         })
         .collect();
     format!("[{}]", items.join(", "))
+}
+
+/// What the PROXY header says besides the addresses.
+fn proxy_v2(p: &ProxyV2) -> String {
+    let send = [
+        (p.tls, "tls"),
+        (p.tls_cn, "tls_cn"),
+        (p.tls_cipher, "tls_cipher"),
+        (p.cert_sig_alg, "cert_sig_alg"),
+        (p.cert_key_alg, "cert_key_alg"),
+        (p.authority, "authority"),
+        (p.checksum, "checksum"),
+        (p.unique_id, "unique_id"),
+    ];
+    let send: Vec<_> = send.iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect();
+    let fields: Vec<_> = p.fields.iter().map(|(kind, format)| format!("{kind:#04x}: {}", quote(&format.text))).collect();
+    let mut parts = Vec::new();
+    if !send.is_empty() {
+        parts.push(format!("send: [{}]", send.join(", ")));
+    }
+    if !fields.is_empty() {
+        parts.push(format!("fields: {{{}}}", fields.join(", ")));
+    }
+    format!("{{{}}}", parts.join(", "))
 }
 
 /// `backend_tls`, only when it differs from the default.

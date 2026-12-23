@@ -14,8 +14,7 @@ use crate::rule::{Action, Phase, TimeArg};
 /// The longest time a timer takes: 2147483647 ms, about 24.8 days (HAProxy's limit).
 const MAX_TIME: Duration = Duration::from_millis(i32::MAX as u64);
 
-/// `set-timeout { connect | queue | server | tarpit | tunnel } { <time> | <expr> }`. `client`
-/// is refused: the routes have no client timeout to set.
+/// `set-timeout { client | connect | queue | server | tarpit | tunnel } { <time> | <expr> }`.
 pub(super) fn set_timeout(cx: &Cx) -> PResult<Action> {
     let w = cx.arg(0, "<timeout>")?;
     let kind = match w.text.as_str() {
@@ -24,13 +23,11 @@ pub(super) fn set_timeout(cx: &Cx) -> PResult<Action> {
         "server" => TimeoutKind::Server,
         "tarpit" => TimeoutKind::Tarpit,
         "tunnel" => TimeoutKind::Tunnel,
-        "client" => {
-            return perr(w.pos, "'set-timeout client' is not in this proxy's timeouts (connect, queue, server, tarpit, tunnel)");
-        }
+        "client" => TimeoutKind::Client,
         other => return perr(w.pos, format!("unknown timeout '{other}'")),
     };
-    if cx.phase == Phase::Response && kind != TimeoutKind::Server {
-        return perr(w.pos, "only 'server' has a use in http-response rules: the other timeouts are over when they run");
+    if cx.phase == Phase::Response && !matches!(kind, TimeoutKind::Server | TimeoutKind::Client) {
+        return perr(w.pos, "only 'server' and 'client' have a use in http-response rules: the other timeouts are over when they run");
     }
     let time = time_arg(cx, cx.arg(1, "<time> or <expr>")?)?;
     cx.no_more(2)?;

@@ -3,6 +3,7 @@
 
 mod bench;
 mod delivery;
+mod failure;
 mod format;
 mod injection;
 mod json;

@@ -55,6 +55,10 @@ pub struct ListenOptions {
     pub nolinger: bool,
     /// Читать заголовок PROXY protocol от клиента (только HTTP и HTTPS listener).
     pub proxy_protocol: bool,
+    /// Соединений одновременно и новых за секунду через этот listener (только HTTP и HTTPS; у
+    /// TCP-listener-а это его собственные ключи). `None`: сколько даёт `limits`.
+    pub max_connections: Option<u32>,
+    pub max_connections_per_second: Option<u32>,
     /// Права на файл unix-сокета. `None`: 0660.
     pub mode: Option<u32>,
     /// Владелец и группа файла unix-сокета: имя или номер. `None`: те, от кого открыт сокет.

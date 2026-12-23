@@ -11,13 +11,17 @@ use uniproxy_buf::Buf;
 use uniproxy_h1::{BodyKind, ChunkedDecoder, H1Error, Limits};
 use uniproxy_rt::{self as rt, AsyncStream};
 
+use crate::exchange::Coding;
+
 mod pause;
 pub(crate) use pause::hold;
 
 /// The longest silence allowed while bytes are being passed on.
 #[derive(Clone, Copy)]
 pub struct Idle<'a> {
-    limit: Duration,
+    /// Of the one they come from, and of the one they go to.
+    from: Duration,
+    to: Duration,
     /// When something last moved, for an exchange that goes both ways at once: a long upload
     /// with a silent server is not idle, and neither is a long answer to a silent client.
     moved: Option<&'a Cell<Instant>>,
@@ -25,28 +29,43 @@ pub struct Idle<'a> {
 
 impl From<Duration> for Idle<'_> {
     fn from(limit: Duration) -> Self {
-        Idle { limit, moved: None }
+        Idle::between(limit, limit)
     }
 }
 
 impl<'a> Idle<'a> {
+    /// `from` may be silent so long when it has to send something, and `to` when it has to take
+    /// something.
+    pub fn between(from: Duration, to: Duration) -> Idle<'a> {
+        Idle { from, to, moved: None }
+    }
+
     /// Counts from the last movement of any wait that shares `moved`.
-    pub fn shared(limit: Duration, moved: &'a Cell<Instant>) -> Idle<'a> {
-        Idle { limit, moved: Some(moved) }
+    pub fn sharing(self, moved: &'a Cell<Instant>) -> Idle<'a> {
+        Idle { moved: Some(moved), ..self }
     }
 
-    /// The same, with another limit.
-    pub fn with_limit(self, limit: Duration) -> Idle<'a> {
-        Idle { limit, ..self }
+    /// The same, with other limits where there are any.
+    pub fn or(self, from: Option<Duration>, to: Option<Duration>) -> Idle<'a> {
+        Idle { from: from.unwrap_or(self.from), to: to.unwrap_or(self.to), ..self }
     }
 
-    /// Runs one read or write, giving up after the allowed silence.
-    pub async fn run<F: Future>(self, f: F) -> Result<F::Output, rt::Elapsed> {
-        let Some(moved) = self.moved else { return rt::timeout(self.limit, f).await };
+    /// Runs one read, giving up after the allowed silence.
+    pub async fn read<F: Future>(self, f: F) -> Result<F::Output, rt::Elapsed> {
+        self.run(self.from, f).await
+    }
+
+    /// The same with one write.
+    pub async fn write<F: Future>(self, f: F) -> Result<F::Output, rt::Elapsed> {
+        self.run(self.to, f).await
+    }
+
+    async fn run<F: Future>(self, limit: Duration, f: F) -> Result<F::Output, rt::Elapsed> {
+        let Some(moved) = self.moved else { return rt::timeout(limit, f).await };
         let mut f = pin!(f);
         let started = Instant::now();
         loop {
-            let deadline = started.max(moved.get()) + self.limit;
+            let deadline = started.max(moved.get()) + limit;
             let mut timer = pin!(rt::sleep_until(deadline));
             let done = poll_fn(|cx| match f.as_mut().poll(cx) {
                 Poll::Ready(v) => Poll::Ready(Some(v)),
@@ -58,7 +77,7 @@ impl<'a> Idle<'a> {
                     moved.set(Instant::now());
                     return Ok(v);
                 }
-                None if started.max(moved.get()) + self.limit <= Instant::now() => return Err(rt::Elapsed),
+                None if started.max(moved.get()) + limit <= Instant::now() => return Err(rt::Elapsed),
                 None => {} // the other direction has moved in the meantime
             }
         }
@@ -260,7 +279,7 @@ pub(crate) fn last_chunk<'a>(trailers: impl Iterator<Item = (&'a [u8], &'a [u8])
 /// Sends all of `buf` within `idle`: a peer that stops reading must not hold the sender
 /// forever. Returns the buffer for reuse.
 pub async fn send<T: AsyncStream>(to: &T, buf: Buf, idle: Idle<'_>) -> Result<Buf, BodyError> {
-    match idle.run(to.send_all(buf)).await {
+    match idle.write(to.send_all(buf)).await {
         Ok((Ok(()), b)) => Ok(b),
         Ok((Err(_), _)) => Err(BodyError::Sink),
         Err(_) => Err(BodyError::SinkTimeout),
@@ -334,7 +353,7 @@ pub async fn forward_length<F: AsyncStream, T: AsyncStream>(
     while len > 0 {
         let have = buf.as_ref().expect("buffer").len() as u64;
         if have == 0 {
-            match idle.run(fill(from, buf)).await {
+            match idle.read(fill(from, buf)).await {
                 Err(_) => return Err(BodyError::Timeout),
                 Ok(Ok(true)) => continue,
                 Ok(Ok(false)) => return Err(BodyError::Source),
@@ -409,7 +428,7 @@ pub async fn forward_chunked<F: AsyncStream, T: AsyncStream>(
         if done {
             return Ok(sent);
         }
-        match idle.run(fill(from, buf)).await {
+        match idle.read(fill(from, buf)).await {
             Err(_) => return Err(BodyError::Timeout),
             Ok(Ok(true)) => {}
             Ok(Ok(false)) => return Err(BodyError::Source),
@@ -422,13 +441,13 @@ pub async fn forward_chunked<F: AsyncStream, T: AsyncStream>(
 /// `to` chunked. Streaming bodies (chunked, until-close) are flushed after every read so a
 /// slow stream is not held back by the compressor; a body of known length is not.
 #[allow(clippy::too_many_arguments)]
-pub async fn forward_encoded<F: AsyncStream, T: AsyncStream>(
+pub(crate) async fn forward_encoded<F: AsyncStream, T: AsyncStream>(
     from: &F,
     to: &T,
     buf: &mut Option<Buf>,
     body: BodyKind,
     limits: &Limits,
-    enc: &mut uniproxy_compress::Encoder,
+    enc: &mut Coding,
     idle: Idle<'_>,
     mut tap: Tap<'_>,
 ) -> Result<u64, BodyError> {
@@ -509,7 +528,7 @@ pub async fn forward_encoded<F: AsyncStream, T: AsyncStream>(
         if done {
             return Ok(sent);
         }
-        match idle.run(fill(from, buf)).await {
+        match idle.read(fill(from, buf)).await {
             Err(_) => return Err(BodyError::Timeout),
             Ok(Ok(true)) => {}
             Ok(Ok(false)) if body == BodyKind::UntilClose => eof = true,
@@ -676,7 +695,7 @@ pub async fn forward_until_close<F: AsyncStream, T: AsyncStream>(
             send_prefix(to, buf, have, idle, &mut tap).await?;
             sent += have as u64;
         }
-        match idle.run(fill(from, buf)).await {
+        match idle.read(fill(from, buf)).await {
             Err(_) => return Err(BodyError::Timeout),
             Ok(Ok(true)) => {}
             Ok(Ok(false)) => return Ok(sent),

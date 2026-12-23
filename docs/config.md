@@ -97,6 +97,13 @@ tcp:
   api: { token: env:UNIPROXY_API_TOKEN }   # не короче 24 символов; openssl rand -hex 24
   ```
 
+  Кто сейчас подключён — `show sess` (самые старые первыми, не больше 1000; отбор: `older 60`,
+  `frontend http`, `backend a.test`, `server a.test/s1`). Закрыть одно соединение —
+  `shutdown session 0x1000000000007` с номером из первого столбца: оно обрывается сразу, даже если
+  клиент молчит или ждёт медленный сервер, и в журнале получает `K`. Почему прокси ответил 400 или
+  502 — `show errors`: последний неразобранный запрос каждого фронтенда и ответ каждого бэкенда,
+  без паролей и cookie. То же есть на веб-странице админ-эндпоинта.
+
   Без `tls` токен и команды идут по обычному HTTP: без TLS держите админ-эндпоинт только на
   loopback (`127.0.0.1:порт`) или на unix-сокете (`curl --unix-socket /run/uniproxy-admin.sock
   http://x/metrics`). Если с `api.token` он стоит на другом адресе без `tls`, при старте
@@ -160,6 +167,8 @@ listen:
     keepalive: {idle: 2m, interval: 30s, count: 5}   # или true: SO_KEEPALIVE с настройками ОС
     nolinger: true                # закрытие сбросом, см. раздел «Сокеты»
     proxy_protocol: accept        # только http и https: заголовок PROXY от клиента
+    max_connections: 20000        # только http и https: соединений через этот слушатель
+    max_connections_per_second: 500   # только http и https: новых за секунду
 ```
 
 У файла unix-сокета свои ключи: `mode`, `user`, `group`.
@@ -192,7 +201,12 @@ unix-сокет.
   (точное имя или подстановка на одну метку), берёт сертификат отсюда, без ACME. Явный
   `tls: {cert, key}` сайта побеждает набор. Пустой каталог — ошибка старта. Набор — в памяти
   как и остальные сертификаты: `show ssl cert` его показывает, `set ssl cert` меняет. Без
-  SNI-фильтров: сертификат виден по своим именам.
+  SNI-фильтров: сертификат виден по своим именам. Относительный путь здесь и у других
+  сертификатов отсчитывается от каталога конфигурации.
+- `default_cert` — сертификат для клиента, чьё имя не покрыто ни одним сертификатом, и для клиента
+  без SNI (`default-crt` в HAProxy). Файл PEM, как в `certs`, или каталог: тогда его первый файл по
+  порядку имён. Файл обслуживается и под своими именами. Без него незнакомое имя получает отказ
+  рукопожатия, как в HAProxy при `strict-sni`.
 - Импорт из haproxy.cfg: секция `acme NAME` даёт `acme_ca` (из `directory`) и `acme_email`
   (из `contact`, одна почта); HTTP-01 и ECDSA P-256 — всё, что умеет ACME здесь. Секция
   `crt-store` и глобальный `crt-base` дают файлы в `certs`: `crt "@NAME/REF"` подставляет файл
@@ -240,11 +254,27 @@ HTTP-listener должен быть доступен из интернета н�
   `option tcplog` HAProxy), `clf` (`option tcplog clf`) или своя строка `log-format`. Если не
   задан — как `format`, а при формате HAProxy — `tcplog`. Строка пишется, когда соединение
   закончилось: клиент, слушатель, выбранный бэкенд, байты в обе стороны, время и чем кончилось.
+- `error_format` — строка о соединении, которое сорвалось до запроса: в заголовке PROXY или в
+  TLS-рукопожатии. По умолчанию короткая строка HAProxy: `<время> <клиент> <слушатель> <причина>`,
+  например `SSL handshake failure` или `Timeout while waiting for PROXY protocol header`. Можно
+  `json` или строка `log-format`: `%ci`, `%cp`, `%fi`, `%fp`, `%ft`, `%t` и причина — `%[fc_err]`
+  (номер), `%[fc_err_name]` (`SSL_HANDSHAKE`), `%[fc_err_str]` (текст); остальное даёт `-`. Уровень
+  `err`, если `separate_errors`. О клиентах сайтов, которые ушли сами, ничего не сказав (сканер
+  портов, проверка балансировщика), строк нет; у TCP-слушателя их убирает `dontlog_null`.
 - `separate_errors` — `option log-separate-errors` HAProxy, по умолчанию `false`. При `true` строки
   о том, что пошло не так (ошибка, таймаут, повтор, ответ 5xx), уходят в `targets` с уровнем `err`,
   а не `info`: цель `"udp@10.0.0.5:514 local0 err"` получит только их.
 - `tag` — syslog-тег строк, отправляемых в `targets`. По умолчанию `uniproxy`. Буквы, цифры,
   `_`, `.`, `-`; до 32 знаков.
+- `send_hostname` — имя узла в заголовке syslog (`log-send-hostname` HAProxy). `default` (по
+  умолчанию) — `run.node`, если он задан, иначе имя машины; `off` — без имени (`localhost` в
+  RFC 3164, `-` в RFC 5424); любое другое значение — это имя: печатные знаки без пробелов, до 255.
+  Имя `default` и `off` нельзя использовать как имя узла.
+- `format_sd` — structured data RFC 5424 (`log-format-sd` HAProxy): строка в синтаксисе
+  `log-format`, которая начинается с `[`. Пишется в заголовок строк, уходящих в цель с
+  `format rfc5424`; без такой цели в `targets` это ошибка. Все значения экранируются: `"`, `\` и `]` из
+  запроса становятся `\"`, `\\`, `\]`, управляющие знаки — `#XX`, поэтому клиент не закроет блок.
+  Пример: `format_sd: "[exampleSDID@1234 status=\"%ST\" host=\"%[req.hdr(host)]\"]"`.
 - `targets` — цели syslog. Каждая строка — директива `log` HAProxy без слова `log`:
 
   ```yaml
@@ -265,7 +295,7 @@ HTTP-listener должен быть доступен из интернета н�
   и уровни. Строки доступа имеют уровень `info`, поэтому цель с уровнем `notice` их не получит.
   Уровень меняют `separate_errors` и правило `set-log-level <уровень>` (и для HTTP, и для TCP);
   `set-log-level silent` убирает строку из журнала совсем, вместе с `access`.
-  Заголовок содержит имя хоста машины, pid процесса и время в UTC.
+  Заголовок содержит имя узла (`send_hostname`), pid процесса и время в UTC.
 
   Отправка не блокирует прокси: строки передаёт фоновый поток журнала. Цель, которая не
   принимает строку (переполнена очередь TCP, нет сокета), считает потерю отдельно; счётчики
@@ -281,11 +311,29 @@ HTTP-listener должен быть доступен из интернета н�
   сам поднимает предел открытых файлов; если система столько не даёт, лимит становится меньше, и
   об этом сказано при запуске (см. `run.max_open_files`): прокси, у которого кончились
   дескрипторы, не смог бы обслужить и тех, кого уже взял.
+- `max_tls_connections` — сколько из них могут быть с TLS (HAProxy `maxsslconn`; соединения к
+  серверам здесь не считаются). По умолчанию отдельного предела нет.
+- `max_connections_per_second` — сколько соединений принимать за секунду (HAProxy `maxconnrate`),
+  `max_sessions_per_second` — сколько из них после правил `connection` (`maxsessrate`),
+  `max_tls_per_second` — сколько рукопожатий TLS начинать (`maxsslrate`). Секунда скользящая.
+  Лишние клиенты не отклоняются, а ждут своей очереди. По умолчанию пределов нет. На ходу их меняет
+  `set rate-limit connections|sessions|ssl-sessions global <n>`, `0` снимает предел. У одного
+  слушателя такой предел задаёт его собственный `max_connections_per_second`.
+- `max_compressions` — сколько ответов сжимать одновременно (по умолчанию 256, каждый занимает
+  около 300 КиБ), `max_compression_rate` — сколько байт ответов отдавать сжатию за секунду (HAProxy
+  `maxcomprate`, на ходу — `set rate-limit http-compression global <КиБ>`), `max_compression_cpu` —
+  насколько может быть занят поток, в процентах, чтобы начать сжимать (`maxcompcpuusage`). Сверх
+  любого из них ответ уходит несжатым: сжатие никогда не задерживает и не роняет запрос.
 
 - `max_header` — максимальный размер заголовков запроса. По умолчанию `16k`.
 - `max_body` — максимальный размер тела запроса. Если не задан, ограничения нет.
 - `header_timeout` — за сколько клиент должен прислать заголовки запроса, по умолчанию `10s`
   (HAProxy `timeout http-request`). Защищает от клиентов, которые шлют их по байту.
+- `keepalive_timeout` — сколько ждать следующего запроса на открытом соединении, по умолчанию
+  `60s` (HAProxy `timeout http-keep-alive`); для HTTP/2 — сколько держать соединение без потоков.
+- `handshake_timeout` — за сколько клиент должен закончить рукопожатие TLS (HAProxy
+  `timeout client-hs`); по умолчанию как `header_timeout`. Эти три таймаута общие для всех сайтов:
+  пока клиент не прислал заголовки, неизвестно, к какому он пришёл.
 - `max_header_fields` — полей в заголовках запроса и ответа, HTTP/1.1 и HTTP/2, от 1 до 32767,
   по умолчанию 101 (HAProxy `tune.http.maxhdr`). Больше — `431`.
 - `http2` — HTTP/2 к клиентам (HAProxy `tune.h2.fe.*`): `enabled` (`false` убирает `h2` из ALPN
@@ -418,7 +466,7 @@ sites:
 | `pool_max_conn` | без лимита | сколько простаивающих соединений держать на сервер; `0` — ни одного; `-1` — без лимита |
 | `pool_purge_delay` | по умолчанию | сколько простаивающее соединение ждёт повторного использования |
 | `health` | включено | `off` или блок с полями проверки (см. раздел «Проверки здоровья») |
-| `timeouts` | см. ниже | блок `{connect, request, idle, queue, tarpit, tunnel}` |
+| `timeouts` | см. ниже | блок `{connect, request, idle, client, queue, tarpit, tunnel, client_fin, server_fin}`; см. «Таймауты маршрута» |
 | `headers` | нет | блок `{set, remove}` |
 | `response_headers` | нет | блок `{set, remove}` для ответа клиенту, после правил сайта |
 | `cookie` | выключено | постоянство по cookie, блок `{name, ...}`; см. «Постоянство по cookie» |
@@ -426,6 +474,23 @@ sites:
 | `retry_on` | `conn-failure` | какие отказы повторять (HAProxy `retry-on`), см. «Повторы» |
 | `redispatch` | `false` | уйти при повторе с сервера, который называет cookie (HAProxy `option redispatch`), см. «Повторы» |
 | `persist` | `false` | слать запрос с cookie на её сервер, даже если тот недоступен (HAProxy `option persist`) |
+
+### Таймауты маршрута
+
+| Ключ | По умолчанию | HAProxy | Чего ждём |
+|---|---|---|---|
+| `connect` | `5s` | `timeout connect` | соединения с сервером |
+| `queue` | `5s` | `timeout queue` | свободного сервера, когда все заняты |
+| `request` | `30s` | `timeout server` | заголовков ответа после конца запроса |
+| `idle` | `60s` | `timeout server` | пока передаются тела: следующих байт от сервера, или места у него |
+| `client` | как `idle` | `timeout client` | то же от клиента |
+| `tunnel` | как `idle` и `client` | `timeout tunnel` | после смены протокола (WebSocket): любых байт от любой стороны |
+| `client_fin`, `server_fin` | как до того | `timeout client-fin`, `server-fin` | в туннеле: стороны, которой уже сказано, что больше ей ничего не пришлют |
+| `tarpit` | `5s` | `timeout tarpit` | сколько держать клиента, которого задержало правило `tarpit` |
+
+Молчание считается по обеим сторонам вместе: пока байты идут хотя бы в одну сторону, никто не
+молчит. Срок берётся той стороны, от которой сейчас что-то нужно: клиент, который медленно
+читает, не расходует время сервера.
 
 Балансировка: `round-robin` — взвешенный по кругу; `least-conn` — меньше всего активных
 соединений на единицу веса; `random` — взвешенный случайный; `source` — по IP клиента;
@@ -479,11 +544,11 @@ sites:
   проходит через правила, а 400 получает то, что после них осталось подозрительным. Ставьте
   нормализаторы раньше правил, которые проверяют путь (`deny if { path_beg /admin }`).
 - `set-timeout <таймаут> <время или выражение>` меняет таймаут маршрута для этого запроса.
-  В `http-request`: `connect`, `queue`, `tarpit`, `tunnel` — как одноимённые в `timeouts`;
-  `server` — `timeouts.request` и `timeouts.idle` сервера. В `http-response` остаётся только
-  `server`: сколько может молчать сервер, пока идёт тело ответа. `client` не поддерживается:
-  у маршрута нет клиентского таймаута. Число без единицы — миллисекунды. Выражение, которое не
-  даёт числа, ничего не меняет; значение больше `2147483647` мс обрезается до него.
+  В `http-request`: `client`, `connect`, `queue`, `tarpit`, `tunnel` — как одноимённые в
+  `timeouts`; `server` — `timeouts.request` и `timeouts.idle` сервера. В `http-response` остаются
+  `server` и `client`: сколько может молчать каждый из них, пока идёт тело ответа. Число без
+  единицы — миллисекунды. Выражение, которое не даёт числа, ничего не меняет; значение больше
+  `2147483647` мс обрезается до него.
 - `set-retries <число или выражение>` и `disable-l7-retry` (`http-request`) задают число повторов
   для запроса. `disable-l7-retry` повторяет только сбой соединения, как если бы `retry-on` не
   знал ни одного ответа.
@@ -755,6 +820,10 @@ sites:
 - Тело без длины (`Transfer-Encoding: chunked`) до 16 КБ принимается и получает длину; больше —
   ответ 411: PHP посчитал бы такое тело пустым.
 - Предложение сменить протокол (WebSocket) не передаётся: FastCGI этого не умеет.
+- HTTP-проверка маршрута с FastCGI (`option httpchk /ping`, PHP-FPM) идёт как запрос приложения:
+  FastCGI-запрос с `SCRIPT_NAME` и `SCRIPT_FILENAME` (корень `docroot`), ответ — CGI-заголовки
+  (`Status:`) и тело. Тело проверки не передаётся. Именованная HTTP-проверка сервера FastCGI не подходит:
+  её приложение неизвестно.
 
 > **PHP.** Если `path_info` не подошёл, скриптом считается весь путь. Чтобы `/upload/cat.jpg/x.php` не выполнил
 > картинку, оставьте в PHP-FPM `security.limit_extensions = .php` (так по умолчанию) и поставьте
@@ -806,6 +875,44 @@ sites:
 | `cookie` | нет | значение persistence-cookie этого сервера (HAProxy `cookie <значение>` в `server`). Только буквы, цифры, `_`, `-`, `.`, до 64 символов. Без него значение выводится из адреса или имени сервера (см. «Постоянство по cookie») |
 | `max_reuse` | `-1` | HAProxy `max-reuse`: сколько раз соединение к этому серверу используется повторно после первого запроса, потом закрывается. `-1` — без лимита, `0` — без keep-alive. Только HTTP/1; с `http2` — ошибка |
 | `send_proxy` | `off` | `v1` или `v2`: заголовок PROXY protocol первым на каждом новом соединении к серверу, с адресами клиента, чей запрос его открыл (HAProxy `send-proxy`, `send-proxy-v2`). Соединение с заголовком отдаётся только этому клиенту, поэтому общего пула у таких серверов между клиентами нет. Проверки здоровья шлют LOCAL |
+| `proxy_v2` | нет | что заголовок версии 2 говорит кроме адресов: `send` и `fields`; сам включает `send_proxy: v2`. См. «Поля заголовка PROXY» |
+
+**Поля заголовка PROXY (`proxy_v2`).** Адреса сервер узнаёт из `send_proxy`. Остальное, что
+прокси знает о клиенте, несут поля заголовка версии 2:
+
+```yaml
+to:
+  - addr: 10.0.0.1:8443
+    proxy_v2:
+      send: [tls, tls_cn, authority, checksum]
+      fields:
+        0xE0: "%[src_port]"
+        0xE1: "%[req.hdr(x-tenant)]"
+```
+
+| `send` | Поле | HAProxy |
+|---|---|---|
+| `tls` | был ли TLS, его версия, показан ли сертификат клиента и проверен ли он | `send-proxy-v2-ssl`, `proxy-v2-options ssl` |
+| `tls_cn` | CN сертификата клиента | `send-proxy-v2-ssl-cn`, `cert-cn` |
+| `tls_cipher` | набор шифров | `ssl-cipher` |
+| `cert_sig_alg`, `cert_key_alg` | алгоритмы подписи и ключа **нашего** сертификата | `cert-sig`, `cert-key` |
+| `authority` | имя, которое просил клиент: из заголовка прокси перед нами, иначе SNI | `authority` |
+| `checksum` | CRC32C всего заголовка | `crc32c` |
+| `unique_id` | идентификатор запроса | `unique-id` |
+
+Протокол клиента (ALPN) передаётся в версии 2 всегда. Пять полей о TLS (`tls`, `tls_*`, `cert_*`)
+лежат внутри одного, поэтому любое из них включает и `tls`. `fields` — свои поля: тип от 0 до 255
+и формат значения, как в правилах (HAProxy `set-proxy-v2-tlv-fmt`). Тип `0x03` занят контрольной
+суммой. Поле, которому не хватило места (заголовок не больше 4096 байт), не отправляется.
+
+Соединение с сервером повторно используют только запросы, для которых заголовок вышел бы тем же до
+последнего байта. Значение, которое меняется с каждым запросом (`unique_id`, `%[date]`), означает
+новое соединение на каждый запрос.
+
+Поля заголовка, который прислал прокси перед нами (`proxy_protocol: accept`), читают правила:
+`fc_pp_authority`, `fc_pp_unique_id`, `fc_pp_tlv(<тип>)`; тип — число, `0xE0` или имя (`ALPN`,
+`AUTHORITY`, `CRC32C`, `UNIQUE_ID`, `SSL`, `NETNS`). Заголовок с неверной контрольной суммой закрывает
+соединение.
 
 **Отслеживание (`track`).** Пример: сервер `s1` маршрута `ra` берёт состояние у `s2` маршрута `rb`, у которого есть проверка:
 
@@ -994,7 +1101,7 @@ API: `show resolvers`, для одной зоны — `show resolvers <зона>
 | `type` | `http` у маршрута, `tcp` у listener | `tcp`, `http`, `redis`, `smtp`, `mysql`, `pgsql`, `ldap`, `ssl_hello`. Можно не писать, если есть ключи одного вида: `path`, `method`, `host`, `headers`, `expect`, `disable_on_404` — это `http`, `tcp` — это `tcp` |
 | `path` | `/` | путь HTTP-проверки |
 | `method` | `GET` | метод HTTP-проверки (`http-check send meth`) |
-| `host` | адрес или TLS-имя | заголовок `Host` (`http-check send hdr host`) |
+| `host` | адрес или TLS-имя | заголовок `Host`, log-format (`http-check send hdr host`, четвёртое слово `option httpchk`) |
 | `headers` | нет | дополнительные заголовки: `{имя: значение}` |
 | `expect` | статус 2xx/3xx | правила ответа (см. ниже) |
 | `disable_on_404` | `false` | 404 переводит сервер в drain, а не в DOWN (`http-check disable-on-404`) |
@@ -1004,7 +1111,7 @@ API: `show resolvers`, для одной зоны — `show resolvers <зона>
 | `addr` | нет | проверки идут на этот IP-адрес (`addr`) |
 | `tls` | как трафик | `true`: проверка по TLS (`check-ssl`), `false`: открытым текстом (`no-check-ssl`) |
 | `send_proxy` | как трафик | `true`: заголовок PROXY в проверке (`check-send-proxy`), `false`: без него |
-| `agent` | нет | проверка агентом: `{port, inter, send}` |
+| `agent` | нет | проверка агентом: `{addr, port, inter, send}` (`addr` — `agent-addr`, по умолчанию адрес сервера) |
 | `observe` | нет | пассивная проверка по трафику: `layer4` или `layer7` (только маршрут) |
 | `error_limit` | `10` | ошибок подряд до действия `on_error` |
 | `on_error` | `fail-check` | `fastinter`, `fail-check`, `sudden-death`, `mark-down` |
@@ -1055,12 +1162,64 @@ tcp:
 Виды `redis` (PING, ждём `+PONG`) и `smtp` (баннер 3-значного кода, `HELO localhost`, ответ 2xx)
 собраны из тех же шагов. Каждое чтение ответа ограничено 16 KiB и таймаутом проверки.
 
+**Форматы и переменные проверки.** `send_fmt` шлёт строку-формат как есть (HAProxy `send-lf`),
+`send_binary_fmt` — формат из hex-цифр (`send-binary-lf`). Формат — тот же, что у журнала и правил:
+`%[srv_name]`, `%[var(check.x)]`, `%%`. Переменные: `set_var` (`expr` — выражение, `fmt` — формат,
+`cond` — условия `ifexists`, `ifnotexists`, `ifset`, `ifnotset`, `ifempty`, `ifnotempty`, `ifgt`,
+`iflt`) и `unset_var`. Имя с областью: `check.x` живёт до конца одного запуска проверки, `proc.x` —
+до конца процесса. Значение, которого нет, переменную не задаёт.
+
+```yaml
+health:
+  tcp:
+    - set_var: {name: check.id, expr: "str(abc)"}
+    - send_fmt: "HELLO %[var(check.id)]\\r\\n"
+    - expect: {string: "OK"}
+```
+
+**Правила `expect`.** `min_recv: N` — судить, когда пришло N байт или ответ кончился, и больше не
+ждать; без него правило, которое не выполнено, ждёт продолжения. `on_match: drain` у последнего
+правила и `on_mismatch: drain` у любого не считают сервер упавшим, но новых клиентов он не получает
+(HAProxy `ok-status L7OKC` и `error-status L7OKC`; прочие статусы HAProxy — лишь слова в журнале).
+Ключ с `!` переворачивает правило: `"!string": ERR`. `on-success`, `on-error` и `status-code` тоже
+только текст для журнала: импорт отбрасывает их с предупреждением.
+
+`header` сравнивает имя без учёта регистра и каждое значение списка через запятую по отдельности:
+
+```yaml
+expect:
+  - header: {name: x-state, value: ready}
+  - header: {name_beg: x-node-, value_reg: "^(a|b)$"}   # ещё _end и _sub
+  - header: {name: via, value: "1.1 a, 1.1 b", whole: true}   # вся строка, как fhdr
+```
+
+`http-check send-state` (`send_state: true`) добавляет заголовок `X-Haproxy-Server-State` с состоянием
+сервера: `UP`, `UP 2/3`, `DOWN`, `DOWN 1/2`, адрес, порт и имя сервера. Не входят node, weight и счётчики
+соединений HAProxy.
+
+**HTTP/2.** `h2: true` делает HTTP-проверку по HTTP/2 (HAProxy `check-proto h2`): без TLS это h2c,
+с TLS — `h2` по ALPN (проверка берёт свои TLS-настройки с ALPN `h2`). Заголовки запроса идут в
+нижнем регистре, `host` становится `:authority`. Ответ ограничен 16 KiB заголовков и 16 KiB тела.
+У сервера `check: {h2: true}` (или `h2: false`) задаёт это для себя. Для `tcp`-проверки `h2` не действует.
+
+**gRPC.** `type: grpc` (не из HAProxy) проверяет `grpc.health.v1.Health/Check` по HTTP/2 для
+`service` (до 127 байт; пусто — весь сервер). Проходит ответ SERVING; NOT_SERVING, SERVICE_UNKNOWN,
+ошибка `grpc-status` и ответ не по протоколу не проходят.
+
+```yaml
+health: {type: grpc, service: "api.v1", every: 5s}
+```
+
+У HTTP-проверки: `path_fmt` (путь как формат, `uri-lf`), `body` или `body_fmt` (тело, `body-lf`;
+`Content-Length` ставится сам), значения `headers` — форматы, `vars` — переменные до запроса.
+
 `agent` опрашивает порт агента (`agent-inter` по умолчанию 2s). Ответ агента, одна строка:
 `NN%` (вес в процентах от настроенного), `maxconn:N`, `ready`, `drain`, `maint`; слова через
-пробел или запятую, `#` начинает комментарий. Состояния `up`, `down`, `fail`, `stopped` читаются,
-но пока не применяются (см. docs/parity-status.yaml).
+пробел или запятую, `#` начинает комментарий. `down`, `fail` и `stopped` выводят сервер из работы, как
+неудачная проверка, `up` возвращает.
 
-`observe` считает ошибки живого трафика: `layer4` — неудачные соединения, `layer7` — ответы 5xx.
+`observe` считает ошибки живого трафика: `layer4` — неудачные соединения, `layer7` — ещё и ответ с
+кодом вне 100–499, 501 и 505, обрыв, молчание и то, что не похоже на ответ (как в HAProxy).
 После `error_limit` ошибок подряд выполняется `on_error`: `fail-check` засчитывает неудачную
 проверку, `sudden-death` делает следующий сбой фатальным, `mark-down` сразу переводит в DOWN.
 `fastinter` ставит следующую проверку раньше обычного.
@@ -1100,6 +1259,23 @@ health:
     - expect: {string: "+PONG", comment: "redis не отвечает"}
 ```
 
+**Свои значения сервера.** `observe`, `error_limit`, `on_error`, `init_state` и `agent` сервер может
+задать в своём блоке `check`: `observe: off` и `agent: off` (HAProxy `no-agent-check`) снимают
+значение маршрута. Маршрут берёт то значение, которое есть у большинства его проверяемых серверов;
+сервер с другим значением пишет своё. `observe: layer7` бывает только у серверов маршрута: у
+TCP-listener нет ответов HTTP.
+
+```yaml
+sites:
+  a.test:
+    to:
+      - "10.0.0.1:80"
+      - addr: "10.0.0.2:80"
+        check: {observe: layer4, error_limit: 3, on_error: mark-down, agent: {addr: "10.0.0.9", port: 9999}}
+      - addr: "10.0.0.3:80"
+        check: {agent: off}
+```
+
 **Именованные проверки: `checks`.** Проверка, которую берут несколько маршрутов и серверов, задаётся
 один раз на верхнем уровне и называется по имени. Маршрут или `tcp`-listener пишет `health: имя`,
 сервер в `to` пишет `check: имя`. Блок такой же, как у `health`; `off` тоже допустим.
@@ -1114,17 +1290,27 @@ sites:
     health: web
 ```
 
-Сервер с именем проверяется ею, даже если маршрут не проверяет (`health: off`). Вместе с именем
-своих полей у `check` нет: это имя, блок или `off`. Вид проверки — тот, что
-записан в блоке (по умолчанию `http`): для `tcp`-listener напишите `type: tcp`, если проверка должна
-быть соединением. Блок без вида (`{ every: 1s }`) проверяет HTTP/2-серверы соединением, как и
-обычный `health`. Имя, которого нет в `checks`, — ошибка загрузки. Импорт HAProxy пока не переносит
-раздел `healthcheck` и `server ... healthcheck` (сообщает об ошибке).
+Сервер с именем проверяется ею, даже если маршрут не проверяет (`health: off`). `check` сервера —
+это имя, блок или `off`. Блок с `use: имя` берёт проверку по имени и уточняет её своими полями
+(`every`, `rise`, `port` и другими): так записывается `healthcheck NAME` с `inter` и `rise` в строке
+`server` HAProxy.
 
-**Не сделано**: `connect` в `tcp` (порт и TLS берутся у сервера или из `health`), проверки по HTTP/2
-(`check-alpn`, `check-proto`; импорт сообщает о них как об ошибке), `send-lf`, `send-binary-lf`,
-`send-state`, переменные проверки (`set-var`, `unset-var`) и импорт раздела `healthcheck`. Всё, чего
-нет, перечислено в docs/parity-status.yaml.
+```yaml
+checks:
+  web: { path: /up, every: 2s, fall: 3 }
+sites:
+  a.test:
+    to: ["10.0.0.1:80", {addr: "10.0.0.2:80", check: {use: web, every: 1s}}]
+    health: web
+```
+
+Имя, которого нет в `checks`, — ошибка загрузки. Импорт HAProxy переносит раздел `healthcheck`
+(`type`, `http-check`, `tcp-check`) в `checks` под тем же именем (символы, которых нет в имени
+здесь, заменяются на `_`), а `server ... healthcheck NAME` — в `use`.
+
+**Не сделано**: `connect` в `tcp` (порт и TLS берутся у сервера или из `health`), `sess.`-переменные,
+`expect !` в tcp, `spop-check`.
+Всё, чего нет, перечислено в docs/parity-status.yaml.
 
 ## Stick-таблицы: `stick_tables`
 
@@ -1391,10 +1577,12 @@ tcp:
 | `to` | — | бэкенды (обязательно) |
 | `balance` | `round-robin` | `round-robin`, `least-conn`, `random`, `source`, `first` |
 | `health` | включено | `off` или блок с полями проверки (см. раздел «Проверки здоровья»); `path` здесь не нужен |
-| `timeouts` | `connect: 5s`, `idle: 60s`, `queue: 5s` | блок `{connect, idle, queue}` |
+| `timeouts` | `connect: 5s`, `idle: 60s`, `queue: 5s` | блок `{connect, idle, client, queue, client_fin, server_fin}`; смысл тот же, что у маршрута (см. «Таймауты маршрута») |
+| `tls` | нет | слушатель сам заканчивает TLS; см. ниже |
 | `accept_proxy` | `false` | читать заголовок PROXY protocol (v1 или v2) от клиента до проксирования |
 | `send_proxy` | `off` | `off`, `v1` или `v2`: отправить серверу заголовок PROXY protocol с адресом клиента. Для серверов, у которых нет своего `send_proxy`. С TLS заголовок идёт до рукопожатия |
 | `max_connections` | `100000` | максимум одновременных соединений на listener, от 1 до 10000000 |
+| `max_connections_per_second` | без лимита | новых соединений за секунду, которые пропустили правила `connection` (HAProxy `rate-limit sessions`); остальные ждут |
 | `retries` | `3` | повторы подключения к другим бэкендам при ошибке, от 0 до 10 |
 | `listen` | — | также объектом с параметрами сокета (см. `listen`, кроме `proxy_protocol`: для TCP — `accept_proxy`) |
 | `server_keepalive` | выключено | keep-alive соединений к бэкендам: `true` или `{idle, interval, count}` |
@@ -1404,6 +1592,39 @@ tcp:
 | `log` | `true` | писать соединения в журнал доступа |
 | `dontlog_normal` | `false` | `option dontlog-normal`: не писать соединения, которые закончились хорошо и без повторов |
 | `dontlog_null` | `false` | `option dontlognull`: не писать соединения, по которым клиент не прислал ни байта |
+
+**TLS на TCP-слушателе (`tls`).** Клиент говорит по TLS с прокси, сервер получает расшифрованный
+поток. Так закрывают IMAP, SMTP, LDAP, Redis, MQTT и любой другой протокол поверх TCP:
+
+```yaml
+tcp:
+  - listen: ":993"
+    to: [10.0.0.5:143]
+    tls: { cert: /etc/ssl/mail.pem }
+
+  - listen: ":6380"
+    to: [10.0.0.6:6379]
+    tls:
+      certs: [/etc/ssl/redis/]
+      min_version: "1.3"
+      client_auth: { ca: /etc/ssl/clients.pem }
+    tcp_request:
+      - "session reject unless { ssl_c_s_dn(cn) billing reports }"
+```
+
+| Ключ | По умолчанию | Смысл |
+|---|---|---|
+| `cert` | нет | сертификат для клиента, чьё имя не покрыто `certs`, и для клиента без SNI (многие клиенты баз и почты его не шлют). Без `cert` им отказ. Файл PEM или каталог: его первый файл |
+| `key` | в том же файле или в `<файл>.key` | ключ `cert` |
+| `certs` | нет | файлы и каталоги, как `tls.certs`: клиент получает сертификат по имени |
+| `client_auth` | нет | сертификаты клиентов: `{ca, verify, crl}`, как у сайта |
+| `alpn` | нет | протоколы ALPN по предпочтению, например `[imap]`. Клиент, у которого нет ни одного из них, получает отказ; клиент без ALPN проходит |
+| `min_version`, `max_version`, `cipher_suites`, `curves`, `tickets` | как в верхнем `tls` | какой TLS принимается |
+
+Нужен `cert`, `certs` или оба. Рукопожатие должно уложиться в `limits.handshake_timeout`. Правила
+`session` и `content` видят TLS: `ssl_fc_sni`, `ssl_fc_alpn`, `ssl_c_s_dn` и другие. Смена
+сертификата на ходу (`set ssl cert`) действует и здесь. Автоматических сертификатов (ACME) для
+TCP-слушателя пока нет: укажите файлы.
 
 **Правила `tcp_request`** — строки `tcp-request` HAProxy без этого слова: `connection ...` (сразу
 при подключении, до чтения данных и заголовка PROXY), `session ...` (после заголовка PROXY, с
@@ -1428,7 +1649,7 @@ tcp:
 
 **Журнал.** Каждое соединение — строка в журнале доступа (вид задаёт `log.tcp_format`). Две
 буквы в её конце говорят, чем оно кончилось, как в HAProxy (8.5): `--` — хорошо; `CD` и `SD` —
-оборвал клиент или бэкенд; `cD` — вышло `timeouts.idle`; `SC` — ни один бэкенд не принял
+оборвал клиент или бэкенд; `cD` и `sD` — клиент или бэкенд молчал дольше, чем ему можно (`timeouts.client`, `timeouts.idle`); `SC` — ни один бэкенд не принял
 соединение или принять некому; `sC` — вышло `timeouts.connect`; `sQ` — не дождалось места в
 очереди; `PR` — отклонено правилом `session` или `content` либо неверным заголовком PROXY; `K` на
 первом месте — прервано остановкой прокси. Отклонённое правилом `connection` не пишется: такие
@@ -1513,8 +1734,6 @@ on this system`). Так недоступная опция не теряется
   `defer_accept`.
 - Серверные опции (`server_keepalive`, `server_nolinger`, `source`, `server_tfo`) применяются
   только к `tcp`-листенерам. HTTP-бэкенды (`conn.rs`, `h2.rs`) пока их не получают.
-- Отдельный лимит соединений для HTTP-листенера (`maxconn` на `bind`): есть только общий
-  `limits.max_connections`. Лимит `tcp` работает.
 
 ## TLS на сайте
 
@@ -1703,8 +1922,11 @@ config.yaml:12:5: неизвестный ключ "helth" — может быт�
 | `log.access` | `stdout` |
 | `log.format` | `default` |
 | `log.tcp_format` | как `log.format`; при формате HAProxy — `tcplog` |
+| `log.error_format` | `default` (короткая строка HAProxy) |
 | `log.separate_errors` | `false` |
 | `log.tag` | `uniproxy` |
+| `log.send_hostname` | `default` |
+| `log.format_sd` | нет |
 | `tls.min_version` | `"1.2"` |
 | `tls.max_version` | `"1.3"` |
 | `tls.tickets` | `true` |
@@ -1717,6 +1939,11 @@ config.yaml:12:5: неизвестный ключ "helth" — может быт�
 | `limits.max_body` | нет ограничения |
 | `limits.max_compressions` | `256` |
 | `limits.header_timeout` | `10s` |
+| `limits.keepalive_timeout` | `60s` |
+| `limits.handshake_timeout` | как `limits.header_timeout` |
+| `limits.max_connections` | `100000` |
+| `limits.max_tls_connections`, `limits.max_*_per_second`, `limits.max_compression_rate` | без предела |
+| `limits.max_compression_cpu` | `100` |
 | `site.compress` | выключено |
 | `site.cache` | выключен |
 | `site.tls` | `auto` |
@@ -1724,7 +1951,7 @@ config.yaml:12:5: неизвестный ключ "helth" — может быт�
 | `route.path` | `/*` |
 | `route.balance` | `round-robin` |
 | `route.health` | включено: `path /`, `every 5s`, `timeout 2s`, `rise 2`, `fall 3` |
-| `route.timeouts` | `connect 5s`, `request 30s`, `idle 60s`, `queue 5s`, `tarpit 5s` |
+| `route.timeouts` | `connect 5s`, `request 30s`, `idle 60s`, `queue 5s`, `tarpit 5s`; `client` — как `idle` |
 | `backend.weight` | `1` |
 | `backend.backup` | `false` |
 | `backend.max_connections` | без лимита |

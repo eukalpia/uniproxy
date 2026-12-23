@@ -5,12 +5,13 @@ use std::net::{IpAddr, SocketAddr};
 use std::rc::Rc;
 use std::time::Instant;
 
-use uniproxy_acl::ctx::TlsSession;
 use uniproxy_addr::Addr;
 use uniproxy_config::model::Trusted;
-use uniproxy_core::proxy_accept::Ends;
+use uniproxy_core::announce::Client;
+use uniproxy_core::greeting::{ClientTls, Ends};
+use uniproxy_core::proxy_protocol::Tlvs;
+use uniproxy_core::sessions::Session;
 use uniproxy_h1::Header;
-use uniproxy_tls::Presented;
 
 use crate::ctx::ConnInfo;
 use crate::txn::SessionVars;
@@ -22,19 +23,11 @@ pub(crate) struct ClientConn {
     /// a trusted proxy gave.
     pub peer: Addr,
     pub local: Option<Addr>,
-    /// `Some(sni)` on TLS connections (the SNI itself may be absent).
-    pub tls: Option<Option<String>>,
-    /// The ALPN protocol the handshake selected.
-    pub alpn: Option<&'static [u8]>,
+    /// `None` on plain connections.
+    pub tls: Option<Rc<ClientTls>>,
     pub h2: bool,
-    /// The client's verified certificate (DER), with mutual TLS.
-    pub cert: Option<Vec<u8>>,
-    /// The negotiated TLS session; `None` on plain connections.
-    pub session: Option<TlsSession>,
-    /// The certificate that the client was shown.
-    pub shown: Option<Presented>,
-    /// A PROXY header came first.
-    pub announced: bool,
+    /// The fields of the PROXY header, if one came first.
+    pub announced: Option<Tlvs>,
     /// When it was accepted, and when its handshakes were over.
     pub accepted: Instant,
     pub ready: Instant,
@@ -42,6 +35,8 @@ pub(crate) struct ClientConn {
     pub via: Option<Via>,
     /// What the rules set for the whole connection.
     pub vars: SessionVars,
+    /// Its place among the open connections (`show sess`).
+    pub session: Session,
 }
 
 /// What trusted proxies say about a request.
@@ -57,21 +52,18 @@ pub(crate) struct Via {
 
 impl ClientConn {
     /// A plain HTTP/1 connection.
-    pub(crate) fn plain(ends: Ends, accepted: Instant) -> ClientConn {
+    pub(crate) fn plain(ends: Ends, accepted: Instant, session: Session) -> ClientConn {
         ClientConn {
             peer: ends.client,
             local: ends.local,
             tls: None,
-            alpn: None,
             h2: false,
-            cert: None,
-            session: None,
-            shown: None,
-            announced: false,
+            announced: None,
             accepted,
             ready: accepted,
             via: None,
             vars: SessionVars::default(),
+            session,
         }
     }
 
@@ -79,13 +71,15 @@ impl ClientConn {
         ConnInfo {
             peer: self.peer,
             local: self.local,
-            tls: self.tls.as_ref(),
-            alpn: self.alpn,
-            client_cert: self.cert.as_deref(),
-            session: self.session,
-            own_cert: self.shown.as_ref().and_then(Presented::der),
-            announced: self.announced,
+            tls: self.tls.as_deref(),
+            announced: self.announced.as_ref(),
         }
+    }
+
+    /// How a server is told of it (`send_proxy`).
+    pub(crate) fn as_client(&self) -> Option<Client<'_>> {
+        let alpn = self.tls.as_ref().and_then(|t| t.alpn.as_deref());
+        Some(Client { src: self.peer, dst: self.local?, alpn })
     }
 
     /// Whether the client itself speaks HTTPS, here or to the trusted proxy before us.
@@ -150,7 +144,7 @@ mod tests {
         let nets = trusted.iter().map(|(a, p)| IpNet::new(a.parse().unwrap(), *p).unwrap()).collect();
         let hs: Vec<Header<'_>> = headers.iter().map(|(n, v)| Header { name: n.as_bytes(), value: v.as_bytes() }).collect();
         let ends = Ends { client: peer.parse().unwrap(), local: None };
-        Rc::new(ClientConn::plain(ends, Instant::now())).of_request(&hs, &Trusted { nets, unix: true })
+        Rc::new(ClientConn::plain(ends, Instant::now(), Session::unlisted(ends.client))).of_request(&hs, &Trusted { nets, unix: true })
     }
 
     const TEN: &[(&str, u8)] = &[("10.0.0.0", 8)];

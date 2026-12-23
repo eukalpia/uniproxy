@@ -1,11 +1,10 @@
 //! Health checks beyond the basic kind: http-check send/expect/disable-on-404, tcp-check steps,
 //! redis-check, smtpchk and log-health-checks.
-//! `smtpchk`, `log-health-checks`.
 
 use super::checks::Check;
 use super::{Ctx, Proxy};
 use crate::lexer::Word;
-use uniproxy_config::model::{CheckKind, HttpRule, HttpTest, TcpExpect, TcpStep};
+use uniproxy_config::model::{CheckKind, HttpRule, TcpStep};
 
 #[derive(Debug, Clone, Default)]
 pub struct CheckExtra {
@@ -17,6 +16,15 @@ pub struct CheckExtra {
     pub log_checks: Option<usize>,
     /// `http-check comment` and `tcp-check comment`: for the rules of one kind that follow.
     pub comment: Option<String>,
+    /// `http-check set-var` and `set-var-fmt`, `unset-var`: before the request, in order.
+    pub vars: Vec<(uniproxy_config::model::VarAction, usize)>,
+    /// The line of the first `http-check send`: the request is written there.
+    pub sent: Option<usize>,
+    /// `http-check send uri-lf` (the path as a format), and `body` / `body-lf` of the request.
+    pub uri_fmt: Option<(String, usize)>,
+    pub body: Option<(uniproxy_config::model::HttpBody, usize)>,
+    /// `http-check send-state`.
+    pub send_state: Option<usize>,
 }
 
 pub(super) fn option(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: &mut Ctx<'_>) -> bool {
@@ -56,12 +64,12 @@ pub(super) fn http_check(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx
     match kw {
         "send" => http_send(p, &args[1..], line, cx),
         "expect" => {
-            if let Some(mut rule) = expect_rule(&args[1..], line, cx) {
-                rule.comment = rule.comment.or_else(|| p.checks.comment.clone());
+            if let Some(rule) = super::check_expect::http(&args[1..], p.checks.comment.as_ref(), line, cx) {
                 p.checks.expect.push((rule, line));
             }
         }
         "disable-on-404" if args.len() == 1 => p.checks.disable_on_404 = Some(line),
+        "send-state" if args.len() == 1 => p.checks.send_state = Some(line),
         "connect" => {
             p.checks.comment = None;
             if args.len() > 1 {
@@ -85,7 +93,7 @@ fn http_send(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
     while i < args.len() {
         let opt = args[i].text.as_str();
         match opt {
-            "meth" | "uri" | "ver" => {
+            "meth" | "uri" | "uri-lf" | "body" | "body-lf" | "ver" => {
                 let Some(v) = args.get(i + 1) else {
                     cx.diags.error(line, format!("http-check send {opt}: нужно значение"));
                     return;
@@ -93,6 +101,9 @@ fn http_send(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
                 match opt {
                     "meth" => method = Some(v.text.clone()),
                     "uri" => uri = Some(v.text.clone()),
+                    "uri-lf" => p.checks.uri_fmt = Some((v.text.clone(), line)),
+                    "body" => p.checks.body = Some((uniproxy_config::model::HttpBody::Text(v.text.clone()), line)),
+                    "body-lf" => p.checks.body = Some((uniproxy_config::model::HttpBody::Fmt(v.text.clone()), line)),
                     _ => cx.diags.warn(line, "http-check send ver: версия HTTP в проверке не переносится"),
                 }
                 i += 2;
@@ -119,68 +130,12 @@ fn http_send(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
             }
         }
     }
+    p.checks.sent.get_or_insert(line);
     let (prev_method, prev_uri) = match &p.check {
         Some(Check::Http { method, uri, .. }) => (method.clone(), uri.clone()),
         _ => (None, None),
     };
     p.check = Some(Check::Http { method: method.or(prev_method), uri: uri.or(prev_uri), line });
-}
-
-/// Splits a trailing `comment <msg>` off the words of an expect rule.
-fn split_comment(args: &[Word]) -> (&[Word], Option<String>) {
-    match args {
-        [rest @ .., c, msg] if c.text == "comment" => (rest, Some(msg.text.clone())),
-        _ => (args, None),
-    }
-}
-
-fn expect_rule(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<HttpRule> {
-    let (args, comment) = split_comment(args);
-    let (negate, args) = match args.first() {
-        Some(w) if w.text == "!" => (true, &args[1..]),
-        _ => (false, args),
-    };
-    let Some(kind) = args.first().map(|w| w.text.as_str()) else {
-        cx.diags.error(line, "http-check expect: нужен критерий");
-        return None;
-    };
-    let test = match (kind, &args[1..]) {
-        ("status", [codes]) => HttpTest::Status(status_ranges(&codes.text, line, cx)?),
-        ("rstatus", [re]) => HttpTest::RStatus(re.text.clone()),
-        ("string", [s]) => HttpTest::String(s.text.as_bytes().to_vec()),
-        ("rstring", [re]) => HttpTest::RString(re.text.clone()),
-        ("header", [name]) => HttpTest::Header { name: name.text.to_ascii_lowercase(), value: None },
-        ("header", [name, v, val]) if v.text == "value" => {
-            HttpTest::Header { name: name.text.to_ascii_lowercase(), value: Some(val.text.clone()) }
-        }
-        ("status" | "rstatus" | "string" | "rstring" | "header", rest) if rest.iter().any(|w| w.text == "min-recv") => {
-            cx.diags.error(line, "http-check expect min-recv не переносится");
-            return None;
-        }
-        _ => {
-            cx.diags.error(line, format!("http-check expect {kind}: не переносится в этой форме"));
-            return None;
-        }
-    };
-    Some(HttpRule { negate, test, comment })
-}
-
-fn status_ranges(text: &str, line: usize, cx: &mut Ctx<'_>) -> Option<Vec<(u16, u16)>> {
-    let mut out = Vec::new();
-    for part in text.split(',') {
-        let (a, b) = match part.split_once('-') {
-            Some((a, b)) => (a, b),
-            None => (part, part),
-        };
-        match (a.parse::<u16>(), b.parse::<u16>()) {
-            (Ok(lo), Ok(hi)) if (100..=599).contains(&lo) && lo <= hi && hi <= 599 => out.push((lo, hi)),
-            _ => {
-                cx.diags.error(line, format!("http-check expect status: код \"{part}\" не разобран"));
-                return None;
-            }
-        }
-    }
-    Some(out)
 }
 
 pub(super) fn tcp_check(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
@@ -189,10 +144,12 @@ pub(super) fn tcp_check(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<
         return;
     };
     let rest = &args[1..];
-    if matches!(kw, "connect" | "send" | "send-binary") {
+    if matches!(kw, "connect" | "send" | "send-binary" | "send-lf" | "send-binary-lf") {
         p.checks.comment = None;
     }
     match (kw, rest) {
+        ("send-lf", [fmt]) => p.checks.tcp_steps.push((TcpStep::SendFmt(fmt.text.clone()), line)),
+        ("send-binary-lf", [fmt]) => p.checks.tcp_steps.push((TcpStep::SendBinaryFmt(fmt.text.clone()), line)),
         ("connect", []) => {
             if !p.checks.tcp_steps.is_empty() {
                 cx.diags.error(line, "tcp-check connect после других шагов не переносится");
@@ -206,10 +163,9 @@ pub(super) fn tcp_check(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<
             Some(bytes) => p.checks.tcp_steps.push((TcpStep::Send(bytes), line)),
             None => cx.diags.error(line, "tcp-check send-binary: ожидалась hex-строка с парами цифр"),
         },
-        ("expect", [mode, pattern, tail @ ..]) => {
-            if let Some((comment, step)) = expect_step(mode, pattern, tail, line, cx) {
-                let comment = comment.or_else(|| p.checks.comment.clone());
-                p.checks.tcp_steps.push((TcpStep::Expect(step, comment), line));
+        ("expect", _) => {
+            if let Some(step) = super::check_expect::tcp(rest, p.checks.comment.as_ref(), line, cx) {
+                p.checks.tcp_steps.push((step, line));
             }
         }
         ("comment", [text]) => p.checks.comment = Some(text.text.clone()),
@@ -218,35 +174,7 @@ pub(super) fn tcp_check(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<
     }
 }
 
-/// `expect MODE PATTERN [comment MSG]`: the comment (if any) and the expect.
-fn expect_step(mode: &Word, pattern: &Word, tail: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<(Option<String>, TcpExpect)> {
-    let comment = match tail {
-        [] => None,
-        [c, msg] if c.text == "comment" => Some(msg.text.clone()),
-        _ => {
-            cx.diags.error(line, "tcp-check expect: дополнительные условия (min-recv, ok-status и др.) не переносятся");
-            return None;
-        }
-    };
-    let expect = match mode.text.as_str() {
-        "string" => TcpExpect::String(pattern.text.as_bytes().to_vec()),
-        "rstring" => TcpExpect::RString(pattern.text.clone()),
-        "binary" => match unhex(&pattern.text) {
-            Some(b) => TcpExpect::Binary(b),
-            None => {
-                cx.diags.error(line, "tcp-check expect binary: ожидалась hex-строка");
-                return None;
-            }
-        },
-        other => {
-            cx.diags.error(line, format!("tcp-check expect {other}: не переносится"));
-            return None;
-        }
-    };
-    Some((comment, expect))
-}
-
-fn unhex(s: &str) -> Option<Vec<u8>> {
+pub(super) fn unhex(s: &str) -> Option<Vec<u8>> {
     if s.is_empty() || !s.len().is_multiple_of(2) || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }

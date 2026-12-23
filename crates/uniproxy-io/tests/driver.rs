@@ -457,3 +457,42 @@ fn poll_timeout_is_respected() {
     let e = start.elapsed();
     assert!(e >= Duration::from_millis(45) && e < Duration::from_secs(1), "{e:?}");
 }
+
+#[test]
+fn a_connection_ended_by_its_key_fails_for_its_reader_and_is_over_for_the_peer() {
+    let mut d = Driver::new().unwrap();
+    let (s, mut client, _l) = pair(&mut d);
+    let key = d.key_of(&s);
+    d.recv(&s, pool().get(), 2);
+    let mut out = Vec::new();
+    d.poll(Some(Duration::ZERO), &mut out).unwrap();
+    assert!(out.is_empty(), "the client is silent");
+
+    assert!(d.end(key));
+    let failed = |op| matches!(op, Op::Recv(Err(e), _) if e.kind() == io::ErrorKind::ConnectionAborted);
+    assert!(failed(one(&mut d, 2)), "whoever waited hears of it");
+    d.recv(&s, pool().get(), 3);
+    assert!(failed(one(&mut d, 3)), "and whoever asks later");
+    assert_eq!(client.read(&mut [0]).unwrap(), 0);
+}
+
+/// The system gives the lowest free number to the next socket: it must not be taken for the old.
+#[test]
+fn the_key_of_a_closed_socket_names_no_other_one() {
+    let mut d = Driver::new().unwrap();
+    let (s, _client, l) = pair(&mut d);
+    let old = d.key_of(&s);
+    d.deregister(&s);
+    assert!(!d.end(old), "it is not registered");
+    drop(s);
+
+    d.accept(&l, 2);
+    let mut client = TcpStream::connect(sock::local_addr(&l).unwrap()).unwrap();
+    let Op::Accept(Ok(mut taken)) = one(&mut d, 2) else { panic!("accept failed") };
+    let (s, _) = taken.pop().unwrap();
+    let new = d.key_of(&s);
+    assert!(new != old && !d.end(old));
+    client.write_all(b"x").unwrap();
+    d.recv(&s, pool().get(), 3);
+    assert!(matches!(one(&mut d, 3), Op::Recv(Ok(1), _)), "the new one goes on");
+}

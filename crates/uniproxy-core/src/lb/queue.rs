@@ -31,6 +31,8 @@ pub async fn in_line<T>(pick: impl Future<Output = T>, line: impl Fn() -> usize,
 #[derive(Default)]
 pub(super) struct WaitQueue {
     len: AtomicUsize,
+    /// The longest the line has been: `qmax` of `show stat`. Raised only on the waiting path.
+    most: AtomicUsize,
     waiters: Mutex<VecDeque<(u64, Waker)>>,
 }
 
@@ -43,6 +45,10 @@ impl WaitQueue {
         self.len.load(Ordering::SeqCst)
     }
 
+    pub(super) fn most(&self) -> usize {
+        self.most.load(Ordering::Relaxed)
+    }
+
     /// Puts `number` in line, or back in line: one who was woken for nothing keeps the place it
     /// had. Look for a free place after this call, not before it: whoever frees one from now on
     /// sees that somebody waits.
@@ -50,7 +56,10 @@ impl WaitQueue {
         let mut q = self.lock();
         match q.binary_search_by_key(&number, |(n, _)| *n) {
             Ok(at) => q[at].1.clone_from(waker),
-            Err(at) => q.insert(at, (number, waker.clone())),
+            Err(at) => {
+                q.insert(at, (number, waker.clone()));
+                self.most.fetch_max(q.len(), Ordering::Relaxed);
+            }
         }
         self.len.store(q.len(), Ordering::SeqCst);
         fence(Ordering::SeqCst);

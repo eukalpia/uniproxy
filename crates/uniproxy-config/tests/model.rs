@@ -31,6 +31,12 @@ fn default_health() -> HealthCheck {
         addr: None,
         tls: None,
         send_proxy: None,
+        path_fmt: None,
+        body: None,
+        vars: Vec::new(),
+        send_state: false,
+        h2: false,
+        fcgi: None,
         enabled: true,
         path: Some("/".into()),
         every: Duration::from_secs(5),
@@ -64,6 +70,9 @@ fn default_timeouts() -> Timeouts {
         queue: Duration::from_secs(5),
         tarpit: Duration::from_secs(5),
         tunnel: None,
+        client: None,
+        client_fin: None,
+        server_fin: None,
     }
 }
 
@@ -126,9 +135,12 @@ fn minimal_config_has_visible_global_defaults() {
             access: AccessLog::Stdout,
             format: LogFormat::Default,
             tcp_format: LogFormat::Default,
+            error_format: LogFormat::Default,
             separate_errors: false,
             tag: "uniproxy".into(),
             targets: Vec::new(),
+            send_hostname: SendHostname::Default,
+            format_sd: None,
         }
     );
     assert_eq!(c.limits.max_header, ByteSize(16 * 1024));
@@ -298,6 +310,12 @@ fn health_block_overrides_only_given_fields() {
             addr: None,
             tls: None,
             send_proxy: None,
+            path_fmt: None,
+            body: None,
+            vars: Vec::new(),
+            send_state: false,
+            h2: false,
+            fcgi: None,
             enabled: true,
             path: Some("/healthz".into()),
             every: Duration::from_secs(10),
@@ -338,6 +356,9 @@ fn timeouts_override_partially() {
             queue: Duration::from_secs(5),
             tarpit: Duration::from_secs(5),
             tunnel: None,
+            client: None,
+            client_fin: None,
+            server_fin: None,
         }
     );
 }
@@ -416,6 +437,12 @@ fn tcp_listener_defaults() {
             addr: None,
             tls: None,
             send_proxy: None,
+            path_fmt: None,
+            body: None,
+            vars: Vec::new(),
+            send_state: false,
+            h2: false,
+            fcgi: None,
             enabled: true,
             path: None,
             every: Duration::from_secs(5),
@@ -445,6 +472,9 @@ fn tcp_listener_defaults() {
         TcpTimeouts {
             connect: Duration::from_secs(5),
             idle: Duration::from_secs(60),
+            client: None,
+            client_fin: None,
+            server_fin: None,
             queue: Duration::from_secs(5),
         }
     );
@@ -523,7 +553,7 @@ fn run_options_and_tls_min_version_are_decoded() {
     assert_eq!(c.run.pidfile.as_deref(), Some(std::path::Path::new("/run/uniproxy.pid")));
     assert_eq!(c.run.hard_stop_after, Duration::from_secs(5));
     assert_eq!(c.run.cpu_map, CpuMap::Auto);
-    assert_eq!(c.tls.min_version, TlsVersion::Tls13);
+    assert_eq!(c.tls.policy.min_version, TlsVersion::Tls13);
 }
 
 #[test]
@@ -532,7 +562,7 @@ fn run_defaults_are_off_30s_and_tls_1_2() {
     assert_eq!(c.run.pidfile, None);
     assert_eq!(c.run.hard_stop_after, Duration::from_secs(30));
     assert_eq!(c.run.cpu_map, CpuMap::Off);
-    assert_eq!(c.tls.min_version, TlsVersion::Tls12);
+    assert_eq!(c.tls.policy.min_version, TlsVersion::Tls12);
 }
 
 #[test]

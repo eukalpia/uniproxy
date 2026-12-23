@@ -162,22 +162,24 @@ impl TlsStream {
     }
 
     /// Like [`TlsStream::accept`], but the configuration is chosen after the ClientHello, from
-    /// its SNI (`None` without one): per-site client authentication, ALPN or protocols.
+    /// its SNI (`None` without one): per-site client authentication, ALPN or protocols. `early`
+    /// is what has been read from the client already.
     pub async fn accept_with(
         tcp: TcpStream,
+        early: Option<Buf>,
         choose: impl FnOnce(Option<&str>) -> Arc<ServerConfig>,
         handshake_timeout: Duration,
     ) -> io::Result<TlsStream> {
         let fut = async {
             let mut acceptor = rustls::server::Acceptor::default();
-            let mut buf = uniproxy_rt::buf_pool().get();
+            let mut buf = early.unwrap_or_else(|| uniproxy_rt::buf_pool().get());
             let accepted = loop {
-                let (r, b) = tcp.recv(buf).await;
-                buf = b;
-                match r {
-                    Ok(n) if n > 0 => {}
-                    Ok(_) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
-                    Err(e) => return Err(e),
+                if buf.is_empty() {
+                    let (r, b) = tcp.recv(buf).await;
+                    buf = b;
+                    if r? == 0 {
+                        return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+                    }
                 }
                 let mut data = buf.as_slice();
                 while !data.is_empty() {

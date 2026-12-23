@@ -29,8 +29,16 @@ const LIMITS_KEYS: &[&str] = &[
     "max_header",
     "max_body",
     "max_connections",
+    "max_tls_connections",
+    "max_connections_per_second",
+    "max_sessions_per_second",
+    "max_tls_per_second",
+    "max_compression_rate",
+    "max_compression_cpu",
     "max_compressions",
     "header_timeout",
+    "keepalive_timeout",
+    "handshake_timeout",
     "max_header_fields",
     "http2",
     "http2_upstream",
@@ -175,6 +183,22 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         Some(e) => typed(d, &e.value, value::parse_max_connections),
         None => Some(base.max_connections),
     };
+    let mut counts = [None; 4];
+    let names = ["max_tls_connections", "max_connections_per_second", "max_sessions_per_second", "max_tls_per_second"];
+    for (key, slot) in names.into_iter().zip(&mut counts) {
+        if let Some(e) = get(entries, key) {
+            *slot = Some(typed(d, &e.value, |s| value::parse_count_in(s, key, 1, 10_000_000))?);
+        }
+    }
+    let [max_tls_connections, connections, sessions, tls] = counts;
+    let max_compression_rate = match get(entries, "max_compression_rate") {
+        Some(e) => typed(d, &e.value, value::parse_size).map(Some),
+        None => Some(None),
+    };
+    let max_compression_cpu = match get(entries, "max_compression_cpu") {
+        Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, "max_compression_cpu", 1, 100)).map(|n| n as u8),
+        None => Some(base.max_compression_cpu),
+    };
     let max_compressions = match get(entries, "max_compressions") {
         Some(e) => typed(d, &e.value, value::parse_max_connections),
         None => Some(base.max_compressions),
@@ -182,6 +206,14 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
     let header_timeout = match get(entries, "header_timeout") {
         Some(e) => typed(d, &e.value, value::parse_duration),
         None => Some(base.header_timeout),
+    };
+    let keepalive_timeout = match get(entries, "keepalive_timeout") {
+        Some(e) => typed(d, &e.value, value::parse_duration),
+        None => Some(base.keepalive_timeout),
+    };
+    let handshake_timeout = match get(entries, "handshake_timeout") {
+        Some(e) => typed(d, &e.value, value::parse_duration).map(Some),
+        None => Some(None),
     };
     let max_header_fields = match get(entries, "max_header_fields") {
         Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, "max_header_fields", 1, 32_767)),
@@ -203,9 +235,17 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         sockets: sockets?,
         max_compressions: max_compressions?,
         max_connections: max_connections?,
+        max_tls_connections,
+        max_connections_per_second: connections.unwrap_or(0),
+        max_sessions_per_second: sessions.unwrap_or(0),
+        max_tls_per_second: tls.unwrap_or(0),
+        max_compression_rate: max_compression_rate?,
+        max_compression_cpu: max_compression_cpu?,
         max_header: max_header?,
         max_body: max_body?,
         header_timeout: header_timeout?,
+        keepalive_timeout: keepalive_timeout?,
+        handshake_timeout: handshake_timeout?,
         max_header_fields: max_header_fields?,
         http2: http2?,
         http2_upstream: http2_upstream?,

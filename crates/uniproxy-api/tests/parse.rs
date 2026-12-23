@@ -3,7 +3,7 @@
 
 use uniproxy_api::{
     AdminState, Command, CounterScope, DataFilter, Format, FrontendCmd, HealthState, Level,
-    ParseError, PromptMode, RateLimit, ServerCmd, ServerRef, StatTarget, Weight,
+    ParseError, PromptMode, RateLimit, ServerCmd, ServerRef, SessOf, SessQuery, StatTarget, Weight,
     parse_line, parse_line_with_payload, payload_pattern,
 };
 
@@ -148,7 +148,6 @@ fn show_servers_state_and_backend() {
         }
     );
     assert_eq!(one("show backend"), Command::ShowBackend);
-    assert_eq!(one("show sess"), Command::ShowSess { args: vec![] });
 }
 
 #[test]
@@ -192,7 +191,6 @@ fn show_table_rejects_unknown_operator() {
 #[test]
 fn show_errors_events_activity_threads_pools_are_unsupported_not_errors() {
     for (line, name) in [
-        ("show errors", "show errors"),
         ("show events", "show events"),
         ("show pools", "show pools"),
     ] {
@@ -472,7 +470,7 @@ fn frontend_and_global_commands() {
     );
     assert_eq!(
         one("shutdown session 0x55"),
-        Command::ShutdownSession { id: "0x55".into() }
+        Command::ShutdownSession { id: 0x55 }
     );
 }
 
@@ -516,12 +514,6 @@ fn show_env_takes_at_most_one_name() {
 
 #[test]
 fn other_documented_commands_parse_to_unsupported() {
-    assert_eq!(
-        one("show errors"),
-        Command::Unsupported {
-            name: "show errors".into()
-        }
-    );
     assert_eq!(
         one("dump stats-file"),
         Command::Unsupported {
@@ -668,4 +660,101 @@ fn level_names_round_trip() {
 #[test]
 fn prompt_is_only_recorded_not_a_permission_change() {
     assert_eq!(one("prompt p"), Command::Prompt(Some(PromptMode::Prompt)));
+}
+
+#[test]
+fn show_errors_takes_a_proxy_and_a_side_in_either_order() {
+    assert_eq!(
+        one("show errors"),
+        Command::ShowErrors { proxy: None, side: None }
+    );
+    assert_eq!(
+        one("show errors -1 response"),
+        Command::ShowErrors { proxy: None, side: Some(uniproxy_api::ErrorSide::Response) }
+    );
+    assert_eq!(
+        one("show errors site request"),
+        Command::ShowErrors { proxy: Some("site".into()), side: Some(uniproxy_api::ErrorSide::Request) }
+    );
+    assert!(matches!(one("show errors a b c"), Command::Invalid { .. }));
+    assert!(matches!(one("show errors request response"), Command::Invalid { .. }));
+    assert_eq!(one("show startup-logs"), Command::ShowStartupLogs);
+}
+
+#[test]
+fn show_schema_json_is_one_json_object_that_names_the_info_fields() {
+    assert_eq!(one("show schema json"), Command::ShowSchemaJson);
+    for key in ["\"$schema\"", "\"processNum\"", "\"anyOf\""] {
+        assert!(uniproxy_api::schema::INFO_SCHEMA.contains(key), "{key}");
+    }
+    assert!(uniproxy_api::schema::INFO_SCHEMA.trim_start().starts_with('{'));
+}
+
+#[test]
+fn wait_takes_units_flags_and_one_condition() {
+    use std::time::Duration;
+    use uniproxy_api::WaitCondition;
+    assert_eq!(
+        one("wait 250"),
+        Command::Wait { delay: Duration::from_millis(250), condition: None, uninterruptible: false }
+    );
+    assert_eq!(
+        one("wait -u 2s be-unknown api"),
+        Command::Wait {
+            delay: Duration::from_secs(2),
+            condition: Some(WaitCondition::BeUnknown("api".into())),
+            uninterruptible: true,
+        }
+    );
+    assert_eq!(
+        one("wait 1m srv-removable be1/srv1"),
+        Command::Wait {
+            delay: Duration::from_secs(60),
+            condition: Some(WaitCondition::SrvRemovable(server("be1", "srv1"))),
+            uninterruptible: false,
+        }
+    );
+    assert_eq!(one("wait -h"), Command::WaitHelp);
+    assert_eq!(one("wait -u -h"), Command::WaitHelp);
+}
+
+#[test]
+fn show_sess_takes_a_selector_and_options() {
+    let ask = |rest: &str| match one(&format!("show sess {rest}")) {
+        Command::ShowSess(q) => q,
+        other => panic!("{rest}: {other:?}"),
+    };
+    let secs = |s| Some(std::time::Duration::from_secs(s));
+    assert_eq!(ask(""), SessQuery::default());
+    assert_eq!(ask("all"), SessQuery::default());
+    assert_eq!(ask("0x1a").id, Some(26));
+    assert_eq!(ask("26").id, Some(26));
+    assert_eq!(ask("older 5").older, secs(5));
+    let q = ask("all older 2m server app/s1");
+    let server = ServerRef { backend: "app".into(), server: "s1".into() };
+    assert_eq!(q, SessQuery { id: None, older: secs(120), of: Some(SessOf::Server(server)) });
+    assert_eq!(ask("frontend web").of, Some(SessOf::Frontend("web".into())));
+    assert_eq!(ask("backend app").of, Some(SessOf::Backend("app".into())));
+    assert_eq!(one("show sess help"), Command::ShowSessHelp);
+}
+
+#[test]
+fn show_sess_and_shutdown_session_name_what_is_wrong() {
+    for (line, needle) in [
+        ("show sess 0x1a 0x1b", "Unsupported option '0x1b'"),
+        ("show sess x", "Unsupported option 'x'"),
+        ("show sess older", "minimum age"),
+        ("show sess older soon", "Invalid age"),
+        ("show sess server app", "'backend/server'"),
+        ("show sess backend", "Missing backend"),
+        ("show sess backend a frontend b", "Only one of"),
+        ("show sess susp", "no 'susp' here"),
+        ("shutdown session x", "Session pointer expected"),
+        ("shutdown session 0", "Session pointer expected"),
+    ] {
+        match one(line) {
+            Command::Invalid { message } => assert!(message.contains(needle), "{line}: {message}"),
+            other => panic!("{line}: {other:?}"),
+        }
+    }
 }

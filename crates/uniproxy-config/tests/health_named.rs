@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use uniproxy_config::from_yaml;
-use uniproxy_config::model::{Action, CheckKind, Config, HealthCheck, HttpRule, HttpTest, ServerCheck, TcpExpect, TcpStep};
+use uniproxy_config::model::{ExpectOpts, Action, CheckKind, Config, HealthCheck, HttpRule, HttpTest, ServerCheck, TcpExpect, TcpStep};
 
 const CHECKS: &str = "checks:\n  web: {path: /up, every: 2s}\n  off-one: off\n";
 
@@ -89,8 +89,8 @@ fn expect_rules_take_a_comment() {
     assert_eq!(
         p.health.expect,
         vec![
-            HttpRule { negate: false, test: HttpTest::Status(vec![(200, 200)]), comment: Some("need 200".into()) },
-            HttpRule { negate: true, test: HttpTest::String(b"down".to_vec()), comment: None },
+            HttpRule { negate: false, test: HttpTest::Status(vec![(200, 200)]), comment: Some("need 200".into()), opts: ExpectOpts::default() },
+            HttpRule { negate: true, test: HttpTest::String(b"down".to_vec()), comment: None, opts: ExpectOpts::default() },
         ]
     );
 }
@@ -99,7 +99,7 @@ fn expect_rules_take_a_comment() {
 fn a_tcp_rule_takes_a_comment_too() {
     let src = "tcp:\n  - listen: \":6379\"\n    to: [\"10.0.0.1:6379\"]\n    health:\n      tcp:\n        - send: \"PING\\\\r\\\\n\"\n        - expect: {string: \"+PONG\", comment: pong}\n";
     let steps = from_yaml(src, "t.yaml").unwrap().tcp.remove(0).health.tcp_steps;
-    assert_eq!(steps[1], TcpStep::Expect(TcpExpect::String(b"+PONG".to_vec()), Some("pong".into())));
+    assert_eq!(steps[1], TcpStep::Expect(TcpExpect::String(b"+PONG".to_vec()), Some("pong".into()), ExpectOpts::default()));
 }
 
 /// `GET /` is HTTP/1.1, and a server that speaks HTTP/2 need not know it: a named check is changed
@@ -129,4 +129,28 @@ fn a_check_has_a_name_that_can_be_written() {
         let err = from_yaml(&src, "t.yaml").map_err(|e| format!("{e:?}")).unwrap_err();
         assert!(err.contains("неверное имя проверки"), "{name}: {err}");
     }
+}
+
+#[test]
+fn a_server_refines_the_named_check_with_use() {
+    let c = server_check("{use: web, every: 1s, rise: 4}").unwrap().expect("a check");
+    assert_eq!(c.base_name.as_deref(), Some("web"));
+    assert_eq!(c.base.expect("named base").path.as_deref(), Some("/up"));
+    assert_eq!((c.every, c.rise), (Some(Duration::from_secs(1)), Some(4)));
+}
+
+#[test]
+fn use_of_a_check_that_is_off_is_an_error() {
+    let err = server_check("{use: off-one, every: 1s}").unwrap_err();
+    assert!(err.contains("off-one"), "{err}");
+}
+
+#[test]
+fn use_of_an_unknown_name_is_an_error() {
+    assert!(server_check("{use: nope}").unwrap_err().contains("nope"));
+}
+
+#[test]
+fn a_server_that_names_a_check_remembers_the_name() {
+    assert_eq!(server_check("web").unwrap().expect("a check").base_name.as_deref(), Some("web"));
 }

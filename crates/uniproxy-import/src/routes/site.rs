@@ -4,6 +4,8 @@ use super::rules::select_acls;
 use super::timeouts::tarpit_of;
 use crate::extras::CacheDef;
 use crate::interp::{AclDef, CacheRef, CertSource, Ctx, Proxy};
+use super::bind_tls;
+use super::listen::SniPolicy;
 use std::collections::HashMap;
 use uniproxy_config::model::{ByteSize, Compress, CompressAlgo, HeaderRules, RateLimit, Route, RuleText, Site, SiteCache, TlsMode};
 
@@ -188,12 +190,17 @@ pub(super) fn pool_of(p: &Proxy) -> Option<Vec<String>> {
         sources => Some(
             sources
                 .iter()
-                .map(|s| match s {
-                    CertSource::File(path) | CertSource::Dir(path) | CertSource::ListLine(path) => path.clone(),
-                })
+                .map(|s| s.path().to_string())
                 .collect(),
         ),
     }
+}
+
+/// The certificate policy of a frontend: that of its TLS binds, which have the same certificates
+/// (see [`tls_of`]).
+pub(super) fn sni_of(p: &Proxy, cx: &mut Ctx<'_>) -> SniPolicy {
+    let Some(first) = p.binds.iter().find(|b| b.ssl) else { return SniPolicy::default() };
+    SniPolicy { strict: bind_tls::is_strict(first), default_cert: bind_tls::default_cert(first, cx) }
 }
 
 pub(super) fn tls_of(p: &Proxy, cx: &mut Ctx<'_>) -> Option<TlsMode> {

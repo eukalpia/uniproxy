@@ -7,6 +7,7 @@
 use std::net::{IpAddr, SocketAddr};
 
 use crate::ctx::Ctx;
+use crate::fact::Fact;
 use crate::sample::{Arg, Sample};
 
 /// `true` for loopback addresses, including IPv4-mapped IPv6 loopback.
@@ -89,8 +90,9 @@ pub(super) fn ssl_fc_use_keysize<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<
     front_tls(ctx)?.key_bits.map(|b| Sample::Int(i64::from(b)))
 }
 
+/// `ssl_fc_is_resumed`: false, not a failed sample, without TLS.
 pub(super) fn ssl_fc_is_resumed<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    front_tls(ctx).map(|s| Sample::Bool(s.resumed))
+    Some(Sample::Bool(front_tls(ctx).is_some_and(|s| s.resumed)))
 }
 
 /// `ssl_fc_has_crt`: the client presented a certificate on this connection.
@@ -248,7 +250,7 @@ pub(super) fn ssl_bc_use_keysize<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<
 }
 
 pub(super) fn ssl_bc_is_resumed<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    back_tls(ctx).map(|s| Sample::Bool(s.resumed))
+    Some(Sample::Bool(back_tls(ctx).is_some_and(|s| s.resumed)))
 }
 
 pub(super) fn ssl_bc_alpn<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
@@ -304,19 +306,19 @@ pub(super) fn fc_http_major<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sampl
     ctx.front_conn().map(|f| Sample::Int(i64::from(f.http_major)))
 }
 
-/// `fc_err`: 0. A request is only decided on a connection that did not fail.
+/// `fc_err`: 0 where there are requests; `log.error_format` is for the connections that failed.
 pub(super) fn fc_err<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    ctx.front_conn().map(|_| Sample::Int(0))
+    ctx.fact(Fact::ClientError).or_else(|| ctx.front_conn().map(|_| Sample::Int(0)))
 }
 
 /// `fc_err_name`: empty when there is no error.
 pub(super) fn fc_err_name<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    ctx.front_conn().map(|_| Sample::Str(std::borrow::Cow::Borrowed(b"")))
+    ctx.fact(Fact::ClientErrorName).or_else(|| ctx.front_conn().map(|_| Sample::Str(std::borrow::Cow::Borrowed(b""))))
 }
 
 /// `fc_err_str`: the message of error 0 in HAProxy's table (8.2.5).
 pub(super) fn fc_err_str<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    ctx.front_conn().map(|_| Sample::Str(std::borrow::Cow::Borrowed(b"Success")))
+    ctx.fact(Fact::ClientErrorText).or_else(|| ctx.front_conn().map(|_| Sample::Str(std::borrow::Cow::Borrowed(b"Success"))))
 }
 
 /// `fc_rcvd_proxy`: whether the client sent a PROXY header.

@@ -1,19 +1,17 @@
 # Сгенерировано uniproxy-import из site.cfg.
-# Предупреждения (12):
+# Предупреждения (9):
 #   строка 8: директива "daemon" не переносится: на поведение маршрутов не влияет
 #   строка 9: директива "pidfile" не переносится: на поведение маршрутов не влияет
 #   строка 16: option forwardfor не нужна: UniProxy всегда добавляет X-Forwarded-For
-#   строка 18: timeout client не переносится в HTTP: у UniProxy нет таймаута неактивности клиента
-#   строка 19: timeout server переносится как полный таймаут запроса: приблизительно
 #   строка 26: пароль пользователя "bob" открытым текстом (insecure-password): хранить так небезопасно, лучше хеш
 #   строка 43: сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/example.pem: проверьте, что UniProxy принимает такой файл
+#   строка 56: сертификат по умолчанию этого фронтенда не используется: UniProxy берёт его у первого (строка 42); его файлы обслуживаются под своими именами
 #   строка 57: сертификат и ключ взяты из одного PEM-файла /etc/haproxy/certs/api.pem: проверьте, что UniProxy принимает такой файл
 #   строка 76: UniProxy кеширует все GET и HEAD сайта, а не выбранные запросы: cache-use / cache-store заменены кешем сайта
-#   строка 83: timeout server переносится как полный таймаут запроса: приблизительно
 #   строка 84: compression offload не переносится: UniProxy сжимает ответы сам
-#   строка 92: timeout client и server в TCP переносятся как один таймаут простоя (меньший): приблизительно
 listen: {http: ":80", https: ":443"}
-limits: {max_connections: 20000}
+tls: {default_cert: "/etc/haproxy/certs/example.pem"}
+limits: {max_connections: 20000, keepalive_timeout: "10s"}
 log: {access: off, format: "httplog", targets: ["/dev/log local0"]}
 run:
   user: "haproxy"
@@ -38,7 +36,7 @@ sites:
         to: ["10.0.1.11:8080", "10.0.1.12:8080"]
         balance: "round-robin"
         health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
-        timeouts: {connect: "5s", request: "1m", idle: "10s", queue: "5s", tarpit: "5s"}
+        timeouts: {connect: "5s", request: "1m", idle: "1m", queue: "5s", tarpit: "5s", client: "30s"}
   "blog.example.com":
     tls: {cert: "/etc/haproxy/certs/example.pem", key: "/etc/haproxy/certs/example.pem"}
     http: serve
@@ -55,14 +53,14 @@ sites:
         to: ["10.0.2.11:8080"]
         balance: "uri"
         health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
-        timeouts: {connect: "5s", request: "1m", idle: "10s", queue: "5s", tarpit: "5s"}
+        timeouts: {connect: "5s", request: "1m", idle: "1m", queue: "5s", tarpit: "5s", client: "30s"}
         http_request:
           - "deny if internal"
       - path: "/*"
         to: ["10.0.1.11:8080", "10.0.1.12:8080"]
         balance: "round-robin"
         health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
-        timeouts: {connect: "5s", request: "1m", idle: "10s", queue: "5s", tarpit: "5s"}
+        timeouts: {connect: "5s", request: "1m", idle: "1m", queue: "5s", tarpit: "5s", client: "30s"}
   "*":
     tls: {cert: "/etc/haproxy/certs/example.pem", key: "/etc/haproxy/certs/example.pem"}
     http: serve
@@ -77,7 +75,7 @@ sites:
         to: ["10.0.1.11:8080", "10.0.1.12:8080"]
         balance: "round-robin"
         health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
-        timeouts: {connect: "5s", request: "1m", idle: "10s", queue: "5s", tarpit: "5s"}
+        timeouts: {connect: "5s", request: "1m", idle: "1m", queue: "5s", tarpit: "5s", client: "30s"}
   "api.example.com":
     tls: {cert: "/etc/haproxy/certs/api.pem", key: "/etc/haproxy/certs/api.pem"}
     http: serve
@@ -87,13 +85,13 @@ sites:
         to: ["10.0.3.11:8080", {addr: "10.0.3.12:8080", weight: 2, backup: false}]
         balance: "least-conn"
         health: {path: "/healthz", every: "2s", timeout: "2s", rise: 2, fall: 3}
-        timeouts: {connect: "5s", request: "30s", idle: "10s", queue: "5s", tarpit: "5s"}
+        timeouts: {connect: "5s", request: "30s", idle: "30s", queue: "5s", tarpit: "5s", client: "30s"}
 tcp:
   - listen: ":5432"
     to: ["10.0.5.1:5432", {addr: "10.0.5.2:5432", weight: 1, backup: true}]
     balance: "first"
     health: {every: "3s", timeout: "3s", rise: 2, fall: 2}
-    timeouts: {connect: "5s", idle: "1h", queue: "5s"}
+    timeouts: {connect: "5s", idle: "1h", queue: "5s", client: "1h"}
     accept_proxy: false
     max_connections: 100000
     retries: 3

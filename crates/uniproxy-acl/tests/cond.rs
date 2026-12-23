@@ -479,8 +479,7 @@ fn sample_expression_errors() {
     assert!(s.expr("nosuch").unwrap_err().message.contains("unknown sample fetch"));
     assert!(s.expr("path,nosuchconv").unwrap_err().message.contains("unknown converter"));
     assert!(s.expr("path,lower(1)").unwrap_err().message.contains("takes no arguments"));
-    // A binary sample into a string-only converter is not castable: src is an address.
-    assert!(s.expr("src,base64").is_err(), "an address does not cast to binary");
+    assert!(s.expr("ssl_fc,ipmask(24)").is_err(), "yes or no is no address");
     assert!(s.expr("path(").is_err());
 }
 

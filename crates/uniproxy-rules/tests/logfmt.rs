@@ -372,26 +372,6 @@ fn tls_aliases_and_the_tls_frontend_suffix() {
 }
 
 #[test]
-fn log_only_samples_read_the_log_info() {
-    let ctx = ctx();
-    let tls = Info::https_example();
-    assert_eq!(
-        log(
-            "%[fc_err]/%[ssl_fc_err,hex]/%[ssl_c_err]/%[ssl_c_ca_err]",
-            &tls,
-            &ctx
-        ),
-        "0/0000000000000000/0/0"
-    );
-    assert_eq!(log("%[ssl_fc_is_resumed]", &tls, &ctx), "0");
-    let failed = Info {
-        ssl_fc_err: Some(0x1408_F10B),
-        ..Info::https_example()
-    };
-    assert_eq!(log("%[ssl_fc_err,hex]", &failed, &ctx), "000000001408F10B");
-}
-
-#[test]
 fn partial_log_marks_unfinished_values_with_plus() {
     let ctx = ctx();
     let info = Info {

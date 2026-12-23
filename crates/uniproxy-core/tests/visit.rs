@@ -14,7 +14,7 @@ use uniproxy_core::lb::{Algo, Pool, ServerSpec};
 use uniproxy_core::meter::Meter;
 use uniproxy_core::tcp::{TcpProxyConfig, serve};
 use uniproxy_core::tcp_rules::TcpRules;
-use uniproxy_core::visit::Visit;
+use uniproxy_core::visit::{Journal, Visit};
 use uniproxy_rt::{self as rt, LocalAccept, TcpListener};
 
 /// A server that does `act` with every connection.
@@ -45,13 +45,18 @@ fn rules(texts: &[&str]) -> Option<Arc<TcpRules>> {
     TcpRules::compile(&[], &texts.iter().map(rule).collect::<Vec<_>>(), Default::default()).unwrap().map(Arc::new)
 }
 
+fn with(r: &[&str]) -> TcpProxyConfig {
+    TcpProxyConfig { rules: rules(r), ..cfg() }
+}
+
 fn cfg() -> TcpProxyConfig {
     TcpProxyConfig {
         connect_timeout: Duration::from_secs(2),
         queue_timeout: Duration::from_millis(50),
-        idle_timeout: Duration::from_millis(300),
+        patience: Duration::from_millis(300).into(),
         retries: 2,
         accept_proxy: false,
+        tls: None,
         gate: Gate::new("t", 100, Global::new(100)),
         proxy_header_timeout: Duration::from_millis(50),
         rules: None,
@@ -81,6 +86,12 @@ fn after(servers: Vec<ServerSpec>, cfg: TcpProxyConfig, client: impl FnOnce(Sock
         let (waited, connected) = (v.queued.is_some_and(|q| q >= Duration::from_millis(50)), v.connect.is_some());
         t.borrow_mut().push(Told { end: v.end, server: v.server, retries: v.retries, up, down, client: v.ends.client.inet().unwrap(), waited, connected });
     });
+    visited(servers, cfg, client, journal);
+    Rc::try_unwrap(told).unwrap().into_inner()
+}
+
+/// Serves `client`, which gets the address of the listener, until nobody is connected.
+fn visited(servers: Vec<ServerSpec>, cfg: TcpProxyConfig, client: impl FnOnce(SocketAddr) + Send + 'static, journal: Journal) {
     rt::block_on(async move {
         let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = l.local_addr().unwrap();
@@ -93,7 +104,6 @@ fn after(servers: Vec<ServerSpec>, cfg: TcpProxyConfig, client: impl FnOnce(Sock
         }
         client.join().unwrap();
     });
-    Rc::try_unwrap(told).unwrap().into_inner()
 }
 
 /// Sends `hello` and reads to the end.
@@ -180,11 +190,27 @@ fn a_client_that_waited_in_vain() {
 
 #[test]
 fn clients_that_are_turned_away() {
-    let with = |r: &[&str]| TcpProxyConfig { rules: rules(r), ..cfg() };
     let t = only(after(vec![spec(server(echo))], with(&["content reject"]), hello));
     assert_eq!((t.end, t.server, t.connected), ("PR", None, false));
     // Meant to be as cheap as can be, also for the log.
     assert_eq!(after(vec![spec(server(echo))], with(&["connection reject"]), hello), []);
+}
+
+/// What a rule sets, the later rules see, and so does the log.
+#[test]
+fn the_variables_of_a_client_last_to_its_end() {
+    let rules = &[
+        "connection set-var(sess.first) str(a)",
+        "session set-var-fmt(sess.second) %[var(sess.first)]b",
+        "session unset-var(sess.first)",
+        "content set-var-fmt(txn.third) %[var(sess.second)]c if { var(sess.second) ab }",
+    ];
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let s = seen.clone();
+    let journal = move |v: &Visit| s.borrow_mut().push(["sess.first", "sess.second", "txn.third"].map(|name| v.vars.get(name)));
+    visited(vec![spec(server(echo))], with(rules), hello, Rc::new(journal));
+    let text = |s: &'static str| Some(uniproxy_acl::sample::Sample::Str(s.as_bytes().into()));
+    assert_eq!(*seen.borrow(), [[None, text("ab"), text("abc")]]);
 }
 
 #[test]

@@ -89,6 +89,16 @@ impl Drop for ThreadStats {
     }
 }
 
+/// `max` becomes the gauge's value at `gauge` when that is larger. The gauge is this thread's own
+/// (it can be negative when a session ends on another thread), so it is read as signed.
+#[inline]
+fn raise(block: &Block, gauge: usize, max: usize) {
+    let now = block.read(gauge) as i64;
+    if now > block.read(max) as i64 {
+        block.store_owner(max, now as u64);
+    }
+}
+
 /// Index of the HTTP response class for `status`: 0 = 1xx ... 4 = 5xx, 5 = other.
 #[inline]
 fn response_class(status: u16) -> usize {
@@ -111,11 +121,19 @@ impl FrontendCounters<'_> {
         self.block.add_owner(self.base + slot, n);
     }
 
+    /// Keeps `max` at least the thread's own gauge. Only this thread writes `max`, so it is a
+    /// plain load and store, and only when the gauge has grown past it.
+    #[inline]
+    fn raise_max(&self, gauge: usize, max: usize) {
+        raise(self.block, self.base + gauge, self.base + max);
+    }
+
     /// A connection was accepted at `now_ms`.
     #[inline]
     pub fn connection_opened(&self, now_ms: u64) {
         self.add(fe::CONNECTIONS_TOTAL, 1);
         self.add(fe::CONNECTIONS_CURRENT, 1);
+        self.raise_max(fe::CONNECTIONS_CURRENT, fe::CONNECTIONS_MAX);
         rate::record(self.block, self.base + fe::CONN_RATE, now_ms, 1);
     }
 
@@ -177,11 +195,18 @@ impl BackendCounters<'_> {
         self.block.add_owner(self.base + slot, n);
     }
 
+    /// Keeps `max` at least the thread's own gauge, as for frontends.
+    #[inline]
+    fn raise_max(&self, gauge: usize, max: usize) {
+        raise(self.block, self.base + gauge, self.base + max);
+    }
+
     /// A session was started on this object at `now_ms`.
     #[inline]
     pub fn session_opened(&self, now_ms: u64) {
         self.add(be::SESSIONS_TOTAL, 1);
         self.add(be::SESSIONS_CURRENT, 1);
+        self.raise_max(be::SESSIONS_CURRENT, be::SESSIONS_MAX);
         rate::record(self.block, self.base + be::REQ_RATE, now_ms, 1);
     }
 

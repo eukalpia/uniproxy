@@ -11,6 +11,7 @@ use uniproxy_acl::cond::{Condition, Expr};
 use crate::edits::{Expect, LogLevel, TimeoutKind};
 use crate::logfmt::LogFmt;
 use crate::uri::normalize::Normalizer;
+use crate::vars::VarCond;
 
 /// Which rule list a rule belongs to. Each has its own column of the action matrix (4.3): the
 /// HTTP phases have three, the TCP phases have four.
@@ -481,17 +482,4 @@ pub(crate) enum ListWhat {
     Remove,
     /// The value.
     Set(LogFmt),
-}
-
-/// Conditions of `set-var(<name>,<cond>...)` (configuration.txt 7.3.1 `set-var`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum VarCond {
-    Exists,
-    NotExists,
-    Empty,
-    NotEmpty,
-    Set,
-    NotSet,
-    Gt,
-    Lt,
 }

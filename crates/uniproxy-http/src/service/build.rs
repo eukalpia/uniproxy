@@ -1,7 +1,10 @@
 //! Compiling the configuration into an [`HttpService`]. Every error in rules, ACLs, tables and
 //! pages is collected, so that one run reports them all.
 
-use uniproxy_config::model::{Backend, FastcgiAppDef, FastcgiSource, Proxy, Site};
+use uniproxy_config::model::{Backend, FastcgiAppDef, FastcgiSource, ListenOptions, Proxy, Site};
+use uniproxy_acl::cond::AclSet;
+use uniproxy_core::announce::Introduction;
+use uniproxy_core::gate::{Frontend, Gate, Global};
 use uniproxy_core::health::ChecksBuilder;
 use uniproxy_core::lb::{Addrs, ServerSpec};
 use uniproxy_core::upstream::TlsBuilder;
@@ -43,14 +46,22 @@ impl HttpService {
     pub fn build_with(config: &Config, mut opts: HttpOptions, servers: Servers<'_>) -> Result<HttpService, String> {
         opts.max_head = (config.limits.max_header.0 as usize).max(1024);
         opts.max_body = config.limits.max_body.map(|b| b.0);
-        opts.max_connections = config.limits.max_connections;
         opts.max_compressions = config.limits.max_compressions;
+        opts.max_compression_cpu = config.limits.max_compression_cpu;
         opts.head_timeout = config.limits.header_timeout;
+        opts.keepalive_timeout = config.limits.keepalive_timeout;
+        opts.handshake_timeout = config.limits.handshake_timeout.unwrap_or(config.limits.header_timeout);
         opts.h2 = crate::h2::settings::server(&config.limits.http2, config.limits.max_header_fields);
         opts.h2_client = crate::h2::settings::client(&config.limits.http2_upstream, config.limits.max_header_fields);
         opts.h2_enabled = config.limits.http2.enabled;
         let router = Router::build(config);
-        let routes = routes(&router, &opts, servers)?;
+        let mut acls = uniproxy_acl::cond::AclSet::new()
+            .with_tables(config.stick_tables.iter().map(|t| t.name.clone()))
+            .with_lists(Arc::clone(&opts.lists));
+        if let Some(dir) = &opts.config_dir {
+            acls = acls.with_base_dir(dir);
+        }
+        let routes = routes(&router, &opts, &acls, servers)?;
         let route_names = names::of_routes(&router)?;
         let Statistics { registry: stats, ids, backends } = statistics(&routes, &route_names, opts.threads)?;
 
@@ -58,13 +69,7 @@ impl HttpService {
         let userlists = build_userlists(config, &mut errors, &mut warnings);
         let stick_tables = Arc::new(crate::stick::build_tables(config, opts.threads, &mut errors));
         check_userlist_refs(config, &userlists, &mut errors);
-        let mut acls = uniproxy_acl::cond::AclSet::new()
-            .with_tables(config.stick_tables.iter().map(|t| t.name.clone()))
-            .with_lists(Arc::clone(&opts.lists))
-            .with_names(names::of_rules(&route_names, &routes));
-        if let Some(dir) = &opts.config_dir {
-            acls = acls.with_base_dir(dir);
-        }
+        let acls = acls.with_names(names::of_rules(&route_names, &routes));
         let route_fastcgi = router
             .route_ids()
             .zip(&route_names)
@@ -97,8 +102,17 @@ impl HttpService {
             route_main.push((r.req, r.resp));
         }
         let log_fmt = log_format(&config.log.format, &acls)?;
-        let global = uniproxy_core::gate::Global::new(opts.max_connections);
-        let gates = names::FRONTENDS.map(|name| uniproxy_core::gate::Gate::new(name, opts.max_connections, global.clone()));
+        let log_sd = config.log.format_sd.as_deref().map(|text| uniproxy_rules::LogFmt::compile_sd(text, &acls).map_err(|e| format!("log.format_sd: {e}"))).transpose()?;
+        let global = Global::of(&config.limits);
+        let gate = |tls: bool, o: &ListenOptions| {
+            let limits = Frontend {
+                max_connections: o.max_connections.unwrap_or(config.limits.max_connections),
+                max_per_second: o.max_connections_per_second.unwrap_or(0),
+                tls,
+            };
+            Gate::of(names::FRONTENDS[usize::from(tls)], limits, global.clone())
+        };
+        let gates = [gate(false, &config.listen.http_opts), gate(true, &config.listen.https_opts)];
         Ok(HttpService {
             gates,
             route_after,
@@ -116,9 +130,11 @@ impl HttpService {
             rate_limits: config.sites.iter().map(|s| rate_limit(s, opts.threads)).collect(),
             opts,
             log_format: config.log.format.clone(),
-            log_asks_of_server: log_fmt.as_ref().is_some_and(uniproxy_rules::LogFmt::asks_of_server),
+            log_asks_of_server: log_fmt.as_ref().is_some_and(uniproxy_rules::LogFmt::asks_of_server) || log_sd.as_ref().is_some_and(uniproxy_rules::LogFmt::asks_of_server),
             log_fmt,
+            log_sd,
             separate_errors: config.log.separate_errors,
+            failures: crate::failure_log::FailureLog::of(&config.log, &acls)?,
             epoch: std::time::Instant::now(),
             acme: None,
             trusted_proxies: config.trusted_proxies.clone(),
@@ -130,7 +146,6 @@ impl HttpService {
             userlists,
             stick_tables,
             keeps_state,
-            process_vars: Default::default(),
             warnings,
             route_rules: route_main,
             route_pins,
@@ -140,7 +155,7 @@ impl HttpService {
     }
 }
 
-fn routes(router: &Router, opts: &HttpOptions, servers: Servers<'_>) -> Result<Vec<RouteRt>, String> {
+fn routes(router: &Router, opts: &HttpOptions, acls: &AclSet, servers: Servers<'_>) -> Result<Vec<RouteRt>, String> {
     let mut tls = TlsBuilder::new(opts.config_dir.clone());
     let mut out = Vec::new();
     // Per proxy route: the index of its first server for each backend, for `track`.
@@ -153,7 +168,7 @@ fn routes(router: &Router, opts: &HttpOptions, servers: Servers<'_>) -> Result<V
             }
             Action::Proxy(p) => {
                 let compress = router.site_config(router.site_of(id)).compress.as_ref();
-                let (route, first) = proxy_route(p, compress, &mut tls, servers)?;
+                let (route, first) = proxy_route(p, compress, &mut tls, acls, servers)?;
                 out.push(RouteRt::Proxy(Box::new(route)));
                 firsts.push(Some(first));
             }
@@ -169,14 +184,16 @@ fn proxy_route(
     p: &Proxy,
     compress: Option<&uniproxy_config::model::Compress>,
     tls_builder: &mut TlsBuilder,
+    acls: &AclSet,
     servers: Servers<'_>,
 ) -> Result<(ProxyRoute, Vec<usize>), String> {
     let algo = Algo::try_from(&p.balance).map_err(|e| format!("balance {} is not implemented yet for HTTP routes", e.0))?;
     let mut specs = Vec::new();
     let mut first = Vec::new();
-    let mut checks = ChecksBuilder::new(&p.health, &p.backend_tls);
+    let mut checks = ChecksBuilder::new(&p.health, &p.backend_tls, acls)?;
     for b in &p.backends {
         let tls = tls_builder.server(b, &p.backend_tls)?;
+        let introduction = Introduction::compile(b, acls)?;
         let start = specs.len();
         first.push(start);
         specs.extend(servers(b)?.into_iter().map(|addrs| ServerSpec {
@@ -186,11 +203,12 @@ fn proxy_route(
                     uniproxy_core::cookie::id_of(&addrs.name, ck.dynamic_cookie_key.as_deref().map(str::as_bytes))
                 })
             }),
-            ..ServerSpec::of(b, addrs, tls.clone())
+            ..ServerSpec::of(b, addrs, tls.clone(), introduction.clone())
         }));
         checks.add(b, specs.len() - start, tls_builder)?;
     }
     let route = ProxyRoute {
+        introduces: specs.iter().any(|s| s.send_proxy.asks()),
         pool: Pool::with_options(
             specs,
             algo,
@@ -202,7 +220,8 @@ fn proxy_route(
         connect: p.timeouts.connect,
         request: p.timeouts.request,
         idle: p.timeouts.idle,
-        tunnel: p.timeouts.tunnel.unwrap_or(p.timeouts.idle),
+        client: p.timeouts.client.unwrap_or(p.timeouts.idle),
+        tunnel: (&p.timeouts).into(),
         checks: checks.done(),
         retries: p.retries,
         cookie: p.cookie.as_ref().map(|ck| Arc::new(crate::persist::CookieRt::new(ck))),

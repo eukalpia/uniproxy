@@ -21,13 +21,13 @@ mod facts;
 mod respond;
 
 use std::cell::Cell;
-use std::time::Duration;
 
 use uniproxy_acl::ctx::BackConn;
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_config::model::HeaderRules;
 use uniproxy_core::cut::Fate;
+use uniproxy_core::pipe::Patience;
 use uniproxy_h1::{BodyKind, Limits, Response};
 
 use crate::decide::{Plan, Times};
@@ -232,7 +232,7 @@ pub(crate) trait Outlet {
 
     /// Writes the queued head of a 101 and connects both sides until one ends.
     /// Returns the bytes that came from the client, and those that went to it.
-    async fn tunnel(&mut self, server: &ServerConn, early: &[u8], idle: Duration) -> (u64, u64);
+    async fn tunnel(&mut self, server: &ServerConn, early: &[u8], patience: Patience) -> (u64, u64);
 
     /// Sends a complete response of the proxy itself (HTTP/1.1 bytes); without its body when
     /// `head_only`.
@@ -247,10 +247,11 @@ pub(crate) trait Outlet {
 
 /// Where a request comes from, as far as choosing a server connection goes.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct From {
+pub(crate) struct From<'a> {
     pub peer: Addr,
     /// The client's addresses (peer and local); `None` if the local address is unknown.
-    pub client: Option<uniproxy_core::announce::Client>,
+    pub client: Option<uniproxy_core::announce::Client<'a>>,
+    pub session: &'a uniproxy_core::sessions::Session,
     /// The first request of its client connection.
     pub first: bool,
     /// The server this client connection used last (`prefer_last_server`).
@@ -307,7 +308,7 @@ impl Request {
 }
 
 /// Runs `plan` for a client. Returns whether the client connection can be used again.
-pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan: Plan, from: From, w: &Worker, ex: &mut Exchange) -> bool {
+pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan: Plan, from: From<'_>, w: &Worker, ex: &mut Exchange) -> bool {
     let RouteRt::Proxy(route) = &w.svc.routes[plan.route] else { unreachable!("redirects are answered while deciding") };
     ex.times = Some(plan.times);
     let snapshot = plan.snapshot.take();

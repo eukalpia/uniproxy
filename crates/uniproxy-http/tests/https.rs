@@ -174,3 +174,21 @@ fn the_log_line_of_a_tls_request_has_the_facts_of_its_connection() {
     let host = uniproxy_io::hostname().unwrap();
     assert_eq!(text.trim_end(), format!("203.0.113.7:4711 {host} a.test TLSv1.3 x25519 rcgen self signed cert 1"));
 }
+
+/// A client that opens a connection and says nothing is not waited for as long as for the head of
+/// a request.
+#[test]
+fn the_handshake_has_a_limit_of_its_own() {
+    rt::block_on(async {
+        let b = backend(|_| ok("ok"));
+        let yaml = format!("limits: {{ header_timeout: 1m, handshake_timeout: 300ms }}\nsites:\n{}", site("a.test", b.addr));
+        let p = https_proxy(&yaml, &["a.test"]);
+        let took = client(move || {
+            let began = std::time::Instant::now();
+            assert!(closed(&mut connect(p)));
+            began.elapsed()
+        })
+        .await;
+        assert!((300..20_000).contains(&took.as_millis()), "{took:?}");
+    });
+}

@@ -1,6 +1,9 @@
 //! The reply of an HTTP check and the steps of a TCP check: what the probe sends and whether
 //! the answer passes. The check loop itself is in `health.rs`.
 
+use std::cell::Cell;
+
+use uniproxy_acl::conv::Scratch;
 use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, AsyncStream};
 
@@ -9,22 +12,25 @@ use super::*;
 /// True when the HTTP reply passes: the expect rules (all must hold; `!` inverts), or with no
 /// rules, a 2xx or 3xx status. Pure, so tests can call it with any input.
 pub fn http_expect_ok(p: &HttpProbe, status: u16, headers: &[(String, String)], body: &[u8]) -> bool {
-    http_expect_failure(p, status, headers, body).is_ok()
+    http_verdict(p, status, headers, body).is_ok()
 }
 
-/// `Ok` when the reply passes. `Err` carries the `comment` of the first rule that fails (if it has one).
-pub(super) fn http_expect_failure<'a>(
+/// What the rules make of a reply. `Err` carries the `comment` of the first rule that fails, if it
+/// has one.
+pub(super) fn http_verdict<'a>(
     p: &'a HttpProbe,
     status: u16,
     headers: &[(String, String)],
     body: &[u8],
-) -> Result<(), Option<&'a str>> {
+) -> Result<Outcome, Option<&'a str>> {
     if p.rules.is_empty() {
-        return if (200..400).contains(&status) { Ok(()) } else { Err(None) };
+        return if (200..400).contains(&status) { Ok(Outcome::Pass) } else { Err(None) };
     }
     match p.rules.iter().find(|r| test_matches(&r.test, status, headers, body) == r.negate) {
-        None => Ok(()),
+        Some(r) if r.opts.drain_on_mismatch => Ok(Outcome::Drain),
         Some(r) => Err(r.comment.as_deref()),
+        None if p.rules.last().is_some_and(|r| r.opts.drain_on_match) => Ok(Outcome::Drain),
+        None => Ok(Outcome::Pass),
     }
 }
 
@@ -34,9 +40,23 @@ pub(super) fn test_matches(t: &Test, status: u16, headers: &[(String, String)], 
         Test::RStatus(re) => re.as_ref().is_some_and(|re| re.is_match(status.to_string().as_bytes())),
         Test::Bytes(needle) => contains(body, needle),
         Test::RString(re) => re.as_ref().is_some_and(|re| re.is_match(body)),
-        Test::Header { name, value } => headers
-            .iter()
-            .any(|(n, v)| n == name && value.as_ref().is_none_or(|want| want == v)),
+        Test::Header { name, value, whole } => headers.iter().filter(|(n, _)| name.matches(n)).any(|(_, line)| match value {
+            None => true,
+            Some(want) if *whole => want.matches(line),
+            Some(want) => line.split(',').any(|v| want.matches(v.trim())),
+        }),
+    }
+}
+
+impl Like {
+    fn matches(&self, s: &str) -> bool {
+        match self {
+            Like::Text(PatternHow::Begins, t) => s.starts_with(t),
+            Like::Text(PatternHow::Ends, t) => s.ends_with(t),
+            Like::Text(PatternHow::Contains, t) => s.contains(t),
+            Like::Text(_, t) => s == t,
+            Like::Regex(re) => re.as_ref().is_some_and(|re| re.is_match(s.as_bytes())),
+        }
     }
 }
 
@@ -59,34 +79,95 @@ pub(super) async fn recv_into<S: AsyncStream>(conn: &S, acc: &mut Vec<u8>, cap: 
     }
 }
 
-/// Runs tcp-check steps. The reply window restarts at each `send`; `expect` reads until its
-/// rule holds or the window reaches [`READ_LIMIT`].
-pub(super) async fn run_steps<S: AsyncStream>(conn: &S, steps: &[Step]) -> Result<(), String> {
+/// Runs tcp-check steps. The reply window restarts at each `send`; `expect` reads until it is
+/// clear whether its rule holds. Variables live for this run. `comment` is told that of the step
+/// that is running, for the reason of a timeout.
+pub(super) async fn run_steps<'a, S: AsyncStream>(
+    conn: &S,
+    steps: &'a [Step],
+    server: &str,
+    comment: &Cell<Option<&'a str>>,
+) -> Result<Outcome, String> {
     let mut window: Vec<u8> = Vec::new();
+    let mut vars = Vars::default();
+    let mut scratch = Scratch::default();
     for step in steps {
+        comment.set(None);
         match step {
             Step::Send(bytes) => {
                 window.clear();
-                let (r, _) = conn.send_all(Buf::from_vec(bytes.clone())).await;
-                r.map_err(|e| format!("Layer4 write error: {e}"))?;
+                send(conn, bytes.clone()).await?;
             }
-            Step::Expect(want, comment) => {
-                while !want.matches(&window) {
-                    if window.len() >= READ_LIMIT {
-                        return Err(with_comment("Layer7 unexpected reply: no match within 16 KiB".into(), comment.as_deref()));
-                    }
-                    if recv_into(conn, &mut window, READ_LIMIT).await? == 0 {
-                        return Err(with_comment("Layer4 closed before the expected reply".into(), comment.as_deref()));
-                    }
+            Step::SendFmt(f) => {
+                window.clear();
+                send(conn, render_raw(f, &vars, server, &mut scratch)).await?;
+            }
+            Step::SendBinaryFmt(f) => {
+                window.clear();
+                let text = String::from_utf8_lossy(&render_raw(f, &vars, server, &mut scratch)).into_owned();
+                let bytes = uniproxy_config::health_parse::parse_hex(&text).map_err(|e| format!("send-binary-lf: {e}"))?;
+                send(conn, bytes).await?;
+            }
+            Step::Var(action) => action.run(&mut vars, server, &mut scratch),
+            Step::Expect(want, said, opts) => {
+                comment.set(said.as_deref());
+                match expect(conn, &mut window, want, opts.min_recv).await {
+                    Ok(()) => {}
+                    Err(_) if opts.drain_on_mismatch => return Ok(Outcome::Drain),
+                    Err(why) => return Err(with_comment(why, said.as_deref())),
                 }
             }
         }
     }
-    Ok(())
+    let drains = matches!(steps.last(), Some(Step::Expect(_, _, opts)) if opts.drain_on_match);
+    Ok(if drains { Outcome::Drain } else { Outcome::Pass })
+}
+
+/// Reads until it is clear whether `want` holds; `Err` says why it does not. With `min` the first
+/// look at so many bytes decides; without it, what is not there yet may still come.
+async fn expect<S: AsyncStream>(conn: &S, window: &mut Vec<u8>, want: &Want, min: Option<u32>) -> Result<(), String> {
+    let (want, negate) = match want {
+        Want::Not(want) => (&**want, true),
+        want => (want, false),
+    };
+    let needle = if let Want::Bytes(b) = want { b.len() } else { 0 };
+    let least = needle.max(min.unwrap_or(0) as usize).clamp(1, READ_LIMIT);
+    loop {
+        let over = if window.len() >= READ_LIMIT {
+            Some("Layer7 unexpected reply: no match within 16 KiB")
+        } else if window.len() < least || !want.matches(window) && min.is_none() {
+            match recv_into(conn, window, READ_LIMIT).await? {
+                // A server that says nothing is not well, whatever it was not to say.
+                0 if window.is_empty() => return Err("Layer4 closed before the expected reply".into()),
+                0 => Some("Layer4 closed before the expected reply"),
+                _ => continue,
+            }
+        } else {
+            None
+        };
+        return match want.matches(window) {
+            found if found != negate => Ok(()),
+            true => Err("Layer7 unexpected reply: it has what must not come".into()),
+            false => Err(over.unwrap_or("Layer7 unexpected reply: no match").into()),
+        };
+    }
+}
+
+async fn send<S: AsyncStream>(conn: &S, bytes: Vec<u8>) -> Result<(), String> {
+    let (r, _) = conn.send_all(Buf::from_vec(bytes)).await;
+    r.map_err(|e| format!("Layer4 write error: {e}"))
+}
+
+/// The bytes of a format, as they render, with the variables of the run.
+fn render_raw(f: &Fmt, vars: &Vars, server: &str, scratch: &mut Scratch) -> Vec<u8> {
+    let mut out = Vec::new();
+    f.render_raw(&CheckCtx { vars, server }, scratch, &mut out);
+    out
 }
 
 /// Sends the request and reads the reply: the head always; the body only when an `expect`
-/// rule looks at it (up to 16 KiB, or Content-Length when smaller).
+/// rule looks at it (up to 16 KiB, or Content-Length when smaller, or as much as the rules say
+/// is enough for them).
 pub(super) async fn http_exchange<S: AsyncStream>(
     conn: &S,
     req: Vec<u8>,
@@ -94,7 +175,12 @@ pub(super) async fn http_exchange<S: AsyncStream>(
 ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
     let (r, _) = conn.send_all(Buf::from_vec(req)).await;
     r.map_err(|e| format!("Layer4 write error: {e}"))?;
-    let need_body = p.rules.iter().any(|r| matches!(r.test, Test::Bytes(_) | Test::RString(_)));
+    let of_body = |r: &Rule| match &r.test {
+        Test::Bytes(needle) => Some(r.opts.min_recv.map_or(READ_LIMIT, |n| needle.len().max(n as usize))),
+        Test::RString(_) => Some(r.opts.min_recv.map_or(READ_LIMIT, |n| n as usize)),
+        _ => None,
+    };
+    let need_body = p.rules.iter().filter_map(of_body).max();
     let cap = HEAD_LIMIT + READ_LIMIT;
     let mut acc: Vec<u8> = Vec::new();
     let head_end = loop {
@@ -109,8 +195,8 @@ pub(super) async fn http_exchange<S: AsyncStream>(
         }
     };
     let (status, headers, content_len) = parse_head(&acc[..head_end - 4])?;
-    if need_body {
-        let want = content_len.unwrap_or(READ_LIMIT).min(READ_LIMIT);
+    if let Some(enough) = need_body {
+        let want = content_len.unwrap_or(READ_LIMIT).min(READ_LIMIT).min(enough);
         while acc.len() - head_end < want {
             if recv_into(conn, &mut acc, cap).await? == 0 {
                 break;

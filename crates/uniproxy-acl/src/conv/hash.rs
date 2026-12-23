@@ -175,6 +175,11 @@ const fn crc_table(poly: u32) -> [u32; 256] {
 static CRC32_TABLE: [u32; 256] = crc_table(0xEDB8_8320);
 static CRC32C_TABLE: [u32; 256] = crc_table(0x82F6_3B78);
 
+/// CRC-32C (Castagnoli), as in the PROXY protocol.
+pub fn crc32c(data: &[u8]) -> u32 {
+    crc_with(&CRC32C_TABLE, data)
+}
+
 fn crc_with(table: &[u32; 256], data: &[u8]) -> u32 {
     let mut c = 0xFFFF_FFFFu32;
     for &b in data {
@@ -342,7 +347,7 @@ pub(super) fn c_crc32<'s>(s: Sample<'s>, p: &Prepared, _: &dyn Ctx, _: &mut Scra
 }
 
 pub(super) fn c_crc32c<'s>(s: Sample<'s>, p: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
-    hash_out(p, crc_with(&CRC32C_TABLE, &bytes_of(s)?))
+    hash_out(p, crc32c(&bytes_of(s)?))
 }
 
 pub(super) fn c_xxh32<'s>(s: Sample<'s>, p: &Prepared, c: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {

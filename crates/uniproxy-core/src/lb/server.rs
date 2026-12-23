@@ -6,14 +6,14 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, O
 
 use super::history::{History, Past};
 use crate::cut::{self, Why};
-use crate::tcp::SendProxy;
+use crate::announce::Introduction;
 use super::place::{Change, Place};
 use super::queue::{WaitQueue, wake_oldest};
 use uniproxy_addr::Addr;
 use uniproxy_rt::note;
 
-/// The numbers of servers, for this process.
-static NUMBERS: AtomicU64 = AtomicU64::new(0);
+/// The numbers of servers, for this process. None is zero.
+static NUMBERS: AtomicU64 = AtomicU64::new(1);
 
 pub(super) fn next_number() -> u64 {
     NUMBERS.fetch_add(1, Relaxed)
@@ -49,7 +49,7 @@ pub struct Server {
     /// HTTP/2 to the server: in the clear without asking first, over TLS if it agrees (ALPN).
     pub http2: bool,
     /// PROXY header sent first on each new connection to it (HAProxy `send-proxy`).
-    pub(super) send_proxy: SendProxy,
+    pub(super) send_proxy: Introduction,
     /// HAProxy `max-reuse`; `None` — no limit.
     pub(super) max_reuse: Option<u32>,
     pub(super) active: AtomicU32,
@@ -193,9 +193,9 @@ impl Server {
         }
     }
 
-    /// The PROXY header version sent on each new connection; `Off`: none.
-    pub fn send_proxy(&self) -> SendProxy {
-        self.send_proxy
+    /// How it is told of its clients: the PROXY header first on each new connection, if any.
+    pub fn introduction(&self) -> &Introduction {
+        &self.send_proxy
     }
 
     /// How many requests after the first one a connection to this server may carry; `None`: any.
@@ -341,8 +341,8 @@ impl Server {
         self.cuts.load(Ordering::SeqCst)
     }
 
-    /// No other server of this process has it.
-    pub(crate) fn number(&self) -> u64 {
+    /// No other server of this process has it; it is not zero.
+    pub fn number(&self) -> u64 {
         self.number
     }
 

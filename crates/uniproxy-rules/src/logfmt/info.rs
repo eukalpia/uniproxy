@@ -242,29 +242,6 @@ pub trait LogInfo {
     fn ssl_cipher(&self) -> Option<&[u8]> {
         None
     }
-
-    // ---- connection error state (log-only sample fetches of 8.2.4 and 8.2.5)
-
-    /// `%[fc_err]`: state of the frontend connection.
-    fn fc_err(&self) -> Option<u64> {
-        None
-    }
-    /// `%[ssl_fc_err]`: last error of the first SSL error stack on the frontend connection.
-    fn ssl_fc_err(&self) -> Option<u64> {
-        None
-    }
-    /// `%[ssl_c_err]`: client certificate verification status.
-    fn ssl_c_err(&self) -> Option<u64> {
-        None
-    }
-    /// `%[ssl_c_ca_err]`: client certificate chain verification status.
-    fn ssl_c_ca_err(&self) -> Option<u64> {
-        None
-    }
-    /// `%[ssl_fc_is_resumed]`: the TLS session was resumed.
-    fn ssl_fc_is_resumed(&self) -> Option<bool> {
-        None
-    }
 }
 
 /// The view a rule field renders with. The request and connection aliases come from the
@@ -295,13 +272,5 @@ impl LogInfo for RuleInfo<'_> {
     }
     fn pid(&self) -> Option<u32> {
         Some(std::process::id())
-    }
-    // `fc_err` and `ssl_fc_is_resumed` are log-only names in the log-format compiler, so a rule
-    // template reads them here, not from the fetch table. Answer them from the same context.
-    fn fc_err(&self) -> Option<u64> {
-        self.0.front_conn().map(|_| 0)
-    }
-    fn ssl_fc_is_resumed(&self) -> Option<bool> {
-        self.0.tls_session().map(|s| s.resumed)
     }
 }

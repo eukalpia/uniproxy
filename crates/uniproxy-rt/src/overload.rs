@@ -4,6 +4,7 @@
 //! accepting). Levels go down only after the lag stays low for a second (hysteresis), so
 //! the state does not flap at the threshold.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use crate::note;
@@ -28,7 +29,12 @@ static LEVEL: AtomicU8 = AtomicU8::new(0);
 static THREAD_LEVEL: [AtomicU8; MAX_THREADS] = [const { AtomicU8::new(0) }; MAX_THREADS];
 /// Per thread: the last measured lag, ms (for metrics).
 static THREAD_LAG_MS: [AtomicU32; MAX_THREADS] = [const { AtomicU32::new(0) }; MAX_THREADS];
+/// Per thread: the part of the last half second that its loop slept, percent.
+static THREAD_IDLE: [AtomicU8; MAX_THREADS] = [const { AtomicU8::new(100) }; MAX_THREADS];
 static THREADS: AtomicU32 = AtomicU32::new(0);
+thread_local! {
+    static IDLE: Cell<u8> = const { Cell::new(100) };
+}
 /// Per thread: when its monitor last ran, ms since `EPOCH` (0: not started).
 static THREAD_BEAT_MS: [std::sync::atomic::AtomicU64; MAX_THREADS] =
     [const { std::sync::atomic::AtomicU64::new(0) }; MAX_THREADS];
@@ -96,6 +102,17 @@ pub fn max_lag() -> Duration {
     Duration::from_millis(u64::from(THREAD_LAG_MS[..n].iter().map(|a| a.load(Relaxed)).max().unwrap_or(0)))
 }
 
+/// How much of the last half second this thread had nothing to do, percent.
+pub fn idle_here() -> u8 {
+    IDLE.get()
+}
+
+/// The same of all threads, on average.
+pub fn idle() -> u8 {
+    let n = (THREADS.load(Relaxed) as usize).clamp(1, MAX_THREADS);
+    (THREAD_IDLE[..n].iter().map(|a| u32::from(a.load(Relaxed))).sum::<u32>() / n as u32) as u8
+}
+
 fn recompute() {
     let n = (THREADS.load(Relaxed) as usize).min(MAX_THREADS);
     let worst = THREAD_LEVEL[..n].iter().map(|a| a.load(Relaxed)).max().unwrap_or(0);
@@ -119,12 +136,21 @@ pub(crate) async fn monitor(index: usize, threads: usize) {
     }
     THREADS.fetch_max(threads as u32, Relaxed);
     let mut calm_since: Option<Instant> = None;
+    let mut half = (Instant::now(), crate::exec::slept());
     loop {
         THREAD_BEAT_MS[index].store(epoch_ms(), Relaxed);
         let before = Instant::now();
         crate::sleep(TICK).await;
         let lag = Instant::now().saturating_duration_since(before).saturating_sub(TICK);
         THREAD_LAG_MS[index].store(lag.as_millis().min(u32::MAX as u128) as u32, Relaxed);
+        let passed = half.0.elapsed();
+        if passed >= Duration::from_millis(500) {
+            let slept = crate::exec::slept();
+            let part = (slept - half.1).as_micros() * 100 / passed.as_micros();
+            IDLE.set(part.min(100) as u8);
+            THREAD_IDLE[index].store(part.min(100) as u8, Relaxed);
+            half = (Instant::now(), slept);
+        }
         let measured = classify(lag);
         let current = THREAD_LEVEL[index].load(Relaxed);
         let next = if measured >= current {

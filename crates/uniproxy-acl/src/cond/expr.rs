@@ -5,7 +5,7 @@ use std::fmt;
 use super::parse::{Call, ParseError, err};
 use super::registry::Registry;
 
-use crate::cast::cast;
+use crate::cast::{cast, castable};
 use crate::conv::{self, ConvDef, PrepEnv, Prepared, Scratch};
 use crate::ctx::Ctx;
 use crate::fetch::{ArgSpec, FetchDef, Volatility, check_args, check_names};
@@ -130,17 +130,6 @@ impl Expr {
         }
         Some(s)
     }
-}
-
-/// Whether HAProxy's implicit cast can turn a sample of `from` into `to` (7.3 cast rules).
-fn castable(from: Kind, to: Kind) -> bool {
-    use Kind::*;
-    from == to
-        || matches!(
-            (from, to),
-            (Bool, Int) | (Bool, Str) | (Int, Bool) | (Int, Str) | (Ip, Int) | (Ip, Str)
-                | (Str, Int) | (Str, Bool) | (Str, Ip) | (Str, Bin) | (Bin, Str)
-        )
 }
 
 /// Resolves a fetch name, accepting the ACL-only declinations (`hdr_beg` is `hdr` with `beg`).

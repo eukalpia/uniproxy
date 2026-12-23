@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_core::lb::Lease;
 use uniproxy_h1::{BodyKind, Header, Limits, Method, Response, Status, Version, connection_tokens, parse_response, response_body};
@@ -12,7 +13,10 @@ use uniproxy_rules::{Suspend, TimeoutKind, Verdict};
 
 use super::acquire::Acquired;
 use super::{Answer, Body, Exchange, Fail, Head, Outlet, Owned, compress};
-use crate::ctx::{BackendView, ResCtx, session_of};
+use uniproxy_core::greeting::session_of;
+
+use crate::bad_message;
+use crate::ctx::{BackendView, ResCtx};
 use crate::decide::{Plan, unix_now, unix_now32};
 use crate::fields::Room;
 use crate::head;
@@ -30,6 +34,7 @@ const BAD: Fail = Fail::Answer(502, "SH");
 /// A server's response, up to its head.
 pub(super) struct Answered<'a> {
     pub conn: &'a Acquired,
+    pub client: Addr,
     /// Holds the head and whatever followed it.
     pub buf: Option<Buf>,
     pub head_len: usize,
@@ -67,19 +72,27 @@ pub(super) async fn respond<O: Outlet>(
     ex: &mut Exchange,
 ) -> Result<Passed, Fail> {
     let w = pages.w;
-    let Answered { conn: Acquired { server, lease, reused }, mut buf, head_len, asked, idle } = answered;
+    let Answered { conn: Acquired { server, lease, reused }, client, mut buf, head_len, asked, idle } = answered;
     let limits = Limits { max_head_bytes: w.svc.opts.max_response_head, ..w.svc.limits };
     let mut fields = Room::within(&limits);
     let bytes = &buf.as_ref().expect("buffer").as_slice()[..head_len];
-    let Ok(Status::Complete { value: resp, .. }) = parse_response(bytes, &limits, fields.get()) else { return Err(BAD) };
-    let kind = response_body(&resp, if plan.server_head { &Method::Head } else { &Method::Get }).map_err(|_| BAD)?;
+    let refused = |e| {
+        bad_message::response(w, pages.route, (client, lease.server().name()), bytes, &limits, e);
+        BAD
+    };
+    let resp = match parse_response(bytes, &limits, fields.get()) {
+        Ok(Status::Complete { value, .. }) => value,
+        Ok(Status::Partial) => return Err(BAD),
+        Err(e) => return Err(refused(e)),
+    };
+    let kind = response_body(&resp, if plan.server_head { &Method::Head } else { &Method::Get }).map_err(refused)?;
     let upgrade = resp.status == 101;
     if upgrade && !plan.upgrade {
         return Err(BAD);
     }
     ex.status = resp.status;
     ex.answer = Some(Answer { status: resp.status, version: version_of(server, &resp) });
-    lease.server().passive().report_response(resp.status);
+    lease.server().passive().report_response(Some(resp.status));
     if let Some(txn) = &plan.txn {
         txn.stick.answered(resp.status);
         txn.capture(true, &w.svc.site_ext[plan.site].captures[1], resp.headers);
@@ -102,7 +115,7 @@ pub(super) async fn respond<O: Outlet>(
 
     // A 101 belongs to the upgrade: nothing below touches it.
     let ruled = if upgrade { Ruled::default() } else { response_rules(&pages, &resp, server, lease, *reused, plan, ex).await };
-    let idle = ruled.idle.map_or(idle, |limit| idle.with_limit(limit));
+    let idle = idle.or(ruled.server, ruled.client);
     let edited = match ruled.edited {
         Some(Edited::Reply(bytes)) => {
             // The server's response is discarded together with its connection.
@@ -125,7 +138,7 @@ pub(super) async fn respond<O: Outlet>(
 
     let coded = match (&route.compress, &plan.compress) {
         (Some(policy), Some(req)) if !upgrade && shown_kind != BodyKind::None => {
-            compress::compression(w.svc.opts.max_compressions as usize, policy, req, &resp, shown_kind)
+            compress::compression(&w.svc, policy, req, &resp, shown_kind)
         }
         _ => None,
     };
@@ -133,7 +146,7 @@ pub(super) async fn respond<O: Outlet>(
         Some((c, fields)) => (Some(c), Some(fields)),
         None => (None, None),
     };
-    ex.coding = coding.as_ref().map(|c| c.encoder.algo().token());
+    ex.coding = coding.as_ref().map(|c| c.token());
     let coded_fields = coded_fields.as_deref().map(borrowed);
     if let Some(f) = &coded_fields {
         resp.headers = f;
@@ -251,8 +264,9 @@ enum Edited {
 struct Ruled {
     /// `None`: they change nothing.
     edited: Option<Edited>,
-    /// `set-timeout server`: the longest silence of the server while its body goes by.
-    idle: Option<Duration>,
+    /// `set-timeout server` and `client`: the longest silence of each while the body goes by.
+    server: Option<Duration>,
+    client: Option<Duration>,
 }
 
 /// Runs the rules on a server's response: `http-response` of the route then of the site
@@ -289,7 +303,7 @@ async fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &Ser
             (Verdict::Continue, _) => break None,
         }
     };
-    let idle = edits.timeout(TimeoutKind::Server);
+    let ruled = |edited| Ruled { edited, server: edits.timeout(TimeoutKind::Server), client: edits.timeout(TimeoutKind::Client) };
     if let Some(txn) = &plan.txn {
         txn.keep(&edits);
     }
@@ -298,18 +312,18 @@ async fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &Ser
         ex.status = reply::status_of(&bytes);
         ex.term = "PR";
         ex.bytes_out = bytes.len() as u64;
-        return Ruled { edited: Some(Edited::Reply(bytes)), idle };
+        return ruled(Some(Edited::Reply(bytes)));
     }
     let (status, reason, headers) = (edits.status(), edits.reason(), edits.response_headers());
     if status.is_none() && reason.is_none() && headers.is_none() {
-        return Ruled { edited: None, idle };
+        return ruled(None);
     }
     let reason = match (status, reason) {
         (_, Some(r)) => r.as_bytes().to_vec(),
         (Some(code), None) => uniproxy_rules::eval::reason_phrase(code).as_bytes().to_vec(),
         (None, None) => resp.reason.to_vec(),
     };
-    Ruled { edited: Some(Edited::Head { status: status.unwrap_or(resp.status), reason, headers: headers.map(<[_]>::to_vec) }), idle }
+    ruled(Some(Edited::Head { status: status.unwrap_or(resp.status), reason, headers: headers.map(<[_]>::to_vec) }))
 }
 
 /// The version of HTTP that a server speaks.

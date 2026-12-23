@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use uniproxy_buf::Buf;
+use uniproxy_core::pipe::Patience;
 use uniproxy_h1::{BodyKind, Header, Limits, Request, Status, Version, is_forbidden_trailer, parse_response};
 use uniproxy_h2conn::ErrorCode;
 use uniproxy_rt::{self as rt, AsyncStream};
@@ -149,6 +150,7 @@ impl Waiting for Asked<'_> {
 async fn serve(link: &Link<Serving>, id: u32, came: Arrival, fields: Fields, ended: bool, inbox: &Inbox) {
     let Serving { w, conn, last_server, .. } = &link.side;
     let stream = Stream { link, id, inbox };
+    conn.session.count_request();
     let mut memo = Memo::new(came);
     let mut asked = Asked { w, conn, fields: &fields, ended, inbox };
     let decided = match asked.decide(&mut memo) {
@@ -173,8 +175,7 @@ async fn serve(link: &Link<Serving>, id: u32, came: Arrival, fields: Fields, end
     let mut out = Http2Out { stream, done: false, write_timeout: w.svc.opts.write_timeout };
     match decided {
         Ok(plan) => {
-            let client = who.local.map(|dst| uniproxy_core::announce::Client { src: who.peer, dst });
-            let from = exchange::From { peer: who.peer, client, first: id == 1, last_server: last_server.get() };
+            let from = exchange::From { peer: who.peer, client: who.as_client(), session: &conn.session, first: id == 1, last_server: last_server.get() };
             exchange::run(&mut Http2In(stream), &mut out, plan, from, w, &mut done.ex).await;
             last_server.set(done.ex.server_index.or(last_server.get()));
         }
@@ -210,7 +211,7 @@ impl Drop for Finished<'_> {
         if self.reset {
             self.ex.term = "CD";
         }
-        access_log::finished(self.w, self.who, self.reached, self.line.as_ref(), &self.ex, self.txn, &self.came);
+        access_log::finished(self.w, self.who, self.reached, self.line.as_ref(), &mut self.ex, self.txn, &self.came);
     }
 }
 
@@ -233,7 +234,7 @@ impl Stream<'_> {
             if self.inbox.has_ended() {
                 return Ok(None);
             }
-            idle.run(self.inbox.arrived.wait()).await.map_err(|_| BodyError::Timeout)?;
+            idle.read(self.inbox.arrived.wait()).await.map_err(|_| BodyError::Timeout)?;
         }
     }
 
@@ -270,7 +271,7 @@ impl Stream<'_> {
                 return Ok(());
             }
             data = &data[sent..];
-            limit.run(self.inbox.writable.wait()).await.map_err(|_| BodyError::SinkTimeout)?;
+            limit.write(self.inbox.writable.wait()).await.map_err(|_| BodyError::SinkTimeout)?;
         }
     }
 }
@@ -457,7 +458,7 @@ impl Outlet for Http2Out<'_> {
         Ok(sent)
     }
 
-    async fn tunnel(&mut self, _: &ServerConn, _: &[u8], _: Duration) -> (u64, u64) {
+    async fn tunnel(&mut self, _: &ServerConn, _: &[u8], _: Patience) -> (u64, u64) {
         (0, 0) // never asked for: HTTP/2 has no Upgrade (RFC 9113 8.6)
     }
 
@@ -506,7 +507,7 @@ impl Outflow<'_, '_> {
     async fn finish(&mut self, trailers: impl Iterator<Item = (&[u8], &[u8])>) -> Result<(), BodyError> {
         if let Some(c) = &mut self.coding {
             let mut rest = Vec::new();
-            c.encoder.finish(&mut rest).map_err(|_| BodyError::Source)?;
+            c.finish(&mut rest).map_err(|_| BodyError::Source)?;
             self.coding = None;
             self.push(&rest, false).await?;
         }
@@ -518,11 +519,11 @@ impl Outflow<'_, '_> {
             None => None,
             Some(c) => {
                 let mut out = Vec::new();
-                let mut r = c.encoder.encode(data, &mut out);
+                let mut r = c.encode(data, &mut out);
                 if r.is_ok() && end {
-                    r = c.encoder.finish(&mut out);
+                    r = c.finish(&mut out);
                 } else if r.is_ok() && self.flush {
-                    r = c.encoder.flush(&mut out);
+                    r = c.flush(&mut out);
                 }
                 r.map_err(|_| BodyError::Source)?;
                 Some(out)
@@ -548,7 +549,7 @@ async fn fill(server: &ServerConn, buf: &mut Option<Buf>, idle: Idle<'_>) -> Res
     }
     let mut b = buf.take().expect("buffer");
     b.compact();
-    match idle.run(server.recv(b)).await {
+    match idle.read(server.recv(b)).await {
         Ok((r, b)) => {
             *buf = Some(b);
             r.map(|n| n > 0).map_err(|_| BodyError::Source)

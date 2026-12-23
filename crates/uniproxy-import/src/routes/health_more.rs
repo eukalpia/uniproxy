@@ -1,25 +1,26 @@
-//! Health checks beyond the base check: init-state, agent, observe, http-check and
-//! tcp-check steps. Values shared by a backend must be the same for every server.
-use super::health_server::is_checked;
-use super::persist::uniform;
+//! Health checks beyond the base check: the rules of http-check and tcp-check. The values that
+//! servers may have of their own are in `health_values`.
 use crate::interp::{Check, Ctx, Proxy, Server};
-use std::time::Duration;
-use uniproxy_config::model::{AgentCheck, CheckKind, HealthCheck, OnError};
+use uniproxy_config::model::{CheckKind, HealthCheck};
 
 pub(super) fn apply(mut base: HealthCheck, back: &Proxy, servers: &[&Server], cx: &mut Ctx<'_>) -> Option<HealthCheck> {
-    let checks = &back.checks;
     if !base.enabled {
         return off_or_error(base, servers, cx);
     }
-    let checked: Vec<&Server> = servers.iter().copied().filter(|s| is_checked(s)).collect();
-    let servers = &checked[..];
-    base.init_state = uniform(servers, |s| s.params.more.init_state.unwrap_or_default(), "init-state", cx)?;
-    base.observe = uniform(servers, |s| s.params.more.observe, "observe", cx)?;
-    base.error_limit = uniform(servers, |s| s.params.more.error_limit.unwrap_or(10), "error-limit", cx)?;
-    base.on_error = uniform(servers, |s| s.params.more.on_error.unwrap_or(OnError::FailCheck), "on-error", cx)?;
-    base.agent = agent(servers, cx)?;
+    rules(&mut base, back, cx);
+    Some(base)
+}
+
+/// The rules of the check of a proxy (its `http-check` and `tcp-check` lines), for the kind of
+/// check that it has. Shared by a backend and a `healthcheck` section.
+pub(super) fn rules(base: &mut HealthCheck, back: &Proxy, cx: &mut Ctx<'_>) {
+    let checks = &back.checks;
     base.log_checks = checks.log_checks.is_some();
     if base.kind == CheckKind::Http {
+        base.path_fmt = checks.uri_fmt.as_ref().map(|(f, _)| f.clone());
+        base.body = checks.body.as_ref().map(|(b, _)| b.clone());
+        base.send_state = checks.send_state.is_some();
+        base.vars = checks.vars.iter().map(|(a, _)| a.clone()).collect();
         base.disable_on_404 = checks.disable_on_404.is_some();
         base.expect = checks.expect.iter().map(|(r, _)| r.clone()).collect();
         base.headers = checks.headers.iter().map(|(n, v, _)| (n.clone(), v.clone())).collect();
@@ -33,7 +34,6 @@ pub(super) fn apply(mut base: HealthCheck, back: &Proxy, servers: &[&Server], cx
         cx.diags.warn(line, "правила tcp-check без option tcp-check не переносятся: проверка только соединением");
         base.tcp_steps.clear();
     }
-    Some(base)
 }
 
 fn off_or_error(base: HealthCheck, servers: &[&Server], cx: &mut Ctx<'_>) -> Option<HealthCheck> {
@@ -49,20 +49,12 @@ fn off_or_error(base: HealthCheck, servers: &[&Server], cx: &mut Ctx<'_>) -> Opt
 
 fn first_http_check(c: &crate::interp::CheckExtra) -> Option<usize> {
     let lines = c.expect.iter().map(|(_, l)| *l).chain(c.headers.iter().map(|(_, _, l)| *l));
-    lines.chain(c.host.as_ref().map(|(_, l)| *l)).chain(c.disable_on_404).min()
-}
-
-fn agent(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Option<AgentCheck>> {
-    let on = uniform(servers, |s| s.params.more.agent_check, "agent-check", cx)?;
-    if !on {
-        return Some(None);
-    }
-    let port = uniform(servers, |s| s.params.more.agent_port, "agent-port", cx)?;
-    let Some(port) = port else {
-        cx.diags.error(servers.first().map_or(0, |s| s.line), "agent-check без agent-port: нужен порт агента");
-        return None;
-    };
-    let inter = uniform(servers, |s| s.params.more.agent_inter.unwrap_or(2_000), "agent-inter", cx)?;
-    let send = uniform(servers, |s| s.params.more.agent_send.clone(), "agent-send", cx)?;
-    Some(Some(AgentCheck { port, inter: Duration::from_millis(inter), send: send.map(String::into_bytes) }))
+    lines
+        .chain(c.host.as_ref().map(|(_, l)| *l))
+        .chain(c.vars.iter().map(|(_, l)| *l))
+        .chain(c.uri_fmt.as_ref().map(|(_, l)| *l))
+        .chain(c.body.as_ref().map(|(_, l)| *l))
+        .chain(c.send_state)
+        .chain(c.disable_on_404)
+        .min()
 }

@@ -20,6 +20,27 @@ pub struct LogConfig {
     /// `targets`: syslog directives (HAProxy `log` syntax without the keyword), in the order
     /// written. Each access line goes to every target. The text is validated at load time.
     pub targets: Vec<RuleText>,
+    /// `send_hostname`: the hostname field of the syslog header. Default: `run.node` if set,
+    /// else the system name.
+    pub send_hostname: SendHostname,
+    /// `error_format`: the line of a connection that fails before any request: a TLS handshake
+    /// or a PROXY header. `Default` is HAProxy's short line; `Json`; or a log-format string.
+    pub error_format: LogFormat,
+    /// `format_sd`: structured data of RFC 5424 for the syslog lines in the `rfc5424` format, a
+    /// log-format string whose text starts with `[` (HAProxy `log-format-sd`). `None`: nil.
+    pub format_sd: Option<String>,
+}
+
+/// The hostname field of the syslog header (HAProxy `log-send-hostname`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SendHostname {
+    /// `run.node` when it is set, otherwise the name of this computer.
+    #[default]
+    Default,
+    /// No hostname: `localhost` in RFC 3164 and `-` in RFC 5424.
+    Off,
+    /// The name written in the configuration.
+    Name(String),
 }
 
 /// Which connections of a TCP listener the access log tells about.

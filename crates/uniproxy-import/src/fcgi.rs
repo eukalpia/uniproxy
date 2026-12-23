@@ -2,11 +2,11 @@
 //! `server ... proto fcgi` (the servers that speak FastCGI).
 
 use uniproxy_config::model::{
-    Action, FastcgiApp, FastcgiAppDef, FastcgiSource, FastcgiUse, HealthCheck, NamedText, PassHeader, RuleText, SetParam, Site,
+    Action, FastcgiApp, FastcgiAppDef, FastcgiSource, FastcgiUse, NamedText, PassHeader, RuleText, SetParam, Site,
 };
 
 use crate::diag::Diags;
-use crate::interp::{Check, Proxy, Server};
+use crate::interp::{Proxy, Server};
 use crate::lexer::Word;
 use crate::sections::{Directive, Kind, Section};
 
@@ -115,7 +115,7 @@ fn rule(text: &str, line: usize) -> RuleText {
 /// The FastCGI use of a backend, from `use-fcgi-app` and the `proto fcgi` servers.
 ///
 /// `Some(None)`: plain HTTP. `None`: the combination is wrong, and the error is given.
-pub fn use_of(back: &Proxy, servers: &[&Server], health: &HealthCheck, diags: &mut Diags) -> Option<Option<FastcgiUse>> {
+pub fn use_of(back: &Proxy, servers: &[&Server], diags: &mut Diags) -> Option<Option<FastcgiUse>> {
     let fcgi_count = servers.iter().filter(|s| s.params.fcgi).count();
     let first_fcgi = servers.iter().find(|s| s.params.fcgi);
     match (&back.fcgi_app, first_fcgi) {
@@ -131,12 +131,6 @@ pub fn use_of(back: &Proxy, servers: &[&Server], health: &HealthCheck, diags: &m
         (Some((name, line)), Some(_)) => {
             if fcgi_count != servers.len() {
                 diags.error(*line, "use-fcgi-app: FastCGI и HTTP серверы в одном бэкенде не поддерживаются");
-                return None;
-            }
-            if health.enabled
-                && let Some(Check::Http { line, .. }) = &back.check
-            {
-                diags.error(*line, "option httpchk: серверы FastCGI по HTTP не проверяются, оставьте проверку соединением (option tcp-check)");
                 return None;
             }
             Some(Some(FastcgiUse { source: FastcgiSource::Named(name.clone()), line: *line, col: 1 }))

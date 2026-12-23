@@ -3,11 +3,12 @@
 //! error texts match HAProxy's.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use uniproxy_api::{
     AdminState, Backend, CliSocket, Command, CounterScope, FrontendControl, HealthState, Info,
-    Level, ProxyKind, Response, ServerCmd, ServerControl, ServerRef, ServerState, Session,
-    StatRow, Weight, execute, parse_line,
+    Level, ProxyKind, Response, ServerCmd, ServerControl, ServerRef, ServerState, SessOf,
+    SessQuery, Session, SessionRow, SessionRows, StatRow, Weight, execute, parse_line,
 };
 
 // --- mock backend ----------------------------------------------------------------------------
@@ -41,6 +42,8 @@ struct Mock {
     backends: Vec<MockBackend>,
     frontends: Vec<MockFrontend>,
     global_maxconn: u32,
+    sessions: Vec<SessionRow>,
+    sessions_not_given: usize,
 }
 
 fn mock_server(name: &str, addr: &str, port: u16) -> MockServer {
@@ -74,6 +77,8 @@ impl Mock {
                 maxconn: 2000,
             }],
             global_maxconn: 4000,
+            sessions: Vec::new(),
+            sessions_not_given: 0,
         }
     }
 
@@ -153,6 +158,20 @@ impl FrontendControl for MockFrontend {
 }
 
 impl Backend for Mock {
+    fn sessions(&self, query: &SessQuery, limit: usize) -> Result<SessionRows, String> {
+        if query.of == Some(SessOf::Backend("nowhere".into())) {
+            return Err("No such backend.".into());
+        }
+        let found: Vec<_> = self.sessions.iter().filter(|s| query.id.is_none_or(|id| id == s.id)).cloned().collect();
+        Ok(SessionRows { count: found.len() + self.sessions_not_given, rows: found.into_iter().take(limit).collect() })
+    }
+
+    fn shutdown_session(&mut self, id: u64) -> Result<(), String> {
+        let at = self.sessions.iter().position(|s| s.id == id).ok_or("No such session (use 'show sess').")?;
+        self.sessions.remove(at);
+        Ok(())
+    }
+
     fn info(&self) -> Info {
         let mut info = Info::default();
         info.set("Version", "3.0-test");
@@ -683,4 +702,57 @@ fn severity_output_prefixes_feedback_and_errors_but_not_show_output() {
     assert_eq!(step("set severity-output none", &mut session).text, "");
     assert_eq!(step("disable frontend nope", &mut session).text, "No such frontend.\n");
     assert!(step("set severity-output loud", &mut session).error);
+}
+
+#[test]
+fn show_version_is_the_version_line_for_users_and_the_bad_forms_are_refused() {
+    let mut be = Mock::new();
+    assert_eq!(text(&mut be, Level::User, "show version"), "3.0-test\n");
+    assert_eq!(text(&mut be, Level::Admin, "show version"), "3.0-test\n");
+    // Only the exact form: a word after it is not silently ignored.
+    assert!(run(&mut be, Level::User, "show version now")[0].error);
+}
+
+fn session(id: u64) -> SessionRow {
+    SessionRow {
+        id,
+        proto: "tcpv4",
+        client: "192.0.2.9:5000".into(),
+        frontend: "web".into(),
+        server: None,
+        age: Duration::from_secs(63),
+        requests: 2,
+    }
+}
+
+#[test]
+fn show_sess_lists_connections_as_haproxy_does_and_shutdown_session_ends_one() {
+    let mut be = Mock::new();
+    let server = Some(ServerRef { backend: "app".into(), server: "s1".into() });
+    be.sessions = vec![SessionRow { server, ..session(0x1a) }, session(9)];
+    assert_eq!(
+        text(&mut be, Level::Operator, "show sess"),
+        "0x1a: proto=tcpv4 src=192.0.2.9:5000 fe=web be=app srv=s1 age=1m3s requests=2\n\
+         0x9: proto=tcpv4 src=192.0.2.9:5000 fe=web be=<NONE> srv=<none> age=1m3s requests=2\n"
+    );
+    assert_eq!(text(&mut be, Level::Operator, "show sess 0x9").lines().count(), 1);
+    assert_eq!(text(&mut be, Level::Operator, "show sess 0x8"), "Session not found.\n");
+    assert_eq!(text(&mut be, Level::Operator, "show sess backend nowhere"), "No such backend.\n");
+    be.sessions_not_given = 5;
+    assert!(text(&mut be, Level::Operator, "show sess all").ends_with("# 2 of 7: the oldest\n"));
+
+    // Users see no connections: the listing shows the clients.
+    assert_eq!(text(&mut be, Level::User, "show sess"), "Permission denied\n");
+    assert_eq!(text(&mut be, Level::Operator, "shutdown session 0x9"), "Permission denied\n");
+    assert_eq!(text(&mut be, Level::Admin, "shutdown session 0x9"), "");
+    assert_eq!(be.sessions.len(), 1);
+    assert_eq!(text(&mut be, Level::Admin, "shutdown session 0x9"), "No such session (use 'show sess').\n");
+}
+
+#[test]
+fn show_schema_json_is_the_schema_of_show_info_json() {
+    let mut be = Mock::new();
+    let schema = text(&mut be, Level::User, "show schema json");
+    assert!(schema.starts_with("{\"$schema\""), "{schema}");
+    assert!(schema.contains("\"processNum\""), "{schema}");
 }

@@ -1,5 +1,7 @@
-//! The `limits` block of the output: connections, the header timeout, header fields, and what
-//! the global section of haproxy.cfg says about HTTP/2 and sockets.
+//! The `limits` block of the output: connections, compression, the header timeout, header fields,
+//! and what the global section of haproxy.cfg says about HTTP/2 and sockets.
+
+use std::time::Duration;
 
 use super::{quote, size};
 use crate::interp::{Side, Tune};
@@ -9,10 +11,20 @@ use crate::time::format_ms;
 /// `limits: {...}` with the keys that the file sets. `None` when it sets none of them.
 pub(super) fn limits(built: &Built) -> Option<String> {
     let t = &built.tune;
-    let timeout = built.header_timeout.map(|d| quote(&format_ms(d.as_millis() as u64)));
+    let time = |d: Option<Duration>| Some(quote(&format_ms(d?.as_millis() as u64)));
+    let clients = &built.client_timeouts;
     let limits = block([
         ("max_connections", number(built.max_connections)),
-        ("header_timeout", timeout),
+        ("max_tls_connections", number(t.max_tls_connections)),
+        ("max_connections_per_second", number(t.connections_per_second)),
+        ("max_sessions_per_second", number(t.sessions_per_second)),
+        ("max_tls_per_second", number(t.tls_per_second)),
+        ("max_compressions", number(t.compression_memory.map(encoders_in))),
+        ("max_compression_rate", t.compression_rate.map(|kb| quote(&size(u64::from(kb) << 10)))),
+        ("max_compression_cpu", number(t.compression_cpu)),
+        ("header_timeout", time(clients.header)),
+        ("keepalive_timeout", time(clients.keepalive)),
+        ("handshake_timeout", time(clients.handshake)),
         ("max_header_fields", number(t.max_header_fields)),
         ("http2", http2(t)),
         ("http2_upstream", upstream(t)),
@@ -45,6 +57,11 @@ fn upstream(t: &Tune) -> Option<String> {
 
 fn sockets(s: &Side) -> Option<String> {
     block([("rcvbuf", bytes(s.rcvbuf)), ("sndbuf", bytes(s.sndbuf)), ("notsent_lowat", bytes(s.notsent_lowat))])
+}
+
+/// How many responses can be compressed at once in so many megabytes: each takes about 300 KiB.
+fn encoders_in(megabytes: u32) -> u32 {
+    (u64::from(megabytes) * 1024 / 300).clamp(1, 10_000_000) as u32
 }
 
 fn number(n: Option<u32>) -> Option<String> {

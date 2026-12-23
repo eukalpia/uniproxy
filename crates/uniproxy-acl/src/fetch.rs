@@ -42,6 +42,7 @@
 //! Everything in sections 7.3.2–7.3.6 that is not here is listed in [`NOT_IMPLEMENTED`]
 //! with the reason.
 
+mod announced;
 mod args;
 mod buffer;
 mod cert;
@@ -278,6 +279,7 @@ static TABLE: &[FetchDef] = &[
     fetch!("fc_err_name", NONE, Str, conn::fc_err_name),
     fetch!("fc_err_str", NONE, Str, conn::fc_err_str),
     fetch!("fc_rcvd_proxy", NONE, Bool, conn::fc_rcvd_proxy),
+    fetch!("fc_pp_tlv", upto(1, 1), Str, announced::fc_pp_tlv),
     fetch!("fc_settings_streams_limit", NONE, Int, conn::fc_settings_streams_limit),
     // Backend connection and server of the response (7.3.3).
     fetch!("bc_dst", NONE, Ip, conn::bc_dst),

@@ -85,6 +85,14 @@ fn key(fd: RawFd, gen_: u32) -> u64 {
     (u64::from(gen_) << 32) | u64::from(fd as u32)
 }
 
+/// Names a socket of one driver without owning it. Once the socket is deregistered it names
+/// nothing, also when the system gives the number of its descriptor to another one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SockKey {
+    fd: RawFd,
+    gen_: u32,
+}
+
 enum ReadOp {
     Accept(Token),
     Recv { token: Token, buf: Buf, stream: bool },
@@ -106,6 +114,8 @@ struct FdState {
     /// See [`Event::more`].
     more: bool,
     dirty: bool,
+    /// By [`Driver::end`]: nothing more is received.
+    ended: bool,
     read: Option<ReadOp>,
     write: Option<WriteOp>,
 }
@@ -205,6 +215,28 @@ impl Driver {
         }
     }
 
+    /// The name of `s` for [`Driver::end`].
+    pub fn key_of(&mut self, s: &Sock) -> SockKey {
+        let fd = s.as_raw_fd();
+        SockKey { fd, gen_: self.registered(fd).gen_ }
+    }
+
+    /// Ends the connection of the socket that `key` names, in both directions: what is being
+    /// received, and all that would be, fails with `ConnectionAborted`. (The end of the stream
+    /// would look as if the peer had said all it had to say.) False if there is no such socket
+    /// any more.
+    pub fn end(&mut self, key: SockKey) -> bool {
+        let Some(st) = self.fds.get_mut(key.fd as usize).filter(|st| st.registered && st.gen_ == key.gen_) else { return false };
+        st.ended = true;
+        if st.read.is_some() {
+            st.readable = true;
+            self.run_soon(key.fd);
+        }
+        // It fails only if the peer has gone already.
+        let _ = sock::shutdown_fd(key.fd, libc::SHUT_RDWR);
+        true
+    }
+
     /// Forgets `s`: pending operations are dropped without completions and late events
     /// for this fd number are ignored. Call before closing the socket.
     pub fn deregister(&mut self, s: &Sock) {
@@ -221,6 +253,7 @@ impl Driver {
         st.readable = false;
         st.writable = false;
         st.more = false;
+        st.ended = false;
     }
 
     /// Runs ready operations, waits up to `timeout` (`None` = forever) for events, and
@@ -310,7 +343,14 @@ impl Driver {
         if st.readable
             && let Some(op) = st.read.take()
         {
-            match do_read(fd, op) {
+            let step = match op {
+                ReadOp::Recv { token, buf, .. } if st.ended => {
+                    let ended = io::Error::new(io::ErrorKind::ConnectionAborted, "ended here");
+                    Step::Done(Completion { token, op: Op::Recv(Err(ended), buf) }, true)
+                }
+                op => do_read(fd, op),
+            };
+            match step {
                 Step::Done(done, ready) => {
                     st.readable = ready || st.more;
                     self.ready.push(done);

@@ -1,8 +1,9 @@
 //! TCP-фронтенд: по одному слушателю на bind, проверка `tcp-request` и выбор бэкенда.
 
 use super::backend::{backend_list, backend_tls_of};
-use super::default_target;
+use super::{bind_tls, default_target};
 use super::health::health_of;
+use super::listen::limit;
 use super::persist::check_tcp;
 use super::rules::{rule_text, select_acls};
 use super::timeouts::tcp_timeouts;
@@ -41,17 +42,6 @@ fn tcp_front_checks(p: &Proxy, cx: &mut Ctx<'_>) -> bool {
     if p.binds.is_empty() {
         cx.diags
             .warn(p.line, "TCP-фронтенд без bind: listener не создан");
-        return false;
-    }
-    if let Some(b) = p.binds.iter().find(|b| b.ssl) {
-        cx.diags.error(
-            b.line,
-            "ssl в TCP-режиме не поддерживается: TLS терминируется только для HTTP",
-        );
-        return false;
-    }
-    if let Some(b) = p.binds.iter().find(|b| b.extra.verify.is_some() || crate::interp::listen_tls(&b.extra).is_some()) {
-        cx.diags.error(b.line, "verify и ssl-min-ver в TCP-режиме не переносятся: TLS терминируется только для HTTP");
         return false;
     }
     true
@@ -164,10 +154,10 @@ pub(super) fn tcp_frontend(
     let Some(balance) = tcp_balance(back, cx) else {
         return Vec::new();
     };
-    let Some(timeouts) = tcp_timeouts(p, back, cx) else {
-        return Vec::new();
-    };
-    let Some((max_connections, retries)) = tcp_limits(p, back, cx) else {
+    let timeouts = tcp_timeouts(p, back);
+    let max_connections = limit(p.maxconn, "maxconn", cx).unwrap_or(100_000);
+    let max_connections_per_second = limit(p.session_rate, "rate-limit sessions", cx);
+    let Some(retries) = tcp_retries(back, cx) else {
         return Vec::new();
     };
 
@@ -178,19 +168,25 @@ pub(super) fn tcp_frontend(
         return Vec::new();
     }
     warn_tcp_pool(&servers, cx);
+    let Ok(tls) = p.binds.iter().map(|b| bind_tls::of_tcp(b, cx)).collect::<Result<Vec<_>, _>>() else {
+        return Vec::new();
+    };
     p.binds
         .iter()
-        .map(|b| TcpListener {
+        .zip(tls)
+        .map(|(b, tls)| TcpListener {
             listen: b.addr.clone(),
+            tls,
             backends: backends_out.clone(),
             balance: balance.clone(),
             health: health.clone(),
             timeouts: timeouts.clone(),
             backend_tls: tcp_tls.clone(),
-            acls: Vec::new(),
-            tcp_request: Vec::new(),
+            acls: tcp_acls.clone(),
+            tcp_request: tcp_lines.clone(),
             accept_proxy: b.accept_proxy,
             max_connections,
+            max_connections_per_second,
             retries,
             listen_opts: b.extra.sock.clone(),
             server_keepalive: None,
@@ -203,36 +199,19 @@ pub(super) fn tcp_frontend(
                 dontlog_null: p.site.dontlog_null,
             },
         })
-        .collect::<Vec<TcpListener>>()
-        .into_iter()
-        .map(|mut l| {
-            l.acls = tcp_acls.clone();
-            l.tcp_request = tcp_lines.clone();
-            l
-        })
         .collect()
 }
 
-fn tcp_limits(p: &Proxy, back: &Proxy, cx: &mut Ctx<'_>) -> Option<(u32, u32)> {
-    let max_connections = match p.maxconn {
-        None => 100_000,
-        Some((n, _)) if (1..=10_000_000).contains(&n) => n as u32,
-        Some((n, l)) => {
-            cx.diags
-                .error(l, format!("maxconn {n} вне диапазона 1..10000000"));
-            return None;
-        }
-    };
-    let retries = match back.retries {
-        None => 3,
-        Some((n, _)) if n <= 10 => n as u32,
+fn tcp_retries(back: &Proxy, cx: &mut Ctx<'_>) -> Option<u32> {
+    match back.retries {
+        None => Some(3),
+        Some((n, _)) if n <= 10 => Some(n as u32),
         Some((n, l)) => {
             cx.diags
                 .error(l, format!("retries {n} вне диапазона 0..10"));
-            return None;
+            None
         }
-    };
-    Some((max_connections, retries))
+    }
 }
 
 fn tcp_balance(back: &Proxy, cx: &mut Ctx<'_>) -> Option<Balance> {

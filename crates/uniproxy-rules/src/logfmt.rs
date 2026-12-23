@@ -37,7 +37,7 @@ use uniproxy_acl::sample::Sample;
 
 pub use info::{LogInfo, LogTime, RuleInfo};
 
-use alias::{Alias, LogSample};
+use alias::Alias;
 use emit::{Cast, Sink, Style, Value};
 use flags::{BIN, CBOR, ENCODE, ESC, JSON, QUOTE};
 
@@ -84,7 +84,6 @@ enum What {
     Sep,
     Expr(Expr),
     Alias(Alias),
-    LogSample(LogSample),
     Backref(usize),
 }
 
@@ -130,6 +129,21 @@ impl LogFmt {
             }),
             None => Ok(fmt),
         }
+    }
+
+    /// Compiles the `log-format-sd` line: as [`compile_log`](Self::compile_log), and every item
+    /// escapes `"`, `\` and `]` and is never encoded. A value from a client then cannot end the
+    /// structured data, whatever the format says.
+    pub fn compile_sd(text: &str, acls: &AclSet) -> Result<LogFmt, LogFmtError> {
+        let mut fmt = LogFmt::compile_log(text, acls)?;
+        fmt.encode = 0;
+        fmt.global &= !ENCODE;
+        for node in &mut fmt.nodes {
+            if matches!(node.what, What::Expr(_) | What::Alias(_)) {
+                node.flags = (node.flags & !ENCODE) | ESC;
+            }
+        }
+        Ok(fmt)
     }
 
     /// The highest back-reference the format uses, if any.
@@ -182,6 +196,11 @@ impl LogFmt {
         out: &mut Vec<u8>,
     ) {
         self.run(ctx, info, Style::Header, caps, scratch, out);
+    }
+
+    /// Appends the bytes of the format as they are, with no escapes: what a check sends.
+    pub fn render_raw(&self, ctx: &dyn Ctx, info: &dyn LogInfo, scratch: &mut Scratch, out: &mut Vec<u8>) {
+        self.run(ctx, info, Style::Raw, None, scratch, out);
     }
 
     /// Appends one access-log line (no newline) to `out`, with the log escapes. The caller
@@ -281,7 +300,6 @@ impl LogFmt {
                     let sample = expr.eval(ctx, scratch);
                     s.emit(Value::Sample(sample));
                 }
-                What::LogSample(sample) => s.emit(alias::log_sample_value(*sample, info)),
                 What::Alias(a) => alias::write(&mut s, info, *a),
             }
             if out.len() != before {
@@ -467,11 +485,7 @@ fn item(text: &str, acls: &AclSet, start: usize, def: u16) -> Result<(Piece, usi
             let close = find_from(bytes, i + 1, b']')
                 .ok_or_else(|| at("missing ']' in sample expression".into()))?;
             let inner = &text[i + 1..close];
-            let what = match alias::log_sample(inner) {
-                Some(Ok(sample)) => What::LogSample(sample),
-                Some(Err(message)) => return Err(at(message)),
-                None => What::Expr(acls.expr(inner).map_err(|e| at(e.message))?),
-            };
+            let what = What::Expr(acls.expr(inner).map_err(|e| at(e.message))?);
             Ok((
                 Piece::Node(Node {
                     name,
@@ -525,4 +539,5 @@ mod tests {
         assert!(LogFmt::literal(b"").nodes.is_empty());
         assert_eq!(LogFmt::literal(b"abc").nodes.len(), 1);
     }
+
 }

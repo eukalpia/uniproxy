@@ -37,6 +37,41 @@ fn global_log_tag_maps_to_tag() {
 }
 
 #[test]
+fn global_log_send_hostname_without_name_is_the_default() {
+    let (cfg, _) = ok(&site_with("global\n    log-send-hostname\n", "", ""));
+    assert_eq!(cfg.log.send_hostname, SendHostname::Default);
+}
+
+#[test]
+fn global_log_send_hostname_with_name_is_that_name() {
+    let (cfg, _) = ok(&site_with("global\n    log-send-hostname edge-7\n", "", ""));
+    assert_eq!(cfg.log.send_hostname, SendHostname::Name("edge-7".into()));
+}
+
+#[test]
+fn log_send_hostname_with_a_space_in_the_name_is_error() {
+    let d = fail(&site_with("global\n    log-send-hostname \"a b\"\n", "", ""));
+    assert!(has_error(&d, 2, "log-send-hostname"), "{d:#?}");
+}
+
+#[test]
+fn log_format_sd_is_kept_with_its_escapes() {
+    let line = "    log-format-sd [exampleSDID@1234\\ bytes=\\\"%B\\\"]\n";
+    let (cfg, _) = ok(&site_with("global\n    log 10.0.0.5:514 format rfc5424 local0\n", line, ""));
+    assert_eq!(cfg.log.format_sd.as_deref(), Some("[exampleSDID@1234 bytes=\"%B\"]"));
+    // Without such a target it does nothing, in HAProxy as well.
+    let (cfg, diags) = ok(&site_with("global\n    log 10.0.0.5:514 local0\n", line, ""));
+    assert_eq!(cfg.log.format_sd, None);
+    assert!(diags.iter().any(|d| d.message.contains("log-format-sd не переносится")), "{diags:#?}");
+}
+
+#[test]
+fn log_format_sd_not_starting_with_bracket_is_error() {
+    let d = fail(&site_with("", "    log-format-sd \"id@1 k=%B\"\n", ""));
+    assert!(has_error(&d, 5, "log-format-sd"), "{d:#?}");
+}
+
+#[test]
 fn global_maxconn_maps_to_limits() {
     let (cfg, _) = ok(&site_with("global\n    maxconn 5000\n", "", ""));
     assert_eq!(cfg.limits.max_connections, 5000);

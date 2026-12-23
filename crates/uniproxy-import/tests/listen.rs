@@ -80,13 +80,13 @@ fn two_http_binds_with_different_socket_options_are_error() {
 #[test]
 fn ssl_min_ver_tls13_sets_global_minimum() {
     let (cfg, _) = ok(&web(":8443 ssl crt /etc/ssl/a.pem ssl-min-ver TLSv1.3"));
-    assert_eq!(cfg.tls.min_version, TlsVersion::Tls13);
+    assert_eq!(cfg.tls.policy.min_version, TlsVersion::Tls13);
 }
 
 #[test]
 fn ssl_min_ver_tls12_is_the_default_and_not_an_error() {
     let (cfg, _) = ok(&web(":8443 ssl crt /etc/ssl/a.pem ssl-min-ver TLSv1.2"));
-    assert_eq!(cfg.tls.min_version, TlsVersion::Tls12);
+    assert_eq!(cfg.tls.policy.min_version, TlsVersion::Tls12);
 }
 
 #[test]
@@ -163,15 +163,15 @@ fn verify_on_tcp_bind_is_error() {
 #[test]
 fn ssl_max_ver_tls12_sets_the_global_maximum() {
     let (cfg, _) = ok(&web(":8443 ssl crt /etc/ssl/a.pem ssl-max-ver TLSv1.2"));
-    assert_eq!((cfg.tls.min_version, cfg.tls.max_version), (TlsVersion::Tls12, TlsVersion::Tls12));
+    assert_eq!((cfg.tls.policy.min_version, cfg.tls.policy.max_version), (TlsVersion::Tls12, TlsVersion::Tls12));
 }
 
 #[test]
 fn no_tlsv13_and_no_tlsv12_narrow_the_listener_and_both_is_an_error() {
     let (cfg, _) = ok(&web(":8443 ssl crt /etc/ssl/a.pem no-tlsv13"));
-    assert_eq!((cfg.tls.min_version, cfg.tls.max_version), (TlsVersion::Tls12, TlsVersion::Tls12));
+    assert_eq!((cfg.tls.policy.min_version, cfg.tls.policy.max_version), (TlsVersion::Tls12, TlsVersion::Tls12));
     let (cfg, _) = ok(&web(":8443 ssl crt /etc/ssl/a.pem no-tlsv12"));
-    assert_eq!((cfg.tls.min_version, cfg.tls.max_version), (TlsVersion::Tls13, TlsVersion::Tls13));
+    assert_eq!((cfg.tls.policy.min_version, cfg.tls.policy.max_version), (TlsVersion::Tls13, TlsVersion::Tls13));
     let d = fail(&web(":8443 ssl crt /etc/ssl/a.pem no-tlsv12 no-tlsv13"));
     assert!(has_error(&d, 2, "ни одной версии"), "{d:#?}");
 }
@@ -179,10 +179,10 @@ fn no_tlsv13_and_no_tlsv12_narrow_the_listener_and_both_is_an_error() {
 #[test]
 fn no_tls_tickets_turns_tickets_off_and_the_old_versions_are_accepted_silently() {
     let (cfg, d) = ok(&web(":8443 ssl crt /etc/ssl/a.pem no-tls-tickets no-sslv3 no-tlsv10 no-tlsv11"));
-    assert!(!cfg.tls.tickets);
+    assert!(!cfg.tls.policy.tickets);
     assert!(!d.iter().any(|x| x.severity == Severity::Error), "{d:#?}");
     let (cfg, _) = ok(&web(":8443 ssl crt /etc/ssl/a.pem"));
-    assert!(cfg.tls.tickets, "tickets are on by default");
+    assert!(cfg.tls.policy.tickets, "tickets are on by default");
 }
 
 #[test]
@@ -203,10 +203,11 @@ fn tls_settings_of_binds_must_agree_and_need_ssl() {
 }
 
 #[test]
-fn strict_sni_is_refused_and_no_strict_sni_is_accepted() {
-    let d = fail(&web(":8443 ssl crt /etc/ssl/a.pem strict-sni"));
-    assert!(d.iter().any(|x| x.message.contains("strict-sni")), "{d:#?}");
-    ok(&web(":8443 ssl crt /etc/ssl/a.pem no-strict-sni"));
+fn strict_sni_on_an_https_bind_is_accepted_and_on_a_plain_bind_refused() {
+    let (cfg, _) = ok(&web(":8443 ssl crt /etc/ssl/a.pem strict-sni"));
+    assert_eq!(cfg.tls.default_cert, None);
+    let d = fail(&web(":8080 strict-sni"));
+    assert!(d.iter().any(|x| x.message.contains("strict-sni без ssl")), "{d:#?}");
 }
 
 #[test]

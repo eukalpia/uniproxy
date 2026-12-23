@@ -2,7 +2,6 @@
 
 /// Директивы, которые не переносятся, но не меняют, какие запросы получают ответ.
 pub(super) const IGNORED_PROXY: &[&str] = &[
-    "log-format-sd",
     "stats",
     "description",
     "id",
