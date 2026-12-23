@@ -5,10 +5,12 @@
 
 В отличие от запросов в секунду, эти числа почти не зависят от машины и соседей по ней: разница в
 процент — уже разница в коде. Инструкции считает callgrind (только код прокси, без ядра), вызовы —
-strace. Первая версия — точка отсчёта; для остальных печатаются функции, которые подорожали и
-подешевели сильнее всего. Нужны Linux, cargo, nginx, h2load, strace и valgrind; на GitHub это
-workflow profile.
+strace. Первая версия — точка отсчёта итогов. Дальше для каждой версии печатается, какой код подорожал
+и подешевел сильнее всего против предыдущей: по функциям исходного текста, а не программы, где почти
+всё встроено в одну. В конце — самый дорогой код последней версии. Нужны Linux, cargo, nginx, h2load,
+strace и valgrind; на GitHub это workflow profile.
 """
+import bisect
 import collections
 import os
 import re
@@ -142,8 +144,63 @@ def syscalls(tmp, binary, log, args):
     return found
 
 
-def instructions(tmp, binary, log, args):
-    """Инструкции на запрос, по функциям."""
+def lines_of(dump):
+    """Собственная цена каждой строки исходного текста: {(файл, строка): инструкции}. Встроенный код
+    записан на свой файл, в какую бы функцию он ни попал."""
+    found, files = collections.Counter(), {}
+    path, at, called, declared = "?", 0, False, None
+    with open(dump, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if m := re.match(r"(fl|fi|fe|cfi|cfl)=\((\d+)\)(?: (.*))?$", line):
+                kind, number, name = m.groups()
+                if name:
+                    files[number] = name.strip()
+                if kind[0] == "f":
+                    path = files[number]
+            elif line.startswith("calls="):
+                called = True  # следующая строка — цена вызванного, а не самой функции
+            elif m := re.match(r"([+-]?\d+|\*)(?: (\d+))?\s*$", line):
+                where, cost = m.groups()
+                at = at if where == "*" else at + int(where) if where[0] in "+-" else int(where)
+                if not called:
+                    found[path, at] += int(cost or 0)
+                called = False
+            elif m := re.match(r"totals: (\d+)", line):
+                declared = int(m.group(1))
+    if declared is None or abs(sum(found.values()) - declared) > declared / 1000:
+        sys.exit(f"{dump}: сумма по строкам {sum(found.values())}, а всего {declared}")
+    return found
+
+
+class Sources:
+    """Имена функций по файлу и строке."""
+
+    def __init__(self, tmp, rev):
+        self.root, self.rev, self.known = os.path.join(tmp, "src") + "/", rev, {}
+
+    def text(self, path):
+        if path.startswith(self.root):
+            # На диске уже другая версия.
+            shown = subprocess.run(["git", "-C", ROOT, "show", f"{self.rev}:{path[len(self.root):]}"], capture_output=True, text=True)
+            return shown.stdout
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except OSError:
+            return ""
+
+    def name(self, path, line):
+        if path not in self.known:
+            starts = [(n, m.group(1)) for n, l in enumerate(self.text(path).splitlines(), 1) if (m := re.match(r"\s*(?:[\w()]+ )*fn (\w+)", l))]
+            short = re.sub(r"^.*/(?:registry/src/[^/]+|library|rustc/[^/]+)/", "", path.removeprefix(self.root))
+            self.known[path] = short, [n for n, _ in starts], [name for _, name in starts]
+        short, numbers, names = self.known[path]
+        i = bisect.bisect_right(numbers, line) - 1
+        return f"{short} {names[i]}" if i >= 0 else short
+
+
+def instructions(tmp, rev, binary, log, args):
+    """Инструкции на запрос: всего и по функциям."""
     prefix = os.path.join(tmp, "callgrind.out")
     for old in os.listdir(tmp):
         if old.startswith("callgrind.out"):
@@ -154,17 +211,10 @@ def instructions(tmp, binary, log, args):
         load(few(args), REQUESTS)
         subprocess.run(["callgrind_control", "-d", str(pid)], check=True, stdout=subprocess.DEVNULL)
     dump = min((f for f in os.listdir(tmp) if f.startswith("callgrind.out.")), key=lambda f: int(f.rsplit(".", 1)[1]))
-    text = subprocess.run(["callgrind_annotate", "--threshold=99.5", "--auto=no", os.path.join(tmp, dump)], check=True, capture_output=True, text=True).stdout
-    found = collections.Counter()
-    for line in text.splitlines():
-        m = re.match(r"\s*([\d,]+)\s+(?:\([\d. ]+%\)\s+)?\S*?:(.+?)(?:\s+\[.*\])?$", line)
-        if m:
-            name = re.sub(r"::h[0-9a-f]{16}\b|'\d+$", "", m.group(2))
-            found[name] += int(m.group(1).replace(",", "")) / REQUESTS
-    total = re.search(r"^\s*([\d,]+)\s+(?:\([\d. ]+%\)\s+)?PROGRAM TOTALS", text, re.M)
-    if not total or not found:
-        sys.exit(f"callgrind_annotate: непонятный вывод\n{text[:3000]}")
-    return int(total.group(1).replace(",", "")) / REQUESTS, found
+    lines, sources, found = lines_of(os.path.join(tmp, dump)), Sources(tmp, rev), collections.Counter()
+    for (path, line), cost in lines.items():
+        found[sources.name(path, line)] += cost / REQUESTS
+    return sum(lines.values()) / REQUESTS, found
 
 
 def table(head, rows):
@@ -195,7 +245,7 @@ def main():
             for title, log, args in SCENARIOS:
                 note(title)
                 calls = [syscalls(tmp, binary, log, args) for _, binary in built]
-                costs = [instructions(tmp, binary, log, args) for _, binary in built]
+                costs = [instructions(tmp, rev, binary, log, args) for rev, binary in built]
                 totals.append((title, calls, costs))
         finally:
             origin.terminate()
@@ -209,11 +259,12 @@ def main():
         rows = [[f"`{n}`", *(f"{c.get(n, 0):.3f}" for c in calls)] for n in seen if max(c.get(n, 0) for c in calls) >= 0.01]
         table([title, *names], [["всего", *(f"{sum(c.values()):.3f}" for c in calls)], *rows])
     for title, _, costs in totals:
-        for rev, (_, funcs) in list(zip(names, costs))[1:]:
-            base = costs[0][1]
-            changed = sorted({*funcs, *base}, key=lambda n: -abs(funcs[n] - base[n]))[:20]
-            print(f"{title}, {names[0]} → {rev}, инструкций на запрос:\n")
-            table(["было", "стало", "разница", "функция"], [[f"{base[n]:.0f}", f"{funcs[n]:.0f}", f"{funcs[n] - base[n]:+.0f}", f"`{n[:150]}`"] for n in changed])
+        for before, rev, (_, base), (_, funcs) in zip(names, names[1:], costs, costs[1:]):
+            changed = sorted({*funcs, *base}, key=lambda n: -abs(funcs[n] - base[n]))[:25]
+            print(f"{title}, {before} → {rev}, инструкций на запрос:\n")
+            table(["было", "стало", "разница", "код"], [[f"{base[n]:.0f}", f"{funcs[n]:.0f}", f"{funcs[n] - base[n]:+.0f}", f"`{n}`"] for n in changed])
+        print(f"{title}, самое дорогое в {names[-1]}:\n")
+        table(["инструкций", "код"], [[f"{cost:.0f}", f"`{n}`"] for n, cost in costs[-1][1].most_common(40)])
 
 
 if __name__ == "__main__":
