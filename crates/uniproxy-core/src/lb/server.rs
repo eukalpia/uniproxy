@@ -64,6 +64,8 @@ pub struct Server {
     pub(super) key: u64,
     /// Passive health counters (observe / error-limit / on-error), see [`crate::passive`].
     pub(super) passive: crate::passive::Passive,
+    /// Set when its health checks begin.
+    pub(super) checked: AtomicBool,
     /// Persistence cookie value that names this server (HAProxy `cookie <value>`); `None`
     /// when the route has no cookie persistence.
     pub(super) cookie: Option<Box<[u8]>>,
@@ -127,6 +129,11 @@ impl Server {
     /// Whether its name has an address.
     pub fn is_placed(&self) -> bool {
         self.place.is_known()
+    }
+
+    /// A resolver gives the addresses of its name: one set by hand lasts until the next answer.
+    pub fn is_name_resolved(&self) -> bool {
+        self.place.is_asked()
     }
 
     /// Its name has these addresses now. Without any it gets no requests.
@@ -254,11 +261,17 @@ impl Server {
         self.change(|| self.up.store(up, Relaxed));
     }
 
+    /// Whether anything checks it.
+    pub fn is_checked(&self) -> bool {
+        self.checked.load(Relaxed)
+    }
+
     /// What it counts as until its first check. That is no change: the statistics do not count it.
     pub(crate) fn begin(&self, up: bool) {
         if self.is_tracking() {
             return; // the state comes from the tracked server
         }
+        self.checked.store(true, Relaxed);
         self.up.store(up, Relaxed);
         self.pass_on(true);
     }

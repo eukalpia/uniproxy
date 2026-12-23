@@ -29,7 +29,7 @@ pub(super) fn health_schema() -> Value {
                     "observe": { "enum": ["layer4", "layer7"], "description": "Пассивная проверка по трафику (observe)." },
                     "error_limit": { "type": "integer", "minimum": 1, "description": "Ошибок подряд до действия on_error. По умолчанию 10." },
                     "on_error": { "enum": ["fastinter", "fail-check", "sudden-death", "mark-down"], "description": "Действие при пороге ошибок. По умолчанию fail-check." },
-                    "type": { "enum": ["tcp", "http", "redis", "smtp", "mysql", "pgsql", "ldap", "ssl_hello"], "description": "Вид проверки. По умолчанию http. mysql и pgsql берут user; mysql берёт mysql." },
+                    "type": { "enum": ["tcp", "http", "redis", "smtp", "mysql", "pgsql", "ldap", "ssl_hello"], "description": "Вид проверки. По умолчанию http у маршрута и tcp у TCP-listener. mysql и pgsql берут user; mysql берёт mysql." },
                     "user": { "type": "string", "minLength": 1, "description": "Пользователь для mysql (необязательно; без него только приветствие) и pgsql (обязательно)." },
                     "mysql": { "enum": ["post41", "pre41"], "description": "Форма входа MySQL, только вместе с user. По умолчанию post41." },
                     "expect": { "type": "array", "items": { "type": "object", "minProperties": 1, "maxProperties": 1 }, "description": "Правила: status, rstatus, string, rstring, header; ключ с \"!\" инвертирует." },
@@ -38,6 +38,34 @@ pub(super) fn health_schema() -> Value {
                     "host": { "type": "string", "description": "Заголовок Host проверки." },
                     "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Дополнительные заголовки запроса проверки." },
                     "tcp": { "type": "array", "minItems": 1, "items": { "type": "object", "minProperties": 1, "maxProperties": 1 }, "description": "Шаги tcp-check: send, send_binary, expect." }
+                }
+            }
+        ]
+    })
+}
+
+/// `to[].check`.
+pub(super) fn server_check_schema() -> Value {
+    json!({
+        "description": "Что в проверках этого сервера иначе, чем в health. off: сервер не проверяется и считается живым.",
+        "anyOf": [
+            { "enum": ["off"] },
+            {
+                "type": "object",
+                "minProperties": 1,
+                "additionalProperties": false,
+                "properties": {
+                    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                    "addr": { "type": "string" },
+                    "tls": { "type": "boolean" },
+                    "send_proxy": { "type": "boolean" },
+                    "sni": { "type": "string" },
+                    "every": { "$ref": "#/$defs/duration" },
+                    "timeout": { "$ref": "#/$defs/duration" },
+                    "fastinter": { "$ref": "#/$defs/duration" },
+                    "downinter": { "$ref": "#/$defs/duration" },
+                    "rise": { "type": "integer", "minimum": 1 },
+                    "fall": { "type": "integer", "minimum": 1 }
                 }
             }
         ]

@@ -4,6 +4,7 @@
 //! Replies follow HAProxy's texts: `Permission denied`, `No such backend.`, `No such server.`,
 //! `Require 'backend/server'.`, and the `Unknown command` help.
 
+mod env;
 mod maps;
 mod ssl;
 
@@ -178,6 +179,7 @@ pub fn execute(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) 
             Response::ok(render::render_resolvers(&all))
         }
         Command::ShowSess { .. } => Response::err(not_implemented("show sess")),
+        Command::ShowEnv { name } => env::show(name.as_deref(), &backend.env()),
 
         Command::ShowTable(query) => show_table(query, session.level(), backend),
         Command::ClearTable { name, filters, key } => {
@@ -198,6 +200,9 @@ pub fn execute(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) 
                 return Response::err(e);
             }
             match backend.clear_counters(scope) {
+                Ok(()) if matches!(scope, CounterScope::Server { .. }) => {
+                    Response::ok("Server counters cleared.\n")
+                }
                 Ok(()) => Response::ok(""),
                 Err(e) => Response::err(with_newline(e)),
             }
@@ -277,7 +282,7 @@ fn server_command(cmd: &ServerCmd, backend: &mut dyn Backend) -> Response {
     let result: Result<String, String> = match cmd {
         ServerCmd::State { state, .. } => srv.set_admin_state(*state).map(|()| String::new()),
         ServerCmd::Weight { weight, .. } => srv.set_weight(*weight).map(|()| String::new()),
-        ServerCmd::Addr { addr, port, .. } => srv.set_addr(addr, *port).map(|()| String::new()),
+        ServerCmd::Addr { addr, port, .. } => srv.set_addr(addr, *port).map(|report| format!("{report}\n")),
         ServerCmd::Health { state, .. } => srv.set_health(*state).map(|()| String::new()),
         ServerCmd::Agent { up, .. } => srv.set_agent(*up).map(|()| String::new()),
         ServerCmd::HealthCheck { enabled, .. } => {

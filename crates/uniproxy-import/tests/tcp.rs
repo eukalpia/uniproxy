@@ -59,17 +59,15 @@ fn send_proxy_v2_on_all_servers_becomes_listener_send_proxy() {
         )
         .replace("backup\n", "backup send-proxy-v2\n");
     let (cfg, _) = ok(&src);
-    assert_eq!(cfg.tcp[0].send_proxy, ProxyProtocol::V2);
+    assert!(cfg.tcp[0].backends.iter().all(|b| b.send_proxy == ProxyProtocol::V2));
 }
 
 #[test]
-fn send_proxy_on_some_servers_only_is_error() {
-    let src = PG.replace(
-        "check inter 3s fall 2 rise 1\n",
-        "check inter 3s fall 2 rise 1 send-proxy\n",
-    );
-    let d = fail(&src);
-    assert!(has_error(&d, 13, "send-proxy"), "{d:#?}");
+fn send_proxy_is_an_option_of_each_server() {
+    let src = PG.replace("check inter 3s fall 2 rise 1\n", "check inter 3s fall 2 rise 1 send-proxy\n");
+    let (cfg, _) = ok(&src);
+    let of: Vec<_> = cfg.tcp[0].backends.iter().map(|b| b.send_proxy).collect();
+    assert!(of.contains(&ProxyProtocol::V1) && of.contains(&ProxyProtocol::Off), "{of:?}");
 }
 
 #[test]
@@ -77,13 +75,6 @@ fn tcp_rejects_uri_balance() {
     let src = PG.replace("balance first", "balance uri");
     let d = fail(&src);
     assert!(has_error(&d, 9, "uri"), "{d:#?}");
-}
-
-#[test]
-fn tcp_rejects_http_check() {
-    let src = PG.replace("    server d1", "    option httpchk GET /\n    server d1");
-    let d = fail(&src);
-    assert!(has_error(&d, 12, "httpchk"), "{d:#?}");
 }
 
 #[test]

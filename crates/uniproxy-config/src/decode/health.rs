@@ -8,7 +8,7 @@ use crate::value;
 use super::check_rules::{decode_agent, decode_expect, decode_tcp_steps};
 use super::util::{block, bool_value, fields, get, null_error, parse_count, plain, plain_typed, text, typed};
 
-const HTTP_HEALTH_KEYS: &[&str] = &[
+const KEYS: &[&str] = &[
     "path",
     "every",
     "timeout",
@@ -37,28 +37,8 @@ const HTTP_HEALTH_KEYS: &[&str] = &[
     "tls",
     "send_proxy",
 ];
-const TCP_HEALTH_KEYS: &[&str] = &[
-    "every",
-    "timeout",
-    "rise",
-    "fall",
-    "fastinter",
-    "downinter",
-    "init_state",
-    "log_checks",
-    "type",
-    "tcp",
-    "agent",
-    "sni",
-    "observe",
-    "error_limit",
-    "on_error",
-    "user",
-    "mysql",
-    "port",
-    "addr",
-    "send_proxy",
-];
+/// What only an HTTP check has: any of them makes it one, unless `type` says something else.
+const HTTP_KEYS: &[&str] = &["path", "method", "host", "headers", "expect", "disable_on_404"];
 
 pub(super) fn default_http_health() -> HealthCheck {
     HealthCheck::default()
@@ -68,17 +48,13 @@ pub(super) fn default_tcp_health() -> HealthCheck {
     HealthCheck::tcp()
 }
 
-/// Проверка здоровья. `off` выключает, блок задаёт поля. `tcp` — без `path`.
+/// Проверка здоровья. `off` выключает, блок задаёт поля. `tcp`: у TCP-listener вид по умолчанию —
+/// соединение.
 pub(super) fn decode_health(d: &mut Diags, node: &Node, tcp: bool) -> Option<HealthCheck> {
     let mut hc = if tcp {
         default_tcp_health()
     } else {
         default_http_health()
-    };
-    let allowed = if tcp {
-        TCP_HEALTH_KEYS
-    } else {
-        HTTP_HEALTH_KEYS
     };
     match &node.kind {
         Kind::Scalar { text, .. } if text == "off" => {
@@ -86,20 +62,15 @@ pub(super) fn decode_health(d: &mut Diags, node: &Node, tcp: bool) -> Option<Hea
             Some(hc)
         }
         Kind::Scalar { text, .. } => {
-            let hint = if tcp {
-                "допустимо: off или блок с полями every, timeout, rise, fall"
-            } else {
-                "допустимо: off или блок с полями path, every, timeout, rise, fall"
-            };
             d.err(
                 node.pos,
                 format!("недопустимое значение \"{text}\""),
-                Some(hint.into()),
+                Some("допустимо: off или блок с полями path, every, timeout, rise, fall".into()),
             );
             None
         }
         Kind::Map(_) => {
-            let entries = fields(d, node, allowed)?;
+            let entries = fields(d, node, KEYS)?;
             if let Some(e) = get(entries, "path") {
                 let p = path_plain(d, &e.value);
                 if let Some(p) = p {
@@ -147,7 +118,7 @@ fn path_plain(d: &mut Diags, node: &Node) -> Option<String> {
     Some(p.to_string())
 }
 
-fn count_at_least_one(d: &mut Diags, node: &Node, name: &str) -> Option<u32> {
+pub(super) fn count_at_least_one(d: &mut Diags, node: &Node, name: &str) -> Option<u32> {
     let n = plain_typed(d, node, "ожидалось целое число", parse_count)?;
     if n == 0 {
         d.err(node.pos, format!("{name} должен быть не меньше 1"), None);
@@ -177,12 +148,7 @@ fn decode_health_extra(d: &mut Diags, entries: &[Entry], hc: &mut HealthCheck, t
     if let Some(e) = get(entries, "log_checks") {
         hc.log_checks = bool_value(d, &e.value).unwrap_or(false);
     }
-    match get(entries, "type") {
-        Some(e) => hc.kind = decode_check_kind(d, &e.value, tcp).unwrap_or_else(|| hc.kind.clone()),
-        // A `tcp:` sequence without `type` is a TCP check, not the route's HTTP default.
-        None if get(entries, "tcp").is_some() => hc.kind = CheckKind::Tcp,
-        None => {}
-    }
+    decode_kind(d, entries, hc);
     if let Some(e) = get(entries, "expect") {
         hc.expect = decode_expect(d, &e.value).unwrap_or_default();
     }
@@ -230,8 +196,34 @@ fn decode_health_extra(d: &mut Diags, entries: &[Entry], hc: &mut HealthCheck, t
     }
 }
 
+/// Whether `health` says what kind of check it is.
+pub(super) fn names_a_kind(entries: &[Entry]) -> bool {
+    ["type", "tcp"].iter().chain(HTTP_KEYS).any(|k| get(entries, k).is_some())
+}
+
+/// The kind of check, by `type` or by the keys that only one kind has. Such a key in a check of
+/// another kind is an error.
+fn decode_kind(d: &mut Diags, entries: &[Entry], hc: &mut HealthCheck) {
+    let of_http = HTTP_KEYS.iter().find_map(|k| get(entries, k));
+    let of_tcp = get(entries, "tcp");
+    let kind = match get(entries, "type") {
+        Some(e) => decode_check_kind(d, &e.value),
+        None if of_tcp.is_some() => Some(CheckKind::Tcp),
+        None if of_http.is_some() => Some(CheckKind::Http),
+        None => Some(hc.kind.clone()),
+    };
+    let Some(kind) = kind else { return };
+    for (key, its) in [(of_http, CheckKind::Http), (of_tcp, CheckKind::Tcp)] {
+        if let Some(e) = key.filter(|_| kind != its) {
+            let name = if its == CheckKind::Http { "http" } else { "tcp" };
+            d.err(e.key_pos, format!("{} задаётся только для вида {name}", e.key), None);
+        }
+    }
+    hc.kind = kind;
+}
+
 /// An IP address for a check: `addr: 10.0.0.9` or `addr: "[::1]"`.
-fn check_addr(d: &mut Diags, node: &Node) -> Option<std::net::IpAddr> {
+pub(super) fn check_addr(d: &mut Diags, node: &Node) -> Option<std::net::IpAddr> {
     let t = text(d, node)?;
     match t.trim_start_matches('[').trim_end_matches(']').parse() {
         Ok(ip) => Some(ip),
@@ -240,34 +232,6 @@ fn check_addr(d: &mut Diags, node: &Node) -> Option<std::net::IpAddr> {
             None
         }
     }
-}
-
-/// `check: {port, addr}` of one server. Empty is an error: it would do nothing.
-pub(super) fn decode_server_check(d: &mut Diags, node: &Node) -> Option<ServerCheck> {
-    let entries = fields(d, node, &["port", "addr"])?;
-    if entries.is_empty() {
-        d.err(node.pos, "check сервера пуст: задайте port и/или addr", None);
-        return None;
-    }
-    let port = match get(entries, "port") {
-        Some(e) => typed(d, &e.value, value::parse_port).map(Some)?,
-        None => None,
-    };
-    let addr = match get(entries, "addr") {
-        Some(e) => Some(check_addr(d, &e.value)?),
-        None => None,
-    };
-    Some(ServerCheck { port, addr })
-}
-
-/// Checks of a route's servers and its health settings that need each other: a server's `check`
-/// needs the route's health to be on, and a route's `port`, `addr`, `tls` need the check to run.
-pub(super) fn check_server_checks(d: &mut Diags, backends: &[Backend], health: &HealthCheck, pos: crate::error::Pos) -> bool {
-    if health.enabled || backends.iter().all(|b| b.check.is_none()) {
-        return true;
-    }
-    d.err(pos, "check у сервера задан, а health маршрута выключен: проверки не будет", None);
-    false
 }
 
 /// `user` и `mysql`: данные для входа в проверках mysql и pgsql (tcpcheck.c). Ключи других видов — ошибка.
@@ -405,17 +369,13 @@ fn decode_init_state(d: &mut Diags, node: &Node) -> Option<InitState> {
     }
 }
 
-fn decode_check_kind(d: &mut Diags, node: &Node, tcp: bool) -> Option<CheckKind> {
+fn decode_check_kind(d: &mut Diags, node: &Node) -> Option<CheckKind> {
     let t = plain(d, node, "ожидался вид проверки")?;
     match t {
         "tcp" => Some(CheckKind::Tcp),
         "redis" => Some(CheckKind::Redis),
         "smtp" => Some(CheckKind::Smtp),
-        "http" if !tcp => Some(CheckKind::Http),
-        "http" => {
-            d.err(node.pos, "вид \"http\" задаётся только для маршрута", None);
-            None
-        }
+        "http" => Some(CheckKind::Http),
         // The user and mode come from their own keys; see decode_wire_keys.
         "mysql" => Some(CheckKind::Mysql { user: None, mode: MysqlMode::Post41 }),
         "pgsql" => Some(CheckKind::Pgsql { user: String::new() }),
@@ -425,7 +385,7 @@ fn decode_check_kind(d: &mut Diags, node: &Node, tcp: bool) -> Option<CheckKind>
             d.err(
                 node.pos,
                 format!("неизвестный вид проверки \"{t}\""),
-                Some("допустимо: tcp, http (маршрут), redis, smtp, mysql, pgsql, ldap, ssl_hello".into()),
+                Some("допустимо: tcp, http, redis, smtp, mysql, pgsql, ldap, ssl_hello".into()),
             );
             None
         }

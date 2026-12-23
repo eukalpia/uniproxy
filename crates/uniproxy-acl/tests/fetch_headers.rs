@@ -247,3 +247,36 @@ fn header_fetch_results_borrow_from_the_context() {
         other => panic!("expected a borrowed string, got {other:?}"),
     }
 }
+
+#[test]
+fn shdr_is_the_response_side_of_hdr() {
+    let mut c = TestCtx::default();
+    c.res_headers.push((b"X-S".to_vec(), b"a, b".to_vec()));
+    c.res_headers.push((b"x-s".to_vec(), b"c".to_vec()));
+    assert_eq!(text(run("shdr", &c, &[s("x-s")])).as_deref(), Some("c"));
+    assert_eq!(text(run("shdr", &c, &[s("x-s"), i(1)])).as_deref(), Some("a"));
+    assert_eq!(text(run("shdr", &c, &[s("x-s"), i(-2)])).as_deref(), Some("b"));
+    assert!(run("shdr", &TestCtx::get("/").header("X-S", "req"), &[s("x-s")]).is_none());
+}
+
+#[test]
+fn shdr_cnt_counts_response_comma_parts() {
+    let mut c = TestCtx::default();
+    c.res_headers.push((b"X-S".to_vec(), b"a, b".to_vec()));
+    c.res_headers.push((b"x-s".to_vec(), b"c".to_vec()));
+    assert_eq!(int(run("shdr_cnt", &c, &[s("x-s")])), Some(3));
+    assert_eq!(int(run("shdr_cnt", &c, &[s("absent")])), Some(0));
+    assert_eq!(int(run("shdr_cnt", &c, &[])), Some(3));
+}
+
+#[test]
+fn shdr_val_parses_the_selected_response_part_as_integer() {
+    let mut c = TestCtx::default();
+    c.res_headers.push((b"X-N".to_vec(), b"42, 7".to_vec()));
+    c.res_headers.push((b"X-N".to_vec(), b" 9 ".to_vec()));
+    assert_eq!(int(run("shdr_val", &c, &[s("x-n")])), Some(9));
+    assert_eq!(int(run("shdr_val", &c, &[s("x-n"), i(1)])), Some(42));
+    assert_eq!(int(run("shdr_val", &c, &[s("x-n"), i(2)])), Some(7));
+    c.res_headers.push((b"X-Bad".to_vec(), b"12x".to_vec()));
+    assert_eq!(int(run("shdr_val", &c, &[s("x-bad")])), None);
+}

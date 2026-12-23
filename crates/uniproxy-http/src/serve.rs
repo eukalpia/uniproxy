@@ -48,7 +48,8 @@ pub async fn serve_http_with(accept: LocalAccept, worker: Rc<Worker>, proxy_prot
                 None => return,
             };
             let local = client.local_addr().ok();
-            serve_connection(client, ClientConn::plain(peer, local), &w).await
+            let conn = ClientConn { announced: proxy_protocol, ..ClientConn::plain(peer, local) };
+            serve_connection(client, conn, &w).await
         });
     }
 }
@@ -89,6 +90,8 @@ pub async fn serve_https_with(
                 h2,
                 cert: client.peer_cert_der().map(|c| c.as_ref().to_vec()),
                 session: client.negotiated().map(crate::ctx::session_of),
+                shown: client.presented().cloned(),
+                announced: proxy_protocol,
                 ..ClientConn::plain(peer, local)
             };
             if h2 {

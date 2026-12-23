@@ -804,17 +804,11 @@ fn check_ssl_and_check_send_proxy_become_the_route_health_settings() {
 #[test]
 fn port_and_addr_of_a_server_are_its_check_address() {
     let (cfg, _) = ok(&with_server("check port 8081 addr 10.0.0.9", "         option httpchk\n"));
-    let c = only_proxy(&cfg, "a.example.com").backends[0].check.clone().expect("check");
-    assert_eq!((c.port, c.addr.map(|a| a.to_string())), (Some(8081), Some("10.0.0.9".into())));
+    let h = only_proxy(&cfg, "a.example.com").health;
+    assert_eq!((h.port, h.addr.map(|a| a.to_string())), (Some(8081), Some("10.0.0.9".into())));
     // `port` is the check port, so the server address keeps its own port: a bare address is an error.
     let d = fail(&http_site("", "         option httpchk\n").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1 port 8081 check"));
     assert!(has_error(&d, 9, "порта"), "{d:#?}");
-}
-
-#[test]
-fn port_or_addr_without_check_is_an_error_not_a_silent_nothing() {
-    let d = fail(&with_server("port 8081", "         option httpchk\n"));
-    assert!(has_error(&d, 9, "check"), "{d:#?}");
 }
 
 /// As in the usual configuration for Patroni: for the TCP listener, by `default-server`.

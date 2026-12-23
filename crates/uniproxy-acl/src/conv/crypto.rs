@@ -6,9 +6,9 @@
 
 use std::borrow::Cow;
 
-use ring::{aead, hmac};
+use ring::aead;
 
-use super::encode::{b64_std_decode, b64_url_decode};
+use super::encode::b64_std_decode;
 use super::{Data, Prepared, PrepEnv, Scratch, arg_literal, bytes_of, is_var_name};
 use crate::ctx::Ctx;
 use crate::sample::{Arg, Sample};
@@ -107,101 +107,4 @@ pub fn c_aes_gcm_dec<'s>(s: Sample<'s>, p: &Prepared, ctx: &dyn Ctx, _: &mut Scr
         .len();
     buf.truncate(plain_len);
     Some(Sample::Bin(Cow::Owned(buf)))
-}
-
-// --- jwt_verify_secret (src/jwt.c) --------------------------------------------------------------
-
-/// A text argument (the algorithm name): literal, or read from a variable per sample.
-#[derive(Debug, Clone)]
-pub enum Text {
-    Lit(String),
-    Var(String),
-}
-
-/// The configured `jwt_verify_secret(alg, secret)`. The secret is the raw key: decode it first
-/// with `b64dec` when it is base64, as the documentation's example does.
-#[derive(Debug, Clone)]
-pub struct JwtSpec {
-    alg: Text,
-    secret: Operand,
-}
-
-fn text_arg(args: &[Arg], idx: usize, what: &str) -> Result<Text, String> {
-    match args.get(idx) {
-        Some(Arg::Str(name)) if is_var_name(name) => Ok(Text::Var(name.clone())),
-        Some(_) => Ok(Text::Lit(arg_literal(args, idx).unwrap_or_default())),
-        None => Err(format!("missing {what}")),
-    }
-}
-
-/// `jwt_verify_secret`'s secret: a literal is taken as its bytes, a variable as its bytes.
-fn raw_operand(args: &[Arg], idx: usize) -> Result<Operand, String> {
-    match args.get(idx) {
-        Some(Arg::Str(name)) if is_var_name(name) => Ok(Operand::Var(name.clone())),
-        Some(_) => Ok(Operand::Lit(arg_literal(args, idx).unwrap_or_default().into_bytes())),
-        None => Err("missing secret".into()),
-    }
-}
-
-pub fn prep_jwt_verify_secret(args: &[Arg], _: &PrepEnv) -> Result<Data, String> {
-    Ok(Data::Jwt(Box::new(JwtSpec {
-        alg: text_arg(args, 0, "algorithm")?,
-        secret: raw_operand(args, 1)?,
-    })))
-}
-
-/// Raw operand bytes at evaluation time: the literal, or the variable's bytes (no decoding).
-fn raw_bytes(op: &Operand, ctx: &dyn Ctx) -> Option<Vec<u8>> {
-    match op {
-        Operand::Lit(b) => Some(b.clone()),
-        Operand::Var(name) => Some(bytes_of(ctx.var(name)?)?.into_owned()),
-    }
-}
-
-/// The verification status codes of jwt.c (`enum jwt_vrfy_status`).
-const VRFY_KO: i64 = 0;
-const VRFY_OK: i64 = 1;
-const VRFY_UNKNOWN_ALG: i64 = -1;
-const VRFY_UNMANAGED_ALG: i64 = -2;
-const VRFY_INVALID_TOKEN: i64 = -3;
-
-/// `jwt_verify` in jwt.c, for the secret mode: only the HMAC algorithms, and `none` is refused
-/// unless the global option allows it (off by default, and not configurable here).
-fn jwt_verify_secret(token: &[u8], alg: &str, key: &[u8]) -> i64 {
-    let hmac_alg = match alg {
-        "HS256" => hmac::HMAC_SHA256,
-        "HS384" => hmac::HMAC_SHA384,
-        "HS512" => hmac::HMAC_SHA512,
-        "RS256" | "RS384" | "RS512" | "ES256" | "ES384" | "ES512" | "PS256" | "PS384" | "PS512" => {
-            return VRFY_UNMANAGED_ALG;
-        }
-        "none" => return VRFY_UNMANAGED_ALG,
-        _ => return VRFY_UNKNOWN_ALG,
-    };
-    // Compact serialization: exactly two dots. The signature is the third part.
-    let dots: Vec<usize> = token.iter().enumerate().filter(|(_, c)| **c == b'.').map(|(i, _)| i).collect();
-    if dots.len() != 2 {
-        return VRFY_INVALID_TOKEN;
-    }
-    let signing_input = &token[..dots[1]];
-    let segment = &token[dots[1] + 1..];
-    if segment.is_empty() {
-        return VRFY_INVALID_TOKEN;
-    }
-    let Some(sig) = b64_url_decode(segment) else {
-        return VRFY_INVALID_TOKEN;
-    };
-    let key = hmac::Key::new(hmac_alg, key);
-    if hmac::verify(&key, signing_input, &sig).is_ok() { VRFY_OK } else { VRFY_KO }
-}
-
-pub fn c_jwt_verify_secret<'s>(s: Sample<'s>, p: &Prepared, ctx: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
-    let Data::Jwt(spec) = &p.data else { return None };
-    let alg = match &spec.alg {
-        Text::Lit(a) => a.clone(),
-        Text::Var(name) => String::from_utf8(bytes_of(ctx.var(name)?)?.into_owned()).ok()?,
-    };
-    let key = raw_bytes(&spec.secret, ctx)?;
-    let token = bytes_of(s)?;
-    Some(Sample::Int(jwt_verify_secret(&token, &alg, &key)))
 }

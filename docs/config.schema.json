@@ -39,20 +39,58 @@
               "type": "boolean"
             },
             "check": {
-              "additionalProperties": false,
-              "description": "Порт и/или адрес проверки этого сервера (HAProxy port, addr у server).",
-              "minProperties": 1,
-              "properties": {
-                "addr": {
-                  "type": "string"
+              "anyOf": [
+                {
+                  "enum": [
+                    "off"
+                  ]
                 },
-                "port": {
-                  "maximum": 65535,
-                  "minimum": 1,
-                  "type": "integer"
+                {
+                  "additionalProperties": false,
+                  "minProperties": 1,
+                  "properties": {
+                    "addr": {
+                      "type": "string"
+                    },
+                    "downinter": {
+                      "$ref": "#/$defs/duration"
+                    },
+                    "every": {
+                      "$ref": "#/$defs/duration"
+                    },
+                    "fall": {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "fastinter": {
+                      "$ref": "#/$defs/duration"
+                    },
+                    "port": {
+                      "maximum": 65535,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "rise": {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "send_proxy": {
+                      "type": "boolean"
+                    },
+                    "sni": {
+                      "type": "string"
+                    },
+                    "timeout": {
+                      "$ref": "#/$defs/duration"
+                    },
+                    "tls": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
                 }
-              },
-              "type": "object"
+              ],
+              "description": "Что в проверках этого сервера иначе, чем в health. off: сервер не проверяется и считается живым."
             },
             "cookie": {
               "description": "Значение persistence-cookie этого сервера.",
@@ -607,7 +645,7 @@
               "type": "boolean"
             },
             "type": {
-              "description": "Вид проверки. По умолчанию http. mysql и pgsql берут user; mysql берёт mysql.",
+              "description": "Вид проверки. По умолчанию http у маршрута и tcp у TCP-listener. mysql и pgsql берут user; mysql берёт mysql.",
               "enum": [
                 "tcp",
                 "http",
@@ -1868,118 +1906,8 @@
           "type": "boolean"
         },
         "health": {
-          "anyOf": [
-            {
-              "enum": [
-                "off"
-              ]
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "agent": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "inter": {
-                      "$ref": "#/$defs/duration",
-                      "description": "По умолчанию 2s."
-                    },
-                    "port": {
-                      "maximum": 65535,
-                      "minimum": 1,
-                      "type": "integer"
-                    },
-                    "send": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "port"
-                  ],
-                  "type": "object"
-                },
-                "downinter": {
-                  "$ref": "#/$defs/duration",
-                  "description": "Интервал, пока сервер DOWN. По умолчанию как every."
-                },
-                "error_limit": {
-                  "description": "Ошибок подряд до действия on_error. По умолчанию 10.",
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                "every": {
-                  "$ref": "#/$defs/duration"
-                },
-                "fall": {
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                "fastinter": {
-                  "$ref": "#/$defs/duration",
-                  "description": "Интервал, пока переход состояния не случился. По умолчанию как every."
-                },
-                "init_state": {
-                  "description": "Состояние до первой проверки. По умолчанию fully-up.",
-                  "enum": [
-                    "up",
-                    "down",
-                    "fully-up",
-                    "fully-down"
-                  ]
-                },
-                "log_checks": {
-                  "description": "Писать сбои и восстановления проверок в лог (option log-health-checks).",
-                  "type": "boolean"
-                },
-                "observe": {
-                  "description": "Пассивная проверка по трафику (observe).",
-                  "enum": [
-                    "layer4",
-                    "layer7"
-                  ]
-                },
-                "on_error": {
-                  "description": "Действие при пороге ошибок. По умолчанию fail-check.",
-                  "enum": [
-                    "fastinter",
-                    "fail-check",
-                    "sudden-death",
-                    "mark-down"
-                  ]
-                },
-                "rise": {
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                "sni": {
-                  "description": "SNI и имя сертификата для проверки по TLS (check_sni).",
-                  "type": "string"
-                },
-                "tcp": {
-                  "description": "Шаги tcp-check: send, send_binary, expect.",
-                  "items": {
-                    "maxProperties": 1,
-                    "minProperties": 1,
-                    "type": "object"
-                  },
-                  "minItems": 1,
-                  "type": "array"
-                },
-                "timeout": {
-                  "$ref": "#/$defs/duration"
-                },
-                "type": {
-                  "description": "Вид проверки. По умолчанию tcp.",
-                  "enum": [
-                    "tcp",
-                    "redis",
-                    "smtp"
-                  ]
-                }
-              },
-              "type": "object"
-            }
-          ]
+          "$ref": "#/$defs/health",
+          "description": "По умолчанию проверка соединением (type: tcp)."
         },
         "listen": {
           "anyOf": [
@@ -2088,7 +2016,7 @@
           "type": "integer"
         },
         "send_proxy": {
-          "description": "Отправлять бэкенду заголовок PROXY protocol. По умолчанию off.",
+          "description": "Отправлять серверам заголовок PROXY protocol; у сервера может быть свой send_proxy. По умолчанию off.",
           "enum": [
             "off",
             "v1",

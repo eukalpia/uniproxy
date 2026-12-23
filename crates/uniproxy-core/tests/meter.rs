@@ -9,7 +9,7 @@ use std::time::Duration;
 use uniproxy_config::model::RuleText;
 use uniproxy_core::lb::{Algo, Pool};
 use uniproxy_core::meter::{Listener, Meters};
-use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
+use uniproxy_core::tcp::{TcpProxyConfig, serve};
 use uniproxy_core::tcp_rules::TcpRules;
 use uniproxy_rt::{self as rt, LocalAccept, TcpListener};
 use uniproxy_stats::Snapshot;
@@ -36,7 +36,6 @@ fn after(clients: usize, servers: Vec<SocketAddr>, rules: &[&str], accept_proxy:
         idle_timeout: Duration::from_secs(5),
         retries: 3,
         accept_proxy,
-        send_proxy: SendProxy::Off,
         max_connections: 100,
         proxy_header_timeout: Duration::from_secs(2),
         rules: TcpRules::compile(&[], &rules, Default::default()).unwrap().map(Arc::new),

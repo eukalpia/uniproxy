@@ -8,7 +8,7 @@ use crate::syntax::{Entry, Kind, Node};
 use crate::value::{self, ValueError};
 
 use super::cookie::server_cookie;
-use super::health::decode_server_check;
+use super::server_check::decode_server_check;
 use super::track::track_of;
 use super::tls::{check_versions, decode_curves, decode_suites};
 use super::util::{bool_value, fields, get, null_error, parse_count, path_text, plain_typed, report, required, text, typed};
@@ -124,8 +124,8 @@ pub(super) fn decode_backend_tls(d: &mut Diags, node: &Node) -> Option<BackendTl
     ok.then_some(t)
 }
 
-/// `to`: список, один адрес или один блок.
-pub(super) fn decode_backends(d: &mut Diags, node: &Node) -> Option<Vec<Backend>> {
+/// `to`: список, один адрес или один блок. `send_proxy` — для серверов, где он не задан.
+pub(super) fn decode_backends(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol) -> Option<Vec<Backend>> {
     let items: Vec<&Node> = match &node.kind {
         Kind::Seq(items) => {
             if items.is_empty() {
@@ -143,7 +143,7 @@ pub(super) fn decode_backends(d: &mut Diags, node: &Node) -> Option<Vec<Backend>
     };
     let mut out: Vec<(Backend, Pos)> = Vec::new();
     for item in items {
-        let Some((backend, raw)) = decode_backend(d, item) else {
+        let Some((backend, raw)) = decode_backend(d, item, send_proxy) else {
             continue;
         };
         if let Some((_, first)) = out.iter().find(|(b, _)| b.addr == backend.addr) {
@@ -160,14 +160,14 @@ pub(super) fn decode_backends(d: &mut Diags, node: &Node) -> Option<Vec<Backend>
 }
 
 /// Один бэкенд. Возвращает сам бэкенд и исходный текст адреса для сообщений.
-fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
+fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol) -> Option<(Backend, String)> {
     match &node.kind {
         Kind::Scalar { text, .. } => {
             let Scheme { tls, http2, rest } = Scheme::of(text);
             let (addr, srv) = backend_addr(d, node, &rest)?;
             let replicas = if srv { Replicas::Records(SRV_SERVERS) } else { Replicas::One };
             Some((
-                Backend { tls, http2, replicas, ..Backend::new(addr) },
+                Backend { tls, http2, replicas, send_proxy, ..Backend::new(addr) },
                 text.clone(),
             ))
         }
@@ -240,7 +240,7 @@ fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
             let shutdown_backups_when_up = only_action(d, entries, "on_marked_up", "shutdown-backup-sessions");
             let send_proxy = match get(entries, "send_proxy") {
                 Some(e) => typed(d, &e.value, value::parse_proxy_protocol),
-                None => Some(ProxyProtocol::Off),
+                None => Some(send_proxy),
             };
             let count = match get(entries, "replicas") {
                 Some(e) => plain_typed(d, &e.value, "ожидалось целое число", parse_replicas).map(Some),

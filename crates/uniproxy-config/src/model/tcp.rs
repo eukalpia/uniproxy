@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use super::backend::{Backend, BackendTls};
 use super::health::HealthCheck;
 use super::log::TcpLogging;
-use super::listen::{Address, ListenOptions, ProxyProtocol, TcpKeepAlive};
+use super::listen::{Address, ListenOptions, TcpKeepAlive};
 use super::proxy::Balance;
 use super::route::{NamedText, RuleText};
 use super::timeouts::TcpTimeouts;
@@ -28,8 +28,6 @@ pub struct TcpListener {
     pub tcp_request: Vec<RuleText>,
     /// Читать заголовок PROXY protocol от клиента до проксирования. По умолчанию `false`.
     pub accept_proxy: bool,
-    /// Отправлять заголовок PROXY protocol бэкенду. По умолчанию `Off`.
-    pub send_proxy: ProxyProtocol,
     /// Максимум одновременных соединений на listener. От 1 до 10 000 000, по умолчанию 100 000.
     pub max_connections: u32,
     /// Повторы подключения к другим бэкендам при ошибке. От 0 до 10, по умолчанию 3.

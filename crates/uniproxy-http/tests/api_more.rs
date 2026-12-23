@@ -45,6 +45,7 @@ fn start_with(health: &str) -> Rig {
         health
     );
     let svc = service(&yaml, HttpOptions::default());
+    check_servers(&svc);
     let front = support::front(&svc, None);
     let admin = admin_of(&svc, Some(TOKEN));
     Rig { front, admin, server: format!("a.test#0/{}", b.addr) }
@@ -301,12 +302,6 @@ fn show_activity_and_threads_are_minimal_and_keep_their_levels() {
     );
     assert!(threads.starts_with("# threads: "), "{threads}");
     assert!(threads.contains("loop_lag_max_ms: "), "{threads}");
-}
-
-#[test]
-fn set_server_addr_stays_unsupported() {
-    let said = with_rig(|r| api(r.admin, &format!("set server {} addr 10.0.0.9 port 8080", r.server), Some(TOKEN)));
-    assert!(said.contains("not supported"), "{said}");
 }
 
 /// The server goes on: the next request gets a new connection to it.

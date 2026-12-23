@@ -448,7 +448,9 @@ STATUSES = ("done", "partial", "replaced", "n/a")
 WEIGHT = {"done": 1.0, "partial": 0.5, "replaced": 1.0}
 TEST_ATTR_RE = re.compile(r"#\[(?:tokio::)?(?:test|rt_test)\b")
 FN_RE = re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)")
-TEST_CITE_RE = re.compile(r"тест\s+([A-Za-z_][A-Za-z0-9_]*)")
+# `тест a`, `тесты a, b и c`.
+TEST_NAME = r"[A-Za-z_][A-Za-z0-9_]*(?![\w/.:-])"
+TEST_CITE_RE = re.compile(r"тест(?:ы)?:?\s+(%s(?:(?:\s*,\s*|\s+и\s+)%s)*)" % (TEST_NAME, TEST_NAME))
 
 
 def parse_status(path):
@@ -533,7 +535,7 @@ def check_status(inv, status, tests):
         for path in re.findall(r"(?:crates|scripts|docs|difftest)/[\w./-]+\.(?:rs|py|sh|md)", ours + " " + entry.get("note", "")):
             if not os.path.exists(os.path.join(ROOT, path)):
                 errors.append("%s:%d: %r cites %s which does not exist" % (STATUS_NAME, line, key, path))
-        for name in TEST_CITE_RE.findall(ours):
+        for name in (n for cited in TEST_CITE_RE.findall(ours) for n in re.split(r"\s*,\s*|\s+и\s+", cited)):
             if name not in tests:
                 errors.append("%s:%d: %r cites test %r which does not exist" % (STATUS_NAME, line, key, name))
         if st == "done":

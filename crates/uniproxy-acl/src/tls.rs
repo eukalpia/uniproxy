@@ -18,6 +18,21 @@ pub struct ClientHello<'a> {
     pub legacy_version: u16,
     /// The first `host_name` of the `server_name` extension, if the client sent one.
     pub sni: Option<&'a [u8]>,
+    /// The data of the ALPN extension: the protocol name list (see [`alpn_names`]).
+    pub alpn: Option<&'a [u8]>,
+    /// The client sent the elliptic curves extension (type 10), `req.ssl_ec_ext`.
+    pub ec_ext: bool,
+    /// The SessionTicket extension (type 35): the length of its data, when it is present.
+    pub ticket_len: Option<usize>,
+}
+
+/// The extensions the fetches read, from one pass over the block.
+#[derive(Debug, Default, Clone, Copy)]
+struct Extensions<'a> {
+    sni: Option<&'a [u8]>,
+    alpn: Option<&'a [u8]>,
+    ec_ext: bool,
+    ticket_len: Option<usize>,
 }
 
 /// Maximum length of a TLS record payload (RFC 8446 section 5.1, 2^14).
@@ -25,6 +40,9 @@ const MAX_RECORD: usize = 1 << 14;
 const CONTENT_HANDSHAKE: u8 = 22;
 const HANDSHAKE_CLIENT_HELLO: u8 = 1;
 const EXT_SERVER_NAME: u16 = 0;
+const EXT_ELLIPTIC_CURVES: u16 = 10;
+const EXT_ALPN: u16 = 16;
+const EXT_SESSION_TICKET: u16 = 35;
 const NAME_HOST: u8 = 0;
 
 /// Parses a ClientHello at the start of `buf`.
@@ -90,43 +108,86 @@ fn parse_hello_body(hello: &[u8]) -> Step<ClientHello<'_>> {
         return Err(Stop::Invalid);
     }
     r.take(methods_len)?;
-    if r.is_empty() {
-        // SSL 3.0 and TLS 1.0-1.2 clients may omit the extensions altogether.
-        return Ok(ClientHello {
-            legacy_version,
-            sni: None,
-        });
-    }
-    let ext_len = usize::from(r.u16()?);
-    if ext_len != r.remaining() {
-        return Err(Stop::Invalid);
-    }
-    let block = r.take(ext_len)?;
-    let sni = parse_extensions(block)?;
+    // SSL 3.0 and TLS 1.0-1.2 clients may omit the extensions altogether.
+    let ext = if r.is_empty() {
+        Extensions::default()
+    } else {
+        let ext_len = usize::from(r.u16()?);
+        if ext_len != r.remaining() {
+            return Err(Stop::Invalid);
+        }
+        parse_extensions(r.take(ext_len)?)?
+    };
     Ok(ClientHello {
         legacy_version,
-        sni,
+        sni: ext.sni,
+        alpn: ext.alpn,
+        ec_ext: ext.ec_ext,
+        ticket_len: ext.ticket_len,
     })
 }
 
-fn parse_extensions(block: &[u8]) -> Step<Option<&[u8]>> {
+fn parse_extensions(block: &[u8]) -> Step<Extensions<'_>> {
     let mut r = Reader::frame(block);
-    let mut sni = None;
+    let mut ext = Extensions::default();
     let mut seen_sni = false;
     while !r.is_empty() {
         let ext_type = r.u16()?;
         let ext_len = usize::from(r.u16()?);
         let data = r.take(ext_len)?;
-        if ext_type == EXT_SERVER_NAME {
-            // RFC 8446 section 4.2: an extension appears at most once in a hello.
-            if seen_sni {
-                return Err(Stop::Invalid);
+        match ext_type {
+            EXT_SERVER_NAME => {
+                // RFC 8446 section 4.2: an extension appears at most once in a hello.
+                if seen_sni {
+                    return Err(Stop::Invalid);
+                }
+                seen_sni = true;
+                ext.sni = parse_server_name(data)?;
             }
-            seen_sni = true;
-            sni = parse_server_name(data)?;
+            EXT_ALPN => ext.alpn = Some(data),
+            EXT_ELLIPTIC_CURVES => ext.ec_ext = true,
+            EXT_SESSION_TICKET => ext.ticket_len = Some(data.len()),
+            _ => {}
         }
     }
-    Ok(sni)
+    Ok(ext)
+}
+
+/// The protocol names of an ALPN extension's data, in the order the client sent them (RFC 7301
+/// section 3.1). Names with a zero byte are skipped, as HAProxy's `req.ssl_alpn` does. A list
+/// that runs past the data ends the iteration: nothing after the bad length is given.
+pub fn alpn_names(data: &[u8]) -> AlpnNames<'_> {
+    let rest = match data.get(..2) {
+        Some(len) => {
+            let n = usize::from(u16::from_be_bytes([len[0], len[1]]));
+            data.get(2..2 + n).unwrap_or(&[])
+        }
+        None => &[],
+    };
+    AlpnNames { rest }
+}
+
+/// The names of [`alpn_names`].
+pub struct AlpnNames<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Iterator for AlpnNames<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<&'a [u8]> {
+        loop {
+            let (&len, after) = self.rest.split_first()?;
+            let Some(name) = after.get(..usize::from(len)) else {
+                self.rest = &[];
+                return None;
+            };
+            self.rest = &after[usize::from(len)..];
+            if !name.contains(&0) {
+                return Some(name);
+            }
+        }
+    }
 }
 
 /// `ServerNameList` (RFC 6066 section 3): the first `host_name`. Each name type appears at most

@@ -1,7 +1,7 @@
 //! Config-time registry of frontends, backends and servers, and the per-thread blocks.
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -192,6 +192,7 @@ impl RegistryBuilder {
                 },
             );
         let states = Mutex::new(vec![ServerState::default(); server_names.len()]);
+        let baseline = (0..layout.slots()).map(|_| AtomicU64::new(0)).collect();
 
         Ok(Registry {
             layout,
@@ -204,6 +205,7 @@ impl RegistryBuilder {
             states,
             blocks,
             claims,
+            baseline,
         })
     }
 }
@@ -252,6 +254,8 @@ pub struct Registry {
     states: Mutex<Vec<ServerState>>,
     blocks: Vec<Arc<Block>>,
     claims: Vec<Arc<AtomicBool>>,
+    /// The sums of the cumulative slots when they were last cleared, per slot. See `clear.rs`.
+    baseline: Box<[AtomicU64]>,
 }
 
 impl fmt::Debug for Registry {
@@ -277,6 +281,10 @@ impl Registry {
 
     pub(crate) fn blocks(&self) -> &[Arc<Block>] {
         &self.blocks
+    }
+
+    pub(crate) fn baseline(&self) -> &[AtomicU64] {
+        &self.baseline
     }
 
     /// Milliseconds on the registry's monotonic clock. Pass this as `now_ms` to the

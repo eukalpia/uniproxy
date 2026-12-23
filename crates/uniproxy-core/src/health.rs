@@ -1,6 +1,6 @@
 //! Active health checks (HAProxy `check.c`, `tcpcheck.c`; subset, see docs/parity-status.yaml).
 //!
-//! One task per server, all on the thread that calls [`run_tcp_checks`]. A check is a TCP
+//! One task per server, all on the thread that calls [`run_checks`]. A check is a TCP
 //! connect (optionally over TLS), then one probe:
 //! - [`Probe::Connect`]: the connect is the whole check;
 //! - [`Probe::Http`]: `GET path`, then the `expect` rules (default: status 2xx/3xx);
@@ -25,14 +25,16 @@ use uniproxy_config::model::{
 use uniproxy_rt::{self as rt};
 
 use crate::lb::{AdminState, Pool, Server};
+use crate::upstream::ServerTls;
 
 pub mod protocols;
 mod agent_check;
 mod compile;
 use compile::compile_rule;
 mod http_probe;
-pub mod target;
-pub use target::CheckTarget;
+mod per_server;
+mod target;
+pub use per_server::{Checks, ChecksBuilder};
 pub use http_probe::http_expect_ok;
 use agent_check::agent_loop;
 use http_probe::{contains, http_exchange, run_steps};
@@ -66,16 +68,24 @@ pub struct CheckParams {
     /// `health.port` / `health.addr`: where checks connect instead of the server (HAProxy `port`, `addr`).
     pub port: Option<u16>,
     pub addr: Option<std::net::IpAddr>,
-    /// `health.tls` (HAProxy `check-ssl`, `no-check-ssl`); `None`: as the traffic, see [`target::wants_tls`].
+    /// `health.tls` (HAProxy `check-ssl`, `no-check-ssl`); `None`: as the traffic, see `target.rs`.
     pub tls: Option<bool>,
-    /// `health.send_proxy` (HAProxy `check-send-proxy`); `None`: as the traffic, see [`target::header_for`].
+    /// `health.send_proxy` (HAProxy `check-send-proxy`); `None`: as the traffic, see `target.rs`.
     pub send_proxy: Option<bool>,
-    /// Per server, by index in the pool: its own `check` settings and TLS. Empty: none.
-    pub targets: Arc<[CheckTarget]>,
+    /// TLS for the checks of a server that has none itself: the route's `backend_tls` with the
+    /// server's name.
+    pub own_tls: Option<ServerTls>,
     /// Passive observation (HAProxy `observe`), error threshold and action.
     pub observe: Option<ObserveMode>,
     pub error_limit: u32,
     pub on_error: OnError,
+}
+
+impl CheckParams {
+    /// Whether the checks go to another address or port than the traffic.
+    pub fn is_moved(&self) -> bool {
+        self.port.is_some() || self.addr.is_some()
+    }
 }
 
 /// What a check does after the connect.
@@ -221,17 +231,15 @@ pub fn success_line(addr: &str, took: Duration, health: u32, rise: u32, fall: u3
     )
 }
 
-/// Runs checks for every server of `pool` forever. Spawn it with `rt::spawn`.
-pub async fn run_tcp_checks(pool: Arc<Pool>, params: CheckParams) {
+/// Runs the checks of the servers of `pool` forever. Spawn it with `rt::spawn`.
+pub async fn run_checks(pool: Arc<Pool>, checks: Checks) {
     let n = pool.servers().len().max(1) as u32;
-    let (init_up, _) = initial_state(params.init_state, params.rise, params.fall);
     for (i, server) in pool.servers().iter().enumerate() {
-        if server.is_tracking() {
-            continue; // its state comes from the tracked server; no check, no agent
-        }
+        // The state of a server that tracks another one comes from there: no check, no agent.
+        let Some(params) = checks.of(i).filter(|_| !server.is_tracking()) else { continue };
+        let (init_up, _) = initial_state(params.init_state, params.rise, params.fall);
         server.begin(init_up);
         server.passive().configure(params.observe, params.error_limit, params.on_error);
-        let target = params.targets.get(i).cloned().unwrap_or_default();
         let (server, params) = (server.clone(), params.clone());
         let delay = params.every * i as u32 / n;
         if let Some(agent) = params.agent.clone() {
@@ -244,12 +252,12 @@ pub async fn run_tcp_checks(pool: Arc<Pool>, params: CheckParams) {
         }
         rt::spawn(async move {
             rt::sleep(delay).await;
-            check_loop(server, params, target).await;
+            check_loop(server, params).await;
         });
     }
 }
 
-async fn check_loop(server: Arc<Server>, p: CheckParams, target: CheckTarget) {
+async fn check_loop(server: Arc<Server>, p: CheckParams) {
     let (mut up, mut health) = initial_state(p.init_state, p.rise, p.fall);
     let mut last_failure: Option<String> = None;
     // Set when a 404 drained the server, so only that drain is undone (not an operator's).
@@ -291,7 +299,7 @@ async fn check_loop(server: Arc<Server>, p: CheckParams, target: CheckTarget) {
         }
         // Boxed: the connect/TLS state is large (about 5 KiB) and lives only during a check;
         // inline it would stay in every sleeping task (one per server, 500 sites = 2.5 MB).
-        let result = Box::pin(check_once(&server, &p, &target)).await;
+        let result = Box::pin(check_once(&server, &p)).await;
         let took = rt::now().saturating_duration_since(started);
         match &result {
             Ok(Outcome::Drain) if server.admin_state() == AdminState::Ready => {
@@ -374,9 +382,9 @@ enum Outcome {
 }
 
 /// Connect, then the probe. The `Err` text is the reason (HAProxy's `Layer4`/`Layer7` wording).
-async fn check_once(server: &Server, p: &CheckParams, target: &CheckTarget) -> Result<Outcome, String> {
+async fn check_once(server: &Server, p: &CheckParams) -> Result<Outcome, String> {
     let timeout = p.timeout;
-    let plan = target::plan(server, p, target)?;
+    let plan = target::plan(server, p)?;
     let conn = match crate::upstream::connect_first(&plan.addrs, plan.tls.as_ref(), plan.announced, timeout, &Default::default())
         .await
     {

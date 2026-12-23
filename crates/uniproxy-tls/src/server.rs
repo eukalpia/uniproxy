@@ -13,6 +13,7 @@ use crate::cert::CertStore;
 use crate::engine::{Engine, with_handshake_timeout};
 use crate::error::Error;
 use crate::params::TlsParams;
+use crate::presented::Presented;
 
 /// Builds the server configuration: TLS 1.2 and 1.3 only (rustls has no older versions and no
 /// renegotiation), the `ring` provider, session tickets on, and the given ALPN protocols in
@@ -198,7 +199,8 @@ impl TlsStream {
                 }
             };
             let cfg = choose(accepted.client_hello().server_name());
-            let conn = match accepted.into_connection(cfg) {
+            let (conn, cert) = Presented::by(|| accepted.into_connection(cfg));
+            let conn = match conn {
                 Ok(c) => c,
                 Err((e, mut alert)) => {
                     let mut out = Vec::new();
@@ -207,7 +209,7 @@ impl TlsStream {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, e));
                 }
             };
-            let eng = Engine::new(tcp, rustls::Connection::from(conn));
+            let eng = Engine::new(tcp, rustls::Connection::from(conn)).presenting(cert);
             eng.handshake().await?;
             Ok(eng)
         };
@@ -218,6 +220,11 @@ impl TlsStream {
     /// The client's certificate (leaf, DER), when it sent one and it was verified.
     pub fn peer_cert_der(&self) -> Option<&rustls::pki_types::CertificateDer<'static>> {
         self.eng.info().peer_cert.as_ref()
+    }
+
+    /// The certificate that the client was shown.
+    pub fn presented(&self) -> Option<&Presented> {
+        self.eng.info().presented.as_ref()
     }
 
     /// The protocol, cipher suite and resumption of the handshake that just completed.

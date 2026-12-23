@@ -42,7 +42,15 @@ impl fmt::Debug for Expr {
     }
 }
 
+/// The numbers of `jwt_verify*` for a token that could not be checked are not 0.
+pub(super) const NOT_A_BOOL: &str = "a token that cannot be checked gives a negative number, which reads as true: compare with 1";
+
 impl Expr {
+    /// Whether it ends in the verdict on a token, where only 1 is good.
+    pub(super) fn of_token(&self) -> bool {
+        self.steps.last().is_some_and(|s| s.def.of_token())
+    }
+
     /// The type of the sample this expression produces.
     pub fn out(&self) -> Kind {
         self.out
@@ -51,6 +59,11 @@ impl Expr {
     /// The name of the fetch, if it reads the response.
     pub fn response_fetch(&self) -> Option<&'static str> {
         self.fetch.of_response().then_some(self.fetch.name)
+    }
+
+    /// The name of the fetch, if it reads a message that is gone once the answer is sent.
+    pub fn message_fetch(&self) -> Option<&'static str> {
+        self.fetch.of_message().then_some(self.fetch.name)
     }
 
     /// ACL matching: true when some value of the fetch, after the converters, satisfies
@@ -186,6 +199,9 @@ pub(super) fn compile_expr(
             message: format!("unknown converter '{}'", call.name),
         })?;
         let prep = conv::prepare(def, &call.args, env).map_err(|m| ParseError { pos, message: m })?;
+        if def.name == "bool" && steps.last().is_some_and(|s: &Step| s.def.of_token()) {
+            return err(pos, NOT_A_BOOL);
+        }
         if !def.input.iter().any(|&k| castable(out, k)) {
             return err(
                 pos,

@@ -9,6 +9,7 @@ use uniproxy_rt as rt;
 use uniproxy_rules::LogLevel;
 
 use crate::client_conn::ClientConn;
+use crate::ctx::ConnInfo;
 use crate::exchange::Exchange;
 use crate::serve::live_connections;
 use crate::service::Worker;
@@ -131,16 +132,13 @@ fn write_log(
     txn: Option<&Txn>,
     started: Instant,
 ) {
-    let (peer, local, tls) = (conn.peer, conn.local, conn.tls.is_some());
+    let (peer, tls) = (conn.peer, conn.tls.is_some());
     let backend = route.map_or("-", |r| w.svc.route_names[r].as_str());
     let (method, target, version) = (line.method.as_str(), line.target.as_str(), line.version.as_str());
     if let Some(fmt) = &w.svc.log_fmt {
         let total = rt::now().saturating_duration_since(started);
         let info = AccessInfo {
             w,
-            peer,
-            local,
-            tls,
             backend,
             server: ex.server.map(|s| s.to_string()),
             method,
@@ -148,6 +146,7 @@ fn write_log(
             version,
             ex,
             txn,
+            conn: conn.info(),
             accept: std::time::SystemTime::now() - total,
             total_ms: total.as_millis() as i64,
         };
@@ -188,9 +187,6 @@ thread_local! {
 /// What the HAProxy log-format aliases see of one exchange.
 struct AccessInfo<'a> {
     w: &'a Worker,
-    peer: SocketAddr,
-    local: Option<SocketAddr>,
-    tls: bool,
     backend: &'a str,
     server: Option<String>,
     method: &'a str,
@@ -198,8 +194,15 @@ struct AccessInfo<'a> {
     version: &'a str,
     ex: &'a Exchange,
     txn: Option<&'a Txn>,
+    conn: ConnInfo<'a>,
     accept: std::time::SystemTime,
     total_ms: i64,
+}
+
+/// `%Td`: the total time less the parts before the data (Tq, Tw, Tc and Tr), `None` when one
+/// of them is unknown.
+fn data_time(total: i64, tq: Option<i64>, queue: Option<i64>, connect: Option<i64>, response: Option<i64>) -> Option<i64> {
+    Some(total - (tq? + queue? + connect? + response?))
 }
 
 impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
@@ -244,6 +247,25 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
     fn t_user(&self) -> Option<i64> {
         Some(self.total_ms)
     }
+    // Th, Ti and TR are not measured: they are all zero, so Tq is zero too.
+    fn t_tq(&self) -> Option<i64> {
+        Some(0)
+    }
+    fn t_data(&self) -> Option<i64> {
+        data_time(self.total_ms, self.t_tq(), self.t_queue(), self.t_connect(), self.t_response())
+    }
+    fn log_origin(&self) -> Option<&str> {
+        Some("txn_close")
+    }
+    fn ssl_cipher(&self) -> Option<&[u8]> {
+        self.conn.session?.cipher.map(str::as_bytes)
+    }
+    fn ssl_version(&self) -> Option<&[u8]> {
+        self.conn.session.map(|s| s.protocol.as_bytes())
+    }
+    fn hostname(&self) -> Option<&[u8]> {
+        uniproxy_io::hostname().map(str::as_bytes)
+    }
     fn status(&self) -> Option<u32> {
         (self.ex.status != 0).then_some(u32::from(self.ex.status))
     }
@@ -254,10 +276,10 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
         Some(self.ex.bytes_in)
     }
     fn frontend_name(&self) -> Option<&[u8]> {
-        Some(if self.tls { b"https" } else { b"http" })
+        Some(if self.conn.tls.is_some() { b"https" } else { b"http" })
     }
     fn frontend_ssl(&self) -> bool {
-        self.tls
+        self.conn.tls.is_some()
     }
     fn backend_name(&self) -> Option<&[u8]> {
         Some(self.backend.as_bytes())
@@ -285,10 +307,10 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
         Some(self.w.thread_index as u32)
     }
     fn client_addr(&self) -> Option<SocketAddr> {
-        Some(self.peer)
+        Some(self.conn.peer)
     }
     fn frontend_addr(&self) -> Option<SocketAddr> {
-        self.local
+        self.conn.local
     }
     fn server_addr(&self) -> Option<SocketAddr> {
         self.ex.server
@@ -321,19 +343,52 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
     }
 }
 
-/// The little `%[...]` sees in an access-log line: the connection, the request line, the
-/// stick tables and the variables.
+/// What `%[...]` sees in an access-log line: the connection, the request line, the captures, the
+/// stick tables and the variables. The headers are gone by then: a capture or a variable keeps them.
 struct LogCtx<'a>(&'a AccessInfo<'a>);
 
 impl uniproxy_acl::ctx::Ctx for LogCtx<'_> {
     fn src(&self) -> Option<SocketAddr> {
-        Some(self.0.peer)
+        Some(self.0.conn.peer)
     }
     fn dst(&self) -> Option<SocketAddr> {
-        self.0.local
+        self.0.conn.local
     }
     fn ssl_fc(&self) -> bool {
-        self.0.tls
+        self.0.conn.tls.is_some()
+    }
+    fn ssl_sni(&self) -> Option<&[u8]> {
+        self.0.conn.sni()
+    }
+    fn alpn(&self) -> Option<&[u8]> {
+        self.0.conn.alpn
+    }
+    fn ssl_client_cert(&self) -> Option<&[u8]> {
+        self.0.conn.client_cert
+    }
+    fn ssl_front_cert(&self) -> Option<&[u8]> {
+        self.0.conn.own_cert
+    }
+    fn tls_session(&self) -> Option<uniproxy_acl::ctx::TlsSession> {
+        self.0.conn.session
+    }
+    fn front_addrs(&self) -> Option<(SocketAddr, SocketAddr)> {
+        Some((self.0.conn.peer, self.0.conn.local?))
+    }
+    fn front_conn(&self) -> Option<uniproxy_acl::ctx::FrontConn> {
+        Some(self.0.conn.front(self.0.version.starts_with("HTTP/2")))
+    }
+    fn unique_id(&self) -> Option<&[u8]> {
+        self.0.ex.unique_id.as_deref()
+    }
+    fn capture_req(&self, i: usize) -> Option<&[u8]> {
+        self.0.ex.req_captures.get(i)?.as_deref()
+    }
+    fn capture_res(&self, i: usize) -> Option<&[u8]> {
+        self.0.ex.resp_captures.get(i)?.as_deref()
+    }
+    fn http_version(&self) -> Option<&[u8]> {
+        uniproxy_rules::logfmt::LogInfo::http_version(self.0)
     }
     fn method(&self) -> Option<&[u8]> {
         Some(self.0.method.as_bytes())
@@ -352,3 +407,16 @@ impl uniproxy_acl::ctx::Ctx for LogCtx<'_> {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::data_time;
+
+    #[test]
+    fn data_time_is_total_less_the_parts_before_it() {
+        // Tt 100, Tq 0, Tw 0, Tc 10, Tr 30: Td = 60.
+        assert_eq!(data_time(100, Some(0), Some(0), Some(10), Some(30)), Some(60));
+        // Without a response there is no data time (the line prints -1).
+        assert_eq!(data_time(100, Some(0), Some(0), Some(10), None), None);
+        assert_eq!(data_time(100, Some(0), Some(0), None, Some(30)), None);
+    }
+}

@@ -434,15 +434,6 @@ fn tcp_rejects_redirect_key() {
 }
 
 #[test]
-fn tcp_health_has_no_path() {
-    let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    health: {path: /x}\n";
-    one(
-        src,
-        "config.yaml:4:14: неизвестный ключ \"path\" — допустимые ключи: every, timeout, rise, fall, fastinter, downinter, init_state, log_checks, type, tcp, agent, sni, observe, error_limit, on_error, user, mysql, port, addr, send_proxy",
-    );
-}
-
-#[test]
 fn block_expected_for_sites() {
     let src = "sites: abc\n";
     one(src, "config.yaml:1:8: ожидался блок вида ключ: значение");
@@ -528,7 +519,7 @@ fn tcp_proxy_and_limit_defaults_are_visible_in_the_model() {
     let cfg = from_yaml(src, "config.yaml").expect("valid config");
     let t = &cfg.tcp[0];
     assert!(!t.accept_proxy);
-    assert_eq!(t.send_proxy, ProxyProtocol::Off);
+    assert_eq!(t.backends[0].send_proxy, ProxyProtocol::Off);
     assert_eq!(t.max_connections, 100_000);
     assert_eq!(t.retries, 3);
 }
@@ -540,7 +531,7 @@ fn tcp_proxy_and_limit_values_are_decoded() {
     let cfg = from_yaml(src, "config.yaml").expect("valid config");
     let t = &cfg.tcp[0];
     assert!(t.accept_proxy);
-    assert_eq!(t.send_proxy, ProxyProtocol::V2);
+    assert_eq!(t.backends[0].send_proxy, ProxyProtocol::V2);
     assert_eq!(t.max_connections, 50_000);
     assert_eq!(t.retries, 2);
 }

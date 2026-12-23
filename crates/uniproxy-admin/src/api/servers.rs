@@ -1,5 +1,6 @@
 //! Servers: `show servers state`, and the controls of one.
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use uniproxy_api::{AdminState as ApiAdmin, HealthState, ServerControl, ServerState, Weight};
@@ -22,7 +23,7 @@ const CHK_ENABLED: u32 = 4;
 /// record of the last probe's result, so this reports the state the probes maintain, not one
 /// probe's outcome. Down servers and proxies without checks report no status.
 pub(super) fn check_of(layer: Option<CheckLayer>, srv: &Server) -> Option<(&'static str, u32)> {
-    let layer = layer.filter(|_| srv.checks_enabled() && srv.is_up())?;
+    let layer = layer.filter(|_| srv.is_checked() && srv.checks_enabled() && srv.is_up())?;
     Some(match layer {
         CheckLayer::Four => ("L4OK", HCHK_L4OK),
         CheckLayer::Seven => ("L7OK", HCHK_L7OKD),
@@ -62,10 +63,10 @@ fn state(b: &Backend, id: usize, k: usize, srv: &Server) -> ServerState {
         srv_last_change_secs: srv.past().unchanged_for.as_secs(),
         srv_check_status: check.map_or(0, |(_, code)| code),
         srv_check_result: check.map_or(0, |_| CHK_RES_PASSED),
-        srv_check_state: match b.check {
-            Some(_) if srv.checks_enabled() => CHK_CONFIGURED | CHK_ENABLED,
-            Some(_) => CHK_CONFIGURED,
-            None => 0,
+        srv_check_state: match srv.is_checked() {
+            true if srv.checks_enabled() => CHK_CONFIGURED | CHK_ENABLED,
+            true => CHK_CONFIGURED,
+            false => 0,
         },
         srv_port: srv.addr().port(),
         srv_use_ssl: u32::from(srv.tls.is_some()),
@@ -100,12 +101,43 @@ impl ServerControl for ServerCtl {
     fn weights(&self) -> (u32, u32) {
         (u32::from(self.0.weight()), u32::from(self.0.initial_weight))
     }
-    fn set_addr(&mut self, _addr: &str, _port: Option<u16>) -> Result<(), String> {
-        // `uniproxy_core::lb::Server::addr` is a plain field read on the hot path and keys the
-        // idle connections, so it cannot change at runtime without a core change.
-        Err("Changing a server address at runtime is not supported yet.\n".into())
+    fn set_addr(&mut self, addr: &str, port: Option<u16>) -> Result<String, String> {
+        let ip: IpAddr = addr.parse().map_err(|_| format!("Invalid addr '{addr}'"))?;
+        let (placed, now) = (self.0.is_placed(), self.0.addr());
+        // A server whose name has no address yet keeps no port of its own: the port must be given.
+        let port = match (port, placed) {
+            (Some(p), _) => p,
+            (None, true) => now.port(),
+            (None, false) => return Err("This server has no address yet: give its port with 'port <port>'.".into()),
+        };
+        let new = SocketAddr::new(ip, port);
+        if placed && new == now {
+            return Ok("nothing changed".into());
+        }
+        // The report of `server_set_inetaddr` in HAProxy: what changed, and by whom.
+        let mut report = String::new();
+        if !placed || now.ip() != new.ip() {
+            let from = if placed { now.ip().to_string() } else { "(none)".into() };
+            report.push_str(&format!("IP changed from '{from}' to '{ip}'"));
+        }
+        if placed && now.port() != port {
+            if !report.is_empty() {
+                report.push_str(", ");
+            }
+            report.push_str(&format!("port changed from '{}' to '{port}'", now.port()));
+        }
+        report.push_str(" by 'stats socket command'");
+        if self.0.is_name_resolved() {
+            // A resolver answers for this name and puts the old address back at its next answer.
+            uniproxy_rt::note!("server {} is resolved by name: the address set by the runtime API is replaced by the next answer", self.0.name());
+        }
+        self.0.move_to(vec![new]);
+        Ok(report)
     }
     fn set_health(&mut self, st: HealthState) -> Result<(), String> {
+        if self.0.is_tracking() {
+            return Err("cannot change health on a tracking server.".into());
+        }
         self.0.set_up(matches!(st, HealthState::Up));
         Ok(())
     }

@@ -104,6 +104,50 @@ pub(super) fn ssl_fc_has_early<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sa
     ctx.ssl_fc().then_some(Sample::Bool(false))
 }
 
+/// The group name OpenSSL 3.2 gives (`SSL_get0_group_name`), for the groups the TLS layer uses.
+fn group_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "X25519" => "x25519",
+        "P-256" => "secp256r1",
+        "P-384" => "secp384r1",
+        _ => return None,
+    })
+}
+
+/// `ssl_fc_curve`: the key-exchange group of the front session.
+pub(super) fn ssl_fc_curve<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    let name = group_name(ctx.tls_session()?.curve?)?;
+    Some(Sample::Str(std::borrow::Cow::Borrowed(name.as_bytes())))
+}
+
+/// `ssl_bc_curve`: the key-exchange group of the backend session.
+pub(super) fn ssl_bc_curve<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    let name = group_name(back_tls(ctx)?.curve?)?;
+    Some(Sample::Str(std::borrow::Cow::Borrowed(name.as_bytes())))
+}
+
+/// `ssl_fc_early_rcvd`: early data are never accepted here (rustls refuses 0-RTT unless the
+/// configuration sets `max_early_data_size`, and this proxy does not), so always false.
+pub(super) fn ssl_fc_early_rcvd<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.ssl_fc().then_some(Sample::Bool(false))
+}
+
+/// `ssl_fc_err` and `ssl_bc_err`: 0. A handshake that failed ends the connection before any
+/// rule runs, so a connection that reaches a rule has no error.
+pub(super) fn ssl_fc_err<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.ssl_fc().then_some(Sample::Int(0))
+}
+
+pub(super) fn ssl_bc_err<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back_tls(ctx).map(|_| Sample::Int(0))
+}
+
+/// `ssl_fc_err_str` and `ssl_bc_err_str`: HAProxy gives a string only for a non-zero error
+/// code, so there is never one here (see [`ssl_fc_err`]).
+pub(super) fn ssl_err_str<'c>(_ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    None
+}
+
 /// The backend connection of the response (`bc_*`, `srv_*`, `ssl_bc_*`).
 fn back(ctx: &dyn Ctx) -> Option<crate::ctx::BackConn> {
     ctx.backend_conn()

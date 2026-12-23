@@ -47,7 +47,7 @@ fn pki() -> Pki {
 
 fn mtls_proxy(pki: &Pki, backend: SocketAddr) -> SocketAddr {
     let yaml = format!(
-        "sites:\n  m.test:\n    to: [\"{backend}\"]\n    client_auth: {{ ca: /unused.pem }}\n    http_request:\n      - \"set-header X-Client-Cert %[ssl_c_used]\"\n  a.test:\n    to: [\"{backend}\"]\n"
+        "sites:\n  m.test:\n    to: [\"{backend}\"]\n    client_auth: {{ ca: /unused.pem }}\n    http_request:\n      - \"set-header X-Client-Cert %[ssl_c_used]\"\n  a.test:\n    to: [\"{backend}\"]\n    http_request:\n      - \"set-header X-Shown %[ssl_f_der,hex]\"\n      - \"set-header X-Curve %[ssl_fc_curve]\"\n    http_response:\n      - \"set-header X-Names %[ssl_f_s_dn(CN)],%[ssl_fc_curve],%[ssl_bc_curve]\"\n"
     );
     let cfg = uniproxy_config::from_yaml(&yaml, "t.yaml").unwrap();
     let svc = HttpService::build(&cfg, HttpOptions::default(), |a| match a {
@@ -121,5 +121,20 @@ fn client_certificates_are_required_only_for_the_site_that_asks() {
             Ok(r) => assert!(r.starts_with(b"HTTP/1.1 421"), "{}", String::from_utf8_lossy(&r)),
         }
         assert_eq!(b.seen.borrow().len(), 2, "only the two allowed requests reached the backend");
+    });
+}
+
+/// Also after a rule has changed the request, and in the rules for the response.
+#[test]
+fn the_rules_see_the_session_and_the_certificate_that_the_client_is_shown() {
+    rt::block_on(async {
+        let pki = pki();
+        let b = backend(|s| ok(&format!("{} {}", s.header("x-shown").unwrap_or_default(), s.header("x-curve").unwrap_or_default())));
+        let p = mtls_proxy(&pki, b.addr);
+        let said = request(&pki, p, Some("a.test"), "a.test", false).await.expect("an answer");
+        let said = String::from_utf8_lossy(&said).to_lowercase();
+        let shown: String = pki.server_cert_der.iter().map(|b| format!("{b:02x}")).collect();
+        assert!(said.ends_with(&format!("{shown} x25519")), "{said}");
+        assert!(said.contains("\r\nx-names: rcgen self signed cert,x25519,\r\n"), "{said}");
     });
 }

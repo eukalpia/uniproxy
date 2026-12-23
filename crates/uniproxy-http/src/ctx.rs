@@ -21,11 +21,30 @@ pub(crate) struct ConnInfo<'a> {
     pub client_cert: Option<&'a [u8]>,
     /// The negotiated TLS session (`ssl_fc_protocol`, ...); `None` on plain connections.
     pub session: Option<TlsSession>,
+    /// The certificate that the client was shown (DER).
+    pub own_cert: Option<&'a [u8]>,
+    /// A PROXY header came first.
+    pub announced: bool,
+}
+
+impl<'a> ConnInfo<'a> {
+    pub fn sni(&self) -> Option<&'a [u8]> {
+        self.tls?.as_deref().map(str::as_bytes)
+    }
+
+    pub fn front(&self, h2: bool) -> FrontConn {
+        FrontConn {
+            http_major: if h2 { 2 } else { 1 },
+            received_proxy: self.announced,
+            // HTTP/2 negotiates its limit with the client, which is not kept.
+            streams_limit: (!h2).then_some(1),
+        }
+    }
 }
 
 /// The TLS session of a completed handshake, as the rules see it.
 pub(crate) fn session_of(n: uniproxy_tls::Negotiated) -> TlsSession {
-    TlsSession { protocol: n.protocol, cipher: n.cipher, key_bits: n.key_bits, resumed: n.resumed }
+    TlsSession { protocol: n.protocol, cipher: n.cipher, key_bits: n.key_bits, resumed: n.resumed, curve: n.curve }
 }
 
 /// The backend connection that answered a response, for `http-response` rules.
@@ -162,7 +181,7 @@ impl Ctx for ReqCtx<'_> {
         self.conn.tls.is_some()
     }
     fn ssl_sni(&self) -> Option<&[u8]> {
-        self.conn.tls.and_then(|s| s.as_deref()).map(str::as_bytes)
+        self.conn.sni()
     }
     fn alpn(&self) -> Option<&[u8]> {
         self.conn.alpn
@@ -170,16 +189,14 @@ impl Ctx for ReqCtx<'_> {
     fn ssl_client_cert(&self) -> Option<&[u8]> {
         self.conn.client_cert
     }
+    fn ssl_front_cert(&self) -> Option<&[u8]> {
+        self.conn.own_cert
+    }
     fn front_addrs(&self) -> Option<(SocketAddr, SocketAddr)> {
         Some((self.conn.peer, self.conn.local?))
     }
     fn front_conn(&self) -> Option<FrontConn> {
-        // HTTP/2 negotiates its stream limit with the client, which the rules do not keep.
-        Some(FrontConn {
-            http_major: if self.h2 { 2 } else { 1 },
-            received_proxy: false,
-            streams_limit: (!self.h2).then_some(1),
-        })
+        Some(self.conn.front(self.h2))
     }
     fn tls_session(&self) -> Option<TlsSession> {
         self.conn.session
@@ -292,6 +309,9 @@ impl Ctx for ResCtx<'_> {
     fn ssl_client_cert(&self) -> Option<&[u8]> {
         self.req.ssl_client_cert()
     }
+    fn ssl_front_cert(&self) -> Option<&[u8]> {
+        self.req.ssl_front_cert()
+    }
     fn method(&self) -> Option<&[u8]> {
         self.req.method()
     }
@@ -337,6 +357,8 @@ mod tests {
                 alpn: None,
                 client_cert: None,
                 session: None,
+                own_cert: None,
+                announced: false,
             },
             req: &req,
             auth: None,

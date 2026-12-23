@@ -9,14 +9,13 @@ use std::time::{Duration, Instant};
 use uniproxy_acl::cond::AclSet;
 use uniproxy_admin::Admin;
 use uniproxy_config::Config;
-use uniproxy_config::model::{AccessLog, Address, ListenOptions, ProxyProtocol, TcpListener, TcpLogging};
-use uniproxy_core::health::{CheckParams, run_tcp_checks};
+use uniproxy_config::model::{AccessLog, Address, ListenOptions, TcpListener, TcpLogging};
+use uniproxy_core::health::{Checks, ChecksBuilder, run_checks};
 use uniproxy_core::lb::{Algo, Pool, ServerSpec};
 use uniproxy_core::meter::{Listener, Meters};
 use uniproxy_core::names::Names;
-use uniproxy_core::overview::CheckLayer;
 use uniproxy_core::tcp_rules::TcpRules;
-use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
+use uniproxy_core::tcp::{TcpProxyConfig, serve};
 use uniproxy_http::{HttpOptions, HttpService, Worker, serve_http_with, serve_https_with};
 use uniproxy_log::{LogHandle, LogOptions, Logger, Sink};
 use uniproxy_rt::{self as rt, Runtime, SharedListener, ThreadCtx};
@@ -120,8 +119,8 @@ impl Services {
         if let Some(h) = &self.http {
             let log = self.logs[ctx.index].lock().unwrap().take();
             if first {
-                for (pool, check) in h.svc.health_tasks() {
-                    rt::spawn(run_tcp_checks(pool, check));
+                for (pool, checks) in h.svc.health_tasks() {
+                    rt::spawn(run_checks(pool, checks));
                 }
                 if let Some(a) = h.acme.lock().unwrap().take() {
                     rt::spawn(a.run());
@@ -148,8 +147,8 @@ impl Services {
         }
         let tcp_log = self.tcp_logs.handles[ctx.index].lock().unwrap().take().map(Rc::new);
         for (l, meter) in self.tcp.iter().zip(self.meters.of_thread(ctx.index)) {
-            if first && let Some(check) = &l.health {
-                rt::spawn(run_tcp_checks(l.pool.clone(), check.clone()));
+            if first {
+                rt::spawn(run_checks(l.pool.clone(), l.checks.clone()));
             }
             let journal = tcp_log.as_ref().filter(|_| l.logging.on).map(|log| {
                 let told = tcp_log::Listener {
@@ -288,7 +287,7 @@ fn listen(runtime: &Runtime, address: &Address, opts: &ListenOptions) -> Result<
 pub(crate) struct Tcp {
     shared: SharedListener,
     pool: Arc<Pool>,
-    health: Option<CheckParams>,
+    checks: Checks,
     cfg: TcpProxyConfig,
     /// For all threads together.
     max_connections: u32,
@@ -306,7 +305,7 @@ impl Tcp {
             name: self.name(),
             pool: self.pool.clone(),
             max_connections: self.max_connections,
-            check: self.health.as_ref().map(|h| CheckLayer::of(&h.probe)),
+            check: self.checks.layer(),
         }
     }
 }
@@ -323,31 +322,18 @@ fn tcp(
     let algo = Algo::try_from(&t.balance)
         .map_err(|e| format!("balance {} is not available for tcp", e.0))?;
     let mut specs = Vec::new();
+    let mut checks = ChecksBuilder::new(&t.health, &t.backend_tls);
     for b in &t.backends {
         let tls = tls_builder.server(b, &t.backend_tls)?;
-        specs.extend(servers::of_backend(names, b)?.into_iter().map(|addrs| ServerSpec {
-            weight: b.weight,
-            backup: b.backup,
-            max_connections: b.max_connections,
-            tls: tls.clone(),
-            http2: b.http2,
-            slowstart: b.slowstart,
-            disabled: b.disabled,
-            cut_when_down: b.shutdown_when_down,
-            cut_backups_when_back: b.shutdown_backups_when_up,
-            ..ServerSpec::new(addrs)
-        }));
+        let addrs = servers::of_backend(names, b)?;
+        checks.add(b, addrs.len(), &mut tls_builder)?;
+        specs.extend(addrs.into_iter().map(|a| ServerSpec::of(b, a, tls.clone())));
     }
     let shared = listen(rt, &t.listen, &t.listen_opts)?;
-    let send_proxy = match t.send_proxy {
-        ProxyProtocol::Off => SendProxy::Off,
-        ProxyProtocol::V1 => SendProxy::V1,
-        ProxyProtocol::V2 => SendProxy::V2,
-    };
     Ok(Tcp {
         shared,
         pool: Pool::with_limits(specs, algo),
-        health: t.health.enabled.then(|| CheckParams::from(&t.health)),
+        checks: checks.done(),
         max_connections: t.max_connections,
         logging: t.logging,
         cfg: TcpProxyConfig {
@@ -356,7 +342,6 @@ fn tcp(
             idle_timeout: t.timeouts.idle,
             retries: t.retries,
             accept_proxy: t.accept_proxy,
-            send_proxy,
             max_connections: t.max_connections.div_ceil(threads as u32),
             proxy_header_timeout: Duration::from_secs(5),
             rules: TcpRules::compile(&t.acls, &t.tcp_request, acls.clone())?

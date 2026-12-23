@@ -130,8 +130,59 @@ pub(super) fn req_ssl_ver<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<
 
 /// `req.ssl_hello_type`: the handshake message type (1 for a ClientHello).
 pub(super) fn req_ssl_hello_type<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    match tls::handshake_type(ctx.req_payload()?) {
+    hello_type(ctx.req_payload()?)
+}
+
+/// `res.ssl_hello_type` and `rep_ssl_hello_type`: the same reading of the response buffer.
+pub(super) fn res_ssl_hello_type<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    hello_type(ctx.res_payload()?)
+}
+
+fn hello_type(buf: &[u8]) -> Option<Sample<'_>> {
+    match tls::handshake_type(buf) {
         Parse::Complete(t) => Some(Sample::Int(i64::from(t))),
+        _ => None,
+    }
+}
+
+/// The first ClientHello's ALPN extension, read from the request buffer.
+fn hello_alpn(ctx: &dyn Ctx) -> Option<&[u8]> {
+    match tls::client_hello(ctx.req_payload()?) {
+        Parse::Complete(ch) => ch.alpn,
+        _ => None,
+    }
+}
+
+/// `req.ssl_alpn`: the first ALPN protocol name the client sent.
+pub(super) fn req_ssl_alpn<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    let name = tls::alpn_names(hello_alpn(ctx)?).next()?;
+    Some(Sample::Str(Cow::Borrowed(name)))
+}
+
+/// `req.ssl_alpn` in an ACL: every protocol name, in order.
+pub(super) fn req_ssl_alpn_each<'c>(ctx: &'c dyn Ctx, _args: &[Arg], f: &mut dyn FnMut(Sample<'c>) -> bool) -> bool {
+    let Some(data) = hello_alpn(ctx) else {
+        return false;
+    };
+    tls::alpn_names(data).any(|name| f(Sample::Str(Cow::Borrowed(name))))
+}
+
+/// `req.ssl_ec_ext`: the client sent the elliptic curves extension.
+pub(super) fn req_ssl_ec_ext<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    match tls::client_hello(ctx.req_payload()?) {
+        Parse::Complete(ch) => Some(Sample::Bool(ch.ec_ext)),
+        _ => None,
+    }
+}
+
+/// `req.ssl_st_ext`: 0 without the SessionTicket extension, 1 with an empty one, 2 with a ticket.
+pub(super) fn req_ssl_st_ext<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    match tls::client_hello(ctx.req_payload()?) {
+        Parse::Complete(ch) => Some(Sample::Int(match ch.ticket_len {
+            None => 0,
+            Some(0) => 1,
+            Some(_) => 2,
+        })),
         _ => None,
     }
 }

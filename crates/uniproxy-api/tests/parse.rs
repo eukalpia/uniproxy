@@ -506,14 +506,20 @@ fn ssl_cert_commands_and_payload() {
     );
 }
 
+#[test]
+fn show_env_takes_at_most_one_name() {
+    assert_eq!(one("show env"), Command::ShowEnv { name: None });
+    assert_eq!(one("show env HOME"), Command::ShowEnv { name: Some("HOME".into()) });
+}
+
 // --- documented-but-unimplemented and unknown ------------------------------------------------
 
 #[test]
 fn other_documented_commands_parse_to_unsupported() {
     assert_eq!(
-        one("show env"),
+        one("show errors"),
         Command::Unsupported {
-            name: "show env".into()
+            name: "show errors".into()
         }
     );
     assert_eq!(

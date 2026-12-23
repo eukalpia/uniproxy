@@ -116,8 +116,20 @@ impl LogFmt {
     /// Compiles a `log-format` line of the access log. Its spaces are delimiters: runs of them
     /// become one space, and none is written at the start or after another space (8.2, "spaces
     /// are considered as delimiters and are merged"). The built-in formats are of this kind.
+    /// A line is written when the headers are gone: to ask for one is an error, as in HAProxy.
     pub fn compile_log(text: &str, acls: &AclSet) -> Result<LogFmt, LogFmtError> {
-        compile_impl(text, acls, false, true)
+        let fmt = compile_impl(text, acls, false, true)?;
+        let gone = fmt.nodes.iter().find_map(|n| match &n.what {
+            What::Expr(e) => e.message_fetch(),
+            _ => None,
+        });
+        match gone {
+            Some(name) => Err(LogFmtError {
+                offset: text.find(name).unwrap_or(0),
+                message: format!("'{name}' is gone when the line is written: keep it with 'captures' or 'set-var(txn.x) {name}...'"),
+            }),
+            None => Ok(fmt),
+        }
     }
 
     /// The highest back-reference the format uses, if any.

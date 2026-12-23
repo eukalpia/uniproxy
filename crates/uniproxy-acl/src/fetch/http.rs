@@ -334,19 +334,39 @@ pub(super) fn base<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
     Some(Sample::Str(Cow::Owned(out)))
 }
 
-/// `base32`: 32-bit hash of `base` (see `hash.rs`).
-pub(super) fn base32<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+/// `baseq`: `Host` header value followed by the path with the query. Needs a `Host` header.
+pub(super) fn baseq<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    let host = host_header(ctx)?;
+    let origin = origin_form(ctx.url()?)?;
+    let mut out = Vec::with_capacity(host.len() + origin.len());
+    out.extend_from_slice(host);
+    out.extend_from_slice(&origin);
+    Some(Sample::Str(Cow::Owned(out)))
+}
+
+/// 32-bit hash behind `base32`; `base32+src` appends the source address to it.
+pub(super) fn base32_hash(ctx: &dyn Ctx) -> Option<u32> {
     let host = host_header(ctx)?;
     let origin = origin_form(ctx.url()?)?;
     let (path, _) = split_query(&origin);
-    Some(Sample::Int(i64::from(sdbm_avalanche([host, path]))))
+    Some(sdbm_avalanche([host, path]))
+}
+
+/// `base32`: 32-bit hash of `base` (see `hash.rs`).
+pub(super) fn base32<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    Some(Sample::Int(i64::from(base32_hash(ctx)?)))
+}
+
+/// 32-bit hash behind `url32`; `url32+src` appends the source address to it.
+pub(super) fn url32_hash(ctx: &dyn Ctx) -> Option<u32> {
+    let host = host_header(ctx)?;
+    let url = ctx.url()?;
+    Some(sdbm_avalanche([host, url]))
 }
 
 /// `url32`: 32-bit hash of the Host header followed by the whole request target.
 pub(super) fn url32<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    let host = host_header(ctx)?;
-    let url = ctx.url()?;
-    Some(Sample::Int(i64::from(sdbm_avalanche([host, url]))))
+    Some(Sample::Int(i64::from(url32_hash(ctx)?)))
 }
 
 /// Host of an absolute-form target as an address, with whether it was bracketed.
@@ -572,16 +592,48 @@ pub(super) fn res_hdr_each<'c>(
     each_value(ctx, Dir::Res, args, false, f)
 }
 
-/// Every cookie with that name (all of them for `cook()` without a name).
-pub(super) fn req_cook_each<'c>(
+/// Every cookie of `dir` with that name (all of them without a name).
+fn cookie_each_in<'c>(
     ctx: &'c dyn Ctx,
+    dir: Dir,
     args: &[Arg],
     f: &mut dyn FnMut(Sample<'c>) -> bool,
 ) -> bool {
     let Some(name) = str_at(args, 0) else {
         return false;
     };
-    cookie_pairs(ctx, Dir::Req)
+    cookie_pairs(ctx, dir)
         .filter(|&(k, _)| name.is_none_or(|n| k == n.as_bytes()))
         .any(|(_, v)| f(Sample::Str(Cow::Borrowed(v))))
+}
+
+pub(super) fn req_cook_each<'c>(
+    ctx: &'c dyn Ctx,
+    args: &[Arg],
+    f: &mut dyn FnMut(Sample<'c>) -> bool,
+) -> bool {
+    cookie_each_in(ctx, Dir::Req, args, f)
+}
+
+/// Which side `cookie` reads: HAProxy picks it by the rule's direction. Only a response has
+/// a status, so the status decides.
+fn cookie_side(ctx: &dyn Ctx) -> Dir {
+    if ctx.status().is_some() {
+        Dir::Res
+    } else {
+        Dir::Req
+    }
+}
+
+/// `cookie([name])`: the request cookie in request rules, the response one in response rules.
+pub(super) fn cookie<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    cookie_text(ctx, cookie_side(ctx), args)
+}
+
+pub(super) fn cookie_each<'c>(
+    ctx: &'c dyn Ctx,
+    args: &[Arg],
+    f: &mut dyn FnMut(Sample<'c>) -> bool,
+) -> bool {
+    cookie_each_in(ctx, cookie_side(ctx), args, f)
 }

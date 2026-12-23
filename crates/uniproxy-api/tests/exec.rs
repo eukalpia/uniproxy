@@ -107,12 +107,12 @@ impl ServerControl for MockServer {
     fn weights(&self) -> (u32, u32) {
         (self.uweight, self.iweight)
     }
-    fn set_addr(&mut self, addr: &str, port: Option<u16>) -> Result<(), String> {
+    fn set_addr(&mut self, addr: &str, port: Option<u16>) -> Result<String, String> {
         self.addr = addr.into();
         if let Some(p) = port {
             self.port = p;
         }
-        Ok(())
+        Ok(format!("IP changed to '{addr}' by 'stats socket command'"))
     }
     fn set_health(&mut self, state: HealthState) -> Result<(), String> {
         self.health = state;

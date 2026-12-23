@@ -1,9 +1,11 @@
+use crate::support::check_all;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use uniproxy_config::model::{InitState, OnError};
-use uniproxy_core::health::{CheckParams, HttpProbe, Probe, run_tcp_checks};
+use uniproxy_core::health::{CheckParams, HttpProbe, Probe};
 use uniproxy_core::lb::{Algo, Pool};
 use uniproxy_rt::{self as rt, TcpListener};
 
@@ -13,7 +15,7 @@ fn fast_params() -> CheckParams {
         addr: None,
         tls: None,
         send_proxy: None,
-        targets: Default::default(),
+        own_tls: None,
         every: Duration::from_millis(20),
         timeout: Duration::from_millis(50),
         rise: 2,
@@ -55,7 +57,7 @@ fn server_goes_down_after_fall_failures() {
         let pool = Pool::new(vec![(dead_addr(), 1, false)], Algo::RoundRobin);
         assert!(pool.servers()[0].is_up(), "servers start up");
         let t = Instant::now();
-        rt::spawn(run_tcp_checks(pool.clone(), fast_params()));
+        rt::spawn(check_all(&pool, fast_params()));
         let p = pool.clone();
         let took = wait_for(Duration::from_secs(2), move || !p.servers()[0].is_up()).await;
         let took = took.expect("never went down");
@@ -74,7 +76,7 @@ fn server_comes_back_after_rise_successes() {
     rt::block_on(async {
         let addr = dead_addr();
         let pool = Pool::new(vec![(addr, 1, false)], Algo::RoundRobin);
-        rt::spawn(run_tcp_checks(pool.clone(), fast_params()));
+        rt::spawn(check_all(&pool, fast_params()));
         let p = pool.clone();
         wait_for(Duration::from_secs(2), move || !p.servers()[0].is_up()).await.expect("down");
         // Bring the server up on the same port.
@@ -94,7 +96,7 @@ fn unreachable_server_times_out_and_goes_down() {
     rt::block_on(async {
         // TEST-NET-1 (RFC 5737): never routed, connect hangs until our timeout.
         let pool = Pool::new(vec![("192.0.2.1:9".parse().unwrap(), 1, false)], Algo::RoundRobin);
-        rt::spawn(run_tcp_checks(pool.clone(), fast_params()));
+        rt::spawn(check_all(&pool, fast_params()));
         let p = pool.clone();
         wait_for(Duration::from_secs(3), move || !p.servers()[0].is_up()).await.expect("never went down");
     });
@@ -111,7 +113,7 @@ fn healthy_server_stays_up() {
             }
         });
         let pool = Pool::new(vec![(addr, 1, false)], Algo::RoundRobin);
-        rt::spawn(run_tcp_checks(pool.clone(), fast_params()));
+        rt::spawn(check_all(&pool, fast_params()));
         let t = Instant::now();
         while t.elapsed() < Duration::from_millis(300) {
             assert!(pool.servers()[0].is_up());
@@ -131,7 +133,7 @@ fn each_server_is_checked_independently() {
             }
         });
         let pool: Arc<Pool> = Pool::new(vec![(live, 1, false), (dead_addr(), 1, false)], Algo::RoundRobin);
-        rt::spawn(run_tcp_checks(pool.clone(), fast_params()));
+        rt::spawn(check_all(&pool, fast_params()));
         let p = pool.clone();
         wait_for(Duration::from_secs(2), move || !p.servers()[1].is_up()).await.expect("dead never down");
         assert!(pool.servers()[0].is_up());
@@ -164,7 +166,7 @@ fn http_params(path: &str) -> CheckParams {
 fn http_check_500_goes_down_and_200_stays_up() {
     rt::block_on(async {
         let pool = Pool::new(vec![(http_backend(500), 1, false), (http_backend(200), 1, false)], Algo::RoundRobin);
-        rt::spawn(run_tcp_checks(pool.clone(), http_params("/health")));
+        rt::spawn(check_all(&pool, http_params("/health")));
         let p = pool.clone();
         wait_for(Duration::from_secs(2), move || !p.servers()[0].is_up()).await.expect("500 server never went down");
         assert!(pool.servers()[1].is_up(), "200 server must stay up");
@@ -184,7 +186,7 @@ fn http_check_accepts_a_listening_socket_that_never_answers_as_failure() {
             }
         });
         let pool = Pool::new(vec![(addr, 1, false)], Algo::RoundRobin);
-        rt::spawn(run_tcp_checks(pool.clone(), http_params("/")));
+        rt::spawn(check_all(&pool, http_params("/")));
         let p = pool.clone();
         wait_for(Duration::from_secs(2), move || !p.servers()[0].is_up()).await.expect("silent server never went down");
     });

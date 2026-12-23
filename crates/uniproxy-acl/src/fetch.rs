@@ -48,12 +48,18 @@ mod cert;
 mod conn;
 mod hash;
 mod http;
+mod http_bearer;
+mod http_capture;
+mod http_dump;
+mod http_ip;
 mod misc;
 mod not_impl;
 mod parse;
+mod process;
 mod stick;
 
 pub use args::{ArgError, check_args};
+pub use process::{Process, set_process};
 pub(crate) use args::tables_in;
 pub use not_impl::NOT_IMPLEMENTED;
 
@@ -107,7 +113,19 @@ impl FetchDef {
     /// Whether it reads the response, and so has no value before there is one.
     pub fn of_response(&self) -> bool {
         let n = self.name;
-        matches!(n, "status" | "set-cookie") || ["res.", "capture.res.", "shdr", "scook"].iter().any(|p| n.starts_with(p))
+        matches!(n, "status" | "set-cookie" | "rep_ssl_hello_type") || ["res.", "capture.res.", "shdr", "scook"].iter().any(|p| n.starts_with(p))
+    }
+}
+
+impl FetchDef {
+    /// Whether it reads the headers, a body or the bytes of a connection, which are gone once the
+    /// answer is sent. `req.ver` and the captures stay.
+    pub fn of_message(&self) -> bool {
+        const PARTS: &[&str] = &[
+            "req.", "req_len", "req_ssl", "res.", "rep_ssl", "payload", "hdr", "fhdr", "shdr", "cook", "scook", "set-cookie", "base", "url32", "http_auth",
+            "rdp_cookie",
+        ];
+        self.name != "req.ver" && PARTS.iter().any(|p| self.name.starts_with(p))
     }
 }
 
@@ -130,7 +148,8 @@ pub fn volatility(def: &FetchDef, args: &[Arg]) -> Volatility {
         "req.payload" | "payload" | "res.payload" => buffer::payload_window(args),
         "req.payload_lv" | "payload_lv" | "res.payload_lv" | "req.ssl_sni" | "req_ssl_sni"
         | "req.ssl_ver" | "req_ssl_ver" | "req.ssl_hello_type" | "req_ssl_hello_type"
-        | "req.rdp_cookie" | "rdp_cookie" => Volatility::Partial,
+        | "req.ssl_alpn" | "req.ssl_ec_ext" | "req.ssl_st_ext" | "res.ssl_hello_type"
+        | "rep_ssl_hello_type" | "req.rdp_cookie" | "rdp_cookie" => Volatility::Partial,
         _ => Volatility::Stable,
     }
 }
@@ -200,6 +219,15 @@ static TABLE: &[FetchDef] = &[
     fetch!("srv_conn", upto(1, 1), Int, conn::srv_conn),
     fetch!("srv_conn_free", upto(1, 1), Int, conn::srv_conn_free),
     fetch!("srv_queue", upto(1, 1), Int, conn::srv_queue),
+    fetch!("proc", NONE, Int, process::proc),
+    fetch!("tgroup", NONE, Int, process::tgroup),
+    fetch!("h2_enabled", NONE, Bool, process::h2_enabled),
+    fetch!("quic_enabled", NONE, Bool, process::quic_enabled),
+    fetch!("prio_class", NONE, Int, process::prio_class),
+    fetch!("prio_offset", NONE, Int, process::prio_offset),
+    fetch!("hostname", NONE, Str, process::hostname),
+    fetch!("uptime", NONE, Int, process::uptime),
+    fetch!("stopping", NONE, Bool, process::stopping),
     // Layer 4 (7.3.3).
     fetch!("src", NONE, Ip, conn::src),
     fetch!("src_port", NONE, Int, conn::src_port),
@@ -255,6 +283,18 @@ static TABLE: &[FetchDef] = &[
     fetch!("ssl_c_err", NONE, Int, cert::zero),
     fetch!("ssl_c_ca_err", NONE, Int, cert::zero),
     fetch!("ssl_c_ca_err_depth", NONE, Int, cert::zero),
+    fetch!("ssl_c_policies", upto(0, 1), Str, cert::policies),
+    // Certificate the proxy presents on the front connection (7.3.4).
+    fetch!("ssl_f_der", NONE, Bin, cert::f_der),
+    fetch!("ssl_f_i_dn", upto(0, 3), Str, cert::f_i_dn),
+    fetch!("ssl_f_s_dn", upto(0, 3), Str, cert::f_s_dn),
+    fetch!("ssl_f_key_alg", NONE, Str, cert::f_key_alg),
+    fetch!("ssl_f_notafter", NONE, Str, cert::f_notafter),
+    fetch!("ssl_f_notbefore", NONE, Str, cert::f_notbefore),
+    fetch!("ssl_f_serial", NONE, Bin, cert::f_serial),
+    fetch!("ssl_f_sha1", NONE, Bin, cert::f_sha1),
+    fetch!("ssl_f_sig_alg", NONE, Str, cert::f_sig_alg),
+    fetch!("ssl_f_version", NONE, Int, cert::f_version),
     fetch!("ssl_fc_sni", NONE, Str, conn::ssl_fc_sni),
     fetch!("ssl_fc_alpn", NONE, Str, conn::ssl_fc_alpn),
     fetch!("ssl_fc_has_sni", NONE, Bool, conn::ssl_fc_has_sni),
@@ -265,6 +305,13 @@ static TABLE: &[FetchDef] = &[
     fetch!("ssl_fc_is_resumed", NONE, Bool, conn::ssl_fc_is_resumed),
     fetch!("ssl_fc_has_crt", NONE, Bool, conn::ssl_fc_has_crt),
     fetch!("ssl_fc_has_early", NONE, Bool, conn::ssl_fc_has_early),
+    fetch!("ssl_fc_early_rcvd", NONE, Bool, conn::ssl_fc_early_rcvd),
+    fetch!("ssl_fc_curve", NONE, Str, conn::ssl_fc_curve),
+    fetch!("ssl_bc_curve", NONE, Str, conn::ssl_bc_curve),
+    fetch!("ssl_fc_err", NONE, Int, conn::ssl_fc_err),
+    fetch!("ssl_fc_err_str", NONE, Str, conn::ssl_err_str),
+    fetch!("ssl_bc_err", NONE, Int, conn::ssl_bc_err),
+    fetch!("ssl_bc_err_str", NONE, Str, conn::ssl_err_str),
     // Backend TLS (7.3.4).
     fetch!("ssl_bc", NONE, Bool, conn::ssl_bc),
     fetch!("ssl_bc_protocol", NONE, Str, conn::ssl_bc_protocol),
@@ -289,6 +336,11 @@ static TABLE: &[FetchDef] = &[
     fetch!("req_ssl_ver", NONE, Int, buffer::req_ssl_ver),
     fetch!("req.ssl_hello_type", NONE, Int, buffer::req_ssl_hello_type),
     fetch!("req_ssl_hello_type", NONE, Int, buffer::req_ssl_hello_type),
+    fetch!("req.ssl_alpn", NONE, Str, buffer::req_ssl_alpn, each buffer::req_ssl_alpn_each),
+    fetch!("req.ssl_ec_ext", NONE, Bool, buffer::req_ssl_ec_ext),
+    fetch!("req.ssl_st_ext", NONE, Int, buffer::req_ssl_st_ext),
+    fetch!("res.ssl_hello_type", NONE, Int, buffer::res_ssl_hello_type),
+    fetch!("rep_ssl_hello_type", NONE, Int, buffer::res_ssl_hello_type),
     fetch!("req.rdp_cookie", upto(0, 1), Str, buffer::req_rdp_cookie),
     fetch!("rdp_cookie", upto(0, 1), Str, buffer::req_rdp_cookie),
     // HTTP request target (7.3.6).
@@ -309,6 +361,22 @@ static TABLE: &[FetchDef] = &[
     fetch!("req_ver", NONE, Str, http::req_ver),
     fetch!("status", NONE, Int, http::status),
     fetch!("unique-id", NONE, Str, http::unique_id),
+    fetch!("capture.req.method", NONE, Str, http_capture::capture_req_method),
+    fetch!("capture.req.uri", NONE, Str, http_capture::capture_req_uri),
+    fetch!("capture.req.ver", NONE, Str, http_capture::capture_req_ver),
+    fetch!("http_auth_bearer", upto(0, 1), Str, http_bearer::http_auth_bearer),
+    fetch!("baseq", NONE, Str, http::baseq),
+    fetch!("base32+src", NONE, Bin, http_ip::base32_src),
+    fetch!("url32+src", NONE, Bin, http_ip::url32_src),
+    fetch!("cookie", upto(0, 1), Str, http::cookie, each http::cookie_each),
+    fetch!("hdr_ip", upto(0, 2), Ip, http_ip::req_hdr_ip, each http_ip::req_hdr_ip_each),
+    fetch!("req.hdr_ip", upto(0, 2), Ip, http_ip::req_hdr_ip, each http_ip::req_hdr_ip_each),
+    fetch!("res.hdr_ip", upto(0, 2), Ip, http_ip::res_hdr_ip, each http_ip::res_hdr_ip_each),
+    fetch!("shdr_ip", upto(0, 2), Ip, http_ip::res_hdr_ip, each http_ip::res_hdr_ip_each),
+    fetch!("req.hdrs", NONE, Str, http_dump::req_hdrs),
+    fetch!("req.hdrs_bin", NONE, Bin, http_dump::req_hdrs_bin),
+    fetch!("res.hdrs", NONE, Str, http_dump::res_hdrs),
+    fetch!("res.hdrs_bin", NONE, Bin, http_dump::res_hdrs_bin),
     fetch!("capture.req.hdr", upto(1, 1), Str, http::capture_req_hdr),
     fetch!("capture.res.hdr", upto(1, 1), Str, http::capture_res_hdr),
     // Request headers (7.3.6).

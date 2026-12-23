@@ -111,7 +111,7 @@ fn slots(name: &str) -> &'static [Slot] {
         "fe_conn" | "fe_req_rate" | "fe_sess_rate" | "be_conn" | "be_conn_free"
         | "be_sess_rate" | "nbsrv" | "avg_queue" | "queue" | "connslots" => COUNTER,
         "srv_conn" | "srv_conn_free" | "srv_queue" => &[Str],
-        "http_auth" | "http_auth_group" => &[Name],
+        "http_auth" | "http_auth_group" | "http_auth_bearer" => &[Name],
         "table_cnt" | "table_avl" => &[Table],
         "sc_key" => &[Counter],
         "sc_get_gpc" | "sc_get_gpt" | "sc_gpc_rate" | "sc_inc_gpc" | "sc_clr_gpc" => &[Index, Counter, Table],
@@ -125,19 +125,21 @@ fn slots(name: &str) -> &'static [Slot] {
         "url_param" | "urlp" | "urlp_val" => &[Str, Char, Choice(&["i"])],
         "req.body_param" => &[Str, Choice(&["i"])],
         "hdr" | "req.hdr" | "hdr_val" | "req.hdr_val" | "fhdr" | "req.fhdr" | "res.hdr"
-        | "shdr" | "res.hdr_val" | "shdr_val" | "res.fhdr" => &[Name, Occ],
+        | "shdr" | "res.hdr_val" | "shdr_val" | "res.fhdr" | "hdr_ip" | "req.hdr_ip" | "res.hdr_ip"
+        | "shdr_ip" => &[Name, Occ],
         "hdr_cnt" | "req.hdr_cnt" | "req.fhdr_cnt" | "res.hdr_cnt" | "shdr_cnt"
         | "res.fhdr_cnt" => &[Name],
         "capture.req.hdr" | "capture.res.hdr" => &[Int],
         "req.hdr_names" | "res.hdr_names" => &[Delim],
-        "req.cook" | "cook" | "res.cook" | "scook" | "set-cookie" | "req.cook_cnt" | "cook_cnt"
+        "cookie" | "req.cook" | "cook" | "res.cook" | "scook" | "set-cookie" | "req.cook_cnt" | "cook_cnt"
         | "req.cook_val" | "cook_val" | "res.cook_cnt" | "scook_cnt" | "res.cook_val"
         | "scook_val" => &[Name],
         "req.cook_names" | "res.cook_names" => &[Delim],
         "req.payload" | "payload" | "res.payload" => &[Int, Int],
         "req.payload_lv" | "payload_lv" | "res.payload_lv" => &[Int, Int, Offset],
         "req.rdp_cookie" | "rdp_cookie" => &[Name],
-        "ssl_c_s_dn" | "ssl_c_i_dn" => &[Str, Int, Choice(&["", "rfc2253"])],
+        "ssl_c_s_dn" | "ssl_c_i_dn" | "ssl_f_s_dn" | "ssl_f_i_dn" => &[Str, Int, Choice(&["", "rfc2253"])],
+        "ssl_c_policies" => &[Str],
         _ => &[],
     }
 }

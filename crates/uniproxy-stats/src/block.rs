@@ -1,5 +1,6 @@
 //! Slot storage for one event-loop thread, padded so threads never share a cache line.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// Slots per 128-byte line. 128 bytes covers the adjacent-line prefetcher on x86
@@ -56,6 +57,11 @@ impl Block {
     pub(crate) fn store_owner(&self, i: usize, v: u64) {
         self.slot(i).store(v, Relaxed);
     }
+}
+
+/// Slot `i` over all threads.
+pub(crate) fn sum(blocks: &[Arc<Block>], i: usize) -> u64 {
+    blocks.iter().fold(0, |sum, b| sum.wrapping_add(b.read(i)))
 }
 
 #[cfg(test)]

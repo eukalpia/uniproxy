@@ -1,5 +1,6 @@
 //! Backends of a route and their TLS, as written in YAML.
 
+use super::health::server_check;
 use super::{addr, quote};
 use crate::time::format_ms;
 use std::fmt::Write;
@@ -45,14 +46,7 @@ pub(super) fn backends(list: &[Backend]) -> String {
                     let _ = write!(s, ", maxqueue: {}", b.maxqueue);
                 }
                 if let Some(c) = &b.check {
-                    let mut parts = Vec::new();
-                    if let Some(p) = c.port {
-                        parts.push(format!("port: {p}"));
-                    }
-                    if let Some(a) = c.addr {
-                        parts.push(format!("addr: {}", quote(&a.to_string())));
-                    }
-                    let _ = write!(s, ", check: {{{}}}", parts.join(", "));
+                    let _ = write!(s, ", check: {}", server_check(c));
                 }
                 if b.shutdown_when_down {
                     s.push_str(", on_marked_down: shutdown-sessions");

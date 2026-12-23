@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
-use uniproxy_core::lb::{Algo, Pool};
+use uniproxy_core::lb::{Addrs, Algo, Pool, ServerSpec};
 use uniproxy_core::proxy_protocol::{self, ProxyHeader, ProxyInfo};
 use uniproxy_core::meter::Meter;
 use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
@@ -19,7 +19,6 @@ fn cfg() -> TcpProxyConfig {
         idle_timeout: Duration::from_secs(5),
         retries: 3,
         accept_proxy: false,
-        send_proxy: SendProxy::Off,
         max_connections: 10_000,
         proxy_header_timeout: Duration::from_millis(200),
         rules: None,
@@ -104,9 +103,18 @@ fn recording_backend(log: Rc<RefCell<Vec<Vec<u8>>>>) -> SocketAddr {
 
 /// Starts the proxy on a fresh port; returns its address.
 fn start_proxy(backends: Vec<SocketAddr>, algo: Algo, cfg: TcpProxyConfig) -> SocketAddr {
+    front(Pool::new(backends.into_iter().map(|a| (a, 1, false)).collect(), algo), cfg)
+}
+
+/// A proxy to one server that gets a PROXY header.
+fn announcing_proxy(backend: SocketAddr, send_proxy: SendProxy, cfg: TcpProxyConfig) -> SocketAddr {
+    let spec = ServerSpec { send_proxy, ..ServerSpec::new(Addrs { name: "app".into(), list: vec![backend] }) };
+    front(Pool::with_limits(vec![spec], Algo::RoundRobin), cfg)
+}
+
+fn front(pool: Arc<Pool>, cfg: TcpProxyConfig) -> SocketAddr {
     let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = l.local_addr().unwrap();
-    let pool = Pool::new(backends.into_iter().map(|a| (a, 1, false)).collect(), algo);
     rt::spawn(serve(LocalAccept::Own(l), pool.picker(0), Rc::new(cfg), Meter::default(), None));
     addr
 }
@@ -250,9 +258,7 @@ fn send_proxy_v1_and_v2_reach_backend() {
     for mode in [SendProxy::V1, SendProxy::V2] {
         rt::block_on(async move {
             let log = Rc::new(RefCell::new(Vec::new()));
-            let mut c = cfg();
-            c.send_proxy = mode;
-            let p = start_proxy(vec![recording_backend(log.clone())], Algo::RoundRobin, c);
+            let p = announcing_proxy(recording_backend(log.clone()), mode, cfg());
             let local = client(move || {
                 let mut s = StdStream::connect(p).unwrap();
                 let local = s.local_addr().unwrap();
@@ -276,8 +282,7 @@ fn accept_proxy_header_is_consumed_and_its_addresses_forwarded() {
         let log = Rc::new(RefCell::new(Vec::new()));
         let mut c = cfg();
         c.accept_proxy = true;
-        c.send_proxy = SendProxy::V2;
-        let p = start_proxy(vec![recording_backend(log.clone())], Algo::RoundRobin, c);
+        let p = announcing_proxy(recording_backend(log.clone()), SendProxy::V2, c);
         client(move || {
             let mut s = StdStream::connect(p).unwrap();
             // Header and first payload bytes in one write: the leftover must not be lost.

@@ -1,4 +1,4 @@
-//! Options of one server of a route: `send_proxy`.
+//! Options of one server of a route or a TCP listener.
 
 use uniproxy_config::from_yaml;
 use uniproxy_config::model::*;
@@ -45,12 +45,68 @@ fn disabled_is_a_backend_option_off_by_default() {
     assert!(!p.backends[1].disabled);
 }
 
+/// A TCP listener whose first server has `option`.
+fn tcp(option: &str) -> String {
+    format!("tcp:\n  - listen: \":5432\"\n    to:\n      - addr: 10.0.0.1:5432\n        {option}\n      - 10.0.0.2:5432\n")
+}
+
 #[test]
-fn a_tcp_server_may_be_disabled_but_has_no_queue_of_its_own() {
-    let tcp = |option: &str| format!("tcp:\n  - listen: \":5432\"\n    to:\n      - addr: 10.0.0.1:5432\n        {option}\n");
+fn a_tcp_server_may_be_disabled_but_has_nothing_to_tell_clients_apart() {
     assert!(from_yaml(&tcp("disabled: true"), "config.yaml").unwrap().tcp[0].backends[0].disabled);
-    let e = errors(&tcp("maxqueue: 5"));
-    assert!(e.iter().any(|m| m.contains("maxqueue") && m.contains("tcp")), "{e:?}");
+    for option in ["maxqueue: 5", "cookie: a", "minconn: 5\n        max_connections: 9", "track: b"] {
+        let e = errors(&tcp(option));
+        assert!(e.iter().any(|m| m.contains("maxqueue") && m.contains("tcp")), "{option}: {e:?}");
+    }
+}
+
+/// The key of the listener is for the servers that have none.
+#[test]
+fn send_proxy_of_a_tcp_listener_is_the_default_of_its_servers() {
+    let of = |src: String| from_yaml(&src, "config.yaml").unwrap().tcp[0].backends.iter().map(|b| b.send_proxy).collect::<Vec<_>>();
+    use ProxyProtocol::{Off, V1, V2};
+    assert_eq!(of(tcp("send_proxy: v2")), [V2, Off]);
+    assert_eq!(of(tcp("weight: 1") + "    send_proxy: v1\n"), [V1, V1]);
+    assert_eq!(of(tcp("send_proxy: off") + "    send_proxy: v1\n"), [Off, V1]);
+}
+
+#[test]
+fn a_server_says_what_is_different_in_its_checks() {
+    let check = "check: { port: 8008, addr: \"[::1]\", tls: true, send_proxy: false, sni: a.b, every: 1s, timeout: 2s, fastinter: 3s, downinter: 4s, rise: 5, fall: 6 }";
+    let of = |src: &str| from_yaml(src, "config.yaml").unwrap().tcp[0].backends[0].check.clone();
+    let secs = |n| Some(std::time::Duration::from_secs(n));
+    let want = ServerCheck {
+        off: false,
+        port: Some(8008),
+        addr: Some("::1".parse().unwrap()),
+        tls: Some(true),
+        send_proxy: Some(false),
+        sni: Some("a.b".into()),
+        every: secs(1),
+        timeout: secs(2),
+        fastinter: secs(3),
+        downinter: secs(4),
+        rise: Some(5),
+        fall: Some(6),
+    };
+    assert_eq!(of(&tcp(check)), Some(want));
+    assert_eq!(of(&tcp("check: off")), Some(ServerCheck { off: true, ..ServerCheck::default() }));
+    assert_eq!(of(&tcp("weight: 2")), None);
+}
+
+#[test]
+fn a_check_that_would_do_nothing_is_an_error() {
+    let site = |option: &str, health: &str| format!("sites:\n  a.test:\n    health: {health}\n    to:\n      - 10.0.0.2:8080\n      - addr: 10.0.0.1:8080\n        {option}\n");
+    for src in [tcp("check: { port: 1 }") + "    health: off\n", site("check: { port: 1 }", "off")] {
+        let e = errors(&src);
+        assert!(e.iter().any(|m| m.contains("check у сервера") && m.contains("health: off")), "{e:?}");
+    }
+    let e = errors(&site("track: b\n        check: { rise: 1 }", "{ path: /up }"));
+    assert!(e.iter().any(|m| m.contains("check у сервера 2") && m.contains("track")), "{e:?}");
+    for empty in ["check: {}", "check: { rise: 0 }", "check: { addr: example.com }", "check: { every: x }", "check: on"] {
+        errors(&tcp(empty));
+    }
+    // Not checked at all is no contradiction.
+    from_yaml(&(tcp("check: off") + "    health: off\n"), "config.yaml").unwrap();
 }
 
 /// Two routes: `ra` tracks `rb`, whose server `s2` has health checks (`health: {path: /up}`) or not.

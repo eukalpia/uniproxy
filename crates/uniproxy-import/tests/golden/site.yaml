@@ -94,7 +94,6 @@ tcp:
     health: {every: "3s", timeout: "3s", rise: 2, fall: 2}
     timeouts: {connect: "5s", idle: "1h", queue: "5s"}
     accept_proxy: false
-    send_proxy: off
     max_connections: 100000
     retries: 3
     dontlog_null: true

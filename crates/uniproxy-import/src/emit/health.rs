@@ -5,7 +5,7 @@ use crate::time::format_ms;
 use std::fmt::Write;
 use std::time::Duration;
 use uniproxy_config::model::{
-    AgentCheck, CheckKind, HealthCheck, HttpRule, HttpTest, InitState, MysqlMode, ObserveMode, OnError, TcpExpect, TcpStep,
+    AgentCheck, CheckKind, HealthCheck, HttpRule, HttpTest, InitState, MysqlMode, ObserveMode, OnError, ServerCheck, TcpExpect, TcpStep,
 };
 
 fn ms(d: Duration) -> String {
@@ -66,14 +66,9 @@ fn extras(out: &mut String, h: &HealthCheck) {
     if h.disable_on_404 {
         out.push_str(", disable_on_404: true");
     }
-    if let Some(sni) = &h.sni {
-        let _ = write!(out, ", sni: {}", quote(sni));
-    }
-    if let Some(tls) = h.tls {
-        let _ = write!(out, ", tls: {tls}");
-    }
-    if let Some(send_proxy) = h.send_proxy {
-        let _ = write!(out, ", send_proxy: {send_proxy}");
+    let target = ServerCheck { port: h.port, addr: h.addr, tls: h.tls, send_proxy: h.send_proxy, sni: h.sni.clone(), ..ServerCheck::default() };
+    for part in check_parts(&target) {
+        let _ = write!(out, ", {part}");
     }
     if let Some(host) = &h.host {
         let _ = write!(out, ", host: {}", quote(host));
@@ -102,6 +97,29 @@ fn extras(out: &mut String, h: &HealthCheck) {
     if h.on_error != OnError::FailCheck {
         let _ = write!(out, ", on_error: {}", on_error(h.on_error));
     }
+}
+
+/// `to[].check`.
+pub(super) fn server_check(c: &ServerCheck) -> String {
+    if c.off { "off".into() } else { format!("{{{}}}", check_parts(c).join(", ")) }
+}
+
+/// The keys that a route and a server both have.
+fn check_parts(c: &ServerCheck) -> Vec<String> {
+    let parts = [
+        c.port.map(|v| format!("port: {v}")),
+        c.addr.map(|v| format!("addr: {}", quote(&v.to_string()))),
+        c.tls.map(|v| format!("tls: {v}")),
+        c.send_proxy.map(|v| format!("send_proxy: {v}")),
+        c.sni.as_ref().map(|v| format!("sni: {}", quote(v))),
+        c.every.map(|v| format!("every: {}", ms(v))),
+        c.timeout.map(|v| format!("timeout: {}", ms(v))),
+        c.fastinter.map(|v| format!("fastinter: {}", ms(v))),
+        c.downinter.map(|v| format!("downinter: {}", ms(v))),
+        c.rise.map(|v| format!("rise: {v}")),
+        c.fall.map(|v| format!("fall: {v}")),
+    ];
+    parts.into_iter().flatten().collect()
 }
 
 fn init_state(s: InitState) -> &'static str {

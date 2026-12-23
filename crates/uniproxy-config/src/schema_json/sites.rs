@@ -241,7 +241,7 @@ pub(super) fn backend_item_schema() -> Value {
                 "cookie": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Значение persistence-cookie этого сервера." },
                 "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Имя для use_server." },
                 "minconn": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Нижний предел лимита при fullconn." },
-                "check": { "type": "object", "minProperties": 1, "additionalProperties": false, "description": "Порт и/или адрес проверки этого сервера (HAProxy port, addr у server).", "properties": { "port": { "type": "integer", "minimum": 1, "maximum": 65535 }, "addr": { "type": "string" } } },
+                "check": super::health::server_check_schema(),
                 "track": { "type": "string", "pattern": "^([A-Za-z0-9_.-]{1,64}/)?[A-Za-z0-9_.-]{1,64}$", "description": "Состояние этого сервера берётся у другого: [маршрут/]имя сервера. Без своих проверок." },
                 "maxqueue": { "type": "integer", "minimum": 0, "maximum": 10000000, "description": "Сколько закреплённых клиентов (cookie, stick, use_server) может ждать занятый сервер; остальных берёт другой. 0 — без лимита." },
                 "disabled": { "type": "boolean", "default": false, "description": "Сервер стартует выключенным (maintenance): трафика нет, пока `enable server` в runtime API не включит его. Перезагрузка читает конфиг заново." },

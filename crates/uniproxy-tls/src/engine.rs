@@ -33,6 +33,7 @@ use uniproxy_buf::{Buf, BufPool};
 use uniproxy_rt::{self as rt, TcpStream};
 
 use crate::lock::TxLock;
+use crate::presented::Presented;
 
 /// Largest plaintext handed to rustls per `write` call: one TLS record.
 pub(crate) const WRITE_CHUNK: usize = 16 * 1024;
@@ -97,6 +98,8 @@ pub(crate) struct HandshakeInfo {
     pub alpn: Option<Vec<u8>>,
     pub peer_cert: Option<CertificateDer<'static>>,
     pub negotiated: Option<Negotiated>,
+    /// A server's own certificate.
+    pub presented: Option<Presented>,
 }
 
 pub(crate) struct Engine {
@@ -111,6 +114,7 @@ pub(crate) struct Engine {
     recv_busy: Cell<bool>,
     pool: BufPool,
     info: OnceCell<HandshakeInfo>,
+    presented: Cell<Option<Presented>>,
 }
 
 /// Result of trying to read plaintext without touching the socket.
@@ -145,7 +149,14 @@ impl Engine {
             recv_busy: Cell::new(false),
             pool: rt::buf_pool(),
             info: OnceCell::new(),
+            presented: Cell::new(None),
         }
+    }
+
+    /// The certificate was chosen before `conn` came here.
+    pub(crate) fn presenting(self, cert: Option<Presented>) -> Engine {
+        self.presented.set(cert);
+        self
     }
 
     /// Runs the handshake to completion. Sends our flights as they are produced.
@@ -173,6 +184,7 @@ impl Engine {
                 .and_then(|c| c.first())
                 .map(|c| c.clone().into_owned()),
             negotiated: negotiated_of(&conn),
+            presented: self.presented.take(),
         };
         drop(conn);
         // Set once; a second handshake on the same engine does not happen.
@@ -299,7 +311,15 @@ impl Engine {
 
     /// Lets rustls process what it has, and stages any reply (or alert on failure).
     fn process(&self) -> io::Result<()> {
-        let r = self.conn.borrow_mut().process_new_packets();
+        let r = if self.info.get().is_some() {
+            self.conn.borrow_mut().process_new_packets()
+        } else {
+            let (r, cert) = Presented::by(|| self.conn.borrow_mut().process_new_packets());
+            if cert.is_some() {
+                self.presented.set(cert);
+            }
+            r
+        };
         self.drain_tls()?;
         r.map(|_| ()).map_err(io_err)
     }

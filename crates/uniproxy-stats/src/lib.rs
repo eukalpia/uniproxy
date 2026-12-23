@@ -53,6 +53,7 @@
 #![warn(missing_docs)]
 
 mod block;
+mod clear;
 mod csv;
 mod hist;
 mod json;

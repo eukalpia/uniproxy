@@ -9,6 +9,7 @@ mod dns;
 mod headers;
 mod health;
 mod health_more;
+mod health_server;
 mod host;
 mod http;
 mod listen;

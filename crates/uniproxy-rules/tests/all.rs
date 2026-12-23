@@ -6,6 +6,7 @@ mod common;
 mod edited_ctx_forwards;
 mod eval;
 mod logfmt;
+mod logfmt_alias;
 mod logfmt_builtin;
 mod logfmt_prop;
 mod parse;

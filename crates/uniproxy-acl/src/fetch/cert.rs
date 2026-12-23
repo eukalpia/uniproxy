@@ -1,12 +1,13 @@
-//! Client certificate fetches (`ssl_c_*`, HAProxy 7.3.4), read from the verified leaf
-//! certificate that [`Ctx::ssl_client_cert`] returns (DER).
+//! Certificate fetches (`ssl_c_*` and `ssl_f_*`, HAProxy 7.3.4), read from DER certificates.
 //!
-//! The semantics are HAProxy's (`ssl_sample.c`, `ssl_utils.c`). Values HAProxy copies from the
-//! certificate are copied the same way. The certificate is parsed once per fetch with
+//! `ssl_c_*` read the verified client certificate ([`Ctx::ssl_client_cert`]); `ssl_f_*` read the
+//! certificate the proxy presents on the front connection ([`Ctx::ssl_front_cert`]). Both are
+//! DER. The semantics are HAProxy's (`ssl_sample.c`, `ssl_utils.c`). Values HAProxy copies from
+//! the certificate are copied the same way. The certificate is parsed once per fetch with
 //! x509-parser. A DER that does not parse as exactly one certificate (trailing bytes included)
 //! gives no sample, and nothing here panics on malformed input.
 //!
-//! A certificate that fails verification aborts the handshake in this proxy (no
+//! A client certificate that fails verification aborts the handshake in this proxy (no
 //! `crt-ignore-err`), so the error fetches always report 0 on a TLS connection; see [`zero`].
 
 mod dn;
@@ -16,24 +17,45 @@ use std::borrow::Cow;
 
 use ring::digest;
 use x509_parser::certificate::X509Certificate;
+use x509_parser::extensions::ParsedExtension;
+use x509_parser::oid_registry::OID_X509_EXT_CERTIFICATE_POLICIES;
 use x509_parser::prelude::FromDer;
 
 use crate::ctx::Ctx;
 use crate::sample::{Arg, Sample};
 
-/// The client certificate, DER and parsed. `None` without TLS, without a client certificate,
+/// Which certificate a fetch reads: `ssl_c_*` the client's, `ssl_f_*` the one presented.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Client,
+    Front,
+}
+
+/// The certificate of `side`, DER, when the context has one.
+fn source(ctx: &dyn Ctx, side: Side) -> Option<&[u8]> {
+    match side {
+        Side::Client => ctx.ssl_client_cert(),
+        Side::Front => ctx.ssl_front_cert(),
+    }
+}
+
+/// The certificate of `side` as DER and parsed. `None` without TLS, without that certificate,
 /// or when the DER is not exactly one certificate.
-fn leaf<'c>(ctx: &'c dyn Ctx) -> Option<(&'c [u8], X509Certificate<'c>)> {
-    let der = ctx.ssl_client_cert()?;
+fn leaf<'c>(ctx: &'c dyn Ctx, side: Side) -> Option<(&'c [u8], X509Certificate<'c>)> {
+    parse(source(ctx, side)?)
+}
+
+/// `der` parsed as exactly one certificate.
+fn parse(der: &[u8]) -> Option<(&[u8], X509Certificate<'_>)> {
     let (rest, cert) = X509Certificate::from_der(der).ok()?;
     rest.is_empty().then_some((der, cert))
 }
 
-/// Shared body of `ssl_c_s_dn` and `ssl_c_i_dn`: the entry form when an entry is given, else the
-/// RFC 2253 form for format `rfc2253`, else the oneline form.
-fn dn_sample<'c>(ctx: &'c dyn Ctx, args: &[Arg], issuer: bool) -> Option<Sample<'c>> {
+/// Shared body of the DN fetches: the entry form when an entry is given, else the RFC 2253 form
+/// for format `rfc2253`, else the oneline form.
+fn dn_sample<'c>(ctx: &'c dyn Ctx, side: Side, issuer: bool, args: &[Arg]) -> Option<Sample<'c>> {
     let (entry, occurrence, format) = dn::args(args)?;
-    let (_, cert) = leaf(ctx)?;
+    let (_, cert) = leaf(ctx, side)?;
     let name = if issuer {
         &cert.tbs_certificate.issuer
     } else {
@@ -53,18 +75,37 @@ fn dn_sample<'c>(ctx: &'c dyn Ctx, args: &[Arg], issuer: bool) -> Option<Sample<
 
 /// `ssl_c_s_dn([<entry>[,<occ>[,<format>]]])`: the subject DN.
 pub(super) fn s_dn<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
-    dn_sample(ctx, args, false)
+    dn_sample(ctx, Side::Client, false, args)
 }
 
 /// `ssl_c_i_dn([<entry>[,<occ>[,<format>]]])`: the issuer DN.
 pub(super) fn i_dn<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
-    dn_sample(ctx, args, true)
+    dn_sample(ctx, Side::Client, true, args)
+}
+
+/// `ssl_f_s_dn`: the subject DN of the certificate the proxy presents.
+pub(super) fn f_s_dn<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    dn_sample(ctx, Side::Front, false, args)
+}
+
+/// `ssl_f_i_dn`: the issuer DN of the certificate the proxy presents.
+pub(super) fn f_i_dn<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    dn_sample(ctx, Side::Front, true, args)
 }
 
 /// `ssl_c_serial`: the serial number as OpenSSL stores the INTEGER (binary, see
 /// [`serial_magnitude`]).
 pub(super) fn serial<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    let (_, cert) = leaf(ctx)?;
+    serial_of(ctx, Side::Client)
+}
+
+/// `ssl_f_serial`: the serial number of the certificate the proxy presents.
+pub(super) fn f_serial<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    serial_of(ctx, Side::Front)
+}
+
+fn serial_of<'c>(ctx: &'c dyn Ctx, side: Side) -> Option<Sample<'c>> {
+    let (_, cert) = leaf(ctx, side)?;
     Some(Sample::Bin(Cow::Owned(serial_magnitude(cert.raw_serial()))))
 }
 
@@ -93,23 +134,48 @@ fn serial_magnitude(content: &[u8]) -> Vec<u8> {
 
 /// `ssl_c_sha1`: the SHA-1 digest of the DER certificate (binary, 20 bytes).
 pub(super) fn sha1<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    let (der, _) = leaf(ctx)?;
+    sha1_of(ctx, Side::Client)
+}
+
+/// `ssl_f_sha1`: the SHA-1 digest of the DER of the certificate the proxy presents.
+pub(super) fn f_sha1<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    sha1_of(ctx, Side::Front)
+}
+
+fn sha1_of<'c>(ctx: &'c dyn Ctx, side: Side) -> Option<Sample<'c>> {
+    let (der, _) = leaf(ctx, side)?;
     let digest = digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, der);
     Some(Sample::Bin(Cow::Owned(digest.as_ref().to_vec())))
 }
 
+/// `ssl_f_der`: the DER of the certificate the proxy presents.
+pub(super) fn f_der<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    let (der, _) = leaf(ctx, Side::Front)?;
+    Some(Sample::Bin(Cow::Borrowed(der)))
+}
+
 /// `ssl_c_notbefore`: the start of validity, `YYMMDDhhmmssZ` (see [`asn1_time_text`]).
 pub(super) fn notbefore<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    validity(ctx, false)
+    validity(ctx, Side::Client, false)
 }
 
 /// `ssl_c_notafter`: the end of validity, `YYMMDDhhmmssZ` (see [`asn1_time_text`]).
 pub(super) fn notafter<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    validity(ctx, true)
+    validity(ctx, Side::Client, true)
 }
 
-fn validity<'c>(ctx: &'c dyn Ctx, after: bool) -> Option<Sample<'c>> {
-    let (der, _) = leaf(ctx)?;
+/// `ssl_f_notbefore`: the start of validity of the certificate the proxy presents.
+pub(super) fn f_notbefore<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    validity(ctx, Side::Front, false)
+}
+
+/// `ssl_f_notafter`: the end of validity of the certificate the proxy presents.
+pub(super) fn f_notafter<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    validity(ctx, Side::Front, true)
+}
+
+fn validity<'c>(ctx: &'c dyn Ctx, side: Side, after: bool) -> Option<Sample<'c>> {
+    let (der, _) = leaf(ctx, side)?;
     let (before_time, after_time) = validity_fields(der)?;
     let time = if after { after_time } else { before_time };
     Some(Sample::Str(Cow::Borrowed(asn1_time_text(time)?)))
@@ -118,20 +184,47 @@ fn validity<'c>(ctx: &'c dyn Ctx, after: bool) -> Option<Sample<'c>> {
 /// `ssl_c_version`: the X.509 version as HAProxy prints it, the version field plus one (so 1
 /// for v1, which has no version field, and 3 for v3).
 pub(super) fn version<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    let (_, cert) = leaf(ctx)?;
+    version_of(ctx, Side::Client)
+}
+
+/// `ssl_f_version`: the X.509 version of the certificate the proxy presents.
+pub(super) fn f_version<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    version_of(ctx, Side::Front)
+}
+
+fn version_of<'c>(ctx: &'c dyn Ctx, side: Side) -> Option<Sample<'c>> {
+    let (_, cert) = leaf(ctx, side)?;
     Some(Sample::Int(i64::from(cert.tbs_certificate.version.0) + 1))
 }
 
 /// `ssl_c_sig_alg`: the signature algorithm's short name (`RSA-SHA256`, `ecdsa-with-SHA256`).
 pub(super) fn sig_alg<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    let (_, cert) = leaf(ctx)?;
+    sig_alg_of(ctx, Side::Client)
+}
+
+/// `ssl_f_sig_alg`: the signature algorithm of the certificate the proxy presents.
+pub(super) fn f_sig_alg<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    sig_alg_of(ctx, Side::Front)
+}
+
+fn sig_alg_of<'c>(ctx: &'c dyn Ctx, side: Side) -> Option<Sample<'c>> {
+    let (_, cert) = leaf(ctx, side)?;
     let name = algorithm_name(&cert.tbs_certificate.signature.algorithm)?;
     Some(Sample::Str(Cow::Borrowed(name.as_bytes())))
 }
 
 /// `ssl_c_key_alg`: the public key algorithm's short name (`rsaEncryption`, `id-ecPublicKey`).
 pub(super) fn key_alg<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    let (_, cert) = leaf(ctx)?;
+    key_alg_of(ctx, Side::Client)
+}
+
+/// `ssl_f_key_alg`: the public key algorithm of the certificate the proxy presents.
+pub(super) fn f_key_alg<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    key_alg_of(ctx, Side::Front)
+}
+
+fn key_alg_of<'c>(ctx: &'c dyn Ctx, side: Side) -> Option<Sample<'c>> {
+    let (_, cert) = leaf(ctx, side)?;
     let name = algorithm_name(&cert.tbs_certificate.subject_pki.algorithm.algorithm)?;
     Some(Sample::Str(Cow::Borrowed(name.as_bytes())))
 }
@@ -140,10 +233,32 @@ pub(super) fn key_alg<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>>
 /// certificate has no SAN extension, or when the extension is duplicated (HAProxy takes the
 /// first one; this crate refuses).
 pub(super) fn san<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    let (_, cert) = leaf(ctx)?;
+    let (_, cert) = leaf(ctx, Side::Client)?;
     let ext = cert.tbs_certificate.subject_alternative_name().ok()??;
     let text = san::join(&ext.value.general_names)?;
     Some(Sample::Str(Cow::Owned(text.into_bytes())))
+}
+
+/// `ssl_c_policies([<oid>])`: the OIDs of the certificate policies, comma-separated. With an OID
+/// argument only that OID is given, and only when the certificate has it (`smp_fetch_ssl_c_policies`).
+/// A duplicated extension is refused, as `ssl_c_san` does.
+pub(super) fn policies<'c>(ctx: &'c dyn Ctx, args: &[Arg]) -> Option<Sample<'c>> {
+    let wanted = match args.first() {
+        None => None,
+        Some(Arg::Str(s)) => Some(s.as_str()),
+        Some(_) => return None,
+    };
+    let (_, cert) = leaf(ctx, Side::Client)?;
+    let ext = cert.tbs_certificate.get_extension_unique(&OID_X509_EXT_CERTIFICATE_POLICIES).ok()??;
+    let ParsedExtension::CertificatePolicies(policies) = ext.parsed_extension() else {
+        return None;
+    };
+    let mut ids = policies.iter().map(|p| p.policy_id.to_id_string());
+    let text = match wanted {
+        None => ids.collect::<Vec<_>>().join(", "),
+        Some(oid) => ids.find(|id| id == oid)?,
+    };
+    (!text.is_empty()).then(|| Sample::Str(Cow::Owned(text.into_bytes())))
 }
 
 /// `ssl_c_err`, `ssl_c_ca_err`, `ssl_c_ca_err_depth`: 0 on any TLS connection. HAProxy reports

@@ -7,6 +7,7 @@ use std::rc::Rc;
 use uniproxy_acl::ctx::TlsSession;
 use uniproxy_config::model::IpNet;
 use uniproxy_h1::Header;
+use uniproxy_tls::Presented;
 
 use crate::ctx::ConnInfo;
 use crate::txn::SessionVars;
@@ -27,6 +28,10 @@ pub(crate) struct ClientConn {
     pub cert: Option<Vec<u8>>,
     /// The negotiated TLS session; `None` on plain connections.
     pub session: Option<TlsSession>,
+    /// The certificate that the client was shown.
+    pub shown: Option<Presented>,
+    /// A PROXY header came first.
+    pub announced: bool,
     /// The request came through trusted proxies (`trusted_proxies`).
     pub via: Option<Via>,
     /// What the rules set for the whole connection.
@@ -47,7 +52,7 @@ pub(crate) struct Via {
 impl ClientConn {
     /// A plain HTTP/1 connection.
     pub(crate) fn plain(peer: SocketAddr, local: Option<SocketAddr>) -> ClientConn {
-        ClientConn { peer, local, tls: None, alpn: None, h2: false, cert: None, session: None, via: None, vars: SessionVars::default() }
+        ClientConn { peer, local, tls: None, alpn: None, h2: false, cert: None, session: None, shown: None, announced: false, via: None, vars: SessionVars::default() }
     }
 
     pub(crate) fn info(&self) -> ConnInfo<'_> {
@@ -58,6 +63,8 @@ impl ClientConn {
             alpn: self.alpn,
             client_cert: self.cert.as_deref(),
             session: self.session,
+            own_cert: self.shown.as_ref().and_then(Presented::der),
+            announced: self.announced,
         }
     }
 

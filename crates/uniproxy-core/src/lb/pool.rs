@@ -14,6 +14,8 @@ use super::place::{Addrs, Place};
 use super::queue::{Numbers, WaitQueue};
 use super::server::{AdminState, NEVER, Server, monotonic_ms, next_number};
 use crate::tcp::SendProxy;
+use crate::upstream::ServerTls;
+use uniproxy_config::model::Backend;
 
 /// Опции пула (HTTP-маршрута): `allbackups` и `fullconn` (см. [`Pool::with_options`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +43,7 @@ pub struct ServerSpec {
     /// `None` — без лимита.
     pub max_connections: Option<u32>,
     /// TLS к серверу; `None` — обычный TCP.
-    pub tls: Option<crate::upstream::ServerTls>,
+    pub tls: Option<ServerTls>,
     /// HTTP/2 to the server (see [`Server::http2`]).
     pub http2: bool,
     /// PROXY header sent first on each new connection (see [`Server::send_proxy`]).
@@ -82,6 +84,27 @@ impl ServerSpec {
             minconn: None,
             cut_when_down: false,
             cut_backups_when_back: false,
+        }
+    }
+
+    /// The server at `addrs` that `b` of the configuration stands for. The cookie is not set: it
+    /// depends on the route.
+    pub fn of(b: &Backend, addrs: Addrs, tls: Option<ServerTls>) -> ServerSpec {
+        ServerSpec {
+            addrs,
+            weight: b.weight,
+            backup: b.backup,
+            max_connections: b.max_connections,
+            tls,
+            http2: b.http2,
+            send_proxy: b.send_proxy.into(),
+            disabled: b.disabled,
+            maxqueue: b.maxqueue,
+            slowstart: b.slowstart,
+            cookie: None,
+            minconn: b.minconn,
+            cut_when_down: b.shutdown_when_down,
+            cut_backups_when_back: b.shutdown_backups_when_up,
         }
     }
 }
@@ -147,6 +170,7 @@ impl Pool {
                     own_queue: WaitQueue::default(),
                     maxqueue: sp.maxqueue,
                     passive: crate::passive::Passive::default(),
+                    checked: AtomicBool::new(false),
                     cookie: sp.cookie.map(|c| c.into_bytes().into_boxed_slice()),
                     minconn: sp.minconn.unwrap_or(0),
                     fullconn,

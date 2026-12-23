@@ -161,7 +161,7 @@ fn proxy_with_health(yaml: &str) -> SocketAddr {
     })
     .unwrap();
     for (pool, h) in svc.health_tasks() {
-        rt::spawn(uniproxy_core::health::run_tcp_checks(pool, h));
+        rt::spawn(uniproxy_core::health::run_checks(pool, h));
     }
     let l = rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = l.local_addr().unwrap();

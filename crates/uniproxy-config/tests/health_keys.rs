@@ -90,7 +90,6 @@ fn kinds_redis_smtp_tcp_and_http_on_routes() {
 fn unknown_kinds_are_errors_with_a_reason() {
     let e = route_health("{type: nonsense}").unwrap_err();
     assert!(e.contains("проверки") || e.contains("вид"), "{e}");
-    assert!(listener_health("{type: http}").is_err(), "http is for routes only");
 }
 
 #[test]
@@ -162,8 +161,22 @@ fn agent_block_defaults_inter_to_two_seconds() {
     assert!(route_health("{agent: {port: 9000, inter: 0s}}").is_err());
 }
 
+/// What only one kind of check has makes it that kind, on a listener as on a route.
 #[test]
-fn http_only_keys_are_rejected_on_listeners() {
-    assert!(listener_health("{path: /h}").is_err());
-    assert!(listener_health("{expect: [{status: \"200\"}]}").is_err());
+fn the_keys_say_the_kind_when_type_does_not() {
+    assert_eq!(listener_health("{every: 1s}").unwrap().kind, CheckKind::Tcp);
+    assert_eq!(listener_health("{type: http}").unwrap().kind, CheckKind::Http);
+    let h = listener_health("{path: /primary, method: OPTIONS, expect: [{status: \"200\"}]}").unwrap();
+    assert_eq!((h.kind, h.path.as_deref(), &*h.method, h.expect.len()), (CheckKind::Http, Some("/primary"), "OPTIONS", 1));
+    assert_eq!(route_health("{tcp: [{send: a}]}").unwrap().kind, CheckKind::Tcp);
+}
+
+#[test]
+fn a_key_of_another_kind_is_an_error() {
+    for (keys, wrong) in [("type: redis, path: /up", "path"), ("type: tcp, headers: {a: b}", "headers"), ("type: http, tcp: [{send: a}]", "tcp"), ("path: /up, tcp: [{send: a}]", "path")] {
+        for e in [route_health(&format!("{{{keys}}}")), listener_health(&format!("{{{keys}}}"))] {
+            let e = e.unwrap_err();
+            assert!(e.contains(&format!("{wrong} задаётся только для вида")), "{keys}: {e}");
+        }
+    }
 }

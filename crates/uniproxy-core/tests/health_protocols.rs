@@ -2,13 +2,15 @@
 //! with real protocol bytes: success, an error reply, a reply in single bytes, a truncated reply
 //! followed by close, and garbage. Request bytes are compared with tcpcheck.c.
 
+use crate::support::check_all;
+
 use std::sync::Arc;
 use std::time::Duration;
 
 use uniproxy_buf::Buf;
 use uniproxy_config::model::{CheckKind, HealthCheck, InitState, MysqlMode};
 use uniproxy_core::health::protocols::{self, LDAP_BIND_REQUEST, Protocol};
-use uniproxy_core::health::{CheckParams, run_tcp_checks};
+use uniproxy_core::health::CheckParams;
 use uniproxy_core::lb::{Algo, Pool};
 use uniproxy_rt::{self as rt, TcpListener, TcpStream};
 
@@ -268,7 +270,7 @@ fn ldap_check_through_the_health_loop_marks_the_server_up() {
         let h = HealthCheck { kind: CheckKind::Ldap, ..HealthCheck::default() };
         let params = CheckParams { every: Duration::from_millis(20), timeout: Duration::from_millis(500), rise: 1, fall: 1, init_state: InitState::FullyDown, ..CheckParams::from(&h) };
         let pool = Pool::new(vec![(addr, 1, false)], Algo::RoundRobin);
-        rt::spawn(run_tcp_checks(pool.clone(), params));
+        rt::spawn(check_all(&pool, params));
         for _ in 0..200 {
             if pool.servers()[0].is_up() {
                 return;

@@ -5,8 +5,10 @@
 //! (Prometheus, JSON, CSV) live in their own modules and consume [`Snapshot`].
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Acquire;
 
-use crate::block::Block;
+use crate::block::{self, Block};
 use crate::hist::Histogram;
 use crate::layout::{Layout, be, fe};
 use crate::rate::{self, PERIOD_MS};
@@ -152,19 +154,27 @@ impl Snapshot {
 /// Sums slots across the thread blocks.
 struct Reader<'a> {
     blocks: &'a [Arc<Block>],
+    /// What was there when the cumulative slots were cleared; see `clear.rs`.
+    baseline: &'a [AtomicU64],
     now_ms: u64,
 }
 
 impl Reader<'_> {
+    /// A cumulative counter: the sum since it was last cleared.
     fn sum(&self, slot: usize) -> u64 {
-        self.blocks
-            .iter()
-            .fold(0u64, |a, b| a.wrapping_add(b.read(slot)))
+        // First what is taken away: whoever sees it sees no block older than the clearing did, so
+        // that the difference is not below zero.
+        let cleared = self.baseline[slot].load(Acquire);
+        self.raw(slot).wrapping_sub(cleared)
+    }
+
+    fn raw(&self, slot: usize) -> u64 {
+        block::sum(self.blocks, slot)
     }
 
     fn gauge(&self, slot: usize) -> i64 {
-        // Wrapping sum of per-thread values, reinterpreted as the signed total.
-        self.sum(slot) as i64
+        // Wrapping sum of per-thread values, reinterpreted as the signed total. Not cleared.
+        self.raw(slot) as i64
     }
 
     /// Requests per second over the window at `slot` (3 slots), all threads.
@@ -205,7 +215,11 @@ impl Reader<'_> {
 impl Registry {
     /// How many connections of `frontend` are open.
     pub fn connections(&self, frontend: FrontendId) -> u64 {
-        let r = Reader { blocks: self.blocks(), now_ms: 0 };
+        let r = Reader {
+            blocks: self.blocks(),
+            baseline: self.baseline(),
+            now_ms: 0,
+        };
         // A thread closes only what it has opened, but may do it between two reads of ours.
         r.gauge(self.layout().frontend_base(frontend.index()) + fe::CONNECTIONS_CURRENT).max(0) as u64
     }
@@ -222,6 +236,7 @@ impl Registry {
         let layout: Layout = self.layout();
         let r = Reader {
             blocks: self.blocks(),
+            baseline: self.baseline(),
             now_ms,
         };
 

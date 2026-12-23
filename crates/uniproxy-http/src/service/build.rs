@@ -1,9 +1,9 @@
 //! Compiling the configuration into an [`HttpService`]. Every error in rules, ACLs, tables and
 //! pages is collected, so that one run reports them all.
 
-use uniproxy_config::model::{Backend, Proxy, ProxyProtocol, Site};
+use uniproxy_config::model::{Backend, Proxy, Site};
+use uniproxy_core::health::ChecksBuilder;
 use uniproxy_core::lb::{Addrs, ServerSpec};
-use uniproxy_core::tcp::SendProxy;
 use uniproxy_core::upstream::TlsBuilder;
 use uniproxy_rules::{Phase, RuleSet};
 
@@ -145,27 +145,6 @@ fn routes(router: &Router, opts: &HttpOptions, servers: Servers<'_>) -> Result<V
     Ok(out)
 }
 
-/// The check settings of one backend's servers: its own `check` port and address, and the TLS
-/// settings a check needs when the server has none (see `wants_tls` in `uniproxy_core::health`).
-fn check_target(p: &Proxy, b: &Backend, tls_builder: &mut TlsBuilder) -> Result<uniproxy_core::health::CheckTarget, String> {
-    let (port, addr) = (b.check.as_ref().and_then(|c| c.port), b.check.as_ref().and_then(|c| c.addr));
-    let moved = port.or(p.health.port).is_some() || addr.or(p.health.addr).is_some();
-    let tls = if !b.tls && uniproxy_core::health::target::wants_tls(p.health.tls, moved, false) {
-        tls_builder.server(&Backend { tls: true, ..b.clone() }, &p.backend_tls)?
-    } else {
-        None
-    };
-    Ok(uniproxy_core::health::CheckTarget { port, addr, tls })
-}
-
-fn send_proxy_of(p: ProxyProtocol) -> SendProxy {
-    match p {
-        ProxyProtocol::Off => SendProxy::Off,
-        ProxyProtocol::V1 => SendProxy::V1,
-        ProxyProtocol::V2 => SendProxy::V2,
-    }
-}
-
 /// A proxy route, and the index of its first server for each backend (a backend with replicas
 /// has several).
 fn proxy_route(
@@ -177,34 +156,21 @@ fn proxy_route(
     let algo = Algo::try_from(&p.balance).map_err(|e| format!("balance {} is not implemented yet for HTTP routes", e.0))?;
     let mut specs = Vec::new();
     let mut first = Vec::new();
-    let mut targets = Vec::new();
+    let mut checks = ChecksBuilder::new(&p.health, &p.backend_tls);
     for b in &p.backends {
         let tls = tls_builder.server(b, &p.backend_tls)?;
         let start = specs.len();
         first.push(start);
         specs.extend(servers(b)?.into_iter().map(|addrs| ServerSpec {
-            weight: b.weight,
-            backup: b.backup,
-            max_connections: b.max_connections,
-            tls: tls.clone(),
-            http2: b.http2,
-            send_proxy: send_proxy_of(b.send_proxy),
-            disabled: b.disabled,
-            maxqueue: b.maxqueue,
-            cut_when_down: b.shutdown_when_down,
-            cut_backups_when_back: b.shutdown_backups_when_up,
-            slowstart: b.slowstart,
-            minconn: b.minconn,
             // A server without `cookie:` gets an id derived from its name.
             cookie: p.cookie.as_ref().map(|ck| {
                 b.cookie.clone().unwrap_or_else(|| {
                     uniproxy_core::cookie::id_of(&addrs.name, ck.dynamic_cookie_key.as_deref().map(str::as_bytes))
                 })
             }),
-            ..ServerSpec::new(addrs)
+            ..ServerSpec::of(b, addrs, tls.clone())
         }));
-        let target = check_target(p, b, tls_builder)?;
-        targets.extend(std::iter::repeat_n(target, specs.len() - start));
+        checks.add(b, specs.len() - start, tls_builder)?;
     }
     let route = ProxyRoute {
         pool: Pool::with_options(
@@ -219,7 +185,7 @@ fn proxy_route(
         request: p.timeouts.request,
         idle: p.timeouts.idle,
         tunnel: p.timeouts.tunnel.unwrap_or(p.timeouts.idle),
-        health: p.health.enabled.then(|| CheckParams { targets: targets.into(), ..CheckParams::from(&p.health) }),
+        checks: checks.done(),
         retries: p.retries,
         cookie: p.cookie.as_ref().map(|ck| Arc::new(crate::persist::CookieRt::new(ck))),
         retry_on: p.retry_on.clone(),
@@ -266,8 +232,7 @@ fn statistics(routes: &[RouteRt], hosts: &[String], threads: usize) -> Result<St
         if let RouteRt::Proxy(p) = route {
             let all = p.pool.servers().iter().enumerate();
             servers.extend(all.map(|(k, s)| registry.server(id, overview::server_name(s, k), s.backup)));
-            let check = p.health.as_ref().map(|h| overview::CheckLayer::of(&h.probe));
-            backends.push(overview::Backend { id, name, pool: p.pool.clone(), servers: servers.clone(), check });
+            backends.push(overview::Backend { id, name, pool: p.pool.clone(), servers: servers.clone(), check: p.checks.layer() });
         }
         ids.backends.push(id);
         ids.servers.push(servers);

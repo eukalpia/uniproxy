@@ -70,6 +70,11 @@ pub trait Backend {
         None
     }
 
+    /// The environment variables of the process, for `show env`.
+    fn env(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
     /// The DNS servers that are asked for the addresses of servers, for `show resolvers`.
     fn resolvers(&self) -> Vec<Resolver> {
         Vec::new()
@@ -93,7 +98,8 @@ pub trait ServerControl {
     fn set_weight(&mut self, weight: Weight) -> Result<(), String>;
     /// `(user weight, initial weight)`, for `get weight`.
     fn weights(&self) -> (u32, u32);
-    fn set_addr(&mut self, addr: &str, port: Option<u16>) -> Result<(), String>;
+    /// Changes the address and, when given, the port. Returns HAProxy's report of the change.
+    fn set_addr(&mut self, addr: &str, port: Option<u16>) -> Result<String, String>;
     fn set_health(&mut self, state: HealthState) -> Result<(), String>;
     fn set_agent(&mut self, up: bool) -> Result<(), String>;
     fn set_health_check(&mut self, enabled: bool) -> Result<(), String>;

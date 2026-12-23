@@ -293,10 +293,50 @@ fn predefined_acls() {
 }
 
 #[test]
+fn predefined_method_acls_match_only_their_method() {
+    let s = set();
+    let want = [
+        ("METH_CONNECT", "CONNECT"),
+        ("METH_DELETE", "DELETE"),
+        ("METH_HEAD", "HEAD"),
+        ("METH_OPTIONS", "OPTIONS"),
+        ("METH_PUT", "PUT"),
+        ("METH_TRACE", "TRACE"),
+    ];
+    for (acl, method) in want {
+        assert!(eval(&s, acl, &ctx("/", method)), "{acl} matches {method}");
+        assert!(!eval(&s, acl, &ctx("/", "GET")), "{acl} does not match GET");
+    }
+    assert!(!eval(&s, "METH_HEAD", &ctx("/", "GET")));
+    assert!(!eval(&s, "METH_POST", &ctx("/", "PUT")));
+}
+
+#[test]
+fn predefined_http_is_true_for_a_request_with_a_version_only() {
+    let s = set();
+    let mut h1 = ctx("/", "GET");
+    h1.version = Some(b"1.1".to_vec());
+    assert!(eval(&s, "HTTP", &h1));
+    let mut tcp = ctx("/", "GET");
+    tcp.version = None;
+    assert!(!eval(&s, "HTTP", &tcp), "a TCP session has no request version");
+    // HTTP/3 is not served, so no request can match HTTP_3.0.
+    assert!(!eval(&s, "HTTP_3.0", &h1));
+}
+
+#[test]
+fn predefined_http_content_needs_a_content_length_above_zero() {
+    let s = set();
+    assert!(eval(&s, "HTTP_CONTENT", &ctx("/", "POST").header("content-length", "12")));
+    assert!(!eval(&s, "HTTP_CONTENT", &ctx("/", "POST").header("content-length", "0")));
+    assert!(!eval(&s, "HTTP_CONTENT", &ctx("/", "GET")));
+}
+
+#[test]
 fn predefined_acls_needing_missing_fetches_report_it() {
     let s = set();
-    let e = err_of(&s, "HTTP");
-    assert!(e.message.contains("req.proto_http"), "{e}");
+    let e = err_of(&s, "RDP_COOKIE");
+    assert!(e.message.contains("req.rdp_cookie_cnt"), "{e}");
     let e = err_of(&s, "WAIT_END");
     assert!(e.message.contains("wait_end"), "{e}");
 }

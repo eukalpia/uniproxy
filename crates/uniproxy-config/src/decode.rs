@@ -18,6 +18,7 @@ mod errors_pages;
 mod hash;
 mod global;
 mod health;
+mod server_check;
 mod listen;
 mod log;
 mod options;

@@ -6,8 +6,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
+use uniproxy_config::model::ProxyProtocol;
 use uniproxy_rt::{self as rt, LocalAccept, TcpStream};
 
+use crate::announce::Client;
 use crate::lb::{Lease, PickError, Picker};
 use crate::meter::Meter;
 use crate::pipe::{End, Way, pipe};
@@ -22,6 +24,16 @@ pub enum SendProxy {
     V2,
 }
 
+impl From<ProxyProtocol> for SendProxy {
+    fn from(p: ProxyProtocol) -> SendProxy {
+        match p {
+            ProxyProtocol::Off => SendProxy::Off,
+            ProxyProtocol::V1 => SendProxy::V1,
+            ProxyProtocol::V2 => SendProxy::V2,
+        }
+    }
+}
+
 /// Settings of one TCP listener, as seen by one thread.
 #[derive(Debug, Clone)]
 pub struct TcpProxyConfig {
@@ -33,7 +45,6 @@ pub struct TcpProxyConfig {
     pub retries: u32,
     /// Expect a PROXY protocol header from the client before anything else.
     pub accept_proxy: bool,
-    pub send_proxy: SendProxy,
     /// Connections this thread may hold at once; extra ones are accepted and closed.
     pub max_connections: u32,
     /// Time allowed for the client's PROXY header to arrive.
@@ -149,19 +160,13 @@ async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &T
         session.moved(way, n);
     };
 
-    // 4. PROXY header, then the bytes already read from the client.
-    let mut head = Vec::new();
-    match cfg.send_proxy {
-        SendProxy::Off => {}
-        SendProxy::V1 => proxy_protocol::encode_v1(&origin, &mut head),
-        SendProxy::V2 => proxy_protocol::encode_v2(&origin, &mut head),
-    }
-    head.extend_from_slice(&data);
-    if !crate::tcp_rules::send_head(&server, head).await {
+    // 4. The bytes already read from the client.
+    let read = data.len() as u64;
+    if !crate::tcp_rules::send_head(&server, data).await {
         visit.end = server.fate().end("SD");
         return;
     }
-    moved(Way::Up, data.len() as u64);
+    moved(Way::Up, read);
 
     // 5. Forward until done. `lease` keeps the server's active count until here.
     let end = pipe(&client, &server, cfg.idle_timeout, moved).await.end;
@@ -198,7 +203,8 @@ async fn connect_with_retries(
         let server = lease.server();
         (visit.end, visit.server) = ("KC", Some(lease.index()));
         let started = Instant::now();
-        let connected = crate::upstream::connect_with(server, server.tls.as_ref(), None, cfg.connect_timeout, &cfg.server_opts).await;
+        let client = visit.local.map(|dst| Client { src: visit.client, dst });
+        let connected = crate::upstream::connect_with(server, server.tls.as_ref(), client, cfg.connect_timeout, &cfg.server_opts).await;
         visit.connect = Some(visit.connect.unwrap_or_default() + started.elapsed());
         match connected {
             Ok(s) => {

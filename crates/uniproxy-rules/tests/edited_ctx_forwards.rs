@@ -26,7 +26,7 @@ impl Ctx for Base {
         Some(FrontConn { http_major: 2, received_proxy: false, streams_limit: None })
     }
     fn tls_session(&self) -> Option<TlsSession> {
-        Some(TlsSession { protocol: "TLSv1.3", cipher: Some("TLS_AES_128_GCM_SHA256"), key_bits: Some(128), resumed: true })
+        Some(TlsSession { protocol: "TLSv1.3", cipher: Some("TLS_AES_128_GCM_SHA256"), key_bits: Some(128), resumed: true, curve: Some("X25519") })
     }
     fn backend_conn(&self) -> Option<BackConn> {
         Some(BackConn {
@@ -37,11 +37,17 @@ impl Ctx for Base {
             initial_weight: 10,
             weight: 0,
             reused: true,
-            tls: Some(TlsSession { protocol: "TLSv1.2", cipher: None, key_bits: None, resumed: false }),
+            tls: Some(TlsSession { protocol: "TLSv1.2", cipher: None, key_bits: None, resumed: false, curve: None }),
         })
     }
     fn backend_alpn(&self) -> Option<&[u8]> {
         Some(b"http/1.1")
+    }
+    fn ssl_client_cert(&self) -> Option<&[u8]> {
+        Some(b"the client's")
+    }
+    fn ssl_front_cert(&self) -> Option<&[u8]> {
+        Some(b"ours")
     }
 }
 
@@ -67,4 +73,5 @@ fn edited_ctx_forwards_frontend_backend_and_tls_session_facts() {
     assert_eq!((be.server_id, be.up, be.weight), (3, false, 0));
     assert_eq!(be.tls.map(|t| t.protocol), Some("TLSv1.2"));
     assert_eq!(e.backend_alpn(), Some(&b"http/1.1"[..]));
+    assert_eq!((e.ssl_client_cert(), e.ssl_front_cert()), (Some(&b"the client's"[..]), Some(&b"ours"[..])));
 }

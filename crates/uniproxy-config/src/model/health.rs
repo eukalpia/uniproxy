@@ -59,11 +59,23 @@ pub struct HealthCheck {
     pub send_proxy: Option<bool>,
 }
 
-/// `to[].check`: порт и/или адрес проверки этого сервера (HAProxy `port`, `addr` у `server`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `to[].check`: что в проверках одного сервера иначе, чем в `health` маршрута (у HAProxy это
+/// параметры `server`). `None` — как у маршрута.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ServerCheck {
+    /// `check: off`: сервер не проверяется и считается живым (у HAProxy — `server` без `check`).
+    pub off: bool,
     pub port: Option<u16>,
     pub addr: Option<std::net::IpAddr>,
+    pub tls: Option<bool>,
+    pub send_proxy: Option<bool>,
+    pub sni: Option<String>,
+    pub every: Option<Duration>,
+    pub timeout: Option<Duration>,
+    pub fastinter: Option<Duration>,
+    pub downinter: Option<Duration>,
+    pub rise: Option<u32>,
+    pub fall: Option<u32>,
 }
 
 /// Значения по умолчанию для HTTP-маршрута: `GET /` каждые 5 с, 2 успеха / 3 неудачи.

@@ -39,11 +39,31 @@ fn interval_and_state_parameters_are_uniform_and_carried() {
     assert_eq!(h.sni.as_deref(), Some("api.internal"));
 }
 
+/// HAProxy has these options at the server: the route gets what all have in common, a server the
+/// rest.
 #[test]
-fn fastinter_differing_between_servers_is_error() {
-    let servers = "    server s1 10.0.0.1:8080 check fastinter 500ms\n    server s2 10.0.0.2:8080 check fastinter 1s\n";
-    let d = fail(&app("", servers));
-    assert!(has_error(&d, 9, "fastinter"), "{d:#?}");
+fn what_is_different_stays_with_the_server() {
+    let servers = "    server s1 10.0.0.1:8080 check port 8008 inter 1s fastinter 500ms rise 3\n\
+                   \x20   server s2 10.0.0.2:8080 check port 8008 inter 1s\n\
+                   \x20   server s3 10.0.0.3:8080 check port 8008 inter 4s fall 7 check-ssl\n\
+                   \x20   server s4 10.0.0.4:8080 backup\n";
+    let (cfg, _) = ok(&app("", servers));
+    let p = only_proxy(&cfg, "a.example.com");
+    let (ms, h) = (|n| Some(Duration::from_millis(n)), &p.health);
+    assert_eq!((h.port, Some(h.every), Some(h.timeout), h.fastinter, h.rise, h.fall, h.tls), (Some(8008), ms(1000), ms(1000), None, 3, 3, None));
+    let own = |c| Some(ServerCheck { ..c });
+    let none = ServerCheck::default;
+    assert_eq!(p.backends[0].check, own(ServerCheck { fastinter: ms(500), ..none() }));
+    assert_eq!(p.backends[1].check, own(ServerCheck { rise: Some(2), ..none() }));
+    assert_eq!(p.backends[2].check, own(ServerCheck { every: ms(4000), timeout: ms(4000), rise: Some(2), fall: Some(7), tls: Some(true), ..none() }));
+    assert_eq!(p.backends[3].check, own(ServerCheck { off: true, ..none() }));
+}
+
+#[test]
+fn options_of_a_check_that_is_not_there_are_a_warning() {
+    let (cfg, d) = ok(&app("", "    server s1 10.0.0.1:8080 port 8008 check-ssl\n"));
+    assert!(!only_proxy(&cfg, "a.example.com").health.enabled);
+    assert!(d.iter().any(|d| d.severity == Severity::Warning && d.message.contains("port, check-ssl не действует без check")), "{d:#?}");
 }
 
 #[test]
@@ -126,9 +146,16 @@ fn http_check_send_body_is_refused() {
 
 #[test]
 fn disable_on_404_and_log_health_checks_map() {
-    let backend = "    option log-health-checks\n    http-check disable-on-404\n";
+    let backend = "    option log-health-checks\n    option httpchk\n    http-check disable-on-404\n";
     let h = health(&app(backend, CHECKED));
     assert!(h.log_checks && h.disable_on_404);
+}
+
+#[test]
+fn http_check_rules_without_httpchk_are_a_warning() {
+    let (cfg, d) = ok(&app("    http-check disable-on-404\n", CHECKED));
+    assert!(!only_proxy(&cfg, "a.example.com").health.disable_on_404);
+    assert!(d.iter().any(|d| d.line == 8 && d.message.contains("http-check без option httpchk")), "{d:#?}");
 }
 
 #[test]
@@ -203,16 +230,21 @@ fn tcp_check_expect_with_extra_conditions_is_error() {
     assert!(has_error(&d, 8, "min-recv"), "{d:#?}");
 }
 
+/// The usual configuration for PostgreSQL with Patroni.
 #[test]
-fn http_check_in_tcp_backend_is_error() {
-    let src = "frontend mail\n\
-               \x20   bind :2525\n\
+fn a_tcp_backend_may_be_checked_over_http() {
+    let src = "listen postgres\n\
+               \x20   bind :5000\n\
                \x20   mode tcp\n\
-               \x20   default_backend mx\n\
-               backend mx\n\
-               \x20   mode tcp\n\
-               \x20   option httpchk GET /\n\
-               \x20   server m1 10.0.0.5:25 check\n";
-    let d = fail(src);
-    assert!(has_error(&d, 7, "httpchk"), "{d:#?}");
+               \x20   option httpchk OPTIONS /primary\n\
+               \x20   http-check expect status 200\n\
+               \x20   default-server inter 3s fall 3 rise 2 on-marked-down shutdown-sessions\n\
+               \x20   server pg1 10.0.0.1:5432 maxconn 100 check port 8008\n\
+               \x20   server pg2 10.0.0.2:5432 maxconn 100 check port 8008\n";
+    let (cfg, _) = ok(src);
+    let l = &cfg.tcp[0];
+    let h = &l.health;
+    assert_eq!((&h.kind, &*h.method, h.path.as_deref(), h.port, h.expect.len()), (&CheckKind::Http, "OPTIONS", Some("/primary"), Some(8008), 1));
+    assert_eq!((h.every, h.fall, h.rise), (Duration::from_secs(3), 3, 2));
+    assert!(l.backends.iter().all(|b| b.shutdown_when_down && b.check.is_none() && b.max_connections == Some(100)));
 }

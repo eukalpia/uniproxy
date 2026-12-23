@@ -35,6 +35,20 @@ pub fn effective_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// The name of this computer, as it was when somebody first asked.
+pub fn hostname() -> Option<&'static str> {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let ask = || {
+        let mut buf = [0u8; 256];
+        // SAFETY: `buf` is writable for the length that is passed.
+        let r = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+        // A name that is too long may come without the zero at its end.
+        let end = buf.iter().position(|b| *b == 0).filter(|end| r == 0 && *end > 0)?;
+        String::from_utf8(buf[..end].to_vec()).ok()
+    };
+    NAME.get_or_init(ask).as_deref()
+}
+
 /// CPUs the calling thread may run on, ascending. Linux only; `Unsupported` elsewhere.
 #[cfg(target_os = "linux")]
 pub fn allowed_cpus() -> std::io::Result<Vec<usize>> {

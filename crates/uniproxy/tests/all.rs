@@ -14,4 +14,5 @@ mod lists;
 mod name_server;
 mod stderr;
 mod support;
+mod tcp_checks;
 mod tcp_log;

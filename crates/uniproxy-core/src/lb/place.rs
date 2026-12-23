@@ -111,6 +111,11 @@ impl Place {
         let _ = self.ask.set(ask);
     }
 
+    /// Whether a resolver gives the addresses of this name.
+    pub fn is_asked(&self) -> bool {
+        self.ask.get().is_some()
+    }
+
     pub fn ask(&self) {
         if let Some(ask) = self.ask.get() {
             ask();

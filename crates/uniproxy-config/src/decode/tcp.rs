@@ -7,6 +7,7 @@ use crate::value;
 
 use super::backend::{decode_backend_tls, decode_backends};
 use super::health::{decode_health, default_tcp_health};
+use super::server_check::check_server_checks;
 use super::listen_opts::{Role, decode_listener, decode_server};
 use super::rules::{decode_acls, decode_rule_list};
 use super::timeouts::{decode_tcp_timeouts, default_tcp_timeouts};
@@ -63,11 +64,15 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)>
     let to_node = required(d, entries, node.pos, "to");
 
     let listen = listen_node.and_then(|n| decode_listener(d, n, Role::Tcp).map(|(a, o)| (a, o, n.pos)));
-    let backends = to_node.and_then(|n| decode_backends(d, n)).and_then(|list| {
+    let send_proxy = match get(entries, "send_proxy") {
+        Some(e) => typed(d, &e.value, value::parse_proxy_protocol),
+        None => Some(ProxyProtocol::Off),
+    };
+    let backends = to_node.zip(send_proxy).and_then(|(n, send_proxy)| decode_backends(d, n, send_proxy)).and_then(|list| {
         // What the TCP listeners do not do is an error, not a key without effect. `maxqueue` is for
         // clients that belong to a server, and nothing ties them to one here.
-        if list.iter().any(|b| b.track.is_some() || b.check.is_some() || b.maxqueue > 0) {
-            d.err(node.pos, "track, check и maxqueue у сервера tcp не поддерживаются: только HTTP-маршруты", None);
+        if list.iter().any(|b| b.track.is_some() || b.maxqueue > 0 || b.cookie.is_some() || b.minconn.is_some()) {
+            d.err(node.pos, "track, maxqueue, cookie и minconn у сервера tcp не поддерживаются: только HTTP-маршруты", None);
             return None;
         }
         Some(list)
@@ -101,10 +106,6 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)>
         Some(e) => bool_value(d, &e.value),
         None => Some(false),
     };
-    let send_proxy = match get(entries, "send_proxy") {
-        Some(e) => typed(d, &e.value, value::parse_proxy_protocol),
-        None => Some(ProxyProtocol::Off),
-    };
     let max_connections = match get(entries, "max_connections") {
         Some(e) => plain_typed(
             d,
@@ -124,6 +125,10 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)>
 
     let server = decode_server(d, entries)?;
     let (addr, listen_opts, listen_pos) = listen?;
+    let (backends, health) = (backends?, health?);
+    if !check_server_checks(d, &backends, &health, node.pos) {
+        return None;
+    }
     Some((
         TcpListener {
             listen: addr,
@@ -133,15 +138,14 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)>
             source: server.source,
             server_tfo: server.tfo,
             logging: TcpLogging { on: log?, dontlog_normal: dontlog_normal?, dontlog_null: dontlog_null? },
-            backends: backends?,
+            backends,
             balance: balance?,
-            health: health?,
+            health,
             timeouts: timeouts?,
             backend_tls: backend_tls?,
             acls: acls?,
             tcp_request: tcp_request?,
             accept_proxy: accept_proxy?,
-            send_proxy: send_proxy?,
             max_connections: max_connections?,
             retries: retries?,
         },

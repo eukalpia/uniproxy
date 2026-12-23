@@ -192,7 +192,9 @@ fn dns_names(leaf: &CertificateDer<'_>) -> Result<Vec<String>, Error> {
 impl ResolvesServerCert for CertStore {
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let of_name = client_hello.server_name().and_then(|sni| self.find(sni));
-        of_name.and_then(|c| c.pick(client_hello.signature_schemes())).or_else(|| self.default.clone())
+        let chosen = of_name.and_then(|c| c.pick(client_hello.signature_schemes())).or_else(|| self.default.clone());
+        crate::presented::chosen(&chosen);
+        chosen
     }
 }
 

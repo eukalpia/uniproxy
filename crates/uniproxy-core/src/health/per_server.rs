@@ -1,0 +1,83 @@
+//! The checks of a pool: what the route says, with what each server has set differently.
+
+use std::sync::Arc;
+
+use uniproxy_config::model::{Backend, BackendTls, HealthCheck};
+
+use super::CheckParams;
+use super::target::wants_tls;
+use crate::overview::CheckLayer;
+use crate::upstream::TlsBuilder;
+
+/// The check of each server of a pool; `None` for one that is not checked and counts as up.
+#[derive(Debug, Clone, Default)]
+pub struct Checks(Arc<[Option<CheckParams>]>);
+
+impl Checks {
+    /// The same check for each of `servers` servers.
+    pub fn alike(check: CheckParams, servers: usize) -> Checks {
+        Checks(vec![Some(check); servers].into())
+    }
+
+    /// The check of server `i`.
+    pub fn of(&self, i: usize) -> Option<&CheckParams> {
+        self.0.get(i)?.as_ref()
+    }
+
+    /// How far the checks go; `None` if no server has one.
+    pub fn layer(&self) -> Option<CheckLayer> {
+        self.0.iter().flatten().next().map(|c| CheckLayer::of(&c.probe))
+    }
+}
+
+/// Collects the [`Checks`] while the servers of a route are made.
+pub struct ChecksBuilder<'a> {
+    /// `None`: `health: off`.
+    route: Option<CheckParams>,
+    backend_tls: &'a BackendTls,
+    each: Vec<Option<CheckParams>>,
+}
+
+impl<'a> ChecksBuilder<'a> {
+    pub fn new(health: &HealthCheck, backend_tls: &'a BackendTls) -> ChecksBuilder<'a> {
+        ChecksBuilder { route: health.enabled.then(|| CheckParams::from(health)), backend_tls, each: Vec::new() }
+    }
+
+    /// The next `servers` servers are those of `b`.
+    pub fn add(&mut self, b: &Backend, servers: usize, tls: &mut TlsBuilder) -> Result<(), String> {
+        let check = match &self.route {
+            Some(route) => of_server(route, b, self.backend_tls, tls)?,
+            None => None,
+        };
+        self.each.extend(std::iter::repeat_n(check, servers));
+        Ok(())
+    }
+
+    pub fn done(self) -> Checks {
+        Checks(self.each.into())
+    }
+}
+
+fn of_server(route: &CheckParams, b: &Backend, backend_tls: &BackendTls, tls: &mut TlsBuilder) -> Result<Option<CheckParams>, String> {
+    let mut p = route.clone();
+    if let Some(own) = &b.check {
+        if own.off {
+            return Ok(None);
+        }
+        p.port = own.port.or(p.port);
+        p.addr = own.addr.or(p.addr);
+        p.tls = own.tls.or(p.tls);
+        p.send_proxy = own.send_proxy.or(p.send_proxy);
+        p.sni = own.sni.clone().or(p.sni);
+        p.every = own.every.unwrap_or(p.every);
+        p.timeout = own.timeout.unwrap_or(p.timeout);
+        p.fastinter = own.fastinter.or(p.fastinter);
+        p.downinter = own.downinter.or(p.downinter);
+        p.rise = own.rise.unwrap_or(p.rise);
+        p.fall = own.fall.unwrap_or(p.fall);
+    }
+    if !b.tls && wants_tls(p.tls, p.is_moved(), false) {
+        p.own_tls = tls.server(&Backend { tls: true, ..b.clone() }, backend_tls)?;
+    }
+    Ok(Some(p))
+}

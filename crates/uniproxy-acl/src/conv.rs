@@ -36,10 +36,15 @@ mod fix;
 mod hash;
 mod int;
 mod json;
+mod jwt;
+mod jwt_key;
 mod map;
+mod mqtt;
 mod net;
 mod not_impl;
 mod proto;
+mod rfc7239;
+mod rfc7239_parse;
 mod string;
 mod table;
 mod tr;
@@ -100,8 +105,8 @@ pub enum Data {
     Proto(Box<proto::ProtoSpec>),
     /// `utime`, `ltime` and their ms and us forms: the format.
     Time(uniproxy_time::Format),
-    /// `jwt_verify_secret`: the algorithm and the secret, see [`crypto`].
-    Jwt(Box<crypto::JwtSpec>),
+    /// `jwt_verify*`: the algorithm and the key.
+    Jwt(Box<jwt::Spec>),
 }
 
 /// Where the configuration-time environment comes from: the directory that relative file names
@@ -147,12 +152,22 @@ pub struct ConvDef {
     pub f: ConvFn,
 }
 
+impl ConvDef {
+    /// Whether it gives the verdict on a signed token.
+    pub fn of_token(&self) -> bool {
+        self.name.starts_with("jwt_verify")
+    }
+}
+
 /// Finds a converter by its exact name (`map_str_int`, `lower`, ...).
 pub fn lookup(name: &str) -> Option<&'static ConvDef> {
     TABLE
         .iter()
         .chain(MAP_TABLE.iter())
         .chain(table::tables())
+        .chain(rfc7239::TABLE.iter())
+        .chain(jwt::TABLE.iter())
+        .chain(mqtt::TABLE.iter())
         .find(|d| d.name == name)
 }
 
@@ -437,7 +452,6 @@ pub static TABLE: &[ConvDef] = &[
     ConvDef { name: "ip.fp", args: some(0, 1), sig: "i", input: BIN_IN, out: Kind::Bin, prep: Some(net::prep_ip_fp), f: net::c_ip_fp },
     ConvDef { name: "fix_is_valid", args: ArgSpec::None, sig: "", input: BIN_IN, out: Kind::Bool, prep: None, f: fix::c_fix_is_valid },
     ConvDef { name: "fix_tag_value", args: some(1, 1), sig: "s", input: BIN_IN, out: Kind::Bin, prep: Some(fix::prep_fix_tag_value), f: fix::c_fix_tag_value },
-    ConvDef { name: "jwt_verify_secret", args: some(2, 2), sig: "SS", input: STR_IN, out: Kind::Int, prep: Some(crypto::prep_jwt_verify_secret), f: crypto::c_jwt_verify_secret },
     ConvDef { name: "protobuf", args: some(1, 2), sig: "ss", input: BIN_IN, out: Kind::Bin, prep: Some(proto::prep_protobuf), f: proto::c_protobuf },
     ConvDef { name: "ungrpc", args: some(1, 2), sig: "ss", input: BIN_IN, out: Kind::Bin, prep: Some(proto::prep_ungrpc), f: proto::c_ungrpc },
     ConvDef {

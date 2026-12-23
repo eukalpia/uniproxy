@@ -11,13 +11,24 @@ mod tables;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use uniproxy_api::{Activity, Backend, FrontendControl, Info, Level, ServerControl, ServerState, Session, StatRow, TableSummary};
+use uniproxy_api::{Activity, Backend, CounterScope, FrontendControl, Info, Level, ServerControl, ServerState, Session, StatRow, TableSummary};
+use uniproxy_core::lb::Pool;
 use uniproxy_core::overview::{self, server_name};
 use uniproxy_rt::overload;
+use uniproxy_stats::{Registry, ServerId};
 
 use crate::Admin;
 use servers::ServerCtl;
 use tables::TableCtl;
+
+/// Index of the server of `pool` that `name` names: `<name>#<k>`, the name, or the address.
+fn position(pool: &Pool, name: &str) -> Option<usize> {
+    pool.servers()
+        .iter()
+        .enumerate()
+        .find(|(k, s)| server_name(s, *k) == name || s.name() == name || s.addr().to_string() == name)
+        .map(|(k, _)| k)
+}
 
 /// One request's view of the proxy. Cheap to make.
 pub(crate) struct Api<'a> {
@@ -44,6 +55,14 @@ impl<'a> Api<'a> {
 
     fn backends(&self) -> impl Iterator<Item = &'a overview::Backend> + use<'a> {
         self.admin.proxies.iter().flat_map(|p| &p.backends)
+    }
+
+    /// The counters that hold a server's, and its id in them.
+    fn server_stats(&self, backend: &str, server: &str) -> Option<(&'a Registry, ServerId)> {
+        let owner = self.admin.proxies.iter().find(|p| p.backends.iter().any(|b| b.name == backend))?;
+        let b = owner.backends.iter().find(|b| b.name == backend)?;
+        let k = position(&b.pool, server)?;
+        Some((owner.stats.as_ref(), b.servers[k]))
     }
 }
 
@@ -85,10 +104,26 @@ impl Backend for Api<'_> {
 
     fn server(&mut self, backend: &str, server: &str) -> Option<&mut dyn ServerControl> {
         let pool = &self.backends().find(|b| b.name == backend)?.pool;
-        let mut all = pool.servers().iter().enumerate();
-        let (_, found) =
-            all.find(|(k, s)| server_name(s, *k) == server || s.name() == server || s.addr().to_string() == server)?;
-        Some(self.server.insert(ServerCtl(found.clone())))
+        let k = position(pool, server)?;
+        Some(self.server.insert(ServerCtl(pool.servers()[k].clone())))
+    }
+
+    fn clear_counters(&mut self, scope: &CounterScope) -> Result<(), String> {
+        match scope {
+            // No maximum is kept, so there is nothing to clear: the maxima are what HAProxy resets.
+            CounterScope::Default => Ok(()),
+            CounterScope::All => {
+                for p in &self.admin.proxies {
+                    p.stats.clear_all();
+                }
+                Ok(())
+            }
+            CounterScope::Server { server, .. } => {
+                let (stats, id) = self.server_stats(&server.backend, &server.server).ok_or("No such server.")?;
+                stats.clear_server(id);
+                Ok(())
+            }
+        }
     }
 
     fn frontend(&mut self, _name: &str) -> Option<&mut dyn FrontendControl> {
@@ -116,6 +151,10 @@ impl Backend for Api<'_> {
 
     fn map(&self, kind: uniproxy_api::MapKind, name: &str) -> Option<Box<dyn uniproxy_api::MapTable>> {
         lists::by_name(&self.admin.lists, kind, name)
+    }
+
+    fn env(&self) -> Vec<(String, String)> {
+        std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())).collect()
     }
 
     fn resolvers(&self) -> Vec<uniproxy_api::Resolver> {

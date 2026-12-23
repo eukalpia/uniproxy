@@ -129,3 +129,15 @@ fn error_log_example_on_a_tls_frontend() {
         "10.0.1.2:33317 [06/Feb/2009:12:14:14.655] https-in~ 1/1 0/0000000000000000/0/0/0 1wt.eu/TLSv1.3/TLS_AES_256_GCM_SHA384"
     );
 }
+
+#[test]
+fn a_line_of_the_log_cannot_ask_for_what_is_gone() {
+    let compile = |text: &str| logfmt::LogFmt::compile_log(text, &AclSet::new()).map(|_| ()).map_err(|e| e.message);
+    for gone in ["req.hdr(host)", "hdr(host)", "res.hdr(server)", "req.cook(sid)", "req.body", "req.payload(0,4)", "base", "url32"] {
+        let e = compile(&format!("%ci %[{gone}]")).unwrap_err();
+        assert!(e.contains("captures"), "{gone}: {e}");
+    }
+    for kept in ["path", "url", "method", "req.ver", "status", "capture.req.hdr(0)", "capture.res.hdr(0)", "var(txn.x)", "src", "unique-id"] {
+        compile(&format!("%ci %[{kept}]")).unwrap_or_else(|e| panic!("{kept}: {e}"));
+    }
+}

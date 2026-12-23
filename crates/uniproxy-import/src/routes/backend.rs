@@ -70,7 +70,6 @@ pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<
             maxqueue: s.params.maxqueue.unwrap_or(0),
             shutdown_when_down: s.params.more.shutdown_when_down,
             shutdown_backups_when_up: s.params.more.shutdown_backups_when_up,
-            check: server_check(s, cx),
             ..Backend::new(addr)
         });
     }
@@ -85,17 +84,4 @@ pub(super) fn hash_of(back: &crate::interp::Proxy) -> uniproxy_config::model::Ha
         h.balance_factor = factor;
     }
     h
-}
-
-/// `port` and `addr` of a server: its own check address, which needs the server's `check`.
-fn server_check(s: &Server, cx: &mut Ctx<'_>) -> Option<uniproxy_config::model::ServerCheck> {
-    let (port, addr) = (s.params.more.check_port, s.params.more.check_addr);
-    if port.is_none() && addr.is_none() {
-        return None;
-    }
-    if s.params.check != Some(true) {
-        cx.diags.error(s.line, format!("сервер \"{}\": port и addr проверки без check: проверки не будет", s.name));
-        return None;
-    }
-    Some(uniproxy_config::model::ServerCheck { port, addr })
 }

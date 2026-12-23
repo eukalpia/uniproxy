@@ -356,6 +356,9 @@ impl Ctx for EditedCtx<'_> {
     fn ssl_client_cert(&self) -> Option<&[u8]> {
         self.base.ssl_client_cert()
     }
+    fn ssl_front_cert(&self) -> Option<&[u8]> {
+        self.base.ssl_front_cert()
+    }
     fn stick_tables(&self) -> Option<&dyn uniproxy_acl::ctx::StickTables> {
         self.base.stick_tables()
     }

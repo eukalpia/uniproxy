@@ -340,7 +340,7 @@ fn proxy_route(
         return None;
     }
     let mut backends_out = backend_list(&all, cx)?;
-    let health = health_of(back, &all, false, cx)?;
+    let health = health_of(back, &all, &mut backends_out, false, cx)?;
     let timeouts = http_timeouts(front, back);
     if let Some((_, l)) = front.timeouts.get("client") {
         cx.diags.warn(

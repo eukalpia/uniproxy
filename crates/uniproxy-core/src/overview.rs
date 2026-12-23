@@ -83,6 +83,25 @@ impl Overview {
             };
             self.stats.set_server(*id, state);
         }
-        self.stats.snapshot(now)
+        let mut all = self.stats.snapshot(now);
+        if self.mode == Mode::Http {
+            self.requests_are_sessions(&mut all);
+        }
+        all
+    }
+
+    /// A connection to a server of HTTP serves many clients: as in HAProxy, each request is a
+    /// session of its own there.
+    fn requests_are_sessions(&self, all: &mut Snapshot) {
+        for b in &self.backends {
+            let mut open = 0;
+            for (server, id) in b.pool.servers().iter().zip(&b.servers) {
+                let t = &mut all.servers[id.index()].traffic;
+                (t.sessions_total, t.sessions_current) = (t.requests_total, i64::from(server.active()));
+                open += t.sessions_current;
+            }
+            let t = &mut all.backends[b.id.index()].traffic;
+            (t.sessions_total, t.sessions_current) = (t.requests_total, open);
+        }
     }
 }

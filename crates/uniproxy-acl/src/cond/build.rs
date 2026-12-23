@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::acl::{Test, TestBody};
-use super::expr::compile_expr;
+use super::expr::{NOT_A_BOOL, compile_expr};
 use super::parse::{ParseError, Word, err, parse_expr_calls};
 use super::registry::Registry;
 
@@ -129,6 +129,9 @@ pub(super) fn build_test(reg: &Registry, env: &PrepEnv, words: &[Word]) -> Resul
             })?,
         },
     };
+    if matches!(method, Method::Bool | Method::Found) && expr.of_token() {
+        return err(crit.pos, NOT_A_BOOL);
+    }
     if !method.accepts(expr.out()) {
         return err(
             crit.pos,

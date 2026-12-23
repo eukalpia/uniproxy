@@ -112,6 +112,18 @@ tcp:
   `client_auth` сертификат клиента не спрашивается, и токен остаётся единственной защитой.
   Версии TLS и наборы шифров — общие с сайтами (`tls.min_version` и так далее).
 
+  Счётчики сбрасываются командами `clear counters all` (админ) и
+  `clear counters server <б>/<с>` (админ; ответ `Server counters cleared.`). Сбрасываются суммы
+  и гистограммы времени; счётчики проверок сервера остаются. `clear counters` без аргументов
+  ничего не меняет: максимумов мы не ведём.
+
+  Адрес сервера меняется на ходу: `set server <б>/<с> addr <ip> [port <порт>]`, ответ как у
+  HAProxy (`IP changed from '…' to '…' by 'stats socket command'`). Если имя сервера ведёт
+  резолвер, его следующий ответ вернёт прежний адрес, и в журнале есть строка об этом.
+  `set server <б>/<с> health …` на сервере, который берёт состояние через `track`, отказывает.
+  `show env [<имя>]` печатает переменные процесса; значения имён с PASS, TOKEN, KEY и подобными,
+  а также строк с паролем внутри (`postgres://user:пароль@host`), скрыты.
+
   Сертификаты HTTPS меняются через тот же API, пока прокси работает. Транзакция, как в HAProxy:
   `set ssl cert <файл> <<` с PEM (цепочка и ключ), затем `commit ssl cert <файл>` или
   `abort ssl cert <файл>`. Файл, созданный `new ssl cert`, не отдаётся, пока не станет частью настроек. Новые
@@ -666,6 +678,7 @@ sites:
 | `maxqueue` | `0` | HAProxy `maxqueue`: сколько закреплённых клиентов может ждать сервер, у которого занято `max_connections`. Закреплённый клиент (cookie, `stick`, `use_server`) ждёт **свой** сервер, пока не освободится место или не истечёт `timeouts.queue`; сверх `maxqueue` его берёт другой сервер. `0` — без лимита. Только HTTP-маршруты |
 | `on_marked_down` | нет | `shutdown-sessions` (HAProxy `on-marked-down`): когда сервер упал или ушёл в обслуживание, все его сессии закрываются сразу, на всех потоках. Нужно базам с переключением ролей (Patroni, Galera): клиент не остаётся на бывшем мастере. HTTP-запрос без ответа повторяется на другом сервере по правилам `retry_on` (`empty-response`). Без этого начатые сессии доживают |
 | `on_marked_up` | нет | `shutdown-backup-sessions` (HAProxy `on-marked-up`): когда сервер вернулся, закрываются сессии всех `backup`-серверов, и клиенты переходят на него |
+| `check` | нет | что в проверках этого сервера иначе, чем в `health`: блок или `off`; см. «Проверки здоровья» |
 | `cookie` | нет | значение persistence-cookie этого сервера (HAProxy `cookie <значение>` в `server`). Только буквы, цифры, `_`, `-`, `.`, до 64 символов. Без него значение выводится из адреса или имени сервера (см. «Постоянство по cookie») |
 | `send_proxy` | `off` | `v1` или `v2`: заголовок PROXY protocol первым на каждом новом соединении к серверу, с адресами клиента, чей запрос его открыл (HAProxy `send-proxy`, `send-proxy-v2`). Соединение с заголовком отдаётся только этому клиенту, поэтому общего пула у таких серверов между клиентами нет. Проверки здоровья шлют LOCAL |
 
@@ -851,7 +864,7 @@ API: `show resolvers`, для одной зоны — `show resolvers <зона>
 | `rise` / `fall` | `2` / `3` | успехов для UP / неудач для DOWN (`rise`, `fall`) |
 | `init_state` | `fully-up` | `up`, `down`, `fully-up`, `fully-down`: состояние до первой проверки |
 | `log_checks` | `false` | писать сбои и восстановления в лог (`option log-health-checks`) |
-| `type` | `http` у маршрута, `tcp` у listener | `tcp`, `http` (только маршрут), `redis`, `smtp` |
+| `type` | `http` у маршрута, `tcp` у listener | `tcp`, `http`, `redis`, `smtp`, `mysql`, `pgsql`, `ldap`, `ssl_hello`. Можно не писать, если есть ключи одного вида: `path`, `method`, `host`, `headers`, `expect`, `disable_on_404` — это `http`, `tcp` — это `tcp` |
 | `path` | `/` | путь HTTP-проверки |
 | `method` | `GET` | метод HTTP-проверки (`http-check send meth`) |
 | `host` | адрес или TLS-имя | заголовок `Host` (`http-check send hdr host`) |
@@ -864,6 +877,10 @@ API: `show resolvers`, для одной зоны — `show resolvers <зона>
 | `addr` | нет | проверки идут на этот IP-адрес (`addr`) |
 | `tls` | как трафик | `true`: проверка по TLS (`check-ssl`), `false`: открытым текстом (`no-check-ssl`) |
 | `send_proxy` | как трафик | `true`: заголовок PROXY в проверке (`check-send-proxy`), `false`: без него |
+| `agent` | нет | проверка агентом: `{port, inter, send}` |
+| `observe` | нет | пассивная проверка по трафику: `layer4` или `layer7` (только маршрут) |
+| `error_limit` | `10` | ошибок подряд до действия `on_error` |
+| `on_error` | `fail-check` | `fastinter`, `fail-check`, `sudden-death`, `mark-down` |
 
 **Проверка на другой порт или адрес.** Как в HAProxy: проверка, которая идёт на адрес и порт
 сервера, наследует от него TLS и заголовок PROXY. Проверка с `port` или `addr` не наследует: она
@@ -871,23 +888,22 @@ API: `show resolvers`, для одной зоны — `show resolvers <зона>
 проверяет сертификат так же, как трафик маршрута: `backend_tls` (CA, `sni`, клиентский сертификат).
 Заголовок PROXY в проверке — LOCAL (без адресов клиента).
 
-У отдельного сервера можно задать свои порт и адрес проверки (HAProxy `port`, `addr` у `server`):
+**Свои проверки у сервера.** `check` у сервера меняет то, что у него иначе, чем в `health` (у
+HAProxy это параметры `server`): `port`, `addr`, `tls`, `send_proxy`, `sni`, `every`, `timeout`,
+`fastinter`, `downinter`, `rise`, `fall`. `check: off` — сервер не проверяется и считается живым
+(`server` без `check`). `check` при `health: off` или вместе с `track` — ошибка при загрузке.
+
+PostgreSQL с Patroni: клиенты идут на мастер, а он известен из HTTP-ответа Patroni на порту 8008.
+Когда мастер меняется, сессии со старым закрываются сразу:
 
 ```yaml
-sites:
-  a.test:
+tcp:
+  - listen: ":5000"
+    health: { path: /primary, port: 8008, every: 3s, fall: 3, rise: 2 }
     to:
-      - addr: 10.0.0.1:8080
-        check: {port: 8081, addr: 10.0.0.9}
-    health: {path: /up}
-    backend_tls: {ca: /etc/uniproxy/private-ca.pem, sni: app.internal}
+      - { addr: "10.0.0.1:5432", on_marked_down: shutdown-sessions }
+      - { addr: "10.0.0.2:5432", on_marked_down: shutdown-sessions }
 ```
-
-`check` у сервера при `health: off` — ошибка при загрузке: такой проверки не будет.
-| `agent` | нет | проверка агентом: `{port, inter, send}` |
-| `observe` | нет | пассивная проверка по трафику: `layer4` или `layer7` (только маршрут) |
-| `error_limit` | `10` | ошибок подряд до действия `on_error` |
-| `on_error` | `fail-check` | `fastinter`, `fail-check`, `sudden-death`, `mark-down` |
 
 Правила `expect` (каждое — блок с одним ключом; все правила должны выполниться):
 
@@ -1146,7 +1162,7 @@ tcp:
 | `health` | включено | `off` или блок с полями проверки (см. раздел «Проверки здоровья»); `path` здесь не нужен |
 | `timeouts` | `connect: 5s`, `idle: 60s`, `queue: 5s` | блок `{connect, idle, queue}` |
 | `accept_proxy` | `false` | читать заголовок PROXY protocol (v1 или v2) от клиента до проксирования |
-| `send_proxy` | `off` | `off`, `v1` или `v2`: отправить бэкенду заголовок PROXY protocol с адресом клиента |
+| `send_proxy` | `off` | `off`, `v1` или `v2`: отправить серверу заголовок PROXY protocol с адресом клиента. Для серверов, у которых нет своего `send_proxy`. С TLS заголовок идёт до рукопожатия |
 | `max_connections` | `100000` | максимум одновременных соединений на listener, от 1 до 10000000 |
 | `retries` | `3` | повторы подключения к другим бэкендам при ошибке, от 0 до 10 |
 | `listen` | — | также объектом с параметрами сокета (см. `listen`, кроме `proxy_protocol`: для TCP — `accept_proxy`) |

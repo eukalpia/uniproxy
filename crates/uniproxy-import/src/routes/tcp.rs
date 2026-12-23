@@ -10,7 +10,7 @@ use super::validate::check_auth;
 use crate::extras::SRC_FILE;
 use crate::interp::{CondSrc, Ctx, Mode, Proxy, Server};
 use std::collections::{HashMap, HashSet};
-use uniproxy_config::model::{Balance, NamedText, ProxyProtocol, RuleText, TcpListener, TcpLogging};
+use uniproxy_config::model::{Balance, NamedText, RuleText, TcpListener, TcpLogging};
 use uniproxy_acl::cond::AclSet;
 use uniproxy_core::tcp_rules::TcpRules;
 
@@ -158,13 +158,10 @@ pub(super) fn tcp_frontend(
         return Vec::new();
     };
     backends_out.iter_mut().for_each(|b| b.maxqueue = 0);
-    let Some(health) = health_of(back, &servers, true, cx) else {
+    let Some(health) = health_of(back, &servers, &mut backends_out, true, cx) else {
         return Vec::new();
     };
     let Some(balance) = tcp_balance(back, cx) else {
-        return Vec::new();
-    };
-    let Some(send_proxy) = send_proxy_of(&servers, cx) else {
         return Vec::new();
     };
     let Some(timeouts) = tcp_timeouts(p, back, cx) else {
@@ -193,7 +190,6 @@ pub(super) fn tcp_frontend(
             acls: Vec::new(),
             tcp_request: Vec::new(),
             accept_proxy: b.accept_proxy,
-            send_proxy,
             max_connections,
             retries,
             listen_opts: b.extra.sock.clone(),
@@ -262,17 +258,6 @@ fn tcp_balance(back: &Proxy, cx: &mut Ctx<'_>) -> Option<Balance> {
             None
         }
     }
-}
-
-fn send_proxy_of(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<ProxyProtocol> {
-    let first = servers[0].params.send_proxy;
-    for s in &servers[1..] {
-        if s.params.send_proxy != first {
-            cx.diags.error(s.line, "send-proxy задан не у всех серверов бэкенда: UniProxy отправляет один вариант на listener");
-            return None;
-        }
-    }
-    Some(first.unwrap_or(ProxyProtocol::Off))
 }
 
 /// Pool and minconn of servers are not carried to TCP: a warning, traffic does not change.

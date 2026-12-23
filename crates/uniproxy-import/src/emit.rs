@@ -17,7 +17,7 @@ use crate::time::format_ms;
 use std::fmt::Write;
 use uniproxy_config::model::{
     Action, Address, Balance, Compress, CompressAlgo, Dns, HashConfig, HashFunction, HashMethod, PathMatch, Period,
-    ProxyProtocol, RateKey, RateLimit, Route, Site, SiteCache, TcpListener, TcpTimeouts, Timeouts, TlsMode, UserPassword,
+    RateKey, RateLimit, Route, Site, SiteCache, TcpListener, TcpTimeouts, Timeouts, TlsMode, UserPassword,
     UserlistDef, ValueMatch,
 };
 
@@ -326,12 +326,6 @@ fn tcp(out: &mut String, l: &TcpListener) {
     acl_block(out, "    ", &l.acls);
     rule_list(out, "    ", "tcp_request", &l.tcp_request);
     let _ = writeln!(out, "    accept_proxy: {}", l.accept_proxy);
-    let sp = match l.send_proxy {
-        ProxyProtocol::Off => "off",
-        ProxyProtocol::V1 => "v1",
-        ProxyProtocol::V2 => "v2",
-    };
-    let _ = writeln!(out, "    send_proxy: {sp}");
     let _ = writeln!(out, "    max_connections: {}", l.max_connections);
     let _ = writeln!(out, "    retries: {}", l.retries);
     let logging = [("log: false", !l.logging.on), ("dontlog_normal: true", l.logging.dontlog_normal), ("dontlog_null: true", l.logging.dontlog_null)];

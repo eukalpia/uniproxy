@@ -416,6 +416,7 @@ fn tls13(resumed: bool) -> TlsSession {
         cipher: Some("TLS_AES_256_GCM_SHA384"),
         key_bits: Some(256),
         resumed,
+        curve: None,
     }
 }
 
@@ -438,7 +439,7 @@ fn ssl_fc_is_resumed_follows_the_session() {
 
 #[test]
 fn ssl_fc_cipher_fields_are_absent_when_the_name_is_unknown() {
-    let c = tls_ctx(TlsSession { protocol: "TLSv1.2", cipher: None, key_bits: None, resumed: false });
+    let c = tls_ctx(TlsSession { protocol: "TLSv1.2", cipher: None, key_bits: None, resumed: false, curve: None });
     assert_eq!(text(run("ssl_fc_protocol", &c, &[])).as_deref(), Some("TLSv1.2"));
     assert!(run("ssl_fc_cipher", &c, &[]).is_none());
     assert!(run("ssl_fc_alg_keysize", &c, &[]).is_none());
@@ -478,6 +479,7 @@ fn backend_session() -> TlsSession {
         cipher: Some("ECDHE-RSA-AES128-GCM-SHA256"),
         key_bits: Some(128),
         resumed: false,
+        curve: None,
     }
 }
 

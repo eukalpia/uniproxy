@@ -36,6 +36,10 @@ pub trait Ctx {
     fn ssl_client_cert(&self) -> Option<&[u8]> {
         None
     }
+    /// The certificate the proxy presents on the front connection (DER), for `ssl_f_*`.
+    fn ssl_front_cert(&self) -> Option<&[u8]> {
+        None
+    }
     fn alpn(&self) -> Option<&[u8]> {
         None
     }
@@ -170,6 +174,8 @@ pub struct TlsSession {
     pub key_bits: Option<u16>,
     /// The session was resumed from a session cache or a ticket.
     pub resumed: bool,
+    /// The key exchange curve as rustls names it (`X25519`, `P-256`); a resumed session has none.
+    pub curve: Option<&'static str>,
 }
 
 /// The frontend connection of a request (`fc_http_major`, `fc_rcvd_proxy`, ...).
@@ -213,6 +219,8 @@ pub struct TestCtx {
     pub ssl: bool,
     /// The verified client certificate (DER), see [`Ctx::ssl_client_cert`].
     pub client_cert: Option<Vec<u8>>,
+    /// The certificate the proxy presents (DER), see [`Ctx::ssl_front_cert`].
+    pub front_cert: Option<Vec<u8>>,
     pub sni: Option<Vec<u8>>,
     pub alpn: Option<Vec<u8>>,
     pub method: Option<Vec<u8>>,
@@ -296,6 +304,9 @@ impl Ctx for TestCtx {
     }
     fn ssl_client_cert(&self) -> Option<&[u8]> {
         self.client_cert.as_deref()
+    }
+    fn ssl_front_cert(&self) -> Option<&[u8]> {
+        self.front_cert.as_deref()
     }
     fn alpn(&self) -> Option<&[u8]> {
         self.alpn.as_deref()

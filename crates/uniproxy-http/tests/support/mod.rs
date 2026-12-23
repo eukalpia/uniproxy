@@ -174,7 +174,7 @@ pub fn front(svc: &Arc<HttpService>, log: Option<uniproxy_log::LogHandle>) -> So
 /// Runs the health checks of `svc`, as the binary does.
 pub fn check_servers(svc: &HttpService) {
     for (pool, h) in svc.health_tasks() {
-        rt::spawn(uniproxy_core::health::run_tcp_checks(pool, h));
+        rt::spawn(uniproxy_core::health::run_checks(pool, h));
     }
 }
 

@@ -338,32 +338,7 @@ fn tcp_listener_schema() -> Value {
         "server_tfo": { "type": "boolean", "description": "TCP Fast Open при подключении к бэкендам (Linux)." },
         "to": { "$ref": "#/$defs/backends" },
         "balance": { "$ref": "#/$defs/tcpBalance" },
-        "health": {
-            "anyOf": [
-                { "enum": ["off"] },
-                {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                        "every": { "$ref": "#/$defs/duration" },
-                        "timeout": { "$ref": "#/$defs/duration" },
-                        "rise": { "type": "integer", "minimum": 1 },
-                        "fall": { "type": "integer", "minimum": 1 },
-                        "fastinter": { "$ref": "#/$defs/duration", "description": "Интервал, пока переход состояния не случился. По умолчанию как every." },
-                        "downinter": { "$ref": "#/$defs/duration", "description": "Интервал, пока сервер DOWN. По умолчанию как every." },
-                        "init_state": { "enum": ["up", "down", "fully-up", "fully-down"], "description": "Состояние до первой проверки. По умолчанию fully-up." },
-                        "log_checks": { "type": "boolean", "description": "Писать сбои и восстановления проверок в лог (option log-health-checks)." },
-                        "agent": { "type": "object", "additionalProperties": false, "required": ["port"], "properties": { "port": { "type": "integer", "minimum": 1, "maximum": 65535 }, "inter": { "$ref": "#/$defs/duration", "description": "По умолчанию 2s." }, "send": { "type": "string" } } },
-                        "sni": { "type": "string", "description": "SNI и имя сертификата для проверки по TLS (check_sni)." },
-                        "observe": { "enum": ["layer4", "layer7"], "description": "Пассивная проверка по трафику (observe)." },
-                        "error_limit": { "type": "integer", "minimum": 1, "description": "Ошибок подряд до действия on_error. По умолчанию 10." },
-                        "on_error": { "enum": ["fastinter", "fail-check", "sudden-death", "mark-down"], "description": "Действие при пороге ошибок. По умолчанию fail-check." },
-                        "type": { "enum": ["tcp", "redis", "smtp"], "description": "Вид проверки. По умолчанию tcp." },
-                        "tcp": { "type": "array", "minItems": 1, "items": { "type": "object", "minProperties": 1, "maxProperties": 1 }, "description": "Шаги tcp-check: send, send_binary, expect." }
-                    }
-                }
-            ]
-        },
+        "health": { "$ref": "#/$defs/health", "description": "По умолчанию проверка соединением (type: tcp)." },
         "timeouts": object(json!({
             "connect": { "$ref": "#/$defs/duration" },
             "idle": { "$ref": "#/$defs/duration" },
@@ -373,7 +348,7 @@ fn tcp_listener_schema() -> Value {
         "acls": { "$ref": "#/$defs/acls" },
         "tcp_request": { "type": "array", "items": { "type": "string" }, "description": "Правила tcp-request: connection ..., session ..., content ..., inspect-delay 5s." },
         "accept_proxy": { "type": "boolean", "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false." },
-        "send_proxy": { "enum": ["off", "v1", "v2"], "description": "Отправлять бэкенду заголовок PROXY protocol. По умолчанию off." },
+        "send_proxy": { "enum": ["off", "v1", "v2"], "description": "Отправлять серверам заголовок PROXY protocol; у сервера может быть свой send_proxy. По умолчанию off." },
         "max_connections": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Максимум одновременных соединений. По умолчанию 100000." },
         "retries": { "type": "integer", "minimum": 0, "maximum": 10, "description": "Повторы подключения к другим бэкендам при ошибке. По умолчанию 3." },
         "log": { "type": "boolean", "description": "Писать соединения в журнал доступа. По умолчанию true." },

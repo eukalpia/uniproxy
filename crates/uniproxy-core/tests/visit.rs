@@ -11,7 +11,7 @@ use std::time::Duration;
 use uniproxy_config::model::RuleText;
 use uniproxy_core::lb::{Algo, Pool, ServerSpec};
 use uniproxy_core::meter::Meter;
-use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
+use uniproxy_core::tcp::{TcpProxyConfig, serve};
 use uniproxy_core::tcp_rules::TcpRules;
 use uniproxy_core::visit::Visit;
 use uniproxy_rt::{self as rt, LocalAccept, TcpListener};
@@ -51,7 +51,6 @@ fn cfg() -> TcpProxyConfig {
         idle_timeout: Duration::from_millis(300),
         retries: 2,
         accept_proxy: false,
-        send_proxy: SendProxy::Off,
         max_connections: 100,
         proxy_header_timeout: Duration::from_millis(50),
         rules: None,

@@ -25,6 +25,8 @@ use cli::{Args, Command};
 use uniproxy_rt::note;
 
 fn main() -> ExitCode {
+    let started = std::time::Instant::now();
+    uniproxy_acl::fetch::set_process(uniproxy_acl::fetch::Process { started, stopping: uniproxy_rt::shutdown_requested });
     let args = match cli::parse(std::env::args().skip(1), |p| p.is_file()) {
         Ok(Command::Run(args)) => args,
         Ok(Command::Help) => {

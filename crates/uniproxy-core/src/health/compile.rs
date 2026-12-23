@@ -89,7 +89,7 @@ impl From<&HealthCheck> for CheckParams {
             addr: h.addr,
             tls: h.tls,
             send_proxy: h.send_proxy,
-            targets: Arc::from(Vec::new()),
+            own_tls: None,
             observe: h.observe,
             error_limit: h.error_limit,
             on_error: h.on_error,

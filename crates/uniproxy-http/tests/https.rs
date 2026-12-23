@@ -8,7 +8,7 @@ use rustls::pki_types::ServerName;
 use support::*;
 use uniproxy_buf::Buf;
 use uniproxy_config::model::Address;
-use uniproxy_http::{HttpOptions, HttpService, Worker, serve_https};
+use uniproxy_http::{HttpOptions, HttpService, Worker, serve_https, serve_https_with};
 use uniproxy_rt::{self as rt, LocalAccept, TcpListener, TcpStream};
 use uniproxy_tls::{CertStore, RootsChoice, TlsClientStream, client_config, server_config};
 
@@ -132,4 +132,45 @@ fn backend_facts_reach_response_rules_over_https() {
         assert_eq!(raw_header(&resp, "x-fc-http").as_deref(), Some("1"));
         assert_eq!(raw_header(&resp, "x-fc-proto").as_deref(), Some("TLSv1.3"));
     });
+}
+
+/// The log sees the connection as the rules do: who the client is after the PROXY header, the
+/// name it asked for, the session and the certificate.
+#[test]
+fn the_log_line_of_a_tls_request_has_the_facts_of_its_connection() {
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("https-log-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let written = path.clone();
+    rt::block_on(async move {
+        let b = backend(|s| ok(&s.header("x-proxied").unwrap_or_default()));
+        let yaml = format!(
+            "log:\n  format: \"%ci:%cp %H %[ssl_fc_sni] %sslv %[ssl_fc_curve] %[ssl_f_s_dn(CN)] %[fc_rcvd_proxy]\"\nsites:\n  a.test:\n    to: [\"{}\"]\n    http_request:\n      - \"set-header X-Proxied %[fc_rcvd_proxy]%[src]\"\n",
+            b.addr
+        );
+        let svc = service(&yaml, HttpOptions::default());
+        let log = uniproxy_log::Logger::start(uniproxy_log::Sink::File(written.clone()), uniproxy_log::LogOptions::default());
+        let ck = rcgen::generate_simple_self_signed(vec!["a.test".to_string()]).unwrap();
+        let mut store = CertStore::new();
+        store.add_pem(ck.cert.pem().as_bytes(), ck.signing_key.serialize_pem().as_bytes()).unwrap();
+        let tls = server_config(Arc::new(store), &[b"http/1.1"]).unwrap();
+        let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = l.local_addr().unwrap();
+        let worker = Rc::new(Worker::new(svc, 0, Some(log.handle())));
+        rt::spawn(serve_https_with(LocalAccept::Own(l), worker, Arc::new(uniproxy_http::TlsConfigs::new(tls)), true));
+
+        let ccfg = client_config(RootsChoice::DangerousInsecureSkipVerifyForTestBackends, &[b"http/1.1"]).unwrap();
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        tcp.send_all(Buf::from_vec(b"PROXY TCP4 203.0.113.7 192.0.2.1 4711 443\r\n".to_vec())).await.0.unwrap();
+        let c = TlsClientStream::connect(tcp, ServerName::try_from("a.test").unwrap(), ccfg).await.unwrap();
+        c.send_all(Buf::from_vec(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n".to_vec())).await.0.unwrap();
+        let (r, answer) = c.recv(rt::buf_pool().get()).await;
+        r.unwrap();
+        assert!(answer.as_slice().starts_with(b"HTTP/1.1 200 "));
+        logged(&written, 1).await;
+        assert_eq!(b.seen.borrow()[0].header("x-proxied").as_deref(), Some("1203.0.113.7"));
+    });
+    let text = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let host = uniproxy_io::hostname().unwrap();
+    assert_eq!(text.trim_end(), format!("203.0.113.7:4711 {host} a.test TLSv1.3 x25519 rcgen self signed cert 1"));
 }

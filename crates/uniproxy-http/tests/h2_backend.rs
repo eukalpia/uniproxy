@@ -595,7 +595,6 @@ fn a_connection_that_names_a_client_is_shared_by_its_requests_only() {
             idle_timeout: second * 10,
             retries: 0,
             accept_proxy: true,
-            send_proxy: tcp::SendProxy::Off,
             max_connections: 100,
             proxy_header_timeout: second,
             rules: None,

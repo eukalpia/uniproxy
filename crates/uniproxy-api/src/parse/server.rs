@@ -41,7 +41,7 @@ pub(super) fn parse_set_server(target: &str, attr: &str, rest: &[&str]) -> Comma
             Err(_) => invalid("set server <b>/<s> addr requires an address and optionally a port."),
         },
         ("addr", [addr, "port", port]) => match (addr.parse::<IpAddr>(), port.parse::<u16>()) {
-            (Ok(_), Ok(p)) => Command::Server(ServerCmd::Addr {
+            (Ok(_), Ok(p)) if p > 0 => Command::Server(ServerCmd::Addr {
                 target,
                 addr: (*addr).to_string(),
                 port: Some(p),

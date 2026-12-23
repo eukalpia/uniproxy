@@ -9,12 +9,13 @@ use super::backend::{decode_backend_tls, decode_backends};
 use super::cookie::decode_cookie;
 use super::hash::decode_hash;
 use super::rules::decode_rule_list;
-use super::health::{check_server_checks, decode_health, default_http_health};
+use super::health::{decode_health, default_http_health, names_a_kind};
+use super::server_check::check_server_checks;
 use super::timeouts::{decode_http_timeouts, default_timeouts};
 use super::util::{bool_value, get, plain_or_text_balance, plain_typed, text, typed};
 
 pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry) -> Option<Action> {
-    let backends = decode_backends(d, &to.value);
+    let backends = decode_backends(d, &to.value, ProxyProtocol::Off);
     let balance = match get(entries, "balance") {
         Some(e) => plain_or_text_balance(d, &e.value),
         None => Some(Balance::RoundRobin),
@@ -132,7 +133,7 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry) -> Opti
 /// check itself: the usual `GET /` is HTTP/1.1, which they need not know.
 fn health_of_http2(mut health: HealthCheck, backends: &[Backend], given: Option<&Entry>) -> HealthCheck {
     let named = match given.map(|e| &e.value.kind) {
-        Some(Kind::Map(entries)) => ["type", "path", "method", "expect"].iter().any(|k| get(entries, k).is_some()),
+        Some(Kind::Map(entries)) => names_a_kind(entries),
         _ => false,
     };
     if health.kind == CheckKind::Http && !named && backends.iter().any(|b| b.http2) {

@@ -1,16 +1,19 @@
 //! Where a health check connects: its own port or address, the PROXY header it gets, and what
 //! `log-health-checks` tells the operator.
 
+use crate::support::check_all;
+
 use std::io::Read;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpListener as StdListener};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use uniproxy_config::model::{HealthCheck, InitState};
-use uniproxy_core::health::{CheckParams, run_tcp_checks};
+use uniproxy_config::model::{Address, HealthCheck, InitState};
+use uniproxy_core::health::{CheckParams, ChecksBuilder, run_checks};
 use uniproxy_core::lb::{Addrs, Algo, Pool, ServerSpec};
 use uniproxy_core::tcp::SendProxy;
+use uniproxy_core::upstream::TlsBuilder;
 use uniproxy_rt as rt;
 
 /// A TCP check that starts DOWN and needs one good connect to come up, every 20 ms.
@@ -104,7 +107,7 @@ fn a_check_port_is_dialled_and_the_server_port_is_not() {
         let port = l.local_addr().unwrap().port();
         answer_forever(l);
         let pool = pool_of(closed(), SendProxy::Off);
-        rt::spawn(run_tcp_checks(pool.clone(), check(Some(port), None, false)));
+        rt::spawn(check_all(&pool, check(Some(port), None, false)));
         assert!(wait_up(&pool, Duration::from_secs(3)).await, "the check to the check port must pass");
     });
 }
@@ -119,7 +122,7 @@ fn a_check_addr_is_dialled_with_the_server_port() {
         let other = StdListener::bind(("::1", port)).unwrap();
         answer_forever(other);
         let pool = pool_of(SocketAddr::from(([127, 0, 0, 1], port)), SendProxy::Off);
-        rt::spawn(run_tcp_checks(pool.clone(), check(None, Some(IpAddr::V6(Ipv6Addr::LOCALHOST)), false)));
+        rt::spawn(check_all(&pool, check(None, Some(IpAddr::V6(Ipv6Addr::LOCALHOST)), false)));
         assert!(wait_up(&pool, Duration::from_secs(3)).await, "the check must go to the given address");
     });
 }
@@ -134,7 +137,7 @@ fn a_moved_check_has_no_proxy_header_unless_the_route_says_so() {
         let pool = pool_of(closed(), SendProxy::V1);
         let mut params = check(Some(port), None, false);
         params.send_proxy = None;
-        rt::spawn(run_tcp_checks(pool.clone(), params));
+        rt::spawn(check_all(&pool, params));
         let bytes = next(&got).await;
         assert!(bytes.is_empty(), "no header on a moved check: {bytes:?}");
     });
@@ -147,7 +150,7 @@ fn a_route_send_proxy_puts_a_local_header_on_a_moved_check() {
         let port = plain.local_addr().unwrap().port();
         let got = record(plain, 1);
         let pool = pool_of(closed(), SendProxy::Off);
-        rt::spawn(run_tcp_checks(pool.clone(), check_with(Some(port), None, Some(true))));
+        rt::spawn(check_all(&pool, check_with(Some(port), None, Some(true))));
         assert_eq!(next(&got).await, b"PROXY UNKNOWN\r\n");
     });
 }
@@ -159,7 +162,7 @@ fn a_check_to_the_server_address_inherits_its_proxy_header() {
         let addr = own.local_addr().unwrap();
         let got = record(own, 1);
         let pool = pool_of(addr, SendProxy::V1);
-        rt::spawn(run_tcp_checks(pool.clone(), check(None, None, false)));
+        rt::spawn(check_all(&pool, check(None, None, false)));
         // A check has no client, so the header is LOCAL.
         assert_eq!(next(&got).await, b"PROXY UNKNOWN\r\n");
     });
@@ -170,7 +173,7 @@ fn log_health_checks_tells_each_failure_and_the_state_change() {
     let (up, lines) = uniproxy_rt::note::capture(|| {
         rt::block_on(async {
             let pool = pool_of(closed(), SendProxy::Off);
-            rt::spawn(run_tcp_checks(pool.clone(), check(None, None, true)));
+            rt::spawn(check_all(&pool, check(None, None, true)));
             // Dead server: the checks fail, the server goes down, and that is logged.
             let t = Instant::now();
             while t.elapsed() < Duration::from_millis(300) {
@@ -190,7 +193,7 @@ fn without_log_health_checks_a_failure_is_not_told_as_a_check_line() {
     let (_, lines) = uniproxy_rt::note::capture(|| {
         rt::block_on(async {
             let pool = pool_of(closed(), SendProxy::Off);
-            rt::spawn(run_tcp_checks(pool.clone(), check(None, None, false)));
+            rt::spawn(check_all(&pool, check(None, None, false)));
             let t = Instant::now();
             while t.elapsed() < Duration::from_millis(200) {
                 rt::sleep(Duration::from_millis(10)).await;
@@ -198,4 +201,33 @@ fn without_log_health_checks_a_failure_is_not_told_as_a_check_line() {
         })
     });
     assert!(lines.iter().all(|l| !l.contains("Health check for server")), "{lines:?}");
+}
+
+/// `check: off` at one server, and other times at another.
+#[test]
+fn each_server_is_checked_in_its_own_way() {
+    rt::block_on(async {
+        let src = format!(
+            "tcp:\n  - listen: \":5432\"\n    health: {{ every: 1h, timeout: 1s, fall: 1 }}\n    to:\n      - {{ addr: \"{}\", check: off }}\n      - {{ addr: \"{}\", check: {{ every: 10ms }} }}\n",
+            closed(),
+            closed()
+        );
+        let l = uniproxy_config::from_yaml(&src, "t.yaml").unwrap().tcp.remove(0);
+        let mut checks = ChecksBuilder::new(&l.health, &l.backend_tls);
+        let mut specs = Vec::new();
+        for b in &l.backends {
+            let Address::Ip(addr) = b.addr else { panic!("{b:?}") };
+            checks.add(b, 1, &mut TlsBuilder::new(None)).unwrap();
+            specs.push(ServerSpec::of(b, Addrs { name: addr.to_string(), list: vec![addr] }, None));
+        }
+        let pool = Pool::with_limits(specs, Algo::RoundRobin);
+        rt::spawn(run_checks(pool.clone(), checks.done()));
+        let [unchecked, checked] = pool.servers() else { panic!() };
+        let t = Instant::now();
+        while checked.is_up() && t.elapsed() < Duration::from_secs(5) {
+            rt::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(!checked.is_up() && checked.is_checked());
+        assert!(unchecked.is_up() && !unchecked.is_checked(), "nobody looks at it");
+    });
 }

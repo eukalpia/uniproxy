@@ -11,7 +11,7 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use uniproxy_core::lb::{Algo, Pool};
-use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
+use uniproxy_core::tcp::{TcpProxyConfig, serve};
 use uniproxy_rt::Runtime;
 
 fn config() -> TcpProxyConfig {
@@ -21,7 +21,6 @@ fn config() -> TcpProxyConfig {
         idle_timeout: Duration::from_secs(30),
         retries: 1,
         accept_proxy: false,
-        send_proxy: SendProxy::Off,
         max_connections: 100_000,
         proxy_header_timeout: Duration::from_secs(5),
         rules: None,

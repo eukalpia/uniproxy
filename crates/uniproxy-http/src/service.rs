@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use uniproxy_config::Config;
 use uniproxy_config::model::{Action, Address, LogFormat, RateKey};
-use uniproxy_core::health::CheckParams;
+use uniproxy_core::health::Checks;
 use uniproxy_core::lb::{Algo, Picker, Pool};
 use uniproxy_core::overview::{self, Overview};
 use uniproxy_h1::Limits;
@@ -97,7 +97,7 @@ pub(crate) struct ProxyRoute {
     pub(crate) compress: Option<Arc<uniproxy_compress::Policy>>,
     /// What `balance: uri` / `header:<name>` hashes.
     pub(crate) hash_by: Option<HashKey>,
-    pub(crate) health: Option<CheckParams>,
+    pub(crate) checks: Checks,
     /// Connect retries to other servers after a refused connection (HAProxy `retries`).
     pub(crate) retries: u32,
     /// Cookie persistence (HAProxy `cookie`), when the route has it.
@@ -327,15 +327,12 @@ impl HttpService {
         })
     }
 
-    /// Pools that need health checks (run them on one thread).
-    pub fn health_tasks(&self) -> Vec<(Arc<Pool>, CheckParams)> {
-        self.routes
-            .iter()
-            .filter_map(|r| match r {
-                RouteRt::Proxy(p) => Some((p.pool.clone(), p.health.clone()?)),
-                RouteRt::Redirect { .. } => None,
-            })
-            .collect()
+    /// The health checks of every route that has servers (run them on one thread).
+    pub fn health_tasks(&self) -> impl Iterator<Item = (Arc<Pool>, Checks)> {
+        self.routes.iter().filter_map(|r| match r {
+            RouteRt::Proxy(p) => Some((p.pool.clone(), p.checks.clone())),
+            RouteRt::Redirect { .. } => None,
+        })
     }
 }
 

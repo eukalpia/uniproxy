@@ -274,6 +274,9 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["show", "table", rest @ ..] => parse_show_table(rest),
         ["show", "activity", rest @ ..] => parse_show_activity(rest),
         ["show", "threads"] => Command::ShowThreads,
+        ["show", "env", name @ ..] => Command::ShowEnv {
+            name: name.first().map(|n| (*n).to_string()),
+        },
         ["show", "resolvers"] => Command::ShowResolvers { id: None },
         ["show", "resolvers", id] => Command::ShowResolvers { id: Some((*id).to_string()) },
         [verb @ ("show" | "get" | "add" | "del" | "set" | "clear" | "prepare" | "commit"), "map", rest @ ..] => {

@@ -260,6 +260,10 @@ pub enum Command {
         thread: Option<i64>,
     },
     ShowThreads,
+    /// `show env [<name>]`.
+    ShowEnv {
+        name: Option<String>,
+    },
     /// `show resolvers [<id>]`.
     ShowResolvers {
         id: Option<String>,
@@ -350,6 +354,7 @@ impl Command {
             Command::ShowActivity { .. } => "show activity",
             Command::ShowResolvers { .. } => "show resolvers",
             Command::ShowThreads => "show threads",
+            Command::ShowEnv { .. } => "show env",
             Command::ShowTable(_) => "show table",
             Command::ClearTable { .. } => "clear table",
             Command::SetTable { .. } => "set table",
