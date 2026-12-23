@@ -3,11 +3,10 @@
 
 use std::sync::Arc;
 
-use uniproxy_stats::{BackendId, Registry, ServerId, ServerState, Snapshot};
+use uniproxy_stats::{BackendId, BuildError, Registry, ServerState, Snapshot};
 
 use crate::gate::Gate;
-use crate::health::Probe;
-use crate::lb::Pool;
+use crate::lb::{NameTaken, Pool, Server, ServerSpec, Stays};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -41,43 +40,61 @@ pub struct Backend {
     pub id: BackendId,
     pub name: String,
     pub pool: Arc<Pool>,
-    /// The counters of each server of the pool.
-    pub servers: Vec<ServerId>,
-    pub check: Option<CheckLayer>,
 }
 
-/// How far a health check goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckLayer {
-    /// The connection is the check.
-    Four,
-    /// Something is asked and the answer judged: HTTP, `tcp-check` steps, MySQL and the like.
-    Seven,
+/// Gives every server of `pool` counters in `backend`.
+pub fn count_servers(stats: &Registry, backend: BackendId, pool: &Pool) -> Result<(), BuildError> {
+    pool.servers().iter().try_for_each(|server| count(stats, backend, server))
 }
 
-impl CheckLayer {
-    pub fn of(probe: &Probe) -> CheckLayer {
-        match probe {
-            Probe::Connect => CheckLayer::Four,
-            _ => CheckLayer::Seven,
-        }
+fn count(stats: &Registry, backend: BackendId, server: &Server) -> Result<(), BuildError> {
+    let state = state_of(server, stats.now_ms());
+    server.count_in(stats.add_server(backend, server.name(), server.backup, state)?);
+    Ok(())
+}
+
+fn state_of(server: &Server, now_ms: u64) -> ServerState {
+    let past = server.past();
+    ServerState {
+        id: server.id(),
+        up: server.is_up(),
+        weight: u32::from(server.weight()),
+        check_failures: past.failed_checks,
+        down_transitions: past.went_down,
+        last_change_ms: now_ms.saturating_sub(past.unchanged_for.as_millis() as u64),
     }
+}
+
+/// Adds a server to `backend` while the proxy runs: see [`Pool::add`].
+pub fn add_server(stats: &Registry, backend: &Backend, spec: ServerSpec) -> Result<Arc<Server>, NameTaken> {
+    let server = backend.pool.add(spec)?;
+    if count(stats, backend.id, &server).is_err() {
+        // One of that name is just being removed.
+        let _ = backend.pool.remove(&server);
+        return Err(NameTaken);
+    }
+    Ok(server)
+}
+
+/// Takes a server out of its pool and out of the statistics: see [`Pool::remove`].
+pub fn remove_server(stats: &Registry, pool: &Pool, server: &Arc<Server>) -> Result<(), Stays> {
+    pool.remove(server)?;
+    if let Some(tally) = server.tally() {
+        stats.remove_server(tally);
+    }
+    Ok(())
 }
 
 impl Overview {
     /// All counters, with the state of the servers as it is now.
     pub fn snapshot(&self) -> Snapshot {
         let now = self.stats.now_ms();
-        for (server, id) in self.backends.iter().flat_map(|b| b.pool.servers().iter().zip(&b.servers)) {
-            let past = server.past();
-            let state = ServerState {
-                up: server.is_up(),
-                weight: u32::from(server.weight()),
-                check_failures: past.failed_checks,
-                down_transitions: past.went_down,
-                last_change_ms: now.saturating_sub(past.unchanged_for.as_millis() as u64),
-            };
-            self.stats.set_server(*id, state);
+        for b in &self.backends {
+            for server in b.pool.servers().iter() {
+                if let Some(tally) = server.tally() {
+                    tally.set_state(state_of(server, now));
+                }
+            }
         }
         let mut all = self.stats.snapshot(now);
         if self.mode == Mode::Http {
@@ -89,12 +106,13 @@ impl Overview {
     /// A connection to a server of HTTP serves many clients: as in HAProxy, each request is a
     /// session of its own there.
     fn requests_are_sessions(&self, all: &mut Snapshot) {
+        let mut servers = all.servers.iter_mut().peekable();
         for b in &self.backends {
             let mut open = 0;
-            for (server, id) in b.pool.servers().iter().zip(&b.servers) {
-                let t = &mut all.servers[id.index()].traffic;
-                (t.sessions_total, t.sessions_current) = (t.requests_total, i64::from(server.active()));
-                open += t.sessions_current;
+            while let Some(s) = servers.next_if(|s| s.backend == b.name) {
+                let active = b.pool.server(s.id).map_or(0, |server| server.active());
+                (s.traffic.sessions_total, s.traffic.sessions_current) = (s.traffic.requests_total, i64::from(active));
+                open += i64::from(active);
             }
             let t = &mut all.backends[b.id.index()].traffic;
             (t.sessions_total, t.sessions_current) = (t.requests_total, open);

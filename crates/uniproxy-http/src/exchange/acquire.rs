@@ -5,7 +5,7 @@ use std::net::IpAddr;
 use std::rc::Rc;
 
 use uniproxy_core::announce::{Announce, Client};
-use uniproxy_core::lb::{Lease, Meant, PickError, Picker, Server, in_line};
+use uniproxy_core::lb::{Lease, Meant, PickError, Picker, Seat, Server, in_line};
 use uniproxy_core::sessions::Session;
 use uniproxy_core::upstream::{self, Upstream};
 use uniproxy_rt as rt;
@@ -36,8 +36,8 @@ pub(super) struct Choice<'a> {
     pub persistence: &'a Persistence,
     /// The stick rules' server, when the route has stick rules.
     pub sticking: Option<&'a Sticking>,
-    /// `prefer_last_server`: where this client connection went before.
-    pub prefer: Option<usize>,
+    /// `prefer_last_server`: the number of the server where this client connection went before.
+    pub prefer: Option<u64>,
     /// The request asks for another protocol, which only HTTP/1.1 can switch to.
     pub upgrade: bool,
     /// The servers are of a FastCGI application, which is told this.
@@ -83,7 +83,7 @@ impl Acquired {
             ex.back = Some(Box::new(Back { conn: view.conn, alpn: view.alpn.map(<[u8]>::to_vec) }));
         }
         ex.server = Some(transport.addr);
-        ex.server_index = Some(lease.index());
+        ex.served_by = Some(lease.server().number());
         ex.fresh = !reused;
         ex.stages.connected = Some(rt::now());
         ex.fate = transport.fate().clone();
@@ -135,10 +135,10 @@ impl<'a> Choice<'a> {
 
     /// The server this request is meant for: that of `use_server`, then of the cookie, then the
     /// first that a stick table has named.
-    fn meant(&self, tries: &Tries) -> Option<usize> {
+    fn meant(&self, tries: &Tries) -> Option<Seat> {
         let find = |meant| self.picker.find(meant, &tries.avoid, self.persistence.forced);
         // One that has just failed is not insisted on.
-        let pinned = self.persistence.server.filter(|&i| tries.last != Some(i)).and_then(|i| find(Meant::Index(i)));
+        let pinned = self.persistence.server.filter(|&n| tries.last != Some(n)).and_then(|n| find(Meant::Number(n)));
         if pinned.is_some() || tries.redispatch_now() {
             return pinned;
         }
@@ -155,13 +155,13 @@ impl<'a> Choice<'a> {
             PickError::QueueTimeout => Fail::Answer(503, "sQ"),
             PickError::NoServer => Fail::Answer(503, "SC"),
         };
-        if let Some(i) = self.meant(tries)
-            && let pick = picker.wait_for(i, self.persistence.forced, self.times.queue)
-            && let Some(l) = in_line(pick, || self.route.pool.servers()[i].queued(), &mut ahead.server).await.map_err(failure)?
+        if let Some(server) = self.meant(tries)
+            && let pick = picker.wait_for(&server, self.persistence.forced, self.times.queue)
+            && let Some(l) = in_line(pick, || server.queued(), &mut ahead.server).await.map_err(failure)?
         {
             return Ok(l);
         }
-        if let Some(l) = self.prefer.filter(|&i| tries.last != Some(i)).and_then(|i| picker.pick_again(i, &tries.avoid)) {
+        if let Some(l) = self.prefer.filter(|&n| tries.last != Some(n)).and_then(|n| picker.pick_again(n, &tries.avoid)) {
             return Ok(l);
         }
         let mut avoid = tries.avoid.clone();
@@ -176,7 +176,7 @@ impl<'a> Choice<'a> {
             let lease = self.server(tries, &mut ex.ahead).await;
             let stays = ex.stages.queued.is_some() && ex.stages.connected.is_none();
             match &lease {
-                Ok(l) if stays && tries.last == Some(l.index()) => {}
+                Ok(l) if stays && tries.last == Some(l.server().number()) => {}
                 Err(Fail::Answer(_, "SC")) => {} // there was nothing to wait for
                 _ => ex.stages = Stages { queued: Some(rt::now()), ..Stages::default() },
             }
@@ -184,8 +184,8 @@ impl<'a> Choice<'a> {
             let server = lease.server();
             self.session.asks(server);
             ex.retries = tries.used;
-            ex.tried = Some(lease.index());
-            ex.redispatched |= tries.last.is_some_and(|i| i != lease.index());
+            ex.tried = Some(lease.seat().clone());
+            ex.redispatched |= tries.last.is_some_and(|n| n != server.number());
             let http2 = server.http2 && !self.upgrade;
             // A connection that announced another client is no use to this one.
             let proxy = self.announce(server);
@@ -219,7 +219,7 @@ impl<'a> Choice<'a> {
                     if !(self.route.retry_on.conn_failure && tries.left()) {
                         return Err(Fail::Answer(503, "SC"));
                     }
-                    tries.failed(lease.index(), self.is_pinned(&lease));
+                    tries.failed(server.number(), self.is_pinned(&lease));
                     continue;
                 }
             };
@@ -254,13 +254,14 @@ impl<'a> Choice<'a> {
     }
 }
 
-/// The attempts of one request beyond the first (`retries`), and where they failed.
+/// The attempts of one request beyond the first (`retries`), and where they failed: the numbers
+/// of the servers.
 #[derive(Debug)]
 pub(super) struct Tries {
     used: u32,
     max: u32,
-    avoid: Vec<usize>,
-    last: Option<usize>,
+    avoid: Vec<u64>,
+    last: Option<u64>,
     /// `option redispatch` interval (`None`: off).
     redispatch: Option<i32>,
 }
@@ -279,14 +280,14 @@ impl Tries {
         self.redispatch.is_some_and(|n| redispatch_due(n, self.used, self.max))
     }
 
-    /// Records a failed attempt on server `index`. The balancer avoids it from now on; the
+    /// Records a failed attempt on the server with this number. The balancer avoids it from now on; the
     /// cookie's server stays the target unless the next attempt redispatches (HAProxy: retries
     /// stay on the same server).
-    pub(super) fn failed(&mut self, index: usize, on_cookie: bool) {
+    pub(super) fn failed(&mut self, server: u64, on_cookie: bool) {
         self.used += 1;
-        self.last = Some(index);
+        self.last = Some(server);
         if !on_cookie || self.redispatch_now() {
-            self.avoid.push(index);
+            self.avoid.push(server);
         }
     }
 }

@@ -1,5 +1,6 @@
 //! Logging: log-format, log-tag, option httplog, httpslog and tcplog, and the global log, log-tag and maxconn.
 //! The access log format and tag are one value per process, so sections are merged in routes.
+use crate::log_profiles;
 use super::{Ctx, Proxy};
 use crate::lexer::Word;
 use crate::sections::Directive;
@@ -19,12 +20,16 @@ pub struct LogOpts {
     /// `log <target>` lines of the section, with their lines.
     pub targets: Vec<(String, usize)>,
     pub tag: Option<(String, usize)>,
+    /// `profile NAME` of the `log` lines: the profile the section's lines are written with.
+    pub profile: Option<(String, usize)>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct GlobalOpts {
     pub targets: Vec<(String, usize)>,
     pub tag: Option<(String, usize)>,
+    /// `profile NAME` of the global `log` lines.
+    pub profile: Option<(String, usize)>,
     /// `log-send-hostname`: `None` when it is not written, `Default` without a name.
     pub send_hostname: Option<(uniproxy_config::model::SendHostname, usize)>,
     pub maxconn: Option<(u32, usize)>,
@@ -127,7 +132,11 @@ pub(super) fn log_format_sd(p: &mut Proxy, args: &[Word], line: usize, cx: &mut 
 /// targets, or to its own. In a backend (server state lines) the targets are not carried over.
 pub(super) fn section_log(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>) {
     p.logs.on = true;
-    let args = &d.words[1..];
+    let mut args = &d.words[1..];
+    if let Some((name, rest)) = log_profiles::split_profile(args) {
+        log_profiles::attach(&mut p.logs, name, d.line, cx.diags);
+        args = rest;
+    }
     if args.first().is_some_and(|w| w.is("global")) && args.len() == 1 {
         p.logs.global = true;
         return;
@@ -145,9 +154,17 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
         "log" => {
             if args.is_empty() {
                 cx.diags.error(line, "log: нужна цель");
-            } else if args[0].text.starts_with("ring@") {
-                cx.diags.error(line, "log ring@ не переносится: кольцевой буфер UniProxy не поддерживает");
             } else {
+                let (args, profile) = match log_profiles::split_profile(args) {
+                    Some((name, rest)) => (rest, Some(name)),
+                    None => (args, None),
+                };
+                if let Some(name) = profile {
+                    match &g.profile {
+                        Some((old, _)) if old != name => cx.diags.error(line, format!("у журнала один log-profile: уже подключён \"{old}\"")),
+                        _ => g.profile = Some((name.to_string(), line)),
+                    }
+                }
                 let text = args.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
                 g.targets.push((text, line));
             }

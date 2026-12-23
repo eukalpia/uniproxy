@@ -81,6 +81,7 @@ pub(super) fn silent_dnf(cond: &CondSrc, p: &Proxy, cx: &Ctx<'_>) -> Option<Dnf>
         base_dir: cx.base_dir,
         acls: cx.acls.clone(),
         unix_bind: Default::default(),
+        tls_defaults: Default::default(),
     };
     let dnf = rule_dnf(cond, p, &mut tcx)?;
     if tmp.has_errors() { None } else { Some(dnf) }

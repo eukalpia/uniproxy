@@ -946,7 +946,7 @@ fn tls_versions_of_a_server_become_the_route_range() {
     assert_eq!(range("force-tlsv13"), (TlsVersion::Tls13, TlsVersion::Tls13));
     assert_eq!(range("force-tlsv12"), (TlsVersion::Tls12, TlsVersion::Tls12));
     assert_eq!(range("no-sslv3 no-tlsv10 no-tlsv11"), (TlsVersion::Tls12, TlsVersion::Tls13), "never spoken: nothing to undo");
-    let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 ssl force-tlsv12 no-tlsv12"));
+    let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 ssl no-tlsv13 no-tlsv12"));
     assert!(e.iter().any(|m| m.contains("ни одной версии")), "{e:?}");
 }
 
@@ -979,7 +979,7 @@ fn sni_auto_is_refused_and_its_negation_is_accepted() {
 
 #[test]
 fn keys_that_cannot_act_here_are_errors_not_silence() {
-    for word in ["id 7", "guid abc", "npn h2", "pool-low-conn 4", "pool-conn-name x", "ws auto", "tls-tickets", "no-tls-tickets"] {
+    for word in ["id 7", "guid abc", "npn h2", "pool-low-conn 4", "pool-conn-name x", "ws auto"] {
         let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 {word}")));
         assert!(!e.is_empty(), "{word} must be an error");
     }

@@ -133,8 +133,8 @@ fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchan
         c.total_time(total);
     };
     apply(w.stats.backend(w.svc.ids.backends[r]));
-    if let Some(i) = ex.tried {
-        apply(w.stats.server(w.svc.ids.servers[r][i]));
+    if let Some(tally) = ex.tried.as_ref().and_then(|server| server.tally()) {
+        apply(w.stats.server(tally));
     }
 }
 
@@ -227,12 +227,12 @@ struct AccessInfo<'a> {
 impl AccessInfo<'_> {
     /// The last server that was tried.
     fn server(&self) -> Option<&Server> {
-        self.place.pool()?.servers().get(self.ex.tried?).map(|s| &**s)
+        self.ex.tried.as_ref().map(|seat| &**seat.server())
     }
 
     /// 1 if the request was on a server: it has left it by now, but the line counts it.
     fn reached(&self) -> u64 {
-        u64::from(self.ex.server_index.is_some())
+        u64::from(self.ex.served_by.is_some())
     }
 }
 

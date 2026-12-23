@@ -19,6 +19,7 @@
 
 pub mod backend;
 pub mod errors;
+pub mod events;
 pub mod certs;
 pub mod command;
 pub mod exec;
@@ -28,11 +29,12 @@ pub mod model;
 pub mod parse;
 pub mod schema;
 pub mod render;
+pub mod roster;
 pub mod sess;
 
 pub use certs::{CertDetails, CertFiles, CertInfo, CertListing};
 pub use backend::{
-    Backend, CliSocket, FrontendControl, MapMatch, MapRow, MapTable, ServerControl, StickTable,
+    Backend, CliSocket, EventRing, FrontendControl, MapMatch, MapRow, MapTable, ServerControl, StickTable,
     TableEntry, TableValue,
 };
 pub use command::{
@@ -42,6 +44,7 @@ pub use command::{
 };
 pub use exec::{MAX_SESSIONS_SHOWN, Response, Session, WAIT_USAGE, execute};
 pub use level::Level;
+pub use roster::{Purged, Roster, RosterCmd};
 pub use errors::render_errors;
 pub use sess::{SessOf, SessQuery, SessionRow, SessionRows};
 pub use model::{

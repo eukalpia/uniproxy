@@ -84,7 +84,7 @@ fn after(servers: Vec<ServerSpec>, cfg: TcpProxyConfig, client: impl FnOnce(Sock
     let journal = Rc::new(move |v: &Visit| {
         let (up, down) = (v.up.get(), v.down.get());
         let (waited, connected) = (v.queued.is_some_and(|q| q >= Duration::from_millis(50)), v.connect.is_some());
-        t.borrow_mut().push(Told { end: v.end, server: v.server, retries: v.retries, up, down, client: v.ends.client.inet().unwrap(), waited, connected });
+        t.borrow_mut().push(Told { end: v.end, server: v.server.as_ref().map(|s| s.index()), retries: v.retries, up, down, client: v.ends.client.inet().unwrap(), waited, connected });
     });
     visited(servers, cfg, client, journal);
     Rc::try_unwrap(told).unwrap().into_inner()

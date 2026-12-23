@@ -310,7 +310,7 @@ impl TlsBuilder {
                     max: opts.max_version,
                     cipher_suites: opts.cipher_suites.clone(),
                     curves: opts.curves.clone(),
-                    tickets: true,
+                    ..Default::default()
                 };
                 let c = uniproxy_tls::client_config_with(uniproxy_tls::ClientOptions {
                     roots,

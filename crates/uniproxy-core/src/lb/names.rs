@@ -2,8 +2,9 @@
 //! rules.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use super::{Pool, ServerSpec};
+use super::{Pool, Server, ServerSpec};
 
 /// Makes names of what the configuration calls the servers of a pool. The first one of a name
 /// keeps it, the others get `<name>_2`, `<name>_3` and so on.
@@ -31,8 +32,8 @@ impl ServerSpec {
 }
 
 impl Pool {
-    /// The place of the server of that name.
-    pub fn server_named(&self, name: &str) -> Option<usize> {
-        self.servers.iter().position(|s| s.name() == name)
+    /// The server of that name.
+    pub fn server_named(&self, name: &str) -> Option<Arc<Server>> {
+        self.servers().iter().find(|s| s.name() == name).cloned()
     }
 }

@@ -52,6 +52,12 @@ impl Table {
         Table { key: Vec::new(), built: Built::None, skip: Vec::new(), rebuilds: 0 }
     }
 
+    /// The servers are others: the next pick builds it again.
+    pub(super) fn forget(&mut self) {
+        self.key.clear();
+        self.built = Built::None;
+    }
+
     pub(super) fn rebuilds(&self) -> usize {
         self.rebuilds
     }

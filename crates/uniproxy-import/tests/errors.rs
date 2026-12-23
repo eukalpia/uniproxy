@@ -94,8 +94,9 @@ fn ssl_servers_become_tls_backends_with_their_verify_settings() {
         "server s1 10.0.0.1:8080",
         "server s1 10.0.0.1:8443 ssl crt /etc/client.pem",
     );
-    let d = fail(&src);
-    assert!(has_error(&d, 8, "crt"), "{d:#?}");
+    let (cfg, _) = ok(&src);
+    let t = only_proxy(&cfg, "a.example.com").backend_tls;
+    assert_eq!((t.verify, t.cert, t.key), (true, Some("/etc/client.pem".into()), Some("/etc/client.pem".into())));
 }
 
 #[test]
@@ -226,10 +227,9 @@ fn two_listeners_on_same_port_conflict_is_error_with_names() {
 }
 
 #[test]
-fn log_profile_section_is_unsupported_not_an_unknown_directive() {
+fn log_profile_section_without_a_log_line_that_uses_it_converts() {
     let src = format!("{BASE}log-profile keylog\n    on any format \"x\"\n");
-    let d = fail(&src);
-    assert!(has_error(&d, 9, "log-profile"), "{d:#?}");
+    let (_, d) = ok(&src);
     assert!(!d.iter().any(|x| x.message.contains("\"on\"")), "{d:#?}");
 }
 

@@ -103,7 +103,7 @@ fn a_server_with_no_agent_is_not_moved_by_the_routes_agent() {
             agent_addr.port()
         );
         let pool = pool_of(&src);
-        let [with_agent, without] = pool.servers() else { panic!() };
+        let [with_agent, without] = &*pool.servers() else { panic!() };
         let (w, wo) = (with_agent.clone(), without.clone());
         until(Duration::from_secs(5), "the route's agent never took its server down", || !w.is_up()).await;
         // Several rounds later the other server is still up.
@@ -121,7 +121,7 @@ fn observe_at_one_server_marks_only_that_server_down_after_its_error_limit() {
             "tcp:\n  - listen: \":5432\"\n    health: {{every: 1h, timeout: 1s, rise: 1, fall: 1}}\n    to:\n      - addr: \"{a}\"\n        check: {{observe: layer4, error_limit: 2, on_error: mark-down}}\n      - addr: \"{b}\"\n"
         );
         let pool = pool_of(&src);
-        let [observed, plain] = pool.servers() else { panic!() };
+        let [observed, plain] = &*pool.servers() else { panic!() };
         let observed = observed.clone();
         let plain = plain.clone();
         // Servers start UP, so wait for the checks to be set up, not for the state.

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use uniproxy_core::lb::{AdminState, Algo, PickError, Pool, ServerSpec};
+use uniproxy_core::lb::{AdminState, Algo, Meant, PickError, Picker, Pool, Seat, ServerSpec};
 use uniproxy_rt::{self as rt, Runtime};
 
 fn addr(i: u16) -> SocketAddr {
@@ -292,11 +292,17 @@ const LONG: Duration = Duration::from_secs(5);
 /// What a waiting request has got in the end: a server, or `None` when the balancer is to choose.
 type Got = Rc<RefCell<Option<Result<Option<usize>, PickError>>>>;
 
+/// Server 0 of the pool, for a request that is meant for it.
+fn server_0(pool: &Pool, picker: &Picker) -> Seat {
+    picker.find(Meant::Number(pool.servers()[0].number()), &[], false).unwrap()
+}
+
 /// A request for server 0 of the pool that waits: its future number `n` in `order` when it is done.
 fn waits_for_0(pool: &Arc<Pool>, n: u32, order: &Rc<RefCell<Vec<u32>>>) -> Got {
     let (picker, order) = (pool.picker(0), order.clone());
+    let server = server_0(pool, &picker);
     spawn_out(async move {
-        let got = picker.wait_for(0, false, LONG).await;
+        let got = picker.wait_for(&server, false, LONG).await;
         order.borrow_mut().push(n);
         rt::sleep(Duration::from_millis(2)).await;
         got.map(|l| l.map(|l| l.index()))
@@ -311,15 +317,15 @@ fn a_client_waits_for_its_own_server() {
     rt::block_on(async {
         let p = pool(&[Some(1), Some(1)], Algo::RoundRobin);
         let picker = p.picker(0);
-        let (held, other) = (picker.wait_for(0, false, LONG).await.unwrap(), picker.pick(ip(), &[]).unwrap());
+        let (held, other) = (picker.wait_for(&server_0(&p, &picker), false, LONG).await.unwrap(), picker.pick(ip(), &[]).unwrap());
         assert_eq!(other.index(), 1);
         let order = Rc::new(RefCell::new(Vec::new()));
         let first = waits_for_0(&p, 1, &order);
         rt::sleep(Duration::from_millis(5)).await;
         let any = {
-            let (picker, order) = (p.picker(0), order.clone());
+            let (picker, order, avoided) = (p.picker(0), order.clone(), p.servers()[1].number());
             spawn_out(async move {
-                let l = picker.pick_wait(ip(), &[1], LONG).await.unwrap();
+                let l = picker.pick_wait(ip(), &[avoided], LONG).await.unwrap();
                 order.borrow_mut().push(2);
                 l.index()
             })
@@ -348,7 +354,7 @@ fn waiting_for_a_server_ends_when_it_goes_away_or_time_is_up() {
         for leave in [|s: &uniproxy_core::lb::Server| s.set_up(false), |s: &uniproxy_core::lb::Server| s.set_admin_state(AdminState::Maint)] {
             let p = pool(&[Some(1), None], Algo::RoundRobin);
             let picker = p.picker(0);
-            let _held = picker.wait_for(0, false, LONG).await.unwrap();
+            let _held = picker.wait_for(&server_0(&p, &picker), false, LONG).await.unwrap();
             let waiter = waits_for_0(&p, 1, &Rc::default());
             rt::sleep(Duration::from_millis(5)).await;
             leave(&p.servers()[0]);
@@ -356,8 +362,8 @@ fn waiting_for_a_server_ends_when_it_goes_away_or_time_is_up() {
         }
         let p = pool(&[Some(1)], Algo::RoundRobin);
         let picker = p.picker(0);
-        let _held = picker.wait_for(0, false, LONG).await.unwrap();
-        assert_eq!(picker.wait_for(0, false, Duration::from_millis(20)).await.err(), Some(PickError::QueueTimeout));
+        let _held = picker.wait_for(&server_0(&p, &picker), false, LONG).await.unwrap();
+        assert_eq!(picker.wait_for(&server_0(&p, &picker), false, Duration::from_millis(20)).await.err(), Some(PickError::QueueTimeout));
         assert_eq!(p.queued(), 0);
     });
 }
@@ -369,11 +375,11 @@ fn maxqueue_bounds_those_who_wait_for_a_server() {
         let spec = |i, maxqueue| ServerSpec { max_connections: Some(1), maxqueue, ..ServerSpec::new(addr(i)) };
         let p = Pool::with_limits(vec![spec(0, 2), spec(1, 0)], Algo::RoundRobin);
         let picker = p.picker(0);
-        let held = picker.wait_for(0, false, LONG).await.unwrap();
+        let held = picker.wait_for(&server_0(&p, &picker), false, LONG).await.unwrap();
         let order = Rc::default();
         let waiting = [waits_for_0(&p, 1, &order), waits_for_0(&p, 2, &order)];
         rt::sleep(Duration::from_millis(5)).await;
-        assert!(picker.wait_for(0, false, LONG).await.unwrap().is_none(), "two wait already");
+        assert!(picker.wait_for(&server_0(&p, &picker), false, LONG).await.unwrap().is_none(), "two wait already");
         drop(held);
         for w in &waiting {
             assert_eq!(join(w).await, Ok(Some(0)));

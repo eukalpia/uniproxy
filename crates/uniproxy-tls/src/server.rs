@@ -12,7 +12,7 @@ use uniproxy_rt::TcpStream;
 use crate::cert::CertStore;
 use crate::engine::{Engine, with_handshake_timeout};
 use crate::error::Error;
-use crate::params::TlsParams;
+use crate::params::{CipherOrder, TlsParams};
 use crate::presented::Presented;
 
 /// Builds the server configuration: TLS 1.2 and 1.3 only (rustls has no older versions and no
@@ -103,6 +103,7 @@ pub fn server_config_params(
         }
     };
     cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    cfg.ignore_client_order = params.cipher_order == CipherOrder::Server;
     // Without tickets rustls keeps no ticket key; resumption then goes through the session ID cache.
     if params.tickets {
         cfg.ticketer = rustls::crypto::ring::Ticketer::new()?;

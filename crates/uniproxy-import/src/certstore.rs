@@ -171,40 +171,40 @@ pub fn extra_files(d: &Directive, cx: &mut Ctx<'_>) {
     }
 }
 
-/// Rewrites the `crt` sources of the frontends: `@NAME/REF` becomes the file of the entry, and a
+/// Rewrites the `crt` of the binds and servers: `@NAME/REF` becomes the file of the entry, and a
 /// relative path gets the `crt-base` (the store's own, else the global one).
 pub fn apply(proxies: &mut [Proxy], stores: &Stores, globals: &GlobalOpts, cx: &mut Ctx<'_>) {
     let global = bases::of(globals).crt;
-    let global = global.as_deref();
+    let mut resolve = |path: &str, line| resolve(stores, global.as_deref(), path, line, cx);
     for p in proxies.iter_mut() {
         for b in p.binds.iter_mut() {
             for source in b.certs.iter_mut() {
-                let (path, line) = (source_path(source).to_string(), b.line);
-                let resolved = if let Some(reference) = path.strip_prefix('@') {
-                    match lookup(stores, reference) {
-                        Some((store, entry)) => {
-                            let cert = join(store.crt_base.as_deref(), &entry.file);
-                            match &entry.key {
-                                Some(key) => {
-                                    let default = matches!(source, CertSource::Default(_));
-                                    *source = CertSource::Pair { cert, key: key.clone(), default };
-                                    continue;
-                                }
-                                None => cert,
-                            }
-                        }
-                        None => {
-                            cx.diags.error(line, format!("сертификат \"@{reference}\" не найден в crt-store"));
-                            continue;
-                        }
+                match resolve(source_path(source), b.line) {
+                    Some((cert, Some(key))) => {
+                        *source = CertSource::Pair { cert, key, default: matches!(source, CertSource::Default(_)) };
                     }
-                } else {
-                    join(global, &path)
-                };
-                set_path(source, resolved);
+                    Some((cert, None)) => set_path(source, cert),
+                    None => {}
+                }
+            }
+        }
+        for s in p.servers.iter_mut() {
+            let tls = &mut s.params.tls;
+            if let Some((cert, key)) = tls.cert.as_deref().and_then(|path| resolve(path, s.line)) {
+                (tls.cert, tls.key) = (Some(cert), key);
             }
         }
     }
+}
+
+/// The file that `crt PATH` means, and that of its key where it is another one.
+fn resolve(stores: &Stores, global: Option<&str>, path: &str, line: usize, cx: &mut Ctx<'_>) -> Option<(String, Option<String>)> {
+    let Some(reference) = path.strip_prefix('@') else { return Some((join(global, path), None)) };
+    let Some((store, entry)) = lookup(stores, reference) else {
+        cx.diags.error(line, format!("сертификат \"@{reference}\" не найден в crt-store"));
+        return None;
+    };
+    Some((join(store.crt_base.as_deref(), &entry.file), entry.key.clone()))
 }
 
 fn source_path(s: &CertSource) -> &str {

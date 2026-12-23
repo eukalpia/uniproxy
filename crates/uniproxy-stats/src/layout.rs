@@ -1,7 +1,8 @@
-//! Slot layout of a thread block: the offset of every counter of every object.
+//! Slot layout: the offset of every counter of every object.
 //!
-//! Frontends come first, then backends, then servers. Backends and servers use
-//! the same per-object layout ([`be`]), so one code path reads both.
+//! In the block of a registry frontends come first, then backends. A server has a block of its
+//! own (`tally.rs`). Backends and servers use the same per-object layout ([`be`]), so one code
+//! path reads both.
 
 /// Slot offsets of a frontend (relative to its base).
 pub(crate) mod fe {
@@ -61,10 +62,9 @@ pub(crate) mod be {
     pub(crate) const RESPONSE_HIST: usize = CONNECT_HIST + hist::SLOTS;
     /// Total-time histogram.
     pub(crate) const TOTAL_HIST: usize = RESPONSE_HIST + hist::SLOTS;
-    /// Slots per backend or server.
     /// Most sessions open at once, per thread (gauge maximum). The snapshot sums them.
     pub(crate) const SESSIONS_MAX: usize = TOTAL_HIST + hist::SLOTS;
-
+    /// Slots per backend or server.
     pub(crate) const SLOTS: usize = SESSIONS_MAX + 1;
 }
 
@@ -83,13 +83,12 @@ const _: () = {
 pub(crate) struct Layout {
     pub(crate) frontends: usize,
     pub(crate) backends: usize,
-    pub(crate) servers: usize,
 }
 
 impl Layout {
-    /// Total slots of one thread block.
+    /// All slots of one thread.
     pub(crate) fn slots(self) -> usize {
-        self.frontends * fe::SLOTS + (self.backends + self.servers) * be::SLOTS
+        self.frontends * fe::SLOTS + self.backends * be::SLOTS
     }
 
     /// Base offset of frontend `i`.
@@ -100,11 +99,6 @@ impl Layout {
     /// Base offset of backend `i`.
     pub(crate) fn backend_base(self, i: usize) -> usize {
         self.frontends * fe::SLOTS + i * be::SLOTS
-    }
-
-    /// Base offset of server `i`.
-    pub(crate) fn server_base(self, i: usize) -> usize {
-        self.frontends * fe::SLOTS + (self.backends + i) * be::SLOTS
     }
 }
 
@@ -130,11 +124,9 @@ mod tests {
         let l = Layout {
             frontends: 2,
             backends: 3,
-            servers: 4,
         };
         assert_eq!(l.frontend_base(1), fe::SLOTS);
         assert_eq!(l.backend_base(0), 2 * fe::SLOTS);
-        assert_eq!(l.server_base(0), 2 * fe::SLOTS + 3 * be::SLOTS);
-        assert_eq!(l.slots(), 2 * fe::SLOTS + 7 * be::SLOTS);
+        assert_eq!(l.backend_base(2) + be::SLOTS, l.slots());
     }
 }

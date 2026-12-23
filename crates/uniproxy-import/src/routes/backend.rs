@@ -1,8 +1,8 @@
 //! Бэкенд: список серверов и TLS к серверам.
 
-use crate::interp::{Ctx, Server, Versions};
+use crate::interp::{Ctx, Server};
 use std::time::Duration;
-use uniproxy_config::model::{Backend, TlsVersion};
+use uniproxy_config::model::Backend;
 
 /// The TLS settings of the servers of a route. UniProxy has one setting per route, so the TLS
 /// servers must agree on them; a server without `ssl` is not affected by them.
@@ -23,17 +23,17 @@ pub(super) fn backend_tls_of(
     let Some(first) = tls.first() else {
         return Some(out);
     };
+    let defaults = cx.tls_defaults.server.clone();
+    let own = first.params.tls.or(&defaults);
     for s in &tls[1..] {
         if s.params.verify != first.params.verify
             || s.params.ca_file != first.params.ca_file
             || s.params.sni != first.params.sni
-            || s.params.tls.verify_host != first.params.tls.verify_host
-            || s.params.tls.session_reuse != first.params.tls.session_reuse
-            || s.params.tls.versions != first.params.tls.versions
+            || s.params.tls.or(&defaults) != own
         {
             cx.diags.error(
                 s.line,
-                "verify/ca-file/sni/verifyhost/ssl-reuse/версии TLS различаются у серверов бэкенда: UniProxy задаёт их на маршрут",
+                "verify, ca-file, crl-file, crt, sni, verifyhost, шифры, кривые, версии и возобновление TLS различаются у серверов бэкенда: UniProxy задаёт их на маршрут",
             );
             return None;
         }
@@ -43,15 +43,14 @@ pub(super) fn backend_tls_of(
     out.verify = first.params.verify.unwrap_or(true);
     out.ca = first.params.ca_file.as_ref().map(std::path::PathBuf::from);
     out.sni = first.params.sni.clone();
-    out.verify_host = first.params.tls.verify_host.clone().flatten();
-    out.session_reuse = first.params.tls.session_reuse.unwrap_or(true);
-    let (min, max) = version_range(first.params.tls.versions.unwrap_or(Versions::BOTH));
-    let Some((min, max)) = min.zip(max) else {
-        cx.diags.error(first.line, "force-tlsv12/force-tlsv13/no-tlsv12/no-tlsv13 не оставляют ни одной версии TLS");
-        return None;
-    };
-    out.min_version = min;
-    out.max_version = max;
+    out.crl = own.crl.as_ref().map(std::path::PathBuf::from);
+    out.cert = own.cert.as_ref().map(std::path::PathBuf::from);
+    out.key = own.key.as_ref().map(std::path::PathBuf::from).or_else(|| out.cert.clone());
+    out.session_reuse = own.resumes();
+    (out.min_version, out.max_version) = own.versions.range(first.line, cx)?;
+    out.cipher_suites = own.lists.suites();
+    out.curves = own.lists.curves();
+    out.verify_host = own.verify_host.flatten();
     if !out.verify {
         if out.verify_host.is_some() {
             cx.diags.error(first.line, "verifyhost не имеет смысла при verify none");
@@ -61,19 +60,9 @@ pub(super) fn backend_tls_of(
             first.line,
             "verify none: сертификаты бэкендов не проверяются — только для тестовых стендов",
         );
-        out.ca = None;
+        (out.ca, out.crl) = (None, None);
     }
     Some(out)
-}
-
-/// The lowest and the highest version of a set of TLS 1.2 and 1.3. Empty: `(None, None)`.
-fn version_range(v: Versions) -> (Option<TlsVersion>, Option<TlsVersion>) {
-    match (v.tls12, v.tls13) {
-        (true, true) => (Some(TlsVersion::Tls12), Some(TlsVersion::Tls13)),
-        (true, false) => (Some(TlsVersion::Tls12), Some(TlsVersion::Tls12)),
-        (false, true) => (Some(TlsVersion::Tls13), Some(TlsVersion::Tls13)),
-        (false, false) => (None, None),
-    }
 }
 
 pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<Backend>> {

@@ -60,7 +60,7 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
 }
 
 /// The address of a `bind` line.
-pub(super) fn of_bind(text: &str, unix: &UnixBind) -> Result<Address, String> {
+pub(crate) fn of_bind(text: &str, unix: &UnixBind) -> Result<Address, String> {
     match split(text)? {
         Place::Unix("unix", path) => read(&format!("unix:{}{path}", unix.prefix)),
         Place::Unix(kind, name) => read(&format!("{kind}:{name}")),

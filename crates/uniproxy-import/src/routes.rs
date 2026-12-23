@@ -35,9 +35,9 @@ use self::logs::site_log;
 use self::tcp::tcp_frontend;
 use crate::extras::CacheDef;
 use crate::resolvers::ResolversDef;
-use crate::interp::{Ctx, GlobalOpts, ListenTls, Mode, Proxy};
+use crate::interp::{Ctx, GlobalOpts, Mode, Proxy};
 use std::collections::{HashMap, HashSet};
-use uniproxy_config::model::{Address, BandwidthDef, Dns, FastcgiAppDef, HttpErrors, ListenOptions, LogConfig, Site, StickTableDef, TcpListener, TlsMode, UserlistDef};
+use uniproxy_config::model::{Address, BandwidthDef, Dns, FastcgiAppDef, HttpErrors, ListenOptions, LogConfig, Site, StickTableDef, TcpListener, TlsMode, TlsPolicy, UserlistDef};
 
 /// Итог построения: адреса listener-ов, сайты и TCP-листенеры.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,8 +48,8 @@ pub struct Built {
     /// Socket options of the HTTP and HTTPS listeners (object form of listen).
     pub http_opts: ListenOptions,
     pub https_opts: ListenOptions,
-    /// tls.min_version, max_version and tickets, when a bind sets them.
-    pub tls: Option<ListenTls>,
+    /// What the HTTPS listener speaks: the default where there is none.
+    pub tls: TlsPolicy,
     /// tls.certs: the files and directories that the frontends with a set of certificates use.
     pub tls_certs: Vec<uniproxy_config::model::CertRef>,
     /// tls.default_cert, of the HTTPS frontends.
@@ -78,6 +78,10 @@ pub struct Built {
     pub process: crate::interp::Process,
     /// The `fcgi-app` sections, as `fastcgi_apps` of the output.
     pub fastcgi_apps: Vec<FastcgiAppDef>,
+    /// The `ring` sections, as `rings` of the output.
+    pub rings: Vec<crate::rings::RingOut>,
+    /// The `log-forward` sections, as `log_forwards` of the output.
+    pub log_forwards: Vec<crate::log_forwards::ForwardOut>,
     /// `bandwidth`: the limits of the `bwlim` filters.
     pub bandwidth: Vec<BandwidthDef>,
 }
@@ -103,7 +107,7 @@ pub fn build(
     let mut https: Option<(Address, usize)> = None;
     let mut http_opts: listen::Slot<ListenOptions> = None;
     let mut https_opts: listen::Slot<ListenOptions> = None;
-    let mut tls: listen::Slot<ListenTls> = None;
+    let mut tls: listen::Slot<TlsPolicy> = None;
     // The set of certificates of tls.certs: one for the whole config, from the frontends that use one.
     let mut tls_certs: Option<(Vec<uniproxy_config::model::CertRef>, usize)> = None;
     let mut sni: listen::Slot<listen::SniPolicy> = None;
@@ -191,7 +195,7 @@ pub fn build(
         https: https.map(|(a, _)| a),
         http_opts: http_opts.map(|(o, _)| o).unwrap_or_default(),
         https_opts: https_opts.map(|(o, _)| o).unwrap_or_default(),
-        tls: tls.map(|(t, _)| t),
+        tls: tls.map(|(t, _)| t).unwrap_or_default(),
         tls_certs: tls_certs.map(|(paths, _)| paths).unwrap_or_default(),
         sni: sni.map(|(policy, _)| policy).unwrap_or_default(),
         acme: crate::acme::AcmeOut::default(),
@@ -209,6 +213,8 @@ pub fn build(
         tune: globals.tune.clone(),
         process: globals.process.clone(),
         fastcgi_apps: Vec::new(),
+        rings: Vec::new(),
+        log_forwards: Vec::new(),
         bandwidth: Vec::new(),
     }
 }

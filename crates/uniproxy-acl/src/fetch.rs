@@ -163,7 +163,8 @@ pub fn volatility(def: &FetchDef, args: &[Arg]) -> Volatility {
         "req.payload" | "payload" | "res.payload" => buffer::payload_window(args),
         "req.payload_lv" | "payload_lv" | "res.payload_lv" | "req.ssl_sni" | "req_ssl_sni"
         | "req.ssl_ver" | "req_ssl_ver" | "req.ssl_hello_type" | "req_ssl_hello_type"
-        | "req.ssl_alpn" | "req.ssl_ec_ext" | "req.ssl_st_ext" | "res.ssl_hello_type"
+        | "req.ssl_alpn" | "req.ssl_ec_ext" | "req.ssl_st_ext" | "req.ssl_cipherlist"
+        | "req.ssl_supported_groups" | "req.ssl_sigalgs" | "req.ssl_keyshare_groups" | "res.ssl_hello_type"
         | "rep_ssl_hello_type" | "req.rdp_cookie" | "rdp_cookie" | "wait_end" => Volatility::Partial,
         _ => Volatility::Stable,
     }
@@ -373,6 +374,10 @@ static TABLE: &[FetchDef] = &[
     fetch!("req.ssl_alpn", NONE, Str, buffer::req_ssl_alpn, each buffer::req_ssl_alpn_each),
     fetch!("req.ssl_ec_ext", NONE, Bool, buffer::req_ssl_ec_ext),
     fetch!("req.ssl_st_ext", NONE, Int, buffer::req_ssl_st_ext),
+    fetch!("req.ssl_cipherlist", NONE, Bin, buffer::req_ssl_cipherlist),
+    fetch!("req.ssl_supported_groups", NONE, Bin, buffer::req_ssl_supported_groups),
+    fetch!("req.ssl_sigalgs", NONE, Bin, buffer::req_ssl_sigalgs),
+    fetch!("req.ssl_keyshare_groups", NONE, Bin, buffer::req_ssl_keyshare_groups),
     fetch!("res.ssl_hello_type", NONE, Int, buffer::res_ssl_hello_type),
     fetch!("rep_ssl_hello_type", NONE, Int, buffer::res_ssl_hello_type),
     fetch!("req.rdp_cookie", upto(0, 1), Str, buffer::req_rdp_cookie),

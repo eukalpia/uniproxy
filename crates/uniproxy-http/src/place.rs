@@ -93,10 +93,10 @@ impl<'a> Place<'a> {
         let (backend, server) = server.split_once('/').map_or((None, server), |(b, s)| (Some(b), s));
         let route = self.named(backend)?;
         let pool = &self.proxy(Some(route))?.pool;
-        let k = pool.server_named(server)?;
+        let server = pool.server_named(server)?;
         match name {
-            "srv_sess_rate" => i64::try_from(self.w.svc.stats.server_rate(self.w.svc.ids.servers[route][k])).ok(),
-            _ => pool.servers()[k].counter(name),
+            "srv_sess_rate" => i64::try_from(self.w.svc.stats.server_rate(server.tally()?)).ok(),
+            _ => server.counter(name),
         }
     }
 
@@ -152,7 +152,7 @@ impl<'a> Known<'a> {
             Fact::LastRuleFile => Some(Sample::Str(last_rule()?.file.clone().into_bytes().into())),
             Fact::LastRuleLine => Some(Sample::Int(i64::from(last_rule()?.line))),
             Fact::ServerName => {
-                let server = &self.place.pool()?.servers()[self.ex?.tried?];
+                let server = self.ex?.tried.as_ref()?;
                 Some(Sample::Str(server.name().as_bytes().into()))
             }
             // A cache is known by the site that it belongs to.

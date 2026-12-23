@@ -18,11 +18,13 @@ uniproxy-core = { path = "../uniproxy-core" }
 uniproxy-dns = { path = "../uniproxy-dns" }
 uniproxy-admin = { path = "../uniproxy-admin" }
 uniproxy-http = { path = "../uniproxy-http" }
+uniproxy-import = { path = "../uniproxy-import" }
 uniproxy-tls = { path = "../uniproxy-tls" }
 uniproxy-log = { path = "../uniproxy-log" }
 uniproxy-rules = { path = "../uniproxy-rules" }
 uniproxy-acme = { path = "../uniproxy-acme" }
 uniproxy-addr = { workspace = true }
+uniproxy-buf = { workspace = true }
 uniproxy-rt = { workspace = true }
 uniproxy-io = { workspace = true }
 libc = { workspace = true }

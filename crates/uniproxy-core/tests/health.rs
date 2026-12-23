@@ -9,7 +9,7 @@ use uniproxy_core::health::{CheckParams, HttpProbe, Probe};
 use uniproxy_core::lb::{Algo, Pool};
 use uniproxy_rt::{self as rt, TcpListener};
 
-fn fast_params() -> CheckParams {
+pub(crate) fn fast_params() -> CheckParams {
     CheckParams {
         port: None,
         addr: None,

@@ -28,6 +28,7 @@ use uniproxy_buf::Buf;
 use uniproxy_config::model::HeaderRules;
 use uniproxy_core::cut::Fate;
 use uniproxy_core::pace::{Pace, Way};
+use uniproxy_core::lb::Seat;
 use uniproxy_core::pipe::Patience;
 use uniproxy_h1::{BodyKind, Limits, Response};
 
@@ -48,10 +49,10 @@ pub(crate) struct Exchange {
     pub bytes_in: u64,
     pub bytes_out: u64,
     pub server: Option<Addr>,
-    /// Pool index of the server that handled the request.
-    pub server_index: Option<usize>,
+    /// The number (`Server::number`) of the server that handled the request.
+    pub served_by: Option<u64>,
     /// The last server that was tried, reached or not.
-    pub tried: Option<usize>,
+    pub tried: Option<Seat>,
     pub ahead: Ahead,
     /// The connection to the server, for a log format that asks for it.
     pub back: Option<Box<Back>>,
@@ -112,7 +113,7 @@ impl Exchange {
             bytes_in: head_len as u64,
             bytes_out: 0,
             server: None,
-            server_index: None,
+            served_by: None,
             tried: None,
             ahead: Ahead::default(),
             back: None,
@@ -255,8 +256,8 @@ pub(crate) struct From<'a> {
     pub session: &'a uniproxy_core::sessions::Session,
     /// The first request of its client connection.
     pub first: bool,
-    /// The server this client connection used last (`prefer_last_server`).
-    pub last_server: Option<usize>,
+    /// The number of the server this client connection used last (`prefer_last_server`).
+    pub last_server: Option<u64>,
 }
 
 /// Why an exchange ended before its response could be passed on.

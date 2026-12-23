@@ -3,11 +3,13 @@
 //! between wait in the kernel's accept queue instead of being refused or reset.
 //!
 //! The master opens the sockets, makes them inheritable and passes
-//! `UNIPROXY_LISTEN_FDS=<addr>=<fd>:<fd>,<addr>=<fd>` to the worker; the worker takes them by
-//! address with [`take`].
+//! `UNIPROXY_LISTEN_FDS=<addr>=<fd>:<fd>,udp:<addr>=<fd>` to the worker; the worker takes them by
+//! address with [`take`] and [`take_udp`].
 
 use std::collections::HashMap;
+use std::fmt;
 use std::io;
+use std::net::SocketAddr;
 use std::os::fd::{AsRawFd, RawFd};
 use std::sync::Mutex;
 
@@ -20,9 +22,47 @@ pub const ENV: &str = "UNIPROXY_LISTEN_FDS";
 /// The environment variable that carries the readiness pipe's write end.
 pub const READY_ENV: &str = "UNIPROXY_READY_FD";
 
-/// Like [`sock::open`], without close-on-exec so a child inherits the sockets.
-pub fn open_inheritable(addr: Addr, count: usize, opts: &ListenOpts) -> io::Result<Vec<Sock>> {
-    let socks = sock::open(addr, count, opts)?;
+/// Where a socket takes what comes. The same port may be open for both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Place {
+    /// Connections.
+    Stream(Addr),
+    /// Datagrams.
+    Udp(SocketAddr),
+}
+
+impl Place {
+    /// The place of `s`.
+    fn of(s: &Sock) -> Option<Place> {
+        let addr = sock::bound_to(s)?;
+        if sock::is_datagram(s) { addr.inet().map(Place::Udp) } else { Some(Place::Stream(addr)) }
+    }
+
+    fn parse(text: &str) -> Option<Place> {
+        match text.strip_prefix("udp:") {
+            Some(addr) => addr.parse().ok().map(Place::Udp),
+            None => text.parse().ok().map(Place::Stream),
+        }
+    }
+}
+
+/// `10.0.0.1:80`, `unix:/run/app.sock`, `udp:10.0.0.1:514`
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Place::Stream(addr) => addr.fmt(f),
+            Place::Udp(addr) => write!(f, "udp:{addr}"),
+        }
+    }
+}
+
+/// Opens the sockets of `place` without close-on-exec, so a child inherits them. For datagrams it
+/// is one socket, whatever `count` says, and `opts` tells only whether it is IPv6 only.
+pub fn open_inheritable(place: Place, count: usize, opts: &ListenOpts) -> io::Result<Vec<Sock>> {
+    let socks = match place {
+        Place::Stream(addr) => sock::open(addr, count, opts)?,
+        Place::Udp(addr) => vec![sock::udp_at(&addr, opts.v6only.unwrap_or(true))?],
+    };
     for s in &socks {
         set_cloexec(s.as_raw_fd(), false)?;
     }
@@ -44,39 +84,39 @@ fn set_cloexec(fd: RawFd, on: bool) -> io::Result<()> {
 }
 
 /// The value of [`ENV`] for `listeners`.
-pub fn encode(listeners: &[(Addr, Vec<RawFd>)]) -> String {
+pub fn encode(listeners: &[(Place, Vec<RawFd>)]) -> String {
     listeners
         .iter()
-        .map(|(a, fds)| format!("{a}={}", fds.iter().map(i32::to_string).collect::<Vec<_>>().join(":")))
+        .map(|(place, fds)| format!("{place}={}", fds.iter().map(i32::to_string).collect::<Vec<_>>().join(":")))
         .collect::<Vec<_>>()
         .join(",")
 }
 
-static INHERITED: Mutex<Option<HashMap<Addr, Vec<Sock>>>> = Mutex::new(None);
+static INHERITED: Mutex<Option<HashMap<Place, Vec<Sock>>>> = Mutex::new(None);
 
-fn inherited() -> std::sync::MutexGuard<'static, Option<HashMap<Addr, Vec<Sock>>>> {
+fn inherited() -> std::sync::MutexGuard<'static, Option<HashMap<Place, Vec<Sock>>>> {
     let mut g = INHERITED.lock().unwrap_or_else(|p| p.into_inner());
     if g.is_none() {
         let mut map = HashMap::new();
         if let Ok(v) = std::env::var(ENV) {
             for item in v.split(',').filter(|s| !s.is_empty()) {
-                let Some((addr, fds)) = item.rsplit_once('=') else { continue };
-                let Ok(addr) = addr.parse::<Addr>() else { continue };
+                let Some((place, fds)) = item.rsplit_once('=') else { continue };
+                let Some(place) = Place::parse(place) else { continue };
                 let mut socks = Vec::new();
                 for fd in fds.split(':').filter_map(|f| f.parse::<RawFd>().ok()) {
-                    // Valid only if the fd really is a socket bound to `addr` (never trust
+                    // Valid only if the fd really is a socket of `place` (never trust
                     // the environment blindly: a stale variable must not adopt a random fd).
-                    // SAFETY: we take ownership only after checking it is a listening socket
+                    // SAFETY: we take ownership only after checking it is a socket of that kind
                     // on that address; nothing else in the process uses inherited fds.
                     let s = unsafe { Sock::from_raw(fd) };
-                    if sock::bound_to(&s) == Some(addr) {
+                    if Place::of(&s) == Some(place) {
                         let _ = set_cloexec(fd, true);
                         socks.push(s);
                     } else {
                         std::mem::forget(s);
                     }
                 }
-                map.insert(addr, socks);
+                map.insert(place, socks);
             }
         }
         *g = Some(map);
@@ -86,7 +126,16 @@ fn inherited() -> std::sync::MutexGuard<'static, Option<HashMap<Addr, Vec<Sock>>
 
 /// The inherited listening sockets for `addr`, if the master passed any.
 pub fn take(addr: Addr) -> Option<Vec<Sock>> {
-    inherited().as_mut()?.remove(&addr).filter(|v| !v.is_empty())
+    take_from(Place::Stream(addr))
+}
+
+/// The inherited UDP socket for `addr`, if the master passed one.
+pub fn take_udp(addr: SocketAddr) -> Option<Sock> {
+    take_from(Place::Udp(addr))?.pop()
+}
+
+fn take_from(place: Place) -> Option<Vec<Sock>> {
+    inherited().as_mut()?.remove(&place).filter(|v| !v.is_empty())
 }
 
 /// Tells the master this worker is serving (writes to the inherited readiness pipe).

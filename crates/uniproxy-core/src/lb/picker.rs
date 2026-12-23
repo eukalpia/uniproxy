@@ -12,6 +12,7 @@ use super::Algo;
 use super::hashed::{HashMethod, Table, bound};
 use super::keys::{client_key, mix64};
 use super::lease::Lease;
+use super::list::Seat;
 use super::pool::Pool;
 use super::queue::{WaitQueue, Waiting};
 use super::server::Server;
@@ -29,8 +30,8 @@ pub enum PickError {
 /// What says which server a request is meant for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Meant<'a> {
-    /// `use-server`.
-    Index(usize),
+    /// `use-server`: its number ([`Server::number`]).
+    Number(u64),
     /// The value of a persistence cookie.
     Cookie(&'a [u8]),
     /// What a stick table keeps ([`Server::stick_id`]).
@@ -38,9 +39,9 @@ pub enum Meant<'a> {
 }
 
 impl Meant<'_> {
-    fn is(self, index: usize, server: &Server) -> bool {
+    fn is(self, server: &Server) -> bool {
         match self {
-            Meant::Index(i) => i == index,
+            Meant::Number(n) => server.number() == n,
             Meant::Cookie(value) => !value.is_empty() && server.cookie.as_deref() == Some(value),
             Meant::Stick(id) => server.stick_id() == id,
         }
@@ -59,6 +60,10 @@ enum Attempt {
 pub struct Picker {
     pub(super) pool: Arc<Pool>,
     pub(super) thread_index: usize,
+    /// The servers, as of the version beside them. All that is kept below for each server goes by
+    /// its place in this list.
+    servers: RefCell<Rc<[Arc<Server>]>>,
+    version: Cell<u64>,
     /// Снимок допустимости серверов на один выбор. Один проход по `up` на весь выбор,
     /// чтобы все шаги алгоритма видели одно и то же.
     pub(super) eligible: RefCell<Vec<bool>>,
@@ -84,9 +89,12 @@ pub(super) const RNG_SALT: u64 = 0x5851_f42d_4c95_7f2d;
 
 impl Picker {
     pub(super) fn new(pool: Arc<Pool>, thread_index: usize) -> Picker {
-        let n = pool.servers.len();
+        let (servers, version) = pool.list.copy();
+        let n = servers.len();
         Picker {
             thread_index,
+            servers: RefCell::new(servers),
+            version: Cell::new(version),
             eligible: RefCell::new(vec![false; n]),
             tier: RefCell::new(vec![false; n]),
             rr: RefCell::new(RrState {
@@ -105,7 +113,29 @@ impl Picker {
         &self.pool
     }
 
-    /// Выбирает сервер для клиента `client`. Серверы из `avoid` (индексы в пуле)
+    /// The servers of the pool as they are now.
+    fn servers(&self) -> Rc<[Arc<Server>]> {
+        if self.version.get() != self.pool.list.version() {
+            self.refresh();
+        }
+        self.servers.borrow().clone()
+    }
+
+    /// Servers have come or gone: takes the new list, and begins anew with what is kept by place.
+    #[cold]
+    fn refresh(&self) {
+        let (servers, version) = self.pool.list.copy();
+        let n = servers.len();
+        for of_each in [&self.eligible, &self.tier] {
+            *of_each.borrow_mut() = vec![false; n];
+        }
+        *self.rr.borrow_mut() = RrState { mask: vec![false; n], current: vec![0; n] };
+        self.table.borrow_mut().forget();
+        *self.servers.borrow_mut() = servers;
+        self.version.set(version);
+    }
+
+    /// Выбирает сервер для клиента `client`. Серверы из `avoid` ([`Server::number`])
     /// пропускаются: так вызывающий код повторяет попытку на другом бэкенде.
     ///
     /// Допустимы только `up` серверы. Backup-серверы берутся, только если ни один
@@ -114,7 +144,7 @@ impl Picker {
     /// Серверы, занятые до `max_connections`, пропускаются; если заняты все, тоже `None`
     /// (ждать места — [`Picker::pick_wait`]).
     /// Without an address (a client of a unix socket) [`Algo::Source`] takes the servers in turn.
-    pub fn pick(&self, client: impl Into<Option<IpAddr>>, avoid: &[usize]) -> Option<Lease> {
+    pub fn pick(&self, client: impl Into<Option<IpAddr>>, avoid: &[u64]) -> Option<Lease> {
         match self.attempt(client.into(), None, avoid) {
             Attempt::Got(l) => Some(l),
             Attempt::Full | Attempt::None => None,
@@ -126,7 +156,7 @@ impl Picker {
     pub async fn pick_wait(
         &self,
         client: impl Into<Option<IpAddr>>,
-        avoid: &[usize],
+        avoid: &[u64],
         queue_timeout: Duration,
     ) -> Result<Lease, PickError> {
         self.pick_wait_keyed(client, None, avoid, queue_timeout).await
@@ -138,26 +168,28 @@ impl Picker {
         self.table.borrow().rebuilds()
     }
 
-    /// `prefer-last-server`: the server at `index`, if the balancer could choose it as well.
-    pub fn pick_again(&self, index: usize, avoid: &[usize]) -> Option<Lease> {
-        let s = self.pool.servers.get(index).filter(|s| s.usable() && !avoid.contains(&index))?;
-        Lease::try_new(Arc::clone(s), index)
+    /// `prefer-last-server`: the server with this [`number`](Server::number), if the balancer could
+    /// choose it as well.
+    pub fn pick_again(&self, number: u64, avoid: &[u64]) -> Option<Lease> {
+        let servers = self.servers();
+        let at = servers.iter().position(|s| s.number() == number && s.usable() && !avoid.contains(&number))?;
+        Lease::try_new(Seat::new(&servers, at))
     }
 
-    /// The index of the server a request is meant for, if that one [takes](Server::takes_its_own)
+    /// The server a request is meant for, if that one [takes](Server::takes_its_own)
     /// such requests or `forced` (`option persist`, `force-persist`), and is not in `avoid`.
-    pub fn find(&self, meant: Meant<'_>, avoid: &[usize], forced: bool) -> Option<usize> {
-        let mut servers = self.pool.servers.iter().enumerate();
-        servers.position(|(i, s)| meant.is(i, s) && !avoid.contains(&i) && (forced || s.takes_its_own()))
+    pub fn find(&self, meant: Meant<'_>, avoid: &[u64], forced: bool) -> Option<Seat> {
+        let servers = self.servers();
+        let at = servers.iter().position(|s| meant.is(s) && !avoid.contains(&s.number()) && (forced || s.takes_its_own()))?;
+        Some(Seat::new(&servers, at))
     }
 
-    /// A place on the server at `index`, which [`Picker::find`] has found. If it has none, waits
+    /// A place on a server which [`Picker::find`] has found. If it has none, waits
     /// for one up to `limit`. `None`: the balancer is to choose, because the server has gone away
     /// meanwhile or as many wait for it as may (`maxqueue`).
-    pub async fn wait_for(&self, index: usize, forced: bool, limit: Duration) -> Result<Option<Lease>, PickError> {
-        let server = &self.pool.servers[index];
-        let attempt = || match forced || server.takes_its_own() {
-            true => Lease::try_new(Arc::clone(server), index).map(Some),
+    pub async fn wait_for(&self, server: &Seat, forced: bool, limit: Duration) -> Result<Option<Lease>, PickError> {
+        let attempt = || match !server.is_gone() && (forced || server.takes_its_own()) {
+            true => Lease::try_new(server.clone()).map(Some),
             false => Some(None),
         };
         if let Some(answer) = attempt() {
@@ -174,7 +206,7 @@ impl Picker {
         &self,
         client: impl Into<Option<IpAddr>>,
         key: Option<u64>,
-        avoid: &[usize],
+        avoid: &[u64],
         limit: Duration,
     ) -> Result<Lease, PickError> {
         let client = client.into();
@@ -185,7 +217,7 @@ impl Picker {
         };
         match attempt() {
             Some(answer) => answer,
-            None => self.wait_in(&self.pool.queue, limit, attempt).await?,
+            None => self.wait_in(self.pool.queue(), limit, attempt).await?,
         }
     }
 
@@ -199,33 +231,34 @@ impl Picker {
         uniproxy_rt::timeout(limit, answer).await.map_err(|_| PickError::QueueTimeout)
     }
 
-    fn attempt(&self, client: Option<IpAddr>, key: Option<u64>, avoid: &[usize]) -> Attempt {
+    fn attempt(&self, client: Option<IpAddr>, key: Option<u64>, avoid: &[u64]) -> Attempt {
+        let servers = self.servers();
         // A slot can be taken by another thread between the check and the CAS; re-pick then.
-        for _ in 0..=self.pool.servers.len() {
+        for _ in 0..=servers.len() {
             let mut elig = self.eligible.borrow_mut();
             let mut tier = self.tier.borrow_mut();
-            match self.snapshot(&mut tier, &mut elig, avoid) {
+            match self.snapshot(&servers, &mut tier, &mut elig, avoid) {
                 Snap::Some => {}
                 Snap::Full => return Attempt::Full,
                 Snap::None => return Attempt::None,
             }
             let elig: &[bool] = &elig;
             let Some(idx) = (match self.pool.algo {
-                Algo::RoundRobin => self.pick_round_robin(&tier, elig),
-                Algo::LeastConn => self.pick_least_conn(elig),
-                Algo::Random => self.pick_random(elig),
-                Algo::RandomDraws(n) => self.pick_random_draws(elig, n),
+                Algo::RoundRobin => self.pick_round_robin(&servers, &tier, elig),
+                Algo::LeastConn => self.pick_least_conn(&servers, elig),
+                Algo::Random => self.pick_random(&servers, elig),
+                Algo::RandomDraws(n) => self.pick_random_draws(&servers, elig, n),
                 Algo::First => elig.iter().position(|&e| e),
                 algo @ (Algo::Source | Algo::Hash) => {
                     match if algo == Algo::Source { client.map(client_key) } else { key } {
-                        Some(k) => self.pick_keyed(elig, &tier, k),
-                        None => self.pick_round_robin(&tier, elig),
+                        Some(k) => self.pick_keyed(&servers, elig, &tier, k),
+                        None => self.pick_round_robin(&servers, &tier, elig),
                     }
                 }
             }) else {
                 return Attempt::None;
             };
-            if let Some(l) = Lease::try_new(Arc::clone(&self.pool.servers[idx]), idx) {
+            if let Some(l) = Lease::try_new(Seat::new(&servers, idx)) {
                 return Attempt::Got(l);
             }
         }
@@ -249,8 +282,8 @@ impl Picker {
     /// Servers at `max_connections` stay in the tier but are not eligible; when every
     /// usable server of the tier is full the result is `Full` (queue, as HAProxy does,
     /// rather than spill over to backups).
-    fn snapshot(&self, tier: &mut [bool], elig: &mut [bool], avoid: &[usize]) -> Snap {
-        let servers = &self.pool.servers;
+    fn snapshot(&self, servers: &[Arc<Server>], tier: &mut [bool], elig: &mut [bool], avoid: &[u64]) -> Snap {
+        let avoided = |s: &Server| !avoid.is_empty() && avoid.contains(&s.number());
         // Without allbackups only the first usable backup server is in the backup tier.
         let first_backup = if self.pool.allbackups { None } else { servers.iter().position(|s| s.backup && s.usable()) };
         for backup in [false, true] {
@@ -258,7 +291,7 @@ impl Picker {
             for (i, ((t, e), s)) in tier.iter_mut().zip(elig.iter_mut()).zip(servers).enumerate() {
                 let in_tier = if backup && !self.pool.allbackups { Some(i) == first_backup } else { s.backup == backup };
                 *t = in_tier && s.usable();
-                let ok = *t && !avoid.contains(&i);
+                let ok = *t && !avoided(s);
                 usable |= ok;
                 *e = ok && s.has_room();
             }
@@ -268,7 +301,7 @@ impl Picker {
                 // request was refused there), the others are better than waiting.
                 if !elig.contains(&true) {
                     for (i, (e, s)) in elig.iter_mut().zip(servers).enumerate() {
-                        *e = tier[i] && !avoid.contains(&i) && s.has_room();
+                        *e = tier[i] && !avoided(s) && s.has_room();
                     }
                 }
             }

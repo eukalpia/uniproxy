@@ -47,7 +47,9 @@ pub use failure::{FailRecord, format_failure_default, format_failure_json, log_f
 pub use line::LineBuf;
 pub use logger::{LogOptions, Logger, Sink};
 pub use ring::LogHandle;
-pub use uniproxy_syslog::{Destination, Ident, Level, LogDirective, LogTargets, TargetStats};
+pub use uniproxy_syslog::{
+    Destination, ForwardSpec, Framer, HostPolicy, Ident, Level, LogDirective, LogRecord, LogTargets, MAX_MESSAGE, Proto, ReadItem, Received, Ring, RingReader, RingSet, RingSpec, TargetStats, Timestamp, forward,
+};
 
 /// The name of this computer for the syslog header, or `None` if it cannot be used there: a
 /// header field holds printable ASCII without spaces.
@@ -59,7 +61,7 @@ pub fn system_hostname() -> Option<String> {
 
 /// Builds the syslog targets for a `log.targets` list: one `log` directive per item, without
 /// the keyword. Every header carries `tag`, this process id, and the system hostname.
-/// Times are UTC. Ring targets are refused here, since no ring reader exists.
+/// Times are UTC. Ring targets are refused here, since no ring exists.
 pub fn syslog_targets<'a>(
     tag: &str,
     directives: impl IntoIterator<Item = &'a str>,
@@ -73,22 +75,32 @@ pub fn syslog_targets_as<'a>(
     hostname: Option<String>,
     directives: impl IntoIterator<Item = &'a str>,
 ) -> Result<LogTargets, uniproxy_syslog::Error> {
+    let directives: Vec<&str> = directives.into_iter().collect();
+    for line in &directives {
+        if matches!(LogDirective::parse(line)?.destination, Destination::Ring(_)) {
+            return Err(uniproxy_syslog::Error::Config(format!("'{line}': ring targets are not available here")));
+        }
+    }
+    syslog_targets_in(tag, hostname, &uniproxy_syslog::RingSet::new(), directives)
+}
+
+/// As [`syslog_targets_as`], with the rings of the configuration: a `ring@` target writes to
+/// the ring of that name in `rings`.
+pub fn syslog_targets_in<'a>(
+    tag: &str,
+    hostname: Option<String>,
+    rings: &uniproxy_syslog::RingSet,
+    directives: impl IntoIterator<Item = &'a str>,
+) -> Result<LogTargets, uniproxy_syslog::Error> {
     let ident = Ident {
         tag: tag.to_string(),
         hostname,
         pid: std::process::id(),
         tz_offset_secs: 0,
     };
-    let rings = uniproxy_syslog::RingSet::new();
     let mut targets = LogTargets::new(ident);
     for line in directives {
-        let dir = LogDirective::parse(line)?;
-        if matches!(dir.destination, Destination::Ring(_)) {
-            return Err(uniproxy_syslog::Error::Config(format!(
-                "'{line}': ring targets are not available here"
-            )));
-        }
-        targets.add(dir, &rings)?;
+        targets.add_line(line, rings)?;
     }
     Ok(targets)
 }

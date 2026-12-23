@@ -55,6 +55,28 @@ pub const READ_LIMIT: usize = 16 * 1024;
 /// Most bytes of response headers a HTTP check accepts before giving up.
 const HEAD_LIMIT: usize = 16 * 1024;
 
+/// How far a health check goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckLayer {
+    /// The connection is the check.
+    Four = 4,
+    /// Something is asked and the answer judged: HTTP, `tcp-check` steps, MySQL and the like.
+    Seven = 7,
+}
+
+impl CheckLayer {
+    fn of(probe: &Probe) -> CheckLayer {
+        match probe {
+            Probe::Connect => CheckLayer::Four,
+            _ => CheckLayer::Seven,
+        }
+    }
+
+    pub(crate) fn from_u8(layer: u8) -> Option<CheckLayer> {
+        [CheckLayer::Four, CheckLayer::Seven].into_iter().find(|l| *l as u8 == layer)
+    }
+}
+
 /// Check timing, thresholds and what a check sends and expects.
 #[derive(Debug, Clone)]
 pub struct CheckParams {
@@ -314,29 +336,38 @@ pub fn success_line(addr: &str, took: Duration, health: u32, rise: u32, fall: u3
 
 /// Runs the checks of the servers of `pool` forever. Spawn it with `rt::spawn`.
 pub async fn run_checks(pool: Arc<Pool>, checks: Checks) {
-    let n = pool.servers().len().max(1) as u32;
-    for (i, server) in pool.servers().iter().enumerate() {
-        // The state of a server that tracks another one comes from there: no check, no agent.
-        let Some(params) = checks.of(i).filter(|_| !server.is_tracking()) else { continue };
-        let (init_up, _) = initial_state(params.init_state, params.rise, params.fall);
-        server.begin(init_up);
-        server.passive().configure(params.observe, params.error_limit, params.on_error);
-        let (server, params) = (server.clone(), params.clone());
-        let delay = params.every * i as u32 / n;
-        if let Some(agent) = params.agent.clone() {
-            server.set_agent_configured();
-            let server = server.clone();
-            let timeout = params.timeout;
-            rt::spawn(async move {
-                rt::sleep(delay).await;
-                agent_loop(server, agent, timeout).await;
-            });
+    let servers = pool.servers();
+    let n = servers.len().max(1) as u32;
+    for (i, server) in servers.iter().enumerate() {
+        if let Some(params) = checks.of(i) {
+            check_server(server, params, params.every * i as u32 / n);
         }
+    }
+}
+
+/// Checks `server` from now on, on this thread, for as long as it is in its pool. The first check
+/// comes after `delay`.
+pub fn check_server(server: &Arc<Server>, params: &CheckParams, delay: Duration) {
+    if server.is_tracking() {
+        return; // its state comes from the other one: no check, no agent
+    }
+    let (init_up, _) = initial_state(params.init_state, params.rise, params.fall);
+    server.begin(init_up, CheckLayer::of(&params.probe));
+    server.passive().configure(params.observe, params.error_limit, params.on_error);
+    let (server, params) = (server.clone(), params.clone());
+    if let Some(agent) = params.agent.clone() {
+        server.set_agent_configured();
+        let server = server.clone();
+        let timeout = params.timeout;
         rt::spawn(async move {
             rt::sleep(delay).await;
-            check_loop(server, params).await;
+            agent_loop(server, agent, timeout).await;
         });
     }
+    rt::spawn(async move {
+        rt::sleep(delay).await;
+        check_loop(server, params).await;
+    });
 }
 
 async fn check_loop(server: Arc<Server>, p: CheckParams) {
@@ -347,6 +378,9 @@ async fn check_loop(server: Arc<Server>, p: CheckParams) {
     let mut due = rt::now();
     loop {
         sleep_until_or_passive(&server, due).await;
+        if server.is_gone() {
+            return;
+        }
         let started = rt::now();
         let action = server.passive().take_pending();
         if !server.checks_enabled() || !server.is_placed() {

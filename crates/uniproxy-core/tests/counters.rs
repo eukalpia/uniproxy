@@ -57,16 +57,17 @@ fn free_places_are_counted_unless_a_server_has_no_limit() {
 fn every_server_of_a_pool_has_a_name_of_its_own() {
     let named = |name: &str, port| ServerSpec { name: Some(name.to_owned()), ..server(port) };
     let p = pool(vec![server(80), named("app", 80), server(80), named("app_2", 81), named("app", 81), named("app", 82)], true);
-    let names: Vec<_> = p.servers().iter().map(|s| s.name()).collect();
+    let servers = p.servers();
+    let names: Vec<_> = servers.iter().map(|s| s.name()).collect();
     assert_eq!(names, ["127.0.0.1:80", "app", "127.0.0.1:80_2", "app_2", "app_3", "app_4"]);
     assert!(p.servers().iter().all(|s| s.host().starts_with("127.0.0.1:")));
-    assert_eq!(p.server_named("app_3"), Some(4));
+    assert_eq!(p.server_named("app_3").map(|s| s.id()), Some(5));
 }
 
 #[test]
 fn a_server_is_found_by_its_name() {
     let p = pool(vec![server(80), server(81)], true);
-    assert_eq!(p.server_named("127.0.0.1:81"), Some(1));
+    assert_eq!(p.server_named("127.0.0.1:81").map(|s| s.id()), Some(2));
     let s = &p.servers()[1];
     s.set_weight(7);
     s.set_up(false);

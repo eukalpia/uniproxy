@@ -155,8 +155,8 @@ fn default_server_id_is_stable_and_depends_on_the_address_and_key() {
 // ---- choosing the server a cookie names -----------------------------------------------
 
 /// The index of the server whose cookie value is `id`.
-fn of(picker: &Picker, id: &str, avoid: &[usize], forced: bool) -> Option<usize> {
-    picker.find(Meant::Cookie(id.as_bytes()), avoid, forced)
+fn of(picker: &Picker, id: &str, avoid: &[u64], forced: bool) -> Option<usize> {
+    picker.find(Meant::Cookie(id.as_bytes()), avoid, forced).map(|s| s.index())
 }
 
 #[test]
@@ -181,7 +181,7 @@ fn a_cookie_is_ignored_for_a_server_that_is_down_or_in_maintenance_but_not_drain
     s.set_admin_state(AdminState::Drain);
     assert_eq!(of(&picker, "s1", &[], false), Some(1), "draining servers keep their clients");
     s.set_admin_state(AdminState::Ready);
-    assert_eq!(of(&picker, "s1", &[1], false), None, "avoided by a retry");
+    assert_eq!(of(&picker, "s1", &[s.number()], false), None, "avoided by a retry");
     s.set_weight(0);
     assert_eq!(of(&picker, "s1", &[], false), Some(1), "so do those with weight 0");
 }
@@ -197,10 +197,11 @@ fn a_server_with_weight_0_serves_only_its_own_clients() {
         for _ in 0..10 {
             assert_eq!(picker.pick(std::net::IpAddr::from([10, 0, 0, 1]), &[]).map(|l| l.index()), Some(1));
         }
-        for meant in [Meant::Cookie(b"s0"), Meant::Stick(pool.servers()[0].stick_id()), Meant::Index(0)] {
-            assert_eq!(picker.find(meant, &[], false), Some(0), "{meant:?}");
+        let first = pool.servers()[0].clone();
+        for meant in [Meant::Cookie(b"s0"), Meant::Stick(first.stick_id()), Meant::Number(first.number())] {
+            assert_eq!(picker.find(meant, &[], false).map(|s| s.index()), Some(0), "{meant:?}");
         }
-        assert!(picker.pick_again(0, &[]).is_none(), "prefer-last-server is still the balancer's choice");
+        assert!(picker.pick_again(first.number(), &[]).is_none(), "prefer-last-server is still the balancer's choice");
     }
 }
 
@@ -232,8 +233,9 @@ proptest! {
         // Name the server by its id, or by a hostile value taken from the cookie bytes.
         let mut ids: Vec<Vec<u8>> = vec![b"s0".to_vec(), b"s1".to_vec(), b"s2".to_vec()];
         ids.push(value.clone());
+        let numbers: Vec<u64> = avoid.iter().map(|&i| s[i].number()).collect();
         for id in ids {
-            if let Some(i) = picker.find(Meant::Cookie(&id), &avoid, false) {
+            if let Some(i) = picker.find(Meant::Cookie(&id), &numbers, false).map(|s| s.index()) {
                 prop_assert!(!down[i], "picked a down server {i}");
                 prop_assert_ne!(i, drain, "picked a server in maintenance");
                 prop_assert!(!avoid.contains(&i), "picked an avoided server");

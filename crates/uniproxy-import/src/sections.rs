@@ -27,6 +27,12 @@ pub enum Kind {
     Healthcheck,
     /// `fcgi-app NAME`: a FastCGI application for `use-fcgi-app NAME`.
     FcgiApp,
+    /// `ring NAME`: a buffer of the log, with the servers that get its lines.
+    Ring,
+    /// `log-forward NAME`: receives syslog and writes it to log targets.
+    LogForward,
+    /// `log-profile NAME`: what the log lines of a section say, by step.
+    LogProfile,
 }
 
 /// Строка директивы: слова и номер строки в файле.
@@ -63,10 +69,7 @@ const UNSUPPORTED_SECTIONS: &[&str] = &[
     "peers",
     "program",
     "mailers",
-    "ring",
-    "log-forward",
     "traces",
-    "log-profile",
 ];
 
 pub fn parse(src: &str, diags: &mut Diags) -> Vec<Section> {
@@ -124,6 +127,9 @@ pub fn parse(src: &str, diags: &mut Diags) -> Vec<Section> {
             "acme" => Some(Kind::Acme),
             "healthcheck" => Some(Kind::Healthcheck),
             "fcgi-app" => Some(Kind::FcgiApp),
+            "ring" => Some(Kind::Ring),
+            "log-forward" => Some(Kind::LogForward),
+            "log-profile" => Some(Kind::LogProfile),
             _ => None,
         };
 
@@ -132,7 +138,7 @@ pub fn parse(src: &str, diags: &mut Diags) -> Vec<Section> {
             let (name, from) = header_args(kind, &words[1..], line, diags);
             // A store, an ACME section and a healthcheck have names of their own.
             let key = match kind {
-                Kind::CrtStore | Kind::Acme | Kind::Healthcheck | Kind::FcgiApp => name.as_ref().map(|n| format!("{}:{n}", kind_word(kind))),
+                Kind::CrtStore | Kind::Acme | Kind::Healthcheck | Kind::FcgiApp | Kind::Ring | Kind::LogForward | Kind::LogProfile => name.as_ref().map(|n| format!("{}:{n}", kind_word(kind))),
                 _ => name.clone(),
             };
             if let Some(n) = &key
@@ -276,6 +282,9 @@ fn kind_word(kind: Kind) -> &'static str {
         Kind::Acme => "acme",
         Kind::Healthcheck => "healthcheck",
         Kind::FcgiApp => "fcgi-app",
+        Kind::Ring => "ring",
+        Kind::LogForward => "log-forward",
+        Kind::LogProfile => "log-profile",
         _ => "",
     }
 }

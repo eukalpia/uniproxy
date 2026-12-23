@@ -9,7 +9,8 @@ use uniproxy_config::Config;
 use uniproxy_config::model::{Action, Address, RateKey};
 use uniproxy_core::greeting::Ends;
 use uniproxy_core::health::Checks;
-use uniproxy_core::lb::{Algo, Picker, Pool};
+use uniproxy_core::lb::{Addrs, Algo, Picker, Pool, Server};
+use uniproxy_core::newcomer::{Newcomer, Wanted};
 use uniproxy_core::overview::{self, Overview};
 use uniproxy_core::pipe::Patience;
 use uniproxy_h1::Limits;
@@ -102,8 +103,6 @@ pub(crate) enum RouteRt {
 /// A route to servers: its pool and how requests are sent there.
 pub(crate) struct ProxyRoute {
     pub(crate) pool: Arc<Pool>,
-    /// What its servers are told of a client is more than the addresses (`proxy_v2`).
-    pub(crate) introduces: bool,
     pub(crate) connect: Duration,
     pub(crate) request: Duration,
     pub(crate) idle: Duration,
@@ -140,8 +139,8 @@ pub(crate) struct ProxyRoute {
 /// condition means unconditional.
 #[derive(Default)]
 pub(crate) struct RoutePins {
-    /// (index of the server in the pool, condition), in config order.
-    pub(crate) use_server: Vec<(usize, Option<uniproxy_acl::cond::Condition>)>,
+    /// In config order.
+    pub(crate) use_server: Vec<(Arc<Server>, Option<uniproxy_acl::cond::Condition>)>,
     pub(crate) force_persist: Vec<uniproxy_acl::cond::Condition>,
     pub(crate) ignore_persist: Vec<uniproxy_acl::cond::Condition>,
 }
@@ -231,8 +230,6 @@ pub(crate) struct StatIds {
     pub https: uniproxy_stats::FrontendId,
     /// Per route (by `RouteId::index`); redirects get a backend too (for counts).
     pub backends: Vec<uniproxy_stats::BackendId>,
-    /// Per route, per pool server index.
-    pub servers: Vec<Vec<uniproxy_stats::ServerId>>,
 }
 
 pub struct HttpService {
@@ -360,6 +357,26 @@ impl HttpService {
             RouteRt::Proxy(p) => Some(&p.pool),
             RouteRt::Redirect { .. } => None,
         })
+    }
+
+    /// What the configuration says of the route of that name, if it goes to servers.
+    pub fn proxy(&self, route: &str) -> Option<&uniproxy_config::model::Proxy> {
+        self.proxy_with_acls(route).map(|(proxy, _)| proxy)
+    }
+
+    fn proxy_with_acls(&self, route: &str) -> Option<(&uniproxy_config::model::Proxy, &uniproxy_acl::cond::AclSet)> {
+        let id = self.router.route_ids().nth(*self.routes_by_name.get(route)?)?;
+        let Action::Proxy(proxy) = &self.router.route_config(id).action else { return None };
+        Some((proxy, &self.site_rules[self.router.site_of(id).index()].acls))
+    }
+
+    /// What a server that joins `route` while the proxy runs is made of.
+    pub fn newcomer(&self, route: &str, wanted: &Wanted, addrs: Addrs) -> Result<Newcomer, String> {
+        let (proxy, acls) = self.proxy_with_acls(route).ok_or("No such backend.")?;
+        let cookie = build::cookie_of(proxy, &wanted.backend, &addrs);
+        let mut newcomer = Newcomer::new(wanted, addrs, &proxy.health, acls, self.opts.config_dir.clone())?;
+        newcomer.spec.cookie = cookie;
+        Ok(newcomer)
     }
 
     /// The health checks of every route that has servers (run them on one thread).

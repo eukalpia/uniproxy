@@ -187,7 +187,7 @@ fn the_tls_of_a_tcp_bind_is_its_own() {
 #[test]
 fn tls_settings_of_a_tcp_bind_that_make_no_sense() {
     for (options, needle) in [
-        ("ssl crt /etc/a.pem ssl-min-ver TLSv1.3 no-tlsv13", "ни одной версии TLS"),
+        ("ssl crt /etc/a.pem no-tlsv12 no-tlsv13", "ни одной версии TLS"),
         ("verify required ca-file /etc/ca.pem", "без ssl"),
         ("strict-sni", "strict-sni без ssl"),
         ("ssl", "ssl без crt"),

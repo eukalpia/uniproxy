@@ -24,6 +24,15 @@ pub struct ClientHello<'a> {
     pub ec_ext: bool,
     /// The SessionTicket extension (type 35): the length of its data, when it is present.
     pub ticket_len: Option<usize>,
+    /// The cipher suites the client offers, two bytes each (`req.ssl_cipherlist`).
+    pub cipher_suites: &'a [u8],
+    /// The supported groups list (`req.ssl_supported_groups`); `None` if the extension is absent
+    /// or its list does not fit.
+    pub supported_groups: Option<&'a [u8]>,
+    /// The signature algorithms list (`req.ssl_sigalgs`); `None` as for the groups.
+    pub sigalgs: Option<&'a [u8]>,
+    /// The data of the key_share extension (type 51), read by [`keyshare_groups`].
+    pub keyshare: Option<&'a [u8]>,
 }
 
 /// The extensions the fetches read, from one pass over the block.
@@ -33,6 +42,9 @@ struct Extensions<'a> {
     alpn: Option<&'a [u8]>,
     ec_ext: bool,
     ticket_len: Option<usize>,
+    supported_groups: Option<&'a [u8]>,
+    sigalgs: Option<&'a [u8]>,
+    keyshare: Option<&'a [u8]>,
 }
 
 /// Maximum length of a TLS record payload (RFC 8446 section 5.1, 2^14).
@@ -41,8 +53,10 @@ const CONTENT_HANDSHAKE: u8 = 22;
 const HANDSHAKE_CLIENT_HELLO: u8 = 1;
 const EXT_SERVER_NAME: u16 = 0;
 const EXT_ELLIPTIC_CURVES: u16 = 10;
+const EXT_SIGNATURE_ALGORITHMS: u16 = 13;
 const EXT_ALPN: u16 = 16;
 const EXT_SESSION_TICKET: u16 = 35;
+const EXT_KEY_SHARE: u16 = 51;
 const NAME_HOST: u8 = 0;
 
 /// Parses a ClientHello at the start of `buf`.
@@ -102,7 +116,7 @@ fn parse_hello_body(hello: &[u8]) -> Step<ClientHello<'_>> {
     if suites_len == 0 || !suites_len.is_multiple_of(2) {
         return Err(Stop::Invalid);
     }
-    r.take(suites_len)?;
+    let cipher_suites = r.take(suites_len)?;
     let methods_len = usize::from(r.u8()?);
     if methods_len == 0 {
         return Err(Stop::Invalid);
@@ -124,6 +138,10 @@ fn parse_hello_body(hello: &[u8]) -> Step<ClientHello<'_>> {
         alpn: ext.alpn,
         ec_ext: ext.ec_ext,
         ticket_len: ext.ticket_len,
+        cipher_suites,
+        supported_groups: ext.supported_groups,
+        sigalgs: ext.sigalgs,
+        keyshare: ext.keyshare,
     })
 }
 
@@ -145,12 +163,50 @@ fn parse_extensions(block: &[u8]) -> Step<Extensions<'_>> {
                 ext.sni = parse_server_name(data)?;
             }
             EXT_ALPN => ext.alpn = Some(data),
-            EXT_ELLIPTIC_CURVES => ext.ec_ext = true,
+            EXT_ELLIPTIC_CURVES => {
+                ext.ec_ext = true;
+                ext.supported_groups = list16(data);
+            }
+            EXT_SIGNATURE_ALGORITHMS => ext.sigalgs = list16(data),
+            EXT_KEY_SHARE => ext.keyshare = Some(data),
             EXT_SESSION_TICKET => ext.ticket_len = Some(data.len()),
             _ => {}
         }
     }
     Ok(ext)
+}
+
+/// The list of an extension whose data is a 2-byte length and the list, as the supported groups
+/// and the signature algorithms are. A list that does not fit is `None`: the fetch has no value,
+/// and the other fetches of the hello still work (HAProxy does the same).
+fn list16(data: &[u8]) -> Option<&[u8]> {
+    let len = usize::from(u16::from_be_bytes([*data.first()?, *data.get(1)?]));
+    if len < 2 || len > data.len() - 2 {
+        return None;
+    }
+    data.get(2..2 + len)
+}
+
+/// The group ids of a key_share extension (RFC 8446 section 4.2.8): per entry a 2-byte group, a
+/// 2-byte key length and the key. The groups come out in order, two bytes each, as
+/// `req.ssl_keyshare_groups` gives them. An entry that runs past the list gives `None`.
+pub fn keyshare_groups(data: &[u8]) -> Option<Vec<u8>> {
+    let list = list16(data)?;
+    if list.len() < 4 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(list.len() / 2);
+    let mut rest = list;
+    while !rest.is_empty() {
+        if rest.len() < 4 {
+            return None;
+        }
+        let key_len = usize::from(u16::from_be_bytes([rest[2], rest[3]]));
+        let entry = rest.get(..4 + key_len)?;
+        out.extend_from_slice(&entry[..2]);
+        rest = &rest[4 + key_len..];
+    }
+    Some(out)
 }
 
 /// The protocol names of an ALPN extension's data, in the order the client sent them (RFC 7301

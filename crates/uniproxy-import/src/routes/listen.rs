@@ -1,7 +1,7 @@
 //! Listeners: socket options of HTTP and HTTPS, the TLS settings and client certificates.
 //! UniProxy has one listener per port, so all binds of one kind must agree.
-use crate::interp::{Bind, Ctx, ListenTls, Proxy, listen_tls};
-use uniproxy_config::model::{ClientAuth, ListenOptions};
+use crate::interp::{Bind, Ctx, Proxy};
+use uniproxy_config::model::{ClientAuth, ListenOptions, TlsPolicy};
 
 use super::bind_tls;
 
@@ -41,24 +41,17 @@ pub(super) fn merge_sock(slot: &mut Slot<ListenOptions>, p: &Proxy, b: &Bind, la
 
 /// The TLS settings of the HTTPS binds: all of them agree, as the listener has one set. A bind
 /// without TLS settings has the defaults, so it does not agree with one that narrows them.
-pub(super) fn merge_tls(slot: &mut Slot<ListenTls>, b: &Bind, cx: &mut Ctx<'_>) {
+pub(super) fn merge_tls(slot: &mut Slot<TlsPolicy>, b: &Bind, cx: &mut Ctx<'_>) {
     if b.extra.alpn.iter().any(|name| name != "h2" && name != "http/1.1") || b.extra.alpn == ["http/1.1"] {
         cx.diags.warn(b.line, format!("bind: alpn {} не переносится: HTTPS предлагает h2 и http/1.1 (без HTTP/2 — limits.http2.enabled: false)", b.extra.alpn.join(",")));
     }
-    let res = listen_tls(&b.extra).unwrap_or(Ok(ListenTls::DEFAULT));
-    let tls = match res {
-        Ok(tls) => tls,
-        Err(msg) => {
-            cx.diags.error(b.line, msg);
-            return;
-        }
-    };
+    let Some(tls) = b.extra.tls_policy(b.line, cx) else { return };
     match slot {
         None => *slot = Some((tls, b.line)),
         Some((first, first_line)) if *first != tls => {
             cx.diags.error(
                 b.line,
-                format!("ssl-min-ver/ssl-max-ver/no-tlsv12/no-tlsv13/tls-tickets различаются (строка {first_line}): UniProxy задаёт TLS-настройки слушателя один раз"),
+                format!("версии TLS, шифры, кривые или tls-tickets отличаются от bind на строке {first_line}: UniProxy задаёт TLS-настройки слушателя один раз"),
             );
         }
         Some(_) => {}

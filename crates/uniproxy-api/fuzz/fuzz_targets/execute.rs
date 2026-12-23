@@ -5,8 +5,8 @@
 
 use libfuzzer_sys::fuzz_target;
 use uniproxy_api::{
-    AdminState, Backend, FrontendControl, HealthState, Info, Level, ServerControl, ServerState,
-    Session, StatRow, Weight, execute, parse_line,
+    AdminState, Backend, FrontendControl, HealthState, Info, Level, Purged, Roster, ServerControl,
+    ServerRef, ServerState, Session, StatRow, Weight, execute, parse_line,
 };
 
 /// A backend that accepts every change. Holds its own control objects, so no per-call allocation.
@@ -26,8 +26,8 @@ impl ServerControl for Accept {
     fn weights(&self) -> (u32, u32) {
         (1, 1)
     }
-    fn set_addr(&mut self, _: &str, _: Option<u16>) -> Result<(), String> {
-        Ok(())
+    fn set_addr(&mut self, _: &str, _: Option<u16>) -> Result<String, String> {
+        Ok(String::new())
     }
     fn set_health(&mut self, _: HealthState) -> Result<(), String> {
         Ok(())
@@ -61,6 +61,24 @@ impl FrontendControl for Accept {
     }
 }
 
+impl Roster for Accept {
+    fn keywords(&self) -> Vec<&'static str> {
+        vec!["weight"]
+    }
+    fn add(&mut self, _: &ServerRef, words: &[String]) -> Result<Vec<String>, String> {
+        Ok(words.to_vec())
+    }
+    fn del(&mut self, _: &ServerRef) -> Result<(), String> {
+        Ok(())
+    }
+    fn purge(&mut self, server: &ServerRef) -> Result<bool, String> {
+        Ok(server.server.len() % 2 == 0)
+    }
+    fn purge_all(&mut self, _: &str) -> Result<Purged, String> {
+        Ok(Purged::default())
+    }
+}
+
 impl Backend for Sink {
     fn info(&self) -> Info {
         Info::default()
@@ -78,6 +96,9 @@ impl Backend for Sink {
         Some(&mut self.accept)
     }
     fn frontend(&mut self, _: &str) -> Option<&mut dyn FrontendControl> {
+        Some(&mut self.accept)
+    }
+    fn roster(&mut self) -> Option<&mut dyn Roster> {
         Some(&mut self.accept)
     }
 }

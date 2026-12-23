@@ -1,18 +1,19 @@
 //! The pool of one backend: its servers, algorithm and options.
 
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64};
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use super::Algo;
 use super::hashed::HashOptions;
-use super::history::History;
-use super::keys::name_key;
+use super::list::List;
 use super::picker::Picker;
-use super::place::{Addrs, Place};
+use super::place::Addrs;
 use super::queue::{Numbers, WaitQueue};
-use super::server::{AdminState, NEVER, Server, monotonic_ms, next_number};
+use super::server::{Server, Shared, stick_id};
+use crate::cut::Why;
 use crate::announce::Introduction;
 use crate::upstream::ServerTls;
 use uniproxy_config::model::Backend;
@@ -119,13 +120,48 @@ impl ServerSpec {
 
 /// Пул серверов одного бэкенда. Разделяется через `Arc`, без блокировок на пути выбора.
 pub struct Pool {
-    pub(super) servers: Vec<Arc<Server>>,
+    pub(super) list: List,
     pub(super) algo: Algo,
-    pub(super) queue: Arc<WaitQueue>,
     pub(super) numbers: Numbers,
     /// All backup servers are used, not only the first usable one.
     pub(super) allbackups: bool,
     pub(super) hash: HashOptions,
+    /// Some server gets a PROXY header that says something of the request.
+    introduces: AtomicBool,
+    /// What each server gets of the pool. Its queue is that of the pool.
+    pub(super) shared: Shared,
+}
+
+/// Why a server cannot be [added](Pool::add).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameTaken;
+
+impl fmt::Display for NameTaken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Already exists a server with the same name in backend.")
+    }
+}
+
+/// Why a server cannot be [removed](Pool::remove). The texts are HAProxy's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stays {
+    /// A rule of the configuration, or a server that tracks it, names it.
+    Named,
+    NotInMaintenance,
+    InUse,
+    /// Somebody else has removed it.
+    Gone,
+}
+
+impl fmt::Display for Stays {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Stays::Named => "This server cannot be removed at runtime due to other configuration elements pointing to it.",
+            Stays::NotInMaintenance => "Only servers in maintenance mode can be deleted.",
+            Stays::InUse => "Server still has connections attached to it, cannot remove it.",
+            Stays::Gone => "No such server.",
+        })
+    }
 }
 
 impl Pool {
@@ -147,88 +183,99 @@ impl Pool {
     ///
     /// Без `allbackups` резервная группа — только первый доступный резервный сервер.
     pub fn with_options(servers: Vec<ServerSpec>, balance: Algo, opts: PoolOptions) -> Arc<Pool> {
-        let queue = Arc::new(WaitQueue::default());
-        let beconn = Arc::new(AtomicU32::new(0));
-        let fullconn = opts.fullconn.unwrap_or(0);
-        let cutters: Vec<bool> = servers.iter().map(|sp| sp.cut_backups_when_back && !sp.backup).collect();
         let names = super::names(servers.iter().map(ServerSpec::wanted_name));
-        let servers: Vec<_> = servers
-            .into_iter()
-            .zip(names)
-            .map(|(sp, name)| {
-                Arc::new(Server {
-                    name: name.into_boxed_str(),
-                    key: name_key(&sp.addrs.name),
-                    place: Place::new(sp.addrs),
-                    told_at_ms: AtomicU64::new(NEVER),
-                    initial_weight: sp.weight,
-                    weight: AtomicU16::new(sp.weight),
-                    backup: sp.backup,
-                    max_connections: AtomicU32::new(sp.max_connections.unwrap_or(0)),
-                    admin: AtomicU8::new(if sp.disabled { AdminState::Maint } else { AdminState::Ready } as u8),
-                    inherited_admin: AtomicU8::new(AdminState::Ready as u8),
-                    checks: AtomicBool::new(true),
-                    slowstart_ms: sp.slowstart.map_or(0, |d| d.as_millis().min(u32::MAX as u128) as u32),
-                    up_at_ms: AtomicU64::new(NEVER),
-                    tls: sp.tls,
-                    http2: sp.http2,
-                    send_proxy: sp.send_proxy,
-                    max_reuse: sp.max_reuse,
-                    active: AtomicU32::new(0),
-                    up: AtomicBool::new(true),
-                    history: History::from(monotonic_ms()),
-                    agent_down: AtomicBool::new(false),
-                    agent_configured: AtomicBool::new(false),
-                    agent_enabled: AtomicBool::new(true),
-                    queue: queue.clone(),
-                    own_queue: WaitQueue::default(),
-                    maxqueue: sp.maxqueue,
-                    passive: crate::passive::Passive::default(),
-                    checked: AtomicBool::new(false),
-                    cookie: sp.cookie.map(|c| c.into_bytes().into_boxed_slice()),
-                    minconn: sp.minconn.unwrap_or(0),
-                    fullconn,
-                    beconn: beconn.clone(),
-                    tracked: OnceLock::new(),
-                    number: next_number(),
-                    cuts: AtomicU32::new(0),
-                    cut_when_down: sp.cut_when_down,
-                    cut_when_back: OnceLock::new(),
-                    followers: Mutex::new(Vec::new()),
-                })
-            })
-            .collect();
-        for (server, _) in servers.iter().zip(cutters).filter(|(_, cuts)| *cuts) {
-            let backups = servers.iter().filter(|s| s.backup).map(Arc::downgrade).collect();
-            server.cut_when_back.set(backups).expect("set once, here");
-        }
-        Arc::new(Pool { servers, algo: balance, queue, numbers: Numbers::default(), allbackups: opts.allbackups, hash: opts.hash })
+        Arc::new_cyclic(|pool: &Weak<Pool>| {
+            let shared = Shared::new(pool.clone(), opts.fullconn.unwrap_or(0));
+            let introduces = servers.iter().any(|s| s.send_proxy.asks());
+            let servers = servers.into_iter().zip(names).zip(1..).map(|((spec, name), id)| Arc::new(Server::new(spec, name, id, &shared)));
+            Pool {
+                list: List::new(servers.collect()),
+                algo: balance,
+                numbers: Numbers::default(),
+                allbackups: opts.allbackups,
+                hash: opts.hash,
+                introduces: introduces.into(),
+                shared,
+            }
+        })
+    }
+
+    /// Adds a server while the proxy runs. As in HAProxy it is in maintenance at first, its checks
+    /// and its agent are off, and its name must be a new one.
+    pub fn add(&self, spec: ServerSpec) -> Result<Arc<Server>, NameTaken> {
+        let name = spec.wanted_name();
+        self.introduces.fetch_or(spec.send_proxy.asks(), Relaxed);
+        self.list.change(|now| {
+            // Two names with one stick id: as likely as to guess a number of 32 bits.
+            if now.iter().any(|s| s.name() == name || s.stick_id() == stick_id(&name)) {
+                return Err(NameTaken);
+            }
+            let id = (1..).find(|id| now.iter().all(|s| s.id() != *id)).expect("fewer servers than numbers");
+            let server = Arc::new(Server::new(ServerSpec { disabled: true, ..spec }, name, id, &self.shared));
+            server.set_checks_enabled(false);
+            server.set_agent_enabled(false);
+            let mut servers = now.to_vec();
+            servers.insert(now.partition_point(|s| s.id() < id), server.clone());
+            Ok((servers, server))
+        })
+    }
+
+    /// Takes a server out while the proxy runs. It must be in maintenance, and nothing may use it
+    /// or name it. Its name and its id are free again, and its idle connections are closed. A
+    /// request that is just getting a place on it ends as usual.
+    pub fn remove(&self, server: &Arc<Server>) -> Result<(), Stays> {
+        self.list.change(|now| {
+            if !now.iter().any(|s| Arc::ptr_eq(s, server)) {
+                return Err(Stays::Gone);
+            }
+            server.may_go()?;
+            server.leave();
+            server.end_sessions(Why::Killed);
+            Ok((now.iter().filter(|s| !Arc::ptr_eq(s, server)).cloned().collect(), ()))
+        })
     }
 
     /// The most requests that waited in the pool's own queue at once (`qmax` of `show stat`).
     /// Queues of single servers are not counted.
     pub fn queued_most(&self) -> usize {
-        self.queue.most()
+        self.queue().most()
     }
 
     /// `clear counters`: the longest line of the pool starts again from the line as it is.
     pub fn clear_queued_most(&self) {
-        self.queue.clear_most();
-        self.servers.iter().for_each(|s| s.own_queue.clear_most());
+        self.queue().clear_most();
+        self.servers().iter().for_each(|s| s.own_queue.clear_most());
     }
 
     /// Запросов, ждущих места: в очереди пула и в очередях серверов (все потоки).
     pub fn queued(&self) -> usize {
-        self.queue.len() + self.servers.iter().map(|s| s.queued()).sum::<usize>()
+        self.queue().len() + self.servers().iter().map(|s| s.queued()).sum::<usize>()
     }
 
     /// Those of them that any server will do for.
     pub fn queued_for_any(&self) -> usize {
-        self.queue.len()
+        self.queue().len()
     }
 
-    pub fn servers(&self) -> &[Arc<Server>] {
-        &self.servers
+    /// Whether some server is told of the request by a PROXY header.
+    pub fn introduces(&self) -> bool {
+        self.introduces.load(Relaxed)
+    }
+
+    pub(super) fn queue(&self) -> &WaitQueue {
+        &self.shared.queue
+    }
+
+    /// The servers as they are now, for whoever is not in a hurry: a [`Picker`] has a list of its
+    /// own.
+    pub fn servers(&self) -> Arc<[Arc<Server>]> {
+        self.list.get()
+    }
+
+    /// The server with this [`id`](Server::id).
+    pub fn server(&self, id: u32) -> Option<Arc<Server>> {
+        let servers = self.servers();
+        servers.binary_search_by_key(&id, |s| s.id()).ok().map(|at| servers[at].clone())
     }
 
     pub fn algo(&self) -> Algo {

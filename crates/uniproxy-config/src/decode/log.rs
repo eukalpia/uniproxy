@@ -1,7 +1,7 @@
 //! Блок `log`: формат, теги и цели syslog.
 
 use std::path::PathBuf;
-use uniproxy_syslog::{Destination, Format, LogDirective};
+use uniproxy_syslog::{Format, LogDirective};
 
 use crate::error::{Diags, Pos};
 use crate::model::*;
@@ -174,7 +174,7 @@ const LOG_TARGET_HINT: &str =
 
 /// `log.targets`: each item is checked with the syslog crate's own parser, so every error the
 /// directive can produce is reported here with the file, line and column of the item.
-fn decode_log_targets(d: &mut Diags, node: &Node) -> Option<Vec<RuleText>> {
+pub(super) fn decode_log_targets(d: &mut Diags, node: &Node) -> Option<Vec<RuleText>> {
     let items = decode_rule_list(d, node)?;
     let mut out = Vec::with_capacity(items.len());
     for item in items {
@@ -183,11 +183,6 @@ fn decode_log_targets(d: &mut Diags, node: &Node) -> Option<Vec<RuleText>> {
             col: item.col,
         };
         match LogDirective::parse(&item.text) {
-            Ok(dir) if matches!(dir.destination, Destination::Ring(_)) => d.err(
-                pos,
-                "цель ring@ недоступна для журнала доступа",
-                Some("допустимы udp@, tcp@, unix:, /путь, stdout, stderr".into()),
-            ),
             Ok(_) => out.push(item),
             Err(e) => d.err(
                 pos,

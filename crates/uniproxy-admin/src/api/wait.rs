@@ -4,6 +4,7 @@
 use std::time::{Duration, Instant};
 
 use uniproxy_api::{Backend, WaitCondition};
+use uniproxy_core::lb::Stays;
 
 use super::Api;
 
@@ -36,31 +37,20 @@ pub(super) async fn run(api: &mut Api<'_>, delay: Duration, condition: Option<&W
 pub(super) fn check(api: &Api<'_>, condition: &WaitCondition) -> Result<bool, String> {
     match condition {
         WaitCondition::SrvRemovable(r) => {
-            if !api.backend_names().contains(&r.backend) {
-                return Err("No such backend.".into());
+            let backend = api.backends().find(|b| b.name == r.backend).ok_or("No such backend.")?;
+            let server = backend.pool.server_named(&r.server).ok_or("No such server.")?;
+            match server.may_go() {
+                Ok(()) => Ok(true),
+                Err(Stays::InUse) => Ok(false),
+                Err(why) => Err(why.to_string()),
             }
-            let state = api
-                .servers()
-                .into_iter()
-                .find(|s| s.be_name == r.backend && s.srv_name == r.server)
-                .ok_or("No such server.")?;
-            // Maintenance: forced (0x01) or from the configuration (0x04).
-            if state.srv_admin_state & 0x05 == 0 {
-                return Err("Only servers in maintenance mode can be deleted.".into());
-            }
-            let busy = api
-                .server_conns()
-                .rows
-                .iter()
-                .any(|c| c.be_name == r.backend && c.srv_name == r.server && c.used > 0);
-            Ok(!busy)
         }
         WaitCondition::SrvUnknown(r) => {
-            let exists = api.servers().iter().any(|s| s.be_name == r.backend && s.srv_name == r.server);
-            if exists {
-                Err("Server not scheduled for purge.".into())
-            } else {
-                Ok(true)
+            let backend = api.backends().find(|b| b.name == r.backend);
+            match backend.and_then(|b| b.pool.server_named(&r.server)) {
+                Some(server) if server.is_leaving() => Ok(false),
+                Some(_) => Err("Server not scheduled for purge.".into()),
+                None => Ok(true),
             }
         }
         WaitCondition::BeRemovable(name) => {

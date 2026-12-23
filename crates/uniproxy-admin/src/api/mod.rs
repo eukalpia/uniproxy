@@ -5,9 +5,11 @@
 
 mod certs;
 mod errors;
+mod events;
 mod frontends;
 mod libs;
 mod lists;
+mod roster;
 mod servers;
 mod sess;
 mod stat;
@@ -15,17 +17,17 @@ mod tables;
 mod wait;
 
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use uniproxy_api::{Activity, Backend, CliSocket, Command, CounterScope, ErrorReport, FrontendControl, Info, Level, RateLimit, ServerConns, ServerControl, ServerState, Session, StatRow, TableSummary, WaitCondition, SessQuery, SessionRows};
 use uniproxy_acl::sample::Sample;
 use uniproxy_core::gate::Fast;
-use uniproxy_core::lb::Pool;
+use uniproxy_core::lb::{Pool, Server};
 use uniproxy_core::overview;
 use uniproxy_core::sessions;
 use uniproxy_rt::overload;
-use uniproxy_stats::{Registry, ServerId};
 
 use crate::Admin;
 use frontends::FrontendCtl;
@@ -35,9 +37,9 @@ use tables::TableCtl;
 /// `set anon global-key`: the key of the anonymized mode when a session turns it on without one.
 static GLOBAL_ANON_KEY: AtomicU32 = AtomicU32::new(0);
 
-/// Index of the server of `pool` that `name` names, also by its address.
-fn position(pool: &Pool, name: &str) -> Option<usize> {
-    pool.server_named(name).or_else(|| pool.servers().iter().position(|s| s.addr().to_string() == name))
+/// The server of `pool` that `name` names, also by its address.
+fn find(pool: &Pool, name: &str) -> Option<Arc<Server>> {
+    pool.server_named(name).or_else(|| pool.servers().iter().find(|s| s.addr().to_string() == name).cloned())
 }
 
 /// Runs the commands of a request body at `level` and returns the reply text. A payload (`<<`)
@@ -96,12 +98,8 @@ impl<'a> Api<'a> {
         self.admin.proxies.iter().flat_map(|p| &p.backends)
     }
 
-    /// The counters that hold a server's, and its id in them.
-    fn server_stats(&self, backend: &str, server: &str) -> Option<(&'a Registry, ServerId)> {
-        let owner = self.admin.proxies.iter().find(|p| p.backends.iter().any(|b| b.name == backend))?;
-        let b = owner.backends.iter().find(|b| b.name == backend)?;
-        let k = position(&b.pool, server)?;
-        Some((owner.stats.as_ref(), b.servers[k]))
+    fn found(&self, backend: &str, server: &str) -> Option<Arc<Server>> {
+        find(&self.backends().find(|b| b.name == backend)?.pool, server)
     }
 }
 
@@ -166,7 +164,7 @@ impl Backend for Api<'_> {
         let mut names: Vec<String> = self.admin.proxies.iter().flat_map(|p| &p.frontends).map(|g| g.name().to_string()).collect();
         for b in self.backends() {
             names.push(b.name.clone());
-            for s in b.pool.servers() {
+            for s in b.pool.servers().iter() {
                 names.push(s.name().to_string());
                 names.push(s.addr().to_string());
             }
@@ -209,6 +207,14 @@ impl Backend for Api<'_> {
         errors::reports()
     }
 
+    fn event_rings(&self) -> Vec<uniproxy_api::EventRing> {
+        events::rings(&*self.admin.events)
+    }
+
+    fn event_lines(&self, ring: &str) -> Option<Vec<Vec<u8>>> {
+        self.admin.events.lines(ring)
+    }
+
     fn startup_logs(&self) -> String {
         uniproxy_rt::note::startup_logs()
     }
@@ -232,9 +238,8 @@ impl Backend for Api<'_> {
     }
 
     fn server(&mut self, backend: &str, server: &str) -> Option<&mut dyn ServerControl> {
-        let pool = &self.backends().find(|b| b.name == backend)?.pool;
-        let k = position(pool, server)?;
-        Some(self.server.insert(ServerCtl(pool.servers()[k].clone())))
+        let found = self.found(backend, server)?;
+        Some(self.server.insert(ServerCtl(found)))
     }
 
     fn clear_counters(&mut self, scope: &CounterScope) -> Result<(), String> {
@@ -255,8 +260,10 @@ impl Backend for Api<'_> {
                 Ok(())
             }
             CounterScope::Server { server, .. } => {
-                let (stats, id) = self.server_stats(&server.backend, &server.server).ok_or("No such server.")?;
-                stats.clear_server(id);
+                let found = self.found(&server.backend, &server.server).ok_or("No such server.")?;
+                if let Some(tally) = found.tally() {
+                    tally.clear();
+                }
                 Ok(())
             }
         }
@@ -280,6 +287,10 @@ impl Backend for Api<'_> {
         // The endpoint takes requests at user level, and at admin level with the token.
         let level = if self.admin.token.is_some() { Level::Admin } else { Level::User };
         vec![CliSocket { address: self.admin.listen.clone(), level }]
+    }
+
+    fn roster(&mut self) -> Option<&mut dyn uniproxy_api::Roster> {
+        Some(self)
     }
 
     fn certs(&mut self) -> Option<&mut dyn uniproxy_api::CertFiles> {

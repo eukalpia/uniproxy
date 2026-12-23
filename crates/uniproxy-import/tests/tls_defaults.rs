@@ -1,0 +1,197 @@
+//! `ssl-default-bind-*` and `ssl-default-server-*` of the global section: the TLS settings of every
+//! `bind ... ssl` and `server ... ssl` that says nothing of its own.
+use crate::common::*;
+use uniproxy_config::model::TlsVersion;
+
+const CERT: &str = "crt /etc/a.pem";
+
+/// An HTTPS frontend with `bind` and a plain :80 frontend for the same route, and a backend.
+fn https(bind: &str) -> String {
+    format!(
+        "frontend web\n\
+         \x20   bind {bind}\n\
+         \x20   mode http\n\
+         \x20   acl h hdr(host) -i a.example.com\n\
+         \x20   use_backend app if h\n\
+         frontend plain\n\
+         \x20   bind :80\n\
+         \x20   mode http\n\
+         \x20   acl h hdr(host) -i a.example.com\n\
+         \x20   use_backend app if h\n\
+         backend app\n\
+         \x20   mode http\n\
+         \x20   server s1 10.0.0.1:8080\n"
+    )
+}
+
+/// The global section with `lines`, then the HTTPS frontend.
+fn with_global(lines: &[&str], bind: &str) -> String {
+    let mut s = String::from("global\n");
+    for l in lines {
+        s.push_str("    ");
+        s.push_str(l);
+        s.push('\n');
+    }
+    s.push_str(&https(bind));
+    s
+}
+
+const TLS13: [&str; 3] = ["TLS_AES_256_GCM_SHA384", "TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256"];
+
+#[test]
+fn ciphers_are_the_suites_of_every_tls_bind_with_the_tls13_ones_added() {
+    let src = with_global(&["ssl-default-bind-ciphers ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256"], &format!(":443 ssl {CERT}"));
+    let (cfg, _) = ok(&src);
+    let suites = &cfg.tls.policy.cipher_suites;
+    assert!(suites.contains(&"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256".to_string()), "{suites:?}");
+    assert!(suites.contains(&"TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256".to_string()), "{suites:?}");
+    assert_eq!(suites.len(), 2 + TLS13.len(), "{suites:?}");
+    for name in TLS13 {
+        assert!(suites.contains(&name.to_string()), "{suites:?}");
+    }
+}
+
+#[test]
+fn ciphersuites_alone_keep_every_tls12_suite_and_take_the_given_tls13_ones() {
+    let src = with_global(&["ssl-default-bind-ciphersuites TLS_AES_128_GCM_SHA256"], &format!(":443 ssl {CERT}"));
+    let (cfg, _) = ok(&src);
+    let suites = &cfg.tls.policy.cipher_suites;
+    assert!(suites.contains(&"TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256".to_string()), "{suites:?}");
+    assert!(suites.contains(&"TLS_AES_128_GCM_SHA256".to_string()), "{suites:?}");
+    assert!(!suites.contains(&"TLS_AES_256_GCM_SHA384".to_string()), "{suites:?}");
+}
+
+#[test]
+fn a_name_rustls_lacks_is_dropped_with_a_warning_and_a_removed_name_is_taken_out() {
+    let src = with_global(
+        &["ssl-default-bind-ciphers ECDHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-SHA:ECDHE-RSA-AES256-GCM-SHA384:!ECDHE-RSA-AES256-GCM-SHA384"],
+        &format!(":443 ssl {CERT}"),
+    );
+    let (cfg, d) = ok(&src);
+    assert!(has_warning(&d, 2, "DHE-RSA-AES256-SHA"), "{d:#?}");
+    let suites = &cfg.tls.policy.cipher_suites;
+    assert!(suites.contains(&"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256".to_string()), "{suites:?}");
+    assert!(!suites.contains(&"TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384".to_string()), "{suites:?}");
+}
+
+#[test]
+fn no_cipher_left_is_an_error_with_its_line() {
+    let src = with_global(&["ssl-default-bind-ciphers DHE-RSA-AES256-SHA:DHE+AESGCM"], &format!(":443 ssl {CERT}"));
+    let d = fail(&src);
+    assert!(has_error(&d, 2, "ssl-default-bind-ciphers: не осталось"), "{d:#?}");
+}
+
+#[test]
+fn a_name_of_tls13_names_no_suite_of_tls12() {
+    let src = with_global(&["ssl-default-bind-ciphers TLS_AES_128_GCM_SHA256"], &format!(":443 ssl {CERT}"));
+    let d = fail(&src);
+    assert!(has_error(&d, 2, "ssl-default-bind-ciphers: не осталось"), "{d:#?}");
+}
+
+#[test]
+fn curves_keep_the_known_ones_under_their_canonical_names() {
+    let src = with_global(&["ssl-default-bind-curves X25519:prime256v1:secp521r1"], &format!(":443 ssl {CERT}"));
+    let (cfg, d) = ok(&src);
+    assert!(has_warning(&d, 2, "secp521r1"), "{d:#?}");
+    assert_eq!(cfg.tls.policy.curves, ["X25519", "P-256"]);
+    let d = fail(&with_global(&["ssl-default-bind-curves secp521r1"], &format!(":443 ssl {CERT}")));
+    assert!(has_error(&d, 2, "ssl-default-bind-curves: не осталось"), "{d:#?}");
+}
+
+#[test]
+fn no_tlsv13_in_the_defaults_caps_every_listener_at_tls12() {
+    let src = with_global(&["ssl-default-bind-options no-tlsv13"], &format!(":443 ssl {CERT}"));
+    let (cfg, _) = ok(&src);
+    assert_eq!(cfg.tls.policy.max_version, TlsVersion::Tls12);
+}
+
+#[test]
+fn a_bind_line_keeps_its_own_version_setting_over_the_default() {
+    let src = with_global(&["ssl-default-bind-options ssl-min-ver TLSv1.3"], &format!(":443 ssl {CERT} ssl-min-ver TLSv1.2"));
+    let (cfg, _) = ok(&src);
+    assert_eq!(cfg.tls.policy.min_version, TlsVersion::Tls12);
+    let src = with_global(&["ssl-default-bind-options ssl-min-ver TLSv1.3"], &format!(":443 ssl {CERT}"));
+    let (cfg, _) = ok(&src);
+    assert_eq!(cfg.tls.policy.min_version, TlsVersion::Tls13);
+}
+
+#[test]
+fn default_bind_options_do_not_touch_a_plain_bind_without_ssl() {
+    let src = with_global(&["ssl-default-bind-options no-tlsv13 no-tls-tickets"], &format!(":443 ssl {CERT}"));
+    let (cfg, _) = ok(&src);
+    assert!(!cfg.tls.policy.tickets);
+    let plain = format!("global\n    ssl-default-bind-options no-tlsv13\n{}", http_only());
+    let _ = ok(&plain);
+}
+
+fn http_only() -> String {
+    "frontend plain\n    bind :80\n    mode http\n    acl h hdr(host) -i a.example.com\n    use_backend app if h\nbackend app\n    mode http\n    server s1 10.0.0.1:8080\n".to_string()
+}
+
+#[test]
+fn a_force_of_sslv3_or_tls11_in_the_defaults_is_an_error_with_its_line() {
+    let src = with_global(&["ssl-default-bind-options force-tlsv11"], &format!(":443 ssl {CERT}"));
+    let d = fail(&src);
+    assert!(has_error(&d, 2, "force-tlsv11"), "{d:#?}");
+}
+
+#[test]
+fn unknown_default_bind_option_is_an_error() {
+    let d = fail(&with_global(&["ssl-default-bind-options frobnicate"], &format!(":443 ssl {CERT}")));
+    assert!(has_error(&d, 2, "frobnicate"), "{d:#?}");
+}
+
+#[test]
+fn sigalgs_defaults_are_an_error_until_rustls_can_restrict_them() {
+    let d = fail(&with_global(&["ssl-default-bind-sigalgs ECDSA+SHA256"], &format!(":443 ssl {CERT}")));
+    assert!(has_error(&d, 2, "ssl-default-bind-sigalgs"), "{d:#?}");
+}
+
+#[test]
+fn server_defaults_reach_the_route_of_the_tls_servers() {
+    let src =
+        "global\n\
+         \x20   ssl-default-server-ciphers ECDHE-RSA-AES128-GCM-SHA256\n\
+         \x20   ssl-default-server-curves X25519\n\
+         \x20   ssl-default-server-options no-tlsv13\n\
+         frontend web\n\
+         \x20   bind :80\n\
+         \x20   mode http\n\
+         \x20   acl h hdr(host) -i a.example.com\n\
+         \x20   use_backend app if h\n\
+         backend app\n\
+         \x20   mode http\n\
+         \x20   server s1 10.0.0.1:8443 ssl verify none\n";
+    let (cfg, _) = ok(src);
+    let t = &only_proxy(&cfg, "a.example.com").backend_tls;
+    assert_eq!(t.max_version, TlsVersion::Tls12);
+    assert_eq!(t.curves, ["X25519"]);
+    assert!(t.cipher_suites.contains(&"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256".to_string()), "{:?}", t.cipher_suites);
+}
+
+#[test]
+fn server_no_tls_tickets_turns_resumption_off_with_a_warning() {
+    let src =
+        "global\n    ssl-default-server-options no-tls-tickets\n\
+         frontend web\n    bind :80\n    mode http\n    acl h hdr(host) -i a.example.com\n    use_backend app if h\n\
+         backend app\n    mode http\n    server s1 10.0.0.1:8443 ssl verify none\n";
+    let (cfg, d) = ok(src);
+    assert!(has_warning(&d, 2, "no-tls-tickets"), "{d:#?}");
+    assert!(!only_proxy(&cfg, "a.example.com").backend_tls.session_reuse);
+}
+
+#[test]
+fn a_server_without_ssl_is_not_changed_by_the_defaults() {
+    let src =
+        "global\n    ssl-default-server-options no-tlsv13\n\
+         frontend web\n    bind :80\n    mode http\n    acl h hdr(host) -i a.example.com\n    use_backend app if h\n\
+         backend app\n    mode http\n    server s1 10.0.0.1:8080\n";
+    let (cfg, _) = ok(src);
+    assert_eq!(only_proxy(&cfg, "a.example.com").backend_tls, Default::default());
+}
+
+#[test]
+fn force_of_tls11_for_servers_is_an_error() {
+    let d = fail(&format!("global\n    ssl-default-server-options force-tlsv11\n{}", http_only()));
+    assert!(has_error(&d, 2, "force-tlsv11"), "{d:#?}");
+}

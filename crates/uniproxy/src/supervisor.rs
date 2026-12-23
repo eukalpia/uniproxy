@@ -19,14 +19,14 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
-use uniproxy_addr::Addr;
-use uniproxy_io::inherit;
+use uniproxy_config::model::ListenOptions;
+use uniproxy_io::inherit::{self, Place};
 use uniproxy_io::sock::{ListenOpts, Sock};
 use uniproxy_io::unix::SocketFile;
 
 use crate::certs::{Files, wants_https};
 use crate::cli::Args;
-use crate::sockopts;
+use crate::{log_forward, sockopts};
 use uniproxy_rt::note;
 
 /// The worker marker.
@@ -36,7 +36,7 @@ static SIGNAL: AtomicI32 = AtomicI32::new(0);
 
 /// One address the worker listens on: its socket count and the listener options the master
 /// sets when it opens the socket.
-type Want = (Addr, usize, ListenOpts);
+type Want = (Place, usize, ListenOpts);
 
 /// Every address the worker will listen on for `config`.
 fn addresses(config: &uniproxy_config::Config, args: &Args) -> Result<Vec<Want>, String> {
@@ -53,22 +53,30 @@ fn addresses(config: &uniproxy_config::Config, args: &Args) -> Result<Vec<Want>,
         wanted.push((a, 1, &l.admin_opts));
     }
     wanted.extend(config.tcp.iter().map(|t| (&t.listen, threads, &t.listen_opts)));
-    wanted.into_iter().map(|(a, n, o)| sockopts::listener(a, o).map(|(addr, opts)| (addr, n, opts))).collect()
+    let plain = ListenOptions::default();
+    wanted.extend(config.log_forwards.iter().flat_map(|f| &f.bind).map(|a| (a, threads, &plain)));
+    let streams = wanted.into_iter().map(|(a, n, o)| sockopts::listener(a, o).map(|(addr, opts)| (Place::Stream(addr), n, opts)));
+    let datagrams = config.log_forwards.iter().flat_map(|f| &f.dgram_bind).map(|a| log_forward::datagram_place(a).map(|(addr, opts)| (Place::Udp(addr), 1, opts)));
+    streams.chain(datagrams).collect()
 }
 
 /// The sockets of one address. The file of a unix socket goes before them: nobody finds a file that
 /// no one listens to.
 struct Open {
-    addr: Addr,
+    place: Place,
     opts: ListenOpts,
     _file: Option<SocketFile>,
     socks: Vec<Sock>,
 }
 
 impl Open {
-    fn new((addr, count, opts): Want) -> Result<Open, String> {
-        let socks = inherit::open_inheritable(addr, count, &opts).map_err(|e| sockopts::listen_error(addr, &e))?;
-        Ok(Open { addr, opts, _file: SocketFile::of(addr), socks })
+    fn new((place, count, opts): Want) -> Result<Open, String> {
+        let (addr, file) = match place {
+            Place::Stream(addr) => (addr, true),
+            Place::Udp(addr) => (addr.into(), false),
+        };
+        let socks = inherit::open_inheritable(place, count, &opts).map_err(|e| sockopts::listen_error(addr, &e))?;
+        Ok(Open { place, opts, _file: SocketFile::of(addr).filter(|_| file), socks })
     }
 }
 
@@ -80,16 +88,16 @@ impl Listeners {
     /// The sockets for `want`: those already open are shared, the rest are opened. `self` is
     /// left as it is, for the case that the worker they are meant for does not start.
     fn with(&self, want: Vec<Want>) -> Result<Listeners, String> {
-        let open = |want: Want| match self.0.iter().find(|o| o.addr == want.0) {
+        let open = |want: Want| match self.0.iter().find(|o| o.place == want.0) {
             Some(o) if o.opts == want.2 => Ok(o.clone()),
-            Some(o) => Err(format!("the listener options of {} changed: restart uniproxy to apply them", o.addr)),
+            Some(o) => Err(format!("the listener options of {} changed: restart uniproxy to apply them", o.place)),
             None => Open::new(want).map(Rc::new),
         };
         want.into_iter().map(open).collect::<Result<_, _>>().map(Listeners)
     }
 
     fn env(&self) -> String {
-        let list: Vec<(Addr, Vec<i32>)> = self.0.iter().map(|o| (o.addr, o.socks.iter().map(AsRawFd::as_raw_fd).collect())).collect();
+        let list: Vec<(Place, Vec<i32>)> = self.0.iter().map(|o| (o.place, o.socks.iter().map(AsRawFd::as_raw_fd).collect())).collect();
         inherit::encode(&list)
     }
 }

@@ -4,20 +4,9 @@
 
 use super::server::{next_value, ServerParams};
 use super::Ctx;
+use super::tls_lists::Lists;
+use super::tls_versions::Versions;
 use crate::lexer::Word;
-
-/// Which TLS versions UniProxy may speak to a server. TLS 1.0 and 1.1 and SSLv3 are not spoken at
-/// all, so only the two flags matter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Versions {
-    pub tls12: bool,
-    pub tls13: bool,
-}
-
-impl Versions {
-    /// The versions a server has without any `force-` or `no-` setting.
-    pub const BOTH: Versions = Versions { tls12: true, tls13: true };
-}
 
 /// TLS settings of one server line, layered over `default-server` like the others.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -26,12 +15,61 @@ pub struct ServerTls {
     pub verify_host: Option<Option<String>>,
     /// `ssl-reuse` (true) or `no-ssl-reuse` (false); the default is reuse.
     pub session_reuse: Option<bool>,
-    /// From `force-tlsv12`, `force-tlsv13`, `no-tlsv12` and `no-tlsv13`.
-    pub versions: Option<Versions>,
+    /// `tls-tickets` (true) or `no-tls-tickets` (false).
+    pub tickets: Option<bool>,
+    pub versions: Versions,
+    /// `ciphers`, `ciphersuites` and `curves`.
+    pub lists: Lists,
+    /// `crt`: the certificate for a server that asks for one.
+    pub cert: Option<String>,
+    /// The key of `cert`, where it is not in the same file.
+    pub key: Option<String>,
+    /// `crl-file`.
+    pub crl: Option<String>,
+}
+
+impl ServerTls {
+    /// These settings, and those of `ssl-default-server-*` where the line says nothing.
+    pub(crate) fn or(&self, defaults: &ServerTls) -> ServerTls {
+        ServerTls {
+            tickets: self.tickets.or(defaults.tickets),
+            versions: self.versions.or(defaults.versions),
+            lists: self.lists.or(&defaults.lists),
+            ..self.clone()
+        }
+    }
+
+    /// Whether sessions are resumed. A client of rustls has them by tickets or not at all, so
+    /// without tickets it does not.
+    pub(crate) fn resumes(&self) -> bool {
+        self.session_reuse.unwrap_or(true) && self.tickets.unwrap_or(true)
+    }
+}
+
+/// Handles the options of a session, on a server line and in `ssl-default-server-options`.
+pub(super) fn session_option(tls: &mut ServerTls, who: &str, opt: &str, line: usize, cx: &mut Ctx<'_>) -> bool {
+    match opt {
+        "tls-tickets" => tls.tickets = Some(true),
+        "no-tls-tickets" => {
+            cx.diags.warn(line, format!("{who}: no-tls-tickets: клиент rustls не отключает билеты отдельно, поэтому сессии к серверам не возобновляются совсем (как с no-ssl-reuse)"));
+            tls.tickets = Some(false);
+        }
+        // Neither is in TLS 1.3, and rustls has them nowhere.
+        "no-renegotiate" | "no-pha" => {}
+        "renegotiate" | "pha" => cx.diags.warn(line, format!("{who}: {opt} не переносится: rustls этого не делает")),
+        _ => return false,
+    }
+    true
 }
 
 /// Handles a TLS parameter of a server line. Returns `false` for any other word.
 pub(super) fn param(p: &mut ServerParams, opt: &str, args: &[Word], i: &mut usize, line: usize, cx: &mut Ctx<'_>) -> bool {
+    if p.tls.versions.option("server", opt, args, i, line, cx)
+        || p.tls.lists.option("server", opt, args, i, line, cx)
+        || session_option(&mut p.tls, "server", opt, line, cx)
+    {
+        return true;
+    }
     match opt {
         "ssl" => p.ssl = Some(true),
         "no-ssl" => p.ssl = Some(false),
@@ -60,32 +98,23 @@ pub(super) fn param(p: &mut ServerParams, opt: &str, args: &[Word], i: &mut usiz
         "no-verifyhost" => p.tls.verify_host = Some(None),
         "ssl-reuse" => p.tls.session_reuse = Some(true),
         "no-ssl-reuse" => p.tls.session_reuse = Some(false),
-        "force-tlsv12" => p.tls.versions = Some(Versions { tls12: true, tls13: false }),
-        "force-tlsv13" => p.tls.versions = Some(Versions { tls12: false, tls13: true }),
-        "no-tlsv12" => p.tls.versions = Some(Versions { tls12: false, ..p.tls.versions.unwrap_or(Versions::BOTH) }),
-        "no-tlsv13" => p.tls.versions = Some(Versions { tls13: false, ..p.tls.versions.unwrap_or(Versions::BOTH) }),
-        // UniProxy never speaks these, so turning them off changes nothing.
-        "no-sslv3" | "no-tlsv10" | "no-tlsv11" => {}
-        "force-sslv3" | "force-tlsv10" | "force-tlsv11" => cx.diags.error(
-            line,
-            format!("server: параметр \"{opt}\" не переносится: UniProxy не говорит по SSLv3, TLS 1.0 и TLS 1.1 (только TLS 1.2 и 1.3)"),
-        ),
         "no-sni-auto" => {} // the SNI is the address's host name; it never comes from the Host header
         "sni-auto" => cx.diags.error(
             line,
             "server: параметр \"sni-auto\" не переносится: SNI берётся из адреса сервера, а не из заголовка Host; задайте sni str(<имя>)",
         ),
-        "ciphers" | "crt" => {
+        "sigalgs" | "client-sigalgs" => {
             let _ = next_value(args, i);
-            cx.diags.error(
-                line,
-                format!("server: параметр \"{opt}\" (TLS к бэкенду) не переносится: клиентские сертификаты и шифры бэкендов пока не настраиваются"),
-            );
+            cx.diags.error(line, format!("server: параметр \"{opt}\" не переносится: rustls не даёт задать список алгоритмов подписи"));
         }
-        "tls-tickets" | "no-tls-tickets" => cx.diags.error(
-            line,
-            format!("server: параметр \"{opt}\" не переносится: клиент rustls не отключает билеты по одному серверу, только возобновление целиком (ssl-reuse)"),
-        ),
+        "crt" => match next_value(args, i) {
+            Some(file) => p.tls.cert = Some(file),
+            None => cx.diags.error(line, "server: crt без пути"),
+        },
+        "crl-file" => match next_value(args, i) {
+            Some(file) => p.tls.crl = Some(file),
+            None => cx.diags.error(line, "server: crl-file без пути"),
+        },
         _ => return false,
     }
     true

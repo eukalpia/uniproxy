@@ -28,6 +28,7 @@ mod names;
 mod names_dns;
 mod pace;
 mod pipe;
+mod pool_changes;
 mod sessions;
 mod proxy_protocol;
 mod queue;

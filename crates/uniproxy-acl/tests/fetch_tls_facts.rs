@@ -291,3 +291,26 @@ fn res_ssl_hello_type_reads_the_handshake_message_of_the_response() {
     let text_reply = TestCtx { res_payload: Some(b"HTTP/1.1 200 OK\r\n".to_vec()), ..TestCtx::default() };
     assert!(run("rep_ssl_hello_type", &text_reply, &[]).is_none());
 }
+
+#[test]
+fn ssl_c_der_is_the_client_certificate_as_der_and_only_on_tls() {
+    let c = tls_with_client_cert(HAPROXY_CLIENT1.to_vec());
+    let der = match run("ssl_c_der", &c, &[]) {
+        Some(Sample::Bin(b)) => b.into_owned(),
+        other => panic!("expected binary, got {other:?}"),
+    };
+    assert_eq!(der, HAPROXY_CLIENT1);
+    let no_cert = TestCtx { ssl: true, ..TestCtx::default() };
+    assert!(run("ssl_c_der", &no_cert, &[]).is_none(), "no certificate, no value");
+    assert!(run("ssl_c_der", &TestCtx::get("/"), &[]).is_none(), "not a TLS connection");
+}
+
+#[test]
+fn ssl_c_verify_is_zero_on_tls_because_a_failed_check_ends_the_handshake() {
+    // Strict verification: a certificate that fails never reaches the rules, so 0 is the truth.
+    let c = tls_with_client_cert(HAPROXY_CLIENT1.to_vec());
+    assert_eq!(int(run("ssl_c_verify", &c, &[])), Some(0));
+    let no_cert = TestCtx { ssl: true, ..TestCtx::default() };
+    assert_eq!(int(run("ssl_c_verify", &no_cert, &[])), Some(0));
+    assert!(run("ssl_c_verify", &TestCtx::get("/"), &[]).is_none(), "not a TLS connection");
+}

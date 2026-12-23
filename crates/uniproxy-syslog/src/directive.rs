@@ -41,6 +41,8 @@ pub struct LogDirective {
     /// Maximum line length including the trailing LF, 80..=65535.
     pub len: usize,
     pub format: Format,
+    /// The directive says `format`. If it does not, a relayed message keeps its own.
+    pub format_given: bool,
     pub sample: Option<SampleSpec>,
     pub facility: Facility,
     /// Messages less severe than this are not sent to this target.
@@ -77,9 +79,10 @@ impl LogDirective {
             i += 2;
         }
 
-        let mut format = Format::default();
+        let (mut format, mut format_given) = (Format::default(), false);
         if rest.get(i) == Some(&"format") {
             format = keyword_value(&rest, i, "format")?.parse()?;
+            format_given = true;
             i += 2;
         }
 
@@ -117,6 +120,7 @@ impl LogDirective {
             destination,
             len,
             format,
+            format_given,
             sample,
             facility,
             level,

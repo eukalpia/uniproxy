@@ -3,17 +3,18 @@
 //!
 //! # Model
 //!
-//! A [`RegistryBuilder`] collects the frontends, backends and servers known at
-//! config load and assigns each a dense id. [`RegistryBuilder::build`] then fixes
-//! the layout for `N` event-loop threads.
+//! A [`RegistryBuilder`] collects the frontends and backends known at config load and
+//! assigns each a dense id. [`RegistryBuilder::build`] then fixes the layout for `N`
+//! event-loop threads. Servers come and go while the proxy runs: each has a [`Tally`] of its
+//! own, from [`Registry::add_server`].
 //!
 //! Each thread claims its [`ThreadStats`] handle once with [`Registry::thread`].
-//! The handle writes only into its own block of `AtomicU64` slots. The block is
+//! The handle writes only into its own copy of the `AtomicU64` slots. The copies are
 //! 128-byte aligned, so two threads never share a cache line. Writes are
 //! `load + store` with `Relaxed` ordering: each slot has exactly one writer, so no
 //! locked read-modify-write is needed.
 //!
-//! [`Registry::snapshot`] sums the blocks of all threads on demand. It runs on the
+//! [`Registry::snapshot`] sums the copies of all threads on demand. It runs on the
 //! stats page or scrape path and never on the hot path. Reads are `Relaxed` too,
 //! so a snapshot may mix moments across slots, but each counter is monotonic.
 //!
@@ -22,24 +23,24 @@
 //! wrapping sum is the correct `i64` total.
 //!
 //! Server state (up/down, weight, failed checks) is not counted here: whoever owns the
-//! servers sets it with [`Registry::set_server`] before a snapshot.
+//! servers sets it with [`Tally::set_state`] before a snapshot.
 //!
 //! # Example
 //!
 //! ```
 //! use std::time::Duration;
-//! use uniproxy_stats::RegistryBuilder;
+//! use uniproxy_stats::{RegistryBuilder, ServerState};
 //!
 //! let mut b = RegistryBuilder::new();
 //! let site = b.frontend("site-a");
 //! let pool = b.backend("pool");
-//! let srv = b.server(pool, "srv-1", false);
 //! let reg = b.build(1).unwrap();
+//! let srv = reg.add_server(pool, "srv-1", false, ServerState::default()).unwrap();
 //!
 //! let ts = reg.thread(0).unwrap();
 //! let now_ms = reg.now_ms();
 //! ts.frontend(site).request(now_ms);
-//! ts.server(srv).connect_time(Duration::from_micros(800));
+//! ts.server(&srv).connect_time(Duration::from_micros(800));
 //!
 //! let snap = reg.snapshot(now_ms);
 //! assert_eq!(snap.frontends[0].requests_total, 1);
@@ -63,12 +64,11 @@ mod prometheus;
 mod rate;
 mod registry;
 mod snapshot;
+mod tally;
 mod thread;
 
 pub use hist::{BUCKETS, Histogram, bucket_upper_bound};
-pub use registry::{
-    BackendId, BuildError, ClaimError, FrontendId, Registry, RegistryBuilder, ServerId,
-    ServerState,
-};
+pub use registry::{BackendId, BuildError, ClaimError, FrontendId, Registry, RegistryBuilder};
 pub use snapshot::{BackendStats, FrontendStats, HTTP_CLASSES, ServerStats, Snapshot, Traffic};
+pub use tally::{ServerState, Tally};
 pub use thread::{BackendCounters, FrontendCounters, ThreadStats};

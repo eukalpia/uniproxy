@@ -121,13 +121,6 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
                 ssl = true;
             }
             "accept-proxy" => accept_proxy = true,
-            "client-sigalgs" => {
-                cx.diags.error(
-                    line,
-                    format!("bind: параметр \"{opt}\" задаёт проверку клиентских сертификатов, это не переносится"),
-                );
-                return None;
-            }
             "name" | "process" | "thread" | "namespace" | "nice" | "proto" | "id" => {
                 i += 1;
                 cx.diags.warn(
@@ -137,11 +130,7 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
                     ),
                 );
             }
-            "ciphers" | "ciphersuites" => {
-                i += 1;
-                cx.diags.warn(line, format!("bind: параметр \"{opt}\" не переносится: TLS-настройки UniProxy заданы его умолчаниями"));
-            }
-            "mptcp" | "allow-0rtt" | "prefer-client-ciphers" => {
+            "mptcp" | "allow-0rtt" => {
                 cx.diags
                     .warn(line, format!("bind: параметр \"{opt}\" не переносится"));
             }
@@ -158,6 +147,9 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
             .error(line, "bind: ssl без crt: сертификат не указан");
         return None;
     }
+    if ssl {
+        extra.take_defaults(&cx.tls_defaults.bind);
+    }
     if !bind_opts::finish(&extra, line, cx) {
         return None;
     }
@@ -165,8 +157,8 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
         cx.diags.error(line, "bind: strict-sni без ssl не действует");
         return None;
     }
-    if !ssl && bind_opts::listen_tls(&extra).is_some() {
-        cx.diags.error(line, "bind: параметры TLS (ssl-min-ver, ssl-max-ver, no-tlsv12/13, tickets) без ssl не действуют");
+    if !ssl && extra.has_tls_settings() {
+        cx.diags.error(line, "bind: параметры TLS (версии, шифры, кривые, tickets) без ssl не действуют");
         return None;
     }
     Some(BindOpts { ssl, certs, accept_proxy, extra })

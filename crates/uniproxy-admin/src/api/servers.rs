@@ -7,7 +7,8 @@ use uniproxy_addr::Addr;
 use uniproxy_api::{AdminState as ApiAdmin, HealthState, ServerConn, ServerConns, ServerControl, ServerState, Weight};
 use uniproxy_core::cut::Why;
 use uniproxy_core::lb::{AdminState, Server};
-use uniproxy_core::overview::{Backend, CheckLayer, Overview};
+use uniproxy_core::health::CheckLayer;
+use uniproxy_core::overview::{Backend, Overview};
 
 /// HAProxy's check codes for the states a server can show here (`check.c`, `HCHK_STATUS_*`):
 /// L4OK is 6, L7OK (a layer-7 check that passed) is 15.
@@ -23,8 +24,8 @@ const CHK_ENABLED: u32 = 4;
 /// which is up: `L4OK` for a connection, `L7OK` for a check with an answer. The runtime keeps no
 /// record of the last probe's result, so this reports the state the probes maintain, not one
 /// probe's outcome. Down servers and proxies without checks report no status.
-pub(super) fn check_of(layer: Option<CheckLayer>, srv: &Server) -> Option<(&'static str, u32)> {
-    let layer = layer.filter(|_| srv.is_checked() && srv.checks_enabled() && srv.is_up())?;
+pub(super) fn check_of(srv: &Server) -> Option<(&'static str, u32)> {
+    let layer = srv.check_layer().filter(|_| srv.checks_enabled() && srv.is_up())?;
     Some(match layer {
         CheckLayer::Four => ("L4OK", HCHK_L4OK),
         CheckLayer::Seven => ("L7OK", HCHK_L7OKD),
@@ -37,8 +38,7 @@ pub(super) fn states(proxies: &[Overview]) -> Vec<ServerState> {
     for p in proxies {
         before += p.frontends.len();
         for b in &p.backends {
-            let servers = b.pool.servers().iter().enumerate();
-            out.extend(servers.map(|(k, srv)| state(b, before + b.id.index() + 1, k, srv)));
+            out.extend(b.pool.servers().iter().map(|srv| state(b, before + b.id.index() + 1, srv)));
         }
         before += p.stats.backends();
     }
@@ -52,12 +52,12 @@ pub(super) fn conns(proxies: &[Overview]) -> ServerConns {
     for p in proxies {
         before += p.frontends.len();
         for b in &p.backends {
-            for (k, srv) in b.pool.servers().iter().enumerate() {
+            for srv in b.pool.servers().iter() {
                 let (addr, port) = place(srv);
                 rows.push(ServerConn {
                     be_id: (before + b.id.index() + 1) as u32,
                     be_name: b.name.clone(),
-                    srv_id: (k + 1) as u32,
+                    srv_id: srv.id(),
                     srv_name: srv.name().to_owned(),
                     addr,
                     port,
@@ -79,13 +79,13 @@ fn place(srv: &Server) -> (String, u16) {
     }
 }
 
-fn state(b: &Backend, id: usize, k: usize, srv: &Server) -> ServerState {
+fn state(b: &Backend, id: usize, srv: &Server) -> ServerState {
     let (srv_addr, srv_port) = place(srv);
-    let check = check_of(b.check, srv);
+    let check = check_of(srv);
     ServerState {
         be_id: id as u32,
         be_name: b.name.clone(),
-        srv_id: (k + 1) as u32,
+        srv_id: srv.id(),
         srv_name: srv.name().to_owned(),
         srv_addr,
         srv_op_state: if srv.is_up() { 2 } else { 0 },
@@ -99,7 +99,7 @@ fn state(b: &Backend, id: usize, k: usize, srv: &Server) -> ServerState {
         srv_last_change_secs: srv.past().unchanged_for.as_secs(),
         srv_check_status: check.map_or(0, |(_, code)| code),
         srv_check_result: check.map_or(0, |_| CHK_RES_PASSED),
-        srv_check_state: match srv.is_checked() {
+        srv_check_state: match srv.check_layer().is_some() {
             true if srv.checks_enabled() => CHK_CONFIGURED | CHK_ENABLED,
             true => CHK_CONFIGURED,
             false => 0,

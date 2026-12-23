@@ -1,7 +1,5 @@
 #![no_main]
 
-use std::net::SocketAddr;
-
 use libfuzzer_sys::fuzz_target;
 use uniproxy_fcgi::{Application, Header, HttpVersion, Request, RequestId, write_params};
 
@@ -20,7 +18,7 @@ fuzz_target!(|data: &[u8]| {
         target,
         version: HttpVersion::Http11,
         headers: &headers,
-        client: "192.0.2.9:1".parse::<SocketAddr>().expect("addr"),
+        client: "192.0.2.9:1".parse().ok(),
         server: "192.0.2.1:443".parse().ok(),
         tls: true,
         content_length: 7,

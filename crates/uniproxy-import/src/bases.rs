@@ -3,11 +3,7 @@
 //! directory of its own configuration file; a base given in haproxy.cfg is put in front of the
 //! relative paths here, when the output is written.
 
-use std::path::PathBuf;
-
-use uniproxy_config::model::Site;
-
-use crate::interp::{Ctx, GlobalOpts};
+use crate::interp::{Ctx, GlobalOpts, Proxy};
 use crate::lexer::Word;
 
 /// The base of each kind of file. `None`: the paths stay as they are.
@@ -39,14 +35,16 @@ pub fn join(base: Option<&str>, file: &str) -> String {
     }
 }
 
-/// Puts the `ca` base in front of the relative CA and CRL files of the client authentication.
-pub fn apply_ca(sites: &mut [Site], ca: Option<&str>) {
-    let Some(ca) = ca else { return };
-    for auth in sites.iter_mut().filter_map(|s| s.client_auth.as_mut()) {
-        auth.ca = PathBuf::from(join(Some(ca), &auth.ca.to_string_lossy()));
-        if let Some(crl) = auth.crl.as_mut() {
-            *crl = PathBuf::from(join(Some(ca), &crl.to_string_lossy()));
-        }
+/// Puts `ca-base` in front of the relative CA and CRL files of the binds and servers.
+pub fn apply_ca(proxies: &mut [Proxy], globals: &GlobalOpts) {
+    let Some(base) = of(globals).ca else { return };
+    let files = proxies.iter_mut().flat_map(|p| {
+        let binds = p.binds.iter_mut().flat_map(|b| [&mut b.extra.ca_file, &mut b.extra.crl_file]).flatten().map(|(path, _)| path);
+        let servers = p.servers.iter_mut().flat_map(|s| [&mut s.params.ca_file, &mut s.params.tls.crl]).flatten();
+        binds.chain(servers)
+    });
+    for file in files {
+        *file = join(Some(&base), file);
     }
 }
 

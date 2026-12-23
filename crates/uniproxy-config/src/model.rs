@@ -16,10 +16,12 @@ mod http2;
 mod sockets;
 mod listen;
 mod log;
+mod log_forward;
 mod net;
 mod options;
 mod proxy;
 mod proxy_v2;
+mod ring;
 mod route;
 mod site;
 mod stick;
@@ -40,10 +42,12 @@ pub use self::http2::*;
 pub use self::sockets::*;
 pub use self::listen::*;
 pub use self::log::*;
+pub use self::log_forward::*;
 pub use self::net::*;
 pub use self::options::*;
 pub use self::proxy::*;
 pub use self::proxy_v2::*;
+pub use self::ring::*;
 pub use self::route::*;
 pub use self::site::*;
 pub use self::stick::*;
@@ -83,4 +87,8 @@ pub struct Config {
     pub http_errors: Vec<HttpErrors>,
     /// Приложения FastCGI (`fastcgi_apps`, HAProxy `fcgi-app`), в порядке объявления.
     pub fastcgi_apps: Vec<FastcgiAppDef>,
+    /// Кольцевые буферы журнала (`rings`, HAProxy `ring`), в порядке объявления.
+    pub rings: Vec<RingDef>,
+    /// Пересылка журнала (`log_forwards`, HAProxy `log-forward`), в порядке объявления.
+    pub log_forwards: Vec<LogForwardDef>,
 }

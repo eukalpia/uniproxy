@@ -13,17 +13,19 @@ pub(super) fn rows(proxies: &[Overview]) -> Vec<StatRow> {
     let mut out = Out { rows: Vec::new(), mode: Mode::Http, iid: 0 };
     for p in proxies {
         out.mode = p.mode;
-        let mut snap = p.snapshot();
+        let snap = p.snapshot();
         for (f, gate) in snap.frontends.iter().zip(&p.frontends) {
             out.iid += 1;
             out.frontend(f, gate);
         }
         let mut with_servers = p.backends.iter().peekable();
+        // They come backend by backend.
+        let mut servers = snap.servers.iter().peekable();
         for (i, b) in snap.backends.iter().enumerate() {
             out.iid += 1;
             let live = with_servers.next_if(|l| l.id.index() == i);
-            for (k, id) in live.iter().flat_map(|l| l.servers.iter().enumerate()) {
-                out.server(&std::mem::take(&mut snap.servers[id.index()]), live, k);
+            while let Some(s) = servers.next_if(|s| s.backend == b.name) {
+                out.server(s, live);
             }
             out.backend(b, live);
         }
@@ -77,12 +79,13 @@ impl Out {
         self.rows.push(r);
     }
 
-    fn server(&mut self, s: &ServerStats, live: Option<&Backend>, k: usize) {
-        let mut r = self.row(ProxyKind::Server, &s.backend, &s.name, k + 1);
+    fn server(&mut self, s: &ServerStats, live: Option<&Backend>) {
+        let live = live.and_then(|b| b.pool.server(s.id));
+        let mut r = self.row(ProxyKind::Server, &s.backend, &s.name, s.id as usize);
         self.traffic(&mut r, &s.traffic);
         r.set("status", if s.up { "UP" } else { "DOWN" });
-        if let Some(l) = live {
-            r.set("qmax", l.pool.servers()[k].queued_most().to_string());
+        if let Some(server) = &live {
+            r.set("qmax", server.queued_most().to_string());
         }
         r.set("weight", s.weight.to_string());
         r.set("act", if s.backup { "0" } else { "1" });
@@ -90,7 +93,7 @@ impl Out {
         r.set("chkfail", s.check_failures.to_string());
         r.set("chkdown", s.down_transitions.to_string());
         r.set("lastchg", s.last_change_secs.to_string());
-        if let Some((status, _)) = live.and_then(|l| check_of(l.check, &l.pool.servers()[k])) {
+        if let Some((status, _)) = live.and_then(|server| check_of(&server)) {
             r.set("check_status", status);
         }
         self.rows.push(r);

@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use uniproxy_core::lb::{Algo, Lease, Picker, Pool};
 
+use crate::support::numbers;
+
 fn sa(port: u16) -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], port))
 }
@@ -77,10 +79,10 @@ fn least_conn_prefers_fewest_active_by_weight() {
     // 3 соединения на A (вес 1) и 2 на B (вес 2): active/weight = 3 против 1.
     let mut held: Vec<Lease> = Vec::new();
     for _ in 0..3 {
-        held.push(picker.pick(client(0), &[1]).expect("A"));
+        held.push(picker.pick(client(0), &numbers(&p, [1])).expect("A"));
     }
     for _ in 0..2 {
-        held.push(picker.pick(client(0), &[0]).expect("B"));
+        held.push(picker.pick(client(0), &numbers(&p, [0])).expect("B"));
     }
     assert_eq!(p.servers()[0].active(), 3);
     assert_eq!(p.servers()[1].active(), 2);
@@ -138,7 +140,7 @@ fn down_servers_are_skipped_and_backup_used_only_when_all_primary_down() {
 #[test]
 fn all_down_returns_none() {
     let p = pool(&[(1001, 1, false), (1002, 1, true)], Algo::RoundRobin);
-    for s in p.servers() {
+    for s in p.servers().iter() {
         s.set_up(false);
     }
     assert!(p.picker(0).pick(client(0), &[]).is_none());
@@ -152,7 +154,7 @@ fn avoid_list_is_respected() {
     );
     let picker = p.picker(0);
     for _ in 0..50 {
-        let lease = picker.pick(client(0), &[0]).expect("lease");
+        let lease = picker.pick(client(0), &numbers(&p, [0])).expect("lease");
         assert_ne!(lease.index(), 0);
     }
 }
@@ -160,7 +162,7 @@ fn avoid_list_is_respected() {
 #[test]
 fn avoid_all_returns_none() {
     let p = pool(&[(1001, 1, false), (1002, 1, false)], Algo::RoundRobin);
-    assert!(p.picker(0).pick(client(0), &[0, 1]).is_none());
+    assert!(p.picker(0).pick(client(0), &numbers(&p, [0, 1])).is_none());
 }
 
 #[test]
@@ -284,7 +286,7 @@ fn retry_avoid_does_not_reset_round_robin() {
         // Every connection retries once: the first pick failed.
         let a = p.pick(ip, &[]).unwrap();
         first[a.index()] += 1;
-        let b = p.pick(ip, &[a.index()]).unwrap();
+        let b = p.pick(ip, &[a.server().number()]).unwrap();
         assert_ne!(a.index(), b.index());
     }
     for c in first {
@@ -304,9 +306,9 @@ fn all_primaries_avoided_falls_back_to_backup() {
     );
     let p = pool.picker(0);
     let client: std::net::IpAddr = "1.2.3.4".parse().unwrap();
-    let l = p.pick(client, &[0, 1]).expect("backup must be tried");
+    let l = p.pick(client, &numbers(&pool, [0, 1])).expect("backup must be tried");
     assert_eq!(l.index(), 2);
-    assert!(p.pick(client, &[0, 1, 2]).is_none());
+    assert!(p.pick(client, &numbers(&pool, [0, 1, 2])).is_none());
 }
 
 #[test]
@@ -330,7 +332,7 @@ fn random_draws_prefers_the_less_loaded_server() {
     let p = pool(&[(1001, 1, false), (1002, 1, false), (1003, 1, false)], Algo::RandomDraws(3));
     let busy = p.picker(0);
     // Load servers 1 and 2 (only they are eligible while 0 is avoided).
-    let held: Vec<_> = (0..6).filter_map(|_| busy.pick(client(1), &[0])).collect();
+    let held: Vec<_> = (0..6).filter_map(|_| busy.pick(client(1), &numbers(&p, [0]))).collect();
     assert!(held.iter().all(|l| l.index() != 0));
     let picker = p.picker(1);
     let mut counts = [0usize; 3];

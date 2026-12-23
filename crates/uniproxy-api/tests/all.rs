@@ -2,9 +2,11 @@
 //! seconds to link. `scripts/check-tests.sh` tells about a file that is missing here.
 
 mod env;
+mod events;
 mod exec;
 mod maps;
 mod no_panic;
 mod parse;
 mod render;
+mod roster;
 mod table;

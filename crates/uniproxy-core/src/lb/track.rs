@@ -19,6 +19,11 @@ impl Server {
         }
     }
 
+    /// Whether another server takes its state from this one.
+    pub(super) fn is_tracked(&self) -> bool {
+        self.followers().iter().filter_map(Weak::upgrade).any(|f| !f.is_gone())
+    }
+
     fn followers(&self) -> MutexGuard<'_, Vec<Weak<Server>>> {
         self.followers.lock().unwrap_or_else(PoisonError::into_inner)
     }

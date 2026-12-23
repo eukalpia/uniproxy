@@ -1,7 +1,8 @@
-//! Slot storage for one event-loop thread, padded so threads never share a cache line.
+//! Slot storage: a copy of the counters for every thread, padded so threads never share a cache
+//! line.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 
 /// Slots per 128-byte line. 128 bytes covers the adjacent-line prefetcher on x86
 /// and the 128-byte lines of Apple silicon.
@@ -13,11 +14,16 @@ const SLOTS_PER_LINE: usize = 16;
 #[repr(C, align(128))]
 struct Line([AtomicU64; SLOTS_PER_LINE]);
 
-/// All slots of one thread. Written only by the owning thread, read by anyone.
+/// The same slots for every thread. A thread writes only its own copy; anyone reads all of them.
 pub(crate) struct Block {
     lines: Box<[Line]>,
+    /// From the copy of one thread to that of the next, in slots: whole lines.
+    stride: usize,
+    threads: usize,
     /// Counts the clears of the maxima (`clear counters`); shared by all blocks of a registry.
     clears: Arc<AtomicU64>,
+    /// The sums of the cumulative slots when they were last cleared; see `clear.rs`.
+    cleared: Box<[AtomicU64]>,
 }
 
 /// A maximum slot holds the clear it was kept under in its upper half, and the maximum in its
@@ -43,26 +49,35 @@ pub(crate) fn keep_most(block: &Block, slot: usize, value: u64) {
 }
 
 impl Block {
-    /// Creates a block with `slots` zeroed slots.
-    #[cfg(test)]
-    pub(crate) fn new(slots: usize) -> Self {
-        Self::sharing(slots, Arc::new(AtomicU64::new(0)))
+    /// `slots` zeroed slots for each of `threads`.
+    pub(crate) fn new(slots: usize, threads: usize, clears: Arc<AtomicU64>) -> Self {
+        let lines = slots.div_ceil(SLOTS_PER_LINE).max(1);
+        let zeroed = |n| (0..n).map(|_| AtomicU64::new(0)).collect();
+        Self {
+            lines: (0..lines * threads).map(|_| Line(std::array::from_fn(|_| AtomicU64::new(0)))).collect(),
+            stride: lines * SLOTS_PER_LINE,
+            threads,
+            clears,
+            cleared: zeroed(slots),
+        }
     }
 
-    pub(crate) fn sharing(slots: usize, clears: Arc<AtomicU64>) -> Self {
-        let lines = slots.div_ceil(SLOTS_PER_LINE).max(1);
-        Self {
-            lines: (0..lines)
-                .map(|_| Line(std::array::from_fn(|_| AtomicU64::new(0))))
-                .collect(),
-            clears,
-        }
+    pub(crate) fn threads(&self) -> usize {
+        self.threads
     }
 
     /// The clear that the maxima are kept under now, in the low 32 bits.
     #[inline]
     pub(crate) fn clears(&self) -> u32 {
         self.clears.load(Relaxed) as u32
+    }
+
+    /// Where the copy of `thread` begins. All that takes the number of a slot below takes it with
+    /// this added; what takes a `slot` of all threads says so.
+    #[inline]
+    pub(crate) fn copy_of(&self, thread: usize) -> usize {
+        assert!(thread < self.threads, "a thread of another registry");
+        thread * self.stride
     }
 
     #[inline]
@@ -93,11 +108,30 @@ impl Block {
     pub(crate) fn store_owner(&self, i: usize, v: u64) {
         self.slot(i).store(v, Relaxed);
     }
-}
 
-/// Slot `i` over all threads.
-pub(crate) fn sum(blocks: &[Arc<Block>], i: usize) -> u64 {
-    blocks.iter().fold(0, |sum, b| sum.wrapping_add(b.read(i)))
+    /// `slot` in the copy of every thread.
+    pub(crate) fn each(&self, slot: usize) -> impl Iterator<Item = usize> {
+        (0..self.threads).map(move |t| self.copy_of(t) + slot)
+    }
+
+    /// `slot` over all threads.
+    pub(crate) fn sum(&self, slot: usize) -> u64 {
+        self.each(slot).fold(0, |sum, i| sum.wrapping_add(self.read(i)))
+    }
+
+    /// A cumulative `slot` over all threads, since it was last cleared.
+    pub(crate) fn since_cleared(&self, slot: usize) -> u64 {
+        // First what is taken away: whoever sees it sees no slot older than the clearing did, so
+        // that the difference is not below zero.
+        let cleared = self.cleared[slot].load(Acquire);
+        self.sum(slot).wrapping_sub(cleared)
+    }
+
+    /// Makes a cumulative `slot` start again from zero.
+    pub(crate) fn clear(&self, slot: usize) {
+        // Pairs with `since_cleared`.
+        self.cleared[slot].store(self.sum(slot), Release);
+    }
 }
 
 #[cfg(test)]
@@ -108,14 +142,15 @@ mod tests {
     fn lines_are_128_byte_aligned() {
         assert_eq!(std::mem::align_of::<Line>(), 128);
         assert_eq!(std::mem::size_of::<Line>(), 128);
-        let b = Block::new(33);
-        assert_eq!(b.lines.len(), 3);
+        let b = Block::new(33, 2, Arc::default());
+        assert_eq!(b.lines.len(), 6);
         assert_eq!(b.lines.as_ptr() as usize % 128, 0);
+        assert_eq!((b.copy_of(1), b.copy_of(1) % SLOTS_PER_LINE), (48, 0), "no line has slots of two threads");
     }
 
     #[test]
     fn owner_add_and_store() {
-        let b = Block::new(20);
+        let b = Block::new(20, 1, Arc::default());
         b.add_owner(19, 5);
         b.add_owner(19, 2);
         assert_eq!(b.read(19), 7);

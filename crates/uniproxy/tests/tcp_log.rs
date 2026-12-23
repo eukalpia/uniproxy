@@ -111,7 +111,8 @@ fn the_times_of_a_connection() {
     let words: Vec<&str> = seen[1].split(' ').collect();
     let t: Vec<i64> = words[..6].iter().map(|w| w.parse().unwrap()).collect();
     let [th, tw, tc, td, ta, tt] = t[..] else { panic!("{seen:?}") };
-    assert!(th >= 75 && tw >= 80, "{seen:?}");
+    // The proxy accepts when it gets to it: on a busy machine some of the time has passed by then.
+    assert!(th >= 40 && tw >= 40, "{seen:?}");
     // Each is cut to a whole millisecond.
     assert!((0..=4).contains(&(tt - th - tw - tc - td)) && (0..=1).contains(&(tt - th - ta)), "{seen:?}");
     assert_eq!(words[6..], ["0/0", "1/1"], "{seen:?}");

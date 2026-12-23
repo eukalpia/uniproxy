@@ -191,6 +191,7 @@ pub fn admin_of(svc: &HttpService, token: Option<&str>) -> SocketAddr {
     let (tables, tables_epoch) = svc.stick_tables();
     let admin = uniproxy_admin::Admin {
         proxies: vec![svc.overview()],
+        maker: None,
         tables,
         tables_epoch,
         lists: svc.lists().clone(),
@@ -205,6 +206,7 @@ pub fn admin_of(svc: &HttpService, token: Option<&str>) -> SocketAddr {
         started: std::time::Instant::now(),
         node: "uniproxy".to_string(),
         description: None,
+        events: std::sync::Arc::new(uniproxy_admin::NoEvents),
     };
     rt::spawn(uniproxy_admin::serve(l, admin, |tcp| async move { Some(tcp) }));
     addr

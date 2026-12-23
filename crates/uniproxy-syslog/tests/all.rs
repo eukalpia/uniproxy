@@ -2,6 +2,9 @@
 //! seconds to link. `scripts/check-tests.sh` tells about a file that is missing here.
 
 mod format;
+mod forward;
+mod framer;
+mod message;
 mod net;
 mod parse;
 mod prop;

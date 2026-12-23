@@ -13,9 +13,10 @@ use super::http_probe::recv_into;
 use crate::agent::{self, AgentReply, REPLY_LIMIT};
 use crate::lb::Server;
 
-/// Agent check loop: one connect, one line, every `inter`. Failures keep the last state.
+/// Agent check loop: one connect, one line, every `inter`. Failures keep the last state. Ends when
+/// the server has been taken out of its pool.
 pub(super) async fn agent_loop(server: Arc<Server>, a: AgentCheck, timeout: Duration) {
-    loop {
+    while !server.is_gone() {
         let started = rt::now();
         if server.is_placed() && server.agent_enabled() {
             match agent_once(&server, &a, timeout).await {

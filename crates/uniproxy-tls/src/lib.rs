@@ -51,8 +51,8 @@ pub use error::Error;
 pub use rustls::pki_types::ServerName;
 pub use rustls::{ClientConfig, ServerConfig};
 pub use params::{
-    TlsParams, TlsVersion, crls_from_pem, is_cipher_suite, is_curve, suite_version, supported_curve_names,
-    supported_suite_names,
+    CipherOrder, TlsParams, TlsVersion, crls_from_pem, curve_canonical_name, curve_names, is_cipher_suite, is_curve, suite_iana_name,
+    suite_version, suites_of_version, supported_curve_names, supported_suite_names,
 };
 pub use server::{
     ClientAuthPem, TLS_1_2_AND_UP, TLS_1_3_ONLY, TlsStream, server_config, server_config_client_auth, server_config_params,

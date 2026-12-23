@@ -700,6 +700,14 @@
           },
           "type": "array"
         },
+        "cipher_order": {
+          "default": "client",
+          "description": "Чей первый набор из общих берётся; server — порядок cipher_suites.",
+          "enum": [
+            "client",
+            "server"
+          ]
+        },
         "cipher_suites": {
           "description": "Наборы шифров TLS 1.2 и 1.3, по IANA или OpenSSL; пусто — все.",
           "items": {
@@ -2881,6 +2889,14 @@
               "minItems": 1,
               "type": "array"
             },
+            "cipher_order": {
+              "default": "client",
+              "description": "Чей первый набор из общих берётся; server — порядок cipher_suites.",
+              "enum": [
+                "client",
+                "server"
+              ]
+            },
             "cipher_suites": {
               "description": "Наборы шифров TLS 1.2 и 1.3, по IANA или OpenSSL; пусто — все.",
               "items": {
@@ -3332,6 +3348,158 @@
     },
     "log": {
       "$ref": "#/$defs/log"
+    },
+    "log_forwards": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "assume_rfc6587_ntf": {
+            "default": false,
+            "description": "Кадры TCP всегда строки на LF (option assume-rfc6587-ntf).",
+            "type": "boolean"
+          },
+          "bind": {
+            "description": "TCP-адреса (:порт, IP:порт) или unix:/путь, кадры RFC 6587 (длина или строка на LF).",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "dgram_bind": {
+            "description": "UDP-адреса (:порт, IP:порт): каждая датаграмма — одно сообщение.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "dont_parse_log": {
+            "default": false,
+            "description": "Пересылать сообщения как пришли, без разбора заголовка (option dont-parse-log).",
+            "type": "boolean"
+          },
+          "global": {
+            "default": false,
+            "description": "Добавить цели log верхнего уровня.",
+            "type": "boolean"
+          },
+          "host": {
+            "default": "fill",
+            "description": "Имя узла в пересланном сообщении (option host): replace — адрес отправителя, fill — он же, если имени нет, keep — как пришло, append — имя и адрес через запятую.",
+            "enum": [
+              "replace",
+              "fill",
+              "keep",
+              "append"
+            ]
+          },
+          "log": {
+            "description": "Цели журнала, как у log.targets: udp@, tcp@, unix:, ring@имя.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "maxconn": {
+            "description": "Наибольшее число TCP-соединений на все адреса, от 1 до 100000. Лишние ждут. По умолчанию 10.",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "timeout_client": {
+            "$ref": "#/$defs/duration",
+            "description": "Молчание соединения дольше этого срока — закрыть. По умолчанию 1h."
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "description": "Пересылка журнала (HAProxy log-forward): принимает syslog по UDP и TCP и пишет в свои цели журнала.",
+      "type": "object"
+    },
+    "rings": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "description": "Описание для show events. По умолчанию имя.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "format": {
+            "description": "Формат строк в буфере. По умолчанию формат цели журнала.",
+            "enum": [
+              "iso",
+              "local",
+              "raw",
+              "rfc3164",
+              "rfc5424",
+              "short",
+              "priority",
+              "timed"
+            ]
+          },
+          "maxlen": {
+            "$ref": "#/$defs/size",
+            "description": "Строки длиннее обрезаются, от 80b до 64k."
+          },
+          "servers": {
+            "additionalProperties": {
+              "additionalProperties": false,
+              "properties": {
+                "address": {
+                  "description": "Адрес host:port по TCP, например 127.0.0.1:6514.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "log_proto": {
+                  "default": "legacy",
+                  "description": "Кадры: строка на LF или RFC 6587 с длиной.",
+                  "enum": [
+                    "legacy",
+                    "octet-count"
+                  ]
+                }
+              },
+              "required": [
+                "address"
+              ],
+              "type": "object"
+            },
+            "description": "Серверы журнала, которым пересылаются строки буфера.",
+            "type": "object"
+          },
+          "size": {
+            "$ref": "#/$defs/size",
+            "description": "Размер буфера, от 1k до 1g: 16k, 1m. Строка занимает в нём свою длину и 48 байт. По умолчанию 16k."
+          },
+          "timeouts": {
+            "additionalProperties": false,
+            "properties": {
+              "connect": {
+                "$ref": "#/$defs/duration",
+                "description": "Соединение с сервером. По умолчанию 1s."
+              },
+              "server": {
+                "$ref": "#/$defs/duration",
+                "description": "Запись на сервер, которая ждёт дольше, рвёт соединение. По умолчанию 5s."
+              }
+            },
+            "required": [],
+            "type": "object"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "description": "Кольцевые буферы журнала (HAProxy ring): цель log ring@<имя> пишет в буфер, буфер пересылается серверам по TCP.",
+      "type": "object"
     },
     "run": {
       "additionalProperties": false,

@@ -11,7 +11,8 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use uniproxy_stats::{FrontendId, Registry, RegistryBuilder, ServerId, ServerState};
+use std::sync::Arc;
+use uniproxy_stats::{FrontendId, Registry, RegistryBuilder, ServerState, Tally};
 
 const HOT_ITERS: u64 = 50_000_000;
 
@@ -28,12 +29,13 @@ fn per_iteration(threads: usize, iters: u64, per_thread: impl Fn(usize, u64) + S
     start.elapsed().as_secs_f64() * 1e9 / iters as f64
 }
 
-fn hot_registry(threads: usize) -> (Registry, FrontendId, ServerId) {
+fn hot_registry(threads: usize) -> (Registry, FrontendId, Arc<Tally>) {
     let mut b = RegistryBuilder::new();
     let fe = b.frontend("site");
     let be = b.backend("pool");
-    let srv = b.server(be, "srv", false);
-    (b.build(threads).expect("registry"), fe, srv)
+    let reg = b.build(threads).expect("registry");
+    let srv = reg.add_server(be, "srv", false, ServerState::default()).unwrap();
+    (reg, fe, srv)
 }
 
 #[test]
@@ -57,7 +59,7 @@ fn bench_hot_path_ns_per_increment() {
         });
         let ns_hist = per_iteration(threads, HOT_ITERS / 10, |t, n| {
             let ts = reg.thread(t).expect("claim");
-            let sv = ts.server(srv);
+            let sv = ts.server(&srv);
             for i in 0..n {
                 sv.total_time(black_box(Duration::from_micros(i & 0xffff)));
             }
@@ -86,21 +88,21 @@ fn bench_hot_path_ns_per_increment() {
 fn populated_registry(sites: usize, threads: usize) -> Registry {
     let mut b = RegistryBuilder::new();
     let mut fes = Vec::new();
-    let mut srvs = Vec::new();
+    let mut bes = Vec::new();
     for i in 0..sites {
         fes.push(b.frontend(format!("site-{i}")));
-        let be = b.backend(format!("pool-{i}"));
-        srvs.push(b.server(be, "a", false));
-        srvs.push(b.server(be, "b", true));
+        bes.push(b.backend(format!("pool-{i}")));
     }
     let reg = b.build(threads).expect("registry");
+    let add = |be, name, backup| reg.add_server(be, name, backup, ServerState::default()).unwrap();
+    let srvs: Vec<_> = bes.into_iter().map(|be| (add(be, "a", false), add(be, "b", true)).0).collect();
     let ts = reg.thread(0).expect("claim");
     for (i, fe) in fes.iter().enumerate() {
         let f = ts.frontend(*fe);
         f.request(0);
         f.response(200);
         f.bytes_in(512);
-        let s = ts.server(srvs[2 * i]);
+        let s = ts.server(&srvs[i]);
         s.connect_time(Duration::from_micros(900));
         s.total_time(Duration::from_millis(12));
     }
@@ -174,24 +176,21 @@ fn bench_snapshot_500_sites_2_servers() {
 /// 100 frontends, 100 backends of 10 servers each: 1000 servers, with traffic on every one.
 fn thousand_server_registry() -> Registry {
     let mut b = RegistryBuilder::new();
-    let mut srvs = Vec::new();
+    let mut bes = Vec::new();
     for i in 0..100 {
         b.frontend(format!("site-{i}"));
-        let be = b.backend(format!("pool-{i}"));
-        for j in 0..10 {
-            srvs.push(b.server(be, format!("srv-{j}"), j == 9));
-        }
+        bes.push(b.backend(format!("pool-{i}")));
     }
     let reg = b.build(8).expect("registry");
     let ts = reg.thread(0).expect("claim");
-    for (i, s) in srvs.iter().enumerate() {
-        let sv = ts.server(*s);
+    for i in 0..1000 {
+        let state = ServerState { up: i % 17 != 0, weight: 1 + (i % 5) as u32, last_change_ms: 1_000, ..ServerState::default() };
+        let s = reg.add_server(bes[i / 10], &format!("srv-{}", i % 10), i % 10 == 9, state).unwrap();
+        let sv = ts.server(&s);
         sv.request(0);
         sv.response(200);
         sv.connect_time(Duration::from_micros(800 + i as u64));
         sv.total_time(Duration::from_millis(12));
-        let state = ServerState { up: i % 17 != 0, weight: 1 + (i % 5) as u32, last_change_ms: 1_000, ..ServerState::default() };
-        reg.set_server(*s, state);
     }
     reg
 }

@@ -25,16 +25,37 @@ use pages::Reply;
 use uniproxy_acl::lists::Lists;
 use uniproxy_buf::Buf;
 use uniproxy_core::names::Resolver;
-use uniproxy_core::overview::Overview;
+use uniproxy_core::newcomer::Newcomer;
+use uniproxy_core::overview::{Mode, Overview};
 use uniproxy_rt::{self as rt, AsyncStream, LocalAccept, TcpStream};
 use uniproxy_stats::Snapshot;
 use uniproxy_stick::StickTable;
 use uniproxy_tls::ServedCerts;
 
+/// Makes servers for `add server`, as the configuration would have them.
+pub trait ServerMaker: Send {
+    /// The keywords that it knows.
+    fn keywords(&self) -> Vec<&'static str>;
+
+    /// A server that joins `backend`, of a proxy of this mode. `words` are its address and the
+    /// keywords after it.
+    fn make(&self, mode: Mode, backend: &str, server: &str, words: &[String]) -> Result<Made, String>;
+}
+
+/// A server that is ready to join its backend.
+pub struct Made {
+    pub newcomer: Newcomer,
+    /// `track [<backend>/]<server>`.
+    pub track: Option<(Option<String>, String)>,
+    pub warnings: Vec<String>,
+}
+
 /// What the endpoint shows and controls.
 pub struct Admin {
     /// The sites and the TCP listeners.
     pub proxies: Vec<Overview>,
+    /// Makes the servers of `add server`; `None`: there are none but those of the configuration.
+    pub maker: Option<Box<dyn ServerMaker>>,
     /// Stick tables by name.
     pub tables: Arc<HashMap<String, Arc<StickTable>>>,
     /// When the clock of the tables' entries began.
@@ -61,7 +82,31 @@ pub struct Admin {
     pub node: String,
     /// `run.description`, shown next to the node.
     pub description: Option<String>,
+    /// The rings of the log (`rings`), for `show events`.
+    pub events: std::sync::Arc<dyn Events>,
 }
+
+/// The rings of the log as `show events` reads them. The process implements it over its rings.
+pub trait Events: Send + Sync {
+    /// Name, description and dropped lines of each ring, by name.
+    fn rings(&self) -> Vec<(String, String, u64)>;
+    /// The newest lines of a ring, at most [`MAX_EVENT_LINES`], oldest first. `None`: no such ring.
+    fn lines(&self, ring: &str) -> Option<Vec<Vec<u8>>>;
+}
+
+/// `show events` with no rings.
+pub struct NoEvents;
+
+impl Events for NoEvents {
+    fn rings(&self) -> Vec<(String, String, u64)> {
+        Vec::new()
+    }
+    fn lines(&self, _ring: &str) -> Option<Vec<Vec<u8>>> {
+        None
+    }
+}
+
+pub use uniproxy_api::events::MAX_EVENT_LINES;
 
 impl Admin {
     /// The statistics of everything as one.

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use super::Target;
@@ -35,7 +35,8 @@ struct Entry {
 #[derive(Default)]
 struct Slot {
     known: Known,
-    servers: Vec<Arc<Server>>,
+    /// Weak: they belong to their pools.
+    servers: Vec<Weak<Server>>,
 }
 
 /// What is known about one server.
@@ -112,7 +113,7 @@ impl Table {
         let mut state = self.state();
         let slot = &mut state[i].slots[k];
         tell(server, &slot.known, true);
-        slot.servers.push(server.clone());
+        slot.servers.push(Arc::downgrade(server));
         Some(i)
     }
 
@@ -150,7 +151,8 @@ impl Table {
                 if slot.known != known {
                     let new_weight = slot.known.weight != known.weight;
                     slot.known = known;
-                    changes.extend(slot.servers.iter().map(|s| (s.clone(), slot.known.clone(), new_weight)));
+                    slot.servers.retain(|s| s.upgrade().is_some_and(|s| !s.is_gone()));
+                    changes.extend(slot.servers.iter().filter_map(Weak::upgrade).map(|s| (s, slot.known.clone(), new_weight)));
                 }
             }
             (entry.news(&self.targets[i], addresses, trouble), changes)

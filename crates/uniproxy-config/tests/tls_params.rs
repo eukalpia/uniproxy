@@ -52,6 +52,15 @@ fn listener_versions_suites_curves_and_tickets_are_decoded() {
 }
 
 #[test]
+fn the_order_of_suites_is_the_clients_unless_it_is_said() {
+    let order = |keys: &str| load(&format!("tls: {{tickets: true{keys}}}\n{SITE}")).tls.policy.cipher_order;
+    assert_eq!(order(""), CipherOrder::Client);
+    assert_eq!(order(", cipher_order: server"), CipherOrder::Server);
+    assert_eq!(order(", cipher_order: client"), CipherOrder::Client);
+    assert_error(&format!("tls: {{cipher_order: mine}}\n{SITE}"), "недопустимое значение \"mine\"");
+}
+
+#[test]
 fn openssl_and_iana_spellings_of_suites_are_accepted() {
     let c = load(&format!(
         "tls:\n  cipher_suites: [ECDHE-RSA-AES128-GCM-SHA256, TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, TLS_AES_256_GCM_SHA384]\n{SITE}"

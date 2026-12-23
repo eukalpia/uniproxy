@@ -163,7 +163,7 @@ impl<'a> Waiting<'a> {
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
         if !self.queue.remove(self.number) {
-            self.pool.servers.iter().filter(|s| s.has_room()).for_each(|s| s.wake_next());
+            self.pool.servers().iter().filter(|s| s.has_room()).for_each(|s| s.wake_next());
         }
     }
 }

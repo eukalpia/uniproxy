@@ -42,8 +42,8 @@ fn eight_threads_million_increments_exact_totals() {
 fn gauges_go_up_and_down_across_threads() {
     let mut b = RegistryBuilder::new();
     let be = b.backend("pool");
-    let srv = b.server(be, "s1", false);
     let reg = b.build(2).expect("registry");
+    let srv = &*reg.add_server(be, "s1", false, ServerState::default()).unwrap();
 
     // Thread 0 opens 1000 sessions, thread 1 closes 400 of them: the total is
     // 600 even though thread 1's own slot goes negative.
@@ -93,8 +93,8 @@ fn snapshot_during_writes_is_monotonic_and_never_panics() {
     let mut b = RegistryBuilder::new();
     let fe = b.frontend("site");
     let be = b.backend("pool");
-    let srv = b.server(be, "s1", false);
     let reg = b.build(4).expect("registry");
+    let srv = &*reg.add_server(be, "s1", false, ServerState::default()).unwrap();
     let done = AtomicBool::new(false);
 
     std::thread::scope(|s| {
@@ -159,12 +159,10 @@ fn builder_rejects_bad_input() {
 
     let mut b = RegistryBuilder::new();
     let be = b.backend("pool");
-    b.server(be, "s", false);
-    b.server(be, "s", true);
-    assert!(matches!(
-        b.build(1),
-        Err(BuildError::DuplicateServer { .. })
-    ));
+    let reg = b.build(1).unwrap();
+    let add = |backup| reg.add_server(be, "s", backup, ServerState::default());
+    assert!(add(false).is_ok());
+    assert!(matches!(add(true), Err(BuildError::DuplicateServer { .. })));
 
     let b = RegistryBuilder::new();
     assert!(matches!(b.build(0), Err(BuildError::NoThreads)));
@@ -174,16 +172,16 @@ fn builder_rejects_bad_input() {
 fn a_snapshot_shows_the_state_of_the_servers() {
     let mut b = RegistryBuilder::new();
     let be = b.backend("pool");
-    let s1 = b.server(be, "s1", false);
     let reg = b.build(1).expect("registry");
+    let s1 = reg.add_server(be, "s1", false, ServerState::default()).unwrap();
 
     // Initially up, weight 1, last change at startup.
     let snap = reg.snapshot(5_000);
     assert!(snap.servers[0].up);
     assert_eq!((snap.servers[0].weight, snap.servers[0].last_change_secs), (1, 5));
 
-    let state = ServerState { up: false, weight: 7, check_failures: 2, down_transitions: 1, last_change_ms: 6_000 };
-    reg.set_server(s1, state);
+    let state = ServerState { id: 1, up: false, weight: 7, check_failures: 2, down_transitions: 1, last_change_ms: 6_000 };
+    s1.set_state(state);
     let snap = reg.snapshot(9_000);
     let srv = &snap.servers[0];
     assert!(!srv.up);
@@ -215,8 +213,8 @@ fn request_rate_is_a_sliding_one_second_window() {
 fn histogram_quantiles_from_snapshot() {
     let mut b = RegistryBuilder::new();
     let be = b.backend("pool");
-    let srv = b.server(be, "s1", false);
     let reg = b.build(2).expect("registry");
+    let srv = &*reg.add_server(be, "s1", false, ServerState::default()).unwrap();
     let a = reg.thread(0).expect("claim");
     let c = reg.thread(1).expect("claim");
 

@@ -36,7 +36,7 @@
 "global/log":
   status: partial
   ours: "log.access -> crates/uniproxy-log; log.targets -> crates/uniproxy-syslog; тест access_log_records_each_request_and_escapes_paths, udp_target_on_localhost_gets_an_rfc3164_line"
-  note: "stdout, stderr, файл или только цели syslog; формат: default, json, httplog, clf или строка log-format; цели ring@ и разбор по сайтам ещё не сделаны"
+  note: "stdout, stderr, файл или только цели syslog и ring@ (буфер из rings); формат: default, json, httplog, clf или строка log-format; разбор по сайтам есть; log-profile не сделан"
 "global/maxconn":
   status: done
   ours: "limits.max_connections: пауза приёма на лимите; тест http_connection_limit_holds_excess_clients_until_a_slot_frees"
@@ -256,8 +256,8 @@
   note: "current и config — как у UniProxy: относительные пути от каталога конфига; origin DIR ставит базу для crt, ca и key; parent — предупреждение, не переносится"
 "global/ca-base":
   status: done
-  ours: "crates/uniproxy-import/src/bases.rs (apply_ca); тесты: tests/bases.rs ca_base_is_put_in_front_of_a_relative_ca_file, an_absolute_ca_file_ignores_ca_base"
-  note: "относится к ca-file и crl-file у bind (client_auth); ca-file у server не переносится"
+  ours: "crates/uniproxy-import/src/bases.rs (apply_ca); тесты tests/bases.rs ca_base_is_put_in_front_of_a_relative_ca_file, an_absolute_ca_file_ignores_ca_base, a_server_has_its_own_lists_versions_and_files"
+  note: "ca-file и crl-file строк bind и server"
 "global/ssl-load-extra-files":
   status: partial
   ours: "crates/uniproxy-import/src/certstore.rs (extra_files); тесты tests/cert_files.rs ssl_load_extra_files_all_and_issuer_convert_silently_and_ocsp_warns"
@@ -737,10 +737,26 @@
   ours: "run.cpu_map: auto -> crates/uniproxy-io/src/lib.rs (pin_current_thread), crates/uniproxy/src/main.rs; тест cpu_map_auto_pins_each_runtime_thread_to_its_cpu (Linux)"
   note: "только auto: поток i на i-й разрешённый CPU; карт группа-CPU как в HAProxy нет; вне Linux игнорируется"
 
+"global/ssl-default-server-ciphers":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/tls_defaults.rs, crates/uniproxy-import/src/interp/tls_lists.rs; тесты server_defaults_reach_the_route_of_the_tls_servers, a_server_has_its_own_lists_versions_and_files"
+  note: "для server без своего списка"
+"global/ssl-default-server-ciphersuites":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/tls_defaults.rs, crates/uniproxy-import/src/interp/tls_lists.rs; тест server_defaults_reach_the_route_of_the_tls_servers"
+  note: "для server без своего списка"
+"global/ssl-default-server-curves":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/tls_defaults.rs, crates/uniproxy-import/src/interp/tls_lists.rs; тест server_defaults_reach_the_route_of_the_tls_servers"
+  note: "для server без своего списка"
+"global/ssl-default-server-options":
+  status: partial
+  ours: "ssl-default-server-options -> crates/uniproxy-import/src/interp/tls_defaults.rs (server_options), routes/backend.rs; тесты server_no_tls_tickets_turns_resumption_off_with_a_warning, a_server_without_ssl_is_not_changed_by_the_defaults, force_of_tls11_for_servers_is_an_error"
+  note: "no-tlsv12/13, force-tlsv12/13, ssl-min-ver, ssl-max-ver; no-tls-tickets выключает возобновление сессий к серверам целиком (rustls не отключает билеты отдельно); renegotiate — предупреждение; собственная строка server имеет приоритет на версии, а не в сочетании с default"
 "global/ssl-default-bind-options":
   status: partial
-  ours: "tls.min_version, tls.max_version, tls.tickets -> crates/uniproxy-tls/src/params.rs (TlsParams); тесты min_1_3_refuses_a_client_that_offers_only_1_2, max_1_2_refuses_a_client_that_offers_only_1_3, resumption_works_with_tickets_on_and_with_tickets_off"
-  note: "ssl-min-ver, ssl-max-ver и no-tls-tickets; no-sslv3, no-tlsv1x и прочие флаги не нужны или не реализованы (версии задаются диапазоном)"
+  ours: "ssl-default-bind-options -> crates/uniproxy-import/src/interp/tls_defaults.rs (bind_options), interp/bind_opts.rs (take_defaults); тесты no_tlsv13_in_the_defaults_caps_every_listener_at_tls12, a_bind_line_keeps_its_own_version_setting_over_the_default, a_force_of_sslv3_or_tls11_in_the_defaults_is_an_error_with_its_line, default_bind_options_do_not_touch_a_plain_bind_without_ssl"
+  note: "ssl-min-ver, ssl-max-ver, no-tlsv12/13, force-tlsv12/13, no-tls-tickets, strict-sni; force-sslv3/tlsv10/tlsv11 — ошибка; prefer-client-ciphers — предупреждение (rustls выбирает шифр по порядку клиента, HAProxy по порядку сервера)"
 "proxy/balance":
   status: partial
   ours: "route.balance, tcp.balance -> crates/uniproxy-core/src/lb/algo.rs (Algo); uri [len|depth|whole|path-only], url_param:<имя>, hdr(<имя>) use_domain_only, random draws N (Algo::RandomDraws) -> crates/uniproxy-config/src/value.rs, crates/uniproxy-http/src/service.rs (HashBy); тесты uri_modifiers_are_read, url_param_and_hdr_domain_are_read, random_with_draws_is_power_of_n_choices, random_draws_prefers_the_less_loaded_server, uri_len_ignores_the_part_after_the_length, url_param_hashes_the_named_parameter_only, hdr_use_domain_only_sends_one_domain_to_one_backend"
@@ -946,7 +962,7 @@
 "proxy/log":
   status: done
   ours: "sites[].log и tcp[].log -> crates/uniproxy-config/src/log_routes.rs (Config::log_routes), crates/uniproxy-http/src/log_line.rs, crates/uniproxy/src/services.rs (loggers); импорт: crates/uniproxy-import/src/routes/logs.rs (site_log); тесты log_routes.rs (11 случаев), sites_with_nothing_of_their_own_share_the_global_logger, no_log_writes_nothing_for_the_site, log_lines_of_a_frontend_are_its_own_targets_and_global_is_kept_apart"
-  note: "no log -> off; log global -> общий вывод и общие цели плюс свои; log <цель> -> только свои цели; frontend без строк log не пишет журнал, как в HAProxy; ring@ и log-profile не сделаны"
+  note: "no log -> off; log global -> общий вывод и общие цели плюс свои; log <цель> -> только свои цели; frontend без строк log не пишет журнал, как в HAProxy; ring@ есть. log-profile (tag, on close|error|any с format и sd, один профиль на секцию) переносится; on accept/request/connect/response/drop и log-steps — ошибка импорта: строка пишется одна на запрос при завершении"
 "proxy/timeout connect":
   status: partial
   ours: "routes[].timeouts.connect, tcp[].timeouts.connect; тест retries_on_dead_backend"
@@ -1420,7 +1436,7 @@
 "server/no-send-proxy-v2":
   status: done
   ours: "crates/uniproxy-import/src/interp/server_proxy.rs; тест send_proxy_negations_undo_default_server_and_v2_wins_as_in_haproxy"
-  note: ""
+  note: "как purge server, для всех серверов бэкенда"
 "server/no-send-proxy-v2-ssl":
   status: done
   ours: "crates/uniproxy-import/src/interp/server_proxy.rs; тест send_proxy_negations_undo_default_server_and_v2_wins_as_in_haproxy"
@@ -1459,27 +1475,27 @@
   note: "без 1.3 остаётся только 1.2; без обеих версий — ошибка"
 "server/no-sslv3":
   status: done
-  ours: "crates/uniproxy-import/src/interp/server_tls.rs (принимается, ничего не меняет)"
+  ours: "crates/uniproxy-import/src/interp/tls_versions.rs (принимается, ничего не меняет)"
   note: "UniProxy не говорит по SSLv3 никогда"
 "server/no-tlsv10":
   status: done
-  ours: "crates/uniproxy-import/src/interp/server_tls.rs (принимается, ничего не меняет)"
+  ours: "crates/uniproxy-import/src/interp/tls_versions.rs (принимается, ничего не меняет)"
   note: "UniProxy не говорит по TLS 1.0 никогда"
 "server/no-tlsv11":
   status: done
-  ours: "crates/uniproxy-import/src/interp/server_tls.rs (принимается, ничего не меняет)"
+  ours: "crates/uniproxy-import/src/interp/tls_versions.rs (принимается, ничего не меняет)"
   note: "UniProxy не говорит по TLS 1.1 никогда"
 "server/force-sslv3":
   status: n/a
-  ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/server_tls.rs; тест tls_1_0_1_1_and_ssl3_asked_for_are_refused_by_name"
+  ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/tls_versions.rs; тест tls_1_0_1_1_and_ssl3_asked_for_are_refused_by_name"
   note: "rustls не реализует SSLv3, TLS 1.0 и TLS 1.1; строка с ними не переносится"
 "server/force-tlsv10":
   status: n/a
-  ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/server_tls.rs; тест tls_1_0_1_1_and_ssl3_asked_for_are_refused_by_name"
+  ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/tls_versions.rs; тест tls_1_0_1_1_and_ssl3_asked_for_are_refused_by_name"
   note: "rustls не реализует TLS 1.0"
 "server/force-tlsv11":
   status: n/a
-  ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/server_tls.rs; тест tls_1_0_1_1_and_ssl3_asked_for_are_refused_by_name"
+  ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/tls_versions.rs; тест tls_1_0_1_1_and_ssl3_asked_for_are_refused_by_name"
   note: "rustls не реализует TLS 1.1"
 "server/no-sni-auto":
   status: partial
@@ -2193,6 +2209,43 @@
   ours: "crates/uniproxy-h1: строгий парсер всегда включён"
   note: "секции http-hardening нет, строгость по умолчанию"
 
+"rings/ring":
+  status: done
+  ours: "rings: -> crates/uniproxy-config/src/decode/rings.rs, model/ring.rs; crates/uniproxy/src/rings.rs (create, forward); crates/uniproxy-syslog/src/ring.rs; импорт: crates/uniproxy-import/src/rings.rs; тесты rings.rs (config и import), a_ring_takes_every_key_it_has_in_haproxy, a_ring_target_of_the_global_section_is_kept_and_takes_the_access_output, a_ring_target_that_names_no_ring_is_an_error_on_its_line"
+  note: "буфер в памяти процесса, заданного размера; имя — ключ блока rings. Несколько строк `ring NAME` с одним именем — ошибка импорта"
+"rings/description":
+  status: done
+  ours: "crates/uniproxy-config/src/decode/rings.rs; тест a_ring_takes_every_key_it_has_in_haproxy"
+  note: "по умолчанию имя буфера"
+"rings/format":
+  status: done
+  ours: "crates/uniproxy-config/src/decode/rings.rs (parse_format), crates/uniproxy-syslog/src/targets.rs (формат буфера заменяет формат директивы); тесты a_ring_format_replaces_the_format_of_the_directive, a_format_that_is_not_a_ring_format_is_an_error"
+  note: "iso, local, raw, rfc3164, rfc5424, short, priority, timed; без format строки идут в формате директивы log, как у HAProxy"
+"rings/maxlen":
+  status: done
+  ours: "crates/uniproxy-syslog/src/ring.rs (push cuts to maxlen); тест a_ring_cuts_its_lines_to_maxlen; импорт: maxlen 10 -> 80 с предупреждением (тест a_maxlen_below_the_line_bound_is_raised_with_a_warning)"
+  note: "от 80 байт до 64k; меньше — предупреждение импорта и поднятие, как у директивы len"
+"rings/size":
+  status: done
+  ours: "crates/uniproxy-config/src/decode/rings.rs; импорт: crates/uniproxy-import/src/rings.rs (size_bytes); тест a_size_with_a_unit_and_a_zero_size"
+  note: "в байтах, с суффиксами k, m, g при импорте; по умолчанию 16k (BUFSIZE); вне 1k..1g — предупреждение и ближайший предел; строка занимает свою длину и 48 байт"
+"rings/timeout connect":
+  status: done
+  ours: "crates/uniproxy-syslog/src/forward.rs (connect_timeout); crates/uniproxy/src/rings.rs; тест a_server_that_is_down_is_tried_again_after_a_pause"
+  note: "по умолчанию 1s, как у HAProxy; соединения к серверу"
+"rings/timeout server":
+  status: done
+  ours: "crates/uniproxy-syslog/src/forward.rs (write_timeout); тест a_server_that_stops_reading_is_dropped_and_reconnected"
+  note: "запись дольше срока рвёт соединение; по умолчанию 5s"
+"rings/server":
+  status: partial
+  ours: "crates/uniproxy-syslog/src/forward.rs (ForwardSpec, forward); crates/uniproxy/src/rings.rs; тесты lines_reach_the_server_in_octet_count_framing, lines_reach_the_server_with_legacy_framing_as_lf_lines, a_server_that_is_down_is_tried_again_after_a_pause; импорт: crates/uniproxy-import/src/rings.rs"
+  note: "TCP с log-proto legacy и octet-count, переподключение через 1s, после него досылаются строки, которые ещё есть в буфере (тест lines_written_while_the_server_was_away_are_sent_to_it_later). Другие параметры server (weight, check и др.) — ошибка импорта"
+"rings/backing-file":
+  status: partial
+  ours: "crates/uniproxy-import/src/rings.rs (ошибка с причиной); тест backing_file_is_an_error_that_says_why"
+  note: "файл, отображённый в память, не переносится: нужен unsafe вне uniproxy-io. Буфер живёт в памяти процесса"
+
 # ---------------------------------------------------------------- cli (management 9.3)
 "cli/show stat":
   status: partial
@@ -2210,6 +2263,50 @@
   status: done
   ours: "crates/uniproxy-rt/src/note.rs (startup_logs, mark_serving), crates/uniproxy/src/main.rs; тесты show_startup_logs_gives_what_was_told_before_the_start_was_marked_done, the_startup_buffer_keeps_what_fits_and_says_once_that_more_was_lost"
   note: "всё, что сказано до начала обслуживания, до 64 КиБ"
+"log-forward/log-forward":
+  status: done
+  ours: "log_forwards: -> crates/uniproxy-config/src/decode/log_forward.rs, model/log_forward.rs; crates/uniproxy-syslog/src/framer.rs, message.rs, targets.rs (relay); crates/uniproxy/src/log_forward.rs; импорт: crates/uniproxy-import/src/log_forwards.rs; тесты log_forward.rs (config, uniproxy), framer.rs, message.rs (syslog), log_forwards.rs (import)"
+  note: "секция с именем; ключи — как в docs/config.md. Приём идёт в цикле событий, порты держит главный процесс: перезагрузка сообщений не теряет"
+"log-forward/bind":
+  status: partial
+  ours: "crates/uniproxy/src/log_forward.rs (accept, listen_to), crates/uniproxy-syslog/src/framer.rs; тесты messages_go_on_with_the_header_they_came_with, a_reload_loses_no_message, addresses_are_read_as_those_of_a_frontend"
+  note: "адреса как у frontend: :порт, ip:порт, IPv6, unix, список через запятую. Кадры RFC 6587 обоих видов. Параметры строки (ssl, interface и др.) — ошибка импорта"
+"log-forward/dgram-bind":
+  status: partial
+  ours: "crates/uniproxy/src/log_forward.rs (datagrams), crates/uniproxy-io/src/driver.rs (recv_datagrams), inherit.rs (Place::Udp); тесты datagrams_come_in_one_go_with_their_senders, a_reload_loses_no_message"
+  note: "UDP: :порт, ip:порт, udp4@, udp6@. Датаграммы через unix-сокет и параметры (interface, namespace, transparent) — ошибка импорта"
+"log-forward/log":
+  status: partial
+  ours: "crates/uniproxy/src/log_forward.rs (open), crates/uniproxy-syslog/src/format.rs (render_received); тесты log_global_adds_the_global_targets, a_target_without_a_format_gets_the_message_as_it_came, the_header_is_kept_in_the_format_of_the_target"
+  note: "цели журнала как у log.targets, включая ring@; log global -> global: true; без format — в том виде, в каком пришло. backend@ (mode log) нет"
+"log-forward/maxconn":
+  status: done
+  ours: "crates/uniproxy/src/log_forward.rs (Seat); тест maxconn_is_for_all_ports_together_and_the_others_wait"
+  note: "по умолчанию 10, на все адреса вместе, остальные ждут; импорт поджимает к 1..100000 с предупреждением"
+"log-forward/timeout client":
+  status: done
+  ours: "crates/uniproxy/src/log_forward.rs (listen_to); тест a_sender_that_is_silent_or_sends_no_syslog_is_let_go"
+  note: "по умолчанию 1h (в HAProxy без срока); пропавшего отправителя раньше находит keep-alive"
+"log-forward/option assume-rfc6587-ntf":
+  status: done
+  ours: "crates/uniproxy-syslog/src/framer.rs (Framer::new); тест with_lines_only_a_length_is_a_part_of_the_line"
+  note: "кадры TCP — строки на LF без проверки длины"
+"log-forward/option dont-parse-log":
+  status: done
+  ours: "crates/uniproxy-syslog/src/message.rs (Received::unread); тест the_host_name_and_the_parsing_are_as_configured"
+  note: "сообщение уходит как пришло; без неё заголовок RFC 5424 и RFC 3164 разбирается целиком"
+"log-forward/option host":
+  status: done
+  ours: "host: -> crates/uniproxy-syslog/src/message.rs (HostPolicy); тесты the_name_of_the_sender_is_kept_filled_in_replaced_or_joined, option_host_is_carried"
+  note: "replace, fill (по умолчанию), keep, append; через unix-сокет имя не меняется"
+"log-forward/backlog":
+  status: n/a
+  ours: "импорт: crates/uniproxy-import/src/log_forwards.rs (предупреждение)"
+  note: "очередь принятия задаёт система; предупреждение при импорте"
+"cli/show events":
+  status: partial
+  ours: "crates/uniproxy-api/src/events.rs (run, parse); crates/uniproxy-admin/src/api/events.rs; crates/uniproxy/src/rings.rs (RingEvents); тесты events.rs (show_events_*, dumping_a_ring_needs_operator_level, a_ring_is_dumped_one_line_per_event, zero_ends_the_events_with_nul, sanitize_replaces_control_and_non_ascii_bytes, wait_is_refused_with_its_reason)"
+  note: "список буферов и дамп строк уровнем operator; -0, -n, -s, -r, -h. -w и -u — ошибка с объяснением: ответ — один блок текста. Дамп — самые новые строки, до 100000"
 "cli/show errors":
   status: done
   ours: "crates/uniproxy-stats/src/errors.rs, crates/uniproxy-http/src/bad_message.rs, crates/uniproxy-api/src/errors.rs; тесты show_errors_dumps_the_last_bad_request_without_its_credentials, show_errors_has_the_last_bad_response_of_a_backend, the_latest_bad_message_per_side_is_kept_and_cut_and_a_flood_is_not, the_position_is_the_line_that_is_wrong"
@@ -2976,13 +3073,13 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/conn.rs (ssl_c_used); тест client_certificates_are_required_only_for_the_site_that_asks"
 "fetch-l5/ssl_c_verify":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs (всегда 0 на TLS-соединении); тестов нет"
-  note: "константа 0: неверный сертификат срывает рукопожатие и до правил не доходит; crt-ignore-err не поддерживается"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs (ssl_c_verify); тесты ssl_c_verify_is_zero_on_tls_because_a_failed_check_ends_the_handshake"
+  note: "всегда 0 на TLS: проверка строгая, неверный сертификат срывает рукопожатие до правил; crt-ignore-err не переносится (ошибка импорта), поэтому 0 — правда"
 "fetch-l5/ssl_c_der":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/conn.rs (ssl_c_der); тестов нет"
-  note: "DER клиентского сертификата из рукопожатия; тестом не покрыт"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs (ssl_c_der); тест ssl_c_der_is_the_client_certificate_as_der_and_only_on_tls"
+  note: "DER клиентского сертификата из рукопожатия"
 
 # ---------------------------------------------------------------- acl-flag (новые ключи)
 "acl-flag/-i":
@@ -3645,9 +3742,9 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_ssl_ver); тест ssl_ver_is_the_hello_version_as_major_times_256_plus_minor"
 "fetch-l6/req_ssl_ver":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_ssl_ver)"
-  note: "псевдоним; тестом не покрыт отдельно"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_ssl_ver); тест req_ssl_ver_is_the_same_fetch_as_req_ssl_ver_dotted"
+  note: "псевдоним req.ssl_ver"
 "fetch-l6/req.ssl_hello_type":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_ssl_hello_type); тест ssl_hello_type_needs_the_whole_handshake_message"
@@ -4618,17 +4715,17 @@
 
 # --- TLS: версии, наборы шифров, кривые, билеты, списки отзыва, verify_host (этот проход)
 "bind/ciphers":
-  status: partial
-  ours: "tls.cipher_suites -> crates/uniproxy-tls/src/params.rs (TlsParams::provider); тест a_client_that_offers_no_configured_suite_is_refused, negotiated_suite_and_curve_are_the_configured_ones_in_tls12"
-  note: "TLS 1.2 суффиксы (IANA и OpenSSL имена) в одном списке с ciphersuites; раздельных списков нет"
+  status: done
+  ours: "tls.cipher_suites, tcp[].tls.cipher_suites -> crates/uniproxy-import/src/interp/tls_lists.rs, crates/uniproxy-tls/src/params.rs; тесты cipher_lists_are_read_as_openssl_reads_them, a_line_has_its_own_lists_or_the_default_ones, a_client_that_offers_no_configured_suite_is_refused"
+  note: "список читается, как в OpenSSL; HTTPS-листенер один, его bind должны совпадать; наборы TLS 1.2 и 1.3 у нас в одном списке"
 "bind/ciphersuites":
-  status: partial
-  ours: "tls.cipher_suites -> crates/uniproxy-tls/src/params.rs (TlsParams::provider); тест negotiated_suite_and_curve_are_the_configured_ones_in_tls13"
-  note: "TLS 1.3 наборы в том же списке, что и ciphers; ошибка, если разрешённая версия остаётся без наборов"
+  status: done
+  ours: "tls.cipher_suites -> crates/uniproxy-import/src/interp/tls_lists.rs; тесты a_line_has_its_own_lists_or_the_default_ones, negotiated_suite_and_curve_are_the_configured_ones_in_tls13"
+  note: "в одном списке с ciphers"
 "bind/curves":
   status: done
-  ours: "tls.curves -> crates/uniproxy-tls/src/params.rs (CURVES); тест negotiated_suite_and_curve_are_the_configured_ones_in_tls13"
-  note: "X25519, P-256, P-384 и синонимы; остальные кривые не поддерживаются ring"
+  ours: "tls.curves, tcp[].tls.curves -> crates/uniproxy-import/src/interp/tls_lists.rs, crates/uniproxy-tls/src/params.rs (CURVES); тест a_line_has_its_own_lists_or_the_default_ones"
+  note: "X25519, P-256, P-384 и синонимы; остальных кривых нет в ring"
 "bind/crl-file":
   status: done
   ours: "sites[].client_auth.crl -> crates/uniproxy-tls/src/server.rs (client_verifier); импорт: crates/uniproxy-import/src/interp/bind_opts.rs, routes/bind_tls.rs (client_auth); тесты a_revoked_client_certificate_is_refused_and_a_good_one_is_not, an_expired_crl_refuses_every_client_certificate_it_covers, an_unparsable_crl_stops_the_configuration; импорт: tests/cert_files.rs crl_file_becomes_the_crl_of_the_client_check"
@@ -4646,45 +4743,45 @@
   ours: "tls.max_version -> crates/uniproxy-tls/src/params.rs (TlsParams::versions); тесты max_1_2_refuses_a_client_that_offers_only_1_3, min_above_max_is_an_error; импорт: crates/uniproxy-import/src/interp/bind_opts.rs, тест ssl_max_ver_tls12_sets_the_global_maximum"
   note: "наибольшая версия; min выше max — ошибка конфигурации"
 "global/ssl-default-bind-ciphers":
-  status: partial
-  ours: "tls.cipher_suites -> crates/uniproxy-config/src/decode/tls.rs; тест unknown_suite_lists_the_supported_names"
-  note: "глобальный список для всех сайтов и листенера; один список для обеих версий TLS"
+  status: done
+  ours: "crates/uniproxy-import/src/interp/tls_defaults.rs, crates/uniproxy-import/src/interp/tls_lists.rs; тесты a_line_has_its_own_lists_or_the_default_ones, cipher_lists_are_read_as_openssl_reads_them, no_cipher_left_is_an_error_with_its_line"
+  note: "для bind без своего списка"
 "global/ssl-default-bind-ciphersuites":
-  status: partial
-  ours: "tls.cipher_suites -> crates/uniproxy-config/src/decode/tls.rs; тест listener_versions_suites_curves_and_tickets_are_decoded"
-  note: "то же, что ssl-default-bind-ciphers: один список на обе версии"
+  status: done
+  ours: "crates/uniproxy-import/src/interp/tls_defaults.rs, crates/uniproxy-import/src/interp/tls_lists.rs; тест ciphersuites_alone_keep_every_tls12_suite_and_take_the_given_tls13_ones"
+  note: "для bind без своего списка"
 "global/ssl-default-bind-curves":
   status: done
-  ours: "tls.curves -> crates/uniproxy-tls/src/params.rs; тест unknown_curve_lists_the_supported_names"
-  note: "X25519, P-256, P-384 и синонимы"
+  ours: "crates/uniproxy-import/src/interp/tls_defaults.rs, crates/uniproxy-import/src/interp/tls_lists.rs; тест curves_keep_the_known_ones_under_their_canonical_names"
+  note: "для bind без своего списка"
 "server/ciphers":
-  status: partial
-  ours: "backend_tls.cipher_suites -> crates/uniproxy-core/src/upstream.rs (TlsBuilder); тест backend_tls_keys_are_decoded"
-  note: "задаётся на маршрут (backend_tls), не на сервер; TLS 1.2 и 1.3 в одном списке"
+  status: done
+  ours: "backend_tls.cipher_suites -> crates/uniproxy-import/src/interp/tls_lists.rs, crates/uniproxy-core/src/upstream.rs (TlsBuilder); тесты a_server_has_its_own_lists_versions_and_files, backend_tls_keys_are_decoded"
+  note: "на маршрут: TLS-серверы маршрута должны совпадать"
 "server/ciphersuites":
-  status: partial
-  ours: "backend_tls.cipher_suites -> crates/uniproxy-core/src/upstream.rs (TlsBuilder); тест backend_tls_suite_coverage_is_checked_like_the_listeners"
-  note: "задаётся на маршрут, не на сервер; один список на обе версии"
+  status: done
+  ours: "backend_tls.cipher_suites -> crates/uniproxy-import/src/interp/tls_lists.rs; тест a_server_has_its_own_lists_versions_and_files"
+  note: "на маршрут"
 "server/curves":
   status: done
-  ours: "backend_tls.curves -> crates/uniproxy-core/src/upstream.rs (TlsBuilder); тест backend_tls_keys_are_decoded"
-  note: "задаётся на маршрут, не на сервер"
+  ours: "backend_tls.curves -> crates/uniproxy-import/src/interp/tls_lists.rs; тест a_server_has_its_own_lists_versions_and_files"
+  note: "на маршрут"
 "server/crl-file":
   status: done
-  ours: "backend_tls.crl -> crates/uniproxy-tls/src/client.rs (client_config_with); тест a_backend_with_a_revoked_certificate_is_refused_by_the_crl"
-  note: "задаётся на маршрут; просроченный список отказывает"
+  ours: "backend_tls.crl -> crates/uniproxy-import/src/bases.rs (apply_ca); тест a_server_has_its_own_lists_versions_and_files"
+  note: "на маршрут; ca-base действует"
 "server/crt":
   status: done
-  ours: "backend_tls.cert и backend_tls.key -> crates/uniproxy-tls/src/client.rs (identity_from_pem); тест a_client_certificate_for_the_backend_is_presented_to_a_server_that_requires_it"
-  note: "клиентский сертификат, который UniProxy показывает бэкенду; задаётся на маршрут, не на сервер"
+  ours: "backend_tls.cert, key -> crates/uniproxy-import/src/certstore.rs (resolve); тесты a_server_has_its_own_lists_versions_and_files, the_certificate_of_a_server_may_be_one_of_a_store"
+  note: "на маршрут; crt-base и @store/имя действуют"
 "server/ssl-min-ver":
   status: done
-  ours: "backend_tls.min_version -> crates/uniproxy-tls/src/client.rs (client_config_with); тест backend_tls_keys_are_decoded"
-  note: "задаётся на маршрут; TLS 1.0 и 1.1 не поддерживаются"
+  ours: "backend_tls.min_version -> crates/uniproxy-import/src/interp/tls_versions.rs; тест a_server_has_its_own_lists_versions_and_files, backend_tls_keys_are_decoded"
+  note: "на маршрут; TLS 1.0 и 1.1 не поддерживаются"
 "server/ssl-max-ver":
   status: done
-  ours: "backend_tls.max_version -> crates/uniproxy-tls/src/client.rs (client_config_with); тест backend_tls_min_above_max_and_bad_names_are_errors"
-  note: "задаётся на маршрут, не на сервер"
+  ours: "backend_tls.max_version -> crates/uniproxy-import/src/interp/tls_versions.rs; тест a_server_has_its_own_lists_versions_and_files"
+  note: "на маршрут"
 "server/verifyhost":
   status: done
   ours: "backend_tls.verify_host -> crates/uniproxy-tls/src/client.rs (VerifyAs); тест verify_host_is_checked_against_the_certificate_and_the_sni_stays"
@@ -5257,11 +5354,11 @@
 "server/send-proxy-v2-ssl":
   status: done
   ours: "to[].proxy_v2.send: [tls] -> crates/uniproxy-core/src/announce.rs; тесты the_fields_that_are_asked_for_are_sent, the_field_on_tls_says_who_was_verified"
-  note: ""
+  note: "как purge server, для всех серверов бэкенда"
 "server/send-proxy-v2-ssl-cn":
   status: done
   ours: "to[].proxy_v2.send: [tls_cn] -> crates/uniproxy-core/src/announce.rs; тест what_a_proxy_v2_header_says_besides_the_addresses"
-  note: ""
+  note: "как purge server, для всех серверов бэкенда"
 "server/proxy-v2-options":
   status: done
   ours: "to[].proxy_v2.send -> crates/uniproxy-core/src/announce.rs; тесты the_fields_that_are_asked_for_are_sent, what_a_proxy_v2_header_says_besides_the_addresses"
@@ -5277,7 +5374,7 @@
 "fetch-l4/fc_pp_authority":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/facts.rs; тест a_header_and_the_client_hello_in_one_packet"
-  note: ""
+  note: "как purge server, для всех серверов бэкенда"
 "fetch-l4/fc_pp_unique_id":
   status: partial
   ours: "crates/uniproxy-acl/src/fetch/facts.rs"
@@ -5289,7 +5386,7 @@
 "bind/no-strict-sni":
   status: done
   ours: "tls.default_cert; тест no_strict_sni_keeps_the_default"
-  note: ""
+  note: "как purge server, для всех серверов бэкенда"
 
 "proxy/http-check send-state":
   status: partial
@@ -5324,4 +5421,96 @@
 "filter/filter-config bwlim-out":
   status: done
   ours: "то же, что filter-config bwlim-in"
-  note: ""
+  note: "как purge server, для всех серверов бэкенда"
+
+# --- TLS: что осталось у bind и server (этот проход); без строки ключ todo: sigalgs, client-sigalgs, ca-verify-file, crt-ignore-err, ca-ignore-err (ошибки конфигурации)
+"bind/force-tlsv12":
+  status: done
+  ours: "ssl_min и ssl_max -> crates/uniproxy-import/src/interp/tls_versions.rs; тест bind_force_tlsv12_and_tlsv13_pin_the_listener_to_one_version"
+  note: "min и max сразу; перекрывает ssl-min-ver и ssl-max-ver той же строки"
+"bind/force-tlsv13":
+  status: done
+  ours: "ssl_min и ssl_max -> crates/uniproxy-import/src/interp/tls_versions.rs; тест bind_force_tlsv12_and_tlsv13_pin_the_listener_to_one_version"
+  note: "как force-tlsv12"
+"bind/force-sslv3":
+  status: n/a
+  ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/tls_versions.rs; тест bind_force_of_an_old_version_is_an_error_with_its_line"
+  note: "rustls не реализует SSLv3"
+"bind/force-tlsv10":
+  status: n/a
+  ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/tls_versions.rs; тест bind_force_of_an_old_version_is_an_error_with_its_line"
+  note: "rustls не реализует TLS 1.0"
+"bind/force-tlsv11":
+  status: n/a
+  ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/tls_versions.rs; тест bind_force_of_an_old_version_is_an_error_with_its_line"
+  note: "rustls не реализует TLS 1.1"
+"bind/no-ca-names":
+  status: partial
+  ours: "предупреждение: crates/uniproxy-import/src/interp/bind_opts.rs; тест no_ca_names_only_tunes_so_it_is_a_warning_and_the_conversion_goes_on"
+  note: "UniProxy всегда присылает имена CA в CertificateRequest"
+"bind/ca-sign-file":
+  status: n/a
+  ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/bind_opts.rs; тест a_second_verify_ca_file_and_signing_on_the_fly_are_errors"
+  note: "выпуск сертификатов на лету не делается: клиент с любым SNI получил бы новый сертификат, а кеша и предела нет"
+"bind/ca-sign-pass":
+  status: n/a
+  ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/bind_opts.rs; тест a_second_verify_ca_file_and_signing_on_the_fly_are_errors"
+  note: "как ca-sign-file"
+"bind/generate-certificates":
+  status: n/a
+  ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/bind_opts.rs; тест a_second_verify_ca_file_and_signing_on_the_fly_are_errors"
+  note: "как ca-sign-file"
+
+# --- ClientHello и сертификат клиента (этот проход)
+"fetch-l6/req.ssl_cipherlist":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_ssl_cipherlist), crates/uniproxy-acl/src/tls.rs (cipher_suites); тест cipherlist_is_the_bytes_of_the_offered_suites, the_list_fetches_need_the_whole_hello"
+  note: "байты списка наборов без двухбайтовой длины; неполный hello — отсутствие значения"
+"fetch-l6/req.ssl_supported_groups":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_ssl_supported_groups), crates/uniproxy-acl/src/tls.rs (list16); тест supported_groups_and_sigalgs_are_the_extension_lists_without_their_length, a_list_that_runs_past_its_extension_is_absent_and_the_rest_of_the_hello_still_reads"
+  note: "содержимое расширения 10 без длины; список, не помещающийся в расширение, — отсутствие значения, как у HAProxy"
+"fetch-l6/req.ssl_sigalgs":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_ssl_sigalgs), crates/uniproxy-acl/src/tls.rs (list16); тесты supported_groups_and_sigalgs_are_the_extension_lists_without_their_length, a_list_that_runs_past_its_extension_is_absent_and_the_rest_of_the_hello_still_reads"
+  note: "содержимое расширения 13 без длины"
+"fetch-l6/req.ssl_keyshare_groups":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/buffer.rs (req_ssl_keyshare_groups), crates/uniproxy-acl/src/tls.rs (keyshare_groups); тесты keyshare_groups_are_the_group_of_each_share, a_key_share_entry_that_runs_past_the_list_gives_no_groups"
+  note: "группы записей key_share по два байта; запись, выходящая за список, — отсутствие значения (HAProxy берёт группы до неё)"
+"bind/prefer-client-ciphers":
+  status: done
+  ours: "tls.cipher_order: client -> crates/uniproxy-tls/src/server.rs (server_config_params); тесты a_list_is_in_the_order_of_the_server, the_order_that_counts_is_the_configured_one"
+  note: "порядок клиента у нас по умолчанию; свой список шифров импортёр переносит с cipher_order: server"
+"server/no-tls-tickets":
+  status: done
+  ours: "backend_tls.session_reuse: false -> crates/uniproxy-import/src/interp/server_tls.rs (session_option); тест a_server_has_its_own_lists_versions_and_files"
+  note: "клиент rustls возобновляет сессии билетами или никак, поэтому без билетов не возобновляет совсем"
+"server/tls-tickets":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/server_tls.rs (session_option); тест a_server_has_its_own_lists_versions_and_files"
+  note: "отменяет no-tls-tickets из default-server и ssl-default-server-options"
+"server/no-renegotiate":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/server_tls.rs (session_option): принимается, ничего не меняет"
+  note: "rustls не перезапускает рукопожатие никогда"
+"server/no-pha":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/server_tls.rs (session_option): принимается, ничего не меняет"
+  note: "rustls не проверяет клиента после рукопожатия никогда"
+"cli/add server":
+  status: partial
+  ours: "add server <backend>/<name> <addr> [слова] -> crates/uniproxy-admin/src/api/roster.rs, crates/uniproxy-core/src/lb/pool.rs, crates/uniproxy-import/src/server_line.rs, crates/uniproxy/src/newcomers.rs; тесты a_server_comes_and_goes_while_requests_are_served, a_new_server_is_checked_as_its_route_says, every_keyword_of_the_list_works"
+  note: "в HTTP-маршрутах и TCP-листенерах; сервер появляется в maintenance, проверки выключены, как в HAProxy; нет from, id и имён DNS вместо адреса"
+"cli/del server":
+  status: done
+  ours: "crates/uniproxy-admin/src/api/roster.rs, crates/uniproxy-core/src/lb/pool.rs; тесты a_server_comes_and_goes_while_requests_are_served, what_cannot_be_added_is_told_and_changes_nothing"
+  note: "из maintenance и без соединений; можно удалить и сервер из конфигурации, если его никто не называет"
+"cli/purge server":
+  status: done
+  ours: "crates/uniproxy-admin/src/api/roster.rs, crates/uniproxy-core/src/lb/pool.rs; тест a_purged_server_goes_with_its_last_connection"
+  note: "уходит с последним соединением"
+"cli/purge all servers":
+  status: done
+  ours: "crates/uniproxy-admin/src/api/roster.rs, crates/uniproxy-core/src/lb/pool.rs; тест a_purged_server_goes_with_its_last_connection"
+  note: "как purge server, для всех серверов бэкенда"

@@ -95,12 +95,16 @@ fn every_bad_target_is_reported() {
 }
 
 #[test]
-fn ring_target_is_rejected_for_the_access_log() {
+fn ring_target_must_name_a_declared_ring() {
     let src = format!("log:\n  targets:\n    - \"ring@events local0\"\n{SITE}");
-    assert_eq!(
-        errs(&src),
-        vec!["config.yaml:3:7: цель ring@ недоступна для журнала доступа — допустимы udp@, tcp@, unix:, /путь, stdout, stderr".to_string()]
-    );
+    assert_eq!(errs(&src), vec!["config.yaml:3:7: буфер ring \"events\" не объявлен — объявите его в блоке rings".to_string()]);
+}
+
+#[test]
+fn ring_target_of_a_declared_ring_is_kept() {
+    let src = format!("rings:\n  events:\n    size: 1k\nlog:\n  targets:\n    - \"ring@events local0\"\n{SITE}");
+    let c = load(&src);
+    assert_eq!(c.log.targets[0].text, "ring@events local0");
 }
 
 #[test]

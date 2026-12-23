@@ -178,7 +178,7 @@ async fn serve(link: &Link<Serving>, id: u32, came: Arrival, fields: Fields, end
         Ok(plan) => {
             let from = exchange::From { peer: who.peer, client: who.as_client(), session: &conn.session, first: id == 1, last_server: last_server.get() };
             exchange::run(&mut Http2In(stream), &mut out, plan, from, w, &mut done.ex).await;
-            last_server.set(done.ex.server_index.or(last_server.get()));
+            last_server.set(done.ex.served_by.or(last_server.get()));
         }
         Err(OwnReply { bytes, delay, cached, pace, .. }) => {
             if let Some(d) = delay {

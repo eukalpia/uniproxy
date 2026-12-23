@@ -348,7 +348,7 @@ pub(super) fn backend_view<'a>(conn: &'a ServerConn, lease: &Lease, reused: bool
         conn: uniproxy_acl::ctx::BackConn {
             server_addr: server.addr.inet(),
             local_addr: server.tcp().local_addr().ok(),
-            server_id: lease.index() as i64 + 1,
+            server_id: i64::from(srv.id()),
             up: srv.is_up(),
             initial_weight: srv.initial_weight,
             weight: srv.weight(),

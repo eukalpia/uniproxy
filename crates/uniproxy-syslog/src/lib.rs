@@ -8,6 +8,9 @@
 //! and stdio hand frames to a worker thread through a bounded queue. Whenever a line
 //! cannot be taken, the target counts it as dropped, and `LogTargets::stats` reports it.
 //!
+//! It also has what a syslog relay needs, but for the sockets: [`Framer`] cuts a stream into
+//! messages, [`Received`] reads one, and [`LogTargets::relay`] passes it on with its own header.
+//!
 //! ```
 //! use uniproxy_syslog::{Ident, Level, LogRecord, LogTargets, RingSet, Timestamp};
 //!
@@ -35,8 +38,11 @@
 
 mod directive;
 mod error;
+mod forward;
 mod format;
+mod framer;
 mod ident;
+mod message;
 mod ring;
 mod sample;
 mod targets;
@@ -45,9 +51,12 @@ mod types;
 
 pub use directive::{DEFAULT_LEN, DEFAULT_PORT, Destination, LogDirective, MAX_LEN, MIN_LEN};
 pub use error::Error;
+pub use forward::{ForwardSpec, Proto, RECONNECT_PAUSE, forward};
 pub use format::render_line;
 pub use ident::{Ident, system_hostname};
-pub use ring::{ReadItem, Ring, RingReader, RingSet, RingStats};
+pub use framer::{BadFrame, Framer, MAX_MESSAGE};
+pub use message::{HostPolicy, Received, ReceivedTime};
+pub use ring::{LINE_COST, ReadItem, Ring, RingReader, RingSet, RingSpec, RingStats};
 pub use sample::{SampleSpec, Sampler};
 pub use targets::{DEFAULT_QUEUE_BYTES, LogRecord, LogTargets, TargetStats};
 pub use types::{Facility, Format, Level, Timestamp};

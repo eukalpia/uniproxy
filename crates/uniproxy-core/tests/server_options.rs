@@ -27,7 +27,7 @@ fn a_disabled_server_gets_nothing_until_it_is_enabled() {
     for _ in 0..10 {
         assert_eq!(picker.pick(client(), &[]).expect("the other server").index(), 1);
     }
-    assert!(picker.find(Meant::Index(0), &[], false).is_none(), "not even for a request that is meant for it");
+    assert!(picker.find(Meant::Number(s[0].number()), &[], false).is_none(), "not even for a request that is meant for it");
 
     // `enable server` in the runtime API sets the state to ready.
     s[0].set_admin_state(AdminState::Ready);

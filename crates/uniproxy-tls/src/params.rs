@@ -19,6 +19,25 @@ pub enum TlsVersion {
     Tls13,
 }
 
+/// Whose list decides which of the suites that both sides have is taken.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum CipherOrder {
+    /// The client's: it knows what its hardware is fast at.
+    #[default]
+    Client,
+    /// The server's: `cipher_suites`, in the order it is written.
+    Server,
+}
+
+impl CipherOrder {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CipherOrder::Client => "client",
+            CipherOrder::Server => "server",
+        }
+    }
+}
+
 /// Cipher suites by (rustls id, IANA name, OpenSSL name). Both spellings are accepted, in any
 /// case. TLS 1.3 suites have the same name in both.
 const SUITES: &[(CipherSuite, &str, &str)] = &[
@@ -86,12 +105,39 @@ pub fn supported_curve_names() -> Vec<String> {
 /// The protocol version a cipher suite name belongs to, or `None` for an unknown name.
 pub fn suite_version(name: &str) -> Option<TlsVersion> {
     let (id, _, _) = find_suite(name)?;
-    Some(match id {
+    Some(id_version(id))
+}
+
+fn id_version(id: CipherSuite) -> TlsVersion {
+    match id {
         CipherSuite::TLS13_AES_256_GCM_SHA384
         | CipherSuite::TLS13_AES_128_GCM_SHA256
         | CipherSuite::TLS13_CHACHA20_POLY1305_SHA256 => TlsVersion::Tls13,
         _ => TlsVersion::Tls12,
-    })
+    }
+}
+
+/// The IANA name of a cipher suite, the spelling this build writes into a configuration.
+pub fn suite_iana_name(name: &str) -> Option<&'static str> {
+    find_suite(name).map(|(_, iana, _)| iana)
+}
+
+/// The IANA names of every cipher suite of a protocol version that this build has.
+pub fn suites_of_version(version: TlsVersion) -> Vec<&'static str> {
+    SUITES.iter().filter(|(id, _, _)| id_version(*id) == version).map(|(_, iana, _)| *iana).collect()
+}
+
+/// The canonical name of a curve (`P-256`, not `prime256v1`), or `None` for an unknown one.
+pub fn curve_canonical_name(name: &str) -> Option<&'static str> {
+    CURVES
+        .iter()
+        .find(|(_, canonical, aliases)| canonical.eq_ignore_ascii_case(name) || aliases.iter().any(|a| a.eq_ignore_ascii_case(name)))
+        .map(|(_, canonical, _)| *canonical)
+}
+
+/// The canonical names of every curve that this build has.
+pub fn curve_names() -> Vec<&'static str> {
+    CURVES.iter().map(|(_, canonical, _)| *canonical).collect()
 }
 
 /// Whether `name` is a curve this build supports (any accepted spelling).
@@ -174,6 +220,8 @@ pub struct TlsParams {
     pub max: TlsVersion,
     /// Names from [`supported_suite_names`] (either spelling). Empty: all of them.
     pub cipher_suites: Vec<String>,
+    /// Of a server only: a client has its own order by `cipher_suites`.
+    pub cipher_order: CipherOrder,
     /// Names from [`supported_curve_names`]. Empty: all of them.
     pub curves: Vec<String>,
     /// Stateless session tickets (TLS 1.2 tickets and TLS 1.3 resumption). `false` keeps
@@ -187,6 +235,7 @@ impl Default for TlsParams {
             min: TlsVersion::Tls12,
             max: TlsVersion::Tls13,
             cipher_suites: Vec::new(),
+            cipher_order: CipherOrder::Client,
             curves: Vec::new(),
             tickets: true,
         }

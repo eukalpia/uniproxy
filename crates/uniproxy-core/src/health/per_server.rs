@@ -7,7 +7,6 @@ use uniproxy_config::model::{Backend, BackendTls, HealthCheck};
 
 use super::{CheckParams, HttpProbe, Probe};
 use super::target::wants_tls;
-use crate::overview::CheckLayer;
 use crate::upstream::TlsBuilder;
 
 /// The check of each server of a pool; `None` for one that is not checked and counts as up.
@@ -23,11 +22,6 @@ impl Checks {
     /// The check of server `i`.
     pub fn of(&self, i: usize) -> Option<&CheckParams> {
         self.0.get(i)?.as_ref()
-    }
-
-    /// How far the checks go; `None` if no server has one.
-    pub fn layer(&self) -> Option<CheckLayer> {
-        self.0.iter().flatten().next().map(|c| CheckLayer::of(&c.probe))
     }
 }
 

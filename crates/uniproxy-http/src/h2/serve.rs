@@ -18,8 +18,8 @@ use crate::service::Worker;
 pub(super) struct Serving {
     pub w: Rc<Worker>,
     pub conn: Rc<ClientConn>,
-    /// The server this connection used last (`prefer_last_server`).
-    pub last_server: Cell<Option<usize>>,
+    /// The number of the server this connection used last (`prefer_last_server`).
+    pub last_server: Cell<Option<u64>>,
     /// When the last request came.
     pub last_request: Cell<Option<Instant>>,
 }

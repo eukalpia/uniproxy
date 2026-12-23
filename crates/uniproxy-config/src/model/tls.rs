@@ -4,6 +4,9 @@ use std::path::PathBuf;
 
 /// Версия TLS: `1.2` или `1.3` (TLS 1.0 и 1.1 не поддерживаются).
 pub use uniproxy_tls::TlsVersion;
+/// Чей порядок решает, какой из общих наборов шифров берётся (`cipher_order`).
+pub use uniproxy_tls::CipherOrder;
+pub use uniproxy_tls::{curve_canonical_name, curve_names, suite_iana_name, suite_version, suites_of_version};
 
 /// TLS админ-эндпоинта: сертификат и ключ, и необязательная проверка клиентских сертификатов.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +60,8 @@ pub struct TlsPolicy {
     /// Наборы шифров (`cipher_suites`): TLS 1.2 `ciphers` и TLS 1.3 `ciphersuites` вместе.
     /// Пусто — все, что есть в rustls и ring.
     pub cipher_suites: Vec<String>,
+    /// `client`, по умолчанию: берётся первый набор клиента, `server`: первый из `cipher_suites`.
+    pub cipher_order: CipherOrder,
     /// Кривые для ECDHE (`curves`). Пусто — все.
     pub curves: Vec<String>,
     /// Билеты сессии (`tickets`). По умолчанию `true`.
@@ -69,6 +74,7 @@ impl Default for TlsPolicy {
             min_version: TlsVersion::Tls12,
             max_version: TlsVersion::Tls13,
             cipher_suites: Vec::new(),
+            cipher_order: CipherOrder::Client,
             curves: Vec::new(),
             tickets: true,
         }

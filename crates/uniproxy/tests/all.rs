@@ -2,6 +2,7 @@
 //! seconds to link. `scripts/check-tests.sh` tells about a file that is missing here.
 
 mod acme;
+mod add_server;
 mod admin;
 mod admin_tls;
 mod cert_dirs;
@@ -13,9 +14,11 @@ mod dns;
 mod failed_connections;
 mod keep_alive;
 mod lists;
+mod log_forward;
 #[allow(dead_code)]
 #[path = "../../uniproxy-core/tests/support/dns.rs"]
 mod name_server;
+mod ring_log;
 mod run_identity;
 mod site_logs;
 mod stderr;

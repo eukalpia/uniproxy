@@ -15,6 +15,7 @@ pub mod health;
 pub mod lb;
 pub mod meter;
 pub mod names;
+pub mod newcomer;
 pub mod overview;
 pub mod pace;
 pub mod passive;

@@ -344,8 +344,8 @@ fn sample_snapshot(site_name: &str) -> Snapshot {
     let mut b = RegistryBuilder::new();
     let fe = b.frontend(site_name);
     let be = b.backend("pool");
-    let s1 = b.server(be, "srv-1", false);
     let reg = b.build(2).expect("registry");
+    let s1 = reg.add_server(be, "srv-1", false, ServerState::default()).unwrap();
     let t0 = reg.thread(0).expect("claim");
     let t1 = reg.thread(1).expect("claim");
     for i in 0..3u64 {
@@ -355,14 +355,14 @@ fn sample_snapshot(site_name: &str) -> Snapshot {
         f.bytes_in(100);
         f.response(200);
         f.response(503);
-        let sv = t1.server(s1);
+        let sv = t1.server(&s1);
         sv.request(i);
         sv.response(200);
         sv.connect_time(Duration::from_micros(1_000));
         sv.response_time(Duration::from_micros(3_000));
         sv.total_time(Duration::from_micros(4_000));
     }
-    reg.set_server(s1, ServerState { up: false, down_transitions: 1, last_change_ms: 1_000, ..ServerState::default() });
+    s1.set_state(ServerState { up: false, down_transitions: 1, last_change_ms: 1_000, ..ServerState::default() });
     reg.snapshot(2_000)
 }
 
@@ -601,11 +601,10 @@ fn hostile_names_on_every_level_round_trip() {
     ];
     let mut b = RegistryBuilder::new();
     let mut frontends = Vec::new();
-    let mut servers = Vec::new();
+    let mut backends = Vec::new();
     for n in names {
         frontends.push(b.frontend(n));
-        let be = b.backend(n);
-        servers.push((n, b.server(be, n, false)));
+        backends.push((n, b.backend(n)));
     }
     let reg = b.build(1).expect("registry");
     let ts = reg.thread(0).expect("claim");
@@ -613,8 +612,8 @@ fn hostile_names_on_every_level_round_trip() {
     for f in &frontends {
         ts.frontend(*f).request(now);
     }
-    for (_, s) in &servers {
-        reg.set_server(*s, ServerState { up: false, last_change_ms: now, ..ServerState::default() });
+    for (n, be) in backends {
+        reg.add_server(be, n, false, ServerState { up: false, last_change_ms: now, ..ServerState::default() }).unwrap();
     }
     let snap = reg.snapshot(now + 1);
     let mut out = String::new();
@@ -671,14 +670,11 @@ fn backend_status_and_server_counts_follow_haproxy() {
     let mut b = RegistryBuilder::new();
     b.backend("empty");
     let pool = b.backend("pool");
-    let active = b.server(pool, "a", false);
-    let backup = b.server(pool, "b", true);
     let dead = b.backend("dead");
-    let d1 = b.server(dead, "x", false);
     let reg = b.build(1).expect("registry");
-    reg.set_server(active, ServerState { weight: 5, ..ServerState::default() });
-    reg.set_server(backup, ServerState { weight: 2, ..ServerState::default() });
-    reg.set_server(d1, ServerState { up: false, ..ServerState::default() });
+    reg.add_server(pool, "a", false, ServerState { weight: 5, ..ServerState::default() }).unwrap();
+    reg.add_server(pool, "b", true, ServerState { weight: 2, ..ServerState::default() }).unwrap();
+    reg.add_server(dead, "x", false, ServerState { up: false, ..ServerState::default() }).unwrap();
     let snap = reg.snapshot(2);
     let mut out = String::new();
     snap.prometheus(&mut out);

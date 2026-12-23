@@ -2,8 +2,7 @@
 //! of a TCP listener.
 use super::{addr, quote};
 use crate::time::format_ms;
-use uniproxy_config::model::{AccessLog, Address, CertRef, ListenOptions, LogConfig, LogFormat, SendHostname, SiteLog, TcpTls, TlsPolicy, TlsVersion};
-use crate::interp::ListenTls;
+use uniproxy_config::model::{AccessLog, Address, CertRef, ListenOptions, LogConfig, LogFormat, SendHostname, SiteLog, TcpTls, TlsPolicy, TlsVersion, curve_names, suites_of_version};
 
 pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
     let mut f = Vec::new();
@@ -84,19 +83,41 @@ pub(super) fn cert_ref(c: &CertRef) -> String {
     }
 }
 
-/// The global `tls` block: the versions and tickets of the listener when a bind sets them, and
-/// the set of `certs`.
-pub(super) fn tls(listener: Option<ListenTls>, certs: &[CertRef], sni: &crate::routes::SniPolicy, acme: &crate::acme::AcmeOut) -> Option<String> {
+/// The keys of `policy` that differ from those of `base`.
+fn policy_keys(policy: &TlsPolicy, base: &TlsPolicy) -> Vec<String> {
     let mut parts = Vec::new();
-    if let Some(t) = listener {
-        if t.min != TlsVersion::Tls12 || t.max != TlsVersion::Tls13 {
-            parts.push(format!("min_version: {}", quote(version(t.min))));
-            parts.push(format!("max_version: {}", quote(version(t.max))));
-        }
-        if !t.tickets {
-            parts.push("tickets: false".to_string());
-        }
+    if (policy.min_version, policy.max_version) != (base.min_version, base.max_version) {
+        parts.push(format!("min_version: {}", quote(version(policy.min_version))));
+        parts.push(format!("max_version: {}", quote(version(policy.max_version))));
     }
+    if policy.tickets != base.tickets {
+        parts.push(format!("tickets: {}", policy.tickets));
+    }
+    if policy.cipher_suites != base.cipher_suites {
+        parts.push(format!("cipher_suites: [{}]", quoted_list(all_if_empty(&policy.cipher_suites, all_suites))));
+    }
+    if policy.cipher_order != base.cipher_order {
+        parts.push(format!("cipher_order: {}", policy.cipher_order.as_str()));
+    }
+    if policy.curves != base.curves {
+        parts.push(format!("curves: [{}]", quoted_list(all_if_empty(&policy.curves, curve_names))));
+    }
+    parts
+}
+
+/// The list as it is written where it differs from that of the top-level `tls`: an empty one there
+/// would mean that of the top level, not all that there is.
+fn all_if_empty(list: &[String], all: fn() -> Vec<&'static str>) -> Vec<String> {
+    if list.is_empty() { all().into_iter().map(str::to_owned).collect() } else { list.to_vec() }
+}
+
+fn all_suites() -> Vec<&'static str> {
+    [TlsVersion::Tls13, TlsVersion::Tls12].into_iter().flat_map(suites_of_version).collect()
+}
+
+/// The global `tls` block: what the HTTPS listener speaks, and the set of `certs`.
+pub(super) fn tls(policy: &TlsPolicy, certs: &[CertRef], sni: &crate::routes::SniPolicy, acme: &crate::acme::AcmeOut) -> Option<String> {
+    let mut parts = policy_keys(policy, &TlsPolicy::default());
     if !certs.is_empty() {
         let items: Vec<String> = certs.iter().map(cert_ref).collect();
         parts.push(format!("certs: [{}]", items.join(", ")));
@@ -172,6 +193,10 @@ fn version(v: TlsVersion) -> &'static str {
     }
 }
 
+fn quoted_list(items: Vec<String>) -> String {
+    items.iter().map(|s| quote(s)).collect::<Vec<_>>().join(", ")
+}
+
 /// `tcp[].tls`. `top`: the policy of the top-level `tls`, which the listener has without a word.
 pub(super) fn tcp_tls(t: &TcpTls, top: &TlsPolicy) -> String {
     let mut parts = Vec::new();
@@ -186,13 +211,7 @@ pub(super) fn tcp_tls(t: &TcpTls, top: &TlsPolicy) -> String {
         let certs: Vec<_> = t.certs.iter().map(cert_ref).collect();
         parts.push(format!("certs: [{}]", certs.join(", ")));
     }
-    if (t.policy.min_version, t.policy.max_version) != (top.min_version, top.max_version) {
-        parts.push(format!("min_version: {}", quote(version(t.policy.min_version))));
-        parts.push(format!("max_version: {}", quote(version(t.policy.max_version))));
-    }
-    if t.policy.tickets != top.tickets {
-        parts.push(format!("tickets: {}", t.policy.tickets));
-    }
+    parts.extend(policy_keys(&t.policy, top));
     if !t.alpn.is_empty() {
         let names: Vec<_> = t.alpn.iter().map(|name| quote(name)).collect();
         parts.push(format!("alpn: [{}]", names.join(", ")));

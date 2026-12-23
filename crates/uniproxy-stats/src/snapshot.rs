@@ -1,18 +1,15 @@
-//! On-demand aggregation: sums every thread block into plain values.
+//! On-demand aggregation: sums the copies of all threads into plain values.
 //!
-//! [`Registry::snapshot`] is the only place that reads other threads' blocks. It
+//! [`Registry::snapshot`] is the only place that reads the copies of other threads. It
 //! runs on the stats page or scrape path, never on the hot path. The renderers
 //! (Prometheus, JSON, CSV) live in their own modules and consume [`Snapshot`].
 
-use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering::Acquire;
-
-use crate::block::{self, Block, unpack_most};
+use crate::block::{Block, unpack_most};
 use crate::hist::Histogram;
 use crate::layout::{Layout, be, fe};
 use crate::rate::{self, PERIOD_MS};
-use crate::registry::{BackendId, FrontendId, Registry, ServerId, ServerState};
+use crate::registry::{BackendId, FrontendId, Registry};
+use crate::tally::{ServerState, Tally};
 
 /// Number of HTTP response classes: 1xx, 2xx, 3xx, 4xx, 5xx, other.
 pub const HTTP_CLASSES: usize = 6;
@@ -115,6 +112,8 @@ impl BackendStats {
 pub struct ServerStats {
     /// Name of the owning backend.
     pub backend: String,
+    /// Its number in the backend.
+    pub id: u32,
     /// Server name.
     pub name: String,
     /// Up according to the health checker.
@@ -138,13 +137,13 @@ pub struct ServerStats {
 pub struct Snapshot {
     /// The `now_ms` the snapshot was taken with.
     pub taken_at_ms: u64,
-    /// Thread blocks that were summed.
+    /// Threads whose counters were summed.
     pub threads: usize,
     /// Frontends in declaration order.
     pub frontends: Vec<FrontendStats>,
     /// Backends in declaration order.
     pub backends: Vec<BackendStats>,
-    /// Servers in declaration order.
+    /// The servers of each backend, in the order of the backends.
     pub servers: Vec<ServerStats>,
 }
 
@@ -159,51 +158,48 @@ impl Snapshot {
     }
 }
 
-/// Sums slots across the thread blocks.
+/// Sums the slots of a block across the threads.
 struct Reader<'a> {
-    blocks: &'a [Arc<Block>],
-    /// The clear of the maxima that are current; see `Registry::clear_maxima`.
-    clears: u32,
-    /// What was there when the cumulative slots were cleared; see `clear.rs`.
-    baseline: &'a [AtomicU64],
+    block: &'a Block,
     now_ms: u64,
 }
 
 impl Reader<'_> {
     /// A cumulative counter: the sum since it was last cleared.
     fn sum(&self, slot: usize) -> u64 {
-        // First what is taken away: whoever sees it sees no block older than the clearing did, so
-        // that the difference is not below zero.
-        let cleared = self.baseline[slot].load(Acquire);
-        self.raw(slot).wrapping_sub(cleared)
-    }
-
-    fn raw(&self, slot: usize) -> u64 {
-        block::sum(self.blocks, slot)
+        self.block.since_cleared(slot)
     }
 
     fn gauge(&self, slot: usize) -> i64 {
         // Wrapping sum of per-thread values, reinterpreted as the signed total. Not cleared.
-        self.raw(slot) as i64
+        self.block.sum(slot) as i64
     }
 
-    /// The most of a rate over the threads: each one's kept most, or its current rate when that
-    /// most is from an earlier clear.
+    /// A maximum over the threads: each one's, or what `now` says of it when its maximum is from
+    /// an earlier clear.
+    fn kept(&self, max: usize, now: impl Fn(usize) -> u64) -> u64 {
+        let clears = self.block.clears();
+        let of_thread = |t: usize| {
+            let copy = self.block.copy_of(t);
+            let (kept, most) = unpack_most(self.block.read(copy + max));
+            if kept == clears { u64::from(most) } else { now(copy) }
+        };
+        (0..self.block.threads()).map(of_thread).sum()
+    }
+
+    /// The most open at once.
+    fn most(&self, max: usize, gauge: usize) -> u64 {
+        self.kept(max, |copy| (self.block.read(copy + gauge) as i64).max(0) as u64)
+    }
+
+    /// The most per second of the window at `at`.
     fn rate_most(&self, at: usize) -> u64 {
-        self.blocks
-            .iter()
-            .map(|b| {
-                let (kept, most) = unpack_most(b.read(at + 3));
-                if kept == self.clears { u64::from(most) } else { rate::total(b, at, self.now_ms) / PERIOD_MS }
-            })
-            .sum()
+        self.kept(at + 3, |copy| rate::total(self.block, copy + at, self.now_ms) / PERIOD_MS)
     }
 
     /// Events per second over the window at `slot`, all threads.
     fn rate(&self, slot: usize) -> u64 {
-        let total = self.blocks.iter().fold(0u64, |a, b| {
-            a.saturating_add(rate::total(b, slot, self.now_ms))
-        });
+        let total = self.block.each(slot).fold(0u64, |sum, at| sum.saturating_add(rate::total(self.block, at, self.now_ms)));
         total / PERIOD_MS
     }
 
@@ -213,18 +209,6 @@ impl Reader<'_> {
 
     fn responses(&self, base: usize) -> [u64; HTTP_CLASSES] {
         std::array::from_fn(|k| self.sum(base + k))
-    }
-
-    /// A maximum over the threads: each one's, or its current gauge when its maximum is from an
-    /// earlier clear.
-    fn most(&self, max: usize, gauge: usize) -> u64 {
-        self.blocks
-            .iter()
-            .map(|b| {
-                let (kept, most) = unpack_most(b.read(max));
-                if kept == self.clears { u64::from(most) } else { (b.read(gauge) as i64).max(0) as u64 }
-            })
-            .sum()
     }
 
     fn traffic(&self, base: usize) -> Traffic {
@@ -250,7 +234,7 @@ impl Reader<'_> {
 
 impl Registry {
     fn reader(&self, now_ms: u64) -> Reader<'_> {
-        Reader { blocks: self.blocks(), clears: self.clears.load(Acquire) as u32, baseline: self.baseline(), now_ms }
+        Reader { block: &self.block, now_ms }
     }
 
     /// Connections of `frontend` per second, over the last second, on all threads.
@@ -269,8 +253,8 @@ impl Registry {
     }
 
     /// Requests, or sessions, of `server` per second.
-    pub fn server_rate(&self, server: ServerId) -> u64 {
-        self.reader(self.now_ms()).rate(self.layout().server_base(server.index()) + be::REQ_RATE)
+    pub fn server_rate(&self, server: &Tally) -> u64 {
+        Reader { block: &server.block, now_ms: self.now_ms() }.rate(be::REQ_RATE)
     }
 
     /// How many connections of `frontend` are open.
@@ -280,7 +264,7 @@ impl Registry {
         r.gauge(self.layout().frontend_base(frontend.index()) + fe::CONNECTIONS_CURRENT).max(0) as u64
     }
 
-    /// Sums all thread blocks into a [`Snapshot`].
+    /// Sums the counters of all threads into a [`Snapshot`].
     ///
     /// `now_ms` is the caller's clock, usually [`Registry::now_ms`]. It sets the
     /// rate windows and the "seconds since last change" values.
@@ -316,22 +300,22 @@ impl Registry {
             })
             .collect();
 
-        let states = self.states().clone();
-        let servers: Vec<ServerStats> = states
-            .into_iter()
-            .enumerate()
-            .map(|(i, state)| {
-                let ServerState { up, weight, check_failures, down_transitions, last_change_ms } = state;
+        let tallies: Vec<_> = self.servers().iter().flatten().cloned().collect();
+        let servers: Vec<ServerStats> = tallies
+            .iter()
+            .map(|tally| {
+                let ServerState { id, up, weight, check_failures, down_transitions, last_change_ms } = tally.state();
                 ServerStats {
-                    backend: self.backend_names[self.server_backend[i].index()].clone(),
-                    name: self.server_names[i].clone(),
+                    backend: self.backend_names[tally.backend.index()].clone(),
+                    id,
+                    name: tally.name.clone(),
                     up,
                     weight,
-                    backup: self.server_backup[i],
+                    backup: tally.backup,
                     check_failures,
                     down_transitions,
                     last_change_secs: now_ms.saturating_sub(last_change_ms) / 1_000,
-                    traffic: r.traffic(layout.server_base(i)),
+                    traffic: Reader { block: &tally.block, now_ms }.traffic(0),
                 }
             })
             .collect();
@@ -347,8 +331,8 @@ impl Registry {
             backup_weight: u64,
         }
         let mut agg = vec![Agg::default(); self.backend_names.len()];
-        for (s, b) in servers.iter().zip(&self.server_backend) {
-            let a = &mut agg[b.index()];
+        for (s, tally) in servers.iter().zip(&tallies) {
+            let a = &mut agg[tally.backend.index()];
             a.count += 1;
             a.up += u32::from(s.up);
             if s.up && s.weight > 0 {
@@ -422,10 +406,9 @@ mod tests {
     fn backend_counts_its_servers() {
         let mut b = RegistryBuilder::new();
         let be = b.backend("pool");
-        let s1 = b.server(be, "a", false);
-        b.server(be, "b", true);
         let reg = b.build(1).expect("registry");
-        reg.set_server(s1, ServerState { up: false, last_change_ms: 1, ..ServerState::default() });
+        reg.add_server(be, "a", false, ServerState { up: false, last_change_ms: 1, ..ServerState::default() }).unwrap();
+        reg.add_server(be, "b", true, ServerState::default()).unwrap();
         let snap = reg.snapshot(2);
         assert_eq!(snap.backends[0].servers, 2);
         assert_eq!(snap.backends[0].servers_up, 1);

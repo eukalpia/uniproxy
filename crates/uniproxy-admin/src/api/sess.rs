@@ -13,10 +13,10 @@ use super::Api;
 pub(super) async fn list(api: &Api<'_>, query: &SessQuery, most: usize) -> Result<SessionRows, String> {
     let which = which(api, query)?;
     let (found, count) = sessions::list(which, most).await;
-    let servers: HashMap<u64, ServerRef> = api
-        .backends()
-        .flat_map(|b| b.pool.servers().iter().map(|s| (s.number(), ServerRef { backend: b.name.clone(), server: s.name().to_string() })))
-        .collect();
+    let mut servers = HashMap::new();
+    for b in api.backends() {
+        servers.extend(b.pool.servers().iter().map(|s| (s.number(), ServerRef { backend: b.name.clone(), server: s.name().to_string() })));
+    }
     Ok(SessionRows { rows: found.into_iter().map(|v| row(v, &servers)).collect(), count })
 }
 
@@ -33,8 +33,8 @@ fn which(api: &Api<'_>, query: &SessQuery) -> Result<Which, String> {
         Some(SessOf::Backend(name)) => which.servers = Some(pool(api, name)?.servers().iter().map(|s| s.number()).collect()),
         Some(SessOf::Server(ServerRef { backend, server })) => {
             let pool = pool(api, backend)?;
-            let server = super::position(pool, server).ok_or("No such server.")?;
-            which.servers = Some(vec![pool.servers()[server].number()]);
+            let server = super::find(pool, server).ok_or("No such server.")?;
+            which.servers = Some(vec![server.number()]);
         }
     }
     Ok(which)

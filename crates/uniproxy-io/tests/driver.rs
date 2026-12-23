@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use uniproxy_buf::{Buf, BufPool};
 use uniproxy_io::sock::{self, ListenOpts};
-use uniproxy_io::{ACCEPT_BATCH, Completion, Driver, Op, Sock, Token};
+use uniproxy_io::{ACCEPT_BATCH, Completion, DATAGRAM_BATCH, Driver, Op, Sock, Token};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -495,4 +495,58 @@ fn the_key_of_a_closed_socket_names_no_other_one() {
     client.write_all(b"x").unwrap();
     d.recv(&s, pool().get(), 3);
     assert!(matches!(one(&mut d, 3), Op::Recv(Ok(1), _)), "the new one goes on");
+}
+
+#[test]
+fn datagrams_come_in_one_go_with_their_senders() {
+    let mut d = Driver::new().unwrap();
+    let s = sock::udp_at(&"127.0.0.1:0".parse().unwrap(), true).unwrap();
+    let at = sock::local_addr(&s).unwrap();
+    let (a, b) = (std::net::UdpSocket::bind("127.0.0.1:0").unwrap(), std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
+    a.send_to(b"one", at).unwrap();
+    b.send_to(b"", at).unwrap();
+    a.send_to(b"longer than that", at).unwrap();
+    // What is sent on the loopback is there at once, but not everywhere in the same moment.
+    std::thread::sleep(Duration::from_millis(50));
+    d.recv_datagrams(&s, pool().get(), 6, 1);
+    let Op::Datagrams(Ok(taken), buf) = one(&mut d, 1) else { panic!("no datagrams") };
+    let (a, b) = (a.local_addr().ok(), b.local_addr().ok());
+    assert_eq!(taken, [(3, a), (0, b), (6, a)]);
+    assert_eq!(buf.as_slice(), b"onelonger");
+
+    // The next receive waits for the next datagram.
+    d.recv_datagrams(&s, buf, 6, 2);
+    let mut none = Vec::new();
+    d.poll(Some(Duration::from_millis(20)), &mut none).unwrap();
+    assert!(none.is_empty());
+    std::net::UdpSocket::bind("127.0.0.1:0").unwrap().send_to(b"two", at).unwrap();
+    let Op::Datagrams(Ok(taken), buf) = one(&mut d, 2) else { panic!("no datagrams") };
+    assert_eq!((taken.len(), buf.as_slice()), (1, &b"onelongertwo"[..]));
+}
+
+#[test]
+fn datagrams_are_taken_while_there_is_room_and_no_longer_than_a_batch() {
+    let mut d = Driver::new().unwrap();
+    let s = sock::udp_at(&"127.0.0.1:0".parse().unwrap(), true).unwrap();
+    let at = sock::local_addr(&s).unwrap();
+    let from = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    for _ in 0..DATAGRAM_BATCH + 6 {
+        from.send_to(b"1234", at).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    // 5 bytes must be free for each: there is room for two of four.
+    d.recv_datagrams(&s, BufPool::new(10, 0).get(), 5, 1);
+    let Op::Datagrams(Ok(taken), buf) = one(&mut d, 1) else { panic!("no datagrams") };
+    assert_eq!((taken.len(), buf.len()), (2, 8));
+    d.recv_datagrams(&s, pool().get(), 5, 2);
+    let Op::Datagrams(Ok(taken), _) = one(&mut d, 2) else { panic!("no datagrams") };
+    assert_eq!(taken.len(), DATAGRAM_BATCH);
+    // The rest needs no new event.
+    d.recv_datagrams(&s, pool().get(), 5, 3);
+    let Op::Datagrams(Ok(taken), _) = one(&mut d, 3) else { panic!("no datagrams") };
+    assert_eq!(taken.len(), 4);
+    // A buffer without room is a mistake, not a wait.
+    d.recv_datagrams(&s, buf, 5, 4);
+    let Op::Datagrams(Err(e), _) = one(&mut d, 4) else { panic!("no error") };
+    assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
 }

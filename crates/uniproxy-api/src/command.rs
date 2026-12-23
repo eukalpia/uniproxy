@@ -282,6 +282,8 @@ pub enum Command {
     ShowStartupLogs,
     /// `show errors [<proxy>|-1] [request|response]`: the last bad messages.
     ShowErrors { proxy: Option<String>, side: Option<ErrorSide> },
+    /// `show events [-0hnrswu]* [<ring>]`: the lines of the rings of the log.
+    ShowEvents(EventsOptions),
     /// `set timeout cli <seconds>`: the session's own idle limit.
     SetTimeoutCli(u32),
     /// `set severity-output none|number|string`.
@@ -326,6 +328,8 @@ pub enum Command {
     ClearCounters(CounterScope),
     Map(MapCmd),
     Server(ServerCmd),
+    /// Servers that come and go.
+    Roster(crate::roster::RosterCmd),
     Frontend(FrontendCmd),
     MaxconnGlobal(u32),
     RateLimit {
@@ -403,6 +407,7 @@ impl Command {
             Command::ShowSchemaJson => "show schema json",
             Command::Wait { .. } | Command::WaitHelp => "wait",
             Command::ShowErrors { .. } => "show errors",
+            Command::ShowEvents(_) => "show events",
             Command::SetTimeoutCli(_) => "set timeout cli",
             Command::SetSeverity(_) => "set severity-output",
             Command::ShowInfo(_) => "show info",
@@ -450,6 +455,7 @@ impl Command {
                 ServerCmd::GetWeight { .. } => "get weight",
                 ServerCmd::ShutdownSessions { .. } => "shutdown sessions server",
             },
+            Command::Roster(r) => r.keyword(),
             Command::Frontend(f) => match f {
                 FrontendCmd::Enable(_) => "enable frontend",
                 FrontendCmd::Disable(_) => "disable frontend",
@@ -500,4 +506,21 @@ pub enum WaitCondition {
     BeRemovable(String),
     /// The backend's name is free.
     BeUnknown(String),
+}
+
+/// The options of `show events`: the ring, and the flags of HAProxy's `-0`, `-n`, `-s` and the rest.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EventsOptions {
+    /// The ring to dump. `None`: list the rings.
+    pub ring: Option<String>,
+    /// `-0`: the lines end with a NUL.
+    pub nul: bool,
+    /// `-n`: only what is new.
+    pub seek_new: bool,
+    /// `-w` or `-u`: wait for new lines. Not supported here.
+    pub wait: bool,
+    /// `-s`: sanitize the output.
+    pub sanitize: bool,
+    /// `-h`.
+    pub help: bool,
 }

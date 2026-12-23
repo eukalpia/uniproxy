@@ -230,6 +230,11 @@ fn split_commands(body: &str, max_commands: usize) -> Result<Vec<Vec<String>>, P
     Ok(commands)
 }
 
+/// The reply to a command that names no server.
+pub(crate) fn no_server() -> Command {
+    invalid("Require 'backend/server'.")
+}
+
 fn invalid(message: impl Into<String>) -> Command {
     let mut message = message.into();
     if !message.ends_with('\n') {
@@ -296,6 +301,10 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["show", "schema", "json"] => Command::ShowSchemaJson,
         ["wait", rest @ ..] => parse_wait(rest),
         ["show", "errors", rest @ ..] => parse_show_errors(rest),
+        ["show", "events", rest @ ..] => match crate::events::parse(rest) {
+            Ok(opts) => Command::ShowEvents(opts),
+            Err(message) => invalid(message),
+        },
         ["set", "timeout", "cli", rest @ ..] => parse_timeout_cli(rest),
         ["set", "timeout", ..] => invalid("'set timeout' only supports 'cli'."),
         ["set", "severity-output", rest @ ..] => parse_severity(rest),
@@ -393,6 +402,11 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
             Ok(target) => Command::Server(ServerCmd::ShutdownSessions { target }),
             Err(e) => e,
         },
+        [verb @ ("add" | "del" | "purge"), "server", rest @ ..] => crate::roster::parse(verb, rest),
+        ["purge", "all", "servers", backend] => {
+            Command::Roster(crate::roster::RosterCmd::PurgeAll { backend: (*backend).into() })
+        }
+        ["purge", "all", "servers", ..] => invalid("A backend name is expected."),
         ["set", "server", target, attr, rest @ ..] => parse_set_server(target, attr, rest),
         ["set", "server", ..] => {
             invalid("'set server' expects <backend>/<server> and an attribute.")

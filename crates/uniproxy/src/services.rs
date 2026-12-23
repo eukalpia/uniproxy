@@ -21,11 +21,14 @@ use uniproxy_core::tcp_rules::TcpRules;
 use uniproxy_core::tcp::{Handshake, TcpProxyConfig, serve};
 use uniproxy_http::{HttpOptions, HttpService, Worker, serve_http_with, serve_https_with};
 use uniproxy_config::log_routes::LogRoutes;
-use uniproxy_log::{LogHandle, LogOptions, Logger, Sink};
+use uniproxy_log::{LogHandle, LogOptions, Logger, RingSet, Sink};
 use uniproxy_rt::{self as rt, Runtime, SharedListener, ThreadCtx};
 use uniproxy_tls::ServedCerts;
 
 use crate::certs::Files;
+use crate::newcomers::Maker;
+use crate::log_forward::{self, Forwarder};
+use crate::rings;
 use crate::tcp_log::{self, TcpFormat};
 use crate::{certs, servers, sockopts};
 use uniproxy_rt::note;
@@ -50,6 +53,7 @@ pub(crate) struct Services {
     admin: Mutex<Option<AdminSlot>>,
     logs: ThreadLogs,
     tcp_logs: TcpLogs,
+    log_forwards: Vec<Forwarder>,
     /// Follows the addresses of the servers until dropped.
     _names: Names,
     /// Write the access log until dropped.
@@ -112,7 +116,10 @@ impl Services {
             note!("tcp {} -> {} server(s), {threads} thread(s)", l.shared.local_addr(), l.pool.servers().len());
         }
         let routes = config.log_routes()?;
-        let loggers = loggers(config, &routes)?;
+        let rings = Arc::new(rings::create(&config.rings)?);
+        let loggers = loggers(config, &routes, &rings)?;
+        rings::forward(&rings, &config.rings)?;
+        let log_forwards = log_forward::open(&config.log_forwards, &config.log.targets, &config.log.tag, log_hostname(config).as_deref(), &rings, runtime)?;
         // Each thread gets its own handle per handle spec: its ring, and the tag of the spec.
         let handles = |used: bool| -> ThreadLogs {
             (0..threads)
@@ -147,21 +154,24 @@ impl Services {
                     );
                 }
                 let listen = shared.local_addr().to_string();
-                let admin = Admin { listen, certs, ..admin(config, http.as_ref(), &meters, &names, &acls, threads, global.clone()) };
+                let events = Arc::new(rings::RingEvents::new(rings.clone(), &config.rings));
+                let maker: Option<Box<dyn uniproxy_admin::ServerMaker>> = Some(Box::new(maker(config, http.as_ref(), &meters, &acls, dir)));
+                let admin = Admin { listen, certs, events, maker, ..admin(config, http.as_ref(), &meters, &names, &acls, threads, global.clone()) };
                 Some((shared, admin, tls))
             }
             None => None,
         };
         let of_sites = http.iter().flat_map(|h| h.svc.pools());
-        for server in of_sites.chain(tcp.iter().map(|t| &t.pool)).flat_map(|p| p.servers()) {
-            names.attach(server);
+        for pool in of_sites.chain(tcp.iter().map(|t| &t.pool)) {
+            pool.servers().iter().for_each(|server| names.attach(server));
         }
-        Ok(Services { global, http, tcp, meters, _names: names, admin: Mutex::new(admin), logs, tcp_logs, _loggers: loggers })
+        Ok(Services { global, http, tcp, meters, _names: names, admin: Mutex::new(admin), logs, tcp_logs, log_forwards, _loggers: loggers })
     }
 
     /// Starts this thread's share. Work that must happen once is done by thread 0.
     pub(crate) fn run_on(&self, ctx: &ThreadCtx) {
         let first = ctx.index == 0;
+        self.log_forwards.iter().for_each(|f| f.run_on(ctx));
         if let Some(h) = &self.http {
             let log = self.logs[ctx.index].lock().unwrap().take();
             if first {
@@ -228,6 +238,7 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
         }
         TcpRules::compile(&t.acls, &t.tcp_request, with_servers(&acls, servers))?;
     }
+    rings::create(&config.rings)?;
     let routes = config.log_routes()?;
     for (route, listener) in routes.tcp.iter().zip(&config.tcp) {
         if let Some(route) = route {
@@ -316,21 +327,26 @@ fn http(config: &Config, names: &Names, runtime: &Runtime, threads: usize, dir: 
     Ok(Http { svc: Arc::new(svc), shared, proxy_protocol, https, acme: Mutex::new(acme) })
 }
 
-/// The access log: one background writer per logger, one lock-free ring per event-loop thread and
-/// logger. Each writer also sends its lines to its syslog targets, so no proxy thread waits on the
-/// network.
-fn loggers(config: &Config, routes: &LogRoutes) -> Result<Vec<Logger>, String> {
-    let hostname = match &config.log.send_hostname {
+/// The hostname of the syslog headers: `log-send-hostname`.
+fn log_hostname(config: &Config) -> Option<String> {
+    match &config.log.send_hostname {
         SendHostname::Default => config.run.node.clone().or_else(uniproxy_log::system_hostname),
         SendHostname::Off => None,
         SendHostname::Name(name) => Some(name.clone()),
-    };
+    }
+}
+
+/// The access log: one background writer per logger, one lock-free ring per event-loop thread and
+/// logger. Each writer also sends its lines to its syslog targets, so no proxy thread waits on the
+/// network.
+fn loggers(config: &Config, routes: &LogRoutes, rings: &RingSet) -> Result<Vec<Logger>, String> {
+    let hostname = log_hostname(config);
     routes
         .writers
         .iter()
         .map(|spec| {
             let targets = spec.targets.iter().map(|t| t.text.as_str());
-            let syslog = uniproxy_log::syslog_targets_as(&config.log.tag, hostname.clone(), targets).map_err(|e| format!("log.targets: {e}"))?;
+            let syslog = uniproxy_log::syslog_targets_in(&config.log.tag, hostname.clone(), rings, targets).map_err(|e| format!("log.targets: {e}"))?;
             let sink = match (&config.log.access, spec.access) {
                 (AccessLog::Stdout, true) => Sink::Stdout,
                 (AccessLog::Stderr, true) => Sink::Stderr,
@@ -342,8 +358,19 @@ fn loggers(config: &Config, routes: &LogRoutes) -> Result<Vec<Logger>, String> {
         .collect()
 }
 
+/// Makes the servers that the runtime API adds.
+fn maker(config: &Config, http: Option<&Http>, meters: &Meters, acls: &AclSet, dir: Option<&Path>) -> Maker {
+    let checks = config.tcp.iter().map(|t| t.health.clone());
+    Maker {
+        http: http.map(|h| h.svc.clone()),
+        tcp: meters.overview().backends.iter().map(|b| b.name.clone()).zip(checks).collect(),
+        acls: acls.clone(),
+        dir: dir.map(Path::to_path_buf),
+    }
+}
+
 /// What the admin endpoint shows: the sites, if there are any, and the TCP listeners. Where it
-/// listens and the certificates are the caller's to fill in.
+/// listens, the certificates, the rings and the maker of servers are the caller's to fill in.
 fn admin(config: &Config, http: Option<&Http>, meters: &Meters, names: &Names, acls: &AclSet, threads: usize, global: Arc<Global>) -> Admin {
     let mut proxies: Vec<_> = http.iter().map(|h| h.svc.overview()).collect();
     if !config.tcp.is_empty() {
@@ -355,6 +382,7 @@ fn admin(config: &Config, http: Option<&Http>, meters: &Meters, names: &Names, a
     };
     Admin {
         proxies,
+        maker: None,
         tables,
         tables_epoch,
         lists: acls.lists().clone(),
@@ -369,6 +397,7 @@ fn admin(config: &Config, http: Option<&Http>, meters: &Meters, names: &Names, a
         started: Instant::now(),
         node: config.run.node.clone().or_else(uniproxy_log::system_hostname).unwrap_or_else(|| "uniproxy".to_string()),
         description: config.run.description.clone(),
+        events: Arc::new(uniproxy_admin::NoEvents),
     }
 }
 
@@ -415,7 +444,6 @@ impl Tcp {
             name: self.name(),
             pool: self.pool.clone(),
             gate: self.cfg.gate.clone(),
-            check: self.checks.layer(),
         }
     }
 }

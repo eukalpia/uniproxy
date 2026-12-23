@@ -27,6 +27,8 @@ mod listen;
 mod log;
 mod options;
 mod proxy;
+mod log_forward;
+mod rings;
 pub(crate) mod proxy_v2;
 mod route;
 mod rules;
@@ -49,6 +51,8 @@ use self::dns::decode_dns;
 use self::fastcgi::{attach_checks, check_uses, decode_fastcgi_apps};
 use self::health::decode_named_checks;
 use self::errors_pages::decode_http_errors;
+use self::rings::{check_ring_targets, decode_rings};
+use self::log_forward::decode_log_forwards;
 use self::global::{decode_api, decode_limits, decode_run, decode_trusted_proxies};
 use self::listen::{ListenBlock, Listener, check_listener_conflicts, decode_listen, match_sites};
 use self::log::{DEFAULT_LOG_TAG, decode_log};
@@ -60,7 +64,7 @@ use self::userlists::decode_userlists;
 use self::util::{fields, get};
 
 const ROOT_KEYS: &[&str] =
-    &["listen", "tls", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "fastcgi_apps"];
+    &["listen", "tls", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "fastcgi_apps", "rings", "log_forwards"];
 
 /// Разбирает корень. Возвращает `None` только при ошибках (они уже записаны).
 pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
@@ -119,15 +123,38 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         None => Vec::new(),
     };
 
+    let forwards_entry = get(entries, "log_forwards");
+    let (log_forwards, forward_listeners) = match forwards_entry {
+        Some(e) => decode_log_forwards(d, &e.value),
+        None => (Vec::new(), Vec::new()),
+    };
+
     match_sites(d, &listen, sites_entry, &mut sites);
-    check_listeners(d, listen_pos, &listen, &sites, &tcp);
-    check_not_empty(d, root, sites_entry, tcp_entry);
+    check_listeners(d, listen_pos, &listen, &sites, &tcp, forward_listeners);
+    if forwards_entry.is_none() {
+        check_not_empty(d, root, sites_entry, tcp_entry);
+    }
 
     let http_errors = match get(entries, "http_errors") {
         Some(e) => decode_http_errors(d, &e.value),
         None => Vec::new(),
     };
     check_errorfiles(d, root, &sites, &http_errors);
+    let rings = match get(entries, "rings") {
+        Some(e) => decode_rings(d, &e.value).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    check_ring_targets(
+        d,
+        &rings,
+        log.as_ref()
+            .map(|l| l.targets.as_slice())
+            .unwrap_or(&[])
+            .iter()
+            .chain(sites.iter().filter_map(|s| s.log.as_ref()).flat_map(|l| &l.targets))
+            .chain(tcp.iter().filter_map(|(t, _)| t.log.as_ref()).flat_map(|l| &l.targets))
+            .chain(log_forwards.iter().flat_map(|f| &f.targets)),
+    );
     check_uses(d, fastcgi_apps.as_deref().unwrap_or(&[]), &sites);
     attach_checks(d, fastcgi_apps.as_deref().unwrap_or(&[]), &mut sites);
     track::check_tracks(d, &sites);
@@ -156,6 +183,8 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         stick_tables,
         bandwidth,
         fastcgi_apps: fastcgi_apps?,
+        rings,
+        log_forwards,
     })
 }
 
@@ -188,7 +217,7 @@ fn decode_global_blocks(d: &mut Diags, entries: &[Entry]) -> (Option<GlobalTls>,
 
 /// Конфликты портов слушателей: http, https, admin, затем tcp в порядке объявления. Порты
 /// сайтов по умолчанию считаются, только если их откроют: без сайтов — ни один, без TLS — `:80`.
-fn check_listeners(d: &mut Diags, listen_pos: Pos, listen: &ListenBlock, sites: &[Site], tcp: &[(TcpListener, Pos)]) {
+fn check_listeners(d: &mut Diags, listen_pos: Pos, listen: &ListenBlock, sites: &[Site], tcp: &[(TcpListener, Pos)], logs: Vec<(Listener, Pos)>) {
     let opened = |l: &&Listener, used: bool| used || l.pos.is_some();
     let http = listen.http.listener().filter(|l| opened(l, !sites.is_empty()));
     let https = listen.https.listener().filter(|l| opened(l, sites.iter().any(|s| s.tls != TlsMode::Off)));
@@ -204,6 +233,7 @@ fn check_listeners(d: &mut Diags, listen_pos: Pos, listen: &ListenBlock, sites: 
             *pos,
         ));
     }
+    listeners.extend(logs);
     check_listener_conflicts(&listeners, d);
 }
 

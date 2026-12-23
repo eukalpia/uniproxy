@@ -17,10 +17,13 @@ mod cli;
 mod lifecycle;
 mod open_files;
 mod servers;
+mod newcomers;
 mod services;
 mod sockopts;
 mod supervisor;
 mod tcp_log;
+mod log_forward;
+mod rings;
 
 use cli::{Args, Command};
 use uniproxy_rt::note;

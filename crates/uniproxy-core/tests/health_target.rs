@@ -225,12 +225,12 @@ fn each_server_is_checked_in_its_own_way() {
         }
         let pool = Pool::with_limits(specs, Algo::RoundRobin);
         rt::spawn(run_checks(pool.clone(), checks.done()));
-        let [unchecked, checked] = pool.servers() else { panic!() };
+        let [unchecked, checked] = &*pool.servers() else { panic!() };
         let t = Instant::now();
         while checked.is_up() && t.elapsed() < Duration::from_secs(5) {
             rt::sleep(Duration::from_millis(5)).await;
         }
-        assert!(!checked.is_up() && checked.is_checked());
-        assert!(unchecked.is_up() && !unchecked.is_checked(), "nobody looks at it");
+        assert!(!checked.is_up() && checked.check_layer().is_some());
+        assert!(unchecked.is_up() && unchecked.check_layer().is_none(), "nobody looks at it");
     });
 }

@@ -226,10 +226,9 @@ impl Eval<'_> {
         let pins = &self.d.w.svc.route_pins[route];
         let (ctx, scratch) = (&self.ctx, &mut self.scratch);
         let forced = proxy.persist || pins.force_persist.iter().any(|c| c.eval(ctx, scratch));
-        let server = pins.use_server.iter().find_map(|(index, cond)| {
+        let server = pins.use_server.iter().find_map(|(server, cond)| {
             let on = cond.as_ref().is_none_or(|c| c.eval(ctx, scratch));
-            let usable = proxy.pool.servers().get(*index).is_some_and(|s| forced || s.takes_its_own());
-            (on && usable).then_some(*index)
+            (on && (forced || server.takes_its_own())).then(|| server.number())
         });
         Persistence {
             server,

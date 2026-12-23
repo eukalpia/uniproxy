@@ -3,9 +3,9 @@
 
 use std::path::PathBuf;
 
-use uniproxy_config::model::{CertRef, ClientAuth, TcpTls, TlsPolicy};
+use uniproxy_config::model::{CertRef, ClientAuth, TcpTls};
 
-use crate::interp::{Bind, CertSource, Ctx, ListenTls, listen_tls};
+use crate::interp::{Bind, CertSource, Ctx};
 
 impl CertSource {
     pub(super) fn path(&self) -> &str {
@@ -52,26 +52,13 @@ pub(super) fn client_auth(b: &Bind, cx: &mut Ctx<'_>) -> Result<Option<ClientAut
     Ok(Some(ClientAuth { ca: PathBuf::from(ca), required, crl }))
 }
 
-impl From<ListenTls> for TlsPolicy {
-    fn from(t: ListenTls) -> TlsPolicy {
-        TlsPolicy { min_version: t.min, max_version: t.max, tickets: t.tickets, ..TlsPolicy::default() }
-    }
-}
-
 /// The block `tls` of a TCP listener; `None` in it: the bind has no `ssl`.
 pub(super) fn of_tcp(b: &Bind, cx: &mut Ctx<'_>) -> Result<Option<TcpTls>, ()> {
     let client_auth = client_auth(b, cx)?;
     if !b.ssl {
         return Ok(None);
     }
-    let policy = match listen_tls(&b.extra) {
-        Some(Err(why)) => {
-            cx.diags.error(b.line, why);
-            return Err(());
-        }
-        Some(Ok(t)) => t.into(),
-        None => TlsPolicy::default(),
-    };
+    let policy = b.extra.tls_policy(b.line, cx).ok_or(())?;
     let cert = default_cert(b, cx);
     let others = b.certs.iter().map(CertSource::cert_ref).filter(|c| Some(c) != cert.as_ref()).collect();
     // The key is in the same file or in `<file>.key`, as there, unless the entry names it.

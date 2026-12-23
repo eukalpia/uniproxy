@@ -175,6 +175,38 @@ pub(super) fn req_ssl_ec_ext<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Samp
     }
 }
 
+/// `req.ssl_cipherlist`: the cipher suites the client offers, as the bytes of its list.
+pub(super) fn req_ssl_cipherlist<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    match tls::client_hello(ctx.req_payload()?) {
+        Parse::Complete(ch) => Some(Sample::Bin(Cow::Borrowed(ch.cipher_suites))),
+        _ => None,
+    }
+}
+
+/// `req.ssl_supported_groups`: the supported groups list of the client, as bytes.
+pub(super) fn req_ssl_supported_groups<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    match tls::client_hello(ctx.req_payload()?) {
+        Parse::Complete(ch) => ch.supported_groups.map(|g| Sample::Bin(Cow::Borrowed(g))),
+        _ => None,
+    }
+}
+
+/// `req.ssl_sigalgs`: the signature algorithms list of the client, as bytes.
+pub(super) fn req_ssl_sigalgs<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    match tls::client_hello(ctx.req_payload()?) {
+        Parse::Complete(ch) => ch.sigalgs.map(|s| Sample::Bin(Cow::Borrowed(s))),
+        _ => None,
+    }
+}
+
+/// `req.ssl_keyshare_groups`: the group of each key share the client sent, two bytes each.
+pub(super) fn req_ssl_keyshare_groups<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    match tls::client_hello(ctx.req_payload()?) {
+        Parse::Complete(ch) => tls::keyshare_groups(ch.keyshare?).map(|g| Sample::Bin(Cow::Owned(g))),
+        _ => None,
+    }
+}
+
 /// `req.ssl_st_ext`: 0 without the SessionTicket extension, 1 with an empty one, 2 with a ticket.
 pub(super) fn req_ssl_st_ext<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
     match tls::client_hello(ctx.req_payload()?) {

@@ -149,9 +149,13 @@ fn family(addr: &SocketAddr) -> libc::c_int {
 }
 
 pub(crate) fn new_socket(domain: libc::c_int) -> io::Result<Sock> {
+    new_socket_of(domain, libc::SOCK_STREAM)
+}
+
+fn new_socket_of(domain: libc::c_int, kind: libc::c_int) -> io::Result<Sock> {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
-        let ty = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+        let ty = kind | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
         // SAFETY: socket(2) has no memory preconditions.
         let fd = cvt(unsafe { libc::socket(domain, ty, 0) })?;
         // SAFETY: `fd` was just created and is owned by nobody else.
@@ -160,7 +164,7 @@ pub(crate) fn new_socket(domain: libc::c_int) -> io::Result<Sock> {
     #[cfg(target_os = "macos")]
     {
         // SAFETY: socket(2) has no memory preconditions.
-        let fd = cvt(unsafe { libc::socket(domain, libc::SOCK_STREAM, 0) })?;
+        let fd = cvt(unsafe { libc::socket(domain, kind, 0) })?;
         // SAFETY: `fd` was just created and is owned by nobody else.
         let s = unsafe { Sock::from_raw(fd) };
         sys::set_nonblock_cloexec(fd)?;
@@ -260,6 +264,30 @@ pub fn udp_to(addr: &SocketAddr) -> io::Result<Sock> {
     s.connect(addr)?;
     s.set_nonblocking(true)?;
     Ok(Sock(s.into()))
+}
+
+/// A UDP socket that takes the datagrams sent to `addr`, from anybody. IPv6 only, unless
+/// `v6only` is false.
+pub fn udp_at(addr: &SocketAddr, v6only: bool) -> io::Result<Sock> {
+    let s = new_socket_of(family(addr), libc::SOCK_DGRAM)?;
+    let fd = s.as_raw_fd();
+    if addr.is_ipv6() {
+        crate::sockopt::set_v6only(fd, v6only)?;
+    }
+    // Room for a burst. A system that does not give so much gives what it can, or its default.
+    let _ = setsockopt_int(fd, libc::SOL_SOCKET, libc::SO_RCVBUF, DATAGRAM_ROOM);
+    let (storage, len) = sys::inet_from(addr);
+    // SAFETY: `storage` holds a valid sockaddr of `len` bytes.
+    cvt(unsafe { libc::bind(fd, &storage as *const _ as *const libc::sockaddr, len) })?;
+    Ok(s)
+}
+
+/// Bytes of datagrams that may wait in the kernel.
+const DATAGRAM_ROOM: libc::c_int = 1 << 20;
+
+/// Whether `s` is a socket for datagrams.
+pub(crate) fn is_datagram(s: &Sock) -> bool {
+    sys::getsockopt_int(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_TYPE).is_ok_and(|kind| kind == libc::SOCK_DGRAM)
 }
 
 /// An unconnected socket to connect to `addr`. The options are for TCP: a unix socket has none of

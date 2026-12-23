@@ -1,4 +1,4 @@
-//! Config-time registry of frontends, backends and servers, and the per-thread blocks.
+//! The registry: frontends and backends of the configuration, and the servers there are now.
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use crate::block::Block;
 use crate::layout::Layout;
+use crate::tally::{ServerState, Tally};
 use crate::thread::ThreadStats;
 
 macro_rules! object_id {
@@ -32,12 +33,7 @@ object_id!(
     /// Id of a backend (route or TCP pool).
     BackendId
 );
-object_id!(
-    /// Id of a server inside a backend.
-    ServerId
-);
-
-/// Errors from [`RegistryBuilder::build`].
+/// Errors from [`RegistryBuilder::build`] and [`Registry::add_server`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildError {
     /// `build(0)`: at least one thread is needed.
@@ -90,18 +86,11 @@ impl fmt::Display for ClaimError {
 
 impl std::error::Error for ClaimError {}
 
-struct ServerDef {
-    backend: BackendId,
-    name: String,
-    backup: bool,
-}
-
-/// Collects the objects of the configuration. Ids are handed out in call order.
+/// Collects the frontends and backends of the configuration. Ids are handed out in call order.
 #[derive(Default)]
 pub struct RegistryBuilder {
     frontends: Vec<String>,
     backends: Vec<String>,
-    servers: Vec<ServerDef>,
 }
 
 impl RegistryBuilder {
@@ -122,29 +111,7 @@ impl RegistryBuilder {
         BackendId(u32::try_from(self.backends.len() - 1).expect("too many backends"))
     }
 
-    /// Adds a server to `backend`. A backup server is reported as such in the stats.
-    ///
-    /// # Panics
-    /// Panics if `backend` was not returned by this builder.
-    pub fn server(
-        &mut self,
-        backend: BackendId,
-        name: impl Into<String>,
-        backup: bool,
-    ) -> ServerId {
-        assert!(
-            backend.index() < self.backends.len(),
-            "backend id from another builder"
-        );
-        self.servers.push(ServerDef {
-            backend,
-            name: name.into(),
-            backup,
-        });
-        ServerId(u32::try_from(self.servers.len() - 1).expect("too many servers"))
-    }
-
-    /// Validates names and allocates one block per thread.
+    /// Validates names and allocates the counters of every thread.
     pub fn build(self, threads: usize) -> Result<Registry, BuildError> {
         if threads == 0 {
             return Err(BuildError::NoThreads);
@@ -155,58 +122,17 @@ impl RegistryBuilder {
         if let Some(dup) = first_duplicate(&self.backends) {
             return Err(BuildError::DuplicateBackend(dup));
         }
-        for (i, s) in self.servers.iter().enumerate() {
-            let dup = self.servers[..i]
-                .iter()
-                .any(|o| o.backend == s.backend && o.name == s.name);
-            if dup {
-                return Err(BuildError::DuplicateServer {
-                    backend: self.backends[s.backend.index()].clone(),
-                    server: s.name.clone(),
-                });
-            }
-        }
 
-        let layout = Layout {
-            frontends: self.frontends.len(),
-            backends: self.backends.len(),
-            servers: self.servers.len(),
-        };
+        let layout = Layout { frontends: self.frontends.len(), backends: self.backends.len() };
         let clears = Arc::new(AtomicU64::new(0));
-        let blocks = (0..threads)
-            .map(|_| Arc::new(Block::sharing(layout.slots(), clears.clone())))
-            .collect();
-        let claims = (0..threads)
-            .map(|_| Arc::new(AtomicBool::new(false)))
-            .collect();
-        let (server_backend, server_names, server_backup) = self
-            .servers
-            .into_iter()
-            .map(|s| (s.backend, s.name, s.backup))
-            .fold(
-                (Vec::new(), Vec::new(), Vec::new()),
-                |mut acc, (b, n, k)| {
-                    acc.0.push(b);
-                    acc.1.push(n);
-                    acc.2.push(k);
-                    acc
-                },
-            );
-        let states = Mutex::new(vec![ServerState::default(); server_names.len()]);
-        let baseline = (0..layout.slots()).map(|_| AtomicU64::new(0)).collect();
-
         Ok(Registry {
             layout,
             epoch: Instant::now(),
+            servers: Mutex::new(vec![Vec::new(); self.backends.len()]),
             frontend_names: self.frontends,
             backend_names: self.backends,
-            server_names,
-            server_backend,
-            server_backup,
-            states,
-            blocks,
-            claims,
-            baseline,
+            block: Arc::new(Block::new(layout.slots(), threads, clears.clone())),
+            claims: (0..threads).map(|_| Arc::new(AtomicBool::new(false))).collect(),
             clears,
         })
     }
@@ -220,29 +146,7 @@ fn first_duplicate(names: &[String]) -> Option<String> {
         .map(|(_, n)| n.clone())
 }
 
-/// What a snapshot shows of a server beside its counters. The owner of the servers says it
-/// before a snapshot is taken.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ServerState {
-    /// Gets traffic, as far as the health checks are concerned.
-    pub up: bool,
-    /// Effective weight.
-    pub weight: u32,
-    /// Failed health checks.
-    pub check_failures: u64,
-    /// Up-to-down transitions.
-    pub down_transitions: u64,
-    /// When it last went up or down, on the clock of [`Registry::now_ms`].
-    pub last_change_ms: u64,
-}
-
-impl Default for ServerState {
-    fn default() -> Self {
-        ServerState { up: true, weight: 1, check_failures: 0, down_transitions: 0, last_change_ms: 0 }
-    }
-}
-
-/// The frozen set of objects plus one statistics block per thread.
+/// The counters of all objects, one copy per thread.
 ///
 /// Shared by `&`, so it can be wrapped in an `Arc` and used from every thread.
 pub struct Registry {
@@ -250,16 +154,13 @@ pub struct Registry {
     epoch: Instant,
     pub(crate) frontend_names: Vec<String>,
     pub(crate) backend_names: Vec<String>,
-    pub(crate) server_names: Vec<String>,
-    pub(crate) server_backend: Vec<BackendId>,
-    pub(crate) server_backup: Vec<bool>,
-    states: Mutex<Vec<ServerState>>,
-    blocks: Vec<Arc<Block>>,
+    /// The servers of each backend, in the order in which they came.
+    servers: Mutex<Vec<Vec<Arc<Tally>>>>,
+    /// The counters of the frontends and backends.
+    pub(crate) block: Arc<Block>,
     /// Counts the clears of the maxima; see `clear.rs`.
     pub(crate) clears: Arc<AtomicU64>,
     claims: Vec<Arc<AtomicBool>>,
-    /// The sums of the cumulative slots when they were last cleared, per slot. See `clear.rs`.
-    baseline: Box<[AtomicU64]>,
 }
 
 impl fmt::Debug for Registry {
@@ -267,28 +168,48 @@ impl fmt::Debug for Registry {
         f.debug_struct("Registry")
             .field("frontends", &self.frontend_names.len())
             .field("backends", &self.backend_names.len())
-            .field("servers", &self.server_names.len())
-            .field("threads", &self.blocks.len())
+            .field("servers", &self.servers().iter().map(Vec::len).sum::<usize>())
+            .field("threads", &self.threads())
             .finish()
     }
 }
 
 impl Registry {
-    /// Number of thread blocks.
+    /// How many threads count.
     pub fn threads(&self) -> usize {
-        self.blocks.len()
+        self.block.threads()
     }
 
     pub(crate) fn layout(&self) -> Layout {
         self.layout
     }
 
-    pub(crate) fn blocks(&self) -> &[Arc<Block>] {
-        &self.blocks
+    pub(crate) fn servers(&self) -> MutexGuard<'_, Vec<Vec<Arc<Tally>>>> {
+        // Whole counters are put in or taken out: a panic elsewhere cannot leave half of one.
+        self.servers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn baseline(&self) -> &[AtomicU64] {
-        &self.baseline
+    /// A server has come to `backend`: the snapshots show it from now on. A backup server is
+    /// reported as such. Cold path, safe from any thread.
+    ///
+    /// # Panics
+    /// Panics if `backend` is not from this registry.
+    pub fn add_server(&self, backend: BackendId, name: &str, backup: bool, state: ServerState) -> Result<Arc<Tally>, BuildError> {
+        let mut servers = self.servers();
+        let there = &mut servers[backend.index()];
+        if there.iter().any(|t| t.name == name) {
+            return Err(BuildError::DuplicateServer { backend: self.backend_names[backend.index()].clone(), server: name.into() });
+        }
+        let tally = Arc::new(Tally::new((backend, name.into(), backup), state, self.threads(), self.clears.clone()));
+        let at = there.partition_point(|t| t.state().id <= state.id);
+        there.insert(at, tally.clone());
+        Ok(tally)
+    }
+
+    /// The server is gone, and no snapshot shows it any more. Its backend keeps what it has
+    /// counted.
+    pub fn remove_server(&self, tally: &Arc<Tally>) {
+        self.servers()[tally.backend.index()].retain(|t| !Arc::ptr_eq(t, tally));
     }
 
     /// Milliseconds on the registry's monotonic clock. Pass this as `now_ms` to the
@@ -310,26 +231,12 @@ impl Registry {
         claim
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .map_err(|_| ClaimError::AlreadyClaimed(index))?;
-        Ok(ThreadStats::new(
-            Arc::clone(&self.blocks[index]),
-            Arc::clone(claim),
-            self.layout,
-        ))
+        Ok(ThreadStats::new(Arc::clone(&self.block), index, Arc::clone(claim), self.layout))
     }
 
     /// How many backends it has.
     pub fn backends(&self) -> usize {
         self.backend_names.len()
-    }
-
-    /// Sets what the next snapshots show of a server. Cold path, safe from any thread.
-    pub fn set_server(&self, id: ServerId, state: ServerState) {
-        self.states()[id.index()] = state;
-    }
-
-    pub(crate) fn states(&self) -> MutexGuard<'_, Vec<ServerState>> {
-        // A plain copy is stored under the lock: a panic elsewhere cannot leave half of one.
-        self.states.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -342,19 +249,32 @@ mod tests {
         let mut b = RegistryBuilder::new();
         assert_eq!(b.frontend("a").index(), 0);
         assert_eq!(b.frontend("b").index(), 1);
-        let be = b.backend("x");
-        assert_eq!(b.server(be, "s", false).index(), 0);
-        assert_eq!(b.server(be, "t", true).index(), 1);
+        assert_eq!(b.backend("x").index(), 0);
         assert!(b.build(3).is_ok());
     }
 
+    /// The name is free again when its server has gone, and the new one counts from zero.
     #[test]
-    fn same_server_name_in_different_backends_is_fine() {
+    fn servers_come_and_go() {
         let mut b = RegistryBuilder::new();
-        let x = b.backend("x");
-        let y = b.backend("y");
-        b.server(x, "s", false);
-        b.server(y, "s", false);
-        assert!(b.build(1).is_ok());
+        let (x, y) = (b.backend("x"), b.backend("y"));
+        let reg = b.build(2).unwrap();
+        let add = |to, name| reg.add_server(to, name, false, ServerState::default());
+        let (first, _) = (add(x, "s").unwrap(), add(y, "s").unwrap());
+        assert!(matches!(add(x, "s"), Err(BuildError::DuplicateServer { backend, server }) if (&*backend, &*server) == ("x", "s")));
+
+        let t = reg.thread(1).unwrap();
+        t.server(&first).request(0);
+        reg.remove_server(&first);
+        t.server(&first).request(0); // a request that began before
+        let again = add(x, "s").unwrap();
+        t.server(&again).retry();
+        reg.add_server(x, "first", false, ServerState { id: 1, ..ServerState::default() }).unwrap();
+        reg.add_server(x, "between", false, ServerState::default()).unwrap();
+        let names: Vec<_> = reg.snapshot(0).servers.into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["s", "between", "first", "s"], "by number");
+        reg.servers()[x.index()].retain(|t| t.name == "s");
+        let shown: Vec<_> = reg.snapshot(0).servers.into_iter().map(|s| (s.backend, s.traffic.requests_total, s.traffic.retries)).collect();
+        assert_eq!(shown, [("x".to_string(), 0, 1), ("y".to_string(), 0, 0)]);
     }
 }

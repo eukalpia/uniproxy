@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn single_thread_window() {
-        let b = Block::new(SLOTS);
+        let b = Block::new(SLOTS, 1, Default::default());
         record(&b, 0, 0, 10);
         assert_eq!(total(&b, 0, 500) / PERIOD_MS, 10);
         // A second bucket one period later: the first 10 now weigh 0.5 each.

@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 
 mod dns;
 mod health;
+mod log_forward;
+mod rings;
 mod sites;
 
 const DURATION: &str = "^[1-9][0-9]*(ms|s|m|h)$";
@@ -119,6 +121,8 @@ fn schema() -> Value {
             "fastcgi_apps": fastcgi_apps_schema(),
             "stick_tables": stick_tables_schema(),
             "bandwidth": bandwidth_schema(),
+            "rings": rings::rings_schema(),
+            "log_forwards": log_forward::log_forwards_schema(),
             "run": run_schema(),
             "userlists": userlists_schema(),
             "checks": {
@@ -364,6 +368,7 @@ fn with_tls_policy(mut keys: Value) -> Value {
         "min_version": { "enum": ["1.2", "1.3"], "description": "Наименьшая версия TLS, по умолчанию \"1.2\"." },
         "max_version": { "enum": ["1.2", "1.3"], "description": "Наибольшая версия TLS, по умолчанию \"1.3\"." },
         "cipher_suites": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Наборы шифров TLS 1.2 и 1.3, по IANA или OpenSSL; пусто — все." },
+        "cipher_order": { "enum": ["client", "server"], "default": "client", "description": "Чей первый набор из общих берётся; server — порядок cipher_suites." },
         "curves": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "X25519, P-256, P-384; пусто — все." },
         "tickets": { "type": "boolean", "default": true, "description": "Билеты сессии TLS; false — только кеш session ID." }
     });

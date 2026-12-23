@@ -404,7 +404,7 @@ fn tcp(out: &mut String, l: &TcpListener, top: &TlsPolicy) {
 pub fn render(built: &Built) -> String {
     let mut out = String::new();
     out.push_str(&listen::listen(&built.http, &built.https, &built.http_opts, &built.https_opts));
-    if let Some(t) = listen::tls(built.tls, &built.tls_certs, &built.sni, &built.acme) {
+    if let Some(t) = listen::tls(&built.tls, &built.tls_certs, &built.sni, &built.acme) {
         out.push_str(&t);
     }
     if let Some(l) = limits::limits(built) {
@@ -426,6 +426,8 @@ pub fn render(built: &Built) -> String {
     if !built.fastcgi_apps.is_empty() {
         fastcgi_apps(&mut out, &built.fastcgi_apps);
     }
+    out.push_str(&crate::rings::render(&built.rings));
+    out.push_str(&crate::log_forwards::render(&built.log_forwards));
     let backends = built
         .sites
         .iter()
@@ -445,9 +447,8 @@ pub fn render(built: &Built) -> String {
     }
     if !built.tcp.is_empty() {
         let _ = writeln!(out, "tcp:");
-        let top = built.tls.map_or_else(TlsPolicy::default, TlsPolicy::from);
         for l in &built.tcp {
-            tcp(&mut out, l, &top);
+            tcp(&mut out, l, &built.tls);
         }
     }
     if !built.userlists.is_empty() {

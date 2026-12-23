@@ -5,18 +5,42 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, Ordering::Relaxed};
 
 use super::history::{History, Past};
-use crate::cut::{self, Why};
-use crate::announce::Introduction;
+use super::keys::name_key;
 use super::place::{Change, Place};
+use super::pool::{Pool, ServerSpec, Stays};
 use super::queue::{WaitQueue, wake_oldest};
+use crate::announce::Introduction;
+use crate::cut::{self, Why};
+use crate::health::CheckLayer;
 use uniproxy_addr::Addr;
 use uniproxy_rt::note;
+use uniproxy_stats::Tally;
 
 /// The numbers of servers, for this process. None is zero.
 static NUMBERS: AtomicU64 = AtomicU64::new(1);
 
-pub(super) fn next_number() -> u64 {
-    NUMBERS.fetch_add(1, Relaxed)
+pub(super) fn stick_id(name: &str) -> i32 {
+    name_key(name) as u32 as i32
+}
+
+/// What the servers of a pool have in common.
+#[derive(Clone)]
+pub(super) struct Shared {
+    /// Очередь пула: освобождённое место будит ожидающего.
+    pub queue: Arc<WaitQueue>,
+    /// Connections held on all of them, counted for the servers with a dynamic limit.
+    held: Arc<AtomicU32>,
+    /// `fullconn` (0: none). The dynamic limit of a server ramps from `minconn` to
+    /// `max_connections` as `held` goes from 0 to this.
+    fullconn: u32,
+    /// Weak: the pool holds its servers.
+    pool: Weak<Pool>,
+}
+
+impl Shared {
+    pub fn new(pool: Weak<Pool>, fullconn: u32) -> Shared {
+        Shared { queue: Arc::default(), held: Arc::default(), fullconn, pool }
+    }
 }
 
 /// Сервер бэкенда. Вес и флаг backup неизменны; `active` и `up` меняются из разных потоков.
@@ -63,8 +87,19 @@ pub struct Server {
     /// `enable agent` and `disable agent`: whether the agent may change the weight and the admin
     /// state. Its checks run while this is set; a check that is running ends its work unheeded.
     pub(super) agent_enabled: AtomicBool,
-    /// Очередь пула: освобождённое место будит ожидающего.
-    pub(super) queue: Arc<WaitQueue>,
+    /// What it has of its pool.
+    shared: Shared,
+    /// Its number in the pool, as HAProxy's `id`: 1 is the first.
+    id: u32,
+    stick_id: i32,
+    /// Its counters, once somebody counts.
+    tally: OnceLock<Arc<Tally>>,
+    /// A rule of the configuration names it.
+    named: AtomicBool,
+    /// It has been taken out of the pool.
+    gone: AtomicBool,
+    /// It is to be taken out as soon as nothing uses it.
+    leaving: AtomicBool,
     /// Those who wait for this server and no other.
     pub(super) own_queue: WaitQueue,
     /// HAProxy `maxqueue`: the most that may wait in it; 0: any number.
@@ -75,17 +110,12 @@ pub struct Server {
     /// Passive health counters (observe / error-limit / on-error), see [`crate::passive`].
     pub(super) passive: crate::passive::Passive,
     /// Set when its health checks begin.
-    pub(super) checked: AtomicBool,
+    pub(super) checked: AtomicU8,
     /// Persistence cookie value that names this server (HAProxy `cookie <value>`); `None`
     /// when the route has no cookie persistence.
     pub(super) cookie: Option<Box<[u8]>>,
     /// `minconn`: the lowest dynamic limit (0: static `max_connections`).
     pub(super) minconn: u32,
-    /// `fullconn` of the pool (0: none). The dynamic limit ramps from `minconn` to
-    /// `max_connections` as the pool's connections go from 0 to `fullconn`.
-    pub(super) fullconn: u32,
-    /// Connections held on all servers of this pool (for the dynamic limit).
-    pub(super) beconn: Arc<AtomicU32>,
     /// HAProxy `track`: the server whose state this one takes. Set once, before any check runs.
     pub(super) tracked: OnceLock<Arc<Server>>,
     /// No other server has it, also not after a reload.
@@ -94,9 +124,9 @@ pub struct Server {
     pub(super) cuts: AtomicU32,
     /// HAProxy `on-marked-down shutdown-sessions`.
     pub(super) cut_when_down: bool,
-    /// HAProxy `on-marked-up shutdown-backup-sessions`: the backup servers whose sessions end when
-    /// this one is back. Weak: they belong to the pool, as this one does.
-    pub(super) cut_when_back: OnceLock<Vec<Weak<Server>>>,
+    /// HAProxy `on-marked-up shutdown-backup-sessions`: the sessions of the backup servers end when
+    /// this one is back.
+    cut_backups_when_back: bool,
     /// Servers that take their state from this one. Weak: a reload drops the old pools.
     pub(super) followers: Mutex<Vec<Weak<Server>>>,
 }
@@ -116,9 +146,117 @@ pub enum AdminState {
 pub(super) const NEVER: u64 = u64::MAX;
 
 impl Server {
+    pub(super) fn new(spec: ServerSpec, name: String, id: u32, shared: &Shared) -> Server {
+        Server {
+            stick_id: stick_id(&name),
+            name: name.into_boxed_str(),
+            key: name_key(&spec.addrs.name),
+            place: Place::new(spec.addrs),
+            told_at_ms: AtomicU64::new(NEVER),
+            initial_weight: spec.weight,
+            weight: AtomicU16::new(spec.weight),
+            backup: spec.backup,
+            max_connections: AtomicU32::new(spec.max_connections.unwrap_or(0)),
+            admin: AtomicU8::new(if spec.disabled { AdminState::Maint } else { AdminState::Ready } as u8),
+            inherited_admin: AtomicU8::new(AdminState::Ready as u8),
+            checks: AtomicBool::new(true),
+            slowstart_ms: spec.slowstart.map_or(0, |d| d.as_millis().min(u32::MAX as u128) as u32),
+            up_at_ms: AtomicU64::new(NEVER),
+            tls: spec.tls,
+            http2: spec.http2,
+            send_proxy: spec.send_proxy,
+            max_reuse: spec.max_reuse,
+            active: AtomicU32::new(0),
+            up: AtomicBool::new(true),
+            history: History::from(monotonic_ms()),
+            agent_down: AtomicBool::new(false),
+            agent_configured: AtomicBool::new(false),
+            agent_enabled: AtomicBool::new(true),
+            shared: shared.clone(),
+            id,
+            tally: OnceLock::new(),
+            named: AtomicBool::new(false),
+            gone: AtomicBool::new(false),
+            own_queue: WaitQueue::default(),
+            maxqueue: spec.maxqueue,
+            passive: crate::passive::Passive::default(),
+            checked: AtomicU8::new(0),
+            leaving: AtomicBool::new(false),
+            cookie: spec.cookie.map(|c| c.into_bytes().into_boxed_slice()),
+            minconn: spec.minconn.unwrap_or(0),
+            tracked: OnceLock::new(),
+            number: NUMBERS.fetch_add(1, Relaxed),
+            cuts: AtomicU32::new(0),
+            cut_when_down: spec.cut_when_down,
+            cut_backups_when_back: spec.cut_backups_when_back && !spec.backup,
+            followers: Mutex::new(Vec::new()),
+        }
+    }
+
     /// What it is called in the log, the statistics and the rules: see [`names`](super::names()).
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Its number in the pool: 1 is the first of the configuration. One that is added takes the
+    /// first that is free.
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// Its counters.
+    pub fn tally(&self) -> Option<&Arc<Tally>> {
+        self.tally.get()
+    }
+
+    /// What happens to it is counted in `tally` from now on. The first one stays.
+    pub(crate) fn count_in(&self, tally: Arc<Tally>) {
+        let _ = self.tally.set(tally);
+    }
+
+    /// Says that a rule of the configuration names it: it cannot be [removed](Pool::remove).
+    pub fn keep(&self) {
+        self.named.store(true, Relaxed);
+    }
+
+    /// Whether it has been taken out of its pool. What is left of its requests ends as usual.
+    pub fn is_gone(&self) -> bool {
+        self.gone.load(Relaxed)
+    }
+
+    /// Whether a rule of the configuration names it, or another server tracks it.
+    pub fn is_needed(&self) -> bool {
+        self.named.load(Relaxed) || self.is_tracked()
+    }
+
+    /// Whether it can be taken out of its pool.
+    pub fn may_go(&self) -> Result<(), Stays> {
+        if self.is_needed() {
+            return Err(Stays::Named);
+        }
+        if self.admin_state() != AdminState::Maint {
+            return Err(Stays::NotInMaintenance);
+        }
+        if self.active() > 0 || self.queued() > 0 {
+            return Err(Stays::InUse);
+        }
+        Ok(())
+    }
+
+    /// Puts it into maintenance, to be taken out of its pool as soon as nothing uses it (HAProxy
+    /// `purge server`). Whoever sets its state after that keeps it.
+    pub fn retire(&self) {
+        self.set_admin_state(AdminState::Maint);
+        self.leaving.store(true, Relaxed);
+    }
+
+    /// Whether it is still to go; see [`Server::retire`].
+    pub fn is_leaving(&self) -> bool {
+        self.leaving.load(Relaxed)
+    }
+
+    pub(super) fn leave(&self) {
+        self.gone.store(true, Relaxed);
     }
 
     /// Its address as the configuration has it: `app:8080`, `10.0.0.5:80`.
@@ -217,11 +355,10 @@ impl Server {
         self.cookie.as_deref()
     }
 
-    /// The id that stick tables keep for this server: the low 32 bits of the hash of its
-    /// address in the configuration. It
-    /// does not change when servers are added or reordered in the configuration.
+    /// The id that stick tables keep for this server: the low 32 bits of the hash of its name.
+    /// It does not change when servers come and go.
     pub fn stick_id(&self) -> i32 {
-        self.key as u32 as i32
+        self.stick_id
     }
 
     /// Меняет лимит соединений; 0 — без лимита. Освободившиеся места будят очередь.
@@ -239,6 +376,7 @@ impl Server {
     }
 
     pub fn set_admin_state(&self, st: AdminState) {
+        self.leaving.store(false, Relaxed);
         self.change(|| self.admin.store(st as u8, Relaxed));
     }
 
@@ -283,17 +421,17 @@ impl Server {
         self.change(|| self.up.store(up, Relaxed));
     }
 
-    /// Whether anything checks it.
-    pub fn is_checked(&self) -> bool {
-        self.checked.load(Relaxed)
+    /// How far its health check goes; `None`: nothing checks it.
+    pub fn check_layer(&self) -> Option<CheckLayer> {
+        CheckLayer::from_u8(self.checked.load(Relaxed))
     }
 
     /// What it counts as until its first check. That is no change: the statistics do not count it.
-    pub(crate) fn begin(&self, up: bool) {
+    pub(crate) fn begin(&self, up: bool, layer: CheckLayer) {
         if self.is_tracking() {
             return; // the state comes from the tracked server
         }
-        self.checked.store(true, Relaxed);
+        self.checked.store(layer as u8, Relaxed);
         self.up.store(up, Relaxed);
         self.pass_on(true);
     }
@@ -349,9 +487,10 @@ impl Server {
         if was_in_service && !in_service && self.cut_when_down {
             self.end_sessions(Why::Down);
         }
-        if in_service && !was_in_service && self.weight() > 0 {
-            let worse = self.cut_when_back.get().into_iter().flatten().filter_map(Weak::upgrade);
-            worse.for_each(|s| s.end_sessions(Why::BetterIsUp));
+        if in_service && !was_in_service && self.weight() > 0 && self.cut_backups_when_back
+            && let Some(pool) = self.shared.pool.upgrade()
+        {
+            pool.servers().iter().filter(|s| s.backup).for_each(|s| s.end_sessions(Why::BetterIsUp));
         }
         self.wake_waiting();
         self.pass_on(false);
@@ -396,28 +535,28 @@ impl Server {
     /// The connection limit now: `max_connections`, or with `minconn` and `fullconn` a limit
     /// that follows the pool's load (HAProxy `srv_dynamic_maxconn`).
     fn limit(&self) -> u32 {
-        let max = self.max_connections();
-        if self.minconn == 0 || self.fullconn == 0 || max == 0 || self.minconn >= max {
+        let (max, fullconn) = (self.max_connections(), self.shared.fullconn);
+        if self.minconn == 0 || fullconn == 0 || max == 0 || self.minconn >= max {
             return max;
         }
-        let load = self.beconn.load(Relaxed);
-        if load >= self.fullconn {
+        let load = self.shared.held.load(Relaxed);
+        if load >= fullconn {
             return max;
         }
-        let ramp = u64::from(load) * u64::from(max) / u64::from(self.fullconn);
+        let ramp = u64::from(load) * u64::from(max) / u64::from(fullconn);
         ramp.max(u64::from(self.minconn)).min(u64::from(max)) as u32
     }
 
     /// A place on it is free.
     pub(super) fn wake_next(&self) {
-        wake_oldest(&self.own_queue, &self.queue);
+        wake_oldest(&self.own_queue, &self.shared.queue);
     }
 
     /// Something else about it has changed. Everybody looks again: at worst there is no server
     /// left for them, and they need not wait for one.
     fn wake_waiting(&self) {
         self.own_queue.wake_all();
-        self.queue.wake_all();
+        self.shared.queue.wake_all();
     }
 
     /// Requests that wait for this server and no other.
@@ -437,6 +576,25 @@ impl Server {
 
     /// Takes one slot, never above the limit even under races between threads.
     pub(super) fn try_take(&self) -> bool {
+        let taken = self.take();
+        if taken && self.shared.fullconn > 0 {
+            self.shared.held.fetch_add(1, Ordering::AcqRel);
+        }
+        taken
+    }
+
+    /// Gives the slot back, and wakes one who waits for it.
+    pub(super) fn give_back(&self) {
+        let before = self.active.fetch_sub(1, Ordering::SeqCst);
+        debug_assert!(before > 0, "a place given back that nobody had");
+        if self.shared.fullconn > 0 {
+            self.shared.held.fetch_sub(1, Ordering::AcqRel);
+        }
+        // Also the balance factor refuses without max_connections, so always wake a waiter.
+        self.wake_next();
+    }
+
+    fn take(&self) -> bool {
         let max = self.limit();
         if max == 0 {
             self.active.fetch_add(1, Relaxed);

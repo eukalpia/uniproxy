@@ -8,7 +8,7 @@ impl Pool {
     /// The counter of the whole pool that the fetch `name` gives.
     pub fn counter(&self, name: &str) -> Option<i64> {
         Some(match name {
-            "be_conn" => self.servers.iter().map(|s| i64::from(s.active())).sum(),
+            "be_conn" => self.servers().iter().map(|s| i64::from(s.active())).sum(),
             "nbsrv" => self.in_use() as i64,
             "queue" => self.queued() as i64,
             // Nobody there to serve it: twice as long as it is.
@@ -26,12 +26,13 @@ impl Pool {
     }
 
     fn has_active(&self) -> bool {
-        self.servers.iter().any(|s| s.usable() && !s.backup)
+        self.servers().iter().any(|s| s.usable() && !s.backup)
     }
 
     /// How many servers get requests now: those that are no backups, or else the backups.
     fn in_use(&self) -> usize {
-        let usable = |backup| self.servers.iter().filter(|s| s.usable() && s.backup == backup).count();
+        let servers = self.servers();
+        let usable = |backup| servers.iter().filter(|s| s.usable() && s.backup == backup).count();
         match usable(false) {
             0 if self.allbackups => usable(true),
             0 => usable(true).min(1),
@@ -41,7 +42,8 @@ impl Pool {
 
     /// The sum over the servers that `of` picks; -1 when one of them has no limit.
     fn sum(&self, of: impl Fn(&Server) -> bool, count: impl Fn(&Server) -> Option<u32>) -> i64 {
-        let counts = self.servers.iter().filter(|s| of(s)).map(|s| count(s).map(i64::from));
+        let servers = self.servers();
+        let counts = servers.iter().filter(|s| of(s)).map(|s| count(s).map(i64::from));
         counts.sum::<Option<i64>>().unwrap_or(-1)
     }
 }

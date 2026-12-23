@@ -101,9 +101,9 @@ fn global_maxconn_out_of_range_is_error() {
 }
 
 #[test]
-fn global_log_ring_is_refused() {
+fn global_log_ring_needs_a_ring_section() {
     let d = fail(&site_with("global\n    log ring@buf local0\n", "", ""));
-    assert!(has_error(&d, 2, "ring@"), "{d:#?}");
+    assert!(has_error(&d, 2, "ring \"buf\" не объявлена"), "{d:#?}");
 }
 
 #[test]

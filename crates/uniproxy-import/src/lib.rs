@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 pub use diag::{Diagnostic, Severity};
+pub use server_line::{Around, SERVER_KEYWORDS, ServerLine, server_line};
 
 mod acme;
 mod bases;
@@ -24,9 +25,13 @@ mod extras;
 mod fcgi;
 mod interp;
 mod lexer;
+mod log_forwards;
+mod log_profiles;
 mod resolvers;
+mod rings;
 mod routes;
 mod sections;
+mod server_line;
 mod time;
 
 use diag::Diags;
@@ -72,6 +77,7 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
             base_dir,
             acls: base_dir.map_or_else(AclSet::new, |dir| AclSet::new().with_base_dir(dir)),
             unix_bind: interp::UnixBind::default(),
+            tls_defaults: Default::default(),
         };
         run(&sections, &mut cx)
     };
@@ -82,7 +88,7 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
     if diags.has_errors() {
         return failed(diags);
     }
-    if built.sites.is_empty() && built.tcp.is_empty() {
+    if built.sites.is_empty() && built.tcp.is_empty() && built.log_forwards.is_empty() {
         diags.error(
             0,
             "нет ни HTTP-сайтов, ни TCP-листенеров: переносить нечего",
@@ -183,6 +189,15 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
         }
     }
     cx.unix_bind = globals.unix_bind.clone();
+    let profiles = log_profiles::build(sections, cx.diags);
+    if let Some((name, line)) = globals.profile.clone() {
+        let mut opts = interp::logging::LogOpts { profile: Some((name, line)), tag: globals.tag.clone(), ..Default::default() };
+        log_profiles::apply(&mut opts, &profiles, cx.diags);
+        globals.tag = opts.tag;
+        if opts.format.is_some() || opts.error_format.is_some() || opts.format_sd.is_some() {
+            cx.diags.error(line, "log-profile с format или sd у глобального журнала не переносится: строки журнала задают секции");
+        }
+    }
 
     // Секции defaults разбираем сами по себе, чтобы ошибки в них не терялись,
     // даже если их никто не наследует. Повторы схлопываются в накопителе.
@@ -195,6 +210,9 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
     let userlists = extras::userlists(sections, cx.diags);
     let pages = error_pages::error_pages(sections, cx);
     let resolvers = resolvers::build(sections, cx.diags);
+    let rings = rings::build(sections, cx.diags);
+    rings::check_log_refs(sections, &rings, cx.diags);
+    let log_forwards = log_forwards::build(sections, cx);
 
     let named_checks = routes::health_named::build(sections, cx);
     let stores = certstore::build(sections, cx, bases::of(&globals).key.as_deref());
@@ -211,7 +229,8 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
         };
         let own_from = inherited.len();
         let body: Vec<&Directive> = inherited.iter().copied().chain(s.body.iter()).collect();
-        let p = interp::interpret(s.kind, s.name.clone(), s.line, &body, own_from, cx);
+        let mut p = interp::interpret(s.kind, s.name.clone(), s.line, &body, own_from, cx);
+        log_profiles::apply(&mut p.logs, &profiles, cx.diags);
         if let Some(line) = p.disabled {
             cx.diags.warn(line, "секция помечена disabled: пропущена");
             continue;
@@ -221,12 +240,14 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
 
     routes::health_named::resolve(&mut proxies, &named_checks, cx);
     certstore::apply(&mut proxies, &stores, &globals, cx);
+    bases::apply_ca(&mut proxies, &globals);
     let bandwidth = routes::limits(&mut proxies, cx);
     let mut built = routes::build(&proxies, &caches, userlists, pages, &globals, &resolvers, cx);
     fcgi::check_refs(&built.sites, &fastcgi_apps, cx.diags);
     built.fastcgi_apps = fastcgi_apps;
+    built.rings = rings;
+    built.log_forwards = log_forwards;
     built.bandwidth = bandwidth;
-    bases::apply_ca(&mut built.sites, bases::of(&globals).ca.as_deref());
     built.acme = acme.unwrap_or_default();
     Some(built)
 }
@@ -315,6 +336,9 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
             return;
         }
         _ => {}
+    }
+    if interp::tls_defaults::global(kw, args, d.line, cx) {
+        return;
     }
     if kw.starts_with("tune.") || kw.starts_with("ssl-default-") || kw.starts_with("ssl-dh-") {
         cx.diags.warn(

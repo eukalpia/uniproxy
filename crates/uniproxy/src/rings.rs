@@ -1,0 +1,69 @@
+//! The `rings` of the configuration at run time: each one is created with its size and settings,
+//! and each of its `servers` gets a thread that sends the lines of the ring.
+
+use std::sync::Arc;
+
+use uniproxy_config::model::{LogProto, RingDef};
+use uniproxy_log::{ForwardSpec, Proto, RingSet, RingSpec};
+use uniproxy_rt::note;
+
+/// The rings, empty of servers, by name. Checks the names and sizes the same way at load time and
+/// when the configuration is only checked.
+pub(crate) fn create(defs: &[RingDef]) -> Result<RingSet, String> {
+    let set = RingSet::new();
+    for d in defs {
+        let spec = RingSpec { capacity: d.size, maxlen: d.maxlen, format: d.format };
+        set.create_with(&d.name, spec).map_err(|e| format!("ring {}: {e}", d.name))?;
+    }
+    Ok(set)
+}
+
+/// Starts the forwarding threads of the rings: one per `server` line.
+pub(crate) fn forward(set: &RingSet, defs: &[RingDef]) -> Result<(), String> {
+    for d in defs {
+        let Some(ring) = set.get(&d.name) else { continue };
+        for s in &d.servers {
+            let spec = ForwardSpec {
+                addrs: s.addrs.clone(),
+                proto: match s.proto {
+                    LogProto::Legacy => Proto::Legacy,
+                    LogProto::OctetCount => Proto::OctetCount,
+                },
+                connect_timeout: d.connect,
+                write_timeout: d.server,
+            };
+            uniproxy_log::forward(Arc::clone(&ring), spec).map_err(|e| format!("ring {} server {}: {e}", d.name, s.name))?;
+            note!("ring {} -> {} ({})", d.name, s.name, s.addrs.first().map_or(String::new(), |a| a.to_string()));
+        }
+    }
+    Ok(())
+}
+
+/// Most bytes one `show events` gives. A ring may hold a gigabyte; one reply must not.
+const MAX_EVENT_BYTES: usize = 8 << 20;
+
+/// The rings of the process as `show events` reads them.
+pub(crate) struct RingEvents {
+    rings: Arc<RingSet>,
+    /// The name and the description of each.
+    named: Vec<(String, String)>,
+}
+
+impl RingEvents {
+    pub(crate) fn new(rings: Arc<RingSet>, defs: &[RingDef]) -> RingEvents {
+        RingEvents { rings, named: defs.iter().map(|d| (d.name.clone(), d.description.clone())).collect() }
+    }
+}
+
+impl uniproxy_admin::Events for RingEvents {
+    fn rings(&self) -> Vec<(String, String, u64)> {
+        let dropped = |name: &str| self.rings.get(name).map_or(0, |r| r.stats().dropped);
+        self.named.iter().map(|(name, about)| (name.clone(), about.clone(), dropped(name))).collect()
+    }
+
+    /// The newest lines, so that a dump of a full ring shows what is most recent.
+    fn lines(&self, ring: &str) -> Option<Vec<Vec<u8>>> {
+        let newest = self.rings.get(ring)?.newest(uniproxy_admin::MAX_EVENT_LINES, MAX_EVENT_BYTES);
+        Some(newest.iter().map(|line| line.to_vec()).collect())
+    }
+}

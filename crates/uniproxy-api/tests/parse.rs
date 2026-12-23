@@ -189,17 +189,23 @@ fn show_table_rejects_unknown_operator() {
 }
 
 #[test]
+fn show_events_parses_its_options_and_the_ring() {
+    assert_eq!(
+        one("show events -0ns events"),
+        Command::ShowEvents(uniproxy_api::command::EventsOptions {
+            ring: Some("events".into()),
+            nul: true,
+            seek_new: true,
+            sanitize: true,
+            ..Default::default()
+        })
+    );
+    assert!(matches!(one("show events -x"), Command::Invalid { .. }));
+}
+
+#[test]
 fn show_errors_events_activity_threads_pools_are_unsupported_not_errors() {
-    for (line, name) in [
-        ("show events", "show events"),
-        ("show pools", "show pools"),
-    ] {
-        assert_eq!(
-            one(line),
-            Command::Unsupported { name: name.into() },
-            "{line}"
-        );
-    }
+    assert_eq!(one("show pools"), Command::Unsupported { name: "show pools".into() }, "show pools");
 }
 
 #[test]

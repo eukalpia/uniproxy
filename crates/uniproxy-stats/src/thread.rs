@@ -10,24 +10,30 @@ use crate::block::{Block, keep_most};
 use crate::hist::{self, bucket_index, duration_us};
 use crate::layout::{Layout, be, fe};
 use crate::rate;
-use crate::registry::{BackendId, FrontendId, ServerId};
+use crate::registry::{BackendId, FrontendId};
+use crate::tally::Tally;
 
 /// The statistics handle of one event-loop thread.
 ///
 /// Created by [`Registry::thread`](crate::Registry::thread). It writes only into
-/// its own block. It is `Send` so it can move into its thread, and `!Sync` so that
+/// the copy of its thread. It is `Send` so it can move into its thread, and `!Sync` so that
 /// two threads cannot use one handle at once. Dropping it releases the claim.
 pub struct ThreadStats {
     block: Arc<Block>,
+    /// Where the copy of the thread begins in it.
+    copy: usize,
+    thread: usize,
     claim: Arc<AtomicBool>,
     layout: Layout,
     _not_sync: PhantomData<Cell<()>>,
 }
 
 impl ThreadStats {
-    pub(crate) fn new(block: Arc<Block>, claim: Arc<AtomicBool>, layout: Layout) -> Self {
+    pub(crate) fn new(block: Arc<Block>, thread: usize, claim: Arc<AtomicBool>, layout: Layout) -> Self {
         Self {
+            copy: block.copy_of(thread),
             block,
+            thread,
             claim,
             layout,
             _not_sync: PhantomData,
@@ -46,7 +52,7 @@ impl ThreadStats {
         );
         FrontendCounters {
             block: &self.block,
-            base: self.layout.frontend_base(id.index()),
+            base: self.copy + self.layout.frontend_base(id.index()),
         }
     }
 
@@ -62,24 +68,14 @@ impl ThreadStats {
         );
         BackendCounters {
             block: &self.block,
-            base: self.layout.backend_base(id.index()),
+            base: self.copy + self.layout.backend_base(id.index()),
         }
     }
 
-    /// Counters of server `id`.
-    ///
-    /// # Panics
-    /// Panics if `id` is not from this registry.
+    /// Counters of a server of the same registry.
     #[inline]
-    pub fn server(&self, id: ServerId) -> BackendCounters<'_> {
-        assert!(
-            id.index() < self.layout.servers,
-            "server id from another registry"
-        );
-        BackendCounters {
-            block: &self.block,
-            base: self.layout.server_base(id.index()),
-        }
+    pub fn server<'a>(&self, tally: &'a Tally) -> BackendCounters<'a> {
+        BackendCounters { block: &tally.block, base: tally.block.copy_of(self.thread) }
     }
 }
 

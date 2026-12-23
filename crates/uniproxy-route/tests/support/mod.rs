@@ -41,6 +41,8 @@ pub fn config(sites: Vec<Site>) -> Config {
         bandwidth: Vec::new(),
         trusted_proxies: Default::default(),
         dns: Default::default(),
+        rings: Vec::new(),
+        log_forwards: Vec::new(),
     }
 }
 

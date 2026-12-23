@@ -9,6 +9,8 @@ use uniproxy_core::hashing::MapTable;
 use uniproxy_core::lb::{Algo, HashMethod, HashOptions, Lease, Picker, Pool, PoolOptions, ServerSpec};
 use uniproxy_rt as rt;
 
+use crate::support::numbers;
+
 const METHODS: [HashMethod; 3] = [HashMethod::Rendezvous, HashMethod::MapBased, HashMethod::Consistent];
 
 fn spec(port: u16, weight: u16, max_connections: Option<u32>) -> ServerSpec {
@@ -39,11 +41,11 @@ fn key_of(i: u64) -> u64 {
 }
 
 /// A keyed pick; the lease is returned so the caller decides how long it is held.
-fn lease(picker: &Picker, key: u64, avoid: &[usize]) -> Lease {
+fn lease(picker: &Picker, key: u64, avoid: &[u64]) -> Lease {
     rt::block_on(picker.pick_wait_keyed(client(), Some(key), avoid, Duration::from_secs(1))).expect("a server")
 }
 
-fn index(picker: &Picker, key: u64, avoid: &[usize]) -> usize {
+fn index(picker: &Picker, key: u64, avoid: &[u64]) -> usize {
     lease(picker, key, avoid).index()
 }
 
@@ -139,10 +141,11 @@ fn retries_go_to_a_stable_second_choice() {
         for i in 0..2_000u64 {
             let key = key_of(i);
             let first = index(&picker, key, &[]);
-            let second = index(&picker, key, &[first]);
+            let avoid = [p.servers()[first].number()];
+            let second = index(&picker, key, &avoid);
             assert_ne!(second, first, "{method:?}: retry must not repeat the refused server");
-            assert_eq!(index(&picker, key, &[first]), second, "{method:?}: second choice moved");
-            assert_eq!(index(&other_thread, key, &[first]), second, "{method:?}: second choice depends on the thread");
+            assert_eq!(index(&picker, key, &avoid), second, "{method:?}: second choice moved");
+            assert_eq!(index(&other_thread, key, &avoid), second, "{method:?}: second choice depends on the thread");
         }
     }
 }
@@ -154,12 +157,12 @@ fn a_full_server_is_stepped_over_like_a_retry() {
         let p = pool_with(specs, method, None);
         let picker = p.picker(0);
         // Server 0 is at its limit for the whole loop.
-        let _held = picker.pick_again(0, &[]).expect("server 0 is free");
+        let _held = picker.pick_again(p.servers()[0].number(), &[]).expect("server 0 is free");
         for i in 0..1_000u64 {
             let key = key_of(i);
             let with_full = index(&picker, key, &[]);
             assert_ne!(with_full, 0, "{method:?}: a full server was picked");
-            assert_eq!(index(&picker, key, &[0]), with_full, "{method:?}: full and retry disagree");
+            assert_eq!(index(&picker, key, &numbers(&p, [0])), with_full, "{method:?}: full and retry disagree");
         }
     }
 }
@@ -188,7 +191,7 @@ fn table_is_rebuilt_only_when_the_set_or_a_weight_changes() {
 
     // A retry changes only `avoid`, which is not part of the table.
     for i in 0..1_000 {
-        index(&picker, key_of(i), &[1]);
+        index(&picker, key_of(i), &numbers(&p, [1]));
     }
     assert_eq!(picker.table_rebuilds(), 1);
 
@@ -217,7 +220,7 @@ fn a_retry_goes_beyond_the_balance_factor_rather_than_wait() {
         let other = 1 - busy.index();
         // One request on `busy` of two in all: only `other` is within the bound.
         assert_eq!(index(&picker, 7, &[]), other, "{method:?}");
-        let got = picker.pick(client(), &[other]).map(|l| l.index());
+        let got = picker.pick(client(), &[p.servers()[other].number()]).map(|l| l.index());
         assert_eq!(got, Some(busy.index()), "{method:?}");
     }
 }

@@ -130,7 +130,7 @@ impl Seen<'_> {
     }
 
     fn server(&self) -> Option<&Server> {
-        self.listener.pool.servers().get(self.visit.server?).map(|s| &**s)
+        self.visit.server.as_ref().map(|seat| &**seat.server())
     }
 
     fn place(&self) -> Place<'_> {

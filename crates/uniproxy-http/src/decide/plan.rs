@@ -117,8 +117,8 @@ impl Times {
 /// What ties a request to a particular server.
 #[derive(Default)]
 pub(crate) struct Persistence {
-    /// `use_server` chose this server of the pool.
-    pub server: Option<usize>,
+    /// `use_server` chose the server with this number.
+    pub server: Option<u64>,
     /// `option persist` or `force_persist`: the cookie's server is used even when it is down.
     pub forced: bool,
     /// `ignore_persist`: no cookie is read, rewritten or set for this request.
@@ -194,7 +194,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         cache_ticket,
         cache_inval,
         compress: proxy.compress.is_some().then(|| Box::new(CompressReq::of(&req, d.conn.h2))),
-        snapshot: (rules_on_response(d, route) || proxy.introduces).then(|| Box::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
+        snapshot: (rules_on_response(d, route) || proxy.pool.introduces()).then(|| Box::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
         times: Times::of(proxy, edits),
         pace,
     })

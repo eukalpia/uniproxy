@@ -32,6 +32,7 @@ fn params(p: &TlsPolicy) -> TlsParams {
         min: p.min_version,
         max: p.max_version,
         cipher_suites: p.cipher_suites.clone(),
+        cipher_order: p.cipher_order,
         curves: p.curves.clone(),
         tickets: p.tickets,
     }

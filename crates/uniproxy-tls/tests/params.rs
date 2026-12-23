@@ -11,7 +11,7 @@ use common::{Ca, Leaf, both, ca, crl, leaf, leaf_serial, recv_exact, run, send_b
 use rustls::pki_types::ServerName;
 use uniproxy_rt::{TcpListener, TcpStream};
 use uniproxy_tls::{
-    CertStore, ClientAuthPem, ClientConfig, ClientOptions, RootsChoice, ServerConfig, TlsClientStream, TlsParams,
+    CertStore, CipherOrder, ClientAuthPem, ClientConfig, ClientOptions, RootsChoice, ServerConfig, TlsClientStream, TlsParams,
     TlsStream, TlsVersion, client_config_with, crls_from_pem, server_config_params,
 };
 
@@ -141,6 +141,28 @@ fn negotiated_suite_and_curve_are_the_configured_ones_in_tls12() {
         let (s, _c) = ok_both(handshake(cfg, client_config_with(trusting(&ca)).unwrap(), "localhost").await);
         let n = s.negotiated().unwrap();
         assert_eq!((n.protocol, n.cipher, n.curve), ("TLSv1.2", Some("ECDHE-ECDSA-AES256-GCM-SHA384"), Some("P-384")));
+    });
+}
+
+/// Both sides have both suites, and each has the other one first.
+#[test]
+fn the_order_that_counts_is_the_configured_one() {
+    run(async {
+        let ca = ca();
+        let srv = leaf(&ca, &["localhost"]);
+        for (order, wanted) in [
+            (CipherOrder::Client, "TLS_AES_128_GCM_SHA256"),
+            (CipherOrder::Server, "TLS_CHACHA20_POLY1305_SHA256"),
+        ] {
+            let mut p = params(TlsVersion::Tls13, TlsVersion::Tls13);
+            p.cipher_suites = vec!["TLS_CHACHA20_POLY1305_SHA256".into(), "TLS_AES_128_GCM_SHA256".into()];
+            p.cipher_order = order;
+            let mut c = trusting(&ca);
+            c.params = params(TlsVersion::Tls13, TlsVersion::Tls13);
+            c.params.cipher_suites = vec!["TLS_AES_128_GCM_SHA256".into(), "TLS_CHACHA20_POLY1305_SHA256".into()];
+            let (s, _c) = ok_both(handshake(server(&srv, &p, None), client_config_with(c).unwrap(), "localhost").await);
+            assert_eq!(s.negotiated().unwrap().cipher, Some(wanted), "{order:?}");
+        }
     });
 }
 

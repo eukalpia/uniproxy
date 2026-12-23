@@ -108,10 +108,10 @@ impl<'a> Place<'a> {
     pub fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
         let known = |rate: Option<u64>| rate.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
         if name.starts_with("srv_") {
-            let k = self.pool.server_named(arg?)?;
+            let server = self.pool.server_named(arg?)?;
             return match name {
-                "srv_sess_rate" => known(self.meter.session_rate(Some(k))),
-                _ => self.pool.servers()[k].counter(name),
+                "srv_sess_rate" => known(self.meter.session_rate(Some(&server))),
+                _ => server.counter(name),
             };
         }
         match name {

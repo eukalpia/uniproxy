@@ -84,6 +84,11 @@ pub trait Backend {
         Err(not_implemented("show sess"))
     }
 
+    /// The servers, for the commands that add and remove them; `None`: they stay as they are.
+    fn roster(&mut self) -> Option<&mut dyn crate::roster::Roster> {
+        None
+    }
+
     /// The certificate files for `show|new|set|commit|abort|del ssl cert`. `None`: the backend
     /// keeps none, and the commands say so.
     fn certs(&mut self) -> Option<&mut dyn CertFiles> {
@@ -110,6 +115,16 @@ pub trait Backend {
     /// `Err` with the reason when it never will. Checked again while the driver waits.
     fn wait_check(&self, _condition: &crate::command::WaitCondition) -> Result<bool, String> {
         Err("'wait' conditions are not supported here.".into())
+    }
+
+    /// The rings of the log, for `show events` without a name.
+    fn event_rings(&self) -> Vec<EventRing> {
+        Vec::new()
+    }
+
+    /// The lines a ring holds, oldest first, without their ends. `None`: there is no such ring.
+    fn event_lines(&self, _ring: &str) -> Option<Vec<Vec<u8>>> {
+        None
     }
 
     /// The last bad request and response of each proxy, for `show errors`.
@@ -225,6 +240,15 @@ pub trait StickTable {
     fn remove(&mut self, key: &str) -> bool;
     /// Removes every entry. Returns how many there were.
     fn clear(&mut self) -> usize;
+}
+
+/// A ring of the log, as `show events` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventRing {
+    pub name: String,
+    pub description: String,
+    /// Lines the ring refused: too big, or the writers could not wait for them.
+    pub dropped: u64,
 }
 
 /// An entry of a map or of the list of an ACL, which has no value.

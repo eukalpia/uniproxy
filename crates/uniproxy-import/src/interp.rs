@@ -21,10 +21,10 @@ mod errorpages;
 mod hash;
 mod healthcheck_section;
 mod http_rules;
-mod logging;
+pub(crate) mod logging;
 mod option;
 mod persist;
-mod place;
+pub(crate) mod place;
 mod server;
 mod server_dns;
 mod server_more;
@@ -32,6 +32,9 @@ mod server_proxy;
 mod process;
 mod run;
 mod tune;
+pub(crate) mod tls_defaults;
+mod tls_lists;
+mod tls_versions;
 mod server_template;
 mod server_tls;
 mod site_opts;
@@ -44,8 +47,6 @@ mod use_backend;
 pub(crate) use self::acl::AclDef;
 pub(crate) use self::bandwidth::{BandwidthFilter, Shared};
 pub(crate) use self::bind::CertSource;
-pub(crate) use self::bind_opts::{listen_tls, ListenTls};
-pub(crate) use self::server_tls::Versions;
 pub(crate) use self::cache::CacheRef;
 pub(crate) use self::check_more::CheckExtra;
 pub(crate) use self::checks::Check;
@@ -98,6 +99,8 @@ pub struct Ctx<'a> {
     pub acls: AclSet,
     /// `unix-bind` of the global section.
     pub unix_bind: UnixBind,
+    /// `ssl-default-bind-*` and `ssl-default-server-*` of the global section.
+    pub tls_defaults: tls_defaults::TlsDefaults,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +232,9 @@ impl Proxy {
             Kind::Acme => "acme",
             Kind::Healthcheck => "healthcheck",
             Kind::FcgiApp => "fcgi-app",
+            Kind::Ring => "ring",
+            Kind::LogForward => "log-forward",
+            Kind::LogProfile => "log-profile",
         }
     }
 }

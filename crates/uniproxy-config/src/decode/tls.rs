@@ -17,13 +17,14 @@ const TLS_GLOBAL_KEYS: &[&str] = &[
     "min_version",
     "max_version",
     "cipher_suites",
+    "cipher_order",
     "curves",
     "tickets",
     "default_cert",
 ];
 
 const TCP_TLS_KEYS: &[&str] =
-    &["cert", "key", "certs", "min_version", "max_version", "cipher_suites", "curves", "tickets", "alpn", "client_auth"];
+    &["cert", "key", "certs", "min_version", "max_version", "cipher_suites", "cipher_order", "curves", "tickets", "alpn", "client_auth"];
 
 const CLIENT_AUTH_KEYS: &[&str] = &["ca", "verify", "crl"];
 
@@ -67,6 +68,9 @@ fn decode_policy(d: &mut Diags, entries: &[Entry], pos: Pos, base: &TlsPolicy) -
     }
     if let Some(e) = get(entries, "cipher_suites") {
         p.cipher_suites = decode_suites(d, &e.value)?;
+    }
+    if let Some(e) = get(entries, "cipher_order") {
+        p.cipher_order = typed(d, &e.value, value::parse_cipher_order)?;
     }
     if let Some(e) = get(entries, "curves") {
         p.curves = decode_curves(d, &e.value)?;

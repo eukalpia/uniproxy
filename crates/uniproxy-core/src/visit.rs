@@ -8,6 +8,7 @@ use uniproxy_acl::conn_error::ConnError;
 use uniproxy_rules::{LogLevel, Vars};
 
 use crate::greeting::{ClientTls, Ends};
+use crate::lb::Seat;
 use crate::proxy_protocol::Tlvs;
 use crate::sessions::Session;
 
@@ -35,8 +36,8 @@ pub struct Visit {
     pub tls: Option<ClientTls>,
     /// How long its PROXY header and its TLS handshake took.
     pub greeted: Duration,
-    /// The last server that was tried, by its place in the pool.
-    pub server: Option<usize>,
+    /// The last server that was tried.
+    pub server: Option<Seat>,
     /// How long the client waited for the rules and a free server, and then for a connection to
     /// one, with the retries. `None`: it did not get that far.
     pub queued: Option<Duration>,

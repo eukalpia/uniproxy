@@ -119,6 +119,19 @@ pub(super) fn backend_tls(t: &uniproxy_config::model::BackendTls) -> Option<Stri
         parts.push(format!("min_version: {}", quote(version_text(t.min_version))));
         parts.push(format!("max_version: {}", quote(version_text(t.max_version))));
     }
+    for (key, file) in [("crl", &t.crl), ("cert", &t.cert), ("key", &t.key)] {
+        if let Some(file) = file {
+            parts.push(format!("{key}: {}", quote(&file.display().to_string())));
+        }
+    }
+    if !t.cipher_suites.is_empty() {
+        let items: Vec<String> = t.cipher_suites.iter().map(|s| quote(s)).collect();
+        parts.push(format!("cipher_suites: [{}]", items.join(", ")));
+    }
+    if !t.curves.is_empty() {
+        let items: Vec<String> = t.curves.iter().map(|s| quote(s)).collect();
+        parts.push(format!("curves: [{}]", items.join(", ")));
+    }
     Some(format!("{{{}}}", parts.join(", ")))
 }
 

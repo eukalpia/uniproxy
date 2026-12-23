@@ -34,7 +34,7 @@ pub struct Response {
 }
 
 impl Response {
-    fn ok(text: impl Into<String>) -> Self {
+    pub(crate) fn ok(text: impl Into<String>) -> Self {
         Response {
             text: text.into(),
             error: false,
@@ -42,7 +42,7 @@ impl Response {
         }
     }
 
-    fn err(text: impl Into<String>) -> Self {
+    pub(crate) fn err(text: impl Into<String>) -> Self {
         Response {
             text: text.into(),
             error: true,
@@ -203,6 +203,7 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
                 .collect();
             Response::ok(crate::errors::render_errors(&shown))
         }
+        Command::ShowEvents(opts) => crate::events::run(opts, session.level(), backend),
         Command::ShowServersState { backend: be } => {
             if let Some(name) = be
                 && !backend.backend_names().iter().any(|n| n == name)
@@ -285,6 +286,7 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
         Command::Map(m) => maps::run(m, backend),
 
         Command::Server(s) => server_command(s, backend),
+        Command::Roster(r) => crate::roster::run(r, backend),
         Command::Frontend(f) => frontend_command(f, backend),
         Command::MaxconnGlobal(v) => match backend.set_global_maxconn(*v) {
             Ok(()) => Response::ok(""),

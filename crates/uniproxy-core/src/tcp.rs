@@ -159,7 +159,7 @@ async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &T
     let Some((server, lease, took)) = connect_with_retries(at, picker, &mut visit, cfg).await else {
         return;
     };
-    let session = meter.session(lease.index(), took);
+    let session = meter.session(lease.seat(), took);
     let moved = |way, n| {
         let sum = if way == Way::Up { &visit.up } else { &visit.down };
         sum.set(sum.get() + n);
@@ -195,7 +195,7 @@ async fn connect_with_retries(
     visit: &mut Reported,
     cfg: &TcpProxyConfig,
 ) -> Option<(crate::upstream::Upstream, Lease, Duration)> {
-    let mut avoid: Vec<usize> = Vec::new();
+    let mut avoid: Vec<u64> = Vec::new();
     for attempt in 0..=cfg.retries {
         (visit.end, visit.retries) = ("KQ", attempt);
         let started = Instant::now();
@@ -212,7 +212,7 @@ async fn connect_with_retries(
             }
         };
         let server = lease.server();
-        (visit.end, visit.server) = ("KC", Some(lease.index()));
+        (visit.end, visit.server) = ("KC", Some(lease.seat().clone()));
         visit.session.asks(server);
         let started = Instant::now();
         let alpn = visit.tls.as_ref().and_then(|t| t.alpn.as_deref());
@@ -228,8 +228,8 @@ async fn connect_with_retries(
             Err(e) => {
                 visit.end = if e.kind() == std::io::ErrorKind::TimedOut { "sC" } else { "SC" };
                 server.unreachable(&e);
-                at.meter.unreachable(lease.index(), attempt < cfg.retries);
-                avoid.push(lease.index());
+                at.meter.unreachable(server, attempt < cfg.retries);
+                avoid.push(server.number());
             }
         }
     }

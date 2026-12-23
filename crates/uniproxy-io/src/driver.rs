@@ -53,6 +53,12 @@ pub struct Completion {
 /// rest would wait. (HAProxy has `tune.maxaccept` for the same.)
 pub const ACCEPT_BATCH: usize = 32;
 
+/// Datagrams taken from a socket in one go, for the same reason.
+pub const DATAGRAM_BATCH: usize = 64;
+
+/// How long a datagram is, and who sent it: `None` if the sender has no IP address.
+pub type Datagram = (usize, Option<SocketAddr>);
+
 /// A connection, and the address of the client: `None` if it came through a unix socket.
 pub type Accepted = (Sock, Option<SocketAddr>);
 
@@ -63,6 +69,9 @@ pub enum Op {
     Accept(io::Result<Vec<Accepted>>),
     /// Bytes appended to the buffer's data (`commit` already done). `Ok(0)` is EOF.
     Recv(io::Result<usize>, Buf),
+    /// Datagrams appended to the buffer's data, one after another: at least one, at most
+    /// [`DATAGRAM_BATCH`].
+    Datagrams(io::Result<Vec<Datagram>>, Buf),
     /// Bytes written from `buf.as_slice()`. The driver does not `advance` the buffer.
     Send(io::Result<usize>, Buf),
     Connect(io::Result<()>),
@@ -96,6 +105,7 @@ pub struct SockKey {
 enum ReadOp {
     Accept(Token),
     Recv { token: Token, buf: Buf, stream: bool },
+    Datagrams { token: Token, buf: Buf, longest: usize },
 }
 
 enum WriteOp {
@@ -162,6 +172,12 @@ impl Driver {
     /// Receives one datagram into `buf.spare_mut()`.
     pub fn recv_datagram(&mut self, s: &Sock, buf: Buf, token: Token) {
         self.submit_read(s.as_raw_fd(), ReadOp::Recv { token, buf, stream: false });
+    }
+
+    /// Receives the datagrams that wait at `s`, or the next one, into `buf.spare_mut()`, as long
+    /// as `longest` bytes are free there. What a datagram has beyond `longest` bytes is lost.
+    pub fn recv_datagrams(&mut self, s: &Sock, buf: Buf, longest: usize, token: Token) {
+        self.submit_read(s.as_raw_fd(), ReadOp::Datagrams { token, buf, longest });
     }
 
     /// Sends `buf.as_slice()`; may write only part of it.
@@ -386,7 +402,7 @@ impl std::fmt::Debug for Driver {
 
 fn read_token(op: &ReadOp) -> Token {
     match op {
-        ReadOp::Accept(t) | ReadOp::Recv { token: t, .. } => *t,
+        ReadOp::Accept(t) | ReadOp::Recv { token: t, .. } | ReadOp::Datagrams { token: t, .. } => *t,
     }
 }
 
@@ -443,7 +459,49 @@ fn do_read(fd: RawFd, op: ReadOp) -> Step<ReadOp> {
                 Err(e) => Step::Done(Completion { token, op: Op::Recv(Err(e), buf) }, true),
             }
         }
+        ReadOp::Datagrams { token, mut buf, longest } => {
+            let mut taken = Vec::new();
+            let mut ready = true;
+            let result = loop {
+                let spare = buf.spare_mut();
+                if longest == 0 || spare.len() < longest {
+                    let full = io::Error::new(io::ErrorKind::InvalidInput, "no room for a datagram");
+                    break if taken.is_empty() { Err(full) } else { Ok(taken) };
+                }
+                match recv_from(fd, &mut spare[..longest]) {
+                    Ok((n, from)) => {
+                        buf.commit(n);
+                        taken.push((n, from));
+                    }
+                    Err(e) if would_block(&e) => {
+                        if taken.is_empty() {
+                            return Step::Again(ReadOp::Datagrams { token, buf, longest });
+                        }
+                        ready = false;
+                        break Ok(taken);
+                    }
+                    // An error comes back with the next receive, if it stays.
+                    Err(e) => break if taken.is_empty() { Err(e) } else { Ok(taken) },
+                }
+                if taken.len() == DATAGRAM_BATCH {
+                    break Ok(taken);
+                }
+            };
+            Step::Done(Completion { token, op: Op::Datagrams(result, buf) }, ready)
+        }
     }
+}
+
+/// Receives one datagram, and tells who sent it.
+fn recv_from(fd: RawFd, into: &mut [u8]) -> io::Result<Datagram> {
+    let mut storage = sys::zeroed_storage();
+    let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    // SAFETY: `into` is a valid writable region of its length; `storage` and `len` are valid for
+    // writes of the advertised size.
+    let n = uninterrupted(|| unsafe {
+        libc::recvfrom(fd, into.as_mut_ptr().cast(), into.len(), 0, (&mut storage as *mut libc::sockaddr_storage).cast(), &mut len)
+    })?;
+    Ok((n, sys::sockaddr_to(&storage).ok()))
 }
 
 fn do_write(fd: RawFd, op: WriteOp) -> Step<WriteOp> {

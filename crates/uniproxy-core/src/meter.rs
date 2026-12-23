@@ -4,11 +4,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use uniproxy_stats::{BackendId, FrontendId, Registry, RegistryBuilder, ServerId, ThreadStats};
+use uniproxy_stats::{BackendCounters, BackendId, FrontendId, Registry, RegistryBuilder, ThreadStats};
 
 use crate::gate::Gate;
-use crate::lb::Pool;
-use crate::overview::{Backend, CheckLayer, Mode, Overview};
+use crate::lb::{Pool, Seat, Server};
+use crate::overview::{Backend, Mode, Overview, count_servers};
 use crate::pace::Way;
 
 /// A TCP listener whose connections are counted.
@@ -17,7 +17,6 @@ pub struct Listener {
     pub pool: Arc<Pool>,
     /// The frontend the listener is accepted by.
     pub gate: Arc<Gate>,
-    pub check: Option<CheckLayer>,
 }
 
 /// The counters of all TCP listeners.
@@ -30,7 +29,6 @@ pub struct Meters {
 struct Ids {
     frontend: FrontendId,
     backend: BackendId,
-    servers: Vec<ServerId>,
 }
 
 impl Meters {
@@ -39,12 +37,13 @@ impl Meters {
         let (mut ids, mut frontends, mut backends) = (Vec::new(), Vec::new(), Vec::new());
         for l in listeners {
             let (frontend, backend) = (registry.frontend(&l.name), registry.backend(&l.name));
-            let servers: Vec<_> = l.pool.servers().iter().map(|s| registry.server(backend, s.name(), s.backup)).collect();
-            ids.push(Arc::new(Ids { frontend, backend, servers: servers.clone() }));
+            ids.push(Arc::new(Ids { frontend, backend }));
             frontends.push(l.gate);
-            backends.push(Backend { id: backend, name: l.name, pool: l.pool, servers, check: l.check });
+            backends.push(Backend { id: backend, name: l.name, pool: l.pool });
         }
-        let stats = Arc::new(registry.build(threads.max(1)).map_err(|e| format!("stats: {e}"))?);
+        let failed = |e| format!("stats: {e}");
+        let stats = Arc::new(registry.build(threads.max(1)).map_err(failed)?);
+        backends.iter().try_for_each(|b| count_servers(&stats, b.id, &b.pool)).map_err(failed)?;
         Ok(Meters { overview: Overview { mode: Mode::Tcp, stats, frontends, backends }, ids })
     }
 
@@ -71,6 +70,14 @@ struct Counters {
     ids: Arc<Ids>,
 }
 
+impl Counters {
+    /// Those of the backend and those of `server`.
+    fn of_both<'a>(&'a self, server: &'a Server) -> impl Iterator<Item = BackendCounters<'a>> {
+        let of_server = server.tally().map(|tally| self.stats.server(tally));
+        std::iter::once(self.stats.backend(self.ids.backend)).chain(of_server)
+    }
+}
+
 impl Meter {
     /// A client has connected. It has gone when the result is dropped.
     pub fn connected(&self) -> Client {
@@ -91,10 +98,10 @@ impl Meter {
     }
 
     /// Sessions with servers per second: of all of them, or of one.
-    pub fn session_rate(&self, server: Option<usize>) -> Option<u64> {
+    pub fn session_rate(&self, server: Option<&Server>) -> Option<u64> {
         let c = self.0.as_ref()?;
         Some(match server {
-            Some(k) => c.registry.server_rate(*c.ids.servers.get(k)?),
+            Some(server) => c.registry.server_rate(server.tally()?),
             None => c.registry.backend_rate(c.ids.backend),
         })
     }
@@ -114,9 +121,9 @@ impl Meter {
     }
 
     /// A server cannot be reached; whether another one is tried.
-    pub fn unreachable(&self, server: usize, again: bool) {
+    pub fn unreachable(&self, server: &Server, again: bool) {
         if let Some(c) = &self.0 {
-            for b in [c.stats.backend(c.ids.backend), c.stats.server(c.ids.servers[server])] {
+            for b in c.of_both(server) {
                 b.connect_error();
                 if again {
                     b.retry();
@@ -126,14 +133,14 @@ impl Meter {
     }
 
     /// A client is being served, until the result is dropped.
-    pub fn session(&self, server: usize, connect: Duration) -> Session {
+    pub fn session(&self, server: &Seat, connect: Duration) -> Session {
         if let Some(c) = &self.0 {
-            for b in [c.stats.backend(c.ids.backend), c.stats.server(c.ids.servers[server])] {
+            for b in c.of_both(server) {
                 b.session_opened(c.registry.now_ms());
                 b.connect_time(connect);
             }
         }
-        Session { meter: self.clone(), server, since: Instant::now() }
+        Session { meter: self.clone(), server: server.clone(), since: Instant::now() }
     }
 }
 
@@ -149,7 +156,7 @@ impl Drop for Client {
 
 pub struct Session {
     meter: Meter,
-    server: usize,
+    server: Seat,
     since: Instant,
 }
 
@@ -158,17 +165,14 @@ impl Session {
     pub fn moved(&self, way: Way, n: u64) {
         let Some(c) = &self.meter.0 else { return };
         let frontend = c.stats.frontend(c.ids.frontend);
-        let (backend, server) = (c.stats.backend(c.ids.backend), c.stats.server(c.ids.servers[self.server]));
         match way {
             Way::Up => {
                 frontend.bytes_in(n);
-                backend.bytes_in(n);
-                server.bytes_in(n);
+                c.of_both(&self.server).for_each(|b| b.bytes_in(n));
             }
             Way::Down => {
                 frontend.bytes_out(n);
-                backend.bytes_out(n);
-                server.bytes_out(n);
+                c.of_both(&self.server).for_each(|b| b.bytes_out(n));
             }
         }
     }
@@ -177,7 +181,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         if let Some(c) = &self.meter.0 {
-            for b in [c.stats.backend(c.ids.backend), c.stats.server(c.ids.servers[self.server])] {
+            for b in c.of_both(&self.server) {
                 b.session_closed();
                 b.total_time(self.since.elapsed());
             }

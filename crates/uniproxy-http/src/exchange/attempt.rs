@@ -94,7 +94,7 @@ async fn ask<O: Outlet>(
                     ex.stages.answered = Some(rt::now());
                     return Ok((conn, got));
                 }
-                tries.failed(conn.lease.index(), choice.is_pinned(&conn.lease));
+                tries.failed(conn.lease.server().number(), choice.is_pinned(&conn.lease));
                 continue;
             }
             Err(m) => m,
@@ -119,7 +119,7 @@ async fn ask<O: Outlet>(
         if !(retry && tries.left()) {
             return failed;
         }
-        tries.failed(conn.lease.index(), choice.is_pinned(&conn.lease));
+        tries.failed(conn.lease.server().number(), choice.is_pinned(&conn.lease));
     }
 }
 

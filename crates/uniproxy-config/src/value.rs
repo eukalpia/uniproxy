@@ -287,6 +287,14 @@ pub fn parse_proxy_protocol(s: &str) -> Result<ProxyProtocol, ValueError> {
     })
 }
 
+/// `cipher_order`: `client` или `server`.
+pub fn parse_cipher_order(s: &str) -> Result<CipherOrder, ValueError> {
+    [CipherOrder::Client, CipherOrder::Server]
+        .into_iter()
+        .find(|order| order.as_str() == s)
+        .ok_or_else(|| ValueError::with_hint(format!("недопустимое значение \"{s}\""), "допустимо: client, server"))
+}
+
 /// `min_version` и `max_version`: `"1.2"` или `"1.3"`. TLS 1.0 и 1.1 названы отдельно: они
 /// небезопасны и не поддерживаются, так что это не опечатка, которую стоит угадывать.
 pub fn parse_tls_version(s: &str) -> Result<TlsVersion, ValueError> {

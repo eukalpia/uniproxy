@@ -64,7 +64,8 @@ fn the_idle_time_of_an_http2_request_is_that_since_the_last_one() {
 
 #[test]
 fn a_request_that_waits_in_the_queue_says_how_long_and_behind_how_many() {
-    let (server, _) = counting_backend(ms(120));
+    // Far longer than the clients are apart: a busy machine may start one of them late.
+    let (server, _) = counting_backend(ms(300));
     let site = format!("    to: {{ addr: \"{server}\", max_connections: 1 }}\n    timeouts: {{ queue: 5s }}\n    health: off\n");
     let seen = log_lines("%HP %Tw %bq %sc %bc", &site, 3, |p| {
         let clients: Vec<_> = ["/a", "/b", "/c"]

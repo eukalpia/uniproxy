@@ -34,8 +34,8 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
     let opts = &w.svc.opts;
     let conn = Rc::new(conn);
     let mut buf = Some(early.unwrap_or_else(|| rt::small_buf_pool().get()));
-    // The server this connection used last (`prefer_last_server`).
-    let mut last_server: Option<usize> = None;
+    // The number of the server this connection used last (`prefer_last_server`).
+    let mut last_server: Option<u64> = None;
     // When the last request was over.
     let mut last: Option<Instant> = None;
     // Its requests, counted.
@@ -112,7 +112,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
                     ex.term = "CD";
                     false
                 });
-                last_server = ex.server_index.or(last_server);
+                last_server = ex.served_by.or(last_server);
                 keep
             }
             Err(OwnReply { mut bytes, mut close, delay, cached, pace }) => {

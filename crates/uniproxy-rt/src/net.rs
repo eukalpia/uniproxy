@@ -16,7 +16,7 @@ use std::task::{Context, Poll};
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_io::sock::{self, ListenOpts, StreamOpts};
-use uniproxy_io::{Accepted, Op, Sock, SockKey, Token};
+use uniproxy_io::{Accepted, Datagram, Op, Sock, SockKey, Token};
 
 use crate::exec::{try_with, with};
 
@@ -53,6 +53,7 @@ enum Submit {
     Accept,
     Recv(Buf),
     RecvDatagram(Buf),
+    RecvDatagrams(Buf, usize),
     Send(Buf),
     Connect(Addr),
 }
@@ -94,6 +95,7 @@ impl Future for OpFuture<'_> {
                 Submit::Accept => driver.accept(this.sock, token),
                 Submit::Recv(b) => driver.recv(this.sock, b, token),
                 Submit::RecvDatagram(b) => driver.recv_datagram(this.sock, b, token),
+                Submit::RecvDatagrams(b, longest) => driver.recv_datagrams(this.sock, b, longest, token),
                 Submit::Send(b) => driver.send(this.sock, b, token),
                 Submit::Connect(a) => driver.connect(this.sock, a, token),
             }
@@ -287,6 +289,33 @@ impl Ender {
     /// as if it had broken. False if it is closed already.
     pub fn end(self) -> bool {
         try_with(|rt| rt.driver.borrow_mut().end(self.0)).unwrap_or(false)
+    }
+}
+
+/// A UDP socket on the current thread that takes datagrams from anybody.
+#[derive(Debug)]
+pub struct UdpListener {
+    sock: Registered,
+}
+
+impl UdpListener {
+    /// Wraps a bound socket (see `uniproxy_io::sock::udp_at`).
+    pub fn from_sock(s: Sock) -> UdpListener {
+        UdpListener { sock: Registered::new(s) }
+    }
+
+    /// Receives the datagrams that wait, or the next one, into `buf`'s spare space, as long as
+    /// `longest` bytes are free there; what a datagram has beyond that is lost. They stand one
+    /// after another, with the length and the sender of each in the answer.
+    pub async fn recv(&self, buf: Buf, longest: usize) -> (io::Result<Vec<Datagram>>, Buf) {
+        match OpFuture::new(self.sock.get(), Submit::RecvDatagrams(buf, longest)).await {
+            Op::Datagrams(r, b) => (r, b),
+            _ => unreachable!("recv produced another op"),
+        }
+    }
+
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        sock::local_addr(self.sock.get())
     }
 }
 

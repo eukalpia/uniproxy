@@ -196,7 +196,7 @@ fn tls_settings_of_binds_must_agree_and_need_ssl() {
                \x20   mode http\n\
                \x20   server s1 10.0.0.1:8080\n";
     let d = fail(src);
-    assert!(has_error(&d, 3, "различаются"), "{d:#?}");
+    assert!(has_error(&d, 3, "отличаются от bind на строке 2"), "{d:#?}");
     let d = fail(&web(":8080 ssl-max-ver TLSv1.2"));
     assert!(d.iter().any(|x| x.message.contains("без ssl")), "{d:#?}");
 }

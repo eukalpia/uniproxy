@@ -1,10 +1,12 @@
 //! `bind` parameters that go to the listener socket, to client certificate checks (verify,
-//! ca-file) and to the TLS settings of the listener (versions, session tickets).
-use super::{Ctx};
+//! ca-file) and to the TLS settings of the listener.
+use super::Ctx;
+use super::tls_lists::Lists;
+use super::tls_versions::Versions;
 use crate::lexer::Word;
 use crate::time;
 use std::time::Duration;
-use uniproxy_config::model::{Address, ListenOptions, TlsVersion};
+use uniproxy_config::model::{Address, CipherOrder, ListenOptions, TlsPolicy};
 use uniproxy_config::value;
 
 #[derive(Debug, Clone, Default)]
@@ -12,10 +14,11 @@ pub struct BindExtra {
     pub sock: ListenOptions,
     pub verify: Option<(bool, usize)>,
     pub ca_file: Option<(String, usize)>,
-    pub ssl_min: Option<(TlsVersion, usize)>,
-    pub ssl_max: Option<(TlsVersion, usize)>,
-    /// `no-tlsv12` and `no-tlsv13`: the versions this bind turns off.
-    pub no_versions: Vec<(TlsVersion, usize)>,
+    pub versions: Versions,
+    /// `ciphers`, `ciphersuites` and `curves`.
+    pub lists: Lists,
+    /// `prefer-client-ciphers`: among the suites of both, the client's first one is taken.
+    pub client_ciphers: bool,
     /// `tls-tickets` (true) or `no-tls-tickets` (false).
     pub tickets: Option<(bool, usize)>,
     /// `alpn`: only TCP listeners have a choice of protocols.
@@ -27,6 +30,37 @@ pub struct BindExtra {
 }
 
 impl BindExtra {
+    /// The settings that a bind with `ssl` takes from `ssl-default-bind-*` where its own line says
+    /// nothing.
+    pub(super) fn take_defaults(&mut self, d: &BindExtra) {
+        self.versions = self.versions.or(d.versions);
+        self.lists = self.lists.or(&d.lists);
+        self.client_ciphers |= d.client_ciphers;
+        self.tickets = self.tickets.or(d.tickets);
+        self.strict_sni = self.strict_sni.or(d.strict_sni);
+    }
+
+    /// Whether the line says how its TLS is to be.
+    pub(super) fn has_tls_settings(&self) -> bool {
+        self.versions.is_set() || self.lists.is_set() || self.client_ciphers || self.tickets.is_some() || self.strict_sni.is_some()
+    }
+
+    /// What the listener of the bind speaks. `None`: no version is left, which is told.
+    pub(crate) fn tls_policy(&self, line: usize, cx: &mut Ctx<'_>) -> Option<TlsPolicy> {
+        let (min_version, max_version) = self.versions.range(line, cx)?;
+        let cipher_suites = self.lists.suites();
+        // An order that the administrator wrote is one to keep to, as HAProxy does.
+        let ordered = !cipher_suites.is_empty() && !self.client_ciphers;
+        Some(TlsPolicy {
+            min_version,
+            max_version,
+            cipher_suites,
+            cipher_order: if ordered { CipherOrder::Server } else { CipherOrder::Client },
+            curves: self.lists.curves(),
+            tickets: self.tickets.is_none_or(|(on, _)| on),
+        })
+    }
+
     /// The options that a socket at `addr` has: HAProxy ignores the others.
     pub(super) fn for_socket(&self, addr: &Address, line: usize, cx: &mut Ctx<'_>) -> BindExtra {
         let all = &self.sock;
@@ -50,48 +84,10 @@ impl BindExtra {
     }
 }
 
-/// The TLS settings of a listener. UniProxy has one listener per port, so all TLS binds of it agree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ListenTls {
-    pub min: TlsVersion,
-    pub max: TlsVersion,
-    /// Stateless session tickets (`tls.tickets`).
-    pub tickets: bool,
-}
-
-impl ListenTls {
-    /// What a bind without TLS settings gets: TLS 1.2 to 1.3 and tickets.
-    pub const DEFAULT: ListenTls = ListenTls { min: TlsVersion::Tls12, max: TlsVersion::Tls13, tickets: true };
-}
-
-/// The TLS settings of a bind, or `None` when it sets none of them. Its versions are those of
-/// `ssl-min-ver`..`ssl-max-ver` (TLS 1.2 and 1.3 by default) without the ones it turns off; no
-/// version left is an error.
-pub fn listen_tls(b: &BindExtra) -> Option<Result<ListenTls, String>> {
-    if b.ssl_min.is_none() && b.ssl_max.is_none() && b.no_versions.is_empty() && b.tickets.is_none() {
-        return None;
-    }
-    let min = b.ssl_min.map_or(TlsVersion::Tls12, |(v, _)| v);
-    let max = b.ssl_max.map_or(TlsVersion::Tls13, |(v, _)| v);
-    let number = |v: TlsVersion| match v {
-        TlsVersion::Tls12 => 12,
-        TlsVersion::Tls13 => 13,
-    };
-    let allowed = |v: TlsVersion| {
-        let off = b.no_versions.iter().any(|(d, _)| *d == v);
-        number(v) >= number(min) && number(v) <= number(max) && !off
-    };
-    let (v12, v13) = (allowed(TlsVersion::Tls12), allowed(TlsVersion::Tls13));
-    let (lowest, highest) = match (v12, v13) {
-        (true, true) => (TlsVersion::Tls12, TlsVersion::Tls13),
-        (true, false) => (TlsVersion::Tls12, TlsVersion::Tls12),
-        (false, true) => (TlsVersion::Tls13, TlsVersion::Tls13),
-        (false, false) => return Some(Err("ssl-min-ver, ssl-max-ver, no-tlsv12 и no-tlsv13 не оставляют ни одной версии TLS".into())),
-    };
-    Some(Ok(ListenTls { min: lowest, max: highest, tickets: b.tickets.is_none_or(|(t, _)| t) }))
-}
-
 pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize, line: usize, cx: &mut Ctx<'_>) -> bool {
+    if b.versions.option("bind", opt, args, i, line, cx) || b.lists.option("bind", opt, args, i, line, cx) {
+        return true;
+    }
     match opt {
         "backlog" => {
             let v = value(args, i, opt, line, cx);
@@ -140,20 +136,7 @@ pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize,
                 b.ca_file = Some((v.text.clone(), line));
             }
         }
-        "ssl-min-ver" => {
-            if let Some(v) = value(args, i, opt, line, cx) {
-                b.ssl_min = min_version(&v.text, line, cx).map(|m| (m, line));
-            }
-        }
-        "ssl-max-ver" => {
-            if let Some(v) = value(args, i, opt, line, cx) {
-                b.ssl_max = max_version(&v.text, line, cx).map(|m| (m, line));
-            }
-        }
-        "no-tlsv12" => b.no_versions.push((TlsVersion::Tls12, line)),
-        "no-tlsv13" => b.no_versions.push((TlsVersion::Tls13, line)),
-        // Never spoken, so turning them off changes nothing.
-        "no-sslv3" | "no-tlsv10" | "no-tlsv11" => {}
+        "prefer-client-ciphers" => b.client_ciphers = true,
         "tls-tickets" => b.tickets = Some((true, line)),
         "no-tls-tickets" => b.tickets = Some((false, line)),
         "alpn" => {
@@ -167,6 +150,25 @@ pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize,
                 b.crl_file = Some((v.text.clone(), line));
             }
         }
+        "sigalgs" | "client-sigalgs" => {
+            let _ = value(args, i, opt, line, cx);
+            cx.diags.error(line, format!("bind: параметр \"{opt}\" не переносится: rustls не даёт задать список алгоритмов подписи, UniProxy берёт те, что умеет ключ и клиент"));
+        }
+        "ca-verify-file" => {
+            let _ = value(args, i, opt, line, cx);
+            cx.diags.error(line, "bind: ca-verify-file не переносится: UniProxy проверяет клиентские сертификаты по одному набору CA (ca-file), второго набора пока нет");
+        }
+        "crt-ignore-err" | "ca-ignore-err" => {
+            let _ = value(args, i, opt, line, cx);
+            cx.diags.error(line, format!("bind: {opt} не переносится: UniProxy не пропускает сертификат, который не прошёл проверку, поэтому пропуск ошибок не действует"));
+        }
+        "ca-sign-file" | "ca-sign-pass" | "generate-certificates" => {
+            if opt != "generate-certificates" {
+                let _ = value(args, i, opt, line, cx);
+            }
+            cx.diags.error(line, format!("bind: {opt} не переносится: UniProxy не выпускает сертификаты на лету, клиент с любым SNI получил бы новый сертификат"));
+        }
+        "no-ca-names" => cx.diags.warn(line, "bind: no-ca-names не переносится: UniProxy всегда присылает клиенту имена CA (это только подсказка клиенту)"),
         "strict-sni" => b.strict_sni = Some((true, line)),
         "no-strict-sni" => b.strict_sni = Some((false, line)),
         "ecdhe" | "npn" => {
@@ -197,36 +199,6 @@ fn bounded(w: Word, lo: u32, hi: u32, opt: &str, line: usize, cx: &mut Ctx<'_>) 
         Ok(v) if (lo..=hi).contains(&v) => Some(v),
         _ => {
             cx.diags.error(line, format!("bind {opt}: ожидалось число от {lo} до {hi}, получено \"{}\"", w.text));
-            None
-        }
-    }
-}
-
-fn max_version(v: &str, line: usize, cx: &mut Ctx<'_>) -> Option<TlsVersion> {
-    match v {
-        "TLSv1.2" => Some(TlsVersion::Tls12),
-        "TLSv1.3" => Some(TlsVersion::Tls13),
-        "SSLv3" | "TLSv1.0" | "TLSv1.1" => {
-            cx.diags.error(line, format!("ssl-max-ver {v}: UniProxy не принимает TLS ниже 1.2"));
-            None
-        }
-        other => {
-            cx.diags.error(line, format!("ssl-max-ver \"{other}\" не поддерживается"));
-            None
-        }
-    }
-}
-
-fn min_version(v: &str, line: usize, cx: &mut Ctx<'_>) -> Option<TlsVersion> {
-    match v {
-        "TLSv1.2" => Some(TlsVersion::Tls12),
-        "TLSv1.3" => Some(TlsVersion::Tls13),
-        "SSLv3" | "TLSv1.0" | "TLSv1.1" => {
-            cx.diags.error(line, format!("ssl-min-ver {v}: UniProxy не принимает TLS ниже 1.2"));
-            None
-        }
-        other => {
-            cx.diags.error(line, format!("ssl-min-ver \"{other}\" не поддерживается"));
             None
         }
     }

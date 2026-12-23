@@ -101,6 +101,11 @@ impl Buf {
         &self.data[self.pos..self.len]
     }
 
+    /// The same, to be changed in place.
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        &mut self.data[self.pos..self.len]
+    }
+
     /// The writable spare tail `[len..cap]`.
     pub fn spare_mut(&mut self) -> &mut [u8] {
         &mut self.data[self.len..]
