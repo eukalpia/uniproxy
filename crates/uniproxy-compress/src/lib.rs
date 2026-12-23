@@ -91,6 +91,7 @@
 //! response at a time and is `Send`.
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod algo;
 mod encoder;

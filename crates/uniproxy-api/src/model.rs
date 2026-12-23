@@ -384,8 +384,13 @@ pub struct TableSummary {
 /// Summary of a map or ACL for `show map` / `show acl` with no name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MapSummary {
+    /// Its number, for `#<id>`.
+    pub id: usize,
     pub name: String,
     pub entries: usize,
+    /// The version in use, and the last one that was prepared.
+    pub version: u32,
+    pub last_version: u32,
 }
 
 /// Stick-table data type names of HAProxy 2.x (`stktable_data_types`), in its order. A filter
@@ -419,6 +424,14 @@ pub const DATA_TYPES: &[&str] = &[
     "glitch_cnt",
     "glitch_rate",
 ];
+
+/// A group of DNS servers, for `show resolvers`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolver {
+    pub id: String,
+    /// The servers, and the counters of each in the order in which they are printed.
+    pub servers: Vec<(String, Vec<(&'static str, u64)>)>,
+}
 
 /// What `show activity` and `show threads` report: the worst event-loop lag over the threads
 /// and the overload level derived from it. HAProxy's per-thread counters have no equivalent.

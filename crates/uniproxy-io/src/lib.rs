@@ -18,6 +18,7 @@ pub mod privs;
 pub mod signal;
 pub mod sock;
 mod driver;
+mod readers;
 
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 mod kqueue;
@@ -25,6 +26,7 @@ mod kqueue;
 mod epoll;
 
 pub use driver::{ACCEPT_BATCH, Completion, Driver, Notifier, Op, Token};
+pub use readers::ManyReaders;
 pub use sock::Sock;
 
 /// Effective user id of the process (0 = root).

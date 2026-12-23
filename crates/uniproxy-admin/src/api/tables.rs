@@ -1,0 +1,241 @@
+//! Stick tables in the runtime API.
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
+use std::time::Instant;
+
+use uniproxy_api::{TableEntry, TableSummary, TableValue};
+use uniproxy_rt as rt;
+use uniproxy_stick::{DataType, Filter, Key, KeyType, StickEntry, StickError, Value};
+
+/// One stick table of the config, with the clock its entries expire on.
+pub(super) struct TableCtl {
+    table: Arc<uniproxy_stick::StickTable>,
+    epoch: Instant,
+}
+
+impl TableCtl {
+    pub(super) fn new(table: &Arc<uniproxy_stick::StickTable>, epoch: Instant) -> Self {
+        TableCtl { table: table.clone(), epoch }
+    }
+
+    /// Milliseconds on the clock the table's entries are tracked with (the request path's).
+    fn now(&self) -> u64 {
+        rt::now().saturating_duration_since(self.epoch).as_millis() as u64
+    }
+
+    /// `rate` and `gpc_rate` print their period (`http_req_rate(10000)`), as HAProxy does.
+    fn period_of(&self, ty: DataType) -> Option<u32> {
+        self.table.schema().data.iter().find(|(t, _)| *t == ty).and_then(|(_, arg)| *arg)
+    }
+
+    /// One stored value. Rates carry their period in the label (`http_req_rate(10000)`).
+    fn value_of(&self, ty: DataType, idx: u32, value: Value, label: &str) -> TableValue {
+        let label = match self.period_of(ty) {
+            Some(p) if ty.is_rate() => format!("{label}({p})"),
+            _ => label.to_string(),
+        };
+        TableValue { name: ty.name().to_string(), index: idx, label, value: value.as_i128() }
+    }
+}
+
+fn key_type_name(kt: KeyType) -> &'static str {
+    match kt {
+        KeyType::Ip => "ip",
+        KeyType::Ipv6 => "ipv6",
+        KeyType::Integer => "integer",
+        KeyType::String => "string",
+        KeyType::Binary => "binary",
+    }
+}
+
+/// A key as `show table` prints it: an address, a decimal integer, the text of a string (escaped
+/// like HAProxy's `dump_text`), or the hex of a binary key.
+fn key_text(kt: KeyType, bytes: &[u8]) -> String {
+    match kt {
+        KeyType::Ip => bytes
+            .get(..4)
+            .and_then(|b| <[u8; 4]>::try_from(b).ok())
+            .map(|b| Ipv4Addr::from(b).to_string())
+            .unwrap_or_default(),
+        KeyType::Ipv6 => bytes
+            .get(..16)
+            .and_then(|b| <[u8; 16]>::try_from(b).ok())
+            .map(|b| Ipv6Addr::from(b).to_string())
+            .unwrap_or_default(),
+        KeyType::Integer => bytes
+            .get(..4)
+            .and_then(|b| <[u8; 4]>::try_from(b).ok())
+            .map(|b| i32::from_be_bytes(b).to_string())
+            .unwrap_or_default(),
+        KeyType::String => {
+            let mut out = String::new();
+            for &c in bytes.iter().take_while(|&&c| c != 0) {
+                match c {
+                    b'\\' => out.push_str("\\\\"),
+                    b' ' => out.push_str("\\ "),
+                    b'=' => out.push_str("\\="),
+                    c if c.is_ascii_graphic() => out.push(c as char),
+                    c => out.push_str(&format!("\\x{c:02x}")),
+                }
+            }
+            out
+        }
+        KeyType::Binary => bytes.iter().map(|b| format!("{b:02x}")).collect(),
+    }
+}
+
+/// A key typed on the command line, before it is normalised by the table.
+enum OwnedKey {
+    Ip(IpAddr),
+    Int(i32),
+    Bytes(Vec<u8>),
+}
+
+impl OwnedKey {
+    fn parse(kt: KeyType, text: &str) -> Result<Self, String> {
+        let bad = || "Invalid key".to_string();
+        Ok(match kt {
+            KeyType::Ip => match text.parse::<IpAddr>() {
+                Ok(a @ IpAddr::V4(_)) => OwnedKey::Ip(a),
+                _ => return Err(bad()),
+            },
+            KeyType::Ipv6 => OwnedKey::Ip(text.parse::<IpAddr>().map_err(|_| bad())?),
+            KeyType::Integer => OwnedKey::Int(text.parse::<i32>().map_err(|_| bad())?),
+            KeyType::String => OwnedKey::Bytes(text.as_bytes().to_vec()),
+            KeyType::Binary => {
+                if text.is_empty() || !text.len().is_multiple_of(2) {
+                    return Err(bad());
+                }
+                let bytes: Option<Vec<u8>> = (0..text.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+                    .collect();
+                OwnedKey::Bytes(bytes.ok_or_else(bad)?)
+            }
+        })
+    }
+
+    fn as_key(&self) -> Key<'_> {
+        match self {
+            OwnedKey::Ip(a) => Key::Ip(*a),
+            OwnedKey::Int(i) => Key::Int(*i),
+            OwnedKey::Bytes(b) => Key::Str(b),
+        }
+    }
+}
+
+/// `name` or `name[index]` (HAProxy's spelling of an array element).
+fn split_index(text: &str) -> Option<(&str, u32)> {
+    match text.split_once('[') {
+        None => Some((text, 0)),
+        Some((name, rest)) => Some((name, rest.strip_suffix(']')?.parse().ok()?)),
+    }
+}
+
+/// Maps a table error to HAProxy's text for it.
+fn stick_error(e: StickError) -> String {
+    match e {
+        StickError::Key(_) => "Invalid key".into(),
+        StickError::Full => "Unable to allocate a new entry".into(),
+        StickError::NoData(_) => "Data type not stored in this table".into(),
+        StickError::NotSettable(_) => "Data type cannot be set".into(),
+        StickError::BadValue(_) => "Require a valid integer value to store".into(),
+        StickError::BadIndex(_) => "index out of range in this data array".into(),
+    }
+}
+
+impl uniproxy_api::StickTable for TableCtl {
+    fn summary(&self) -> TableSummary {
+        let schema = self.table.schema();
+        TableSummary {
+            name: schema.name.clone(),
+            key_type: key_type_name(schema.key_type).to_string(),
+            size: schema.size,
+            used: self.table.len(),
+            data_types: schema.data.iter().map(|(t, _)| t.name().to_string()).collect(),
+        }
+    }
+
+    fn entries(&self) -> Vec<TableEntry> {
+        let now = self.now();
+        let schema = self.table.schema();
+        let kt = schema.key_type;
+        self.table
+            .entries_matching(&Filter::default(), now)
+            .into_iter()
+            .map(|e: StickEntry| {
+                // HAProxy prints an entry's address first; that is not exposed here, so the
+                // pointer is a stable identifier of the key instead.
+                let mut h = DefaultHasher::new();
+                e.key().hash(&mut h);
+                let mut values: Vec<(DataType, u32, Value)> =
+                    e.snapshot(now).into_iter().filter(|(t, _, _)| *t != DataType::ConnCur).collect();
+                // HAProxy dumps data types in their id order, array elements in index order.
+                values.sort_by_key(|(t, i, _)| (t.id(), *i));
+                let data = values
+                    .into_iter()
+                    .map(|(t, idx, v)| {
+                        let label = if t.is_array() {
+                            // `gpc3_rate` for `gpc_rate` element 3: the index goes after the prefix.
+                            let name = t.name();
+                            match name.split_once('_') {
+                                Some((base, sfx)) => format!("{base}{idx}_{sfx}"),
+                                None => format!("{name}{idx}"),
+                            }
+                        } else {
+                            t.name().to_string()
+                        };
+                        self.value_of(t, idx, v, &label)
+                    })
+                    .collect();
+                TableEntry {
+                    ptr: format!("0x{:016x}", h.finish()),
+                    key: key_text(kt, e.key()),
+                    use_count: e.conn_cur(),
+                    expire_ms: e.expire_at().saturating_sub(now),
+                    data,
+                }
+            })
+            .collect()
+    }
+
+    fn set(&mut self, key: &str, data: &[(String, String)]) -> Result<(), String> {
+        let schema = self.table.schema();
+        let owned = OwnedKey::parse(schema.key_type, key)?;
+        // Check every pair before writing any, so a bad pair leaves the entry as it was.
+        let mut writes = Vec::with_capacity(data.len());
+        for (dt, text) in data {
+            let (name, idx) = split_index(dt).ok_or("Unknown data type")?;
+            let ty = DataType::from_name(name).ok_or("Unknown data type")?;
+            if ty.is_rate() || ty.is_local() {
+                return Err("Data type cannot be set".into());
+            }
+            let stored = schema.data.iter().any(|(t, _)| *t == ty);
+            if !stored || ty == DataType::ServerKey {
+                return Err("Data type not stored in this table".into());
+            }
+            let value = Value::parse(ty, text).ok_or("Require a valid integer value to store")?;
+            writes.push((ty, idx, value));
+        }
+        let now = self.now();
+        let entry = self.table.lookup_or_insert(&owned.as_key(), now).map_err(|_| "Invalid key".to_string())?;
+        for (ty, idx, value) in writes {
+            entry.set(ty, idx, value, now).map_err(stick_error)?;
+        }
+        Ok(())
+    }
+
+    fn remove(&mut self, key: &str) -> bool {
+        let Ok(owned) = OwnedKey::parse(self.table.schema().key_type, key) else {
+            return false;
+        };
+        self.table.clear_key(&owned.as_key()).unwrap_or(false)
+    }
+
+    fn clear(&mut self) -> usize {
+        self.table.clear()
+    }
+}

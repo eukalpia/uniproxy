@@ -30,18 +30,15 @@ impl std::fmt::Debug for TcpRules {
 }
 
 impl TcpRules {
-    /// Compiles `acls` (`name: body`) and the rule lines; every error with file:line.
+    /// Compiles `acls` (`name: body`) and the rule lines; every error with file:line. `set` has
+    /// what all listeners share: the directory of the configuration, and the lists.
     pub fn compile(
         acls: &[uniproxy_config::model::NamedText],
         lines: &[uniproxy_config::model::RuleText],
-        base_dir: Option<std::path::PathBuf>,
+        mut set: AclSet,
     ) -> Result<Option<TcpRules>, String> {
         if lines.is_empty() {
             return Ok(None);
-        }
-        let mut set = AclSet::new();
-        if let Some(d) = base_dir {
-            set = set.with_base_dir(d);
         }
         let mut errors = Vec::new();
         for a in acls {

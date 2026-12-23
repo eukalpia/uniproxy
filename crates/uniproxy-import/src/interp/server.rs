@@ -1,11 +1,12 @@
 //! Директивы `server` и `default-server`: адреса серверов и их параметры.
 
+use super::server_dns::{self, ServerDns};
 use super::server_more::{self, ServerMore};
 use super::{wrong_section, Ctx, Proxy};
 use crate::lexer::Word;
 use crate::sections::{Directive, Kind};
 use crate::time;
-use uniproxy_config::model::{Address, ProxyProtocol};
+use uniproxy_config::model::{Address, ProxyProtocol, Replicas};
 use uniproxy_config::value::parse_address;
 
 /// Параметры сервера. Значения из `default-server` перекрываются параметрами строки `server`.
@@ -36,6 +37,8 @@ pub struct ServerParams {
     pub sni: Option<String>,
     /// Server parameters for checks, the pool and cookies (see server_more).
     pub more: ServerMore,
+    /// Name resolution: `resolvers`, `resolve-prefer`, `resolve-net` (see server_dns).
+    pub dns: ServerDns,
 }
 
 #[derive(Debug, Clone)]
@@ -45,6 +48,8 @@ pub struct Server {
     pub addr: Option<Address>,
     pub params: ServerParams,
     pub line: usize,
+    /// How many servers this line stands for: one, or the places of a `server-template`.
+    pub replicas: Replicas,
 }
 
 pub(super) fn default_server(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
@@ -83,10 +88,11 @@ pub(super) fn server(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
         addr,
         params,
         line,
+        replicas: Replicas::One,
     });
 }
 
-fn resolve_server_addr(
+pub(super) fn resolve_server_addr(
     text: &str,
     port: Option<u16>,
     line: usize,
@@ -135,12 +141,15 @@ fn resolve_server_addr(
     }
 }
 
-fn server_params(params: &mut ServerParams, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
+pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
     let mut i = 0;
     while i < args.len() {
         let opt = args[i].text.as_str();
         i += 1;
         if server_more::param(&mut params.more, opt, args, &mut i, line, cx) {
+            continue;
+        }
+        if server_dns::param(&mut params.dns, opt, args, &mut i, line, cx) {
             continue;
         }
         match opt {
@@ -191,12 +200,10 @@ fn server_params(params: &mut ServerParams, args: &[Word], line: usize, cx: &mut
             "ssl" | "no-ssl" | "check-ssl" | "verify" | "ca-file" | "sni" | "crt" | "ciphers" | "send-proxy-v2-ssl" | "send-proxy-v2-ssl-cn" => {
                 server_tls(params, opt, args, &mut i, line, cx)
             }
-            "track" | "resolvers" | "init-addr" | "source" | "redir" | "addr" | "check-port" | "check-proto"
-            | "check-alpn" | "socks4" => {
+            "track" | "source" | "redir" | "addr" | "check-port" | "check-proto" | "check-alpn" | "socks4" => {
                 if matches!(
                     opt,
-                    "track" | "resolvers" | "init-addr" | "redir" | "source" | "addr" | "check-port" | "check-proto"
-                        | "check-alpn" | "socks4"
+                    "track" | "redir" | "source" | "addr" | "check-port" | "check-proto" | "check-alpn" | "socks4"
                 ) {
                     i += 1;
                 }

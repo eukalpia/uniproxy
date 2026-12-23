@@ -168,6 +168,26 @@ pub fn proxy(yaml: &str, opts: HttpOptions) -> SocketAddr {
     addr
 }
 
+/// Starts the admin endpoint of `svc` on a fresh port. With `token` it takes changes.
+pub fn admin_of(svc: &HttpService, token: Option<&str>) -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = l.local_addr().unwrap();
+    let (tables, tables_epoch) = svc.stick_tables();
+    let admin = uniproxy_admin::Admin {
+        proxies: vec![svc.overview()],
+        tables,
+        tables_epoch,
+        lists: svc.lists().clone(),
+        resolvers: Vec::new(),
+        token: token.map(str::to_owned),
+        threads: 1,
+        max_connections: 100_000,
+        started: std::time::Instant::now(),
+    };
+    rt::spawn(uniproxy_admin::serve(l, admin));
+    addr
+}
+
 pub fn site(host: &str, backend: SocketAddr) -> String {
     format!("  {host}:\n    to: [\"{backend}\"]\n")
 }

@@ -4,13 +4,14 @@
 use std::cell::Cell;
 use std::net::SocketAddr;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, LocalAccept, TcpStream};
 
 use crate::lb::{Lease, Picker};
-use crate::pipe::pipe;
+use crate::meter::Meter;
+use crate::pipe::{Way, pipe};
 use crate::proxy_protocol::{self, ProxyHeader, ProxyInfo};
 
 /// PROXY protocol version sent to servers.
@@ -43,8 +44,6 @@ pub struct TcpProxyConfig {
     pub server_opts: uniproxy_rt::StreamOpts,
 }
 
-/// Accept loop of one listener on the current thread. Runs until accepting fails
-/// for good (listener closed).
 /// Open proxied TCP connections in the process, for graceful shutdown.
 static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -53,7 +52,9 @@ pub fn live_connections() -> usize {
     LIVE.load(std::sync::atomic::Ordering::Acquire)
 }
 
-pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>) {
+/// Accept loop of one listener on the current thread. Runs until accepting fails
+/// for good (listener closed).
+pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>, meter: Meter) {
     let picker = Rc::new(picker);
     let live = Rc::new(Cell::new(0u32));
     let _alive = rt::AcceptLoop::enter();
@@ -70,30 +71,50 @@ pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>)
             Some(Ok(v)) => v,
             _ => return, // closed, or graceful shutdown: stop accepting
         };
-        live.set(live.get() + 1);
-        LIVE.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        let (picker, cfg, live) = (picker.clone(), cfg.clone(), live.clone());
+        let open = Open::count(&live);
+        let (picker, cfg, meter) = (picker.clone(), cfg.clone(), meter.clone());
         rt::spawn(async move {
-            handle(client, peer, &picker, &cfg).await;
-            live.set(live.get() - 1);
-            LIVE.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            let (_open, _connected) = (open, meter.connected());
+            handle(client, peer, &picker, &cfg, &meter).await;
         });
     }
 }
 
-async fn handle(client: TcpStream, peer: SocketAddr, picker: &Picker, cfg: &TcpProxyConfig) {
+/// A connection that counts against the limit, until dropped: also when its task panics.
+struct Open(Rc<Cell<u32>>);
+
+impl Open {
+    fn count(live: &Rc<Cell<u32>>) -> Open {
+        live.set(live.get() + 1);
+        LIVE.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Open(live.clone())
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+        LIVE.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+async fn handle(client: TcpStream, peer: SocketAddr, picker: &Picker, cfg: &TcpProxyConfig, meter: &Meter) {
     // 0. `tcp-request connection` rules: before anything is read (HAProxy: before the PROXY
     //    header too, so they see the socket peer).
     if let Some(r) = &cfg.rules
         && !crate::tcp_rules::on_connection(r, peer, client.local_addr().ok())
     {
+        meter.denied();
         return;
     }
     // 1. Who the client really is.
     let (origin, leftover) = if cfg.accept_proxy {
         match read_proxy_header(&client, cfg.proxy_header_timeout).await {
             Some(v) => v,
-            None => return,
+            None => {
+                meter.bad_client();
+                return;
+            }
         }
     } else {
         let Ok(local) = client.local_addr() else { return };
@@ -106,13 +127,15 @@ async fn handle(client: TcpStream, peer: SocketAddr, picker: &Picker, cfg: &TcpP
     if let Some(r) = &cfg.rules
         && !crate::tcp_rules::on_session_and_content(r, &client, origin.src, Some(origin.dst), &mut data).await
     {
+        meter.denied();
         return;
     }
 
     // 3. A server that accepts the connection.
-    let Some((server, _lease)) = connect_with_retries(picker, origin.src, cfg).await else {
+    let Some((server, lease, took)) = connect_with_retries(picker, origin.src, cfg, meter).await else {
         return;
     };
+    let session = meter.session(lease.index(), took);
 
     // 4. PROXY header, then the bytes already read from the client.
     let mut head = Vec::new();
@@ -125,25 +148,31 @@ async fn handle(client: TcpStream, peer: SocketAddr, picker: &Picker, cfg: &TcpP
     if !crate::tcp_rules::send_head(&server, head).await {
         return;
     }
+    session.moved(Way::Up, data.len() as u64);
 
-    // 4. Forward until done. `_lease` keeps the server's active count until here.
-    pipe(&client, &server, cfg.idle_timeout).await;
+    // 5. Forward until done. `lease` keeps the server's active count until here.
+    pipe(&client, &server, cfg.idle_timeout, |way, n| session.moved(way, n)).await;
+    drop(lease);
 }
 
-/// Tries up to `1 + retries` servers, never the same server twice for one client.
+/// Tries up to `1 + retries` servers, never the same server twice for one client. Also says how
+/// long it took to connect.
 async fn connect_with_retries(
     picker: &Picker,
     client: SocketAddr,
     cfg: &TcpProxyConfig,
-) -> Option<(crate::upstream::Upstream, Lease)> {
+    meter: &Meter,
+) -> Option<(crate::upstream::Upstream, Lease, Duration)> {
     let mut avoid: Vec<usize> = Vec::new();
-    for _ in 0..=cfg.retries {
+    for attempt in 0..=cfg.retries {
         let lease = picker.pick_wait(client.ip(), &avoid, cfg.queue_timeout).await.ok()?;
         let server = lease.server();
+        let started = Instant::now();
         match crate::upstream::connect_with(server, server.tls.as_ref(), cfg.connect_timeout, &cfg.server_opts).await {
-            Ok(s) => return Some((s, lease)),
+            Ok(s) => return Some((s, lease, started.elapsed())),
             Err(e) => {
                 server.unreachable(&e);
+                meter.unreachable(lease.index(), attempt < cfg.retries);
                 avoid.push(lease.index());
             }
         }

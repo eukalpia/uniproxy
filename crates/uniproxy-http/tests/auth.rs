@@ -53,6 +53,29 @@ fn auth_rules_check_passwords_off_thread_and_groups() {
     });
 }
 
+/// The password is checked off the event loop, and the rules wait for the answer. No rule may act
+/// on "not logged in" meanwhile, and none may count twice.
+#[test]
+fn rules_do_not_act_before_the_password_is_checked() {
+    rt::block_on(async {
+        let b = backend(|_| ok("in"));
+        let yaml = format!(
+            "userlists:\n  staff:\n    alice: \"{HASH}\"\nstick_tables:\n  fails: {{ type: ip, size: 100, store: [gpc(2)] }}\nsites:\n  a.test:\n    to: [\"{}\"]\n    http_request:\n      - \"track-sc0 src table fails\"\n      - \"sc-inc-gpc(0,0)\"\n      - \"sc-inc-gpc(1,0) if !{{ http_auth(staff) }}\"\n      - \"set-header X-All %[sc_get_gpc(0,0)]\"\n      - \"set-header X-Fails %[sc_get_gpc(1,0)]\"\n      - \"set-header X-Late %[http_auth(staff)]\"\n",
+            b.addr
+        );
+        let p = proxy(&yaml, HttpOptions::default());
+        client(move || {
+            assert_eq!(get(p, "/", Some("YWxpY2U6Zm9vYmFy")).status, 200); // alice:foobar
+            assert_eq!(get(p, "/", Some("YWxpY2U6d3Jvbmc=")).status, 200); // alice:wrong
+        })
+        .await;
+        let seen = b.seen.borrow();
+        let counts = |i: usize| (seen[i].header("x-all").unwrap(), seen[i].header("x-fails").unwrap());
+        assert_eq!(counts(0), ("1".into(), "0".into()), "the right password is no failure, and the request counts once");
+        assert_eq!(counts(1), ("2".into(), "1".into()));
+    });
+}
+
 #[test]
 fn unknown_userlist_and_bad_hashes_are_config_errors() {
     let build = |yaml: &str| {

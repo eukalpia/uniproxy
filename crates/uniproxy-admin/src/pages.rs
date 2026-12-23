@@ -1,0 +1,92 @@
+//! What the endpoint answers.
+
+use uniproxy_api::Level;
+
+use crate::Admin;
+use crate::api::Api;
+use crate::request::{Request, What};
+
+/// The dashboard: one page, its script and its style, embedded in the binary.
+const UI_HTML: &str = include_str!("ui/index.html");
+const UI_JS: &str = include_str!("ui/app.js");
+const UI_CSS: &str = include_str!("ui/app.css");
+/// Extra headers for the dashboard. The script comes from this origin only, nothing is
+/// framed, and no referrer leaves the page. `Cache-Control: no-store` is on every reply.
+const UI_HEADERS: &str = "content-security-policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nx-content-type-options: nosniff\r\nreferrer-policy: no-referrer\r\n";
+
+const TEXT: &str = "text/plain; charset=utf-8";
+
+pub(crate) struct Reply {
+    status: &'static str,
+    content_type: &'static str,
+    /// Header lines, each with its CRLF.
+    extra: &'static str,
+    body: String,
+}
+
+impl Reply {
+    fn ok(content_type: &'static str, body: String) -> Reply {
+        Reply { status: "200 OK", content_type, extra: "", body }
+    }
+
+    fn text(status: &'static str, body: &str) -> Reply {
+        Reply { status, content_type: TEXT, extra: "", body: body.to_owned() }
+    }
+
+    fn of_ui(content_type: &'static str, body: &str) -> Reply {
+        Reply { extra: UI_HEADERS, ..Reply::ok(content_type, body.to_owned()) }
+    }
+
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        let Reply { status, content_type, extra, body } = self;
+        let length = body.len();
+        format!(
+            "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {length}\r\n\
+             cache-control: no-store\r\n{extra}connection: close\r\n\r\n{body}"
+        )
+        .into_bytes()
+    }
+}
+
+pub(crate) fn bad_request(why: &str) -> Reply {
+    Reply::text("400 Bad Request", why)
+}
+
+pub(crate) fn reply(admin: &Admin, request: &Request) -> Reply {
+    match &request.what {
+        What::Commands(line) => Reply::ok(TEXT, Api::new(admin).run(line, level(admin, request))),
+        What::Get(path) => page(admin, path),
+        What::Other => Reply { extra: "allow: GET, POST\r\n", ..Reply::text("405 Method Not Allowed", "GET, or POST /api\n") },
+    }
+}
+
+fn page(admin: &Admin, path: &[u8]) -> Reply {
+    match path {
+        b"/" => Reply { extra: "location: /ui\r\n", ..Reply::text("302 Found", "found: /ui\n") },
+        b"/ui" => Reply::of_ui("text/html; charset=utf-8", UI_HTML),
+        b"/ui/app.js" => Reply::of_ui("text/javascript; charset=utf-8", UI_JS),
+        b"/ui/app.css" => Reply::of_ui("text/css; charset=utf-8", UI_CSS),
+        b"/metrics" => {
+            let mut out = String::new();
+            admin.snapshot().prometheus(&mut out);
+            Reply::ok("text/plain; version=0.0.4; charset=utf-8", out)
+        }
+        b"/stats.json" => Reply::ok("application/json", admin.snapshot().to_json()),
+        b"/stats.csv" => Reply::ok("text/csv; charset=utf-8", admin.snapshot().csv()),
+        b"/healthz" => Reply::text("200 OK", "ok\n"),
+        _ => Reply::text("404 Not Found", "not found\n"),
+    }
+}
+
+/// Admin with the right token, else user (read-only).
+fn level(admin: &Admin, request: &Request) -> Level {
+    match (&admin.token, &request.bearer) {
+        (Some(token), Some(given)) if constant_time_eq(given, token.as_bytes()) => Level::Admin,
+        _ => Level::User,
+    }
+}
+
+/// Equality whose time depends only on the lengths.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}

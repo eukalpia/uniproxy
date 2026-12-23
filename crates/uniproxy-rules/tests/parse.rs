@@ -83,7 +83,16 @@ fn every_http_action_of_the_matrix_is_implemented_or_listed_exactly_once() {
             "{kw} is not in the matrix"
         );
     }
-    assert_eq!(IMPLEMENTED.len(), 34, "25 + the 9 stick-table actions");
+    for kw in [
+        "normalize-uri",
+        "set-timeout",
+        "set-retries",
+        "disable-l7-retry",
+        "pause",
+        "wait-for-body",
+    ] {
+        assert!(IMPLEMENTED.contains(&kw), "{kw} is implemented");
+    }
 }
 
 #[test]

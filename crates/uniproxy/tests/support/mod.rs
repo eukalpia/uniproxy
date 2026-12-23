@@ -1,7 +1,8 @@
 //! Running the binary.
 #![allow(dead_code)]
 
-use std::net::TcpListener;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -16,6 +17,39 @@ pub fn write_config(name: &str, text: &str) -> PathBuf {
 
 pub fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// Connects to a port that may not be open yet.
+pub fn connect(port: u16) -> TcpStream {
+    let started = Instant::now();
+    let s = loop {
+        match TcpStream::connect(("127.0.0.1", port)) {
+            Ok(s) => break s,
+            Err(e) => assert!(started.elapsed() < Duration::from_secs(15), "port {port}: {e}"),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s
+}
+
+/// The whole answer of the admin endpoint to `request`, sent with these header lines and body.
+fn ask(port: u16, request: &str, fields: &str, body: &str) -> String {
+    let mut s = connect(port);
+    s.write_all(format!("{request} HTTP/1.1\r\nHost: x\r\n{fields}\r\n{body}").as_bytes()).unwrap();
+    let mut said = String::new();
+    s.read_to_string(&mut said).unwrap();
+    said.split_once("\r\n\r\n").expect("a head").1.to_owned()
+}
+
+pub fn get(port: u16, path: &str) -> String {
+    ask(port, &format!("GET {path}"), "", "")
+}
+
+/// Runs a command of the runtime API; `token` lets it change things.
+pub fn api(port: u16, token: &str, command: &str) -> String {
+    let fields = format!("Authorization: Bearer {token}\r\nContent-Length: {}\r\n", command.len());
+    ask(port, "POST /api", &fields, command)
 }
 
 /// A running uniproxy. Stopped with SIGTERM first: the master forwards it to its worker. A

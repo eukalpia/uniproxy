@@ -9,6 +9,7 @@ use uniproxy_config::Config;
 use uniproxy_config::model::TlsMode;
 use uniproxy_rt as rt;
 use uniproxy_tls::{CertStore, ReloadableCerts};
+use uniproxy_rt::note;
 
 const LETS_ENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
 const RECHECK: Duration = Duration::from_secs(12 * 3600);
@@ -52,17 +53,17 @@ pub fn load(config: &Config) -> Result<Option<Certs>, String> {
                 let k = std::fs::read(key).map_err(|e| format!("{}: {e}", key.display()))?;
                 manual.push((c, k));
             }
-            TlsMode::Auto if site.host == "*" => eprintln!(
-                "uniproxy: note: site \"*\": there is no name to get a certificate for; serving HTTP only \
+            TlsMode::Auto if site.host == "*" => note!(
+                "note: site \"*\": there is no name to get a certificate for; serving HTTP only \
                  (set tls: {{ cert, key }} for HTTPS)"
             ),
-            TlsMode::Auto if site.host.starts_with("*.") => eprintln!(
-                "uniproxy: warning: site {}: wildcard certificates need DNS-01, which is not supported yet; \
+            TlsMode::Auto if site.host.starts_with("*.") => note!(
+                "warning: site {}: wildcard certificates need DNS-01, which is not supported yet; \
                  give it tls: {{ cert, key }} or tls: off",
                 site.host
             ),
-            TlsMode::Auto if !publicly_certifiable(&site.host) => eprintln!(
-                "uniproxy: note: site {}: no public certificate possible for this name; serving HTTP only \
+            TlsMode::Auto if !publicly_certifiable(&site.host) => note!(
+                "note: site {}: no public certificate possible for this name; serving HTTP only \
                  (set tls: {{ cert, key }} for HTTPS)",
                 site.host
             ),
@@ -156,8 +157,8 @@ fn build_store(
             && let Err(e) = store.add_pem(&c, &k)
         {
             // A damaged pair on disk: re-issue instead of refusing to start.
-            eprintln!(
-                "uniproxy: warning: {}: {e}; it will be issued again",
+            note!(
+                "warning: {}: {e}; it will be issued again",
                 cp.display()
             );
         }
@@ -197,8 +198,8 @@ impl Acme {
                     Some(p) => match std::fs::read(&p) {
                         Ok(pem) => RootsChoice::CustomCaPem(pem),
                         Err(e) => {
-                            eprintln!(
-                                "uniproxy: acme: UNIPROXY_ACME_CA_ROOT {}: {e}",
+                            note!(
+                                "acme: UNIPROXY_ACME_CA_ROOT {}: {e}",
                                 Path::new(&p).display()
                             );
                             return false;
@@ -210,7 +211,7 @@ impl Acme {
                 match AcmeClient::new(cfg).await {
                     Ok(c) => client = Some(c),
                     Err(e) => {
-                        eprintln!("uniproxy: acme: account at {}: {e}", self.ca);
+                        note!("acme: account at {}: {e}", self.ca);
                         return false;
                     }
                 }
@@ -218,11 +219,11 @@ impl Acme {
             let c = client.as_mut().expect("client");
             match c.issue(&[name.as_str()]).await {
                 Ok(_) => {
-                    eprintln!("uniproxy: acme: certificate for {name} issued");
+                    note!("acme: certificate for {name} issued");
                     changed = true;
                 }
                 Err(e) => {
-                    eprintln!("uniproxy: acme: {name}: {e}");
+                    note!("acme: {name}: {e}");
                     all_ok = false;
                 }
             }
@@ -230,7 +231,7 @@ impl Acme {
         if changed {
             match build_store(&self.manual, &self.names, &self.storage) {
                 Ok(store) => self.resolver.replace(store),
-                Err(e) => eprintln!("uniproxy: acme: reloading certificates: {e}"),
+                Err(e) => note!("acme: reloading certificates: {e}"),
             }
         }
         all_ok

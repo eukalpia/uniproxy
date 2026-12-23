@@ -23,7 +23,7 @@
   note: "поток на ядро без ручной настройки; отдельного nbthread нет"
 "global/stats socket":
   status: replaced
-  ours: "listen.admin -> crates/uniproxy-http/src/admin.rs: /metrics, /stats.json, /stats.csv, /healthz; тест admin_metrics_count_proxied_requests"
+  ours: "listen.admin -> crates/uniproxy-admin/src/pages.rs: /metrics, /stats.json, /stats.csv, /healthz; тест admin_metrics_count_proxied_requests"
   note: "сокета нет, вместо него HTTP-эндпоинт на отдельном порту; без аутентификации и без команд управления"
 "global/stats timeout":
   status: n/a
@@ -487,8 +487,8 @@
 
 "global/ssl-default-bind-options":
   status: partial
-  ours: "tls.min_version -> crates/uniproxy-tls/src/server.rs (TLS_1_3_ONLY); тест min_version_1_3_refuses_a_tls12_client"
-  note: "только минимальная версия (ssl-min-ver); остальные опции (no-tls-tickets и т.п.) не реализованы"
+  ours: "tls.min_version, tls.max_version, tls.tickets -> crates/uniproxy-tls/src/params.rs (TlsParams); тесты min_1_3_refuses_a_client_that_offers_only_1_2, max_1_2_refuses_a_client_that_offers_only_1_3, resumption_works_with_tickets_on_and_with_tickets_off"
+  note: "ssl-min-ver, ssl-max-ver и no-tls-tickets; no-sslv3, no-tlsv1x и прочие флаги не нужны или не реализованы (версии задаются диапазоном)"
 "proxy/balance":
   status: partial
   ours: "route.balance, tcp.balance -> crates/uniproxy-core/src/lb/algo.rs (Algo); uri [len|depth|whole|path-only], url_param:<имя>, hdr(<имя>) use_domain_only, random draws N (Algo::RandomDraws) -> crates/uniproxy-config/src/value.rs, crates/uniproxy-http/src/service.rs (HashBy); тесты uri_modifiers_are_read, url_param_and_hdr_domain_are_read, random_with_draws_is_power_of_n_choices, random_draws_prefers_the_less_loaded_server, uri_len_ignores_the_part_after_the_length, url_param_hashes_the_named_parameter_only, hdr_use_domain_only_sends_one_domain_to_one_backend"
@@ -663,7 +663,7 @@
   note: "splice(2) — Linux-специфика"
 "proxy/monitor-uri":
   status: replaced
-  ours: "listen.admin -> /healthz в crates/uniproxy-http/src/admin.rs"
+  ours: "listen.admin -> /healthz в crates/uniproxy-admin/src/pages.rs"
   note: "отдельный эндпоинт на admin-порту, а не на сайте"
 "proxy/log":
   status: partial
@@ -867,6 +867,44 @@
   status: partial
   ours: "crates/uniproxy-rules/src/eval/mod.rs; тест set_log_level_last_one_wins"
   note: "уровень сохраняется в Edits (crates/uniproxy-rules/src/edits.rs), журнал и логгер его не читают"
+"action/add-acl":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval/lists.rs; crates/uniproxy-http/tests/lists.rs: тест a_rule_puts_a_client_on_the_list_that_another_rule_reads"
+  note: "список, который никто не читает, — ошибка при запуске (HAProxy молча ничего не делает); правила добавляют не больше миллиона записей"
+"action/del-acl":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval/lists.rs; crates/uniproxy-http/tests/lists.rs: тест a_rule_puts_a_client_on_the_list_that_another_rule_reads"
+  note: "список, который никто не читает, — ошибка при запуске (HAProxy молча ничего не делает); правила добавляют не больше миллиона записей"
+"action/set-map":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval/lists.rs; crates/uniproxy-http/tests/lists.rs: тест a_map_is_changed_by_responses_and_by_the_api"
+  note: "список, который никто не читает, — ошибка при запуске (HAProxy молча ничего не делает); правила добавляют не больше миллиона записей"
+"action/del-map":
+  status: done
+  ours: "crates/uniproxy-rules/src/eval/lists.rs; crates/uniproxy-http/tests/lists.rs: тест a_map_is_changed_by_responses_and_by_the_api"
+  note: "список, который никто не читает, — ошибка при запуске (HAProxy молча ничего не делает); правила добавляют не больше миллиона записей"
+"action/normalize-uri":
+  status: done
+  ours: "crates/uniproxy-rules/src/uri/normalize.rs (тест table: все случаи normalize_uri.vtc и враждебные входы); crates/uniproxy-http/tests/timing_rules.rs: тест normalizers_rewrite_the_target_the_server_gets, a_strict_normalizer_refuses_the_request_with_400_before_the_server"
+  note: "HAProxy требует глобальную директиву expose-experimental-directives; здесь нормализаторы доступны сразу"
+"action/set-timeout":
+  status: partial
+  ours: "crates/uniproxy-rules/src/parse/timing.rs; тест set_timeout_takes_a_known_timeout_and_a_time_or_expression; crates/uniproxy-http/tests/timing_rules.rs: тесты set_timeout_tarpit_replaces_the_route_delay, set_timeout_server_ends_the_wait_for_a_silent_server"
+  note: "client не поддерживается: у маршрута нет клиентского таймаута; server меняет и timeouts.request, и timeouts.idle; в http-response только server"
+"action/set-retries":
+  status: done
+  ours: "crates/uniproxy-rules/src/parse/timing.rs; crates/uniproxy-http/tests/timing_rules.rs: тест set_retries_replaces_the_route_count"
+"action/disable-l7-retry":
+  status: done
+  ours: "crates/uniproxy-http/src/decide/plan.rs (Times); crates/uniproxy-http/tests/timing_rules.rs: тест disable_l7_retry_keeps_a_503_from_being_retried"
+"action/pause":
+  status: partial
+  ours: "crates/uniproxy-http/src/io/pause.rs (пауза запроса HTTP/1), crates/uniproxy-http/src/exchange/respond.rs (пауза ответа); тесты pause_holds_the_request_and_the_rules_after_it_run, a_pause_in_the_response_holds_the_answer, a_paused_request_does_not_hold_up_the_others, a_client_that_goes_away_during_a_pause_costs_no_server_request"
+  note: "пауза ответа не проверяет, ушёл ли клиент: это видно при записи ответа"
+"action/wait-for-body":
+  status: partial
+  ours: "crates/uniproxy-rules/src/parse/timing.rs; crates/uniproxy-http/tests/timing_rules.rs: тест wait_for_body_answers_408_when_the_body_does_not_come, wait_for_body_sees_the_body_it_waited_for, wait_for_body_works_over_http2, wait_for_body_lets_a_long_body_pass"
+  note: "нет опций no-fail и use-large-buffer; не больше 32 КиБ; только в http-request"
 
 # ---------------------------------------------------------------- bind (5.1)
 "bind/accept-proxy":
@@ -907,8 +945,8 @@
   note: "TLS 1.1 не поддерживается"
 "bind/ecdhe":
   status: replaced
-  ours: "crates/uniproxy-tls: ECDHE выбирает rustls"
-  note: "опция кривой не нужна при фиксированном наборе rustls"
+  ours: "tls.curves -> crates/uniproxy-tls/src/params.rs (CURVES); тест negotiated_suite_and_curve_are_the_configured_ones_in_tls12"
+  note: "кривая задаётся списком curves, а не одним именем ecdhe; выбор между кривыми делает rustls по списку клиента"
 "bind/http-hardening":
   status: replaced
   ours: "crates/uniproxy-h1: строгий парсер"
@@ -931,8 +969,8 @@
   note: "Linux: SO_BINDTODEVICE, нужны права (CAP_NET_RAW на ядрах до 5.7). macOS: параметра нет, конфиг не загружается."
 "bind/verify":
   status: partial
-  ours: "sites[].client_auth.verify (required, optional) -> crates/uniproxy-config/src/decode.rs, crates/uniproxy-tls; тест client_certificates_are_required_only_for_the_site_that_asks"
-  note: "настройка на сайт, а не на bind; режим optional тестом не проверен"
+  ours: "sites[].client_auth.verify (required, optional) -> crates/uniproxy-config/src/decode/tls.rs, crates/uniproxy-tls; тест client_certificates_are_required_only_for_the_site_that_asks"
+  note: "настройка на сайт, а не на bind; режим optional тестом не проверен; отозванные сертификаты: crl (bind/crl-file)"
 "bind/ca-file":
   status: partial
   ours: "sites[].client_auth.ca -> crates/uniproxy-tls (server_config_client_auth); тест client_certificates_are_required_only_for_the_site_that_asks"
@@ -1701,42 +1739,93 @@
 # ---------------------------------------------------------------- cli (management 9.3)
 "cli/show stat":
   status: partial
-  ours: "crates/uniproxy-api/src/exec.rs (show_stat); crates/uniproxy-http/src/api.rs (stats); тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест show_stat_backend_row_has_queue_length_and_no_check_without_health; тест check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks"
+  ours: "crates/uniproxy-api/src/exec.rs (show_stat); crates/uniproxy-admin/src/api/stat.rs; тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест show_stat_backend_row_has_queue_length_and_no_check_without_health; тест check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks; TCP-листенеры: crates/uniproxy-core/src/meter.rs, тест tcp_listeners_are_in_the_statistics_and_the_runtime_api_without_any_site"
   note: "BACKEND: qcur (очередь пула); check_status L4OK/L7OK у up-сервера, когда у сайта есть проверка (состояние, а не результат последней проверки). Нет smax, rate_max, qlimit, lbtot: снимок статистики их не хранит. Также /stats.csv и /metrics на admin-порту."
 "cli/show info":
   status: partial
-  ours: "crates/uniproxy-http/src/api.rs (Backend::info); тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест show_info_reports_connection_counters_and_rate"
+  ours: "crates/uniproxy-admin/src/api/mod.rs (Backend::info); тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест show_info_reports_connection_counters_and_rate"
   note: "CurrConns, CumConns, CumReq, ConnRate (по фронтендам), Uptime, Start_time_sec. Не заданы: Run_queue (нет счётчика задач планировщика), Idle_pct (задержка цикла не равна времени простоя), Memmax_MB и PoolAlloc_MB (нет аллокатора с учётом)."
 "cli/show servers state":
   status: partial
-  ours: "crates/uniproxy-http/src/api.rs (servers); тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks"
+  ours: "crates/uniproxy-admin/src/api/servers.rs; тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks"
   note: "формат HAProxy, первая строка - версия. srv_check_status и srv_check_result (L4OK/L7OK у up-сервера при проверке сайта), srv_check_state, srv_time_since_last_change. Не заданы srv_fqdn и srvrecord: адрес хранится числом, имени из конфига нет."
 "cli/show table":
   status: partial
-  ours: "crates/uniproxy-api/src/exec.rs (show_table, entry_line); crates/uniproxy-http/src/api.rs (TableCtl); тест dump_prints_header_then_key_use_exp_and_data_in_order; тест show_table_dumps_entries_in_haproxy_layout_with_rate_periods; тест show_table_filters_by_data_and_by_key; тест show_table_contents_need_operator_level_as_in_haproxy"
+  ours: "crates/uniproxy-api/src/exec.rs (show_table, entry_line); crates/uniproxy-admin/src/api/tables.rs (TableCtl); тест dump_prints_header_then_key_use_exp_and_data_in_order; тест show_table_dumps_entries_in_haproxy_layout_with_rate_periods; тест show_table_filters_by_data_and_by_key; тест show_table_contents_need_operator_level_as_in_haproxy"
   note: "список таблиц; дамп с фильтрами data.<тип> (также <тип>[n]) и key. Строка как в HAProxy, но без shard=, а указатель в начале строки - стабильный идентификатор от ключа, не адрес. Форма ptr не поддержана. Пользователь без operator видит только заголовок, как в HAProxy."
 "cli/clear table":
   status: partial
-  ours: "crates/uniproxy-api/src/exec.rs (clear_table); crates/uniproxy-http/src/api.rs (TableCtl::remove, clear); тест clear_table_needs_operator_and_removes_by_key_filter_or_all; тест clear_without_arguments_clears_all_and_keys_and_filters_are_selective"
+  ours: "crates/uniproxy-api/src/exec.rs (clear_table); crates/uniproxy-admin/src/api/tables.rs (TableCtl::remove, clear); тест clear_table_needs_operator_and_removes_by_key_filter_or_all; тест clear_without_arguments_clears_all_and_keys_and_filters_are_selective"
   note: "без аргументов, key и data.<тип> <оп> <значение>. Форма ptr не поддержана. Записи, которые держит соединение, удаляются сразу (HAProxy отказывает: Entry currently in use)."
 "cli/set table":
   status: partial
-  ours: "crates/uniproxy-api/src/exec.rs (SetTable); crates/uniproxy-http/src/api.rs (TableCtl::set); тест set_table_creates_entries_and_checks_types_and_values; тест set_passes_pairs_to_the_table_and_reports_its_errors"
+  ours: "crates/uniproxy-api/src/exec.rs (SetTable); crates/uniproxy-admin/src/api/tables.rs (TableCtl::set); тест set_table_creates_entries_and_checks_types_and_values; тест set_passes_pairs_to_the_table_and_reports_its_errors"
   note: "key и data.<тип> <значение> создают и меняют записи; все пары проверяются до записи. Скорости (*_rate) и conn_cur задать нельзя. Форма ptr не поддержана."
 "cli/show activity":
   status: partial
-  ours: "crates/uniproxy-api/src/render.rs (render_activity); crates/uniproxy-http/src/api.rs (activity); тест show_activity_and_threads_are_minimal_and_keep_their_levels; тест activity_and_threads_report_the_backend_or_say_not_implemented"
+  ours: "crates/uniproxy-api/src/render.rs (render_activity); crates/uniproxy-admin/src/api/mod.rs (activity); тест show_activity_and_threads_are_minimal_and_keep_their_levels; тест activity_and_threads_report_the_backend_or_say_not_implemented"
   note: "только худшая задержка цикла (uniproxy_rt::overload::max_lag) и уровень перегрузки. Счётчиков HAProxy нет; вывод не разбирается инструментами, поля свои."
 "cli/show threads":
   status: partial
   ours: "crates/uniproxy-api/src/render.rs (render_threads); тест show_activity_and_threads_are_minimal_and_keep_their_levels"
   note: "только число потоков и худшая задержка: дампа состояния потоков нет (uniproxy-rt не отдаёт задержку по каждому потоку). Вывод не разбирается инструментами."
+"cli/show map":
+  status: partial
+  ours: "crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_map_is_changed_by_responses_and_by_the_api; crates/uniproxy-api/tests/maps.rs"
+  note: "ответ собирается в памяти целиком, а не выдаётся по частям"
+"cli/add map":
+  status: done
+  ours: "crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_map_is_changed_by_responses_and_by_the_api; crates/uniproxy-api/tests/maps.rs"
+"cli/clear map":
+  status: done
+  ours: "crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_map_is_changed_by_responses_and_by_the_api; crates/uniproxy-api/tests/maps.rs"
+"cli/commit map":
+  status: done
+  ours: "crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_map_is_changed_by_responses_and_by_the_api; crates/uniproxy-api/tests/maps.rs"
+"cli/del map":
+  status: done
+  ours: "crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_map_is_changed_by_responses_and_by_the_api; crates/uniproxy-api/tests/maps.rs"
+"cli/get map":
+  status: done
+  ours: "crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_map_is_changed_by_responses_and_by_the_api; crates/uniproxy-api/tests/maps.rs"
+"cli/prepare map":
+  status: done
+  ours: "crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_map_is_changed_by_responses_and_by_the_api; crates/uniproxy-api/tests/maps.rs"
+"cli/set map":
+  status: done
+  ours: "crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_map_is_changed_by_responses_and_by_the_api; crates/uniproxy-api/tests/maps.rs"
+"cli/show acl":
+  status: partial
+  ours: "crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_rule_puts_a_client_on_the_list_that_another_rule_reads; crates/uniproxy-api/tests/maps.rs"
+  note: "ответ собирается в памяти целиком, а не выдаётся по частям"
+"cli/add acl":
+  status: done
+  ours: "crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_rule_puts_a_client_on_the_list_that_another_rule_reads; crates/uniproxy-api/tests/maps.rs"
+"cli/clear acl":
+  status: done
+  ours: "crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_rule_puts_a_client_on_the_list_that_another_rule_reads; crates/uniproxy-api/tests/maps.rs"
+"cli/commit acl":
+  status: done
+  ours: "crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_rule_puts_a_client_on_the_list_that_another_rule_reads; crates/uniproxy-api/tests/maps.rs"
+"cli/del acl":
+  status: done
+  ours: "crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_rule_puts_a_client_on_the_list_that_another_rule_reads; crates/uniproxy-api/tests/maps.rs"
+"cli/get acl":
+  status: done
+  ours: "crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_rule_puts_a_client_on_the_list_that_another_rule_reads; crates/uniproxy-api/tests/maps.rs"
+"cli/prepare acl":
+  status: done
+  ours: "crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_rule_puts_a_client_on_the_list_that_another_rule_reads; crates/uniproxy-api/tests/maps.rs"
+"cli/show resolvers":
+  status: done
+  ours: "crates/uniproxy-core/src/names/stats.rs, crates/uniproxy-api/src/render.rs; тесты queries_and_answers_are_counted, resolvers_are_shown_as_by_haproxy, the_runtime_api_shows_how_the_dns_servers_do"
+  note: "секция — dns, имя зоны или system (кого спрашивают о SRV, если dns.servers не заданы); update приписан серверу, который ответил последним"
 "cli/enable server":
   status: done
-  ours: "crates/uniproxy-api/src/exec.rs; тест disable_enable_and_weight_are_visible_in_stats; crates/uniproxy-http/src/api.rs; тест runtime_api_shows_state_and_changes_servers_only_with_the_token"
+  ours: "crates/uniproxy-api/src/exec.rs; тест disable_enable_and_weight_are_visible_in_stats; crates/uniproxy-admin/src/api/mod.rs; тест runtime_api_shows_state_and_changes_servers_only_with_the_token"
 "cli/disable server":
   status: done
-  ours: "crates/uniproxy-api/src/exec.rs; тест disable_enable_and_weight_are_visible_in_stats; crates/uniproxy-http/src/api.rs; тест runtime_api_shows_state_and_changes_servers_only_with_the_token"
+  ours: "crates/uniproxy-api/src/exec.rs; тест disable_enable_and_weight_are_visible_in_stats; crates/uniproxy-admin/src/api/mod.rs; тест runtime_api_shows_state_and_changes_servers_only_with_the_token"
   note: "выключенный сервер не получает трафика (проверено живым прокси)"
 "cli/set server":
   status: partial
@@ -1748,18 +1837,18 @@
   note: "вес меняется живо; 0 = нет новых запросов; максимум 256"
 "cli/get weight":
   status: done
-  ours: "crates/uniproxy-api/tests/exec.rs; тест get_weight_reports_current_and_initial; crates/uniproxy-http/src/api.rs; тест runtime_api_shows_state_and_changes_servers_only_with_the_token"
+  ours: "crates/uniproxy-api/tests/exec.rs; тест get_weight_reports_current_and_initial; crates/uniproxy-admin/src/api/mod.rs; тест runtime_api_shows_state_and_changes_servers_only_with_the_token"
   note: "живой тест проверяет вес мягко (0 или 1 при 50% от 1); точное значение проверяет только тест executor"
 "cli/set maxconn server":
   status: done
   ours: "crates/uniproxy-core/tests/queue.rs; тест runtime_controls_drain_maint_weight_and_maxconn; crates/uniproxy-api/tests/exec.rs; тест state_and_maxconn_visible_in_stats_and_servers_state"
 "cli/enable health":
   status: partial
-  ours: "crates/uniproxy-http/src/api.rs (set_health_check); флаг читает health.rs (crates/uniproxy-core/src/health.rs); тестов эффекта нет"
+  ours: "crates/uniproxy-admin/src/api/servers.rs (set_health_check); флаг читает health.rs (crates/uniproxy-core/src/health.rs); тестов эффекта нет"
   note: "проверки включаются флагом; эффект на health-цикл тестом не проверен"
 "cli/disable health":
   status: partial
-  ours: "crates/uniproxy-http/src/api.rs (set_health_check); флаг читает health.rs (crates/uniproxy-core/src/health.rs); тестов эффекта нет"
+  ours: "crates/uniproxy-admin/src/api/servers.rs (set_health_check); флаг читает health.rs (crates/uniproxy-core/src/health.rs); тестов эффекта нет"
   note: "проверки выключаются флагом; эффект на health-цикл тестом не проверен"
 
 # ---------------------------------------------------------------- converter (новые ключи)
@@ -2437,7 +2526,7 @@
 "resolvers/nameserver":
   status: partial
   ours: "dns.servers -> crates/uniproxy-core/src/names/dns.rs; тест a_long_answer_is_fetched_over_tcp"
-  note: "UDP с переходом на TCP; только TCP, только UDP и DNS поверх TLS не задаются"
+  note: "UDP с переходом на TCP; только TCP, только UDP и DNS поверх TLS не задаются; в импорте tcp@ — ошибка, udp@, udp4@, udp6@ и dgram+ — UDP, имя вместо IP-адреса — ошибка; тест unsupported_resolver_parts_are_diagnosed_with_their_line"
 
 # ---------------------------------------------------------------- fetch-l4/fetch-l5: соединение и TLS (этот проход)
 "fetch-l4/fc_src":
@@ -3509,38 +3598,117 @@
 # ---------------------------------------------------------------- имена серверов и DNS
 "proxy/server-template":
   status: replaced
-  ours: "to[].replicas -> crates/uniproxy/src/servers.rs; тест every_address_of_a_name_is_a_server_of_its_own"
-  note: "число серверов задаёт replicas; префикс имён не нужен"
+  ours: "to[].replicas -> crates/uniproxy/src/servers.rs; тест every_address_of_a_name_is_a_server_of_its_own; импорт: crates/uniproxy-import/src/interp/server_template.rs, тест server_template_count_range_and_srv_are_replicas"
+  note: "число мест задаёт replicas; префикс и номера мест не переносятся (предупреждение импорта); SRV — replicas у имени _service._proto.домен"
 "server/init-addr":
   status: replaced
-  ours: "crates/uniproxy-core/src/names/mod.rs; тест a_name_that_is_not_there_yet_gets_requests_once_it_is"
-  note: "имени может ещё не быть: запуск не прерывается, сервер включается, когда адрес появится; порядок last, libc, none не настраивается"
+  ours: "crates/uniproxy-core/src/names/mod.rs; тест a_name_that_is_not_there_yet_gets_requests_once_it_is; импорт: crates/uniproxy-import/src/interp/server_dns.rs, тест init_addr_without_none_is_a_warning_and_last_is_named"
+  note: "имени может ещё не быть: запуск не прерывается, сервер включается, когда адрес появится; порядок last, libc, none не настраивается; в импорте last и IP-адрес — предупреждение"
 "server/resolvers":
   status: replaced
-  ours: "dns и dns.zones; тест zones_have_dns_servers_of_their_own"
-  note: "DNS-серверы выбирает домен имени, а не строка сервера"
+  ours: "dns и dns.zones; тест zones_have_dns_servers_of_their_own; импорт: crates/uniproxy-import/src/routes/dns.rs, тест two_sections_the_most_used_is_main_and_each_name_of_the_other_is_a_zone"
+  note: "DNS-серверы выбирает домен имени, а не строка сервера; одно имя с двумя секциями — ошибка импорта"
 "server/resolve-prefer":
   status: partial
-  ours: "dns.prefer; тест prefer_ipv6_asks_for_aaaa_first"
-  note: "на домен, а не на сервер"
+  ours: "dns.prefer; тест prefer_ipv6_asks_for_aaaa_first; импорт: crates/uniproxy-import/src/routes/dns.rs, тест server_resolution_params_are_checked_with_their_line"
+  note: "на домен, а не на сервер; импорт пишет prefer явно (умолчание HAProxy — ipv6); разные значения у имён одного блока — ошибка"
 "server/resolve-net":
   status: partial
-  ours: "dns.networks; тест resolve_net_moves_matching_addresses_to_the_front"
-  note: "на домен, а не на сервер"
+  ours: "dns.networks; тест resolve_net_moves_matching_addresses_to_the_front; импорт: crates/uniproxy-import/src/interp/server_dns.rs"
+  note: "на домен, а не на сервер; разные значения у имён одного блока — ошибка импорта"
+"server/resolve-opts":
+  status: partial
+  ours: "импорт: crates/uniproxy-import/src/interp/server_dns.rs, тест server_resolution_params_are_checked_with_their_line"
+  note: "allow-dup-ip — поведение по умолчанию; prevent-dup-ip и ignore-weight — предупреждение, UniProxy их не делает"
 "resolvers/accepted_payload_size":
-  status: done
-  ours: "dns.packet_size (1232); тест datagram_larger_than_accepted_payload_is_dropped"
+  status: partial
+  ours: "dns.packet_size (1232); тест datagram_larger_than_accepted_payload_is_dropped; импорт: crates/uniproxy-import/src/resolvers.rs, тест hold_and_timeouts_with_units_and_limits"
+  note: "до 8192 байт (в HAProxy до 65535): больше — предупреждение и 8192; меньше 512 — ошибка"
 "resolvers/parse-resolv-conf":
   status: replaced
   ours: "dns.servers: system; тест without_the_block_the_system_is_asked"
   note: "систему спрашивают её же средствами, вместе с /etc/hosts и доменами поиска"
 "resolvers/hold":
   status: partial
-  ours: "dns.hold {nx, refused, timeout, other, obsolete}; тест a_name_that_is_gone_for_longer_than_the_hold_takes_its_server_along"
-  note: "valid нет: do-resolve не сделан; по умолчанию последние адреса служат, пока нет новых, а не 30 с"
+  ours: "dns.hold {nx, refused, timeout, other, obsolete}; тест a_name_that_is_gone_for_longer_than_the_hold_takes_its_server_along; импорт: crates/uniproxy-import/src/routes/dns.rs, тест hold_and_timeouts_with_units_and_limits"
+  note: "hold valid нужен только do-resolve, который не сделан; nx, refused, timeout, other по умолчанию 30s, как в HAProxy (в UniProxy без hold — последние адреса служат, пока нет новых); obsolete по умолчанию 0"
 "resolvers/resolve_retries":
   status: done
   ours: "dns.attempts (3); тест retries_go_to_every_nameserver_and_give_up_after_resolve_retries"
 "resolvers/timeout":
   status: done
-  ours: "dns.every (10s, HAProxy timeout resolve) и dns.timeout (1s, timeout retry); тест retries_go_to_every_nameserver_and_give_up_after_resolve_retries"
+  ours: "dns.every (10s, HAProxy timeout resolve) и dns.timeout (1s, timeout retry); тест retries_go_to_every_nameserver_and_give_up_after_resolve_retries; импорт: crates/uniproxy-import/src/resolvers.rs, тест hold_and_timeouts_with_units_and_limits"
+
+# --- TLS: версии, наборы шифров, кривые, билеты, списки отзыва, verify_host (этот проход)
+"bind/ciphers":
+  status: partial
+  ours: "tls.cipher_suites -> crates/uniproxy-tls/src/params.rs (TlsParams::provider); тест a_client_that_offers_no_configured_suite_is_refused, negotiated_suite_and_curve_are_the_configured_ones_in_tls12"
+  note: "TLS 1.2 суффиксы (IANA и OpenSSL имена) в одном списке с ciphersuites; раздельных списков нет"
+"bind/ciphersuites":
+  status: partial
+  ours: "tls.cipher_suites -> crates/uniproxy-tls/src/params.rs (TlsParams::provider); тест negotiated_suite_and_curve_are_the_configured_ones_in_tls13"
+  note: "TLS 1.3 наборы в том же списке, что и ciphers; ошибка, если разрешённая версия остаётся без наборов"
+"bind/curves":
+  status: done
+  ours: "tls.curves -> crates/uniproxy-tls/src/params.rs (CURVES); тест negotiated_suite_and_curve_are_the_configured_ones_in_tls13"
+  note: "X25519, P-256, P-384 и синонимы; остальные кривые не поддерживаются ring"
+"bind/crl-file":
+  status: done
+  ours: "sites[].client_auth.crl -> crates/uniproxy-tls/src/server.rs (client_verifier); тесты a_revoked_client_certificate_is_refused_and_a_good_one_is_not, an_expired_crl_refuses_every_client_certificate_it_covers, an_unparsable_crl_stops_the_configuration"
+  note: "список отзыва на сайт; просроченный список отказывает, как OpenSSL; файл читается при запуске и перезагрузке"
+"bind/no-tls-tickets":
+  status: done
+  ours: "tls.tickets: false -> crates/uniproxy-tls/src/server.rs (server_config_params); тест resumption_works_with_tickets_on_and_with_tickets_off"
+  note: "без ключа билетов возобновление идёт через кеш сессий на сервере, как в HAProxy"
+"bind/ssl-min-ver":
+  status: done
+  ours: "tls.min_version -> crates/uniproxy-tls/src/params.rs (TlsParams::versions); тесты min_1_3_refuses_a_client_that_offers_only_1_2, tls_1_0_and_1_1_are_named_as_unsupported"
+  note: "TLS 1.0 и 1.1 не поддерживаются (ошибка конфигурации с пояснением)"
+"bind/ssl-max-ver":
+  status: done
+  ours: "tls.max_version -> crates/uniproxy-tls/src/params.rs (TlsParams::versions); тесты max_1_2_refuses_a_client_that_offers_only_1_3, min_above_max_is_an_error"
+  note: "наибольшая версия; min выше max — ошибка конфигурации"
+"global/ssl-default-bind-ciphers":
+  status: partial
+  ours: "tls.cipher_suites -> crates/uniproxy-config/src/decode/tls.rs; тест unknown_suite_lists_the_supported_names"
+  note: "глобальный список для всех сайтов и листенера; один список для обеих версий TLS"
+"global/ssl-default-bind-ciphersuites":
+  status: partial
+  ours: "tls.cipher_suites -> crates/uniproxy-config/src/decode/tls.rs; тест listener_versions_suites_curves_and_tickets_are_decoded"
+  note: "то же, что ssl-default-bind-ciphers: один список на обе версии"
+"global/ssl-default-bind-curves":
+  status: done
+  ours: "tls.curves -> crates/uniproxy-tls/src/params.rs; тест unknown_curve_lists_the_supported_names"
+  note: "X25519, P-256, P-384 и синонимы"
+"server/ciphers":
+  status: partial
+  ours: "backend_tls.cipher_suites -> crates/uniproxy-core/src/upstream.rs (TlsBuilder); тест backend_tls_keys_are_decoded"
+  note: "задаётся на маршрут (backend_tls), не на сервер; TLS 1.2 и 1.3 в одном списке"
+"server/ciphersuites":
+  status: partial
+  ours: "backend_tls.cipher_suites -> crates/uniproxy-core/src/upstream.rs (TlsBuilder); тест backend_tls_suite_coverage_is_checked_like_the_listeners"
+  note: "задаётся на маршрут, не на сервер; один список на обе версии"
+"server/curves":
+  status: done
+  ours: "backend_tls.curves -> crates/uniproxy-core/src/upstream.rs (TlsBuilder); тест backend_tls_keys_are_decoded"
+  note: "задаётся на маршрут, не на сервер"
+"server/crl-file":
+  status: done
+  ours: "backend_tls.crl -> crates/uniproxy-tls/src/client.rs (client_config_with); тест a_backend_with_a_revoked_certificate_is_refused_by_the_crl"
+  note: "задаётся на маршрут; просроченный список отказывает"
+"server/crt":
+  status: done
+  ours: "backend_tls.cert и backend_tls.key -> crates/uniproxy-tls/src/client.rs (identity_from_pem); тест a_client_certificate_for_the_backend_is_presented_to_a_server_that_requires_it"
+  note: "клиентский сертификат, который UniProxy показывает бэкенду; задаётся на маршрут, не на сервер"
+"server/ssl-min-ver":
+  status: done
+  ours: "backend_tls.min_version -> crates/uniproxy-tls/src/client.rs (client_config_with); тест backend_tls_keys_are_decoded"
+  note: "задаётся на маршрут; TLS 1.0 и 1.1 не поддерживаются"
+"server/ssl-max-ver":
+  status: done
+  ours: "backend_tls.max_version -> crates/uniproxy-tls/src/client.rs (client_config_with); тест backend_tls_min_above_max_and_bad_names_are_errors"
+  note: "задаётся на маршрут, не на сервер"
+"server/verifyhost":
+  status: done
+  ours: "backend_tls.verify_host -> crates/uniproxy-tls/src/client.rs (VerifyAs); тест verify_host_is_checked_against_the_certificate_and_the_sni_stays"
+  note: "имя проверяется вместо SNI; SNI остаётся прежним; задаётся на маршрут, не на сервер"

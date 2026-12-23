@@ -21,8 +21,8 @@
 //! be negative when a close lands on a different thread than its open, yet the
 //! wrapping sum is the correct `i64` total.
 //!
-//! Server state (up/down, weight, failed checks) is written by the health checker,
-//! which is a cold path. It lives in shared atomics in the registry.
+//! Server state (up/down, weight, failed checks) is not counted here: whoever owns the
+//! servers sets it with [`Registry::set_server`] before a snapshot.
 //!
 //! # Example
 //!
@@ -49,6 +49,7 @@
 //! ```
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 #![warn(missing_docs)]
 
 mod block;
@@ -65,6 +66,7 @@ mod thread;
 pub use hist::{BUCKETS, Histogram, bucket_upper_bound};
 pub use registry::{
     BackendId, BuildError, ClaimError, FrontendId, Registry, RegistryBuilder, ServerId,
+    ServerState,
 };
 pub use snapshot::{BackendStats, FrontendStats, HTTP_CLASSES, ServerStats, Snapshot, Traffic};
 pub use thread::{BackendCounters, FrontendCounters, ThreadStats};

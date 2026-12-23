@@ -99,6 +99,11 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `server ... cookie V` | `to[].cookie` | значение persistence-cookie сервера |
 | `server ... proto h2`, `server ... ssl alpn h2,http/1.1` | `to` с `http2: true` | `proto fcgi` — ошибка |
 | `server ... ssl`, `verify`, `ca-file`, `sni` | `to` с `tls: true`, `backend_tls` маршрута | TLS к бэкенду; `verify`, `ca-file`, `sni str(имя)` и `check-sni` общие для бэкенда |
+| `server ... resolvers ИМЯ`, `resolve-prefer`, `resolve-net` | `dns` или `dns.zones.<имя>` | выбор по имени, а не по серверу; см. «Резолвинг имён» |
+| `server ... resolve-opts` | нет | `allow-dup-ip` молча; `prevent-dup-ip` и `ignore-weight` — предупреждение |
+| `server ... init-addr` | нет | без `none` и с `last` — предупреждение: UniProxy не отказывается запускаться из-за имени; IP-адрес игнорируется, с предупреждением |
+| `server-template ПРЕФИКС N` или `ПРЕФИКС A-B` с `FQDN[:порт]` | `to[].replicas` | мест столько, сколько номеров; на каждый адрес имени — место; `_служба._протокол.домен` — по записям SRV, без порта |
+| `resolvers ИМЯ` с `nameserver`, `parse-resolv-conf`, `accepted_payload_size`, `resolve_retries`, `timeout`, `hold` | `dns` и `dns.zones` | см. «Резолвинг имён» |
 | `cookie NAME [insert\|rewrite\|prefix] [флаги] [domain D] [maxidle T] [maxlife T] [dynamic]` | `cookie` маршрута | `indirect`, `nocache`, `httponly`, `secure`, `preserve`; `postonly`, `attr` — ошибка; без `insert`, `rewrite` и `prefix` — `rewrite` с предупреждением |
 | `dynamic-cookie-key K` | `cookie.dynamic_cookie_key` | нужен `dynamic` в `cookie` |
 | `option persist` | `persist: true` | |
@@ -238,6 +243,45 @@ UniProxy.
 - Имя, которого нет среди секций `cache`, — ошибка. На сайте может быть одна секция `cache`.
 - Предупреждение всегда: UniProxy кеширует **все** GET и HEAD сайта, а не выбранные запросы.
 
+## Резолвинг имён (`resolvers` → `dns`)
+
+HAProxy выбирает секцию `resolvers` для каждого сервера. UniProxy выбирает DNS-серверы для домена:
+`dns` — для всех имён, `dns.zones.<домен>` — для домена и всего ниже. Поэтому импорт сопоставляет так:
+
+- Секция, которую назвали больше всего серверов, становится основным блоком `dns`. Каждая другая
+  секция становится зоной: по одной на каждое имя, которое её использует.
+- Имя без `resolvers` рядом с серверами, у которых `resolvers` есть, становится зоной с
+  `servers: system`: в HAProxy такое имя при запуске ищется средствами системы.
+- Одно имя с двумя разными секциями, или с `resolvers` на одном сервере и без него на другом, —
+  ошибка на строке второго сервера.
+- Серверы одного блока должны совпадать в `resolve-prefer` и `resolve-net`: в UniProxy они задаются
+  на блок, а не на сервер. Умолчание HAProxy для `resolve-prefer` — ipv6, поэтому `prefer: ipv6`
+  пишется явно (в UniProxy по умолчанию ipv4).
+- Блок записывается целиком, все ключи: зона не наследует значения основного блока.
+- Учитываются все серверы всех бэкендов файла, в том числе не используемых маршрутами.
+
+| Директива HAProxy | Что получается |
+|---|---|
+| `nameserver ИМЯ АДРЕС[:порт]` | `servers`, порт 53 по умолчанию. `udp@`, `udp4@`, `udp6@`, `dgram+` — то же самое. `tcp@` — ошибка. Имя вместо IP-адреса — ошибка. Параметры после адреса — предупреждение |
+| `parse-resolv-conf` | `servers: system`, если нет ни одного `nameserver`. С `nameserver` — предупреждение, берутся только `nameserver` |
+| `accepted_payload_size N` | `packet_size`: от 512 до 8192. Больше 8192 — предупреждение и 8192; меньше 512 — ошибка |
+| `resolve_retries N` | `attempts`: от 1 до 10. Больше 10 — предупреждение и 10; 0 — ошибка |
+| `timeout retry T` | `timeout`, по умолчанию 1s, как в HAProxy |
+| `timeout resolve T` | `every`, по умолчанию 1s, как в HAProxy: с этим сроком HAProxy снова ищет имена серверов |
+| `hold valid T` | ничего: в HAProxy это срок ответа, который больше никому не нужен (`do-resolve`), на имена серверов он не влияет |
+| `hold nx\|refused\|timeout\|other T` | `hold`, по умолчанию 30s, как в HAProxy |
+| `hold obsolete T` | `hold.obsolete`, по умолчанию 0 |
+
+Единицы те же, что у HAProxy: без единицы — миллисекунды (`hold refused 2000` — 2s).
+
+Приближения этого раздела:
+
+- Имя без `resolvers` UniProxy ищет средствами системы раз в `every`, а HAProxy — один раз при запуске.
+- `parse-resolv-conf` переносится как системный резолвер: UniProxy спрашивает систему, а не
+  серверы из `resolv.conf` напрямую.
+- Места `server-template` безымянные: `use-server` по именам `ПРЕФИКСN` не работает (предупреждение).
+- Секция `resolvers`, на которую никто не ссылается, не переносится (предупреждение).
+
 ## Ограничения формата, найденные при импорте
 
 Эти пункты требуют изменения формата (`docs/config.md`), а не импортёра:
@@ -281,11 +325,11 @@ UniProxy.
 | `declare capture`, `capture EXPR id N` | правило заполнения слота захвата в UniProxy нет |
 | `cookie ... postonly`, `cookie ... attr` | в UniProxy нет таких атрибутов |
 | `bind ... crl-file`, `crt-list` | отзыв сертификатов и список сертификатов с фильтрами по имени (crt-list) не поддержаны |
-| `server-template`, `appsession` | динамические серверы и привязка сессий по заголовкам не поддержаны |
+| `appsession` | привязка сессий по заголовкам не поддержана |
 | `lua-load`, `spoe`, `filter`, `external-check` | выполнение кода и внешние фильтры |
 | `default-path`, `crt-base`, `setenv` | меняют пути или окружение, результат нельзя проверить здесь |
 | `.if`, `.endif`, `.notice` | препроцессор: результат зависит от окружения |
-| `peers`, `resolvers`, `mailers`, `ring`, `acme`, `log-profile` и др. секции | не поддержаны |
+| `peers`, `mailers`, `ring`, `acme`, `log-profile` и др. секции | не поддержаны |
 | `source` (в HTTP-бэкенде), `monitor-uri`, `monitor` | исходящий адрес HTTP-бэкенда и ответ на мониторинг не переносятся |
 | `stats` и административный сокет | панели и сокеты UniProxy не переносит (предупреждение) |
 | `option tcplog`, `option srvtcpka`, `clitcpka-*` | TCP-журнал и keep-alive сторон не переносятся (предупреждение) |
@@ -297,6 +341,8 @@ UniProxy.
 - `directives.rs` — каждая поддерживаемая директива переходит в ожидаемое поле модели, плюс
   ошибки и предупреждения для неподдерживаемых;
 - `defaults.rs` — наследование `defaults`, `from`, сброс настроек, `listen`;
+- `resolvers.rs` — секции `resolvers`, сопоставление имён с `dns` и зонами, `hold` и сроки,
+  `server-template` (число мест, диапазон, SRV), `resolve-*`, `init-addr`, ошибки с номерами строк;
 - `routing.rs` — маршрутизация по хосту, порядок, дубликаты, map-файлы;
 - `tcp.rs` — TCP-листенеры, PROXY protocol, таймауты, ошибки TCP-режима;
 - `rules.rs` — `acl` и `http-request` / `http-response`: перенос в `acls`, `http_request`,

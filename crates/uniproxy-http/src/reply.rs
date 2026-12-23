@@ -15,20 +15,45 @@ use crate::head::{method_bytes, method_from};
 use crate::service::{RouteRt, Worker};
 use crate::txn::Txn;
 
-/// Why a request does not go to a server.
+/// Why a request does not go to a server, or not yet.
 pub(crate) enum Halt {
-    /// The proxy answers itself with `bytes`; `close` ends the connection afterwards. The
-    /// client is held for `delay` first (`tarpit`).
-    Reply { bytes: Vec<u8>, close: bool, delay: Option<Duration> },
-    /// The rules look at the request body: decide again with its beginning.
-    NeedBody,
-    /// A rule needs a password hash checked (off the event loop): decide again with the answer.
-    Verify { list: String, header: Option<Vec<u8>> },
+    /// The proxy answers itself.
+    Reply(OwnReply),
+    /// The request is decided again after a wait. The rules go on from `resume`; without it
+    /// none has run yet.
+    Wait { why: Wait, resume: Option<Box<Resume>> },
+}
+
+/// An answer of the proxy itself, as an HTTP/1.1 message.
+pub(crate) struct OwnReply {
+    pub bytes: Vec<u8>,
+    /// The connection ends afterwards.
+    pub close: bool,
+    /// The client is held this long first (`tarpit`).
+    pub delay: Option<Duration>,
+}
+
+/// What a request waits for.
+pub(crate) enum Wait {
+    /// `pause`: the time.
+    Time(Duration),
+    /// The body: `enough` bytes of it, or all, for at most `time`.
+    Body { enough: usize, time: Duration },
+    /// A password is checked, off the event loop: the credentials of `header` in `list`.
+    Password { list: String, header: Option<Vec<u8>> },
+}
+
+/// Where a rule evaluation stopped to wait: the list it was in (`in_route`: the route's rules,
+/// else the site's), the rule that goes on next, and what the rules have changed so far.
+pub(crate) struct Resume {
+    pub in_route: bool,
+    pub next: usize,
+    pub edits: uniproxy_rules::Edits,
 }
 
 impl Halt {
     pub(crate) fn reply(bytes: Vec<u8>, close: bool) -> Halt {
-        Halt::Reply { bytes, close, delay: None }
+        Halt::Reply(OwnReply { bytes, close, delay: None })
     }
 }
 

@@ -1,8 +1,8 @@
 //! Config-time registry of frontends, backends and servers, and the per-thread blocks.
 
 use std::fmt;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use crate::block::Block;
@@ -191,9 +191,7 @@ impl RegistryBuilder {
                     acc
                 },
             );
-        let server_ctl = (0..server_names.len())
-            .map(|_| ServerControl::new())
-            .collect();
+        let states = Mutex::new(vec![ServerState::default(); server_names.len()]);
 
         Ok(Registry {
             layout,
@@ -203,7 +201,7 @@ impl RegistryBuilder {
             server_names,
             server_backend,
             server_backup,
-            server_ctl,
+            states,
             blocks,
             claims,
         })
@@ -218,26 +216,25 @@ fn first_duplicate(names: &[String]) -> Option<String> {
         .map(|(_, n)| n.clone())
 }
 
-/// Server state written by the health checker and the LB. Shared atomics, because
-/// these writes are rare and come from a cold path.
-struct ServerControl {
-    up: AtomicBool,
-    weight: AtomicU32,
-    check_failures: AtomicU64,
-    down_transitions: AtomicU64,
-    /// Milliseconds on the caller's clock of the last up/down change.
-    last_change_ms: AtomicU64,
+/// What a snapshot shows of a server beside its counters. The owner of the servers says it
+/// before a snapshot is taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerState {
+    /// Gets traffic, as far as the health checks are concerned.
+    pub up: bool,
+    /// Effective weight.
+    pub weight: u32,
+    /// Failed health checks.
+    pub check_failures: u64,
+    /// Up-to-down transitions.
+    pub down_transitions: u64,
+    /// When it last went up or down, on the clock of [`Registry::now_ms`].
+    pub last_change_ms: u64,
 }
 
-impl ServerControl {
-    fn new() -> Self {
-        Self {
-            up: AtomicBool::new(true),
-            weight: AtomicU32::new(1),
-            check_failures: AtomicU64::new(0),
-            down_transitions: AtomicU64::new(0),
-            last_change_ms: AtomicU64::new(0),
-        }
+impl Default for ServerState {
+    fn default() -> Self {
+        ServerState { up: true, weight: 1, check_failures: 0, down_transitions: 0, last_change_ms: 0 }
     }
 }
 
@@ -252,7 +249,7 @@ pub struct Registry {
     pub(crate) server_names: Vec<String>,
     pub(crate) server_backend: Vec<BackendId>,
     pub(crate) server_backup: Vec<bool>,
-    server_ctl: Vec<ServerControl>,
+    states: Mutex<Vec<ServerState>>,
     blocks: Vec<Arc<Block>>,
     claims: Vec<Arc<AtomicBool>>,
 }
@@ -308,45 +305,19 @@ impl Registry {
         ))
     }
 
-    /// Records a health-check result transition. Cold path, safe from any thread.
-    ///
-    /// Only a real change counts: a repeated `up` or `down` changes nothing. A change
-    /// to `down` increments the down-transition counter and sets the last-change
-    /// time to `now_ms`.
-    pub fn set_server_up(&self, id: ServerId, up: bool, now_ms: u64) {
-        let c = &self.server_ctl[id.index()];
-        if c.up.swap(up, Ordering::AcqRel) != up {
-            c.last_change_ms.store(now_ms, Ordering::Relaxed);
-            if !up {
-                c.down_transitions.fetch_add(1, Ordering::Relaxed);
-            }
-        }
+    /// How many backends it has.
+    pub fn backends(&self) -> usize {
+        self.backend_names.len()
     }
 
-    /// Sets the effective weight shown in the stats.
-    pub fn set_server_weight(&self, id: ServerId, weight: u32) {
-        self.server_ctl[id.index()]
-            .weight
-            .store(weight, Ordering::Relaxed);
+    /// Sets what the next snapshots show of a server. Cold path, safe from any thread.
+    pub fn set_server(&self, id: ServerId, state: ServerState) {
+        self.states()[id.index()] = state;
     }
 
-    /// Counts one failed health check. Every failure is counted, whatever the state.
-    /// HAProxy counts only the checks that fail while the server is up (`chkfail`).
-    pub fn server_check_failed(&self, id: ServerId) {
-        self.server_ctl[id.index()]
-            .check_failures
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub(crate) fn server_state(&self, i: usize) -> (bool, u32, u64, u64, u64) {
-        let c = &self.server_ctl[i];
-        (
-            c.up.load(Ordering::Relaxed),
-            c.weight.load(Ordering::Relaxed),
-            c.check_failures.load(Ordering::Relaxed),
-            c.down_transitions.load(Ordering::Relaxed),
-            c.last_change_ms.load(Ordering::Relaxed),
-        )
+    pub(crate) fn states(&self) -> MutexGuard<'_, Vec<ServerState>> {
+        // A plain copy is stored under the lock: a panic elsewhere cannot leave half of one.
+        self.states.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

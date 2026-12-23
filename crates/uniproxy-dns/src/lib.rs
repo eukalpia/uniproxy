@@ -12,6 +12,7 @@
 //! - [`resolv_conf`]: `parse-resolv-conf` reader.
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 #![deny(missing_docs)]
 
 mod config;

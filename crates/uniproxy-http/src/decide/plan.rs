@@ -3,8 +3,10 @@
 
 use std::borrow::Cow;
 use std::rc::Rc;
+use std::time::Duration;
 
 use uniproxy_h1::{BodyKind, Header, Method, Request, Version, connection_tokens, expects_continue};
+use uniproxy_rules::{Edits, TimeoutKind};
 
 use super::admission::host_without_port;
 use super::rules::Decided;
@@ -12,7 +14,7 @@ use super::{Deciding, header};
 use crate::exchange::CompressReq;
 use crate::head::{self, Outgoing, method_bytes, own_response};
 use crate::reply::{self, Halt, ReqSnapshot};
-use crate::service::RouteRt;
+use crate::service::{ProxyRoute, RouteRt};
 use crate::txn::Txn;
 
 /// A request on its way to a server.
@@ -52,6 +54,49 @@ pub(crate) struct Plan {
     pub compress: Option<Box<CompressReq>>,
     /// The request as forwarded, kept only when rules run on the response.
     pub snapshot: Option<Box<ReqSnapshot>>,
+    pub times: Times,
+}
+
+/// The timeouts and retries of one request: those of its route, as the rules have changed them.
+#[derive(Clone, Copy)]
+pub(crate) struct Times {
+    pub connect: Duration,
+    pub queue: Duration,
+    /// The wait for the head of the response.
+    pub request: Duration,
+    /// The longest silence of the server.
+    pub idle: Duration,
+    pub tunnel: Duration,
+    pub retries: u32,
+    /// An answer, or none, may be a reason to try again (`retry_on`); a connection that failed
+    /// always may. `disable-l7-retry` turns it off.
+    pub retry_answers: bool,
+}
+
+impl Times {
+    fn of(route: &ProxyRoute, edits: Option<&Edits>) -> Times {
+        let own = Times {
+            connect: route.connect,
+            queue: route.queue,
+            request: route.request,
+            idle: route.idle,
+            tunnel: route.tunnel,
+            retries: route.retries,
+            retry_answers: true,
+        };
+        let Some(e) = edits else { return own };
+        // HAProxy has one timeout for both waits for the server.
+        let server = e.timeout(TimeoutKind::Server);
+        Times {
+            connect: e.timeout(TimeoutKind::Connect).unwrap_or(own.connect),
+            queue: e.timeout(TimeoutKind::Queue).unwrap_or(own.queue),
+            request: server.unwrap_or(own.request),
+            idle: server.unwrap_or(own.idle),
+            tunnel: e.timeout(TimeoutKind::Tunnel).unwrap_or(own.tunnel),
+            retries: e.retries().unwrap_or(own.retries),
+            retry_answers: !e.l7_retry_off(),
+        }
+    }
 }
 
 /// What ties a request to a particular server.
@@ -129,6 +174,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         compress: proxy.compress.is_some().then(|| Box::new(CompressReq::of(&req, d.conn.h2))),
         snapshot: rules_on_response(d, route).then(|| Box::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
         unique_id: d.parts.unique.clone(),
+        times: Times::of(proxy, edits),
     })
 }
 

@@ -5,6 +5,7 @@
 //! касаются его хоста (правила без хоста касаются всех сайтов фронтенда).
 
 mod backend;
+mod dns;
 mod headers;
 mod health;
 mod health_more;
@@ -24,10 +25,11 @@ mod validate;
 use self::http::http_frontend;
 use self::tcp::tcp_frontend;
 use crate::extras::CacheDef;
+use crate::resolvers::ResolversDef;
 use crate::interp::{Ctx, GlobalOpts, Mode, Proxy};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
-use uniproxy_config::model::{Address, HttpErrors, ListenOptions, LogConfig, MinTlsVersion, Site, TcpListener, TlsMode, UserlistDef};
+use uniproxy_config::model::{Address, Dns, HttpErrors, ListenOptions, LogConfig, TlsVersion, Site, TcpListener, TlsMode, UserlistDef};
 
 /// Итог построения: адреса listener-ов, сайты и TCP-листенеры.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,7 +41,7 @@ pub struct Built {
     pub http_opts: ListenOptions,
     pub https_opts: ListenOptions,
     /// tls.min_version, when ssl-min-ver is set.
-    pub tls_min: Option<MinTlsVersion>,
+    pub tls_min: Option<TlsVersion>,
     /// limits.max_connections, from maxconn in global.
     pub max_connections: Option<u32>,
     /// limits.header_timeout, from timeout http-request.
@@ -50,6 +52,8 @@ pub struct Built {
     pub userlists: Vec<UserlistDef>,
     /// errors NAME sections, referenced by sites through errorfiles.
     pub http_errors: Vec<HttpErrors>,
+    /// `dns`: who resolves the names of servers (from the `resolvers` sections).
+    pub dns: Dns,
 }
 
 pub fn build(
@@ -58,6 +62,7 @@ pub fn build(
     userlists: Vec<UserlistDef>,
     pages: Vec<HttpErrors>,
     globals: &GlobalOpts,
+    resolvers: &HashMap<String, ResolversDef>,
     cx: &mut Ctx<'_>,
 ) -> Built {
     let page_names: HashSet<String> = pages.iter().map(|p| p.name.clone()).collect();
@@ -72,7 +77,7 @@ pub fn build(
     let mut https: Option<(Address, usize)> = None;
     let mut http_opts: listen::Slot<ListenOptions> = None;
     let mut https_opts: listen::Slot<ListenOptions> = None;
-    let mut tls_min: listen::Slot<MinTlsVersion> = None;
+    let mut tls_min: listen::Slot<TlsVersion> = None;
     let mut sites: Vec<Site> = Vec::new();
     let mut site_line: HashMap<String, usize> = HashMap::new();
     let mut tcp: Vec<TcpListener> = Vec::new();
@@ -128,6 +133,7 @@ pub fn build(
     }
 
     let logs = logs::build(proxies, globals, cx);
+    let dns = dns::build(proxies, resolvers, cx);
     Built {
         http: http.map(|(a, _)| a),
         https: https.map(|(a, _)| a),
@@ -141,6 +147,7 @@ pub fn build(
         tcp,
         userlists,
         http_errors: pages,
+        dns,
     }
 }
 

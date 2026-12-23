@@ -66,6 +66,7 @@ pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<
         }
         out.push(Backend {
             weight: weight as u16,
+            replicas: s.replicas,
             backup: s.params.backup.unwrap_or(false),
             max_connections: s.params.maxconn,
             tls: s.params.ssl.unwrap_or(false),

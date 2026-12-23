@@ -4,8 +4,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, Ordering::Relaxed};
 
+use super::history::{History, Past};
 use super::place::{Change, Place};
 use super::queue::WaitQueue;
+use uniproxy_rt::note;
 
 /// Сервер бэкенда. Вес и флаг backup неизменны; `active` и `up` меняются из разных потоков.
 pub struct Server {
@@ -35,6 +37,7 @@ pub struct Server {
     pub(super) active: AtomicU32,
     /// Состояние по активным и пассивным проверкам.
     pub(super) up: AtomicBool,
+    pub(super) history: History,
     /// Агент сервера ответил `down`, `fail` или `stopped` (HAProxy `agent-check`).
     pub(super) agent_down: AtomicBool,
     /// Очередь пула: освобождённое место будит ожидающего.
@@ -102,11 +105,11 @@ impl Server {
         let name = self.name();
         match self.place.set(list) {
             Change::Same => return,
-            Change::Appeared(at) => eprintln!("uniproxy: server {name} is at {at}"),
-            Change::Moved { from, to } => eprintln!("uniproxy: server {name} has moved from {from} to {to}"),
-            Change::Gone => eprintln!("uniproxy: server {name} is gone: its name has no address for it"),
+            Change::Appeared(at) => note!("server {name} is at {at}"),
+            Change::Moved { from, to } => note!("server {name} has moved from {from} to {to}"),
+            Change::Gone => note!("server {name} is gone: its name has no address for it"),
         }
-        self.came_up(was_up);
+        self.changed(was_up);
     }
 
     /// What finds out whether the server has moved, when it cannot be reached.
@@ -127,7 +130,7 @@ impl Server {
         let (now, last) = (monotonic_ms(), self.told_at_ms.load(Relaxed));
         let due = last == NEVER || now.saturating_sub(last) >= EVERY_MS;
         if due && self.told_at_ms.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
-            eprintln!("uniproxy: server {}: no connection: {why}", self.name());
+            note!("server {}: no connection: {why}", self.name());
         }
     }
 
@@ -214,19 +217,37 @@ impl Server {
     pub fn set_up(&self, up: bool) {
         let was = self.is_up();
         self.up.store(up, Relaxed);
-        self.came_up(was);
+        self.changed(was);
+    }
+
+    /// What it counts as until its first check. That is no change: the statistics do not count it.
+    pub(crate) fn begin(&self, up: bool) {
+        self.up.store(up, Relaxed);
+    }
+
+    /// A check has failed, and the server was not down before.
+    pub(crate) fn check_failed(&self) {
+        self.history.check_failed();
+    }
+
+    pub fn past(&self) -> Past {
+        self.history.read(monotonic_ms())
     }
 
     /// Ответ агента: `up` или `down`.
     pub fn set_agent_up(&self, up: bool) {
         let was = self.is_up();
         self.agent_down.store(!up, Relaxed);
-        self.came_up(was);
+        self.changed(was);
     }
 
     /// После изменения состояния; `was` — был ли сервер жив до него.
-    fn came_up(&self, was: bool) {
-        if !self.is_up() {
+    fn changed(&self, was: bool) {
+        let up = self.is_up();
+        if up != was {
+            self.history.changed(up, monotonic_ms());
+        }
+        if !up {
             return;
         }
         if !was && self.slowstart_ms > 0 {
@@ -295,7 +316,7 @@ impl Server {
 }
 
 /// Milliseconds since the first call (the runtime's cached clock when inside one).
-fn monotonic_ms() -> u64 {
+pub(super) fn monotonic_ms() -> u64 {
     static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     let epoch = *EPOCH.get_or_init(std::time::Instant::now);
     let now = uniproxy_rt::try_now().unwrap_or_else(std::time::Instant::now);

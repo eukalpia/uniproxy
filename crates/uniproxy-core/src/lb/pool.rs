@@ -7,11 +7,12 @@ use std::time::Duration;
 
 use super::Algo;
 use super::hashed::HashOptions;
+use super::history::History;
 use super::keys::name_key;
 use super::picker::Picker;
 use super::place::{Addrs, Place};
 use super::queue::WaitQueue;
-use super::server::{NEVER, Server};
+use super::server::{NEVER, Server, monotonic_ms};
 
 /// Опции пула (HTTP-маршрута): `allbackups` и `fullconn` (см. [`Pool::with_options`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +129,7 @@ impl Pool {
                     http2: sp.http2,
                     active: AtomicU32::new(0),
                     up: AtomicBool::new(true),
+                    history: History::from(monotonic_ms()),
                     agent_down: AtomicBool::new(false),
                     queue: queue.clone(),
                     passive: crate::passive::Passive::default(),

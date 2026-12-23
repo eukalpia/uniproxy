@@ -4,14 +4,14 @@ use super::{Ctx};
 use crate::lexer::Word;
 use crate::time;
 use std::time::Duration;
-use uniproxy_config::model::{ListenOptions, MinTlsVersion};
+use uniproxy_config::model::{ListenOptions, TlsVersion};
 
 #[derive(Debug, Clone, Default)]
 pub struct BindExtra {
     pub sock: ListenOptions,
     pub verify: Option<(bool, usize)>,
     pub ca_file: Option<(String, usize)>,
-    pub ssl_min: Option<(MinTlsVersion, usize)>,
+    pub ssl_min: Option<(TlsVersion, usize)>,
 }
 
 pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize, line: usize, cx: &mut Ctx<'_>) -> bool {
@@ -81,10 +81,10 @@ fn bounded(w: Word, lo: u32, hi: u32, opt: &str, line: usize, cx: &mut Ctx<'_>) 
     }
 }
 
-fn min_version(v: &str, line: usize, cx: &mut Ctx<'_>) -> Option<MinTlsVersion> {
+fn min_version(v: &str, line: usize, cx: &mut Ctx<'_>) -> Option<TlsVersion> {
     match v {
-        "TLSv1.2" => Some(MinTlsVersion::Tls12),
-        "TLSv1.3" => Some(MinTlsVersion::Tls13),
+        "TLSv1.2" => Some(TlsVersion::Tls12),
+        "TLSv1.3" => Some(TlsVersion::Tls13),
         "SSLv3" | "TLSv1.0" | "TLSv1.1" => {
             cx.diags.error(line, format!("ssl-min-ver {v}: UniProxy не принимает TLS ниже 1.2"));
             None

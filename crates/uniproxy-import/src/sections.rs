@@ -17,6 +17,7 @@ pub enum Kind {
     Userlist,
     Cache,
     Errors,
+    Resolvers,
 }
 
 /// Строка директивы: слова и номер строки в файле.
@@ -51,7 +52,6 @@ pub struct Section {
 /// Секции, которые не переносятся. Их тело пропускается.
 const UNSUPPORTED_SECTIONS: &[&str] = &[
     "peers",
-    "resolvers",
     "program",
     "mailers",
     "ring",
@@ -107,6 +107,7 @@ pub fn parse(src: &str, diags: &mut Diags) -> Vec<Section> {
             "userlist" => Some(Kind::Userlist),
             "cache" => Some(Kind::Cache),
             "http-errors" => Some(Kind::Errors),
+            "resolvers" => Some(Kind::Resolvers),
             _ => None,
         };
 

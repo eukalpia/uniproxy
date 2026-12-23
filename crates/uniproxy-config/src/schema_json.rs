@@ -228,7 +228,11 @@ fn global_tls_schema() -> Value {
         "acme_email": { "type": "string", "format": "email", "description": "Почта для ACME." },
         "acme_ca": { "type": "string", "pattern": "^https://", "description": "Каталог ACME, по умолчанию Let's Encrypt." },
         "storage": { "type": "string", "description": "Каталог для аккаунта и сертификатов ACME." },
-        "min_version": { "enum": ["1.2", "1.3"], "description": "Наименьшая версия TLS, по умолчанию \"1.2\"." }
+        "min_version": { "enum": ["1.2", "1.3"], "description": "Наименьшая версия TLS, по умолчанию \"1.2\"." },
+        "max_version": { "enum": ["1.2", "1.3"], "description": "Наибольшая версия TLS, по умолчанию \"1.3\"." },
+        "cipher_suites": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Наборы шифров TLS 1.2 и 1.3, по IANA или OpenSSL; пусто — все." },
+        "curves": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "X25519, P-256, P-384; пусто — все." },
+        "tickets": { "type": "boolean", "default": true, "description": "Билеты сессии TLS; false — только кеш session ID." }
     }), &[])
 }
 

@@ -2,7 +2,9 @@
 //! running, and the worker that serves. `uniproxy --help` lists the arguments.
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
+use std::io::Write;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -19,20 +21,21 @@ mod sockopts;
 mod supervisor;
 
 use cli::{Args, Command};
+use uniproxy_rt::note;
 
 fn main() -> ExitCode {
     let args = match cli::parse(std::env::args().skip(1), |p| p.is_file()) {
         Ok(Command::Run(args)) => args,
         Ok(Command::Help) => {
-            print!("{}", cli::HELP);
+            say(cli::HELP);
             return ExitCode::SUCCESS;
         }
         Ok(Command::Version) => {
-            println!("uniproxy {}", env!("CARGO_PKG_VERSION"));
+            say(concat!("uniproxy ", env!("CARGO_PKG_VERSION"), "\n"));
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            eprintln!("uniproxy: {e}");
+            note!("{e}");
             return ExitCode::from(2);
         }
     };
@@ -49,13 +52,15 @@ fn main() -> ExitCode {
         serve(&args, worker)
     };
     lifecycle::remove_pidfile();
-    match done {
+    let code = match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("uniproxy: {e}");
+            note!("{e}");
             ExitCode::FAILURE
         }
-    }
+    };
+    note::flush();
+    code
 }
 
 /// `--check`: everything that can be known without opening a port.
@@ -69,8 +74,13 @@ fn check(args: &Args) -> Result<(), String> {
         uniproxy_io::privs::lookup_group(g).map_err(|e| format!("run.group: {e}"))?;
     }
     services::check(&config, args.source.dir())?;
-    println!("Configuration is valid");
+    say("Configuration is valid\n");
     Ok(())
+}
+
+/// Prints an answer to the command line. (Nobody has to read it to the end.)
+fn say(text: &str) {
+    let _ = std::io::stdout().write_all(text.as_bytes());
 }
 
 /// Serves until a signal ends the process.
@@ -100,7 +110,7 @@ fn serve(args: &Args, worker: bool) -> Result<(), String> {
             if !cpus.is_empty() {
                 let cpu = cpus[ctx.index % cpus.len()];
                 if let Err(e) = uniproxy_io::pin_current_thread(cpu) {
-                    eprintln!("uniproxy: run.cpu_map: cannot pin thread {} to CPU {cpu}: {e}", ctx.index);
+                    note!("run.cpu_map: cannot pin thread {} to CPU {cpu}: {e}", ctx.index);
                 }
             }
             let services = services.clone();
@@ -119,7 +129,7 @@ fn pinned_cpus(config: &Config) -> Result<Vec<usize>, String> {
         CpuMap::Off => Ok(Vec::new()),
         CpuMap::Auto if cfg!(target_os = "linux") => uniproxy_io::allowed_cpus().map_err(|e| format!("run.cpu_map: {e}")),
         CpuMap::Auto => {
-            eprintln!("uniproxy: note: run.cpu_map: auto works on Linux only; ignored on this system");
+            note!("note: run.cpu_map: auto works on Linux only; ignored on this system");
             Ok(Vec::new())
         }
     }

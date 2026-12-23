@@ -25,6 +25,7 @@ use uniproxy_io::sock::{ListenOpts, Sock};
 
 use crate::cli::Args;
 use crate::sockopts;
+use uniproxy_rt::note;
 
 /// The worker marker.
 pub(crate) const WORKER_ENV: &str = "UNIPROXY_WORKER";
@@ -113,11 +114,13 @@ fn start_worker(args: &[String], env: &str) -> Result<Child, String> {
 /// the signal that ends it all.
 pub(crate) fn run(args: &Args) -> Result<(), String> {
     uniproxy_io::signal::block_termination().map_err(|e| format!("cannot block signals: {e}"))?;
+    note::start_writer();
     std::thread::Builder::new()
         .name("uniproxy-master-signals".into())
         .spawn(|| {
             while let Ok(sig) = uniproxy_io::signal::wait_termination() {
-                SIGNAL.store(sig, Ordering::SeqCst);
+                // A reload that comes right after the order to stop does not undo it.
+                let _ = SIGNAL.try_update(Ordering::SeqCst, Ordering::SeqCst, |s| (s == 0 || s == libc::SIGHUP).then_some(sig));
             }
         })
         .expect("signal thread");
@@ -133,7 +136,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
     let mut listeners = Listeners::default().with(addresses(&config, args.threads)?)?;
     drop(config);
     let mut worker = start_worker(&worker_args, &listeners.env())?;
-    eprintln!("uniproxy: master {} running worker {}", std::process::id(), worker.id());
+    note!("master {} running worker {}", std::process::id(), worker.id());
     let mut started = Instant::now();
     let mut backoff = Duration::from_millis(100);
     let mut retiring: Vec<Child> = Vec::new();
@@ -143,7 +146,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
         match SIGNAL.swap(0, Ordering::SeqCst) {
             0 => {}
             libc::SIGHUP => {
-                eprintln!("uniproxy: SIGHUP: reloading {}", args.source.name());
+                note!("SIGHUP: reloading {}", args.source.name());
                 let next = args
                     .source
                     .load()
@@ -152,16 +155,16 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
                 match next {
                     Ok((open, new)) => {
                         listeners = open; // addresses no longer wanted close with the old worker
-                        eprintln!("uniproxy: reloaded: worker {} replaces {}", new.id(), worker.id());
+                        note!("reloaded: worker {} replaces {}", new.id(), worker.id());
                         let _ = uniproxy_io::inherit::kill(worker.id(), libc::SIGTERM);
                         retiring.push(std::mem::replace(&mut worker, new));
                         started = Instant::now();
                     }
-                    Err(e) => eprintln!("uniproxy: reload failed, the running worker keeps serving: {e}"),
+                    Err(e) => note!("reload failed, the running worker keeps serving: {e}"),
                 }
             }
             sig => {
-                eprintln!("uniproxy: signal {sig}: stopping the worker");
+                note!("signal {sig}: stopping the worker");
                 let _ = uniproxy_io::inherit::kill(worker.id(), libc::SIGTERM);
                 for c in &retiring {
                     let _ = uniproxy_io::inherit::kill(c.id(), libc::SIGTERM);
@@ -177,16 +180,16 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
             if started.elapsed() > Duration::from_secs(60) {
                 backoff = Duration::from_millis(100);
             }
-            eprintln!("uniproxy: worker {} exited ({status}); restarting in {backoff:?}", worker.id());
+            note!("worker {} exited ({status}); restarting in {backoff:?}", worker.id());
             std::thread::sleep(backoff);
             backoff = (backoff * 2).min(Duration::from_secs(10));
             match start_worker(&worker_args, &listeners.env()) {
                 Ok(w) => {
-                    eprintln!("uniproxy: worker {} started", w.id());
+                    note!("worker {} started", w.id());
                     worker = w;
                     started = Instant::now();
                 }
-                Err(e) => eprintln!("uniproxy: {e}; retrying"),
+                Err(e) => note!("{e}; retrying"),
             }
             // A failed start leaves `worker` exited: the next round tries again after backoff.
         }

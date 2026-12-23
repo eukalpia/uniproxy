@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use uniproxy_buf::Buf;
 use uniproxy_core::lb::{Algo, Pool};
 use uniproxy_core::proxy_protocol::{self, ProxyHeader, ProxyInfo};
+use uniproxy_core::meter::Meter;
 use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
 use uniproxy_rt::{self as rt, LocalAccept, TcpListener};
 
@@ -106,7 +107,7 @@ fn start_proxy(backends: Vec<SocketAddr>, algo: Algo, cfg: TcpProxyConfig) -> So
     let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = l.local_addr().unwrap();
     let pool = Pool::new(backends.into_iter().map(|a| (a, 1, false)).collect(), algo);
-    rt::spawn(serve(LocalAccept::Own(l), pool.picker(0), Rc::new(cfg)));
+    rt::spawn(serve(LocalAccept::Own(l), pool.picker(0), Rc::new(cfg), Meter::default()));
     addr
 }
 
@@ -364,7 +365,7 @@ fn rules(lines: &[&str]) -> Option<Arc<uniproxy_core::tcp_rules::TcpRules>> {
         .enumerate()
         .map(|(i, t)| uniproxy_config::model::RuleText { text: t.to_string(), file: "t.yaml".into(), line: i + 1, col: 1 })
         .collect();
-    uniproxy_core::tcp_rules::TcpRules::compile(&[], &texts, None).unwrap().map(Arc::new)
+    uniproxy_core::tcp_rules::TcpRules::compile(&[], &texts, Default::default()).unwrap().map(Arc::new)
 }
 
 #[test]
@@ -428,6 +429,6 @@ fn connection_rules_drop_at_accept_and_bad_rules_are_config_errors() {
         uniproxy_config::model::RuleText { text: "content set-header X y".into(), file: "t.yaml".into(), line: 7, col: 1 },
         uniproxy_config::model::RuleText { text: "frobnicate".into(), file: "t.yaml".into(), line: 8, col: 1 },
     ];
-    let e = uniproxy_core::tcp_rules::TcpRules::compile(&[], &texts, None).unwrap_err();
+    let e = uniproxy_core::tcp_rules::TcpRules::compile(&[], &texts, Default::default()).unwrap_err();
     assert!(e.contains("t.yaml:7") && e.contains("t.yaml:8"), "{e}");
 }

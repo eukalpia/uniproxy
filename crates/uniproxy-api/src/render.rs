@@ -7,7 +7,7 @@
 //! JSON reports as `Unknown`. Consumers must not treat those tags as authoritative.
 
 use crate::command::Format;
-use crate::model::{Activity, Info, STAT_FIELDS, ServerState, StatRow};
+use crate::model::{Activity, Info, Resolver, STAT_FIELDS, ServerState, StatRow};
 
 /// Tags for the fields shown with tags in management.txt 9.2.
 fn info_tags(name: &str) -> &'static str {
@@ -312,6 +312,24 @@ pub fn render_backends(names: &[String]) -> String {
     for n in names {
         out.push_str(n);
         out.push('\n');
+    }
+    out
+}
+
+/// `show resolvers`.
+pub(crate) fn render_resolvers(resolvers: &[Resolver]) -> String {
+    if resolvers.is_empty() {
+        return "No resolvers found\n".into();
+    }
+    let mut out = String::new();
+    for r in resolvers {
+        out.push_str(&format!("Resolvers section {}\n", r.id));
+        for (server, counters) in &r.servers {
+            out.push_str(&format!(" nameserver {server}:\n"));
+            for (name, n) in counters {
+                out.push_str(&format!("  {:<14}{n}\n", format!("{name}:")));
+            }
+        }
     }
     out
 }

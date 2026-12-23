@@ -1,13 +1,15 @@
 //! What to do with a request: answer it here, or send it to a server and how.
 //!
-//! No I/O happens in this module. A request goes through three steps, each of which may end it
-//! with a [`Halt`]: admission (limits and checks that need no rules), the `http-request` rules
-//! with the choice of the route, and the [`Plan`] for the server. HTTP/2 requests take the
-//! same path: their fields are turned into the same [`Request`] first.
+//! Deciding does no I/O. A request goes through three steps, each of which may end it with a
+//! [`Halt`]: admission (limits and checks that need no rules), the `http-request` rules with
+//! the choice of the route, and the [`Plan`] for the server. HTTP/2 requests take the same
+//! path: their fields are turned into the same [`Request`] first. When a step needs something
+//! that is not here yet, [`settle`] waits for it, and the request is decided again.
 
 mod admission;
 mod plan;
 mod rules;
+mod settle;
 
 use std::rc::Rc;
 
@@ -16,13 +18,14 @@ use uniproxy_route::SiteId;
 
 use crate::client_conn::ClientConn;
 use crate::head::split_target;
-use crate::reply::{self, Halt, ReqParts};
+use crate::reply::{self, Halt, OwnReply, ReqParts, Resume, Wait};
 use crate::service::Worker;
 use crate::txn::Txn;
 
-pub(crate) use plan::{Persistence, Plan, unix_now, unix_now32};
+pub(crate) use plan::{Persistence, Plan, Times, unix_now, unix_now32};
+pub(crate) use settle::{Broken, Waiting, settle};
 
-/// How much of a body the rules see (HAProxy: what fits into its buffer).
+/// How much of a body the rules that look at it wait for (HAProxy: what fits into its buffer).
 pub(crate) const BODY_SEEN: usize = 16 * 1024;
 
 /// A request body that has been announced and not read yet.
@@ -33,9 +36,8 @@ pub(crate) struct Follows {
     pub waits: bool,
 }
 
-/// What has been settled about a request across rounds of [`decide`]: a password check leaves
-/// the event loop and the request is then decided again. Nothing counted in the first round
-/// may be counted twice.
+/// What has been settled about a request across rounds of [`decide`]. Nothing counted in the
+/// first round may be counted twice.
 #[derive(Default)]
 pub(crate) struct Memo {
     /// Userlists already checked for this request: (name, user).
@@ -44,10 +46,14 @@ pub(crate) struct Memo {
     txn: Option<Rc<Txn>>,
     /// The body that follows an HTTP/1 head.
     pub(crate) follows: Option<Follows>,
-    /// The beginning of the body (at most [`BODY_SEEN`] bytes), when the rules look at it.
-    pub(crate) body: Option<Vec<u8>>,
+    /// What had arrived of the body when the rules last waited for it.
+    body: Option<Vec<u8>>,
     /// Who the request is from, when a trusted proxy passed it on.
     client: Option<Rc<ClientConn>>,
+    /// Where the rules stopped to wait, to go on from there.
+    resume: Option<Box<Resume>>,
+    /// The request's id (`unique_id`): one, however many rounds there are.
+    unique: Option<Vec<u8>>,
 }
 
 impl Memo {
@@ -55,7 +61,7 @@ impl Memo {
     const MAX_ROUNDS: usize = 16;
 
     /// Checks `header` against the userlist off the event loop and remembers the answer.
-    pub(crate) async fn verify(&mut self, w: &Worker, list: String, header: Option<Vec<u8>>) {
+    async fn verify(&mut self, w: &Worker, list: String, header: Option<Vec<u8>>) {
         let user = match w.svc.userlists.get(&list) {
             Some(ul) if self.auth.len() < Memo::MAX_ROUNDS => crate::authpool::verify(ul.clone(), header).await,
             _ => None,
@@ -74,7 +80,7 @@ impl Memo {
     }
 
     fn first_round(&self) -> bool {
-        self.auth.is_empty() && self.body.is_none()
+        self.auth.is_empty() && self.body.is_none() && self.resume.is_none()
     }
 }
 
@@ -127,9 +133,13 @@ impl Deciding<'_> {
     }
 }
 
-/// An error before the request is known to belong to a site.
+/// An error before the request is known to belong to a site; the connection ends.
 pub(crate) fn error(w: &Worker, status: u16) -> Halt {
-    Halt::reply(w.svc.errors.generated(None, status, &[], true), true)
+    Halt::Reply(own_error(w, status))
+}
+
+fn own_error(w: &Worker, status: u16) -> OwnReply {
+    OwnReply { bytes: w.svc.errors.generated(None, status, &[], true), close: true, delay: None }
 }
 
 /// Decides one request. Everything borrowed from the request's buffer is owned by the result.
@@ -151,12 +161,17 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
         txn: memo.txn.clone(),
         caps: crate::site_opts::capture_all(req.headers, &ext.captures.request),
     };
-    parts.unique = ext.unique_id.as_ref().map(|u| crate::site_opts::render_unique_id(u, &parts.ctx()));
+    if let Some(u) = &ext.unique_id {
+        let id = memo.unique.get_or_insert_with(|| crate::site_opts::render_unique_id(u, &parts.ctx()));
+        parts.unique = Some(id.clone());
+    }
     let close = close || ext.options.connection == uniproxy_config::model::ConnMode::Close;
     let d = Deciding { w, conn, target, body, site, close, parts };
     admission::admit(&d, memo.first_round())?;
     if ext.rules_see_body && body != BodyKind::None && memo.body.is_none() {
-        return Err(Halt::NeedBody);
+        // As long as the rules would wait themselves, if that is longer.
+        let time = w.svc.opts.head_timeout.max(ext.body_wait);
+        return Err(Halt::Wait { why: Wait::Body { enough: BODY_SEEN, time }, resume: None });
     }
     let decided = rules::run(&d, memo)?;
     plan::make(&d, decided)

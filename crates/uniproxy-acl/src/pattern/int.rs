@@ -31,7 +31,12 @@ pub struct IntRange {
 }
 
 impl IntRange {
-    pub(super) fn contains(self, v: i64) -> bool {
+    /// The value, when there is only one.
+    pub(crate) fn single(self) -> Option<i64> {
+        if self.lo == self.hi { i64::try_from(self.lo).ok() } else { None }
+    }
+
+    pub(crate) fn contains(self, v: i64) -> bool {
         let v = i128::from(v);
         self.lo <= v && v <= self.hi
     }

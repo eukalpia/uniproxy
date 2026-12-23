@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use uniproxy_tls::TlsVersion;
+
 use super::listen::Address;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,9 +76,9 @@ impl Backend {
     }
 }
 
-/// Как проверять TLS бэкендов (`backend_tls`). По умолчанию: проверять по корням Mozilla,
-/// SNI — имя хоста бэкенда.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Как проверять TLS бэкендов и каким TLS разговаривать (`backend_tls`). По умолчанию: проверять
+/// по корням Mozilla, SNI — имя хоста бэкенда, TLS 1.2–1.3 со всеми наборами rustls.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BackendTls {
     /// Проверять сертификат и имя. `false` только для тестовых стендов.
     pub verify: bool,
@@ -84,10 +86,38 @@ pub struct BackendTls {
     pub ca: Option<PathBuf>,
     /// Имя для SNI и проверки сертификата вместо имени из адреса.
     pub sni: Option<String>,
+    /// Имя, которое должен носить сертификат сервера, вместо SNI (`verify_host`).
+    pub verify_host: Option<String>,
+    /// PEM со списками отзыва (`crl`) для сертификата сервера.
+    pub crl: Option<PathBuf>,
+    /// Клиентский сертификат, который мы показываем серверу (`cert`, PEM).
+    pub cert: Option<PathBuf>,
+    /// Ключ к `cert` (`key`, PEM).
+    pub key: Option<PathBuf>,
+    /// Наименьшая версия TLS (`min_version`). По умолчанию `1.2`.
+    pub min_version: TlsVersion,
+    /// Наибольшая версия TLS (`max_version`). По умолчанию `1.3`.
+    pub max_version: TlsVersion,
+    /// Наборы шифров (`cipher_suites`). Пусто — все.
+    pub cipher_suites: Vec<String>,
+    /// Кривые (`curves`). Пусто — все.
+    pub curves: Vec<String>,
 }
 
 impl Default for BackendTls {
     fn default() -> Self {
-        BackendTls { verify: true, ca: None, sni: None }
+        BackendTls {
+            verify: true,
+            ca: None,
+            sni: None,
+            verify_host: None,
+            crl: None,
+            cert: None,
+            key: None,
+            min_version: TlsVersion::Tls12,
+            max_version: TlsVersion::Tls13,
+            cipher_suites: Vec::new(),
+            curves: Vec::new(),
+        }
     }
 }

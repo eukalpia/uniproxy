@@ -13,6 +13,7 @@
 //! the item concerned and in `docs/learn/26-spoe.md`.
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 #![deny(missing_docs)]
 
 mod ack;

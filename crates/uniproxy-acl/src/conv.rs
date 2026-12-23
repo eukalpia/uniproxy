@@ -24,6 +24,7 @@ use ring::{digest, hmac};
 use crate::cast::cast;
 use crate::ctx::Ctx;
 use crate::fetch::ArgSpec;
+use crate::lists::{Columns, List, Lists};
 use crate::sample::{Arg, Kind, Sample};
 
 mod addr;
@@ -44,7 +45,7 @@ mod table;
 mod tr;
 
 pub use json::{JsonPath, JsonStep};
-pub use map::{MapKind, MapOut, MapTable, load_map_file};
+pub use map::Lookup;
 use addr::{c_host_only, c_ipmask, c_port_only, prep_ipmask};
 use date::{c_date, c_http_date, c_ltime, c_ms_ltime, c_ms_utime, c_us_ltime, c_us_utime, c_utime, prep_http_date, prep_time};
 use encode::{c_b64dec, c_base2, c_base64, c_be2dec, c_be2hex, c_be_sort, c_bytes_entry, c_hex, c_hex2i, c_le2dec, c_param, c_ub64dec, c_ub64enc, c_url_dec, c_url_enc, prep_param, prep_url_dec};
@@ -83,7 +84,7 @@ pub enum Data {
     /// Set of bytes, for `ltrim` and `rtrim`.
     Set(Box<[bool; 256]>),
     Subst { re: Regex, repl: String, global: bool },
-    Map { table: Arc<MapTable>, out: MapOut },
+    Map(Arc<Lookup>),
     Json { path: JsonPath, int: bool },
     Digest(&'static digest::Algorithm),
     Hmac { alg: &'static hmac::Algorithm, key: Option<Arc<[u8]>> },
@@ -110,9 +111,18 @@ pub struct PrepEnv<'a> {
     pub base_dir: Option<&'a Path>,
     /// The stick tables there are, when that is known.
     pub tables: Option<&'a HashSet<String>>,
+    /// The lists of the configuration. Without, each use of a file has a list of its own.
+    pub lists: Option<&'a Lists>,
 }
 
 impl PrepEnv<'_> {
+    pub(crate) fn list(&self, name: &str, columns: Columns) -> Result<Arc<List>, String> {
+        match self.lists {
+            Some(lists) => lists.open(name, self.base_dir, columns),
+            None => Lists::default().open(name, self.base_dir, columns),
+        }
+    }
+
     pub(crate) fn check_table(&self, name: &str) -> Result<(), String> {
         match self.tables {
             Some(t) if !t.contains(name) => Err(format!("there is no stick table '{name}'")),

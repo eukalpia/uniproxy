@@ -5,10 +5,12 @@
 //! listener they share. Cross-thread communication goes through [`channel`].
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod channel;
 mod exec;
 mod net;
+pub mod note;
 mod ops;
 pub mod overload;
 mod runtime;

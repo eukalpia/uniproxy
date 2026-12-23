@@ -56,21 +56,22 @@ pub(super) async fn run<I: Intake, O: Outlet>(
     arrived: &Cell<u64>,
 ) -> Result<bool, Fail> {
     let w = pages.w;
+    let times = plan.times;
     let conn = {
         // A dead kept connection would lose the request; see `attempt` for the first one.
         let kept = if from.first { Kept::No } else { Kept::Checked };
-        let mut tries = Tries::new(route.retries, route.redispatch);
+        let mut tries = Tries::new(times.retries, route.redispatch);
         Choice::of(plan, route, from, w).connection(&mut tries, kept, ex).await?
     };
     let asked = Instant::now();
-    send(&conn.server, request.bytes_for(conn.server.transport().addr, plan, w), route.idle.into()).await.map_err(|e| match e {
+    send(&conn.server, request.bytes_for(conn.server.transport().addr, plan, w), times.idle.into()).await.map_err(|e| match e {
         BodyError::SinkTimeout => Fail::Answer(504, "sH"),
         _ => Fail::Answer(502, "SH"),
     })?;
 
     let started = Instant::now();
     let between = Between { moved: Cell::new(started), sent: Cell::new(false), head_by: Cell::new(None), answered: Cell::new(false) };
-    let idle = Idle::shared(route.idle, &between.moved);
+    let idle = Idle::shared(times.idle, &between.moved);
     let limits = BodyLimits { framing: &w.svc.limits, max: w.svc.opts.max_body, idle, trailers: conn.server.takes_trailers() };
     let waits_for_100 = plan.expect_continue && request.sent == 0;
 
@@ -78,7 +79,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
         let mut upload = pin!(inn.send_body(&conn.server, request.body, request.sent, &limits, arrived));
         let mut download = pin!(async {
             let mut buf = Some(rt::buf_pool().get());
-            let head_len = answer(&conn.server, out, &mut buf, w.svc.opts.max_response_head, &between, route.request).await?;
+            let head_len = answer(&conn.server, out, &mut buf, w.svc.opts.max_response_head, &between, times.request).await?;
             ex.ttfb = Some(asked.elapsed());
             between.answered.set(true);
             let asked = match between.sent.get() {
@@ -98,7 +99,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
                 match &r {
                     Ok(()) => {
                         between.sent.set(true);
-                        between.head_by.set(Some(now + route.request));
+                        between.head_by.set(Some(now + times.request));
                     }
                     // A server that stops reading may have answered already (413, 401): that
                     // answer is better than ours.

@@ -4,8 +4,8 @@
 //! Methods with a default body are optional: the default is "not implemented" (for commands) or
 //! "nothing to report" (for listings), so a backend only overrides what it supports.
 
-use crate::command::{AdminState, CounterScope, HealthState, MapKind, RateLimit, Weight};
-use crate::model::{Activity, Info, MapSummary, ServerState, StatRow, TableSummary};
+use crate::command::{AdminState, CounterScope, HealthState, MapEntry, MapKind, RateLimit, Weight};
+use crate::model::{Activity, Info, MapSummary, Resolver, ServerState, StatRow, TableSummary};
 
 /// A runtime object the executor can ask for `show` data and change.
 pub trait Backend {
@@ -63,13 +63,18 @@ pub trait Backend {
         None
     }
 
+    /// The DNS servers that are asked for the addresses of servers, for `show resolvers`.
+    fn resolvers(&self) -> Vec<Resolver> {
+        Vec::new()
+    }
+
     /// Maps or ACLs for `show map` / `show acl` with no name.
     fn maps(&self, _kind: MapKind) -> Vec<MapSummary> {
         Vec::new()
     }
 
-    /// A map or ACL by name.
-    fn map(&mut self, _kind: MapKind, _name: &str) -> Option<&mut dyn MapTable> {
+    /// A map or ACL by name, or by number (`#<id>`).
+    fn map(&self, _kind: MapKind, _name: &str) -> Option<Box<dyn MapTable>> {
         None
     }
 }
@@ -140,16 +145,39 @@ pub trait StickTable {
     fn clear(&mut self) -> usize;
 }
 
-/// A map or ACL: key/value entries (ACLs have empty values).
+/// An entry of a map or of the list of an ACL, which has no value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapRow {
+    pub id: u64,
+    pub key: Vec<u8>,
+    pub value: Vec<u8>,
+}
+
+/// What one way of matching finds for a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapMatch {
+    /// As after `-m`: `str`, `ip` and so on.
+    pub method: &'static str,
+    pub icase: bool,
+    /// The entry is found without looking at the others.
+    pub indexed: bool,
+    pub entry: Option<MapRow>,
+}
+
+/// A map, or the list of an ACL. `version`: one that `prepare` has created, or the one in use.
 pub trait MapTable {
-    fn entries(&self) -> Vec<(String, String)>;
-    fn add(&mut self, key: &str, value: &str) -> Result<(), String>;
-    /// Returns false when the key was not present.
-    fn del(&mut self, key: &str) -> bool;
-    /// Replaces the value of an existing key. Returns false when the key is absent.
-    fn set(&mut self, key: &str, value: &str) -> Result<bool, String>;
-    fn clear(&mut self);
-    fn lookup(&self, key: &str) -> Option<String>;
+    /// Up to `max` entries, beginning at 0 or where the call before says; `None`: there is no
+    /// such version.
+    fn page(&self, version: Option<u32>, from: usize, max: usize) -> Option<(Vec<MapRow>, Option<usize>)>;
+    fn lookup(&self, value: &str) -> Vec<MapMatch>;
+    fn add(&self, version: Option<u32>, entries: &[(String, String)]) -> Result<(), String>;
+    /// Returns false when there is no such entry, as does `set`.
+    fn del(&self, entry: &MapEntry) -> bool;
+    fn set(&self, entry: &MapEntry, value: &str) -> bool;
+    fn clear(&self, version: Option<u32>) -> Result<(), String>;
+    /// Begins a new version, and returns its number.
+    fn prepare(&self) -> Result<u32, String>;
+    fn commit(&self, version: u32) -> Result<(), String>;
 }
 
 /// The reply for a command the backend does not implement.

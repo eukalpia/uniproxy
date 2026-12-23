@@ -1,7 +1,7 @@
 //! The single background writer thread and the public [`Logger`].
 
 use std::fs::OpenOptions;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use uniproxy_syslog::{Level, LogRecord, LogTargets, TargetStats, Timestamp};
 
 use crate::LogHandle;
+use crate::out::Out;
 use crate::ring::Ring;
 
 /// Where log lines go.
@@ -124,10 +125,7 @@ impl Logger {
             rx,
             stop: Arc::clone(&stop),
             rings: Vec::new(),
-            out: Out {
-                w: BufWriter::with_capacity(WRITE_BUF_BYTES, out),
-                failed: false,
-            },
+            out: Out::new(out, WRITE_BUF_BYTES),
             scratch: vec![0; SCRATCH_BYTES],
             flush_every: opts.flush_every,
             pending_dropped: 0,
@@ -186,36 +184,6 @@ fn open_sink(sink: Sink) -> Box<dyn Write + Send> {
 
 fn lock(m: &Mutex<LogTargets>) -> MutexGuard<'_, LogTargets> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Write side of the sink. After the first error it discards output and
-/// reports the error once, on stderr, so a broken sink cannot stall the writer.
-struct Out {
-    w: BufWriter<Box<dyn Write + Send>>,
-    failed: bool,
-}
-
-impl Out {
-    fn put(&mut self, bytes: &[u8]) {
-        if !self.failed
-            && let Err(e) = self.w.write_all(bytes)
-        {
-            self.fail(e);
-        }
-    }
-
-    fn flush(&mut self) {
-        if !self.failed
-            && let Err(e) = self.w.flush()
-        {
-            self.fail(e);
-        }
-    }
-
-    fn fail(&mut self, e: io::Error) {
-        self.failed = true;
-        eprintln!("uniproxy-log: write to sink failed, further log lines are discarded: {e}");
-    }
 }
 
 struct Member {

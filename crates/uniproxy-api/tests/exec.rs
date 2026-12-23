@@ -352,7 +352,7 @@ fn show_map_needs_admin_as_in_haproxy_source() {
         text(&mut be, Level::Operator, "show map"),
         "Permission denied\n"
     );
-    assert_eq!(text(&mut be, Level::Admin, "show map"), "");
+    assert_eq!(text(&mut be, Level::Admin, "show map"), "# id (file) description\n");
 }
 
 #[test]

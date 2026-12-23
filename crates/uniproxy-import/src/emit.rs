@@ -1,18 +1,23 @@
 //! Запись YAML в формате UniProxy из типизированной модели. Все строки в кавычках,
 //! Fixed field order, so the output is deterministic. Default values are not written.
 
+mod backend;
+mod dns;
 mod health;
+mod rules;
 mod listen;
 mod persist;
 mod site_opts;
 
+use self::backend::{backend_tls, backends};
+use self::rules::{acl_block, headers, rule_list};
 use crate::routes::Built;
 use crate::time::format_ms;
 use std::fmt::Write;
 use uniproxy_config::model::{
-    Action, Address, Backend, Balance, Compress, CompressAlgo, HashConfig, HashFunction, HashMethod, HeaderRules,
-    NamedText, PathMatch, Period, ProxyProtocol, RateKey, RateLimit, Route, RuleText, Site, SiteCache, TcpListener, TcpTimeouts,
-    Timeouts, TlsMode, UserPassword, UserlistDef, ValueMatch,
+    Action, Address, Balance, Compress, CompressAlgo, Dns, HashConfig, HashFunction, HashMethod, PathMatch, Period,
+    ProxyProtocol, RateKey, RateLimit, Route, Site, SiteCache, TcpListener, TcpTimeouts, Timeouts, TlsMode, UserPassword,
+    UserlistDef, ValueMatch,
 };
 
 /// Строка YAML в двойных кавычках с экранированием.
@@ -40,6 +45,8 @@ pub fn addr(a: &Address) -> String {
     match a {
         Address::Any { port } => format!(":{port}"),
         Address::Ip(sa) => sa.to_string(),
+        // Port 0: an SRV name, the port comes from the record.
+        Address::Name { host, port: 0 } => host.clone(),
         Address::Name { host, port } => format!("{host}:{port}"),
         Address::Unix(path) => format!("unix:{}", path.display()),
     }
@@ -105,53 +112,6 @@ fn value_match(v: &ValueMatch) -> String {
     }
 }
 
-/// Backends of a route. The short form is used only for an address with default settings.
-fn backends(list: &[Backend]) -> String {
-    let items: Vec<String> = list
-        .iter()
-        .map(|b| {
-            let plain = b.weight == 1
-                && !b.backup
-                && b.max_connections.is_none()
-                && !b.tls
-                && !b.http2
-                && b.slowstart.is_none()
-                && b.name.is_none()
-                && b.minconn.is_none()
-                && b.cookie.is_none();
-            if plain {
-                quote(&addr(&b.addr))
-            } else {
-                let mut s = format!("{{addr: {}, weight: {}, backup: {}", quote(&addr(&b.addr)), b.weight, b.backup);
-                if let Some(m) = b.max_connections {
-                    let _ = write!(s, ", max_connections: {m}");
-                }
-                if b.tls {
-                    s.push_str(", tls: true");
-                }
-                if b.http2 {
-                    s.push_str(", http2: true");
-                }
-                if let Some(d) = b.slowstart {
-                    let _ = write!(s, ", slowstart: {}", quote(&format_ms(d.as_millis() as u64)));
-                }
-                if let Some(n) = &b.name {
-                    let _ = write!(s, ", name: {}", quote(n));
-                }
-                if let Some(m) = b.minconn {
-                    let _ = write!(s, ", minconn: {m}");
-                }
-                if let Some(c) = &b.cookie {
-                    let _ = write!(s, ", cookie: {}", quote(c));
-                }
-                s.push('}');
-                s
-            }
-        })
-        .collect();
-    format!("[{}]", items.join(", "))
-}
-
 fn timeouts(t: &Timeouts) -> String {
     let ms = |d: std::time::Duration| quote(&format_ms(d.as_millis() as u64));
     let mut out = format!(
@@ -167,67 +127,6 @@ fn timeouts(t: &Timeouts) -> String {
     }
     out.push('}');
     out
-}
-
-/// `backend_tls`, only when it differs from the default.
-fn backend_tls(t: &uniproxy_config::model::BackendTls) -> Option<String> {
-    if *t == uniproxy_config::model::BackendTls::default() {
-        return None;
-    }
-    let mut parts = vec![format!("verify: {}", t.verify)];
-    if let Some(ca) = &t.ca {
-        parts.push(format!("ca: {}", quote(&ca.display().to_string())));
-    }
-    if let Some(sni) = &t.sni {
-        parts.push(format!("sni: {}", quote(sni)));
-    }
-    Some(format!("{{{}}}", parts.join(", ")))
-}
-
-fn headers(h: &HeaderRules) -> Option<String> {
-    if h.set.is_empty() && h.remove.is_empty() {
-        return None;
-    }
-    let mut parts = Vec::new();
-    if !h.set.is_empty() {
-        let items: Vec<String> = h
-            .set
-            .iter()
-            .map(|(k, v)| format!("{}: {}", quote(k), quote(v)))
-            .collect();
-        parts.push(format!("set: {{{}}}", items.join(", ")));
-    }
-    if !h.remove.is_empty() {
-        let items: Vec<String> = h.remove.iter().map(|k| quote(k)).collect();
-        parts.push(format!("remove: [{}]", items.join(", ")));
-    }
-    Some(format!("{{{}}}", parts.join(", ")))
-}
-
-fn rule_list(out: &mut String, indent: &str, key: &str, items: &[RuleText]) {
-    if items.is_empty() {
-        return;
-    }
-    let _ = writeln!(out, "{indent}{key}:");
-    for r in items {
-        let _ = writeln!(out, "{indent}  - {}", quote(&r.text));
-    }
-}
-
-/// `acls: { имя: тело }` блоком, с именем в кавычках.
-fn acl_block(out: &mut String, indent: &str, acls: &[NamedText]) {
-    if acls.is_empty() {
-        return;
-    }
-    let _ = writeln!(out, "{indent}acls:");
-    // The lines of one ACL are next to each other.
-    for lines in acls.chunk_by(|a, b| a.name == b.name) {
-        let bodies: Vec<String> = lines.iter().map(|a| quote(&a.body.text)).collect();
-        let _ = match bodies.as_slice() {
-            [one] => writeln!(out, "{indent}  {}: {one}", quote(&lines[0].name)),
-            many => writeln!(out, "{indent}  {}: [{}]", quote(&lines[0].name), many.join(", ")),
-        };
-    }
 }
 
 fn size(bytes: u64) -> String {
@@ -448,6 +347,9 @@ pub fn render(built: &Built) -> String {
     }
     if let Some(l) = listen::log(&built.log) {
         out.push_str(&l);
+    }
+    if built.dns != Dns::default() {
+        dns::dns(&mut out, &built.dns);
     }
     if !built.sites.is_empty() {
         let _ = writeln!(out, "sites:");

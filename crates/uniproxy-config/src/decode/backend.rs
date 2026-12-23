@@ -8,16 +8,30 @@ use crate::syntax::{Entry, Kind, Node};
 use crate::value::{self, ValueError};
 
 use super::cookie::server_cookie;
-use super::util::{bool_value, fields, get, null_error, parse_count, plain_typed, report, required, text, typed};
+use super::tls::{check_versions, decode_curves, decode_suites};
+use super::util::{bool_value, fields, get, null_error, parse_count, path_text, plain_typed, report, required, text, typed};
 
 const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas"];
 
 /// Places for the servers of an SRV name, unless `replicas` says otherwise.
 const SRV_SERVERS: u16 = 10;
 
-const BACKEND_TLS_KEYS: &[&str] = &["verify", "ca", "sni"];
+const BACKEND_TLS_KEYS: &[&str] = &[
+    "verify",
+    "ca",
+    "sni",
+    "verify_host",
+    "crl",
+    "cert",
+    "key",
+    "min_version",
+    "max_version",
+    "cipher_suites",
+    "curves",
+];
 
-/// `backend_tls: { verify, ca, sni }`.
+/// `backend_tls: { verify, ca, sni, verify_host, crl, cert, key, min_version, max_version,
+/// cipher_suites, curves }`.
 pub(super) fn decode_backend_tls(d: &mut Diags, node: &Node) -> Option<BackendTls> {
     let entries = fields(d, node, BACKEND_TLS_KEYS)?;
     let mut t = BackendTls::default();
@@ -46,8 +60,63 @@ pub(super) fn decode_backend_tls(d: &mut Diags, node: &Node) -> Option<BackendTl
             None => ok = false,
         }
     }
+    if let Some(e) = get(entries, "verify_host") {
+        match text(d, &e.value) {
+            Some(n) => match uniproxy_tls::ServerName::try_from(n.to_ascii_lowercase()) {
+                Ok(_) => t.verify_host = Some(n.to_ascii_lowercase()),
+                Err(_) => {
+                    d.err(e.value.pos, format!("неверное имя verify_host \"{n}\""), Some("имя DNS или IP, как в сертификате сервера".into()));
+                    ok = false;
+                }
+            },
+            None => ok = false,
+        }
+    }
+    for (key, slot) in [("crl", &mut t.crl), ("cert", &mut t.cert), ("key", &mut t.key)] {
+        if let Some(e) = get(entries, key) {
+            match path_text(d, &e.value) {
+                Some(p) => *slot = Some(p),
+                None => ok = false,
+            }
+        }
+    }
+    if let Some(e) = get(entries, "min_version") {
+        match typed(d, &e.value, value::parse_tls_version) {
+            Some(v) => t.min_version = v,
+            None => ok = false,
+        }
+    }
+    if let Some(e) = get(entries, "max_version") {
+        match typed(d, &e.value, value::parse_tls_version) {
+            Some(v) => t.max_version = v,
+            None => ok = false,
+        }
+    }
+    if let Some(e) = get(entries, "cipher_suites") {
+        match decode_suites(d, &e.value) {
+            Some(list) => t.cipher_suites = list,
+            None => ok = false,
+        }
+    }
+    if let Some(e) = get(entries, "curves") {
+        match decode_curves(d, &e.value) {
+            Some(list) => t.curves = list,
+            None => ok = false,
+        }
+    }
     if !t.verify && t.ca.is_some() {
         d.err(node.pos, "ca не имеет смысла при verify: false", None);
+        ok = false;
+    }
+    if !t.verify && (t.verify_host.is_some() || t.crl.is_some()) {
+        d.err(node.pos, "verify_host и crl не имеют смысла при verify: false", Some("уберите verify: false или эти ключи".into()));
+        ok = false;
+    }
+    if t.cert.is_some() != t.key.is_some() {
+        d.err(node.pos, "cert и key задаются только вместе", Some("клиентский сертификат нужен с его ключом".into()));
+        ok = false;
+    }
+    if check_versions(d, node.pos, t.min_version, t.max_version, &t.cipher_suites).is_none() {
         ok = false;
     }
     ok.then_some(t)

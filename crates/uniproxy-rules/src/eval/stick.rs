@@ -11,6 +11,10 @@ use crate::rule::Value;
 /// status, when the rule runs after the response, is what HAProxy counts 4xx and 5xx by.
 pub(super) fn apply_stick(ctx: &dyn Ctx, op: &StickOp) {
     use uniproxy_acl::ctx::StickRequest as R;
+    // The rule runs again when the answer it asked for is here.
+    if ctx.undecided() {
+        return;
+    }
     let Some(tables) = ctx.stick_tables() else { return };
     let req = match op {
         StickOp::Track { counter, table, key } => {

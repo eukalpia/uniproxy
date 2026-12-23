@@ -14,15 +14,21 @@ use crate::matrix::{IMPLEMENTED, MATRIX, TCP_IMPLEMENTED, TCP_MATRIX};
 use crate::rule::{Action, Phase, Pos, ReplyKind, Rule, RuleError, RuleSet, StickAction, UriPart};
 use self::flow::{expect, optional_no_warn, switch_mode, use_service};
 use self::headers::{capture, del_header, replace_uri, uri_fmt};
+use self::lists::change_list;
+use self::normalize::normalize_uri;
 use self::reply::{auth, redirect, reply, silent_drop, status};
 use self::stick::{stick, stick_id, stick_ids, stick_value, track};
+use self::timing::{disable_l7_retry, pause, set_retries, set_timeout, wait_for_body};
 use self::vars::{set_var, set_var_fmt, var_name};
 use self::words::{first_word_is, is_tchar, one_line, parse_inspect_delay};
 
 mod flow;
 mod headers;
+mod lists;
+mod normalize;
 mod reply;
 mod stick;
+mod timing;
 mod vars;
 mod words;
 
@@ -141,7 +147,9 @@ fn parse_line(text: &str, acls: &AclSet, phase: Phase) -> PResult<Option<Rule>> 
         end: text.len(),
     };
     let action = dispatch(&cx)?;
-    Ok(Some(Rule { condition, action }))
+    // The fetch `acl(...)`, once it is there, may look at a password as well.
+    let asks = cx.args.iter().any(|w| w.text.contains("http_auth") || w.text.contains("acl("));
+    Ok(Some(Rule { condition, action, asks }))
 }
 
 /// Whether the action keyword `name` is valid in `phase`, by the matrix of that phase's family.
@@ -258,6 +266,7 @@ fn dispatch(cx: &Cx) -> PResult<Action> {
             Some(w) => perr(w.pos, "'allow' takes no arguments"),
             None => Ok(Action::Allow),
         },
+        "add-acl" | "del-acl" | "set-map" | "del-map" => change_list(cx),
         "deny" => reply(cx, ReplyKind::Deny),
         "return" => reply(cx, ReplyKind::Return),
         "tarpit" => reply(cx, ReplyKind::Tarpit),
@@ -322,6 +331,12 @@ fn dispatch(cx: &Cx) -> PResult<Action> {
         }
         "set-status" => status(cx),
         "capture" => capture(cx),
+        "normalize-uri" => normalize_uri(cx),
+        "set-timeout" => set_timeout(cx),
+        "set-retries" => set_retries(cx),
+        "disable-l7-retry" => disable_l7_retry(cx),
+        "pause" => pause(cx),
+        "wait-for-body" => wait_for_body(cx),
         // --- TCP ---
         "accept" => {
             cx.no_more(0)?;

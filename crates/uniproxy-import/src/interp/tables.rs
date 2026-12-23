@@ -93,8 +93,4 @@ pub(super) const REFUSED_PROXY: &[(&str, &str)] = &[
         "устаревшее srvtimeout: используйте timeout server",
     ),
     ("appsession", "appsession не переносится: привязка сессий"),
-    (
-        "server-template",
-        "server-template не переносится: динамические серверы",
-    ),
 ];

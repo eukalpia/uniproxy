@@ -72,26 +72,38 @@ impl IpPat {
         self.prefix
     }
 
-    /// Whether `ip` falls inside this network, applying the IPv4/IPv6 mixing rules of 7.1.6.
-    pub fn contains(&self, ip: IpAddr) -> bool {
-        match (self.v4, ip) {
-            (true, IpAddr::V4(a)) => {
-                let s = u128::from(u32::from(a));
-                (s ^ self.bits) & mask128(self.prefix) == 0
+    pub(crate) fn is_v4(&self) -> bool {
+        self.v4
+    }
+
+    /// The address of the network, over 128 bits.
+    pub(crate) fn bits(&self) -> u128 {
+        self.bits
+    }
+
+    pub(crate) fn mask(prefix: u8) -> u128 {
+        mask128(prefix)
+    }
+
+    /// What `ip` is compared with IPv4 and with IPv6 networks as (the mixing rules of 7.1.6).
+    pub(crate) fn forms(ip: IpAddr) -> (Option<u128>, Option<u128>) {
+        match ip {
+            IpAddr::V4(a) => {
+                let a = u128::from(u32::from(a));
+                (Some(a), Some((0xffff << 32) | a))
             }
-            (true, IpAddr::V6(a)) => match embedded_v4(u128::from(a)) {
-                Some(e) => {
-                    let s = u128::from(e);
-                    (s ^ self.bits) & mask128(self.prefix) == 0
-                }
-                None => false,
-            },
-            (false, IpAddr::V6(a)) => (u128::from(a) ^ self.bits) & mask128(self.prefix) == 0,
-            (false, IpAddr::V4(a)) => {
-                let mapped = (0xffffu128 << 32) | u128::from(u32::from(a));
-                (mapped ^ self.bits) & mask128(self.prefix) == 0
+            IpAddr::V6(a) => {
+                let a = u128::from(a);
+                (embedded_v4(a).map(u128::from), Some(a))
             }
         }
+    }
+
+    /// Whether `ip` falls inside this network, applying the IPv4/IPv6 mixing rules of 7.1.6.
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let (v4, v6) = IpPat::forms(ip);
+        let form = if self.v4 { v4 } else { v6 };
+        form.is_some_and(|bits| (bits ^ self.bits) & mask128(self.prefix) == 0)
     }
 }
 

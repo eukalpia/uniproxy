@@ -36,8 +36,8 @@ pub(crate) struct BackendView<'a> {
 }
 
 /// Userlist checks for one request. A check that needs a password hash cannot run inside
-/// rule evaluation (it would block the event loop): it is recorded in `pending`, evaluation
-/// is redone once the pool has answered, and the answer is in `known`.
+/// rule evaluation (it would block the event loop): it is recorded in `pending`, the rules stop
+/// there ([`Ctx::undecided`]), and go on once the pool has answered, with the answer in `known`.
 pub(crate) struct AuthCtx<'a> {
     pub lists: &'a std::collections::HashMap<String, std::sync::Arc<uniproxy_auth::Userlist>>,
     /// The request's `Authorization` value.
@@ -202,6 +202,10 @@ impl Ctx for ReqCtx<'_> {
     fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
         self.counters.get(name, arg)
     }
+    fn undecided(&self) -> bool {
+        self.auth.is_some_and(|a| a.pending.borrow().is_some())
+    }
+
     fn http_auth(&self, userlist: &str) -> Option<&str> {
         self.auth?.user(userlist)
     }

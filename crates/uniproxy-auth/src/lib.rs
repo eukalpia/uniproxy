@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 //! HAProxy-style `userlist` authentication and HTTP Basic credential checking.
 //!
 //! The crate covers what HAProxy uses for `http_auth(<userlist>)`, `http_auth_group(<userlist>)`

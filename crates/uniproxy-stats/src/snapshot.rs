@@ -10,7 +10,7 @@ use crate::block::Block;
 use crate::hist::Histogram;
 use crate::layout::{Layout, be, fe};
 use crate::rate::{self, PERIOD_MS};
-use crate::registry::Registry;
+use crate::registry::{Registry, ServerState};
 
 /// Number of HTTP response classes: 1xx, 2xx, 3xx, 4xx, 5xx, other.
 pub const HTTP_CLASSES: usize = 6;
@@ -94,9 +94,9 @@ pub struct BackendStats {
 }
 
 impl BackendStats {
-    /// `true` when at least one server is up.
+    /// `true` when a server can take requests, or when the backend needs none (a redirect).
     pub fn is_up(&self) -> bool {
-        self.servers_up > 0
+        self.servers == 0 || self.weight > 0
     }
 }
 
@@ -136,6 +136,17 @@ pub struct Snapshot {
     pub backends: Vec<BackendStats>,
     /// Servers in declaration order.
     pub servers: Vec<ServerStats>,
+}
+
+impl Snapshot {
+    /// Adds the statistics of other listeners of this process.
+    pub fn append(&mut self, other: Snapshot) {
+        self.taken_at_ms = self.taken_at_ms.max(other.taken_at_ms);
+        self.threads = self.threads.max(other.threads);
+        self.frontends.extend(other.frontends);
+        self.backends.extend(other.backends);
+        self.servers.extend(other.servers);
+    }
 }
 
 /// Sums slots across the thread blocks.
@@ -229,10 +240,12 @@ impl Registry {
             })
             .collect();
 
-        let servers: Vec<ServerStats> = (0..self.server_names.len())
-            .map(|i| {
-                let (up, weight, check_failures, down_transitions, last_change_ms) =
-                    self.server_state(i);
+        let states = self.states().clone();
+        let servers: Vec<ServerStats> = states
+            .into_iter()
+            .enumerate()
+            .map(|(i, state)| {
+                let ServerState { up, weight, check_failures, down_transitions, last_change_ms } = state;
                 ServerStats {
                     backend: self.backend_names[self.server_backend[i].index()].clone(),
                     name: self.server_names[i].clone(),
@@ -336,7 +349,7 @@ mod tests {
         let s1 = b.server(be, "a", false);
         b.server(be, "b", true);
         let reg = b.build(1).expect("registry");
-        reg.set_server_up(s1, false, 1);
+        reg.set_server(s1, ServerState { up: false, last_change_ms: 1, ..ServerState::default() });
         let snap = reg.snapshot(2);
         assert_eq!(snap.backends[0].servers, 2);
         assert_eq!(snap.backends[0].servers_up, 1);

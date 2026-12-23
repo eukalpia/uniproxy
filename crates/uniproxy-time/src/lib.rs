@@ -4,6 +4,7 @@
 //! the zone's offset where local time is wanted. The calendar is the proleptic Gregorian one,
 //! the arithmetic is Howard Hinnant's, exact for every `i64` day count that seconds can give.
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod http;
 mod strftime;

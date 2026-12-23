@@ -1,6 +1,5 @@
 //! Building the test of one `acl` line: criterion, flags, operator and patterns.
 
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::acl::{Test, TestBody};
@@ -9,47 +8,8 @@ use super::parse::{ParseError, Word, err, parse_expr_calls};
 use super::registry::Registry;
 
 use crate::conv::PrepEnv;
+use crate::lists::Columns;
 use crate::pattern::{IntOp, Method, PatternSetBuilder};
-
-/// Patterns from a file are added in order; `-M` files contribute only their first column.
-fn load_pattern_file(
-    name: &str,
-    env: &PrepEnv,
-    map_mode: bool,
-) -> Result<Vec<String>, String> {
-    let (optional, rest) = if let Some(r) = name.strip_prefix("opt@") {
-        (true, r)
-    } else {
-        (false, name.strip_prefix("file@").unwrap_or(name))
-    };
-    let path: PathBuf = match env.base_dir {
-        Some(base) if Path::new(rest).is_relative() => base.join(rest),
-        _ => PathBuf::from(rest),
-    };
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(_) if optional => return Ok(Vec::new()),
-        Err(e) => return Err(format!("cannot read pattern file '{}': {e}", path.display())),
-    };
-    let mut out = Vec::new();
-    for raw in text.split('\n') {
-        let raw = raw.strip_suffix('\r').unwrap_or(raw);
-        if raw.starts_with('#') {
-            continue;
-        }
-        let line = raw.trim_start_matches([' ', '\t']);
-        if line.is_empty() {
-            continue;
-        }
-        let key = if map_mode {
-            line.split([' ', '\t']).next().unwrap_or(line)
-        } else {
-            line.trim_end_matches([' ', '\t'])
-        };
-        out.push(key.to_owned());
-    }
-    Ok(out)
-}
 
 /// Flags that take an argument or stand alone.
 const FLAG_NAMES: &[&str] = &["-i", "-f", "-m", "-n", "-M", "-u", "--"];
@@ -113,14 +73,12 @@ fn add_patterns(builder: &mut PatternSetBuilder, rest: &[Word], env: &PrepEnv, o
                         pos: w.pos,
                         message: "-f needs a file name".into(),
                     })?;
-                    for pat in load_pattern_file(&file.text, env, map_mode)
-                        .map_err(|m| ParseError { pos: file.pos, message: m })?
-                    {
-                        builder
-                            .push(&pat, icase, op)
-                            .map_err(|m| ParseError { pos: file.pos, message: m })?;
-                        count += 1;
-                    }
+                    // `-M`: the file is a map, and its keys are the patterns.
+                    let columns = if map_mode { Columns::KeyAndValue } else { Columns::Key };
+                    let list = env.list(&file.text, columns);
+                    list.and_then(|l| builder.push_list(l, icase, op))
+                        .map_err(|m| ParseError { pos: file.pos, message: m })?;
+                    count += 1;
                     i += 1;
                 }
                 _ => {}

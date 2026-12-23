@@ -11,7 +11,7 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use uniproxy_stats::{FrontendId, Registry, RegistryBuilder, ServerId};
+use uniproxy_stats::{FrontendId, Registry, RegistryBuilder, ServerId, ServerState};
 
 const HOT_ITERS: u64 = 50_000_000;
 
@@ -190,8 +190,8 @@ fn thousand_server_registry() -> Registry {
         sv.response(200);
         sv.connect_time(Duration::from_micros(800 + i as u64));
         sv.total_time(Duration::from_millis(12));
-        reg.set_server_weight(*s, 1 + (i % 5) as u32);
-        reg.set_server_up(*s, i % 17 != 0, 1_000);
+        let state = ServerState { up: i % 17 != 0, weight: 1 + (i % 5) as u32, last_change_ms: 1_000, ..ServerState::default() };
+        reg.set_server(*s, state);
     }
     reg
 }

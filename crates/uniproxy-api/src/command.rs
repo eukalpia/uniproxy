@@ -150,55 +150,44 @@ pub enum MapKind {
     Acl,
 }
 
-/// Map and ACL commands.
+impl MapKind {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            MapKind::Map => "map",
+            MapKind::Acl => "acl",
+        }
+    }
+}
+
+/// An entry, named by its key or by the number that `show map` gives it (`#0x…`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MapEntry {
+    Key(String),
+    Id(u64),
+}
+
+/// Map and ACL commands. `version` is one that `prepare` has created; without, it is the one
+/// in use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MapCmd {
-    /// `show map|acl [@<ver>] [<name>]`.
-    Show {
-        kind: MapKind,
-        version: Option<String>,
-        name: Option<String>,
-    },
-    /// `add map|acl [@<ver>] <name> <key> [<value>]`.
-    Add {
-        kind: MapKind,
-        version: Option<String>,
-        name: String,
-        key: String,
-        value: String,
-    },
-    /// `add map|acl [@<ver>] <name> <payload>`: one `key value` (or pattern) per payload line.
-    AddPayload {
-        kind: MapKind,
-        version: Option<String>,
-        name: String,
-        payload: String,
-    },
-    /// `del map|acl <name> <key>`.
-    Del {
-        kind: MapKind,
-        name: String,
-        key: String,
-    },
-    /// `set map <name> <key> <value>`.
-    Set {
-        kind: MapKind,
-        name: String,
-        key: String,
-        value: String,
-    },
+    /// `show map|acl`: which ones there are.
+    List { kind: MapKind },
+    /// `show map|acl [@<ver>] <name>`.
+    Show { kind: MapKind, version: Option<u32>, name: String },
+    /// `get map|acl <name> <value>`: what `value` matches.
+    Get { kind: MapKind, name: String, value: String },
+    /// `add map|acl [@<ver>] <name> <key> [<value>]`, or a payload with an entry on each line.
+    Add { kind: MapKind, version: Option<u32>, name: String, entries: Vec<(String, String)> },
+    /// `del map|acl <name> <key>|#<ref>`.
+    Del { kind: MapKind, name: String, entry: MapEntry },
+    /// `set map <name> <key>|#<ref> <value>`.
+    Set { name: String, entry: MapEntry, value: String },
     /// `clear map|acl [@<ver>] <name>`.
-    Clear {
-        kind: MapKind,
-        version: Option<String>,
-        name: String,
-    },
-    /// `get map|acl <name> <value>`.
-    Get {
-        kind: MapKind,
-        name: String,
-        value: String,
-    },
+    Clear { kind: MapKind, version: Option<u32>, name: String },
+    /// `prepare map|acl <name>`.
+    Prepare { kind: MapKind, name: String },
+    /// `commit map|acl @<ver> <name>`.
+    Commit { kind: MapKind, version: u32, name: String },
 }
 
 /// Settings of `set rate-limit`.
@@ -253,6 +242,10 @@ pub enum Command {
         thread: Option<i64>,
     },
     ShowThreads,
+    /// `show resolvers [<id>]`.
+    ShowResolvers {
+        id: Option<String>,
+    },
     ShowTable(TableQuery),
     ClearTable {
         name: String,
@@ -329,6 +322,7 @@ impl Command {
             Command::ShowBackend => "show backend",
             Command::ShowSess { .. } => "show sess",
             Command::ShowActivity { .. } => "show activity",
+            Command::ShowResolvers { .. } => "show resolvers",
             Command::ShowThreads => "show threads",
             Command::ShowTable(_) => "show table",
             Command::ClearTable { .. } => "clear table",
@@ -337,17 +331,21 @@ impl Command {
             Command::ClearCounters(CounterScope::All) => "clear counters all",
             Command::ClearCounters(CounterScope::Server { .. }) => "clear counters server",
             Command::Map(m) => match m {
-                MapCmd::Show { kind: Map, .. } => "show map",
-                MapCmd::Show { kind: Acl, .. } => "show acl",
-                MapCmd::Add { kind: Map, .. } | MapCmd::AddPayload { kind: Map, .. } => "add map",
-                MapCmd::Add { kind: Acl, .. } | MapCmd::AddPayload { kind: Acl, .. } => "add acl",
+                MapCmd::List { kind: Map } | MapCmd::Show { kind: Map, .. } => "show map",
+                MapCmd::List { kind: Acl } | MapCmd::Show { kind: Acl, .. } => "show acl",
+                MapCmd::Get { kind: Map, .. } => "get map",
+                MapCmd::Get { kind: Acl, .. } => "get acl",
+                MapCmd::Add { kind: Map, .. } => "add map",
+                MapCmd::Add { kind: Acl, .. } => "add acl",
                 MapCmd::Del { kind: Map, .. } => "del map",
                 MapCmd::Del { kind: Acl, .. } => "del acl",
                 MapCmd::Set { .. } => "set map",
                 MapCmd::Clear { kind: Map, .. } => "clear map",
                 MapCmd::Clear { kind: Acl, .. } => "clear acl",
-                MapCmd::Get { kind: Map, .. } => "get map",
-                MapCmd::Get { kind: Acl, .. } => "get acl",
+                MapCmd::Prepare { kind: Map, .. } => "prepare map",
+                MapCmd::Prepare { kind: Acl, .. } => "prepare acl",
+                MapCmd::Commit { kind: Map, .. } => "commit map",
+                MapCmd::Commit { kind: Acl, .. } => "commit acl",
             },
             Command::Server(s) => match s {
                 ServerCmd::State { .. }

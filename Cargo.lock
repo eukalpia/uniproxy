@@ -1164,7 +1164,9 @@ version = "0.0.0"
 dependencies = [
  "libc",
  "rustls",
+ "uniproxy-acl",
  "uniproxy-acme",
+ "uniproxy-admin",
  "uniproxy-config",
  "uniproxy-core",
  "uniproxy-dns",
@@ -1181,6 +1183,7 @@ version = "0.0.0"
 dependencies = [
  "base64",
  "libc",
+ "memchr",
  "proptest",
  "rcgen",
  "regex",
@@ -1209,6 +1212,20 @@ dependencies = [
  "uniproxy-rt",
  "uniproxy-tls",
  "x509-parser",
+]
+
+[[package]]
+name = "uniproxy-admin"
+version = "0.0.0"
+dependencies = [
+ "uniproxy-acl",
+ "uniproxy-api",
+ "uniproxy-buf",
+ "uniproxy-core",
+ "uniproxy-h1",
+ "uniproxy-rt",
+ "uniproxy-stats",
+ "uniproxy-stick",
 ]
 
 [[package]]
@@ -1265,6 +1282,7 @@ dependencies = [
  "saphyr-parser",
  "serde_json",
  "uniproxy-syslog",
+ "uniproxy-tls",
 ]
 
 [[package]]
@@ -1281,6 +1299,7 @@ dependencies = [
  "uniproxy-dns",
  "uniproxy-rt",
  "uniproxy-rules",
+ "uniproxy-stats",
  "uniproxy-tls",
 ]
 
@@ -1327,7 +1346,7 @@ dependencies = [
  "rustls",
  "uniproxy-acl",
  "uniproxy-acme",
- "uniproxy-api",
+ "uniproxy-admin",
  "uniproxy-auth",
  "uniproxy-buf",
  "uniproxy-cache",
@@ -1454,6 +1473,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "rustls-webpki",
+ "time",
  "uniproxy-buf",
  "uniproxy-rt",
  "webpki-roots",

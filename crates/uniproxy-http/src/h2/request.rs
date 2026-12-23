@@ -14,11 +14,11 @@ use super::link::{Inbox, Link};
 use super::serve::{Served, Serving};
 use crate::access_log::{self, LogLine};
 use crate::client_conn::ClientConn;
-use crate::decide::{self, Memo, Plan};
+use crate::decide::{self, Broken, Memo, Plan, Waiting};
 use crate::exchange::{self, Body, Coding, Exchange, Gone, Head, Inlined, Intake, Outlet};
 use crate::head::method_from;
 use crate::io::{BodyError, BodyLimits, Idle, Tap, last_chunk, send};
-use crate::reply::Halt;
+use crate::reply::{Halt, OwnReply};
 use crate::server_conn::ServerConn;
 use crate::service::Worker;
 use crate::txn::Txn;
@@ -106,20 +106,54 @@ pub(super) fn start(link: &Rc<Link<Serving>>, id: u32, headers: Vec<(Vec<u8>, Ve
     })));
 }
 
+const _: () = assert!(uniproxy_rules::MOST_BODY <= 65_536 / 2 && decide::BODY_SEEN <= uniproxy_rules::MOST_BODY);
+
+/// A request that is being decided.
+struct Asked<'a> {
+    w: &'a Worker,
+    conn: &'a Rc<ClientConn>,
+    fields: &'a Fields,
+    ended: bool,
+    inbox: &'a Inbox,
+}
+
+impl Waiting for Asked<'_> {
+    fn decide(&self, memo: &mut Memo) -> Result<Plan, Halt> {
+        self.fields.decide(self.w, self.conn, self.ended, memo)
+    }
+
+    /// (A reset of the stream ends the whole task, and the wait with it.)
+    async fn pause(&mut self, time: Duration) -> Result<(), Broken> {
+        rt::sleep(time).await;
+        Ok(())
+    }
+
+    /// `enough` is at most half of the stream's window: a client can always send as much, also
+    /// one that pads its frames (what padding took comes back when it is half of the window).
+    async fn body(&mut self, enough: usize, time: Duration) -> Result<Vec<u8>, Broken> {
+        let arrived = async {
+            while !self.inbox.has_ended() && self.inbox.waiting() < enough {
+                self.inbox.arrived.wait().await;
+            }
+        };
+        rt::timeout(time, arrived).await.map_err(|_| Broken::Refused(408))?;
+        Ok(self.inbox.peek())
+    }
+}
+
 async fn serve(link: &Link<Serving>, id: u32, fields: Fields, ended: bool, inbox: &Inbox) {
     let Serving { w, conn, last_server } = &link.side;
     let started = rt::now();
     let stream = Stream { link, id, inbox };
     let mut memo = Memo::default();
-    let decided = loop {
-        match fields.decide(w, conn, ended, &mut memo) {
-            Err(Halt::Verify { list, header }) => memo.verify(w, list, header).await,
-            Err(Halt::NeedBody) => match stream.see_body(decide::BODY_SEEN, w.svc.opts.head_timeout).await {
-                Ok(body) => memo.body = Some(body),
-                Err(_) => break Err(decide::error(w, 408)),
-            },
-            other => break other,
-        }
+    let mut asked = Asked { w, conn, fields: &fields, ended, inbox };
+    let decided = match asked.decide(&mut memo) {
+        Ok(plan) => Ok(plan),
+        // Boxed: few requests wait, and every connection would carry the state of it.
+        Err(halt) => match Box::pin(decide::settle(&mut asked, halt, &mut memo, w)).await {
+            Some(decided) => decided,
+            None => return,
+        },
     };
     let who = memo.client(conn);
     let mut done = Finished {
@@ -139,14 +173,13 @@ async fn serve(link: &Link<Serving>, id: u32, fields: Fields, ended: bool, inbox
             exchange::run(&mut Http2In(stream), &mut out, plan, from, w, &mut done.ex).await;
             last_server.set(done.ex.server_index.or(last_server.get()));
         }
-        Err(Halt::Reply { bytes, delay, .. }) => {
+        Err(OwnReply { bytes, delay, .. }) => {
             if let Some(d) = delay {
                 rt::sleep(d).await;
             }
             done.ex.answered(&bytes);
             let _ = out.answer(bytes, fields.method == b"HEAD").await;
         }
-        Err(Halt::Verify { .. } | Halt::NeedBody) => unreachable!("settled in the loop above"),
     }
     out.close();
     done.reset = false;
@@ -184,17 +217,6 @@ struct Stream<'a> {
 }
 
 impl Stream<'_> {
-    /// The first `max` bytes of the body, once they or its end have arrived. They stay queued.
-    async fn see_body(&self, max: usize, limit: Duration) -> Result<Vec<u8>, rt::Elapsed> {
-        rt::timeout(limit, async {
-            while !self.inbox.has_ended() && self.inbox.waiting() < max {
-                self.inbox.arrived.wait().await;
-            }
-            self.inbox.peek(max)
-        })
-        .await
-    }
-
     /// The next piece of the request body; `None` at its end. Report it with
     /// [`Link::consumed`] when it is on its way to the server.
     async fn next_piece(&self, idle: Idle<'_>) -> Result<Option<Vec<u8>>, BodyError> {

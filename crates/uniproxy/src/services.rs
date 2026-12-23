@@ -4,27 +4,35 @@
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use uniproxy_acl::cond::AclSet;
+use uniproxy_admin::Admin;
 use uniproxy_config::Config;
-use uniproxy_config::model::{AccessLog, Address, ListenOptions, MinTlsVersion, ProxyProtocol, TcpListener};
+use uniproxy_config::model::{AccessLog, Address, ListenOptions, ProxyProtocol, TcpListener};
 use uniproxy_core::health::{CheckParams, run_tcp_checks};
 use uniproxy_core::lb::{Algo, Pool, ServerSpec};
+use uniproxy_core::meter::{Listener, Meters};
 use uniproxy_core::names::Names;
+use uniproxy_core::overview::CheckLayer;
+use uniproxy_core::tcp_rules::TcpRules;
 use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
-use uniproxy_http::{HttpOptions, HttpService, Worker, serve_admin, serve_http_with, serve_https_with};
+use uniproxy_http::{HttpOptions, HttpService, Worker, serve_http_with, serve_https_with};
 use uniproxy_log::{LogHandle, LogOptions, Logger, Sink};
 use uniproxy_rt::{self as rt, Runtime, SharedListener, ThreadCtx};
 
 use crate::{certs, servers, sockopts};
+use uniproxy_rt::note;
 
 /// Everything the process serves. Building it opens every port and reads every key file;
 /// [`Services::run_on`] then needs no privileges.
 pub(crate) struct Services {
     http: Option<Http>,
     tcp: Vec<Tcp>,
+    /// Counts what the listeners in `tcp` do.
+    meters: Meters,
     /// The admin endpoint, taken by the thread that serves it.
-    admin: Mutex<Option<SharedListener>>,
+    admin: Mutex<Option<(SharedListener, Admin)>>,
     logs: ThreadLogs,
     /// Follows the addresses of the servers until dropped.
     _names: Names,
@@ -49,19 +57,28 @@ struct Http {
 impl Services {
     pub(crate) fn build(config: &Config, runtime: &Runtime, threads: usize, dir: Option<&Path>) -> Result<Services, String> {
         let names = servers::names(config)?;
-        let http = if config.sites.is_empty() { None } else { Some(http(config, &names, runtime, threads, dir)?) };
-        let tcp = config.tcp.iter().map(|t| tcp(t, &names, runtime, threads, dir.map(Path::to_path_buf))).collect::<Result<Vec<_>, _>>()?;
+        let acls = acls(dir);
+        let http = if config.sites.is_empty() { None } else { Some(http(config, &names, runtime, threads, dir, &acls)?) };
+        let tcp = config.tcp.iter().map(|t| tcp(t, &names, runtime, threads, dir.map(Path::to_path_buf), &acls)).collect::<Result<Vec<_>, _>>()?;
+        unread_lists(&acls)?;
         for l in &tcp {
-            eprintln!("uniproxy: tcp {} -> {} server(s), {threads} thread(s)", l.shared.local_addr(), l.pool.servers().len());
+            note!("tcp {} -> {} server(s), {threads} thread(s)", l.shared.local_addr(), l.pool.servers().len());
         }
         let logger = logger(config)?;
         let logs = (0..threads).map(|_| Mutex::new(logger.as_ref().map(Logger::handle))).collect();
-        let admin = config.listen.admin.as_ref().map(|a| admin(a, &config.listen.admin_opts)).transpose()?;
+        let meters = Meters::new(tcp.iter().map(Tcp::listener).collect(), threads)?;
+        let admin = match &config.listen.admin {
+            Some(address) => {
+                let shared = admin_listener(address, &config.listen.admin_opts)?;
+                Some((shared, admin(config, http.as_ref(), &meters, &names, &acls, threads)))
+            }
+            None => None,
+        };
         let of_sites = http.iter().flat_map(|h| h.svc.pools());
         for server in of_sites.chain(tcp.iter().map(|t| &t.pool)).flat_map(|p| p.servers()) {
             names.attach(server);
         }
-        Ok(Services { http, tcp, _names: names, admin: Mutex::new(admin), logs, _logger: logger })
+        Ok(Services { http, tcp, meters, _names: names, admin: Mutex::new(admin), logs, _logger: logger })
     }
 
     /// Starts this thread's share. Work that must happen once is done by thread 0.
@@ -76,9 +93,6 @@ impl Services {
                 if let Some(a) = h.acme.lock().unwrap().take() {
                     rt::spawn(a.run());
                 }
-                if let Some(l) = self.admin.lock().unwrap().take() {
-                    rt::spawn(serve_admin(l.local(&ThreadCtx { index: 0, threads: 1 }), h.svc.clone()));
-                }
             }
             let worker = Rc::new(Worker::new(h.svc.clone(), ctx.index, log));
             rt::spawn(worker.clone().sweep());
@@ -89,11 +103,14 @@ impl Services {
                 rt::spawn(serve_http_with(shared.local(ctx), worker, h.proxy_protocol.0));
             }
         }
-        for l in &self.tcp {
+        if first && let Some((l, admin)) = self.admin.lock().unwrap().take() {
+            rt::spawn(uniproxy_admin::serve(l.local(&ThreadCtx { index: 0, threads: 1 }), admin));
+        }
+        for (l, meter) in self.tcp.iter().zip(self.meters.of_thread(ctx.index)) {
             if first && let Some(check) = &l.health {
                 rt::spawn(run_tcp_checks(l.pool.clone(), check.clone()));
             }
-            rt::spawn(serve(l.shared.local(ctx), l.pool.picker(ctx.index), Rc::new(l.cfg.clone())));
+            rt::spawn(serve(l.shared.local(ctx), l.pool.picker(ctx.index), Rc::new(l.cfg.clone()), meter));
         }
     }
 }
@@ -102,15 +119,38 @@ impl Services {
 pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
     // Tells about names that are not found: a typo, or a server that is not there yet.
     let names = servers::names(config)?;
-    if config.sites.is_empty() {
-        return Ok(());
+    let acls = acls(dir);
+    for t in &config.tcp {
+        TcpRules::compile(&t.acls, &t.tcp_request, acls.clone())?;
     }
-    let opts = HttpOptions { config_dir: dir.map(Path::to_path_buf), ..HttpOptions::default() };
-    HttpService::build_with(config, opts, &|b| servers::of_backend(&names, b)).map(drop)
+    if config.sites.is_empty() {
+        return unread_lists(&acls);
+    }
+    let opts = HttpOptions { config_dir: dir.map(Path::to_path_buf), lists: acls.lists().clone(), ..HttpOptions::default() };
+    HttpService::build_with(config, opts, &|b| servers::of_backend(&names, b))?;
+    unread_lists(&acls)
 }
 
-fn http(config: &Config, names: &Names, runtime: &Runtime, threads: usize, dir: Option<&Path>) -> Result<Http, String> {
-    let opts = HttpOptions { threads, config_dir: dir.map(Path::to_path_buf), ..HttpOptions::default() };
+/// A rule that changes a list which nothing reads does nothing: the name is misspelt.
+fn unread_lists(acls: &AclSet) -> Result<(), String> {
+    let names = acls.lists().unread();
+    if names.is_empty() {
+        return Ok(());
+    }
+    Err(format!("rules change lists that no ACL (-f) and no map reads: {}", names.join(", ")))
+}
+
+/// What the ACLs of all listeners share: a file or a map that several use is one list.
+fn acls(dir: Option<&Path>) -> AclSet {
+    match dir {
+        Some(d) => AclSet::new().with_base_dir(d),
+        None => AclSet::new(),
+    }
+}
+
+fn http(config: &Config, names: &Names, runtime: &Runtime, threads: usize, dir: Option<&Path>, acls: &AclSet) -> Result<Http, String> {
+    let lists = acls.lists().clone();
+    let opts = HttpOptions { threads, config_dir: dir.map(Path::to_path_buf), lists, ..HttpOptions::default() };
     let mut svc = HttpService::build_with(config, opts, &|b| servers::of_backend(names, b))?;
     let (https, acme) = match https(config, runtime, dir.unwrap_or(Path::new(".")))? {
         Some((h, a)) => (Some(h), a),
@@ -124,7 +164,7 @@ fn http(config: &Config, names: &Names, runtime: &Runtime, threads: usize, dir: 
     }
     let shared = config.listen.http.as_ref().map(|a| listen(runtime, a, &config.listen.http_opts)).transpose()?;
     if let Some(s) = &shared {
-        eprintln!("uniproxy: http {} -> {} site(s), {threads} thread(s)", s.local_addr(), config.sites.len());
+        note!("http {} -> {} site(s), {threads} thread(s)", s.local_addr(), config.sites.len());
     }
     let proxy_protocol = (config.listen.http_opts.proxy_protocol, config.listen.https_opts.proxy_protocol);
     Ok(Http { svc: Arc::new(svc), shared, proxy_protocol, https, acme: Mutex::new(acme) })
@@ -146,17 +186,40 @@ fn logger(config: &Config) -> Result<Option<Logger>, String> {
     Ok(Some(Logger::start_with_syslog(sink, LogOptions::default(), syslog)))
 }
 
-fn admin(address: &Address, opts: &ListenOptions) -> Result<SharedListener, String> {
+/// What the admin endpoint shows: the sites, if there are any, and the TCP listeners.
+fn admin(config: &Config, http: Option<&Http>, meters: &Meters, names: &Names, acls: &AclSet, threads: usize) -> Admin {
+    let mut proxies: Vec<_> = http.iter().map(|h| h.svc.overview()).collect();
+    if !config.tcp.is_empty() {
+        proxies.push(meters.overview().clone());
+    }
+    let (tables, tables_epoch) = match http {
+        Some(h) => h.svc.stick_tables(),
+        None => (Arc::default(), Instant::now()),
+    };
+    Admin {
+        proxies,
+        tables,
+        tables_epoch,
+        lists: acls.lists().clone(),
+        resolvers: names.resolvers().to_vec(),
+        token: config.api.token.clone(),
+        threads,
+        max_connections: config.limits.max_connections,
+        started: Instant::now(),
+    }
+}
+
+fn admin_listener(address: &Address, opts: &ListenOptions) -> Result<SharedListener, String> {
     // One thread serves it: a single socket.
     let shared = listen(&Runtime::new(1), address, opts)?;
     let addr = shared.local_addr();
     if !addr.ip().is_loopback() {
-        eprintln!(
-            "uniproxy: warning: the admin endpoint {addr} has no authentication and is not on a loopback \
+        note!(
+            "warning: the admin endpoint {addr} has no authentication and is not on a loopback \
              address; anyone who can reach it sees all statistics. Prefer 127.0.0.1 or an internal network."
         );
     }
-    eprintln!("uniproxy: admin http://{addr}/metrics");
+    note!("admin http://{addr}/metrics");
     Ok(shared)
 }
 
@@ -172,6 +235,20 @@ pub(crate) struct Tcp {
     pool: Arc<Pool>,
     health: Option<CheckParams>,
     cfg: TcpProxyConfig,
+    /// For all threads together.
+    max_connections: u32,
+}
+
+impl Tcp {
+    /// What the statistics show of it.
+    fn listener(&self) -> Listener {
+        Listener {
+            name: format!("tcp:{}", self.shared.local_addr()),
+            pool: self.pool.clone(),
+            max_connections: self.max_connections,
+            check: self.health.as_ref().map(|h| CheckLayer::of(&h.probe)),
+        }
+    }
 }
 
 fn tcp(
@@ -180,8 +257,8 @@ fn tcp(
     rt: &Runtime,
     threads: usize,
     config_dir: Option<std::path::PathBuf>,
+    acls: &AclSet,
 ) -> Result<Tcp, String> {
-    let base_dir = config_dir.clone();
     let mut tls_builder = uniproxy_core::upstream::TlsBuilder::new(config_dir);
     let algo = Algo::try_from(&t.balance)
         .map_err(|e| format!("balance {} is not available for tcp", e.0))?;
@@ -208,6 +285,7 @@ fn tcp(
         shared,
         pool: Pool::with_limits(specs, algo),
         health: t.health.enabled.then(|| CheckParams::from(&t.health)),
+        max_connections: t.max_connections,
         cfg: TcpProxyConfig {
             connect_timeout: t.timeouts.connect,
             queue_timeout: t.timeouts.queue,
@@ -217,7 +295,7 @@ fn tcp(
             send_proxy,
             max_connections: t.max_connections.div_ceil(threads as u32),
             proxy_header_timeout: Duration::from_secs(5),
-            rules: uniproxy_core::tcp_rules::TcpRules::compile(&t.acls, &t.tcp_request, base_dir)?
+            rules: TcpRules::compile(&t.acls, &t.tcp_request, acls.clone())?
                 .map(Arc::new),
             server_opts: sockopts::server_opts(t),
         },
@@ -232,6 +310,23 @@ struct Https {
     hosts: Vec<String>,
 }
 
+/// The listener's TLS settings from the top-level `tls` block.
+fn listener_params(t: &uniproxy_config::model::GlobalTls) -> uniproxy_tls::TlsParams {
+    uniproxy_tls::TlsParams {
+        min: t.min_version,
+        max: t.max_version,
+        cipher_suites: t.cipher_suites.clone(),
+        curves: t.curves.clone(),
+        tickets: t.tickets,
+    }
+}
+
+/// Reads a file named in the configuration; a relative path is relative to the config file.
+fn read_config_file(base: &std::path::Path, path: &std::path::Path, what: &str) -> Result<Vec<u8>, String> {
+    let full = if path.is_relative() { base.join(path) } else { path.to_path_buf() };
+    std::fs::read(&full).map_err(|e| format!("{what} {}: {e}", full.display()))
+}
+
 /// HTTPS listener and certificates (files and ACME). `None` when no site wants HTTPS.
 fn https(
     config: &uniproxy_config::Config,
@@ -242,34 +337,30 @@ fn https(
         return Ok(None);
     };
     const ALPN: &[&[u8]] = &[b"h2", b"http/1.1"];
-    let versions = match config.tls.min_version {
-        MinTlsVersion::Tls12 => uniproxy_tls::TLS_1_2_AND_UP,
-        MinTlsVersion::Tls13 => uniproxy_tls::TLS_1_3_ONLY,
-    };
-    let default = uniproxy_tls::server_config_with(c.resolver.clone(), ALPN, versions)
+    let params = listener_params(&config.tls);
+    let default = uniproxy_tls::server_config_params(c.resolver.clone(), ALPN, &params, None)
         .map_err(|e| format!("tls: {e}"))?;
     let mut tls = uniproxy_http::TlsConfigs::new(default);
-    // Mutual TLS per site: its own config, chosen by SNI after the ClientHello.
+    // Mutual TLS per site: its own config, chosen by SNI after the ClientHello. The files are
+    // read here, so a reload (a new worker) reads them again, as it does the certificates.
     for site in &config.sites {
         let Some(ca) = &site.client_auth else {
             continue;
         };
-        let path = if ca.ca.is_relative() {
-            base.join(&ca.ca)
-        } else {
-            ca.ca.clone()
+        let pem = read_config_file(base, &ca.ca, &format!("site {}: client_auth.ca", site.host))?;
+        let crl = match &ca.crl {
+            Some(path) => Some(read_config_file(base, path, &format!("site {}: client_auth.crl", site.host))?),
+            None => None,
         };
-        let pem = std::fs::read(&path)
-            .map_err(|e| format!("site {}: client_auth.ca {}: {e}", site.host, path.display()))?;
-        let cfg =
-            uniproxy_tls::server_config_client_auth(c.resolver.clone(), ALPN, &pem, ca.required, versions)
-                .map_err(|e| format!("site {}: client_auth: {e}", site.host))?;
+        let client = uniproxy_tls::ClientAuthPem { ca_pem: &pem, required: ca.required, crl_pem: crl.as_deref() };
+        let cfg = uniproxy_tls::server_config_params(c.resolver.clone(), ALPN, &params, Some(client))
+            .map_err(|e| format!("site {}: client_auth: {e}", site.host))?;
         tls.add(&site.host, cfg);
     }
     // `https: off` leaves no site with a certificate, so there is an address here.
     let Some(address) = &config.listen.https else { return Ok(None) };
     let shared = listen(runtime, address, &config.listen.https_opts)?;
-    eprintln!("uniproxy: https {}", shared.local_addr());
+    note!("https {}", shared.local_addr());
     Ok(Some((Https { shared, tls: Arc::new(tls), hosts: c.hosts }, c.acme)))
 }
 

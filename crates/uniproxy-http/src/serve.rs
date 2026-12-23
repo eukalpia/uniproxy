@@ -10,6 +10,7 @@ use uniproxy_rt::{self as rt, LocalAccept};
 use crate::client_conn::ClientConn;
 use crate::h1::serve_connection;
 use crate::service::Worker;
+use uniproxy_rt::note;
 
 /// Accept loop for one plain-HTTP listener on the current thread.
 pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
@@ -28,7 +29,7 @@ pub async fn serve_http_with(accept: LocalAccept, worker: Rc<Worker>, proxy_prot
         rt::spawn(async move {
             loop {
                 rt::sleep(Duration::from_secs(5)).await;
-                eprintln!("uniproxy: debug: thread {:?} accepted {}", std::thread::current().name(), a.get());
+                note!("debug: thread {:?} accepted {}", std::thread::current().name(), a.get());
             }
         });
     }

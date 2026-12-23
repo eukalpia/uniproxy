@@ -47,7 +47,7 @@ fn moves_data_both_ways_concurrently() {
             t.join().unwrap();
             got
         });
-        let stats = pipe(&a, &b, IDLE).await;
+        let stats = pipe(&a, &b, IDLE, |_, _| {}).await;
         assert_eq!(stats.end, End::Closed);
         assert_eq!(stats.up, size as u64);
         assert_eq!(stats.down, size as u64);
@@ -76,7 +76,7 @@ fn half_close_delivers_full_response() {
             client.read_to_end(&mut resp).unwrap();
             resp.len()
         });
-        let stats = pipe(&a, &b, IDLE).await;
+        let stats = pipe(&a, &b, IDLE, |_, _| {}).await;
         drop((a, b));
         assert_eq!(stats.end, End::Closed);
         assert_eq!(srv.join().unwrap(), b"request");
@@ -90,7 +90,7 @@ fn idle_connection_is_closed() {
         let (a, _client) = pair().await;
         let (b, _server) = pair().await;
         let t = Instant::now();
-        let stats = pipe(&a, &b, Duration::from_millis(100)).await;
+        let stats = pipe(&a, &b, Duration::from_millis(100), |_, _| {}).await;
         assert_eq!(stats.end, End::Idle);
         let e = t.elapsed();
         assert!(e >= Duration::from_millis(100) && e < Duration::from_secs(1), "{e:?}");
@@ -130,7 +130,7 @@ fn one_way_stream_is_not_idle() {
             }
             got.len()
         });
-        let stats = pipe(&a, &b, Duration::from_millis(150)).await;
+        let stats = pipe(&a, &b, Duration::from_millis(150), |_, _| {}).await;
         drop((a, b));
         assert_eq!(stats.end, End::Closed, "{stats:?}");
         srv.join().unwrap();
@@ -146,7 +146,7 @@ fn peer_reset_ends_with_error() {
         set_linger_zero(&client); // close() now sends RST instead of FIN
         drop(client);
         std::thread::sleep(Duration::from_millis(20));
-        let stats = pipe(&a, &b, IDLE).await;
+        let stats = pipe(&a, &b, IDLE, |_, _| {}).await;
         assert_eq!(stats.end, End::Error, "{stats:?}");
     });
 }

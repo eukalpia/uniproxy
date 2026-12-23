@@ -92,6 +92,10 @@ pub const MATRIX: &[(&str, [bool; 3])] = &[
 
 /// Actions this crate executes. Each one is also a row of `MATRIX`.
 pub const IMPLEMENTED: &[&str] = &[
+    "add-acl",
+    "del-acl",
+    "set-map",
+    "del-map",
     "track-sc0",
     "track-sc1",
     "track-sc2",
@@ -126,31 +130,31 @@ pub const IMPLEMENTED: &[&str] = &[
     "set-log-level",
     "set-status",
     "capture",
+    "normalize-uri",
+    "set-timeout",
+    "set-retries",
+    "disable-l7-retry",
+    "pause",
+    "wait-for-body",
 ];
 
 /// HTTP actions of `MATRIX` that are not implemented, with the reason. Parsing one of them is
 /// an error "not implemented yet: <action>".
 pub const NOT_IMPLEMENTED: &[(&str, &str)] = &[
-    ("add-acl", "ACL files are not loaded by this crate"),
     (
         "add-headers-bin",
         "the binary header block (req.hdrs_bin) is not in Ctx",
     ),
     ("cache-store", "the cache is not implemented"),
     ("cache-use", "the cache is not implemented"),
-    ("del-acl", "ACL files are not loaded by this crate"),
     (
         "del-headers-bin",
         "the binary header block (req.hdrs_bin) is not in Ctx",
     ),
-    ("del-map", "maps are not implemented"),
-    ("disable-l7-retry", "L7 retries are not implemented"),
     ("do-log", "per-request log destinations are not implemented"),
     ("do-ocsp-request", "OCSP is not implemented"),
     ("do-resolve", "DNS resolution is not implemented"),
     ("early-hint", "103 Early Hints are not implemented"),
-    ("normalize-uri", "URI normalizers are not implemented"),
-    ("pause", "pausing a request is not implemented"),
     (
         "reject",
         "needs a close-connection verdict, which Verdict does not have",
@@ -170,7 +174,6 @@ pub const NOT_IMPLEMENTED: &[(&str, &str)] = &[
         "set-headers-bin",
         "the binary header block (req.hdrs_bin) is not in Ctx",
     ),
-    ("set-map", "maps are not implemented"),
     (
         "set-mark",
         "socket marks are not implemented (deprecated keyword)",
@@ -178,10 +181,8 @@ pub const NOT_IMPLEMENTED: &[(&str, &str)] = &[
     ("set-nice", "request priority is not implemented"),
     ("set-priority-class", "request priority is not implemented"),
     ("set-priority-offset", "request priority is not implemented"),
-    ("set-retries", "L7 retries are not implemented"),
     ("set-src", "address rewriting is not implemented"),
     ("set-src-port", "address rewriting is not implemented"),
-    ("set-timeout", "per-request timeouts are not implemented"),
     (
         "set-tos",
         "socket TOS marks are not implemented (deprecated keyword)",
@@ -193,7 +194,6 @@ pub const NOT_IMPLEMENTED: &[(&str, &str)] = &[
     ),
     ("strict-mode", "strict-mode is not implemented"),
     ("use-service", "built-in services are not implemented"),
-    ("wait-for-body", "waiting for the body is not implemented"),
     (
         "wait-for-handshake",
         "waiting for the TLS handshake is not implemented",

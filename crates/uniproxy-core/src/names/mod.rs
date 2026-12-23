@@ -7,6 +7,7 @@
 //! - [`table`]: what is known about every name, and which servers live by it.
 //! - [`system`]: asks the system (`/etc/hosts`, DNS with search domains, whatever it is set up for).
 //! - [`dns`]: asks DNS servers itself: other servers than the system's, and SRV records.
+//! - [`stats`]: what became of the queries to them.
 
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -17,10 +18,12 @@ use crate::lb::{Addrs, Server};
 use table::Table;
 
 mod dns;
+mod stats;
 mod system;
 mod table;
 
 pub use dns::DnsConfig;
+pub use stats::{Counts, Resolver};
 pub use system::{Lookup, Pace};
 
 /// The system's answer.
@@ -99,6 +102,14 @@ impl Sources {
             _ => Ok((at, source.clone())),
         }
     }
+
+    /// What the source with this number is for.
+    fn name(&self, id: usize) -> String {
+        match id.checked_sub(1) {
+            None => "dns".into(),
+            Some(i) => self.zones.get(i).map_or("system".into(), |(zone, _)| zone.clone()),
+        }
+    }
 }
 
 /// Something that looks names up, one after the other or all at once.
@@ -115,6 +126,7 @@ pub struct Names {
     /// By source; and which one is asked about each target.
     askers: Vec<Arc<dyn Asker>>,
     asker_of: Vec<usize>,
+    resolvers: Vec<Resolver>,
 }
 
 impl Names {
@@ -130,18 +142,28 @@ impl Names {
                 None => shares.push((id, source, vec![i])),
             }
         }
-        let mut names = Names { asker_of: vec![0; table.targets().len()], table, askers: Vec::new() };
-        for (_, source, share) in shares {
+        let mut names = Names { asker_of: vec![0; table.targets().len()], table, askers: Vec::new(), resolvers: Vec::new() };
+        for (id, source, share) in shares {
             for &i in &share {
                 names.asker_of[i] = names.askers.len();
             }
             let table = names.table.clone();
             names.askers.push(match source {
                 Source::System { lookup, pace } => system::start(table, share, lookup, pace),
-                Source::Dns(config) => dns::start(table, share, config)?,
+                Source::Dns(config) => {
+                    let servers = config.client.nameservers.iter().map(|n| (n.name.clone(), Arc::default())).collect();
+                    let resolver = Resolver { name: sources.name(id), servers };
+                    names.resolvers.push(resolver.clone());
+                    dns::start(table, share, config, resolver)?
+                }
             });
         }
         Ok(names)
+    }
+
+    /// The DNS servers that are asked, and how they do.
+    pub fn resolvers(&self) -> &[Resolver] {
+        &self.resolvers
     }
 
     /// Waits until every name has been looked up once, `limit` at most.

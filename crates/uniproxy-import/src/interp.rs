@@ -21,7 +21,9 @@ mod logging;
 mod option;
 mod persist;
 mod server;
+mod server_dns;
 mod server_more;
+mod server_template;
 mod site_opts;
 mod stick_table;
 mod tables;
@@ -56,6 +58,7 @@ use self::compression::compression;
 use self::http_rules::{http_request, http_response};
 use self::option::{no_option, option};
 use self::server::{ServerParams, default_server, server};
+use self::server_template::server_template;
 use self::stick_table::stick_table;
 use self::tables::{IGNORED_PROXY, REFUSED_PROXY};
 use self::tcp::{TcpRule, tcp_request};
@@ -185,6 +188,7 @@ impl Proxy {
             Kind::Userlist => "userlist",
             Kind::Cache => "cache",
             Kind::Errors => "http-errors",
+            Kind::Resolvers => "resolvers",
         }
     }
 }
@@ -265,6 +269,11 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "server" => {
             if !wrong_section(p, d, cx, inherited, BACK) {
                 server(p, args, line, cx);
+            }
+        }
+        "server-template" => {
+            if !wrong_section(p, d, cx, inherited, BACK) {
+                server_template(p, args, line, cx);
             }
         }
         "default-server" => default_server(p, d, cx, inherited),

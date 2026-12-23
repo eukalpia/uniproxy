@@ -17,6 +17,10 @@ pub enum Error {
     Rustls(rustls::Error),
     /// The trust roots are empty or unusable.
     Roots(String),
+    /// A cipher suite, curve or version setting that cannot be used.
+    Param(String),
+    /// A revocation list that is empty or does not parse.
+    Crl(String),
 }
 
 impl fmt::Display for Error {
@@ -28,6 +32,8 @@ impl fmt::Display for Error {
             Error::NoDnsName => f.write_str("certificate has no DNS subject alternative name"),
             Error::Rustls(e) => write!(f, "TLS configuration: {e}"),
             Error::Roots(e) => write!(f, "trust roots: {e}"),
+            Error::Param(e) => write!(f, "TLS parameters: {e}"),
+            Error::Crl(e) => write!(f, "revocation list: {e}"),
         }
     }
 }

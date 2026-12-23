@@ -1,0 +1,103 @@
+//! What the statistics say of the TCP listeners and of the servers behind them.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream as StdStream};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use uniproxy_config::model::RuleText;
+use uniproxy_core::lb::{Algo, Pool};
+use uniproxy_core::meter::{Listener, Meters};
+use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
+use uniproxy_core::tcp_rules::TcpRules;
+use uniproxy_rt::{self as rt, LocalAccept, TcpListener};
+use uniproxy_stats::Snapshot;
+
+/// Sends `answer` to every connection, at once.
+fn server(answer: &'static [u8]) -> SocketAddr {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    std::thread::spawn(move || l.incoming().for_each(|s| s.unwrap().write_all(answer).unwrap()));
+    addr
+}
+
+fn dead() -> SocketAddr {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
+}
+
+/// Lets `clients` connect one after the other and read to the end; then the statistics.
+fn after(clients: usize, servers: Vec<SocketAddr>, rules: &[&str], accept_proxy: bool) -> Snapshot {
+    let rule = |t: &&str| RuleText { text: t.to_string(), file: "t.yaml".into(), line: 1, col: 1 };
+    let rules: Vec<_> = rules.iter().map(rule).collect();
+    let cfg = TcpProxyConfig {
+        connect_timeout: Duration::from_secs(2),
+        queue_timeout: Duration::from_secs(2),
+        idle_timeout: Duration::from_secs(5),
+        retries: 3,
+        accept_proxy,
+        send_proxy: SendProxy::Off,
+        max_connections: 100,
+        proxy_header_timeout: Duration::from_secs(2),
+        rules: TcpRules::compile(&[], &rules, Default::default()).unwrap().map(Arc::new),
+        server_opts: Default::default(),
+    };
+    rt::block_on(async move {
+        let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = l.local_addr().unwrap();
+        let pool = Pool::new(servers.into_iter().map(|a| (a, 1, false)).collect(), Algo::RoundRobin);
+        let listener = Listener { name: "db".into(), pool: pool.clone(), max_connections: 100, check: None };
+        let meters = Meters::new(vec![listener], 1).unwrap();
+        let meter = meters.of_thread(0).remove(0);
+        rt::spawn(serve(LocalAccept::Own(l), pool.picker(0), Rc::new(cfg), meter));
+        let done = std::thread::spawn(move || {
+            for _ in 0..clients {
+                let mut c = StdStream::connect(addr).unwrap();
+                let _ = c.write_all(b"hello");
+                let _ = c.shutdown(std::net::Shutdown::Write);
+                let _ = c.read_to_end(&mut Vec::new());
+            }
+        });
+        let overview = meters.overview();
+        while !done.is_finished() || overview.snapshot().frontends[0].connections_current > 0 {
+            rt::sleep(Duration::from_millis(2)).await;
+        }
+        overview.snapshot()
+    })
+}
+
+#[test]
+fn bytes_and_sessions_are_counted_for_the_listener_and_its_server() {
+    let snap = after(3, vec![server(b"welcome")], &[], false);
+    let (front, back, server) = (&snap.frontends[0], &snap.backends[0], &snap.servers[0]);
+    assert_eq!((front.connections_total, front.denied, front.errors), (3, 0, 0));
+    assert_eq!(front.bytes_out, 21);
+    for t in [&back.traffic, &server.traffic] {
+        assert_eq!((t.sessions_total, t.sessions_current, t.connect_errors, t.bytes_out), (3, 0, 0, 21));
+        assert_eq!((t.connect_time.count(), t.total_time.count()), (3, 3));
+    }
+}
+
+#[test]
+fn a_server_that_is_not_reached_has_errors_and_no_sessions() {
+    let snap = after(4, vec![dead(), server(b"x")], &[], false);
+    let (gone, alive) = (&snap.servers[0].traffic, &snap.servers[1].traffic);
+    assert_eq!((gone.sessions_total, alive.sessions_total, alive.connect_errors), (0, 4, 0));
+    assert!(gone.connect_errors > 0 && gone.retries == gone.connect_errors, "{gone:?}");
+}
+
+/// The last attempt is not followed by another, so it is an error and no retry.
+#[test]
+fn the_last_failure_is_not_a_retry() {
+    let dead_servers = (0..4).map(|_| dead()).collect();
+    let t = &after(1, dead_servers, &[], false).backends[0].traffic;
+    assert_eq!((t.connect_errors, t.retries, t.sessions_total), (4, 3, 0));
+}
+
+#[test]
+fn clients_that_are_turned_away_are_counted_as_denied_or_as_errors() {
+    let denied = after(2, vec![server(b"x")], &["connection reject"], false);
+    assert_eq!((denied.frontends[0].denied, denied.backends[0].traffic.sessions_total), (2, 0));
+    let no_header = after(2, vec![server(b"x")], &[], true);
+    assert_eq!((no_header.frontends[0].errors, no_header.backends[0].traffic.sessions_total), (2, 0));
+}

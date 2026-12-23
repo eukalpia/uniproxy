@@ -10,12 +10,14 @@
 //!
 //! Double quotes are not special, as in HAProxy.
 
+mod maps;
+
 use std::fmt;
 use std::net::IpAddr;
 
 use crate::command::{
     AdminState, Command, CounterScope, DataFilter, Format, FrontendCmd, HealthState, InfoOpts,
-    MapCmd, MapKind, PromptMode, RateLimit, ServerCmd, ServerRef, StatOpts, StatTarget, TableQuery,
+    MapKind, PromptMode, RateLimit, ServerCmd, ServerRef, StatOpts, StatTarget, TableQuery,
     Weight,
 };
 use crate::keywords;
@@ -253,7 +255,14 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["show", "table", rest @ ..] => parse_show_table(rest),
         ["show", "activity", rest @ ..] => parse_show_activity(rest),
         ["show", "threads"] => Command::ShowThreads,
-        ["show", kind @ ("map" | "acl"), rest @ ..] => parse_map_show(kind, rest),
+        ["show", "resolvers"] => Command::ShowResolvers { id: None },
+        ["show", "resolvers", id] => Command::ShowResolvers { id: Some((*id).to_string()) },
+        [verb @ ("show" | "get" | "add" | "del" | "set" | "clear" | "prepare" | "commit"), "map", rest @ ..] => {
+            maps::parse(verb, MapKind::Map, rest, payload)
+        }
+        [verb @ ("show" | "get" | "add" | "del" | "clear" | "prepare" | "commit"), "acl", rest @ ..] => {
+            maps::parse(verb, MapKind::Acl, rest, payload)
+        }
         ["show", "ssl", "cert"] => Command::ShowSslCert { file: None },
         ["show", "ssl", "cert", file] => Command::ShowSslCert {
             file: Some((*file).into()),
@@ -282,31 +291,6 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
             Err(e) => e,
         },
         ["set", "table", name, rest @ ..] => parse_set_table(name, rest),
-        ["clear", kind @ ("map" | "acl"), rest @ ..] => parse_map_clear(kind, rest),
-        ["add", kind @ ("map" | "acl"), rest @ ..] => parse_map_add(kind, rest, payload),
-        ["del", kind @ ("map" | "acl"), name, key] => Command::Map(MapCmd::Del {
-            kind: map_kind(kind),
-            name: (*name).into(),
-            key: (*key).into(),
-        }),
-        ["del", kind @ ("map" | "acl"), ..] => {
-            invalid(format!("'del {kind}' expects <{kind}> <key>."))
-        }
-        ["set", "map", name, key, value] => Command::Map(MapCmd::Set {
-            kind: MapKind::Map,
-            name: (*name).into(),
-            key: (*key).into(),
-            value: (*value).into(),
-        }),
-        ["set", "map", ..] => invalid("'set map' expects <map> <key> <value>."),
-        ["get", kind @ ("map" | "acl"), name, value] => Command::Map(MapCmd::Get {
-            kind: map_kind(kind),
-            name: (*name).into(),
-            value: (*value).into(),
-        }),
-        ["get", kind @ ("map" | "acl"), ..] => {
-            invalid(format!("'get {kind}' expects <{kind}> <value>."))
-        }
         ["disable", "server", target] => server_toggle_state(target, AdminState::Maint),
         ["enable", "server", target] => server_toggle_state(target, AdminState::Ready),
         ["disable", "health", target] => health_toggle(target, false),
@@ -551,80 +535,6 @@ fn parse_set_table(name: &str, rest: &[&str]) -> Command {
         name: name.into(),
         key: key.into(),
         data,
-    }
-}
-
-fn map_kind(kind: &str) -> MapKind {
-    if kind == "acl" {
-        MapKind::Acl
-    } else {
-        MapKind::Map
-    }
-}
-
-/// Splits an optional `@<ver>` token off the front.
-fn take_version<'a>(rest: &'a [&'a str]) -> (Option<String>, &'a [&'a str]) {
-    match rest.first() {
-        Some(v) if v.starts_with('@') => (Some(v[1..].to_string()), &rest[1..]),
-        _ => (None, rest),
-    }
-}
-
-fn parse_map_show(kind: &str, rest: &[&str]) -> Command {
-    let (version, rest) = take_version(rest);
-    match rest {
-        [] => Command::Map(MapCmd::Show {
-            kind: map_kind(kind),
-            version,
-            name: None,
-        }),
-        [name] => Command::Map(MapCmd::Show {
-            kind: map_kind(kind),
-            version,
-            name: Some((*name).to_string()),
-        }),
-        _ => invalid(format!("'show {kind}' expects [@<ver>] [<{kind}>].")),
-    }
-}
-
-fn parse_map_clear(kind: &str, rest: &[&str]) -> Command {
-    let (version, rest) = take_version(rest);
-    match rest {
-        [name] => Command::Map(MapCmd::Clear {
-            kind: map_kind(kind),
-            version,
-            name: (*name).to_string(),
-        }),
-        _ => invalid(format!("'clear {kind}' expects [@<ver>] <{kind}>.")),
-    }
-}
-
-fn parse_map_add(kind: &str, rest: &[&str], payload: Option<&str>) -> Command {
-    let (version, rest) = take_version(rest);
-    let k = map_kind(kind);
-    match (rest, payload) {
-        ([name], Some(p)) => Command::Map(MapCmd::AddPayload {
-            kind: k,
-            version,
-            name: (*name).to_string(),
-            payload: p.to_string(),
-        }),
-        ([name, key], None) if k == MapKind::Acl => Command::Map(MapCmd::Add {
-            kind: k,
-            version,
-            name: (*name).to_string(),
-            key: (*key).to_string(),
-            value: String::new(),
-        }),
-        ([name, key, value], None) => Command::Map(MapCmd::Add {
-            kind: k,
-            version,
-            name: (*name).to_string(),
-            key: (*key).to_string(),
-            value: (*value).to_string(),
-        }),
-        _ if k == MapKind::Acl => invalid("'add acl' expects [@<ver>] <acl> <pattern>."),
-        _ => invalid("'add map' expects [@<ver>] <map> <key> <value>, or a payload."),
     }
 }
 

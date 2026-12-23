@@ -5,6 +5,7 @@
 //! → проверка `uniproxy_config::from_yaml`. Выдаётся YAML только без ошибок.
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -18,6 +19,7 @@ mod error_pages;
 mod extras;
 mod interp;
 mod lexer;
+mod resolvers;
 mod routes;
 mod sections;
 mod time;
@@ -204,6 +206,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
     let caches = extras::caches(sections, cx.diags);
     let userlists = extras::userlists(sections, cx.diags);
     let pages = error_pages::error_pages(sections, cx);
+    let resolvers = resolvers::build(sections, cx.diags);
 
     let mut proxies: Vec<Proxy> = Vec::new();
     for (i, s) in sections.iter().enumerate() {
@@ -223,7 +226,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
         proxies.push(p);
     }
 
-    Some(routes::build(&proxies, &caches, userlists, pages, &globals, cx))
+    Some(routes::build(&proxies, &caches, userlists, pages, &globals, &resolvers, cx))
 }
 
 /// Директивы, которые секция наследует из `defaults`: явного `from NAME` или последней

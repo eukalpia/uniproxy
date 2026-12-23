@@ -1,5 +1,8 @@
 //! Splitting of a request target (`url`) into the parts that the path and query rewrites
-//! touch (configuration.txt 4.4, `set-path`, `set-query`, `replace-path`).
+//! touch (configuration.txt 4.4, `set-path`, `set-query`, `replace-path`). The
+//! `normalize-uri` normalizers live in [`normalize`].
+
+pub mod normalize;
 
 /// A request target split at its path and query. `prefix` is the scheme and authority of an
 /// absolute-form target, or empty. A target without a path (authority-form, or `*`) has an
@@ -26,7 +29,7 @@ pub fn split(url: &[u8]) -> UriParts<'_> {
         let after = p + 3;
         let end = url[after..]
             .iter()
-            .position(|&c| c == b'/')
+            .position(|&c| c == b'/' || c == b'?')
             .map_or(url.len(), |i| after + i);
         (&url[..end], &url[end..])
     } else {

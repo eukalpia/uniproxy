@@ -6,6 +6,7 @@
 //! count are bounded at load time).
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use uniproxy_config::model::{CaptureSpec, Captures, ForwardedParam, RestrictHdrNames, SiteOptions};
 use uniproxy_h1::Header;
@@ -29,6 +30,12 @@ pub(crate) struct SiteExt {
     pub captures: Captures,
     /// A request rule or ACL of the site looks at the request body.
     pub rules_see_body: bool,
+    /// The longest `wait-for-body` of its rules (zero: there is none).
+    pub body_wait: Duration,
+    /// A request rule of the site normalizes the target (`normalize-uri`). The dot segments and
+    /// encodings that are refused at once elsewhere are given to the rules first. What is left
+    /// of them is refused when the route is chosen.
+    pub normalizes_uri: bool,
 }
 
 /// Whether any of the site's request rules or ACLs uses a `req.body` fetch. HAProxy has `option

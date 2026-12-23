@@ -20,7 +20,6 @@ uniproxy-compress = { path = "../uniproxy-compress" }
 uniproxy-cache = { path = "../uniproxy-cache" }
 uniproxy-auth = { path = "../uniproxy-auth" }
 uniproxy-io = { workspace = true }
-uniproxy-api = { path = "../uniproxy-api" }
 uniproxy-h2conn = { path = "../uniproxy-h2conn" }
 uniproxy-route = { path = "../uniproxy-route" }
 uniproxy-tls = { path = "../uniproxy-tls" }
@@ -31,6 +30,7 @@ uniproxy-acme = { path = "../uniproxy-acme" }
 rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "logging", "ring"] }
 
 [dev-dependencies]
+uniproxy-admin = { path = "../uniproxy-admin" }
 libc = { workspace = true }
 proptest = { workspace = true }
 rcgen = "0.14.10"

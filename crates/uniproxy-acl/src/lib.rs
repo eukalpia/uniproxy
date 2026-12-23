@@ -17,12 +17,14 @@
 //! has to build a new string (and then into a reusable scratch buffer).
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod cast;
 pub mod cond;
 pub mod conv;
 pub mod ctx;
 pub mod fetch;
+pub mod lists;
 pub mod pattern;
 pub mod rdp;
 pub mod sample;

@@ -11,6 +11,7 @@ use crate::extras::SRC_FILE;
 use crate::interp::{CondSrc, Ctx, Mode, Proxy, Server};
 use std::collections::{HashMap, HashSet};
 use uniproxy_config::model::{Balance, NamedText, ProxyProtocol, RuleText, TcpListener};
+use uniproxy_acl::cond::AclSet;
 use uniproxy_core::tcp_rules::TcpRules;
 
 /// Разбор сообщения вида `haproxy.cfg:N: текст` или `haproxy.cfg:N, byte K: текст` в (строка, текст).
@@ -72,8 +73,11 @@ fn tcp_rules_checked(p: &Proxy, lists: &HashSet<String>, cx: &mut Ctx<'_>) -> Op
     for r in &tcp_lines {
         check_auth(&r.text, r.line, lists, cx);
     }
-    if let Err(msg) = TcpRules::compile(&tcp_acls, &tcp_lines, cx.base_dir.map(|d| d.to_path_buf()))
-    {
+    let mut set = AclSet::new();
+    if let Some(dir) = cx.base_dir {
+        set = set.with_base_dir(dir);
+    }
+    if let Err(msg) = TcpRules::compile(&tcp_acls, &tcp_lines, set) {
         for m in msg.lines() {
             let (line, text) = locate(m);
             cx.diags.error(line, text);

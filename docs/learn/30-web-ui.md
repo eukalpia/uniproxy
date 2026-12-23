@@ -1,6 +1,6 @@
 # 30. Встроенный веб-интерфейс: `/ui`
 
-Код: `crates/uniproxy-http/src/admin.rs` (маршруты и заголовки), `crates/uniproxy-http/src/ui/`
+Код: `crates/uniproxy-admin/src/pages.rs` (маршруты и заголовки), `crates/uniproxy-admin/src/ui/`
 (`index.html`, `app.js`, `app.css`, встроены через `include_str!`), тесты:
 `crates/uniproxy-http/tests/ui.rs`.
 

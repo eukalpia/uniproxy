@@ -8,6 +8,7 @@
 //! See `docs/learn/19-cache.md` for the reasoning.
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod cache;
 mod config;

@@ -49,12 +49,18 @@ fn server_goes_down_after_fall_failures() {
     rt::block_on(async {
         let pool = Pool::new(vec![(dead_addr(), 1, false)], Algo::RoundRobin);
         assert!(pool.servers()[0].is_up(), "servers start up");
+        let t = Instant::now();
         rt::spawn(run_tcp_checks(pool.clone(), fast_params()));
         let p = pool.clone();
         let took = wait_for(Duration::from_secs(2), move || !p.servers()[0].is_up()).await;
         let took = took.expect("never went down");
         // fall = 3 checks 20 ms apart: not before the third check.
         assert!(took >= Duration::from_millis(35), "went down too early: {took:?}");
+        // The statistics count the checks that brought it down, and none after that.
+        rt::sleep(Duration::from_millis(100)).await;
+        let past = pool.servers()[0].past();
+        assert_eq!((past.failed_checks, past.went_down), (3, 1));
+        assert!(past.unchanged_for >= Duration::from_millis(90) && past.unchanged_for < t.elapsed(), "{past:?}");
     });
 }
 

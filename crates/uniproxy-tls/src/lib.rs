@@ -23,6 +23,7 @@
 //! socket in production order through one lock that `recv` never waits on.
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod cert;
 mod client;
@@ -30,18 +31,24 @@ mod conn;
 mod engine;
 mod error;
 mod lock;
+mod params;
 mod reason;
 mod server;
 
 pub use cert::{CertStore, ReloadableCerts};
-pub use client::{RootsChoice, TlsClientStream, client_config};
+pub use client::{ClientOptions, RootsChoice, TlsClientStream, client_config, client_config_with};
 pub use conn::Conn;
 pub use engine::Negotiated;
 pub use error::Error;
 pub use rustls::pki_types::ServerName;
 pub use rustls::{ClientConfig, ServerConfig};
+pub use params::{
+    TlsParams, TlsVersion, crls_from_pem, is_cipher_suite, is_curve, suite_version, supported_curve_names,
+    supported_suite_names,
+};
 pub use server::{
-    TLS_1_2_AND_UP, TLS_1_3_ONLY, TlsStream, server_config, server_config_client_auth, server_config_with,
+    ClientAuthPem, TLS_1_2_AND_UP, TLS_1_3_ONLY, TlsStream, server_config, server_config_client_auth, server_config_params,
+    server_config_with,
 };
 
 impl uniproxy_rt::AsyncStream for TlsStream {

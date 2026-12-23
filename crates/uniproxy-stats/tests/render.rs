@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
-use uniproxy_stats::{RegistryBuilder, Snapshot};
+use uniproxy_stats::{RegistryBuilder, ServerState, Snapshot};
 
 /// A Prometheus sample line, parsed.
 #[derive(Debug, Clone, PartialEq)]
@@ -362,7 +362,7 @@ fn sample_snapshot(site_name: &str) -> Snapshot {
         sv.response_time(Duration::from_micros(3_000));
         sv.total_time(Duration::from_micros(4_000));
     }
-    reg.set_server_up(s1, false, 1_000);
+    reg.set_server(s1, ServerState { up: false, down_transitions: 1, last_change_ms: 1_000, ..ServerState::default() });
     reg.snapshot(2_000)
 }
 
@@ -614,7 +614,7 @@ fn hostile_names_on_every_level_round_trip() {
         ts.frontend(*f).request(now);
     }
     for (_, s) in &servers {
-        reg.set_server_up(*s, false, now);
+        reg.set_server(*s, ServerState { up: false, last_change_ms: now, ..ServerState::default() });
     }
     let snap = reg.snapshot(now + 1);
     let mut out = String::new();
@@ -676,9 +676,9 @@ fn backend_status_and_server_counts_follow_haproxy() {
     let dead = b.backend("dead");
     let d1 = b.server(dead, "x", false);
     let reg = b.build(1).expect("registry");
-    reg.set_server_weight(active, 5);
-    reg.set_server_weight(backup, 2);
-    reg.set_server_up(d1, false, 1);
+    reg.set_server(active, ServerState { weight: 5, ..ServerState::default() });
+    reg.set_server(backup, ServerState { weight: 2, ..ServerState::default() });
+    reg.set_server(d1, ServerState { up: false, ..ServerState::default() });
     let snap = reg.snapshot(2);
     let mut out = String::new();
     snap.prometheus(&mut out);

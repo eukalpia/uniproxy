@@ -9,7 +9,7 @@ use uniproxy_core::upstream;
 use uniproxy_rt as rt;
 
 use super::{Exchange, Fail, From};
-use crate::decide::{Persistence, Plan};
+use crate::decide::{Persistence, Plan, Times};
 use crate::h2::{Opened, Timing};
 use crate::pool::{Keep, MAX_AGE};
 use crate::server_conn::ServerConn;
@@ -27,6 +27,7 @@ pub(super) struct Choice<'a> {
     pub prefer: Option<usize>,
     /// The request asks for another protocol, which only HTTP/1.1 can switch to.
     pub upgrade: bool,
+    pub times: Times,
 }
 
 /// Which kept connections a request may take. The server may have closed one in the meantime,
@@ -80,6 +81,7 @@ impl<'a> Choice<'a> {
             persistence: &plan.persistence,
             prefer: from.last_server.filter(|_| route.prefer_last_server),
             upgrade: plan.upgrade,
+            times: plan.times,
         }
     }
 
@@ -104,7 +106,7 @@ impl<'a> Choice<'a> {
         }
         let mut avoid = tries.avoid.clone();
         avoid.extend(tries.last);
-        picker.pick_wait_keyed(self.client_ip, self.hash_key, &avoid, self.route.queue).await.map_err(|e| match e {
+        picker.pick_wait_keyed(self.client_ip, self.hash_key, &avoid, self.times.queue).await.map_err(|e| match e {
             PickError::QueueTimeout => Fail::Answer(503, "sQ"),
             PickError::NoServer => Fail::Answer(503, "SC"),
         })
@@ -129,8 +131,8 @@ impl<'a> Choice<'a> {
             }
             let started = Instant::now();
             let opened = match http2 {
-                true => self.w.sessions.connect(server, self.route.connect, self.timing()).await,
-                false => match upstream::connect(server, self.route.connect).await {
+                true => self.w.sessions.connect(server, self.times.connect, self.timing()).await,
+                false => match upstream::connect(server, self.times.connect).await {
                     Ok(c) => Opened::Http1(c),
                     Err(e) => Opened::Failed(Some(e)),
                 },

@@ -11,9 +11,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
-use uniproxy_dns::{Config, Family, Network, Resolvers, Rng, SrvOptions, Status, wire};
+use uniproxy_dns::{Config, Family, Network, Resolvers, Rng, SrvOptions, Status, Verdict, wire};
 use uniproxy_rt as rt;
 
+use super::stats::{Count, Counts, Resolver};
 use super::table::{Found, Known, Table};
 use super::{Asker, Target};
 
@@ -59,8 +60,8 @@ impl Asker for Thread {
     }
 }
 
-/// Looks up the targets `share` of `table`.
-pub(super) fn start(table: Arc<Table>, share: Vec<usize>, config: DnsConfig) -> Result<Arc<dyn Asker>, String> {
+/// Looks up the targets `share` of `table`, and counts what the servers of `config` answer.
+pub(super) fn start(table: Arc<Table>, share: Vec<usize>, config: DnsConfig, counts: Resolver) -> Result<Arc<dyn Asker>, String> {
     let mut resolvers = Resolvers::new(config.client.clone(), OsRng).map_err(|e| format!("dns: {e:?}"))?;
     for &i in &share {
         let target = &table.targets()[i];
@@ -86,7 +87,8 @@ pub(super) fn start(table: Arc<Table>, share: Vec<usize>, config: DnsConfig) -> 
                 table,
                 share,
                 resolvers,
-                servers: config.client.nameservers.iter().map(|n| n.addr).collect(),
+                servers: config.client.nameservers.iter().map(|n| n.addr).zip(counts.servers.into_iter().map(|s| s.1)).collect(),
+                latest: 0,
                 patience: config.client.timeout_retry,
                 answers,
                 waiting: VecDeque::new(),
@@ -122,7 +124,9 @@ struct Client {
     table: Arc<Table>,
     share: Vec<usize>,
     resolvers: Resolvers<OsRng>,
-    servers: Vec<SocketAddr>,
+    servers: Vec<(SocketAddr, Arc<Counts>)>,
+    /// The one that gave the last valid answer.
+    latest: usize,
     /// How long an answer is waited for.
     patience: Duration,
     answers: rt::Sender<Event>,
@@ -170,10 +174,14 @@ impl Client {
                     self.on_their_way -= 1;
                     if let Some(Answer { server, message, stream }) = answer {
                         let now = Instant::now();
-                        match stream {
+                        let verdict = match stream {
                             true => self.resolvers.on_message(server, &message, now),
                             false => self.resolvers.on_datagram(server, &message, now),
                         };
+                        self.servers[server].1.add_verdict(verdict);
+                        if verdict == Verdict::Valid {
+                            self.latest = server;
+                        }
                     }
                     report_at.get_or_insert(now + REPORT_EVERY);
                 }
@@ -204,10 +212,19 @@ impl Client {
                 continue; // another query has taken its place
             }
             self.on_their_way += 1;
-            let (to, patience, answers) = (self.servers[q.server], self.patience, self.answers.clone());
+            let ((to, counts), patience, answers) = (self.servers[q.server].clone(), self.patience, self.answers.clone());
             rt::spawn(async move {
-                let answer = rt::timeout(patience, ask(to, &q.message)).await;
-                let answer = answer.ok().and_then(Result::ok);
+                let answer = match rt::timeout(patience, ask(to, &q.message, &counts)).await {
+                    Ok(Ok(answer)) => Some(answer),
+                    Ok(Err(_)) => {
+                        counts.add(Count::SendError);
+                        None
+                    }
+                    Err(_) => {
+                        counts.add(Count::Timeout);
+                        None
+                    }
+                };
                 answers.send(Event::Asked(answer.map(|(message, stream)| Answer { server: q.server, message, stream })));
             });
         }
@@ -220,7 +237,10 @@ impl Client {
             if self.reported.get(&i) == Some(&report) {
                 continue;
             }
-            self.reported.insert(i, report.clone());
+            let before = self.reported.insert(i, report.clone());
+            if before.is_none_or(|b| b.servers != report.servers) && report.status == Status::Valid {
+                self.servers[self.latest].1.add(Count::Update);
+            }
             let trouble = match report.status {
                 Status::Valid | Status::None => None,
                 Status::Nx => Some("there is no such name"),
@@ -272,17 +292,21 @@ fn scaled(w: u16, most: u16) -> u16 {
 }
 
 /// The answer to `query` from the server at `to`, and whether it came over TCP.
-async fn ask(to: SocketAddr, query: &[u8]) -> io::Result<(Vec<u8>, bool)> {
+async fn ask(to: SocketAddr, query: &[u8], counts: &Counts) -> io::Result<(Vec<u8>, bool)> {
     let socket = rt::UdpSocket::connect(to)?;
     socket.send(Buf::from_vec(query.to_vec())).await.0?;
+    counts.add(Count::Sent);
     loop {
         let (r, buf) = socket.recv(rt::buf_pool().get()).await;
         r?;
         let message = buf.as_slice();
         if !wire::is_reply(query, message) {
+            counts.add(Count::Invalid);
             continue;
         }
         if wire::is_truncated(message) {
+            counts.add(Count::Truncated);
+            counts.add(Count::TcpFallback);
             return Ok((ask_over_tcp(to, query).await?, true));
         }
         return Ok((message.to_vec(), false));

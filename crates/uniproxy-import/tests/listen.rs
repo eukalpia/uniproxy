@@ -80,13 +80,13 @@ fn two_http_binds_with_different_socket_options_are_error() {
 #[test]
 fn ssl_min_ver_tls13_sets_global_minimum() {
     let (cfg, _) = ok(&web(":8443 ssl crt /etc/ssl/a.pem ssl-min-ver TLSv1.3"));
-    assert_eq!(cfg.tls.min_version, MinTlsVersion::Tls13);
+    assert_eq!(cfg.tls.min_version, TlsVersion::Tls13);
 }
 
 #[test]
 fn ssl_min_ver_tls12_is_the_default_and_not_an_error() {
     let (cfg, _) = ok(&web(":8443 ssl crt /etc/ssl/a.pem ssl-min-ver TLSv1.2"));
-    assert_eq!(cfg.tls.min_version, MinTlsVersion::Tls12);
+    assert_eq!(cfg.tls.min_version, TlsVersion::Tls12);
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn verify_required_maps_to_client_auth_of_the_site() {
     let src = web(":8443 ssl crt /etc/ssl/a.pem verify required ca-file /etc/ssl/ca.pem");
     let (cfg, _) = ok(&src);
     let auth = site(&cfg, "a.example.com").client_auth.clone().expect("client_auth");
-    assert_eq!(auth, ClientAuth { ca: PathBuf::from("/etc/ssl/ca.pem"), required: true });
+    assert_eq!(auth, ClientAuth { ca: PathBuf::from("/etc/ssl/ca.pem"), required: true, crl: None });
 }
 
 #[test]

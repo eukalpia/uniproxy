@@ -8,9 +8,14 @@
 
 use std::fmt;
 use std::net::IpAddr;
+use std::time::Duration;
 
 use uniproxy_acl::ctx::Ctx;
 use uniproxy_acl::sample::Sample;
+
+mod timing;
+
+pub use timing::{MOST_BODY, Suspend, TimeoutKind};
 
 /// A header field as name and value bytes.
 pub type Header = (Vec<u8>, Vec<u8>);
@@ -117,7 +122,16 @@ pub struct Edits {
     /// TCP: the `expect-proxy` or `expect-netscaler-cip` setting.
     expect: Option<Expect>,
     /// TCP: the index of the rule to run next when the evaluation resumes after `NeedMoreData`.
+    /// HTTP: the same after a wait, which is in `suspend`.
     pub(crate) resume: usize,
+    /// `set-timeout` values, by [`TimeoutKind`].
+    timeouts: [Option<Duration>; TimeoutKind::COUNT],
+    /// `set-retries`.
+    retries: Option<u32>,
+    /// `disable-l7-retry`.
+    l7_retry_off: bool,
+    /// The wait that stopped the evaluation, if one did.
+    suspend: Option<Suspend>,
 }
 
 impl fmt::Debug for Edits {

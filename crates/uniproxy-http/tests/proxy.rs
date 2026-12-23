@@ -493,9 +493,7 @@ fn admin_metrics_count_proxied_requests() {
         let p = l.local_addr().unwrap();
         let w = std::rc::Rc::new(uniproxy_http::Worker::new(svc.clone(), 0, None));
         rt::spawn(uniproxy_http::serve_http(uniproxy_rt::LocalAccept::Own(l), w));
-        let al = uniproxy_rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let admin = al.local_addr().unwrap();
-        rt::spawn(uniproxy_http::serve_admin(al, svc));
+        let admin = admin_of(&svc, None);
         let (metrics, json, missing) = client(move || {
             for _ in 0..3 {
                 assert_eq!(one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap().status, 200);
@@ -936,9 +934,7 @@ fn runtime_api_shows_state_and_changes_servers_only_with_the_token() {
         let l = uniproxy_rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let p = l.local_addr().unwrap();
         rt::spawn(uniproxy_http::serve_http(uniproxy_rt::LocalAccept::Own(l), std::rc::Rc::new(uniproxy_http::Worker::new(svc.clone(), 0, None))));
-        let al = uniproxy_rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let admin = al.local_addr().unwrap();
-        rt::spawn(uniproxy_http::serve_admin(al, svc));
+        let admin = admin_of(&svc, Some(token));
         let server_a = format!("a.test#0/{}", a.addr);
         let r = client(move || {
             let api = |cmd: &str, tok: Option<&str>| {

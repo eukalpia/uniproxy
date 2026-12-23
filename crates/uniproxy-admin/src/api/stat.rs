@@ -1,0 +1,131 @@
+//! The rows of `show stat`.
+
+use uniproxy_api::{ProxyKind, StatRow};
+use uniproxy_core::overview::{Backend, Mode, Overview};
+use uniproxy_stats::{BackendStats, FrontendStats, ServerStats, Traffic};
+
+use super::servers::check_of;
+
+const RESPONSES: [&str; 6] = ["hrsp_1xx", "hrsp_2xx", "hrsp_3xx", "hrsp_4xx", "hrsp_5xx", "hrsp_other"];
+
+pub(super) fn rows(proxies: &[Overview]) -> Vec<StatRow> {
+    let mut out = Out { rows: Vec::new(), mode: Mode::Http, iid: 0 };
+    for p in proxies {
+        out.mode = p.mode;
+        let mut snap = p.snapshot();
+        for (f, max) in snap.frontends.iter().zip(&p.max_connections) {
+            out.iid += 1;
+            out.frontend(f, *max);
+        }
+        let mut with_servers = p.backends.iter().peekable();
+        for (i, b) in snap.backends.iter().enumerate() {
+            out.iid += 1;
+            let live = with_servers.next_if(|l| l.id.index() == i);
+            for (k, id) in live.iter().flat_map(|l| l.servers.iter().enumerate()) {
+                out.server(&std::mem::take(&mut snap.servers[id.index()]), live, k);
+            }
+            out.backend(b, live);
+        }
+    }
+    out.rows
+}
+
+struct Out {
+    rows: Vec<StatRow>,
+    mode: Mode,
+    /// The number of the proxy that is written now.
+    iid: usize,
+}
+
+impl Out {
+    fn row(&self, kind: ProxyKind, proxy: &str, name: &str, id: usize) -> StatRow {
+        let number = match kind {
+            ProxyKind::Frontend => "0",
+            ProxyKind::Backend => "1",
+            _ => "2",
+        };
+        let mut r = StatRow::new(kind);
+        r.set("pxname", proxy);
+        r.set("svname", name);
+        r.set("pid", "1");
+        r.set("iid", self.iid.to_string());
+        r.set("sid", id.to_string());
+        r.set("type", number);
+        r.set("mode", self.mode.name());
+        r
+    }
+
+    fn frontend(&mut self, f: &FrontendStats, max: u32) {
+        let mut r = self.row(ProxyKind::Frontend, &f.name, "FRONTEND", 0);
+        r.set("scur", f.connections_current.to_string());
+        r.set("stot", f.connections_total.to_string());
+        r.set("slim", max.to_string());
+        r.set("bin", f.bytes_in.to_string());
+        r.set("bout", f.bytes_out.to_string());
+        r.set("dreq", f.denied.to_string());
+        r.set("ereq", f.errors.to_string());
+        r.set("status", "OPEN");
+        r.set("rate", f.connections_rate.to_string());
+        if self.mode == Mode::Http {
+            r.set("req_rate", f.requests_rate.to_string());
+            r.set("req_tot", f.requests_total.to_string());
+            responses(&mut r, &f.responses);
+        }
+        self.rows.push(r);
+    }
+
+    fn server(&mut self, s: &ServerStats, live: Option<&Backend>, k: usize) {
+        let mut r = self.row(ProxyKind::Server, &s.backend, &s.name, k + 1);
+        self.traffic(&mut r, &s.traffic);
+        r.set("status", if s.up { "UP" } else { "DOWN" });
+        r.set("weight", s.weight.to_string());
+        r.set("act", if s.backup { "0" } else { "1" });
+        r.set("bck", if s.backup { "1" } else { "0" });
+        r.set("chkfail", s.check_failures.to_string());
+        r.set("chkdown", s.down_transitions.to_string());
+        r.set("lastchg", s.last_change_secs.to_string());
+        if let Some((status, _)) = live.and_then(|l| check_of(l.check, &l.pool.servers()[k])) {
+            r.set("check_status", status);
+        }
+        self.rows.push(r);
+    }
+
+    fn backend(&mut self, b: &BackendStats, live: Option<&Backend>) {
+        let mut r = self.row(ProxyKind::Backend, &b.name, "BACKEND", 0);
+        self.traffic(&mut r, &b.traffic);
+        r.set("status", if b.is_up() { "UP" } else { "DOWN" });
+        r.set("weight", b.weight.to_string());
+        r.set("act", b.servers_active.to_string());
+        r.set("bck", b.servers_backup.to_string());
+        if let Some(l) = live {
+            r.set("qcur", l.pool.queued().to_string());
+        }
+        self.rows.push(r);
+    }
+
+    fn traffic(&self, r: &mut StatRow, t: &Traffic) {
+        r.set("scur", t.sessions_current.to_string());
+        r.set("stot", t.sessions_total.to_string());
+        r.set("bin", t.bytes_in.to_string());
+        r.set("bout", t.bytes_out.to_string());
+        r.set("econ", t.connect_errors.to_string());
+        r.set("eresp", t.response_errors.to_string());
+        r.set("wretr", t.retries.to_string());
+        if self.mode == Mode::Http {
+            r.set("req_tot", t.requests_total.to_string());
+            r.set("rate", t.requests_rate.to_string());
+            responses(r, &t.responses);
+        }
+        for (name, times) in [("ctime", &t.connect_time), ("rtime", &t.response_time), ("ttime", &t.total_time)] {
+            if let Some(d) = times.mean() {
+                r.set(name, d.as_millis().to_string());
+            }
+        }
+    }
+}
+
+fn responses(r: &mut StatRow, counts: &[u64; 6]) {
+    for (name, n) in RESPONSES.iter().zip(counts) {
+        r.set(name, n.to_string());
+    }
+}

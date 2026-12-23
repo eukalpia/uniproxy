@@ -2,8 +2,8 @@
 //! escaping (management.txt 9.3), payload markers and the hardening limits.
 
 use uniproxy_api::{
-    AdminState, Command, CounterScope, DataFilter, Format, FrontendCmd, HealthState, Level, MapCmd,
-    MapKind, ParseError, PromptMode, RateLimit, ServerCmd, ServerRef, StatTarget, Weight,
+    AdminState, Command, CounterScope, DataFilter, Format, FrontendCmd, HealthState, Level,
+    ParseError, PromptMode, RateLimit, ServerCmd, ServerRef, StatTarget, Weight,
     parse_line, parse_line_with_payload, payload_pattern,
 };
 
@@ -190,34 +190,6 @@ fn show_table_rejects_unknown_operator() {
 }
 
 #[test]
-fn show_map_and_acl() {
-    assert_eq!(
-        one("show map"),
-        Command::Map(MapCmd::Show {
-            kind: MapKind::Map,
-            version: None,
-            name: None
-        })
-    );
-    assert_eq!(
-        one("show map @2 /etc/m.map"),
-        Command::Map(MapCmd::Show {
-            kind: MapKind::Map,
-            version: Some("2".into()),
-            name: Some("/etc/m.map".into())
-        })
-    );
-    assert_eq!(
-        one("show acl #3"),
-        Command::Map(MapCmd::Show {
-            kind: MapKind::Acl,
-            version: None,
-            name: Some("#3".into())
-        })
-    );
-}
-
-#[test]
 fn show_errors_events_activity_threads_pools_are_unsupported_not_errors() {
     for (line, name) in [
         ("show errors", "show errors"),
@@ -304,87 +276,6 @@ fn clear_and_set_table() {
                 ("http_req_rate".into(), "3".into())
             ],
         }
-    );
-}
-
-#[test]
-fn add_del_set_clear_map_and_acl() {
-    assert_eq!(
-        one("add map m1 k1 v1"),
-        Command::Map(MapCmd::Add {
-            kind: MapKind::Map,
-            version: None,
-            name: "m1".into(),
-            key: "k1".into(),
-            value: "v1".into(),
-        })
-    );
-    assert_eq!(
-        one("add acl a1 10.0.0.0/8"),
-        Command::Map(MapCmd::Add {
-            kind: MapKind::Acl,
-            version: None,
-            name: "a1".into(),
-            key: "10.0.0.0/8".into(),
-            value: String::new(),
-        })
-    );
-    assert_eq!(
-        one("del map m1 k1"),
-        Command::Map(MapCmd::Del {
-            kind: MapKind::Map,
-            name: "m1".into(),
-            key: "k1".into()
-        })
-    );
-    assert_eq!(
-        one("del acl a1 10.0.0.0/8"),
-        Command::Map(MapCmd::Del {
-            kind: MapKind::Acl,
-            name: "a1".into(),
-            key: "10.0.0.0/8".into()
-        })
-    );
-    assert_eq!(
-        one("set map m1 k1 v2"),
-        Command::Map(MapCmd::Set {
-            kind: MapKind::Map,
-            name: "m1".into(),
-            key: "k1".into(),
-            value: "v2".into()
-        })
-    );
-    assert_eq!(
-        one("clear map m1"),
-        Command::Map(MapCmd::Clear {
-            kind: MapKind::Map,
-            version: None,
-            name: "m1".into()
-        })
-    );
-    assert_eq!(
-        one("clear acl @1 a1"),
-        Command::Map(MapCmd::Clear {
-            kind: MapKind::Acl,
-            version: Some("1".into()),
-            name: "a1".into()
-        })
-    );
-    assert_eq!(
-        one("get map m1 k1"),
-        Command::Map(MapCmd::Get {
-            kind: MapKind::Map,
-            name: "m1".into(),
-            value: "k1".into()
-        })
-    );
-    assert_eq!(
-        one("get acl a1 10.1.1.1"),
-        Command::Map(MapCmd::Get {
-            kind: MapKind::Acl,
-            name: "a1".into(),
-            value: "10.1.1.1".into()
-        })
     );
 }
 

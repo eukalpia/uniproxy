@@ -12,17 +12,21 @@ use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
 use uniproxy_acl::sample::Sample;
 use self::vars::var_conds_hold;
-use crate::edits::{EditedCtx, Edits, StickOp};
+use crate::edits::{EditedCtx, Edits, StickOp, Suspend, TimeoutKind};
 use crate::logfmt::{LogFmt, RuleInfo, put_sample};
 use crate::rule::{Action, ReplyKind, RuleSet, StickAction};
 use self::headers::{header_updates, replace_uri_part, set_uri_part};
+use self::lists::change_list;
 use self::reply::{build_redirect, build_reply, put_quoted_string};
 use self::stick::{apply_stick, stick_value};
+use self::timing::{retries_of, suspension_of, time_of};
 
 mod headers;
+mod lists;
 mod reply;
 mod stick;
 mod tcp;
+mod timing;
 mod vars;
 
 pub use reply::{Reply, reason_phrase};
@@ -49,20 +53,58 @@ impl RuleSet {
     /// For an HTTP rule set. A TCP rule set gives [`Verdict::Continue`] here and nothing is
     /// done; use [`RuleSet::eval_tcp`].
     pub fn eval(&self, ctx: &dyn Ctx, scratch: &mut Scratch, edits: &mut Edits) -> Verdict {
+        self.eval_from(ctx, scratch, edits, 0)
+    }
+
+    /// As [`RuleSet::eval`], but the rules before `start` are not run: an evaluation that
+    /// stopped by [`Edits::suspended`] goes on from [`Edits::resume_at`] with the same `edits`.
+    /// So no rule has its effect twice (a list or a stick table would see both).
+    pub fn eval_from(&self, ctx: &dyn Ctx, scratch: &mut Scratch, edits: &mut Edits, start: usize) -> Verdict {
         if self.phase.is_tcp() {
             return Verdict::Continue;
         }
-        for rule in &self.rules {
+        // Resuming: the wait is over. A new wait sets it again.
+        edits.clear_suspend();
+        for (index, rule) in self.rules.iter().enumerate().skip(start) {
             if let Some(cond) = &rule.condition {
                 let matched = {
                     let view = EditedCtx::new(ctx, &*edits);
                     cond.eval(&view, scratch)
                 };
+                if ctx.undecided() {
+                    edits.suspend(Suspend::Answer, index);
+                    return Verdict::Continue;
+                }
                 if !matched {
                     continue;
                 }
             }
-            match self.run(&rule.action, ctx, scratch, edits) {
+            // A wait ends the evaluation here, whatever the rules after it do.
+            if matches!(rule.action, Action::Pause(_) | Action::WaitForBody { .. }) {
+                let suspend = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    suspension_of(&rule.action, &view, scratch)
+                };
+                if ctx.undecided() {
+                    edits.suspend(Suspend::Answer, index);
+                    return Verdict::Continue;
+                }
+                if let Some(how) = suspend {
+                    edits.suspend(how, index + 1);
+                    return Verdict::Continue;
+                }
+                continue;
+            }
+            let before = rule.asks.then(|| edits.clone());
+            let flow = self.run(&rule.action, ctx, scratch, edits);
+            if let Some(before) = before
+                && ctx.undecided()
+            {
+                *edits = before;
+                edits.suspend(Suspend::Answer, index);
+                return Verdict::Continue;
+            }
+            match flow {
                 Flow::Next => {}
                 Flow::Stop(verdict) => return verdict,
             }
@@ -81,7 +123,8 @@ impl RuleSet {
         match action {
             Action::Allow => return Flow::Stop(Verdict::Continue),
             Action::Reply(spec) => {
-                let delay = (spec.kind == ReplyKind::Tarpit).then_some(self.tarpit_delay);
+                // `set-timeout tarpit` before the rule replaces the route's delay.
+                let delay = (spec.kind == ReplyKind::Tarpit).then(|| edits.timeout(TimeoutKind::Tarpit).unwrap_or(self.tarpit_delay));
                 let reply = build_reply(spec, delay, &EditedCtx::new(ctx, &*edits), scratch);
                 return Flow::Stop(Verdict::Respond(reply));
             }
@@ -185,6 +228,7 @@ impl RuleSet {
                 }
             }
             Action::UnsetVar(name) => edits.set_var(name, None),
+            Action::ChangeList(c) => change_list(c, ctx, &*edits, scratch),
             Action::SetLogLevel(level) => edits.set_log_level(*level),
             Action::SetStatus { code, reason } => edits.set_status(*code, reason.clone()),
             Action::CaptureSlot { expr, id, len } => {
@@ -215,6 +259,39 @@ impl RuleSet {
                     edits.push_capture(value);
                 }
             }
+            Action::Normalize(n) => {
+                let new = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    view.url().map(|url| crate::uri::normalize::normalize(url, *n))
+                };
+                match new {
+                    Some(Ok(url)) => edits.set_uri(url),
+                    // HAProxy answers a target that a strict normalizer refuses with 400.
+                    Some(Err(_)) => return Flow::Stop(Verdict::Respond(bad_request())),
+                    None => {}
+                }
+            }
+            Action::SetTimeout { kind, time } => {
+                let value = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    time_of(time, &view, scratch)
+                };
+                if let Some(d) = value {
+                    edits.set_timeout(*kind, d);
+                }
+            }
+            Action::SetRetries(value) => {
+                let n = {
+                    let view = EditedCtx::new(ctx, &*edits);
+                    retries_of(value, &view, scratch)
+                };
+                if let Some(n) = n {
+                    edits.set_retries(n);
+                }
+            }
+            Action::DisableL7Retry => edits.disable_l7_retry(),
+            // Stopped in `eval_from`, before `run` sees them.
+            Action::Pause(_) | Action::WaitForBody { .. } => {}
             // TCP-only actions: the parser never puts them in an HTTP rule set.
             Action::TcpAccept
             | Action::TcpReject
@@ -255,6 +332,19 @@ impl RuleSet {
             }
         }
         Flow::Next
+    }
+}
+
+/// The answer to a request whose target a strict normalizer refuses: the proxy's 400 page.
+fn bad_request() -> Reply {
+    Reply {
+        status: 400,
+        reason: reason_phrase(400).to_owned(),
+        headers: Vec::new(),
+        body: Vec::new(),
+        delay: None,
+        error_page: Some(crate::rule::ErrorPage::Default),
+        refusal: false,
     }
 }
 

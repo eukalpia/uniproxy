@@ -49,6 +49,8 @@ pub struct Negotiated {
     pub key_bits: Option<u16>,
     /// The handshake resumed an earlier session (session ticket or ID).
     pub resumed: bool,
+    /// The key exchange curve (`X25519`, `P-256`, `P-384`); `None` for a resumed session.
+    pub curve: Option<&'static str>,
 }
 
 /// OpenSSL name and key size of a rustls cipher suite. Only suites rustls ships are listed.
@@ -84,6 +86,7 @@ fn negotiated_of(conn: &rustls::Connection) -> Option<Negotiated> {
         cipher,
         key_bits,
         resumed: conn.handshake_kind() == Some(rustls::HandshakeKind::Resumed),
+        curve: conn.negotiated_key_exchange_group().and_then(|g| crate::params::curve_name(g.name())),
     })
 }
 

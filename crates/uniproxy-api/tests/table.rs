@@ -3,7 +3,7 @@
 //! then `<ptr>: key=<k> use=<n> exp=<ms>` and one `<label>=<value>` per stored data type.
 
 use uniproxy_api::{
-    Activity, Backend, Command, Info, Level, ServerControl, ServerState, Session, StatRow,
+    Activity, Backend, Command, Info, Level, Resolver, ServerControl, ServerState, Session, StatRow,
     StickTable, TableEntry, TableSummary, TableValue, execute, parse_line,
 };
 
@@ -69,6 +69,7 @@ impl StickTable for MockTable {
 struct Mock {
     table: MockTable,
     activity: Option<Activity>,
+    resolvers: Vec<Resolver>,
 }
 
 impl Mock {
@@ -87,6 +88,7 @@ impl Mock {
                 ],
             },
             activity: None,
+            resolvers: Vec::new(),
         }
     }
 }
@@ -118,6 +120,9 @@ impl Backend for Mock {
     }
     fn activity(&self) -> Option<Activity> {
         self.activity.clone()
+    }
+    fn resolvers(&self) -> Vec<Resolver> {
+        self.resolvers.clone()
     }
 }
 
@@ -257,4 +262,18 @@ fn parsed_commands_keep_their_keyword_names() {
         Command::ShowActivity { thread: None }.keyword().as_deref(),
         Some("show activity")
     );
+}
+
+#[test]
+fn resolvers_are_shown_as_by_haproxy() {
+    let mut be = Mock::new();
+    assert_eq!(text(&mut be, Level::User, "show resolvers"), "No resolvers found\n");
+    let resolver = |id: &str, n| Resolver { id: id.into(), servers: vec![("10.0.0.2:53".into(), vec![("sent", n), ("tcp_fallback", 0)])] };
+    be.resolvers = vec![resolver("dns", 7), resolver("corp", 8)];
+    let corp = "Resolvers section corp\n nameserver 10.0.0.2:53:\n  sent:         8\n  tcp_fallback: 0\n";
+    let dns = corp.replace("corp", "dns").replace('8', "7");
+    assert_eq!(text(&mut be, Level::User, "show resolvers"), format!("{dns}{corp}"));
+    assert_eq!(text(&mut be, Level::User, "show resolvers corp"), corp);
+    assert_eq!(text(&mut be, Level::User, "show resolvers other"), "Can't find that resolvers section\n");
+    assert!(!matches!(parse_line("show resolvers a b").unwrap()[0], Command::ShowResolvers { .. }));
 }

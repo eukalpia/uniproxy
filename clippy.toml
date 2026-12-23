@@ -1,0 +1,2 @@
+# The proxy itself never uses `eprintln!`: it panics when nobody reads stderr (`uniproxy_rt::note`).
+allow-print-in-tests = true

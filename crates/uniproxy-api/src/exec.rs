@@ -4,9 +4,11 @@
 //! Replies follow HAProxy's texts: `Permission denied`, `No such backend.`, `No such server.`,
 //! `Require 'backend/server'.`, and the `Unknown command` help.
 
+mod maps;
+
 use crate::backend::{Backend, TableEntry, TableValue, not_implemented};
 use crate::command::{
-    Command, CounterScope, DataFilter, FrontendCmd, MapCmd, MapKind, PromptMode, ServerCmd,
+    Command, CounterScope, DataFilter, FrontendCmd, PromptMode, ServerCmd,
     ServerRef, StatOpts,
 };
 use crate::level::Level;
@@ -164,6 +166,16 @@ pub fn execute(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) 
             None => Response::err(not_implemented("show threads")),
             Some(a) => Response::ok(render::render_threads(&a)),
         },
+        Command::ShowResolvers { id } => {
+            let mut all = backend.resolvers();
+            if let Some(id) = id {
+                all.retain(|r| r.id == *id);
+                if all.is_empty() {
+                    return Response::err("Can't find that resolvers section\n");
+                }
+            }
+            Response::ok(render::render_resolvers(&all))
+        }
         Command::ShowSess { .. } => Response::err(not_implemented("show sess")),
 
         Command::ShowTable(query) => show_table(query, session.level(), backend),
@@ -190,7 +202,7 @@ pub fn execute(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) 
             }
         }
 
-        Command::Map(m) => map_command(m, backend),
+        Command::Map(m) => maps::run(m, backend),
 
         Command::Server(s) => server_command(s, backend),
         Command::Frontend(f) => frontend_command(f, backend),
@@ -474,142 +486,4 @@ fn filters_match(data: &[TableValue], filters: &[DataFilter]) -> bool {
             _ => false,
         }
     })
-}
-
-fn map_command(cmd: &MapCmd, backend: &mut dyn Backend) -> Response {
-    match cmd {
-        MapCmd::Show {
-            kind,
-            version,
-            name,
-        } => {
-            if version.is_some() {
-                return Response::err("Versioned map updates are not supported.\n");
-            }
-            match name {
-                None => {
-                    let mut out = String::new();
-                    for (i, m) in backend.maps(*kind).into_iter().enumerate() {
-                        out.push_str(&format!("{i} ({}) : {} entries\n", m.name, m.entries));
-                    }
-                    Response::ok(out)
-                }
-                Some(n) => match backend.map(*kind, n) {
-                    None => Response::err(unknown_map(*kind)),
-                    Some(m) => {
-                        let mut out = String::new();
-                        for (k, v) in m.entries() {
-                            if *kind == MapKind::Acl {
-                                out.push_str(&format!("{k}\n"));
-                            } else {
-                                out.push_str(&format!("{k} {v}\n"));
-                            }
-                        }
-                        Response::ok(out)
-                    }
-                },
-            }
-        }
-        MapCmd::Add {
-            kind,
-            version,
-            name,
-            key,
-            value,
-        } => {
-            if version.is_some() {
-                return Response::err("Versioned map updates are not supported.\n");
-            }
-            match backend.map(*kind, name) {
-                None => Response::err(unknown_map(*kind)),
-                Some(m) => match m.add(key, value) {
-                    Ok(()) => Response::ok(""),
-                    Err(e) => Response::err(with_newline(e)),
-                },
-            }
-        }
-        MapCmd::AddPayload {
-            kind,
-            version,
-            name,
-            payload,
-        } => {
-            if version.is_some() {
-                return Response::err("Versioned map updates are not supported.\n");
-            }
-            let Some(m) = backend.map(*kind, name) else {
-                return Response::err(unknown_map(*kind));
-            };
-            for line in payload.lines().filter(|l| !l.trim().is_empty()) {
-                let (k, v) = match (*kind, line.split_once(char::is_whitespace)) {
-                    (MapKind::Map, Some((k, v))) => (k.trim(), v.trim()),
-                    (MapKind::Map, None) => (line.trim(), ""),
-                    (MapKind::Acl, _) => (line.trim(), ""),
-                };
-                if let Err(e) = m.add(k, v) {
-                    return Response::err(with_newline(e));
-                }
-            }
-            Response::ok("")
-        }
-        MapCmd::Del { kind, name, key } => match backend.map(*kind, name) {
-            None => Response::err(unknown_map(*kind)),
-            Some(m) => {
-                if m.del(key) {
-                    Response::ok("")
-                } else {
-                    Response::err("Key not found.\n")
-                }
-            }
-        },
-        MapCmd::Set {
-            kind,
-            name,
-            key,
-            value,
-        } => match backend.map(*kind, name) {
-            None => Response::err(unknown_map(*kind)),
-            Some(m) => match m.set(key, value) {
-                Ok(true) => Response::ok(""),
-                Ok(false) => Response::err("Key not found.\n"),
-                Err(e) => Response::err(with_newline(e)),
-            },
-        },
-        MapCmd::Clear {
-            kind,
-            version,
-            name,
-        } => {
-            if version.is_some() {
-                return Response::err("Versioned map updates are not supported.\n");
-            }
-            match backend.map(*kind, name) {
-                None => Response::err(unknown_map(*kind)),
-                Some(m) => {
-                    m.clear();
-                    Response::ok("")
-                }
-            }
-        }
-        MapCmd::Get { kind, name, value } => match backend.map(*kind, name) {
-            None => Response::err(unknown_map(*kind)),
-            Some(m) => match m.lookup(value) {
-                None => Response::err("Key not found.\n"),
-                Some(found) => {
-                    if *kind == MapKind::Acl {
-                        Response::ok(format!("{value}\n"))
-                    } else {
-                        Response::ok(format!("{value} {found}\n"))
-                    }
-                }
-            },
-        },
-    }
-}
-
-fn unknown_map(kind: MapKind) -> &'static str {
-    match kind {
-        MapKind::Map => "Unknown map identifier. Please use #<id> or <file>.\n",
-        MapKind::Acl => "Unknown ACL identifier. Please use #<id> or <file>.\n",
-    }
 }

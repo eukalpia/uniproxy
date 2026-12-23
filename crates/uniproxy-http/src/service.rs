@@ -8,6 +8,7 @@ use uniproxy_config::Config;
 use uniproxy_config::model::{Action, Address, LogFormat, RateKey};
 use uniproxy_core::health::CheckParams;
 use uniproxy_core::lb::{Algo, Picker, Pool};
+use uniproxy_core::overview::{self, Overview};
 use uniproxy_h1::Limits;
 use uniproxy_route::Router;
 
@@ -46,6 +47,8 @@ pub struct HttpOptions {
     /// Directory of the config file: relative `-f` pattern files and `file` replies resolve
     /// against it.
     pub config_dir: Option<std::path::PathBuf>,
+    /// Maps and the files of ACLs, which TCP listeners share.
+    pub lists: Arc<uniproxy_acl::lists::Lists>,
     /// Responses compressed at once in the process (`limits.max_compressions`).
     pub max_compressions: u32,
     /// Client connections per process (HTTP and HTTPS together, split evenly over threads).
@@ -68,6 +71,7 @@ impl Default for HttpOptions {
             threads: 1,
             max_connections: 100_000,
             config_dir: None,
+            lists: Arc::default(),
             max_compressions: 256,
         }
     }
@@ -210,17 +214,13 @@ pub(crate) struct StatIds {
 
 pub struct HttpService {
     pub(crate) stats: Arc<uniproxy_stats::Registry>,
+    /// The routes to servers, for the statistics and the runtime API.
+    pub(crate) backends: Vec<overview::Backend>,
     pub(crate) ids: StatIds,
     pub(crate) router: Router,
     pub(crate) routes: Vec<RouteRt>,
-    /// Per route: its statistics/API backend name (`<host>#<n>`).
-    pub(crate) backend_names: Vec<String>,
     /// Client connections open on this service (all threads): the `limits.max_connections` gauge.
     pub(crate) live: std::sync::atomic::AtomicUsize,
-    /// When the service was built (uptime for `show info`).
-    pub(crate) started: std::time::Instant,
-    /// Bearer token that lifts the runtime API to admin level; `None`: read-only.
-    pub(crate) api_token: Option<String>,
     pub(crate) opts: HttpOptions,
     pub(crate) limits: Limits,
     /// Per site (by `SiteId::index`).
@@ -294,21 +294,25 @@ impl HttpService {
         &self.site_hosts[i]
     }
 
-    /// The stats registry (snapshot it for `/metrics`).
-    pub fn stats(&self) -> &Arc<uniproxy_stats::Registry> {
-        &self.stats
+    /// The counters and the servers, for the statistics and the runtime API.
+    pub fn overview(&self) -> Overview {
+        let frontends = [self.ids.http, self.ids.https];
+        Overview {
+            mode: overview::Mode::Http,
+            stats: self.stats.clone(),
+            max_connections: frontends.map(|_| self.opts.max_connections).to_vec(),
+            backends: self.backends.clone(),
+        }
     }
 
-    /// Copies server up/down from the pools into the stats registry (cold path).
-    pub fn sync_health(&self) {
-        let now = self.stats.now_ms();
-        for (r, ids) in self.routes.iter().zip(&self.ids.servers) {
-            if let RouteRt::Proxy(p) = r {
-                for (srv, id) in p.pool.servers().iter().zip(ids) {
-                    self.stats.set_server_up(*id, srv.is_up(), now);
-                }
-            }
-        }
+    /// The stick tables by name, and when the clock of their entries began.
+    pub fn stick_tables(&self) -> (Arc<crate::stick::Tables>, std::time::Instant) {
+        (self.stick_tables.clone(), self.epoch)
+    }
+
+    /// Maps and the files of ACLs.
+    pub fn lists(&self) -> &Arc<uniproxy_acl::lists::Lists> {
+        &self.opts.lists
     }
 
     /// The servers of every route that has any.

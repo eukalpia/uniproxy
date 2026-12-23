@@ -24,7 +24,10 @@ pub(super) fn site(w: &Worker, conn: &ClientConn, req: &Request<'_, '_>, target:
             None => error(w, 404),
         });
     }
-    if is_suspicious_path(target.path) {
+    // The rules that normalize the target get to fix it first: the route check after them refuses
+    // what is left.
+    let found = w.svc.router.site(target.host);
+    if is_suspicious_path(target.path) && !found.is_some_and(|s| w.svc.site_ext[s.index()].normalizes_uri) {
         return Err(error(w, 400));
     }
     // Absolute-form: RFC 9112 says to use the target's authority and ignore Host, but a Host
@@ -36,7 +39,7 @@ pub(super) fn site(w: &Worker, conn: &ClientConn, req: &Request<'_, '_>, target:
     {
         return Err(error(w, 400));
     }
-    w.svc.router.site(target.host).ok_or_else(|| error(w, 404))
+    found.ok_or_else(|| error(w, 404))
 }
 
 /// Everything a site checks before its rules. `count`: this is the request's first round, so

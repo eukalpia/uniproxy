@@ -147,6 +147,12 @@ pub trait Ctx {
     fn http_auth(&self, _userlist: &str) -> Option<&str> {
         None
     }
+    /// Whether a fetch has asked for what is not known yet (`http_auth`, while the password is
+    /// being checked) and got a "no" for the time being. Whatever follows from it may be wrong:
+    /// the rules stop there, and that rule runs again when the answer is here.
+    fn undecided(&self) -> bool {
+        false
+    }
     /// Calls `f` with every group of the user `http_auth` authenticated, until `f` returns true.
     fn http_auth_groups(&self, _userlist: &str, _f: &mut dyn FnMut(&[u8]) -> bool) -> bool {
         false

@@ -136,7 +136,7 @@ fn minimal_config_has_visible_global_defaults() {
             admin_opts: Default::default(),
         }
     );
-    assert_eq!(c.tls, GlobalTls { acme_email: None, acme_ca: None, storage: None, min_version: MinTlsVersion::Tls12 });
+    assert_eq!(c.tls, GlobalTls::default());
     assert_eq!(
         c.log,
         LogConfig {
@@ -556,7 +556,7 @@ fn run_options_and_tls_min_version_are_decoded() {
     assert_eq!(c.run.pidfile.as_deref(), Some(std::path::Path::new("/run/uniproxy.pid")));
     assert_eq!(c.run.hard_stop_after, Duration::from_secs(5));
     assert_eq!(c.run.cpu_map, CpuMap::Auto);
-    assert_eq!(c.tls.min_version, MinTlsVersion::Tls13);
+    assert_eq!(c.tls.min_version, TlsVersion::Tls13);
 }
 
 #[test]
@@ -565,7 +565,7 @@ fn run_defaults_are_off_30s_and_tls_1_2() {
     assert_eq!(c.run.pidfile, None);
     assert_eq!(c.run.hard_stop_after, Duration::from_secs(30));
     assert_eq!(c.run.cpu_map, CpuMap::Off);
-    assert_eq!(c.tls.min_version, MinTlsVersion::Tls12);
+    assert_eq!(c.tls.min_version, TlsVersion::Tls12);
 }
 
 #[test]

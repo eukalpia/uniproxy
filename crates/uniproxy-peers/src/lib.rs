@@ -14,6 +14,7 @@
 //! Nothing here opens a socket or reads a clock. The host supplies both.
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 #![warn(missing_docs)]
 
 pub mod error;

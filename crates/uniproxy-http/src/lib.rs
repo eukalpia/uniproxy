@@ -10,10 +10,9 @@
 //! 4. `access_log` writes down what happened.
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod access_log;
-pub mod admin;
-pub mod api;
 mod authpool;
 mod client_conn;
 mod ctx;
@@ -34,6 +33,5 @@ pub mod site_opts;
 mod stick;
 mod txn;
 
-pub use admin::serve_admin;
 pub use serve::{TlsConfigs, live_connections, serve_http, serve_http_with, serve_https, serve_https_with};
 pub use service::{HttpOptions, HttpService, Worker};

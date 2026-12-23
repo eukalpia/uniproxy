@@ -13,6 +13,7 @@
 //! ```
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod edits;
 pub mod eval;
@@ -22,7 +23,7 @@ pub mod parse;
 pub mod rule;
 mod uri;
 
-pub use edits::{EditedCtx, Edits, Expect, Header, LogLevel, StickOp};
+pub use edits::{EditedCtx, Edits, Expect, Header, LogLevel, MOST_BODY, StickOp, Suspend, TimeoutKind};
 pub use eval::{Reply, TcpVerdict, Verdict};
 pub use logfmt::{LogFmt, LogFmtError};
 pub use matrix::NOT_IMPLEMENTED;

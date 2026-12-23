@@ -1,0 +1,17 @@
+[package]
+name = "uniproxy-admin"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+uniproxy-acl = { path = "../uniproxy-acl" }
+uniproxy-api = { path = "../uniproxy-api" }
+uniproxy-buf = { workspace = true }
+uniproxy-core = { path = "../uniproxy-core" }
+uniproxy-h1 = { path = "../uniproxy-h1" }
+uniproxy-rt = { workspace = true }
+uniproxy-stats = { path = "../uniproxy-stats" }
+uniproxy-stick = { path = "../uniproxy-stick" }

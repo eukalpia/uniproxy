@@ -1,0 +1,123 @@
+//! Reading the one request of a connection.
+
+use std::time::Duration;
+
+use uniproxy_h1::{BodyKind, Header, Limits, Method, Status, parse_request, request_body};
+use uniproxy_rt::{self as rt, TcpStream};
+
+const MAX_HEAD: usize = 8 * 1024;
+const MAX_BODY: usize = 64 * 1024;
+
+/// For the whole request, so that a client which sends it by the byte does not stay.
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(crate) struct Request {
+    pub(crate) what: What,
+    /// `Authorization: Bearer <this>`.
+    pub(crate) bearer: Option<Vec<u8>>,
+}
+
+pub(crate) enum What {
+    /// The path, without the query.
+    Get(Vec<u8>),
+    /// `POST /api`: the commands.
+    Commands(String),
+    Other,
+}
+
+pub(crate) enum Unread {
+    /// There is nobody to answer.
+    Gone,
+    Bad(&'static str),
+}
+
+pub(crate) async fn read(s: &TcpStream) -> Result<Request, Unread> {
+    rt::timeout(TIMEOUT, read_all(s)).await.unwrap_or(Err(Unread::Gone))
+}
+
+async fn read_all(s: &TcpStream) -> Result<Request, Unread> {
+    let mut data = Vec::new();
+    let (request, head, body) = loop {
+        receive(s, &mut data).await?;
+        if let Some(found) = parse(&data)? {
+            break found;
+        }
+        if data.len() > MAX_HEAD {
+            return Err(Unread::Bad("the request head is too large\n"));
+        }
+    };
+    let Some(body) = body else { return Ok(request) };
+    while data.len() < head + body {
+        receive(s, &mut data).await?;
+    }
+    let commands = String::from_utf8(data[head..head + body].to_vec());
+    let commands = commands.map_err(|_| Unread::Bad("the commands must be UTF-8 text\n"))?;
+    Ok(Request { what: What::Commands(commands), ..request })
+}
+
+async fn receive(s: &TcpStream, data: &mut Vec<u8>) -> Result<(), Unread> {
+    let (r, buf) = s.recv(rt::buf_pool().get()).await;
+    match r {
+        Ok(n) if n > 0 => data.extend_from_slice(buf.as_slice()),
+        _ => return Err(Unread::Gone),
+    }
+    Ok(())
+}
+
+/// The request in `data`, the length of its head, and for commands that of the body. `None`: the
+/// head is not complete.
+fn parse(data: &[u8]) -> Result<Option<(Request, usize, Option<usize>)>, Unread> {
+    let limits = Limits { max_head_bytes: MAX_HEAD, ..Limits::default() };
+    let mut headers = [Header::default(); 101];
+    let (request, head) = match parse_request(data, &limits, &mut headers) {
+        Ok(Status::Complete { value, head_len }) => (value, head_len),
+        Ok(Status::Partial) => return Ok(None),
+        Err(_) => return Err(Unread::Bad("bad request\n")),
+    };
+    let authorization = request.headers.iter().find(|h| h.name.eq_ignore_ascii_case(b"authorization"));
+    let bearer = authorization.and_then(|h| h.value.strip_prefix(b"Bearer ")).map(<[u8]>::to_vec);
+    let path = request.target.split(|&b| b == b'?').next().unwrap_or_default();
+    let mut commands = None;
+    let what = match request.method {
+        Method::Get => What::Get(path.to_vec()),
+        Method::Post if path == b"/api" => {
+            commands = match request_body(&request) {
+                Ok(BodyKind::Length(n)) if n <= MAX_BODY as u64 => Some(n as usize),
+                _ => return Err(Unread::Bad("the commands need a Content-Length, up to 64 KiB\n")),
+            };
+            What::Commands(String::new())
+        }
+        _ => What::Other,
+    };
+    Ok(Some((Request { what, bearer }, head, commands)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(text: &str) -> bool {
+        matches!(parse(text.as_bytes()), Err(Unread::Bad(_)))
+    }
+
+    #[test]
+    fn commands_need_one_length_within_the_limit() {
+        let post = |fields: &str| format!("POST /api HTTP/1.1\r\nHost: x\r\n{fields}\r\n");
+        let Ok(Some((_, head, Some(5)))) = parse(post("Content-Length: 5\r\n").as_bytes()) else { panic!("refused") };
+        assert_eq!(head, post("Content-Length: 5\r\n").len());
+        for bad in ["", "Content-Length: 65537\r\n", "Transfer-Encoding: chunked\r\n", "Content-Length: 5\r\nContent-Length: 6\r\n"] {
+            assert!(refused(&post(bad)), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_head_may_come_in_parts_and_the_query_is_not_the_path() {
+        let text = b"GET /ui?x=1 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer secret\r\n\r\n";
+        for n in 0..text.len() {
+            assert!(matches!(parse(&text[..n]), Ok(None)), "{n}");
+        }
+        let Ok(Some((request, _, None))) = parse(text) else { panic!("refused") };
+        assert!(matches!(request.what, What::Get(path) if path == b"/ui"));
+        assert_eq!(request.bearer.as_deref(), Some(&b"secret"[..]));
+    }
+}

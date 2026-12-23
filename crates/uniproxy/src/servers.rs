@@ -8,6 +8,7 @@ use uniproxy_config::model::{Action, Address, Backend, IpFamily, Replicas, Resol
 use uniproxy_core::lb::Addrs;
 use uniproxy_core::names::{self, DnsConfig, Names, Pace, Source, Sources, Target};
 use uniproxy_dns::{Family, Hold, Nameserver, Network};
+use uniproxy_rt::note;
 
 const RESOLV_CONF: &str = "/etc/resolv.conf";
 
@@ -111,8 +112,8 @@ fn warn_of_chroot(config: &Config, sources: &Sources) {
         && asks_system
         && !dir.join("etc/resolv.conf").exists()
     {
-        eprintln!(
-            "uniproxy: warning: servers that move will not be found: run.chroot leaves {} without etc/resolv.conf. \
+        note!(
+            "warning: servers that move will not be found: run.chroot leaves {} without etc/resolv.conf. \
              Copy it there, or name the DNS servers in dns.servers",
             dir.display()
         );

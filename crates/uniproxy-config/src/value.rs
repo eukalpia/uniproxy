@@ -261,11 +261,18 @@ pub fn parse_proxy_protocol(s: &str) -> Result<ProxyProtocol, ValueError> {
     })
 }
 
-/// `tls.min_version`: `"1.2"` или `"1.3"`.
-pub fn parse_min_tls_version(s: &str) -> Result<MinTlsVersion, ValueError> {
+/// `min_version` и `max_version`: `"1.2"` или `"1.3"`. TLS 1.0 и 1.1 названы отдельно: они
+/// небезопасны и не поддерживаются, так что это не опечатка, которую стоит угадывать.
+pub fn parse_tls_version(s: &str) -> Result<TlsVersion, ValueError> {
     Ok(match s {
-        "1.2" => MinTlsVersion::Tls12,
-        "1.3" => MinTlsVersion::Tls13,
+        "1.2" => TlsVersion::Tls12,
+        "1.3" => TlsVersion::Tls13,
+        "1.0" | "1.1" => {
+            return Err(ValueError::with_hint(
+                format!("TLS {s} не поддерживается"),
+                "TLS 1.0 и 1.1 небезопасны (RFC 8996); допустимо: \"1.2\", \"1.3\"",
+            ));
+        }
         _ => {
             return Err(ValueError::with_hint(
                 format!("недопустимое значение \"{s}\""),

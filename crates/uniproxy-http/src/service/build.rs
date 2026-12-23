@@ -43,13 +43,15 @@ impl HttpService {
         let routes = routes(&router, &opts, servers)?;
         let route_names: Vec<String> =
             router.route_ids().map(|id| router.site_config(router.site_of(id)).host.clone()).collect();
-        let (stats, ids, backend_names) = statistics(&routes, &route_names, opts.threads)?;
+        let Statistics { registry: stats, ids, backends } = statistics(&routes, &route_names, opts.threads)?;
 
         let (mut errors, mut warnings) = (Vec::new(), Vec::new());
         let userlists = build_userlists(config, &mut errors, &mut warnings);
         let stick_tables = Arc::new(crate::stick::build_tables(config, opts.threads, &mut errors));
         check_userlist_refs(config, &userlists, &mut errors);
-        let mut acls = uniproxy_acl::cond::AclSet::new().with_tables(config.stick_tables.iter().map(|t| t.name.clone()));
+        let mut acls = uniproxy_acl::cond::AclSet::new()
+            .with_tables(config.stick_tables.iter().map(|t| t.name.clone()))
+            .with_lists(Arc::clone(&opts.lists));
         if let Some(dir) = &opts.config_dir {
             acls = acls.with_base_dir(dir);
         }
@@ -57,7 +59,11 @@ impl HttpService {
         let route_rules: Vec<RouteRules> =
             router.route_ids().map(|id| rules_of_route(&router, id, &site_rules, &mut errors)).collect();
         let route_pins = router.route_ids().map(|id| pins_of_route(&router, id, &site_rules, &mut errors)).collect();
-        let site_ext = config.sites.iter().zip(&site_rules).map(|(s, r)| extras_of_site(s, r, &mut errors)).collect();
+        let mut site_ext: Vec<SiteExt> = config.sites.iter().zip(&site_rules).map(|(s, r)| extras_of_site(s, r, &mut errors)).collect();
+        for (id, rules) in router.route_ids().zip(&route_rules) {
+            let wait = &mut site_ext[router.site_of(id).index()].body_wait;
+            *wait = (*wait).max(rules.req.longest_body_wait());
+        }
         let site_caches = caches(config, &mut errors);
         let pages = error_pages(config, &opts, &site_rules, &route_rules, &mut errors);
         if !errors.is_empty() {
@@ -80,10 +86,8 @@ impl HttpService {
             stats,
             ids,
             route_names,
-            backend_names,
-            started: std::time::Instant::now(),
+            backends,
             live: std::sync::atomic::AtomicUsize::new(0),
-            api_token: config.api.token.clone(),
             router,
             routes,
             limits: Limits { max_head_bytes: opts.max_head, ..Limits::default() },
@@ -187,36 +191,37 @@ fn hash_options(h: &uniproxy_config::model::HashConfig) -> uniproxy_core::lb::Ha
     uniproxy_core::lb::HashOptions { method, balance_factor: h.balance_factor }
 }
 
-/// The statistics registry: frontends = listeners, backends = routes, servers = their pool
-/// members. Also the backends' names (`<host>#<n>`).
-fn statistics(routes: &[RouteRt], route_names: &[String], threads: usize) -> Result<(Arc<uniproxy_stats::Registry>, StatIds, Vec<String>), String> {
-        let mut sb = uniproxy_stats::RegistryBuilder::new();
-    let http = sb.frontend("http");
-    let https = sb.frontend("https");
-    let mut backends = Vec::with_capacity(routes.len());
-    let mut servers = Vec::with_capacity(routes.len());
-    let mut per_site = std::collections::HashMap::<&str, usize>::new();
-    let mut backend_names = Vec::with_capacity(routes.len());
-    for (i, r) in routes.iter().enumerate() {
-        let n = per_site.entry(route_names[i].as_str()).or_insert(0);
-        backend_names.push(format!("{}#{}", route_names[i], *n));
-        let be = sb.backend(format!("{}#{}", route_names[i], *n));
+/// The counters: frontends are the listeners, backends the routes (`<host>#<n>`).
+struct Statistics {
+    registry: Arc<uniproxy_stats::Registry>,
+    ids: StatIds,
+    /// The routes to servers.
+    backends: Vec<overview::Backend>,
+}
+
+fn statistics(routes: &[RouteRt], hosts: &[String], threads: usize) -> Result<Statistics, String> {
+    let mut registry = uniproxy_stats::RegistryBuilder::new();
+    let (http, https) = (registry.frontend("http"), registry.frontend("https"));
+    let mut ids = StatIds { http, https, backends: Vec::new(), servers: Vec::new() };
+    let mut backends = Vec::new();
+    let mut of_host = std::collections::HashMap::<&str, usize>::new();
+    for (route, host) in routes.iter().zip(hosts) {
+        let n = of_host.entry(host).or_insert(0);
+        let name = format!("{host}#{n}");
         *n += 1;
-        backends.push(be);
-        servers.push(match r {
-            RouteRt::Proxy(p) => p
-                .pool
-                .servers()
-                .iter()
-                .enumerate()
-                .map(|(k, srv)| sb.server(be, format!("{}#{k}", srv.name()), srv.backup))
-                .collect(),
-            RouteRt::Redirect { .. } => Vec::new(),
-        });
+        let id = registry.backend(&name);
+        let mut servers = Vec::new();
+        if let RouteRt::Proxy(p) = route {
+            let all = p.pool.servers().iter().enumerate();
+            servers.extend(all.map(|(k, s)| registry.server(id, overview::server_name(s, k), s.backup)));
+            let check = p.health.as_ref().map(|h| overview::CheckLayer::of(&h.probe));
+            backends.push(overview::Backend { id, name, pool: p.pool.clone(), servers: servers.clone(), check });
+        }
+        ids.backends.push(id);
+        ids.servers.push(servers);
     }
-    let stats = Arc::new(sb.build(threads.max(1)).map_err(|e| format!("stats: {e}"))?);
-    let ids = StatIds { http, https, backends, servers };
-    Ok((stats, ids, backend_names))
+    let registry = Arc::new(registry.build(threads.max(1)).map_err(|e| format!("stats: {e}"))?);
+    Ok(Statistics { registry, ids, backends })
 }
 
 fn rate_limit(site: &Site, threads: usize) -> Option<SiteLimit> {
@@ -298,6 +303,8 @@ fn extras_of_site(site: &Site, rules: &SiteRules, errors: &mut Vec<String>) -> S
         unique_id,
         captures: site.captures.clone(),
         rules_see_body: crate::site_opts::rules_see_body(site),
+        body_wait: rules.req.longest_body_wait(),
+        normalizes_uri: rules.req.normalizes_uri(),
     }
 }
 

@@ -1,7 +1,6 @@
 mod support;
 
 use std::net::SocketAddr;
-use std::sync::Arc;
 
 use support::*;
 use uniproxy_http::{HttpOptions, HttpService};
@@ -10,11 +9,10 @@ use uniproxy_rt as rt;
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
-/// Starts the admin endpoint of a proxy whose one site points at `b`. `extra` is config
-/// that goes before `sites:` (for example the `api:` block).
-fn admin_for(b: &Backend, extra: &str) -> SocketAddr {
+/// Starts the admin endpoint of a proxy whose one site points at `b`.
+fn admin_for(b: &Backend, token: Option<&str>) -> SocketAddr {
     let yaml = format!(
-        "{extra}sites:\n  a.test:\n    to: [\"{}\"]\n    health: off\n",
+        "sites:\n  a.test:\n    to: [\"{}\"]\n    health: off\n",
         b.addr
     );
     let cfg = uniproxy_config::from_yaml(&yaml, "t.yaml").unwrap_or_else(|e| panic!("{e:?}"));
@@ -23,10 +21,7 @@ fn admin_for(b: &Backend, extra: &str) -> SocketAddr {
         o => Err(format!("{o:?}")),
     })
     .unwrap();
-    let al = uniproxy_rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let addr = al.local_addr().unwrap();
-    rt::spawn(uniproxy_http::serve_admin(al, Arc::new(svc)));
-    addr
+    admin_of(&svc, token)
 }
 
 fn get(admin: SocketAddr, path: &str) -> Resp {
@@ -56,7 +51,7 @@ fn text(r: &Resp) -> String {
 fn ui_page_is_served_with_its_security_headers() {
     rt::block_on(async {
         let b = backend(|_| ok("x"));
-        let admin = admin_for(&b, "");
+        let admin = admin_for(&b, None);
         let r = client(move || get(admin, "/ui")).await;
         assert_eq!(r.status, 200);
         assert!(
@@ -87,7 +82,7 @@ fn ui_page_is_served_with_its_security_headers() {
 fn ui_script_and_style_are_served_with_their_types_and_the_same_policy() {
     rt::block_on(async {
         let b = backend(|_| ok("x"));
-        let admin = admin_for(&b, "");
+        let admin = admin_for(&b, None);
         let (js, css) = client(move || (get(admin, "/ui/app.js"), get(admin, "/ui/app.css"))).await;
         assert_eq!(js.status, 200);
         assert_eq!(
@@ -109,7 +104,7 @@ fn ui_script_and_style_are_served_with_their_types_and_the_same_policy() {
 fn root_redirects_to_the_ui_and_unknown_ui_paths_are_not_found() {
     rt::block_on(async {
         let b = backend(|_| ok("x"));
-        let admin = admin_for(&b, "");
+        let admin = admin_for(&b, None);
         let (root, query, missing) = client(move || {
             (
                 get(admin, "/"),
@@ -132,7 +127,7 @@ fn root_redirects_to_the_ui_and_unknown_ui_paths_are_not_found() {
 fn dashboard_files_have_no_third_party_urls() {
     rt::block_on(async {
         let b = backend(|_| ok("x"));
-        let admin = admin_for(&b, "");
+        let admin = admin_for(&b, None);
         let (html, js, css) = client(move || {
             (
                 get(admin, "/ui"),
@@ -160,7 +155,7 @@ fn dashboard_files_have_no_third_party_urls() {
 fn dashboard_script_has_no_unsafe_sinks() {
     rt::block_on(async {
         let b = backend(|_| ok("x"));
-        let admin = admin_for(&b, "");
+        let admin = admin_for(&b, None);
         let js = client(move || text(&get(admin, "/ui/app.js"))).await;
         for banned in [
             "innerHTML",
@@ -189,7 +184,7 @@ fn dashboard_script_has_no_unsafe_sinks() {
 fn dashboard_reads_the_fields_it_needs_and_its_commands_work_with_the_names_stats_report() {
     rt::block_on(async {
         let b = backend(|_| ok("x"));
-        let admin = admin_for(&b, &format!("api: {{ token: \"{TOKEN}\" }}\n"));
+        let admin = admin_for(&b, Some(TOKEN));
         let srv = format!("{}#0", b.addr);
         let be = "a.test#0";
         let cmd = format!("set server {be}/{srv} state maint");

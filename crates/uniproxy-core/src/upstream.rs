@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
+use uniproxy_config::model::BackendTls;
 use uniproxy_rt::StreamOpts;
 use uniproxy_rt::{self as rt, AsyncStream, TcpStream};
 use uniproxy_tls::{ClientConfig, ServerName, TlsClientStream};
@@ -138,46 +139,72 @@ async fn connect_to(addr: SocketAddr, tls: Option<&ServerTls>, opts: &StreamOpts
 }
 
 /// Builds [`ServerTls`] for configured backends, sharing one client config per distinct
-/// (verify, CA file) pair.
+/// `backend_tls` (and `http2`). Files named there are read here, so a reload reads them again.
 pub struct TlsBuilder {
     base_dir: Option<std::path::PathBuf>,
-    configs: std::collections::HashMap<(bool, Option<std::path::PathBuf>, bool), Arc<ClientConfig>>,
+    configs: std::collections::HashMap<(BackendTls, bool), Arc<ClientConfig>>,
 }
 
 impl TlsBuilder {
-    /// `base_dir`: relative `ca` paths are resolved against it (the config file's directory).
+    /// `base_dir`: relative paths in `backend_tls` are resolved against it (the config file's directory).
     pub fn new(base_dir: Option<std::path::PathBuf>) -> TlsBuilder {
         TlsBuilder { base_dir, configs: std::collections::HashMap::new() }
     }
 
+    /// Reads a file of `backend_tls`, resolving a relative path against the config directory.
+    fn read(&self, p: &std::path::Path) -> Result<Vec<u8>, String> {
+        let full = match (&self.base_dir, p.is_relative()) {
+            (Some(base), true) => base.join(p),
+            _ => p.to_path_buf(),
+        };
+        std::fs::read(&full).map_err(|e| format!("backend_tls {}: {e}", full.display()))
+    }
+
     /// TLS settings for backend `b`, or `None` for a plain one.
-    pub fn server(
-        &mut self,
-        b: &uniproxy_config::model::Backend,
-        opts: &uniproxy_config::model::BackendTls,
-    ) -> Result<Option<ServerTls>, String> {
+    pub fn server(&mut self, b: &uniproxy_config::model::Backend, opts: &BackendTls) -> Result<Option<ServerTls>, String> {
         if !b.tls {
             return Ok(None);
         }
-        let ca = opts.ca.as_ref().map(|p| match (&self.base_dir, p.is_relative()) {
-            (Some(base), true) => base.join(p),
-            _ => p.clone(),
-        });
-        let key = (opts.verify, ca.clone(), b.http2);
+        let key = (opts.clone(), b.http2);
         let config = match self.configs.get(&key) {
             Some(c) => c.clone(),
             None => {
                 use uniproxy_tls::RootsChoice;
-                let roots = match (opts.verify, &ca) {
+                let roots = match (opts.verify, &opts.ca) {
                     (false, _) => RootsChoice::DangerousInsecureSkipVerifyForTestBackends,
-                    (true, Some(path)) => RootsChoice::CustomCaPem(
-                        std::fs::read(path).map_err(|e| format!("backend_tls.ca {}: {e}", path.display()))?,
-                    ),
+                    (true, Some(path)) => RootsChoice::CustomCaPem(self.read(path)?),
                     (true, None) => RootsChoice::WebPki,
                 };
-                let alpn: &[&[u8]] = if b.http2 { &[b"h2", b"http/1.1"] } else { &[b"http/1.1"] };
-                let c = uniproxy_tls::client_config(roots, alpn)
-                    .map_err(|e| format!("backend_tls: {e}"))?;
+                let identity = match (&opts.cert, &opts.key) {
+                    (Some(c), Some(k)) => Some((self.read(c)?, self.read(k)?)),
+                    _ => None,
+                };
+                let crl_pem = match &opts.crl {
+                    Some(p) => Some(self.read(p)?),
+                    None => None,
+                };
+                let verify_host = match &opts.verify_host {
+                    Some(n) => Some(ServerName::try_from(n.clone()).map_err(|e| format!("backend_tls.verify_host {n}: {e}"))?),
+                    None => None,
+                };
+                let alpn: Vec<Vec<u8>> =
+                    if b.http2 { vec![b"h2".to_vec(), b"http/1.1".to_vec()] } else { vec![b"http/1.1".to_vec()] };
+                let params = uniproxy_tls::TlsParams {
+                    min: opts.min_version,
+                    max: opts.max_version,
+                    cipher_suites: opts.cipher_suites.clone(),
+                    curves: opts.curves.clone(),
+                    tickets: true,
+                };
+                let c = uniproxy_tls::client_config_with(uniproxy_tls::ClientOptions {
+                    roots,
+                    alpn,
+                    params,
+                    identity,
+                    crl_pem,
+                    verify_host,
+                })
+                .map_err(|e| format!("backend_tls: {e}"))?;
                 self.configs.insert(key, c.clone());
                 c
             }

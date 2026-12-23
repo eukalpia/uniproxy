@@ -11,6 +11,7 @@
 //! See `docs/learn/28-stick-tables.md` for the data types, the rate math, the sharing across
 //! threads, and what peers needs.
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 #![warn(missing_docs)]
 
 mod data;

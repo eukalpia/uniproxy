@@ -9,6 +9,7 @@
 //!
 //! Поиск не аллоцирует: имя хоста приводится к нижнему регистру во временный стековый буфер.
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod host;
 mod matcher;

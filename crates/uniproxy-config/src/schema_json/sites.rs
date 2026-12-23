@@ -54,7 +54,8 @@ pub(super) fn site_schema() -> Value {
             },
             "client_auth": object(json!({
                 "ca": { "type": "string", "minLength": 1, "description": "PEM с CA клиентских сертификатов." },
-                "verify": { "enum": ["required", "optional"], "default": "required" }
+                "verify": { "enum": ["required", "optional"], "default": "required" },
+                "crl": { "type": "string", "minLength": 1, "description": "PEM со списками отзыва (CRL) для этих CA." }
             }), &["ca"]),
             "cache": object(json!({
                 "size": { "$ref": "#/$defs/size", "description": "Объём кеша на поток." },
@@ -210,7 +211,15 @@ pub(super) fn backend_tls_schema() -> Value {
     object(json!({
         "verify": { "type": "boolean", "default": true, "description": "false — только для тестовых стендов." },
         "ca": { "type": "string", "minLength": 1, "description": "PEM с доверенными CA (частная PKI)." },
-        "sni": { "type": "string", "minLength": 1, "description": "Имя для SNI и проверки сертификата." }
+        "sni": { "type": "string", "minLength": 1, "description": "Имя для SNI и проверки сертификата." },
+        "verify_host": { "type": "string", "minLength": 1, "description": "Имя, которое должен носить сертификат сервера; SNI не меняется." },
+        "crl": { "type": "string", "minLength": 1, "description": "PEM со списками отзыва для сертификата сервера." },
+        "cert": { "type": "string", "minLength": 1, "description": "PEM клиентского сертификата, который показываем серверу (с key)." },
+        "key": { "type": "string", "minLength": 1, "description": "PEM ключа к cert." },
+        "min_version": { "enum": ["1.2", "1.3"], "default": "1.2" },
+        "max_version": { "enum": ["1.2", "1.3"], "default": "1.3" },
+        "cipher_suites": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Наборы шифров TLS 1.2 и 1.3, по IANA или OpenSSL." },
+        "curves": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "X25519, P-256, P-384 (и их синонимы)." }
     }), &[])
 }
 

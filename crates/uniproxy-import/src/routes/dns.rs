@@ -1,0 +1,189 @@
+//! Block `dns` from the `resolvers` that servers name. HAProxy picks a section per server; UniProxy
+//! picks DNS servers per domain. So the most used section (by servers) becomes the main block, and
+//! every other section becomes a zone for each host name that uses it. A name without `resolvers`
+//! next to others is resolved by the system, as HAProxy does at start: a zone with `servers: system`.
+
+use crate::interp::{Ctx, Proxy};
+use crate::resolvers::ResolversDef;
+use std::collections::HashMap;
+use std::time::Duration;
+use uniproxy_config::model::{Address, Dns, DnsHold, IpFamily, IpNet, Resolver};
+
+/// HAProxy `hold nx|refused|timeout|other`, по умолчанию 30s.
+const HOLD_DEFAULT: Duration = Duration::from_secs(30);
+
+/// HAProxy `timeout resolve` по умолчанию.
+const RESOLVE_DEFAULT: Duration = Duration::from_secs(1);
+
+/// Одно имя из серверов бэкендов.
+struct Host {
+    name: String,
+    /// Строка первого сервера с этим именем.
+    line: usize,
+    /// Секция `resolvers`; `None` — сервер без `resolvers`.
+    section: Option<String>,
+    /// Эффективные `resolve-prefer` (по умолчанию ipv6, как в HAProxy) и `resolve-net`.
+    prefer: IpFamily,
+    net: Vec<IpNet>,
+    /// Серверов с этим именем: по ним выбирается основной блок.
+    servers: usize,
+}
+
+pub(super) fn build(proxies: &[Proxy], defs: &HashMap<String, ResolversDef>, cx: &mut Ctx<'_>) -> Dns {
+    let mut hosts: Vec<Host> = Vec::new();
+    for p in proxies.iter().filter(|p| p.is_backend()) {
+        for s in p.servers.iter().filter(|s| s.params.disabled != Some(true)) {
+            match &s.addr {
+                Some(Address::Name { host, .. }) => {
+                    let section = s.params.dns.resolvers.as_ref().map(|(n, _)| n.clone());
+                    let prefer = s.params.dns.prefer.map_or(IpFamily::V6, |(f, _)| f);
+                    let net = s.params.dns.net.as_ref().map_or_else(Vec::new, |(n, _)| n.clone());
+                    add_server(&mut hosts, host.to_ascii_lowercase(), section, prefer, net, s.line, cx);
+                }
+                Some(Address::Ip(_)) => {
+                    if let Some((name, line)) = &s.params.dns.resolvers {
+                        cx.diags.warn(*line, "resolvers не действует: адрес сервера задан IP-адресом, имя не ищется");
+                        if !defs.contains_key(name) {
+                            cx.diags.error(*line, format!("resolvers \"{name}\" не найден"));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Секции, которые никто не назвал, в файле не переносятся.
+    let used: Vec<&str> = hosts.iter().filter_map(|h| h.section.as_deref()).collect();
+    for (name, def) in defs {
+        if !used.contains(&name.as_str()) {
+            cx.diags.warn(def.line, format!("секция resolvers \"{name}\" не используется ни одним сервером: не переносится"));
+        }
+    }
+    let mut known = true;
+    for h in &hosts {
+        if let Some(name) = &h.section
+            && !defs.contains_key(name)
+        {
+            cx.diags.error(h.line, format!("resolvers \"{name}\" не найден"));
+            known = false;
+        }
+    }
+    if hosts.iter().all(|h| h.section.is_none()) || !known {
+        return Dns::default();
+    }
+
+    let Some(main) = main_section(&hosts) else {
+        return Dns::default();
+    };
+    let main_hosts: Vec<&Host> = hosts.iter().filter(|h| h.section.as_deref() == Some(main.as_str())).collect();
+    // Блок основной секции — один на все её имена: у них должны совпадать прочие параметры.
+    let Some(first) = main_hosts.first() else {
+        return Dns::default();
+    };
+    for h in &main_hosts[1..] {
+        if h.prefer != first.prefer || h.net != first.net {
+            cx.diags.error(h.line, format!("resolve-prefer или resolve-net у имени {} отличаются от имени {}: в одном блоке dns они общие", h.name, first.name));
+            return Dns::default();
+        }
+    }
+    let Some(main_def) = defs.get(&main) else {
+        return Dns::default();
+    };
+    let mut dns = Dns {
+        main: block(main_def, first.prefer, first.net.clone(), cx),
+        zones: Vec::new(),
+    };
+    for h in hosts.iter().filter(|h| h.section.as_deref() != Some(main.as_str())) {
+        let resolver = match h.section.as_ref().and_then(|n| defs.get(n)) {
+            Some(def) => block(def, h.prefer, h.net.clone(), cx),
+            None => system(h.prefer, h.net.clone()),
+        };
+        dns.zones.push((h.name.clone(), resolver));
+    }
+    dns
+}
+
+/// Одно имя — один набор параметров. Конфликт — ошибка на строке второго сервера.
+fn add_server(
+    hosts: &mut Vec<Host>,
+    name: String,
+    section: Option<String>,
+    prefer: IpFamily,
+    net: Vec<IpNet>,
+    line: usize,
+    cx: &mut Ctx<'_>,
+) {
+    let Some(h) = hosts.iter_mut().find(|h| h.name == name) else {
+        hosts.push(Host { name, line, section, prefer, net, servers: 1 });
+        return;
+    };
+    h.servers += 1;
+    if h.section != section {
+        cx.diags.error(
+            line,
+            format!("имя {name} задано и {}, и {}: UniProxy выбирает DNS-серверы по имени, одно имя — один набор", what(&h.section), what(&section)),
+        );
+    } else if h.prefer != prefer || h.net != net {
+        cx.diags.error(line, format!("resolve-prefer или resolve-net у серверов имени {name} различаются: UniProxy задаёт их на имя"));
+    }
+}
+
+fn what(section: &Option<String>) -> String {
+    match section {
+        Some(n) => format!("с resolvers {n}"),
+        None => "без resolvers".to_string(),
+    }
+}
+
+/// Секция с наибольшим числом серверов; при равенстве та, что раньше в файле.
+fn main_section(hosts: &[Host]) -> Option<String> {
+    let mut best: Option<(&str, usize)> = None;
+    for h in hosts {
+        let Some(name) = h.section.as_deref() else { continue };
+        let total: usize = hosts.iter().filter(|x| x.section.as_deref() == Some(name)).map(|x| x.servers).sum();
+        if best.is_none_or(|(_, n)| total > n) {
+            best = Some((name, total));
+        }
+    }
+    best.map(|(name, _)| name.to_string())
+}
+
+/// Блок из секции. Всё записано явно: зоны не должны унаследовать чужие значения.
+fn block(def: &ResolversDef, prefer: IpFamily, networks: Vec<IpNet>, cx: &mut Ctx<'_>) -> Resolver {
+    let servers = if def.nameservers.is_empty() {
+        if def.resolv_conf.is_none() {
+            cx.diags.warn(def.line, "в секции resolvers нет nameserver: UniProxy спрашивает систему");
+        }
+        None
+    } else {
+        if let Some(line) = def.resolv_conf {
+            cx.diags.warn(line, "parse-resolv-conf вместе с nameserver не переносится: берутся только nameserver");
+        }
+        Some(def.nameservers.iter().map(|n| n.addr).collect())
+    };
+    let ms = |v: Option<(u64, usize)>, default: Duration| v.map_or(default, |(ms, _)| Duration::from_millis(ms));
+    let hold = &def.hold;
+    let defaults = Resolver::default();
+    Resolver {
+        servers,
+        every: ms(def.resolve, RESOLVE_DEFAULT),
+        timeout: ms(def.retry, defaults.timeout),
+        attempts: def.retries.map_or(defaults.attempts, |(n, _)| n),
+        prefer,
+        networks,
+        packet_size: def.payload.map_or(defaults.packet_size, |(n, _)| n),
+        hold: DnsHold {
+            nx: Some(ms(hold.nx, HOLD_DEFAULT)),
+            refused: Some(ms(hold.refused, HOLD_DEFAULT)),
+            timeout: Some(ms(hold.timeout, HOLD_DEFAULT)),
+            other: Some(ms(hold.other, HOLD_DEFAULT)),
+            obsolete: ms(hold.obsolete, Duration::ZERO),
+        },
+    }
+}
+
+/// Имя без `resolvers` рядом с другими: средства системы, как при запуске у HAProxy.
+fn system(prefer: IpFamily, networks: Vec<IpNet>) -> Resolver {
+    Resolver { servers: None, prefer, networks, ..Resolver::default() }
+}

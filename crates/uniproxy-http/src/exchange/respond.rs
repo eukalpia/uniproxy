@@ -1,11 +1,15 @@
 //! From a server's response to the client's: rules, compression, cookies, the cache, and
 //! whether both connections can be used again.
 
+use std::time::Duration;
+
 use uniproxy_buf::Buf;
 use uniproxy_core::lb::Lease;
 use uniproxy_core::upstream::Upstream;
 use uniproxy_h1::{BodyKind, Header, Limits, Method, Response, Status, Version, connection_tokens, parse_response, response_body};
 use uniproxy_route::RouteId;
+use uniproxy_rt as rt;
+use uniproxy_rules::{Suspend, TimeoutKind, Verdict};
 
 use super::acquire::Acquired;
 use super::{Body, Exchange, Fail, Head, Outlet, Owned, compress};
@@ -95,8 +99,9 @@ pub(super) async fn respond<O: Outlet>(
     };
 
     // A 101 belongs to the upgrade: nothing below touches it.
-    let edited = if upgrade { None } else { response_rules(&pages, &resp, server, lease, *reused, plan, ex) };
-    let edited = match edited {
+    let ruled = if upgrade { Ruled::default() } else { response_rules(&pages, &resp, server, lease, *reused, plan, ex).await };
+    let idle = ruled.idle.map_or(idle, |limit| idle.with_limit(limit));
+    let edited = match ruled.edited {
         Some(Edited::Reply(bytes)) => {
             // The server's response is discarded together with its connection.
             let cut_request = asked != Asked::Whole;
@@ -166,7 +171,7 @@ pub(super) async fn respond<O: Outlet>(
 
     if upgrade {
         let early = buf.as_ref().expect("buffer").as_slice().to_vec();
-        let (up, down) = out.tunnel(server, &early, route.tunnel).await;
+        let (up, down) = out.tunnel(server, &early, plan.times.tunnel).await;
         ex.bytes_in += up;
         ex.bytes_out += down;
         return Ok(Passed { client_open: false, server_clean: false, cut_request });
@@ -221,23 +226,50 @@ enum Edited {
     Reply(Vec<u8>),
 }
 
+/// What came of the rules on a response.
+#[derive(Default)]
+struct Ruled {
+    /// `None`: they change nothing.
+    edited: Option<Edited>,
+    /// `set-timeout server`: the longest silence of the server while its body goes by.
+    idle: Option<Duration>,
+}
+
 /// Runs the rules on a server's response: `http-response` of the route then of the site
-/// (HAProxy: backend, then frontend), then `http-after-response` in the same order. `None`
-/// when they change nothing.
-fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &ServerConn, lease: &Lease, reused: bool, plan: &Plan, ex: &mut Exchange) -> Option<Edited> {
+/// (HAProxy: backend, then frontend), then `http-after-response` in the same order. A `pause`
+/// holds the response, and the rules after it run then.
+async fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &ServerConn, lease: &Lease, reused: bool, plan: &Plan, ex: &mut Exchange) -> Ruled {
     let w = pages.w;
-    let snap = pages.snap?;
+    let Some(snap) = pages.snap else { return Ruled::default() };
     let site = &w.svc.site_rules[plan.site];
     let sets = [&w.svc.route_rules[plan.route].1, &site.resp, &w.svc.route_after[plan.route], &site.after];
     let mut edits = uniproxy_rules::Edits::default();
-    let answer = snap.with_ctx(w, plan.route, |req| {
-        let ctx = ResCtx { req, status: resp.status, headers: resp.headers, backend: Some(backend_view(server.transport(), lease, reused)), res_caps: &ex.resp_captures };
-        let mut scratch = uniproxy_acl::conv::Scratch::default();
-        sets.iter().filter(|s| !s.is_empty()).find_map(|s| match s.eval(&ctx, &mut scratch, &mut edits) {
-            uniproxy_rules::Verdict::Respond(r) => Some(r),
-            _ => None,
-        })
-    });
+    // The list that a `pause` stopped, and the rule in it that is next.
+    let (mut list, mut rule) = (0, 0);
+    let answer = loop {
+        let verdict = snap.with_ctx(w, plan.route, |req| {
+            let ctx = ResCtx { req, status: resp.status, headers: resp.headers, backend: Some(backend_view(server.transport(), lease, reused)), res_caps: &ex.resp_captures };
+            let mut scratch = uniproxy_acl::conv::Scratch::default();
+            while let Some(set) = sets.get(list) {
+                let verdict = set.eval_from(&ctx, &mut scratch, &mut edits, rule);
+                if edits.suspended().is_some() || verdict != Verdict::Continue {
+                    return verdict;
+                }
+                (list, rule) = (list + 1, 0);
+            }
+            Verdict::Continue
+        });
+        match (verdict, edits.suspended()) {
+            (Verdict::Respond(r), _) => break Some(r),
+            // The other waits are for requests only.
+            (Verdict::Continue, Some(Suspend::Pause(time))) => {
+                rule = edits.resume_at();
+                rt::sleep(time).await;
+            }
+            (Verdict::Continue, _) => break None,
+        }
+    };
+    let idle = edits.timeout(TimeoutKind::Server);
     if let Some(txn) = &plan.txn {
         txn.keep(&edits);
     }
@@ -246,18 +278,18 @@ fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &ServerCon
         ex.status = reply::status_of(&bytes);
         ex.term = "PR";
         ex.bytes_out = bytes.len() as u64;
-        return Some(Edited::Reply(bytes));
+        return Ruled { edited: Some(Edited::Reply(bytes)), idle };
     }
     let (status, reason, headers) = (edits.status(), edits.reason(), edits.response_headers());
     if status.is_none() && reason.is_none() && headers.is_none() {
-        return None;
+        return Ruled { edited: None, idle };
     }
     let reason = match (status, reason) {
         (_, Some(r)) => r.as_bytes().to_vec(),
         (Some(code), None) => uniproxy_rules::eval::reason_phrase(code).as_bytes().to_vec(),
         (None, None) => resp.reason.to_vec(),
     };
-    Some(Edited::Head { status: status.unwrap_or(resp.status), reason, headers: headers.map(<[_]>::to_vec) })
+    Ruled { edited: Some(Edited::Head { status: status.unwrap_or(resp.status), reason, headers: headers.map(<[_]>::to_vec) }), idle }
 }
 
 /// The connection that answered, as response rules see it (`bc_*`, `srv_*`, `ssl_bc_*`).

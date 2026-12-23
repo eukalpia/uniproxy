@@ -17,6 +17,7 @@
 //! 3. For [`BodyKind::Chunked`], feed the body to a [`ChunkedDecoder`].
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 #![deny(missing_docs)]
 
 mod body;

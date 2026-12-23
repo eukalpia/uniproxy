@@ -4,10 +4,12 @@ use std::fmt;
 use std::time::Duration;
 
 use regex::bytes::Regex;
+use uniproxy_acl::lists::Wanted;
 use uniproxy_acl::cond::{Condition, Expr};
 
-use crate::edits::{Expect, LogLevel};
+use crate::edits::{Expect, LogLevel, TimeoutKind};
 use crate::logfmt::LogFmt;
+use crate::uri::normalize::Normalizer;
 
 /// Which rule list a rule belongs to. Each has its own column of the action matrix (4.3): the
 /// HTTP phases have three, the TCP phases have four.
@@ -146,6 +148,20 @@ impl RuleSet {
         self.rules.is_empty()
     }
 
+    /// Whether a rule normalizes the target (`normalize-uri`).
+    pub fn normalizes_uri(&self) -> bool {
+        self.rules.iter().any(|r| matches!(r.action, Action::Normalize(_)))
+    }
+
+    /// The longest time a `wait-for-body` rule waits; zero when there is none.
+    pub fn longest_body_wait(&self) -> Duration {
+        let waits = self.rules.iter().filter_map(|r| match r.action {
+            Action::WaitForBody { time, .. } => Some(time),
+            _ => None,
+        });
+        waits.max().unwrap_or_default()
+    }
+
     /// Whether a rule sets or removes a variable.
     pub fn changes_vars(&self) -> bool {
         self.rules.iter().any(|r| matches!(r.action, Action::SetVar { .. } | Action::SetVarFmt { .. } | Action::UnsetVar(_)))
@@ -206,6 +222,8 @@ impl fmt::Debug for RuleSet {
 pub(crate) struct Rule {
     pub(crate) condition: Option<Condition>,
     pub(crate) action: Action,
+    /// The action itself (not its condition) may ask for what is not known yet.
+    pub(crate) asks: bool,
 }
 
 /// What a rule does. Final actions end evaluation; the others record into `Edits`.
@@ -259,6 +277,8 @@ pub(crate) enum Action {
         fmt: LogFmt,
     },
     UnsetVar(String),
+    /// `add-acl`, `del-acl`, `set-map`, `del-map`.
+    ChangeList(ListChange),
     SetLogLevel(LogLevel),
     SetStatus {
         code: u16,
@@ -309,6 +329,25 @@ pub(crate) enum Action {
     SetSrc(Expr),
     /// `set-dst <expr>`.
     SetDst(Expr),
+    /// `normalize-uri <normalizer>`: rewrites the request target (HTTP request rules).
+    Normalize(Normalizer),
+    /// `set-timeout <kind> <time or expr>`.
+    SetTimeout { kind: TimeoutKind, time: TimeArg },
+    /// `set-retries <int or expr>`.
+    SetRetries(Value),
+    /// `disable-l7-retry`: only connection failures are retried.
+    DisableL7Retry,
+    /// `pause <time or expr>`: the evaluation stops for the time, then the rules after it run.
+    Pause(TimeArg),
+    /// `wait-for-body time <time> [at-least <bytes>]`: the evaluation stops until the body is
+    /// there (`enough` bytes, or all of it), or the time is over.
+    WaitForBody { time: Duration, enough: usize },
+}
+
+/// A time of a rule line: a constant, or an expression that gives milliseconds.
+pub(crate) enum TimeArg {
+    Const(Duration),
+    Expr(Expr),
 }
 
 /// The update of a general purpose counter or tag (configuration.txt 4.4 `sc-*`).
@@ -415,6 +454,20 @@ pub(crate) enum Cookie {
     Fmt(LogFmt),
     /// `clear-cookie NAME[=]`: the same text with `; Max-Age=0`.
     Clear(Vec<u8>),
+}
+
+/// A rule that changes a map or the file of an ACL.
+pub(crate) struct ListChange {
+    pub list: Wanted,
+    pub key: LogFmt,
+    pub what: ListWhat,
+}
+
+pub(crate) enum ListWhat {
+    Add,
+    Remove,
+    /// The value.
+    Set(LogFmt),
 }
 
 /// Conditions of `set-var(<name>,<cond>...)` (configuration.txt 7.3.1 `set-var`).

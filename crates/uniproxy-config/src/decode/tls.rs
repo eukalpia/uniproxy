@@ -2,23 +2,23 @@
 
 use std::path::PathBuf;
 
-use crate::error::Diags;
+use crate::error::{Diags, Pos};
 use crate::model::*;
 use crate::syntax::{Kind, Node};
 use crate::value;
 
-use super::util::{fields, get, null_error, path_text, required, text, typed, validate_email};
+use super::util::{bool_value, fields, get, null_error, path_text, required, text, typed};
 
-const TLS_GLOBAL_KEYS: &[&str] = &["acme_email", "acme_ca", "storage", "min_version"];
+const TLS_GLOBAL_KEYS: &[&str] = &["acme_email", "acme_ca", "storage", "min_version", "max_version", "cipher_suites", "curves", "tickets"];
 
-const CLIENT_AUTH_KEYS: &[&str] = &["ca", "verify"];
+const CLIENT_AUTH_KEYS: &[&str] = &["ca", "verify", "crl"];
 
 const MANUAL_TLS_KEYS: &[&str] = &["cert", "key"];
 
 pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls> {
     let entries = fields(d, node, TLS_GLOBAL_KEYS)?;
     let acme_email = match get(entries, "acme_email") {
-        Some(e) => Some(typed(d, &e.value, validate_email)?),
+        Some(e) => Some(typed(d, &e.value, super::util::validate_email)?),
         None => None,
     };
     let acme_ca = match get(entries, "acme_ca") {
@@ -30,13 +30,30 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
         None => None,
     };
     let min_version = match get(entries, "min_version") {
-        Some(e) => typed(d, &e.value, value::parse_min_tls_version)?,
-        None => MinTlsVersion::default(),
+        Some(e) => typed(d, &e.value, value::parse_tls_version)?,
+        None => TlsVersion::Tls12,
     };
-    Some(GlobalTls { acme_email, acme_ca, storage, min_version })
+    let max_version = match get(entries, "max_version") {
+        Some(e) => typed(d, &e.value, value::parse_tls_version)?,
+        None => TlsVersion::Tls13,
+    };
+    let cipher_suites = match get(entries, "cipher_suites") {
+        Some(e) => decode_suites(d, &e.value)?,
+        None => Vec::new(),
+    };
+    let curves = match get(entries, "curves") {
+        Some(e) => decode_curves(d, &e.value)?,
+        None => Vec::new(),
+    };
+    let tickets = match get(entries, "tickets") {
+        Some(e) => bool_value(d, &e.value)?,
+        None => true,
+    };
+    check_versions(d, node.pos, min_version, max_version, &cipher_suites)?;
+    Some(GlobalTls { acme_email, acme_ca, storage, min_version, max_version, cipher_suites, curves, tickets })
 }
 
-/// `client_auth: { ca: <PEM>, verify: required | optional }`.
+/// `client_auth: { ca: <PEM>, verify: required | optional, crl: <PEM> }`.
 pub(super) fn decode_client_auth(d: &mut Diags, node: &Node) -> Option<ClientAuth> {
     let entries = fields(d, node, CLIENT_AUTH_KEYS)?;
     let ca = required(d, entries, node.pos, "ca").and_then(|n| text(d, n)).map(PathBuf::from);
@@ -52,7 +69,11 @@ pub(super) fn decode_client_auth(d: &mut Diags, node: &Node) -> Option<ClientAut
         },
         None => Some(true),
     };
-    Some(ClientAuth { ca: ca?, required: required_? })
+    let crl = match get(entries, "crl") {
+        Some(e) => Some(path_text(d, &e.value)?),
+        None => None,
+    };
+    Some(ClientAuth { ca: ca?, required: required_?, crl })
 }
 
 pub(super) fn decode_tls(d: &mut Diags, node: &Node) -> Option<TlsMode> {
@@ -94,4 +115,76 @@ pub(super) fn decode_tls(d: &mut Diags, node: &Node) -> Option<TlsMode> {
             None
         }
     }
+}
+
+/// `cipher_suites: [ ... ]`: names in IANA or OpenSSL spelling. Each one must be known.
+pub(super) fn decode_suites(d: &mut Diags, node: &Node) -> Option<Vec<String>> {
+    decode_names(d, node, "cipher_suites", "неизвестный набор шифров", uniproxy_tls::is_cipher_suite, uniproxy_tls::supported_suite_names)
+}
+
+/// `curves: [ ... ]`: `X25519`, `P-256` or `P-384` with their aliases.
+pub(super) fn decode_curves(d: &mut Diags, node: &Node) -> Option<Vec<String>> {
+    decode_names(d, node, "curves", "неизвестная кривая", uniproxy_tls::is_curve, uniproxy_tls::supported_curve_names)
+}
+
+fn decode_names(
+    d: &mut Diags,
+    node: &Node,
+    key: &str,
+    unknown: &str,
+    known: fn(&str) -> bool,
+    supported: fn() -> Vec<String>,
+) -> Option<Vec<String>> {
+    let items = match &node.kind {
+        Kind::Seq(items) => items,
+        _ => {
+            d.err(node.pos, format!("{key}: ожидался список"), Some("например: [TLS_AES_128_GCM_SHA256]".into()));
+            return None;
+        }
+    };
+    if items.is_empty() {
+        d.err(node.pos, format!("{key}: список пуст"), Some("уберите ключ, чтобы взять все значения по умолчанию".into()));
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for item in items {
+        let Some(name) = text(d, item) else {
+            ok = false;
+            continue;
+        };
+        if known(name) {
+            out.push(name.to_string());
+        } else {
+            d.err(item.pos, format!("{unknown} \"{name}\""), Some(format!("поддерживаются: {}", supported().join("; "))));
+            ok = false;
+        }
+    }
+    ok.then_some(out)
+}
+
+/// Impossible combinations of versions: `min_version` above `max_version`, and a version that
+/// is allowed but has no cipher suite left in `cipher_suites`.
+pub(super) fn check_versions(d: &mut Diags, pos: Pos, min: TlsVersion, max: TlsVersion, suites: &[String]) -> Option<()> {
+    if min > max {
+        d.err(pos, "min_version выше max_version", Some("например: min_version: \"1.2\", max_version: \"1.3\"".into()));
+        return None;
+    }
+    if suites.is_empty() {
+        return Some(());
+    }
+    let mut ok = true;
+    for (version, label) in [(TlsVersion::Tls12, "1.2"), (TlsVersion::Tls13, "1.3")] {
+        let allowed = (min..=max).contains(&version);
+        let has = suites.iter().any(|s| uniproxy_tls::suite_version(s) == Some(version));
+        if allowed && !has {
+            d.err(
+                pos,
+                format!("в cipher_suites нет ни одного набора для TLS {label}, а эта версия разрешена"),
+                Some("добавьте набор этой версии или сузьте min_version/max_version".into()),
+            );
+            ok = false;
+        }
+    }
+    ok.then_some(())
 }

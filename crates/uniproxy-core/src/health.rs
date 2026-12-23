@@ -31,6 +31,7 @@ use crate::lb::{AdminState, Pool, Server};
 
 pub mod protocols;
 use protocols::Protocol;
+use uniproxy_rt::note;
 
 /// Most bytes one check reads from a backend for an expect (HAProxy-like bound, 16 KiB).
 pub const READ_LIMIT: usize = 16 * 1024;
@@ -293,7 +294,7 @@ pub async fn run_tcp_checks(pool: Arc<Pool>, params: CheckParams) {
     let n = pool.servers().len().max(1) as u32;
     let (init_up, _) = initial_state(params.init_state, params.rise, params.fall);
     for (i, server) in pool.servers().iter().enumerate() {
-        server.set_up(init_up);
+        server.begin(init_up);
         server.passive().configure(params.observe, params.error_limit, params.on_error);
         let (server, params) = (server.clone(), params.clone());
         let delay = params.every * i as u32 / n;
@@ -343,8 +344,9 @@ async fn check_loop(server: Arc<Server>, p: CheckParams) {
                     if up {
                         up = false;
                         health = 0;
+                        server.check_failed();
                         server.set_up(false);
-                        eprintln!("uniproxy: Server {} is DOWN, reason: passive error (mark-down)", server.name());
+                        note!("Server {} is DOWN, reason: passive error (mark-down)", server.name());
                     }
                 }
             }
@@ -376,11 +378,11 @@ async fn check_loop(server: Arc<Server>, p: CheckParams) {
         if p.log_checks {
             match &result {
                 Err(why) if last_failure.as_deref() != Some(why.as_str()) => {
-                    eprintln!("uniproxy: {}", failure_line(server.name(), why, took, health, p.rise, p.fall));
+                    note!("{}", failure_line(server.name(), why, took, health, p.rise, p.fall));
                     last_failure = Some(why.clone());
                 }
                 Ok(_) if last_failure.is_some() => {
-                    eprintln!("uniproxy: {}", success_line(server.name(), took, health, p.rise, p.fall));
+                    note!("{}", success_line(server.name(), took, health, p.rise, p.fall));
                     last_failure = None;
                 }
                 _ => {}
@@ -411,15 +413,18 @@ async fn sleep_until_or_passive(server: &Server, until: std::time::Instant) {
 
 /// Feeds one result (a check, or a passive failure) into the counter and logs a state change.
 fn apply_result(server: &Server, p: &CheckParams, up: &mut bool, health: &mut u32, ok: bool, why: &str) {
+    if !ok && *health > 0 {
+        server.check_failed();
+    }
     let (new_up, new_health, changed) = step_state(*up, *health, p.rise, p.fall, ok);
     *up = new_up;
     *health = new_health;
     if changed {
         server.set_up(new_up);
         if new_up {
-            eprintln!("uniproxy: Server {} is UP", server.name());
+            note!("Server {} is UP", server.name());
         } else {
-            eprintln!("uniproxy: Server {} is DOWN, reason: {why}", server.name());
+            note!("Server {} is DOWN, reason: {why}", server.name());
         }
     }
 }
@@ -644,7 +649,7 @@ async fn agent_loop(server: Arc<Server>, a: AgentCheck, timeout: Duration) {
         if server.is_placed() {
             match agent_once(&server, &a, timeout).await {
                 Ok(reply) => agent::apply(&server, &reply),
-                Err(why) => eprintln!("uniproxy: agent check for server {} failed: {why}", server.name()),
+                Err(why) => note!("agent check for server {} failed: {why}", server.name()),
             }
         }
         rt::sleep_until(started + a.inter).await;

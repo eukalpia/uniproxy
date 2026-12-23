@@ -14,6 +14,7 @@
 //! flow control, the connection-level rules and the abuse defences. The design
 //! notes and the requirement list are in `docs/learn/05-http2.md`.
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod config;
 mod conn;

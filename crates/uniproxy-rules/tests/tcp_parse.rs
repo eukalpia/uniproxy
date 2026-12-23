@@ -99,7 +99,9 @@ fn every_tcp_action_is_implemented_or_listed_exactly_once() {
 #[test]
 fn http_lists_are_unchanged() {
     // The HTTP matrix and its lists keep their shape: the TCP additions are separate tables.
-    assert_eq!(IMPLEMENTED.len(), 34, "25 + the 9 stick-table actions (HTTP phases)");
+    for kw in ["normalize-uri", "set-timeout", "set-retries", "disable-l7-retry", "pause", "wait-for-body"] {
+        assert!(IMPLEMENTED.contains(&kw), "{kw} is an HTTP action implemented here");
+    }
     assert!(MATRIX.iter().any(|(k, _)| *k == "accept"));
     assert!(!IMPLEMENTED.contains(&"accept"));
     assert!(NOT_IMPLEMENTED.iter().all(|(k, _)| *k != "accept"));

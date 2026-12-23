@@ -12,7 +12,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
 use dns::{NameServer, Zone, a, srv};
-use support::{free_port, start, write_config};
+use support::{api, free_port, start, write_config};
 
 /// Says `text` to whoever connects.
 fn greeter(text: &'static str) -> SocketAddr {
@@ -94,4 +94,19 @@ fn localhost_is_this_machine_whatever_the_dns_servers_say() {
     let _running = start(&file);
     wait_for(port, &["one"]);
     assert!(dns.ports().is_empty(), "the DNS server was asked");
+}
+
+#[test]
+fn the_runtime_api_shows_how_the_dns_servers_do() {
+    let dns = NameServer::start(Zone::from([("app.test", vec![a([127, 0, 0, 1])])]));
+    let (http, admin) = (free_port(), free_port());
+    let text = format!(
+        "listen: {{http: \"127.0.0.1:{http}\", https: off, admin: \"127.0.0.1:{admin}\"}}\n\
+         dns: {{zones: {{test: {{servers: \"{}\"}}}}}}\nsites:\n  a.example:\n    to: app.test:81\n    health: off\n",
+        dns.addr
+    );
+    let _running = start(&write_config("show-resolvers", &text));
+    let said = api(admin, "", "show resolvers");
+    let (section, server) = ("Resolvers section test\n", format!(" nameserver {}:\n", dns.addr));
+    assert!(said.contains(section) && said.contains(&server) && said.contains("  valid:        1\n"), "{said}");
 }

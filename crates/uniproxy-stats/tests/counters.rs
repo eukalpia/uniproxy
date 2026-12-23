@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use uniproxy_stats::{ClaimError, RegistryBuilder};
+use uniproxy_stats::{ClaimError, RegistryBuilder, ServerState};
 
 const THREADS: usize = 8;
 const PER_THREAD: u64 = 1_000_000;
@@ -171,7 +171,7 @@ fn builder_rejects_bad_input() {
 }
 
 #[test]
-fn server_state_transitions_are_counted() {
+fn a_snapshot_shows_the_state_of_the_servers() {
     let mut b = RegistryBuilder::new();
     let be = b.backend("pool");
     let s1 = b.server(be, "s1", false);
@@ -180,28 +180,15 @@ fn server_state_transitions_are_counted() {
     // Initially up, weight 1, last change at startup.
     let snap = reg.snapshot(5_000);
     assert!(snap.servers[0].up);
-    assert_eq!(snap.servers[0].weight, 1);
-    assert_eq!(snap.servers[0].last_change_secs, 5);
+    assert_eq!((snap.servers[0].weight, snap.servers[0].last_change_secs), (1, 5));
 
-    reg.set_server_up(s1, false, 6_000);
-    reg.set_server_up(s1, false, 7_000); // no change, not counted
-    reg.server_check_failed(s1);
-    reg.server_check_failed(s1);
-    reg.set_server_weight(s1, 7);
+    let state = ServerState { up: false, weight: 7, check_failures: 2, down_transitions: 1, last_change_ms: 6_000 };
+    reg.set_server(s1, state);
     let snap = reg.snapshot(9_000);
     let srv = &snap.servers[0];
     assert!(!srv.up);
-    assert_eq!(srv.down_transitions, 1);
-    assert_eq!(srv.check_failures, 2);
-    assert_eq!(srv.weight, 7);
-    assert_eq!(srv.last_change_secs, 3);
-    assert_eq!(snap.backends[0].servers, 1);
-    assert_eq!(snap.backends[0].servers_up, 0);
-
-    reg.set_server_up(s1, true, 10_000);
-    let snap = reg.snapshot(10_000);
-    assert!(snap.servers[0].up);
-    assert_eq!(snap.servers[0].down_transitions, 1);
+    assert_eq!((srv.weight, srv.check_failures, srv.down_transitions, srv.last_change_secs), (7, 2, 1, 3));
+    assert_eq!((snap.backends[0].servers, snap.backends[0].servers_up), (1, 0));
 }
 
 #[test]

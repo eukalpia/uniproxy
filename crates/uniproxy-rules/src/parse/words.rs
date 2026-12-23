@@ -39,7 +39,7 @@ pub(super) fn parse_inspect_delay(text: &str, phase: Phase) -> PResult<Duration>
 
 /// A HAProxy time: digits and an optional unit (`us`, `ms`, `s`, `m`, `h`, `d`). No unit means
 /// milliseconds. `None` on a bad form or an overflow.
-fn parse_time(text: &str) -> Option<Duration> {
+pub(super) fn parse_time(text: &str) -> Option<Duration> {
     let digits = text.bytes().take_while(u8::is_ascii_digit).count();
     if digits == 0 {
         return None;

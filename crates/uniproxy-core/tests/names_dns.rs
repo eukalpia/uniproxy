@@ -168,3 +168,24 @@ fn zones_have_dns_servers_of_their_own() {
     let e = Names::watch([srv], &Sources::system()).err().expect("nobody to ask");
     assert!(e.contains("dns.servers"), "{e}");
 }
+
+/// What `show resolvers` tells about each server.
+#[test]
+fn queries_and_answers_are_counted() {
+    let good = NameServer::start(Zone::from([("app.test", vec![a([10, 0, 0, 1])])]));
+    let mute = NameServer::start(Zone::new());
+    mute.stop_answering();
+    let (names, pool) = follow(one("app.test"), &only(dns(&[&good, &mute])));
+    good.set("app.test", vec![a([10, 0, 0, 2])]);
+    until("the move", || at(&pool) == ["10.0.0.2:80"]);
+    good.set("app.test", vec![]);
+    let count = |server: usize, name: &str| {
+        let r = &names.resolvers()[0];
+        assert_eq!((r.name.as_str(), r.servers.len()), ("dns", 2));
+        r.servers[server].1.all().into_iter().find(|c| c.0 == name).unwrap().1
+    };
+    until("what has no such name", || count(0, "nx") > 0);
+    until("no answer", || count(1, "timeout") > 0);
+    assert!(count(0, "sent") >= count(0, "valid") + count(0, "nx") && count(0, "valid") >= 2);
+    assert_eq!((count(0, "update"), count(1, "valid"), count(1, "update")), (2, 0, 0));
+}

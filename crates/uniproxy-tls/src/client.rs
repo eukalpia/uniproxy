@@ -4,15 +4,18 @@ use std::io;
 use std::sync::Arc;
 
 use rustls::client::ClientConnection;
+use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime, pem::PemObject};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 use uniproxy_buf::Buf;
 use uniproxy_rt::TcpStream;
 
 use crate::engine::Engine;
 use crate::error::Error;
+use crate::params::TlsParams;
 
 /// Which certificates a backend connection trusts.
 #[derive(Debug, Clone)]
@@ -30,16 +33,107 @@ pub enum RootsChoice {
 /// Builds a client configuration: TLS 1.2 and 1.3 only, the `ring` provider, the given ALPN
 /// offer, and the chosen trust roots.
 pub fn client_config(roots: RootsChoice, alpn: &[&[u8]]) -> Result<Arc<ClientConfig>, Error> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let builder = ClientConfig::builder_with_provider(provider.clone())
-        .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])?;
-    let mut cfg = match roots {
-        RootsChoice::WebPki => {
-            let store = RootCertStore {
-                roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-            };
-            builder.with_root_certificates(store).with_no_client_auth()
+    client_config_with(ClientOptions {
+        roots,
+        alpn: alpn.iter().map(|p| p.to_vec()).collect(),
+        ..ClientOptions::default()
+    })
+}
+
+/// Everything a backend connection can be configured with (`backend_tls`).
+#[derive(Clone)]
+pub struct ClientOptions {
+    /// Which certificates are trusted.
+    pub roots: RootsChoice,
+    /// ALPN protocols offered, in order.
+    pub alpn: Vec<Vec<u8>>,
+    /// Versions, cipher suites, curves.
+    pub params: TlsParams,
+    /// Client certificate and key we present to the server, both PEM (`cert` and `key`).
+    pub identity: Option<(Vec<u8>, Vec<u8>)>,
+    /// PEM with the revocation lists that apply to the server's certificate chain (`crl`).
+    pub crl_pem: Option<Vec<u8>>,
+    /// The name the server certificate must carry, instead of the SNI (`verify_host`).
+    pub verify_host: Option<ServerName<'static>>,
+}
+
+// Not derived: `identity` holds a private key, which must not reach a log through `Debug`.
+impl std::fmt::Debug for ClientOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientOptions")
+            .field("roots", &self.roots)
+            .field("alpn", &self.alpn)
+            .field("params", &self.params)
+            .field("identity", &self.identity.as_ref().map(|_| "<redacted>"))
+            .field("crl_pem", &self.crl_pem.as_ref().map(|c| c.len()))
+            .field("verify_host", &self.verify_host)
+            .finish()
+    }
+}
+
+impl Default for ClientOptions {
+    fn default() -> Self {
+        ClientOptions {
+            roots: RootsChoice::WebPki,
+            alpn: Vec::new(),
+            params: TlsParams::default(),
+            identity: None,
+            crl_pem: None,
+            verify_host: None,
         }
+    }
+}
+
+/// Builds a client configuration from [`ClientOptions`]. Revocation and a different verified name
+/// need the webpki verifier; without them the configuration is the plain one.
+pub fn client_config_with(o: ClientOptions) -> Result<Arc<ClientConfig>, Error> {
+    let provider = Arc::new(o.params.provider()?);
+    let versions = o.params.versions()?;
+    let builder = ClientConfig::builder_with_provider(provider.clone()).with_protocol_versions(&versions)?;
+    let custom = o.crl_pem.is_some() || o.verify_host.is_some();
+    let builder = match o.roots {
+        RootsChoice::DangerousInsecureSkipVerifyForTestBackends => {
+            if custom {
+                return Err(Error::Roots("verify: false cannot be combined with crl or verify_host".into()));
+            }
+            builder
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(SkipServerVerification::new(provider)))
+        }
+        roots => {
+            let store = Arc::new(roots_store(roots)?);
+            if !custom {
+                builder.with_root_certificates(store)
+            } else {
+                let mut verifier = WebPkiServerVerifier::builder_with_provider(store, provider);
+                if let Some(pem) = &o.crl_pem {
+                    verifier = verifier.with_crls(crate::params::crls_from_pem(pem)?).enforce_revocation_expiration();
+                }
+                let inner = verifier.build().map_err(|e| Error::Roots(e.to_string()))?;
+                match o.verify_host {
+                    None => builder.with_webpki_verifier(inner),
+                    Some(name) => builder
+                        .dangerous()
+                        .with_custom_certificate_verifier(Arc::new(VerifyAs { inner, name })),
+                }
+            }
+        }
+    };
+    let mut cfg = match &o.identity {
+        None => builder.with_no_client_auth(),
+        Some((cert, key)) => {
+            let (chain, key) = identity_from_pem(cert, key)?;
+            builder.with_client_auth_cert(chain, key)?
+        }
+    };
+    cfg.alpn_protocols = o.alpn;
+    Ok(Arc::new(cfg))
+}
+
+/// The trust store for `roots`. Not used for the insecure test choice.
+fn roots_store(roots: RootsChoice) -> Result<RootCertStore, Error> {
+    match roots {
+        RootsChoice::WebPki => Ok(RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() }),
         RootsChoice::CustomCaPem(pem) => {
             let mut store = RootCertStore::empty();
             let mut n = 0usize;
@@ -51,15 +145,73 @@ pub fn client_config(roots: RootsChoice, alpn: &[&[u8]]) -> Result<Arc<ClientCon
             if n == 0 {
                 return Err(Error::Roots("no CA certificate in PEM input".into()));
             }
-            builder.with_root_certificates(store).with_no_client_auth()
+            Ok(store)
         }
-        RootsChoice::DangerousInsecureSkipVerifyForTestBackends => builder
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(SkipServerVerification::new(provider)))
-            .with_no_client_auth(),
-    };
-    cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
-    Ok(Arc::new(cfg))
+        RootsChoice::DangerousInsecureSkipVerifyForTestBackends => {
+            Err(Error::Roots("no trust store for the insecure test choice".into()))
+        }
+    }
+}
+
+/// The client certificate chain and key from PEM (`cert` may hold intermediates after the leaf).
+fn identity_from_pem(
+    cert: &[u8],
+    key: &[u8],
+) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>), Error> {
+    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert)
+        .collect::<Result<_, _>>()
+        .map_err(|e| Error::Pem(e.to_string()))?;
+    if chain.is_empty() {
+        return Err(Error::MissingCertificate);
+    }
+    let key = PrivateKeyDer::from_pem_slice(key).map_err(|e| match e {
+        rustls::pki_types::pem::Error::NoItemsFound => Error::MissingKey,
+        other => Error::Pem(other.to_string()),
+    })?;
+    Ok((chain, key))
+}
+
+/// Checks the certificate against `inner` as if the server were named `name`. The SNI is
+/// untouched: it is what the server selects its certificate by.
+#[derive(Debug)]
+struct VerifyAs {
+    inner: Arc<WebPkiServerVerifier>,
+    name: ServerName<'static>,
+}
+
+impl ServerCertVerifier for VerifyAs {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        _sni: &ServerName<'_>,
+        ocsp: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        self.inner.verify_server_cert(end_entity, intermediates, &self.name, ocsp, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
 }
 
 /// A client-side TLS connection on top of a connected [`TcpStream`].

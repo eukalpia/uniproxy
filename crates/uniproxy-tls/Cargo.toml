@@ -19,3 +19,4 @@ uniproxy-rt = { workspace = true }
 
 [dev-dependencies]
 rcgen = "0.14.10"
+time = "0.3.55"

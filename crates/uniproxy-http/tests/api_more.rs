@@ -58,9 +58,7 @@ fn start_with(health: &str) -> Rig {
     let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let front = l.local_addr().unwrap();
     rt::spawn(uniproxy_http::serve_http(LocalAccept::Own(l), Rc::new(Worker::new(svc.clone(), 0, None))));
-    let al = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let admin = al.local_addr().unwrap();
-    rt::spawn(uniproxy_http::serve_admin(al, svc));
+    let admin = admin_of(&svc, Some(TOKEN));
     Rig { front, admin, server: format!("a.test#0/{}", b.addr) }
 }
 
@@ -272,8 +270,10 @@ fn check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks() {
     let srv = rows.iter().find(|r| cell(r, "type") == "2").unwrap_or_else(|| panic!("{stat}"));
     assert_eq!(cell(srv, "check_status"), "L7OK", "HTTP check, server up: {stat}");
     // `show servers state`: srv_check_status is HAProxy's code (L7OK = 15), srv_check_result
-    // is CHK_RES_PASSED (3); columns 10 and 11 counting from 0 (be_id is column 0).
-    let line = state.lines().find(|l| l.starts_with("1 a.test#0 ")).unwrap_or_else(|| panic!("{state}"));
+    // is CHK_RES_PASSED (3); columns 10 and 11 counting from 0 (be_id is column 0, the same
+    // number as in `show stat`: after the frontends http and https).
+    assert_eq!(cell(srv, "iid"), "3", "{stat}");
+    let line = state.lines().find(|l| l.starts_with("3 a.test#0 ")).unwrap_or_else(|| panic!("{state}"));
     let f: Vec<&str> = line.split(' ').collect();
     assert_eq!(f[10], "15", "srv_check_status: {line}");
     assert_eq!(f[11], "3", "srv_check_result: {line}");
@@ -292,7 +292,7 @@ fn show_stat_backend_row_has_queue_length_and_no_check_without_health() {
     let srv = rows.iter().find(|r| cell(r, "type") == "2").unwrap_or_else(|| panic!("{stat}"));
     assert_eq!(cell(srv, "check_status"), "", "health off: no check status: {stat}");
     // No check configured: srv_check_state (column 13) is 0, not CHK_ST_CONFIGURED|ENABLED.
-    let line = state.lines().find(|l| l.starts_with("1 a.test#0 ")).unwrap_or_else(|| panic!("{state}"));
+    let line = state.lines().find(|l| l.starts_with("3 a.test#0 ")).unwrap_or_else(|| panic!("{state}"));
     assert_eq!(line.split(' ').nth(13), Some("0"), "{line}");
 }
 

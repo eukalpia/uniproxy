@@ -12,6 +12,7 @@
 //! a pool belongs to one thread, like the connections that use it.
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 use std::cell::RefCell;
 use std::fmt;

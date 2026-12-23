@@ -51,7 +51,7 @@ pub(super) async fn run<O: Outlet>(
     ex: &mut Exchange,
 ) -> Result<bool, Fail> {
     let (conn, GotHead { buf, len }) = ask(out, request, plan, route, from, pages.w, ex).await?;
-    let answered = Answered { conn: &conn, buf, head_len: len, asked: Asked::Whole, idle: route.idle.into() };
+    let answered = Answered { conn: &conn, buf, head_len: len, asked: Asked::Whole, idle: plan.times.idle.into() };
     let passed = respond(out, plan, route, answered, pages, ex).await?;
     if passed.server_clean {
         conn.keep(route, pages.w);
@@ -69,8 +69,8 @@ async fn ask<O: Outlet>(
     ex: &mut Exchange,
 ) -> Result<(Acquired, GotHead), Fail> {
     let choice = Choice::of(plan, route, from, w);
-    let retry_on = &route.retry_on;
-    let mut tries = Tries::new(route.retries, route.redispatch);
+    let (retry_on, answers) = (&route.retry_on, plan.times.retry_answers);
+    let mut tries = Tries::new(plan.times.retries, route.redispatch);
     // What must not be repeated takes a kept connection only when it is certainly open, and
     // never for the first request of a client connection: later ones a client can send again
     // itself (HAProxy `http-reuse safe`).
@@ -83,10 +83,10 @@ async fn ask<O: Outlet>(
     loop {
         let conn = choice.connection(&mut tries, kept, ex).await?;
         let asked = Instant::now();
-        let miss = match attempt(out, request, &conn, plan, route, w).await {
+        let miss = match attempt(out, request, &conn, plan, w).await {
             Ok(got) => {
                 let bytes = &got.buf.as_ref().expect("buffer").as_slice()[..got.len];
-                let again = tries.left() && (retry_on.statuses.contains(&status_of(bytes)) || (retry_on.junk_response && !parses(bytes, w)));
+                let again = answers && tries.left() && (retry_on.statuses.contains(&status_of(bytes)) || (retry_on.junk_response && !parses(bytes, w)));
                 if !again {
                     ex.ttfb = Some(asked.elapsed());
                     return Ok((conn, got));
@@ -107,8 +107,8 @@ async fn ask<O: Outlet>(
             }
             Miss::NotSent => (retry_on.conn_failure, Fail::Answer(502, "SH")),
             Miss::Refused => (retry_on.conn_failure, Fail::Answer(503, "SC")),
-            Miss::Empty => (retry_on.empty_response, Fail::Answer(502, "SH")),
-            Miss::Timeout => (retry_on.response_timeout, Fail::Answer(504, "sH")),
+            Miss::Empty => (answers && retry_on.empty_response, Fail::Answer(502, "SH")),
+            Miss::Timeout => (answers && retry_on.response_timeout, Fail::Answer(504, "sH")),
             Miss::Final(f) => return Err(f),
         };
         if !(retry && tries.left()) {
@@ -125,9 +125,9 @@ fn parses(head: &[u8], w: &Worker) -> bool {
 }
 
 /// Sends the request and waits for the response head.
-async fn attempt<O: Outlet>(out: &mut O, request: &Request, conn: &Acquired, plan: &Plan, route: &ProxyRoute, w: &Worker) -> Result<GotHead, Miss> {
+async fn attempt<O: Outlet>(out: &mut O, request: &Request, conn: &Acquired, plan: &Plan, w: &Worker) -> Result<GotHead, Miss> {
     let bytes = request.bytes_for(conn.server.transport().addr, plan, w);
-    match send(&conn.server, bytes, route.idle.into()).await {
+    match send(&conn.server, bytes, plan.times.idle.into()).await {
         Ok(_) => {}
         Err(BodyError::SinkTimeout) => return Err(Miss::Timeout),
         // An HTTP/2 server can end a request that it has not read to its end, with an answer or
@@ -137,7 +137,7 @@ async fn attempt<O: Outlet>(out: &mut O, request: &Request, conn: &Acquired, pla
     }
     let mut buf = Some(rt::buf_pool().get());
     loop {
-        let len = read_head(&conn.server, &mut buf, w.svc.opts.max_response_head, route.request).await.map_err(|e| match e {
+        let len = read_head(&conn.server, &mut buf, w.svc.opts.max_response_head, plan.times.request).await.map_err(|e| match e {
             HeadError::Closed => Miss::Empty,
             HeadError::Timeout { .. } => Miss::Timeout,
             HeadError::Io(e) if is_refusal(&e) => Miss::Refused,

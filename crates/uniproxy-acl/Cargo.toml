@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 # Regex matching without backtracking (linear time; see pattern.rs).
 regex = "1.13"
+# Substring search in lists. Already in the tree through regex.
+memchr = "2"
 # Base64 for b64dec / base64 / ub64 converters and JWT segments.
 base64 = "0.23"
 # XXH3 (64-bit, seeded) for the xxh3 converter. Pure Rust; the tests pin it to the C reference.

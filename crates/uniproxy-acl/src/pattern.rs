@@ -1,6 +1,7 @@
 //! Pattern lists and matching methods (configuration.txt 7.1, flags of section 7.2 `acl` lines).
 //!
-//! A [`PatternSet`] is built once from the patterns of one `acl` line (or one `-f` file) and then
+//! A [`PatternSet`] is built once from the patterns of one `acl` line, with the lists that `-f`
+//! names (those can change later, see `lists`), and then
 //! answers [`PatternSet::matches`] for every request. Matching never allocates for string
 //! samples; only samples that must be converted to text (an int sample under `-m str`, say)
 //! build a new buffer.
@@ -11,10 +12,12 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use regex::bytes::{RegexSet, RegexSetBuilder};
 
 use crate::cast::cast;
+use crate::lists::{List, Probe, Way};
 use crate::sample::{Kind, Sample};
 
 mod int;
@@ -64,6 +67,24 @@ impl Method {
             "dom" => Method::Dom,
             _ => return None,
         })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Method::Found => "found",
+            Method::Bool => "bool",
+            Method::Int => "int",
+            Method::Ip => "ip",
+            Method::Bin => "bin",
+            Method::Len => "len",
+            Method::Str => "str",
+            Method::Sub => "sub",
+            Method::Reg => "reg",
+            Method::Beg => "beg",
+            Method::End => "end",
+            Method::Dir => "dir",
+            Method::Dom => "dom",
+        }
     }
 
     /// The default method for a sample type (the angle-bracketed cells of the 7.1 table).
@@ -135,6 +156,7 @@ pub struct PatternSetBuilder {
     reg_sens: Vec<String>,
     reg_insens: Vec<String>,
     bins: HashSet<Box<[u8]>>,
+    lists: Vec<(Arc<List>, usize)>,
 }
 
 impl PatternSetBuilder {
@@ -152,7 +174,15 @@ impl PatternSetBuilder {
             reg_sens: Vec::new(),
             reg_insens: Vec::new(),
             bins: HashSet::new(),
+            lists: Vec::new(),
         }
+    }
+
+    /// Adds a list, whatever will be in it. The rest is as for [`PatternSetBuilder::push`].
+    pub fn push_list(&mut self, list: Arc<List>, icase: bool, op: Option<IntOp>) -> Result<(), String> {
+        let way = list.way(Way { method: self.method, icase, op })?;
+        self.lists.push((list, way));
+        Ok(())
     }
 
     /// Adds one pattern. `icase` is the `-i` state at this point of the line. `op` is an integer
@@ -213,6 +243,7 @@ impl PatternSetBuilder {
             dom: self.dom,
             regs,
             bins: self.bins,
+            lists: self.lists,
         })
     }
 }
@@ -241,7 +272,7 @@ impl RegexSets {
     }
 }
 
-/// A frozen list of patterns with one matching method.
+/// The patterns of an ACL line, with one matching method.
 #[derive(Debug, Clone)]
 pub struct PatternSet {
     method: Method,
@@ -255,6 +286,7 @@ pub struct PatternSet {
     dom: Vec<Item>,
     regs: RegexSets,
     bins: HashSet<Box<[u8]>>,
+    lists: Vec<(Arc<List>, usize)>,
 }
 
 impl PatternSet {
@@ -268,40 +300,24 @@ impl PatternSet {
         match self.method {
             Method::Found => true,
             Method::Bool => matches!(cast(sample, Kind::Bool), Some(Sample::Bool(true))),
-            Method::Int => match cast(sample, Kind::Int) {
-                Some(Sample::Int(v)) => self.ints.iter().any(|r| r.contains(v)),
-                _ => false,
-            },
-            Method::Ip => match cast(sample, Kind::Ip) {
-                Some(Sample::Ip(ip)) => self.ips.iter().any(|p| p.contains(ip)),
-                _ => false,
-            },
-            Method::Len => {
-                let len = match &sample {
-                    Sample::Str(s) | Sample::Bin(s) => s.len(),
-                    _ => match cast(sample.clone(), Kind::Str) {
-                        Some(Sample::Str(s)) => s.len(),
-                        _ => return false,
-                    },
-                };
-                let len = i64::try_from(len).unwrap_or(i64::MAX);
-                self.ints.iter().any(|r| r.contains(len))
+            method => {
+                let hit = |p: Probe<'_>| self.matches_own(p) || self.lists.iter().any(|(l, way)| l.contains(*way, p));
+                probe(method, sample, hit).unwrap_or(false)
             }
-            Method::Bin => match sample {
-                Sample::Bin(b) | Sample::Str(b) => self.bins.contains(&*b),
-                other => match cast(other, Kind::Str) {
-                    Some(Sample::Str(s)) => self.bins.contains(&*s),
-                    _ => false,
-                },
-            },
-            _ => match text_of(sample) {
-                Some(text) => self.matches_text(&text),
-                None => false,
-            },
         }
     }
 
-    /// Matches a string method against bytes. Used directly by map lookups.
+    /// The patterns of the line itself.
+    fn matches_own(&self, probe: Probe<'_>) -> bool {
+        match probe {
+            Probe::Int(v) => self.ints.iter().any(|r| r.contains(v)),
+            Probe::Ip(ip) => self.ips.iter().any(|p| p.contains(ip)),
+            Probe::Text(b) if self.method == Method::Bin => self.bins.contains(b),
+            Probe::Text(t) => self.matches_text(t),
+        }
+    }
+
+    /// Matches a string method against bytes.
     fn matches_text(&self, text: &[u8]) -> bool {
         match self.method {
             Method::Str => self.exact.matches(text),
@@ -318,6 +334,34 @@ impl PatternSet {
             _ => false,
         }
     }
+}
+
+/// Calls `f` with what `method` compares of a sample. `None`: the sample cannot be cast to that.
+pub(crate) fn probe<R>(method: Method, sample: Sample<'_>, f: impl FnOnce(Probe<'_>) -> R) -> Option<R> {
+    Some(match method {
+        Method::Int => match cast(sample, Kind::Int)? {
+            Sample::Int(v) => f(Probe::Int(v)),
+            _ => return None,
+        },
+        Method::Ip => match cast(sample, Kind::Ip)? {
+            Sample::Ip(ip) => f(Probe::Ip(ip)),
+            _ => return None,
+        },
+        Method::Len | Method::Bin => {
+            let bytes = match sample {
+                Sample::Str(b) | Sample::Bin(b) => b,
+                other => match cast(other, Kind::Str)? {
+                    Sample::Str(b) => b,
+                    _ => return None,
+                },
+            };
+            match method {
+                Method::Len => f(Probe::Int(i64::try_from(bytes.len()).unwrap_or(i64::MAX))),
+                _ => f(Probe::Text(&bytes)),
+            }
+        }
+        _ => f(Probe::Text(&text_of(sample)?)),
+    })
 }
 
 /// The text a string method sees: the sample's bytes, cut at the first NUL for binary

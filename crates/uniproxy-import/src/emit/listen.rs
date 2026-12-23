@@ -3,7 +3,7 @@
 use super::{addr, quote};
 use crate::time::format_ms;
 use std::time::Duration;
-use uniproxy_config::model::{AccessLog, Address, ListenOptions, LogConfig, LogFormat, MinTlsVersion};
+use uniproxy_config::model::{AccessLog, Address, ListenOptions, LogConfig, LogFormat, TlsVersion};
 
 pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
     let mut f = Vec::new();
@@ -62,9 +62,9 @@ pub(super) fn listen(http: &Option<Address>, https: &Option<Address>, http_opts:
     )
 }
 
-pub(super) fn tls(min: Option<MinTlsVersion>) -> Option<String> {
+pub(super) fn tls(min: Option<TlsVersion>) -> Option<String> {
     match min {
-        Some(MinTlsVersion::Tls13) => Some("tls: {min_version: \"1.3\"}\n".into()),
+        Some(TlsVersion::Tls13) => Some("tls: {min_version: \"1.3\"}\n".into()),
         _ => None,
     }
 }

@@ -15,4 +15,4 @@ use uniproxy_stick::StickTable;
 pub(crate) use build::build_tables;
 pub(crate) use state::StickState;
 
-pub(crate) type Tables = HashMap<String, Arc<StickTable>>;
+pub type Tables = HashMap<String, Arc<StickTable>>;

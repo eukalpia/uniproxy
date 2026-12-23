@@ -12,10 +12,10 @@ use uniproxy_rt::{self as rt, AsyncStream};
 
 use crate::access_log::{self, LogLine};
 use crate::client_conn::ClientConn;
-use crate::decide::{self, Follows, Memo, Plan};
+use crate::decide::{self, Broken, Follows, Memo, Plan, Waiting};
 use crate::exchange::{self, Body, Exchange, Gone, Head, Inlined, Intake, Outlet};
 use crate::io::{self, BodyError, BodyLimits, HeadError, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head, send, send_bytes};
-use crate::reply::{self, Halt};
+use crate::reply::{self, Halt, OwnReply};
 use crate::server_conn::ServerConn;
 use crate::service::Worker;
 
@@ -63,16 +63,14 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
         let line = w.log.as_ref().map(|_| LogLine::of_head(head));
         let head_only = head.starts_with(b"HEAD ");
         let mut memo = Memo::default();
-        let decided = loop {
-            match decide_head(w, &conn, &buf.as_ref().expect("buffer").as_slice()[..head_len], &mut memo) {
-                Err(Halt::Verify { list, header }) => memo.verify(w, list, header).await,
-                Err(Halt::NeedBody) => match see_body(&client, &mut buf, head_len, w).await {
-                    Ok(body) => memo.body = Some(body),
-                    Err(Some(status)) => break Err(decide::error(w, status)),
-                    Err(None) => return,
-                },
-                other => break other,
-            }
+        let mut asked = Asked { w, conn: &conn, client: &client, buf: &mut buf, head_len };
+        let decided = match asked.decide(&mut memo) {
+            Ok(plan) => Ok(plan),
+            // Boxed: few requests wait, and every connection would carry the state of it.
+            Err(halt) => match Box::pin(decide::settle(&mut asked, halt, &mut memo, w)).await {
+                Some(decided) => decided,
+                None => return,
+            },
         };
         buf.as_mut().expect("buffer").advance(head_len);
 
@@ -88,7 +86,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
                 last_server = ex.server_index.or(last_server);
                 keep
             }
-            Err(Halt::Reply { bytes, close, delay }) => {
+            Err(OwnReply { bytes, close, delay }) => {
                 if let Some(d) = delay {
                     rt::sleep(d).await;
                 }
@@ -96,7 +94,6 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
                 // The body nobody asked for must not be taken for the next request.
                 out.answer(bytes, head_only).await.is_ok() && !close && skip_body(&client, &mut buf, memo.follows, w).await
             }
-            Err(Halt::Verify { .. } | Halt::NeedBody) => unreachable!("settled in the loop above"),
         };
         access_log::finished(w, who, route, line.as_ref(), &ex, memo.txn(), started);
         // Under pressure (a loop lags), idle keep-alive connections are not kept: closing
@@ -112,24 +109,49 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
     }
 }
 
-/// Waits for the beginning of the body, for rules that look at it. `Err` is the status to refuse
-/// with, or `None` when the client has gone.
-async fn see_body<C: AsyncStream>(client: &C, buf: &mut Option<Buf>, head_len: usize, w: &Worker) -> Result<Vec<u8>, Option<u16>> {
-    let mut fields = [Header::default(); 101];
-    let head = &buf.as_ref().expect("buffer").as_slice()[..head_len];
-    let Ok(Status::Complete { value: req, .. }) = parse_request(head, &w.svc.limits, &mut fields) else { return Err(Some(400)) };
-    let body = request_body(&req).map_err(|e| Some(e.status_code()))?;
-    // A client that waits for a 100 would wait for us, and we for it.
-    let waits = expects_continue(req.headers) && buf.as_ref().is_some_and(|b| b.len() == head_len);
-    let limit = w.svc.opts.head_timeout;
-    if waits {
-        send_bytes(client, b"HTTP/1.1 100 Continue\r\n\r\n".to_vec(), limit).await.map_err(|_| None)?;
+/// A request whose head, the first `head_len` bytes of `buf`, is being decided.
+struct Asked<'a, C> {
+    w: &'a Worker,
+    conn: &'a Rc<ClientConn>,
+    client: &'a C,
+    buf: &'a mut Option<Buf>,
+    head_len: usize,
+}
+
+impl<C> Asked<'_, C> {
+    fn head(&self) -> &[u8] {
+        &self.buf.as_ref().expect("buffer").as_slice()[..self.head_len]
     }
-    io::peek_body(client, buf, head_len, body, decide::BODY_SEEN, &w.svc.limits, limit).await.map_err(|e| match e {
-        BodyError::Framing(_) | BodyError::TooLarge => Some(400),
-        BodyError::Timeout => Some(408),
-        BodyError::Source | BodyError::Sink | BodyError::SinkTimeout => None,
-    })
+}
+
+impl<C: AsyncStream> Waiting for Asked<'_, C> {
+    fn decide(&self, memo: &mut Memo) -> Result<Plan, Halt> {
+        decide_head(self.w, self.conn, self.head(), memo)
+    }
+
+    async fn pause(&mut self, time: Duration) -> Result<(), Broken> {
+        match io::hold(self.client, self.buf, time).await {
+            true => Ok(()),
+            false => Err(Broken::Gone),
+        }
+    }
+
+    async fn body(&mut self, enough: usize, time: Duration) -> Result<Vec<u8>, Broken> {
+        let limits = &self.w.svc.limits;
+        let mut fields = [Header::default(); 101];
+        let Ok(Status::Complete { value: req, .. }) = parse_request(self.head(), limits, &mut fields) else { return Err(Broken::Refused(400)) };
+        let body = request_body(&req).map_err(|e| Broken::Refused(e.status_code()))?;
+        // A client that waits for a 100 would wait for us, and we for it.
+        if expects_continue(req.headers) && self.buf.as_ref().is_some_and(|b| b.len() == self.head_len) {
+            let go_on = b"HTTP/1.1 100 Continue\r\n\r\n".to_vec();
+            send_bytes(self.client, go_on, self.w.svc.opts.head_timeout).await.map_err(|_| Broken::Gone)?;
+        }
+        io::peek_body(self.client, self.buf, self.head_len, body, enough, limits, time).await.map_err(|e| match e {
+            BodyError::Framing(_) | BodyError::TooLarge => Broken::Refused(400),
+            BodyError::Timeout => Broken::Refused(408),
+            BodyError::Source | BodyError::Sink | BodyError::SinkTimeout => Broken::Gone,
+        })
+    }
 }
 
 /// Throws away the body of a request that was answered without it. False when that cannot be
@@ -311,7 +333,7 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
             return (0, 0);
         }
         // Nothing of the client is waiting: `check` refuses an upgrade that is followed by more.
-        let moved = pipe(self.io, server, idle).await;
+        let moved = pipe(self.io, server, idle, |_, _| {}).await;
         (moved.up, first + moved.down)
     }
 

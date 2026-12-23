@@ -3,6 +3,7 @@
 //! see `docs/learn/05-http2.md` for the design notes and the requirements that
 //! the connection layer has to satisfy.
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod error;
 pub mod frame;

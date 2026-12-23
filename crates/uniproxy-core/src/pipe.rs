@@ -35,13 +35,27 @@ pub struct Stats {
     pub end: End,
 }
 
+/// Which way bytes go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// To the server.
+    Up,
+    /// To the client.
+    Down,
+}
+
 /// Forwards `client` ⇄ `server` until both sides close, one fails, or the pair is idle.
-/// The caller closes both sockets afterwards (by dropping them).
-pub async fn pipe<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, idle: Duration) -> Stats {
+/// `count` is told about all bytes as they come. The caller closes both sockets afterwards (by
+/// dropping them).
+pub async fn pipe<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, idle: Duration, count: impl Fn(Way, u64)) -> Stats {
     let last = Cell::new(Instant::now());
     let (moved_up, moved_down) = (Cell::new(0), Cell::new(0));
-    let mut up = pin!(one_way(client, server, &last, &moved_up));
-    let mut down = pin!(one_way(server, client, &last, &moved_down));
+    let moved = |way, sum: &Cell<u64>, n| {
+        sum.set(sum.get() + n);
+        count(way, n);
+    };
+    let mut up = pin!(one_way(client, server, &last, |n| moved(Way::Up, &moved_up, n)));
+    let mut down = pin!(one_way(server, client, &last, |n| moved(Way::Down, &moved_down, n)));
     // One timer per connection, re-armed only when it fires (HAProxy keeps a single
     // expiry date per stream the same way), instead of a timer per recv.
     let mut watchdog = pin!(async {
@@ -86,8 +100,8 @@ pub async fn pipe<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, idle: 
 }
 
 /// Copies `from` → `to` until EOF (then half-closes `to`) or an error.
-/// Counts the bytes in `moved`. Returns how it ended (`Closed` = clean EOF).
-async fn one_way<F: AsyncStream, T: AsyncStream>(from: &F, to: &T, last: &Cell<Instant>, moved: &Cell<u64>) -> End {
+/// Tells `moved` about the bytes. Returns how it ended (`Closed` = clean EOF).
+async fn one_way<F: AsyncStream, T: AsyncStream>(from: &F, to: &T, last: &Cell<Instant>, moved: impl Fn(u64)) -> End {
     let mut buf = rt::buf_pool().get();
     loop {
         let (r, b) = from.recv(buf).await;
@@ -101,7 +115,7 @@ async fn one_way<F: AsyncStream, T: AsyncStream>(from: &F, to: &T, last: &Cell<I
             }
             Ok(n) => {
                 last.set(rt::now());
-                moved.set(moved.get() + n as u64);
+                moved(n as u64);
                 let (r, b) = to.send_all(buf).await;
                 buf = b;
                 if r.is_err() {

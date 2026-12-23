@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use uniproxy_config::Config;
 use uniproxy_config::model::{Address, ListenOptions, TcpKeepAlive, TcpListener};
 use uniproxy_io::sock::{self, KeepAlive, ListenOpts, StreamOpts};
+use uniproxy_rt::note;
 
 /// Seconds for a keep-alive setting (the config keeps these at least one second).
 fn keepalive(k: &TcpKeepAlive) -> KeepAlive {
@@ -111,7 +112,7 @@ fn backlog_note(config: &Config, kernel: Option<i32>) -> Option<String> {
 /// Prints [`backlog_note`], if there is one.
 pub(crate) fn note_backlog(config: &Config) {
     if let Some(note) = backlog_note(config, sock::max_backlog()) {
-        eprintln!("uniproxy: note: {note}");
+        note!("note: {note}");
     }
 }
 

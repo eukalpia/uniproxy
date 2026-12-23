@@ -34,11 +34,13 @@
 //! ```
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 #![warn(missing_docs)]
 
 mod access;
 mod line;
 mod logger;
+mod out;
 mod ring;
 
 pub use access::{AccessRecord, format_default, format_json};

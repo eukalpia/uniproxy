@@ -97,9 +97,9 @@ impl Inbox {
         self.waiting.get()
     }
 
-    /// Up to `max` bytes from the front; they stay.
-    pub fn peek(&self, max: usize) -> Vec<u8> {
-        self.pieces.borrow().iter().flatten().take(max).copied().collect()
+    /// A copy of what is here; it stays.
+    pub fn peek(&self) -> Vec<u8> {
+        self.pieces.borrow().iter().flatten().copied().collect()
     }
 
     pub fn has_trailers(&self) -> bool {

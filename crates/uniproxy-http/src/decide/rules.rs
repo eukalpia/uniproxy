@@ -5,15 +5,16 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 
 use uniproxy_acl::conv::Scratch;
+use uniproxy_acl::ctx::Ctx as _;
 use uniproxy_h1::{Header, Request};
 use uniproxy_route::{HeaderLookup, RequestView, is_suspicious_path};
-use uniproxy_rules::{Edits, RuleSet, Verdict};
+use uniproxy_rules::{Edits, RuleSet, Suspend, Verdict};
 
 use super::plan::Persistence;
 use super::{Deciding, Memo, header};
 use crate::ctx::{AuthCtx, Counters, Identity, ReqCtx};
 use crate::head::{method_bytes, split_target};
-use crate::reply::{self, Halt};
+use crate::reply::{self, Halt, OwnReply, Resume, Wait};
 use crate::service::{ProxyRoute, RouteRt};
 use crate::site_opts::Restricted;
 
@@ -46,6 +47,15 @@ fn edited_headers<'h>(edits: Option<&'h Edits>, req: &Request<'h, 'h>) -> Cow<'h
     }
 }
 
+/// The path and the query of a request target.
+fn split_path(target: &[u8]) -> (&[u8], &[u8]) {
+    let origin = split_target(target).1;
+    match origin.iter().position(|&b| b == b'?') {
+        Some(i) => (&origin[..i], &origin[i + 1..]),
+        None => (origin, b""),
+    }
+}
+
 /// One evaluation of the request rules.
 struct Eval<'a> {
     d: &'a Deciding<'a>,
@@ -74,14 +84,26 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
         body: memo.body.as_deref(),
     };
     let mut e = Eval { d, ctx, auth: &auth, edits: None, scratch: Scratch::default() };
-    e.rules(&svc.site_rules[d.site.index()].req, None)?;
+    // A request that waited in a rule goes on from that rule, with the edits made so far.
+    let (site_from, route_from) = match &memo.resume {
+        None => (Some(0), 0),
+        Some(r) => {
+            e.edits = Some(r.edits.clone());
+            if r.in_route { (None, r.next) } else { (Some(r.next), 0) }
+        }
+    };
+    e.rules(&svc.site_rules[d.site.index()].req, None, site_from)?;
     let route = e.route()?;
     let proxy = match &svc.routes[route] {
         RouteRt::Proxy(p) => Some(p),
         RouteRt::Redirect { .. } => None,
     };
     e.ctx.counters.pool = proxy.map(|p| &*p.pool);
-    e.rules(&svc.route_rules[route].0, Some(route))?;
+    e.rules(&svc.route_rules[route].0, Some(route), Some(route_from))?;
+    // The rules of the route may have made a confusing path out of a clear one.
+    if e.edits.as_ref().and_then(Edits::uri).is_some_and(|u| is_suspicious_path(split_path(u).0)) {
+        return Err(d.error(Some(route), 400));
+    }
     // After the rules, as HAProxy evaluates it.
     let policy = svc.site_ext[d.site.index()].options.restrict_req_hdr_names;
     let kept = match crate::site_opts::restrict(policy, &edited_headers(e.edits.as_ref(), &d.parts.req)) {
@@ -90,6 +112,9 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
         Restricted::Reject => return Err(d.error(Some(route), 403)),
     };
     let persistence = proxy.map(|p| e.persistence(route, p)).unwrap_or_default();
+    if e.ctx.undecided() {
+        return Err(e.wait(e.password(), true, svc.route_rules[route].0.len())); // all of them have run
+    }
     if let (Some(t), Some(edits)) = (&d.parts.txn, &e.edits) {
         t.keep(edits);
     }
@@ -97,13 +122,20 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
 }
 
 impl Eval<'_> {
-    fn rules(&mut self, set: &RuleSet, route: Option<usize>) -> Result<(), Halt> {
-        if set.is_empty() {
+    /// Runs one rule list from rule `from` (`None`: the list is done already).
+    fn rules(&mut self, set: &RuleSet, route: Option<usize>, from: Option<usize>) -> Result<(), Halt> {
+        let Some(from) = from.filter(|_| !set.is_empty()) else {
             return Ok(());
-        }
-        let verdict = set.eval(&self.ctx, &mut self.scratch, self.edits.get_or_insert_with(Edits::default));
-        if let Some(list) = self.auth.pending.borrow_mut().take() {
-            return Err(Halt::Verify { list, header: self.auth.header.map(<[u8]>::to_vec) });
+        };
+        let verdict = set.eval_from(&self.ctx, &mut self.scratch, self.edits.get_or_insert_with(Edits::default), from);
+        if let Some(how) = self.edits.as_ref().and_then(Edits::suspended) {
+            let why = match how {
+                Suspend::Pause(time) => Wait::Time(time),
+                Suspend::Body { time, enough } => Wait::Body { enough, time },
+                Suspend::Answer => self.password(),
+            };
+            let next = self.edits.as_ref().map_or(0, Edits::resume_at);
+            return Err(self.wait(why, route.is_some(), next));
         }
         let Verdict::Respond(r) = verdict else { return Ok(()) };
         if let Some(t) = self.ctx.txn {
@@ -114,20 +146,28 @@ impl Eval<'_> {
         }
         let bytes = reply::rule_reply(self.d.w, self.d.site.index(), &r, self.d.close);
         Err(match self.d.answer(route, bytes, self.d.close) {
-            Halt::Reply { bytes, close, .. } => Halt::Reply { bytes, close, delay: r.delay },
+            Halt::Reply(own) => Halt::Reply(OwnReply { delay: r.delay, ..own }),
             other => other,
         })
+    }
+
+    /// The password check that the rules have asked for.
+    fn password(&self) -> Wait {
+        let list = self.auth.pending.borrow_mut().take().unwrap_or_default();
+        Wait::Password { list, header: self.auth.header.map(<[u8]>::to_vec) }
+    }
+
+    /// Stops here until `why` is over. The rules go on with rule `next` of the list.
+    fn wait(&mut self, why: Wait, in_route: bool, next: usize) -> Halt {
+        let edits = self.edits.take().unwrap_or_default();
+        Halt::Wait { why, resume: Some(Box::new(Resume { in_route, next, edits })) }
     }
 
     /// The route for the request as the site's rules left it.
     fn route(&self) -> Result<usize, Halt> {
         let (d, edits) = (self.d, self.edits.as_ref());
         let target = edits.and_then(Edits::uri).unwrap_or(d.parts.req.target);
-        let origin = split_target(target).1;
-        let (path, query) = match origin.iter().position(|&b| b == b'?') {
-            Some(i) => (&origin[..i], &origin[i + 1..]),
-            None => (origin, &b""[..]),
-        };
+        let (path, query) = split_path(target);
         if is_suspicious_path(path) {
             return Err(d.error(None, 400)); // a rewrite must not produce a confusing path either
         }

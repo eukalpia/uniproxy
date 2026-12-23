@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 saphyr-parser = "0.4"
 uniproxy-syslog = { path = "../uniproxy-syslog" }
+# Names of cipher suites, curves and TLS versions: one table, shared with the runtime.
+uniproxy-tls = { path = "../uniproxy-tls" }
 serde_json = "1"
 regex = "1.13"
 

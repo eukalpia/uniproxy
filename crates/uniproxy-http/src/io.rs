@@ -11,6 +11,9 @@ use uniproxy_buf::Buf;
 use uniproxy_h1::{BodyKind, ChunkedDecoder, H1Error, Limits};
 use uniproxy_rt::{self as rt, AsyncStream};
 
+mod pause;
+pub(crate) use pause::hold;
+
 /// The longest silence allowed while bytes are being passed on.
 #[derive(Clone, Copy)]
 pub struct Idle<'a> {
@@ -30,6 +33,11 @@ impl<'a> Idle<'a> {
     /// Counts from the last movement of any wait that shares `moved`.
     pub fn shared(limit: Duration, moved: &'a Cell<Instant>) -> Idle<'a> {
         Idle { limit, moved: Some(moved) }
+    }
+
+    /// The same, with another limit.
+    pub fn with_limit(self, limit: Duration) -> Idle<'a> {
+        Idle { limit, ..self }
     }
 
     /// Runs one read or write, giving up after the allowed silence.
@@ -493,18 +501,19 @@ pub async fn forward_encoded<F: AsyncStream, T: AsyncStream>(
 }
 
 /// Reads until `buf`, which holds a request head of `head_len` bytes, also holds the body or
-/// its first `max` bytes, and returns those (unframed). `buf` keeps everything. The work is
-/// linear in what arrives, however small the pieces.
+/// `enough` bytes of it, and returns what is there of the body (unframed). `buf` keeps
+/// everything, and grows with what arrives: a client that only announces a body costs nothing.
+/// The work is linear in what arrives, however small the pieces.
 pub async fn peek_body<S: AsyncStream>(
     conn: &S,
     buf: &mut Option<Buf>,
     head_len: usize,
     body: BodyKind,
-    max: usize,
+    enough: usize,
     limits: &Limits,
     limit: Duration,
 ) -> Result<Vec<u8>, BodyError> {
-    let read = async {
+    let read = async |buf: &mut Option<Buf>| {
         let mut dec = ChunkedDecoder::new(*limits);
         // Chunked: the data so far, and how far the framing has been read.
         let (mut data, mut pos) = (Vec::new(), head_len);
@@ -512,9 +521,9 @@ pub async fn peek_body<S: AsyncStream>(
             let all = buf.as_ref().expect("buffer").as_slice();
             match body {
                 BodyKind::Length(n) => {
-                    let want = n.min(max as u64) as usize;
-                    if all.len() - head_len >= want {
-                        return Ok(all[head_len..head_len + want].to_vec());
+                    let here = n.min((all.len() - head_len) as u64) as usize;
+                    if here as u64 == n || here >= enough {
+                        return Ok(all[head_len..head_len + here].to_vec());
                     }
                 }
                 BodyKind::Chunked => {
@@ -524,20 +533,22 @@ pub async fn peek_body<S: AsyncStream>(
                             data.extend_from_slice(&all[pos + r.start..pos + r.end]);
                         }
                         pos += d.consumed;
-                        if d.done || data.len() >= max {
-                            data.truncate(max);
+                        if d.done {
                             return Ok(data);
                         }
                         if d.consumed == 0 {
                             break;
                         }
                     }
+                    if data.len() >= enough {
+                        return Ok(data);
+                    }
                 }
                 BodyKind::None | BodyKind::UntilClose => return Ok(Vec::new()),
             }
             let mut b = buf.take().expect("buffer");
             if b.spare_mut().is_empty() {
-                let bigger = (2 * b.capacity()).max(head_len + max + 1024);
+                let bigger = 2 * b.capacity();
                 b = grow(b, bigger);
             }
             *buf = Some(b);
@@ -546,7 +557,7 @@ pub async fn peek_body<S: AsyncStream>(
             }
         }
     };
-    rt::timeout(limit, read).await.unwrap_or(Err(BodyError::Timeout))
+    pause::cut_off(buf, limit, read).await.unwrap_or(Err(BodyError::Timeout))
 }
 
 /// Reads a body of at most `max` bytes and throws it away; what follows it stays in `buf`.

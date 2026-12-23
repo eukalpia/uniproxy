@@ -7,6 +7,7 @@
 
 mod algo;
 mod hashed;
+mod history;
 mod keys;
 mod lease;
 mod picker;
@@ -18,6 +19,7 @@ mod strategy;
 
 pub use algo::{Algo, UnsupportedBalance};
 pub use hashed::{HashMethod, HashOptions};
+pub use history::Past;
 pub use lease::Lease;
 pub use picker::{PickError, Picker};
 pub use pool::{Pool, PoolOptions, ServerSpec};

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::table::{Found, Table};
 use super::{Asker, Target};
+use uniproxy_rt::note;
 
 /// Finds the addresses of a host for a port.
 pub type Lookup = dyn Fn(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + Sync;
@@ -61,7 +62,7 @@ pub(super) fn start(table: Arc<Table>, share: Vec<usize>, lookup: Arc<Lookup>, p
         let system = system.clone();
         let thread = std::thread::Builder::new().name("uniproxy-names".into()).stack_size(512 * 1024);
         if let Err(e) = thread.spawn(move || system.run()) {
-            eprintln!("uniproxy: cannot start a thread to look up names: {e}");
+            note!("cannot start a thread to look up names: {e}");
         }
     }
     system

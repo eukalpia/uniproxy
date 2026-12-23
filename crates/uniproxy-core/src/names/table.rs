@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use super::Target;
 use crate::lb::Server;
+use uniproxy_rt::note;
 
 pub(super) struct Table {
     targets: Vec<Target>,
@@ -156,7 +157,7 @@ impl Table {
         };
         // Without the lock: writing to the log may take long.
         for line in news {
-            eprintln!("uniproxy: {line}");
+            note!("{line}");
         }
         for (server, known, new_weight) in changes {
             tell(&server, &known, new_weight);

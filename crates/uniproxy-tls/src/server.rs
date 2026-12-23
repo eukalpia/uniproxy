@@ -12,6 +12,7 @@ use uniproxy_rt::TcpStream;
 use crate::cert::CertStore;
 use crate::engine::{Engine, with_handshake_timeout};
 use crate::error::Error;
+use crate::params::TlsParams;
 
 /// Builds the server configuration: TLS 1.2 and 1.3 only (rustls has no older versions and no
 /// renegotiation), the `ring` provider, session tickets on, and the given ALPN protocols in
@@ -57,22 +58,8 @@ pub fn server_config_client_auth(
     required: bool,
     versions: &[&'static rustls::SupportedProtocolVersion],
 ) -> Result<Arc<ServerConfig>, Error> {
-    use rustls::pki_types::{CertificateDer, pem::PemObject};
-    let mut roots = rustls::RootCertStore::empty();
-    let mut n = 0;
-    for der in CertificateDer::pem_slice_iter(ca_pem) {
-        roots.add(der.map_err(|e| Error::Pem(e.to_string()))?)?;
-        n += 1;
-    }
-    if n == 0 {
-        return Err(Error::Roots("no CA certificate in the client CA file".into()));
-    }
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut builder = rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone());
-    if !required {
-        builder = builder.allow_unauthenticated();
-    }
-    let verifier = builder.build().map_err(|e| Error::Roots(e.to_string()))?;
+    let verifier = client_verifier(provider.clone(), &ClientAuthPem { ca_pem, required, crl_pem: None })?;
     let mut cfg = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(versions)?
         .with_client_cert_verifier(verifier)
@@ -80,6 +67,72 @@ pub fn server_config_client_auth(
     cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
     cfg.ticketer = rustls::crypto::ring::Ticketer::new()?;
     Ok(Arc::new(cfg))
+}
+
+/// Client certificate checking for one site.
+#[derive(Debug, Clone, Copy)]
+pub struct ClientAuthPem<'a> {
+    /// PEM with the CAs that sign client certificates.
+    pub ca_pem: &'a [u8],
+    /// Without a valid certificate the handshake fails (`verify: required`).
+    pub required: bool,
+    /// PEM with the revocation lists of those CAs. A revoked certificate is refused; a list that
+    /// has expired refuses every certificate that needs it (as OpenSSL does with CRL checking).
+    /// A certificate whose CA has no list is refused too (`crl-file` in HAProxy works the same).
+    pub crl_pem: Option<&'a [u8]>,
+}
+
+/// The full server configuration: versions, suites, curves and tickets from `params`, ALPN, and
+/// optionally client certificates with revocation. Errors on any bad setting, before a socket is
+/// opened.
+pub fn server_config_params(
+    resolver: Arc<dyn rustls::server::ResolvesServerCert>,
+    alpn: &[&[u8]],
+    params: &TlsParams,
+    client: Option<ClientAuthPem<'_>>,
+) -> Result<Arc<ServerConfig>, Error> {
+    let provider = Arc::new(params.provider()?);
+    let versions = params.versions()?;
+    let builder = ServerConfig::builder_with_provider(provider.clone()).with_protocol_versions(&versions)?;
+    let mut cfg = match client {
+        None => builder.with_no_client_auth().with_cert_resolver(resolver),
+        Some(c) => {
+            let verifier = client_verifier(provider, &c)?;
+            builder.with_client_cert_verifier(verifier).with_cert_resolver(resolver)
+        }
+    };
+    cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    // Without tickets rustls keeps no ticket key; resumption then goes through the session ID cache.
+    if params.tickets {
+        cfg.ticketer = rustls::crypto::ring::Ticketer::new()?;
+    }
+    Ok(Arc::new(cfg))
+}
+
+/// The verifier for client certificates: the CAs in `c.ca_pem`, plus its revocation lists.
+fn client_verifier(
+    provider: Arc<rustls::crypto::CryptoProvider>,
+    c: &ClientAuthPem<'_>,
+) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>, Error> {
+    use rustls::pki_types::{CertificateDer, pem::PemObject};
+    let mut roots = rustls::RootCertStore::empty();
+    let mut n = 0;
+    for der in CertificateDer::pem_slice_iter(c.ca_pem) {
+        roots.add(der.map_err(|e| Error::Pem(e.to_string()))?)?;
+        n += 1;
+    }
+    if n == 0 {
+        return Err(Error::Roots("no CA certificate in the client CA file".into()));
+    }
+    let mut builder = rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider);
+    if let Some(pem) = c.crl_pem {
+        // Expired lists are refused: rustls-webpki ignores nextUpdate unless asked.
+        builder = builder.with_crls(crate::params::crls_from_pem(pem)?).enforce_revocation_expiration();
+    }
+    if !c.required {
+        builder = builder.allow_unauthenticated();
+    }
+    builder.build().map_err(|e| Error::Roots(e.to_string()))
 }
 
 /// A server-side TLS connection on top of an accepted [`TcpStream`].

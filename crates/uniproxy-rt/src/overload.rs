@@ -6,6 +6,7 @@
 
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
+use crate::note;
 
 /// Loop lag above which the process is under pressure.
 pub const PRESSURE: Duration = Duration::from_millis(100);
@@ -58,10 +59,11 @@ pub(crate) fn start_watchdog() {
                 for (i, beat) in THREAD_BEAT_MS[..n].iter().enumerate() {
                     let last = beat.load(Relaxed);
                     if last != 0 && now.saturating_sub(last) > WATCHDOG.as_millis() as u64 {
-                        eprintln!(
-                            "uniproxy: watchdog: event loop of thread {i} has not run for {} ms (stuck task or blocking call); exiting so the supervisor restarts the process",
+                        note!(
+                            "watchdog: event loop of thread {i} has not run for {} ms (stuck task or blocking call); exiting so the supervisor restarts the process",
                             now - last
                         );
+                        note::flush();
                         std::process::abort();
                     }
                 }

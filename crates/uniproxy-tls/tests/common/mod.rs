@@ -178,3 +178,41 @@ pub async fn recv_to_end(tls: &impl Pipe) -> io::Result<Vec<u8>> {
 pub async fn tcp(addr: std::net::SocketAddr) -> TcpStream {
     TcpStream::connect(addr).await.expect("tcp connect")
 }
+
+/// A leaf with a fixed serial number, so that a test can revoke it.
+pub fn leaf_serial(ca: &Ca, names: &[&str], serial: u8) -> Leaf {
+    let key = KeyPair::generate().expect("keygen");
+    let mut params = CertificateParams::new(names.iter().map(|n| n.to_string()).collect::<Vec<_>>())
+        .expect("params");
+    params.serial_number = Some(rcgen::SerialNumber::from(vec![serial]));
+    let cert = params.signed_by(&key, &ca.issuer).expect("sign leaf");
+    Leaf {
+        cert_pem: cert.pem(),
+        key_pem: key.serialize_pem(),
+        cert_der: cert.der().to_vec(),
+    }
+}
+
+/// A CRL signed by `ca` that revokes the leaves with these serial numbers (one byte each).
+/// `next_update` in the past makes it expired.
+pub fn crl(ca: &Ca, revoked: &[u8], next_update: time::OffsetDateTime) -> String {
+    use rcgen::{CertificateRevocationListParams, KeyIdMethod, RevokedCertParams, SerialNumber};
+    let now = time::OffsetDateTime::now_utc();
+    let params = CertificateRevocationListParams {
+        this_update: now - time::Duration::days(2),
+        next_update,
+        crl_number: SerialNumber::from(vec![1]),
+        issuing_distribution_point: None,
+        revoked_certs: revoked
+            .iter()
+            .map(|s| RevokedCertParams {
+                serial_number: SerialNumber::from(vec![*s]),
+                revocation_time: now - time::Duration::days(1),
+                reason_code: None,
+                invalidity_date: None,
+            })
+            .collect(),
+        key_identifier_method: KeyIdMethod::Sha256,
+    };
+    params.signed_by(&ca.issuer).expect("sign CRL").pem().expect("CRL PEM")
+}
