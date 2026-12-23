@@ -2,7 +2,7 @@
 
 use std::io;
 use std::net::SocketAddr;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
 use uniproxy_addr::Addr;
 
@@ -34,6 +34,12 @@ impl Sock {
         }
         // SAFETY: `fd` is a fresh descriptor owned by nobody else.
         Ok(unsafe { Sock::from_raw(fd) })
+    }
+}
+
+impl AsFd for Sock {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
     }
 }
 
@@ -215,22 +221,7 @@ pub fn listen(addr: SocketAddr, opts: ListenOpts) -> io::Result<Sock> {
     let s = new_socket(family(&addr))?;
     let fd = s.as_raw_fd();
     setsockopt_int(fd, libc::SOL_SOCKET, libc::SO_REUSEADDR, 1)?;
-    if opts.reuse_port {
-        #[cfg(target_os = "freebsd")]
-        setsockopt_int(fd, libc::SOL_SOCKET, libc::SO_REUSEPORT_LB, 1)?;
-        #[cfg(not(target_os = "freebsd"))]
-        setsockopt_int(fd, libc::SOL_SOCKET, libc::SO_REUSEPORT, 1)?;
-    }
-    if addr.is_ipv6() {
-        // Explicit: dual-stack behaviour differs by OS default. On unless `v4v6`.
-        crate::sockopt::set_v6only(fd, opts.v6only.unwrap_or(true))?;
-    }
-    if let Some(name) = &opts.interface {
-        crate::sockopt::bind_to_device(fd, name)?;
-    }
-    if opts.transparent {
-        crate::sockopt::set_transparent(fd, addr.is_ipv6())?;
-    }
+    prepare_bind(fd, &addr, &opts)?;
     if let Some(mss) = opts.mss {
         crate::sockopt::set_mss(fd, mss)?;
     }
@@ -247,6 +238,27 @@ pub fn listen(addr: SocketAddr, opts: ListenOpts) -> io::Result<Sock> {
         crate::sockopt::set_tfo_listen(fd, q)?;
     }
     Ok(s)
+}
+
+/// The options that say what `bind` to `addr` means.
+fn prepare_bind(fd: RawFd, addr: &SocketAddr, opts: &ListenOpts) -> io::Result<()> {
+    if opts.reuse_port {
+        #[cfg(target_os = "freebsd")]
+        setsockopt_int(fd, libc::SOL_SOCKET, libc::SO_REUSEPORT_LB, 1)?;
+        #[cfg(not(target_os = "freebsd"))]
+        setsockopt_int(fd, libc::SOL_SOCKET, libc::SO_REUSEPORT, 1)?;
+    }
+    if addr.is_ipv6() {
+        // Explicit: dual-stack behaviour differs by OS default. On unless `v4v6`.
+        crate::sockopt::set_v6only(fd, opts.v6only.unwrap_or(true))?;
+    }
+    if let Some(name) = &opts.interface {
+        crate::sockopt::bind_to_device(fd, name)?;
+    }
+    if opts.transparent {
+        crate::sockopt::set_transparent(fd, addr.is_ipv6())?;
+    }
+    Ok(())
 }
 
 /// Creates an unconnected TCP socket of `addr`'s family, with `TCP_NODELAY`.
@@ -269,11 +281,28 @@ pub fn udp_to(addr: &SocketAddr) -> io::Result<Sock> {
 /// A UDP socket that takes the datagrams sent to `addr`, from anybody. IPv6 only, unless
 /// `v6only` is false.
 pub fn udp_at(addr: &SocketAddr, v6only: bool) -> io::Result<Sock> {
+    udp_with(addr, &ListenOpts { v6only: Some(v6only), ..ListenOpts::default() })
+}
+
+/// Takes the datagrams sent to `addr` with `count` sockets if the system spreads the senders over
+/// them, or else with one. Of `opts` count those that are not for TCP.
+pub fn udp_open(addr: SocketAddr, count: usize, opts: &ListenOpts) -> io::Result<Vec<Sock>> {
+    let opts = ListenOpts { reuse_port: is_spread(addr.into()), ..opts.clone() };
+    let mut socks = vec![udp_with(&addr, &opts)?];
+    if opts.reuse_port {
+        // Port 0 has become a port, which must be the same for all.
+        let addr = local_addr(&socks[0])?;
+        for _ in 1..count {
+            socks.push(udp_with(&addr, &opts)?);
+        }
+    }
+    Ok(socks)
+}
+
+fn udp_with(addr: &SocketAddr, opts: &ListenOpts) -> io::Result<Sock> {
     let s = new_socket_of(family(addr), libc::SOCK_DGRAM)?;
     let fd = s.as_raw_fd();
-    if addr.is_ipv6() {
-        crate::sockopt::set_v6only(fd, v6only)?;
-    }
+    prepare_bind(fd, addr, opts)?;
     // Room for a burst. A system that does not give so much gives what it can, or its default.
     let _ = setsockopt_int(fd, libc::SOL_SOCKET, libc::SO_RCVBUF, DATAGRAM_ROOM);
     let (storage, len) = sys::inet_from(addr);

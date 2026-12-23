@@ -38,6 +38,7 @@ fn after(clients: usize, servers: Vec<SocketAddr>, rules: &[&str], accept_proxy:
         queue_timeout: Duration::from_secs(2),
         patience: Duration::from_secs(5).into(),
         retries: 3,
+        abort_on_close: false,
         accept_proxy,
         tls: None,
         gate: Gate::new("t", 100, Global::new(100)),
@@ -88,6 +89,19 @@ fn a_server_that_is_not_reached_has_errors_and_no_sessions() {
     let (gone, alive) = (&snap.servers[0].traffic, &snap.servers[1].traffic);
     assert_eq!((gone.sessions_total, alive.sessions_total, alive.connect_errors), (0, 4, 0));
     assert!(gone.connect_errors > 0 && gone.retries == gone.connect_errors, "{gone:?}");
+}
+
+/// `cli_abrt` and `srv_abrt`.
+#[test]
+fn who_broke_a_connection_is_counted() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    // To close with something unread is a reset.
+    std::thread::spawn(move || l.incoming().for_each(|s| drop(s.unwrap().peek(&mut [0]))));
+    let snap = after(2, vec![addr], &[], false);
+    for t in [&snap.backends[0].traffic, &snap.servers[0].traffic] {
+        assert_eq!((t.server_aborts, t.client_aborts, t.sessions_total), (2, 0, 2));
+    }
 }
 
 /// The last attempt is not followed by another, so it is an error and no retry.

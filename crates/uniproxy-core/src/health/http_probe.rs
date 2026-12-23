@@ -79,17 +79,18 @@ pub(super) async fn recv_into<S: AsyncStream>(conn: &S, acc: &mut Vec<u8>, cap: 
     }
 }
 
-/// Runs tcp-check steps. The reply window restarts at each `send`; `expect` reads until it is
-/// clear whether its rule holds. Variables live for this run. `comment` is told that of the step
-/// that is running, for the reason of a timeout.
+/// Runs tcp-check steps on one connection. The reply window restarts at each `send` (the input
+/// buffer is released then, as HAProxy does). `expect` reads until it is clear whether its rule
+/// holds. The variables are those of the check run, so `vars` may come from earlier connections.
+/// `comment` is told that of the step that is running, for the reason of a timeout.
 pub(super) async fn run_steps<'a, S: AsyncStream>(
     conn: &S,
     steps: &'a [Step],
     server: &str,
     comment: &Cell<Option<&'a str>>,
+    vars: &mut Vars,
 ) -> Result<Outcome, String> {
     let mut window: Vec<u8> = Vec::new();
-    let mut vars = Vars::default();
     let mut scratch = Scratch::default();
     for step in steps {
         comment.set(None);
@@ -100,15 +101,15 @@ pub(super) async fn run_steps<'a, S: AsyncStream>(
             }
             Step::SendFmt(f) => {
                 window.clear();
-                send(conn, render_raw(f, &vars, server, &mut scratch)).await?;
+                send(conn, render_raw(f, vars, server, &mut scratch)).await?;
             }
             Step::SendBinaryFmt(f) => {
                 window.clear();
-                let text = String::from_utf8_lossy(&render_raw(f, &vars, server, &mut scratch)).into_owned();
+                let text = String::from_utf8_lossy(&render_raw(f, vars, server, &mut scratch)).into_owned();
                 let bytes = uniproxy_config::health_parse::parse_hex(&text).map_err(|e| format!("send-binary-lf: {e}"))?;
                 send(conn, bytes).await?;
             }
-            Step::Var(action) => action.run(&mut vars, server, &mut scratch),
+            Step::Var(action) => action.run(vars, server, &mut scratch),
             Step::Expect(want, said, opts) => {
                 comment.set(said.as_deref());
                 match expect(conn, &mut window, want, opts.min_recv).await {

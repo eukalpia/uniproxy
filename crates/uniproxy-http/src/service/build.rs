@@ -6,6 +6,7 @@ use uniproxy_acl::cond::AclSet;
 use uniproxy_core::announce::Introduction;
 use uniproxy_core::gate::{Frontend, Gate, Global};
 use uniproxy_core::health::ChecksBuilder;
+use uniproxy_core::mail::Alert;
 use uniproxy_core::lb::{Addrs, ServerSpec};
 use uniproxy_core::upstream::TlsBuilder;
 use uniproxy_rules::{Phase, RuleSet};
@@ -50,6 +51,7 @@ impl HttpService {
         opts.max_compression_cpu = config.limits.max_compression_cpu;
         opts.head_timeout = config.limits.header_timeout;
         opts.keepalive_timeout = config.limits.keepalive_timeout;
+        opts.close_spread = config.run.close_spread;
         opts.handshake_timeout = config.limits.handshake_timeout.unwrap_or(config.limits.header_timeout);
         opts.h2 = crate::h2::settings::server(&config.limits.http2, config.limits.max_header_fields);
         opts.h2_client = crate::h2::settings::client(&config.limits.http2_upstream, config.limits.max_header_fields);
@@ -66,8 +68,8 @@ impl HttpService {
             None => uniproxy_core::pace::limits(&config.bandwidth, &acls)?,
         };
         let acls = acls.with_bandwidth(bandwidth);
-        let routes = routes(&router, &opts, &acls, servers)?;
         let route_names = names::of_routes(&router)?;
+        let routes = routes(&router, &opts, &acls, servers, &route_names)?;
         let Statistics { registry: stats, ids, backends } = statistics(&routes, &route_names, opts.threads)?;
 
         let (mut errors, mut warnings) = (Vec::new(), Vec::new());
@@ -92,6 +94,12 @@ impl HttpService {
         }
         let site_caches = caches(config, &mut errors);
         let pages = error_pages(config, &opts, &site_rules, &route_rules, &mut errors);
+        // `debug` writes to the access log: without one, its lines would go nowhere.
+        let uses_debug = site_rules.iter().flat_map(|s| [&s.req, &s.resp, &s.after]).any(RuleSet::uses_debug)
+            || route_rules.iter().flat_map(|r| [&r.req, &r.resp, &r.after]).any(RuleSet::uses_debug);
+        if uses_debug && config.log.access == uniproxy_config::model::AccessLog::Off {
+            errors.push("debug writes to the log: set `log.access` to stdout, stderr or a file".to_owned());
+        }
         if !errors.is_empty() {
             return Err(errors.join("\n"));
         }
@@ -157,12 +165,12 @@ impl HttpService {
     }
 }
 
-fn routes(router: &Router, opts: &HttpOptions, acls: &AclSet, servers: Servers<'_>) -> Result<Vec<RouteRt>, String> {
+fn routes(router: &Router, opts: &HttpOptions, acls: &AclSet, servers: Servers<'_>, route_names: &[String]) -> Result<Vec<RouteRt>, String> {
     let mut tls = TlsBuilder::new(opts.config_dir.clone());
     let mut out = Vec::new();
     // Per proxy route: the index of its first server for each backend, for `track`.
     let mut firsts: Vec<Option<Vec<usize>>> = Vec::new();
-    for id in router.route_ids() {
+    for (i, id) in router.route_ids().enumerate() {
         match &router.route_config(id).action {
             Action::Redirect(r) => {
                 out.push(RouteRt::Redirect { to: r.to.clone(), code: r.code });
@@ -170,7 +178,8 @@ fn routes(router: &Router, opts: &HttpOptions, acls: &AclSet, servers: Servers<'
             }
             Action::Proxy(p) => {
                 let compress = router.site_config(router.site_of(id)).compress.as_ref();
-                let (route, first) = proxy_route(p, compress, &mut tls, acls, servers)?;
+                let alert = route_alert(router, id, &route_names[i], p, opts)?;
+                let (route, first) = proxy_route(p, compress, &mut tls, acls, servers, alert)?;
                 out.push(RouteRt::Proxy(Box::new(route)));
                 firsts.push(Some(first));
             }
@@ -178,6 +187,19 @@ fn routes(router: &Router, opts: &HttpOptions, acls: &AclSet, servers: Servers<'
     }
     link_tracks(router, &out, &firsts)?;
     Ok(out)
+}
+
+/// The mail alerts of a route, if it has any: its texts name the site and the route.
+fn route_alert(router: &Router, id: uniproxy_route::RouteId, route_name: &str, p: &Proxy, opts: &HttpOptions) -> Result<Option<Alert>, String> {
+    let Some(a) = &p.alerts else { return Ok(None) };
+    let Some(mail) = &opts.mail else {
+        return Err(format!("{route_name}: alerts without a mailers section"));
+    };
+    let label = match &router.route_config(id).name {
+        Some(own) => format!("{}/{}", router.site_config(router.site_of(id)).host, own.name),
+        None => route_name.to_string(),
+    };
+    mail.alert(a, &label).map(Some)
 }
 
 /// A proxy route, and the index of its first server for each backend (a backend with replicas
@@ -188,11 +210,13 @@ fn proxy_route(
     tls_builder: &mut TlsBuilder,
     acls: &AclSet,
     servers: Servers<'_>,
+    alert: Option<Alert>,
 ) -> Result<(ProxyRoute, Vec<usize>), String> {
     let algo = Algo::try_from(&p.balance).map_err(|e| format!("balance {} is not implemented yet for HTTP routes", e.0))?;
     let mut specs = Vec::new();
     let mut first = Vec::new();
     let mut checks = ChecksBuilder::new(&p.health, &p.backend_tls, acls)?;
+    checks.alert(alert);
     for b in &p.backends {
         let tls = tls_builder.server(b, &p.backend_tls)?;
         let introduction = Introduction::compile(b, acls)?;
@@ -224,6 +248,7 @@ fn proxy_route(
         retry_on: p.retry_on.clone(),
         redispatch: p.redispatch,
         persist: p.persist,
+        abort_on_close: p.abort_on_close,
         prefer_last_server: p.prefer_last_server,
         pool_max_conn: p.pool_max_conn,
         pool_purge_delay: p.pool_purge_delay,
@@ -314,6 +339,7 @@ fn rule_sets(
     let mut compile = |texts, phase, declared: &[uniproxy_config::model::CaptureSpec], slots: &mut Vec<usize>| {
         let set = compile_rules(texts, acls, phase, tarpit, errors);
         check_capture_ids(&site.host, &set, declared, errors);
+        check_converter_captures(&site.host, &set, &site.captures, errors);
         set.bind_captures(slots)
     };
     RouteRules {
@@ -480,6 +506,21 @@ fn route_tarpit(route: &uniproxy_config::model::Route) -> Duration {
     match &route.action {
         uniproxy_config::model::Action::Proxy(p) => p.timeouts.tarpit,
         _ => uniproxy_config::model::Timeouts::DEFAULT_TARPIT,
+    }
+}
+
+/// Every `capture-req(<n>)` and `capture-res(<n>)` of `set` names a declared slot of its direction.
+fn check_converter_captures(
+    host: &str,
+    set: &uniproxy_rules::RuleSet,
+    captures: &uniproxy_config::model::Captures,
+    errors: &mut Vec<String>,
+) {
+    for (response, id) in set.converter_captures() {
+        let (name, specs) = if response { ("capture-res", &captures.response) } else { ("capture-req", &captures.request) };
+        if !matches!(specs.get(id), Some(spec) if spec.header.is_none()) {
+            errors.push(format!("site {host}: {name}({id}) is not a declared capture slot (add `len` without `header` to captures)"));
+        }
     }
 }
 

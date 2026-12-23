@@ -4,7 +4,9 @@
 use std::fmt::Write;
 
 use super::quote;
+use crate::interp::stop::Spread;
 use crate::routes::Built;
+use crate::time::format_ms;
 
 pub(super) fn run(out: &mut String, built: &Built) {
     let p = &built.process;
@@ -29,6 +31,14 @@ pub(super) fn run(out: &mut String, built: &Built) {
     }
     if let Some((true, _)) = p.strict_limits {
         lines.push("  strict_limits: true".to_string());
+    }
+    if let Some(ms) = built.stop.hard() {
+        lines.push(format!("  hard_stop_after: {}", format_ms(ms)));
+    }
+    match built.stop.spread {
+        Some(Spread::Over(ms)) => lines.push(format!("  close_spread: {}", format_ms(ms))),
+        Some(Spread::Never) => lines.push("  close_spread: never".to_string()),
+        None => {}
     }
     if lines.is_empty() {
         return;

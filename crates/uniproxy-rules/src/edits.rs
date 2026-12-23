@@ -7,6 +7,7 @@
 //! used. [`EditedCtx`] presents original plus edits as a [`Ctx`].
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -134,6 +135,16 @@ pub struct Edits {
     suspend: Option<Suspend>,
     /// The last rule that ended a list (`last_rule_line`).
     last_rule: Option<Arc<Pos>>,
+    /// What the converters of the rule that runs now have written, see [`Edits::settle`].
+    written: RefCell<Written>,
+}
+
+/// The variables and captures that converters write while a rule is evaluated. Only a view of the
+/// edits is at hand then; [`EditedCtx`] shows them at once.
+#[derive(Clone, Default)]
+struct Written {
+    vars: Vec<(String, Option<Sample<'static>>)>,
+    captures: Vec<(bool, usize, Vec<u8>)>,
 }
 
 impl fmt::Debug for Edits {
@@ -290,14 +301,31 @@ impl Edits {
     }
 
     pub(crate) fn set_var(&mut self, name: &str, value: Option<Sample<'static>>) {
+        // The action of a rule is done after its converters: what they wrote is the older value.
+        self.written.get_mut().vars.retain(|(n, _)| n != name);
         match self.vars.iter_mut().find(|(n, _)| n == name) {
             Some(entry) => entry.1 = value,
             None => self.vars.push((name.to_owned(), value)),
         }
     }
 
+    /// Keeps what converters have written since the last call, or drops it when their rule is to
+    /// run again (`keep` is false).
+    pub(crate) fn settle(&mut self, keep: bool) {
+        let written = self.written.get_mut();
+        if written.vars.is_empty() && written.captures.is_empty() {
+            return;
+        }
+        let Written { vars, captures } = std::mem::take(written);
+        if keep {
+            vars.into_iter().for_each(|(name, value)| self.set_var(&name, value));
+            captures.into_iter().for_each(|(response, id, text)| self.capture(response, id, text));
+        }
+    }
+
     /// Stores `value` in capture slot `id` of the request (or response) phase.
     pub(crate) fn capture(&mut self, response: bool, id: usize, value: Vec<u8>) {
+        self.written.get_mut().captures.retain(|s| !(s.0 == response && s.1 == id));
         self.captures.retain(|s| !(s.0 == response && s.1 == id));
         self.captures.push((response, id, value));
     }
@@ -369,11 +397,29 @@ impl<'a> EditedCtx<'a> {
         self.may_change = may_change;
         self
     }
+
+    /// What a converter of the same rule has put into the slot.
+    fn just_captured(&self, response: bool, idx: usize) -> Option<Cow<'_, [u8]>> {
+        let written = self.edits.written.borrow();
+        written.captures.iter().rfind(|s| s.0 == response && s.1 == idx).map(|s| Cow::Owned(s.2.clone()))
+    }
 }
 
 impl Ctx for EditedCtx<'_> {
     fn src(&self) -> Option<std::net::SocketAddr> {
         self.base.src()
+    }
+    fn write_var(&self, name: &str, value: Option<Sample<'static>>) {
+        self.edits.written.borrow_mut().vars.push((name.to_owned(), value));
+    }
+    fn var_existed(&self, name: &str) -> bool {
+        self.edits.written.borrow().vars.iter().any(|(n, _)| n == name) || self.edits.has_var_entry(name) || self.base.var_existed(name)
+    }
+    fn write_capture(&self, response: bool, id: usize, text: Vec<u8>) {
+        self.edits.written.borrow_mut().captures.push((response, id, text));
+    }
+    fn debug_event(&self, prefix: &str, sample: &[u8]) {
+        self.base.debug_event(prefix, sample);
     }
     fn dst(&self) -> Option<std::net::SocketAddr> {
         self.base.dst()
@@ -466,10 +512,10 @@ impl Ctx for EditedCtx<'_> {
         self.base.unique_id()
     }
     fn capture_req(&self, idx: usize) -> Option<Cow<'_, [u8]>> {
-        self.edits.slot(false, idx).map(Cow::Borrowed).or_else(|| self.base.capture_req(idx))
+        self.just_captured(false, idx).or_else(|| self.edits.slot(false, idx).map(Cow::Borrowed)).or_else(|| self.base.capture_req(idx))
     }
     fn capture_res(&self, idx: usize) -> Option<Cow<'_, [u8]>> {
-        self.edits.slot(true, idx).map(Cow::Borrowed).or_else(|| self.base.capture_res(idx))
+        self.just_captured(true, idx).or_else(|| self.edits.slot(true, idx).map(Cow::Borrowed)).or_else(|| self.base.capture_res(idx))
     }
     fn res_header_count(&self) -> usize {
         match &self.edits.res_headers {
@@ -484,6 +530,9 @@ impl Ctx for EditedCtx<'_> {
         }
     }
     fn var(&self, name: &str) -> Option<Sample<'_>> {
+        if let Some((_, value)) = self.edits.written.borrow().vars.iter().rfind(|(n, _)| n == name) {
+            return value.clone();
+        }
         match self.edits.vars.iter().find(|(n, _)| n == name) {
             Some((_, Some(v))) => Some(v.clone()),
             Some((_, None)) => None,

@@ -33,4 +33,5 @@ pub mod rdp;
 pub mod sample;
 pub mod stick;
 pub mod tls;
+pub mod var_cond;
 pub mod wire;

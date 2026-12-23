@@ -8,18 +8,19 @@ use crate::value::ValueError;
 use super::bandwidth::limits_first;
 use super::track::name_token;
 use super::health::Named;
+use super::mail::AlertsPatch;
 use super::proxy::decode_proxy;
 use super::rules::{decode_header_rules, decode_matchers, decode_rule_list};
 use super::util::{LIST_MSG, fields, get, null_error, parse_count, plain_typed, required, text};
 
 const ROUTE_KEYS: &[&str] = &[
-    "name", "path", "methods", "header", "query", "to", "redirect", "balance", "hash", "health", "timeouts", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay",
-    "headers", "response_headers", "http_request", "http_response", "http_after_response", "fastcgi", "bandwidth",
+    "name", "path", "methods", "header", "query", "to", "redirect", "balance", "hash", "health", "timeouts", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay",
+    "headers", "response_headers", "http_request", "http_response", "http_after_response", "fastcgi", "bandwidth", "alerts",
 ];
 
 const REDIRECT_KEYS: &[&str] = &["to", "code"];
 
-pub(super) fn decode_routes(d: &mut Diags, node: &Node, named: &[Named]) -> Option<Vec<Route>> {
+pub(super) fn decode_routes(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &AlertsPatch) -> Option<Vec<Route>> {
     let items = match &node.kind {
         Kind::Seq(items) => items,
         Kind::Invalid => return None,
@@ -38,7 +39,7 @@ pub(super) fn decode_routes(d: &mut Diags, node: &Node, named: &[Named]) -> Opti
     }
     let mut routes: Vec<(Route, Pos)> = Vec::new();
     for item in items {
-        let Some((route, pos)) = decode_route(d, item, named) else {
+        let Some((route, pos)) = decode_route(d, item, named, site_alerts) else {
             continue;
         };
         if let Some((_, first)) = routes.iter().find(|(r, _)| *r == route) {
@@ -54,7 +55,7 @@ pub(super) fn decode_routes(d: &mut Diags, node: &Node, named: &[Named]) -> Opti
     Some(routes.into_iter().map(|(r, _)| r).collect())
 }
 
-fn decode_route(d: &mut Diags, node: &Node, named: &[Named]) -> Option<(Route, Pos)> {
+fn decode_route(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &AlertsPatch) -> Option<(Route, Pos)> {
     let entries = fields(d, node, ROUTE_KEYS)?;
     let pos = node.pos;
     let to = get(entries, "to");
@@ -90,7 +91,7 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named]) -> Option<(Route, P
 
     let action = match redirect {
         Some(r) => {
-            for key in ["balance", "hash", "health", "timeouts", "headers", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "fastcgi", "bandwidth"] {
+            for key in ["balance", "hash", "health", "timeouts", "headers", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "fastcgi", "bandwidth", "alerts"] {
                 if let Some(e) = get(entries, key) {
                     d.err(
                         e.key_pos,
@@ -101,7 +102,7 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named]) -> Option<(Route, P
             }
             decode_redirect(d, &r.value).map(Action::Redirect)
         }
-        None => decode_proxy(d, entries, to?, named),
+        None => decode_proxy(d, entries, to?, named, site_alerts),
     };
 
     let rules = match (redirect, get(entries, "headers")) {

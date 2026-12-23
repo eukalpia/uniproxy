@@ -19,6 +19,7 @@ fn cfg() -> TcpProxyConfig {
         queue_timeout: Duration::from_secs(2),
         patience: Duration::from_secs(5).into(),
         retries: 3,
+        abort_on_close: false,
         accept_proxy: false,
         tls: None,
         gate: Gate::new("t", 10_000, Global::new(10_000)),

@@ -1,13 +1,15 @@
 //! Requests that are in our hands whole: asking servers until one answers (HAProxy `retries`,
 //! `retry-on`).
 
+use std::pin::pin;
+
 use uniproxy_buf::Buf;
 use uniproxy_h1::{Status, parse_response};
 use uniproxy_rt as rt;
 
 use super::acquire::{Acquired, Choice, Kept, Tries};
 use super::respond::{Answered, Asked, respond};
-use super::{Exchange, Fail, From, Outlet, Request};
+use super::{Caller, Exchange, Fail, From, Outlet, Request};
 use crate::decide::Plan;
 use crate::fields::Room;
 use crate::io::{BodyError, HeadError, read_head, send};
@@ -32,6 +34,9 @@ enum Miss {
 /// failure: the server is going away, or has enough to do on that connection.
 const REFUSALS: u32 = 3;
 
+/// The client has left while the server was at work for it.
+pub(super) const LEFT: Fail = Fail::Answer(400, "CH");
+
 /// The response head of one attempt.
 struct GotHead {
     buf: Option<Buf>,
@@ -40,7 +45,7 @@ struct GotHead {
 
 /// Runs the exchange. Returns whether the client connection stays usable.
 pub(super) async fn run<O: Outlet>(
-    out: &mut O,
+    to: &mut Caller<'_, O>,
     request: &Request,
     plan: &mut Plan,
     route: &ProxyRoute,
@@ -48,9 +53,9 @@ pub(super) async fn run<O: Outlet>(
     pages: Pages<'_>,
     ex: &mut Exchange,
 ) -> Result<bool, Fail> {
-    let (conn, GotHead { buf, len }) = ask(out, request, plan, route, from, pages, ex).await?;
-    let answered = Answered { conn: &conn, client: from.peer, buf, head_len: len, asked: Asked::Whole, idle: plan.times.towards_client(), pace: &request.pace };
-    let passed = respond(out, plan, route, answered, pages, ex).await;
+    let (conn, GotHead { buf, len }) = ask(to, request, plan, route, from, pages, ex).await?;
+    let answered = Answered { conn: &conn, client: from.peer, session: from.session, buf, head_len: len, asked: Asked::Whole, idle: plan.times.towards_client(), pace: &request.pace };
+    let passed = respond(to, plan, route, answered, pages, ex).await;
     ex.moved(&conn.server);
     conn.observe(&passed);
     let passed = passed?;
@@ -61,7 +66,7 @@ pub(super) async fn run<O: Outlet>(
 }
 
 async fn ask<O: Outlet>(
-    out: &mut O,
+    to: &mut Caller<'_, O>,
     request: &Request,
     plan: &Plan,
     route: &ProxyRoute,
@@ -83,8 +88,11 @@ async fn ask<O: Outlet>(
     };
     let mut refusals = 0;
     loop {
-        let conn = choice.connection(&mut tries, kept, ex).await?;
-        let got = attempt(out, request, &conn, plan, w).await;
+        let conn = choice.connection_for(&mut to.watch, &mut tries, kept, ex).await?;
+        let got = {
+            let attempt = pin!(attempt(to.out, request, &conn, plan, w));
+            to.watch.during(attempt).await.unwrap_or(Err(Miss::Final(LEFT)))
+        };
         ex.moved(&conn.server);
         let miss = match got {
             Ok(got) => {

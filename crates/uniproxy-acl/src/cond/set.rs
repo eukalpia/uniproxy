@@ -14,7 +14,7 @@ use super::registry::Registry;
 
 use uniproxy_pace::Limits;
 
-use crate::conv::PrepEnv;
+use crate::conv::{Effect, PrepEnv};
 use crate::lists::Lists;
 use crate::names::Names;
 
@@ -119,7 +119,7 @@ impl AclSet {
     }
 
     fn env(&self) -> PrepEnv<'_> {
-        PrepEnv { base_dir: self.base_dir.as_deref(), tables: self.tables.as_deref(), names: self.names.as_deref(), lists: Some(&self.lists) }
+        PrepEnv { base_dir: self.base_dir.as_deref(), tables: self.tables.as_deref(), names: self.names.as_deref(), lists: Some(&self.lists), acls: Some(&self.named) }
     }
 
     /// Checks the table of `track-sc`: it has to exist, and without a name there has to be
@@ -172,8 +172,17 @@ impl AclSet {
         }
     }
 
-    /// Compiles a condition: the words of `if`/`unless` and what follows, or the bare condition.
+    /// Compiles a condition: the words of `if`/`unless` and what follows, or the bare condition. It
+    /// is not the condition of a rule: a converter that does something else than give its result
+    /// (see [`Effect`]) has nowhere to do it, and is refused.
     pub fn condition(&self, text: &str) -> Result<Condition, ParseError> {
+        let condition = self.rule_condition(text)?;
+        no_effects(|f| condition.effects(f))?;
+        Ok(condition)
+    }
+
+    /// Compiles the condition of a rule, see [`AclSet::condition`].
+    pub fn rule_condition(&self, text: &str) -> Result<Condition, ParseError> {
         let mut words = split_words(text)?;
         let mut unless = false;
         if let Some(first) = words.first() {
@@ -247,10 +256,30 @@ impl AclSet {
         Ok(Condition { groups, unless })
     }
 
-    /// Compiles a sample expression (`fetch(args)[,conv(args)]*`), as used by actions.
+    /// Compiles a sample expression (`fetch(args)[,conv(args)]*`) that is not a rule's: a converter
+    /// with an effect is refused, as in [`AclSet::condition`].
     pub fn expr(&self, text: &str) -> Result<Expr, ParseError> {
+        let expr = self.rule_expr(text)?;
+        no_effects(|f| expr.effects(f))?;
+        Ok(expr)
+    }
+
+    /// Compiles a sample expression of a rule.
+    pub fn rule_expr(&self, text: &str) -> Result<Expr, ParseError> {
         let calls = parse_expr_calls(text, 0)?;
         compile_expr(&self.registry, &self.env(), &calls, 0, false).map(|(e, _)| e)
+    }
+}
+
+/// An error when what `walk` goes through has an effect.
+fn no_effects(walk: impl FnOnce(&mut dyn FnMut(Effect<'_>))) -> Result<(), ParseError> {
+    let mut found = None;
+    walk(&mut |effect| {
+        found.get_or_insert(effect.converter());
+    });
+    match found {
+        Some(converter) => err(0, format!("{converter}: only a rule can have this converter")),
+        None => Ok(()),
     }
 }
 

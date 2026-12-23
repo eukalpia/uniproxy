@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::expr::Expr;
 
-use crate::conv::Scratch;
+use crate::conv::{Effect, Scratch};
 use crate::ctx::Ctx;
 use crate::fetch::Volatility;
 use crate::pattern::PatternSet;
@@ -63,7 +63,22 @@ pub struct Acl {
     pub(super) tests: Vec<Test>,
 }
 
+impl std::fmt::Debug for Acl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Acl({} tests)", self.tests.len())
+    }
+}
+
 impl Acl {
+    /// Tells `f` what the converters of this ACL do besides their results.
+    pub fn effects(&self, f: &mut dyn FnMut(Effect<'_>)) {
+        for test in &self.tests {
+            if let TestBody::Match { expr, .. } = &test.body {
+                expr.effects(f);
+            }
+        }
+    }
+
     #[inline]
     pub fn eval(&self, ctx: &dyn Ctx, scratch: &mut Scratch) -> bool {
         self.tests.iter().any(|t| t.eval(ctx, scratch))

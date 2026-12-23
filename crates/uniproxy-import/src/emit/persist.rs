@@ -38,6 +38,9 @@ pub(super) fn route_lines(out: &mut String, indent: &str, p: &Proxy) {
     if p.allbackups {
         let _ = writeln!(out, "{indent}allbackups: true");
     }
+    if !p.abort_on_close {
+        let _ = writeln!(out, "{indent}abort_on_close: false");
+    }
     if p.prefer_last_server {
         let _ = writeln!(out, "{indent}prefer_last_server: true");
     }

@@ -4,12 +4,14 @@
 //! затем `default_backend` последним. Каждый сайт получает маршруты из всех правил, которые
 //! касаются его хоста (правила без хоста касаются всех сайтов фронтенда).
 
+mod alerts;
 mod backend;
 mod bandwidth;
 mod bind_tls;
 mod dns;
 mod headers;
 mod health;
+mod health_chain;
 mod health_more;
 pub(crate) mod health_named;
 mod health_server;
@@ -37,7 +39,7 @@ use crate::extras::CacheDef;
 use crate::resolvers::ResolversDef;
 use crate::interp::{Ctx, GlobalOpts, Mode, Proxy};
 use std::collections::{HashMap, HashSet};
-use uniproxy_config::model::{Address, BandwidthDef, Dns, FastcgiAppDef, HttpErrors, ListenOptions, LogConfig, Site, StickTableDef, TcpListener, TlsMode, TlsPolicy, UserlistDef};
+use uniproxy_config::model::{Address, BandwidthDef, Dns, FastcgiAppDef, HttpErrors, ListenOptions, LogConfig, MailersDef, Site, StickTableDef, TcpListener, TlsMode, TlsPolicy, UserlistDef};
 
 /// Итог построения: адреса listener-ов, сайты и TCP-листенеры.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +64,8 @@ pub struct Built {
     pub log: LogConfig,
     pub sites: Vec<Site>,
     pub tcp: Vec<TcpListener>,
+    /// `mailers` sections (HAProxy `mailers`), in order.
+    pub mailers: Vec<MailersDef>,
     pub userlists: Vec<UserlistDef>,
     /// errors NAME sections, referenced by sites through errorfiles.
     pub http_errors: Vec<HttpErrors>,
@@ -72,6 +76,7 @@ pub struct Built {
     /// run.node and run.description, from `node` and `description` of global.
     pub node: Option<String>,
     pub description: Option<String>,
+    pub stop: crate::interp::stop::Stop,
     /// `tune.h2.*` and `tune.http.maxhdr`: the limits block of the output.
     pub tune: crate::interp::Tune,
     /// `user`, `group` and the limits of the process: the run block of the output.
@@ -191,6 +196,7 @@ pub fn build(
     logs::hoist(&mut logs.log, &mut sites, &mut tcp);
     let dns = dns::build(proxies, resolvers, cx);
     Built {
+        mailers: Vec::new(),
         http: http.map(|(a, _)| a),
         https: https.map(|(a, _)| a),
         http_opts: http_opts.map(|(o, _)| o).unwrap_or_default(),
@@ -210,6 +216,7 @@ pub fn build(
         stick_tables: stick::tables(proxies, cx),
         node: globals.node.as_ref().map(|(n, _)| n.clone()),
         description: globals.description.as_ref().map(|(t, _)| t.clone()),
+        stop: globals.stop,
         tune: globals.tune.clone(),
         process: globals.process.clone(),
         fastcgi_apps: Vec::new(),

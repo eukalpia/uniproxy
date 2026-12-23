@@ -64,8 +64,12 @@ pub(crate) mod be {
     pub(crate) const TOTAL_HIST: usize = RESPONSE_HIST + hist::SLOTS;
     /// Most sessions open at once, per thread (gauge maximum). The snapshot sums them.
     pub(crate) const SESSIONS_MAX: usize = TOTAL_HIST + hist::SLOTS;
+    /// Requests and connections that the client gave up (HAProxy `cli_abrt`),
+    pub(crate) const CLIENT_ABORTS: usize = SESSIONS_MAX + 1;
+    /// and those that the server broke off (HAProxy `srv_abrt`).
+    pub(crate) const SERVER_ABORTS: usize = CLIENT_ABORTS + 1;
     /// Slots per backend or server.
-    pub(crate) const SLOTS: usize = SESSIONS_MAX + 1;
+    pub(crate) const SLOTS: usize = SERVER_ABORTS + 1;
 }
 
 // Compile-time check that the slot regions are ordered and do not overlap.
@@ -116,7 +120,7 @@ mod tests {
         assert_eq!(be::RESPONSES + 6, be::CONNECT_ERRORS);
         assert_eq!(be::REQ_RATE + crate::rate::SLOTS, be::CONNECT_HIST);
         assert_eq!(be::TOTAL_HIST + hist::SLOTS, be::SESSIONS_MAX);
-        assert_eq!(be::SESSIONS_MAX + 1, be::SLOTS);
+        assert_eq!((be::SESSIONS_MAX + 1, be::SERVER_ABORTS + 1), (be::CLIENT_ABORTS, be::SLOTS));
     }
 
     #[test]

@@ -18,9 +18,9 @@ use crate::routes::Built;
 use crate::time::format_ms;
 use std::fmt::Write;
 use uniproxy_config::model::{
-    Action, Address, Balance, Compress, CompressAlgo, Dns, FastcgiAppDef, FastcgiSource, FastcgiUse,
-    HashConfig, HashFunction, HashMethod, PathMatch, Period, RateKey, RateLimit, Route, Site, SiteCache, TcpListener,
-    TcpTimeouts, Timeouts, TlsMode, TlsPolicy, UserPassword, UserlistDef, ValueMatch,
+    Action, Address, Balance, Compress, CompressAlgo, Dns, EmailAlerts, FastcgiAppDef, FastcgiSource, FastcgiUse,
+    HashConfig, HashFunction, HashMethod, MailersDef, PathMatch, Period, RateKey, RateLimit, Route, Site, SiteCache,
+    SyslogLevel, TcpListener, TcpTimeouts, Timeouts, TlsMode, TlsPolicy, UserPassword, UserlistDef, ValueMatch,
 };
 
 /// Строка YAML в двойных кавычках с экранированием.
@@ -281,6 +281,9 @@ fn route(out: &mut String, r: &Route) {
                 let _ = writeln!(out, "        hash: {}", hash(&p.hash));
             }
             let _ = writeln!(out, "        health: {}", health::health(&p.health, false));
+            if let Some(a) = &p.alerts {
+                let _ = writeln!(out, "        alerts: {}", alerts(a));
+            }
             let _ = writeln!(out, "        timeouts: {}", timeouts(&p.timeouts));
             if let Some(t) = backend_tls(&p.backend_tls) {
                 let _ = writeln!(out, "        backend_tls: {t}");
@@ -294,6 +297,40 @@ fn route(out: &mut String, r: &Route) {
     rule_list(out, "        ", "http_request", &r.http_request);
     rule_list(out, "        ", "http_response", &r.http_response);
     rule_list(out, "        ", "http_after_response", &r.http_after_response);
+}
+
+/// The `mailers` sections: their servers, and the time for a dialogue with one of them.
+fn mailers(out: &mut String, list: &[MailersDef]) {
+    let _ = writeln!(out, "mailers:");
+    for m in list {
+        let _ = writeln!(out, "  {}:", quote(&m.name));
+        let servers: Vec<String> = m.servers.iter().map(|s| quote(&addr(s))).collect();
+        let _ = writeln!(out, "    servers: [{}]", servers.join(", "));
+        let _ = writeln!(out, "    timeout: {}", quote(&format_ms(m.timeout.as_millis() as u64)));
+    }
+}
+
+/// An `alerts` block in the flow form: all of its keys, so that no route depends on another.
+fn alerts(a: &EmailAlerts) -> String {
+    let to: Vec<String> = a.to.iter().map(|t| quote(t)).collect();
+    let level = match a.level {
+        SyslogLevel::Emerg => "emerg",
+        SyslogLevel::Alert => "alert",
+        SyslogLevel::Crit => "crit",
+        SyslogLevel::Err => "err",
+        SyslogLevel::Warning => "warning",
+        SyslogLevel::Notice => "notice",
+        SyslogLevel::Info => "info",
+        SyslogLevel::Debug => "debug",
+    };
+    let hostname = a.hostname.as_ref().map(|h| format!(", hostname: {}", quote(h))).unwrap_or_default();
+    format!(
+        "{{mailers: {}, from: {}, to: [{}], level: {}{hostname}}}",
+        quote(&a.mailers),
+        quote(&a.from),
+        to.join(", "),
+        quote(level)
+    )
 }
 
 /// One entry of an `http_errors` section: a file path, or a redirect `{loc, code}`.
@@ -368,6 +405,9 @@ fn tcp(out: &mut String, l: &TcpListener, top: &TlsPolicy) {
     let _ = writeln!(out, "    to: {}", backends(&l.backends));
     let _ = writeln!(out, "    balance: {}", quote(&balance(&l.balance)));
     let _ = writeln!(out, "    health: {}", health::health(&l.health, true));
+    if let Some(a) = &l.alerts {
+        let _ = writeln!(out, "    alerts: {}", alerts(a));
+    }
     if let Some(t) = &l.tls {
         let _ = writeln!(out, "    tls: {}", listen::tcp_tls(t, top));
     }
@@ -391,6 +431,9 @@ fn tcp(out: &mut String, l: &TcpListener, top: &TlsPolicy) {
         let _ = writeln!(out, "    max_connections_per_second: {n}");
     }
     let _ = writeln!(out, "    retries: {}", l.retries);
+    if l.abort_on_close {
+        let _ = writeln!(out, "    abort_on_close: true");
+    }
     if let Some(sl) = &l.log {
         let _ = writeln!(out, "    log: {}", listen::site_log(sl));
     }
@@ -439,6 +482,9 @@ pub fn render(built: &Built) -> String {
         .flatten()
         .chain(built.tcp.iter().flat_map(|l| l.backends.iter()));
     out.push_str(&health::named_checks(backends));
+    if !built.mailers.is_empty() {
+        mailers(&mut out, &built.mailers);
+    }
     if !built.sites.is_empty() {
         let _ = writeln!(out, "sites:");
         for s in &built.sites {

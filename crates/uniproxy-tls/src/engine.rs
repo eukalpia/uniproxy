@@ -12,11 +12,12 @@
 //!    receives into the ciphertext in-buffer; the write path only issues TCP sends. The runtime
 //!    keeps separate read and write queues per socket, so a pending receive does not stall a send
 //!    and vice versa.
-//! 3. **Ciphertext leaves through one ordered queue.** rustls numbers records in the order
-//!    `writer().write()` and `write_tls()` produce them. Producers append to `staged`
-//!    synchronously; only the holder of [`TxLock`] moves `staged` to the socket, front to back.
-//!    `send_all` waits for the lock. `recv` never waits for it: if the lock is busy it leaves the
-//!    bytes in `staged`, and the holder (which loops until `staged` is empty) sends them.
+//! 3. **Ciphertext leaves through one ordered queue**, the one that rustls keeps. Only the holder
+//!    of [`TxLock`] moves it to the socket, front to back: straight from where rustls encrypted
+//!    it, all records with one system call, and only what the socket does not take goes through a
+//!    buffer that can wait. `send_all` waits for the lock. `recv` never waits for it: if the lock
+//!    is busy it leaves its replies in the queue, and the holder (which loops until the queue is
+//!    empty) sends them.
 //!
 //! Only one `recv` may be in flight at a time (two readers would split the ciphertext stream);
 //! a second concurrent `recv` fails with `InvalidInput`. `send_all` may be called concurrently.
@@ -25,18 +26,15 @@
 //! read or written so far is gone and the stream cannot be resumed. Drop the stream instead.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::io::{self, Read, Write};
+use std::io::{self, IoSlice, Read, Write};
 use std::time::Duration;
 
 use rustls::pki_types::CertificateDer;
-use uniproxy_buf::{Buf, BufPool};
+use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, TcpStream};
 
 use crate::lock::TxLock;
 use crate::presented::Presented;
-
-/// Largest plaintext handed to rustls per `write` call: one TLS record.
-pub(crate) const WRITE_CHUNK: usize = 16 * 1024;
 
 /// The session a completed handshake negotiated, named as OpenSSL names it (HAProxy's
 /// `ssl_fc_protocol`, `ssl_fc_cipher`, ... print these names).
@@ -108,11 +106,10 @@ pub(crate) struct Engine {
     /// Ciphertext read from TCP and not yet consumed by rustls. Taken out of the cell
     /// while a TCP receive is in flight.
     inbuf: RefCell<Option<Buf>>,
-    /// Ciphertext produced by rustls and not yet sent to the socket.
-    staged: RefCell<Vec<u8>>,
     tx: TxLock,
     recv_busy: Cell<bool>,
-    pool: BufPool,
+    /// How much the next receive is expected to bring, by what the last one brought.
+    expected: Cell<usize>,
     info: OnceCell<HandshakeInfo>,
     presented: Cell<Option<Presented>>,
 }
@@ -133,6 +130,28 @@ impl Drop for ReadGuard<'_> {
     }
 }
 
+/// The socket as rustls writes to it: what it does not take at once "would block".
+struct Now<'a> {
+    tcp: &'a TcpStream,
+    /// Its task has waited until it is its turn.
+    waited: bool,
+}
+
+impl Write for Now<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.write_vectored(&[IoSlice::new(data)])
+    }
+
+    fn write_vectored(&mut self, records: &[IoSlice<'_>]) -> io::Result<usize> {
+        let sent = if self.waited { self.tcp.send_ready(records) } else { self.tcp.send_now(records) };
+        sent.unwrap_or_else(|| Err(io::ErrorKind::WouldBlock.into()))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 fn io_err(e: rustls::Error) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, e)
 }
@@ -144,10 +163,9 @@ impl Engine {
             tcp,
             conn: RefCell::new(conn),
             inbuf: RefCell::new(None),
-            staged: RefCell::new(Vec::new()),
             tx: TxLock::default(),
             recv_busy: Cell::new(false),
-            pool: rt::buf_pool(),
+            expected: Cell::new(0),
             info: OnceCell::new(),
             presented: Cell::new(None),
         }
@@ -164,7 +182,6 @@ impl Engine {
         loop {
             // Client: the ClientHello is produced before any read. Server: the flight after
             // ClientHello. Both are flushed before we wait for more input.
-            self.drain_tls()?;
             self.flush().await?;
             if !self.conn.borrow().is_handshaking() {
                 break;
@@ -228,14 +245,16 @@ impl Engine {
 
     /// Encrypts all of `buf`, sending as it goes. `buf` comes back advanced past what was sent.
     pub(crate) async fn send_all(&self, mut buf: Buf) -> (io::Result<()>, Buf) {
+        let _guard = self.tx.lock().await;
         while !buf.is_empty() {
-            let take = buf.len().min(WRITE_CHUNK);
-            let n = match self.encrypt(&buf.as_slice()[..take]) {
+            // As many records as rustls keeps for us: four full ones.
+            let taken = self.conn.borrow_mut().writer().write(buf.as_slice());
+            let n = match taken {
                 Ok(0) => return (Err(io::ErrorKind::WriteZero.into()), buf),
                 Ok(n) => n,
                 Err(e) => return (Err(e), buf),
             };
-            if let Err(e) = self.flush().await {
+            if let Err(e) = self.send_pending().await {
                 return (Err(e), buf);
             }
             buf.advance(n);
@@ -245,9 +264,9 @@ impl Engine {
 
     /// Sends close_notify, then half-closes TCP. The peer's `recv` then returns `Ok(0)`.
     pub(crate) async fn shutdown_write(&self) -> io::Result<()> {
+        let _guard = self.tx.lock().await;
         self.conn.borrow_mut().send_close_notify();
-        self.drain_tls()?;
-        self.flush().await?;
+        self.send_pending().await?;
         self.tcp.shutdown_write()
     }
 
@@ -255,25 +274,20 @@ impl Engine {
         &self.tcp
     }
 
-    // ----- synchronous steps: no awaits, no socket I/O -------------------------------------
+    // ----- synchronous steps: no awaits ----------------------------------------------------
 
-    /// Encrypts `data` into `staged`. Returns how many plaintext bytes rustls accepted.
-    fn encrypt(&self, data: &[u8]) -> io::Result<usize> {
-        let n = self.conn.borrow_mut().writer().write(data)?;
-        self.drain_tls()?;
-        Ok(n)
-    }
-
-    /// Moves all ciphertext rustls has ready into `staged`.
-    fn drain_tls(&self) -> io::Result<()> {
+    /// Sends the queue as far as the socket takes it now. False: something is left.
+    fn send_at_once(&self, waited: bool) -> io::Result<bool> {
         let mut conn = self.conn.borrow_mut();
-        let mut staged = self.staged.borrow_mut();
         while conn.wants_write() {
-            if conn.write_tls(&mut *staged)? == 0 {
-                break;
+            match conn.write_tls(&mut Now { tcp: &self.tcp, waited }) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(e) => return Err(e),
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Reads plaintext without touching the socket.
@@ -303,13 +317,16 @@ impl Engine {
             let mut data = buf.as_slice();
             let n = self.conn.borrow_mut().read_tls(&mut data)?;
             buf.advance(n);
+            if buf.is_empty() {
+                *inbuf = None; // back to its pool: the connection may rest now
+            }
             n
         };
         self.process()?;
         Ok(consumed)
     }
 
-    /// Lets rustls process what it has, and stages any reply (or alert on failure).
+    /// Lets rustls process what it has; its replies (an alert on failure) join the queue.
     fn process(&self) -> io::Result<()> {
         let r = if self.info.get().is_some() {
             self.conn.borrow_mut().process_new_packets()
@@ -320,7 +337,6 @@ impl Engine {
             }
             r
         };
-        self.drain_tls()?;
         r.map(|_| ()).map_err(io_err)
     }
 
@@ -333,7 +349,7 @@ impl Engine {
             let fed = match self.feed() {
                 Ok(n) => n,
                 Err(e) => {
-                    // Best effort: send the alert rustls staged for the peer, then report.
+                    // Best effort: send rustls's alert to the peer, then report.
                     let _ = self.kick().await;
                     return Err(e);
                 }
@@ -345,14 +361,10 @@ impl Engine {
             }
             return self.kick().await;
         }
-        let mut buf = self
-            .inbuf
-            .borrow_mut()
-            .take()
-            .unwrap_or_else(|| self.pool.get());
-        buf.clear();
-        let (r, buf) = self.tcp.recv(buf).await;
+        let (r, mut buf) = self.tcp.recv(room_for(self.expected.get())).await;
         let n = r?;
+        // A full buffer: there was more.
+        self.expected.set(n + usize::from(buf.spare_mut().is_empty()));
         *self.inbuf.borrow_mut() = Some(buf);
         if n == 0 {
             // TCP FIN without close_notify. A clean close would have been seen as Ok(0) by `recv`
@@ -365,40 +377,40 @@ impl Engine {
         Ok(())
     }
 
-    /// Sends everything staged, waiting for the write lock if another writer holds it.
+    /// Sends the whole queue, waiting for the write lock if another writer holds it.
     async fn flush(&self) -> io::Result<()> {
         let _guard = self.tx.lock().await;
-        self.send_staged().await
+        self.send_pending().await
     }
 
-    /// Sends everything staged if the write lock is free; otherwise the holder will send it.
+    /// Sends the queue if the write lock is free; otherwise the holder will send it.
     async fn kick(&self) -> io::Result<()> {
         match self.tx.try_lock() {
-            Some(_guard) => self.send_staged().await,
+            Some(_guard) => self.send_pending().await,
             None => Ok(()),
         }
     }
 
-    /// Sends `staged` front to back until empty. Caller holds the write lock.
-    async fn send_staged(&self) -> io::Result<()> {
-        loop {
-            let mut buf = self.pool.get();
-            {
-                // Copy the front chunk out and remove it before awaiting, so producers can
-                // keep appending behind it without any borrow across the await.
-                let mut staged = self.staged.borrow_mut();
-                if staged.is_empty() {
-                    return Ok(());
-                }
-                let n = staged.len().min(buf.capacity());
-                buf.spare_mut()[..n].copy_from_slice(&staged[..n]);
-                buf.commit(n);
-                staged.drain(..n);
-            }
-            let (r, _) = self.tcp.send_all(buf).await;
-            r?;
+    /// Sends the queue front to back until it is empty. Caller holds the write lock.
+    async fn send_pending(&self) -> io::Result<()> {
+        let mut waited = false;
+        while !self.send_at_once(waited)? {
+            // Nothing is borrowed meanwhile: others can add to the queue.
+            self.tcp.writable().await;
+            waited = true;
         }
+        Ok(())
     }
+}
+
+/// A buffer for a receive that is expected to bring `n` bytes. A connection that rests waits with
+/// a small one, one that brings much gets room for several full records.
+fn room_for(n: usize) -> Buf {
+    let (small, usual) = (rt::small_buf_pool(), rt::buf_pool());
+    if n <= small.buf_size() {
+        return small.get();
+    }
+    if n <= usual.buf_size() { usual.get() } else { rt::large_buf().unwrap_or_else(|| usual.get()) }
 }
 
 /// Converts the runtime's timeout error for handshakes.

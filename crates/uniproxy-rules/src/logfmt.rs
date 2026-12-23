@@ -31,7 +31,7 @@ mod time;
 
 use regex::bytes::Captures;
 use uniproxy_acl::cond::{AclSet, Expr};
-use uniproxy_acl::conv::Scratch;
+use uniproxy_acl::conv::{Effect, Scratch};
 use uniproxy_acl::ctx::Ctx;
 use uniproxy_acl::sample::Sample;
 
@@ -109,7 +109,36 @@ impl LogFmt {
     /// Compiles `text`. With `backrefs`, `\0`..`\9` become back-references to the captures of
     /// the regular expression of `replace-*` actions; otherwise a backslash is literal.
     pub fn compile(text: &str, acls: &AclSet, backrefs: bool) -> Result<LogFmt, LogFmtError> {
+        let fmt = compile_impl(text, acls, backrefs, false)?;
+        fmt.no_effects()?;
+        Ok(fmt)
+    }
+
+    /// As [`LogFmt::compile`], for a field of a rule: there the converters may have effects.
+    pub fn compile_rule(text: &str, acls: &AclSet, backrefs: bool) -> Result<LogFmt, LogFmtError> {
         compile_impl(text, acls, backrefs, false)
+    }
+
+    /// Tells `f` what the converters of this format do besides their results.
+    pub fn effects(&self, f: &mut dyn FnMut(Effect<'_>)) {
+        for node in &self.nodes {
+            if let What::Expr(e) = &node.what {
+                e.effects(f);
+            }
+        }
+    }
+
+    /// A format that is written outside of a rule has no place for a variable or a capture: the
+    /// write would be lost, so it is an error.
+    fn no_effects(&self) -> Result<(), LogFmtError> {
+        let mut found = None;
+        self.effects(&mut |effect| {
+            found.get_or_insert(effect.converter());
+        });
+        match found {
+            Some(converter) => Err(LogFmtError { offset: 0, message: format!("{converter}: only a rule can have this converter") }),
+            None => Ok(()),
+        }
     }
 
     /// Compiles a `log-format` line of the access log. Its spaces are delimiters: runs of them
@@ -118,6 +147,7 @@ impl LogFmt {
     /// A line is written when the headers are gone: to ask for one is an error, as in HAProxy.
     pub fn compile_log(text: &str, acls: &AclSet) -> Result<LogFmt, LogFmtError> {
         let fmt = compile_impl(text, acls, false, true)?;
+        fmt.no_effects()?;
         let gone = fmt.nodes.iter().find_map(|n| match &n.what {
             What::Expr(e) => e.message_fetch(),
             _ => None,
@@ -485,7 +515,7 @@ fn item(text: &str, acls: &AclSet, start: usize, def: u16) -> Result<(Piece, usi
             let close = find_from(bytes, i + 1, b']')
                 .ok_or_else(|| at("missing ']' in sample expression".into()))?;
             let inner = &text[i + 1..close];
-            let what = What::Expr(acls.expr(inner).map_err(|e| at(e.message))?);
+            let what = What::Expr(acls.rule_expr(inner).map_err(|e| at(e.message))?);
             Ok((
                 Piece::Node(Node {
                     name,

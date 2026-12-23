@@ -35,6 +35,12 @@ pub enum Fact {
     Status,
     /// `server_status`: what the server said, whatever the rules made of it.
     ServerStatus,
+    /// `when(error)`: whether the exchange went wrong, as the log level sees it. Only known once
+    /// the request is over.
+    Anomaly,
+    /// `when(forwarded)`: whether a backend server answered. Only known once the exchange is
+    /// over, as the log sees it.
+    Forwarded,
     /// `res.ver`: `1.1`.
     ServerVersion,
     /// `txn.conn_retries`

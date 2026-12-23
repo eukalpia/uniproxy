@@ -18,7 +18,7 @@ const FAIL: u8 = 2;
 const EOS: u16 = 256;
 
 /// Number of octets the Huffman coding of `src` occupies, including padding.
-pub(super) fn encoded_len(src: &[u8]) -> usize {
+pub fn encoded_len(src: &[u8]) -> usize {
     let bits: usize = src
         .iter()
         .map(|&b| usize::from(HUFFMAN_CODES[usize::from(b)].1))
@@ -26,7 +26,7 @@ pub(super) fn encoded_len(src: &[u8]) -> usize {
     bits.div_ceil(8)
 }
 
-pub(super) fn encode(src: &[u8], out: &mut Vec<u8>) {
+pub fn encode(src: &[u8], out: &mut Vec<u8>) {
     // `acc` holds `n` pending bits in its low end; older bits are already emitted.
     let mut acc: u64 = 0;
     let mut n: u32 = 0;
@@ -54,7 +54,7 @@ pub(super) fn encode(src: &[u8], out: &mut Vec<u8>) {
 /// [`FAST_BITS`] bits (nearly all of printable ASCII) take one lookup per symbol; longer
 /// ones are decoded canonically (the RFC code is canonical, checked when the tables are
 /// built). The nibble state machine below is the reference it is tested against.
-pub(super) fn decode(src: &[u8], out: &mut Vec<u8>, max_out: usize) -> Result<(), DecodeFailure> {
+pub fn decode(src: &[u8], out: &mut Vec<u8>, max_out: usize) -> Result<(), DecodeFailure> {
     let t = fast_tables();
     let start = out.len();
     out.reserve(src.len() * 8 / 5 + 1);
@@ -260,7 +260,7 @@ pub(super) fn decode_nibbles(src: &[u8], out: &mut Vec<u8>, max_out: usize) -> R
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum DecodeFailure {
+pub enum DecodeFailure {
     TooLarge,
     Invalid,
 }

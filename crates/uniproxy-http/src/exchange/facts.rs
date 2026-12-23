@@ -21,7 +21,7 @@ impl Exchange {
             Fact::QueuedForBackend => bytes(self.ahead.pool as u64),
             Fact::QueuedForServer => bytes(self.ahead.server as u64),
             Fact::FromClient => bytes(self.bytes_in),
-            Fact::ToClient => bytes(self.bytes_out),
+            Fact::ToClient => bytes(self.bytes_out.get()),
             Fact::ToServer => bytes(self.to_server),
             Fact::FromServer => bytes(self.from_server),
             Fact::CacheHit => Sample::Bool(self.cached),

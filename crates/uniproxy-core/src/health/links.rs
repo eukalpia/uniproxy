@@ -1,0 +1,91 @@
+//! The connections of a check (HAProxy: the rules after a `connect` in tcpcheck.c). A check is a
+//! list of connections run in order, each with its own connect and probe. The check's own keys are
+//! the first connection, so a check without `then` is a list of one and runs the same way.
+
+use uniproxy_acl::cond::AclSet;
+use uniproxy_config::model::{HealthCheck, LinkConnect};
+
+use super::connect::{Progress, connection};
+use super::per_server::needs_h2;
+use super::{CheckParams, Outcome, Vars, with_comment};
+use crate::lb::Server;
+
+/// The connections after the first, compiled. Each is a check of its own: the link's connect
+/// values, and the probe of the link with the check's kind (`kind` is the check's for every link).
+pub(super) fn compile_links(h: &HealthCheck, acls: &AclSet) -> Result<Vec<CheckParams>, String> {
+    h.then
+        .iter()
+        .map(|link| {
+            let probe = HealthCheck { kind: h.kind.clone(), fcgi: h.fcgi.clone(), ..link.probe.clone() };
+            let mut p = CheckParams::compile(&probe, acls)?;
+            // `default` is the check's own connection: none of its values is set here.
+            let c = if link.connect.default { LinkConnect::default() } else { link.connect.clone() };
+            p.port = c.port;
+            p.addr = c.addr;
+            p.tls = c.tls;
+            p.sni = c.sni.clone();
+            p.send_proxy = c.send_proxy;
+            p.comment = c.comment;
+            p.alpn_h2 = match c.alpn.as_deref() {
+                None | Some("http/1.1") => false,
+                Some("h2") => true,
+                Some(other) => return Err(format!("alpn {other}: нужно h2 или http/1.1")),
+            };
+            if c.alpn.as_deref() == Some("http/1.1") && needs_h2(&p.probe) {
+                return Err("alpn http/1.1 на соединении проверки HTTP/2".into());
+            }
+            Ok(p)
+        })
+        .collect()
+}
+
+/// The connection `link` is, of the check `base` (its first connection, with the server's own
+/// values): what the link sets, else what the check has.
+pub(super) fn resolve(base: &CheckParams, link: CheckParams) -> CheckParams {
+    CheckParams {
+        every: base.every,
+        timeout: base.timeout,
+        rise: base.rise,
+        fall: base.fall,
+        fastinter: base.fastinter,
+        downinter: base.downinter,
+        init_state: base.init_state,
+        log_checks: base.log_checks,
+        probe: link.probe,
+        agent: None,
+        sni: link.sni.or_else(|| base.sni.clone()),
+        port: link.port.or(base.port),
+        addr: link.addr.or(base.addr),
+        tls: link.tls.or(base.tls),
+        send_proxy: link.send_proxy.or(base.send_proxy),
+        own_tls: None,
+        observe: base.observe,
+        error_limit: base.error_limit,
+        on_error: base.on_error,
+        links: Vec::new(),
+        comment: link.comment,
+        alpn_h2: link.alpn_h2,
+    }
+}
+
+/// Runs the connections of a check in order: the check's own, then each of `links`, each closed
+/// before the next one opens. The first that fails ends the check, with its reason and its
+/// comment. A drain of any connection drains the server when the rest pass.
+pub(super) async fn connections<'a>(
+    server: &Server,
+    p: &'a CheckParams,
+    state: (bool, u32),
+    progress: &Progress<'a>,
+    vars: &mut Vars,
+) -> Result<Outcome, String> {
+    let mut verdict = Outcome::Pass;
+    for conn in std::iter::once(p).chain(p.links.iter()) {
+        progress.link.set(conn.comment.as_deref());
+        match connection(server, conn, state, progress, vars).await {
+            Ok(Outcome::Pass) => {}
+            Ok(Outcome::Drain) => verdict = Outcome::Drain,
+            Err(why) => return Err(with_comment(why, conn.comment.as_deref())),
+        }
+    }
+    Ok(verdict)
+}

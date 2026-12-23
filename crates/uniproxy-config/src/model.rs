@@ -16,6 +16,7 @@ mod http2;
 mod sockets;
 mod listen;
 mod log;
+mod mail;
 mod log_forward;
 mod net;
 mod options;
@@ -42,6 +43,7 @@ pub use self::http2::*;
 pub use self::sockets::*;
 pub use self::listen::*;
 pub use self::log::*;
+pub use self::mail::*;
 pub use self::log_forward::*;
 pub use self::net::*;
 pub use self::options::*;
@@ -91,4 +93,6 @@ pub struct Config {
     pub rings: Vec<RingDef>,
     /// Пересылка журнала (`log_forwards`, HAProxy `log-forward`), в порядке объявления.
     pub log_forwards: Vec<LogForwardDef>,
+    /// Секции `mailers` (HAProxy `mailers`): куда уходят письма о смене состояния серверов.
+    pub mailers: Vec<MailersDef>,
 }

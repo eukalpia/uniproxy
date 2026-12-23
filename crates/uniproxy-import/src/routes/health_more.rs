@@ -1,39 +1,126 @@
 //! Health checks beyond the base check: the rules of http-check and tcp-check. The values that
-//! servers may have of their own are in `health_values`.
-use crate::interp::{Check, Ctx, Proxy, Server};
-use uniproxy_config::model::{CheckKind, HealthCheck};
+//! servers may have of their own are in `health_values`. The first connection of a check is the
+//! keys of the check; each later one is an item of `then`.
+use super::health_chain::{self, Link};
+use crate::interp::{Check, CheckExtra, Ctx, Proxy, RuleKind, Server};
+use uniproxy_config::model::LinkConnect;
+use uniproxy_config::model::{CheckKind, CheckLink, HealthCheck};
 
 pub(super) fn apply(mut base: HealthCheck, back: &Proxy, servers: &[&Server], cx: &mut Ctx<'_>) -> Option<HealthCheck> {
     if !base.enabled {
         return off_or_error(base, servers, cx);
     }
-    rules(&mut base, back, cx);
+    rules(&mut base, back, servers, cx);
     Some(base)
 }
 
 /// The rules of the check of a proxy (its `http-check` and `tcp-check` lines), for the kind of
 /// check that it has. Shared by a backend and a `healthcheck` section.
-pub(super) fn rules(base: &mut HealthCheck, back: &Proxy, cx: &mut Ctx<'_>) {
+pub(super) fn rules(base: &mut HealthCheck, back: &Proxy, servers: &[&Server], cx: &mut Ctx<'_>) {
     let checks = &back.checks;
     base.log_checks = checks.log_checks.is_some();
     if base.kind == CheckKind::Http {
-        base.path_fmt = checks.uri_fmt.as_ref().map(|(f, _)| f.clone());
-        base.body = checks.body.as_ref().map(|(b, _)| b.clone());
         base.send_state = checks.send_state.is_some();
-        base.vars = checks.vars.iter().map(|(a, _)| a.clone()).collect();
         base.disable_on_404 = checks.disable_on_404.is_some();
-        base.expect = checks.expect.iter().map(|(r, _)| r.clone()).collect();
-        base.headers = checks.headers.iter().map(|(n, v, _)| (n.clone(), v.clone())).collect();
-        base.host = checks.host.as_ref().map(|(h, _)| h.clone());
+        let links = health_chain::http(&checks.rules, cx);
+        set_links(base, links, servers, cx);
     } else if let Some(line) = first_http_check(checks) {
         cx.diags.warn(line, "http-check без option httpchk не действует, как и в HAProxy");
     }
-    base.tcp_steps = checks.tcp_steps.iter().map(|(s, _)| s.clone()).collect();
-    if !base.tcp_steps.is_empty() && !matches!(back.check, Some(Check::Tcp { .. })) {
-        let line = checks.tcp_steps[0].1;
+    if matches!(back.check, Some(Check::Tcp { .. })) {
+        let links = health_chain::tcp(&checks.rules);
+        set_links(base, links, servers, cx);
+    } else if let Some(line) = first_tcp_step(checks) {
         cx.diags.warn(line, "правила tcp-check без option tcp-check не переносятся: проверка только соединением");
-        base.tcp_steps.clear();
     }
+}
+
+/// The first connection of a check goes into the keys of `base`, the others into `then`.
+fn set_links(base: &mut HealthCheck, links: Vec<Link>, servers: &[&Server], cx: &mut Ctx<'_>) {
+    let kind = base.kind.clone();
+    let mut links = links.into_iter();
+    let Some(first) = links.next() else { return };
+    let c = &first.connect;
+    server_conflict(c, first.line, servers, cx);
+    if let Some(port) = c.port {
+        base.port = Some(port);
+    }
+    if let Some(addr) = c.addr {
+        base.addr = Some(addr);
+    }
+    if let Some(tls) = c.tls {
+        base.tls = Some(tls);
+    }
+    if let Some(sni) = &c.sni {
+        base.sni = Some(sni.clone());
+    }
+    if let Some(send_proxy) = c.send_proxy {
+        base.send_proxy = Some(send_proxy);
+    }
+    if let Some(alpn) = &c.alpn {
+        base.h2 = alpn == "h2";
+    }
+    if let Some(h2) = first.h2 {
+        base.h2 = h2;
+    }
+    if c.comment.is_some() {
+        cx.diags.warn(first.line, "connect comment: в журнале UniProxy своя причина проверки, текст connect не переносится");
+    }
+    if let Some(request) = &first.request {
+        set_request(base, request);
+    }
+    base.expect = first.expects.clone();
+    base.vars = first.vars.clone();
+    base.tcp_steps = first.steps.clone();
+    base.then = links.map(|link| check_link(&kind, &link)).collect();
+}
+
+/// A server's own `check port|addr|ssl|send-proxy|sni` is kept with the server and wins over the
+/// route's keys, so a connect that sets the same would be ignored for that server. Refused instead.
+fn server_conflict(c: &LinkConnect, line: usize, servers: &[&Server], cx: &mut Ctx<'_>) {
+    for s in servers.iter().filter(|s| super::health_server::is_checked(s)) {
+        let m = &s.params.more;
+        let own = [
+            (c.port.is_some() && m.check_port.is_some(), "port"),
+            (c.addr.is_some() && m.check_addr.is_some(), "addr"),
+            (c.tls.is_some() && m.check_ssl.is_some(), "ssl"),
+            (c.send_proxy.is_some() && m.check_send_proxy.is_some(), "send-proxy"),
+            (c.sni.is_some() && m.check_sni.is_some(), "sni"),
+        ];
+        if let Some((_, key)) = own.iter().find(|(both, _)| *both) {
+            cx.diags.error(line, format!("connect {key} и check {key} у сервера \"{}\" заданы оба: в UniProxy побеждает значение сервера, а не connect", s.name));
+            return;
+        }
+    }
+}
+
+/// The request of the check's first connection: its path or log-format path, method, host,
+/// headers and body.
+fn set_request(base: &mut HealthCheck, r: &crate::interp::Request) {
+    base.path = Some(r.uri.clone().unwrap_or_else(|| "/".to_string()));
+    base.path_fmt = r.uri_fmt.clone();
+    base.method = r.method.clone().unwrap_or_else(|| "OPTIONS".to_string());
+    base.host = r.host.clone();
+    base.headers = r.headers.iter().map(|(n, v)| (n.clone(), v.clone())).collect();
+    base.body = r.body.clone();
+}
+
+/// One later connection: what it connects with, and what it does there.
+fn check_link(kind: &CheckKind, link: &Link) -> CheckLink {
+    let mut probe = HealthCheck { path: None, kind: kind.clone(), ..HealthCheck::default() };
+    if let Some(r) = &link.request {
+        probe.path = r.uri.clone().or_else(|| r.uri_fmt.is_none().then(|| "/".to_string()));
+        probe.path_fmt = r.uri_fmt.clone();
+        probe.method = r.method.clone().unwrap_or_else(|| "OPTIONS".to_string());
+        probe.host = r.host.clone();
+        probe.headers = r.headers.clone();
+        probe.body = r.body.clone();
+    }
+    probe.expect = link.expects.clone();
+    probe.vars = link.vars.clone();
+    probe.tcp_steps = link.steps.clone();
+    probe.h2 = link.h2.unwrap_or(false);
+    CheckLink { connect: link.connect.clone(), probe }
 }
 
 fn off_or_error(base: HealthCheck, servers: &[&Server], cx: &mut Ctx<'_>) -> Option<HealthCheck> {
@@ -47,14 +134,16 @@ fn off_or_error(base: HealthCheck, servers: &[&Server], cx: &mut Ctx<'_>) -> Opt
     Some(base)
 }
 
-fn first_http_check(c: &crate::interp::CheckExtra) -> Option<usize> {
-    let lines = c.expect.iter().map(|(_, l)| *l).chain(c.headers.iter().map(|(_, _, l)| *l));
-    lines
-        .chain(c.host.as_ref().map(|(_, l)| *l))
-        .chain(c.vars.iter().map(|(_, l)| *l))
-        .chain(c.uri_fmt.as_ref().map(|(_, l)| *l))
-        .chain(c.body.as_ref().map(|(_, l)| *l))
+fn first_http_check(c: &CheckExtra) -> Option<usize> {
+    c.rules
+        .iter()
+        .filter(|i| i.http && !matches!(i.kind, RuleKind::Connect(..)))
+        .map(|i| i.line)
         .chain(c.send_state)
         .chain(c.disable_on_404)
         .min()
+}
+
+fn first_tcp_step(c: &CheckExtra) -> Option<usize> {
+    c.rules.iter().filter(|i| !i.http && matches!(i.kind, RuleKind::Tcp(_) | RuleKind::Var(_))).map(|i| i.line).min()
 }

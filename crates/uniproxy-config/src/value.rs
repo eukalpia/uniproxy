@@ -63,6 +63,10 @@ fn leading_zero_error(digits: &str, suffix: &str) -> Option<ValueError> {
 }
 
 /// `100ms`, `5s`, `1m`, `1h`. Голые числа не принимаются.
+pub fn parse_close_spread(s: &str) -> Result<CloseSpread, ValueError> {
+    if s == "never" { Ok(CloseSpread::Never) } else { parse_duration(s).map(CloseSpread::Over) }
+}
+
 pub fn parse_duration(s: &str) -> Result<Duration, ValueError> {
     let Some((digits, suffix)) = split_digits(s) else {
         return Err(ValueError::with_hint(
@@ -632,4 +636,51 @@ pub fn parse_hash_balance_factor(s: &str) -> Result<Option<u32>, ValueError> {
         )),
         _ => Ok(Some(n)),
     }
+}
+
+/// Syslog level by its name, as HAProxy's `email-alert level` takes it.
+pub fn parse_syslog_level(s: &str) -> Result<SyslogLevel, ValueError> {
+    Ok(match s {
+        "emerg" => SyslogLevel::Emerg,
+        "alert" => SyslogLevel::Alert,
+        "crit" => SyslogLevel::Crit,
+        "err" => SyslogLevel::Err,
+        "warning" => SyslogLevel::Warning,
+        "notice" => SyslogLevel::Notice,
+        "info" => SyslogLevel::Info,
+        "debug" => SyslogLevel::Debug,
+        _ => {
+            return Err(ValueError::with_hint(
+                format!("неизвестный уровень \"{s}\""),
+                "emerg, alert, crit, err, warning, notice, info или debug",
+            ));
+        }
+    })
+}
+
+/// Address of a mail sender or recipient: `local@domain`. It goes into SMTP commands and headers,
+/// so anything that could end a line or a command, or that a header cannot hold, is refused.
+pub fn parse_mail_address(s: &str) -> Result<String, ValueError> {
+    let control_or_space = s.bytes().any(|b| b <= b' ' || b == 0x7f);
+    let angle = s.bytes().any(|b| b == b'<' || b == b'>');
+    let parts = s.split_once('@');
+    let ok = !control_or_space
+        && !angle
+        && s.len() <= 254
+        && matches!(parts, Some((local, domain)) if !local.is_empty() && !domain.is_empty() && !domain.contains('@'));
+    if ok {
+        return Ok(s.to_string());
+    }
+    Err(ValueError::with_hint(
+        format!("неверный адрес почты \"{}\"", s.escape_debug()),
+        "вида user@example.com, без пробелов, управляющих символов и угловых скобок",
+    ))
+}
+
+/// Name that goes in `EHLO` and in `Message-ID`: a host name, letters, digits, `-` and `.`.
+pub fn parse_mail_hostname(s: &str) -> Result<String, ValueError> {
+    if is_host_name(s) {
+        return Ok(s.to_string());
+    }
+    Err(ValueError::with_hint(format!("неверное имя хоста \"{}\"", s.escape_debug()), "буквы, цифры, «-» и точки"))
 }

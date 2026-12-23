@@ -33,6 +33,8 @@ pub enum Kind {
     LogForward,
     /// `log-profile NAME`: what the log lines of a section say, by step.
     LogProfile,
+    /// `mailers NAME`: the SMTP servers that e-mail alerts go to.
+    Mailers,
 }
 
 /// Строка директивы: слова и номер строки в файле.
@@ -68,7 +70,6 @@ pub struct Section {
 const UNSUPPORTED_SECTIONS: &[&str] = &[
     "peers",
     "program",
-    "mailers",
     "traces",
 ];
 
@@ -130,6 +131,7 @@ pub fn parse(src: &str, diags: &mut Diags) -> Vec<Section> {
             "ring" => Some(Kind::Ring),
             "log-forward" => Some(Kind::LogForward),
             "log-profile" => Some(Kind::LogProfile),
+            "mailers" => Some(Kind::Mailers),
             _ => None,
         };
 
@@ -138,7 +140,7 @@ pub fn parse(src: &str, diags: &mut Diags) -> Vec<Section> {
             let (name, from) = header_args(kind, &words[1..], line, diags);
             // A store, an ACME section and a healthcheck have names of their own.
             let key = match kind {
-                Kind::CrtStore | Kind::Acme | Kind::Healthcheck | Kind::FcgiApp | Kind::Ring | Kind::LogForward | Kind::LogProfile => name.as_ref().map(|n| format!("{}:{n}", kind_word(kind))),
+                Kind::CrtStore | Kind::Acme | Kind::Healthcheck | Kind::FcgiApp | Kind::Ring | Kind::LogForward | Kind::LogProfile | Kind::Mailers => name.as_ref().map(|n| format!("{}:{n}", kind_word(kind))),
                 _ => name.clone(),
             };
             if let Some(n) = &key
@@ -285,6 +287,7 @@ fn kind_word(kind: Kind) -> &'static str {
         Kind::Ring => "ring",
         Kind::LogForward => "log-forward",
         Kind::LogProfile => "log-profile",
+        Kind::Mailers => "mailers",
         _ => "",
     }
 }

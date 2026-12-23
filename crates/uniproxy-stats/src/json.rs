@@ -91,6 +91,8 @@ fn traffic_fields(t: &Traffic, m: &mut Map<String, Value>) {
     m.insert("responses".into(), responses_value(&t.responses));
     m.insert("connect_errors".into(), json!(t.connect_errors));
     m.insert("response_errors".into(), json!(t.response_errors));
+    m.insert("client_aborts".into(), json!(t.client_aborts));
+    m.insert("server_aborts".into(), json!(t.server_aborts));
     m.insert("retries".into(), json!(t.retries));
     m.insert("requests_rate".into(), json!(t.requests_rate));
     m.insert("connect_time".into(), histogram_value(&t.connect_time));

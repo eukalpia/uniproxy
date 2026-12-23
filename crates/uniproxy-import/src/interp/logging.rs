@@ -47,6 +47,7 @@ pub struct GlobalOpts {
     /// `node` and `description` of the global section and their lines.
     pub node: Option<(String, usize)>,
     pub description: Option<(String, usize)>,
+    pub stop: super::stop::Stop,
 }
 
 pub(super) fn option(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: &mut Ctx<'_>, negated: bool) -> bool {

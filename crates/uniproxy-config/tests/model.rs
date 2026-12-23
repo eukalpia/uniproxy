@@ -36,6 +36,7 @@ fn default_health() -> HealthCheck {
         vars: Vec::new(),
         send_state: false,
         h2: false,
+        then: Vec::new(),
         fcgi: None,
         enabled: true,
         path: Some("/".into()),
@@ -315,6 +316,7 @@ fn health_block_overrides_only_given_fields() {
             vars: Vec::new(),
             send_state: false,
             h2: false,
+            then: Vec::new(),
             fcgi: None,
             enabled: true,
             path: Some("/healthz".into()),
@@ -442,6 +444,7 @@ fn tcp_listener_defaults() {
             vars: Vec::new(),
             send_state: false,
             h2: false,
+            then: Vec::new(),
             fcgi: None,
             enabled: true,
             path: None,
@@ -577,6 +580,20 @@ fn run_options_and_tls_min_version_are_checked() {
         let errs = from_yaml(&format!("{yaml}{site}"), "t.yaml").unwrap_err();
         let text: String = errs.iter().map(|e| e.to_string()).collect();
         assert!(text.contains(needle), "{yaml}: {text}");
+    }
+}
+
+#[test]
+fn closing_is_spread_over_less_time_than_the_process_waits() {
+    let run = |keys: &str| from_yaml(&format!("run: {{ {keys} }}\nsites:\n  a.com:\n    to: a:1\n"), "t.yaml");
+    let spread = |keys: &str| run(keys).unwrap().run.close_spread;
+    assert_eq!(spread("pidfile: /a"), CloseSpread::AtOnce);
+    assert_eq!(spread("close_spread: 10s"), CloseSpread::Over(Duration::from_secs(10)));
+    assert_eq!(spread("close_spread: 10m, hard_stop_after: 11m"), CloseSpread::Over(Duration::from_secs(600)));
+    assert_eq!(spread("close_spread: never"), CloseSpread::Never);
+    for (keys, needle) in [("close_spread: 30s", "hard_stop_after"), ("close_spread: 5s, hard_stop_after: 5s", "hard_stop_after"), ("close_spread: often", "длительность")] {
+        let errors: String = run(keys).unwrap_err().iter().map(|e| e.to_string()).collect();
+        assert!(errors.contains(needle), "{keys}: {errors}");
     }
 }
 

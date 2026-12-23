@@ -21,6 +21,7 @@ use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
 use uniproxy_addr::Addr;
+use uniproxy_config::model::CloseSpread;
 use uniproxy_rt::{self as rt, Ender, TcpStream};
 
 use crate::errand;
@@ -160,6 +161,11 @@ impl Session {
     /// As `show sess` prints it and `shutdown session` takes it.
     pub fn id(&self) -> u64 {
         self.0.id
+    }
+
+    /// The process stops, and this is the moment for this connection to end.
+    pub fn stops(&self, spread: CloseSpread) -> bool {
+        crate::stop::ends(spread, self.0.id)
     }
 
     /// Its PROXY header says that this is the client.

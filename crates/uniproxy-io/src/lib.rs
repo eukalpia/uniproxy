@@ -20,6 +20,7 @@ pub mod sockbuf;
 pub mod signal;
 pub mod sock;
 mod driver;
+mod send;
 pub mod unix;
 mod readers;
 

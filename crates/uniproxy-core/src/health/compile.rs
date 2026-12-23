@@ -139,6 +139,9 @@ impl CheckParams {
             observe: h.observe,
             error_limit: h.error_limit,
             on_error: h.on_error,
+            links: super::links::compile_links(h, acls)?,
+            comment: None,
+            alpn_h2: false,
         })
     }
 }

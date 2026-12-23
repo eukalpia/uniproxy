@@ -1,5 +1,6 @@
 //! Директивы `option` и `no option`: проверки и поведение, которое не переносится.
 
+use super::check_list::Request;
 use super::checks::{httpchk_args, Check, Httpchk};
 use super::{Ctx, Proxy};
 use crate::lexer::Word;
@@ -27,9 +28,8 @@ pub(super) fn option(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
                     if version.is_some_and(|v| v != "HTTP/1.1") {
                         cx.diags.warn(line, "option httpchk: версия HTTP не переносится, проверка идёт по HTTP/1.1");
                     }
-                    if let Some(host) = host {
-                        p.checks.host = Some((host, line));
-                    }
+                    let req = Request { method: method.clone(), uri: uri.clone(), host, ..Request::default() };
+                    p.checks.add_implicit(req, line);
                     p.check = Some(Check::Http { method, uri, line });
                 }
                 Err(msg) => cx.diags.error(line, msg),
@@ -57,7 +57,6 @@ pub(super) fn option(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
             .diags
             .warn(line, format!("option {} не переносится", name.text)),
         "forceclose"
-        | "abortonclose"
         | "logasap"
         | "http-use-htx"
         | "tcp-smart-accept"

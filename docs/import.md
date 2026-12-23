@@ -62,6 +62,8 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `frontend` с `mode http` | сайты (`sites`) | каждый хост из правил — отдельный сайт |
 | `frontend` с `mode tcp` | TCP-листенер (`tcp`) по одному на каждый `bind` | |
 | `backend` | бэкенды маршрута (`to`) | |
+| `mailers NAME`, `mailer NAME ip:port`, `timeout mail` | `mailers` (верхний уровень) | без `mailer` секция пропускается с предупреждением; неизвестная секция в `email-alert` — ошибка |
+| `email-alert` в `backend`, `listen` (и в `defaults`) | `alerts` маршрута или TCP-листенера | без `mailers`, `from` или `to` — предупреждение и без писем, как в HAProxy; `email-alert` во `frontend` — предупреждение; имя хоста `mailer` в имени не сохраняется |
 | `listen` | фронтенд и бэкенд в одной секции | если правил по хосту нет, маршрут ведёт на сам `listen` |
 | `mode http` / `mode tcp` | режим фронтенда; без `mode` — `tcp` (как в HAProxy) | режимы фронтенда и бэкенда должны совпадать |
 | `bind :80`, `bind IP:PORT` | `listen.http` (единственный адрес) | несколько разных HTTP-адресов — ошибка |
@@ -121,6 +123,8 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `retry-on КЛЮЧ...` | `retry_on` | `conn-failure`, `empty-response`, `response-timeout`, `all-retryable-errors`, `none`, коды 401–504 из списка; `junk-response`, `0rtt-rejected` — предупреждение |
 | `option redispatch [N]` / `no option redispatch` | `redispatch` | без `N` — `-1` (последний повтор), как в HAProxy |
 | `option allbackups`, `option prefer-last-server` | `allbackups`, `prefer_last_server` | в TCP `allbackups` — ошибка, `prefer-last-server` — предупреждение |
+| `option abortonclose` / `no option abortonclose` | `abort_on_close` | без опции — как в HAProxy: в HTTP включено, в TCP выключено. Во фронтенде опция касается только рукопожатий TLS: для ушедших клиентов UniProxy не делает их никогда |
+| `option idle-close-on-response` | — | UniProxy при остановке всегда закрывает соединение только вместе с ответом (см. `run.close_spread`) |
 | `fullconn N` | `fullconn` маршрута | |
 | `timeout connect` | `timeouts.connect` | |
 | `timeout queue`, `timeout tarpit`, `timeout tunnel`, `timeout client-fin`, `timeout server-fin` | `timeouts.queue`, `tarpit`, `tunnel`, `client_fin`, `server_fin` | в TCP `timeout tunnel` заменяет `client` и `server`, как в HAProxy |
@@ -338,7 +342,7 @@ HAProxy выбирает секцию `resolvers` для каждого серв
 | `lua-load`, `spoe`, `filter`, `external-check` | выполнение кода и внешние фильтры |
 | `default-path`, `crt-base`, `setenv` | меняют пути или окружение, результат нельзя проверить здесь |
 | `.if`, `.endif`, `.notice` | препроцессор: результат зависит от окружения |
-| `peers`, `mailers`, `ring`, `acme`, `log-profile` и др. секции | не поддержаны |
+| `peers`, `ring`, `acme`, `log-profile` и др. секции | не поддержаны |
 | `source` (в HTTP-бэкенде), `monitor-uri`, `monitor` | исходящий адрес HTTP-бэкенда и ответ на мониторинг не переносятся |
 | `stats` и административный сокет | панели и сокеты UniProxy не переносит (предупреждение) |
 | `option tcplog`, `option srvtcpka`, `clitcpka-*` | TCP-журнал и keep-alive сторон не переносятся (предупреждение) |

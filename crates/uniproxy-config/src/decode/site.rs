@@ -8,6 +8,7 @@ use crate::model::*;
 use crate::syntax::{Entry, Node};
 use crate::value::{self, ValueError};
 use super::log::decode_site_log;
+use super::mail::{AlertsPatch, decode_alerts};
 
 use super::cache::decode_cache;
 use super::captures::{decode_captures, decode_unique_id};
@@ -23,9 +24,9 @@ use super::tls::{decode_client_auth, decode_tls};
 use super::util::{block, fields, get, text, typed, valid_ident};
 
 const SITE_KEYS: &[&str] = &[
-    "to", "balance", "hash", "health", "timeouts", "backend_tls", "routes", "tls", "rate_limit", "bandwidth", "http", "response_headers", "acls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay",
+    "to", "balance", "hash", "health", "timeouts", "backend_tls", "routes", "tls", "rate_limit", "bandwidth", "http", "response_headers", "acls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay",
     "http_request", "http_response", "http_after_response", "compress", "cache", "client_auth", "errorfiles", "errors",
-    "unique_id", "captures", "options", "fastcgi", "log",
+    "unique_id", "captures", "options", "fastcgi", "log", "alerts",
 ];
 
 const WILDCARD_HINT: &str = "например \"*.example.com\", или просто \"*\" для всех остальных хостов";
@@ -135,7 +136,13 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
         Some(e) => decode_rule_list(d, &e.value),
         None => Some(Vec::new()),
     };
-    let routes = decode_site_routes(d, entries, to, routes_entry, named);
+    // With `to` the site's alerts are read by the one route, as its own keys; with `routes` they
+    // are inherited by each route that has none of its own.
+    let site_alerts = match (routes_entry, get(entries, "alerts")) {
+        (Some(_), Some(e)) => decode_alerts(d, &e.value),
+        _ => Some(AlertsPatch::default()),
+    };
+    let routes = decode_site_routes(d, entries, to, routes_entry, named, &site_alerts?);
     let compress = match get(entries, "compress") {
         Some(e) => decode_compress(d, &e.value),
         None => Some(None),
@@ -213,7 +220,7 @@ fn check_site_targets(
         _ => {}
     }
     if routes_entry.is_some() {
-        for key in ["balance", "hash", "health", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "fastcgi"] {
+        for key in ["balance", "hash", "health", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "fastcgi"] {
             if let Some(e) = get(entries, key) {
                 d.err(e.key_pos, format!("ключ \"{key}\" задаётся в маршруте, когда у сайта есть routes"), None);
             }
@@ -228,10 +235,11 @@ fn decode_site_routes(
     to: Option<&Entry>,
     routes_entry: Option<&Entry>,
     named: &[Named],
+    site_alerts: &AlertsPatch,
 ) -> Option<Vec<Route>> {
     match (to, routes_entry) {
         // Shorthand: `to` (with `balance`, `health`, `timeouts`) is one route for every path.
-        (Some(t), None) => decode_proxy(d, entries, t, named).map(|action| {
+        (Some(t), None) => decode_proxy(d, entries, t, named, &AlertsPatch::default()).map(|action| {
             vec![Route {
                 name: None,
                 matcher: Matcher {
@@ -248,7 +256,7 @@ fn decode_site_routes(
                 http_after_response: Vec::new(),
             }]
         }),
-        (None, Some(r)) => decode_routes(d, &r.value, named),
+        (None, Some(r)) => decode_routes(d, &r.value, named, site_alerts),
         _ => None,
     }
 }

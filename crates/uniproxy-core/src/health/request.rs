@@ -21,14 +21,15 @@ pub(super) struct Built {
     pub body: Option<Vec<u8>>,
 }
 
-/// Renders the request of `h` to `server`: the variables of the check run first, then the path,
-/// the headers and the body. `known_as` is the Host when the check does not say one.
-pub(super) fn build(h: &HttpProbe, server: &Server, known_as: String, state_header: Option<String>) -> Built {
-    let (mut vars, mut scratch) = (Vars::default(), Scratch::default());
+/// Renders the request of `h` to `server`: the variables of the check run first (they are the
+/// run's, so a connection before this one may have set them), then the path, the headers and the
+/// body. `known_as` is the Host when the check does not say one.
+pub(super) fn build(h: &HttpProbe, server: &Server, known_as: String, state_header: Option<String>, vars: &mut Vars) -> Built {
+    let mut scratch = Scratch::default();
     for action in &h.pre {
-        action.run(&mut vars, server.name(), &mut scratch);
+        action.run(vars, server.name(), &mut scratch);
     }
-    let ctx = CheckCtx { vars: &vars, server: server.name() };
+    let ctx = CheckCtx { vars: &*vars, server: server.name() };
     let mut path = Vec::new();
     match &h.path_fmt {
         Some(f) => f.render(&ctx, &mut scratch, &mut path),

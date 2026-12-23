@@ -5,8 +5,11 @@
 //! carries the byte offset of the word it concerns in the line. A word that is quoted or escaped
 //! has its offset at its first character in the raw line.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Duration;
+use uniproxy_acl::conv::Effect;
+
 use crate::logfmt::LogFmt;
 use regex::bytes::{Regex, RegexBuilder};
 use uniproxy_acl::cond::{AclSet, Expr, ParseError, Word, split_words};
@@ -98,6 +101,43 @@ impl RuleSet {
     }
 }
 
+/// What the converters of a rule do besides their results.
+#[derive(Debug, Default)]
+pub(crate) struct Effects {
+    /// `set-var` or `unset-var`: the rule changes variables.
+    pub(crate) vars: bool,
+    /// `capture-req` and `capture-res`: (response?, slot).
+    pub(crate) captures: Vec<(bool, usize)>,
+    /// `debug`: the rule writes lines.
+    pub(crate) debug: bool,
+}
+
+impl Effects {
+    /// Takes note of the effects that `walk` goes through. An error when `phase` has no place for
+    /// one: `at` is where the expression begins.
+    fn note(&mut self, phase: Phase, at: usize, walk: impl FnOnce(&mut dyn FnMut(Effect<'_>))) -> PResult<()> {
+        let mut wrong = None;
+        walk(&mut |effect| {
+            let bad = match effect {
+                Effect::Var(name) => {
+                    self.vars = true;
+                    (!vars::scope_allowed(name, phase)).then(|| vars::scope_message(name, phase))
+                }
+                Effect::Capture { response, id } => {
+                    self.captures.push((response, id));
+                    phase.is_tcp().then(|| format!("{} is for HTTP rules, not {}", effect.converter(), phase.keyword()))
+                }
+                Effect::Debug => {
+                    self.debug = true;
+                    phase.is_tcp().then(|| format!("debug is for HTTP rules, not {}: these have no log line yet", phase.keyword()))
+                }
+            };
+            wrong = wrong.take().or(bad);
+        });
+        wrong.map_or(Ok(()), |message| perr(at, message))
+    }
+}
+
 fn parse_line(text: &str, pos: &Pos, acls: &AclSet, phase: Phase) -> PResult<Option<Rule>> {
     let words = split_words(text)?;
     let Some(kw) = words.first() else {
@@ -108,13 +148,15 @@ fn parse_line(text: &str, pos: &Pos, acls: &AclSet, phase: Phase) -> PResult<Opt
         .position(|w| w.text == "if" || w.text == "unless")
         .filter(|&i| i > 0);
     let args_end = cond_at.unwrap_or(words.len());
+    let mut effects = Effects::default();
     let condition = match cond_at {
         Some(i) => {
             let start = words[i].pos;
-            let cond = acls.condition(&text[start..]).map_err(|e| ParseError {
+            let cond = acls.rule_condition(&text[start..]).map_err(|e| ParseError {
                 pos: start + e.pos,
                 message: e.message,
             })?;
+            effects.note(phase, start, |f| cond.effects(f))?;
             Some(cond)
         }
         None => None,
@@ -148,11 +190,13 @@ fn parse_line(text: &str, pos: &Pos, acls: &AclSet, phase: Phase) -> PResult<Opt
         kw_pos: kw.pos,
         args: &words[1..args_end],
         end: text.len(),
+        effects: RefCell::new(effects),
     };
     let action = dispatch(&cx)?;
     // The fetch `acl(...)`, once it is there, may look at a password as well.
     let asks = cx.args.iter().any(|w| w.text.contains("http_auth") || w.text.contains("acl("));
-    Ok(Some(Rule { condition, action, pos: Arc::new(pos.clone()), asks }))
+    let effects = cx.effects.into_inner();
+    Ok(Some(Rule { condition, action, pos: Arc::new(pos.clone()), asks, effects }))
 }
 
 /// Whether the action keyword `name` is valid in `phase`, by the matrix of that phase's family.
@@ -192,6 +236,8 @@ struct Cx<'a> {
     args: &'a [Word],
     /// Length of the line, for errors about missing arguments.
     end: usize,
+    /// What its converters do, gathered while its expressions are compiled.
+    effects: RefCell<Effects>,
 }
 
 impl Cx<'_> {
@@ -220,17 +266,21 @@ impl Cx<'_> {
     }
 
     fn fmt(&self, w: &Word, backrefs: bool) -> PResult<LogFmt> {
-        LogFmt::compile(&w.text, self.acls, backrefs).map_err(|e| ParseError {
+        let fmt = LogFmt::compile_rule(&w.text, self.acls, backrefs).map_err(|e| ParseError {
             pos: w.pos,
             message: e.message,
-        })
+        })?;
+        self.effects.borrow_mut().note(self.phase, w.pos, |f| fmt.effects(f))?;
+        Ok(fmt)
     }
 
     fn expr(&self, w: &Word) -> PResult<Expr> {
-        self.acls.expr(&w.text).map_err(|e| ParseError {
+        let expr = self.acls.rule_expr(&w.text).map_err(|e| ParseError {
             pos: w.pos,
             message: e.message,
-        })
+        })?;
+        self.effects.borrow_mut().note(self.phase, w.pos, |f| expr.effects(f))?;
+        Ok(expr)
     }
 
     fn token(&self, w: &Word) -> PResult<String> {

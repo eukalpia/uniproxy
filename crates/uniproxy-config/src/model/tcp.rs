@@ -38,6 +38,9 @@ pub struct TcpListener {
     pub max_connections_per_second: Option<u32>,
     /// Повторы подключения к другим бэкендам при ошибке. От 0 до 10, по умолчанию 3.
     pub retries: u32,
+    /// Клиент, закрывший свою сторону раньше, чем получил сервер, снимается с очереди (HAProxy
+    /// `option abortonclose`). По умолчанию `false`: он мог сказать всё, что хотел.
+    pub abort_on_close: bool,
     /// Параметры сокета слушателя (объектная форма `listen`).
     pub listen_opts: ListenOptions,
     /// Keep-alive соединений к бэкендам (HAProxy `option srvtcpka`).
@@ -51,4 +54,6 @@ pub struct TcpListener {
     pub logging: TcpLogging,
     /// The log settings of the listener when its `log` is an object (see `SiteLog`).
     pub log: Option<SiteLog>,
+    /// E-mail alerts about the servers of the listener. `None`: no alerts.
+    pub alerts: Option<super::mail::EmailAlerts>,
 }

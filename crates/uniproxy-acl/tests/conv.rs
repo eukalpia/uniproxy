@@ -618,6 +618,35 @@ fn map_sub_and_reg() {
     assert_eq!(run_ctx("var(txn.s),map_reg(regs.map)", &ctx), st("numbered"));
 }
 
+/// `map_regm`: the first regex of the file that matches gives the value, with `\0` to `\9`
+/// replaced by the groups of the match, as `exp_replace` does it: `\xHH` is a byte, and any other
+/// character after a backslash is itself. Other bytes, `$` among them, are copied as they are.
+#[test]
+fn map_regm_expands_the_groups_of_the_first_match() {
+    write_map("regm.map", "^([a-z]+)([0-9]+)$ word-\\1-num-\\2\n^(.*)$ any-\\1-$1-\\9\n");
+    let mut ctx = TestCtx::default();
+    ctx.vars.push(("txn.r".to_owned(), Sample::Str(Cow::Owned(b"abc42".to_vec()))));
+    assert_eq!(run_ctx("var(txn.r),map_regm(regm.map)", &ctx), st("word-abc-num-42"));
+    ctx.vars[0].1 = Sample::Str(Cow::Owned(b"X!".to_vec()));
+    assert_eq!(run_ctx("var(txn.r),map_regm(regm.map)", &ctx), st("any-X!-$1-"), "a group that does not exist is empty");
+    ctx.vars[0].1 = Sample::Str(Cow::Owned(b"x".to_vec()));
+    assert_eq!(run_ctx("var(txn.r),map_regm(regm.map)", &ctx), st("any-x-$1-"), "the second line when the first does not match");
+    write_map("regm3.map", "^a$ \\x41\\\\\\.\\0\n^b$ b\\\n^c$ c\\x4\n");
+    assert_eq!(run("str(a),map_regm(regm3.map)"), st("A\\.a"));
+    assert_eq!((run("str(b),map_regm(regm3.map)"), run("str(c),map_regm(regm3.map)")), (None, None), "cut in the middle");
+}
+
+#[test]
+fn map_regm_without_match_takes_the_default_or_fails() {
+    write_map("regm2.map", "^a(b)$ \\1\n");
+    let ctx = TestCtx::default();
+    let mut c = ctx.clone();
+    c.vars.push(("txn.r".to_owned(), Sample::Str(Cow::Owned(b"zz".to_vec()))));
+    assert_eq!(run_ctx("var(txn.r),map_regm(regm2.map)", &c), None, "no default: the lookup fails");
+    assert_eq!(run_ctx("var(txn.r),map_regm(regm2.map,dflt)", &c), st("dflt"));
+    assert_eq!(run_ctx("str(),map_regm(regm2.map,dflt)", &ctx), st("dflt"), "empty input");
+}
+
 #[test]
 fn map_int_and_ip_outputs() {
     write_map("ints.map", "200 ok\n404 missing\n");
@@ -1260,4 +1289,229 @@ fn x509_v_err_str_names_the_openssl_code() {
     // A number OpenSSL does not define is printed as a number.
     check("int(-7),x509_v_err_str", st("-7"));
     check("int(9999),x509_v_err_str", st("9999"));
+}
+
+// --- srv_is_up, srv_queue, fe_exists (the names of the input) --------------------------------
+
+/// The counters of the proxy at the time of the request, as `Ctx::counter` gives them.
+fn runtime_ctx() -> TestCtx {
+    let mut ctx = TestCtx::default();
+    ctx.counters.push(("srv_is_up".to_owned(), Some("web/one".to_owned()), 1));
+    ctx.counters.push(("srv_is_up".to_owned(), Some("web/two".to_owned()), 0));
+    ctx.counters.push(("srv_queue".to_owned(), Some("web/one".to_owned()), 4));
+    ctx.counters.push(("fe_exists".to_owned(), Some("public".to_owned()), 1));
+    ctx
+}
+
+#[test]
+fn srv_is_up_and_srv_queue_take_the_server_from_the_input() {
+    let ctx = runtime_ctx();
+    assert_eq!(run_ctx("str(web/one),srv_is_up", &ctx), Some(Sample::Bool(true)));
+    assert_eq!(run_ctx("str(web/two),srv_is_up", &ctx), Some(Sample::Bool(false)));
+    assert_eq!(run_ctx("str(web/one),srv_queue", &ctx), int(4));
+    // Unknown servers fail, as HAProxy's sample_conv_srv gives NULL for them.
+    assert_eq!(run_ctx("str(web/none),srv_is_up", &ctx), None);
+    assert_eq!(run_ctx("str(web/none),srv_queue", &ctx), None);
+    // The empty name is no server; a missing sample is no answer.
+    assert_eq!(run_ctx("str(),srv_is_up", &ctx), None);
+    assert_eq!(run_ctx("var(txn.none),srv_queue", &ctx), None);
+    // A binary input that is not text is no name of the proxy.
+    assert_eq!(run_ctx("bin(ff),srv_is_up", &ctx), None);
+}
+
+#[test]
+fn fe_exists_is_false_for_any_other_name() {
+    let ctx = runtime_ctx();
+    assert_eq!(run_ctx("str(public),fe_exists", &ctx), Some(Sample::Bool(true)));
+    assert_eq!(run_ctx("str(private),fe_exists", &ctx), Some(Sample::Bool(false)));
+    assert_eq!(run_ctx("str(),fe_exists", &ctx), Some(Sample::Bool(false)));
+    assert_eq!(run_ctx("bin(ff),fe_exists", &ctx), Some(Sample::Bool(false)));
+    // A number is its text: there is no frontend named 1.
+    assert_eq!(run_ctx("int(1),fe_exists", &ctx), Some(Sample::Bool(false)));
+    assert_eq!(run_ctx("var(txn.none),fe_exists", &ctx), None, "a missing sample is no answer");
+}
+
+#[test]
+fn runtime_converters_take_no_arguments() {
+    assert!(set().expr("str(a),srv_is_up(x)").is_err());
+    assert!(set().expr("str(a),fe_exists(x)").is_err());
+}
+
+// --- set-var and unset-var as converters ------------------------------------------------------
+
+/// Evaluates `expr` and returns what it sets: the sample, and the writes of the converters.
+fn writes(expr: &str, ctx: &TestCtx) -> (Option<Sample<'static>>, Vec<(String, Option<Sample<'static>>)>) {
+    let e = set().rule_expr(expr).unwrap_or_else(|err| panic!("compile {expr}: {err}"));
+    let got = e.eval(ctx, &mut Scratch::default()).map(|v| v.into_owned());
+    (got, ctx.var_writes.take())
+}
+
+#[test]
+fn set_var_stores_the_sample_and_passes_it_on() {
+    let ctx = TestCtx::default();
+    let (got, w) = writes("str(hello),set-var(txn.greeting)", &ctx);
+    assert_eq!(got, st("hello"), "the sample goes on");
+    assert_eq!(w, vec![("txn.greeting".to_owned(), st("hello"))]);
+    let (got, w) = writes("int(7),set-var(sess.n)", &ctx);
+    assert_eq!((got, w), (int(7), vec![("sess.n".to_owned(), int(7))]), "a number keeps its type");
+}
+
+#[test]
+fn set_var_conditions_decide_whether_it_is_stored() {
+    let mut ctx = TestCtx::default();
+    ctx.vars.push(("txn.old".to_owned(), Sample::Str(Cow::Owned(b"x".to_vec()))));
+    ctx.vars.push(("txn.num".to_owned(), Sample::Int(5)));
+    // ifexists and ifnotexists look at the variable the converter writes.
+    assert!(writes("str(a),set-var(txn.old,ifexists)", &ctx).1.len() == 1);
+    assert!(writes("str(a),set-var(txn.old,ifnotexists)", &ctx).1.is_empty());
+    assert!(writes("str(a),set-var(txn.new,ifnotexists)", &ctx).1.len() == 1);
+    assert!(writes("str(a),set-var(txn.new,ifexists)", &ctx).1.is_empty());
+    // ifset and ifnotset: the variable has a value now.
+    assert!(writes("str(a),set-var(txn.old,ifset)", &ctx).1.len() == 1);
+    assert!(writes("str(a),set-var(txn.new,ifnotset)", &ctx).1.len() == 1);
+    // ifempty: the new value is empty; ifnotempty: it is not.
+    assert!(writes("str(),set-var(txn.new,ifempty)", &ctx).1.len() == 1);
+    assert!(writes("str(a),set-var(txn.new,ifempty)", &ctx).1.is_empty());
+    assert!(writes("str(a),set-var(txn.new,ifnotempty)", &ctx).1.len() == 1);
+    // ifgt stores when the current value is greater than the new one, iflt when it is less
+    // (vars.c): the current value is 5.
+    assert!(writes("int(3),set-var(txn.num,ifgt)", &ctx).1.len() == 1, "5 > 3");
+    assert!(writes("int(9),set-var(txn.num,ifgt)", &ctx).1.is_empty(), "not 5 > 9");
+    assert!(writes("int(9),set-var(txn.num,iflt)", &ctx).1.len() == 1, "5 < 9");
+    assert!(writes("int(3),set-var(txn.num,iflt)", &ctx).1.is_empty(), "not 5 < 3");
+    // All conditions must hold.
+    assert!(writes("int(3),set-var(txn.num,ifgt,iflt)", &ctx).1.is_empty());
+    // A process variable exists from the start.
+    assert!(writes("str(a),set-var(proc.any,ifexists)", &ctx).1.len() == 1);
+}
+
+#[test]
+fn unset_var_removes_and_passes_the_sample_on() {
+    let ctx = TestCtx::default();
+    let (got, w) = writes("str(keep),unset-var(txn.gone)", &ctx);
+    assert_eq!((got, w), (st("keep"), vec![("txn.gone".to_owned(), None)]));
+}
+
+#[test]
+fn var_converters_refuse_bad_arguments_at_load() {
+    let s = set();
+    assert!(s.rule_expr("str(a),set-var").is_err(), "a name is needed");
+    assert!(s.rule_expr("str(a),set-var()").is_err(), "an empty name");
+    assert!(s.rule_expr("str(a),set-var(foo)").is_err(), "not a scope.name");
+    assert!(s.rule_expr("str(a),set-var(txn.x,ifwhat)").unwrap_err().message.contains("unknown set-var condition"));
+    assert!(s.rule_expr("str(a),unset-var").is_err());
+    assert!(s.rule_expr("str(a),unset-var(txn.x,ifexists)").is_err(), "unset-var takes no condition");
+}
+
+// --- capture-req and capture-res as converters ---------------------------------------------
+
+#[test]
+fn capture_converters_store_the_sample_in_their_slot() {
+    let ctx = TestCtx::default();
+    let mut scratch = Scratch::default();
+    let got = set().rule_expr("str(hello),capture-req(2)").unwrap().eval(&ctx, &mut scratch).map(|v| v.into_owned());
+    assert_eq!(got, st("hello"), "the sample goes on");
+    assert_eq!(ctx.capture_writes.take(), vec![(false, 2, b"hello".to_vec())]);
+    set().rule_expr("int(42),capture-res(0)").unwrap().eval(&ctx, &mut scratch);
+    assert_eq!(ctx.capture_writes.take(), vec![(true, 0, b"42".to_vec())], "a number is stored as its text");
+}
+
+#[test]
+fn capture_converters_refuse_bad_slots_at_load() {
+    let s = set();
+    assert!(s.rule_expr("str(a),capture-req").is_err(), "a slot is needed");
+    assert!(s.rule_expr("str(a),capture-req(-1)").is_err(), "not a slot");
+    assert!(s.rule_expr("str(a),capture-res(x)").is_err(), "a slot is a number");
+    assert!(s.rule_expr("str(a),capture-res(0,1)").is_err());
+}
+
+// --- when ------------------------------------------------------------------------------------------
+
+#[test]
+fn when_gives_the_input_only_when_the_condition_holds() {
+    use uniproxy_acl::fact::Fact;
+    let mut ctx = TestCtx::default();
+    ctx.facts.push((Fact::Anomaly, Sample::Bool(true)));
+    assert_eq!(run_ctx("str(a),when(error)", &ctx), st("a"));
+    assert_eq!(run_ctx("str(a),when(!error)", &ctx), None);
+    assert_eq!(run_ctx("str(a),when(normal)", &ctx), None);
+    ctx.facts = vec![(Fact::Anomaly, Sample::Bool(false))];
+    assert_eq!(run_ctx("str(a),when(normal)", &ctx), st("a"));
+    // Before the answer is known neither way gives the sample: the converter has nothing to say.
+    let none = TestCtx::default();
+    assert_eq!(run_ctx("str(a),when(error)", &none), None);
+    assert_eq!(run_ctx("str(a),when(normal)", &none), None);
+    assert_eq!(run_ctx("str(a),when(forwarded)", &none), None);
+    assert_eq!(run_ctx("str(a),when(stopping)", &none), None, "the process is not stopping in a test");
+    assert_eq!(run_ctx("str(a),when(toapplet)", &none), None);
+    assert_eq!(run_ctx("str(a),when(!toapplet)", &none), st("a"));
+}
+
+#[test]
+fn when_acl_evaluates_the_named_acl_inline() {
+    let mut s = set();
+    s.add_line("acl hit var(txn.h) -m str yes").unwrap();
+    let mut ctx = TestCtx::default();
+    ctx.vars.push(("txn.h".to_owned(), Sample::Str(Cow::Owned(b"yes".to_vec()))));
+    let mut scratch = Scratch::default();
+    let got = s.expr("str(a),when(acl,hit)").unwrap().eval(&ctx, &mut scratch).map(|v| v.into_owned());
+    assert_eq!(got, st("a"));
+    let got = s.expr("str(a),when(!acl,hit)").unwrap().eval(&ctx, &mut scratch).map(|v| v.into_owned());
+    assert_eq!(got, None);
+    let s = set();
+    assert!(s.expr("str(a),when(acl,nope)").unwrap_err().message.contains("there is no acl 'nope'"));
+    assert!(s.expr("str(a),when(frob)").unwrap_err().message.contains("unknown condition 'frob'"));
+    assert!(s.expr("str(a),when(error,x)").is_err(), "error takes no argument");
+    assert!(s.expr("str(a),when(acl)").is_err(), "acl needs a name");
+    assert!(s.expr("str(a),when").is_err());
+}
+
+// --- debug -----------------------------------------------------------------------------------------
+
+#[test]
+fn debug_writes_the_sample_and_passes_it_on() {
+    let ctx = TestCtx::default();
+    let mut scratch = Scratch::default();
+    let got = set().rule_expr("str(hello),debug(track)").unwrap().eval(&ctx, &mut scratch).map(|v| v.into_owned());
+    assert_eq!(got, st("hello"), "the sample goes on unchanged");
+    assert_eq!(*ctx.events.borrow(), vec!["track: hello".to_owned()]);
+    set().rule_expr("str(x),debug").unwrap().eval(&ctx, &mut scratch);
+    assert_eq!(ctx.events.borrow()[1], ": x", "no prefix: nothing before the colon");
+    set().rule_expr("str(y),debug(,stderr)").unwrap().eval(&ctx, &mut scratch);
+    assert_eq!(ctx.events.borrow()[2], ": y");
+}
+
+#[test]
+fn debug_cuts_a_long_sample_and_refuses_unknown_destinations() {
+    let ctx = TestCtx::default();
+    let mut scratch = Scratch::default();
+    let long = "z".repeat(1000);
+    let e = set().rule_expr(&format!("str({long}),debug(p)")).unwrap();
+    let got = e.eval(&ctx, &mut scratch).map(|v| v.into_owned());
+    assert_eq!(got, st(&long), "the sample itself is not cut");
+    assert_eq!(ctx.events.borrow()[0].len(), "p: ".len() + uniproxy_acl::conv::DEBUG_MAX);
+    let s = set();
+    assert!(s.rule_expr("str(a),debug(p,elsewhere)").unwrap_err().message.contains("unknown destination 'elsewhere'"));
+    assert!(s.rule_expr("str(a),debug(p,buf0,x)").is_err(), "at most two arguments");
+}
+
+/// What stores a variable, a capture or a line has nowhere to do it outside of a rule.
+#[test]
+fn a_converter_with_an_effect_is_refused_outside_of_rules() {
+    let mut s = set();
+    s.add_line("acl marks src,set-var(txn.seen) -m found").unwrap();
+    for (expr, named) in [
+        ("src,set-var(txn.a)", "set-var"),
+        ("src,unset-var(txn.a)", "unset-var"),
+        ("src,capture-req(0)", "capture-req"),
+        ("src,capture-res(0)", "capture-res"),
+        ("src,debug", "debug"),
+        ("src,when(acl,marks)", "set-var"),
+    ] {
+        assert!(s.rule_expr(expr).is_ok(), "{expr}");
+        let e = s.expr(expr).unwrap_err().message;
+        assert!(e.contains(named) && e.contains("only a rule"), "{expr}: {e}");
+    }
+    assert!(s.rule_condition("if marks").is_ok());
+    assert!(s.condition("if marks").is_err());
 }

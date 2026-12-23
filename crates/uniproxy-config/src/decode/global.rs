@@ -17,6 +17,7 @@ const RUN_KEYS: &[&str] = &[
     "chroot",
     "pidfile",
     "hard_stop_after",
+    "close_spread",
     "cpu_map",
     "node",
     "description",
@@ -130,6 +131,17 @@ pub(super) fn decode_run(d: &mut Diags, node: &Node) -> Option<RunAs> {
     if let Some(e) = get(entries, "hard_stop_after") {
         match typed(d, &e.value, value::parse_duration) {
             Some(t) => r.hard_stop_after = t,
+            None => ok = false,
+        }
+    }
+    if let Some(e) = get(entries, "close_spread") {
+        match typed(d, &e.value, value::parse_close_spread) {
+            Some(CloseSpread::Over(t)) if t >= r.hard_stop_after => {
+                let text = format!("close_spread должен быть меньше hard_stop_after ({:?}): иначе часть соединений оборвётся", r.hard_stop_after);
+                d.err(e.value.pos, text, Some("увеличьте hard_stop_after или уменьшите close_spread".into()));
+                ok = false;
+            }
+            Some(s) => r.close_spread = s,
             None => ok = false,
         }
     }

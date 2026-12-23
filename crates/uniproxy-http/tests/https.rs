@@ -13,7 +13,7 @@ use uniproxy_rt::{self as rt, LocalAccept, TcpListener, TcpStream};
 use uniproxy_tls::{CertStore, RootsChoice, TlsClientStream, client_config, server_config};
 
 /// HTTPS proxy for `yaml`, serving a self-signed certificate for `names`.
-fn https_proxy(yaml: &str, names: &[&str]) -> SocketAddr {
+pub fn https_proxy(yaml: &str, names: &[&str]) -> SocketAddr {
     let cfg = uniproxy_config::from_yaml(yaml, "t.yaml").unwrap();
     let svc = HttpService::build(&cfg, HttpOptions::default(), |a| match a {
         Address::Ip(sa) => Ok(*sa),

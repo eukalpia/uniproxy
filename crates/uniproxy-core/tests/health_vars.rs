@@ -146,3 +146,51 @@ fn a_proc_variable_set_by_one_check_is_read_by_another() {
         assert_eq!(received(&rx_b).await, b"hello\r\n");
     });
 }
+
+/// A tcp check of one listener: `steps` are the YAML list items under `tcp:`; the server answers
+/// `reply` once it has read `marker`, and the check must then pass (or fail, if `pass` is false).
+fn run_tcp(steps: &str, reply: &'static [u8], marker: &'static [u8], pass: bool) -> Vec<u8> {
+    rt::block_on(async {
+        let (addr, rx) = listener(reply, marker);
+        let src = format!(
+            "tcp:\n  - listen: \":5432\"\n    health:\n      every: 1h\n      timeout: 1s\n      rise: 1\n      fall: 1\n      tcp:\n{steps}    to:\n      - addr: \"{addr}\"\n"
+        );
+        let pool = pool_of(&src);
+        let got = received(&rx).await;
+        let s = pool.servers()[0].clone();
+        if pass {
+            until(Duration::from_secs(5), "the check did not pass", || s.is_up()).await;
+        } else {
+            until(Duration::from_secs(5), "the check did not fail", || !s.is_up()).await;
+        }
+        got
+    })
+}
+
+#[test]
+fn a_send_binary_format_sends_its_bytes() {
+    let got = run_tcp("        - send_binary_fmt: \"4f4b0d0a\"\n        - expect: {string: \"OK\"}\n", b"OK\r\n", b"\r\n", true);
+    assert_eq!(got, b"OK\r\n");
+}
+
+#[test]
+fn a_set_var_fmt_stores_a_format_for_the_next_send() {
+    let steps = "        - set_var: {name: check.id, fmt: \"abc\"}\n        - send_fmt: \"%[var(check.id)]\\\\r\\\\n\"\n        - expect: {string: \"OK\"}\n";
+    assert_eq!(run_tcp(steps, b"OK\r\n", b"\r\n", true), b"abc\r\n");
+}
+
+#[test]
+fn an_unset_var_removes_the_variable_before_the_next_send() {
+    let steps = "        - set_var: {name: check.id, expr: \"str(abc)\"}\n        - unset_var: check.id\n        - send_fmt: \"X%[var(check.id)]Y\\\\r\\\\n\"\n        - expect: {string: \"OK\"}\n";
+    assert_eq!(run_tcp(steps, b"OK\r\n", b"\r\n", true), b"XY\r\n");
+}
+
+#[test]
+fn a_condition_decides_whether_the_variable_is_set() {
+    // ifnotset: the variable is not set yet, so it is set now.
+    let set = "        - set_var: {name: check.id, expr: \"str(abc)\", cond: ifnotset}\n        - send_fmt: \"[%[var(check.id)]]\\\\r\\\\n\"\n        - expect: {string: \"OK\"}\n";
+    assert_eq!(run_tcp(set, b"OK\r\n", b"\r\n", true), b"[abc]\r\n");
+    // ifset: nothing is set yet, so this does nothing.
+    let not_set = "        - set_var: {name: check.id, expr: \"str(abc)\", cond: ifset}\n        - send_fmt: \"[%[var(check.id)]]\\\\r\\\\n\"\n        - expect: {string: \"OK\"}\n";
+    assert_eq!(run_tcp(not_set, b"OK\r\n", b"\r\n", true), b"[]\r\n");
+}

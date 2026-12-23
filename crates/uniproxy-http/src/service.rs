@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use uniproxy_acl::conn_error::ConnError;
 use uniproxy_config::Config;
-use uniproxy_config::model::{Action, Address, RateKey};
+use uniproxy_config::model::{Action, Address, CloseSpread, RateKey};
 use uniproxy_core::greeting::Ends;
 use uniproxy_core::health::Checks;
 use uniproxy_core::lb::{Addrs, Algo, Picker, Pool, Server};
@@ -32,6 +32,8 @@ pub struct HttpOptions {
     /// Idle time allowed between requests on a kept-alive client connection
     /// (HAProxy `timeout http-keep-alive`).
     pub keepalive_timeout: Duration,
+    /// When the connections of clients end at a graceful stop (`run.close_spread`).
+    pub close_spread: CloseSpread,
     /// Longest time a client may take to accept what we send outside a route's exchange (where
     /// the route's `timeouts.idle` counts): the proxy's own replies, HTTP/2 output.
     pub write_timeout: Duration,
@@ -67,6 +69,8 @@ pub struct HttpOptions {
     pub h2_client: uniproxy_h2conn::Settings,
     /// `false`: no HTTP/2 to clients, neither in ALPN nor with prior knowledge.
     pub h2_enabled: bool,
+    /// The `mailers` sections: the alerts of the routes are queued here. `None`: no section.
+    pub mail: Option<Arc<uniproxy_core::mail::Mail>>,
 }
 
 impl Default for HttpOptions {
@@ -75,6 +79,7 @@ impl Default for HttpOptions {
             head_timeout: Duration::from_secs(10),
             handshake_timeout: Duration::from_secs(10),
             keepalive_timeout: Duration::from_secs(60),
+            close_spread: CloseSpread::AtOnce,
             write_timeout: Duration::from_secs(60),
             max_head: 16 * 1024,
             max_body: None,
@@ -90,6 +95,7 @@ impl Default for HttpOptions {
             h2: uniproxy_h2conn::Settings::default(),
             h2_client: uniproxy_h2conn::Settings::client(),
             h2_enabled: true,
+            mail: None,
         }
     }
 }
@@ -127,6 +133,8 @@ pub(crate) struct ProxyRoute {
     pub(crate) redispatch: Option<i32>,
     /// `option persist`: a cookie's server gets the request even when it is down.
     pub(crate) persist: bool,
+    /// `abort_on_close`: a request ends when its HTTP/1 client leaves (`option abortonclose`).
+    pub(crate) abort_on_close: bool,
     /// `prefer_last_server`: a client connection goes back to the server it used last.
     pub(crate) prefer_last_server: bool,
     /// `pool_max_conn`: idle connections kept per server (`None`: this thread's default).
@@ -376,7 +384,17 @@ impl HttpService {
         let cookie = build::cookie_of(proxy, &wanted.backend, &addrs);
         let mut newcomer = Newcomer::new(wanted, addrs, &proxy.health, acls, self.opts.config_dir.clone())?;
         newcomer.spec.cookie = cookie;
+        newcomer.alert = self.route_alert(route);
         Ok(newcomer)
+    }
+
+    /// The alerts of a route, as its checks have them.
+    fn route_alert(&self, route: &str) -> Option<uniproxy_core::mail::Alert> {
+        let index = *self.routes_by_name.get(route)?;
+        match self.routes.get(index)? {
+            RouteRt::Proxy(p) => p.checks.alert().cloned(),
+            RouteRt::Redirect { .. } => None,
+        }
     }
 
     /// The health checks of every route that has servers (run them on one thread).

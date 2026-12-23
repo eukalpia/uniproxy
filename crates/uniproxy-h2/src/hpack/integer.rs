@@ -3,7 +3,7 @@
 use super::HpackError;
 
 /// Appends `value` with a `prefix_bits`-bit prefix. `high` carries the instruction's pattern bits.
-pub(super) fn encode_int(out: &mut Vec<u8>, high: u8, prefix_bits: u8, value: usize) {
+pub fn encode_int(out: &mut Vec<u8>, high: u8, prefix_bits: u8, value: usize) {
     debug_assert!((1..=8).contains(&prefix_bits));
     let max = (1usize << prefix_bits) - 1;
     if value < max {
@@ -21,7 +21,7 @@ pub(super) fn encode_int(out: &mut Vec<u8>, high: u8, prefix_bits: u8, value: us
 
 /// Reads an integer starting at `buf[*pos]`, advancing `pos`. Values above `u32::MAX` are
 /// rejected. Zero-valued continuation bytes are accepted, but at most five bytes are read.
-pub(super) fn decode_int(
+pub fn decode_int(
     buf: &[u8],
     pos: &mut usize,
     prefix_bits: u8,

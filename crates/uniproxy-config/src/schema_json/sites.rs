@@ -37,6 +37,7 @@ pub(super) fn site_schema() -> Value {
             "ignore_persist": { "type": "array", "items": { "type": "string", "pattern": "^(if|unless) " }, "description": "Только вместе с to." },
             "stick": { "type": "array", "items": { "type": "string" }, "description": "Только вместе с to. Строки stick match|on|store-request|store-response без слова stick." },
             "allbackups": { "type": "boolean", "default": false, "description": "Только вместе с to." },
+            "abort_on_close": { "type": "boolean", "default": true, "description": "Только вместе с to. Клиент HTTP/1, закрывший соединение до ответа, отменяет запрос и на сервере." },
             "prefer_last_server": { "type": "boolean", "default": false, "description": "Только вместе с to." },
             "fullconn": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Только вместе с to." },
             "pool_max_conn": { "type": "integer", "minimum": -1, "description": "Только вместе с to. -1 — без лимита." },
@@ -88,6 +89,7 @@ pub(super) fn site_schema() -> Value {
                 "format": { "type": "string", "minLength": 1, "description": "Строка log-format: id запроса." },
                 "header": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$", "description": "Заголовок, в который уходит id на бэкенд." }
             }), &["format"]),
+            "alerts": { "$ref": "#/$defs/alerts", "description": "Письма о смене состояния серверов. У сайта с routes наследуется маршрутами, у каждого ключи перекрывают его." },
             "fastcgi": { "$ref": "#/$defs/fastcgiUse", "description": "Сервер говорит FastCGI: имя из fastcgi_apps или блок приложения." },
             "log": site_log_schema(),
             "captures": object(json!({
@@ -148,6 +150,7 @@ pub(super) fn route_schema() -> Value {
             "ignore_persist": { "type": "array", "items": { "type": "string", "pattern": "^(if|unless) " } },
             "stick": { "type": "array", "items": { "type": "string" }, "description": "Строки stick match|on|store-request|store-response без слова stick." },
             "allbackups": { "type": "boolean", "default": false },
+            "abort_on_close": { "type": "boolean", "default": true, "description": "Клиент HTTP/1, закрывший соединение до ответа, отменяет запрос и на сервере." },
             "prefer_last_server": { "type": "boolean", "default": false },
             "fullconn": { "type": "integer", "minimum": 1, "maximum": 10000000 },
             "pool_max_conn": { "type": "integer", "minimum": -1 },
@@ -158,6 +161,7 @@ pub(super) fn route_schema() -> Value {
             "http_request": { "type": "array", "items": { "type": "string" } },
             "http_response": { "type": "array", "items": { "type": "string" } },
             "http_after_response": { "type": "array", "items": { "type": "string" }, "description": "Правила http-after-response маршрута." },
+            "alerts": { "$ref": "#/$defs/alerts", "description": "Письма о смене состояния серверов. У сайта с routes наследуется маршрутами, ключи маршрута перекрывают его." },
             "fastcgi": { "$ref": "#/$defs/fastcgiUse", "description": "Сервер говорит FastCGI: имя из fastcgi_apps или блок приложения." }
         }
     })

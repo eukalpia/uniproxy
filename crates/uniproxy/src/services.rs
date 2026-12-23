@@ -10,11 +10,12 @@ use uniproxy_addr::Addr;
 use uniproxy_acl::cond::AclSet;
 use uniproxy_admin::Admin;
 use uniproxy_config::Config;
-use uniproxy_config::model::{AccessLog, Address, ListenOptions, SendHostname, TcpListener, TcpLogging};
+use uniproxy_config::model::{AccessLog, Address, EmailAlerts, ListenOptions, SendHostname, TcpListener, TcpLogging};
 use uniproxy_core::announce::Introduction;
 use uniproxy_core::gate::{Frontend, Gate, Global};
 use uniproxy_core::health::{Checks, ChecksBuilder, run_checks};
 use uniproxy_core::lb::{Addrs, Algo, Pool, ServerSpec};
+use uniproxy_core::mail::{Alert, Mail};
 use uniproxy_core::meter::{Listener, Meters};
 use uniproxy_core::names::Names;
 use uniproxy_core::tcp_rules::TcpRules;
@@ -55,7 +56,9 @@ pub(crate) struct Services {
     tcp_logs: TcpLogs,
     log_forwards: Vec<Forwarder>,
     /// Follows the addresses of the servers until dropped.
-    _names: Names,
+    _names: Arc<Names>,
+    /// The `mailers` sections, when the configuration has any: their senders start on thread 0.
+    mail: Option<Arc<Mail>>,
     /// Write the access log until dropped.
     _loggers: Vec<Logger>,
 }
@@ -92,11 +95,12 @@ struct Http {
 
 impl Services {
     pub(crate) fn build(config: &Config, runtime: &Runtime, threads: usize, dir: Option<&Path>) -> Result<Services, String> {
-        let names = servers::names(config)?;
+        let names = Arc::new(servers::names(config)?);
+        let mail = Mail::build(config, names.clone(), &mail_host());
         let acls = acls(config, dir)?;
         let files = Files::of(dir);
         let mut certs = Arc::new(ServedCerts::default());
-        let http = if config.sites.is_empty() { None } else { Some(http(config, &names, runtime, threads, dir, &acls, &certs)?) };
+        let http = if config.sites.is_empty() { None } else { Some(http(config, &names, runtime, threads, dir, &acls, &certs, mail.clone())?) };
         if http.as_ref().is_none_or(|h| h.https.is_none()) {
             // What was read to see whether a site wants HTTPS is served by nobody.
             certs = Arc::default();
@@ -108,7 +112,7 @@ impl Services {
             .iter()
             .map(|t| {
                 let tls = tcp_tls(t, config, &certs, files)?;
-                tcp(t, tls, &names, runtime, dir.map(Path::to_path_buf), &acls, &global)
+                tcp(t, tls, &names, runtime, dir.map(Path::to_path_buf), &acls, &global, mail.as_ref())
             })
             .collect::<Result<Vec<_>, _>>()?;
         unread_lists(&acls)?;
@@ -155,7 +159,7 @@ impl Services {
                 }
                 let listen = shared.local_addr().to_string();
                 let events = Arc::new(rings::RingEvents::new(rings.clone(), &config.rings));
-                let maker: Option<Box<dyn uniproxy_admin::ServerMaker>> = Some(Box::new(maker(config, http.as_ref(), &meters, &acls, dir)));
+                let maker: Option<Box<dyn uniproxy_admin::ServerMaker>> = Some(Box::new(maker(config, http.as_ref(), &meters, &acls, dir, &tcp)));
                 let admin = Admin { listen, certs, events, maker, ..admin(config, http.as_ref(), &meters, &names, &acls, threads, global.clone()) };
                 Some((shared, admin, tls))
             }
@@ -165,13 +169,18 @@ impl Services {
         for pool in of_sites.chain(tcp.iter().map(|t| &t.pool)) {
             pool.servers().iter().for_each(|server| names.attach(server));
         }
-        Ok(Services { global, http, tcp, meters, _names: names, admin: Mutex::new(admin), logs, tcp_logs, log_forwards, _loggers: loggers })
+        Ok(Services { global, http, tcp, meters, _names: names, mail, admin: Mutex::new(admin), logs, tcp_logs, log_forwards, _loggers: loggers })
     }
 
     /// Starts this thread's share. Work that must happen once is done by thread 0.
     pub(crate) fn run_on(&self, ctx: &ThreadCtx) {
         let first = ctx.index == 0;
         self.log_forwards.iter().for_each(|f| f.run_on(ctx));
+        if first && let Some(mail) = &self.mail {
+            for section in mail.sections() {
+                rt::spawn(section.clone().run());
+            }
+        }
         if let Some(h) = &self.http {
             let log = self.logs[ctx.index].lock().unwrap().take();
             if first {
@@ -228,7 +237,8 @@ impl Services {
 /// Compiles the sites without opening anything: `--check` reports errors in ACLs and rules too.
 pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
     // Tells about names that are not found: a typo, or a server that is not there yet.
-    let names = servers::names(config)?;
+    let names = Arc::new(servers::names(config)?);
+    let mail = Mail::build(config, names.clone(), &mail_host());
     let acls = acls(config, dir)?;
     for t in &config.tcp {
         let mut servers = Vec::new();
@@ -255,7 +265,7 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
     if config.sites.is_empty() {
         return unread_lists(&acls);
     }
-    let opts = http_options(&acls, dir);
+    let opts = http_options(&acls, dir, mail);
     HttpService::build_with(config, opts, &|b| servers::of_backend(&names, b))?;
     certs::https(config, &certs, files)?;
     unread_lists(&acls)
@@ -295,17 +305,47 @@ fn acls(config: &Config, dir: Option<&Path>) -> Result<AclSet, String> {
 }
 
 /// The sites find the lists and the bandwidth limits where the TCP listeners do.
-fn http_options(acls: &AclSet, dir: Option<&Path>) -> HttpOptions {
+fn http_options(acls: &AclSet, dir: Option<&Path>, mail: Option<Arc<Mail>>) -> HttpOptions {
     HttpOptions {
         config_dir: dir.map(Path::to_path_buf),
         lists: acls.lists().clone(),
         bandwidth: Some(acls.bandwidth().clone()),
+        mail,
         ..HttpOptions::default()
     }
 }
 
-fn http(config: &Config, names: &Names, runtime: &Runtime, threads: usize, dir: Option<&Path>, acls: &AclSet, certs: &Arc<ServedCerts>) -> Result<Http, String> {
-    let opts = HttpOptions { threads, ..http_options(acls, dir) };
+/// The name of this machine in `EHLO` and `Message-ID`, when an alert does not say another.
+/// Only letters, digits, `-` and `.`: anything else is the name of nothing a mail server knows.
+fn mail_host() -> String {
+    match uniproxy_log::system_hostname() {
+        Some(h) if !h.is_empty() && h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.') => h,
+        _ => "localhost".to_string(),
+    }
+}
+
+/// The alert handle of a proxy with `alerts`; `None` when it has none. `label` names the proxy in
+/// the texts.
+pub(crate) fn alert_of(alerts: Option<&EmailAlerts>, mail: Option<&Arc<Mail>>, label: &str) -> Result<Option<Alert>, String> {
+    match (alerts, mail) {
+        (Some(a), Some(m)) => m.alert(a, label).map(Some),
+        (Some(_), None) => Err(format!("{label}: alerts without a mailers section")),
+        (None, _) => Ok(None),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn http(
+    config: &Config,
+    names: &Names,
+    runtime: &Runtime,
+    threads: usize,
+    dir: Option<&Path>,
+    acls: &AclSet,
+    certs: &Arc<ServedCerts>,
+    mail: Option<Arc<Mail>>,
+) -> Result<Http, String> {
+    let opts = HttpOptions { threads, ..http_options(acls, dir, mail) };
     let mut svc = HttpService::build_with(config, opts, &|b| servers::of_backend(names, b))?;
     let (mut https, mut acme) = (None, None);
     // `https: off` leaves no site with a certificate, so there is an address with them.
@@ -359,11 +399,11 @@ fn loggers(config: &Config, routes: &LogRoutes, rings: &RingSet) -> Result<Vec<L
 }
 
 /// Makes the servers that the runtime API adds.
-fn maker(config: &Config, http: Option<&Http>, meters: &Meters, acls: &AclSet, dir: Option<&Path>) -> Maker {
-    let checks = config.tcp.iter().map(|t| t.health.clone());
+fn maker(config: &Config, http: Option<&Http>, meters: &Meters, acls: &AclSet, dir: Option<&Path>, tcp: &[Tcp]) -> Maker {
+    let checks = config.tcp.iter().zip(tcp).map(|(t, l)| (t.health.clone(), l.checks.alert().cloned()));
     Maker {
         http: http.map(|h| h.svc.clone()),
-        tcp: meters.overview().backends.iter().map(|b| b.name.clone()).zip(checks).collect(),
+        tcp: meters.overview().backends.iter().map(|b| b.name.clone()).zip(checks).map(|(name, (health, alert))| (name, health, alert)).collect(),
         acls: acls.clone(),
         dir: dir.map(Path::to_path_buf),
     }
@@ -448,6 +488,7 @@ impl Tcp {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tcp(
     t: &TcpListener,
     tls: Option<Handshake>,
@@ -456,12 +497,14 @@ fn tcp(
     config_dir: Option<std::path::PathBuf>,
     acls: &AclSet,
     global: &Arc<Global>,
+    mail: Option<&Arc<Mail>>,
 ) -> Result<Tcp, String> {
     let mut tls_builder = uniproxy_core::upstream::TlsBuilder::new(config_dir);
     let algo = Algo::try_from(&t.balance)
         .map_err(|e| format!("balance {} is not available for tcp", e.0))?;
     let mut specs = Vec::new();
     let mut checks = ChecksBuilder::new(&t.health, &t.backend_tls, acls)?;
+    checks.alert(alert_of(t.alerts.as_ref(), mail, &format!("tcp {}", t.listen))?);
     for b in &t.backends {
         let to_server = tls_builder.server(b, &t.backend_tls)?;
         let introduction = Introduction::compile(b, acls)?;
@@ -484,6 +527,7 @@ fn tcp(
             queue_timeout: t.timeouts.queue,
             patience: (&t.timeouts).into(),
             retries: t.retries,
+            abort_on_close: t.abort_on_close,
             accept_proxy: t.accept_proxy,
             tls,
             proxy_header_timeout: Duration::from_secs(5),

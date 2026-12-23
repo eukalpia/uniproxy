@@ -27,6 +27,7 @@ mod interp;
 mod lexer;
 mod log_forwards;
 mod log_profiles;
+mod mailers;
 mod resolvers;
 mod rings;
 mod routes;
@@ -232,6 +233,16 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
         let mut p = interp::interpret(s.kind, s.name.clone(), s.line, &body, own_from, cx);
         log_profiles::apply(&mut p.logs, &profiles, cx.diags);
         if let Some(line) = p.disabled {
+            if p.kind == Kind::Backend {
+                // HAProxy keeps a disabled backend in its list, so use_backend and default_backend
+                // still find it; with no server started, a request to it gets 503.
+                cx.diags.warn(line, "backend помечен disabled: его серверы отключены, запросы получают 503");
+                for s in &mut p.servers {
+                    s.params.disabled = Some(true);
+                }
+                proxies.push(p);
+                continue;
+            }
             cx.diags.warn(line, "секция помечена disabled: пропущена");
             continue;
         }
@@ -243,6 +254,8 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
     bases::apply_ca(&mut proxies, &globals);
     let bandwidth = routes::limits(&mut proxies, cx);
     let mut built = routes::build(&proxies, &caches, userlists, pages, &globals, &resolvers, cx);
+    built.mailers = mailers::build(sections, cx.diags);
+    mailers::check_refs(&built, cx.diags);
     fcgi::check_refs(&built.sites, &fastcgi_apps, cx.diags);
     built.fastcgi_apps = fastcgi_apps;
     built.rings = rings;
@@ -309,6 +322,7 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
         interp::global_opt,
         interp::global_place,
         interp::global_run,
+        interp::global_stop,
         interp::global_process,
         interp::global_tune,
         bases::global,
@@ -356,11 +370,12 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
         | "nbthread"
         | "nbproc"
         | "stats"
-        | "hard-stop-after"
         | "spread-checks"
         | "server-state-base"
         | "server-state-file-name"
         | "zero-warning"
+        | "prealloc-fd"
+        | "no-memory-trimming"
         | "h1-case-adjust"
         | "master-worker"
         | "grace"

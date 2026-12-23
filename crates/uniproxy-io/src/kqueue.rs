@@ -139,14 +139,16 @@ impl Poller {
             }
             if k.flags & libc::EV_ERROR != 0 {
                 // A failed registration: let the ops run and hit the real error.
-                events.push(Event { key, readable: true, writable: true, more: true });
+                events.push(Event { key, readable: true, writable: true, more: true, left: false });
                 continue;
             }
             let readable = k.filter == libc::EVFILT_READ;
             let writable = k.filter == libc::EVFILT_WRITE;
             // Urgent data ends a read as well, and the filter does not tell about it: every read
             // has to be followed by another.
-            events.push(Event { key, readable, writable, more: true });
+            // (The end of the write side may be our own doing.)
+            let left = readable && k.flags & libc::EV_EOF != 0;
+            events.push(Event { key, readable, writable, more: true, left });
         }
         Ok(())
     }

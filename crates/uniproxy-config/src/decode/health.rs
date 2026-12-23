@@ -6,6 +6,7 @@ use crate::syntax::{Entry, Kind, Node};
 use crate::value;
 
 use super::check_rules::{decode_agent, decode_expect, decode_tcp_steps, decode_vars};
+use super::health_links::decode_links;
 use super::track::NAME_HINT;
 use super::util::{block, bool_value, fields, get, has_ctl, null_error, parse_count, plain, plain_typed, text, typed, valid_header_name, valid_ident};
 
@@ -44,6 +45,7 @@ const KEYS: &[&str] = &[
     "send_state",
     "h2",
     "service",
+    "then",
 ];
 /// What only an HTTP check has: any of them makes it one, unless `type` says something else.
 const HTTP_KEYS: &[&str] = &["path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state"];
@@ -109,6 +111,7 @@ pub(super) fn decode_health(d: &mut Diags, node: &Node, tcp: bool, named: &[Name
             }
             decode_health_extra(d, entries, &mut hc, tcp);
             decode_wire_keys(d, node, entries, &mut hc);
+            hc.then = decode_links(d, entries, &hc.kind);
             if hc.path.as_deref() == Some("*") && hc.method != "OPTIONS" {
                 d.err(node.pos, "path: \"*\" бывает только с method: OPTIONS", None);
             }
@@ -131,7 +134,7 @@ pub(super) fn decode_health(d: &mut Diags, node: &Node, tcp: bool, named: &[Name
 }
 
 /// `body` (text) or `body_fmt` (a log-format string); both at once is an error.
-fn decode_body(d: &mut Diags, entries: &[Entry]) -> Option<HttpBody> {
+pub(super) fn decode_body(d: &mut Diags, entries: &[Entry]) -> Option<HttpBody> {
     match (get(entries, "body"), get(entries, "body_fmt")) {
         (Some(e), None) => text(d, &e.value).map(|t| HttpBody::Text(t.to_string())),
         (None, Some(e)) => text(d, &e.value).map(|t| HttpBody::Fmt(t.to_string())),
@@ -143,7 +146,7 @@ fn decode_body(d: &mut Diags, entries: &[Entry]) -> Option<HttpBody> {
     }
 }
 
-fn path_plain(d: &mut Diags, node: &Node) -> Option<String> {
+pub(super) fn path_plain(d: &mut Diags, node: &Node) -> Option<String> {
     let p = text(d, node)?;
     if !p.starts_with('/') && p != "*" {
         d.err(node.pos, "путь должен начинаться с \"/\"", Some("* — это весь сервер, при method: OPTIONS".into()));
@@ -284,6 +287,9 @@ pub(super) fn by_connection(mut check: HealthCheck) -> HealthCheck {
         check.kind = CheckKind::Tcp;
         check.path = None;
     }
+    for link in &mut check.then {
+        link.probe = by_connection(link.probe.clone());
+    }
     check
 }
 
@@ -401,7 +407,7 @@ fn decode_mysql_mode(d: &mut Diags, node: &Node) -> Option<MysqlMode> {
     }
 }
 
-fn decode_method(d: &mut Diags, node: &Node) -> Option<String> {
+pub(super) fn decode_method(d: &mut Diags, node: &Node) -> Option<String> {
     let t = text(d, node)?;
     if t.is_empty() || !t.bytes().all(|b| b.is_ascii_uppercase()) {
         d.err(node.pos, format!("недопустимый метод \"{t}\""), Some("например GET или HEAD".into()));
@@ -411,7 +417,7 @@ fn decode_method(d: &mut Diags, node: &Node) -> Option<String> {
 }
 
 /// `headers: {имя: значение}` для запроса проверки.
-fn decode_check_headers(d: &mut Diags, node: &Node) -> Option<Vec<(String, String)>> {
+pub(super) fn decode_check_headers(d: &mut Diags, node: &Node) -> Option<Vec<(String, String)>> {
     let entries = block(d, node)?;
     let mut out = Vec::new();
     for e in entries {

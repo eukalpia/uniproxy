@@ -16,16 +16,17 @@
 //! Stale events after fd reuse are filtered by a per-slot generation number carried in
 //! the event key (the same trick HAProxy uses in its pollers).
 
-use std::io;
+use std::io::{self, IoSlice};
 use std::net::SocketAddr;
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 use std::time::Duration;
 
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 
 use crate::sock::{self, Sock};
-use crate::sys::{self, cvt, cvt_size};
+use crate::send::{send, send_parts};
+use crate::sys::{self, cvt, uninterrupted, would_block};
 use crate::unix;
 
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
@@ -75,6 +76,10 @@ pub enum Op {
     /// Bytes written from `buf.as_slice()`. The driver does not `advance` the buffer.
     Send(io::Result<usize>, Buf),
     Connect(io::Result<()>),
+    /// See [`Driver::readable`] and [`Driver::writable`].
+    Ready,
+    /// See [`Driver::leaves`].
+    Left,
 }
 
 /// Readiness reported by a poller for one registered fd.
@@ -85,6 +90,9 @@ pub(crate) struct Event {
     /// The end of the stream, an error or urgent data is there: a short read does not mean that
     /// there is nothing more, and no other event will tell.
     pub more: bool,
+    /// The peer sends nothing any more: it has ended its side, or the connection is broken. There
+    /// may still be something to read.
+    pub left: bool,
 }
 
 /// Event key reserved for the cross-thread notifier.
@@ -106,14 +114,15 @@ enum ReadOp {
     Accept(Token),
     Recv { token: Token, buf: Buf, stream: bool },
     Datagrams { token: Token, buf: Buf, longest: usize },
+    Ready(Token),
 }
 
 enum WriteOp {
+    Ready(Token),
     Send(Token, Buf),
     /// Under way: over when the socket becomes writable.
     Connect(Token),
 }
-
 
 #[derive(Default)]
 struct FdState {
@@ -126,6 +135,10 @@ struct FdState {
     dirty: bool,
     /// By [`Driver::end`]: nothing more is received.
     ended: bool,
+    /// See [`Event::left`],
+    left: bool,
+    /// and who wants to know.
+    leaving: Option<Token>,
     read: Option<ReadOp>,
     write: Option<WriteOp>,
 }
@@ -202,15 +215,46 @@ impl Driver {
     /// Sends `data`, or a part of it, at once. `None`: the socket does not take anything now;
     /// [`Driver::send`] waits until it does.
     pub fn send_now(&mut self, s: &Sock, data: &[u8]) -> Option<io::Result<usize>> {
+        self.send_parts_now(s, &[IoSlice::new(data)])
+    }
+
+    /// Like [`Driver::send_now`], for data that lies in several places.
+    pub fn send_parts_now(&mut self, s: &Sock, parts: &[IoSlice<'_>]) -> Option<io::Result<usize>> {
         let fd = s.as_raw_fd();
         let st = self.registered(fd);
         debug_assert!(st.write.is_none(), "second write-side op on fd {fd}");
         if !st.writable {
             return None;
         }
-        let (r, writable) = send(fd, data);
+        let (r, writable) = send_parts(fd, parts);
         st.writable = writable;
         r.transpose()
+    }
+
+    /// Reads from `s` with a system call of the caller, at once. `None`: nothing is there;
+    /// [`Driver::readable`] waits until something may be.
+    pub fn read_now<R>(&mut self, s: &Sock, read: impl FnOnce(BorrowedFd<'_>) -> io::Result<R>) -> Option<io::Result<R>> {
+        let st = self.registered(s.as_raw_fd());
+        debug_assert!(st.read.is_none(), "second read-side op on {s:?}");
+        attempt(&mut st.readable, s, read)
+    }
+
+    /// Writes to `s` with a system call of the caller, at once. `None`: the socket does not take
+    /// anything now; [`Driver::writable`] waits until it may.
+    pub fn write_now<R>(&mut self, s: &Sock, write: impl FnOnce(BorrowedFd<'_>) -> io::Result<R>) -> Option<io::Result<R>> {
+        let st = self.registered(s.as_raw_fd());
+        debug_assert!(st.write.is_none(), "second write-side op on {s:?}");
+        attempt(&mut st.writable, s, write)
+    }
+
+    /// Waits until there may be something to read with [`Driver::read_now`].
+    pub fn readable(&mut self, s: &Sock, token: Token) {
+        self.submit_read(s.as_raw_fd(), ReadOp::Ready(token));
+    }
+
+    /// Waits until [`Driver::write_now`] may succeed.
+    pub fn writable(&mut self, s: &Sock, token: Token) {
+        self.submit_write(s.as_raw_fd(), WriteOp::Ready(token));
     }
 
     /// Connects `s` (from [`sock::stream_for`]) to `addr`.
@@ -256,7 +300,7 @@ impl Driver {
     /// would look as if the peer had said all it had to say.) False if there is no such socket
     /// any more.
     pub fn end(&mut self, key: SockKey) -> bool {
-        let Some(st) = self.fds.get_mut(key.fd as usize).filter(|st| st.registered && st.gen_ == key.gen_) else { return false };
+        let Some(st) = self.slot(key) else { return false };
         st.ended = true;
         if st.read.is_some() {
             st.readable = true;
@@ -265,6 +309,32 @@ impl Driver {
         // It fails only if the peer has gone already.
         let _ = sock::shutdown_fd(key.fd, libc::SHUT_RDWR);
         true
+    }
+
+    /// Tells when the peer of the connected socket that `key` names has ended its side, or the
+    /// connection is broken, also while there is something to read before that. It costs nothing:
+    /// the system tells with its events. (HAProxy sees it when it reads on.) One at a time.
+    pub fn leaves(&mut self, key: SockKey, token: Token) {
+        match self.slot(key) {
+            Some(st) if !st.left => {
+                debug_assert!(st.leaving.is_none(), "second watch on {key:?}");
+                st.leaving = Some(token);
+            }
+            _ => self.ready.push(Completion { token, op: Op::Left }),
+        }
+    }
+
+    /// Nobody wants to know any more what [`Driver::leaves`] would tell with `token`.
+    pub fn never_mind(&mut self, key: SockKey, token: Token) {
+        if let Some(st) = self.slot(key).filter(|st| st.leaving == Some(token)) {
+            st.leaving = None;
+        }
+    }
+
+    /// Whether the peer has ended its side, as far as the events have told: a new socket has had
+    /// none.
+    pub fn has_left(&self, s: &Sock) -> bool {
+        self.fds.get(s.as_raw_fd() as usize).is_some_and(|st| st.left)
     }
 
     /// Forgets `s`: pending operations are dropped without completions and late events
@@ -284,6 +354,8 @@ impl Driver {
         st.writable = false;
         st.more = false;
         st.ended = false;
+        st.left = false;
+        st.leaving = None;
     }
 
     /// Runs ready operations, waits up to `timeout` (`None` = forever) for events, and
@@ -315,12 +387,23 @@ impl Driver {
             st.readable |= ev.readable;
             st.writable |= ev.writable;
             st.more |= ev.more;
+            if ev.left {
+                st.left = true;
+                if let Some(token) = st.leaving.take() {
+                    self.ready.push(Completion { token, op: Op::Left });
+                }
+            }
             self.run_ops(fd);
         }
         self.events = events;
 
         out.append(&mut self.ready);
         Ok(())
+    }
+
+    /// The slot of the socket that `key` names, if it is still registered.
+    fn slot(&mut self, key: SockKey) -> Option<&mut FdState> {
+        self.fds.get_mut(key.fd as usize).filter(|st| st.registered && st.gen_ == key.gen_)
     }
 
     /// The slot of `fd`, which the poller knows from now on.
@@ -416,13 +499,27 @@ impl std::fmt::Debug for Driver {
 
 fn read_token(op: &ReadOp) -> Token {
     match op {
-        ReadOp::Accept(t) | ReadOp::Recv { token: t, .. } | ReadOp::Datagrams { token: t, .. } => *t,
+        ReadOp::Accept(t) | ReadOp::Ready(t) | ReadOp::Recv { token: t, .. } | ReadOp::Datagrams { token: t, .. } => *t,
     }
 }
 
 fn write_token(op: &WriteOp) -> Token {
     match op {
-        WriteOp::Send(t, _) | WriteOp::Connect(t) => *t,
+        WriteOp::Send(t, _) | WriteOp::Connect(t) | WriteOp::Ready(t) => *t,
+    }
+}
+
+/// One system call of the caller, unless `ready` says that it cannot succeed.
+fn attempt<R>(ready: &mut bool, s: &Sock, call: impl FnOnce(BorrowedFd<'_>) -> io::Result<R>) -> Option<io::Result<R>> {
+    if !*ready {
+        return None;
+    }
+    match call(s.as_fd()) {
+        Err(e) if would_block(&e) => {
+            *ready = false;
+            None
+        }
+        r => Some(r),
     }
 }
 
@@ -431,10 +528,6 @@ enum Step<O> {
     Done(Completion, bool),
     /// The socket is not ready.
     Again(O),
-}
-
-fn would_block(e: &io::Error) -> bool {
-    e.kind() == io::ErrorKind::WouldBlock
 }
 
 fn do_read(fd: RawFd, op: ReadOp) -> Step<ReadOp> {
@@ -454,6 +547,7 @@ fn do_read(fd: RawFd, op: ReadOp) -> Step<ReadOp> {
             }
             Step::Done(Completion { token, op: Op::Accept(Ok(taken)) }, true)
         }
+        ReadOp::Ready(token) => Step::Done(Completion { token, op: Op::Ready }, true),
         ReadOp::Recv { token, mut buf, stream } => {
             let spare = buf.spare_mut();
             let room = spare.len();
@@ -522,6 +616,7 @@ fn do_write(fd: RawFd, op: WriteOp) -> Step<WriteOp> {
                 None => Step::Again(WriteOp::Send(token, buf)),
             }
         }
+        WriteOp::Ready(token) => Step::Done(Completion { token, op: Op::Ready }, true),
         WriteOp::Connect(token) => {
             let r = match sys::getsockopt_int(fd, libc::SOL_SOCKET, libc::SO_ERROR) {
                 Ok(0) => Ok(()),
@@ -532,38 +627,6 @@ fn do_write(fd: RawFd, op: WriteOp) -> Step<WriteOp> {
         }
     }
 }
-
-/// Sends `data` or a part of it: how much, `None` if nothing can be sent now; and whether the
-/// socket takes more.
-fn send(fd: RawFd, data: &[u8]) -> (io::Result<Option<usize>>, bool) {
-    if data.is_empty() {
-        return (Ok(Some(0)), true);
-    }
-    // SAFETY: `data` is a valid readable region of `data.len()` bytes.
-    match uninterrupted(|| unsafe { libc::send(fd, data.as_ptr().cast(), data.len(), SEND_FLAGS) }) {
-        Ok(n) => (Ok(Some(n)), n == data.len()),
-        // In progress: TCP fast open without a cookie from this server yet. The connection is
-        // being opened, and the data goes after that.
-        Err(e) if would_block(&e) || e.raw_os_error() == Some(libc::EINPROGRESS) => (Ok(None), false),
-        Err(e) => (Err(e), true),
-    }
-}
-
-/// The result of a system call, made again if a signal interrupts it.
-fn uninterrupted(mut call: impl FnMut() -> libc::ssize_t) -> io::Result<usize> {
-    loop {
-        match cvt_size(call()) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            r => return r,
-        }
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-const SEND_FLAGS: libc::c_int = libc::MSG_NOSIGNAL;
-// macOS has no MSG_NOSIGNAL; sockets carry SO_NOSIGPIPE instead.
-#[cfg(target_os = "macos")]
-const SEND_FLAGS: libc::c_int = 0;
 
 /// Errors that concern one dying connection, not the listener.
 fn is_transient_accept(e: &io::Error) -> bool {

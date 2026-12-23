@@ -391,6 +391,20 @@ where
     );
     scalar(
         out,
+        &hap("client_aborts_total"),
+        "counter",
+        "Total number of requests or connections aborted by the client since the worker process started",
+        rows().map(|(r, t)| (r, t.client_aborts)),
+    );
+    scalar(
+        out,
+        &hap("server_aborts_total"),
+        "counter",
+        "Total number of requests or connections aborted by the server since the worker process started",
+        rows().map(|(r, t)| (r, t.server_aborts)),
+    );
+    scalar(
+        out,
         &hap("retry_warnings_total"),
         "counter",
         "Total number of server connection retries since the worker process started",

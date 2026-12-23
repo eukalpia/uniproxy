@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::time::Duration;
 use uniproxy_config::model::{
-    AgentCheck, Backend, CheckKind, ExpectOpts, HealthCheck, HttpRule, HttpTest, InitState, MysqlMode, ObserveMode, OnError, Pattern, ServerCheck, TcpExpect, TcpStep,
+    AgentCheck, Backend, CheckKind, CheckLink, ExpectOpts, HealthCheck, HttpRule, HttpTest, InitState, LinkConnect, MysqlMode, ObserveMode, OnError, Pattern, ServerCheck, TcpExpect, TcpStep,
     HttpBody, VarAction, VarCond, VarValue,
 };
 
@@ -88,6 +88,27 @@ fn extras(out: &mut String, h: &HealthCheck) {
     for part in check_parts(&target) {
         let _ = write!(out, ", {part}");
     }
+    request_keys(out, h);
+    if let Some(a) = &h.agent {
+        let _ = write!(out, ", agent: {}", agent(a));
+    }
+    if let Some(o) = h.observe {
+        let _ = write!(out, ", observe: {}", observe(o));
+    }
+    if h.error_limit != 10 {
+        let _ = write!(out, ", error_limit: {}", h.error_limit);
+    }
+    if h.on_error != OnError::FailCheck {
+        let _ = write!(out, ", on_error: {}", on_error(h.on_error));
+    }
+    if !h.then.is_empty() {
+        let items: Vec<String> = h.then.iter().map(link).collect();
+        let _ = write!(out, ", then: [{}]", items.join(", "));
+    }
+}
+
+/// The keys of the request of a check, and of its steps: host, body, vars, headers, expect, tcp.
+fn request_keys(out: &mut String, h: &HealthCheck) {
     if let Some(host) = &h.host {
         let _ = write!(out, ", host: {}", quote(host));
     }
@@ -116,18 +137,48 @@ fn extras(out: &mut String, h: &HealthCheck) {
         let items: Vec<String> = h.tcp_steps.iter().map(step).collect();
         let _ = write!(out, ", tcp: [{}]", items.join(", "));
     }
-    if let Some(a) = &h.agent {
-        let _ = write!(out, ", agent: {}", agent(a));
+}
+
+/// One later connection of a check (`then`): its `connect`, then what it does there. The keys are
+/// those the decoder reads for an item.
+fn link(l: &CheckLink) -> String {
+    let mut out = format!("{{connect: {{{}}}", connect(&l.connect));
+    let p = &l.probe;
+    match (&p.path_fmt, &p.path) {
+        (Some(f), _) => {
+            let _ = write!(out, ", path_fmt: {}", quote(f));
+        }
+        (None, Some(path)) => {
+            let _ = write!(out, ", path: {}", quote(path));
+        }
+        (None, None) => {}
     }
-    if let Some(o) = h.observe {
-        let _ = write!(out, ", observe: {}", observe(o));
+    if p.kind == CheckKind::Http && p.method != "GET" {
+        let _ = write!(out, ", method: {}", p.method);
     }
-    if h.error_limit != 10 {
-        let _ = write!(out, ", error_limit: {}", h.error_limit);
+    if p.h2 {
+        out.push_str(", h2: true");
     }
-    if h.on_error != OnError::FailCheck {
-        let _ = write!(out, ", on_error: {}", on_error(h.on_error));
+    request_keys(&mut out, p);
+    out.push('}');
+    out
+}
+
+/// The parameters of `connect`: `default: true` alone, or the options that are set.
+fn connect(c: &LinkConnect) -> String {
+    if c.default {
+        return "default: true".into();
     }
+    let parts = [
+        c.port.map(|v| format!("port: {v}")),
+        c.addr.map(|v| format!("addr: {}", quote(&v.to_string()))),
+        c.tls.map(|v| format!("ssl: {v}")),
+        c.sni.as_ref().map(|v| format!("sni: {}", quote(v))),
+        c.alpn.as_ref().map(|v| format!("alpn: {}", quote(v))),
+        c.send_proxy.map(|v| format!("send_proxy: {v}")),
+        c.comment.as_ref().map(|v| format!("comment: {}", quote(v))),
+    ];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
 }
 
 /// `to[].check`: `off`, or a block; a block that refines a named check says so with `use`.

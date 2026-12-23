@@ -11,11 +11,14 @@ mod bandwidth;
 mod bind;
 mod bind_opts;
 mod cache;
+mod check_connect;
+mod check_list;
 mod check_more;
 mod check_expect;
 mod check_vars;
 mod checks;
 mod compression;
+pub(crate) mod email_alert;
 mod cookie;
 mod errorpages;
 mod hash;
@@ -31,6 +34,7 @@ mod server_more;
 mod server_proxy;
 mod process;
 mod run;
+pub(crate) mod stop;
 mod tune;
 pub(crate) mod tls_defaults;
 mod tls_lists;
@@ -48,11 +52,13 @@ pub(crate) use self::acl::AclDef;
 pub(crate) use self::bandwidth::{BandwidthFilter, Shared};
 pub(crate) use self::bind::CertSource;
 pub(crate) use self::cache::CacheRef;
+pub(crate) use self::check_list::{Item, Request, RuleKind, first_real, next_real};
 pub(crate) use self::check_more::CheckExtra;
 pub(crate) use self::checks::Check;
 pub(crate) use self::http_rules::{HttpAction, HttpRule, valid_header_name};
 pub(crate) use self::logging::{GlobalOpts, LogOpts, global as global_opt};
 pub(crate) use self::run::global as global_run;
+pub(crate) use self::stop::global as global_stop;
 pub(crate) use self::tune::{Side, Tune, global as global_tune};
 pub(crate) use self::process::{Process, global as global_process};
 pub(crate) use self::persist::PersistOpts;
@@ -74,6 +80,7 @@ use self::logging::{error_log_format, log_format, log_format_sd, log_tag, sectio
 use self::persist::{fullconn, force_or_ignore, retry_on, use_server};
 use self::site_opts::{capture, send_name_header, restrict_names, unique_id, after_response};
 use self::compression::compression;
+use self::email_alert::{EmailAlertLines, email_alert};
 use self::http_rules::{http_request, http_response};
 use self::option::{no_option, option};
 use self::server::{ServerParams, default_server, server};
@@ -165,6 +172,8 @@ pub struct Proxy {
     pub errors: Vec<(uniproxy_config::model::ErrorEntry, usize)>,
     /// errorfiles NAME, with its line.
     pub errorfiles: Option<(String, usize)>,
+    /// `email-alert` settings (see email_alert.rs).
+    pub email_alert: email_alert::EmailAlertLines,
 }
 
 impl Proxy {
@@ -205,6 +214,7 @@ impl Proxy {
             errors: Vec::new(),
             errorfiles: None,
             fcgi_app: None,
+            email_alert: EmailAlertLines::default(),
         }
     }
 
@@ -233,6 +243,7 @@ impl Proxy {
             Kind::Healthcheck => "healthcheck",
             Kind::FcgiApp => "fcgi-app",
             Kind::Ring => "ring",
+            Kind::Mailers => "mailers",
             Kind::LogForward => "log-forward",
             Kind::LogProfile => "log-profile",
         }
@@ -364,6 +375,7 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
             }
         }
         "timeout" => timeout(p, args, line, cx),
+        "email-alert" => email_alert(p, d, cx, inherited),
         "cookie" => {
             if !wrong_section(p, d, cx, inherited, BACK) {
                 cookie(p, args, line, cx);
@@ -437,6 +449,8 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
             }
         }
         "disabled" => p.disabled = Some(line),
+        // The last of the two counts, also one that the defaults gave (cfgparse-listen.c).
+        "enabled" => p.disabled = None,
         "option" => option(p, args, line, cx, inherited),
         "no" => match args {
             [o, rest @ ..] if o.is("option") => no_option(p, rest, line, cx),

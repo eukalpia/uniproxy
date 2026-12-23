@@ -200,6 +200,17 @@ fn allbackups_and_prefer_last_server_map() {
     assert!(p.allbackups && p.prefer_last_server);
 }
 
+/// Without the option the mode decides, as in HAProxy.
+#[test]
+fn abortonclose_maps_with_its_default_and_its_negation() {
+    for (option, http, tcp) in [("", true, false), ("    option abortonclose\n", true, true), ("    no option abortonclose\n", false, false)] {
+        let (cfg, _) = ok(&app(option, TWO));
+        assert_eq!(only_proxy(&cfg, "a.example.com").abort_on_close, http, "{option}");
+        let (cfg, _) = ok(&format!("defaults\n    mode tcp\n    timeout connect 5s\n    timeout client 5s\n    timeout server 5s\n{option}listen db\n    bind :5432\n    server s1 10.0.0.1:5432\n"));
+        assert_eq!(cfg.tcp[0].abort_on_close, tcp, "{option}");
+    }
+}
+
 #[test]
 fn fullconn_with_minconn_maps_both() {
     let src = app("    fullconn 100\n", "    server s1 10.0.0.1:8080 maxconn 50 minconn 10\n    server s2 10.0.0.2:8080 maxconn 50\n");

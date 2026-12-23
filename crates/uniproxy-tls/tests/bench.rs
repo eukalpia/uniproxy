@@ -59,7 +59,18 @@ fn handshakes_per_second() {
 #[test]
 #[ignore = "benchmark"]
 fn throughput_16k_records_one_thread() {
-    run(async {
+    throughput(RECORD);
+}
+
+/// As a large file goes through the proxy.
+#[test]
+#[ignore = "benchmark"]
+fn throughput_64k_at_a_time_one_thread() {
+    throughput(4 * RECORD);
+}
+
+fn throughput(piece: usize) {
+    run(async move {
         let ca = ca();
         let srv = leaf(&ca, &["localhost"]);
         let store =
@@ -75,16 +86,13 @@ fn throughput_16k_records_one_thread() {
             let tls = TlsStream::accept(tcp, scfg, Duration::from_secs(10))
                 .await
                 .expect("hs");
-            let pool = rt::buf_pool();
             let mut sent = 0usize;
-            let chunk = vec![0xabu8; RECORD];
             while sent < TOTAL {
-                let mut b = pool.get();
-                b.spare_mut()[..RECORD].copy_from_slice(&chunk);
-                b.commit(RECORD);
+                let mut b = if piece > RECORD { rt::large_buf().expect("buffer") } else { rt::buf_pool().get() };
+                b.commit(piece);
                 let (r, _) = tls.send_all(b).await;
                 r.expect("send");
-                sent += RECORD;
+                sent += piece;
             }
             tls.shutdown_write().await.expect("shutdown");
         };
@@ -109,8 +117,9 @@ fn throughput_16k_records_one_thread() {
         assert_eq!(got, TOTAL);
         let mb = got as f64 / (1 << 20) as f64;
         eprintln!(
-            "throughput: {mb:.0} MiB in {elapsed:?} = {:.0} MiB/s (16 KiB per send_all, server and client on one thread)",
-            mb / elapsed.as_secs_f64()
+            "throughput: {mb:.0} MiB in {elapsed:?} = {:.0} MiB/s ({} KiB per send_all, server and client on one thread)",
+            mb / elapsed.as_secs_f64(),
+            piece >> 10
         );
     });
 }

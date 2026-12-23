@@ -49,6 +49,7 @@ fn proxy(name: &'static str, accept_proxy: bool) -> Proxy {
                 queue_timeout: Duration::from_millis(50),
                 patience: Duration::from_secs(30).into(),
                 retries: 0,
+                abort_on_close: false,
                 accept_proxy,
                 tls: None,
                 gate: Gate::new(name, 100, Global::new(100)),

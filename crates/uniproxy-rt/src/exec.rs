@@ -6,7 +6,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
@@ -142,12 +142,14 @@ impl Inner {
 
 /// Process-wide "stop accepting, finish what is in flight" flag.
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+static SHUTDOWN_BEGAN: OnceLock<Instant> = OnceLock::new();
 /// Every running event loop, so a shutdown can wake them all.
 static LOOPS: Mutex<Vec<std::sync::Weak<Remote>>> = Mutex::new(Vec::new());
 
 /// Starts a graceful shutdown: every [`wait_shutdown`] future on every thread completes.
 /// Callable from any thread (e.g. a signal-handling one).
 pub fn begin_shutdown() {
+    SHUTDOWN_BEGAN.get_or_init(Instant::now);
     SHUTDOWN.store(true, Ordering::Release);
     let loops = LOOPS.lock().unwrap_or_else(|p| p.into_inner());
     for r in loops.iter().filter_map(std::sync::Weak::upgrade) {
@@ -159,6 +161,11 @@ pub fn begin_shutdown() {
 /// Whether a graceful shutdown has started.
 pub fn shutdown_requested() -> bool {
     SHUTDOWN.load(Ordering::Acquire)
+}
+
+/// When the graceful shutdown started, if it has.
+pub fn shutdown_began() -> Option<Instant> {
+    if shutdown_requested() { SHUTDOWN_BEGAN.get().copied() } else { None }
 }
 
 /// Completes once a graceful shutdown starts.

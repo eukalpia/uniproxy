@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 mod dns;
 mod health;
 mod log_forward;
+mod mail;
 mod rings;
 mod sites;
 
@@ -123,6 +124,7 @@ fn schema() -> Value {
             "bandwidth": bandwidth_schema(),
             "rings": rings::rings_schema(),
             "log_forwards": log_forward::log_forwards_schema(),
+            "mailers": mail::mailers_schema(),
             "run": run_schema(),
             "userlists": userlists_schema(),
             "checks": {
@@ -186,10 +188,12 @@ fn schema() -> Value {
             "backendItem": sites::backend_item_schema(),
             "redirect": redirect_schema(),
             "health": health::health_schema(),
+            "checkLink": health::check_link_schema(),
             "agent": health::agent_schema(),
             "httpTimeouts": http_timeouts_schema(),
             "headerRules": header_rules_schema(),
             "tcpListener": tcp_listener_schema(),
+            "alerts": mail::alerts_schema(),
             "clientAuth": object(json!({
                 "ca": { "type": "string", "minLength": 1, "description": "PEM с CA клиентских сертификатов." },
                 "verify": { "enum": ["required", "optional"], "default": "required" },
@@ -316,6 +320,7 @@ fn run_schema() -> Value {
         "chroot": { "type": "string", "pattern": "^/", "description": "Каталог chroot." },
         "pidfile": { "type": "string", "pattern": "^/", "description": "Файл с pid мастера: пишется при старте, удаляется при выходе." },
         "hard_stop_after": { "$ref": "#/$defs/duration", "description": "Сколько ждать соединения после SIGTERM/SIGINT, по умолчанию 30s." },
+        "close_spread": { "oneOf": [{ "const": "never" }, { "$ref": "#/$defs/duration" }], "description": "За какое время закрыть соединения клиентов при остановке, равномерно; never — не закрывать самим. По умолчанию каждое закрывается со следующим ответом." },
         "cpu_map": { "enum": ["auto", "off"], "description": "auto: поток i привязывается к i-му CPU (только Linux). По умолчанию off." },
         "node": { "type": "string", "maxLength": 63, "pattern": "^[A-Za-z0-9_-]+$", "description": "Имя узла в show info, статистике и журнале. По умолчанию — имя машины." },
         "description": { "type": "string", "minLength": 1, "maxLength": 256, "description": "Описание узла в show info и статистике." },
@@ -537,6 +542,7 @@ fn tcp_tls_schema() -> Value {
 fn tcp_listener_schema() -> Value {
     object(json!({
         "listen": { "anyOf": [{ "$ref": "#/$defs/address" }, listen_object(false)] },
+        "alerts": { "$ref": "#/$defs/alerts", "description": "Письма о смене состояния серверов этого listener-а." },
         "server_keepalive": keepalive_schema("Keep-alive соединений к бэкендам (option srvtcpka)."),
         "server_nolinger": { "type": "boolean", "description": "Соединения к бэкендам закрываются сбросом (option nolinger)." },
         "source": { "type": "string", "description": "IP-адрес, с которого подключаться к бэкендам, с портом или без (source)." },
@@ -562,6 +568,7 @@ fn tcp_listener_schema() -> Value {
         "max_connections": count_schema("Максимум одновременных соединений. По умолчанию 100000."),
         "max_connections_per_second": count_schema("Новых соединений за секунду, которые пропустили правила connection. По умолчанию без предела."),
         "retries": { "type": "integer", "minimum": 0, "maximum": 10, "description": "Повторы подключения к другим бэкендам при ошибке. По умолчанию 3." },
+        "abort_on_close": { "type": "boolean", "default": false, "description": "Клиент, закрывший свою сторону раньше, чем получил сервер, снимается с очереди." },
         "log": { "anyOf": [{ "type": "boolean" }, sites::site_log_schema()], "description": "Писать соединения в журнал доступа: true, false (no log), global или блок журнала слушателя, как у сайта. По умолчанию true." },
         "dontlog_normal": { "type": "boolean", "description": "Не писать соединения, которые закончились хорошо (option dontlog-normal)." },
         "dontlog_null": { "type": "boolean", "description": "Не писать соединения, по которым клиент не прислал ни байта (option dontlognull)." }

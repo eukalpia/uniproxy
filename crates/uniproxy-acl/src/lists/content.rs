@@ -162,6 +162,12 @@ impl Content {
         self.at(self.indexes.get(way)?.1.find(probe, &self.by_key)?)
     }
 
+    /// The entry a regex list matches `text` with, and the regex (for `map_regm`).
+    pub(super) fn regex_find(&self, way: usize, text: &[u8]) -> Option<(&Entry, &regex::bytes::Regex)> {
+        let (at, re) = self.indexes.get(way)?.1.regex_hit(text)?;
+        Some((self.at(at)?, re))
+    }
+
     pub(super) fn id_of(&self, way: usize, probe: Probe<'_>) -> Option<(EntryId, Entry)> {
         let at = self.indexes.get(way)?.1.find(probe, &self.by_key)?;
         Some((EntryId::new(at.seq, at.slot), self.at(at)?.clone()))

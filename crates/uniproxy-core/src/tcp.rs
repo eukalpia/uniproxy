@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
 use uniproxy_config::model::ProxyProtocol;
-use uniproxy_rt::{self as rt, LocalAccept, TcpStream};
+use uniproxy_rt::{self as rt, AsyncStream, Leaving, LocalAccept, TcpStream};
 use uniproxy_rules::Vars;
 use uniproxy_tls::{Conn, ServerConfig, TlsStream};
 
@@ -66,6 +66,9 @@ pub struct TcpProxyConfig {
     pub patience: Patience,
     /// Extra attempts on other servers after a failed connect.
     pub retries: u32,
+    /// A client that ends its side before it has a server is given up (HAProxy `option
+    /// abortonclose`). Otherwise it still gets one: it may have said all it has to say.
+    pub abort_on_close: bool,
     /// Expect a PROXY protocol header from the client before anything else.
     pub accept_proxy: bool,
     /// The clients speak TLS, which ends here (HAProxy `bind ... ssl`).
@@ -157,9 +160,16 @@ async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &T
 
     // 3. A server that accepts the connection.
     visit.queued = Some(visit.since.elapsed().saturating_sub(visit.greeted));
-    let Some((server, lease, took)) = connect_with_retries(at, picker, &mut visit, cfg).await else {
-        return;
+    let found = {
+        let mut leaving = if cfg.abort_on_close { client.leaving() } else { Leaving::NEVER };
+        let connecting = pin!(connect_with_retries(at, picker, &mut visit, cfg));
+        leaving.unless(connecting).await
     };
+    let Some(found) = found else {
+        visit.end = if visit.end == "KQ" { "CQ" } else { "CC" };
+        return meter.abandoned(visit.server.as_deref().map(Arc::as_ref));
+    };
+    let Some((server, lease, took)) = found else { return };
     let session = meter.session(lease.seat(), took);
     let moved = |way, n| {
         let sum = if way == Way::Up { &visit.up } else { &visit.down };
@@ -178,6 +188,9 @@ async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &T
 
     // 5. Forward until done. `lease` keeps the server's active count until here.
     let end = pipe_at(&client, &server, cfg.patience, &pace, moved).await.end;
+    if matches!(end, End::ClientLost | End::ServerLost) {
+        session.broken(end == End::ClientLost);
+    }
     drop(lease);
     visit.end = match end {
         End::Closed => "--",

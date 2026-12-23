@@ -5,6 +5,7 @@ use crate::common;
 use std::time::Duration;
 
 use common::*;
+use uniproxy_acl::sample::Sample;
 use uniproxy_acl::ctx::TestCtx;
 use uniproxy_rules::{ErrorPage, Phase, Verdict};
 
@@ -869,4 +870,27 @@ fn request_headers_are_none_until_a_header_rule_runs() {
     let (_, edits) = run(&rs, &request());
     assert!(edits.request_headers().is_none());
     assert_eq!(edits.method(), Some(&b"GET"[..]));
+}
+
+/// What a converter stores is seen at once: by the rest of the same condition, by the same
+/// expression, by the action, and by the rules after it.
+#[test]
+fn a_variable_that_a_converter_sets_is_seen_at_once() {
+    let ctx = TestCtx::get("/a/b");
+    let seen = |rules: &[&str]| {
+        let (verdict, edits) = run(&parse(Phase::Request, rules).expect("parses"), &ctx);
+        assert_eq!(verdict, Verdict::Continue, "{rules:?}");
+        edits.vars().map(|(n, v)| (n.to_owned(), v.cloned())).collect::<Vec<_>>()
+    };
+    let text = |name: &str, v: &str| (name.to_owned(), Some(Sample::Str(v.as_bytes().to_vec().into())));
+    assert_eq!(
+        seen(&["set-var(txn.out) var(txn.p) if { path,set-var(txn.p) -m found } { var(txn.p) /a/b }"]),
+        [text("txn.p", "/a/b"), text("txn.out", "/a/b")]
+    );
+    assert_eq!(seen(&["set-var-fmt(txn.out) %[path,set-var(txn.p)]+%[var(txn.p)]"]), [text("txn.out", "/a/b+/a/b"), text("txn.p", "/a/b")]);
+    // The action is done last, and `ifnotexists` sees what the converter has just stored.
+    assert_eq!(seen(&["set-var(txn.p) path,set-var(txn.p),length"]), [("txn.p".to_owned(), Some(Sample::Int(4)))]);
+    assert_eq!(seen(&["set-var(txn.p,ifnotexists) path,set-var(txn.p),length"]), [text("txn.p", "/a/b")]);
+    // One that is unset is not there, though it existed.
+    assert_eq!(seen(&["set-var(txn.p) path", "set-var(txn.q) var(txn.p) if { path,unset-var(txn.p) -m found }"])[0], ("txn.p".to_owned(), None));
 }

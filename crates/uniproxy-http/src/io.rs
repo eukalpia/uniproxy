@@ -14,8 +14,8 @@ use uniproxy_rt::{self as rt, AsyncStream};
 
 use crate::exchange::Coding;
 
-mod pause;
-pub(crate) use pause::hold;
+mod cut_off;
+use cut_off::cut_off;
 
 /// The longest silence allowed while bytes are being passed on, and how fast they may go.
 #[derive(Clone, Copy)]
@@ -419,8 +419,7 @@ pub async fn forward_length<F: AsyncStream, T: AsyncStream>(
     mut len: u64,
     idle: Idle<'_>,
     mut tap: Tap<'_>,
-) -> Result<u64, BodyError> {
-    let total = len;
+) -> Result<(), BodyError> {
     while len > 0 {
         let have = buf.as_ref().expect("buffer").len() as u64;
         if have == 0 {
@@ -436,7 +435,7 @@ pub async fn forward_length<F: AsyncStream, T: AsyncStream>(
         send_prefix(to, buf, n, idle, &mut tap).await?;
         len -= n as u64;
     }
-    Ok(total)
+    Ok(())
 }
 
 /// Forwards a chunked body, validating it strictly with `ChunkedDecoder` and
@@ -450,11 +449,10 @@ pub async fn forward_chunked<F: AsyncStream, T: AsyncStream>(
     buf: &mut Option<Buf>,
     how: &BodyLimits<'_>,
     mut tap: Tap<'_>,
-) -> Result<u64, BodyError> {
+) -> Result<(), BodyError> {
     let idle = how.idle;
     let mut dec = how.decoder();
     let mut body = 0u64;
-    let mut sent = 0u64;
     loop {
         let mut out = Vec::new();
         let mut done = false;
@@ -495,11 +493,10 @@ pub async fn forward_chunked<F: AsyncStream, T: AsyncStream>(
             last_chunk(dec.trailers().map(|h| (h.name, h.value)), &mut out);
         }
         if !out.is_empty() {
-            sent += out.len() as u64;
             send(to, Buf::from_vec(out), idle).await?;
         }
         if done {
-            return Ok(sent);
+            return Ok(());
         }
         if fast {
             widen(buf, u64::MAX);
@@ -526,14 +523,13 @@ pub(crate) async fn forward_encoded<F: AsyncStream, T: AsyncStream>(
     enc: &mut Coding,
     idle: Idle<'_>,
     mut tap: Tap<'_>,
-) -> Result<u64, BodyError> {
+) -> Result<(), BodyError> {
     let mut dec = ChunkedDecoder::new(*limits);
     let mut left = match body {
         BodyKind::Length(n) => n,
         _ => 0,
     };
     let streaming = matches!(body, BodyKind::Chunked | BodyKind::UntilClose);
-    let mut sent = 0u64;
     let mut eof = false;
     loop {
         let mut coded = Vec::new();
@@ -598,11 +594,10 @@ pub(crate) async fn forward_encoded<F: AsyncStream, T: AsyncStream>(
             out.extend_from_slice(b"0\r\n\r\n");
         }
         if !out.is_empty() {
-            sent += out.len() as u64;
             send(to, Buf::from_vec(out), idle).await?;
         }
         if done {
-            return Ok(sent);
+            return Ok(());
         }
         match idle.read(pin!(fill(from, buf))).await {
             Err(_) => return Err(BodyError::Timeout),
@@ -671,7 +666,7 @@ pub async fn peek_body<S: AsyncStream>(
             }
         }
     };
-    pause::cut_off(buf, limit, read).await.unwrap_or(Err(BodyError::Timeout))
+    cut_off(buf, limit, read).await.unwrap_or(Err(BodyError::Timeout))
 }
 
 /// Reads a body of at most `max` bytes and throws it away; what follows it stays in `buf`.
@@ -763,14 +758,12 @@ pub async fn forward_until_close<F: AsyncStream, T: AsyncStream>(
     buf: &mut Option<Buf>,
     idle: Idle<'_>,
     mut tap: Tap<'_>,
-) -> Result<u64, BodyError> {
-    let mut sent = 0u64;
+) -> Result<(), BodyError> {
     loop {
         let have = buf.as_ref().expect("buffer").len();
         if have > 0 {
             let fast = is_full(buf);
             send_prefix(to, buf, have, idle, &mut tap).await?;
-            sent += have as u64;
             if fast {
                 widen(buf, u64::MAX);
             }
@@ -778,7 +771,7 @@ pub async fn forward_until_close<F: AsyncStream, T: AsyncStream>(
         match idle.read(pin!(fill(from, buf))).await {
             Err(_) => return Err(BodyError::Timeout),
             Ok(Ok(true)) => {}
-            Ok(Ok(false)) => return Ok(sent),
+            Ok(Ok(false)) => return Ok(()),
             Ok(Err(e)) => return Err(e),
         }
     }

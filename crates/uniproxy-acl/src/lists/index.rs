@@ -350,11 +350,18 @@ impl Index {
                 };
                 if *fold { folded(t, find) } else { find(t) }
             }
-            (Index::Regex { keys, together, .. }, Probe::Text(t)) => match together {
-                Some(set) => set.matches(t).iter().next().and_then(|i| keys.get(i)).map(|(at, _)| *at),
-                None => keys.iter().find(|(_, r)| r.is_match(t)).map(|(at, _)| *at),
-            },
+            (Index::Regex { .. }, Probe::Text(t)) => self.regex_hit(t).map(|(at, _)| at),
             _ => None,
         }
+    }
+
+    /// The first regex of a regex index that matches `t`, with its entry.
+    pub(super) fn regex_hit(&self, t: &[u8]) -> Option<(At, &Regex)> {
+        let Index::Regex { keys, together, .. } = self else { return None };
+        let i = match together {
+            Some(set) => set.matches(t).iter().next()?,
+            None => keys.iter().position(|(_, r)| r.is_match(t))?,
+        };
+        keys.get(i).map(|(at, r)| (*at, r))
     }
 }

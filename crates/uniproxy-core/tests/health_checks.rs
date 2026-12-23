@@ -38,6 +38,9 @@ fn base(every_ms: u64, probe: Probe) -> CheckParams {
         observe: None,
         error_limit: 10,
         on_error: OnError::FailCheck,
+        links: Vec::new(),
+        comment: None,
+        alpn_h2: false,
     }
 }
 

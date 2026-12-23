@@ -21,6 +21,7 @@ mod bandwidth;
 mod hash;
 mod http2;
 mod health;
+mod health_links;
 mod server_check;
 mod sockets;
 mod listen;
@@ -41,6 +42,7 @@ mod tls;
 mod userlists;
 mod util;
 mod listen_opts;
+mod mail;
 
 use crate::error::{Diags, Pos};
 use crate::model::*;
@@ -56,6 +58,7 @@ use self::log_forward::decode_log_forwards;
 use self::global::{decode_api, decode_limits, decode_run, decode_trusted_proxies};
 use self::listen::{ListenBlock, Listener, check_listener_conflicts, decode_listen, match_sites};
 use self::log::{DEFAULT_LOG_TAG, decode_log};
+use self::mail::{check_references, decode_mailers};
 use self::site::decode_sites;
 use self::stick::decode_stick_tables;
 use self::tcp::decode_tcp_list;
@@ -64,7 +67,7 @@ use self::userlists::decode_userlists;
 use self::util::{fields, get};
 
 const ROOT_KEYS: &[&str] =
-    &["listen", "tls", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "fastcgi_apps", "rings", "log_forwards"];
+    &["listen", "tls", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "fastcgi_apps", "rings", "log_forwards", "mailers"];
 
 /// Разбирает корень. Возвращает `None` только при ошибках (они уже записаны).
 pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
@@ -158,6 +161,19 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     check_uses(d, fastcgi_apps.as_deref().unwrap_or(&[]), &sites);
     attach_checks(d, fastcgi_apps.as_deref().unwrap_or(&[]), &mut sites);
     track::check_tracks(d, &sites);
+    let mailers = match get(entries, "mailers") {
+        Some(e) => decode_mailers(d, &e.value),
+        None => Vec::new(),
+    };
+    let used_alerts = sites
+        .iter()
+        .flat_map(|s| &s.routes)
+        .filter_map(|r| match &r.action {
+            Action::Proxy(p) => p.alerts.as_ref(),
+            Action::Redirect(_) => None,
+        })
+        .chain(tcp.iter().filter_map(|(t, _)| t.alerts.as_ref()));
+    check_references(d, &mailers, used_alerts);
     let (tls, log, limits) = (tls?, log?, limits?);
     Some(Config {
         http_errors,
@@ -185,6 +201,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         fastcgi_apps: fastcgi_apps?,
         rings,
         log_forwards,
+        mailers,
     })
 }
 

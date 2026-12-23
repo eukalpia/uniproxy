@@ -9,14 +9,23 @@ use super::backend::{decode_backend_tls, decode_backends};
 use super::cookie::decode_cookie;
 use super::fastcgi::{check_route, decode_use};
 use super::hash::decode_hash;
+use super::mail::{AlertsPatch, complete, decode_alerts};
 use super::rules::decode_rule_list;
 use super::health::{Named, by_connection, decode_health, default_http_health, names_a_kind};
 use super::server_check::check_server_checks;
 use super::timeouts::{decode_http_timeouts, default_timeouts};
 use super::util::{bool_value, get, plain_or_text_balance, plain_typed, text, typed};
 
-pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: &[Named]) -> Option<Action> {
+pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: &[Named], inherited: &AlertsPatch) -> Option<Action> {
     let backends = decode_backends(d, &to.value, ProxyProtocol::Off, named);
+    let own = match get(entries, "alerts") {
+        Some(e) => decode_alerts(d, &e.value),
+        None => Some(AlertsPatch::default()),
+    };
+    let alerts = match own {
+        Some(own) => complete(d, &own, inherited),
+        None => None,
+    };
     let balance = match get(entries, "balance") {
         Some(e) => plain_or_text_balance(d, &e.value),
         None => Some(Balance::RoundRobin),
@@ -77,6 +86,10 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: 
         Some(e) => bool_value(d, &e.value),
         None => Some(false),
     };
+    let abort_on_close = match get(entries, "abort_on_close") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(true),
+    };
     let prefer_last_server = match get(entries, "prefer_last_server") {
         Some(e) => bool_value(d, &e.value),
         None => Some(false),
@@ -115,10 +128,13 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: 
     if !check_proxy_targets(d, &backends, fullconn, &use_server, to.value.pos) {
         return None;
     }
+    let alerts = alerts?;
     Some(Action::Proxy(Proxy {
+        alerts,
         fastcgi,
         backends,
         allbackups,
+        abort_on_close: abort_on_close?,
         prefer_last_server,
         fullconn,
         pool_max_conn,

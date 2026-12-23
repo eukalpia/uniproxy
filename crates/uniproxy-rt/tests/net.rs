@@ -287,6 +287,29 @@ fn shutdown_write_sends_eof_but_keeps_reading() {
 }
 
 #[test]
+fn a_peer_that_leaves_is_noticed_by_whoever_waits_for_something_else() {
+    rt::block_on(async {
+        let l = TcpListener::bind(local()).unwrap();
+        let client = TcpStream::connect(l.local_addr().unwrap()).await.unwrap();
+        let (s, _) = l.accept().await.unwrap();
+        let mut leaving = s.leaving();
+        let (r, _) = client.send_all(Buf::from_vec(b"words".to_vec())).await;
+        r.unwrap();
+        for _ in 0..2 {
+            // Given up and taken up again.
+            assert!(rt::timeout(Duration::from_millis(30), &mut leaving).await.is_err(), "it is still there");
+        }
+        drop(s.leaving());
+        drop(client);
+        rt::timeout(Duration::from_secs(5), &mut leaving).await.expect("it has left");
+        assert!(s.has_left());
+        assert!(rt::timeout(Duration::from_millis(10), &mut leaving).await.is_err(), "told once");
+        let (r, b) = s.recv(rt::buf_pool().get()).await;
+        assert_eq!((r.unwrap(), b.as_slice()), (5, &b"words"[..]));
+    });
+}
+
+#[test]
 fn a_panicking_task_is_isolated_and_the_runtime_keeps_serving() {
     rt::block_on(async {
         let l = TcpListener::bind(local()).unwrap();

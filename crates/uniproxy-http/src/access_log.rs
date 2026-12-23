@@ -71,7 +71,7 @@ pub(crate) fn finished(
     record_stats(w, conn, route, ex, came);
     if let Some(t) = txn {
         t.stick.answered(ex.status);
-        t.stick.count_bytes(ex.bytes_in, ex.bytes_out);
+        t.stick.count_bytes(ex.bytes_in, ex.bytes_out.get());
     }
     if let (Some(logs), Some(line)) = (&w.log, line)
         && let Some(spec) = w.svc.log.for_site(site.map(SiteId::index))
@@ -87,8 +87,13 @@ pub(crate) fn finished(
 
 /// The level of the line; `None`: there is none, because a rule says so (`set-log-level silent`),
 /// or because nothing went wrong and the site wants to hear of nothing else (`dontlog_normal`).
+/// Whether the exchange went wrong: the line gets the level of an error, and `when(error)` is true.
+pub(crate) fn is_anomalous(ex: &Exchange) -> bool {
+    ex.status >= 500 || is_anomaly(ex.term, ex.retries)
+}
+
 fn level(w: &Worker, site: Option<SiteId>, spec: &LineSpec, ex: &Exchange, txn: Option<&Txn>) -> Option<Level> {
-    let anomaly = ex.status >= 500 || is_anomaly(ex.term, ex.retries);
+    let anomaly = is_anomalous(ex);
     if !anomaly && site.is_some_and(|s| w.svc.site_ext[s.index()].options.dontlog_normal) {
         return None;
     }
@@ -101,7 +106,7 @@ fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchan
     fe.request(now_ms);
     fe.response(ex.status);
     fe.bytes_in(ex.bytes_in);
-    fe.bytes_out(ex.bytes_out);
+    fe.bytes_out(ex.bytes_out.get());
     match ex.status {
         429 => fe.denied(),
         400..=499 if matches!(ex.term, "PR" | "cR" | "CR") => fe.error(),
@@ -112,7 +117,7 @@ fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchan
     let apply = |c: uniproxy_stats::BackendCounters<'_>| {
         c.request(now_ms);
         c.bytes_in(ex.bytes_in);
-        c.bytes_out(ex.bytes_out);
+        c.bytes_out(ex.bytes_out.get());
         if ex.status != 0 {
             c.response(ex.status);
         }
@@ -121,7 +126,12 @@ fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchan
         }
         match ex.term {
             "SC" => c.connect_error(),
-            "SH" | "SD" | "sH" | "sD" => c.response_error(),
+            "SH" | "sH" | "sD" => c.response_error(),
+            "SD" => {
+                c.response_error();
+                c.server_abort();
+            }
+            "CQ" | "CC" | "CH" | "CD" => c.client_abort(),
             _ => {}
         }
         if let Some(d) = ex.stages.connect_time().filter(|_| ex.fresh) {
@@ -193,7 +203,7 @@ fn write_log(
                 server: ex.server,
                 request: Some(uniproxy_log::Request { method, path: target, status: ex.status }),
                 bytes_in: ex.bytes_in,
-                bytes_out: ex.bytes_out,
+                bytes_out: ex.bytes_out.get(),
                 duration: came.active(rt::now()),
                 termination: ex.term,
             };
@@ -262,7 +272,7 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
         (self.ex.status != 0).then_some(u32::from(self.ex.status))
     }
     fn bytes_read(&self) -> Option<u64> {
-        Some(self.ex.bytes_out)
+        Some(self.ex.bytes_out.get())
     }
     fn bytes_uploaded(&self) -> Option<u64> {
         Some(self.ex.bytes_in)

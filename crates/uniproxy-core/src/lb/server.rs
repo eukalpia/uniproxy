@@ -419,6 +419,11 @@ impl Server {
         self.up.load(Relaxed) && !self.agent_down.load(Relaxed) && self.is_placed()
     }
 
+    /// The pool it is in, while that lives.
+    pub fn pool(&self) -> Option<Arc<Pool>> {
+        self.shared.pool.upgrade()
+    }
+
     /// Итог проверок здоровья.
     pub fn set_up(&self, up: bool) {
         self.change(|| self.up.store(up, Relaxed));

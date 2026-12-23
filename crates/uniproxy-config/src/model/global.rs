@@ -14,8 +14,20 @@ pub struct ApiConfig {
 /// Сколько ждать соединения после сигнала остановки, если не задано (`run.hard_stop_after`).
 pub const DEFAULT_HARD_STOP_AFTER: Duration = Duration::from_secs(30);
 
-/// `run: { user, group, chroot, pidfile, hard_stop_after, cpu_map, node, description }`. Всё
-/// необязательно.
+/// `run.close_spread`: когда при плавной остановке закрываются соединения клиентов.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CloseSpread {
+    /// Каждое — со своим следующим ответом.
+    #[default]
+    AtOnce,
+    /// Каждое — в свой момент этого времени (HAProxy `close-spread-time`).
+    Over(Duration),
+    /// Ни одно: они живут до своих таймаутов или до `hard_stop_after`.
+    Never,
+}
+
+/// `run: { user, group, chroot, pidfile, hard_stop_after, close_spread, cpu_map, node,
+/// description }`. Всё необязательно.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunAs {
     pub user: Option<String>,
@@ -25,6 +37,7 @@ pub struct RunAs {
     pub pidfile: Option<PathBuf>,
     /// Сколько ждать завершения соединений после SIGTERM/SIGINT, прежде чем выйти. По умолчанию 30 с.
     pub hard_stop_after: Duration,
+    pub close_spread: CloseSpread,
     /// Привязка потоков к CPU.
     pub cpu_map: CpuMap,
     /// Имя узла в `show info`, статистике и заголовках журнала (HAProxy `node`). `None` — имя
@@ -51,6 +64,7 @@ impl Default for RunAs {
             chroot: None,
             pidfile: None,
             hard_stop_after: DEFAULT_HARD_STOP_AFTER,
+            close_spread: CloseSpread::AtOnce,
             cpu_map: CpuMap::Off,
             node: None,
             description: None,

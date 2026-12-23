@@ -6,7 +6,7 @@ use super::parse::{Call, ParseError, err};
 use super::registry::Registry;
 
 use crate::cast::{cast, castable};
-use crate::conv::{self, ConvDef, PrepEnv, Prepared, Scratch};
+use crate::conv::{self, ConvDef, Effect, PrepEnv, Prepared, Scratch};
 use crate::ctx::Ctx;
 use crate::fetch::{ArgSpec, FetchDef, Volatility, check_args, check_names};
 use crate::pattern::Method;
@@ -54,6 +54,11 @@ impl Expr {
     /// The type of the sample this expression produces.
     pub fn out(&self) -> Kind {
         self.out
+    }
+
+    /// Tells `f` what the converters of this expression do besides their results.
+    pub fn effects(&self, f: &mut dyn FnMut(Effect<'_>)) {
+        self.steps.iter().for_each(|step| step.prep.data.effects(f));
     }
 
     /// The name of the fetch, if it reads the response.
@@ -207,7 +212,7 @@ pub(super) fn compile_expr(
                 format!("converter '{}' expects {:?} input but gets {:?}", def.name, def.input, out),
             );
         }
-        out = prep.out;
+        out = if crate::conv::keeps_type(def.name) { out } else { prep.out };
         steps.push(Step { def, prep });
     }
     Ok((

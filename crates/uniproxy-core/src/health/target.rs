@@ -52,7 +52,7 @@ pub(super) fn plan(server: &Server, p: &CheckParams) -> Result<Plan, String> {
     let tls = if wants_tls(p.tls, moved, server.tls.is_some()) {
         // A check over HTTP/2 takes its own TLS, which offers h2 by ALPN; any other must not offer
         // it, also when the traffic does: the server would choose it.
-        let known = match super::per_server::needs_h2(&p.probe) {
+        let known = match super::per_server::wants_h2(p) {
             true => p.own_tls.clone(),
             false => server.tls.as_ref().or(p.own_tls.as_ref()).map(ServerTls::without_http2),
         };

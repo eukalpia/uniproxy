@@ -17,9 +17,9 @@ use uniproxy_core::pace::Way;
 use uniproxy_rt as rt;
 
 use super::acquire::{Choice, Kept, Tries};
-use super::attempt::pass_interim;
+use super::attempt::{LEFT, pass_interim};
 use super::respond::{Answered, Asked, respond};
-use super::{Exchange, Fail, From, Intake, Outlet, Request};
+use super::{Caller, Exchange, Fail, From, Intake, Outlet, Request};
 use crate::decide::Plan;
 use crate::io::{self, BodyError, BodyLimits, HeadError, Idle, send};
 use crate::reply::Pages;
@@ -46,7 +46,7 @@ struct Between {
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run<I: Intake, O: Outlet>(
     inn: &mut I,
-    out: &mut O,
+    to: &mut Caller<'_, O>,
     request: &Request,
     plan: &mut Plan,
     route: &ProxyRoute,
@@ -61,7 +61,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
         // A dead kept connection would lose the request; see `attempt` for the first one.
         let kept = if from.first { Kept::No } else { Kept::Checked };
         let mut tries = Tries::new(times.retries, route.redispatch);
-        Choice::of(plan, route, from, pages).connection(&mut tries, kept, ex).await?
+        Choice::of(plan, route, from, pages).connection_for(&mut to.watch, &mut tries, kept, ex).await?
     };
     send(&conn.server, request.bytes_for(conn.server.transport().addr, plan, w), times.idle.into()).await.map_err(|e| match e {
         BodyError::SinkTimeout => Fail::Answer(504, "sH"),
@@ -82,7 +82,11 @@ pub(super) async fn run<I: Intake, O: Outlet>(
         let mut upload = pin!(inn.send_body(&conn.server, request.body, request.sent, &limits, arrived));
         let mut download = pin!(async {
             let mut buf = Some(rt::buf_pool().get());
-            let head_len = answer(&conn.server, out, &mut buf, w.svc.opts.max_response_head, &between, times.request).await?;
+            let mut to = Caller { out: &mut *to.out, watch: to.watch.once(&between.sent) };
+            let head_len = {
+                let answer = pin!(answer(&conn.server, to.out, &mut buf, w.svc.opts.max_response_head, &between, times.request));
+                to.watch.during(answer).await.unwrap_or(Err(LEFT))?
+            };
             ex.stages.answered = Some(rt::now());
             between.answered.set(true);
             let asked = match between.sent.get() {
@@ -91,7 +95,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
                 false => Asked::Partly,
             };
             let idle = times.towards_client().sharing(&between.moved);
-            respond(out, plan, route, Answered { conn: &conn, client: from.peer, buf, head_len, asked, idle, pace: &request.pace }, pages, ex).await
+            respond(&mut to, plan, route, Answered { conn: &conn, client: from.peer, session: from.session, buf, head_len, asked, idle, pace: &request.pace }, pages, ex).await
         });
         let mut sent: Option<Result<(), BodyError>> = None;
         let passed = poll_fn(|cx| {

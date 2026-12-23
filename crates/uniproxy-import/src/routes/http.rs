@@ -355,6 +355,7 @@ fn proxy_route(
     let resp = verbatim_texts(&back_rules, &back.acls, true);
     let after = site_opts::after_response_of(front, back, cx)?;
     let mut proxy = ProxyOut::new(Vec::new());
+    proxy.alerts = super::alerts::of(back, cx.diags);
     apply_http(&mut proxy, back, &all, &mut backends_out, cx)?;
     proxy.backends = backends_out;
     proxy.balance = balance;

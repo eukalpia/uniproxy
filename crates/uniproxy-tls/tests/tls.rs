@@ -11,6 +11,7 @@ use common::{
     tcp,
 };
 use rustls::pki_types::ServerName;
+use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, TcpListener, TcpStream};
 use uniproxy_tls::{
     CertStore, Conn, RootsChoice, TLS_1_2_AND_UP, TLS_1_3_ONLY, TlsClientStream, TlsStream, client_config, server_config_with,
@@ -283,6 +284,25 @@ fn garbage_instead_of_client_hello_is_an_error_not_a_panic() {
     });
 }
 
+/// The signature is most of the work of a handshake: nothing is signed for who will not see it.
+#[test]
+fn a_client_that_has_gone_gets_no_handshake() {
+    run(async {
+        let (l, addr) = listener();
+        let config = client_config(RootsChoice::DangerousInsecureSkipVerifyForTestBackends, &[]).unwrap();
+        // Its first message, by a client that then gives up.
+        let mut hello = Vec::new();
+        rustls::ClientConnection::new(config, name("a.test")).unwrap().write_tls(&mut hello).unwrap();
+        let c = TcpStream::connect(addr).await.unwrap();
+        c.send_all(Buf::from_vec(hello)).await.0.unwrap();
+        drop(c);
+        let (tcp, _) = l.accept().await.unwrap();
+        let choose = |_: Option<&str>| panic!("a certificate was wanted");
+        let e = TlsStream::accept_with(tcp, None, choose, Duration::from_secs(5)).await.err().expect("no handshake");
+        assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
+    });
+}
+
 #[test]
 fn truncation_without_close_notify_is_unexpected_eof() {
     run(async {
@@ -382,6 +402,40 @@ fn concurrent_halves_stream_then_silent_then_reversed() {
         };
 
         both(server, client).await;
+    });
+}
+
+/// A client that reads late: the socket is full in the middle of a record again and again, and
+/// two writers at once still send whole pieces, one after the other.
+#[test]
+fn large_pieces_reach_a_slow_reader_in_order() {
+    run(async {
+        let ca = ca();
+        let srv = leaf(&ca, &["localhost"]);
+        let (l, addr) = listener();
+        let (scfg, ccfg) = (server_cfg(store_with(&srv), &[]), client_cfg(&ca.pem, &[]));
+        let (server, client) = both(accept_one(&l, scfg), connect_tls(addr, "localhost", ccfg)).await;
+        let (server, client) = (server.expect("accept"), client.expect("connect"));
+
+        const PIECE: usize = 64 * 1024;
+        const PIECES: usize = 40;
+        let write = |fill: u8| {
+            let server = &server;
+            async move {
+                for _ in 0..PIECES {
+                    let (r, left) = server.send_all(Buf::from_vec(vec![fill; PIECE])).await;
+                    r.expect("send");
+                    assert!(left.is_empty());
+                }
+            }
+        };
+        let read = async {
+            rt::sleep(Duration::from_millis(50)).await;
+            recv_exact(&client, 2 * PIECES * PIECE).await.expect("recv")
+        };
+        let (_, got) = both(both(write(1), write(2)), read).await;
+        assert!(got.chunks(PIECE).all(|p| p.iter().all(|b| *b == p[0])), "two pieces are mixed");
+        assert_eq!(got.iter().filter(|b| **b == 1).count(), PIECES * PIECE);
     });
 }
 

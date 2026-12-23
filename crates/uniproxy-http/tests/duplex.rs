@@ -329,5 +329,5 @@ fn a_reset_http2_request_is_logged() {
     let text = std::fs::read_to_string(&path).unwrap();
     let _ = std::fs::remove_file(&path);
     assert_eq!(text.lines().count(), 1, "{text}");
-    assert!(text.contains("/given-up") && text.contains(" CD-- "), "{text}");
+    assert!(text.contains("/given-up") && text.contains(" CH-- "), "{text}");
 }

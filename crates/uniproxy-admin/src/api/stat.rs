@@ -124,6 +124,8 @@ impl Out {
         r.set("bout", t.bytes_out.to_string());
         r.set("econ", t.connect_errors.to_string());
         r.set("eresp", t.response_errors.to_string());
+        r.set("cli_abrt", t.client_aborts.to_string());
+        r.set("srv_abrt", t.server_aborts.to_string());
         r.set("wretr", t.retries.to_string());
         if self.mode == Mode::Http {
             r.set("req_tot", t.requests_total.to_string());

@@ -71,6 +71,45 @@ pub struct HealthCheck {
     /// `health.send_proxy`: заголовок PROXY в проверке (`true`, HAProxy `check-send-proxy`) или без
     /// него (`false`). Без ключа: как трафик, если проверка идёт на адрес сервера.
     pub send_proxy: Option<bool>,
+    /// `health.then`: the following connections of the check, in order (HAProxy: the rules after
+    /// the first `connect`). Empty for a check of one connection. The first connection is the
+    /// keys above; each item here is a connection of its own, see [`CheckLink`].
+    pub then: Vec<CheckLink>,
+}
+
+/// One of the following connections of a check (`health.then`). The check's first connection is
+/// described by the keys of `health` itself, so a list of one connection is the simple form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckLink {
+    /// Where and how this connection is made (`connect:` in YAML; an empty map is `connect`).
+    pub connect: LinkConnect,
+    /// What the connection does: the probe keys of the check (`kind` is the check's; `path`,
+    /// `method`, `headers`, `body`, `vars`, `expect`, `tcp`, `h2`, `send_state`, `disable_on_404`).
+    /// Only those fields are read; its `then` is empty.
+    pub probe: HealthCheck,
+}
+
+/// The parameters of one `connect` of a check (HAProxy `connect` options, tcpcheck.c). Each `None`
+/// or `false` means the check's own value, as the first connection has it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LinkConnect {
+    /// `default`: the check's own parameters, as written at the top of `health`; the other fields
+    /// then stay unset.
+    pub default: bool,
+    /// `port`: where this connection goes (HAProxy `port <expr>`, a number here).
+    pub port: Option<u16>,
+    /// `addr`: the address of this connection.
+    pub addr: Option<std::net::IpAddr>,
+    /// `ssl`: TLS for this connection (`true`), plain text (`false`); unset: as the check.
+    pub tls: Option<bool>,
+    /// `sni`: the TLS name of this connection.
+    pub sni: Option<String>,
+    /// `alpn`: `h2` or `http/1.1`, the protocols offered on this connection's TLS.
+    pub alpn: Option<String>,
+    /// `send_proxy`: a PROXY header on this connection; unset: as the check.
+    pub send_proxy: Option<bool>,
+    /// `comment`: the text of this connection in the log of a failed check.
+    pub comment: Option<String>,
 }
 
 /// `to[].check`: что в проверках одного сервера иначе, чем в `health` маршрута (у HAProxy это
@@ -143,6 +182,7 @@ impl Default for HealthCheck {
             send_state: false,
             h2: false,
             fcgi: None,
+            then: Vec::new(),
         }
     }
 }

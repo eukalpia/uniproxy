@@ -30,6 +30,9 @@ pub(crate) fn fast_params() -> CheckParams {
         observe: None,
         error_limit: 10,
         on_error: OnError::FailCheck,
+        links: Vec::new(),
+        comment: None,
+        alpn_h2: false,
     }
 }
 

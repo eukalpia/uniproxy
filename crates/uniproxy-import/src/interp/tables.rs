@@ -8,7 +8,6 @@ pub(super) const IGNORED_PROXY: &[&str] = &[
     "http-reuse",
     "load-server-state-from-file",
     "bind-process",
-    "email-alert",
     "max-keep-alive-queue",
     "clitcpka-cnt",
     "clitcpka-idle",
@@ -16,7 +15,6 @@ pub(super) const IGNORED_PROXY: &[&str] = &[
     "srvtcpka-cnt",
     "srvtcpka-idle",
     "srvtcpka-intvl",
-    "enabled",
 ];
 
 /// Директивы, которые ломают поведение, если их молча убрать: это ошибки, а не предупреждения.

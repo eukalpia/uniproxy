@@ -9,12 +9,14 @@ mod cert_dirs;
 mod cert_pairs;
 mod certs;
 mod cli;
+mod close_spread;
 mod default_cert;
 mod dns;
 mod failed_connections;
 mod keep_alive;
 mod lists;
 mod log_forward;
+mod mail_alerts;
 #[allow(dead_code)]
 #[path = "../../uniproxy-core/tests/support/dns.rs"]
 mod name_server;

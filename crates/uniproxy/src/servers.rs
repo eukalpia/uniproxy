@@ -24,7 +24,12 @@ pub(crate) fn names(config: &Config) -> Result<Names, String> {
     });
     let backends = of_sites.chain(config.tcp.iter().map(|t| &t.backends)).flatten();
     warn_of_files(config, backends.clone());
-    let targets: Vec<Target> = backends.filter_map(target).collect();
+    // The mail servers that are named are followed too: an alert is sent to what they are now.
+    let mail = config.mailers.iter().flat_map(|m| &m.servers).filter_map(|a| match a {
+        Address::Name { host, port } => Some(Target::One { host: host.clone(), port: *port }),
+        Address::Ip(_) | Address::Any { .. } | Address::Unix(_) => None,
+    });
+    let targets: Vec<Target> = backends.filter_map(target).chain(mail).collect();
     if targets.is_empty() {
         return Names::watch([], &Sources::system());
     }

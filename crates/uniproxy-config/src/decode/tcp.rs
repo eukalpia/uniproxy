@@ -11,6 +11,7 @@ use super::health::{Named, decode_health, default_tcp_health};
 use super::server_check::check_server_checks;
 use super::listen_opts::{Role, decode_listener, decode_server};
 use super::log::decode_site_log;
+use super::mail::{AlertsPatch, complete, decode_alerts};
 use super::rules::{decode_acls, decode_rule_list};
 use super::timeouts::{decode_tcp_timeouts, default_tcp_timeouts};
 use super::tls::decode_tcp_tls;
@@ -18,6 +19,7 @@ use super::util::{LIST_MSG, bool_value, fields, get, null_error, plain_typed, re
 
 const TCP_KEYS: &[&str] = &[
     "listen",
+    "alerts",
     "to",
     "balance",
     "health",
@@ -31,6 +33,7 @@ const TCP_KEYS: &[&str] = &[
     "max_connections",
     "max_connections_per_second",
     "retries",
+    "abort_on_close",
     "server_keepalive",
     "server_nolinger",
     "source",
@@ -136,6 +139,7 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
     };
 
     let mut flag = |key: &str, default: bool| get(entries, key).map_or(Some(default), |e| bool_value(d, &e.value));
+    let abort_on_close = flag("abort_on_close", false);
     let dontlog_normal = flag("dontlog_normal", false);
     let dontlog_null = flag("dontlog_null", false);
     // `log: true|false`, or the log settings of the listener (see `SiteLog`).
@@ -151,6 +155,10 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
     let server = decode_server(d, entries)?;
     let (addr, listen_opts, listen_pos) = listen?;
     let (backends, health) = (backends?, health?);
+    let alerts = match get(entries, "alerts") {
+        Some(e) => decode_alerts(d, &e.value).and_then(|own| complete(d, &own, &AlertsPatch::default())),
+        None => Some(None),
+    };
     if !check_server_checks(d, &backends, &health, node.pos) {
         return None;
     }
@@ -160,6 +168,7 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
     }
     Some((
         TcpListener {
+            alerts: alerts?,
             listen: addr,
             listen_opts,
             server_keepalive: server.keepalive,
@@ -180,6 +189,7 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
             max_connections: max_connections?,
             max_connections_per_second: per_second?,
             retries: retries?,
+            abort_on_close: abort_on_close?,
         },
         listen_pos,
     ))

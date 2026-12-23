@@ -246,6 +246,18 @@ impl BackendCounters<'_> {
         self.add(be::RESPONSE_ERRORS, 1);
     }
 
+    /// The client has left before the end (HAProxy `cli_abrt`).
+    #[inline]
+    pub fn client_abort(&self) {
+        self.add(be::CLIENT_ABORTS, 1);
+    }
+
+    /// The server has broken off what it was sending (HAProxy `srv_abrt`).
+    #[inline]
+    pub fn server_abort(&self) {
+        self.add(be::SERVER_ABORTS, 1);
+    }
+
     /// A connection was retried (HAProxy `wretr`).
     #[inline]
     pub fn retry(&self) {

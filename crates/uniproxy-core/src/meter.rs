@@ -132,6 +132,16 @@ impl Meter {
         }
     }
 
+    /// A client has left before it was served; `server` is the one it would have got.
+    pub fn abandoned(&self, server: Option<&Server>) {
+        if let Some(c) = &self.0 {
+            c.stats.backend(c.ids.backend).client_abort();
+            if let Some(tally) = server.and_then(Server::tally) {
+                c.stats.server(tally).client_abort();
+            }
+        }
+    }
+
     /// A client is being served, until the result is dropped.
     pub fn session(&self, server: &Seat, connect: Duration) -> Session {
         if let Some(c) = &self.0 {
@@ -174,6 +184,15 @@ impl Session {
                 frontend.bytes_out(n);
                 c.of_both(&self.server).for_each(|b| b.bytes_out(n));
             }
+        }
+    }
+}
+
+impl Session {
+    /// The connection of the client has broken, or else that of the server.
+    pub fn broken(&self, by_client: bool) {
+        if let Some(c) = &self.meter.0 {
+            c.of_both(&self.server).for_each(|b| if by_client { b.client_abort() } else { b.server_abort() });
         }
     }
 }

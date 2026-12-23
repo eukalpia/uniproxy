@@ -104,6 +104,11 @@ impl List {
         self.content.read(|c| c.find(way, probe).map(f))
     }
 
+    /// Like [`List::find`] for a regex way, with the regex that matched (its groups are used).
+    pub(crate) fn find_regex<R>(&self, way: usize, text: &[u8], f: impl FnOnce(&Entry, &regex::bytes::Regex) -> R) -> Option<R> {
+        self.content.read(|c| c.regex_find(way, text).map(|(e, re)| f(e, re)))
+    }
+
     /// The entry with this very key, whatever the list is matched with.
     pub fn has_key(&self, key: &[u8]) -> bool {
         self.content.read(|c| c.has_key(key))

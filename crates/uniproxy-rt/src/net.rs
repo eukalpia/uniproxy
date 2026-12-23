@@ -7,9 +7,10 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::future::Future;
-use std::io;
+use std::future::{Future, poll_fn};
+use std::io::{self, IoSlice};
 use std::net::SocketAddr;
+use std::os::fd::BorrowedFd;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -56,6 +57,8 @@ enum Submit {
     RecvDatagrams(Buf, usize),
     Send(Buf),
     Connect(Addr),
+    Readable,
+    Writable,
 }
 
 /// One in-flight driver operation.
@@ -98,6 +101,8 @@ impl Future for OpFuture<'_> {
                 Submit::RecvDatagrams(b, longest) => driver.recv_datagrams(this.sock, b, longest, token),
                 Submit::Send(b) => driver.send(this.sock, b, token),
                 Submit::Connect(a) => driver.connect(this.sock, a, token),
+                Submit::Readable => driver.readable(this.sock, token),
+                Submit::Writable => driver.writable(this.sock, token),
             }
             this.token = Some(token);
             Poll::Pending
@@ -225,6 +230,25 @@ impl TcpStream {
         }
     }
 
+    /// Sends `parts`, or the first part of all that, without waiting. `None`: the socket does not
+    /// take anything now, or this task has done enough for one turn of the loop: see
+    /// [`TcpStream::writable`]. Not while another send is under way.
+    pub fn send_now(&self, parts: &[IoSlice<'_>]) -> Option<io::Result<usize>> {
+        if with(|rt| rt.may_go_on()) { self.send_ready(parts) } else { None }
+    }
+
+    /// Like [`TcpStream::send_now`] for a task that has waited its turn in
+    /// [`TcpStream::writable`].
+    pub fn send_ready(&self, parts: &[IoSlice<'_>]) -> Option<io::Result<usize>> {
+        with(|rt| rt.driver.borrow_mut().send_parts_now(self.sock.get(), parts))
+    }
+
+    /// Waits until the socket may take something, and until the others had their turn. No send
+    /// meanwhile.
+    pub async fn writable(&self) {
+        OpFuture::new(self.sock.get(), Submit::Writable).await;
+    }
+
     /// Sends all of `buf.as_slice()`. On return the buffer is fully advanced on success,
     /// or advanced past what was sent before the error.
     pub async fn send_all(&self, mut buf: Buf) -> (io::Result<()>, Buf) {
@@ -274,9 +298,82 @@ impl TcpStream {
         Ender(with(|rt| rt.driver.borrow_mut().key_of(self.sock.get())))
     }
 
+    /// Completes when the peer has ended its side or the connection is broken, also while there is
+    /// something to read before that, and without reading it. One at a time. A client that waits
+    /// for its answer does not end its side, so one that did has gone.
+    pub fn leaving(&self) -> Leaving {
+        Leaving { of: Some(with(|rt| rt.driver.borrow_mut().key_of(self.sock.get()))), token: None }
+    }
+
+    /// Whether the peer has ended its side or the connection is broken, as far as is known: it
+    /// is found out while waiting for this socket.
+    pub fn has_left(&self) -> bool {
+        with(|rt| rt.driver.borrow().has_left(self.sock.get()))
+    }
+
     /// Detaches the socket from this thread's driver, e.g. to hand it to another thread.
     pub fn into_sock(self) -> Sock {
         self.sock.take()
+    }
+}
+
+/// See [`TcpStream::leaving`]. Of use only on the thread of the connection. It does not keep the
+/// connection open, and it is over when that is closed here. Waiting costs no system call, so it
+/// can go on as long as the connection.
+#[derive(Debug)]
+pub struct Leaving {
+    /// `None`: it is not known when the peer leaves, or it has left.
+    of: Option<SockKey>,
+    token: Option<Token>,
+}
+
+impl Leaving {
+    /// For streams that cannot tell: never completes.
+    pub const NEVER: Leaving = Leaving { of: None, token: None };
+
+    /// Does `work`; `None` if the peer leaves before it is done.
+    pub async fn unless<T>(&mut self, mut work: Pin<&mut impl Future<Output = T>>) -> Option<T> {
+        poll_fn(|cx| match work.as_mut().poll(cx) {
+            Poll::Ready(done) => Poll::Ready(Some(done)),
+            Poll::Pending => Pin::new(&mut *self).poll(cx).map(|()| None),
+        })
+        .await
+    }
+}
+
+impl Future for Leaving {
+    type Output = ();
+    /// Once it has completed, it completes no more.
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let Some(key) = self.of else { return Poll::Pending };
+        let left = with(|rt| {
+            let mut ops = rt.ops.borrow_mut();
+            match self.token {
+                Some(token) => ops.take(token, cx.waker()).is_some(),
+                None => {
+                    let token = ops.begin(cx.waker().clone());
+                    rt.driver.borrow_mut().leaves(key, token);
+                    self.token = Some(token);
+                    false
+                }
+            }
+        });
+        if left {
+            *self = Leaving::NEVER;
+            return Poll::Ready(());
+        }
+        Poll::Pending
+    }
+}
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        if let (Some(key), Some(token)) = (self.of, self.token) {
+            try_with(|rt| {
+                rt.driver.borrow_mut().never_mind(key, token);
+                rt.ops.borrow_mut().give_up(token);
+            });
+        }
     }
 }
 
@@ -289,6 +386,50 @@ impl Ender {
     /// as if it had broken. False if it is closed already.
     pub fn end(self) -> bool {
         try_with(|rt| rt.driver.borrow_mut().end(self.0)).unwrap_or(false)
+    }
+}
+
+/// A socket on the current thread for system calls that the caller makes: those of QUIC tell and
+/// take more than the bytes.
+#[derive(Debug)]
+pub struct OwnCalls {
+    sock: Registered,
+}
+
+impl OwnCalls {
+    pub fn from_sock(s: Sock) -> OwnCalls {
+        OwnCalls { sock: Registered::new(s) }
+    }
+
+    pub fn sock(&self) -> &Sock {
+        self.sock.get()
+    }
+
+    /// Reads with `read`, as often as it takes until something is there. `read` is called again
+    /// after it said `WouldBlock`. One reader at a time. The other tasks get their turn first,
+    /// however much there is to read.
+    pub async fn read<R>(&self, mut read: impl FnMut(BorrowedFd<'_>) -> io::Result<R>) -> io::Result<R> {
+        loop {
+            OpFuture::new(self.sock.get(), Submit::Readable).await;
+            if let Some(r) = with(|rt| rt.driver.borrow_mut().read_now(self.sock.get(), &mut read)) {
+                return r;
+            }
+        }
+    }
+
+    /// Writes with `write` at once, or not at all: `None`, and [`OwnCalls::writable`] waits.
+    pub fn write_now<R>(&self, write: impl FnOnce(BorrowedFd<'_>) -> io::Result<R>) -> Option<io::Result<R>> {
+        with(|rt| rt.driver.borrow_mut().write_now(self.sock.get(), write))
+    }
+
+    /// Waits until the socket may take something. One at a time, and no [`OwnCalls::write_now`]
+    /// meanwhile.
+    pub async fn writable(&self) {
+        OpFuture::new(self.sock.get(), Submit::Writable).await;
+    }
+
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        sock::local_addr(self.sock.get())
     }
 }
 
@@ -364,6 +505,11 @@ pub trait AsyncStream {
     async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf);
     /// Ends the sending direction; receiving keeps working.
     async fn shutdown_write(&self) -> io::Result<()>;
+    /// Completes when the peer has left: see [`TcpStream::leaving`]. Never, if this stream cannot
+    /// tell.
+    fn leaving(&self) -> Leaving {
+        Leaving::NEVER
+    }
 }
 
 impl AsyncStream for TcpStream {
@@ -375,5 +521,8 @@ impl AsyncStream for TcpStream {
     }
     async fn shutdown_write(&self) -> io::Result<()> {
         TcpStream::shutdown_write(self)
+    }
+    fn leaving(&self) -> Leaving {
+        TcpStream::leaving(self)
     }
 }

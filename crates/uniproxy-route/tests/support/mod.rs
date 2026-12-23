@@ -43,6 +43,7 @@ pub fn config(sites: Vec<Site>) -> Config {
         dns: Default::default(),
         rings: Vec::new(),
         log_forwards: Vec::new(),
+        mailers: Vec::new(),
     }
 }
 

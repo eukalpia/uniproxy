@@ -11,6 +11,7 @@ use uniproxy_pace::Limit;
 
 use crate::edits::{Expect, LogLevel, TimeoutKind};
 use crate::logfmt::LogFmt;
+use crate::parse::Effects;
 use crate::uri::normalize::Normalizer;
 use crate::vars::VarCond;
 
@@ -168,7 +169,7 @@ impl RuleSet {
     /// Whether a rule leaves something for later: a variable, or the level of the log line.
     pub fn leaves_state(&self) -> bool {
         self.rules.iter().any(|r| {
-            matches!(r.action, Action::SetVar { .. } | Action::SetVarFmt { .. } | Action::UnsetVar(_) | Action::SetLogLevel(_))
+            r.effects.vars || !r.effects.captures.is_empty() || matches!(r.action, Action::SetVar { .. } | Action::SetVarFmt { .. } | Action::UnsetVar(_) | Action::SetLogLevel(_))
         })
     }
 
@@ -212,6 +213,17 @@ impl RuleSet {
             .collect()
     }
 
+    /// The slots that `capture-req` and `capture-res` converters of this set store: (response?,
+    /// slot). Each is checked against the declared slots of its direction at load.
+    pub fn converter_captures(&self) -> Vec<(bool, usize)> {
+        self.rules.iter().flat_map(|r| r.effects.captures.iter().copied()).collect()
+    }
+
+    /// Whether a rule of this set writes `debug` lines.
+    pub fn uses_debug(&self) -> bool {
+        self.rules.iter().any(|r| r.effects.debug)
+    }
+
     /// The error pages this set's `deny` / `return` / `tarpit` rules name (`errorfile`,
     /// `errorfiles`), so the HTTP layer can load them before serving.
     pub fn error_pages(&self) -> Vec<ErrorPage> {
@@ -242,6 +254,8 @@ pub(crate) struct Rule {
     pub(crate) pos: Arc<Pos>,
     /// The action itself (not its condition) may ask for what is not known yet.
     pub(crate) asks: bool,
+    /// What the converters of the condition and of the action do.
+    pub(crate) effects: Effects,
 }
 
 /// What a rule does. Final actions end evaluation; the others record into `Edits`.

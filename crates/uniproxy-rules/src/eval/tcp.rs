@@ -82,13 +82,17 @@ impl RuleSet {
                     let view = EditedCtx::new(ctx, &*edits).with_may_change(may_change);
                     cond.eval_tri(&view, scratch)
                 };
+                // A rule that misses is run again, and its converters with it.
+                edits.settle(tri != Tri::Miss);
                 match tri {
                     Tri::Pass => {}
                     Tri::Fail => continue,
                     Tri::Miss => return TcpVerdict::NeedMoreData,
                 }
             }
-            match self.run_tcp(&rule.action, ctx, scratch, edits, may_change) {
+            let flow = self.run_tcp(&rule.action, ctx, scratch, edits, may_change);
+            edits.settle(!matches!(flow, TcpFlow::Wait));
+            match flow {
                 TcpFlow::Next => {}
                 TcpFlow::Stop(verdict) => {
                     edits.resume = 0;

@@ -4,7 +4,7 @@
 use super::{Ctx, Proxy};
 use crate::lexer::Word;
 use crate::sections::Directive;
-use uniproxy_config::model::{TcpStep, VarAction, VarCond, VarValue};
+use uniproxy_config::model::{VarAction, VarCond, VarValue};
 
 /// Whether the first word after `tcp-check` or `http-check` is a variable rule.
 pub(super) fn is_var_rule(first: Option<&Word>) -> bool {
@@ -61,15 +61,7 @@ pub(super) fn var_rule(p: &mut Proxy, d: &Directive, http: bool, cx: &mut Ctx<'_
         }
         _ => return,
     };
-    if !http {
-        p.checks.tcp_steps.push((TcpStep::Var(action), line));
-        return;
-    }
-    if !p.checks.expect.is_empty() || p.checks.sent.is_some() {
-        cx.diags.error(line, "http-check set-var после send или expect не переносится: UniProxy задаёт переменные до запроса");
-        return;
-    }
-    p.checks.vars.push((action, line));
+    super::check_more::var(p, action, line, http, cx);
 }
 
 /// `check.x` or `proc.x`. A session, transaction or request variable has no meaning in a check.

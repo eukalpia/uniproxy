@@ -57,6 +57,7 @@ fn cfg() -> TcpProxyConfig {
         queue_timeout: Duration::from_millis(50),
         patience: Duration::from_millis(300).into(),
         retries: 2,
+        abort_on_close: false,
         accept_proxy: false,
         tls: None,
         gate: Gate::new("t", 100, Global::new(100)),
@@ -187,6 +188,36 @@ fn a_client_that_waited_in_vain() {
     };
     let told = after(vec![one_at_a_time], cfg(), two);
     assert_eq!((told[0].end, told[0].server, told[0].waited, told[0].connected), ("sQ", None, true, false));
+    assert_eq!(told[1].end, "--");
+}
+
+/// Who ends its side may have said all it has to say, unless the listener says otherwise.
+#[test]
+fn a_client_that_leaves_the_queue() {
+    let ends = |mut s: TcpStream| {
+        let mut b = [0; 16];
+        while let Ok(1..) = s.read(&mut b) {
+            s.write_all(&b[..1]).unwrap();
+        }
+    };
+    let two = |addr| {
+        let mut first = TcpStream::connect(addr).unwrap();
+        first.write_all(b"x").unwrap();
+        first.read_exact(&mut [0; 1]).unwrap();
+        let mut second = TcpStream::connect(addr).unwrap();
+        second.write_all(b"y").unwrap();
+        second.shutdown(Shutdown::Write).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        drop(first);
+        // (What it sent is not read: that is a reset.)
+        let _ = second.read_to_end(&mut Vec::new());
+    };
+    let one_at_a_time = || vec![ServerSpec { max_connections: Some(1), ..spec(server(ends)) }];
+    let patient = || TcpProxyConfig { queue_timeout: Duration::from_secs(5), ..cfg() };
+    let told = after(one_at_a_time(), patient(), two);
+    assert_eq!((told[0].end, told[1].end, told[1].up), ("--", "--", 1));
+    let told = after(one_at_a_time(), TcpProxyConfig { abort_on_close: true, ..patient() }, two);
+    assert_eq!((told[0].end, told[0].connected, told[0].up), ("CQ", false, 0));
     assert_eq!(told[1].end, "--");
 }
 

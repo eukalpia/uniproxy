@@ -18,6 +18,16 @@ mod tests;
 pub use decoder::{DecodeLimits, Decoder};
 pub use encoder::{Encoder, Indexing};
 
+/// The codings that HPACK and QPACK share (RFC 7541 sections 5.1 and 5.2, RFC 9204 section 4.1):
+/// prefixed integers and the Huffman code of Appendix B. The QPACK codec of uniproxy-h3 uses them.
+pub mod coding {
+    pub use super::huffman::{
+        DecodeFailure, decode as huffman_decode, encode as huffman_encode,
+        encoded_len as huffman_encoded_len,
+    };
+    pub use super::integer::{decode_int, encode_int};
+}
+
 /// Per-entry overhead of the dynamic table and of the header list size (RFC 7541 section 4.1, RFC 9113 section 6.5.2).
 pub const ENTRY_OVERHEAD: usize = 32;
 

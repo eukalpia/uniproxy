@@ -313,3 +313,54 @@ fn arity_errors_name_the_missing_argument() {
     let e = parse_err(Phase::Response, "set-status 503 reason \"a\\nb\"");
     assert!(e.message.contains("control characters"), "{}", e.message);
 }
+
+/// A variable that a rule sets must be in a scope the phase has: before a stream exists only `proc`
+/// and `sess` do (vars.c keeps the others in the stream). The check covers the actions and the
+/// converters of their expressions and conditions alike.
+#[test]
+fn converter_writes_follow_the_scope_of_the_phase() {
+    let e = parse_err(Phase::TcpRequestConnection, "set-var(txn.x) src");
+    assert_eq!(e.message, "variable 'txn.x' cannot be set in tcp-request connection: only proc. and sess. exist before a stream");
+    let refused = |phase, line: &str| parse(phase, &[line]).err().map(|errs| errs[0].message.clone());
+    let msg = refused(Phase::TcpRequestConnection, "accept if { str(a),set-var(txn.x) -m found }");
+    assert_eq!(msg.as_deref(), Some("variable 'txn.x' cannot be set in tcp-request connection: only proc. and sess. exist before a stream"));
+    for (phase, line) in [
+        (Phase::TcpRequestConnection, "accept if { str(a),set-var(proc.x) -m found }"),
+        (Phase::TcpRequestConnection, "set-var(sess.x) src"),
+        (Phase::TcpRequestContent, "accept if { str(a),set-var(txn.x) -m found }"),
+        (Phase::Request, "set-var(req.x) str(a)"),
+        (Phase::Response, "set-header x %[str(a),set-var(res.x)]"),
+    ] {
+        assert!(parse(phase, &[line]).is_ok(), "{line}: {:?}", parse(phase, &[line]).err());
+    }
+    assert!(refused(Phase::TcpRequestSession, "accept if { str(a),set-var(req.x) -m found }").is_some());
+}
+
+/// A log format is written after the rules, where a variable is no longer read: a write in it is
+/// an error at load, not a value that is silently lost.
+#[test]
+fn a_log_format_cannot_write_a_variable() {
+    let acls = uniproxy_acl::cond::AclSet::new();
+    let e = uniproxy_rules::LogFmt::compile_log("%[str(a),set-var(txn.x)]", &acls).err().map(|e| e.message);
+    assert_eq!(e.as_deref(), Some("set-var and unset-var: only a rule can have this converter"));
+}
+
+/// `capture-req` and `capture-res` store into the slots of HTTP transactions only.
+#[test]
+fn capture_converters_are_for_http_rules() {
+    let e = parse_err(Phase::TcpRequestContent, "accept if { str(a),capture-req(0) -m found }");
+    assert_eq!(e.message, "capture-req is for HTTP rules, not tcp-request content");
+    assert!(parse(Phase::Request, &["set-header x %[str(a),capture-req(0)]"]).is_ok());
+}
+
+/// `debug` writes to the log of HTTP transactions: TCP rules have no log line to write to, and a
+/// log format is not a rule.
+#[test]
+fn debug_is_for_http_rules_and_not_for_log_formats() {
+    let e = parse_err(Phase::TcpRequestContent, "accept if { str(a),debug(p) -m found }");
+    assert_eq!(e.message, "debug is for HTTP rules, not tcp-request content: these have no log line yet");
+    assert!(parse(Phase::Request, &["set-header x %[str(a),debug(p)]"]).is_ok());
+    let acls = uniproxy_acl::cond::AclSet::new();
+    let e = uniproxy_rules::LogFmt::compile_log("%[str(a),debug(p)]", &acls).err().map(|e| e.message);
+    assert!(e.is_some_and(|m| m.starts_with("debug: ")));
+}

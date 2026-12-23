@@ -1,28 +1,20 @@
 //! Health checks beyond the basic kind: http-check send/expect/disable-on-404, tcp-check steps,
-//! redis-check, smtpchk and log-health-checks.
+//! redis-check, smtpchk and log-health-checks. The rules of a list keep their order in `rules`.
 
+use super::check_list::{Item, Request, RuleKind};
 use super::checks::Check;
 use super::{Ctx, Proxy};
 use crate::lexer::Word;
-use uniproxy_config::model::{CheckKind, HttpRule, TcpStep};
+use uniproxy_config::model::{CheckKind, HttpBody, TcpStep, VarAction};
 
 #[derive(Debug, Clone, Default)]
 pub struct CheckExtra {
-    pub tcp_steps: Vec<(TcpStep, usize)>,
-    pub expect: Vec<(HttpRule, usize)>,
-    pub headers: Vec<(String, String, usize)>,
-    pub host: Option<(String, usize)>,
+    /// The rules of the `http-check` and `tcp-check` lists, in the order they were written.
+    pub rules: Vec<Item>,
     pub disable_on_404: Option<usize>,
     pub log_checks: Option<usize>,
     /// `http-check comment` and `tcp-check comment`: for the rules of one kind that follow.
     pub comment: Option<String>,
-    /// `http-check set-var` and `set-var-fmt`, `unset-var`: before the request, in order.
-    pub vars: Vec<(uniproxy_config::model::VarAction, usize)>,
-    /// The line of the first `http-check send`: the request is written there.
-    pub sent: Option<usize>,
-    /// `http-check send uri-lf` (the path as a format), and `body` / `body-lf` of the request.
-    pub uri_fmt: Option<(String, usize)>,
-    pub body: Option<(uniproxy_config::model::HttpBody, usize)>,
     /// `http-check send-state`.
     pub send_state: Option<usize>,
 }
@@ -65,15 +57,15 @@ pub(super) fn http_check(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx
         "send" => http_send(p, &args[1..], line, cx),
         "expect" => {
             if let Some(rule) = super::check_expect::http(&args[1..], p.checks.comment.as_ref(), line, cx) {
-                p.checks.expect.push((rule, line));
+                add(p, Item { line, http: true, kind: RuleKind::Expect(rule) }, cx);
             }
         }
         "disable-on-404" if args.len() == 1 => p.checks.disable_on_404 = Some(line),
         "send-state" if args.len() == 1 => p.checks.send_state = Some(line),
         "connect" => {
             p.checks.comment = None;
-            if args.len() > 1 {
-                cx.diags.error(line, "http-check connect с параметрами (ssl, port, addr) не переносится");
+            if let Some(item) = super::check_connect::connect(&args[1..], true, line, cx) {
+                add(p, item, cx);
             }
         }
         "comment" => match &args[1..] {
@@ -84,11 +76,18 @@ pub(super) fn http_check(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx
     }
 }
 
+/// Adds a rule to its list; what HAProxy refuses is told at the line of the rule.
+fn add(p: &mut Proxy, item: Item, cx: &mut Ctx<'_>) {
+    let line = item.line;
+    if let Err(msg) = p.checks.add(item) {
+        cx.diags.error(line, msg);
+    }
+}
+
 fn http_send(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
     // A comment before it was for it, and we say nothing of a request that was not sent.
     p.checks.comment = None;
-    let mut method = None;
-    let mut uri = None;
+    let mut req = Request::default();
     let mut i = 0;
     while i < args.len() {
         let opt = args[i].text.as_str();
@@ -99,11 +98,17 @@ fn http_send(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
                     return;
                 };
                 match opt {
-                    "meth" => method = Some(v.text.clone()),
-                    "uri" => uri = Some(v.text.clone()),
-                    "uri-lf" => p.checks.uri_fmt = Some((v.text.clone(), line)),
-                    "body" => p.checks.body = Some((uniproxy_config::model::HttpBody::Text(v.text.clone()), line)),
-                    "body-lf" => p.checks.body = Some((uniproxy_config::model::HttpBody::Fmt(v.text.clone()), line)),
+                    "meth" => req.method = Some(v.text.clone()),
+                    "uri" => {
+                        req.uri = Some(v.text.clone());
+                        req.uri_fmt = None;
+                    }
+                    "uri-lf" => {
+                        req.uri_fmt = Some(v.text.clone());
+                        req.uri = None;
+                    }
+                    "body" => req.body = Some(HttpBody::Text(v.text.clone())),
+                    "body-lf" => req.body = Some(HttpBody::Fmt(v.text.clone())),
                     _ => cx.diags.warn(line, "http-check send ver: версия HTTP в проверке не переносится"),
                 }
                 i += 2;
@@ -118,9 +123,9 @@ fn http_send(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
                     return;
                 }
                 if n.text.eq_ignore_ascii_case("host") {
-                    p.checks.host = Some((v.text.clone(), line));
+                    req.host = Some(v.text.clone());
                 } else {
-                    p.checks.headers.push((n.text.clone(), v.text.clone(), line));
+                    req.headers.push((n.text.clone(), v.text.clone()));
                 }
                 i += 3;
             }
@@ -130,12 +135,14 @@ fn http_send(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
             }
         }
     }
-    p.checks.sent.get_or_insert(line);
+    // The check of this proxy is HTTP from its first send, with the method and URI it names.
     let (prev_method, prev_uri) = match &p.check {
         Some(Check::Http { method, uri, .. }) => (method.clone(), uri.clone()),
         _ => (None, None),
     };
-    p.check = Some(Check::Http { method: method.or(prev_method), uri: uri.or(prev_uri), line });
+    let check = Check::Http { method: req.method.clone().or(prev_method), uri: req.uri.clone().or(prev_uri), line };
+    add(p, Item { line, http: true, kind: RuleKind::Send { req, implicit: false } }, cx);
+    p.check = Some(check);
 }
 
 pub(super) fn tcp_check(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
@@ -147,31 +154,37 @@ pub(super) fn tcp_check(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<
     if matches!(kw, "connect" | "send" | "send-binary" | "send-lf" | "send-binary-lf") {
         p.checks.comment = None;
     }
+    let tcp = |s: TcpStep| RuleKind::Tcp(s);
     match (kw, rest) {
-        ("send-lf", [fmt]) => p.checks.tcp_steps.push((TcpStep::SendFmt(fmt.text.clone()), line)),
-        ("send-binary-lf", [fmt]) => p.checks.tcp_steps.push((TcpStep::SendBinaryFmt(fmt.text.clone()), line)),
-        ("connect", []) => {
-            if !p.checks.tcp_steps.is_empty() {
-                cx.diags.error(line, "tcp-check connect после других шагов не переносится");
-            } else if p.check.is_none() {
-                p.check = Some(Check::Tcp { line });
+        ("send-lf", [fmt]) => add(p, Item { line, http: false, kind: tcp(TcpStep::SendFmt(fmt.text.clone())) }, cx),
+        ("send-binary-lf", [fmt]) => add(p, Item { line, http: false, kind: tcp(TcpStep::SendBinaryFmt(fmt.text.clone())) }, cx),
+        ("connect", _) => {
+            if let Some(item) = super::check_connect::connect(rest, false, line, cx) {
+                if p.check.is_none() {
+                    p.check = Some(Check::Tcp { line });
+                }
+                add(p, item, cx);
             }
         }
-        ("connect", _) => cx.diags.error(line, "tcp-check connect с параметрами (ssl, port) не переносится"),
-        ("send", [data]) => p.checks.tcp_steps.push((TcpStep::Send(data.text.as_bytes().to_vec()), line)),
+        ("send", [data]) => add(p, Item { line, http: false, kind: tcp(TcpStep::Send(data.text.as_bytes().to_vec())) }, cx),
         ("send-binary", [hex]) => match unhex(&hex.text) {
-            Some(bytes) => p.checks.tcp_steps.push((TcpStep::Send(bytes), line)),
+            Some(bytes) => add(p, Item { line, http: false, kind: tcp(TcpStep::Send(bytes)) }, cx),
             None => cx.diags.error(line, "tcp-check send-binary: ожидалась hex-строка с парами цифр"),
         },
         ("expect", _) => {
-            if let Some(step) = super::check_expect::tcp(rest, p.checks.comment.as_ref(), line, cx) {
-                p.checks.tcp_steps.push((step, line));
+            if let Some(s) = super::check_expect::tcp(rest, p.checks.comment.as_ref(), line, cx) {
+                add(p, Item { line, http: false, kind: tcp(s) }, cx);
             }
         }
         ("comment", [text]) => p.checks.comment = Some(text.text.clone()),
         ("comment", _) => cx.diags.error(line, "tcp-check comment: нужна одна строка"),
         (other, _) => cx.diags.error(line, format!("tcp-check {other}: скрипты проверки не переносятся")),
     }
+}
+
+/// `set-var` of a list: a rule of either list, in its place.
+pub(super) fn var(p: &mut Proxy, action: VarAction, line: usize, http: bool, cx: &mut Ctx<'_>) {
+    add(p, Item { line, http, kind: RuleKind::Var(action) }, cx);
 }
 
 pub(super) fn unhex(s: &str) -> Option<Vec<u8>> {

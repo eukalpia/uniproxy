@@ -17,7 +17,7 @@ use uniproxy_import::{Around, SERVER_KEYWORDS, server_line};
 pub(crate) struct Maker {
     pub http: Option<Arc<HttpService>>,
     /// The checks of the TCP listeners, by the names of these in the statistics.
-    pub tcp: Vec<(String, HealthCheck)>,
+    pub tcp: Vec<(String, HealthCheck, Option<uniproxy_core::mail::Alert>)>,
     pub acls: AclSet,
     /// Relative paths begin at the directory of the configuration.
     pub dir: Option<PathBuf>,
@@ -48,9 +48,10 @@ impl ServerMaker for Maker {
                 (http.newcomer(backend, &wanted, addrs)?, track, warnings)
             }
             _ => {
-                let (_, shared) = self.tcp.iter().find(|(name, _)| name == backend).ok_or("No such backend.")?;
+                let (_, shared, alert) = self.tcp.iter().find(|(name, ..)| name == backend).ok_or("No such backend.")?;
                 let (wanted, addrs, track, warnings) = read(Around::default())?;
-                (Newcomer::new(&wanted, addrs, shared, &self.acls, self.dir.clone())?, track, warnings)
+                let newcomer = Newcomer { alert: alert.clone(), ..Newcomer::new(&wanted, addrs, shared, &self.acls, self.dir.clone())? };
+                (newcomer, track, warnings)
             }
         };
         Ok(Made { newcomer, track, warnings })

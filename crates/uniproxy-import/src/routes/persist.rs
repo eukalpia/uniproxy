@@ -16,6 +16,7 @@ pub(super) fn apply_http(
     out.cookie = cookie_of(back, cx)?;
     out.persist = ps.persist.is_some();
     out.allbackups = ps.allbackups.is_some();
+    out.abort_on_close = ps.abort_on_close.unwrap_or(true);
     out.prefer_last_server = ps.prefer_last.is_some();
     out.fullconn = ps.fullconn.map(|(n, _)| n as u32);
     out.retries = retries_of(back, cx)?;

@@ -123,10 +123,11 @@ pub(super) fn reply(cx: &Cx, kind: ReplyKind) -> PResult<Action> {
                     pos: p.pos,
                     message: format!("'{}' is not UTF-8", p.text),
                 })?;
-                let fmt = LogFmt::compile(&text, cx.acls, false).map_err(|e| ParseError {
+                let fmt = LogFmt::compile_rule(&text, cx.acls, false).map_err(|e| ParseError {
                     pos: p.pos,
                     message: e.message,
                 })?;
+                cx.effects.borrow_mut().note(cx.phase, p.pos, |f| fmt.effects(f))?;
                 set_payload(&mut payload, Payload::Fmt(fmt), w, "lf-file")?;
             }
             "string" => {

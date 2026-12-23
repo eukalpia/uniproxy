@@ -177,6 +177,20 @@ pub trait Ctx {
     fn http_auth_groups(&self, _userlist: &str, _f: &mut dyn FnMut(&[u8]) -> bool) -> bool {
         false
     }
+
+    // --- What converters do besides their results (see `conv::Effect`). The context of a rule
+    // does it; the others are never asked, as such a converter is refused outside of rules.
+
+    /// `set-var` and `unset-var`: whatever is evaluated next sees the variable changed.
+    fn write_var(&self, _name: &str, _value: Option<Sample<'static>>) {}
+    /// Whether the variable has been set before, though it may be unset since.
+    fn var_existed(&self, name: &str) -> bool {
+        self.var(name).is_some()
+    }
+    /// `capture-req` and `capture-res`: `text` goes into the slot.
+    fn write_capture(&self, _response: bool, _id: usize, _text: Vec<u8>) {}
+    /// `debug`: a line of the log, the prefix and the sample, which the converter has cut.
+    fn debug_event(&self, _prefix: &str, _sample: &[u8]) {}
 }
 
 /// A TLS session as HAProxy's `ssl_fc_*` and `ssl_bc_*` fetches report it.
@@ -317,6 +331,12 @@ pub struct TestCtx {
     pub backend: Option<BackConn>,
     /// See [`Ctx::backend_alpn`].
     pub backend_alpn: Option<Vec<u8>>,
+    /// The lines that `debug` converters wrote, as `prefix: sample`.
+    pub events: std::cell::RefCell<Vec<String>>,
+    /// What `set-var` and `unset-var` converters wrote. [`Ctx::var`] does not show it.
+    pub var_writes: std::cell::RefCell<Vec<(String, Option<Sample<'static>>)>>,
+    /// What `capture-req` and `capture-res` converters wrote: (response?, slot, text).
+    pub capture_writes: std::cell::RefCell<Vec<(bool, usize, Vec<u8>)>>,
 }
 
 impl TestCtx {
@@ -440,5 +460,14 @@ impl Ctx for TestCtx {
     }
     fn var(&self, name: &str) -> Option<Sample<'_>> {
         self.vars.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone())
+    }
+    fn write_var(&self, name: &str, value: Option<Sample<'static>>) {
+        self.var_writes.borrow_mut().push((name.to_owned(), value));
+    }
+    fn write_capture(&self, response: bool, id: usize, text: Vec<u8>) {
+        self.capture_writes.borrow_mut().push((response, id, text));
+    }
+    fn debug_event(&self, prefix: &str, sample: &[u8]) {
+        self.events.borrow_mut().push(format!("{prefix}: {}", String::from_utf8_lossy(sample)));
     }
 }

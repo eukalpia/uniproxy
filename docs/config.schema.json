@@ -48,6 +48,64 @@
       ],
       "type": "object"
     },
+    "alerts": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "description": "Адрес отправителя (конверт и заголовок From).",
+          "pattern": "^[^\\s<>@]+@[^\\s<>@]+$",
+          "type": "string"
+        },
+        "hostname": {
+          "description": "Имя в EHLO и в Message-ID. По умолчанию имя машины.",
+          "pattern": "^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$",
+          "type": "string"
+        },
+        "level": {
+          "default": "alert",
+          "description": "Самый серьёзный уровень, который уходит письмом. alert: письма о падении серверов.",
+          "enum": [
+            "emerg",
+            "alert",
+            "crit",
+            "err",
+            "warning",
+            "notice",
+            "info",
+            "debug"
+          ]
+        },
+        "mailers": {
+          "description": "Имя секции mailers.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "pattern": "^[^\\s<>@]+@[^\\s<>@]+$",
+              "type": "string"
+            },
+            {
+              "items": {
+                "pattern": "^[^\\s<>@]+@[^\\s<>@]+$",
+                "type": "string"
+              },
+              "maxItems": 32,
+              "minItems": 1,
+              "type": "array"
+            }
+          ],
+          "description": "Получатели (конверт и заголовок To): адрес или список."
+        }
+      },
+      "required": [
+        "mailers",
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
     "backendItem": {
       "anyOf": [
         {
@@ -469,6 +527,128 @@
           "type": "object"
         }
       ]
+    },
+    "checkLink": {
+      "additionalProperties": false,
+      "description": "Одно следующее соединение проверки: connect и ключи запроса (path, expect, ...) или шаги tcp.",
+      "properties": {
+        "body": {
+          "description": "Тело запроса проверки как текст.",
+          "type": "string"
+        },
+        "body_fmt": {
+          "description": "Тело запроса как формат (body-lf).",
+          "type": "string"
+        },
+        "connect": {
+          "additionalProperties": false,
+          "description": "Соединение (tcp-check connect). Пустой блок — соединение с параметрами по умолчанию.",
+          "properties": {
+            "addr": {
+              "description": "IP-адрес этого соединения.",
+              "type": "string"
+            },
+            "alpn": {
+              "description": "Протоколы в ALPN этого соединения. Только с ssl: true.",
+              "enum": [
+                "h2",
+                "http/1.1"
+              ]
+            },
+            "comment": {
+              "description": "Текст к причине сбоя этого соединения.",
+              "type": "string"
+            },
+            "default": {
+              "description": "Параметры самой проверки. Без других ключей connect.",
+              "type": "boolean"
+            },
+            "port": {
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "send_proxy": {
+              "description": "Заголовок PROXY на этом соединении.",
+              "type": "boolean"
+            },
+            "sni": {
+              "description": "SNI для TLS этого соединения.",
+              "type": "string"
+            },
+            "ssl": {
+              "description": "TLS на этом соединении.",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "disable_on_404": {
+          "description": "404 переводит сервер в drain, а не в DOWN.",
+          "type": "boolean"
+        },
+        "expect": {
+          "description": "Правила: status, rstatus, string, rstring, header (name и value; name_beg, name_end, name_sub, name_reg и так же value_… сравнивают иначе; whole: true берёт строку целиком, без деления по запятым); ключ с \"!\" инвертирует. Необязательно: comment (текст к причине сбоя), min_recv (судить, когда пришло столько байт), on_match: drain и on_mismatch: drain (сервер не сбоит, но новых клиентов не получает).",
+          "items": {
+            "maxProperties": 5,
+            "minProperties": 1,
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "h2": {
+          "description": "HTTP-проверка по HTTP/2 (h2c, или h2 по ALPN с TLS).",
+          "type": "boolean"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Дополнительные заголовки запроса проверки.",
+          "type": "object"
+        },
+        "host": {
+          "description": "Заголовок Host проверки, log-format.",
+          "type": "string"
+        },
+        "method": {
+          "description": "HTTP-метод проверки. По умолчанию GET.",
+          "pattern": "^[A-Z]+$",
+          "type": "string"
+        },
+        "path": {
+          "pattern": "^(/|\\*$)",
+          "type": "string"
+        },
+        "path_fmt": {
+          "description": "Путь запроса как формат (uri-lf). Вместо path.",
+          "type": "string"
+        },
+        "send_state": {
+          "description": "Заголовок X-Haproxy-Server-State с состоянием сервера (http-check send-state).",
+          "type": "boolean"
+        },
+        "tcp": {
+          "description": "Шаги tcp-check: send, send_binary, send_fmt, send_binary_fmt, expect (string, rstring или binary; \"!\" инвертирует; необязательно comment, min_recv, on_match, on_mismatch), set_var, unset_var.",
+          "items": {
+            "maxProperties": 1,
+            "minProperties": 1,
+            "type": "object"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "vars": {
+          "description": "set_var и unset_var до запроса, по порядку.",
+          "items": {
+            "maxProperties": 1,
+            "minProperties": 1,
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
     },
     "clientAuth": {
       "additionalProperties": false,
@@ -979,6 +1159,14 @@
                 "maxProperties": 1,
                 "minProperties": 1,
                 "type": "object"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "then": {
+              "description": "Следующие соединения проверки по порядку (tcp-check connect). Каждое — блок connect и ключи запроса или шаги tcp того же вида.",
+              "items": {
+                "$ref": "#/$defs/checkLink"
               },
               "minItems": 1,
               "type": "array"
@@ -1893,6 +2081,15 @@
         }
       ],
       "properties": {
+        "abort_on_close": {
+          "default": true,
+          "description": "Клиент HTTP/1, закрывший соединение до ответа, отменяет запрос и на сервере.",
+          "type": "boolean"
+        },
+        "alerts": {
+          "$ref": "#/$defs/alerts",
+          "description": "Письма о смене состояния серверов. У сайта с routes наследуется маршрутами, ключи маршрута перекрывают его."
+        },
         "allbackups": {
           "default": false,
           "type": "boolean"
@@ -2078,8 +2275,17 @@
         }
       ],
       "properties": {
+        "abort_on_close": {
+          "default": true,
+          "description": "Только вместе с to. Клиент HTTP/1, закрывший соединение до ответа, отменяет запрос и на сервере.",
+          "type": "boolean"
+        },
         "acls": {
           "$ref": "#/$defs/acls"
+        },
+        "alerts": {
+          "$ref": "#/$defs/alerts",
+          "description": "Письма о смене состояния серверов. У сайта с routes наследуется маршрутами, у каждого ключи перекрывают его."
         },
         "allbackups": {
           "default": false,
@@ -2564,12 +2770,21 @@
     "tcpListener": {
       "additionalProperties": false,
       "properties": {
+        "abort_on_close": {
+          "default": false,
+          "description": "Клиент, закрывший свою сторону раньше, чем получил сервер, снимается с очереди.",
+          "type": "boolean"
+        },
         "accept_proxy": {
           "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false.",
           "type": "boolean"
         },
         "acls": {
           "$ref": "#/$defs/acls"
+        },
+        "alerts": {
+          "$ref": "#/$defs/alerts",
+          "description": "Письма о смене состояния серверов этого listener-а."
         },
         "backend_tls": {
           "$ref": "#/$defs/backendTls"
@@ -3434,6 +3649,34 @@
       "description": "Пересылка журнала (HAProxy log-forward): принимает syslog по UDP и TCP и пишет в свои цели журнала.",
       "type": "object"
     },
+    "mailers": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "servers": {
+            "description": "Каждое письмо отправляется каждому серверу по очереди.",
+            "items": {
+              "description": "Адрес host:port или [ipv6]:port; имя хоста резолвится, как адреса серверов.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array"
+          },
+          "timeout": {
+            "$ref": "#/$defs/duration",
+            "description": "Весь диалог с одним сервером почты. По умолчанию 10s."
+          }
+        },
+        "required": [
+          "servers"
+        ],
+        "type": "object"
+      },
+      "description": "Секции mailers (HAProxy mailers): SMTP-серверы, куда уходят письма о смене состояния серверов.",
+      "type": "object"
+    },
     "rings": {
       "additionalProperties": {
         "additionalProperties": false,
@@ -3520,6 +3763,17 @@
           "description": "Каталог chroot.",
           "pattern": "^/",
           "type": "string"
+        },
+        "close_spread": {
+          "description": "За какое время закрыть соединения клиентов при остановке, равномерно; never — не закрывать самим. По умолчанию каждое закрывается со следующим ответом.",
+          "oneOf": [
+            {
+              "const": "never"
+            },
+            {
+              "$ref": "#/$defs/duration"
+            }
+          ]
         },
         "cpu_map": {
           "description": "auto: поток i привязывается к i-му CPU (только Linux). По умолчанию off.",

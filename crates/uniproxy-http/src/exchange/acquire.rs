@@ -2,6 +2,7 @@
 //! failed attempt means for the next one.
 
 use std::net::IpAddr;
+use std::pin::pin;
 use std::rc::Rc;
 
 use uniproxy_core::announce::{Announce, Client};
@@ -11,7 +12,7 @@ use uniproxy_core::upstream::{self, Upstream};
 use uniproxy_rt as rt;
 
 use super::respond::backend_view;
-use super::{Ahead, Back, Exchange, Fail, From};
+use super::{Ahead, Back, Exchange, Fail, From, Watch};
 use crate::decide::{Persistence, Plan, Times};
 use crate::fastcgi;
 use crate::h2::{Opened, Timing};
@@ -173,8 +174,18 @@ impl<'a> Choice<'a> {
         in_line(pick, || self.route.pool.queued_for_any(), &mut ahead.pool).await.map_err(failure)
     }
 
+    /// A [connection](Self::connection) for a client that may leave before it is there. The request
+    /// leaves the queue with it, and no server hears of it.
+    pub(super) async fn connection_for(&self, watch: &mut Watch<'_>, tries: &mut Tries, kept: Kept, ex: &mut Exchange) -> Result<Acquired, Fail> {
+        let got = {
+            let connection = pin!(self.connection(tries, kept, ex));
+            watch.during(connection).await
+        };
+        got.unwrap_or_else(|| Err(Fail::Answer(503, ex.abandoned())))
+    }
+
     /// A connection to a server; connect failures use up `tries`.
-    pub(super) async fn connection(&self, tries: &mut Tries, kept: Kept, ex: &mut Exchange) -> Result<Acquired, Fail> {
+    async fn connection(&self, tries: &mut Tries, kept: Kept, ex: &mut Exchange) -> Result<Acquired, Fail> {
         loop {
             let lease = self.server(tries, &mut ex.ahead).await;
             let stays = ex.stages.queued.is_some() && ex.stages.connected.is_none();

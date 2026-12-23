@@ -45,10 +45,47 @@ pub(super) fn health_schema() -> Value {
                     "body": { "type": "string", "description": "Тело запроса проверки как текст." },
                     "body_fmt": { "type": "string", "description": "Тело запроса как формат (body-lf)." },
                     "send_state": { "type": "boolean", "description": "Заголовок X-Haproxy-Server-State с состоянием сервера (http-check send-state)." },
-                    "vars": { "type": "array", "items": { "type": "object", "minProperties": 1, "maxProperties": 1 }, "description": "set_var и unset_var до запроса, по порядку." }
+                    "vars": { "type": "array", "items": { "type": "object", "minProperties": 1, "maxProperties": 1 }, "description": "set_var и unset_var до запроса, по порядку." },
+                    "then": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/checkLink" }, "description": "Следующие соединения проверки по порядку (tcp-check connect). Каждое — блок connect и ключи запроса или шаги tcp того же вида." }
                 }
             }
         ]
+    })
+}
+
+/// One item of `health.then`: `connect` and the probe keys of the check (see `health_links.rs`).
+pub(super) fn check_link_schema() -> Value {
+    let health = health_schema();
+    let all = &health["anyOf"][2]["properties"];
+    let mut props = serde_json::Map::new();
+    for key in ["path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state", "h2", "tcp"] {
+        if let Some(schema) = all.get(key) {
+            props.insert(key.to_string(), schema.clone());
+        }
+    }
+    props.insert(
+        "connect".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Соединение (tcp-check connect). Пустой блок — соединение с параметрами по умолчанию.",
+            "properties": {
+                "default": { "type": "boolean", "description": "Параметры самой проверки. Без других ключей connect." },
+                "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                "addr": { "type": "string", "description": "IP-адрес этого соединения." },
+                "ssl": { "type": "boolean", "description": "TLS на этом соединении." },
+                "sni": { "type": "string", "description": "SNI для TLS этого соединения." },
+                "alpn": { "enum": ["h2", "http/1.1"], "description": "Протоколы в ALPN этого соединения. Только с ssl: true." },
+                "send_proxy": { "type": "boolean", "description": "Заголовок PROXY на этом соединении." },
+                "comment": { "type": "string", "description": "Текст к причине сбоя этого соединения." }
+            }
+        }),
+    );
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Одно следующее соединение проверки: connect и ключи запроса (path, expect, ...) или шаги tcp.",
+        "properties": props
     })
 }
 

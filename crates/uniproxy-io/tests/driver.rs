@@ -1,6 +1,6 @@
 #![cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 
-use std::io::{self, Read, Write};
+use std::io::{self, IoSlice, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
@@ -200,6 +200,38 @@ fn a_socket_that_is_full_takes_nothing_at_once_and_the_rest_later() {
     drop(s);
     let all = reader.join().unwrap();
     assert_eq!((all.len(), all.last()), (sent + 1, Some(&b'.')));
+}
+
+/// What lies in several places arrives in order, however little the socket takes at a time, and
+/// also when there are more places than one system call may name.
+#[test]
+fn parts_are_sent_one_after_another() {
+    let mut d = Driver::new().unwrap();
+    let (s, mut client, _l) = pair(&mut d);
+    let all: Vec<u8> = (0..6_000_000u32).map(|i| (i % 251) as u8).collect();
+    let want = all.clone();
+    let reader = std::thread::spawn(move || {
+        let mut got = Vec::new();
+        client.read_to_end(&mut got).unwrap();
+        got
+    });
+    let (mut at, mut waited) = (0, 0);
+    while at < all.len() {
+        let parts: Vec<IoSlice<'_>> = all[at..].chunks(1500).map(IoSlice::new).collect();
+        match d.send_parts_now(&s, &parts) {
+            Some(n) => at += n.unwrap(),
+            None => {
+                waited += 1;
+                d.send(&s, Buf::from_vec(vec![all[at]]), waited);
+                assert!(matches!(one(&mut d, waited), Op::Send(Ok(1), _)));
+                at += 1;
+            }
+        }
+    }
+    assert_eq!(d.send_parts_now(&s, &[]).unwrap().unwrap(), 0);
+    d.deregister(&s);
+    drop(s);
+    assert!(reader.join().unwrap() == want, "the parts arrived in another order");
 }
 
 /// The first connection with TCP fast open has no cookie yet: the data has to wait.
@@ -474,6 +506,53 @@ fn a_connection_ended_by_its_key_fails_for_its_reader_and_is_over_for_the_peer()
     d.recv(&s, pool().get(), 3);
     assert!(failed(one(&mut d, 3)), "and whoever asks later");
     assert_eq!(client.read(&mut [0]).unwrap(), 0);
+}
+
+#[test]
+fn the_end_of_the_peer_is_told_while_what_it_sent_is_not_read() {
+    let mut d = Driver::new().unwrap();
+    let (s, mut client, _l) = pair(&mut d);
+    let key = d.key_of(&s);
+    d.leaves(key, 2);
+    client.write_all(b"last words").unwrap();
+    let mut out = Vec::new();
+    d.poll(Some(Duration::from_millis(50)), &mut out).unwrap();
+    assert!(out.is_empty() && !d.has_left(&s), "words are no end");
+    // Our own end is none of the peer's.
+    sock::shutdown_write(&s).unwrap();
+    d.poll(Some(Duration::from_millis(50)), &mut out).unwrap();
+    assert!(out.is_empty() && !d.has_left(&s), "it can still send");
+
+    client.shutdown(std::net::Shutdown::Write).unwrap();
+    assert!(matches!(one(&mut d, 2), Op::Left));
+    assert!(d.has_left(&s));
+    d.recv(&s, pool().get(), 3);
+    let Op::Recv(Ok(10), b) = one(&mut d, 3) else { panic!("the words are still there") };
+    assert_eq!(b.as_slice(), b"last words");
+    // Also for those who ask later, and for a socket that is not there any more.
+    d.leaves(key, 4);
+    assert!(matches!(one(&mut d, 4), Op::Left));
+    d.deregister(&s);
+    d.leaves(key, 5);
+    assert!(matches!(one(&mut d, 5), Op::Left));
+}
+
+#[test]
+fn a_connection_that_breaks_is_an_end_and_who_does_not_care_is_not_told() {
+    let mut d = Driver::new().unwrap();
+    let (s, client, _l) = pair(&mut d);
+    let (other, other_client, _l) = pair(&mut d);
+    let (key, others) = (d.key_of(&s), d.key_of(&other));
+    d.leaves(key, 2);
+    d.leaves(others, 3);
+    d.never_mind(others, 3);
+    drop(other_client);
+    drop(socket2_linger_zero(client)); // a reset
+    assert!(matches!(one(&mut d, 2), Op::Left));
+    let mut out = Vec::new();
+    d.poll(Some(Duration::from_millis(50)), &mut out).unwrap();
+    assert!(out.is_empty(), "{out:?}");
+    assert!(d.has_left(&other));
 }
 
 /// The system gives the lowest free number to the next socket: it must not be taken for the old.

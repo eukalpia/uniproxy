@@ -163,6 +163,7 @@ pub(super) fn tcp_frontend(
         return Vec::new();
     }
     warn_tcp_pool(&servers, cx);
+    let alerts = super::alerts::of(back, cx.diags);
     let Ok(tls) = p.binds.iter().map(|b| bind_tls::of_tcp(b, cx)).collect::<Result<Vec<_>, _>>() else {
         return Vec::new();
     };
@@ -171,6 +172,7 @@ pub(super) fn tcp_frontend(
         .zip(tls)
         .map(|(b, tls)| TcpListener {
             log: None,
+            alerts: alerts.clone(),
             listen: b.addr.clone(),
             tls,
             backends: backends_out.clone(),
@@ -184,6 +186,7 @@ pub(super) fn tcp_frontend(
             max_connections,
             max_connections_per_second,
             retries,
+            abort_on_close: back.persist.abort_on_close.unwrap_or(false),
             listen_opts: b.extra.sock.clone(),
             server_keepalive: None,
             server_nolinger: false,

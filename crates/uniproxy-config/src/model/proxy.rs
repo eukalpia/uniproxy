@@ -5,6 +5,7 @@ use std::time::Duration;
 use super::backend::{Backend, BackendTls};
 use super::cookie::CookiePersist;
 use super::fastcgi::FastcgiUse;
+use super::mail::EmailAlerts;
 use super::health::HealthCheck;
 use super::route::RuleText;
 use super::timeouts::Timeouts;
@@ -35,6 +36,9 @@ pub struct Proxy {
     pub use_server: Vec<UseServer>,
     /// `allbackups`: использовать все резервные серверы, а не только первый доступный.
     pub allbackups: bool,
+    /// `abort_on_close`: клиент HTTP/1, закрывший соединение до ответа, забирает свой запрос с
+    /// собой: из очереди и от сервера (HAProxy `option abortonclose`). По умолчанию `true`.
+    pub abort_on_close: bool,
     /// `prefer_last_server`: клиент, который уже был на сервере, идёт на него снова, если тот может.
     pub prefer_last_server: bool,
     /// `fullconn`: число соединений бэкенда, при котором `minconn` сравнивается с `max_connections`.
@@ -57,6 +61,8 @@ pub struct Proxy {
     /// `fastcgi`: the route's servers speak FastCGI with this application (HAProxy `use-fcgi-app`
     /// with `proto fcgi`). `None`: HTTP.
     pub fastcgi: Option<FastcgiUse>,
+    /// E-mail alerts about the servers of this route. `None`: no alerts.
+    pub alerts: Option<EmailAlerts>,
 }
 
 impl Proxy {
@@ -75,6 +81,7 @@ impl Proxy {
             redispatch: None,
             use_server: Vec::new(),
             allbackups: false,
+            abort_on_close: true,
             prefer_last_server: false,
             fullconn: None,
             pool_max_conn: None,
@@ -84,6 +91,7 @@ impl Proxy {
             persist: false,
             stick: Vec::new(),
             fastcgi: None,
+            alerts: None,
         }
     }
 }

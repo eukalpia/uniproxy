@@ -15,26 +15,29 @@
 //!
 //! Every read is bounded in bytes ([`READ_LIMIT`]) and time (the check timeout).
 
-use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Duration;
 
 use regex::bytes::Regex;
 use uniproxy_config::model::{
-    AgentCheck, ExpectOpts, HttpRule, HttpTest, InitState, ObserveMode, OnError, Pattern, PatternHow,
+    AgentCheck, ExpectOpts, HttpRule, HttpTest, InitState, ObserveMode, OnError, Pattern, PatternHow, SyslogLevel,
 };
 use uniproxy_rt::{self as rt};
 
 use crate::lb::{AdminState, Pool, Server};
-use crate::upstream::{ServerTls, Upstream};
+use crate::mail::Alert;
+use crate::upstream::ServerTls;
 
 pub mod protocols;
 mod agent_check;
 mod compile;
+mod connect;
 mod fcgi_exchange;
 mod fmt;
 mod h2_exchange;
+mod links;
 mod request;
+mod state;
 mod vars;
 pub use fmt::Fmt;
 pub use uniproxy_rules::Vars;
@@ -45,8 +48,10 @@ mod per_server;
 mod target;
 pub use per_server::{Checks, ChecksBuilder};
 pub use http_probe::http_expect_ok;
+pub use state::{failure_line, initial_state, next_interval, step_state, success_line};
+use connect::check_once;
 use agent_check::agent_loop;
-use http_probe::{contains, http_exchange, http_verdict, run_steps};
+use http_probe::contains;
 use protocols::Protocol;
 use uniproxy_rt::note;
 
@@ -110,6 +115,13 @@ pub struct CheckParams {
     pub observe: Option<ObserveMode>,
     pub error_limit: u32,
     pub on_error: OnError,
+    /// The following connections of the check (`health.then`), each a check of its own with the
+    /// link's connect values and probe; see `links`. Empty for a check of one connection.
+    pub links: Vec<CheckParams>,
+    /// The `comment` of this connection when it is a link: added to the reason of its failure.
+    pub comment: Option<String>,
+    /// The TLS of this connection offers h2 (`alpn h2` of a link), as a probe over HTTP/2 does.
+    pub alpn_h2: bool,
 }
 
 impl CheckParams {
@@ -250,97 +262,13 @@ impl HttpProbe {
     }
 }
 
-/// The value of `X-Haproxy-Server-State` (HAProxy `httpchk_build_status_header`): the state with
-/// its counter, the address, the port and the server's name. HAProxy's node, weight and
-/// connection counts are not in it.
-fn state_header(server: &Server, p: &CheckParams, (up, health): (bool, u32)) -> String {
-    let full = p.rise + p.fall.max(1) - 1;
-    let state = match (up, health) {
-        (true, h) if h == full => "UP".to_string(),
-        (true, h) => format!("UP {}/{}", h.saturating_sub(p.rise) + 1, p.fall),
-        (false, 0) => "DOWN".to_string(),
-        (false, h) => format!("DOWN {h}/{}", p.rise),
-    };
-    let (address, port) = match server.addr() {
-        uniproxy_addr::Addr::Ip(sa) => (sa.ip().to_string(), sa.port().to_string()),
-        other => (other.to_string(), String::new()),
-    };
-    format!("{state}; address={address}; port={port}; name={}", server.name())
-}
-
-/// Health state before the first check: `(up, counter)`.
-pub fn initial_state(init: InitState, rise: u32, fall: u32) -> (bool, u32) {
-    let full = rise + fall.max(1) - 1;
-    match init {
-        InitState::Up => (true, rise),
-        InitState::FullyUp => (true, full),
-        InitState::Down => (false, rise.saturating_sub(1)),
-        InitState::FullyDown => (false, 0),
-    }
-}
-
-/// Time until the next check, from the state after the last one (HAProxy `srv_getinter`).
-pub fn next_interval(p: &CheckParams, up: bool, health: u32) -> Duration {
-    let full = p.rise + p.fall.max(1) - 1;
-    if up && health == full {
-        p.every
-    } else if !up && health == 0 {
-        p.downinter.unwrap_or(p.every)
-    } else {
-        p.fastinter.unwrap_or(p.every)
-    }
-}
-
-/// Counter after a check result, and whether the state flips: `(up, counter, changed)`.
-pub fn step_state(up: bool, health: u32, rise: u32, fall: u32, ok: bool) -> (bool, u32, bool) {
-    let full = rise + fall.max(1) - 1;
-    if ok {
-        let health = (health + 1).min(full);
-        if !up && health >= rise {
-            return (true, full, true);
-        }
-        (up, health, false)
-    } else {
-        let health = health.saturating_sub(1);
-        if up && health < rise {
-            return (false, 0, true);
-        }
-        (up, health, false)
-    }
-}
-
-/// HAProxy's `status: n/m UP|DOWN` part of a check log line.
-fn status_part(health: u32, rise: u32, fall: u32) -> String {
-    let up = health >= rise;
-    let (n, m) = if up { (health - rise + 1, fall) } else { (health, rise) };
-    format!("status: {n}/{m} {}", if up { "UP" } else { "DOWN" })
-}
-
-/// Log line for a failed check (`option log-health-checks`).
-pub fn failure_line(addr: &str, reason: &str, took: Duration, health: u32, rise: u32, fall: u32) -> String {
-    format!(
-        "Health check for server {addr} failed, reason: {reason}, check duration: {}ms, {}",
-        took.as_millis(),
-        status_part(health, rise, fall)
-    )
-}
-
-/// Log line for a successful check after failures (`option log-health-checks`).
-pub fn success_line(addr: &str, took: Duration, health: u32, rise: u32, fall: u32) -> String {
-    format!(
-        "Health check for server {addr} succeeded, reason: passed, check duration: {}ms, {}",
-        took.as_millis(),
-        status_part(health, rise, fall)
-    )
-}
-
 /// Runs the checks of the servers of `pool` forever. Spawn it with `rt::spawn`.
 pub async fn run_checks(pool: Arc<Pool>, checks: Checks) {
     let servers = pool.servers();
     let n = servers.len().max(1) as u32;
     for (i, server) in servers.iter().enumerate() {
         if let Some(params) = checks.of(i) {
-            check_server(server, params, params.every * i as u32 / n);
+            check_with_alert(server, params, params.every * i as u32 / n, checks.alert().cloned());
         }
     }
 }
@@ -348,6 +276,11 @@ pub async fn run_checks(pool: Arc<Pool>, checks: Checks) {
 /// Checks `server` from now on, on this thread, for as long as it is in its pool. The first check
 /// comes after `delay`.
 pub fn check_server(server: &Arc<Server>, params: &CheckParams, delay: Duration) {
+    check_with_alert(server, params, delay, None);
+}
+
+/// As [`check_server`], and the changes of the server's state are mailed with `alert`.
+pub fn check_with_alert(server: &Arc<Server>, params: &CheckParams, delay: Duration, alert: Option<Alert>) {
     if server.is_tracking() {
         return; // its state comes from the other one: no check, no agent
     }
@@ -366,11 +299,11 @@ pub fn check_server(server: &Arc<Server>, params: &CheckParams, delay: Duration)
     }
     rt::spawn(async move {
         rt::sleep(delay).await;
-        check_loop(server, params).await;
+        check_loop(server, params, alert).await;
     });
 }
 
-async fn check_loop(server: Arc<Server>, p: CheckParams) {
+async fn check_loop(server: Arc<Server>, p: CheckParams, alert: Option<Alert>) {
     let (mut up, mut health) = initial_state(p.init_state, p.rise, p.fall);
     let mut last_failure: Option<String> = None;
     // Set when a 404 drained the server, so only that drain is undone (not an operator's).
@@ -394,7 +327,7 @@ async fn check_loop(server: Arc<Server>, p: CheckParams) {
             match action {
                 OnError::FastInter => {}
                 OnError::FailCheck => {
-                    apply_result(&server, &p, &mut up, &mut health, false, "passive error");
+                    apply_result(&server, &p, &mut up, &mut health, false, "passive error", alert.as_ref());
                 }
                 OnError::SuddenDeath => {
                     // One more failed check marks the server down.
@@ -409,7 +342,7 @@ async fn check_loop(server: Arc<Server>, p: CheckParams) {
                         health = 0;
                         server.check_failed();
                         server.set_up(false);
-                        note!("Server {} is DOWN, reason: passive error (mark-down)", server.name());
+                        announce(&server, alert.as_ref(), false, "passive error (mark-down)");
                     }
                 }
             }
@@ -437,15 +370,17 @@ async fn check_loop(server: Arc<Server>, p: CheckParams) {
             Ok(_) => (true, "passed"),
             Err(why) => (false, why.as_str()),
         };
-        apply_result(&server, &p, &mut up, &mut health, ok, why);
+        apply_result(&server, &p, &mut up, &mut health, ok, why, alert.as_ref());
         if p.log_checks {
             match &result {
                 Err(why) if last_failure.as_deref() != Some(why.as_str()) => {
                     note!("{}", failure_line(server.name(), why, took, health, p.rise, p.fall));
+                    report_check(alert.as_ref(), &server, |name| failure_line(name, why, took, health, p.rise, p.fall));
                     last_failure = Some(why.clone());
                 }
                 Ok(_) if last_failure.is_some() => {
                     note!("{}", success_line(server.name(), took, health, p.rise, p.fall));
+                    report_check(alert.as_ref(), &server, |name| success_line(name, took, health, p.rise, p.fall));
                     last_failure = None;
                 }
                 _ => {}
@@ -475,7 +410,7 @@ async fn sleep_until_or_passive(server: &Server, until: std::time::Instant) {
 }
 
 /// Feeds one result (a check, or a passive failure) into the counter and logs a state change.
-fn apply_result(server: &Server, p: &CheckParams, up: &mut bool, health: &mut u32, ok: bool, why: &str) {
+fn apply_result(server: &Server, p: &CheckParams, up: &mut bool, health: &mut u32, ok: bool, why: &str, alert: Option<&Alert>) {
     if !ok && *health > 0 {
         server.check_failed();
     }
@@ -484,11 +419,33 @@ fn apply_result(server: &Server, p: &CheckParams, up: &mut bool, health: &mut u3
     *health = new_health;
     if changed {
         server.set_up(new_up);
-        if new_up {
-            note!("Server {} is UP", server.name());
-        } else {
-            note!("Server {} is DOWN, reason: {why}", server.name());
-        }
+        announce(server, alert, new_up, why);
+    }
+}
+
+/// Says that a server changed its state: a note for the operator, and a mail when its route has
+/// alerts. HAProxy's levels: a server that goes down is an alert, unless it was draining; a server
+/// that comes up is a notice.
+fn announce(server: &Server, alert: Option<&Alert>, up: bool, why: &str) {
+    if up {
+        note!("Server {} is UP", server.name());
+    } else {
+        note!("Server {} is DOWN, reason: {why}", server.name());
+    }
+    let Some(alert) = alert else { return };
+    let level = if up || server.admin_state() == AdminState::Drain { SyslogLevel::Notice } else { SyslogLevel::Alert };
+    let live: Vec<bool> = server.pool().map(|pool| pool.servers().iter().filter(|s| s.is_up()).map(|s| s.backup).collect()).unwrap_or_default();
+    let active = live.iter().filter(|backup| !**backup).count();
+    let backup = live.len() - active;
+    let state = if up { "UP" } else { "DOWN" };
+    let text = format!("Server {}/{} is {state}, reason: {why}. {active} active and {backup} backup servers left.", alert.label, server.name());
+    alert.report(level, &text);
+}
+
+/// Mails a check's line (`option log-health-checks`, at the level `info`) with the route's name.
+fn report_check(alert: Option<&Alert>, server: &Server, line: impl Fn(&str) -> String) {
+    if let Some(alert) = alert {
+        alert.report(SyslogLevel::Info, &line(&format!("{}/{}", alert.label, server.name())));
     }
 }
 
@@ -500,99 +457,10 @@ pub(super) fn with_comment(reason: String, comment: Option<&str>) -> String {
     }
 }
 
-/// The verdict on an HTTP reply: the expect rules, and a 404 that drains with `disable-on-404`.
-fn judge_http(h: &HttpProbe, status: u16, headers: &[(String, String)], body: &[u8]) -> Result<Outcome, String> {
-    if status == 404 && h.disable_on_404 {
-        return Ok(Outcome::Drain);
-    }
-    http_verdict(h, status, headers, body)
-        .map_err(|comment| with_comment(format!("Layer7 wrong status or expectation (status {status})"), comment))
-}
-
 /// Result of a check that passed the connect and the probe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     Pass,
     /// It passes, but the server is drained: a 404 with `disable-on-404`, or a rule that says so.
     Drain,
-}
-
-/// Connect, then the probe. The `Err` text is the reason (HAProxy's `Layer4`/`Layer7` wording).
-async fn check_once(server: &Server, p: &CheckParams, state: (bool, u32)) -> Result<Outcome, String> {
-    let timeout = p.timeout;
-    let mut plan = target::plan(server, p)?;
-    let conn = match crate::upstream::connect_first(&plan.addrs, plan.tls.as_ref(), plan.announced.take(), timeout, &Default::default())
-        .await
-    {
-        Ok(c) => {
-            server.answered(c.addr);
-            c
-        }
-        Err(e) => {
-            server.lost();
-            return Err(match e.kind() {
-                std::io::ErrorKind::TimedOut => "Layer4 timeout".into(),
-                _ => format!("Layer4 connection problem: {e}"),
-            });
-        }
-    };
-    match &p.probe {
-        Probe::Connect => Ok(Outcome::Pass),
-        Probe::Sequence(steps) => {
-            let comment = Cell::new(None);
-            let run = run_steps(&conn, steps, server.name(), &comment);
-            rt::timeout(timeout, run).await.unwrap_or_else(|_| Err(with_comment("Layer7 timeout".into(), comment.get())))
-        }
-        Probe::Protocol(proto) => match rt::timeout(timeout, protocols::run(&conn, proto)).await {
-            Ok(Ok(())) => Ok(Outcome::Pass),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err("Layer7 timeout".into()),
-        },
-        Probe::Http(h) => {
-            let state_header = h.send_state.then(|| state_header(server, p, state));
-            let built = request::build(h, server, known_as(server, &plan), state_header);
-            rt::timeout(timeout, ask_http(&conn, h, &built, plan.tls.is_some())).await.unwrap_or_else(|_| Err(format!("Layer7 timeout after {timeout:?}")))
-        }
-        Probe::Grpc(g) => {
-            let (fields, body) = request::grpc(&g.service, &known_as(server, &plan), scheme(plan.tls.is_some()))?;
-            let req = h2_exchange::Request { fields, body: Some(&body) };
-            match rt::timeout(timeout, h2_exchange::exchange(&conn, req, READ_LIMIT)).await {
-                Ok(Ok(reply)) => request::grpc_verdict(&reply).map(|()| Outcome::Pass),
-                Ok(Err(e)) => Err(e),
-                Err(_) => Err(format!("Layer7 timeout after {timeout:?}")),
-            }
-        }
-    }
-}
-
-/// What a server is called by a check that does not say it: the name in its TLS (servers with
-/// virtual hosts look at both), else its address.
-fn known_as(server: &Server, plan: &target::Plan) -> String {
-    match plan.tls.as_ref().map(|t| &t.name) {
-        Some(uniproxy_tls::ServerName::DnsName(n)) => n.as_ref().to_string(),
-        _ => server.name().to_string(),
-    }
-}
-
-fn scheme(tls: bool) -> &'static str {
-    if tls { "https" } else { "http" }
-}
-
-/// Sends the request of an HTTP check, in the protocol of the server, and judges the answer.
-async fn ask_http(conn: &Upstream, h: &HttpProbe, built: &request::Built, tls: bool) -> Result<Outcome, String> {
-    if let Some(app) = &h.fcgi {
-        if tls {
-            return Err("FastCGI check over TLS is not supported: the application speaks plain FastCGI".into());
-        }
-        let mut headers = vec![("host".to_string(), built.host.clone())];
-        headers.extend(built.headers.iter().cloned());
-        let a = fcgi_exchange::exchange(conn, app, &h.method, &built.path, &headers).await?;
-        return judge_http(h, a.status, &a.headers, &a.body);
-    }
-    if h.h2 {
-        let reply = h2_exchange::exchange(conn, request::http2(h, built, scheme(tls)), READ_LIMIT).await?;
-        return judge_http(h, reply.status.unwrap_or(0), &reply.headers, &reply.body);
-    }
-    let (status, headers, body) = http_exchange(conn, request::http1(h, built), h).await?;
-    judge_http(h, status, &headers, &body)
 }

@@ -68,6 +68,10 @@ pub struct Traffic {
     pub connect_errors: u64,
     /// Failed responses.
     pub response_errors: u64,
+    /// Given up by the client.
+    pub client_aborts: u64,
+    /// Broken off by the server.
+    pub server_aborts: u64,
     /// Retried connections.
     pub retries: u64,
     /// Requests (of a TCP listener: sessions) per second over the last second.
@@ -222,6 +226,8 @@ impl Reader<'_> {
             responses: self.responses(base + be::RESPONSES),
             connect_errors: self.sum(base + be::CONNECT_ERRORS),
             response_errors: self.sum(base + be::RESPONSE_ERRORS),
+            client_aborts: self.sum(base + be::CLIENT_ABORTS),
+            server_aborts: self.sum(base + be::SERVER_ABORTS),
             retries: self.sum(base + be::RETRIES),
             requests_rate: self.rate(base + be::REQ_RATE),
             requests_rate_max: self.rate_most(base + be::REQ_RATE),

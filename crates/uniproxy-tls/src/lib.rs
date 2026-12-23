@@ -69,6 +69,9 @@ impl uniproxy_rt::AsyncStream for TlsStream {
     async fn shutdown_write(&self) -> std::io::Result<()> {
         TlsStream::shutdown_write(self).await
     }
+    fn leaving(&self) -> uniproxy_rt::Leaving {
+        self.tcp().leaving()
+    }
 }
 
 impl uniproxy_rt::AsyncStream for TlsClientStream {
@@ -80,5 +83,8 @@ impl uniproxy_rt::AsyncStream for TlsClientStream {
     }
     async fn shutdown_write(&self) -> std::io::Result<()> {
         TlsClientStream::shutdown_write(self).await
+    }
+    fn leaving(&self) -> uniproxy_rt::Leaving {
+        self.tcp().leaving()
     }
 }

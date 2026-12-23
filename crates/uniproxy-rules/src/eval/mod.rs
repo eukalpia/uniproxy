@@ -12,10 +12,10 @@ use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
 use uniproxy_acl::sample::Sample;
 use self::bandwidth::bandwidth_of;
-use self::vars::var_conds_hold;
 use crate::edits::{EditedCtx, Edits, StickOp, Suspend, TimeoutKind};
 use crate::logfmt::{LogFmt, RuleInfo, put_sample};
 use crate::rule::{Action, ReplyKind, RuleSet, StickAction};
+use crate::vars::VarCond;
 use self::headers::{header_updates, replace_uri_part, set_uri_part};
 use self::lists::change_list;
 use self::reply::{build_redirect, build_reply, put_quoted_string};
@@ -29,7 +29,6 @@ mod reply;
 mod stick;
 mod tcp;
 mod timing;
-mod vars;
 
 pub use reply::{Reply, reason_phrase};
 pub use tcp::TcpVerdict;
@@ -73,6 +72,7 @@ impl RuleSet {
                     let view = EditedCtx::new(ctx, &*edits);
                     cond.eval(&view, scratch)
                 };
+                edits.settle(!ctx.undecided());
                 if ctx.undecided() {
                     edits.suspend(Suspend::Answer, index);
                     return Verdict::Continue;
@@ -87,6 +87,7 @@ impl RuleSet {
                     let view = EditedCtx::new(ctx, &*edits);
                     suspension_of(&rule.action, &view, scratch)
                 };
+                edits.settle(!ctx.undecided());
                 if ctx.undecided() {
                     edits.suspend(Suspend::Answer, index);
                     return Verdict::Continue;
@@ -99,6 +100,7 @@ impl RuleSet {
             }
             let before = rule.asks.then(|| edits.clone());
             let flow = self.run(&rule.action, ctx, scratch, edits);
+            edits.settle(!ctx.undecided());
             if let Some(before) = before
                 && ctx.undecided()
             {
@@ -210,7 +212,7 @@ impl RuleSet {
                 let stored = {
                     let view = EditedCtx::new(ctx, &*edits);
                     match expr.eval(&view, scratch) {
-                        Some(s) if var_conds_hold(conds, name, &s, &view, ctx, &*edits) => {
+                        Some(s) if VarCond::all_hold(conds, name, &s, &view) => {
                             Some(s.into_owned())
                         }
                         _ => None,
@@ -226,7 +228,7 @@ impl RuleSet {
                     let mut out = Vec::new();
                     fmt.render(&view, &RuleInfo(&view), scratch, &mut out);
                     let s = Sample::Str(std::borrow::Cow::Owned(out));
-                    var_conds_hold(conds, name, &s, &view, ctx, &*edits).then_some(s)
+                    VarCond::all_hold(conds, name, &s, &view).then_some(s)
                 };
                 if let Some(s) = stored {
                     edits.set_var(name, Some(s));

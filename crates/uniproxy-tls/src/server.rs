@@ -203,6 +203,11 @@ impl TlsStream {
                     }
                 }
             };
+            // Who has gone by now will not finish the handshake: under load many clients give up
+            // while they wait, and the signatures for them are most of the work.
+            if tcp.has_left() {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+            }
             let cfg = choose(accepted.client_hello().server_name());
             let (conn, cert) = Presented::by(|| accepted.into_connection(cfg));
             let conn = match conn {
@@ -252,6 +257,11 @@ impl TlsStream {
     /// Sends close_notify and half-closes TCP. Receiving keeps working.
     pub async fn shutdown_write(&self) -> io::Result<()> {
         self.eng.shutdown_write().await
+    }
+
+    /// The TCP connection underneath.
+    pub fn tcp(&self) -> &TcpStream {
+        self.eng.tcp()
     }
 
     /// The ALPN protocol agreed in the handshake, if any.

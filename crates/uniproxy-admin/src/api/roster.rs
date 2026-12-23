@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use uniproxy_api::{Purged, Roster, ServerRef};
-use uniproxy_core::health::check_server;
+use uniproxy_core::health::check_with_alert;
 use uniproxy_core::lb::{NameTaken, Pool, Server, Stays};
 use uniproxy_core::overview::{self, Backend, Overview};
 use uniproxy_rt::{self as rt, note};
@@ -48,7 +48,7 @@ impl Roster for Api<'_> {
             server.track(tracked);
         }
         if let Some(check) = &made.newcomer.check {
-            check_server(&server, check, Duration::ZERO);
+            check_with_alert(&server, check, Duration::ZERO, made.newcomer.alert.clone());
         }
         note!("server {}/{} added by the runtime API, in maintenance until it is enabled", backend.name, server.name());
         Ok(made.warnings)

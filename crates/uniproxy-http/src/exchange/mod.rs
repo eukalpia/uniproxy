@@ -19,6 +19,7 @@ mod compress;
 mod duplex;
 mod facts;
 mod respond;
+mod watch;
 
 use std::cell::Cell;
 
@@ -31,6 +32,7 @@ use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::lb::Seat;
 use uniproxy_core::pipe::Patience;
 use uniproxy_h1::{BodyKind, Limits, Response};
+use uniproxy_rt::Leaving;
 
 use crate::decide::{Plan, Times};
 use crate::io::{BodyError, BodyLimits, Idle, Tap};
@@ -38,6 +40,7 @@ use crate::reply::Pages;
 use crate::server_conn::ServerConn;
 use crate::service::{RouteRt, Worker};
 use crate::timeline::Stages;
+use watch::{Caller, Watch};
 
 pub(crate) use compress::{Coding, CompressReq};
 
@@ -47,7 +50,9 @@ pub(crate) struct Exchange {
     pub status: u16,
     /// What the client sent for this request: its head, and the body as far as it was read.
     pub bytes_in: u64,
-    pub bytes_out: u64,
+    /// What has gone to the client. It counts as it goes: also what a client got that left before
+    /// the end.
+    pub bytes_out: Cell<u64>,
     pub server: Option<Addr>,
     /// The number (`Server::number`) of the server that handled the request.
     pub served_by: Option<u64>,
@@ -111,7 +116,7 @@ impl Exchange {
         Exchange {
             status: 0,
             bytes_in: head_len as u64,
-            bytes_out: 0,
+            bytes_out: Cell::new(0),
             server: None,
             served_by: None,
             tried: None,
@@ -140,10 +145,20 @@ impl Exchange {
         self.from_server += down;
     }
 
+    /// The termination state of an exchange that is given up now, by the client's doing.
+    pub(crate) fn abandoned(&self) -> &'static str {
+        match (self.times, self.stages) {
+            (Some(_), Stages { queued: None, .. }) => "CQ",
+            (Some(_), Stages { connected: None, .. }) => "CC",
+            (Some(_), Stages { answered: None, .. }) => "CH",
+            _ => "CD",
+        }
+    }
+
     /// The proxy answered by itself with `response`, before any server was chosen.
     pub(crate) fn answered(&mut self, response: &[u8]) {
         self.status = crate::reply::status_of(response);
-        self.bytes_out = response.len() as u64;
+        self.bytes_out.set(response.len() as u64);
         self.term = if self.status >= 400 { "PR" } else { "--" };
     }
 }
@@ -184,6 +199,8 @@ pub(crate) struct Body<'a> {
     pub tap: Tap<'a>,
     /// An HTTP/1 client asked for the trailers (`TE: trailers`). HTTP/2 clients always get them.
     pub trailers: bool,
+    /// Counts what the client gets.
+    pub sent: &'a Cell<u64>,
 }
 
 /// What [`Intake::inline_body`] moved.
@@ -229,8 +246,8 @@ pub(crate) trait Outlet {
     /// protocol cannot carry it.
     fn start(&mut self, head: &Head<'_>) -> Result<(), ()>;
 
-    /// Writes the queued head and the body. Returns the bytes written.
-    async fn relay(&mut self, body: Body<'_>) -> Result<u64, BodyError>;
+    /// Writes the queued head and the body.
+    async fn relay(&mut self, body: Body<'_>) -> Result<(), BodyError>;
 
     /// Writes the queued head of a 101 and connects both sides until one ends. `count` is told
     /// about the bytes from the client and to it.
@@ -311,8 +328,9 @@ impl Request {
     }
 }
 
-/// Runs `plan` for a client. Returns whether the client connection can be used again.
-pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan: Plan, from: From<'_>, w: &Worker, ex: &mut Exchange) -> bool {
+/// Runs `plan` for a client. Returns whether the client connection can be used again. `leaving`
+/// tells when the client has left; without it the caller drops all this then.
+pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan: Plan, from: From<'_>, leaving: &mut Leaving, w: &Worker, ex: &mut Exchange) -> bool {
     let RouteRt::Proxy(route) = &w.svc.routes[plan.route] else { unreachable!("redirects are answered while deciding") };
     ex.times = Some(plan.times);
     let snapshot = plan.snapshot.take();
@@ -330,12 +348,13 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
             } else {
                 // What goes with the head goes in one piece, when it is its turn.
                 request.pace.turn(Way::Up, request.sent as usize, |_| {}).await;
+                let to = &mut Caller { out: &mut *out, watch: Watch::new(leaving, route.abort_on_close) };
                 if request.whole {
-                    attempt::run(out, &request, &mut plan, route, from, pages, ex).await
+                    attempt::run(to, &request, &mut plan, route, from, pages, ex).await
                 } else {
                     let arrived = Cell::new(0);
                     // Boxed: every connection would carry the state of it, which is large.
-                    let outcome = Box::pin(duplex::run(inn, out, &request, &mut plan, route, from, pages, ex, &arrived)).await;
+                    let outcome = Box::pin(duplex::run(inn, to, &request, &mut plan, route, from, pages, ex, &arrived)).await;
                     ex.bytes_in += arrived.get();
                     outcome
                 }
@@ -360,7 +379,7 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
             ex.status = status;
             ex.term = ex.fate.end(term);
             let page = pages.render(status, true, ex);
-            ex.bytes_out += page.len() as u64;
+            *ex.bytes_out.get_mut() += page.len() as u64;
             let _ = out.answer(page, plan.client_head, &Pace::default()).await;
             false
         }

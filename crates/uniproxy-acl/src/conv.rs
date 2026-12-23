@@ -14,7 +14,7 @@
 //! Converters that build a new string allocate it. Pure integer converters do not.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -26,11 +26,15 @@ use crate::ctx::Ctx;
 use crate::fetch::ArgSpec;
 use crate::lists::{Columns, List, Lists};
 use crate::sample::{Arg, Kind, Sample};
+use crate::var_cond::VarCond;
 
 mod addr;
+mod capture_write;
 mod crypto;
 mod curve;
 mod date;
+mod debug;
+mod effect;
 mod encode;
 mod fingerprint;
 mod fix;
@@ -46,11 +50,16 @@ mod not_impl;
 mod proto;
 mod rfc7239;
 mod rfc7239_parse;
+mod runtime;
 mod string;
 mod table;
 mod tr;
+mod var_write;
+mod when;
 mod x509_err;
 
+pub use debug::DEBUG_MAX;
+pub use effect::Effect;
 pub use hash::crc32c;
 pub use json::{JsonPath, JsonStep};
 pub use map::Lookup;
@@ -63,6 +72,10 @@ use json::{c_json, c_json_query, c_jwt_header_query, c_jwt_payload_query, prep_j
 use map::{c_map, prep_map_named};
 use string::{c_add_item, c_concat, c_cut_crlf, c_field, c_language, c_length, c_lower, c_ltrim, c_nbsrv, c_regsub, c_reverse, c_reverse_dom, c_rtrim, c_secure_memcmp, c_strcmp, c_upper, c_word, prep_add_item, prep_char_set, prep_field, prep_language, prep_regsub};
 use tr::{c_has_ctl, c_tr, prep_has_ctl, prep_tr};
+use capture_write::{c_capture, prep_capture_req, prep_capture_res};
+use debug::{c_debug, prep_debug};
+use var_write::{c_set_var, c_unset_var, prep_set_var, prep_unset_var};
+use when::{c_when, prep_when};
 use x509_err::c_x509_v_err_str;
 
 #[cfg(test)]
@@ -113,6 +126,14 @@ pub enum Data {
     Time(uniproxy_time::Format),
     /// `jwt_verify*`: the algorithm and the key.
     Jwt(Box<jwt::Spec>),
+    /// `set-var` and `unset-var`: the variable, and the conditions of `set-var`.
+    VarWrite { name: Arc<str>, conds: Vec<VarCond> },
+    /// `capture-req` and `capture-res`: the slot, and whether it is a response slot.
+    CaptureWrite { response: bool, id: usize },
+    /// `debug`: the prefix of its lines.
+    Debug { prefix: Arc<str> },
+    /// `when`: the condition.
+    When(Box<when::Spec>),
 }
 
 /// Where the configuration-time environment comes from: the directory that relative file names
@@ -126,6 +147,8 @@ pub struct PrepEnv<'a> {
     pub names: Option<&'a crate::names::Names>,
     /// The lists of the configuration. Without, each use of a file has a list of its own.
     pub lists: Option<&'a Lists>,
+    /// The named ACLs, for `when(acl,<name>)`.
+    pub acls: Option<&'a HashMap<String, Arc<crate::cond::Acl>>>,
 }
 
 impl PrepEnv<'_> {
@@ -165,6 +188,11 @@ impl ConvDef {
     pub fn of_token(&self) -> bool {
         self.name.starts_with("jwt_verify")
     }
+}
+
+/// Whether a converter gives back a sample of the type it was given (`set-var`, 7.3.1 "same").
+pub fn keeps_type(name: &str) -> bool {
+    matches!(name, "set-var" | "unset-var" | "capture-req" | "capture-res" | "when" | "debug")
 }
 
 /// Finds a converter by its exact name (`map_str_int`, `lower`, ...).
@@ -346,6 +374,7 @@ const INT_IN: &[Kind] = &[Kind::Int];
 const IP_IN: &[Kind] = &[Kind::Ip];
 const BIN_IN: &[Kind] = &[Kind::Bin];
 const BOOL_IN: &[Kind] = &[Kind::Bool];
+const ANY_IN: &[Kind] = &[Kind::Bool, Kind::Int, Kind::Ip, Kind::Str, Kind::Bin];
 const INT_OUT_IN: &[Kind] = &[Kind::Int];
 
 pub use not_impl::NOT_IMPLEMENTED;
@@ -480,6 +509,15 @@ pub static TABLE: &[ConvDef] = &[
         prep: Some(curve::prep_curve2name),
         f: curve::c_curve2name,
     },
+    ConvDef { name: "debug", args: some(0, 2), sig: "ss", input: ANY_IN, out: Kind::Str, prep: Some(prep_debug), f: c_debug },
+    ConvDef { name: "when", args: some(1, 2), sig: "ss", input: ANY_IN, out: Kind::Str, prep: Some(prep_when), f: c_when },
+    ConvDef { name: "capture-req", args: some(1, 1), sig: "i", input: ANY_IN, out: Kind::Str, prep: Some(prep_capture_req), f: c_capture },
+    ConvDef { name: "capture-res", args: some(1, 1), sig: "i", input: ANY_IN, out: Kind::Str, prep: Some(prep_capture_res), f: c_capture },
+    ConvDef { name: "set-var", args: some(1, 9), sig: "vssssssss", input: ANY_IN, out: Kind::Str, prep: Some(prep_set_var), f: c_set_var },
+    ConvDef { name: "unset-var", args: some(1, 1), sig: "v", input: ANY_IN, out: Kind::Str, prep: Some(prep_unset_var), f: c_unset_var },
+    ConvDef { name: "srv_is_up", args: ArgSpec::None, sig: "", input: STR_IN, out: Kind::Bool, prep: None, f: runtime::c_srv_is_up },
+    ConvDef { name: "srv_queue", args: ArgSpec::None, sig: "", input: STR_IN, out: Kind::Int, prep: None, f: runtime::c_srv_queue },
+    ConvDef { name: "fe_exists", args: ArgSpec::None, sig: "", input: STR_IN, out: Kind::Bool, prep: None, f: runtime::c_fe_exists },
     ConvDef {
         name: "x509_v_err_str",
         args: ArgSpec::None,
@@ -523,6 +561,7 @@ pub static MAP_TABLE: &[ConvDef] = map_defs![
     ("map_reg_int", STR_IN, Kind::Int),
     ("map_reg_ip", STR_IN, Kind::Ip),
     ("map_reg_key", STR_IN, Kind::Str),
+    ("map_regm", STR_IN, Kind::Str),
     ("map_int", INT_OUT_IN, Kind::Str),
     ("map_int_int", INT_OUT_IN, Kind::Int),
     ("map_int_ip", INT_OUT_IN, Kind::Ip),

@@ -88,3 +88,17 @@ fn clients_wait_for_their_own_server_unless_too_many_do() {
         assert_eq!(three_clients_of_a_full_server(", maxqueue: 1").await, (2, 1), "one is served, one waits, one moves");
     });
 }
+
+/// An imported `backend x` with `disabled` keeps its servers, all in maintenance: a request routed
+/// to it gets 503, as HAProxy answers for a backend with no server started.
+#[test]
+fn a_route_whose_servers_are_all_in_maintenance_answers_503() {
+    rt::block_on(async {
+        let off = backend(|_| ok("off"));
+        let yaml = format!("sites:\n  a.test:\n    to:\n      - addr: \"{}\"\n        disabled: true\n", off.addr);
+        let p = proxy(&yaml, HttpOptions::default());
+        let status = client(move || one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap().status).await;
+        assert_eq!(status, 503);
+        assert!(off.seen.borrow().is_empty());
+    });
+}

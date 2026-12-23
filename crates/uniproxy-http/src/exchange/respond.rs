@@ -2,19 +2,21 @@
 //! whether both connections can be used again.
 
 use std::cell::Cell;
+use std::pin::pin;
 use std::time::Duration;
 
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_core::lb::Lease;
 use uniproxy_core::pace::{Pace, Way};
+use uniproxy_core::sessions::Session;
 use uniproxy_h1::{BodyKind, Header, Limits, Method, Response, Status, Version, connection_tokens, parse_response, response_body};
 use uniproxy_route::RouteId;
 use uniproxy_rt as rt;
 use uniproxy_rules::{Bandwidth, Suspend, TimeoutKind, Verdict};
 
 use super::acquire::Acquired;
-use super::{Answer, Body, Exchange, Fail, Head, Outlet, Owned, compress};
+use super::{Answer, Body, Caller, Exchange, Fail, Head, Outlet, Owned, compress};
 use uniproxy_core::greeting::session_of;
 
 use crate::bad_message;
@@ -37,6 +39,7 @@ const BAD: Fail = Fail::Answer(502, "SH");
 pub(super) struct Answered<'a> {
     pub conn: &'a Acquired,
     pub client: Addr,
+    pub session: &'a Session,
     /// Holds the head and whatever followed it.
     pub buf: Option<Buf>,
     pub head_len: usize,
@@ -67,7 +70,7 @@ pub(super) struct Passed {
 
 /// Passes `answered` on to the client.
 pub(super) async fn respond<O: Outlet>(
-    out: &mut O,
+    to: &mut Caller<'_, O>,
     plan: &mut Plan,
     route: &ProxyRoute,
     answered: Answered<'_>,
@@ -75,7 +78,8 @@ pub(super) async fn respond<O: Outlet>(
     ex: &mut Exchange,
 ) -> Result<Passed, Fail> {
     let w = pages.w;
-    let Answered { conn: Acquired { server, lease, reused }, client, mut buf, head_len, asked, idle, pace } = answered;
+    let Caller { out, watch } = to;
+    let Answered { conn: Acquired { server, lease, reused }, client, session, mut buf, head_len, asked, idle, pace } = answered;
     let limits = Limits { max_head_bytes: w.svc.opts.max_response_head, ..w.svc.limits };
     let bytes = &buf.as_ref().expect("buffer").as_slice()[..head_len];
     let mut fields = Room::within(bytes, &limits);
@@ -170,7 +174,7 @@ pub(super) async fn respond<O: Outlet>(
         rules: [&router.site_config(router.site_of(id)).response_headers, &router.route_config(id).response_headers],
         body: if coding.is_some() { BodyKind::Chunked } else { shown_kind },
         keep_length,
-        close: plan.client_close || cut_request || (shown_kind == BodyKind::UntilClose && coding.is_none()) || rt::shutdown_requested(),
+        close: plan.client_close || cut_request || (shown_kind == BodyKind::UntilClose && coding.is_none()) || session.stops(w.svc.opts.close_spread),
         upgrade,
     };
     let close_client = shown.close;
@@ -191,15 +195,24 @@ pub(super) async fn respond<O: Outlet>(
 
     if upgrade {
         let early = buf.as_ref().expect("buffer").as_slice().to_vec();
-        let moved = Tunnelled { ex, up: Cell::new(0), down: Cell::new(0) };
-        Box::pin(out.tunnel(server, &early, plan.times.tunnel, pace, &|way, n| moved.count(way, n))).await;
+        // Counted as they go: a client may end the tunnel by resetting its stream, which drops
+        // everything that is at work on it.
+        let (up, down) = (Cell::from_mut(&mut ex.bytes_in), &ex.bytes_out);
+        let count = |way, n| {
+            let sum = match way {
+                Way::Up => up,
+                Way::Down => down,
+            };
+            sum.set(sum.get() + n);
+        };
+        Box::pin(out.tunnel(server, &early, plan.times.tunnel, pace, &count)).await;
         return Ok(Passed { client_open: false, server_clean: false, cut_request });
     }
     let mut store = writer.as_mut().map(|wr| move |d: &[u8]| {
         wr.body(d);
     });
-    let relayed = out
-        .relay(Body {
+    let relayed = {
+        let relay = pin!(out.relay(Body {
             server,
             buf: &mut buf,
             kind: shown_kind,
@@ -208,21 +221,20 @@ pub(super) async fn respond<O: Outlet>(
             coding: coding.as_mut(),
             tap: store.as_mut().map(|s| s as &mut dyn FnMut(&[u8])),
             trailers: plan.wants_trailers,
+            sent: &ex.bytes_out,
+        }));
+        watch.during(relay).await.unwrap_or(Err(BodyError::Sink))
+    };
+    // The response is cut, and the client can only see that it ends. A cut response is never
+    // stored: the writer is dropped.
+    relayed.map_err(|e| {
+        Fail::Gone(match e {
+            BodyError::Sink => "CD",
+            BodyError::SinkTimeout => "cD",
+            BodyError::Timeout => "sD",
+            BodyError::Source | BodyError::Framing(_) | BodyError::TooLarge => "SD",
         })
-        .await;
-    match relayed {
-        Ok(n) => ex.bytes_out += n,
-        // The response is cut, and the client can only see that it ends. A cut response is
-        // never stored: the writer is dropped.
-        Err(e) => {
-            return Err(Fail::Gone(match e {
-                BodyError::Sink => "CD",
-                BodyError::SinkTimeout => "cD",
-                BodyError::Timeout => "sD",
-                BodyError::Source | BodyError::Framing(_) | BodyError::TooLarge => "SD",
-            }));
-        }
-    }
+    })?;
     if let Some(wr) = writer {
         wr.finish(unix_now());
     }
@@ -235,31 +247,6 @@ pub(super) async fn respond<O: Outlet>(
         && w.svc.site_ext[plan.site].options.connection == uniproxy_config::model::ConnMode::KeepAlive
         && buf.as_ref().is_some_and(|b| b.is_empty());
     Ok(Passed { client_open: !close_client, server_clean, cut_request })
-}
-
-/// The bytes of a tunnel. They count also when the client ends it by resetting its stream, which
-/// drops everything that is at work on it.
-struct Tunnelled<'a> {
-    ex: &'a mut Exchange,
-    up: Cell<u64>,
-    down: Cell<u64>,
-}
-
-impl Tunnelled<'_> {
-    fn count(&self, way: Way, n: u64) {
-        let sum = match way {
-            Way::Up => &self.up,
-            Way::Down => &self.down,
-        };
-        sum.set(sum.get() + n);
-    }
-}
-
-impl Drop for Tunnelled<'_> {
-    fn drop(&mut self) {
-        self.ex.bytes_in += self.up.get();
-        self.ex.bytes_out += self.down.get();
-    }
 }
 
 /// The stick entries of the request are written with the server that answered, as HAProxy does
@@ -341,7 +328,7 @@ async fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &Ser
         let bytes = pages.finish(reply::rule_reply(w, plan.site, &r, plan.client_close), plan.client_close, ex);
         ex.status = reply::status_of(&bytes);
         ex.term = "PR";
-        ex.bytes_out = bytes.len() as u64;
+        ex.bytes_out.set(bytes.len() as u64);
         return ruled(Some(Edited::Reply(bytes)));
     }
     let (status, reason, headers) = (edits.status(), edits.reason(), edits.response_headers());

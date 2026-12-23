@@ -97,7 +97,8 @@ impl Poller {
             let more = err || e & (libc::EPOLLRDHUP | libc::EPOLLPRI) != 0;
             let readable = more || e & libc::EPOLLIN != 0;
             let writable = err || e & libc::EPOLLOUT != 0;
-            events.push(Event { key, readable, writable, more });
+            let left = err || e & libc::EPOLLRDHUP != 0;
+            events.push(Event { key, readable, writable, more, left });
         }
         Ok(())
     }

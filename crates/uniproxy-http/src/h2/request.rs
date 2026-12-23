@@ -11,7 +11,7 @@ use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::pipe::{End, Patience, pipe_at};
 use uniproxy_h1::{BodyKind, Header, Limits, Request, Status, Version, is_forbidden_trailer, parse_response};
 use uniproxy_h2conn::ErrorCode;
-use uniproxy_rt::{self as rt, AsyncStream};
+use uniproxy_rt::{self as rt, AsyncStream, Leaving};
 
 use super::extended::{Extended, Tunnel};
 use super::link::{Inbox, Link};
@@ -187,7 +187,9 @@ async fn serve(link: &Link<Serving>, id: u32, came: Arrival, fields: Fields, end
     match decided {
         Ok(plan) => {
             let from = exchange::From { peer: who.peer, client: who.as_client(), session: &conn.session, first: id == 1, last_server: last_server.get() };
-            exchange::run(&mut Http2In { stream, extended: extended.is_some() }, &mut out, plan, from, w, &mut done.ex).await;
+            // A client that leaves, or resets the stream, ends this whole task.
+            let (inn, mut never) = (&mut Http2In { stream, extended: extended.is_some() }, Leaving::NEVER);
+            exchange::run(inn, &mut out, plan, from, &mut never, w, &mut done.ex).await;
             last_server.set(done.ex.served_by.or(last_server.get()));
         }
         Err(OwnReply { bytes, delay, cached, pace, .. }) => {
@@ -220,7 +222,7 @@ struct Finished<'a> {
 impl Drop for Finished<'_> {
     fn drop(&mut self) {
         if self.reset {
-            self.ex.term = "CD";
+            self.ex.term = self.ex.abandoned();
         }
         access_log::finished(self.w, self.who, self.reached, self.line.as_ref(), &mut self.ex, self.txn, &self.came);
     }
@@ -455,15 +457,15 @@ impl Outlet for Http2Out<'_> {
         Ok(())
     }
 
-    async fn relay(&mut self, body: Body<'_>) -> Result<u64, BodyError> {
+    async fn relay(&mut self, body: Body<'_>) -> Result<(), BodyError> {
         if self.done {
-            return Ok(0);
+            return Ok(());
         }
-        let Body { server, buf, kind, limits, idle, coding, tap, trailers: _ } = body;
+        let Body { server, buf, kind, limits, idle, coding, tap, trailers: _, sent } = body;
         let how = BodyLimits { framing: limits, max: None, idle, trailers: true };
         // A stream without a length is passed on as it comes, not when the encoder is full.
         let flush = matches!(kind, BodyKind::Chunked | BodyKind::UntilClose);
-        let mut out = Outflow { stream: self.stream, coding, tap, flush, idle, sent: 0 };
+        let mut out = Outflow { stream: self.stream, coding, tap, flush, idle, sent };
         match kind {
             BodyKind::Length(mut left) => {
                 while left > 0 {
@@ -506,9 +508,8 @@ impl Outlet for Http2Out<'_> {
             }
             BodyKind::None => out.push(&[], true).await?,
         }
-        let sent = out.sent;
         self.done = true;
-        Ok(sent)
+        Ok(())
     }
 
     async fn tunnel(&mut self, server: &ServerConn, early: &[u8], patience: Patience, pace: &Pace, count: &dyn Fn(Way, u64)) {
@@ -563,7 +564,7 @@ struct Outflow<'a, 'w> {
     tap: Tap<'w>,
     flush: bool,
     idle: Idle<'w>,
-    sent: u64,
+    sent: &'w Cell<u64>,
 }
 
 impl Outflow<'_, '_> {
@@ -600,8 +601,9 @@ impl Outflow<'_, '_> {
         if let Some(t) = &mut self.tap {
             t(data);
         }
-        self.sent += data.len() as u64;
-        self.stream.send_data(data, end, self.idle).await
+        self.stream.send_data(data, end, self.idle).await?;
+        self.sent.set(self.sent.get() + data.len() as u64);
+        Ok(())
     }
 }
 

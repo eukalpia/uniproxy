@@ -53,6 +53,7 @@ fn listener(server: SocketAddr, limits: &str, rules: &[&str], idle: Duration) ->
         queue_timeout: Duration::from_secs(2),
         patience: idle.into(),
         retries: 0,
+        abort_on_close: false,
         accept_proxy: false,
         tls: None,
         gate: Gate::new("t", 100, Global::new(100)),

@@ -22,6 +22,19 @@ pub(crate) struct Place<'a> {
 }
 
 impl<'a> Place<'a> {
+    /// Writes a `debug` line to the global log: the prefix, then the sample with its control bytes
+    /// escaped. Without a global log the line has nowhere to go.
+    pub(crate) fn debug_line(&self, prefix: &str, sample: &[u8]) {
+        let w = self.w;
+        let (Some(logs), Some(spec)) = (w.log.as_ref(), w.svc.log.global.as_ref()) else { return };
+        let Some(log) = logs.get(spec.handle) else { return };
+        log.log(|lb| {
+            lb.push_logline(prefix.as_bytes());
+            lb.push_str(": ");
+            lb.push_logline(sample);
+        });
+    }
+
     fn gate(&self) -> &'a Gate {
         self.w.svc.gate(self.tls)
     }
@@ -83,6 +96,8 @@ impl<'a> Place<'a> {
             "fe_conn" => svc.gate(tls).open() as u64,
             "fe_sess_rate" => svc.stats.connection_rate(id),
             "fe_req_rate" => svc.stats.request_rate(id),
+            // `fe_exists`: the frontend is there (the lookup above found it).
+            "fe_exists" => 1,
             _ => return None,
         })
         .ok()
@@ -148,6 +163,8 @@ impl<'a> Known<'a> {
         match which {
             Fact::Announced(kind) => Some(Sample::Str(self.announced?.get(kind)?.into())),
             Fact::FirstRequest => Some(Sample::Bool(self.came.first)),
+            Fact::Anomaly => self.ex.map(|ex| Sample::Bool(crate::access_log::is_anomalous(ex))),
+            Fact::Forwarded => self.ex.map(|ex| Sample::Bool(ex.server.is_some())),
             Fact::ClientStream => Some(Sample::Int(i64::from(self.came.stream))),
             Fact::LastRuleFile => Some(Sample::Str(last_rule()?.file.clone().into_bytes().into())),
             Fact::LastRuleLine => Some(Sample::Int(i64::from(last_rule()?.line))),

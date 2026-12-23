@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::acl::{Acl, Tri};
 
-use crate::conv::Scratch;
+use crate::conv::{Effect, Scratch};
 use crate::ctx::Ctx;
 
 /// One term of a condition: an ACL, optionally negated.
@@ -23,6 +23,11 @@ pub struct Condition {
 }
 
 impl Condition {
+    /// Tells `f` what the converters of this condition do besides their results.
+    pub fn effects(&self, f: &mut dyn FnMut(Effect<'_>)) {
+        self.groups.iter().flatten().for_each(|term| term.acl.effects(f));
+    }
+
     /// Evaluates the condition. Does not allocate on the path of matching expressions.
     #[inline]
     pub fn eval(&self, ctx: &dyn Ctx, scratch: &mut Scratch) -> bool {

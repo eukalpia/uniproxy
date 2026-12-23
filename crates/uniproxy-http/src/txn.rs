@@ -30,6 +30,8 @@ pub(crate) struct Txn {
     id: OnceCell<Vec<u8>>,
     /// The capture slots of the request, and those of the response.
     captured: [RefCell<Vec<Option<Vec<u8>>>>; 2],
+    /// The declared length of each slot in `captured`: what a converter stores is cut to it.
+    captured_len: [RefCell<Vec<usize>>; 2],
     session: SessionVars,
 }
 
@@ -42,6 +44,7 @@ impl Txn {
             last_rule: RefCell::default(),
             id: OnceCell::new(),
             captured: Default::default(),
+            captured_len: Default::default(),
             session: Rc::clone(session),
         }
     }
@@ -68,6 +71,7 @@ impl Txn {
         let mut captured = self.captured[usize::from(response)].borrow_mut();
         if captured.is_empty() {
             *captured = slots.fill(headers);
+            *self.captured_len[usize::from(response)].borrow_mut() = slots.specs.iter().map(|s| s.len).collect();
         }
     }
 
@@ -94,8 +98,9 @@ impl Txn {
     /// line.
     pub(crate) fn keep(&self, edits: &Edits) {
         for (response, slot, value) in edits.captures() {
+            let len = self.captured_len[usize::from(*response)].borrow().get(*slot).copied().unwrap_or(usize::MAX);
             if let Some(at) = self.captured[usize::from(*response)].borrow_mut().get_mut(*slot) {
-                *at = Some(value.clone());
+                *at = Some(value[..value.len().min(len)].to_vec());
             }
         }
         self.log_level.set(edits.log_level().or(self.log_level.get()));

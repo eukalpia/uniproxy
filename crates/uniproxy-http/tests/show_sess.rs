@@ -2,6 +2,7 @@
 
 use std::io::Write;
 use std::net::SocketAddr;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use uniproxy_core::sessions::{self, View, Which};
@@ -84,14 +85,17 @@ fn waiting(client: SocketAddr) -> View {
 
 #[test]
 fn a_request_that_waits_for_its_server_ends_at_once_and_the_log_says_who_ended_it() {
-    let (server, _) = counting_backend(Duration::from_secs(20));
+    let (server, at_work) = counting_backend(Duration::from_secs(20));
     let since = Instant::now();
-    let seen = log_lines("%HP %ST %tsc", &format!("    to: [\"{server}\"]\n    health: off\n"), 1, |p| {
+    let seen = log_lines("%HP %ST %tsc", &format!("    to: [\"{server}\"]\n    health: off\n"), 1, move |p| {
         let mut c = connect(p);
         c.write_all(GET).unwrap();
+        while at_work.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
         assert!(rt::block_on(sessions::kill(waiting(c.local_addr().unwrap()).id)));
         assert!(closed(&mut c));
     });
-    assert_eq!(seen, ["/ - KD--"]);
+    assert_eq!(seen, ["/ - KH--"]);
     assert!(since.elapsed() < Duration::from_secs(10), "the server is not waited for");
 }

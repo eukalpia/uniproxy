@@ -73,7 +73,7 @@ pub(crate) async fn serve_h2<C: AsyncStream + 'static>(client: C, first: Buf, co
 /// Connection timers: the SETTINGS ACK timeout (inside `Connection::tick`) and the keep-alive
 /// idle timeout when no stream is open.
 async fn tick(link: Rc<Link<Serving>>) {
-    let keepalive = link.side.w.svc.opts.keepalive_timeout;
+    let opts = &link.side.w.svc.opts;
     let mut without_streams = None;
     while !link.is_closed() {
         rt::sleep(Duration::from_millis(500)).await;
@@ -88,8 +88,8 @@ async fn tick(link: Rc<Link<Serving>>) {
             without_streams = None;
             Duration::ZERO
         };
-        let stopping = rt::shutdown_requested();
-        let idle = unused && rested >= keepalive;
+        let stopping = link.side.conn.session.stops(opts.close_spread);
+        let idle = unused && rested >= opts.keepalive_timeout;
         if failed || idle || (stopping && unused) {
             link.conn.borrow_mut().last_words();
             link.stop();

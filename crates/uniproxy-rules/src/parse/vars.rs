@@ -1,7 +1,7 @@
 //! The `set-var` and `set-var-fmt` actions: the variable name and its `<cond>` list.
 
 use uniproxy_acl::conv::is_var_name;
-use crate::rule::Action;
+use crate::rule::{Action, Phase};
 use crate::vars::VarCond;
 use super::{Cx, PResult, perr};
 
@@ -11,7 +11,25 @@ pub(super) fn var_name(cx: &Cx) -> PResult<String> {
     if !is_var_name(name) {
         return perr(cx.kw_pos, format!("invalid variable name '{name}'"));
     }
+    if !scope_allowed(name, cx.phase) {
+        return perr(cx.kw_pos, scope_message(name, cx.phase));
+    }
     Ok(name.to_owned())
+}
+
+/// Whether a rule of `phase` may write the variable `name`. The connection and session phases
+/// run before a stream exists, so only `proc` and `sess` have a place there (vars.c keeps
+/// `txn`, `req` and `res` in the stream).
+pub(super) fn scope_allowed(name: &str, phase: Phase) -> bool {
+    let scope = name.split('.').next().unwrap_or("");
+    match phase {
+        Phase::TcpRequestConnection | Phase::TcpRequestSession => matches!(scope, "proc" | "sess"),
+        _ => true,
+    }
+}
+
+pub(super) fn scope_message(name: &str, phase: Phase) -> String {
+    format!("variable '{name}' cannot be set in {}: only proc. and sess. exist before a stream", phase.keyword())
 }
 
 fn var_conds(cx: &Cx) -> PResult<Vec<VarCond>> {

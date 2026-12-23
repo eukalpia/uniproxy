@@ -129,6 +129,9 @@ impl<'a> ReqCtx<'a> {
 }
 
 impl Ctx for ReqCtx<'_> {
+    fn debug_event(&self, prefix: &str, sample: &[u8]) {
+        self.place.debug_line(prefix, sample);
+    }
     fn req_body(&self) -> Option<&[u8]> {
         self.body
     }
@@ -233,6 +236,9 @@ pub(crate) struct ResCtx<'a> {
 }
 
 impl Ctx for ResCtx<'_> {
+    fn debug_event(&self, prefix: &str, sample: &[u8]) {
+        self.req.debug_event(prefix, sample);
+    }
     fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
         self.req.counter(name, arg)
     }

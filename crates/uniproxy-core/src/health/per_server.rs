@@ -7,21 +7,31 @@ use uniproxy_config::model::{Backend, BackendTls, HealthCheck};
 
 use super::{CheckParams, HttpProbe, Probe};
 use super::target::wants_tls;
+use crate::mail::Alert;
 use crate::upstream::TlsBuilder;
 
 /// The check of each server of a pool; `None` for one that is not checked and counts as up.
+/// With `alert`, a change of state of any of the servers is mailed (see [`crate::mail`]).
 #[derive(Debug, Clone, Default)]
-pub struct Checks(Arc<[Option<CheckParams>]>);
+pub struct Checks {
+    each: Arc<[Option<CheckParams>]>,
+    alert: Option<Alert>,
+}
 
 impl Checks {
     /// The same check for each of `servers` servers.
     pub fn alike(check: CheckParams, servers: usize) -> Checks {
-        Checks(vec![Some(check); servers].into())
+        Checks { each: vec![Some(check); servers].into(), alert: None }
     }
 
     /// The check of server `i`.
     pub fn of(&self, i: usize) -> Option<&CheckParams> {
-        self.0.get(i)?.as_ref()
+        self.each.get(i)?.as_ref()
+    }
+
+    /// Where the changes of the servers are mailed, if anywhere.
+    pub fn alert(&self) -> Option<&Alert> {
+        self.alert.as_ref()
     }
 }
 
@@ -33,13 +43,19 @@ pub struct ChecksBuilder<'a> {
     /// The acl set that formats and expressions of the checks are compiled with.
     acls: &'a AclSet,
     each: Vec<Option<CheckParams>>,
+    alert: Option<Alert>,
 }
 
 impl<'a> ChecksBuilder<'a> {
     /// Compiles the route's check. An error is a format or an expression that does not compile.
     pub fn new(health: &HealthCheck, backend_tls: &'a BackendTls, acls: &'a AclSet) -> Result<ChecksBuilder<'a>, String> {
         let route = health.enabled.then(|| CheckParams::compile(health, acls)).transpose()?;
-        Ok(ChecksBuilder { route, backend_tls, acls, each: Vec::new() })
+        Ok(ChecksBuilder { route, backend_tls, acls, each: Vec::new(), alert: None })
+    }
+
+    /// Where the changes of the servers of this route are mailed.
+    pub fn alert(&mut self, alert: Option<Alert>) {
+        self.alert = alert;
     }
 
     /// The next `servers` servers are those of `b`.
@@ -57,7 +73,7 @@ impl<'a> ChecksBuilder<'a> {
     }
 
     pub fn done(self) -> Checks {
-        Checks(self.each.into())
+        Checks { each: self.each.into(), alert: self.alert }
     }
 }
 
@@ -68,6 +84,11 @@ pub(super) fn needs_h2(probe: &Probe) -> bool {
         Probe::Http(h) => h.h2,
         _ => false,
     }
+}
+
+/// Whether a connection speaks HTTP/2 by ALPN: its probe does, or its link says `alpn h2`.
+pub(super) fn wants_h2(p: &CheckParams) -> bool {
+    p.alpn_h2 || needs_h2(&p.probe)
 }
 
 fn of_server(route: &CheckParams, b: &Backend, backend_tls: &BackendTls, tls: &mut TlsBuilder) -> Result<Option<CheckParams>, String> {
@@ -104,11 +125,29 @@ fn of_server(route: &CheckParams, b: &Backend, backend_tls: &BackendTls, tls: &m
         p.on_error = own.on_error.unwrap_or(p.on_error);
         p.init_state = own.init_state.unwrap_or(p.init_state);
     }
-    if needs_h2(&p.probe) && wants_tls(p.tls, p.is_moved(), b.tls) {
-        // HTTP/2 by ALPN: the check's own TLS, whatever the traffic speaks.
+    settle_tls(&mut p, b, backend_tls, tls)?;
+    // Each link is a connection of its own: its values, else the check's, then its TLS.
+    let links = std::mem::take(&mut p.links);
+    let mut resolved = Vec::with_capacity(links.len());
+    for link in links {
+        let mut view = super::links::resolve(&p, link);
+        settle_tls(&mut view, b, backend_tls, tls)?;
+        resolved.push(view);
+    }
+    p.links = resolved;
+    Ok(Some(p))
+}
+
+/// The check's own TLS when the connection has none to use: HTTP/2 by ALPN takes TLS that offers
+/// `h2`, whatever the traffic speaks; a check to a server without TLS takes the route's TLS.
+fn settle_tls(p: &mut CheckParams, b: &Backend, backend_tls: &BackendTls, tls: &mut TlsBuilder) -> Result<(), String> {
+    if p.alpn_h2 && !wants_tls(p.tls, p.is_moved(), b.tls) {
+        return Err("alpn h2 needs TLS on this connection".into());
+    }
+    if wants_h2(p) && wants_tls(p.tls, p.is_moved(), b.tls) {
         p.own_tls = tls.server(&Backend { tls: true, http2: true, ..b.clone() }, backend_tls)?;
     } else if !b.tls && wants_tls(p.tls, p.is_moved(), false) {
         p.own_tls = tls.server(&Backend { tls: true, ..b.clone() }, backend_tls)?;
     }
-    Ok(Some(p))
+    Ok(())
 }

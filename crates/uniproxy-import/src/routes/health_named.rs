@@ -58,7 +58,7 @@ fn of_section(p: &Proxy, cx: &mut Ctx<'_>) -> Option<HealthCheck> {
             return None;
         }
     }
-    rules(&mut hc, p, cx);
+    rules(&mut hc, p, &[], cx);
     Some(hc)
 }
 
