@@ -267,14 +267,14 @@ impl Call {
         let r = &mut *r;
         let before = buf.len();
         loop {
-            r.text_at += put(buf, &r.text[r.text_at..]);
+            r.text_at += buf.append(&r.text[r.text_at..]);
             if r.text_at < r.text.len() {
                 break;
             }
             r.text.clear();
             r.text_at = 0;
             if !r.piece.is_empty() {
-                r.piece_at += put(buf, &r.piece[r.piece_at..]);
+                r.piece_at += buf.append(&r.piece[r.piece_at..]);
                 if r.piece_at < r.piece.len() {
                     break;
                 }
@@ -323,18 +323,9 @@ impl Call {
     /// `n` bytes of the body have been handed out: the server may send as many more.
     fn done_with(&self, n: usize) {
         if let Some(id) = self.id.get() {
-            self.link.consumed(id, n);
+            self.link.consumed(id, &self.reply.inbox, n);
         }
     }
-}
-
-/// Copies as much of `from` as `buf` has room for.
-fn put(buf: &mut Buf, from: &[u8]) -> usize {
-    let spare = buf.spare_mut();
-    let n = spare.len().min(from.len());
-    spare[..n].copy_from_slice(&from[..n]);
-    buf.commit(n);
-    n
 }
 
 /// Writes a response head in its HTTP/1 form and says how what follows it is framed.
@@ -405,7 +396,6 @@ impl Drop for Call {
             return;
         };
         self.link.unregister(id);
-        self.link.consumed(id, self.receiving.borrow().piece.len());
         let _ = self.link.conn.borrow_mut().send_reset(id, ErrorCode::CANCEL);
         self.link.flush_soon();
         // Nothing at all has come for a while: the connection may be dead, and the next request

@@ -354,6 +354,11 @@
   ours: "нет"
   note: "очерёдность кадров между соединениями задаёт планировщик потоков; число кадров за раз не ограничивается"
 
+"global/h2-workaround-bogus-websocket-clients":
+  status: done
+  ours: "limits.http2.websocket: false (crates/uniproxy-config/src/model/http2.rs, crates/uniproxy-http/src/h2/{settings,extended}.rs); crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; тесты: uniproxy-http tests/websocket.rs it_can_be_switched_off, a_stream_of_http2_is_a_websocket; uniproxy-import tests/tune_h2.rs websocket_over_http2_can_be_switched_off"
+  note: "SETTINGS_ENABLE_CONNECT_PROTOCOL не объявляется, браузер открывает для WebSocket соединение HTTP/1.1"
+
 "global/tune.h2.fe.enabled":
   status: done
   ours: "crates/uniproxy-config/src/model/http2.rs, decode/http2.rs (limits.http2, limits.http2_upstream); crates/uniproxy-http/src/h2/settings.rs; crates/uniproxy/src/services.rs (ALPN без h2), crates/uniproxy-http/src/h1.rs и serve.rs (h2c); тест: uniproxy-http tests/http2_limits.rs with_http2_disabled_a_client_that_starts_with_the_preface_gets_no_http2; uniproxy-import tests/tune_h2.rs the_kill_switch_takes_http2_off"

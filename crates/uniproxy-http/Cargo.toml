@@ -11,6 +11,10 @@ publish.workspace = true
 # SIMD byte search (SSE2/AVX2/NEON chosen at run time); already used by regex.
 memchr = "2.8"
 regex = "1.13"
+# The keys of the WebSocket handshake: SHA-1, base64 and random bytes. All in the tree already.
+base64 = "0.23"
+getrandom = "0.3"
+ring = "0.17.14"
 uniproxy-addr = { workspace = true }
 uniproxy-buf = { workspace = true }
 uniproxy-pace = { workspace = true }

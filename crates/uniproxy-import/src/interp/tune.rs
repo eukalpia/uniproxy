@@ -16,6 +16,8 @@ pub struct Tune {
     pub streams: Option<u32>,
     pub window: Option<u32>,
     pub h2: Option<bool>,
+    /// `h2-workaround-bogus-websocket-clients` takes it away.
+    pub websocket: Option<bool>,
     pub max_total_streams: Option<u32>,
     pub max_frame_size: Option<u32>,
     pub header_table_size: Option<u32>,
@@ -85,6 +87,14 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
     }
     let t = &mut g.tune;
     let (slot, range) = match kw {
+        "h2-workaround-bogus-websocket-clients" if args.is_empty() => {
+            t.websocket = Some(false);
+            return true;
+        }
+        "no" if matches!(args, [w] if w.is("h2-workaround-bogus-websocket-clients")) => {
+            t.websocket = None;
+            return true;
+        }
         "tune.h2.fe.enabled" => {
             match args {
                 [w] if w.is("on") => t.h2 = Some(true),

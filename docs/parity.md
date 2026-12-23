@@ -10,7 +10,7 @@
 
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Глобальная секция (3.x) | 319 | 49 | 14 | 21 | 91 | 144 | 33.8% |
+| Глобальная секция (3.x) | 319 | 50 | 14 | 21 | 91 | 143 | 34.2% |
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 63 | 55 | 9 | 3 | 71 | 50.3% |
 | Действия правил (4.3 / 4.4) | 82 | 40 | 14 | 3 | 10 | 15 | 69.4% |
 | Опции bind (5.1) | 82 | 30 | 8 | 4 | 8 | 32 | 51.4% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 44 | 42 | 0 | 4 | 64 | 43.3% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 0 | 0 | 10 | 0.0% |
-| **Итого** | **2035** | **984** | **282** | **46** | **149** | **574** | **62.1%** |
+| **Итого** | **2035** | **985** | **282** | **46** | **149** | **573** | **62.1%** |
 
 ## Обозначения статусов
 
@@ -101,7 +101,7 @@
 | `h1-case-adjust` | 3.x (стр. 1839) | todo |  |  |
 | `h1-case-adjust-file` | 3.x (стр. 1840) | todo |  |  |
 | `h1-do-not-close-on-insecure-transfer-encoding` | 3.x (стр. 1841) | todo |  |  |
-| `h2-workaround-bogus-websocket-clients` | 3.x (стр. 1842) | todo |  |  |
+| `h2-workaround-bogus-websocket-clients` | 3.x (стр. 1842) | done | limits.http2.websocket: false (crates/uniproxy-config/src/model/http2.rs, crates/uniproxy-http/src/h2/{settings,extended}.rs); crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; тесты: uniproxy-http tests/websocket.rs it_can_be_switched_off, a_stream_of_http2_is_a_websocket; uniproxy-import tests/tune_h2.rs websocket_over_http2_can_be_switched_off | SETTINGS_ENABLE_CONNECT_PROTOCOL не объявляется, браузер открывает для WebSocket соединение HTTP/1.1 |
 | `hard-stop-after` | 3.x (стр. 1843) | done | run.hard_stop_after -> crates/uniproxy/src/main.rs (HARD_STOP, поток сигналов); тест hard_stop_after_cuts_a_long_request |  |
 | `harden.reject-privileged-ports.tcp` | 3.x (стр. 1844) | todo |  |  |
 | `harden.reject-privileged-ports.quic` | 3.x (стр. 1845) | todo |  |  |

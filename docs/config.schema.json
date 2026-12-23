@@ -1116,6 +1116,10 @@
               "maximum": 10000000,
               "minimum": 1,
               "type": "integer"
+            },
+            "websocket": {
+              "description": "WebSocket внутри соединения HTTP/2 (RFC 8441). false: браузер открывает для него соединение HTTP/1.1. По умолчанию true.",
+              "type": "boolean"
             }
           },
           "required": [],

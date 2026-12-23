@@ -56,3 +56,4 @@ mod support;
 mod timing_rules;
 mod ui;
 mod variables;
+mod websocket;

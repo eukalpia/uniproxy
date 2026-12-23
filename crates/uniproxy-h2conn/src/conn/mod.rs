@@ -242,13 +242,16 @@ impl Connection {
             Role::Server => (setting_id::MAX_CONCURRENT_STREAMS, s.max_concurrent_streams),
             Role::Client => (setting_id::ENABLE_PUSH, 0),
         };
-        let values = [
+        let mut values = vec![
             (setting_id::HEADER_TABLE_SIZE, s.header_table_size),
             streams,
             (setting_id::INITIAL_WINDOW_SIZE, s.initial_window_size),
             (setting_id::MAX_FRAME_SIZE, s.max_frame_size),
             (setting_id::MAX_HEADER_LIST_SIZE, s.max_header_list_size),
         ];
+        if role == Role::Server && s.connect_protocol {
+            values.push((setting_id::ENABLE_CONNECT_PROTOCOL, 1));
+        }
         let mut start = Vec::new();
         if role == Role::Client {
             start.extend_from_slice(CLIENT_PREFACE);

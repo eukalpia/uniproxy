@@ -46,6 +46,41 @@ fn timed(p: SocketAddr, request: &[u8]) -> (Duration, Resp) {
     (began.elapsed(), resp)
 }
 
+/// An upload that is cut must give back the window of what waits for its turn: the connection
+/// lives on, and has only so much of it.
+#[test]
+fn uploads_that_are_cut_do_not_use_up_the_window_of_the_connection() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let slow = l.local_addr().unwrap();
+    let (came, heads) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut s in l.incoming().flatten() {
+            let mut b = [0; 4096];
+            let _ = s.read(&mut b);
+            came.send(()).unwrap();
+            while s.read(&mut b).is_ok_and(|n| n > 0) {}
+        }
+    });
+    rt::block_on(async move {
+        let good = backend(|seen| ok(&seen.body.len().to_string()));
+        let sites = format!("  slow.test:\n    to: [\"{slow}\"]\n    health: off\n    bandwidth: u\n{}", site("good.test", good.addr));
+        let p = proxy(&format!("bandwidth: {{ u: {{ upload: 1000b/s }} }}\nsites:\n{sites}"), HttpOptions::default());
+        client(move || {
+            let mut c = Client::connect(p);
+            for _ in 0..90 {
+                let id = c.head("POST", "slow.test", "/", &[], false);
+                c.data(id, &[b'x'; 16_000], false);
+                heads.recv_timeout(LATE).unwrap();
+                std::thread::sleep(4 * MS);
+                c.reset(id);
+            }
+            let id = c.send("POST", "good.test", "/", &[], Some(&vec![b'y'; 900_000]));
+            assert_eq!(c.read(id).body, b"900000");
+        })
+        .await;
+    });
+}
+
 #[test]
 fn a_download_takes_its_time_and_its_head_does_not() {
     rt::block_on(async {

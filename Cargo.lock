@@ -1364,13 +1364,16 @@ dependencies = [
 name = "uniproxy-http"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "brotli",
  "flate2",
+ "getrandom 0.3.4",
  "libc",
  "memchr",
  "proptest",
  "rcgen",
  "regex",
+ "ring",
  "rustls",
  "uniproxy-acl",
  "uniproxy-acme",

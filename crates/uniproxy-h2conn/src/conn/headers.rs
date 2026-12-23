@@ -119,10 +119,11 @@ impl Connection {
         let is_connect = fields
             .iter()
             .any(|(n, v)| n.as_slice() == b":method" && v.as_slice() == b"CONNECT");
-        let kind = if is_connect {
-            MessageKind::ConnectRequest
-        } else {
-            MessageKind::Request
+        let extended = is_connect && self.cfg.connect_protocol && fields.iter().any(|(n, _)| n.as_slice() == b":protocol");
+        let kind = match (is_connect, extended) {
+            (_, true) => MessageKind::ExtendedConnect,
+            (true, false) => MessageKind::ConnectRequest,
+            (false, false) => MessageKind::Request,
         };
         let pairs = fields.iter().map(|(n, v)| (n.as_slice(), v.as_slice()));
         if let Err(e) = validate_fields(sid, kind, pairs) {
@@ -131,7 +132,8 @@ impl Connection {
         let Ok(content_length) = content_length(&fields) else {
             return self.stream_error(sid, ErrorCode::PROTOCOL_ERROR);
         };
-        if end_stream && content_length.is_some_and(|n| n != 0) {
+        // What follows an extended CONNECT is no body, so it cannot have a length.
+        if content_length.is_some_and(|n| extended || (end_stream && n != 0)) {
             return self.stream_error(sid, ErrorCode::PROTOCOL_ERROR);
         }
         self.opened = self.opened.saturating_add(1);

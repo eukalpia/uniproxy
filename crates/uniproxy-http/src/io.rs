@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::future::{Future, poll_fn};
 use std::io;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -80,19 +80,19 @@ impl<'a> Idle<'a> {
         }
     }
 
-    /// Runs one read, giving up after the allowed silence.
-    pub async fn read<F: Future>(self, f: F) -> Result<F::Output, rt::Elapsed> {
+    /// Runs one read, giving up after the allowed silence. It is taken pinned, because its state
+    /// is large: one that is handed on from function to function is copied by each, and kept twice.
+    pub async fn read<F: Future>(self, f: Pin<&mut F>) -> Result<F::Output, rt::Elapsed> {
         self.run(self.from, f).await
     }
 
     /// The same with one write.
-    pub async fn write<F: Future>(self, f: F) -> Result<F::Output, rt::Elapsed> {
+    pub async fn write<F: Future>(self, f: Pin<&mut F>) -> Result<F::Output, rt::Elapsed> {
         self.run(self.to, f).await
     }
 
-    async fn run<F: Future>(self, limit: Duration, f: F) -> Result<F::Output, rt::Elapsed> {
+    async fn run<F: Future>(self, limit: Duration, mut f: Pin<&mut F>) -> Result<F::Output, rt::Elapsed> {
         let Some(moved) = self.moved else { return rt::timeout(limit, f).await };
-        let mut f = pin!(f);
         let started = Instant::now();
         loop {
             let deadline = started.max(moved.get()) + limit;
@@ -151,7 +151,8 @@ pub async fn read_head_from<S: AsyncStream>(
     limit: Duration,
     began: &Cell<Option<Instant>>,
 ) -> Result<usize, HeadError> {
-    match rt::timeout(limit, head_from(conn, buf, max_head, began)).await {
+    let head = rt::timeout(limit, pin!(head_from(conn, buf, max_head, began))).await;
+    match head {
         Ok(r) => r,
         Err(_) => Err(HeadError::Timeout { started: buf.as_ref().is_some_and(|b| !b.is_empty()) }),
     }
@@ -313,7 +314,8 @@ pub async fn send<T: AsyncStream>(to: &T, buf: Buf, idle: Idle<'_>) -> Result<Bu
         // Boxed: few exchanges are limited, and every one would carry the state of it.
         return Box::pin(send_in_turns(to, buf, idle)).await;
     }
-    send_now(to, buf, idle).await
+    let sending = pin!(to.send_all(buf));
+    sent(idle.write(sending).await)
 }
 
 async fn send_in_turns<T: AsyncStream>(to: &T, mut buf: Buf, idle: Idle<'_>) -> Result<Buf, BodyError> {
@@ -324,13 +326,13 @@ async fn send_in_turns<T: AsyncStream>(to: &T, mut buf: Buf, idle: Idle<'_>) -> 
         }
         let piece = Buf::from_vec(buf.as_slice()[..n].to_vec());
         buf.advance(n);
-        send_now(to, piece, idle).await?;
+        sent(idle.write(pin!(to.send_all(piece))).await)?;
     }
-    send_now(to, buf, idle).await
+    sent(idle.write(pin!(to.send_all(buf))).await)
 }
 
-async fn send_now<T: AsyncStream>(to: &T, buf: Buf, idle: Idle<'_>) -> Result<Buf, BodyError> {
-    match idle.write(to.send_all(buf)).await {
+fn sent(done: Result<(io::Result<()>, Buf), rt::Elapsed>) -> Result<Buf, BodyError> {
+    match done {
         Ok((Ok(()), b)) => Ok(b),
         Ok((Err(_), _)) => Err(BodyError::Sink),
         Err(_) => Err(BodyError::SinkTimeout),
@@ -423,7 +425,7 @@ pub async fn forward_length<F: AsyncStream, T: AsyncStream>(
         let have = buf.as_ref().expect("buffer").len() as u64;
         if have == 0 {
             widen(buf, len);
-            match idle.read(fill(from, buf)).await {
+            match idle.read(pin!(fill(from, buf))).await {
                 Err(_) => return Err(BodyError::Timeout),
                 Ok(Ok(true)) => continue,
                 Ok(Ok(false)) => return Err(BodyError::Source),
@@ -502,7 +504,7 @@ pub async fn forward_chunked<F: AsyncStream, T: AsyncStream>(
         if fast {
             widen(buf, u64::MAX);
         }
-        match idle.read(fill(from, buf)).await {
+        match idle.read(pin!(fill(from, buf))).await {
             Err(_) => return Err(BodyError::Timeout),
             Ok(Ok(true)) => {}
             Ok(Ok(false)) => return Err(BodyError::Source),
@@ -602,7 +604,7 @@ pub(crate) async fn forward_encoded<F: AsyncStream, T: AsyncStream>(
         if done {
             return Ok(sent);
         }
-        match idle.read(fill(from, buf)).await {
+        match idle.read(pin!(fill(from, buf))).await {
             Err(_) => return Err(BodyError::Timeout),
             Ok(Ok(true)) => {}
             Ok(Ok(false)) if body == BodyKind::UntilClose => eof = true,
@@ -773,7 +775,7 @@ pub async fn forward_until_close<F: AsyncStream, T: AsyncStream>(
                 widen(buf, u64::MAX);
             }
         }
-        match idle.read(fill(from, buf)).await {
+        match idle.read(pin!(fill(from, buf))).await {
             Err(_) => return Err(BodyError::Timeout),
             Ok(Ok(true)) => {}
             Ok(Ok(false)) => return Ok(sent),

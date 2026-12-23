@@ -22,7 +22,16 @@ use crate::lb::Server;
 #[derive(Clone)]
 pub struct ServerTls {
     pub config: Arc<ClientConfig>,
+    /// For a server that is offered HTTP/2: the same without it.
+    pub http1: Option<Arc<ClientConfig>>,
     pub name: ServerName<'static>,
+}
+
+impl ServerTls {
+    /// For a connection that will speak HTTP/1.1.
+    pub fn without_http2(&self) -> ServerTls {
+        ServerTls { config: self.http1.as_ref().unwrap_or(&self.config).clone(), http1: None, name: self.name.clone() }
+    }
 }
 
 impl std::fmt::Debug for ServerTls {
@@ -175,6 +184,12 @@ pub async fn connect_for(server: &Server, announced: Option<Announce>, limit: Du
     connect_with(server, server.tls.as_ref(), announced, limit, &StreamOpts::default()).await
 }
 
+/// Like [`connect_for`], for a request that only HTTP/1.1 can carry: TLS does not offer HTTP/2.
+pub async fn connect_http1(server: &Server, announced: Option<Announce>, limit: Duration) -> io::Result<Upstream> {
+    let tls = server.tls.as_ref().map(ServerTls::without_http2);
+    connect_with(server, tls.as_ref(), announced, limit, &StreamOpts::default()).await
+}
+
 /// Like [`connect_for`], with these TLS settings instead of the server's, and the socket options
 /// `opts` (keep-alive, linger, `source`, TFO).
 ///
@@ -281,51 +296,8 @@ impl TlsBuilder {
         if !b.tls {
             return Ok(None);
         }
-        let key = (opts.clone(), b.http2);
-        let config = match self.configs.get(&key) {
-            Some(c) => c.clone(),
-            None => {
-                use uniproxy_tls::RootsChoice;
-                let roots = match (opts.verify, &opts.ca) {
-                    (false, _) => RootsChoice::DangerousInsecureSkipVerifyForTestBackends,
-                    (true, Some(path)) => RootsChoice::CustomCaPem(self.read(path)?),
-                    (true, None) => RootsChoice::WebPki,
-                };
-                let identity = match (&opts.cert, &opts.key) {
-                    (Some(c), Some(k)) => Some((self.read(c)?, self.read(k)?)),
-                    _ => None,
-                };
-                let crl_pem = match &opts.crl {
-                    Some(p) => Some(self.read(p)?),
-                    None => None,
-                };
-                let verify_host = match &opts.verify_host {
-                    Some(n) => Some(ServerName::try_from(n.clone()).map_err(|e| format!("backend_tls.verify_host {n}: {e}"))?),
-                    None => None,
-                };
-                let alpn: Vec<Vec<u8>> =
-                    if b.http2 { vec![b"h2".to_vec(), b"http/1.1".to_vec()] } else { vec![b"http/1.1".to_vec()] };
-                let params = uniproxy_tls::TlsParams {
-                    min: opts.min_version,
-                    max: opts.max_version,
-                    cipher_suites: opts.cipher_suites.clone(),
-                    curves: opts.curves.clone(),
-                    ..Default::default()
-                };
-                let c = uniproxy_tls::client_config_with(uniproxy_tls::ClientOptions {
-                    roots,
-                    alpn,
-                    params,
-                    identity,
-                    crl_pem,
-                    verify_host,
-                    session_reuse: opts.session_reuse,
-                })
-                .map_err(|e| format!("backend_tls: {e}"))?;
-                self.configs.insert(key, c.clone());
-                c
-            }
-        };
+        let config = self.config(opts, b.http2)?;
+        let http1 = if b.http2 { Some(self.config(opts, false)?) } else { None };
         // SNI and the name checked against the certificate: explicit, else the host name of
         // the address, else the IP (certificates can carry IP SANs).
         let name = match (&opts.sni, &b.addr) {
@@ -339,6 +311,52 @@ impl TlsBuilder {
             (None, uniproxy_config::model::Address::Ip(addr)) => ServerName::IpAddress(addr.ip().into()),
             (None, _) => return Err("a server with TLS and no host name needs backend_tls.sni".into()),
         };
-        Ok(Some(ServerTls { config, name }))
+        Ok(Some(ServerTls { config, http1, name }))
+    }
+
+    /// The settings `opts` with an offer of HTTP/1.1, and of HTTP/2 before it when `http2`.
+    fn config(&mut self, opts: &BackendTls, http2: bool) -> Result<Arc<ClientConfig>, String> {
+        use uniproxy_tls::RootsChoice;
+        let key = (opts.clone(), http2);
+        if let Some(c) = self.configs.get(&key) {
+            return Ok(c.clone());
+        }
+        let roots = match (opts.verify, &opts.ca) {
+            (false, _) => RootsChoice::DangerousInsecureSkipVerifyForTestBackends,
+            (true, Some(path)) => RootsChoice::CustomCaPem(self.read(path)?),
+            (true, None) => RootsChoice::WebPki,
+        };
+        let identity = match (&opts.cert, &opts.key) {
+            (Some(c), Some(k)) => Some((self.read(c)?, self.read(k)?)),
+            _ => None,
+        };
+        let crl_pem = match &opts.crl {
+            Some(p) => Some(self.read(p)?),
+            None => None,
+        };
+        let verify_host = match &opts.verify_host {
+            Some(n) => Some(ServerName::try_from(n.clone()).map_err(|e| format!("backend_tls.verify_host {n}: {e}"))?),
+            None => None,
+        };
+        let alpn: Vec<Vec<u8>> = if http2 { vec![b"h2".to_vec(), b"http/1.1".to_vec()] } else { vec![b"http/1.1".to_vec()] };
+        let params = uniproxy_tls::TlsParams {
+            min: opts.min_version,
+            max: opts.max_version,
+            cipher_suites: opts.cipher_suites.clone(),
+            curves: opts.curves.clone(),
+            ..Default::default()
+        };
+        let c = uniproxy_tls::client_config_with(uniproxy_tls::ClientOptions {
+            roots,
+            alpn,
+            params,
+            identity,
+            crl_pem,
+            verify_host,
+            session_reuse: opts.session_reuse,
+        })
+        .map_err(|e| format!("backend_tls: {e}"))?;
+        self.configs.insert(key, c.clone());
+        Ok(c)
     }
 }

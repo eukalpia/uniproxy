@@ -19,6 +19,7 @@ pub(super) const HTTP2_KEYS: &[&str] = &[
     "max_resets_per_second",
     "glitches_threshold",
     "connection_window",
+    "websocket",
 ];
 pub(super) const HTTP2_UPSTREAM_KEYS: &[&str] = &["max_streams", "initial_window", "connection_window", "glitches_threshold"];
 
@@ -27,15 +28,9 @@ pub(super) fn decode_http2(d: &mut Diags, node: &Node) -> Option<Http2> {
     let entries = fields(d, node, HTTP2_KEYS)?;
     let base = Http2::default();
     let mut ok = true;
-    let enabled = match get(entries, "enabled") {
-        Some(e) => bool_value(d, &e.value).unwrap_or_else(|| {
-            ok = false;
-            base.enabled
-        }),
-        None => base.enabled,
-    };
     let http2 = Http2 {
-        enabled,
+        enabled: flag(d, entries, "enabled", base.enabled, &mut ok),
+        websocket: flag(d, entries, "websocket", base.websocket, &mut ok),
         max_streams: count(d, entries, "max_streams", 1, 10_000, base.max_streams, &mut ok),
         initial_window: size(d, entries, "initial_window", 65_535, 1 << 20, base.initial_window, &mut ok),
         max_frame_size: size(d, entries, "max_frame_size", 16_384, 1 << 20, base.max_frame_size, &mut ok),
@@ -60,6 +55,16 @@ pub(super) fn decode_http2_upstream(d: &mut Diags, node: &Node) -> Option<Http2U
         glitches_threshold: count(d, entries, "glitches_threshold", 1, 100_000, base.glitches_threshold, &mut ok),
     };
     ok.then_some(up)
+}
+
+fn flag(d: &mut Diags, entries: &[Entry], key: &str, default: bool, ok: &mut bool) -> bool {
+    match get(entries, key) {
+        Some(e) => bool_value(d, &e.value).unwrap_or_else(|| {
+            *ok = false;
+            default
+        }),
+        None => default,
+    }
 }
 
 fn count(d: &mut Diags, entries: &[Entry], key: &str, min: u32, max: u32, default: u32, ok: &mut bool) -> u32 {

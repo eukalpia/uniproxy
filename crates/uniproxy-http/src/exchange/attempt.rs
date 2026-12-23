@@ -126,7 +126,7 @@ async fn ask<O: Outlet>(
 /// Whether a response head parses (`retry-on junk-response`).
 fn parses(head: &[u8], w: &Worker) -> bool {
     let limits = uniproxy_h1::Limits { max_head_bytes: w.svc.opts.max_response_head, ..w.svc.limits };
-    matches!(parse_response(head, &limits, Room::within(&limits).get()), Ok(Status::Complete { .. }))
+    matches!(parse_response(head, &limits, Room::within(head, &limits).get()), Ok(Status::Complete { .. }))
 }
 
 /// Sends the request and waits for the response head.

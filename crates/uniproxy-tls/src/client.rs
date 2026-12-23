@@ -227,7 +227,8 @@ impl ServerCertVerifier for VerifyAs {
 /// Same concurrency contract as the server stream: `recv` and `send_all` may run concurrently
 /// from two futures on one thread.
 pub struct TlsClientStream {
-    eng: Engine,
+    /// Boxed, as in [`crate::TlsStream`].
+    eng: Box<Engine>,
 }
 
 impl TlsClientStream {
@@ -241,7 +242,7 @@ impl TlsClientStream {
     ) -> io::Result<TlsClientStream> {
         let conn = ClientConnection::new(cfg, server_name)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        let eng = Engine::new(tcp, rustls::Connection::from(conn));
+        let eng = Box::new(Engine::new(tcp, rustls::Connection::from(conn)));
         eng.handshake().await.map_err(crate::reason::explained)?;
         Ok(TlsClientStream { eng })
     }

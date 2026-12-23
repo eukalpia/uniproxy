@@ -46,6 +46,7 @@ fn http2(t: &Tune) -> Option<String> {
         ("max_total_streams", number(t.max_total_streams)),
         ("glitches_threshold", number(t.client.glitches)),
         ("connection_window", bytes(t.client.connection_window)),
+        ("websocket", t.websocket.map(|on| on.to_string())),
     ])
 }
 

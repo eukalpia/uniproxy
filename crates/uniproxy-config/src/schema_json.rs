@@ -472,7 +472,8 @@ fn http2_schema() -> Value {
         "max_total_streams": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Потоков на одно соединение, затем GOAWAY. Без ключа — без ограничения." },
         "max_resets_per_second": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "RST_STREAM от клиента в секунду, сверх — соединение закрывается. По умолчанию 100." },
         "glitches_threshold": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Нарушений протокола на соединение, затем оно закрывается. По умолчанию 100." },
-        "connection_window": { "$ref": "#/$defs/size", "description": "Окно соединения, от 64k до 4m: сколько данных одного клиента держит прокси. По умолчанию 1m." }
+        "connection_window": { "$ref": "#/$defs/size", "description": "Окно соединения, от 64k до 4m: сколько данных одного клиента держит прокси. По умолчанию 1m." },
+        "websocket": { "type": "boolean", "description": "WebSocket внутри соединения HTTP/2 (RFC 8441). false: браузер открывает для него соединение HTTP/1.1. По умолчанию true." }
     }), &[])
 }
 

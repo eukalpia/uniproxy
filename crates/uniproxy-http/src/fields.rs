@@ -2,25 +2,26 @@
 
 use uniproxy_h1::{Header, Limits};
 
-/// What HAProxy takes without `tune.http.maxhdr`, and we without `limits.max_header_fields`.
-const USUAL: usize = 101;
+/// Nearly every message has fewer lines.
+const USUAL: usize = 24;
 
-/// On the stack, as long as there are not unusually many.
+/// On the stack, as long as there are not unusually many: it is filled for each message, and is a
+/// part of the state of every request, so it is not larger than it has to be.
 pub(crate) struct Room<'b> {
     few: [Header<'b>; USUAL],
     many: Vec<Header<'b>>,
 }
 
 impl<'b> Room<'b> {
-    /// For a message from outside, which may have as many as `limits` say.
-    pub(crate) fn within(limits: &Limits) -> Room<'b> {
-        Room::of(limits.max_headers)
+    /// For the message `head` from outside, which may have as many as `limits` say.
+    pub(crate) fn within(head: &[u8], limits: &Limits) -> Room<'b> {
+        Room::of(lines(head).min(limits.max_headers))
     }
 
     /// For a message that was made here: it is not refused, whatever the rules have added to it.
     pub(crate) fn for_own(message: &[u8]) -> (Room<'b>, Limits) {
         let head = memchr::memmem::find(message, b"\r\n\r\n").map_or(message, |end| &message[..end]);
-        let max_headers = memchr::memchr_iter(b'\n', head).count().max(1);
+        let max_headers = lines(head).max(1);
         (Room::of(max_headers), Limits { max_head_bytes: usize::MAX, max_headers, ..Limits::default() })
     }
 
@@ -34,14 +35,19 @@ impl<'b> Room<'b> {
     }
 }
 
+/// There are fewer fields than lines.
+fn lines(head: &[u8]) -> usize {
+    memchr::memchr_iter(b'\n', head).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use uniproxy_h1::{Status, parse_request};
+    use uniproxy_h1::{H1Error, Status, parse_request};
 
     #[test]
     fn an_own_message_passes_with_all_its_fields() {
-        for n in [1, 2, 100, 101, 102, 5000] {
+        for n in [1, 2, USUAL - 1, USUAL, USUAL + 1, 5000] {
             let more: String = (1..n).map(|i| format!("x-{i}: y\r\n")).collect();
             let message = format!("GET / HTTP/1.1\r\nhost: a\r\n{more}\r\nbody\n\n\n");
             let (mut room, limits) = Room::for_own(message.as_bytes());
@@ -52,9 +58,16 @@ mod tests {
 
     #[test]
     fn a_message_from_outside_has_the_room_of_the_limits() {
-        for n in [1, 101, 102, 32_767] {
-            let mut room = Room::within(&Limits { max_headers: n, ..Limits::default() });
-            assert_eq!(room.get().len(), n.max(USUAL));
+        for most in [1, USUAL, 101, 32_767] {
+            for n in [1, USUAL - 1, USUAL, USUAL + 1, 101, 102] {
+                let message = format!("GET / HTTP/1.1\r\nhost: a\r\n{}\r\n", "x: y\r\n".repeat(n - 1));
+                let limits = Limits { max_headers: most, ..Limits::default() };
+                let got = parse_request(message.as_bytes(), &limits, Room::within(message.as_bytes(), &limits).get()).map(|s| match s {
+                    Status::Complete { value, .. } => value.headers.len(),
+                    Status::Partial => 0,
+                });
+                assert_eq!(got, if n <= most { Ok(n) } else { Err(H1Error::TooManyHeaders) }, "{n} of {most}");
+            }
         }
     }
 }

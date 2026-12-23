@@ -66,6 +66,40 @@ fn post_body_split_across_frames_yields_data_events() {
     assert_eq!(ev.len(), 3);
 }
 
+const WEBSOCKET: &[(&[u8], &[u8])] = &[
+    (b":method", b"CONNECT"),
+    (b":protocol", b"websocket"),
+    (b":scheme", b"https"),
+    (b":path", b"/chat"),
+    (b":authority", b"example.test"),
+];
+
+/// RFC 8441: only where the server has said so.
+#[test]
+fn a_stream_for_another_protocol_is_opened_where_it_is_announced() {
+    use uniproxy_h2::frame::setting_id::ENABLE_CONNECT_PROTOCOL;
+    for announced in [false, true] {
+        let mut conn = Connection::server(Settings { connect_protocol: announced, ..Settings::default() });
+        let out = handshake(&mut conn);
+        let Out::Settings { values, .. } = &out[0] else { panic!("{out:?}") };
+        assert_eq!(values.contains(&(ENABLE_CONNECT_PROTOCOL, 1)), announced);
+        assert!(announced || values.iter().all(|(id, _)| *id != ENABLE_CONNECT_PROTOCOL));
+        let mut client = Client::new();
+        feed_all(&mut conn, &client.headers(1, WEBSOCKET, false)).unwrap();
+        let ev = events(&mut conn);
+        if announced {
+            assert!(matches!(&ev[..], [Event::Request { stream: 1, headers, end_stream: false }] if headers[1].1 == b"websocket"), "{ev:?}");
+        } else {
+            assert!(ev.iter().all(|e| !matches!(e, Event::Request { .. })), "{ev:?}");
+            assert_eq!(rst_code(&take_output(&mut conn), 1), Some(PROTOCOL_ERROR));
+        }
+        // A length would say that a body follows.
+        let sized = [WEBSOCKET, &[(b"content-length", b"3")]].concat();
+        feed_all(&mut conn, &client.headers(3, &sized, false)).unwrap();
+        assert_eq!(rst_code(&take_output(&mut conn), 3), Some(PROTOCOL_ERROR));
+    }
+}
+
 #[test]
 fn request_without_path_is_stream_protocol_error() {
     let (mut conn, mut client) = server();

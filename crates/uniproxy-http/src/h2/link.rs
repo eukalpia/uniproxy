@@ -55,6 +55,9 @@ pub(super) struct Inbox {
     pieces: RefCell<VecDeque<Vec<u8>>>,
     /// Bytes in `pieces`.
     waiting: Cell<usize>,
+    /// Bytes for which the peer has not got its window back: those in `pieces`, and those that
+    /// were taken and not reported with [`Link::consumed`].
+    owed: Cell<usize>,
     ended: Cell<bool>,
     trailers: RefCell<Vec<HeaderField>>,
     /// Something arrived, or nothing more will.
@@ -68,6 +71,7 @@ impl Inbox {
     fn push(&self, piece: Vec<u8>, end: bool) {
         if !piece.is_empty() {
             self.waiting.set(self.waiting.get() + piece.len());
+            self.owed.set(self.owed.get() + piece.len());
             self.pieces.borrow_mut().push_back(piece);
         }
         if end {
@@ -208,15 +212,23 @@ impl<S: Side> Link<S> {
         self.streams.borrow().get(&id).cloned()
     }
 
-    /// Forgets a stream, and the body bytes nobody took.
+    /// Forgets a stream and what is left of its body, also with the one who was at work on it:
+    /// a body that is cut must not cost the connection a part of its window.
     pub fn unregister(&self, id: u32) -> Option<Rc<S::Stream>> {
         let stream = self.streams.borrow_mut().remove(&id)?;
-        self.consumed(id, S::inbox(&stream).waiting());
+        self.credit(id, S::inbox(&stream).owed.take());
         Some(stream)
     }
 
-    /// `n` bytes of a stream's body have left our memory: the peer may send as many more.
-    pub fn consumed(&self, id: u32, n: usize) {
+    /// `n` bytes of a stream's body, taken from `inbox`, have left our memory: the peer may send
+    /// as many more.
+    pub fn consumed(&self, id: u32, inbox: &Inbox, n: usize) {
+        let n = n.min(inbox.owed.get());
+        inbox.owed.set(inbox.owed.get() - n);
+        self.credit(id, n);
+    }
+
+    fn credit(&self, id: u32, n: usize) {
         if n > 0 {
             self.conn.borrow_mut().consumed(id, n);
             self.flush_soon();
@@ -236,7 +248,7 @@ impl<S: Side> Link<S> {
                 }
                 Event::Data { stream, data, end_stream } => match self.stream(stream) {
                     Some(st) => S::inbox(&st).push(data, end_stream),
-                    None => self.consumed(stream, data.len()), // nobody waits for it any more
+                    None => self.credit(stream, data.len()), // nobody waits for it any more
                 },
                 Event::Trailers { stream, headers } => {
                     if let Some(st) = self.stream(stream) {

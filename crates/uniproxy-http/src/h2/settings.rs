@@ -13,6 +13,7 @@ pub fn server(c: &Http2, max_header_fields: u32) -> Settings {
         max_frame_size: c.max_frame_size,
         header_table_size: c.header_table_size,
         max_total_streams: c.max_total_streams,
+        connect_protocol: c.websocket,
         max_header_fields: max_header_fields as usize,
         abuse: AbuseLimits {
             peer_resets_per_window: c.max_resets_per_second,

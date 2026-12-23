@@ -232,9 +232,9 @@ pub(crate) trait Outlet {
     /// Writes the queued head and the body. Returns the bytes written.
     async fn relay(&mut self, body: Body<'_>) -> Result<u64, BodyError>;
 
-    /// Writes the queued head of a 101 and connects both sides until one ends.
-    /// Returns the bytes that came from the client, and those that went to it.
-    async fn tunnel(&mut self, server: &ServerConn, early: &[u8], patience: Patience, pace: &Pace) -> (u64, u64);
+    /// Writes the queued head of a 101 and connects both sides until one ends. `count` is told
+    /// about the bytes from the client and to it.
+    async fn tunnel(&mut self, server: &ServerConn, early: &[u8], patience: Patience, pace: &Pace, count: &dyn Fn(Way, u64));
 
     /// Sends a complete response of the proxy itself (HTTP/1.1 bytes), the body under the limits
     /// of `pace`; without its body when `head_only`.
@@ -334,7 +334,8 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
                     attempt::run(out, &request, &mut plan, route, from, pages, ex).await
                 } else {
                     let arrived = Cell::new(0);
-                    let outcome = duplex::run(inn, out, &request, &mut plan, route, from, pages, ex, &arrived).await;
+                    // Boxed: every connection would carry the state of it, which is large.
+                    let outcome = Box::pin(duplex::run(inn, out, &request, &mut plan, route, from, pages, ex, &arrived)).await;
                     ex.bytes_in += arrived.get();
                     outcome
                 }

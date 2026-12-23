@@ -23,6 +23,9 @@ pub struct Http2 {
     /// Receive window of the whole connection in bytes: what one client may make the proxy hold.
     /// 64 KiB to 4 MiB.
     pub connection_window: u32,
+    /// WebSocket over HTTP/2 (RFC 8441). `false`: browsers open an HTTP/1.1 connection for it
+    /// (HAProxy `h2-workaround-bogus-websocket-clients`).
+    pub websocket: bool,
 }
 
 impl Default for Http2 {
@@ -37,6 +40,7 @@ impl Default for Http2 {
             max_resets_per_second: 100,
             glitches_threshold: 100,
             connection_window: 1024 * 1024,
+            websocket: true,
         }
     }
 }

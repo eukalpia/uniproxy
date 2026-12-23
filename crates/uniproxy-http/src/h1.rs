@@ -175,7 +175,7 @@ impl<C: AsyncStream> Waiting for Asked<'_, C> {
 
     async fn body(&mut self, enough: usize, time: Duration) -> Result<Vec<u8>, Broken> {
         let limits = &self.w.svc.limits;
-        let mut fields = Room::within(limits);
+        let mut fields = Room::within(self.head(), limits);
         let Ok(Status::Complete { value: req, .. }) = parse_request(self.head(), limits, fields.get()) else { return Err(Broken::Refused(400)) };
         let body = request_body(&req).map_err(|e| Broken::Refused(e.status_code()))?;
         // A client that waits for a 100 would wait for us, and we for it.
@@ -205,7 +205,7 @@ async fn skip_body<C: AsyncStream>(client: &C, buf: &mut Option<Buf>, follows: O
 /// Parses one request head and decides it. Synchronous: everything borrowed from the buffer
 /// is owned by the result before anything waits.
 fn decide_head(w: &Worker, conn: &Rc<ClientConn>, head: &[u8], memo: &mut Memo) -> Result<Plan, Halt> {
-    let mut fields = Room::within(&w.svc.limits);
+    let mut fields = Room::within(head, &w.svc.limits);
     let req = match parse_request(head, &w.svc.limits, fields.get()) {
         Ok(Status::Complete { value, .. }) => value,
         Ok(Status::Partial) => return Err(decide::error(w, 400)),
@@ -381,16 +381,16 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
         Ok(written + rest)
     }
 
-    async fn tunnel(&mut self, server: &ServerConn, early: &[u8], patience: Patience, pace: &Pace) -> (u64, u64) {
+    async fn tunnel(&mut self, server: &ServerConn, early: &[u8], patience: Patience, pace: &Pace, count: &dyn Fn(Way, u64)) {
         let mut out = std::mem::take(&mut self.head);
         out.extend_from_slice(early);
         let first = out.len() as u64;
         if send_bytes(self.io, out, patience.client).await.is_err() {
-            return (0, 0);
+            return;
         }
+        count(Way::Down, first);
         // Nothing of the client is waiting: `check` refuses an upgrade that is followed by more.
-        let moved = pipe_at(self.io, server, patience, pace, |_, _| {}).await;
-        (moved.up, first + moved.down)
+        pipe_at(self.io, server, patience, pace, count).await;
     }
 
     async fn answer(&mut self, mut response: Vec<u8>, head_only: bool, pace: &Pace) -> Result<(), Gone> {

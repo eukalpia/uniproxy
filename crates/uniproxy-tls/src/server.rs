@@ -143,7 +143,8 @@ fn client_verifier(
 /// thread; see the crate docs for the design. Dropping the stream closes the TCP socket without
 /// close_notify; call [`TlsStream::shutdown_write`] first for a clean end.
 pub struct TlsStream {
-    eng: Engine,
+    /// Boxed: it is large, and the stream goes from hand to hand.
+    eng: Box<Engine>,
 }
 
 impl TlsStream {
@@ -157,8 +158,8 @@ impl TlsStream {
     ) -> io::Result<TlsStream> {
         let conn = ServerConnection::new(cfg)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        let eng = Engine::new(tcp, rustls::Connection::from(conn));
-        with_handshake_timeout(handshake_timeout, eng.handshake()).await?;
+        let eng = Box::new(Engine::new(tcp, rustls::Connection::from(conn)));
+        with_handshake_timeout(handshake_timeout, Box::pin(eng.handshake())).await?;
         Ok(TlsStream { eng })
     }
 
@@ -171,7 +172,8 @@ impl TlsStream {
         choose: impl FnOnce(Option<&str>) -> Arc<ServerConfig>,
         handshake_timeout: Duration,
     ) -> io::Result<TlsStream> {
-        let fut = async {
+        // Boxed: every connection would carry the state of it to its end.
+        let fut = Box::pin(async {
             let mut acceptor = rustls::server::Acceptor::default();
             let mut buf = early.unwrap_or_else(|| uniproxy_rt::buf_pool().get());
             let accepted = loop {
@@ -212,10 +214,10 @@ impl TlsStream {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, e));
                 }
             };
-            let eng = Engine::new(tcp, rustls::Connection::from(conn)).presenting(cert);
+            let eng = Box::new(Engine::new(tcp, rustls::Connection::from(conn)).presenting(cert));
             eng.handshake().await?;
             Ok(eng)
-        };
+        });
         let eng = with_handshake_timeout(handshake_timeout, fut).await?;
         Ok(TlsStream { eng })
     }

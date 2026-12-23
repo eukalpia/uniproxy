@@ -287,6 +287,11 @@ impl JoinHandle {
 
 /// Spawns a task on the current thread's runtime. Panics outside `block_on`.
 pub fn spawn<F: Future<Output = ()> + 'static>(f: F) -> JoinHandle {
+    // Straight into its box: a future of some kilobytes would be copied at every step on the way.
+    enter(Box::pin(f))
+}
+
+fn enter(f: BoxFuture) -> JoinHandle {
     with(|cx| {
         let mut tasks = cx.tasks.borrow_mut();
         let slot = match tasks.free.pop() {
@@ -298,7 +303,7 @@ pub fn spawn<F: Future<Output = ()> + 'static>(f: F) -> JoinHandle {
         };
         let entry = &mut tasks.slots[slot as usize];
         let id = (u64::from(entry.gen_) << 32) | u64::from(slot);
-        entry.slot = Slot::Idle(Box::pin(f), waker_for(&cx.remote, id));
+        entry.slot = Slot::Idle(f, waker_for(&cx.remote, id));
         entry.queued = true;
         drop(tasks);
         cx.run_queue.borrow_mut().push_back(id);

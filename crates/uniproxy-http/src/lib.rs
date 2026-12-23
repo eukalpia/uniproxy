@@ -36,9 +36,12 @@ mod serve;
 mod server_conn;
 mod service;
 pub mod site_opts;
+#[cfg(test)]
+mod state_sizes;
 mod stick;
 mod timeline;
 mod txn;
+mod websocket;
 
 pub use serve::{TlsConfigs, serve_http, serve_http_with, serve_https, serve_https_with};
 pub use service::{HttpOptions, HttpService, Worker};

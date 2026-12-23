@@ -15,7 +15,7 @@ pub(crate) fn request(w: &Worker, conn: &ClientConn, head: &[u8], error: H1Error
     let limits = &w.svc.limits;
     errors::record(w.svc.gate(conn.tls.is_some()).name(), Side::Request, || Bad {
         message: head,
-        position: bad_line(head, |n| parse_request(&head[..n], limits, Room::within(limits).get()).is_err()),
+        position: bad_line(head, |n| parse_request(&head[..n], limits, Room::within(&head[..n], limits).get()).is_err()),
         reason: error.to_string(),
         client: conn.peer.to_string(),
         server: None,
@@ -28,7 +28,7 @@ pub(crate) fn request(w: &Worker, conn: &ClientConn, head: &[u8], error: H1Error
 pub(crate) fn response(w: &Worker, route: usize, (client, server): (Addr, &str), head: &[u8], limits: &Limits, error: H1Error) {
     errors::record(&w.svc.route_names[route], Side::Response, || Bad {
         message: head,
-        position: bad_line(head, |n| parse_response(&head[..n], limits, Room::within(limits).get()).is_err()),
+        position: bad_line(head, |n| parse_response(&head[..n], limits, Room::within(&head[..n], limits).get()).is_err()),
         reason: error.to_string(),
         client: client.to_string(),
         server: Some(server.to_string()),
@@ -55,7 +55,7 @@ mod tests {
     fn the_position_is_the_line_that_is_wrong() {
         let limits = Limits::default();
         let line = |head: &str| {
-            let of = |n: usize| parse_request(&head.as_bytes()[..n], &limits, Room::within(&limits).get()).is_err();
+            let of = |n: usize| parse_request(&head.as_bytes()[..n], &limits, Room::within(&head.as_bytes()[..n], &limits).get()).is_err();
             let at = bad_line(head.as_bytes(), of);
             head[at..].lines().next().unwrap().to_string()
         };

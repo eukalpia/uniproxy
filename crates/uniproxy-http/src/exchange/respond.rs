@@ -1,6 +1,7 @@
 //! From a server's response to the client's: rules, compression, cookies, the cache, and
 //! whether both connections can be used again.
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use uniproxy_addr::Addr;
@@ -76,8 +77,8 @@ pub(super) async fn respond<O: Outlet>(
     let w = pages.w;
     let Answered { conn: Acquired { server, lease, reused }, client, mut buf, head_len, asked, idle, pace } = answered;
     let limits = Limits { max_head_bytes: w.svc.opts.max_response_head, ..w.svc.limits };
-    let mut fields = Room::within(&limits);
     let bytes = &buf.as_ref().expect("buffer").as_slice()[..head_len];
+    let mut fields = Room::within(bytes, &limits);
     let refused = |e| {
         bad_message::response(w, pages.route, (client, lease.server().name()), bytes, &limits, e);
         BAD
@@ -190,9 +191,8 @@ pub(super) async fn respond<O: Outlet>(
 
     if upgrade {
         let early = buf.as_ref().expect("buffer").as_slice().to_vec();
-        let (up, down) = out.tunnel(server, &early, plan.times.tunnel, pace).await;
-        ex.bytes_in += up;
-        ex.bytes_out += down;
+        let moved = Tunnelled { ex, up: Cell::new(0), down: Cell::new(0) };
+        Box::pin(out.tunnel(server, &early, plan.times.tunnel, pace, &|way, n| moved.count(way, n))).await;
         return Ok(Passed { client_open: false, server_clean: false, cut_request });
     }
     let mut store = writer.as_mut().map(|wr| move |d: &[u8]| {
@@ -235,6 +235,31 @@ pub(super) async fn respond<O: Outlet>(
         && w.svc.site_ext[plan.site].options.connection == uniproxy_config::model::ConnMode::KeepAlive
         && buf.as_ref().is_some_and(|b| b.is_empty());
     Ok(Passed { client_open: !close_client, server_clean, cut_request })
+}
+
+/// The bytes of a tunnel. They count also when the client ends it by resetting its stream, which
+/// drops everything that is at work on it.
+struct Tunnelled<'a> {
+    ex: &'a mut Exchange,
+    up: Cell<u64>,
+    down: Cell<u64>,
+}
+
+impl Tunnelled<'_> {
+    fn count(&self, way: Way, n: u64) {
+        let sum = match way {
+            Way::Up => &self.up,
+            Way::Down => &self.down,
+        };
+        sum.set(sum.get() + n);
+    }
+}
+
+impl Drop for Tunnelled<'_> {
+    fn drop(&mut self) {
+        self.ex.bytes_in += self.up.get();
+        self.ex.bytes_out += self.down.get();
+    }
 }
 
 /// The stick entries of the request are written with the server that answered, as HAProxy does

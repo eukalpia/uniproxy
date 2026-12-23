@@ -199,7 +199,7 @@ impl Receiving {
     fn take(&mut self, buf: &mut Buf, call: &Call) -> io::Result<Option<usize>> {
         let before = buf.len();
         loop {
-            self.text_at += put(buf, &self.text[self.text_at..]);
+            self.text_at += buf.append(&self.text[self.text_at..]);
             if self.text_at < self.text.len() {
                 break;
             }
@@ -213,7 +213,7 @@ impl Receiving {
                     self.piece = 0;
                     return Ok(Some(buf.len()));
                 }
-                let n = put(buf, &self.raw.as_slice()[..self.piece]);
+                let n = buf.append(&self.raw.as_slice()[..self.piece]);
                 self.raw.advance(n);
                 self.piece -= n;
                 if self.piece > 0 {
@@ -338,15 +338,6 @@ impl Receiving {
             }
         }
     }
-}
-
-/// Copies as much of `from` as `buf` has room for.
-fn put(buf: &mut Buf, from: &[u8]) -> usize {
-    let spare = buf.spare_mut();
-    let n = spare.len().min(from.len());
-    spare[..n].copy_from_slice(&from[..n]);
-    buf.commit(n);
-    n
 }
 
 /// Writes the head of an answer in its HTTP/1 form and says how the body follows. The framing is

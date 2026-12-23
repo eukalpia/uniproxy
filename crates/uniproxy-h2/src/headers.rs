@@ -12,6 +12,8 @@ pub enum MessageKind {
     Request,
     /// CONNECT request: `:method` and `:authority` only.
     ConnectRequest,
+    /// CONNECT that asks for a protocol (RFC 8441): all request pseudo-headers and `:protocol`.
+    ExtendedConnect,
     /// Response: `:status` required, no request pseudo-headers.
     Response,
     /// Trailers: no pseudo-headers at all.
@@ -31,6 +33,7 @@ where
     let allowed = match kind {
         MessageKind::Request => P_METHOD | P_SCHEME | P_PATH | P_AUTHORITY,
         MessageKind::ConnectRequest => P_METHOD | P_AUTHORITY,
+        MessageKind::ExtendedConnect => P_EXTENDED,
         MessageKind::Response => P_STATUS,
         MessageKind::Trailers => 0,
     };
@@ -55,6 +58,9 @@ where
                 P_METHOD => method = Some(value),
                 P_AUTHORITY => authority = Some(value),
                 P_PATH if value.is_empty() || (value[0] != b'/' && value != b"*") => {
+                    return Err(bad());
+                }
+                P_PROTOCOL if value.is_empty() || !value.iter().all(|&b| is_token(b) || b == b'/') => {
                     return Err(bad());
                 }
                 P_STATUS if !(value.len() == 3 && value.iter().all(u8::is_ascii_digit)) => {
@@ -86,14 +92,17 @@ where
             if method == Some(b"CONNECT") {
                 return Err(bad());
             }
-            if let (Some(a), Some(h)) = (authority, host)
-                && a != h
-            {
+            if disagree(authority, host) {
                 return Err(bad());
             }
         }
         MessageKind::ConnectRequest => {
             if seen != P_METHOD | P_AUTHORITY || method != Some(b"CONNECT") {
+                return Err(bad());
+            }
+        }
+        MessageKind::ExtendedConnect => {
+            if seen != P_EXTENDED || method != Some(b"CONNECT") || disagree(authority, host) {
                 return Err(bad());
             }
         }
@@ -112,6 +121,18 @@ const P_SCHEME: u8 = 1 << 1;
 const P_PATH: u8 = 1 << 2;
 const P_AUTHORITY: u8 = 1 << 3;
 const P_STATUS: u8 = 1 << 4;
+const P_PROTOCOL: u8 = 1 << 5;
+const P_EXTENDED: u8 = P_METHOD | P_SCHEME | P_PATH | P_AUTHORITY | P_PROTOCOL;
+
+/// Whether `:authority` and `host` name different hosts.
+fn disagree(authority: Option<&[u8]>, host: Option<&[u8]>) -> bool {
+    matches!((authority, host), (Some(a), Some(h)) if a != h)
+}
+
+/// RFC 9110 section 5.6.2.
+fn is_token(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
 
 fn pseudo_bit(name: &[u8]) -> Option<u8> {
     match name {
@@ -120,6 +141,7 @@ fn pseudo_bit(name: &[u8]) -> Option<u8> {
         b":path" => Some(P_PATH),
         b":authority" => Some(P_AUTHORITY),
         b":status" => Some(P_STATUS),
+        b":protocol" => Some(P_PROTOCOL),
         _ => None,
     }
 }

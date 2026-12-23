@@ -35,6 +35,10 @@ struct TlsBackend {
 }
 
 fn tls_backend(require_client: bool) -> TlsBackend {
+    tls_backend_with(require_client, &[b"http/1.1"])
+}
+
+fn tls_backend_with(require_client: bool, alpn: &[&[u8]]) -> TlsBackend {
     let server = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     let mut store = CertStore::new();
     store.add_pem(server.cert.pem().as_bytes(), server.signing_key.serialize_pem().as_bytes()).unwrap();
@@ -51,7 +55,6 @@ fn tls_backend(require_client: bool) -> TlsBackend {
     cp.distinguished_name.push(rcgen::DnType::CommonName, "checker");
     let client_cert = cp.signed_by(&client_key, &issuer).unwrap();
 
-    let alpn: &[&[u8]] = &[b"http/1.1"];
     let config = if require_client {
         // The server asks for client certificates from the client CA.
         server_config_client_auth(store, alpn, ca_cert.pem().as_bytes(), true, uniproxy_tls::TLS_1_2_AND_UP).unwrap()
@@ -157,6 +160,26 @@ fn a_tls_check_verifies_the_server_and_shows_it_the_route_name_and_alpn() {
         assert!(up, "a check over TLS with the right CA and name must pass");
         assert!(!seen.is_empty() && seen.iter().all(|s| s.sni.as_deref() == Some("localhost")), "{seen:?}");
         assert!(seen.iter().all(|s| s.alpn.as_deref() == Some(b"http/1.1".as_slice())), "{seen:?}");
+    });
+}
+
+/// The server prefers HTTP/2, and the traffic speaks it: a check that does not must not offer it.
+#[test]
+fn an_http1_check_of_an_http2_server_agrees_on_http1() {
+    rt::block_on(async {
+        let tls = tls_backend_with(false, &[b"h2", b"http/1.1"]);
+        let ca = TempFile::new("ca", &tls.ca_pem);
+        let _p = proxy_with_checks(&format!(
+            "sites:\n  a.test:\n    to: [\"h2://{}\"]\n    health: {{path: /up, every: 20ms}}\n    backend_tls: {{ca: \"{}\", sni: localhost}}\n",
+            tls.addr,
+            ca.path()
+        ));
+        let t = std::time::Instant::now();
+        while tls.seen.borrow().len() < 3 && t.elapsed() < Duration::from_secs(5) {
+            rt::sleep(Duration::from_millis(5)).await;
+        }
+        let seen = tls.seen.borrow().clone();
+        assert!(seen.len() >= 3 && seen.iter().all(|s| s.alpn.as_deref() == Some(b"http/1.1")), "{seen:?}");
     });
 }
 

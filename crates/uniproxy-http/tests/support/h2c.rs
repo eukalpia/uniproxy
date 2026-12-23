@@ -162,6 +162,14 @@ impl Client {
         self.responses[&sid].0.body.clone()
     }
 
+    /// Waits for the head of the response.
+    pub fn status(&mut self, sid: u32) -> u16 {
+        while self.responses[&sid].0.status == 0 && !self.responses[&sid].1 {
+            self.receive();
+        }
+        self.responses[&sid].0.status
+    }
+
     /// How many body bytes the server takes on this stream now.
     pub fn writable(&self, sid: u32) -> usize {
         self.window.min(self.stream_windows[&sid]).max(0) as usize

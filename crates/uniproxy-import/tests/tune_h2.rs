@@ -68,6 +68,14 @@ fn the_kill_switch_takes_http2_off() {
 }
 
 #[test]
+fn websocket_over_http2_can_be_switched_off() {
+    let (cfg, _) = ok(&with_global(&["h2-workaround-bogus-websocket-clients"]));
+    assert!(!limits(&cfg).http2.websocket);
+    let (cfg, _) = ok(&with_global(&["h2-workaround-bogus-websocket-clients", "no h2-workaround-bogus-websocket-clients", "maxconn 9"]));
+    assert!(limits(&cfg).http2.websocket);
+}
+
+#[test]
 fn maxhdr_is_the_header_field_count() {
     let (cfg, _) = ok(&with_global(&["tune.http.maxhdr 200"]));
     assert_eq!(limits(&cfg).max_header_fields, 200);

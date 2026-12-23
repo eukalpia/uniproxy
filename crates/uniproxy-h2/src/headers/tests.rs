@@ -72,6 +72,26 @@ fn unknown_pseudo_header_is_malformed() {
 }
 
 #[test]
+fn extended_connect_names_everything_a_request_does() {
+    let all = [(":method", "CONNECT"), (":protocol", "websocket"), (":scheme", "https"), (":path", "/chat"), (":authority", "example.com")];
+    assert!(check(MessageKind::ExtendedConnect, &all).is_ok());
+    assert!(check(MessageKind::ExtendedConnect, &[&all[..], &[("host", "example.com")]].concat()).is_ok());
+    for missing in 0..all.len() {
+        let mut some = all.to_vec();
+        some.remove(missing);
+        assert_malformed(MessageKind::ExtendedConnect, &some);
+    }
+    assert_malformed(MessageKind::ExtendedConnect, &[&all[..], &[("host", "other.com")]].concat());
+    for bad in ["", "web socket", "websocket,h2c", "a\u{e9}"] {
+        assert_malformed(MessageKind::ExtendedConnect, &[&[(":protocol", bad)], &[all[0], all[2], all[3], all[4]][..]].concat());
+    }
+    // Only a CONNECT can ask for a protocol.
+    assert_malformed(MessageKind::ExtendedConnect, &req(&[(":protocol", "websocket")]));
+    assert_malformed(MessageKind::ConnectRequest, &all);
+    assert_malformed(MessageKind::Response, &[(":status", "200"), (":protocol", "websocket")]);
+}
+
+#[test]
 fn response_pseudo_in_request_and_request_pseudo_in_response_are_malformed() {
     assert_malformed(MessageKind::Request, &req(&[(":status", "200")]));
     assert_malformed(MessageKind::Response, &[(":status", "200"), (":path", "/")]);

@@ -128,6 +128,15 @@ impl Buf {
         self.len += n;
     }
 
+    /// Copies as much of `from` behind the data as there is room for, and says how much.
+    pub fn append(&mut self, from: &[u8]) -> usize {
+        let spare = self.spare_mut();
+        let n = spare.len().min(from.len());
+        spare[..n].copy_from_slice(&from[..n]);
+        self.commit(n);
+        n
+    }
+
     /// Consumes `n` bytes from the front of the data window. Panics if `n > self.len()`.
     pub fn advance(&mut self, n: usize) {
         assert!(n <= self.len(), "Buf::advance({n}) past data (len {})", self.len());

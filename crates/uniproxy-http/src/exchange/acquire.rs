@@ -199,9 +199,10 @@ impl<'a> Choice<'a> {
             {
                 return Ok(Acquired::new(self.w, self.alone(c), lease, true, ex));
             }
+            // Boxed: most requests find a connection that is open.
             let opened = match http2 {
-                true => self.w.sessions.connect(server, proxy, self.times.connect, self.timing()).await,
-                false => match upstream::connect_for(server, proxy, self.times.connect).await {
+                true => Box::pin(self.w.sessions.connect(server, proxy, self.times.connect, self.timing())).await,
+                false => match Box::pin(upstream::connect_http1(server, proxy, self.times.connect)).await {
                     Ok(c) => Opened::Http1(c),
                     Err(e) => Opened::Failed(Some(e)),
                 },

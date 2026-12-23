@@ -50,16 +50,20 @@ pub(super) fn plan(server: &Server, p: &CheckParams) -> Result<Plan, String> {
         std::iter::once(current).chain(server.others(current)).collect()
     };
     let tls = if wants_tls(p.tls, moved, server.tls.is_some()) {
-        // A check over HTTP/2 takes its own TLS, which offers h2 by ALPN.
-        let known = if super::per_server::needs_h2(&p.probe) { p.own_tls.as_ref() } else { server.tls.as_ref().or(p.own_tls.as_ref()) };
-        Some(known.cloned().ok_or("check over TLS: no TLS settings for this server")?)
+        // A check over HTTP/2 takes its own TLS, which offers h2 by ALPN; any other must not offer
+        // it, also when the traffic does: the server would choose it.
+        let known = match super::per_server::needs_h2(&p.probe) {
+            true => p.own_tls.clone(),
+            false => server.tls.as_ref().or(p.own_tls.as_ref()).map(ServerTls::without_http2),
+        };
+        Some(known.ok_or("check over TLS: no TLS settings for this server")?)
     } else {
         None
     };
     let tls = match (tls, &p.sni) {
         (Some(t), Some(name)) => {
             let name = uniproxy_tls::ServerName::try_from(name.clone()).map_err(|_| format!("bad check sni {name}"))?;
-            Some(ServerTls { config: t.config, name })
+            Some(ServerTls { name, ..t })
         }
         (t, _) => t,
     };
