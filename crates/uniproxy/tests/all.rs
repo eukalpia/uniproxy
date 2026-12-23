@@ -11,6 +11,7 @@ mod cli;
 mod default_cert;
 mod dns;
 mod failed_connections;
+mod keep_alive;
 mod lists;
 #[allow(dead_code)]
 #[path = "../../uniproxy-core/tests/support/dns.rs"]

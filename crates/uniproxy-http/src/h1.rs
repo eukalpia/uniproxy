@@ -115,9 +115,13 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
                 last_server = ex.server_index.or(last_server);
                 keep
             }
-            Err(OwnReply { bytes, close, delay, cached, pace }) => {
+            Err(OwnReply { mut bytes, mut close, delay, cached, pace }) => {
                 if let Some(d) = delay {
                     rt::sleep(d).await;
+                }
+                if !close && rt::shutdown_requested() {
+                    crate::head::insert_header(&mut bytes, b"connection", b"close");
+                    close = true;
                 }
                 ex.answered(&bytes);
                 ex.cached = cached;
@@ -127,12 +131,12 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
         };
         access_log::finished(w, who, reached, line.as_ref(), &mut ex, memo.txn(), &came);
         last = Some(rt::now());
-        // Under pressure (a loop lags), idle keep-alive connections are not kept: closing
-        // after the response sheds load without refusing anyone.
-        let pressed = rt::overload::level() >= rt::overload::Level::Pressure;
-        if !keep || rt::shutdown_requested() || pressed {
+        // A connection ends only after an answer that says so: the client may have sent its next
+        // request already. That holds for a graceful shutdown (the next answer says it), and a
+        // loop that lags ends none at all: the clients would only come back, which costs more.
+        if !keep {
             let unread = (memo.follows.is_some() && !ex.request_read) || buf.as_ref().is_some_and(|b| !b.is_empty());
-            if unread && !pressed {
+            if unread {
                 io::linger(&client).await;
             }
             return;

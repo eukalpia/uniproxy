@@ -169,7 +169,7 @@ pub(super) async fn respond<O: Outlet>(
         rules: [&router.site_config(router.site_of(id)).response_headers, &router.route_config(id).response_headers],
         body: if coding.is_some() { BodyKind::Chunked } else { shown_kind },
         keep_length,
-        close: plan.client_close || cut_request || (shown_kind == BodyKind::UntilClose && coding.is_none()),
+        close: plan.client_close || cut_request || (shown_kind == BodyKind::UntilClose && coding.is_none()) || rt::shutdown_requested(),
         upgrade,
     };
     let close_client = shown.close;

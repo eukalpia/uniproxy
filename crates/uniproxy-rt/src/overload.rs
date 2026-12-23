@@ -1,7 +1,7 @@
 //! Overload detection: each runtime thread measures how late its event loop runs a 100 ms
 //! timer (the loop's lag). The process level is the worst thread's: `Normal`, `Pressure`
-//! (lag above [`PRESSURE`]: shed idle keep-alive) or `Overload` (above [`OVERLOAD`]: stop
-//! accepting). Levels go down only after the lag stays low for a second (hysteresis), so
+//! (lag above [`PRESSURE`]: only reported) or `Overload` (above [`OVERLOAD`]: new connections
+//! wait; those that are open are never closed for it). Levels go down only after the lag stays low for a second (hysteresis), so
 //! the state does not flap at the threshold.
 
 use std::cell::Cell;
