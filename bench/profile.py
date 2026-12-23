@@ -7,7 +7,8 @@
 процент — уже разница в коде. Инструкции считает callgrind (только код прокси, без ядра), вызовы —
 strace. Первая версия — точка отсчёта итогов. Дальше для каждой версии печатается, какой код подорожал
 и подешевел сильнее всего против предыдущей: по функциям исходного текста, а не программы, где почти
-всё встроено в одну. В конце — самый дорогой код последней версии. Нужны Linux, cargo, nginx, h2load,
+всё встроено в одну. В конце — самый дорогой код последней версии и те её строки, которые копируют
+память (большие значения, переданные из рук в руки). Нужны Linux, cargo, nginx, h2load,
 strace и valgrind; на GitHub это workflow profile.
 """
 import bisect
@@ -146,9 +147,10 @@ def syscalls(tmp, binary, log, args):
 
 def lines_of(dump):
     """Собственная цена каждой строки исходного текста: {(файл, строка): инструкции}. Встроенный код
-    записан на свой файл, в какую бы функцию он ни попал."""
-    found, files = collections.Counter(), {}
-    path, at, called, declared = "?", 0, False, None
+    записан на свой файл, в какую бы функцию он ни попал. И копирования памяти: {(функция программы,
+    файл, строка): [сколько раз, инструкции]}."""
+    found, files, functions, copies = collections.Counter(), {}, {}, collections.defaultdict(lambda: [0, 0])
+    path, at, called, declared, inside, callee, times = "?", 0, False, None, "?", "?", 0
     with open(dump, encoding="utf-8", errors="replace") as f:
         for line in f:
             if m := re.match(r"(fl|fi|fe|cfi|cfl)=\((\d+)\)(?: (.*))?$", line):
@@ -157,19 +159,32 @@ def lines_of(dump):
                     files[number] = name.strip()
                 if kind[0] == "f":
                     path = files[number]
+            elif m := re.match(r"(fn|cfn)=\((\d+)\)(?: (.*))?$", line):
+                kind, number, name = m.groups()
+                if name:
+                    functions[number] = name.strip()
+                if kind == "fn":
+                    inside = functions[number]
+                else:
+                    callee = functions[number]
             elif line.startswith("calls="):
                 called = True  # следующая строка — цена вызванного, а не самой функции
+                times = int(re.match(r"calls=(\d+)", line).group(1))
             elif m := re.match(r"([+-]?\d+|\*)(?: (\d+))?\s*$", line):
                 where, cost = m.groups()
                 at = at if where == "*" else at + int(where) if where[0] in "+-" else int(where)
                 if not called:
                     found[path, at] += int(cost or 0)
+                elif re.search("memcpy|memmove", callee):
+                    copy = copies[inside, path, at]
+                    copy[0] += times
+                    copy[1] += int(cost or 0)
                 called = False
             elif m := re.match(r"totals: (\d+)", line):
                 declared = int(m.group(1))
     if declared is None or abs(sum(found.values()) - declared) > declared / 1000:
         sys.exit(f"{dump}: сумма по строкам {sum(found.values())}, а всего {declared}")
-    return found
+    return found, copies
 
 
 class Sources:
@@ -200,7 +215,7 @@ class Sources:
 
 
 def instructions(tmp, rev, binary, log, args):
-    """Инструкции на запрос: всего и по функциям."""
+    """Инструкции на запрос: всего и по функциям; самые дорогие копирования памяти."""
     prefix = os.path.join(tmp, "callgrind.out")
     for old in os.listdir(tmp):
         if old.startswith("callgrind.out"):
@@ -211,10 +226,12 @@ def instructions(tmp, rev, binary, log, args):
         load(few(args), REQUESTS)
         subprocess.run(["callgrind_control", "-d", str(pid)], check=True, stdout=subprocess.DEVNULL)
     dump = min((f for f in os.listdir(tmp) if f.startswith("callgrind.out.")), key=lambda f: int(f.rsplit(".", 1)[1]))
-    lines, sources, found = lines_of(os.path.join(tmp, dump)), Sources(tmp, rev), collections.Counter()
+    (lines, copies), sources, found = lines_of(os.path.join(tmp, dump)), Sources(tmp, rev), collections.Counter()
     for (path, line), cost in lines.items():
         found[sources.name(path, line)] += cost / REQUESTS
-    return sum(lines.values()) / REQUESTS, found
+    dearest = sorted(copies.items(), key=lambda c: -c[1][1])[:40]
+    copied = [(cost / REQUESTS, n / REQUESTS, f"{sources.name(path, line)}:{line}", inside) for (inside, path, line), (n, cost) in dearest]
+    return sum(lines.values()) / REQUESTS, found, copied
 
 
 def table(head, rows):
@@ -259,12 +276,14 @@ def main():
         rows = [[f"`{n}`", *(f"{c.get(n, 0):.3f}" for c in calls)] for n in seen if max(c.get(n, 0) for c in calls) >= 0.01]
         table([title, *names], [["всего", *(f"{sum(c.values()):.3f}" for c in calls)], *rows])
     for title, _, costs in totals:
-        for before, rev, (_, base), (_, funcs) in zip(names, names[1:], costs, costs[1:]):
+        for before, rev, (_, base, _), (_, funcs, _) in zip(names, names[1:], costs, costs[1:]):
             changed = sorted({*funcs, *base}, key=lambda n: -abs(funcs[n] - base[n]))[:25]
             print(f"{title}, {before} → {rev}, инструкций на запрос:\n")
             table(["было", "стало", "разница", "код"], [[f"{base[n]:.0f}", f"{funcs[n]:.0f}", f"{funcs[n] - base[n]:+.0f}", f"`{n}`"] for n in changed])
         print(f"{title}, самое дорогое в {names[-1]}:\n")
         table(["инструкций", "код"], [[f"{cost:.0f}", f"`{n}`"] for n, cost in costs[-1][1].most_common(40)])
+        print(f"{title}, кто копирует память в {names[-1]}:\n")
+        table(["инструкций", "раз", "код", "внутри"], [[f"{cost:.0f}", f"{n:.2f}", f"`{code}`", f"`{inside[:150]}`"] for cost, n, code, inside in costs[-1][2]])
 
 
 if __name__ == "__main__":
