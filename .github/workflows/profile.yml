@@ -7,6 +7,9 @@ on:
       refs:
         description: Commits to compare; the first is the base
         default: HEAD~1 HEAD
+      only:
+        description: Only the scenarios with one of these words in their name, separated by commas
+        default: ""
 
 permissions:
   contents: read
@@ -22,6 +25,7 @@ jobs:
     timeout-minutes: 60
     env:
       REFS: ${{ inputs.refs }}
+      ONLY: ${{ inputs.only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,4 +39,4 @@ jobs:
           sudo sysctl -w kernel.yama.ptrace_scope=0
       - run: |
           read -ra refs <<<"$REFS"
-          python3 -I bench/profile.py "${refs[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -I bench/profile.py --only "$ONLY" "${refs[@]}" | tee -a "$GITHUB_STEP_SUMMARY"

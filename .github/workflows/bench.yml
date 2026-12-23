@@ -11,6 +11,9 @@ on:
       others:
         description: Other proxies (haproxy nginx caddy traefik envoy)
         default: haproxy
+      parts:
+        description: Parts of the set, a machine for each
+        default: '["site", "many", "log,tcp", "tls"]'
       rounds:
         description: Rounds (each measures every side once)
         default: "3"
@@ -28,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [site, many, "log,tcp", tls]
+        part: ${{ fromJSON(inputs.parts) }}
     name: measure ${{ matrix.part }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90

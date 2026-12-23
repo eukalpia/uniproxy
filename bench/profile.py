@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Цена одного запроса у нескольких версий: инструкции процессора и системные вызовы.
 
-  python3 bench/profile.py e287105 HEAD > report.md
+  python3 bench/profile.py [--only "64 КБ,HTTPS"] e287105 HEAD > report.md
 
 В отличие от запросов в секунду, эти числа почти не зависят от машины и соседей по ней: разница в
 процент — уже разница в коде. Инструкции считает callgrind (только код прокси, без ядра), вызовы —
 strace. Первая версия — точка отсчёта итогов. Дальше для каждой версии печатается, какой код подорожал
 и подешевел сильнее всего против предыдущей: по функциям исходного текста, а не программы, где почти
 всё встроено в одну. В конце — самый дорогой код последней версии и те её строки, которые копируют
-память (большие значения, переданные из рук в руки). Нужны Linux, cargo, nginx, h2load,
-strace и valgrind; на GitHub это workflow profile.
+память (большие значения, переданные из рук в руки). --only: только сценарии, в названии которых
+есть одно из этих слов. Нужны Linux, cargo, nginx, h2load, openssl, strace и valgrind; на GitHub это
+workflow profile.
 """
 import bisect
 import collections
@@ -24,7 +25,7 @@ import time
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ORIGIN, HTTP, TCP = 9000, 9080, 9090
+ORIGIN, HTTP, TCP, HTTPS = 9000, 9080, 9090, 9443
 REQUESTS = 20000
 
 BACKEND = f"""
@@ -32,13 +33,21 @@ daemon off; worker_processes 1; pid nginx.pid; error_log stderr crit;
 events {{ worker_connections 4096; }}
 http {{
   access_log off; keepalive_requests 100000000; default_type text/plain;
-  server {{ listen 127.0.0.1:{ORIGIN}; location / {{ return 200 "Hello, World!"; }} }}
+  server {{
+    listen 127.0.0.1:{ORIGIN}; root .;
+    location / {{ return 200 "Hello, World!"; }}
+    location = /64k {{ sendfile on; tcp_nopush on; }}
+  }}
 }}
 """
 PROXY = f"""
-listen: {{ http: ":{HTTP}", https: off }}
+listen: {{ http: ":{HTTP}", https: ":{HTTPS}" }}
 log: {{ access: %s }}
 sites:
+  secure.test:
+    tls: {{ cert: site.crt, key: site.key }}
+    to: ["127.0.0.1:{ORIGIN}"]
+    health: off
   localhost:
     tls: off
     to: ["127.0.0.1:{ORIGIN}"]
@@ -52,7 +61,23 @@ SCENARIOS = [
     ("HTTP/1.1 с журналом", "stdout", ["--h1", "-c", "64", f"http://localhost:{HTTP}/"]),
     ("HTTP/2", "off", ["-c", "16", "-m", "10", f"http://localhost:{HTTP}/"]),
     ("TCP", "off", ["--h1", "-c", "64", f"http://localhost:{TCP}/"]),
+    ("Файл 64 КБ", "off", ["--h1", "-c", "64", f"http://localhost:{HTTP}/64k"]),
+    ("HTTPS, HTTP/1.1", "off", ["--h1", "-c", "64", f"--connect-to=127.0.0.1:{HTTPS}", "https://secure.test/"]),
+    ("HTTPS, HTTP/2", "off", ["-c", "16", "-m", "10", f"--connect-to=127.0.0.1:{HTTPS}", "https://secure.test/"]),
+    ("HTTPS, файл 64 КБ", "off", ["--h1", "-c", "64", f"--connect-to=127.0.0.1:{HTTPS}", "https://secure.test/64k"]),
 ]
+
+
+def prepare(tmp):
+    """Файлы бэкенда и сертификат."""
+    with open(os.path.join(tmp, "nginx.conf"), "w", encoding="utf-8") as f:
+        f.write(BACKEND)
+    with open(os.path.join(tmp, "64k"), "wb") as f:
+        f.write(b"x" * 65536)
+    os.chmod(tmp, 0o755)  # рабочий процесс nginx — другой пользователь, если нас запустил root
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
+                    "-subj", "/CN=secure.test", "-addext", "subjectAltName=DNS:secure.test",
+                    "-keyout", os.path.join(tmp, "site.key"), "-out", os.path.join(tmp, "site.crt")], check=True, capture_output=True)
 
 
 def note(text):
@@ -246,20 +271,22 @@ def against(value, base):
 
 
 def main():
-    refs = sys.argv[1:]
-    if not refs:
+    refs, only = sys.argv[1:], [""]
+    if refs[:1] == ["--only"]:
+        only, refs = [w.strip().lower() for w in refs[1].split(",")], refs[2:]
+    scenarios = [s for s in SCENARIOS if any(w in s[0].lower() for w in only)]
+    if not refs or not scenarios:
         sys.exit(__doc__)
     with tempfile.TemporaryDirectory(prefix="uniproxy-profile.") as tmp:
         built = [b for b in (build(ref, tmp) for ref in refs) if b]
         if not built:
             sys.exit("ни одна версия не собралась")
-        with open(os.path.join(tmp, "nginx.conf"), "w", encoding="utf-8") as f:
-            f.write(BACKEND)
+        prepare(tmp)
         origin = subprocess.Popen(["nginx", "-p", tmp, "-c", os.path.join(tmp, "nginx.conf")])
         try:
             until_up(ORIGIN)
             totals = []
-            for title, log, args in SCENARIOS:
+            for title, log, args in scenarios:
                 note(title)
                 calls = [syscalls(tmp, binary, log, args) for _, binary in built]
                 costs = [instructions(tmp, rev, binary, log, args) for rev, binary in built]
