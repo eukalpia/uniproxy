@@ -78,6 +78,8 @@ def main():
     print("| " + " | ".join(head) + " |")
     print("|" + "---|" * len(head))
     for key, title in SCENARIOS:
+        if not any(values(dirs, key, rps) for _, dirs in sides):
+            continue  # another part of the set (run.sh --only)
         base = values(first[1], key, rps)
         row = [title]
         for name, dirs in sides:

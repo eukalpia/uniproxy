@@ -1,5 +1,6 @@
-# Speed of several versions and of HAProxy, measured in turns on one machine. The numbers are per
-# proxy core of a shared runner: compare the columns, not the absolute values.
+# Speed of several versions and of HAProxy. A scenario is measured for all of them in turns on one
+# machine; the parts of the set have a machine each. The numbers are per proxy core of a shared
+# runner: compare the columns, not the rows and not the absolute values.
 name: bench
 on:
   workflow_dispatch:
@@ -15,12 +16,18 @@ permissions:
   contents: read
 
 jobs:
-  compare:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [site, many, "log,tcp"]
+    name: measure ${{ matrix.part }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
+    timeout-minutes: 60
     env:
       REFS: ${{ inputs.refs }}
       ROUNDS: ${{ inputs.rounds }}
+      PART: ${{ matrix.part }}
       STAND_ENV: ${{ github.workspace }}/bench/stand.ci.env
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,12 +43,39 @@ jobs:
           done
           for r in $(seq 1 "$ROUNDS"); do
             for c in "${commits[@]}"; do
-              bench/run.sh uniproxy --ref "$c" --label "$c" --duration 10
+              bench/run.sh uniproxy --ref "$c" --label "$c" --only "$PART" --duration 10
               mv bench/results/raw/*-"$c" "runs/$c-$r"
             done
-            bench/run.sh haproxy --duration 10
+            bench/run.sh haproxy --only "$PART" --duration 10
             mv bench/results/raw/*-haproxy "runs/haproxy-$r"
           done
+          printf '%s\n' "${commits[@]}" > runs/commits
+      - id: name
+        if: always()
+        run: echo "part=${PART//,/-}" >> "$GITHUB_OUTPUT" # no commas in the name of an artifact
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-${{ steps.name.outputs.part }}
+          path: runs
+
+  table:
+    needs: measure
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bench-*
+          path: runs
+          merge-multiple: true
+      - run: |
+          mapfile -t commits < runs/commits
           list() { find runs -maxdepth 1 -name "$1-*" | sort | paste -sd, -; }
           sides=()
           for c in "${commits[@]}" haproxy; do sides+=("$c=$(list "$c")"); done
@@ -50,8 +84,3 @@ jobs:
             echo
             python3 bench/ab.py "${sides[@]}"
           } | tee -a "$GITHUB_STEP_SUMMARY"
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: bench
-          path: runs

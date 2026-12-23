@@ -2,11 +2,12 @@
 # Стенд: прогон сценариев против прокси или против nginx напрямую.
 #
 #   bench/run.sh <haproxy|uniproxy|nginx-direct> [--duration 30] [--connections 256] [--repeat 1]
-#                [--ref HEAD] [--label имя]
+#                [--ref HEAD] [--label имя] [--only site,many,log,tcp]
 #
 # nginx-direct бьёт в бэкенд мимо прокси: это потолок стенда.
 # --ref REF: коммит UniProxy, который собирается и меряется. --label: имя вместо uniproxy в путях
 # результатов (сравнение двух версий: bench/ab.py). STAND_ENV: другой файл раскладки CPU.
+# --only: части набора через запятую — один сайт, 500 сайтов, журнал, L4.
 # --repeat N: весь набор сценариев N раз подряд; в таблице медиана и разброс.
 # Результаты:
 #   bench/results/<дата>-<host>-<proxy>.md      подробный отчёт прокси;
@@ -27,6 +28,7 @@ CONN=256
 REPEAT=1
 REF=HEAD
 LABEL=""
+ONLY=site,many,log,tcp
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --duration) DURATION="$2"; shift 2 ;;
@@ -34,6 +36,7 @@ while [[ $# -gt 0 ]]; do
     --repeat) REPEAT="$2"; shift 2 ;;
     --ref) REF="$2"; shift 2 ;;
     --label) LABEL="$2"; shift 2 ;;
+    --only) ONLY="$2"; shift 2 ;;
     *) echo "неизвестный аргумент: $1" >&2; exit 2 ;;
   esac
 done
@@ -63,6 +66,9 @@ case "$PROXY" in
     CFG_FILE=haproxy.cfg ;;
   *) echo "неизвестный прокси: $PROXY (есть: haproxy, uniproxy, nginx-direct)" >&2; exit 2 ;;
 esac
+for part in ${ONLY//,/ }; do
+  case "$part" in site | many | log | tcp) ;; *) echo "неизвестная часть: $part (есть: site, many, log, tcp)" >&2; exit 2 ;; esac
+done
 PROXY_THREADS="$(python3 "$BENCH_DIR/gen.py" --proxy-threads)"
 export PROXY_THREADS
 
@@ -187,40 +193,17 @@ mem_snapshot() { # RSS всех процессов прокси (мастер + 
 
 # ---- сценарии ----
 
-scenarios_haproxy() {
+# Части набора (--only); каждая сама поднимает прокси со своим конфигом.
+
+part_site() {
   log "HTTP, 1 сайт"
   start_proxy 1 off http
   check_routes 1 h1h2
   wrk_run h1_1site "$H1_URL" 1 "/"
   h2_run h2_1site 1
-
-  log "HTTP, 500 сайтов, без журнала"
-  start_proxy 500 off http
-  check_routes 500 h1h2
-  wrk_run h1_500 "$H1_URL" 500 "/"
-  h2_run h2_500 500
-  wrk_run file64k_500 "$H1_URL" 500 "/64k"
-  mem_snapshot
-
-  log "HTTP, 500 сайтов, с журналом"
-  start_proxy 500 on http
-  check_routes 500 h1
-  wrk_run h1_500_log "$H1_URL" 500 "/"
-
-  log "TCP (L4), 1 сайт"
-  start_proxy 1 off tcp
-  wrk_run tcp_1site "$TCP_URL" 1 "/"
 }
 
-scenarios_uniproxy() {
-  # UniProxy принимает h2c (prior knowledge) на том же порту, что и HTTP/1.1.
-  H2_AUTH_PORT=8080
-  log "HTTP, 1 сайт"
-  start_proxy 1 off http
-  check_routes 1 h1h2
-  wrk_run h1_1site "$H1_URL" 1 "/"
-  h2_run h2_1site 1
-
+part_many() {
   log "HTTP, 500 сайтов"
   start_proxy 500 off http
   check_routes 500 h1h2
@@ -228,16 +211,25 @@ scenarios_uniproxy() {
   h2_run h2_500 500
   wrk_run file64k_500 "$H1_URL" 500 "/64k"
   mem_snapshot
+}
 
-  # Журнал доступа в stdout, как у HAProxy (тот же способ вывода для честного сравнения).
+part_log() {
+  # Журнал доступа в stdout у обоих: тот же способ вывода для честного сравнения.
   log "HTTP, 500 сайтов, с журналом"
   start_proxy 500 on http
   check_routes 500 h1
   wrk_run h1_500_log "$H1_URL" 500 "/"
+}
 
+part_tcp() {
   log "TCP (L4), 1 сайт"
   start_proxy 1 off tcp
   wrk_run tcp_1site "$TCP_URL" 1 "/"
+}
+
+scenarios() {
+  local part
+  for part in ${ONLY//,/ }; do "part_$part"; done
 }
 
 scenarios_nginx_direct() {
@@ -288,8 +280,9 @@ for ((rep = 1; rep <= REPEAT; rep++)); do
   log "=== прогон $rep из $REPEAT ==="
   uptime | sed 's/.*load averages\?: //' >"$CUR/load.txt"
   case "$PROXY" in
-    haproxy) scenarios_haproxy ;;
-    uniproxy) scenarios_uniproxy ;;
+    haproxy) scenarios ;;
+    # h2c (prior knowledge) у UniProxy на том же порту, что и HTTP/1.1.
+    uniproxy) H2_AUTH_PORT=8080 scenarios ;;
     nginx-direct) scenarios_nginx_direct ;;
   esac
 done
