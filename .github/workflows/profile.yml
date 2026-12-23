@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+# With pipefail: a report that fails in the middle of a pipe is a failed job.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   profile:
     runs-on: ubuntu-24.04-arm

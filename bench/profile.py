@@ -57,7 +57,7 @@ def note(text):
 
 
 def build(ref, tmp):
-    """Собирает версию и возвращает (короткий хеш, путь к программе)."""
+    """Собирает версию и возвращает (короткий хеш, путь к программе), или None, если она не собирается."""
     rev = subprocess.run(["git", "-C", ROOT, "rev-parse", "--short", ref], check=True, capture_output=True, text=True).stdout.strip()
     src, out = os.path.join(tmp, "src"), os.path.join(tmp, f"uniproxy-{rev}")
     shutil.rmtree(src, ignore_errors=True)
@@ -67,7 +67,9 @@ def build(ref, tmp):
     note(f"сборка {rev}")
     # Имена функций нужны отчёту, на сам код они не влияют.
     env = dict(os.environ, CARGO_PROFILE_RELEASE_DEBUG="line-tables-only", CARGO_TARGET_DIR=os.path.join(tmp, "target"))
-    subprocess.run(["cargo", "build", "-q", "--release", "--locked", "-p", "uniproxy"], cwd=src, env=env, check=True)
+    if subprocess.run(["cargo", "build", "-q", "--release", "--locked", "-p", "uniproxy"], cwd=src, env=env).returncode:
+        note(f"{rev} не собирается: пропущена")
+        return None
     shutil.copy(os.path.join(tmp, "target", "release", "uniproxy"), out)
     return rev, out
 
@@ -172,7 +174,9 @@ def main():
     if not refs:
         sys.exit(__doc__)
     with tempfile.TemporaryDirectory(prefix="uniproxy-profile.") as tmp:
-        built = [build(ref, tmp) for ref in refs]
+        built = [b for b in (build(ref, tmp) for ref in refs) if b]
+        if not built:
+            sys.exit("ни одна версия не собралась")
         with open(os.path.join(tmp, "nginx.conf"), "w", encoding="utf-8") as f:
             f.write(BACKEND)
         origin = subprocess.Popen(["nginx", "-p", tmp, "-c", os.path.join(tmp, "nginx.conf")])
