@@ -324,6 +324,7 @@ pub async fn run_checks(pool: Arc<Pool>, checks: Checks) {
         let (server, params) = (server.clone(), params.clone());
         let delay = params.every * i as u32 / n;
         if let Some(agent) = params.agent.clone() {
+            server.set_agent_configured();
             let server = server.clone();
             let timeout = params.timeout;
             rt::spawn(async move {

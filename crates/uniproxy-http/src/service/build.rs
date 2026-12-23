@@ -61,6 +61,11 @@ impl HttpService {
         if let Some(dir) = &opts.config_dir {
             acls = acls.with_base_dir(dir);
         }
+        let bandwidth = match opts.bandwidth.take() {
+            Some(limits) => limits,
+            None => uniproxy_core::pace::limits(&config.bandwidth, &acls)?,
+        };
+        let acls = acls.with_bandwidth(bandwidth);
         let routes = routes(&router, &opts, &acls, servers)?;
         let route_names = names::of_routes(&router)?;
         let Statistics { registry: stats, ids, backends } = statistics(&routes, &route_names, opts.threads)?;
@@ -101,8 +106,9 @@ impl HttpService {
             route_after.push(r.after);
             route_main.push((r.req, r.resp));
         }
-        let log_fmt = log_format(&config.log.format, &acls)?;
-        let log_sd = config.log.format_sd.as_deref().map(|text| uniproxy_rules::LogFmt::compile_sd(text, &acls).map_err(|e| format!("log.format_sd: {e}"))).transpose()?;
+        let hosts: Vec<String> = config.sites.iter().map(|s| s.host.clone()).collect();
+        let log_routes = config.log_routes()?;
+        let log = crate::log_line::LogLayouts::of(&log_routes, &hosts, config.log.separate_errors, &acls)?;
         let global = Global::of(&config.limits);
         let gate = |tls: bool, o: &ListenOptions| {
             let limits = Frontend {
@@ -129,12 +135,8 @@ impl HttpService {
             limits: Limits { max_head_bytes: opts.max_head, max_headers: config.limits.max_header_fields as usize, ..Limits::default() },
             rate_limits: config.sites.iter().map(|s| rate_limit(s, opts.threads)).collect(),
             opts,
-            log_format: config.log.format.clone(),
-            log_asks_of_server: log_fmt.as_ref().is_some_and(uniproxy_rules::LogFmt::asks_of_server) || log_sd.as_ref().is_some_and(uniproxy_rules::LogFmt::asks_of_server),
-            log_fmt,
-            log_sd,
-            separate_errors: config.log.separate_errors,
-            failures: crate::failure_log::FailureLog::of(&config.log, &acls)?,
+            log_asks_of_server: log.asks_of_server,
+            log,
             epoch: std::time::Instant::now(),
             acme: None,
             trusted_proxies: config.trusted_proxies.clone(),
@@ -429,20 +431,6 @@ fn error_pages(config: &Config, opts: &HttpOptions, sites: &[SiteRules], routes:
         errors.extend(es);
         ErrorStore::default()
     })
-}
-
-/// The compiled access-log format, when it is a HAProxy one.
-fn log_format(format: &LogFormat, acls: &uniproxy_acl::cond::AclSet) -> Result<Option<uniproxy_rules::LogFmt>, String> {
-    use uniproxy_rules::logfmt::builtin;
-    let LogFormat::Haproxy(text) = format else { return Ok(None) };
-    let text = match text.as_str() {
-        "httplog" => builtin::HTTPLOG,
-        "clf" => builtin::HTTPLOG_CLF,
-        "httpslog" => builtin::HTTPSLOG,
-        "tcplog" => builtin::TCPLOG,
-        custom => custom,
-    };
-    uniproxy_rules::LogFmt::compile_log(text, acls).map(Some).map_err(|e| format!("log.format: {e}"))
 }
 
 /// Compiles an `if ...` / `unless ...` condition against the site's ACLs. `Ok(None)` for no

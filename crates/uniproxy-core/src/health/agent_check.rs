@@ -17,7 +17,7 @@ use crate::lb::Server;
 pub(super) async fn agent_loop(server: Arc<Server>, a: AgentCheck, timeout: Duration) {
     loop {
         let started = rt::now();
-        if server.is_placed() {
+        if server.is_placed() && server.agent_enabled() {
             match agent_once(&server, &a, timeout).await {
                 Ok(reply) => agent::apply(&server, &reply),
                 Err(why) => note!("agent check for server {} failed: {why}", server.name()),

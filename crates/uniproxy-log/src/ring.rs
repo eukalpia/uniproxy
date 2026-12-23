@@ -132,6 +132,8 @@ pub struct LogHandle {
     writer: Thread,
     /// Somebody wants to know the level of a line: a digit goes before each.
     levels: bool,
+    /// The syslog tag of the lines (empty: the tag of the logger).
+    tag: Box<[u8]>,
     /// Producer-private mirror of `ring.head`.
     head: Cell<u64>,
     /// Producer's cached copy of `ring.tail`.
@@ -146,15 +148,28 @@ pub struct LogHandle {
 /// the line here. No formatter writes it, since control bytes are always escaped.
 pub(crate) const SD_SEP: u8 = 0x1e;
 
+/// Ends the syslog tag of a line in a ring, after the level and before the structured data.
+pub(crate) const TAG_SEP: u8 = 0x1f;
+
+/// Longest tag of a handle; a longer one is cut.
+const TAG_MAX: usize = 64;
+
 /// Commits between two wake-ups of the writer. Bounds the cost of `unpark`
 /// (a futex syscall when the writer is parked) on the producer path.
 const WAKE_EVERY_COMMITS: u32 = 64;
 
 impl LogHandle {
-    pub(crate) fn new(ring: Arc<Ring>, writer: Thread, levels: bool) -> Self {
+    pub(crate) fn new(ring: Arc<Ring>, writer: Thread, levels: bool, tag: &str) -> Self {
+        // A tag cannot end a line or a field: other bytes become `_`.
+        let tag = tag
+            .bytes()
+            .take(TAG_MAX)
+            .map(|b| if (0x21..0x7f).contains(&b) && b != SD_SEP && b != TAG_SEP { b } else { b'_' })
+            .collect();
         LogHandle {
             ring,
             writer,
+            tag,
             levels,
             head: Cell::new(0),
             tail_cache: Cell::new(0),
@@ -213,6 +228,8 @@ impl LogHandle {
         };
         if self.levels {
             lb.put(&[b'0' + level as u8]);
+            lb.put(&self.tag);
+            lb.put(&[TAG_SEP]);
             sd(&mut lb);
             lb.put(&[SD_SEP]);
         }

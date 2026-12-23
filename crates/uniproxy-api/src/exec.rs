@@ -4,6 +4,7 @@
 //! Replies follow HAProxy's texts: `Permission denied`, `No such backend.`, `No such server.`,
 //! `Require 'backend/server'.`, and the `Unknown command` help.
 
+mod anon;
 mod env;
 mod feedback;
 mod maps;
@@ -56,6 +57,20 @@ const PERMISSION_DENIED: &str = "Permission denied\n";
 /// make the endpoint write out everything.
 pub const MAX_SESSIONS_SHOWN: usize = 1000;
 
+/// `get var <name>`: the type and the text of a process-wide variable, as HAProxy prints it.
+/// Only `proc.` names are looked at; the text is shown with the printable characters only.
+fn get_var(name: &str, backend: &mut dyn Backend) -> Response {
+    const SHOWN: usize = 1024;
+    if !name.starts_with("proc.") {
+        return Response::err("Variable not found.\n");
+    }
+    let Some((kind, text)) = backend.process_var(name) else {
+        return Response::err("Variable not found.\n");
+    };
+    let shown: String = text.chars().take(SHOWN).map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { '.' }).collect();
+    Response::ok(format!("{name}: type={kind} value=<{shown}>\n"))
+}
+
 /// `wait -h`, as HAProxy prints it.
 pub const WAIT_USAGE: &str = "Usage: wait {-h|[-u] <duration>} [condition [args...]]
   - '-h' displays this help
@@ -74,6 +89,11 @@ pub const WAIT_USAGE: &str = "Usage: wait {-h|[-u] <duration>} [condition [args.
 /// Applies `cmd` to `backend` for `session`.
 pub fn execute(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Response {
     let mut reply = run(cmd, session, backend);
+    if let Some(key) = session.anon
+        && !matches!(cmd, Command::ShowAnon | Command::SetAnon { .. } | Command::SetAnonGlobalKey(_))
+    {
+        reply.text = anon::hide(&reply.text, key, &backend.anon_names());
+    }
     feedback::prefix(cmd, session, &mut reply);
     reply
 }
@@ -114,6 +134,41 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
             Response::ok("")
         }
         Command::ShowCliLevel => Response::ok(format!("{}\n", session.level.as_str())),
+        Command::ShowAnon => Response::ok(match session.anon {
+            None => "Anonymized mode disabled\n".to_string(),
+            // The key is for operators, as in HAProxy: users see that the mode is on.
+            Some(key) if session.level >= Level::Operator => format!("Anonymized mode enabled\nKey : {key}\n"),
+            Some(_) => "Anonymized mode enabled\n".to_string(),
+        }),
+        Command::SetAnon { on: false, .. } => {
+            session.anon = None;
+            Response::ok("")
+        }
+        Command::SetAnon { on: true, key } => {
+            let key = match key {
+                Some(k) => *k,
+                None => match backend.anon_global_key() {
+                    0 => anon::random_key(),
+                    k => k,
+                },
+            };
+            session.anon = Some(key);
+            Response::ok("")
+        }
+        Command::SetAnonGlobalKey(key) => match backend.set_anon_global_key(*key) {
+            Ok(()) => Response::ok(""),
+            Err(e) => Response::err(with_newline(e)),
+        },
+        Command::GetVar { name } => get_var(name, backend),
+        Command::SetVar { name, text } => {
+            if !session.experimental {
+                return Response::err("This command is restricted to experimental mode only.\n");
+            }
+            match backend.set_process_var(name, text) {
+                Ok(()) => Response::ok(""),
+                Err(e) => Response::err(with_newline(e)),
+            }
+        }
         Command::ShowCliSockets => Response::ok(render::render_cli_sockets(&backend.cli_sockets())),
         Command::ShowLibs => Response::ok(render::render_libs(&backend.libs())),
         Command::ShowVersion => {

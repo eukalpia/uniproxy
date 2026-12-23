@@ -1,7 +1,10 @@
 //! The `limits` block of the output: connections, compression, the header timeout, header fields,
 //! and what the global section of haproxy.cfg says about HTTP/2 and sockets.
 
+use std::fmt::Write;
 use std::time::Duration;
+
+use uniproxy_config::model::{BandwidthDef, BandwidthWay};
 
 use super::{quote, size};
 use crate::interp::{Side, Tune};
@@ -76,4 +79,27 @@ fn bytes(n: Option<u32>) -> Option<String> {
 fn block<const N: usize>(entries: [(&str, Option<String>); N]) -> Option<String> {
     let set: Vec<String> = entries.into_iter().filter_map(|(key, value)| Some(format!("{key}: {}", value?))).collect();
     (!set.is_empty()).then(|| format!("{{{}}}", set.join(", ")))
+}
+
+/// `bandwidth`: the limits that the rules name.
+pub(super) fn bandwidth(out: &mut String, limits: &[BandwidthDef]) {
+    let _ = writeln!(out, "bandwidth:");
+    for b in limits {
+        let way = match b.way {
+            BandwidthWay::Upload => "upload",
+            BandwidthWay::Download => "download",
+        };
+        let period = match b.period.as_millis() as u64 {
+            1_000 => "s".to_string(),
+            60_000 => "m".to_string(),
+            3_600_000 => "h".to_string(),
+            other => format_ms(other),
+        };
+        let per = b.per.as_ref().map(|key| format!(", per: {}", quote(key))).unwrap_or_default();
+        let min_size = match b.min_size {
+            BandwidthDef::DEFAULT_MIN_SIZE => String::new(),
+            n => format!(", min_size: {}", size(n.into())),
+        };
+        let _ = writeln!(out, "  {}: {{ {way}: {}/{period}{per}{min_size} }}", quote(&b.name), size(b.bytes));
+    }
 }

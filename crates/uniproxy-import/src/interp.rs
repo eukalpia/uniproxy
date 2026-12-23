@@ -7,6 +7,7 @@
 
 mod acl;
 mod balance;
+mod bandwidth;
 mod bind;
 mod bind_opts;
 mod cache;
@@ -41,6 +42,7 @@ mod timeouts;
 mod use_backend;
 
 pub(crate) use self::acl::AclDef;
+pub(crate) use self::bandwidth::{BandwidthFilter, Shared};
 pub(crate) use self::bind::CertSource;
 pub(crate) use self::bind_opts::{listen_tls, ListenTls};
 pub(crate) use self::server_tls::Versions;
@@ -85,12 +87,15 @@ use crate::lexer::Word;
 use crate::sections::{Directive, Kind};
 use std::collections::HashMap;
 use std::path::Path;
+use uniproxy_acl::cond::AclSet;
 use uniproxy_config::model::Balance;
 
 /// Контекст разбора: накопитель диагностик и каталог для map-файлов.
 pub struct Ctx<'a> {
     pub diags: &'a mut Diags,
     pub base_dir: Option<&'a Path>,
+    /// What the rules are compiled with, before the ACLs of their section.
+    pub acls: AclSet,
     /// `unix-bind` of the global section.
     pub unix_bind: UnixBind,
 }
@@ -141,6 +146,8 @@ pub struct Proxy {
     /// `stick` lines: how clients are kept on a server (see routes/stick.rs).
     pub stick: Vec<StickLine>,
     pub track_sc0: Option<Track>,
+    /// `filter bwlim-in|bwlim-out` (see routes/bandwidth.rs).
+    pub bandwidth: Vec<BandwidthFilter>,
     /// Секция помечена `disabled`: её не переносим.
     pub disabled: Option<usize>,
     /// Cookie persistence, retries, use-server and fullconn (see persist).
@@ -186,6 +193,7 @@ impl Proxy {
             stick_tables: Vec::new(),
             stick: Vec::new(),
             track_sc0: None,
+            bandwidth: Vec::new(),
             disabled: None,
             persist: PersistOpts::default(),
             checks: CheckExtra::default(),
@@ -332,6 +340,7 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "http-response" => http_response(p, d, cx, inherited),
         "tcp-request" => tcp_request(p, d, cx, inherited),
         "compression" => compression(p, args, line, cx),
+        "filter" | "filter-config" => bandwidth::filter(p, args, line, kw == "filter-config", cx),
         "stick" => {
             if !wrong_section(p, d, cx, inherited, BACK) {
                 stick_line(p, d, cx);
@@ -425,7 +434,11 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "option" => option(p, args, line, cx, inherited),
         "no" => match args {
             [o, rest @ ..] if o.is("option") => no_option(p, rest, line, cx),
-            [o] if o.is("log") => p.logs.on = false,
+            [o] if o.is("log") => {
+                p.logs.on = false;
+                p.logs.global = false;
+                p.logs.targets.clear();
+            }
             _ => cx.diags.warn(
                 line,
                 "директива с \"no\" не переносится: на поведение маршрутов не влияет",

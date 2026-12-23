@@ -8,6 +8,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
+use uniproxy_core::pace::{Pace, Way};
 use uniproxy_h1::{BodyKind, ChunkedDecoder, H1Error, Limits};
 use uniproxy_rt::{self as rt, AsyncStream};
 
@@ -16,7 +17,7 @@ use crate::exchange::Coding;
 mod pause;
 pub(crate) use pause::hold;
 
-/// The longest silence allowed while bytes are being passed on.
+/// The longest silence allowed while bytes are being passed on, and how fast they may go.
 #[derive(Clone, Copy)]
 pub struct Idle<'a> {
     /// Of the one they come from, and of the one they go to.
@@ -25,6 +26,8 @@ pub struct Idle<'a> {
     /// When something last moved, for an exchange that goes both ways at once: a long upload
     /// with a silent server is not idle, and neither is a long answer to a silent client.
     moved: Option<&'a Cell<Instant>>,
+    /// The bandwidth limits of the exchange, and which way these bytes go.
+    pace: Option<(&'a Pace, Way)>,
 }
 
 impl From<Duration> for Idle<'_> {
@@ -37,7 +40,7 @@ impl<'a> Idle<'a> {
     /// `from` may be silent so long when it has to send something, and `to` when it has to take
     /// something.
     pub fn between(from: Duration, to: Duration) -> Idle<'a> {
-        Idle { from, to, moved: None }
+        Idle { from, to, moved: None, pace: None }
     }
 
     /// Counts from the last movement of any wait that shares `moved`.
@@ -48,6 +51,33 @@ impl<'a> Idle<'a> {
     /// The same, with other limits where there are any.
     pub fn or(self, from: Option<Duration>, to: Option<Duration>) -> Idle<'a> {
         Idle { from: from.unwrap_or(self.from), to: to.unwrap_or(self.to), ..self }
+    }
+
+    /// Under those limits of `pace` that are for bytes going this `way`.
+    pub fn at(self, pace: &'a Pace, way: Way) -> Idle<'a> {
+        Idle { pace: Some((pace, way)), ..self }
+    }
+
+    /// Without bandwidth limits, for what is not a body.
+    pub fn at_once(self) -> Idle<'a> {
+        Idle { pace: None, ..self }
+    }
+
+    pub fn is_limited(self) -> bool {
+        self.pace.is_some_and(|(pace, way)| pace.limits(way))
+    }
+
+    /// Waits until some of `have` bytes may go, and says how many. Nobody is silent meanwhile.
+    pub async fn turn(self, have: usize) -> usize {
+        let Some((pace, way)) = self.pace else { return have };
+        pace.some(way, have, |begin| self.moves(begin)).await
+    }
+
+    /// Notes a movement. The other direction may be waiting for its turn, which is later.
+    fn moves(self, at: Instant) {
+        if let Some(moved) = self.moved {
+            moved.set(moved.get().max(at));
+        }
     }
 
     /// Runs one read, giving up after the allowed silence.
@@ -74,7 +104,7 @@ impl<'a> Idle<'a> {
             .await;
             match done {
                 Some(v) => {
-                    moved.set(Instant::now());
+                    self.moves(Instant::now());
                     return Ok(v);
                 }
                 None if started.max(moved.get()) + limit <= Instant::now() => return Err(rt::Elapsed),
@@ -279,6 +309,27 @@ pub(crate) fn last_chunk<'a>(trailers: impl Iterator<Item = (&'a [u8], &'a [u8])
 /// Sends all of `buf` within `idle`: a peer that stops reading must not hold the sender
 /// forever. Returns the buffer for reuse.
 pub async fn send<T: AsyncStream>(to: &T, buf: Buf, idle: Idle<'_>) -> Result<Buf, BodyError> {
+    if idle.is_limited() {
+        // Boxed: few exchanges are limited, and every one would carry the state of it.
+        return Box::pin(send_in_turns(to, buf, idle)).await;
+    }
+    send_now(to, buf, idle).await
+}
+
+async fn send_in_turns<T: AsyncStream>(to: &T, mut buf: Buf, idle: Idle<'_>) -> Result<Buf, BodyError> {
+    while !buf.is_empty() {
+        let n = idle.turn(buf.len()).await;
+        if n == buf.len() {
+            break;
+        }
+        let piece = Buf::from_vec(buf.as_slice()[..n].to_vec());
+        buf.advance(n);
+        send_now(to, piece, idle).await?;
+    }
+    send_now(to, buf, idle).await
+}
+
+async fn send_now<T: AsyncStream>(to: &T, buf: Buf, idle: Idle<'_>) -> Result<Buf, BodyError> {
     match idle.write(to.send_all(buf)).await {
         Ok((Ok(()), b)) => Ok(b),
         Ok((Err(_), _)) => Err(BodyError::Sink),

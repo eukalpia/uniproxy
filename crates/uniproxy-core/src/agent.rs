@@ -77,7 +77,9 @@ pub fn apply(server: &Server, reply: &AgentReply) {
     if let Some(state) = reply.state {
         server.set_agent_up(state == AgentState::Up);
     }
-    if let Some(p) = reply.weight_percent {
+    // `disable agent`: a weight or a drain from the agent is ignored, so that set weight stays.
+    let heeded = server.agent_enabled();
+    if let (true, Some(p)) = (heeded, reply.weight_percent) {
         // Rounded up: only 0% takes a server out of rotation. (HAProxy rounds down, so 50% of
         // the default weight 1 would stop all traffic to it.)
         let w = (u32::from(server.initial_weight) * u32::from(p)).div_ceil(100);
@@ -86,7 +88,7 @@ pub fn apply(server: &Server, reply: &AgentReply) {
     if let Some(n) = reply.maxconn {
         server.set_max_connections(n);
     }
-    if let Some(admin) = reply.admin {
+    if let (true, Some(admin)) = (heeded, reply.admin) {
         server.set_admin_state(admin);
     }
 }

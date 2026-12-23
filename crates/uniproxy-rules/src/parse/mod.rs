@@ -13,6 +13,7 @@ use uniproxy_acl::cond::{AclSet, Expr, ParseError, Word, split_words};
 use crate::edits::{Expect, LogLevel};
 use crate::matrix::{IMPLEMENTED, MATRIX, TCP_IMPLEMENTED, TCP_MATRIX};
 use crate::rule::{Action, Phase, Pos, ReplyKind, Rule, RuleError, RuleSet, StickAction, UriPart};
+use self::bandwidth::set_bandwidth_limit;
 use self::flow::{expect, optional_no_warn, switch_mode, use_service};
 use self::headers::{capture, del_header, replace_uri, uri_fmt};
 use self::lists::change_list;
@@ -23,6 +24,7 @@ use self::timing::{disable_l7_retry, pause, set_retries, set_timeout, wait_for_b
 use self::vars::{set_var, set_var_fmt, var_name};
 use self::words::{first_word_is, is_tchar, one_line, parse_inspect_delay};
 
+mod bandwidth;
 mod flow;
 mod headers;
 mod lists;
@@ -268,6 +270,7 @@ fn dispatch(cx: &Cx) -> PResult<Action> {
             None => Ok(Action::Allow),
         },
         "add-acl" | "del-acl" | "set-map" | "del-map" => change_list(cx),
+        "set-bandwidth-limit" => set_bandwidth_limit(cx),
         "deny" => reply(cx, ReplyKind::Deny),
         "return" => reply(cx, ReplyKind::Return),
         "tarpit" => reply(cx, ReplyKind::Tarpit),

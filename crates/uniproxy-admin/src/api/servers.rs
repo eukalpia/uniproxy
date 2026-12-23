@@ -187,8 +187,14 @@ impl ServerControl for ServerCtl {
         self.0.set_checks_enabled(enabled);
         Ok(())
     }
-    fn set_agent_check(&mut self, _enabled: bool) -> Result<(), String> {
-        Err(NO_AGENT.into())
+    /// `enable agent` needs an agent check in the configuration, as in HAProxy; `disable agent`
+    /// never fails.
+    fn set_agent_check(&mut self, enabled: bool) -> Result<(), String> {
+        if enabled && !self.0.agent_configured() {
+            return Err("Agent was not configured on this server, cannot enable.".into());
+        }
+        self.0.set_agent_enabled(enabled);
+        Ok(())
     }
     fn set_maxconn(&mut self, value: u32) -> Result<(), String> {
         self.0.set_max_connections(value);

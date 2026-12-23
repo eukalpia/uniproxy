@@ -451,7 +451,7 @@ fn access_log_records_each_request_and_escapes_paths() {
             .unwrap();
             let l = uniproxy_rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
             let p = l.local_addr().unwrap();
-            let w = std::rc::Rc::new(uniproxy_http::Worker::new(std::sync::Arc::new(svc), 0, Some(handle)));
+            let w = std::rc::Rc::new(uniproxy_http::Worker::new(std::sync::Arc::new(svc), 0, Some(vec![handle])));
             rt::spawn(uniproxy_http::serve_http(uniproxy_rt::LocalAccept::Own(l), w));
             client(move || {
                 one(p, b"GET /ok HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
@@ -838,7 +838,7 @@ fn access_log_in_haproxy_httplog_and_custom_formats() {
                 .unwrap();
                 let l = uniproxy_rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
                 let p = l.local_addr().unwrap();
-                let w = std::rc::Rc::new(uniproxy_http::Worker::new(std::sync::Arc::new(svc), 0, Some(h)));
+                let w = std::rc::Rc::new(uniproxy_http::Worker::new(std::sync::Arc::new(svc), 0, Some(vec![h])));
                 rt::spawn(uniproxy_http::serve_http(uniproxy_rt::LocalAccept::Own(l), w));
                 p
             };

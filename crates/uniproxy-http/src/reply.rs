@@ -7,6 +7,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use uniproxy_core::pace::Pace;
 use uniproxy_h1::{Header, Request, Status, Version, parse_response};
 
 use crate::client_conn::ClientConn;
@@ -38,6 +39,8 @@ pub(crate) struct OwnReply {
     pub delay: Option<Duration>,
     /// It comes from the cache.
     pub cached: bool,
+    /// The bandwidth limits that its body is under.
+    pub pace: Pace,
 }
 
 /// What a request waits for.
@@ -60,7 +63,7 @@ pub(crate) struct Resume {
 
 impl Halt {
     pub(crate) fn reply(bytes: Vec<u8>, close: bool) -> Halt {
-        Halt::Reply(OwnReply { bytes, close, delay: None, cached: false })
+        Halt::Reply(OwnReply { bytes, close, delay: None, cached: false, pace: Pace::default() })
     }
 }
 

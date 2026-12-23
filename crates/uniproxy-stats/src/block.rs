@@ -16,17 +16,53 @@ struct Line([AtomicU64; SLOTS_PER_LINE]);
 /// All slots of one thread. Written only by the owning thread, read by anyone.
 pub(crate) struct Block {
     lines: Box<[Line]>,
+    /// Counts the clears of the maxima (`clear counters`); shared by all blocks of a registry.
+    clears: Arc<AtomicU64>,
+}
+
+/// A maximum slot holds the clear it was kept under in its upper half, and the maximum in its
+/// lower half. A maximum of an older clear is not the current one; see `Reader::most`.
+pub(crate) fn pack_most(clears: u32, most: u32) -> u64 {
+    (u64::from(clears) << 32) | u64::from(most)
+}
+
+pub(crate) fn unpack_most(slot: u64) -> (u32, u32) {
+    ((slot >> 32) as u32, slot as u32)
+}
+
+/// Keeps `value` in the maximum slot `slot` if it is more than the kept one of the current clear.
+/// Owner-only.
+#[inline]
+pub(crate) fn keep_most(block: &Block, slot: usize, value: u64) {
+    let clears = block.clears();
+    let (kept, most) = unpack_most(block.read(slot));
+    let most = if kept == clears { u64::from(most) } else { 0 };
+    if value > most {
+        block.store_owner(slot, pack_most(clears, value.min(u64::from(u32::MAX)) as u32));
+    }
 }
 
 impl Block {
     /// Creates a block with `slots` zeroed slots.
+    #[cfg(test)]
     pub(crate) fn new(slots: usize) -> Self {
+        Self::sharing(slots, Arc::new(AtomicU64::new(0)))
+    }
+
+    pub(crate) fn sharing(slots: usize, clears: Arc<AtomicU64>) -> Self {
         let lines = slots.div_ceil(SLOTS_PER_LINE).max(1);
         Self {
             lines: (0..lines)
                 .map(|_| Line(std::array::from_fn(|_| AtomicU64::new(0))))
                 .collect(),
+            clears,
         }
+    }
+
+    /// The clear that the maxima are kept under now, in the low 32 bits.
+    #[inline]
+    pub(crate) fn clears(&self) -> u32 {
+        self.clears.load(Relaxed) as u32
     }
 
     #[inline]

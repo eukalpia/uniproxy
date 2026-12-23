@@ -35,6 +35,7 @@ impl ValueError {
 
 const DURATION_HINT: &str = "допустимо: 100ms, 5s, 1m, 1h";
 const SIZE_HINT: &str = "допустимо: 512b, 16k, 1m, 2g";
+const SPEED_HINT: &str = "формат: 10m/s, 600m/h или 64k/100ms";
 const RATE_HINT: &str = "формат: 100/s per ip или 1000/m per header:x-api-key";
 const ADDRESS_HINT: &str = "формат: host:port, [v6]:port, :port или unix:/путь";
 
@@ -137,6 +138,16 @@ pub fn parse_size(s: &str) -> Result<ByteSize, ValueError> {
         return Err(ValueError::new("размер должен быть больше 0"));
     }
     Ok(ByteSize(bytes))
+}
+
+/// `10m/s`, `600m/h`, `64k/100ms`: столько байт за такое время.
+pub fn parse_speed(s: &str) -> Result<(ByteSize, Duration), ValueError> {
+    let (size, period) = s.split_once('/').ok_or_else(|| ValueError::with_hint(format!("неверная скорость \"{s}\""), SPEED_HINT))?;
+    let period = match period {
+        "s" | "m" | "h" => parse_duration(&format!("1{period}")),
+        _ => parse_duration(period),
+    };
+    Ok((parse_size(size)?, period?))
 }
 
 /// `100/s per ip`, `1000/m per header:x-api-key`.

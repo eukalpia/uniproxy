@@ -18,17 +18,23 @@
 //! bucket rotation half-way, so the rate may be off by one bucket for that read.
 //! Rates are estimates, so this is accepted and nothing else depends on it.
 
-use crate::block::Block;
+use crate::block::{Block, keep_most};
 
 /// Window length in milliseconds (HAProxy reports "over the last elapsed second").
 pub(crate) const PERIOD_MS: u64 = 1_000;
 
-/// Slots used by one window.
-pub(crate) const SLOTS: usize = 3;
+/// Slots used by one window: the bucket start, the previous bucket, the current bucket, and the
+/// most the rate has been (see `block::keep_most`).
+pub(crate) const SLOTS: usize = 4;
 
-/// Records `n` events at `now_ms` into the window at slots `at..at + 3`.
+/// Records `n` events at `now_ms` into the window at slots `at..at + 4`, and keeps its most.
 /// Owner-only.
 pub(crate) fn record(block: &Block, at: usize, now_ms: u64, n: u64) {
+    rotate(block, at, now_ms, n);
+    keep_most(block, at + 3, total(block, at, now_ms) / PERIOD_MS);
+}
+
+fn rotate(block: &Block, at: usize, now_ms: u64, n: u64) {
     let start = block.read(at);
     let elapsed = now_ms.saturating_sub(start);
     if elapsed < PERIOD_MS {

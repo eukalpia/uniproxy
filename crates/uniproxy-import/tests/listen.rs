@@ -124,9 +124,8 @@ fn ca_file_without_verify_is_warning_only() {
 }
 
 #[test]
-fn crl_file_and_crt_list_are_refused() {
-    let d = fail(&web(":8443 ssl crt /etc/ssl/a.pem crl-file /etc/ssl/crl.pem"));
-    assert!(has_error(&d, 2, "crl-file"), "{d:#?}");
+fn crt_list_is_refused_and_crl_file_is_not() {
+    ok(&web(":8443 ssl crt /etc/ssl/a.pem verify required ca-file /etc/ssl/ca.pem crl-file /etc/ssl/crl.pem"));
     let d = fail(&web(":8443 ssl crt /etc/ssl/a.pem crt-list /etc/ssl/list.txt"));
     assert!(has_error(&d, 2, "crt-list"), "{d:#?}");
 }

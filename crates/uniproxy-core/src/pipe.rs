@@ -14,7 +14,10 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use uniproxy_config::model::{TcpTimeouts, Timeouts};
+use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, AsyncStream};
+
+use crate::pace::{Pace, Way};
 
 /// How forwarding ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,19 +117,15 @@ impl Course {
     }
 }
 
-/// Which way bytes go.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Way {
-    /// To the server.
-    Up,
-    /// To the client.
-    Down,
-}
-
 /// Forwards `client` ⇄ `server` until both sides close, one fails, or the pair is idle.
 /// `count` is told about all bytes as they come. The caller closes both sockets afterwards (by
 /// dropping them).
 pub async fn pipe<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, patience: impl Into<Patience>, count: impl Fn(Way, u64)) -> Stats {
+    pipe_at(client, server, patience, &Pace::default(), count).await
+}
+
+/// [`pipe`] under the bandwidth limits of `pace`.
+pub async fn pipe_at<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, patience: impl Into<Patience>, pace: &Pace, count: impl Fn(Way, u64)) -> Stats {
     let patience = patience.into();
     let course = Course { up: Cell::new(Waits::Source), down: Cell::new(Waits::Source), last: Cell::new(Instant::now()) };
     let (moved_up, moved_down) = (Cell::new(0), Cell::new(0));
@@ -135,8 +134,8 @@ pub async fn pipe<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, patien
         count(way, n);
     };
     let (from_client, from_server) = ([End::ClientLost, End::ServerLost], [End::ServerLost, End::ClientLost]);
-    let mut up = pin!(one_way(client, server, from_client, (&course.up, &course.last), |n| moved(Way::Up, &moved_up, n)));
-    let mut down = pin!(one_way(server, client, from_server, (&course.down, &course.last), |n| moved(Way::Down, &moved_down, n)));
+    let mut up = pin!(one_way(client, server, from_client, (&course.up, &course.last), (pace, Way::Up), |n| moved(Way::Up, &moved_up, n)));
+    let mut down = pin!(one_way(server, client, from_server, (&course.down, &course.last), (pace, Way::Down), |n| moved(Way::Down, &moved_down, n)));
     // One timer per connection, set again only when it fires (HAProxy keeps a single
     // expiry date per stream the same way) or when it would be late, instead of a timer per recv.
     let (mut set_for, _) = course.ends(&patience);
@@ -184,9 +183,12 @@ async fn one_way<F: AsyncStream, T: AsyncStream>(
     to: &T,
     lost: [End; 2],
     (waits, last): (&Cell<Waits>, &Cell<Instant>),
+    (pace, way): (&Pace, Way),
     moved: impl Fn(u64),
 ) -> End {
     let [from_lost, to_lost] = lost;
+    // The other direction may wait for its turn, which is later than now.
+    let moves = |at: Instant| last.set(last.get().max(at));
     let mut buf = rt::buf_pool().get();
     loop {
         waits.set(Waits::Source);
@@ -202,15 +204,27 @@ async fn one_way<F: AsyncStream, T: AsyncStream>(
                 };
             }
             Ok(n) => {
-                last.set(rt::now());
+                moves(rt::now());
                 waits.set(Waits::Sink);
                 moved(n as u64);
+                while pace.limits(way) && !buf.is_empty() {
+                    let n = pace.some(way, buf.len(), moves).await;
+                    if n == buf.len() {
+                        break;
+                    }
+                    let piece = Buf::from_vec(buf.as_slice()[..n].to_vec());
+                    buf.advance(n);
+                    if to.send_all(piece).await.0.is_err() {
+                        return to_lost;
+                    }
+                    moves(rt::now());
+                }
                 let (r, b) = to.send_all(buf).await;
                 buf = b;
                 if r.is_err() {
                     return to_lost;
                 }
-                last.set(rt::now());
+                moves(rt::now());
                 buf.clear();
             }
             Err(_) => return from_lost,

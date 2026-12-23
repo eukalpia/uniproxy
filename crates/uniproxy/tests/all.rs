@@ -5,6 +5,7 @@ mod acme;
 mod admin;
 mod admin_tls;
 mod cert_dirs;
+mod cert_pairs;
 mod certs;
 mod cli;
 mod default_cert;
@@ -15,6 +16,7 @@ mod lists;
 #[path = "../../uniproxy-core/tests/support/dns.rs"]
 mod name_server;
 mod run_identity;
+mod site_logs;
 mod stderr;
 mod support;
 mod tcp_checks;

@@ -15,6 +15,8 @@ pub struct Session {
     pub(super) prompt: Option<PromptMode>,
     pub(super) severity: Severity,
     pub(super) timeout_cli: Option<u32>,
+    /// The key of the anonymized mode, when it is on.
+    pub(super) anon: Option<u32>,
 }
 
 impl Session {
@@ -28,7 +30,13 @@ impl Session {
             prompt: None,
             severity: Severity::None,
             timeout_cli: None,
+            anon: None,
         }
+    }
+
+    /// The key of the anonymized mode, if it is on.
+    pub fn anon(&self) -> Option<u32> {
+        self.anon
     }
 
     /// The format of feedback, from `set severity-output`.

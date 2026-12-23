@@ -5,6 +5,7 @@ use crate::model::*;
 use crate::syntax::{Kind, Node};
 use crate::value::ValueError;
 
+use super::bandwidth::limits_first;
 use super::track::name_token;
 use super::health::Named;
 use super::proxy::decode_proxy;
@@ -13,7 +14,7 @@ use super::util::{LIST_MSG, fields, get, null_error, parse_count, plain_typed, r
 
 const ROUTE_KEYS: &[&str] = &[
     "name", "path", "methods", "header", "query", "to", "redirect", "balance", "hash", "health", "timeouts", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay",
-    "headers", "response_headers", "http_request", "http_response", "http_after_response", "fastcgi",
+    "headers", "response_headers", "http_request", "http_response", "http_after_response", "fastcgi", "bandwidth",
 ];
 
 const REDIRECT_KEYS: &[&str] = &["to", "code"];
@@ -89,7 +90,7 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named]) -> Option<(Route, P
 
     let action = match redirect {
         Some(r) => {
-            for key in ["balance", "hash", "health", "timeouts", "headers", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "fastcgi"] {
+            for key in ["balance", "hash", "health", "timeouts", "headers", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "fastcgi", "bandwidth"] {
                 if let Some(e) = get(entries, key) {
                     d.err(
                         e.key_pos,
@@ -115,6 +116,7 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named]) -> Option<(Route, P
         Some(e) => decode_rule_list(d, &e.value),
         None => Some(Vec::new()),
     };
+    let route_req = limits_first(d, entries, "", route_req);
     let route_resp = match get(entries, "http_response") {
         Some(e) => decode_rule_list(d, &e.value),
         None => Some(Vec::new()),

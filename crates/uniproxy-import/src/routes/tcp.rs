@@ -12,11 +12,10 @@ use crate::extras::SRC_FILE;
 use crate::interp::{CondSrc, Ctx, Mode, Proxy, Server};
 use std::collections::{HashMap, HashSet};
 use uniproxy_config::model::{Balance, NamedText, RuleText, TcpListener, TcpLogging};
-use uniproxy_acl::cond::AclSet;
 use uniproxy_core::tcp_rules::TcpRules;
 
 /// Разбор сообщения вида `haproxy.cfg:N: текст` или `haproxy.cfg:N, byte K: текст` в (строка, текст).
-fn locate(msg: &str) -> (usize, String) {
+pub(super) fn locate(msg: &str) -> (usize, String) {
     let prefix = format!("{SRC_FILE}:");
     let Some(rest) = msg.strip_prefix(&prefix) else {
         return (0, msg.to_string());
@@ -63,11 +62,7 @@ fn tcp_rules_checked(p: &Proxy, lists: &HashSet<String>, cx: &mut Ctx<'_>) -> Op
     for r in &tcp_lines {
         check_auth(&r.text, r.line, lists, cx);
     }
-    let mut set = AclSet::new();
-    if let Some(dir) = cx.base_dir {
-        set = set.with_base_dir(dir);
-    }
-    if let Err(msg) = TcpRules::compile(&tcp_acls, &tcp_lines, set) {
+    if let Err(msg) = TcpRules::compile(&tcp_acls, &tcp_lines, cx.acls.clone()) {
         for m in msg.lines() {
             let (line, text) = locate(m);
             cx.diags.error(line, text);
@@ -175,6 +170,7 @@ pub(super) fn tcp_frontend(
         .iter()
         .zip(tls)
         .map(|(b, tls)| TcpListener {
+            log: None,
             listen: b.addr.clone(),
             tls,
             backends: backends_out.clone(),

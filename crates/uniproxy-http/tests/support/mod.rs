@@ -168,7 +168,7 @@ pub fn service(yaml: &str, opts: HttpOptions) -> Arc<HttpService> {
 pub fn front(svc: &Arc<HttpService>, log: Option<uniproxy_log::LogHandle>) -> SocketAddr {
     let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = l.local_addr().unwrap();
-    rt::spawn(serve_http(LocalAccept::Own(l), Rc::new(Worker::new(svc.clone(), 0, log))));
+    rt::spawn(serve_http(LocalAccept::Own(l), Rc::new(Worker::new(svc.clone(), 0, log.map(|l| vec![l])))));
     addr
 }
 

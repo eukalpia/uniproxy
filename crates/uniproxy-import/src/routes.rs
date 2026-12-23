@@ -5,6 +5,7 @@
 //! касаются его хоста (правила без хоста касаются всех сайтов фронтенда).
 
 mod backend;
+mod bandwidth;
 mod bind_tls;
 mod dns;
 mod headers;
@@ -28,13 +29,15 @@ mod tcp;
 mod timeouts;
 mod validate;
 
+pub(crate) use self::bandwidth::limits;
 use self::http::http_frontend;
+use self::logs::site_log;
 use self::tcp::tcp_frontend;
 use crate::extras::CacheDef;
 use crate::resolvers::ResolversDef;
 use crate::interp::{Ctx, GlobalOpts, ListenTls, Mode, Proxy};
 use std::collections::{HashMap, HashSet};
-use uniproxy_config::model::{Address, Dns, FastcgiAppDef, HttpErrors, ListenOptions, LogConfig, Site, StickTableDef, TcpListener, TlsMode, UserlistDef};
+use uniproxy_config::model::{Address, BandwidthDef, Dns, FastcgiAppDef, HttpErrors, ListenOptions, LogConfig, Site, StickTableDef, TcpListener, TlsMode, UserlistDef};
 
 /// Итог построения: адреса listener-ов, сайты и TCP-листенеры.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +51,7 @@ pub struct Built {
     /// tls.min_version, max_version and tickets, when a bind sets them.
     pub tls: Option<ListenTls>,
     /// tls.certs: the files and directories that the frontends with a set of certificates use.
-    pub tls_certs: Vec<String>,
+    pub tls_certs: Vec<uniproxy_config::model::CertRef>,
     /// tls.default_cert, of the HTTPS frontends.
     pub sni: listen::SniPolicy,
     /// The `acme` section: tls.acme_ca and tls.acme_email.
@@ -75,6 +78,8 @@ pub struct Built {
     pub process: crate::interp::Process,
     /// The `fcgi-app` sections, as `fastcgi_apps` of the output.
     pub fastcgi_apps: Vec<FastcgiAppDef>,
+    /// `bandwidth`: the limits of the `bwlim` filters.
+    pub bandwidth: Vec<BandwidthDef>,
 }
 
 pub fn build(
@@ -100,7 +105,7 @@ pub fn build(
     let mut https_opts: listen::Slot<ListenOptions> = None;
     let mut tls: listen::Slot<ListenTls> = None;
     // The set of certificates of tls.certs: one for the whole config, from the frontends that use one.
-    let mut tls_certs: Option<(Vec<String>, usize)> = None;
+    let mut tls_certs: Option<(Vec<uniproxy_config::model::CertRef>, usize)> = None;
     let mut sni: listen::Slot<listen::SniPolicy> = None;
     let mut sites: Vec<Site> = Vec::new();
     let mut site_line: HashMap<String, usize> = HashMap::new();
@@ -143,7 +148,9 @@ pub fn build(
                         ),
                     }
                 }
-                for (site, line) in http_frontend(p, &backends, caches, &lists, &page_names, cx) {
+                let logs = site_log(p, globals, cx);
+                for (mut site, line) in http_frontend(p, &backends, caches, &lists, &page_names, cx) {
+                    site.log = logs.clone();
                     if let Some(first) = site_line.get(&site.host) {
                         // Пара фронтендов HTTP и HTTPS с одинаковыми правилами — один сайт.
                         let twin = sites.iter_mut().find(|s| s.host == site.host);
@@ -166,11 +173,18 @@ pub fn build(
                     sites.push(site);
                 }
             }
-            Mode::Tcp => tcp.extend(tcp_frontend(p, &backends, &lists, cx)),
+            Mode::Tcp => {
+                let logs = site_log(p, globals, cx);
+                tcp.extend(tcp_frontend(p, &backends, &lists, cx).into_iter().map(|mut l| {
+                    l.log = logs.clone();
+                    l
+                }));
+            }
         }
     }
 
-    let logs = logs::build(proxies, globals, cx);
+    let mut logs = logs::build(proxies, globals);
+    logs::hoist(&mut logs.log, &mut sites, &mut tcp);
     let dns = dns::build(proxies, resolvers, cx);
     Built {
         http: http.map(|(a, _)| a),
@@ -195,6 +209,7 @@ pub fn build(
         tune: globals.tune.clone(),
         process: globals.process.clone(),
         fastcgi_apps: Vec::new(),
+        bandwidth: Vec::new(),
     }
 }
 

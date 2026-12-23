@@ -178,6 +178,8 @@ impl Pool {
                     up: AtomicBool::new(true),
                     history: History::from(monotonic_ms()),
                     agent_down: AtomicBool::new(false),
+                    agent_configured: AtomicBool::new(false),
+                    agent_enabled: AtomicBool::new(true),
                     queue: queue.clone(),
                     own_queue: WaitQueue::default(),
                     maxqueue: sp.maxqueue,
@@ -207,6 +209,12 @@ impl Pool {
     /// Queues of single servers are not counted.
     pub fn queued_most(&self) -> usize {
         self.queue.most()
+    }
+
+    /// `clear counters`: the longest line of the pool starts again from the line as it is.
+    pub fn clear_queued_most(&self) {
+        self.queue.clear_most();
+        self.servers.iter().for_each(|s| s.own_queue.clear_most());
     }
 
     /// Запросов, ждущих места: в очереди пула и в очередях серверов (все потоки).

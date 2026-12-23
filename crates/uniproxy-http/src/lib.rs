@@ -22,6 +22,7 @@ pub mod errors;
 mod exchange;
 mod fields;
 pub mod failure_log;
+mod log_line;
 mod fastcgi;
 mod h1;
 mod h2;

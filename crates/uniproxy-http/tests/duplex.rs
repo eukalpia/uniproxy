@@ -313,7 +313,7 @@ fn a_reset_http2_request_is_logged() {
         .unwrap();
         let l = rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let p = l.local_addr().unwrap();
-        let w = std::rc::Rc::new(uniproxy_http::Worker::new(std::sync::Arc::new(svc), 0, Some(handle)));
+        let w = std::rc::Rc::new(uniproxy_http::Worker::new(std::sync::Arc::new(svc), 0, Some(vec![handle])));
         rt::spawn(uniproxy_http::serve_http(rt::LocalAccept::Own(l), w));
         client(move || {
             let mut c = Client::connect(p);

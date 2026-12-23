@@ -27,6 +27,8 @@ pub struct Store {
 pub struct Entry {
     pub file: String,
     pub alias: Option<String>,
+    /// The key, when it is not `<file>.key`.
+    pub key: Option<String>,
 }
 
 /// All stores of the configuration, by name ("" for the unnamed one).
@@ -122,7 +124,7 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
         cx.diags.error(d.line, "load crt: нужен путь к файлу");
         return None;
     };
-    let mut entry = Entry { file: file.text.clone(), alias: None };
+    let mut entry = Entry { file: file.text.clone(), alias: None, key: None };
     let mut key: Option<&Word> = None;
     while let Some(opt) = words.next() {
         let Some(value) = words.next() else {
@@ -141,17 +143,32 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
             }
         }
     }
-    // `key-base` gives the directory of a relative key; UniProxy still needs it next to the cert.
-    if let Some(key) = key
-        && join(key_base, &key.text) != format!("{}.key", file.text)
-    {
-        cx.diags.error(
-            d.line,
-            format!("load: ключ \"{}\" не переносится: UniProxy берёт ключ из {}.key рядом с сертификатом", key.text, file.text),
-        );
-        return None;
+    // `key-base` gives the directory of a relative key. The convention `<file>.key` needs no pair.
+    if let Some(key) = key {
+        let path = join(key_base, &key.text);
+        if path != format!("{}.key", file.text) {
+            entry.key = Some(path);
+        }
     }
     Some(entry)
+}
+
+/// `ssl-load-extra-files <none|all|bundle|sctl|ocsp|issuer|key>*`. UniProxy always reads a key
+/// beside a certificate (`<file>.key`) and bundles directories by their names. `.issuer` is read
+/// by HAProxy only to answer OCSP, and `.ocsp`/`.sctl` are staples, which UniProxy does not send.
+pub fn extra_files(d: &Directive, cx: &mut Ctx<'_>) {
+    if d.words.len() < 2 {
+        cx.diags.error(d.line, "ssl-load-extra-files: нужен хотя бы один вариант");
+        return;
+    }
+    for w in &d.words[1..] {
+        match w.text.as_str() {
+            "all" | "bundle" | "key" | "issuer" => {}
+            "none" => cx.diags.warn(d.line, "ssl-load-extra-files none: UniProxy всегда ищет ключ рядом с сертификатом, как all"),
+            "ocsp" | "sctl" => cx.diags.warn(d.line, format!("ssl-load-extra-files {}: OCSP и SCT не поддерживаются, такие файлы не читаются", w.text)),
+            other => cx.diags.error(d.line, format!("ssl-load-extra-files: вариант \"{other}\" неизвестен")),
+        }
+    }
 }
 
 /// Rewrites the `crt` sources of the frontends: `@NAME/REF` becomes the file of the entry, and a
@@ -165,7 +182,17 @@ pub fn apply(proxies: &mut [Proxy], stores: &Stores, globals: &GlobalOpts, cx: &
                 let (path, line) = (source_path(source).to_string(), b.line);
                 let resolved = if let Some(reference) = path.strip_prefix('@') {
                     match lookup(stores, reference) {
-                        Some((store, entry)) => join(store.crt_base.as_deref(), &entry.file),
+                        Some((store, entry)) => {
+                            let cert = join(store.crt_base.as_deref(), &entry.file);
+                            match &entry.key {
+                                Some(key) => {
+                                    let default = matches!(source, CertSource::Default(_));
+                                    *source = CertSource::Pair { cert, key: key.clone(), default };
+                                    continue;
+                                }
+                                None => cert,
+                            }
+                        }
                         None => {
                             cx.diags.error(line, format!("сертификат \"@{reference}\" не найден в crt-store"));
                             continue;
@@ -183,12 +210,14 @@ pub fn apply(proxies: &mut [Proxy], stores: &Stores, globals: &GlobalOpts, cx: &
 fn source_path(s: &CertSource) -> &str {
     match s {
         CertSource::File(p) | CertSource::Dir(p) | CertSource::ListLine(p) | CertSource::Default(p) => p,
+        CertSource::Pair { cert, .. } => cert,
     }
 }
 
 fn set_path(s: &mut CertSource, path: String) {
     match s {
         CertSource::File(p) | CertSource::Dir(p) | CertSource::ListLine(p) | CertSource::Default(p) => *p = path,
+        CertSource::Pair { cert, .. } => *cert = path,
     }
 }
 

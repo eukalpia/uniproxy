@@ -21,6 +21,26 @@ fn of_process(name: &str) -> bool {
     name.starts_with("proc.")
 }
 
+/// The process-wide variable `name` (`proc.` names), as the runtime API reads it.
+pub fn process_value(name: &str) -> Option<Sample<'static>> {
+    PROCESS.read().unwrap_or_else(PoisonError::into_inner).own(name)
+}
+
+/// The most process-wide names the table holds. A name that a client may choose is a key of the
+/// table, so the runtime API cannot add more than this.
+pub const MAX_PROCESS_NAMES: usize = 256;
+
+/// Sets or removes a process-wide variable from the runtime API. The caller cuts a text to the
+/// size it allows. A new name beyond [`MAX_PROCESS_NAMES`] is refused.
+pub fn set_process_value(name: &str, value: Option<Sample<'static>>) -> Result<(), &'static str> {
+    let mut table = PROCESS.write().unwrap_or_else(PoisonError::into_inner);
+    if table.0.len() >= MAX_PROCESS_NAMES && !table.0.iter().any(|(n, _)| n == name) {
+        return Err("Too many process-wide variables.");
+    }
+    table.put_own(name, value);
+    Ok(())
+}
+
 impl Vars {
     /// A variable of these, or of the process.
     pub fn get(&self, name: &str) -> Option<Sample<'static>> {

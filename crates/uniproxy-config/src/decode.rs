@@ -17,6 +17,7 @@ mod dns;
 mod errors_pages;
 mod fastcgi;
 mod global;
+mod bandwidth;
 mod hash;
 mod http2;
 mod health;
@@ -43,6 +44,7 @@ use crate::error::{Diags, Pos};
 use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 
+use self::bandwidth::decode_bandwidth;
 use self::dns::decode_dns;
 use self::fastcgi::{attach_checks, check_uses, decode_fastcgi_apps};
 use self::health::decode_named_checks;
@@ -58,7 +60,7 @@ use self::userlists::decode_userlists;
 use self::util::{fields, get};
 
 const ROOT_KEYS: &[&str] =
-    &["listen", "tls", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "stick_tables", "http_errors", "trusted_proxies", "dns", "fastcgi_apps"];
+    &["listen", "tls", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "fastcgi_apps"];
 
 /// Разбирает корень. Возвращает `None` только при ошибках (они уже записаны).
 pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
@@ -84,6 +86,10 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     };
     let stick_tables = match get(entries, "stick_tables") {
         Some(e) => decode_stick_tables(d, &e.value),
+        None => Vec::new(),
+    };
+    let bandwidth = match get(entries, "bandwidth") {
+        Some(e) => decode_bandwidth(d, &e.value),
         None => Vec::new(),
     };
     let dns = match get(entries, "dns") {
@@ -148,6 +154,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         run: run?,
         api: api?,
         stick_tables,
+        bandwidth,
         fastcgi_apps: fastcgi_apps?,
     })
 }

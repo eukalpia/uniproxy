@@ -14,7 +14,7 @@ use uniproxy_syslog::{Level, LogRecord, LogTargets, TargetStats, Timestamp};
 
 use crate::LogHandle;
 use crate::out::Out;
-use crate::ring::{Ring, SD_SEP};
+use crate::ring::{Ring, SD_SEP, TAG_SEP};
 
 /// Where log lines go.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,11 +148,17 @@ impl Logger {
     /// Creates the producer end of a new per-thread ring. Call this on the
     /// thread that will log (or on another thread, then move the handle over).
     pub fn handle(&self) -> LogHandle {
+        self.handle_tagged("")
+    }
+
+    /// As [`handle`](Self::handle), with the syslog tag of the lines of this handle. One writer
+    /// thread serves any number of tags; each tag costs one ring per thread that logs.
+    pub fn handle_tagged(&self, tag: &str) -> LogHandle {
         let ring = Arc::new(Ring::new(self.ring_cap));
         // The receiver lives as long as the writer. After Logger::drop nobody
         // can call handle(), so a failed send cannot lose a registered ring.
         let _ = self.tx.send(Arc::clone(&ring));
-        LogHandle::new(ring, self.writer.clone(), self.syslog.is_some())
+        LogHandle::new(ring, self.writer.clone(), self.syslog.is_some(), tag)
     }
 }
 
@@ -215,14 +221,19 @@ fn forward_lines(partial: &mut Vec<u8>, mut bytes: &[u8], targets: &LogTargets, 
         let mut forward = |line: &[u8]| {
             let Some((level, rest)) = line.split_first() else { return };
             let level = Level::from_number(level.wrapping_sub(b'0')).unwrap_or(Level::Info);
-            // Layout: level, structured data, SEP, message, LF (see `LogHandle::log_sd_at`).
+            // Layout: level, tag, TAG_SEP, structured data, SD_SEP, message, LF (see `LogHandle::log_sd_at`).
+            let (tag, rest) = match rest.iter().position(|&b| b == TAG_SEP) {
+                Some(i) => (&rest[..i], &rest[i + 1..]),
+                None => (&rest[..0], rest),
+            };
             let (sd, message) = match rest.iter().position(|&b| b == SD_SEP) {
                 Some(i) => (&rest[..i], &rest[i + 1..]),
                 None => (&rest[..0], rest),
             };
             out.put(message);
             let body = &message[..message.len().saturating_sub(1)];
-            targets.send(&LogRecord { level, timestamp: Timestamp::now(), tag: None, message: body, sd });
+            let tag = std::str::from_utf8(tag).ok().filter(|t| !t.is_empty());
+            targets.send(&LogRecord { level, timestamp: Timestamp::now(), tag, message: body, sd });
         };
         let (line, rest) = bytes.split_at(i + 1);
         if partial.is_empty() {

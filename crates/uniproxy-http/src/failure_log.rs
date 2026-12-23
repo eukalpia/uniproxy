@@ -11,7 +11,7 @@ use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
 use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
-use uniproxy_config::model::{LogConfig, LogFormat};
+use uniproxy_config::model::LogFormat;
 use uniproxy_core::greeting::Ends;
 use uniproxy_log::{FailRecord, Level, LogHandle, log_failure};
 use uniproxy_rules::LogFmt;
@@ -38,14 +38,14 @@ thread_local! {
 }
 
 impl FailureLog {
-    pub fn of(log: &LogConfig, acls: &AclSet) -> Result<FailureLog, String> {
-        let layout = match &log.error_format {
+    pub fn of(error_format: &LogFormat, format_sd: Option<&str>, separate_errors: bool, acls: &AclSet) -> Result<FailureLog, String> {
+        let layout = match error_format {
             LogFormat::Default => Layout::Short,
             LogFormat::Json => Layout::Json,
             LogFormat::Haproxy(text) => Layout::Format(LogFmt::compile_log(text, acls).map_err(|e| format!("log.error_format: {e}"))?),
         };
-        let sd = log.format_sd.as_deref().map(|text| LogFmt::compile_sd(text, acls).map_err(|e| format!("log.format_sd: {e}"))).transpose()?;
-        Ok(FailureLog { layout, sd, level: if log.separate_errors { Level::Err } else { Level::Info } })
+        let sd = format_sd.map(|text| LogFmt::compile_sd(text, acls).map_err(|e| format!("log.format_sd: {e}"))).transpose()?;
+        Ok(FailureLog { layout, sd, level: if separate_errors { Level::Err } else { Level::Info } })
     }
 
     /// The client at `ends` has got no further than `error` at `frontend`. Like every line this

@@ -11,6 +11,7 @@ mod sites;
 
 const DURATION: &str = "^[1-9][0-9]*(ms|s|m|h)$";
 const SIZE: &str = "^[1-9][0-9]*(b|k|m|g)$";
+const SPEED: &str = "^[1-9][0-9]*(b|k|m|g)/(s|m|h|[1-9][0-9]*(ms|s|m|h))$";
 const RATE: &str = "^[1-9][0-9]*/(s|m|h) per (ip|header:[a-z0-9_.-]+)$";
 const BALANCE: &str = "^(round-robin|least-conn|random( draws [0-9]+)?|source|uri( len [0-9]+| depth [0-9]+| whole| path-only)*|first|header:[a-z0-9_.-]+|hdr\\([a-z0-9_.-]+\\)( use_domain_only)?|url_param:[^ ]+)$";
 const TCP_BALANCE: &str = "^(round-robin|least-conn|random|source|first)$";
@@ -117,6 +118,7 @@ fn schema() -> Value {
             "http_errors": http_errors_schema(),
             "fastcgi_apps": fastcgi_apps_schema(),
             "stick_tables": stick_tables_schema(),
+            "bandwidth": bandwidth_schema(),
             "run": run_schema(),
             "userlists": userlists_schema(),
             "checks": {
@@ -132,6 +134,26 @@ fn schema() -> Value {
             "duration": { "type": "string", "pattern": DURATION },
             "size": { "type": "string", "pattern": SIZE },
             "rate": { "type": "string", "pattern": RATE },
+            "speed": { "type": "string", "pattern": SPEED },
+            "certRef": {
+                "anyOf": [
+                    { "type": "string", "minLength": 1, "description": "Файл PEM или каталог с ними. Ключ в том же файле или в <файл>.key." },
+                    {
+                        "type": "object",
+                        "description": "Сертификат с ключом в другом файле.",
+                        "additionalProperties": false,
+                        "required": ["cert", "key"],
+                        "properties": { "cert": { "type": "string", "minLength": 1 }, "key": { "type": "string", "minLength": 1 } }
+                    }
+                ]
+            },
+            "bandwidthNames": {
+                "description": "Имена лимитов скорости из блока bandwidth.",
+                "anyOf": [
+                    { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$" },
+                    { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$" } }
+                ]
+            },
             "balance": { "type": "string", "pattern": BALANCE },
             "tcpBalance": { "type": "string", "pattern": TCP_BALANCE },
             "address": address("Адрес: :порт, host:порт, [v6]:порт или unix:/путь."),
@@ -265,6 +287,24 @@ fn stick_tables_schema() -> Value {
     })
 }
 
+fn bandwidth_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Ограничения скорости. Действуют там, где их называет ключ bandwidth сайта, маршрута или TCP-листенера либо правило set-bandwidth-limit.",
+        "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "oneOf": [{ "required": ["download"] }, { "required": ["upload"] }],
+            "properties": {
+                "download": { "$ref": "#/$defs/speed", "description": "От сервера к клиенту, в байтах: 10m/s." },
+                "upload": { "$ref": "#/$defs/speed", "description": "От клиента к серверу." },
+                "per": { "type": "string", "minLength": 1, "description": "Один лимит на всех с одним ключом: src, req.hdr(x-api-key). Без per у каждого запроса или соединения свой." },
+                "min_size": { "$ref": "#/$defs/size", "description": "Наименьшая порция, от 1b до 64k. По умолчанию 1460b." }
+            }
+        }
+    })
+}
+
 fn run_schema() -> Value {
     object(json!({
         "user": { "type": "string", "description": "Пользователь после открытия портов (вместо root)." },
@@ -338,8 +378,8 @@ fn global_tls_schema() -> Value {
         "acme_email": { "type": "string", "format": "email", "description": "Почта для ACME." },
         "acme_ca": { "type": "string", "pattern": "^https://", "description": "Каталог ACME, по умолчанию Let's Encrypt." },
         "storage": { "type": "string", "description": "Каталог для аккаунта и сертификатов ACME." },
-        "certs": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Файлы PEM (цепочка и ключ вместе, или рядом <файл>.key) и каталоги с ними." },
-        "default_cert": { "type": "string", "minLength": 1, "description": "Сертификат для клиента, чьё имя не покрыто, и клиента без SNI. Файл PEM, как в certs, или каталог: его первый файл." }
+        "certs": { "type": "array", "items": { "$ref": "#/$defs/certRef" }, "description": "Файлы PEM (цепочка и ключ вместе, или рядом <файл>.key), каталоги с ними и пары {cert, key}." },
+        "default_cert": { "$ref": "#/$defs/certRef", "description": "Сертификат для клиента, чьё имя не покрыто, и клиента без SNI. Файл PEM, как в certs, каталог (его первый файл) или пара {cert, key}." }
     })), &[])
 }
 
@@ -479,7 +519,7 @@ fn tcp_tls_schema() -> Value {
     let mut v = object(with_tls_policy(json!({
         "cert": { "type": "string", "minLength": 1, "description": "Файл PEM (или каталог: его первый файл) для клиента, чьё имя не покрыто certs, и клиента без SNI. Без cert им отказ." },
         "key": { "type": "string", "minLength": 1, "description": "Ключ cert, если он не в том же файле и не в <файл>.key." },
-        "certs": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "Файлы PEM и каталоги с ними; клиент получает сертификат по имени." },
+        "certs": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/certRef" }, "description": "Файлы PEM, каталоги с ними и пары {cert, key}; клиент получает сертификат по имени." },
         "alpn": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1, "maxLength": 255 }, "description": "Протоколы ALPN в порядке предпочтения, например [imap]." },
         "client_auth": { "$ref": "#/$defs/clientAuth" }
     })), &[]);
@@ -511,11 +551,12 @@ fn tcp_listener_schema() -> Value {
         "acls": { "$ref": "#/$defs/acls" },
         "tcp_request": { "type": "array", "items": { "type": "string" }, "description": "Правила tcp-request: connection ..., session ..., content ..., inspect-delay 5s." },
         "accept_proxy": { "type": "boolean", "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false." },
+        "bandwidth": { "$ref": "#/$defs/bandwidthNames" },
         "send_proxy": { "enum": ["off", "v1", "v2"], "description": "Отправлять серверам заголовок PROXY protocol; у сервера может быть свой send_proxy. По умолчанию off." },
         "max_connections": count_schema("Максимум одновременных соединений. По умолчанию 100000."),
         "max_connections_per_second": count_schema("Новых соединений за секунду, которые пропустили правила connection. По умолчанию без предела."),
         "retries": { "type": "integer", "minimum": 0, "maximum": 10, "description": "Повторы подключения к другим бэкендам при ошибке. По умолчанию 3." },
-        "log": { "type": "boolean", "description": "Писать соединения в журнал доступа. По умолчанию true." },
+        "log": { "anyOf": [{ "type": "boolean" }, sites::site_log_schema()], "description": "Писать соединения в журнал доступа: true, false (no log), global или блок журнала слушателя, как у сайта. По умолчанию true." },
         "dontlog_normal": { "type": "boolean", "description": "Не писать соединения, которые закончились хорошо (option dontlog-normal)." },
         "dontlog_null": { "type": "boolean", "description": "Не писать соединения, по которым клиент не прислал ни байта (option dontlognull)." }
     }), &["listen", "to"])

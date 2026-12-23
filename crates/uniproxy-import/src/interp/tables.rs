@@ -36,7 +36,6 @@ pub(super) const REFUSED_PROXY: &[(&str, &str)] = &[
         "redirect",
         "устаревшая форма redirect не переносится: используйте http-request redirect",
     ),
-    ("filter", "фильтры (filter) не переносятся"),
     ("http-error", "http-error не переносится: подмена ответов"),
     (
         "block",

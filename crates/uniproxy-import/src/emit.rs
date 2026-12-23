@@ -354,6 +354,9 @@ fn site(out: &mut String, s: &Site) {
         let _ = writeln!(out, "    timeouts: {{tarpit: {}}}", quote(&format_ms(s.tarpit.as_millis() as u64)));
     }
     site_opts::site_lines(out, "    ", s);
+    if let Some(l) = &s.log {
+        let _ = writeln!(out, "    log: {}", listen::site_log(l));
+    }
     let _ = writeln!(out, "    routes:");
     for r in &s.routes {
         route(out, r);
@@ -388,7 +391,10 @@ fn tcp(out: &mut String, l: &TcpListener, top: &TlsPolicy) {
         let _ = writeln!(out, "    max_connections_per_second: {n}");
     }
     let _ = writeln!(out, "    retries: {}", l.retries);
-    let logging = [("log: false", !l.logging.on), ("dontlog_normal: true", l.logging.dontlog_normal), ("dontlog_null: true", l.logging.dontlog_null)];
+    if let Some(sl) = &l.log {
+        let _ = writeln!(out, "    log: {}", listen::site_log(sl));
+    }
+    let logging = [("log: false", !l.logging.on && l.log.is_none()), ("dontlog_normal: true", l.logging.dontlog_normal), ("dontlog_null: true", l.logging.dontlog_null)];
     for (line, _) in logging.iter().filter(|(_, set)| *set) {
         let _ = writeln!(out, "    {line}");
     }
@@ -413,6 +419,9 @@ pub fn render(built: &Built) -> String {
     }
     if !built.stick_tables.is_empty() {
         stick::tables(&mut out, &built.stick_tables);
+    }
+    if !built.bandwidth.is_empty() {
+        limits::bandwidth(&mut out, &built.bandwidth);
     }
     if !built.fastcgi_apps.is_empty() {
         fastcgi_apps(&mut out, &built.fastcgi_apps);

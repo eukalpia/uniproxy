@@ -14,6 +14,7 @@ proptest = "1"
 uniproxy-addr = { path = "crates/uniproxy-addr" }
 uniproxy-buf = { path = "crates/uniproxy-buf" }
 uniproxy-io = { path = "crates/uniproxy-io" }
+uniproxy-pace = { path = "crates/uniproxy-pace" }
 uniproxy-rt = { path = "crates/uniproxy-rt" }
 uniproxy-time = { path = "crates/uniproxy-time" }
 

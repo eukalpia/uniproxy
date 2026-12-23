@@ -32,6 +32,7 @@ mod time;
 use diag::Diags;
 use interp::{Ctx, GlobalOpts, Proxy};
 use sections::{Directive, Kind, Section};
+use uniproxy_acl::cond::AclSet;
 
 /// Результат конвертации.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +70,7 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
         let mut cx = Ctx {
             diags: &mut diags,
             base_dir,
+            acls: base_dir.map_or_else(AclSet::new, |dir| AclSet::new().with_base_dir(dir)),
             unix_bind: interp::UnixBind::default(),
         };
         run(&sections, &mut cx)
@@ -219,9 +221,11 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
 
     routes::health_named::resolve(&mut proxies, &named_checks, cx);
     certstore::apply(&mut proxies, &stores, &globals, cx);
+    let bandwidth = routes::limits(&mut proxies, cx);
     let mut built = routes::build(&proxies, &caches, userlists, pages, &globals, &resolvers, cx);
     fcgi::check_refs(&built.sites, &fastcgi_apps, cx.diags);
     built.fastcgi_apps = fastcgi_apps;
+    built.bandwidth = bandwidth;
     bases::apply_ca(&mut built.sites, bases::of(&globals).ca.as_deref());
     built.acme = acme.unwrap_or_default();
     Some(built)
@@ -299,6 +303,18 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
             ),
         );
         return;
+    }
+    match kw {
+        "ssl-load-extra-files" => return certstore::extra_files(d, cx),
+        "ssl-load-extra-del-ext" => {
+            cx.diags.error(d.line, "ssl-load-extra-del-ext не переносится: ключ ищется только как <файл>.key или задан парой {cert, key}");
+            return;
+        }
+        "issuers-chain-path" => {
+            cx.diags.error(d.line, "issuers-chain-path не переносится: UniProxy не достраивает цепочку сертификата, положите полную цепочку в файл");
+            return;
+        }
+        _ => {}
     }
     if kw.starts_with("tune.") || kw.starts_with("ssl-default-") || kw.starts_with("ssl-dh-") {
         cx.diags.warn(

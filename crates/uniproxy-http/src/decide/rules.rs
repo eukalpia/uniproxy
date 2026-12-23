@@ -8,6 +8,7 @@ use std::sync::Arc;
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx as _;
 use uniproxy_config::model::RestrictHdrNames;
+use uniproxy_core::pace::Pace;
 use uniproxy_h1::{BodyKind, Header, Request};
 use uniproxy_route::{HeaderLookup, RequestView, is_suspicious_path};
 use uniproxy_rules::{Edits, RuleSet, Suspend, Verdict};
@@ -165,6 +166,7 @@ impl Eval<'_> {
             return Err(self.wait(why, route.is_some(), next));
         }
         let Verdict::Respond(r) = verdict else { return Ok(()) };
+        let pace = self.edits.as_ref().map(|e| Pace::of(e.bandwidth())).unwrap_or_default();
         if let Some(t) = self.ctx.txn {
             self.edits.iter().for_each(|e| t.keep(e));
             if r.refusal {
@@ -173,7 +175,7 @@ impl Eval<'_> {
         }
         let bytes = reply::rule_reply(self.d.w, self.d.site.index(), &r, self.d.close);
         Err(match self.d.answer(route, bytes, self.d.close) {
-            Halt::Reply(own) => Halt::Reply(OwnReply { delay: r.delay, ..own }),
+            Halt::Reply(own) => Halt::Reply(OwnReply { delay: r.delay, pace, ..own }),
             other => other,
         })
     }

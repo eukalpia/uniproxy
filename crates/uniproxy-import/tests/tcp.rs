@@ -1,5 +1,6 @@
 //! TCP-режим: фронтенд `mode tcp` становится TCP-listener-ом.
 
+use uniproxy_config::model::CertRef;
 use crate::common;
 use common::*;
 use std::time::Duration;
@@ -162,13 +163,13 @@ fn ssl_on_a_tcp_bind_becomes_the_tls_of_its_listener() {
 
     let t = tls_with("ssl crt /etc/a.pem crt /etc/certs/ default-crt /etc/d.pem alpn imap,pop3 ca-file /etc/ca.pem verify optional ssl-min-ver TLSv1.3 no-tls-tickets");
     assert_eq!(t.cert, Some("/etc/d.pem".into()));
-    assert_eq!(t.certs, [std::path::PathBuf::from("/etc/a.pem"), "/etc/certs/".into()]);
+    assert_eq!(t.certs, [CertRef::Path("/etc/a.pem".into()), CertRef::Path("/etc/certs/".into())]);
     assert_eq!(t.alpn, ["imap", "pop3"]);
     assert_eq!(t.client_auth, Some(ClientAuth { ca: "/etc/ca.pem".into(), required: false, crl: None }));
     assert_eq!((t.policy.min_version, t.policy.tickets), (TlsVersion::Tls13, false));
 
     let strict = tls_with("ssl crt /etc/a.pem strict-sni");
-    assert_eq!((strict.cert, strict.certs), (None, vec!["/etc/a.pem".into()]));
+    assert_eq!((strict.cert, strict.certs), (None, vec![CertRef::Path("/etc/a.pem".into())]));
 }
 
 /// Every bind has its own TLS, and what an HTTPS frontend says is not for them.

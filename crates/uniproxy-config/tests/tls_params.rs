@@ -187,7 +187,7 @@ fn backend_tls_suite_coverage_is_checked_like_the_listeners() {
 #[test]
 fn a_default_certificate_is_a_path() {
     let c = load(&format!("tls:\n  default_cert: /etc/ssl/default.pem\n{SITE}"));
-    assert_eq!(c.tls.default_cert, Some(PathBuf::from("/etc/ssl/default.pem")));
+    assert_eq!(c.tls.default_cert, Some(CertRef::Path(PathBuf::from("/etc/ssl/default.pem"))));
     assert_eq!(load(SITE).tls.default_cert, None);
 }
 
@@ -201,7 +201,7 @@ fn a_tcp_listener_has_its_own_certificates() {
     let c = load(&tcp("", "{ cert: /etc/mail.pem, certs: [/etc/more/], alpn: [imap], client_auth: { ca: /etc/ca.pem, verify: optional } }"));
     let tls = c.tcp[0].tls.clone().unwrap();
     assert_eq!((tls.cert, tls.key), (Some(PathBuf::from("/etc/mail.pem")), None));
-    assert_eq!(tls.certs, [PathBuf::from("/etc/more/")]);
+    assert_eq!(tls.certs, [CertRef::Path(PathBuf::from("/etc/more/"))]);
     assert_eq!(tls.alpn, ["imap"]);
     assert!(tls.client_auth.is_some_and(|c| !c.required));
     let without = load("tcp:\n  - listen: \":993\"\n    to: 10.0.0.1:143\n");

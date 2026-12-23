@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crate::block::Block;
+use crate::block::{Block, keep_most};
 use crate::hist::{self, bucket_index, duration_us};
 use crate::layout::{Layout, be, fe};
 use crate::rate;
@@ -89,14 +89,11 @@ impl Drop for ThreadStats {
     }
 }
 
-/// `max` becomes the gauge's value at `gauge` when that is larger. The gauge is this thread's own
-/// (it can be negative when a session ends on another thread), so it is read as signed.
+/// Keeps `max` at least the gauge at `gauge`, under the current clear. The gauge is this thread's
+/// own (it can be negative when a session ends on another thread), so it counts from zero.
 #[inline]
 fn raise(block: &Block, gauge: usize, max: usize) {
-    let now = block.read(gauge) as i64;
-    if now > block.read(max) as i64 {
-        block.store_owner(max, now as u64);
-    }
+    keep_most(block, max, (block.read(gauge) as i64).max(0) as u64);
 }
 
 /// Index of the HTTP response class for `status`: 0 = 1xx ... 4 = 5xx, 5 = other.

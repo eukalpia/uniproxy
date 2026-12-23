@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Acquire;
 
-use crate::block::{self, Block};
+use crate::block::{self, Block, unpack_most};
 use crate::hist::Histogram;
 use crate::layout::{Layout, be, fe};
 use crate::rate::{self, PERIOD_MS};
@@ -28,6 +28,8 @@ pub struct FrontendStats {
     pub connections_current: i64,
     /// Most connections open at once: the sum of each thread's most. At least the true most.
     pub connections_max: u64,
+    /// The most connections per second: the sum of each thread's most.
+    pub connections_rate_max: u64,
     /// Requests received.
     pub requests_total: u64,
     /// Bytes received from clients.
@@ -55,6 +57,8 @@ pub struct Traffic {
     pub sessions_current: i64,
     /// Most sessions open at once: the sum of each thread's most. At least the true most.
     pub sessions_max: u64,
+    /// The most requests per second: the sum of each thread's most.
+    pub requests_rate_max: u64,
     /// Requests forwarded.
     pub requests_total: u64,
     /// Request bytes received from clients.
@@ -158,6 +162,8 @@ impl Snapshot {
 /// Sums slots across the thread blocks.
 struct Reader<'a> {
     blocks: &'a [Arc<Block>],
+    /// The clear of the maxima that are current; see `Registry::clear_maxima`.
+    clears: u32,
     /// What was there when the cumulative slots were cleared; see `clear.rs`.
     baseline: &'a [AtomicU64],
     now_ms: u64,
@@ -181,7 +187,19 @@ impl Reader<'_> {
         self.raw(slot) as i64
     }
 
-    /// Requests per second over the window at `slot` (3 slots), all threads.
+    /// The most of a rate over the threads: each one's kept most, or its current rate when that
+    /// most is from an earlier clear.
+    fn rate_most(&self, at: usize) -> u64 {
+        self.blocks
+            .iter()
+            .map(|b| {
+                let (kept, most) = unpack_most(b.read(at + 3));
+                if kept == self.clears { u64::from(most) } else { rate::total(b, at, self.now_ms) / PERIOD_MS }
+            })
+            .sum()
+    }
+
+    /// Events per second over the window at `slot`, all threads.
     fn rate(&self, slot: usize) -> u64 {
         let total = self.blocks.iter().fold(0u64, |a, b| {
             a.saturating_add(rate::total(b, slot, self.now_ms))
@@ -197,11 +215,23 @@ impl Reader<'_> {
         std::array::from_fn(|k| self.sum(base + k))
     }
 
+    /// A maximum over the threads: each one's, or its current gauge when its maximum is from an
+    /// earlier clear.
+    fn most(&self, max: usize, gauge: usize) -> u64 {
+        self.blocks
+            .iter()
+            .map(|b| {
+                let (kept, most) = unpack_most(b.read(max));
+                if kept == self.clears { u64::from(most) } else { (b.read(gauge) as i64).max(0) as u64 }
+            })
+            .sum()
+    }
+
     fn traffic(&self, base: usize) -> Traffic {
         Traffic {
             sessions_total: self.sum(base + be::SESSIONS_TOTAL),
             sessions_current: self.gauge(base + be::SESSIONS_CURRENT),
-            sessions_max: self.sum(base + be::SESSIONS_MAX),
+            sessions_max: self.most(base + be::SESSIONS_MAX, base + be::SESSIONS_CURRENT),
             requests_total: self.sum(base + be::REQUESTS_TOTAL),
             bytes_in: self.sum(base + be::BYTES_IN),
             bytes_out: self.sum(base + be::BYTES_OUT),
@@ -210,6 +240,7 @@ impl Reader<'_> {
             response_errors: self.sum(base + be::RESPONSE_ERRORS),
             retries: self.sum(base + be::RETRIES),
             requests_rate: self.rate(base + be::REQ_RATE),
+            requests_rate_max: self.rate_most(base + be::REQ_RATE),
             connect_time: self.histogram(base + be::CONNECT_HIST),
             response_time: self.histogram(base + be::RESPONSE_HIST),
             total_time: self.histogram(base + be::TOTAL_HIST),
@@ -219,7 +250,7 @@ impl Reader<'_> {
 
 impl Registry {
     fn reader(&self, now_ms: u64) -> Reader<'_> {
-        Reader { blocks: self.blocks(), baseline: self.baseline(), now_ms }
+        Reader { blocks: self.blocks(), clears: self.clears.load(Acquire) as u32, baseline: self.baseline(), now_ms }
     }
 
     /// Connections of `frontend` per second, over the last second, on all threads.
@@ -271,7 +302,7 @@ impl Registry {
                     name: name.clone(),
                     connections_total: r.sum(base + fe::CONNECTIONS_TOTAL),
                     connections_current: r.gauge(base + fe::CONNECTIONS_CURRENT),
-                    connections_max: r.sum(base + fe::CONNECTIONS_MAX),
+                    connections_max: r.most(base + fe::CONNECTIONS_MAX, base + fe::CONNECTIONS_CURRENT),
                     requests_total: r.sum(base + fe::REQUESTS_TOTAL),
                     bytes_in: r.sum(base + fe::BYTES_IN),
                     bytes_out: r.sum(base + fe::BYTES_OUT),
@@ -279,6 +310,7 @@ impl Registry {
                     denied: r.sum(base + fe::DENIED),
                     errors: r.sum(base + fe::ERRORS),
                     connections_rate: r.rate(base + fe::CONN_RATE),
+                    connections_rate_max: r.rate_most(base + fe::CONN_RATE),
                     requests_rate: r.rate(base + fe::REQ_RATE),
                 }
             })

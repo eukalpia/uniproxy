@@ -49,7 +49,7 @@ pub(super) async fn run<O: Outlet>(
     ex: &mut Exchange,
 ) -> Result<bool, Fail> {
     let (conn, GotHead { buf, len }) = ask(out, request, plan, route, from, pages, ex).await?;
-    let answered = Answered { conn: &conn, client: from.peer, buf, head_len: len, asked: Asked::Whole, idle: plan.times.towards_client() };
+    let answered = Answered { conn: &conn, client: from.peer, buf, head_len: len, asked: Asked::Whole, idle: plan.times.towards_client(), pace: &request.pace };
     let passed = respond(out, plan, route, answered, pages, ex).await;
     ex.moved(&conn.server);
     conn.observe(&passed);

@@ -19,8 +19,10 @@ use uniproxy_syslog::Level;
 
 use crate::rule::Pos;
 
+mod bandwidth;
 mod timing;
 
+pub use bandwidth::Bandwidth;
 pub use timing::{MOST_BODY, Suspend, TimeoutKind};
 
 /// A header field as name and value bytes.
@@ -126,6 +128,8 @@ pub struct Edits {
     retries: Option<u32>,
     /// `disable-l7-retry`.
     l7_retry_off: bool,
+    /// `set-bandwidth-limit`: each limit at most once.
+    bandwidth: Vec<Bandwidth>,
     /// The wait that stopped the evaluation, if one did.
     suspend: Option<Suspend>,
     /// The last rule that ended a list (`last_rule_line`).

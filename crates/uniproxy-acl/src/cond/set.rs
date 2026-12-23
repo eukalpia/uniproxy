@@ -12,6 +12,8 @@ use super::parse::{ParseError, err, parse_expr_calls, split_words};
 use super::predefined::PREDEFINED;
 use super::registry::Registry;
 
+use uniproxy_pace::Limits;
+
 use crate::conv::PrepEnv;
 use crate::lists::Lists;
 use crate::names::Names;
@@ -31,6 +33,8 @@ pub struct AclSet {
     names: Option<Arc<Names>>,
     /// The lists that `-f`, `map` and rules name.
     lists: Arc<Lists>,
+    /// The bandwidth limits that rules name.
+    bandwidth: Arc<Limits>,
     named: HashMap<String, Arc<Acl>>,
     /// Compiled once per process for the standard registry and shared by every set (a config
     /// with 500 sites has 500 sets); compiled per set for a custom registry.
@@ -54,7 +58,7 @@ impl AclSet {
     pub fn with_registry(registry: Registry) -> Self {
         static SHARED: std::sync::OnceLock<Arc<Predefined>> = std::sync::OnceLock::new();
         let standard = registry.fetches.is_empty() && registry.convs.is_empty();
-        let mut set = AclSet { registry, base_dir: None, tables: None, names: None, lists: Arc::default(), named: HashMap::new(), predefined: Arc::default() };
+        let mut set = AclSet { registry, base_dir: None, tables: None, names: None, lists: Arc::default(), bandwidth: Arc::default(), named: HashMap::new(), predefined: Arc::default() };
         set.predefined = if standard {
             SHARED.get_or_init(|| Arc::new(set.compile_predefined())).clone()
         } else {
@@ -102,6 +106,16 @@ impl AclSet {
 
     pub fn lists(&self) -> &Arc<Lists> {
         &self.lists
+    }
+
+    /// Says which bandwidth limits there are (`set-bandwidth-limit`).
+    pub fn with_bandwidth(mut self, limits: Arc<Limits>) -> Self {
+        self.bandwidth = limits;
+        self
+    }
+
+    pub fn bandwidth(&self) -> &Arc<Limits> {
+        &self.bandwidth
     }
 
     fn env(&self) -> PrepEnv<'_> {

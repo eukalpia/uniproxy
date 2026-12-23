@@ -5,6 +5,7 @@
 //! умолчание; `Option` означает «отсутствие» (например, нет ограничения частоты).
 
 mod backend;
+mod bandwidth;
 mod cookie;
 mod dns;
 mod errors;
@@ -28,6 +29,7 @@ mod tls;
 mod userlists;
 
 pub use self::backend::*;
+pub use self::bandwidth::*;
 pub use self::cookie::*;
 pub use self::dns::*;
 pub use self::errors::*;
@@ -74,6 +76,9 @@ pub struct Config {
     pub api: ApiConfig,
     /// Stick-таблицы (HAProxy `stick-table`), общие для всех сайтов.
     pub stick_tables: Vec<StickTableDef>,
+    /// Ограничения скорости (HAProxy `filter bwlim-in` и `bwlim-out`), общие для всех сайтов и
+    /// TCP-листенеров.
+    pub bandwidth: Vec<BandwidthDef>,
     /// Секции `http_errors` (HAProxy `http-errors`), в порядке объявления.
     pub http_errors: Vec<HttpErrors>,
     /// Приложения FastCGI (`fastcgi_apps`, HAProxy `fcgi-app`), в порядке объявления.

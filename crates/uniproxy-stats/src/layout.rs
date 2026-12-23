@@ -21,10 +21,10 @@ pub(crate) mod fe {
     pub(crate) const DENIED: usize = 11;
     /// Malformed or failed requests (HAProxy `ereq`).
     pub(crate) const ERRORS: usize = 12;
-    /// Connection-rate window (3 slots).
+    /// Connection-rate window.
     pub(crate) const CONN_RATE: usize = 13;
-    /// Request-rate window (3 slots).
-    pub(crate) const REQ_RATE: usize = 16;
+    /// Request-rate window.
+    pub(crate) const REQ_RATE: usize = CONN_RATE + crate::rate::SLOTS;
     /// Most connections open at once, per thread (gauge maximum). The snapshot sums them.
     pub(crate) const CONNECTIONS_MAX: usize = REQ_RATE + crate::rate::SLOTS;
     /// Slots per frontend.
@@ -53,7 +53,7 @@ pub(crate) mod be {
     pub(crate) const RESPONSE_ERRORS: usize = 12;
     /// Retried connections (HAProxy `wretr`).
     pub(crate) const RETRIES: usize = 13;
-    /// Request-rate window (3 slots).
+    /// Request-rate window.
     pub(crate) const REQ_RATE: usize = 14;
     /// Connect-time histogram.
     pub(crate) const CONNECT_HIST: usize = REQ_RATE + crate::rate::SLOTS;
@@ -73,6 +73,7 @@ const _: () = {
     assert!(fe::CONNECTIONS_TOTAL < fe::CONNECTIONS_CURRENT);
     assert!(fe::RESPONSES + 6 == fe::DENIED);
     assert!(fe::CONN_RATE + crate::rate::SLOTS == fe::REQ_RATE);
+    assert!(be::RETRIES + 1 == be::REQ_RATE);
     assert!(be::RESPONSES + 6 == be::CONNECT_ERRORS);
     assert!(be::REQ_RATE + crate::rate::SLOTS == be::CONNECT_HIST);
 };

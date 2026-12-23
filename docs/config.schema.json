@@ -398,6 +398,23 @@
       "pattern": "^(round-robin|least-conn|random( draws [0-9]+)?|source|uri( len [0-9]+| depth [0-9]+| whole| path-only)*|first|header:[a-z0-9_.-]+|hdr\\([a-z0-9_.-]+\\)( use_domain_only)?|url_param:[^ ]+)$",
       "type": "string"
     },
+    "bandwidthNames": {
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+          "type": "string"
+        },
+        {
+          "items": {
+            "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      ],
+      "description": "Имена лимитов скорости из блока bandwidth."
+    },
     "captureSpec": {
       "additionalProperties": false,
       "properties": {
@@ -416,6 +433,34 @@
         "len"
       ],
       "type": "object"
+    },
+    "certRef": {
+      "anyOf": [
+        {
+          "description": "Файл PEM или каталог с ними. Ключ в том же файле или в <файл>.key.",
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Сертификат с ключом в другом файле.",
+          "properties": {
+            "cert": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "key": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "cert",
+            "key"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "clientAuth": {
       "additionalProperties": false,
@@ -649,10 +694,9 @@
           "type": "string"
         },
         "certs": {
-          "description": "Файлы PEM (цепочка и ключ вместе, или рядом <файл>.key) и каталоги с ними.",
+          "description": "Файлы PEM (цепочка и ключ вместе, или рядом <файл>.key), каталоги с ними и пары {cert, key}.",
           "items": {
-            "minLength": 1,
-            "type": "string"
+            "$ref": "#/$defs/certRef"
           },
           "type": "array"
         },
@@ -673,9 +717,8 @@
           "type": "array"
         },
         "default_cert": {
-          "description": "Сертификат для клиента, чьё имя не покрыто, и клиента без SNI. Файл PEM, как в certs, или каталог: его первый файл.",
-          "minLength": 1,
-          "type": "string"
+          "$ref": "#/$defs/certRef",
+          "description": "Сертификат для клиента, чьё имя не покрыто, и клиента без SNI. Файл PEM, как в certs, каталог (его первый файл) или пара {cert, key}."
         },
         "max_version": {
           "description": "Наибольшая версия TLS, по умолчанию \"1.3\".",
@@ -1841,6 +1884,9 @@
           "$ref": "#/$defs/balance",
           "description": "По умолчанию round-robin."
         },
+        "bandwidth": {
+          "$ref": "#/$defs/bandwidthNames"
+        },
         "cookie": {
           "$ref": "#/$defs/cookie",
           "description": "Постоянство по cookie (только для проксирования)."
@@ -2027,6 +2073,9 @@
         "balance": {
           "$ref": "#/$defs/balance",
           "description": "Только вместе с to. По умолчанию round-robin."
+        },
+        "bandwidth": {
+          "$ref": "#/$defs/bandwidthNames"
         },
         "cache": {
           "additionalProperties": false,
@@ -2252,6 +2301,57 @@
           },
           "type": "array"
         },
+        "log": {
+          "anyOf": [
+            {
+              "enum": [
+                "off",
+                "global"
+              ]
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "error_format": {
+                  "description": "Вид строк о соединениях, которые сорвались до запроса.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "format": {
+                  "description": "Вид строк: default, json, httplog, clf или строка log-format.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "format_sd": {
+                  "description": "Structured data RFC 5424, строка log-format, начинающаяся с [.",
+                  "maxLength": 4096,
+                  "pattern": "^\\[",
+                  "type": "string"
+                },
+                "global": {
+                  "description": "Оставить общие цели и вывод журнала и добавить targets.",
+                  "type": "boolean"
+                },
+                "tag": {
+                  "description": "Syslog-тег строк сайта.",
+                  "pattern": "^[A-Za-z0-9_.-]{1,32}$",
+                  "type": "string"
+                },
+                "targets": {
+                  "description": "Директивы syslog, как в log.targets. Без global только они.",
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [],
+              "type": "object"
+            }
+          ],
+          "description": "Журнал сайта: off (no log), global (log global) или блок со своими целями, тегом и видом строк."
+        },
         "options": {
           "additionalProperties": false,
           "properties": {
@@ -2433,6 +2533,10 @@
       "pattern": "^[1-9][0-9]*(b|k|m|g)$",
       "type": "string"
     },
+    "speed": {
+      "pattern": "^[1-9][0-9]*(b|k|m|g)/(s|m|h|[1-9][0-9]*(ms|s|m|h))$",
+      "type": "string"
+    },
     "tcpBalance": {
       "pattern": "^(round-robin|least-conn|random|source|first)$",
       "type": "string"
@@ -2452,6 +2556,9 @@
         },
         "balance": {
           "$ref": "#/$defs/tcpBalance"
+        },
+        "bandwidth": {
+          "$ref": "#/$defs/bandwidthNames"
         },
         "dontlog_normal": {
           "description": "Не писать соединения, которые закончились хорошо (option dontlog-normal).",
@@ -2578,8 +2685,63 @@
           ]
         },
         "log": {
-          "description": "Писать соединения в журнал доступа. По умолчанию true.",
-          "type": "boolean"
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "anyOf": [
+                {
+                  "enum": [
+                    "off",
+                    "global"
+                  ]
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error_format": {
+                      "description": "Вид строк о соединениях, которые сорвались до запроса.",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "format": {
+                      "description": "Вид строк: default, json, httplog, clf или строка log-format.",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "format_sd": {
+                      "description": "Structured data RFC 5424, строка log-format, начинающаяся с [.",
+                      "maxLength": 4096,
+                      "pattern": "^\\[",
+                      "type": "string"
+                    },
+                    "global": {
+                      "description": "Оставить общие цели и вывод журнала и добавить targets.",
+                      "type": "boolean"
+                    },
+                    "tag": {
+                      "description": "Syslog-тег строк сайта.",
+                      "pattern": "^[A-Za-z0-9_.-]{1,32}$",
+                      "type": "string"
+                    },
+                    "targets": {
+                      "description": "Директивы syslog, как в log.targets. Без global только они.",
+                      "items": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [],
+                  "type": "object"
+                }
+              ],
+              "description": "Журнал сайта: off (no log), global (log global) или блок со своими целями, тегом и видом строк."
+            }
+          ],
+          "description": "Писать соединения в журнал доступа: true, false (no log), global или блок журнала слушателя, как у сайта. По умолчанию true."
         },
         "max_connections": {
           "description": "Максимум одновременных соединений. По умолчанию 100000.",
@@ -2712,10 +2874,9 @@
               "type": "string"
             },
             "certs": {
-              "description": "Файлы PEM и каталоги с ними; клиент получает сертификат по имени.",
+              "description": "Файлы PEM, каталоги с ними и пары {cert, key}; клиент получает сертификат по имени.",
               "items": {
-                "minLength": 1,
-                "type": "string"
+                "$ref": "#/$defs/certRef"
               },
               "minItems": 1,
               "type": "array"
@@ -2803,6 +2964,45 @@
         }
       },
       "required": [],
+      "type": "object"
+    },
+    "bandwidth": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "download"
+            ]
+          },
+          {
+            "required": [
+              "upload"
+            ]
+          }
+        ],
+        "properties": {
+          "download": {
+            "$ref": "#/$defs/speed",
+            "description": "От сервера к клиенту, в байтах: 10m/s."
+          },
+          "min_size": {
+            "$ref": "#/$defs/size",
+            "description": "Наименьшая порция, от 1b до 64k. По умолчанию 1460b."
+          },
+          "per": {
+            "description": "Один лимит на всех с одним ключом: src, req.hdr(x-api-key). Без per у каждого запроса или соединения свой.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "upload": {
+            "$ref": "#/$defs/speed",
+            "description": "От клиента к серверу."
+          }
+        },
+        "type": "object"
+      },
+      "description": "Ограничения скорости. Действуют там, где их называет ключ bandwidth сайта, маршрута или TCP-листенера либо правило set-bandwidth-limit.",
       "type": "object"
     },
     "checks": {

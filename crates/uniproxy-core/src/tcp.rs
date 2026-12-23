@@ -16,7 +16,8 @@ use crate::announce::Client;
 use crate::gate::Gate;
 use crate::lb::{Lease, PickError, Picker, in_line};
 use crate::meter::Meter;
-use crate::pipe::{End, Patience, Way, pipe};
+use crate::pace::{Pace, Way};
+use crate::pipe::{End, Patience, pipe_at};
 use crate::greeting::{ClientTls, Ends, Greeting, handshake_error, read_greeting};
 use crate::sessions::Session;
 use crate::tcp_rules::{self, Place, TcpCtx, TcpRules};
@@ -144,8 +145,9 @@ async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &T
     // 2. `tcp-request session` and `content` rules, on the real client address; content
     //    rules may read the first bytes (they go to the server first).
     let mut data = early.map(|b: Buf| b.as_slice().to_vec()).unwrap_or_default();
+    let pace = Pace::default();
     if let Some(r) = &cfg.rules
-        && !tcp_rules::on_session_and_content(r, at, &client, &mut visit, &mut data).await
+        && !tcp_rules::on_session_and_content(r, at, &client, &mut visit, &pace, &mut data).await
     {
         visit.end = "PR";
         meter.denied();
@@ -166,6 +168,7 @@ async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &T
 
     // 4. The bytes already read from the client.
     let read = data.len() as u64;
+    pace.turn(Way::Up, data.len(), |_| {}).await;
     if !tcp_rules::send_head(&server, data).await {
         visit.end = server.fate().end("SD");
         return;
@@ -173,7 +176,7 @@ async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &T
     moved(Way::Up, read);
 
     // 5. Forward until done. `lease` keeps the server's active count until here.
-    let end = pipe(&client, &server, cfg.patience, moved).await.end;
+    let end = pipe_at(&client, &server, cfg.patience, &pace, moved).await.end;
     drop(lease);
     visit.end = match end {
         End::Closed => "--",

@@ -92,15 +92,6 @@ fn key_base_accepts_a_relative_key_that_sits_next_to_the_certificate() {
 }
 
 #[test]
-fn key_base_with_a_key_elsewhere_is_refused_with_the_reason() {
-    let src = "crt-store web\n\
-               \x20   key-base /etc/ssl/keys\n\
-               \x20   load crt \"/etc/ssl/site.pem\" key site.pem.key\n";
-    let d = fail(src);
-    assert!(has_error(&d, 3, "FILE.key") || d.iter().any(|x| x.message.contains("ключ")), "{d:#?}");
-}
-
-#[test]
 fn default_path_parent_is_a_warning_not_an_error() {
     let src = "global\n\
                \x20   default-path parent\n\

@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 uniproxy-addr = { workspace = true }
+uniproxy-pace = { workspace = true }
 uniproxy-buf = { workspace = true }
 uniproxy-h2conn = { path = "../uniproxy-h2conn" }
 uniproxy-fcgi = { path = "../uniproxy-fcgi" }

@@ -14,6 +14,10 @@ pub struct LogOpts {
     pub format_sd: Option<(String, usize)>,
     /// `error-log-format` and its line.
     pub error_format: Option<(String, usize)>,
+    /// `log global` among the log lines of the section.
+    pub global: bool,
+    /// `log <target>` lines of the section, with their lines.
+    pub targets: Vec<(String, usize)>,
     pub tag: Option<(String, usize)>,
 }
 
@@ -119,16 +123,21 @@ pub(super) fn log_format_sd(p: &mut Proxy, args: &[Word], line: usize, cx: &mut 
     }
 }
 
+/// `log global` and `log <target>` in a frontend: the lines of that frontend go to the global
+/// targets, or to its own. In a backend (server state lines) the targets are not carried over.
 pub(super) fn section_log(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>) {
     p.logs.on = true;
     let args = &d.words[1..];
     if args.first().is_some_and(|w| w.is("global")) && args.len() == 1 {
+        p.logs.global = true;
         return;
     }
-    cx.diags.warn(
-        d.line,
-        "журнал секции не переносится отдельно: UniProxy пишет все строки доступа в один журнал процесса (см. global)",
-    );
+    if p.is_frontend() {
+        let text = args.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        p.logs.targets.push((text, d.line));
+        return;
+    }
+    cx.diags.warn(d.line, "журнал бэкенда не переносится: UniProxy пишет строки о серверах в общий журнал (см. global)");
 }
 
 pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) -> bool {

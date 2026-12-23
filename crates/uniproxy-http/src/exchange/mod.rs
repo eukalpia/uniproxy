@@ -27,6 +27,7 @@ use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_config::model::HeaderRules;
 use uniproxy_core::cut::Fate;
+use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::pipe::Patience;
 use uniproxy_h1::{BodyKind, Limits, Response};
 
@@ -232,11 +233,11 @@ pub(crate) trait Outlet {
 
     /// Writes the queued head of a 101 and connects both sides until one ends.
     /// Returns the bytes that came from the client, and those that went to it.
-    async fn tunnel(&mut self, server: &ServerConn, early: &[u8], patience: Patience) -> (u64, u64);
+    async fn tunnel(&mut self, server: &ServerConn, early: &[u8], patience: Patience, pace: &Pace) -> (u64, u64);
 
-    /// Sends a complete response of the proxy itself (HTTP/1.1 bytes); without its body when
-    /// `head_only`.
-    async fn answer(&mut self, response: Vec<u8>, head_only: bool) -> Result<(), Gone>;
+    /// Sends a complete response of the proxy itself (HTTP/1.1 bytes), the body under the limits
+    /// of `pace`; without its body when `head_only`.
+    async fn answer(&mut self, response: Vec<u8>, head_only: bool, pace: &Pace) -> Result<(), Gone>;
 
     /// Tells the client that no server has looked at the request, if the protocol can. HTTP/2
     /// clients then send it again by themselves, whatever it is.
@@ -278,6 +279,8 @@ struct Request {
     /// All of it is in our hands, so that it can be sent again (HAProxy keeps the same copy for
     /// its L7 retries).
     whole: bool,
+    /// The bandwidth limits of its body, and of the response.
+    pace: Pace,
 }
 
 impl Request {
@@ -293,7 +296,7 @@ impl Request {
             BodyKind::None => Inlined { sent: 0, whole: true },
             body => inn.inline_body(body, most, &mut head),
         };
-        Request { head, sent, body: plan.body, whole }
+        Request { head, sent, body: plan.body, whole, pace: std::mem::take(&mut plan.pace) }
     }
 
     /// The bytes for the server at `addr`, with the field that tells it its own address
@@ -323,13 +326,17 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
             if plan.fastcgi.is_some() && request.body == BodyKind::Chunked && !request.whole {
                 // An application reads as much as it is told: PHP would take the body for empty.
                 Err(Fail::Answer(411, "PR"))
-            } else if request.whole {
-                attempt::run(out, &request, &mut plan, route, from, pages, ex).await
             } else {
-                let arrived = Cell::new(0);
-                let outcome = duplex::run(inn, out, &request, &mut plan, route, from, pages, ex, &arrived).await;
-                ex.bytes_in += arrived.get();
-                outcome
+                // What goes with the head goes in one piece, when it is its turn.
+                request.pace.turn(Way::Up, request.sent as usize, |_| {}).await;
+                if request.whole {
+                    attempt::run(out, &request, &mut plan, route, from, pages, ex).await
+                } else {
+                    let arrived = Cell::new(0);
+                    let outcome = duplex::run(inn, out, &request, &mut plan, route, from, pages, ex, &arrived).await;
+                    ex.bytes_in += arrived.get();
+                    outcome
+                }
             }
         }
     };
@@ -352,7 +359,7 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
             ex.term = ex.fate.end(term);
             let page = pages.render(status, true, ex);
             ex.bytes_out += page.len() as u64;
-            let _ = out.answer(page, plan.client_head).await;
+            let _ = out.answer(page, plan.client_head, &Pace::default()).await;
             false
         }
     };

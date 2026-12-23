@@ -520,12 +520,7 @@ fn other_documented_commands_parse_to_unsupported() {
             name: "dump stats-file".into()
         }
     );
-    assert_eq!(
-        one("set anon on"),
-        Command::Unsupported {
-            name: "set anon".into()
-        }
-    );
+    assert_eq!(one("set anon on"), Command::SetAnon { on: true, key: None });
     assert_eq!(
         one("acme status"),
         Command::Unsupported {
@@ -757,4 +752,24 @@ fn show_sess_and_shutdown_session_name_what_is_wrong() {
             other => panic!("{line}: {other:?}"),
         }
     }
+}
+
+#[test]
+fn get_and_set_var_parse_proc_names_and_fmt_texts() {
+    assert_eq!(one("get var proc.x"), Command::GetVar { name: "proc.x".into() });
+    assert_eq!(one("set var proc.x fmt a b"), Command::SetVar { name: "proc.x".into(), text: "a b".into() });
+    assert!(matches!(one("get var"), Command::Invalid { .. }));
+    assert!(matches!(one("set var proc.x fmt"), Command::Invalid { .. }));
+    assert_eq!(one("set var proc.x expr 1"), Command::Unsupported { name: "set var expr".into() });
+}
+
+#[test]
+fn anon_commands_parse() {
+    assert_eq!(one("show anon"), Command::ShowAnon);
+    assert_eq!(one("set anon off"), Command::SetAnon { on: false, key: None });
+    assert_eq!(one("set anon on 9"), Command::SetAnon { on: true, key: Some(9) });
+    assert_eq!(one("set anon global-key 0"), Command::SetAnonGlobalKey(0));
+    assert!(matches!(one("set anon on 0"), Command::Invalid { .. }));
+    assert!(matches!(one("set anon off 3"), Command::Invalid { .. }));
+    assert!(matches!(one("set anon sideways"), Command::Invalid { .. }));
 }

@@ -258,10 +258,22 @@
   status: done
   ours: "crates/uniproxy-import/src/bases.rs (apply_ca); тесты: tests/bases.rs ca_base_is_put_in_front_of_a_relative_ca_file, an_absolute_ca_file_ignores_ca_base"
   note: "относится к ca-file и crl-file у bind (client_auth); ca-file у server не переносится"
-"global/key-base":
+"global/ssl-load-extra-files":
   status: partial
-  ours: "crates/uniproxy-import/src/certstore.rs (load, store_line); тесты: tests/bases.rs key_base_accepts_a_relative_key_that_sits_next_to_the_certificate, key_base_with_a_key_elsewhere_is_refused_with_the_reason, tests/store_acme.rs the_global_key_base_without_a_key_line_is_accepted"
-  note: "ключ берётся из FILE.key рядом с сертификатом; key-base, который уводит ключ в другой каталог, — ошибка импорта: UniProxy не читает ключ отдельно от сертификата"
+  ours: "crates/uniproxy-import/src/certstore.rs (extra_files); тесты tests/cert_files.rs ssl_load_extra_files_all_and_issuer_convert_silently_and_ocsp_warns"
+  note: "всегда ищется ключ <файл>.key рядом, каталоги объединяются по именам; none — предупреждение (ключ ищется всё равно); ocsp и sctl — предупреждение: OCSP и SCT не делаются; issuer и bundle не нужны без OCSP (как в HAProxy)"
+"global/ssl-load-extra-del-ext":
+  status: partial
+  ours: "crates/uniproxy-import/src/lib.rs (global_directive): ошибка с номером строки; тест tests/cert_files.rs ssl_load_extra_del_ext_is_an_error_with_its_line"
+  note: "ключ foo.key вместо foo.crt.key не ищется: в tls.certs нет такого правила; импорт — ошибка. Пары {cert, key} дают то же для файлов, которые названы явно"
+"global/issuers-chain-path":
+  status: partial
+  ours: "crates/uniproxy-import/src/lib.rs (global_directive): ошибка с номером строки; тест tests/cert_files.rs issuers_chain_path_is_an_error_with_its_line"
+  note: "UniProxy не достраивает цепочку из каталога: без промежуточных сертификатов в файле клиенты не пройдут проверку. Импорт — ошибка, чтобы это не осталось тихо. Полная цепочка в файле работает"
+"global/key-base":
+  status: done
+  ours: "crates/uniproxy-import/src/certstore.rs (load, store_line) -> tls.certs {cert, key}; тесты: tests/cert_files.rs a_crt_store_key_elsewhere_in_a_set_is_a_pair_of_tls_certs, tests/bases.rs key_base_accepts_a_relative_key_that_sits_next_to_the_certificate; uniproxy/tests/cert_pairs.rs a_key_in_another_file_is_served_with_its_certificate"
+  note: "key-base задаёт каталог относительного ключа crt-store; ключ в другом месте становится парой {cert, key}. Ключ, не подходящий сертификату, — ошибка запуска с именами обоих файлов"
 
 "global/tune.h2.max-concurrent-streams":
   status: done
@@ -932,9 +944,9 @@
   ours: "listen.admin -> /healthz в crates/uniproxy-admin/src/pages.rs"
   note: "отдельный эндпоинт на admin-порту, а не на сайте"
 "proxy/log":
-  status: partial
-  ours: "log.access (глобально) -> crates/uniproxy-log; тест access_log_records_each_request_and_escapes_paths"
-  note: "общий лог, без per-proxy цели"
+  status: done
+  ours: "sites[].log и tcp[].log -> crates/uniproxy-config/src/log_routes.rs (Config::log_routes), crates/uniproxy-http/src/log_line.rs, crates/uniproxy/src/services.rs (loggers); импорт: crates/uniproxy-import/src/routes/logs.rs (site_log); тесты log_routes.rs (11 случаев), sites_with_nothing_of_their_own_share_the_global_logger, no_log_writes_nothing_for_the_site, log_lines_of_a_frontend_are_its_own_targets_and_global_is_kept_apart"
+  note: "no log -> off; log global -> общий вывод и общие цели плюс свои; log <цель> -> только свои цели; frontend без строк log не пишет журнал, как в HAProxy; ring@ и log-profile не сделаны"
 "proxy/timeout connect":
   status: partial
   ours: "routes[].timeouts.connect, tcp[].timeouts.connect; тест retries_on_dead_backend"
@@ -2185,7 +2197,7 @@
 "cli/show stat":
   status: partial
   ours: "crates/uniproxy-api/src/exec.rs (show_stat); crates/uniproxy-admin/src/api/stat.rs; тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест show_stat_backend_row_has_queue_length_and_no_check_without_health; тест check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks; TCP-листенеры: crates/uniproxy-core/src/meter.rs, тест tcp_listeners_are_in_the_statistics_and_the_runtime_api_without_any_site"
-  note: "BACKEND: qcur, qmax (наибольшая очередь пула, на пути ожидания), smax, lbtot (равен stot: каждая сессия проходит балансировщик один раз); check_status L4OK/L7OK у up-сервера, когда у сайта есть проверка (состояние, а не результат последней проверки). smax - сумма максимумов по потокам: не меньше истинного максимума, может быть больше. clear counters не сбрасывает smax и qmax. Нет rate_max, qlimit и qmax у серверов (очереди серверов не считаются). Также /stats.csv и /metrics на admin-порту."
+  note: "BACKEND: qcur, qmax (наибольшая очередь пула, на пути ожидания), smax, rate_max, lbtot (равен stot: каждая сессия проходит балансировщик один раз); SERVER: smax, rate_max, qmax (очередь, в которой ждали только этот сервер); FRONTEND: smax, rate_max (соединения в секунду). smax и rate_max - сумма максимумов по потокам: не меньше истинного максимума, может быть больше. check_status L4OK/L7OK у up-сервера, когда у сайта есть проверка. Нет qlimit. Также /stats.csv и /metrics на admin-порту."
 "cli/show info":
   status: partial
   ours: "crates/uniproxy-admin/src/api/mod.rs (Backend::info); тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест show_info_reports_connection_counters_and_rate"
@@ -2234,6 +2246,34 @@
   status: n/a
   ours: ""
   note: "профилирования задач и памяти нет (set profiling не поддержан). Команда отвечает 'not implemented'."
+"cli/enable agent":
+  status: partial
+  ours: "crates/uniproxy-core/src/lb/server.rs (agent_configured, agent_enabled); crates/uniproxy-core/src/agent.rs (apply); crates/uniproxy-admin/src/api/servers.rs (set_agent_check); тесты a_disabled_agent_changes_neither_weight_nor_drain_but_its_maxconn_and_state_apply (uniproxy-core/tests/health_agent.rs); тест enable_agent_needs_an_agent_check_and_disable_agent_always_works (uniproxy-http/tests/api_next.rs)"
+  note: "без настроенной проверки агента отвечает Agent was not configured on this server, cannot enable.; состояние agent_enabled выключает изменения веса и drain от агента, maxconn и up/down действуют."
+"cli/disable agent":
+  status: partial
+  ours: "те же, что enable agent"
+  note: "новые проверки агента не начинаются, пока агент выключен: сделано в agent_loop, отдельного теста на это нет. Не сделано: set server agent up/down (отвечает not supported)."
+"cli/get var":
+  status: partial
+  ours: "crates/uniproxy-api/src/exec.rs (get_var); crates/uniproxy-admin/src/api/mod.rs (process_var); crates/uniproxy-rules/src/vars.rs (process_value); тесты get_var_reads_process_variables_and_set_var_needs_experimental_mode_and_operator (uniproxy-api/tests/exec.rs); тест process_variables_are_set_in_experimental_mode_and_read_back (uniproxy-http/tests/api_next.rs)"
+  note: "только proc. имена, тип и значение без непечатных символов, до 1024 символов. Значения, которые задали правила через proc., тоже видны."
+"cli/set var":
+  status: partial
+  ours: "crates/uniproxy-api/src/parse.rs (set var), crates/uniproxy-api/src/exec.rs; crates/uniproxy-admin/src/api/mod.rs (set_process_var); тест get_and_set_var_parse_proc_names_and_fmt_texts; тест get_var_reads_process_variables_and_set_var_needs_experimental_mode_and_operator"
+  note: "только fmt с обычным текстом (без %-подстановок); expr отвечает not implemented: выражения вычисляет движок правил. Нужен режим experimental-mode, как в HAProxy. Имён не больше 256 (ограничение таблицы процесса), текст до 4096 байт."
+"cli/show anon":
+  status: partial
+  ours: "crates/uniproxy-api/src/exec.rs (ShowAnon); тесты anonymized_mode_hides_names_and_addresses_under_the_session_key (uniproxy-api/tests/exec.rs)"
+  note: "ключ показывается оператору и выше, как в HAProxy; пользователь видит только состояние."
+"cli/set anon":
+  status: partial
+  ours: "crates/uniproxy-api/src/exec/anon.rs (hide, hash); crates/uniproxy-api/src/exec.rs (execute); crates/uniproxy-admin/src/api/mod.rs (anon_names); тесты names_and_addresses_are_hashed_and_the_rest_is_kept; anonymized_mode_hides_names_and_addresses_under_the_session_key"
+  note: "имена прокси, серверов и адреса серверов, а также IPv4/IPv6 адреса в ответах скрываются 24-битным хешем под ключом сессии. Значения хеша не совпадают с HAProxy; совпадают между собой для одного ключа. Скрываются не все поля, а все совпавшие слова ответа."
+"cli/set anon global-key":
+  status: partial
+  ours: "crates/uniproxy-admin/src/api/mod.rs (GLOBAL_ANON_KEY); тест set_anon_refuses_a_key_when_turning_off_and_a_bad_global_key"
+  note: "ключ по умолчанию для set anon on. Не читается из конфигурации (anonkey не поддержан)."
 "cli/show servers state":
   status: partial
   ours: "crates/uniproxy-admin/src/api/servers.rs; тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks"
@@ -2323,11 +2363,11 @@
 "cli/clear counters":
   status: partial
   ours: "crates/uniproxy-admin/src/api/mod.rs (clear_counters); тест clear_counters_all_needs_admin_and_resets_the_totals (uniproxy-http/tests/api_runtime.rs)"
-  note: "максимумов (smax, qmax, cps_max) не ведётся, поэтому без аргументов нечего сбрасывать: ответ пустой, права оператора как в HAProxy. Счётчики activity не сбрасываются."
+  note: "сбрасывает максимумы: smax, rate_max и qmax (пула и сервера), как в HAProxy. Счётчики не трогаются. Максимумы сбрасываются эпохой: потоки ничего не пишут, их максимум читается как текущее значение, пока поток не поднимет его заново."
 "cli/clear counters all":
   status: partial
   ours: "crates/uniproxy-stats/src/clear.rs (Registry::clear_all), crates/uniproxy-stats/src/snapshot.rs (Reader::sum); тест clear_counters_all_needs_admin_and_resets_the_totals (uniproxy-http/tests/api_runtime.rs)"
-  note: "сбрасываются суммы по всем потокам без участия потоков (запоминается база, чтения вычитают её). Гистограммы времени тоже. Счётчики проверок сервера (chkfail, downtime) не сбрасываются. Счётчики текущих соединений не трогаются, как в HAProxy."
+  note: "сбрасывает все счётчики, как перезапуск: накопленные (через базу) и максимумы (smax, rate_max, qmax). Счётчики активности show activity не сбрасываются (их нет). Пользователю и оператору не доступно."
 "cli/clear counters server":
   status: partial
   ours: "crates/uniproxy-stats/src/clear.rs (Registry::clear_server); тест clear_counters_server_resets_one_server_and_names_it_or_refuses; тест clear_counters_server_with_force_is_accepted (uniproxy-http/tests/api_runtime.rs)"
@@ -2402,7 +2442,7 @@
 "cli/disable frontend":
   status: done
   ours: "crates/uniproxy-core/src/gate.rs; тесты a_disabled_frontend_takes_no_new_connections_until_enabled, a_disabled_frontend_keeps_its_clients_and_takes_no_new_ones_until_enabled, a_change_of_the_limits_is_felt_at_once"
-  note: "действует сразу; открытые соединения живут, новые клиенты ждут, в show stat статус STOP. Порт не освобождается: для другого процесса его освободит shutdown frontend"
+  note: "действует сразу; открытые соединения живут, новые клиенты ждут, в show stat статус STOP. Порт не освобождается (shutdown frontend, который делает это в HAProxy, не поддержан)"
 "cli/enable frontend":
   status: done
   ours: "crates/uniproxy-core/src/gate.rs; тест a_disabled_frontend_takes_no_new_connections_until_enabled"
@@ -2988,12 +3028,16 @@
   note: "один формат на процесс; без него — короткая строка HAProxy"
 "proxy/log-format-sd":
   status: done
-  ours: "log.format_sd -> crates/uniproxy-rules/src/logfmt.rs (compile_sd), crates/uniproxy-syslog/src/format.rs (SD в заголовке rfc5424), crates/uniproxy-log/src/ring.rs (log_sd_at); тесты structured_data_goes_into_the_rfc5424_header_of_its_line, quote_bracket_and_backslash_of_a_value_are_escaped, syslog_gets_the_short_line_with_its_structured_data"
-  note: "одна строка на процесс, как log.format; значения экранируются всегда; без получателя rfc5424 это ошибка настройки"
+  ours: "log.format_sd и sites[].log.format_sd -> crates/uniproxy-rules/src/logfmt.rs (compile_sd), crates/uniproxy-syslog/src/format.rs (SD в заголовке rfc5424), crates/uniproxy-log/src/ring.rs (log_sd_at), crates/uniproxy-config/src/log_routes.rs; тесты structured_data_goes_into_the_rfc5424_header_of_its_line, quote_bracket_and_backslash_of_a_value_are_escaped, syslog_gets_the_short_line_with_its_structured_data"
+  note: "по секциям; значения экранируются всегда; без получателя rfc5424 это ошибка настройки"
+"proxy/log-tag":
+  status: done
+  ours: "sites[].log.tag, tcp[].log.tag -> crates/uniproxy-config/src/log_routes.rs (writer_of), crates/uniproxy-log/src/logger.rs (handle_tagged); тесты a_tag_alone_keeps_the_outputs_of_the_global_writer"
+  note: "тег пишется в каждой строке секции; общий тег — log.tag"
 "proxy/log-format":
-  status: partial
-  ours: "log.format: строка с %-псевдонимами и %[выборками] -> crates/uniproxy-rules/src/logfmt; тест every_alias_of_the_table_compiles"
-  note: "импортёр переносит log-format в log.format (на процесс: разные форматы в секциях — ошибка); часть псевдонимов без данных в журнале, см. раздел log-alias"
+  status: done
+  ours: "sites[].log.format, tcp[].log.format, log.format -> crates/uniproxy-config/src/log_routes.rs, crates/uniproxy-http/src/log_line.rs; тесты each_frontend_keeps_its_own_log_format, every_alias_of_the_table_compiles"
+  note: "по секциям; псевдонимы без данных в журнале см. раздел log-alias"
 "proxy/tcp-request session":
   status: partial
   ours: "tcp[].tcp_request (session) -> crates/uniproxy-core/src/tcp_rules.rs (после заголовка PROXY); разбор и вычисление: crates/uniproxy-rules/tests/tcp_eval.rs, тест accept_is_final"
@@ -4587,8 +4631,8 @@
   note: "X25519, P-256, P-384 и синонимы; остальные кривые не поддерживаются ring"
 "bind/crl-file":
   status: done
-  ours: "sites[].client_auth.crl -> crates/uniproxy-tls/src/server.rs (client_verifier); тесты a_revoked_client_certificate_is_refused_and_a_good_one_is_not, an_expired_crl_refuses_every_client_certificate_it_covers, an_unparsable_crl_stops_the_configuration"
-  note: "список отзыва на сайт; просроченный список отказывает, как OpenSSL; файл читается при запуске и перезагрузке"
+  ours: "sites[].client_auth.crl -> crates/uniproxy-tls/src/server.rs (client_verifier); импорт: crates/uniproxy-import/src/interp/bind_opts.rs, routes/bind_tls.rs (client_auth); тесты a_revoked_client_certificate_is_refused_and_a_good_one_is_not, an_expired_crl_refuses_every_client_certificate_it_covers, an_unparsable_crl_stops_the_configuration; импорт: tests/cert_files.rs crl_file_becomes_the_crl_of_the_client_check"
+  note: "список отзыва на сайт; просроченный список отказывает, как OpenSSL; файл читается при запуске и перезагрузке. Без verify список не используется: предупреждение"
 "bind/no-tls-tickets":
   status: done
   ours: "tls.tickets: false -> crates/uniproxy-tls/src/server.rs (server_config_params); тест resumption_works_with_tickets_on_and_with_tickets_off"
@@ -4676,8 +4720,8 @@
   note: "отменяет глобальный crt-base для своих записей, как в HAProxy; относительный путь — от каталога конфига UniProxy"
 "crt-store/load":
   status: partial
-  ours: "crates/uniproxy-import/src/certstore.rs (load); тесты a_store_load_option_that_is_not_supported_is_an_error, a_store_key_named_file_key_is_the_convention_and_is_accepted"
-  note: "load crt FILE с alias и key FILE.key; остальные параметры — ошибка с номером строки"
+  ours: "crates/uniproxy-import/src/certstore.rs (load); тесты a_store_load_option_that_is_not_supported_is_an_error, a_store_key_named_file_key_is_the_convention_and_is_accepted, tests/cert_files.rs"
+  note: "load crt FILE с alias и key; ocsp, acme по сертификату и прочие параметры — ошибка с номером строки (OCSP и SCT не делаются)"
 "crt-store/crt":
   status: partial
   ours: "crates/uniproxy-import/src/certstore.rs (load); тест crt_store_entries_are_referenced_by_alias_and_start_from_their_base"
@@ -4687,9 +4731,9 @@
   ours: "crates/uniproxy-import/src/certstore.rs (load, lookup); тест crt_store_entries_are_referenced_by_alias_and_start_from_their_base"
   note: "ссылка crt \"@NAME/ALIAS\" или \"@/ALIAS\" для безымянного хранилища; повтор alias в хранилище — ошибка"
 "crt-store/key":
-  status: partial
-  ours: "crates/uniproxy-import/src/certstore.rs (load); тест a_store_key_that_is_not_the_file_key_is_an_error_with_its_line"
-  note: "принимается только key, равный FILE.key; отдельный ключ не переносится"
+  status: done
+  ours: "crates/uniproxy-import/src/certstore.rs (load, apply) -> crates/uniproxy/src/certs/files.rs (pair); тесты tests/cert_files.rs a_crt_store_key_elsewhere_becomes_a_site_certificate_with_its_key, the_convention_key_next_to_the_file_is_not_a_pair; uniproxy/tests/cert_pairs.rs"
+  note: "key FILE: отдельный ключ — пара {cert, key}; key, равный FILE.key, — обычный файл"
 "acme/acme":
   status: partial
   ours: "crates/uniproxy-import/src/acme.rs (build); тест acme_directory_and_contact_become_the_tls_block (crates/uniproxy-import/tests/store_acme.rs)"
@@ -5261,3 +5305,23 @@
   status: partial
   ours: "импорт: crates/uniproxy-import/src/interp/server_more.rs (check-alpn), тест check_alpn_with_h2_is_the_same_as_check_proto_h2 (crates/uniproxy-import/tests/health_h2.rs)"
   note: "список с h2 и http/1.1 переносится как check-proto h2; другие протоколы ALPN — ошибка"
+"action/set-bandwidth-limit":
+  status: done
+  ours: "crates/uniproxy-rules/src/parse/bandwidth.rs, eval/bandwidth.rs; crates/uniproxy-core/src/pace.rs; crates/uniproxy-pace; тесты: uniproxy-rules/tests/bandwidth.rs, uniproxy-http/tests/bandwidth.rs, uniproxy-core/tests/pace.rs"
+  note: "http_request, http_response, tcp_request content. tcp-response content нет, как и других правил tcp-response. Общий лимит считает точное виртуальное время на ключ, а не скользящую оценку таблицы"
+"filter/filter bwlim-in":
+  status: done
+  ours: "блок bandwidth (upload): crates/uniproxy-config/src/decode/bandwidth.rs; импорт crates/uniproxy-import/src/interp/bandwidth.rs, routes/bandwidth.rs; тесты: uniproxy-import/tests/bandwidth.rs, an_upload_takes_its_time_and_so_do_many_small_ones"
+  note: "table задаёт только период; счётчик лимита свой, в stick-таблице он не виден. Порядок фильтров не важен: сжатый ответ считается сжатым"
+"filter/filter bwlim-out":
+  status: done
+  ours: "блок bandwidth (download): те же файлы; тесты: a_download_takes_its_time_and_its_head_does_not, clients_with_one_key_share_what_there_is, the_cache_is_not_a_way_around"
+  note: "как у filter bwlim-in"
+"filter/filter-config bwlim-in":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/bandwidth.rs; тест the_new_syntax_is_off_until_it_is_enabled"
+  note: "без enabled не переносится, с предупреждением; filter-enable и filter-sequence не поддержаны"
+"filter/filter-config bwlim-out":
+  status: done
+  ours: "то же, что filter-config bwlim-in"
+  note: ""

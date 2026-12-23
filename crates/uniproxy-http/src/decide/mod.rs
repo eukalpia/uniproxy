@@ -14,6 +14,7 @@ mod settle;
 use std::cell::OnceCell;
 use std::rc::Rc;
 
+use uniproxy_core::pace::Pace;
 use uniproxy_h1::{BodyKind, Header, Request, Version, connection_tokens};
 use uniproxy_route::SiteId;
 
@@ -153,7 +154,7 @@ pub(crate) fn error(w: &Worker, status: u16) -> Halt {
 }
 
 fn own_error(w: &Worker, status: u16) -> OwnReply {
-    OwnReply { bytes: w.svc.errors.generated(None, status, &[], true), close: true, delay: None, cached: false }
+    OwnReply { bytes: w.svc.errors.generated(None, status, &[], true), close: true, delay: None, cached: false, pace: Pace::default() }
 }
 
 /// Decides one request. Everything borrowed from the request's buffer is owned by the result.

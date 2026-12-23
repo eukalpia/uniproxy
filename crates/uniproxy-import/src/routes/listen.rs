@@ -70,7 +70,7 @@ pub(super) fn merge_tls(slot: &mut Slot<ListenTls>, b: &Bind, cx: &mut Ctx<'_>) 
 pub struct SniPolicy {
     pub strict: bool,
     /// The file for clients with no matching name (`tls.default_cert`).
-    pub default_cert: Option<String>,
+    pub default_cert: Option<uniproxy_config::model::CertRef>,
 }
 
 /// Whether strangers are refused is one setting of the listener: frontends that disagree about it are an error.

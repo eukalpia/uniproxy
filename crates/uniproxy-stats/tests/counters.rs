@@ -253,3 +253,47 @@ fn the_most_open_at_once_is_kept_and_survives_closes() {
     assert_eq!(snap.frontends[0].connections_max, 3);
     assert_eq!(snap.backends[0].traffic.sessions_max, 3);
 }
+
+/// `clear counters all` starts the maxima again from what is open: the threads write nothing
+/// for it, and the next opening raises the maximum from there.
+#[test]
+fn clearing_starts_the_maxima_from_what_is_open() {
+    let mut b = RegistryBuilder::new();
+    let fe = b.frontend("site");
+    let be = b.backend("pool");
+    let reg = b.build(2).expect("registry");
+    let (t0, t1) = (reg.thread(0).expect("claim"), reg.thread(1).expect("claim"));
+    for _ in 0..3 {
+        t0.frontend(fe).connection_opened(0);
+        t0.backend(be).session_opened(0);
+    }
+    t0.frontend(fe).connection_closed();
+    t0.backend(be).session_closed();
+    t0.frontend(fe).connection_closed();
+    t0.backend(be).session_closed();
+    assert_eq!(reg.snapshot(0).frontends[0].connections_max, 3);
+    reg.clear_all();
+    let after = reg.snapshot(0);
+    assert_eq!(after.frontends[0].connections_max, 1, "the one still open");
+    assert_eq!(after.backends[0].traffic.sessions_max, 1);
+    t1.frontend(fe).connection_opened(0);
+    t1.frontend(fe).connection_opened(0);
+    assert_eq!(reg.snapshot(0).frontends[0].connections_max, 3, "1 on thread 0 plus 2 on thread 1");
+}
+
+/// `rate_max` is the highest rate seen; after a clear it is the rate now.
+#[test]
+fn the_highest_rate_is_kept_until_it_is_cleared() {
+    let mut b = RegistryBuilder::new();
+    let fe = b.frontend("site");
+    let reg = b.build(1).expect("registry");
+    let t = reg.thread(0).expect("claim");
+    for _ in 0..10 {
+        t.frontend(fe).connection_opened(0);
+    }
+    assert_eq!(reg.snapshot(0).frontends[0].connections_rate_max, 10);
+    // The window has passed: the rate is 0 now, the highest is still 10.
+    assert_eq!(reg.snapshot(5_000).frontends[0].connections_rate_max, 10);
+    reg.clear_maxima();
+    assert_eq!(reg.snapshot(5_000).frontends[0].connections_rate_max, 0);
+}

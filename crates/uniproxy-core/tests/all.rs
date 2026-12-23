@@ -26,6 +26,7 @@ mod lb_hash;
 mod meter;
 mod names;
 mod names_dns;
+mod pace;
 mod pipe;
 mod sessions;
 mod proxy_protocol;

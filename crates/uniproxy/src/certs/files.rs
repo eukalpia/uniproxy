@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use uniproxy_config::model::ClientAuth;
+use uniproxy_config::model::{CertRef, ClientAuth};
 use uniproxy_tls::ClientAuthPem;
 
 /// Reads files. A relative path starts from the directory of the configuration.
@@ -12,6 +12,8 @@ pub(crate) struct Files<'a>(&'a Path);
 /// A certificate and its key: the name they are served under (the path), and both as PEM.
 pub(super) struct Pair {
     pub(super) name: String,
+    /// The file of the key when it is not the certificate's; named in the errors.
+    pub(super) key_file: Option<String>,
     pub(super) cert: Vec<u8>,
     pub(super) key: Vec<u8>,
 }
@@ -45,6 +47,7 @@ impl<'a> Files<'a> {
     pub(super) fn pair(&self, cert: &Path, key: Option<&Path>, what: &str) -> Result<Pair, String> {
         let name = cert.display().to_string();
         let cert = self.read(cert, what)?;
+        let key_file = key.map(|k| k.display().to_string());
         let key = match key {
             Some(key) => self.read(key, what)?,
             None if uniproxy_tls::pem_has_key(&cert) => cert.clone(),
@@ -53,17 +56,22 @@ impl<'a> Files<'a> {
                 self.read(&beside, what).map_err(|e| format!("{e} (и в {name} ключа нет)"))?
             }
         };
-        Ok(Pair { name, cert, key })
+        Ok(Pair { name, key_file, cert, key })
     }
 
     /// The certificates of `paths` in order: a file, or the files of a directory in name order.
     /// Those that HAProxy skips in a directory are skipped too: dot files, `.key`, `.issuer`,
-    /// `.ocsp` and `.sctl`.
-    pub(super) fn set(&self, paths: &[PathBuf], what: &str) -> Result<Vec<Pair>, String> {
+    /// `.ocsp` and `.sctl`. A pair is a file with its key in another file.
+    pub(super) fn set(&self, paths: &[CertRef], what: &str) -> Result<Vec<Pair>, String> {
         let mut out = Vec::new();
-        for path in paths {
-            for file in self.files(path, what)? {
-                out.push(self.pair(&file, None, what)?);
+        for entry in paths {
+            match entry {
+                CertRef::Path(path) => {
+                    for file in self.files(path, what)? {
+                        out.push(self.pair(&file, None, what)?);
+                    }
+                }
+                CertRef::Pair { cert, key } => out.push(self.pair(cert, Some(key), what)?),
             }
         }
         Ok(out)
@@ -72,6 +80,14 @@ impl<'a> Files<'a> {
     /// The certificate `path`; of a directory the first one.
     pub(super) fn first(&self, path: &Path, what: &str) -> Result<Pair, String> {
         self.pair(&self.files(path, what)?[0], None, what)
+    }
+
+    /// One certificate of an entry: a file's, or the first of a directory.
+    pub(super) fn one(&self, entry: &CertRef, what: &str) -> Result<Pair, String> {
+        match entry {
+            CertRef::Path(path) => self.first(path, what),
+            CertRef::Pair { cert, key } => self.pair(cert, Some(key), what),
+        }
     }
 
     /// `path` itself, or at least one file of the directory that it is.

@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use super::errors::ErrorEntry;
 use super::global::ByteSize;
+use super::log::SiteLog;
 use super::options::{Captures, SiteOptions, UniqueId};
 use super::route::{HeaderRules, HttpMode, NamedText, RateLimit, Route, RuleText};
 use super::tls::{ClientAuth, TlsMode};
@@ -50,6 +51,8 @@ pub struct Site {
     pub captures: Captures,
     /// `options`: режим соединения и прочие `option` HAProxy.
     pub options: SiteOptions,
+    /// The log settings of the site, when its section has any (see `SiteLog`).
+    pub log: Option<SiteLog>,
 }
 
 /// Сжатие ответов (`compress: on` или блок).

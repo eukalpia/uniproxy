@@ -1,6 +1,7 @@
 //! `strict-sni`, `no-strict-sni` and `default-crt` of `bind` lines, and the implicit default:
 //! HAProxy gives clients with no matching name the frontend's `default-crt`, else its first
 //! `crt`, and nothing under `strict-sni`: `tls.default_cert`, or none.
+use uniproxy_config::model::CertRef;
 use crate::common;
 use common::*;
 use std::path::PathBuf;
@@ -29,14 +30,14 @@ fn https(bind: &str) -> String {
 #[test]
 fn the_first_crt_is_the_default_certificate_as_in_haproxy() {
     let (cfg, _) = ok(&https(":443 ssl crt /etc/a.pem crt /etc/b.pem"));
-    assert_eq!(cfg.tls.default_cert, Some(PathBuf::from("/etc/a.pem")));
+    assert_eq!(cfg.tls.default_cert, Some(CertRef::Path(PathBuf::from("/etc/a.pem"))));
 }
 
 #[test]
 fn default_crt_is_the_default_certificate_and_is_served_with_the_others() {
     let (cfg, _) = ok(&https(":443 ssl crt /etc/a.pem default-crt /etc/d.pem"));
-    assert_eq!(cfg.tls.default_cert, Some(PathBuf::from("/etc/d.pem")));
-    assert!(cfg.tls.certs.contains(&PathBuf::from("/etc/d.pem")), "{:?}", cfg.tls.certs);
+    assert_eq!(cfg.tls.default_cert, Some(CertRef::Path(PathBuf::from("/etc/d.pem"))));
+    assert!(cfg.tls.certs.contains(&CertRef::Path(PathBuf::from("/etc/d.pem"))), "{:?}", cfg.tls.certs);
 }
 
 #[test]
@@ -55,7 +56,7 @@ fn strict_sni_with_default_crt_warns_and_the_default_is_dropped() {
 #[test]
 fn no_strict_sni_keeps_the_default() {
     let (cfg, _) = ok(&https(":443 ssl no-strict-sni crt /etc/a.pem"));
-    assert_eq!(cfg.tls.default_cert, Some(PathBuf::from("/etc/a.pem")));
+    assert_eq!(cfg.tls.default_cert, Some(CertRef::Path(PathBuf::from("/etc/a.pem"))));
 }
 
 #[test]
@@ -87,6 +88,6 @@ fn two_frontends_with_other_default_certificates_keep_the_first_and_warn() {
         https(":443 ssl crt /etc/a.pem")
     );
     let (cfg, d) = ok(&src);
-    assert_eq!(cfg.tls.default_cert, Some(PathBuf::from("/etc/a.pem")));
+    assert_eq!(cfg.tls.default_cert, Some(CertRef::Path(PathBuf::from("/etc/a.pem"))));
     assert!(d.iter().any(|x| x.severity == Severity::Warning && x.message.contains("сертификат по умолчанию этого фронтенда не используется")), "{d:#?}");
 }

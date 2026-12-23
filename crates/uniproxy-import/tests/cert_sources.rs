@@ -1,6 +1,7 @@
 //! Certificate sources of `bind`: a directory, several `crt`, and `crt-list`. They become
 //! `tls.certs`, the set that the sites of the frontend are served from (their `tls` is `auto`).
 //! A `crt-list` line with an SNI filter, a `*` or options is an error with its line number.
+use uniproxy_config::model::CertRef;
 use crate::common;
 use common::*;
 use std::path::PathBuf;
@@ -29,14 +30,14 @@ fn https(bind: &str) -> String {
 #[test]
 fn a_certificate_directory_becomes_the_set_and_the_site_is_auto() {
     let (cfg, _) = ok(&https(":443 ssl crt /etc/haproxy/certs/"));
-    assert_eq!(cfg.tls.certs, vec![PathBuf::from("/etc/haproxy/certs/")]);
+    assert_eq!(cfg.tls.certs, vec![CertRef::Path(PathBuf::from("/etc/haproxy/certs/"))]);
     assert_eq!(site(&cfg, "a.example.com").tls, TlsMode::Auto);
 }
 
 #[test]
 fn several_crt_entries_are_the_set_in_their_order() {
     let (cfg, _) = ok(&https(":443 ssl crt /etc/a.pem crt /etc/b.pem"));
-    assert_eq!(cfg.tls.certs, vec![PathBuf::from("/etc/a.pem"), PathBuf::from("/etc/b.pem")]);
+    assert_eq!(cfg.tls.certs, vec![CertRef::Path(PathBuf::from("/etc/a.pem")), CertRef::Path(PathBuf::from("/etc/b.pem"))]);
 }
 
 #[test]
@@ -54,7 +55,7 @@ fn crt_list_plain_lines_become_the_set() {
     let c = convert(&https(":443 ssl crt-list list.txt"), "haproxy.cfg", Some(&dir));
     let yaml = c.yaml.expect("no errors expected");
     let cfg = uniproxy_config::from_yaml(&yaml, "x.yaml").unwrap();
-    assert_eq!(cfg.tls.certs, vec![PathBuf::from("/etc/a.pem"), PathBuf::from("/etc/b.pem")]);
+    assert_eq!(cfg.tls.certs, vec![CertRef::Path(PathBuf::from("/etc/a.pem")), CertRef::Path(PathBuf::from("/etc/b.pem"))]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

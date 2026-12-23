@@ -13,6 +13,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
+use uniproxy_core::pace::Way;
 use uniproxy_rt as rt;
 
 use super::acquire::{Choice, Kept, Tries};
@@ -72,7 +73,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
     let limits = BodyLimits {
         framing: &w.svc.limits,
         max: w.svc.opts.max_body,
-        idle: Idle::between(times.client, times.idle).sharing(&between.moved),
+        idle: Idle::between(times.client, times.idle).sharing(&between.moved).at(&request.pace, Way::Up),
         trailers: conn.server.takes_trailers(),
     };
     let waits_for_100 = plan.expect_continue && request.sent == 0;
@@ -90,7 +91,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
                 false => Asked::Partly,
             };
             let idle = times.towards_client().sharing(&between.moved);
-            respond(out, plan, route, Answered { conn: &conn, client: from.peer, buf, head_len, asked, idle }, pages, ex).await
+            respond(out, plan, route, Answered { conn: &conn, client: from.peer, buf, head_len, asked, idle, pace: &request.pace }, pages, ex).await
         });
         let mut sent: Option<Result<(), BodyError>> = None;
         let passed = poll_fn(|cx| {

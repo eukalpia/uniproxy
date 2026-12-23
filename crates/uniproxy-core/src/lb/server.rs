@@ -58,6 +58,11 @@ pub struct Server {
     pub(super) history: History,
     /// Агент сервера ответил `down`, `fail` или `stopped` (HAProxy `agent-check`).
     pub(super) agent_down: AtomicBool,
+    /// The server has an agent check in its configuration.
+    pub(super) agent_configured: AtomicBool,
+    /// `enable agent` and `disable agent`: whether the agent may change the weight and the admin
+    /// state. Its checks run while this is set; a check that is running ends its work unheeded.
+    pub(super) agent_enabled: AtomicBool,
     /// Очередь пула: освобождённое место будит ожидающего.
     pub(super) queue: Arc<WaitQueue>,
     /// Those who wait for this server and no other.
@@ -300,6 +305,29 @@ impl Server {
 
     pub fn past(&self) -> Past {
         self.history.read(monotonic_ms())
+    }
+
+    /// The most requests that waited for this server alone at once (`qmax` of `show stat`).
+    pub fn queued_most(&self) -> usize {
+        self.own_queue.most()
+    }
+
+    /// Whether the configuration has an agent check on this server.
+    pub fn agent_configured(&self) -> bool {
+        self.agent_configured.load(Relaxed)
+    }
+
+    pub fn set_agent_configured(&self) {
+        self.agent_configured.store(true, Relaxed);
+    }
+
+    /// Whether the agent is enabled (`enable agent`): the default when it is configured.
+    pub fn agent_enabled(&self) -> bool {
+        self.agent_enabled.load(Relaxed)
+    }
+
+    pub fn set_agent_enabled(&self, on: bool) {
+        self.agent_enabled.store(on, Relaxed);
     }
 
     /// Ответ агента: `up` или `down`.

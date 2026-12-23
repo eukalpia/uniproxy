@@ -9,7 +9,7 @@ use uniproxy_stats::{BackendId, FrontendId, Registry, RegistryBuilder, ServerId,
 use crate::gate::Gate;
 use crate::lb::Pool;
 use crate::overview::{Backend, CheckLayer, Mode, Overview};
-use crate::pipe::Way;
+use crate::pace::Way;
 
 /// A TCP listener whose connections are counted.
 pub struct Listener {

@@ -58,6 +58,23 @@ pub(super) fn parse_time(text: &str) -> Option<Duration> {
     Some(Duration::from_micros(micros))
 }
 
+/// A byte count: digits with an optional `k`, `m` or `g` suffix (powers of 1024).
+pub(super) fn parse_bytes(w: &Word) -> PResult<u64> {
+    let digits = w.text.bytes().take_while(u8::is_ascii_digit).count();
+    let n: u64 = match w.text[..digits].parse() {
+        Ok(n) if digits > 0 => n,
+        _ => return perr(w.pos, format!("invalid size '{}'", w.text)),
+    };
+    let mult: u64 = match &w.text[digits..] {
+        "" => 1,
+        "k" | "K" => 1 << 10,
+        "m" | "M" => 1 << 20,
+        "g" | "G" => 1 << 30,
+        _ => return perr(w.pos, format!("invalid size '{}'", w.text)),
+    };
+    n.checked_mul(mult).map_or_else(|| perr(w.pos, format!("invalid size '{}'", w.text)), Ok)
+}
+
 pub(super) fn is_tchar(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }

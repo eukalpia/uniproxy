@@ -172,8 +172,9 @@ impl RegistryBuilder {
             backends: self.backends.len(),
             servers: self.servers.len(),
         };
+        let clears = Arc::new(AtomicU64::new(0));
         let blocks = (0..threads)
-            .map(|_| Arc::new(Block::new(layout.slots())))
+            .map(|_| Arc::new(Block::sharing(layout.slots(), clears.clone())))
             .collect();
         let claims = (0..threads)
             .map(|_| Arc::new(AtomicBool::new(false)))
@@ -206,6 +207,7 @@ impl RegistryBuilder {
             blocks,
             claims,
             baseline,
+            clears,
         })
     }
 }
@@ -253,6 +255,8 @@ pub struct Registry {
     pub(crate) server_backup: Vec<bool>,
     states: Mutex<Vec<ServerState>>,
     blocks: Vec<Arc<Block>>,
+    /// Counts the clears of the maxima; see `clear.rs`.
+    pub(crate) clears: Arc<AtomicU64>,
     claims: Vec<Arc<AtomicBool>>,
     /// The sums of the cumulative slots when they were last cleared, per slot. See `clear.rs`.
     baseline: Box<[AtomicU64]>,

@@ -2,7 +2,7 @@
 //! of a TCP listener.
 use super::{addr, quote};
 use crate::time::format_ms;
-use uniproxy_config::model::{AccessLog, Address, ListenOptions, LogConfig, LogFormat, SendHostname, TcpTls, TlsPolicy, TlsVersion};
+use uniproxy_config::model::{AccessLog, Address, CertRef, ListenOptions, LogConfig, LogFormat, SendHostname, SiteLog, TcpTls, TlsPolicy, TlsVersion};
 use crate::interp::ListenTls;
 
 pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
@@ -76,9 +76,17 @@ pub(super) fn listen(http: &Option<Address>, https: &Option<Address>, http_opts:
     )
 }
 
+/// A `certs` entry: a path, or `{cert: ..., key: ...}` for a certificate with its key elsewhere.
+pub(super) fn cert_ref(c: &CertRef) -> String {
+    match c {
+        CertRef::Path(p) => quote(&p.display().to_string()),
+        CertRef::Pair { cert, key } => format!("{{cert: {}, key: {}}}", quote(&cert.display().to_string()), quote(&key.display().to_string())),
+    }
+}
+
 /// The global `tls` block: the versions and tickets of the listener when a bind sets them, and
 /// the set of `certs`.
-pub(super) fn tls(listener: Option<ListenTls>, certs: &[String], sni: &crate::routes::SniPolicy, acme: &crate::acme::AcmeOut) -> Option<String> {
+pub(super) fn tls(listener: Option<ListenTls>, certs: &[CertRef], sni: &crate::routes::SniPolicy, acme: &crate::acme::AcmeOut) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(t) = listener {
         if t.min != TlsVersion::Tls12 || t.max != TlsVersion::Tls13 {
@@ -90,11 +98,11 @@ pub(super) fn tls(listener: Option<ListenTls>, certs: &[String], sni: &crate::ro
         }
     }
     if !certs.is_empty() {
-        let items: Vec<String> = certs.iter().map(|c| quote(c)).collect();
+        let items: Vec<String> = certs.iter().map(cert_ref).collect();
         parts.push(format!("certs: [{}]", items.join(", ")));
     }
-    if let Some(file) = &sni.default_cert {
-        parts.push(format!("default_cert: {}", quote(file)));
+    if let Some(entry) = &sni.default_cert {
+        parts.push(format!("default_cert: {}", cert_ref(entry)));
     }
     if let Some(ca) = &acme.directory {
         parts.push(format!("acme_ca: {}", quote(ca)));
@@ -171,8 +179,11 @@ pub(super) fn tcp_tls(t: &TcpTls, top: &TlsPolicy) -> String {
     if let Some(cert) = &t.cert {
         parts.push(format!("cert: {}", path(cert)));
     }
+    if let Some(key) = &t.key {
+        parts.push(format!("key: {}", path(key)));
+    }
     if !t.certs.is_empty() {
-        let certs: Vec<_> = t.certs.iter().map(|c| path(c)).collect();
+        let certs: Vec<_> = t.certs.iter().map(cert_ref).collect();
         parts.push(format!("certs: [{}]", certs.join(", ")));
     }
     if (t.policy.min_version, t.policy.max_version) != (top.min_version, top.max_version) {
@@ -188,7 +199,48 @@ pub(super) fn tcp_tls(t: &TcpTls, top: &TlsPolicy) -> String {
     }
     if let Some(c) = &t.client_auth {
         let verify = if c.required { "required" } else { "optional" };
-        parts.push(format!("client_auth: {{ca: {}, verify: {verify}}}", path(&c.ca)));
+        let crl = c.crl.as_ref().map(|p| format!(", crl: {}", path(p))).unwrap_or_default();
+        parts.push(format!("client_auth: {{ca: {}, verify: {verify}{crl}}}", path(&c.ca)));
+    }
+    format!("{{{}}}", parts.join(", "))
+}
+
+/// `off`, `global`, or the block of a site's or listener's log settings, as the decoder reads it.
+pub(super) fn site_log(l: &SiteLog) -> String {
+    if l.off {
+        return "off".to_string();
+    }
+    let mut parts = Vec::new();
+    if l.global {
+        parts.push("global: true".to_string());
+    }
+    if !l.targets.is_empty() {
+        let items: Vec<String> = l.targets.iter().map(|t| quote(&t.text)).collect();
+        parts.push(format!("targets: [{}]", items.join(", ")));
+    }
+    if let Some(t) = &l.tag {
+        parts.push(format!("tag: {}", quote(t)));
+    }
+    match &l.format {
+        Some(LogFormat::Default) => parts.push("format: default".to_string()),
+        Some(LogFormat::Json) => parts.push("format: json".to_string()),
+        Some(LogFormat::Haproxy(f)) => parts.push(format!("format: {}", quote(f))),
+        None => {}
+    }
+    match &l.error_format {
+        Some(LogFormat::Default) => parts.push("error_format: default".to_string()),
+        Some(LogFormat::Json) => parts.push("error_format: json".to_string()),
+        Some(LogFormat::Haproxy(f)) => parts.push(format!("error_format: {}", quote(f))),
+        None => {}
+    }
+    if let Some(sd) = &l.format_sd {
+        parts.push(format!("format_sd: {}", quote(sd)));
+    }
+    if parts.is_empty() {
+        return "global".to_string();
+    }
+    if l.global && parts.len() == 1 {
+        return "global".to_string();
     }
     format!("{{{}}}", parts.join(", "))
 }

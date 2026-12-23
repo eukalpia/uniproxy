@@ -1194,6 +1194,7 @@ dependencies = [
  "serde_json",
  "time",
  "uniproxy-io",
+ "uniproxy-pace",
  "uniproxy-time",
  "x509-parser",
  "xxhash-rust",
@@ -1232,6 +1233,7 @@ dependencies = [
  "uniproxy-core",
  "uniproxy-h1",
  "uniproxy-rt",
+ "uniproxy-rules",
  "uniproxy-stats",
  "uniproxy-stick",
  "uniproxy-time",
@@ -1311,6 +1313,7 @@ dependencies = [
  "uniproxy-dns",
  "uniproxy-fcgi",
  "uniproxy-h2conn",
+ "uniproxy-pace",
  "uniproxy-rt",
  "uniproxy-rules",
  "uniproxy-stats",
@@ -1383,6 +1386,7 @@ dependencies = [
  "uniproxy-h2conn",
  "uniproxy-io",
  "uniproxy-log",
+ "uniproxy-pace",
  "uniproxy-route",
  "uniproxy-rt",
  "uniproxy-rules",
@@ -1426,6 +1430,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "uniproxy-pace"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "uniproxy-peers"
 version = "0.0.0"
 dependencies = [
@@ -1458,6 +1469,7 @@ dependencies = [
  "regex",
  "uniproxy-acl",
  "uniproxy-addr",
+ "uniproxy-pace",
  "uniproxy-syslog",
  "uniproxy-time",
 ]

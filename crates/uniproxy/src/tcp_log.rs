@@ -13,7 +13,8 @@ use uniproxy_acl::ctx::{Ctx, FrontConn, Timers, TlsSession};
 use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
 use uniproxy_addr::Addr;
-use uniproxy_config::model::{LogConfig, LogFormat, TcpLogging};
+use uniproxy_config::log_routes::LineRoute;
+use uniproxy_config::model::{LogFormat, TcpLogging};
 use uniproxy_core::gate::Gate;
 use uniproxy_core::lb::{Pool, Server};
 use uniproxy_core::meter::Meter;
@@ -41,8 +42,9 @@ enum TcpLine {
 }
 
 impl TcpFormat {
-    pub(crate) fn compile(log: &LogConfig, acls: &AclSet) -> Result<TcpFormat, String> {
-        let line = match &log.tcp_format {
+    /// The layout of one listener, from its route (see `uniproxy_config::log_routes`).
+    pub(crate) fn compile(route: &LineRoute, separate_errors: bool, acls: &AclSet) -> Result<TcpFormat, String> {
+        let line = match &route.format {
             LogFormat::Default => TcpLine::Default,
             LogFormat::Json => TcpLine::Json,
             LogFormat::Haproxy(text) => {
@@ -54,8 +56,8 @@ impl TcpFormat {
                 TcpLine::Haproxy(LogFmt::compile_log(text, acls).map_err(|e| format!("log.tcp_format: {e}"))?)
             }
         };
-        let sd = log.format_sd.as_deref().map(|text| LogFmt::compile_sd(text, acls).map_err(|e| format!("log.format_sd: {e}"))).transpose()?;
-        Ok(TcpFormat { line, sd, failures: FailureLog::of(log, acls)? })
+        let sd = route.format_sd.as_deref().map(|text| LogFmt::compile_sd(text, acls).map_err(|e| format!("log.format_sd: {e}"))).transpose()?;
+        Ok(TcpFormat { line, sd, failures: FailureLog::of(&route.error_format, route.format_sd.as_deref(), separate_errors, acls)? })
     }
 }
 
@@ -71,12 +73,13 @@ pub(crate) struct Listener {
 }
 
 /// Writes the connections of `listener` to `log`.
-pub(crate) fn journal(listener: Listener, format: Arc<TcpFormat>, log: Rc<LogHandle>) -> Journal {
+pub(crate) fn journal(listener: Listener, format: Arc<TcpFormat>, logs: Rc<Vec<LogHandle>>, logger: usize) -> Journal {
     let reused = RefCell::new((Vec::with_capacity(256), Vec::new(), Scratch::default()));
     Rc::new(move |visit| {
+        let Some(log) = logs.get(logger) else { return };
         if let Some(error) = visit.lost {
             if !(listener.logging.dontlog_null && error.left()) {
-                format.failures.write(&log, &listener.name, visit.ends, error);
+                format.failures.write(log, &listener.name, visit.ends, error);
             }
             return;
         }

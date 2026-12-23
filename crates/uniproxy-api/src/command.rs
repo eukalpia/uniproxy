@@ -256,6 +256,16 @@ pub enum Command {
     /// `operator` or `user`: lowers the session level.
     SetLevel(Level),
     ShowCliLevel,
+    /// `show anon`: the anonymized mode of the session, and its key to operators.
+    ShowAnon,
+    /// `set anon on [key]` and `set anon off`.
+    SetAnon { on: bool, key: Option<u32> },
+    /// `set anon global-key <key>`: the key that `set anon on` uses without one; zero: none.
+    SetAnonGlobalKey(u32),
+    /// `get var <name>`: a process-wide variable (`proc.` names only).
+    GetVar { name: String },
+    /// `set var <name> fmt <text>`: sets a process-wide variable to a text. Experimental mode only.
+    SetVar { name: String, text: String },
     /// `show cli sockets`.
     ShowCliSockets,
     /// `show libs`: the packages the program is built from.
@@ -381,6 +391,11 @@ impl Command {
             Command::SetLevel(Level::Operator) => "operator",
             Command::SetLevel(_) => "user",
             Command::ShowCliLevel => "show cli level",
+            Command::ShowAnon => "show anon",
+            Command::SetAnon { .. } => "set anon",
+            Command::SetAnonGlobalKey(_) => "set anon global-key",
+            Command::GetVar { .. } => "get var",
+            Command::SetVar { .. } => "set var",
             Command::ShowCliSockets => "show cli sockets",
             Command::ShowLibs => "show libs",
             Command::ShowVersion => "show version",

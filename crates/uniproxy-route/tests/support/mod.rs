@@ -38,6 +38,7 @@ pub fn config(sites: Vec<Site>) -> Config {
         run: Default::default(),
         api: Default::default(),
         stick_tables: Vec::new(),
+        bandwidth: Vec::new(),
         trusted_proxies: Default::default(),
         dns: Default::default(),
     }
@@ -45,6 +46,7 @@ pub fn config(sites: Vec<Site>) -> Config {
 
 pub fn site(host: &str, routes: Vec<Route>) -> Site {
     Site {
+        log: None,
         host: host.to_string(),
         tls: TlsMode::Off,
         rate_limit: None,

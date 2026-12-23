@@ -6,10 +6,11 @@ use std::time::Duration;
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_core::lb::Lease;
+use uniproxy_core::pace::{Pace, Way};
 use uniproxy_h1::{BodyKind, Header, Limits, Method, Response, Status, Version, connection_tokens, parse_response, response_body};
 use uniproxy_route::RouteId;
 use uniproxy_rt as rt;
-use uniproxy_rules::{Suspend, TimeoutKind, Verdict};
+use uniproxy_rules::{Bandwidth, Suspend, TimeoutKind, Verdict};
 
 use super::acquire::Acquired;
 use super::{Answer, Body, Exchange, Fail, Head, Outlet, Owned, compress};
@@ -40,6 +41,7 @@ pub(super) struct Answered<'a> {
     pub head_len: usize,
     pub asked: Asked,
     pub idle: Idle<'a>,
+    pub pace: &'a Pace,
 }
 
 /// How much of the request had gone to the server when it answered.
@@ -72,7 +74,7 @@ pub(super) async fn respond<O: Outlet>(
     ex: &mut Exchange,
 ) -> Result<Passed, Fail> {
     let w = pages.w;
-    let Answered { conn: Acquired { server, lease, reused }, client, mut buf, head_len, asked, idle } = answered;
+    let Answered { conn: Acquired { server, lease, reused }, client, mut buf, head_len, asked, idle, pace } = answered;
     let limits = Limits { max_head_bytes: w.svc.opts.max_response_head, ..w.svc.limits };
     let mut fields = Room::within(&limits);
     let bytes = &buf.as_ref().expect("buffer").as_slice()[..head_len];
@@ -115,12 +117,13 @@ pub(super) async fn respond<O: Outlet>(
 
     // A 101 belongs to the upgrade: nothing below touches it.
     let ruled = if upgrade { Ruled::default() } else { response_rules(&pages, &resp, server, lease, *reused, plan, ex).await };
-    let idle = idle.or(ruled.server, ruled.client);
+    pace.follow(&ruled.bandwidth);
+    let idle = idle.or(ruled.server, ruled.client).at(pace, Way::Down);
     let edited = match ruled.edited {
         Some(Edited::Reply(bytes)) => {
             // The server's response is discarded together with its connection.
             let cut_request = asked != Asked::Whole;
-            let open = out.answer(bytes, plan.client_head).await.is_ok() && !plan.client_close && !cut_request;
+            let open = out.answer(bytes, plan.client_head, pace).await.is_ok() && !plan.client_close && !cut_request;
             return Ok(Passed { client_open: open, server_clean: false, cut_request });
         }
         Some(Edited::Head { status, reason, headers }) => Some((status, reason, headers)),
@@ -187,7 +190,7 @@ pub(super) async fn respond<O: Outlet>(
 
     if upgrade {
         let early = buf.as_ref().expect("buffer").as_slice().to_vec();
-        let (up, down) = out.tunnel(server, &early, plan.times.tunnel).await;
+        let (up, down) = out.tunnel(server, &early, plan.times.tunnel, pace).await;
         ex.bytes_in += up;
         ex.bytes_out += down;
         return Ok(Passed { client_open: false, server_clean: false, cut_request });
@@ -267,6 +270,8 @@ struct Ruled {
     /// `set-timeout server` and `client`: the longest silence of each while the body goes by.
     server: Option<Duration>,
     client: Option<Duration>,
+    /// `set-bandwidth-limit`
+    bandwidth: Vec<Bandwidth>,
 }
 
 /// Runs the rules on a server's response: `http-response` of the route then of the site
@@ -303,7 +308,7 @@ async fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &Ser
             (Verdict::Continue, _) => break None,
         }
     };
-    let ruled = |edited| Ruled { edited, server: edits.timeout(TimeoutKind::Server), client: edits.timeout(TimeoutKind::Client) };
+    let ruled = |edited| Ruled { edited, server: edits.timeout(TimeoutKind::Server), client: edits.timeout(TimeoutKind::Client), bandwidth: edits.bandwidth().to_vec() };
     if let Some(txn) = &plan.txn {
         txn.keep(&edits);
     }

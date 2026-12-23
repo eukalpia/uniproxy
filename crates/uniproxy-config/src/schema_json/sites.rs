@@ -72,6 +72,7 @@ pub(super) fn site_schema() -> Value {
                 ]
             },
             "rate_limit": { "$ref": "#/$defs/rate" },
+            "bandwidth": { "$ref": "#/$defs/bandwidthNames" },
             "http": { "enum": ["redirect", "serve"], "description": "Обычный HTTP при наличии HTTPS: redirect (по умолчанию) или serve." },
             "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа для всех маршрутов сайта." },
             "acls": { "$ref": "#/$defs/acls" },
@@ -88,6 +89,7 @@ pub(super) fn site_schema() -> Value {
                 "header": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$", "description": "Заголовок, в который уходит id на бэкенд." }
             }), &["format"]),
             "fastcgi": { "$ref": "#/$defs/fastcgiUse", "description": "Сервер говорит FastCGI: имя из fastcgi_apps или блок приложения." },
+            "log": site_log_schema(),
             "captures": object(json!({
                 "request": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/captureSpec" } },
                 "response": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/captureSpec" } }
@@ -152,6 +154,7 @@ pub(super) fn route_schema() -> Value {
             "pool_purge_delay": { "$ref": "#/$defs/duration" },
             "headers": { "$ref": "#/$defs/headerRules", "description": "Только для проксирования." },
             "response_headers": { "$ref": "#/$defs/headerRules", "description": "Заголовки ответа клиенту." },
+            "bandwidth": { "$ref": "#/$defs/bandwidthNames" },
             "http_request": { "type": "array", "items": { "type": "string" } },
             "http_response": { "type": "array", "items": { "type": "string" } },
             "http_after_response": { "type": "array", "items": { "type": "string" }, "description": "Правила http-after-response маршрута." },
@@ -265,4 +268,23 @@ pub(super) fn hash_schema() -> Value {
         "avalanche": { "type": "boolean", "description": "Дополнительно перемешать результат функции. По умолчанию true, при function: none — false." },
         "balance_factor": { "type": "integer", "minimum": 0, "maximum": 4294967295u32, "description": "Ограничение нагрузки сервера в процентах от средней (HAProxy hash-balance-factor). 0 — выключено; 1..100 отвергается, как в HAProxy. Для consistent и rendezvous; map-based игнорирует." }
     }), &[])
+}
+
+/// The log settings of a site (`off`, `global`, or a block), and of a TCP listener (a boolean or
+/// the same block).
+pub(super) fn site_log_schema() -> Value {
+    json!({
+        "description": "Журнал сайта: off (no log), global (log global) или блок со своими целями, тегом и видом строк.",
+        "anyOf": [
+            { "enum": ["off", "global"] },
+            object(json!({
+                "global": { "type": "boolean", "description": "Оставить общие цели и вывод журнала и добавить targets." },
+                "targets": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Директивы syslog, как в log.targets. Без global только они." },
+                "tag": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,32}$", "description": "Syslog-тег строк сайта." },
+                "format": { "type": "string", "minLength": 1, "description": "Вид строк: default, json, httplog, clf или строка log-format." },
+                "error_format": { "type": "string", "minLength": 1, "description": "Вид строк о соединениях, которые сорвались до запроса." },
+                "format_sd": { "type": "string", "pattern": "^\\[", "maxLength": 4096, "description": "Structured data RFC 5424, строка log-format, начинающаяся с [." }
+            }), &[])
+        ]
+    })
 }

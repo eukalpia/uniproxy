@@ -1,6 +1,7 @@
 //! `crt-store`, the global `crt-base` and the `acme` section.
 //! Each keyword either becomes what it says or is an error with its line: nothing is accepted
 //! and then ignored.
+use uniproxy_config::model::CertRef;
 use crate::common;
 use common::*;
 use std::path::PathBuf;
@@ -29,7 +30,7 @@ fn https(bind: &str) -> String {
 fn global_crt_base_starts_the_relative_crt_paths() {
     let src = format!("global\n    crt-base /etc/ssl/certs\n{}", https(":443 ssl crt a.pem crt /etc/b.pem"));
     let (cfg, _) = ok(&src);
-    assert_eq!(cfg.tls.certs, vec![PathBuf::from("/etc/ssl/certs/a.pem"), PathBuf::from("/etc/b.pem")]);
+    assert_eq!(cfg.tls.certs, vec![CertRef::Path(PathBuf::from("/etc/ssl/certs/a.pem")), CertRef::Path(PathBuf::from("/etc/b.pem"))]);
 }
 
 #[test]
@@ -43,7 +44,7 @@ fn crt_store_entries_are_referenced_by_alias_and_start_from_their_base() {
         https(":443 ssl crt \"@web/site3\" crt \"@web/site4.pem\"")
     );
     let (cfg, _) = ok(&src);
-    assert_eq!(cfg.tls.certs, vec![PathBuf::from("/etc/ssl/web/site3.pem"), PathBuf::from("/etc/ssl/web/site4.pem")]);
+    assert_eq!(cfg.tls.certs, vec![CertRef::Path(PathBuf::from("/etc/ssl/web/site3.pem")), CertRef::Path(PathBuf::from("/etc/ssl/web/site4.pem"))]);
 }
 
 #[test]
@@ -57,14 +58,17 @@ fn the_store_crt_base_replaces_the_global_one_for_its_entries() {
         https(":443 ssl crt \"@/a\" crt \"@/b\"")
     );
     let (cfg, _) = ok(&src);
-    assert_eq!(cfg.tls.certs, vec![PathBuf::from("/abs/a.pem"), PathBuf::from("rel.pem")]);
+    assert_eq!(cfg.tls.certs, vec![CertRef::Path(PathBuf::from("/abs/a.pem")), CertRef::Path(PathBuf::from("rel.pem"))]);
 }
 
 #[test]
-fn a_store_key_that_is_not_the_file_key_is_an_error_with_its_line() {
+fn a_store_key_that_is_not_the_file_key_is_a_pair_of_the_site() {
     let src = format!("crt-store\n    load crt \"a.pem\" key \"other.key\"\n{}", https(":443 ssl crt \"@/a.pem\""));
-    let d = fail(&src);
-    assert!(has_error(&d, 2, "ключ \"other.key\" не переносится"), "{d:#?}");
+    let (cfg, _) = ok(&src);
+    assert_eq!(
+        site(&cfg, "a.example.com").tls,
+        uniproxy_config::model::TlsMode::Manual { cert: "a.pem".into(), key: "other.key".into() }
+    );
 }
 
 #[test]
@@ -86,10 +90,13 @@ fn a_store_load_option_that_is_not_supported_is_an_error() {
 }
 
 #[test]
-fn a_store_key_base_puts_a_key_elsewhere_out_of_reach_and_is_an_error_at_its_line() {
+fn a_store_key_base_is_the_directory_of_a_relative_key() {
     let src = format!("crt-store\n    key-base /etc/keys\n    load crt \"/a.pem\" key a.pem.key alias \"x\"\n{}", https(":443 ssl crt \"@/x\""));
-    let d = fail(&src);
-    assert!(has_error(&d, 3, "не переносится"), "{d:#?}");
+    let (cfg, _) = ok(&src);
+    assert_eq!(
+        site(&cfg, "a.example.com").tls,
+        uniproxy_config::model::TlsMode::Manual { cert: "/a.pem".into(), key: "/etc/keys/a.pem.key".into() }
+    );
 }
 
 #[test]

@@ -87,3 +87,26 @@ impl LogFormat {
         }
     }
 }
+
+/// The log settings of one site or TCP listener: what its section says of `log`, `no log`,
+/// `log-tag`, `log-format`, `error-log-format` and `log-format-sd`. A field that is not set comes
+/// from the `log` block of the whole configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SiteLog {
+    /// `no log`: the lines of this site are not written at all.
+    pub off: bool,
+    /// `log global` among the `log` lines: the access output and the global targets stay, and
+    /// `targets` are added to them.
+    pub global: bool,
+    /// `log <target>` lines. Without `global` they replace the global targets and the access
+    /// output for this site; with it they are added to them.
+    pub targets: Vec<RuleText>,
+    /// `log-tag`: the syslog tag of this site's lines.
+    pub tag: Option<String>,
+    /// `log-format`, or `option httplog` and the like: the line of this site.
+    pub format: Option<LogFormat>,
+    /// `error-log-format`.
+    pub error_format: Option<LogFormat>,
+    /// `log-format-sd`.
+    pub format_sd: Option<String>,
+}

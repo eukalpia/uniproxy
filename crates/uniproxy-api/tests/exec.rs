@@ -44,6 +44,7 @@ struct Mock {
     global_maxconn: u32,
     sessions: Vec<SessionRow>,
     sessions_not_given: usize,
+    process: BTreeMap<String, String>,
 }
 
 fn mock_server(name: &str, addr: &str, port: u16) -> MockServer {
@@ -78,6 +79,7 @@ impl Mock {
             }],
             global_maxconn: 4000,
             sessions: Vec::new(),
+            process: BTreeMap::new(),
             sessions_not_given: 0,
         }
     }
@@ -158,6 +160,19 @@ impl FrontendControl for MockFrontend {
 }
 
 impl Backend for Mock {
+    fn anon_names(&self) -> Vec<String> {
+        vec!["be1".into(), "srv1".into(), "srv2".into(), "10.0.0.1".into()]
+    }
+
+    fn process_var(&self, name: &str) -> Option<(&'static str, String)> {
+        self.process.get(name).map(|v| ("str", v.clone()))
+    }
+
+    fn set_process_var(&mut self, name: &str, text: &str) -> Result<(), String> {
+        self.process.insert(name.to_string(), text.to_string());
+        Ok(())
+    }
+
     fn sessions(&self, query: &SessQuery, limit: usize) -> Result<SessionRows, String> {
         if query.of == Some(SessOf::Backend("nowhere".into())) {
             return Err("No such backend.".into());
@@ -755,4 +770,85 @@ fn show_schema_json_is_the_schema_of_show_info_json() {
     let schema = text(&mut be, Level::User, "show schema json");
     assert!(schema.starts_with("{\"$schema\""), "{schema}");
     assert!(schema.contains("\"processNum\""), "{schema}");
+}
+
+#[test]
+fn get_var_reads_process_variables_and_set_var_needs_experimental_mode_and_operator() {
+    let mut be = Mock::new();
+    assert_eq!(text(&mut be, Level::Operator, "get var proc.limit"), "Variable not found.\n");
+    assert_eq!(text(&mut be, Level::Operator, "get var txn.id"), "Variable not found.\n", "only proc. names");
+    assert_eq!(text(&mut be, Level::User, "get var proc.limit"), "Permission denied\n");
+    // `set var` is for experimental mode only, as in HAProxy.
+    assert_eq!(
+        text(&mut be, Level::Operator, "set var proc.limit fmt 10"),
+        "This command is restricted to experimental mode only.\n"
+    );
+    let mut session = Session::new(Level::Admin);
+    for cmd in parse_line("experimental-mode on").unwrap() {
+        execute(&cmd, &mut session, &mut be);
+    }
+    for cmd in parse_line("set var proc.limit fmt 10  and  more").unwrap() {
+        assert!(!execute(&cmd, &mut session, &mut be).error);
+    }
+    let shown = execute(&parse_line("get var proc.limit").unwrap()[0], &mut session, &mut be);
+    assert_eq!(shown.text, "proc.limit: type=str value=<10 and more>\n");
+    assert_eq!(be.process.get("proc.limit").map(String::as_str), Some("10 and more"));
+}
+
+#[test]
+fn set_var_takes_fmt_texts_only_and_says_so_for_expressions() {
+    let mut be = Mock::new();
+    let mut session = Session::new(Level::Admin);
+    let on = execute(&parse_line("experimental-mode on").unwrap()[0], &mut session, &mut be);
+    assert!(!on.error);
+    let expr = execute(&parse_line("set var proc.x expr int(1)").unwrap()[0], &mut session, &mut be);
+    assert!(expr.error, "expressions are not evaluated here: {}", expr.text);
+}
+
+#[test]
+fn anonymized_mode_hides_names_and_addresses_under_the_session_key() {
+    let mut be = Mock::new();
+    assert_eq!(text(&mut be, Level::Operator, "show anon"), "Anonymized mode disabled\n");
+    let mut session = Session::new(Level::Admin);
+    let mut run = |line: &str, be: &mut Mock| -> String {
+        parse_line(line).unwrap().iter().map(|c| execute(c, &mut session, be).text).collect()
+    };
+    let plain = run("show backend", &mut be);
+    assert!(plain.contains("be1"), "{plain}");
+    run("set anon on 42", &mut be);
+    let shown = run("show anon", &mut be);
+    assert_eq!(shown, "Anonymized mode enabled\nKey : 42\n", "the key is for operators and above");
+    let hidden = run("show backend", &mut be);
+    assert!(!hidden.contains("be1"), "{hidden}");
+    assert!(hidden.contains(&anon_hash(42, "be1")), "{hidden}");
+    run("set anon off", &mut be);
+    assert_eq!(run("show backend", &mut be), plain);
+    // Turning the mode on is an admin command; a user session sees it off and cannot change it.
+    let mut user = Session::new(Level::User);
+    assert_eq!(execute(&parse_line("set anon on 5").unwrap()[0], &mut user, &mut be).text, "Permission denied\n");
+    assert_eq!(execute(&parse_line("show anon").unwrap()[0], &mut user, &mut be).text, "Anonymized mode disabled\n");
+}
+
+fn anon_hash(key: u32, word: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ u64::from(key);
+    for b in word.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h ^= h >> 29;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 32;
+    format!("{:06x}", h & 0x00ff_ffff)
+}
+
+#[test]
+fn set_anon_refuses_a_key_when_turning_off_and_a_bad_global_key() {
+    let mut be = Mock::new();
+    let mut s = Session::new(Level::Admin);
+    let off_with_key = execute(&parse_line("set anon off 4").unwrap()[0], &mut s, &mut be);
+    assert!(off_with_key.error);
+    assert_eq!(off_with_key.text, "Key can't be added while disabling anonymized mode\n");
+    assert!(matches!(parse_line("set anon on 0").unwrap()[0], Command::Invalid { .. } | Command::SetAnon { .. }));
+    let zero = execute(&parse_line("set anon global-key 4294967296").unwrap()[0], &mut s, &mut be);
+    assert!(zero.error);
 }

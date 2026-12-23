@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use uniproxy_buf::Buf;
+use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::pipe::Patience;
 use uniproxy_h1::{BodyKind, Header, Limits, Request, Status, Version, is_forbidden_trailer, parse_response};
 use uniproxy_h2conn::ErrorCode;
@@ -179,13 +180,13 @@ async fn serve(link: &Link<Serving>, id: u32, came: Arrival, fields: Fields, end
             exchange::run(&mut Http2In(stream), &mut out, plan, from, w, &mut done.ex).await;
             last_server.set(done.ex.server_index.or(last_server.get()));
         }
-        Err(OwnReply { bytes, delay, cached, .. }) => {
+        Err(OwnReply { bytes, delay, cached, pace, .. }) => {
             if let Some(d) = delay {
                 rt::sleep(d).await;
             }
             done.ex.answered(&bytes);
             done.ex.cached = cached;
-            let _ = out.answer(bytes, fields.method == b"HEAD").await;
+            let _ = out.answer(bytes, fields.method == b"HEAD", &pace).await;
         }
     }
     out.close();
@@ -264,6 +265,18 @@ impl Stream<'_> {
     /// Sends response body bytes as the client's window allows. `limit` bounds the wait for
     /// window: a client that grants none must not hold the server connection behind this.
     async fn send_data(&self, mut data: &[u8], end: bool, limit: Idle<'_>) -> Result<(), BodyError> {
+        while !data.is_empty() && limit.is_limited() {
+            let n = limit.turn(data.len()).await;
+            if n == data.len() {
+                break;
+            }
+            self.send_piece(&data[..n], false, limit).await?;
+            data = &data[n..];
+        }
+        self.send_piece(data, end, limit).await
+    }
+
+    async fn send_piece(&self, mut data: &[u8], end: bool, limit: Idle<'_>) -> Result<(), BodyError> {
         loop {
             let sent = self.link.conn.borrow_mut().send_data(self.id, data, end).map_err(|_| BodyError::Sink)?;
             self.link.flush_soon();
@@ -458,7 +471,7 @@ impl Outlet for Http2Out<'_> {
         Ok(sent)
     }
 
-    async fn tunnel(&mut self, _: &ServerConn, _: &[u8], _: Patience) -> (u64, u64) {
+    async fn tunnel(&mut self, _: &ServerConn, _: &[u8], _: Patience, _: &Pace) -> (u64, u64) {
         (0, 0) // never asked for: HTTP/2 has no Upgrade (RFC 9113 8.6)
     }
 
@@ -469,7 +482,7 @@ impl Outlet for Http2Out<'_> {
         refused
     }
 
-    async fn answer(&mut self, response: Vec<u8>, head_only: bool) -> Result<(), Gone> {
+    async fn answer(&mut self, response: Vec<u8>, head_only: bool, pace: &Pace) -> Result<(), Gone> {
         let (mut parsed, limits) = Room::for_own(&response);
         let Ok(Status::Complete { value: resp, head_len }) = parse_response(&response, &limits, parsed.get()) else {
             return Err(Gone);
@@ -484,7 +497,7 @@ impl Outlet for Http2Out<'_> {
         let end = head_only || body.is_empty();
         self.stream.send_fields(resp.status, &fields, end).map_err(|()| Gone)?;
         if !end {
-            self.stream.send_data(body, true, self.write_timeout.into()).await.map_err(|_| Gone)?;
+            self.stream.send_data(body, true, Idle::from(self.write_timeout).at(pace, Way::Down)).await.map_err(|_| Gone)?;
         }
         self.done = true;
         Ok(())

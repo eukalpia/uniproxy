@@ -155,7 +155,7 @@ fn the_log_line_of_a_tls_request_has_the_facts_of_its_connection() {
         let tls = server_config(Arc::new(store), &[b"http/1.1"]).unwrap();
         let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = l.local_addr().unwrap();
-        let worker = Rc::new(Worker::new(svc, 0, Some(log.handle())));
+        let worker = Rc::new(Worker::new(svc, 0, Some(vec![log.handle()])));
         rt::spawn(serve_https_with(LocalAccept::Own(l), worker, Arc::new(uniproxy_http::TlsConfigs::new(tls)), true));
 
         let ccfg = client_config(RootsChoice::DangerousInsecureSkipVerifyForTestBackends, &[b"http/1.1"]).unwrap();

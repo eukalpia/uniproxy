@@ -79,6 +79,7 @@ pub(super) fn silent_dnf(cond: &CondSrc, p: &Proxy, cx: &Ctx<'_>) -> Option<Dnf>
     let mut tcx = Ctx {
         diags: &mut tmp,
         base_dir: cx.base_dir,
+        acls: cx.acls.clone(),
         unix_bind: Default::default(),
     };
     let dnf = rule_dnf(cond, p, &mut tcx)?;

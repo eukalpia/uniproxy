@@ -22,6 +22,8 @@ pub struct BindExtra {
     pub alpn: Vec<String>,
     /// `strict-sni` (true) or `no-strict-sni` (false).
     pub strict_sni: Option<(bool, usize)>,
+    /// `crl-file`: the CRL that checks client certificates against `ca-file`.
+    pub crl_file: Option<(String, usize)>,
 }
 
 impl BindExtra {
@@ -160,6 +162,11 @@ pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize,
             }
         }
         "no-alpn" => b.alpn.clear(),
+        "crl-file" => {
+            if let Some(v) = value(args, i, opt, line, cx) {
+                b.crl_file = Some((v.text.clone(), line));
+            }
+        }
         "strict-sni" => b.strict_sni = Some((true, line)),
         "no-strict-sni" => b.strict_sni = Some((false, line)),
         "ecdhe" | "npn" => {
@@ -247,6 +254,12 @@ pub(super) fn finish(b: &BindExtra, line: usize, cx: &mut Ctx<'_>) -> bool {
             cx.diags.warn(line, "bind ca-file без verify required|optional не используется: клиентские сертификаты не запрашиваются");
             true
         }
-        _ => true,
+        (None, None) => {
+            if let Some((_, line)) = &b.crl_file {
+                cx.diags.warn(*line, "bind crl-file без verify required|optional не используется: клиентские сертификаты не запрашиваются");
+            }
+            true
+        }
+        (Some(_), Some(_)) => true,
     }
 }

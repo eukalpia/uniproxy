@@ -26,11 +26,25 @@ pub struct GlobalTls {
     /// Для сайтов, и для TCP-слушателей, у которых не сказано иное.
     pub policy: TlsPolicy,
     /// Файлы сертификатов и каталоги с ними (`certs`), по порядку конфигурации.
-    pub certs: Vec<PathBuf>,
+    pub certs: Vec<CertRef>,
     /// Клиент, чьё имя не покрыто сертификатом, и клиент без SNI, получают сертификат из этого
-    /// файла или каталога (`default_cert`; каталог — его первый файл). Файл тоже обслуживается
-    /// под своими именами. `None` — не получают.
-    pub default_cert: Option<PathBuf>,
+    /// файла или каталога (`default_cert`; каталог — его первый файл), или пары `{cert, key}`.
+    /// Файл тоже обслуживается под своими именами. `None` — не получают.
+    pub default_cert: Option<CertRef>,
+}
+
+/// An entry of `certs`: a file or a directory with the key inside or beside it (`<file>.key`), or
+/// a certificate file whose key is another file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CertRef {
+    Path(PathBuf),
+    Pair { cert: PathBuf, key: PathBuf },
+}
+
+impl From<PathBuf> for CertRef {
+    fn from(p: PathBuf) -> CertRef {
+        CertRef::Path(p)
+    }
 }
 
 /// Какой TLS принимает слушатель.
@@ -70,7 +84,7 @@ pub struct TcpTls {
     /// Ключ `cert`. `None`: он в том же файле или в `<файл>.key`.
     pub key: Option<PathBuf>,
     /// Файлы сертификатов и каталоги с ними; клиент получает сертификат по имени.
-    pub certs: Vec<PathBuf>,
+    pub certs: Vec<CertRef>,
     pub policy: TlsPolicy,
     /// Протоколы ALPN в порядке предпочтения. Пусто — ALPN клиента не важен.
     pub alpn: Vec<String>,

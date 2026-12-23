@@ -135,6 +135,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "set-retries",
     "disable-l7-retry",
     "pause",
+    "set-bandwidth-limit",
     "wait-for-body",
 ];
 
@@ -160,10 +161,6 @@ pub const NOT_IMPLEMENTED: &[(&str, &str)] = &[
         "needs a close-connection verdict, which Verdict does not have",
     ),
     ("send-spoe-group", "SPOE is not implemented"),
-    (
-        "set-bandwidth-limit",
-        "bandwidth limits are not implemented",
-    ),
     ("set-bc-mark", "socket marks are not implemented"),
     ("set-bc-tos", "socket TOS marks are not implemented"),
     ("set-dst", "address rewriting is not implemented"),
@@ -273,6 +270,7 @@ pub const TCP_IMPLEMENTED: &[&str] = &[
     "unset-var",
     "set-log-level",
     "capture",
+    "set-bandwidth-limit",
     "switch-mode",
     "use-service",
 ];
@@ -285,10 +283,6 @@ pub const TCP_NOT_IMPLEMENTED: &[(&str, &str)] = &[
     ("do-ocsp-request", "OCSP is not implemented"),
     ("do-resolve", "DNS resolution is not implemented"),
     ("send-spoe-group", "SPOE is not implemented"),
-    (
-        "set-bandwidth-limit",
-        "bandwidth limits are not implemented",
-    ),
     ("set-bc-mark", "socket marks are not implemented"),
     ("set-bc-tos", "socket TOS marks are not implemented"),
     ("set-dst-port", "address rewriting is not implemented"),

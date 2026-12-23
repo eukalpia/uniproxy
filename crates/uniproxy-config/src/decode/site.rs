@@ -7,10 +7,12 @@ use crate::error::{Diags, Pos, first_at};
 use crate::model::*;
 use crate::syntax::{Entry, Node};
 use crate::value::{self, ValueError};
+use super::log::decode_site_log;
 
 use super::cache::decode_cache;
 use super::captures::{decode_captures, decode_unique_id};
 use super::compress::decode_compress;
+use super::bandwidth::limits_first;
 use super::errors_pages::decode_error_entries;
 use super::options::decode_site_options;
 use super::proxy::decode_proxy;
@@ -21,9 +23,9 @@ use super::tls::{decode_client_auth, decode_tls};
 use super::util::{block, fields, get, text, typed, valid_ident};
 
 const SITE_KEYS: &[&str] = &[
-    "to", "balance", "hash", "health", "timeouts", "backend_tls", "routes", "tls", "rate_limit", "http", "response_headers", "acls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay",
+    "to", "balance", "hash", "health", "timeouts", "backend_tls", "routes", "tls", "rate_limit", "bandwidth", "http", "response_headers", "acls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay",
     "http_request", "http_response", "http_after_response", "compress", "cache", "client_auth", "errorfiles", "errors",
-    "unique_id", "captures", "options", "fastcgi",
+    "unique_id", "captures", "options", "fastcgi", "log",
 ];
 
 const WILDCARD_HINT: &str = "например \"*.example.com\", или просто \"*\" для всех остальных хостов";
@@ -124,6 +126,7 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
         Some(e) => decode_rule_list(d, &e.value),
         None => Some(Vec::new()),
     };
+    let site_req = limits_first(d, entries, "", site_req);
     let site_resp = match get(entries, "http_response") {
         Some(e) => decode_rule_list(d, &e.value),
         None => Some(Vec::new()),
@@ -162,8 +165,13 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
         Some(e) => decode_site_options(d, &e.value),
         None => Some(SiteOptions::default()),
     };
+    let log = match get(entries, "log") {
+        Some(e) => decode_site_log(d, &e.value).map(Some),
+        None => Some(None),
+    };
     let site_tarpit = decode_site_tarpit(d, entries, to, routes_entry, &routes);
     Some(Site {
+        log: log?,
         tarpit: site_tarpit,
         errorfiles: errorfiles?,
         errors: errors?,

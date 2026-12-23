@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::rc::Rc;
 use std::time::Duration;
 
+use uniproxy_core::pace::Pace;
 use uniproxy_core::pipe::Patience;
 use uniproxy_h1::{BodyKind, Header, Method, Request, Version, connection_tokens, expects_continue};
 use uniproxy_rules::{Edits, TimeoutKind};
@@ -59,6 +60,8 @@ pub(crate) struct Plan {
     /// The request as forwarded, kept only when rules run on the response.
     pub snapshot: Option<Box<ReqSnapshot>>,
     pub times: Times,
+    /// The bandwidth limits of the request and its response.
+    pub pace: Pace,
 }
 
 /// The timeouts and retries of one request: those of its route, as the rules have changed them.
@@ -166,7 +169,11 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         Some(_) => header(&headers, b"host").unwrap_or(d.target.host),
         None => d.target.host,
     };
-    let (cache_ticket, cache_inval) = if upgrade { (None, None) } else { cache(d, &req, host)? };
+    let pace = edits.map(|e| Pace::of(e.bandwidth())).unwrap_or_default();
+    let (cache_ticket, cache_inval) = match if upgrade { Ok((None, None)) } else { cache(d, &req, host) } {
+        Ok(cached) => cached,
+        Err(bytes) => return Err(Halt::Reply(OwnReply { bytes, close: d.close, delay: None, cached: true, pace })),
+    };
     Ok(Plan {
         route,
         site: d.site.index(),
@@ -189,6 +196,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         compress: proxy.compress.is_some().then(|| Box::new(CompressReq::of(&req, d.conn.h2))),
         snapshot: (rules_on_response(d, route) || proxy.introduces).then(|| Box::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
         times: Times::of(proxy, edits),
+        pace,
     })
 }
 
@@ -249,9 +257,9 @@ fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, host: &[u
 
 type CacheOutcome = (Option<Box<uniproxy_cache::StoreTicket>>, Option<Box<CacheKey>>);
 
-/// The site's response cache: a hit answers the request; a miss gives the ticket to store the
-/// answer; an unsafe method names the entry to forget.
-fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8]) -> Result<CacheOutcome, Halt> {
+/// The site's response cache: a hit answers the request (`Err` is the response); a miss gives the
+/// ticket to store the answer; an unsafe method names the entry to forget.
+fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8]) -> Result<CacheOutcome, Vec<u8>> {
     use uniproxy_cache::{Lookup, RequestView};
     let Some(cache) = d.w.caches[d.site.index()].as_ref() else { return Ok((None, None)) };
     let headers: Vec<(&[u8], &[u8])> = req.headers.iter().map(|h| (h.name, h.value)).collect();
@@ -267,9 +275,7 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8]) -> Result<CacheOu
     };
     match cache.lookup(&view, unix_now()) {
         // Stored as the rules on the response left it: they do not run again.
-        Lookup::Hit(c) | Lookup::NotModified(c) => {
-            Err(Halt::Reply(OwnReply { bytes: reply::cached(&c, d.close), close: d.close, delay: None, cached: true }))
-        }
+        Lookup::Hit(c) | Lookup::NotModified(c) => Err(reply::cached(&c, d.close)),
         Lookup::Miss(t) => Ok((Some(Box::new(t)), None)),
         Lookup::Bypass => {
             let safe = matches!(req.method, Method::Get | Method::Head | Method::Options | Method::Trace);

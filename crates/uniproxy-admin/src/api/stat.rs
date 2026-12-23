@@ -60,6 +60,7 @@ impl Out {
         let mut r = self.row(ProxyKind::Frontend, &f.name, "FRONTEND", 0);
         r.set("scur", f.connections_current.to_string());
         r.set("smax", f.connections_max.to_string());
+        r.set("rate_max", f.connections_rate_max.to_string());
         r.set("stot", f.connections_total.to_string());
         r.set("slim", gate.max_connections().to_string());
         r.set("bin", f.bytes_in.to_string());
@@ -80,6 +81,9 @@ impl Out {
         let mut r = self.row(ProxyKind::Server, &s.backend, &s.name, k + 1);
         self.traffic(&mut r, &s.traffic);
         r.set("status", if s.up { "UP" } else { "DOWN" });
+        if let Some(l) = live {
+            r.set("qmax", l.pool.servers()[k].queued_most().to_string());
+        }
         r.set("weight", s.weight.to_string());
         r.set("act", if s.backup { "0" } else { "1" });
         r.set("bck", if s.backup { "1" } else { "0" });
@@ -109,6 +113,7 @@ impl Out {
     fn traffic(&self, r: &mut StatRow, t: &Traffic) {
         r.set("scur", t.sessions_current.to_string());
         r.set("smax", t.sessions_max.to_string());
+        r.set("rate_max", t.requests_rate_max.to_string());
         r.set("stot", t.sessions_total.to_string());
         // Every session went through the balancer once, so lbtot is the session count here.
         r.set("lbtot", t.sessions_total.to_string());

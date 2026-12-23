@@ -49,6 +49,11 @@ impl WaitQueue {
         self.most.load(Ordering::Relaxed)
     }
 
+    /// `clear counters`: the longest line starts again from the line as it is.
+    pub(super) fn clear_most(&self) {
+        self.most.store(self.len(), Ordering::Relaxed);
+    }
+
     /// Puts `number` in line, or back in line: one who was woken for nothing keeps the place it
     /// had. Look for a free place after this call, not before it: whoever frees one from now on
     /// sees that somebody waits.

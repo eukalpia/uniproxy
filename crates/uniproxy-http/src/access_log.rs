@@ -16,6 +16,7 @@ use uniproxy_rules::LogLevel;
 use crate::client_conn::ClientConn;
 use crate::ctx::ConnInfo;
 use crate::exchange::Exchange;
+use crate::log_line::{Line, LineSpec};
 use crate::place::{Known, Place};
 use crate::service::Worker;
 use crate::timeline::Arrival;
@@ -72,10 +73,12 @@ pub(crate) fn finished(
         t.stick.answered(ex.status);
         t.stick.count_bytes(ex.bytes_in, ex.bytes_out);
     }
-    if let (Some(log), Some(line)) = (&w.log, line)
-        && let Some(level) = level(w, site, ex, txn)
+    if let (Some(logs), Some(line)) = (&w.log, line)
+        && let Some(spec) = w.svc.log.for_site(site.map(SiteId::index))
+        && let Some(log) = logs.get(spec.handle)
+        && let Some(level) = level(w, site, spec, ex, txn)
     {
-        write_log(w, log, level, conn, reached, line, ex, txn, came);
+        write_log(w, log, spec, level, conn, reached, line, ex, txn, came);
     }
     if let Some(t) = txn {
         t.stick.release();
@@ -84,12 +87,12 @@ pub(crate) fn finished(
 
 /// The level of the line; `None`: there is none, because a rule says so (`set-log-level silent`),
 /// or because nothing went wrong and the site wants to hear of nothing else (`dontlog_normal`).
-fn level(w: &Worker, site: Option<SiteId>, ex: &Exchange, txn: Option<&Txn>) -> Option<Level> {
+fn level(w: &Worker, site: Option<SiteId>, spec: &LineSpec, ex: &Exchange, txn: Option<&Txn>) -> Option<Level> {
     let anomaly = ex.status >= 500 || is_anomaly(ex.term, ex.retries);
     if !anomaly && site.is_some_and(|s| w.svc.site_ext[s.index()].options.dontlog_normal) {
         return None;
     }
-    LogLevel::of_line(txn.and_then(Txn::log_level), anomaly, w.svc.separate_errors)
+    LogLevel::of_line(txn.and_then(Txn::log_level), anomaly, spec.separate_errors)
 }
 
 fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchange, came: &Arrival) {
@@ -139,6 +142,7 @@ fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchan
 fn write_log(
     w: &Worker,
     log: &LogHandle,
+    spec: &LineSpec,
     level: Level,
     conn: &ClientConn,
     reached: Reached,
@@ -151,8 +155,11 @@ fn write_log(
     let place = Place { w, tls, site: reached.site.map(SiteId::index), route: reached.route };
     let (method, target, version) = (line.method.as_str(), line.target.as_str(), line.version.as_str());
     // Structured data is only for syslog targets; without them nothing is rendered for it.
-    let sd = w.svc.log_sd.as_ref().filter(|_| log.wants_sd());
-    let fmt = w.svc.log_fmt.as_ref();
+    let sd = spec.sd.as_ref().filter(|_| log.wants_sd());
+    let fmt = match &spec.line {
+        Line::Format(f) => Some(f),
+        Line::Default | Line::Json => None,
+    };
     let info = (fmt.is_some() || sd.is_some()).then(|| AccessInfo {
         place,
         method,
@@ -190,11 +197,9 @@ fn write_log(
                 duration: came.active(rt::now()),
                 termination: ex.term,
             };
-            match w.svc.log_format {
-                uniproxy_config::model::LogFormat::Json => uniproxy_log::format_json(&rec, lb),
-                uniproxy_config::model::LogFormat::Default | uniproxy_config::model::LogFormat::Haproxy(_) => {
-                    uniproxy_log::format_default(&rec, lb)
-                }
+            match spec.line {
+                Line::Json => uniproxy_log::format_json(&rec, lb),
+                Line::Default | Line::Format(_) => uniproxy_log::format_default(&rec, lb),
             }
         });
     });

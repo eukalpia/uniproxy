@@ -5,7 +5,7 @@ use uniproxy_syslog::{Destination, Format, LogDirective};
 
 use crate::error::{Diags, Pos};
 use crate::model::*;
-use crate::syntax::Node;
+use crate::syntax::{Kind, Node};
 
 use super::rules::decode_rule_list;
 use super::util::{bool_value, fields, get, text};
@@ -197,4 +197,61 @@ fn decode_log_targets(d: &mut Diags, node: &Node) -> Option<Vec<RuleText>> {
         }
     }
     Some(out)
+}
+
+const SITE_LOG_KEYS: &[&str] = &["targets", "global", "tag", "format", "error_format", "format_sd"];
+
+/// The `log` key of a site or TCP listener: `off`, `global`, or a block with the keys of `SiteLog`.
+pub(super) fn decode_site_log(d: &mut Diags, node: &Node) -> Option<SiteLog> {
+    if let Kind::Scalar { .. } = node.kind {
+        return match text(d, node)? {
+            "off" => Some(SiteLog { off: true, ..SiteLog::default() }),
+            "global" => Some(SiteLog { global: true, ..SiteLog::default() }),
+            other => {
+                d.err(
+                    node.pos,
+                    format!("недопустимое значение log \"{other}\""),
+                    Some("допустимы off, global или блок с targets, tag, format, error_format, format_sd".into()),
+                );
+                None
+            }
+        };
+    }
+    let entries = fields(d, node, SITE_LOG_KEYS)?;
+    let targets = match get(entries, "targets") {
+        Some(e) => decode_log_targets(d, &e.value),
+        None => Some(Vec::new()),
+    };
+    let global = match get(entries, "global") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(false),
+    };
+    let tag = match get(entries, "tag") {
+        Some(e) => decode_log_tag(d, &e.value).map(Some),
+        None => Some(None),
+    };
+    let format = match get(entries, "format") {
+        Some(e) => decode_format(d, &e.value, &["httplog", "httpslog", "tcplog", "clf"]).map(Some),
+        None => Some(None),
+    };
+    let error_format = match get(entries, "error_format") {
+        Some(e) => decode_format(d, &e.value, &[]).map(Some),
+        None => Some(None),
+    };
+    let targets = targets?;
+    // Without own targets the global ones may have rfc5424; they are not known here.
+    let own = (!targets.is_empty()).then_some(targets.as_slice());
+    let format_sd = match get(entries, "format_sd") {
+        Some(e) => decode_format_sd(d, &e.value, own).map(Some),
+        None => Some(None),
+    };
+    Some(SiteLog {
+        off: false,
+        global: global?,
+        targets,
+        tag: tag?,
+        format: format?,
+        error_format: error_format?,
+        format_sd: format_sd?,
+    })
 }

@@ -3,6 +3,7 @@
 
 mod backend_schemes;
 mod balance_variants;
+mod bandwidth;
 mod cookie_persist;
 mod dns;
 mod examples;
@@ -15,6 +16,7 @@ mod health_parse;
 mod item4_options;
 mod json_schema;
 mod listen_options;
+mod log_routes;
 mod log_targets;
 mod model;
 mod rates;

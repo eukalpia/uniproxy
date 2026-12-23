@@ -11,6 +11,7 @@ use regex::bytes::Captures;
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
 use uniproxy_acl::sample::Sample;
+use self::bandwidth::bandwidth_of;
 use self::vars::var_conds_hold;
 use crate::edits::{EditedCtx, Edits, StickOp, Suspend, TimeoutKind};
 use crate::logfmt::{LogFmt, RuleInfo, put_sample};
@@ -21,6 +22,7 @@ use self::reply::{build_redirect, build_reply, put_quoted_string};
 use self::stick::{apply_stick, stick_value};
 use self::timing::{retries_of, suspension_of, time_of};
 
+mod bandwidth;
 mod headers;
 mod lists;
 mod reply;
@@ -279,6 +281,12 @@ impl RuleSet {
                 }
             }
             Action::DisableL7Retry => edits.disable_l7_retry(),
+            Action::SetBandwidth(arg) => {
+                let asked = bandwidth_of(arg, &EditedCtx::new(ctx, &*edits), scratch);
+                if let Ok(Some(limit)) = asked {
+                    edits.set_bandwidth(limit);
+                }
+            }
             // Stopped in `eval_from`, before `run` sees them.
             Action::Pause(_) | Action::WaitForBody { .. } => {}
             // TCP-only actions: the parser never puts them in an HTTP rule set.

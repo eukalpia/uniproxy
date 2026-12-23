@@ -7,6 +7,7 @@ use std::time::Duration;
 use regex::bytes::Regex;
 use uniproxy_acl::lists::Wanted;
 use uniproxy_acl::cond::{Condition, Expr};
+use uniproxy_pace::Limit;
 
 use crate::edits::{Expect, LogLevel, TimeoutKind};
 use crate::logfmt::LogFmt;
@@ -356,6 +357,23 @@ pub(crate) enum Action {
     /// `wait-for-body time <time> [at-least <bytes>]`: the evaluation stops until the body is
     /// there (`enough` bytes, or all of it), or the time is over.
     WaitForBody { time: Duration, enough: usize },
+    /// `set-bandwidth-limit <name> [limit <size or expr>] [period <time or expr>]`.
+    SetBandwidth(Box<BandwidthArg>),
+}
+
+/// What `set-bandwidth-limit` has: a limit of the configuration, and what the rule changes in it.
+pub(crate) struct BandwidthArg {
+    pub(crate) limit: Arc<Limit>,
+    pub(crate) bytes: Option<SizeArg>,
+    pub(crate) period: Option<TimeArg>,
+    /// Gives the key, where streams share the limit.
+    pub(crate) per: Option<Expr>,
+}
+
+/// A size of a rule line: a constant, or an expression that gives bytes.
+pub(crate) enum SizeArg {
+    Const(u64),
+    Expr(Expr),
 }
 
 /// A time of a rule line: a constant, or an expression that gives milliseconds.

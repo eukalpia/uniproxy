@@ -55,6 +55,30 @@ pub trait Backend {
         Err(not_implemented("shutdown session"))
     }
 
+    /// The names and the addresses that the anonymized mode hides in what is printed.
+    fn anon_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The global anonymizing key; zero when there is none.
+    fn anon_global_key(&self) -> u32 {
+        0
+    }
+
+    fn set_anon_global_key(&mut self, _key: u32) -> Result<(), String> {
+        Err(not_implemented("set anon global-key"))
+    }
+
+    /// A process-wide variable: its type and its value as text, for `get var`.
+    fn process_var(&self, _name: &str) -> Option<(&'static str, String)> {
+        None
+    }
+
+    /// Sets a process-wide variable to `text`, for `set var`.
+    fn set_process_var(&mut self, _name: &str, _text: &str) -> Result<(), String> {
+        Err(not_implemented("set var"))
+    }
+
     /// The open connections of `query`, at most `limit`, for `show sess`.
     fn sessions(&self, _query: &SessQuery, _limit: usize) -> Result<SessionRows, String> {
         Err(not_implemented("show sess"))

@@ -36,8 +36,16 @@ fn object_cumulative() -> impl Iterator<Item = usize> {
 }
 
 impl Registry {
-    /// Makes the cumulative counters of all frontends, backends and servers start from zero.
+    /// `clear counters`: the maxima start from what is open now. Nothing is written by the
+    /// threads: the maxima are read as the threads' current values until a thread keeps a new one.
+    pub fn clear_maxima(&self) {
+        self.clears.fetch_add(1, Release);
+    }
+
+    /// Makes the cumulative counters of all frontends, backends and servers start from zero, and
+    /// the maxima start from what is open now.
     pub fn clear_all(&self) {
+        self.clear_maxima();
         let layout: Layout = self.layout();
         for i in 0..self.frontend_names.len() {
             for off in frontend_cumulative() {

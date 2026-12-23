@@ -16,6 +16,7 @@ pub mod lb;
 pub mod meter;
 pub mod names;
 pub mod overview;
+pub mod pace;
 pub mod passive;
 pub mod pipe;
 pub mod proxy_protocol;

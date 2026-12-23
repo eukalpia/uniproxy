@@ -13,6 +13,7 @@ memchr = "2.8"
 regex = "1.13"
 uniproxy-addr = { workspace = true }
 uniproxy-buf = { workspace = true }
+uniproxy-pace = { workspace = true }
 uniproxy-rt = { workspace = true }
 uniproxy-config = { path = "../uniproxy-config" }
 uniproxy-core = { path = "../uniproxy-core" }

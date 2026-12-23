@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use uniproxy_acl::conn_error::ConnError;
 use uniproxy_config::Config;
-use uniproxy_config::model::{Action, Address, LogFormat, RateKey};
+use uniproxy_config::model::{Action, Address, RateKey};
 use uniproxy_core::greeting::Ends;
 use uniproxy_core::health::Checks;
 use uniproxy_core::lb::{Algo, Picker, Pool};
@@ -54,6 +54,8 @@ pub struct HttpOptions {
     pub config_dir: Option<std::path::PathBuf>,
     /// Maps and the files of ACLs, which TCP listeners share.
     pub lists: Arc<uniproxy_acl::lists::Lists>,
+    /// The bandwidth limits, which TCP listeners share. `None`: those of the configuration.
+    pub bandwidth: Option<Arc<uniproxy_pace::Limits>>,
     /// Responses compressed at once in the process (`limits.max_compressions`).
     pub max_compressions: u32,
     /// How busy a thread may be, in percent, to begin to compress (`limits.max_compression_cpu`).
@@ -81,6 +83,7 @@ impl Default for HttpOptions {
             threads: 1,
             config_dir: None,
             lists: Arc::default(),
+            bandwidth: None,
             max_compressions: 256,
             max_compression_cpu: 100,
             h2: uniproxy_h2conn::Settings::default(),
@@ -245,17 +248,10 @@ pub struct HttpService {
     pub(crate) limits: Limits,
     /// Per site (by `SiteId::index`).
     pub(crate) rate_limits: Vec<Option<SiteLimit>>,
-    pub(crate) log_format: LogFormat,
-    /// Compiled `log.format` when it is a HAProxy log-format.
-    pub(crate) log_fmt: Option<uniproxy_rules::LogFmt>,
-    /// Compiled `log.format_sd`: the structured data of the syslog lines.
-    pub(crate) log_sd: Option<uniproxy_rules::LogFmt>,
-    /// It says something of the connection to the server.
+    /// The layout of the lines of each site, and of the global ones.
+    pub(crate) log: crate::log_line::LogLayouts,
+    /// Some line asks of the connection to the server.
     pub(crate) log_asks_of_server: bool,
-    /// `log.separate_errors`: lines about something that went wrong have the level `err`.
-    pub(crate) separate_errors: bool,
-    /// The lines of connections that fail before a request.
-    pub(crate) failures: crate::failure_log::FailureLog,
     /// What each route is called in the log, the statistics and the rules: its `name`, or
     /// `<host>`, `<host>_2`, ...
     pub(crate) route_names: Vec<String>,
@@ -385,7 +381,8 @@ pub struct Worker {
     pub(crate) idle: IdlePool,
     /// The HTTP/2 connections to servers.
     pub(crate) sessions: Rc<crate::h2::Sessions>,
-    pub(crate) log: Option<uniproxy_log::LogHandle>,
+    /// This thread's handles, by logger index; `None` when there is no logger at all.
+    pub(crate) log: Option<Vec<uniproxy_log::LogHandle>>,
     pub(crate) stats: uniproxy_stats::ThreadStats,
     pub(crate) thread_index: usize,
     /// Requests that this thread has seen.
@@ -399,13 +396,17 @@ impl Worker {
     /// itself is not worth a line: it is a port scanner, or a load balancer that looks whether the
     /// port is open.
     pub(crate) fn lost(&self, ends: Ends, tls: bool, error: ConnError) {
-        if let Some(log) = self.log.as_ref().filter(|_| !error.left()) {
-            self.svc.failures.write(log, self.svc.gate(tls).name(), ends, error);
+        if let (Some(logs), Some(spec)) = (self.log.as_ref(), self.svc.log.global.as_ref())
+            && !error.left()
+            && let Some(log) = logs.get(spec.handle)
+        {
+            spec.failures.write(log, self.svc.gate(tls).name(), ends, error);
         }
     }
 
-    /// `log`: this thread's access-log handle, or `None` to disable access logging.
-    pub fn new(svc: Arc<HttpService>, thread_index: usize, log: Option<uniproxy_log::LogHandle>) -> Worker {
+    /// `log`: this thread's handles of the access log, by logger index, or `None` to disable
+    /// access logging.
+    pub fn new(svc: Arc<HttpService>, thread_index: usize, log: Option<Vec<uniproxy_log::LogHandle>>) -> Worker {
         let pickers = svc
             .routes
             .iter()

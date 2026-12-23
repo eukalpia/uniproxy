@@ -18,6 +18,7 @@ use uniproxy_rules::{Edits, Phase, Pos, RuleSet, TcpVerdict, Vars};
 use crate::gate::Gate;
 use crate::lb::Pool;
 use crate::meter::Meter;
+use crate::pace::Pace;
 use crate::greeting::{ClientTls, Ends};
 use crate::proxy_protocol::Tlvs;
 use crate::visit::Visit;
@@ -226,6 +227,7 @@ pub(crate) async fn on_session_and_content(
     at: Place<'_>,
     client: &impl AsyncStream,
     visit: &mut Visit,
+    pace: &Pace,
     head: &mut Vec<u8>,
 ) -> bool {
     let mut edits = Edits::default();
@@ -249,6 +251,7 @@ pub(crate) async fn on_session_and_content(
             TcpVerdict::NeedMoreData if !final_call => {}
             v => {
                 visit.vars.keep(&edits);
+                pace.follow(edits.bandwidth());
                 let said = &mut visit.said;
                 said.level = edits.log_level();
                 said.captures.resize(r.captures, None);

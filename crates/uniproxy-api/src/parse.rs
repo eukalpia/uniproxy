@@ -263,6 +263,32 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["operator"] => Command::SetLevel(Level::Operator),
         ["user"] => Command::SetLevel(Level::User),
         ["show", "cli", "level"] => Command::ShowCliLevel,
+        ["show", "anon"] => Command::ShowAnon,
+        ["set", "anon", "global-key", key] => match key.parse::<u32>() {
+            Ok(k) => Command::SetAnonGlobalKey(k),
+            Err(_) => invalid("Value out of range (0 to 4294967295 expected)."),
+        },
+        ["set", "anon", "on"] => Command::SetAnon { on: true, key: None },
+        ["set", "anon", "on", key] => match key.parse::<u32>() {
+            Ok(k) if k >= 1 => Command::SetAnon { on: true, key: Some(k) },
+            _ => invalid("Value out of range (1 to 4294967295 expected)."),
+        },
+        ["set", "anon", "off"] => Command::SetAnon { on: false, key: None },
+        ["set", "anon", "off", _] => invalid("Key can't be added while disabling anonymized mode"),
+        ["set", "anon", ..] => invalid("'set anon' only supports :\n   - 'on' [key] to enable the anonymized mode\n   - 'off' to disable the anonymized mode"),
+        ["get", "var"] => invalid("Missing process-wide variable identifier."),
+        ["get", "var", name] => Command::GetVar { name: (*name).to_string() },
+        ["get", "var", ..] => invalid("'get var' takes one variable name."),
+        ["set", "var", name, "fmt", words @ ..] if !words.is_empty() => {
+            let text = words.join(" ");
+            if text.len() > MAX_VAR_TEXT {
+                return invalid("The text of 'set var' is too long.");
+            }
+            Command::SetVar { name: (*name).to_string(), text }
+        }
+        ["set", "var", _, "fmt"] => invalid("Missing the text of 'set var ... fmt'."),
+        // Expressions are evaluated by the rules; the runtime API only sets plain texts.
+        ["set", "var", _, "expr", ..] | ["set", "var", _, ..] => Command::Unsupported { name: "set var expr".into() },
         ["show", "cli", "sockets"] => Command::ShowCliSockets,
         ["show", "libs"] => Command::ShowLibs,
         ["show", "version"] => Command::ShowVersion,
@@ -470,6 +496,9 @@ fn parse_stat(opts: &[&str]) -> Command {
 
 /// Longest wait accepted: a client that waits holds a place of the admin endpoint.
 const MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The longest text `set var` takes.
+const MAX_VAR_TEXT: usize = 4096;
 
 /// `wait {-h | [-u] <delay> [<condition> [<args>]]}`, as `cli_parse_wait` reads it.
 fn parse_wait(rest: &[&str]) -> Command {

@@ -92,3 +92,19 @@ fn a_server_gets_traffic_only_when_checks_and_agent_both_allow_it() {
     say("up");
     assert!(!s.is_up(), "the agent does not overrule a failing check");
 }
+
+#[test]
+fn a_disabled_agent_changes_neither_weight_nor_drain_but_its_maxconn_and_state_apply() {
+    let pool = Pool::new(vec![(([127, 0, 0, 1], 9).into(), 200, false)], Algo::RoundRobin);
+    let s = &pool.servers()[0];
+    s.set_agent_configured();
+    s.set_agent_enabled(false);
+    apply(s, &parse_reply(b"50% maxconn:7 drain").unwrap());
+    assert_eq!(s.weight(), 200, "`disable agent`: the weight of the agent is ignored");
+    assert_eq!(s.admin_state(), AdminState::Ready, "and so is its drain");
+    assert_eq!(s.max_connections(), 7);
+    s.set_agent_enabled(true);
+    apply(s, &parse_reply(b"50% drain").unwrap());
+    assert_eq!(s.weight(), 100);
+    assert_eq!(s.admin_state(), AdminState::Drain);
+}

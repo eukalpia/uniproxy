@@ -16,6 +16,9 @@ pub enum CertSource {
     ListLine(String),
     /// `default-crt FILE`: a file that is also the certificate of clients with no matching name.
     Default(String),
+    /// A crt-store entry whose key is another file (`load crt FILE key KEY`). `default`: a
+    /// `default-crt` names it.
+    Pair { cert: String, key: String, default: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -118,7 +121,7 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
                 ssl = true;
             }
             "accept-proxy" => accept_proxy = true,
-            "crl-file" | "client-sigalgs" => {
+            "client-sigalgs" => {
                 cx.diags.error(
                     line,
                     format!("bind: параметр \"{opt}\" задаёт проверку клиентских сертификатов, это не переносится"),

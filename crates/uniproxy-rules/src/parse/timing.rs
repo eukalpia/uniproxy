@@ -6,7 +6,7 @@ use std::time::Duration;
 use uniproxy_acl::cond::Word;
 
 use super::stick::stick_value;
-use super::words::parse_time;
+use super::words::{parse_bytes, parse_time};
 use super::{Cx, PResult, perr};
 use crate::edits::{MOST_BODY, TimeoutKind};
 use crate::rule::{Action, Phase, TimeArg};
@@ -85,7 +85,7 @@ pub(super) fn wait_for_body(cx: &Cx) -> PResult<Action> {
 
 /// A time of the rule line: a constant (`5s`, or a bare number of milliseconds), or else an
 /// expression, which is read when the rule runs.
-fn time_arg(cx: &Cx, w: &Word) -> PResult<TimeArg> {
+pub(super) fn time_arg(cx: &Cx, w: &Word) -> PResult<TimeArg> {
     if parse_time(&w.text).is_some() {
         return constant_time(w).map(TimeArg::Const);
     }
@@ -98,21 +98,4 @@ fn constant_time(w: &Word) -> PResult<Duration> {
         Some(d) => Ok(d),
         None => perr(w.pos, format!("invalid time '{}'", w.text)),
     }
-}
-
-/// A byte count: digits with an optional `k`, `m` or `g` suffix (powers of 1024).
-fn parse_bytes(w: &Word) -> PResult<u64> {
-    let digits = w.text.bytes().take_while(u8::is_ascii_digit).count();
-    let n: u64 = match w.text[..digits].parse() {
-        Ok(n) if digits > 0 => n,
-        _ => return perr(w.pos, format!("invalid size '{}'", w.text)),
-    };
-    let mult: u64 = match &w.text[digits..] {
-        "" => 1,
-        "k" | "K" => 1 << 10,
-        "m" | "M" => 1 << 20,
-        "g" | "G" => 1 << 30,
-        _ => return perr(w.pos, format!("invalid size '{}'", w.text)),
-    };
-    n.checked_mul(mult).map_or_else(|| perr(w.pos, format!("invalid size '{}'", w.text)), Ok)
 }

@@ -12,6 +12,7 @@ pub mod value;
 
 mod decode;
 mod error;
+pub mod log_routes;
 mod schema_json;
 mod syntax;
 

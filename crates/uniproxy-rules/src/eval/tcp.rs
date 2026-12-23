@@ -10,6 +10,7 @@ use super::Flow;
 use crate::logfmt::put_sample;
 use crate::edits::{EditedCtx, Edits, StickOp};
 use crate::rule::{Action, RuleSet, StickAction};
+use super::bandwidth::{Unsettled, bandwidth_of};
 use super::stick::{apply_stick, stick_value};
 
 /// The outcome of evaluating a TCP rule set (`tcp-request connection|session|content`,
@@ -201,6 +202,15 @@ impl RuleSet {
                 if let (Some(id), Some(mut value)) = (*id, value) {
                     value.truncate(len.unwrap_or(usize::MAX));
                     edits.capture(false, id, value);
+                }
+                TcpFlow::Next
+            }
+            Action::SetBandwidth(arg) => {
+                let asked = bandwidth_of(arg, &tcp_view(ctx, edits, may_change), scratch);
+                match asked {
+                    Ok(Some(limit)) => edits.set_bandwidth(limit),
+                    Ok(None) => {}
+                    Err(Unsettled) => return TcpFlow::Wait,
                 }
                 TcpFlow::Next
             }

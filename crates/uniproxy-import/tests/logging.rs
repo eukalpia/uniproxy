@@ -1,9 +1,26 @@
 //! Logging: global log, log-tag and maxconn; log-format and option httplog/httpslog in sections.
-//! The format and tag are one value per process: the first frontend's, with a warning about others.
+//! A frontend's own format, tag and targets are its sites' or listeners' settings.
 use crate::common;
 use common::*;
 use uniproxy_config::model::*;
 use uniproxy_import::Severity;
+
+/// The log settings of the site of `host`. Settings that the whole configuration shares are moved
+/// to its `log` block, so a site without its own settings reads those.
+fn site_log(cfg: &Config, host: &str) -> SiteLog {
+    if let Some(own) = &site(cfg, host).log {
+        return own.clone();
+    }
+    let top = |f: &LogFormat| (*f != LogFormat::Default).then(|| f.clone());
+    SiteLog {
+        global: true,
+        format: top(&cfg.log.format),
+        error_format: top(&cfg.log.error_format),
+        format_sd: cfg.log.format_sd.clone(),
+        tag: (cfg.log.tag != "uniproxy").then(|| cfg.log.tag.clone()),
+        ..SiteLog::default()
+    }
+}
 
 fn site_with(global: &str, frontend_extra: &str, backend_extra: &str) -> String {
     format!(
@@ -56,12 +73,12 @@ fn log_send_hostname_with_a_space_in_the_name_is_error() {
 
 #[test]
 fn log_format_sd_is_kept_with_its_escapes() {
-    let line = "    log-format-sd [exampleSDID@1234\\ bytes=\\\"%B\\\"]\n";
+    let line = "    log global\n    log-format-sd [exampleSDID@1234\\ bytes=\\\"%B\\\"]\n";
     let (cfg, _) = ok(&site_with("global\n    log 10.0.0.5:514 format rfc5424 local0\n", line, ""));
-    assert_eq!(cfg.log.format_sd.as_deref(), Some("[exampleSDID@1234 bytes=\"%B\"]"));
-    // Without such a target it does nothing, in HAProxy as well.
+    assert_eq!(site_log(&cfg, "a.example.com").format_sd.as_deref(), Some("[exampleSDID@1234 bytes=\"%B\"]"));
+    // Without an rfc5424 target, global or of the frontend, it does nothing, in HAProxy as well.
     let (cfg, diags) = ok(&site_with("global\n    log 10.0.0.5:514 local0\n", line, ""));
-    assert_eq!(cfg.log.format_sd, None);
+    assert_eq!(site_log(&cfg, "a.example.com").format_sd, Some("[exampleSDID@1234 bytes=\"%B\"]".into()));
     assert!(diags.iter().any(|d| d.message.contains("log-format-sd не переносится")), "{diags:#?}");
 }
 
@@ -97,43 +114,44 @@ fn log_tag_with_bad_characters_is_error() {
 
 #[test]
 fn option_httplog_sets_httplog_format() {
-    let (cfg, _) = ok(&site_with("", "    option httplog\n", ""));
-    assert_eq!(cfg.log.format, LogFormat::Haproxy("httplog".into()));
+    let (cfg, _) = ok(&site_with("", "    log global\n    option httplog\n", ""));
+    assert_eq!(site_log(&cfg, "a.example.com").format, Some(LogFormat::Haproxy("httplog".into())));
 }
 
 #[test]
 fn option_httplog_clf_sets_clf_format() {
-    let (cfg, _) = ok(&site_with("", "    option httplog clf\n", ""));
-    assert_eq!(cfg.log.format, LogFormat::Haproxy("clf".into()));
+    let (cfg, _) = ok(&site_with("", "    log global\n    option httplog clf\n", ""));
+    assert_eq!(site_log(&cfg, "a.example.com").format, Some(LogFormat::Haproxy("clf".into())));
 }
 
 #[test]
 fn option_httpslog_sets_httpslog_format() {
-    let (cfg, _) = ok(&site_with("", "    option httpslog\n", ""));
-    assert_eq!(cfg.log.format, LogFormat::Haproxy("httpslog".into()));
+    let (cfg, _) = ok(&site_with("", "    log global\n    option httpslog\n", ""));
+    assert_eq!(site_log(&cfg, "a.example.com").format, Some(LogFormat::Haproxy("httpslog".into())));
 }
 
 #[test]
 fn log_format_string_is_kept_as_written() {
-    let fmt = "    log-format \"%ci [%tr] %HM %HU %ST\"\n";
+    let fmt = "    log global\n    log-format \"%ci [%tr] %HM %HU %ST\"\n";
     let (cfg, _) = ok(&site_with("", fmt, ""));
-    assert_eq!(cfg.log.format, LogFormat::Haproxy("%ci [%tr] %HM %HU %ST".into()));
+    assert_eq!(site_log(&cfg, "a.example.com").format, Some(LogFormat::Haproxy("%ci [%tr] %HM %HU %ST".into())));
 }
 
 #[test]
-fn the_first_of_two_different_log_formats_is_taken_with_a_warning() {
-    let mut src = tcp_with("", "    option tcplog\n");
-    src.push_str("listen more\n    bind :5433\n    mode tcp\n    log-format \"%ci %B\"\n    server d1 10.0.0.9:5432\n");
+fn each_frontend_keeps_its_own_log_format() {
+    let mut src = tcp_with("", "    log global\n    option tcplog\n");
+    src.push_str("listen more\n    bind :5433\n    mode tcp\n    log global\n    log-format \"%ci %B\"\n    server d1 10.0.1.9:5432\n");
     let (cfg, diags) = ok(&src);
-    assert_eq!(cfg.log.tcp_format, LogFormat::Haproxy("tcplog".into()));
-    assert!(diags.iter().any(|d| d.line == 9 && d.message.contains("формат журнала")), "{diags:#?}");
+    assert_eq!(cfg.tcp[0].log.as_ref().and_then(|l| l.format.clone()), Some(LogFormat::Haproxy("tcplog".into())));
+    assert_eq!(cfg.tcp[1].log.as_ref().and_then(|l| l.format.clone()), Some(LogFormat::Haproxy("%ci %B".into())));
+    assert!(diags.is_empty(), "{diags:#?}");
 }
 
 #[test]
 fn log_format_repeated_with_same_value_is_fine() {
-    let src = site_with("", "    option httplog\n", "    option httplog\n");
+    let src = site_with("", "    log global\n    option httplog\n", "    option httplog\n");
     let (cfg, _) = ok(&src);
-    assert_eq!(cfg.log.format, LogFormat::Haproxy("httplog".into()));
+    assert_eq!(site_log(&cfg, "a.example.com").format, Some(LogFormat::Haproxy("httplog".into())));
 }
 
 #[test]
@@ -186,18 +204,17 @@ fn a_tcp_section_logs_if_it_has_a_log_line() {
 
 #[test]
 fn sites_and_tcp_sections_have_a_format_each() {
-    let formats = |top: &str, extra: &str| {
-        let log = ok(&tcp_with(top, extra)).0.log;
-        (log.format, log.tcp_format)
+    let tcp_format = |top: &str, extra: &str| {
+        let (cfg, _) = ok(&tcp_with(top, extra));
+        // A listener's own format, or the one the whole configuration gives its listeners.
+        cfg.tcp[0].log.as_ref().and_then(|l| l.format.clone()).or_else(|| Some(cfg.log.tcp_format.clone()))
     };
-    let named = |f: &str| LogFormat::Haproxy(f.into());
-    assert_eq!(formats("", "    option tcplog\n"), (LogFormat::Default, named("tcplog")));
-    assert_eq!(formats("", "    option tcplog clf\n"), (LogFormat::Default, named("clf")));
-    assert_eq!(formats("", "    log-format \"%ci %B\"\n"), (LogFormat::Default, named("%ci %B")));
+    let named = |f: &str| Some(LogFormat::Haproxy(f.into()));
+    assert_eq!(tcp_format("", "    log global\n    option tcplog\n"), named("tcplog"));
+    assert_eq!(tcp_format("", "    log global\n    option tcplog clf\n"), named("clf"));
+    assert_eq!(tcp_format("", "    log global\n    log-format \"%ci %B\"\n"), named("%ci %B"));
     // `option httplog` from the defaults: HAProxy takes tcplog for a TCP section.
-    assert_eq!(formats("defaults\n    option httplog\n", ""), (LogFormat::Default, named("tcplog")));
-    let site = site_with("", "    option httplog\n", "");
-    assert_eq!(formats(&site, "    option tcplog\n"), (named("httplog"), named("tcplog")));
+    assert_eq!(tcp_format("defaults\n    log global\n    option httplog\n", ""), named("tcplog"));
 }
 
 #[test]
@@ -205,4 +222,42 @@ fn log_separate_errors_of_any_frontend_is_for_the_whole_log() {
     let separate = |extra: &str| ok(&tcp_with("defaults\n    option log-separate-errors\n", extra)).0.log.separate_errors;
     assert!(separate(""));
     assert!(!separate("    no option log-separate-errors\n"));
+}
+
+#[test]
+fn a_frontend_without_log_lines_writes_nothing_as_in_haproxy() {
+    let (cfg, _) = ok(&site_with("", "    option httplog\n", ""));
+    assert_eq!(site_log(&cfg, "a.example.com"), SiteLog { off: true, ..SiteLog::default() });
+}
+
+#[test]
+fn log_lines_of_a_frontend_are_its_own_targets_and_global_is_kept_apart() {
+    let (cfg, _) = ok(&site_with("", "    log 127.0.0.1:514 local1\n", ""));
+    let log = site_log(&cfg, "a.example.com");
+    assert!(!log.global);
+    assert_eq!(log.targets.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["127.0.0.1:514 local1"]);
+    let (cfg, _) = ok(&site_with("", "    log global\n    log 127.0.0.1:514 local1\n", ""));
+    assert!(site_log(&cfg, "a.example.com").global);
+}
+
+#[test]
+fn no_log_in_a_frontend_switches_the_site_off() {
+    let (cfg, _) = ok(&site_with("", "    log global\n    no log\n", ""));
+    assert!(site_log(&cfg, "a.example.com").off);
+}
+
+#[test]
+fn log_tag_and_error_format_of_a_frontend_are_its_own() {
+    let extra = "    log global\n    log-tag edge-api\n    error-log-format json\n";
+    let (cfg, _) = ok(&site_with("", extra, ""));
+    let log = site_log(&cfg, "a.example.com");
+    assert_eq!(log.tag.as_deref(), Some("edge-api"));
+    assert_eq!(log.error_format, Some(LogFormat::Json));
+    assert_eq!(cfg.sites.len(), 1);
+}
+
+#[test]
+fn log_global_with_an_unknown_target_in_a_backend_is_still_a_warning() {
+    let (_, diags) = ok(&site_with("", "    log global\n", "    log 127.0.0.1:514 local0\n"));
+    assert!(diags.iter().any(|d| d.message.contains("журнал бэкенда")), "{diags:#?}");
 }

@@ -49,7 +49,7 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
         None => Vec::new(),
     };
     let default_cert = match get(entries, "default_cert") {
-        Some(e) => Some(path_text(d, &e.value)?),
+        Some(e) => Some(decode_cert_ref(d, &e.value)?),
         None => None,
     };
     Some(GlobalTls { acme_email, acme_ca, storage, policy, certs, default_cert })
@@ -112,13 +112,24 @@ pub(super) fn decode_tcp_tls(d: &mut Diags, node: &Node, base: &TlsPolicy) -> Op
     Some(TcpTls { cert, key, certs, policy, alpn, client_auth })
 }
 
-/// `certs: [<file or directory>, ...]`.
-fn decode_cert_paths(d: &mut Diags, node: &Node) -> Option<Vec<PathBuf>> {
+/// `certs: [<file or directory>, {cert: <file>, key: <file>}, ...]`.
+fn decode_cert_paths(d: &mut Diags, node: &Node) -> Option<Vec<CertRef>> {
     let Kind::Seq(items) = &node.kind else {
-        d.err(node.pos, "certs: ожидался список путей", Some("например: certs: [/etc/haproxy/certs/]".into()));
+        d.err(node.pos, "certs: ожидался список путей", Some("например: certs: [/etc/haproxy/certs/, {cert: a.pem, key: a.key}]".into()));
         return None;
     };
-    items.iter().map(|item| path_text(d, item)).collect()
+    items.iter().map(|item| decode_cert_ref(d, item)).collect()
+}
+
+/// One entry of `certs`: a path, or a map with `cert` and `key`.
+fn decode_cert_ref(d: &mut Diags, node: &Node) -> Option<CertRef> {
+    if !matches!(node.kind, Kind::Map(_)) {
+        return path_text(d, node).map(CertRef::Path);
+    }
+    let entries = fields(d, node, &["cert", "key"])?;
+    let cert = required(d, entries, node.pos, "cert").and_then(|n| path_text(d, n));
+    let key = required(d, entries, node.pos, "key").and_then(|n| path_text(d, n));
+    Some(CertRef::Pair { cert: cert?, key: key? })
 }
 
 /// `client_auth: { ca: <PEM>, verify: required | optional, crl: <PEM> }`.

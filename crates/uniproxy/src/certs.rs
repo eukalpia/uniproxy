@@ -144,9 +144,9 @@ fn fill(certs: &ListenerCerts, tls: &GlobalTls, files: Files<'_>) -> Result<(), 
     for pair in files.set(&tls.certs, "tls.certs")? {
         add(certs, &pair, &[], "tls.certs")?;
     }
-    if let Some(path) = &tls.default_cert {
+    if let Some(entry) = &tls.default_cert {
         const WHAT: &str = "tls.default_cert";
-        let pair = files.first(path, WHAT)?;
+        let pair = files.one(entry, WHAT)?;
         add(certs, &pair, &[], WHAT)?;
         certs.set_default(&pair.name);
     }
@@ -155,7 +155,11 @@ fn fill(certs: &ListenerCerts, tls: &GlobalTls, files: Files<'_>) -> Result<(), 
 
 /// Returns the `sites` that the certificate does not cover.
 fn add(certs: &ListenerCerts, pair: &files::Pair, sites: &[String], what: &str) -> Result<Vec<String>, String> {
-    certs.add(&pair.name, &pair.cert, &pair.key, sites).map_err(|e| format!("{what}: {}: {e}", pair.name))
+    let named = match &pair.key_file {
+        Some(key) => format!("{}, ключ {key}", pair.name),
+        None => pair.name.clone(),
+    };
+    certs.add(&pair.name, &pair.cert, &pair.key, sites).map_err(|e| format!("{what}: {named}: {e}"))
 }
 
 /// The TLS of a TCP listener. `place`: which one, for the errors.

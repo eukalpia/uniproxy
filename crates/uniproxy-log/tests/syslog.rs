@@ -267,3 +267,27 @@ fn without_syslog_targets_the_structured_data_is_not_rendered() {
     h.log_sd_at(Level::Info, |_| rendered = true, |lb| lb.push_str("x"));
     assert!(!rendered);
 }
+
+#[test]
+fn one_writer_sends_each_handles_own_tag() {
+    let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+    rx.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let port = rx.local_addr().unwrap().port();
+    let directive = format!("udp@127.0.0.1:{port} local1 info");
+    let targets = syslog_targets("edge", [directive.as_str()]).unwrap();
+    let logger = Logger::start_with_syslog(Sink::Discard, LogOptions::default(), targets);
+    logger.handle_tagged("api").log(|lb| lb.push_str("one"));
+    logger.handle_tagged("web").log(|lb| lb.push_str("two"));
+    logger.handle().log(|lb| lb.push_str("three"));
+    drop(logger);
+    let mut buf = [0u8; 2048];
+    let mut lines = Vec::new();
+    for _ in 0..3 {
+        let (n, _) = rx.recv_from(&mut buf).unwrap();
+        lines.push(std::str::from_utf8(&buf[..n]).unwrap().to_string());
+    }
+    assert!(lines[0].contains(" api["), "{:?}", lines[0]);
+    assert!(lines[1].contains(" web["), "{:?}", lines[1]);
+    assert!(lines[2].contains(" edge["), "{:?}", lines[2]);
+    assert!(lines.iter().all(|l| !l.bytes().any(|b| b == 0x1e || b == 0x1f)));
+}

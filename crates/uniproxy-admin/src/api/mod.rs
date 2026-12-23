@@ -14,9 +14,12 @@ mod stat;
 mod tables;
 mod wait;
 
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use uniproxy_api::{Activity, Backend, CliSocket, Command, CounterScope, ErrorReport, FrontendControl, Info, Level, RateLimit, ServerConns, ServerControl, ServerState, Session, StatRow, TableSummary, WaitCondition, SessQuery, SessionRows};
+use uniproxy_acl::sample::Sample;
 use uniproxy_core::gate::Fast;
 use uniproxy_core::lb::Pool;
 use uniproxy_core::overview;
@@ -28,6 +31,9 @@ use crate::Admin;
 use frontends::FrontendCtl;
 use servers::ServerCtl;
 use tables::TableCtl;
+
+/// `set anon global-key`: the key of the anonymized mode when a session turns it on without one.
+static GLOBAL_ANON_KEY: AtomicU32 = AtomicU32::new(0);
 
 /// Index of the server of `pool` that `name` names, also by its address.
 fn position(pool: &Pool, name: &str) -> Option<usize> {
@@ -156,6 +162,49 @@ impl Backend for Api<'_> {
         if self.threads.killed { Ok(()) } else { Err("No such session (use 'show sess').".into()) }
     }
 
+    fn anon_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.admin.proxies.iter().flat_map(|p| &p.frontends).map(|g| g.name().to_string()).collect();
+        for b in self.backends() {
+            names.push(b.name.clone());
+            for s in b.pool.servers() {
+                names.push(s.name().to_string());
+                names.push(s.addr().to_string());
+            }
+        }
+        names
+    }
+
+    fn anon_global_key(&self) -> u32 {
+        GLOBAL_ANON_KEY.load(Ordering::Relaxed)
+    }
+
+    fn set_anon_global_key(&mut self, key: u32) -> Result<(), String> {
+        GLOBAL_ANON_KEY.store(key, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn process_var(&self, name: &str) -> Option<(&'static str, String)> {
+        let value = uniproxy_rules::vars::process_value(name)?;
+        Some(match value {
+            Sample::Bool(b) => ("bool", b.to_string()),
+            Sample::Int(n) => ("sint", n.to_string()),
+            Sample::Ip(IpAddr::V4(a)) => ("ipv4", a.to_string()),
+            Sample::Ip(IpAddr::V6(a)) => ("ipv6", a.to_string()),
+            Sample::Str(b) => ("str", String::from_utf8_lossy(&b).into_owned()),
+            Sample::Bin(b) => ("bin", String::from_utf8_lossy(&b).into_owned()),
+        })
+    }
+
+    fn set_process_var(&mut self, name: &str, text: &str) -> Result<(), String> {
+        let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-');
+        let valid = name.strip_prefix("proc.").is_some_and(|n| (1..=59).contains(&n.len()) && n.bytes().all(allowed));
+        if !valid {
+            return Err("Only process-wide variables can be set: a name of 'proc.' and letters, digits, '_', '.' or '-'.".into());
+        }
+        uniproxy_rules::vars::set_process_value(name, Some(Sample::Str(text.as_bytes().to_vec().into())))
+            .map_err(str::to_owned)
+    }
+
     fn errors(&self) -> Vec<ErrorReport> {
         errors::reports()
     }
@@ -190,11 +239,18 @@ impl Backend for Api<'_> {
 
     fn clear_counters(&mut self, scope: &CounterScope) -> Result<(), String> {
         match scope {
-            // No maximum is kept, so there is nothing to clear: the maxima are what HAProxy resets.
-            CounterScope::Default => Ok(()),
+            // `clear counters`: the maxima only, which the operator may reset.
+            CounterScope::Default => {
+                for p in &self.admin.proxies {
+                    p.stats.clear_maxima();
+                    p.backends.iter().for_each(|b| b.pool.clear_queued_most());
+                }
+                Ok(())
+            }
             CounterScope::All => {
                 for p in &self.admin.proxies {
                     p.stats.clear_all();
+                    p.backends.iter().for_each(|b| b.pool.clear_queued_most());
                 }
                 Ok(())
             }

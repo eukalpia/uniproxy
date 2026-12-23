@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 
 use super::backend::{Backend, BackendTls};
 use super::health::HealthCheck;
-use super::log::TcpLogging;
+use super::log::{SiteLog, TcpLogging};
 use super::listen::{Address, ListenOptions, TcpKeepAlive};
 use super::proxy::Balance;
 use super::route::{NamedText, RuleText};
@@ -49,4 +49,6 @@ pub struct TcpListener {
     /// TCP Fast Open при подключении к бэкендам (Linux).
     pub server_tfo: bool,
     pub logging: TcpLogging,
+    /// The log settings of the listener when its `log` is an object (see `SiteLog`).
+    pub log: Option<SiteLog>,
 }

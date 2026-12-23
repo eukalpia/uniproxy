@@ -20,6 +20,7 @@ use uniproxy_core::names::Names;
 use uniproxy_core::tcp_rules::TcpRules;
 use uniproxy_core::tcp::{Handshake, TcpProxyConfig, serve};
 use uniproxy_http::{HttpOptions, HttpService, Worker, serve_http_with, serve_https_with};
+use uniproxy_config::log_routes::LogRoutes;
 use uniproxy_log::{LogHandle, LogOptions, Logger, Sink};
 use uniproxy_rt::{self as rt, Runtime, SharedListener, ThreadCtx};
 use uniproxy_tls::ServedCerts;
@@ -51,16 +52,25 @@ pub(crate) struct Services {
     tcp_logs: TcpLogs,
     /// Follows the addresses of the servers until dropped.
     _names: Names,
-    /// Writes the access log until dropped.
-    _logger: Option<Logger>,
+    /// Write the access log until dropped.
+    _loggers: Vec<Logger>,
 }
 
-/// One access-log handle per thread, each taken once.
-type ThreadLogs = Vec<Mutex<Option<LogHandle>>>;
+/// The handles of one thread, one per logger, each taken once.
+type ThreadLogs = Vec<Mutex<Option<Vec<LogHandle>>>>;
 
-/// The access log of the TCP listeners: what it looks like, and the handles.
-struct TcpLogs {
+/// Where the lines of one TCP listener go: the logger and the layout.
+struct TcpLayout {
+    /// Index of the handle of the listener.
+    logger: usize,
     format: Arc<TcpFormat>,
+}
+
+/// The access log of the TCP listeners: the layouts, and the handles.
+struct TcpLogs {
+    /// By listener index. `None`: the listener writes no line.
+    layouts: Vec<Option<TcpLayout>>,
+    /// `log.separate_errors`.
     separate_errors: bool,
     handles: ThreadLogs,
 }
@@ -79,7 +89,7 @@ struct Http {
 impl Services {
     pub(crate) fn build(config: &Config, runtime: &Runtime, threads: usize, dir: Option<&Path>) -> Result<Services, String> {
         let names = servers::names(config)?;
-        let acls = acls(dir);
+        let acls = acls(config, dir)?;
         let files = Files::of(dir);
         let mut certs = Arc::new(ServedCerts::default());
         let http = if config.sites.is_empty() { None } else { Some(http(config, &names, runtime, threads, dir, &acls, &certs)?) };
@@ -101,14 +111,29 @@ impl Services {
         for l in &tcp {
             note!("tcp {} -> {} server(s), {threads} thread(s)", l.shared.local_addr(), l.pool.servers().len());
         }
-        let logger = logger(config)?;
-        let handles = |used: bool| (0..threads).map(|_| Mutex::new(logger.as_ref().filter(|_| used).map(Logger::handle))).collect();
-        let logs = handles(http.is_some());
-        let tcp_logs = TcpLogs {
-            format: Arc::new(TcpFormat::compile(&config.log, &acls)?),
-            separate_errors: config.log.separate_errors,
-            handles: handles(tcp.iter().any(|t| t.logging.on)),
+        let routes = config.log_routes()?;
+        let loggers = loggers(config, &routes)?;
+        // Each thread gets its own handle per handle spec: its ring, and the tag of the spec.
+        let handles = |used: bool| -> ThreadLogs {
+            (0..threads)
+                .map(|_| {
+                    let mine = routes.handles.iter().map(|h| loggers[h.writer].handle_tagged(&h.tag)).collect::<Vec<_>>();
+                    Mutex::new((used && !mine.is_empty()).then_some(mine))
+                })
+                .collect()
         };
+        let logs = handles(http.is_some());
+        let layouts = routes
+            .tcp
+            .iter()
+            .zip(&config.tcp)
+            .map(|(route, listener)| {
+                let Some(route) = route else { return Ok(None) };
+                let format = TcpFormat::compile(route, config.log.separate_errors, &acls).map_err(|e| format!("tcp {}: {e}", listener.listen))?;
+                Ok(Some(TcpLayout { logger: route.handle, format: Arc::new(format) }))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let tcp_logs = TcpLogs { layouts, separate_errors: config.log.separate_errors, handles: handles(tcp.iter().any(|t| t.logging.on)) };
         let meters = Meters::new(tcp.iter().map(Tcp::listener).collect(), threads)?;
         let admin = match &config.listen.admin {
             Some(address) => {
@@ -131,7 +156,7 @@ impl Services {
         for server in of_sites.chain(tcp.iter().map(|t| &t.pool)).flat_map(|p| p.servers()) {
             names.attach(server);
         }
-        Ok(Services { global, http, tcp, meters, _names: names, admin: Mutex::new(admin), logs, tcp_logs, _logger: logger })
+        Ok(Services { global, http, tcp, meters, _names: names, admin: Mutex::new(admin), logs, tcp_logs, _loggers: loggers })
     }
 
     /// Starts this thread's share. Work that must happen once is done by thread 0.
@@ -167,21 +192,24 @@ impl Services {
             };
         }
         let tcp_log = self.tcp_logs.handles[ctx.index].lock().unwrap().take().map(Rc::new);
-        for (l, meter) in self.tcp.iter().zip(self.meters.of_thread(ctx.index)) {
+        for (i, (l, meter)) in self.tcp.iter().zip(self.meters.of_thread(ctx.index)).enumerate() {
             if first {
                 rt::spawn(run_checks(l.pool.clone(), l.checks.clone()));
             }
-            let journal = tcp_log.as_ref().filter(|_| l.logging.on).map(|log| {
-                let told = tcp_log::Listener {
-                    name: l.name(),
-                    pool: l.pool.clone(),
-                    gate: l.cfg.gate.clone(),
-                    meter: meter.clone(),
-                    logging: l.logging,
-                    separate_errors: self.tcp_logs.separate_errors,
-                };
-                tcp_log::journal(told, self.tcp_logs.format.clone(), log.clone())
-            });
+            let journal = match (&tcp_log, &self.tcp_logs.layouts[i]) {
+                (Some(logs), Some(layout)) if l.logging.on => {
+                    let told = tcp_log::Listener {
+                        name: l.name(),
+                        pool: l.pool.clone(),
+                        gate: l.cfg.gate.clone(),
+                        meter: meter.clone(),
+                        logging: l.logging,
+                        separate_errors: self.tcp_logs.separate_errors,
+                    };
+                    Some(tcp_log::journal(told, layout.format.clone(), logs.clone(), layout.logger))
+                }
+                _ => None,
+            };
             rt::spawn(serve(l.shared.local(ctx), l.pool.picker(ctx.index), Rc::new(l.cfg.clone()), meter, journal));
         }
     }
@@ -191,7 +219,7 @@ impl Services {
 pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
     // Tells about names that are not found: a typo, or a server that is not there yet.
     let names = servers::names(config)?;
-    let acls = acls(dir);
+    let acls = acls(config, dir)?;
     for t in &config.tcp {
         let mut servers = Vec::new();
         for b in &t.backends {
@@ -200,7 +228,12 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
         }
         TcpRules::compile(&t.acls, &t.tcp_request, with_servers(&acls, servers))?;
     }
-    TcpFormat::compile(&config.log, &acls)?;
+    let routes = config.log_routes()?;
+    for (route, listener) in routes.tcp.iter().zip(&config.tcp) {
+        if let Some(route) = route {
+            TcpFormat::compile(route, config.log.separate_errors, &acls).map_err(|e| format!("tcp {}: {e}", listener.listen))?;
+        }
+    }
     let (files, certs) = (Files::of(dir), Arc::new(ServedCerts::default()));
     for t in &config.tcp {
         tcp_tls(t, config, &certs, files)?;
@@ -211,7 +244,7 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
     if config.sites.is_empty() {
         return unread_lists(&acls);
     }
-    let opts = HttpOptions { config_dir: dir.map(Path::to_path_buf), lists: acls.lists().clone(), ..HttpOptions::default() };
+    let opts = http_options(&acls, dir);
     HttpService::build_with(config, opts, &|b| servers::of_backend(&names, b))?;
     certs::https(config, &certs, files)?;
     unread_lists(&acls)
@@ -241,16 +274,27 @@ fn with_servers(acls: &AclSet, servers: impl IntoIterator<Item = String>) -> Acl
 }
 
 /// What the ACLs of all listeners share: a file or a map that several use is one list.
-fn acls(dir: Option<&Path>) -> AclSet {
-    match dir {
+fn acls(config: &Config, dir: Option<&Path>) -> Result<AclSet, String> {
+    let acls = match dir {
         Some(d) => AclSet::new().with_base_dir(d),
         None => AclSet::new(),
+    };
+    let limits = uniproxy_core::pace::limits(&config.bandwidth, &acls)?;
+    Ok(acls.with_bandwidth(limits))
+}
+
+/// The sites find the lists and the bandwidth limits where the TCP listeners do.
+fn http_options(acls: &AclSet, dir: Option<&Path>) -> HttpOptions {
+    HttpOptions {
+        config_dir: dir.map(Path::to_path_buf),
+        lists: acls.lists().clone(),
+        bandwidth: Some(acls.bandwidth().clone()),
+        ..HttpOptions::default()
     }
 }
 
 fn http(config: &Config, names: &Names, runtime: &Runtime, threads: usize, dir: Option<&Path>, acls: &AclSet, certs: &Arc<ServedCerts>) -> Result<Http, String> {
-    let lists = acls.lists().clone();
-    let opts = HttpOptions { threads, config_dir: dir.map(Path::to_path_buf), lists, ..HttpOptions::default() };
+    let opts = HttpOptions { threads, ..http_options(acls, dir) };
     let mut svc = HttpService::build_with(config, opts, &|b| servers::of_backend(names, b))?;
     let (mut https, mut acme) = (None, None);
     // `https: off` leaves no site with a certificate, so there is an address with them.
@@ -272,25 +316,30 @@ fn http(config: &Config, names: &Names, runtime: &Runtime, threads: usize, dir: 
     Ok(Http { svc: Arc::new(svc), shared, proxy_protocol, https, acme: Mutex::new(acme) })
 }
 
-/// The access log: one background writer, one lock-free ring per event-loop thread. The writer
-/// also sends every line to the syslog targets, so no proxy thread waits on the network.
-fn logger(config: &Config) -> Result<Option<Logger>, String> {
-    let targets = config.log.targets.iter().map(|t| t.text.as_str());
+/// The access log: one background writer per logger, one lock-free ring per event-loop thread and
+/// logger. Each writer also sends its lines to its syslog targets, so no proxy thread waits on the
+/// network.
+fn loggers(config: &Config, routes: &LogRoutes) -> Result<Vec<Logger>, String> {
     let hostname = match &config.log.send_hostname {
         SendHostname::Default => config.run.node.clone().or_else(uniproxy_log::system_hostname),
         SendHostname::Off => None,
         SendHostname::Name(name) => Some(name.clone()),
     };
-    let syslog = uniproxy_log::syslog_targets_as(&config.log.tag, hostname, targets).map_err(|e| format!("log.targets: {e}"))?;
-    let sink = match &config.log.access {
-        AccessLog::Stdout => Sink::Stdout,
-        AccessLog::Stderr => Sink::Stderr,
-        AccessLog::File(p) => Sink::File(p.clone()),
-        // The lines still go to the syslog targets.
-        AccessLog::Off if !syslog.is_empty() => Sink::Discard,
-        AccessLog::Off => return Ok(None),
-    };
-    Ok(Some(Logger::start_with_syslog(sink, LogOptions::default(), syslog)))
+    routes
+        .writers
+        .iter()
+        .map(|spec| {
+            let targets = spec.targets.iter().map(|t| t.text.as_str());
+            let syslog = uniproxy_log::syslog_targets_as(&config.log.tag, hostname.clone(), targets).map_err(|e| format!("log.targets: {e}"))?;
+            let sink = match (&config.log.access, spec.access) {
+                (AccessLog::Stdout, true) => Sink::Stdout,
+                (AccessLog::Stderr, true) => Sink::Stderr,
+                (AccessLog::File(p), true) => Sink::File(p.clone()),
+                _ => Sink::Discard,
+            };
+            Ok(Logger::start_with_syslog(sink, LogOptions::default(), syslog))
+        })
+        .collect()
 }
 
 /// What the admin endpoint shows: the sites, if there are any, and the TCP listeners. Where it

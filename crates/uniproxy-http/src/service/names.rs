@@ -51,7 +51,12 @@ pub(super) fn of_rules(route_names: &[String], routes: &[RouteRt]) -> Names {
 pub(super) fn reads_last_rule(config: &Config) -> bool {
     let asks = |text: &str| text.contains("last_rule_");
     let any = |rules: &[RuleText]| rules.iter().any(|r| asks(&r.text));
-    let of_log = matches!(&config.log.format, LogFormat::Haproxy(format) if asks(format));
+    let format = |f: &LogFormat| matches!(f, LogFormat::Haproxy(text) if asks(text));
+    let sd = |t: &Option<String>| t.as_deref().is_some_and(asks);
+    let of_log = [&config.log.format, &config.log.tcp_format, &config.log.error_format].into_iter().any(format)
+        || sd(&config.log.format_sd)
+        || config.sites.iter().filter_map(|s| s.log.as_ref()).any(|l| l.format.as_ref().is_some_and(format) || l.error_format.as_ref().is_some_and(format) || sd(&l.format_sd))
+        || config.tcp.iter().filter_map(|t| t.log.as_ref()).any(|l| l.format.as_ref().is_some_and(format) || l.error_format.as_ref().is_some_and(format) || sd(&l.format_sd));
     of_log
         || config.sites.iter().any(|s| {
             s.acls.iter().any(|a| asks(&a.body.text))

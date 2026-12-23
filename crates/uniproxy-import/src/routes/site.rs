@@ -7,7 +7,7 @@ use crate::interp::{AclDef, CacheRef, CertSource, Ctx, Proxy};
 use super::bind_tls;
 use super::listen::SniPolicy;
 use std::collections::HashMap;
-use uniproxy_config::model::{ByteSize, Compress, CompressAlgo, HeaderRules, RateLimit, Route, RuleText, Site, SiteCache, TlsMode};
+use uniproxy_config::model::{ByteSize, CertRef, Compress, CompressAlgo, HeaderRules, RateLimit, Route, RuleText, Site, SiteCache, TlsMode};
 
 /// Общее для всех сайтов фронтенда: TLS, лимит и правила сайта.
 pub(super) struct SiteBase {
@@ -46,6 +46,7 @@ pub(super) fn build_site(
     let compress = site_compress(p, used, cx);
     let cache = site_cache(p, used, caches, cx);
     Site {
+        log: None,
         host: host.to_string(),
         tls: base.tls.clone(),
         rate_limit: base.rate.clone(),
@@ -183,16 +184,11 @@ fn site_cache(
 /// The certificate sources of a frontend's TLS binds, when they are a set (a directory, a
 /// crt-list, or several certificates) and not the one PEM file of a site. `None` for a site with
 /// its own file, and for a frontend without TLS.
-pub(super) fn pool_of(p: &Proxy) -> Option<Vec<String>> {
+pub(super) fn pool_of(p: &Proxy) -> Option<Vec<CertRef>> {
     let first = p.binds.iter().find(|b| b.ssl)?;
     match first.certs.as_slice() {
-        [CertSource::File(_)] => None,
-        sources => Some(
-            sources
-                .iter()
-                .map(|s| s.path().to_string())
-                .collect(),
-        ),
+        [CertSource::File(_) | CertSource::Pair { default: false, .. }] => None,
+        sources => Some(sources.iter().map(CertSource::cert_ref).collect()),
     }
 }
 
@@ -222,10 +218,15 @@ pub(super) fn tls_of(p: &Proxy, cx: &mut Ctx<'_>) -> Option<TlsMode> {
             first.line,
             format!(
                 "сертификаты {} берутся из общего набора tls.certs; сайты фронтенда получают tls: auto. Имена, которых нет в наборе, получат сертификат через ACME, как при tls: auto",
-                paths.join(", ")
+                paths.iter().map(|c| match c {
+                    CertRef::Path(p) | CertRef::Pair { cert: p, .. } => p.display().to_string(),
+                }).collect::<Vec<_>>().join(", ")
             ),
         );
         return Some(TlsMode::Auto);
+    }
+    if let [CertSource::Pair { cert, key, .. }] = first.certs.as_slice() {
+        return Some(TlsMode::Manual { cert: cert.into(), key: key.into() });
     }
     let [CertSource::File(crt)] = first.certs.as_slice() else {
         return None;

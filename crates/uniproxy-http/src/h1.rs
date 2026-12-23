@@ -7,7 +7,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
-use uniproxy_core::pipe::{Patience, pipe};
+use uniproxy_core::pace::{Pace, Way};
+use uniproxy_core::pipe::{Patience, pipe_at};
 use uniproxy_h1::{BodyKind, H1Error, Limits, Status, expects_continue, parse_request, request_body};
 use uniproxy_rt::{self as rt, AsyncStream};
 
@@ -17,7 +18,7 @@ use crate::client_conn::ClientConn;
 use crate::decide::{self, Broken, Follows, Memo, Plan, Waiting};
 use crate::exchange::{self, Body, Exchange, Gone, Head, Inlined, Intake, Outlet};
 use crate::fields::Room;
-use crate::io::{self, BodyError, BodyLimits, HeadError, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head_from, send, send_bytes};
+use crate::io::{self, BodyError, BodyLimits, HeadError, Idle, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head_from, send, send_bytes};
 use crate::reply::{self, Halt, OwnReply};
 use crate::server_conn::ServerConn;
 use crate::service::Worker;
@@ -114,14 +115,14 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
                 last_server = ex.server_index.or(last_server);
                 keep
             }
-            Err(OwnReply { bytes, close, delay, cached }) => {
+            Err(OwnReply { bytes, close, delay, cached, pace }) => {
                 if let Some(d) = delay {
                     rt::sleep(d).await;
                 }
                 ex.answered(&bytes);
                 ex.cached = cached;
                 // The body nobody asked for must not be taken for the next request.
-                out.answer(bytes, head_only).await.is_ok() && !close && skip_body(&client, &mut buf, memo.follows, w).await
+                out.answer(bytes, head_only, &pace).await.is_ok() && !close && skip_body(&client, &mut buf, memo.follows, w).await
             }
         };
         access_log::finished(w, who, reached, line.as_ref(), &mut ex, memo.txn(), &came);
@@ -333,9 +334,11 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
         let Body { server, buf, kind, limits, idle, coding, mut tap, trailers } = body;
         let mut out = std::mem::take(&mut self.head);
         // Body bytes that are already here go out with the head: one write for small responses.
+        // Those that have to wait for their turn do not keep the head waiting.
         let mut left = kind;
         if let BodyKind::Length(n) = kind
             && coding.is_none()
+            && !idle.is_limited()
         {
             let b = buf.as_mut().expect("buffer");
             let take = (b.len() as u64).min(n) as usize;
@@ -349,7 +352,7 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
             }
         }
         let written = out.len() as u64;
-        send(self.io, Buf::from_vec(out), idle).await?;
+        send(self.io, Buf::from_vec(out), idle.at_once()).await?;
         let rest = match (left, coding) {
             (kind, Some(c)) => forward_encoded(server, self.io, buf, kind, limits, c, idle, tap).await?,
             (BodyKind::None | BodyKind::Length(0), None) => 0,
@@ -360,7 +363,7 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
         Ok(written + rest)
     }
 
-    async fn tunnel(&mut self, server: &ServerConn, early: &[u8], patience: Patience) -> (u64, u64) {
+    async fn tunnel(&mut self, server: &ServerConn, early: &[u8], patience: Patience, pace: &Pace) -> (u64, u64) {
         let mut out = std::mem::take(&mut self.head);
         out.extend_from_slice(early);
         let first = out.len() as u64;
@@ -368,13 +371,18 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
             return (0, 0);
         }
         // Nothing of the client is waiting: `check` refuses an upgrade that is followed by more.
-        let moved = pipe(self.io, server, patience, |_, _| {}).await;
+        let moved = pipe_at(self.io, server, patience, pace, |_, _| {}).await;
         (moved.up, first + moved.down)
     }
 
-    async fn answer(&mut self, mut response: Vec<u8>, head_only: bool) -> Result<(), Gone> {
+    async fn answer(&mut self, mut response: Vec<u8>, head_only: bool, pace: &Pace) -> Result<(), Gone> {
         if head_only {
             response.truncate(reply::head_len(&response));
+        } else if pace.limits(Way::Down) {
+            let body = response.split_off(reply::head_len(&response));
+            send_bytes(self.io, response, self.write_timeout).await.map_err(|_| Gone)?;
+            let slowly = Idle::from(self.write_timeout).at(pace, Way::Down);
+            return send(self.io, Buf::from_vec(body), slowly).await.map(drop).map_err(|_| Gone);
         }
         send_bytes(self.io, response, self.write_timeout).await.map_err(|_| Gone)
     }

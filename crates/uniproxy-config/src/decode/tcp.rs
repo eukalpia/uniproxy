@@ -6,9 +6,11 @@ use crate::syntax::{Kind, Node};
 use crate::value;
 
 use super::backend::{decode_backend_tls, decode_backends};
+use super::bandwidth::limits_first;
 use super::health::{Named, decode_health, default_tcp_health};
 use super::server_check::check_server_checks;
 use super::listen_opts::{Role, decode_listener, decode_server};
+use super::log::decode_site_log;
 use super::rules::{decode_acls, decode_rule_list};
 use super::timeouts::{decode_tcp_timeouts, default_tcp_timeouts};
 use super::tls::decode_tcp_tls;
@@ -36,6 +38,7 @@ const TCP_KEYS: &[&str] = &[
     "log",
     "dontlog_normal",
     "dontlog_null",
+    "bandwidth",
 ];
 
 pub(super) fn decode_tcp_list(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPolicy) -> Vec<(TcpListener, Pos)> {
@@ -109,6 +112,7 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
         Some(e) => decode_rule_list(d, &e.value),
         None => Some(Vec::new()),
     };
+    let tcp_request = limits_first(d, entries, "content ", tcp_request);
     let accept_proxy = match get(entries, "accept_proxy") {
         Some(e) => bool_value(d, &e.value),
         None => Some(false),
@@ -132,7 +136,17 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
     };
 
     let mut flag = |key: &str, default: bool| get(entries, key).map_or(Some(default), |e| bool_value(d, &e.value));
-    let (log, dontlog_normal, dontlog_null) = (flag("log", true), flag("dontlog_normal", false), flag("dontlog_null", false));
+    let dontlog_normal = flag("dontlog_normal", false);
+    let dontlog_null = flag("dontlog_null", false);
+    // `log: true|false`, or the log settings of the listener (see `SiteLog`).
+    let (log, site_log) = match get(entries, "log") {
+        None => (Some(true), Some(None)),
+        Some(e) if matches!(&e.value.kind, Kind::Scalar { .. }) && matches!(text(d, &e.value), Some("true" | "false")) => (bool_value(d, &e.value), Some(None)),
+        Some(e) => match decode_site_log(d, &e.value) {
+            Some(s) => (Some(!s.off), Some(Some(s))),
+            None => (None, None),
+        },
+    };
 
     let server = decode_server(d, entries)?;
     let (addr, listen_opts, listen_pos) = listen?;
@@ -153,6 +167,7 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
             source: server.source,
             server_tfo: server.tfo,
             logging: TcpLogging { on: log?, dontlog_normal: dontlog_normal?, dontlog_null: dontlog_null? },
+            log: site_log?,
             backends,
             balance: balance?,
             health,
