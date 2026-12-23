@@ -63,7 +63,9 @@ def build(ref, tmp):
     shutil.rmtree(src, ignore_errors=True)
     os.makedirs(src)
     archive = subprocess.Popen(["git", "-C", ROOT, "archive", rev], stdout=subprocess.PIPE)
-    subprocess.run(["tar", "-x", "-C", src], stdin=archive.stdout, check=True)
+    # -m: у файлов время распаковки, а не коммита. Иначе cargo примет их за уже собранные файлы
+    # предыдущей версии: они лежат на том же месте и старше её сборки.
+    subprocess.run(["tar", "-x", "-m", "-C", src], stdin=archive.stdout, check=True)
     note(f"сборка {rev}")
     # Имена функций нужны отчёту, на сам код они не влияют.
     env = dict(os.environ, CARGO_PROFILE_RELEASE_DEBUG="line-tables-only", CARGO_TARGET_DIR=os.path.join(tmp, "target"))
