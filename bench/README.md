@@ -2,7 +2,8 @@
 
 Стенд меряет прокси по сценариям из таблицы «Цели» в
 `docs/superpowers/specs/2026-11-25-uniproxy-design.md`: HTTP/1.1 и HTTP/2 (h2c), 1 и 500 сайтов,
-файл 64 КБ, журнал, память, плюс L4 (TCP). Прокси: `haproxy` (эталон), `uniproxy` (наш), `nginx`,
+файл 64 КБ, журнал, память, плюс L4 (TCP) и HTTPS (часть `tls`: TLS 1.3, сертификат ECDSA P-256,
+соединение на каждый запрос, полные рукопожатия). Прокси: `haproxy` (эталон), `uniproxy` (наш), `nginx`,
 `caddy`, `traefik`, `envoy` (их конфиги — в `others.py`), `nginx-direct` (бэкенд без прокси, потолок
 стенда). На GitHub: `gh workflow run bench -f refs=main -f others="haproxy nginx caddy traefik envoy"`.
 
@@ -52,7 +53,7 @@ docker compose -f bench/compose.yaml -p uniproxy-bench down -v
 | `client/` | образ клиента: wrk, curl, oha (версия и sha256 зафиксированы); `rotate.lua` |
 | `proxies/haproxy/` | `Dockerfile` (версия закреплена), `template.cfg` (HTTP), `template_tcp.cfg` (L4) |
 | `proxies/uniproxy/` | `Dockerfile` (multi-stage: сборка `cargo build --release -p uniproxy` в `rust:1-bookworm`, рантайм `debian:bookworm-slim`), `Dockerfile.dockerignore` |
-| `gen.py` | генерация конфига: `--proxy {haproxy,uniproxy} --mode {http,tcp} --sites {1,500} --log {on,off}` |
+| `gen.py` | генерация конфига: `--proxy {haproxy,uniproxy} --mode {http,tcp,tls} --sites {1,500} --log {on,off}` |
 | `report.py` | разбор вывода инструментов, таблицы результатов и сравнения |
 | `run.sh` | оркестрация сценариев |
 

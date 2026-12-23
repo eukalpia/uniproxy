@@ -29,7 +29,8 @@ services:
     logging:
       driver: json-file
       options: { max-size: "50m", max-file: "2" }
-    networks: [bench]
+    networks:
+      bench: { aliases: [site1.test] } # имя для SNI: https://site1.test:8443
 
   client:
     build: ./client
@@ -38,6 +39,9 @@ services:
       nofile: { soft: 262144, hard: 262144 }
     volumes:
       - ./.gen:/cfg:ro   # списки URL для oha (h2-urls-*.txt)
+    sysctls: # соединение на каждый запрос: порты клиента не должны кончиться
+      net.ipv4.ip_local_port_range: "1024 65535"
+      net.ipv4.tcp_tw_reuse: 1
     networks: [bench]
 
 networks:

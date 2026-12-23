@@ -3,10 +3,11 @@
 У каждого прокси то же, что у HAProxy и UniProxy: сайт выбирается по Host, у сайта свой бэкенд,
 соединения к бэкенду переиспользуются без тесного предела. Настройки, без которых прокси терял бы
 скорость на умолчаниях (число простаивающих соединений, размер буферов, счётчики Envoy), заданы в
-его пользу. HTTP/1.1 и h2c — на :8080, TCP — на :8090.
+его пользу. HTTP/1.1 и h2c — на :8080, TCP — на :8090, HTTPS — на :8443.
 """
 import os
 
+CERT, KEY = "/cfg/site.crt", "/cfg/site.key"
 IDLE = 4096  # простаивающих соединений к бэкенду: больше, чем одновременных запросов (256 x 10)
 
 
@@ -16,13 +17,18 @@ def nginx(args, out_dir, upstream):
     if args.mode == "tcp":
         return head + f"stream {{\n    server {{ listen 8090 reuseport backlog=4096; proxy_pass {upstream}; tcp_nodelay on; }}\n}}\n"
     log = "access_log /dev/stdout combined;" if args.log == "on" else "access_log off;"
+    tls = args.mode == "tls"
+    listen = "listen 8080;" + (" listen 8443 ssl;" if tls else "")
+    keys = (f"    ssl_certificate {CERT};\n    ssl_certificate_key {KEY};\n    ssl_protocols TLSv1.2 TLSv1.3;\n"
+            "    ssl_session_cache shared:SSL:10m;\n") if tls else ""
     sites = "".join(
         f"    upstream site{i} {{ server {upstream}; keepalive {IDLE}; keepalive_requests 100000000; }}\n"
-        f"    server {{ listen 8080; server_name site{i}.test; location / {{ proxy_pass http://site{i}; }} }}\n"
+        f"    server {{ {listen} server_name site{i}.test; location / {{ proxy_pass http://site{i}; }} }}\n"
         for i in range(1, args.sites + 1))
     return (head + "http {\n"
             f"    {log}\n"
             "    http2 on;\n"
+            f"{keys}"
             "    tcp_nodelay on;\n"
             "    keepalive_requests 100000000;\n"
             "    server_names_hash_max_size 4096;\n"
@@ -38,11 +44,15 @@ def caddy(args, out_dir, upstream):
     if args.mode == "tcp":
         raise SystemExit("caddy: TCP нет в стандартной сборке")
     log = "\tlog {\n\t\toutput stdout\n\t}\n" if args.log == "on" else ""
+    tls = args.mode == "tls"
+    scheme, port = ("https", 8443) if tls else ("http", 8080)
+    log += f"\ttls {CERT} {KEY}\n" if tls else ""
     sites = "".join(
-        f"http://site{i}.test:8080 {{\n{log}\treverse_proxy {upstream} {{\n\t\ttransport http {{\n"
+        f"{scheme}://site{i}.test:{port} {{\n{log}\treverse_proxy {upstream} {{\n\t\ttransport http {{\n"
         f"\t\t\tkeepalive_idle_conns_per_host {IDLE}\n\t\t}}\n\t}}\n}}\n"
         for i in range(1, args.sites + 1))
-    return "{\n\tadmin off\n\tauto_https off\n\tservers :8080 {\n\t\tprotocols h1 h2c\n\t}\n}\n" + sites
+    more = "\tdefault_sni site1.test\n" if tls else ""
+    return f"{{\n\tadmin off\n\tauto_https off\n{more}\tservers :{port} {{\n\t\tprotocols h1 {'h2' if tls else 'h2c'}\n\t}}\n}}\n" + sites
 
 
 def traefik(args, out_dir, upstream):
@@ -51,14 +61,18 @@ def traefik(args, out_dir, upstream):
         routes = ("tcp:\n  routers:\n    all: { rule: \"HostSNI(`*`)\", entryPoints: [tcp], service: origin }\n"
                   f'  services:\n    origin: {{ loadBalancer: {{ servers: [{{ address: "{upstream}" }}] }} }}\n')
     else:
-        entry = '  web: { address: ":8080" }\n'
+        entry = '  web: { address: ":%d" }\n' % (8443 if args.mode == "tls" else 8080)
+        tls = ", tls: {}" if args.mode == "tls" else ""
         every = range(1, args.sites + 1)
         routes = ("http:\n"
                   f"  serversTransports:\n    many: {{ maxIdleConnsPerHost: {IDLE} }}\n"
                   "  routers:\n"
-                  + "".join(f'    site{i}: {{ rule: "Host(`site{i}.test`)", entryPoints: [web], service: site{i} }}\n' for i in every)
+                  + "".join(f'    site{i}: {{ rule: "Host(`site{i}.test`)", entryPoints: [web], service: site{i}{tls} }}\n' for i in every)
                   + "  services:\n"
                   + "".join(f'    site{i}: {{ loadBalancer: {{ serversTransport: many, servers: [{{ url: "http://{upstream}" }}] }} }}\n' for i in every))
+    if args.mode == "tls":
+        pair = f"{{ certFile: {CERT}, keyFile: {KEY} }}"
+        routes += f"tls:\n  certificates: [{pair}]\n  stores: {{ default: {{ defaultCertificate: {pair} }} }}\n"
     with open(os.path.join(out_dir, "traefik-dynamic.yaml"), "w", encoding="utf-8") as f:
         f.write(routes)
     log = "accessLog: {}\n" if args.log == "on" else ""
@@ -93,5 +107,10 @@ def envoy(args, out_dir, upstream):
               "          route_config:\n            name: sites\n            virtual_hosts:\n"
               + "".join(f'            - {{ name: site{i}, domains: ["site{i}.test"], routes: [{{ match: {{ prefix: "/" }}, route: {{ cluster: site{i} }} }}] }}\n'
                         for i in every))
-    return (listener(8080, "envoy.filters.network.http_connection_manager", "http_connection_manager.v3.HttpConnectionManager", config)
+    if args.mode == "tls":
+        config += ("      transport_socket:\n        name: envoy.transport_sockets.tls\n        typed_config:\n"
+                   '          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext\n'
+                   "          common_tls_context:\n            alpn_protocols: [h2, http/1.1]\n"
+                   f"            tls_certificates: [{{ certificate_chain: {{ filename: {CERT} }}, private_key: {{ filename: {KEY} }} }}]\n")
+    return (listener(8443 if args.mode == "tls" else 8080, "envoy.filters.network.http_connection_manager", "http_connection_manager.v3.HttpConnectionManager", config)
             + "  clusters:\n" + "".join(cluster(f"site{i}") for i in every))

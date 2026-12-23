@@ -7,7 +7,8 @@
   python3 bench/gen.py --proxy-threads          # число CPU прокси из stand.env
 
 Режимы: http (по умолчанию) — маршрутизация по Host на 1 или 500 сайтов;
-tcp — L4-листенер :8090, один бэкенд (сценарий tcp_1site).
+tcp — L4-листенер :8090, один бэкенд (сценарий tcp_1site);
+tls — один сайт на :8443 с сертификатом /cfg/site.crt и ключом /cfg/site.key (site.pem — оба).
 
 Все бэкенды указывают на nginx (сервис backend, порт 8080). Для haproxy рядом с --out пишется
 карта sites.map. Контракт портов: HTTP/1.1 на :8080, h2c на :8081 (только haproxy), TCP на :8090.
@@ -70,6 +71,7 @@ def gen_haproxy(args, out_dir: str) -> str:
     return (tpl.replace("{{THREADS}}", str(args.threads))
                .replace("{{LOG_GLOBAL}}", log_global)
                .replace("{{LOG_DEFAULTS}}", log_defaults)
+               .replace("{{TLS_BIND}}", "\n    bind :8443 ssl crt /cfg/site.pem alpn h2,http/1.1" if args.mode == "tls" else "")
                .replace("{{BACKENDS}}", "\n".join(backends)))
 
 
@@ -79,6 +81,11 @@ def gen_uniproxy(args, out_dir: str) -> str:
         return ('listen: { http: ":8080" }\n'
                 "tcp:\n"
                 '  - listen: ":8090"\n'
+                f'    to: ["{UPSTREAM}"]\n')
+    if args.mode == "tls":
+        return ('listen: { http: ":8080", https: ":8443" }\n'
+                "tls: { default_cert: /cfg/site.pem }\n"
+                "sites:\n  site1.test:\n    tls: { cert: /cfg/site.crt, key: /cfg/site.key }\n"
                 f'    to: ["{UPSTREAM}"]\n')
     access = "stdout" if args.log == "on" else "off"
     lines = ['listen: { http: ":8080" }', f"log: {{ access: {access} }}", "sites:"]
@@ -99,7 +106,7 @@ def main() -> int:
     ap.add_argument("--proxy-threads", action="store_true", help="напечатать число CPU прокси и выйти")
     ap.add_argument("--client-threads", action="store_true", help="напечатать число CPU клиента и выйти")
     ap.add_argument("--proxy", choices=sorted(GENERATORS))
-    ap.add_argument("--mode", choices=["http", "tcp"], default="http")
+    ap.add_argument("--mode", choices=["http", "tcp", "tls"], default="http")
     ap.add_argument("--sites", type=int, choices=[1, 500], default=1)
     ap.add_argument("--log", choices=["on", "off"], default="off")
     ap.add_argument("--out")
@@ -117,7 +124,7 @@ def main() -> int:
         ap.error("нужны --proxy и --out")
     if args.threads is None:
         args.threads = cpuset_count(read_stand_env()["CPUSET_PROXY"])
-    if args.mode == "tcp":
+    if args.mode != "http":
         args.sites = 1
     out_dir = os.path.dirname(os.path.abspath(args.out))
     os.makedirs(out_dir, exist_ok=True)

@@ -2,12 +2,12 @@
 # Стенд: прогон сценариев против прокси или против nginx напрямую.
 #
 #   bench/run.sh <haproxy|uniproxy|nginx|caddy|traefik|envoy|nginx-direct> [--duration 30] [--connections 256] [--repeat 1]
-#                [--ref HEAD] [--label имя] [--only site,many,log,tcp]
+#                [--ref HEAD] [--label имя] [--only site,many,log,tcp,tls]
 #
 # nginx-direct бьёт в бэкенд мимо прокси: это потолок стенда.
 # --ref REF: коммит UniProxy, который собирается и меряется. --label: имя вместо uniproxy в путях
 # результатов (сравнение двух версий: bench/ab.py). STAND_ENV: другой файл раскладки CPU.
-# --only: части набора через запятую — один сайт, 500 сайтов, журнал, L4.
+# --only: части набора через запятую — один сайт, 500 сайтов, журнал, L4, HTTPS.
 # --repeat N: весь набор сценариев N раз подряд; в таблице медиана и разброс.
 # Результаты:
 #   bench/results/<дата>-<host>-<proxy>.md      подробный отчёт прокси;
@@ -28,7 +28,7 @@ CONN=256
 REPEAT=1
 REF=HEAD
 LABEL=""
-ONLY=site,many,log,tcp
+ONLY=site,many,log,tcp,tls
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --duration) DURATION="$2"; shift 2 ;;
@@ -70,7 +70,7 @@ case "$PROXY" in
   *) echo "неизвестный прокси: $PROXY (есть: haproxy, uniproxy, nginx, caddy, traefik, envoy, nginx-direct)" >&2; exit 2 ;;
 esac
 for part in ${ONLY//,/ }; do
-  case "$part" in site | many | log | tcp) ;; *) echo "неизвестная часть: $part (есть: site, many, log, tcp)" >&2; exit 2 ;; esac
+  case "$part" in site | many | log | tcp | tls) ;; *) echo "неизвестная часть: $part (есть: site, many, log, tcp, tls)" >&2; exit 2 ;; esac
 done
 PROXY_THREADS="$(python3 "$BENCH_DIR/gen.py" --proxy-threads)"
 export PROXY_THREADS
@@ -90,6 +90,7 @@ CUR=""  # каталог текущего прогона
 # Порты контракта: 8080 HTTP/1.1 (у UniProxy там же h2c), 8081 h2c у haproxy, 8090 TCP (L4). Бэкенд: backend:8080.
 H1_URL="http://proxy:8080/"
 TCP_URL="http://proxy:8090/"
+TLS_AT=site1.test:8443 # имя прокси в сети стенда: оно же в SNI
 H2_AUTH_PORT=8081
 WARMUP=5                   # прогрев: та же нагрузка, вывод отбрасывается
 
@@ -98,7 +99,7 @@ log() { echo "[$(date +%H:%M:%S)] $*" >&2; }
 # Ждём HTTP 200 по URL с Host: site1.test.
 wait_url() { # $1 = URL
   local tries=0 code
-  until code="$("${DC[@]}" exec -T client curl -s -o /dev/null -w '%{http_code}' -H 'Host: site1.test' "$1" 2>/dev/null)" && [[ "$code" == 200 ]]; do
+  until code="$("${DC[@]}" exec -T client curl -sk -o /dev/null -w '%{http_code}' -H 'Host: site1.test' "$1" 2>/dev/null)" && [[ "$code" == 200 ]]; do
     tries=$((tries + 1))
     if [[ $tries -gt 60 ]]; then log "прокси не ответил 200 на $1"; "${DC[@]}" logs proxy | tail -30 >&2; exit 1; fi
     sleep 0.5
@@ -124,12 +125,12 @@ check_routes() { # $1 = число сайтов, $2 = h1 | h1h2
   fi
 }
 
-# Запуск прокси с нужным конфигом. $1 = sites (1|500), $2 = log (on|off), $3 = mode (http|tcp).
+# Запуск прокси с нужным конфигом. $1 = sites (1|500), $2 = log (on|off), $3 = mode (http|tcp|tls).
 start_proxy() {
   python3 "$BENCH_DIR/gen.py" --proxy "$PROXY" --sites "$1" --log "$2" --mode "$3" \
     --out "$BENCH_DIR/.gen/$CFG_FILE"
   "${DC[@]}" up -d --no-build --force-recreate proxy >/dev/null
-  if [[ "$3" == tcp ]]; then wait_url "$TCP_URL"; else wait_url "$H1_URL"; fi
+  case "$3" in tcp) wait_url "$TCP_URL" ;; tls) wait_url "https://$TLS_AT/" ;; *) wait_url "$H1_URL" ;; esac
 }
 
 cpu_sample() { # $1 = файл вывода; снимок docker stats в середине прогона
@@ -184,6 +185,37 @@ h2_run() { # $1 = ячейка, $2 = сайтов
   grep -E 'Requests/sec|responses' "$CUR/$cell.txt" >&2 || true
 }
 
+# Один сайт по HTTPS через oha: $1 = ячейка, дальше свои ключи oha.
+tls_oha() {
+  local cell=$1; shift
+  log "oha $cell"
+  local common=(oha --no-tui --insecure -c "$CONN" --connect-to "site1.test:443:$TLS_AT" "$@" https://site1.test/)
+  "${DC[@]}" exec -T client "${common[@]}" -z "${WARMUP}s" >/dev/null 2>&1
+  "${DC[@]}" exec -T client "${common[@]}" -z "${DURATION}s" >"$CUR/$cell.txt" 2>&1 &
+  local p=$!
+  cpu_sample "$CUR/cpu_$cell.txt" &
+  local s=$!
+  wait "$p"; wait "$s" || true
+  grep -E 'Requests/sec|responses' "$CUR/$cell.txt" >&2 || true
+}
+
+# Полные рукопожатия без запросов: oha и wrk возобновляют сессии, openssl s_time -new — нет.
+# 32 процесса, каждый открывает соединения одно за другим.
+tls_handshakes() {
+  local cell=tls_handshake
+  log "openssl s_time $cell"
+  "${DC[@]}" exec -T -e AT="$TLS_AT" -e FOR="$DURATION" client sh -c '
+    for i in $(seq 32); do openssl s_time -connect "$AT" -new -time "$FOR" 2>/dev/null & done; wait' \
+    >"$CUR/$cell.out" 2>&1 &
+  local p=$!
+  cpu_sample "$CUR/cpu_$cell.txt" &
+  local s=$!
+  wait "$p"; wait "$s" || true
+  # "2048 connections in 10 real seconds, 0 bytes read per connection"
+  awk '/connections in .* real seconds/ { n += $1; t = $4 > t ? $4 : t } END { printf "Requests/sec: %.2f\n", t ? n / t : 0 }' \
+    "$CUR/$cell.out" | tee "$CUR/$cell.txt" >&2
+}
+
 mem_snapshot() { # RSS всех процессов прокси (мастер + рабочий у UniProxy) и docker stats после 500-сайтового прогона
   {
     # Сумма Pss по всем процессам прокси (у UniProxy это мастер и рабочий): страницы общего
@@ -229,6 +261,28 @@ part_tcp() {
   log "TCP (L4), 1 сайт"
   start_proxy 1 off tcp
   wrk_run tcp_1site "$TCP_URL" 1 "/"
+}
+
+part_tls() {
+  log "HTTPS, 1 сайт"
+  make_cert
+  start_proxy 1 off tls
+  echo "tls=$("${DC[@]}" exec -T client sh -c "openssl s_client -connect $TLS_AT -servername site1.test -brief </dev/null 2>&1" | grep -E 'Protocol|Ciphersuite|Peer Temp Key|Server Temp Key' | tr '\n' ' ')" | tee -a "$RAW/meta.txt" >&2
+  wrk_run tls_h1 "https://$TLS_AT/" 1 "/"
+  tls_oha tls_h2 --http-version 2 -p 10
+  wrk_run tls_64k "https://$TLS_AT/64k" 1 "/64k"
+  tls_oha tls_close --disable-keepalive
+  tls_handshakes
+}
+
+# Сертификат стенда: ECDSA P-256, как у Let's Encrypt. Ключ одноразовый, его читает любой прокси.
+make_cert() {
+  local gen="$BENCH_DIR/.gen"
+  [[ -s "$gen/site.pem" ]] && return
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 -subj /CN=site1.test \
+    -addext subjectAltName=DNS:site1.test -keyout "$gen/site.key" -out "$gen/site.crt" 2>/dev/null
+  cat "$gen/site.crt" "$gen/site.key" >"$gen/site.pem"
+  chmod 644 "$gen"/site.*
 }
 
 scenarios() {

@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [site, many, "log,tcp"]
+        part: [site, many, "log,tcp", tls]
     name: measure ${{ matrix.part }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
@@ -37,7 +37,7 @@ jobs:
       OTHERS: ${{ inputs.others }}
       ROUNDS: ${{ inputs.rounds }}
       PART: ${{ matrix.part }}
-      STAND_ENV: ${{ github.workspace }}/bench/stand.ci.env
+      STAND_ENV: ${{ github.workspace }}/bench/stand.ci${{ matrix.part == 'tls' && '-tls' || '' }}.env
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
