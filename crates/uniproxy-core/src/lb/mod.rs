@@ -16,12 +16,13 @@ mod pool;
 mod queue;
 mod server;
 mod strategy;
+mod track;
 
 pub use algo::{Algo, UnsupportedBalance};
 pub use hashed::{HashMethod, HashOptions};
 pub use history::Past;
 pub use lease::Lease;
-pub use picker::{PickError, Picker};
+pub use picker::{Meant, PickError, Picker};
 pub use pool::{Pool, PoolOptions, ServerSpec};
 pub use place::Addrs;
 pub use server::{AdminState, Server};

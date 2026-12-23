@@ -1163,6 +1163,7 @@ name = "uniproxy"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "rcgen",
  "rustls",
  "uniproxy-acl",
  "uniproxy-acme",
@@ -1174,6 +1175,7 @@ dependencies = [
  "uniproxy-io",
  "uniproxy-log",
  "uniproxy-rt",
+ "uniproxy-rules",
  "uniproxy-tls",
 ]
 
@@ -1226,6 +1228,7 @@ dependencies = [
  "uniproxy-rt",
  "uniproxy-stats",
  "uniproxy-stick",
+ "uniproxy-tls",
 ]
 
 [[package]]
@@ -1427,6 +1430,7 @@ dependencies = [
  "proptest",
  "regex",
  "uniproxy-acl",
+ "uniproxy-syslog",
  "uniproxy-time",
 ]
 
@@ -1470,13 +1474,16 @@ name = "uniproxy-tls"
 version = "0.0.0"
 dependencies = [
  "rcgen",
+ "ring",
  "rustls",
  "rustls-pki-types",
  "rustls-webpki",
  "time",
  "uniproxy-buf",
  "uniproxy-rt",
+ "uniproxy-time",
  "webpki-roots",
+ "x509-parser",
 ]
 
 [[package]]

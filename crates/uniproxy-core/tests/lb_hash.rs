@@ -154,7 +154,7 @@ fn a_full_server_is_stepped_over_like_a_retry() {
         let p = pool_with(specs, method, None);
         let picker = p.picker(0);
         // Server 0 is at its limit for the whole loop.
-        let _held = picker.pick_server(0, &[]).expect("server 0 is free");
+        let _held = picker.pick_again(0, &[]).expect("server 0 is free");
         for i in 0..1_000u64 {
             let key = key_of(i);
             let with_full = index(&picker, key, &[]);

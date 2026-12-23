@@ -41,6 +41,27 @@ fn listen_object(web: bool) -> Value {
     object(props, &["address"])
 }
 
+/// `listen.admin` в объектной форме: сокет, и TLS эндпоинта, если он нужен.
+fn admin_listen_object() -> Value {
+    let mut v = listen_object(false);
+    v["properties"]["tls"] = object(
+        json!({
+            "cert": { "type": "string", "minLength": 1, "description": "PEM сертификата эндпоинта (цепочка)." },
+            "key": { "type": "string", "minLength": 1, "description": "PEM ключа эндпоинта." }
+        }),
+        &["cert", "key"],
+    );
+    v["properties"]["client_auth"] = object(
+        json!({
+            "ca": { "type": "string", "minLength": 1, "description": "PEM с CA клиентских сертификатов." },
+            "verify": { "enum": ["required", "optional"], "default": "required" },
+            "crl": { "type": "string", "minLength": 1, "description": "PEM со списками отзыва (CRL) для этих CA." }
+        }),
+        &["ca"],
+    );
+    v
+}
+
 fn keepalive_schema(desc: &str) -> Value {
     json!({
         "description": desc,
@@ -219,7 +240,7 @@ fn listen_schema() -> Value {
     object(json!({
         "http": { "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/listenAddress" }, listen_object(true)] },
         "https": { "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/listenAddress" }, listen_object(true)] },
-        "admin": { "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/listenAddress" }, listen_object(false)] }
+        "admin": { "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/listenAddress" }, admin_listen_object()] }
     }), &[])
 }
 
@@ -228,6 +249,7 @@ fn global_tls_schema() -> Value {
         "acme_email": { "type": "string", "format": "email", "description": "Почта для ACME." },
         "acme_ca": { "type": "string", "pattern": "^https://", "description": "Каталог ACME, по умолчанию Let's Encrypt." },
         "storage": { "type": "string", "description": "Каталог для аккаунта и сертификатов ACME." },
+        "certs": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Файлы PEM (цепочка и ключ вместе, или рядом <файл>.key) и каталоги с ними." },
         "min_version": { "enum": ["1.2", "1.3"], "description": "Наименьшая версия TLS, по умолчанию \"1.2\"." },
         "max_version": { "enum": ["1.2", "1.3"], "description": "Наибольшая версия TLS, по умолчанию \"1.3\"." },
         "cipher_suites": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Наборы шифров TLS 1.2 и 1.3, по IANA или OpenSSL; пусто — все." },
@@ -239,7 +261,9 @@ fn global_tls_schema() -> Value {
 fn log_schema() -> Value {
     object(json!({
         "access": { "type": "string", "description": "stdout, stderr, off или путь к файлу." },
-        "format": { "enum": ["default", "json"] },
+        "format": log_format(&["httplog", "httpslog", "tcplog", "clf"], "Вид строк о запросах. По умолчанию default."),
+        "tcp_format": log_format(&["tcplog", "clf"], "Вид строк о соединениях tcp-слушателей. По умолчанию как format, а при формате HAProxy — tcplog."),
+        "separate_errors": { "type": "boolean", "description": "Строки об ошибках, таймаутах, повторах и ответах 5xx уходят в targets с уровнем err, а не info (option log-separate-errors). По умолчанию false." },
         "tag": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,32}$", "description": "Syslog-тег, по умолчанию uniproxy." },
         "targets": {
             "type": "array",
@@ -247,6 +271,12 @@ fn log_schema() -> Value {
             "items": { "type": "string", "minLength": 1 }
         }
     }), &[])
+}
+
+/// A layout of the log: ours, one of the `known` ones of HAProxy, or a log-format string.
+fn log_format(known: &[&str], description: &str) -> Value {
+    let names: Vec<&str> = ["default", "json"].iter().chain(known).copied().collect();
+    json!({ "description": description, "anyOf": [{ "enum": names }, { "type": "string", "pattern": "%" }] })
 }
 
 fn acls_schema() -> Value {
@@ -345,7 +375,10 @@ fn tcp_listener_schema() -> Value {
         "accept_proxy": { "type": "boolean", "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false." },
         "send_proxy": { "enum": ["off", "v1", "v2"], "description": "Отправлять бэкенду заголовок PROXY protocol. По умолчанию off." },
         "max_connections": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Максимум одновременных соединений. По умолчанию 100000." },
-        "retries": { "type": "integer", "minimum": 0, "maximum": 10, "description": "Повторы подключения к другим бэкендам при ошибке. По умолчанию 3." }
+        "retries": { "type": "integer", "minimum": 0, "maximum": 10, "description": "Повторы подключения к другим бэкендам при ошибке. По умолчанию 3." },
+        "log": { "type": "boolean", "description": "Писать соединения в журнал доступа. По умолчанию true." },
+        "dontlog_normal": { "type": "boolean", "description": "Не писать соединения, которые закончились хорошо (option dontlog-normal)." },
+        "dontlog_null": { "type": "boolean", "description": "Не писать соединения, по которым клиент не прислал ни байта (option dontlognull)." }
     }), &["listen", "to"])
 }
 

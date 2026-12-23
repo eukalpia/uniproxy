@@ -61,7 +61,7 @@ fn main() {
         let pool = Pool::new(vec![(server, 1, false)], Algo::RoundRobin);
         rt.run(move |ctx| {
             let (l, pool) = (l.clone(), pool.clone());
-            async move { serve(l.local(&ctx), pool.picker(ctx.index), Rc::new(config()), Default::default()).await }
+            async move { serve(l.local(&ctx), pool.picker(ctx.index), Rc::new(config()), Default::default(), None).await }
         })
         .unwrap();
     });

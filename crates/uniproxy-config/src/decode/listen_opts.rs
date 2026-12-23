@@ -30,6 +30,8 @@ pub(crate) const OBJECT_KEYS: &[&str] = &[
     "nolinger",
     "proxy_protocol",
 ];
+/// Ключи, которые есть только у `listen.admin`: TLS эндпоинта.
+const ADMIN_EXTRA_KEYS: &[&str] = &["tls", "client_auth"];
 const KEEPALIVE_KEYS: &[&str] = &["idle", "interval", "count"];
 const INT_MSG: &str = "ожидалось целое число";
 const KEEPALIVE_HINT: &str = "например: keepalive: {idle: 2m, interval: 30s, count: 5} или keepalive: true";
@@ -59,7 +61,11 @@ pub(crate) fn decode_listener(d: &mut Diags, node: &Node, role: Role) -> Option<
         let addr = decode_listen_addr(d, node)?;
         return Some((addr, ListenOptions::default()));
     }
-    let entries = fields(d, node, OBJECT_KEYS)?;
+    let mut keys = OBJECT_KEYS.to_vec();
+    if role == Role::Admin {
+        keys.extend_from_slice(ADMIN_EXTRA_KEYS);
+    }
+    let entries = fields(d, node, &keys)?;
     let addr = required(d, entries, node.pos, "address").and_then(|n| decode_listen_addr(d, n));
     let opts = decode_listen_options(d, entries, role);
     Some((addr?, opts?))

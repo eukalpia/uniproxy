@@ -5,10 +5,10 @@ use std::time::{Duration, SystemTime};
 
 use crate::line::LineBuf;
 
-/// One finished request, as the proxy knows it when the request ends.
+/// One finished request, or connection of a TCP listener, as the proxy knows it at the end.
 #[derive(Debug, Clone, Copy)]
 pub struct AccessRecord<'a> {
-    /// Time the request was accepted (or completed; the caller chooses and documents which).
+    /// When it ended.
     pub ts: SystemTime,
     /// Client peer address.
     pub client: SocketAddr,
@@ -18,20 +18,27 @@ pub struct AccessRecord<'a> {
     pub backend: &'a str,
     /// Upstream server address, if one was selected.
     pub server: Option<SocketAddr>,
+    /// `None`: a connection of a TCP listener.
+    pub request: Option<Request<'a>>,
+    /// Bytes received from the client.
+    pub bytes_in: u64,
+    /// Bytes sent to the client.
+    pub bytes_out: u64,
+    /// Total time from accept to end of response.
+    pub duration: Duration,
+    /// Two-letter termination state, for example `--` for normal completion.
+    pub termination: &'a str,
+}
+
+/// What a client has asked for, and the answer.
+#[derive(Debug, Clone, Copy)]
+pub struct Request<'a> {
     /// Request method.
     pub method: &'a str,
     /// Request target (path and query).
     pub path: &'a str,
     /// Response status code.
     pub status: u16,
-    /// Request body bytes received from the client.
-    pub bytes_in: u64,
-    /// Response bytes sent to the client.
-    pub bytes_out: u64,
-    /// Total time from accept to end of response.
-    pub duration: Duration,
-    /// Two-letter termination state, for example `--` for normal completion.
-    pub termination: &'a str,
 }
 
 /// Writes the default layout (without a trailing newline; [`LogHandle::log`](crate::LogHandle::log) adds it):
@@ -51,6 +58,7 @@ pub struct AccessRecord<'a> {
 /// - `frontend`, `backend`, `termination`, `method`, `path`: escaped with
 ///   [`LineBuf::push_escaped`], so they never contain spaces or control characters.
 /// - `ms`: duration in milliseconds with microsecond precision.
+/// - Without a request, `status` is `-` and the line ends after `termination`.
 pub fn format_default(rec: &AccessRecord<'_>, lb: &mut LineBuf<'_>) {
     lb.push_timestamp(rec.ts);
     lb.push_str(" ");
@@ -65,7 +73,10 @@ pub fn format_default(rec: &AccessRecord<'_>, lb: &mut LineBuf<'_>) {
         None => lb.push_str("-"),
     }
     lb.push_str(" ");
-    lb.push_u64(u64::from(rec.status));
+    match rec.request {
+        Some(r) => lb.push_u64(u64::from(r.status)),
+        None => lb.push_str("-"),
+    }
     lb.push_str(" ");
     lb.push_u64(rec.bytes_in);
     lb.push_str(" ");
@@ -74,11 +85,13 @@ pub fn format_default(rec: &AccessRecord<'_>, lb: &mut LineBuf<'_>) {
     lb.push_millis(rec.duration);
     lb.push_str(" ");
     lb.push_escaped(rec.termination);
-    lb.push_str(" \"");
-    lb.push_escaped(rec.method);
-    lb.push_str(" ");
-    lb.push_escaped(rec.path);
-    lb.push_str("\"");
+    if let Some(r) = rec.request {
+        lb.push_str(" \"");
+        lb.push_escaped(r.method);
+        lb.push_str(" ");
+        lb.push_escaped(r.path);
+        lb.push_str("\"");
+    }
 }
 
 /// Writes one JSON object (without a trailing newline):
@@ -88,6 +101,7 @@ pub fn format_default(rec: &AccessRecord<'_>, lb: &mut LineBuf<'_>) {
 ///  "method":"...","path":"...","status":N,"bytes_in":N,"bytes_out":N,"duration_us":N,"termination":"..."}
 /// ```
 ///
+/// Without a request there is no `method`, `path` and `status`.
 /// String values are escaped per RFC 8259: `"`, `\`, the short forms `\n \r \t`,
 /// other control characters, DEL and the C1 range (U+0080..U+009F) as `\u00XX`.
 /// All other text is written as UTF-8.
@@ -109,12 +123,14 @@ pub fn format_json(rec: &AccessRecord<'_>, lb: &mut LineBuf<'_>) {
         }
         None => lb.push_str("null"),
     }
-    lb.push_str(",\"method\":");
-    push_json_str(lb, rec.method);
-    lb.push_str(",\"path\":");
-    push_json_str(lb, rec.path);
-    lb.push_str(",\"status\":");
-    lb.push_u64(u64::from(rec.status));
+    if let Some(r) = rec.request {
+        lb.push_str(",\"method\":");
+        push_json_str(lb, r.method);
+        lb.push_str(",\"path\":");
+        push_json_str(lb, r.path);
+        lb.push_str(",\"status\":");
+        lb.push_u64(u64::from(r.status));
+    }
     lb.push_str(",\"bytes_in\":");
     lb.push_u64(rec.bytes_in);
     lb.push_str(",\"bytes_out\":");
@@ -155,4 +171,16 @@ fn push_json_str(lb: &mut LineBuf<'_>, s: &str) {
         }
     }
     lb.push_str("\"");
+}
+
+/// Whether something went wrong with a request or a connection that ended with these
+/// `termination` letters after so many `retries`. Not if the proxy has answered by itself (`L`):
+/// it was told to. This is what HAProxy's `dontlog-normal` and `log-separate-errors` go by;
+/// requests answered with 5xx count too.
+pub fn is_anomaly(termination: &str, retries: u32) -> bool {
+    match termination.as_bytes().first() {
+        None | Some(b'-') => retries > 0,
+        Some(b'L') => false,
+        Some(_) => true,
+    }
 }

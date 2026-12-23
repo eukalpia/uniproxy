@@ -26,6 +26,7 @@ mod route;
 mod rules;
 mod site;
 mod stick;
+mod track;
 mod tcp;
 mod timeouts;
 mod tls;
@@ -105,6 +106,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         None => Vec::new(),
     };
     check_errorfiles(d, root, &sites, &http_errors);
+    track::check_tracks(d, &sites);
     let (tls, log, limits) = (tls?, log?, limits?);
     Some(Config {
         http_errors,
@@ -112,6 +114,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
             http: listen.http.listener().map(|l| l.addr.clone()),
             https: listen.https.listener().map(|l| l.addr.clone()),
             admin: listen.admin.map(|a| a.addr),
+            admin_tls: listen.admin_tls,
             http_opts: listen.sockets.http,
             https_opts: listen.sockets.https,
             admin_opts: listen.sockets.admin,
@@ -141,6 +144,8 @@ fn decode_global_blocks(d: &mut Diags, entries: &[Entry]) -> (Option<GlobalTls>,
         None => Some(LogConfig {
             access: AccessLog::Stdout,
             format: LogFormat::Default,
+            tcp_format: LogFormat::Default,
+            separate_errors: false,
             tag: DEFAULT_LOG_TAG.to_string(),
             targets: Vec::new(),
         }),

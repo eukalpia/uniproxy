@@ -3,7 +3,7 @@
 use super::rules::select_acls;
 use super::timeouts::tarpit_of;
 use crate::extras::CacheDef;
-use crate::interp::{AclDef, CacheRef, Ctx, Proxy};
+use crate::interp::{AclDef, CacheRef, CertSource, Ctx, Proxy};
 use std::collections::HashMap;
 use uniproxy_config::model::{ByteSize, Compress, CompressAlgo, HeaderRules, RateLimit, Route, RuleText, Site, SiteCache, TlsMode};
 
@@ -178,14 +178,31 @@ fn site_cache(
     })
 }
 
+/// The certificate sources of a frontend's TLS binds, when they are a set (a directory, a
+/// crt-list, or several certificates) and not the one PEM file of a site. `None` for a site with
+/// its own file, and for a frontend without TLS.
+pub(super) fn pool_of(p: &Proxy) -> Option<Vec<String>> {
+    let first = p.binds.iter().find(|b| b.ssl)?;
+    match first.certs.as_slice() {
+        [CertSource::File(_)] => None,
+        sources => Some(
+            sources
+                .iter()
+                .map(|s| match s {
+                    CertSource::File(path) | CertSource::Dir(path) | CertSource::ListLine(path) => path.clone(),
+                })
+                .collect(),
+        ),
+    }
+}
+
 pub(super) fn tls_of(p: &Proxy, cx: &mut Ctx<'_>) -> Option<TlsMode> {
     let ssl: Vec<_> = p.binds.iter().filter(|b| b.ssl).collect();
     let Some(first) = ssl.first() else {
         return Some(TlsMode::Off);
     };
-    let crt = first.crt.clone()?;
     for b in &ssl {
-        if b.crt.as_deref() != Some(crt.as_str()) {
+        if b.certs != first.certs {
             cx.diags.error(
                 b.line,
                 "у фронтенда разные сертификаты: UniProxy берёт один сертификат на фронтенд",
@@ -193,6 +210,20 @@ pub(super) fn tls_of(p: &Proxy, cx: &mut Ctx<'_>) -> Option<TlsMode> {
             return None;
         }
     }
+    if let Some(paths) = pool_of(p) {
+        cx.diags.warn(
+            first.line,
+            format!(
+                "сертификаты {} берутся из общего набора tls.certs; сайты фронтенда получают tls: auto. Имена, которых нет в наборе, получат сертификат через ACME, как при tls: auto",
+                paths.join(", ")
+            ),
+        );
+        return Some(TlsMode::Auto);
+    }
+    let [CertSource::File(crt)] = first.certs.as_slice() else {
+        return None;
+    };
+    let crt = crt.clone();
     cx.diags.warn(
         first.line,
         format!("сертификат и ключ взяты из одного PEM-файла {crt}: проверьте, что UniProxy принимает такой файл"),
@@ -203,7 +234,7 @@ pub(super) fn tls_of(p: &Proxy, cx: &mut Ctx<'_>) -> Option<TlsMode> {
     })
 }
 
-/// The conditions of force-persist, ignore-persist and use-server of the backend.
+/// The conditions of force-persist, ignore-persist, use-server and stick of the backend.
 fn persist_conditions(b: &Proxy) -> impl Iterator<Item = &str> {
-    b.persist.conditions().map(|c| c.text.as_str())
+    b.persist.conditions().chain(b.stick.iter().filter_map(|s| s.cond.as_ref())).map(|c| c.text.as_str())
 }

@@ -87,11 +87,11 @@ fn log_format_string_is_kept_as_written() {
 
 #[test]
 fn the_first_of_two_different_log_formats_is_taken_with_a_warning() {
-    let mut src = site_with("", "    option httplog\n", "");
-    src.push_str("listen db\n    bind :5432\n    mode tcp\n    log-format \"%ci %ST\"\n    server d1 10.0.0.9:5432\n");
+    let mut src = tcp_with("", "    option tcplog\n");
+    src.push_str("listen more\n    bind :5433\n    mode tcp\n    log-format \"%ci %B\"\n    server d1 10.0.0.9:5432\n");
     let (cfg, diags) = ok(&src);
-    assert_eq!(cfg.log.format, LogFormat::Haproxy("httplog".into()));
-    assert!(diags.iter().any(|d| d.line == 13 && d.message.contains("формат журнала")), "{diags:#?}");
+    assert_eq!(cfg.log.tcp_format, LogFormat::Haproxy("tcplog".into()));
+    assert!(diags.iter().any(|d| d.line == 9 && d.message.contains("формат журнала")), "{diags:#?}");
 }
 
 #[test]
@@ -132,4 +132,42 @@ fn no_log_when_nothing_is_configured() {
     assert_eq!(cfg.log.access, AccessLog::Stdout);
     assert!(cfg.log.targets.is_empty());
     assert_eq!(cfg.log.tag, "uniproxy");
+}
+
+fn tcp_with(top: &str, extra: &str) -> String {
+    format!("{top}listen db\n    bind :5432\n    mode tcp\n{extra}    server d1 10.0.1.1:5432\n")
+}
+
+#[test]
+fn a_tcp_section_logs_if_it_has_a_log_line() {
+    let logging = |extra: &str| ok(&tcp_with("", extra)).0.tcp[0].logging;
+    let on = TcpLogging { on: true, dontlog_normal: false, dontlog_null: false };
+    assert_eq!(logging(""), TcpLogging { on: false, ..on });
+    assert_eq!(logging("    log global\n"), on);
+    assert_eq!(logging("    log global\n    no log\n"), TcpLogging { on: false, ..on });
+    let quiet = "    log global\n    option dontlognull\n    option dontlog-normal\n";
+    assert_eq!(logging(quiet), TcpLogging { on: true, dontlog_normal: true, dontlog_null: true });
+}
+
+#[test]
+fn sites_and_tcp_sections_have_a_format_each() {
+    let formats = |top: &str, extra: &str| {
+        let log = ok(&tcp_with(top, extra)).0.log;
+        (log.format, log.tcp_format)
+    };
+    let named = |f: &str| LogFormat::Haproxy(f.into());
+    assert_eq!(formats("", "    option tcplog\n"), (LogFormat::Default, named("tcplog")));
+    assert_eq!(formats("", "    option tcplog clf\n"), (LogFormat::Default, named("clf")));
+    assert_eq!(formats("", "    log-format \"%ci %B\"\n"), (LogFormat::Default, named("%ci %B")));
+    // `option httplog` from the defaults: HAProxy takes tcplog for a TCP section.
+    assert_eq!(formats("defaults\n    option httplog\n", ""), (LogFormat::Default, named("tcplog")));
+    let site = site_with("", "    option httplog\n", "");
+    assert_eq!(formats(&site, "    option tcplog\n"), (named("httplog"), named("tcplog")));
+}
+
+#[test]
+fn log_separate_errors_of_any_frontend_is_for_the_whole_log() {
+    let separate = |extra: &str| ok(&tcp_with("defaults\n    option log-separate-errors\n", extra)).0.log.separate_errors;
+    assert!(separate(""));
+    assert!(!separate("    no option log-separate-errors\n"));
 }

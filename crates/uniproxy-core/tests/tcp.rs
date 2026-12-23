@@ -107,7 +107,7 @@ fn start_proxy(backends: Vec<SocketAddr>, algo: Algo, cfg: TcpProxyConfig) -> So
     let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = l.local_addr().unwrap();
     let pool = Pool::new(backends.into_iter().map(|a| (a, 1, false)).collect(), algo);
-    rt::spawn(serve(LocalAccept::Own(l), pool.picker(0), Rc::new(cfg), Meter::default()));
+    rt::spawn(serve(LocalAccept::Own(l), pool.picker(0), Rc::new(cfg), Meter::default(), None));
     addr
 }
 

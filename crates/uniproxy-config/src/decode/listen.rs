@@ -6,6 +6,7 @@ use crate::syntax::{Entry, Kind, Node};
 use crate::value;
 
 use super::listen_opts::{ListenSockets, Role, decode_listener};
+use super::tls::decode_admin_tls;
 use super::util::{fields, get, typed};
 
 const LISTEN_KEYS: &[&str] = &["http", "https", "admin"];
@@ -82,12 +83,13 @@ pub(super) struct ListenBlock {
     pub(super) http: Web,
     pub(super) https: Web,
     pub(super) admin: Option<Listener>,
+    pub(super) admin_tls: Option<AdminTls>,
     pub(super) sockets: ListenSockets,
 }
 
 impl Default for ListenBlock {
     fn default() -> Self {
-        ListenBlock { http: Web::On(default_http()), https: Web::On(default_https()), admin: None, sockets: ListenSockets::default() }
+        ListenBlock { http: Web::On(default_http()), https: Web::On(default_https()), admin: None, admin_tls: None, sockets: ListenSockets::default() }
     }
 }
 
@@ -131,6 +133,9 @@ pub(super) fn decode_listen(d: &mut Diags, node: &Node) -> ListenBlock {
         return ListenBlock { http: Web::Bad, https: Web::Bad, ..ListenBlock::default() };
     };
     let mut block = ListenBlock::default();
+    if let Some(e) = get(entries, "admin") {
+        block.admin_tls = decode_admin_tls(d, &e.value).flatten();
+    }
     let mut one = |key: &str, role: Role, opts: &mut ListenOptions| -> Option<Web> {
         let node = &get(entries, key)?.value;
         if matches!(&node.kind, Kind::Scalar { text, .. } if text == "off") {

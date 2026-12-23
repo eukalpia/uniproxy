@@ -91,3 +91,22 @@ fn expect_continue_does_not_deadlock_on_servers_that_ignore_it() {
         assert_eq!(patient.body, b"5");
     });
 }
+
+/// difftest 546: a version there is not is the client's mistake. It was answered with the page
+/// for 500, because HAProxy has none for 505.
+#[test]
+fn an_unknown_version_is_not_a_fault_of_the_proxy() {
+    rt::block_on(async {
+        let b = backend(|_| ok("x"));
+        let p = proxy(&format!("sites:\n{}", site("t.test", b.addr)), HttpOptions::default());
+        let (first, second) = client(move || {
+            let mut s = connect(p);
+            s.write_all(b"GET /a HTTP/1.1\r\nHost: t.test\r\n\r\nGET /b HTTP/1.2\r\nHost: t.test\r\n\r\n").unwrap();
+            let mut pending = Vec::new();
+            (read_resp(&mut s, &mut pending, false), read_resp(&mut s, &mut pending, false))
+        })
+        .await;
+        assert_eq!((first.unwrap().status, second.unwrap().status), (200, 505));
+        assert_eq!(b.seen.borrow().len(), 1, "the backend saw the second request");
+    });
+}

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use uniproxy_acl::cond::AclSet;
 use uniproxy_admin::Admin;
 use uniproxy_config::Config;
-use uniproxy_config::model::{AccessLog, Address, ListenOptions, ProxyProtocol, TcpListener};
+use uniproxy_config::model::{AccessLog, Address, ListenOptions, ProxyProtocol, TcpListener, TcpLogging};
 use uniproxy_core::health::{CheckParams, run_tcp_checks};
 use uniproxy_core::lb::{Algo, Pool, ServerSpec};
 use uniproxy_core::meter::{Listener, Meters};
@@ -21,8 +21,16 @@ use uniproxy_http::{HttpOptions, HttpService, Worker, serve_http_with, serve_htt
 use uniproxy_log::{LogHandle, LogOptions, Logger, Sink};
 use uniproxy_rt::{self as rt, Runtime, SharedListener, ThreadCtx};
 
+use crate::tcp_log::{self, TcpFormat};
 use crate::{certs, servers, sockopts};
 use uniproxy_rt::note;
+
+/// The admin endpoint until its thread takes it: listener, state, and the TLS configuration if any.
+type AdminSlot = (SharedListener, Admin, Option<Arc<uniproxy_tls::ServerConfig>>);
+
+/// How long a client of the admin endpoint may take for its TLS handshake: as the head timeout
+/// of the sites.
+const ADMIN_HANDSHAKE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Everything the process serves. Building it opens every port and reads every key file;
 /// [`Services::run_on`] then needs no privileges.
@@ -32,8 +40,9 @@ pub(crate) struct Services {
     /// Counts what the listeners in `tcp` do.
     meters: Meters,
     /// The admin endpoint, taken by the thread that serves it.
-    admin: Mutex<Option<(SharedListener, Admin)>>,
+    admin: Mutex<Option<AdminSlot>>,
     logs: ThreadLogs,
+    tcp_logs: TcpLogs,
     /// Follows the addresses of the servers until dropped.
     _names: Names,
     /// Writes the access log until dropped.
@@ -42,6 +51,13 @@ pub(crate) struct Services {
 
 /// One access-log handle per thread, each taken once.
 type ThreadLogs = Vec<Mutex<Option<LogHandle>>>;
+
+/// The access log of the TCP listeners: what it looks like, and the handles.
+struct TcpLogs {
+    format: Arc<TcpFormat>,
+    separate_errors: bool,
+    handles: ThreadLogs,
+}
 
 struct Http {
     svc: Arc<HttpService>,
@@ -65,12 +81,29 @@ impl Services {
             note!("tcp {} -> {} server(s), {threads} thread(s)", l.shared.local_addr(), l.pool.servers().len());
         }
         let logger = logger(config)?;
-        let logs = (0..threads).map(|_| Mutex::new(logger.as_ref().map(Logger::handle))).collect();
+        let handles = |used: bool| (0..threads).map(|_| Mutex::new(logger.as_ref().filter(|_| used).map(Logger::handle))).collect();
+        let logs = handles(http.is_some());
+        let tcp_logs = TcpLogs {
+            format: Arc::new(TcpFormat::compile(&config.log.tcp_format, &acls)?),
+            separate_errors: config.log.separate_errors,
+            handles: handles(tcp.iter().any(|t| t.logging.on)),
+        };
         let meters = Meters::new(tcp.iter().map(Tcp::listener).collect(), threads)?;
         let admin = match &config.listen.admin {
             Some(address) => {
                 let shared = admin_listener(address, &config.listen.admin_opts)?;
-                Some((shared, admin(config, http.as_ref(), &meters, &names, &acls, threads)))
+                let tls = match &config.listen.admin_tls {
+                    Some(t) => Some(certs::admin_tls(t, &listener_params(&config.tls))?),
+                    None => None,
+                };
+                if tls.is_none() && config.api.token.is_some() && !shared.local_addr().ip().is_loopback() {
+                    note!(
+                        "warning: api.token is set and listen.admin {} is not on loopback without tls: the token \
+                         and the commands go in the clear. Add listen.admin: {{address, tls: {{cert, key}}}}.",
+                        shared.local_addr()
+                    );
+                }
+                Some((shared, admin(config, http.as_ref(), &meters, &names, &acls, threads), tls))
             }
             None => None,
         };
@@ -78,7 +111,7 @@ impl Services {
         for server in of_sites.chain(tcp.iter().map(|t| &t.pool)).flat_map(|p| p.servers()) {
             names.attach(server);
         }
-        Ok(Services { http, tcp, meters, _names: names, admin: Mutex::new(admin), logs, _logger: logger })
+        Ok(Services { http, tcp, meters, _names: names, admin: Mutex::new(admin), logs, tcp_logs, _logger: logger })
     }
 
     /// Starts this thread's share. Work that must happen once is done by thread 0.
@@ -103,14 +136,32 @@ impl Services {
                 rt::spawn(serve_http_with(shared.local(ctx), worker, h.proxy_protocol.0));
             }
         }
-        if first && let Some((l, admin)) = self.admin.lock().unwrap().take() {
-            rt::spawn(uniproxy_admin::serve(l.local(&ThreadCtx { index: 0, threads: 1 }), admin));
+        if first && let Some((l, admin, tls)) = self.admin.lock().unwrap().take() {
+            let accept = l.local(&ThreadCtx { index: 0, threads: 1 });
+            match tls {
+                None => rt::spawn(uniproxy_admin::serve(accept, admin, |tcp| async move { Some(tcp) })),
+                Some(cfg) => rt::spawn(uniproxy_admin::serve(accept, admin, move |tcp| {
+                    let cfg = cfg.clone();
+                    async move { uniproxy_tls::TlsStream::accept(tcp, cfg, ADMIN_HANDSHAKE).await.ok() }
+                })),
+            };
         }
+        let tcp_log = self.tcp_logs.handles[ctx.index].lock().unwrap().take().map(Rc::new);
         for (l, meter) in self.tcp.iter().zip(self.meters.of_thread(ctx.index)) {
             if first && let Some(check) = &l.health {
                 rt::spawn(run_tcp_checks(l.pool.clone(), check.clone()));
             }
-            rt::spawn(serve(l.shared.local(ctx), l.pool.picker(ctx.index), Rc::new(l.cfg.clone()), meter));
+            let journal = tcp_log.as_ref().filter(|_| l.logging.on).map(|log| {
+                let told = tcp_log::Listener {
+                    name: l.name(),
+                    pool: l.pool.clone(),
+                    meter: meter.clone(),
+                    logging: l.logging,
+                    separate_errors: self.tcp_logs.separate_errors,
+                };
+                tcp_log::journal(told, self.tcp_logs.format.clone(), log.clone())
+            });
+            rt::spawn(serve(l.shared.local(ctx), l.pool.picker(ctx.index), Rc::new(l.cfg.clone()), meter, journal));
         }
     }
 }
@@ -123,6 +174,7 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
     for t in &config.tcp {
         TcpRules::compile(&t.acls, &t.tcp_request, acls.clone())?;
     }
+    TcpFormat::compile(&config.log.tcp_format, &acls)?;
     if config.sites.is_empty() {
         return unread_lists(&acls);
     }
@@ -188,6 +240,8 @@ fn logger(config: &Config) -> Result<Option<Logger>, String> {
 
 /// What the admin endpoint shows: the sites, if there are any, and the TCP listeners.
 fn admin(config: &Config, http: Option<&Http>, meters: &Meters, names: &Names, acls: &AclSet, threads: usize) -> Admin {
+    // Without HTTPS there are no certificates; the commands for them still answer.
+    let certs = http.and_then(|h| h.https.as_ref()).map_or_else(|| Arc::new(uniproxy_tls::ServedCerts::empty()), |h| h.certs.clone());
     let mut proxies: Vec<_> = http.iter().map(|h| h.svc.overview()).collect();
     if !config.tcp.is_empty() {
         proxies.push(meters.overview().clone());
@@ -201,6 +255,7 @@ fn admin(config: &Config, http: Option<&Http>, meters: &Meters, names: &Names, a
         tables,
         tables_epoch,
         lists: acls.lists().clone(),
+        certs,
         resolvers: names.resolvers().to_vec(),
         token: config.api.token.clone(),
         threads,
@@ -237,13 +292,18 @@ pub(crate) struct Tcp {
     cfg: TcpProxyConfig,
     /// For all threads together.
     max_connections: u32,
+    logging: TcpLogging,
 }
 
 impl Tcp {
+    fn name(&self) -> String {
+        format!("tcp:{}", self.shared.local_addr())
+    }
+
     /// What the statistics show of it.
     fn listener(&self) -> Listener {
         Listener {
-            name: format!("tcp:{}", self.shared.local_addr()),
+            name: self.name(),
             pool: self.pool.clone(),
             max_connections: self.max_connections,
             check: self.health.as_ref().map(|h| CheckLayer::of(&h.probe)),
@@ -272,6 +332,9 @@ fn tcp(
             tls: tls.clone(),
             http2: b.http2,
             slowstart: b.slowstart,
+            disabled: b.disabled,
+            cut_when_down: b.shutdown_when_down,
+            cut_backups_when_back: b.shutdown_backups_when_up,
             ..ServerSpec::new(addrs)
         }));
     }
@@ -286,6 +349,7 @@ fn tcp(
         pool: Pool::with_limits(specs, algo),
         health: t.health.enabled.then(|| CheckParams::from(&t.health)),
         max_connections: t.max_connections,
+        logging: t.logging,
         cfg: TcpProxyConfig {
             connect_timeout: t.timeouts.connect,
             queue_timeout: t.timeouts.queue,
@@ -308,6 +372,8 @@ struct Https {
     tls: Arc<uniproxy_http::TlsConfigs>,
     /// Hosts served over HTTPS.
     hosts: Vec<String>,
+    /// The certificates behind `tls`, changed at run time by the admin endpoint.
+    certs: Arc<uniproxy_tls::ServedCerts>,
 }
 
 /// The listener's TLS settings from the top-level `tls` block.
@@ -361,6 +427,6 @@ fn https(
     let Some(address) = &config.listen.https else { return Ok(None) };
     let shared = listen(runtime, address, &config.listen.https_opts)?;
     note!("https {}", shared.local_addr());
-    Ok(Some((Https { shared, tls: Arc::new(tls), hosts: c.hosts }, c.acme)))
+    Ok(Some((Https { shared, tls: Arc::new(tls), hosts: c.hosts, certs: c.served }, c.acme)))
 }
 

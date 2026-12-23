@@ -4,6 +4,7 @@
 //! Methods with a default body are optional: the default is "not implemented" (for commands) or
 //! "nothing to report" (for listings), so a backend only overrides what it supports.
 
+use crate::certs::CertFiles;
 use crate::command::{AdminState, CounterScope, HealthState, MapEntry, MapKind, RateLimit, Weight};
 use crate::model::{Activity, Info, MapSummary, Resolver, ServerState, StatRow, TableSummary};
 
@@ -45,6 +46,12 @@ pub trait Backend {
     /// `shutdown session <id>`.
     fn shutdown_session(&mut self, _id: &str) -> Result<(), String> {
         Err(not_implemented("shutdown session"))
+    }
+
+    /// The certificate files for `show|new|set|commit|abort|del ssl cert`. `None`: the backend
+    /// keeps none, and the commands say so.
+    fn certs(&mut self) -> Option<&mut dyn CertFiles> {
+        None
     }
 
     /// Stick tables for `show table`, `set table`, `clear table`.

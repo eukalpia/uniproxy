@@ -17,6 +17,7 @@ mod persist;
 mod rate;
 mod rules;
 mod site;
+mod stick;
 mod site_opts;
 mod tcp;
 mod timeouts;
@@ -29,7 +30,7 @@ use crate::resolvers::ResolversDef;
 use crate::interp::{Ctx, GlobalOpts, Mode, Proxy};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
-use uniproxy_config::model::{Address, Dns, HttpErrors, ListenOptions, LogConfig, TlsVersion, Site, TcpListener, TlsMode, UserlistDef};
+use uniproxy_config::model::{Address, Dns, HttpErrors, ListenOptions, LogConfig, TlsVersion, Site, StickTableDef, TcpListener, TlsMode, UserlistDef};
 
 /// Итог построения: адреса listener-ов, сайты и TCP-листенеры.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +43,8 @@ pub struct Built {
     pub https_opts: ListenOptions,
     /// tls.min_version, when ssl-min-ver is set.
     pub tls_min: Option<TlsVersion>,
+    /// tls.certs: the files and directories that the frontends with a set of certificates use.
+    pub tls_certs: Vec<String>,
     /// limits.max_connections, from maxconn in global.
     pub max_connections: Option<u32>,
     /// limits.header_timeout, from timeout http-request.
@@ -54,6 +57,8 @@ pub struct Built {
     pub http_errors: Vec<HttpErrors>,
     /// `dns`: who resolves the names of servers (from the `resolvers` sections).
     pub dns: Dns,
+    /// The stick tables that `stick` lines keep clients in (`stick_tables` of the output).
+    pub stick_tables: Vec<StickTableDef>,
 }
 
 pub fn build(
@@ -78,6 +83,8 @@ pub fn build(
     let mut http_opts: listen::Slot<ListenOptions> = None;
     let mut https_opts: listen::Slot<ListenOptions> = None;
     let mut tls_min: listen::Slot<TlsVersion> = None;
+    // The set of certificates of tls.certs: one for the whole config, from the frontends that use one.
+    let mut tls_certs: Option<(Vec<String>, usize)> = None;
     let mut sites: Vec<Site> = Vec::new();
     let mut site_line: HashMap<String, usize> = HashMap::new();
     let mut tcp: Vec<TcpListener> = Vec::new();
@@ -103,6 +110,16 @@ pub fn build(
                             );
                             cx.diags.error(b.line, msg);
                         }
+                    }
+                }
+                if let Some(paths) = site::pool_of(p) {
+                    match &tls_certs {
+                        None => tls_certs = Some((paths, p.line)),
+                        Some((first, _)) if *first == paths => {}
+                        Some((_, first_line)) => cx.diags.error(
+                            p.line,
+                            format!("у фронтендов разные наборы сертификатов (первый на строке {first_line}): UniProxy держит один набор tls.certs"),
+                        ),
                     }
                 }
                 for (site, line) in http_frontend(p, &backends, caches, &lists, &page_names, cx) {
@@ -140,6 +157,7 @@ pub fn build(
         http_opts: http_opts.map(|(o, _)| o).unwrap_or_default(),
         https_opts: https_opts.map(|(o, _)| o).unwrap_or_default(),
         tls_min: tls_min.map(|(v, _)| v),
+        tls_certs: tls_certs.map(|(paths, _)| paths).unwrap_or_default(),
         max_connections: logs.max_connections,
         header_timeout: timeouts::header_timeout(proxies, cx),
         log: logs.log,
@@ -148,6 +166,7 @@ pub fn build(
         userlists,
         http_errors: pages,
         dns,
+        stick_tables: stick::tables(proxies, cx),
     }
 }
 

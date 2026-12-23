@@ -48,6 +48,11 @@ impl Expr {
         self.out
     }
 
+    /// The name of the fetch, if it reads the response.
+    pub fn response_fetch(&self) -> Option<&'static str> {
+        self.fetch.of_response().then_some(self.fetch.name)
+    }
+
     /// ACL matching: true when some value of the fetch, after the converters, satisfies
     /// `pred`. Multi-valued fetches (`hdr`, `cook`, ...) try every value, as HAProxy does;
     /// others behave like [`Expr::eval`]. A missing sample is `false`.

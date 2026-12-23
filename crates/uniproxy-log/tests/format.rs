@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, UNIX_EPOCH};
 
 use proptest::prelude::*;
-use uniproxy_log::{AccessRecord, LineBuf, format_default};
+use uniproxy_log::{AccessRecord, LineBuf, Request, format_default};
 
 fn sample(ts_ms: u64) -> AccessRecord<'static> {
     AccessRecord {
@@ -13,9 +13,7 @@ fn sample(ts_ms: u64) -> AccessRecord<'static> {
         frontend: "https-in",
         backend: "api",
         server: Some("10.1.2.3:8080".parse().unwrap()),
-        method: "GET",
-        path: "/v1/items?id=7",
-        status: 200,
+        request: Some(Request { method: "GET", path: "/v1/items?id=7", status: 200 }),
         bytes_in: 123,
         bytes_out: 4567,
         duration: Duration::from_micros(12_345),

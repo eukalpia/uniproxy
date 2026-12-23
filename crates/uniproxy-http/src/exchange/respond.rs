@@ -83,6 +83,7 @@ pub(super) async fn respond<O: Outlet>(
     if let Some(txn) = &plan.txn {
         txn.stick.answered(resp.status);
     }
+    stick_stores(&pages, plan, &resp, server, lease, *reused, ex);
     let server_close = connection_tokens(resp.headers).close || resp.version == Version::Http10;
     let cut_request = match asked {
         Asked::Whole => false,
@@ -216,6 +217,23 @@ pub(super) async fn respond<O: Outlet>(
         && w.svc.site_ext[plan.site].options.connection == uniproxy_config::model::ConnMode::KeepAlive
         && buf.as_ref().is_some_and(|b| b.is_empty());
     Ok(Passed { client_open: !close_client, server_clean, cut_request })
+}
+
+/// The stick entries of the request are written with the server that answered, as HAProxy does
+/// when the response arrives: before the rules on the response run. `stick store-response` reads
+/// the response as the server sent it.
+fn stick_stores(pages: &Pages<'_>, plan: &mut Plan, resp: &Response<'_, '_>, server: &ServerConn, lease: &Lease, reused: bool, ex: &Exchange) {
+    let Some(mut st) = plan.sticking.take() else { return };
+    let w = pages.w;
+    let Some(rs) = w.svc.route_sticks[plan.route].as_deref() else { return };
+    let mut scratch = uniproxy_acl::conv::Scratch::default();
+    if let Some(snap) = pages.snap.filter(|_| rs.stores_response) {
+        snap.with_ctx(w, plan.route, |req| {
+            let ctx = ResCtx { req, status: resp.status, headers: resp.headers, backend: Some(backend_view(server.transport(), lease, reused)), res_caps: &ex.resp_captures };
+            rs.on_response(&ctx, &mut scratch, &mut st);
+        });
+    }
+    st.commit(lease.server().stick_id(), crate::stick::clock(w.svc.epoch));
 }
 
 /// What the rules made of a response.

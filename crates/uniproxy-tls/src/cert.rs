@@ -9,6 +9,7 @@ use rustls::pki_types::pem::{Error as PemError, PemObject};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
+use rustls::{SignatureAlgorithm, SignatureScheme};
 
 use crate::error::Error;
 
@@ -22,14 +23,52 @@ use crate::error::Error;
 /// 4. else the handshake fails: no certificate is ever sent for a name it does not cover.
 ///
 /// A client that sends no SNI gets the default certificate, or fails the same way.
+///
+/// A name may have a certificate for each kind of key. The client gets the first it can verify,
+/// RSA last: its signatures cost many times more. Of two with the same kind of key the first
+/// added is served, as in HAProxy.
 #[derive(Default)]
 pub struct CertStore {
-    exact: HashMap<String, Arc<CertifiedKey>>,
+    exact: HashMap<String, Choice>,
     /// Keyed by the part after `*.`: `"example.com"` for `*.example.com`.
-    wildcard: HashMap<String, Arc<CertifiedKey>>,
+    wildcard: HashMap<String, Choice>,
     default: Option<Arc<CertifiedKey>>,
-    /// Names for `Debug` only; keys never leave this struct.
-    names: Vec<String>,
+}
+
+/// Why a certificate is served for a name. A better reason shuts out all the others.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Reason {
+    /// The configuration gives it to the site of this name.
+    ItsOwn,
+    /// It is given to another site, but has this name as well.
+    AnotherSites,
+    /// It is one of many, and has this name.
+    Common,
+}
+
+/// The certificates for one name, at most one for each kind of key.
+struct Choice {
+    reason: Reason,
+    keys: Vec<Arc<CertifiedKey>>,
+}
+
+impl Choice {
+    fn add(&mut self, reason: Reason, key: &Arc<CertifiedKey>) {
+        if reason < self.reason {
+            *self = Choice { reason, keys: Vec::new() };
+        }
+        let kind = key.key.algorithm();
+        if reason == self.reason && self.keys.iter().all(|k| k.key.algorithm() != kind) {
+            self.keys.push(key.clone());
+            self.keys.sort_by_key(|k| k.key.algorithm() == SignatureAlgorithm::RSA);
+        }
+    }
+
+    /// For a client that verifies `schemes`. If it can verify none of them, the handshake says so.
+    fn pick(&self, schemes: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        let fits = |k: &&Arc<CertifiedKey>| k.key.choose_scheme(schemes).is_some();
+        self.keys.iter().find(fits).or(self.keys.first()).cloned()
+    }
 }
 
 impl CertStore {
@@ -45,50 +84,98 @@ impl CertStore {
     /// SEC1 EC). The key must match the leaf certificate.
     pub fn from_pem(cert: &[u8], key: &[u8]) -> Result<CertStore, Error> {
         let mut store = CertStore::new();
-        let ck = store.add_pem(cert, key)?;
-        store.default = Some(ck);
+        store.default = Some(store.add_pem(cert, key)?);
         Ok(store)
     }
 
     /// Adds a certificate under the DNS names in its SAN list. Does not change the default.
-    /// Returns the certified key so callers can inspect it; a name already registered is
-    /// replaced by the later certificate.
+    /// Returns the certified key so callers can inspect it.
     pub fn add_pem(&mut self, cert: &[u8], key: &[u8]) -> Result<Arc<CertifiedKey>, Error> {
-        let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert)
-            .collect::<Result<_, _>>()
-            .map_err(|e| Error::Pem(e.to_string()))?;
-        if chain.is_empty() {
-            return Err(Error::MissingCertificate);
-        }
-        let key = PrivateKeyDer::from_pem_slice(key).map_err(|e| match e {
-            PemError::NoItemsFound => Error::MissingKey,
-            other => Error::Pem(other.to_string()),
-        })?;
-        let signing = any_supported_type(&key)?;
-        let ck = Arc::new(CertifiedKey::new(chain, signing));
-        ck.keys_match()?;
-
-        let names = dns_names(&ck.cert[0])?;
-        for name in names {
-            self.names.push(name.clone());
-            if let Some(parent) = name.strip_prefix("*.") {
-                self.wildcard.insert(parent.to_string(), ck.clone());
-            } else {
-                self.exact.insert(name, ck.clone());
-            }
-        }
-        Ok(ck)
+        let certified = certified_from_pem(cert, key)?;
+        self.insert(&certified, &[]);
+        Ok(certified.key)
     }
 
-    /// The certificate for `sni` under the rules above, without the default fallback.
-    fn lookup(&self, sni: &str) -> Option<Arc<CertifiedKey>> {
+    /// Whether no certificate is registered.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.exact.is_empty() && self.wildcard.is_empty()
+    }
+
+    /// Registers a checked certificate under its names. `sites`: the names of the sites that the
+    /// configuration gives it to; it is served for those that it covers, whatever else there is.
+    pub(crate) fn insert(&mut self, certified: &Certified, sites: &[String]) {
+        for site in sites.iter().filter(|s| certified.covers(s)) {
+            self.add(site, Reason::ItsOwn, &certified.key);
+        }
+        let reason = if sites.is_empty() { Reason::Common } else { Reason::AnotherSites };
+        for name in &certified.names {
+            self.add(name, reason, &certified.key);
+        }
+    }
+
+    fn add(&mut self, name: &str, reason: Reason, key: &Arc<CertifiedKey>) {
+        let (names, name) = match name.strip_prefix("*.") {
+            Some(parent) => (&mut self.wildcard, parent),
+            None => (&mut self.exact, name),
+        };
+        names.entry(name.to_ascii_lowercase()).or_insert_with(|| Choice { reason, keys: Vec::new() }).add(reason, key);
+    }
+
+    fn find(&self, sni: &str) -> Option<&Choice> {
         let name = sni.to_ascii_lowercase();
-        if let Some(ck) = self.exact.get(&name) {
-            return Some(ck.clone());
-        }
-        let (_, parent) = name.split_once('.')?;
-        self.wildcard.get(parent).cloned()
+        self.exact.get(&name).or_else(|| self.wildcard.get(name.split_once('.')?.1))
     }
+
+    #[cfg(test)]
+    pub(crate) fn served_to_all(&self, sni: &str) -> Option<Arc<CertifiedKey>> {
+        self.find(sni)?.pick(&[])
+    }
+
+    /// Whether some certificate covers `sni`, the default one not counted.
+    pub(crate) fn covers(&self, sni: &str) -> bool {
+        self.find(sni).is_some()
+    }
+}
+
+/// A certificate that has passed the checks of [`certified_from_pem`]: its key matches its leaf,
+/// and its names are known.
+pub(crate) struct Certified {
+    pub(crate) key: Arc<CertifiedKey>,
+    pub(crate) names: Vec<String>,
+}
+
+impl Certified {
+    /// Whether it is good for the site `host`, which may be a wildcard itself.
+    pub(crate) fn covers(&self, host: &str) -> bool {
+        let parent = |name: &str| name.split_once('.').map(|(_, parent)| parent.to_ascii_lowercase());
+        self.names.iter().any(|n| n.eq_ignore_ascii_case(host) || n.starts_with("*.") && parent(n) == parent(host))
+    }
+}
+
+/// Parses a PEM chain (leaf first) and a PEM key, and checks that the key fits the leaf and
+/// that the leaf has a DNS name. `cert` and `key` may be the same text: each reads its own
+/// blocks.
+pub(crate) fn certified_from_pem(cert: &[u8], key: &[u8]) -> Result<Certified, Error> {
+    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert)
+        .collect::<Result<_, _>>()
+        .map_err(|e| Error::Pem(e.to_string()))?;
+    if chain.is_empty() {
+        return Err(Error::MissingCertificate);
+    }
+    let key = PrivateKeyDer::from_pem_slice(key).map_err(|e| match e {
+        PemError::NoItemsFound => Error::MissingKey,
+        other => Error::Pem(other.to_string()),
+    })?;
+    let signing = any_supported_type(&key)?;
+    let ck = CertifiedKey::new(chain, signing);
+    ck.keys_match()?;
+    let names = dns_names(&ck.cert[0])?;
+    Ok(Certified { key: Arc::new(ck), names })
+}
+
+/// Whether `pem` holds a private key, so that it needs no separate key file.
+pub fn pem_has_key(pem: &[u8]) -> bool {
+    PrivateKeyDer::from_pem_slice(pem).is_ok()
 }
 
 /// Lower-cased DNS SANs of a leaf certificate. Wildcards keep their `*.` prefix.
@@ -104,17 +191,16 @@ fn dns_names(leaf: &CertificateDer<'_>) -> Result<Vec<String>, Error> {
 
 impl ResolvesServerCert for CertStore {
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        match client_hello.server_name() {
-            Some(sni) => self.lookup(sni).or_else(|| self.default.clone()),
-            None => self.default.clone(),
-        }
+        let of_name = client_hello.server_name().and_then(|sni| self.find(sni));
+        of_name.and_then(|c| c.pick(client_hello.signature_schemes())).or_else(|| self.default.clone())
     }
 }
 
 impl fmt::Debug for CertStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CertStore")
-            .field("names", &self.names)
+            .field("names", &self.exact.keys())
+            .field("wildcards", &self.wildcard.keys())
             .field("has_default", &self.default.is_some())
             .finish()
     }
@@ -138,7 +224,7 @@ impl ReloadableCerts {
         *self.current.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(store);
     }
 
-    fn get(&self) -> Arc<CertStore> {
+    pub(crate) fn get(&self) -> Arc<CertStore> {
         self.current.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 }
@@ -146,5 +232,88 @@ impl ReloadableCerts {
 impl ResolvesServerCert for ReloadableCerts {
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         self.get().resolve(client_hello)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A key that can say what it is and which schemes it signs with, and nothing else.
+    #[derive(Debug)]
+    struct Only(SignatureAlgorithm, SignatureScheme);
+
+    impl rustls::sign::SigningKey for Only {
+        fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn rustls::sign::Signer>> {
+            #[derive(Debug)]
+            struct Signs(SignatureScheme);
+            impl rustls::sign::Signer for Signs {
+                fn sign(&self, _: &[u8]) -> Result<Vec<u8>, rustls::Error> {
+                    unreachable!("nothing is signed here")
+                }
+                fn scheme(&self) -> SignatureScheme {
+                    self.0
+                }
+            }
+            offered.contains(&self.1).then(|| Box::new(Signs(self.1)) as Box<dyn rustls::sign::Signer>)
+        }
+        fn algorithm(&self) -> SignatureAlgorithm {
+            self.0
+        }
+    }
+
+    const EC: SignatureScheme = SignatureScheme::ECDSA_NISTP256_SHA256;
+    const PSS: SignatureScheme = SignatureScheme::RSA_PSS_SHA256;
+
+    fn certified(names: &[&str], alg: SignatureAlgorithm, scheme: SignatureScheme) -> Certified {
+        let key = Arc::new(CertifiedKey::new(Vec::new(), Arc::new(Only(alg, scheme))));
+        Certified { key, names: names.iter().map(|n| n.to_string()).collect() }
+    }
+
+    fn rsa(names: &[&str]) -> Certified {
+        certified(names, SignatureAlgorithm::RSA, PSS)
+    }
+
+    fn ecdsa(names: &[&str]) -> Certified {
+        certified(names, SignatureAlgorithm::ECDSA, EC)
+    }
+
+    fn is(store: &CertStore, name: &str, schemes: &[SignatureScheme], want: &Certified) -> bool {
+        store.find(name).and_then(|c| c.pick(schemes)).is_some_and(|got| Arc::ptr_eq(&got, &want.key))
+    }
+
+    #[test]
+    fn a_name_has_a_certificate_for_each_kind_of_key_and_rsa_is_the_last_resort() {
+        let (r1, e1, r2, e2) = (rsa(&["a.test"]), ecdsa(&["a.test"]), rsa(&["a.test"]), ecdsa(&["a.test"]));
+        let mut store = CertStore::new();
+        for c in [&r1, &e1, &r2, &e2] {
+            store.insert(c, &[]);
+        }
+        assert!(is(&store, "a.test", &[PSS, EC], &e1), "the client can do both");
+        assert!(is(&store, "A.test", &[PSS], &r1), "an old client without ECDSA");
+        assert!(is(&store, "a.test", &[SignatureScheme::ED25519], &e1), "neither: the handshake fails with a reason");
+    }
+
+    #[test]
+    fn a_better_reason_shuts_out_the_others_in_any_order() {
+        let (common, own, neighbour) = (ecdsa(&["a.test", "b.test"]), rsa(&["a.test", "c.test"]), rsa(&["b.test"]));
+        let files: [(&Certified, &[String]); 3] = [(&common, &[]), (&own, &["a.test".into()]), (&neighbour, &["x.test".into()])];
+        for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+            let mut store = CertStore::new();
+            for i in order {
+                store.insert(files[i].0, files[i].1);
+            }
+            assert!(is(&store, "a.test", &[PSS, EC], &own), "{order:?}");
+            assert!(is(&store, "b.test", &[PSS, EC], &neighbour), "{order:?}");
+            assert!(!store.covers("x.test"), "no certificate goes out for a name that it does not have");
+        }
+    }
+
+    #[test]
+    fn a_wildcard_covers_one_label() {
+        let w = ecdsa(&["*.a.test"]);
+        for (host, want) in [("b.a.test", true), ("*.a.test", true), ("B.A.test", true), ("a.test", false), ("c.b.a.test", false), ("*", false)] {
+            assert_eq!(w.covers(host), want, "{host}");
+        }
     }
 }

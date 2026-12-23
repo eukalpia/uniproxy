@@ -5,7 +5,6 @@ use std::marker::PhantomData;
 use std::net::IpAddr;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
 use std::task::Poll;
 use std::time::Duration;
 
@@ -14,8 +13,8 @@ use super::hashed::{HashMethod, Table, bound};
 use super::keys::{client_key, mix64};
 use super::lease::Lease;
 use super::pool::Pool;
-use super::queue::QueueGuard;
-use super::server::AdminState;
+use super::queue::{WaitQueue, Waiting};
+use super::server::Server;
 use super::strategy::RrState;
 
 /// Почему не удалось получить сервер.
@@ -25,6 +24,27 @@ pub enum PickError {
     NoServer,
     /// Все доступные серверы заняты до `max_connections`, а очередь истекла.
     QueueTimeout,
+}
+
+/// What says which server a request is meant for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Meant<'a> {
+    /// `use-server`.
+    Index(usize),
+    /// The value of a persistence cookie.
+    Cookie(&'a [u8]),
+    /// What a stick table keeps ([`Server::stick_id`]).
+    Stick(i32),
+}
+
+impl Meant<'_> {
+    fn is(self, index: usize, server: &Server) -> bool {
+        match self {
+            Meant::Index(i) => i == index,
+            Meant::Cookie(value) => !value.is_empty() && server.cookie.as_deref() == Some(value),
+            Meant::Stick(id) => server.stick_id() == id,
+        }
+    }
 }
 
 /// Результат одной попытки выбора.
@@ -108,40 +128,35 @@ impl Picker {
         self.table.borrow().rebuilds()
     }
 
-    /// `use-server`: the server at `index`, if it can take the request now: up, not in
-    /// maintenance, weight above zero, not in `avoid`, and with a free slot. A draining server
-    /// still takes it, as in HAProxy.
-    pub fn pick_server(&self, index: usize, avoid: &[usize]) -> Option<Lease> {
-        let s = self.pool.servers.get(index)?;
-        if avoid.contains(&index) || !(s.is_up() && s.admin_state() != AdminState::Maint && s.weight() > 0) {
-            return None;
-        }
+    /// `prefer-last-server`: the server at `index`, if the balancer could choose it as well.
+    pub fn pick_again(&self, index: usize, avoid: &[usize]) -> Option<Lease> {
+        let s = self.pool.servers.get(index).filter(|s| s.usable() && !avoid.contains(&index))?;
         Lease::try_new(Arc::clone(s), index)
     }
 
-    /// Persistence: the server whose cookie value is `id`, if it can take the request.
-    ///
-    /// As in HAProxy (`stream.c`), a server in DOWN or maintenance does not get its cookie's
-    /// clients, unless `forced` (`option persist`). A DRAIN server still does: draining only
-    /// stops new load-balanced traffic. Weight 0 takes no traffic at all. Servers in `avoid`
-    /// are never chosen. `None` means the cookie is ignored and the normal balancer picks.
-    pub fn pick_by_cookie(&self, id: &[u8], avoid: &[usize], forced: bool) -> Option<Lease> {
-        if id.is_empty() {
-            return None;
+    /// The index of the server a request is meant for, if that one [takes](Server::takes_its_own)
+    /// such requests or `forced` (`option persist`, `force-persist`), and is not in `avoid`.
+    pub fn find(&self, meant: Meant<'_>, avoid: &[usize], forced: bool) -> Option<usize> {
+        let mut servers = self.pool.servers.iter().enumerate();
+        servers.position(|(i, s)| meant.is(i, s) && !avoid.contains(&i) && (forced || s.takes_its_own()))
+    }
+
+    /// A place on the server at `index`, which [`Picker::find`] has found. If it has none, waits
+    /// for one up to `limit`. `None`: the balancer is to choose, because the server has gone away
+    /// meanwhile or as many wait for it as may (`maxqueue`).
+    pub async fn wait_for(&self, index: usize, forced: bool, limit: Duration) -> Result<Option<Lease>, PickError> {
+        let server = &self.pool.servers[index];
+        let attempt = || match forced || server.takes_its_own() {
+            true => Lease::try_new(Arc::clone(server), index).map(Some),
+            false => Some(None),
+        };
+        if let Some(answer) = attempt() {
+            return Ok(answer);
         }
-        for (i, s) in self.pool.servers.iter().enumerate() {
-            if s.cookie.as_deref() != Some(id) || avoid.contains(&i) {
-                continue;
-            }
-            let ok = forced || (s.is_up() && s.admin_state() != AdminState::Maint && s.weight() > 0);
-            if !ok {
-                continue;
-            }
-            if let Some(l) = Lease::try_new(Arc::clone(s), i) {
-                return Some(l);
-            }
+        if server.queue_is_full() {
+            return Ok(None);
         }
-        None
+        self.wait_in(&server.own_queue, limit, attempt).await
     }
 
     /// Как [`Picker::pick_wait`], с ключом запроса для [`Algo::Hash`] (хеш пути, заголовка).
@@ -150,31 +165,27 @@ impl Picker {
         client: IpAddr,
         key: Option<u64>,
         avoid: &[usize],
-        queue_timeout: Duration,
+        limit: Duration,
     ) -> Result<Lease, PickError> {
-        match self.attempt(client, key, avoid) {
-            Attempt::Got(l) => return Ok(l),
-            Attempt::None => return Err(PickError::NoServer),
-            Attempt::Full => {}
-        }
-        let queue = &self.pool.queue;
-        let id = queue.next_id.fetch_add(1, Relaxed);
-        let guard = QueueGuard { queue, id };
-        let wait = std::future::poll_fn(|cx| {
-            // Register first, then re-check: a release between the two cannot be missed.
-            queue.register(id, cx.waker(), false);
-            match self.attempt(client, key, avoid) {
-                Attempt::Got(l) => Poll::Ready(Ok(l)),
-                Attempt::None => Poll::Ready(Err(PickError::NoServer)),
-                Attempt::Full => Poll::Pending,
-            }
-        });
-        let r = match uniproxy_rt::timeout(queue_timeout, wait).await {
-            Ok(r) => r,
-            Err(_) => Err(PickError::QueueTimeout),
+        let attempt = || match self.attempt(client, key, avoid) {
+            Attempt::Got(l) => Some(Ok(l)),
+            Attempt::None => Some(Err(PickError::NoServer)),
+            Attempt::Full => None,
         };
-        drop(guard);
-        r
+        match attempt() {
+            Some(answer) => answer,
+            None => self.wait_in(&self.pool.queue, limit, attempt).await?,
+        }
+    }
+
+    /// Repeats `attempt` whenever `queue` wakes this request, until there is an answer.
+    async fn wait_in<T>(&self, queue: &WaitQueue, limit: Duration, mut attempt: impl FnMut() -> Option<T>) -> Result<T, PickError> {
+        let waiting = Waiting::new(&self.pool, queue);
+        let answer = std::future::poll_fn(|cx| {
+            waiting.register(cx.waker());
+            attempt().map_or(Poll::Pending, Poll::Ready)
+        });
+        uniproxy_rt::timeout(limit, answer).await.map_err(|_| PickError::QueueTimeout)
     }
 
     fn attempt(&self, client: IpAddr, key: Option<u64>, avoid: &[usize]) -> Attempt {

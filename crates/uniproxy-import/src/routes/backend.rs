@@ -1,8 +1,8 @@
 //! Бэкенд: список серверов и TLS к серверам.
 
-use crate::interp::{Ctx, Proxy, Server};
+use crate::interp::{Ctx, Server};
 use std::time::Duration;
-use uniproxy_config::model::Backend;
+use uniproxy_config::model::{Backend, ProxyProtocol};
 
 /// `verify`, `ca-file` and `sni` of the TLS servers: UniProxy has one setting per route.
 pub(super) fn backend_tls_of(
@@ -44,20 +44,13 @@ pub(super) fn backend_tls_of(
     Some(out)
 }
 
-pub(super) fn enabled_servers(back: &Proxy) -> Vec<&Server> {
-    back.servers
-        .iter()
-        .filter(|s| s.params.disabled != Some(true))
-        .collect()
-}
-
 pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<Backend>> {
     let mut out: Vec<Backend> = Vec::new();
     for s in servers {
         let addr = s.addr.clone()?;
         let weight = s.params.weight.unwrap_or(1);
-        if !(1..=256).contains(&weight) {
-            cx.diags.error(s.line, format!("weight сервера \"{}\" = {weight} вне диапазона 1..256: для выключенного сервера используйте disabled", s.name));
+        if weight > 256 {
+            cx.diags.error(s.line, format!("weight сервера \"{}\" = {weight} больше 256", s.name));
             return None;
         }
         if out.iter().any(|b| b.addr == addr) {
@@ -72,6 +65,12 @@ pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<
             tls: s.params.ssl.unwrap_or(false),
             http2: s.params.http2.unwrap_or(false),
             slowstart: s.params.slowstart.map(Duration::from_millis),
+            send_proxy: s.params.send_proxy.unwrap_or(ProxyProtocol::Off),
+            disabled: s.params.disabled == Some(true),
+            maxqueue: s.params.maxqueue.unwrap_or(0),
+            shutdown_when_down: s.params.more.shutdown_when_down,
+            shutdown_backups_when_up: s.params.more.shutdown_backups_when_up,
+            check: server_check(s, cx),
             ..Backend::new(addr)
         });
     }
@@ -86,4 +85,17 @@ pub(super) fn hash_of(back: &crate::interp::Proxy) -> uniproxy_config::model::Ha
         h.balance_factor = factor;
     }
     h
+}
+
+/// `port` and `addr` of a server: its own check address, which needs the server's `check`.
+fn server_check(s: &Server, cx: &mut Ctx<'_>) -> Option<uniproxy_config::model::ServerCheck> {
+    let (port, addr) = (s.params.more.check_port, s.params.more.check_addr);
+    if port.is_none() && addr.is_none() {
+        return None;
+    }
+    if s.params.check != Some(true) {
+        cx.diags.error(s.line, format!("сервер \"{}\": port и addr проверки без check: проверки не будет", s.name));
+        return None;
+    }
+    Some(uniproxy_config::model::ServerCheck { port, addr })
 }

@@ -27,6 +27,10 @@ fn name(host: &str, port: u16) -> Address {
 
 fn default_health() -> HealthCheck {
     HealthCheck {
+        port: None,
+        addr: None,
+        tls: None,
+        send_proxy: None,
         enabled: true,
         path: Some("/".into()),
         every: Duration::from_secs(5),
@@ -92,34 +96,12 @@ fn shorthand_to_becomes_one_catch_all_route_with_defaults_filled() {
     assert_eq!(
         p.backends,
         vec![
-            Backend {
-                addr: Address::Ip("10.0.0.1:8080".parse::<SocketAddr>().unwrap()),
-                weight: 1,
-                backup: false,
-                max_connections: None,
-            tls: false,
-            http2: false,
-            slowstart: None,
-            cookie: None,
-            name: None,
-            minconn: None,
-            replicas: Replicas::One,
-            },
-            Backend {
-                addr: name("db", 8080),
-                weight: 1,
-                backup: false,
-                max_connections: None,
-            tls: false,
-            http2: false,
-            slowstart: None,
-            cookie: None,
-            name: None,
-            minconn: None,
-            replicas: Replicas::One,
-            },
+            Backend::new(Address::Ip("10.0.0.1:8080".parse::<SocketAddr>().unwrap())),
+            Backend::new(name("db", 8080)),
         ]
     );
+    let b = &p.backends[0];
+    assert_eq!((b.weight, b.backup, b.max_connections, b.tls), (1, false, None, false));
 }
 
 #[test]
@@ -134,6 +116,7 @@ fn minimal_config_has_visible_global_defaults() {
             http_opts: Default::default(),
             https_opts: Default::default(),
             admin_opts: Default::default(),
+            admin_tls: None,
         }
     );
     assert_eq!(c.tls, GlobalTls::default());
@@ -142,6 +125,8 @@ fn minimal_config_has_visible_global_defaults() {
         LogConfig {
             access: AccessLog::Stdout,
             format: LogFormat::Default,
+            tcp_format: LogFormat::Default,
+            separate_errors: false,
             tag: "uniproxy".into(),
             targets: Vec::new(),
         }
@@ -161,17 +146,9 @@ fn single_backend_scalar_and_object_forms() {
     assert_eq!(
         proxy(&c.sites[0].routes[0]).backends,
         vec![Backend {
-            addr: name("a", 1),
             weight: 4,
             backup: true,
-            max_connections: None,
-            tls: false,
-            http2: false,
-            slowstart: None,
-            cookie: None,
-            name: None,
-            minconn: None,
-            replicas: Replicas::One,
+            ..Backend::new(name("a", 1))
         }]
     );
 }
@@ -185,30 +162,12 @@ fn backend_object_form_with_defaults() {
         proxy(&c.sites[0].routes[0]).backends,
         vec![
             Backend {
-                addr: name("api2", 8080),
                 weight: 3,
-                backup: false,
-                max_connections: None,
-            tls: false,
-            http2: false,
-            slowstart: None,
-            cookie: None,
-            name: None,
-            minconn: None,
-            replicas: Replicas::One,
+                ..Backend::new(name("api2", 8080))
             },
             Backend {
-                addr: name("api3", 8080),
-                weight: 1,
                 backup: true,
-                max_connections: None,
-            tls: false,
-            http2: false,
-            slowstart: None,
-            cookie: None,
-            name: None,
-            minconn: None,
-            replicas: Replicas::One,
+                ..Backend::new(name("api3", 8080))
             },
         ]
     );
@@ -335,6 +294,10 @@ fn health_block_overrides_only_given_fields() {
     assert_eq!(
         proxy(&c.sites[0].routes[0]).health,
         HealthCheck {
+            port: None,
+            addr: None,
+            tls: None,
+            send_proxy: None,
             enabled: true,
             path: Some("/healthz".into()),
             every: Duration::from_secs(10),
@@ -449,6 +412,10 @@ fn tcp_listener_defaults() {
     assert_eq!(
         t.health,
         HealthCheck {
+            port: None,
+            addr: None,
+            tls: None,
+            send_proxy: None,
             enabled: true,
             path: None,
             every: Duration::from_secs(5),

@@ -8,7 +8,8 @@ use crate::value;
 use super::backend::{decode_backend_tls, decode_backends};
 use super::cookie::decode_cookie;
 use super::hash::decode_hash;
-use super::health::{decode_health, default_http_health};
+use super::rules::decode_rule_list;
+use super::health::{check_server_checks, decode_health, default_http_health};
 use super::timeouts::{decode_http_timeouts, default_timeouts};
 use super::util::{bool_value, get, plain_or_text_balance, plain_typed, text, typed};
 
@@ -66,6 +67,10 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry) -> Opti
         Some(e) => decode_conditions(d, &e.value),
         None => Some(Vec::new()),
     };
+    let stick = match get(entries, "stick") {
+        Some(e) => decode_rule_list(d, &e.value),
+        None => Some(Vec::new()),
+    };
     let allbackups = match get(entries, "allbackups") {
         Some(e) => bool_value(d, &e.value),
         None => Some(false),
@@ -87,10 +92,15 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry) -> Opti
         None => Some(None),
     };
     let backends = backends?;
-    let (use_server, force_persist, ignore_persist) = (use_server?, force_persist?, ignore_persist?);
+    let (use_server, force_persist, ignore_persist, stick) = (use_server?, force_persist?, ignore_persist?, stick?);
     let (allbackups, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay) =
         (allbackups?, prefer_last_server?, fullconn?, pool_max_conn?, pool_purge_delay?);
     let health = health.map(|h| health_of_http2(h, &backends, get(entries, "health")));
+    if let Some(h) = &health
+        && !check_server_checks(d, &backends, h, to.value.pos)
+    {
+        return None;
+    }
     if !check_proxy_targets(d, &backends, fullconn, &use_server, to.value.pos) {
         return None;
     }
@@ -114,6 +124,7 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry) -> Opti
         retry_on: retry_on?,
         redispatch: redispatch?,
         persist: persist?,
+        stick,
     }))
 }
 

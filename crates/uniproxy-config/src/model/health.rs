@@ -47,6 +47,23 @@ pub struct HealthCheck {
     pub error_limit: u32,
     /// `health.on_error`: что делать при пороге ошибок (HAProxy `on-error`).
     pub on_error: OnError,
+    /// `health.port`: проверки идут на этот порт, а не на порт сервера (HAProxy `port`).
+    pub port: Option<u16>,
+    /// `health.addr`: проверки идут на этот адрес, а не на адрес сервера (HAProxy `addr`).
+    pub addr: Option<std::net::IpAddr>,
+    /// `health.tls`: проверка по TLS (`true`, HAProxy `check-ssl`) или открытым текстом (`false`,
+    /// `no-check-ssl`). Без ключа: как трафик, если проверка идёт на адрес сервера.
+    pub tls: Option<bool>,
+    /// `health.send_proxy`: заголовок PROXY в проверке (`true`, HAProxy `check-send-proxy`) или без
+    /// него (`false`). Без ключа: как трафик, если проверка идёт на адрес сервера.
+    pub send_proxy: Option<bool>,
+}
+
+/// `to[].check`: порт и/или адрес проверки этого сервера (HAProxy `port`, `addr` у `server`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerCheck {
+    pub port: Option<u16>,
+    pub addr: Option<std::net::IpAddr>,
 }
 
 /// Значения по умолчанию для HTTP-маршрута: `GET /` каждые 5 с, 2 успеха / 3 неудачи.
@@ -75,6 +92,10 @@ impl Default for HealthCheck {
             observe: None,
             error_limit: 10,
             on_error: OnError::FailCheck,
+            port: None,
+            addr: None,
+            tls: None,
+            send_proxy: None,
         }
     }
 }

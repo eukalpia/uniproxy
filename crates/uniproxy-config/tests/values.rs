@@ -284,17 +284,14 @@ fn port_and_weight_table() {
 
     assert_eq!(value::parse_weight("1"), Ok(1));
     assert_eq!(value::parse_weight("256"), Ok(256));
-    assert_eq!(
-        value::parse_weight("0"),
-        Err(e("вес должен быть от 1 до 256: \"0\"", None))
-    );
+    assert_eq!(value::parse_weight("0"), Ok(0));
     assert_eq!(
         value::parse_weight("257"),
-        Err(e("вес должен быть от 1 до 256: \"257\"", None))
+        Err(e("вес должен быть от 0 до 256: \"257\"", None))
     );
     assert_eq!(
         value::parse_weight("x"),
-        Err(e("вес должен быть целым числом от 1 до 256: \"x\"", None))
+        Err(e("вес должен быть целым числом от 0 до 256: \"x\"", None))
     );
     assert_eq!(
         value::parse_weight("01"),

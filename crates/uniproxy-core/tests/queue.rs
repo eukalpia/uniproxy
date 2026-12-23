@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use uniproxy_core::lb::{Algo, PickError, Pool, ServerSpec};
+use uniproxy_core::lb::{AdminState, Algo, PickError, Pool, ServerSpec};
 use uniproxy_rt::{self as rt, Runtime};
 
 fn addr(i: u16) -> SocketAddr {
@@ -285,4 +285,129 @@ fn slowstart_ramps_the_weight_after_coming_back_up() {
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(s.effective_weight(), 100, "ramp over");
     assert_eq!(s.weight(), 100, "the configured/current weight is unchanged");
+}
+
+const LONG: Duration = Duration::from_secs(5);
+
+/// What a waiting request has got in the end: a server, or `None` when the balancer is to choose.
+type Got = Rc<RefCell<Option<Result<Option<usize>, PickError>>>>;
+
+/// A request for server 0 of the pool that waits: its future number `n` in `order` when it is done.
+fn waits_for_0(pool: &Arc<Pool>, n: u32, order: &Rc<RefCell<Vec<u32>>>) -> Got {
+    let (picker, order) = (pool.picker(0), order.clone());
+    spawn_out(async move {
+        let got = picker.wait_for(0, false, LONG).await;
+        order.borrow_mut().push(n);
+        rt::sleep(Duration::from_millis(2)).await;
+        got.map(|l| l.map(|l| l.index()))
+    })
+    .1
+}
+
+/// Those meant for a server that is full wait for it, though another one is free; a place goes to
+/// whoever has waited longest, for that server or for any.
+#[test]
+fn a_client_waits_for_its_own_server() {
+    rt::block_on(async {
+        let p = pool(&[Some(1), Some(1)], Algo::RoundRobin);
+        let picker = p.picker(0);
+        let (held, other) = (picker.wait_for(0, false, LONG).await.unwrap(), picker.pick(ip(), &[]).unwrap());
+        assert_eq!(other.index(), 1);
+        let order = Rc::new(RefCell::new(Vec::new()));
+        let first = waits_for_0(&p, 1, &order);
+        rt::sleep(Duration::from_millis(5)).await;
+        let any = {
+            let (picker, order) = (p.picker(0), order.clone());
+            spawn_out(async move {
+                let l = picker.pick_wait(ip(), &[1], LONG).await.unwrap();
+                order.borrow_mut().push(2);
+                l.index()
+            })
+            .1
+        };
+        rt::sleep(Duration::from_millis(5)).await;
+        let last = waits_for_0(&p, 3, &order);
+        rt::sleep(Duration::from_millis(5)).await;
+        assert_eq!((p.servers()[0].queued(), p.queued()), (2, 3));
+
+        drop(other);
+        rt::sleep(Duration::from_millis(5)).await;
+        assert!(order.borrow().is_empty(), "server 1 is no use to them");
+        drop(held);
+        assert_eq!(join(&first).await, Ok(Some(0)));
+        assert_eq!(join(&any).await, 0);
+        assert_eq!(join(&last).await, Ok(Some(0)));
+        assert_eq!(*order.borrow(), [1, 2, 3]);
+        assert_eq!(p.queued(), 0);
+    });
+}
+
+#[test]
+fn waiting_for_a_server_ends_when_it_goes_away_or_time_is_up() {
+    rt::block_on(async {
+        for leave in [|s: &uniproxy_core::lb::Server| s.set_up(false), |s: &uniproxy_core::lb::Server| s.set_admin_state(AdminState::Maint)] {
+            let p = pool(&[Some(1), None], Algo::RoundRobin);
+            let picker = p.picker(0);
+            let _held = picker.wait_for(0, false, LONG).await.unwrap();
+            let waiter = waits_for_0(&p, 1, &Rc::default());
+            rt::sleep(Duration::from_millis(5)).await;
+            leave(&p.servers()[0]);
+            assert_eq!(join(&waiter).await, Ok(None), "the balancer is to choose now");
+        }
+        let p = pool(&[Some(1)], Algo::RoundRobin);
+        let picker = p.picker(0);
+        let _held = picker.wait_for(0, false, LONG).await.unwrap();
+        assert_eq!(picker.wait_for(0, false, Duration::from_millis(20)).await.err(), Some(PickError::QueueTimeout));
+        assert_eq!(p.queued(), 0);
+    });
+}
+
+/// HAProxy `maxqueue`: beyond it a client goes to another server, though it loses its session.
+#[test]
+fn maxqueue_bounds_those_who_wait_for_a_server() {
+    rt::block_on(async {
+        let spec = |i, maxqueue| ServerSpec { max_connections: Some(1), maxqueue, ..ServerSpec::new(addr(i)) };
+        let p = Pool::with_limits(vec![spec(0, 2), spec(1, 0)], Algo::RoundRobin);
+        let picker = p.picker(0);
+        let held = picker.wait_for(0, false, LONG).await.unwrap();
+        let order = Rc::default();
+        let waiting = [waits_for_0(&p, 1, &order), waits_for_0(&p, 2, &order)];
+        rt::sleep(Duration::from_millis(5)).await;
+        assert!(picker.wait_for(0, false, LONG).await.unwrap().is_none(), "two wait already");
+        drop(held);
+        for w in &waiting {
+            assert_eq!(join(w).await, Ok(Some(0)));
+        }
+    });
+}
+
+/// One who is woken and finds nothing keeps its place, however often that happens.
+#[test]
+fn a_wake_up_for_nothing_does_not_cost_the_place_in_line() {
+    rt::block_on(async {
+        let p = pool(&[Some(1), Some(1)], Algo::RoundRobin);
+        p.servers()[1].set_admin_state(AdminState::Maint);
+        let held = p.picker(0).pick(ip(), &[]).unwrap();
+        let order = Rc::new(RefCell::new(Vec::new()));
+        let mut tasks = Vec::new();
+        for n in 0..6 {
+            let (picker, order) = (p.picker(0), order.clone());
+            tasks.push(spawn_out(async move {
+                let l = picker.pick_wait(ip(), &[], LONG).await.unwrap();
+                order.borrow_mut().push(n);
+                rt::sleep(Duration::from_millis(2)).await;
+                drop(l);
+            }));
+            rt::sleep(Duration::from_millis(1)).await;
+        }
+        for _ in 0..3 {
+            p.servers()[1].set_admin_state(AdminState::Maint); // wakes them all
+            rt::sleep(Duration::from_millis(1)).await;
+        }
+        drop(held);
+        for (_h, t) in &tasks {
+            join(t).await;
+        }
+        assert_eq!(*order.borrow(), [0, 1, 2, 3, 4, 5]);
+    });
 }

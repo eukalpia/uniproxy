@@ -103,6 +103,14 @@ pub struct FetchDef {
     pub each: Option<EachFn>,
 }
 
+impl FetchDef {
+    /// Whether it reads the response, and so has no value before there is one.
+    pub fn of_response(&self) -> bool {
+        let n = self.name;
+        matches!(n, "status" | "set-cookie") || ["res.", "capture.res.", "shdr", "scook"].iter().any(|p| n.starts_with(p))
+    }
+}
+
 /// Finds a fetch by its exact HAProxy name.
 pub fn lookup(name: &str) -> Option<&'static FetchDef> {
     ALL.iter().find(|d| d.name == name)

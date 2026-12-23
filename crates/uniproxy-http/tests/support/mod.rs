@@ -153,19 +153,34 @@ pub fn ok(body: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// Starts the proxy for `yaml` on a fresh port.
-pub fn proxy(yaml: &str, opts: HttpOptions) -> SocketAddr {
+/// The service that `yaml` describes.
+pub fn service(yaml: &str, opts: HttpOptions) -> Arc<HttpService> {
     let cfg = uniproxy_config::from_yaml(yaml, "test.yaml").unwrap_or_else(|e| panic!("{e:?}"));
     let svc = HttpService::build(&cfg, opts, |a| match a {
         Address::Ip(sa) => Ok(*sa),
         other => Err(format!("{other:?}")),
-    })
-    .unwrap();
+    });
+    Arc::new(svc.unwrap_or_else(|e| panic!("{e}")))
+}
+
+/// Serves `svc` on a fresh port of this thread.
+pub fn front(svc: &Arc<HttpService>, log: Option<uniproxy_log::LogHandle>) -> SocketAddr {
     let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = l.local_addr().unwrap();
-    let w = Rc::new(Worker::new(Arc::new(svc), 0, None));
-    rt::spawn(serve_http(LocalAccept::Own(l), w));
+    rt::spawn(serve_http(LocalAccept::Own(l), Rc::new(Worker::new(svc.clone(), 0, log))));
     addr
+}
+
+/// Runs the health checks of `svc`, as the binary does.
+pub fn check_servers(svc: &HttpService) {
+    for (pool, h) in svc.health_tasks() {
+        rt::spawn(uniproxy_core::health::run_tcp_checks(pool, h));
+    }
+}
+
+/// Starts the proxy for `yaml` on a fresh port.
+pub fn proxy(yaml: &str, opts: HttpOptions) -> SocketAddr {
+    front(&service(yaml, opts), None)
 }
 
 /// Starts the admin endpoint of `svc` on a fresh port. With `token` it takes changes.
@@ -178,13 +193,14 @@ pub fn admin_of(svc: &HttpService, token: Option<&str>) -> SocketAddr {
         tables,
         tables_epoch,
         lists: svc.lists().clone(),
+        certs: Arc::new(uniproxy_tls::ServedCerts::empty()),
         resolvers: Vec::new(),
         token: token.map(str::to_owned),
         threads: 1,
         max_connections: 100_000,
         started: std::time::Instant::now(),
     };
-    rt::spawn(uniproxy_admin::serve(l, admin));
+    rt::spawn(uniproxy_admin::serve(l, admin, |tcp| async move { Some(tcp) }));
     addr
 }
 
@@ -321,4 +337,59 @@ pub async fn logged(path: &std::path::Path, n: usize) {
     while std::fs::read_to_string(path).map_or(0, |s| s.lines().count()) < n && t.elapsed() < Duration::from_secs(5) {
         rt::sleep(Duration::from_millis(5)).await;
     }
+}
+
+/// Like [`proxy`], and with the health checks of the configuration running.
+pub fn proxy_with_checks(yaml: &str) -> SocketAddr {
+    let svc = service(yaml, HttpOptions::default());
+    check_servers(&svc);
+    front(&svc, None)
+}
+
+pub fn get_host(p: SocketAddr, host: &str) -> Option<u16> {
+    one(p, format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes()).map(|r| r.status)
+}
+
+/// Polls `a.test` until it answers `want` or time is up.
+pub fn until_status(p: SocketAddr, host: &str, want: u16) -> bool {
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < end {
+        if get_host(p, host) == Some(want) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+/// A blocking backend on its own thread: answers after `delay`, records peak concurrency.
+pub fn counting_backend(delay: Duration) -> (std::net::SocketAddr, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let a = l.local_addr().unwrap();
+    let peak = std::sync::Arc::new(AtomicUsize::new(0));
+    let live = std::sync::Arc::new(AtomicUsize::new(0));
+    let p = peak.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let (p, live) = (p.clone(), live.clone());
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = s.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let now = live.fetch_add(1, Ordering::SeqCst) + 1;
+                    p.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(delay);
+                    live.fetch_sub(1, Ordering::SeqCst);
+                    if s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok").is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (a, peak)
 }

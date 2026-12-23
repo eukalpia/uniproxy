@@ -8,6 +8,7 @@ mod rules;
 mod listen;
 mod persist;
 mod site_opts;
+mod stick;
 
 use self::backend::{backend_tls, backends};
 use self::rules::{acl_block, headers, rule_list};
@@ -333,13 +334,17 @@ fn tcp(out: &mut String, l: &TcpListener) {
     let _ = writeln!(out, "    send_proxy: {sp}");
     let _ = writeln!(out, "    max_connections: {}", l.max_connections);
     let _ = writeln!(out, "    retries: {}", l.retries);
+    let logging = [("log: false", !l.logging.on), ("dontlog_normal: true", l.logging.dontlog_normal), ("dontlog_null: true", l.logging.dontlog_null)];
+    for (line, _) in logging.iter().filter(|(_, set)| *set) {
+        let _ = writeln!(out, "    {line}");
+    }
 }
 
 /// Полный YAML без шапки. Шапку с предупреждениями добавляет вызывающий код.
 pub fn render(built: &Built) -> String {
     let mut out = String::new();
     out.push_str(&listen::listen(&built.http, &built.https, &built.http_opts, &built.https_opts));
-    if let Some(t) = listen::tls(built.tls_min) {
+    if let Some(t) = listen::tls(built.tls_min, &built.tls_certs) {
         out.push_str(&t);
     }
     if let Some(l) = listen::limits(built.max_connections, built.header_timeout) {
@@ -350,6 +355,9 @@ pub fn render(built: &Built) -> String {
     }
     if built.dns != Dns::default() {
         dns::dns(&mut out, &built.dns);
+    }
+    if !built.stick_tables.is_empty() {
+        stick::tables(&mut out, &built.stick_tables);
     }
     if !built.sites.is_empty() {
         let _ = writeln!(out, "sites:");

@@ -35,6 +35,7 @@ pub(super) fn site_schema() -> Value {
             "use_server": { "type": "array", "items": { "type": "string" }, "description": "Только вместе с to. Строки «имя [if|unless условие]»." },
             "force_persist": { "type": "array", "items": { "type": "string", "pattern": "^(if|unless) " }, "description": "Только вместе с to." },
             "ignore_persist": { "type": "array", "items": { "type": "string", "pattern": "^(if|unless) " }, "description": "Только вместе с to." },
+            "stick": { "type": "array", "items": { "type": "string" }, "description": "Только вместе с to. Строки stick match|on|store-request|store-response без слова stick." },
             "allbackups": { "type": "boolean", "default": false, "description": "Только вместе с to." },
             "prefer_last_server": { "type": "boolean", "default": false, "description": "Только вместе с to." },
             "fullconn": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Только вместе с to." },
@@ -118,6 +119,7 @@ pub(super) fn route_schema() -> Value {
         "additionalProperties": false,
         "oneOf": [{ "required": ["to"] }, { "required": ["redirect"] }],
         "properties": {
+            "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Имя маршрута: по нему другой сервер ставит track. Уникально в конфиге." },
             "path": { "type": "string", "pattern": "^/", "description": "Точный путь или префикс /v1/*. По умолчанию /*." },
             "methods": { "type": "array", "items": { "type": "string", "pattern": "^[A-Z]+$" } },
             "header": {
@@ -145,6 +147,7 @@ pub(super) fn route_schema() -> Value {
             "use_server": { "type": "array", "items": { "type": "string" }, "description": "Строки «имя [if|unless условие]»." },
             "force_persist": { "type": "array", "items": { "type": "string", "pattern": "^(if|unless) " } },
             "ignore_persist": { "type": "array", "items": { "type": "string", "pattern": "^(if|unless) " } },
+            "stick": { "type": "array", "items": { "type": "string" }, "description": "Строки stick match|on|store-request|store-response без слова stick." },
             "allbackups": { "type": "boolean", "default": false },
             "prefer_last_server": { "type": "boolean", "default": false },
             "fullconn": { "type": "integer", "minimum": 1, "maximum": 10000000 },
@@ -229,7 +232,7 @@ pub(super) fn backend_item_schema() -> Value {
             { "$ref": "#/$defs/address" },
             object(json!({
                 "addr": { "$ref": "#/$defs/address" },
-                "weight": { "type": "integer", "minimum": 1, "maximum": 256, "default": 1 },
+                "weight": { "type": "integer", "minimum": 0, "maximum": 256, "default": 1, "description": "0: только клиенты, уже закреплённые за сервером (cookie, stick, use_server)." },
                 "backup": { "type": "boolean", "default": false },
                 "max_connections": { "type": "integer", "minimum": 1, "maximum": 10000000 },
                 "tls": { "type": "boolean", "default": false, "description": "TLS к бэкенду; то же, что https:// в адресе." },
@@ -238,6 +241,13 @@ pub(super) fn backend_item_schema() -> Value {
                 "cookie": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Значение persistence-cookie этого сервера." },
                 "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Имя для use_server." },
                 "minconn": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Нижний предел лимита при fullconn." },
+                "check": { "type": "object", "minProperties": 1, "additionalProperties": false, "description": "Порт и/или адрес проверки этого сервера (HAProxy port, addr у server).", "properties": { "port": { "type": "integer", "minimum": 1, "maximum": 65535 }, "addr": { "type": "string" } } },
+                "track": { "type": "string", "pattern": "^([A-Za-z0-9_.-]{1,64}/)?[A-Za-z0-9_.-]{1,64}$", "description": "Состояние этого сервера берётся у другого: [маршрут/]имя сервера. Без своих проверок." },
+                "maxqueue": { "type": "integer", "minimum": 0, "maximum": 10000000, "description": "Сколько закреплённых клиентов (cookie, stick, use_server) может ждать занятый сервер; остальных берёт другой. 0 — без лимита." },
+                "disabled": { "type": "boolean", "default": false, "description": "Сервер стартует выключенным (maintenance): трафика нет, пока `enable server` в runtime API не включит его. Перезагрузка читает конфиг заново." },
+                "on_marked_down": { "enum": ["shutdown-sessions"], "description": "Когда сервер упал или ушёл в обслуживание, его сессии закрываются сразу." },
+                "on_marked_up": { "enum": ["shutdown-backup-sessions"], "description": "Когда сервер вернулся, сессии резервных серверов закрываются: клиенты переходят на него." },
+                "send_proxy": { "enum": ["off", "v1", "v2"], "description": "Заголовок PROXY protocol перед каждым новым соединением к этому серверу, с адресами клиента, чей запрос его открыл (HAProxy send-proxy, send-proxy-v2). По умолчанию off." },
                 "replicas": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Каждый адрес имени — отдельный сервер, не больше стольких (HAProxy server-template). Для SRV-имени (_http._tcp.app) — сколько записей брать, по умолчанию 10." }
             }), &["addr"])
         ]

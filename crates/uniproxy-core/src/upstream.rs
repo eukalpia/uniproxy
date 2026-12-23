@@ -1,7 +1,9 @@
 //! Connections to backend servers: plain TCP, or TLS on top of it (HAProxy `server ... ssl`).
 
+use std::cell::RefCell;
 use std::io;
 use std::net::SocketAddr;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,6 +13,8 @@ use uniproxy_rt::StreamOpts;
 use uniproxy_rt::{self as rt, AsyncStream, TcpStream};
 use uniproxy_tls::{ClientConfig, ServerName, TlsClientStream};
 
+use crate::announce::{Announce, Client};
+use crate::cut::{self, Cuttable, Fate, Why};
 use crate::lb::Server;
 
 /// TLS settings of one server: the client config (trust roots, ALPN) and the name to send
@@ -31,7 +35,18 @@ impl std::fmt::Debug for ServerTls {
 pub struct Upstream {
     /// The address it was made to. The server's own may have changed since.
     pub addr: SocketAddr,
-    link: Transport,
+    /// The PROXY header sent first on it, if the server takes one.
+    pub announced: Option<Announce>,
+    link: Rc<Link>,
+}
+
+/// The part of a connection that the list of [`cut`] knows, too.
+struct Link {
+    transport: Transport,
+    /// The numbers of the servers whose requests it carries. More than one if several routes
+    /// share it: they name the same address.
+    servers: RefCell<Vec<u64>>,
+    fate: Fate,
 }
 
 enum Transport {
@@ -39,51 +54,120 @@ enum Transport {
     Tls(Box<TlsClientStream>),
 }
 
-impl Upstream {
-    /// The TCP socket underneath.
-    pub fn tcp(&self) -> &TcpStream {
-        match &self.link {
+impl Link {
+    fn tcp(&self) -> &TcpStream {
+        match &self.transport {
             Transport::Plain(s) => s,
             Transport::Tls(s) => s.tcp(),
         }
     }
 
+    /// What reading has given. An end that we have made ourselves is not the end of what the
+    /// server had to say.
+    fn read(&self, got: io::Result<usize>) -> io::Result<usize> {
+        match got {
+            Ok(n) if n > 0 => Ok(n),
+            _ if self.fate.why().is_some() => Err(io::Error::new(io::ErrorKind::ConnectionReset, "the sessions of the server were ended")),
+            got => got,
+        }
+    }
+}
+
+impl Cuttable for Link {
+    fn serves(&self, server: u64) -> bool {
+        self.servers.borrow().contains(&server)
+    }
+
+    fn cut(&self, why: Why) {
+        self.fate.seal(why);
+        // It fails only if the connection is gone already.
+        let _ = self.tcp().shutdown_both();
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        cut::forget(self);
+    }
+}
+
+impl Upstream {
+    fn new(addr: SocketAddr, announced: Option<Announce>, transport: Transport) -> Upstream {
+        let link = Rc::new(Link { transport, servers: RefCell::default(), fate: Fate::default() });
+        Upstream { addr, announced, link }
+    }
+
+    /// The TCP socket underneath.
+    pub fn tcp(&self) -> &TcpStream {
+        self.link.tcp()
+    }
+
     /// The TLS session; `None` in the clear.
     pub fn tls(&self) -> Option<&TlsClientStream> {
-        match &self.link {
+        match &self.link.transport {
             Transport::Plain(_) => None,
             Transport::Tls(s) => Some(s),
+        }
+    }
+
+    /// Whether it has been cut; to be asked now or when it is gone.
+    pub fn fate(&self) -> &Fate {
+        &self.link.fate
+    }
+
+    /// From now on it carries the requests of `server` and of no other.
+    pub fn serve(&self, server: &Server) {
+        let mut servers = self.link.servers.borrow_mut();
+        if *servers != [server.number()] {
+            servers.clear();
+            servers.push(server.number());
+        }
+    }
+
+    /// It carries requests of `server` as well.
+    pub fn serve_also(&self, server: &Server) {
+        let mut servers = self.link.servers.borrow_mut();
+        if !servers.contains(&server.number()) {
+            servers.push(server.number());
         }
     }
 }
 
 impl AsyncStream for Upstream {
     async fn recv(&self, buf: Buf) -> (io::Result<usize>, Buf) {
-        match &self.link {
+        let (got, buf) = match &self.link.transport {
             Transport::Plain(s) => s.recv(buf).await,
             Transport::Tls(s) => s.recv(buf).await,
-        }
+        };
+        (self.link.read(got), buf)
     }
     async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf) {
-        match &self.link {
+        match &self.link.transport {
             Transport::Plain(s) => s.send_all(buf).await,
             Transport::Tls(s) => s.send_all(buf).await,
         }
     }
     async fn shutdown_write(&self) -> io::Result<()> {
-        match &self.link {
+        match &self.link.transport {
             Transport::Plain(s) => AsyncStream::shutdown_write(s).await,
             Transport::Tls(s) => s.shutdown_write().await,
         }
     }
 }
 
-/// Connects to `server` within `limit`, TLS handshake included.
+/// Connects to `server` within `limit`, TLS handshake included. For health checks and other
+/// connections with no client: a server with `send-proxy` gets a LOCAL header.
 pub async fn connect(server: &Server, limit: Duration) -> io::Result<Upstream> {
-    connect_with(server, server.tls.as_ref(), limit, &StreamOpts::default()).await
+    connect_for(server, None, limit).await
 }
 
-/// Like [`connect`], with these TLS settings instead of the server's, and the socket options
+/// Like [`connect`], for the request of `client`: a server with `send-proxy` gets a header with
+/// the client's addresses first.
+pub async fn connect_for(server: &Server, client: Option<Client>, limit: Duration) -> io::Result<Upstream> {
+    connect_with(server, server.tls.as_ref(), client, limit, &StreamOpts::default()).await
+}
+
+/// Like [`connect_for`], with these TLS settings instead of the server's, and the socket options
 /// `opts` (keep-alive, linger, `source`, TFO).
 ///
 /// A name with several addresses is tried address by address, beginning with the one that
@@ -92,6 +176,7 @@ pub async fn connect(server: &Server, limit: Duration) -> io::Result<Upstream> {
 pub async fn connect_with(
     server: &Server,
     tls: Option<&ServerTls>,
+    client: Option<Client>,
     limit: Duration,
     opts: &StreamOpts,
 ) -> io::Result<Upstream> {
@@ -99,20 +184,38 @@ pub async fn connect_with(
         server.lost();
         return Err(io::Error::new(io::ErrorKind::NotFound, "its name has no address"));
     }
+    let (first, cuts) = (server.addr(), server.cuts());
+    let addrs: Vec<SocketAddr> = std::iter::once(first).chain(server.others(first)).collect();
+    let up = connect_first(&addrs, tls, Announce::of(server.send_proxy(), client), limit, opts).await?;
+    up.serve(server);
+    cut::remember(&up.link);
+    // On the list first, and then the look: an order that comes from now on finds it there.
+    if server.cuts() != cuts {
+        return Err(io::Error::new(io::ErrorKind::ConnectionReset, "its sessions were ended in the meantime"));
+    }
+    server.answered(up.addr);
+    Ok(up)
+}
+
+/// Connects to the first of `addrs` that answers: each in turn, with an equal share of `limit`
+/// for the ones that are left. `announced` is the PROXY header sent first, if any.
+pub async fn connect_first(
+    addrs: &[SocketAddr],
+    tls: Option<&ServerTls>,
+    announced: Option<Announce>,
+    limit: Duration,
+    opts: &StreamOpts,
+) -> io::Result<Upstream> {
     let by = Instant::now() + limit;
-    let first = server.addr();
-    let others = server.others(first);
-    let mut left = 1 + others.len() as u32;
-    let several = left > 1;
+    let mut left = addrs.len().max(1) as u32;
+    let several = addrs.len() > 1;
     let mut failed: Option<io::Error> = None;
-    for addr in std::iter::once(first).chain(others) {
+    for &addr in addrs {
         let share = by.saturating_duration_since(Instant::now()) / left;
         left -= 1;
-        match rt::timeout(share, connect_to(addr, tls, opts)).await.unwrap_or_else(|_| Err(late(share))) {
-            Ok(link) => {
-                server.answered(addr);
-                return Ok(Upstream { addr, link });
-            }
+        let attempt = connect_to(addr, tls, announced, opts);
+        match rt::timeout(share, attempt).await.unwrap_or_else(|_| Err(late(share))) {
+            Ok(transport) => return Ok(Upstream::new(addr, announced, transport)),
             Err(e) if several => {
                 let before = failed.map(|f| format!("{f}; ")).unwrap_or_default();
                 failed = Some(io::Error::new(e.kind(), format!("{before}{addr}: {e}")));
@@ -127,8 +230,15 @@ fn late(limit: Duration) -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, format!("no answer within {limit:.1?}"))
 }
 
-async fn connect_to(addr: SocketAddr, tls: Option<&ServerTls>, opts: &StreamOpts) -> io::Result<Transport> {
+/// One address: TCP, the PROXY header if any, then TLS. The header is the first thing on the
+/// wire, before the handshake.
+async fn connect_to(addr: SocketAddr, tls: Option<&ServerTls>, announced: Option<Announce>, opts: &StreamOpts) -> io::Result<Transport> {
     let tcp = TcpStream::connect_with(addr, opts).await?;
+    if let Some(a) = announced {
+        let mut head = Vec::new();
+        a.encode(&mut head);
+        tcp.send_all(Buf::from_vec(head)).await.0?;
+    }
     match tls {
         None => Ok(Transport::Plain(tcp)),
         Some(t) => {

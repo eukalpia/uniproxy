@@ -1,6 +1,6 @@
 //! TCP-фронтенд: по одному слушателю на bind, проверка `tcp-request` и выбор бэкенда.
 
-use super::backend::{backend_list, backend_tls_of, enabled_servers};
+use super::backend::{backend_list, backend_tls_of};
 use super::default_target;
 use super::health::health_of;
 use super::persist::check_tcp;
@@ -10,7 +10,7 @@ use super::validate::check_auth;
 use crate::extras::SRC_FILE;
 use crate::interp::{CondSrc, Ctx, Mode, Proxy, Server};
 use std::collections::{HashMap, HashSet};
-use uniproxy_config::model::{Balance, NamedText, ProxyProtocol, RuleText, TcpListener};
+use uniproxy_config::model::{Balance, NamedText, ProxyProtocol, RuleText, TcpListener, TcpLogging};
 use uniproxy_acl::cond::AclSet;
 use uniproxy_core::tcp_rules::TcpRules;
 
@@ -123,15 +123,16 @@ fn tcp_backend<'a>(backends: &HashMap<&str, &'a Proxy>, name: &str, line: usize,
         );
         return None;
     }
-    let enabled = enabled_servers(back);
-    if enabled.is_empty() {
-        cx.diags.error(
-            back.line,
-            format!("в бэкенде \"{name}\" нет включённых серверов"),
-        );
+    // Disabled servers stay, as in HTTP: they start in maintenance.
+    let servers: Vec<&Server> = back.servers.iter().collect();
+    if servers.is_empty() {
+        cx.diags.error(back.line, format!("в бэкенде \"{name}\" нет серверов"));
         return None;
     }
-    Some((back, enabled))
+    if let Some(s) = servers.iter().find(|s| s.params.maxqueue.unwrap_or(0) > 0) {
+        cx.diags.warn(s.line, "maxqueue в TCP не переносится: у сервера нет закреплённых клиентов, которые ждали бы именно его");
+    }
+    Some((back, servers))
 }
 
 /// TCP-фронтенд: по одному listener-у на bind.
@@ -150,19 +151,20 @@ pub(super) fn tcp_frontend(
     let Some((name, line)) = tcp_target(p, cx) else {
         return Vec::new();
     };
-    let Some((back, enabled)) = tcp_backend(backends, &name, line, cx) else {
+    let Some((back, servers)) = tcp_backend(backends, &name, line, cx) else {
         return Vec::new();
     };
-    let Some(backends_out) = backend_list(&enabled, cx) else {
+    let Some(mut backends_out) = backend_list(&servers, cx) else {
         return Vec::new();
     };
-    let Some(health) = health_of(back, &enabled, true, cx) else {
+    backends_out.iter_mut().for_each(|b| b.maxqueue = 0);
+    let Some(health) = health_of(back, &servers, true, cx) else {
         return Vec::new();
     };
     let Some(balance) = tcp_balance(back, cx) else {
         return Vec::new();
     };
-    let Some(send_proxy) = send_proxy_of(&enabled, cx) else {
+    let Some(send_proxy) = send_proxy_of(&servers, cx) else {
         return Vec::new();
     };
     let Some(timeouts) = tcp_timeouts(p, back, cx) else {
@@ -172,13 +174,13 @@ pub(super) fn tcp_frontend(
         return Vec::new();
     };
 
-    let Some(tcp_tls) = backend_tls_of(&enabled, cx) else {
+    let Some(tcp_tls) = backend_tls_of(&servers, cx) else {
         return Vec::new();
     };
-    if !check_tcp(back, &enabled, cx) {
+    if !check_tcp(back, &servers, cx) {
         return Vec::new();
     }
-    warn_tcp_pool(&enabled, cx);
+    warn_tcp_pool(&servers, cx);
     p.binds
         .iter()
         .map(|b| TcpListener {
@@ -199,6 +201,11 @@ pub(super) fn tcp_frontend(
             server_nolinger: false,
             source: None,
             server_tfo: false,
+            logging: TcpLogging {
+                on: p.logs.on,
+                dontlog_normal: p.site.dontlog_normal.is_some(),
+                dontlog_null: p.site.dontlog_null,
+            },
         })
         .collect::<Vec<TcpListener>>()
         .into_iter()

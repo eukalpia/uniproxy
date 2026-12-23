@@ -53,6 +53,17 @@ pub fn cast<'a>(s: Sample<'a>, to: Kind) -> Option<Sample<'a>> {
     }
 }
 
+/// Whether [`cast`] knows the way from one type to the other. A value may still be refused: a
+/// string that is no address, an IPv6 address as a number.
+pub fn castable(from: Kind, to: Kind) -> bool {
+    use Kind as K;
+    from == to
+        || matches!(
+            (from, to),
+            (K::Bool | K::Ip, K::Int | K::Str) | (K::Int, K::Bool | K::Str) | (K::Str, K::Int | K::Bool | K::Ip | K::Bin) | (K::Bin, K::Str)
+        )
+}
+
 /// HAProxy's string-to-integer cast: an optional leading sign, then the digits read until the
 /// first non-digit. No digits gives zero, but an empty string fails. Values that do not fit
 /// in an `i64` are clamped to the nearest bound.

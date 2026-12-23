@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::net::IpAddr;
 
-use uniproxy_acl::cast::{cast, str_to_int};
+use uniproxy_acl::cast::{cast, castable, str_to_int};
 use uniproxy_acl::sample::{Kind, Sample};
 
 fn s(text: &'static str) -> Sample<'static> {
@@ -64,4 +64,22 @@ fn identity_cast_is_free() {
     let out = cast(borrowed.clone(), Kind::Str).expect("identity");
     assert_eq!(out, borrowed);
     assert!(matches!(out, Sample::Str(Cow::Borrowed(_))), "no copy for identity casts");
+}
+
+/// `castable` says of the types what `cast` does with a value that is good for every one of them.
+#[test]
+fn castable_agrees_with_cast() {
+    let samples = [
+        Sample::Bool(true),
+        Sample::Int(1),
+        Sample::Ip("10.0.0.1".parse().unwrap()),
+        Sample::Str(b"10.0.0.1".into()),
+        Sample::Bin(b"10.0.0.1".into()),
+    ];
+    for from in &samples {
+        for to in &samples {
+            let (from, to) = (from.clone(), to.kind());
+            assert_eq!(castable(from.kind(), to), cast(from.clone(), to).is_some(), "{from:?} -> {to:?}");
+        }
+    }
 }

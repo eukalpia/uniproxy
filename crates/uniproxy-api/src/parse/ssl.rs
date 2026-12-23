@@ -1,0 +1,52 @@
+//! `show ssl crt-list` and the certificate store commands of `show|new|set|commit|abort|del ssl
+//! cert` (management.txt 9.3). `dump ssl cert` is not parsed here: it would print a private key,
+//! so it stays `Unsupported`.
+
+use super::invalid;
+use crate::command::{Command, Secret};
+
+pub(super) fn parse_crt_list(rest: &[&str]) -> Command {
+    let (names_only, rest) = match rest.first() {
+        Some(&"-n") => (true, &rest[1..]),
+        _ => (false, rest),
+    };
+    match rest {
+        [] => Command::ShowSslCrtList {
+            file: None,
+            names_only,
+        },
+        [file] => Command::ShowSslCrtList {
+            file: Some((*file).to_string()),
+            names_only,
+        },
+        _ => invalid("'show ssl crt-list' expects [-n] [<filename>]."),
+    }
+}
+
+/// `verb` is `show`, `new`, `set`, `commit`, `abort` or `del`; `rest` is what follows `cert`.
+pub(super) fn parse_cert(verb: &str, rest: &[&str], payload: Option<&str>) -> Command {
+    match (verb, rest) {
+        ("show", []) => Command::ShowSslCert { file: None },
+        ("show", [file]) => Command::ShowSslCert {
+            file: Some((*file).into()),
+        },
+        ("show", _) => invalid("'show ssl cert' expects [<filename>]."),
+        ("new", [file]) => Command::NewSslCert { file: (*file).into() },
+        ("new", _) => invalid("'new ssl cert' expects a filename\n"),
+        ("set", [file]) => match payload {
+            Some(p) => Command::SetSslCert {
+                file: (*file).into(),
+                payload: Secret(p.to_string()),
+            },
+            None => invalid("'set ssl cert' expects a filename and a certificate as a payload\n"),
+        },
+        ("set", _) => invalid("'set ssl cert' expects a filename and a certificate as a payload\n"),
+        ("commit", [file]) => Command::CommitSslCert { file: (*file).into() },
+        ("commit", _) => invalid("'commit ssl cert' expects a filename\n"),
+        ("abort", [file]) => Command::AbortSslCert { file: (*file).into() },
+        ("abort", _) => invalid("'abort ssl cert' expects a filename\n"),
+        ("del", [file]) => Command::DelSslCert { file: (*file).into() },
+        ("del", _) => invalid("'del ssl cert' expects a certificate name\n"),
+        _ => invalid(format!("'{verb} ssl cert': unexpected arguments.")),
+    }
+}

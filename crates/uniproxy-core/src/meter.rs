@@ -79,6 +79,11 @@ impl Meter {
         Client(self.clone())
     }
 
+    /// How many clients are connected, on all threads.
+    pub fn connections(&self) -> u64 {
+        self.0.as_ref().map_or(0, |c| c.registry.connections(c.ids.frontend))
+    }
+
     /// A rule has turned a client away.
     pub fn denied(&self) {
         if let Some(c) = &self.0 {

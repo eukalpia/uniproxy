@@ -1,8 +1,8 @@
 //! The pool of one backend: its servers, algorithm and options.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64};
 use std::time::Duration;
 
 use super::Algo;
@@ -11,8 +11,9 @@ use super::history::History;
 use super::keys::name_key;
 use super::picker::Picker;
 use super::place::{Addrs, Place};
-use super::queue::WaitQueue;
-use super::server::{NEVER, Server, monotonic_ms};
+use super::queue::{Numbers, WaitQueue};
+use super::server::{AdminState, NEVER, Server, monotonic_ms, next_number};
+use crate::tcp::SendProxy;
 
 /// Опции пула (HTTP-маршрута): `allbackups` и `fullconn` (см. [`Pool::with_options`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,12 +44,24 @@ pub struct ServerSpec {
     pub tls: Option<crate::upstream::ServerTls>,
     /// HTTP/2 to the server (see [`Server::http2`]).
     pub http2: bool,
+    /// PROXY header sent first on each new connection (see [`Server::send_proxy`]).
+    pub send_proxy: SendProxy,
+    /// Starts in maintenance (HAProxy `disabled`): no traffic until the admin state is set to ready.
+    pub disabled: bool,
+    /// HAProxy `maxqueue`: how many of the requests meant for this server may wait for it when it
+    /// is full. The balancer finds a server for the rest. 0: any number may.
+    pub maxqueue: u32,
     /// HAProxy `slowstart`; `None` — нет.
     pub slowstart: Option<Duration>,
     /// Значение persistence-cookie, которое называет этот сервер; `None` — нет.
     pub cookie: Option<String>,
     /// `minconn`; `None` — лимит статический.
     pub minconn: Option<u32>,
+    /// HAProxy `on-marked-down shutdown-sessions`: its sessions end when it goes out of service.
+    pub cut_when_down: bool,
+    /// HAProxy `on-marked-up shutdown-backup-sessions`: those of the backup servers end when it is
+    /// back. Nothing for a backup server.
+    pub cut_backups_when_back: bool,
 }
 
 impl ServerSpec {
@@ -61,9 +74,14 @@ impl ServerSpec {
             max_connections: None,
             tls: None,
             http2: false,
+            send_proxy: SendProxy::Off,
+            disabled: false,
+            maxqueue: 0,
             slowstart: None,
             cookie: None,
             minconn: None,
+            cut_when_down: false,
+            cut_backups_when_back: false,
         }
     }
 }
@@ -73,6 +91,7 @@ pub struct Pool {
     pub(super) servers: Vec<Arc<Server>>,
     pub(super) algo: Algo,
     pub(super) queue: Arc<WaitQueue>,
+    pub(super) numbers: Numbers,
     /// All backup servers are used, not only the first usable one.
     pub(super) allbackups: bool,
     pub(super) hash: HashOptions,
@@ -80,9 +99,6 @@ pub struct Pool {
 
 impl Pool {
     /// Создаёт пул. Каждый сервер стартует `up`.
-    ///
-    /// # Panics
-    /// Если вес сервера равен 0. Конфиг гарантирует диапазон 1..=256.
     pub fn new(servers: Vec<(SocketAddr, u16, bool)>, balance: Algo) -> Arc<Pool> {
         let specs = servers
             .into_iter()
@@ -92,9 +108,6 @@ impl Pool {
     }
 
     /// Как [`Pool::new`], с лимитом соединений на сервер.
-    ///
-    /// # Panics
-    /// Если вес сервера равен 0.
     pub fn with_limits(servers: Vec<ServerSpec>, balance: Algo) -> Arc<Pool> {
         Pool::with_options(servers, balance, PoolOptions::default())
     }
@@ -102,17 +115,14 @@ impl Pool {
     /// Как [`Pool::with_limits`], с опциями пула (`allbackups`, `fullconn`).
     ///
     /// Без `allbackups` резервная группа — только первый доступный резервный сервер.
-    ///
-    /// # Panics
-    /// Если вес сервера равен 0.
     pub fn with_options(servers: Vec<ServerSpec>, balance: Algo, opts: PoolOptions) -> Arc<Pool> {
         let queue = Arc::new(WaitQueue::default());
         let beconn = Arc::new(AtomicU32::new(0));
         let fullconn = opts.fullconn.unwrap_or(0);
-        let servers = servers
+        let cutters: Vec<bool> = servers.iter().map(|sp| sp.cut_backups_when_back && !sp.backup).collect();
+        let servers: Vec<_> = servers
             .into_iter()
             .map(|sp| {
-                assert!(sp.weight > 0, "server {}: weight must be positive", sp.addrs.name);
                 Arc::new(Server {
                     key: name_key(&sp.addrs.name),
                     place: Place::new(sp.addrs),
@@ -121,37 +131,50 @@ impl Pool {
                     weight: AtomicU16::new(sp.weight),
                     backup: sp.backup,
                     max_connections: AtomicU32::new(sp.max_connections.unwrap_or(0)),
-                    admin: AtomicU8::new(0),
+                    admin: AtomicU8::new(if sp.disabled { AdminState::Maint } else { AdminState::Ready } as u8),
+                    inherited_admin: AtomicU8::new(AdminState::Ready as u8),
                     checks: AtomicBool::new(true),
                     slowstart_ms: sp.slowstart.map_or(0, |d| d.as_millis().min(u32::MAX as u128) as u32),
                     up_at_ms: AtomicU64::new(NEVER),
                     tls: sp.tls,
                     http2: sp.http2,
+                    send_proxy: sp.send_proxy,
                     active: AtomicU32::new(0),
                     up: AtomicBool::new(true),
                     history: History::from(monotonic_ms()),
                     agent_down: AtomicBool::new(false),
                     queue: queue.clone(),
+                    own_queue: WaitQueue::default(),
+                    maxqueue: sp.maxqueue,
                     passive: crate::passive::Passive::default(),
                     cookie: sp.cookie.map(|c| c.into_bytes().into_boxed_slice()),
                     minconn: sp.minconn.unwrap_or(0),
                     fullconn,
                     beconn: beconn.clone(),
+                    tracked: OnceLock::new(),
+                    number: next_number(),
+                    cuts: AtomicU32::new(0),
+                    cut_when_down: sp.cut_when_down,
+                    cut_when_back: OnceLock::new(),
+                    followers: Mutex::new(Vec::new()),
                 })
             })
             .collect();
-        Arc::new(Pool { servers, algo: balance, queue, allbackups: opts.allbackups, hash: opts.hash })
+        for (server, _) in servers.iter().zip(cutters).filter(|(_, cuts)| *cuts) {
+            let backups = servers.iter().filter(|s| s.backup).map(Arc::downgrade).collect();
+            server.cut_when_back.set(backups).expect("set once, here");
+        }
+        Arc::new(Pool { servers, algo: balance, queue, numbers: Numbers::default(), allbackups: opts.allbackups, hash: opts.hash })
     }
 
-    /// Запросов, ждущих места в очереди пула (все потоки).
+    /// Запросов, ждущих места: в очереди пула и в очередях серверов (все потоки).
     pub fn queued(&self) -> usize {
-        self.queue.len.load(Relaxed)
+        self.queue.len() + self.servers.iter().map(|s| s.queued()).sum::<usize>()
     }
 
     pub fn servers(&self) -> &[Arc<Server>] {
         &self.servers
     }
-
 
     pub fn algo(&self) -> Algo {
         self.algo

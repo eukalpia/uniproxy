@@ -91,7 +91,7 @@ async fn ask<O: Outlet>(
                     ex.ttfb = Some(asked.elapsed());
                     return Ok((conn, got));
                 }
-                tries.failed(conn.lease.index(), choice.is_cookies(&conn.lease));
+                tries.failed(conn.lease.index(), choice.is_pinned(&conn.lease));
                 continue;
             }
             Err(m) => m,
@@ -114,7 +114,7 @@ async fn ask<O: Outlet>(
         if !(retry && tries.left()) {
             return Err(failure);
         }
-        tries.failed(conn.lease.index(), choice.is_cookies(&conn.lease));
+        tries.failed(conn.lease.index(), choice.is_pinned(&conn.lease));
     }
 }
 

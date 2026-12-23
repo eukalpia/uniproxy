@@ -136,3 +136,17 @@ fn tcp_listener_without_backend_is_error() {
     let d = fail(src);
     assert!(has_error(&d, 1, "бэкенд"), "{d:#?}");
 }
+
+#[test]
+fn a_disabled_tcp_server_stays_disabled() {
+    let (cfg, _) = ok("listen db\n    mode tcp\n    bind :5432\n    server a 10.0.0.1:5432\n    server b 10.0.0.2:5432 disabled\n");
+    assert_eq!(cfg.tcp[0].backends.iter().map(|b| b.disabled).collect::<Vec<_>>(), [false, true]);
+}
+
+/// Nothing ties a TCP client to a server, so nobody would wait for this one.
+#[test]
+fn maxqueue_in_tcp_is_left_out_and_said_so() {
+    let (cfg, diags) = ok("listen db\n    mode tcp\n    bind :5432\n    server a 10.0.0.1:5432 maxconn 5 maxqueue 7\n");
+    assert_eq!((cfg.tcp[0].backends[0].max_connections, cfg.tcp[0].backends[0].maxqueue), (Some(5), 0));
+    assert!(diags.iter().any(|d| d.message.contains("maxqueue")), "{diags:#?}");
+}

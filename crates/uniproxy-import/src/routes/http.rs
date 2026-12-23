@@ -1,6 +1,6 @@
 //! HTTP-фронтенд: маршруты сайтов по хостам и бэкенд каждого маршрута.
 
-use super::backend::{backend_list, backend_tls_of, enabled_servers, hash_of};
+use super::backend::{backend_list, backend_tls_of, hash_of};
 use super::persist::apply_http;
 use super::default_target;
 use super::headers::{backend_header_rules, frontend_header_rules, headers_from};
@@ -262,6 +262,7 @@ fn host_routes<'a>(
             let matcher = matcher_of(set);
             let route = match &alt.action {
                 AltAction::Redirect { to, code } => Some(Route {
+                    name: None,
                     matcher,
                     action: Action::Redirect(Redirect {
                         to: to.clone(),
@@ -281,6 +282,7 @@ fn host_routes<'a>(
                             used.push(*b);
                         }
                         Route {
+                            name: None,
                             matcher,
                             action: Action::Proxy(parts.proxy),
                             headers: parts.headers,
@@ -330,16 +332,15 @@ fn proxy_route(
         cx.diags.error(back.line, format!("listen \"{name}\" служит бэкендом другого фронтенда: его правила http не переносятся"));
         return None;
     }
-    let enabled = enabled_servers(back);
-    if enabled.is_empty() {
-        cx.diags.error(
-            back.line,
-            format!("в бэкенде \"{name}\" нет включённых серверов"),
-        );
+    // Disabled servers stay: they start in maintenance and `enable server` brings them in. A backend
+    // whose servers are all disabled answers 503 until then, as in HAProxy.
+    let all: Vec<&crate::interp::Server> = back.servers.iter().collect();
+    if all.is_empty() {
+        cx.diags.error(back.line, format!("в бэкенде \"{name}\" нет серверов"));
         return None;
     }
-    let mut backends_out = backend_list(&enabled, cx)?;
-    let health = health_of(back, &enabled, false, cx)?;
+    let mut backends_out = backend_list(&all, cx)?;
+    let health = health_of(back, &all, false, cx)?;
     let timeouts = http_timeouts(front, back);
     if let Some((_, l)) = front.timeouts.get("client") {
         cx.diags.warn(
@@ -372,13 +373,13 @@ fn proxy_route(
     let resp = verbatim_texts(&back_rules, &back.acls, true);
     let after = site_opts::after_response_of(front, back, cx)?;
     let mut proxy = ProxyOut::new(Vec::new());
-    apply_http(&mut proxy, back, &enabled, &mut backends_out, cx)?;
+    apply_http(&mut proxy, back, &all, &mut backends_out, cx)?;
     proxy.backends = backends_out;
     proxy.balance = balance;
     proxy.hash = hash;
     proxy.health = health;
     proxy.timeouts = timeouts;
-    proxy.backend_tls = backend_tls_of(&enabled, cx)?;
+    proxy.backend_tls = backend_tls_of(&all, cx)?;
     Some(Parts {
         proxy,
         headers,

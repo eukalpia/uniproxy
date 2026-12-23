@@ -28,10 +28,6 @@ pub(super) const REFUSED_PROXY: &[(&str, &str)] = &[
     ),
     ("tcp-response", "правила tcp-response не переносятся"),
     (
-        "stick",
-        "stick-правила не переносятся: привязка клиента к серверу",
-    ),
-    (
         "dispatch",
         "dispatch не переносится: выбор сервера по правилам",
     ),

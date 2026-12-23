@@ -751,38 +751,6 @@ fn http_connection_limit_holds_excess_clients_until_a_slot_frees() {
     });
 }
 
-/// A blocking backend on its own thread: answers after `delay`, records peak concurrency.
-fn counting_backend(delay: Duration) -> (std::net::SocketAddr, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let a = l.local_addr().unwrap();
-    let peak = std::sync::Arc::new(AtomicUsize::new(0));
-    let live = std::sync::Arc::new(AtomicUsize::new(0));
-    let p = peak.clone();
-    std::thread::spawn(move || {
-        for s in l.incoming() {
-            let Ok(mut s) = s else { continue };
-            let (p, live) = (p.clone(), live.clone());
-            std::thread::spawn(move || {
-                let mut buf = [0u8; 4096];
-                while let Ok(n) = s.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    let now = live.fetch_add(1, Ordering::SeqCst) + 1;
-                    p.fetch_max(now, Ordering::SeqCst);
-                    std::thread::sleep(delay);
-                    live.fetch_sub(1, Ordering::SeqCst);
-                    if s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok").is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-    });
-    (a, peak)
-}
-
 #[test]
 fn backend_max_connections_queues_requests_and_times_out_with_503() {
     rt::block_on(async {

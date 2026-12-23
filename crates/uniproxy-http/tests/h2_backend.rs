@@ -574,3 +574,62 @@ fn over_tls_the_server_chooses_the_protocol() {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+/// With `send_proxy` a connection names its client, and only that client's requests share it.
+#[test]
+fn a_connection_that_names_a_client_is_shared_by_its_requests_only() {
+    use uniproxy_core::{lb, tcp};
+    rt::block_on(async {
+        let b = h2_backend(|c, ev| {
+            if let Some(id) = ended(ev) {
+                c.answer(id, b"ok");
+            }
+        });
+        // In front of the server: lets nothing through that does not begin with a PROXY header.
+        let door = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = door.local_addr().unwrap();
+        let second = Duration::from_secs(1);
+        let cfg = tcp::TcpProxyConfig {
+            connect_timeout: second,
+            queue_timeout: second,
+            idle_timeout: second * 10,
+            retries: 0,
+            accept_proxy: true,
+            send_proxy: tcp::SendProxy::Off,
+            max_connections: 100,
+            proxy_header_timeout: second,
+            rules: None,
+            server_opts: Default::default(),
+        };
+        let clients = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let told = clients.clone();
+        let journal: uniproxy_core::visit::Journal = Rc::new(move |v| told.borrow_mut().push(v.client));
+        let to = lb::Pool::with_limits(vec![lb::ServerSpec::new(lb::Addrs { name: b.addr.to_string(), list: vec![b.addr] })], lb::Algo::RoundRobin);
+        rt::spawn(tcp::serve(rt::LocalAccept::Own(door), to.picker(0), Rc::new(cfg), Default::default(), Some(journal)));
+
+        let yaml = format!("sites:\n  a.test:\n    pool_purge_delay: 1s\n    to:\n      - addr: \"h2c://{addr}\"\n        send_proxy: v2\n");
+        let p = proxy(&yaml, opts());
+        let from = client(move || {
+            let mut from = Vec::new();
+            for _ in 0..2 {
+                let mut s = connect(p);
+                from.push(s.local_addr().unwrap());
+                let mut pending = Vec::new();
+                for _ in 0..3 {
+                    s.write_all(b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+                    assert_eq!(read_resp(&mut s, &mut pending, false).unwrap().status, 200);
+                }
+            }
+            from
+        })
+        .await;
+        assert_eq!((b.connections.get(), b.seen.borrow().len()), (2, 6));
+        // They end when nobody uses them, in any order, and only then is told who they were for.
+        let started = Instant::now();
+        while clients.borrow().len() < 2 {
+            assert!(started.elapsed() < second * 5, "{clients:?}");
+            rt::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(from.iter().all(|c| clients.borrow().contains(c)), "{clients:?} are not {from:?}");
+    });
+}

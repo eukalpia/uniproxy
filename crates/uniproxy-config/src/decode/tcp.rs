@@ -29,6 +29,9 @@ const TCP_KEYS: &[&str] = &[
     "server_nolinger",
     "source",
     "server_tfo",
+    "log",
+    "dontlog_normal",
+    "dontlog_null",
 ];
 
 pub(super) fn decode_tcp_list(d: &mut Diags, node: &Node) -> Vec<(TcpListener, Pos)> {
@@ -60,7 +63,15 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)>
     let to_node = required(d, entries, node.pos, "to");
 
     let listen = listen_node.and_then(|n| decode_listener(d, n, Role::Tcp).map(|(a, o)| (a, o, n.pos)));
-    let backends = to_node.and_then(|n| decode_backends(d, n));
+    let backends = to_node.and_then(|n| decode_backends(d, n)).and_then(|list| {
+        // What the TCP listeners do not do is an error, not a key without effect. `maxqueue` is for
+        // clients that belong to a server, and nothing ties them to one here.
+        if list.iter().any(|b| b.track.is_some() || b.check.is_some() || b.maxqueue > 0) {
+            d.err(node.pos, "track, check и maxqueue у сервера tcp не поддерживаются: только HTTP-маршруты", None);
+            return None;
+        }
+        Some(list)
+    });
 
     let balance = match get(entries, "balance") {
         Some(e) => decode_tcp_balance(d, &e.value),
@@ -108,6 +119,9 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)>
         None => Some(3),
     };
 
+    let mut flag = |key: &str, default: bool| get(entries, key).map_or(Some(default), |e| bool_value(d, &e.value));
+    let (log, dontlog_normal, dontlog_null) = (flag("log", true), flag("dontlog_normal", false), flag("dontlog_null", false));
+
     let server = decode_server(d, entries)?;
     let (addr, listen_opts, listen_pos) = listen?;
     Some((
@@ -118,6 +132,7 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node) -> Option<(TcpListener, Pos)>
             server_nolinger: server.nolinger,
             source: server.source,
             server_tfo: server.tfo,
+            logging: TcpLogging { on: log?, dontlog_normal: dontlog_normal?, dontlog_null: dontlog_null? },
             backends: backends?,
             balance: balance?,
             health: health?,

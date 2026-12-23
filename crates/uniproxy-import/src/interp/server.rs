@@ -21,9 +21,9 @@ pub struct ServerParams {
     pub backup: Option<bool>,
     pub send_proxy: Option<ProxyProtocol>,
     pub disabled: Option<bool>,
-    pub port: Option<u16>,
     /// `maxconn` сервера.
     pub maxconn: Option<u32>,
+    pub maxqueue: Option<u32>,
     /// `ssl`: TLS к серверу.
     pub ssl: Option<bool>,
     /// `proto h2`, or `alpn` with `h2` in it: HTTP/2 to the server.
@@ -76,13 +76,7 @@ pub(super) fn server(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
     };
     let mut params = p.default_server.clone();
     server_params(&mut params, &args[2..], line, cx);
-    let addr = resolve_server_addr(&addr_word.text, params.port, line, cx);
-    if addr.is_some() && params.disabled == Some(true) {
-        cx.diags.warn(
-            line,
-            format!("сервер \"{}\" отключён (disabled): пропущен", name.text),
-        );
-    }
+    let addr = resolve_server_addr(&addr_word.text, None, line, cx);
     p.servers.push(Server {
         name: name.text.clone(),
         addr,
@@ -164,12 +158,18 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
                     cx.diags.error(line, "inter: нужна длительность");
                 }
             },
-            "fall" | "rise" | "weight" | "port" => server_number(params, opt, args, &mut i, line, cx),
+            "fall" | "rise" | "weight" => server_number(params, opt, args, &mut i, line, cx),
             "backup" => params.backup = Some(true),
             "send-proxy" => params.send_proxy = Some(ProxyProtocol::V1),
             "send-proxy-v2" => params.send_proxy = Some(ProxyProtocol::V2),
             "disabled" => params.disabled = Some(true),
             "enabled" => params.disabled = Some(false),
+            "maxqueue" => match next_value(args, &mut i).map(|w| w.parse::<u32>()) {
+                Some(Ok(n)) if n <= 10_000_000 => params.maxqueue = Some(n),
+                _ => cx
+                    .diags
+                    .error(line, "server: maxqueue должен быть числом от 0 до 10000000"),
+            },
             "maxconn" => {
                 match next_value(args, &mut i).map(|w| w.parse::<u32>()) {
                     Some(Ok(0)) => {} // 0 = no limit in HAProxy
@@ -183,7 +183,7 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
                 Some(Ok(ms)) => params.slowstart = Some(ms),
                 _ => cx.diags.error(line, "server: slowstart: неверное время"),
             },
-            "id" | "on-marked-down" | "on-marked-up" => {
+            "id" => {
                 i += 1;
                 cx.diags
                     .warn(line, format!("server: параметр \"{opt}\" не переносится"));
@@ -197,13 +197,13 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
                 let list = next_value(args, &mut i).unwrap_or_default();
                 params.http2 = Some(list.split(',').any(|p| p == "h2"));
             }
-            "ssl" | "no-ssl" | "check-ssl" | "verify" | "ca-file" | "sni" | "crt" | "ciphers" | "send-proxy-v2-ssl" | "send-proxy-v2-ssl-cn" => {
+            "ssl" | "no-ssl" | "verify" | "ca-file" | "sni" | "crt" | "ciphers" | "send-proxy-v2-ssl" | "send-proxy-v2-ssl-cn" => {
                 server_tls(params, opt, args, &mut i, line, cx)
             }
-            "track" | "source" | "redir" | "addr" | "check-port" | "check-proto" | "check-alpn" | "socks4" => {
+            "track" | "source" | "redir" | "check-port" | "check-proto" | "check-alpn" | "socks4" => {
                 if matches!(
                     opt,
-                    "track" | "redir" | "source" | "addr" | "check-port" | "check-proto" | "check-alpn" | "socks4"
+                    "track" | "redir" | "source" | "check-port" | "check-proto" | "check-alpn" | "socks4"
                 ) {
                     i += 1;
                 }
@@ -246,12 +246,7 @@ fn server_number(params: &mut ServerParams, opt: &str, args: &[Word], i: &mut us
                     .error(line, format!("weight: ожидалось число, получено \"{v}\""));
             }
         },
-        _ => match v.parse::<u16>() {
-            Ok(n) if n >= 1 => params.port = Some(n),
-            _ => {
-                cx.diags.error(line, format!("port: неверный порт \"{v}\""));
-            }
-        },
+        _ => {}
     }
 }
 
@@ -259,7 +254,6 @@ fn server_tls(params: &mut ServerParams, opt: &str, args: &[Word], i: &mut usize
     match opt {
         "ssl" => params.ssl = Some(true),
         "no-ssl" => params.ssl = Some(false),
-        "check-ssl" => {} // our checks use the server's TLS when it has one
         "verify" => match next_value(args, i).as_deref() {
             Some("none") => params.verify = Some(false),
             Some("required") => params.verify = Some(true),

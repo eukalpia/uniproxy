@@ -4,7 +4,8 @@
 use std::net::IpAddr;
 use std::time::Instant;
 
-use uniproxy_core::lb::{Lease, PickError, Picker};
+use uniproxy_core::announce::{Announce, Client};
+use uniproxy_core::lb::{Lease, Meant, PickError, Picker};
 use uniproxy_core::upstream;
 use uniproxy_rt as rt;
 
@@ -14,6 +15,7 @@ use crate::h2::{Opened, Timing};
 use crate::pool::{Keep, MAX_AGE};
 use crate::server_conn::ServerConn;
 use crate::service::{ProxyRoute, Worker};
+use crate::stick::Sticking;
 
 /// How a request chooses its server.
 pub(super) struct Choice<'a> {
@@ -21,8 +23,12 @@ pub(super) struct Choice<'a> {
     pub route: &'a ProxyRoute,
     pub picker: &'a Picker,
     pub client_ip: IpAddr,
+    /// The client's addresses, for a server that wants the PROXY header.
+    pub client: Option<Client>,
     pub hash_key: Option<u64>,
     pub persistence: &'a Persistence,
+    /// The stick rules' server, when the route has stick rules.
+    pub sticking: Option<&'a Sticking>,
     /// `prefer_last_server`: where this client connection went before.
     pub prefer: Option<usize>,
     /// The request asks for another protocol, which only HTTP/1.1 can switch to.
@@ -52,8 +58,10 @@ pub(super) struct Acquired {
 
 impl Acquired {
     fn new(server: ServerConn, lease: Lease, reused: bool, ex: &mut Exchange) -> Acquired {
-        ex.server = Some(server.transport().addr);
+        let transport = server.transport();
+        ex.server = Some(transport.addr);
         ex.server_index = Some(lease.index());
+        ex.fate = transport.fate().clone();
         Acquired { server, lease, reused }
     }
 
@@ -77,39 +85,49 @@ impl<'a> Choice<'a> {
             route,
             picker: w.pickers[plan.route].as_ref().expect("a picker for every proxy route"),
             client_ip: from.peer.ip(),
+            client: from.client,
             hash_key: plan.hash_key,
             persistence: &plan.persistence,
+            sticking: plan.sticking.as_deref(),
             prefer: from.last_server.filter(|_| route.prefer_last_server),
             upgrade: plan.upgrade,
             times: plan.times,
         }
     }
 
-    /// A server for the next attempt: `use_server`, then the cookie's, then the last one used,
-    /// then the balancer's. Waits in the queue when all are busy.
+    /// The server this request is meant for: that of `use_server`, then of the cookie, then the
+    /// first that a stick table has named.
+    fn meant(&self, tries: &Tries) -> Option<usize> {
+        let find = |meant| self.picker.find(meant, &tries.avoid, self.persistence.forced);
+        // One that has just failed is not insisted on.
+        let pinned = self.persistence.server.filter(|&i| tries.last != Some(i)).and_then(|i| find(Meant::Index(i)));
+        if pinned.is_some() || tries.redispatch_now() {
+            return pinned;
+        }
+        // These also on retries, unless this retry redispatches.
+        let of_cookie = self.persistence.cookie.as_ref().and_then(|c| find(Meant::Cookie(&c.server)));
+        of_cookie.or_else(|| self.sticking?.hits().iter().find_map(|&id| find(Meant::Stick(id))))
+    }
+
+    /// A server for the next attempt: the one this request is [meant for](Self::meant), then the
+    /// last one used, then the balancer's. Waits in the queue when it, or all, are busy.
     async fn server(&self, tries: &Tries) -> Result<Lease, Fail> {
         let picker = self.picker;
-        // A server that has just failed is not insisted on.
-        let pinned = self.persistence.server.filter(|&i| tries.last != Some(i)).and_then(|i| picker.pick_server(i, &tries.avoid));
-        if let Some(l) = pinned {
-            return Ok(l);
-        }
-        // The cookie's server also on retries, unless this retry redispatches.
-        if let Some(c) = &self.persistence.cookie
-            && !tries.redispatch_now()
-            && let Some(l) = picker.pick_by_cookie(&c.server, &tries.avoid, self.persistence.forced)
+        let failure = |e| match e {
+            PickError::QueueTimeout => Fail::Answer(503, "sQ"),
+            PickError::NoServer => Fail::Answer(503, "SC"),
+        };
+        if let Some(i) = self.meant(tries)
+            && let Some(l) = picker.wait_for(i, self.persistence.forced, self.times.queue).await.map_err(failure)?
         {
             return Ok(l);
         }
-        if let Some(l) = self.prefer.filter(|&i| tries.last != Some(i)).and_then(|i| picker.pick_server(i, &tries.avoid)) {
+        if let Some(l) = self.prefer.filter(|&i| tries.last != Some(i)).and_then(|i| picker.pick_again(i, &tries.avoid)) {
             return Ok(l);
         }
         let mut avoid = tries.avoid.clone();
         avoid.extend(tries.last);
-        picker.pick_wait_keyed(self.client_ip, self.hash_key, &avoid, self.times.queue).await.map_err(|e| match e {
-            PickError::QueueTimeout => Fail::Answer(503, "sQ"),
-            PickError::NoServer => Fail::Answer(503, "SC"),
-        })
+        picker.pick_wait_keyed(self.client_ip, self.hash_key, &avoid, self.times.queue).await.map_err(failure)
     }
 
     /// A connection to a server; connect failures use up `tries`.
@@ -119,20 +137,22 @@ impl<'a> Choice<'a> {
             let server = lease.server();
             ex.retries = tries.used;
             let http2 = server.http2 && !self.upgrade;
+            // A connection that announced another client's addresses is no use to this one.
+            let proxy = Announce::of(server.send_proxy(), self.client);
             // A shared connection is safe for every request: when the server closes it, it says
             // which requests it has not looked at.
-            if http2 && let Some(call) = self.w.sessions.join(server) {
+            if http2 && let Some(call) = self.w.sessions.join(server, proxy) {
                 return Ok(Acquired::new(ServerConn::Http2(call), lease, true, ex));
             }
             if kept != Kept::No
-                && let Some(c) = self.w.idle.take(server, rt::now(), kept == Kept::Checked)
+                && let Some(c) = self.w.idle.take(server, rt::now(), kept == Kept::Checked, proxy)
             {
                 return Ok(Acquired::new(ServerConn::Http1(c), lease, true, ex));
             }
             let started = Instant::now();
             let opened = match http2 {
-                true => self.w.sessions.connect(server, self.times.connect, self.timing()).await,
-                false => match upstream::connect(server, self.times.connect).await {
+                true => self.w.sessions.connect(server, self.client, self.times.connect, self.timing()).await,
+                false => match upstream::connect_for(server, self.client, self.times.connect).await {
                     Ok(c) => Opened::Http1(c),
                     Err(e) => Opened::Failed(Some(e)),
                 },
@@ -150,7 +170,7 @@ impl<'a> Choice<'a> {
                     if !(self.route.retry_on.conn_failure && tries.left()) {
                         return Err(Fail::Answer(503, "SC"));
                     }
-                    tries.failed(lease.index(), self.is_cookies(&lease));
+                    tries.failed(lease.index(), self.is_pinned(&lease));
                     continue;
                 }
             };
@@ -170,9 +190,11 @@ impl<'a> Choice<'a> {
         }
     }
 
-    /// Whether `lease` is for the server the client's cookie names.
-    pub(super) fn is_cookies(&self, lease: &Lease) -> bool {
+    /// Whether `lease` is for the server the client's cookie names, or the one a stick match
+    /// found. Such a server stays the target of the retries, unless one of them redispatches.
+    pub(super) fn is_pinned(&self, lease: &Lease) -> bool {
         self.persistence.cookie.as_ref().is_some_and(|c| lease.server().cookie_id() == Some(&c.server))
+            || self.sticking.is_some_and(|st| st.found(lease.server().stick_id()))
     }
 }
 

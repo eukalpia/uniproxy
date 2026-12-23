@@ -3,6 +3,7 @@
 //! statistics: backend `<host>#<n>` (n-th route of the site) or `tcp:<address>`, server
 //! `<addr>#<k>` (or just `<addr>`).
 
+mod certs;
 mod lists;
 mod servers;
 mod stat;
@@ -30,9 +31,10 @@ impl<'a> Api<'a> {
         Api { admin, server: None, table: None }
     }
 
-    /// Runs one line of commands at `level` and returns the reply text.
-    pub(crate) fn run(&mut self, line: &str, level: Level) -> String {
-        let commands = match uniproxy_api::parse_line(line) {
+    /// Runs the commands of a request body at `level` and returns the reply text. A payload
+    /// (`<<`) runs over the following lines of the body.
+    pub(crate) fn run(&mut self, body: &str, level: Level) -> String {
+        let commands = match uniproxy_api::parse_text(body) {
             Ok(c) => c,
             Err(e) => return format!("{e}\n"),
         };
@@ -91,6 +93,10 @@ impl Backend for Api<'_> {
 
     fn frontend(&mut self, _name: &str) -> Option<&mut dyn FrontendControl> {
         None
+    }
+
+    fn certs(&mut self) -> Option<&mut dyn uniproxy_api::CertFiles> {
+        Some(self)
     }
 
     fn tables(&self) -> Vec<TableSummary> {

@@ -26,6 +26,12 @@ const LEVEL_NAMES: [&str; 8] = [
 ];
 
 impl Level {
+    /// The level with this number.
+    pub fn from_number(n: u8) -> Option<Level> {
+        use Level::*;
+        [Emerg, Alert, Crit, Err, Warning, Notice, Info, Debug].get(usize::from(n)).copied()
+    }
+
     /// Name as written in a configuration file.
     pub fn name(self) -> &'static str {
         LEVEL_NAMES[self as usize]
@@ -37,16 +43,7 @@ impl FromStr for Level {
 
     fn from_str(s: &str) -> Result<Self, Error> {
         match LEVEL_NAMES.iter().position(|n| *n == s) {
-            Some(i) => Ok(match i {
-                0 => Level::Emerg,
-                1 => Level::Alert,
-                2 => Level::Crit,
-                3 => Level::Err,
-                4 => Level::Warning,
-                5 => Level::Notice,
-                6 => Level::Info,
-                _ => Level::Debug,
-            }),
+            Some(i) => Ok(Level::from_number(i as u8).expect("as many names as levels")),
             None => Err(config(format!("unknown log level '{s}'"))),
         }
     }

@@ -3,7 +3,7 @@
 use std::net::{TcpListener, UdpSocket};
 use std::time::{Duration, Instant};
 
-use uniproxy_log::{LogOptions, Logger, Sink, syslog_targets};
+use uniproxy_log::{Level, LogOptions, Logger, Sink, syslog_targets};
 
 #[test]
 fn bad_directive_is_an_error() {
@@ -162,4 +162,35 @@ fn down_targets_count_drops_and_errors_without_slowing_the_writer() {
 fn no_syslog_targets_means_no_stats() {
     let logger = Logger::start(Sink::Discard, LogOptions::default());
     assert!(logger.syslog_stats().is_empty());
+}
+
+/// A target that wants only errors gets only those; the file gets every line, without a trace of
+/// the level.
+#[test]
+fn a_line_is_sent_at_its_level() {
+    let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+    rx.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let directive = format!("udp@{} local0 err", rx.local_addr().unwrap());
+    let targets = syslog_targets("uniproxy", [directive.as_str()]).unwrap();
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("syslog-levels-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let logger = Logger::start_with_syslog(Sink::File(path.clone()), LogOptions::default(), targets);
+    let h = logger.handle();
+    h.log(|lb| lb.push_str("fine"));
+    h.log_at(Level::Err, |lb| lb.push_str("bad"));
+    h.log_at(Level::Emerg, |lb| lb.push_str("worst"));
+    h.log_at(Level::Debug, |_| {});
+    drop(logger);
+
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "fine\nbad\nworst\n\n");
+    let _ = std::fs::remove_file(&path);
+    let got = || {
+        let mut buf = [0u8; 2048];
+        let (n, _) = rx.recv_from(&mut buf).unwrap();
+        String::from_utf8(buf[..n].to_vec()).unwrap()
+    };
+    // local0 = 16 * 8, and the number of the level.
+    let (first, second) = (got(), got());
+    assert!(first.starts_with("<131>") && first.ends_with(" bad\n"), "{first:?}");
+    assert!(second.starts_with("<128>") && second.ends_with(" worst\n"), "{second:?}");
 }

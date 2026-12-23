@@ -32,6 +32,7 @@ mod timeouts;
 mod use_backend;
 
 pub(crate) use self::acl::AclDef;
+pub(crate) use self::bind::CertSource;
 pub(crate) use self::cache::CacheRef;
 pub(crate) use self::check_more::CheckExtra;
 pub(crate) use self::checks::Check;
@@ -40,7 +41,7 @@ pub(crate) use self::logging::{GlobalOpts, LogOpts, global as global_opt};
 pub(crate) use self::persist::PersistOpts;
 pub(crate) use self::server::Server;
 pub(crate) use self::site_opts::SiteOpts;
-pub(crate) use self::stick_table::{StickTable, Track, TrackKey};
+pub(crate) use self::stick_table::{StickLine, StickTable, Track, TrackKey};
 pub(crate) use self::use_backend::CondSrc;
 
 use self::acl::acl;
@@ -59,7 +60,7 @@ use self::http_rules::{http_request, http_response};
 use self::option::{no_option, option};
 use self::server::{ServerParams, default_server, server};
 use self::server_template::server_template;
-use self::stick_table::stick_table;
+use self::stick_table::{stick_line, stick_table};
 use self::tables::{IGNORED_PROXY, REFUSED_PROXY};
 use self::tcp::{TcpRule, tcp_request};
 use self::timeouts::timeout;
@@ -116,6 +117,8 @@ pub struct Proxy {
     pub maxconn: Option<(u64, usize)>,
     pub retries: Option<(u64, usize)>,
     pub stick_tables: Vec<StickTable>,
+    /// `stick` lines: how clients are kept on a server (see routes/stick.rs).
+    pub stick: Vec<StickLine>,
     pub track_sc0: Option<Track>,
     /// Секция помечена `disabled`: её не переносим.
     pub disabled: Option<usize>,
@@ -159,6 +162,7 @@ impl Proxy {
             maxconn: None,
             retries: None,
             stick_tables: Vec::new(),
+            stick: Vec::new(),
             track_sc0: None,
             disabled: None,
             persist: PersistOpts::default(),
@@ -291,6 +295,11 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "http-response" => http_response(p, d, cx, inherited),
         "tcp-request" => tcp_request(p, d, cx, inherited),
         "compression" => compression(p, args, line, cx),
+        "stick" => {
+            if !wrong_section(p, d, cx, inherited, BACK) {
+                stick_line(p, d, cx);
+            }
+        }
         "stick-table" => {
             if !wrong_section(
                 p,
@@ -348,7 +357,7 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "http-after-response" => after_response(p, d, inherited),
         "log-format" => log_format(p, args, line, cx),
         "log-tag" => log_tag(p, args, line, cx),
-        "log" => section_log(d, cx),
+        "log" => section_log(p, d, cx),
         "errorfile" => errorfile(p, args, line, cx),
         "errorloc" | "errorloc302" | "errorloc303" => errorloc(p, kw, args, line, cx),
         "errorfiles" => match args {
@@ -369,6 +378,7 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "option" => option(p, args, line, cx, inherited),
         "no" => match args {
             [o, rest @ ..] if o.is("option") => no_option(p, rest, line, cx),
+            [o] if o.is("log") => p.logs.on = false,
             _ => cx.diags.warn(
                 line,
                 "директива с \"no\" не переносится: на поведение маршрутов не влияет",

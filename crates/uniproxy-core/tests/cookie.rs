@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use proptest::prelude::*;
 use uniproxy_core::cookie::{self, Attrs, Persist};
-use uniproxy_core::lb::{Algo, Pool, ServerSpec};
+use uniproxy_core::lb::{AdminState, Algo, Meant, Picker, Pool, ServerSpec};
 
 fn addr(i: u16) -> SocketAddr {
     SocketAddr::from(([10, 0, 0, 1], 8000 + i))
@@ -154,56 +154,54 @@ fn default_server_id_is_stable_and_depends_on_the_address_and_key() {
 
 // ---- choosing the server a cookie names -----------------------------------------------
 
-#[test]
-fn pick_by_cookie_returns_the_named_server() {
-    let pool = pool3();
-    let picker = pool.picker(0);
-    let l = picker.pick_by_cookie(b"s2", &[], false).expect("s2 is usable");
-    assert_eq!(l.index(), 2);
-    assert!(picker.pick_by_cookie(b"nope", &[], false).is_none(), "unknown id");
-    assert!(picker.pick_by_cookie(b"", &[], false).is_none(), "empty id never matches");
-    drop(l);
+/// The index of the server whose cookie value is `id`.
+fn of(picker: &Picker, id: &str, avoid: &[usize], forced: bool) -> Option<usize> {
+    picker.find(Meant::Cookie(id.as_bytes()), avoid, forced)
 }
 
 #[test]
-fn pick_by_cookie_ignores_down_and_maintenance_but_takes_draining() {
-    use uniproxy_core::lb::AdminState;
-    let pool = pool3();
-    let picker = pool.picker(0);
-    let s = pool.servers();
-    s[1].set_up(false);
-    assert!(picker.pick_by_cookie(b"s1", &[], false).is_none(), "down: the cookie is ignored");
-    s[1].set_up(true);
-    s[1].set_admin_state(AdminState::Maint);
-    assert!(picker.pick_by_cookie(b"s1", &[], false).is_none(), "maintenance: the cookie is ignored");
-    s[1].set_admin_state(AdminState::Drain);
-    assert!(picker.pick_by_cookie(b"s1", &[], false).is_some(), "draining servers keep their persisted clients");
-    s[1].set_admin_state(AdminState::Ready);
-    assert!(picker.pick_by_cookie(b"s1", &[1], false).is_none(), "avoided by a retry");
-    s[1].set_weight(0);
-    assert!(picker.pick_by_cookie(b"s1", &[], false).is_none(), "weight 0 takes no traffic");
-    s[1].set_weight(1);
-    assert!(picker.pick_by_cookie(b"s1", &[], false).is_some());
+fn a_cookie_names_a_server() {
+    let picker = pool3().picker(0);
+    assert_eq!(of(&picker, "s2", &[], false), Some(2));
+    assert_eq!(of(&picker, "nope", &[], false), None, "unknown id");
+    assert_eq!(of(&picker, "", &[], false), None, "empty id never matches");
 }
 
 #[test]
-fn pick_by_cookie_forced_persist_takes_a_down_server() {
+fn a_cookie_is_ignored_for_a_server_that_is_down_or_in_maintenance_but_not_draining() {
     let pool = pool3();
     let picker = pool.picker(0);
-    pool.servers()[1].set_up(false);
-    assert!(picker.pick_by_cookie(b"s1", &[], true).is_some(), "option persist sends to a down server");
-    assert!(picker.pick_by_cookie(b"s1", &[], false).is_none());
+    let s = &pool.servers()[1];
+    s.set_up(false);
+    assert_eq!(of(&picker, "s1", &[], false), None, "down");
+    assert_eq!(of(&picker, "s1", &[], true), Some(1), "option persist sends even to a server that is down");
+    s.set_up(true);
+    s.set_admin_state(AdminState::Maint);
+    assert_eq!(of(&picker, "s1", &[], false), None, "maintenance");
+    s.set_admin_state(AdminState::Drain);
+    assert_eq!(of(&picker, "s1", &[], false), Some(1), "draining servers keep their clients");
+    s.set_admin_state(AdminState::Ready);
+    assert_eq!(of(&picker, "s1", &[1], false), None, "avoided by a retry");
+    s.set_weight(0);
+    assert_eq!(of(&picker, "s1", &[], false), Some(1), "so do those with weight 0");
 }
 
+/// HAProxy, `weight`: "A value of 0 means the server will not participate in load-balancing but
+/// will still accept persistent connections."
 #[test]
-fn pick_by_cookie_respects_max_connections() {
-    let specs = vec![ServerSpec { max_connections: Some(1), cookie: Some("s0".into()), ..ServerSpec::new(addr(0)) }];
-    let pool = Pool::with_limits(specs, Algo::RoundRobin);
-    let picker = pool.picker(0);
-    let held = picker.pick_by_cookie(b"s0", &[], false).expect("first slot");
-    assert!(picker.pick_by_cookie(b"s0", &[], false).is_none(), "full server is not taken past its limit");
-    drop(held);
-    assert!(picker.pick_by_cookie(b"s0", &[], false).is_some(), "slot freed");
+fn a_server_with_weight_0_serves_only_its_own_clients() {
+    for algo in [Algo::RoundRobin, Algo::LeastConn, Algo::Random] {
+        let specs = (0..2).map(|i| ServerSpec { weight: i, cookie: Some(format!("s{i}")), ..ServerSpec::new(addr(i)) }).collect();
+        let pool = Pool::with_limits(specs, algo);
+        let picker = pool.picker(0);
+        for _ in 0..10 {
+            assert_eq!(picker.pick("10.0.0.1".parse().unwrap(), &[]).map(|l| l.index()), Some(1));
+        }
+        for meant in [Meant::Cookie(b"s0"), Meant::Stick(pool.servers()[0].stick_id()), Meant::Index(0)] {
+            assert_eq!(picker.find(meant, &[], false), Some(0), "{meant:?}");
+        }
+        assert!(picker.pick_again(0, &[]).is_none(), "prefer-last-server is still the balancer's choice");
+    }
 }
 
 proptest! {
@@ -216,7 +214,7 @@ proptest! {
         let _ = cookie::expired(1_000_000_000, &p, Some(1800), Some(3600));
     }
 
-    /// A hostile cookie never selects a server that is down, draining, at weight 0, or avoided.
+    /// A hostile cookie never selects a server that is down, in maintenance or avoided.
     #[test]
     fn hostile_cookie_never_selects_an_unusable_server(
         value in prop::collection::vec(any::<u8>(), 0..64),
@@ -230,13 +228,12 @@ proptest! {
         for (i, &d) in down.iter().enumerate() {
             s[i].set_up(!d);
         }
-        s[drain].set_admin_state(uniproxy_core::lb::AdminState::Maint);
+        s[drain].set_admin_state(AdminState::Maint);
         // Name the server by its id, or by a hostile value taken from the cookie bytes.
         let mut ids: Vec<Vec<u8>> = vec![b"s0".to_vec(), b"s1".to_vec(), b"s2".to_vec()];
         ids.push(value.clone());
         for id in ids {
-            if let Some(l) = picker.pick_by_cookie(&id, &avoid, false) {
-                let i = l.index();
+            if let Some(i) = picker.find(Meant::Cookie(&id), &avoid, false) {
                 prop_assert!(!down[i], "picked a down server {i}");
                 prop_assert_ne!(i, drain, "picked a server in maintenance");
                 prop_assert!(!avoid.contains(&i), "picked an avoided server");

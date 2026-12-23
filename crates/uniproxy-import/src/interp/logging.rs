@@ -1,4 +1,4 @@
-//! Logging: log-format, log-tag, option httplog/httpslog and the global log, log-tag and maxconn.
+//! Logging: log-format, log-tag, option httplog, httpslog and tcplog, and the global log, log-tag and maxconn.
 //! The access log format and tag are one value per process, so sections are merged in routes.
 use super::{Ctx, Proxy};
 use crate::lexer::Word;
@@ -6,6 +6,9 @@ use crate::sections::Directive;
 
 #[derive(Debug, Clone, Default)]
 pub struct LogOpts {
+    /// There is a `log` line: without one a section writes no log.
+    pub on: bool,
+    pub separate_errors: bool,
     pub format: Option<(String, usize)>,
     pub tag: Option<(String, usize)>,
 }
@@ -33,9 +36,13 @@ pub(super) fn option(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: 
             };
             set_format(p, format, line, cx);
         }
-        "httpslog" => {
-            if !negated {
-                set_format(p, "httpslog", line, cx);
+        "log-separate-errors" => p.logs.separate_errors = !negated,
+        "tcplog" if rest.len() == 1 && rest[0].is("clf") && !negated => set_format(p, "clf", line, cx),
+        "httpslog" | "tcplog" => {
+            if !rest.is_empty() {
+                cx.diags.error(line, format!("option {name}: лишние аргументы"));
+            } else if !negated {
+                set_format(p, name, line, cx);
             }
         }
         _ => return false,
@@ -78,7 +85,8 @@ fn tag_value(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<String> {
     Some(t.text.clone())
 }
 
-pub(super) fn section_log(d: &Directive, cx: &mut Ctx<'_>) {
+pub(super) fn section_log(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>) {
+    p.logs.on = true;
     let args = &d.words[1..];
     if args.first().is_some_and(|w| w.is("global")) && args.len() == 1 {
         return;

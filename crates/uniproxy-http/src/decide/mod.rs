@@ -50,6 +50,8 @@ pub(crate) struct Memo {
     body: Option<Vec<u8>>,
     /// Who the request is from, when a trusted proxy passed it on.
     client: Option<Rc<ClientConn>>,
+    /// The site it is for, as soon as that is known.
+    pub(crate) site: Option<SiteId>,
     /// Where the rules stopped to wait, to go on from there.
     resume: Option<Box<Resume>>,
     /// The request's id (`unique_id`): one, however many rounds there are.
@@ -149,6 +151,7 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
     let target = Target::of(req);
     let close = connection_tokens(req.headers).close || req.version == Version::Http10;
     let site = admission::site(w, conn, req, &target, close)?;
+    memo.site = Some(site);
     let ext = &w.svc.site_ext[site.index()];
     if w.svc.keeps_state && memo.txn.is_none() {
         memo.txn = Some(Rc::new(Txn::new(&w.svc, &conn.vars)));

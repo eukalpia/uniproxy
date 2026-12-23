@@ -162,9 +162,11 @@ impl RuleSet {
         waits.max().unwrap_or_default()
     }
 
-    /// Whether a rule sets or removes a variable.
-    pub fn changes_vars(&self) -> bool {
-        self.rules.iter().any(|r| matches!(r.action, Action::SetVar { .. } | Action::SetVarFmt { .. } | Action::UnsetVar(_)))
+    /// Whether a rule leaves something for later: a variable, or the level of the log line.
+    pub fn leaves_state(&self) -> bool {
+        self.rules.iter().any(|r| {
+            matches!(r.action, Action::SetVar { .. } | Action::SetVarFmt { .. } | Action::UnsetVar(_) | Action::SetLogLevel(_))
+        })
     }
 
     /// The time `tarpit` holds a request before answering. HAProxy takes it from `timeout

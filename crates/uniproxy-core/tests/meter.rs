@@ -49,7 +49,7 @@ fn after(clients: usize, servers: Vec<SocketAddr>, rules: &[&str], accept_proxy:
         let listener = Listener { name: "db".into(), pool: pool.clone(), max_connections: 100, check: None };
         let meters = Meters::new(vec![listener], 1).unwrap();
         let meter = meters.of_thread(0).remove(0);
-        rt::spawn(serve(LocalAccept::Own(l), pool.picker(0), Rc::new(cfg), meter));
+        rt::spawn(serve(LocalAccept::Own(l), pool.picker(0), Rc::new(cfg), meter, None));
         let done = std::thread::spawn(move || {
             for _ in 0..clients {
                 let mut c = StdStream::connect(addr).unwrap();

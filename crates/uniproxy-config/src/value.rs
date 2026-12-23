@@ -208,11 +208,11 @@ pub fn parse_port(s: &str) -> Result<u16, ValueError> {
     }
 }
 
-/// Вес бэкенда: целое число от 1 до 256.
+/// Вес бэкенда: целое число от 0 до 256.
 pub fn parse_weight(s: &str) -> Result<u16, ValueError> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
         return Err(ValueError::new(format!(
-            "вес должен быть целым числом от 1 до 256: \"{s}\""
+            "вес должен быть целым числом от 0 до 256: \"{s}\""
         )));
     }
     if let Some(mut e) = leading_zero_error(s, "") {
@@ -220,9 +220,9 @@ pub fn parse_weight(s: &str) -> Result<u16, ValueError> {
         return Err(e);
     }
     match s.parse::<u32>() {
-        Ok(n) if (1..=256).contains(&n) => Ok(n as u16),
+        Ok(n) if n <= 256 => Ok(n as u16),
         _ => Err(ValueError::new(format!(
-            "вес должен быть от 1 до 256: \"{s}\""
+            "вес должен быть от 0 до 256: \"{s}\""
         ))),
     }
 }

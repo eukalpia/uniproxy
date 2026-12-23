@@ -11,6 +11,7 @@ use uniproxy_route::{HeaderLookup, RequestView, is_suspicious_path};
 use uniproxy_rules::{Edits, RuleSet, Suspend, Verdict};
 
 use super::plan::Persistence;
+use crate::stick::Sticking;
 use super::{Deciding, Memo, header};
 use crate::ctx::{AuthCtx, Counters, Identity, ReqCtx};
 use crate::head::{method_bytes, split_target};
@@ -27,6 +28,8 @@ pub(super) struct Decided {
     pub kept: Option<Vec<usize>>,
     /// Evaluated here because its conditions see the request as received.
     pub persistence: Persistence,
+    /// The route's `stick:` rules as they came out for this request.
+    pub sticking: Option<Sticking>,
 }
 
 impl Decided {
@@ -118,7 +121,8 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
     if let (Some(t), Some(edits)) = (&d.parts.txn, &e.edits) {
         t.keep(edits);
     }
-    Ok(Decided { route, edits: e.edits, kept, persistence })
+    let sticking = svc.route_sticks[route].as_deref().map(|rs| rs.on_request(&e.ctx, &mut e.scratch, crate::stick::clock(svc.epoch)));
+    Ok(Decided { route, edits: e.edits, kept, persistence, sticking })
 }
 
 impl Eval<'_> {
@@ -181,18 +185,15 @@ impl Eval<'_> {
     fn persistence(&mut self, route: usize, proxy: &ProxyRoute) -> Persistence {
         let pins = &self.d.w.svc.route_pins[route];
         let (ctx, scratch) = (&self.ctx, &mut self.scratch);
+        let forced = proxy.persist || pins.force_persist.iter().any(|c| c.eval(ctx, scratch));
         let server = pins.use_server.iter().find_map(|(index, cond)| {
             let on = cond.as_ref().is_none_or(|c| c.eval(ctx, scratch));
-            let usable = proxy
-                .pool
-                .servers()
-                .get(*index)
-                .is_some_and(|s| s.is_up() && s.admin_state() != uniproxy_core::lb::AdminState::Maint && s.weight() > 0);
+            let usable = proxy.pool.servers().get(*index).is_some_and(|s| forced || s.takes_its_own());
             (on && usable).then_some(*index)
         });
         Persistence {
             server,
-            forced: proxy.persist || pins.force_persist.iter().any(|c| c.eval(ctx, scratch)),
+            forced,
             ignored: pins.ignore_persist.iter().any(|c| c.eval(ctx, scratch)),
             cookie: None,
         }

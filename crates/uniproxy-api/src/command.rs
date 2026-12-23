@@ -1,8 +1,26 @@
 //! The parsed form of a command line. Parsing never touches live state; `execute` (in `exec`)
 //! applies a `Command` to a `Backend`.
 
+use std::fmt;
+
 use crate::keywords;
 use crate::level::Level;
+
+/// Text that may hold a private key. It is never printed: `Debug` shows only its size.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl From<&str> for Secret {
+    fn from(s: &str) -> Secret {
+        Secret(s.to_string())
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{} bytes withheld>", self.0.len())
+    }
+}
 
 /// Output format selected by the `typed` / `json` keyword.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -276,14 +294,22 @@ pub enum Command {
         file: Option<String>,
         names_only: bool,
     },
+    /// `new ssl cert <file>`: an empty store entry, not served until it has a certificate.
+    NewSslCert {
+        file: String,
+    },
+    /// `set ssl cert <file> <<`: a PEM with the chain and the private key of the new certificate.
     SetSslCert {
         file: String,
-        payload: String,
+        payload: Secret,
     },
     CommitSslCert {
         file: String,
     },
     AbortSslCert {
+        file: String,
+    },
+    DelSslCert {
         file: String,
     },
     /// A documented command this runtime does not implement. `name` is the command as written,
@@ -370,9 +396,11 @@ impl Command {
             Command::ShutdownSession { .. } => "shutdown session",
             Command::ShowSslCert { .. } => "show ssl cert",
             Command::ShowSslCrtList { .. } => "show ssl crt-list",
+            Command::NewSslCert { .. } => "new ssl cert",
             Command::SetSslCert { .. } => "set ssl cert",
             Command::CommitSslCert { .. } => "commit ssl cert",
             Command::AbortSslCert { .. } => "abort ssl cert",
+            Command::DelSslCert { .. } => "del ssl cert",
             Command::Unsupported { name } => return Some(name.clone()),
             Command::Unknown { .. } | Command::Invalid { .. } => return None,
         };

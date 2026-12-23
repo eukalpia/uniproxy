@@ -11,6 +11,14 @@ pub struct RuleText {
     pub col: usize,
 }
 
+/// Имя маршрута с позицией объявления (для ошибок).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteName {
+    pub name: String,
+    pub line: usize,
+    pub col: usize,
+}
+
 /// Именованная строка (`acls`): имя и текст тела в синтаксисе HAProxy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamedText {
@@ -31,6 +39,8 @@ pub enum HttpMode {
 /// Маршрут: условия совпадения, действие и правила заголовков.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Route {
+    /// Имя маршрута (`name`): по нему другой сервер ставит `track`. Уникально во всём конфиге.
+    pub name: Option<RouteName>,
     pub matcher: Matcher,
     pub action: Action,
     /// Правила для запроса к бэкенду.

@@ -97,6 +97,7 @@ tcp:
     send_proxy: off
     max_connections: 100000
     retries: 3
+    dontlog_null: true
 userlists:
   "staff":
     "alice": {password: "$5$abcdefgh$7wqRNL1mqQh8mDZ.0ZI5hy4AoT9y.NtNbQ7Ld4U0M9A", groups: ["ops", "admins"]}

@@ -10,6 +10,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use uniproxy_core::announce::Announce;
 use uniproxy_core::lb::Server;
 use uniproxy_core::upstream::Upstream;
 
@@ -60,16 +61,22 @@ impl IdlePool {
         IdlePool { conns: RefCell::default(), max_idle_per_server }
     }
 
-    /// Most recently used idle connection to `server`. `checked`: only one the server has not
-    /// closed, as far as this side can tell (one system call); needed when the request cannot
-    /// be sent again.
-    pub fn take(&self, server: &Server, now: Instant, checked: bool) -> Option<Upstream> {
+    /// Most recently used idle connection to `server` that announced `proxy`: a connection whose
+    /// PROXY header names a client serves that client only. `checked`: only one the server has
+    /// not closed, as far as this side can tell (one system call); needed when the request
+    /// cannot be sent again.
+    pub fn take(&self, server: &Server, now: Instant, checked: bool, proxy: Option<Announce>) -> Option<Upstream> {
         let mut map = self.conns.borrow_mut();
         let list = map.get_mut(&Key::of(server, server.addr()))?;
-        while let Some(Idle { conn, until }) = list.pop_back() {
+        // Without PROXY headers the last one always fits. With them the clients share a list, and
+        // so its limit: a list for each would let their number decide how many stay open.
+        while let Some(i) = list.iter().rposition(|c| c.conn.announced == proxy) {
+            let Idle { conn, until } = list.remove(i)?;
             // Dropping closes the connection: too old (the server has probably closed it
             // already), or closed, or holding bytes that belong to no response of ours.
-            if now < until && (!checked || conn.tcp().is_quiet()) {
+            if now < until && conn.fate().why().is_none() && (!checked || conn.tcp().is_quiet()) {
+                // It may have been opened for another route's server at the same address.
+                conn.serve(server);
                 return Some(conn);
             }
         }
@@ -103,8 +110,10 @@ impl IdlePool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uniproxy_core::announce::Client;
     use uniproxy_core::lb::{Addrs, Algo, Pool, ServerSpec};
-    use uniproxy_core::upstream::connect;
+    use uniproxy_core::tcp::SendProxy;
+    use uniproxy_core::upstream::{connect, connect_for};
     use uniproxy_rt as rt;
 
     /// A server that moved gets no requests on its old connections, and they do not stay open.
@@ -125,15 +134,67 @@ mod tests {
             let late = connection().await;
             server.move_to(vec![new]);
             idle.put(server, late, now, keep(second * 3));
-            assert!(idle.take(server, now, false).is_none());
+            assert!(idle.take(server, now, false, None).is_none());
 
             idle.put(server, connection().await, now, keep(second * 3));
             let held = || idle.conns.borrow().values().map(VecDeque::len).collect::<Vec<_>>();
             idle.sweep(now + second);
             assert_eq!(held().iter().sum::<usize>(), 2);
-            assert_eq!(idle.take(server, now + second, false).map(|c| c.addr), Some(new));
+            assert_eq!(idle.take(server, now + second, false, None).map(|c| c.addr), Some(new));
             idle.sweep(now + second * 3);
             assert!(held().is_empty());
+        });
+    }
+
+    /// A connection that announced one client's addresses serves that client only.
+    #[test]
+    fn a_connection_that_announced_a_client_serves_that_client_only() {
+        rt::block_on(async {
+            let listener = rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let spec = ServerSpec {
+                send_proxy: SendProxy::V1,
+                ..ServerSpec::new(Addrs { name: "app:80".into(), list: vec![addr] })
+            };
+            let pool = Pool::with_limits(vec![spec], Algo::RoundRobin);
+            let server = &pool.servers()[0];
+            let idle = IdlePool::new(8);
+            let now = rt::now();
+            let keep = Keep { most: None, age: Duration::from_secs(30) };
+            let to = |src: &str| Client { src: src.parse().unwrap(), dst: addr };
+            let (a, b) = (to("10.0.0.1:1000"), to("10.0.0.2:1000"));
+
+            let conn = connect_for(server, Some(a), Duration::from_secs(1)).await.unwrap();
+            assert_eq!(conn.announced, Announce::of(SendProxy::V1, Some(a)));
+            idle.put(server, conn, now, keep);
+            let announced = |c| Announce::of(SendProxy::V1, Some(c));
+            assert!(idle.take(server, now, false, announced(b)).is_none());
+            assert!(idle.take(server, now, false, None).is_none());
+            assert!(idle.take(server, now, false, announced(a)).is_some());
+            assert!(idle.take(server, now, false, announced(a)).is_none(), "it was the only one");
+        });
+    }
+
+    /// The limit is the server's: many clients do not keep more connections open than one.
+    #[test]
+    fn announced_clients_share_the_limit_of_the_server() {
+        rt::block_on(async {
+            let listener = rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let spec = ServerSpec {
+                send_proxy: SendProxy::V2,
+                ..ServerSpec::new(Addrs { name: "app:80".into(), list: vec![addr] })
+            };
+            let pool = Pool::with_limits(vec![spec], Algo::RoundRobin);
+            let server = &pool.servers()[0];
+            let (idle, now) = (IdlePool::new(2), rt::now());
+            let client = |port| Client { src: SocketAddr::from(([10, 0, 0, 1], port)), dst: addr };
+            for port in 1..=4 {
+                let conn = connect_for(server, Some(client(port)), Duration::from_secs(1)).await.unwrap();
+                idle.put(server, conn, now, Keep { most: None, age: Duration::from_secs(30) });
+            }
+            let kept = |port| idle.take(server, now, false, Announce::of(SendProxy::V2, Some(client(port)))).is_some();
+            assert_eq!([1, 2, 3, 4].map(kept), [false, false, true, true]);
         });
     }
 }

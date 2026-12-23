@@ -3,6 +3,9 @@
 
 mod acme;
 mod admin;
+mod admin_tls;
+mod cert_dirs;
+mod certs;
 mod cli;
 mod dns;
 mod lists;
@@ -11,3 +14,4 @@ mod lists;
 mod name_server;
 mod stderr;
 mod support;
+mod tcp_log;

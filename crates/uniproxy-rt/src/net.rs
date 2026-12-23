@@ -242,6 +242,12 @@ impl TcpStream {
         sock::shutdown_write(self.sock.get())
     }
 
+    /// Ends the connection for both sides at once: also an operation that waits on this socket
+    /// ends, as if the peer had closed it.
+    pub fn shutdown_both(&self) -> io::Result<()> {
+        sock::shutdown_both(self.sock.get())
+    }
+
     /// Detaches the socket from this thread's driver, e.g. to hand it to another thread.
     pub fn into_sock(self) -> Sock {
         self.sock.take()

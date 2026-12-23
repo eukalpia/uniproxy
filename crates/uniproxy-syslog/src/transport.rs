@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -163,15 +163,10 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    /// The worker holds the lock only to take a frame out, never while it writes: waiting for it
+    /// is short, and giving up instead would lose a line now and then for no reason.
     fn enqueue(&self, frame: Vec<u8>, counters: &Counters) -> bool {
-        let mut state = match self.state.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::Poisoned(p)) => p.into_inner(),
-            Err(TryLockError::WouldBlock) => {
-                counters.dropped();
-                return false;
-            }
-        };
+        let mut state = lock(&self.state);
         if state.bytes + frame.len() > self.limit {
             drop(state);
             counters.dropped();

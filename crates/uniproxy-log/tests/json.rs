@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::Value;
-use uniproxy_log::{AccessRecord, LineBuf, format_json};
+use uniproxy_log::{AccessRecord, LineBuf, Request, format_json};
 
 #[test]
 fn json_lines_parse_back_with_correct_values() {
@@ -16,9 +16,7 @@ fn json_lines_parse_back_with_correct_values() {
             frontend: "fe",
             backend: "be",
             server: Some("[2001:db8::1]:443".parse().unwrap()),
-            method: "POST",
-            path: hostile,
-            status: 503,
+            request: Some(Request { method: "POST", path: hostile, status: 503 }),
             bytes_in: 12,
             bytes_out: 0,
             duration: Duration::from_micros(987_654),
@@ -30,9 +28,7 @@ fn json_lines_parse_back_with_correct_values() {
             frontend: "fe",
             backend: "-",
             server: None,
-            method: "GET",
-            path: "/",
-            status: 404,
+            request: Some(Request { method: "GET", path: "/", status: 404 }),
             bytes_in: 0,
             bytes_out: 0,
             duration: Duration::ZERO,
@@ -47,9 +43,9 @@ fn json_lines_parse_back_with_correct_values() {
         assert!(!line.contains('\n'), "one line per object");
         let v: Value = serde_json::from_str(line).expect("valid JSON");
         assert_eq!(v["client"], rec.client.to_string());
-        assert_eq!(v["method"], rec.method);
-        assert_eq!(v["path"], rec.path);
-        assert_eq!(v["status"], rec.status);
+        assert_eq!(v["method"], rec.request.unwrap().method);
+        assert_eq!(v["path"], rec.request.unwrap().path);
+        assert_eq!(v["status"], rec.request.unwrap().status);
         assert_eq!(v["bytes_in"], rec.bytes_in);
         assert_eq!(v["bytes_out"], rec.bytes_out);
         assert_eq!(v["duration_us"], rec.duration.as_micros() as u64);

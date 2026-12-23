@@ -228,6 +228,8 @@ pub struct HttpService {
     pub(crate) log_format: LogFormat,
     /// Compiled `log.format` when it is a HAProxy log-format.
     pub(crate) log_fmt: Option<uniproxy_rules::LogFmt>,
+    /// `log.separate_errors`: lines about something that went wrong have the level `err`.
+    pub(crate) separate_errors: bool,
     /// Log name per route: `host` or `host/path-prefix`.
     pub(crate) route_names: Vec<String>,
     /// Host per site (by `SiteId::index`).
@@ -267,6 +269,8 @@ pub struct HttpService {
     pub(crate) site_ext: Vec<crate::site_opts::SiteExt>,
     /// Per route: `http-after-response` rules.
     pub(crate) route_after: Vec<uniproxy_rules::RuleSet>,
+    /// Per route: its `stick:` rules, when it has any.
+    pub(crate) route_sticks: Vec<Option<Box<crate::stick::RouteSticks>>>,
 }
 
 impl HttpService {

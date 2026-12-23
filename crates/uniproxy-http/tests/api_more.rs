@@ -1,18 +1,15 @@
 //! Runtime API over HTTP (`POST /api` on the admin port) for the stick-table commands and the
 //! statistics the live proxy can report: `show table`, `clear table`, `set table`, the connection
 //! fields of `show info`, the queue and check columns of `show stat`, `show activity`,
-//! `show threads`, and the controls that stay unsupported.
+//! `show threads`, `shutdown sessions server`, and the controls that stay unsupported.
 
 use crate::support;
 
 use std::net::SocketAddr;
-use std::rc::Rc;
-use std::sync::Arc;
 
 use support::*;
-use uniproxy_config::model::Address;
-use uniproxy_http::{HttpOptions, HttpService, Worker};
-use uniproxy_rt::{self as rt, LocalAccept, TcpListener};
+use uniproxy_http::HttpOptions;
+use uniproxy_rt as rt;
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
@@ -47,17 +44,8 @@ fn start_with(health: &str) -> Rig {
         b.addr,
         health
     );
-    let cfg = uniproxy_config::from_yaml(&yaml, "t.yaml").unwrap();
-    let svc = Arc::new(
-        HttpService::build(&cfg, HttpOptions::default(), |x| match x {
-            Address::Ip(sa) => Ok(*sa),
-            o => Err(format!("{o:?}")),
-        })
-        .unwrap(),
-    );
-    let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let front = l.local_addr().unwrap();
-    rt::spawn(uniproxy_http::serve_http(LocalAccept::Own(l), Rc::new(Worker::new(svc.clone(), 0, None))));
+    let svc = service(&yaml, HttpOptions::default());
+    let front = support::front(&svc, None);
     let admin = admin_of(&svc, Some(TOKEN));
     Rig { front, admin, server: format!("a.test#0/{}", b.addr) }
 }
@@ -316,13 +304,20 @@ fn show_activity_and_threads_are_minimal_and_keep_their_levels() {
 }
 
 #[test]
-fn set_server_addr_and_shutdown_sessions_stay_unsupported() {
-    let (addr, shutdown) = with_rig(|r| {
-        (
-            api(r.admin, &format!("set server {} addr 10.0.0.9 port 8080", r.server), Some(TOKEN)),
-            api(r.admin, &format!("shutdown sessions server {}", r.server), Some(TOKEN)),
-        )
+fn set_server_addr_stays_unsupported() {
+    let said = with_rig(|r| api(r.admin, &format!("set server {} addr 10.0.0.9 port 8080", r.server), Some(TOKEN)));
+    assert!(said.contains("not supported"), "{said}");
+}
+
+/// The server goes on: the next request gets a new connection to it.
+#[test]
+fn shutdown_sessions_server_ends_what_is_open() {
+    let (said, unknown) = with_rig(|r| {
+        hit(r.front, 1);
+        let said = api(r.admin, &format!("shutdown sessions server {}", r.server), Some(TOKEN));
+        hit(r.front, 2);
+        (said, api(r.admin, "shutdown sessions server a.test#0/nobody", Some(TOKEN)))
     });
-    assert!(addr.contains("not supported"), "{addr}");
-    assert!(shutdown.contains("not supported"), "{shutdown}");
+    assert_eq!(said.trim(), "");
+    assert!(unknown.contains("No such server"), "{unknown}");
 }

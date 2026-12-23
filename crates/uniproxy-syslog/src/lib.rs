@@ -4,7 +4,7 @@
 //! requested format, and sends them to one or more targets: UDP, TCP with octet-counting
 //! framing, unix datagram sockets, stdout/stderr, or an in-memory ring.
 //!
-//! Sending never blocks the caller. UDP and unix datagrams use non-blocking sockets. TCP
+//! Sending never waits for the network. UDP and unix datagrams use non-blocking sockets. TCP
 //! and stdio hand frames to a worker thread through a bounded queue. Whenever a line
 //! cannot be taken, the target counts it as dropped, and `LogTargets::stats` reports it.
 //!

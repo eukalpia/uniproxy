@@ -33,6 +33,8 @@ pub(super) fn route_lines(out: &mut String, indent: &str, p: &Proxy) {
     }
     list(out, indent, "force_persist", &p.force_persist);
     list(out, indent, "ignore_persist", &p.ignore_persist);
+    let stick: Vec<String> = p.stick.iter().map(|r| r.text.clone()).collect();
+    list(out, indent, "stick", &stick);
     if p.allbackups {
         let _ = writeln!(out, "{indent}allbackups: true");
     }

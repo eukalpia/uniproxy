@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use uniproxy_acl::ctx::Ctx;
 use uniproxy_acl::sample::Sample;
+use uniproxy_syslog::Level;
 
 mod timing;
 
@@ -51,47 +52,38 @@ pub enum StickOp {
     SetGpt { counter: u8, index: u8, value: u32 },
 }
 
-/// A log level set by `set-log-level` (configuration.txt 4.4).
+/// What `set-log-level` asks for (configuration.txt 4.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
-    Emerg,
-    Alert,
-    Crit,
-    Err,
-    Warning,
-    Notice,
-    Info,
-    Debug,
+    At(Level),
+    /// No line at all.
     Silent,
 }
 
 impl LogLevel {
     pub fn from_name(name: &str) -> Option<LogLevel> {
-        Some(match name {
-            "emerg" => LogLevel::Emerg,
-            "alert" => LogLevel::Alert,
-            "crit" => LogLevel::Crit,
-            "err" => LogLevel::Err,
-            "warning" => LogLevel::Warning,
-            "notice" => LogLevel::Notice,
-            "info" => LogLevel::Info,
-            "debug" => LogLevel::Debug,
-            "silent" => LogLevel::Silent,
-            _ => return None,
-        })
+        match name {
+            "silent" => Some(LogLevel::Silent),
+            _ => name.parse().ok().map(LogLevel::At),
+        }
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            LogLevel::Emerg => "emerg",
-            LogLevel::Alert => "alert",
-            LogLevel::Crit => "crit",
-            LogLevel::Err => "err",
-            LogLevel::Warning => "warning",
-            LogLevel::Notice => "notice",
-            LogLevel::Info => "info",
-            LogLevel::Debug => "debug",
+            LogLevel::At(level) => level.name(),
             LogLevel::Silent => "silent",
+        }
+    }
+
+    /// The level of a log line for which the rules asked for `wanted`; `None`: no line. If they
+    /// did not ask, a line about something that went wrong (`anomaly`) is an error where
+    /// `separate_errors` says so (HAProxy `option log-separate-errors`).
+    pub fn of_line(wanted: Option<LogLevel>, anomaly: bool, separate_errors: bool) -> Option<Level> {
+        match wanted {
+            Some(LogLevel::Silent) => None,
+            Some(LogLevel::At(level)) => Some(level),
+            None if anomaly && separate_errors => Some(Level::Err),
+            None => Some(Level::Info),
         }
     }
 }

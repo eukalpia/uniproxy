@@ -24,7 +24,7 @@ pub(super) fn server_template(p: &mut Proxy, args: &[Word], line: usize, cx: &mu
     };
     let mut params = p.default_server.clone();
     server_params(&mut params, rest, line, cx);
-    let Some((addr, replicas)) = template_addr(&fqdn.text, params.port, count, line, cx) else {
+    let Some((addr, replicas)) = template_addr(&fqdn.text, None, count, line, cx) else {
         return;
     };
     // Места безымянные: use-server и cookie называют один сервер, а не место.

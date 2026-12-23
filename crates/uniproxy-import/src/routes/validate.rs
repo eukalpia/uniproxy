@@ -3,8 +3,8 @@
 use crate::interp::{Ctx, Proxy};
 use std::collections::HashSet;
 use uniproxy_acl::cond::AclSet;
-use uniproxy_config::model::{RuleText, Site};
-use uniproxy_rules::{Phase, Pos, RuleSet};
+use uniproxy_config::model::{Action, RuleText, Site};
+use uniproxy_rules::{Phase, Pos, RuleError, RuleSet, parse_sticks};
 
 /// Проверка правил тем же путём, что сервис: ACL собираются `AclSet`, правила `RuleSet::parse`.
 /// Ошибка идёт с номером строки haproxy.cfg (он же — номер строки правила в `RuleText`).
@@ -33,6 +33,14 @@ pub(super) fn validate_site(site: &Site, used: &[&Proxy], lists: &HashSet<String
         }
         check_auth(&c.text, c.line, lists, cx);
     }
+    for r in &site.routes {
+        if let Action::Proxy(p) = &r.action {
+            report(&p.stick, parse_sticks(&positions(&p.stick), &acls).err(), cx);
+            for s in &p.stick {
+                check_auth(&s.text, s.line, lists, cx);
+            }
+        }
+    }
     for a in &site.acls {
         check_auth(&a.body.text, a.body.line, lists, cx);
     }
@@ -47,32 +55,17 @@ pub(super) fn validate_site(site: &Site, used: &[&Proxy], lists: &HashSet<String
 }
 
 fn check_rules(texts: &[RuleText], phase: Phase, acls: &AclSet, cx: &mut Ctx<'_>) {
-    if texts.is_empty() {
-        return;
-    }
-    let lines: Vec<(&str, Pos)> = texts
-        .iter()
-        .map(|t| {
-            (
-                t.text.as_str(),
-                Pos {
-                    file: t.file.clone(),
-                    line: t.line as u32,
-                },
-            )
-        })
-        .collect();
-    if let Err(errs) = RuleSet::parse(&lines, acls, phase) {
-        for e in errs {
-            let text = texts
-                .iter()
-                .find(|t| t.line as u32 == e.pos.line)
-                .map_or("", |t| t.text.as_str());
-            cx.diags.error(
-                e.pos.line as usize,
-                format!("правило «{text}» не принимает UniProxy: {}", e.message),
-            );
-        }
+    report(texts, RuleSet::parse(&positions(texts), acls, phase).err(), cx);
+}
+
+fn positions(texts: &[RuleText]) -> Vec<(&str, Pos)> {
+    texts.iter().map(|t| (t.text.as_str(), Pos { file: t.file.clone(), line: t.line as u32 })).collect()
+}
+
+fn report(texts: &[RuleText], errors: Option<Vec<RuleError>>, cx: &mut Ctx<'_>) {
+    for e in errors.unwrap_or_default() {
+        let text = texts.iter().find(|t| t.line as u32 == e.pos.line).map_or("", |t| t.text.as_str());
+        cx.diags.error(e.pos.line as usize, format!("правило «{text}» не принимает UniProxy: {}", e.message));
     }
 }
 

@@ -139,7 +139,7 @@ fn one_way_stream_is_not_idle() {
 }
 
 #[test]
-fn peer_reset_ends_with_error() {
+fn it_is_known_who_broke_off() {
     rt::block_on(async {
         let (a, client) = pair().await;
         let (b, _server) = pair().await;
@@ -147,7 +147,7 @@ fn peer_reset_ends_with_error() {
         drop(client);
         std::thread::sleep(Duration::from_millis(20));
         let stats = pipe(&a, &b, IDLE, |_, _| {}).await;
-        assert_eq!(stats.end, End::Error, "{stats:?}");
+        assert_eq!(stats.end, End::ClientLost, "{stats:?}");
     });
 }
 

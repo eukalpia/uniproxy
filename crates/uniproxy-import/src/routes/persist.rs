@@ -24,6 +24,7 @@ pub(super) fn apply_http(
     out.force_persist = ps.force.iter().map(|c| c.text.clone()).collect();
     out.ignore_persist = ps.ignore.iter().map(|c| c.text.clone()).collect();
     out.use_server = use_servers(back, enabled, backends, cx)?;
+    out.stick = super::stick::lines(back, cx)?;
     pool(out, enabled, cx)?;
     server_fields(backends, enabled, back, cx)?;
     Some(())

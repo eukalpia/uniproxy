@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use uniproxy_buf::Buf;
 use uniproxy_config::model::HeaderRules;
+use uniproxy_core::cut::Fate;
 use uniproxy_h1::{BodyKind, Limits, Response};
 
 use crate::decide::Plan;
@@ -52,6 +53,9 @@ pub(crate) struct Exchange {
     pub retries: u32,
     /// HAProxy's two-letter termination state: who ended the exchange, and when.
     pub term: &'static str,
+    /// Whether the connection to the server was cut, which `term` cannot tell from the server
+    /// closing it.
+    pub fate: Fate,
     /// The request's unique id (`unique-id-format`), for `%ID`.
     pub unique_id: Option<Vec<u8>>,
     /// Captured request and response headers, for `%hr` and `%hs`.
@@ -74,6 +78,7 @@ impl Exchange {
             ttfb: None,
             retries: 0,
             term: "--",
+            fate: Fate::default(),
             unique_id: None,
             req_captures: Vec::new(),
             resp_captures: Vec::new(),
@@ -192,6 +197,8 @@ pub(crate) trait Outlet {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct From {
     pub peer: SocketAddr,
+    /// The client's addresses (peer and local); `None` if the local address is unknown.
+    pub client: Option<uniproxy_core::announce::Client>,
     /// The first request of its client connection.
     pub first: bool,
     /// The server this client connection used last (`prefer_last_server`).
@@ -271,7 +278,7 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
             }
         }
     };
-    match outcome {
+    let keep = match outcome {
         Ok(keep) => keep,
         Err(Fail::Gone(term)) => {
             ex.term = term;
@@ -293,5 +300,7 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
             let _ = out.answer(page, plan.client_head).await;
             false
         }
-    }
+    };
+    ex.term = ex.fate.end(ex.term);
+    keep
 }

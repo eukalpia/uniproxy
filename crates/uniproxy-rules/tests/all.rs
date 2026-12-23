@@ -9,6 +9,7 @@ mod logfmt;
 mod logfmt_builtin;
 mod logfmt_prop;
 mod parse;
+mod sticking;
 mod prop;
 mod tcp_eval;
 mod tcp_parse;

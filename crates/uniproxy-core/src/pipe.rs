@@ -8,6 +8,7 @@
 
 use std::cell::Cell;
 use std::future::{Future, poll_fn};
+use std::io::ErrorKind;
 use std::pin::pin;
 use std::task::Poll;
 use std::time::{Duration, Instant};
@@ -21,8 +22,10 @@ pub enum End {
     Closed,
     /// No traffic in either direction for the idle timeout.
     Idle,
-    /// A read or write failed (reset, broken pipe, ...).
-    Error,
+    /// Reading from the client or writing to it failed (reset, broken pipe, ...).
+    ClientLost,
+    /// The same with the server.
+    ServerLost,
 }
 
 /// Outcome of [`pipe`].
@@ -54,8 +57,9 @@ pub async fn pipe<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, idle: 
         sum.set(sum.get() + n);
         count(way, n);
     };
-    let mut up = pin!(one_way(client, server, &last, |n| moved(Way::Up, &moved_up, n)));
-    let mut down = pin!(one_way(server, client, &last, |n| moved(Way::Down, &moved_down, n)));
+    let (from_client, from_server) = ([End::ClientLost, End::ServerLost], [End::ServerLost, End::ClientLost]);
+    let mut up = pin!(one_way(client, server, from_client, &last, |n| moved(Way::Up, &moved_up, n)));
+    let mut down = pin!(one_way(server, client, from_server, &last, |n| moved(Way::Down, &moved_down, n)));
     // One timer per connection, re-armed only when it fires (HAProxy keeps a single
     // expiry date per stream the same way), instead of a timer per recv.
     let mut watchdog = pin!(async {
@@ -68,7 +72,7 @@ pub async fn pipe<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, idle: 
         }
     });
     let (mut up_res, mut down_res) = (None, None);
-    let idle_hit = poll_fn(|cx| {
+    let end = poll_fn(|cx| {
         if up_res.is_none()
             && let Poll::Ready(r) = up.as_mut().poll(cx)
         {
@@ -79,29 +83,24 @@ pub async fn pipe<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, idle: 
         {
             down_res = Some(r);
         }
-        let failed = |r: &Option<End>| *r == Some(End::Error);
-        if failed(&up_res) || failed(&down_res) || (up_res.is_some() && down_res.is_some()) {
-            return Poll::Ready(false);
+        match (up_res, down_res) {
+            (Some(End::Closed), Some(End::Closed)) => return Poll::Ready(End::Closed),
+            (Some(lost), _) | (_, Some(lost)) if lost != End::Closed => return Poll::Ready(lost),
+            _ => {}
         }
         if watchdog.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(true);
+            return Poll::Ready(End::Idle);
         }
         Poll::Pending
     })
     .await;
-    let end = if idle_hit {
-        End::Idle
-    } else if up_res == Some(End::Error) || down_res == Some(End::Error) {
-        End::Error
-    } else {
-        End::Closed
-    };
     Stats { up: moved_up.get(), down: moved_down.get(), end }
 }
 
-/// Copies `from` → `to` until EOF (then half-closes `to`) or an error.
-/// Tells `moved` about the bytes. Returns how it ended (`Closed` = clean EOF).
-async fn one_way<F: AsyncStream, T: AsyncStream>(from: &F, to: &T, last: &Cell<Instant>, moved: impl Fn(u64)) -> End {
+/// Copies `from` → `to` until EOF, and then half-closes `to`. Tells `moved` about the bytes.
+/// Returns `Closed`, or which of the two is `lost`.
+async fn one_way<F: AsyncStream, T: AsyncStream>(from: &F, to: &T, lost: [End; 2], last: &Cell<Instant>, moved: impl Fn(u64)) -> End {
+    let [from_lost, to_lost] = lost;
     let mut buf = rt::buf_pool().get();
     loop {
         let (r, b) = from.recv(buf).await;
@@ -109,8 +108,9 @@ async fn one_way<F: AsyncStream, T: AsyncStream>(from: &F, to: &T, last: &Cell<I
         match r {
             Ok(0) => {
                 return match to.shutdown_write().await {
-                    Ok(()) => End::Closed,
-                    Err(_) => End::Error,
+                    // Not connected: it has closed as well, which the other direction finds out.
+                    Err(e) if e.kind() != ErrorKind::NotConnected => to_lost,
+                    _ => End::Closed,
                 };
             }
             Ok(n) => {
@@ -119,12 +119,12 @@ async fn one_way<F: AsyncStream, T: AsyncStream>(from: &F, to: &T, last: &Cell<I
                 let (r, b) = to.send_all(buf).await;
                 buf = b;
                 if r.is_err() {
-                    return End::Error;
+                    return to_lost;
                 }
                 last.set(rt::now());
                 buf.clear();
             }
-            Err(_) => return End::Error,
+            Err(_) => return from_lost,
         }
     }
 }

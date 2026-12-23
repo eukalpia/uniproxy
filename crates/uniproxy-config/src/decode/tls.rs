@@ -9,7 +9,7 @@ use crate::value;
 
 use super::util::{bool_value, fields, get, null_error, path_text, required, text, typed};
 
-const TLS_GLOBAL_KEYS: &[&str] = &["acme_email", "acme_ca", "storage", "min_version", "max_version", "cipher_suites", "curves", "tickets"];
+const TLS_GLOBAL_KEYS: &[&str] = &["acme_email", "acme_ca", "storage", "certs", "min_version", "max_version", "cipher_suites", "curves", "tickets"];
 
 const CLIENT_AUTH_KEYS: &[&str] = &["ca", "verify", "crl"];
 
@@ -49,8 +49,21 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
         Some(e) => bool_value(d, &e.value)?,
         None => true,
     };
+    let certs = match get(entries, "certs") {
+        Some(e) => decode_cert_paths(d, &e.value)?,
+        None => Vec::new(),
+    };
     check_versions(d, node.pos, min_version, max_version, &cipher_suites)?;
-    Some(GlobalTls { acme_email, acme_ca, storage, min_version, max_version, cipher_suites, curves, tickets })
+    Some(GlobalTls { acme_email, acme_ca, storage, certs, min_version, max_version, cipher_suites, curves, tickets })
+}
+
+/// `certs: [<file or directory>, ...]`.
+fn decode_cert_paths(d: &mut Diags, node: &Node) -> Option<Vec<PathBuf>> {
+    let Kind::Seq(items) = &node.kind else {
+        d.err(node.pos, "certs: ожидался список путей", Some("например: certs: [/etc/haproxy/certs/]".into()));
+        return None;
+    };
+    items.iter().map(|item| path_text(d, item)).collect()
 }
 
 /// `client_auth: { ca: <PEM>, verify: required | optional, crl: <PEM> }`.
@@ -74,6 +87,37 @@ pub(super) fn decode_client_auth(d: &mut Diags, node: &Node) -> Option<ClientAut
         None => None,
     };
     Some(ClientAuth { ca: ca?, required: required_?, crl })
+}
+
+/// `listen.admin: {tls: {cert, key}, client_auth: {...}}`. Outer `None`: an error, already
+/// reported. The other keys of the object are checked by `decode_listener`.
+pub(super) fn decode_admin_tls(d: &mut Diags, node: &Node) -> Option<Option<AdminTls>> {
+    let Kind::Map(entries) = &node.kind else {
+        return Some(None);
+    };
+    let Some(tls) = get(entries, "tls") else {
+        if let Some(e) = get(entries, "client_auth") {
+            d.err(e.key_pos, "client_auth нужен tls: задайте tls: {cert, key}", None);
+            return None;
+        }
+        return Some(None);
+    };
+    let (cert, key) = match decode_tls(d, &tls.value)? {
+        TlsMode::Manual { cert, key } => (cert, key),
+        _ => {
+            d.err(
+                tls.value.pos,
+                "у listen.admin.tls нужны поля cert и key",
+                Some("например: tls: {cert: /etc/uniproxy/admin.pem, key: /etc/uniproxy/admin.key}".into()),
+            );
+            return None;
+        }
+    };
+    let client_auth = match get(entries, "client_auth") {
+        Some(e) => Some(decode_client_auth(d, &e.value)?),
+        None => None,
+    };
+    Some(Some(AdminTls { cert, key, client_auth }))
 }
 
 pub(super) fn decode_tls(d: &mut Diags, node: &Node) -> Option<TlsMode> {

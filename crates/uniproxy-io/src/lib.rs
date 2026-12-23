@@ -104,8 +104,24 @@ pub fn local_zone(secs: i64) -> (i32, String) {
     (tm.tm_gmtoff as i32, name.to_string_lossy().into_owned())
 }
 
-/// The offset of [`local_zone`].
+/// The offset of [`local_zone`]. It changes twice a year at most, and whoever writes a log asks
+/// for every line, so each thread looks it up once a minute.
 pub fn utc_offset_secs(secs: i64) -> i32 {
+    thread_local! {
+        static LAST: std::cell::Cell<(i64, i32)> = const { std::cell::Cell::new((i64::MIN, 0)) };
+    }
+    let minute = secs.div_euclid(60);
+    match LAST.get() {
+        (at, offset) if at == minute => offset,
+        _ => {
+            let offset = look_up_offset(secs);
+            LAST.set((minute, offset));
+            offset
+        }
+    }
+}
+
+fn look_up_offset(secs: i64) -> i32 {
     let t: libc::time_t = secs as libc::time_t;
     // SAFETY: as in `local_zone`.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };

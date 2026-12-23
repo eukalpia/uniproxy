@@ -6,11 +6,22 @@ use crate::lexer::Word;
 use uniproxy_config::model::Address;
 use uniproxy_config::value::parse_address;
 
+/// One certificate source of a `bind` line, in the order it has in the source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CertSource {
+    /// `crt FILE`: a PEM with the chain and the key (or `FILE.key`).
+    File(String),
+    /// `crt DIR/`: every certificate in the directory.
+    Dir(String),
+    /// A line of a `crt-list` file: a file with no SNI filter and no options.
+    ListLine(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct Bind {
     pub addr: Address,
     pub ssl: bool,
-    pub crt: Option<String>,
+    pub certs: Vec<CertSource>,
     pub accept_proxy: bool,
     pub line: usize,
     /// Socket options, client certificates and the minimum TLS version (see bind_opts).
@@ -29,12 +40,12 @@ pub(super) fn bind(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) 
     let Some(opts) = bind_options(args, line, cx) else {
         return;
     };
-    let BindOpts { ssl, crt, accept_proxy, extra } = opts;
+    let BindOpts { ssl, certs, accept_proxy, extra } = opts;
     for addr in addrs {
         p.binds.push(Bind {
             addr,
             ssl,
-            crt: crt.clone(),
+            certs: certs.clone(),
             accept_proxy,
             line,
             extra: extra.clone(),
@@ -65,14 +76,14 @@ fn bind_addrs(first: &Word, line: usize, cx: &mut Ctx<'_>) -> Option<Vec<Address
 
 struct BindOpts {
     ssl: bool,
-    crt: Option<String>,
+    certs: Vec<CertSource>,
     accept_proxy: bool,
     extra: BindExtra,
 }
 
 fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts> {
     let mut ssl = false;
-    let mut crt: Option<String> = None;
+    let mut certs: Vec<CertSource> = Vec::new();
     let mut accept_proxy = false;
     let mut extra = BindExtra::default();
     let mut i = 1;
@@ -90,20 +101,21 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
                     return None;
                 };
                 i += 1;
-                if crt.is_some() {
-                    cx.diags.error(line, "bind: несколько crt не переносятся: UniProxy берёт один сертификат на фронтенд");
+                let is_dir = path.text.ends_with('/') || cx.base_dir.is_some_and(|base| base.join(&path.text).is_dir());
+                certs.push(if is_dir { CertSource::Dir(path.text.clone()) } else { CertSource::File(path.text.clone()) });
+                ssl = true;
+            }
+            "crt-list" => {
+                let Some(file) = args.get(i) else {
+                    cx.diags.error(line, "bind: crt-list требует путь к файлу");
                     return None;
-                }
-                if path.text.ends_with('/') {
-                    cx.diags
-                        .error(line, "bind: каталог сертификатов (crt DIR) не переносится");
-                    return None;
-                }
-                crt = Some(path.text.clone());
+                };
+                i += 1;
+                certs.extend(crt_list(&file.text, line, cx)?);
                 ssl = true;
             }
             "accept-proxy" => accept_proxy = true,
-            "crl-file" | "crt-list" | "client-sigalgs" => {
+            "crl-file" | "client-sigalgs" => {
                 cx.diags.error(
                     line,
                     format!("bind: параметр \"{opt}\" задаёт проверку клиентских сертификатов, это не переносится"),
@@ -145,7 +157,7 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
         }
     }
 
-    if ssl && crt.is_none() {
+    if ssl && certs.is_empty() {
         cx.diags
             .error(line, "bind: ssl без crt: сертификат не указан");
         return None;
@@ -153,5 +165,44 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
     if !bind_opts::finish(&extra, line, cx) {
         return None;
     }
-    Some(BindOpts { ssl, crt, accept_proxy, extra })
+    Some(BindOpts { ssl, certs, accept_proxy, extra })
+}
+
+/// The files of a `crt-list`, read from the config's directory. A line is a file, and nothing
+/// else: an SNI filter, a `*` default or bracket options change which certificate a name gets,
+/// which UniProxy does not do, so such a line is an error with its own line number.
+fn crt_list(file: &str, line: usize, cx: &mut Ctx<'_>) -> Option<Vec<CertSource>> {
+    let Some(base) = cx.base_dir else {
+        cx.diags.error(line, format!("crt-list \"{file}\": каталог конфига не задан, файл не прочитан"));
+        return None;
+    };
+    let text = match std::fs::read_to_string(base.join(file)) {
+        Ok(t) => t,
+        Err(e) => {
+            cx.diags.error(line, format!("crt-list \"{file}\" не читается: {e}"));
+            return None;
+        }
+    };
+    let mut out = Vec::new();
+    let mut ok = true;
+    for (n, raw) in text.lines().enumerate() {
+        let body = raw.trim();
+        if body.is_empty() || body.starts_with('#') {
+            continue;
+        }
+        let words: Vec<&str> = body.split_whitespace().collect();
+        if words.len() > 1 {
+            cx.diags.error(
+                line,
+                format!(
+                    "crt-list \"{file}\", строка {}: SNI-фильтры, '*' и параметры в скобках не переносятся: UniProxy выбирает сертификат по своим SAN",
+                    n + 1
+                ),
+            );
+            ok = false;
+            continue;
+        }
+        out.push(CertSource::ListLine(words[0].to_string()));
+    }
+    ok.then_some(out)
 }

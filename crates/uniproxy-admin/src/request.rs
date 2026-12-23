@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use uniproxy_h1::{BodyKind, Header, Limits, Method, Status, parse_request, request_body};
-use uniproxy_rt::{self as rt, TcpStream};
+use uniproxy_rt::{self as rt, AsyncStream};
 
 const MAX_HEAD: usize = 8 * 1024;
 const MAX_BODY: usize = 64 * 1024;
@@ -31,11 +31,11 @@ pub(crate) enum Unread {
     Bad(&'static str),
 }
 
-pub(crate) async fn read(s: &TcpStream) -> Result<Request, Unread> {
+pub(crate) async fn read<S: AsyncStream>(s: &S) -> Result<Request, Unread> {
     rt::timeout(TIMEOUT, read_all(s)).await.unwrap_or(Err(Unread::Gone))
 }
 
-async fn read_all(s: &TcpStream) -> Result<Request, Unread> {
+async fn read_all<S: AsyncStream>(s: &S) -> Result<Request, Unread> {
     let mut data = Vec::new();
     let (request, head, body) = loop {
         receive(s, &mut data).await?;
@@ -55,7 +55,7 @@ async fn read_all(s: &TcpStream) -> Result<Request, Unread> {
     Ok(Request { what: What::Commands(commands), ..request })
 }
 
-async fn receive(s: &TcpStream, data: &mut Vec<u8>) -> Result<(), Unread> {
+async fn receive<S: AsyncStream>(s: &S, data: &mut Vec<u8>) -> Result<(), Unread> {
     let (r, buf) = s.recv(rt::buf_pool().get()).await;
     match r {
         Ok(n) if n > 0 => data.extend_from_slice(buf.as_slice()),

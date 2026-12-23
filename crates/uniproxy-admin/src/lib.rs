@@ -16,6 +16,7 @@ mod request;
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,9 +25,10 @@ use uniproxy_acl::lists::Lists;
 use uniproxy_buf::Buf;
 use uniproxy_core::names::Resolver;
 use uniproxy_core::overview::Overview;
-use uniproxy_rt::{self as rt, LocalAccept, TcpStream};
+use uniproxy_rt::{self as rt, AsyncStream, LocalAccept, TcpStream};
 use uniproxy_stats::Snapshot;
 use uniproxy_stick::StickTable;
+use uniproxy_tls::ServedCerts;
 
 /// What the endpoint shows and controls.
 pub struct Admin {
@@ -38,6 +40,8 @@ pub struct Admin {
     pub tables_epoch: Instant,
     /// Maps and the files of ACLs.
     pub lists: Arc<Lists>,
+    /// The certificates the listener serves, changed by `set ssl cert` and friends.
+    pub certs: Arc<ServedCerts>,
     /// The DNS servers behind the names of servers.
     pub resolvers: Vec<Resolver>,
     /// Lifts the runtime API to the admin level; `None`: it only shows.
@@ -65,14 +69,24 @@ const MAX_CLIENTS: usize = 256;
 /// How long a client may take to receive its answer.
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Serves `admin` until accepting fails.
-pub async fn serve(accept: impl Into<LocalAccept>, admin: Admin) {
+/// Serves `admin` until accepting fails. `handshake` turns each accepted TCP connection into the
+/// stream that is read and answered: the identity, for TLS, or the connection itself. It runs in
+/// the connection's own task, so a slow one holds up no other. `None` closes the connection.
+pub async fn serve<S, F, Fut>(accept: impl Into<LocalAccept>, admin: Admin, handshake: F)
+where
+    S: AsyncStream + 'static,
+    F: Fn(TcpStream) -> Fut + 'static,
+    Fut: Future<Output = Option<S>> + 'static,
+{
     let (accept, admin, clients) = (accept.into(), Rc::new(admin), Rc::new(Cell::new(0)));
-    while let Ok((s, _)) = accept.accept().await {
+    let handshake = Rc::new(handshake);
+    while let Ok((tcp, _)) = accept.accept().await {
         if let Some(place) = Place::take(&clients) {
-            let admin = admin.clone();
+            let (admin, handshake) = (admin.clone(), handshake.clone());
             rt::spawn(async move {
-                answer(&s, &admin).await;
+                if let Some(s) = handshake(tcp).await {
+                    answer(&s, &admin).await;
+                }
                 drop(place);
             });
         }
@@ -98,7 +112,7 @@ impl Drop for Place {
     }
 }
 
-async fn answer(s: &TcpStream, admin: &Admin) {
+async fn answer<S: AsyncStream>(s: &S, admin: &Admin) {
     let reply = match request::read(s).await {
         Ok(request) => pages::reply(admin, &request),
         Err(request::Unread::Gone) => return,

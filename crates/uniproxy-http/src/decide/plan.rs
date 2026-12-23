@@ -15,6 +15,7 @@ use crate::exchange::CompressReq;
 use crate::head::{self, Outgoing, method_bytes, own_response};
 use crate::reply::{self, Halt, ReqSnapshot};
 use crate::service::{ProxyRoute, RouteRt};
+use crate::stick::Sticking;
 use crate::txn::Txn;
 
 /// A request on its way to a server.
@@ -46,6 +47,8 @@ pub(crate) struct Plan {
     pub captures: Vec<Option<Vec<u8>>>,
     /// What the rules keep: tracked stick-table entries and variables.
     pub txn: Option<Rc<Txn>>,
+    /// The route's `stick:` state for this request, when the route has stick rules.
+    pub sticking: Option<Box<Sticking>>,
     /// A cache miss that may be stored once the response head is known.
     pub cache_ticket: Option<Box<uniproxy_cache::StoreTicket>>,
     /// An unsafe request to a cached site: forget this URL after a 2xx/3xx answer.
@@ -115,6 +118,7 @@ pub(crate) struct Persistence {
 pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt> {
     let route = decided.route;
     let mut persistence = std::mem::take(&mut decided.persistence);
+    let sticking = decided.sticking.take().map(Box::new);
     let proxy = match &d.w.svc.routes[route] {
         RouteRt::Proxy(p) => p,
         RouteRt::Redirect { to, code } => {
@@ -169,6 +173,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         persistence,
         captures: crate::site_opts::header_captures(received.headers, &d.w.svc.site_ext[d.site.index()].captures.request),
         txn: d.parts.txn.clone(),
+        sticking,
         cache_ticket,
         cache_inval,
         compress: proxy.compress.is_some().then(|| Box::new(CompressReq::of(&req, d.conn.h2))),
@@ -197,7 +202,11 @@ fn names_h2(upgrade: &[u8]) -> bool {
 fn rules_on_response(d: &Deciding<'_>, route: usize) -> bool {
     let svc = &d.w.svc;
     let site = &svc.site_rules[d.site.index()];
-    !svc.route_rules[route].1.is_empty() || !site.resp.is_empty() || !svc.route_after[route].is_empty() || !site.after.is_empty()
+    !svc.route_rules[route].1.is_empty()
+        || !site.resp.is_empty()
+        || !svc.route_after[route].is_empty()
+        || !site.after.is_empty()
+        || svc.route_sticks[route].as_deref().is_some_and(|s| s.stores_response)
 }
 
 /// The head for the server: the request, the route's `headers`, and the site's own fields.

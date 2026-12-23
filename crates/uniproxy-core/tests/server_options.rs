@@ -1,0 +1,119 @@
+//! Options of one server: `disabled`, `track`.
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+
+use uniproxy_core::lb::{AdminState, Addrs, Algo, Meant, Pool, Server, ServerSpec};
+
+fn addr(port: u16) -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], port))
+}
+
+fn spec(port: u16, disabled: bool) -> ServerSpec {
+    ServerSpec { disabled, ..ServerSpec::new(Addrs { name: format!("s{port}"), list: vec![addr(port)] }) }
+}
+
+fn client() -> IpAddr {
+    IpAddr::from([10, 0, 0, 1])
+}
+
+#[test]
+fn a_disabled_server_gets_nothing_until_it_is_enabled() {
+    let pool = Pool::with_limits(vec![spec(7001, true), spec(7002, false)], Algo::RoundRobin);
+    let picker = pool.picker(0);
+    let s = pool.servers();
+    assert_eq!(s[0].admin_state(), AdminState::Maint);
+    assert!(!s[0].usable());
+    for _ in 0..10 {
+        assert_eq!(picker.pick(client(), &[]).expect("the other server").index(), 1);
+    }
+    assert!(picker.find(Meant::Index(0), &[], false).is_none(), "not even for a request that is meant for it");
+
+    // `enable server` in the runtime API sets the state to ready.
+    s[0].set_admin_state(AdminState::Ready);
+    assert!(s[0].usable());
+    let picked: Vec<usize> = (0..10).map(|_| picker.pick(client(), &[]).unwrap().index()).collect();
+    assert!(picked.contains(&0), "{picked:?}");
+}
+
+/// A pool with one server per port, all of them `up`.
+fn pool(ports: &[u16]) -> Arc<Pool> {
+    Pool::with_limits(ports.iter().map(|&p| spec(p, false)).collect(), Algo::RoundRobin)
+}
+
+#[test]
+fn a_tracking_server_follows_the_state_of_the_one_it_tracks() {
+    let target = pool(&[7101]);
+    let tracker = pool(&[7102]);
+    let (t, k) = (target.servers()[0].clone(), tracker.servers()[0].clone());
+    k.track(&t);
+    assert!(k.is_tracking());
+    assert!(!k.checks_enabled(), "a tracking server runs no checks of its own");
+    t.set_up(true);
+    assert!(k.is_up());
+
+    t.set_up(false);
+    assert!(!k.is_up(), "the tracked server went down");
+    assert!(!k.usable());
+    t.set_up(true);
+    assert!(k.is_up(), "and back up");
+}
+
+#[test]
+fn the_state_passes_through_a_chain_and_maintenance_is_inherited() {
+    let a = pool(&[7201]);
+    let b = pool(&[7202]);
+    let c = pool(&[7203]);
+    let (sa, sb, sc) = (a.servers()[0].clone(), b.servers()[0].clone(), c.servers()[0].clone());
+    sb.track(&sc);
+    sa.track(&sb);
+    sc.set_up(true);
+    assert!(sa.is_up());
+
+    sc.set_up(false);
+    assert!(!sb.is_up() && !sa.is_up(), "the end of the chain goes down, and so does every link");
+    sc.set_up(true);
+    assert!(sa.is_up());
+
+    // What the operator says of the tracked server holds for its trackers, on top of what was
+    // said of them.
+    sc.set_admin_state(AdminState::Maint);
+    assert!(!sb.takes_its_own() && !sa.takes_its_own());
+    sc.set_admin_state(AdminState::Drain);
+    assert!(!sa.usable() && sa.takes_its_own(), "a tracker drains too");
+    sa.set_admin_state(AdminState::Maint);
+    assert_eq!((sa.admin_state(), sb.admin_state()), (AdminState::Maint, AdminState::Drain));
+    sc.set_admin_state(AdminState::Ready);
+    assert_eq!((sa.admin_state(), sb.admin_state()), (AdminState::Maint, AdminState::Ready));
+}
+
+#[test]
+fn a_tracker_is_not_started_by_the_checks_of_its_own_pool() {
+    let target = pool(&[7301]);
+    let tracker = pool(&[7302]);
+    let t = target.servers()[0].clone();
+    let k: &Arc<Server> = &tracker.servers()[0];
+    t.set_up(false);
+    k.track(&t);
+    assert!(!k.is_up(), "the tracked server starts down, so does its tracker");
+    k.set_checks_enabled(true);
+    assert!(!k.checks_enabled());
+}
+
+/// Checks and operators change the tracked server from several threads; whatever comes last is
+/// what the tracker is left with.
+#[test]
+fn a_tracker_is_never_left_behind() {
+    let (target, tracker) = (pool(&[7401]), pool(&[7402]));
+    let (t, k) = (target.servers()[0].clone(), tracker.servers()[0].clone());
+    k.track(&t);
+    for round in 0..300 {
+        std::thread::scope(|s| {
+            for up in [true, false, true] {
+                let t = &t;
+                s.spawn(move || t.set_up(up));
+            }
+        });
+        assert_eq!(k.is_up(), t.is_up(), "round {round}");
+    }
+}

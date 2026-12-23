@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use proptest::prelude::*;
 use support::*;
-use uniproxy_http::{HttpOptions, HttpService, Worker};
+use uniproxy_http::HttpOptions;
 use uniproxy_http::site_opts::restricted_name_ok;
 use uniproxy_rt as rt;
 
@@ -34,17 +34,7 @@ fn with_access_log(
     let handle = logger.handle();
     let (b, text) = rt::block_on(async {
         let b = backend(respond);
-        let yaml = yaml_of(b.addr);
-        let cfg = uniproxy_config::from_yaml(&yaml, "t.yaml").unwrap_or_else(|e| panic!("{e:?}"));
-        let svc = HttpService::build(&cfg, HttpOptions::default(), |a| match a {
-            uniproxy_config::model::Address::Ip(sa) => Ok(*sa),
-            o => Err(format!("{o:?}")),
-        })
-        .unwrap_or_else(|e| panic!("{e}"));
-        let l = uniproxy_rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let p = l.local_addr().unwrap();
-        let w = std::rc::Rc::new(Worker::new(std::sync::Arc::new(svc), 0, Some(handle)));
-        rt::spawn(uniproxy_http::serve_http(uniproxy_rt::LocalAccept::Own(l), w));
+        let p = front(&service(&yaml_of(b.addr), HttpOptions::default()), Some(handle));
         client(move || drive(p)).await;
         // Wait for the expected lines, with a deadline.
         let started = Instant::now();
@@ -239,22 +229,41 @@ fn httpslog_format_is_selected_by_name() {
     assert!(text.contains("\"GET /slog HTTP/1.1\"") && text.contains(" 200 "), "{text}");
 }
 
-#[test]
-fn dontlog_normal_skips_successful_answers() {
+/// The lines about `GET /<path>` for each of `paths`, by a site with these rules and options.
+fn told(options: &str, rules: &str, paths: &'static [&'static str], lines: usize) -> Vec<String> {
     let (text, _b) = with_access_log(
-        |_| ok("x"),
-        |be| {
-            format!(
-                "log:\n  format: \"%ST\"\nsites:\n  a.test:\n    to: [\"{be}\"]\n    options:\n      dontlog_normal: true\n    http_request:\n      - \"deny status 403 if {{ path /no }}\"\n"
-            )
+        |s| match s.head.split(' ').nth(1) {
+            Some("/missing") => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            Some("/broken") => b"HTTP/1.1 500 Oops\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            _ => ok("x"),
         },
-        |p| {
-            one(p, b"GET /yes HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
-            one(p, b"GET /no HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+        |be| format!("log:\n  format: \"%HP %ST %ts\"\nsites:\n  a.test:\n    to: [\"{be}\"]\n    options: {{ {options} }}\n{rules}"),
+        move |p| {
+            for path in paths {
+                one(p, format!("GET {path} HTTP/1.1\r\nHost: a.test\r\n\r\n").as_bytes()).unwrap();
+            }
         },
-        1,
+        lines,
     );
-    assert_eq!(text.lines().collect::<Vec<_>>(), vec!["403"], "{text}");
+    text.lines().map(str::to_owned).collect()
+}
+
+/// As HAProxy has it: an answer below 500 is normal, whoever is to blame for a 404; a request
+/// that a rule has refused is not.
+#[test]
+fn dontlog_normal_leaves_only_what_went_wrong() {
+    let rules = "    http_request:\n      - \"deny status 403 if { path /denied }\"\n      - \"redirect location /x if { path /moved }\"\n";
+    let seen = told("dontlog_normal: true", rules, &["/yes", "/missing", "/moved", "/broken", "/denied"], 2);
+    assert_eq!(seen, ["/broken 500 --", "/denied 403 PR"]);
+}
+
+#[test]
+fn set_log_level_silent_leaves_out_the_line() {
+    let on_request = "    http_request:\n      - \"set-log-level silent if { path /ping }\"\n";
+    assert_eq!(told("", on_request, &["/ping", "/a"], 1), ["/a 200 --"]);
+    // What is said last counts, also when the answer is there.
+    let on_both = "    http_request:\n      - \"set-log-level silent\"\n    http_response:\n      - \"set-log-level info if { status 404 }\"\n";
+    assert_eq!(told("", on_both, &["/a", "/missing"], 1), ["/missing 404 --"]);
 }
 
 #[test]

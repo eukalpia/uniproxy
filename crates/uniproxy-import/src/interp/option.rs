@@ -56,8 +56,7 @@ pub(super) fn option(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
         "tcpka" | "srvtcpka" | "clitcpka" => cx
             .diags
             .warn(line, format!("option {} не переносится", name.text)),
-        "tcplog"
-        | "forceclose"
+        "forceclose"
         | "abortonclose"
         | "logasap"
         | "http-use-htx"

@@ -8,10 +8,12 @@ use crate::syntax::{Entry, Kind, Node};
 use crate::value::{self, ValueError};
 
 use super::cookie::server_cookie;
+use super::health::decode_server_check;
+use super::track::track_of;
 use super::tls::{check_versions, decode_curves, decode_suites};
 use super::util::{bool_value, fields, get, null_error, parse_count, path_text, plain_typed, report, required, text, typed};
 
-const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas"];
+const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas", "send_proxy", "disabled", "track", "maxqueue", "check", "on_marked_down", "on_marked_up"];
 
 /// Places for the servers of an SRV name, unless `replicas` says otherwise.
 const SRV_SERVERS: u16 = 10;
@@ -218,6 +220,28 @@ fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
                 Some(e) => server_cookie(d, &e.value).map(Some),
                 None => Some(None),
             };
+            let disabled = match get(entries, "disabled") {
+                Some(e) => bool_value(d, &e.value),
+                None => Some(false),
+            };
+            let check = match get(entries, "check") {
+                Some(e) => decode_server_check(d, &e.value).map(Some),
+                None => Some(None),
+            };
+            let track = match get(entries, "track") {
+                Some(e) => track_of(d, &e.value).map(Some),
+                None => Some(None),
+            };
+            let maxqueue = match get(entries, "maxqueue") {
+                Some(e) => plain_typed(d, &e.value, "ожидалось целое число", parse_maxqueue),
+                None => Some(0),
+            };
+            let shutdown_when_down = only_action(d, entries, "on_marked_down", "shutdown-sessions");
+            let shutdown_backups_when_up = only_action(d, entries, "on_marked_up", "shutdown-backup-sessions");
+            let send_proxy = match get(entries, "send_proxy") {
+                Some(e) => typed(d, &e.value, value::parse_proxy_protocol),
+                None => Some(ProxyProtocol::Off),
+            };
             let count = match get(entries, "replicas") {
                 Some(e) => plain_typed(d, &e.value, "ожидалось целое число", parse_replicas).map(Some),
                 None => Some(None),
@@ -244,6 +268,13 @@ fn decode_backend(d: &mut Diags, node: &Node) -> Option<(Backend, String)> {
                     name: name_of?,
                     minconn: minconn?,
                     replicas,
+                    send_proxy: send_proxy?,
+                    disabled: disabled?,
+                    track: track?,
+                    check: check?,
+                    maxqueue: maxqueue?,
+                    shutdown_when_down: shutdown_when_down?,
+                    shutdown_backups_when_up: shutdown_backups_when_up?,
                 },
                 addr_text,
             ))
@@ -287,6 +318,22 @@ impl Scheme {
         let port = if tls { 443 } else { 80 };
         Scheme { tls, http2, rest: if has_port { rest.to_string() } else { format!("{rest}:{port}") } }
     }
+}
+
+/// Whether `key` is there: it names what to do, and there is one `action` only.
+fn only_action(d: &mut Diags, entries: &[Entry], key: &str, action: &str) -> Option<bool> {
+    let Some(e) = get(entries, key) else { return Some(false) };
+    if text(d, &e.value)? == action {
+        return Some(true);
+    }
+    d.err(e.value.pos, format!("{key}: допустимо только {action}"), None);
+    None
+}
+
+/// `maxqueue`: 0 is no limit.
+fn parse_maxqueue(s: &str) -> Result<u32, ValueError> {
+    let n = s.parse().ok().filter(|n| *n <= 10_000_000);
+    n.ok_or_else(|| ValueError { message: format!("maxqueue от 0 до 10000000: \"{s}\""), hint: None })
 }
 
 /// `replicas`: from 1 to 1000.

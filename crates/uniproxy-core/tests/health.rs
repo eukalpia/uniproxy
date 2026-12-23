@@ -9,6 +9,11 @@ use uniproxy_rt::{self as rt, TcpListener};
 
 fn fast_params() -> CheckParams {
     CheckParams {
+        port: None,
+        addr: None,
+        tls: None,
+        send_proxy: None,
+        targets: Default::default(),
         every: Duration::from_millis(20),
         timeout: Duration::from_millis(50),
         rise: 2,

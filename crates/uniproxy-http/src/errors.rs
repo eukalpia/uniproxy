@@ -4,7 +4,9 @@
 //! is, in order: the site's own `errorfile` / `errorloc` entry for the status, the entry the
 //! site imported from an `http_errors` section, then HAProxy's built-in page for the status
 //! ([`builtin`], byte-exact from `http_err_msgs`). A status HAProxy has no page for is answered
-//! with the 500 page, as HAProxy's `http_get_status_idx` does.
+//! with the 500 page, as HAProxy's `http_get_status_idx` does. 505 has a page of ours: HAProxy
+//! never says it, we do to a client that asks in an unknown version, and a 500 would look like
+//! a fault of the proxy.
 //!
 //! An `errorfile` is a complete HTTP response read at start-up and checked by
 //! [`check_errorfile`]: a status line, a head that parses, a `Content-Length` that equals the
@@ -28,19 +30,19 @@ pub const MAX_ERRORFILE: usize = 16 * 1024;
 /// Most header fields an error file may carry.
 const MAX_ERRORFILE_HEADERS: usize = 128;
 
-/// The status a page is looked up by: `status` itself when HAProxy has a page for it, else 500.
+/// The status a page is looked up by: `status` itself when there is a page for it, else 500.
 pub fn map_status(status: u16) -> u16 {
-    if ERROR_CODES.contains(&status) { status } else { 500 }
+    if ERROR_CODES.contains(&status) || status == 505 { status } else { 500 }
 }
 
-/// HAProxy's built-in response for `status` (after [`map_status`]), byte-exact.
+/// The built-in response for `status` (after [`map_status`]): HAProxy's, byte-exact, but for 505.
 pub fn builtin(status: u16) -> &'static [u8] {
     let code = map_status(status);
     builtin::PAGES
         .iter()
         .find(|(c, _)| *c == code)
         .map(|(_, page)| *page)
-        .expect("every code of ERROR_CODES has a built-in page")
+        .expect("map_status names only codes that have a built-in page")
 }
 
 /// Checks the bytes of an `errorfile`. Never panics, whatever the input.

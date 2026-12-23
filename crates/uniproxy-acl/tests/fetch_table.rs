@@ -305,3 +305,14 @@ fn argument_errors_name_the_fetch_and_position() {
     let count = check("hdr", &[]).unwrap_err().to_string();
     assert!(count.contains('1') && count.contains('2'), "{count}");
 }
+
+#[test]
+fn what_reads_the_response_is_known() {
+    let of_response = |name: &str| uniproxy_acl::fetch::lookup(name).unwrap_or_else(|| panic!("{name}")).of_response();
+    for name in ["status", "res.hdr", "shdr", "shdr_cnt", "res.cook", "scook", "scook_val", "set-cookie", "capture.res.hdr", "res.len"] {
+        assert!(of_response(name), "{name}");
+    }
+    for name in ["src", "hdr", "req.cook", "cook", "path", "capture.req.hdr", "var", "sc_conn_cnt", "src_conn_cnt"] {
+        assert!(!of_response(name), "{name}");
+    }
+}

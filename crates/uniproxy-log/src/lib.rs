@@ -12,7 +12,7 @@
 //!
 //! ```
 //! use std::time::{Duration, SystemTime};
-//! use uniproxy_log::{AccessRecord, LogOptions, Logger, Sink, format_default};
+//! use uniproxy_log::{AccessRecord, LogOptions, Logger, Request, Sink, format_default};
 //!
 //! let logger = Logger::start(Sink::Discard, LogOptions::default());
 //! let handle = logger.handle(); // create on the thread that logs, or move it there
@@ -22,9 +22,7 @@
 //!     frontend: "http-in",
 //!     backend: "api",
 //!     server: None,
-//!     method: "GET",
-//!     path: "/",
-//!     status: 200,
+//!     request: Some(Request { method: "GET", path: "/", status: 200 }),
 //!     bytes_in: 0,
 //!     bytes_out: 2,
 //!     duration: Duration::from_micros(40),
@@ -43,12 +41,12 @@ mod logger;
 mod out;
 mod ring;
 
-pub use access::{AccessRecord, format_default, format_json};
+pub use access::{AccessRecord, Request, format_default, format_json, is_anomaly};
 pub use line::LineBuf;
 pub use logger::{LogOptions, Logger, Sink};
 pub use ring::LogHandle;
 pub use uniproxy_syslog::{
-    Destination, Ident, LogDirective, LogTargets, TargetStats, system_hostname,
+    Destination, Ident, Level, LogDirective, LogTargets, TargetStats, system_hostname,
 };
 
 /// Builds the syslog targets for a `log.targets` list: one `log` directive per item, without

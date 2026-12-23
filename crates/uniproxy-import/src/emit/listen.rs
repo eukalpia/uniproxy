@@ -62,11 +62,17 @@ pub(super) fn listen(http: &Option<Address>, https: &Option<Address>, http_opts:
     )
 }
 
-pub(super) fn tls(min: Option<TlsVersion>) -> Option<String> {
-    match min {
-        Some(TlsVersion::Tls13) => Some("tls: {min_version: \"1.3\"}\n".into()),
-        _ => None,
+/// The global `tls` block: `min_version` when ssl-min-ver is set, and the set of `certs`.
+pub(super) fn tls(min: Option<TlsVersion>, certs: &[String]) -> Option<String> {
+    let mut parts = Vec::new();
+    if min == Some(TlsVersion::Tls13) {
+        parts.push("min_version: \"1.3\"".to_string());
     }
+    if !certs.is_empty() {
+        let items: Vec<String> = certs.iter().map(|c| quote(c)).collect();
+        parts.push(format!("certs: [{}]", items.join(", ")));
+    }
+    (!parts.is_empty()).then(|| format!("tls: {{{}}}\n", parts.join(", ")))
 }
 
 pub(super) fn limits(max_connections: Option<u32>, header_timeout: Option<Duration>) -> Option<String> {
@@ -77,7 +83,7 @@ pub(super) fn limits(max_connections: Option<u32>, header_timeout: Option<Durati
 }
 
 pub(super) fn log(l: &LogConfig) -> Option<String> {
-    let default = matches!(l.access, AccessLog::Stdout) && matches!(l.format, LogFormat::Default) && l.tag == "uniproxy" && l.targets.is_empty();
+    let default = matches!(l.access, AccessLog::Stdout) && matches!(l.format, LogFormat::Default) && matches!(l.tcp_format, LogFormat::Default) && l.tag == "uniproxy" && l.targets.is_empty() && !l.separate_errors;
     if default {
         return None;
     }
@@ -87,6 +93,14 @@ pub(super) fn log(l: &LogConfig) -> Option<String> {
     }
     if let LogFormat::Haproxy(f) = &l.format {
         parts.push(format!("format: {}", quote(f)));
+    }
+    if let LogFormat::Haproxy(f) = &l.tcp_format
+        && l.tcp_format != l.format.for_tcp()
+    {
+        parts.push(format!("tcp_format: {}", quote(f)));
+    }
+    if l.separate_errors {
+        parts.push("separate_errors: true".to_string());
     }
     if l.tag != "uniproxy" {
         parts.push(format!("tag: {}", quote(&l.tag)));

@@ -5,6 +5,7 @@
 //! `Require 'backend/server'.`, and the `Unknown command` help.
 
 mod maps;
+mod ssl;
 
 use crate::backend::{Backend, TableEntry, TableValue, not_implemented};
 use crate::command::{
@@ -219,21 +220,21 @@ pub fn execute(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) 
             Err(e) => Response::err(with_newline(e)),
         },
 
-        // Certificate store operations live outside this core.
-        Command::ShowSslCert { .. }
-        | Command::ShowSslCrtList { .. }
-        | Command::SetSslCert { .. }
-        | Command::CommitSslCert { .. }
-        | Command::AbortSslCert { .. } => Response::err(not_implemented(&cmd_name(cmd))),
+        Command::ShowSslCert { file } => ssl::show(file.as_deref(), backend),
+        Command::NewSslCert { file } => ssl::change(backend, "new ssl cert", |c| c.new_file(file)),
+        Command::SetSslCert { file, payload } => {
+            ssl::change(backend, "set ssl cert", |c| c.set(file, &payload.0))
+        }
+        Command::CommitSslCert { file } => ssl::change(backend, "commit ssl cert", |c| c.commit(file)),
+        Command::AbortSslCert { file } => ssl::change(backend, "abort ssl cert", |c| c.abort(file)),
+        Command::DelSslCert { file } => ssl::change(backend, "del ssl cert", |c| c.del(file)),
+        // The CRT lists (crt-list, ca-file and crl-file mapping) are not kept by this runtime.
+        Command::ShowSslCrtList { .. } => Response::err(not_implemented("show ssl crt-list")),
 
         Command::Unsupported { name } => Response::err(not_implemented(name)),
 
         Command::Invalid { .. } | Command::Unknown { .. } => unreachable!("handled above"),
     }
-}
-
-fn cmd_name(cmd: &Command) -> String {
-    cmd.keyword().unwrap_or_default()
 }
 
 fn with_newline(mut s: String) -> String {

@@ -21,6 +21,7 @@ pub mod logfmt;
 pub mod matrix;
 pub mod parse;
 pub mod rule;
+pub mod sticking;
 mod uri;
 
 pub use edits::{EditedCtx, Edits, Expect, Header, LogLevel, MOST_BODY, StickOp, Suspend, TimeoutKind};
@@ -28,3 +29,4 @@ pub use eval::{Reply, TcpVerdict, Verdict};
 pub use logfmt::{LogFmt, LogFmtError};
 pub use matrix::NOT_IMPLEMENTED;
 pub use rule::{ErrorPage, Phase, Pos, RuleError, RuleSet};
+pub use sticking::{StickKind, StickRule, parse_sticks};

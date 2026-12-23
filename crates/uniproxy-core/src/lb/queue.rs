@@ -1,71 +1,83 @@
-//! FIFO queue of requests waiting for a free slot on a pool.
+//! Requests that wait for a place. Those that any server may take wait in the queue of the pool;
+//! those meant for one server (a cookie, a stick table, `use_server`) wait in the server's own.
+//! A place that gets free goes to whoever has waited longest in either.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering, fence};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::task::Waker;
 
-/// FIFO очередь запросов, ждущих места на серверах одного пула (HAProxy backend queue).
-/// Общая для всех потоков; пока она пуста, освобождение `Lease` стоит одну атомарную загрузку.
+use super::pool::Pool;
+
+/// One queue, shared by all threads, in the order of the numbers of those who wait. While it is
+/// empty it costs the end of a request one atomic load.
 #[derive(Default)]
 pub(super) struct WaitQueue {
-    pub(super) len: AtomicUsize,
-    pub(super) next_id: AtomicU64,
-    pub(super) waiters: Mutex<VecDeque<(u64, Waker)>>,
+    len: AtomicUsize,
+    waiters: Mutex<VecDeque<(u64, Waker)>>,
 }
 
 impl WaitQueue {
-    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<(u64, Waker)>> {
-        self.waiters.lock().unwrap_or_else(|p| p.into_inner())
+    fn lock(&self) -> MutexGuard<'_, VecDeque<(u64, Waker)>> {
+        self.waiters.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Registers or refreshes waiter `id`. `front` keeps a woken waiter's place in line.
-    pub(super) fn register(&self, id: u64, waker: &Waker, front: bool) {
+    pub(super) fn len(&self) -> usize {
+        self.len.load(Ordering::SeqCst)
+    }
+
+    /// Puts `number` in line, or back in line: one who was woken for nothing keeps the place it
+    /// had. Look for a free place after this call, not before it: whoever frees one from now on
+    /// sees that somebody waits.
+    fn register(&self, number: u64, waker: &Waker) {
         let mut q = self.lock();
-        if let Some(slot) = q.iter_mut().find(|(i, _)| *i == id) {
-            slot.1.clone_from(waker);
-            return;
+        match q.binary_search_by_key(&number, |(n, _)| *n) {
+            Ok(at) => q[at].1.clone_from(waker),
+            Err(at) => q.insert(at, (number, waker.clone())),
         }
-        if front {
-            q.push_front((id, waker.clone()));
-        } else {
-            q.push_back((id, waker.clone()));
-        }
-        self.len.store(q.len(), Ordering::Release);
+        self.len.store(q.len(), Ordering::SeqCst);
+        fence(Ordering::SeqCst);
     }
 
-    /// Removes waiter `id`; returns whether it was still queued.
-    pub(super) fn remove(&self, id: u64) -> bool {
+    /// Whether `number` was still in line.
+    fn remove(&self, number: u64) -> bool {
         let mut q = self.lock();
-        let before = q.len();
-        q.retain(|(i, _)| *i != id);
-        self.len.store(q.len(), Ordering::Release);
-        q.len() != before
+        let at = q.binary_search_by_key(&number, |(n, _)| *n);
+        if let Ok(at) = at {
+            q.remove(at);
+            self.len.store(q.len(), Ordering::SeqCst);
+        }
+        at.is_ok()
     }
 
-    pub(super) fn wake_one(&self) {
-        if self.len.load(Ordering::Acquire) == 0 {
-            return;
+    /// The number of the one who has waited longest.
+    fn oldest(&self) -> Option<u64> {
+        if self.len() == 0 {
+            return None;
         }
-        let w = {
+        self.lock().front().map(|(n, _)| *n)
+    }
+
+    /// `false`: nobody waits.
+    fn wake_one(&self) -> bool {
+        let first = {
             let mut q = self.lock();
-            let w = q.pop_front();
-            self.len.store(q.len(), Ordering::Release);
-            w
+            let first = q.pop_front();
+            self.len.store(q.len(), Ordering::SeqCst);
+            first
         };
-        if let Some((_, w)) = w {
-            w.wake();
-        }
+        first.map(|(_, w)| w.wake()).is_some()
     }
 
     pub(super) fn wake_all(&self) {
-        if self.len.load(Ordering::Acquire) == 0 {
+        fence(Ordering::SeqCst);
+        if self.len() == 0 {
             return;
         }
-        let all: Vec<_> = {
+        let all = {
             let mut q = self.lock();
-            self.len.store(0, Ordering::Release);
-            q.drain(..).collect()
+            self.len.store(0, Ordering::SeqCst);
+            std::mem::take(&mut *q)
         };
         for (_, w) in all {
             w.wake();
@@ -73,17 +85,54 @@ impl WaitQueue {
     }
 }
 
-/// Leaves the queue when a waiting `pick_wait` completes or is dropped. If this waiter had
-/// already been woken (popped) but did not take the slot, the wake-up is passed on.
-pub(super) struct QueueGuard<'a> {
-    pub(super) queue: &'a WaitQueue,
-    pub(super) id: u64,
+/// Wakes the one who has waited longest in either queue.
+pub(super) fn wake_oldest(own: &WaitQueue, shared: &WaitQueue) {
+    loop {
+        let queue = match (own.oldest(), shared.oldest()) {
+            (None, None) => return,
+            (Some(o), Some(s)) if s < o => shared,
+            (Some(_), _) => own,
+            (None, Some(_)) => shared,
+        };
+        // Another thread may have woken the last one of this queue since; there is still the other.
+        if queue.wake_one() {
+            return;
+        }
+    }
 }
 
-impl Drop for QueueGuard<'_> {
+/// Numbers for those who wait, one series for all queues of a pool.
+#[derive(Default)]
+pub(super) struct Numbers(AtomicU64);
+
+impl Numbers {
+    fn next(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+/// One who waits in `queue`. It leaves when this is dropped, with a place or without. If it had
+/// been woken by then, the place that it was woken for may be free, and somebody else is woken.
+pub(super) struct Waiting<'a> {
+    pool: &'a Pool,
+    queue: &'a WaitQueue,
+    number: u64,
+}
+
+impl<'a> Waiting<'a> {
+    pub(super) fn new(pool: &'a Pool, queue: &'a WaitQueue) -> Waiting<'a> {
+        Waiting { pool, queue, number: pool.numbers.next() }
+    }
+
+    pub(super) fn register(&self, waker: &Waker) {
+        self.queue.register(self.number, waker);
+    }
+}
+
+impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        if !self.queue.remove(self.id) {
-            self.queue.wake_one();
+        if !self.queue.remove(self.number) {
+            self.pool.servers.iter().filter(|s| s.has_room()).for_each(|s| s.wake_next());
         }
     }
 }

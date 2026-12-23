@@ -1,12 +1,12 @@
-//! What the rules of a request leave for later: the stick-table entries it tracks, and the
-//! variables they set. It lasts from the first rule on the request to its log line.
+//! What the rules of a request leave for later: the stick-table entries it tracks, the
+//! variables they set, and the level of its log line. It lasts from the first rule on the request to its log line.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use uniproxy_acl::sample::Sample;
-use uniproxy_rules::Edits;
+use uniproxy_rules::{Edits, LogLevel};
 
 use crate::service::HttpService;
 use crate::stick::StickState;
@@ -45,6 +45,7 @@ pub(crate) struct Txn {
     pub stick: StickState,
     /// `txn.` and `res.`; those of the scope `req.` end with the rules on the request.
     own: RefCell<Vars>,
+    log_level: Cell<Option<LogLevel>>,
     session: SessionVars,
     service: Arc<HttpService>,
 }
@@ -54,6 +55,7 @@ impl Txn {
         Txn {
             stick: StickState::new(Arc::clone(&service.stick_tables), service.epoch),
             own: RefCell::default(),
+            log_level: Cell::new(None),
             session: Rc::clone(session),
             service: Arc::clone(service),
         }
@@ -67,8 +69,14 @@ impl Txn {
         }
     }
 
-    /// Keeps the variables that an evaluation of rules has set.
+    /// What `set-log-level` said last.
+    pub(crate) fn log_level(&self) -> Option<LogLevel> {
+        self.log_level.get()
+    }
+
+    /// Keeps what an evaluation of rules has set: variables, and the level of the log line.
     pub(crate) fn keep(&self, edits: &Edits) {
+        self.log_level.set(edits.log_level().or(self.log_level.get()));
         for (name, value) in edits.vars() {
             match scope(name) {
                 "req" => {}

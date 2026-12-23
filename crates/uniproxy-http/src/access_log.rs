@@ -3,7 +3,10 @@
 use std::net::SocketAddr;
 use std::time::Instant;
 
+use uniproxy_log::{Level, LogHandle, is_anomaly};
+use uniproxy_route::SiteId;
 use uniproxy_rt as rt;
+use uniproxy_rules::LogLevel;
 
 use crate::client_conn::ClientConn;
 use crate::exchange::Exchange;
@@ -28,37 +31,49 @@ impl LogLine {
     }
 }
 
+/// What a request got to: a site, if there is one of that name, and one of its routes, unless it
+/// was answered before one was chosen.
+#[derive(Clone, Copy)]
+pub(crate) struct Reached {
+    pub site: Option<SiteId>,
+    pub route: Option<usize>,
+}
+
 /// Records one finished request: counters, its stick-table entries, and the access-log line
 /// unless the site's `dontlog_normal` drops it.
 pub(crate) fn finished(
     w: &Worker,
     conn: &ClientConn,
-    route: Option<usize>,
+    reached: Reached,
     line: Option<&LogLine>,
     ex: &Exchange,
     txn: Option<&Txn>,
     started: Instant,
 ) {
+    let Reached { site, route } = reached;
     record_stats(w, conn, route, ex, started);
     if let Some(t) = txn {
         t.stick.answered(ex.status);
         t.stick.count_bytes(ex.bytes_in, ex.bytes_out);
     }
     if let (Some(log), Some(line)) = (&w.log, line)
-        && !skipped(w, route, ex)
+        && let Some(level) = level(w, site, ex, txn)
     {
-        write_log(w, log, conn, route, line, ex, txn, started);
+        write_log(w, log, level, conn, route, line, ex, txn, started);
     }
     if let Some(t) = txn {
         t.stick.release();
     }
 }
 
-/// `option dontlog-normal`: a routed request of a site with it, answered with less than 400.
-fn skipped(w: &Worker, route: Option<usize>, ex: &Exchange) -> bool {
-    let Some(r) = route else { return false };
-    let site = w.svc.router.site_of(uniproxy_route::RouteId::from_index(r)).index();
-    w.svc.site_ext[site].options.dontlog_normal && ex.status > 0 && ex.status < 400
+/// The level of the line; `None`: there is none, because a rule says so (`set-log-level silent`),
+/// or because nothing went wrong and the site wants to hear of nothing else (`dontlog_normal`).
+fn level(w: &Worker, site: Option<SiteId>, ex: &Exchange, txn: Option<&Txn>) -> Option<Level> {
+    let anomaly = ex.status >= 500 || is_anomaly(ex.term, ex.retries);
+    if !anomaly && site.is_some_and(|s| w.svc.site_ext[s.index()].options.dontlog_normal) {
+        return None;
+    }
+    LogLevel::of_line(txn.and_then(Txn::log_level), anomaly, w.svc.separate_errors)
 }
 
 fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchange, started: Instant) {
@@ -107,7 +122,8 @@ fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchan
 #[allow(clippy::too_many_arguments)]
 fn write_log(
     w: &Worker,
-    log: &uniproxy_log::LogHandle,
+    log: &LogHandle,
+    level: Level,
     conn: &ClientConn,
     route: Option<usize>,
     line: &LogLine,
@@ -139,7 +155,7 @@ fn write_log(
             let (out, scratch) = &mut *cell.borrow_mut();
             out.clear();
             fmt.render_log(&LogCtx(&info), &info, scratch, out);
-            log.log(|lb| lb.push_logline(out));
+            log.log_at(level, |lb| lb.push_logline(out));
         });
         return;
     }
@@ -149,18 +165,16 @@ fn write_log(
         frontend: if tls { "https" } else { "http" },
         backend,
         server: ex.server,
-        method,
-        path: target,
-        status: ex.status,
+        request: Some(uniproxy_log::Request { method, path: target, status: ex.status }),
         bytes_in: ex.bytes_in,
         bytes_out: ex.bytes_out,
         duration: rt::now().saturating_duration_since(started),
         termination: ex.term,
     };
     match w.svc.log_format {
-        uniproxy_config::model::LogFormat::Json => log.log(|lb| uniproxy_log::format_json(&rec, lb)),
+        uniproxy_config::model::LogFormat::Json => log.log_at(level, |lb| uniproxy_log::format_json(&rec, lb)),
         uniproxy_config::model::LogFormat::Default | uniproxy_config::model::LogFormat::Haproxy(_) => {
-            log.log(|lb| uniproxy_log::format_default(&rec, lb))
+            log.log_at(level, |lb| uniproxy_log::format_default(&rec, lb))
         }
     }
 }
@@ -197,20 +211,7 @@ impl uniproxy_rules::logfmt::LogInfo for AccessInfo<'_> {
         self.accept_date()
     }
     fn local_utc_offset(&self) -> i32 {
-        // The zone offset changes twice a year at most: look it up once a minute per thread.
-        thread_local! {
-            static OFFSET: std::cell::Cell<(i64, i32)> = const { std::cell::Cell::new((i64::MIN, 0)) };
-        }
-        let now = self.accept.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        OFFSET.with(|c| {
-            let (minute, off) = c.get();
-            if minute == now / 60 {
-                return off;
-            }
-            let off = uniproxy_io::utc_offset_secs(now);
-            c.set((now / 60, off));
-            off
-        })
+        uniproxy_io::utc_offset_secs(self.accept_date().map_or(0, |d| d.secs))
     }
     fn t_handshake(&self) -> Option<i64> {
         Some(0)

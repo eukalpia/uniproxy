@@ -10,7 +10,7 @@ use crate::block::Block;
 use crate::hist::Histogram;
 use crate::layout::{Layout, be, fe};
 use crate::rate::{self, PERIOD_MS};
-use crate::registry::{Registry, ServerState};
+use crate::registry::{FrontendId, Registry, ServerState};
 
 /// Number of HTTP response classes: 1xx, 2xx, 3xx, 4xx, 5xx, other.
 pub const HTTP_CLASSES: usize = 6;
@@ -203,6 +203,13 @@ impl Reader<'_> {
 }
 
 impl Registry {
+    /// How many connections of `frontend` are open.
+    pub fn connections(&self, frontend: FrontendId) -> u64 {
+        let r = Reader { blocks: self.blocks(), now_ms: 0 };
+        // A thread closes only what it has opened, but may do it between two reads of ours.
+        r.gauge(self.layout().frontend_base(frontend.index()) + fe::CONNECTIONS_CURRENT).max(0) as u64
+    }
+
     /// Sums all thread blocks into a [`Snapshot`].
     ///
     /// `now_ms` is the caller's clock, usually [`Registry::now_ms`]. It sets the

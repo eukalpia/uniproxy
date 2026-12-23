@@ -1,0 +1,51 @@
+//! The agent check: one connection and one line of reply every `inter`, applied to the server.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use uniproxy_buf::Buf;
+use uniproxy_config::model::AgentCheck;
+use uniproxy_rt::{self as rt, TcpStream};
+use uniproxy_rt::note;
+
+use super::http_probe::recv_into;
+use crate::agent::{self, AgentReply, REPLY_LIMIT};
+use crate::lb::Server;
+
+/// Agent check loop: one connect, one line, every `inter`. Failures keep the last state.
+pub(super) async fn agent_loop(server: Arc<Server>, a: AgentCheck, timeout: Duration) {
+    loop {
+        let started = rt::now();
+        if server.is_placed() {
+            match agent_once(&server, &a, timeout).await {
+                Ok(reply) => agent::apply(&server, &reply),
+                Err(why) => note!("agent check for server {} failed: {why}", server.name()),
+            }
+        }
+        rt::sleep_until(started + a.inter).await;
+    }
+}
+
+pub(super) async fn agent_once(server: &Server, a: &AgentCheck, timeout: Duration) -> Result<AgentReply, String> {
+    let addr = SocketAddr::new(server.addr().ip(), a.port);
+    let exchange = async {
+        let stream = TcpStream::connect(addr).await.map_err(|e| format!("connect: {e}"))?;
+        if let Some(send) = &a.send {
+            let (r, _) = stream.send_all(Buf::from_vec(send.clone())).await;
+            r.map_err(|e| format!("write: {e}"))?;
+        }
+        let mut acc = Vec::new();
+        loop {
+            if recv_into(&stream, &mut acc, REPLY_LIMIT).await? == 0 || acc.contains(&b'\n') || acc.len() >= REPLY_LIMIT {
+                break;
+            }
+        }
+        let end = acc.iter().position(|&b| b == b'\n').unwrap_or(acc.len());
+        agent::parse_reply(&acc[..end]).map_err(|e| format!("bad reply: {e:?}"))
+    };
+    match rt::timeout(timeout, exchange).await {
+        Ok(r) => r,
+        Err(_) => Err(format!("no reply within {timeout:?}")),
+    }
+}

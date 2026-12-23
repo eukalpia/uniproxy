@@ -1,13 +1,22 @@
 //! A backend server: weight, admin state, health and the connection count.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, Ordering::Relaxed};
 
 use super::history::{History, Past};
+use crate::cut::{self, Why};
+use crate::tcp::SendProxy;
 use super::place::{Change, Place};
-use super::queue::WaitQueue;
+use super::queue::{WaitQueue, wake_oldest};
 use uniproxy_rt::note;
+
+/// The numbers of servers, for this process.
+static NUMBERS: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn next_number() -> u64 {
+    NUMBERS.fetch_add(1, Relaxed)
+}
 
 /// Сервер бэкенда. Вес и флаг backup неизменны; `active` и `up` меняются из разных потоков.
 pub struct Server {
@@ -24,6 +33,8 @@ pub struct Server {
     pub(super) max_connections: AtomicU32,
     /// [`AdminState`] как u8.
     pub(super) admin: AtomicU8,
+    /// The [`AdminState`] of the server that this one tracks; the stricter of the two counts.
+    pub(super) inherited_admin: AtomicU8,
     /// Активные проверки включены (runtime API `disable health`).
     pub(super) checks: AtomicBool,
     /// HAProxy `slowstart`, мс; 0 — нет. После возврата в строй вес растёт от ~0 до полного.
@@ -34,6 +45,8 @@ pub struct Server {
     pub tls: Option<crate::upstream::ServerTls>,
     /// HTTP/2 to the server: in the clear without asking first, over TLS if it agrees (ALPN).
     pub http2: bool,
+    /// PROXY header sent first on each new connection to it (HAProxy `send-proxy`).
+    pub(super) send_proxy: SendProxy,
     pub(super) active: AtomicU32,
     /// Состояние по активным и пассивным проверкам.
     pub(super) up: AtomicBool,
@@ -42,6 +55,10 @@ pub struct Server {
     pub(super) agent_down: AtomicBool,
     /// Очередь пула: освобождённое место будит ожидающего.
     pub(super) queue: Arc<WaitQueue>,
+    /// Those who wait for this server and no other.
+    pub(super) own_queue: WaitQueue,
+    /// HAProxy `maxqueue`: the most that may wait in it; 0: any number.
+    pub(super) maxqueue: u32,
     /// Hash of the name: reordering or adding servers in the config, or a server that moves,
     /// does not send unrelated clients elsewhere.
     pub(super) key: u64,
@@ -57,6 +74,19 @@ pub struct Server {
     pub(super) fullconn: u32,
     /// Connections held on all servers of this pool (for the dynamic limit).
     pub(super) beconn: Arc<AtomicU32>,
+    /// HAProxy `track`: the server whose state this one takes. Set once, before any check runs.
+    pub(super) tracked: OnceLock<Arc<Server>>,
+    /// No other server has it, also not after a reload.
+    pub(super) number: u64,
+    /// How often its sessions have been ended.
+    pub(super) cuts: AtomicU32,
+    /// HAProxy `on-marked-down shutdown-sessions`.
+    pub(super) cut_when_down: bool,
+    /// HAProxy `on-marked-up shutdown-backup-sessions`: the backup servers whose sessions end when
+    /// this one is back. Weak: they belong to the pool, as this one does.
+    pub(super) cut_when_back: OnceLock<Vec<Weak<Server>>>,
+    /// Servers that take their state from this one. Weak: a reload drops the old pools.
+    pub(super) followers: Mutex<Vec<Weak<Server>>>,
 }
 
 /// Административное состояние сервера (HAProxy `set server ... state`).
@@ -101,15 +131,13 @@ impl Server {
 
     /// Its name has these addresses now. Without any it gets no requests.
     pub fn move_to(&self, list: Vec<SocketAddr>) {
-        let was_up = self.is_up();
         let name = self.name();
-        match self.place.set(list) {
-            Change::Same => return,
+        self.change(|| match self.place.set(list) {
+            Change::Same => {}
             Change::Appeared(at) => note!("server {name} is at {at}"),
             Change::Moved { from, to } => note!("server {name} has moved from {from} to {to}"),
             Change::Gone => note!("server {name} is gone: its name has no address for it"),
-        }
-        self.changed(was_up);
+        });
     }
 
     /// What finds out whether the server has moved, when it cannot be reached.
@@ -143,8 +171,13 @@ impl Server {
     pub fn set_weight(&self, w: u16) {
         self.weight.store(w.min(256), Relaxed);
         if w > 0 {
-            self.queue.wake_all();
+            self.wake_waiting();
         }
+    }
+
+    /// The PROXY header version sent on each new connection; `Off`: none.
+    pub fn send_proxy(&self) -> SendProxy {
+        self.send_proxy
     }
 
     pub fn max_connections(&self) -> u32 {
@@ -156,32 +189,28 @@ impl Server {
         self.cookie.as_deref()
     }
 
+    /// The id that stick tables keep for this server: the low 32 bits of its name's hash. It
+    /// does not change when servers are added or reordered in the configuration.
+    pub fn stick_id(&self) -> i32 {
+        self.key as u32 as i32
+    }
+
     /// Меняет лимит соединений; 0 — без лимита. Освободившиеся места будят очередь.
     pub fn set_max_connections(&self, n: u32) {
         self.max_connections.store(n, Relaxed);
-        self.queue.wake_all();
+        self.wake_waiting();
     }
 
     pub fn admin_state(&self) -> AdminState {
-        match self.admin.load(Relaxed) {
+        match self.admin.load(Relaxed).max(self.inherited_admin.load(Relaxed)) {
+            0 => AdminState::Ready,
             1 => AdminState::Drain,
-            2 => AdminState::Maint,
-            _ => AdminState::Ready,
+            _ => AdminState::Maint,
         }
     }
 
     pub fn set_admin_state(&self, st: AdminState) {
-        self.admin.store(
-            match st {
-                AdminState::Ready => 0,
-                AdminState::Drain => 1,
-                AdminState::Maint => 2,
-            },
-            Relaxed,
-        );
-        if st == AdminState::Ready {
-            self.queue.wake_all();
-        }
+        self.change(|| self.admin.store(st as u8, Relaxed));
     }
 
     /// Пассивные счётчики ошибок (observe, error-limit, on-error).
@@ -191,7 +220,7 @@ impl Server {
 
     /// Активные проверки включены (и сервер не в обслуживании).
     pub fn checks_enabled(&self) -> bool {
-        self.checks.load(Relaxed) && self.admin_state() != AdminState::Maint
+        !self.is_tracking() && self.checks.load(Relaxed) && self.admin_state() != AdminState::Maint
     }
 
     pub fn set_checks_enabled(&self, on: bool) {
@@ -200,7 +229,14 @@ impl Server {
 
     /// Может получать новые запросы: жив, в состоянии ready и с ненулевым весом.
     pub fn usable(&self) -> bool {
-        self.is_up() && self.admin.load(Relaxed) == 0 && self.weight() > 0
+        self.is_up() && self.admin_state() == AdminState::Ready && self.weight() > 0
+    }
+
+    /// Whether it takes a request that is meant for it and for no other: by `use_server`, a
+    /// cookie or a stick table. Such requests still come to a server that is draining or has the
+    /// weight 0; those only keep the balancer from choosing it.
+    pub fn takes_its_own(&self) -> bool {
+        self.is_up() && self.admin_state() != AdminState::Maint
     }
 
     /// Число соединений, которые сейчас держат `Lease` на этом сервере.
@@ -215,14 +251,16 @@ impl Server {
 
     /// Итог проверок здоровья.
     pub fn set_up(&self, up: bool) {
-        let was = self.is_up();
-        self.up.store(up, Relaxed);
-        self.changed(was);
+        self.change(|| self.up.store(up, Relaxed));
     }
 
     /// What it counts as until its first check. That is no change: the statistics do not count it.
     pub(crate) fn begin(&self, up: bool) {
+        if self.is_tracking() {
+            return; // the state comes from the tracked server
+        }
         self.up.store(up, Relaxed);
+        self.pass_on(true);
     }
 
     /// A check has failed, and the server was not down before.
@@ -236,24 +274,46 @@ impl Server {
 
     /// Ответ агента: `up` или `down`.
     pub fn set_agent_up(&self, up: bool) {
-        let was = self.is_up();
-        self.agent_down.store(!up, Relaxed);
-        self.changed(was);
+        self.change(|| self.agent_down.store(!up, Relaxed));
     }
 
-    /// После изменения состояния; `was` — был ли сервер жив до него.
-    fn changed(&self, was: bool) {
-        let up = self.is_up();
-        if up != was {
+    /// Changes the state with `how`, and does all that follows from it.
+    pub(super) fn change(&self, how: impl FnOnce()) {
+        let (was_up, was_in_service) = (self.is_up(), self.takes_its_own());
+        how();
+        let (up, in_service) = (self.is_up(), self.takes_its_own());
+        if up != was_up {
             self.history.changed(up, monotonic_ms());
         }
-        if !up {
-            return;
-        }
-        if !was && self.slowstart_ms > 0 {
+        if up && !was_up && self.slowstart_ms > 0 {
             self.up_at_ms.store(monotonic_ms(), Relaxed);
         }
-        self.queue.wake_all(); // new capacity: let queued requests re-pick
+        if was_in_service && !in_service && self.cut_when_down {
+            self.end_sessions(Why::Down);
+        }
+        if in_service && !was_in_service && self.weight() > 0 {
+            let worse = self.cut_when_back.get().into_iter().flatten().filter_map(Weak::upgrade);
+            worse.for_each(|s| s.end_sessions(Why::BetterIsUp));
+        }
+        self.wake_waiting();
+        self.pass_on(false);
+    }
+
+    /// Ends all its sessions, on every thread.
+    pub fn end_sessions(&self, why: Why) {
+        // Counted first: one that is about to begin is not on any list yet, and looks here.
+        self.cuts.fetch_add(1, Ordering::SeqCst);
+        cut::order(self.number, why);
+    }
+
+    /// How often its sessions have been ended.
+    pub(crate) fn cuts(&self) -> u32 {
+        self.cuts.load(Ordering::SeqCst)
+    }
+
+    /// No other server of this process has it.
+    pub(crate) fn number(&self) -> u64 {
+        self.number
     }
 
     /// Вес для выбора: текущий вес, во время `slowstart` — его доля (не меньше 1), как в
@@ -290,9 +350,31 @@ impl Server {
         ramp.max(u64::from(self.minconn)).min(u64::from(max)) as u32
     }
 
+    /// A place on it is free.
+    pub(super) fn wake_next(&self) {
+        wake_oldest(&self.own_queue, &self.queue);
+    }
+
+    /// Something else about it has changed. Everybody looks again: at worst there is no server
+    /// left for them, and they need not wait for one.
+    fn wake_waiting(&self) {
+        self.own_queue.wake_all();
+        self.queue.wake_all();
+    }
+
+    /// Requests that wait for this server and no other.
+    pub fn queued(&self) -> usize {
+        self.own_queue.len()
+    }
+
+    /// Whether as many wait for it as may (`maxqueue`).
+    pub(super) fn queue_is_full(&self) -> bool {
+        self.maxqueue > 0 && self.queued() >= self.maxqueue as usize
+    }
+
     pub(super) fn has_room(&self) -> bool {
         let max = self.limit();
-        max == 0 || self.active.load(Relaxed) < max
+        max == 0 || self.active.load(Ordering::SeqCst) < max
     }
 
     /// Takes one slot, never above the limit even under races between threads.
@@ -302,7 +384,7 @@ impl Server {
             self.active.fetch_add(1, Relaxed);
             return true;
         }
-        let mut cur = self.active.load(Relaxed);
+        let mut cur = self.active.load(Ordering::SeqCst);
         loop {
             if cur >= max {
                 return false;

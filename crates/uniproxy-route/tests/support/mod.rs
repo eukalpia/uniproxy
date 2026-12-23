@@ -16,11 +16,14 @@ pub fn config(sites: Vec<Site>) -> Config {
             http_opts: Default::default(),
             https_opts: Default::default(),
             admin_opts: Default::default(),
+            admin_tls: None,
         },
         tls: GlobalTls::default(),
         log: LogConfig {
             access: AccessLog::Off,
             format: LogFormat::Default,
+            tcp_format: LogFormat::Default,
+            separate_errors: false,
             tag: "uniproxy".into(),
             targets: Vec::new(),
         },
@@ -73,6 +76,7 @@ pub fn route(
     action: Action,
 ) -> Route {
     Route {
+        name: None,
         matcher: Matcher {
             path,
             methods,

@@ -18,6 +18,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod backend;
+pub mod certs;
 pub mod command;
 pub mod exec;
 pub mod keywords;
@@ -26,13 +27,14 @@ pub mod model;
 pub mod parse;
 pub mod render;
 
+pub use certs::{CertDetails, CertFiles, CertInfo, CertListing};
 pub use backend::{
     Backend, FrontendControl, MapMatch, MapRow, MapTable, ServerControl, StickTable, TableEntry, TableValue,
 };
 pub use command::{
     AdminState, Command, CounterScope, DataFilter, Format, FrontendCmd, HealthState, InfoOpts,
-    MapCmd, MapEntry, MapKind, PromptMode, RateLimit, ServerCmd, ServerRef, StatOpts, StatTarget, TableQuery,
-    Weight,
+    MapCmd, MapEntry, MapKind, PromptMode, RateLimit, Secret, ServerCmd, ServerRef, StatOpts, StatTarget,
+    TableQuery, Weight,
 };
 pub use exec::{Response, Session, execute};
 pub use level::Level;
@@ -41,7 +43,8 @@ pub use model::{
     ServerState, StatRow, TableSummary,
 };
 pub use parse::{
-    Limits, ParseError, parse_line, parse_line_with_payload, parse_with_limits, payload_pattern,
+    Limits, ParseError, parse_line, parse_line_with_payload, parse_text, parse_with_limits,
+    payload_pattern,
 };
 pub use render::{
     render_activity, render_backends, render_help, render_info, render_servers_state, render_stat,

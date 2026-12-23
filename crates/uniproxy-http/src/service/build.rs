@@ -1,12 +1,17 @@
 //! Compiling the configuration into an [`HttpService`]. Every error in rules, ACLs, tables and
 //! pages is collected, so that one run reports them all.
 
-use uniproxy_config::model::{Backend, Proxy, Site};
+use uniproxy_config::model::{Backend, Proxy, ProxyProtocol, Site};
 use uniproxy_core::lb::{Addrs, ServerSpec};
+use uniproxy_core::tcp::SendProxy;
 use uniproxy_core::upstream::TlsBuilder;
 use uniproxy_rules::{Phase, RuleSet};
 
 use super::*;
+
+#[path = "track_links.rs"]
+mod track_links;
+use track_links::link_tracks;
 use crate::errors::ErrorStore;
 use crate::site_opts::{SiteExt, UniqueIdRt};
 
@@ -59,6 +64,7 @@ impl HttpService {
         let route_rules: Vec<RouteRules> =
             router.route_ids().map(|id| rules_of_route(&router, id, &site_rules, &mut errors)).collect();
         let route_pins = router.route_ids().map(|id| pins_of_route(&router, id, &site_rules, &mut errors)).collect();
+        let route_sticks = router.route_ids().map(|id| sticks_of_route(&router, id, &routes, &site_rules, &stick_tables, &mut errors)).collect();
         let mut site_ext: Vec<SiteExt> = config.sites.iter().zip(&site_rules).map(|(s, r)| extras_of_site(s, r, &mut errors)).collect();
         for (id, rules) in router.route_ids().zip(&route_rules) {
             let wait = &mut site_ext[router.site_of(id).index()].body_wait;
@@ -70,8 +76,8 @@ impl HttpService {
             return Err(errors.join("\n"));
         }
         let keeps_state = !stick_tables.is_empty()
-            || site_rules.iter().flat_map(|s| [&s.req, &s.resp, &s.after]).any(RuleSet::changes_vars)
-            || route_rules.iter().flat_map(|r| [&r.req, &r.resp, &r.after]).any(RuleSet::changes_vars);
+            || site_rules.iter().flat_map(|s| [&s.req, &s.resp, &s.after]).any(RuleSet::leaves_state)
+            || route_rules.iter().flat_map(|r| [&r.req, &r.resp, &r.after]).any(RuleSet::leaves_state);
         let mut route_after = Vec::with_capacity(route_rules.len());
         let mut route_main = Vec::with_capacity(route_rules.len());
         for r in route_rules {
@@ -95,6 +101,7 @@ impl HttpService {
             opts,
             log_format: config.log.format.clone(),
             log_fmt: log_format(&config.log.format, &acls)?,
+            separate_errors: config.log.separate_errors,
             epoch: std::time::Instant::now(),
             acme: None,
             trusted_proxies: config.trusted_proxies.clone(),
@@ -110,40 +117,82 @@ impl HttpService {
             warnings,
             route_rules: route_main,
             route_pins,
+            route_sticks,
         })
     }
 }
 
 fn routes(router: &Router, opts: &HttpOptions, servers: Servers<'_>) -> Result<Vec<RouteRt>, String> {
     let mut tls = TlsBuilder::new(opts.config_dir.clone());
-    router
-        .route_ids()
-        .map(|id| match &router.route_config(id).action {
-            Action::Redirect(r) => Ok(RouteRt::Redirect { to: r.to.clone(), code: r.code }),
+    let mut out = Vec::new();
+    // Per proxy route: the index of its first server for each backend, for `track`.
+    let mut firsts: Vec<Option<Vec<usize>>> = Vec::new();
+    for id in router.route_ids() {
+        match &router.route_config(id).action {
+            Action::Redirect(r) => {
+                out.push(RouteRt::Redirect { to: r.to.clone(), code: r.code });
+                firsts.push(None);
+            }
             Action::Proxy(p) => {
                 let compress = router.site_config(router.site_of(id)).compress.as_ref();
-                proxy_route(p, compress, &mut tls, servers).map(|r| RouteRt::Proxy(Box::new(r)))
+                let (route, first) = proxy_route(p, compress, &mut tls, servers)?;
+                out.push(RouteRt::Proxy(Box::new(route)));
+                firsts.push(Some(first));
             }
-        })
-        .collect()
+        }
+    }
+    link_tracks(router, &out, &firsts)?;
+    Ok(out)
 }
 
+/// The check settings of one backend's servers: its own `check` port and address, and the TLS
+/// settings a check needs when the server has none (see `wants_tls` in `uniproxy_core::health`).
+fn check_target(p: &Proxy, b: &Backend, tls_builder: &mut TlsBuilder) -> Result<uniproxy_core::health::CheckTarget, String> {
+    let (port, addr) = (b.check.as_ref().and_then(|c| c.port), b.check.as_ref().and_then(|c| c.addr));
+    let moved = port.or(p.health.port).is_some() || addr.or(p.health.addr).is_some();
+    let tls = if !b.tls && uniproxy_core::health::target::wants_tls(p.health.tls, moved, false) {
+        tls_builder.server(&Backend { tls: true, ..b.clone() }, &p.backend_tls)?
+    } else {
+        None
+    };
+    Ok(uniproxy_core::health::CheckTarget { port, addr, tls })
+}
+
+fn send_proxy_of(p: ProxyProtocol) -> SendProxy {
+    match p {
+        ProxyProtocol::Off => SendProxy::Off,
+        ProxyProtocol::V1 => SendProxy::V1,
+        ProxyProtocol::V2 => SendProxy::V2,
+    }
+}
+
+/// A proxy route, and the index of its first server for each backend (a backend with replicas
+/// has several).
 fn proxy_route(
     p: &Proxy,
     compress: Option<&uniproxy_config::model::Compress>,
     tls_builder: &mut TlsBuilder,
     servers: Servers<'_>,
-) -> Result<ProxyRoute, String> {
+) -> Result<(ProxyRoute, Vec<usize>), String> {
     let algo = Algo::try_from(&p.balance).map_err(|e| format!("balance {} is not implemented yet for HTTP routes", e.0))?;
     let mut specs = Vec::new();
+    let mut first = Vec::new();
+    let mut targets = Vec::new();
     for b in &p.backends {
         let tls = tls_builder.server(b, &p.backend_tls)?;
+        let start = specs.len();
+        first.push(start);
         specs.extend(servers(b)?.into_iter().map(|addrs| ServerSpec {
             weight: b.weight,
             backup: b.backup,
             max_connections: b.max_connections,
             tls: tls.clone(),
             http2: b.http2,
+            send_proxy: send_proxy_of(b.send_proxy),
+            disabled: b.disabled,
+            maxqueue: b.maxqueue,
+            cut_when_down: b.shutdown_when_down,
+            cut_backups_when_back: b.shutdown_backups_when_up,
             slowstart: b.slowstart,
             minconn: b.minconn,
             // A server without `cookie:` gets an id derived from its name.
@@ -154,8 +203,10 @@ fn proxy_route(
             }),
             ..ServerSpec::new(addrs)
         }));
+        let target = check_target(p, b, tls_builder)?;
+        targets.extend(std::iter::repeat_n(target, specs.len() - start));
     }
-    Ok(ProxyRoute {
+    let route = ProxyRoute {
         pool: Pool::with_options(
             specs,
             algo,
@@ -168,7 +219,7 @@ fn proxy_route(
         request: p.timeouts.request,
         idle: p.timeouts.idle,
         tunnel: p.timeouts.tunnel.unwrap_or(p.timeouts.idle),
-        health: p.health.enabled.then(|| CheckParams::from(&p.health)),
+        health: p.health.enabled.then(|| CheckParams { targets: targets.into(), ..CheckParams::from(&p.health) }),
         retries: p.retries,
         cookie: p.cookie.as_ref().map(|ck| Arc::new(crate::persist::CookieRt::new(ck))),
         retry_on: p.retry_on.clone(),
@@ -177,7 +228,8 @@ fn proxy_route(
         prefer_last_server: p.prefer_last_server,
         pool_max_conn: p.pool_max_conn,
         pool_purge_delay: p.pool_purge_delay,
-    })
+    };
+    Ok((route, first))
 }
 
 fn hash_options(h: &uniproxy_config::model::HashConfig) -> uniproxy_core::lb::HashOptions {
@@ -290,6 +342,24 @@ fn pins_of_route(router: &Router, id: uniproxy_route::RouteId, site_rules: &[Sit
     pins
 }
 
+/// The `stick:` rules of a route, against the tables of the configuration.
+fn sticks_of_route(
+    router: &Router,
+    id: uniproxy_route::RouteId,
+    routes: &[RouteRt],
+    site_rules: &[SiteRules],
+    tables: &crate::stick::Tables,
+    errors: &mut Vec<String>,
+) -> Option<Box<crate::stick::RouteSticks>> {
+    let Action::Proxy(p) = &router.route_config(id).action else { return None };
+    let acls = &site_rules[router.site_of(id).index()].acls;
+    let servers = match &routes[id.index()] {
+        RouteRt::Proxy(r) => r.pool.servers().to_vec(),
+        RouteRt::Redirect { .. } => Vec::new(),
+    };
+    crate::stick::compile_sticks(&p.stick, acls, tables, &servers, errors)
+}
+
 fn extras_of_site(site: &Site, rules: &SiteRules, errors: &mut Vec<String>) -> SiteExt {
     let unique_id = site.unique_id.as_ref().and_then(|u| match uniproxy_rules::LogFmt::compile(&u.format, &rules.acls, false) {
         Ok(fmt) => Some(UniqueIdRt { fmt, header: u.header.clone() }),
@@ -351,6 +421,7 @@ fn log_format(format: &LogFormat, acls: &uniproxy_acl::cond::AclSet) -> Result<O
         "httplog" => builtin::HTTPLOG,
         "clf" => builtin::HTTPLOG_CLF,
         "httpslog" => builtin::HTTPSLOG,
+        "tcplog" => builtin::TCPLOG,
         custom => custom,
     };
     uniproxy_rules::LogFmt::compile_log(text, acls).map(Some).map_err(|e| format!("log.format: {e}"))

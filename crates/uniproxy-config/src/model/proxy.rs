@@ -5,6 +5,7 @@ use std::time::Duration;
 use super::backend::{Backend, BackendTls};
 use super::cookie::CookiePersist;
 use super::health::HealthCheck;
+use super::route::RuleText;
 use super::timeouts::Timeouts;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +50,9 @@ pub struct Proxy {
     /// HAProxy `option persist`: запрос с cookie идёт на её сервер, даже если тот недоступен
     /// (down или maint). По умолчанию `false`.
     pub persist: bool,
+    /// Строки `stick:` (HAProxy `stick match|on|store-request|store-response`, без слова
+    /// `stick`), по порядку.
+    pub stick: Vec<RuleText>,
 }
 
 impl Proxy {
@@ -74,6 +78,7 @@ impl Proxy {
             force_persist: Vec::new(),
             ignore_persist: Vec::new(),
             persist: false,
+            stick: Vec::new(),
         }
     }
 }

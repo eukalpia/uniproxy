@@ -56,3 +56,13 @@ pub(super) fn sample_of(kind: KeyType, bytes: &[u8]) -> Sample<'static> {
         _ => Sample::Bin(Cow::Owned(bytes.to_vec())),
     }
 }
+
+/// Whether a sample of type `from` can be a key of a table of type `to`.
+pub(super) fn castable(from: Kind, to: KeyType) -> bool {
+    uniproxy_acl::cast::castable(from, kind_of(to))
+}
+
+/// The sample converted to the key type of a table, owned: what a stored key is made of.
+pub(super) fn converted(kind: KeyType, sample: &Sample<'_>) -> Option<Sample<'static>> {
+    cast(sample.clone(), kind_of(kind)).map(Sample::into_owned)
+}

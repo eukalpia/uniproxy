@@ -15,21 +15,27 @@
 //!
 //! Every read is bounded in bytes ([`READ_LIMIT`]) and time (the check timeout).
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use regex::bytes::Regex;
-use uniproxy_buf::Buf;
 use uniproxy_config::model::{
-    AgentCheck, CheckKind, HealthCheck, HttpRule, HttpTest, InitState, ObserveMode, OnError, TcpExpect, TcpStep,
+    AgentCheck, HttpRule, HttpTest, InitState, ObserveMode, OnError,
 };
-use uniproxy_rt::{self as rt, AsyncStream, TcpStream};
+use uniproxy_rt::{self as rt};
 
-use crate::agent::{self, AgentReply, REPLY_LIMIT};
 use crate::lb::{AdminState, Pool, Server};
 
 pub mod protocols;
+mod agent_check;
+mod compile;
+use compile::compile_rule;
+mod http_probe;
+pub mod target;
+pub use target::CheckTarget;
+pub use http_probe::http_expect_ok;
+use agent_check::agent_loop;
+use http_probe::{contains, http_exchange, run_steps};
 use protocols::Protocol;
 use uniproxy_rt::note;
 
@@ -57,6 +63,15 @@ pub struct CheckParams {
     pub agent: Option<AgentCheck>,
     /// `health.sni`: TLS name for the check connection (HAProxy `check_sni`); needs TLS to the server.
     pub sni: Option<String>,
+    /// `health.port` / `health.addr`: where checks connect instead of the server (HAProxy `port`, `addr`).
+    pub port: Option<u16>,
+    pub addr: Option<std::net::IpAddr>,
+    /// `health.tls` (HAProxy `check-ssl`, `no-check-ssl`); `None`: as the traffic, see [`target::wants_tls`].
+    pub tls: Option<bool>,
+    /// `health.send_proxy` (HAProxy `check-send-proxy`); `None`: as the traffic, see [`target::header_for`].
+    pub send_proxy: Option<bool>,
+    /// Per server, by index in the pool: its own `check` settings and TLS. Empty: none.
+    pub targets: Arc<[CheckTarget]>,
     /// Passive observation (HAProxy `observe`), error threshold and action.
     pub observe: Option<ObserveMode>,
     pub error_limit: u32,
@@ -140,89 +155,6 @@ impl HttpProbe {
     }
 }
 
-fn compile_rule(r: &HttpRule) -> Rule {
-    let test = match &r.test {
-        HttpTest::Status(v) => Test::Status(v.clone()),
-        HttpTest::RStatus(p) => Test::RStatus(compile(p)),
-        HttpTest::String(b) => Test::Bytes(b.clone()),
-        HttpTest::RString(p) => Test::RString(compile(p)),
-        HttpTest::Header { name, value } => Test::Header { name: name.to_ascii_lowercase(), value: value.clone() },
-    };
-    Rule { negate: r.negate, test }
-}
-
-fn compile(pattern: &str) -> Option<Regex> {
-    Regex::new(pattern).ok()
-}
-
-fn compile_steps(steps: &[TcpStep]) -> Arc<[Step]> {
-    steps
-        .iter()
-        .map(|s| match s {
-            TcpStep::Send(b) => Step::Send(b.clone()),
-            TcpStep::Expect(TcpExpect::String(b)) | TcpStep::Expect(TcpExpect::Binary(b)) => {
-                Step::Expect(Want::Bytes(b.clone()))
-            }
-            TcpStep::Expect(TcpExpect::RString(p)) => Step::Expect(Want::Regex(compile(p))),
-        })
-        .collect()
-}
-
-/// tcp-check of `option redis-check`: `PING`, expect `+PONG` (tcpcheck.c).
-fn redis_steps() -> Vec<TcpStep> {
-    vec![
-        TcpStep::Send(b"*1\r\n$4\r\nPING\r\n".to_vec()),
-        TcpStep::Expect(TcpExpect::String(b"+PONG\r\n".to_vec())),
-    ]
-}
-
-/// tcp-check of `option smtpchk`: the 3-digit banner, `HELO localhost`, then a 2xx reply (tcpcheck.c).
-fn smtp_steps() -> Vec<TcpStep> {
-    vec![
-        TcpStep::Expect(TcpExpect::RString("^[0-9]{3}[ \r]".into())),
-        TcpStep::Send(b"HELO localhost\r\n".to_vec()),
-        TcpStep::Expect(TcpExpect::RString("^2[0-9]{2}[ \r]".into())),
-    ]
-}
-
-impl From<&HealthCheck> for CheckParams {
-    fn from(h: &HealthCheck) -> Self {
-        let probe = match &h.kind {
-            CheckKind::Http => {
-                let mut http = HttpProbe::new(h.path.as_deref().unwrap_or("/"), &h.expect, h.disable_on_404);
-                http.method = h.method.clone();
-                http.host = h.host.clone();
-                http.headers = h.headers.clone();
-                Probe::Http(Arc::new(http))
-            }
-            CheckKind::Redis => Probe::Sequence(compile_steps(&redis_steps())),
-            CheckKind::Smtp => Probe::Sequence(compile_steps(&smtp_steps())),
-            CheckKind::Tcp if h.tcp_steps.is_empty() => Probe::Connect,
-            CheckKind::Tcp => Probe::Sequence(compile_steps(&h.tcp_steps)),
-            CheckKind::Mysql { user, mode } => Probe::Protocol(Arc::new(Protocol::Mysql { user: user.clone(), mode: *mode })),
-            CheckKind::Pgsql { user } => Probe::Protocol(Arc::new(Protocol::Pgsql { user: user.clone() })),
-            CheckKind::Ldap => Probe::Protocol(Arc::new(Protocol::Ldap)),
-            CheckKind::SslHello => Probe::Protocol(Arc::new(Protocol::SslHello)),
-        };
-        CheckParams {
-            every: h.every,
-            timeout: h.timeout,
-            rise: h.rise,
-            fall: h.fall,
-            fastinter: h.fastinter,
-            downinter: h.downinter,
-            init_state: h.init_state,
-            log_checks: h.log_checks,
-            probe,
-            agent: h.agent.clone(),
-            sni: h.sni.clone(),
-            observe: h.observe,
-            error_limit: h.error_limit,
-            on_error: h.on_error,
-        }
-    }
-}
-
 /// Health state before the first check: `(up, counter)`.
 pub fn initial_state(init: InitState, rise: u32, fall: u32) -> (bool, u32) {
     let full = rise + fall.max(1) - 1;
@@ -294,8 +226,12 @@ pub async fn run_tcp_checks(pool: Arc<Pool>, params: CheckParams) {
     let n = pool.servers().len().max(1) as u32;
     let (init_up, _) = initial_state(params.init_state, params.rise, params.fall);
     for (i, server) in pool.servers().iter().enumerate() {
+        if server.is_tracking() {
+            continue; // its state comes from the tracked server; no check, no agent
+        }
         server.begin(init_up);
         server.passive().configure(params.observe, params.error_limit, params.on_error);
+        let target = params.targets.get(i).cloned().unwrap_or_default();
         let (server, params) = (server.clone(), params.clone());
         let delay = params.every * i as u32 / n;
         if let Some(agent) = params.agent.clone() {
@@ -308,12 +244,12 @@ pub async fn run_tcp_checks(pool: Arc<Pool>, params: CheckParams) {
         }
         rt::spawn(async move {
             rt::sleep(delay).await;
-            check_loop(server, params).await;
+            check_loop(server, params, target).await;
         });
     }
 }
 
-async fn check_loop(server: Arc<Server>, p: CheckParams) {
+async fn check_loop(server: Arc<Server>, p: CheckParams, target: CheckTarget) {
     let (mut up, mut health) = initial_state(p.init_state, p.rise, p.fall);
     let mut last_failure: Option<String> = None;
     // Set when a 404 drained the server, so only that drain is undone (not an operator's).
@@ -355,7 +291,7 @@ async fn check_loop(server: Arc<Server>, p: CheckParams) {
         }
         // Boxed: the connect/TLS state is large (about 5 KiB) and lives only during a check;
         // inline it would stay in every sleeping task (one per server, 500 sites = 2.5 MB).
-        let result = Box::pin(check_once(&server, &p)).await;
+        let result = Box::pin(check_once(&server, &p, &target)).await;
         let took = rt::now().saturating_duration_since(started);
         match &result {
             Ok(Outcome::Drain) if server.admin_state() == AdminState::Ready => {
@@ -438,21 +374,16 @@ enum Outcome {
 }
 
 /// Connect, then the probe. The `Err` text is the reason (HAProxy's `Layer4`/`Layer7` wording).
-async fn check_once(server: &Server, p: &CheckParams) -> Result<Outcome, String> {
+async fn check_once(server: &Server, p: &CheckParams, target: &CheckTarget) -> Result<Outcome, String> {
     let timeout = p.timeout;
-    // With TLS the handshake (and certificate check) is part of the check (HAProxy check-ssl).
-    // `check_sni` replaces the SNI name for this connection only.
-    let sni_tls;
-    let tls = match (&p.sni, server.tls.as_ref()) {
-        (Some(name), Some(t)) => {
-            let n = uniproxy_tls::ServerName::try_from(name.clone()).map_err(|_| format!("bad check_sni {name}"))?;
-            sni_tls = crate::upstream::ServerTls { config: t.config.clone(), name: n };
-            Some(&sni_tls)
+    let plan = target::plan(server, p, target)?;
+    let conn = match crate::upstream::connect_first(&plan.addrs, plan.tls.as_ref(), plan.announced, timeout, &Default::default())
+        .await
+    {
+        Ok(c) => {
+            server.answered(c.addr);
+            c
         }
-        _ => server.tls.as_ref(),
-    };
-    let conn = match crate::upstream::connect_with(server, tls, timeout, &Default::default()).await {
-        Ok(c) => c,
         Err(e) => {
             server.lost();
             return Err(match e.kind() {
@@ -474,9 +405,9 @@ async fn check_once(server: &Server, p: &CheckParams) -> Result<Outcome, String>
             Err(_) => Err("Layer7 timeout".into()),
         },
         Probe::Http(h) => {
-            // Host: `health.host`, else the TLS name when there is one (virtual-hosted TLS
+            // Host: `health.host`, else the name of this check's TLS (virtual-hosted TLS
             // backends), else the address.
-            let host = match (&h.host, server.tls.as_ref().map(|t| &t.name)) {
+            let host = match (&h.host, plan.tls.as_ref().map(|t| &t.name)) {
                 (Some(host), _) => host.clone(),
                 (None, Some(uniproxy_tls::ServerName::DnsName(n))) => n.as_ref().to_string(),
                 (None, _) => server.name().to_string(),
@@ -503,178 +434,5 @@ async fn check_once(server: &Server, p: &CheckParams) -> Result<Outcome, String>
                 Err(_) => Err(format!("Layer7 timeout after {timeout:?}")),
             }
         }
-    }
-}
-
-/// True when the HTTP reply passes: the expect rules (all must hold; `!` inverts), or with no
-/// rules, a 2xx or 3xx status. Pure, so tests can call it with any input.
-pub fn http_expect_ok(p: &HttpProbe, status: u16, headers: &[(String, String)], body: &[u8]) -> bool {
-    if p.rules.is_empty() {
-        return (200..400).contains(&status);
-    }
-    p.rules.iter().all(|r| test_matches(&r.test, status, headers, body) != r.negate)
-}
-
-fn test_matches(t: &Test, status: u16, headers: &[(String, String)], body: &[u8]) -> bool {
-    match t {
-        Test::Status(ranges) => ranges.iter().any(|(lo, hi)| (*lo..=*hi).contains(&status)),
-        Test::RStatus(re) => re.as_ref().is_some_and(|re| re.is_match(status.to_string().as_bytes())),
-        Test::Bytes(needle) => contains(body, needle),
-        Test::RString(re) => re.as_ref().is_some_and(|re| re.is_match(body)),
-        Test::Header { name, value } => headers
-            .iter()
-            .any(|(n, v)| n == name && value.as_ref().is_none_or(|want| want == v)),
-    }
-}
-
-fn contains(hay: &[u8], needle: &[u8]) -> bool {
-    needle.is_empty() || hay.windows(needle.len()).any(|w| w == needle)
-}
-
-/// Reads at most `cap` bytes in total into `acc`. Returns the bytes this read brought (0 at EOF).
-async fn recv_into<S: AsyncStream>(conn: &S, acc: &mut Vec<u8>, cap: usize) -> Result<usize, String> {
-    let (r, buf) = conn.recv(rt::buf_pool().get()).await;
-    match r {
-        Ok(0) => Ok(0),
-        Ok(n) => {
-            let data = buf.as_slice();
-            let take = n.min(data.len()).min(cap.saturating_sub(acc.len()));
-            acc.extend_from_slice(&data[..take]);
-            Ok(n)
-        }
-        Err(e) => Err(format!("Layer4 read error: {e}")),
-    }
-}
-
-/// Runs tcp-check steps. The reply window restarts at each `send`; `expect` reads until its
-/// rule holds or the window reaches [`READ_LIMIT`].
-async fn run_steps<S: AsyncStream>(conn: &S, steps: &[Step]) -> Result<(), String> {
-    let mut window: Vec<u8> = Vec::new();
-    for step in steps {
-        match step {
-            Step::Send(bytes) => {
-                window.clear();
-                let (r, _) = conn.send_all(Buf::from_vec(bytes.clone())).await;
-                r.map_err(|e| format!("Layer4 write error: {e}"))?;
-            }
-            Step::Expect(want) => {
-                while !want.matches(&window) {
-                    if window.len() >= READ_LIMIT {
-                        return Err("Layer7 unexpected reply: no match within 16 KiB".into());
-                    }
-                    if recv_into(conn, &mut window, READ_LIMIT).await? == 0 {
-                        return Err("Layer4 closed before the expected reply".into());
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Sends the request and reads the reply: the head always; the body only when an `expect`
-/// rule looks at it (up to 16 KiB, or Content-Length when smaller).
-async fn http_exchange<S: AsyncStream>(
-    conn: &S,
-    req: Vec<u8>,
-    p: &HttpProbe,
-) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
-    let (r, _) = conn.send_all(Buf::from_vec(req)).await;
-    r.map_err(|e| format!("Layer4 write error: {e}"))?;
-    let need_body = p.rules.iter().any(|r| matches!(r.test, Test::Bytes(_) | Test::RString(_)));
-    let cap = HEAD_LIMIT + READ_LIMIT;
-    let mut acc: Vec<u8> = Vec::new();
-    let head_end = loop {
-        if let Some(pos) = find(&acc, b"\r\n\r\n") {
-            break pos + 4;
-        }
-        if acc.len() >= HEAD_LIMIT {
-            return Err("Layer7 invalid response: headers too large".into());
-        }
-        if recv_into(conn, &mut acc, cap).await? == 0 {
-            return Err("Layer4 closed before the end of the headers".into());
-        }
-    };
-    let (status, headers, content_len) = parse_head(&acc[..head_end - 4])?;
-    if need_body {
-        let want = content_len.unwrap_or(READ_LIMIT).min(READ_LIMIT);
-        while acc.len() - head_end < want {
-            if recv_into(conn, &mut acc, cap).await? == 0 {
-                break;
-            }
-        }
-    }
-    let body_end = acc.len().min(head_end + READ_LIMIT);
-    Ok((status, headers, acc[head_end.min(body_end)..body_end].to_vec()))
-}
-
-type Head = (u16, Vec<(String, String)>, Option<usize>);
-
-/// Parses `HTTP/1.x NNN` and the header lines. Header names come back lowercase.
-fn parse_head(head: &[u8]) -> Result<Head, String> {
-    let text = String::from_utf8_lossy(head);
-    let mut lines = text.split("\r\n");
-    let status_line = lines.next().unwrap_or("");
-    let rest = status_line
-        .strip_prefix("HTTP/1.")
-        .ok_or_else(|| "Layer7 invalid response: not an HTTP/1 reply".to_string())?;
-    let code = rest.get(2..5).filter(|_| rest.as_bytes().get(1) == Some(&b' '));
-    let status = code
-        .and_then(|c| c.parse::<u16>().ok())
-        .filter(|c| (100..=999).contains(c))
-        .ok_or_else(|| "Layer7 invalid response: bad status line".to_string())?;
-    let mut headers = Vec::new();
-    let mut content_len = None;
-    for line in lines {
-        if let Some((name, value)) = line.split_once(':') {
-            let name = name.trim().to_ascii_lowercase();
-            let value = value.trim().to_string();
-            if name == "content-length" {
-                content_len = value.parse::<usize>().ok();
-            }
-            headers.push((name, value));
-        }
-    }
-    Ok((status, headers, content_len))
-}
-
-fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    hay.windows(needle.len()).position(|w| w == needle)
-}
-
-/// Agent check loop: one connect, one line, every `inter`. Failures keep the last state.
-async fn agent_loop(server: Arc<Server>, a: AgentCheck, timeout: Duration) {
-    loop {
-        let started = rt::now();
-        if server.is_placed() {
-            match agent_once(&server, &a, timeout).await {
-                Ok(reply) => agent::apply(&server, &reply),
-                Err(why) => note!("agent check for server {} failed: {why}", server.name()),
-            }
-        }
-        rt::sleep_until(started + a.inter).await;
-    }
-}
-
-async fn agent_once(server: &Server, a: &AgentCheck, timeout: Duration) -> Result<AgentReply, String> {
-    let addr = SocketAddr::new(server.addr().ip(), a.port);
-    let exchange = async {
-        let stream = TcpStream::connect(addr).await.map_err(|e| format!("connect: {e}"))?;
-        if let Some(send) = &a.send {
-            let (r, _) = stream.send_all(Buf::from_vec(send.clone())).await;
-            r.map_err(|e| format!("write: {e}"))?;
-        }
-        let mut acc = Vec::new();
-        loop {
-            if recv_into(&stream, &mut acc, REPLY_LIMIT).await? == 0 || acc.contains(&b'\n') || acc.len() >= REPLY_LIMIT {
-                break;
-            }
-        }
-        let end = acc.iter().position(|&b| b == b'\n').unwrap_or(acc.len());
-        agent::parse_reply(&acc[..end]).map_err(|e| format!("bad reply: {e:?}"))
-    };
-    match rt::timeout(timeout, exchange).await {
-        Ok(r) => r,
-        Err(_) => Err(format!("no reply within {timeout:?}")),
     }
 }

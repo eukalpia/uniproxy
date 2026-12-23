@@ -131,16 +131,17 @@ fn server_weight_and_backup_map_to_backends() {
 fn server_without_port_is_error() {
     let src = http_site("", "").replace("10.0.0.1:8080", "10.0.0.1");
     let d = fail(&src);
-    assert!(has_error(&d, 8, "порт"), "{d:#?}");
+    assert!(has_error(&d, 8, "порта"), "{d:#?}");
 }
 
 #[test]
-fn server_weight_zero_is_error() {
-    let src = http_site("", "").replace(
-        "server s1 10.0.0.1:8080",
-        "server s1 10.0.0.1:8080 weight 0",
-    );
-    let d = fail(&src);
+fn server_weights_from_0_to_256_are_taken() {
+    let with = |weight: u32| http_site("", "").replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 weight {weight}"));
+    for weight in [0, 256] {
+        let (cfg, _) = ok(&with(weight));
+        assert_eq!(u32::from(only_proxy(&cfg, "a.example.com").backends[0].weight), weight);
+    }
+    let d = fail(&with(257));
     assert!(has_error(&d, 8, "weight"), "{d:#?}");
 }
 
@@ -749,4 +750,81 @@ fn rate_limit_with_huge_threshold_is_error_not_overflow() {
                \x20   server s1 10.0.0.1:8080\n";
     let d = fail(src);
     assert!(has_error(&d, 6, "лимит"), "{d:#?}");
+}
+
+#[test]
+fn send_proxy_of_an_http_server_becomes_its_backend_send_proxy() {
+    let of = |params: &str| {
+        let src = http_site("", "").replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 {params}"));
+        only_proxy(&ok(&src).0, "a.example.com").backends[0].send_proxy
+    };
+    assert_eq!(of("send-proxy"), ProxyProtocol::V1);
+    assert_eq!(of("send-proxy-v2"), ProxyProtocol::V2);
+    assert_eq!(of(""), ProxyProtocol::Off);
+}
+
+#[test]
+fn disabled_server_is_kept_as_a_disabled_backend() {
+    let of = |params: &str| {
+        let src = http_site("", "").replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 {params}"));
+        let (cfg, diags) = ok(&src);
+        assert!(!diags.iter().any(|d| d.message.contains("отключ")), "{diags:#?}");
+        only_proxy(&cfg, "a.example.com").backends[0].disabled
+    };
+    assert!(of("disabled"));
+    assert!(!of(""));
+}
+
+#[test]
+fn maxqueue_is_carried_over() {
+    let src = http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 maxqueue 5");
+    let (cfg, _) = ok(&src);
+    assert_eq!(only_proxy(&cfg, "a.example.com").backends[0].maxqueue, 5);
+}
+
+/// The HTTP site with one server line `params` (after the address) and `backend_extra` lines.
+fn with_server(params: &str, backend_extra: &str) -> String {
+    http_site("", backend_extra).replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 {params}"))
+}
+
+#[test]
+fn check_ssl_and_check_send_proxy_become_the_route_health_settings() {
+    let route = |src: &str| {
+        let (cfg, _) = ok(src);
+        only_proxy(&cfg, "a.example.com").health
+    };
+    let h = route(&with_server("check check-ssl check-send-proxy", "         option httpchk\n"));
+    assert_eq!((h.tls, h.send_proxy), (Some(true), Some(true)));
+    let h = route(&with_server("check no-check-ssl no-check-send-proxy", "         option httpchk\n"));
+    assert_eq!((h.tls, h.send_proxy), (Some(false), Some(false)));
+    let h = route(&with_server("check", "         option httpchk\n"));
+    assert_eq!((h.tls, h.send_proxy), (None, None), "as the traffic by default");
+}
+
+#[test]
+fn port_and_addr_of_a_server_are_its_check_address() {
+    let (cfg, _) = ok(&with_server("check port 8081 addr 10.0.0.9", "         option httpchk\n"));
+    let c = only_proxy(&cfg, "a.example.com").backends[0].check.clone().expect("check");
+    assert_eq!((c.port, c.addr.map(|a| a.to_string())), (Some(8081), Some("10.0.0.9".into())));
+    // `port` is the check port, so the server address keeps its own port: a bare address is an error.
+    let d = fail(&http_site("", "         option httpchk\n").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1 port 8081 check"));
+    assert!(has_error(&d, 9, "порта"), "{d:#?}");
+}
+
+#[test]
+fn port_or_addr_without_check_is_an_error_not_a_silent_nothing() {
+    let d = fail(&with_server("port 8081", "         option httpchk\n"));
+    assert!(has_error(&d, 9, "check"), "{d:#?}");
+}
+
+/// As in the usual configuration for Patroni: for the TCP listener, by `default-server`.
+#[test]
+fn on_marked_down_and_up_are_carried_over() {
+    let (cfg, _) = ok(
+        "listen db\n    mode tcp\n    bind :5432\n    default-server on-marked-down shutdown-sessions\n    server a 10.0.0.1:5432 on-marked-up shutdown-backup-sessions\n    server b 10.0.0.2:5432 backup\n",
+    );
+    let of: Vec<_> = cfg.tcp[0].backends.iter().map(|b| (b.shutdown_when_down, b.shutdown_backups_when_up)).collect();
+    assert_eq!(of, [(true, true), (true, false)]);
+    let wrong = fail(&http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 on-marked-down reboot"));
+    assert!(wrong.iter().any(|d| d.message.contains("shutdown-sessions")), "{wrong:#?}");
 }

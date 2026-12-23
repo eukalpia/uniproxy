@@ -35,10 +35,10 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        let prev = self.server.active.fetch_sub(1, Ordering::AcqRel);
+        let prev = self.server.active.fetch_sub(1, Ordering::SeqCst);
         debug_assert!(prev > 0, "lease released on a server with no active connections");
         self.server.beconn.fetch_sub(1, Ordering::AcqRel);
         // Also the balance factor refuses without max_connections, so always wake a waiter.
-        self.server.queue.wake_one();
+        self.server.wake_next();
     }
 }

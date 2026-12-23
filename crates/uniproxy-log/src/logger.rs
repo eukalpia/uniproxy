@@ -88,8 +88,8 @@ impl Logger {
     /// a target cannot take is counted as dropped there (see [`syslog_stats`](Self::syslog_stats)).
     /// Build the targets with [`syslog_targets`](crate::syslog_targets).
     ///
-    /// Each line is sent at `info` level, with no `tag` override and the time the writer took it.
-    /// A target's own `level` (for example `local0 notice`) filters it out.
+    /// Each line is sent at the level it was logged at, with no `tag` override and the time the
+    /// writer took it. A target's own `level` (for example `local0 notice`) may filter it out.
     ///
     /// # Panics
     ///
@@ -152,7 +152,7 @@ impl Logger {
         // The receiver lives as long as the writer. After Logger::drop nobody
         // can call handle(), so a failed send cannot lose a registered ring.
         let _ = self.tx.send(Arc::clone(&ring));
-        LogHandle::new(ring, self.writer.clone())
+        LogHandle::new(ring, self.writer.clone(), self.syslog.is_some())
     }
 }
 
@@ -207,26 +207,26 @@ struct Writer {
     syslog: Option<Arc<Mutex<LogTargets>>>,
 }
 
-/// Splits drained bytes at LF and sends each complete line to the syslog targets.
-/// `partial` holds the start of a line whose LF has not arrived yet.
-fn forward_lines(partial: &mut Vec<u8>, mut bytes: &[u8], targets: &LogTargets) {
+/// Splits drained bytes at LF, and takes the level off each line: the line goes to `out`, and
+/// at its level to the syslog targets. `partial` holds the start of a line whose LF has not
+/// arrived yet.
+fn forward_lines(partial: &mut Vec<u8>, mut bytes: &[u8], targets: &LogTargets, out: &mut Out) {
     while let Some(i) = bytes.iter().position(|&b| b == b'\n') {
-        let send = |message: &[u8]| {
-            targets.send(&LogRecord {
-                level: Level::Info,
-                timestamp: Timestamp::now(),
-                tag: None,
-                message,
-            });
+        let mut forward = |line: &[u8]| {
+            let Some((level, message)) = line.split_first() else { return };
+            let level = Level::from_number(level.wrapping_sub(b'0')).unwrap_or(Level::Info);
+            out.put(message);
+            targets.send(&LogRecord { level, timestamp: Timestamp::now(), tag: None, message: &message[..message.len() - 1] });
         };
+        let (line, rest) = bytes.split_at(i + 1);
         if partial.is_empty() {
-            send(&bytes[..i]);
+            forward(line);
         } else {
-            partial.extend_from_slice(&bytes[..i]);
-            send(partial);
+            partial.extend_from_slice(line);
+            forward(partial);
             partial.clear();
         }
-        bytes = &bytes[i + 1..];
+        bytes = rest;
     }
     partial.extend_from_slice(bytes);
 }
@@ -255,11 +255,9 @@ impl Writer {
                     let out = &mut self.out;
                     let partial = &mut m.partial;
                     let targets = guard.as_deref();
-                    moved += m.ring.drain(&mut self.scratch, &mut |b| {
-                        out.put(b);
-                        if let Some(t) = targets {
-                            forward_lines(partial, b, t);
-                        }
+                    moved += m.ring.drain(&mut self.scratch, &mut |b| match targets {
+                        Some(t) => forward_lines(partial, b, t, out),
+                        None => out.put(b),
                     });
                 }
             }

@@ -20,6 +20,7 @@ uniproxy-admin = { path = "../uniproxy-admin" }
 uniproxy-http = { path = "../uniproxy-http" }
 uniproxy-tls = { path = "../uniproxy-tls" }
 uniproxy-log = { path = "../uniproxy-log" }
+uniproxy-rules = { path = "../uniproxy-rules" }
 uniproxy-acme = { path = "../uniproxy-acme" }
 uniproxy-rt = { workspace = true }
 uniproxy-io = { workspace = true }
@@ -29,6 +30,8 @@ libc = { workspace = true }
 rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "logging", "ring"] }
 uniproxy-rt = { workspace = true }
 uniproxy-tls = { path = "../uniproxy-tls" }
+# Test certificates and keys, made at test time (the same crate uniproxy-tls tests with).
+rcgen = "0.14.10"
 
 [[test]]
 name = "all"

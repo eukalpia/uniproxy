@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use uniproxy_tls::TlsVersion;
 
-use super::listen::Address;
+use super::listen::{Address, ProxyProtocol};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Backend {
@@ -33,6 +33,34 @@ pub struct Backend {
     pub minconn: Option<u32>,
     /// How many servers the name stands for.
     pub replicas: Replicas,
+    /// PROXY protocol header sent first on every new connection to this server (HAProxy
+    /// `send-proxy`, `send-proxy-v2`). Its addresses are those of the client whose request opens
+    /// the connection.
+    pub send_proxy: ProxyProtocol,
+    /// Starts in maintenance: no traffic until `enable server` (HAProxy `disabled`).
+    pub disabled: bool,
+    /// The state of this server comes from another one (HAProxy `track`); it runs no checks.
+    pub track: Option<Track>,
+    /// `check`: this server's check port and address (see [`ServerCheck`]); `None`: the route's.
+    pub check: Option<crate::model::ServerCheck>,
+    /// HAProxy `maxqueue`: how many of its own clients (a cookie, a stick table, `use_server`) may
+    /// wait for it when it is full; the others go to another server. 0: any number.
+    pub maxqueue: u32,
+    /// `on_marked_down: shutdown-sessions`: its sessions end when it goes down or into maintenance.
+    pub shutdown_when_down: bool,
+    /// `on_marked_up: shutdown-backup-sessions`: the sessions of the backup servers end when it is
+    /// back.
+    pub shutdown_backups_when_up: bool,
+}
+
+/// `track: [<маршрут>/]<имя сервера>`: whose state this server takes. Without a route, the server is
+/// looked for in the same route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Track {
+    pub route: Option<String>,
+    pub server: String,
+    pub line: usize,
+    pub col: usize,
 }
 
 /// How many servers stand behind the name of a backend.
@@ -72,6 +100,13 @@ impl Backend {
             name: None,
             minconn: None,
             replicas: Replicas::One,
+            send_proxy: ProxyProtocol::Off,
+            disabled: false,
+            track: None,
+            check: None,
+            maxqueue: 0,
+            shutdown_when_down: false,
+            shutdown_backups_when_up: false,
         }
     }
 }

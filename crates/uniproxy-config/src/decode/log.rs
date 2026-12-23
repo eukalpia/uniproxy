@@ -8,9 +8,9 @@ use crate::model::*;
 use crate::syntax::Node;
 
 use super::rules::decode_rule_list;
-use super::util::{fields, get, text};
+use super::util::{bool_value, fields, get, text};
 
-const LOG_KEYS: &[&str] = &["access", "format", "tag", "targets"];
+const LOG_KEYS: &[&str] = &["access", "format", "tcp_format", "separate_errors", "tag", "targets"];
 
 pub(super) fn decode_log(d: &mut Diags, node: &Node) -> Option<LogConfig> {
     let entries = fields(d, node, LOG_KEYS)?;
@@ -33,24 +33,16 @@ pub(super) fn decode_log(d: &mut Diags, node: &Node) -> Option<LogConfig> {
         None => Some(AccessLog::Stdout),
     };
     let format = match get(entries, "format") {
-        Some(e) => match text(d, &e.value) {
-            Some("default") => Some(LogFormat::Default),
-            Some("json") => Some(LogFormat::Json),
-            Some("httplog") => Some(LogFormat::Haproxy("httplog".into())),
-            Some("clf") => Some(LogFormat::Haproxy("clf".into())),
-            Some("httpslog") => Some(LogFormat::Haproxy("httpslog".into())),
-            Some(custom) if custom.contains('%') => Some(LogFormat::Haproxy(custom.to_string())),
-            Some(other) => {
-                d.err(
-                    e.value.pos,
-                    format!("недопустимое значение \"{other}\""),
-                    Some("допустимо: default, json, httplog, httpslog, clf или строка log-format HAProxy с %-псевдонимами".into()),
-                );
-                None
-            }
-            None => None,
-        },
+        Some(e) => decode_format(d, &e.value, &["httplog", "httpslog", "tcplog", "clf"]),
         None => Some(LogFormat::Default),
+    };
+    let tcp_format = match get(entries, "tcp_format") {
+        Some(e) => decode_format(d, &e.value, &["tcplog", "clf"]),
+        None => format.as_ref().map(LogFormat::for_tcp),
+    };
+    let separate_errors = match get(entries, "separate_errors") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(false),
     };
     let tag = match get(entries, "tag") {
         Some(e) => decode_log_tag(d, &e.value),
@@ -63,9 +55,28 @@ pub(super) fn decode_log(d: &mut Diags, node: &Node) -> Option<LogConfig> {
     Some(LogConfig {
         access: access?,
         format: format?,
+        tcp_format: tcp_format?,
+        separate_errors: separate_errors?,
         tag: tag?,
         targets: targets?,
     })
+}
+
+/// `default`, `json`, one of the `known` formats of HAProxy, or a log-format string.
+fn decode_format(d: &mut Diags, node: &Node, known: &[&str]) -> Option<LogFormat> {
+    match text(d, node)? {
+        "default" => Some(LogFormat::Default),
+        "json" => Some(LogFormat::Json),
+        t if known.contains(&t) || t.contains('%') => Some(LogFormat::Haproxy(t.to_string())),
+        other => {
+            d.err(
+                node.pos,
+                format!("недопустимое значение \"{other}\""),
+                Some(format!("допустимо: default, json, {} или строка log-format HAProxy с %-псевдонимами", known.join(", "))),
+            );
+            None
+        }
+    }
 }
 
 /// Syslog tag used when `log.tag` is not set.

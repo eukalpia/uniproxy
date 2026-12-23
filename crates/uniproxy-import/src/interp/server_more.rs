@@ -17,6 +17,13 @@ pub struct ServerMore {
     pub downinter: Option<u64>,
     pub init_state: Option<InitState>,
     pub check_sni: Option<String>,
+    /// `check-ssl` / `no-check-ssl`: TLS for the checks (HAProxy); `None`: as the traffic.
+    pub check_ssl: Option<bool>,
+    /// `check-send-proxy` / `no-check-send-proxy`; `None`: as the traffic.
+    pub check_send_proxy: Option<bool>,
+    /// `port` (HAProxy check port) and `addr` (check address): where the checks go.
+    pub check_port: Option<u16>,
+    pub check_addr: Option<std::net::IpAddr>,
     pub agent_check: bool,
     pub agent_port: Option<u16>,
     pub agent_inter: Option<u64>,
@@ -24,6 +31,9 @@ pub struct ServerMore {
     pub observe: Option<ObserveMode>,
     pub error_limit: Option<u32>,
     pub on_error: Option<OnError>,
+    /// `on-marked-down shutdown-sessions` and `on-marked-up shutdown-backup-sessions`.
+    pub shutdown_when_down: bool,
+    pub shutdown_backups_when_up: bool,
     pub pool_max_conn: Option<Option<u32>>,
     pub pool_purge_delay: Option<u64>,
 }
@@ -33,13 +43,34 @@ pub(super) fn param(m: &mut ServerMore, opt: &str, args: &[Word], i: &mut usize,
         opt,
         "cookie" | "minconn" | "fastinter" | "downinter" | "init-state" | "check-sni" | "agent-check" | "agent-port"
             | "agent-inter" | "agent-send" | "observe" | "error-limit" | "on-error" | "pool-max-conn" | "pool-purge-delay"
+            | "check-ssl" | "no-check-ssl" | "check-send-proxy" | "no-check-send-proxy" | "port" | "addr"
+            | "on-marked-down" | "on-marked-up"
     );
     if !known {
         return false;
     }
-    if opt == "agent-check" {
-        m.agent_check = true;
-        return true;
+    match opt {
+        "agent-check" => {
+            m.agent_check = true;
+            return true;
+        }
+        "check-ssl" => {
+            m.check_ssl = Some(true);
+            return true;
+        }
+        "no-check-ssl" => {
+            m.check_ssl = Some(false);
+            return true;
+        }
+        "check-send-proxy" => {
+            m.check_send_proxy = Some(true);
+            return true;
+        }
+        "no-check-send-proxy" => {
+            m.check_send_proxy = Some(false);
+            return true;
+        }
+        _ => {}
     }
     let Some(w) = args.get(*i) else {
         cx.diags.error(line, format!("server: {opt} без значения"));
@@ -73,6 +104,16 @@ fn set_value(m: &mut ServerMore, opt: &str, v: &str) -> Result<(), String> {
             });
         }
         "check-sni" => m.check_sni = Some(v.to_string()),
+        "on-marked-down" if v == "shutdown-sessions" => m.shutdown_when_down = true,
+        "on-marked-down" => return Err(format!("on-marked-down \"{v}\": ожидалось shutdown-sessions")),
+        "on-marked-up" if v == "shutdown-backup-sessions" => m.shutdown_backups_when_up = true,
+        "on-marked-up" => return Err(format!("on-marked-up \"{v}\": ожидалось shutdown-backup-sessions")),
+        "port" => m.check_port = Some(v.parse::<u16>().ok().filter(|p| *p >= 1).ok_or_else(|| format!("port \"{v}\": ожидался номер порта 1..65535"))?),
+        "addr" => {
+            m.check_addr = Some(
+                v.trim_start_matches('[').trim_end_matches(']').parse().map_err(|_| format!("addr \"{v}\": ожидался IP-адрес проверки"))?,
+            )
+        }
         "agent-port" => {
             m.agent_port = Some(v.parse::<u16>().ok().filter(|p| *p >= 1).ok_or_else(|| format!("agent-port \"{v}\" неверный"))?);
         }

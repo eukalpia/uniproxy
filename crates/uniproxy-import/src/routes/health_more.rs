@@ -8,9 +8,17 @@ use uniproxy_config::model::{AgentCheck, HealthCheck, OnError};
 pub(super) fn apply(mut base: HealthCheck, back: &Proxy, servers: &[&Server], tcp: bool, cx: &mut Ctx<'_>) -> Option<HealthCheck> {
     let checks = &back.checks;
     checks_only(back, tcp, cx)?;
+    // check-ssl and check-send-proxy: the route's `tls` and `send_proxy` (HAProxy's per-server flags).
+    let tls = uniform(servers, |s| s.params.more.check_ssl, "check-ssl", cx)?;
+    let send_proxy = uniform(servers, |s| s.params.more.check_send_proxy, "check-send-proxy", cx)?;
     if !base.enabled {
+        if let (Some(s), true) = (servers.first(), tls.is_some() || send_proxy.is_some()) {
+            cx.diags.error(s.line, "check-ssl и check-send-proxy без проверки: проверок нет, настройка не действует");
+        }
         return off_or_error(base, servers, cx);
     }
+    base.tls = tls;
+    base.send_proxy = send_proxy;
     base.fastinter = uniform(servers, |s| s.params.more.fastinter, "fastinter", cx)?.map(Duration::from_millis);
     base.downinter = uniform(servers, |s| s.params.more.downinter, "downinter", cx)?.map(Duration::from_millis);
     base.init_state = uniform(servers, |s| s.params.more.init_state.unwrap_or_default(), "init-state", cx)?;

@@ -69,6 +69,12 @@ fn extras(out: &mut String, h: &HealthCheck) {
     if let Some(sni) = &h.sni {
         let _ = write!(out, ", sni: {}", quote(sni));
     }
+    if let Some(tls) = h.tls {
+        let _ = write!(out, ", tls: {tls}");
+    }
+    if let Some(send_proxy) = h.send_proxy {
+        let _ = write!(out, ", send_proxy: {send_proxy}");
+    }
     if let Some(host) = &h.host {
         let _ = write!(out, ", host: {}", quote(host));
     }

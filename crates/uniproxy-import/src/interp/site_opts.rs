@@ -18,6 +18,8 @@ pub struct TextRule {
 pub struct SiteOpts {
     pub connection: Option<(ConnMode, usize)>,
     pub dontlog_normal: Option<usize>,
+    /// Sites never log a connection without a request; TCP listeners do.
+    pub dontlog_null: bool,
     pub originalto: Option<usize>,
     pub forwarded: Option<(Vec<ForwardedParam>, usize)>,
     pub send_name: Option<(String, usize)>,
@@ -48,7 +50,8 @@ pub(super) fn option(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: 
             site.connection = Some((mode, line));
         }
         "dontlog-normal" => site.dontlog_normal = (!negated).then_some(line),
-        "dontlognull" | "http-buffer-request" => {}
+        "dontlognull" => site.dontlog_null = !negated,
+        "http-buffer-request" => {}
         "originalto" => {
             if !rest.is_empty() {
                 cx.diags.error(line, "option originalto с except или header не переносится: UniProxy задаёт X-Original-To адресом слушателя");

@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::error::{Error, config};
 
@@ -76,14 +76,8 @@ impl Ring {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return false;
         }
-        let mut inner = match self.inner.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::Poisoned(p)) => p.into_inner(),
-            Err(TryLockError::WouldBlock) => {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
-                return false;
-            }
-        };
+        // A reader holds the lock only to take a line out.
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         while inner.bytes + line.len() > self.capacity {
             let Some(old) = inner.entries.pop_front() else {
                 break;

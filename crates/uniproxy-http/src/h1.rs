@@ -10,7 +10,7 @@ use uniproxy_core::pipe::pipe;
 use uniproxy_h1::{BodyKind, Header, Limits, Status, expects_continue, parse_request, request_body};
 use uniproxy_rt::{self as rt, AsyncStream};
 
-use crate::access_log::{self, LogLine};
+use crate::access_log::{self, LogLine, Reached};
 use crate::client_conn::ClientConn;
 use crate::decide::{self, Broken, Follows, Memo, Plan, Waiting};
 use crate::exchange::{self, Body, Exchange, Gone, Head, Inlined, Intake, Outlet};
@@ -76,12 +76,13 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
 
         let who = memo.client(&conn);
         let mut ex = Exchange::new(head_len);
-        let route = decided.as_ref().ok().map(|p| p.route);
+        let reached = Reached { site: memo.site, route: decided.as_ref().ok().map(|p| p.route) };
         let mut out = Http1Out { io: &client, head: Vec::new(), write_timeout: opts.write_timeout };
         let keep = match decided {
             Ok(plan) => {
                 let mut inn = Http1In { io: &client, buf: &mut buf };
-                let from = exchange::From { peer: who.peer, first: first_request, last_server };
+                let client = who.local.map(|dst| uniproxy_core::announce::Client { src: who.peer, dst });
+                let from = exchange::From { peer: who.peer, client, first: first_request, last_server };
                 let keep = exchange::run(&mut inn, &mut out, plan, from, w, &mut ex).await;
                 last_server = ex.server_index.or(last_server);
                 keep
@@ -95,7 +96,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, conn: 
                 out.answer(bytes, head_only).await.is_ok() && !close && skip_body(&client, &mut buf, memo.follows, w).await
             }
         };
-        access_log::finished(w, who, route, line.as_ref(), &ex, memo.txn(), started);
+        access_log::finished(w, who, reached, line.as_ref(), &ex, memo.txn(), started);
         // Under pressure (a loop lags), idle keep-alive connections are not kept: closing
         // after the response sheds load without refusing anyone.
         let pressed = rt::overload::level() >= rt::overload::Level::Pressure;

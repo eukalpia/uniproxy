@@ -18,6 +18,8 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::thread::Thread;
 
+use uniproxy_syslog::Level;
+
 use crate::line::{LineBuf, Target};
 
 /// Pads a value to its own cache line so that producer and consumer indices
@@ -128,6 +130,8 @@ impl<'a> RingCursor<'a> {
 pub struct LogHandle {
     ring: Arc<Ring>,
     writer: Thread,
+    /// Somebody wants to know the level of a line: a digit goes before each.
+    levels: bool,
     /// Producer-private mirror of `ring.head`.
     head: Cell<u64>,
     /// Producer's cached copy of `ring.tail`.
@@ -143,10 +147,11 @@ pub struct LogHandle {
 const WAKE_EVERY_COMMITS: u32 = 64;
 
 impl LogHandle {
-    pub(crate) fn new(ring: Arc<Ring>, writer: Thread) -> Self {
+    pub(crate) fn new(ring: Arc<Ring>, writer: Thread, levels: bool) -> Self {
         LogHandle {
             ring,
             writer,
+            levels,
             head: Cell::new(0),
             tail_cache: Cell::new(0),
             commits_since_wake: Cell::new(0),
@@ -154,8 +159,13 @@ impl LogHandle {
         }
     }
 
+    /// [`log_at`](Self::log_at) the level `info`.
+    pub fn log(&self, f: impl FnOnce(&mut LineBuf<'_>)) {
+        self.log_at(Level::Info, f);
+    }
+
     /// Formats one line into this handle's ring and publishes it. A newline is
-    /// appended automatically.
+    /// appended automatically. Only syslog targets are told the level.
     ///
     /// This never blocks and never allocates. If the ring has no room for the
     /// whole line, the line is discarded and [`dropped`](Self::dropped) is
@@ -164,7 +174,7 @@ impl LogHandle {
     ///
     /// A `log` call on the same handle from inside the closure is dropped
     /// (counted), so two lines can never interleave in the ring.
-    pub fn log(&self, f: impl FnOnce(&mut LineBuf<'_>)) {
+    pub fn log_at(&self, level: Level, f: impl FnOnce(&mut LineBuf<'_>)) {
         let ring: &Ring = &self.ring;
         if ring.closed.load(Relaxed) || self.busy.get() {
             ring.dropped.fetch_add(1, Relaxed);
@@ -178,6 +188,9 @@ impl LogHandle {
                 self.tail_cache.get(),
             )),
         };
+        if self.levels {
+            lb.put(&[b'0' + level as u8]);
+        }
         f(&mut lb);
         lb.put(b"\n");
         self.busy.set(false);

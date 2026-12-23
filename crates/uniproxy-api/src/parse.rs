@@ -11,17 +11,25 @@
 //! Double quotes are not special, as in HAProxy.
 
 mod maps;
+mod server;
+mod ssl;
+mod table;
+mod text;
 
 use std::fmt;
-use std::net::IpAddr;
 
 use crate::command::{
-    AdminState, Command, CounterScope, DataFilter, Format, FrontendCmd, HealthState, InfoOpts,
-    MapKind, PromptMode, RateLimit, ServerCmd, ServerRef, StatOpts, StatTarget, TableQuery,
-    Weight,
+    AdminState, Command, CounterScope, Format, FrontendCmd, InfoOpts, MapKind, PromptMode,
+    RateLimit, ServerCmd, StatOpts, StatTarget,
 };
 use crate::keywords;
 use crate::level::Level;
+
+pub use text::parse_text;
+
+use server::{agent_toggle, health_toggle, parse_set_server, parse_target, server_toggle_state, server_weight};
+use ssl::{parse_cert, parse_crt_list};
+use table::{parse_filters, parse_set_table, parse_show_table};
 
 /// Hardening limits applied to every line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +40,8 @@ pub struct Limits {
     pub max_commands: usize,
     /// Maximum words per command, as `MAX_CLI_ARGS` in HAProxy (default 64).
     pub max_args: usize,
+    /// Maximum bytes of one payload, the lines after `<<` (default 64 KiB).
+    pub max_payload_len: usize,
 }
 
 impl Default for Limits {
@@ -40,15 +50,13 @@ impl Default for Limits {
             max_line_len: 64 * 1024,
             max_commands: 256,
             max_args: 64,
+            max_payload_len: 64 * 1024,
         }
     }
 }
 
 /// Maximum length of a payload pattern after `<<`, as in HAProxy.
 const MAX_PAYLOAD_PATTERN: usize = 64;
-
-/// Maximum number of `data.<type>` filters in one `show table` (HAProxy's build default).
-const MAX_DATA_FILTERS: usize = 4;
 
 /// Line-level parse errors. Per-command problems are reported as [`Command::Invalid`] instead,
 /// so the other commands on the line still run.
@@ -64,6 +72,11 @@ pub enum ParseError {
     NewlineInLine,
     /// The line ends with `<<` but no payload was supplied.
     PayloadRequired,
+    /// The payload has no end (an empty line, or the pattern after `<<`) before the body ends.
+    PayloadNotEnded,
+    PayloadTooLong {
+        max: usize,
+    },
 }
 
 impl fmt::Display for ParseError {
@@ -80,6 +93,12 @@ impl fmt::Display for ParseError {
             }
             ParseError::NewlineInLine => {
                 writeln!(f, "A command line must not contain a newline.")
+            }
+            ParseError::PayloadNotEnded => {
+                writeln!(f, "The payload is not ended by an empty line or by its pattern.")
+            }
+            ParseError::PayloadTooLong { max } => {
+                writeln!(f, "Payload too long: the limit is {max} bytes.")
             }
             ParseError::PayloadRequired => {
                 writeln!(f, "This command expects a payload after its '<<' marker.")
@@ -263,11 +282,10 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         [verb @ ("show" | "get" | "add" | "del" | "clear" | "prepare" | "commit"), "acl", rest @ ..] => {
             maps::parse(verb, MapKind::Acl, rest, payload)
         }
-        ["show", "ssl", "cert"] => Command::ShowSslCert { file: None },
-        ["show", "ssl", "cert", file] => Command::ShowSslCert {
-            file: Some((*file).into()),
-        },
         ["show", "ssl", "crt-list", rest @ ..] => parse_crt_list(rest),
+        ["show" | "new" | "set" | "commit" | "abort" | "del", "ssl", "cert", rest @ ..] => {
+            parse_cert(w[0], rest, payload)
+        }
         ["clear", "counters"] => Command::ClearCounters(CounterScope::Default),
         ["clear", "counters", "all"] => Command::ClearCounters(CounterScope::All),
         ["clear", "counters", "server", target, rest @ ..] => match (parse_target(target), rest) {
@@ -335,19 +353,6 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["disable" | "enable", "server", ..] => {
             invalid("'disable server' and 'enable server' expect <backend>/<server>.")
         }
-        ["set", "ssl", "cert", file] => match payload {
-            Some(p) => Command::SetSslCert {
-                file: (*file).into(),
-                payload: p.to_string(),
-            },
-            None => invalid("'set ssl cert' expects a payload after '<<'."),
-        },
-        ["commit", "ssl", "cert", file] => Command::CommitSslCert {
-            file: (*file).into(),
-        },
-        ["abort", "ssl", "cert", file] => Command::AbortSslCert {
-            file: (*file).into(),
-        },
         _ => fallback(words),
     }
 }
@@ -441,48 +446,6 @@ fn parse_stat(opts: &[&str]) -> Command {
     Command::ShowStat(o)
 }
 
-/// Parses `data.<type> <op> <value>` and `key <key>` filters, in any order.
-fn parse_filters(rest: &[&str]) -> Result<(Vec<DataFilter>, Option<String>), Command> {
-    let mut filters = Vec::new();
-    let mut key = None;
-    let mut i = 0;
-    while i < rest.len() {
-        let tok = rest[i];
-        if let Some(data_type) = tok.strip_prefix("data.") {
-            let (Some(op), Some(value)) = (rest.get(i + 1), rest.get(i + 2)) else {
-                return Err(invalid(format!("'{tok}' expects <operator> <value>.")));
-            };
-            if !matches!(*op, "eq" | "ne" | "le" | "ge" | "lt" | "gt") {
-                return Err(invalid(format!(
-                    "Unknown operator '{op}'. Use eq, ne, le, ge, lt or gt."
-                )));
-            }
-            if data_type.is_empty() {
-                return Err(invalid("'data.' needs a data type name."));
-            }
-            filters.push(DataFilter {
-                data_type: data_type.to_string(),
-                op: (*op).to_string(),
-                value: (*value).to_string(),
-            });
-            if filters.len() > MAX_DATA_FILTERS {
-                return Err(invalid(format!(
-                    "Too many data filters: at most {MAX_DATA_FILTERS} are accepted."
-                )));
-            }
-            i += 3;
-        } else if tok == "key" {
-            let Some(k) = rest.get(i + 1) else {
-                return Err(invalid("'key' expects a key value."));
-            };
-            key = Some((*k).to_string());
-            i += 2;
-        } else {
-            return Err(invalid(format!("Unexpected argument '{tok}'.")));
-        }
-    }
-    Ok((filters, key))
-}
 
 fn parse_show_activity(rest: &[&str]) -> Command {
     match rest {
@@ -495,48 +458,6 @@ fn parse_show_activity(rest: &[&str]) -> Command {
     }
 }
 
-fn parse_show_table(rest: &[&str]) -> Command {
-    let (name, tail) = match rest.first() {
-        Some(&first) if first != "key" && !first.starts_with("data.") => {
-            (Some(first.to_string()), &rest[1..])
-        }
-        _ => (None, rest),
-    };
-    match parse_filters(tail) {
-        Ok((filters, key)) => Command::ShowTable(TableQuery { name, filters, key }),
-        Err(e) => e,
-    }
-}
-
-fn parse_set_table(name: &str, rest: &[&str]) -> Command {
-    let (key, pairs) = match rest {
-        ["key", key, pairs @ ..] => (*key, pairs),
-        ["ptr", ..] => {
-            return Command::Unsupported {
-                name: "set table ptr".into(),
-            };
-        }
-        _ => return invalid("'set table' expects <table> key <key> [data.<type> <value>]*."),
-    };
-    if pairs.len() % 2 != 0 {
-        return invalid("'set table': every data.<type> needs a value.");
-    }
-    let mut data = Vec::new();
-    for pair in pairs.chunks(2) {
-        let Some(dt) = pair[0].strip_prefix("data.") else {
-            return invalid(format!(
-                "'set table': expected data.<type>, got '{}'.",
-                pair[0]
-            ));
-        };
-        data.push((dt.to_string(), pair[1].to_string()));
-    }
-    Command::SetTable {
-        name: name.into(),
-        key: key.into(),
-        data,
-    }
-}
 
 fn parse_rate_limit(setting: &[&str]) -> Command {
     let (which, value) = match setting {
@@ -559,190 +480,13 @@ fn parse_rate_limit(setting: &[&str]) -> Command {
     }
 }
 
-fn parse_crt_list(rest: &[&str]) -> Command {
-    let (names_only, rest) = match rest.first() {
-        Some(&"-n") => (true, &rest[1..]),
-        _ => (false, rest),
-    };
-    match rest {
-        [] => Command::ShowSslCrtList {
-            file: None,
-            names_only,
-        },
-        [file] => Command::ShowSslCrtList {
-            file: Some((*file).to_string()),
-            names_only,
-        },
-        _ => invalid("'show ssl crt-list' expects [-n] [<filename>]."),
-    }
-}
 
-fn parse_set_server(target: &str, attr: &str, rest: &[&str]) -> Command {
-    let target = match parse_target(target) {
-        Ok(t) => t,
-        Err(e) => return e,
-    };
-    match (attr, rest) {
-        ("state", [state]) => match *state {
-            "ready" => Command::Server(ServerCmd::State {
-                target,
-                state: AdminState::Ready,
-            }),
-            "drain" => Command::Server(ServerCmd::State {
-                target,
-                state: AdminState::Drain,
-            }),
-            "maint" => Command::Server(ServerCmd::State {
-                target,
-                state: AdminState::Maint,
-            }),
-            _ => invalid("'set server <srv> state' expects 'ready', 'drain' and 'maint'."),
-        },
-        ("state", _) => invalid("'set server <srv> state' expects 'ready', 'drain' and 'maint'."),
-        ("weight", [w]) => match parse_weight(w) {
-            Ok(weight) => Command::Server(ServerCmd::Weight { target, weight }),
-            Err(e) => e,
-        },
-        ("weight", _) => invalid("'set server <srv> weight' expects <weight>[%]."),
-        ("addr", [addr]) => match addr.parse::<IpAddr>() {
-            Ok(_) => Command::Server(ServerCmd::Addr {
-                target,
-                addr: (*addr).to_string(),
-                port: None,
-            }),
-            Err(_) => invalid("set server <b>/<s> addr requires an address and optionally a port."),
-        },
-        ("addr", [addr, "port", port]) => match (addr.parse::<IpAddr>(), port.parse::<u16>()) {
-            (Ok(_), Ok(p)) => Command::Server(ServerCmd::Addr {
-                target,
-                addr: (*addr).to_string(),
-                port: Some(p),
-            }),
-            _ => invalid("set server <b>/<s> addr requires an address and optionally a port."),
-        },
-        ("addr", _) => {
-            invalid("set server <b>/<s> addr requires an address and optionally a port.")
-        }
-        ("health", [state]) => match *state {
-            "up" => Command::Server(ServerCmd::Health {
-                target,
-                state: HealthState::Up,
-            }),
-            "stopping" => Command::Server(ServerCmd::Health {
-                target,
-                state: HealthState::Stopping,
-            }),
-            "down" => Command::Server(ServerCmd::Health {
-                target,
-                state: HealthState::Down,
-            }),
-            _ => invalid("'set server <srv> health' expects 'up', 'stopping', or 'down'."),
-        },
-        ("agent", [state]) => match *state {
-            "up" => Command::Server(ServerCmd::Agent { target, up: true }),
-            "down" => Command::Server(ServerCmd::Agent { target, up: false }),
-            _ => invalid("'set server <srv> agent' expects 'up' or 'down'."),
-        },
-        (
-            "agent-addr" | "agent-port" | "agent-send" | "check-addr" | "check-port" | "fqdn"
-            | "ssl" | "name",
-            _,
-        ) => Command::Unsupported {
-            name: format!("set server {attr}"),
-        },
-        _ => invalid(format!("'set server': unknown attribute '{attr}'.")),
-    }
-}
-
-fn server_toggle_state(target: &str, state: AdminState) -> Command {
-    match parse_target(target) {
-        Ok(target) => Command::Server(ServerCmd::State { target, state }),
-        Err(e) => e,
-    }
-}
-
-fn health_toggle(target: &str, enabled: bool) -> Command {
-    match parse_target(target) {
-        Ok(target) => Command::Server(ServerCmd::HealthCheck { target, enabled }),
-        Err(e) => e,
-    }
-}
-
-fn agent_toggle(target: &str, enabled: bool) -> Command {
-    match parse_target(target) {
-        Ok(target) => Command::Server(ServerCmd::AgentCheck { target, enabled }),
-        Err(e) => e,
-    }
-}
-
-fn server_weight(target: &str, weight: &str) -> Command {
-    let target = match parse_target(target) {
-        Ok(t) => t,
-        Err(e) => return e,
-    };
-    match parse_weight(weight) {
-        Ok(weight) => Command::Server(ServerCmd::Weight { target, weight }),
-        Err(e) => e,
-    }
-}
-
-/// `<backend>/<server>`, both parts non-empty.
-fn parse_target(s: &str) -> Result<ServerRef, Command> {
-    match s.split_once('/') {
-        Some((be, srv)) if !be.is_empty() && !srv.is_empty() => Ok(ServerRef {
-            backend: be.to_string(),
-            server: srv.to_string(),
-        }),
-        _ => Err(invalid("Require 'backend/server'.")),
-    }
-}
 
 fn parse_u32(s: &str) -> Result<u32, Command> {
     s.parse::<u32>()
         .map_err(|_| invalid(format!("Expects a non-negative integer, got '{s}'.")))
 }
 
-/// Weight syntax of `server.c` (`server_parse_weight_change_request`): an optional sign and digits
-/// (strtol), then either `%` (relative, must not be negative) or nothing (absolute, 0..=256).
-fn parse_weight(s: &str) -> Result<Weight, Command> {
-    if s.is_empty() {
-        return Err(invalid("Require <weight> or <weight%>."));
-    }
-    let (neg, digits_start) = match s.as_bytes()[0] {
-        b'-' => (true, 1),
-        b'+' => (false, 1),
-        _ => (false, 0),
-    };
-    let digit_len = s[digits_start..]
-        .bytes()
-        .take_while(u8::is_ascii_digit)
-        .count();
-    if digit_len == 0 {
-        return Err(invalid("Empty weight string empty or preceded by garbage"));
-    }
-    let end = digits_start + digit_len;
-    let value: i64 = s[digits_start..end].parse::<i64>().unwrap_or(i64::MAX);
-    let value = if neg { -value } else { value };
-    let rest = &s[end..];
-
-    if rest == "%" {
-        if value < 0 {
-            return Err(invalid("Relative weight must be positive."));
-        }
-        return Ok(Weight::Percent(
-            u32::try_from(value.min(i64::from(u32::MAX))).unwrap_or(u32::MAX),
-        ));
-    }
-    if !(0..=256).contains(&value) {
-        return Err(invalid(
-            "Absolute weight can only be between 0 and 256 inclusive.",
-        ));
-    }
-    if !rest.is_empty() {
-        return Err(invalid("Trailing garbage in weight string"));
-    }
-    Ok(Weight::Absolute(value as u32))
-}
 
 #[cfg(test)]
 mod tests {

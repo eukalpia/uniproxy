@@ -3,24 +3,14 @@
 use super::{addr, quote};
 use crate::time::format_ms;
 use std::fmt::Write;
-use uniproxy_config::model::{Backend, Replicas};
+use uniproxy_config::model::{Backend, ProxyProtocol, Replicas};
 
 /// Backends of a route. The short form is used only for an address with default settings.
 pub(super) fn backends(list: &[Backend]) -> String {
     let items: Vec<String> = list
         .iter()
         .map(|b| {
-            let plain = b.weight == 1
-                && b.replicas == Replicas::One
-                && !b.backup
-                && b.max_connections.is_none()
-                && !b.tls
-                && !b.http2
-                && b.slowstart.is_none()
-                && b.name.is_none()
-                && b.minconn.is_none()
-                && b.cookie.is_none();
-            if plain {
+            if *b == Backend::new(b.addr.clone()) {
                 quote(&addr(&b.addr))
             } else {
                 let mut s = format!("{{addr: {}, weight: {}, backup: {}", quote(&addr(&b.addr)), b.weight, b.backup);
@@ -47,6 +37,33 @@ pub(super) fn backends(list: &[Backend]) -> String {
                 }
                 if b.replicas != Replicas::One {
                     let _ = write!(s, ", replicas: {}", b.replicas.count());
+                }
+                if b.disabled {
+                    s.push_str(", disabled: true");
+                }
+                if b.maxqueue > 0 {
+                    let _ = write!(s, ", maxqueue: {}", b.maxqueue);
+                }
+                if let Some(c) = &b.check {
+                    let mut parts = Vec::new();
+                    if let Some(p) = c.port {
+                        parts.push(format!("port: {p}"));
+                    }
+                    if let Some(a) = c.addr {
+                        parts.push(format!("addr: {}", quote(&a.to_string())));
+                    }
+                    let _ = write!(s, ", check: {{{}}}", parts.join(", "));
+                }
+                if b.shutdown_when_down {
+                    s.push_str(", on_marked_down: shutdown-sessions");
+                }
+                if b.shutdown_backups_when_up {
+                    s.push_str(", on_marked_up: shutdown-backup-sessions");
+                }
+                match b.send_proxy {
+                    ProxyProtocol::Off => {}
+                    ProxyProtocol::V1 => s.push_str(", send_proxy: v1"),
+                    ProxyProtocol::V2 => s.push_str(", send_proxy: v2"),
                 }
                 s.push('}');
                 s

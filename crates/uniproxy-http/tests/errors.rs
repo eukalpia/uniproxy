@@ -19,8 +19,8 @@ fn builtin_400_and_408_close_the_connection_like_haproxy() {
 }
 
 #[test]
-fn every_haproxy_code_has_a_page_with_a_correct_length() {
-    for code in uniproxy_config::model::ERROR_CODES {
+fn every_page_has_a_correct_length() {
+    for code in uniproxy_config::model::ERROR_CODES.into_iter().chain([505]) {
         let page = errors::builtin(code);
         let text = std::str::from_utf8(page).unwrap();
         let (head, body) = text.split_once("\r\n\r\n").expect("head ends");
@@ -33,7 +33,7 @@ fn every_haproxy_code_has_a_page_with_a_correct_length() {
 #[test]
 fn unsupported_statuses_are_answered_with_500_like_haproxy() {
     assert_eq!(errors::map_status(429), 429);
-    assert_eq!(errors::map_status(505), 500, "505 has no HAProxy page");
+    assert_eq!(errors::map_status(505), 505, "a page of ours");
     assert_eq!(errors::map_status(418), 500);
     assert_eq!(errors::map_status(0), 500);
 }
@@ -93,11 +93,10 @@ proptest! {
         }
     }
 
-    /// Mutated status lines and headers: still no panic, and the page for any status is one of
-    /// HAProxy's codes.
+    /// There is a page for any status, and it is that of the status it is looked up by.
     #[test]
-    fn map_status_always_returns_a_haproxy_code(status in any::<u16>()) {
-        let m = errors::map_status(status);
-        prop_assert!(uniproxy_config::model::ERROR_CODES.contains(&m));
+    fn there_is_a_page_for_any_status(status in any::<u16>()) {
+        let head = format!("HTTP/1.1 {} ", errors::map_status(status));
+        prop_assert!(errors::builtin(status).starts_with(head.as_bytes()));
     }
 }

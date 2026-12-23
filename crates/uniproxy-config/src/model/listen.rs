@@ -4,6 +4,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use super::tls::AdminTls;
+
 /// Адреса HTTP и HTTPS listener-ов. По умолчанию `:80` и `:443`, `None` — выключен (`off`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listen {
@@ -11,6 +13,8 @@ pub struct Listen {
     pub https: Option<Address>,
     /// Админ-эндпоинт (`/metrics`, `/stats.json`, `/stats.csv`). По умолчанию выключен.
     pub admin: Option<Address>,
+    /// TLS админ-эндпоинта (`listen.admin: {tls, client_auth}`). `None`: открытый HTTP.
+    pub admin_tls: Option<AdminTls>,
     /// Параметры сокетов `listen.http` (объектная форма). По умолчанию все не заданы.
     pub http_opts: ListenOptions,
     /// Параметры сокетов `listen.https`.

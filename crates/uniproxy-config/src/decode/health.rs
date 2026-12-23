@@ -32,6 +32,10 @@ const HTTP_HEALTH_KEYS: &[&str] = &[
     "on_error",
     "user",
     "mysql",
+    "port",
+    "addr",
+    "tls",
+    "send_proxy",
 ];
 const TCP_HEALTH_KEYS: &[&str] = &[
     "every",
@@ -51,6 +55,9 @@ const TCP_HEALTH_KEYS: &[&str] = &[
     "on_error",
     "user",
     "mysql",
+    "port",
+    "addr",
+    "send_proxy",
 ];
 
 pub(super) fn default_http_health() -> HealthCheck {
@@ -209,6 +216,58 @@ fn decode_health_extra(d: &mut Diags, entries: &[Entry], hc: &mut HealthCheck, t
     if let Some(e) = get(entries, "on_error") {
         hc.on_error = decode_on_error(d, &e.value).unwrap_or(hc.on_error);
     }
+    if let Some(e) = get(entries, "port") {
+        hc.port = typed(d, &e.value, value::parse_port);
+    }
+    if let Some(e) = get(entries, "addr") {
+        hc.addr = check_addr(d, &e.value);
+    }
+    if let Some(e) = get(entries, "tls") {
+        hc.tls = bool_value(d, &e.value);
+    }
+    if let Some(e) = get(entries, "send_proxy") {
+        hc.send_proxy = bool_value(d, &e.value);
+    }
+}
+
+/// An IP address for a check: `addr: 10.0.0.9` or `addr: "[::1]"`.
+fn check_addr(d: &mut Diags, node: &Node) -> Option<std::net::IpAddr> {
+    let t = text(d, node)?;
+    match t.trim_start_matches('[').trim_end_matches(']').parse() {
+        Ok(ip) => Some(ip),
+        Err(_) => {
+            d.err(node.pos, format!("addr проверки должен быть IP-адресом, а не \"{t}\""), None);
+            None
+        }
+    }
+}
+
+/// `check: {port, addr}` of one server. Empty is an error: it would do nothing.
+pub(super) fn decode_server_check(d: &mut Diags, node: &Node) -> Option<ServerCheck> {
+    let entries = fields(d, node, &["port", "addr"])?;
+    if entries.is_empty() {
+        d.err(node.pos, "check сервера пуст: задайте port и/или addr", None);
+        return None;
+    }
+    let port = match get(entries, "port") {
+        Some(e) => typed(d, &e.value, value::parse_port).map(Some)?,
+        None => None,
+    };
+    let addr = match get(entries, "addr") {
+        Some(e) => Some(check_addr(d, &e.value)?),
+        None => None,
+    };
+    Some(ServerCheck { port, addr })
+}
+
+/// Checks of a route's servers and its health settings that need each other: a server's `check`
+/// needs the route's health to be on, and a route's `port`, `addr`, `tls` need the check to run.
+pub(super) fn check_server_checks(d: &mut Diags, backends: &[Backend], health: &HealthCheck, pos: crate::error::Pos) -> bool {
+    if health.enabled || backends.iter().all(|b| b.check.is_none()) {
+        return true;
+    }
+    d.err(pos, "check у сервера задан, а health маршрута выключен: проверки не будет", None);
+    false
 }
 
 /// `user` и `mysql`: данные для входа в проверках mysql и pgsql (tcpcheck.c). Ключи других видов — ошибка.

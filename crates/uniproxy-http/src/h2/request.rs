@@ -12,7 +12,7 @@ use uniproxy_rt::{self as rt, AsyncStream};
 
 use super::link::{Inbox, Link};
 use super::serve::{Served, Serving};
-use crate::access_log::{self, LogLine};
+use crate::access_log::{self, LogLine, Reached};
 use crate::client_conn::ClientConn;
 use crate::decide::{self, Broken, Memo, Plan, Waiting};
 use crate::exchange::{self, Body, Coding, Exchange, Gone, Head, Inlined, Intake, Outlet};
@@ -159,7 +159,7 @@ async fn serve(link: &Link<Serving>, id: u32, fields: Fields, ended: bool, inbox
     let mut done = Finished {
         w,
         who,
-        route: decided.as_ref().ok().map(|p| p.route),
+        reached: Reached { site: memo.site, route: decided.as_ref().ok().map(|p| p.route) },
         line: w.log.as_ref().map(|_| fields.log_line()),
         ex: Exchange::new(fields.size()),
         txn: memo.txn(),
@@ -169,7 +169,8 @@ async fn serve(link: &Link<Serving>, id: u32, fields: Fields, ended: bool, inbox
     let mut out = Http2Out { stream, done: false, write_timeout: w.svc.opts.write_timeout };
     match decided {
         Ok(plan) => {
-            let from = exchange::From { peer: who.peer, first: id == 1, last_server: last_server.get() };
+            let client = who.local.map(|dst| uniproxy_core::announce::Client { src: who.peer, dst });
+            let from = exchange::From { peer: who.peer, client, first: id == 1, last_server: last_server.get() };
             exchange::run(&mut Http2In(stream), &mut out, plan, from, w, &mut done.ex).await;
             last_server.set(done.ex.server_index.or(last_server.get()));
         }
@@ -190,7 +191,7 @@ async fn serve(link: &Link<Serving>, id: u32, fields: Fields, ended: bool, inbox
 struct Finished<'a> {
     w: &'a Worker,
     who: &'a ClientConn,
-    route: Option<usize>,
+    reached: Reached,
     line: Option<LogLine>,
     ex: Exchange,
     txn: Option<&'a Txn>,
@@ -204,7 +205,7 @@ impl Drop for Finished<'_> {
         if self.reset {
             self.ex.term = "CD";
         }
-        access_log::finished(self.w, self.who, self.route, self.line.as_ref(), &self.ex, self.txn, self.started);
+        access_log::finished(self.w, self.who, self.reached, self.line.as_ref(), &self.ex, self.txn, self.started);
     }
 }
 

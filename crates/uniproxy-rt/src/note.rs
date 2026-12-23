@@ -47,9 +47,34 @@ pub fn start_writer() {
     }
 }
 
+thread_local! {
+    /// Lines told on this thread while [`capture`] runs, for tests.
+    static CAPTURED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` on this thread and returns what it told the operator, instead of writing it out.
+/// For tests of what a loop on this thread reports.
+#[doc(hidden)]
+pub fn capture<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+    CAPTURED.with(|c| *c.borrow_mut() = Some(Vec::new()));
+    let out = f();
+    let lines = CAPTURED.with(|c| c.borrow_mut().take()).unwrap_or_default();
+    (out, lines)
+}
+
 #[doc(hidden)]
 pub fn tell(line: fmt::Arguments<'_>) {
     let line = format!("uniproxy: {line}\n");
+    let kept = CAPTURED.with(|c| match c.borrow_mut().as_mut() {
+        Some(lines) => {
+            lines.push(line.clone());
+            true
+        }
+        None => false,
+    });
+    if kept {
+        return;
+    }
     match WRITER.get() {
         Some(tx) => {
             if tx.try_send(Item::Line(line)).is_err() {

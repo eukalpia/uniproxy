@@ -44,7 +44,7 @@ impl PersistOpts {
 }
 
 /// The condition that begins with word `from` of the directive.
-fn condition(d: &Directive, from: usize, cx: &mut Ctx<'_>) -> Option<Condition> {
+pub(super) fn condition(d: &Directive, from: usize, cx: &mut Ctx<'_>) -> Option<Condition> {
     if !d.words.get(from).is_some_and(|w| w.is("if") || w.is("unless")) || d.words.len() < from + 2 {
         cx.diags.error(d.line, format!("{}: нужно условие `if ...` или `unless ...`", d.words[0].text));
         return None;

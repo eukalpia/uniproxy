@@ -294,8 +294,18 @@ pub fn peer_addr(s: &Sock) -> io::Result<SocketAddr> {
 /// Sends FIN: the peer reads EOF, while this side can still receive.
 /// A socket the peer already reset (`ENOTCONN`) counts as done.
 pub fn shutdown_write(s: &Sock) -> io::Result<()> {
+    shutdown(s, libc::SHUT_WR)
+}
+
+/// Ends the connection in both directions: the peer reads EOF, and so does whoever receives from
+/// this socket, also if they wait already.
+pub fn shutdown_both(s: &Sock) -> io::Result<()> {
+    shutdown(s, libc::SHUT_RDWR)
+}
+
+fn shutdown(s: &Sock, how: libc::c_int) -> io::Result<()> {
     // SAFETY: shutdown(2) has no memory preconditions.
-    match cvt(unsafe { libc::shutdown(s.as_raw_fd(), libc::SHUT_WR) }) {
+    match cvt(unsafe { libc::shutdown(s.as_raw_fd(), how) }) {
         Ok(_) => Ok(()),
         Err(e) if e.raw_os_error() == Some(libc::ENOTCONN) => Ok(()),
         Err(e) => Err(e),

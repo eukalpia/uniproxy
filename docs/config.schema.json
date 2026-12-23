@@ -38,10 +38,31 @@
               "default": false,
               "type": "boolean"
             },
+            "check": {
+              "additionalProperties": false,
+              "description": "Порт и/или адрес проверки этого сервера (HAProxy port, addr у server).",
+              "minProperties": 1,
+              "properties": {
+                "addr": {
+                  "type": "string"
+                },
+                "port": {
+                  "maximum": 65535,
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            },
             "cookie": {
               "description": "Значение persistence-cookie этого сервера.",
               "pattern": "^[A-Za-z0-9_.-]{1,64}$",
               "type": "string"
+            },
+            "disabled": {
+              "default": false,
+              "description": "Сервер стартует выключенным (maintenance): трафика нет, пока `enable server` в runtime API не включит его. Перезагрузка читает конфиг заново.",
+              "type": "boolean"
             },
             "http2": {
               "default": false,
@@ -51,6 +72,12 @@
             "max_connections": {
               "maximum": 10000000,
               "minimum": 1,
+              "type": "integer"
+            },
+            "maxqueue": {
+              "description": "Сколько закреплённых клиентов (cookie, stick, use_server) может ждать занятый сервер; остальных берёт другой. 0 — без лимита.",
+              "maximum": 10000000,
+              "minimum": 0,
               "type": "integer"
             },
             "minconn": {
@@ -64,11 +91,31 @@
               "pattern": "^[A-Za-z0-9_.-]{1,64}$",
               "type": "string"
             },
+            "on_marked_down": {
+              "description": "Когда сервер упал или ушёл в обслуживание, его сессии закрываются сразу.",
+              "enum": [
+                "shutdown-sessions"
+              ]
+            },
+            "on_marked_up": {
+              "description": "Когда сервер вернулся, сессии резервных серверов закрываются: клиенты переходят на него.",
+              "enum": [
+                "shutdown-backup-sessions"
+              ]
+            },
             "replicas": {
               "description": "Каждый адрес имени — отдельный сервер, не больше стольких (HAProxy server-template). Для SRV-имени (_http._tcp.app) — сколько записей брать, по умолчанию 10.",
               "maximum": 1000,
               "minimum": 1,
               "type": "integer"
+            },
+            "send_proxy": {
+              "description": "Заголовок PROXY protocol перед каждым новым соединением к этому серверу, с адресами клиента, чей запрос его открыл (HAProxy send-proxy, send-proxy-v2). По умолчанию off.",
+              "enum": [
+                "off",
+                "v1",
+                "v2"
+              ]
             },
             "slowstart": {
               "$ref": "#/$defs/duration",
@@ -79,10 +126,16 @@
               "description": "TLS к бэкенду; то же, что https:// в адресе.",
               "type": "boolean"
             },
+            "track": {
+              "description": "Состояние этого сервера берётся у другого: [маршрут/]имя сервера. Без своих проверок.",
+              "pattern": "^([A-Za-z0-9_.-]{1,64}/)?[A-Za-z0-9_.-]{1,64}$",
+              "type": "string"
+            },
             "weight": {
               "default": 1,
+              "description": "0: только клиенты, уже закреплённые за сервером (cookie, stick, use_server).",
               "maximum": 256,
-              "minimum": 1,
+              "minimum": 0,
               "type": "integer"
             }
           },
@@ -287,6 +340,14 @@
           "format": "email",
           "type": "string"
         },
+        "certs": {
+          "description": "Файлы PEM (цепочка и ключ вместе, или рядом <файл>.key) и каталоги с ними.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
         "cipher_suites": {
           "description": "Наборы шифров TLS 1.2 и 1.3, по IANA или OpenSSL; пусто — все.",
           "items": {
@@ -396,6 +457,10 @@
         {
           "additionalProperties": false,
           "properties": {
+            "addr": {
+              "description": "Проверки идут на этот IP-адрес, а не на адрес сервера (HAProxy addr). Не наследует TLS и заголовок PROXY сервера.",
+              "type": "string"
+            },
             "agent": {
               "additionalProperties": false,
               "properties": {
@@ -506,9 +571,19 @@
               "pattern": "^/",
               "type": "string"
             },
+            "port": {
+              "description": "Проверки идут на этот порт, а не на порт сервера (HAProxy port). Не наследует TLS и заголовок PROXY сервера.",
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
             "rise": {
               "minimum": 1,
               "type": "integer"
+            },
+            "send_proxy": {
+              "description": "Заголовок PROXY в проверке (true, check-send-proxy) или без него (false). Без ключа: как трафик, если проверка идёт на адрес сервера.",
+              "type": "boolean"
             },
             "sni": {
               "description": "SNI и имя сертификата для проверки по TLS (check_sni).",
@@ -526,6 +601,10 @@
             },
             "timeout": {
               "$ref": "#/$defs/duration"
+            },
+            "tls": {
+              "description": "Проверка по TLS (true, check-ssl) или открытым текстом (false, no-check-ssl). Без ключа: как трафик, если проверка идёт на адрес сервера.",
+              "type": "boolean"
             },
             "type": {
               "description": "Вид проверки. По умолчанию http. mysql и pgsql берут user; mysql берёт mysql.",
@@ -640,6 +719,32 @@
                   "minimum": 1,
                   "type": "integer"
                 },
+                "client_auth": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "ca": {
+                      "description": "PEM с CA клиентских сертификатов.",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "crl": {
+                      "description": "PEM со списками отзыва (CRL) для этих CA.",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "verify": {
+                      "default": "required",
+                      "enum": [
+                        "required",
+                        "optional"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "ca"
+                  ],
+                  "type": "object"
+                },
                 "defer_accept": {
                   "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
                   "type": "boolean"
@@ -690,6 +795,26 @@
                 "tfo": {
                   "description": "TCP Fast Open на слушающем сокете.",
                   "type": "boolean"
+                },
+                "tls": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cert": {
+                      "description": "PEM сертификата эндпоинта (цепочка).",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "key": {
+                      "description": "PEM ключа эндпоинта.",
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "cert",
+                    "key"
+                  ],
+                  "type": "object"
                 },
                 "transparent": {
                   "description": "IP_TRANSPARENT (Linux, нужен CAP_NET_ADMIN).",
@@ -930,10 +1055,27 @@
           "type": "string"
         },
         "format": {
-          "enum": [
-            "default",
-            "json"
-          ]
+          "anyOf": [
+            {
+              "enum": [
+                "default",
+                "json",
+                "httplog",
+                "httpslog",
+                "tcplog",
+                "clf"
+              ]
+            },
+            {
+              "pattern": "%",
+              "type": "string"
+            }
+          ],
+          "description": "Вид строк о запросах. По умолчанию default."
+        },
+        "separate_errors": {
+          "description": "Строки об ошибках, таймаутах, повторах и ответах 5xx уходят в targets с уровнем err, а не info (option log-separate-errors). По умолчанию false.",
+          "type": "boolean"
         },
         "tag": {
           "description": "Syslog-тег, по умолчанию uniproxy.",
@@ -947,6 +1089,23 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "tcp_format": {
+          "anyOf": [
+            {
+              "enum": [
+                "default",
+                "json",
+                "tcplog",
+                "clf"
+              ]
+            },
+            {
+              "pattern": "%",
+              "type": "string"
+            }
+          ],
+          "description": "Вид строк о соединениях tcp-слушателей. По умолчанию как format, а при формате HAProxy — tcplog."
         }
       },
       "required": [],
@@ -1140,6 +1299,11 @@
           },
           "type": "array"
         },
+        "name": {
+          "description": "Имя маршрута: по нему другой сервер ставит track. Уникально в конфиге.",
+          "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+          "type": "string"
+        },
         "path": {
           "description": "Точный путь или префикс /v1/*. По умолчанию /*.",
           "pattern": "^/",
@@ -1186,6 +1350,13 @@
         },
         "retry_on": {
           "$ref": "#/$defs/retryOn"
+        },
+        "stick": {
+          "description": "Строки stick match|on|store-request|store-response без слова stick.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "timeouts": {
           "$ref": "#/$defs/httpTimeouts"
@@ -1591,6 +1762,13 @@
           "minItems": 1,
           "type": "array"
         },
+        "stick": {
+          "description": "Только вместе с to. Строки stick match|on|store-request|store-response без слова stick.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "timeouts": {
           "$ref": "#/$defs/httpTimeouts",
           "description": "Только вместе с to."
@@ -1680,6 +1858,14 @@
         },
         "balance": {
           "$ref": "#/$defs/tcpBalance"
+        },
+        "dontlog_normal": {
+          "description": "Не писать соединения, которые закончились хорошо (option dontlog-normal).",
+          "type": "boolean"
+        },
+        "dontlog_null": {
+          "description": "Не писать соединения, по которым клиент не прислал ни байта (option dontlognull).",
+          "type": "boolean"
         },
         "health": {
           "anyOf": [
@@ -1884,6 +2070,10 @@
               "type": "object"
             }
           ]
+        },
+        "log": {
+          "description": "Писать соединения в журнал доступа. По умолчанию true.",
+          "type": "boolean"
         },
         "max_connections": {
           "description": "Максимум одновременных соединений. По умолчанию 100000.",

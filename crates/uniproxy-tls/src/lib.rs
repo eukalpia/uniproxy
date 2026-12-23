@@ -25,17 +25,23 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod book;
 mod cert;
 mod client;
 mod conn;
 mod engine;
 mod error;
+mod info;
 mod lock;
 mod params;
 mod reason;
+mod served;
 mod server;
 
-pub use cert::{CertStore, ReloadableCerts};
+pub use book::{Listing, Status};
+pub use cert::{CertStore, ReloadableCerts, pem_has_key};
+pub use info::Details;
+pub use served::ServedCerts;
 pub use client::{ClientOptions, RootsChoice, TlsClientStream, client_config, client_config_with};
 pub use conn::Conn;
 pub use engine::Negotiated;

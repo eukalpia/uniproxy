@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use uniproxy_api::{AdminState as ApiAdmin, HealthState, ServerControl, ServerState, Weight};
+use uniproxy_core::cut::Why;
 use uniproxy_core::lb::{AdminState, Server};
 use uniproxy_core::overview::{Backend, CheckLayer, Overview, server_name};
 
@@ -123,7 +124,7 @@ impl ServerControl for ServerCtl {
         Ok(())
     }
     fn shutdown_sessions(&mut self) -> Result<(), String> {
-        // There is no registry of live sessions per server to shut down.
-        Err("Shutting down sessions is not supported yet.\n".into())
+        self.0.end_sessions(Why::Killed);
+        Ok(())
     }
 }

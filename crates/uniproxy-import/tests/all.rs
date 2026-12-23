@@ -1,6 +1,7 @@
 //! The integration tests of the crate, in one program: every program of its own would take
 //! seconds to link. `scripts/check-tests.sh` tells about a file that is missing here.
 
+mod cert_sources;
 mod cli;
 mod common;
 mod compress_cache;
@@ -19,6 +20,7 @@ mod persistence;
 mod resolvers;
 mod roundtrip;
 mod routing;
+mod stick;
 mod rules;
 mod site_opts;
 mod tcp;

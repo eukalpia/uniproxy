@@ -297,3 +297,22 @@ fn stats_are_named_after_the_target_as_written() {
     assert_eq!(targets.stats()[0].name, "127.0.0.1:514");
     assert_eq!(targets.len(), 1);
 }
+
+/// Lines were lost whenever the worker was taking one out of the queue at the same moment.
+#[test]
+fn a_busy_worker_loses_no_line() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let targets = targets_with(&[&format!("tcp@{} format raw local0 info", listener.local_addr().unwrap())]);
+    let reader = std::thread::spawn(move || std::io::copy(&mut listener.accept().unwrap().0, &mut std::io::sink()));
+    for _ in 0..20_000 {
+        assert_eq!(targets.send(&rec(Level::Info, b"a line")), 1, "{:?}", targets.stats());
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while targets.stats()[0].sent < 20_000 {
+        assert!(Instant::now() < deadline, "{:?}", targets.stats());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(targets.stats()[0].dropped, 0);
+    drop(targets);
+    reader.join().unwrap().unwrap();
+}

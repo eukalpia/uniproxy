@@ -5,12 +5,13 @@ use crate::model::*;
 use crate::syntax::{Kind, Node};
 use crate::value::ValueError;
 
+use super::track::name_token;
 use super::proxy::decode_proxy;
 use super::rules::{decode_header_rules, decode_matchers, decode_rule_list};
 use super::util::{LIST_MSG, fields, get, null_error, parse_count, plain_typed, required, text};
 
 const ROUTE_KEYS: &[&str] = &[
-    "path", "methods", "header", "query", "to", "redirect", "balance", "hash", "health", "timeouts", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay",
+    "name", "path", "methods", "header", "query", "to", "redirect", "balance", "hash", "health", "timeouts", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay",
     "headers", "response_headers", "http_request", "http_response", "http_after_response",
 ];
 
@@ -68,6 +69,12 @@ fn decode_route(d: &mut Diags, node: &Node) -> Option<(Route, Pos)> {
         _ => {}
     }
 
+    let name = match get(entries, "name") {
+        Some(e) => name_token(d, &e.value, "маршрута").map(|n| {
+            Some(RouteName { name: n, line: e.value.pos.line, col: e.value.pos.col })
+        }),
+        None => Some(None),
+    };
     let path = match get(entries, "path") {
         Some(e) => decode_path(d, &e.value),
         None => Some(PathMatch::Prefix(String::new())),
@@ -81,7 +88,7 @@ fn decode_route(d: &mut Diags, node: &Node) -> Option<(Route, Pos)> {
 
     let action = match redirect {
         Some(r) => {
-            for key in ["balance", "hash", "health", "timeouts", "headers", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay"] {
+            for key in ["balance", "hash", "health", "timeouts", "headers", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay"] {
                 if let Some(e) = get(entries, key) {
                     d.err(
                         e.key_pos,
@@ -118,6 +125,7 @@ fn decode_route(d: &mut Diags, node: &Node) -> Option<(Route, Pos)> {
 
     Some((
         Route {
+            name: name?,
             matcher: Matcher {
                 path: path?,
                 methods: methods?,

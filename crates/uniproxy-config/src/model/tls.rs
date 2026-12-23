@@ -5,6 +5,15 @@ use std::path::PathBuf;
 /// Версия TLS: `1.2` или `1.3` (TLS 1.0 и 1.1 не поддерживаются).
 pub use uniproxy_tls::TlsVersion;
 
+/// TLS админ-эндпоинта: сертификат и ключ, и необязательная проверка клиентских сертификатов.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminTls {
+    pub cert: PathBuf,
+    pub key: PathBuf,
+    /// `client_auth` как у сайта: CA клиентов и требование сертификата.
+    pub client_auth: Option<ClientAuth>,
+}
+
 /// Глобальные настройки TLS: и для сайтов, и для TLS-листенера.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlobalTls {
@@ -25,6 +34,8 @@ pub struct GlobalTls {
     pub curves: Vec<String>,
     /// Билеты сессии (`tickets`). По умолчанию `true`, как раньше.
     pub tickets: bool,
+    /// Файлы сертификатов и каталоги с ними (`certs`), по порядку конфигурации.
+    pub certs: Vec<std::path::PathBuf>,
 }
 
 impl Default for GlobalTls {
@@ -38,6 +49,7 @@ impl Default for GlobalTls {
             cipher_suites: Vec::new(),
             curves: Vec::new(),
             tickets: true,
+            certs: Vec::new(),
         }
     }
 }

@@ -15,6 +15,11 @@ use uniproxy_rt::{self as rt, TcpListener};
 
 fn base(every_ms: u64, probe: Probe) -> CheckParams {
     CheckParams {
+        port: None,
+        addr: None,
+        tls: None,
+        send_proxy: None,
+        targets: Default::default(),
         every: Duration::from_millis(every_ms),
         timeout: Duration::from_millis(200),
         rise: 2,

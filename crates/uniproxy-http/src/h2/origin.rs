@@ -13,6 +13,7 @@ use std::rc::Rc;
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
+use uniproxy_core::announce::{Announce, Client};
 use uniproxy_core::lb::Server;
 use uniproxy_core::upstream::{self, Upstream};
 use uniproxy_h2conn::{Connection, ErrorCode, HeaderField, Settings};
@@ -101,7 +102,7 @@ impl Gate {
 /// Opens the gate of `key` when the attempt is over, also when its request is given up.
 struct Opening<'a> {
     of: &'a Sessions,
-    key: &'a Key,
+    key: &'a Shared,
     gate: Rc<Gate>,
 }
 
@@ -125,41 +126,49 @@ pub(crate) enum Opened {
     Failed(Option<io::Error>),
 }
 
+/// Requests share a connection to a server if it announced the same client to it, or none.
+type Shared = (Key, Option<Announce>);
+
+/// With this many connections open, a new one that announces a client ends with its last
+/// request. Otherwise clients that come and go would leave as many open as they like.
+const MOST_ANNOUNCED: usize = 1024;
+
 /// The HTTP/2 connections of a thread to all servers.
 #[derive(Default)]
 pub(crate) struct Sessions {
-    open: RefCell<HashMap<Key, Vec<Rc<Link<Origin>>>>>,
-    opening: RefCell<HashMap<Key, Rc<Gate>>>,
+    open: RefCell<HashMap<Shared, Vec<Rc<Link<Origin>>>>>,
+    opening: RefCell<HashMap<Shared, Rc<Gate>>>,
     /// Servers that chose HTTP/1.1 when they last had the choice.
     http1: RefCell<HashSet<Key>>,
 }
 
 impl Sessions {
-    /// A stream on a connection to `server` that is already there.
-    pub fn join(&self, server: &Server) -> Option<Box<Call>> {
-        self.join_key(&Key::of(server, server.addr()))
+    /// A stream on a connection to `server` that is already there and announced `proxy`.
+    pub fn join(&self, server: &Server, proxy: Option<Announce>) -> Option<Box<Call>> {
+        self.join_key(server, &(Key::of(server, server.addr()), proxy))
     }
 
-    fn join_key(&self, key: &Key) -> Option<Box<Call>> {
+    fn join_key(&self, server: &Server, key: &Shared) -> Option<Box<Call>> {
         let open = self.open.borrow();
         let link = open.get(key)?.iter().find(|l| {
             let side = &l.side;
             !side.retired.get() && !l.is_closed() && l.conn.borrow().capacity() > side.promised.get()
         })?;
         link.side.promised.set(link.side.promised.get() + 1);
+        link.side.io.serve_also(server);
         Some(Box::new(Call::new(link.clone())))
     }
 
     /// Reaches `server` within `limit`. At most one connection to it is being made at a time: a
     /// burst of requests shares the first one, and opens more only as they fill up.
-    pub async fn connect(self: &Rc<Self>, server: &Server, limit: Duration, timing: Timing) -> Opened {
-        let key = Key::of(server, server.addr());
+    pub async fn connect(self: &Rc<Self>, server: &Server, client: Option<Client>, limit: Duration, timing: Timing) -> Opened {
+        let key = (Key::of(server, server.addr()), Announce::of(server.send_proxy(), client));
         let by = rt::now() + limit;
         loop {
-            if let Some(call) = self.join_key(&key) {
+            if let Some(call) = self.join_key(server, &key) {
                 return Opened::Http2 { call, reused: true };
             }
-            let gate = self.opening.borrow().get(&key).cloned().filter(|_| !self.http1.borrow().contains(&key));
+            let gate = self.opening.borrow().get(&key).cloned().filter(|_| !self.http1.borrow().contains(&key.0));
             let Some(gate) = gate else { break };
             let left = by.saturating_duration_since(rt::now());
             if rt::timeout(left, gate.wait()).await.is_err() || gate.failed.get() {
@@ -169,7 +178,7 @@ impl Sessions {
         let gate = Rc::new(Gate::default());
         self.opening.borrow_mut().insert(key.clone(), gate.clone());
         let opening = Opening { of: self, key: &key, gate };
-        let io = match upstream::connect(server, limit).await {
+        let io = match upstream::connect_for(server, client, limit).await {
             Ok(io) => io,
             Err(e) => {
                 opening.gate.failed.set(true);
@@ -179,22 +188,23 @@ impl Sessions {
         // In the clear there is no negotiation: the configuration says so.
         let http2 = io.tls().is_none_or(|t| t.alpn() == Some(b"h2"));
         if !http2 {
-            self.http1.borrow_mut().insert(key.clone());
+            self.http1.borrow_mut().insert(key.0.clone());
             return Opened::Http1(io);
         }
-        self.http1.borrow_mut().remove(&key);
-        let link = self.start(Key::of(server, io.addr), io, timing);
+        self.http1.borrow_mut().remove(&key.0);
+        let link = self.start((Key::of(server, io.addr), io.announced), io, timing);
         link.side.promised.set(1);
         Opened::Http2 { call: Box::new(Call::new(link)), reused: false }
     }
 
-    fn start(self: &Rc<Self>, key: Key, io: Upstream, timing: Timing) -> Rc<Link<Origin>> {
+    fn start(self: &Rc<Self>, key: Shared, io: Upstream, timing: Timing) -> Rc<Link<Origin>> {
         let io = Rc::new(io);
+        let stays = key.1.is_none() || self.open.borrow().len() < MOST_ANNOUNCED;
         let side = Origin {
             io: io.clone(),
             promised: Cell::new(0),
             retired: Cell::new(false),
-            max_idle: timing.max_idle,
+            max_idle: if stays { timing.max_idle } else { Duration::ZERO },
             last_used: Cell::new(rt::now()),
         };
         let link = Link::new(Connection::client(Settings::client()), side, timing.epoch);

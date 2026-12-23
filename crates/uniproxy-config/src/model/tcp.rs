@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 
 use super::backend::{Backend, BackendTls};
 use super::health::HealthCheck;
+use super::log::TcpLogging;
 use super::listen::{Address, ListenOptions, ProxyProtocol, TcpKeepAlive};
 use super::proxy::Balance;
 use super::route::{NamedText, RuleText};
@@ -43,4 +44,5 @@ pub struct TcpListener {
     pub source: Option<SocketAddr>,
     /// TCP Fast Open при подключении к бэкендам (Linux).
     pub server_tfo: bool,
+    pub logging: TcpLogging,
 }

@@ -4,7 +4,9 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod agent;
+pub mod announce;
 pub mod cookie;
+pub mod cut;
 pub mod hashing;
 pub mod health;
 pub mod lb;
@@ -18,3 +20,4 @@ pub mod proxy_protocol;
 pub mod tcp;
 pub mod tcp_rules;
 pub mod upstream;
+pub mod visit;

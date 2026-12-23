@@ -19,6 +19,7 @@ mod servers;
 mod services;
 mod sockopts;
 mod supervisor;
+mod tcp_log;
 
 use cli::{Args, Command};
 use uniproxy_rt::note;

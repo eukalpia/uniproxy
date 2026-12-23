@@ -10,7 +10,8 @@ use uniproxy_buf::Buf;
 use uniproxy_config::model::{CheckKind, MysqlMode, user_problem};
 use uniproxy_rt::AsyncStream;
 
-use super::{READ_LIMIT, recv_into};
+use super::http_probe::recv_into;
+use super::READ_LIMIT;
 
 /// What a check sends and judges after the connect.
 #[derive(Debug, Clone, PartialEq, Eq)]
