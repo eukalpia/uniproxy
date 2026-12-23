@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Цена одного запроса у нескольких версий: инструкции процессора и системные вызовы.
+
+  python3 bench/profile.py e287105 HEAD > report.md
+
+В отличие от запросов в секунду, эти числа почти не зависят от машины и соседей по ней: разница в
+процент — уже разница в коде. Инструкции считает callgrind (только код прокси, без ядра), вызовы —
+strace. Первая версия — точка отсчёта; для остальных печатаются функции, которые подорожали и
+подешевели сильнее всего. Нужны Linux, cargo, nginx, h2load, strace и valgrind; на GitHub это
+workflow profile.
+"""
+import collections
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ORIGIN, HTTP, TCP = 9000, 9080, 9090
+REQUESTS = 20000
+
+BACKEND = f"""
+daemon off; worker_processes 1; pid nginx.pid; error_log stderr crit;
+events {{ worker_connections 4096; }}
+http {{
+  access_log off; keepalive_requests 100000000; default_type text/plain;
+  server {{ listen 127.0.0.1:{ORIGIN}; location / {{ return 200 "Hello, World!"; }} }}
+}}
+"""
+PROXY = f"""
+listen: {{ http: ":{HTTP}", https: off }}
+log: {{ access: %s }}
+sites:
+  localhost:
+    tls: off
+    to: ["127.0.0.1:{ORIGIN}"]
+    health: off
+tcp:
+  - {{ listen: ":{TCP}", to: ["127.0.0.1:{ORIGIN}"], health: off }}
+"""
+# Название, журнал, аргументы h2load.
+SCENARIOS = [
+    ("HTTP/1.1", "off", ["--h1", "-c", "64", f"http://localhost:{HTTP}/"]),
+    ("HTTP/1.1 с журналом", "stdout", ["--h1", "-c", "64", f"http://localhost:{HTTP}/"]),
+    ("HTTP/2", "off", ["-c", "16", "-m", "10", f"http://localhost:{HTTP}/"]),
+    ("TCP", "off", ["--h1", "-c", "64", f"http://localhost:{TCP}/"]),
+]
+
+
+def note(text):
+    print(text, file=sys.stderr, flush=True)
+
+
+def build(ref, tmp):
+    """Собирает версию и возвращает (короткий хеш, путь к программе)."""
+    rev = subprocess.run(["git", "-C", ROOT, "rev-parse", "--short", ref], check=True, capture_output=True, text=True).stdout.strip()
+    src, out = os.path.join(tmp, "src"), os.path.join(tmp, f"uniproxy-{rev}")
+    shutil.rmtree(src, ignore_errors=True)
+    os.makedirs(src)
+    archive = subprocess.Popen(["git", "-C", ROOT, "archive", rev], stdout=subprocess.PIPE)
+    subprocess.run(["tar", "-x", "-C", src], stdin=archive.stdout, check=True)
+    note(f"сборка {rev}")
+    # Имена функций нужны отчёту, на сам код они не влияют.
+    env = dict(os.environ, CARGO_PROFILE_RELEASE_DEBUG="line-tables-only", CARGO_TARGET_DIR=os.path.join(tmp, "target"))
+    subprocess.run(["cargo", "build", "-q", "--release", "--locked", "-p", "uniproxy"], cwd=src, env=env, check=True)
+    shutil.copy(os.path.join(tmp, "target", "release", "uniproxy"), out)
+    return rev, out
+
+
+def until_up(port):
+    for _ in range(600):
+        try:
+            with urllib.request.urlopen(f"http://localhost:{port}/", timeout=5) as r:
+                if r.status == 200:
+                    return
+        except OSError:
+            time.sleep(0.1)
+    sys.exit(f"порт {port} не отвечает")
+
+
+def load(args, n):
+    done = subprocess.run(["h2load", "-n", str(n), *args], capture_output=True, text=True)
+    if f"{n} succeeded" not in done.stdout:
+        sys.exit(f"h2load: {done.stdout}{done.stderr}")
+
+
+class Running:
+    """Прокси в одном потоке; `wrap` — программа, под которой он идёт."""
+
+    def __init__(self, tmp, binary, log, wrap=()):
+        config = os.path.join(tmp, "uniproxy.yaml")
+        with open(config, "w", encoding="utf-8") as f:
+            f.write(PROXY % log)
+        self.child = subprocess.Popen([*wrap, binary, "-c", config, "--threads", "1", "--no-supervisor"], stdout=subprocess.DEVNULL)
+        until_up(HTTP)
+        until_up(TCP)
+
+    def __enter__(self):
+        return self.child.pid
+
+    def __exit__(self, *_):
+        self.child.send_signal(signal.SIGTERM)
+        try:
+            self.child.wait(20)
+        except subprocess.TimeoutExpired:
+            self.child.kill()
+            self.child.wait()
+
+
+def syscalls(tmp, binary, log, args):
+    """Системные вызовы на запрос, по именам."""
+    out = os.path.join(tmp, "strace.txt")
+    with Running(tmp, binary, log) as pid:
+        load(args, 2000)
+        tracer = subprocess.Popen(["strace", "-c", "-f", "-o", out, "-p", str(pid)], stderr=subprocess.DEVNULL)
+        time.sleep(1)
+        load(args, REQUESTS)
+        tracer.send_signal(signal.SIGINT)
+        tracer.wait()
+    found = {}
+    with open(out, encoding="utf-8") as f:
+        for line in f:
+            m = re.match(r"\s*[\d.]+\s+[\d.]+\s+\d+\s+(\d+)\s+(?:\d+\s+)?(\w+)$", line)
+            if m and m.group(2) != "total":
+                found[m.group(2)] = int(m.group(1)) / REQUESTS
+    return found
+
+
+def instructions(tmp, binary, log, args):
+    """Инструкции на запрос, по функциям."""
+    prefix = os.path.join(tmp, "callgrind.out")
+    for old in os.listdir(tmp):
+        if old.startswith("callgrind.out"):
+            os.remove(os.path.join(tmp, old))
+    with Running(tmp, binary, log, ["valgrind", "-q", "--tool=callgrind", f"--callgrind-out-file={prefix}"]) as pid:
+        load(args, 2000)
+        subprocess.run(["callgrind_control", "-z", str(pid)], check=True, stdout=subprocess.DEVNULL)
+        load(args, REQUESTS)
+        subprocess.run(["callgrind_control", "-d", str(pid)], check=True, stdout=subprocess.DEVNULL)
+    dump = min((f for f in os.listdir(tmp) if f.startswith("callgrind.out.")), key=lambda f: int(f.rsplit(".", 1)[1]))
+    text = subprocess.run(["callgrind_annotate", "--threshold=99.5", "--auto=no", os.path.join(tmp, dump)], check=True, capture_output=True, text=True).stdout
+    found = collections.Counter()
+    for line in text.splitlines():
+        m = re.match(r"\s*([\d,]+)\s+(?:\([\d. ]+%\)\s+)?\S*?:(.+?)(?:\s+\[.*\])?$", line)
+        if m:
+            name = re.sub(r"::h[0-9a-f]{16}\b|'\d+$", "", m.group(2))
+            found[name] += int(m.group(1).replace(",", "")) / REQUESTS
+    total = re.search(r"^\s*([\d,]+)\s+(?:\([\d. ]+%\)\s+)?PROGRAM TOTALS", text, re.M)
+    if not total or not found:
+        sys.exit(f"callgrind_annotate: непонятный вывод\n{text[:3000]}")
+    return int(total.group(1).replace(",", "")) / REQUESTS, found
+
+
+def table(head, rows):
+    print("| " + " | ".join(head) + " |\n|" + "---|" * len(head))
+    for row in rows:
+        print("| " + " | ".join(row) + " |")
+    print()
+
+
+def against(value, base):
+    return f"{value:.2f}" if value < 100 else f"{value:.0f}" if value == base or not base else f"{value:.0f} ({100 * (value / base - 1):+.1f}%)"
+
+
+def main():
+    refs = sys.argv[1:]
+    if not refs:
+        sys.exit(__doc__)
+    with tempfile.TemporaryDirectory(prefix="uniproxy-profile.") as tmp:
+        built = [build(ref, tmp) for ref in refs]
+        with open(os.path.join(tmp, "nginx.conf"), "w", encoding="utf-8") as f:
+            f.write(BACKEND)
+        origin = subprocess.Popen(["nginx", "-p", tmp, "-c", os.path.join(tmp, "nginx.conf")])
+        try:
+            until_up(ORIGIN)
+            totals = []
+            for title, log, args in SCENARIOS:
+                note(title)
+                calls = [syscalls(tmp, binary, log, args) for _, binary in built]
+                costs = [instructions(tmp, binary, log, args) for _, binary in built]
+                totals.append((title, calls, costs))
+        finally:
+            origin.terminate()
+            origin.wait()
+    names = [rev for rev, _ in built]
+    print("Инструкций процессора на запрос, без ядра:\n")
+    table(["Сценарий", *names], [[t, *(against(c[0], costs[0][0]) for c in costs)] for t, _, costs in totals])
+    print("Системных вызовов на запрос:\n")
+    for title, calls, _ in totals:
+        seen = sorted({n for c in calls for n in c}, key=lambda n: -max(c.get(n, 0) for c in calls))
+        rows = [[f"`{n}`", *(f"{c.get(n, 0):.3f}" for c in calls)] for n in seen if max(c.get(n, 0) for c in calls) >= 0.01]
+        table([title, *names], [["всего", *(f"{sum(c.values()):.3f}" for c in calls)], *rows])
+    for title, _, costs in totals:
+        for rev, (_, funcs) in list(zip(names, costs))[1:]:
+            base = costs[0][1]
+            changed = sorted({*funcs, *base}, key=lambda n: -abs(funcs[n] - base[n]))[:20]
+            print(f"{title}, {names[0]} → {rev}, инструкций на запрос:\n")
+            table(["было", "стало", "разница", "функция"], [[f"{base[n]:.0f}", f"{funcs[n]:.0f}", f"{funcs[n] - base[n]:+.0f}", f"`{n[:150]}`"] for n in changed])
+
+
+if __name__ == "__main__":
+    main()

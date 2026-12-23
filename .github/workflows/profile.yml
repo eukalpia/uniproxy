@@ -1,0 +1,33 @@
+# What one request costs in several versions: instructions and system calls, by function. Unlike the
+# speed (bench.yml), these numbers hardly depend on the machine.
+name: profile
+on:
+  workflow_dispatch:
+    inputs:
+      refs:
+        description: Commits to compare; the first is the base
+        default: HEAD~1 HEAD
+
+permissions:
+  contents: read
+
+jobs:
+  profile:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      REFS: ${{ inputs.refs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install 1.99.1 --profile minimal && rustup default 1.99.1
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy nginx-light nghttp2-client strace valgrind
+          sudo systemctl stop nginx || true
+          sudo sysctl -w kernel.yama.ptrace_scope=0
+      - run: |
+          read -ra refs <<<"$REFS"
+          python3 -I bench/profile.py "${refs[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
