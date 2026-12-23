@@ -24,6 +24,11 @@ const BUDGET: usize = 256;
 /// that a peer that takes everything as fast as it is sent does not hold up the others.
 const AT_ONCE: u32 = 32;
 
+/// With more tasks than this ready, they are a batch: everything is read, then handled, then sent.
+/// Each of these finds its code and data in the caches of the processor; to take turns for every
+/// message costs a tenth more time. Fewer are not worth the one more look for events that it takes.
+const FEW: usize = 4;
+
 /// Buffers handed out by [`buf_pool`].
 const BUF_SIZE: usize = 16 * 1024;
 /// Free buffers kept per thread (8 MiB). Larger bursts allocate and free normally.
@@ -100,6 +105,8 @@ impl Remote {
 pub(crate) struct Inner {
     pub driver: RefCell<Driver>,
     pub ops: RefCell<Ops>,
+    /// More than [`FEW`] tasks were ready when this turn of the loop began.
+    batch: Cell<bool>,
     /// What is left of [`AT_ONCE`] to the task that runs.
     at_once: Cell<u32>,
     pub timers: RefCell<Timers>,
@@ -115,6 +122,9 @@ pub(crate) struct Inner {
 impl Inner {
     /// Whether the task that runs may do one more operation at once.
     pub fn may_go_on(&self) -> bool {
+        if self.batch.get() {
+            return false;
+        }
         let left = self.at_once.get();
         self.at_once.set(left.saturating_sub(1));
         left > 0
@@ -337,6 +347,7 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
     let inner = Rc::new(Inner {
         driver: RefCell::new(driver),
         ops: RefCell::default(),
+        batch: Cell::new(false),
         at_once: Cell::new(AT_ONCE),
         timers: RefCell::new(Timers::default()),
         now: Cell::new(Instant::now()),
@@ -374,6 +385,7 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
             }
         }
 
+        inner.batch.set(inner.run_queue.borrow().len() > FEW);
         for _ in 0..BUDGET {
             let Some(id) = inner.run_queue.borrow_mut().pop_front() else { break };
             run_task(&inner, id);

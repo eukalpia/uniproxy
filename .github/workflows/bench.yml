@@ -1,12 +1,12 @@
-# Speed of two versions and of HAProxy, measured in turns on one machine. The numbers are per
+# Speed of several versions and of HAProxy, measured in turns on one machine. The numbers are per
 # proxy core of a shared runner: compare the columns, not the absolute values.
 name: bench
 on:
   workflow_dispatch:
     inputs:
-      base:
-        description: Commit to compare with
-        default: HEAD~1
+      refs:
+        description: Commits to compare; the first is the base
+        default: HEAD~1 HEAD
       rounds:
         description: Rounds (each measures every side once)
         default: "3"
@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     env:
-      BASE: ${{ inputs.base }}
+      REFS: ${{ inputs.refs }}
       ROUNDS: ${{ inputs.rounds }}
       STAND_ENV: ${{ github.workspace }}/bench/stand.ci.env
     steps:
@@ -28,26 +28,27 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: |
-          base=$(git rev-parse --verify "$BASE^{commit}")
           mkdir runs
           rm -rf bench/results/raw # older results kept in the repository
+          commits=()
+          for ref in $REFS; do
+            commits+=("$(git rev-parse --short --verify "$ref^{commit}" || git rev-parse --short --verify "origin/$ref^{commit}")")
+          done
           for r in $(seq 1 "$ROUNDS"); do
-            for side in base head haproxy; do
-              case $side in
-                base) bench/run.sh uniproxy --ref "$base" --label base --duration 10 ;;
-                head) bench/run.sh uniproxy --ref HEAD --label head --duration 10 ;;
-                haproxy) bench/run.sh haproxy --duration 10 ;;
-              esac
-              mv bench/results/raw/*-"$side" "runs/$side-$r"
+            for c in "${commits[@]}"; do
+              bench/run.sh uniproxy --ref "$c" --label "$c" --duration 10
+              mv bench/results/raw/*-"$c" "runs/$c-$r"
             done
+            bench/run.sh haproxy --duration 10
+            mv bench/results/raw/*-haproxy "runs/haproxy-$r"
           done
           list() { find runs -maxdepth 1 -name "$1-*" | sort | paste -sd, -; }
+          sides=()
+          for c in "${commits[@]}" haproxy; do sides+=("$c=$(list "$c")"); done
           {
-            echo "base: $(git log -1 --format='%h %s' "$base" | cut -c1-100)"
+            for c in "${commits[@]}"; do git log -1 --format='- %h %s' "$c" | cut -c1-120; done
             echo
-            echo "head: $(git log -1 --format='%h %s' | cut -c1-100)"
-            echo
-            python3 bench/ab.py "base=$(list base)" "head=$(list head)" "haproxy=$(list haproxy)"
+            python3 bench/ab.py "${sides[@]}"
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

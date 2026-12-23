@@ -13,7 +13,7 @@ use crate::sys::cvt;
 
 const NOTIFY_IDENT: libc::uintptr_t = 0;
 /// Taken in one go. With more of them, the first would wait until all the others are read.
-const MAX_EVENTS: usize = 128;
+const MAX_EVENTS: usize = 256;
 
 struct Shared {
     kq: OwnedFd,
