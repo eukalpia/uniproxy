@@ -93,6 +93,8 @@ pub const INFO_FIELDS: &[&str] = &[
     "Master_id",
     "Worker_id",
     "FipsMode",
+    // Ours, after all of HAProxy's: its fields keep their numbers.
+    "CumIdleConnsEvicted",
 ];
 
 /// `show stat` CSV columns, management.txt 9.1 static fields 0..=118, in order.

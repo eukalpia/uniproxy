@@ -198,6 +198,17 @@ impl Connection {
         }
     }
 
+    /// The last words of a connection that ends now, and not for an error: which stream was the
+    /// last one handled. The peer can send all later requests again elsewhere. For
+    /// [`go_away`](Self::go_away) there is no time left.
+    pub fn last_words(&mut self) {
+        if self.closed.is_none() && !matches!(self.shutdown, Shutdown::Graceful { .. }) {
+            let last = self.goaway_last();
+            self.shutdown = Shutdown::Graceful { last };
+            self.write_goaway(last, ErrorCode::NO_ERROR);
+        }
+    }
+
     /// Lowers or raises SETTINGS_HEADER_TABLE_SIZE. The change takes effect when
     /// the peer ACKs it. A decrease obliges the peer to start its next header
     /// block with a dynamic table size update (RFC 7541 section 4.2). Values are

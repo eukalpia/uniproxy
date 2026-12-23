@@ -7,7 +7,7 @@ use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_core::greeting::{ClientTls, Ends, Greeting, handshake_error, read_greeting};
 use uniproxy_core::proxy_protocol::Tlvs;
-use uniproxy_core::sessions::Session;
+use uniproxy_core::sessions::{Door, Session};
 use uniproxy_rt::{self as rt, LocalAccept};
 
 use crate::client_conn::ClientConn;
@@ -24,10 +24,11 @@ pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
 /// that rules and logs see. Clients without a valid header are closed.
 pub async fn serve_http_with(accept: LocalAccept, worker: Rc<Worker>, proxy_protocol: bool) {
     let _alive = rt::AcceptLoop::enter();
-    let name = Rc::from(worker.svc.gate(false).name());
+    let gate = worker.svc.gate(false);
+    let door = Door::of(gate);
     while let Some(Ok((client, peer))) = accept.accept_until_shutdown().await {
-        let place = worker.svc.gate(false).enter().await;
-        let (since, session) = (rt::now(), Session::begin(&name, &client, peer));
+        let place = gate.enter().await;
+        let (since, session) = (rt::now(), Session::begin(&door, &client, peer));
         let w = worker.clone();
         rt::spawn(async move {
             let _place = place;
@@ -54,10 +55,11 @@ pub async fn serve_https_with(
     proxy_protocol: bool,
 ) {
     let _alive = rt::AcceptLoop::enter();
-    let name = Rc::from(worker.svc.gate(true).name());
+    let gate = worker.svc.gate(true);
+    let door = Door::of(gate);
     while let Some(Ok((tcp, peer))) = accept.accept_until_shutdown().await {
-        let place = worker.svc.gate(true).enter().await;
-        let (since, session) = (rt::now(), Session::begin(&name, &tcp, peer));
+        let place = gate.enter().await;
+        let (since, session) = (rt::now(), Session::begin(&door, &tcp, peer));
         let (w, tls) = (worker.clone(), tls.clone());
         rt::spawn(async move {
             let _place = place;

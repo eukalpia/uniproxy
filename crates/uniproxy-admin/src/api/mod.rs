@@ -130,6 +130,9 @@ impl Backend for Api<'_> {
         i.set("SslRateLimit", g.max_per_second(Fast::Tls).to_string());
         i.set("CurrSslConns", g.open_tls().to_string());
         i.set("MaxSslConns", g.max_tls_connections().unwrap_or(0).to_string());
+        i.set("MaxconnReached", g.was_full().to_string());
+        // Not HAProxy's: those that rested and were ended because all places were taken.
+        i.set("CumIdleConnsEvicted", g.evicted().to_string());
         i.set("Idle_pct", overload::idle().to_string());
         // Not set: Run_queue (no runnable-task count), Memmax_MB and PoolAlloc_MB (no allocator).
         let all = self.admin.snapshot().frontends;

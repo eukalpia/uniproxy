@@ -130,7 +130,9 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
             }
         };
         access_log::finished(w, who, reached, line.as_ref(), &mut ex, memo.txn(), &came);
-        last = Some(rt::now());
+        let now = rt::now();
+        last = Some(now);
+        conn.session.rests(now);
         // A connection ends only after an answer that says so: the client may have sent its next
         // request already. That holds for a graceful shutdown (the next answer says it), and a
         // loop that lags ends none at all: the clients would only come back, which costs more.

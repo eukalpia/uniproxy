@@ -8,7 +8,9 @@
 //! behind it wait. In this order a place is never held for a client who has not come.
 //!
 //! The limits are exact, however many threads there are. A loop that waits is woken when there
-//! is a place, so neither an idle proxy nor a full one spends anything on it.
+//! is a place. When all places are taken, those connections that only rest make room, the oldest
+//! first ([`sessions::make_room`]): whoever opens connections and says nothing on them does not
+//! keep the others out.
 
 use std::collections::VecDeque;
 use std::future::{Future, poll_fn};
@@ -21,6 +23,8 @@ use std::time::{Duration, Instant};
 use uniproxy_config::model::Limits;
 use uniproxy_rt::{self as rt, overload};
 use uniproxy_stick::FreqCounter;
+
+use crate::sessions;
 
 /// At most so many in a second. Zero: no limit, and nothing is counted.
 struct Rate {
@@ -81,6 +85,10 @@ pub struct Global {
     compressed: Rate,
     began: Instant,
     line: Line,
+    /// How often a client came while all places of the process were taken.
+    was_full: AtomicU64,
+    /// Connections that were ended to make room.
+    evicted: AtomicU64,
 }
 
 impl Global {
@@ -102,6 +110,8 @@ impl Global {
             compressed: Rate::new(l.max_compression_rate.map_or(0, |b| b.0)),
             began: Instant::now(),
             line: Line::default(),
+            was_full: AtomicU64::new(0),
+            evicted: AtomicU64::new(0),
         })
     }
 
@@ -163,6 +173,20 @@ impl Global {
         self.open_tls.load(Ordering::Acquire)
     }
 
+    /// How many clients had to wait because all places of the process were taken.
+    pub fn was_full(&self) -> u64 {
+        self.was_full.load(Ordering::Relaxed)
+    }
+
+    /// How many connections that rested have been ended because all places were taken.
+    pub fn evicted(&self) -> u64 {
+        self.evicted.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn evicts(&self) {
+        self.evicted.fetch_add(1, Ordering::Relaxed);
+    }
+
     fn has_room(&self) -> bool {
         self.open.load(Ordering::Relaxed) < self.max_connections() as usize
     }
@@ -202,10 +226,23 @@ pub struct Gate {
     global: Arc<Global>,
 }
 
+/// Which places are all taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Full {
+    /// Those of the frontend.
+    Frontend,
+    /// Those of the process for clients that speak TLS.
+    Tls,
+    /// Those of the process.
+    Process,
+}
+
 /// Why there is no place.
 enum No {
+    /// The frontend is disabled.
+    Closed,
     /// Until somebody leaves, or the limits change.
-    Room,
+    Room(Full),
     /// Until this much later.
     Yet(Duration),
 }
@@ -265,6 +302,10 @@ impl Gate {
         self.rate.most()
     }
 
+    pub(crate) fn is_tls(&self) -> bool {
+        self.tls
+    }
+
     fn has_room(&self) -> bool {
         self.enabled()
             && self.open.load(Ordering::Relaxed) < self.max_connections() as usize
@@ -308,7 +349,12 @@ impl Gate {
     async fn place(self: &Arc<Self>) -> Open {
         match self.take() {
             Ok(place) => place,
-            Err(_) => self.wait().await,
+            Err(no) => {
+                if matches!(no, No::Room(Full::Process)) {
+                    self.global.was_full.fetch_add(1, Ordering::Relaxed);
+                }
+                self.wait().await
+            }
         }
     }
 
@@ -317,6 +363,8 @@ impl Gate {
         let place = Waiting { gate: self, number: self.global.line.numbers.fetch_add(1, Ordering::Relaxed) };
         loop {
             let mut stop = pin!(rt::wait_shutdown());
+            let mut again = pin!(rt::sleep(ASK_AGAIN));
+            let mut asked = false;
             let taken = poll_fn(|cx| {
                 if stop.as_mut().poll(cx).is_ready() {
                     return Poll::Ready(Ok(self.take_anyway()));
@@ -325,21 +373,40 @@ impl Gate {
                 self.global.line.join(place.number, self, cx.waker());
                 match self.take() {
                     Ok(open) => Poll::Ready(Ok(open)),
-                    Err(No::Room) => Poll::Pending,
+                    Err(No::Closed) => Poll::Pending,
+                    Err(No::Room(full)) => {
+                        if !std::mem::replace(&mut asked, true) {
+                            sessions::make_room(self, full, self.how_many(full));
+                        }
+                        // Nobody may have rested for long enough yet.
+                        again.as_mut().poll(cx).map(|()| Err(Duration::ZERO))
+                    }
                     Err(No::Yet(after)) => Poll::Ready(Err(after)),
                 }
             })
             .await;
             match taken {
                 Ok(open) => return open,
+                Err(after) if after.is_zero() => {}
                 Err(after) => pause(after).await,
             }
         }
     }
 
+    /// How many are to make room at a time: more than the one that waits, for others follow it,
+    /// and to look for those who rest costs the same.
+    fn how_many(&self, full: Full) -> usize {
+        let most = match full {
+            Full::Frontend => self.max_connections(),
+            Full::Tls => self.global.most_tls,
+            Full::Process => self.global.max_connections(),
+        };
+        (most / 64).clamp(1, 32) as usize
+    }
+
     fn take(self: &Arc<Self>) -> Result<Open, No> {
         if !self.enabled() {
-            return Err(No::Room);
+            return Err(No::Closed);
         }
         let global = &self.global;
         let now_ms = || global.now_ms();
@@ -349,13 +416,13 @@ impl Gate {
             return Err(No::Yet(after));
         }
         if !add_below(&self.open, self.max_connections()) {
-            return Err(No::Room);
+            return Err(No::Room(Full::Frontend));
         }
         if self.tls && !add_below(&global.open_tls, global.most_tls) {
             self.open.fetch_sub(1, Ordering::AcqRel);
             // Another loop of this frontend may have seen it full just now.
             global.line.wake_next(global);
-            return Err(No::Room);
+            return Err(No::Room(Full::Tls));
         }
         if !add_below(&global.open, global.max_connections()) {
             self.open.fetch_sub(1, Ordering::AcqRel);
@@ -363,7 +430,7 @@ impl Gate {
                 global.open_tls.fetch_sub(1, Ordering::AcqRel);
             }
             global.line.wake_next(global);
-            return Err(No::Room);
+            return Err(No::Room(Full::Process));
         }
         rates.for_each(|r| r.count(now_ms, 1));
         Ok(Open(self.clone()))
@@ -378,6 +445,9 @@ impl Gate {
         Open(self.clone())
     }
 }
+
+/// How long a loop that found nobody to make room waits until it looks again.
+const ASK_AGAIN: Duration = Duration::from_millis(250);
 
 /// In short steps, because the limit may be lifted meanwhile.
 async fn pause(time: Duration) {

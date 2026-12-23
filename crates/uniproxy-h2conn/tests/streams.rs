@@ -341,3 +341,33 @@ fn goaway_last_stream_id_never_increases() {
         }]
     );
 }
+
+#[test]
+fn last_words_name_the_last_stream_at_once_and_only_once() {
+    for graceful_before in [false, true] {
+        let (mut conn, mut client) = server();
+        open_request(&mut conn, &mut client, 1);
+        if graceful_before {
+            conn.go_away(ErrorCode::NO_ERROR);
+        }
+        take_output(&mut conn);
+        conn.last_words();
+        assert_eq!(
+            take_output(&mut conn),
+            vec![Out::GoAway {
+                last_stream_id: 1,
+                code: NO_ERROR
+            }]
+        );
+        conn.last_words();
+        assert_eq!(take_output(&mut conn), vec![]);
+        // What comes too late was not handled, as promised.
+        feed_all(&mut conn, &client.headers(3, GET, true)).unwrap();
+        assert_eq!(rst_code(&take_output(&mut conn), 3), Some(REFUSED_STREAM));
+    }
+    let (mut conn, _) = server();
+    conn.go_away(ErrorCode::PROTOCOL_ERROR);
+    take_output(&mut conn);
+    conn.last_words();
+    assert_eq!(take_output(&mut conn), vec![], "an error has said it");
+}

@@ -19,7 +19,7 @@ use crate::meter::Meter;
 use crate::pace::{Pace, Way};
 use crate::pipe::{End, Patience, pipe_at};
 use crate::greeting::{ClientTls, Ends, Greeting, handshake_error, read_greeting};
-use crate::sessions::Session;
+use crate::sessions::{Door, Session};
 use crate::tcp_rules::{self, Place, TcpCtx, TcpRules};
 use crate::visit::{Journal, Reported};
 
@@ -84,7 +84,7 @@ pub struct TcpProxyConfig {
 /// for good (listener closed). `journal` is told about every client that was not turned away by
 /// a `connection` rule.
 pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>, meter: Meter, journal: Option<Journal>) {
-    let (picker, name) = (Rc::new(picker), Rc::from(cfg.gate.name()));
+    let (picker, door) = (Rc::new(picker), Door::of(&cfg.gate));
     let _alive = rt::AcceptLoop::enter();
     while let Some(Ok((client, peer))) = accept.accept_until_shutdown().await {
         let connected = meter.connected();
@@ -100,7 +100,7 @@ pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>,
             meter.denied();
             continue;
         };
-        let session = Session::begin(&name, &client, peer);
+        let session = Session::begin(&door, &client, peer);
         let (picker, cfg, meter, journal) = (picker.clone(), cfg.clone(), meter.clone(), journal.clone());
         rt::spawn(async move {
             let (_place, _connected) = (place, connected);
@@ -141,6 +141,7 @@ async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &T
         }
     };
     visit.greeted = visit.since.elapsed();
+    visit.session.works();
 
     // 2. `tcp-request session` and `content` rules, on the real client address; content
     //    rules may read the first bytes (they go to the server first).

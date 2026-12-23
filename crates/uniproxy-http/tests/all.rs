@@ -43,6 +43,7 @@ mod options_more;
 mod pins;
 mod proxy;
 mod proxy_v2;
+mod resting;
 mod retry;
 mod rules;
 mod send_proxy;

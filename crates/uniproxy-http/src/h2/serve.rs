@@ -57,6 +57,14 @@ pub(crate) async fn serve_h2<C: AsyncStream + 'static>(client: C, first: Buf, co
     let settings = w.svc.opts.h2.clone();
     let side = Serving { w, conn: Rc::new(conn), last_server: Cell::new(None), last_request: Cell::new(None) };
     let link = Link::new(Connection::server(settings), side, epoch);
+    // When others need its place, the client hears that none of its requests is lost.
+    let ends = Rc::downgrade(&link);
+    link.side.conn.session.on_farewell(move || {
+        if let Some(link) = ends.upgrade() {
+            link.conn.borrow_mut().last_words();
+            link.stop();
+        }
+    });
     let ticker = rt::spawn(tick(link.clone()));
     link.run(Rc::new(client), first, write_timeout).await;
     ticker.abort();
@@ -66,22 +74,32 @@ pub(crate) async fn serve_h2<C: AsyncStream + 'static>(client: C, first: Buf, co
 /// idle timeout when no stream is open.
 async fn tick(link: Rc<Link<Serving>>) {
     let keepalive = link.side.w.svc.opts.keepalive_timeout;
+    let mut without_streams = None;
     while !link.is_closed() {
         rt::sleep(Duration::from_millis(500)).await;
         let now_ms = link.now_ms();
         let failed = link.conn.borrow_mut().tick(now_ms).is_err();
         let unused = link.open_streams() == 0;
+        let rested = if unused {
+            let since = link.last_read().max(*without_streams.get_or_insert_with(rt::now));
+            link.side.conn.session.rests(since); // until the next request counts itself
+            rt::now().saturating_duration_since(since)
+        } else {
+            without_streams = None;
+            Duration::ZERO
+        };
         let stopping = rt::shutdown_requested();
-        let idle = unused && rt::now().saturating_duration_since(link.last_read()) >= keepalive;
-        if stopping || idle {
+        let idle = unused && rested >= keepalive;
+        if failed || idle || (stopping && unused) {
+            link.conn.borrow_mut().last_words();
+            link.stop();
+            return;
+        }
+        if stopping {
             // Requests on their way are finished first.
             link.conn.borrow_mut().go_away(ErrorCode::NO_ERROR);
         }
         link.flush_soon();
-        if failed || idle || (stopping && unused) {
-            link.stop();
-            return;
-        }
     }
 }
 
