@@ -1,6 +1,6 @@
 //! Persistence and retries: cookie, persist, force/ignore-persist, use-server, retry-on,
 //! redispatch, fullconn, minconn and the pool. Each directive is either mapped or an error.
-mod common;
+use crate::common;
 use common::*;
 use std::time::Duration;
 use uniproxy_config::model::*;

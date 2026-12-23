@@ -1,7 +1,7 @@
 //! Vary with the three supported request headers (accept-encoding, referer, origin),
 //! accept-encoding normalization, and the secondary-entry limit.
 
-mod common;
+use crate::common;
 
 use common::*;
 use uniproxy_cache::{CacheConfig, Lookup};

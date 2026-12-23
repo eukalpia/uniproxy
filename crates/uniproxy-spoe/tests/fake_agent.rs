@@ -1,7 +1,6 @@
 //! End-to-end between `ClientSession` (HAProxy side) and a fake agent built from the
 //! agent-side codec. Bytes move between them in memory, in small chunks, as a socket would.
 
-mod common;
 
 use uniproxy_spoe::agent::{
     AgentHello, Frame, FrameDecoder, FrameType, StatusCode, ack_frame, agent_disconnect_frame,

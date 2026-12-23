@@ -1,6 +1,6 @@
 //! Таблично-подобные тесты: каждая поддерживаемая директива переходит в ожидаемое поле модели.
 
-mod common;
+use crate::common;
 use common::*;
 use std::time::Duration;
 use uniproxy_config::model::*;

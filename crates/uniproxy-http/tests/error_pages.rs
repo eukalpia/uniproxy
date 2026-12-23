@@ -1,7 +1,7 @@
 //! Error pages over real sockets (HTTP/1.1): built-in pages, `errorfile`, `errorfiles`,
 //! `errorloc` / `errorloc303`, and `deny ... errorfile`.
 
-mod support;
+use crate::support;
 
 use std::net::TcpListener;
 use std::path::PathBuf;

@@ -1,5 +1,5 @@
 //! Property tests: round trips, no panics on arbitrary bytes, and split-input equivalence.
-mod common;
+use crate::common;
 
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;

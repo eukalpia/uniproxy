@@ -132,6 +132,30 @@ fn an_unreachable_server_is_looked_for_at_once() {
     });
 }
 
+/// The answer that is on its way may be from before the server moved.
+#[test]
+fn a_server_that_is_lost_during_a_lookup_is_looked_for_again() {
+    let (go, gate) = std::sync::mpsc::channel::<()>();
+    let (gate, asked) = (Mutex::new(gate), AtomicUsize::new(0));
+    let lookup = move |_: &str, _: u16| {
+        let before = asked.fetch_add(1, Ordering::SeqCst) == 0;
+        if before {
+            gate.lock().unwrap().recv().unwrap();
+        }
+        Ok(vec![addr(if before { "10.0.0.1:80" } else { "10.0.0.2:80" })])
+    };
+    let sources = Sources { main: Source::System { lookup: Arc::new(lookup), pace: RARELY }, zones: Vec::new(), records: None };
+    let target = one("app", 80);
+    let names = Names::watch([target.clone()], &sources).unwrap();
+    let pool = Pool::with_limits(names.servers(&target).into_iter().map(ServerSpec::new).collect(), Algo::RoundRobin);
+    let s = &pool.servers()[0];
+    names.attach(s);
+    std::thread::sleep(Duration::from_millis(50)); // the lookup has begun
+    s.lost();
+    go.send(()).unwrap();
+    until("the second lookup", || at(&pool) == ["10.0.0.2:80"]);
+}
+
 /// One server that is gone does not make one lookup per request.
 #[test]
 fn failures_do_not_flood_the_name_service() {

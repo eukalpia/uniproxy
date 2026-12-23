@@ -1,6 +1,6 @@
 //! Секции `userlist` → `userlists`, и ссылки `http_auth(...)` на них.
 
-mod common;
+use crate::common;
 
 use common::*;
 

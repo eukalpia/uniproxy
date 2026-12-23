@@ -1,7 +1,7 @@
 //! Variables of rules (configuration.txt 2.8) over real sockets: what a request sets is there for
 //! the rules on its response, what a connection sets for its next requests.
 
-mod support;
+use crate::support;
 
 use std::io::Write;
 

@@ -2,7 +2,7 @@
 //! `disable-l7-retry`, `pause` and `wait-for-body`: their errors, and the values they leave in
 //! `Edits`.
 
-mod common;
+use crate::common;
 
 use common::*;
 use uniproxy_acl::ctx::TestCtx;

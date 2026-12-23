@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 use std::net::SocketAddr;
 use std::rc::Rc;

@@ -1,6 +1,5 @@
 //! Micro-benchmark. Run with:
 //! `cargo test -p uniproxy-h1 --release -- --ignored --nocapture`
-mod common;
 
 use std::hint::black_box;
 use std::time::Instant;

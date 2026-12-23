@@ -1,0 +1,15 @@
+//! The integration tests of the crate, in one program: every program of its own would take
+//! seconds to link. `scripts/check-tests.sh` tells about a file that is missing here.
+
+mod bench;
+mod common;
+mod edited_ctx_forwards;
+mod eval;
+mod logfmt;
+mod logfmt_builtin;
+mod logfmt_prop;
+mod parse;
+mod prop;
+mod tcp_eval;
+mod tcp_parse;
+mod timing_parse;

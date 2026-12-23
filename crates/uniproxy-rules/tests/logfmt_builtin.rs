@@ -1,7 +1,7 @@
 //! The built-in log formats of configuration.txt 8.2.2 to 8.2.5, byte for byte, and their
 //! rendered lines against fixed log values.
 
-mod common;
+use crate::common;
 
 use common::log::Info;
 use uniproxy_acl::cond::AclSet;

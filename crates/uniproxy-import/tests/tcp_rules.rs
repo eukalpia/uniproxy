@@ -1,6 +1,6 @@
 //! `tcp-request` и `acl` TCP-фронтенда → `tcp.acls` и `tcp.tcp_request`.
 
-mod common;
+use crate::common;
 
 use common::*;
 

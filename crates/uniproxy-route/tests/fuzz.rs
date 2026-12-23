@@ -1,6 +1,6 @@
 //! Свойство: поиск никогда не паникует на произвольных байтах.
 
-mod support;
+use crate::support;
 
 use proptest::prelude::*;
 use support::{config, headers, proxy_action, proxy_route, route, site};

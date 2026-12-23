@@ -1,6 +1,6 @@
 //! Rule evaluation: ordering, final actions, immediate effect of edits, replies and redirects.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

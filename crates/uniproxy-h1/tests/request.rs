@@ -1,5 +1,5 @@
 //! Request-line and header-field rules.
-mod common;
+use crate::common;
 
 use common::{req_err, req_err_with, req_is_partial};
 use uniproxy_h1::{H1Error, Header, Limits, Method, Status, Version, parse_request};

@@ -1,7 +1,7 @@
 //! Request options and defaults on the wire: `Forwarded`, trailers, the h2c upgrade, and
 //! `timeouts.tunnel`.
 
-mod support;
+use crate::support;
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener as StdListener};

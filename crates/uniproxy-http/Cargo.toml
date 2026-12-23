@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "uniproxy-http"
 version = "0.0.0"
 edition.workspace = true
@@ -37,3 +38,7 @@ rcgen = "0.14.10"
 uniproxy-h2 = { path = "../uniproxy-h2" }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 brotli = "9"
+
+[[test]]
+name = "all"
+path = "tests/all.rs"

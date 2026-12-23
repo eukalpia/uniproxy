@@ -577,7 +577,7 @@ proptest! {
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "benchmark: cargo test -p uniproxy-core --test hashing -- --ignored --nocapture"]
+#[ignore = "benchmark: cargo test -p uniproxy-core --test all -- hashing:: --ignored --nocapture"]
 fn bench_chash_pick_100_servers() {
     use std::time::Instant;
 

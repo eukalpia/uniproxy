@@ -1,7 +1,7 @@
 //! `http-after-response`: rules that run on every response, after `http-response`, including
 //! the replies the proxy makes itself (a rule's `deny` / `return`).
 
-mod support;
+use crate::support;
 
 use support::*;
 use uniproxy_http::HttpOptions;

@@ -1,0 +1,14 @@
+//! The integration tests of the crate, in one program: every program of its own would take
+//! seconds to link. `scripts/check-tests.sh` tells about a file that is missing here.
+
+mod age;
+mod cacheability;
+mod common;
+mod concurrency;
+mod conditional;
+mod eviction;
+mod freshness;
+mod oversize;
+mod poisoning;
+mod proptest_ops;
+mod vary;

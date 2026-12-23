@@ -1,6 +1,6 @@
 //! Property tests: the parser and the evaluator never panic.
 
-mod common;
+use crate::common;
 
 use common::*;
 use proptest::prelude::*;

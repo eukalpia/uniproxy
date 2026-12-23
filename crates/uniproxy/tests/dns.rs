@@ -1,17 +1,13 @@
 //! The binary with its own DNS servers: from `dns` in the configuration to the server that answers.
 
-#[path = "support/mod.rs"]
-mod support;
-#[allow(dead_code)]
-#[path = "../../uniproxy-core/tests/support/dns.rs"]
-mod dns;
+use crate::support;
 
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
-use dns::{NameServer, Zone, a, srv};
+use crate::name_server::{NameServer, Zone, a, srv};
 use support::{api, free_port, start, write_config};
 
 /// Says `text` to whoever connects.

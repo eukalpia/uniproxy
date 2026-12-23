@@ -1,6 +1,6 @@
 //! TCP-режим: фронтенд `mode tcp` становится TCP-listener-ом.
 
-mod common;
+use crate::common;
 use common::*;
 use std::time::Duration;
 use uniproxy_config::model::*;

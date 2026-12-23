@@ -1,7 +1,7 @@
 //! Секции `resolvers`, `resolve-*`, `init-addr` и `server-template`: блок `dns` целиком,
 //! сопоставление имён с секциями и диагностики с номерами строк.
 
-mod common;
+use crate::common;
 use common::*;
 use uniproxy_import::Severity;
 

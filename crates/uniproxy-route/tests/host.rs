@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 use support::{config, proxy_route, site};
 use uniproxy_config::model::PathMatch;

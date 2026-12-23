@@ -1,6 +1,6 @@
 //! Property: rendering a compiled log format never panics, whatever the format and the values.
 
-mod common;
+use crate::common;
 
 use common::log::Info;
 use proptest::prelude::*;

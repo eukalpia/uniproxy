@@ -1,6 +1,6 @@
 //! Ошибки и предупреждения: строка HAProxy-конфига указана точно, опасные вещи — ошибки.
 
-mod common;
+use crate::common;
 use common::*;
 use uniproxy_import::Severity;
 

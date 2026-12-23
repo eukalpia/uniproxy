@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "uniproxy-h2conn"
 version = "0.0.0"
 edition.workspace = true
@@ -11,3 +12,7 @@ uniproxy-h2 = { path = "../uniproxy-h2" }
 
 [dev-dependencies]
 proptest = { workspace = true }
+
+[[test]]
+name = "all"
+path = "tests/all.rs"

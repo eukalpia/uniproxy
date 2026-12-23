@@ -1,6 +1,6 @@
 //! Mutual TLS per site (`client_auth`): chosen by SNI after the ClientHello.
 
-mod support;
+use crate::support;
 
 use std::net::SocketAddr;
 use std::rc::Rc;

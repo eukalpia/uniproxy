@@ -1,7 +1,7 @@
 //! Evaluation of the TCP rule phases: every action's effect, the verdicts, and the
 //! inspect-delay cycle (`NeedMoreData` until the final call), following tcp_rules.c.
 
-mod common;
+use crate::common;
 
 use std::net::IpAddr;
 

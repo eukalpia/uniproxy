@@ -1,7 +1,7 @@
 //! `backend_tls.verify_host` through the proxy: the backend's certificate must carry that name,
 //! while the SNI the proxy sends stays the configured `sni`.
 
-mod support;
+use crate::support;
 
 use std::net::SocketAddr;
 use std::sync::Arc;

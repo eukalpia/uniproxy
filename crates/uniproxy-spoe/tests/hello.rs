@@ -2,7 +2,7 @@
 //! (`spop_supported_versions` in `mux_spop.c`: only 2.0 is supported) and the status
 //! codes of 3.5.
 
-mod common;
+use crate::common;
 
 use common::{VARINT_16384, agent_hello_payload, kv_str, kv_u32_raw, kv_u32_small, string};
 use uniproxy_spoe::{

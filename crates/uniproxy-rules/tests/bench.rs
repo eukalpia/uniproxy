@@ -1,6 +1,6 @@
-//! Benchmark-style test: `cargo test -p uniproxy-rules --test bench -- --ignored --nocapture`.
+//! Benchmark-style test: `cargo test -p uniproxy-rules --test all -- bench:: --ignored --nocapture`.
 
-mod common;
+use crate::common;
 
 use std::time::Instant;
 

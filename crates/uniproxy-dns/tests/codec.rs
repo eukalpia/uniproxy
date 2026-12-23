@@ -1,6 +1,6 @@
 //! Message codec: byte-exact queries and decoding of captured responses.
 
-mod common;
+use crate::common;
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 

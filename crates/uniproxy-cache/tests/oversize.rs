@@ -1,7 +1,7 @@
 //! Objects over max-object-size are abandoned mid-store, and abandoned writers give
 //! their bytes back at once.
 
-mod common;
+use crate::common;
 
 use common::*;
 use uniproxy_cache::{CacheConfig, Lookup};

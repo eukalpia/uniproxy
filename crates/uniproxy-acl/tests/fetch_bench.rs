@@ -1,7 +1,7 @@
 //! Rough per-call cost of two hot fetches. Ignored by default; run with
-//! `cargo test -p uniproxy-acl --release --test fetch_bench -- --ignored --nocapture`.
+//! `cargo test -p uniproxy-acl --release --test all -- fetch_bench:: --ignored --nocapture`.
 
-mod fetch_common;
+use crate::fetch_common;
 
 use std::hint::black_box;
 use std::time::Instant;

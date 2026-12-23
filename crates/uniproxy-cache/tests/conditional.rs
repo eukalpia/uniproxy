@@ -1,6 +1,6 @@
 //! Conditional requests answered from the cache: If-None-Match and If-Modified-Since.
 
-mod common;
+use crate::common;
 
 use common::*;
 use uniproxy_cache::Lookup;

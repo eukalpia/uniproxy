@@ -1,6 +1,6 @@
 //! `cache:` on a site: hits skip the backend, the poisoning and privacy rules hold.
 
-mod support;
+use crate::support;
 
 use std::io::Read;
 

@@ -2,7 +2,7 @@
 //! observe, http-check, tcp-check, redis-check, smtpchk and log-health-checks.
 //! `http-check send|expect|disable-on-404`, `tcp-check`, `redis-check`, `smtpchk`, `log-health-checks`.
 
-mod common;
+use crate::common;
 use common::*;
 use std::time::Duration;
 use uniproxy_config::model::*;

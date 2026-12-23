@@ -1,6 +1,6 @@
 //! `compression` → `compress`, `cache` → `cache`, `cache-use` / `cache-store` → кеш сайта.
 
-mod common;
+use crate::common;
 
 use common::*;
 

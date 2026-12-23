@@ -1,5 +1,5 @@
 //! Chunked transfer-coding decoder rules.
-mod common;
+use crate::common;
 
 use common::decode_all;
 use uniproxy_h1::{ChunkedDecoder, H1Error, Limits};

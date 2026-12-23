@@ -1,6 +1,6 @@
 //! `prefer_last_server` and `pool_max_conn` on HTTP routes, end to end.
 
-mod support;
+use crate::support;
 
 use support::*;
 use uniproxy_http::HttpOptions;

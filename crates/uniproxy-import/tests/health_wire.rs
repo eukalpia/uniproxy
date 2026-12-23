@@ -1,7 +1,7 @@
 //! `option mysql-check`, `pgsql-check`, `ldap-check`, `ssl-hello-chk` become the health kind of
 //! the backend; their arguments are checked as tcpcheck.c reads them.
 
-mod common;
+use crate::common;
 use common::*;
 use uniproxy_config::model::*;
 use uniproxy_import::Severity;

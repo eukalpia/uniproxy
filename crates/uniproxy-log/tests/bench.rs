@@ -1,5 +1,5 @@
 //! Micro-benchmark: cost of one `LogHandle::log` call for a typical access line.
-//! Run with: cargo test -p uniproxy-log --release --test bench -- --ignored --nocapture
+//! Run with: cargo test -p uniproxy-log --release --test all -- bench:: --ignored --nocapture
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant, UNIX_EPOCH};

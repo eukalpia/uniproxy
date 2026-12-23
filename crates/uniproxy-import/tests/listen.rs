@@ -1,6 +1,6 @@
 //! Bind parameters: socket options, accept-proxy, ssl-min-ver and client certificates.
 //! HTTP socket options must match across binds; a TCP listener has its own.
-mod common;
+use crate::common;
 use common::*;
 use std::path::PathBuf;
 use std::time::Duration;

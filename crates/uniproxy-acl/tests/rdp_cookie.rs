@@ -1,8 +1,8 @@
 //! `req.rdp_cookie` (configuration.txt 7.3.5): the first `Cookie:` line of an RDP connection
 //! request (TPKT + X.224 CR TPDU), with its framing checks.
 
-mod fetch_common;
-mod tls_common;
+use crate::fetch_common;
+use crate::tls_common;
 
 use fetch_common::*;
 use tls_common::rdp_request;

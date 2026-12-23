@@ -1,7 +1,7 @@
 //! Clients and servers that stall, stop reading, or close at a bad moment. The proxy must
 //! neither hold resources for them without limit nor hand their failure to anyone else.
 
-mod support;
+use crate::support;
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener as StdListener};

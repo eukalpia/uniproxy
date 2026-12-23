@@ -1,6 +1,6 @@
 //! Property tests: round-trips, and no panic on arbitrary input at any layer.
 
-mod common;
+use crate::common;
 
 use proptest::collection::vec;
 use proptest::prelude::*;

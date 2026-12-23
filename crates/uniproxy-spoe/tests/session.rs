@@ -1,6 +1,6 @@
 //! HAProxy-side session: connect, HELLO, version negotiation, pipelining and correlation.
 
-mod common;
+use crate::common;
 
 use common::{
     ACK_EXAMPLE, FIN, HAPROXY_HELLO_EXAMPLE, NOTIFY_EXAMPLE, VARINT_16384, agent_disconnect_frame,

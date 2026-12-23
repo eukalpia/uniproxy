@@ -1,7 +1,7 @@
 //! `balance uri` options, `url_param` and `hdr(...) use_domain_only`, end to end: requests whose
 //! keys match go to the same backend.
 
-mod support;
+use crate::support;
 
 use support::*;
 use uniproxy_http::HttpOptions;

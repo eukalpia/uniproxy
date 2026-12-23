@@ -1,7 +1,7 @@
 //! TLS parameters over real loopback handshakes: versions, cipher suites, curves, tickets,
 //! client certificates with revocation, and `verify_host` (the name checked apart from the SNI).
 
-mod common;
+use crate::common;
 
 use std::io;
 use std::sync::Arc;

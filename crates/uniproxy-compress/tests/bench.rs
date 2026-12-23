@@ -1,7 +1,7 @@
 //! Micro benchmark, not a correctness test. Run with:
-//! `cargo test -p uniproxy-compress --release --test bench -- --ignored --nocapture`
+//! `cargo test -p uniproxy-compress --release --test all -- bench:: --ignored --nocapture`
 
-mod common;
+use crate::common;
 
 use std::time::{Duration, Instant};
 

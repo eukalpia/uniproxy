@@ -1,7 +1,7 @@
 //! Accept-Encoding negotiation: RFC 9110 12.5.3 (q-values, `*`, `identity`, case, whitespace)
 //! plus the malformed-input rule: a malformed header means no compression, never a panic.
 
-mod common;
+use crate::common;
 
 use common::{Exchange, headers_of};
 use uniproxy_compress::{Algo, Header, Policy, RequestHead, ResponseHead, negotiate};

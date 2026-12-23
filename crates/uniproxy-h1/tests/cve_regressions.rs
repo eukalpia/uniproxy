@@ -1,6 +1,6 @@
 //! One regression test per HAProxy CVE in the HTTP/1 parser family.
 //! Background for each test is in docs/learn/03-http1.md.
-mod common;
+use crate::common;
 
 use common::{req_body, req_err, res_body};
 use uniproxy_h1::{BodyKind, H1Error, Header, Limits, Method, Status, parse_request};

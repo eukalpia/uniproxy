@@ -1,6 +1,6 @@
 //! Robustness: no fetch or argument check may panic on arbitrary input.
 
-mod fetch_common;
+use crate::fetch_common;
 
 use proptest::prelude::*;
 

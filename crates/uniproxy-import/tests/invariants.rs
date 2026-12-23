@@ -1,6 +1,6 @@
 //! Инварианты: нет паники на любом входе, детерминизм, примеры HAProxy не падают.
 
-mod common;
+use crate::common;
 use common::*;
 use proptest::prelude::*;
 use std::path::Path;

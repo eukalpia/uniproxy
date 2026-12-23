@@ -1,6 +1,6 @@
 //! Response header edits for a compressed response.
 
-mod common;
+use crate::common;
 
 use common::headers_of;
 use uniproxy_compress::{Algo, HeaderEdit, response_header_edits};

@@ -1,6 +1,6 @@
 //! Cookie persistence on HTTP/1 routes, end to end against local backends that echo their id.
 
-mod support;
+use crate::support;
 
 use std::net::SocketAddr;
 use std::time::{SystemTime, UNIX_EPOCH};

@@ -1,6 +1,6 @@
 //! Выданный YAML с враждебными строками правил перечитывается `from_yaml` и содержит их точно.
 
-mod common;
+use crate::common;
 
 use common::*;
 

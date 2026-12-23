@@ -1,7 +1,7 @@
 //! Every rule that decides whether a request may be looked up or stored, and whether a
 //! response may be stored. Each rule has a test that fails if the rule is dropped.
 
-mod common;
+use crate::common;
 
 use common::*;
 use uniproxy_cache::{CacheConfig, Lookup};

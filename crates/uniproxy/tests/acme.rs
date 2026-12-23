@@ -1,7 +1,7 @@
 //! Automatic HTTPS end to end: the binary gets a certificate from Pebble (Let's Encrypt's
 //! test CA, validation always succeeds) and starts serving it without a restart.
 //!
-//! ACME_PEBBLE=1 cargo test -p uniproxy --test acme -- --ignored --nocapture
+//! ACME_PEBBLE=1 cargo test -p uniproxy --test all -- acme:: --ignored --nocapture
 
 use std::net::TcpListener;
 use std::path::PathBuf;

@@ -1,5 +1,5 @@
 //! Status-line rules for responses.
-mod common;
+use crate::common;
 
 use common::res_err;
 use uniproxy_h1::{H1Error, Header, Limits, Status, Version, parse_response};

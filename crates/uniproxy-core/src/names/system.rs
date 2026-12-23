@@ -48,6 +48,9 @@ struct Turn {
     target: usize,
     /// Being looked up now.
     busy: bool,
+    /// Somebody has asked for it meanwhile. The answer that is on its way may be from before
+    /// that, so there is another lookup.
+    again: bool,
     last: Option<Instant>,
     due: Instant,
 }
@@ -55,7 +58,7 @@ struct Turn {
 /// Looks up the targets `share` of `table`, all of them at once to begin with.
 pub(super) fn start(table: Arc<Table>, share: Vec<usize>, lookup: Arc<Lookup>, pace: Pace) -> Arc<dyn Asker> {
     let now = Instant::now();
-    let turns: Vec<Turn> = share.into_iter().map(|target| Turn { target, busy: false, last: None, due: now }).collect();
+    let turns: Vec<Turn> = share.into_iter().map(|target| Turn { target, busy: false, again: false, last: None, due: now }).collect();
     let threads = turns.len().min(THREADS);
     let system = Arc::new(System { table, lookup, pace, plan: Mutex::new(Plan { turns, stop: false }), due: Condvar::new() });
     for _ in 0..threads {
@@ -72,6 +75,10 @@ impl Asker for System {
     fn hurry(&self, target: usize) {
         let mut plan = self.plan();
         let Some(turn) = plan.turns.iter_mut().find(|t| t.target == target) else { return };
+        if turn.busy {
+            turn.again = true;
+            return;
+        }
         let at = turn.last.map_or_else(Instant::now, |t| t + self.pace.soon);
         if at < turn.due {
             turn.due = at;
@@ -104,11 +111,15 @@ impl System {
             let target = turn.target;
             drop(plan);
             self.look_up(target);
-            let wait = if self.table.is_known(target) { self.pace.every } else { self.pace.soon };
+            let known = self.table.is_known(target);
             plan = self.plan();
             if let Some(turn) = plan.turns.iter_mut().find(|t| t.target == target) {
                 let now = Instant::now();
+                let again = std::mem::replace(&mut turn.again, false);
+                let wait = if known && !again { self.pace.every } else { self.pace.soon };
                 (turn.busy, turn.last, turn.due) = (false, Some(now), now + wait);
+                // This thread may be busy with another name by then.
+                self.due.notify_one();
             }
         }
     }

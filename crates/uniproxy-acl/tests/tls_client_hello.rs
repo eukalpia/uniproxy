@@ -7,7 +7,7 @@
 //! `example.test`. The TLS 1.3 hello carries `supported_versions` = 0x0304 and the legacy
 //! version 0x0303, as RFC 8446 section 4.1.2 requires.
 
-mod tls_common;
+use crate::tls_common;
 
 use tls_common::*;
 use uniproxy_acl::tls::{self, ClientHello};

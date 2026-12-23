@@ -1,6 +1,6 @@
 //! HTTP/2 (h2c prior knowledge) to the proxy, HTTP/1.1 to the backend.
 
-mod support;
+use crate::support;
 
 use support::h2c::Client;
 use support::*;

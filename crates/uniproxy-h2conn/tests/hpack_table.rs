@@ -1,7 +1,7 @@
 //! HPACK dynamic table size: our SETTINGS_HEADER_TABLE_SIZE and the size
 //! update the peer must send after we lower it (RFC 7541 sections 4.2 and 6.3).
 
-mod support;
+use crate::support;
 use support::*;
 
 use uniproxy_h2::frame::setting_id;

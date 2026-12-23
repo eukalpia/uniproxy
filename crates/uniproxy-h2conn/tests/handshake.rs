@@ -1,6 +1,6 @@
 //! Preface, SETTINGS exchange, PING, and the connection-level frame rules.
 
-mod support;
+use crate::support;
 use support::*;
 
 use uniproxy_h2::frame::setting_id;

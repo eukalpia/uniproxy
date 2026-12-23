@@ -2,7 +2,7 @@
 //! framing and media-type rules this crate adds on top. Each refusal is paired with a control
 //! that changes only that one field, so a failure points at the rule, not at the fixture.
 
-mod common;
+use crate::common;
 
 use common::Exchange;
 use uniproxy_compress::{Algo, Policy};

@@ -1,5 +1,5 @@
 //! Evaluation benchmarks. They are `#[ignore]`d: run with
-//! `cargo test -p uniproxy-acl --release --test bench -- --ignored --nocapture`.
+//! `cargo test -p uniproxy-acl --release --test all -- bench:: --ignored --nocapture`.
 
 use std::borrow::Cow;
 use std::hint::black_box;

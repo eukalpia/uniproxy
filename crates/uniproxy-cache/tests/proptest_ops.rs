@@ -3,7 +3,7 @@
 //!  - a hit's body belongs to the requested key, never to another one;
 //!  - once every writer is gone, nothing stays reserved.
 
-mod common;
+use crate::common;
 
 use common::*;
 use proptest::prelude::*;

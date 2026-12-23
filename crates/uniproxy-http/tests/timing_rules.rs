@@ -2,7 +2,7 @@
 //! `wait-for-body` over real sockets. The times are short (50 to 300 ms); the bounds on them are
 //! generous, since CI machines are slow.
 
-mod support;
+use crate::support;
 
 use std::cell::Cell;
 use std::io::{Read, Write};

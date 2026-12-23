@@ -1,6 +1,6 @@
 //! ACL и правила `http-request` / `http-response`: переход в `acls`, `http_request`, `http_response`.
 
-mod common;
+use crate::common;
 
 use common::*;
 

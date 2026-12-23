@@ -44,7 +44,7 @@ fn the_watchdog_aborts_a_process_with_a_stuck_loop() {
     let exe = std::env::current_exe().unwrap();
     let t = Instant::now();
     let out = std::process::Command::new(exe)
-        .args(["the_watchdog_aborts_a_process_with_a_stuck_loop", "--exact", "--nocapture"])
+        .args(["overload::the_watchdog_aborts_a_process_with_a_stuck_loop", "--exact", "--nocapture"])
         .env("UNIPROXY_TEST_STUCK", "1")
         .output()
         .unwrap();

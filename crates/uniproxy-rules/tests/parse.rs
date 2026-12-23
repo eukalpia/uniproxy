@@ -1,6 +1,6 @@
 //! Rule parsing: actions, phases, conditions, error messages and byte positions.
 
-mod common;
+use crate::common;
 
 use common::*;
 use uniproxy_rules::matrix::{IMPLEMENTED, MATRIX};

@@ -1,7 +1,7 @@
 //! Throughput benchmark, not a correctness test. Run with:
 //! `cargo test -p uniproxy-h2conn --release -- --ignored --nocapture bench_get`
 
-mod support;
+use crate::support;
 use support::*;
 
 use std::hint::black_box;

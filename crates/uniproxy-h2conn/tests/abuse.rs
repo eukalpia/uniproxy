@@ -1,6 +1,6 @@
 //! Abuse defences. Each limit has a test that stays below it and one that exceeds it.
 
-mod support;
+use crate::support;
 use support::*;
 
 use uniproxy_h2::frame::{encode_headers, flags, frame_type};

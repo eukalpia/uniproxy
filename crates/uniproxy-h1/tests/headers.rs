@@ -1,5 +1,4 @@
 //! Connection-level helpers.
-mod common;
 
 use uniproxy_h1::{Header, connection_tokens, expects_continue, is_hop_by_hop};
 

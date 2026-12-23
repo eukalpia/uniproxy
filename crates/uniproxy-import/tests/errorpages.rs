@@ -1,5 +1,5 @@
 //! Error pages: `http-errors NAME` sections (http_errors) and `errorfiles NAME` on a site.
-mod common;
+use crate::common;
 use common::*;
 use std::path::PathBuf;
 use uniproxy_config::model::*;

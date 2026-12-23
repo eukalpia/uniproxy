@@ -1,7 +1,7 @@
 //! Request side: HEADERS, DATA, trailers, CONTINUATION, stream ids, content-length,
 //! and the connection and stream errors that the RFC attaches to them.
 
-mod support;
+use crate::support;
 use support::*;
 
 use uniproxy_h2::frame::{encode_headers, flags, frame_type};

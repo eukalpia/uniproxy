@@ -1,7 +1,7 @@
 //! Arbitrary input after a valid preface and SETTINGS: no panic, and the
 //! buffers stay within their configured bounds.
 
-mod support;
+use crate::support;
 use support::*;
 
 use proptest::prelude::*;

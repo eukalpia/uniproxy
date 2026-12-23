@@ -1,7 +1,7 @@
 //! Byte-exact frames for the documented examples. The hex sequences live in `common` and are
 //! annotated there field by field, following SPOE.txt 3.2.
 
-mod common;
+use crate::common;
 
 use common::{ACK_EXAMPLE, HAPROXY_HELLO_EXAMPLE, NOTIFY_EXAMPLE};
 use std::net::Ipv4Addr;

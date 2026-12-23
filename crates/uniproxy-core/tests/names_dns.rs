@@ -1,6 +1,6 @@
 //! The addresses of servers from DNS servers that UniProxy asks itself.
 
-mod support;
+use crate::support;
 
 use std::sync::Arc;
 use std::time::Duration;

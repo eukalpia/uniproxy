@@ -1,6 +1,6 @@
 //! `hash-type` и `hash-balance-factor` переходят в `hash` маршрута.
 
-mod common;
+use crate::common;
 use common::*;
 use uniproxy_config::model::*;
 

@@ -1,6 +1,6 @@
 //! Layer 4 / TLS / internal-state / constant / time / variable fetches (7.3.2–7.3.4).
 
-mod fetch_common;
+use crate::fetch_common;
 
 use std::net::IpAddr;
 

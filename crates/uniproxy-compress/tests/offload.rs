@@ -1,6 +1,6 @@
 //! `offload`: decides whether the request sent to the backend loses its Accept-Encoding.
 
-mod common;
+use crate::common;
 
 use common::Exchange;
 use uniproxy_compress::{Header, Policy, RequestHead, should_strip_accept_encoding};

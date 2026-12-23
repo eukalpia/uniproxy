@@ -2,7 +2,7 @@
 //! key. A key with no entry gives 0 (false for `in_table`); a key that does not convert, a missing
 //! table, or data the table does not store fail the converter.
 
-mod stick;
+use crate::stick;
 
 use stick::Fake;
 use uniproxy_acl::conv::{self, PrepEnv, Scratch};

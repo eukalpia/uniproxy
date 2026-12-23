@@ -2,8 +2,8 @@
 //! set. Each case pins one outcome of `reference/haproxy/src/stick_table.c`: no tracked entry or
 //! no such table fails, an absent entry reads 0, a data type the table does not store fails.
 
-mod fetch_common;
-mod stick;
+use crate::fetch_common;
+use crate::stick;
 
 use fetch_common::{i, run, s};
 use stick::Fake;

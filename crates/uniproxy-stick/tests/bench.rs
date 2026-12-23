@@ -1,5 +1,5 @@
 //! Benchmark for `RateLimiter::check`. Ignored by default; run with
-//! `cargo test -p uniproxy-stick --release --test bench -- --ignored --nocapture`.
+//! `cargo test -p uniproxy-stick --release --test all -- bench:: --ignored --nocapture`.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;

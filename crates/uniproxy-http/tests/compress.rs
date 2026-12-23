@@ -1,6 +1,6 @@
 //! `compress:` on a site: negotiation, framing, and both HTTP versions.
 
-mod support;
+use crate::support;
 
 use std::io::{Read, Write};
 

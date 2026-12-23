@@ -1,6 +1,6 @@
 //! The client side: requests, responses, and what a server may and may not do.
 
-mod support;
+use crate::support;
 use support::*;
 
 use proptest::prelude::*;

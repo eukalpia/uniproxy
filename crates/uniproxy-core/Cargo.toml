@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "uniproxy-core"
 version = "0.0.0"
 edition.workspace = true
@@ -22,3 +23,7 @@ getrandom = "0.3"
 [dev-dependencies]
 libc = { workspace = true }
 proptest = { workspace = true }
+
+[[test]]
+name = "all"
+path = "tests/all.rs"

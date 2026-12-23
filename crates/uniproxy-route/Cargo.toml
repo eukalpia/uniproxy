@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "uniproxy-route"
 version = "0.0.0"
 edition.workspace = true
@@ -11,3 +12,7 @@ uniproxy-config = { path = "../uniproxy-config" }
 
 [dev-dependencies]
 proptest = { workspace = true }
+
+[[test]]
+name = "all"
+path = "tests/all.rs"

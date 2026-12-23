@@ -1,6 +1,6 @@
 //! ACK actions (SPOE.txt 3.4): set-var and unset-var, scopes, and the variable-name rule.
 
-mod common;
+use crate::common;
 
 use common::{VARINT_16384, agent_hello_frame, frame, string};
 use uniproxy_spoe::{

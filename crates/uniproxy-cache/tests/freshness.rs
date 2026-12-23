@@ -1,7 +1,7 @@
 //! Freshness lifetime: s-maxage > max-age > Expires - Date, capped by max-age, with the
 //! validator heuristic. Also covers when an entry stops being served.
 
-mod common;
+use crate::common;
 
 use common::*;
 use uniproxy_cache::{CacheConfig, Lookup};

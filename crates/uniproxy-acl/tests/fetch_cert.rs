@@ -10,7 +10,7 @@
 //! - The rest are issued by rcgen with fixed subject, serial and validity. Their expected strings
 //!   were derived from HAProxy's source and then checked against the same OpenSSL harness.
 
-mod fetch_common;
+use crate::fetch_common;
 
 use std::fmt::Write as _;
 

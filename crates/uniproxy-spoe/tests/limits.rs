@@ -2,7 +2,7 @@
 //! fragmented frames are refused as HAProxy 3.x does (`flt_spoe.c` / `mux_spop.c`:
 //! SPOP_ERR_FRAG_NOT_SUPPORTED).
 
-mod common;
+use crate::common;
 
 use common::{VARINT_16384, agent_hello_frame, frame, kv_str, kv_u32_raw};
 use uniproxy_spoe::{

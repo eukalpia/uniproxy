@@ -1,6 +1,6 @@
 //! `retry_on` (HAProxy `retry-on`), `retries` and `redispatch` on HTTP/1 routes, end to end.
 
-mod support;
+use crate::support;
 
 use std::io::Write;
 

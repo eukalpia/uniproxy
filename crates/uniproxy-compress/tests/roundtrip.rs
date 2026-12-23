@@ -2,7 +2,7 @@
 //! input byte for byte, for every algorithm and level, sizes from empty to 1 MiB, and any
 //! chunking of the input with optional flushes in between.
 
-mod common;
+use crate::common;
 
 use common::{ALL_ALGOS, compress_in_chunks, decode, json_body, random_bytes};
 use proptest::prelude::*;

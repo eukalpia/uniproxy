@@ -1,6 +1,6 @@
 //! Маршрутизация по хосту: несколько бэкендов, default_backend, порядок и дубликаты.
 
-mod common;
+use crate::common;
 use common::*;
 use uniproxy_config::model::*;
 

@@ -2,7 +2,7 @@
 //! round trips for well-formed input, and the prefix rule (a prefix of a frame is partial, or
 //! it decodes to the same result as the whole frame).
 
-mod tls_common;
+use crate::tls_common;
 
 use proptest::prelude::*;
 use tls_common::*;

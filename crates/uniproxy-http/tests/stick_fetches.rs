@@ -3,7 +3,7 @@
 //! the tracked-entry fetches (`sc_tracked`, `sc_key`), what responses and bytes count, and the
 //! actions in rules on the response.
 
-mod support;
+use crate::support;
 
 use support::*;
 use uniproxy_http::HttpOptions;

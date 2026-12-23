@@ -1,7 +1,7 @@
 //! Log-format strings (configuration.txt 8.2.6): rule fields (`render`) and access logs
 //! (`render_log`). Built-in formats are in `logfmt_builtin.rs`.
 
-mod common;
+use crate::common;
 
 use common::log::Info;
 use common::request;

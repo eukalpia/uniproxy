@@ -1,7 +1,6 @@
 //! The admin endpoint of a process that serves TCP and no sites.
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;

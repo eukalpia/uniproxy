@@ -1,8 +1,7 @@
 //! The proxy goes on, and stops when told to, when nobody reads what it writes to stderr: a
 //! log daemon was restarted, a terminal was closed.
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;

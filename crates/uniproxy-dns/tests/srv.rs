@@ -1,6 +1,6 @@
 //! SRV resolution into server-template slots.
 
-mod common;
+use crate::common;
 
 use std::net::IpAddr;
 use std::time::{Duration, Instant};

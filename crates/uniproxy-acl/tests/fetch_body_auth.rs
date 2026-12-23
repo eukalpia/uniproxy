@@ -1,6 +1,6 @@
 //! Request body and `http_auth_*` fetches (HAProxy 7.3.6, Basic authentication only).
 
-mod fetch_common;
+use crate::fetch_common;
 
 use fetch_common::{int, run, s, text};
 use uniproxy_acl::ctx::TestCtx;

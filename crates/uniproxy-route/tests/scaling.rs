@@ -1,7 +1,7 @@
 //! Масштабирование: стоимость поиска не должна расти с числом сайтов.
 //! Тест `#[ignore]`: запускать в release, `cargo test -p uniproxy-route --release -- --ignored --nocapture`.
 
-mod support;
+use crate::support;
 
 use std::hint::black_box;
 use std::time::Instant;

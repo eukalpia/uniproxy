@@ -1,6 +1,6 @@
 //! Logging: global log, log-tag and maxconn; log-format and option httplog/httpslog in sections.
 //! The format and tag are one value per process: the first frontend's, with a warning about others.
-mod common;
+use crate::common;
 use common::*;
 use uniproxy_config::model::*;
 use uniproxy_import::Severity;

@@ -1,6 +1,6 @@
 //! Cookie `rewrite`, `prefix` and `preserve` (HAProxy `cookie ... rewrite|prefix`, `preserve`).
 
-mod support;
+use crate::support;
 
 use support::*;
 use uniproxy_http::HttpOptions;

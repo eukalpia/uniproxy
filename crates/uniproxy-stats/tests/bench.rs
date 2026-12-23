@@ -1,7 +1,7 @@
 //! Benchmarks, run on demand:
 //!
 //! ```text
-//! cargo test --release -p uniproxy-stats --test bench -- --ignored --nocapture
+//! cargo test --release -p uniproxy-stats --test all -- bench:: --ignored --nocapture
 //! ```
 //!
 //! They are `#[ignore]` so the normal test run stays fast. Numbers depend on the

@@ -2,7 +2,7 @@
 //! `http-send-name-header`, `http-restrict-req-hdr-names`, `unique-id`, captures in the access
 //! log, `dontlog-normal`, and the configurable `timeout tarpit`.
 
-mod support;
+use crate::support;
 
 use std::io::Write;
 use std::net::SocketAddr;

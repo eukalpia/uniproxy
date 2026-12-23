@@ -1,4 +1,4 @@
-//! `cargo test --release -p uniproxy-h1 --test bench_parse -- --ignored --nocapture`
+//! `cargo test --release -p uniproxy-h1 --test all -- bench_parse:: --ignored --nocapture`
 
 use uniproxy_h1::{Header, Limits, Status, parse_request};
 

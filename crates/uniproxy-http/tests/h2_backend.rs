@@ -1,6 +1,6 @@
 //! HTTP/2 to the servers, as gRPC needs it.
 
-mod support;
+use crate::support;
 
 use std::io::Write;
 use std::rc::Rc;

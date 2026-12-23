@@ -1,6 +1,6 @@
 //! Byte budget and eviction order.
 
-mod common;
+use crate::common;
 
 use common::*;
 use uniproxy_cache::{CacheConfig, Lookup};

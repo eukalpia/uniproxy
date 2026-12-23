@@ -1,6 +1,6 @@
 //! Наследование `defaults`: анонимные и именованные секции, `from`, сброс настроек.
 
-mod common;
+use crate::common;
 use common::*;
 use std::time::Duration;
 use uniproxy_config::model::*;

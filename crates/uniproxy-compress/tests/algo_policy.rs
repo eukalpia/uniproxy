@@ -1,6 +1,6 @@
 //! Algorithm names, level ranges, policy defaults and media-type matching.
 
-mod common;
+use crate::common;
 
 use common::ALL_ALGOS;
 use uniproxy_compress::{Algo, Policy};

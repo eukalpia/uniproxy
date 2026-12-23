@@ -1,7 +1,7 @@
 //! Benchmarks, `#[ignore]`d so `cargo test` stays fast.
-//! Run with: `cargo test -p uniproxy-tls --test bench -- --ignored --nocapture --test-threads=1`
+//! Run with: `cargo test -p uniproxy-tls --test all -- bench:: --ignored --nocapture --test-threads=1`
 
-mod common;
+use crate::common;
 
 use std::time::{Duration, Instant};
 

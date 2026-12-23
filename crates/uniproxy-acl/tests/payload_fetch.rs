@@ -1,8 +1,8 @@
 //! Layer 5/6 buffer fetches (configuration.txt 7.3.5) and the three-valued condition result
 //! (`Tri`) that makes a rule wait for data (HAProxy `SMP_F_MAY_CHANGE`, acl.c).
 
-mod fetch_common;
-mod tls_common;
+use crate::fetch_common;
+use crate::tls_common;
 
 use fetch_common::*;
 use tls_common::unhex;

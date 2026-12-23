@@ -1,7 +1,7 @@
 //! Captures as rules see them: the `unique-id` fetch, `capture.req.hdr(n)` / `capture.res.hdr(n)`,
 //! declared capture slots, and `http-request capture <expr> id <n>`.
 
-mod support;
+use crate::support;
 
 use support::*;
 use uniproxy_http::{HttpOptions, HttpService};

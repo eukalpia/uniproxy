@@ -1,6 +1,6 @@
 //! http_request / http_response rules wired into the proxy.
 
-mod support;
+use crate::support;
 
 use support::*;
 use uniproxy_http::{HttpOptions, HttpService};

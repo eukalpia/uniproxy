@@ -1,7 +1,7 @@
 //! Stream table: concurrency limit, HPACK sync for refused streams, responses,
 //! CONTINUATION on output, and graceful and immediate shutdown.
 
-mod support;
+use crate::support;
 use support::*;
 
 fn server() -> (Connection, Client) {

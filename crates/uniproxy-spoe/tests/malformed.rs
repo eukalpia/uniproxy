@@ -2,7 +2,7 @@
 //! with the right status (or be ignored, where SPOE.txt 3.2.2 allows skipping) and must never
 //! panic.
 
-mod common;
+use crate::common;
 
 use common::{FIN, VARINT_16384, agent_disconnect_frame, agent_hello_frame, frame};
 use uniproxy_spoe::{

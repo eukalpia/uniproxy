@@ -1,6 +1,6 @@
 //! The Age header: residence time plus the origin's Age, recomputed on every hit.
 
-mod common;
+use crate::common;
 
 use common::*;
 use uniproxy_cache::{CacheConfig, Lookup};

@@ -2,7 +2,7 @@
 //! "Concurrent" here means interleaved on one thread, which is how a thread-per-core
 //! worker sees it.
 
-mod common;
+use crate::common;
 
 use common::*;
 use uniproxy_cache::{CacheConfig, Lookup};

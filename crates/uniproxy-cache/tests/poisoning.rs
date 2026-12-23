@@ -4,7 +4,7 @@
 //! before forwarding, and the cache keys on the routed host. These tests show that a
 //! client cannot pick another entry by changing headers the key does not use.
 
-mod common;
+use crate::common;
 
 use common::*;
 use uniproxy_cache::Lookup;

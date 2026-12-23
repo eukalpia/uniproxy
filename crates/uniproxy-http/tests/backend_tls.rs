@@ -1,6 +1,6 @@
 //! TLS to backends (`https://` backends, `backend_tls`): verification on by default.
 
-mod support;
+use crate::support;
 
 use std::net::SocketAddr;
 use std::sync::Arc;

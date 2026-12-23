@@ -1,5 +1,5 @@
 //! Body framing for requests and responses (RFC 9112 section 6).
-mod common;
+use crate::common;
 
 use common::{req_body, res_body};
 use uniproxy_h1::{BodyKind, H1Error, Method};

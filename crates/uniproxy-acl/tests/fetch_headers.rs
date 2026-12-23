@@ -6,7 +6,7 @@
 //!   Positive N = Nth from the first, negative N = from the last, no argument = last.
 //! - Header names match case-insensitively.
 
-mod fetch_common;
+use crate::fetch_common;
 
 use fetch_common::{i, int, run, s, text};
 use uniproxy_acl::ctx::TestCtx;

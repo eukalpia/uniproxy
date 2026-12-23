@@ -1,7 +1,7 @@
 //! Micro benchmark: verification cost per scheme at default cost, with and without the cache.
 //!
 //! Run with:
-//! `cargo test -p uniproxy-auth --release --test bench -- --ignored --nocapture`
+//! `cargo test -p uniproxy-auth --release --test all -- bench:: --ignored --nocapture`
 
 use std::time::{Duration, Instant};
 

@@ -1,6 +1,6 @@
 //! Site options: connection mode, forwarded, captures, unique-id, http-after-response,
 //! error pages and timeout http-request.
-mod common;
+use crate::common;
 use common::*;
 use std::path::PathBuf;
 use uniproxy_config::model::*;

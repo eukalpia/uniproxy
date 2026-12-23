@@ -2,7 +2,7 @@
 //! "TCP RqCon RqSes RqCnt RsCnt"), phase restrictions, every TCP action's syntax, and the
 //! `inspect-delay` pseudo-rule.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

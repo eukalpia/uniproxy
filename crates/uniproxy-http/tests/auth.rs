@@ -1,6 +1,6 @@
 //! Userlists: `http-request auth` with `http_auth(...)` / `http_auth_group(...)`.
 
-mod support;
+use crate::support;
 
 use support::*;
 use uniproxy_http::{HttpOptions, HttpService};

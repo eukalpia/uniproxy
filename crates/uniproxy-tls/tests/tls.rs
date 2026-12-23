@@ -1,7 +1,7 @@
 //! End-to-end TLS tests over real 127.0.0.1 sockets, on one thread of our runtime.
 //! The server is `TlsStream` (uniproxy-tls), the client is `TlsClientStream`.
 
-mod common;
+use crate::common;
 
 use std::io;
 use std::time::{Duration, Instant};

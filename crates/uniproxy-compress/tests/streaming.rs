@@ -1,7 +1,7 @@
 //! The encoder is streaming: output is produced while input arrives, `flush` makes pending
 //! data visible, and the state machine refuses use after `finish` without panicking.
 
-mod common;
+use crate::common;
 
 use common::{ALL_ALGOS, compress_in_chunks, decode, json_body};
 use uniproxy_compress::{EncodeError, Encoder};

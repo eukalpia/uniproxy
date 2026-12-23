@@ -1,7 +1,7 @@
 //! Resolution state machine: anti-spoofing, response handling, retries and hold timings.
 //! All time is a fake clock: `Instant`s are offsets from one base.
 
-mod common;
+use crate::common;
 
 use std::net::IpAddr;
 use std::time::{Duration, Instant};

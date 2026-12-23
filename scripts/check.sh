@@ -11,6 +11,7 @@ command -v cargo-nextest >/dev/null || { echo "check: cargo-nextest is missing (
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+scripts/check-tests.sh || exit 1
 if ! cargo nextest run --workspace "$@" --no-run >"$tmp/build" 2>&1; then
   grep -E '^error' -A8 "$tmp/build" | head -60
   echo "check: FAILED to build"

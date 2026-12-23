@@ -1,6 +1,6 @@
 //! `use_server`, `force_persist` and `ignore_persist` on HTTP routes, end to end.
 
-mod support;
+use crate::support;
 
 use std::net::SocketAddr;
 

@@ -1,7 +1,7 @@
 //! Flow control in both directions: our receive windows (the peer's DATA),
 //! and the peer's windows (our DATA), with WINDOW_UPDATE and SETTINGS changes.
 
-mod support;
+use crate::support;
 use support::*;
 
 use uniproxy_h2::frame::{MAX_WINDOW_SIZE, setting_id};

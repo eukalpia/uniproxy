@@ -1,7 +1,7 @@
 //! Request bodies that are still on their way when the answer comes, and bodies that nobody
 //! asked for.
 
-mod support;
+use crate::support;
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener as StdListener, TcpStream as StdStream};

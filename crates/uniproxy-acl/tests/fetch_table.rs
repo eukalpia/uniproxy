@@ -1,6 +1,6 @@
 //! Fetch table, `lookup`, `NOT_IMPLEMENTED` coverage and config-time argument checks.
 
-mod fetch_common;
+use crate::fetch_common;
 
 use uniproxy_acl::fetch::{self, ArgError, ArgSpec, NOT_IMPLEMENTED, check_args, lookup};
 use uniproxy_acl::sample::{Arg, Kind};

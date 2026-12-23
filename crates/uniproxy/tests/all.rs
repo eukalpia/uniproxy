@@ -1,0 +1,13 @@
+//! The integration tests of the crate, in one program: every program of its own would take
+//! seconds to link. `scripts/check-tests.sh` tells about a file that is missing here.
+
+mod acme;
+mod admin;
+mod cli;
+mod dns;
+mod lists;
+#[allow(dead_code)]
+#[path = "../../uniproxy-core/tests/support/dns.rs"]
+mod name_server;
+mod stderr;
+mod support;

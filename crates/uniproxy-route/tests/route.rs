@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 use support::{backend_name, config, headers, proxy_action, redirect_action, site};
 use uniproxy_config::model::{PathMatch, ValueMatch};

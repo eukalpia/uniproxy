@@ -1,7 +1,6 @@
 //! Maps and ACL files that rules change: what is checked at start.
 
-#[path = "support/mod.rs"]
-mod support;
+use crate::support;
 
 use std::process::Command;
 

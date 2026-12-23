@@ -1,8 +1,7 @@
 //! RFC 7541 Appendix C examples, byte for byte, including dynamic table state.
 //! C.3-C.6 come from `support/rfc7541_appendix_c.rs`, generated from the RFC text.
 
-#[path = "support/rfc7541_appendix_c.rs"]
-mod data;
+use crate::data;
 
 use uniproxy_h2::hpack::{DecodeLimits, Decoder, Encoder, Indexing};
 

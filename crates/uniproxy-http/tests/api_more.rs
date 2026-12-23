@@ -3,7 +3,7 @@
 //! fields of `show info`, the queue and check columns of `show stat`, `show activity`,
 //! `show threads`, and the controls that stay unsupported.
 
-mod support;
+use crate::support;
 
 use std::net::SocketAddr;
 use std::rc::Rc;

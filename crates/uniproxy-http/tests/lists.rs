@@ -1,7 +1,7 @@
 //! Maps and lists that change while the proxy runs: by rules (`add-acl`, `set-map`, …) and by
 //! the runtime API (management.txt 9.3).
 
-mod support;
+use crate::support;
 
 use std::net::SocketAddr;
 use std::rc::Rc;

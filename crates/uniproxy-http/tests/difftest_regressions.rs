@@ -1,6 +1,6 @@
 //! Cases found by differential testing against HAProxy (difftest/, 2026-11-25).
 
-mod support;
+use crate::support;
 
 use std::io::{Read, Write};
 use std::time::Duration;
