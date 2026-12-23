@@ -3,7 +3,6 @@
 
 use crate::support;
 
-use std::net::TcpListener;
 use std::path::PathBuf;
 
 use support::*;
@@ -21,10 +20,10 @@ fn write_file(name: &str, content: &[u8]) -> PathBuf {
     path
 }
 
-/// An address where nothing listens: connecting is refused at once.
+/// An address where nothing listens: the system gives port 1 to nobody, not to a test that runs at
+/// the same time either.
 fn dead_backend() -> std::net::SocketAddr {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap()
+    ([127, 0, 0, 1], 1).into()
 }
 
 fn yaml_site(backend: std::net::SocketAddr, extra: &str) -> String {

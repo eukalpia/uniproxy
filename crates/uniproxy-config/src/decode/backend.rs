@@ -15,7 +15,7 @@ use super::track::track_of;
 use super::tls::{check_versions, decode_curves, decode_suites};
 use super::util::{bool_value, fields, get, null_error, parse_count, path_text, plain_typed, report, required, text, typed};
 
-const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas", "send_proxy", "proxy_v2", "disabled", "track", "maxqueue", "check", "on_marked_down", "on_marked_up", "max_reuse"];
+const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas", "send_proxy", "proxy_v2", "disabled", "track", "maxqueue", "check", "on_marked_down", "on_marked_up", "max_reuse", "websocket"];
 
 /// Places for the servers of an SRV name, unless `replicas` says otherwise.
 const SRV_SERVERS: u16 = 10;
@@ -197,6 +197,10 @@ fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, named: 
                 Some(e) => bool_value(d, &e.value).map(|v| v || scheme_http2),
                 None => Some(scheme_http2),
             };
+            let websocket_h1 = match get(entries, "websocket") {
+                Some(e) => websocket_h1(d, &e.value),
+                None => Some(false),
+            };
             let slowstart = match get(entries, "slowstart") {
                 Some(e) => typed(d, &e.value, value::parse_duration).map(Some),
                 None => Some(None),
@@ -282,6 +286,7 @@ fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, named: 
                     max_connections: max_connections?,
                     tls: tls?,
                     http2: http2?,
+                    websocket_h1: websocket_h1?,
                     slowstart: slowstart?,
                     cookie: cookie?,
                     name: name_of?,
@@ -349,6 +354,19 @@ fn only_action(d: &mut Diags, entries: &[Entry], key: &str, action: &str) -> Opt
     }
     d.err(e.value.pos, format!("{key}: допустимо только {action}"), None);
     None
+}
+
+/// `websocket: auto | h1`: whether it is `h1`.
+fn websocket_h1(d: &mut Diags, node: &Node) -> Option<bool> {
+    match text(d, node)? {
+        "auto" => Some(false),
+        "h1" => Some(true),
+        other => {
+            let hint = "по HTTP/2 WebSocket идёт сам, если сервер сообщает, что умеет (RFC 8441)";
+            d.err(node.pos, format!("websocket: ожидалось auto или h1, а не \"{other}\""), Some(hint.into()));
+            None
+        }
+    }
 }
 
 /// `max_reuse`: -1 is no limit, otherwise the number of requests after the first one.

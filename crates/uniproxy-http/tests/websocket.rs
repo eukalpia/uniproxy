@@ -1,5 +1,4 @@
-//! WebSocket over HTTP/2 (RFC 8441): the client opens a stream for it, the server gets the
-//! handshake of HTTP/1.1.
+//! WebSocket over HTTP/2 (RFC 8441): to clients and to servers, each side on its own.
 
 use crate::support;
 
@@ -10,8 +9,10 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use support::h2c::Client;
+use support::h2s::{H2Backend, h2_backend_with, h2_serve};
 use support::*;
 use uniproxy_h2::ErrorCode;
+use uniproxy_h2conn::{Event, Settings};
 use uniproxy_http::HttpOptions;
 use uniproxy_rt as rt;
 
@@ -193,9 +194,10 @@ fn it_can_be_switched_off() {
     });
 }
 
-/// Requests go to this server over HTTP/2, a WebSocket over HTTP/1.1: TLS must agree on that.
+/// A server that has HTTP/2 but no WebSocket over it. With `h1` it is not even asked: TLS agrees
+/// on HTTP/1.1 at once.
 #[test]
-fn a_tls_server_is_not_offered_http2_for_it() {
+fn over_tls_the_protocol_is_agreed_on() {
     use uniproxy_tls::{CertStore, TlsStream, server_config};
     let ck = rcgen::generate_simple_self_signed(vec!["ws.internal".to_string()]).unwrap();
     let mut store = CertStore::new();
@@ -204,26 +206,169 @@ fn a_tls_server_is_not_offered_http2_for_it() {
     std::fs::write(&ca, ck.cert.pem()).unwrap();
     let tls = server_config(std::sync::Arc::new(store), &[b"h2", b"http/1.1"]).unwrap();
     let ca_path = ca.display().to_string();
-    let answer = rt::block_on(async move {
+    for (websocket, expected) in [("auto", &["h2", "http/1.1"][..]), ("h1", &["http/1.1"])] {
+        let (chosen, protocols) = mpsc::channel();
+        let (tls, ca_path) = (tls.clone(), ca_path.clone());
+        let status = rt::block_on(async move {
+            let l = rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let addr = l.local_addr().unwrap();
+            rt::spawn(async move {
+                loop {
+                    let (tcp, _) = l.accept().await.unwrap();
+                    let s = TlsStream::accept(tcp, tls.clone(), Duration::from_secs(5)).await.unwrap();
+                    chosen.send(String::from_utf8(s.alpn().unwrap().to_vec()).unwrap()).unwrap();
+                    if s.alpn() == Some(b"h2") {
+                        rt::spawn(async move { h2_serve(&s, 0, &Default::default(), &|_, ev| assert!(ev.is_none(), "{ev:?}")).await });
+                        continue;
+                    }
+                    let mut buf = Some(rt::buf_pool().get());
+                    uniproxy_http::io::read_head(&s, &mut buf, 16_384, Duration::from_secs(5)).await.unwrap();
+                    let head = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
+                    let _ = s.send_all(uniproxy_buf::Buf::from_vec(head.to_vec())).await;
+                }
+            });
+            let to = format!("    to:\n      - {{ addr: \"h2://{addr}\", websocket: {websocket} }}\n    health: off\n");
+            let p = proxy(&format!("sites:\n  a.test:\n{to}    backend_tls: {{ ca: \"{ca_path}\", sni: ws.internal }}\n"), opts());
+            client(move || {
+                let mut s = connect(p);
+                s.write_all(b"GET /ws HTTP/1.1\r\nHost: a.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n").unwrap();
+                read_resp(&mut s, &mut Vec::new(), true).unwrap().status
+            })
+            .await
+        });
+        assert_eq!((status, protocols.try_iter().collect::<Vec<_>>()), (101, expected.iter().map(|p| p.to_string()).collect()), "{websocket}");
+    }
+    std::fs::remove_file(&ca).unwrap();
+}
+
+/// A server of HTTP/2 that takes a WebSocket as a stream: it says hello, then sends back what
+/// comes. It cuts the stream when it gets `cut`.
+fn echo_h2() -> H2Backend {
+    h2_backend_with(Settings { connect_protocol: true, ..Settings::default() }, |c, ev| match ev {
+        Some(Event::Request { stream, headers, .. }) if headers.iter().any(|(n, v)| n == b":path" && v == b"/forbidden") => {
+            c.head(*stream, &[(":status", "403")], false);
+            c.body(*stream, b"no", Some(&[]));
+        }
+        Some(Event::Request { stream, .. }) => {
+            c.head(*stream, &[(":status", "200"), ("sec-websocket-protocol", "chat"), ("sec-websocket-accept", "theirs")], false);
+            c.body(*stream, b"hello", None);
+        }
+        Some(Event::Data { stream, data, .. }) if data == b"cut" => c.h2.send_reset(*stream, ErrorCode::INTERNAL_ERROR).unwrap(),
+        Some(Event::Data { stream, data, end_stream }) => c.body(*stream, data, end_stream.then_some(&[][..])),
+        _ => {}
+    })
+}
+
+const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
+
+/// Asks for a WebSocket over HTTP/1.1.
+fn ask(p: SocketAddr, path: &str) -> (TcpStream, Seen) {
+    let mut s = connect(p);
+    let head = format!("GET {path} HTTP/1.1\r\nHost: a.test\r\nUpgrade: WebSocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {KEY}\r\n\r\n");
+    s.write_all(head.as_bytes()).unwrap();
+    let answer = head_of(&mut s);
+    (s, answer)
+}
+
+#[test]
+fn a_server_of_http2_gets_a_stream() {
+    rt::block_on(async {
+        let b = echo_h2();
+        let p = proxy(&format!("sites:\n  a.test:\n    to: \"h2c://{}\"\n", b.addr), opts());
+        let answer = client(move || {
+            let (mut s, answer) = ask(p, "/ws?a=1");
+            let sent: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+            let (mut up, all) = (s.try_clone().unwrap(), sent.clone());
+            let writer = std::thread::spawn(move || {
+                up.write_all(&all).unwrap();
+                up.shutdown(std::net::Shutdown::Write).unwrap();
+            });
+            let mut got = Vec::new();
+            s.read_to_end(&mut got).unwrap();
+            writer.join().unwrap();
+            assert!(got == [b"hello", &sent[..]].concat(), "{} bytes", got.len());
+            // From HTTP/2 to HTTP/2.
+            let mut c = Client::connect(p);
+            let id = c.head("CONNECT", "a.test", "/ws", &[PROTOCOL], false);
+            c.data(id, b"!", true);
+            let both = c.read(id);
+            assert_eq!((both.status, both.reset, &both.body[..]), (200, None, &b"hello!"[..]));
+            answer
+        })
+        .await;
+        assert!(answer.head.starts_with("HTTP/1.1 101 "), "{}", answer.head);
+        assert_eq!(answer.header("sec-websocket-accept"), Some(accept_of(KEY)));
+        assert_eq!(answer.header("sec-websocket-protocol").as_deref(), Some("chat"));
+        assert_eq!(answer.header("upgrade").as_deref(), Some("websocket"));
+        assert_eq!((b.connections.get(), b.seen.borrow().len()), (1, 2));
+        let seen = &b.seen.borrow()[0];
+        let expected = [(":method", "CONNECT"), (":protocol", "websocket"), (":scheme", "http"), (":authority", "a.test"), (":path", "/ws?a=1"), ("sec-websocket-version", "13")];
+        for (name, value) in expected {
+            assert_eq!(seen.header(name), Some(value), "{name}");
+        }
+        for name in ["sec-websocket-key", "upgrade", "connection", "te", "content-length"] {
+            assert_eq!(seen.header(name), None, "{name}");
+        }
+    });
+}
+
+#[test]
+fn a_server_of_http2_may_refuse_or_cut_it() {
+    rt::block_on(async {
+        let b = echo_h2();
+        let p = proxy(&format!("sites:\n  a.test:\n    to: \"h2c://{}\"\n", b.addr), opts());
+        client(move || {
+            let (_, refused) = ask(p, "/forbidden");
+            assert!(refused.head.starts_with("HTTP/1.1 403 "), "{}", refused.head);
+            let (mut s, answer) = ask(p, "/");
+            assert!(answer.head.starts_with("HTTP/1.1 101 "), "{}", answer.head);
+            s.write_all(b"cut").unwrap();
+            let mut got = Vec::new();
+            let _ = s.read_to_end(&mut got); // an end or an error, but not silence
+            assert_eq!(got, b"hello");
+        })
+        .await;
+    });
+}
+
+/// Most servers of HTTP/2 take a WebSocket over HTTP/1.1 only.
+#[test]
+fn a_server_of_http2_that_does_not_take_it_gets_http1() {
+    rt::block_on(async {
         let l = rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = l.local_addr().unwrap();
         rt::spawn(async move {
-            let (tcp, _) = l.accept().await.unwrap();
-            let s = TlsStream::accept(tcp, tls, Duration::from_secs(5)).await.unwrap();
-            assert_eq!(s.alpn(), Some(&b"http/1.1"[..]));
-            let mut buf = Some(rt::buf_pool().get());
-            uniproxy_http::io::read_head(&s, &mut buf, 16_384, Duration::from_secs(5)).await.unwrap();
-            let head = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
-            let _ = s.send_all(uniproxy_buf::Buf::from_vec(head.to_vec())).await;
+            let (asked, _) = l.accept().await.unwrap();
+            rt::spawn(async move { h2_serve(&asked, 0, &Default::default(), &|_, ev| assert!(ev.is_none(), "{ev:?}")).await });
+            loop {
+                let (s, _) = l.accept().await.unwrap();
+                let mut buf = Some(rt::buf_pool().get());
+                uniproxy_http::io::read_head(&s, &mut buf, 16_384, Duration::from_secs(5)).await.unwrap();
+                assert!(buf.unwrap().as_slice().starts_with(b"GET /ws HTTP/1.1\r\n"));
+                let head = format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", accept_of(KEY));
+                let _ = s.send_all(uniproxy_buf::Buf::from_vec(head.into_bytes())).await;
+            }
         });
-        let p = proxy(&format!("sites:\n  a.test:\n    to: \"h2://{addr}\"\n    backend_tls: {{ ca: \"{ca_path}\", sni: ws.internal }}\n"), opts());
+        let p = proxy(&format!("sites:\n  a.test:\n    to: \"h2c://{addr}\"\n    health: off\n"), opts());
         client(move || {
-            let mut s = connect(p);
-            s.write_all(b"GET /ws HTTP/1.1\r\nHost: a.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n").unwrap();
-            read_resp(&mut s, &mut Vec::new(), true).unwrap()
+            for _ in 0..3 {
+                let (_, answer) = ask(p, "/ws");
+                assert!(answer.head.starts_with("HTTP/1.1 101 "), "{}", answer.head);
+            }
         })
-        .await
+        .await;
     });
-    std::fs::remove_file(&ca).unwrap();
-    assert_eq!(answer.status, 101);
+}
+
+#[test]
+fn the_configuration_can_keep_it_to_http1() {
+    let ws = server(echo);
+    rt::block_on(async move {
+        let p = proxy(&format!("sites:\n  a.test:\n    to:\n      - {{ addr: \"h2c://{ws}\", websocket: h1 }}\n    health: off\n"), opts());
+        client(move || {
+            let (_, answer) = ask(p, "/ws");
+            assert!(answer.head.starts_with("HTTP/1.1 101 "), "{}", answer.head);
+        })
+        .await;
+    });
 }

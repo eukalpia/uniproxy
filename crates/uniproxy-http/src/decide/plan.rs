@@ -40,6 +40,8 @@ pub(crate) struct Plan {
     pub client_close: bool,
     pub expect_continue: bool,
     pub upgrade: bool,
+    /// The `upgrade` is to WebSocket and nothing else.
+    pub websocket: bool,
     /// What the application is told, on a route to FastCGI.
     pub fastcgi: Option<Rc<Asked>>,
     /// `TE: trailers`: the client takes trailers, and knows what to do with them.
@@ -185,6 +187,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         client_close: d.close,
         expect_continue: expects_continue(received.headers),
         upgrade,
+        websocket: upgrade && header(received.headers, b"upgrade").is_some_and(|v| v.trim_ascii().eq_ignore_ascii_case(b"websocket")),
         fastcgi,
         wants_trailers: header(received.headers, b"te").is_some_and(names_trailers),
         hash_key: proxy.hash_by.as_ref().and_then(|h| h.key(req.target, req.headers)),

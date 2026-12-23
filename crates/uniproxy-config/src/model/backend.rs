@@ -22,6 +22,9 @@ pub struct Backend {
     /// Speak HTTP/2 to the server: `h2c://host:port` in the clear, `h2://host` over TLS (there
     /// a server that only knows HTTP/1.1 gets that), or `http2: true`.
     pub http2: bool,
+    /// `websocket: h1`: a WebSocket never goes to it as a stream of HTTP/2 (HAProxy `ws h1`).
+    /// Otherwise it does when the server says that it takes it (RFC 8441).
+    pub websocket_h1: bool,
     /// HAProxy `slowstart`: после возврата в строй вес растёт от нуля до полного за это время.
     pub slowstart: Option<Duration>,
     /// Значение persistence-cookie, которое называет этот сервер (`cookie: <значение>`).
@@ -100,6 +103,7 @@ impl Backend {
             max_connections: None,
             tls: false,
             http2: false,
+            websocket_h1: false,
             slowstart: None,
             cookie: None,
             name: None,

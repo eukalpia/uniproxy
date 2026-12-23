@@ -44,6 +44,16 @@ fn server(options: &str) -> String {
 }
 
 #[test]
+fn a_websocket_can_be_kept_to_http1() {
+    let of = |options: &str| proxy_of(&server(options)).backends[0].websocket_h1;
+    assert!(of("http2: true, websocket: h1"));
+    assert!(!of("http2: true, websocket: auto"));
+    assert!(!of("http2: true"));
+    let e = errors(&server("http2: true, websocket: h2"));
+    assert!(e.iter().any(|m| m.contains("auto или h1")), "{e:?}");
+}
+
+#[test]
 fn proxy_v2_says_what_the_header_has_besides_the_addresses() {
     let b = proxy_of(&server("proxy_v2: { send: [tls_cn, checksum], fields: { 0x20: \"%[src]\", 225: x } }")).backends[0].clone();
     let v2 = b.proxy_v2.unwrap();

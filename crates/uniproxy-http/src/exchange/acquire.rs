@@ -38,8 +38,10 @@ pub(super) struct Choice<'a> {
     pub sticking: Option<&'a Sticking>,
     /// `prefer_last_server`: the number of the server where this client connection went before.
     pub prefer: Option<u64>,
-    /// The request asks for another protocol, which only HTTP/1.1 can switch to.
+    /// The request asks for another protocol, which only HTTP/1.1 can switch to,
     pub upgrade: bool,
+    /// except for this one, which has a way over HTTP/2.
+    pub websocket: bool,
     /// The servers are of a FastCGI application, which is told this.
     pub fastcgi: Option<&'a Rc<fastcgi::Asked>>,
     pub times: Times,
@@ -118,6 +120,7 @@ impl<'a> Choice<'a> {
             sticking: plan.sticking.as_deref(),
             prefer: from.last_server.filter(|_| route.prefer_last_server),
             upgrade: plan.upgrade,
+            websocket: plan.websocket,
             fastcgi: plan.fastcgi.as_ref(),
             times: plan.times,
         }
@@ -200,12 +203,13 @@ impl<'a> Choice<'a> {
                 return Ok(Acquired::new(self.w, self.alone(c), lease, true, ex));
             }
             // Boxed: most requests find a connection that is open.
-            let opened = match http2 {
-                true => Box::pin(self.w.sessions.connect(server, proxy, self.times.connect, self.timing())).await,
-                false => match Box::pin(upstream::connect_http1(server, proxy, self.times.connect)).await {
-                    Ok(c) => Opened::Http1(c),
-                    Err(e) => Opened::Failed(Some(e)),
-                },
+            let limit = self.times.connect;
+            let opened = if http2 {
+                Box::pin(self.w.sessions.connect(server, proxy, limit, self.timing())).await
+            } else if self.websocket && server.http2 && !server.websocket_h1 {
+                Box::pin(self.w.sessions.connect_websocket(server, proxy, limit, self.timing())).await
+            } else {
+                Box::pin(upstream::connect_http1(server, proxy, limit)).await.into()
             };
             let (conn, reused) = match opened {
                 Opened::Http2 { call, reused } => (ServerConn::http2(call), reused),

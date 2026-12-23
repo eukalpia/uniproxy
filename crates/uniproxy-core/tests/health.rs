@@ -33,10 +33,10 @@ pub(crate) fn fast_params() -> CheckParams {
     }
 }
 
-/// A port that refuses connections (bound and released).
+/// An address where nothing listens: the system gives port 1 to nobody, not to a test that runs at
+/// the same time either.
 fn dead_addr() -> SocketAddr {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap()
+    ([127, 0, 0, 1], 1).into()
 }
 
 /// Polls `cond` every 5 ms until it holds or `limit` passes; returns the elapsed time.
@@ -74,7 +74,10 @@ fn server_goes_down_after_fall_failures() {
 #[test]
 fn server_comes_back_after_rise_successes() {
     rt::block_on(async {
-        let addr = dead_addr();
+        // Nothing listens there yet, and the system gives such a port to nobody else.
+        let from = std::process::id();
+        let mut ports = (0..22_000).map(|n| SocketAddr::from(([127, 0, 0, 1], 10_000 + (from.wrapping_add(n) % 22_000) as u16)));
+        let addr = ports.find(|a| std::net::TcpListener::bind(a).is_ok()).unwrap();
         let pool = Pool::new(vec![(addr, 1, false)], Algo::RoundRobin);
         rt::spawn(check_all(&pool, fast_params()));
         let p = pool.clone();

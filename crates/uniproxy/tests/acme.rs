@@ -3,11 +3,12 @@
 //!
 //! ACME_PEBBLE=1 cargo test -p uniproxy --test all -- acme:: --ignored --nocapture
 
-use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use crate::support::free_port;
 
 const IMAGE: &str = "ghcr.io/letsencrypt/pebble@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef";
 const BIN: &str = env!("CARGO_BIN_EXE_uniproxy");
@@ -27,10 +28,6 @@ impl Drop for Cleanup {
         docker(&["rm", "-fv", &self.0]);
         let _ = std::fs::remove_dir_all(&self.2);
     }
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 /// Does a TLS handshake for `name` succeed, presenting a certificate for that name?

@@ -41,9 +41,10 @@ fn base(every_ms: u64, probe: Probe) -> CheckParams {
     }
 }
 
+/// An address where nothing listens: the system gives port 1 to nobody, not to a test that runs at
+/// the same time either.
 fn dead_addr() -> SocketAddr {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap()
+    ([127, 0, 0, 1], 1).into()
 }
 
 /// Polls `cond` every 5 ms until it holds or `limit` passes; returns the elapsed time.

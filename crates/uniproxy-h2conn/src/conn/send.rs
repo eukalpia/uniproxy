@@ -3,8 +3,15 @@
 use super::*;
 
 impl Connection {
+    /// Whether the server takes extended CONNECT (RFC 8441), a stream for another protocol.
+    /// `None`: its SETTINGS are not here yet.
+    pub fn takes_connect_protocol(&self) -> Option<bool> {
+        (self.phase == Phase::Running).then_some(self.peer_connect_protocol)
+    }
+
     /// Opens a stream with a request (client side). `end_stream`: it has no body. The fields are
-    /// validated like those of [`Connection::send_headers`].
+    /// validated like those of [`Connection::send_headers`]; `:protocol` only for a server that
+    /// [takes it](Connection::takes_connect_protocol).
     pub fn open(&mut self, fields: &[(&[u8], &[u8])], end_stream: bool) -> Result<u32, SendError> {
         if self.closed.is_some() {
             return Err(SendError::Closed);
@@ -13,7 +20,12 @@ impl Connection {
             return Err(SendError::NoCapacity);
         }
         let stream = if self.highest == 0 { 1 } else { self.highest + 2 };
-        self.check_fields(stream, MessageKind::Request, fields)?;
+        let kind = match fields.iter().any(|&(n, _)| n == b":protocol") {
+            true if self.takes_connect_protocol() != Some(true) => return Err(SendError::InvalidFields),
+            true => MessageKind::ExtendedConnect,
+            false => MessageKind::Request,
+        };
+        self.check_fields(stream, kind, fields)?;
         self.highest = stream;
         let mut st = Stream::new(self.cfg.initial_window_size, self.peer_initial_window);
         st.head_sent = true;

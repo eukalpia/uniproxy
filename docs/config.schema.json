@@ -287,6 +287,14 @@
               "pattern": "^([A-Za-z0-9_.-]{1,64}/)?[A-Za-z0-9_.-]{1,64}$",
               "type": "string"
             },
+            "websocket": {
+              "default": "auto",
+              "description": "Как WebSocket идёт к серверу с http2: auto — потоком HTTP/2, если сервер это умеет (RFC 8441), иначе соединением HTTP/1.1; h1 — всегда HTTP/1.1 (HAProxy ws).",
+              "enum": [
+                "auto",
+                "h1"
+              ]
+            },
             "weight": {
               "default": 1,
               "description": "0: только клиенты, уже закреплённые за сервером (cookie, stick, use_server).",

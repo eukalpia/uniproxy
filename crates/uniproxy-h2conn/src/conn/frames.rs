@@ -117,6 +117,8 @@ impl Connection {
                 setting_id::MAX_FRAME_SIZE => self.peer_max_frame = value,
                 setting_id::MAX_HEADER_LIST_SIZE => self.peer_max_header_list = Some(value),
                 setting_id::MAX_CONCURRENT_STREAMS => self.peer_max_streams = value,
+                // Who has said so may not take it back (RFC 8441 3).
+                setting_id::ENABLE_CONNECT_PROTOCOL => self.peer_connect_protocol |= value == 1,
                 setting_id::ENABLE_PUSH if self.role == Role::Client && value != 0 => {
                     return Err(self.fail(ErrorCode::PROTOCOL_ERROR, "ENABLE_PUSH from a server"));
                 }

@@ -108,6 +108,10 @@ fn strings(list: &[HeaderField]) -> Fields {
 
 /// A server in the clear. `script` gets every event, and `None` every few milliseconds.
 pub fn h2_backend(script: impl Fn(&mut H2Conn, Option<&Event>) + 'static) -> H2Backend {
+    h2_backend_with(Settings::default(), script)
+}
+
+pub fn h2_backend_with(settings: Settings, script: impl Fn(&mut H2Conn, Option<&Event>) + 'static) -> H2Backend {
     let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = l.local_addr().unwrap();
     let (seen, connections, script) = (Rc::new(RefCell::new(Vec::new())), Rc::new(Cell::new(0)), Rc::new(script));
@@ -115,8 +119,8 @@ pub fn h2_backend(script: impl Fn(&mut H2Conn, Option<&Event>) + 'static) -> H2B
     rt::spawn(async move {
         while let Ok((s, _)) = l.accept().await {
             let number = count.replace(count.get() + 1);
-            let (seen, script) = (seen2.clone(), script.clone());
-            rt::spawn(async move { h2_serve(&s, number, &seen, &*script).await });
+            let (seen, script, h2) = (seen2.clone(), script.clone(), Connection::server(settings.clone()));
+            rt::spawn(async move { h2_serve_as(h2, &s, number, &seen, &*script).await });
         }
     });
     H2Backend { addr, seen, connections }
@@ -129,7 +133,17 @@ pub async fn h2_serve(
     seen: &RefCell<Vec<H2Seen>>,
     script: &dyn Fn(&mut H2Conn, Option<&Event>),
 ) {
-    let mut c = H2Conn { number, h2: Connection::server(Settings::default()), raw: Vec::new(), waiting: Vec::new() };
+    h2_serve_as(Connection::server(Settings::default()), s, number, seen, script).await
+}
+
+async fn h2_serve_as(
+    h2: Connection,
+    s: &impl AsyncStream,
+    number: u32,
+    seen: &RefCell<Vec<H2Seen>>,
+    script: &dyn Fn(&mut H2Conn, Option<&Event>),
+) {
+    let mut c = H2Conn { number, h2, raw: Vec::new(), waiting: Vec::new() };
     let mut buf = Vec::new();
     loop {
         let fed = c.h2.feed(&buf, 0);

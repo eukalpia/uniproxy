@@ -14,7 +14,7 @@
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 63 | 55 | 9 | 3 | 71 | 50.3% |
 | Действия правил (4.3 / 4.4) | 82 | 40 | 14 | 3 | 10 | 15 | 69.4% |
 | Опции bind (5.1) | 82 | 30 | 8 | 4 | 8 | 32 | 51.4% |
-| Опции server и default-server (5.2) | 129 | 61 | 20 | 2 | 5 | 41 | 58.9% |
+| Опции server и default-server (5.2) | 129 | 62 | 20 | 2 | 5 | 40 | 59.7% |
 | Секция resolvers (5.3.2) | 7 | 3 | 3 | 1 | 0 | 0 | 78.6% |
 | Кеш (6.2) | 7 | 5 | 1 | 0 | 0 | 1 | 78.6% |
 | Флаги ACL (7.1) | 7 | 5 | 2 | 0 | 0 | 0 | 85.7% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 44 | 42 | 0 | 4 | 64 | 43.3% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 0 | 0 | 10 | 0.0% |
-| **Итого** | **2035** | **985** | **282** | **46** | **149** | **573** | **62.1%** |
+| **Итого** | **2035** | **986** | **282** | **46** | **149** | **572** | **62.2%** |
 
 ## Обозначения статусов
 
@@ -901,7 +901,7 @@
 | `verify` | 5.2 (стр. 21157) | partial | backend_tls.verify -> crates/uniproxy-config/src/decode.rs; тест unverifiable_backends_are_refused_by_default | задаётся на маршрут (backend_tls), не на сервер; значения none и required |
 | `verifyhost` | 5.2 (стр. 21174) | done | backend_tls.verify_host -> crates/uniproxy-tls/src/client.rs (VerifyAs); тест verify_host_is_checked_against_the_certificate_and_the_sni_stays | имя проверяется вместо SNI; SNI остаётся прежним; задаётся на маршрут, не на сервер |
 | `weight` | 5.2 (стр. 21187) | done | backend.weight 0..256 -> crates/uniproxy-core/src/lb/server.rs; тесты round_robin_respects_weights, a_server_with_weight_0_serves_only_its_own_clients | взвешенный round-robin |
-| `ws` | 5.2 (стр. 21200) | todo |  |  |
+| `ws` | 5.2 (стр. 21200) | done | to[].websocket: auto \| h1 (crates/uniproxy-config/src/decode/backend.rs) -> crates/uniproxy-http/src/h2/origin.rs (connect_websocket), h2/call.rs; импорт: crates/uniproxy-import/src/interp/server.rs; тесты: uniproxy-http tests/websocket.rs a_server_of_http2_gets_a_stream, a_server_of_http2_that_does_not_take_it_gets_http1, the_configuration_can_keep_it_to_http1; uniproxy-import tests/directives.rs ws_chooses_the_protocol_of_a_websocket | auto спрашивает сервер (SETTINGS_ENABLE_CONNECT_PROTOCOL) и при отказе идёт по HTTP/1.1; ws h2 становится auto: вместо ошибки от сервера без RFC 8441 — HTTP/1.1 |
 
 ## Секция resolvers (5.3.2)
 

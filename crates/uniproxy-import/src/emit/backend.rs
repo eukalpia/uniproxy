@@ -24,6 +24,9 @@ pub(super) fn backends(list: &[Backend]) -> String {
                 if b.http2 {
                     s.push_str(", http2: true");
                 }
+                if b.websocket_h1 {
+                    s.push_str(", websocket: h1");
+                }
                 if let Some(d) = b.slowstart {
                     let _ = write!(s, ", slowstart: {}", quote(&format_ms(d.as_millis() as u64)));
                 }

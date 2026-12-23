@@ -178,6 +178,27 @@ fn a_server_that_breaks_the_protocol_loses_the_connection() {
     assert!(conn.feed(&Server::ping([0; 8]), 0).is_err(), "SETTINGS come first");
 }
 
+/// RFC 8441: a client may ask for another protocol once the server has said that it takes that.
+#[test]
+fn a_stream_for_another_protocol_waits_for_the_word_of_the_server() {
+    let ask: &[(&[u8], &[u8])] = &[(b":method", b"CONNECT"), (b":protocol", b"websocket"), (b":scheme", b"http"), (b":path", b"/"), (b":authority", b"example.test")];
+    let mut early = Connection::client(Settings::client());
+    assert_eq!((early.takes_connect_protocol(), early.open(ask, false)), (None, Err(SendError::InvalidFields)));
+    let (mut without, _) = client(&[]);
+    assert_eq!((without.takes_connect_protocol(), without.open(ask, false)), (Some(false), Err(SendError::InvalidFields)));
+    let (mut conn, mut server) = client(&[(setting_id::ENABLE_CONNECT_PROTOCOL, 1)]);
+    // Later SETTINGS that say nothing about it, or take it back, change nothing.
+    for values in [&[][..], &[(setting_id::ENABLE_CONNECT_PROTOCOL, 0)]] {
+        feed_all(&mut conn, &Server::settings(values)).unwrap();
+        assert_eq!(conn.takes_connect_protocol(), Some(true));
+    }
+    let id = conn.open(ask, false).unwrap();
+    assert_eq!(conn.send_data(id, b"up", false), Ok(2));
+    let wire = [server.headers(id, &[(b":status", b"200")], false), Server::data(id, b"down", false)].concat();
+    feed_all(&mut conn, &wire).unwrap();
+    assert_eq!(events(&mut conn), [response(id, &[(":status", "200")], false), data(id, b"down", false)]);
+}
+
 /// Late frames for a stream that we gave up are normal, and their bytes return to the window.
 #[test]
 fn a_cancelled_stream_swallows_what_was_on_its_way() {

@@ -29,7 +29,7 @@ fn cfg() -> TcpProxyConfig {
 }
 
 fn dead_addr() -> SocketAddr {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
+    ([127, 0, 0, 1], 1).into()
 }
 
 /// Echo backend inside the runtime.

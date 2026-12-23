@@ -47,6 +47,8 @@ pub struct ServerSpec {
     pub tls: Option<ServerTls>,
     /// HTTP/2 to the server (see [`Server::http2`]).
     pub http2: bool,
+    /// Never a WebSocket over HTTP/2.
+    pub websocket_h1: bool,
     /// PROXY header sent first on each new connection (see [`Server::introduction`]).
     pub send_proxy: Introduction,
     /// Starts in maintenance (HAProxy `disabled`): no traffic until the admin state is set to ready.
@@ -81,6 +83,7 @@ impl ServerSpec {
             max_connections: None,
             tls: None,
             http2: false,
+            websocket_h1: false,
             send_proxy: Introduction::default(),
             disabled: false,
             maxqueue: 0,
@@ -104,6 +107,7 @@ impl ServerSpec {
             max_connections: b.max_connections,
             tls,
             http2: b.http2,
+            websocket_h1: b.websocket_h1,
             send_proxy,
             disabled: b.disabled,
             maxqueue: b.maxqueue,

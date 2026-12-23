@@ -141,6 +141,9 @@ pub(super) trait Side: Sized + 'static {
 
     /// The peer takes no more streams.
     fn going_away(&self) {}
+
+    /// Something has arrived.
+    fn heard(_: &Link<Self>) {}
 }
 
 /// One connection.
@@ -304,6 +307,7 @@ impl<S: Side> Link<S> {
                 buf.advance(n);
             }
             let events = self.dispatch();
+            S::heard(self);
             self.flush_soon();
             // On an error a GOAWAY is queued; `run` flushes it.
             let Ok(consumed) = fed else { return };

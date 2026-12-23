@@ -33,6 +33,8 @@ pub(super) struct Origin {
     /// How long it stays without a request.
     max_idle: Duration,
     last_used: Cell<Instant>,
+    /// Opens with the server's SETTINGS, or with the end of the connection.
+    settled: Gate,
 }
 
 impl Origin {
@@ -66,6 +68,19 @@ impl Side for Origin {
     fn going_away(&self) {
         self.retired.set(true);
     }
+
+    fn heard(link: &Link<Self>) {
+        if !link.side.settled.done.get() && link.conn.borrow().takes_connect_protocol().is_some() {
+            link.side.settled.open();
+        }
+    }
+}
+
+/// Whether the server of `link` takes a WebSocket as a stream. `None`: it does not say, within
+/// `limit`.
+pub(super) async fn takes_websocket(link: &Link<Origin>, limit: Duration) -> Option<bool> {
+    let _ = rt::timeout(limit, link.side.settled.wait()).await;
+    link.conn.borrow().takes_connect_protocol()
 }
 
 /// Takes no more requests on `link`; those on their way go on.
@@ -75,7 +90,7 @@ pub(super) fn retire(link: &Link<Origin>) {
     link.flush_soon();
 }
 
-/// Someone is connecting; the others wait for the result.
+/// Something that several requests wait for: that one of them has connected, for example.
 #[derive(Default)]
 struct Gate {
     done: Cell<bool>,
@@ -84,6 +99,13 @@ struct Gate {
 }
 
 impl Gate {
+    fn open(&self) {
+        self.done.set(true);
+        for w in self.waiting.take() {
+            w.wake();
+        }
+    }
+
     async fn wait(&self) {
         poll_fn(|cx| {
             if self.done.get() {
@@ -109,10 +131,7 @@ struct Opening<'a> {
 impl Drop for Opening<'_> {
     fn drop(&mut self) {
         self.of.opening.borrow_mut().remove(self.key);
-        self.gate.done.set(true);
-        for w in self.gate.waiting.take() {
-            w.wake();
-        }
+        self.gate.open();
     }
 }
 
@@ -126,6 +145,15 @@ pub(crate) enum Opened {
     Failed(Option<io::Error>),
 }
 
+impl From<io::Result<Upstream>> for Opened {
+    fn from(connected: io::Result<Upstream>) -> Opened {
+        match connected {
+            Ok(io) => Opened::Http1(io),
+            Err(e) => Opened::Failed(Some(e)),
+        }
+    }
+}
+
 /// Requests share a connection to a server if it announced the same client to it, or none.
 type Shared = (Key, Option<Announce>);
 
@@ -133,19 +161,24 @@ type Shared = (Key, Option<Announce>);
 /// request. Otherwise clients that come and go would leave as many open as they like.
 const MOST_ANNOUNCED: usize = 1024;
 
+/// How long a server that does not take a WebSocket over HTTP/2 is believed.
+const ASK_AGAIN: Duration = Duration::from_secs(60);
+
 /// The HTTP/2 connections of a thread to all servers.
 pub(crate) struct Sessions {
     open: RefCell<HashMap<Shared, Vec<Rc<Link<Origin>>>>>,
     opening: RefCell<HashMap<Shared, Rc<Gate>>>,
     /// Servers that chose HTTP/1.1 when they last had the choice.
     http1: RefCell<HashSet<Key>>,
+    /// Servers of HTTP/2 that do not take a WebSocket over it, and when they said so.
+    no_websocket: RefCell<HashMap<Key, Instant>>,
     /// The settings of our side of each connection to a server (`limits.http2_upstream`).
     client: uniproxy_h2conn::Settings,
 }
 
 impl Sessions {
     pub(crate) fn new(client: uniproxy_h2conn::Settings) -> Self {
-        Sessions { open: RefCell::default(), opening: RefCell::default(), http1: RefCell::default(), client }
+        Sessions { open: RefCell::default(), opening: RefCell::default(), http1: RefCell::default(), no_websocket: RefCell::default(), client }
     }
 
     /// A stream on a connection to `server` that is already there and announced `proxy`.
@@ -202,6 +235,34 @@ impl Sessions {
         Opened::Http2 { call: Box::new(Call::new(link)), reused: false }
     }
 
+    /// Reaches `server` for a WebSocket: a stream of a shared connection if the server takes that
+    /// (RFC 8441), or else a connection of HTTP/1.1.
+    pub async fn connect_websocket(self: &Rc<Self>, server: &Server, proxy: Option<Announce>, limit: Duration, timing: Timing) -> Opened {
+        let key = (Key::of(server, server.addr()), proxy);
+        let refused = self.no_websocket.borrow().get(&key.0).is_some_and(|&at| rt::now() < at + ASK_AGAIN);
+        let opened = match self.join_key(server, &key) {
+            Some(call) => Some(Opened::Http2 { call, reused: true }),
+            // A connection only to ask is not worth it each time.
+            None if refused => None,
+            None => Some(self.connect(server, key.1.clone(), limit, timing).await),
+        };
+        match opened {
+            Some(Opened::Http2 { mut call, reused }) => match call.takes_websocket(limit).await {
+                Some(true) => {
+                    call.is_websocket();
+                    return Opened::Http2 { call, reused };
+                }
+                Some(false) => {
+                    self.no_websocket.borrow_mut().insert(key.0, rt::now());
+                }
+                None => {} // it may be one of HTTP/1.1 only
+            },
+            Some(other) => return other,
+            None => {}
+        }
+        upstream::connect_http1(server, key.1, limit).await.into()
+    }
+
     fn start(self: &Rc<Self>, key: Shared, io: Upstream, timing: Timing) -> Rc<Link<Origin>> {
         let io = Rc::new(io);
         let stays = key.1.is_none() || self.open.borrow().len() < MOST_ANNOUNCED;
@@ -211,6 +272,7 @@ impl Sessions {
             retired: Cell::new(false),
             max_idle: if stays { timing.max_idle } else { Duration::ZERO },
             last_used: Cell::new(rt::now()),
+            settled: Gate::default(),
         };
         let link = Link::new(Connection::client(self.client.clone()), side, timing.epoch);
         self.open.borrow_mut().entry(key.clone()).or_default().push(link.clone());
@@ -219,6 +281,7 @@ impl Sessions {
             let ticker = rt::spawn(tick(running.clone()));
             running.run(io, rt::buf_pool().get(), timing.write_timeout).await;
             ticker.abort();
+            running.side.settled.open();
             let mut open = all.open.borrow_mut();
             if let Some(links) = open.get_mut(&key) {
                 links.retain(|l| !Rc::ptr_eq(l, &running));

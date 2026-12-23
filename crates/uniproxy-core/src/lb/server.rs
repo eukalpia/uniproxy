@@ -72,6 +72,8 @@ pub struct Server {
     pub tls: Option<crate::upstream::ServerTls>,
     /// HTTP/2 to the server: in the clear without asking first, over TLS if it agrees (ALPN).
     pub http2: bool,
+    /// A WebSocket goes to it over HTTP/1.1, whatever it says of HTTP/2 (HAProxy `ws h1`).
+    pub websocket_h1: bool,
     /// PROXY header sent first on each new connection to it (HAProxy `send-proxy`).
     pub(super) send_proxy: Introduction,
     /// HAProxy `max-reuse`; `None` — no limit.
@@ -164,6 +166,7 @@ impl Server {
             up_at_ms: AtomicU64::new(NEVER),
             tls: spec.tls,
             http2: spec.http2,
+            websocket_h1: spec.websocket_h1,
             send_proxy: spec.send_proxy,
             max_reuse: spec.max_reuse,
             active: AtomicU32::new(0),

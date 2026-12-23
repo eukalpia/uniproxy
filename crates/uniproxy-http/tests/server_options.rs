@@ -9,9 +9,10 @@ use support::*;
 use uniproxy_http::HttpOptions;
 use uniproxy_rt as rt;
 
-/// An address where nothing listens.
+/// An address where nothing listens: the system gives port 1 to nobody, not to a test that runs at
+/// the same time either.
 fn dead() -> SocketAddr {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
+    ([127, 0, 0, 1], 1).into()
 }
 
 #[test]

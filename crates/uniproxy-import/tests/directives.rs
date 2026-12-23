@@ -979,9 +979,17 @@ fn sni_auto_is_refused_and_its_negation_is_accepted() {
 
 #[test]
 fn keys_that_cannot_act_here_are_errors_not_silence() {
-    for word in ["id 7", "guid abc", "npn h2", "pool-low-conn 4", "pool-conn-name x", "ws auto"] {
+    for word in ["id 7", "guid abc", "npn h2", "pool-low-conn 4", "pool-conn-name x", "ws h3"] {
         let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 {word}")));
         assert!(!e.is_empty(), "{word} must be an error");
+    }
+}
+
+#[test]
+fn ws_chooses_the_protocol_of_a_websocket() {
+    assert!(server_with("proto h2 ws h1", "").websocket_h1);
+    for word in ["ws auto", "ws h2"] {
+        assert!(!server_with(&format!("proto h2 {word}"), "").websocket_h1, "{word}");
     }
 }
 

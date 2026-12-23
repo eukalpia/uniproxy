@@ -104,6 +104,8 @@ pub struct Connection {
     peer_max_header_list: Option<u32>,
     /// How many streams the server lets us open.
     peer_max_streams: u32,
+    /// The server takes extended CONNECT (RFC 8441).
+    peer_connect_protocol: bool,
     /// The server's GOAWAY: the last stream it will answer.
     peer_goaway: Option<u32>,
 
@@ -225,6 +227,7 @@ impl Connection {
             peer_max_frame: DEFAULT_MAX_FRAME_SIZE,
             peer_max_header_list: None,
             peer_max_streams: u32::MAX,
+            peer_connect_protocol: false,
             peer_goaway: None,
             unacked: VecDeque::new(),
             settings_since: None,

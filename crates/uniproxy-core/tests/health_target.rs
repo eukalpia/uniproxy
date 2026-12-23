@@ -44,9 +44,10 @@ fn build(port: Option<u16>, addr: Option<IpAddr>, send_proxy: Option<bool>, log_
     CheckParams::compile(&h, &AclSet::new()).unwrap()
 }
 
-/// An address where nothing listens any more.
+/// An address where nothing listens: the system gives port 1 to nobody, not to a test that runs at
+/// the same time either.
 fn closed() -> SocketAddr {
-    StdListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
+    ([127, 0, 0, 1], 1).into()
 }
 
 /// Every connection to `l` is read to its end on a thread; the first `n` of them are returned.
@@ -212,7 +213,7 @@ fn each_server_is_checked_in_its_own_way() {
         let src = format!(
             "tcp:\n  - listen: \":5432\"\n    health: {{ every: 1h, timeout: 1s, fall: 1 }}\n    to:\n      - {{ addr: \"{}\", check: off }}\n      - {{ addr: \"{}\", check: {{ every: 10ms }} }}\n",
             closed(),
-            closed()
+            SocketAddr::new(closed().ip(), 2)
         );
         let l = uniproxy_config::from_yaml(&src, "t.yaml").unwrap().tcp.remove(0);
         let acls = AclSet::new();

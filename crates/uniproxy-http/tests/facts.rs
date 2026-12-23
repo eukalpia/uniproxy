@@ -19,9 +19,10 @@ fn seen(sites: String) -> String {
     })
 }
 
-/// A server that is not there: nothing listens on its port any more.
+/// An address where nothing listens: the system gives port 1 to nobody, not to a test that runs at
+/// the same time either.
 fn nobody() -> SocketAddr {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
+    ([127, 0, 0, 1], 1).into()
 }
 
 /// Why the configuration is refused.

@@ -45,6 +45,8 @@ pub struct ServerParams {
     pub http2: Option<bool>,
     /// `max-reuse`: `Some(None)` is `-1`, no limit.
     pub max_reuse: Option<Option<u32>>,
+    /// `ws h1`
+    pub websocket_h1: Option<bool>,
     /// `slowstart`, миллисекунды.
     pub slowstart: Option<u64>,
     /// `verify none|required`.
@@ -166,10 +168,16 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
                 Some(Ok(ms)) => params.slowstart = Some(ms),
                 _ => cx.diags.error(line, "server: slowstart: неверное время"),
             },
-            "id" | "guid" | "npn" | "pool-low-conn" | "pool-conn-name" | "ws" => {
+            "id" | "guid" | "npn" | "pool-low-conn" | "pool-conn-name" => {
                 let _ = next_value(args, &mut i);
                 cx.diags.error(line, format!("server: параметр \"{opt}\" не переносится: {}", unsupported_reason(opt)));
             }
+            // `h2` insists on what `auto` does with a server that can.
+            "ws" => match next_value(args, &mut i).as_deref() {
+                Some("auto" | "h2") => params.websocket_h1 = Some(false),
+                Some("h1") => params.websocket_h1 = Some(true),
+                _ => cx.diags.error(line, "server: ws: ожидалось auto, h1 или h2"),
+            },
             "max-reuse" => match next_value(args, &mut i).map(|w| w.parse::<i64>()) {
                 Some(Ok(-1)) => params.max_reuse = Some(None),
                 Some(Ok(n)) if (0..=i64::from(u32::MAX)).contains(&n) => params.max_reuse = Some(Some(n as u32)),
@@ -247,8 +255,7 @@ fn unsupported_reason(opt: &str) -> &'static str {
         "guid" => "глобальных идентификаторов серверов нет",
         "npn" => "NPN устарел и заменён ALPN; UniProxy NPN не реализует",
         "pool-low-conn" => "простаивающие соединения не переходят между потоками, порог не нужен",
-        "pool-conn-name" => "соединения группируются по адресу и имени TLS; свою группу задать нельзя",
-        _ => "UniProxy переносит websocket только через HTTP/1.1 Upgrade, выбрать протокол нельзя",
+        _ => "соединения группируются по адресу и имени TLS; свою группу задать нельзя",
     }
 }
 

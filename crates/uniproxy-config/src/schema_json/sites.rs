@@ -246,6 +246,7 @@ pub(super) fn backend_item_schema() -> Value {
                 "check": super::health::server_check_schema(),
                 "track": { "type": "string", "pattern": "^([A-Za-z0-9_.-]{1,64}/)?[A-Za-z0-9_.-]{1,64}$", "description": "Состояние этого сервера берётся у другого: [маршрут/]имя сервера. Без своих проверок." },
                 "max_reuse": { "type": "integer", "minimum": -1, "description": "Сколько раз соединение к этому серверу используется повторно после первого запроса, потом закрывается. -1 — без лимита, 0 — без keep-alive (HAProxy max-reuse)." },
+                "websocket": { "enum": ["auto", "h1"], "default": "auto", "description": "Как WebSocket идёт к серверу с http2: auto — потоком HTTP/2, если сервер это умеет (RFC 8441), иначе соединением HTTP/1.1; h1 — всегда HTTP/1.1 (HAProxy ws)." },
                 "maxqueue": { "type": "integer", "minimum": 0, "maximum": 10000000, "description": "Сколько закреплённых клиентов (cookie, stick, use_server) может ждать занятый сервер; остальных берёт другой. 0 — без лимита." },
                 "disabled": { "type": "boolean", "default": false, "description": "Сервер стартует выключенным (maintenance): трафика нет, пока `enable server` в runtime API не включит его. Перезагрузка читает конфиг заново." },
                 "on_marked_down": { "enum": ["shutdown-sessions"], "description": "Когда сервер упал или ушёл в обслуживание, его сессии закрываются сразу." },

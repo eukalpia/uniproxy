@@ -88,7 +88,7 @@ fn a_request_that_waits_in_the_queue_says_how_long_and_behind_how_many() {
 #[test]
 fn a_stage_that_was_not_reached_prints_minus_one() {
     // Nobody listens there: the server is named, and there was no connection.
-    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let nobody = "127.0.0.1:1";
     let site = format!("    to: {{ addr: \"{nobody}\" }}\n    health: off\n    http_request:\n      - \"deny if {{ path /no }}\"\n");
     let seen = log_lines("%ST %ts %s %Tw %Tc %Tr %Td", &site, 2, |p| {
         assert_eq!(one(p, b"GET /no HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap().status, 403);

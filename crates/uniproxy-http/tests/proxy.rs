@@ -163,7 +163,7 @@ fn pipelined_requests_are_answered_in_order() {
 #[test]
 fn backend_errors_map_to_502_503_504() {
     rt::block_on(async {
-        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let dead = ([127, 0, 0, 1], 1).into(); // nothing listens there
         let garbage = backend(|_| b"NOT HTTP AT ALL\r\n\r\n".to_vec());
         let silent = support::backend(|_| vec![]); // closes without answering
         let yaml = format!(

@@ -28,6 +28,7 @@ use crate::fields::Room;
 use crate::head::{method_bytes, reason};
 use crate::io::last_chunk;
 use crate::server_conn::Refusal;
+use crate::websocket::accept_of;
 
 /// A request that waited this long on a connection without a sign of life makes it suspect.
 const SILENCE: Duration = Duration::from_secs(1);
@@ -55,6 +56,8 @@ enum Sending {
     Head,
     Length(u64),
     Chunked(ChunkedDecoder),
+    /// Another protocol, until the end of the connection.
+    Raw,
     /// Everything has been sent, or the stream could not be opened (the answer says so).
     Done,
 }
@@ -77,6 +80,15 @@ enum Form {
     Done,
 }
 
+/// What the request is, as far as it matters for reading its response.
+enum Asks {
+    Content,
+    Head,
+    /// Extended CONNECT (RFC 8441), with the proof that a client of HTTP/1.1 gets, if it has sent
+    /// a key.
+    WebSocket { accept: Option<String> },
+}
+
 /// The response on its way out.
 struct Receiving {
     form: Form,
@@ -94,8 +106,7 @@ pub(crate) struct Call {
     /// The stream, once the request head has been sent.
     id: Cell<Option<u32>>,
     opened: Cell<Instant>,
-    /// The request was a HEAD.
-    head_request: Cell<bool>,
+    asks: RefCell<Asks>,
     reply: Rc<Reply>,
     sending: RefCell<Sending>,
     receiving: RefCell<Receiving>,
@@ -108,11 +119,22 @@ impl Call {
             link,
             id: Cell::new(None),
             opened: Cell::new(rt::now()),
-            head_request: Cell::new(false),
+            asks: RefCell::new(Asks::Content),
             reply: Rc::default(),
             sending: RefCell::new(Sending::Head),
             receiving: RefCell::new(Receiving { form: Form::Head, text: Vec::new(), text_at: 0, piece: Vec::new(), piece_at: 0 }),
         }
+    }
+
+    /// Whether the server takes a WebSocket on this stream. `None`: it does not say, within
+    /// `limit`.
+    pub(super) async fn takes_websocket(&self, limit: Duration) -> Option<bool> {
+        super::origin::takes_websocket(&self.link, limit).await
+    }
+
+    /// The request that will be written asks for a WebSocket, and goes out as extended CONNECT.
+    pub(super) fn is_websocket(&mut self) {
+        self.asks.replace(Asks::WebSocket { accept: None });
     }
 
     /// The connection underneath.
@@ -134,32 +156,46 @@ impl Call {
         };
         let body = request_body(&req).map_err(|_| bad("the request's framing"))?;
 
+        let websocket = matches!(*self.asks.borrow(), Asks::WebSocket { .. });
         let https = self.link.side.io.tls().is_some();
         let mut names: Vec<(Vec<u8>, &[u8])> = Vec::with_capacity(req.headers.len());
         let mut authority: &[u8] = b"";
         for h in req.headers {
             if h.name.eq_ignore_ascii_case(b"host") {
                 authority = h.value;
+            } else if websocket && h.name.eq_ignore_ascii_case(b"sec-websocket-key") {
+                // HTTP/2 has no need of it: the answer to it is ours to give.
+                let accept = std::str::from_utf8(h.value).ok().map(accept_of);
+                self.asks.replace(Asks::WebSocket { accept });
             } else if !is_hop_by_hop(h.name) {
                 names.push((h.name.to_ascii_lowercase(), h.value));
             }
         }
         let mut fields: Vec<(&[u8], &[u8])> = Vec::with_capacity(names.len() + 5);
-        fields.push((b":method", method_bytes(&req.method)));
+        if websocket {
+            fields.extend([(&b":method"[..], &b"CONNECT"[..]), (b":protocol", b"websocket")]);
+        } else {
+            fields.push((b":method", method_bytes(&req.method)));
+        }
         fields.push((b":scheme", if https { b"https" } else { b"http" }));
         fields.push((b":path", req.target));
         if !authority.is_empty() {
             fields.push((b":authority", authority));
         }
         fields.extend(names.iter().map(|(n, v)| (n.as_slice(), *v)));
-        // We take trailers, whether or not the client does; gRPC servers insist on it.
-        fields.push((b"te", b"trailers"));
+        if !websocket {
+            // We take trailers, whether or not the client does; gRPC servers insist on it.
+            fields.push((b"te", b"trailers"));
+        }
 
-        let bodyless = matches!(body, BodyKind::None | BodyKind::Length(0));
+        let bodyless = !websocket && matches!(body, BodyKind::None | BodyKind::Length(0));
         let opened = self.link.conn.borrow_mut().open(&fields, bodyless);
         self.link.flush_soon();
-        self.head_request.set(req.method == uniproxy_h1::Method::Head);
+        if req.method == uniproxy_h1::Method::Head {
+            self.asks.replace(Asks::Head);
+        }
         self.sending.replace(match body {
+            _ if websocket => Sending::Raw,
             _ if bodyless => Sending::Done,
             BodyKind::Length(n) => Sending::Length(n),
             _ => Sending::Chunked(ChunkedDecoder::keeping_trailers(limits)),
@@ -234,6 +270,11 @@ impl Call {
                     }
                 }
             }
+            Sending::Raw if bytes.is_empty() => {}
+            Sending::Raw => {
+                pos = bytes.len();
+                parts.push(0..pos);
+            }
             Sending::Head | Sending::Done => {}
         }
         if pos < bytes.len() {
@@ -289,7 +330,7 @@ impl Call {
             match r.form {
                 Form::Done => break,
                 Form::Head => match self.reply.heads.borrow_mut().pop_front() {
-                    Some((fields, end)) => r.form = response_head(&fields, end, self.head_request.get(), &mut r.text),
+                    Some((fields, end)) => r.form = response_head(&fields, end, &self.asks.borrow(), &mut r.text),
                     None => break,
                 },
                 Form::Raw | Form::Chunked => match inbox.pop() {
@@ -329,9 +370,15 @@ impl Call {
 }
 
 /// Writes a response head in its HTTP/1 form and says how what follows it is framed.
-fn response_head(fields: &[HeaderField], end: bool, head_request: bool, out: &mut Vec<u8>) -> Form {
+fn response_head(fields: &[HeaderField], end: bool, asks: &Asks, out: &mut Vec<u8>) -> Form {
     let status = fields.iter().find(|(n, _)| n == b":status").map_or(&b"502"[..], |(_, v)| v);
     let code = status.iter().fold(0u16, |n, d| n * 10 + u16::from(d - b'0')); // three digits, checked
+    if let Asks::WebSocket { accept } = asks
+        && (200..300).contains(&code)
+    {
+        switched(fields, accept.as_deref(), out);
+        return Form::Raw;
+    }
     out.extend_from_slice(b"HTTP/1.1 ");
     out.extend_from_slice(status);
     out.push(b' ');
@@ -348,7 +395,7 @@ fn response_head(fields: &[HeaderField], end: bool, head_request: bool, out: &mu
     let form = match code {
         100..=199 => Form::Head,
         204 | 304 => Form::Raw,
-        _ if head_request || has_length => Form::Raw,
+        _ if has_length || matches!(asks, Asks::Head) => Form::Raw,
         _ if end => {
             out.extend_from_slice(b"content-length: 0\r\n");
             Form::Raw
@@ -360,6 +407,19 @@ fn response_head(fields: &[HeaderField], end: bool, head_request: bool, out: &mu
     };
     out.extend_from_slice(b"\r\n");
     form
+}
+
+/// Writes the answer of HTTP/1.1 to a WebSocket that the server has taken.
+fn switched(fields: &[HeaderField], accept: Option<&str>, out: &mut Vec<u8>) {
+    out.extend_from_slice(b"HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\n");
+    let ours = |n: &[u8]| n.starts_with(b":") || n == b"content-length" || n == b"sec-websocket-accept";
+    let theirs = fields.iter().filter(|(n, _)| !ours(n)).map(|(n, v)| (n.as_slice(), v.as_slice()));
+    for (name, value) in theirs.chain(accept.map(|a| (&b"sec-websocket-accept"[..], a.as_bytes()))) {
+        for part in [name, b": ", value, b"\r\n"] {
+            out.extend_from_slice(part);
+        }
+    }
+    out.extend_from_slice(b"\r\n");
 }
 
 impl AsyncStream for Call {
@@ -384,7 +444,14 @@ impl AsyncStream for Call {
     }
 
     async fn shutdown_write(&self) -> io::Result<()> {
-        Ok(()) // a request ends by its framing
+        let raw = matches!(*self.sending.borrow(), Sending::Raw);
+        match self.id.get().filter(|_| raw) {
+            Some(id) => {
+                self.sending.replace(Sending::Done);
+                self.data(id, b"", true).await
+            }
+            None => Ok(()), // a request ends by its framing
+        }
     }
 }
 

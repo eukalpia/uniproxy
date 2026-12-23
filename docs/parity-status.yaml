@@ -3163,6 +3163,10 @@
   status: partial
   ours: "to: h2:// или h2c://, либо http2: true -> crates/uniproxy-http/src/h2/origin.rs, h2/call.rs; импорт: crates/uniproxy-import/src/interp/server.rs; тесты crates/uniproxy-http/tests/h2_backend.rs"
   note: "h1, h2 и fcgi (fastcgi: <приложение>); none нет"
+"server/ws":
+  status: done
+  ours: "to[].websocket: auto | h1 (crates/uniproxy-config/src/decode/backend.rs) -> crates/uniproxy-http/src/h2/origin.rs (connect_websocket), h2/call.rs; импорт: crates/uniproxy-import/src/interp/server.rs; тесты: uniproxy-http tests/websocket.rs a_server_of_http2_gets_a_stream, a_server_of_http2_that_does_not_take_it_gets_http1, the_configuration_can_keep_it_to_http1; uniproxy-import tests/directives.rs ws_chooses_the_protocol_of_a_websocket"
+  note: "auto спрашивает сервер (SETTINGS_ENABLE_CONNECT_PROTOCOL) и при отказе идёт по HTTP/1.1; ws h2 становится auto: вместо ошибки от сервера без RFC 8441 — HTTP/1.1"
 "server/ssl":
   status: done
   ours: "backend.tls (https:// или tls: true) -> crates/uniproxy-core/src/upstream.rs; тест https_backend_is_verified_against_the_given_ca_and_name"
