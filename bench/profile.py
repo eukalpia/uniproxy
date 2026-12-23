@@ -116,6 +116,13 @@ class Running:
             self.child.wait()
 
 
+def few(args):
+    """Та же нагрузка, но мало запросов сразу: под callgrind прокси в десятки раз медленнее, и от
+    большой пачки версии до d69cbb9 сочли бы себя перегруженными и стали бы рвать соединения."""
+    most = {"-c": "8", "-m": "2"}
+    return [most.get(before, arg) for before, arg in zip(["", *args], args)]
+
+
 def syscalls(tmp, binary, log, args):
     """Системные вызовы на запрос, по именам."""
     out = os.path.join(tmp, "strace.txt")
@@ -142,9 +149,9 @@ def instructions(tmp, binary, log, args):
         if old.startswith("callgrind.out"):
             os.remove(os.path.join(tmp, old))
     with Running(tmp, binary, log, ["valgrind", "-q", "--tool=callgrind", f"--callgrind-out-file={prefix}"]) as pid:
-        load(args, 2000)
+        load(few(args), 2000)
         subprocess.run(["callgrind_control", "-z", str(pid)], check=True, stdout=subprocess.DEVNULL)
-        load(args, REQUESTS)
+        load(few(args), REQUESTS)
         subprocess.run(["callgrind_control", "-d", str(pid)], check=True, stdout=subprocess.DEVNULL)
     dump = min((f for f in os.listdir(tmp) if f.startswith("callgrind.out.")), key=lambda f: int(f.rsplit(".", 1)[1]))
     text = subprocess.run(["callgrind_annotate", "--threshold=99.5", "--auto=no", os.path.join(tmp, dump)], check=True, capture_output=True, text=True).stdout
