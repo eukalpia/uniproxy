@@ -118,7 +118,7 @@ pub(crate) fn send<F: FnOnce() + Send + 'static>(errand: impl Fn() -> F) {
 const PATIENCE: Duration = Duration::from_secs(1);
 
 /// The answers of the threads to `question`, in no order; without those that say nothing in time.
-pub(crate) async fn ask<T: Send + 'static>(question: impl Fn() -> T + Send + Sync + 'static) -> Vec<T> {
+pub async fn ask<T: Send + 'static>(question: impl Fn() -> T + Send + Sync + 'static) -> Vec<T> {
     let (question, answers) = (Arc::new(question), Arc::new(Answers::<T>::default()));
     send(|| {
         let (question, reply) = (question.clone(), Reply::to(&answers));

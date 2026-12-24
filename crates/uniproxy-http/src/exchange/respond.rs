@@ -12,10 +12,11 @@ use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::sessions::Session;
 use uniproxy_h1::{BodyKind, Header, Limits, Method, Response, Status, Version, connection_tokens, parse_response, response_body};
 use uniproxy_route::RouteId;
-use uniproxy_rt::{self as rt, Parting};
+use uniproxy_rt::{self as rt, Parting, note};
 use uniproxy_rules::{Bandwidth, Suspend, TimeoutKind, Verdict};
 
 use super::acquire::Acquired;
+use super::checkcache;
 use super::{Answer, Body, Caller, Exchange, Fail, Head, Outlet, Owned, Source, compress};
 use uniproxy_core::greeting::session_of;
 
@@ -151,6 +152,10 @@ pub(super) async fn respond<O: Outlet>(
         }
     };
     ex.status = resp.status;
+    if route.checkcache && checkcache::blocks(plan.safe, resp.status, resp.headers) {
+        note!("server {}: a cookie that a cache could keep, the response is blocked", lease.server().name());
+        return Err(Fail::Answer(502, "PH"));
+    }
 
     let coded = match (&route.compress, &plan.compress) {
         (Some(policy), Some(req)) if !upgrade && shown_kind != BodyKind::None => {
@@ -398,7 +403,8 @@ pub(super) fn backend_view<'a>(conn: &'a ServerConn, lease: &Lease, reused: bool
 /// when the client does not hold a valid one yet), or put into the server's own cookie.
 fn persistence_cookie(plan: &Plan, route: &ProxyRoute, lease: &Lease, resp: &Response<'_, '_>) -> Option<Owned> {
     let cookie = route.cookie.as_deref().filter(|_| !plan.persistence.ignored)?;
-    let id = lease.server().cookie_id().unwrap_or_default();
+    let id = lease.server().cookie_id();
+    let id = id.as_deref().unwrap_or_default();
     if let Some(all) = cookie.rewrite_response(resp.headers, id) {
         return Some(all);
     }

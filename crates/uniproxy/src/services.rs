@@ -106,6 +106,11 @@ impl Services {
         let names = Arc::new(servers::names(config)?);
         let mail = Mail::build(config, names.clone(), &mail_host());
         let acls = acls(config, dir)?;
+        // Before anything has a variable.
+        uniproxy_rules::vars::set_limits(var_limits(config));
+        uniproxy_core::stick::count::set_codes(config.http_codes);
+        let global_vars = uniproxy_core::global_vars::compile(&config.global_vars, &acls)?;
+        uniproxy_core::global_vars::set(&global_vars)?;
         let stick = stick_tables(config, threads)?;
         let all = Common { config, runtime, threads, open_files, dir, names: &names, acls: &acls, mail: mail.as_ref(), stick: &stick };
         let files = Files::of(dir);
@@ -296,6 +301,7 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
     let names = Arc::new(servers::names(config)?);
     let mail = Mail::build(config, names.clone(), &mail_host());
     let acls = acls(config, dir)?;
+    uniproxy_core::global_vars::compile(&config.global_vars, &acls)?;
     for t in &config.tcp {
         let mut servers = Vec::new();
         for b in &t.backends {
@@ -350,6 +356,13 @@ fn with_servers(acls: &AclSet, servers: impl IntoIterator<Item = String>) -> Acl
     let servers = uniproxy_core::lb::names(servers).into_iter().collect();
     let backends = std::collections::HashMap::from([(String::new(), servers)]);
     acls.clone().with_names(uniproxy_acl::names::Names { backends, ..Default::default() })
+}
+
+/// `limits.vars`
+fn var_limits(config: &Config) -> uniproxy_rules::vars::Limits {
+    let uniproxy_config::model::VarLimits { global, proc, sess, txn, reqres, check } = config.limits.vars;
+    let [global, proc, sess, txn, reqres, check] = [global, proc, sess, txn, reqres, check].map(|n| usize::try_from(n).unwrap_or(usize::MAX));
+    uniproxy_rules::vars::Limits { global, proc, sess, txn, reqres, check }
 }
 
 /// What the ACLs of all listeners share: a file or a map that several use is one list, and the
@@ -428,6 +441,7 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
         }
         let shared = listen(runtime, address, &config.listen.https_opts)?;
         note!("https {}", shared.local_addr());
+        svc.attach_listener(true, shared.close_handle());
         svc = svc.with_https(&h.hosts, shared.local_addr().port().unwrap_or(443));
         if let Some(list) = &h.crt {
             svc = svc.with_crt_lists(list.clone());
@@ -437,6 +451,7 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
             if let Some(port) = http3::advertised(listen, &listener) {
                 svc = svc.with_http3(port);
             }
+            svc.attach_listener(true, listener.close_handle());
             http3 = Some(listener);
         }
         acme = h.acme;
@@ -445,6 +460,7 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
     let shared = config.listen.http.as_ref().map(|a| listen(runtime, a, &config.listen.http_opts)).transpose()?;
     if let Some(s) = &shared {
         note!("http {} -> {} site(s), {threads} thread(s)", s.local_addr(), config.sites.len());
+        svc.attach_listener(false, s.close_handle());
     }
     let of = |o: &ListenOptions| Entrance { proxy_protocol: o.proxy_protocol, idle_ping: o.idle_ping };
     let own = (of(&config.listen.http_opts), of(&config.listen.https_opts));
@@ -593,6 +609,7 @@ fn tcp(all: &Common<'_>, t: &TcpListener, tls: Option<Handshake>, global: &Arc<G
     let shared = listen(all.runtime, &t.listen, &t.listen_opts)?;
     let limits = Frontend { max_connections: t.max_connections, max_per_second: t.max_connections_per_second.unwrap_or(0), tls: tls.is_some() };
     let gate = Gate::of(format!("tcp:{}", shared.local_addr()), limits, global.clone());
+    gate.attach(shared.close_handle());
     Ok(Tcp {
         shared,
         pool: Pool::with_limits(specs, algo),

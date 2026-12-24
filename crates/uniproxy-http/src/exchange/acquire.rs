@@ -171,7 +171,11 @@ impl<'a> Choice<'a> {
         {
             return Ok(l);
         }
-        if let Some(l) = self.prefer.filter(|&n| tries.last != Some(n)).and_then(|n| picker.pick_again(n, &tries.avoid)) {
+        if let Some(n) = self.prefer.filter(|&n| tries.last != Some(n))
+            && let Some(server) = picker.kept_seat(n, &tries.avoid, self.route.max_keep_alive_queue)
+            && let pick = picker.wait_for(&server, false, self.times.queue)
+            && let Some(l) = in_line(pick, || server.queued(), &mut ahead.server).await.map_err(failure)?
+        {
             return Ok(l);
         }
         let mut avoid = tries.avoid.clone();
@@ -275,7 +279,7 @@ impl<'a> Choice<'a> {
     /// Whether `lease` is for the server the client's cookie names, or the one a stick match
     /// found. Such a server stays the target of the retries, unless one of them redispatches.
     pub(super) fn is_pinned(&self, lease: &Lease) -> bool {
-        self.persistence.cookie.as_ref().is_some_and(|c| lease.server().cookie_id() == Some(&c.server))
+        self.persistence.cookie.as_ref().is_some_and(|c| lease.server().cookie_id().is_some_and(|id| *id == *c.server))
             || self.sticking.is_some_and(|st| st.found(lease.server().stick_id()))
     }
 }

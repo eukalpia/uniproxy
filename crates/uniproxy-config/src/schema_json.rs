@@ -142,6 +142,9 @@ fn schema() -> Value {
                 "description": "Проверки, которые маршруты (health: имя) и серверы (check: имя) берут по имени. Каждая — блок health.",
                 "additionalProperties": { "$ref": "#/$defs/health" }
             },
+            "set_vars": set_vars_schema(),
+            "http_err_codes": codes_schema("Какие ответы — ошибки клиента для счётчиков: \"400-499 -404 +503\" (HAProxy http-err-codes)."),
+            "http_fail_codes": codes_schema("Какие ответы — сбои сервера для счётчиков: \"+501\" (HAProxy http-fail-codes)."),
             "sites": sites::sites_schema(),
             "tcp": tcp_schema(),
         },
@@ -480,8 +483,38 @@ fn limits_schema() -> Value {
         "http2": http2_schema(),
         "http2_upstream": http2_upstream_schema(),
         "http3": http3::limits_schema(),
-        "sockets": sockets_schema()
+        "sockets": sockets_schema(),
+        "vars": var_limits_schema()
     }), &[])
+}
+
+/// `limits.vars`
+fn var_limits_schema() -> Value {
+    let size = |of: &str| json!({ "anyOf": [{ "type": "integer", "minimum": 0 }, { "$ref": "#/$defs/size" }], "description": format!("Байт на {of}. 0, как и по умолчанию, — без предела.") });
+    object(json!({
+        "global": size("переменные всех областей вместе (HAProxy tune.vars.global-max-size)"),
+        "proc": size("то же, что global: переменные процесса считаются вместе со всеми"),
+        "sess": size("переменные одного соединения и его запросов"),
+        "txn": size("переменные одного запроса"),
+        "reqres": size("переменные req. и res. одного запроса"),
+        "check": size("переменные одной проверки сервера")
+    }), &[])
+}
+
+/// `set_vars`: the variables that are there before the first request.
+fn set_vars_schema() -> Value {
+    let mut item = object(json!({
+        "name": { "type": "string", "pattern": "^proc\\.[A-Za-z0-9_.-]+$" },
+        "expr": { "type": "string", "minLength": 1, "description": "Выражение, например env(REGION)." },
+        "fmt": { "type": "string", "minLength": 1, "description": "Формат журнала, например %H-%pid." }
+    }), &["name"]);
+    item["oneOf"] = json!([{ "required": ["expr"] }, { "required": ["fmt"] }]);
+    json!({ "type": "array", "items": item, "description": "Переменные proc., заданные до первого запроса, по порядку (HAProxy set-var и set-var-fmt секции global)." })
+}
+
+/// `http_err_codes`, `http_fail_codes`
+fn codes_schema(what: &str) -> Value {
+    json!({ "type": "string", "pattern": "^[-+]?[0-9]", "description": what })
 }
 
 fn sockets_schema() -> Value {

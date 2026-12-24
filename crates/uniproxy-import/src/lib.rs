@@ -330,6 +330,8 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
         interp::global_stop,
         interp::global_process,
         interp::global_tune,
+        interp::global_vars,
+        interp::global_http_codes,
         interp::quic::global,
         bases::global,
     ];

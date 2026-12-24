@@ -17,7 +17,7 @@ fn one(src: &str, expected: &str) {
 }
 
 const ALLOWED_ROUTE_KEYS: &str =
-    "name, path, methods, header, query, to, files, redirect, balance, hash, health, timeouts, backend_tls, server_socket, cookie, retries, retry_on, redispatch, persist, use_server, force_persist, ignore_persist, stick, allbackups, abort_on_close, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay, headers, response_headers, http_request, http_response, http_after_response, fastcgi, bandwidth, alerts";
+    "name, path, methods, header, query, to, files, redirect, balance, hash, health, timeouts, backend_tls, server_socket, cookie, retries, retry_on, redispatch, persist, use_server, force_persist, ignore_persist, be_unpublished, force_be_switch, stick, allbackups, abort_on_close, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay, max_keep_alive_queue, checkcache, headers, response_headers, http_request, http_response, http_after_response, fastcgi, bandwidth, alerts";
 
 #[test]
 fn unknown_route_key_suggests_nearest_name() {
@@ -34,7 +34,7 @@ fn unknown_top_level_key_without_near_match_lists_allowed_keys() {
     let src = "zzz: 1\nsites:\n  a.com:\n    to: a:1\n";
     one(
         src,
-        "config.yaml:1:1: неизвестный ключ \"zzz\" — допустимые ключи: listen, tls, log, limits, checks, sites, tcp, userlists, run, api, server_state, stick_tables, bandwidth, http_errors, trusted_proxies, dns, fastcgi_apps, rings, log_forwards, mailers, peers",
+        "config.yaml:1:1: неизвестный ключ \"zzz\" — допустимые ключи: listen, tls, log, limits, checks, sites, tcp, userlists, run, api, server_state, stick_tables, bandwidth, http_errors, trusted_proxies, dns, fastcgi_apps, rings, log_forwards, mailers, peers, set_vars, http_err_codes, http_fail_codes",
     );
 }
 

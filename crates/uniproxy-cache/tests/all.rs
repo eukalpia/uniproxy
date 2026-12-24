@@ -5,6 +5,7 @@ mod age;
 mod cacheability;
 mod common;
 mod concurrency;
+mod dump;
 mod conditional;
 mod eviction;
 mod freshness;

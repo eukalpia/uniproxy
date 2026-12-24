@@ -42,7 +42,7 @@ impl Meant<'_> {
     fn is(self, server: &Server) -> bool {
         match self {
             Meant::Number(n) => server.number() == n,
-            Meant::Cookie(value) => !value.is_empty() && server.cookie.as_deref() == Some(value),
+            Meant::Cookie(value) => !value.is_empty() && server.cookie_id().is_some_and(|id| *id == *value),
             Meant::Stick(id) => server.stick_id() == id,
         }
     }
@@ -174,6 +174,16 @@ impl Picker {
         let servers = self.servers();
         let at = servers.iter().position(|s| s.number() == number && s.usable() && !avoid.contains(&number))?;
         Lease::try_new(Seat::new(&servers, at))
+    }
+
+    /// The server with this [`number`](Server::number), for a client that has been there: if it is
+    /// usable and not in `avoid`, and has room, or fewer than `queue` requests wait for it
+    /// (`max-keep-alive-queue`; `None`: any number may).
+    pub fn kept_seat(&self, number: u64, avoid: &[u64], queue: Option<u32>) -> Option<Seat> {
+        let servers = self.servers();
+        let at = servers.iter().position(|s| s.number() == number && s.usable() && !avoid.contains(&number))?;
+        let may_wait = queue.is_none_or(|max| servers[at].has_room() || servers[at].queued() < max as usize);
+        may_wait.then(|| Seat::new(&servers, at))
     }
 
     /// The server a request is meant for, if that one [takes](Server::takes_its_own)

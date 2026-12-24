@@ -24,6 +24,7 @@ use uniproxy_config::model::ServerStateFile;
 use uniproxy_core::health::Checks;
 use uniproxy_core::lb::{Pool, Saved};
 use uniproxy_core::overview::Overview;
+use uniproxy_io::link::Said;
 use uniproxy_rt::note;
 
 /// What this process writes: the file, whether it writes it, and the listeners whose servers it
@@ -170,7 +171,7 @@ pub(crate) fn answer() -> Receiver<()> {
         match uniproxy_io::link::worker_end() {
             Some(fd) => {
                 // A master that has taken its last answer from this worker has closed the link.
-                if let Err(e) = uniproxy_io::link::send(fd, &text) && e.kind() != ErrorKind::BrokenPipe {
+                if let Err(e) = uniproxy_io::link::send(fd, &Said::State(text)) && e.kind() != ErrorKind::BrokenPipe {
                     note!("warning: server state: the master did not take it: {e}");
                 }
             }

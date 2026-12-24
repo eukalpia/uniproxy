@@ -319,6 +319,9 @@ fn proxy_route(
     let mut proxy = ProxyOut::new(Vec::new());
     proxy.alerts = super::alerts::of(back, cx.diags);
     apply_http(&mut proxy, back, &all, &mut backends_out, cx)?;
+    // Only those who come from another proxy pass it over.
+    proxy.be_unpublished = back.persist.be_unpublished.is_some() && !std::ptr::eq(front, back);
+    proxy.force_be_switch = front.persist.force_be_switch.iter().map(|c| c.text.clone()).collect();
     let backend_tls = share_tls(&all, &mut backends_out, true, &health, cx)?;
     proxy.server_socket = share_sockets(back, &mut backends_out);
     proxy.backends = backends_out;

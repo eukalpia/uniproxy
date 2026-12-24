@@ -170,7 +170,7 @@ impl Drop for Seat {
 
 async fn accept(from: LocalAccept, relay: Arc<Relay>) {
     let _alive = rt::AcceptLoop::enter();
-    while let Some(Ok((client, peer))) = from.accept_until_shutdown().await {
+    while let Some((client, peer)) = from.accept_until_shutdown().await {
         let place = Seat::wait(&relay).await;
         // The process does not end before the connection is read to its end.
         let alive = rt::AcceptLoop::enter();

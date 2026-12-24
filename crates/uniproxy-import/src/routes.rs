@@ -92,6 +92,11 @@ pub struct Built {
     pub stop: crate::interp::stop::Stop,
     /// `tune.h2.*` and `tune.http.maxhdr`: the limits block of the output.
     pub tune: crate::interp::Tune,
+    /// The global `set-var` and `set-var-fmt`: `set_vars` of the output.
+    pub set_vars: Vec<crate::interp::SetVar>,
+    /// The arguments of `http-err-codes` and `http-fail-codes`: `http_err_codes` and `http_fail_codes`.
+    pub http_err: Vec<String>,
+    pub http_fail: Vec<String>,
     /// `user`, `group` and the limits of the process: the run block of the output.
     pub process: crate::interp::Process,
     /// The `fcgi-app` sections, as `fastcgi_apps` of the output.
@@ -266,6 +271,9 @@ pub fn build(
         server_state: crate::server_state::file_of(globals),
         stop: globals.stop,
         tune: globals.tune.clone(),
+        set_vars: globals.set_vars.clone(),
+        http_err: globals.http_err.clone(),
+        http_fail: globals.http_fail.clone(),
         process: globals.process.clone(),
         fastcgi_apps: Vec::new(),
         rings: Vec::new(),

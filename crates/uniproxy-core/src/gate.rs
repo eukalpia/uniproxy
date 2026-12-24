@@ -218,6 +218,9 @@ pub struct Frontend {
 pub struct Gate {
     name: String,
     enabled: AtomicBool,
+    /// For good.
+    shut: AtomicBool,
+    listeners: Mutex<Vec<rt::CloseHandle>>,
     most: AtomicU32,
     open: AtomicUsize,
     /// `max_connections_per_second` of the listener: of those that the rules let in.
@@ -256,6 +259,8 @@ impl Gate {
         Arc::new(Gate {
             name: name.into(),
             enabled: AtomicBool::new(true),
+            shut: AtomicBool::new(false),
+            listeners: Mutex::new(Vec::new()),
             most: AtomicU32::new(f.max_connections),
             open: AtomicUsize::new(0),
             rate: Rate::new(f.max_per_second.into()),
@@ -279,8 +284,27 @@ impl Gate {
 
     /// A disabled frontend keeps its connections and takes no new ones.
     pub fn set_enabled(&self, on: bool) {
-        self.enabled.store(on, Ordering::Relaxed);
+        self.enabled.store(on && !self.is_shut(), Ordering::Relaxed);
         self.global.line.wake_all();
+    }
+
+    /// One of its listeners, which [`Gate::shut`] closes.
+    pub fn attach(&self, listener: rt::CloseHandle) {
+        self.listeners.lock().unwrap_or_else(PoisonError::into_inner).push(listener);
+    }
+
+    /// Closes the frontend for good (`shutdown frontend`): its ports are free soon, and it cannot be
+    /// enabled any more. The connections stay, and those that wait for a place get one, for a
+    /// listener closes only when its accept loops are done with them.
+    pub fn shut(&self) {
+        self.shut.store(true, Ordering::Release);
+        self.set_enabled(false);
+        let listeners = std::mem::take(&mut *self.listeners.lock().unwrap_or_else(PoisonError::into_inner));
+        listeners.iter().for_each(rt::CloseHandle::close);
+    }
+
+    pub fn is_shut(&self) -> bool {
+        self.shut.load(Ordering::Acquire)
     }
 
     pub fn max_connections(&self) -> u32 {
@@ -372,6 +396,7 @@ impl Gate {
                 self.global.line.join(place.number, self, cx.waker());
                 match self.take() {
                     Ok(open) => Poll::Ready(Ok(open)),
+                    Err(No::Closed) if self.is_shut() => Poll::Ready(Ok(self.take_anyway())),
                     Err(No::Closed) => Poll::Pending,
                     Err(No::Room(full)) => {
                         if !std::mem::replace(&mut asked, true) {

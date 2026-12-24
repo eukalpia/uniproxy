@@ -166,6 +166,10 @@ pub(super) fn tcp_frontend(
     if !check_tcp(back, &servers, cx) {
         return Vec::new();
     }
+    if let Some(line) = back.persist.be_unpublished.filter(|_| !std::ptr::eq(p, back)) {
+        cx.diags.error(line, "be-unpublished: у слушателя TCP нет другого бэкенда, пропустить этот нельзя");
+        return Vec::new();
+    }
     warn_tcp_pool(&servers, cx);
     for b in p.binds.iter().filter(|b| b.extra.sock.idle_ping.is_some()) {
         cx.diags.warn(b.line, "bind idle-ping в TCP опущен: он действует только по HTTP/2, как и в HAProxy");

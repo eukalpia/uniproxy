@@ -283,7 +283,7 @@ fn read_u64_le(b: &[u8], i: usize) -> u64 {
 }
 
 /// XXH64, the 64-bit XXHash of the public specification.
-pub(super) fn xxh64(data: &[u8], seed: u64) -> u64 {
+pub fn xxh64(data: &[u8], seed: u64) -> u64 {
     let len = data.len();
     let mut i = 0usize;
     let mut h = if len >= 32 {

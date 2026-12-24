@@ -256,7 +256,11 @@ impl Ctx for ReqCtx<'_> {
         self.txn.map(|t| &t.stick as &dyn uniproxy_acl::ctx::StickTables)
     }
     fn var(&self, name: &str) -> Option<Sample<'_>> {
-        self.txn?.var(name)
+        match self.txn {
+            Some(txn) => txn.var(name),
+            // Nothing has been set for this request, but those of the process are there.
+            None => uniproxy_rules::vars::process_value(name),
+        }
     }
     fn http_auth_groups(&self, userlist: &str, f: &mut dyn FnMut(&[u8]) -> bool) -> bool {
         let Some(a) = self.auth else { return false };

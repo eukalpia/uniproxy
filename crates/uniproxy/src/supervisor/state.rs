@@ -1,5 +1,5 @@
-//! The master's side of the server state (see `server_state`): it asks the running worker, and
-//! writes what the worker answers into the file.
+//! The master's side of the link to a worker, and of the server state (see `server_state`): it asks
+//! the running worker, and writes what the worker answers into the file.
 
 use std::collections::hash_map::DefaultHasher;
 use std::fs::File;
@@ -7,10 +7,11 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use uniproxy_addr::Addr;
 use uniproxy_admin::state_file::MAX_FILE;
 use uniproxy_config::Config;
 use uniproxy_io::inherit;
-use uniproxy_io::link::{Answers, Missed};
+use uniproxy_io::link::{Answers, Missed, Said};
 use uniproxy_rt::note;
 
 use crate::cli::Args;
@@ -30,11 +31,12 @@ pub(super) struct Link {
     /// It has been asked, and has not answered yet. It is not asked again before that: signals that
     /// wait are one signal, and there would be fewer answers than questions.
     owes: bool,
+    closed: Vec<Addr>,
 }
 
 impl Link {
     pub(super) fn new(from: File) -> Link {
-        Link { answers: Answers::new(from), owes: false }
+        Link { answers: Answers::new(from), owes: false, closed: Vec::new() }
     }
 
     /// The state of the worker `pid` as it is now.
@@ -48,9 +50,27 @@ impl Link {
     }
 
     fn answer(&mut self) -> Result<Vec<u8>, Missed> {
-        let text = self.answers.next(MAX_FILE, WAIT)?;
-        self.owes = false;
-        Ok(text)
+        loop {
+            match self.answers.next(MAX_FILE, WAIT)? {
+                Said::Closed(addr) => self.closed.push(addr),
+                Said::State(text) => {
+                    self.owes = false;
+                    return Ok(text);
+                }
+            }
+        }
+    }
+
+    /// The listeners that the worker has closed since the last call. Does not wait.
+    pub(super) fn closed(&mut self) -> Vec<Addr> {
+        loop {
+            match self.answers.next(MAX_FILE, Duration::ZERO) {
+                Ok(Said::Closed(addr)) => self.closed.push(addr),
+                // Nobody waits for it any more, and there will be a newer one.
+                Ok(Said::State(_)) => self.owes = false,
+                Err(_) => return std::mem::take(&mut self.closed),
+            }
+        }
     }
 
     /// The state that a worker gives by itself when it is told to stop.

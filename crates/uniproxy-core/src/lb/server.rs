@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, Ordering::Relaxed};
 
+use super::dyncookie::{Cookie, Dynamic, DynamicCookies};
 use super::history::{History, Past};
 use super::kept::Kept;
 use super::keys::name_key;
@@ -34,6 +35,8 @@ pub(super) struct Shared {
     pub queue: Arc<WaitQueue>,
     /// Connections held on all of them, counted for the servers with a dynamic limit.
     held: Arc<AtomicU32>,
+    /// `None`: the backend has no cookies at all.
+    pub(super) cookies: Option<Arc<DynamicCookies>>,
     /// `fullconn` (0: none). The dynamic limit of a server ramps from `minconn` to
     /// `max_connections` as `held` goes from 0 to this.
     fullconn: u32,
@@ -42,8 +45,8 @@ pub(super) struct Shared {
 }
 
 impl Shared {
-    pub fn new(pool: Weak<Pool>, fullconn: u32) -> Shared {
-        Shared { queue: Arc::default(), held: Arc::default(), fullconn, pool }
+    pub fn new(pool: Weak<Pool>, fullconn: u32, cookies: Option<Arc<DynamicCookies>>) -> Shared {
+        Shared { queue: Arc::default(), held: Arc::default(), fullconn, pool, cookies }
     }
 }
 
@@ -128,6 +131,8 @@ pub struct Server {
     /// Persistence cookie value that names this server (HAProxy `cookie <value>`); `None`
     /// when the route has no cookie persistence.
     pub(super) cookie: Option<Box<[u8]>>,
+    /// Goes before `cookie`.
+    dynamic: Option<Dynamic>,
     /// `minconn`: the lowest dynamic limit (0: static `max_connections`).
     pub(super) minconn: u32,
     /// HAProxy `track`: the server whose state this one takes. Set once, before any check runs.
@@ -161,7 +166,7 @@ pub(super) const NEVER: u64 = u64::MAX;
 
 impl Server {
     pub(super) fn new(spec: ServerSpec, name: String, id: u32, shared: &Shared) -> Server {
-        Server {
+        let server = Server {
             stick_id: stick_id(&name),
             name: name.into_boxed_str(),
             key: name_key(&spec.addrs.name),
@@ -202,6 +207,7 @@ impl Server {
             checked: AtomicU8::new(0),
             leaving: AtomicBool::new(false),
             cookie: spec.cookie.map(|c| c.into_bytes().into_boxed_slice()),
+            dynamic: shared.cookies.clone().filter(|_| spec.dynamic).map(Dynamic::new),
             minconn: spec.minconn.unwrap_or(0),
             tracked: OnceLock::new(),
             number: NUMBERS.fetch_add(1, Relaxed),
@@ -209,7 +215,9 @@ impl Server {
             cut_when_down: spec.cut_when_down,
             cut_backups_when_back: spec.cut_backups_when_back && !spec.backup,
             followers: Mutex::new(Vec::new()),
-        }
+        };
+        server.refresh_cookie();
+        server
     }
 
     /// What it is called in the log, the statistics and the rules: see [`names`](super::names()).
@@ -333,6 +341,14 @@ impl Server {
             Change::Moved { from, to } => note!("server {name} has moved from {from} to {to}"),
             Change::Gone => note!("server {name} is gone: its name has no address for it"),
         });
+        self.refresh_cookie();
+    }
+
+    /// The key of the dynamic cookies has changed, or the address.
+    pub(super) fn refresh_cookie(&self) {
+        if let Some(dynamic) = &self.dynamic {
+            dynamic.refresh(|| self.addr().inet());
+        }
     }
 
     /// What finds out whether the server has moved, when it cannot be reached.
@@ -384,9 +400,10 @@ impl Server {
         self.max_connections.load(Relaxed)
     }
 
-    /// Persistence cookie value that names this server, if the route has cookie persistence.
-    pub fn cookie_id(&self) -> Option<&[u8]> {
-        self.cookie.as_deref()
+    /// The value of the persistence cookie that names this server, if the route has such cookies.
+    pub fn cookie_id(&self) -> Option<Cookie<'_>> {
+        let dynamic = self.dynamic.as_ref().and_then(Dynamic::cookie);
+        dynamic.or_else(|| self.cookie.as_deref().map(Cookie::Given))
     }
 
     /// The id that stick tables keep for this server: the low 32 bits of the hash of its name.

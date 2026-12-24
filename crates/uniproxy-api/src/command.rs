@@ -168,6 +168,32 @@ pub enum ServerCmd {
     ShutdownSessions { target: ServerRef },
 }
 
+/// Backend-scoped control commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackendCmd {
+    Publish(String),
+    Unpublish(String),
+    /// `enable dynamic-cookie backend <backend>`.
+    EnableDynamicCookie(String),
+    /// `disable dynamic-cookie backend <backend>`.
+    DisableDynamicCookie(String),
+    /// `set dynamic-cookie-key backend <backend> <key>`.
+    SetDynamicCookieKey { backend: String, key: String },
+}
+
+impl BackendCmd {
+    /// The command's name, as the keyword table has it.
+    pub fn keyword(&self) -> &'static str {
+        match self {
+            BackendCmd::Publish(_) => "publish backend",
+            BackendCmd::Unpublish(_) => "unpublish backend",
+            BackendCmd::EnableDynamicCookie(_) => "enable dynamic-cookie",
+            BackendCmd::DisableDynamicCookie(_) => "disable dynamic-cookie",
+            BackendCmd::SetDynamicCookieKey { .. } => "set dynamic-cookie-key",
+        }
+    }
+}
+
 /// Frontend-scoped control commands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrontendCmd {
@@ -336,6 +362,8 @@ pub enum Command {
         thread: Option<i64>,
     },
     ShowThreads,
+    /// `show cache`.
+    ShowCache,
     /// `show env [<name>]`.
     ShowEnv {
         name: Option<String>,
@@ -366,6 +394,8 @@ pub enum Command {
     /// Servers that come and go.
     Roster(crate::roster::RosterCmd),
     Frontend(FrontendCmd),
+    /// `publish backend` and `unpublish backend`.
+    Backend(BackendCmd),
     MaxconnGlobal(u32),
     RateLimit {
         setting: RateLimit,
@@ -472,6 +502,7 @@ impl Command {
             Command::ShowActivity { .. } => "show activity",
             Command::ShowResolvers { .. } => "show resolvers",
             Command::ShowThreads => "show threads",
+            Command::ShowCache => "show cache",
             Command::ShowEnv { .. } => "show env",
             Command::ShowTable(_) => "show table",
             Command::ShowPeers { .. } => "show peers",
@@ -516,6 +547,7 @@ impl Command {
                 FrontendCmd::Maxconn { .. } => "set maxconn frontend",
                 FrontendCmd::Shutdown(_) => "shutdown frontend",
             },
+            Command::Backend(b) => b.keyword(),
             Command::MaxconnGlobal(_) => "set maxconn global",
             Command::RateLimit { .. } => "set rate-limit",
             Command::ShutdownSession { .. } => "shutdown session",

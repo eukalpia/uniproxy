@@ -9,6 +9,7 @@
 
 mod aside;
 mod channel;
+mod close;
 mod exec;
 mod net;
 pub mod note;
@@ -20,6 +21,7 @@ mod time;
 pub use aside::aside;
 pub use uniproxy_io::file;
 pub use channel::{Receiver, Sender, channel};
+pub use close::{CloseHandle, Closing};
 pub use exec::{
     JoinHandle, LARGE_BUF_SIZE, begin_shutdown, block_on, buf_pool, large_buf, now, panicked_tasks, shutdown_began, shutdown_requested, small_buf_pool, spawn, try_now,
     until_shutdown, wait_shutdown,

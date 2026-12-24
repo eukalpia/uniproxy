@@ -36,10 +36,23 @@ pub struct Tune {
     pub compression_memory: Option<u32>,
     /// `tune.quic.*` of the frontend side.
     pub quic: super::quic::QuicTune,
+    /// `tune.vars.*`: the sizes of the variables, in bytes. `None`: not set; 0 is no limit.
+    pub vars: VarsTune,
     /// `fe`, `frontend`, `client`
     pub client: Side,
     /// `be`, `backend`, `server`
     pub server: Side,
+}
+
+/// `tune.vars.global-max-size` and the others.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct VarsTune {
+    pub global: Option<u32>,
+    pub proc: Option<u32>,
+    pub sess: Option<u32>,
+    pub txn: Option<u32>,
+    pub reqres: Option<u32>,
+    pub check: Option<u32>,
 }
 
 /// The connections of clients, or those to servers.
@@ -83,6 +96,8 @@ const TABLE: Range = size(0, 64 << 10);
 const BUFFER: Range = size(4 << 10, 16 << 20);
 const LOWAT: Range = size(1, 16 << 20);
 const CONNECTIONS: Range = count(1, 10_000_000, false);
+// 0 is no limit: the range starts at 0.
+const VARS: Range = size(0, u32::MAX);
 
 /// Handles the keywords of this module. `false`: not one of them.
 pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) -> bool {
@@ -148,6 +163,12 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
         "tune.h2.max-frame-size" => (&mut t.max_frame_size, FRAME),
         "tune.h2.header-table-size" => (&mut t.header_table_size, TABLE),
         "tune.http.maxhdr" => (&mut t.max_header_fields, FIELDS),
+        "tune.vars.global-max-size" => (&mut t.vars.global, VARS),
+        "tune.vars.proc-max-size" => (&mut t.vars.proc, VARS),
+        "tune.vars.sess-max-size" => (&mut t.vars.sess, VARS),
+        "tune.vars.txn-max-size" => (&mut t.vars.txn, VARS),
+        "tune.vars.reqres-max-size" => (&mut t.vars.reqres, VARS),
+        "tune.vars.check-max-size" => (&mut t.vars.check, VARS),
         "maxsslconn" => (&mut t.max_tls_connections, CONNECTIONS),
         "maxconnrate" => (&mut t.connections_per_second, CONNECTIONS),
         "maxsessrate" => (&mut t.sessions_per_second, CONNECTIONS),
@@ -182,6 +203,7 @@ fn not_taken(kw: &str) -> Option<&'static str> {
         "tune.h2.log-errors" => "ошибки HTTP/2 пока не пишутся в журнал",
         "tune.http.cookielen" => "длину захвата задаёт сам захват (captures, len)",
         "tune.http.logurilen" => "адрес запроса в журнале не обрезается, его длину ограничивает limits.max_header",
+        "tune.vars.from-map.max" => "set-vars-from-map в UniProxy нет",
         "tune.maxaccept" => "сколько соединений принять за один проход, решает планировщик UniProxy",
         "tune.maxrewrite" | "tune.bufsize.small" | "tune.bufsize.large" => "размеры буферов UniProxy выбирает сам, резерва под переписывание нет",
         _ => return None,

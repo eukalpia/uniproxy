@@ -2,6 +2,7 @@
 //! behind them. The sites are one group, the TCP listeners another.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use uniproxy_stats::{BackendId, BuildError, Registry, ServerState, Snapshot};
 
@@ -40,6 +41,9 @@ pub struct Backend {
     pub id: BackendId,
     pub name: String,
     pub pool: Arc<Pool>,
+    /// Whether requests are routed to it (HAProxy `publish` / `unpublish backend`). `None` for a
+    /// listener that has no routes to take them.
+    pub published: Option<Arc<AtomicBool>>,
 }
 
 /// Gives every server of `pool` counters in `backend`.

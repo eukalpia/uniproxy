@@ -7,7 +7,7 @@
 use crate::certs::CertFiles;
 use crate::crt_lists::CrtListFiles;
 use crate::trust::TrustFiles;
-use crate::command::{AdminState, CounterScope, HealthState, MapEntry, MapKind, RateLimit, Weight};
+use crate::command::{AdminState, BackendCmd, CounterScope, HealthState, MapEntry, MapKind, RateLimit, Weight};
 use crate::level::Level;
 use crate::quic::QuicQuery;
 use crate::sess::{SessQuery, SessionRows};
@@ -51,6 +51,12 @@ pub trait Backend {
     /// `clear counters [all | server ...]`. The default has no counters to clear.
     fn clear_counters(&mut self, _scope: &CounterScope) -> Result<(), String> {
         Ok(())
+    }
+
+    /// `publish backend`, `unpublish backend`, `enable|disable dynamic-cookie backend` and
+    /// `set dynamic-cookie-key backend`. An error is the text to answer with.
+    fn control_backend(&mut self, cmd: &BackendCmd) -> Result<(), String> {
+        Err(not_implemented(cmd.keyword()))
     }
 
     /// `shutdown session <id>`.
@@ -112,6 +118,11 @@ pub trait Backend {
     /// the backend keeps none, and the commands say so.
     fn trust_files(&mut self) -> Option<&mut dyn TrustFiles> {
         None
+    }
+
+    /// The answer to `show cache`.
+    fn show_cache(&self) -> String {
+        String::new()
     }
 
     /// Stick tables for `show table`, `set table`, `clear table`.

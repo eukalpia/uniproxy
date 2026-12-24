@@ -36,7 +36,7 @@ pub struct Entrance {
 pub async fn serve_http_with(accept: LocalAccept, worker: Rc<Worker>, own: Entrance) {
     let _alive = rt::AcceptLoop::enter();
     let door = Door::of(worker.svc.gate(false));
-    while let Some(Ok((client, peer))) = accept.accept_until_shutdown().await {
+    while let Some((client, peer)) = accept.accept_until_shutdown().await {
         let ends = Ends { client: peer, local: client.bound_to() };
         let (place, guest) = match worker.admit(false, Wire::New(&client), ends).await {
             Ok(admitted) => admitted,
@@ -75,7 +75,7 @@ pub async fn serve_https_with(
 ) {
     let _alive = rt::AcceptLoop::enter();
     let door = Door::of(worker.svc.gate(true));
-    while let Some(Ok((tcp, peer))) = accept.accept_until_shutdown().await {
+    while let Some((tcp, peer)) = accept.accept_until_shutdown().await {
         let ends = Ends { client: peer, local: tcp.bound_to() };
         let (place, guest) = match worker.admit(true, Wire::New(&tcp), ends).await {
             Ok(admitted) => admitted,

@@ -176,6 +176,17 @@ impl LogFmt {
         Ok(fmt)
     }
 
+    /// The first item that asks for a request, a connection or a server. A `set-var-fmt` of the
+    /// global section may have none.
+    pub fn asks_of_request(&self) -> Option<String> {
+        self.nodes.iter().find_map(|node| match &node.what {
+            What::Lit(_) | What::Sep => None,
+            What::Expr(e) => (!e.before_any_request()).then(|| e.fetch_name().to_owned()),
+            What::Alias(a) => (!a.is_of_process()).then(|| format!("%{a:?}")),
+            What::Backref(n) => Some(format!("\\{n}")),
+        })
+    }
+
     /// The highest back-reference the format uses, if any.
     pub fn max_backref(&self) -> Option<usize> {
         self.max_backref

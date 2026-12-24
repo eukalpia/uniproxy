@@ -21,7 +21,7 @@ mod text;
 use std::fmt;
 
 use crate::command::{
-    AdminState, Command, CounterScope, ErrorSide, Format, FrontendCmd, InfoOpts, MapKind, PromptMode,
+    AdminState, BackendCmd, Command, CounterScope, ErrorSide, Format, FrontendCmd, InfoOpts, MapKind, PromptMode,
     RateLimit, ServerCmd, ServerRef, StatOpts, StatTarget, WaitCondition,
 };
 use crate::keywords;
@@ -329,6 +329,7 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["show", "peers", rest @ ..] => parse_show_peers(rest),
         ["show", "activity", rest @ ..] => parse_show_activity(rest),
         ["show", "threads"] => Command::ShowThreads,
+        ["show", "cache"] => Command::ShowCache,
         ["show", "env", name @ ..] => Command::ShowEnv {
             name: name.first().map(|n| (*n).to_string()),
         },
@@ -384,6 +385,13 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["disable", "frontend", name] => Command::Frontend(FrontendCmd::Disable((*name).into())),
         ["enable", "frontend", name] => Command::Frontend(FrontendCmd::Enable((*name).into())),
         ["shutdown", "frontend", name] => Command::Frontend(FrontendCmd::Shutdown((*name).into())),
+        ["publish", "backend", name] => Command::Backend(BackendCmd::Publish((*name).into())),
+        ["unpublish", "backend", name] => Command::Backend(BackendCmd::Unpublish((*name).into())),
+        ["enable", "dynamic-cookie", "backend", name] => Command::Backend(BackendCmd::EnableDynamicCookie((*name).into())),
+        ["disable", "dynamic-cookie", "backend", name] => Command::Backend(BackendCmd::DisableDynamicCookie((*name).into())),
+        ["set", "dynamic-cookie-key", "backend", name, key] => {
+            Command::Backend(BackendCmd::SetDynamicCookieKey { backend: (*name).into(), key: (*key).into() })
+        }
         ["set", "maxconn", "frontend", name, value] => match parse_u32(value) {
             Ok(v) => Command::Frontend(FrontendCmd::Maxconn {
                 name: (*name).into(),

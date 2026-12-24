@@ -50,6 +50,8 @@ pub fn config(sites: Vec<Site>) -> Config {
         log_forwards: Vec::new(),
         mailers: Vec::new(),
         peers: Vec::new(),
+        global_vars: Vec::new(),
+        http_codes: Default::default(),
     }
 }
 

@@ -78,6 +78,14 @@ pub(crate) enum Alias {
     TermStateCk,
 }
 
+impl Alias {
+    /// Whether it says something where there is no connection: the time, the host, the process.
+    pub(crate) fn is_of_process(self) -> bool {
+        use Alias::*;
+        matches!(self, Hostname | Pid | DateMs | DateGmt | DateLocal | AcceptSecs | Millis)
+    }
+}
+
 const SPACE: &[u8] = b" ";
 const TILDE: &[u8] = b"~";
 const QUESTION: &[u8] = b"?";

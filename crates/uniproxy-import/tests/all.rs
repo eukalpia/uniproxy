@@ -3,6 +3,10 @@
 
 mod bandwidth;
 mod bases;
+mod global_vars;
+mod http_codes;
+mod checkcache;
+mod keep_alive_queue;
 mod cert_files;
 mod cert_sources;
 mod check_links;
@@ -32,6 +36,7 @@ mod listen;
 mod log_forwards;
 mod mailers;
 mod peers;
+mod publish;
 mod log_profiles;
 mod logging;
 mod persistence;

@@ -36,6 +36,17 @@ pub(super) fn limits(built: &Built) -> Option<String> {
         ("http2_upstream", upstream(t)),
         ("http3", http3(&built.http3_limits)),
         ("sockets", block([("client", sockets(&t.client)), ("server", sockets(&t.server))])),
+        (
+            "vars",
+            block([
+                ("global", number(t.vars.global)),
+                ("proc", number(t.vars.proc)),
+                ("sess", number(t.vars.sess)),
+                ("txn", number(t.vars.txn)),
+                ("reqres", number(t.vars.reqres)),
+                ("check", number(t.vars.check)),
+            ]),
+        ),
     ])?;
     Some(format!("limits: {limits}\n"))
 }
@@ -128,5 +139,18 @@ pub(super) fn bandwidth(out: &mut String, limits: &[BandwidthDef]) {
             n => format!(", min_size: {}", size(n.into())),
         };
         let _ = writeln!(out, "  {}: {{ {way}: {}/{period}{per}{min_size} }}", quote(&b.name), size(b.bytes));
+    }
+}
+
+/// `set_vars:` with the global `set-var` and `set-var-fmt`, in order.
+pub(super) fn set_vars(out: &mut String, vars: &[crate::interp::SetVar]) {
+    use crate::interp::SetValue;
+    out.push_str("set_vars:\n");
+    for v in vars {
+        let (key, text) = match &v.value {
+            SetValue::Expr(text) => ("expr", text),
+            SetValue::Fmt(text) => ("fmt", text),
+        };
+        let _ = writeln!(out, "  - {{ name: {}, {key}: {} }}", quote(&v.name), quote(text));
     }
 }

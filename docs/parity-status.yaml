@@ -2657,10 +2657,50 @@
   status: partial
   ours: "crates/uniproxy-api/src/exec/feedback.rs; тест severity_output_prefixes_feedback_and_errors_but_not_show_output"
   note: "[ERR] или [3] у ошибок и [INFO] или [6] у отчётов команд; у show, get и help префикса нет. HAProxy выбирает уровень для каждого сообщения, здесь два уровня по виду ответа."
+"cli/publish backend":
+  status: done
+  ours: "crates/uniproxy-api/src/parse.rs, crates/uniproxy-api/src/exec.rs (Command::Backend), crates/uniproxy-admin/src/api/mod.rs (set_published); тест an_unpublished_route_is_passed_over_until_it_is_published (uniproxy-http/tests/api_publish.rs); тест publish_and_unpublish_are_refused_without_the_token"
+  note: "уровень operator, как в manual; исходники HAProxy (cli_has_level ADMIN) требуют admin. Бэкенд - маршрут, имя как в show stat. Состояние в памяти: после перезагрузки снова из конфига, как у HAProxy. Нет отказа 'No effect on a disabled backend' (отключённых маршрутов нет)"
+"cli/unpublish backend":
+  status: done
+  ours: "crates/uniproxy-api/src/parse.rs, crates/uniproxy-api/src/exec.rs (Command::Backend), crates/uniproxy-admin/src/api/mod.rs (set_published); тест an_unpublished_route_is_passed_over_until_it_is_published (uniproxy-http/tests/api_publish.rs); тест publish_and_unpublish_are_refused_without_the_token"
+  note: "уровень operator, как в manual (исходники: admin). Снятый маршрут пропускается при выборе, его серверы продолжают проверяться; в show stat статус 'UP (UNPUB)'. Не видно в /stats.csv и /stats.json. Для TCP-слушателей ошибка: у них нет маршрутов"
+"cli/enable dynamic-cookie backend":
+  status: done
+  ours: "crates/uniproxy-api/src/parse.rs, crates/uniproxy-admin/src/api/mod.rs (control_backend), crates/uniproxy-core/src/lb/dyncookie.rs; тесты the_cookie_names_the_server_by_the_hash_of_the_key_and_follows_the_switch, enabling_needs_a_key_and_a_backend_with_cookies (uniproxy-http/tests/api_dynamic_cookie.rs); the_id_is_the_xxh64_of_key_address_and_port_as_haproxy_computes_it (uniproxy-core/tests/dynamic_cookie.rs)"
+  note: "уровень admin. Без ключа ошибка 'No dynamic cookie key is set' (HAProxy молча ничего не делает). Бэкенд без cookie - ошибка. Выключенные id - из имени сервера, не номера"
+"cli/disable dynamic-cookie backend":
+  status: done
+  ours: "crates/uniproxy-admin/src/api/mod.rs (control_backend), crates/uniproxy-core/src/lb/dyncookie.rs; тесты the_cookie_names_the_server_by_the_hash_of_the_key_and_follows_the_switch, the_dynamic_cookie_commands_need_admin (uniproxy-http/tests/api_dynamic_cookie.rs)"
+  note: "как enable: выключенные id - тот же id из имени сервера, что без dynamic; у HAProxy после выключения id сервера становится NULL (номер)"
+"cli/set dynamic-cookie-key backend":
+  status: done
+  ours: "crates/uniproxy-api/src/parse.rs, crates/uniproxy-core/src/lb/pool.rs (set_dynamic_key), crates/uniproxy-admin/src/api/mod.rs; тесты enable_again_and_a_new_key_change_the_ids_given_out, the_dynamic_cookie_commands_need_admin (uniproxy-http/tests/api_dynamic_cookie.rs)"
+  note: "ключ ровно из одного слова; для бэкенда без cookie ошибка"
+"cli/show cache":
+  status: done
+  ours: "crates/uniproxy-cache/src/dump.rs, crates/uniproxy-cache/src/cache.rs (dump), crates/uniproxy-admin/src/api/caches.rs; тесты uniproxy-cache/tests/dump.rs fresh_entries_come_most_recently_used_first_and_stale_ones_are_left_out, the_values_of_the_headers_it_varies_on_are_not_shown; uniproxy-http/tests/api_cache.rs show_cache_lists_the_cache_and_its_fresh_entries, one_answer_holds_at_most_a_thousand_entries"
+  note: "строка на кеш (их столько, сколько сайтов с cache на каждом потоке) и на свежую запись. Вместо адресов в памяти - номера; vary - хеш значений заголовков, как в HAProxy (0 - ответ не зависит от них). Не больше 1000 записей в ответе, тогда последняя строка говорит об этом. type всегда full"
+"cli/show default-server":
+  status: n/a
+  ours: ""
+  note: "default-server здесь не объект времени выполнения: его значения уходят в серверы при импорте и конфигурации. Команда отвечает 'not implemented'."
+"cli/show defaults":
+  status: n/a
+  ours: ""
+  note: "именованных секций defaults в нашем конфиге нет (импорт разворачивает их в бэкенды), так что список всегда пуст. Команда отвечает 'not implemented'."
+"cli/add server help":
+  status: done
+  ours: "crates/uniproxy-api/src/roster.rs; тесты add_server_help_names_the_keywords_after_its_header (uniproxy-api/tests/roster.rs), what_cannot_be_added_is_told_and_changes_nothing (uniproxy/tests/add_server.rs)"
+  note: "заголовок как в HAProxy и по одному ключевому слову на строку; список - ключевые слова, которые принимает add server здесь, он может отличаться от списка HAProxy"
+"cli/shutdown frontend":
+  status: partial
+  ours: "crates/uniproxy-core/src/gate.rs (shut), crates/uniproxy-rt/src/close.rs, crates/uniproxy-io/src/link.rs (closed), crates/uniproxy/src/supervisor.rs, crates/uniproxy-admin/src/api/frontends.rs, crates/uniproxy-http/src/service.rs (attach_listener); тесты uniproxy/tests/shutdown_frontend.rs shutdown_frees_the_port_and_the_frontend_is_gone_for_good, shutdown_frees_a_tcp_frontend_too, the_next_worker_opens_what_was_shut, shutdown_of_https_lets_no_more_clients_of_http3_in, shutdown_frontend_needs_admin_and_names_a_frontend; uniproxy-core/tests/gate.rs whoever_waits_when_a_frontend_is_shut_is_let_in; uniproxy-rt/tests/close.rs a_closed_listener_ends_its_loops_on_every_thread"
+  note: "порт TCP свободен сразу: сокет закрывают и рабочий, и главный процесс. Перезагрузка открывает фронтенд снова. UDP-порт HTTP/3 остаётся у главного процесса до перезагрузки (он хранит эти сокеты, чтобы она не рвала соединения), но новых клиентов там не принимают. Фронтенд исчезает из show stat и из команд; кто подключён, обслуживается дальше. Не сделано: '#<id>' вместо имени"
 "cli/disable frontend":
   status: done
   ours: "crates/uniproxy-core/src/gate.rs; тесты a_disabled_frontend_takes_no_new_connections_until_enabled, a_disabled_frontend_keeps_its_clients_and_takes_no_new_ones_until_enabled, a_change_of_the_limits_is_felt_at_once"
-  note: "действует сразу; открытые соединения живут, новые клиенты ждут, в show stat статус STOP. Порт не освобождается (shutdown frontend, который делает это в HAProxy, не поддержан)"
+  note: "действует сразу; открытые соединения живут, новые клиенты ждут, в show stat статус STOP. Порт освобождается только командой shutdown frontend"
 "cli/enable frontend":
   status: done
   ours: "crates/uniproxy-core/src/gate.rs; тест a_disabled_frontend_takes_no_new_connections_until_enabled"
@@ -5930,6 +5970,18 @@
 "proxy/use-fcgi-app":
   status: done
   ours: "crates/uniproxy-import/src/fcgi.rs (use_fcgi_app); тесты crates/uniproxy-import/tests/fcgi.rs (a_php_backend_becomes_a_route_that_names_the_application, use_fcgi_app_needs_fcgi_servers_and_a_declared_application)"
+"proxy/be-unpublished":
+  status: done
+  ours: "crates/uniproxy-config/src/decode/proxy.rs (be_unpublished), crates/uniproxy-http/src/decide/rules.rs (takes_requests), crates/uniproxy-import/src/routes/http.rs; тесты uniproxy-http/tests/api_publish.rs an_unpublished_route_is_passed_over_until_it_is_published, when_no_other_route_matches_the_answer_is_503_and_not_404; uniproxy-config/tests/publish.rs a_route_of_files_alone_cannot_be_unpublished; uniproxy-import/tests/publish.rs a_listen_section_never_passes_itself_over"
+  note: "ключ маршрута be_unpublished (у маршрута с files без to - ошибка). Проверки серверов идут. TCP: у слушателя один бэкенд, пропустить его нельзя, импорт отказывает"
+"proxy/force-be-switch":
+  status: done
+  ours: "crates/uniproxy-config/src/decode/proxy.rs (force_be_switch), crates/uniproxy-http/src/decide/rules.rs (takes_requests), crates/uniproxy-import/src/routes/http.rs; тесты uniproxy-http/tests/api_publish.rs force_be_switch_lets_an_unpublished_route_take_the_matching_requests; uniproxy-config/tests/publish.rs force_be_switch_needs_if_or_unless; uniproxy-import/tests/publish.rs force_be_switch_of_a_frontend_goes_to_the_routes_it_makes"
+  note: "условие стоит у маршрута; импорт ставит правило фронтенда каждому его маршруту"
+"proxy/dynamic-cookie-key":
+  status: done
+  ours: "cookie: { dynamic: true, dynamic_cookie_key } -> crates/uniproxy-config/src/decode/cookie.rs, crates/uniproxy-core/src/lb/dyncookie.rs, crates/uniproxy-http/src/service/build.rs; импорт: crates/uniproxy-import/src/interp/cookie.rs; тесты the_cookie_names_the_server_by_the_hash_of_the_key_and_follows_the_switch (uniproxy-http/tests/api_dynamic_cookie.rs)"
+  note: "ключ задаётся внутри cookie (с dynamic: true), а не отдельной строкой бэкенда; на сервер с собственным cookie не действует, как в HAProxy"
 "proxy/default-server":
   status: partial
   ours: "crates/uniproxy-import/src/interp.rs (default_server); тесты crates/uniproxy-import/tests/directives.rs (on_marked_down_and_up_are_carried_over, enabled_undoes_default_server_disabled)"
@@ -6272,3 +6324,53 @@
   status: partial
   ours: "uniproxy-api: command.rs (ShowPeers), parse.rs (parse_show_peers), exec.rs, peers.rs (show, json, prometheus); uniproxy: peers/hub.rs (snapshot, report), link.rs; uniproxy-admin pages.rs (/peers.json, /metrics); тест show_peers_metrics_and_json_show_a_session_up_and_down (crates/uniproxy/tests/peers_show.rs)"
   note: "текст, JSON и метрики по снимку раз в секунду; без указателей, task_calls, appctx, таймеров reconnect/heartbeat, confirm, tx_hbt, no_hbt и даты изменения; dict отвечает ошибкой (словарей нет)"
+
+# ---------------------------------------------------------------- global: variables (2.8)
+"global/set-var":
+  status: done
+  ours: "set_vars[].expr -> crates/uniproxy-core/src/global_vars.rs; тесты: uniproxy-core tests/global_vars.rs a_variable_can_be_made_of_those_before_it_and_of_the_process, an_expression_that_reads_a_request_is_an_error_at_load; uniproxy tests/global_vars.rs; uniproxy-import tests/global_vars.rs"
+  note: "Только proc. Выборка, которой нужен запрос, соединение или сервер, — ошибка при загрузке"
+"global/set-var-fmt":
+  status: done
+  ours: "set_vars[].fmt -> crates/uniproxy-core/src/global_vars.rs; тесты: uniproxy-core tests/global_vars.rs a_global_format_is_set_too, a_variable_can_be_made_of_those_before_it_and_of_the_process"
+  note: "Из псевдонимов — %H, %pid и время. Остальным нужен запрос: ошибка при загрузке, HAProxy пишет вместо них -"
+"global/tune.vars.global-max-size":
+  status: done
+  ours: "limits.vars.global -> crates/uniproxy-rules/src/vars.rs; тест: uniproxy-rules tests/vars_limits.rs the_global_limit_is_for_the_variables_of_all_and_what_is_dropped_makes_room"
+  note: "Без этого предела и предела proc общий счётчик не ведётся: он один на все потоки"
+"global/tune.vars.proc-max-size":
+  status: done
+  ours: "limits.vars.proc -> crates/uniproxy-rules/src/vars.rs; тест: uniproxy-rules tests/vars_limits.rs the_global_limit_is_for_the_variables_of_all_and_what_is_dropped_makes_room"
+  note: "Считает то же, что global, как и в HAProxy"
+"global/tune.vars.sess-max-size":
+  status: done
+  ours: "limits.vars.sess -> crates/uniproxy-rules/src/vars.rs; тест: uniproxy-rules tests/vars_limits.rs what_a_transaction_has_counts_for_its_session_until_it_ends"
+  note: "Переменные запросов соединения считаются вместе с его собственными"
+"global/tune.vars.txn-max-size":
+  status: done
+  ours: "limits.vars.txn -> crates/uniproxy-rules/src/vars.rs; тесты: uniproxy-rules tests/vars_limits.rs a_text_that_finds_no_room_is_false_until_there_is_some, a_variable_without_room_for_itself_does_not_come_into_being"
+  note: "Вместе с req. и res."
+"global/tune.vars.reqres-max-size":
+  status: done
+  ours: "limits.vars.reqres -> crates/uniproxy-rules/src/vars.rs; тест: uniproxy-rules tests/vars_limits.rs those_of_the_request_and_the_response_have_a_limit_within_the_transaction"
+  note: "req. и res. считаются вместе до конца запроса; HAProxy забывает req. перед ответом"
+
+# ---------------------------------------------------------------- global: status codes (3.x)
+"global/http-err-codes":
+  status: done
+  ours: "http_err_codes -> crates/uniproxy-config/src/model/global.rs (StatusCodes::apply), decode/http_codes.rs; импорт: crates/uniproxy-import/src/interp/http_codes.rs; счёт: crates/uniproxy-core/src/stick/count.rs (classify, set_codes); тесты: uniproxy-config tests/http_codes.rs signs_add_and_remove_from_the_set_they_are_given_to, a_replacement_lists_exactly_its_ranges; uniproxy-core tests/status_codes.rs a_code_is_taken_out_of_errors_and_put_into_them_by_the_settings"
+  note: "набор — битовая карта 100..599, проверка без ветвления по диапазонам; замена (без знака) очищает набор один раз на аргумент, как написано в руководстве (пример 400,402-444,... задаёт именно эти коды). В исходнике HAProxy (http.c) очистка стоит на каждом диапазоне, и остаётся только последний: здесь этого нет"
+"global/http-fail-codes":
+  status: done
+  ours: "http_fail_codes -> crates/uniproxy-config/src/model/global.rs, decode/http_codes.rs; импорт: crates/uniproxy-import/src/interp/http_codes.rs; тесты: uniproxy-config tests/http_codes.rs the_defaults_are_haproxys; uniproxy-core tests/status_codes.rs the_defaults_count_4xx_as_errors_and_5xx_as_failures_but_not_501_and_505"
+  note: "как http-err-codes; по умолчанию 500-599 без 501 и 505. Как и в исходнике HAProxy, влияет только на счётчики таблиц"
+
+# ---------------------------------------------------------------- proxy: keep-alive and checks (4.1)
+"proxy/max-keep-alive-queue":
+  status: done
+  ours: "max_keep_alive_queue -> crates/uniproxy-core/src/lb/picker.rs (kept_seat), crates/uniproxy-http/src/exchange/acquire.rs; тесты: uniproxy-http tests/item4_runtime.rs a_client_waits_for_its_last_server_or_goes_to_another; uniproxy-core tests/keep_alive_queue.rs a_full_server_is_waited_for_only_up_to_the_limit; uniproxy-import tests/keep_alive_queue.rs"
+  note: "Вместе с option prefer-last-server"
+"proxy/option checkcache":
+  status: done
+  ours: "checkcache -> crates/uniproxy-http/src/exchange/checkcache.rs; тесты: uniproxy/tests/checkcache.rs a_cookie_on_a_cacheable_response_is_not_sent_with_the_option, what_counts_is_the_response_as_the_rules_left_it; uniproxy-import tests/checkcache.rs"
+  note: "Проверка идёт и после http-after-response (HAProxy — перед ним): важно то, что увидит клиент"

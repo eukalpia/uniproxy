@@ -20,7 +20,8 @@ impl FrontendControl for FrontendCtl {
     }
 
     fn shutdown(&mut self) -> Result<(), String> {
-        Err("'shutdown frontend' is not implemented.\n".into())
+        self.0.shut();
+        Ok(())
     }
 }
 

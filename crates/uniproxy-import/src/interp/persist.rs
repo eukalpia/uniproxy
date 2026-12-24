@@ -28,6 +28,9 @@ pub struct PersistOpts {
     pub persist: Option<usize>,
     pub force: Vec<Condition>,
     pub ignore: Vec<Condition>,
+    pub be_unpublished: Option<usize>,
+    /// Of a frontend: which requests get to a backend that is not published.
+    pub force_be_switch: Vec<Condition>,
     pub use_server: Vec<UseServer>,
     pub retry_on: Option<(RetryOn, usize)>,
     pub redispatch: Option<(Option<i32>, usize)>,
@@ -36,6 +39,10 @@ pub struct PersistOpts {
     pub abort_on_close: Option<bool>,
     pub prefer_last: Option<usize>,
     pub fullconn: Option<(u64, usize)>,
+    /// `max-keep-alive-queue`: `None` in the file for -1 (no limit), with its line.
+    pub max_ka_queue: Option<(Option<u32>, usize)>,
+    /// `option checkcache`.
+    pub checkcache: Option<usize>,
 }
 
 impl PersistOpts {
@@ -54,13 +61,9 @@ pub(super) fn condition(d: &Directive, from: usize, cx: &mut Ctx<'_>) -> Option<
     Some(Condition { text: d.tail(from).to_string(), line: d.line })
 }
 
-pub(super) fn force_or_ignore(p: &mut Proxy, d: &Directive, force: bool, cx: &mut Ctx<'_>) {
-    let Some(cond) = condition(d, 1, cx) else { return };
-    if force {
-        p.persist.force.push(cond);
-    } else {
-        p.persist.ignore.push(cond);
-    }
+/// `force-persist`, `ignore-persist` and `force-be-switch`: a list of conditions.
+pub(super) fn one_more(list: &mut Vec<Condition>, d: &Directive, cx: &mut Ctx<'_>) {
+    list.extend(condition(d, 1, cx));
 }
 
 /// `use-server NAME [if|unless ...]`.
@@ -137,6 +140,18 @@ fn retry_word(r: &mut RetryOn, word: &str, line: usize, cx: &mut Ctx<'_>) -> boo
 
 const RETRY_STATUSES: [u16; 11] = [401, 403, 404, 408, 425, 429, 500, 501, 502, 503, 504];
 
+/// `max-keep-alive-queue N`: -1 is no limit.
+pub(super) fn max_keep_alive_queue(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
+    match args {
+        [n] => match n.text.parse::<i64>() {
+            Ok(-1) => p.persist.max_ka_queue = Some((None, line)),
+            Ok(v) if (0..=i64::from(u32::MAX)).contains(&v) => p.persist.max_ka_queue = Some((Some(v as u32), line)),
+            _ => cx.diags.error(line, format!("max-keep-alive-queue: \"{}\" — нужно -1 или число от 0", n.text)),
+        },
+        _ => cx.diags.error(line, "max-keep-alive-queue принимает ровно одно значение"),
+    }
+}
+
 /// `fullconn N`.
 pub(super) fn fullconn(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
     match args {
@@ -156,6 +171,7 @@ pub(super) fn option(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: 
         // It is always so here: a connection ends with an answer that says it.
         "idle-close-on-response" => {}
         "prefer-last-server" => p.persist.prefer_last = (!negated).then_some(line),
+        "checkcache" => p.persist.checkcache = (!negated).then_some(line),
         "redispatch" => redispatch(p, rest, line, cx, negated),
         _ => return false,
     }

@@ -183,6 +183,11 @@ impl Router {
     /// маршрутом (`None`). HTTP-слой должен отвечать 400 до вызова.
     /// `None` и для несуществующего сайта.
     pub fn route(&self, site: SiteId, req: &RequestView<'_>) -> Option<RouteId> {
+        self.route_usable(site, req, |_| true)
+    }
+
+    /// [`route`](Router::route), but those that match and are not `usable` are passed over.
+    pub fn route_usable(&self, site: SiteId, req: &RequestView<'_>, mut usable: impl FnMut(RouteId) -> bool) -> Option<RouteId> {
         if is_suspicious_path(req.path) {
             return None;
         }
@@ -190,8 +195,10 @@ impl Router {
         let base = self.route_base[site.0 as usize];
         s.routes
             .iter()
-            .position(|r| matcher::route_matches(&r.matcher, req))
-            .map(|i| RouteId(base + i as u32))
+            .enumerate()
+            .filter(|(_, r)| matcher::route_matches(&r.matcher, req))
+            .map(|(i, _)| RouteId(base + i as u32))
+            .find(|&id| usable(id))
     }
 
     /// Действие маршрута.

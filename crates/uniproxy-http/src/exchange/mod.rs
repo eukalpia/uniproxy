@@ -15,6 +15,7 @@
 
 mod acquire;
 mod attempt;
+mod checkcache;
 mod compress;
 mod disk;
 mod duplex;

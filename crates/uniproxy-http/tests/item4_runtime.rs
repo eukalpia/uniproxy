@@ -40,6 +40,64 @@ fn prefer_last_server_keeps_a_client_connection_on_its_server() {
     });
 }
 
+/// A server with threads of its own that says its name, for `/slow` after a while.
+fn named(name: &'static str) -> std::net::SocketAddr {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            std::thread::spawn(move || {
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                while let Some(Ok(first)) = lines.next() {
+                    while lines.next().is_some_and(|line| line.is_ok_and(|line| !line.is_empty())) {}
+                    if first.starts_with("GET /slow") {
+                        std::thread::sleep(std::time::Duration::from_millis(600));
+                    }
+                    if stream.write_all(&ok(name)).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
+/// `max-keep-alive-queue`
+#[test]
+fn a_client_waits_for_its_last_server_or_goes_to_another() {
+    use std::io::Write;
+    rt::block_on(async {
+        for (limit, waits) in [("", true), ("    max_keep_alive_queue: 1\n", true), ("    max_keep_alive_queue: 0\n", false)] {
+            let p = proxy(
+                &format!(
+                    "sites:\n  a.test:\n    to:\n      - {{ addr: \"{}\", max_connections: 1 }}\n      - {{ addr: \"{}\", max_connections: 1 }}\n    balance: round-robin\n    health: off\n    prefer_last_server: true\n{limit}",
+                    named("s0"), named("s1")
+                ),
+                opts(),
+            );
+            let (first, slow, second) = client(move || {
+                let ask = |s: &mut std::net::TcpStream, path: &str| s.write_all(format!("GET {path} HTTP/1.1\r\nHost: a.test\r\n\r\n").as_bytes()).unwrap();
+                let hear = |s: &mut std::net::TcpStream| String::from_utf8(read_resp(s, &mut Vec::new(), false).unwrap().body).unwrap();
+                let (mut own, mut other) = (connect(p), connect(p));
+                ask(&mut own, "/");
+                let first = hear(&mut own);
+                // The turn of the other server, then that of this one, which it keeps busy.
+                one(p, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").unwrap();
+                ask(&mut other, "/slow");
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                ask(&mut own, "/");
+                (first, hear(&mut other), hear(&mut own))
+            })
+            .await;
+            assert_eq!(slow, first, "it was meant to keep the first server busy");
+            assert_eq!(second == first, waits, "{limit:?}: {first}, then {second}");
+        }
+    });
+}
+
 #[test]
 fn pool_max_conn_zero_opens_a_new_server_connection_every_time() {
     rt::block_on(async {

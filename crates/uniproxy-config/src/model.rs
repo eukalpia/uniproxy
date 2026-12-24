@@ -109,4 +109,9 @@ pub struct Config {
     pub mailers: Vec<MailersDef>,
     /// Секции `peers` (HAProxy `peers`), в порядке объявления.
     pub peers: Vec<PeersDef>,
+    /// `set_vars`: the `proc.` variables that have a value before the first request (HAProxy
+    /// global `set-var`, `set-var-fmt`), in order.
+    pub global_vars: Vec<GlobalVar>,
+    /// `http_err_codes` and `http_fail_codes`: which responses count as errors and failures.
+    pub http_codes: HttpCodes,
 }

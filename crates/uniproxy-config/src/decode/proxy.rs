@@ -87,6 +87,14 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: 
         Some(e) => decode_conditions(d, &e.value),
         None => Some(Vec::new()),
     };
+    let be_unpublished = match get(entries, "be_unpublished") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(false),
+    };
+    let force_be_switch = match get(entries, "force_be_switch") {
+        Some(e) => decode_conditions(d, &e.value),
+        None => Some(Vec::new()),
+    };
     let stick = match get(entries, "stick") {
         Some(e) => decode_rule_list(d, &e.value),
         None => Some(Vec::new()),
@@ -115,8 +123,17 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: 
         Some(e) => typed(d, &e.value, value::parse_duration).map(Some),
         None => Some(None),
     };
+    let max_keep_alive_queue = match get(entries, "max_keep_alive_queue") {
+        Some(e) => decode_max_keep_alive_queue(d, &e.value),
+        None => Some(None),
+    };
+    let checkcache = match get(entries, "checkcache") {
+        Some(e) => bool_value(d, &e.value),
+        None => Some(false),
+    };
     let backends = backends?;
     let (use_server, force_persist, ignore_persist, stick) = (use_server?, force_persist?, ignore_persist?, stick?);
+    let (be_unpublished, force_be_switch) = (be_unpublished?, force_be_switch?);
     let (allbackups, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay) =
         (allbackups?, prefer_last_server?, fullconn?, pool_max_conn?, pool_purge_delay?);
     let its_kind = get(entries, "health").is_some_and(|e| names_a_kind(&e.value, named));
@@ -149,9 +166,13 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: 
         fullconn,
         pool_max_conn,
         pool_purge_delay,
+        max_keep_alive_queue: max_keep_alive_queue?,
+        checkcache: checkcache?,
         use_server,
         force_persist,
         ignore_persist,
+        be_unpublished,
+        force_be_switch,
         balance: balance?,
         hash: hash?,
         health: health?,
@@ -204,7 +225,7 @@ fn decode_use_server(d: &mut Diags, node: &Node) -> Option<Vec<UseServer>> {
     ok.then_some(out)
 }
 
-/// `force_persist` / `ignore_persist`: каждая строка — `if <условие>` или `unless <условие>`.
+/// `force_persist` / `ignore_persist` / `force_be_switch`: каждая строка — `if <условие>` или `unless <условие>`.
 fn decode_conditions(d: &mut Diags, node: &Node) -> Option<Vec<String>> {
     let items: Vec<&Node> = match &node.kind {
         Kind::Seq(items) => items.iter().collect(),
@@ -232,6 +253,19 @@ fn decode_pool_max_conn(d: &mut Diags, node: &Node) -> Option<Option<u32>> {
         Ok(n) if (0..=i64::from(u32::MAX)).contains(&n) => Some(Some(n as u32)),
         _ => {
             d.err(node.pos, format!("pool_max_conn: ожидалось -1 или целое число от 0, а не \"{t}\""), None);
+            None
+        }
+    }
+}
+
+/// `max_keep_alive_queue`: `-1` — без лимита (`None`), `0` и больше — сколько запросов могут ждать.
+fn decode_max_keep_alive_queue(d: &mut Diags, node: &Node) -> Option<Option<u32>> {
+    let t = text(d, node)?;
+    match t.parse::<i64>() {
+        Ok(-1) => Some(None),
+        Ok(n) if (0..=i64::from(u32::MAX)).contains(&n) => Some(Some(n as u32)),
+        _ => {
+            d.err(node.pos, format!("max_keep_alive_queue: ожидалось -1 или целое число от 0, а не \"{t}\""), None);
             None
         }
     }

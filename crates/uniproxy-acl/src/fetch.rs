@@ -44,6 +44,7 @@
 
 mod announced;
 mod args;
+mod before_request;
 mod buffer;
 mod cert;
 mod conn;
@@ -67,6 +68,7 @@ mod wants;
 
 pub(crate) use args::takes_table;
 pub use args::{ArgError, check_args};
+pub use before_request::before_any_request;
 pub use process::{Process, set_process};
 pub(crate) use args::check_names;
 pub use not_impl::NOT_IMPLEMENTED;

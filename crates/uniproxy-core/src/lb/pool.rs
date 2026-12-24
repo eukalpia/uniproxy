@@ -7,6 +7,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use super::Algo;
+use super::dyncookie::DynamicCookies;
 use super::hashed::HashOptions;
 use super::list::List;
 use super::picker::Picker;
@@ -78,6 +79,8 @@ pub struct ServerSpec {
     pub max_reuse: Option<u32>,
     /// `name`: what it is called; `None`: as its address.
     pub name: Option<String>,
+    /// While the backend has dynamic cookies, such a one names it instead of `cookie`.
+    pub dynamic: bool,
 }
 
 impl ServerSpec {
@@ -104,6 +107,7 @@ impl ServerSpec {
             cut_backups_when_back: false,
             max_reuse: None,
             name: None,
+            dynamic: false,
         }
     }
 
@@ -131,6 +135,7 @@ impl ServerSpec {
             cut_when_down: b.shutdown_when_down,
             cut_backups_when_back: b.shutdown_backups_when_up,
             max_reuse: b.max_reuse,
+            dynamic: false,
             name: b.name.clone(),
         }
     }
@@ -201,9 +206,14 @@ impl Pool {
     ///
     /// Без `allbackups` резервная группа — только первый доступный резервный сервер.
     pub fn with_options(servers: Vec<ServerSpec>, balance: Algo, opts: PoolOptions) -> Arc<Pool> {
+        Pool::with_cookies(servers, balance, opts, None)
+    }
+
+    /// [`Pool::with_options`] for a backend with cookies.
+    pub fn with_cookies(servers: Vec<ServerSpec>, balance: Algo, opts: PoolOptions, cookies: Option<Arc<DynamicCookies>>) -> Arc<Pool> {
         let names = super::names(servers.iter().map(ServerSpec::wanted_name));
         Arc::new_cyclic(|pool: &Weak<Pool>| {
-            let shared = Shared::new(pool.clone(), opts.fullconn.unwrap_or(0));
+            let shared = Shared::new(pool.clone(), opts.fullconn.unwrap_or(0), cookies);
             let introduces = servers.iter().any(|s| s.send_proxy.asks());
             let servers = servers.into_iter().zip(names).zip(1..).map(|((spec, name), id)| Arc::new(Server::new(spec, name, id, &shared)));
             Pool {
@@ -216,6 +226,19 @@ impl Pool {
                 shared,
             }
         })
+    }
+
+    /// `None`: the backend has no cookies at all.
+    pub fn dynamic_cookies(&self) -> Option<&DynamicCookies> {
+        self.shared.cookies.as_deref()
+    }
+
+    /// `set dynamic-cookie-key`. (A server that is just being added may still have a cookie of the key
+    /// before; it is in maintenance until somebody enables it.)
+    pub fn set_dynamic_key(&self, key: &[u8]) -> Result<(), &'static str> {
+        self.dynamic_cookies().ok_or("This backend has no cookie.")?.set_key(key);
+        self.servers().iter().for_each(|server| server.refresh_cookie());
+        Ok(())
     }
 
     /// Adds a server while the proxy runs. As in HAProxy it is in maintenance at first, its checks

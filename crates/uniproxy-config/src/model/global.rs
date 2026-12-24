@@ -153,6 +153,29 @@ pub struct Limits {
     pub spread_checks: u8,
     /// HAProxy `max-spread-checks`: предел между первой и последней начальной проверкой. `None`: без предела.
     pub max_spread_checks: Option<std::time::Duration>,
+    /// `tune.vars.*`: how many bytes the variables may take.
+    pub vars: VarLimits,
+}
+
+/// `tune.vars.*-max-size`: how many bytes the variables of each scope, and of those below it, may take.
+/// 0: any number.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VarLimits {
+    pub global: u64,
+    pub proc: u64,
+    pub sess: u64,
+    pub txn: u64,
+    pub reqres: u64,
+    pub check: u64,
+}
+
+/// A `set-var` or `set-var-fmt` of the global section: a `proc.` variable with its value before
+/// the first request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobalVar {
+    /// The full name, `proc.<name>`.
+    pub name: String,
+    pub value: super::VarValue,
 }
 
 impl Default for Limits {
@@ -179,6 +202,7 @@ impl Default for Limits {
             http2_upstream: super::Http2Upstream::default(),
             http3: super::Http3::default(),
             sockets: super::Sockets::default(),
+            vars: VarLimits::default(),
         }
     }
 }
@@ -186,3 +210,103 @@ impl Default for Limits {
 /// Размер в байтах (`16k` = 16·1024).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ByteSize(pub u64);
+
+/// A set of HTTP status codes, 100 to 599, as a bitmap: bit `code - 100` of the words. It says
+/// which responses count as errors (`http_err_cnt`) or failures (`http_fail_cnt`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusCodes(pub [u64; 8]);
+
+/// `http-err-codes` of the global section: 400 to 499 by default.
+pub const DEFAULT_ERR_CODES: StatusCodes = StatusCodes::EMPTY.with_range(400, 499);
+
+/// `http-fail-codes`: 500 to 599, but not 501 and 505, which clients cause (HAProxy http.c).
+pub const DEFAULT_FAIL_CODES: StatusCodes = StatusCodes::EMPTY.with_range(500, 599).without(501).without(505);
+
+impl StatusCodes {
+    pub const EMPTY: StatusCodes = StatusCodes([0; 8]);
+
+    /// The set with the codes `low` to `high` added. Both are in 100..=599.
+    pub const fn with_range(self, low: u16, high: u16) -> StatusCodes {
+        let mut words = self.0;
+        let mut code = low;
+        while code <= high {
+            let i = (code - 100) as usize;
+            words[i >> 6] |= 1 << (i & 63);
+            code += 1;
+        }
+        StatusCodes(words)
+    }
+
+    /// The set without the code `code`.
+    pub const fn without(self, code: u16) -> StatusCodes {
+        let mut words = self.0;
+        let i = (code - 100) as usize;
+        words[i >> 6] &= !(1 << (i & 63));
+        StatusCodes(words)
+    }
+
+    /// Whether `status` is in the set. No branch per range: a code outside 100..=599 has no word
+    /// and is not in the set.
+    pub fn contains(&self, status: u16) -> bool {
+        let i = usize::from(status.wrapping_sub(100));
+        self.0.get(i >> 6).is_some_and(|w| (w >> (i & 63)) & 1 == 1)
+    }
+
+    /// Whether `arg` is a valid argument of `http-err-codes`: the error of [`apply`](Self::apply).
+    pub fn checked(self, arg: &str) -> Result<(), String> {
+        let mut codes = self;
+        codes.apply(arg)
+    }
+
+    /// Applies one argument of `http-err-codes` or `http-fail-codes`, as HAProxy does: a leading
+    /// `+` adds its ranges, `-` removes them, and without a sign they replace the whole set. A
+    /// range is `code` or `low-high`, and ranges are separated by commas.
+    pub fn apply(&mut self, arg: &str) -> Result<(), String> {
+        let (op, body) = match arg.as_bytes().first() {
+            Some(b'+') => (1, &arg[1..]),
+            Some(b'-') => (-1, &arg[1..]),
+            _ => (0, arg),
+        };
+        let bad = || format!("неверные коды \"{arg}\": нужны диапазоны от 100 до 599, например 400-499 или +501,505");
+        let mut ranges = Vec::new();
+        for part in body.split(',') {
+            let (low, high) = match part.split_once('-') {
+                Some((low, high)) => (low, high),
+                None => (part, part),
+            };
+            let num = |s: &str| if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) { None } else { s.parse::<u16>().ok() };
+            match (num(low), num(high)) {
+                (Some(l), Some(h)) if (100..=599).contains(&l) && (100..=599).contains(&h) && l <= h => ranges.push((l, h)),
+                _ => return Err(bad()),
+            }
+        }
+        if op == 0 {
+            // A replacement clears the set once, for the whole argument.
+            *self = StatusCodes::EMPTY;
+        }
+        for (low, high) in ranges {
+            for code in low..=high {
+                let i = usize::from(code - 100);
+                if op >= 0 {
+                    self.0[i >> 6] |= 1 << (i & 63);
+                } else {
+                    self.0[i >> 6] &= !(1 << (i & 63));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The codes that count as errors and as failures of responses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HttpCodes {
+    pub err: StatusCodes,
+    pub fail: StatusCodes,
+}
+
+impl Default for HttpCodes {
+    fn default() -> HttpCodes {
+        HttpCodes { err: DEFAULT_ERR_CODES, fail: DEFAULT_FAIL_CODES }
+    }
+}

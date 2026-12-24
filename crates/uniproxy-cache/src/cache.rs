@@ -12,6 +12,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::rc::Rc;
 
 use crate::config::{CacheConfig, ConfigError};
+use crate::dump::{BLOCK, Dump, DumpEntry};
 use crate::headers::{etag_weak_eq, split_list};
 use crate::key::primary_key;
 use crate::policy::{self, Decision, RequestInfo};
@@ -194,6 +195,29 @@ impl Cache {
         let mut inner = self.inner.borrow_mut();
         let bucket = inner.bucket(&primary);
         inner.remove_matching(bucket, &primary, |_| true)
+    }
+
+    /// What is in it. `left`: how many entries may still be looked at.
+    pub fn dump(&self, now: u64, left: &mut usize) -> Dump {
+        let inner = self.inner.borrow();
+        let most = inner.store.len().min(*left);
+        *left -= most;
+        let shown = |entry: &Entry| {
+            let age = policy::current_age(entry.initial_age, entry.response_time, now);
+            (age < entry.lifetime).then(|| DumpEntry {
+                hash: entry.bucket as u32,
+                vary: if entry.vary == 0 { 0 } else { inner.hasher.hash_one(&entry.variant) },
+                size: entry.body.len(),
+                blocks: entry.cost.div_ceil(BLOCK),
+                refcount: Rc::strong_count(&entry.body) - 1,
+                expire: entry.lifetime - age,
+            })
+        };
+        Dump {
+            blocks_free: inner.cfg.total_max_size.saturating_sub(inner.used()) / BLOCK,
+            entries: inner.store.recent().take(most).filter_map(shown).collect(),
+            truncated: most < inner.store.len(),
+        }
     }
 
     /// Current counters.

@@ -26,3 +26,8 @@ path = "tests/all.rs"
 [[test]]
 name = "logfmt_bench" # has an allocator of its own
 path = "tests/logfmt_bench.rs"
+
+# The limits are process-wide: this program sets them, so no other test runs in it.
+[[test]]
+name = "vars_limits"
+path = "tests/vars_limits.rs"

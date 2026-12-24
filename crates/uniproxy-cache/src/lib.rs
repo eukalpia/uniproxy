@@ -13,6 +13,7 @@
 mod cache;
 mod config;
 mod date;
+mod dump;
 mod headers;
 mod key;
 mod policy;
@@ -22,4 +23,5 @@ mod view;
 pub use cache::{Cache, Lookup, Stats, StoreTicket, Writer};
 pub use config::{CacheConfig, ConfigError};
 pub use date::{format_http_date, parse_http_date};
+pub use dump::{Dump, DumpEntry, dump_mine, register};
 pub use view::{CachedResponse, Header, RequestView, ResponseView};

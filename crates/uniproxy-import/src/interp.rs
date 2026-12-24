@@ -39,6 +39,8 @@ mod process;
 mod run;
 pub(crate) mod stop;
 mod tune;
+mod global_vars;
+mod http_codes;
 pub(crate) mod tls_defaults;
 mod tls_lists;
 mod tls_versions;
@@ -63,6 +65,8 @@ pub(crate) use self::logging::{GlobalOpts, LogOpts, global as global_opt};
 pub(crate) use self::run::global as global_run;
 pub(crate) use self::stop::global as global_stop;
 pub(crate) use self::tune::{Side, Tune, global as global_tune};
+pub(crate) use self::global_vars::{SetValue, SetVar, global as global_vars};
+pub(crate) use self::http_codes::global as global_http_codes;
 pub(crate) use self::process::{Process, global as global_process};
 pub(crate) use self::persist::PersistOpts;
 pub(crate) use self::place::{UnixBind, global as global_place};
@@ -81,7 +85,7 @@ use self::check_more::{http_check, tcp_check};
 use self::cookie::{cookie, dynamic_cookie_key};
 use self::errorpages::{errorfile, errorloc};
 use self::logging::{error_log_format, log_format, log_format_sd, log_tag, section_log};
-use self::persist::{fullconn, force_or_ignore, retry_on, use_server};
+use self::persist::{fullconn, max_keep_alive_queue, one_more, retry_on, use_server};
 use self::site_opts::{capture, send_name_header, restrict_names, unique_id, after_response};
 use self::compression::compression;
 use self::email_alert::{EmailAlertLines, email_alert};
@@ -418,9 +422,20 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
                 retry_on(p, args, line, cx);
             }
         }
+        "be-unpublished" => {
+            if !wrong_section(p, d, cx, inherited, BACK) {
+                p.persist.be_unpublished = Some(line);
+            }
+        }
+        "force-be-switch" => {
+            if !wrong_section(p, d, cx, inherited, FRONT) {
+                one_more(&mut p.persist.force_be_switch, d, cx);
+            }
+        }
         "force-persist" | "ignore-persist" => {
             if !wrong_section(p, d, cx, inherited, BACK) {
-                force_or_ignore(p, d, kw == "force-persist", cx);
+                let list = if kw == "force-persist" { &mut p.persist.force } else { &mut p.persist.ignore };
+                one_more(list, d, cx);
             }
         }
         "use-server" => {
@@ -431,6 +446,11 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "fullconn" => {
             if !wrong_section(p, d, cx, inherited, BACK) {
                 fullconn(p, args, line, cx);
+            }
+        }
+        "max-keep-alive-queue" => {
+            if !wrong_section(p, d, cx, inherited, BACK) {
+                max_keep_alive_queue(p, args, line, cx);
             }
         }
         "capture" | "declare" => {

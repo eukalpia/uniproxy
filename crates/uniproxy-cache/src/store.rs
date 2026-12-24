@@ -152,6 +152,18 @@ impl Store {
         entry
     }
 
+    /// The entries, the most recently used first.
+    pub(crate) fn recent(&self) -> impl Iterator<Item = &Entry> + '_ {
+        let mut at = self.head;
+        std::iter::from_fn(move || {
+            (at != NIL).then(|| {
+                let slot = &self.slots[at as usize];
+                at = slot.next;
+                slot.entry.as_ref().expect("linked slot holds an entry")
+            })
+        })
+    }
+
     /// Marks `id` as most recently used.
     pub(crate) fn touch(&mut self, id: u32) {
         if self.head != id {

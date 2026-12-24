@@ -45,7 +45,7 @@ pub use backend::{
     TableEntry, TableValue,
 };
 pub use command::{
-    AdminState, Command, CounterScope, DataFilter, ErrorSide, Format, WaitCondition, FrontendCmd, HealthState, InfoOpts,
+    AdminState, BackendCmd, Command, CounterScope, DataFilter, ErrorSide, Format, WaitCondition, FrontendCmd, HealthState, InfoOpts,
     MapCmd, MapEntry, MapKind, PromptMode, RateLimit, Secret, ServerCmd, ServerRef, Severity,
     StatOpts, StatTarget, TableQuery, TrustOp, Weight,
 };

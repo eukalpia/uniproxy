@@ -113,9 +113,18 @@ impl Txn {
             match scope(name) {
                 "req" => {}
                 "sess" => self.session.borrow_mut().put(name, value.cloned()),
-                _ => self.own.borrow_mut().put(name, value.cloned()),
+                _ => {
+                    let mut session = self.session.borrow_mut();
+                    self.own.borrow_mut().put_in(Some(&mut *session), name, value.cloned());
+                }
             }
         }
+    }
+}
+
+impl Drop for Txn {
+    fn drop(&mut self) {
+        self.session.borrow_mut().forget(self.own.get_mut());
     }
 }
 

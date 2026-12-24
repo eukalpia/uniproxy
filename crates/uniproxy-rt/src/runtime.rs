@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use uniproxy_io::sock::{self, ListenOpts, StreamOpts};
 use uniproxy_io::unix::SocketFile;
 
 use crate::channel::{Receiver, Sender, channel};
+use crate::close::{CloseHandle, Closing};
 use crate::exec::{block_on, spawn};
 use crate::net::{TcpListener, TcpStream};
 
@@ -94,9 +96,9 @@ impl Runtime {
         let n = self.threads;
         // Sockets opened by the supervisor and inherited: never bind again (the master keeps
         // them open across worker restarts and reloads).
-        let (mut socks, file) = match uniproxy_io::inherit::take(addr) {
-            Some(inherited) => (inherited, None),
-            None => (sock::open(addr, n, opts)?, SocketFile::of(addr)),
+        let (mut socks, file, of_master) = match uniproxy_io::inherit::take(addr) {
+            Some(inherited) => (inherited, None, Some(addr)),
+            None => (sock::open(addr, n, opts)?, SocketFile::of(addr), None),
         };
         // Port 0 has become a port.
         let addr = sock::bound_to(&socks[0]).unwrap_or(addr);
@@ -118,7 +120,7 @@ impl Runtime {
                 addr,
             }
         };
-        Ok(SharedListener { inner: Arc::new(inner), accepted })
+        Ok(SharedListener { inner: Arc::new(inner), accepted, close: CloseHandle::of(of_master) })
     }
 }
 
@@ -144,6 +146,7 @@ enum Inner {
 pub struct SharedListener {
     inner: Arc<Inner>,
     accepted: StreamOpts,
+    close: CloseHandle,
 }
 
 impl SharedListener {
@@ -153,18 +156,22 @@ impl SharedListener {
         }
     }
 
+    pub fn close_handle(&self) -> CloseHandle {
+        self.close.clone()
+    }
+
     /// This thread's accept side. Call once per thread, inside [`Runtime::run`].
     pub fn local(&self, ctx: &ThreadCtx) -> LocalAccept {
         match &*self.inner {
             Inner::PerThread { socks, .. } => {
                 let s = socks.lock().unwrap()[ctx.index].take().expect("local() called twice on a thread");
-                LocalAccept::Own(TcpListener::from_sock(s).with_accepted(self.accepted))
+                LocalAccept::Closable(TcpListener::from_sock(s).with_accepted(self.accepted), self.close.watch())
             }
             Inner::Distributed { sock, txs, rxs, .. } => {
                 if ctx.index == 0 {
                     let (s, file) = sock.lock().unwrap().take().expect("local() called twice on thread 0");
                     let txs = txs.lock().unwrap().take().expect("senders");
-                    spawn(distribute(TcpListener::from_sock(s).with_accepted(self.accepted), txs, file));
+                    spawn(distribute(TcpListener::from_sock(s).with_accepted(self.accepted), txs, file, self.close.watch()));
                 }
                 let rx = rxs.lock().unwrap()[ctx.index].take().expect("local() called twice on a thread");
                 LocalAccept::Handed(rx)
@@ -174,24 +181,11 @@ impl SharedListener {
 }
 
 /// Accepts on thread 0 and deals connections round-robin. The file goes when the listener does.
-async fn distribute(l: TcpListener, txs: Vec<Sender<Handoff>>, _file: Option<SocketFile>) {
+async fn distribute(l: TcpListener, txs: Vec<Sender<Handoff>>, _file: Option<SocketFile>, closing: Closing) {
     let mut next = 0usize;
     loop {
-        let mut acc = std::pin::pin!(l.accept());
-        let mut stop = std::pin::pin!(crate::wait_shutdown());
-        let got = std::future::poll_fn(|cx| {
-            use std::future::Future;
-            // An accepted connection first: dropping it would reset the client.
-            if let std::task::Poll::Ready(v) = acc.as_mut().poll(cx) {
-                return std::task::Poll::Ready(Some(v));
-            }
-            if stop.as_mut().poll(cx).is_ready() {
-                return std::task::Poll::Ready(None);
-            }
-            std::task::Poll::Pending
-        })
-        .await;
-        // Graceful shutdown: stop accepting; dropping the listener closes the port.
+        let got = closing.until(pin!(l.accept())).await;
+        // Graceful shutdown or a close: stop accepting; dropping the listener closes the port.
         let Some(got) = got else { return };
         match got {
             Ok((s, peer)) => {
@@ -213,10 +207,11 @@ async fn accept_backoff(e: &io::Error) {
     crate::time::sleep(Duration::from_millis(if resource { 100 } else { 10 })).await;
 }
 
-
 /// One thread's view of a [`SharedListener`].
 pub enum LocalAccept {
     Own(TcpListener),
+    /// Of a listener that [`SharedListener::close_handle`] can close.
+    Closable(TcpListener, Closing),
     Handed(Receiver<Handoff>),
 }
 
@@ -254,21 +249,25 @@ impl Drop for AcceptLoop {
 
 impl LocalAccept {
     /// Like [`LocalAccept::accept`], but `None` once a graceful shutdown starts
-    /// ([`crate::begin_shutdown`]), so accept loops stop taking new connections.
-    pub async fn accept_until_shutdown(&self) -> Option<io::Result<(TcpStream, Addr)>> {
-        // Handed connections were already accepted by the distributor: never drop them. The
-        // distributor stops at shutdown and closes the channel; until then, keep draining it.
-        if let LocalAccept::Handed(rx) = self {
-            return rx.recv().await.map(|(s, peer)| Ok((TcpStream::from_sock(s), peer)));
-        }
-        crate::until_shutdown(std::pin::pin!(self.accept())).await
+    /// ([`crate::begin_shutdown`]) or the listener is closed, so accept loops stop taking new
+    /// connections.
+    pub async fn accept_until_shutdown(&self) -> Option<(TcpStream, Addr)> {
+        let next = pin!(self.accept());
+        let next = match self {
+            LocalAccept::Own(_) => crate::until_shutdown(next).await?,
+            LocalAccept::Closable(_, closing) => closing.until(next).await?,
+            // These have been accepted already and must not be dropped. No more of them come once the
+            // distributor has stopped, for the same reasons.
+            LocalAccept::Handed(_) => next.await,
+        };
+        next.ok()
     }
 
     /// Next connection for this thread. Resource errors (EMFILE, …) are retried after a
     /// pause rather than returned, so an accept loop never spins.
     pub async fn accept(&self) -> io::Result<(TcpStream, Addr)> {
         match self {
-            LocalAccept::Own(l) => loop {
+            LocalAccept::Own(l) | LocalAccept::Closable(l, _) => loop {
                 match l.accept().await {
                     Ok(v) => return Ok(v),
                     Err(e) => accept_backoff(&e).await,

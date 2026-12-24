@@ -245,15 +245,17 @@ fn proxy_route(
         first.push(start);
         specs.extend(servers(b)?.into_iter().map(|addrs| {
             let cookie = cookie_of(p, b, &addrs);
-            ServerSpec { cookie, ..ServerSpec::of(b, &p.server_socket, addrs, tls.clone(), introduction.clone()) }
+            ServerSpec { cookie, dynamic: b.cookie.is_none(), ..ServerSpec::of(b, &p.server_socket, addrs, tls.clone(), introduction.clone()) }
         }));
         checks.add(b, specs.len() - start, tls_builder)?;
     }
+    let cookies = p.cookie.as_ref().map(|ck| Arc::new(uniproxy_core::lb::DynamicCookies::new(ck.dynamic_cookie_key.as_deref())));
     let route = ProxyRoute {
-        pool: Pool::with_options(
+        pool: Pool::with_cookies(
             specs,
             algo,
             uniproxy_core::lb::PoolOptions { allbackups: p.allbackups, fullconn: p.fullconn, hash: hash_options(&p.hash) },
+            cookies,
         ),
         queue: p.timeouts.queue,
         hash_by: HashKey::of(&p.balance, &p.hash),
@@ -272,17 +274,20 @@ fn proxy_route(
         abort_on_close: p.abort_on_close,
         prefer_last_server: p.prefer_last_server,
         pool_max_conn: p.pool_max_conn,
+        max_keep_alive_queue: p.max_keep_alive_queue,
+        checkcache: p.checkcache,
         pool_purge_delay: p.pool_purge_delay,
         files: None,
+        published: Arc::new(std::sync::atomic::AtomicBool::new(!p.be_unpublished)),
     };
     Ok((route, first))
 }
 
-/// The cookie that names the server at `addrs`, if the route has cookies. Without a `cookie:` of its
-/// own it is an id derived from the server's name.
+/// The cookie that names the server at `addrs`, if the route has cookies and the server no dynamic one.
+/// Without a `cookie:` of its own it is an id derived from the server's name.
 pub(super) fn cookie_of(p: &Proxy, b: &Backend, addrs: &Addrs) -> Option<String> {
-    let ck = p.cookie.as_ref()?;
-    let derived = || uniproxy_core::cookie::id_of(&addrs.name, ck.dynamic_cookie_key.as_deref().map(str::as_bytes));
+    p.cookie.as_ref()?;
+    let derived = || uniproxy_core::cookie::id_of(&addrs.name, None);
     Some(b.cookie.clone().unwrap_or_else(derived))
 }
 
@@ -313,7 +318,7 @@ fn statistics(routes: &[RouteRt], names: &[String], threads: usize) -> Result<St
     for (route, name) in routes.iter().zip(names) {
         let id = registry.backend(name);
         if let RouteRt::Proxy(p) = route {
-            backends.push(overview::Backend { id, name: name.clone(), pool: p.pool.clone() });
+            backends.push(overview::Backend { id, name: name.clone(), pool: p.pool.clone(), published: Some(p.published.clone()) });
         }
         ids.backends.push(id);
     }
@@ -371,7 +376,7 @@ fn rule_sets(
     }
 }
 
-/// `use_server`, `force_persist` and `ignore_persist` of a route.
+/// `use_server`, `force_persist`, `ignore_persist` and `force_be_switch` of a route.
 fn pins_of_route(router: &Router, id: uniproxy_route::RouteId, routes: &[RouteRt], site_rules: &[SiteRules], errors: &mut Vec<String>) -> RoutePins {
     let mut pins = RoutePins::default();
     let (Action::Proxy(p), RouteRt::Proxy(route)) = (&router.route_config(id).action, &routes[id.index()]) else { return pins };
@@ -392,6 +397,7 @@ fn pins_of_route(router: &Router, id: uniproxy_route::RouteId, routes: &[RouteRt
     let mut conditions = |texts: &[String]| texts.iter().filter_map(|t| compile_condition(Some(t), acls, errors).flatten()).collect();
     pins.force_persist = conditions(&p.force_persist);
     pins.ignore_persist = conditions(&p.ignore_persist);
+    pins.force_be_switch = conditions(&p.force_be_switch);
     pins
 }
 

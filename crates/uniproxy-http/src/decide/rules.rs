@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx as _;
@@ -11,7 +12,7 @@ use uniproxy_config::model::RestrictHdrNames;
 use uniproxy_core::pace::Pace;
 use uniproxy_h1::{BodyKind, Header, Request};
 use uniproxy_rt::Parting;
-use uniproxy_route::{HeaderLookup, RequestView, is_suspicious_path};
+use uniproxy_route::{HeaderLookup, RequestView, RouteId, is_suspicious_path};
 use uniproxy_rules::{Edits, RuleSet, Suspend, Verdict};
 
 use super::plan::Persistence;
@@ -21,7 +22,7 @@ use crate::ctx::{AuthCtx, ReqCtx};
 use crate::fastcgi::{App, Asked};
 use crate::head::{method_bytes, method_from, split_target};
 use crate::reply::{self, Halt, Over, OwnReply, Resume, Wait};
-use crate::service::{ProxyRoute, RouteRt};
+use crate::service::{HttpService, ProxyRoute, RouteRt};
 use crate::site_opts::Restricted;
 
 /// The request as the rules left it, and its route.
@@ -210,7 +211,7 @@ impl Eval<'_> {
     }
 
     /// The route for the request as the site's rules left it.
-    fn route(&self) -> Result<usize, Halt> {
+    fn route(&mut self) -> Result<usize, Halt> {
         let (d, edits) = (self.d, self.edits.as_ref());
         let target = edits.and_then(Edits::uri).unwrap_or(d.parts.req.target);
         let (path, query) = split_path(target);
@@ -220,7 +221,17 @@ impl Eval<'_> {
         let method = edits.and_then(Edits::method).unwrap_or(method_bytes(&d.parts.req.method));
         let headers = edited_headers(edits, &d.parts.req);
         let view = RequestView { method, path, query, headers: &Fields(&headers) };
-        d.w.svc.router.route(d.site, &view).map(|r| r.index()).ok_or_else(|| d.error(None, 404))
+        let (ctx, scratch) = (&self.ctx, &mut self.scratch);
+        let mut passed_over = false;
+        let usable = |id| {
+            let usable = takes_requests(&d.w.svc, id, ctx, scratch);
+            passed_over |= !usable;
+            usable
+        };
+        match d.w.svc.router.route_usable(d.site, &view, usable) {
+            Some(route) => Ok(route.index()),
+            None => Err(d.error(None, if passed_over { 503 } else { 404 })),
+        }
     }
 
     /// What `app` is told about the request as the rules left it, of whose headers `kept` go on.
@@ -252,6 +263,16 @@ impl Eval<'_> {
             forced,
             ignored: pins.ignore_persist.iter().any(|c| c.eval(ctx, scratch)),
             cookie: None,
+        }
+    }
+}
+
+/// Whether the route is published (`unpublish backend`), or one of its `force_be_switch` holds.
+fn takes_requests(svc: &HttpService, id: RouteId, ctx: &ReqCtx<'_>, scratch: &mut Scratch) -> bool {
+    match &svc.routes[id.index()] {
+        RouteRt::Redirect { .. } => true,
+        RouteRt::Proxy(route) => {
+            route.published.load(Ordering::Relaxed) || svc.route_pins[id.index()].force_be_switch.iter().any(|c| c.eval(ctx, scratch))
         }
     }
 }

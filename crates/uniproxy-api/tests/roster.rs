@@ -41,3 +41,50 @@ fn changing_the_servers_is_for_the_administrator() {
         assert_eq!(one(line).required_level(), Level::Admin, "{line}");
     }
 }
+
+#[test]
+fn add_server_help_names_the_keywords_after_its_header() {
+    struct Keywords;
+    impl uniproxy_api::Backend for Keywords {
+        fn info(&self) -> uniproxy_api::Info {
+            Default::default()
+        }
+        fn stats(&self) -> Vec<uniproxy_api::StatRow> {
+            Vec::new()
+        }
+        fn servers(&self) -> Vec<uniproxy_api::ServerState> {
+            Vec::new()
+        }
+        fn backend_names(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn server(&mut self, _: &str, _: &str) -> Option<&mut dyn uniproxy_api::ServerControl> {
+            None
+        }
+        fn frontend(&mut self, _: &str) -> Option<&mut dyn uniproxy_api::FrontendControl> {
+            None
+        }
+        fn roster(&mut self) -> Option<&mut dyn uniproxy_api::Roster> {
+            Some(self)
+        }
+    }
+    impl uniproxy_api::Roster for Keywords {
+        fn keywords(&self) -> Vec<&'static str> {
+            vec!["weight", "check"]
+        }
+        fn add(&mut self, _: &uniproxy_api::ServerRef, _: &[String]) -> Result<Vec<String>, String> {
+            Err("not here".into())
+        }
+        fn del(&mut self, _: &uniproxy_api::ServerRef) -> Result<(), String> {
+            Err("not here".into())
+        }
+        fn purge(&mut self, _: &uniproxy_api::ServerRef) -> Result<bool, String> {
+            Err("not here".into())
+        }
+        fn purge_all(&mut self, _: &str) -> Result<uniproxy_api::Purged, String> {
+            Err("not here".into())
+        }
+    }
+    let out = uniproxy_api::execute(&uniproxy_api::parse_text("add server help").unwrap()[0], &mut uniproxy_api::Session::new(uniproxy_api::Level::Admin), &mut Keywords).text;
+    assert_eq!(out, "List of keywords supported for dynamic server:\nweight\ncheck\n");
+}

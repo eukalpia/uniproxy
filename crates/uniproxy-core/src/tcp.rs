@@ -105,7 +105,7 @@ pub struct TcpProxyConfig {
 pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>, meter: Meter, journal: Option<Journal>) {
     let (picker, door) = (Rc::new(picker), Door::of(&cfg.gate));
     let _alive = rt::AcceptLoop::enter();
-    while let Some(Ok((client, peer))) = accept.accept_until_shutdown().await {
+    while let Some((client, peer)) = accept.accept_until_shutdown().await {
         let connected = meter.connected();
         // `tcp-request connection` rules come before anything is read or kept: they are there to
         // make a flood cheap, so whom they turn away gets no line in the log either.

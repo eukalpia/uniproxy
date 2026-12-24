@@ -11,6 +11,7 @@ uniproxy-acl = { path = "../uniproxy-acl" }
 uniproxy-api = { path = "../uniproxy-api" }
 uniproxy-addr = { workspace = true }
 uniproxy-buf = { workspace = true }
+uniproxy-cache = { path = "../uniproxy-cache" }
 uniproxy-core = { path = "../uniproxy-core" }
 uniproxy-h1 = { path = "../uniproxy-h1" }
 uniproxy-rt = { workspace = true }

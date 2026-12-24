@@ -7,7 +7,6 @@ pub(super) const IGNORED_PROXY: &[&str] = &[
     "id",
     "http-reuse",
     "bind-process",
-    "max-keep-alive-queue",
 ];
 
 /// Директивы, которые ломают поведение, если их молча убрать: это ошибки, а не предупреждения.

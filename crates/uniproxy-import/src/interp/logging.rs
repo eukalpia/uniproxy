@@ -44,6 +44,11 @@ pub struct GlobalOpts {
     pub origin: Option<(String, usize)>,
     /// `tune.h2.*` and `tune.http.maxhdr`.
     pub tune: super::tune::Tune,
+    /// `set-var` and `set-var-fmt` of the global section, in order.
+    pub set_vars: Vec<super::global_vars::SetVar>,
+    /// The arguments of `http-err-codes` and `http-fail-codes`, in order.
+    pub http_err: Vec<String>,
+    pub http_fail: Vec<String>,
     /// `user`, `group`, `ulimit-n`, `fd-hard-limit`, `strict-limits`.
     pub process: super::process::Process,
     pub unix_bind: super::place::UnixBind,

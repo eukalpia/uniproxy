@@ -2,8 +2,9 @@
 //! reloads the configuration without dropping a connection (HAProxy master-worker).
 //!
 //! - The worker is this binary again with `UNIPROXY_WORKER=1`; it inherits the listening
-//!   sockets (`uniproxy_io::inherit`) and never closes them: while a worker restarts, clients
-//!   wait in the kernel's accept queue.
+//!   sockets (`uniproxy_io::inherit`), and the master keeps them: while a worker restarts, clients
+//!   wait in the kernel's accept queue. What the operator closes (`shutdown frontend`) the worker
+//!   tells, and the master closes it as well, until the next worker.
 //! - A worker that exits abnormally (crash, watchdog abort, OOM kill) is restarted at once,
 //!   then with a growing pause (100 ms up to 10 s) while it keeps failing; a minute of uptime
 //!   resets the pause.
@@ -21,6 +22,7 @@ use std::fs::File;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use uniproxy_addr::Addr;
 use uniproxy_config::model::ListenOptions;
 use uniproxy_io::inherit::{self, Place};
 use uniproxy_io::sock::{ListenOpts, Sock};
@@ -134,6 +136,11 @@ impl Listeners {
         };
         let open = addresses(config, args)?.into_iter().map(open).collect::<Result<_, _>>()?;
         Ok(Listeners { open, http3: config.listen.http3.is_some() })
+    }
+
+    /// These are closed for good in the worker.
+    fn close(&mut self, closed: &[Addr]) {
+        self.open.retain(|o| !matches!(&o.place, Place::Stream(addr) if closed.contains(addr)));
     }
 
     fn env(&self) -> String {
@@ -283,6 +290,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
                 workers.forget(old.generation);
             }
         }
+        listeners.close(&worker.link.closed());
         match SIGNAL.swap(0, Ordering::SeqCst) {
             0 => {}
             libc::SIGHUP => {
@@ -338,6 +346,10 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
             note!("worker {} exited ({status}); restarting in {backoff:?}", worker.id());
             std::thread::sleep(backoff);
             backoff = (backoff * 2).min(Duration::from_secs(10));
+            // The next one reads the configuration too, and listens on what this one had closed.
+            if let Ok(open) = args.source.load().and_then(|c| listeners.with(&c, args)) {
+                listeners = open;
+            }
             match workers.start(&listeners, false) {
                 Ok(w) => {
                     note!("worker {} started", w.id());

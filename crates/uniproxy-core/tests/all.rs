@@ -1,8 +1,11 @@
 //! The integration tests of the crate, in one program: every program of its own would take
 //! seconds to link. `scripts/check-tests.sh` tells about a file that is missing here.
 
+mod keep_alive_queue;
+mod global_vars;
 mod announce;
 mod cookie;
+mod dynamic_cookie;
 mod counters;
 mod cut;
 mod front_rules;

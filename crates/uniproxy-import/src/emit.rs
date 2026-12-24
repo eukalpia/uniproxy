@@ -476,6 +476,14 @@ pub fn render(built: &Built) -> String {
     if let Some(l) = limits::limits(built) {
         out.push_str(&l);
     }
+    if !built.set_vars.is_empty() {
+        limits::set_vars(&mut out, &built.set_vars);
+    }
+    for (key, args) in [("http_err_codes", &built.http_err), ("http_fail_codes", &built.http_fail)] {
+        if !args.is_empty() {
+            let _ = writeln!(out, "{key}: {}", quote(&args.join(" ")));
+        }
+    }
     if let Some(l) = listen::log(&built.log) {
         out.push_str(&l);
     }

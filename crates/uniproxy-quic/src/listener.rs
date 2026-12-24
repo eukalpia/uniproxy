@@ -11,7 +11,7 @@ use std::time::Duration;
 use quinn_proto::{Incoming, ServerConfig};
 use uniproxy_io::Sock;
 use uniproxy_io::sock::{self, ListenOpts};
-use uniproxy_rt::{self as rt, ThreadCtx};
+use uniproxy_rt::{self as rt, CloseHandle, ThreadCtx};
 
 use crate::connection::{Connection, Lost};
 use crate::endpoint::{Inner, Shared, handshake};
@@ -25,6 +25,7 @@ use crate::settings::{Keys, Settings};
 pub struct Listener {
     shared: Arc<Shared>,
     server: Arc<ServerConfig>,
+    close: CloseHandle,
 }
 
 impl Listener {
@@ -52,7 +53,7 @@ impl Listener {
         let keys = Keys::new(generation.secret());
         let server = settings.server(tls, &keys)?;
         let shared = Shared::new(socks, threads, &keys, settings, generation)?;
-        Ok(Listener { shared: Arc::new(shared), server })
+        Ok(Listener { shared: Arc::new(shared), server, close: CloseHandle::default() })
     }
 
     /// Tells the processes before this one, if there are some, to leave the sockets to it. They
@@ -64,6 +65,11 @@ impl Listener {
 
     pub fn local_addr(&self) -> SocketAddr {
         self.shared.addr
+    }
+
+    /// Tells those who [accept](Endpoint::accept) to [end](Endpoint::close) that.
+    pub fn close_handle(&self) -> CloseHandle {
+        self.close.clone()
     }
 
     /// The part of the calling thread. Once per thread, inside of the runtime. `admit` decides

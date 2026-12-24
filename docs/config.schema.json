@@ -1713,6 +1713,85 @@
           "maximum": 50,
           "minimum": 0,
           "type": "integer"
+        },
+        "vars": {
+          "additionalProperties": false,
+          "properties": {
+            "check": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "$ref": "#/$defs/size"
+                }
+              ],
+              "description": "Байт на переменные одной проверки сервера. 0, как и по умолчанию, — без предела."
+            },
+            "global": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "$ref": "#/$defs/size"
+                }
+              ],
+              "description": "Байт на переменные всех областей вместе (HAProxy tune.vars.global-max-size). 0, как и по умолчанию, — без предела."
+            },
+            "proc": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "$ref": "#/$defs/size"
+                }
+              ],
+              "description": "Байт на то же, что global: переменные процесса считаются вместе со всеми. 0, как и по умолчанию, — без предела."
+            },
+            "reqres": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "$ref": "#/$defs/size"
+                }
+              ],
+              "description": "Байт на переменные req. и res. одного запроса. 0, как и по умолчанию, — без предела."
+            },
+            "sess": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "$ref": "#/$defs/size"
+                }
+              ],
+              "description": "Байт на переменные одного соединения и его запросов. 0, как и по умолчанию, — без предела."
+            },
+            "txn": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "$ref": "#/$defs/size"
+                }
+              ],
+              "description": "Байт на переменные одного запроса. 0, как и по умолчанию, — без предела."
+            }
+          },
+          "required": [],
+          "type": "object"
         }
       },
       "required": [],
@@ -2552,6 +2631,16 @@
                 },
                 {
                   "required": [
+                    "be_unpublished"
+                  ]
+                },
+                {
+                  "required": [
+                    "force_be_switch"
+                  ]
+                },
+                {
+                  "required": [
                     "stick"
                   ]
                 },
@@ -2583,6 +2672,16 @@
                 {
                   "required": [
                     "pool_purge_delay"
+                  ]
+                },
+                {
+                  "required": [
+                    "max_keep_alive_queue"
+                  ]
+                },
+                {
+                  "required": [
+                    "checkcache"
                   ]
                 },
                 {
@@ -2728,6 +2827,14 @@
         "bandwidth": {
           "$ref": "#/$defs/bandwidthNames"
         },
+        "be_unpublished": {
+          "default": false,
+          "description": "Маршрут стартует снятым с публикации (publish backend).",
+          "type": "boolean"
+        },
+        "checkcache": {
+          "type": "boolean"
+        },
         "cookie": {
           "$ref": "#/$defs/cookie",
           "description": "Постоянство по cookie (только для проксирования)."
@@ -2739,6 +2846,14 @@
         "files": {
           "$ref": "#/$defs/files",
           "description": "Файлы с диска: что там есть, отдаётся без серверов. Без to то, что не найдено, — 404."
+        },
+        "force_be_switch": {
+          "description": "Пока условие выполнено, снятый с публикации маршрут принимает запросы.",
+          "items": {
+            "pattern": "^(if|unless) ",
+            "type": "string"
+          },
+          "type": "array"
         },
         "force_persist": {
           "items": {
@@ -2795,6 +2910,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "max_keep_alive_queue": {
+          "minimum": -1,
+          "type": "integer"
         },
         "methods": {
           "items": {
@@ -3044,6 +3163,16 @@
                 },
                 {
                   "required": [
+                    "be_unpublished"
+                  ]
+                },
+                {
+                  "required": [
+                    "force_be_switch"
+                  ]
+                },
+                {
+                  "required": [
                     "stick"
                   ]
                 },
@@ -3075,6 +3204,16 @@
                 {
                   "required": [
                     "pool_purge_delay"
+                  ]
+                },
+                {
+                  "required": [
+                    "max_keep_alive_queue"
+                  ]
+                },
+                {
+                  "required": [
+                    "checkcache"
                   ]
                 },
                 {
@@ -3215,6 +3354,11 @@
         "bandwidth": {
           "$ref": "#/$defs/bandwidthNames"
         },
+        "be_unpublished": {
+          "default": false,
+          "description": "Только вместе с to. Маршрут стартует снятым с публикации (publish backend).",
+          "type": "boolean"
+        },
         "cache": {
           "additionalProperties": false,
           "properties": {
@@ -3260,6 +3404,11 @@
           },
           "required": [],
           "type": "object"
+        },
+        "checkcache": {
+          "default": false,
+          "description": "Только вместе с to.",
+          "type": "boolean"
         },
         "client_auth": {
           "$ref": "#/$defs/clientAuth"
@@ -3385,6 +3534,14 @@
           "$ref": "#/$defs/files",
           "description": "Короткая форма: файлы с диска на всех путях. С to — то же, а что не найдено, идёт серверам."
         },
+        "force_be_switch": {
+          "description": "Только вместе с to. Пока условие выполнено, снятый с публикации маршрут принимает запросы.",
+          "items": {
+            "pattern": "^(if|unless) ",
+            "type": "string"
+          },
+          "type": "array"
+        },
         "force_persist": {
           "description": "Только вместе с to.",
           "items": {
@@ -3493,6 +3650,11 @@
             }
           ],
           "description": "Журнал сайта: off (no log), global (log global) или блок со своими целями, тегом и видом строк."
+        },
+        "max_keep_alive_queue": {
+          "description": "Только вместе с to. -1 — без лимита.",
+          "minimum": -1,
+          "type": "integer"
         },
         "options": {
           "additionalProperties": false,
@@ -4426,6 +4588,11 @@
       "description": "Приложения FastCGI (HAProxy fcgi-app): имя → приложение. Маршрут берёт его по имени: fastcgi: имя.",
       "type": "object"
     },
+    "http_err_codes": {
+      "description": "Какие ответы — ошибки клиента для счётчиков: \"400-499 -404 +503\" (HAProxy http-err-codes).",
+      "pattern": "^[-+]?[0-9]",
+      "type": "string"
+    },
     "http_errors": {
       "additionalProperties": {
         "additionalProperties": {
@@ -4488,6 +4655,11 @@
       },
       "description": "Секции страниц ошибок HAProxy (http-errors): имя → коды. Сайт импортирует секцию через errorfiles.",
       "type": "object"
+    },
+    "http_fail_codes": {
+      "description": "Какие ответы — сбои сервера для счётчиков: \"+501\" (HAProxy http-fail-codes).",
+      "pattern": "^[-+]?[0-9]",
+      "type": "string"
     },
     "limits": {
       "$ref": "#/$defs/limits"
@@ -4848,6 +5020,45 @@
         "file"
       ],
       "type": "object"
+    },
+    "set_vars": {
+      "description": "Переменные proc., заданные до первого запроса, по порядку (HAProxy set-var и set-var-fmt секции global).",
+      "items": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "expr"
+            ]
+          },
+          {
+            "required": [
+              "fmt"
+            ]
+          }
+        ],
+        "properties": {
+          "expr": {
+            "description": "Выражение, например env(REGION).",
+            "minLength": 1,
+            "type": "string"
+          },
+          "fmt": {
+            "description": "Формат журнала, например %H-%pid.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^proc\\.[A-Za-z0-9_.-]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "type": "array"
     },
     "sites": {
       "additionalProperties": {

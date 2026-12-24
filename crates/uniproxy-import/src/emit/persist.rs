@@ -31,6 +31,10 @@ pub(super) fn route_lines(out: &mut String, indent: &str, p: &Proxy) {
             .collect();
         let _ = writeln!(out, "{indent}use_server: [{}]", items.join(", "));
     }
+    if p.be_unpublished {
+        let _ = writeln!(out, "{indent}be_unpublished: true");
+    }
+    list(out, indent, "force_be_switch", &p.force_be_switch);
     list(out, indent, "force_persist", &p.force_persist);
     list(out, indent, "ignore_persist", &p.ignore_persist);
     let stick: Vec<String> = p.stick.iter().map(|r| r.text.clone()).collect();
@@ -52,6 +56,12 @@ pub(super) fn route_lines(out: &mut String, indent: &str, p: &Proxy) {
     }
     if let Some(d) = p.pool_purge_delay {
         let _ = writeln!(out, "{indent}pool_purge_delay: {}", quote(&format_ms(d.as_millis() as u64)));
+    }
+    if let Some(n) = p.max_keep_alive_queue {
+        let _ = writeln!(out, "{indent}max_keep_alive_queue: {n}");
+    }
+    if p.checkcache {
+        let _ = writeln!(out, "{indent}checkcache: true");
     }
 }
 

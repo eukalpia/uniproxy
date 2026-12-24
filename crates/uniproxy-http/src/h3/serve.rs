@@ -31,16 +31,16 @@ pub fn serve_http3(listener: &Listener, thread: &ThreadCtx, worker: Rc<Worker>) 
         Verdict::Accept if is_full.get() => Verdict::Refuse,
         verdict => verdict,
     })?;
-    Ok(accept(endpoint, worker, full))
+    Ok(accept(endpoint, listener.close_handle().watch(), worker, full))
 }
 
-async fn accept(endpoint: Endpoint, worker: Rc<Worker>, full: Rc<Cell<bool>>) {
+async fn accept(endpoint: Endpoint, closing: rt::Closing, worker: Rc<Worker>, full: Rc<Cell<bool>>) {
     let _alive = rt::AcceptLoop::enter();
     let door = Door::of(worker.svc.gate(true));
     loop {
-        let next = match rt::until_shutdown(pin!(endpoint.accept())).await {
+        let next = match closing.until(pin!(endpoint.accept())).await {
             Some(next) => next,
-            // Those that have begun already do not know that this process is about to end.
+            // Those that have begun already do not know that this listener is about to end.
             None => {
                 endpoint.close();
                 endpoint.accept().await

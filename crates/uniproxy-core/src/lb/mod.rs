@@ -7,6 +7,7 @@
 
 mod algo;
 mod counters;
+mod dyncookie;
 mod hashed;
 mod history;
 mod keys;
@@ -32,6 +33,7 @@ pub use lease::Lease;
 pub use list::Seat;
 pub use picker::{Meant, PickError, Picker};
 pub use queue::in_line;
+pub use dyncookie::{Cookie, DynamicCookies, hash_of};
 pub use pool::{NameTaken, Pool, PoolOptions, ServerSpec, Stays};
 pub use place::Addrs;
 pub use restore::{RUNNING, STARTING, STOPPED, STOPPING, Saved};

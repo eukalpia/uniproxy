@@ -60,7 +60,7 @@ mod x509_err;
 
 pub use debug::DEBUG_MAX;
 pub use effect::Effect;
-pub use hash::crc32c;
+pub use hash::{crc32c, xxh64};
 pub use json::{JsonPath, JsonStep};
 pub use map::Lookup;
 pub(crate) use table::takes_table;
@@ -80,7 +80,7 @@ use when::{c_when, prep_when};
 use x509_err::c_x509_v_err_str;
 
 #[cfg(test)]
-use hash::{xxh32, xxh64};
+use hash::xxh32;
 
 /// Reusable buffer for converters that build bytes. Currently unused by the built-in
 /// converters, which return owned buffers; kept so the evaluation signature is stable.

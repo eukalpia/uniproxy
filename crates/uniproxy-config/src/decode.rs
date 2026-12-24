@@ -18,6 +18,8 @@ mod errors_pages;
 mod fastcgi;
 pub(crate) mod files;
 mod global;
+mod global_vars;
+mod http_codes;
 mod bandwidth;
 mod hash;
 mod http2;
@@ -72,7 +74,7 @@ use self::userlists::decode_userlists;
 use self::util::{fields, get};
 
 const ROOT_KEYS: &[&str] =
-    &["listen", "tls", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "server_state", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers"];
+    &["listen", "tls", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "server_state", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers", "set_vars", "http_err_codes", "http_fail_codes"];
 
 /// Разбирает корень. Возвращает `None` только при ошибках (они уже записаны).
 pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
@@ -190,7 +192,22 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         .chain(tcp.iter().filter_map(|(t, _)| t.alerts.as_ref()));
     check_references(d, &mailers, used_alerts);
     let (tls, log, limits) = (tls?, log?, limits?);
+    let global_vars = match get(entries, "set_vars") {
+        Some(e) => global_vars::decode_global_vars(d, &e.value)?,
+        None => Vec::new(),
+    };
+    let err = match get(entries, "http_err_codes") {
+        Some(e) => http_codes::decode_codes(d, &e.value, http_codes::ERR),
+        None => Some(http_codes::ERR),
+    };
+    let fail = match get(entries, "http_fail_codes") {
+        Some(e) => http_codes::decode_codes(d, &e.value, http_codes::FAIL),
+        None => Some(http_codes::FAIL),
+    };
+    let http_codes = HttpCodes { err: err?, fail: fail? };
     Some(Config {
+        global_vars,
+        http_codes,
         http_errors,
         listen: Listen {
             http: listen.http.listener().map(|l| l.addr.clone()),

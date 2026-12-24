@@ -78,7 +78,7 @@ pub(crate) fn parse(verb: &str, words: &[&str]) -> Command {
 pub(crate) fn run(cmd: &RosterCmd, backend: &mut dyn Backend) -> Response {
     let Some(roster) = backend.roster() else { return Response::err(not_implemented(cmd.keyword())) };
     let done = match cmd {
-        RosterCmd::Help => Ok(roster.keywords().iter().map(|k| format!("{k}\n")).collect()),
+        RosterCmd::Help => Ok(std::iter::once("List of keywords supported for dynamic server:\n".to_owned()).chain(roster.keywords().iter().map(|k| format!("{k}\n"))).collect()),
         RosterCmd::Add { server, words } => roster.add(server, words).map(|warnings| {
             let told: String = warnings.iter().map(|w| format!("warning: {w}\n")).collect();
             format!("{told}New server registered.\n")

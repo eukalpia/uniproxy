@@ -277,3 +277,24 @@ fn what_is_compressed_is_counted_in_bytes() {
         assert!(global.may_compress());
     });
 }
+
+#[test]
+fn whoever_waits_when_a_frontend_is_shut_is_let_in() {
+    rt::block_on(async {
+        let gate = Gate::new("a", 9, Global::new(9));
+        gate.set_enabled(false);
+        let waiting = {
+            let gate = gate.clone();
+            let (tell, told) = rt::channel();
+            rt::spawn(async move { tell.send(gate.enter().await) });
+            told
+        };
+        rt::sleep(Duration::from_millis(5)).await;
+        gate.shut();
+        let place = rt::timeout(Duration::from_secs(10), waiting.recv()).await.unwrap();
+        assert!(place.is_some());
+        assert_eq!(gate.open(), 1);
+        gate.set_enabled(true);
+        assert!(!gate.enabled(), "it stays shut");
+    });
+}

@@ -149,20 +149,30 @@ pub(crate) struct ProxyRoute {
     pub(crate) prefer_last_server: bool,
     /// `pool_max_conn`: idle connections kept per server (`None`: this thread's default).
     pub(crate) pool_max_conn: Option<u32>,
+    /// `option checkcache`: a response that sets a cookie and could be cached is not sent.
+    pub(crate) checkcache: bool,
+    /// `max_keep_alive_queue`: how many requests may queue for the server of the last request of
+    /// a client connection (`None`: no limit).
+    pub(crate) max_keep_alive_queue: Option<u32>,
     /// `pool_purge_delay`: how long an idle connection may wait (`None`: the default).
     pub(crate) pool_purge_delay: Option<Duration>,
     /// `files`: looked for before a server is asked.
     pub(crate) files: Option<Arc<crate::files::Files>>,
+    /// Whether requests are routed here. Read on every request that matches the route; set by
+    /// `publish backend` and `unpublish backend`.
+    pub(crate) published: Arc<std::sync::atomic::AtomicBool>,
 }
 
-/// A route's compiled `use_server`, `force_persist` and `ignore_persist` rules. `None` as a
-/// condition means unconditional.
+/// A route's compiled `use_server`, `force_persist`, `ignore_persist` and `force_be_switch` rules.
+/// `None` as a condition means unconditional.
 #[derive(Default)]
 pub(crate) struct RoutePins {
     /// In config order.
     pub(crate) use_server: Vec<(Arc<Server>, Option<uniproxy_acl::cond::Condition>)>,
     pub(crate) force_persist: Vec<uniproxy_acl::cond::Condition>,
     pub(crate) ignore_persist: Vec<uniproxy_acl::cond::Condition>,
+    /// While one holds, an unpublished route takes requests.
+    pub(crate) force_be_switch: Vec<uniproxy_acl::cond::Condition>,
 }
 
 /// Everything immutable the HTTP proxy needs; built once per config, shared by threads.
@@ -364,6 +374,11 @@ impl HttpService {
         &self.gates[usize::from(tls)]
     }
 
+    /// A listener of the frontend for HTTP or for HTTPS, which `shutdown frontend` closes.
+    pub fn attach_listener(&self, tls: bool, listener: uniproxy_rt::CloseHandle) {
+        self.gate(tls).attach(listener);
+    }
+
     /// The counters and the servers, for the statistics and the runtime API.
     pub fn overview(&self) -> Overview {
         Overview {
@@ -416,6 +431,7 @@ impl HttpService {
         let cookie = build::cookie_of(proxy, &wanted.backend, &addrs);
         let mut newcomer = Newcomer::new(wanted, addrs, (&proxy.health, &proxy.server_socket), acls, self.opts.config_dir.clone())?;
         newcomer.spec.cookie = cookie;
+        newcomer.spec.dynamic = wanted.backend.cookie.is_none();
         newcomer.alert = self.route_alert(route);
         Ok(newcomer)
     }
@@ -486,11 +502,12 @@ impl Worker {
             .collect();
         let idle = IdlePool::new(svc.opts.max_idle_per_server);
         let stats = svc.stats.thread(thread_index).expect("one HTTP worker per thread index");
-        let caches = svc
+        let caches: Vec<Option<uniproxy_cache::Cache>> = svc
             .site_caches
             .iter()
             .map(|c| c.and_then(|c| uniproxy_cache::Cache::new(c).ok()))
             .collect();
+        uniproxy_cache::register(svc.site_hosts.iter().zip(&caches).filter_map(|(host, cache)| Some((host.clone(), cache.clone()?))).collect());
         let sessions = Rc::new(crate::h2::Sessions::new(svc.opts.h2_client.clone()));
         let shelf = crate::files::Shelf::new(svc.opts.threads, svc.opts.open_files);
         Worker { svc, pickers, idle, sessions, log, stats, thread_index, requests: std::cell::Cell::new(0), caches, shelf }

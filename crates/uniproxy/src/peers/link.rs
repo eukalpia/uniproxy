@@ -80,7 +80,7 @@ async fn connect_first(addrs: &[SocketAddr]) -> Option<(SocketAddr, TcpStream)> 
 /// Takes the connections of the peers that connect to us, and of this machine when it teaches.
 /// Stops taking them at shutdown, and says so with `accept_closed`.
 pub(super) async fn accept(hub: Rc<Hub>, from: LocalAccept) {
-    while let Some(Ok((tcp, peer))) = from.accept_until_shutdown().await {
+    while let Some((tcp, peer)) = from.accept_until_shutdown().await {
         // Refused before anything is read: the socket is closed here.
         if !hub.may_connect(peer.ip()) {
             hub.refused(peer.ip());

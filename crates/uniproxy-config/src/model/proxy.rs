@@ -52,10 +52,21 @@ pub struct Proxy {
     /// `pool_purge_delay`: сколько простаивающее соединение может ждать повторного использования;
     /// `None` — по умолчанию (как `keepalive`).
     pub pool_purge_delay: Option<Duration>,
+    /// `max_keep_alive_queue`: how many requests may wait for a server that a client connection
+    /// went to before (HAProxy `max-keep-alive-queue`); `None`: no limit. 0: none may wait.
+    pub max_keep_alive_queue: Option<u32>,
+    /// `checkcache`: a response that sets a cookie and could be cached is not sent (`option checkcache`).
+    pub checkcache: bool,
     /// `force_persist`: `if|unless <условие>`; при выполнении cookie-сервер берётся даже если он недоступен.
     pub force_persist: Vec<String>,
     /// `ignore_persist`: `if|unless <условие>`; при выполнении cookie игнорируется.
     pub ignore_persist: Vec<String>,
+    /// `be_unpublished`: маршрут стартует снятым с публикации (HAProxy `be-unpublished`): запросы
+    /// на него не выбираются, пока `publish backend` не вернёт его. После перезагрузки снова снят.
+    pub be_unpublished: bool,
+    /// `force_be_switch`: `if|unless <условие>`; пока условие выполнено, снятый с публикации маршрут
+    /// принимает запросы (HAProxy `force-be-switch`).
+    pub force_be_switch: Vec<String>,
     /// HAProxy `option persist`: запрос с cookie идёт на её сервер, даже если тот недоступен
     /// (down или maint). По умолчанию `false`.
     pub persist: bool,
@@ -93,8 +104,12 @@ impl Proxy {
             fullconn: None,
             pool_max_conn: None,
             pool_purge_delay: None,
+            max_keep_alive_queue: None,
+            checkcache: false,
             force_persist: Vec::new(),
             ignore_persist: Vec::new(),
+            be_unpublished: false,
+            force_be_switch: Vec::new(),
             persist: false,
             stick: Vec::new(),
             fastcgi: None,

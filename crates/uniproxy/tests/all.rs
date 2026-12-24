@@ -14,6 +14,8 @@ mod close_spread;
 mod default_cert;
 mod dns;
 mod failed_connections;
+mod checkcache;
+mod global_vars;
 mod http3;
 mod keep_alive;
 mod lists;
@@ -46,6 +48,7 @@ mod tcp_tls;
 mod tcp_tls_facts;
 mod server_state;
 mod shutdown;
+mod shutdown_frontend;
 mod spread;
 mod unix;
 

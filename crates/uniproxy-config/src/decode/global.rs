@@ -52,6 +52,7 @@ const LIMITS_KEYS: &[&str] = &[
     "http2_upstream",
     "http3",
     "sockets",
+    "vars",
 ];
 
 /// `trusted_proxies: [10.0.0.0/8, 192.0.2.7, unix, ...]`.
@@ -295,7 +296,12 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         Some(e) => super::sockets::decode_sockets(d, &e.value),
         None => Some(base.sockets),
     };
+    let vars = match get(entries, "vars") {
+        Some(e) => decode_var_limits(d, &e.value),
+        None => Some(base.vars),
+    };
     Some(Limits {
+        vars: vars?,
         spread_checks: spread_checks?,
         max_spread_checks: max_spread_checks?,
         sockets: sockets?,
@@ -318,4 +324,30 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         http2_upstream: http2_upstream?,
         http3: http3?,
     })
+}
+
+/// `vars: { global, proc, sess, txn, reqres, check }`: sizes of the variables (`tune.vars.*`), in bytes.
+fn decode_var_limits(d: &mut Diags, node: &Node) -> Option<VarLimits> {
+    let entries = fields(d, node, &["global", "proc", "sess", "txn", "reqres", "check"])?;
+    let mut limits = VarLimits::default();
+    for (key, slot) in [
+        ("global", &mut limits.global),
+        ("proc", &mut limits.proc),
+        ("sess", &mut limits.sess),
+        ("txn", &mut limits.txn),
+        ("reqres", &mut limits.reqres),
+        ("check", &mut limits.check),
+    ] {
+        if let Some(e) = get(entries, key) {
+            *slot = typed(d, &e.value, |s| {
+                // A plain number is bytes, as in HAProxy; otherwise a size with a unit, `16k`.
+                if s.bytes().all(|b| b.is_ascii_digit()) {
+                    value::parse_count_in(s, key, 0, u32::MAX).map(u64::from)
+                } else {
+                    value::parse_size(s).map(|b| b.0)
+                }
+            })?;
+        }
+    }
+    Some(limits)
 }

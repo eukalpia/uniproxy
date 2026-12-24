@@ -39,6 +39,7 @@ pub(super) fn build_site(
         .chain(p.site.after_response.iter().map(|r| r.text.as_str()))
         .chain(used.iter().flat_map(|b| b.site.after_response.iter().map(|r| r.text.as_str())))
         .chain(used.iter().flat_map(|b| persist_conditions(b)))
+        .chain(p.persist.force_be_switch.iter().map(|c| c.text.as_str()))
         .collect();
     let mut sources: Vec<&[AclDef]> = vec![&p.acls];
     sources.extend(used.iter().map(|b| b.acls.as_slice()));

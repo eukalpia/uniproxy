@@ -236,6 +236,7 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
             }
             Some(a) => Response::ok(render::render_activity(&a)),
         },
+        Command::ShowCache => Response::ok(backend.show_cache()),
         Command::ShowThreads => match backend.activity() {
             None => Response::err(not_implemented("show threads")),
             Some(a) => Response::ok(render::render_threads(&a)),
@@ -303,6 +304,10 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
         Command::Server(s) => server_command(s, backend),
         Command::Roster(r) => crate::roster::run(r, backend),
         Command::Frontend(f) => frontend_command(f, backend),
+        Command::Backend(b) => match backend.control_backend(b) {
+            Ok(()) => Response::ok(""),
+            Err(e) => Response::err(with_newline(e)),
+        },
         Command::MaxconnGlobal(v) => match backend.set_global_maxconn(*v) {
             Ok(()) => Response::ok(""),
             Err(e) => Response::err(with_newline(e)),

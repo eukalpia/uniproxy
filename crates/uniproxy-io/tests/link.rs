@@ -6,7 +6,7 @@ use std::io::Write;
 use std::os::fd::{FromRawFd, RawFd};
 use std::time::{Duration, Instant};
 
-use uniproxy_io::link::{self, Answers, Missed};
+use uniproxy_io::link::{self, Answers, Missed, Said};
 
 /// A pipe: (the read end for the master, the write end for the worker). Both are closed on drop.
 fn pipe() -> (Answers, RawFd) {
@@ -29,20 +29,20 @@ fn a_message_larger_than_a_pipe_arrives_whole() {
     // Bigger than any pipe buffer: the worker's write waits for the master to read.
     let text: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
     let (mut read, write) = pipe();
-    let sent = text.clone();
+    let sent = Said::State(text.clone());
     let worker = std::thread::spawn(move || {
         link::send(write, &sent).unwrap();
         close(write);
     });
     let got = read.next(1 << 20, Duration::from_secs(10)).unwrap();
     worker.join().unwrap();
-    assert_eq!(got, text);
+    assert_eq!(got, Said::State(text));
 }
 
 #[test]
 fn an_answer_bigger_than_the_limit_is_refused_without_reading_it() {
     let (mut read, write) = pipe();
-    link::send(write, &vec![7u8; 1000]).unwrap();
+    link::send(write, &Said::State(vec![7u8; 1000])).unwrap();
     let err = read.next(999, Duration::from_secs(5)).unwrap_err().to_string();
     assert!(err.contains("more than 999"), "{err}");
     close(write);
@@ -63,6 +63,7 @@ fn a_worker_that_stops_in_the_middle_of_its_answer_is_an_error() {
     let (mut read, write) = pipe();
     // SAFETY: a valid buffer on the write end we own.
     let mut w = unsafe { File::from_raw_fd(write) };
+    w.write_all(b"S").unwrap();
     w.write_all(&100u64.to_le_bytes()).unwrap();
     w.write_all(b"only a part").unwrap();
     drop(w);
@@ -76,12 +77,17 @@ fn what_comes_late_is_read_by_the_next_call() {
     let (mut read, write) = pipe();
     // SAFETY: the write end is ours.
     let mut w = unsafe { File::from_raw_fd(write) };
+    w.write_all(b"S").unwrap();
     w.write_all(&5u64.to_le_bytes()).unwrap();
     w.write_all(b"he").unwrap();
     assert_eq!(read.next(100, Duration::from_millis(50)), Err(Missed::Late));
     w.write_all(b"llo").unwrap();
-    link::send(write, b"").unwrap();
-    link::send(write, b"again").unwrap();
-    let mut next = || read.next(100, Duration::from_secs(5)).unwrap();
-    assert_eq!([next(), next(), next()], [b"hello".to_vec(), Vec::new(), b"again".to_vec()]);
+    let state = |text: &[u8]| Said::State(text.to_vec());
+    let closed = |addr: &str| Said::Closed(addr.parse().unwrap());
+    let more = [state(b""), closed("127.0.0.1:80"), state(b"again"), closed("unix:/run/app.sock")];
+    more.iter().for_each(|said| link::send(write, said).unwrap());
+    for said in [state(b"hello")].iter().chain(&more) {
+        assert_eq!(read.next(100, Duration::ZERO).as_ref(), Ok(said), "what is there needs no time");
+    }
+    assert_eq!(read.next(100, Duration::ZERO), Err(Missed::Late));
 }

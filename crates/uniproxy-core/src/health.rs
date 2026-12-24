@@ -40,7 +40,7 @@ mod links;
 mod request;
 mod state;
 mod vars;
-pub use fmt::Fmt;
+pub use fmt::{Fmt, Sexpr};
 pub use uniproxy_rules::Vars;
 pub use vars::{Action, CheckCtx};
 use compile::compile_rule;

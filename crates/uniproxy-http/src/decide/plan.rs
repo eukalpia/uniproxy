@@ -37,6 +37,8 @@ pub(crate) struct Plan {
     /// The method may be sent again when nothing tells whether the server acted on it (RFC
     /// 9110 9.2.2).
     pub idempotent: bool,
+    /// GET, HEAD, OPTIONS or TRACE.
+    pub safe: bool,
     /// The client connection ends after the response.
     pub client_close: bool,
     pub expect_continue: bool,
@@ -195,6 +197,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         client_head: received.method == Method::Head,
         server_head: req.method == Method::Head,
         idempotent: matches!(req.method, Method::Get | Method::Head | Method::Options | Method::Trace | Method::Put | Method::Delete),
+        safe: matches!(req.method, Method::Get | Method::Head | Method::Options | Method::Trace),
         client_close: d.close,
         expect_continue: expects_continue(received.headers),
         upgrade,

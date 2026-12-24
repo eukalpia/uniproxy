@@ -14,7 +14,7 @@ const FILES_KEYS: &[&str] = &["root", "index", "fallback", "strip", "precompress
 /// Keys that only servers use. A route or site with `files` and without `to` may not have them.
 /// `headers` changes the request to a server; `alerts` mails about servers.
 pub(crate) const NEEDS_SERVERS: &[&str] = &[
-    "balance", "hash", "health", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "headers", "fastcgi", "alerts",
+    "balance", "hash", "health", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "be_unpublished", "force_be_switch", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "max_keep_alive_queue", "checkcache", "headers", "fastcgi", "alerts",
 ];
 
 /// The `timeouts` keys that apply to a file-only route: the client's, and the tarpit of rules.

@@ -39,7 +39,7 @@ impl Meters {
             let (frontend, backend) = (registry.frontend(&l.name), registry.backend(&l.name));
             ids.push(Arc::new(Ids { frontend, backend }));
             frontends.push(l.gate);
-            backends.push(Backend { id: backend, name: l.name, pool: l.pool });
+            backends.push(Backend { id: backend, name: l.name, pool: l.pool, published: None });
         }
         let failed = |e| format!("stats: {e}");
         let stats = Arc::new(registry.build(threads.max(1)).map_err(failed)?);

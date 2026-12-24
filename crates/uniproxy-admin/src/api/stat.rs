@@ -15,6 +15,9 @@ pub(super) fn rows(proxies: &[Overview]) -> Vec<StatRow> {
         out.mode = p.mode;
         let snap = p.snapshot();
         for (f, gate) in snap.frontends.iter().zip(&p.frontends) {
+            if gate.is_shut() {
+                continue;
+            }
             out.iid += 1;
             out.frontend(f, gate);
         }
@@ -102,7 +105,10 @@ impl Out {
     fn backend(&mut self, b: &BackendStats, live: Option<&Backend>) {
         let mut r = self.row(ProxyKind::Backend, &b.name, "BACKEND", 0);
         self.traffic(&mut r, &b.traffic);
-        r.set("status", if b.is_up() { "UP" } else { "DOWN" });
+        // As HAProxy: an unpublished backend says so after its state.
+        let unpublished = live.and_then(|l| l.published.as_ref()).is_some_and(|p| !p.load(std::sync::atomic::Ordering::Relaxed));
+        let state = if b.is_up() { "UP" } else { "DOWN" };
+        r.set("status", if unpublished { format!("{state} (UNPUB)") } else { state.to_owned() });
         r.set("weight", b.weight.to_string());
         r.set("act", b.servers_active.to_string());
         r.set("bck", b.servers_backup.to_string());

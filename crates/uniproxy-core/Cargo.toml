@@ -13,6 +13,7 @@ uniproxy-pace = { workspace = true }
 uniproxy-buf = { workspace = true }
 uniproxy-h2conn = { path = "../uniproxy-h2conn" }
 uniproxy-fcgi = { path = "../uniproxy-fcgi" }
+uniproxy-io = { workspace = true }
 uniproxy-rt = { workspace = true }
 uniproxy-config = { path = "../uniproxy-config" }
 uniproxy-tls = { path = "../uniproxy-tls" }
@@ -32,3 +33,8 @@ proptest = { workspace = true }
 [[test]]
 name = "all"
 path = "tests/all.rs"
+
+# The codes that count as errors are process-wide: this program runs nothing else.
+[[test]]
+name = "status_codes"
+path = "tests/status_codes.rs"

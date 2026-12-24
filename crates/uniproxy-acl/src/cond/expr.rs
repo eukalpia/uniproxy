@@ -66,6 +66,17 @@ impl Expr {
         (self.fetch.of_response() && !self.names_server()).then_some(self.fetch.name)
     }
 
+    /// The name of the fetch that starts the expression.
+    pub fn fetch_name(&self) -> &'static str {
+        self.fetch.name
+    }
+
+    /// Whether the fetch gives the same answer before any request (see
+    /// [`crate::fetch::before_any_request`]).
+    pub fn before_any_request(&self) -> bool {
+        crate::fetch::before_any_request(self.fetch.name)
+    }
+
     /// Whether the fetch is about the server or the connection to it.
     pub fn asks_of_server(&self) -> bool {
         self.fetch.of_server() && !self.names_server()

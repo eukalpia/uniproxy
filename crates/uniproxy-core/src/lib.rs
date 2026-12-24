@@ -11,6 +11,7 @@ pub mod cut;
 mod errand;
 pub mod front_rules;
 pub mod gate;
+pub mod global_vars;
 pub mod greeting;
 pub mod hashing;
 pub mod health;
@@ -34,3 +35,5 @@ mod socks4;
 pub mod upstream;
 pub mod visit;
 pub mod way;
+
+pub use errand::ask as ask_threads;

@@ -3,6 +3,7 @@
 //! statistics: backend `<host>#<n>` (n-th route of the site) or `tcp:<address>`, server
 //! `<addr>#<k>` (or just `<addr>`).
 
+mod caches;
 mod certs;
 mod crt_lists;
 mod errors;
@@ -26,7 +27,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use uniproxy_api::{Activity, Backend, CliSocket, Command, CounterScope, ErrorReport, FrontendControl, Info, Level, QuicQuery, RateLimit, ServerConns, ServerControl, ServerState, Session, StatRow, TableSummary, WaitCondition, SessQuery, SessionRows};
+use uniproxy_api::{Activity, Backend, BackendCmd, CliSocket, Command, CounterScope, ErrorReport, FrontendControl, Info, Level, QuicQuery, RateLimit, ServerConns, ServerControl, ServerState, Session, StatRow, TableSummary, WaitCondition, SessQuery, SessionRows};
 use uniproxy_acl::sample::Sample;
 use uniproxy_core::gate::Fast;
 use uniproxy_core::lb::{Pool, Server};
@@ -72,6 +73,7 @@ pub(crate) async fn run(admin: &Admin, body: &str, level: Level) -> String {
                 api.threads.quic = Some(quic::list(&api, query, uniproxy_api::MAX_SESSIONS_SHOWN).await);
             }
             Command::ShutdownSession { id } if allowed => api.threads.killed = sessions::kill(*id).await,
+            Command::ShowCache if allowed => api.threads.caches = caches::show().await,
             _ => {}
         }
         out.push_str(&uniproxy_api::execute(command, &mut session, &mut api).text);
@@ -97,6 +99,8 @@ struct Said {
     quic: Option<SessionRows>,
     /// `shutdown session` has found the connection.
     killed: bool,
+    /// For `show cache`.
+    caches: String,
 }
 
 impl<'a> Api<'a> {
@@ -167,6 +171,10 @@ impl Backend for Api<'_> {
 
     fn sessions(&self, _: &SessQuery, _: usize) -> Result<SessionRows, String> {
         self.threads.sessions.clone().unwrap_or_else(|| Ok(SessionRows::default()))
+    }
+
+    fn show_cache(&self) -> String {
+        self.threads.caches.clone()
     }
 
     fn quic_conns(&self, _: &QuicQuery, _: usize) -> Result<SessionRows, String> {
@@ -254,6 +262,26 @@ impl Backend for Api<'_> {
         self.backends().map(|b| b.name.clone()).collect()
     }
 
+    fn control_backend(&mut self, cmd: &BackendCmd) -> Result<(), String> {
+        let name = match cmd {
+            BackendCmd::Publish(n) | BackendCmd::Unpublish(n) | BackendCmd::EnableDynamicCookie(n) | BackendCmd::DisableDynamicCookie(n) => n,
+            BackendCmd::SetDynamicCookieKey { backend, .. } => backend,
+        };
+        let found = self.backends().find(|b| b.name == *name).ok_or("No such backend.")?;
+        match cmd {
+            BackendCmd::Publish(_) | BackendCmd::Unpublish(_) => {
+                let flag = found.published.as_ref().ok_or("Only the backends of HTTP routes can be published.")?;
+                flag.store(matches!(cmd, BackendCmd::Publish(_)), Ordering::Relaxed);
+                Ok(())
+            }
+            BackendCmd::EnableDynamicCookie(_) | BackendCmd::DisableDynamicCookie(_) => {
+                let cookies = found.pool.dynamic_cookies().ok_or("This backend has no cookie.")?;
+                cookies.turn(matches!(cmd, BackendCmd::EnableDynamicCookie(_))).map_err(str::to_owned)
+            }
+            BackendCmd::SetDynamicCookieKey { key, .. } => found.pool.set_dynamic_key(key.as_bytes()).map_err(str::to_owned),
+        }
+    }
+
     fn server(&mut self, backend: &str, server: &str) -> Option<&mut dyn ServerControl> {
         let found = self.found(backend, server)?;
         Some(self.server.insert(ServerCtl(found)))
@@ -288,7 +316,8 @@ impl Backend for Api<'_> {
 
     fn frontend(&mut self, name: &str) -> Option<&mut dyn FrontendControl> {
         let admin = self.admin;
-        let gate = admin.proxies.iter().flat_map(|p| &p.frontends).find(|g| g.name() == name)?;
+        // A frontend that was shut is gone for the runtime API, as it is for the statistics.
+        let gate = admin.proxies.iter().flat_map(|p| &p.frontends).find(|g| g.name() == name && !g.is_shut())?;
         Some(self.frontend.insert(FrontendCtl(gate.clone())))
     }
 
