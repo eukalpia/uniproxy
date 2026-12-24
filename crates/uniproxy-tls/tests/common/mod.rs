@@ -80,6 +80,19 @@ pub fn leaf(ca: &Ca, names: &[&str]) -> Leaf {
     }
 }
 
+/// Like [`leaf`], with a key of `alg` (ECDSA P-384, Ed25519, …) instead of ECDSA P-256.
+pub fn leaf_with(ca: &Ca, names: &[&str], alg: &'static rcgen::SignatureAlgorithm) -> Leaf {
+    let key = KeyPair::generate_for(alg).expect("keygen");
+    let params = CertificateParams::new(names.iter().map(|n| n.to_string()).collect::<Vec<_>>())
+        .expect("params");
+    let cert = params.signed_by(&key, &ca.issuer).expect("sign leaf");
+    Leaf {
+        cert_pem: cert.pem(),
+        key_pem: key.serialize_pem(),
+        cert_der: cert.der().to_vec(),
+    }
+}
+
 /// Server config for `store` offering `alpn`.
 pub fn server_cfg(store: CertStore, alpn: &[&[u8]]) -> Arc<ServerConfig> {
     server_config(Arc::new(store), alpn).expect("server config")

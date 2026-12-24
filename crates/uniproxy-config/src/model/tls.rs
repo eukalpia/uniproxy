@@ -8,7 +8,10 @@ pub use uniproxy_tls::TlsVersion;
 pub use uniproxy_tls::parse_crt_list;
 /// Чей порядок решает, какой из общих наборов шифров берётся (`cipher_order`).
 pub use uniproxy_tls::CipherOrder;
-pub use uniproxy_tls::{ListRead, curve_canonical_name, curve_names, read_ciphers, read_ciphersuites, read_curves, suite_iana_name, suite_version, suites_of_version};
+pub use uniproxy_tls::{
+    ListRead, curve_canonical_name, curve_names, read_ciphers, read_ciphersuites, read_curves, read_sigalgs, suite_iana_name, suite_version,
+    suites_of_version,
+};
 
 /// TLS админ-эндпоинта: сертификат и ключ, и необязательная проверка клиентских сертификатов.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +77,17 @@ pub struct TlsPolicy {
     pub curves: Vec<String>,
     /// Билеты сессии (`tickets`). По умолчанию `true`.
     pub tickets: bool,
+    /// Алгоритмы подписи сервера (`sigalgs`) именами OpenSSL. Пусто — все.
+    pub sigalgs: Vec<String>,
+    /// Алгоритмы подписи клиентских сертификатов (`client_sigalgs`). Пусто — все.
+    pub client_sigalgs: Vec<String>,
+    /// Файл ключей билетов сессии (`ticket_keys`, `tls-ticket-keys` в HAProxy). `None`: ключи
+    /// этого процесса, случайные.
+    pub ticket_keys: Option<std::path::PathBuf>,
+    /// Сколько живёт сессия: в кеше и в билете (`session_lifetime`, `tune.ssl.lifetime`). 5 минут.
+    pub session_lifetime: std::time::Duration,
+    /// Сколько сессий помнит кеш идентификаторов (`session_cache`, `tune.ssl.cachesize`). 0 — нет кеша.
+    pub session_cache: u32,
 }
 
 impl Default for TlsPolicy {
@@ -85,6 +99,11 @@ impl Default for TlsPolicy {
             cipher_order: CipherOrder::Client,
             curves: Vec::new(),
             tickets: true,
+            sigalgs: Vec::new(),
+            client_sigalgs: Vec::new(),
+            ticket_keys: None,
+            session_lifetime: std::time::Duration::from_secs(300),
+            session_cache: 20_000,
         }
     }
 }

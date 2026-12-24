@@ -19,10 +19,15 @@ const TLS_GLOBAL_KEYS: &[&str] = &[
     "cipher_suites",
     "cipher_order",
     "curves",
+    "sigalgs",
+    "client_sigalgs",
     "tickets",
+    "ticket_keys",
     "default_cert",
     "crt_lists",
     "strict_sni",
+    "session_lifetime",
+    "session_cache",
 ];
 
 const TCP_TLS_KEYS: &[&str] = &[
@@ -34,7 +39,10 @@ const TCP_TLS_KEYS: &[&str] = &[
     "cipher_suites",
     "cipher_order",
     "curves",
+    "sigalgs",
+    "client_sigalgs",
     "tickets",
+    "ticket_keys",
     "alpn",
     "client_auth",
     "crt_lists",
@@ -59,7 +67,13 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
         Some(e) => Some(typed(d, &e.value, value::parse_dir)?),
         None => None,
     };
-    let policy = decode_policy(d, entries, node.pos, &TlsPolicy::default())?;
+    let mut policy = decode_policy(d, entries, node.pos, &TlsPolicy::default())?;
+    if let Some(e) = get(entries, "session_lifetime") {
+        policy.session_lifetime = typed(d, &e.value, value::parse_duration)?;
+    }
+    if let Some(e) = get(entries, "session_cache") {
+        policy.session_cache = typed(d, &e.value, |s| value::parse_count_in(s, "session_cache", 0, 10_000_000))?;
+    }
     let certs = match get(entries, "certs") {
         Some(e) => decode_cert_paths(d, &e.value)?,
         None => Vec::new(),
@@ -98,8 +112,24 @@ fn decode_policy(d: &mut Diags, entries: &[Entry], pos: Pos, base: &TlsPolicy) -
     if let Some(e) = get(entries, "curves") {
         p.curves = decode_curves(d, &e.value)?;
     }
+    if let Some(e) = get(entries, "sigalgs") {
+        p.sigalgs = decode_sigalgs(d, &e.value, "sigalgs")?;
+    }
+    if let Some(e) = get(entries, "client_sigalgs") {
+        p.client_sigalgs = decode_sigalgs(d, &e.value, "client_sigalgs")?;
+    }
     if let Some(e) = get(entries, "tickets") {
         p.tickets = bool_value(d, &e.value)?;
+        if !p.tickets {
+            p.ticket_keys = None; // of `base`
+        }
+    }
+    if let Some(e) = get(entries, "ticket_keys") {
+        p.ticket_keys = Some(path_text(d, &e.value)?);
+    }
+    if p.ticket_keys.is_some() && !p.tickets {
+        d.err(pos, "ticket_keys вместе с tickets: false: ключи билетов не используются", Some("уберите tickets: false или ticket_keys".into()));
+        return None;
     }
     check_versions(d, pos, p.min_version, p.max_version, &p.cipher_suites)?;
     Some(p)
@@ -282,6 +312,11 @@ pub(super) fn decode_tls(d: &mut Diags, node: &Node) -> Option<TlsMode> {
 /// `cipher_suites: [ ... ]`: names in IANA or OpenSSL spelling. Each one must be known.
 pub(super) fn decode_suites(d: &mut Diags, node: &Node) -> Option<Vec<String>> {
     decode_names(d, node, "cipher_suites", "неизвестный набор шифров", uniproxy_tls::is_cipher_suite, uniproxy_tls::supported_suite_names)
+}
+
+/// `sigalgs: [ ... ]`: OpenSSL names of signature algorithms that rustls can use.
+pub(super) fn decode_sigalgs(d: &mut Diags, node: &Node, key: &str) -> Option<Vec<String>> {
+    decode_names(d, node, key, "неизвестный алгоритм подписи", uniproxy_tls::is_sigalg, uniproxy_tls::sigalg_names)
 }
 
 /// `curves: [ ... ]`: `X25519`, `P-256` or `P-384` with their aliases.

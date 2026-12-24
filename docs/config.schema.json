@@ -417,6 +417,14 @@
           "minItems": 1,
           "type": "array"
         },
+        "client_sigalgs": {
+          "description": "Алгоритмы подписи клиентских сертификатов по именам OpenSSL.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
         "crl": {
           "description": "PEM со списками отзыва для сертификата сервера.",
           "minLength": 1,
@@ -453,6 +461,14 @@
           "default": true,
           "description": "Возобновлять сессии TLS с серверами. false — полное рукопожатие на каждое соединение (HAProxy no-ssl-reuse).",
           "type": "boolean"
+        },
+        "sigalgs": {
+          "description": "Алгоритмы подписи сервера по именам OpenSSL.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
         },
         "sni": {
           "description": "Имя для SNI и проверки сертификата, или формат с %[…]: своё имя у каждого запроса, например %[req.hdr(host),host_only].",
@@ -1051,6 +1067,14 @@
           "minItems": 1,
           "type": "array"
         },
+        "client_sigalgs": {
+          "description": "Алгоритмы подписи клиентских сертификатов по именам OpenSSL; пусто — все.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
         "crt_lists": {
           "description": "Файлы crt-list: строка «файл [параметры] фильтры SNI» на сертификат. Перечитываются при перезагрузке.",
           "items": {
@@ -1085,6 +1109,26 @@
             "1.3"
           ]
         },
+        "session_cache": {
+          "default": 20000,
+          "description": "Сколько сеансов помнит кеш идентификаторов сеанса (tune.ssl.cachesize); 0 — кеша нет.",
+          "maximum": 10000000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_lifetime": {
+          "default": "5m",
+          "description": "Срок сеанса TLS в кеше и в билете (tune.ssl.lifetime).",
+          "type": "string"
+        },
+        "sigalgs": {
+          "description": "Алгоритмы подписи сервера по именам OpenSSL (ECDSA+SHA256, RSA-PSS+SHA256, ed25519, …); пусто — все, что умеет rustls.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
         "storage": {
           "description": "Каталог для аккаунта и сертификатов ACME.",
           "type": "string"
@@ -1092,6 +1136,10 @@
         "strict_sni": {
           "description": "Имя без сертификата и клиент без SNI не получают сертификат по умолчанию: рукопожатие отказывает (strict-sni в HAProxy).",
           "type": "boolean"
+        },
+        "ticket_keys": {
+          "description": "Файл ключей билетов (base64, по строке на ключ, 48 или 80 байт, не меньше трёх). Общий для всех процессов с этим файлом.",
+          "type": "string"
         },
         "tickets": {
           "default": true,
@@ -4207,6 +4255,14 @@
             "client_auth": {
               "$ref": "#/$defs/clientAuth"
             },
+            "client_sigalgs": {
+              "description": "Алгоритмы подписи клиентских сертификатов по именам OpenSSL; пусто — все.",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
             "crt_lists": {
               "description": "Файлы crt-list, как в tls.crt_lists.",
               "items": {
@@ -4242,9 +4298,33 @@
                 "1.3"
               ]
             },
+            "session_cache": {
+              "default": 20000,
+              "description": "Сколько сеансов помнит кеш идентификаторов сеанса (tune.ssl.cachesize); 0 — кеша нет.",
+              "maximum": 10000000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "session_lifetime": {
+              "default": "5m",
+              "description": "Срок сеанса TLS в кеше и в билете (tune.ssl.lifetime).",
+              "type": "string"
+            },
+            "sigalgs": {
+              "description": "Алгоритмы подписи сервера по именам OpenSSL (ECDSA+SHA256, RSA-PSS+SHA256, ed25519, …); пусто — все, что умеет rustls.",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
             "strict_sni": {
               "description": "Как tls.strict_sni: без имени в строках и без SNI рукопожатие отказывает.",
               "type": "boolean"
+            },
+            "ticket_keys": {
+              "description": "Файл ключей билетов (base64, по строке на ключ, 48 или 80 байт, не меньше трёх). Общий для всех процессов с этим файлом.",
+              "type": "string"
             },
             "tickets": {
               "default": true,

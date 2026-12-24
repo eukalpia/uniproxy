@@ -6,6 +6,7 @@ use super::bind_opts::{self, BindExtra};
 use super::server_tls::{self, ServerTls};
 use super::tls_lists::Lists;
 use crate::lexer::Word;
+use uniproxy_config::model::TlsPolicy;
 
 const BIND: &str = "ssl-default-bind-";
 const SERVER: &str = "ssl-default-server-";
@@ -17,10 +18,16 @@ const BIND_OPTIONS: &[&str] = &["no-tls-tickets", "tls-tickets", "strict-sni", "
 pub struct TlsDefaults {
     pub bind: BindExtra,
     pub server: ServerTls,
+    /// What no `bind` line can change: `tune.ssl.lifetime`, `tune.ssl.cachesize`.
+    pub all: TlsPolicy,
 }
 
 /// Handles a keyword of this module. `false`: not one of them.
 pub(crate) fn global(kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) -> bool {
+    if matches!(kw, "tune.ssl.lifetime" | "tune.ssl.cachesize" | "tune.ssl.keylog") {
+        session_tune(kw, args, line, cx);
+        return true;
+    }
     let (is_bind, what) = match (kw.strip_prefix(BIND), kw.strip_prefix(SERVER)) {
         (Some(what), _) => (true, what),
         (_, Some(what)) => (false, what),
@@ -38,7 +45,7 @@ pub(crate) fn global(kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) -> 
                 }
             }
         }
-        "ciphers" | "ciphersuites" | "curves" => {
+        "ciphers" | "ciphersuites" | "curves" | "sigalgs" | "client-sigalgs" => {
             let [text] = args else {
                 cx.diags.error(line, format!("{kw} принимает одно значение, получено {}", args.len()));
                 return true;
@@ -47,13 +54,35 @@ pub(crate) fn global(kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) -> 
             lists.set(kw, what, &text.text, line, cx);
             *self::lists(&mut cx.tls_defaults, is_bind) = lists;
         }
-        "sigalgs" | "client-sigalgs" => cx.diags.error(
-            line,
-            format!("{kw}: rustls не даёт задать список алгоритмов подписи, UniProxy берёт те, что умеет ключ и клиент"),
-        ),
         _ => return false,
     }
     true
+}
+
+/// `tune.ssl.lifetime <timeout>`, `tune.ssl.cachesize <n>`, `tune.ssl.keylog { on | off }`.
+fn session_tune(kw: &str, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
+    let [word] = args else {
+        cx.diags.error(line, format!("{kw} принимает одно значение, получено {}", args.len()));
+        return;
+    };
+    match kw {
+        "tune.ssl.lifetime" => match crate::time::parse_ms(&word.text) {
+            Ok(ms) => cx.tls_defaults.all.session_lifetime = std::time::Duration::from_millis(ms),
+            Err(e) => cx.diags.error(line, format!("{kw}: {e}")),
+        },
+        "tune.ssl.cachesize" => match word.text.parse::<u32>() {
+            Ok(n) if n <= 10_000_000 => cx.tls_defaults.all.session_cache = n,
+            _ => cx.diags.error(line, format!("{kw}: \"{}\" — ожидалось число от 0 до 10000000 (сеансов)", word.text)),
+        },
+        _ => match word.text.as_str() {
+            "off" => {}
+            "on" => cx.diags.error(
+                line,
+                "tune.ssl.keylog on не переносится: UniProxy не выставляет ключи сеанса ни в журнал, ни в файл (ssl_fc_session_key нет), поэтому включать нечего",
+            ),
+            other => cx.diags.error(line, format!("{kw}: \"{other}\" — ожидалось on или off")),
+        },
+    }
 }
 
 fn lists(defaults: &mut TlsDefaults, is_bind: bool) -> &mut Lists {

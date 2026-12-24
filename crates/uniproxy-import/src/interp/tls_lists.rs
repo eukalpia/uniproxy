@@ -1,12 +1,13 @@
-//! The lists `ciphers`, `ciphersuites` and `curves` of a `bind` line, a `server` line and the
-//! defaults of both.
+//! The lists `ciphers`, `ciphersuites`, `curves`, `sigalgs` and `client-sigalgs` of a `bind` line,
+//! a `server` line and the defaults of both.
 //!
-//! A list only takes away: what it does not name is not spoken. So a name that this build lacks is
-//! dropped with a warning, and a list with nothing left is an error.
+//! A cipher list only takes away: what it does not name is not spoken, so a name that this build
+//! lacks is dropped with a warning. A signature list is not shortened: a name that rustls cannot
+//! use is an error that names the possible ones.
 
 use super::Ctx;
 use crate::lexer::Word;
-use uniproxy_config::model::{ListRead, TlsVersion, read_ciphers, read_ciphersuites, read_curves, suites_of_version};
+use uniproxy_config::model::{ListRead, TlsVersion, read_ciphers, read_ciphersuites, read_curves, read_sigalgs, suites_of_version};
 
 /// The lists of one side, by the names of this build. `None`: all that there is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -16,12 +17,14 @@ pub struct Lists {
     /// The suites of TLS 1.3.
     ciphersuites: Option<Vec<&'static str>>,
     curves: Option<Vec<&'static str>>,
+    sigalgs: Option<Vec<String>>,
+    client_sigalgs: Option<Vec<String>>,
 }
 
 impl Lists {
     /// Reads `opt` of the line `who`. `false`: it is none of the lists.
     pub(super) fn option(&mut self, who: &str, opt: &str, args: &[Word], i: &mut usize, line: usize, cx: &mut Ctx<'_>) -> bool {
-        if !matches!(opt, "ciphers" | "ciphersuites" | "curves") {
+        if !matches!(opt, "ciphers" | "ciphersuites" | "curves" | "sigalgs" | "client-sigalgs") {
             return false;
         }
         match args.get(*i) {
@@ -34,6 +37,13 @@ impl Lists {
 
     /// Reads the list `text`; `label` is what the messages call it.
     pub(super) fn set(&mut self, label: &str, which: &str, text: &str, line: usize, cx: &mut Ctx<'_>) {
+        if let "sigalgs" | "client-sigalgs" = which {
+            match read_sigalgs(text) {
+                Ok(names) => *(if which == "sigalgs" { &mut self.sigalgs } else { &mut self.client_sigalgs }) = Some(names),
+                Err(e) => cx.diags.error(line, format!("{label}: {e}")),
+            }
+            return;
+        }
         let (slot, read): (_, fn(&str) -> ListRead) = match which {
             "ciphers" => (&mut self.ciphers, read_ciphers),
             "ciphersuites" => (&mut self.ciphersuites, read_ciphersuites),
@@ -52,11 +62,15 @@ impl Lists {
 
     /// These, and those of `defaults` that are not here.
     pub(crate) fn or(&self, defaults: &Lists) -> Lists {
-        let of = |own: &Option<Vec<_>>, default: &Option<Vec<_>>| own.as_ref().or(default.as_ref()).cloned();
+        fn of<T: Clone>(own: &Option<T>, default: &Option<T>) -> Option<T> {
+            own.as_ref().or(default.as_ref()).cloned()
+        }
         Lists {
             ciphers: of(&self.ciphers, &defaults.ciphers),
             ciphersuites: of(&self.ciphersuites, &defaults.ciphersuites),
             curves: of(&self.curves, &defaults.curves),
+            sigalgs: of(&self.sigalgs, &defaults.sigalgs),
+            client_sigalgs: of(&self.client_sigalgs, &defaults.client_sigalgs),
         }
     }
 
@@ -76,6 +90,14 @@ impl Lists {
 
     pub(crate) fn curves(&self) -> Vec<String> {
         self.curves.iter().flatten().map(|name| (*name).to_owned()).collect()
+    }
+
+    pub(crate) fn sigalgs(&self) -> Vec<String> {
+        self.sigalgs.clone().unwrap_or_default()
+    }
+
+    pub(crate) fn client_sigalgs(&self) -> Vec<String> {
+        self.client_sigalgs.clone().unwrap_or_default()
     }
 }
 

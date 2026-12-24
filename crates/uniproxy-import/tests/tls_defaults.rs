@@ -142,9 +142,11 @@ fn unknown_default_bind_option_is_an_error() {
 }
 
 #[test]
-fn sigalgs_defaults_are_an_error_until_rustls_can_restrict_them() {
-    let d = fail(&with_global(&["ssl-default-bind-sigalgs ECDSA+SHA256"], &format!(":443 ssl {CERT}")));
-    assert!(has_error(&d, 2, "ssl-default-bind-sigalgs"), "{d:#?}");
+fn a_bad_sigalg_in_the_defaults_is_an_error_with_its_line() {
+    let d = fail(&with_global(&["ssl-default-bind-sigalgs ECDSA+SHA512"], &format!(":443 ssl {CERT}")));
+    assert!(has_error(&d, 2, "ECDSA+SHA512"), "{d:#?}");
+    let d = fail(&with_global(&["ssl-default-server-client-sigalgs ed448"], &format!(":443 ssl {CERT}")));
+    assert!(has_error(&d, 2, "ed448"), "{d:#?}");
 }
 
 #[test]
@@ -194,4 +196,36 @@ fn a_server_without_ssl_is_not_changed_by_the_defaults() {
 fn force_of_tls11_for_servers_is_an_error() {
     let d = fail(&format!("global\n    ssl-default-server-options force-tlsv11\n{}", http_only()));
     assert!(has_error(&d, 2, "force-tlsv11"), "{d:#?}");
+}
+
+#[test]
+fn tune_ssl_lifetime_and_cachesize_are_the_sessions_of_every_listener() {
+    let (cfg, _) = ok(&with_global(&["tune.ssl.lifetime 90s", "tune.ssl.cachesize 500"], &format!(":443 ssl {CERT}")));
+    assert_eq!((cfg.tls.policy.session_lifetime, cfg.tls.policy.session_cache), (std::time::Duration::from_secs(90), 500));
+    let (cfg, _) = ok(&with_global(&["tune.ssl.cachesize 0"], &format!(":443 ssl {CERT}")));
+    assert_eq!(cfg.tls.policy.session_cache, 0);
+    let (cfg, _) = ok(&with_global(&[], &format!(":443 ssl {CERT}")));
+    assert_eq!((cfg.tls.policy.session_lifetime, cfg.tls.policy.session_cache), (std::time::Duration::from_secs(300), 20_000), "HAProxy's defaults");
+}
+
+/// They are a setting of the process, written once, also when no listener is one of HTTPS.
+#[test]
+fn a_tcp_listener_has_the_sessions_of_the_global_section_too() {
+    let src = format!("global\n    tune.ssl.lifetime 1m\n    tune.ssl.cachesize 500\nlisten db\n    mode tcp\n    bind :5433 ssl {CERT}\n    server s1 10.0.0.1:5432\n");
+    let (cfg, _) = ok(&src);
+    for policy in [&cfg.tls.policy, &cfg.tcp[0].tls.as_ref().unwrap().policy] {
+        assert_eq!((policy.session_lifetime, policy.session_cache), (std::time::Duration::from_secs(60), 500));
+    }
+}
+
+#[test]
+fn tune_ssl_keylog_on_is_an_error_and_off_is_nothing() {
+    let (_, d) = ok(&with_global(&["tune.ssl.keylog off"], &format!(":443 ssl {CERT}")));
+    assert!(!d.iter().any(|x| x.message.contains("keylog")), "{d:#?}");
+    let d = fail(&with_global(&["tune.ssl.keylog on"], &format!(":443 ssl {CERT}")));
+    assert!(has_error(&d, 2, "tune.ssl.keylog on не переносится"), "{d:#?}");
+    let d = fail(&with_global(&["tune.ssl.cachesize -1"], &format!(":443 ssl {CERT}")));
+    assert!(has_error(&d, 2, "tune.ssl.cachesize"), "{d:#?}");
+    let d = fail(&with_global(&["tune.ssl.lifetime soon"], &format!(":443 ssl {CERT}")));
+    assert!(has_error(&d, 2, "tune.ssl.lifetime"), "{d:#?}");
 }

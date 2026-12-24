@@ -405,7 +405,12 @@ fn with_tls_policy(mut keys: Value) -> Value {
         "cipher_suites": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Наборы шифров TLS 1.2 и 1.3, по IANA или OpenSSL; пусто — все." },
         "cipher_order": { "enum": ["client", "server"], "default": "client", "description": "Чей первый набор из общих берётся; server — порядок cipher_suites." },
         "curves": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "X25519, P-256, P-384; пусто — все." },
-        "tickets": { "type": "boolean", "default": true, "description": "Билеты сессии TLS; false — только кеш session ID." }
+        "sigalgs": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Алгоритмы подписи сервера по именам OpenSSL (ECDSA+SHA256, RSA-PSS+SHA256, ed25519, …); пусто — все, что умеет rustls." },
+        "client_sigalgs": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Алгоритмы подписи клиентских сертификатов по именам OpenSSL; пусто — все." },
+        "tickets": { "type": "boolean", "default": true, "description": "Билеты сессии TLS; false — только кеш session ID." },
+        "ticket_keys": { "type": "string", "description": "Файл ключей билетов (base64, по строке на ключ, 48 или 80 байт, не меньше трёх). Общий для всех процессов с этим файлом." },
+        "session_lifetime": { "type": "string", "default": "5m", "description": "Срок сеанса TLS в кеше и в билете (tune.ssl.lifetime)." },
+        "session_cache": { "type": "integer", "minimum": 0, "maximum": 10000000, "default": 20000, "description": "Сколько сеансов помнит кеш идентификаторов сеанса (tune.ssl.cachesize); 0 — кеша нет." }
     });
     if let (Value::Object(keys), Value::Object(policy)) = (&mut keys, policy) {
         keys.extend(policy);

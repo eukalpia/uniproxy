@@ -9,7 +9,7 @@ use uniproxy_config::Config;
 use uniproxy_config::model::{AdminTls, GlobalTls, TcpTls, TlsMode, TlsPolicy};
 use uniproxy_http::TlsConfigs;
 use uniproxy_rt::note;
-use uniproxy_tls::{CertStore, ListenerCerts, ListenerTls, ServedCerts, ServerConfig, TlsParams, server_config_params};
+use uniproxy_tls::{CertStore, ListenerCerts, ListenerTls, ServedCerts, ServerConfig, TicketKeys, TlsParams, server_config_params, sigalg_schemes};
 
 use crate::http3;
 
@@ -34,15 +34,26 @@ pub(crate) struct Https {
     pub(crate) crt: Option<Arc<uniproxy_tls::CrtShared>>,
 }
 
-fn params(p: &TlsPolicy) -> TlsParams {
-    TlsParams {
+/// `place`: whose policy it is, for the errors.
+fn params(p: &TlsPolicy, files: Files<'_>, place: &str) -> Result<TlsParams, String> {
+    let ticket_keys = |path: &std::path::PathBuf| {
+        let text = files.read(path, &format!("{place}.ticket_keys"))?;
+        TicketKeys::parse(&String::from_utf8_lossy(&text)).map(Arc::new).map_err(|e| format!("{place}.ticket_keys: {}: {e}", path.display()))
+    };
+    let sigalgs = |names: &[String]| sigalg_schemes(names).map_err(|e| format!("{place}: {e}"));
+    Ok(TlsParams {
+        ticket_keys: p.ticket_keys.as_ref().map(ticket_keys).transpose()?,
+        session_lifetime: p.session_lifetime,
+        session_cache: p.session_cache as usize,
         min: p.min_version,
         max: p.max_version,
         cipher_suites: p.cipher_suites.clone(),
         cipher_order: p.cipher_order,
         curves: p.curves.clone(),
         tickets: p.tickets,
-    }
+        sigalgs: sigalgs(&p.sigalgs)?,
+        client_sigalgs: sigalgs(&p.client_sigalgs)?,
+    })
 }
 
 /// The ALPN of the HTTPS listener: `h2` unless `limits.http2.enabled` is off.
@@ -53,10 +64,11 @@ fn listener_alpn(config: &Config) -> Vec<String> {
 
 /// Reads what the sites serve over HTTPS. `None` when no site wants it.
 pub(crate) fn https(config: &Config, all: &Arc<ServedCerts>, files: Files<'_>) -> Result<Option<Https>, String> {
-    let Some((certs, acme, hosts, crt)) = of_sites(config, all, files)? else { return Ok(None) };
+    let params = params(&config.tls.policy, files, "tls")?;
+    let Some((certs, acme, hosts, crt)) = of_sites(config, &params, all, files)? else { return Ok(None) };
     // `limits.http2.enabled: false` takes `h2` out of ALPN, as HAProxy's tune.h2.fe.enabled does.
     let alpn: &[&[u8]] = if config.limits.http2.enabled { &[b"h2", b"http/1.1"] } else { &[b"http/1.1"] };
-    let params = params(&config.tls.policy);
+    certs.resolver().check_sigalgs(&params.sigalgs).map_err(|e| format!("tls.sigalgs: {e}"))?;
     // With crt-list lines, the listener's own configuration resolves its lines first, then the store.
     let open = match &crt {
         Some(l) => server_config_params(crt_lists::own_resolver(&l.shared), alpn, &params, None),
@@ -108,12 +120,12 @@ pub(crate) fn https(config: &Config, all: &Arc<ServedCerts>, files: Files<'_>) -
 type OfSites = (ListenerCerts, Option<Acme>, Vec<String>, Option<crt_lists::Loaded>);
 
 /// The certificates of the sites, the ACME work, and who is served over HTTPS.
-fn of_sites(config: &Config, all: &Arc<ServedCerts>, files: Files<'_>) -> Result<Option<OfSites>, String> {
+fn of_sites(config: &Config, params: &TlsParams, all: &Arc<ServedCerts>, files: Files<'_>) -> Result<Option<OfSites>, String> {
     let certs = all.listener();
     fill(&certs, &config.tls, files)?;
     certs.publish();
     let alpn = listener_alpn(config);
-    let inherit = crt_lists::Inherit { alpn: alpn.clone(), policy: config.tls.policy.clone(), client: None, place: "tls".into() };
+    let inherit = crt_lists::Inherit { alpn: alpn.clone(), params: params.clone(), client: None, place: "tls".into() };
     let client_sites: Vec<String> = config.sites.iter().filter(|s| s.client_auth.is_some()).map(|s| s.host.clone()).collect();
     let crt = crt_lists::load(
         all,
@@ -273,10 +285,12 @@ pub(crate) fn tcp(
         add(&certs, &pair, &[], &what)?;
     }
     certs.publish();
-    let p = params(&t.policy);
+    let what = format!("{place}: tls");
+    let p = params(&t.policy, files, &what)?;
+    certs.resolver().check_sigalgs(&p.sigalgs).map_err(|e| format!("{what}.sigalgs: {e}"))?;
     let alpn: Vec<&[u8]> = t.alpn.iter().map(String::as_bytes).collect();
     let client = t.client_auth.as_ref().map(|c| files.client_auth(c, place)).transpose()?;
-    let inherit = crt_lists::Inherit { alpn: t.alpn.clone(), policy: t.policy.clone(), client: t.client_auth.clone(), place: place.into() };
+    let inherit = crt_lists::Inherit { alpn: t.alpn.clone(), params: p.clone(), client: t.client_auth.clone(), place: place.into() };
     let crt = crt_lists::load(
         all,
         &crt_lists::Listener {
@@ -311,7 +325,7 @@ pub(crate) fn admin(admin: &AdminTls, all: &Arc<ServedCerts>, policy: &TlsPolicy
     const PLACE: &str = "listen.admin";
     let pair = files.pair(&admin.cert, Some(&admin.key), "listen.admin: tls")?;
     let store = CertStore::from_pem(&pair.cert, &pair.key).map_err(|e| format!("listen.admin: tls: {}: {e}", pair.name))?;
-    let p = params(policy);
+    let p = params(policy, files, "tls")?;
     let resolver = Arc::new(store);
     match admin.client_auth.as_ref().map(|c| files.client_auth(c, PLACE)).transpose()? {
         Some(client) => {
@@ -322,5 +336,28 @@ pub(crate) fn admin(admin: &AdminTls, all: &Arc<ServedCerts>, policy: &TlsPolicy
             let cfg = server_config_params(resolver, &[], &p, None).map_err(|e| format!("{PLACE}: {e}"))?;
             Ok(ListenerTls::Fixed(cfg))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_file_of_ticket_keys_is_beside_the_configuration() {
+        let dir = std::env::temp_dir().join(format!("uniproxy-ticket-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let read = |text: &str| {
+            std::fs::write(dir.join("keys"), text).unwrap();
+            let policy = TlsPolicy { ticket_keys: Some("keys".into()), ..TlsPolicy::default() };
+            params(&policy, Files::of(Some(&dir)), "tls").map(|p| p.ticket_keys.is_some())
+        };
+        let key = |first: &str| format!("{first}{}\n", "A".repeat(63)); // 48 bytes
+        assert_eq!(read(&[key("A"), key("B"), key("C")].concat()), Ok(true));
+        let e = read(&key("A")).unwrap_err();
+        assert!(e.starts_with("tls.ticket_keys: keys: "), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        let policy = TlsPolicy { ticket_keys: Some("keys".into()), ..TlsPolicy::default() };
+        assert!(params(&policy, Files::of(Some(&dir)), "tls").is_err());
     }
 }

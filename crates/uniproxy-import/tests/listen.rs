@@ -209,6 +209,29 @@ fn no_tlsv13_and_no_tlsv12_narrow_the_listener_and_both_is_an_error() {
 }
 
 #[test]
+fn no_tlsv12_and_no_tlsv13_narrow_a_tcp_listener_too() {
+    let mail = |bind: &str| {
+        format!(
+            "frontend mail\n\
+             \x20   bind {bind}\n\
+             \x20   mode tcp\n\
+             \x20   default_backend mx\n\
+             backend mx\n\
+             \x20   mode tcp\n\
+             \x20   server m1 10.0.0.5:25\n"
+        )
+    };
+    let (cfg, _) = ok(&mail(":465 ssl crt /etc/ssl/a.pem no-tlsv12"));
+    let tls = cfg.tcp[0].tls.as_ref().expect("a TLS listener");
+    assert_eq!((tls.policy.min_version, tls.policy.max_version), (TlsVersion::Tls13, TlsVersion::Tls13));
+    let (cfg, _) = ok(&mail(":465 ssl crt /etc/ssl/a.pem no-tlsv13"));
+    let tls = cfg.tcp[0].tls.as_ref().expect("a TLS listener");
+    assert_eq!((tls.policy.min_version, tls.policy.max_version), (TlsVersion::Tls12, TlsVersion::Tls12));
+    let d = fail(&mail(":465 ssl crt /etc/ssl/a.pem no-tlsv12 no-tlsv13"));
+    assert!(has_error(&d, 2, "ни одной версии"), "{d:#?}");
+}
+
+#[test]
 fn no_tls_tickets_turns_tickets_off_and_the_old_versions_are_accepted_silently() {
     let (cfg, d) = ok(&web(":8443 ssl crt /etc/ssl/a.pem no-tls-tickets no-sslv3 no-tlsv10 no-tlsv11"));
     assert!(!cfg.tls.policy.tickets);

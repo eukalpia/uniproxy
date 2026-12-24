@@ -177,6 +177,10 @@ pub struct BackendTls {
     pub cipher_suites: Vec<String>,
     /// Кривые (`curves`). Пусто — все.
     pub curves: Vec<String>,
+    /// Алгоритмы подписи, которые принимаем от сервера (`sigalgs`). Пусто — все.
+    pub sigalgs: Vec<String>,
+    /// Алгоритмы подписи, которыми подписываем наш клиентский сертификат (`client_sigalgs`). Пусто — все.
+    pub client_sigalgs: Vec<String>,
     /// Возобновлять сессии TLS с сервером (`session_reuse`). `false` — каждое соединение
     /// делает полное рукопожатие (HAProxy `no-ssl-reuse`).
     pub session_reuse: bool,
@@ -196,6 +200,8 @@ impl Default for BackendTls {
             max_version: TlsVersion::Tls13,
             cipher_suites: Vec::new(),
             curves: Vec::new(),
+            sigalgs: Vec::new(),
+            client_sigalgs: Vec::new(),
             session_reuse: true,
         }
     }

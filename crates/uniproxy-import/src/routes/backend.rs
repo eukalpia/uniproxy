@@ -49,6 +49,8 @@ fn tls_of(s: &Server, http: bool, cx: &mut Ctx<'_>) -> Option<BackendTls> {
         max_version,
         cipher_suites: own.lists.suites(),
         curves: own.lists.curves(),
+        sigalgs: own.lists.sigalgs(),
+        client_sigalgs: own.lists.client_sigalgs(),
         session_reuse: own.resumes(),
     };
     if !out.verify {

@@ -33,6 +33,8 @@ const BACKEND_TLS_KEYS: &[&str] = &[
     "max_version",
     "cipher_suites",
     "curves",
+    "sigalgs",
+    "client_sigalgs",
     "session_reuse",
 ];
 
@@ -112,6 +114,18 @@ pub(super) fn decode_backend_tls(d: &mut Diags, node: &Node, base: BackendTls) -
     if let Some(e) = get(entries, "curves") {
         match decode_curves(d, &e.value) {
             Some(list) => t.curves = list,
+            None => ok = false,
+        }
+    }
+    if let Some(e) = get(entries, "sigalgs") {
+        match super::tls::decode_sigalgs(d, &e.value, "sigalgs") {
+            Some(list) => t.sigalgs = list,
+            None => ok = false,
+        }
+    }
+    if let Some(e) = get(entries, "client_sigalgs") {
+        match super::tls::decode_sigalgs(d, &e.value, "client_sigalgs") {
+            Some(list) => t.client_sigalgs = list,
             None => ok = false,
         }
     }

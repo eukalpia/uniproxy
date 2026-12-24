@@ -152,6 +152,14 @@ pub(super) fn backend_tls(t: &uniproxy_config::model::BackendTls) -> Option<Stri
         let items: Vec<String> = t.curves.iter().map(|s| quote(s)).collect();
         parts.push(format!("curves: [{}]", items.join(", ")));
     }
+    if !t.sigalgs.is_empty() {
+        let items: Vec<String> = t.sigalgs.iter().map(|s| quote(s)).collect();
+        parts.push(format!("sigalgs: [{}]", items.join(", ")));
+    }
+    if !t.client_sigalgs.is_empty() {
+        let items: Vec<String> = t.client_sigalgs.iter().map(|s| quote(s)).collect();
+        parts.push(format!("client_sigalgs: [{}]", items.join(", ")));
+    }
     Some(format!("{{{}}}", parts.join(", ")))
 }
 

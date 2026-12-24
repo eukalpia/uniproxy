@@ -114,11 +114,28 @@ fn policy_keys(policy: &TlsPolicy, base: &TlsPolicy) -> Vec<String> {
     if policy.tickets != base.tickets {
         parts.push(format!("tickets: {}", policy.tickets));
     }
+    if policy.session_lifetime != base.session_lifetime {
+        parts.push(format!("session_lifetime: {}", quote(&crate::time::format_ms(policy.session_lifetime.as_millis() as u64))));
+    }
+    if policy.session_cache != base.session_cache {
+        parts.push(format!("session_cache: {}", policy.session_cache));
+    }
+    if policy.ticket_keys != base.ticket_keys
+        && let Some(path) = &policy.ticket_keys
+    {
+        parts.push(format!("ticket_keys: {}", quote(&path.display().to_string())));
+    }
     if policy.cipher_suites != base.cipher_suites {
         parts.push(format!("cipher_suites: [{}]", quoted_list(all_if_empty(&policy.cipher_suites, all_suites))));
     }
     if policy.cipher_order != base.cipher_order {
         parts.push(format!("cipher_order: {}", policy.cipher_order.as_str()));
+    }
+    if policy.sigalgs != base.sigalgs {
+        parts.push(format!("sigalgs: [{}]", quoted_list(policy.sigalgs.clone())));
+    }
+    if policy.client_sigalgs != base.client_sigalgs {
+        parts.push(format!("client_sigalgs: [{}]", quoted_list(policy.client_sigalgs.clone())));
     }
     if policy.curves != base.curves {
         parts.push(format!("curves: [{}]", quoted_list(all_if_empty(&policy.curves, curve_names))));

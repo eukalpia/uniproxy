@@ -2,7 +2,10 @@
 //! `<file> [<option> <value> ...] [[!]<sni filter> ...]`. The options are those of `ssl_crtlist_kws`
 //! (`cfgparse-ssl.c`) that this build can do; the others are errors that name the option.
 
+use rustls::SignatureScheme;
+
 use crate::cipher_list::{ListRead, read_ciphers, read_ciphersuites, read_curves};
+use crate::sigalgs::{read as read_sigalgs, schemes};
 use crate::params::TlsVersion;
 
 /// One line of a crt-list.
@@ -20,7 +23,7 @@ pub struct Line {
 }
 
 /// What a line changes for its clients. Lines with equal values share one TLS configuration.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LineTls {
     /// `alpn`: the protocols, in order. `no-alpn` gives an empty list.
     pub alpn: Option<Vec<String>>,
@@ -39,6 +42,8 @@ pub struct LineTls {
     pub ciphersuites: Option<Vec<String>>,
     /// `curves`. `None`: the listener's.
     pub curves: Option<Vec<String>>,
+    pub sigalgs: Option<Vec<SignatureScheme>>,
+    pub client_sigalgs: Option<Vec<SignatureScheme>>,
 }
 
 impl LineTls {
@@ -196,8 +201,11 @@ fn read_options(line: &mut Line, words: &[&str], notes: &mut Vec<(usize, String)
                 let names = names_of(&read, "curves", notes, line.number)?;
                 line.tls.curves = Some(names);
             }
-            "allow-0rtt" | "ca-verify-file" | "client-sigalgs" | "sigalgs" | "ecdhe" | "ktls" | "npn" | "crt" | "ocsp" | "issuer" | "sctl"
-            | "ocsp-update" | "jwt" => {
+            "sigalgs" | "client-sigalgs" => {
+                let list = read_sigalgs(value(&mut i)?).and_then(|names| schemes(&names)).map_err(|e| format!("{kw}: {e}"))?;
+                *(if kw == "sigalgs" { &mut line.tls.sigalgs } else { &mut line.tls.client_sigalgs }) = Some(list);
+            }
+            "allow-0rtt" | "ca-verify-file" | "ecdhe" | "ktls" | "npn" | "crt" | "ocsp" | "issuer" | "sctl" | "ocsp-update" | "jwt" => {
                 return Err(format!("параметр \"{kw}\" в crt-list пока не поддерживается"));
             }
             other => return Err(format!("неизвестный параметр в скобках: \"{other}\"")),
@@ -330,9 +338,9 @@ mod tests {
 
     #[test]
     fn options_not_done_yet_are_errors_and_every_bad_line_is_reported() {
-        let e = errors("a.pem [ocsp-update on]\nb.pem [verify none]\nc.pem [sigalgs RSA+PSS]\n");
+        let e = errors("a.pem [ocsp-update on]\nb.pem [verify none]\nc.pem [sigalgs RSA+PSS]\nd.pem [client-sigalgs ed25519]\n");
         assert_eq!(e.iter().map(|(n, _)| *n).collect::<Vec<_>>(), [1, 3]);
-        assert!(e[0].1.contains("ocsp-update") && e[1].1.contains("sigalgs"));
+        assert!(e[0].1.contains("ocsp-update") && e[1].1.contains("sigalgs") && e[1].1.contains("RSA+PSS"));
     }
 
     /// Brackets only right after the file; a filter is a host name, never a word of an option.

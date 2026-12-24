@@ -609,6 +609,7 @@ dependencies = [
  "uniproxy-dns",
  "uniproxy-fcgi",
  "uniproxy-h2conn",
+ "uniproxy-io",
  "uniproxy-pace",
  "uniproxy-rt",
  "uniproxy-rules",
@@ -708,6 +709,7 @@ version = "0.0.0"
 name = "uniproxy-tls"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "ring",
  "rustls",
  "rustls-pki-types",

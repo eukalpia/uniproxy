@@ -249,7 +249,7 @@ pub fn build(
         https: https.map(|(a, _)| a),
         http_opts: http_opts.map(|(o, _)| o).unwrap_or_default(),
         https_opts: https_opts.map(|(o, _)| o).unwrap_or_default(),
-        tls: tls.map(|(t, _)| t).unwrap_or_default(),
+        tls: tls.map_or_else(|| cx.tls_defaults.all.clone(), |(t, _)| t),
         tls_certs: tls_certs.map(|(paths, _)| paths).unwrap_or_default(),
         tls_crt_lists: tls_crt_lists.map(|(paths, _)| paths).unwrap_or_default(),
         sni: sni.map(|(policy, _)| policy).unwrap_or_default(),

@@ -135,3 +135,32 @@ fn the_certificate_of_a_server_may_be_one_of_a_store() {
     let d = fail(&format!("{store}{}", conf("nbthread 2", "", "crt @keys/other")));
     assert!(d.iter().any(|d| d.message.contains("@keys/other")), "{d:#?}");
 }
+
+#[test]
+fn sigalgs_of_a_bind_and_of_a_server_are_their_lists() {
+    let (cfg, _) = ok(&conf("nbthread 2", "sigalgs ECDSA+SHA256:RSA-PSS+SHA256 client-sigalgs ECDSA+SHA384", ""));
+    assert_eq!(cfg.tls.policy.sigalgs, ["ECDSA+SHA256", "RSA-PSS+SHA256"], "the order is kept");
+    assert_eq!(cfg.tls.policy.client_sigalgs, ["ECDSA+SHA384"]);
+    let s = server("nbthread 2", "sigalgs ecdsa+sha384 client-sigalgs ECDSA+SHA256");
+    assert_eq!((s.sigalgs.clone(), s.client_sigalgs.clone()), (vec!["ecdsa+sha384".to_string()], vec!["ECDSA+SHA256".to_string()]));
+}
+
+#[test]
+fn a_sigalg_name_rustls_cannot_use_is_an_error_with_its_line() {
+    let d = fail(&conf("nbthread 2", "sigalgs ECDSA+SHA512", ""));
+    assert!(has_error(&d, 4, "ECDSA+SHA512") && has_error(&d, 4, "есть ECDSA+SHA256"), "{d:#?}");
+    let d = fail(&conf("nbthread 2", "", "sigalgs ed448"));
+    assert!(d.iter().any(|x| x.message.contains("ed448")), "{d:#?}");
+}
+
+#[test]
+fn sigalgs_in_the_defaults_apply_to_a_bind_and_a_server_without_their_own() {
+    let global = "ssl-default-bind-sigalgs ECDSA+SHA256\n    ssl-default-bind-client-sigalgs RSA+SHA256\n    ssl-default-server-sigalgs ED25519";
+    let (cfg, _) = ok(&conf(global, "", ""));
+    assert_eq!(cfg.tls.policy.sigalgs, ["ECDSA+SHA256"]);
+    assert_eq!(cfg.tls.policy.client_sigalgs, ["RSA+SHA256"]);
+    let s = server(global, "");
+    assert_eq!(s.sigalgs, ["ED25519"]);
+    let (cfg, _) = ok(&conf(global, "sigalgs ED25519", ""));
+    assert_eq!(cfg.tls.policy.sigalgs, ["ED25519"], "a bind line says its own");
+}

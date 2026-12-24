@@ -105,10 +105,6 @@ pub(super) fn param(p: &mut ServerParams, opt: &str, args: &[Word], i: &mut usiz
         "no-ssl-reuse" => p.tls.session_reuse = Some(false),
         "sni-auto" => p.sni_auto = Some(true),
         "no-sni-auto" => p.sni_auto = Some(false),
-        "sigalgs" | "client-sigalgs" => {
-            let _ = next_value(args, i);
-            cx.diags.error(line, format!("server: параметр \"{opt}\" не переносится: rustls не даёт задать список алгоритмов подписи"));
-        }
         "crt" => match next_value(args, i) {
             Some(file) => p.tls.cert = Some(file),
             None => cx.diags.error(line, "server: crt без пути"),

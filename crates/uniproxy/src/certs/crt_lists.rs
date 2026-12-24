@@ -7,36 +7,38 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use uniproxy_config::model::{ClientAuth, TlsPolicy};
+use uniproxy_config::model::ClientAuth;
 use uniproxy_rt::note;
 use uniproxy_tls::{
-    ClientCert, ClientSetup, CrtResolver, CrtRouter, CrtShared, LineInput, ListenerTls, ReloadableCerts, ServedCerts, TlsParams,
-    TrustKind, server_config_params,
+    ClientCert, ClientSetup, CrtResolver, CrtRouter, CrtShared, LineInput, ListenerTls, ReloadableCerts, ServedCerts, SignatureScheme,
+    TlsParams, TrustKind, server_config_params,
 };
 
 use super::files::Files;
 
 mod control;
 
-/// What a listener's lines inherit when they do not say: its ALPN, its policy, and its client
+/// What a listener's lines inherit when they do not say: its ALPN, its settings, and its client
 /// certificates (`client_auth` of a TCP listener; an HTTPS listener asks no one by default).
 #[derive(Clone)]
 pub(crate) struct Inherit {
     pub alpn: Vec<String>,
-    pub policy: TlsPolicy,
+    pub params: TlsParams,
     pub client: Option<ClientAuth>,
     /// Names the listener in the errors.
     pub place: String,
 }
 
 /// The effective options of a line. Two lines with equal options share a configuration.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Effective {
     alpn: Vec<String>,
     min: uniproxy_tls::TlsVersion,
     max: uniproxy_tls::TlsVersion,
     suites: Vec<String>,
     curves: Vec<String>,
+    sigalgs: Vec<SignatureScheme>,
+    client_sigalgs: Vec<SignatureScheme>,
     client: ClientCert,
     ca: Option<PathBuf>,
     crl: Option<PathBuf>,
@@ -219,10 +221,12 @@ fn listener_options(inherit: &Inherit) -> Effective {
     };
     Effective {
         alpn: inherit.alpn.clone(),
-        min: inherit.policy.min_version,
-        max: inherit.policy.max_version,
-        suites: inherit.policy.cipher_suites.clone(),
-        curves: inherit.policy.curves.clone(),
+        min: inherit.params.min,
+        max: inherit.params.max,
+        suites: inherit.params.cipher_suites.clone(),
+        curves: inherit.params.curves.clone(),
+        sigalgs: inherit.params.sigalgs.clone(),
+        client_sigalgs: inherit.params.client_sigalgs.clone(),
         client,
         ca,
         crl,
@@ -250,6 +254,12 @@ pub(super) fn effective(tls: &uniproxy_tls::LineTls, own: &Effective) -> Result<
     }
     if let Some(curves) = &tls.curves {
         eff.curves = curves.clone();
+    }
+    if let Some(sigalgs) = &tls.sigalgs {
+        eff.sigalgs = sigalgs.clone();
+    }
+    if let Some(sigalgs) = &tls.client_sigalgs {
+        eff.client_sigalgs = sigalgs.clone();
     }
     eff.client = match tls.verify {
         uniproxy_tls::Verify::Default => own.client,
@@ -286,9 +296,10 @@ pub(super) fn build(
         min: eff.min,
         max: eff.max,
         cipher_suites: eff.suites.clone(),
-        cipher_order: inherit.policy.cipher_order,
         curves: eff.curves.clone(),
-        tickets: inherit.policy.tickets,
+        sigalgs: eff.sigalgs.clone(),
+        client_sigalgs: eff.client_sigalgs.clone(),
+        ..inherit.params.clone()
     };
     let alpn: Vec<&[u8]> = eff.alpn.iter().map(String::as_bytes).collect();
     let resolver = Arc::new(CrtResolver::new(shared.clone(), g));
@@ -379,8 +390,8 @@ mod tests {
         }
     }
 
-    fn inherit(alpn: &[String], policy: &TlsPolicy) -> Inherit {
-        Inherit { alpn: alpn.to_vec(), policy: policy.clone(), client: None, place: "listen.https".into() }
+    fn inherit(alpn: &[String]) -> Inherit {
+        Inherit { alpn: alpn.to_vec(), params: TlsParams::default(), client: None, place: "listen.https".into() }
     }
 
     fn alpn_of_listener() -> Vec<String> {
@@ -390,7 +401,7 @@ mod tests {
     /// Loads `list` (a file `list.txt` of `dir`) as an HTTPS listener of `all`.
     fn run(all: &Arc<ServedCerts>, dir: &Dir, list: &str, sites: &[String], http3: bool, strict: bool) -> Result<Option<Loaded>, String> {
         dir.write("list.txt", list);
-        let inherit = inherit(&alpn_of_listener(), &TlsPolicy::default());
+        let inherit = inherit(&alpn_of_listener());
         let store = Arc::new(ReloadableCerts::new(uniproxy_tls::CertStore::new()));
         load(
             all,
@@ -443,13 +454,14 @@ mod tests {
     #[test]
     fn a_line_overrides_what_it_names_and_inherits_the_rest() {
         let dir = Dir::new("inherit");
-        for (stem, name) in [("plain", "p.test"), ("h1", "h.test"), ("same", "s.test"), ("max", "m.test")] {
+        for (stem, name) in [("plain", "p.test"), ("h1", "h.test"), ("same", "s.test"), ("max", "m.test"), ("sig", "sig.test")] {
             dir.cert(stem, name);
         }
         let list = "plain.pem p.test\n\
                     h1.pem [alpn http/1.1] h.test\n\
                     same.pem [alpn h2,http/1.1] s.test\n\
-                    max.pem [ssl-max-ver TLSv1.2] m.test\n";
+                    max.pem [ssl-max-ver TLSv1.2] m.test\n\
+                    sig.pem [sigalgs ECDSA+SHA256] sig.test\n";
         let loaded = run(&fresh(), &dir, list, &[], false, false).unwrap().unwrap();
         let group = |name| loaded.shared.current().choice(Some(name)).group;
         assert_eq!(group("p.test"), 0, "nothing said: the listener's own");
@@ -457,7 +469,8 @@ mod tests {
         assert_ne!(group("h.test"), 0);
         assert_ne!(group("m.test"), 0);
         assert_ne!(group("h.test"), group("m.test"), "different options, different groups");
-        assert_eq!(loaded.router.groups(), 2);
+        assert!(![0, group("h.test"), group("m.test")].contains(&group("sig.test")));
+        assert_eq!(loaded.router.groups(), 3);
         let (_, cfg) = loaded.router.claim(Some("h.test")).expect("a group of its own");
         assert_eq!(cfg.alpn_protocols, vec![b"http/1.1".to_vec()], "the line's alpn");
     }

@@ -90,6 +90,16 @@ fn a_store_load_option_that_is_not_supported_is_an_error() {
 }
 
 #[test]
+fn every_load_option_that_is_not_carried_over_is_an_error_with_its_line() {
+    for option in ["domains \"a.example.com\"", "ips \"192.0.2.1\"", "generate-dummy on", "keytype ECDSA", "bits 2048", "curves P-384"] {
+        let src = format!("crt-store\n    load crt \"a.pem\" {option}\n{}", https(":443 ssl crt \"@/a.pem\""));
+        let d = fail(&src);
+        let word = option.split(' ').next().unwrap();
+        assert!(has_error(&d, 2, &format!("параметр \"{word}\" не переносится")), "{option}: {d:#?}");
+    }
+}
+
+#[test]
 fn a_store_key_base_is_the_directory_of_a_relative_key() {
     let src = format!("crt-store\n    key-base /etc/keys\n    load crt \"/a.pem\" key a.pem.key alias \"x\"\n{}", https(":443 ssl crt \"@/x\""));
     let (cfg, _) = ok(&src);

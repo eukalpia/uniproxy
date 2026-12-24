@@ -19,6 +19,8 @@ webpki-roots = "1.0.12"
 # the ring digest for the SHA-1 fingerprint. Both are in the tree already; no new crate.
 x509-parser = { version = "0.18.1", default-features = false }
 ring = "0.17.14"
+# The keys of session tickets in a file.
+base64 = "0.23"
 uniproxy-buf = { workspace = true }
 uniproxy-rt = { workspace = true }
 uniproxy-time = { workspace = true }

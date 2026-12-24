@@ -14,6 +14,9 @@ use crate::engine::{Engine, with_handshake_timeout};
 use crate::error::Error;
 use crate::params::{CipherOrder, TlsParams};
 use crate::presented::Presented;
+use crate::session_cache::SessionCache;
+use crate::sigalgs::{LimitedCerts, LimitedClients};
+use crate::tickets::{OfFile, Random, Rules};
 
 /// Builds the server configuration: TLS 1.2 and 1.3 only (rustls has no older versions and no
 /// renegotiation), the `ring` provider, session tickets on, and the given ALPN protocols in
@@ -70,6 +73,9 @@ pub fn server_config_client_auth(
     Ok(Arc::new(cfg))
 }
 
+/// No ticket may live longer (RFC 8446, 4.6.1).
+const WEEK: Duration = Duration::from_secs(7 * 24 * 3600);
+
 /// Most bytes of a ClientHello that are kept: one record, the largest that is allowed.
 const MAX_HELLO: usize = 5 + (1 << 14);
 
@@ -110,14 +116,11 @@ pub fn server_config_params(
     params: &TlsParams,
     client: Option<ClientAuthPem<'_>>,
 ) -> Result<Arc<ServerConfig>, Error> {
-    let provider = Arc::new(params.provider()?);
-    let verifier = client.map(|c| client_verifier(provider.clone(), &c, true)).transpose()?;
-    assemble(resolver, alpn, params, provider, verifier)
+    assemble(resolver, alpn, params, client, true)
 }
 
 /// The configuration of a listener whose client certificates are checked against `client`. With
-/// `ca_names` the request names the CAs of the file, as HAProxy does. Each call makes new ticket
-/// keys and an empty session cache: a session of an older configuration is not resumed.
+/// `ca_names` the request names the CAs of the file, as HAProxy does.
 pub fn server_config_client(
     resolver: Arc<dyn rustls::server::ResolvesServerCert>,
     alpn: &[&[u8]],
@@ -125,19 +128,28 @@ pub fn server_config_client(
     client: ClientAuthPem<'_>,
     ca_names: bool,
 ) -> Result<Arc<ServerConfig>, Error> {
-    let provider = Arc::new(params.provider()?);
-    let verifier = client_verifier(provider.clone(), &client, ca_names)?;
-    assemble(resolver, alpn, params, provider, Some(verifier))
+    assemble(resolver, alpn, params, Some(client), ca_names)
 }
 
 fn assemble(
     resolver: Arc<dyn rustls::server::ResolvesServerCert>,
     alpn: &[&[u8]],
     params: &TlsParams,
-    provider: Arc<rustls::crypto::CryptoProvider>,
-    verifier: Option<Arc<dyn rustls::server::danger::ClientCertVerifier>>,
+    client: Option<ClientAuthPem<'_>>,
+    ca_names: bool,
 ) -> Result<Arc<ServerConfig>, Error> {
     let versions = params.versions()?;
+    let provider = Arc::new(params.provider()?);
+    let verifier = client.map(|c| client_verifier(provider.clone(), &c, ca_names)).transpose()?;
+    let resolver: Arc<dyn rustls::server::ResolvesServerCert> = if params.sigalgs.is_empty() {
+        resolver
+    } else {
+        Arc::new(LimitedCerts::new(resolver, &params.sigalgs))
+    };
+    let verifier = match verifier {
+        Some(v) if !params.client_sigalgs.is_empty() => Some(Arc::new(LimitedClients::new(v, &params.client_sigalgs)) as _),
+        v => v,
+    };
     let builder = ServerConfig::builder_with_provider(provider).with_protocol_versions(&versions)?;
     let mut cfg = match verifier {
         None => builder.with_no_client_auth().with_cert_resolver(resolver),
@@ -145,10 +157,17 @@ fn assemble(
     };
     cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
     cfg.ignore_client_order = params.cipher_order == CipherOrder::Server;
-    // Without tickets rustls keeps no ticket key; resumption then goes through the session ID cache.
+    let (rules, lifetime) = (Rules::of(client.as_ref()), params.session_lifetime.min(WEEK));
     if params.tickets {
-        cfg.ticketer = rustls::crypto::ring::Ticketer::new()?;
+        cfg.ticketer = match params.ticket_keys.clone() {
+            Some(keys) => Arc::new(OfFile { keys, rules, lifetime }),
+            None => Arc::new(Random::new(rules, lifetime)?),
+        };
     }
+    cfg.session_storage = match params.session_cache {
+        0 => Arc::new(rustls::server::NoServerSessionStorage {}),
+        most => Arc::new(SessionCache::new(most, lifetime)),
+    };
     Ok(Arc::new(cfg))
 }
 

@@ -135,10 +135,7 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
             "key" => key = Some(value),
             "alias" => entry.alias = Some(value.text.clone()),
             other => {
-                cx.diags.error(
-                    d.line,
-                    format!("load: параметр \"{other}\" не переносится: UniProxy не делает OCSP, ACME по сертификату и SCT для файлов набора"),
-                );
+                cx.diags.error(d.line, format!("load: параметр \"{other}\" не переносится: {}", unsupported_load_reason(other)));
                 return None;
             }
         }
@@ -151,6 +148,21 @@ fn load(d: &Directive, cx: &mut Ctx<'_>, key_base: Option<&str>) -> Option<Entry
         }
     }
     Some(entry)
+}
+
+/// Why a load option of `crt-store` is not carried over. The certificates of a site come from its
+/// names and its files; UniProxy makes no certificate of its own at load, no ACME per certificate,
+/// and no OCSP or SCT.
+fn unsupported_load_reason(option: &str) -> &'static str {
+    match option {
+        "domains" | "ips" => "имена ACME-сертификата задаёт ACME по сайту (tls: auto), а не строка load; такой сертификат не выпускается",
+        "generate-dummy" | "keytype" | "bits" | "curves" => "UniProxy не создаёт самоподписанный сертификат при загрузке",
+        "acme" => "ACME по сертификату не делается; глобальный ACME — в секции tls",
+        "ocsp" | "ocsp-update" | "issuer" => "OCSP не делается",
+        "sctl" => "SCT не делается",
+        "jwt" => "JWT-сертификаты не делаются",
+        _ => "такой параметр не поддерживается",
+    }
 }
 
 /// `ssl-load-extra-files <none|all|bundle|sctl|ocsp|issuer|key>*`. UniProxy always reads a key

@@ -4,11 +4,15 @@
 //! Only what rustls with the `ring` provider ships is listed. Anything else is a configuration
 //! error, never a silent fallback: a name the operator wrote must be the one in use.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 use rustls::version::{TLS12, TLS13};
-use rustls::{CipherSuite, NamedGroup, SupportedCipherSuite, SupportedProtocolVersion};
+use rustls::{CipherSuite, NamedGroup, SignatureScheme, SupportedCipherSuite, SupportedProtocolVersion};
 
 use crate::error::Error;
+use crate::tickets::TicketKeys;
 
 /// A TLS protocol version. TLS 1.0 and 1.1 do not exist here: rustls does not implement them,
 /// and they are too weak to offer (RFC 8996).
@@ -212,7 +216,7 @@ fn groups_of(names: &[String]) -> Result<Vec<&'static dyn SupportedKxGroup>, Err
 ///
 /// `cipher_suites` and `curves` empty means the provider's full list (the default). A non-empty
 /// list is a whitelist: a suite that is not in it is never offered or accepted.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 pub struct TlsParams {
     /// The lowest version accepted (`min_version`).
     pub min: TlsVersion,
@@ -227,6 +231,16 @@ pub struct TlsParams {
     /// Stateless session tickets (TLS 1.2 tickets and TLS 1.3 resumption). `false` keeps
     /// resumption to the session ID cache (HAProxy `no-tls-tickets`).
     pub tickets: bool,
+    /// What the server signs with (`sigalgs`). Empty: whatever its key can do.
+    pub sigalgs: Vec<SignatureScheme>,
+    /// What the client signs with, if it shows a certificate (`client-sigalgs`).
+    pub client_sigalgs: Vec<SignatureScheme>,
+    /// `None`: random ones, which change all the time.
+    pub ticket_keys: Option<Arc<TicketKeys>>,
+    /// How long a client may come back with a session (`tune.ssl.lifetime`).
+    pub session_lifetime: Duration,
+    /// The most sessions of clients without tickets that are kept (`tune.ssl.cachesize`). 0: none.
+    pub session_cache: usize,
 }
 
 impl Default for TlsParams {
@@ -238,6 +252,11 @@ impl Default for TlsParams {
             cipher_order: CipherOrder::Client,
             curves: Vec::new(),
             tickets: true,
+            sigalgs: Vec::new(),
+            client_sigalgs: Vec::new(),
+            ticket_keys: None,
+            session_lifetime: Duration::from_secs(300),
+            session_cache: 20_000,
         }
     }
 }

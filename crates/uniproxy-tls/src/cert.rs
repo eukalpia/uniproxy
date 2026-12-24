@@ -233,6 +233,14 @@ fn dns_names(leaf: &CertificateDer<'_>) -> Result<Vec<String>, Error> {
     Ok(names)
 }
 
+impl CertStore {
+    /// All that it holds. Some come more than once.
+    pub fn keys(&self) -> impl Iterator<Item = &CertifiedKey> {
+        let of_names = self.exact.values().chain(self.wildcard.values()).flat_map(|c| &c.keys);
+        of_names.chain(&self.default).map(Arc::as_ref)
+    }
+}
+
 impl ResolvesServerCert for CertStore {
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let of_name = client_hello.server_name().and_then(|sni| self.pick(sni, client_hello.signature_schemes()));
@@ -269,6 +277,11 @@ impl ReloadableCerts {
     /// Installs `store` for new handshakes.
     pub fn replace(&self, store: CertStore) {
         *self.current.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(store);
+    }
+
+    /// Whether all of its keys can sign with one of `schemes`.
+    pub fn check_sigalgs(&self, schemes: &[rustls::SignatureScheme]) -> Result<(), Error> {
+        crate::sigalgs::check_keys(self.get().keys(), schemes)
     }
 
     pub(crate) fn get(&self) -> Arc<CertStore> {

@@ -396,6 +396,8 @@ impl TlsBuilder {
             max: opts.max_version,
             cipher_suites: opts.cipher_suites.clone(),
             curves: opts.curves.clone(),
+            sigalgs: uniproxy_tls::sigalg_schemes(&opts.sigalgs).map_err(|e| format!("backend_tls.sigalgs: {e}"))?,
+            client_sigalgs: uniproxy_tls::sigalg_schemes(&opts.client_sigalgs).map_err(|e| format!("backend_tls.client_sigalgs: {e}"))?,
             ..Default::default()
         };
         let c = uniproxy_tls::client_config_with(uniproxy_tls::ClientOptions {

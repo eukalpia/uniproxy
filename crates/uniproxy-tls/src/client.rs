@@ -9,6 +9,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 use uniproxy_buf::Buf;
 use uniproxy_rt::TcpStream;
@@ -16,6 +17,7 @@ use uniproxy_rt::TcpStream;
 use crate::engine::Engine;
 use crate::error::Error;
 use crate::params::TlsParams;
+use crate::sigalgs::{check_keys, limit_key, limit_server};
 
 /// Which certificates a backend connection trusts.
 #[derive(Debug, Clone)]
@@ -95,32 +97,32 @@ pub fn client_config_with(o: ClientOptions) -> Result<Arc<ClientConfig>, Error> 
     let provider = Arc::new(o.params.provider()?);
     let versions = o.params.versions()?;
     let builder = ClientConfig::builder_with_provider(provider.clone()).with_protocol_versions(&versions)?;
-    let custom = o.crl_pem.is_some() || o.verify_host.is_some();
+    let sigalgs = &o.params.sigalgs;
+    let custom = o.crl_pem.is_some() || o.verify_host.is_some() || !sigalgs.is_empty();
     let builder = match o.roots {
         RootsChoice::DangerousInsecureSkipVerifyForTestBackends => {
             if custom {
-                return Err(Error::Roots("verify: false cannot be combined with crl or verify_host".into()));
+                return Err(Error::Roots("verify: false cannot be combined with crl, verify_host or sigalgs".into()));
             }
             builder
                 .dangerous()
-                .with_custom_certificate_verifier(Arc::new(SkipServerVerification::new(provider)))
+                .with_custom_certificate_verifier(Arc::new(SkipServerVerification::new(provider.clone())))
         }
         roots => {
             let store = Arc::new(roots_store(roots)?);
             if !custom {
                 builder.with_root_certificates(store)
             } else {
-                let mut verifier = WebPkiServerVerifier::builder_with_provider(store, provider);
+                let mut verifier = WebPkiServerVerifier::builder_with_provider(store, provider.clone());
                 if let Some(pem) = &o.crl_pem {
                     verifier = verifier.with_crls(crate::params::crls_from_pem(pem)?).enforce_revocation_expiration();
                 }
                 let inner = verifier.build().map_err(|e| Error::Roots(e.to_string()))?;
-                match o.verify_host {
-                    None => builder.with_webpki_verifier(inner),
-                    Some(name) => builder
-                        .dangerous()
-                        .with_custom_certificate_verifier(Arc::new(VerifyAs { inner, name })),
-                }
+                let base: Arc<dyn ServerCertVerifier> = match o.verify_host {
+                    None => inner,
+                    Some(name) => Arc::new(VerifyAs { inner, name }),
+                };
+                builder.dangerous().with_custom_certificate_verifier(limit_server(base, sigalgs))
             }
         }
     };
@@ -128,7 +130,11 @@ pub fn client_config_with(o: ClientOptions) -> Result<Arc<ClientConfig>, Error> 
         None => builder.with_no_client_auth(),
         Some((cert, key)) => {
             let (chain, key) = identity_from_pem(cert, key)?;
-            builder.with_client_auth_cert(chain, key)?
+            let schemes = &o.params.client_sigalgs;
+            let mut own = CertifiedKey::from_der(chain, key, &provider)?;
+            check_keys([&own], schemes)?;
+            own.key = limit_key(own.key, schemes);
+            builder.with_client_cert_resolver(Arc::new(SingleCertAndKey::from(own)))
         }
     };
     cfg.alpn_protocols = o.alpn;

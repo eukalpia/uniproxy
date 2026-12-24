@@ -5,6 +5,7 @@ use super::tls_lists::Lists;
 use super::tls_versions::Versions;
 use crate::lexer::Word;
 use crate::time;
+use std::path::PathBuf;
 use std::time::Duration;
 use uniproxy_config::model::{Address, CipherOrder, ListenOptions, SaveSyn, TlsPolicy};
 use uniproxy_config::value;
@@ -21,6 +22,8 @@ pub struct BindExtra {
     pub client_ciphers: bool,
     /// `tls-tickets` (true) or `no-tls-tickets` (false).
     pub tickets: Option<(bool, usize)>,
+    /// `tls-ticket-keys FILE`, with its line.
+    pub ticket_keys: Option<(String, usize)>,
     /// `alpn`: only TCP listeners have a choice of protocols.
     pub alpn: Vec<String>,
     /// `strict-sni` (true) or `no-strict-sni` (false).
@@ -44,7 +47,12 @@ impl BindExtra {
 
     /// Whether the line says how its TLS is to be.
     pub(super) fn has_tls_settings(&self) -> bool {
-        self.versions.is_set() || self.lists.is_set() || self.client_ciphers || self.tickets.is_some() || self.strict_sni.is_some()
+        self.versions.is_set()
+            || self.lists.is_set()
+            || self.client_ciphers
+            || self.tickets.is_some()
+            || self.ticket_keys.is_some()
+            || self.strict_sni.is_some()
     }
 
     /// What the listener of the bind speaks. `None`: no version is left, which is told.
@@ -53,13 +61,24 @@ impl BindExtra {
         let cipher_suites = self.lists.suites();
         // An order that the administrator wrote is one to keep to, as HAProxy does.
         let ordered = !cipher_suites.is_empty() && !self.client_ciphers;
+        let tickets = self.tickets.is_none_or(|(on, _)| on);
+        if let Some((_, keys_line)) = &self.ticket_keys
+            && !tickets
+        {
+            cx.diags.error(*keys_line, "tls-ticket-keys вместе с no-tls-tickets: ключи билетов не используются");
+            return None;
+        }
         Some(TlsPolicy {
             min_version,
             max_version,
             cipher_suites,
             cipher_order: if ordered { CipherOrder::Server } else { CipherOrder::Client },
             curves: self.lists.curves(),
-            tickets: self.tickets.is_none_or(|(on, _)| on),
+            sigalgs: self.lists.sigalgs(),
+            client_sigalgs: self.lists.client_sigalgs(),
+            tickets,
+            ticket_keys: self.ticket_keys.as_ref().map(|(path, _)| PathBuf::from(path)),
+            ..cx.tls_defaults.all.clone()
         })
     }
 
@@ -166,6 +185,11 @@ pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize,
         }
         "prefer-client-ciphers" => b.client_ciphers = true,
         "tls-tickets" => b.tickets = Some((true, line)),
+        "tls-ticket-keys" => {
+            if let Some(v) = value(args, i, opt, line, cx) {
+                b.ticket_keys = Some((v.text.clone(), line));
+            }
+        }
         "no-tls-tickets" => b.tickets = Some((false, line)),
         "alpn" => {
             if let Some(names) = value(args, i, opt, line, cx) {
@@ -178,10 +202,6 @@ pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize,
             if let Some(v) = value(args, i, opt, line, cx) {
                 b.crl_file = Some((v.text.clone(), line));
             }
-        }
-        "sigalgs" | "client-sigalgs" => {
-            let _ = value(args, i, opt, line, cx);
-            cx.diags.error(line, format!("bind: параметр \"{opt}\" не переносится: rustls не даёт задать список алгоритмов подписи, UniProxy берёт те, что умеет ключ и клиент"));
         }
         "ca-verify-file" => {
             let _ = value(args, i, opt, line, cx);

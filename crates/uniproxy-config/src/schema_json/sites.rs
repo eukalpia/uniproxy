@@ -302,6 +302,8 @@ pub(super) fn backend_tls_schema() -> Value {
         "max_version": { "enum": ["1.2", "1.3"], "default": "1.3" },
         "cipher_suites": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Наборы шифров TLS 1.2 и 1.3, по IANA или OpenSSL." },
         "curves": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "X25519, P-256, P-384 (и их синонимы)." },
+        "sigalgs": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Алгоритмы подписи сервера по именам OpenSSL." },
+        "client_sigalgs": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "Алгоритмы подписи клиентских сертификатов по именам OpenSSL." },
         "session_reuse": { "type": "boolean", "default": true, "description": "Возобновлять сессии TLS с серверами. false — полное рукопожатие на каждое соединение (HAProxy no-ssl-reuse)." }
     }), &[])
 }

@@ -1,0 +1,249 @@
+//! The signature algorithms of a side (`sigalgs`, `client-sigalgs`). rustls knows no list of them, so it
+//! is kept where rustls asks: a key signs with nothing else, and nothing else is asked of the peer or
+//! taken from it.
+
+use std::sync::Arc;
+
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, SubjectPublicKeyInfoDer, UnixTime};
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::sign::{CertifiedKey, Signer, SigningKey};
+use rustls::{DigitallySignedStruct, DistinguishedName, PeerMisbehaved, SignatureAlgorithm, SignatureScheme};
+
+use crate::error::Error;
+
+/// All that rustls has with `ring`: the name of OpenSSL and that of TLS.
+const NAMES: &[(&str, &str, SignatureScheme)] = &[
+    ("ECDSA+SHA256", "ecdsa_secp256r1_sha256", SignatureScheme::ECDSA_NISTP256_SHA256),
+    ("ECDSA+SHA384", "ecdsa_secp384r1_sha384", SignatureScheme::ECDSA_NISTP384_SHA384),
+    ("RSA-PSS+SHA256", "rsa_pss_rsae_sha256", SignatureScheme::RSA_PSS_SHA256),
+    ("RSA-PSS+SHA384", "rsa_pss_rsae_sha384", SignatureScheme::RSA_PSS_SHA384),
+    ("RSA-PSS+SHA512", "rsa_pss_rsae_sha512", SignatureScheme::RSA_PSS_SHA512),
+    ("RSA+SHA256", "rsa_pkcs1_sha256", SignatureScheme::RSA_PKCS1_SHA256),
+    ("RSA+SHA384", "rsa_pkcs1_sha384", SignatureScheme::RSA_PKCS1_SHA384),
+    ("RSA+SHA512", "rsa_pkcs1_sha512", SignatureScheme::RSA_PKCS1_SHA512),
+    ("ed25519", "ed25519", SignatureScheme::ED25519),
+];
+
+fn scheme(name: &str) -> Option<SignatureScheme> {
+    let found = NAMES.iter().find(|(openssl, tls, _)| name.eq_ignore_ascii_case(openssl) || name.eq_ignore_ascii_case(tls));
+    found.map(|(_, _, scheme)| *scheme)
+}
+
+pub fn is_name(name: &str) -> bool {
+    scheme(name).is_some()
+}
+
+/// Every name, as OpenSSL writes it.
+pub fn names() -> Vec<String> {
+    NAMES.iter().map(|(openssl, ..)| (*openssl).to_owned()).collect()
+}
+
+/// The names of a list `ECDSA+SHA256:RSA-PSS+SHA256`, all of which there must be: who writes such a list
+/// wants just these.
+pub fn read(list: &str) -> Result<Vec<String>, Error> {
+    let read: Vec<String> = list.split(':').map(|name| name.trim().to_owned()).collect();
+    schemes(&read).map(|_| read)
+}
+
+/// In the order of `names`, each one once.
+pub fn schemes(names: &[String]) -> Result<Vec<SignatureScheme>, Error> {
+    let mut all = Vec::new();
+    for name in names {
+        let unknown = || Error::Param(format!("алгоритма подписи \"{name}\" в rustls нет, есть {}", self::names().join(", ")));
+        let scheme = scheme(name).ok_or_else(unknown)?;
+        if !all.contains(&scheme) {
+            all.push(scheme);
+        }
+    }
+    Ok(all)
+}
+
+/// An error, if there is a key among `keys` that cannot sign with any of `schemes`: every handshake with
+/// it would fail.
+pub fn check_keys<'k>(keys: impl IntoIterator<Item = &'k CertifiedKey>, schemes: &[SignatureScheme]) -> Result<(), Error> {
+    let fits = |key: &CertifiedKey| schemes.is_empty() || key.key.choose_scheme(schemes).is_some();
+    match keys.into_iter().find(|key| !fits(key)) {
+        Some(key) => Err(Error::Param(format!("ни один алгоритм подписи списка не подходит ключу {:?} сертификата", key.key.algorithm()))),
+        None => Ok(()),
+    }
+}
+
+/// An empty list limits nothing, here and below.
+pub fn limit_key(key: Arc<dyn SigningKey>, schemes: &[SignatureScheme]) -> Arc<dyn SigningKey> {
+    if schemes.is_empty() {
+        return key;
+    }
+    Arc::new(Limited { key, schemes: schemes.into() })
+}
+
+#[derive(Debug)]
+struct Limited {
+    key: Arc<dyn SigningKey>,
+    schemes: Arc<[SignatureScheme]>,
+}
+
+impl SigningKey for Limited {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        // The first of ours that the peer takes, not the other way round.
+        self.schemes
+            .iter()
+            .filter(|s| offered.contains(s))
+            .find_map(|s| self.key.choose_scheme(&[*s]))
+    }
+
+    fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'_>> {
+        self.key.public_key()
+    }
+
+    fn algorithm(&self) -> SignatureAlgorithm {
+        self.key.algorithm()
+    }
+}
+
+/// The certificates of a server.
+#[derive(Debug)]
+pub(crate) struct LimitedCerts {
+    inner: Arc<dyn ResolvesServerCert>,
+    schemes: Arc<[SignatureScheme]>,
+}
+
+impl LimitedCerts {
+    pub fn new(inner: Arc<dyn ResolvesServerCert>, schemes: &[SignatureScheme]) -> LimitedCerts {
+        LimitedCerts { inner, schemes: schemes.into() }
+    }
+}
+
+impl ResolvesServerCert for LimitedCerts {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let key = self.inner.resolve(hello)?;
+        Some(Arc::new(CertifiedKey {
+            cert: key.cert.clone(),
+            key: Arc::new(Limited { key: key.key.clone(), schemes: self.schemes.clone() }),
+            ocsp: key.ocsp.clone(),
+        }))
+    }
+
+    fn only_raw_public_keys(&self) -> bool {
+        self.inner.only_raw_public_keys()
+    }
+}
+
+pub fn limit_server(inner: Arc<dyn ServerCertVerifier>, schemes: &[SignatureScheme]) -> Arc<dyn ServerCertVerifier> {
+    if schemes.is_empty() {
+        return inner;
+    }
+    Arc::new(LimitedServer { inner, schemes: schemes.into() })
+}
+
+/// A peer may not sign with what it was not asked for.
+fn allowed(schemes: &[SignatureScheme], dss: &DigitallySignedStruct) -> Result<(), rustls::Error> {
+    if schemes.contains(&dss.scheme) {
+        Ok(())
+    } else {
+        Err(rustls::Error::PeerMisbehaved(PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme))
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct LimitedClients {
+    inner: Arc<dyn ClientCertVerifier>,
+    schemes: Arc<[SignatureScheme]>,
+}
+
+impl LimitedClients {
+    pub fn new(inner: Arc<dyn ClientCertVerifier>, schemes: &[SignatureScheme]) -> LimitedClients {
+        LimitedClients { inner, schemes: schemes.into() }
+    }
+}
+
+impl ClientCertVerifier for LimitedClients {
+    fn offer_client_auth(&self) -> bool {
+        self.inner.offer_client_auth()
+    }
+
+    fn client_auth_mandatory(&self) -> bool {
+        self.inner.client_auth_mandatory()
+    }
+
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        self.inner.root_hint_subjects()
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        now: UnixTime,
+    ) -> Result<ClientCertVerified, rustls::Error> {
+        self.inner.verify_client_cert(end_entity, intermediates, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        allowed(&self.schemes, dss)?;
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        allowed(&self.schemes, dss)?;
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.schemes.to_vec()
+    }
+}
+
+#[derive(Debug)]
+struct LimitedServer {
+    inner: Arc<dyn ServerCertVerifier>,
+    schemes: Arc<[SignatureScheme]>,
+}
+
+impl ServerCertVerifier for LimitedServer {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        self.inner.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        allowed(&self.schemes, dss)?;
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        allowed(&self.schemes, dss)?;
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.schemes.to_vec()
+    }
+}

@@ -59,18 +59,33 @@ fn a_second_verify_ca_file_and_signing_on_the_fly_are_errors() {
 }
 
 #[test]
-fn signature_algorithm_lists_are_errors_on_binds_and_servers() {
-    let d = fail(&https(&format!(":443 ssl {CERT} sigalgs ECDSA+SHA256")));
-    assert!(has_error(&d, 2, "sigalgs"), "{d:#?}");
-    let d = fail(&https(&format!(":443 ssl {CERT} client-sigalgs RSA-PSS+SHA256")));
-    assert!(has_error(&d, 2, "client-sigalgs"), "{d:#?}");
+fn signature_algorithm_lists_are_taken_on_binds_and_servers_and_a_bad_name_is_an_error() {
+    let (cfg, _) = ok(&https(&format!(":443 ssl {CERT} sigalgs ECDSA+SHA256 client-sigalgs RSA-PSS+SHA256")));
+    let tls = &cfg.tls.policy;
+    assert_eq!((tls.sigalgs.as_slice(), tls.client_sigalgs.as_slice()), (&["ECDSA+SHA256".to_string()][..], &["RSA-PSS+SHA256".to_string()][..]));
+    let d = fail(&https(&format!(":443 ssl {CERT} sigalgs ECDSA+SHA512")));
+    assert!(has_error(&d, 2, "ECDSA+SHA512"), "{d:#?}");
+    let d = fail(&https(&format!(":443 ssl {CERT} client-sigalgs ed448")));
+    assert!(has_error(&d, 2, "ed448"), "{d:#?}");
     let src = https(":80").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 ssl sigalgs ECDSA+SHA256");
-    let d = fail(&src);
-    assert!(has_error(&d, 13, "sigalgs"), "{d:#?}");
+    let (cfg, _) = ok(&src);
+    assert_eq!(only_proxy(&cfg, "a.example.com").backend_tls.sigalgs, ["ECDSA+SHA256"]);
+    let d = fail(&https(":80").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 ssl sigalgs RSA+SHA1"));
+    assert!(has_error(&d, 13, "RSA+SHA1"), "{d:#?}");
 }
 
 #[test]
 fn no_ca_names_only_tunes_so_it_is_a_warning_and_the_conversion_goes_on() {
     let (_, d) = ok(&https(&format!(":443 ssl {CERT} no-ca-names")));
     assert!(has_warning(&d, 2, "no-ca-names"), "{d:#?}");
+}
+
+#[test]
+fn tls_ticket_keys_is_the_file_of_the_listener_and_is_not_used_without_tickets() {
+    let (cfg, _) = ok(&https(&format!(":443 ssl {CERT} tls-ticket-keys /etc/uniproxy/tickets.key")));
+    assert_eq!(cfg.tls.policy.ticket_keys.as_deref(), Some(std::path::Path::new("/etc/uniproxy/tickets.key")));
+    let d = fail(&https(&format!(":443 ssl {CERT} tls-ticket-keys /etc/k no-tls-tickets")));
+    assert!(has_error(&d, 2, "tls-ticket-keys"), "{d:#?}");
+    let d = fail(&https(&format!(":443 ssl {CERT} tls-ticket-keys")));
+    assert!(has_error(&d, 2, "без значения"), "{d:#?}");
 }
