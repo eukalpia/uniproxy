@@ -44,7 +44,8 @@ struct Listed {
     came: Option<Came>,
     /// Since when it rests.
     rests: Cell<Option<Instant>>,
-    farewell: RefCell<Option<Farewell>>,
+    /// `None`: its protocol carries one thing at a time.
+    manners: RefCell<Option<Spoken>>,
     requests: Cell<u32>,
     /// The number of the server ([`Server::number`]) that was asked last; zero: none yet.
     server: Cell<u64>,
@@ -110,12 +111,21 @@ impl std::fmt::Debug for Line {
     }
 }
 
-/// What a connection does to end politely when its place is needed.
-struct Farewell(Box<dyn Fn()>);
+/// What only the protocol of a connection that carries many requests can do and knows.
+pub trait Manners {
+    /// Ends the connection politely, and soon: others need its place.
+    fn leave(&self);
+    /// How often the client has gone against the protocol.
+    fn glitches(&self) -> u32;
+    /// The requests on the connection at the moment.
+    fn streams(&self) -> usize;
+}
 
-impl std::fmt::Debug for Farewell {
+struct Spoken(Box<dyn Manners>);
+
+impl std::fmt::Debug for Spoken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Farewell")
+        f.write_str("Spoken")
     }
 }
 
@@ -172,7 +182,7 @@ impl Session {
                 since: now,
                 came: Some(Came { through: door.clone(), line }),
                 rests: Cell::new(Some(now)),
-                farewell: RefCell::default(),
+                manners: RefCell::default(),
                 requests: Cell::new(0),
                 server: Cell::new(0),
                 killed: Cell::new(false),
@@ -197,7 +207,7 @@ impl Session {
             since: Instant::now(),
             came: None,
             rests: Cell::new(None),
-            farewell: RefCell::default(),
+            manners: RefCell::default(),
             requests: Cell::new(0),
             server: Cell::new(0),
             killed: Cell::new(false),
@@ -206,14 +216,21 @@ impl Session {
         }))
     }
 
-    /// What the system knows of the way to the client, for the rules. Each time is a system call.
+    /// What is known of the connection and of the way to the client, for the rules. The way is a
+    /// system call each time.
     pub fn fact(&self, which: Fact) -> Option<Sample<'static>> {
-        let line = &self.0.came.as_ref()?.line;
-        match (which, line) {
-            (Fact::ClientPath(what), _) => crate::path::sample(&line.path(), what),
-            (Fact::ClientSyn, Line::Socket(socket)) => Some(Sample::Bin(socket.saved_syn()?.into())),
+        let line = || self.0.came.as_ref().map(|came| &came.line);
+        match which {
+            Fact::ClientGlitches => Some(Sample::Int(self.spoken(|m| m.glitches().into()).unwrap_or(0))),
+            Fact::ClientStreams => Some(Sample::Int(self.spoken(|m| m.streams() as i64).unwrap_or(1))),
+            Fact::ClientPath(what) => crate::path::sample(&line()?.path(), what),
+            Fact::ClientSyn if let Line::Socket(socket) = line()? => Some(Sample::Bin(socket.saved_syn()?.into())),
             _ => None,
         }
+    }
+
+    fn spoken(&self, ask: impl FnOnce(&dyn Manners) -> i64) -> Option<i64> {
+        self.0.manners.borrow().as_ref().map(|spoken| ask(&*spoken.0))
     }
 
     /// As `show sess` prints it and `shutdown session` takes it.
@@ -247,10 +264,10 @@ impl Session {
         self.0.rests.set(Some(since));
     }
 
-    /// What to do instead of breaking the connection when others need its place. It has to end
-    /// soon.
-    pub fn on_farewell(&self, farewell: impl Fn() + 'static) {
-        self.0.farewell.replace(Some(Farewell(Box::new(farewell))));
+    /// Its protocol carries many requests: it is asked to end instead of being broken when others
+    /// need its place.
+    pub fn speaks(&self, manners: impl Manners + 'static) {
+        self.0.manners.replace(Some(Spoken(Box::new(manners))));
     }
 
     /// `server` is being asked for it.
@@ -305,8 +322,8 @@ impl Listed {
     /// Ends it for the sake of others.
     fn leave(&self) {
         self.rests.set(None); // it goes once
-        match &*self.farewell.borrow() {
-            Some(Farewell(say)) => say(),
+        match &*self.manners.borrow() {
+            Some(Spoken(manners)) => manners.leave(),
             None => {
                 if let Some(came) = &self.came {
                     came.line.end();

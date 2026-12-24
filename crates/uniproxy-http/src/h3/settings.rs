@@ -43,9 +43,14 @@ impl Http3 {
         let c = &limits.http3;
         let http = Settings {
             max_request_streams: c.max_streams,
+            max_total_streams: c.max_total_streams,
             max_field_count: limits.max_header_fields as usize,
             connect_protocol: c.websocket,
-            abuse: AbuseLimits { peer_resets_per_window: c.max_resets_per_second, ..AbuseLimits::default() },
+            abuse: AbuseLimits {
+                peer_resets_per_window: c.max_resets_per_second,
+                glitches_threshold: c.glitches_threshold,
+                ..AbuseLimits::default()
+            },
             ..Settings::default()
         };
         Http3 { http, idle_timeout: c.idle_timeout }

@@ -110,6 +110,14 @@ impl Held for Link<Client> {
         self.conn.borrow().open_streams()
     }
 
+    fn served(&self) -> usize {
+        Link::served(self)
+    }
+
+    fn glitches(&self) -> u32 {
+        Link::glitches(self)
+    }
+
     fn last_heard(&self) -> Instant {
         self.last_read()
     }

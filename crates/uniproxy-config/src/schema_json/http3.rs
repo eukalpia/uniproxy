@@ -29,6 +29,7 @@ pub(super) fn listen_schema() -> Value {
 pub(super) fn limits_schema() -> Value {
     object(json!({
         "max_streams": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "Запросов на соединение одновременно. По умолчанию 100." },
+        "max_total_streams": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Запросов на одно соединение, затем клиент открывает новое. Без ключа — без ограничения." },
         "stream_window": { "$ref": "#/$defs/size", "description": "Непрочитанных байт одного запроса, от 64k до 4m. По умолчанию 512k." },
         "connection_window": { "$ref": "#/$defs/size", "description": "Непрочитанных байт всех запросов соединения, от 64k до 16m: столько памяти займёт один клиент. По умолчанию 1m." },
         "send_window": { "$ref": "#/$defs/size", "description": "Отправленных байт, получение которых клиент ещё не подтвердил, от 64k до 16m. По умолчанию 1m." },
@@ -37,6 +38,7 @@ pub(super) fn limits_schema() -> Value {
         "retry_from": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Незаконченных рукопожатий на поток, начиная с которых клиент сначала подтверждает адрес. 0: всегда. По умолчанию 100." },
         "max_handshakes": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Рукопожатий на поток одновременно, сверх — без ответа. По умолчанию 1000." },
         "max_resets_per_second": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Отменённых клиентом запросов в секунду, сверх — соединение закрывается. По умолчанию 100." },
+        "glitches_threshold": { "type": "integer", "minimum": 1, "maximum": 100000, "description": "Нарушений протокола на соединение, затем оно закрывается. По умолчанию 100." },
         "migration": { "type": "boolean", "description": "Клиент может продолжить с другого адреса. По умолчанию true." },
         "segmentation": { "type": "boolean", "description": "Много датаграмм одним системным вызовом. По умолчанию true." },
         "websocket": { "type": "boolean", "description": "WebSocket внутри соединения HTTP/3 (RFC 9220). По умолчанию true." }

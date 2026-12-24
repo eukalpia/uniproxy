@@ -36,7 +36,7 @@ impl<'a> ConnInfo<'a> {
     /// What only the connection itself knows.
     pub fn fact(&self, which: Fact) -> Option<Sample<'a>> {
         match which {
-            Fact::ClientPath(_) | Fact::ClientSyn => self.session.fact(which),
+            Fact::ClientPath(_) | Fact::ClientSyn | Fact::ClientGlitches | Fact::ClientStreams => self.session.fact(which),
             _ => self.tls?.fact(which),
         }
     }
@@ -83,6 +83,25 @@ pub(crate) struct BackendView<'a> {
     /// The SNI name sent to the backend, when the rules read it.
     pub sni: Option<&'a [u8]>,
     pub socket: &'a TcpStream,
+    pub usage: Usage,
+}
+
+/// How a connection to a server is used, and how the server keeps to the protocol.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Usage {
+    /// The requests on it at the moment.
+    pub streams: usize,
+    pub glitches: u32,
+}
+
+impl Usage {
+    pub fn fact(self, which: Fact) -> Option<Sample<'static>> {
+        match which {
+            Fact::ServerStreams => Some(Sample::Int(self.streams as i64)),
+            Fact::ServerGlitches => Some(Sample::Int(self.glitches.into())),
+            _ => None,
+        }
+    }
 }
 
 impl BackendView<'_> {
@@ -92,7 +111,7 @@ impl BackendView<'_> {
             Fact::BackendChain => Some(Sample::Bin(Cow::Borrowed(self.cert_chain?))),
             Fact::BackendSni => Some(Sample::Str(Cow::Borrowed(self.sni?))),
             Fact::ServerPath(what) => uniproxy_core::path::sample(&self.socket.path(), what),
-            _ => None,
+            _ => self.usage.fact(which),
         }
     }
 }

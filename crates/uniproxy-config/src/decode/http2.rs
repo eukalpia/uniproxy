@@ -87,7 +87,7 @@ pub(super) fn size(d: &mut Diags, entries: &[Entry], key: &str, min: u64, max: u
     }
 }
 
-fn optional_count(d: &mut Diags, entries: &[Entry], key: &str, min: u32, max: u32, ok: &mut bool) -> Option<u32> {
+pub(super) fn optional_count(d: &mut Diags, entries: &[Entry], key: &str, min: u32, max: u32, ok: &mut bool) -> Option<u32> {
     let e = get(entries, key)?;
     let v = typed(d, &e.value, |s| value::parse_count_in(s, key, min, max));
     if v.is_none() {

@@ -73,6 +73,8 @@ pub struct Connection {
     collecting: usize,
     /// The next request stream id a client opens (RFC 9000 section 2.1: 0, 4, 8, ...).
     next_request: u64,
+    /// Requests the server has accepted.
+    accepted: u32,
     /// The highest request stream id the server accepted.
     last_accepted: Option<u64>,
 
@@ -96,6 +98,8 @@ pub struct Connection {
     empty_frames: WindowCounter,
     unknown_frames: WindowCounter,
     unknown_streams: WindowCounter,
+    /// How often the peer has gone against the protocol.
+    glitches: u32,
 }
 
 impl Connection {
@@ -122,6 +126,7 @@ impl Connection {
             open_requests: 0,
             collecting: 0,
             next_request: 0,
+            accepted: 0,
             last_accepted: None,
             shutdown: Shutdown::Running,
             our_goaway: None,
@@ -137,6 +142,7 @@ impl Connection {
             empty_frames: WindowCounter::default(),
             unknown_frames: WindowCounter::default(),
             unknown_streams: WindowCounter::default(),
+            glitches: 0,
         };
         c.open_local_uni_streams();
         c
@@ -254,6 +260,12 @@ impl Connection {
     /// Request streams the machine holds.
     pub fn open_streams(&self) -> usize {
         self.open_requests as usize
+    }
+
+    /// How often the peer has gone against the protocol: with messages that had to be reset, and
+    /// with what has ended the connection.
+    pub fn glitches(&self) -> u32 {
+        self.glitches
     }
 
     /// Events not yet taken.

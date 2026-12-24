@@ -3,7 +3,7 @@
 use crate::support;
 use support::*;
 
-use uniproxy_h2::frame::{encode_headers, flags, frame_type};
+use uniproxy_h2::frame::{encode_headers, encode_rst_stream, flags, frame_type};
 
 fn server() -> (Connection, Client) {
     let mut conn = Connection::server(Settings::default());
@@ -57,7 +57,9 @@ fn rapid_reset_spread_over_windows_is_allowed() {
 #[test]
 fn own_resets_for_peer_errors_over_the_limit_close_the_connection() {
     // MadeYouReset style: each invalid request makes us send RST_STREAM.
-    let (mut conn, mut client) = server();
+    let mut conn = server_with(|s| s.abuse.glitches_threshold = 10_000);
+    let mut client = Client::new();
+    handshake(&mut conn);
     let invalid: &[(&[u8], &[u8])] = &[(b":method", b"GET"), (b":scheme", b"https")];
     let per_window = limits().own_resets_per_window;
     for i in 0..per_window {
@@ -194,32 +196,77 @@ fn priority_flood_is_limited() {
     assert_eq!(err.code, ErrorCode::ENHANCE_YOUR_CALM);
 }
 
+/// The peer speaks of streams that it does not know to be over yet: with every download that ends
+/// while the client grants more window for it.
 #[test]
-fn glitches_send_a_graceful_goaway_then_close() {
-    let mut conn = server_with(|s| {
-        s.abuse.glitches_threshold = 8;
-        s.abuse.peer_resets_per_window = 10_000;
-    });
+fn frames_that_cross_the_end_of_a_stream_are_no_glitches() {
+    let mut conn = server_with(|s| s.abuse.glitches_threshold = 8);
     let mut client = Client::new();
     handshake(&mut conn);
-    // Stream 1 finishes normally, then WINDOW_UPDATE frames on it are glitches.
-    feed_all(&mut conn, &client.headers(1, GET, true)).unwrap();
-    conn.send_headers(1, RESPONSE_200, true).unwrap();
-    take_output(&mut conn);
-
-    // 3/4 of 8 is 6: the sixth glitch sends a graceful GOAWAY.
-    for _ in 0..5 {
-        feed_all(&mut conn, &Client::window_update(1, 1)).unwrap();
+    for n in 0..100 {
+        let id = 1 + 2 * n;
+        feed_all(&mut conn, &client.headers(id, GET, true)).unwrap();
+        conn.send_headers(id, RESPONSE_200, true).unwrap();
+        feed_all(&mut conn, &Client::window_update(id, 1)).unwrap();
+        let mut late = Vec::new();
+        encode_rst_stream(&mut late, id, ErrorCode::CANCEL).unwrap();
+        conn.feed(&late, u64::from(n) * 100).unwrap();
     }
-    assert_eq!(goaway_code(&take_output(&mut conn)), None);
-    feed_all(&mut conn, &Client::window_update(1, 1)).unwrap();
-    assert_eq!(goaway_code(&take_output(&mut conn)), Some(NO_ERROR));
-    assert!(!conn.is_closed());
+    assert_eq!((conn.glitches(), goaway_code(&take_output(&mut conn))), (0, None));
+}
 
-    // The eighth glitch closes the connection.
-    feed_all(&mut conn, &Client::window_update(1, 1)).unwrap();
-    let err = conn.feed(&Client::window_update(1, 1), 0).unwrap_err();
-    assert_eq!(err.code, ErrorCode::ENHANCE_YOUR_CALM);
+/// Streams that are open when the polite way has been tried still count.
+#[test]
+fn at_the_threshold_the_connection_closes() {
+    let mut conn = server_with(|s| s.abuse.glitches_threshold = 4);
+    let mut client = Client::new();
+    handshake(&mut conn);
+    let post: &[(&[u8], &[u8])] = &[(b":method", b"POST"), (b":scheme", b"https"), (b":path", b"/"), (b":authority", b"a")];
+    for n in 0..4 {
+        feed_all(&mut conn, &client.headers(1 + 2 * n, post, false)).unwrap();
+    }
+    // Trailers have no such field.
+    let bad: &[(&[u8], &[u8])] = &[(b":path", b"/")];
+    for n in 0..3 {
+        feed_all(&mut conn, &client.headers(1 + 2 * n, bad, true)).unwrap();
+    }
+    assert_eq!(goaway_code(&take_output(&mut conn)), Some(NO_ERROR));
+    let err = conn.feed(&client.headers(7, bad, true), 0).unwrap_err();
+    assert_eq!((err.code, conn.glitches()), (ErrorCode::ENHANCE_YOUR_CALM, 4));
+}
+
+/// Messages that have to be reset are glitches, also when they come slowly.
+#[test]
+fn malformed_requests_are_glitches() {
+    let mut conn = server_with(|s| s.abuse.glitches_threshold = 4);
+    let mut client = Client::new();
+    handshake(&mut conn);
+    let invalid: &[(&[u8], &[u8])] = &[(b":method", b"GET"), (b":scheme", b"https")];
+    let (mut at, mut stream) = (0, 1);
+    let mut ask = |conn: &mut Connection, fields| {
+        (at, stream) = (at + 60_000, stream + 2);
+        conn.feed(&client.headers(stream - 2, fields, true), at)
+    };
+    ask(&mut conn, GET).unwrap();
+    assert_eq!(conn.glitches(), 0);
+    for n in 1..4 {
+        ask(&mut conn, invalid).unwrap();
+        assert_eq!(conn.glitches(), n);
+    }
+    // At 3/4 the peer hears that it has to come back on another connection: a stream more is
+    // refused, which is no glitch.
+    assert_eq!(goaway_code(&take_output(&mut conn)), Some(NO_ERROR));
+    ask(&mut conn, GET).unwrap();
+    assert_eq!((conn.glitches(), conn.is_closed()), (3, false));
+}
+
+/// What ends a connection counts as well: a log or a rule may ask for it afterwards.
+#[test]
+fn an_error_of_the_connection_is_a_glitch() {
+    let (mut conn, _) = server();
+    conn.feed(&Client::window_update(1, 1), 0).unwrap_err();
+    conn.feed(b"more", 0).unwrap_err();
+    assert_eq!(conn.glitches(), 1);
 }
 
 #[test]

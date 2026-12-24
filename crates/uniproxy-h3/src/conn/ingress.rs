@@ -91,6 +91,12 @@ impl Connection {
         }
         self.open_requests += 1;
         self.last_accepted = Some(self.last_accepted.map_or(stream, |l| l.max(stream)));
+        self.accepted = self.accepted.saturating_add(1);
+        if self.cfg.max_total_streams.is_some_and(|most| self.accepted >= most) {
+            // A request with a lower id may be on its way still: it is taken, too.
+            self.begin_shutdown();
+            self.complete_shutdown();
+        }
         let req = Box::new(Request::new(Phase::Head, true, true, false, false));
         self.recv_request(stream, req, data, fin, now)
     }

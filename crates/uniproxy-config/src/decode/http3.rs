@@ -7,7 +7,7 @@ use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 use crate::value::{self, ValueError};
 
-use super::http2::{count, flag, size};
+use super::http2::{count, flag, optional_count, size};
 use super::listen::{Listener, Web, decode_listen_addr};
 use super::listen_opts::{Role, decode_listen_options};
 use super::util::{fields, get, typed};
@@ -15,6 +15,7 @@ use super::util::{fields, get, typed};
 const LISTEN_KEYS: &[&str] = &["address", "interface", "v4v6", "v6only", "transparent", "advertise"];
 const KEYS: &[&str] = &[
     "max_streams",
+    "max_total_streams",
     "stream_window",
     "connection_window",
     "send_window",
@@ -23,6 +24,7 @@ const KEYS: &[&str] = &[
     "retry_from",
     "max_handshakes",
     "max_resets_per_second",
+    "glitches_threshold",
     "migration",
     "segmentation",
     "websocket",
@@ -108,12 +110,14 @@ pub(super) fn decode_http3(d: &mut Diags, node: &Node) -> Option<Http3> {
         idle_timeout,
         congestion,
         max_streams: count(d, entries, "max_streams", 1, 10_000, base.max_streams, &mut ok),
+        max_total_streams: optional_count(d, entries, "max_total_streams", 1, 10_000_000, &mut ok),
         stream_window: size(d, entries, "stream_window", 64 << 10, 4 << 20, base.stream_window, &mut ok),
         connection_window: size(d, entries, "connection_window", 64 << 10, 16 << 20, base.connection_window, &mut ok),
         send_window: size(d, entries, "send_window", 64 << 10, 16 << 20, base.send_window, &mut ok),
         retry_from: count(d, entries, "retry_from", 0, 100_000, base.retry_from, &mut ok),
         max_handshakes: count(d, entries, "max_handshakes", 1, 100_000, base.max_handshakes, &mut ok),
         max_resets_per_second: count(d, entries, "max_resets_per_second", 1, 1000, base.max_resets_per_second, &mut ok),
+        glitches_threshold: count(d, entries, "glitches_threshold", 1, 100_000, base.glitches_threshold, &mut ok),
         migration: flag(d, entries, "migration", base.migration, &mut ok),
         segmentation: flag(d, entries, "segmentation", base.segmentation, &mut ok),
         websocket: flag(d, entries, "websocket", base.websocket, &mut ok),

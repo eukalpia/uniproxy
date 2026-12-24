@@ -39,7 +39,7 @@ impl Connection {
     }
 
     /// Resets a stream because of an error we detected. The stream gets a
-    /// tombstone, and the reset counts toward the own-reset limit.
+    /// tombstone, the reset counts toward the own-reset limit, and the error is a glitch.
     pub(super) fn stream_error(&mut self, sid: u32, code: ErrorCode) -> Step {
         let existed = self.streams.remove(&sid).is_some();
         self.tombstone(sid);
@@ -56,7 +56,7 @@ impl Connection {
         {
             return Err(self.fail(ErrorCode::ENHANCE_YOUR_CALM, "too many resets from errors"));
         }
-        Ok(())
+        self.glitch()
     }
 
     pub(super) fn refuse(&mut self, sid: u32, after_shutdown: bool) -> Step {
@@ -87,14 +87,14 @@ impl Connection {
         self.tombstones.push_back(sid);
     }
 
-    /// Counts an unexpected but tolerated event. At 3/4 of the threshold the
-    /// connection sends a graceful GOAWAY and refuses new streams. At the
+    /// Counts an event against the protocol that the connection survives. At 3/4 of the
+    /// threshold the connection sends a graceful GOAWAY and refuses new streams. At the
     /// threshold it closes.
     pub(super) fn glitch(&mut self) -> Step {
         self.glitches = self.glitches.saturating_add(1);
         let threshold = u64::from(self.cfg.abuse.glitches_threshold);
         if u64::from(self.glitches) >= threshold {
-            return Err(self.fail(ErrorCode::ENHANCE_YOUR_CALM, "glitch threshold reached"));
+            return Err(self.shut(ErrorCode::ENHANCE_YOUR_CALM, "glitch threshold reached"));
         }
         if u64::from(self.glitches) * 4 >= threshold * 3 && self.shutdown == Shutdown::Running {
             let last = self.goaway_last();
@@ -137,8 +137,16 @@ impl Connection {
         }
     }
 
-    /// Closes the connection with `code`: one GOAWAY, then nothing more is sent.
+    /// Closes the connection with `code` for something the peer has done, which is a glitch, too.
     pub(super) fn fail(&mut self, code: ErrorCode, reason: &'static str) -> ConnError {
+        if self.closed.is_none() {
+            self.glitches = self.glitches.saturating_add(1);
+        }
+        self.shut(code, reason)
+    }
+
+    /// Closes the connection with `code`: one GOAWAY, then nothing more is sent.
+    fn shut(&mut self, code: ErrorCode, reason: &'static str) -> ConnError {
         if self.closed.is_none() {
             let last = self.goaway_last();
             self.write_goaway(last, code);

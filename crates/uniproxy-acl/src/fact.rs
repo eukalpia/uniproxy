@@ -87,6 +87,14 @@ pub enum Fact {
     ServerPath(Path),
     /// `fc_saved_syn`: the headers of the first packet of the client. They are given once.
     ClientSyn,
+    /// `fc_glitches`: how often the client has gone against the protocol on its connection.
+    ClientGlitches,
+    /// `fc_nb_streams`: the requests on the connection of the client at the moment.
+    ClientStreams,
+    /// `bc_glitches`: the same for the connection to the server.
+    ServerGlitches,
+    /// `bc_nb_streams`
+    ServerStreams,
 }
 
 /// What the system knows of the way to a peer. The times are in microseconds.

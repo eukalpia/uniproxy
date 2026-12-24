@@ -72,6 +72,8 @@ fn http3(h: &Http3Limits) -> Option<String> {
     });
     block([
         ("max_streams", number(h.max_streams)),
+        ("max_total_streams", number(h.max_total_streams)),
+        ("glitches_threshold", number(h.glitches)),
         ("connection_window", bytes(h.connection_window)),
         ("send_window", bytes(h.send_window)),
         ("idle_timeout", h.idle_timeout.map(|d| quote(&format_ms(d.as_millis() as u64)))),

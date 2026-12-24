@@ -110,6 +110,15 @@ impl<S: Side> Link<S> {
         self.conn.borrow().open_streams()
     }
 
+    /// The streams that somebody is at work on, the one that has just ended included.
+    pub fn served(&self) -> usize {
+        self.streams.borrow().len()
+    }
+
+    pub fn glitches(&self) -> u32 {
+        self.conn.borrow().glitches()
+    }
+
     pub fn now_ms(&self) -> u64 {
         rt::now().saturating_duration_since(self.epoch).as_millis() as u64
     }

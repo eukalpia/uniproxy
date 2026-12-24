@@ -50,9 +50,33 @@ impl Connection {
         counter.hit(now, a.window_ms) <= limit
     }
 
+    /// Counts something against the protocol that the connection survives. At 3/4 of the
+    /// threshold the peer hears that no more requests are taken; at the threshold the connection
+    /// closes.
+    fn glitch(&mut self) -> Result<(), ConnError> {
+        self.glitches = self.glitches.saturating_add(1);
+        let (so_far, most) = (u64::from(self.glitches), u64::from(self.cfg.abuse.glitches_threshold));
+        if so_far >= most {
+            return Err(self.shut(ErrorCode::H3_EXCESSIVE_LOAD, "glitch threshold reached"));
+        }
+        if so_far * 4 >= most * 3 {
+            self.begin_shutdown();
+            self.complete_shutdown();
+        }
+        Ok(())
+    }
+
+    /// Closes the connection for something the peer has done, which is a glitch, too.
+    pub(super) fn fail(&mut self, code: ErrorCode, reason: &'static str) -> ConnError {
+        if self.closed.is_none() {
+            self.glitches = self.glitches.saturating_add(1);
+        }
+        self.shut(code, reason)
+    }
+
     /// Closes the connection. Queues one event and one CONNECTION_CLOSE; a second failure
     /// returns the first one again.
-    pub(super) fn fail(&mut self, code: ErrorCode, reason: &'static str) -> ConnError {
+    fn shut(&mut self, code: ErrorCode, reason: &'static str) -> ConnError {
         if let Some(e) = self.closed {
             return e;
         }
@@ -113,7 +137,7 @@ impl Connection {
             });
         }
         self.cancel(stream, req, code);
-        Ok(())
+        self.glitch()
     }
 
     /// Answers a request whose head is too large, which the application never sees. A refusal
@@ -125,7 +149,7 @@ impl Connection {
         self.write_head(stream, &[(b":status", b"431")], true);
         req.send_open = false;
         self.cancel(stream, req, ErrorCode::H3_NO_ERROR);
-        Ok(())
+        self.glitch()
     }
 
     /// The peer has given up a stream: counted. `false` closes the connection.

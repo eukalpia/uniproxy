@@ -34,6 +34,7 @@ use uniproxy_core::pipe::Patience;
 use uniproxy_h1::{BodyKind, Limits, Response};
 use uniproxy_rt::Leaving;
 
+use crate::ctx::Usage;
 use crate::decide::{Plan, Times};
 use crate::io::{BodyError, BodyLimits, Idle, Tap};
 use crate::reply::Pages;
@@ -112,6 +113,8 @@ pub(crate) struct Back {
     pub cert_chain: Option<Vec<u8>>,
     pub sni: Option<Vec<u8>>,
     pub socket: uniproxy_rt::Handle,
+    /// As it was when the response came.
+    pub usage: Usage,
 }
 
 impl Back {
@@ -124,7 +127,7 @@ impl Back {
             Fact::BackendChain => Some(Sample::Bin(Cow::Borrowed(self.cert_chain.as_deref()?))),
             Fact::BackendSni => Some(Sample::Str(Cow::Borrowed(self.sni.as_deref()?))),
             Fact::ServerPath(what) => uniproxy_core::path::sample(&self.socket.path(), what),
-            _ => None,
+            _ => self.usage.fact(which),
         }
     }
 }
@@ -172,6 +175,11 @@ impl Exchange {
             (Some(_), Stages { answered: None, .. }) => "CH",
             _ => "CD",
         }
+    }
+
+    /// The client left (or was made to) before there was a response.
+    pub(crate) fn left_early(&self) -> bool {
+        matches!(self.term, "CQ" | "CC" | "CH" | "KQ" | "KC" | "KH")
     }
 
     /// The proxy answered by itself with `response`, before any server was chosen.

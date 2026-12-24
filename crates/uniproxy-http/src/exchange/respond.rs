@@ -99,6 +99,9 @@ pub(super) async fn respond<O: Outlet>(
     }
     ex.status = resp.status;
     ex.answer = Some(Answer { status: resp.status, version: version_of(server, &resp) });
+    if let Some(back) = &mut ex.back {
+        back.usage = server.usage();
+    }
     lease.server().passive().report_response(Some(resp.status));
     if let Some(txn) = &plan.txn {
         txn.stick.answered(resp.status);
@@ -373,6 +376,7 @@ pub(super) fn backend_view<'a>(conn: &'a ServerConn, lease: &Lease, reused: bool
         cert_chain: tls.and_then(|t| t.peer_chain_der()),
         sni: tls.and_then(|t| t.sent_sni()).map(str::as_bytes),
         socket: server.tcp(),
+        usage: conn.usage(),
     }
 }
 

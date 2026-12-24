@@ -114,10 +114,13 @@ fn the_global_quic_settings_go_to_limits() {
         "tune.quic.fe.stream.rxbuf 2m",
         "tune.quic.fe.cc.max-win-size 300k",
         "tune.quic.fe.tx.udp-gso off",
+        "tune.quic.fe.stream.max-total 5000",
+        "tune.quic.fe.sec.glitches-threshold 300",
     ];
     let src = doc(&global, &[TLS, "bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3"]);
     let (cfg, _) = ok(&src);
     let h = &cfg.limits.http3;
+    assert_eq!((h.max_total_streams, h.glitches_threshold), (Some(5000), 300));
     assert_eq!(h.idle_timeout, Duration::from_secs(45));
     assert_eq!(h.max_streams, 250);
     assert_eq!(h.connection_window, 2 << 20);
@@ -180,6 +183,16 @@ fn values_outside_our_bounds_become_the_nearest_with_a_warning() {
 fn zero_where_haproxy_refuses_it_is_an_error() {
     let src = doc(&["tune.quic.fe.stream.max-concurrent 0"], &[TLS]);
     assert!(has_error(&fail(&src), 2, "от 1"));
+}
+
+/// No limit of requests is our default. There is always one of glitches.
+#[test]
+fn a_limit_of_zero_leaves_the_usual_one() {
+    let global = ["tune.quic.fe.stream.max-total 0", "tune.quic.frontend.glitches-threshold 0"];
+    let (cfg, d) = ok(&doc(&global, &[TLS, "bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3"]));
+    let usual = uniproxy_config::model::Http3::default();
+    assert_eq!((cfg.limits.http3.max_total_streams, cfg.limits.http3.glitches_threshold), (None, usual.glitches_threshold));
+    assert!(!has_warning(&d, 2, "max-total") && has_warning(&d, 3, "glitches-threshold"), "{d:#?}");
 }
 
 #[test]

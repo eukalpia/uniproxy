@@ -1,9 +1,10 @@
 //! A client's connection as all of its requests see it, and how long it may rest.
 
 use std::cell::Cell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
+use uniproxy_core::sessions::Manners;
 use uniproxy_rt::{self as rt, JoinHandle};
 
 use crate::client_conn::ClientConn;
@@ -30,6 +31,10 @@ pub(crate) trait Held {
     fn client(&self) -> &Client;
     fn is_over(&self) -> bool;
     fn open_streams(&self) -> usize;
+    /// The requests that are being served, the one that has just ended included.
+    fn served(&self) -> usize;
+    /// How often the client has gone against the protocol.
+    fn glitches(&self) -> u32;
     /// When something came from the client.
     fn last_heard(&self) -> Instant;
     /// The timers of the protocol. False: the client has broken it.
@@ -46,14 +51,28 @@ const TICK: Duration = Duration::from_millis(500);
 /// Watches over a connection until it ends: its protocol's timers, the longest time without a
 /// request, the graceful stop. When others need its place, it ends while it rests.
 pub(crate) fn attend<H: Held + 'static>(held: &Rc<H>) -> JoinHandle {
-    let ends = Rc::downgrade(held);
-    held.client().conn.session.on_farewell(move || {
-        if let Some(held) = ends.upgrade() {
-            held.finish();
-        }
-    });
+    held.client().conn.session.speaks(Many(Rc::downgrade(held)));
     let held = held.clone();
     rt::spawn(async move { watch(&*held).await })
+}
+
+/// The connection for its session, which it outlives sometimes.
+struct Many<H>(Weak<H>);
+
+impl<H: Held> Manners for Many<H> {
+    fn leave(&self) {
+        if let Some(held) = self.0.upgrade() {
+            held.finish();
+        }
+    }
+
+    fn glitches(&self) -> u32 {
+        self.0.upgrade().map_or(0, |held| held.glitches())
+    }
+
+    fn streams(&self) -> usize {
+        self.0.upgrade().map_or(0, |held| held.served())
+    }
 }
 
 async fn watch(held: &impl Held) {

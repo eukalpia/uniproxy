@@ -3,6 +3,7 @@
 
 mod abuse;
 mod control;
+mod glitches;
 mod ends;
 mod frames;
 mod proptest_bytes;

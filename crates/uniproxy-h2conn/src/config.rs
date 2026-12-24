@@ -118,9 +118,9 @@ pub struct AbuseLimits {
     pub empty_frames_per_window: u32,
     /// CONTINUATION frames allowed after one HEADERS (CVE-2024-27316). Default 32.
     pub max_continuation_frames: u32,
-    /// Glitches (frames that are legal only as a race but unexpected) before the
-    /// connection closes. At 3/4 of this value the server sends a graceful
-    /// GOAWAY and refuses new streams. Default 100.
+    /// Glitches ([`Connection::glitches`](crate::Connection::glitches)) in the life of a
+    /// connection before it closes. At 3/4 of this value a graceful GOAWAY is sent, and new
+    /// streams are refused. Default 100.
     pub glitches_threshold: u32,
     /// Time allowed for the peer to ACK our SETTINGS. The clock starts at the
     /// first `feed` or `tick` after the SETTINGS was queued. Default 10 s.

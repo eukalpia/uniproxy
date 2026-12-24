@@ -199,7 +199,9 @@ impl Ctx for TcpCtx<'_> {
             Fact::ClientHello | Fact::ClientChain | Fact::CrtName => self.tls?.fact(which),
             Fact::ClientPath(what) if let Wire::New(client) = self.wire => crate::path::sample(&client.path(), what),
             Fact::ClientSyn if let Wire::New(client) = self.wire => Some(Sample::Bin(client.handle().saved_syn()?.into())),
-            Fact::ClientPath(_) | Fact::ClientSyn if let Wire::Session(session) = self.wire => session.fact(which),
+            Fact::ClientPath(_) | Fact::ClientSyn | Fact::ClientGlitches | Fact::ClientStreams if let Wire::Session(session) = self.wire => {
+                session.fact(which)
+            }
             _ => self.at.fact(which),
         }
     }

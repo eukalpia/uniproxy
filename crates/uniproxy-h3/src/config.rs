@@ -19,6 +19,9 @@ pub struct Settings {
     /// Request streams open at once. A stream beyond it is rejected with
     /// H3_REQUEST_REJECTED. On a client: the most it opens at once. Default 100.
     pub max_request_streams: u32,
+    /// Requests in the life of a connection; after the last of them the client hears that no more
+    /// are taken here. Default: no limit.
+    pub max_total_streams: Option<u32>,
     /// Events not yet taken with `poll_event`. No input is taken while this many wait. The end of
     /// a stream and resets may add a few more. Default 1024.
     pub max_pending_events: usize,
@@ -40,6 +43,7 @@ impl Default for Settings {
             max_header_block_bytes: 64 * 1024,
             max_collected_bytes: 256 * 1024,
             max_request_streams: 100,
+            max_total_streams: None,
             max_pending_events: 1024,
             max_pending_output: 256 * 1024,
             connect_protocol: false,
@@ -56,6 +60,7 @@ impl Settings {
             abuse: AbuseLimits {
                 peer_resets_per_window: 1000,
                 own_resets_per_window: 1000,
+                glitches_threshold: 1000,
                 ..AbuseLimits::default()
             },
             ..Self::default()
@@ -84,6 +89,10 @@ pub struct AbuseLimits {
     pub unknown_frames_per_window: u32,
     /// Unidirectional streams of an unknown type per window. Each is stopped. Default 16.
     pub unknown_streams_per_window: u32,
+    /// Glitches ([`Connection::glitches`](crate::Connection::glitches)) in the life of a
+    /// connection before it closes. At 3/4 of this value the peer hears that no more requests are
+    /// taken here. Default 100.
+    pub glitches_threshold: u32,
 }
 
 impl Default for AbuseLimits {
@@ -96,6 +105,7 @@ impl Default for AbuseLimits {
             empty_frames_per_window: 100,
             unknown_frames_per_window: 100,
             unknown_streams_per_window: 16,
+            glitches_threshold: 100,
         }
     }
 }

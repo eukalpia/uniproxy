@@ -181,6 +181,15 @@ pub(super) fn bc_settings_streams_limit<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> 
     back(ctx).map(|b| Sample::Int(i64::from(b.http2_streams.unwrap_or(1))))
 }
 
+pub(super) fn bc_nb_streams<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.fact(Fact::ServerStreams)
+}
+
+/// `bc_glitches`: with HTTP/1 the first of them ends the connection.
+pub(super) fn bc_glitches<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.fact(Fact::ServerGlitches)
+}
+
 pub(super) fn bc_reused<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
     back(ctx).map(|b| Sample::Bool(b.reused))
 }
@@ -341,6 +350,15 @@ pub(super) fn fc_rcvd_proxy<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sampl
 /// `fc_settings_streams_limit`: absent when the client's limit is not known to the rules.
 pub(super) fn fc_settings_streams_limit<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
     ctx.front_conn()?.streams_limit.map(Sample::Int)
+}
+
+pub(super) fn fc_nb_streams<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.fact(Fact::ClientStreams)
+}
+
+/// `fc_glitches`: with HTTP/1 the first of them ends the connection.
+pub(super) fn fc_glitches<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    ctx.fact(Fact::ClientGlitches)
 }
 
 /// Shared body of the counter fetches. No argument: the Ctx picks the current object.

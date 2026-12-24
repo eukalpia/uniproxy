@@ -320,6 +320,25 @@
   ours: "crates/uniproxy-config/src/model/http2.rs, decode/http2.rs (limits.http2, limits.http2_upstream); crates/uniproxy-http/src/h2/settings.rs; crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; uniproxy-h2conn tests/total_streams.rs the_stream_that_reaches_the_limit_is_served_and_then_a_graceful_goaway_follows, a_stream_after_the_limit_is_refused"
   note: "GOAWAY после N потоков: последний принятый поток дообслуживается"
 
+"global/tune.quic.fe.sec.glitches-threshold":
+  status: done
+  ours: "crates/uniproxy-config/src/model/http3.rs, crates/uniproxy-h3 (tests/glitches.rs), crates/uniproxy-import/src/interp/quic.rs, tests/quic.rs; limits.http3.glitches_threshold"
+  note: "по умолчанию 100, а не 0 (выключено): нарушения протокола всегда ограничены"
+
+"global/tune.quic.fe.stream.max-total":
+  status: done
+  ours: "crates/uniproxy-config/src/model/http3.rs, crates/uniproxy-h3 (tests/glitches.rs), crates/uniproxy-import/src/interp/quic.rs, tests/quic.rs; limits.http3.max_total_streams"
+
+"global/tune.h1.fe.glitches-threshold":
+  status: replaced
+  ours: "crates/uniproxy-h1"
+  note: "ошибочное сообщение HTTP/1.1 сразу закрывает соединение: копить нечего"
+
+"global/tune.h1.be.glitches-threshold":
+  status: replaced
+  ours: "crates/uniproxy-h1"
+  note: "ошибочный ответ HTTP/1.1 сразу закрывает соединение: копить нечего"
+
 "global/tune.h2.fe.glitches-threshold":
   status: done
   ours: "crates/uniproxy-config/src/model/http2.rs, decode/http2.rs (limits.http2, limits.http2_upstream); crates/uniproxy-http/src/h2/settings.rs; crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; тест: uniproxy-import tests/tune_h2.rs the_frontend_limits_against_attacks_come_across"
@@ -3419,6 +3438,24 @@
   status: partial
   ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты front_addresses_are_the_accepted_ones"
   note: "локальным считается только loopback, как у src_is_local (fetch/conn.rs)"
+
+"fetch-l4/fc_glitches":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs, crates/uniproxy-core/src/sessions.rs (Manners); тесты uniproxy-http/tests/glitches.rs, uniproxy/tests/tcp_log.rs"
+  note: "кадры, разминувшиеся с концом потока, не считаются"
+
+"fetch-l4/bc_glitches":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs, crates/uniproxy-core/src/sessions.rs (Manners); тесты uniproxy-http/tests/glitches.rs, uniproxy/tests/tcp_log.rs"
+  note: "кадры, разминувшиеся с концом потока, не считаются"
+
+"fetch-l4/fc_nb_streams":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs, crates/uniproxy-core/src/sessions.rs (Manners); тесты uniproxy-http/tests/glitches.rs, uniproxy/tests/tcp_log.rs"
+
+"fetch-l4/bc_nb_streams":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs, crates/uniproxy-core/src/sessions.rs (Manners); тесты uniproxy-http/tests/glitches.rs, uniproxy/tests/tcp_log.rs"
 
 "fetch-l4/fc_rtt":
   status: done

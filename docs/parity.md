@@ -10,7 +10,7 @@
 
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Глобальная секция (3.x) | 319 | 57 | 17 | 22 | 110 | 113 | 41.9% |
+| Глобальная секция (3.x) | 319 | 59 | 17 | 24 | 110 | 109 | 43.8% |
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 73 | 57 | 11 | 4 | 56 | 57.1% |
 | Действия правил (4.3 / 4.4) | 82 | 40 | 14 | 3 | 10 | 15 | 69.4% |
 | Опции bind (5.1) | 82 | 34 | 7 | 5 | 8 | 28 | 57.4% |
@@ -21,7 +21,7 @@
 | Методы сопоставления ACL, -m (7.1.x) | 11 | 11 | 0 | 0 | 0 | 0 | 100.0% |
 | Конвертеры (7.3.1) | 181 | 168 | 2 | 0 | 2 | 9 | 94.4% |
 | Выборки: внутреннее состояние (7.3.2) | 62 | 49 | 2 | 0 | 0 | 11 | 80.6% |
-| Выборки: уровень 4 (7.3.3) | 239 | 178 | 54 | 0 | 1 | 6 | 86.1% |
+| Выборки: уровень 4 (7.3.3) | 239 | 182 | 54 | 0 | 1 | 2 | 87.8% |
 | Выборки: уровень 5 (7.3.4) | 116 | 70 | 8 | 0 | 26 | 12 | 82.2% |
 | Выборки: буфер, уровень 6 (7.3.5) | 32 | 23 | 3 | 0 | 0 | 6 | 76.6% |
 | Выборки: HTTP, уровень 7 (7.3.6) | 97 | 88 | 6 | 0 | 0 | 3 | 93.8% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 44 | 55 | 0 | 7 | 48 | 48.6% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 0 | 0 | 10 | 0.0% |
-| **Итого** | **2035** | **1078** | **310** | **50** | **174** | **423** | **68.9%** |
+| **Итого** | **2035** | **1084** | **310** | **52** | **174** | **415** | **69.4%** |
 
 ## Обозначения статусов
 
@@ -217,8 +217,8 @@
 | `tune.fail-alloc` | 3.x (стр. 1957) | n/a | нет | отладочный режим HAProxy для его разработчиков; в UniProxy не нужен |
 | `tune.fd.edge-triggered` | 3.x (стр. 1958) | n/a | нет | опрос событий внутри uniproxy-io (epoll/kqueue) не настраивается (см. noepoll) |
 | `tune.fd.tables` | 3.x (стр. 1959) | n/a | нет | таблица дескрипторов HAProxy; дескрипторы выдаёт ядро, таблица не нужна |
-| `tune.h1.be.glitches-threshold` | 3.x (стр. 1960) | todo |  |  |
-| `tune.h1.fe.glitches-threshold` | 3.x (стр. 1961) | todo |  |  |
+| `tune.h1.be.glitches-threshold` | 3.x (стр. 1960) | replaced | crates/uniproxy-h1 | ошибочный ответ HTTP/1.1 сразу закрывает соединение: копить нечего |
+| `tune.h1.fe.glitches-threshold` | 3.x (стр. 1961) | replaced | crates/uniproxy-h1 | ошибочное сообщение HTTP/1.1 сразу закрывает соединение: копить нечего |
 | `tune.h1.zero-copy-fwd-recv` | 3.x (стр. 1962) | n/a | нет | копирование в user space: splice и zero-copy не используются (см. nosplice) |
 | `tune.h1.zero-copy-fwd-send` | 3.x (стр. 1963) | n/a | нет | копирование в user space: splice и zero-copy не используются (см. nosplice) |
 | `tune.h2.be.glitches-threshold` | 3.x (стр. 1964) | done | crates/uniproxy-config/src/model/http2.rs, decode/http2.rs (limits.http2, limits.http2_upstream); crates/uniproxy-http/src/h2/settings.rs; crates/uniproxy-import/src/interp/tune.rs, emit/limits.rs; тест: uniproxy-import tests/tune_h2.rs the_backend_side_comes_across |  |
@@ -284,12 +284,12 @@
 | `tune.quic.fe.cc.max-win-size` | 3.x (стр. 2024) | done | crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.send_window | предел окна соединения; память передачи на все соединения — отдельная настройка (mem.tx-max) |
 | `tune.quic.fe.cc.reorder-ratio` | 3.x (стр. 2025) | n/a | crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте) | порог переупорядочивания UniProxy задаёт сам; при импорте предупреждение с именем |
 | `tune.quic.fe.max-idle-timeout` | 3.x (стр. 2026) | done | crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.idle_timeout | 0 (в HAProxy без тайм-аута) становится 10m с предупреждением; UniProxy тайм-аут не отключает |
-| `tune.quic.fe.sec.glitches-threshold` | 3.x (стр. 2027) | todo |  |  |
+| `tune.quic.fe.sec.glitches-threshold` | 3.x (стр. 2027) | done | crates/uniproxy-config/src/model/http3.rs, crates/uniproxy-h3 (tests/glitches.rs), crates/uniproxy-import/src/interp/quic.rs, tests/quic.rs; limits.http3.glitches_threshold | по умолчанию 100, а не 0 (выключено): нарушения протокола всегда ограничены |
 | `tune.quic.fe.sec.retry-threshold` | 3.x (стр. 2028) | partial | crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_retry_threshold_is_counted_per_thread_and_says_so; limits.http3.retry_from | HAProxy считает полуоткрытые рукопожатия по фронтенду, UniProxy по каждому потоку: порог применён к каждому |
 | `tune.quic.fe.sock-per-conn` | 3.x (стр. 2029) | replaced | crates/uniproxy-import/src/interp/quic.rs (предупреждение), crates/uniproxy-import/tests/quic.rs: the_socket_and_the_algorithm_only_tuning_are_warnings | сокет соединения выбирает поток; при импорте предупреждение |
 | `tune.quic.fe.stream.data-ratio` | 3.x (стр. 2030) | todo |  |  |
 | `tune.quic.fe.stream.max-concurrent` | 3.x (стр. 2031) | done | crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.max_streams | больше 10000 — 10000, с предупреждением |
-| `tune.quic.fe.stream.max-total` | 3.x (стр. 2032) | todo |  |  |
+| `tune.quic.fe.stream.max-total` | 3.x (стр. 2032) | done | crates/uniproxy-config/src/model/http3.rs, crates/uniproxy-h3 (tests/glitches.rs), crates/uniproxy-import/src/interp/quic.rs, tests/quic.rs; limits.http3.max_total_streams |  |
 | `tune.quic.fe.stream.rxbuf` | 3.x (стр. 2033) | done | crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.connection_window | окно всего соединения, не окно одного потока; 0 (авто в HAProxy) не переносится |
 | `tune.quic.fe.tx.pacing` | 3.x (стр. 2034) | n/a | crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте) | темп отправки UniProxy задаёт сам; при импорте предупреждение с именем |
 | `tune.quic.fe.tx.udp-gso` | 3.x (стр. 2035) | done | crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.segmentation |  |
@@ -1234,9 +1234,9 @@
 | `bc_err` | 7.3.3 (стр. 25961) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers |  |
 | `bc_err_name` | 7.3.3 (стр. 25962) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers |  |
 | `bc_err_str` | 7.3.3 (стр. 25963) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers |  |
-| `bc_glitches` | 7.3.3 (стр. 25964) | todo |  |  |
+| `bc_glitches` | 7.3.3 (стр. 25964) | done | crates/uniproxy-acl/src/fetch/conn.rs, crates/uniproxy-core/src/sessions.rs (Manners); тесты uniproxy-http/tests/glitches.rs, uniproxy/tests/tcp_log.rs | кадры, разминувшиеся с концом потока, не считаются |
 | `bc_http_major` | 7.3.3 (стр. 25965) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers; тест an_http1_request_goes_out_as_http2_and_its_answer_comes_back (crates/uniproxy-http/tests/h2_backend.rs) |  |
-| `bc_nb_streams` | 7.3.3 (стр. 25966) | todo |  |  |
+| `bc_nb_streams` | 7.3.3 (стр. 25966) | done | crates/uniproxy-acl/src/fetch/conn.rs, crates/uniproxy-core/src/sessions.rs (Manners); тесты uniproxy-http/tests/glitches.rs, uniproxy/tests/tcp_log.rs |  |
 | `bc_reused` | 7.3.3 (стр. 25967) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers |  |
 | `bc_rtt` | 7.3.3 (стр. 25968) | done | crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs) |  |
 | `bc_rttvar` | 7.3.3 (стр. 25969) | done | crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs) |  |
@@ -1274,10 +1274,10 @@
 | `fc_err_name` | 7.3.3 (стр. 26001) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты front_http_version_and_error_fields |  |
 | `fc_err_str` | 7.3.3 (стр. 26002) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты front_http_version_and_error_fields |  |
 | `fc_fackets` | 7.3.3 (стр. 26003) | done | crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs) | только Linux, как в HAProxy; на других системах выборки нет |
-| `fc_glitches` | 7.3.3 (стр. 26004) | todo |  |  |
+| `fc_glitches` | 7.3.3 (стр. 26004) | done | crates/uniproxy-acl/src/fetch/conn.rs, crates/uniproxy-core/src/sessions.rs (Manners); тесты uniproxy-http/tests/glitches.rs, uniproxy/tests/tcp_log.rs | кадры, разминувшиеся с концом потока, не считаются |
 | `fc_http_major` | 7.3.3 (стр. 26005) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты front_http_version_and_error_fields, h2c_front_connection_reports_http_major_2_and_a_stream_limit_is_unknown |  |
 | `fc_lost` | 7.3.3 (стр. 26006) | done | crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs) | только Linux, как в HAProxy; на других системах выборки нет |
-| `fc_nb_streams` | 7.3.3 (стр. 26007) | todo |  |  |
+| `fc_nb_streams` | 7.3.3 (стр. 26007) | done | crates/uniproxy-acl/src/fetch/conn.rs, crates/uniproxy-core/src/sessions.rs (Manners); тесты uniproxy-http/tests/glitches.rs, uniproxy/tests/tcp_log.rs |  |
 | `fc_pp_authority` | 7.3.3 (стр. 26008) | done | crates/uniproxy-acl/src/fetch/facts.rs; тест a_header_and_the_client_hello_in_one_packet | как purge server, для всех серверов бэкенда |
 | `fc_pp_tlv` | 7.3.3 (стр. 26009) | done | crates/uniproxy-acl/src/fetch/announced.rs; тесты a_header_and_the_client_hello_in_one_packet, fields_are_found_by_their_type | из нескольких полей одного типа — первое; HAProxy перебирает все |
 | `fc_pp_unique_id` | 7.3.3 (стр. 26010) | partial | crates/uniproxy-acl/src/fetch/facts.rs | общий путь с fc_pp_authority; своего теста нет |

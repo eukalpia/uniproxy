@@ -31,6 +31,8 @@ pub enum Advertise {
 pub struct Http3 {
     /// Запросов одновременно на соединение. От 1 до 10 000.
     pub max_streams: u32,
+    /// Запросов за жизнь соединения: после последнего клиент открывает новое. `None`: без предела.
+    pub max_total_streams: Option<u32>,
     /// Сколько тела одного запроса клиент может прислать, пока его не прочли. От 64 КиБ до 4 МиБ.
     pub stream_window: u32,
     /// То же для всех запросов соединения: столько памяти может занять один клиент. От 64 КиБ до
@@ -51,6 +53,8 @@ pub struct Http3 {
     pub max_handshakes: u32,
     /// Отменённых запросов клиента в секунду, сверх — соединение закрывается. От 1 до 1000.
     pub max_resets_per_second: u32,
+    /// Нарушений протокола за жизнь соединения, затем оно закрывается. От 1 до 100 000.
+    pub glitches_threshold: u32,
     /// Клиент может продолжить с другого адреса: телефон перешёл из Wi-Fi в сотовую сеть.
     pub migration: bool,
     /// Много датаграмм одним системным вызовом, где система умеет.
@@ -72,6 +76,7 @@ impl Default for Http3 {
     fn default() -> Self {
         Http3 {
             max_streams: 100,
+            max_total_streams: None,
             stream_window: 512 * 1024,
             connection_window: 1024 * 1024,
             send_window: 1024 * 1024,
@@ -80,6 +85,7 @@ impl Default for Http3 {
             retry_from: 100,
             max_handshakes: 1000,
             max_resets_per_second: 100,
+            glitches_threshold: 100,
             migration: true,
             segmentation: true,
             websocket: true,

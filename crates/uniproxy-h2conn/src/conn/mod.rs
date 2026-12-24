@@ -121,6 +121,7 @@ pub struct Connection {
     pings: WindowCounter,
     priority_frames: WindowCounter,
     empty_frames: WindowCounter,
+    /// How often the peer has gone against the protocol.
     glitches: u32,
 }
 
@@ -358,6 +359,12 @@ impl Connection {
             return Err(self.fail(ErrorCode::SETTINGS_TIMEOUT, "SETTINGS not acknowledged"));
         }
         Ok(())
+    }
+
+    /// How often the peer has gone against the protocol: with streams beyond the limit, with
+    /// messages that had to be reset, and with what has ended the connection.
+    pub fn glitches(&self) -> u32 {
+        self.glitches
     }
 
     /// Starts the SETTINGS ACK clock at the first call that carries a time after

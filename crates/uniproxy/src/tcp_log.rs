@@ -299,8 +299,11 @@ impl Ctx for Seen<'_> {
         match which {
             Fact::Announced(kind) => Some(Sample::Str(self.visit.announced.as_ref()?.get(kind)?.into())),
             Fact::ClientHello | Fact::ClientChain | Fact::CrtName => self.tls()?.fact(which),
-            Fact::ClientPath(_) | Fact::ClientSyn => self.visit.session.fact(which),
+            Fact::ClientPath(_) | Fact::ClientSyn | Fact::ClientGlitches | Fact::ClientStreams => self.visit.session.fact(which),
             Fact::ServerPath(what) => uniproxy_core::path::sample(&self.visit.to_server?.path(), what),
+            // The way of plain bytes: nothing to go against, and one user.
+            Fact::ServerGlitches => self.visit.to_server.map(|_| Sample::Int(0)),
+            Fact::ServerStreams => self.visit.to_server.map(|_| Sample::Int(1)),
             Fact::ServerName => Some(Sample::Str(self.server()?.name().as_bytes().into())),
             Fact::Retries => Some(Sample::Int(i64::from(self.visit.retries))),
             Fact::End => Some(Sample::Str(self.visit.end.as_bytes().into())),

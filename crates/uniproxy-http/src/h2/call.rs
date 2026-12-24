@@ -24,6 +24,7 @@ use uniproxy_rt::{self as rt, AsyncStream};
 
 use super::link::{End, Link};
 use super::origin::Origin;
+use crate::ctx::Usage;
 use crate::fields::Room;
 use crate::head::{method_bytes, reason};
 use crate::io::last_chunk;
@@ -146,6 +147,10 @@ impl Call {
     /// How many streams the connection may have, by the word of the server and by ours.
     pub(crate) fn streams_limit(&self) -> u32 {
         self.link.conn.borrow().streams_limit()
+    }
+
+    pub(crate) fn usage(&self) -> Usage {
+        Usage { streams: self.link.served(), glitches: self.link.glitches() }
     }
 
     /// Opens the stream with the request head at the front of `buf`.

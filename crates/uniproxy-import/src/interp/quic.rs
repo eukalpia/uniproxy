@@ -31,6 +31,10 @@ pub struct QuicTune {
     pub send_window: Option<u32>,
     /// `tune.quic.fe.sec.retry-threshold`.
     pub retry_from: Option<u32>,
+    /// `tune.quic.fe.stream.max-total`.
+    pub max_total_streams: Option<u32>,
+    /// `tune.quic.fe.sec.glitches-threshold`.
+    pub glitches: Option<u32>,
     /// `tune.quic.fe.tx.udp-gso`.
     pub segmentation: Option<bool>,
 }
@@ -61,6 +65,8 @@ pub struct QuicBind {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Http3Limits {
     pub max_streams: Option<u32>,
+    pub max_total_streams: Option<u32>,
+    pub glitches: Option<u32>,
     pub connection_window: Option<u32>,
     pub send_window: Option<u32>,
     pub idle_timeout: Option<Duration>,
@@ -75,9 +81,7 @@ const NOT_TAKEN: &[(&str, &str)] = &[
     ("fe.cc.hystart", "HyStart++ UniProxy не переключает"),
     ("fe.cc.max-frame-loss", "предел потерянных кадров UniProxy не задаёт"),
     ("fe.cc.reorder-ratio", "порог переупорядочивания пакетов UniProxy задаёт сам"),
-    ("fe.sec.glitches-threshold", "глитчи QUIC UniProxy не считает, соединения ограничивает limits.http3"),
     ("fe.stream.data-ratio", "доля rxbuf на поток UniProxy не задаёт: окно тела запроса (stream_window) своё"),
-    ("fe.stream.max-total", "число запросов на соединение UniProxy не ограничивает"),
     ("fe.tx.pacing", "темп отправки UniProxy задаёт сам"),
     ("mem.tx-max", "память передачи QUIC у HAProxy общая для всех соединений, UniProxy ограничивает каждое (send_window)"),
     ("sec.stateless-reset-rate", "ограничения Stateless Reset UniProxy не задаёт отдельно"),
@@ -239,7 +243,17 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
         cx.diags.warn(line, format!("{kw} не переносится: сокет соединения выбирает UniProxy, у потока свой"));
         return true;
     }
-    let known = ["listen", "fe.max-idle-timeout", "fe.stream.max-concurrent", "fe.stream.rxbuf", "fe.sec.retry-threshold", "fe.tx.udp-gso", "fe.cc.max-win-size"];
+    let known = [
+        "listen",
+        "fe.max-idle-timeout",
+        "fe.stream.max-concurrent",
+        "fe.stream.max-total",
+        "fe.stream.rxbuf",
+        "fe.sec.retry-threshold",
+        "fe.sec.glitches-threshold",
+        "fe.tx.udp-gso",
+        "fe.cc.max-win-size",
+    ];
     if !known.contains(&key) {
         return false;
     }
@@ -276,6 +290,17 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
             let Some(n) = count(text, kw, line, cx) else { return true };
             q.max_streams = Some(take(n, 1, 10_000, kw, line, cx) as u32);
         }
+        // Zero is no limit, which is our default.
+        "fe.stream.max-total" => match number(text, false) {
+            Some(0) => q.max_total_streams = None,
+            Some(n) => q.max_total_streams = Some(take(n, 1, 10_000_000, kw, line, cx) as u32),
+            None => return fail(cx, line, kw, &format!("\"{text}\" — не число")),
+        },
+        "fe.sec.glitches-threshold" => match number(text, false) {
+            Some(0) => cx.diags.warn(line, format!("{kw} 0: в UniProxy предел нарушений есть всегда, остаётся обычный (limits.http3.glitches_threshold)")),
+            Some(n) => q.glitches = Some(take(n, 1, 100_000, kw, line, cx) as u32),
+            None => return fail(cx, line, kw, &format!("\"{text}\" — не число")),
+        },
         "fe.sec.retry-threshold" => {
             let Some(n) = count(text, kw, line, cx) else { return true };
             q.retry_from = Some(take(n, 0, 100_000, kw, line, cx) as u32);
@@ -343,6 +368,8 @@ fn network(o: &ListenOptions) -> ListenOptions {
 pub(crate) fn limits(q: &QuicTune, keys: &QuicKeys) -> Http3Limits {
     Http3Limits {
         max_streams: q.max_streams,
+        max_total_streams: q.max_total_streams,
+        glitches: q.glitches,
         connection_window: q.connection_window,
         send_window: keys.window.or(q.send_window),
         idle_timeout: q.idle_timeout,

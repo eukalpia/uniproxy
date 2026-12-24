@@ -307,6 +307,8 @@ static TABLE: &[FetchDef] = &[
     fetch!("fc_rcvd_proxy", NONE, Bool, conn::fc_rcvd_proxy),
     fetch!("fc_pp_tlv", upto(1, 1), Str, announced::fc_pp_tlv),
     fetch!("fc_settings_streams_limit", NONE, Int, conn::fc_settings_streams_limit),
+    fetch!("fc_nb_streams", NONE, Int, conn::fc_nb_streams),
+    fetch!("fc_glitches", NONE, Int, conn::fc_glitches),
     // Backend connection and server of the response (7.3.3).
     fetch!("bc_dst", NONE, Ip, conn::bc_dst),
     fetch!("bc_dst_port", NONE, Int, conn::bc_dst_port),
@@ -316,6 +318,8 @@ static TABLE: &[FetchDef] = &[
     fetch!("bc_rtt", upto(0, 1), Int, path::bc_rtt),
     fetch!("bc_rttvar", upto(0, 1), Int, path::bc_rttvar),
     fetch!("bc_settings_streams_limit", NONE, Int, conn::bc_settings_streams_limit),
+    fetch!("bc_nb_streams", NONE, Int, conn::bc_nb_streams),
+    fetch!("bc_glitches", NONE, Int, conn::bc_glitches),
     fetch!("bc_reused", NONE, Bool, conn::bc_reused),
     fetch!("bc_err", NONE, Int, conn::bc_err),
     fetch!("bc_err_name", NONE, Str, conn::bc_err_name),

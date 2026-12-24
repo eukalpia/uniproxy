@@ -7,6 +7,7 @@ use uniproxy_buf::Buf;
 use uniproxy_core::upstream::Upstream;
 use uniproxy_rt::AsyncStream;
 
+use crate::ctx::Usage;
 use crate::{fastcgi, h2};
 
 /// What an exchange talks HTTP/1 to.
@@ -64,6 +65,14 @@ impl ServerConn {
         match &self.wire {
             Wire::Http2(call) => Some(call.streams_limit()),
             Wire::Http1(_) | Wire::Fastcgi(_) => None,
+        }
+    }
+
+    /// With one request at a time nothing goes on after the first glitch.
+    pub fn usage(&self) -> Usage {
+        match &self.wire {
+            Wire::Http2(call) => call.usage(),
+            Wire::Http1(_) | Wire::Fastcgi(_) => Usage { streams: 1, glitches: 0 },
         }
     }
 

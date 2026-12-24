@@ -389,6 +389,14 @@ impl Held for Link {
         self.http.borrow().open_streams()
     }
 
+    fn served(&self) -> usize {
+        self.streams.borrow().len()
+    }
+
+    fn glitches(&self) -> u32 {
+        self.http.borrow().glitches()
+    }
+
     fn last_heard(&self) -> Instant {
         self.last_heard.get()
     }

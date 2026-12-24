@@ -187,10 +187,8 @@ impl Connection {
         if sid > self.highest {
             return Err(self.fail(ErrorCode::PROTOCOL_ERROR, "WINDOW_UPDATE on idle stream"));
         }
-        if self.is_tombstone(sid) {
-            return Ok(());
-        }
-        self.glitch()
+        // It has crossed the end of the stream (RFC 9113 section 5.1).
+        Ok(())
     }
 
     pub(super) fn on_rst(&mut self, sid: u32, code: ErrorCode) -> Step {
@@ -213,10 +211,8 @@ impl Connection {
         if sid > self.highest {
             return Err(self.fail(ErrorCode::PROTOCOL_ERROR, "RST_STREAM on idle stream"));
         }
-        if self.is_tombstone(sid) {
-            return Ok(());
-        }
-        self.glitch()
+        // It has crossed the end of the stream. (How many come is limited above.)
+        Ok(())
     }
 
     pub(super) fn on_data(&mut self, sid: u32, end_stream: bool, data: &[u8], flow_len: u32) -> Step {

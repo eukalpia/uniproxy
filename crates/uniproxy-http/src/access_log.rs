@@ -70,7 +70,8 @@ pub(crate) fn finished(
     ex.term = conn.session.end(ex.term);
     record_stats(w, conn, route, ex, came);
     if let Some(t) = txn {
-        t.stick.answered(ex.status);
+        // Nobody has failed a client that left before there was a response.
+        t.stick.answered(if ex.left_early() { 0 } else { ex.status });
         t.stick.count_bytes(ex.bytes_in, ex.bytes_out.get());
     }
     if let (Some(logs), Some(line)) = (&w.log, line)
