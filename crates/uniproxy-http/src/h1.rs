@@ -18,7 +18,7 @@ use crate::client_conn::{ClientConn, Speaks};
 use crate::decide::{self, Broken, Follows, Memo, Plan, Waiting};
 use crate::exchange::{self, Body, Exchange, Gone, Head, Inlined, Intake, Outlet, Source};
 use crate::fields::Room;
-use crate::files::send_file;
+use crate::files::{send_file, send_parts};
 use crate::io::{self, BodyError, BodyLimits, HeadError, Idle, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head_from, send, send_bytes};
 use crate::reply::{self, Halt, Over, OwnReply};
 use crate::server_conn::ServerConn;
@@ -351,8 +351,17 @@ impl<C: AsyncStream> AsyncStream for Counting<'_, C> {
         self.io.shutdown_write().await
     }
 
+    async fn send_parts(&self, parts: [&[u8]; 2]) -> std::io::Result<usize> {
+        self.count(self.io.send_parts(parts).await)
+    }
+
     async fn send_file(&self, file: &uniproxy_rt::file::File, at: u64, most: usize) -> std::io::Result<usize> {
-        let done = self.io.send_file(file, at, most).await;
+        self.count(self.io.send_file(file, at, most).await)
+    }
+}
+
+impl<C> Counting<'_, C> {
+    fn count(&self, done: std::io::Result<usize>) -> std::io::Result<usize> {
         self.sent.set(self.sent.get() + *done.as_ref().unwrap_or(&0) as u64);
         done
     }
@@ -385,9 +394,7 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
         if let (Source::Files(file), BodyKind::Length(_), None, false) = (source, kind, &coding, idle.is_limited())
             && let Some(bytes) = file.in_memory()
         {
-            out.reserve_exact(bytes.len());
-            out.extend_from_slice(bytes);
-            return send(to, Buf::from_vec(out), idle).await.map(drop);
+            return send_parts(to, [&out, bytes], idle).await;
         }
         // Body bytes that are already here go out with the head: one write for small responses.
         // Those that have to wait for their turn do not keep the head waiting.

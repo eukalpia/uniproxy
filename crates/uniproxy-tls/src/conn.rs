@@ -62,6 +62,13 @@ impl AsyncStream for Conn {
     async fn shutdown_write(&self) -> io::Result<()> {
         Conn::shutdown_write(self).await
     }
+    async fn send_parts(&self, parts: [&[u8]; 2]) -> io::Result<usize> {
+        match self {
+            Conn::Plain(s) => s.send_parts(parts).await,
+            Conn::Tls(s) => s.send_parts(parts).await,
+            Conn::TlsClient(s) => s.send_parts(parts).await,
+        }
+    }
     async fn send_file(&self, file: &File, at: u64, most: usize) -> io::Result<usize> {
         match self {
             Conn::Plain(s) => s.send_file(file, at, most).await,

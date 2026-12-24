@@ -126,6 +126,23 @@ impl Reader {
     }
 }
 
+/// Sends `parts` whole, one after the other.
+pub(crate) async fn send_parts<T: AsyncStream>(to: &T, mut parts: [&[u8]; 2], idle: Idle<'_>) -> Result<(), BodyError> {
+    while parts.iter().any(|p| !p.is_empty()) {
+        let sent = idle.write(pin!(to.send_parts(parts))).await;
+        let mut n = match sent.map_err(|_| BodyError::SinkTimeout)? {
+            Ok(0) | Err(_) => return Err(BodyError::Sink),
+            Ok(n) => n,
+        };
+        for part in &mut parts {
+            let gone = n.min(part.len());
+            *part = &part[gone..];
+            n -= gone;
+        }
+    }
+    Ok(())
+}
+
 /// Sends the rest of `body` from inside the kernel. False if that cannot be done, or not to the
 /// end: what is left is to be read and written.
 pub(crate) async fn send_file<T: AsyncStream>(to: &T, body: &Reader, idle: Idle<'_>) -> Result<bool, BodyError> {

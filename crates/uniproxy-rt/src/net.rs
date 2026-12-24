@@ -254,13 +254,23 @@ impl TcpStream {
 
     /// See [`AsyncStream::send_file`].
     pub async fn send_file(&self, file: &File, at: u64, most: usize) -> io::Result<usize> {
+        self.once_writable(|| with(|rt| rt.driver.borrow_mut().write_now(self.sock.get(), |to| file.send_to(to, at, most)))).await
+    }
+
+    /// See [`AsyncStream::send_parts`].
+    pub async fn send_parts(&self, parts: [&[u8]; 2]) -> io::Result<usize> {
+        self.once_writable(|| self.send_ready(&parts.map(IoSlice::new))).await
+    }
+
+    /// Repeats `send` until the socket takes something.
+    async fn once_writable(&self, send: impl Fn() -> Option<io::Result<usize>>) -> io::Result<usize> {
         let mut turn = with(|rt| rt.may_go_on());
         loop {
             if !turn {
                 self.writable().await;
             }
             turn = false;
-            if let Some(sent) = with(|rt| rt.driver.borrow_mut().write_now(self.sock.get(), |to| file.send_to(to, at, most))) {
+            if let Some(sent) = send() {
                 return sent;
             }
         }
@@ -554,6 +564,13 @@ pub trait AsyncStream {
     async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf);
     /// Ends the sending direction; receiving keeps working.
     async fn shutdown_write(&self) -> io::Result<()>;
+    /// Sends what fits of `parts`, which follow each other and are not both empty, and says how much
+    /// that was. They stay where they are, unless this stream has to work on them.
+    async fn send_parts(&self, parts: [&[u8]; 2]) -> io::Result<usize> {
+        let all = Buf::from_vec(parts.concat());
+        let len = all.len();
+        self.send_all(all).await.0.map(|()| len)
+    }
     /// Sends what fits of the `most` bytes of `file` from `at` on, at least one of them, without
     /// copying them through this process; 0 at the end of the file. `Unsupported` if this stream or
     /// the file cannot do that: nothing was sent then. What is not in memory yet holds up the
@@ -577,6 +594,9 @@ impl AsyncStream for TcpStream {
     }
     async fn shutdown_write(&self) -> io::Result<()> {
         TcpStream::shutdown_write(self)
+    }
+    async fn send_parts(&self, parts: [&[u8]; 2]) -> io::Result<usize> {
+        TcpStream::send_parts(self, parts).await
     }
     async fn send_file(&self, file: &File, at: u64, most: usize) -> io::Result<usize> {
         TcpStream::send_file(self, file, at, most).await
