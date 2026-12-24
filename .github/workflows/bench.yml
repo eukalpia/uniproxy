@@ -96,7 +96,8 @@ jobs:
           sides=()
           for c in "${commits[@]}" $OTHERS; do sides+=("$c=$(list "$c")"); done
           {
-            for c in "${commits[@]}"; do git log -1 --format='- %h %s' "$c" | cut -c1-120; done
+            # (The branch that had the commit may be gone by now.)
+            for c in "${commits[@]}"; do (git log -1 --format='- %h %s' "$c" 2> /dev/null || echo "- $c") | cut -c1-120; done
             echo
             python3 bench/ab.py "${sides[@]}"
           } | tee -a "$GITHUB_STEP_SUMMARY"

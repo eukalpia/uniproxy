@@ -279,12 +279,12 @@ part_tls() {
 part_files() {
   local cell size
   case "$PROXY" in uniproxy | nginx | caddy) ;; *)
-    for cell in disk_1k disk_64k disk_10m h2_disk_1k tls_disk_64k; do na_cell "$cell" "файлы с диска: нет"; done
+    for cell in disk_1k disk_16k disk_64k disk_10m h2_disk_1k tls_disk_64k; do na_cell "$cell" "файлы с диска: нет"; done
     return ;;
   esac
   log "файлы с диска, 1 сайт"
   mkdir -p .gen/www
-  for size in 1024 65536 10485760; do
+  for size in 1024 16384 65536 10485760; do
     [[ -s ".gen/www/$size.txt" ]] || python3 -c 'import sys; sys.stdout.write(("uniproxy bench " * (int(sys.argv[1]) // 15 + 1))[:int(sys.argv[1])])' "$size" >".gen/www/$size.txt"
   done
   cp .gen/www/1024.txt .gen/www/index.html
@@ -292,10 +292,11 @@ part_files() {
   start_proxy 1 off files
   check_routes 1 h1h2
   # Ответ — тот самый файл, а не страница ошибки.
-  for size in 1024 65536 10485760; do
+  for size in 1024 16384 65536 10485760; do
     [[ "$("${DC[@]}" exec -T client curl -s -H 'Host: site1.test' "http://proxy:8080/$size.txt" | wc -c | tr -d ' ')" == "$size" ]] || { log "файл $size.txt отдан не целиком"; exit 1; }
   done
   wrk_run disk_1k "$H1_URL" 1 /1024.txt
+  wrk_run disk_16k "$H1_URL" 1 /16384.txt
   wrk_run disk_64k "$H1_URL" 1 /65536.txt
   wrk_run disk_10m "$H1_URL" 1 /10485760.txt
   h2_run h2_disk_1k 1 /1024.txt
