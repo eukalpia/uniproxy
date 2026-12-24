@@ -1,0 +1,57 @@
+# HTTP/3 interop: clients that others have written (Chrome, quic-go, aioquic) talk to the proxy over
+# QUIC. The driver checks each request in the proxy's access log, so a client that quietly falls
+# back to TCP fails here.
+name: interop
+on:
+  schedule:
+    - cron: "43 3 * * *"
+  workflow_dispatch:
+    inputs:
+      clients:
+        description: Clients to run, comma-separated (chrome-forced, chrome-alt, go, aioquic)
+        default: chrome-forced,chrome-alt,go,aioquic
+      advertise:
+        description: on, or off to prove that the alt-svc check fails without Alt-Svc
+        default: "on"
+  push:
+    branches: ["try/interop**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: interop-${{ github.ref }}-${{ inputs.advertise || 'on' }}
+  cancel-in-progress: true
+
+env:
+  RUST_VERSION: "1.99.1"
+
+jobs:
+  http3:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CLIENTS: ${{ inputs.clients || 'chrome-forced,chrome-alt,go,aioquic' }}
+      ADVERTISE: ${{ inputs.advertise || 'on' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build -p uniproxy --locked
+      # The Go client downloads the Go toolchain that quic-go names (GOTOOLCHAIN=auto).
+      - run: go version
+      - name: aioquic, installed with the hashes of requirements.txt
+        run: |
+          python3 -m venv "$RUNNER_TEMP/aioquic"
+          "$RUNNER_TEMP/aioquic/bin/pip" install --require-hashes -r interop/http3/requirements.txt
+      - name: run the clients
+        run: >-
+          python3 interop/http3/run.py target/debug/uniproxy --python "$RUNNER_TEMP/aioquic/bin/python"
+          --clients "$CLIENTS" --advertise "$ADVERTISE"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: interop-http3
+          path: interop/http3/results

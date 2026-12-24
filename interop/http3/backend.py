@@ -3,8 +3,8 @@
 Paths are /<client>/<check>[/...][?query]. The check decides the answer:
 
   page               the HTML page for Chrome (its fetches are relative to it)
-  post-5mb, trailers a POST is answered with its length and SHA-256; `trailers` with the value of
-                     the trailer X-Check-Trailer that came after the body
+  POST               answered with the length and SHA-256 of the body it got; X-Backend-Saw tells
+                     how the body came and which trailer names followed it
   any with ?size=N   N bytes (at most 64 MiB), X-Body-SHA256 names their SHA-256
   any with ?ms=N     answered after N ms; counted in `inflight` while it waits
   anything else      "ok <method> <path>"
@@ -21,7 +21,6 @@ from urllib.parse import parse_qs, urlsplit
 
 MAX_BODY = 64 << 20
 PATTERN = bytes((i * 7) % 256 for i in range(65536))
-TRAILER = "x-check-trailer"
 
 _big = {}
 _big_lock = threading.Lock()
@@ -61,15 +60,13 @@ class Handler(BaseHTTPRequestHandler):
         parts = url.path.split("/")
         check = parts[2] if len(parts) > 2 else ""
         query = parse_qs(url.query)
-        body, trailer = (self.read_body() if self.command == "POST" else (b"", None))
-        headers = {}
+        body, saw = (self.read_body() if self.command == "POST" else (b"", ""))
+        headers = {"X-Backend-Saw": saw} if saw else {}
         ctype = "text/plain; charset=utf-8"
         try:
             if check == "page":
                 payload = PAGE.replace("__PREFIX__", "/".join(parts[:2]) + "/").encode()
                 ctype = "text/html; charset=utf-8"
-            elif self.command == "POST" and check == "trailers":
-                payload = ("trailer=" + (trailer if trailer is not None else "none")).encode()
             elif self.command == "POST":
                 payload = f"len={len(body)} sha256={sha256(body)}".encode()
             elif "size" in query:
@@ -86,9 +83,8 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self.send_error(400)
             return
-        ctype_header = ("Content-Type", ctype)
         self.send_response(200)
-        self.send_header(*ctype_header)
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(payload)))
         for name, value in headers.items():
             self.send_header(name, value)
@@ -107,12 +103,12 @@ class Handler(BaseHTTPRequestHandler):
             self.server.backend.leave()
 
     def read_body(self):
-        """The body and the value of the trailer X-Check-Trailer, if the body came chunked."""
+        """The body, and what came with it: how it was framed and the names of its trailers."""
         if "chunked" not in self.headers.get("Transfer-Encoding", "").lower():
             n = int(self.headers.get("Content-Length") or 0)
             if n > MAX_BODY:
                 raise ValueError("body")
-            return self.rfile.read(n), None
+            return self.rfile.read(n), "chunked=0 trailers="
         chunks, total = [], 0
         while True:
             size = int(self.rfile.readline(1024).split(b";")[0].strip(), 16)
@@ -123,15 +119,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("body")
             chunks.append(self.rfile.read(size))
             self.rfile.readline(2)  # the CRLF after the data
-        trailer = None
+        names = []
         while True:
             line = self.rfile.readline(8192)
             if line in (b"\r\n", b"\n", b""):
                 break
-            name, _, value = line.decode("latin-1").partition(":")
-            if name.strip().lower() == TRAILER:
-                trailer = value.strip()
-        return b"".join(chunks), trailer
+            names.append(line.decode("latin-1").partition(":")[0].strip().lower())
+        return b"".join(chunks), "chunked=1 trailers=" + ",".join(names)
 
 
 class Backend:
@@ -202,7 +196,7 @@ PAGE = """<!doctype html>
     return r.status === 200 && r.body === want ? true : "got " + r.body.slice(0, 120);
   });
   await check("download-4mb", async () => {
-    const r = await fetch("download?size=4194304");
+    const r = await fetch("download-4mb?size=4194304");
     const buf = await r.arrayBuffer();
     const want = r.headers.get("X-Body-SHA256");
     if (r.status !== 200) return "status " + r.status;
@@ -211,7 +205,7 @@ PAGE = """<!doctype html>
   });
   const protocols = {
     page: performance.getEntriesByType("navigation")[0].nextHopProtocol,
-    get: hop("get"), "post-5mb": hop("post-5mb"), "download-4mb": hop("download?size=4194304"),
+    get: hop("get"), "post-5mb": hop("post-5mb"), "download-4mb": hop("download-4mb?size=4194304"),
   };
   document.getElementById("result").textContent = JSON.stringify({checks, protocols});
 })();

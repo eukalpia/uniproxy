@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,12 +25,12 @@ import (
 
 const (
 	mb          = 1 << 20
-	host        = "a.test"
 	checkBudget = 120 * time.Second
 )
 
 var (
-	base = flag.String("base", "", "https://host:port of the proxy")
+	base = flag.String("base", "", "https://ip:port of the proxy")
+	host = flag.String("host", "a.test", "name of the site: Host header and the name the certificate must have")
 	ca   = flag.String("ca", "", "PEM file with the certificate that the proxy presents")
 	name = flag.String("name", "go", "the first part of every path; the access log is searched by it")
 )
@@ -42,7 +43,7 @@ type check struct {
 func main() {
 	flag.Parse()
 	if *base == "" || *ca == "" {
-		fmt.Fprintln(os.Stderr, "usage: h3go -base https://host:port -ca cert.pem [-name go]")
+		fmt.Fprintln(os.Stderr, "usage: h3go -base https://ip:port -host a.test -ca cert.pem [-name go]")
 		os.Exit(2)
 	}
 	pemData, err := os.ReadFile(*ca)
@@ -54,7 +55,7 @@ func main() {
 		fail(fmt.Errorf("%s: no certificate", *ca))
 	}
 	rt := &http3.Transport{
-		TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: host},
+		TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: *host},
 		QUICConfig:      &quic.Config{MaxIdleTimeout: 30 * time.Second},
 	}
 	defer rt.Close()
@@ -102,6 +103,7 @@ func do(ctx context.Context, c *http.Client, method, rel string, body io.Reader)
 	if err != nil {
 		return nil, nil, err
 	}
+	req.Host = *host
 	resp, err := c.Do(req)
 	if err != nil {
 		return nil, nil, err
@@ -217,6 +219,7 @@ func checks() []check {
 			if err != nil {
 				return err
 			}
+			req.Host = *host
 			resp, err := c.Do(req)
 			if err != nil {
 				return err
@@ -242,22 +245,31 @@ func checks() []check {
 			}
 			return nil
 		}},
+		// The proxy takes the trailers of a request only from HTTP/2 servers: to an HTTP/1.1
+		// backend it drops them on purpose, because many servers merge trailers into the head
+		// (crates/uniproxy-http/src/server_conn.rs, takes_trailers). So the check is that the request
+		// with trailers is answered, the backend got the whole body, and it saw no trailer.
 		{"trailers", func(ctx context.Context, c *http.Client) error {
 			req, err := http.NewRequestWithContext(ctx, http.MethodPost, *base+"/"+*name+"/trailers", nil)
 			if err != nil {
 				return err
 			}
+			req.Host = *host
 			req.Trailer = http.Header{"X-Check-Trailer": nil}
-			req.Body = io.NopCloser(&trailing{r: bytes.NewReader([]byte("with trailers")), req: req})
+			body := []byte("with trailers")
+			req.Body = io.NopCloser(&trailing{r: bytes.NewReader(body), req: req})
 			resp, err := c.Do(req)
 			if err != nil {
 				return err
 			}
 			defer resp.Body.Close()
 			b, _ := io.ReadAll(resp.Body)
-			want := "trailer=from-" + *name
+			want := fmt.Sprintf("len=%d sha256=%s", len(body), sha(body))
 			if resp.StatusCode != http.StatusOK || string(b) != want {
-				return fmt.Errorf("the backend got %q, want %q", trim(b), want)
+				return fmt.Errorf("status %d, the backend got %q, want %q", resp.StatusCode, trim(b), want)
+			}
+			if saw := resp.Header.Get("X-Backend-Saw"); !strings.HasSuffix(saw, "trailers=") {
+				return fmt.Errorf("the backend saw trailers: %q", saw)
 			}
 			return nil
 		}},
