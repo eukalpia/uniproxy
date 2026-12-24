@@ -141,7 +141,7 @@ impl Connection {
             // The stream that reaches the limit is served; the peer gets no more after it.
             self.go_away(ErrorCode::NO_ERROR);
         }
-        let mut st = Stream::new(self.cfg.initial_window_size, self.peer_initial_window);
+        let mut st = Stream::new(self.stream_window, self.peer_initial_window);
         st.state = if end_stream {
             State::HalfClosedRemote
         } else {

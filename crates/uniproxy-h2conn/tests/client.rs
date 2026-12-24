@@ -332,7 +332,8 @@ proptest! {
     fn both_sides_understand_each_other(
         bodies in prop::collection::vec((0usize..200_000, 0usize..200_000), 1..12),
         cuts in prop::collection::vec(1usize..40_000, 1..20),
-        windows in (1u32..200_000, 1u32..200_000),
+        // Small ones often: a peer goes by the window of the RFC until it has heard of ours.
+        windows in (prop_oneof![1u32..5_000, 1u32..200_000], prop_oneof![1u32..5_000, 1u32..200_000]),
     ) {
         let mut c = Connection::client(Settings { initial_window_size: windows.0, ..Settings::client() });
         let mut s = Connection::server(Settings { initial_window_size: windows.1, ..Settings::default() });

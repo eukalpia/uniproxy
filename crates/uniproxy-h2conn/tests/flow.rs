@@ -26,6 +26,28 @@ fn data_beyond_stream_window_is_stream_flow_control_error() {
     assert!(!conn.is_closed());
 }
 
+/// A client may send by the window of the RFC until it has seen ours (RFC 9113, section 6.9.3), and by
+/// ours from then on.
+#[test]
+fn a_smaller_window_is_for_those_who_have_acknowledged_it() {
+    let mut conn = server_with(|s| s.initial_window_size = 1000);
+    let mut client = Client::new();
+    let early = [Client::preface(), Client::settings(&[]), client.headers(1, POST, false), body_frames(1, 65_535, 16_384, false)].concat();
+    feed_all(&mut conn, &early).unwrap();
+    assert_eq!(rst_code(&take_output(&mut conn), 1), None);
+
+    // The window is far below zero now, and what is consumed counts from there.
+    feed_all(&mut conn, &[Client::settings_ack(), client.headers(3, POST, false)].concat()).unwrap();
+    conn.consumed(1, 65_535);
+    feed_all(&mut conn, &Client::data(1, &[0; 1000], false)).unwrap();
+    assert_eq!(rst_code(&take_output(&mut conn), 1), None);
+    feed_all(&mut conn, &Client::data(1, b"x", false)).unwrap();
+    assert_eq!(rst_code(&take_output(&mut conn), 1), Some(FLOW_CONTROL_ERROR));
+
+    feed_all(&mut conn, &Client::data(3, &[0; 1001], false)).unwrap();
+    assert_eq!(rst_code(&take_output(&mut conn), 3), Some(FLOW_CONTROL_ERROR), "a new stream begins with ours");
+}
+
 #[test]
 fn padding_counts_toward_flow_control() {
     let mut conn = Connection::server(Settings::default());

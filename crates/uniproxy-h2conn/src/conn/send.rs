@@ -27,7 +27,7 @@ impl Connection {
         };
         self.check_fields(stream, kind, fields)?;
         self.highest = stream;
-        let mut st = Stream::new(self.cfg.initial_window_size, self.peer_initial_window);
+        let mut st = Stream::new(self.stream_window, self.peer_initial_window);
         st.head_sent = true;
         st.head_request = fields.iter().any(|&(n, v)| n == b":method" && v == b"HEAD");
         self.streams.insert(stream, st);

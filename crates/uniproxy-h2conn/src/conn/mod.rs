@@ -94,6 +94,9 @@ pub struct Connection {
     /// Credit released to the peer's DATA but not yet sent in a WINDOW_UPDATE.
     recv_credit: u32,
     conn_threshold: u32,
+    /// The receive window that a new stream begins with. Until the peer has acknowledged our
+    /// SETTINGS it may go by the window of RFC 9113, if ours is smaller (section 6.9.3).
+    stream_window: u32,
     stream_threshold: u32,
     /// Connection send window: the peer's receive window for our DATA.
     send_window: i64,
@@ -109,7 +112,7 @@ pub struct Connection {
     /// The server's GOAWAY: the last stream it will answer.
     peer_goaway: Option<u32>,
 
-    /// Our SETTINGS waiting for an ACK, oldest first. `Some(size)` is a
+    /// Our SETTINGS waiting for an ACK, oldest first. `None` are the first ones, `Some(size)` is a
     /// HEADER_TABLE_SIZE change applied when its ACK arrives.
     unacked: VecDeque<Option<u32>>,
     /// When the oldest unacknowledged SETTINGS was queued.
@@ -221,6 +224,7 @@ impl Connection {
             recv_window: i64::from(conn_window),
             recv_credit: 0,
             conn_threshold: (conn_window / 2).max(1),
+            stream_window: stream_window.max(DEFAULT_WINDOW),
             stream_threshold: (stream_window / 2).max(1),
             send_window: i64::from(DEFAULT_WINDOW),
             out_blocked: false,

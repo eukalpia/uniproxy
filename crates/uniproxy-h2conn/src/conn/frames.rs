@@ -135,6 +135,15 @@ impl Connection {
         let Some(entry) = self.unacked.pop_front() else {
             return Err(self.fail(ErrorCode::PROTOCOL_ERROR, "SETTINGS ACK without SETTINGS"));
         };
+        if entry.is_none() {
+            // From here on the peer goes by our window. What it has sent before may be more: then the
+            // stream's window is below zero until enough of that is consumed.
+            let less = self.stream_window - self.cfg.initial_window_size;
+            self.stream_window = self.cfg.initial_window_size;
+            for st in self.streams.values_mut() {
+                st.recv_window -= i64::from(less);
+            }
+        }
         if let Some(size) = entry {
             let size = size as usize;
             if size < self.decoder_limit {
