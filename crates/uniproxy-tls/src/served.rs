@@ -16,11 +16,29 @@ use crate::trust::Trust;
 #[derive(Default)]
 pub struct ServedCerts {
     state: Mutex<State>,
+    /// Taken before `state` by every change of the crt-list lines and by a commit, so that they do
+    /// not interleave. A change may take `state` again while it holds this (see `crt_add`).
+    pub(crate) changes: Mutex<()>,
+    /// The crt-list lines of each listener that has some, in the order they were registered.
+    crt: std::sync::RwLock<Vec<std::sync::Arc<dyn crate::crt_control::CrtControl>>>,
+}
+
+impl ServedCerts {
+    /// Registers the crt-list lines of one listener.
+    pub fn add_crt_control(&self, control: std::sync::Arc<dyn crate::crt_control::CrtControl>) {
+        self.crt.write().unwrap_or_else(|p| p.into_inner()).push(control);
+    }
+
+    /// The crt-list lines of every listener that has some.
+    pub fn crt_controls(&self) -> Vec<std::sync::Arc<dyn crate::crt_control::CrtControl>> {
+        self.crt.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct State {
-    book: CertBook,
+    pub(crate) book: CertBook,
+    pub(crate) crt: crate::crt_registry::CrtState,
     /// What the handshakes read, for each shelf of the book.
     resolvers: Vec<Arc<ReloadableCerts>>,
     pub(crate) trust: Trust,
@@ -120,10 +138,20 @@ impl ServedCerts {
         self.state().book.set(name, certified)
     }
 
+    /// `commit ssl cert`. Two things change: the stores of the listeners, and the lists of the crt-list
+    /// lines that name the file. The stores are published first, then the lists. A handshake that
+    /// starts between the two sees the new store with the old list. That is no risk to the client
+    /// checks: whichever of them gives the certificate, it is one of the group whose configuration
+    /// the handshake uses. A list that is replaced keeps every group's number.
     pub fn commit(&self, name: &str) -> Result<String, String> {
+        let _changes = self.changes.lock().unwrap_or_else(|p| p.into_inner());
         let mut state = self.state();
+        // The lines that name the file get the new certificate: their list is built first, so a
+        // commit that cannot be built changes nothing.
+        let rebuilt = ServedCerts::crt_preview(&state, name)?;
         let answer = state.book.commit(name)?;
         state.publish();
+        ServedCerts::crt_publish(&state, rebuilt);
         Ok(answer)
     }
 
@@ -132,7 +160,15 @@ impl ServedCerts {
     }
 
     pub fn del(&self, name: &str) -> Result<String, String> {
+        // A line may be between its two halves in `crt_add`: the file goes after they are done.
+        let _changes = self.changes.lock().unwrap_or_else(|p| p.into_inner());
         self.state().book.del(name)
+    }
+
+    /// Whether the book has the file `name` with a certificate (`Some(true)`), or as an empty file
+    /// (`Some(false)`); `None`: there is no such file.
+    pub fn crt_cert_status(&self, name: &str) -> Option<bool> {
+        self.state().book.file_status(name)
     }
 }
 

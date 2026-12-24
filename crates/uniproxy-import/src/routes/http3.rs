@@ -89,7 +89,7 @@ fn names(certs: &[CertSource]) -> String {
     certs
         .iter()
         .map(|c| match c {
-            CertSource::File(p) | CertSource::Dir(p) | CertSource::ListLine(p) | CertSource::Default(p) => p.clone(),
+            CertSource::File(p) | CertSource::Dir(p) | CertSource::CrtList(p) | CertSource::Default(p) => p.clone(),
             CertSource::Pair { cert, .. } => cert.clone(),
         })
         .collect::<Vec<_>>()

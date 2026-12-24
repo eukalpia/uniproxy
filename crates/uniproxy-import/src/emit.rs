@@ -463,7 +463,7 @@ pub fn render(built: &Built) -> String {
     acl_block(&mut out, "  ", &built.front.acls);
     rule_list(&mut out, "  ", "tcp_request", &built.front.rules);
     rule_list(&mut out, "  ", "quic_initial", &built.front.quic);
-    if let Some(t) = listen::tls(&built.tls, &built.tls_certs, &built.sni, &built.acme) {
+    if let Some(t) = listen::tls(&built.tls, &built.tls_certs, &built.tls_crt_lists, &built.sni, &built.acme) {
         out.push_str(&t);
     }
     if let Some(l) = limits::limits(built) {

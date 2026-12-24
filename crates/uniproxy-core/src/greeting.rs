@@ -106,6 +106,8 @@ pub struct ClientTls {
     pub hello: Option<Vec<u8>>,
     /// The certificate chain of the client, DER, leaf first; only when the rules read chains.
     pub chain: Option<Vec<u8>>,
+    /// The crt-list group whose configuration the handshake used (0: the listener's own).
+    pub group: usize,
 }
 
 impl ClientTls {
@@ -118,6 +120,7 @@ impl ClientTls {
             shown: client.presented().cloned(),
             hello: client.client_hello().map(<[u8]>::to_vec),
             chain: client.peer_chain_der().map(<[u8]>::to_vec),
+            group: 0,
         }
     }
 

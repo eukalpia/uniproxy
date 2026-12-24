@@ -402,7 +402,9 @@ fn global_tls_schema() -> Value {
         "acme_ca": { "type": "string", "pattern": "^https://", "description": "Каталог ACME, по умолчанию Let's Encrypt." },
         "storage": { "type": "string", "description": "Каталог для аккаунта и сертификатов ACME." },
         "certs": { "type": "array", "items": { "$ref": "#/$defs/certRef" }, "description": "Файлы PEM (цепочка и ключ вместе, или рядом <файл>.key), каталоги с ними и пары {cert, key}." },
-        "default_cert": { "$ref": "#/$defs/certRef", "description": "Сертификат для клиента, чьё имя не покрыто, и клиента без SNI. Файл PEM, как в certs, каталог (его первый файл) или пара {cert, key}." }
+        "default_cert": { "$ref": "#/$defs/certRef", "description": "Сертификат для клиента, чьё имя не покрыто, и клиента без SNI. Файл PEM, как в certs, каталог (его первый файл) или пара {cert, key}." },
+        "crt_lists": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Файлы crt-list: строка «файл [параметры] фильтры SNI» на сертификат. Перечитываются при перезагрузке." },
+        "strict_sni": { "type": "boolean", "description": "Имя без сертификата и клиент без SNI не получают сертификат по умолчанию: рукопожатие отказывает (strict-sni в HAProxy)." }
     })), &[])
 }
 
@@ -547,9 +549,11 @@ fn tcp_tls_schema() -> Value {
         "key": { "type": "string", "minLength": 1, "description": "Ключ cert, если он не в том же файле и не в <файл>.key." },
         "certs": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/certRef" }, "description": "Файлы PEM, каталоги с ними и пары {cert, key}; клиент получает сертификат по имени." },
         "alpn": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1, "maxLength": 255 }, "description": "Протоколы ALPN в порядке предпочтения, например [imap]." },
-        "client_auth": { "$ref": "#/$defs/clientAuth" }
+        "client_auth": { "$ref": "#/$defs/clientAuth" },
+        "crt_lists": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Файлы crt-list, как в tls.crt_lists." },
+        "strict_sni": { "type": "boolean", "description": "Как tls.strict_sni: без имени в строках и без SNI рукопожатие отказывает." }
     })), &[]);
-    v["anyOf"] = json!([{ "required": ["cert"] }, { "required": ["certs"] }]);
+    v["anyOf"] = json!([{ "required": ["cert"] }, { "required": ["certs"] }, { "required": ["crt_lists"] }]);
     v["description"] = json!("Слушатель заканчивает TLS сам. Версии, шифры, кривые и билеты — как в верхнем tls, если не сказано иное.");
     v
 }

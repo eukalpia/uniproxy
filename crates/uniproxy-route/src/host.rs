@@ -1,14 +1,14 @@
 //! Нормализация имени хоста из заголовка `Host` или `:authority`.
 
 /// Максимальная длина имени хоста после отбрасывания порта и точки. Длиннее — не совпадает.
-pub(crate) const MAX_HOST_LEN: usize = 255;
+pub const MAX_HOST_LEN: usize = 255;
 
 /// Приводит `host` к виду, по которому ищется сайт, и складывает его в `buf`.
 ///
 /// Делает: отбрасывает `:порт` (в том числе `[v6]:порт`), одну завершающую точку,
 /// переводит ASCII в нижний регистр. Возвращает `None`, если имя пустое, длиннее
 /// `MAX_HOST_LEN` или не разбирается (например, голый IPv6 без скобок). Не аллоцирует.
-pub(crate) fn normalize<'b>(host: &[u8], buf: &'b mut [u8; MAX_HOST_LEN]) -> Option<&'b [u8]> {
+pub fn host_name<'b>(host: &[u8], buf: &'b mut [u8; MAX_HOST_LEN]) -> Option<&'b [u8]> {
     let name = strip_port(host)?;
     let name = name.strip_suffix(b".").unwrap_or(name);
     if name.is_empty() || name.len() > MAX_HOST_LEN {
@@ -49,7 +49,7 @@ mod tests {
 
     fn norm(h: &[u8]) -> Option<Vec<u8>> {
         let mut buf = [0u8; MAX_HOST_LEN];
-        normalize(h, &mut buf).map(|s| s.to_vec())
+        host_name(h, &mut buf).map(|s| s.to_vec())
     }
 
     #[test]

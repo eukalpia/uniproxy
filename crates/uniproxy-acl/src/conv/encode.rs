@@ -130,6 +130,14 @@ fn chunked_numbers(bytes: &[u8], sep: &str, chunk: usize, truncate: bool, big: b
     Some(out)
 }
 
+/// Two capital digits, as HAProxy writes them: rules compare the text with fingerprints that were
+/// copied from its logs.
+fn push_hex(out: &mut String, byte: u8) {
+    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+    out.push(char::from(DIGITS[usize::from(byte >> 4)]));
+    out.push(char::from(DIGITS[usize::from(byte & 15)]));
+}
+
 fn chunked_hex(bytes: &[u8], sep: &str, chunk: usize, truncate: bool) -> Option<String> {
     if chunk == 0 {
         return None;
@@ -144,8 +152,8 @@ fn chunked_hex(bytes: &[u8], sep: &str, chunk: usize, truncate: bool) -> Option<
         if i > 0 {
             out.push_str(sep);
         }
-        for b in group {
-            write!(out, "{b:02x}").ok()?;
+        for &b in group {
+            push_hex(&mut out, b);
         }
     }
     Some(out)
@@ -216,8 +224,8 @@ pub(super) fn c_base2<'s>(s: Sample<'s>, _: &Prepared, _: &dyn Ctx, _: &mut Scra
 pub(super) fn c_hex<'s>(s: Sample<'s>, _: &Prepared, _: &dyn Ctx, _: &mut Scratch) -> Option<Sample<'s>> {
     let b = bytes_of(s)?;
     let mut out = String::with_capacity(b.len() * 2);
-    for byte in b.iter() {
-        let _ = write!(out, "{byte:02x}");
+    for &byte in b.iter() {
+        push_hex(&mut out, byte);
     }
     str_out(out.into_bytes())
 }

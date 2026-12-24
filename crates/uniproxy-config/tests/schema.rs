@@ -394,6 +394,10 @@ fn a_site_that_needs_a_listener_that_is_off_is_rejected() {
         &site("http: off", ""),
         "config.yaml:4:5: автоматический сертификат выдаётся через HTTP, а listen.http выключен: задайте tls: {cert, key}",
     );
+    // Whether the files have the name is seen at the start, when they are read.
+    for tls in ["certs: [/etc/certs/]", "crt_lists: [/etc/web.list]", "default_cert: /etc/a.pem"] {
+        uniproxy_config::from_yaml(&format!("{}tls: {{ {tls} }}\n", site("http: off", "")), "config.yaml").unwrap();
+    }
     one(
         &site("http: off, https: off", ""),
         "config.yaml:4:5: сайт недоступен: listen.http и listen.https выключены",

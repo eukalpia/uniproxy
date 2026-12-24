@@ -920,6 +920,14 @@
           "minItems": 1,
           "type": "array"
         },
+        "crt_lists": {
+          "description": "Файлы crt-list: строка «файл [параметры] фильтры SNI» на сертификат. Перечитываются при перезагрузке.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
         "curves": {
           "description": "X25519, P-256, P-384; пусто — все.",
           "items": {
@@ -949,6 +957,10 @@
         "storage": {
           "description": "Каталог для аккаунта и сертификатов ACME.",
           "type": "string"
+        },
+        "strict_sni": {
+          "description": "Имя без сертификата и клиент без SNI не получают сертификат по умолчанию: рукопожатие отказывает (strict-sni в HAProxy).",
+          "type": "boolean"
         },
         "tickets": {
           "default": true,
@@ -3337,6 +3349,11 @@
               "required": [
                 "certs"
               ]
+            },
+            {
+              "required": [
+                "crt_lists"
+              ]
             }
           ],
           "description": "Слушатель заканчивает TLS сам. Версии, шифры, кривые и билеты — как в верхнем tls, если не сказано иное.",
@@ -3383,6 +3400,14 @@
             "client_auth": {
               "$ref": "#/$defs/clientAuth"
             },
+            "crt_lists": {
+              "description": "Файлы crt-list, как в tls.crt_lists.",
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
             "curves": {
               "description": "X25519, P-256, P-384; пусто — все.",
               "items": {
@@ -3409,6 +3434,10 @@
                 "1.2",
                 "1.3"
               ]
+            },
+            "strict_sni": {
+              "description": "Как tls.strict_sni: без имени в строках и без SNI рукопожатие отказывает.",
+              "type": "boolean"
             },
             "tickets": {
               "default": true,

@@ -4,9 +4,11 @@ use std::path::PathBuf;
 
 /// Версия TLS: `1.2` или `1.3` (TLS 1.0 и 1.1 не поддерживаются).
 pub use uniproxy_tls::TlsVersion;
+/// The crt-list parser, which the importer uses to read the files that a `crt-list` names.
+pub use uniproxy_tls::parse_crt_list;
 /// Чей порядок решает, какой из общих наборов шифров берётся (`cipher_order`).
 pub use uniproxy_tls::CipherOrder;
-pub use uniproxy_tls::{curve_canonical_name, curve_names, suite_iana_name, suite_version, suites_of_version};
+pub use uniproxy_tls::{ListRead, curve_canonical_name, curve_names, read_ciphers, read_ciphersuites, read_curves, suite_iana_name, suite_version, suites_of_version};
 
 /// TLS админ-эндпоинта: сертификат и ключ, и необязательная проверка клиентских сертификатов.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +36,12 @@ pub struct GlobalTls {
     /// файла или каталога (`default_cert`; каталог — его первый файл), или пары `{cert, key}`.
     /// Файл тоже обслуживается под своими именами. `None` — не получают.
     pub default_cert: Option<CertRef>,
+    /// Файлы списков сертификатов (`crt_lists`, crt-list HAProxy): строка на сертификат, с
+    /// параметрами в скобках и фильтрами SNI. Читаются процессом и перечитываются при перезагрузке.
+    pub crt_lists: Vec<PathBuf>,
+    /// `strict_sni`: a name that no certificate has, and a client without a name, get no
+    /// certificate (the handshake fails), instead of the default one (HAProxy `strict-sni`).
+    pub strict_sni: bool,
 }
 
 /// An entry of `certs`: a file or a directory with the key inside or beside it (`<file>.key`), or
@@ -95,6 +103,10 @@ pub struct TcpTls {
     /// Протоколы ALPN в порядке предпочтения. Пусто — ALPN клиента не важен.
     pub alpn: Vec<String>,
     pub client_auth: Option<ClientAuth>,
+    /// Файлы crt-list (`crt_lists`), как у `tls`.
+    pub crt_lists: Vec<PathBuf>,
+    /// `strict_sni`, как у `tls`: без имени в строках и без SNI рукопожатие отказывает.
+    pub strict_sni: bool,
 }
 
 /// `client_auth: { ca, verify, crl }`.

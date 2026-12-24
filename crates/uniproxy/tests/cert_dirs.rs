@@ -113,9 +113,9 @@ fn an_empty_certificate_directory_stops_the_start() {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("cert-empty-{}", std::process::id()));
     let certs = dir.join("certs");
     std::fs::create_dir_all(&certs).unwrap();
-    let (https, admin) = (free_port(), free_port());
+    let (http, https, admin) = (free_port(), free_port(), free_port());
     let text = format!(
-        "listen: {{ https: \"127.0.0.1:{https}\", admin: \"127.0.0.1:{admin}\" }}\n\
+        "listen: {{ http: \"127.0.0.1:{http}\", https: \"127.0.0.1:{https}\", admin: \"127.0.0.1:{admin}\" }}\n\
          tls: {{ certs: [\"{}/\"] }}\n\
          sites:\n  a.test:\n    to: [\"127.0.0.1:9\"]\n    tls: auto\n",
         certs.display()

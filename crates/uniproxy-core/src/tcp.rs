@@ -47,8 +47,23 @@ impl From<ProxyProtocol> for SendProxy {
 #[derive(Clone)]
 pub struct Handshake {
     pub config: uniproxy_tls::ListenerTls,
+    /// The crt-list lines of the listener, when it has some: a name that one of them takes uses its
+    /// group's configuration (see [`Handshake::config_for`]).
+    pub crt: Option<std::sync::Arc<uniproxy_tls::CrtRouter>>,
     /// Time allowed for it.
     pub limit: Duration,
+}
+
+impl Handshake {
+    /// The configuration of a handshake that asks for `sni`: the listener's own, or the group of the
+    /// crt-list line that takes the name. A client that asks for a line's certificate is asked for it
+    /// by that group's configuration, so the handshake alone decides.
+    pub fn config_for(&self, sni: Option<&str>) -> std::sync::Arc<uniproxy_tls::ServerConfig> {
+        match self.crt.as_ref().and_then(|r| r.claim(sni)) {
+            Some((_, cfg)) => cfg,
+            None => self.config.get(),
+        }
+    }
 }
 
 impl std::fmt::Debug for Handshake {
@@ -138,7 +153,7 @@ async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pic
     let client = match &cfg.tls {
         None => Conn::Plain(client),
         Some(tls) => {
-            let client = match TlsStream::accept_with(client, early.take(), |_| tls.config.get(), tls.limit).await {
+            let client = match TlsStream::accept_with(client, early.take(), |sni| tls.config_for(sni), tls.limit).await {
                 Ok(client) => client,
                 Err(e) => {
                     visit.failed(handshake_error(&e));

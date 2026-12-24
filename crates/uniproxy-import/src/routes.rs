@@ -57,6 +57,8 @@ pub struct Built {
     pub tls: TlsPolicy,
     /// tls.certs: the files and directories that the frontends with a set of certificates use.
     pub tls_certs: Vec<uniproxy_config::model::CertRef>,
+    /// tls.crt_lists: the crt-list files of the HTTPS frontends.
+    pub tls_crt_lists: Vec<std::path::PathBuf>,
     /// tls.default_cert, of the HTTPS frontends.
     pub sni: listen::SniPolicy,
     /// The `acme` section: tls.acme_ca and tls.acme_email.
@@ -131,6 +133,8 @@ pub fn build(
     let mut tls: listen::Slot<TlsPolicy> = None;
     // The set of certificates of tls.certs: one for the whole config, from the frontends that use one.
     let mut tls_certs: Option<(Vec<uniproxy_config::model::CertRef>, usize)> = None;
+    // The same for tls.crt_lists: the crt-list files of the HTTPS frontends.
+    let mut tls_crt_lists: Option<(Vec<std::path::PathBuf>, usize)> = None;
     let mut sni: listen::Slot<listen::SniPolicy> = None;
     let mut sites: Vec<Site> = Vec::new();
     let mut site_line: HashMap<String, usize> = HashMap::new();
@@ -164,6 +168,22 @@ pub fn build(
                 if p.binds.iter().any(|b| b.ssl) {
                     let policy = site::sni_of(p, cx);
                     listen::merge_sni(&mut sni, policy, p.line, cx);
+                }
+                let crt_lists = site::crt_lists_of(p);
+                if globals.crt_base.is_some() {
+                    for file in &crt_lists {
+                        crate::crt_list_file::refuse_relative_names(&file.display().to_string(), p.line, cx.base_dir, cx);
+                    }
+                }
+                if !crt_lists.is_empty() {
+                    match &tls_crt_lists {
+                        None => tls_crt_lists = Some((crt_lists, p.line)),
+                        Some((first, _)) if *first == crt_lists => {}
+                        Some((_, first_line)) => cx.diags.error(
+                            p.line,
+                            format!("у фронтендов разные crt-list (первый на строке {first_line}): UniProxy держит один набор tls.crt_lists"),
+                        ),
+                    }
                 }
                 if let Some(paths) = site::pool_of(p) {
                     match &tls_certs {
@@ -224,6 +244,7 @@ pub fn build(
         https_opts: https_opts.map(|(o, _)| o).unwrap_or_default(),
         tls: tls.map(|(t, _)| t).unwrap_or_default(),
         tls_certs: tls_certs.map(|(paths, _)| paths).unwrap_or_default(),
+        tls_crt_lists: tls_crt_lists.map(|(paths, _)| paths).unwrap_or_default(),
         sni: sni.map(|(policy, _)| policy).unwrap_or_default(),
         acme: crate::acme::AcmeOut::default(),
         max_connections: logs.max_connections,

@@ -4,6 +4,7 @@
 //! `<addr>#<k>` (or just `<addr>`).
 
 mod certs;
+mod crt_lists;
 mod errors;
 mod events;
 mod frontends;
@@ -298,6 +299,10 @@ impl Backend for Api<'_> {
     }
 
     fn certs(&mut self) -> Option<&mut dyn uniproxy_api::CertFiles> {
+        Some(self)
+    }
+
+    fn crt_lists(&mut self) -> Option<&mut dyn uniproxy_api::CrtListFiles> {
         Some(self)
     }
 

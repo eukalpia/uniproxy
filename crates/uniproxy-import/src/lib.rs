@@ -17,6 +17,7 @@ mod acme;
 mod bases;
 mod certstore;
 mod cond;
+mod crt_list_file;
 mod diag;
 mod emit;
 mod env;

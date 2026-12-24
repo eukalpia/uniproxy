@@ -32,7 +32,7 @@ pub use text::parse_text;
 
 use server::{agent_toggle, health_toggle, parse_set_server, parse_target, server_toggle_state, server_weight};
 use session::{parse_severity, parse_timeout_cli};
-use ssl::{parse_cert, parse_crt_list};
+use ssl::{parse_cert, parse_crt_list, parse_crt_list_add, parse_crt_list_del};
 use trust::parse_trust;
 use table::{parse_filters, parse_set_table, parse_show_table};
 
@@ -339,6 +339,10 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
             maps::parse(verb, MapKind::Acl, rest, payload)
         }
         ["show", "ssl", "crt-list", rest @ ..] => parse_crt_list(rest),
+        ["show", "ssl", "sni"] => Command::ShowSslSni,
+        ["show", "ssl", "sni", ..] => invalid("'show ssl sni': -f, -A and -t are not supported yet\n"),
+        ["add", "ssl", "crt-list", rest @ ..] => parse_crt_list_add(rest, payload),
+        ["del", "ssl", "crt-list", rest @ ..] => parse_crt_list_del(rest),
         ["show" | "new" | "set" | "commit" | "abort" | "del", "ssl", "cert", rest @ ..] => {
             parse_cert(w[0], rest, payload)
         }

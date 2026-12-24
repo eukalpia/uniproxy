@@ -287,12 +287,12 @@ fn concat_and_add_item() {
 
 #[test]
 fn hex_and_base64() {
-    check("bin(0102ff),hex", st("0102ff"));
+    check("bin(0102ff),hex", st("0102FF"));
     check("bin(0017),hex,hex2i", int(23));
     check("bin(zz),hex", None);
     check("str(zz),hex2i", None);
     check("str(Hello),base64", st("SGVsbG8="));
-    check("str(SGVsbG8=),b64dec,hex", st("48656c6c6f"));
+    check("str(SGVsbG8=),b64dec,hex", st("48656C6C6F"));
     check("str(SGVsbG8=),b64dec", bin(b"Hello"));
     // ub64dec yields binary (sample.c declares SMP_T_BIN as its output).
     check("str(eyJhbGciOiJIUzI1NiJ9),ub64dec", bin(b"{\"alg\":\"HS256\"}"));
@@ -323,6 +323,7 @@ fn be2hex_examples() {
     check("bin(01020304050607),be2hex(:,2)", st("0102:0304:0506:07"));
     check("bin(01020304050607),be2hex(--,2,1)", st("0102--0304--0506"));
     check("bin(0102030405060708),be2hex(,3,1)", st("010203040506"));
+    check("bin(0abc),be2hex(-,1)", st("0A-BC"));
 }
 
 #[test]
@@ -350,9 +351,9 @@ fn base2_and_hex2i() {
 
 #[test]
 fn digests_match_published_vectors() {
-    check("str(abc),sha1,hex", st("a9993e364706816aba3e25717850c26c9cd0d89d"));
-    check("str(abc),sha2,hex", st("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
-    check("str(abc),digest(sha256),hex", st("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    check("str(abc),sha1,hex", st("A9993E364706816ABA3E25717850C26C9CD0D89D"));
+    check("str(abc),sha2,hex", st("BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"));
+    check("str(abc),digest(sha256),hex", st("BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"));
     assert!(set().expr("str(a),sha2(224)").is_err());
     assert!(set().expr("str(a),digest(md5)").is_err());
 }
@@ -362,7 +363,7 @@ fn hmac_sha256_published_vector() {
     // key "key" is "a2V5" in base64; the RFC-style test vector for the fox sentence.
     check(
         "str(The quick brown fox jumps over the lazy dog),hmac(sha256,a2V5),hex",
-        st("f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"),
+        st("F7BC83F430538424B13298E6AA6FB143EF4D59A14946175997479DBC2D1A3CD8"),
     );
     assert!(set().expr("str(a),hmac(sha256,!!!)").is_err(), "key must be base64");
 }

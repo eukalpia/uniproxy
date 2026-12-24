@@ -7,6 +7,7 @@ use crate::interp::{AclDef, CacheRef, CertSource, Ctx, Proxy};
 use super::bind_tls;
 use super::listen::SniPolicy;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use uniproxy_config::model::{ByteSize, CertRef, Compress, CompressAlgo, HeaderRules, Route, RuleText, Site, SiteCache, TlsMode};
 
 /// Общее для всех сайтов фронтенда: TLS, лимит и правила сайта.
@@ -180,15 +181,21 @@ fn site_cache(
     })
 }
 
-/// The certificate sources of a frontend's TLS binds, when they are a set (a directory, a
-/// crt-list, or several certificates) and not the one PEM file of a site. `None` for a site with
-/// its own file, and for a frontend without TLS.
+/// The certificate sources of a frontend's TLS binds, when they are a set (a directory, several
+/// certificates, or one beside a crt-list) and not the one PEM file of a site. `None` for a site
+/// with its own file, and for a frontend without TLS.
 pub(super) fn pool_of(p: &Proxy) -> Option<Vec<CertRef>> {
     let first = p.binds.iter().find(|b| b.ssl)?;
-    match first.certs.as_slice() {
-        [CertSource::File(_) | CertSource::Pair { default: false, .. }] => None,
+    match super::bind_tls::file_sources(first).as_slice() {
+        [] => None,
+        [CertSource::File(_) | CertSource::Pair { default: false, .. }] if crt_lists_of(p).is_empty() => None,
         sources => Some(sources.iter().map(|s| s.cert_ref()).collect()),
     }
+}
+
+/// The `crt-list` files of a frontend's TLS binds (`tls.crt_lists`).
+pub(super) fn crt_lists_of(p: &Proxy) -> Vec<PathBuf> {
+    p.binds.iter().find(|b| b.ssl).map(super::bind_tls::crt_list_files).unwrap_or_default()
 }
 
 /// The certificate policy of a frontend: that of its TLS binds, which have the same certificates
@@ -222,6 +229,10 @@ pub(super) fn tls_of(p: &Proxy, cx: &mut Ctx<'_>) -> Option<TlsMode> {
                 }).collect::<Vec<_>>().join(", ")
             ),
         );
+        return Some(TlsMode::Auto);
+    }
+    // The lines of a crt-list name their own certificates: the sites take them by name, as `auto`.
+    if !crt_lists_of(p).is_empty() {
         return Some(TlsMode::Auto);
     }
     if let [CertSource::Pair { cert, key, .. }] = first.certs.as_slice() {

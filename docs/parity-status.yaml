@@ -1258,16 +1258,16 @@
   note: "каталог и файлы: как в HAProxy (точечные файлы, .key, .issuer, .ocsp, .sctl пропускаются; порядок по имени, позднее побеждает); ключ из <файл>.key; .issuer, .ocsp, .sctl не читаются; SNI-фильтров нет: сертификат виден по своим SAN; сайт с tls: auto, чьё имя покрыто набором, не идёт в ACME; явный tls сайта побеждает набор"
 "bind/crt-list":
   status: partial
-  ours: "crates/uniproxy-import/src/interp/bind.rs (crt_list -> tls.certs); crates/uniproxy-import/tests/cert_sources.rs: тесты crt_list_plain_lines_become_the_set, a_crt_list_line_with_an_sni_filter_is_an_error_with_its_line"
-  note: "строки без SNI-фильтра и без параметров в скобках переносятся как файлы набора; строка с фильтром, '*' или параметрами — ошибка с номером строки"
+  ours: "uniproxy-import/src/interp/bind.rs (CertSource::CrtList; crt_list_file.rs: разбор файла при импорте, относительные имена при crt-base); uniproxy-tls/src/crt_line.rs (разбор строк), crt_list.rs (правила, client_conflict), crt_resolver.rs (резолвер, маршрутизатор), crt_registry.rs (строки листенеров в книге сертификатов); uniproxy/src/certs/crt_lists.rs (загрузка), crt_lists/control.rs (add: только то, что в памяти); uniproxy-http/src/decide/crt_identity.rs (421); тесты: uniproxy-tls crt_list::tests::a_line_of_another_group_may_not_take_a_site_with_client_certificates, crt_registry::tests::*; uniproxy-http/tests/crt_lists.rs (a_certificate_of_another_ca_does_not_open_a_site_with_client_certificates, every_spelling_of_the_host_is_the_name_the_line_asks_for); uniproxy/tests/crt_lists_https.rs, uniproxy/tests/tcp_crt_lists.rs"
+  note: "строки читает процесс (tls.crt_lists для HTTPS, tcp[].tls.crt_lists для TCP): имя, подстановка, !исключение, * по умолчанию, параметры alpn, no-alpn, verify, ca-file, crl-file, no-ca-names, ssl-min-ver, ssl-max-ver, ciphers, ciphersuites, curves, key. Не сделано, ошибка с файлом и строкой: ocsp, ocsp-update, issuer, sctl, jwt, crt, sigalgs, client-sigalgs, ca-verify-file, ecdhe, npn, ktls, allow-0rtt. Нет с listen.http3, если строка задаёт параметры TLS (ошибка старта и add). Отличия: параметры задаёт первая строка, которая называет имя (HAProxy — та, чей сертификат выбран по виду ключа, ECDSA раньше RSA); строки с одним именем и разными параметрами — выигрывает первая; строка другой группы не может взять имя сайта с client_auth"
 "bind/alpn":
   status: partial
   ours: "tcp[].tls.alpn; HTTPS: h2 и http/1.1, без h2 — limits.http2.enabled: false; тесты without_a_certificate_for_all_an_unknown_name_is_refused, ssl_on_a_tcp_bind_becomes_the_tls_of_its_listener"
   note: "если общего протокола нет, рукопожатие отклоняется (RFC 7301), HAProxy продолжает без ALPN"
 "bind/strict-sni":
   status: done
-  ours: "без tls.default_cert (в tcp — без tls.cert) -> crates/uniproxy-tls/src/cert.rs (CertStore::resolve); тесты unknown_names_get_the_default_certificate_or_are_refused, without_a_certificate_for_all_an_unknown_name_is_refused, strict_sni_refuses_unknown_names_and_has_no_default_certificate, two_frontends_that_disagree_about_strict_sni_are_an_error"
-  note: "у нас это умолчание. HTTPS-слушатель один: фронтенды с разным strict-sni — ошибка импорта"
+  ours: "tls.strict_sni, tcp[].tls.strict_sni -> crates/uniproxy-tls/src/crt_list.rs, crt_resolver.rs, cert.rs; тесты strict_sni_refuses_an_unknown_name_and_a_nameless_client, strict_sni_refuses_an_unknown_name_for_a_site_with_client_certificates (HTTPS), strict_sni_on_a_tcp_listener_refuses_an_unknown_name_and_a_nameless_client; импорт: strict_sni_on_a_bind_line_is_the_listener_setting"
+  note: "HTTPS-слушатель один: фронтенды с разным strict-sni — ошибка импорта"
 "bind/default-crt":
   status: done
   ours: "tls.default_cert, tcp[].tls.cert -> crates/uniproxy/src/certs.rs (fill, tcp); тесты unknown_names_get_the_default_certificate_or_are_refused, default_crt_is_the_default_certificate_and_is_served_with_the_others, the_first_crt_is_the_default_certificate_as_in_haproxy"
@@ -2618,27 +2618,27 @@
 "cli/show ssl cert":
   status: partial
   ours: "crates/uniproxy-api/src/certs.rs, crates/uniproxy-api/src/exec/ssl.rs, crates/uniproxy-tls/src/served.rs, crates/uniproxy-tls/src/book.rs, crates/uniproxy-admin/src/api/certs.rs; тест a_transaction_changes_what_clients_see_only_when_committed (uniproxy/tests/certs.rs); тест commit_changes_what_clients_get_and_abort_does_not; тест one_transaction_at_a_time_and_only_for_existing_files; тест a_broken_or_mismatched_payload_is_refused_and_changes_nothing; тест a_new_file_is_listed_and_not_served_until_it_is_used; тест a_served_file_cannot_be_deleted"
-  note: "только файлы, которые отдаёт слушатель (tls: {cert, key} и ACME), и новые файлы без crt-list; .ocsp, .issuer, .sctl, JWT не поддержаны; имя, начинающееся со звёздочки, адресуется только как транзакция (экранирование не сохраняется); изменения только в памяти, перезагрузка читает файлы заново"
+  note: "только файлы, которые отдаёт слушатель (tls: {cert, key} и ACME), и новые файлы (crt-list читает их из памяти для ca-file и crl-file); .ocsp, .issuer, .sctl, JWT не поддержаны; имя, начинающееся со звёздочки, адресуется только как транзакция (экранирование не сохраняется); изменения только в памяти, перезагрузка читает файлы заново"
 "cli/new ssl cert":
   status: partial
   ours: "crates/uniproxy-api/src/certs.rs, crates/uniproxy-api/src/exec/ssl.rs, crates/uniproxy-tls/src/served.rs, crates/uniproxy-tls/src/book.rs, crates/uniproxy-admin/src/api/certs.rs; тест a_transaction_changes_what_clients_see_only_when_committed (uniproxy/tests/certs.rs); тест commit_changes_what_clients_get_and_abort_does_not; тест one_transaction_at_a_time_and_only_for_existing_files; тест a_broken_or_mismatched_payload_is_refused_and_changes_nothing; тест a_new_file_is_listed_and_not_served_until_it_is_used; тест a_served_file_cannot_be_deleted"
-  note: "файл появляется без сертификата и не отдаётся, пока не станет частью crt-list (его нет)"
+  note: "файл появляется без сертификата и не отдаётся, пока не станет частью crt-list (add ssl crt-list)"
 "cli/set ssl cert":
   status: partial
   ours: "crates/uniproxy-api/src/certs.rs, crates/uniproxy-api/src/exec/ssl.rs, crates/uniproxy-tls/src/served.rs, crates/uniproxy-tls/src/book.rs, crates/uniproxy-admin/src/api/certs.rs; тест a_transaction_changes_what_clients_see_only_when_committed (uniproxy/tests/certs.rs); тест commit_changes_what_clients_get_and_abort_does_not; тест one_transaction_at_a_time_and_only_for_existing_files; тест a_broken_or_mismatched_payload_is_refused_and_changes_nothing; тест a_new_file_is_listed_and_not_served_until_it_is_used; тест a_served_file_cannot_be_deleted"
-  note: "payload — PEM с цепочкой и ключом в одном блоке; ключ проверяется при set, а не при commit; только файлы, которые отдаёт слушатель (tls: {cert, key} и ACME), и новые файлы без crt-list; .ocsp, .issuer, .sctl, JWT не поддержаны; имя, начинающееся со звёздочки, адресуется только как транзакция (экранирование не сохраняется); изменения только в памяти, перезагрузка читает файлы заново"
+  note: "payload — PEM с цепочкой и ключом в одном блоке; ключ проверяется при set, а не при commit; только файлы, которые отдаёт слушатель (tls: {cert, key} и ACME), и новые файлы (crt-list читает их из памяти для ca-file и crl-file); .ocsp, .issuer, .sctl, JWT не поддержаны; имя, начинающееся со звёздочки, адресуется только как транзакция (экранирование не сохраняется); изменения только в памяти, перезагрузка читает файлы заново"
 "cli/commit ssl cert":
   status: partial
   ours: "crates/uniproxy-api/src/certs.rs, crates/uniproxy-api/src/exec/ssl.rs, crates/uniproxy-tls/src/served.rs, crates/uniproxy-tls/src/book.rs, crates/uniproxy-admin/src/api/certs.rs; тест a_transaction_changes_what_clients_see_only_when_committed (uniproxy/tests/certs.rs); тест commit_changes_what_clients_get_and_abort_does_not; тест one_transaction_at_a_time_and_only_for_existing_files; тест a_broken_or_mismatched_payload_is_refused_and_changes_nothing; тест a_new_file_is_listed_and_not_served_until_it_is_used; тест a_served_file_cannot_be_deleted"
-  note: "новые соединения получают новый сертификат сразу; уже открытые соединения продолжают со старым; только файлы, которые отдаёт слушатель (tls: {cert, key} и ACME), и новые файлы без crt-list; .ocsp, .issuer, .sctl, JWT не поддержаны; имя, начинающееся со звёздочки, адресуется только как транзакция (экранирование не сохраняется); изменения только в памяти, перезагрузка читает файлы заново"
+  note: "новые соединения получают новый сертификат сразу; уже открытые соединения продолжают со старым; только файлы, которые отдаёт слушатель (tls: {cert, key} и ACME), и новые файлы (crt-list читает их из памяти для ca-file и crl-file); .ocsp, .issuer, .sctl, JWT не поддержаны; имя, начинающееся со звёздочки, адресуется только как транзакция (экранирование не сохраняется); изменения только в памяти, перезагрузка читает файлы заново"
 "cli/abort ssl cert":
   status: partial
   ours: "crates/uniproxy-api/src/certs.rs, crates/uniproxy-api/src/exec/ssl.rs, crates/uniproxy-tls/src/served.rs, crates/uniproxy-tls/src/book.rs, crates/uniproxy-admin/src/api/certs.rs; тест a_transaction_changes_what_clients_see_only_when_committed (uniproxy/tests/certs.rs); тест commit_changes_what_clients_get_and_abort_does_not; тест one_transaction_at_a_time_and_only_for_existing_files; тест a_broken_or_mismatched_payload_is_refused_and_changes_nothing; тест a_new_file_is_listed_and_not_served_until_it_is_used; тест a_served_file_cannot_be_deleted"
-  note: "только файлы, которые отдаёт слушатель (tls: {cert, key} и ACME), и новые файлы без crt-list; .ocsp, .issuer, .sctl, JWT не поддержаны; имя, начинающееся со звёздочки, адресуется только как транзакция (экранирование не сохраняется); изменения только в памяти, перезагрузка читает файлы заново"
+  note: "только файлы, которые отдаёт слушатель (tls: {cert, key} и ACME), и новые файлы (crt-list читает их из памяти для ca-file и crl-file); .ocsp, .issuer, .sctl, JWT не поддержаны; имя, начинающееся со звёздочки, адресуется только как транзакция (экранирование не сохраняется); изменения только в памяти, перезагрузка читает файлы заново"
 "cli/del ssl cert":
   status: partial
   ours: "crates/uniproxy-api/src/certs.rs, crates/uniproxy-api/src/exec/ssl.rs, crates/uniproxy-tls/src/served.rs, crates/uniproxy-tls/src/book.rs, crates/uniproxy-admin/src/api/certs.rs; тест a_transaction_changes_what_clients_see_only_when_committed (uniproxy/tests/certs.rs); тест commit_changes_what_clients_get_and_abort_does_not; тест one_transaction_at_a_time_and_only_for_existing_files; тест a_broken_or_mismatched_payload_is_refused_and_changes_nothing; тест a_new_file_is_listed_and_not_served_until_it_is_used; тест a_served_file_cannot_be_deleted"
-  note: "удаляется только файл, который не отдаётся; только файлы, которые отдаёт слушатель (tls: {cert, key} и ACME), и новые файлы без crt-list; .ocsp, .issuer, .sctl, JWT не поддержаны; имя, начинающееся со звёздочки, адресуется только как транзакция (экранирование не сохраняется); изменения только в памяти, перезагрузка читает файлы заново"
+  note: "удаляется только файл, который не отдаётся; только файлы, которые отдаёт слушатель (tls: {cert, key} и ACME), и новые файлы (crt-list читает их из памяти для ca-file и crl-file); .ocsp, .issuer, .sctl, JWT не поддержаны; имя, начинающееся со звёздочки, адресуется только как транзакция (экранирование не сохраняется); изменения только в памяти, перезагрузка читает файлы заново"
 "cli/dump ssl cert":
   status: partial
   ours: "crates/uniproxy-api/src/parse/ssl.rs (команда не разбирается, отвечает 'is not implemented')"
@@ -5719,7 +5719,7 @@
 "bind/no-strict-sni":
   status: done
   ours: "tls.default_cert; тест no_strict_sni_keeps_the_default"
-  note: "как purge server, для всех серверов бэкенда"
+  note: "отменяет strict-sni из ssl-default-bind-options"
 
 "proxy/http-check send-state":
   status: partial
@@ -5962,58 +5962,74 @@
   status: done
   ours: "alerts.hostname -> crates/uniproxy-config/src/value.rs (parse_mail_hostname), crates/uniproxy-core/src/mail/deliver.rs (EHLO); тест an_unknown_level_and_a_bad_hostname_are_errors"
   note: "имя в EHLO и в Message-ID; по умолчанию имя машины, в котором буквы, цифры, «-» и точки"
+"cli/show ssl crt-list":
+  status: partial
+  ours: "uniproxy-admin/src/api/crt_lists.rs (заголовок # файл), uniproxy-api/src/exec/ssl.rs; тест parse: uniproxy-api/tests/parse.rs; uniproxy/src/certs/crt_lists.rs (runtime_lines_are_added_shown_and_deleted_and_a_refused_one_changes_nothing)"
+  note: "файлы, строки и -n как в HAProxy; строки выводятся как в файле"
+"cli/add ssl crt-list":
+  status: partial
+  ours: "uniproxy/src/certs/crt_lists/control.rs (add), uniproxy-admin/src/api/crt_lists.rs (по всем листенерам, откат); тесты: uniproxy/src/certs/crt_lists.rs (runtime_lines_are_added_shown_and_deleted_and_a_refused_one_changes_nothing, add_takes_no_file_from_the_disk), uniproxy/tests/tcp_crt_lists.rs (a_runtime_line_reaches_every_tcp_listener_that_uses_the_file)"
+  note: "берёт только то, что процесс держит (сертификат, CA, CRL в памяти; key не принимается); номер строки возвращается; ответы как HAProxy; проверка имён сайтов с client_auth; изменения только в памяти; payload — одна строка; разбор строки при ошибке — русские сообщения парсера"
+"cli/del ssl crt-list":
+  status: partial
+  ours: "uniproxy-tls/src/crt_registry.rs (crt_del, plan_del); uniproxy/src/certs/crt_lists.rs (тест deleting_the_default_line_is_refused_unless_strict)"
+  note: "строки сертификата; при нескольких строках нужен номер; строка по умолчанию (не strict) не удаляется, как в HAProxy; группа остаётся, даже если строк в ней не осталось"
+"cli/show ssl sni":
+  status: partial
+  ours: "uniproxy-api/src/exec/ssl.rs (show_sni), uniproxy/src/certs/crt_lists/control.rs (sni); тест parse: uniproxy-api/tests/parse.rs"
+  note: "столбцы как в HAProxy; Frontend/Bind — <слушатель>/<файл>:<строка>, по строке на каждый слушатель; -f, -A, -t не поддерживаются (ошибка); строки из конфигурации без crt-list не показываются"
 "cli/show ssl ca-file":
   status: partial
   ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
-  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
+  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; новый файл подключается строкой crt-list (ca-file, crl-file); имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
 "cli/new ssl ca-file":
   status: partial
   ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
-  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
+  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; новый файл подключается строкой crt-list (ca-file, crl-file); имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
 "cli/set ssl ca-file":
   status: partial
   ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
-  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
+  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; новый файл подключается строкой crt-list (ca-file, crl-file); имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
 "cli/add ssl ca-file":
   status: partial
   ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
-  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
+  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; новый файл подключается строкой crt-list (ca-file, crl-file); имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
 "cli/commit ssl ca-file":
   status: partial
   ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
-  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
+  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; новый файл подключается строкой crt-list (ca-file, crl-file); имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
 "cli/abort ssl ca-file":
   status: partial
   ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
-  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
+  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; новый файл подключается строкой crt-list (ca-file, crl-file); имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
 "cli/del ssl ca-file":
   status: partial
   ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
-  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
+  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; новый файл подключается строкой crt-list (ca-file, crl-file); имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
 "cli/show ssl crl-file":
   status: partial
   ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
-  note: "show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; без crt-list новый файл никуда не подключается"
+  note: "show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; новый файл подключается строкой crt-list (ca-file, crl-file)"
 "cli/new ssl crl-file":
   status: partial
   ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
-  note: "show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; без crt-list новый файл никуда не подключается"
+  note: "show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; новый файл подключается строкой crt-list (ca-file, crl-file)"
 "cli/set ssl crl-file":
   status: partial
   ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
-  note: "show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; без crt-list новый файл никуда не подключается"
+  note: "show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; новый файл подключается строкой crt-list (ca-file, crl-file)"
 "cli/commit ssl crl-file":
   status: partial
   ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
-  note: "show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; без crt-list новый файл никуда не подключается"
+  note: "show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; новый файл подключается строкой crt-list (ca-file, crl-file)"
 "cli/abort ssl crl-file":
   status: partial
   ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
-  note: "show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; без crt-list новый файл никуда не подключается"
+  note: "show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; новый файл подключается строкой crt-list (ca-file, crl-file)"
 "cli/del ssl crl-file":
   status: partial
   ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
-  note: "show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; без crt-list новый файл никуда не подключается"
+  note: "show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; новый файл подключается строкой crt-list (ca-file, crl-file)"
 "cli/show ssl providers":
   status: n/a
   ours: ""

@@ -19,6 +19,7 @@ use std::collections::HashMap;
 
 use uniproxy_config::model::{Action, Config, Route, Site};
 
+pub use host::{MAX_HOST_LEN, host_name};
 pub use path::is_suspicious_path;
 
 /// Индекс сайта в `Router`. Выдаётся только `Router::build`.
@@ -154,7 +155,7 @@ impl Router {
 
     fn named(&self, host: &[u8]) -> Option<SiteId> {
         let mut buf = [0u8; host::MAX_HOST_LEN];
-        let name = host::normalize(host, &mut buf)?;
+        let name = host::host_name(host, &mut buf)?;
         if let Some(&id) = self.exact.get(name) {
             return Some(id);
         }

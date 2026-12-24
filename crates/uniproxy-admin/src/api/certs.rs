@@ -14,7 +14,8 @@ impl CertFiles for Api<'_> {
 
     fn show(&self, name: &str, transaction: bool) -> Option<CertInfo> {
         let (status, details) = self.admin.certs.show(name, transaction)?;
-        Some(CertInfo { status: status.as_str(), details: details.map(details_of) })
+        let crt_lists = self.admin.certs.crt_users(name);
+        Some(CertInfo { status: status.as_str(), details: details.map(details_of), crt_lists })
     }
 
     fn new_file(&mut self, name: &str) -> Result<String, String> {

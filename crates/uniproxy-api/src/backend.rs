@@ -5,6 +5,7 @@
 //! "nothing to report" (for listings), so a backend only overrides what it supports.
 
 use crate::certs::CertFiles;
+use crate::crt_lists::CrtListFiles;
 use crate::trust::TrustFiles;
 use crate::command::{AdminState, CounterScope, HealthState, MapEntry, MapKind, RateLimit, Weight};
 use crate::level::Level;
@@ -87,6 +88,11 @@ pub trait Backend {
 
     /// The servers, for the commands that add and remove them; `None`: they stay as they are.
     fn roster(&mut self) -> Option<&mut dyn crate::roster::Roster> {
+        None
+    }
+
+    /// The crt-list lines of the HTTPS listener. `None`: the configuration has none.
+    fn crt_lists(&mut self) -> Option<&mut dyn CrtListFiles> {
         None
     }
 

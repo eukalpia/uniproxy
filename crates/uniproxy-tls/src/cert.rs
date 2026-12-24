@@ -109,9 +109,24 @@ impl CertStore {
         self.names.insert(Arc::as_ptr(&certified.key) as usize, Arc::from(name));
     }
 
-    /// The configured name of `key`, when it has one.
-    fn name_of(&self, key: &Arc<CertifiedKey>) -> Option<Arc<str>> {
-        self.names.get(&(Arc::as_ptr(key) as usize)).cloned()
+    /// The configured name of `key`, when it has one and somebody wants to know.
+    pub(crate) fn name_of(&self, key: &Arc<CertifiedKey>) -> Option<Arc<str>> {
+        let kept = crate::keep::kept().cert_name;
+        kept.then(|| self.names.get(&(Arc::as_ptr(key) as usize)).cloned()).flatten()
+    }
+
+    /// Whether a certificate is the default one: for clients whose name has none.
+    pub(crate) fn has_default(&self) -> bool {
+        self.default.is_some()
+    }
+
+    pub(crate) fn default_key(&self) -> Option<Arc<CertifiedKey>> {
+        self.default.clone()
+    }
+
+    /// The certificate that covers `sni`, for a client that verifies `schemes`.
+    pub(crate) fn pick(&self, sni: &str, schemes: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        self.find(sni)?.pick(schemes)
     }
 
     /// Whether no certificate is registered.
@@ -154,6 +169,11 @@ impl CertStore {
         self.find(sni)?.pick(&[])
     }
 
+    /// Whether some certificate has the very name `sni`, in lower case.
+    pub(crate) fn names(&self, sni: &str) -> bool {
+        self.exact.contains_key(sni)
+    }
+
     /// Whether some certificate covers `sni`, the default one not counted.
     pub(crate) fn covers(&self, sni: &str) -> bool {
         self.find(sni).is_some()
@@ -162,6 +182,7 @@ impl CertStore {
 
 /// A certificate that has passed the checks of [`certified_from_pem`]: its key matches its leaf,
 /// and its names are known.
+#[derive(Clone)]
 pub(crate) struct Certified {
     pub(crate) key: Arc<CertifiedKey>,
     pub(crate) names: Vec<String>,
@@ -214,9 +235,9 @@ fn dns_names(leaf: &CertificateDer<'_>) -> Result<Vec<String>, Error> {
 
 impl ResolvesServerCert for CertStore {
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        let of_name = client_hello.server_name().and_then(|sni| self.find(sni));
-        let chosen = of_name.and_then(|c| c.pick(client_hello.signature_schemes())).or_else(|| self.default.clone());
-        let name = chosen.as_ref().filter(|_| crate::keep::kept().cert_name).and_then(|k| self.name_of(k));
+        let of_name = client_hello.server_name().and_then(|sni| self.pick(sni, client_hello.signature_schemes()));
+        let chosen = of_name.or_else(|| self.default_key());
+        let name = chosen.as_ref().and_then(|k| self.name_of(k));
         crate::presented::chosen(&chosen, name);
         chosen
     }

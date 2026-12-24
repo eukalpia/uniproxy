@@ -373,6 +373,18 @@ pub enum Command {
         file: Option<String>,
         names_only: bool,
     },
+    /// `add ssl crt-list <file> <certificate>`, or with a payload: `line` is that one line.
+    AddSslCrtList {
+        file: String,
+        line: String,
+    },
+    /// `del ssl crt-list <file> <certfile[:line]>`.
+    DelSslCrtList {
+        file: String,
+        spec: String,
+    },
+    /// `show ssl sni`: every name that the crt-list lines give.
+    ShowSslSni,
     /// `new ssl cert <file>`: an empty store entry, not served until it has a certificate.
     NewSslCert {
         file: String,
@@ -498,6 +510,9 @@ impl Command {
             Command::ShutdownSession { .. } => "shutdown session",
             Command::ShowSslCert { .. } => "show ssl cert",
             Command::ShowSslCrtList { .. } => "show ssl crt-list",
+            Command::AddSslCrtList { .. } => "add ssl crt-list",
+            Command::DelSslCrtList { .. } => "del ssl crt-list",
+            Command::ShowSslSni => "show ssl sni",
             Command::NewSslCert { .. } => "new ssl cert",
             Command::SetSslCert { .. } => "set ssl cert",
             Command::CommitSslCert { .. } => "commit ssl cert",

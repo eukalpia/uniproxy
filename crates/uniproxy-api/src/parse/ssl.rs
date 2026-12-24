@@ -23,6 +23,23 @@ pub(super) fn parse_crt_list(rest: &[&str]) -> Command {
     }
 }
 
+/// `add ssl crt-list <file> <certificate>`, or `<file>` with the line as the payload.
+pub(super) fn parse_crt_list_add(rest: &[&str], payload: Option<&str>) -> Command {
+    match (rest, payload) {
+        ([file, cert], None) => Command::AddSslCrtList { file: (*file).into(), line: (*cert).into() },
+        ([file], Some(line)) => Command::AddSslCrtList { file: (*file).into(), line: line.trim().into() },
+        _ => invalid("'add ssl crt-list' expects <crtlist> <certificate>, or <crtlist> and one line as the payload.\n"),
+    }
+}
+
+/// `del ssl crt-list <file> <certfile[:line]>`.
+pub(super) fn parse_crt_list_del(rest: &[&str]) -> Command {
+    match rest {
+        [file, spec] => Command::DelSslCrtList { file: (*file).into(), spec: (*spec).into() },
+        _ => invalid("'del ssl crt-list' expects <crtlist> <certfile[:line]>.\n"),
+    }
+}
+
 /// `verb` is `show`, `new`, `set`, `commit`, `abort` or `del`; `rest` is what follows `cert`.
 pub(super) fn parse_cert(verb: &str, rest: &[&str], payload: Option<&str>) -> Command {
     match (verb, rest) {

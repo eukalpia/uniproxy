@@ -71,6 +71,8 @@ pub struct CertBook {
     /// One for each listener.
     shelves: Vec<Shelf>,
     txn: Option<Txn>,
+    /// The crt-list lines that use a file, as `<list>:<line>`. A file with a line is in use.
+    users: BTreeMap<String, Vec<String>>,
 }
 
 impl CertBook {
@@ -94,7 +96,42 @@ impl CertBook {
     }
 
     fn is_served(&self, name: &str) -> bool {
-        self.shelves.iter().any(|s| s.files.contains_key(name))
+        self.shelves.iter().any(|s| s.files.contains_key(name)) || self.users.get(name).is_some_and(|u| !u.is_empty())
+    }
+
+    /// Whether the file exists, and has a certificate.
+    pub(crate) fn file_status(&self, name: &str) -> Option<bool> {
+        self.files.get(name).map(Option::is_some)
+    }
+
+    /// The certificate of a file that has one.
+    pub(crate) fn cert_of(&self, name: &str) -> Option<Arc<Certified>> {
+        self.files.get(name)?.clone()
+    }
+
+    /// Makes `name` a file with `cert` when there is no file of that name; the file of a crt-list
+    /// line. `false`: the file was there, and keeps its content.
+    pub(crate) fn register_line(&mut self, name: &str, cert: Certified) -> bool {
+        if self.files.contains_key(name) {
+            return false;
+        }
+        self.files.insert(name.to_string(), Some(Arc::new(cert)));
+        true
+    }
+
+    /// The certificate that a transaction on `name` holds, which a commit would give the file.
+    pub(crate) fn pending(&self, name: &str) -> Option<Arc<Certified>> {
+        self.txn.as_ref().filter(|t| t.name == name).map(|t| t.cert.clone())
+    }
+
+    /// The crt-list lines that use each file, replaced as a whole.
+    pub(crate) fn set_users(&mut self, users: BTreeMap<String, Vec<String>>) {
+        self.users = users;
+    }
+
+    /// The crt-list lines that use `name`.
+    pub(crate) fn users_of(&self, name: &str) -> Vec<String> {
+        self.users.get(name).cloned().unwrap_or_default()
     }
 
     pub fn list(&self) -> Listing {

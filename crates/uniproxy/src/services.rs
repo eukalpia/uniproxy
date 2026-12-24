@@ -321,7 +321,8 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
 fn tcp_tls(t: &TcpListener, config: &Config, certs: &Arc<ServedCerts>, files: Files<'_>) -> Result<Option<Handshake>, String> {
     let Some(tls) = &t.tls else { return Ok(None) };
     let limit = config.limits.handshake_timeout.unwrap_or(config.limits.header_timeout);
-    Ok(Some(Handshake { config: certs::tcp(tls, certs, files, &format!("tcp {}", t.listen))?, limit }))
+    let (config, crt) = certs::tcp(tls, certs, files, &format!("tcp {}", t.listen))?;
+    Ok(Some(Handshake { config, crt, limit }))
 }
 
 /// A rule that changes a list which nothing reads does nothing: the name is misspelt.
@@ -416,6 +417,9 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
         let shared = listen(runtime, address, &config.listen.https_opts)?;
         note!("https {}", shared.local_addr());
         svc = svc.with_https(&h.hosts, shared.local_addr().port().unwrap_or(443));
+        if let Some(list) = &h.crt {
+            svc = svc.with_crt_lists(list.clone());
+        }
         if let Some((listen, tls)) = config.listen.http3.as_ref().zip(h.http3) {
             let listener = http3::open(listen, config, tls, threads)?;
             if let Some(port) = http3::advertised(listen, &listener) {

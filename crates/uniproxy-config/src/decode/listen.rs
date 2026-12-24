@@ -166,8 +166,10 @@ pub(super) fn decode_listen(d: &mut Diags, node: &Node) -> ListenBlock {
 }
 
 /// Согласует `tls` сайтов с выключенными слушателями. При `https: off` сайт без своего `tls`
-/// работает по HTTP; всё, что просит недоступный порт явно, — ошибка.
-pub(super) fn match_sites(d: &mut Diags, listen: &ListenBlock, sites_entry: Option<&Entry>, sites: &mut [Site]) {
+/// работает по HTTP; всё, что просит недоступный порт явно, — ошибка. `has_certs`: у `tls` есть свои
+/// сертификаты, и сайту без `tls` может не понадобиться автоматический. Есть ли среди них нужное имя,
+/// видно только при запуске, когда файлы прочитаны.
+pub(super) fn match_sites(d: &mut Diags, listen: &ListenBlock, sites_entry: Option<&Entry>, sites: &mut [Site], has_certs: bool) {
     let (http_off, https_off) = (listen.http.is_off(), listen.https.is_off());
     if https_off {
         for s in sites.iter_mut().filter(|s| s.tls == TlsMode::Auto) {
@@ -185,7 +187,7 @@ pub(super) fn match_sites(d: &mut Diags, listen: &ListenBlock, sites_entry: Opti
             (true, true) => "сайт недоступен: listen.http и listen.https выключены",
             (_, true) if tls.is_some() && !off => "сайту нужен HTTPS, а listen.https выключен",
             (true, _) if off => "сайт работает только по HTTP (tls: off), а listen.http выключен",
-            (true, _) if !files => "автоматический сертификат выдаётся через HTTP, а listen.http выключен: задайте tls: {cert, key}",
+            (true, _) if !files && !has_certs => "автоматический сертификат выдаётся через HTTP, а listen.http выключен: задайте tls: {cert, key}",
             _ => continue,
         };
         d.err(pos, problem, None);

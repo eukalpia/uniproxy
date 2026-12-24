@@ -279,6 +279,8 @@ pub struct HttpService {
     pub(crate) acme: Option<uniproxy_acme::ChallengeStore>,
     /// Per site: does it have HTTPS (for the HTTP→HTTPS redirect)?
     pub(crate) https_sites: Vec<bool>,
+    /// The crt-list lines of the HTTPS listener: what a client for a name must show (see `admission`).
+    pub(crate) crt: Option<std::sync::Arc<uniproxy_tls::CrtShared>>,
     /// The HTTPS listener's port, when there is one.
     pub(crate) https_port: Option<u16>,
     /// The `alt-svc` field that tells of HTTP/3, if it is there.
@@ -320,6 +322,12 @@ impl HttpService {
     /// Serves ACME HTTP-01 challenges from `store` on plain HTTP, before routing.
     pub fn with_acme_challenges(mut self, store: uniproxy_acme::ChallengeStore) -> Self {
         self.acme = Some(store);
+        self
+    }
+
+    /// The crt-list lines that the HTTPS listener serves with.
+    pub fn with_crt_lists(mut self, list: std::sync::Arc<uniproxy_tls::CrtShared>) -> Self {
+        self.crt = Some(list);
         self
     }
 

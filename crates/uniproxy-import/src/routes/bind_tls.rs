@@ -10,7 +10,7 @@ use crate::interp::{Bind, CertSource, Ctx};
 impl CertSource {
     pub(super) fn path(&self) -> &str {
         match self {
-            CertSource::File(p) | CertSource::Dir(p) | CertSource::ListLine(p) | CertSource::Default(p) => p,
+            CertSource::File(p) | CertSource::Dir(p) | CertSource::CrtList(p) | CertSource::Default(p) => p,
             CertSource::Pair { cert, .. } => cert,
         }
     }
@@ -25,16 +25,35 @@ impl CertSource {
 }
 
 /// The certificate for clients that ask for no known name: that of `default-crt`, else the first
-/// one, and none under `strict-sni`.
+/// one, and none under `strict-sni`. None as well when a `crt-list` comes first: then it is the
+/// certificate of the first line, which UniProxy takes when it is told of no other.
 pub(super) fn default_cert(b: &Bind, cx: &mut Ctx<'_>) -> Option<CertRef> {
-    let explicit = b.certs.iter().find(|s| matches!(s, CertSource::Default(_) | CertSource::Pair { default: true, .. }));
+    let files = file_sources(b);
+    let explicit = files.iter().copied().find(|s| matches!(s, CertSource::Default(_) | CertSource::Pair { default: true, .. }));
     if is_strict(b) {
         if let Some(s) = explicit {
             cx.diags.warn(b.line, format!("default-crt {} и strict-sni вместе: сертификат не используется для клиентов без своего имени", s.path()));
         }
         return None;
     }
-    explicit.or(b.certs.first()).map(CertSource::cert_ref)
+    let first = b.certs.first().filter(|s| !matches!(s, CertSource::CrtList(_)));
+    explicit.or(first).map(CertSource::cert_ref)
+}
+
+/// The sources that are certificate files; a `crt-list` is read by UniProxy, not here.
+pub(super) fn file_sources(b: &Bind) -> Vec<&CertSource> {
+    b.certs.iter().filter(|s| !matches!(s, CertSource::CrtList(_))).collect()
+}
+
+/// The `crt-list` files of a bind, in order.
+pub(super) fn crt_list_files(b: &Bind) -> Vec<PathBuf> {
+    b.certs
+        .iter()
+        .filter_map(|s| match s {
+            CertSource::CrtList(p) => Some(PathBuf::from(p)),
+            _ => None,
+        })
+        .collect()
 }
 
 pub(super) fn is_strict(b: &Bind) -> bool {
@@ -60,7 +79,7 @@ pub(super) fn of_tcp(b: &Bind, cx: &mut Ctx<'_>) -> Result<Option<TcpTls>, ()> {
     }
     let policy = b.extra.tls_policy(b.line, cx).ok_or(())?;
     let cert = default_cert(b, cx);
-    let others = b.certs.iter().map(CertSource::cert_ref).filter(|c| Some(c) != cert.as_ref()).collect();
+    let others = file_sources(b).into_iter().map(CertSource::cert_ref).filter(|c| Some(c) != cert.as_ref()).collect();
     // The key is in the same file or in `<file>.key`, as there, unless the entry names it.
     let (cert, key) = match cert {
         Some(CertRef::Path(p)) => (Some(p), None),
@@ -74,5 +93,7 @@ pub(super) fn of_tcp(b: &Bind, cx: &mut Ctx<'_>) -> Result<Option<TcpTls>, ()> {
         policy,
         alpn: b.extra.alpn.clone(),
         client_auth,
+        crt_lists: crt_list_files(b),
+        strict_sni: is_strict(b),
     }))
 }

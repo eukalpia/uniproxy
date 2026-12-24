@@ -179,6 +179,11 @@ pub fn apply(proxies: &mut [Proxy], stores: &Stores, globals: &GlobalOpts, cx: &
     for p in proxies.iter_mut() {
         for b in p.binds.iter_mut() {
             for source in b.certs.iter_mut() {
+                // A crt-list is opened as it is named (HAProxy does not join it to crt-base); its lines
+                // are checked at import.
+                if matches!(source, CertSource::CrtList(_)) {
+                    continue;
+                }
                 match resolve(source_path(source), b.line) {
                     Some((cert, Some(key))) => {
                         *source = CertSource::Pair { cert, key, default: matches!(source, CertSource::Default(_)) };
@@ -209,14 +214,14 @@ fn resolve(stores: &Stores, global: Option<&str>, path: &str, line: usize, cx: &
 
 fn source_path(s: &CertSource) -> &str {
     match s {
-        CertSource::File(p) | CertSource::Dir(p) | CertSource::ListLine(p) | CertSource::Default(p) => p,
+        CertSource::File(p) | CertSource::Dir(p) | CertSource::CrtList(p) | CertSource::Default(p) => p,
         CertSource::Pair { cert, .. } => cert,
     }
 }
 
 fn set_path(s: &mut CertSource, path: String) {
     match s {
-        CertSource::File(p) | CertSource::Dir(p) | CertSource::ListLine(p) | CertSource::Default(p) => *p = path,
+        CertSource::File(p) | CertSource::Dir(p) | CertSource::CrtList(p) | CertSource::Default(p) => *p = path,
         CertSource::Pair { cert, .. } => *cert = path,
     }
 }

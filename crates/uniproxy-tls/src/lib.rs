@@ -27,9 +27,15 @@
 
 mod book;
 mod cert;
+mod cipher_list;
 mod client;
 mod crl_info;
 mod conn;
+mod crt_control;
+mod crt_line;
+mod crt_registry;
+mod crt_list;
+mod crt_resolver;
 mod engine;
 mod error;
 mod info;
@@ -45,6 +51,7 @@ mod trust;
 
 pub use book::{Listing, Status};
 pub use cert::{CertStore, ReloadableCerts, pem_has_key};
+pub use cipher_list::{ListRead, read_ciphers, read_ciphersuites, read_curves};
 pub use info::{Details, key_algorithm};
 pub use keep::{Keep, kept, set_keep};
 pub use live::{ListenerTls, LiveConfig};
@@ -54,6 +61,11 @@ pub use trust::ClientSetup;
 pub use trust::{CrlDetails, TrustFile, TrustItem, TrustKind, TrustListing};
 pub use client::{ClientOptions, RootsChoice, TlsClientStream, client_config, client_config_with};
 pub use conn::Conn;
+pub use crt_line::{Errors as CrtListErrors, Filter, Line as CrtListLine, LineTls, Parsed as CrtListParsed, Verify, parse as parse_crt_list};
+pub use crt_list::{Choice, ClientCert, CrtList, ListedCert};
+pub use crt_registry::LineInput;
+pub use crt_control::{CrtControl, SniRow};
+pub use crt_resolver::{CrtResolver, CrtRouter, CrtShared};
 pub use engine::Negotiated;
 pub use error::Error;
 pub use rustls::pki_types::ServerName;

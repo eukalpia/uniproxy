@@ -21,10 +21,25 @@ const TLS_GLOBAL_KEYS: &[&str] = &[
     "curves",
     "tickets",
     "default_cert",
+    "crt_lists",
+    "strict_sni",
 ];
 
-const TCP_TLS_KEYS: &[&str] =
-    &["cert", "key", "certs", "min_version", "max_version", "cipher_suites", "cipher_order", "curves", "tickets", "alpn", "client_auth"];
+const TCP_TLS_KEYS: &[&str] = &[
+    "cert",
+    "key",
+    "certs",
+    "min_version",
+    "max_version",
+    "cipher_suites",
+    "cipher_order",
+    "curves",
+    "tickets",
+    "alpn",
+    "client_auth",
+    "crt_lists",
+    "strict_sni",
+];
 
 const CLIENT_AUTH_KEYS: &[&str] = &["ca", "verify", "crl", "ca_names"];
 
@@ -53,7 +68,15 @@ pub(super) fn decode_global_tls(d: &mut Diags, node: &Node) -> Option<GlobalTls>
         Some(e) => Some(decode_cert_ref(d, &e.value)?),
         None => None,
     };
-    Some(GlobalTls { acme_email, acme_ca, storage, policy, certs, default_cert })
+    let crt_lists = match get(entries, "crt_lists") {
+        Some(e) => decode_path_list(d, &e.value, "crt_lists")?,
+        None => Vec::new(),
+    };
+    let strict_sni = match get(entries, "strict_sni") {
+        Some(e) => bool_value(d, &e.value)?,
+        None => false,
+    };
+    Some(GlobalTls { acme_email, acme_ca, storage, policy, certs, default_cert, crt_lists, strict_sni })
 }
 
 /// The versions, suites, curves and tickets that the block `entries` allows; what it does not say
@@ -94,8 +117,16 @@ pub(super) fn decode_tcp_tls(d: &mut Diags, node: &Node, base: &TlsPolicy) -> Op
         Some(e) => decode_cert_paths(d, &e.value)?,
         None => Vec::new(),
     };
-    if cert.is_none() && (key.is_some() || certs.is_empty()) {
-        d.err(node.pos, "tls без сертификата", Some("cert: <файл PEM с цепочкой и ключом>, cert и key, или certs: [<файлы и каталоги>]".into()));
+    let crt_lists = match get(entries, "crt_lists") {
+        Some(e) => decode_path_list(d, &e.value, "crt_lists")?,
+        None => Vec::new(),
+    };
+    if cert.is_none() && (key.is_some() || (certs.is_empty() && crt_lists.is_empty())) {
+        d.err(
+            node.pos,
+            "tls без сертификата",
+            Some("cert: <файл PEM с цепочкой и ключом>, cert и key, certs: [<файлы и каталоги>] или crt_lists: [<файлы crt-list>]".into()),
+        );
         return None;
     }
     let policy = decode_policy(d, entries, node.pos, base)?;
@@ -113,7 +144,20 @@ pub(super) fn decode_tcp_tls(d: &mut Diags, node: &Node, base: &TlsPolicy) -> Op
         Some(e) => Some(decode_client_auth(d, &e.value)?),
         None => None,
     };
-    Some(TcpTls { cert, key, certs, policy, alpn, client_auth })
+    let strict_sni = match get(entries, "strict_sni") {
+        Some(e) => bool_value(d, &e.value)?,
+        None => false,
+    };
+    Some(TcpTls { cert, key, certs, policy, alpn, client_auth, crt_lists, strict_sni })
+}
+
+/// `crt_lists: [<file>, ...]`: crt-list files, relative to the configuration.
+fn decode_path_list(d: &mut Diags, node: &Node, what: &str) -> Option<Vec<PathBuf>> {
+    let Kind::Seq(items) = &node.kind else {
+        d.err(node.pos, format!("{what}: ожидался список путей"), Some(format!("например: {what}: [/etc/haproxy/web.list]")));
+        return None;
+    };
+    items.iter().map(|item| path_text(d, item)).collect()
 }
 
 /// `certs: [<file or directory>, {cert: <file>, key: <file>}, ...]`.

@@ -13,8 +13,9 @@ pub enum CertSource {
     File(String),
     /// `crt DIR/`: every certificate in the directory.
     Dir(String),
-    /// A line of a `crt-list` file: a file with no SNI filter and no options.
-    ListLine(String),
+    /// `crt-list FILE`: the lines of the file are read by UniProxy (`tls.crt_lists`), with their
+    /// options and SNI filters.
+    CrtList(String),
     /// `default-crt FILE`: a file that is also the certificate of clients with no matching name.
     Default(String),
     /// A crt-store entry whose key is another file (`load crt FILE key KEY`). `default`: a
@@ -126,7 +127,8 @@ pub(super) fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>, quic: b
                     return None;
                 };
                 i += 1;
-                certs.extend(crt_list(&file.text, line, cx)?);
+                crate::crt_list_file::report_bad_lines(&file.text, line, cx.base_dir, cx);
+                certs.push(CertSource::CrtList(file.text.clone()));
                 ssl = true;
             }
             "accept-proxy" => accept_proxy = true,
@@ -178,41 +180,3 @@ pub(super) fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>, quic: b
     Some(BindOpts { ssl, certs, accept_proxy, extra, quic: keys })
 }
 
-/// The files of a `crt-list`, read from the config's directory. A line is a file, and nothing
-/// else: an SNI filter, a `*` default or bracket options change which certificate a name gets,
-/// which UniProxy does not do, so such a line is an error with its own line number.
-fn crt_list(file: &str, line: usize, cx: &mut Ctx<'_>) -> Option<Vec<CertSource>> {
-    let Some(base) = cx.base_dir else {
-        cx.diags.error(line, format!("crt-list \"{file}\": каталог конфига не задан, файл не прочитан"));
-        return None;
-    };
-    let text = match std::fs::read_to_string(base.join(file)) {
-        Ok(t) => t,
-        Err(e) => {
-            cx.diags.error(line, format!("crt-list \"{file}\" не читается: {e}"));
-            return None;
-        }
-    };
-    let mut out = Vec::new();
-    let mut ok = true;
-    for (n, raw) in text.lines().enumerate() {
-        let body = raw.trim();
-        if body.is_empty() || body.starts_with('#') {
-            continue;
-        }
-        let words: Vec<&str> = body.split_whitespace().collect();
-        if words.len() > 1 {
-            cx.diags.error(
-                line,
-                format!(
-                    "crt-list \"{file}\", строка {}: SNI-фильтры, '*' и параметры в скобках не переносятся: UniProxy выбирает сертификат по своим SAN",
-                    n + 1
-                ),
-            );
-            ok = false;
-            continue;
-        }
-        out.push(CertSource::ListLine(words[0].to_string()));
-    }
-    ok.then_some(out)
-}

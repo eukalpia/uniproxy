@@ -310,8 +310,14 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
         Command::CommitSslCert { file } => ssl::change(backend, "commit ssl cert", |c| c.commit(file)),
         Command::AbortSslCert { file } => ssl::change(backend, "abort ssl cert", |c| c.abort(file)),
         Command::DelSslCert { file } => ssl::change(backend, "del ssl cert", |c| c.del(file)),
-        // The CRT lists (crt-list, ca-file and crl-file mapping) are not kept by this runtime.
-        Command::ShowSslCrtList { .. } => Response::err(not_implemented("show ssl crt-list")),
+        Command::ShowSslCrtList { file, names_only } => ssl::show_crt_list(backend, file.as_deref(), *names_only),
+        Command::AddSslCrtList { file, line } => {
+            ssl::crt_list_change(backend, "add ssl crt-list", |c| c.add(file, line))
+        }
+        Command::DelSslCrtList { file, spec } => {
+            ssl::crt_list_change(backend, "del ssl crt-list", |c| c.del(file, spec))
+        }
+        Command::ShowSslSni => ssl::show_sni(backend),
         Command::TrustFile { kind, op } => trust::run(backend, *kind, op),
 
         Command::Unsupported { name } => Response::err(not_implemented(name)),

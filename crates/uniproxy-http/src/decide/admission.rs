@@ -51,7 +51,8 @@ pub(super) fn admit(d: &Deciding<'_>, count: bool) -> Result<(), Halt> {
     if count {
         rate_limit(d)?;
     }
-    tls_identity(d)
+    tls_identity(d)?;
+    super::crt_identity::crt_identity(d)
 }
 
 /// `limits.max_body` for a declared length; the rest is counted while the body streams.

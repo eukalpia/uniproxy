@@ -28,6 +28,8 @@ pub struct CertInfo {
     /// `Empty`, `Uncommitted`, `Used` or `Unused`.
     pub status: &'static str,
     pub details: Option<CertDetails>,
+    /// The crt-list lines that use the file, as `<list>:<line>`.
+    pub crt_lists: Vec<String>,
 }
 
 /// The certificate files of a backend. Every method that changes a file returns HAProxy's text
@@ -64,6 +66,9 @@ pub fn render_list(list: &CertListing) -> String {
 /// the `*` of a transaction.
 pub fn render_info(shown: &str, info: &CertInfo) -> String {
     let mut out = format!("Filename: {shown}\nStatus: {}\n", info.status);
+    if !info.crt_lists.is_empty() {
+        out.push_str(&format!("Crt-lists: {}\n", info.crt_lists.join(" ")));
+    }
     if let Some(d) = &info.details {
         out.push_str(&cert_fields(d));
     }

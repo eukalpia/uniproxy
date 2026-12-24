@@ -130,10 +130,18 @@ fn ca_file_without_verify_is_warning_only() {
 }
 
 #[test]
-fn crt_list_is_refused_and_crl_file_is_not() {
-    ok(&web(":8443 ssl crt /etc/ssl/a.pem verify required ca-file /etc/ssl/ca.pem crl-file /etc/ssl/crl.pem"));
-    let d = fail(&web(":8443 ssl crt /etc/ssl/a.pem crt-list /etc/ssl/list.txt"));
-    assert!(has_error(&d, 2, "crt-list"), "{d:#?}");
+fn crl_file_is_the_revocation_list_of_client_auth() {
+    let (cfg, _) = ok(&web(":8443 ssl crt /etc/ssl/a.pem verify required ca-file /etc/ssl/ca.pem crl-file /etc/ssl/crl.pem"));
+    assert_eq!(site(&cfg, "a.example.com").client_auth.clone().expect("client_auth").crl, Some("/etc/ssl/crl.pem".into()));
+}
+
+/// The names are in the files: no certificate has to be issued, so nothing has to listen on HTTP.
+#[test]
+fn a_frontend_with_https_only_takes_its_certificates_from_a_set_or_a_list() {
+    for crt in ["crt /etc/ssl/", "crt-list /etc/ssl/list.txt", "crt /etc/ssl/a.pem crt-list /etc/ssl/list.txt"] {
+        let (cfg, _) = ok(&web(&format!(":8443 ssl {crt}")));
+        assert!(cfg.listen.http.is_none() && cfg.listen.https.is_some(), "{crt}");
+    }
 }
 
 #[test]

@@ -133,14 +133,27 @@ fn all_suites() -> Vec<&'static str> {
 }
 
 /// The global `tls` block: what the HTTPS listener speaks, and the set of `certs`.
-pub(super) fn tls(policy: &TlsPolicy, certs: &[CertRef], sni: &crate::routes::SniPolicy, acme: &crate::acme::AcmeOut) -> Option<String> {
+pub(super) fn tls(
+    policy: &TlsPolicy,
+    certs: &[CertRef],
+    crt_lists: &[std::path::PathBuf],
+    sni: &crate::routes::SniPolicy,
+    acme: &crate::acme::AcmeOut,
+) -> Option<String> {
     let mut parts = policy_keys(policy, &TlsPolicy::default());
     if !certs.is_empty() {
         let items: Vec<String> = certs.iter().map(cert_ref).collect();
         parts.push(format!("certs: [{}]", items.join(", ")));
     }
+    if !crt_lists.is_empty() {
+        let items: Vec<String> = crt_lists.iter().map(|p| quote(&p.display().to_string())).collect();
+        parts.push(format!("crt_lists: [{}]", items.join(", ")));
+    }
     if let Some(entry) = &sni.default_cert {
         parts.push(format!("default_cert: {}", cert_ref(entry)));
+    }
+    if sni.strict {
+        parts.push("strict_sni: true".to_string());
     }
     if let Some(ca) = &acme.directory {
         parts.push(format!("acme_ca: {}", quote(ca)));
@@ -227,6 +240,13 @@ pub(super) fn tcp_tls(t: &TcpTls, top: &TlsPolicy) -> String {
     if !t.certs.is_empty() {
         let certs: Vec<_> = t.certs.iter().map(cert_ref).collect();
         parts.push(format!("certs: [{}]", certs.join(", ")));
+    }
+    if !t.crt_lists.is_empty() {
+        let lists: Vec<_> = t.crt_lists.iter().map(|p| path(p)).collect();
+        parts.push(format!("crt_lists: [{}]", lists.join(", ")));
+    }
+    if t.strict_sni {
+        parts.push("strict_sni: true".to_string());
     }
     parts.extend(policy_keys(&t.policy, top));
     if !t.alpn.is_empty() {

@@ -21,6 +21,7 @@ pub mod backend;
 pub mod errors;
 pub mod events;
 pub mod certs;
+pub mod crt_lists;
 pub mod command;
 pub mod exec;
 pub mod keywords;
@@ -34,6 +35,7 @@ pub mod sess;
 pub mod trust;
 
 pub use certs::{CertDetails, CertFiles, CertInfo, CertListing};
+pub use crt_lists::{CrtListFiles, SniLine};
 pub use trust::{CrlDetails, FileKind, TrustFiles, TrustInfo, TrustItem, TrustListing};
 pub use backend::{
     Backend, CliSocket, EventRing, FrontendControl, MapMatch, MapRow, MapTable, ServerControl, StickTable,

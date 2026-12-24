@@ -136,7 +136,8 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         None => (Vec::new(), Vec::new()),
     };
 
-    match_sites(d, &listen, sites_entry, &mut sites);
+    let has_certs = tls.as_ref().is_some_and(|t| !t.certs.is_empty() || !t.crt_lists.is_empty() || t.default_cert.is_some());
+    match_sites(d, &listen, sites_entry, &mut sites, has_certs);
     check_listeners(d, listen_pos, &listen, &sites, &tcp, forward_listeners);
     if forwards_entry.is_none() {
         check_not_empty(d, root, sites_entry, tcp_entry);

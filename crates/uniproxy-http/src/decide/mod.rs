@@ -7,6 +7,7 @@
 //! that is not here yet, [`settle`] waits for it, and the request is decided again.
 
 mod admission;
+mod crt_identity;
 mod plan;
 mod rules;
 mod settle;

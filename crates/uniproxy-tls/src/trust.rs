@@ -170,6 +170,12 @@ fn count(kind: TrustKind, pem: &[u8]) -> usize {
 }
 
 impl ServedCerts {
+    /// The committed PEM of a CA or CRL file that the process keeps by name (`new ssl ca-file`), for
+    /// a line that names it. `None`: there is no such file, so a line reads it from disk.
+    pub fn trust_pem(&self, kind: TrustKind, name: &str) -> Option<Arc<[u8]>> {
+        self.state().trust.store(kind).files.get(name).cloned()
+    }
+
     /// The configuration of a listener with client certificates, checked against the CA file and
     /// the revocation lists that `setup` names. A name that the book has keeps the content it has.
     /// The listener is registered, so that a commit of one of its files replaces its configuration.
@@ -343,6 +349,8 @@ impl ServedCerts {
     /// `del`: a file that no listener reads and that has no transaction.
     pub fn del_trust(&self, kind: TrustKind, name: &str) -> Result<String, String> {
         let label = kind.label();
+        // A group of a crt-list is built from these files: it waits for a change in progress.
+        let _changes = self.changes.lock().unwrap_or_else(|p| p.into_inner());
         let mut st = self.state();
         if st.trust.store(kind).txn.as_ref().is_some_and(|t| t.name == name) {
             return Err(format!("Can't remove the {label} file: ongoing transaction for the {label} file '{name}'\n"));

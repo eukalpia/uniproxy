@@ -240,6 +240,15 @@ fn show_ssl_commands() {
             names_only: true
         }
     );
+    assert_eq!(one("show ssl sni"), Command::ShowSslSni);
+    assert_eq!(
+        one("add ssl crt-list list.txt a.pem"),
+        Command::AddSslCrtList { file: "list.txt".into(), line: "a.pem".into() }
+    );
+    assert_eq!(
+        one("del ssl crt-list list.txt a.pem:2"),
+        Command::DelSslCrtList { file: "list.txt".into(), spec: "a.pem:2".into() }
+    );
 }
 
 // --- clear / set / add / del ------------------------------------------------------------------

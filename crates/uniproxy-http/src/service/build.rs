@@ -165,6 +165,7 @@ impl HttpService {
             acme: None,
             trusted_proxies: config.trusted_proxies.clone(),
             https_sites: Vec::new(),
+            crt: None,
             https_port: None,
             alt_svc: None,
             site_rules,

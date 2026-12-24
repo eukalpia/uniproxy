@@ -69,13 +69,14 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `bind :80`, `bind IP:PORT` | `listen.http` (единственный адрес) | несколько разных HTTP-адресов — ошибка |
 | `bind :443 ssl crt FILE` | `listen.https` и `tls: {cert: FILE, key: FILE}` у сайтов | предупреждение: PEM с ключом должен приниматься UniProxy |
 | `bind :993 ssl crt ...` во фронтенде `mode tcp` | `tls` TCP-листенера: `cert`, `certs`, `alpn`, `client_auth`, версии | у каждого `bind` свой набор |
-| `default-crt FILE`, первый `crt` | `tls.default_cert` (в TCP — `tls.cert`) | его получает клиент с незнакомым именем или без SNI; у HTTPS-фронтендов он один, у остальных предупреждение |
-| `strict-sni`, `no-strict-sni` | без `default_cert` / с ним | у всех HTTPS-фронтендов одинаково, иначе ошибка |
+| `default-crt FILE`, первый `crt` | `tls.default_cert` (в TCP — `tls.cert`) | его получает клиент с незнакомым именем или без SNI; у HTTPS-фронтендов он один, у остальных предупреждение; если первым в `bind` стоит `crt-list`, `default_cert` не пишется: действует первая строка списка |
+| `crt-list FILE` | `tls.crt_lists` (в TCP — `tls.crt_lists` листенера) | файл читает сам UniProxy; строки, которых он не разбирает, — ошибка с номером строки |
+| `strict-sni`, `no-strict-sni` | `strict_sni: true` / `default_cert` | у всех HTTPS-фронтендов одинаково, иначе ошибка |
 | `alpn h2,http/1.1` | так и есть | для HTTPS другое — предупреждение; в TCP любое, в `tls.alpn` |
 | `bind ... backlog N`, `defer-accept`, `tfo`, `mss N`, `interface X`, `v4v6`, `v6only`, `transparent`, `tcp-ut T` | `listen.http` / `listen.https` (объектная форма) или `listen` TCP-листенера | сокетные параметры; у HTTP-`bind` одного вида все должны совпадать, иначе ошибка |
 | `bind ... accept-proxy` | `listen.http.proxy_protocol` / `listen.https` или `tcp.accept_proxy: true` | |
 | `bind ... ssl-min-ver`, `ssl-max-ver`, `no-tlsv12`, `no-tlsv13`, `tls-tickets`, `no-tls-tickets` | `tls: {min_version, max_version, tickets}` | у всех TLS-`bind` одно значение (`bind` без этих ключей — умолчания); `TLSv1.0`, `TLSv1.1`, `SSLv3` — ошибка (UniProxy не принимает TLS ниже 1.2); `no-sslv3`, `no-tlsv10`, `no-tlsv11` — принимаются, ничего не меняют; `npn`, `ecdhe` — ошибка |
-| `bind ... verify required\|optional ca-file FILE` | `client_auth: {ca, verify}` сайта или TCP-листенера | на HTTP-фронтенд один набор; `verify` без `ca-file` — ошибка; `crl-file` — ошибка |
+| `bind ... verify required\|optional ca-file FILE` | `client_auth: {ca, verify}` сайта или TCP-листенера | на HTTP-фронтенд один набор; `verify` без `ca-file` — ошибка; `crl-file` — `client_auth.crl` |
 | `acl h hdr(host) -i a.com` | сайт `a.com` | имя переносится в нижний регистр |
 | `acl h hdr_dom(host) -i a.com` | сайты `a.com` и `*.a.com` | приближение, предупреждение |
 | `acl h hdr_end(host) -i .a.com` | сайт `*.a.com` | только с ведущей точкой |
@@ -338,7 +339,6 @@ HAProxy выбирает секцию `resolvers` для каждого серв
 | `tcp-response` | не поддержаны |
 | `http-error` | подмена тела ответа не поддержана (`errorfile` переносится) |
 | `cookie ... postonly`, `cookie ... attr` | в UniProxy нет таких атрибутов |
-| `bind ... crl-file`, `crt-list` | отзыв сертификатов и список сертификатов с фильтрами по имени (crt-list) не поддержаны |
 | `appsession` | привязка сессий по заголовкам не поддержана |
 | `lua-load`, `spoe`, `filter`, `external-check` | выполнение кода и внешние фильтры |
 | `default-path`, `crt-base`, `setenv` | меняют пути или окружение, результат нельзя проверить здесь |

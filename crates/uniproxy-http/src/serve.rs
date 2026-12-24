@@ -81,13 +81,22 @@ pub async fn serve_https_with(
             let Some(Met { guest, announced, early }) = meet(&tcp, guest, proxy_protocol, true, &w).await else { return };
             session.is_of(guest.ends.client);
             let limit = w.svc.opts.handshake_timeout;
-            let client = match uniproxy_tls::TlsStream::accept_with(tcp, early, |sni| tls.for_sni(sni), limit).await {
+            // The group of the configuration the handshake used: a client certificate shown in another
+            // group does not count for the requests of this connection (see `admission`).
+            let group = std::cell::Cell::new(0);
+            let choose = |sni: Option<&str>| {
+                let (g, cfg) = tls.for_sni(sni);
+                group.set(g);
+                cfg
+            };
+            let client = match uniproxy_tls::TlsStream::accept_with(tcp, early, choose, limit).await {
                 Ok(client) => client,
                 Err(e) => return w.lost(guest.ends, true, handshake_error(&e)),
             };
             let h2 = client.alpn() == Some(b"h2");
+            let info = ClientTls { group: group.get(), ..ClientTls::of(&client) };
             let mut conn = ClientConn {
-                tls: Some(Rc::new(ClientTls::of(&client))),
+                tls: Some(Rc::new(info)),
                 speaks: if h2 { Speaks::Http2 } else { Speaks::Http1 },
                 announced,
                 ready: rt::now(),
@@ -114,6 +123,8 @@ pub struct TlsConfigs {
     exact: std::collections::HashMap<String, uniproxy_tls::ListenerTls>,
     /// `*.parent` hosts, by the parent, lowercase.
     wildcard: std::collections::HashMap<String, uniproxy_tls::ListenerTls>,
+    /// The crt-list lines of the listener: a name that one of them takes uses its group.
+    crt: Option<std::sync::Arc<uniproxy_tls::CrtRouter>>,
 }
 
 impl TlsConfigs {
@@ -122,7 +133,14 @@ impl TlsConfigs {
             default: uniproxy_tls::ListenerTls::Fixed(default),
             exact: Default::default(),
             wildcard: Default::default(),
+            crt: None,
         }
+    }
+
+    /// The crt-list lines: a name that one of them takes uses its group before the sites' ones.
+    pub fn with_crt(mut self, router: std::sync::Arc<uniproxy_tls::CrtRouter>) -> TlsConfigs {
+        self.crt = Some(router);
+        self
     }
 
     /// Uses `cfg` for SNI `host` (`*.example.com` covers one label).
@@ -146,11 +164,15 @@ impl TlsConfigs {
         }
     }
 
-    /// The configuration of a handshake that starts now, for the SNI it asked for.
-    pub(crate) fn for_sni(&self, sni: Option<&str>) -> std::sync::Arc<rustls::ServerConfig> {
-        let Some(name) = sni.map(str::to_ascii_lowercase) else { return self.default.get() };
+    /// The configuration of a handshake that starts now, for the SNI it asked for, and the group
+    /// of crt-list lines that it uses (0: the listener's own, and the sites' configurations).
+    pub(crate) fn for_sni(&self, sni: Option<&str>) -> (usize, std::sync::Arc<rustls::ServerConfig>) {
+        if let Some(claimed) = self.crt.as_ref().and_then(|r| r.claim(sni)) {
+            return claimed;
+        }
+        let Some(name) = sni.map(str::to_ascii_lowercase) else { return (0, self.default.get()) };
         let by_parent = || self.wildcard.get(name.split_once('.').filter(|(label, _)| !label.is_empty())?.1);
-        self.exact.get(&name).or_else(by_parent).unwrap_or(&self.default).get()
+        (0, self.exact.get(&name).or_else(by_parent).unwrap_or(&self.default).get())
     }
 }
 
