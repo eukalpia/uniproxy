@@ -1,9 +1,6 @@
 //! Socket options of listeners. `listen.http`, `listen.https`, `listen.admin` and the `listen`
-//! of a tcp listener take an address or, in the object form, an address with options. The
-//! server-side keys of a tcp listener (`server_keepalive`, `server_nolinger`, `source`,
-//! `server_tfo`) are decoded here too.
+//! of a tcp listener take an address or, in the object form, an address with options.
 
-use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use crate::error::Diags;
@@ -201,7 +198,7 @@ fn parse_save_syn(s: &str) -> Result<Option<SaveSyn>, ValueError> {
 }
 
 /// `keepalive: true|false` или блок с `idle`, `interval`, `count`. `false` выключает.
-fn decode_keepalive(d: &mut Diags, node: &Node) -> Option<Option<TcpKeepAlive>> {
+pub(super) fn decode_keepalive(d: &mut Diags, node: &Node) -> Option<Option<TcpKeepAlive>> {
     if !matches!(node.kind, Kind::Map(_)) {
         let on = bool_value(d, node)?;
         if !on {
@@ -216,23 +213,6 @@ fn decode_keepalive(d: &mut Diags, node: &Node) -> Option<Option<TcpKeepAlive>> 
         plain_typed(d, n, INT_MSG, |s| count_in(s, "count", 1, 100)).map(Some)
     });
     Some(Some(TcpKeepAlive { idle: idle?, interval: interval?, count: count? }))
-}
-
-/// Server-side keys of a tcp listener.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct ServerOpts {
-    pub keepalive: Option<TcpKeepAlive>,
-    pub nolinger: bool,
-    pub source: Option<SocketAddr>,
-    pub tfo: bool,
-}
-
-pub(crate) fn decode_server(d: &mut Diags, entries: &[Entry]) -> Option<ServerOpts> {
-    let keepalive = field(d, entries, "server_keepalive", None, decode_keepalive);
-    let nolinger = field(d, entries, "server_nolinger", false, bool_value);
-    let source = field(d, entries, "source", None, |d, n| typed(d, n, parse_source).map(Some));
-    let tfo = field(d, entries, "server_tfo", false, bool_value);
-    Some(ServerOpts { keepalive: keepalive?, nolinger: nolinger?, source: source?, tfo: tfo? })
 }
 
 /// A non-negative integer in `min..=max`, without signs, spaces or leading zeros.
@@ -262,7 +242,7 @@ fn parse_at_least_1s(s: &str) -> Result<Duration, ValueError> {
 }
 
 /// Имя интерфейса: непустое, до 15 символов, без пробелов и косых черт.
-fn parse_interface(s: &str) -> Result<String, ValueError> {
+pub(super) fn parse_interface(s: &str) -> Result<String, ValueError> {
     if s.is_empty() || s.len() > 15 || s.contains(char::is_whitespace) || s.contains('/') {
         return Err(ValueError {
             message: format!("имя интерфейса должно быть до 15 символов без пробелов: \"{s}\""),
@@ -280,19 +260,5 @@ fn parse_accept(s: &str) -> Result<(), ValueError> {
             message: format!("proxy_protocol: ожидалось accept, получено \"{s}\""),
             hint: Some("единственное значение: accept".into()),
         })
-    }
-}
-
-/// `source`: IP-адрес, опционально с портом. Без порта: любой порт (0).
-fn parse_source(s: &str) -> Result<SocketAddr, ValueError> {
-    if let Ok(a) = s.parse::<SocketAddr>() {
-        return Ok(a);
-    }
-    match s.parse::<IpAddr>() {
-        Ok(ip) => Ok(SocketAddr::new(ip, 0)),
-        Err(_) => Err(ValueError {
-            message: format!("source должен быть IP-адресом с портом или без него: \"{s}\""),
-            hint: Some("например: 10.0.0.5 или 10.0.0.5:4000".into()),
-        }),
     }
 }

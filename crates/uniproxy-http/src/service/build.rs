@@ -237,12 +237,12 @@ fn proxy_route(
     checks.alert(alert);
     for b in &p.backends {
         let tls = tls_builder.server(b, &p.backend_tls)?;
-        let introduction = Introduction::compile(b, &p.backend_tls, acls)?;
+        let introduction = Introduction::compile(b, &p.backend_tls, &p.server_socket, acls)?;
         let start = specs.len();
         first.push(start);
         specs.extend(servers(b)?.into_iter().map(|addrs| {
             let cookie = cookie_of(p, b, &addrs);
-            ServerSpec { cookie, ..ServerSpec::of(b, addrs, tls.clone(), introduction.clone()) }
+            ServerSpec { cookie, ..ServerSpec::of(b, &p.server_socket, addrs, tls.clone(), introduction.clone()) }
         }));
         checks.add(b, specs.len() - start, tls_builder)?;
     }

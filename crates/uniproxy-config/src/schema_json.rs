@@ -11,6 +11,7 @@ mod http3;
 mod log_forward;
 mod mail;
 mod rings;
+mod server_socket;
 mod peers;
 mod sites;
 
@@ -189,6 +190,7 @@ fn schema() -> Value {
             "redispatch": sites::redispatch_schema(),
             "cookie": sites::cookie_schema(),
             "backendTls": sites::backend_tls_schema(),
+            "serverSocket": server_socket::server_socket_schema(),
             "backendItem": sites::backend_item_schema(),
             "redirect": redirect_schema(),
             "health": health::health_schema(),
@@ -556,10 +558,6 @@ fn tcp_listener_schema() -> Value {
     object(json!({
         "listen": { "anyOf": [{ "$ref": "#/$defs/address" }, listen_object(false)] },
         "alerts": { "$ref": "#/$defs/alerts", "description": "Письма о смене состояния серверов этого listener-а." },
-        "server_keepalive": keepalive_schema("Keep-alive соединений к бэкендам (option srvtcpka)."),
-        "server_nolinger": { "type": "boolean", "description": "Соединения к бэкендам закрываются сбросом (option nolinger)." },
-        "source": { "type": "string", "description": "IP-адрес, с которого подключаться к бэкендам, с портом или без (source)." },
-        "server_tfo": { "type": "boolean", "description": "TCP Fast Open при подключении к бэкендам (Linux)." },
         "to": { "$ref": "#/$defs/backends" },
         "balance": { "$ref": "#/$defs/tcpBalance" },
         "health": { "$ref": "#/$defs/health", "description": "По умолчанию проверка соединением (type: tcp)." },
@@ -573,6 +571,7 @@ fn tcp_listener_schema() -> Value {
         }), &[]),
         "tls": tcp_tls_schema(),
         "backend_tls": { "$ref": "#/$defs/backendTls" },
+        "server_socket": { "$ref": "#/$defs/serverSocket" },
         "acls": { "$ref": "#/$defs/acls" },
         "tcp_request": { "type": "array", "items": { "type": "string" }, "description": "Правила tcp-request: connection ..., session ..., content ..., inspect-delay 5s." },
         "accept_proxy": { "type": "boolean", "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false." },

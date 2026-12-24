@@ -9,10 +9,12 @@ mod limits;
 mod listen;
 mod persist;
 mod run;
+mod server_socket;
 mod site_opts;
 mod stick;
 
 use self::backend::{backend_tls, backends};
+use self::server_socket::server_socket;
 use self::rules::{acl_block, headers, rule_list};
 use crate::routes::Built;
 use crate::time::format_ms;
@@ -275,6 +277,9 @@ fn route(out: &mut String, r: &Route) {
             if let Some(t) = backend_tls(&p.backend_tls) {
                 let _ = writeln!(out, "        backend_tls: {t}");
             }
+            if let Some(s) = server_socket(&p.server_socket) {
+                let _ = writeln!(out, "        server_socket: {s}");
+            }
             if let Some(h) = headers(&r.headers) {
                 let _ = writeln!(out, "        headers: {h}");
             }
@@ -427,6 +432,9 @@ fn tcp(out: &mut String, l: &TcpListener, top: &TlsPolicy) {
     );
     if let Some(t) = backend_tls(&l.backend_tls) {
         let _ = writeln!(out, "    backend_tls: {t}");
+    }
+    if let Some(s) = server_socket(&l.server_socket) {
+        let _ = writeln!(out, "    server_socket: {s}");
     }
     acl_block(out, "    ", &l.acls);
     rule_list(out, "    ", "tcp_request", &l.tcp_request);

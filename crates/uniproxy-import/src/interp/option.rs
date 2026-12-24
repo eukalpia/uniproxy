@@ -53,9 +53,6 @@ pub(super) fn option(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
                 name.text
             ),
         ),
-        "tcpka" | "srvtcpka" | "clitcpka" => cx
-            .diags
-            .warn(line, format!("option {} не переносится", name.text)),
         "forceclose"
         | "logasap"
         | "http-use-htx"
@@ -64,7 +61,6 @@ pub(super) fn option(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>
         | "splice-auto"
         | "splice-request"
         | "splice-response"
-        | "nolinger"
         | "contstats"
         | "socket-stats"
         | "independent-streams"
@@ -138,6 +134,7 @@ fn handled(p: &mut Proxy, name: &str, rest: &[Word], line: usize, cx: &mut Ctx<'
     if super::persist::option(p, name, rest, line, cx, false)
         || super::site_opts::option(p, name, rest, line, cx, false)
         || super::logging::option(p, name, rest, line, cx, false)
+        || super::server_socket::option(p, name, line, cx, inherited, false)
     {
         return true;
     }
@@ -154,6 +151,7 @@ pub(super) fn no_option(p: &mut Proxy, rest: &[Word], line: usize, cx: &mut Ctx<
         if super::persist::option(p, &name.text, args, line, cx, negated)
             || super::site_opts::option(p, &name.text, args, line, cx, negated)
             || super::logging::option(p, &name.text, args, line, cx, negated)
+            || super::server_socket::option(p, &name.text, line, cx, false, negated)
         {
             return;
         }

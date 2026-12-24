@@ -6,6 +6,7 @@ use std::time::Duration;
 use uniproxy_tls::TlsVersion;
 
 use super::listen::{Address, ProxyProtocol};
+use super::server_socket::ServerSocket;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Backend {
@@ -21,6 +22,9 @@ pub struct Backend {
     pub tls: bool,
     /// `tls: { … }`: как, если не так, как говорит `backend_tls` маршрута.
     pub own_tls: Option<Box<BackendTls>>,
+    /// `socket: { … }`: как открывать соединения к нему, если не так, как говорит `server_socket`
+    /// маршрута.
+    pub own_socket: Option<Box<ServerSocket>>,
     /// Speak HTTP/2 to the server: `h2c://host:port` in the clear, `h2://host` over TLS (there
     /// a server that only knows HTTP/1.1 gets that), or `http2: true`.
     pub http2: bool,
@@ -105,6 +109,7 @@ impl Backend {
             max_connections: None,
             tls: false,
             own_tls: None,
+            own_socket: None,
             http2: false,
             websocket_h1: false,
             slowstart: None,
@@ -127,6 +132,11 @@ impl Backend {
     /// How to speak TLS to it on a route with these `backend_tls`.
     pub fn tls_as<'a>(&'a self, route: &'a BackendTls) -> &'a BackendTls {
         self.own_tls.as_deref().unwrap_or(route)
+    }
+
+    /// How to connect to it on a route with this `server_socket`.
+    pub fn socket_as<'a>(&'a self, route: &'a ServerSocket) -> &'a ServerSocket {
+        self.own_socket.as_deref().unwrap_or(route)
     }
 }
 

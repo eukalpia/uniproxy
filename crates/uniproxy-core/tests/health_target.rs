@@ -222,7 +222,7 @@ fn each_server_is_checked_in_its_own_way() {
         for b in &l.backends {
             let Address::Ip(addr) = b.addr else { panic!("{b:?}") };
             checks.add(b, 1, &mut TlsBuilder::new(None)).unwrap();
-            specs.push(ServerSpec::of(b, Addrs::named(addr.to_string(), vec![addr]), None, Introduction::default()));
+            specs.push(ServerSpec::of(b, &l.server_socket, Addrs::named(addr.to_string(), vec![addr]), None, Introduction::default()));
         }
         let pool = Pool::with_limits(specs, Algo::RoundRobin);
         rt::spawn(run_checks(pool.clone(), checks.done()));

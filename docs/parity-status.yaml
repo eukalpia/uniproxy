@@ -93,9 +93,9 @@
   ours: "нет"
   note: "prctl(PR_SET_DUMPABLE) — Linux-специфика"
 "global/setcap":
-  status: n/a
-  ours: "нет"
-  note: "Linux capabilities — ОС-специфика"
+  status: replaced
+  ours: "crates/uniproxy-io/src/privs.rs Rights: после run.user остаются только права, без которых конфигурация не работает; тест as_root_only_the_rights_that_are_named_outlive_the_change_of_the_user"
+  note: "перечислять права не нужно; если нужного нет, старт останавливается и называет его"
 "global/busy-polling":
   status: n/a
   ours: "нет"
@@ -1103,7 +1103,7 @@
 "action/set-mark":
   status: done
   ours: "crates/uniproxy-io/src/parting.rs; тесты a_mark_is_set_or_the_process_may_not, marks_without_the_right_stop_the_start"
-  note: "Linux и FreeBSD; в других системах ошибка в конфиге"
+  note: "Linux и FreeBSD; в других системах ошибка в конфиге. Право остаётся после run.user"
 "action/set-tos":
   status: done
   ours: "crates/uniproxy-io/src/parting.rs; тесты the_type_of_service_is_set_for_both_families, a_rule_on_the_packets_does_not_disturb_the_client"
@@ -1331,7 +1331,7 @@
 "bind/tfo":
   status: done
   ours: "listen.*.tfo -> crates/uniproxy-io/src/sockopt.rs set_tfo_listen; тест tfo_queue_is_accepted_on_the_listener"
-  note: "TCP_FASTOPEN на слушающем сокете: Linux (длина очереди 128), macOS (включение). Клиентская сторона TFO: server_tfo, только Linux."
+  note: "TCP_FASTOPEN на слушающем сокете: Linux (длина очереди 128), macOS (включение). Клиентская сторона TFO: server_socket.tfo, только Linux."
 "bind/mss":
   status: done
   ours: "listen.*.mss -> crates/uniproxy-io/src/sockopt.rs set_mss; тесты mss_is_applied_to_the_listener, mss_on_a_listener_is_unsupported_elsewhere"
@@ -1346,38 +1346,45 @@
   status: partial
   ours: "tcp[].max_connections -> crates/uniproxy-core/src/tcp.rs; тест http_connection_limit_holds_excess_clients_until_a_slot_frees"
   note: "Для TCP-листенера есть свой лимит. Для HTTP-листенера своего лимита нет: общий limits.max_connections. Отдельный лимит потребует менять цикл приёма в conn.rs."
+"server/no-tfo":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/server_socket.rs; тест what_all_servers_say_is_for_the_route"
+"server/tcp-ut":
+  status: done
+  ours: "server_socket.tcp_user_timeout, to[].socket.tcp_user_timeout -> crates/uniproxy-io/src/connect.rs; тесты tcp_user_timeout_is_read_back_on_linux, the_nearest_source_counts"
+  note: "Linux; в других системах ошибка при загрузке"
+"server/source":
+  status: done
+  ours: "to[].socket: {source, transparent, interface} -> crates/uniproxy-core/src/way.rs, crates/uniproxy-io/src/connect.rs; тесты each_server_is_reached_from_the_source_that_is_said, connections_to_different_servers_can_share_a_port, a_server_may_be_reached_in_its_own_way"
+  note: "с usesrc, interface и диапазоном портов (Linux 6.3); имя вместо адреса не принимается"
 "server/tfo":
-  status: partial
-  ours: "tcp[].server_tfo -> crates/uniproxy-io/src/sockopt.rs set_tfo_connect; тест tfo_connect_is_read_back_on_linux"
-  note: "Linux (TCP_FASTOPEN_CONNECT). На macOS конфиг с server_tfo не загружается. Только для tcp[]."
+  status: done
+  ours: "server_socket.tfo, to[].socket.tfo -> crates/uniproxy-io/src/connect.rs; тесты tfo_connect_is_read_back_on_linux, fast_open_is_for_who_begins_to_speak, the_nearest_source_counts"
+  note: "Linux; в других системах ошибка при загрузке. Только когда нам есть что сказать сразу"
 "proxy/source":
-  status: partial
-  ours: "tcp[].source -> crates/uniproxy-io/src/sock.rs tcp_for_with (bind до connect); тесты source_address_is_bound_before_connect, a_source_address_that_is_not_local_fails_startup"
-  note: "Только для tcp[]: адрес, с которого подключаться к бэкендам. HTTP-бэкенды пока без source."
+  status: done
+  ours: "server_socket: {source, transparent, interface} -> crates/uniproxy-core/src/way.rs, crates/uniproxy-io/src/connect.rs; тесты all_connections_come_from_the_source, a_server_sees_the_client, a_connection_from_the_address_of_a_client_serves_that_client_only, a_check_comes_from_the_source"
+  note: "для HTTP и TCP; имя вместо адреса не принимается; hdr_ip знает и IPv6"
 "proxy/srvtcpka-intvl":
-  status: partial
-  ours: "tcp[].server_keepalive.interval -> crates/uniproxy-io/src/sockopt.rs set_keepalive; тест keepalive_values_are_read_back"
-  note: "Только для tcp[] (см. option srvtcpka)."
+  status: done
+  ours: "server_socket.keepalive.interval; тесты keepalive_values_are_read_back, keep_alive_is_for_the_side_that_the_option_names"
 "proxy/srvtcpka-idle":
-  status: partial
-  ours: "tcp[].server_keepalive.idle -> crates/uniproxy-io/src/sockopt.rs set_keepalive; тест keepalive_values_are_read_back"
-  note: "Только для tcp[] (см. option srvtcpka)."
+  status: done
+  ours: "server_socket.keepalive.idle; тесты keepalive_values_are_read_back, keep_alive_is_for_the_side_that_the_option_names"
 "proxy/srvtcpka-cnt":
-  status: partial
-  ours: "tcp[].server_keepalive.count -> crates/uniproxy-io/src/sockopt.rs set_keepalive; тест keepalive_values_are_read_back"
-  note: "Только для tcp[] (см. option srvtcpka)."
+  status: done
+  ours: "server_socket.keepalive.count; тесты keepalive_values_are_read_back, keep_alive_is_for_the_side_that_the_option_names"
+  note: "до 100"
 "proxy/option tcpka":
-  status: partial
-  ours: "listen.*.keepalive (клиент) и tcp[].server_keepalive (сервер) -> crates/uniproxy-io/src/sockopt.rs; тест keepalive_values_are_read_back"
-  note: "Клиентская сторона на всех листенерах; серверная только для tcp[] (см. option srvtcpka)."
+  status: done
+  ours: "listen.*.keepalive (клиент) и server_socket.keepalive (сервер); тесты keepalive_values_are_read_back, keep_alive_is_for_the_side_that_the_option_names"
 "proxy/option srvtcpka":
-  status: partial
-  ours: "tcp[].server_keepalive -> crates/uniproxy-core/src/upstream.rs connect_with; тест tcp_listener_object_form_proxies_with_server_options"
-  note: "Только для tcp[]: HTTP-бэкенды (conn.rs, h2.rs) не получают серверные опции сокета."
+  status: done
+  ours: "server_socket.keepalive -> crates/uniproxy-io/src/connect.rs; тесты keepalive_values_are_read_back, tcp_listener_object_form_proxies_with_server_options, keep_alive_is_for_the_side_that_the_option_names"
 "proxy/option nolinger":
-  status: partial
-  ours: "listen.*.nolinger и tcp[].server_nolinger -> crates/uniproxy-io/src/sockopt.rs set_nolinger; тесты nolinger_sets_linger_on_with_zero_timeout, tcp_listener_object_form_proxies_with_server_options"
-  note: "Клиентская сторона на всех листенерах; серверная только для tcp[] (HTTP-бэкенды не получают опций). Сброс отбрасывает неотправленные данные, как в HAProxy."
+  status: done
+  ours: "listen.*.nolinger и server_socket.nolinger; тесты nolinger_sets_linger_on_with_zero_timeout, the_options_are_those_of_the_socket, both_sides_of_a_tcp_listener"
+  note: "Сброс отбрасывает неотправленные данные, как в HAProxy."
 "proxy/clitcpka-intvl":
   status: done
   ours: "listen.*.keepalive.interval -> crates/uniproxy-io/src/sockopt.rs set_keepalive; тест keepalive_values_are_read_back"

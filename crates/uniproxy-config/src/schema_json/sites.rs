@@ -27,6 +27,7 @@ pub(super) fn site_schema() -> Value {
             "health": { "$ref": "#/$defs/health", "description": "Только вместе с to." },
             "timeouts": { "$ref": "#/$defs/httpTimeouts", "description": "Только вместе с to." },
             "backend_tls": { "$ref": "#/$defs/backendTls", "description": "Только вместе с to." },
+            "server_socket": { "$ref": "#/$defs/serverSocket", "description": "Только вместе с to. Откуда и с какими параметрами сокета подключаться к серверам." },
             "cookie": { "$ref": "#/$defs/cookie", "description": "Только вместе с to." },
             "retries": { "type": "integer", "minimum": 0, "maximum": 10, "description": "Только вместе с to. Повторы при отказе подключения. По умолчанию 3." },
             "retry_on": { "$ref": "#/$defs/retryOn", "description": "Только вместе с to." },
@@ -140,6 +141,7 @@ pub(super) fn route_schema() -> Value {
             "health": { "$ref": "#/$defs/health" },
             "timeouts": { "$ref": "#/$defs/httpTimeouts" },
             "backend_tls": { "$ref": "#/$defs/backendTls" },
+            "server_socket": { "$ref": "#/$defs/serverSocket", "description": "Откуда и с какими параметрами сокета подключаться к серверам." },
             "cookie": { "$ref": "#/$defs/cookie", "description": "Постоянство по cookie (только для проксирования)." },
             "retries": { "type": "integer", "minimum": 0, "maximum": 10, "description": "Повторы при отказе подключения. По умолчанию 3." },
             "retry_on": { "$ref": "#/$defs/retryOn" },
@@ -245,6 +247,7 @@ pub(super) fn backend_item_schema() -> Value {
                     "description": "TLS к бэкенду; true — то же, что https:// в адресе. Блок: чем этот сервер отличается от backend_tls маршрута.",
                     "anyOf": [{ "type": "boolean", "default": false }, { "$ref": "#/$defs/backendTls" }]
                 },
+                "socket": { "$ref": "#/$defs/serverSocket", "description": "Чем соединения к этому серверу отличаются от server_socket маршрута." },
                 "http2": { "type": "boolean", "default": false, "description": "HTTP/2 к серверу (gRPC); то же, что h2:// (с TLS) или h2c:// (без TLS) в адресе. С TLS сервер может выбрать HTTP/1.1." },
                 "slowstart": { "$ref": "#/$defs/duration", "description": "После возврата в строй вес растёт от нуля до полного за это время." },
                 "cookie": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Значение persistence-cookie этого сервера." },

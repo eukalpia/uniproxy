@@ -150,15 +150,10 @@ pub(crate) fn bind_to_device(fd: RawFd, name: &str) -> io::Result<()> {
 /// `IP_TRANSPARENT` (IPv4) or `IPV6_TRANSPARENT` (IPv6), Linux only. Needs CAP_NET_ADMIN.
 pub(crate) fn set_transparent(fd: RawFd, v6: bool) -> io::Result<()> {
     #[cfg(target_os = "linux")]
-    {
-        // Linux uapi value of IPV6_TRANSPARENT (the libc crate does not expose it).
-        const IPV6_TRANSPARENT: libc::c_int = 75;
-        if v6 {
-            setsockopt_int(fd, libc::IPPROTO_IPV6, IPV6_TRANSPARENT, 1)
-        } else {
-            setsockopt_int(fd, libc::IPPROTO_IP, libc::IP_TRANSPARENT, 1)
-        }
-    }
+    return match v6 {
+        true => setsockopt_int(fd, libc::IPPROTO_IPV6, libc::IPV6_TRANSPARENT, 1),
+        false => setsockopt_int(fd, libc::IPPROTO_IP, libc::IP_TRANSPARENT, 1),
+    };
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (fd, v6);
@@ -166,8 +161,37 @@ pub(crate) fn set_transparent(fd: RawFd, v6: bool) -> io::Result<()> {
     }
 }
 
-/// Binds an unconnected socket to a local address before connect (`source`).
+/// `IP_LOCAL_PORT_RANGE` (Linux 6.3): the ports that the system chooses from for this socket.
+pub(crate) fn set_port_range(fd: RawFd, first: u16, last: u16) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        // Linux uapi value (the libc crate does not have it); the last port in the high half.
+        const IP_LOCAL_PORT_RANGE: libc::c_int = 51;
+        let range = u32::from(last) << 16 | u32::from(first);
+        setsockopt_int(fd, libc::IPPROTO_IP, IP_LOCAL_PORT_RANGE, range as libc::c_int).map_err(|e| match e.raw_os_error() {
+            Some(libc::ENOPROTOOPT) => io::Error::new(io::ErrorKind::Unsupported, "a range of source ports takes Linux 6.3 or later"),
+            _ => e,
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (fd, first, last);
+        Err(unsupported("a range of source ports"))
+    }
+}
+
+/// Binds a socket to the address from which it will connect.
 pub(crate) fn bind_source(fd: RawFd, addr: &SocketAddr) -> io::Result<()> {
+    if addr.port() != 0 {
+        // The port may still be waiting after an earlier connection, or serve one to another place.
+        setsockopt_int(fd, libc::SOL_SOCKET, libc::SO_REUSEADDR, 1)?;
+    }
+    #[cfg(target_os = "linux")]
+    if addr.port() == 0 {
+        // The port is chosen when it connects: connections to different servers can share one, and
+        // there are not only as many of them as there are ports. (Not in a kernel before 4.2.)
+        let _ = setsockopt_int(fd, libc::IPPROTO_IP, libc::IP_BIND_ADDRESS_NO_PORT, 1);
+    }
     let (storage, len) = sys::inet_from(addr);
     // SAFETY: `storage` holds a valid sockaddr of `len` bytes for the duration of the call.
     cvt(unsafe { libc::bind(fd, &storage as *const _ as *const libc::sockaddr, len) }).map(drop)
@@ -175,9 +199,10 @@ pub(crate) fn bind_source(fd: RawFd, addr: &SocketAddr) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{SocketAddr, TcpListener as StdListener};
+    use std::net::SocketAddr;
     use std::os::fd::AsRawFd;
 
+    use crate::connect::{ConnectOpts, socket_for};
     use crate::sock::{self, KeepAlive, ListenOpts, StreamOpts};
 
     fn v4() -> SocketAddr {
@@ -297,14 +322,14 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn tfo_connect_is_read_back_on_linux() {
-        let s = sock::tcp_for_with(&v4(), &StreamOpts { tfo: true, ..Default::default() }).unwrap();
+        let s = socket_for(v4().into(), &ConnectOpts { tfo: true, ..Default::default() }).unwrap();
         assert_eq!(read(s.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_FASTOPEN_CONNECT), 1);
     }
 
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn tfo_connect_and_user_timeout_are_unsupported_elsewhere() {
-        let e = sock::tcp_for_with(&v4(), &StreamOpts { tfo: true, ..Default::default() }).unwrap_err();
+        let e = socket_for(v4().into(), &ConnectOpts { tfo: true, ..Default::default() }).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::Unsupported);
         let s = sock::tcp_for(&v4()).unwrap();
         let e = sock::apply_stream(&s, &StreamOpts { user_timeout: Some(5), ..Default::default() }).unwrap_err();
@@ -343,29 +368,5 @@ mod tests {
             Ok(s) => assert_eq!(read(s.as_raw_fd(), libc::IPPROTO_IP, libc::IP_TRANSPARENT), 1),
             Err(e) => assert!(matches!(e.raw_os_error(), Some(libc::EPERM) | Some(libc::EACCES)), "{e}"),
         }
-    }
-
-    #[test]
-    fn source_address_is_bound_before_connect() {
-        let server = StdListener::bind("127.0.0.1:0").unwrap();
-        let target = server.local_addr().unwrap();
-        // A free port on 127.0.0.1 that the client binds as its source.
-        let probe = StdListener::bind("127.0.0.1:0").unwrap();
-        let src = probe.local_addr().unwrap();
-        drop(probe);
-        let s = sock::tcp_for_with(&target, &StreamOpts { source: Some(src), ..Default::default() }).unwrap();
-        let fd = s.as_raw_fd();
-        // Make the connect blocking for this test only: O_NONBLOCK off, then connect(2).
-        // SAFETY: fcntl on a descriptor we own; only the file status flags change.
-        unsafe {
-            let fl = libc::fcntl(fd, libc::F_GETFL);
-            assert_eq!(libc::fcntl(fd, libc::F_SETFL, fl & !libc::O_NONBLOCK), 0);
-        }
-        let (storage, len) = crate::sys::inet_from(&target);
-        // SAFETY: `storage` holds a valid sockaddr of `len` bytes.
-        let r = unsafe { libc::connect(fd, &storage as *const _ as *const libc::sockaddr, len) };
-        assert_eq!(r, 0, "{}", std::io::Error::last_os_error());
-        let (_peer, from) = server.accept().unwrap();
-        assert_eq!(from, src);
     }
 }

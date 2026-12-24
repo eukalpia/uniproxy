@@ -23,12 +23,13 @@ use uniproxy_core::tcp_rules::TcpRules;
 use uniproxy_core::tcp::{Handshake, TcpProxyConfig, serve};
 use uniproxy_http::{HttpOptions, HttpService, Worker, serve_http3, serve_http_with, serve_https_with};
 use uniproxy_config::log_routes::LogRoutes;
+use uniproxy_io::privs::Rights;
 use uniproxy_log::{LogHandle, LogOptions, Logger, RingSet, Sink};
 use uniproxy_rt::{self as rt, Runtime, SharedListener, ThreadCtx};
 use uniproxy_tls::ServedCerts;
 
 use crate::certs::Files;
-use crate::newcomers::Maker;
+use crate::newcomers::{Maker, Shared};
 use crate::log_forward::{self, Forwarder};
 use crate::peers::{self, Peers};
 use crate::rings;
@@ -193,13 +194,18 @@ impl Services {
         }
     }
 
-    /// Whether this process, as the user that it runs as from now on, may do what the rules want.
-    pub(crate) fn check_rights(&self) -> Result<(), String> {
+    /// What of the rights of root the rules and the servers of `config` need while it runs.
+    pub(crate) fn rights(&self, config: &Config) -> Rights {
         let marks = self.http.as_ref().is_some_and(|h| h.svc.marks_packets()) || self.tcp.iter().any(|l| l.cfg.rules.as_ref().is_some_and(|r| r.marks_packets()));
-        if !marks {
-            return Ok(());
+        Rights { net_admin: marks, ..sockopts::servers_need(config) }
+    }
+
+    /// Whether this process, as the user that it runs as from now on, has these rights.
+    pub(crate) fn check_rights(rights: Rights, config: &Config) -> Result<(), String> {
+        if rights.net_admin {
+            rt::may_mark().map_err(|e| format!("set-fc-mark: this process may not mark packets ({e}): it needs CAP_NET_ADMIN"))?;
         }
-        rt::may_mark().map_err(|e| format!("set-fc-mark: this process may not mark packets ({e}): it needs CAP_NET_ADMIN"))
+        sockopts::check_servers(config, true)
     }
 
     /// Starts this thread's share. Work that must happen once is done by thread 0.
@@ -464,10 +470,10 @@ fn loggers(config: &Config, routes: &LogRoutes, rings: &RingSet) -> Result<Vec<L
 
 /// Makes the servers that the runtime API adds.
 fn maker(config: &Config, http: Option<&Http>, meters: &Meters, acls: &AclSet, dir: Option<&Path>, tcp: &[Tcp]) -> Maker {
-    let checks = config.tcp.iter().zip(tcp).map(|(t, l)| (t.health.clone(), l.checks.alert().cloned()));
+    let shared = config.tcp.iter().zip(tcp).map(|(t, l)| Shared { health: t.health.clone(), socket: t.server_socket.clone(), alert: l.checks.alert().cloned() });
     Maker {
         http: http.map(|h| h.svc.clone()),
-        tcp: meters.overview().backends.iter().map(|b| b.name.clone()).zip(checks).map(|(name, (health, alert))| (name, health, alert)).collect(),
+        tcp: meters.overview().backends.iter().map(|b| b.name.clone()).zip(shared).collect(),
         acls: acls.clone(),
         dir: dir.map(Path::to_path_buf),
     }
@@ -560,10 +566,10 @@ fn tcp(all: &Common<'_>, t: &TcpListener, tls: Option<Handshake>, global: &Arc<G
     checks.alert(alert_of(t.alerts.as_ref(), all.mail, &format!("tcp {}", t.listen))?);
     for b in &t.backends {
         let to_server = tls_builder.server(b, &t.backend_tls)?;
-        let introduction = Introduction::compile(b, &t.backend_tls, acls)?;
+        let introduction = Introduction::compile(b, &t.backend_tls, &t.server_socket, acls)?;
         let addrs = servers::of_backend(names, b)?;
         checks.add(b, addrs.len(), &mut tls_builder)?;
-        specs.extend(addrs.into_iter().map(|a| ServerSpec::of(b, a, to_server.clone(), introduction.clone())));
+        specs.extend(addrs.into_iter().map(|a| ServerSpec::of(b, &t.server_socket, a, to_server.clone(), introduction.clone())));
     }
     let rules = TcpRules::compile(&t.acls, &t.tcp_request, with_servers(acls, specs.iter().map(ServerSpec::wanted_name)))?;
     let shared = listen(all.runtime, &t.listen, &t.listen_opts)?;
@@ -586,7 +592,6 @@ fn tcp(all: &Common<'_>, t: &TcpListener, tls: Option<Handshake>, global: &Arc<G
             proxy_header_timeout: Duration::from_secs(5),
             rules: rules.map(Arc::new),
             stick: (!stick.tables.is_empty()).then(|| stick.clone()),
-            server_opts: sockopts::server_opts(t),
         },
     })
 }

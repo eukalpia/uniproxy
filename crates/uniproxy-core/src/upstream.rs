@@ -9,13 +9,13 @@ use std::time::{Duration, Instant};
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_config::model::{Address, BackendTls, Sni};
-use uniproxy_rt::StreamOpts;
-use uniproxy_rt::{self as rt, AsyncStream, TcpStream};
+use uniproxy_rt::{self as rt, AsyncStream, ConnectOpts, TcpStream};
 use uniproxy_tls::{ClientConfig, ServerName, TlsClientStream};
 
 use crate::announce::Announce;
 use crate::cut::{self, Cuttable, Fate, Why};
 use crate::lb::Server;
+use crate::way::opts_from;
 
 /// TLS settings of one server: the client config (trust roots, ALPN) and the name to send
 /// as SNI and to verify the certificate against.
@@ -179,19 +179,20 @@ pub async fn connect(server: &Server, limit: Duration) -> io::Result<Upstream> {
     connect_for(server, server.introduction().announce(None, None), limit).await
 }
 
-/// Like [`connect`], for a client: a server with `send-proxy` gets the header `announced` first.
+/// Like [`connect`], for the request of a client, which follows at once. The server is told what
+/// `announced` says.
 pub async fn connect_for(server: &Server, announced: Option<Announce>, limit: Duration) -> io::Result<Upstream> {
-    connect_with(server, server.tls.as_ref(), announced, limit, &StreamOpts::default()).await
+    connect_with(server, server.tls.as_ref(), announced, limit, true).await
 }
 
 /// Like [`connect_for`], for a request that only HTTP/1.1 can carry: TLS does not offer HTTP/2.
 pub async fn connect_http1(server: &Server, announced: Option<Announce>, limit: Duration) -> io::Result<Upstream> {
     let tls = server.tls.as_ref().map(ServerTls::without_http2);
-    connect_with(server, tls.as_ref(), announced, limit, &StreamOpts::default()).await
+    connect_with(server, tls.as_ref(), announced, limit, true).await
 }
 
-/// Like [`connect_for`], with these TLS settings instead of the server's, and the socket options
-/// `opts` (keep-alive, linger, `source`, TFO).
+/// Like [`connect_for`], with these TLS settings instead of the server's. `begins`: this side has
+/// something to say at once.
 ///
 /// A name with several addresses is tried address by address, beginning with the one that
 /// answered last: `localhost` is `::1` first on many systems, and the server listens on
@@ -201,7 +202,7 @@ pub async fn connect_with(
     tls: Option<&ServerTls>,
     announced: Option<Announce>,
     limit: Duration,
-    opts: &StreamOpts,
+    begins: bool,
 ) -> io::Result<Upstream> {
     if !server.is_placed() {
         server.lost();
@@ -209,7 +210,10 @@ pub async fn connect_with(
     }
     let (first, cuts) = (server.addr(), server.cuts());
     let addrs: Vec<Addr> = std::iter::once(first).chain(server.others(first)).collect();
-    let up = connect_first(&addrs, tls, announced, limit, opts).await?;
+    let origin = announced.as_ref().and_then(Announce::origin);
+    let begins = begins || tls.is_some() || announced.as_ref().is_some_and(|a| !a.header().is_empty());
+    let opts = opts_from(server.way().map(|w| &**w), origin, begins)?;
+    let up = connect_first(&addrs, tls, announced, limit, &opts).await?;
     up.serve(server);
     cut::remember(&up.link);
     // On the list first, and then the look: an order that comes from now on finds it there.
@@ -227,7 +231,7 @@ pub async fn connect_first(
     tls: Option<&ServerTls>,
     announced: Option<Announce>,
     limit: Duration,
-    opts: &StreamOpts,
+    opts: &ConnectOpts,
 ) -> io::Result<Upstream> {
     let by = Instant::now() + limit;
     let mut left = addrs.len().max(1) as u32;
@@ -240,8 +244,14 @@ pub async fn connect_first(
         match rt::timeout(share, attempt).await.unwrap_or_else(|_| Err(late(share))) {
             Ok(transport) => return Ok(Upstream::new(addr, announced, transport)),
             Err(e) if several => {
-                let before = failed.map(|f| format!("{f}; ")).unwrap_or_default();
-                failed = Some(io::Error::new(e.kind(), format!("{before}{addr}: {e}")));
+                failed = Some(match failed {
+                    None => io::Error::new(e.kind(), format!("{addr}: {e}")),
+                    Some(f) => {
+                        // What is known of the server matters more than what is missing here.
+                        let kind = if rt::failed_here(&e) { f.kind() } else { e.kind() };
+                        io::Error::new(kind, format!("{f}; {addr}: {e}"))
+                    }
+                });
             }
             Err(e) => failed = Some(e),
         }
@@ -255,7 +265,7 @@ fn late(limit: Duration) -> io::Error {
 
 /// One address: the connection, the PROXY header if any, then TLS. The header is the first thing on the
 /// wire, before the handshake.
-async fn connect_to(addr: Addr, tls: Option<&ServerTls>, announced: Option<&Announce>, opts: &StreamOpts) -> io::Result<Transport> {
+async fn connect_to(addr: Addr, tls: Option<&ServerTls>, announced: Option<&Announce>, opts: &ConnectOpts) -> io::Result<Transport> {
     let tcp = TcpStream::connect_with(addr, opts).await?;
     if let Some(header) = announced.map(Announce::header).filter(|h| !h.is_empty()) {
         tcp.send_all(Buf::from_vec(header.to_vec())).await.0?;

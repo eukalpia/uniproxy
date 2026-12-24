@@ -30,6 +30,7 @@ mod peers_memory;
 mod name_server;
 mod ring_log;
 mod run_identity;
+mod server_socket;
 mod site_logs;
 mod stderr;
 mod support;

@@ -1,6 +1,6 @@
 //! HTTP-фронтенд: маршруты сайтов по хостам и бэкенд каждого маршрута.
 
-use super::backend::{backend_list, hash_of, share_tls};
+use super::backend::{backend_list, hash_of, share_sockets, share_tls};
 use super::persist::apply_http;
 use super::default_target;
 use super::headers::{backend_header_rules, frontend_header_rules, headers_from};
@@ -320,6 +320,7 @@ fn proxy_route(
     proxy.alerts = super::alerts::of(back, cx.diags);
     apply_http(&mut proxy, back, &all, &mut backends_out, cx)?;
     let backend_tls = share_tls(&all, &mut backends_out, true, &health, cx)?;
+    proxy.server_socket = share_sockets(back, &mut backends_out);
     proxy.backends = backends_out;
     proxy.balance = balance;
     proxy.hash = hash;

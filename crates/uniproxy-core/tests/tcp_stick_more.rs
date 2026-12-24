@@ -78,7 +78,6 @@ fn cfg(texts: &[&str], tables: &[&Arc<StickTable>]) -> TcpProxyConfig {
         gate: Gate::new("t", 1000, Global::new(1000)),
         proxy_header_timeout: Duration::from_millis(50),
         rules,
-        server_opts: Default::default(),
         stick: Some(Shared { tables: Arc::new(map), epoch: Instant::now() }),
     }
 }

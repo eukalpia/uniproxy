@@ -40,6 +40,11 @@ jobs:
           path: reference/haproxy
           persist-credentials: false
       - run: cargo nextest run --workspace --locked --profile ci
+      # What only root can do: becoming another user, connecting from the address of a client.
+      - run: |
+          host=$(rustc -vV | sed -n 's/^host: //p' | tr 'a-z-' 'A-Z_')
+          export "CARGO_TARGET_${host}_RUNNER=sudo -E"
+          cargo nextest run --workspace --locked --profile ci -E 'test(/as_root/)'
 
   lint:
     runs-on: ubuntu-24.04

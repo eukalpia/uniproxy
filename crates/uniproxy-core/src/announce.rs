@@ -1,6 +1,6 @@
 //! What a connection to a server says of the client that it is made for: the PROXY protocol header
-//! that comes first (HAProxy `send-proxy`), and the name for TLS if it is taken from the request
-//! (`sni <expression>`). Such a connection may serve only those who would be announced in the same
+//! that comes first (HAProxy `send-proxy`), the name for TLS if it is taken from the request
+//! (`sni <expression>`), and the address that it comes from if that is the client's (`usesrc`). Such a connection may serve only those who would be announced in the same
 //! words: the pool and the shared HTTP/2 connections key on them.
 
 use std::rc::Rc;
@@ -12,13 +12,14 @@ use uniproxy_acl::ctx::Ctx;
 use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
 use uniproxy_addr::Addr;
-use uniproxy_config::model::{Backend, BackendTls, ProxyV2, Sni};
+use uniproxy_config::model::{Backend, BackendTls, ProxyV2, ServerSocket, Sni};
 use uniproxy_rules::LogFmt;
 use uniproxy_rules::logfmt::RuleInfo;
 use uniproxy_tls::ServerName;
 
 use crate::proxy_protocol::{self, ProxyHeader, Shown, Ssl, V2, kind};
 use crate::tcp::SendProxy;
+use crate::way::{Mask, Origin};
 
 /// Who a connection is made for: the addresses of the client connection, and the protocol that
 /// was agreed on in its TLS handshake.
@@ -46,6 +47,7 @@ pub struct Introduction {
     version: SendProxy,
     more: Option<Arc<More>>,
     name: Option<Arc<NameOf>>,
+    mask: Option<Arc<Mask>>,
 }
 
 /// The name for TLS that each request, or each client of a TCP listener, has of its own.
@@ -58,6 +60,12 @@ impl NameOf {
         self.0.render_raw(known, &RuleInfo(known), &mut Scratch::default(), &mut name);
         name.make_ascii_lowercase();
         ServerName::try_from(String::from_utf8(name).ok()?).ok()
+    }
+}
+
+impl std::fmt::Debug for Mask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Mask")
     }
 }
 
@@ -84,13 +92,14 @@ impl std::fmt::Debug for More {
 
 impl From<SendProxy> for Introduction {
     fn from(version: SendProxy) -> Introduction {
-        Introduction { version, more: None, name: None }
+        Introduction { version, ..Introduction::default() }
     }
 }
 
 impl Introduction {
-    /// As the configuration of the server says.
-    pub fn compile(b: &Backend, tls: &BackendTls, acls: &AclSet) -> Result<Introduction, String> {
+    /// As the configuration of the server says, on a route with these `backend_tls` and
+    /// `server_socket`.
+    pub fn compile(b: &Backend, tls: &BackendTls, socket: &ServerSocket, acls: &AclSet) -> Result<Introduction, String> {
         let version = SendProxy::from(b.send_proxy);
         let name = match &b.tls_as(tls).sni {
             Some(Sni::Format(text)) if b.tls => {
@@ -99,7 +108,8 @@ impl Introduction {
             }
             _ => None,
         };
-        let Some(wants) = &b.proxy_v2 else { return Ok(Introduction { name, ..version.into() }) };
+        let mask = b.socket_as(socket).transparent.as_ref().map(|t| Mask::compile(t, acls)).transpose()?.map(Arc::new);
+        let Some(wants) = &b.proxy_v2 else { return Ok(Introduction { version, more: None, name, mask }) };
         let of = |text: &str| LogFmt::compile(text, acls, false).map_err(|e| e.message);
         let field = |(kind, text): &(u8, uniproxy_config::model::RuleText)| {
             let fmt = of(&text.text).map_err(|e| format!("{}:{}: proxy_v2.fields {kind:#04x}: {e}", text.file, text.line))?;
@@ -111,7 +121,12 @@ impl Introduction {
             signed_with: of("%[ssl_f_sig_alg]")?,
             fields: wants.fields.iter().map(field).collect::<Result<_, _>>()?,
         };
-        Ok(Introduction { version, more: Some(Arc::new(more)), name })
+        Ok(Introduction { version, more: Some(Arc::new(more)), name, mask })
+    }
+
+    /// Whether the server sees an address that is not ours.
+    pub fn is_masked(&self) -> bool {
+        self.mask.is_some()
     }
 
     pub fn version(&self) -> SendProxy {
@@ -120,15 +135,16 @@ impl Introduction {
 
     /// Whether [`announce`](Self::announce) needs to know more than the addresses.
     pub fn asks(&self) -> bool {
-        self.more.is_some() || self.name.is_some()
+        self.more.is_some() || self.name.is_some() || self.mask.as_ref().is_some_and(|m| m.asks())
     }
 
     /// What a connection on behalf of `client` says, of which `known` is known; `None`: the same as
-    /// for everybody. Without a client (health checks) it names no address.
+    /// for everybody. Without both (health checks) it names no address, and has our own.
     pub fn announce(&self, client: Option<Client<'_>>, known: Option<&dyn Ctx>) -> Option<Announce> {
         let header = self.header(client, known);
         let name = known.and_then(|known| self.name.as_ref()?.of(known));
-        (header.is_some() || name.is_some()).then_some(Announce { header, name })
+        let origin = self.mask.as_ref().filter(|_| client.is_some() || known.is_some()).map(|m| m.of(client, known));
+        (header.is_some() || name.is_some() || origin.is_some()).then_some(Announce { header, name, origin })
     }
 
     fn header(&self, client: Option<Client<'_>>, known: Option<&dyn Ctx>) -> Option<Rc<[u8]>> {
@@ -207,6 +223,7 @@ impl More {
 pub struct Announce {
     header: Option<Rc<[u8]>>,
     name: Option<ServerName<'static>>,
+    origin: Option<Origin>,
 }
 
 impl Announce {
@@ -218,5 +235,10 @@ impl Announce {
     /// The name for SNI, which the certificate has to have, if it is not the server's own.
     pub fn name(&self) -> Option<&ServerName<'static>> {
         self.name.as_ref()
+    }
+
+    /// The address that it comes from, if it is not the same for everybody.
+    pub(crate) fn origin(&self) -> Option<Origin> {
+        self.origin
     }
 }

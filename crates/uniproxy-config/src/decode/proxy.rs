@@ -5,7 +5,7 @@ use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 use crate::value;
 
-use super::backend::{decode_backend_tls, decode_backends};
+use super::backend::{Around, decode_backend_tls, decode_backends};
 use super::cookie::decode_cookie;
 use super::fastcgi::{check_route, decode_use};
 use super::hash::decode_hash;
@@ -13,6 +13,7 @@ use super::mail::{AlertsPatch, complete, decode_alerts};
 use super::rules::decode_rule_list;
 use super::health::{Named, by_connection, decode_health, default_http_health, names_a_kind};
 use super::server_check::check_server_checks;
+use super::server_socket;
 use super::timeouts::{decode_http_timeouts, default_timeouts};
 use super::util::{bool_value, get, plain_or_text_balance, plain_typed, text, typed};
 
@@ -21,7 +22,14 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: 
         Some(e) => decode_backend_tls(d, &e.value, BackendTls::default()),
         None => Some(BackendTls::default()),
     };
-    let backends = decode_backends(d, &to.value, ProxyProtocol::Off, &backend_tls.clone().unwrap_or_default(), named);
+    let server_socket = server_socket::of_route(d, entries);
+    let around = Around {
+        send_proxy: ProxyProtocol::Off,
+        tls: backend_tls.clone().unwrap_or_default(),
+        socket: server_socket.clone().unwrap_or_default(),
+        named,
+    };
+    let backends = decode_backends(d, &to.value, &around);
     let own = match get(entries, "alerts") {
         Some(e) => decode_alerts(d, &e.value),
         None => Some(AlertsPatch::default()),
@@ -147,6 +155,7 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: 
         health: health?,
         timeouts: timeouts?,
         backend_tls: backend_tls?,
+        server_socket: server_socket?,
         cookie: cookie?,
         retries: retries?,
         retry_on: retry_on?,

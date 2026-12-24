@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use uniproxy_acl::cond::AclSet;
-use uniproxy_config::model::{Backend, BackendTls, HealthCheck};
+use uniproxy_config::model::{Backend, BackendTls, HealthCheck, ServerSocket};
 
 use crate::announce::Introduction;
 use crate::health::{CheckParams, ChecksBuilder};
@@ -16,6 +16,7 @@ use crate::upstream::TlsBuilder;
 pub struct Wanted {
     pub backend: Backend,
     pub tls: BackendTls,
+    pub socket: ServerSocket,
     pub health: HealthCheck,
 }
 
@@ -29,16 +30,20 @@ pub struct Newcomer {
 }
 
 impl Newcomer {
-    /// `shared` is the check of the route it joins, `dir` where relative paths begin.
-    pub fn new(wanted: &Wanted, addrs: Addrs, shared: &HealthCheck, acls: &AclSet, dir: Option<PathBuf>) -> Result<Newcomer, String> {
-        let Wanted { backend, tls, health } = wanted;
+    /// `shared` are the check and the `server_socket` of the route it joins, `dir` is where relative
+    /// paths begin.
+    pub fn new(wanted: &Wanted, addrs: Addrs, shared: (&HealthCheck, &ServerSocket), acls: &AclSet, dir: Option<PathBuf>) -> Result<Newcomer, String> {
+        let Wanted { backend, tls, socket, health } = wanted;
+        let (shared, around) = shared;
+        let socket = backend.socket_as(socket).clone().or(around);
+        let backend = &Backend { own_socket: Some(Box::new(socket)), ..backend.clone() };
         let mut builder = TlsBuilder::new(dir);
         let to_server = builder.server(backend, tls)?;
         let health = joined(health, shared);
         let mut checks = ChecksBuilder::new(&health, tls, acls)?;
         checks.add(backend, 1, &mut builder)?;
-        let introduction = Introduction::compile(backend, tls, acls)?;
-        Ok(Newcomer { spec: ServerSpec::of(backend, addrs, to_server, introduction), check: checks.done().of(0).cloned(), alert: None })
+        let introduction = Introduction::compile(backend, tls, around, acls)?;
+        Ok(Newcomer { spec: ServerSpec::of(backend, around, addrs, to_server, introduction), check: checks.done().of(0).cloned(), alert: None })
     }
 }
 

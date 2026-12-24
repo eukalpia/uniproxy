@@ -16,7 +16,8 @@ use super::server::{Server, Shared, stick_id};
 use crate::cut::Why;
 use crate::announce::Introduction;
 use crate::upstream::ServerTls;
-use uniproxy_config::model::Backend;
+use uniproxy_config::model::{Backend, ServerSocket};
+use uniproxy_rt::ConnectOpts;
 
 /// Опции пула (HTTP-маршрута): `allbackups` и `fullconn` (см. [`Pool::with_options`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +46,8 @@ pub struct ServerSpec {
     pub max_connections: Option<u32>,
     /// TLS к серверу; `None` — обычный TCP.
     pub tls: Option<ServerTls>,
+    /// Where the connections to it come from, and their socket options; `None`: nothing special.
+    pub way: Option<Arc<ConnectOpts>>,
     /// HTTP/2 to the server (see [`Server::http2`]).
     pub http2: bool,
     /// Never a WebSocket over HTTP/2.
@@ -82,6 +85,7 @@ impl ServerSpec {
             backup: false,
             max_connections: None,
             tls: None,
+            way: None,
             http2: false,
             websocket_h1: false,
             send_proxy: Introduction::default(),
@@ -97,15 +101,17 @@ impl ServerSpec {
         }
     }
 
-    /// The server at `addrs` that `b` of the configuration stands for; `send_proxy` is how it is
-    /// told of its clients. The cookie is not set: it depends on the route.
-    pub fn of(b: &Backend, addrs: Addrs, tls: Option<ServerTls>, send_proxy: Introduction) -> ServerSpec {
+    /// The server at `addrs` that `b` of the configuration stands for, on a route with this
+    /// `server_socket`; `send_proxy` is how it is told of its clients. The cookie is not set: it
+    /// depends on the route.
+    pub fn of(b: &Backend, socket: &ServerSocket, addrs: Addrs, tls: Option<ServerTls>, send_proxy: Introduction) -> ServerSpec {
         ServerSpec {
             addrs,
             weight: b.weight,
             backup: b.backup,
             max_connections: b.max_connections,
             tls,
+            way: crate::way::options(b.socket_as(socket)),
             http2: b.http2,
             websocket_h1: b.websocket_h1,
             send_proxy,

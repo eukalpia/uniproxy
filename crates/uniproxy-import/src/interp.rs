@@ -34,6 +34,7 @@ mod server;
 mod server_dns;
 mod server_more;
 mod server_proxy;
+mod server_socket;
 mod process;
 mod run;
 pub(crate) mod stop;
@@ -66,6 +67,7 @@ pub(crate) use self::process::{Process, global as global_process};
 pub(crate) use self::persist::PersistOpts;
 pub(crate) use self::place::{UnixBind, global as global_place};
 pub(crate) use self::server::{NamedRef, Server};
+pub(crate) use self::server_socket::SocketOpts;
 pub(crate) use self::site_opts::SiteOpts;
 pub(crate) use self::stick_table::{StickLine, StickTable};
 pub(crate) use self::use_backend::CondSrc;
@@ -181,6 +183,8 @@ pub struct Proxy {
     pub errorfiles: Option<(String, usize)>,
     /// `email-alert` settings (see email_alert.rs).
     pub email_alert: email_alert::EmailAlertLines,
+    /// `source`, keep-alive and linger (see server_socket.rs).
+    pub sockets: SocketOpts,
 }
 
 impl Proxy {
@@ -223,6 +227,7 @@ impl Proxy {
             errorfiles: None,
             fcgi_app: None,
             email_alert: EmailAlertLines::default(),
+            sockets: SocketOpts::default(),
         }
     }
 
@@ -485,6 +490,7 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "tcp-check" if check_vars::is_var_rule(args.first()) => check_vars::var_rule(p, d, false, cx),
         "http-check" => http_check(p, args, line, cx),
         "tcp-check" => tcp_check(p, args, line, cx),
+        _ if server_socket::directive(p, d, cx, inherited) => {}
         _ => cx
             .diags
             .error(line, format!("неизвестная директива \"{kw}\"")),

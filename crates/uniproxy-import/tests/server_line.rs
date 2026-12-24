@@ -134,6 +134,7 @@ fn every_keyword_of_the_list_works() {
             "sni" => "ssl verify none sni str(a.example)".into(),
             "ssl" | "ssl-reuse" | "no-ssl-reuse" | "verify" => format!("ssl {} verify none", if keyword.contains("reuse") { *keyword } else { "" }),
             "verifyhost" => "ssl verify required ca-file server-line-ca.pem verifyhost a.example".into(),
+            "source" => "source 10.0.0.5".into(),
             "track" => "track s0".into(),
             other if *values == 0 => other.into(),
             other => format!("{other} 3"),
@@ -144,4 +145,23 @@ fn every_keyword_of_the_list_works() {
             panic!("{options}: {why}");
         }
     }
+}
+
+/// `source` takes the words after it that are its own.
+#[test]
+fn a_server_may_be_reached_in_its_own_way() {
+    use uniproxy_config::model::{ServerSocket, Source, Transparent};
+    let s = read(HTTP, "10.0.0.1:80 source 10.0.0.5:1000-2000 usesrc clientip interface eth1 tfo weight 3").unwrap();
+    let want = ServerSocket {
+        source: Some(Source { addr: "10.0.0.5:0".parse().unwrap(), ports: Some((1000, 2000)) }),
+        transparent: Some(Transparent::ClientIp),
+        interface: Some("eth1".into()),
+        tfo: true,
+        ..ServerSocket::default()
+    };
+    assert_eq!((s.socket, s.backend.weight), (want, 3));
+    // Any address, though the backend may name one.
+    assert!(read(HTTP, "10.0.0.1:80 source 0.0.0.0").unwrap().socket.source.is_some());
+    // As in HAProxy, not at run time.
+    assert!(refused(HTTP, "10.0.0.1:80 tcp-ut 5s").contains("tcp-ut"));
 }

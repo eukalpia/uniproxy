@@ -1,6 +1,7 @@
 //! Backends of a route and their TLS, as written in YAML.
 
 use super::health::server_check;
+use super::server_socket::server_socket;
 use super::{addr, quote};
 use crate::time::format_ms;
 use std::fmt::Write;
@@ -24,6 +25,9 @@ pub(super) fn backends(list: &[Backend]) -> String {
                     }
                     None if b.tls => s.push_str(", tls: true"),
                     None => {}
+                }
+                if let Some(own) = b.own_socket.as_deref().and_then(server_socket) {
+                    let _ = write!(s, ", socket: {own}");
                 }
                 if b.http2 {
                     s.push_str(", http2: true");

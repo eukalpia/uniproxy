@@ -8,6 +8,7 @@ use super::fastcgi::FastcgiUse;
 use super::mail::EmailAlerts;
 use super::health::HealthCheck;
 use super::route::RuleText;
+use super::server_socket::ServerSocket;
 use super::timeouts::Timeouts;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +22,8 @@ pub struct Proxy {
     pub health: HealthCheck,
     pub timeouts: Timeouts,
     pub backend_tls: BackendTls,
+    /// Как открываются соединения к серверам.
+    pub server_socket: ServerSocket,
     /// Постоянство по cookie (HAProxy `cookie <имя> insert ...`). `None` — выключено.
     pub cookie: Option<CookiePersist>,
     /// Повторы при ошибке подключения к другому бэкенду (HAProxy `retries`). По умолчанию 3.
@@ -75,6 +78,7 @@ impl Proxy {
             health: HealthCheck::default(),
             timeouts: Timeouts::default(),
             backend_tls: BackendTls::default(),
+            server_socket: ServerSocket::default(),
             cookie: None,
             retries: 3,
             retry_on: RetryOn::default(),

@@ -106,6 +106,10 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `server ... proto h2`, `server ... ssl alpn h2,http/1.1` | `to` с `http2: true` | `proto fcgi` — ошибка |
 | `server ... ssl`, `verify`, `ca-file`, `sni` | `to` с `tls: true`, `backend_tls` маршрута | TLS к бэкенду; `verify`, `ca-file`, `sni str(имя)` и `check-sni` общие для бэкенда |
 | `server ... verifyhost`, `no-verifyhost`, `ssl-reuse`, `no-ssl-reuse`, `force-tlsv12`, `force-tlsv13`, `no-tlsv12`, `no-tlsv13` | `backend_tls`: `verify_host`, `session_reuse`, `min_version`, `max_version` | общие для бэкенда: все TLS-серверы должны совпадать; `force-sslv3`, `force-tlsv10`, `force-tlsv11` — ошибка; `no-sslv3`, `no-tlsv10`, `no-tlsv11` — принимаются, ничего не меняют |
+| `source АДРЕС[:ПОРТ] [usesrc ...] [interface ИМЯ]` бэкенда и сервера | `server_socket` маршрута или listener-а, `to[].socket` | `source`, `transparent`, `interface`; имя вместо адреса — ошибка; `usesrc hdr_ip(H,N)` — `transparent: "%[req.hdr_ip(H,N)]"`, в TCP — ошибка: HAProxy там не соединил бы никого |
+| `server ... tfo`, `no-tfo`, `tcp-ut T` | `server_socket.tfo`, `tcp_user_timeout` | |
+| `option srvtcpka`, `clitcpka`, `tcpka` и `srvtcpka-*`, `clitcpka-*` | `server_socket.keepalive` и `keepalive` слушателя | числа без опции не действуют, как в HAProxy; у фронтендов на одном порту keep-alive включён, если его просит хотя бы один (предупреждение) |
+| `option nolinger` | `nolinger` слушателя (фронтенд), `server_socket.nolinger` (бэкенд) | у фронтендов на одном порту — если его просят все (предупреждение) |
 | `server ... max-reuse N`, `no-backup`, `no-send-proxy`, `no-send-proxy-v2`, `enabled`, `no-sni-auto` | `to[].max_reuse`, `backup`, `send_proxy`, `disabled` | `max-reuse` с `proto h2` — ошибка; `send-proxy-v2` побеждает `send-proxy`, как в HAProxy; `no-sni-auto` принимается: SNI и так берётся из адреса |
 | `server ... send-proxy-v2-ssl`, `send-proxy-v2-ssl-cn`, `proxy-v2-options`, `set-proxy-v2-tlv-fmt(ТИП) ФОРМАТ` | `to[].proxy_v2` | без `send-proxy-v2` опции ничего не делают (предупреждение, как и в HAProxy они бездействуют); тип `0x03` — ошибка: сумму считает `crc32c` |
 | `server ... sni-auto`, `id`, `guid`, `npn`, `ws`, `pool-low-conn`, `pool-conn-name`, `tls-tickets`, `no-tls-tickets` | нет | ошибка: этих параметров UniProxy не выполняет, а молча пропускать их нельзя |
@@ -340,9 +344,9 @@ HAProxy выбирает секцию `resolvers` для каждого серв
 | `default-path`, `crt-base`, `setenv` | меняют пути или окружение, результат нельзя проверить здесь |
 | `.if`, `.endif`, `.notice` | препроцессор: результат зависит от окружения |
 | `peers`, `ring`, `acme`, `log-profile` и др. секции | не поддержаны |
-| `source` (в HTTP-бэкенде), `monitor-uri`, `monitor` | исходящий адрес HTTP-бэкенда и ответ на мониторинг не переносятся |
+| `monitor-uri`, `monitor` | ответ на мониторинг не переносится |
 | `stats` и административный сокет | панели и сокеты UniProxy не переносит (предупреждение) |
-| `option tcplog`, `option srvtcpka`, `clitcpka-*` | TCP-журнал и keep-alive сторон не переносятся (предупреждение) |
+| `option tcplog` | TCP-журнал не переносится (предупреждение) |
 
 ## Тесты
 

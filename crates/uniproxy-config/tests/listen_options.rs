@@ -1,7 +1,6 @@
 //! Socket options of listeners: the object form of `listen`, keep-alive, linger, bind
-//! options, PROXY protocol on HTTP listeners, and the server-side keys of tcp listeners.
+//! options, and PROXY protocol on HTTP listeners.
 
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use uniproxy_config::from_yaml;
@@ -109,41 +108,6 @@ fn tcp_listen_takes_the_object_form_too() {
 fn tcp_listen_rejects_proxy_protocol_in_favour_of_accept_proxy() {
     let e = tcp_item("listen: {address: \":5432\", proxy_protocol: accept}").unwrap_err();
     assert!(e.contains("accept_proxy"), "{e}");
-}
-
-#[test]
-fn server_side_keys_of_a_tcp_listener_are_decoded() {
-    let c = tcp_item(
-        "listen: \":5432\"\n    server_keepalive: {idle: 60s}\n    server_nolinger: true\n    \
-         source: \"10.0.0.5\"\n    server_tfo: true",
-    )
-    .unwrap();
-    let t = &c.tcp[0];
-    assert_eq!(t.server_keepalive, Some(TcpKeepAlive { idle: Some(Duration::from_secs(60)), ..Default::default() }));
-    assert!(t.server_nolinger);
-    assert!(t.server_tfo);
-    assert_eq!(t.source, Some("10.0.0.5:0".parse::<SocketAddr>().unwrap()));
-}
-
-#[test]
-fn source_accepts_an_address_with_a_port() {
-    let c = tcp_item("listen: \":5432\"\n    source: \"10.0.0.5:4000\"").unwrap();
-    assert_eq!(c.tcp[0].source, Some("10.0.0.5:4000".parse().unwrap()));
-}
-
-#[test]
-fn source_must_be_an_ip_address() {
-    assert!(tcp_item("listen: \":5432\"\n    source: \"backend.local\"").is_err());
-}
-
-#[test]
-fn server_keys_default_to_off() {
-    let c = tcp_item("listen: \":5432\"").unwrap();
-    let t = &c.tcp[0];
-    assert_eq!(t.server_keepalive, None);
-    assert!(!t.server_nolinger && !t.server_tfo);
-    assert_eq!(t.source, None);
-    assert!(t.listen_opts.backlog.is_none());
 }
 
 /// The rules for clients that have just come, of all the listeners of the sites.

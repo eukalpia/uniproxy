@@ -12,7 +12,7 @@ use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_io::sock::{self, ListenOpts};
 use uniproxy_io::unix::{Access, SocketFile};
-use uniproxy_rt::{self as rt, Runtime, StreamOpts, TcpListener, TcpStream};
+use uniproxy_rt::{self as rt, ConnectOpts, Runtime, StreamOpts, TcpListener, TcpStream};
 
 /// A path for a socket; the file is removed in the end.
 struct Path(PathBuf);
@@ -46,7 +46,8 @@ fn both_ends_talk_and_know_where() {
     rt::block_on(async move {
         let l = TcpListener::bind_to(addr).unwrap();
         // The options are for TCP: they do not get in the way.
-        let tcp = StreamOpts { nolinger: true, tfo: true, user_timeout: Some(1), ..StreamOpts::default() };
+        let stream = StreamOpts { nolinger: true, user_timeout: Some(1), ..StreamOpts::default() };
+        let tcp = ConnectOpts { stream, tfo: true, ..ConnectOpts::default() };
         let c = TcpStream::connect_with(addr, &tcp).await.unwrap();
         let (s, from) = l.accept().await.unwrap();
         assert_eq!((from, s.bound_to(), c.bound_to()), (addr, Some(addr), None));

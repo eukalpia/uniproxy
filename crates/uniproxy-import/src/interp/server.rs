@@ -3,12 +3,13 @@
 use super::server_dns::{self, ServerDns};
 use super::server_more::{self, ServerMore};
 use super::server_proxy::{self, Introduction};
+use super::server_socket;
 use super::server_tls::{self, ServerTls};
 use super::{wrong_section, Ctx, Proxy, place};
 use crate::lexer::Word;
 use crate::sections::{Directive, Kind};
 use crate::time;
-use uniproxy_config::model::{Address, Replicas, Sni};
+use uniproxy_config::model::{Address, Replicas, ServerSocket, Sni};
 
 /// `healthcheck NAME` of a server: the name, where it was, and after the sections are read the
 /// check that the name stands for (with the name it has in our configuration).
@@ -61,6 +62,8 @@ pub struct ServerParams {
     pub dns: ServerDns,
     /// TLS versions, `verifyhost`, session reuse (see server_tls).
     pub tls: ServerTls,
+    /// `source`, `tfo`, `tcp-ut` (see server_socket).
+    pub socket: ServerSocket,
 }
 
 #[derive(Debug, Clone)]
@@ -127,6 +130,9 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
             continue;
         }
         if server_proxy::param(&mut params.introduction, opt, args, &mut i, line, cx) {
+            continue;
+        }
+        if server_socket::param(&mut params.socket, opt, args, &mut i, line, cx) {
             continue;
         }
         match opt {
@@ -202,10 +208,8 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
                 }
                 params.http2 = Some(h2);
             }
-            "track" | "source" | "redir" | "check-port" | "socks4" => {
-                if matches!(opt, "track" | "redir" | "source" | "check-port" | "socks4") {
-                    i += 1;
-                }
+            "track" | "redir" | "check-port" | "socks4" => {
+                i += 1;
                 cx.diags
                     .error(line, format!("server: параметр \"{opt}\" не переносится"));
             }

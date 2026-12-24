@@ -401,7 +401,7 @@ impl HttpService {
     pub fn newcomer(&self, route: &str, wanted: &Wanted, addrs: Addrs) -> Result<Newcomer, String> {
         let (proxy, acls) = self.proxy_with_acls(route).ok_or("No such backend.")?;
         let cookie = build::cookie_of(proxy, &wanted.backend, &addrs);
-        let mut newcomer = Newcomer::new(wanted, addrs, &proxy.health, acls, self.opts.config_dir.clone())?;
+        let mut newcomer = Newcomer::new(wanted, addrs, (&proxy.health, &proxy.server_socket), acls, self.opts.config_dir.clone())?;
         newcomer.spec.cookie = cookie;
         newcomer.alert = self.route_alert(route);
         Ok(newcomer)

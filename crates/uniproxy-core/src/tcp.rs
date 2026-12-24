@@ -82,8 +82,6 @@ pub struct TcpProxyConfig {
     pub rules: Option<std::sync::Arc<TcpRules>>,
     /// The stick tables of the process, for the rules and the log. `None`: it has none.
     pub stick: Option<crate::stick::Shared>,
-    /// Options of the connections to servers (keep-alive, linger, `source`, TFO).
-    pub server_opts: uniproxy_rt::StreamOpts,
 }
 
 /// Accept loop of one listener on the current thread. Runs until accepting fails
@@ -173,7 +171,7 @@ async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pic
     visit.queued = Some(visit.since.elapsed().saturating_sub(visit.greeted));
     let found = {
         let mut leaving = if cfg.abort_on_close { client.leaving() } else { Leaving::NEVER };
-        let connecting = pin!(connect_with_retries(at, picker, &mut visit, cfg));
+        let connecting = pin!(connect_with_retries(at, picker, &mut visit, cfg, !data.is_empty()));
         leaving.unless(connecting).await
     };
     let Some(found) = found else {
@@ -218,13 +216,14 @@ async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, pic
     drop(visit); // while both connections are there
 }
 
-/// Tries up to `1 + retries` servers, never the same server twice for one client. Also says how
-/// long it took to connect.
+/// Tries up to `1 + retries` servers, never the same server twice for one client. `begins`: there
+/// are bytes of the client for the server. Also says how long it took to connect.
 async fn connect_with_retries(
     at: Place<'_>,
     picker: &Picker,
     visit: &mut Reported,
     cfg: &TcpProxyConfig,
+    begins: bool,
 ) -> Option<(crate::upstream::Upstream, Lease, Duration)> {
     let mut avoid: Vec<u64> = Vec::new();
     for attempt in 0..=cfg.retries {
@@ -249,7 +248,7 @@ async fn connect_with_retries(
         let alpn = visit.tls.as_ref().and_then(|t| t.alpn.as_deref());
         let client = visit.ends.local.map(|dst| Client { src: visit.ends.client, dst, alpn });
         let announced = server.introduction().announce(client, Some(&tcp_rules::seen(&at, visit)));
-        let connected = crate::upstream::connect_with(server, server.tls.as_ref(), announced, cfg.connect_timeout, &cfg.server_opts).await;
+        let connected = crate::upstream::connect_with(server, server.tls.as_ref(), announced, cfg.connect_timeout, begins).await;
         visit.connect = Some(visit.connect.unwrap_or_default() + started.elapsed());
         match connected {
             Ok(s) => {

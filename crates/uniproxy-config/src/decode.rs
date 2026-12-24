@@ -24,6 +24,7 @@ mod http3;
 mod health;
 mod health_links;
 mod server_check;
+mod server_socket;
 mod sockets;
 mod listen;
 mod log;

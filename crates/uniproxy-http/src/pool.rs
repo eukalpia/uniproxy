@@ -13,22 +13,26 @@ use uniproxy_addr::Addr;
 use uniproxy_core::announce::Announce;
 use uniproxy_core::lb::Server;
 use uniproxy_core::upstream::Upstream;
+use uniproxy_rt::ConnectOpts;
 
 /// What a connection to a server was opened as. Two routes may name the same address with different
-/// TLS settings: a connection made without checking the certificate, or for another name, must
-/// never carry a request of a route that asked for the check.
+/// settings: a connection made without checking the certificate, for another name or from another
+/// address must never carry a request of a route that asked for these.
 #[derive(PartialEq, Eq, Hash, Clone)]
 pub(crate) struct Key {
     addr: Addr,
     /// The client configuration (one per distinct trust setting, alive as long as its servers)
     /// and the verified name.
     tls: Option<(usize, uniproxy_tls::ServerName<'static>)>,
+    /// Where it comes from, and the options of its socket.
+    way: Option<Arc<ConnectOpts>>,
 }
 
 impl Key {
     /// Connections to `s` at `addr`: not always where the server is now.
     pub fn of(s: &Server, addr: Addr) -> Key {
-        Key { addr, tls: s.tls.as_ref().map(|t| (Arc::as_ptr(&t.config) as usize, t.name.clone())) }
+        let tls = s.tls.as_ref().map(|t| (Arc::as_ptr(&t.config) as usize, t.name.clone()));
+        Key { addr, tls, way: s.way().cloned() }
     }
 }
 
@@ -176,6 +180,27 @@ mod tests {
             assert!(idle.take(server, now, false, None).is_none());
             assert!(idle.take(server, now, false, a.as_ref()).is_some());
             assert!(idle.take(server, now, false, a.as_ref()).is_none(), "it was the only one");
+        });
+    }
+
+    /// Two routes may name one server, one of them from an address that the server trusts.
+    #[test]
+    fn connections_from_different_addresses_do_not_mix() {
+        rt::block_on(async {
+            let listener = rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let from = |way: ConnectOpts| {
+                let spec = ServerSpec { way: Some(Arc::new(way)), ..ServerSpec::new(Addrs::named("app:80", vec![addr])) };
+                Pool::with_limits(vec![spec], Algo::RoundRobin)
+            };
+            let way = || ConnectOpts { source: Some(std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into()), ..ConnectOpts::default() };
+            let pools = [from(way()), from(way()), from(ConnectOpts::default())];
+            let [trusted, alike, other] = &pools.map(|p| p.servers()[0].clone());
+            let (idle, now) = (IdlePool::new(8), rt::now());
+            let conn = connect(trusted, Duration::from_secs(1)).await.unwrap();
+            idle.put(trusted, conn, now, Keep { most: None, age: Duration::from_secs(30) });
+            assert!(idle.take(other, now, false, None).is_none());
+            assert!(idle.take(alike, now, false, None).is_some());
         });
     }
 

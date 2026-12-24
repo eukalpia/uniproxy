@@ -66,7 +66,7 @@ fn a_named_check_with_an_override_takes_a_server_down_and_brings_it_back() {
         let acls = AclSet::new();
         let mut checks = ChecksBuilder::new(&l.health, &l.backend_tls, &acls).unwrap();
         checks.add(b, 1, &mut TlsBuilder::new(None)).unwrap();
-        let pool = Pool::with_limits(vec![ServerSpec::of(b, Addrs::named(addr.to_string(), vec![addr]), None, Introduction::default())], Algo::RoundRobin);
+        let pool = Pool::with_limits(vec![ServerSpec::of(b, &l.server_socket, Addrs::named(addr.to_string(), vec![addr]), None, Introduction::default())], Algo::RoundRobin);
         rt::spawn(run_checks(pool.clone(), checks.done()));
         let s = pool.servers()[0].clone();
 

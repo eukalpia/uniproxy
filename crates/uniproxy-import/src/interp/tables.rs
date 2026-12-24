@@ -9,12 +9,6 @@ pub(super) const IGNORED_PROXY: &[&str] = &[
     "load-server-state-from-file",
     "bind-process",
     "max-keep-alive-queue",
-    "clitcpka-cnt",
-    "clitcpka-idle",
-    "clitcpka-intvl",
-    "srvtcpka-cnt",
-    "srvtcpka-idle",
-    "srvtcpka-intvl",
 ];
 
 /// Директивы, которые ломают поведение, если их молча убрать: это ошибки, а не предупреждения.
@@ -24,7 +18,6 @@ pub(super) const REFUSED_PROXY: &[(&str, &str)] = &[
         "dispatch",
         "dispatch не переносится: выбор сервера по правилам",
     ),
-    ("source", "source не переносится: исходящий адрес бэкенда"),
     (
         "monitor-uri",
         "monitor-uri не переносится: ответ на проверку задаётся в HAProxy",

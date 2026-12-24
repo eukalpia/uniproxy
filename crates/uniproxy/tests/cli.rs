@@ -775,8 +775,8 @@ fn tcp_listener_object_form_proxies_with_server_options() {
         "tcp-obj",
         &format!(
             "tcp:\n  - listen:\n      address: \"127.0.0.1:{port}\"\n      backlog: 64\n      \
-             keepalive: true\n    server_keepalive: {{idle: 60s}}\n    server_nolinger: true\n    \
-             source: \"127.0.0.1\"\n    to: [\"{backend}\"]\n"
+             keepalive: true\n    server_socket: {{keepalive: {{idle: 60s}}, nolinger: true, source: 127.0.0.1}}\n    \
+             to: [\"{backend}\"]\n"
         ),
     );
     let _p = Proc(Command::new(BIN).arg("-c").arg(&c).args(["--threads", "2"]).stderr(Stdio::inherit()).spawn().unwrap());
@@ -860,22 +860,6 @@ fn without_accept_proxy_the_socket_peer_is_the_client() {
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
     wait_listening(addr);
     assert_eq!(try_body(addr).unwrap(), "127.0.0.1");
-}
-
-#[test]
-fn a_source_address_that_is_not_local_fails_startup() {
-    let port = free_port();
-    // 192.0.2.0/24 is documentation space: never assigned to this host.
-    let c = write_config(
-        "bad-source",
-        &format!(
-            "tcp:\n  - listen: \"127.0.0.1:{port}\"\n    source: \"192.0.2.77\"\n    to: [\"127.0.0.1:1\"]\n"
-        ),
-    );
-    let out = Command::new(BIN).arg("-c").arg(&c).args(["--threads", "2"]).output().unwrap();
-    assert!(!out.status.success());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("server side"), "{err}");
 }
 
 #[test]

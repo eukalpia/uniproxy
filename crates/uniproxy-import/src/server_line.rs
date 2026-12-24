@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use uniproxy_config::model::{Action, Backend, BackendTls, HealthCheck};
+use uniproxy_config::model::{Action, Backend, BackendTls, HealthCheck, ServerSocket};
 
 use crate::{Severity, convert};
 
@@ -45,6 +45,7 @@ pub const SERVER_KEYWORDS: &[(&str, usize)] = &[
     ("no-backup", 0),
     ("no-check", 0),
     ("no-ssl-reuse", 0),
+    ("no-tfo", 0),
     ("no-tls-tickets", 0),
     ("no-tlsv12", 0),
     ("no-tlsv13", 0),
@@ -64,10 +65,13 @@ pub const SERVER_KEYWORDS: &[(&str, usize)] = &[
     ("send-proxy-v2-ssl-cn", 0),
     ("slowstart", 1),
     ("sni", 1),
+    // With `usesrc` and `interface`, each with a value, after it.
+    ("source", 1),
     ("ssl", 0),
     ("ssl-max-ver", 1),
     ("ssl-min-ver", 1),
     ("ssl-reuse", 0),
+    ("tfo", 0),
     ("tls-tickets", 0),
     ("track", 1),
     ("verify", 1),
@@ -94,6 +98,7 @@ pub struct Around {
 pub struct ServerLine {
     pub backend: Backend,
     pub tls: BackendTls,
+    pub socket: ServerSocket,
     pub health: HealthCheck,
     /// `track [<backend>/]<server>`.
     pub track: Option<(Option<String>, String)>,
@@ -120,8 +125,15 @@ pub fn server_line(around: Around, name: &str, words: &[String], base_dir: Optio
             return Err(format!("'{word}' expects a value."));
         };
         rest = after;
+        let mut values = values.to_vec();
+        while let ("source", [more, value, after @ ..]) = (word.as_str(), rest)
+            && matches!(more.as_str(), "usesrc" | "interface")
+        {
+            values.extend([more.clone(), value.clone()]);
+            rest = after;
+        }
         checked |= matches!(word.as_str(), "check" | "agent-check");
-        match (word.as_str(), values) {
+        match (word.as_str(), &*values) {
             ("track", [of]) => {
                 track = Some(match of.split_once('/') {
                     Some((backend, server)) => (Some(backend.to_owned()), server.to_owned()),
@@ -131,7 +143,7 @@ pub fn server_line(around: Around, name: &str, words: &[String], base_dir: Optio
             // All servers of such a backend speak it.
             ("proto", [proto]) if proto == "fcgi" && around.fastcgi => {}
             _ => {
-                for w in std::iter::once(word).chain(values) {
+                for w in std::iter::once(word).chain(&values) {
                     line.push(' ');
                     line.push_str(&quoted(w)?);
                 }
@@ -141,13 +153,12 @@ pub fn server_line(around: Around, name: &str, words: &[String], base_dir: Optio
     if track.is_some() && checked {
         return Err("a server that tracks another one has no checks of its own: 'track' excludes 'check' and 'agent-check'.".into());
     }
-    let (mut backend, tls, health, warnings) = read(&line, around, base_dir)?;
-    backend.name = Some(name.to_owned());
-    Ok(ServerLine { backend, tls, health, track, warnings })
+    let line = read(&line, around, base_dir)?;
+    Ok(ServerLine { backend: Backend { name: Some(name.to_owned()), ..line.backend }, track, ..line })
 }
 
 /// Reads the line in a configuration that has nothing else.
-fn read(line: &str, around: Around, base_dir: Option<&Path>) -> Result<(Backend, BackendTls, HealthCheck, Vec<String>), String> {
+fn read(line: &str, around: Around, base_dir: Option<&Path>) -> Result<ServerLine, String> {
     let mut before = vec![
         "defaults".to_owned(),
         "timeout connect 5s".into(),
@@ -170,13 +181,13 @@ fn read(line: &str, around: Around, base_dir: Option<&Path>) -> Result<(Backend,
     let config = uniproxy_config::from_yaml(yaml, "add server")
         .map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))?;
     let of_site = config.sites.into_iter().flat_map(|s| s.routes).find_map(|r| match r.action {
-        Action::Proxy(p) => Some((p.backends, p.backend_tls, p.health)),
+        Action::Proxy(p) => Some((p.backends, p.backend_tls, p.server_socket, p.health)),
         _ => None,
     });
-    let of_listener = config.tcp.into_iter().next().map(|t| (t.backends, t.backend_tls, t.health));
-    let (backends, tls, health) = of_site.or(of_listener).ok_or("the line makes no server")?;
+    let of_listener = config.tcp.into_iter().next().map(|t| (t.backends, t.backend_tls, t.server_socket, t.health));
+    let (backends, tls, socket, health) = of_site.or(of_listener).ok_or("the line makes no server")?;
     let backend = backends.into_iter().next().ok_or("the line makes no server")?;
-    Ok((backend, tls, health, told(Severity::Warning)))
+    Ok(ServerLine { backend, tls, socket, health, track: None, warnings: told(Severity::Warning) })
 }
 
 /// A word that the reader of the configuration takes as it is.

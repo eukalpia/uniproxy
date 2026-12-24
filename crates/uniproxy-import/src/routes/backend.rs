@@ -1,10 +1,10 @@
 //! Бэкенд: список серверов и TLS к серверам.
 
-use crate::interp::{Ctx, Server};
+use crate::interp::{Ctx, Proxy, Server};
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::Duration;
-use uniproxy_config::model::{Address, Backend, BackendTls, HealthCheck, Sni};
+use uniproxy_config::model::{Address, Backend, BackendTls, HealthCheck, ServerSocket, Sni};
 
 /// The TLS settings of the servers of a route. What they agree on is for the route; where they do
 /// not, each has its own. A server without `ssl` is not affected by them.
@@ -87,6 +87,22 @@ fn names_of_requests(servers: &[(usize, &Server, BackendTls)], health: &HealthCh
             cx.diags.error(s.line, format!("проверка сервера \"{}\": на какое имя проверять сертификат, не сказано; добавьте check-sni <имя>", s.name));
         }
     }
+}
+
+/// How the servers of a route are connected to. What they agree on is for the route; where they do
+/// not, each has its own.
+pub(super) fn share_sockets(back: &Proxy, out: &mut [Backend]) -> ServerSocket {
+    let of_route = back.sockets.to_servers();
+    let each: Vec<_> = back.servers.iter().map(|s| s.params.socket.clone().or(&of_route)).collect();
+    if let [first, rest @ ..] = &*each
+        && rest.iter().all(|s| s == first)
+    {
+        return first.clone();
+    }
+    for (b, own) in out.iter_mut().zip(each) {
+        b.own_socket = (own != ServerSocket::default()).then(|| Box::new(own));
+    }
+    ServerSocket::default()
 }
 
 pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<Backend>> {

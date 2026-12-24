@@ -11,11 +11,12 @@ use super::cookie::server_cookie;
 use super::health::Named;
 use super::proxy_v2::decode_introduction;
 use super::server_check::decode_server_check;
+use super::server_socket::decode_server_socket;
 use super::track::track_of;
 use super::tls::{check_versions, decode_curves, decode_suites};
 use super::util::{bool_value, fields, get, null_error, parse_count, path_text, plain_typed, report, required, text, typed};
 
-const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas", "send_proxy", "proxy_v2", "disabled", "track", "maxqueue", "check", "on_marked_down", "on_marked_up", "max_reuse", "websocket"];
+const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas", "send_proxy", "proxy_v2", "disabled", "track", "maxqueue", "check", "on_marked_down", "on_marked_up", "max_reuse", "websocket", "socket"];
 
 /// Places for the servers of an SRV name, unless `replicas` says otherwise.
 const SRV_SERVERS: u16 = 10;
@@ -138,9 +139,16 @@ pub(super) fn decode_backend_tls(d: &mut Diags, node: &Node, base: BackendTls) -
     ok.then_some(t)
 }
 
-/// `to`: список, один адрес или один блок. `send_proxy` — для серверов, где он не задан,
-/// `route_tls` — `backend_tls` маршрута.
-pub(super) fn decode_backends(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, route_tls: &BackendTls, named: &[Named]) -> Option<Vec<Backend>> {
+/// Что сервер берёт от своего маршрута или листенера там, где сам молчит.
+pub(super) struct Around<'a> {
+    pub send_proxy: ProxyProtocol,
+    pub tls: BackendTls,
+    pub socket: ServerSocket,
+    pub named: &'a [Named],
+}
+
+/// `to`: список, один адрес или один блок.
+pub(super) fn decode_backends(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<Vec<Backend>> {
     let items: Vec<&Node> = match &node.kind {
         Kind::Seq(items) => {
             if items.is_empty() {
@@ -158,7 +166,7 @@ pub(super) fn decode_backends(d: &mut Diags, node: &Node, send_proxy: ProxyProto
     };
     let mut out: Vec<(Backend, Pos)> = Vec::new();
     for item in items {
-        let Some((backend, raw)) = decode_backend(d, item, send_proxy, route_tls, named) else {
+        let Some((backend, raw)) = decode_backend(d, item, around) else {
             continue;
         };
         if let Some((_, first)) = out.iter().find(|(b, _)| b.addr == backend.addr) {
@@ -175,14 +183,14 @@ pub(super) fn decode_backends(d: &mut Diags, node: &Node, send_proxy: ProxyProto
 }
 
 /// Один бэкенд. Возвращает сам бэкенд и исходный текст адреса для сообщений.
-fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, route_tls: &BackendTls, named: &[Named]) -> Option<(Backend, String)> {
+fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Backend, String)> {
     match &node.kind {
         Kind::Scalar { text, .. } => {
             let Scheme { tls, http2, rest } = Scheme::of(text);
             let (addr, srv) = backend_addr(d, node, &rest)?;
             let replicas = if srv { Replicas::Records(SRV_SERVERS) } else { Replicas::One };
             Some((
-                Backend { tls, http2, replicas, send_proxy, ..Backend::new(addr) },
+                Backend { tls, http2, replicas, send_proxy: around.send_proxy, ..Backend::new(addr) },
                 text.clone(),
             ))
         }
@@ -196,7 +204,7 @@ fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, route_t
                 backend_addr(d, n, &rest).map(|a| (a, t.to_string()))
             });
             let tls = match get(entries, "tls") {
-                Some(e) if matches!(e.value.kind, Kind::Map(_)) => decode_backend_tls(d, &e.value, route_tls.clone()).map(|own| (true, Some(Box::new(own)))),
+                Some(e) if matches!(e.value.kind, Kind::Map(_)) => decode_backend_tls(d, &e.value, around.tls.clone()).map(|own| (true, Some(Box::new(own)))),
                 Some(e) => bool_value(d, &e.value).map(|v| (v || scheme_tls, None)),
                 None => Some((scheme_tls, None)),
             };
@@ -207,6 +215,10 @@ fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, route_t
             let websocket_h1 = match get(entries, "websocket") {
                 Some(e) => websocket_h1(d, &e.value),
                 None => Some(false),
+            };
+            let own_socket = match get(entries, "socket") {
+                Some(e) => decode_server_socket(d, &e.value, around.socket.clone()).map(|own| Some(Box::new(own))),
+                None => Some(None),
             };
             let slowstart = match get(entries, "slowstart") {
                 Some(e) => typed(d, &e.value, value::parse_duration).map(Some),
@@ -245,7 +257,7 @@ fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, route_t
                 None => Some(false),
             };
             let check = match get(entries, "check") {
-                Some(e) => decode_server_check(d, &e.value, named, http2 == Some(true)).map(Some),
+                Some(e) => decode_server_check(d, &e.value, around.named, http2 == Some(true)).map(Some),
                 None => Some(None),
             };
             let track = match get(entries, "track") {
@@ -262,7 +274,7 @@ fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, route_t
             };
             let shutdown_when_down = only_action(d, entries, "on_marked_down", "shutdown-sessions");
             let shutdown_backups_when_up = only_action(d, entries, "on_marked_up", "shutdown-backup-sessions");
-            let introduction = decode_introduction(d, entries, send_proxy);
+            let introduction = decode_introduction(d, entries, around.send_proxy);
             let count = match get(entries, "replicas") {
                 Some(e) => plain_typed(d, &e.value, "ожидалось целое число", parse_replicas).map(Some),
                 None => Some(None),
@@ -294,6 +306,7 @@ fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, route_t
                     max_connections: max_connections?,
                     tls,
                     own_tls,
+                    own_socket: own_socket?,
                     http2: http2?,
                     websocket_h1: websocket_h1?,
                     slowstart: slowstart?,

@@ -71,7 +71,7 @@ impl Forwarder {
         let mut streams = Vec::new();
         for address in &def.bind {
             let (addr, opts) = sockopts::listener(address, &ListenOptions::default())?;
-            let shared = runtime.listen_with(addr, &opts, accepted.clone()).map_err(|e| sockopts::listen_error(addr, &e))?;
+            let shared = runtime.listen_with(addr, &opts, accepted).map_err(|e| sockopts::listen_error(addr, &e))?;
             note!("log_forwards {} listens on {}", def.name, shared.local_addr());
             streams.push(shared);
         }

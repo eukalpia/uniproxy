@@ -1,5 +1,6 @@
 //! Top-level keys: `listen` with socket options, `tls`, `limits` and `log`, and the `listen`
 //! of a TCP listener.
+use super::server_socket::keepalive;
 use super::{addr, quote};
 use crate::time::format_ms;
 use uniproxy_config::model::{AccessLog, Address, CertRef, ListenOptions, LogConfig, LogFormat, SaveSyn, SendHostname, SiteLog, TcpTls, TlsPolicy, TlsVersion, curve_names, suites_of_version};
@@ -35,6 +36,12 @@ pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
     }
     if let Some(d) = o.tcp_user_timeout {
         f.push(format!("tcp_user_timeout: {}", quote(&format_ms(d.as_millis() as u64))));
+    }
+    if let Some(k) = &o.keepalive {
+        f.push(format!("keepalive: {}", keepalive(k)));
+    }
+    if o.nolinger {
+        f.push("nolinger: true".into());
     }
     if o.proxy_protocol {
         f.push("proxy_protocol: accept".into());

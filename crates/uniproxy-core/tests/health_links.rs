@@ -343,7 +343,7 @@ fn route_pool(src: &str) -> Arc<Pool> {
     for backend in &l.backends {
         checks.add(backend, 1, &mut TlsBuilder::new(None)).unwrap();
         let uniproxy_config::model::Address::Ip(addr) = backend.addr else { panic!("{backend:?}") };
-        specs.push(ServerSpec::of(backend, Addrs::named(addr.to_string(), vec![addr]), None, Introduction::default()));
+        specs.push(ServerSpec::of(backend, &l.server_socket, Addrs::named(addr.to_string(), vec![addr]), None, Introduction::default()));
     }
     let pool = Pool::with_limits(specs, Algo::RoundRobin);
     rt::spawn(run_checks(pool.clone(), checks.done()));

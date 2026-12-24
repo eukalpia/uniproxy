@@ -9,6 +9,7 @@ use uniproxy_acl::cond::AclSet;
 use uniproxy_acl::ctx::{Ctx, TestCtx, TlsSession};
 use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
+use uniproxy_config::model::Config;
 use uniproxy_core::announce::{Client, Introduction};
 use uniproxy_core::lb::{Addrs, Algo, Pool, ServerSpec};
 use uniproxy_core::proxy_protocol::{ProxyInfo, Tlvs, fields_of, kind, parse};
@@ -77,11 +78,16 @@ fn a_server_without_send_proxy_gets_no_header() {
     assert_eq!(h.join().unwrap(), b"hi");
 }
 
+fn compile(config: &Config) -> Result<Introduction, String> {
+    let l = &config.tcp[0];
+    Introduction::compile(&l.backends[0], &l.backend_tls, &l.server_socket, &AclSet::new())
+}
+
 /// The introduction of a server with these lines in its block.
 fn introduction(lines: &str) -> Result<Introduction, String> {
     let yaml = format!("tcp:\n  - listen: 127.0.0.1:1\n    to:\n      - addr: 127.0.0.1:2\n{lines}");
     let config = uniproxy_config::from_yaml(&yaml, "t.yaml").unwrap_or_else(|e| panic!("{yaml}\n{e:?}"));
-    Introduction::compile(&config.tcp[0].backends[0], &config.tcp[0].backend_tls, &AclSet::new())
+    compile(&config)
 }
 
 /// What a header for `known` says: whether it names a client, and its fields.
@@ -164,7 +170,7 @@ fn the_name_of_the_client_is_a_part_of_what_is_said() {
     let of = |sni: &str, tls: bool| {
         let yaml = format!("tcp:\n  - listen: 127.0.0.1:1\n    to: {{ addr: \"127.0.0.1:2\", tls: {tls} }}\n    health: off\n    backend_tls: {{ sni: \"{sni}\" }}\n");
         let config = uniproxy_config::from_yaml(&yaml, "t.yaml").unwrap_or_else(|e| panic!("{yaml}\n{e:?}"));
-        Introduction::compile(&config.tcp[0].backends[0], &config.tcp[0].backend_tls, &AclSet::new())
+        compile(&config)
     };
     let intro = of("%[ssl_fc_sni]", true).unwrap();
     assert!(intro.asks());

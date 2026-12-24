@@ -32,3 +32,4 @@ pub mod tcp;
 pub mod tcp_rules;
 pub mod upstream;
 pub mod visit;
+pub mod way;

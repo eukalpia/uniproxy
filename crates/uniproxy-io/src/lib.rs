@@ -12,6 +12,7 @@
 
 mod sys;
 mod sockopt;
+pub mod connect;
 pub mod mem;
 pub mod inbox;
 pub mod inherit;
@@ -32,6 +33,7 @@ mod kqueue;
 #[cfg(target_os = "linux")]
 mod epoll;
 
+pub use connect::ConnectOpts;
 pub use driver::{ACCEPT_BATCH, Accepted, Completion, DATAGRAM_BATCH, Datagram, Driver, Notifier, Op, SockKey, Token};
 pub use parting::{Parting, may_mark};
 pub use readers::ManyReaders;

@@ -32,9 +32,9 @@ pub(crate) fn remove_pidfile() {
     }
 }
 
-/// `run: { user, group, chroot }`: resolves the names (before any chroot) and drops. Warns when
-/// the process stays root.
-pub(crate) fn drop_privileges(run: &uniproxy_config::model::RunAs) -> Result<(), String> {
+/// `run: { user, group, chroot }`: resolves the names (before any chroot) and drops all but `keep`.
+/// Warns when the process stays root.
+pub(crate) fn drop_privileges(run: &uniproxy_config::model::RunAs, keep: uniproxy_io::privs::Rights) -> Result<(), String> {
     use uniproxy_io::privs;
     if run.user.is_none() && run.group.is_none() && run.chroot.is_none() {
         if uniproxy_io::effective_uid() == 0 {
@@ -65,6 +65,7 @@ pub(crate) fn drop_privileges(run: &uniproxy_config::model::RunAs) -> Result<(),
         user,
         group,
         chroot: run.chroot.clone(),
+        keep,
     })
     .map_err(|e| format!("run: {e}"))?;
     note!(

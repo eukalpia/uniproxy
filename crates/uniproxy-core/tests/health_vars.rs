@@ -52,7 +52,7 @@ fn pool_of(src: &str) -> Arc<Pool> {
     for b in &l.backends {
         checks.add(b, 1, &mut TlsBuilder::new(None)).unwrap();
         let uniproxy_config::model::Address::Ip(addr) = b.addr else { panic!("{b:?}") };
-        specs.push(ServerSpec::of(b, Addrs::named(addr.to_string(), vec![addr]), None, Introduction::default()));
+        specs.push(ServerSpec::of(b, &l.server_socket, Addrs::named(addr.to_string(), vec![addr]), None, Introduction::default()));
     }
     let pool = Pool::with_limits(specs, Algo::RoundRobin);
     rt::spawn(run_checks(pool.clone(), checks.done()));

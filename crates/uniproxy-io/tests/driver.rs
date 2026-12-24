@@ -240,7 +240,7 @@ fn parts_are_sent_one_after_another() {
 fn fast_open_without_a_cookie_sends_after_the_handshake() {
     let mut d = Driver::new().unwrap();
     let (l, a) = listener();
-    let s = sock::tcp_for_with(&a, &sock::StreamOpts { tfo: true, ..Default::default() }).unwrap();
+    let s = uniproxy_io::connect::socket_for(a.into(), &uniproxy_io::ConnectOpts { tfo: true, ..Default::default() }).unwrap();
     d.connect(&s, a.into(), 1);
     assert!(matches!(one(&mut d, 1), Op::Connect(Ok(()))));
     match d.send_now(&s, b"hi") {

@@ -1,13 +1,12 @@
 //! TCP-листенер.
 
-use std::net::SocketAddr;
-
 use super::backend::{Backend, BackendTls};
 use super::health::HealthCheck;
 use super::log::{SiteLog, TcpLogging};
-use super::listen::{Address, ListenOptions, TcpKeepAlive};
+use super::listen::{Address, ListenOptions};
 use super::proxy::Balance;
 use super::route::{NamedText, RuleText};
+use super::server_socket::ServerSocket;
 use super::timeouts::TcpTimeouts;
 use super::tls::TcpTls;
 
@@ -43,14 +42,8 @@ pub struct TcpListener {
     pub abort_on_close: bool,
     /// Параметры сокета слушателя (объектная форма `listen`).
     pub listen_opts: ListenOptions,
-    /// Keep-alive соединений к бэкендам (HAProxy `option srvtcpka`).
-    pub server_keepalive: Option<TcpKeepAlive>,
-    /// Соединения к бэкендам закрываются сбросом (HAProxy `option nolinger`, сторона сервера).
-    pub server_nolinger: bool,
-    /// Адрес, с которого подключаться к бэкендам (HAProxy `source`). Порт 0: любой.
-    pub source: Option<SocketAddr>,
-    /// TCP Fast Open при подключении к бэкендам (Linux).
-    pub server_tfo: bool,
+    /// Как открываются соединения к серверам.
+    pub server_socket: ServerSocket,
     pub logging: TcpLogging,
     /// The log settings of the listener when its `log` is an object (see `SiteLog`).
     pub log: Option<SiteLog>,

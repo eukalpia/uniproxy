@@ -3,26 +3,21 @@
 //! servers. [`check`] asks the system about all of them at load, so an option it refuses fails
 //! the configuration with its name instead of failing later, per connection.
 
+use std::collections::HashSet;
 use std::io;
 use std::net::SocketAddr;
 
 use uniproxy_addr::{Addr, UnixAddr};
 use uniproxy_config::Config;
-use uniproxy_config::model::{Address, ListenOptions, SaveSyn, TcpKeepAlive, TcpListener};
-use uniproxy_io::privs;
-use uniproxy_io::sock::{self, KeepAlive, ListenOpts, StreamOpts, SynFrom};
+use uniproxy_config::model::{Action, Address, ListenOptions, SaveSyn, ServerSocket, Transparent};
+use uniproxy_core::lb::ServerSpec;
+use uniproxy_core::way::{self, keepalive};
+use uniproxy_io::connect::{self, ConnectOpts};
+use uniproxy_io::privs::{self, Rights};
+use uniproxy_io::sock::{self, ListenOpts, StreamOpts, SynFrom};
 use uniproxy_io::sockbuf::Buffers;
 use uniproxy_io::unix::Access;
 use uniproxy_rt::note;
-
-/// Seconds for a keep-alive setting (the config keeps these at least one second).
-fn keepalive(k: &TcpKeepAlive) -> KeepAlive {
-    KeepAlive {
-        idle: k.idle.map(|d| d.as_secs() as u32),
-        interval: k.interval.map(|d| d.as_secs() as u32),
-        count: k.count,
-    }
-}
 
 /// The address and socket options of a listener. `:80` means every address of the machine, IPv6
 /// and IPv4 in one socket (IPv4 only where the system has no IPv6).
@@ -109,19 +104,6 @@ pub(crate) fn accepted_opts(o: &ListenOptions) -> StreamOpts {
         keepalive: o.keepalive.as_ref().map(keepalive),
         nolinger: o.nolinger,
         user_timeout: o.tcp_user_timeout.map(|d| d.as_millis() as u32),
-        source: None,
-        tfo: false,
-    }
-}
-
-/// Options of every connection a tcp listener makes to its servers.
-pub(crate) fn server_opts(t: &TcpListener) -> StreamOpts {
-    StreamOpts {
-        keepalive: t.server_keepalive.as_ref().map(keepalive),
-        nolinger: t.server_nolinger,
-        user_timeout: None,
-        source: t.source,
-        tfo: t.server_tfo,
     }
 }
 
@@ -175,22 +157,86 @@ pub(crate) fn check(config: &Config) -> Result<(), String> {
         let n = i + 1;
         listener(&t.listen, &t.listen_opts).map_err(|e| format!("tcp listener {n}: {e}"))?;
         probe_accepted(&accepted_opts(&t.listen_opts)).map_err(|e| format!("tcp listener {n}: {e}"))?;
-        // The probe binds `source` on port 0: it checks that the address is local, and does not
-        // fail on a port an old worker still uses during a reload. The family follows `source`;
-        // without it the probe uses IPv4 (the options do not depend on it).
-        let mut probe = server_opts(t);
-        let family = match probe.source {
-            Some(src) => {
-                probe.source = Some(SocketAddr::new(src.ip(), 0));
-                src
-            }
-            None => SocketAddr::from(([0, 0, 0, 0], 0)),
-        };
-        sock::tcp_for_with(&family, &probe)
-            .map(drop)
-            .map_err(|e| format!("tcp listener {n}: server side: {e}"))?;
+    }
+    check_servers(config, false)
+}
+
+/// The settings of the connections to every server that has some, and whose they are.
+fn to_servers(config: &Config) -> impl Iterator<Item = (String, &ServerSocket)> {
+    let of_sites = config.sites.iter().flat_map(|site| {
+        let proxies = site.routes.iter().filter_map(|r| match &r.action {
+            Action::Proxy(p) => Some(p),
+            _ => None,
+        });
+        proxies.map(move |p| (site.host.to_string(), &p.server_socket, &p.backends))
+    });
+    let of_listeners = config.tcp.iter().enumerate().map(|(i, t)| (format!("tcp listener {}", i + 1), &t.server_socket, &t.backends));
+    of_sites.chain(of_listeners).flat_map(|(whose, route, servers)| {
+        servers.iter().map(move |b| b.socket_as(route)).filter(|s| **s != ServerSocket::default()).map(move |s| (whose.clone(), s))
+    })
+}
+
+/// The rights of root that these connections need.
+pub(crate) fn servers_need(config: &Config) -> Rights {
+    let mut need = Rights::default();
+    for (_, s) in to_servers(config) {
+        let ports = s.source.map(|s| s.ports.map_or(s.addr.port(), |(first, _)| first));
+        // (A client may come from such a port itself.)
+        need.net_bind_service |= matches!(ports, Some(1..1024)) || s.transparent == Some(Transparent::Client);
+        need.net_raw |= s.transparent.is_some() || s.interface.is_some();
+    }
+    need
+}
+
+/// Whether the system connects to the servers as the configuration says. `now`: and this process
+/// may; without it, that is not asked, since another process may have more rights.
+pub(crate) fn check_servers(config: &Config, now: bool) -> Result<(), String> {
+    let mut known = HashSet::new();
+    let refused = |e: &io::Error| now || e.kind() != io::ErrorKind::PermissionDenied;
+    for (whose, s) in to_servers(config) {
+        if let Some(opts) = way::options(s)
+            && known.insert(opts.clone())
+            && let Err(e) = probe_connect(&opts)
+            && refused(&e)
+        {
+            return Err(format!("{whose}: server_socket: {e}"));
+        }
+        if s.transparent.is_some()
+            && let Err(e) = connect::may_be_foreign()
+            && refused(&e)
+        {
+            return Err(format!("{whose}: {}", not_foreign(&e)));
+        }
     }
     Ok(())
+}
+
+/// The same for a server that is added while the proxy runs.
+pub(crate) fn check_newcomer(spec: &ServerSpec) -> Result<(), String> {
+    if let Some(opts) = &spec.way {
+        probe_connect(opts).map_err(|e| e.to_string())?;
+    }
+    if spec.send_proxy.is_masked() {
+        connect::may_be_foreign().map_err(|e| not_foreign(&e))?;
+    }
+    Ok(())
+}
+
+fn not_foreign(e: &io::Error) -> String {
+    let hint = if e.kind() == io::ErrorKind::PermissionDenied { ": it needs CAP_NET_RAW" } else { "" };
+    format!("server_socket.transparent: this process may not connect from the address of somebody else ({e}){hint}")
+}
+
+/// Opens a socket as for a connection and leaves it at that. It tells whether `source` is an address
+/// of this machine; the port may be one that a worker before this one still uses.
+fn probe_connect(opts: &ConnectOpts) -> io::Result<()> {
+    let mut opts = opts.clone();
+    let mut to = SocketAddr::from(([127, 0, 0, 1], 0));
+    if let Some(source) = &mut opts.source {
+        source.addr.set_port(0);
+        to = source.addr;
+    }
+    connect::socket_for(to.into(), &opts).map(drop)
 }
 
 fn probe_accepted(opts: &StreamOpts) -> io::Result<()> {

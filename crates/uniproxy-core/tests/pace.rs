@@ -60,7 +60,6 @@ fn listener(server: SocketAddr, limits: &str, rules: &[&str], idle: Duration) ->
         gate: Gate::new("t", 100, Global::new(100)),
         proxy_header_timeout: Duration::from_secs(1),
         rules: TcpRules::compile(&[], &texts, acls(limits)).unwrap().map(Arc::new),
-        server_opts: Default::default(),
     };
     let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = l.local_addr().unwrap();

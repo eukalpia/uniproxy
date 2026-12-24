@@ -31,6 +31,7 @@ mod run_identity;
 mod review;
 mod schema;
 mod server_options;
+mod server_socket;
 mod syntax;
 mod tls_params;
 mod stick;

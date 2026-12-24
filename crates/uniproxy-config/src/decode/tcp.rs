@@ -5,11 +5,12 @@ use crate::model::*;
 use crate::syntax::{Kind, Node};
 use crate::value;
 
-use super::backend::{decode_backend_tls, decode_backends};
+use super::backend::{Around, decode_backend_tls, decode_backends};
 use super::bandwidth::limits_first;
 use super::health::{Named, decode_health, default_tcp_health};
 use super::server_check::check_server_checks;
-use super::listen_opts::{Role, decode_listener, decode_server};
+use super::server_socket;
+use super::listen_opts::{Role, decode_listener};
 use super::log::decode_site_log;
 use super::mail::{AlertsPatch, complete, decode_alerts};
 use super::rules::{decode_acls, decode_rule_list};
@@ -26,6 +27,7 @@ const TCP_KEYS: &[&str] = &[
     "timeouts",
     "tls",
     "backend_tls",
+    "server_socket",
     "acls",
     "tcp_request",
     "accept_proxy",
@@ -34,10 +36,6 @@ const TCP_KEYS: &[&str] = &[
     "max_connections_per_second",
     "retries",
     "abort_on_close",
-    "server_keepalive",
-    "server_nolinger",
-    "source",
-    "server_tfo",
     "log",
     "dontlog_normal",
     "dontlog_null",
@@ -81,8 +79,14 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
         Some(e) => decode_backend_tls(d, &e.value, BackendTls::default()),
         None => Some(BackendTls::default()),
     };
-    let route_tls = backend_tls.clone().unwrap_or_default();
-    let backends = to_node.zip(send_proxy).and_then(|(n, send_proxy)| decode_backends(d, n, send_proxy, &route_tls, named)).and_then(|list| {
+    let server_socket = server_socket::of_route(d, entries);
+    let around = Around {
+        send_proxy: send_proxy.unwrap_or(ProxyProtocol::Off),
+        tls: backend_tls.clone().unwrap_or_default(),
+        socket: server_socket.clone().unwrap_or_default(),
+        named,
+    };
+    let backends = to_node.zip(send_proxy).and_then(|(n, _)| decode_backends(d, n, &around)).and_then(|list| {
         // What the TCP listeners do not do is an error, not a key without effect. `maxqueue` is for
         // clients that belong to a server, and nothing ties them to one here.
         if list.iter().any(|b| b.track.is_some() || b.maxqueue > 0 || b.cookie.is_some() || b.minconn.is_some()) {
@@ -153,7 +157,6 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
         },
     };
 
-    let server = decode_server(d, entries)?;
     let (addr, listen_opts, listen_pos) = listen?;
     let (backends, health) = (backends?, health?);
     let alerts = match get(entries, "alerts") {
@@ -172,10 +175,7 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
             alerts: alerts?,
             listen: addr,
             listen_opts,
-            server_keepalive: server.keepalive,
-            server_nolinger: server.nolinger,
-            source: server.source,
-            server_tfo: server.tfo,
+            server_socket: server_socket?,
             logging: TcpLogging { on: log?, dontlog_normal: dontlog_normal?, dontlog_null: dontlog_null? },
             log: site_log?,
             backends,

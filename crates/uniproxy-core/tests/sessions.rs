@@ -56,7 +56,6 @@ fn proxy(name: &'static str, accept_proxy: bool) -> Proxy {
                 gate: Gate::new(name, 100, Global::new(100)),
                 proxy_header_timeout: Duration::from_secs(5),
                 rules: None,
-                server_opts: Default::default(),
             };
             let journal = Rc::new(move |v: &uniproxy_core::visit::Visit| {
                 let _ = ended.send(v.end);

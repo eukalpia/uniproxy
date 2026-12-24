@@ -231,7 +231,10 @@ impl<'a> Choice<'a> {
                     // The log names the server that could not be reached, as HAProxy's does.
                     ex.server = Some(server.addr());
                     if let Some(why) = why {
-                        server.passive().report_connect(false);
+                        // It is not down because a client has no address that it can be shown.
+                        if !rt::failed_here(&why) {
+                            server.passive().report_connect(false);
+                        }
                         server.unreachable(&why);
                     }
                     if !(self.route.retry_on.conn_failure && tries.left()) {

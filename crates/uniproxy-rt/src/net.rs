@@ -17,6 +17,8 @@ use std::task::{Context, Poll};
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_io::path::PathState;
+use uniproxy_io::ConnectOpts;
+use uniproxy_io::connect::socket_for;
 use uniproxy_io::sock::{self, ListenOpts, StreamOpts};
 use uniproxy_io::{Accepted, Datagram, Op, Parting, Sock, SockKey, Token};
 
@@ -201,14 +203,13 @@ impl TcpStream {
     }
 
     pub async fn connect(addr: impl Into<Addr>) -> io::Result<TcpStream> {
-        TcpStream::connect_with(addr, &StreamOpts::default()).await
+        TcpStream::connect_with(addr, &ConnectOpts::default()).await
     }
 
-    /// Connects with the connection options `opts` (keep-alive, linger, `source`, TFO), which are
-    /// for TCP only.
-    pub async fn connect_with(addr: impl Into<Addr>, opts: &StreamOpts) -> io::Result<TcpStream> {
+    /// Connects as `opts` say, which are for TCP only.
+    pub async fn connect_with(addr: impl Into<Addr>, opts: &ConnectOpts) -> io::Result<TcpStream> {
         let addr = addr.into();
-        let s = TcpStream::from_sock(sock::stream_for(addr, opts)?);
+        let s = TcpStream::from_sock(socket_for(addr, opts)?);
         match OpFuture::new(s.sock.get(), Submit::Connect(addr)).await {
             Op::Connect(r) => r.map(|()| s),
             _ => unreachable!("connect produced another op"),

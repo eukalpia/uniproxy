@@ -26,7 +26,6 @@ pub(crate) fn cfg() -> TcpProxyConfig {
         gate: Gate::new("t", 10_000, Global::new(10_000)),
         proxy_header_timeout: Duration::from_millis(200),
         rules: None,
-        server_opts: Default::default(),
     }
 }
 

@@ -5,7 +5,8 @@
 use super::Ctx;
 use super::logging::GlobalOpts;
 use crate::lexer::Word;
-use uniproxy_config::model::{Address, ListenOptions};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use uniproxy_config::model::{Address, ListenOptions, Source};
 use uniproxy_config::value::{self, parse_address};
 
 /// `unix-bind` of the global section.
@@ -91,6 +92,35 @@ pub(super) fn of_server(text: &str, port: Option<u16>) -> Result<Address, String
         Address::Any { .. } => Err("нужен хост, а не один порт".into()),
         address => of_family(family, address),
     }
+}
+
+/// The address of `source`: an IP, `*` or nothing for any, with a port or a range of them.
+pub(super) fn of_source(text: &str) -> Result<Source, String> {
+    let Place::Inet(family, at) = split(text)? else { return Err("unix-сокет не бывает адресом, с которого подключаются".into()) };
+    let ip = |ip: &str| -> Option<IpAddr> {
+        match (ip, family) {
+            ("" | "*", Some(6)) => Some(Ipv6Addr::UNSPECIFIED.into()),
+            ("" | "*", _) => Some(Ipv4Addr::UNSPECIFIED.into()),
+            _ => ip.strip_prefix('[').and_then(|ip| ip.strip_suffix(']')).unwrap_or(ip).parse().ok(),
+        }
+    };
+    // What comes after the last colon is the port if an address is left before it.
+    let with_ports = at.rsplit_once(':').and_then(|(before, ports)| Some((ip(before)?, ports)));
+    let (ip, ports) = with_ports.or_else(|| Some((ip(at)?, ""))).ok_or("ожидался IP-адрес, имена не переносятся")?;
+    if family.is_some_and(|v| (v == 4) != ip.is_ipv4()) {
+        return Err(format!("это не адрес IPv{}", family.unwrap_or_default()));
+    }
+    let port = |p: &str| if p.is_empty() { Ok(0) } else { p.parse::<u16>().map_err(|_| format!("\"{p}\" — не порт")) };
+    Ok(match ports.split_once('-') {
+        Some((first, last)) if first != last => {
+            let (first, last) = (port(first)?, port(last)?);
+            if first == 0 || last < first {
+                return Err(format!("диапазон портов {ports} пуст"));
+            }
+            Source { addr: SocketAddr::new(ip, 0), ports: Some((first, last)) }
+        }
+        one => Source { addr: SocketAddr::new(ip, port(one.map_or(ports, |(first, _)| first))?), ports: None },
+    })
 }
 
 enum Place<'a> {

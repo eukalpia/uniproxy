@@ -45,7 +45,6 @@ fn after(clients: usize, servers: Vec<SocketAddr>, rules: &[&str], accept_proxy:
         gate: Gate::new("t", 100, Global::new(100)),
         proxy_header_timeout: Duration::from_secs(2),
         rules: TcpRules::compile(&[], &rules, Default::default()).unwrap().map(Arc::new),
-        server_opts: Default::default(),
     };
     rt::block_on(async move {
         let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();

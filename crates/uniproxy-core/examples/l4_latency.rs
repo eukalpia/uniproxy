@@ -27,7 +27,6 @@ fn config() -> TcpProxyConfig {
         gate: uniproxy_core::gate::Gate::new("bench", 100_000, uniproxy_core::gate::Global::new(100_000)),
         proxy_header_timeout: Duration::from_secs(5),
         rules: None,
-        server_opts: Default::default(),
     }
 }
 

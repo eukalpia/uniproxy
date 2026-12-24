@@ -63,6 +63,71 @@ pub struct Drop {
     pub user: Option<Account>,
     pub group: Option<u32>,
     pub chroot: Option<std::path::PathBuf>,
+    pub keep: Rights,
+}
+
+/// Rights of root that outlive the change to another user (capabilities of Linux; other systems
+/// have none of what they are for).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rights {
+    /// `CAP_NET_ADMIN`: marking packets.
+    pub net_admin: bool,
+    /// `CAP_NET_BIND_SERVICE`: connecting from a port below 1024.
+    pub net_bind_service: bool,
+    /// `CAP_NET_RAW`: connecting from an address of somebody else, or through one interface.
+    pub net_raw: bool,
+}
+
+impl Rights {
+    /// The bits of the kernel's sets.
+    #[cfg(target_os = "linux")]
+    fn bits(self) -> u32 {
+        const CAP_NET_BIND_SERVICE: u32 = 10;
+        const CAP_NET_ADMIN: u32 = 12;
+        const CAP_NET_RAW: u32 = 13;
+        let bit = |on: bool, n: u32| u32::from(on) << n;
+        bit(self.net_bind_service, CAP_NET_BIND_SERVICE) | bit(self.net_admin, CAP_NET_ADMIN) | bit(self.net_raw, CAP_NET_RAW)
+    }
+
+    /// Before the user changes: this thread, and those that it starts later, do not lose all.
+    fn hold(self) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        if self != Rights::default() {
+            // SAFETY: this option takes a number.
+            check(unsafe { libc::prctl(libc::PR_SET_KEEPCAPS, 1 as libc::c_ulong) }, "prctl(PR_SET_KEEPCAPS)")?;
+        }
+        Ok(())
+    }
+
+    /// After it: these and no others, as far as root had them (in a container it may have less).
+    fn take(self) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        if self != Rights::default() {
+            #[repr(C)]
+            struct Header {
+                version: u32,
+                pid: libc::c_int,
+            }
+            #[repr(C)]
+            #[derive(Clone, Copy, Default)]
+            struct Data {
+                effective: u32,
+                permitted: u32,
+                inheritable: u32,
+            }
+            // _LINUX_CAPABILITY_VERSION_3: two sets of 32 bits each; pid 0 is the calling thread.
+            let mut header = Header { version: 0x2008_0522, pid: 0 };
+            let mut had = [Data::default(); 2];
+            // SAFETY: both structures have the layout of the kernel's for this version, of which it
+            // writes two sets. (It writes the version if it does not know ours, and then fails.)
+            check(unsafe { libc::syscall(libc::SYS_capget, &raw mut header, had.as_mut_ptr()) } as libc::c_int, "capget")?;
+            let bits = self.bits() & had[0].permitted;
+            let ours = [Data { effective: bits, permitted: bits, inheritable: 0 }, Data::default()];
+            // SAFETY: as above; the sets are only read.
+            check(unsafe { libc::syscall(libc::SYS_capset, &raw mut header, ours.as_ptr()) } as libc::c_int, "capset")?;
+        }
+        Ok(())
+    }
 }
 
 fn check(r: libc::c_int, what: &str) -> io::Result<()> {
@@ -102,8 +167,15 @@ pub fn drop_privileges(d: &Drop) -> io::Result<()> {
         check(unsafe { libc::setgid(g) }, "setgid")?;
     }
     if let Some(u) = &d.user {
+        let was_root = crate::effective_uid() == 0;
+        if was_root && u.uid != 0 {
+            d.keep.hold()?;
+        }
         // SAFETY: plain syscall.
         check(unsafe { libc::setuid(u.uid) }, "setuid")?;
+        if was_root && u.uid != 0 {
+            d.keep.take()?;
+        }
         if u.uid != 0 {
             // Regaining root must fail now; if it works, the drop was ineffective.
             // SAFETY: plain syscall; on (unexpected) success we abort below.

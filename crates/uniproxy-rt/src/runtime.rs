@@ -158,13 +158,13 @@ impl SharedListener {
         match &*self.inner {
             Inner::PerThread { socks, .. } => {
                 let s = socks.lock().unwrap()[ctx.index].take().expect("local() called twice on a thread");
-                LocalAccept::Own(TcpListener::from_sock(s).with_accepted(self.accepted.clone()))
+                LocalAccept::Own(TcpListener::from_sock(s).with_accepted(self.accepted))
             }
             Inner::Distributed { sock, txs, rxs, .. } => {
                 if ctx.index == 0 {
                     let (s, file) = sock.lock().unwrap().take().expect("local() called twice on thread 0");
                     let txs = txs.lock().unwrap().take().expect("senders");
-                    spawn(distribute(TcpListener::from_sock(s).with_accepted(self.accepted.clone()), txs, file));
+                    spawn(distribute(TcpListener::from_sock(s).with_accepted(self.accepted), txs, file));
                 }
                 let rx = rxs.lock().unwrap()[ctx.index].take().expect("local() called twice on a thread");
                 LocalAccept::Handed(rx)

@@ -1,6 +1,6 @@
 //! TCP-фронтенд: по одному слушателю на bind, проверка `tcp-request` и выбор бэкенда.
 
-use super::backend::{backend_list, share_tls};
+use super::backend::{backend_list, share_sockets, share_tls};
 use super::{bind_tls, default_target};
 use super::health::health_of;
 use super::listen::limit;
@@ -9,9 +9,9 @@ use super::rules::{rule_text, select_acls};
 use super::timeouts::tcp_timeouts;
 use super::validate::check_auth;
 use crate::extras::SRC_FILE;
-use crate::interp::{CondSrc, Ctx, Mode, Proxy, Server};
+use crate::interp::{Bind, CondSrc, Ctx, Mode, Proxy, Server};
 use std::collections::{HashMap, HashSet};
-use uniproxy_config::model::{Balance, NamedText, RuleText, TcpListener, TcpLogging};
+use uniproxy_config::model::{Balance, ListenOptions, NamedText, RuleText, TcpListener, TcpLogging, Transparent};
 use uniproxy_core::tcp_rules::TcpRules;
 
 /// Разбор сообщения вида `haproxy.cfg:N: текст` или `haproxy.cfg:N, byte K: текст` в (строка, текст).
@@ -159,6 +159,10 @@ pub(super) fn tcp_frontend(
     let Some(tcp_tls) = share_tls(&servers, &mut backends_out, false, &health, cx) else {
         return Vec::new();
     };
+    let server_socket = share_sockets(back, &mut backends_out);
+    if [&server_socket].into_iter().chain(backends_out.iter().filter_map(|b| b.own_socket.as_deref())).any(|s| matches!(s.transparent, Some(Transparent::Format(_)))) {
+        cx.diags.error(back.line, format!("usesrc hdr_ip(...) в бэкенде \"{name}\": в TCP нет заголовков, HAProxy не соединил бы никого"));
+    }
     if !check_tcp(back, &servers, cx) {
         return Vec::new();
     }
@@ -187,11 +191,8 @@ pub(super) fn tcp_frontend(
             max_connections_per_second,
             retries,
             abort_on_close: back.persist.abort_on_close.unwrap_or(false),
-            listen_opts: b.extra.sock.clone(),
-            server_keepalive: None,
-            server_nolinger: false,
-            source: None,
-            server_tfo: false,
+            listen_opts: accepted(p, b),
+            server_socket: server_socket.clone(),
             logging: TcpLogging {
                 on: p.logs.on,
                 dontlog_normal: p.site.dontlog_normal.is_some(),
@@ -199,6 +200,12 @@ pub(super) fn tcp_frontend(
             },
         })
         .collect()
+}
+
+fn accepted(p: &Proxy, b: &Bind) -> ListenOptions {
+    let mut sock = b.extra.sock.clone();
+    p.sockets.accepted(&b.addr, &mut sock);
+    sock
 }
 
 fn tcp_retries(back: &Proxy, cx: &mut Ctx<'_>) -> Option<u32> {

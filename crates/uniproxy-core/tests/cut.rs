@@ -44,7 +44,6 @@ fn cfg() -> TcpProxyConfig {
         gate: Gate::new("t", 100, Global::new(100)),
         proxy_header_timeout: Duration::from_millis(50),
         rules: None,
-        server_opts: Default::default(),
     }
 }
 

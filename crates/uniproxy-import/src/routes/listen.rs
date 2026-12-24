@@ -10,6 +10,7 @@ pub(super) type Slot<T> = Option<(T, usize)>;
 /// The options of a bind, with the limits of its frontend.
 fn sock_of(p: &Proxy, b: &Bind, cx: &mut Ctx<'_>) -> ListenOptions {
     let mut sock = b.extra.sock.clone();
+    p.sockets.accepted(&b.addr, &mut sock);
     sock.proxy_protocol = b.accept_proxy;
     sock.max_connections = limit(p.maxconn, "maxconn", cx);
     sock.max_connections_per_second = limit(p.session_rate, "rate-limit sessions", cx);
@@ -26,7 +27,18 @@ pub(super) fn limit(n: Option<(u64, usize)>, what: &str, cx: &mut Ctx<'_>) -> Op
 }
 
 pub(super) fn merge_sock(slot: &mut Slot<ListenOptions>, p: &Proxy, b: &Bind, label: &str, cx: &mut Ctx<'_>) {
-    let sock = sock_of(p, b, cx);
+    let mut sock = sock_of(p, b, cx);
+    if let Some((first, first_line)) = slot
+        && (&first.keepalive, first.nolinger) != (&sock.keepalive, sock.nolinger)
+    {
+        cx.diags.warn(
+            b.line,
+            format!("tcpka или nolinger {label} не такие, как у bind в строке {first_line}, а слушатель на порт один: keep-alive включён, если его просит хотя бы один фронтенд, nolinger — если все"),
+        );
+        first.keepalive = first.keepalive.take().or(sock.keepalive);
+        first.nolinger &= sock.nolinger;
+        (sock.keepalive, sock.nolinger) = (first.keepalive.clone(), first.nolinger);
+    }
     match slot {
         None => *slot = Some((sock, b.line)),
         Some((first, first_line)) if *first != sock => {

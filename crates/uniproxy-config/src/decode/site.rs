@@ -24,7 +24,7 @@ use super::tls::{decode_client_auth, decode_tls};
 use super::util::{block, fields, get, text, typed, valid_ident};
 
 const SITE_KEYS: &[&str] = &[
-    "to", "balance", "hash", "health", "timeouts", "backend_tls", "routes", "tls", "rate_limit", "bandwidth", "http", "response_headers", "acls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay",
+    "to", "balance", "hash", "health", "timeouts", "backend_tls", "server_socket", "routes", "tls", "rate_limit", "bandwidth", "http", "response_headers", "acls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay",
     "http_request", "http_response", "http_after_response", "compress", "cache", "client_auth", "errorfiles", "errors",
     "unique_id", "captures", "options", "fastcgi", "log", "alerts",
 ];
@@ -220,7 +220,7 @@ fn check_site_targets(
         _ => {}
     }
     if routes_entry.is_some() {
-        for key in ["balance", "hash", "health", "backend_tls", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "fastcgi"] {
+        for key in ["balance", "hash", "health", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay", "fastcgi"] {
             if let Some(e) = get(entries, key) {
                 d.err(e.key_pos, format!("ключ \"{key}\" задаётся в маршруте, когда у сайта есть routes"), None);
             }

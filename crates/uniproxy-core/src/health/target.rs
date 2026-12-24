@@ -7,6 +7,7 @@
 use std::net::SocketAddr;
 
 use uniproxy_addr::Addr;
+use uniproxy_rt::ConnectOpts;
 
 use super::CheckParams;
 use crate::announce::{Announce, Introduction};
@@ -35,6 +36,9 @@ pub(super) struct Plan {
     pub addrs: Vec<Addr>,
     pub tls: Option<ServerTls>,
     pub announced: Option<Announce>,
+    /// From where, and how. Never with the first data in the first packet: a check is to see whether
+    /// the server takes a connection.
+    pub opts: ConnectOpts,
 }
 
 /// The plan for a check `p` of `server`, whose address may be another one each time.
@@ -72,5 +76,6 @@ pub(super) fn plan(server: &Server, p: &CheckParams) -> Result<Plan, String> {
         true => own.announce(None, None),
         false => Introduction::from(v).announce(None, None),
     });
-    Ok(Plan { addrs, tls, announced })
+    let opts = ConnectOpts { tfo: false, ..server.way().map(|w| (**w).clone()).unwrap_or_default() };
+    Ok(Plan { addrs, tls, announced, opts })
 }

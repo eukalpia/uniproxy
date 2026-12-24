@@ -137,7 +137,7 @@ pub(crate) fn sysctl_int(name: &std::ffi::CStr) -> Option<i32> {
 }
 
 /// TCP keep-alive probing of one socket. Unset fields keep the OS default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct KeepAlive {
     /// Idle seconds before the first probe (`TCP_KEEPIDLE`; `TCP_KEEPALIVE` on macOS).
     pub idle: Option<u32>,
@@ -147,19 +147,15 @@ pub struct KeepAlive {
     pub count: Option<u32>,
 }
 
-/// Options of one connection, applied to an accepted socket (`apply_stream`) or to a socket
-/// made for connect (`tcp_for_with`, which also reads `source` and `tfo`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// Options of one connection, whichever side has opened it. (For a connection of ours there is
+/// more, see [`ConnectOpts`](crate::connect::ConnectOpts).)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct StreamOpts {
     pub keepalive: Option<KeepAlive>,
     /// Close with a reset: `SO_LINGER` on with a zero timeout.
     pub nolinger: bool,
     /// `TCP_USER_TIMEOUT` in milliseconds (Linux).
     pub user_timeout: Option<u32>,
-    /// Local address bound before connect (connect side only).
-    pub source: Option<SocketAddr>,
-    /// TCP Fast Open on connect (connect side only; Linux).
-    pub tfo: bool,
 }
 
 fn family(addr: &SocketAddr) -> libc::c_int {
@@ -334,33 +330,7 @@ pub(crate) fn is_datagram(s: &impl AsRawFd) -> bool {
     sys::getsockopt_int(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_TYPE).is_ok_and(|kind| kind == libc::SOCK_DGRAM)
 }
 
-/// An unconnected socket to connect to `addr`. The options are for TCP: a unix socket has none of
-/// them.
-pub fn stream_for(addr: Addr, opts: &StreamOpts) -> io::Result<Sock> {
-    match addr {
-        Addr::Ip(a) => tcp_for_with(&a, opts),
-        Addr::Unix(_) => unix::socket(),
-    }
-}
-
-/// Like [`tcp_for`], with the connection options applied before connect: keep-alive,
-/// linger, user timeout, `source` (bind) and TCP Fast Open.
-pub fn tcp_for_with(addr: &SocketAddr, opts: &StreamOpts) -> io::Result<Sock> {
-    let s = tcp_for(addr)?;
-    apply_stream(&s, opts)?;
-    let fd = s.as_raw_fd();
-    crate::sockbuf::apply_server(fd)?;
-    if opts.tfo {
-        crate::sockopt::set_tfo_connect(fd)?;
-    }
-    if let Some(src) = &opts.source {
-        crate::sockopt::bind_source(fd, src)?;
-    }
-    Ok(s)
-}
-
-/// Applies the per-connection options that do not depend on the direction (keep-alive,
-/// linger, user timeout). Used on accepted sockets and on connect sockets.
+/// Applies the options that do not depend on who has opened the connection.
 pub(crate) fn apply_stream(s: &Sock, opts: &StreamOpts) -> io::Result<()> {
     let fd = s.as_raw_fd();
     if let Some(ka) = &opts.keepalive {
