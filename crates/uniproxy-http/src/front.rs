@@ -1,5 +1,6 @@
 //! The rules on a client before its first request (`listen.tcp_request`): they turn away who is not
 //! wanted, say who a client is, and count it in the stick tables, whatever version of HTTP it speaks.
+//! Those of `listen.quic_initial` do so before a client of HTTP/3 has a connection.
 
 use uniproxy_core::client_ctx::{Around, ClientCtx, Wire};
 use uniproxy_core::front_rules::{FrontRules, Guest, carry_out};
@@ -8,7 +9,9 @@ use uniproxy_core::greeting::Ends;
 use uniproxy_core::stick::Shared;
 use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
+use uniproxy_quic::{Attempt, Verdict};
 use uniproxy_rt::Parting;
+use uniproxy_rules::TcpVerdict;
 
 use crate::client_conn::ClientConn;
 use crate::place::Place;
@@ -30,6 +33,20 @@ impl Around for Place<'_> {
 }
 
 impl Worker {
+    /// The `quic-initial` rules on a client whose first datagram has come.
+    pub(crate) fn judge(&self, attempt: &Attempt) -> Verdict {
+        let Some(front) = &self.svc.front else { return Verdict::Accept };
+        let ends = Ends { client: attempt.from.into(), local: Some(attempt.to.into()) };
+        let verdict = match front.rules.on_first_datagram(&self.outside(true), ends, front.stick.as_ref()) {
+            TcpVerdict::Reject => Verdict::Refuse,
+            TcpVerdict::SilentDrop { .. } => Verdict::Ignore,
+            TcpVerdict::SendRetry => return Verdict::Retry,
+            _ => return Verdict::Accept,
+        };
+        self.turned_away(true);
+        verdict
+    }
+
     /// The `connection` rules on a client that has just come over `wire`, and then its place among
     /// the open connections, for which it may have to wait. `Err`: how it is turned away.
     pub(crate) async fn admit(&self, tls: bool, wire: Wire<'_>, ends: Ends) -> Result<(Open, Guest), Parting> {

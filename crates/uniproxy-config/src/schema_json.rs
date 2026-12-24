@@ -372,8 +372,9 @@ fn listen_schema() -> Value {
         "https": { "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/listenAddress" }, listen_object(true)] },
         "http3": http3::listen_schema(),
         "admin": { "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/listenAddress" }, admin_listen_object()] },
-        "acls": { "$ref": "#/$defs/acls", "description": "Именованные ACL для tcp_request." },
-        "tcp_request": { "type": "array", "items": { "type": "string" }, "description": "Правила о клиенте до первого запроса, для всех слушателей сайтов: connection ... (только что подключился), session ... (после заголовка PROXY и рукопожатия TLS)." }
+        "acls": { "$ref": "#/$defs/acls", "description": "Именованные ACL для tcp_request и quic_initial." },
+        "tcp_request": { "type": "array", "items": { "type": "string" }, "description": "Правила о клиенте до первого запроса, для всех слушателей сайтов: connection ... (только что подключился), session ... (после заголовка PROXY и рукопожатия TLS)." },
+        "quic_initial": { "type": "array", "items": { "type": "string" }, "description": "Правила о первом пакете клиента HTTP/3, до рукопожатия: accept, reject, dgram-drop, send-retry." }
     }), &[])
 }
 

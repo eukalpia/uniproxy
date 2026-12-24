@@ -1065,6 +1065,10 @@
   status: partial
   ours: "crates/uniproxy-stick/src/table.rs (шардированная таблица); тест lookup_replaces_expired_entry_with_fresh_state"
   note: "внутренняя таблица для rate_limit; в конфиге её нельзя объявить"
+"proxy/quic-initial":
+  status: done
+  ours: "listen.quic_initial -> crates/uniproxy-core/src/front_rules.rs (on_first_datagram), crates/uniproxy-http/src/front.rs (judge); тесты crates/uniproxy-http/tests/front_rules.rs: a_client_of_http3_is_judged_by_its_first_datagram; crates/uniproxy-import/tests/quic.rs: the_rules_on_the_first_packet_go_to_the_listener"
+  note: "do-log в этих правилах нет"
 "proxy/tcp-request connection":
   status: done
   ours: "listen.tcp_request, tcp[].tcp_request (connection) -> crates/uniproxy-core/src/front_rules.rs; тесты crates/uniproxy-http/tests/front_rules.rs: a_client_that_is_not_wanted_is_turned_away_before_it_says_a_word, clients_of_http3_pass_the_same_rules; crates/uniproxy-core/tests/front_rules.rs: a_client_that_is_turned_away_gets_a_reset_whichever_rule_does_it; crates/uniproxy-core/tests/tcp_stick.rs"
@@ -1082,6 +1086,12 @@
 "action/expect-proxy":
   status: done
   ours: "tcp-request connection expect-proxy layer4 -> crates/uniproxy-core/src/front_rules.rs; тесты a_rule_expects_a_proxy_header_of_some_clients, a_rule_expects_the_proxy_header_of_some_clients; для всех клиентов: tcp[].accept_proxy, listen.http.proxy_protocol"
+"action/dgram-drop":
+  status: done
+  ours: "listen.quic_initial -> crates/uniproxy-quic/src/listener.rs (Verdict::Ignore); тест a_client_of_http3_is_judged_by_its_first_datagram"
+"action/send-retry":
+  status: done
+  ours: "listen.quic_initial -> crates/uniproxy-quic/src/listener.rs (Verdict::Retry); тест a_client_of_http3_is_judged_by_its_first_datagram (первый ответ клиенту — пакет Retry)"
 "action/strict-mode":
   status: replaced
   ours: "crates/uniproxy-h1: строгий парсер всегда включён"

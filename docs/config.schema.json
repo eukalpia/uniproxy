@@ -1562,7 +1562,7 @@
       "properties": {
         "acls": {
           "$ref": "#/$defs/acls",
-          "description": "Именованные ACL для tcp_request."
+          "description": "Именованные ACL для tcp_request и quic_initial."
         },
         "admin": {
           "anyOf": [
@@ -2057,6 +2057,13 @@
               "type": "object"
             }
           ]
+        },
+        "quic_initial": {
+          "description": "Правила о первом пакете клиента HTTP/3, до рукопожатия: accept, reject, dgram-drop, send-retry.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "tcp_request": {
           "description": "Правила о клиенте до первого запроса, для всех слушателей сайтов: connection ... (только что подключился), session ... (после заголовка PROXY и рукопожатия TLS).",

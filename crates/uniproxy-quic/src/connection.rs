@@ -3,7 +3,7 @@
 
 use std::any::Any;
 use std::cell::Cell;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -271,9 +271,9 @@ impl Connection {
         self.link.quic.borrow().remote_address()
     }
 
-    /// Our address that the peer talks to, if the system tells.
-    pub fn local_ip(&self) -> Option<IpAddr> {
-        self.link.quic.borrow().local_ip()
+    /// Our address that the peer talks to: the one of the socket, if the system does not tell more.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.link.endpoint.local_addr(self.link.quic.borrow().local_ip())
     }
 
     /// The name of the server that the client asked for (SNI).

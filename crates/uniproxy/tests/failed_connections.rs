@@ -1,10 +1,14 @@
 //! The log lines of clients that get no further than their TLS handshake or their PROXY header.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, UdpSocket};
+use std::net::{Shutdown, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::process::{ChildStdout, Command, Stdio};
 use std::time::Duration;
+
+use uniproxy_quic::{Dialer, Settings};
+use uniproxy_rt as rt;
+use uniproxy_tls::{RootsChoice, client_config};
 
 use crate::support::tls::leaf;
 use crate::support::{BIN, Proc, connect, free_port};
@@ -63,6 +67,30 @@ fn each_failure_has_its_reason_and_who_only_looks_is_left_out() {
     sends(https, "");
     sends(https, "not TLS at all");
     assert_eq!(told(), format!("https {https} 127.0.0.1 34 SSL_HANDSHAKE"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Over QUIC the handshake is part of the connection, and fails with it.
+#[test]
+fn a_client_of_http3_that_does_not_trust_us_is_told_of() {
+    let https = free_port();
+    let config = format!(
+        "listen: {{ http: off, https: \"127.0.0.1:{https}\", http3: on }}\n\
+         log: {{ access: stdout, error_format: \"%ft %fp %ci %[fc_err] %[fc_err_name]\" }}\n\
+         sites:\n  one.test: {{ to: \"127.0.0.1:9\", health: off, tls: CERT }}\n"
+    );
+    let (_p, mut out, dir) = start("failed-quic", &config);
+    drop(connect(https)); // it listens
+    rt::block_on(async {
+        let dialer = Dialer::new(false, Settings::default()).unwrap();
+        let tls = dialer.tls(client_config(RootsChoice::WebPki, &[b"h3"]).unwrap()).unwrap();
+        let addr = SocketAddr::from(([127, 0, 0, 1], https));
+        assert!(dialer.connect(addr, "one.test", &tls).await.is_err());
+        rt::sleep(Duration::from_millis(100)).await; // the client says why
+    });
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    assert_eq!(line.trim_end(), format!("https {https} 127.0.0.1 34 SSL_HANDSHAKE"));
     let _ = std::fs::remove_dir_all(dir);
 }
 

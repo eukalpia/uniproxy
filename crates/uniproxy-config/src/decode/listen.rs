@@ -11,7 +11,7 @@ use super::rules::{decode_acls, decode_rule_list};
 use super::tls::decode_admin_tls;
 use super::util::{fields, get, typed};
 
-const LISTEN_KEYS: &[&str] = &["http", "https", "http3", "admin", "acls", "tcp_request"];
+const LISTEN_KEYS: &[&str] = &["http", "https", "http3", "admin", "acls", "tcp_request", "quic_initial"];
 
 /// Слушатель для проверки конфликтов портов.
 #[derive(Clone)]
@@ -66,6 +66,7 @@ pub(super) struct ListenBlock {
     pub(super) sockets: ListenSockets,
     pub(super) acls: Vec<NamedText>,
     pub(super) tcp_request: Vec<RuleText>,
+    pub(super) quic_initial: Vec<RuleText>,
 }
 
 impl Default for ListenBlock {
@@ -79,6 +80,7 @@ impl Default for ListenBlock {
             sockets: ListenSockets::default(),
             acls: Vec::new(),
             tcp_request: Vec::new(),
+            quic_initial: Vec::new(),
         }
     }
 }
@@ -131,6 +133,13 @@ pub(super) fn decode_listen(d: &mut Diags, node: &Node) -> ListenBlock {
     }
     if let Some(e) = get(entries, "tcp_request") {
         block.tcp_request = decode_rule_list(d, &e.value).unwrap_or_default();
+    }
+    if let Some(e) = get(entries, "quic_initial") {
+        block.quic_initial = decode_rule_list(d, &e.value).unwrap_or_default();
+        let off = |e: &Entry| matches!(&e.value.kind, Kind::Scalar { text, .. } if text == "off");
+        if get(entries, "http3").is_none_or(off) {
+            d.err(e.value.pos, "правила quic_initial — о клиентах HTTP/3, а listen.http3 выключен", Some("включите: http3: on".into()));
+        }
     }
     let mut one = |key: &str, role: Role, opts: &mut ListenOptions| -> Option<Web> {
         let node = &get(entries, key)?.value;

@@ -5,7 +5,7 @@ use crate::sections::Directive;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TcpRule {
-    /// Текст после `tcp-request`, как в haproxy.cfg.
+    /// Текст после `tcp-request` (или `quic-initial`), как в haproxy.cfg.
     pub text: String,
     pub inherited: bool,
     pub line: usize,

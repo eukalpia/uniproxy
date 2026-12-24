@@ -8,11 +8,11 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use uniproxy_quic::{Lost, Settings, Verdict};
+use uniproxy_quic::{Failed, Lost, Settings, Verdict};
 use uniproxy_rt as rt;
 
 use crate::relay::{Network, relay};
-use crate::support::{NAME, Pair, ask, echo, everybody, lost, some_bytes, until};
+use crate::support::{NAME, Pair, ask, echo, everybody, lost, some_bytes, tls, until};
 
 fn hasty() -> Settings {
     Settings { handshake_timeout: Duration::from_millis(400), ..Settings::default() }
@@ -46,6 +46,24 @@ fn a_client_may_be_refused_or_left_without_an_answer() {
     });
 }
 
+/// Who is let in and does not finish its handshake is told of as well.
+#[test]
+fn a_handshake_that_fails_is_told_with_its_ends() {
+    rt::block_on(async {
+        let pair = Pair::new(hasty(), hasty(), everybody);
+        // This one does not trust the certificate, and says so.
+        let (_, stranger) = tls();
+        let distrusts = pair.dialer.tls(stranger).unwrap();
+        assert!(pair.dialer.connect(pair.addr, NAME, &distrusts).await.is_err());
+        let Failed { from, to, why } = pair.endpoint.accept().await.expect("not closed").err().expect("no connection");
+        assert!(from.ip().is_loopback() && from != to, "{from}");
+        assert_eq!(to, pair.addr);
+        assert!(matches!(&why, Lost::Failed(text) if text.contains("certificate")), "{why:?}");
+        // The next one is not disturbed by it.
+        pair.connect().await;
+    });
+}
+
 #[test]
 fn a_dropped_endpoint_takes_no_more_clients_and_keeps_its_connections() {
     rt::block_on(async {
@@ -76,7 +94,7 @@ fn a_client_that_has_begun_is_let_in_after_the_end() {
                 rt::yield_now().await;
             }
             endpoint.close();
-            while let Some(server) = endpoint.accept().await {
+            while let Some(Ok(server)) = endpoint.accept().await {
                 rt::spawn(async { drop(echo(server).await) });
             }
         });
@@ -103,7 +121,10 @@ fn a_silent_client_does_not_hold_up_the_end() {
         assert!(dialer.connect(relay.addr, NAME, &tls).await.is_err());
         let since = Instant::now();
         endpoint.close();
-        assert!(endpoint.accept().await.is_none());
+        // What becomes of it is told if it is known in time.
+        while let Some(next) = endpoint.accept().await {
+            assert_eq!(next.err().expect("cut off").why, Lost::TimedOut);
+        }
         assert!((Duration::from_secs(2)..Duration::from_secs(6)).contains(&since.elapsed()), "{:?}", since.elapsed());
     });
 }

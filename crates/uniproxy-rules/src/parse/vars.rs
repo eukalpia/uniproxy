@@ -23,13 +23,15 @@ pub(super) fn var_name(cx: &Cx) -> PResult<String> {
 pub(super) fn scope_allowed(name: &str, phase: Phase) -> bool {
     let scope = name.split('.').next().unwrap_or("");
     match phase {
+        Phase::QuicInitial => scope == "proc",
         Phase::TcpRequestConnection | Phase::TcpRequestSession => matches!(scope, "proc" | "sess"),
         _ => true,
     }
 }
 
 pub(super) fn scope_message(name: &str, phase: Phase) -> String {
-    format!("variable '{name}' cannot be set in {}: only proc. and sess. exist before a stream", phase.keyword())
+    let exist = if phase == Phase::QuicInitial { "only proc. exists before a connection" } else { "only proc. and sess. exist before a stream" };
+    format!("variable '{name}' cannot be set in {}: {exist}", phase.keyword())
 }
 
 fn var_conds(cx: &Cx) -> PResult<Vec<VarCond>> {

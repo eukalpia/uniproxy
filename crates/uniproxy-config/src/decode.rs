@@ -196,6 +196,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
             admin_opts: listen.sockets.admin,
             acls: listen.acls,
             tcp_request: listen.tcp_request,
+            quic_initial: listen.quic_initial,
         },
         tls,
         log,

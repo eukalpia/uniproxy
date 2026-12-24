@@ -160,3 +160,14 @@ fn the_first_rules_and_their_acls_are_of_all_listeners() {
     // Without `listen` there are none.
     assert!(load("sites: { a.test: { to: \"10.0.0.1:80\" } }\n").unwrap().listen.tcp_request.is_empty());
 }
+
+#[test]
+fn rules_on_the_first_packet_need_http3() {
+    let with = |http3: &str| load(&format!("listen:\n{http3}  quic_initial:\n    - \"send-retry if {{ src 10.0.0.0/8 }}\"\nsites: {{ a.test: {{ to: \"10.0.0.1:80\" }} }}\n"));
+    let c = with("  http3: on\n").unwrap();
+    assert_eq!((c.listen.quic_initial[0].text.as_str(), c.listen.quic_initial[0].line), ("send-retry if { src 10.0.0.0/8 }", 4));
+    for off in ["", "  http3: off\n"] {
+        let e = with(off).unwrap_err();
+        assert!(e.contains("listen.http3 выключен"), "{off:?}: {e}");
+    }
+}

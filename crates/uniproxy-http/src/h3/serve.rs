@@ -2,17 +2,17 @@
 
 use std::cell::Cell;
 use std::io;
-use std::net::SocketAddr;
 use std::pin::pin;
 use std::rc::{Rc, Weak};
 
+use uniproxy_acl::conn_error::ConnError;
 use uniproxy_acl::ctx::TlsSession;
 use uniproxy_core::client_ctx::Wire;
 use uniproxy_core::front_rules::Guest;
 use uniproxy_core::greeting::{ClientTls, Ends};
 use uniproxy_core::sessions::{Door, Session, Way};
 use uniproxy_h3::ErrorCode;
-use uniproxy_quic::{Connection, Endpoint, Listener, Verdict};
+use uniproxy_quic::{Connection, Endpoint, Failed, Listener, Lost, Verdict};
 use uniproxy_rt::{self as rt, PathState, ThreadCtx};
 
 use super::link::Link;
@@ -26,8 +26,11 @@ use crate::service::Worker;
 /// before their handshake, and know at once that they have to go on with HTTPS.
 pub fn serve_http3(listener: &Listener, thread: &ThreadCtx, worker: Rc<Worker>) -> io::Result<impl Future<Output = ()> + use<>> {
     let full = Rc::new(Cell::new(false));
-    let is_full = full.clone();
-    let endpoint = listener.local(thread, move |_| if is_full.get() { Verdict::Refuse } else { Verdict::Accept })?;
+    let (is_full, w) = (full.clone(), worker.clone());
+    let endpoint = listener.local(thread, move |attempt| match w.judge(attempt) {
+        Verdict::Accept if is_full.get() => Verdict::Refuse,
+        verdict => verdict,
+    })?;
     Ok(accept(endpoint, worker, full))
 }
 
@@ -43,12 +46,16 @@ async fn accept(endpoint: Endpoint, worker: Rc<Worker>, full: Rc<Cell<bool>>) {
                 endpoint.accept().await
             }
         };
-        let Some(quic) = next else { return };
-        let quic = Rc::new(quic);
+        let quic = match next {
+            None => return,
+            Some(Ok(quic)) => Rc::new(quic),
+            Some(Err(Failed { from, to, why })) => {
+                worker.lost(Ends { client: from.into(), local: Some(to.into()) }, true, handshake_error(&why));
+                continue;
+            }
+        };
         let way = OverQuic(Rc::downgrade(&quic));
-        let listens = endpoint.local_addr();
-        let local = SocketAddr::new(quic.local_ip().unwrap_or(listens.ip()), listens.port());
-        let ends = Ends { client: quic.peer_addr().into(), local: Some(local.into()) };
+        let ends = Ends { client: quic.peer_addr().into(), local: Some(quic.local_addr().into()) };
         full.set(true);
         let admitted = worker.admit(true, Wire::NewOver(&way), ends).await;
         full.set(false);
@@ -71,6 +78,15 @@ async fn accept(endpoint: Endpoint, worker: Rc<Worker>, full: Rc<Cell<bool>>) {
             link.run().await;
             timers.abort();
         });
+    }
+}
+
+/// What it says of a client that its handshake has come to nothing.
+fn handshake_error(why: &Lost) -> ConnError {
+    match why {
+        Lost::TimedOut => ConnError::TlsTimeout,
+        Lost::Closed(_) | Lost::ByUs => ConnError::TlsEmpty,
+        Lost::Failed(_) => ConnError::TlsHandshake,
     }
 }
 

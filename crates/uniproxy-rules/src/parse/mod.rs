@@ -14,7 +14,7 @@ use crate::logfmt::LogFmt;
 use regex::bytes::{Regex, RegexBuilder};
 use uniproxy_acl::cond::{AclSet, Expr, ParseError, Word, split_words};
 use crate::edits::{End, LogLevel};
-use crate::matrix::{IMPLEMENTED, MATRIX, TCP_IMPLEMENTED, TCP_MATRIX};
+use crate::matrix::{IMPLEMENTED, MATRIX, QUIC_IMPLEMENTED, TCP_IMPLEMENTED, TCP_MATRIX};
 use crate::rule::{Action, Phase, Pos, ReplyKind, Rule, RuleError, RuleSet, StickAction, UriPart};
 use self::bandwidth::set_bandwidth_limit;
 use self::flow::{expect_proxy, optional_no_warn};
@@ -175,12 +175,12 @@ fn parse_line(text: &str, pos: &Pos, acls: &AclSet, phase: Phase) -> PResult<Opt
             format!("'{name}' is not valid in {} rules", phase.keyword()),
         );
     }
-    let implemented = if phase.is_tcp() {
-        TCP_IMPLEMENTED.contains(&name)
-    } else {
-        IMPLEMENTED.contains(&name)
+    let implemented = match phase {
+        Phase::QuicInitial => QUIC_IMPLEMENTED,
+        _ if phase.is_tcp() => TCP_IMPLEMENTED,
+        _ => IMPLEMENTED,
     };
-    if !implemented {
+    if !implemented.contains(&name) {
         return perr(kw.pos, format!("not implemented yet: {name}"));
     }
     let cx = Cx {
@@ -211,7 +211,7 @@ fn valid_in(name: &str, phase: Phase) -> bool {
             .iter()
             .find(|(k, _)| *k == name)
             .is_some_and(|(_, f)| f[c]),
-        _ => false,
+        _ => name == "do-log" || QUIC_IMPLEMENTED.contains(&name),
     }
 }
 
@@ -406,6 +406,14 @@ fn dispatch(cx: &Cx) -> PResult<Action> {
             Ok(Action::Reject)
         }
         "silent-drop" => silent_drop(cx),
+        "dgram-drop" => {
+            cx.no_more(0)?;
+            Ok(Action::SilentDrop { rst_ttl: None })
+        }
+        "send-retry" => {
+            cx.no_more(0)?;
+            Ok(Action::SendRetry)
+        }
         "expect-proxy" => expect_proxy(cx),
         "track-sc0" | "track-sc1" | "track-sc2" => track(cx),
         "sc-inc-gpc" => {

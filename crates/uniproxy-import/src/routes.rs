@@ -96,7 +96,7 @@ pub struct Built {
     pub rings: Vec<crate::rings::RingOut>,
     /// The `log-forward` sections, as `log_forwards` of the output.
     pub log_forwards: Vec<crate::log_forwards::ForwardOut>,
-    /// `listen.acls` and `listen.tcp_request`.
+    /// `listen.acls`, `listen.tcp_request` and `listen.quic_initial`.
     pub front: FrontRules,
     /// `bandwidth`: the limits of the `bwlim` filters.
     pub bandwidth: Vec<BandwidthDef>,
@@ -122,7 +122,7 @@ pub fn build(
     let stick_tables = stick::tables(proxies, cx);
     // From now on a rule for a table that is not there is an error.
     cx.acls = cx.acls.clone().with_tables(stick_tables.iter().map(|t| t.name.clone()));
-    let front = front_rules::of(proxies, &lists, cx);
+    let front = front_rules::of(proxies, globals.tune.quic.listen != Some(false), &lists, cx);
 
     let mut http: Option<(Address, usize)> = None;
     let mut https: Option<(Address, usize)> = None;

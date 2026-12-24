@@ -32,6 +32,45 @@ fn line_of(src: &str, needle: &str) -> usize {
 }
 
 const TLS: &str = "bind 0.0.0.0:443 ssl crt /x.pem";
+const QUIC: &str = "bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3";
+
+fn initial(cfg: &uniproxy_config::model::Config) -> Vec<&str> {
+    cfg.listen.quic_initial.iter().map(|r| r.text.as_str()).collect()
+}
+
+#[test]
+fn the_rules_on_the_first_packet_go_to_the_listener() {
+    let rules = ["stick-table type ip size 1k expire 1m store conn_rate(10s)", "acl bad src 192.0.2.0/24", "quic-initial dgram-drop if bad", "quic-initial send-retry if { src_conn_rate gt 10 }"];
+    let (cfg, _) = ok(&doc(&[], &[&[TLS, QUIC], &rules[..]].concat()));
+    assert_eq!(initial(&cfg), ["dgram-drop if bad", "send-retry if { src_conn_rate(web) gt 10 }"]);
+    assert_eq!((cfg.listen.acls[0].name.as_str(), cfg.listen.acls.len()), ("bad", 1));
+    assert!(cfg.listen.tcp_request.is_empty());
+}
+
+#[test]
+fn rules_on_the_first_packet_need_a_listener_for_quic() {
+    for (global, binds) in [(&[][..], &[TLS][..]), (&["tune.quic.listen off"], &[TLS, QUIC])] {
+        let src = doc(global, &[binds, &["quic-initial reject if { src 192.0.2.1 }"]].concat());
+        let (cfg, d) = ok(&src);
+        assert!(initial(&cfg).is_empty());
+        assert!(d.iter().any(|d| d.severity == Severity::Warning && d.line == line_of(&src, "quic-initial") && d.message.contains("quic-initial")), "{d:#?}");
+    }
+    let src = doc(&[], &[TLS, QUIC, "quic-initial deny"]);
+    assert!(has_error(&fail(&src), line_of(&src, "quic-initial"), "deny"));
+}
+
+#[test]
+fn frontends_that_share_the_listener_for_quic_want_the_same_of_it() {
+    let two = |second: &str| {
+        let front = |name: &str, host: &str, rule: &str| {
+            format!("frontend {name}\n    mode http\n    {TLS}\n    {QUIC}\n    {rule}\n    use_backend app if {{ hdr(host) {host} }}\n")
+        };
+        front("one", "a.test", "quic-initial send-retry") + &front("two", "b.test", second) + "backend app\n    mode http\n    server s1 10.0.0.1:8080\n"
+    };
+    assert_eq!(initial(&ok(&two("quic-initial send-retry")).0), ["send-retry"]);
+    let src = two("quic-initial reject if { src 192.0.2.1 }");
+    assert!(has_error(&fail(&src), line_of(&src, "quic-initial reject"), "listen.quic_initial"));
+}
 
 #[test]
 fn the_quic_pair_is_one_dual_stack_listener() {
@@ -201,13 +240,6 @@ fn listen_off_means_no_listener() {
     let (cfg, d) = ok(&src);
     assert_eq!(cfg.listen.http3, None);
     assert!(d.iter().any(|x| x.message.contains("HTTP/3 не слушается")), "{d:#?}");
-}
-
-#[test]
-fn quic_initial_is_an_error_that_names_the_keyword() {
-    let src = doc(&[], &[TLS, "quic-initial dgram-drop if { dst_port 443 }"]);
-    let d = fail(&src);
-    assert!(d.iter().any(|x| x.severity == Severity::Error && x.message.contains("quic-initial")), "{d:#?}");
 }
 
 #[test]

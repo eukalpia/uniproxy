@@ -24,6 +24,8 @@ pub trait Around {
 /// The way to the client.
 #[derive(Clone, Copy)]
 pub enum Wire<'a> {
+    /// There is none yet, only the first datagram of a client of QUIC.
+    Datagram,
     /// It has just come, and may not stay.
     New(&'a TcpStream),
     /// The same, but without a socket of its own.
@@ -37,7 +39,7 @@ impl Wire<'_> {
             (Wire::New(client), Fact::ClientPath(what)) => crate::path::sample(&client.path(), what),
             (Wire::New(client), Fact::ClientSyn) => Some(Sample::Bin(client.handle().saved_syn()?.into())),
             (Wire::NewOver(way), Fact::ClientPath(what)) => crate::path::sample(&way.path(), what),
-            (Wire::New(_) | Wire::NewOver(_), _) => None,
+            (Wire::Datagram | Wire::New(_) | Wire::NewOver(_), _) => None,
             (Wire::Session(session), _) => session.fact(which),
         }
     }
@@ -53,7 +55,7 @@ impl Wire<'_> {
     fn mark(&self, mark: u32) -> io::Result<()> {
         match self {
             Wire::New(client) => client.handle().mark(mark),
-            Wire::NewOver(_) => Ok(()),
+            Wire::Datagram | Wire::NewOver(_) => Ok(()),
             Wire::Session(session) => session.mark(mark),
         }
     }
@@ -61,7 +63,7 @@ impl Wire<'_> {
     fn tos(&self, tos: u8) -> io::Result<()> {
         match self {
             Wire::New(client) => client.handle().tos(tos),
-            Wire::NewOver(_) => Ok(()),
+            Wire::Datagram | Wire::NewOver(_) => Ok(()),
             Wire::Session(session) => session.tos(tos),
         }
     }

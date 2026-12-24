@@ -11,8 +11,8 @@
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Глобальная секция (3.x) | 319 | 59 | 17 | 24 | 110 | 109 | 43.8% |
-| Ключевые слова proxy (4.1 / 4.2) | 201 | 75 | 55 | 11 | 4 | 56 | 57.6% |
-| Действия правил (4.3 / 4.4) | 82 | 48 | 8 | 4 | 6 | 16 | 73.7% |
+| Ключевые слова proxy (4.1 / 4.2) | 201 | 76 | 55 | 11 | 4 | 55 | 58.1% |
+| Действия правил (4.3 / 4.4) | 82 | 50 | 8 | 4 | 6 | 14 | 76.3% |
 | Опции bind (5.1) | 82 | 34 | 7 | 5 | 8 | 28 | 57.4% |
 | Опции server и default-server (5.2) | 129 | 72 | 16 | 2 | 5 | 34 | 66.1% |
 | Секция resolvers (5.3.2) | 7 | 3 | 3 | 1 | 0 | 0 | 78.6% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 44 | 55 | 0 | 7 | 48 | 48.6% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 0 | 0 | 10 | 0.0% |
-| **Итого** | **2035** | **1104** | **292** | **53** | **170** | **416** | **69.9%** |
+| **Итого** | **2035** | **1107** | **292** | **53** | **170** | **413** | **70.0%** |
 
 ## Обозначения статусов
 
@@ -517,7 +517,7 @@
 | `option tcplog` | 4.1 (стр. 6680) | done | log.tcp_format: tcplog и clf; crates/uniproxy/src/tcp_log.rs, crates/uniproxy-core/src/visit.rs; crates/uniproxy/src/tcp_log.rs, crates/uniproxy-core/src/visit.rs, crates/uniproxy-import/tests/logging.rs |  |
 | `option use-small-buffers` | 4.1 (стр. 6681) | todo |  |  |
 | `persist rdp-cookie` | 4.1 (стр. 6682) | todo |  |  |
-| `quic-initial` | 4.1 (стр. 6683) | todo |  |  |
+| `quic-initial` | 4.1 (стр. 6683) | done | listen.quic_initial -> crates/uniproxy-core/src/front_rules.rs (on_first_datagram), crates/uniproxy-http/src/front.rs (judge); тесты crates/uniproxy-http/tests/front_rules.rs: a_client_of_http3_is_judged_by_its_first_datagram; crates/uniproxy-import/tests/quic.rs: the_rules_on_the_first_packet_go_to_the_listener | do-log в этих правилах нет |
 | `rate-limit sessions` | 4.1 (стр. 6684) | done | listen.http.max_connections_per_second, tcp[].max_connections_per_second -> crates/uniproxy-core/src/gate.rs (Gate); тесты every_rate_has_its_own_clients, limits_of_a_frontend_go_to_its_listener | лишние соединения ждут, как в HAProxy |
 | `redirect` | 4.1 (стр. 6685) | partial | routes[].redirect {to, code} -> crates/uniproxy-http/src/service.rs; тест redirect_route_answers_without_backend | только абсолютный to с кодом 301/302/303/307/308; формы scheme и prefix нет |
 | `retries` | 4.1 (стр. 6687) | partial | tcp[].retries и routes[].retries / to.retries (crates/uniproxy-config decode.rs, Proxy.retries); crates/uniproxy-http/src/exchange/acquire.rs acquire; тесты retries_on_dead_backend, retries_is_read_and_bounded, retries_zero_gives_up_on_a_refused_connect_and_the_default_does_not | retry-on не реализован: повтор только при отказе подключения, без повтора после отправки запроса и без 503/502-ответов |
@@ -611,7 +611,7 @@
 | `del-headers-bin` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16192) | todo |  |  |
 | `del-map` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16193) | done | crates/uniproxy-rules/src/eval/lists.rs; crates/uniproxy-http/tests/lists.rs: тест a_map_is_changed_by_responses_and_by_the_api | список, который никто не читает, — ошибка при запуске (HAProxy молча ничего не делает); правила добавляют не больше миллиона записей |
 | `deny` | 4.3: HTTP Req, HTTP Res (стр. 16194) | done | crates/uniproxy-rules/src/eval/reply.rs; тест deny_defaults_to_403_in_requests_and_502_in_responses; crates/uniproxy-http/tests/rules.rs; тест deny_and_return_answer_without_reaching_the_backend |  |
-| `dgram-drop` | 4.3: QUIC Ini (стр. 16195) | todo |  |  |
+| `dgram-drop` | 4.3: QUIC Ini (стр. 16195) | done | listen.quic_initial -> crates/uniproxy-quic/src/listener.rs (Verdict::Ignore); тест a_client_of_http3_is_judged_by_its_first_datagram |  |
 | `disable-l7-retry` | 4.3: HTTP Req (стр. 16196) | done | crates/uniproxy-http/src/decide/plan.rs (Times); crates/uniproxy-http/tests/timing_rules.rs: тест disable_l7_retry_keeps_a_503_from_being_retried |  |
 | `do-log` | 4.3: QUIC Ini, TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16197) | todo |  |  |
 | `do-ocsp-request` | 4.3: TCP RqCnt, HTTP Req (стр. 16198) | todo |  |  |
@@ -635,7 +635,7 @@
 | `sc-inc-gpc1` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16217) | partial | crates/uniproxy-core/src/stick/state.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест есть только для sc-inc-gpc0 |
 | `sc-set-gpt` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16218) | partial | crates/uniproxy-core/src/stick/state.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест есть только для sc-inc-gpc0 |
 | `sc-set-gpt0` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16219) | partial | crates/uniproxy-core/src/stick/state.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy | реализовано; сквозной тест есть только для sc-inc-gpc0 |
-| `send-retry` | 4.3: QUIC Ini (стр. 16220) | todo |  |  |
+| `send-retry` | 4.3: QUIC Ini (стр. 16220) | done | listen.quic_initial -> crates/uniproxy-quic/src/listener.rs (Verdict::Retry); тест a_client_of_http3_is_judged_by_its_first_datagram (первый ответ клиенту — пакет Retry) |  |
 | `send-spoe-group` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16221) | todo |  |  |
 | `set-bandwidth-limit` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16222) | done | crates/uniproxy-rules/src/parse/bandwidth.rs, eval/bandwidth.rs; crates/uniproxy-core/src/pace.rs; crates/uniproxy-pace; тесты: uniproxy-rules/tests/bandwidth.rs, uniproxy-http/tests/bandwidth.rs, uniproxy-core/tests/pace.rs | http_request, http_response, tcp_request content. tcp-response content нет, как и других правил tcp-response. Общий лимит считает точное виртуальное время на ключ, а не скользящую оценку таблицы |
 | `set-bc-mark` | 4.3: TCP RqCnt, HTTP Req (стр. 16223) | n/a | нет | SO_MARK — Linux-специфика |

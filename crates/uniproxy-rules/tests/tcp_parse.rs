@@ -52,6 +52,24 @@ fn matrix_entries_agree_with_configuration_txt_4_3() {
     assert_eq!(column("set-log-level"), [false, false, true, true]);
 }
 
+/// The first column of the table in 4.3: `quic-initial` has four actions, and `do-log`.
+#[test]
+fn a_first_packet_is_accepted_refused_dropped_or_asked_for_its_address() {
+    const QUIC: Phase = Phase::QuicInitial;
+    for line in ["accept", "reject if { src 10.0.0.0/8 }", "dgram-drop unless { dst_port 443 }", "send-retry if { src_conn_rate(t) gt 10 }"] {
+        parse_ok(QUIC, line);
+    }
+    for kw in ["silent-drop", "track-sc0 src", "set-src src", "set-var(sess.x) src", "deny", "expect-proxy layer4", "set-mark 1"] {
+        assert!(msg(QUIC, kw).contains("not valid in quic-initial rules"), "{kw}: {}", msg(QUIC, kw));
+    }
+    assert!(msg(QUIC, "do-log").contains("not implemented yet"));
+    assert!(msg(QUIC, "send-retry now").contains("now"), "{}", msg(QUIC, "send-retry now"));
+    assert!(msg(QUIC, "accept if { src,set-var(sess.x) -m found }").contains("only proc. exists"));
+    for kw in ["dgram-drop", "send-retry"] {
+        assert!(msg(CON, kw).contains("not valid in tcp-request connection rules"));
+    }
+}
+
 #[test]
 fn http_only_actions_are_not_in_the_tcp_matrix() {
     for kw in [

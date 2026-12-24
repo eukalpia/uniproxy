@@ -27,6 +27,8 @@ pub enum TcpVerdict {
     /// `silent-drop [rst-ttl N]`: make the client-facing connection disappear. The caller
     /// decides how (TCP_REPAIR, or an RST with this TTL).
     SilentDrop { rst_ttl: Option<u8> },
+    /// `send-retry` (`quic-initial`): the client has to show first that its address is its own.
+    SendRetry,
     /// `close` (`tcp-response content`): close the server connection.
     Close,
     /// A rule's condition or action needs bytes that may still arrive. Call again with more
@@ -117,6 +119,7 @@ impl RuleSet {
             Action::SilentDrop { rst_ttl } => {
                 TcpFlow::Stop(TcpVerdict::SilentDrop { rst_ttl: *rst_ttl })
             }
+            Action::SendRetry => TcpFlow::Stop(TcpVerdict::SendRetry),
             Action::Close => TcpFlow::Stop(TcpVerdict::Close),
             Action::ExpectProxy => {
                 edits.expect_proxy();

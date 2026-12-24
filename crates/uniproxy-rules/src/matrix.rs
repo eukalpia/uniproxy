@@ -234,6 +234,9 @@ pub const TCP_MATRIX: &[(&str, [bool; 4])] = &[
     ("use-service", [false, false, true, false]),
 ];
 
+/// The actions of `quic-initial` that this crate executes. (HAProxy has `do-log` as well.)
+pub const QUIC_IMPLEMENTED: &[&str] = &["accept", "dgram-drop", "reject", "send-retry"];
+
 /// TCP actions this crate executes. Each one is also a row of `TCP_MATRIX`.
 pub const TCP_IMPLEMENTED: &[&str] = &[
     "accept",

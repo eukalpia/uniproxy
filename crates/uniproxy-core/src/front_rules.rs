@@ -1,9 +1,11 @@
 //! The rules that every listener has, of TCP and of HTTP: `tcp-request connection`, on a client that
 //! has just come, and `tcp-request session`, on one that has introduced itself with its PROXY header
 //! and its TLS handshake. They are there to turn clients away cheaply, to say who a client is, and
-//! to count it in the stick tables.
+//! to count it in the stick tables. For the clients of QUIC there is `quic-initial` before them, on
+//! the first datagram, when there is no connection yet.
 //!
-//! The lines are those of HAProxy without `tcp-request`: `"connection reject if { src -f bad.lst }"`.
+//! The lines are those of HAProxy without `tcp-request`: `"connection reject if { src -f bad.lst }"`,
+//! and without `quic-initial`: `"send-retry if { src_conn_rate(per_src) gt 10 }"`.
 
 use std::rc::Rc;
 
@@ -20,6 +22,7 @@ use crate::stick::{Shared, StickState};
 /// The compiled rules of one listener.
 #[derive(Debug)]
 pub struct FrontRules {
+    initial: RuleSet,
     connection: RuleSet,
     session: RuleSet,
 }
@@ -39,26 +42,44 @@ impl Guest {
         let stick = stick.map(|s| Rc::new(StickState::tcp(s.tables.clone(), s.epoch)));
         Guest { ends, vars: Vars::default(), stick, expects_proxy: false }
     }
+
+    /// What the rules see of it.
+    fn seen<'a>(&'a self, around: &'a dyn Around, wire: Wire<'a>) -> ClientCtx<'a> {
+        ClientCtx {
+            around,
+            ends: self.ends,
+            wire,
+            tls: None,
+            announced: None,
+            vars: &self.vars,
+            stick: self.stick.as_deref(),
+            payload: None,
+            may_change: false,
+        }
+    }
 }
 
 impl FrontRules {
-    /// Compiles the lines of a site's listener, whose requests have rules of their own; every
-    /// error with file:line. `None`: there are no rules.
-    pub fn compile(acls: &[NamedText], lines: &[RuleText], set: AclSet) -> Result<Option<FrontRules>, String> {
-        if lines.is_empty() {
+    /// Compiles the lines of the sites' listeners, whose requests have rules of their own: those
+    /// of `tcp-request`, and those of `quic-initial`. Every error with file:line. `None`: there
+    /// are no rules.
+    pub fn compile(acls: &[NamedText], lines: &[RuleText], initial: &[RuleText], set: AclSet) -> Result<Option<FrontRules>, String> {
+        if lines.is_empty() && initial.is_empty() {
             return Ok(None);
         }
         let mut c = Compiler::new(acls, set);
+        let initial: Vec<_> = initial.iter().map(|l| (l.text.trim().to_owned(), place_of(l))).collect();
         let lines = c.sort(lines);
         for (_, pos) in &lines.content {
             c.errors.push(format!("{pos}: tcp_request: \"content\" is for `tcp` listeners; for sites there is http_request"));
         }
-        let rules = FrontRules::of(&lines, &mut c);
+        let rules = FrontRules { initial: c.rules(&initial, Phase::QuicInitial), ..FrontRules::of(&lines, &mut c) };
         c.done(Some(rules))
     }
 
     pub(crate) fn of(lines: &Lines, c: &mut Compiler) -> FrontRules {
         FrontRules {
+            initial: c.rules(&[], Phase::QuicInitial),
             connection: c.rules(&lines.connection, Phase::TcpRequestConnection),
             session: c.rules(&lines.session, Phase::TcpRequestSession),
         }
@@ -74,21 +95,20 @@ impl FrontRules {
         self.connection.marks_packets() || self.session.marks_packets()
     }
 
+    /// The `quic-initial` rules, on the first datagram of a client between `ends`. Nothing of them
+    /// stays: if the client may come, it begins like any other.
+    pub fn on_first_datagram(&self, around: &dyn Around, ends: Ends, stick: Option<&Shared>) -> TcpVerdict {
+        if self.initial.is_empty() {
+            return TcpVerdict::Continue;
+        }
+        let guest = Guest::new(ends, stick);
+        self.initial.eval_tcp(&guest.seen(around, Wire::Datagram), &mut Scratch::default(), &mut Edits::default(), true)
+    }
+
     /// The `connection` rules, on a client that has just come over `wire`. `Err`: how it is turned
     /// away.
     pub fn on_connection(&self, around: &dyn Around, wire: Wire<'_>, guest: &mut Guest) -> Result<(), Parting> {
-        let ctx = ClientCtx {
-            around,
-            ends: guest.ends,
-            wire,
-            tls: None,
-            announced: None,
-            vars: &guest.vars,
-            stick: guest.stick.as_deref(),
-            payload: None,
-            may_change: false,
-        };
-        let (verdict, edits) = run(&self.connection, &ctx);
+        let (verdict, edits) = run(&self.connection, &guest.seen(around, wire));
         guest.expects_proxy = edits.expects_proxy();
         carry_out(&edits, wire, &mut guest.ends, &mut guest.vars);
         verdict
@@ -117,7 +137,7 @@ pub(crate) fn parting(verdict: &TcpVerdict) -> Option<Parting> {
     match verdict {
         TcpVerdict::Reject | TcpVerdict::Close => Some(Parting::Reset),
         TcpVerdict::SilentDrop { rst_ttl } => Some(Parting::Vanish { hops: *rst_ttl }),
-        TcpVerdict::Continue | TcpVerdict::Accept | TcpVerdict::NeedMoreData => None,
+        TcpVerdict::Continue | TcpVerdict::Accept | TcpVerdict::NeedMoreData | TcpVerdict::SendRetry => None,
     }
 }
 
@@ -139,6 +159,10 @@ pub(crate) struct Lines {
     session: Vec<(String, Pos)>,
     /// With `inspect-delay`, which belongs to them.
     pub content: Vec<(String, Pos)>,
+}
+
+fn place_of(line: &RuleText) -> Pos {
+    Pos { file: line.file.clone(), line: line.line as u32 }
 }
 
 /// Compiles rules, and gathers all errors.
@@ -163,7 +187,7 @@ impl Compiler {
     pub fn sort(&mut self, lines: &[RuleText]) -> Lines {
         let mut sorted = Lines::default();
         for l in lines {
-            let pos = Pos { file: l.file.clone(), line: l.line as u32 };
+            let pos = place_of(l);
             let text = l.text.trim();
             let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
             match word {

@@ -58,7 +58,8 @@ fn after(clients: usize, servers: Vec<SocketAddr>, rules: &[&str], accept_proxy:
         rt::spawn(serve(LocalAccept::Own(l), pool.picker(0), Rc::new(cfg), meter, None));
         let done = std::thread::spawn(move || {
             for _ in 0..clients {
-                let mut c = StdStream::connect(addr).unwrap();
+                // One that is turned away at once may hear so before it is told that it is connected.
+                let Ok(mut c) = StdStream::connect(addr) else { continue };
                 let _ = c.write_all(b"hello");
                 let _ = c.shutdown(std::net::Shutdown::Write);
                 let _ = c.read_to_end(&mut Vec::new());

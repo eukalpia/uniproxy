@@ -1,9 +1,11 @@
 //! `listen.tcp_request`: rules on clients before their first request, and the rules on requests that
-//! are about the connection (`reject`, `silent-drop`, `set-src`).
+//! are about the connection (`reject`, `silent-drop`, `set-src`). `listen.quic_initial`: rules on the
+//! first datagram of a client of HTTP/3.
 
-use std::io::{Read, Write};
-use std::net::SocketAddr;
-use std::sync::Arc;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{SocketAddr, UdpSocket};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use uniproxy_http::{HttpOptions, HttpService};
 use uniproxy_quic::Settings;
@@ -52,7 +54,7 @@ fn a_client_that_is_not_wanted_is_turned_away_before_it_says_a_word() {
         let p = front(&svc, None);
         client(move || {
             for _ in 0..3 {
-                assert!(closed(&mut connect(p)));
+                assert!(turned_away(p));
             }
         })
         .await;
@@ -84,7 +86,7 @@ fn a_client_has_no_more_connections_than_the_rule_allows() {
             };
             let (mut one, mut two) = (connect(p), connect(p));
             assert!(answers(&mut one) && answers(&mut two));
-            assert!(closed(&mut connect(p)));
+            assert!(turned_away(p));
             assert!(answers(&mut one));
             drop(one);
             // Its place is free as soon as the proxy hears of the end.
@@ -281,7 +283,7 @@ fn a_client_that_goes_against_the_protocol_is_known_when_it_comes_again() {
                 let bad = c.send("GET", "a.test", "/bad", &[("connection", "close")], None);
                 assert!(c.read(bad).reset.is_some());
             }
-            assert!(closed(&mut connect(p)));
+            assert!(turned_away(p));
         })
         .await;
         assert_eq!(fields(&b, "x-glitches"), ["0 0", "1 0", "2 0"].map(|n| Some(n.to_owned())));
@@ -309,6 +311,71 @@ fn clients_of_http3_pass_the_same_rules() {
         h3c::until("the first client is forgotten", || svc.overview().frontends[1].open() == 0).await;
         h3c::Client::connect(p, "b.test").await.lost().await;
         assert_eq!((b.seen.borrow().len(), denied(&svc)), (2, [0, 3]));
+    });
+}
+
+/// A way to `to` for one client, and the first byte that has come back on it.
+fn watched(to: SocketAddr) -> (SocketAddr, Arc<OnceLock<u8>>) {
+    let [near, far] = [(); 2].map(|()| Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap()));
+    far.connect(to).unwrap();
+    let (addr, client, first) = (near.local_addr().unwrap(), Arc::new(OnceLock::new()), Arc::new(OnceLock::new()));
+    let (inner, outer, who) = (near.clone(), far.clone(), client.clone());
+    std::thread::spawn(move || {
+        let mut b = [0; 2048];
+        while let Ok((n, from)) = inner.recv_from(&mut b) {
+            who.get_or_init(|| from);
+            let _ = outer.send(&b[..n]);
+        }
+    });
+    let seen = first.clone();
+    std::thread::spawn(move || {
+        let mut b = [0; 2048];
+        while let Ok(n) = far.recv(&mut b) {
+            seen.get_or_init(|| b[0]);
+            let _ = near.send_to(&b[..n], client.get().unwrap());
+        }
+    });
+    (addr, first)
+}
+
+/// `listen.quic_initial`: what becomes of a client of HTTP/3 is known by its first datagram.
+#[test]
+fn a_client_of_http3_is_judged_by_its_first_datagram() {
+    rt::block_on(async {
+        let hasty = || Settings { handshake_timeout: Duration::from_millis(400), ..Settings::default() };
+        let b = backend(|_| ok("ok"));
+        let with = |rules: &[&str]| {
+            let yaml = yaml(&["connection track-sc0 src table t"], &[], &b);
+            let quic = format!("listen:\n  http3: on\n  acls: {{ here: \"src 127.0.0.1\" }}\n  quic_initial:\n{}", list(rules));
+            let svc = service(&yaml.replacen("listen:\n", &quic, 1), HttpOptions::default());
+            (front3(&svc, &["a.test"], None, Settings::default()), svc)
+        };
+        for (rule, kind) in [("reject if here", ErrorKind::Other), ("dgram-drop if here { dst_port 1:65535 }", ErrorKind::TimedOut)] {
+            let (p, svc) = with(&["accept if !here", rule]);
+            let refused = h3c::Client::connect_with(p, "a.test", hasty()).await.err().expect(rule);
+            assert_eq!(refused.kind(), kind, "{rule}: {refused}");
+            // One that hears nothing asks again.
+            assert!(denied(&svc)[1] >= 1 && denied(&svc)[0] == 0, "{rule}: {:?}", denied(&svc));
+            assert_eq!(svc.overview().frontends[1].open(), 0);
+        }
+        // The type of a packet is in these bits, and 3 is a Retry.
+        for (rules, retried) in [(["send-retry if here", "reject if { src_conn_cnt(t) gt 0 }"], true), (["accept if here", "reject"], false)] {
+            let (p, svc) = with(&rules);
+            let (way, first) = watched(p);
+            let c = h3c::Client::connect(way, "a.test").await;
+            assert_eq!(c.read(c.send("GET", "a.test", "/", &[], None)).await.status, 200);
+            assert_eq!((first.get().unwrap() >> 4 & 3 == 3, denied(&svc)), (retried, [0, 0]), "{rules:?}");
+        }
+        // A table tells how often somebody has come before.
+        let (p, svc) = with(&["reject if { src_conn_cnt(t) ge 2 }"]);
+        for _ in 0..2 {
+            // An answer: by then the connection has been counted. A client has its handshake done
+            // before the server knows.
+            let c = h3c::Client::connect(p, "a.test").await;
+            assert_eq!(c.read(c.send("GET", "a.test", "/", &[], None)).await.status, 200);
+        }
+        assert!(h3c::Client::connect_with(p, "a.test", hasty()).await.is_err());
+        assert_eq!(denied(&svc), [0, 1]);
     });
 }
 

@@ -20,6 +20,7 @@ pub fn config(sites: Vec<Site>) -> Config {
             admin_opts: Default::default(),
             acls: Vec::new(),
             tcp_request: Vec::new(),
+            quic_initial: Vec::new(),
             admin_tls: None,
         },
         tls: GlobalTls::default(),

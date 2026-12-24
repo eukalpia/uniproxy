@@ -454,6 +454,7 @@ pub fn render(built: &Built) -> String {
     out.push_str(&listen::listen(&built.http, &built.https, &built.http_opts, &built.https_opts, &built.http3));
     acl_block(&mut out, "  ", &built.front.acls);
     rule_list(&mut out, "  ", "tcp_request", &built.front.rules);
+    rule_list(&mut out, "  ", "quic_initial", &built.front.quic);
     if let Some(t) = listen::tls(&built.tls, &built.tls_certs, &built.sni, &built.acme) {
         out.push_str(&t);
     }

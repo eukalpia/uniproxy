@@ -307,7 +307,7 @@ impl RuleSet {
             // Stopped in `eval_from`, before `run` sees them.
             Action::Pause(_) | Action::WaitForBody { .. } => {}
             // TCP-only actions: the parser never puts them in an HTTP rule set.
-            Action::TcpAccept | Action::Close | Action::ExpectProxy => {}
+            Action::TcpAccept | Action::SendRetry | Action::Close | Action::ExpectProxy => {}
             Action::Track { counter, table, expr } => {
                 let key = {
                     let view = EditedCtx::new(ctx, &*edits);

@@ -13,7 +13,7 @@ use uniproxy_io::Sock;
 use uniproxy_io::sock::{self, ListenOpts};
 use uniproxy_rt::{self as rt, ThreadCtx};
 
-use crate::connection::Connection;
+use crate::connection::{Connection, Lost};
 use crate::endpoint::{Inner, Shared, handshake};
 use crate::generation::Generation;
 use crate::link::Link;
@@ -85,6 +85,8 @@ impl Listener {
 #[derive(Debug, Clone, Copy)]
 pub struct Attempt {
     pub from: SocketAddr,
+    /// Our address that it talks to.
+    pub to: SocketAddr,
     /// It has shown that it receives what is sent to this address.
     pub proven: bool,
     /// Handshakes of this thread that are under way.
@@ -104,6 +106,15 @@ pub enum Verdict {
     Ignore,
 }
 
+/// A client that was let in, and whose handshake has come to nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    pub from: SocketAddr,
+    /// Our address that it talked to.
+    pub to: SocketAddr,
+    pub why: Lost,
+}
+
 /// After [`Endpoint::close`], the time for the handshakes that have begun.
 const LAST_HANDSHAKES: Duration = Duration::from_secs(3);
 /// A client that comes just after it gets no answer yet. It asks again within a second or so, and
@@ -117,9 +128,9 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    /// The next client whose handshake is complete. `None` after [`Endpoint::close`], when there
-    /// will be no more.
-    pub async fn accept(&self) -> Option<Connection> {
+    /// The next client whose handshake is over, one way or the other. `None` after
+    /// [`Endpoint::close`], when there will be no more.
+    pub async fn accept(&self) -> Option<Result<Connection, Failed>> {
         let accepting = self.accepting();
         loop {
             let next = accepting.ready.borrow_mut().pop_front();
@@ -165,8 +176,8 @@ pub(crate) struct Accepting {
     pub server: Arc<ServerConfig>,
     admit: Box<dyn Fn(&Attempt) -> Verdict>,
     handshakes: Cell<usize>,
-    /// Connections that nobody has accepted yet.
-    ready: RefCell<VecDeque<Connection>>,
+    /// What nobody has taken yet from [`Endpoint::accept`].
+    ready: RefCell<VecDeque<Result<Connection, Failed>>>,
     is_ready: Notify,
     /// Nobody will accept them.
     is_over: Cell<bool>,
@@ -191,6 +202,7 @@ impl Inner {
         let Some(accepting) = &self.accepting else { return quic.ignore(incoming) };
         let attempt = Attempt {
             from: incoming.remote_address(),
+            to: self.local_addr(incoming.local_ip()),
             proven: incoming.remote_address_validated(),
             handshakes: accepting.handshakes.get() + accepting.ready.borrow().len(),
         };
@@ -210,7 +222,7 @@ impl Inner {
                 Ok((handle, connection)) => {
                     drop(quic);
                     accepting.handshakes.set(accepting.handshakes.get() + 1);
-                    rt::spawn(self.clone().let_in(self.add(handle, connection)));
+                    rt::spawn(self.clone().let_in(self.add(handle, connection), attempt));
                 }
                 Err(e) => {
                     if let Some(t) = e.response {
@@ -226,14 +238,12 @@ impl Inner {
         }
     }
 
-    async fn let_in(self: Rc<Self>, link: Rc<Link>) {
+    async fn let_in(self: Rc<Self>, link: Rc<Link>, Attempt { from, to, .. }: Attempt) {
         let connected = handshake(link, rt::now() + self.shared.settings.handshake_timeout).await;
         let Some(accepting) = &self.accepting else { return };
         accepting.handshakes.set(accepting.handshakes.get() - 1);
-        if let Ok(connection) = connected
-            && !accepting.is_over.get()
-        {
-            accepting.ready.borrow_mut().push_back(connection);
+        if !accepting.is_over.get() {
+            accepting.ready.borrow_mut().push_back(connected.map_err(|why| Failed { from, to, why }));
         }
         accepting.is_ready.notify(); // or there is one less to wait for
     }

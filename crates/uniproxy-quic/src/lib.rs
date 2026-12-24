@@ -32,5 +32,5 @@ mod socket;
 pub use bytes::Bytes;
 pub use connection::{Connection, Event, Lost, NotWanted, Read};
 pub use dialer::{Dialer, Tls};
-pub use listener::{Attempt, Endpoint, Listener, Verdict};
+pub use listener::{Attempt, Endpoint, Failed, Listener, Verdict};
 pub use settings::{Congestion, Settings};

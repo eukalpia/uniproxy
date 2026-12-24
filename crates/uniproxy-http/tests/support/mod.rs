@@ -344,6 +344,19 @@ pub fn closed(s: &mut StdStream) -> bool {
     }
 }
 
+/// True if a client that connects is turned away before it says a word. It may hear so before it is
+/// told that it is connected.
+pub fn turned_away(addr: SocketAddr) -> bool {
+    match StdStream::connect(addr) {
+        Ok(mut s) => {
+            // macOS refuses it on a connection that is reset already, and there nothing waits.
+            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+            closed(&mut s)
+        }
+        Err(e) => e.kind() == std::io::ErrorKind::ConnectionReset,
+    }
+}
+
 /// The read timeout is over.
 fn is_late(e: &std::io::Error) -> bool {
     matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)

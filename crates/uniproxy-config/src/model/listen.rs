@@ -26,11 +26,14 @@ pub struct Listen {
     pub https_opts: ListenOptions,
     /// Параметры сокетов `listen.admin`.
     pub admin_opts: ListenOptions,
-    /// Именованные ACL для `tcp_request`.
+    /// Именованные ACL для `tcp_request` и `quic_initial`.
     pub acls: Vec<NamedText>,
     /// Правила о клиенте до его первого запроса, для всех слушателей сайтов: строки HAProxy без
     /// `tcp-request` (`connection ...`, `session ...`).
     pub tcp_request: Vec<RuleText>,
+    /// Правила о первом пакете клиента HTTP/3, до всякого соединения: строки HAProxy без
+    /// `quic-initial`.
+    pub quic_initial: Vec<RuleText>,
 }
 
 /// Параметры сокета слушателя: объектная форма `listen: {http: {address: ..., backlog: ...}}`.

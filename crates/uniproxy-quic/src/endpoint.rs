@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::future::{Future, poll_fn};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -271,6 +271,11 @@ impl Inner {
     /// client will ask again.
     pub fn answer(&self, t: &Transmit, bytes: &[u8]) {
         self.socket.send(t, &bytes[..t.size], None);
+    }
+
+    /// Our address, of which the system has told `ip` with a datagram.
+    pub fn local_addr(&self, ip: Option<IpAddr>) -> SocketAddr {
+        SocketAddr::new(ip.unwrap_or(self.shared.addr.ip()), self.shared.addr.port())
     }
 
     pub fn add(self: &Rc<Self>, handle: ConnectionHandle, quic: quinn_proto::Connection) -> Rc<Link> {

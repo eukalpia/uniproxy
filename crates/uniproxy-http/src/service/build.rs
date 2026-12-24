@@ -89,7 +89,7 @@ impl HttpService {
             .map(|(id, name)| fastcgi_of_route(&router.route_config(id).action, name, &config.fastcgi_apps, &acls, &mut errors))
             .collect();
         let stick = (!stick_tables.is_empty()).then(|| uniproxy_core::stick::Shared { tables: Arc::clone(&stick_tables), epoch });
-        let front = FrontRules::compile(&config.listen.acls, &config.listen.tcp_request, acls.clone())
+        let front = FrontRules::compile(&config.listen.acls, &config.listen.tcp_request, &config.listen.quic_initial, acls.clone())
             .unwrap_or_else(|e| {
                 errors.push(e);
                 None

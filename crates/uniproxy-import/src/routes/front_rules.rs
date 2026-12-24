@@ -1,6 +1,7 @@
 //! `tcp-request connection` and `session` of the HTTP frontends. All sites share their listeners, so
 //! the rules are one list (`listen.tcp_request`). Where frontends have rules of their own, each rule
-//! says which listener it is for.
+//! says which listener it is for. The rules of `quic-initial` (`listen.quic_initial`) are those of
+//! the one HTTP/3 listener.
 
 use std::collections::HashSet;
 
@@ -16,6 +17,7 @@ use crate::interp::{Ctx, Mode, Proxy};
 pub struct FrontRules {
     pub acls: Vec<NamedText>,
     pub rules: Vec<RuleText>,
+    pub quic: Vec<RuleText>,
 }
 
 /// What `fe_name` calls the listeners. HTTP/3 has the name of HTTPS.
@@ -28,22 +30,44 @@ struct Front<'a> {
     rules: Vec<RuleText>,
 }
 
-pub(super) fn of(proxies: &[Proxy], lists: &HashSet<String>, cx: &mut Ctx<'_>) -> FrontRules {
+/// `quic_listens`: there is a listener for the frontends with `bind quic4@...`.
+pub(super) fn of(proxies: &[Proxy], quic_listens: bool, lists: &HashSet<String>, cx: &mut Ctx<'_>) -> FrontRules {
     let is_front = |p: &&Proxy| p.is_frontend() && p.mode == Mode::Http && !(p.binds.is_empty() && p.quic.is_empty());
     let fronts: Vec<Front<'_>> = proxies.iter().filter(is_front).map(|p| front(p, cx)).collect();
     let Some(rules) = one_list(&fronts, cx) else { return FrontRules::default() };
-    let texts: Vec<&str> = rules.iter().map(|r| r.text.as_str()).collect();
-    let sources: Vec<_> = fronts.iter().filter(|f| !f.rules.is_empty()).map(|f| f.proxy.acls.as_slice()).collect();
+    let first_of_quic = quic_front(&fronts, quic_listens, cx);
+    let quic: Vec<RuleText> = first_of_quic.iter().flat_map(|p| &p.quic_rules).map(|r| rule_text(&r.text, r.line)).collect();
+    let texts: Vec<&str> = rules.iter().chain(&quic).map(|r| r.text.as_str()).collect();
+    let sources: Vec<_> = fronts.iter().filter(|f| !f.rules.is_empty()).map(|f| f.proxy).chain(first_of_quic).map(|p| p.acls.as_slice()).collect();
     let acls = select_acls(&texts, &sources, cx);
-    for (text, line) in acls.iter().map(|a| (&a.body.text, a.body.line)).chain(rules.iter().map(|r| (&r.text, r.line))) {
+    for (text, line) in acls.iter().map(|a| (&a.body.text, a.body.line)).chain(rules.iter().chain(&quic).map(|r| (&r.text, r.line))) {
         check_auth(text, line, lists, cx);
     }
-    if let Err(messages) = Compiled::compile(&acls, &rules, cx.acls.clone()) {
+    if let Err(messages) = Compiled::compile(&acls, &rules, &quic, cx.acls.clone()) {
         for (line, text) in messages.lines().map(locate) {
             cx.diags.error(line, text);
         }
     }
-    FrontRules { acls, rules }
+    FrontRules { acls, rules, quic }
+}
+
+/// The frontend whose `quic-initial` rules are those of the HTTP/3 listener. All that share it must
+/// want the same.
+fn quic_front<'a>(fronts: &[Front<'a>], quic_listens: bool, cx: &mut Ctx<'_>) -> Option<&'a Proxy> {
+    let (over_quic, others): (Vec<&Proxy>, Vec<&Proxy>) = fronts.iter().map(|f| f.proxy).partition(|p| quic_listens && !p.quic.is_empty());
+    for rule in others.iter().filter_map(|p| p.quic_rules.iter().find(|r| !r.inherited)) {
+        cx.diags.warn(rule.line, "quic-initial опущен: фронтенд не слушает QUIC, и правило ничего не делает");
+    }
+    let (first, rest) = over_quic.split_first()?;
+    for p in rest {
+        let same = p.quic_rules.iter().map(|r| &r.text).eq(first.quic_rules.iter().map(|r| &r.text));
+        if !same || !(first.quic_rules.is_empty() || same_acls(first, p)) {
+            let line = p.quic_rules.iter().chain(&first.quic_rules).map(|r| r.line).next().unwrap_or(p.line);
+            cx.diags.error(line, "у фронтендов с HTTP/3 разные quic-initial: UniProxy держит один набор listen.quic_initial");
+            return None;
+        }
+    }
+    Some(first)
 }
 
 fn front<'a>(proxy: &'a Proxy, cx: &mut Ctx<'_>) -> Front<'a> {

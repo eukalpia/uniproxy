@@ -138,6 +138,8 @@ pub struct Proxy {
     pub http_rules: Vec<HttpRule>,
     /// `tcp-request` в порядке объявления (только фронтенды).
     pub tcp_rules: Vec<TcpRule>,
+    /// `quic-initial`, likewise.
+    pub quic_rules: Vec<TcpRule>,
     /// `cache-use` / `cache-store`: ссылки на секции `cache`.
     pub cache_refs: Vec<CacheRef>,
     /// `use-fcgi-app NAME` and its line: the backend talks FastCGI with that application.
@@ -197,6 +199,7 @@ impl Proxy {
             acls: Vec::new(),
             http_rules: Vec::new(),
             tcp_rules: Vec::new(),
+            quic_rules: Vec::new(),
             cache_refs: Vec::new(),
             compress_algos: None,
             compress_types: None,
@@ -364,6 +367,11 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         "http-request" => http_request(p, d, cx, inherited),
         "http-response" => http_response(p, d, cx, inherited),
         "tcp-request" => tcp_request(p, d, cx, inherited),
+        "quic-initial" => {
+            if !wrong_section(p, d, cx, inherited, FRONT) {
+                p.quic_rules.push(TcpRule { text: d.tail(1).to_string(), inherited, line });
+            }
+        }
         "compression" => compression(p, args, line, cx),
         "filter" | "filter-config" => bandwidth::filter(p, args, line, kw == "filter-config", cx),
         "stick" => {

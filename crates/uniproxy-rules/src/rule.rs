@@ -16,7 +16,7 @@ use crate::uri::normalize::Normalizer;
 use crate::vars::VarCond;
 
 /// Which rule list a rule belongs to. Each has its own column of the action matrix (4.3): the
-/// HTTP phases have three, the TCP phases have four.
+/// HTTP phases have three, the TCP phases have four, and QUIC has one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Phase {
     /// `http-request`.
@@ -25,6 +25,8 @@ pub enum Phase {
     Response,
     /// `http-after-response`.
     AfterResponse,
+    /// `quic-initial`: evaluated on the first datagram of a client, before there is a connection.
+    QuicInitial,
     /// `tcp-request connection`: evaluated on the new connection, before any data is read.
     TcpRequestConnection,
     /// `tcp-request session`: evaluated once the session is validated (after the handshakes).
@@ -43,6 +45,7 @@ impl Phase {
             Phase::Request => "http-request",
             Phase::Response => "http-response",
             Phase::AfterResponse => "http-after-response",
+            Phase::QuicInitial => "quic-initial",
             Phase::TcpRequestConnection => "tcp-request connection",
             Phase::TcpRequestSession => "tcp-request session",
             Phase::TcpRequestContent => "tcp-request content",
@@ -71,9 +74,9 @@ impl Phase {
         }
     }
 
-    /// Whether this is one of the four TCP rule sets.
+    /// Whether this is a rule set about connections, not about the messages of HTTP.
     pub fn is_tcp(self) -> bool {
-        self.tcp_column().is_some()
+        self.http_column().is_none()
     }
 
     /// Whether this phase can wait for more data: the content phases, with an inspect delay.
@@ -87,6 +90,7 @@ impl Phase {
         !matches!(
             self,
             Phase::Request
+                | Phase::QuicInitial
                 | Phase::TcpRequestConnection
                 | Phase::TcpRequestSession
                 | Phase::TcpRequestContent
@@ -338,6 +342,8 @@ pub(crate) enum Action {
     /// An action on the connection of the client.
     Client(ClientAction),
     // --- TCP actions. Only valid in the TCP phases; the HTTP evaluator never sees them. ---
+    /// `send-retry` (`quic-initial`): final.
+    SendRetry,
     /// `accept` (TCP): final.
     TcpAccept,
     /// `close` (`tcp-response content`): final.
