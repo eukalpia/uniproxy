@@ -1,4 +1,4 @@
-//! The actions on the connection of the client.
+//! The actions on the connection of the client, and on the packets of the one to the server.
 
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
@@ -22,15 +22,15 @@ pub(super) fn change_client(action: &ClientAction, ctx: &dyn Ctx, may_change: bo
                 edits.client_mut().end(*end).port = Some(port as u16);
             }
         }
-        ClientAction::Mark(value) => {
+        ClientAction::Mark(to, value) => {
             if let Some(mark) = low_bits(value, &view, scratch)? {
-                edits.client_mut().mark = Some(mark);
+                edits.packets_mut(*to).mark = Some(mark);
             }
         }
         // (The system keeps the low 8 bits.)
-        ClientAction::Tos(value) => {
+        ClientAction::Tos(to, value) => {
             if let Some(tos) = low_bits(value, &view, scratch)? {
-                edits.client_mut().tos = Some(tos as u8);
+                edits.packets_mut(*to).tos = Some(tos as u8);
             }
         }
     }

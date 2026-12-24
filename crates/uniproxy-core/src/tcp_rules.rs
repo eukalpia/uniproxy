@@ -34,7 +34,7 @@ pub struct TcpRules {
 const MAX_INSPECT: usize = 16 * 1024;
 
 impl TcpRules {
-    /// Whether a rule marks packets (`set-fc-mark`), which takes a right that few processes have.
+    /// Whether a rule marks packets (`set-fc-mark`, `set-bc-mark`), which takes a right that few processes have.
     pub fn marks_packets(&self) -> bool {
         self.front.marks_packets() || self.content.marks_packets()
     }
@@ -142,6 +142,7 @@ pub(crate) async fn on_session_and_content(
             TcpVerdict::NeedMoreData if !final_call => {}
             verdict => {
                 visit.follow(&edits);
+                visit.packets = edits.to_server();
                 pace.follow(edits.bandwidth());
                 let said = &mut visit.said;
                 said.level = edits.log_level();

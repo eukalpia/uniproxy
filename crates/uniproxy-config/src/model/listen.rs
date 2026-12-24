@@ -7,6 +7,7 @@ use std::time::Duration;
 use uniproxy_addr::UnixAddr;
 
 use super::route::{NamedText, RuleText};
+use super::secret::Secret;
 use super::tls::AdminTls;
 
 /// Адреса HTTP и HTTPS listener-ов. По умолчанию `:80` и `:443`, `None` — выключен (`off`).
@@ -38,7 +39,7 @@ pub struct Listen {
 
 /// Параметры сокета слушателя: объектная форма `listen: {http: {address: ..., backlog: ...}}`.
 /// Сокетные (`backlog`, `defer_accept`, `tfo`, `mss`, `interface`, `v4v6`/`v6only`,
-/// `transparent`, `save_syn`) задаются один раз, когда мастер открывает сокет. Соединные (`keepalive`,
+/// `transparent`, `save_syn`, `congestion_control`, `tcp_md5`) задаются один раз, когда мастер открывает сокет. Соединные (`keepalive`,
 /// `nolinger`, `tcp_user_timeout`) применяются к каждому принятому соединению.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ListenOptions {
@@ -60,6 +61,10 @@ pub struct ListenOptions {
     pub transparent: bool,
     /// Хранить заголовки первого пакета соединения (Linux `TCP_SAVE_SYN`) для `fc_saved_syn`.
     pub save_syn: Option<SaveSyn>,
+    /// Алгоритм, который решает, как быстро слать (HAProxy `cc`; Linux, FreeBSD).
+    pub congestion_control: Option<String>,
+    /// Пароль, которым подписан каждый пакет (HAProxy `tcp-md5sig`; Linux): остальным не отвечают.
+    pub tcp_md5: Option<Secret>,
     /// `TCP_USER_TIMEOUT` (Linux) для принятых соединений.
     pub tcp_user_timeout: Option<Duration>,
     /// Keep-alive принятых соединений.

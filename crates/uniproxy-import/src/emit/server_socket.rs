@@ -2,7 +2,7 @@
 
 use super::quote;
 use crate::time::format_ms;
-use uniproxy_config::model::{ServerSocket, Source, TcpKeepAlive, Transparent};
+use uniproxy_config::model::{Secret, ServerSocket, Source, TcpKeepAlive, Transparent};
 
 /// `None`: nothing to say.
 pub(super) fn server_socket(s: &ServerSocket) -> Option<String> {
@@ -38,7 +38,15 @@ pub(super) fn server_socket(s: &ServerSocket) -> Option<String> {
     if s.tfo {
         parts.push("tfo: true".into());
     }
+    parts.extend(signed_and_paced(&s.congestion_control, &s.tcp_md5));
     (!parts.is_empty()).then(|| format!("{{{}}}", parts.join(", ")))
+}
+
+/// What a listener and the connections to a server have in common.
+pub(super) fn signed_and_paced(congestion: &Option<String>, md5: &Option<Secret>) -> impl Iterator<Item = String> {
+    let congestion = congestion.as_ref().map(|name| format!("congestion_control: {}", quote(name)));
+    let md5 = md5.as_ref().map(|password| format!("tcp_md5: {}", quote(&password.0)));
+    congestion.into_iter().chain(md5)
 }
 
 pub(super) fn keepalive(k: &TcpKeepAlive) -> String {

@@ -10,6 +10,7 @@ use uniproxy_core::lb::{Lease, Meant, PickError, Picker, Seat, Server, in_line};
 use uniproxy_core::sessions::Session;
 use uniproxy_core::upstream::{self, Upstream};
 use uniproxy_rt as rt;
+use uniproxy_rules::Packets;
 
 use super::respond::backend_view;
 use super::{Ahead, Back, Exchange, Fail, From, Watch};
@@ -46,6 +47,7 @@ pub(super) struct Choice<'a> {
     /// The servers are of a FastCGI application, which is told this.
     pub fastcgi: Option<&'a Rc<fastcgi::Asked>>,
     pub times: Times,
+    pub packets: Packets,
 }
 
 /// Which kept connections a request may take. The server may have closed one in the meantime,
@@ -126,17 +128,19 @@ impl<'a> Choice<'a> {
             websocket: plan.websocket,
             fastcgi: plan.fastcgi.as_ref(),
             times: plan.times,
+            packets: plan.packets,
         }
     }
 
-    /// The PROXY header for a connection of this request to `server`, if it gets one.
+    /// What a connection to `server` has that not everybody's has, if it is for this request.
     fn announce(&self, server: &Server) -> Option<Announce> {
         let introduction = server.introduction();
         let Pages { w, site, route, snap } = self.pages;
-        match snap.filter(|_| introduction.asks()) {
+        let announced = match snap.filter(|_| introduction.asks()) {
             Some(snap) => snap.with_ctx(w, site, route, |known| introduction.announce(self.client, Some(&known))),
             None => introduction.announce(self.client, None),
-        }
+        };
+        Announce::marked(announced, self.packets)
     }
 
     /// The server this request is meant for: that of `use_server`, then of the cookie, then the

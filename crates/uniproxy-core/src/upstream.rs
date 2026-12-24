@@ -15,7 +15,7 @@ use uniproxy_tls::{ClientConfig, ServerName, TlsClientStream};
 use crate::announce::Announce;
 use crate::cut::{self, Cuttable, Fate, Why};
 use crate::lb::Server;
-use crate::way::opts_from;
+use crate::way::opts_for;
 
 /// TLS settings of one server: the client config (trust roots, ALPN) and the name to send
 /// as SNI and to verify the certificate against.
@@ -210,9 +210,8 @@ pub async fn connect_with(
     }
     let (first, cuts) = (server.addr(), server.cuts());
     let addrs: Vec<Addr> = std::iter::once(first).chain(server.others(first)).collect();
-    let origin = announced.as_ref().and_then(Announce::origin);
     let begins = begins || tls.is_some() || announced.as_ref().is_some_and(|a| !a.header().is_empty());
-    let opts = opts_from(server.way().map(|w| &**w), origin, begins)?;
+    let opts = opts_for(server.way().map(|w| &**w), announced.as_ref(), begins)?;
     let up = connect_first(&addrs, tls, announced, limit, &opts).await?;
     up.serve(server);
     cut::remember(&up.link);

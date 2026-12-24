@@ -1,6 +1,7 @@
 //! What a connection to a server says of the client that it is made for: the PROXY protocol header
 //! that comes first (HAProxy `send-proxy`), the name for TLS if it is taken from the request
-//! (`sni <expression>`), and the address that it comes from if that is the client's (`usesrc`). Such a connection may serve only those who would be announced in the same
+//! (`sni <expression>`), the address that it comes from if that is the client's (`usesrc`), and the
+//! marks on its packets. Such a connection may serve only those who would be announced in the same
 //! words: the pool and the shared HTTP/2 connections key on them.
 
 use std::rc::Rc;
@@ -13,7 +14,7 @@ use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
 use uniproxy_addr::Addr;
 use uniproxy_config::model::{Backend, BackendTls, ProxyV2, ServerSocket, Sni};
-use uniproxy_rules::LogFmt;
+use uniproxy_rules::{LogFmt, Packets};
 use uniproxy_rules::logfmt::RuleInfo;
 use uniproxy_tls::ServerName;
 
@@ -144,7 +145,7 @@ impl Introduction {
         let header = self.header(client, known);
         let name = known.and_then(|known| self.name.as_ref()?.of(known));
         let origin = self.mask.as_ref().filter(|_| client.is_some() || known.is_some()).map(|m| m.of(client, known));
-        (header.is_some() || name.is_some() || origin.is_some()).then_some(Announce { header, name, origin })
+        (header.is_some() || name.is_some() || origin.is_some()).then_some(Announce { header, name, origin, packets: Packets::default() })
     }
 
     fn header(&self, client: Option<Client<'_>>, known: Option<&dyn Ctx>) -> Option<Rc<[u8]>> {
@@ -219,14 +220,20 @@ impl More {
 }
 
 /// What a connection was opened with.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Announce {
     header: Option<Rc<[u8]>>,
     name: Option<ServerName<'static>>,
     origin: Option<Origin>,
+    packets: Packets,
 }
 
 impl Announce {
+    /// The same with what rules want of the packets, for a connection that says `this`.
+    pub fn marked(this: Option<Announce>, packets: Packets) -> Option<Announce> {
+        if packets == Packets::default() { this } else { Some(Announce { packets, ..this.unwrap_or_default() }) }
+    }
+
     /// The PROXY header; empty if the server gets none.
     pub fn header(&self) -> &[u8] {
         self.header.as_deref().unwrap_or_default()
@@ -240,5 +247,9 @@ impl Announce {
     /// The address that it comes from, if it is not the same for everybody.
     pub(crate) fn origin(&self) -> Option<Origin> {
         self.origin
+    }
+
+    pub(crate) fn packets(&self) -> Packets {
+        self.packets
     }
 }

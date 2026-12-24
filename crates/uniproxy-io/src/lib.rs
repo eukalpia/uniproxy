@@ -18,6 +18,7 @@ pub mod mem;
 pub mod inbox;
 pub mod inherit;
 pub mod link;
+mod md5;
 pub mod path;
 mod parting;
 pub mod privs;
@@ -37,6 +38,7 @@ mod epoll;
 
 pub use connect::ConnectOpts;
 pub use driver::{ACCEPT_BATCH, Accepted, Completion, DATAGRAM_BATCH, Datagram, Driver, Notifier, Op, SockKey, Token};
+pub use md5::Md5Key;
 pub use parting::{Parting, may_mark};
 pub use readers::ManyReaders;
 pub use sock::Sock;

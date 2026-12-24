@@ -11,7 +11,7 @@ use uniproxy_config::model::ProxyProtocol;
 use uniproxy_rt::{self as rt, AsyncStream, Leaving, LocalAccept, TcpStream};
 use uniproxy_tls::{Conn, TlsStream};
 
-use crate::announce::Client;
+use crate::announce::{Announce, Client};
 use crate::gate::Gate;
 use crate::lb::{Lease, PickError, Picker, in_line};
 use crate::meter::Meter;
@@ -263,6 +263,7 @@ async fn connect_with_retries(
         let alpn = visit.tls.as_ref().and_then(|t| t.alpn.as_deref());
         let client = visit.ends.local.map(|dst| Client { src: visit.ends.client, dst, alpn });
         let announced = server.introduction().announce(client, Some(&tcp_rules::seen(&at, visit)));
+        let announced = Announce::marked(announced, visit.packets);
         let connected = crate::upstream::connect_with(server, server.tls.as_ref(), announced, cfg.connect_timeout, begins).await;
         visit.connect = Some(visit.connect.unwrap_or_default() + started.elapsed());
         match connected {

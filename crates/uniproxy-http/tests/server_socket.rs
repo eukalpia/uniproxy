@@ -65,6 +65,34 @@ fn a_connection_from_the_address_of_a_client_serves_that_client_only() {
     });
 }
 
+/// What the rules want of the packets holds for the whole connection.
+#[test]
+fn requests_share_a_connection_only_if_their_packets_are_alike() {
+    use std::io::Write;
+    rt::block_on(async {
+        let (to, seen) = server();
+        let yaml = format!(
+            "sites:\n  a.test:\n    to: \"{to}\"\n    http_request:\n      - \"set-bc-tos 0x20 if {{ path /bulk }}\"\n      \
+             - \"set-bc-tos req.hdr(x-tos) if {{ req.hdr(x-tos) -m found }}\"\n"
+        );
+        let p = proxy(&yaml, uniproxy_http::HttpOptions::default());
+        let asked = ["/ HTTP/1.1", "/bulk HTTP/1.1", "/ HTTP/1.1", "/ HTTP/1.1\r\nX-Tos: 32", "/ HTTP/1.1\r\nX-Tos: 0"];
+        let statuses = client(move || {
+            let (mut s, mut pending) = (connect(p), Vec::new());
+            asked.map(|line| {
+                s.write_all(format!("GET {line}\r\nHost: a.test\r\n\r\n").as_bytes()).unwrap();
+                read_resp(&mut s, &mut pending, false).unwrap().status
+            })
+        })
+        .await;
+        assert_eq!(statuses, [200; 5]);
+        let seen = seen.borrow();
+        assert_eq!([seen[2], seen[3]], [seen[0], seen[1]], "each kind goes on with its own connection");
+        // Zero is something to want, too.
+        assert!(seen[1] != seen[0] && ![seen[0], seen[1]].contains(&seen[4]), "{seen:?}");
+    });
+}
+
 /// Otherwise anybody could take a server away from all the others.
 #[test]
 fn a_client_that_cannot_be_shown_to_the_server_does_not_take_it_down() {

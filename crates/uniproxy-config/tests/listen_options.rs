@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use uniproxy_config::from_yaml;
-use uniproxy_config::model::{Address, Config, SaveSyn, TcpKeepAlive};
+use uniproxy_config::model::{Address, Config, SaveSyn, Secret, TcpKeepAlive};
 
 fn load(src: &str) -> Result<Config, String> {
     from_yaml(src, "t.yaml").map_err(|e| format!("{e:?}"))
@@ -51,6 +51,19 @@ fn object_form_decodes_every_bind_option() {
             count: Some(5),
         })
     );
+}
+
+/// The password is told to nobody, not even if it is wrong.
+#[test]
+fn packets_may_be_paced_and_signed() {
+    let c = http_listen("{address: \":8080\", congestion_control: bbr, tcp_md5: secret}").unwrap();
+    let o = &c.listen.http_opts;
+    assert_eq!((o.congestion_control.as_deref(), &o.tcp_md5), (Some("bbr"), &Some(Secret("secret".into()))));
+    assert!(!format!("{c:?}").contains("secret"));
+    let e = http_listen(&format!("{{address: \":8080\", tcp_md5: {}}}", "x".repeat(81))).unwrap_err();
+    assert!(format!("{e:?}").contains("80") && !format!("{e:?}").contains("xxx"), "{e:?}");
+    assert!(http_listen("{address: \":8080\", congestion_control: \"b br\"}").is_err());
+    assert!(http_listen("{address: \"unix:/run/a.sock\", tcp_md5: secret}").is_err());
 }
 
 #[test]

@@ -8,7 +8,7 @@ use std::time::Duration;
 use uniproxy_core::pace::Pace;
 use uniproxy_core::pipe::Patience;
 use uniproxy_h1::{BodyKind, Header, Method, Request, Version, connection_tokens, expects_continue};
-use uniproxy_rules::{Edits, TimeoutKind};
+use uniproxy_rules::{Edits, Packets, TimeoutKind};
 
 use super::admission::host_without_port;
 use super::rules::Decided;
@@ -67,6 +67,8 @@ pub(crate) struct Plan {
     /// The request as forwarded, kept only when rules run on the response.
     pub snapshot: Option<Box<ReqSnapshot>>,
     pub times: Times,
+    /// What the rules want of the packets to the server.
+    pub packets: Packets,
     /// The bandwidth limits of the request and its response.
     pub pace: Pace,
 }
@@ -210,6 +212,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         compress: proxy.compress.is_some().then(|| Box::new(CompressReq::of(&req))),
         snapshot: (rules_on_response(d, route) || proxy.pool.introduces()).then(|| Box::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
         times: Times::of(proxy, edits),
+        packets: edits.map(Edits::to_server).unwrap_or_default(),
         pace,
     })
 }

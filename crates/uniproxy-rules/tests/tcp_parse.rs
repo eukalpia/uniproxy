@@ -311,10 +311,6 @@ fn tcp_actions_outside_the_implemented_list_say_not_implemented() {
     assert_eq!(msg(CNT, "use-service prometheus-exporter"), "not implemented yet: use-service");
     assert_eq!(msg(CON, "expect-netscaler-cip layer4"), "not implemented yet: expect-netscaler-cip");
     assert_eq!(
-        msg(CNT, "set-bc-mark 5"),
-        "not implemented yet: set-bc-mark"
-    );
-    assert_eq!(
         msg(CNT, "send-spoe-group a b"),
         "not implemented yet: send-spoe-group"
     );

@@ -381,6 +381,26 @@ pub fn parse_ip_net(s: &str) -> Result<IpNet, ValueError> {
     IpNet::new(addr, prefix).ok_or_else(|| bad(&format!("префикс от 0 до {width}, и за ним в адресе только нули")))
 }
 
+/// Имя алгоритма: какие есть, знает система.
+pub fn parse_congestion(s: &str) -> Result<String, ValueError> {
+    let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    if s.is_empty() || s.len() > 15 || !s.bytes().all(is_name) {
+        return Err(ValueError {
+            message: format!("congestion_control: имя алгоритма, до 15 букв, цифр, \"-\" и \"_\", а не \"{s}\""),
+            hint: Some("например: bbr или cubic".into()),
+        });
+    }
+    Ok(s.to_string())
+}
+
+/// Пароль подписи пакетов. Сам он в сообщение не попадает.
+pub fn parse_md5(s: &str) -> Result<crate::model::Secret, ValueError> {
+    if s.is_empty() || s.len() > 80 {
+        return Err(ValueError { message: format!("tcp_md5: пароль длиной от 1 до 80 байт, а не {}", s.len()), hint: None });
+    }
+    Ok(crate::model::Secret(s.to_string()))
+}
+
 /// Имя или номер пользователя или группы.
 pub fn parse_account(s: &str) -> Result<String, ValueError> {
     let fits = !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));

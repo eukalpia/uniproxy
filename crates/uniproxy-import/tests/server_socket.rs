@@ -87,6 +87,18 @@ fn what_all_servers_say_is_for_the_route() {
 }
 
 #[test]
+fn packets_may_be_paced_and_signed() {
+    let (cfg, _) = ok(&http("", "", "    default-server cc bbr\n    server s1 10.0.0.1:80 tcp-md5sig \"se cret\"\n"));
+    let p = route(&cfg);
+    let own = p.backends[0].socket_as(&p.server_socket);
+    assert_eq!((own.congestion_control.as_deref(), &own.tcp_md5), (Some("bbr"), &Some(Secret("se cret".into()))));
+    for wrong in ["cc", "cc a/b", "tcp-md5sig", &format!("tcp-md5sig {}", "x".repeat(81))] {
+        let diags = fail(&http("", "", &format!("    server s1 10.0.0.1:80 {wrong}\n")));
+        assert!(diags.iter().any(|d| d.message.contains(wrong.split(' ').next().unwrap()) && !d.message.contains("xxx")), "{wrong}: {diags:?}");
+    }
+}
+
+#[test]
 fn keep_alive_is_for_the_side_that_the_option_names() {
     let numbers = "    srvtcpka-cnt 3\n    srvtcpka-idle 60\n    srvtcpka-intvl 1500ms\n    clitcpka-idle 2m\n    clitcpka-cnt 0\n";
     let sides = |options: &str| {

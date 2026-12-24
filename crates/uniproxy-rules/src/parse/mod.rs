@@ -13,7 +13,7 @@ use uniproxy_acl::conv::Effect;
 use crate::logfmt::LogFmt;
 use regex::bytes::{Regex, RegexBuilder};
 use uniproxy_acl::cond::{AclSet, Expr, ParseError, Word, split_words};
-use crate::edits::{End, LogLevel};
+use crate::edits::{End, LogLevel, Peer};
 use crate::matrix::{IMPLEMENTED, MATRIX, QUIC_IMPLEMENTED, TCP_IMPLEMENTED, TCP_MATRIX};
 use crate::rule::{Action, Phase, Pos, ReplyKind, Rule, RuleError, RuleSet, StickAction, UriPart};
 use self::bandwidth::set_bandwidth_limit;
@@ -446,8 +446,10 @@ fn dispatch(cx: &Cx) -> PResult<Action> {
         "set-dst" => client::address(cx, End::Dst),
         "set-src-port" => client::port(cx, End::Src),
         "set-dst-port" => client::port(cx, End::Dst),
-        "set-fc-mark" | "set-mark" => client::mark(cx),
-        "set-fc-tos" | "set-tos" => client::tos(cx),
+        "set-fc-mark" | "set-mark" => client::mark(cx, Peer::Client),
+        "set-fc-tos" | "set-tos" => client::tos(cx, Peer::Client),
+        "set-bc-mark" => client::mark(cx, Peer::Server),
+        "set-bc-tos" => client::tos(cx, Peer::Server),
         other => perr(cx.kw_pos, format!("not implemented yet: {other}")),
     }
 }

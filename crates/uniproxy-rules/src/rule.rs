@@ -9,7 +9,7 @@ use uniproxy_acl::lists::Wanted;
 use uniproxy_acl::cond::{Condition, Expr};
 use uniproxy_pace::Limit;
 
-use crate::edits::{End, LogLevel, TimeoutKind};
+use crate::edits::{End, LogLevel, Peer, TimeoutKind};
 use crate::logfmt::LogFmt;
 use crate::parse::Effects;
 use crate::uri::normalize::Normalizer;
@@ -223,9 +223,9 @@ impl RuleSet {
         self.rules.iter().flat_map(|r| r.effects.captures.iter().copied()).collect()
     }
 
-    /// Whether a rule marks the packets of the client (`set-fc-mark`).
+    /// Whether a rule marks packets (`set-fc-mark`, `set-bc-mark`).
     pub fn marks_packets(&self) -> bool {
-        self.rules.iter().any(|r| matches!(r.action, Action::Client(ClientAction::Mark(_))))
+        self.rules.iter().any(|r| matches!(r.action, Action::Client(ClientAction::Mark(..))))
     }
 
     /// Whether a rule of this set writes `debug` lines.
@@ -378,16 +378,17 @@ pub(crate) enum Action {
     SetBandwidth(Box<BandwidthArg>),
 }
 
-/// What an action changes about the connection of the client.
+/// What an action changes about the connection of the client, or about the packets of the one to the
+/// server.
 pub(crate) enum ClientAction {
     /// `set-src <expr>`, `set-dst <expr>`.
     Address(End, Expr),
     /// `set-src-port <expr>`, `set-dst-port <expr>`.
     Port(End, Expr),
-    /// `set-fc-mark <mark or expr>`.
-    Mark(Value),
-    /// `set-fc-tos <tos or expr>`.
-    Tos(Value),
+    /// `set-fc-mark <mark or expr>`, `set-bc-mark <mark or expr>`.
+    Mark(Peer, Value),
+    /// `set-fc-tos <tos or expr>`, `set-bc-tos <tos or expr>`.
+    Tos(Peer, Value),
 }
 
 /// What `set-bandwidth-limit` has: a limit of the configuration, and what the rule changes in it.

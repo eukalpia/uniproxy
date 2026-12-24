@@ -38,6 +38,13 @@ fn transparent_and_tcp_user_timeout_map() {
 }
 
 #[test]
+fn congestion_control_and_signatures_map() {
+    let (cfg, _) = ok(&web(":8080 cc bbr tcp-md5sig secret"));
+    let o = &cfg.listen.http_opts;
+    assert_eq!((o.congestion_control.as_deref(), &o.tcp_md5), (Some("bbr"), &Some(Secret("secret".into()))));
+}
+
+#[test]
 fn the_first_packet_is_saved_as_tcp_ss_says() {
     let saved = |n: u8| ok(&web(&format!(":8080 tcp-ss {n}"))).0.listen.http_opts.save_syn;
     assert_eq!([saved(0), saved(1), saved(2)], [None, Some(SaveSyn::Ip), Some(SaveSyn::Ethernet)]);

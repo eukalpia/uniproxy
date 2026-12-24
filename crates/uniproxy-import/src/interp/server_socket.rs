@@ -1,5 +1,5 @@
 //! What a configuration says of TCP connections besides the timeouts: `source` of a section and of a
-//! server, `tfo` and `tcp-ut` of a server, `option tcpka`, `clitcpka`, `srvtcpka` with their
+//! server, `tfo`, `tcp-ut`, `cc` and `tcp-md5sig` of a server, `option tcpka`, `clitcpka`, `srvtcpka` with their
 //! numbers, and `option nolinger`.
 
 use super::server::next_value;
@@ -8,6 +8,7 @@ use crate::lexer::Word;
 use crate::sections::{Directive, Kind};
 use crate::time;
 use std::time::Duration;
+use uniproxy_config::value;
 use uniproxy_config::model::{Address, ListenOptions, ServerSocket, Source, TcpKeepAlive, Transparent};
 
 const FRONT: &[Kind] = &[Kind::Defaults, Kind::Frontend, Kind::Listen];
@@ -136,6 +137,14 @@ pub(super) fn param(s: &mut ServerSocket, opt: &str, args: &[Word], i: &mut usiz
         "source" => source(s, args, i, line, cx),
         "tfo" => s.tfo = true,
         "no-tfo" => s.tfo = false,
+        "cc" => match value::parse_congestion(&next_value(args, i).unwrap_or_default()) {
+            Ok(name) => s.congestion_control = Some(name),
+            Err(e) => cx.diags.error(line, format!("server: cc: {}", e.message)),
+        },
+        "tcp-md5sig" => match value::parse_md5(&next_value(args, i).unwrap_or_default()) {
+            Ok(password) => s.tcp_md5 = Some(password),
+            Err(e) => cx.diags.error(line, format!("server: tcp-md5sig: {}", e.message)),
+        },
         "tcp-ut" => match next_value(args, i).as_deref().map(time::parse_ms) {
             Some(Ok(ms)) => s.tcp_user_timeout = Some(Duration::from_millis(ms)),
             Some(Err(e)) => cx.diags.error(line, format!("server: tcp-ut: {e}")),

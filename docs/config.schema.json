@@ -1727,6 +1727,11 @@
                 "client_auth": {
                   "$ref": "#/$defs/clientAuth"
                 },
+                "congestion_control": {
+                  "description": "Алгоритм, который решает, как быстро слать, например bbr (HAProxy cc; Linux, FreeBSD).",
+                  "pattern": "^[A-Za-z0-9_-]{1,15}$",
+                  "type": "string"
+                },
                 "defer_accept": {
                   "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
                   "type": "boolean"
@@ -1793,6 +1798,12 @@
                     "ethernet",
                     "off"
                   ]
+                },
+                "tcp_md5": {
+                  "description": "Пароль, которым подписан каждый пакет; остальным не отвечают (RFC 2385, HAProxy tcp-md5sig; Linux).",
+                  "maxLength": 80,
+                  "minLength": 1,
+                  "type": "string"
                 },
                 "tcp_user_timeout": {
                   "$ref": "#/$defs/duration"
@@ -1871,6 +1882,11 @@
                   "maximum": 65535,
                   "minimum": 1,
                   "type": "integer"
+                },
+                "congestion_control": {
+                  "description": "Алгоритм, который решает, как быстро слать, например bbr (HAProxy cc; Linux, FreeBSD).",
+                  "pattern": "^[A-Za-z0-9_-]{1,15}$",
+                  "type": "string"
                 },
                 "defer_accept": {
                   "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
@@ -1956,6 +1972,12 @@
                     "ethernet",
                     "off"
                   ]
+                },
+                "tcp_md5": {
+                  "description": "Пароль, которым подписан каждый пакет; остальным не отвечают (RFC 2385, HAProxy tcp-md5sig; Linux).",
+                  "maxLength": 80,
+                  "minLength": 1,
+                  "type": "string"
                 },
                 "tcp_user_timeout": {
                   "$ref": "#/$defs/duration"
@@ -2075,6 +2097,11 @@
                   "minimum": 1,
                   "type": "integer"
                 },
+                "congestion_control": {
+                  "description": "Алгоритм, который решает, как быстро слать, например bbr (HAProxy cc; Linux, FreeBSD).",
+                  "pattern": "^[A-Za-z0-9_-]{1,15}$",
+                  "type": "string"
+                },
                 "defer_accept": {
                   "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
                   "type": "boolean"
@@ -2159,6 +2186,12 @@
                     "ethernet",
                     "off"
                   ]
+                },
+                "tcp_md5": {
+                  "description": "Пароль, которым подписан каждый пакет; остальным не отвечают (RFC 2385, HAProxy tcp-md5sig; Linux).",
+                  "maxLength": 80,
+                  "minLength": 1,
+                  "type": "string"
                 },
                 "tcp_user_timeout": {
                   "$ref": "#/$defs/duration"
@@ -2819,6 +2852,11 @@
     "serverSocket": {
       "additionalProperties": false,
       "properties": {
+        "congestion_control": {
+          "description": "Алгоритм, который решает, как быстро слать, например bbr (HAProxy cc; Linux, FreeBSD).",
+          "pattern": "^[A-Za-z0-9_-]{1,15}$",
+          "type": "string"
+        },
         "interface": {
           "description": "Интерфейс, через который идти к серверам (Linux).",
           "maxLength": 15,
@@ -2857,6 +2895,12 @@
         },
         "source": {
           "description": "IP-адрес, с которого подключаться к серверам: сам по себе, с портом или с диапазоном портов, 10.0.0.5:10000-20000 (HAProxy source). Проверки идут с него же.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "tcp_md5": {
+          "description": "Пароль, которым подписан каждый пакет (RFC 2385, HAProxy tcp-md5sig; Linux).",
+          "maxLength": 80,
           "minLength": 1,
           "type": "string"
         },
@@ -3664,6 +3708,11 @@
                   "minimum": 1,
                   "type": "integer"
                 },
+                "congestion_control": {
+                  "description": "Алгоритм, который решает, как быстро слать, например bbr (HAProxy cc; Linux, FreeBSD).",
+                  "pattern": "^[A-Za-z0-9_-]{1,15}$",
+                  "type": "string"
+                },
                 "defer_accept": {
                   "description": "Linux TCP_DEFER_ACCEPT: принимать, когда пришли данные.",
                   "type": "boolean"
@@ -3730,6 +3779,12 @@
                     "ethernet",
                     "off"
                   ]
+                },
+                "tcp_md5": {
+                  "description": "Пароль, которым подписан каждый пакет; остальным не отвечают (RFC 2385, HAProxy tcp-md5sig; Linux).",
+                  "maxLength": 80,
+                  "minLength": 1,
+                  "type": "string"
                 },
                 "tcp_user_timeout": {
                   "$ref": "#/$defs/duration"

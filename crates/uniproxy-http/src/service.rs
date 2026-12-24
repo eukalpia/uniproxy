@@ -371,7 +371,7 @@ impl HttpService {
         }
     }
 
-    /// Whether a rule marks packets (`set-fc-mark`), which takes a right that few processes have.
+    /// Whether a rule marks packets (`set-fc-mark`, `set-bc-mark`), which takes a right that few processes have.
     pub fn marks_packets(&self) -> bool {
         self.front.as_ref().is_some_and(|f| f.rules.marks_packets())
             || self.site_rules.iter().any(|s| s.req.marks_packets())

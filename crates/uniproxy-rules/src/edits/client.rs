@@ -34,15 +34,29 @@ pub(crate) enum End {
     Dst,
 }
 
+/// What rules want of the packets of a connection.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Packets {
+    /// For the firewall and for routing.
+    pub mark: Option<u32>,
+    /// The type of service.
+    pub tos: Option<u8>,
+}
+
+/// Whose connection it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Peer {
+    Client,
+    Server,
+}
+
 /// The changes to the connection.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClientEdits {
     pub src: Moved,
     pub dst: Moved,
-    /// `set-fc-mark`: for the firewall and for routing.
-    pub mark: Option<u32>,
-    /// `set-fc-tos`.
-    pub tos: Option<u8>,
+    /// `set-fc-mark`, `set-fc-tos`.
+    pub packets: Packets,
 }
 
 impl ClientEdits {

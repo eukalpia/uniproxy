@@ -25,7 +25,7 @@ pub use exec::{
     until_shutdown, wait_shutdown,
 };
 pub use net::{AsyncStream, Handle, Leaving, OwnCalls, TcpListener, TcpStream, UdpListener, UdpSocket};
-pub use uniproxy_io::{Parting, may_mark};
+pub use uniproxy_io::{Md5Key, Parting, may_mark};
 pub use uniproxy_io::path::PathState;
 pub use uniproxy_io::connect::{ConnectOpts, Source, failed_here};
 pub use uniproxy_io::sock::{KeepAlive, ListenOpts, StreamOpts};

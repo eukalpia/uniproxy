@@ -1144,16 +1144,15 @@
   ours: "crates/uniproxy-io/src/parting.rs; тесты a_mark_is_set_or_the_process_may_not, marks_without_the_right_stop_the_start"
   note: "Linux и FreeBSD; в других системах ошибка в конфиге"
 "action/set-bc-mark":
-  status: n/a
-  ours: "нет"
-  note: "SO_MARK — Linux-специфика"
+  status: done
+  ours: "Edits::to_server -> crates/uniproxy-core/src/announce.rs (Announce::marked), crates/uniproxy-io/src/connect.rs; тесты requests_share_a_connection_only_if_their_packets_are_alike, the_packets_are_what_they_are_told_to_be_from_the_first_one_on, marks_without_the_right_stop_the_start"
+  note: "Linux и FreeBSD; в других системах ошибка в конфиге. Соединение служит только запросам с той же меткой, как и в HAProxy"
 "action/set-fc-tos":
   status: done
   ours: "crates/uniproxy-io/src/parting.rs; тесты the_type_of_service_is_set_for_both_families, a_rule_on_the_packets_does_not_disturb_the_client"
 "action/set-bc-tos":
-  status: n/a
-  ours: "нет"
-  note: "IP ToS — ОС-специфика"
+  status: done
+  ours: "Edits::to_server -> crates/uniproxy-core/src/announce.rs (Announce::marked), crates/uniproxy-io/src/connect.rs; тесты requests_share_a_connection_only_if_their_packets_are_alike, the_packets_are_what_they_are_told_to_be_from_the_first_one_on"
 "action/set-priority-class":
   status: n/a
   ours: "нет"
@@ -1333,6 +1332,14 @@
   status: done
   ours: "listen.*.tcp_user_timeout -> crates/uniproxy-io/src/sockopt.rs set_user_timeout; тест tcp_user_timeout_is_read_back_on_linux"
   note: "Linux (TCP_USER_TIMEOUT), для принятых соединений. На macOS конфиг не загружается."
+"bind/cc":
+  status: done
+  ours: "listen.*.congestion_control -> crates/uniproxy-io/src/sockopt.rs set_congestion; тесты the_congestion_control_is_the_one_that_is_named, congestion_control_and_signatures_map"
+  note: "Linux и FreeBSD. Алгоритм, которого нет, — ошибка при загрузке, а не предупреждение"
+"bind/tcp-md5sig":
+  status: done
+  ours: "listen.*.tcp_md5 -> crates/uniproxy-io/src/md5.rs; тесты only_who_knows_the_password_gets_a_connection, congestion_control_and_signatures_map"
+  note: "Linux 4.13. Подпись нужна от клиента с любым адресом; HAProxy ставит ключ на адрес самого слушателя, и под него подходит только клиент с этим адресом"
 "bind/ktls":
   status: n/a
   ours: "нет"
@@ -1384,6 +1391,14 @@
 "server/tcp-ut":
   status: done
   ours: "server_socket.tcp_user_timeout, to[].socket.tcp_user_timeout -> crates/uniproxy-io/src/connect.rs; тесты tcp_user_timeout_is_read_back_on_linux, the_nearest_source_counts"
+  note: "Linux; в других системах ошибка при загрузке"
+"server/cc":
+  status: done
+  ours: "server_socket.congestion_control, to[].socket.congestion_control -> crates/uniproxy-io/src/connect.rs; тесты the_congestion_control_is_the_one_that_is_named, packets_may_be_paced_and_signed"
+  note: "Linux и FreeBSD. Алгоритм, которого нет, — ошибка при загрузке. Для алгоритма не для всех процесс оставляет себе CAP_NET_ADMIN"
+"server/tcp-md5sig":
+  status: done
+  ours: "server_socket.tcp_md5, to[].socket.tcp_md5 -> crates/uniproxy-io/src/md5.rs; тесты only_who_knows_the_password_gets_a_connection, packets_may_be_paced_and_signed"
   note: "Linux; в других системах ошибка при загрузке"
 "server/source":
   status: done

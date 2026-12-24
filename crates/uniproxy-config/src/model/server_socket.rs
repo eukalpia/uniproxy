@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use super::listen::TcpKeepAlive;
+use super::secret::Secret;
 
 /// `server_socket` маршрута и TCP-листенера; `socket` сервера, где он отличается. У соединений к
 /// unix-сокетам ничего этого нет.
@@ -23,6 +24,10 @@ pub struct ServerSocket {
     pub tcp_user_timeout: Option<Duration>,
     /// TCP Fast Open (HAProxy `tfo`; Linux).
     pub tfo: bool,
+    /// Алгоритм, который решает, как быстро слать (HAProxy `cc`; Linux, FreeBSD).
+    pub congestion_control: Option<String>,
+    /// Пароль, которым подписан каждый пакет (HAProxy `tcp-md5sig`; Linux).
+    pub tcp_md5: Option<Secret>,
 }
 
 /// `source`: адрес, адрес с портом или с диапазоном портов.
@@ -61,6 +66,8 @@ impl ServerSocket {
             nolinger: self.nolinger || base.nolinger,
             tcp_user_timeout: self.tcp_user_timeout.or(base.tcp_user_timeout),
             tfo: self.tfo || base.tfo,
+            congestion_control: self.congestion_control.or_else(|| base.congestion_control.clone()),
+            tcp_md5: self.tcp_md5.or_else(|| base.tcp_md5.clone()),
         }
     }
 }

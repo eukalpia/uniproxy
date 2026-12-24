@@ -25,8 +25,8 @@ mod client;
 mod timing;
 
 pub use bandwidth::Bandwidth;
-pub(crate) use client::End;
-pub use client::{ClientEdits, Moved};
+pub(crate) use client::{End, Peer};
+pub use client::{ClientEdits, Moved, Packets};
 pub use timing::{MOST_BODY, Suspend, TimeoutKind};
 
 /// A header field as name and value bytes.
@@ -110,6 +110,8 @@ pub struct Edits {
     stick_ops: Vec<StickOp>,
     /// The addresses and the marks of the client's connection.
     client: ClientEdits,
+    /// `set-bc-mark`, `set-bc-tos`.
+    to_server: Packets,
     /// `expect-proxy`.
     expects_proxy: bool,
     /// TCP: the index of the rule to run next when the evaluation resumes after `NeedMoreData`.
@@ -153,6 +155,7 @@ impl fmt::Debug for Edits {
             .field("captures", &self.captures)
             .field("stick_ops", &self.stick_ops)
             .field("client", &self.client)
+            .field("to_server", &self.to_server)
             .field("expects_proxy", &self.expects_proxy)
             .field("resume", &self.resume)
             .finish()
@@ -206,6 +209,18 @@ impl Edits {
 
     pub(crate) fn client_mut(&mut self) -> &mut ClientEdits {
         &mut self.client
+    }
+
+    /// What the rules want of the packets to the server. The caller connects accordingly.
+    pub fn to_server(&self) -> Packets {
+        self.to_server
+    }
+
+    pub(crate) fn packets_mut(&mut self, to: Peer) -> &mut Packets {
+        match to {
+            Peer::Client => &mut self.client.packets,
+            Peer::Server => &mut self.to_server,
+        }
     }
 
     /// The client sends a PROXY header before anything else (`expect-proxy layer4`).

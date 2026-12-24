@@ -213,7 +213,7 @@ impl Services {
     /// Whether this process, as the user that it runs as from now on, has these rights.
     pub(crate) fn check_rights(rights: Rights, config: &Config) -> Result<(), String> {
         if rights.net_admin {
-            rt::may_mark().map_err(|e| format!("set-fc-mark: this process may not mark packets ({e}): it needs CAP_NET_ADMIN"))?;
+            rt::may_mark().map_err(|e| format!("set-fc-mark, set-bc-mark: this process may not mark packets ({e}): it needs CAP_NET_ADMIN"))?;
         }
         sockopts::check_servers(config, true)
     }

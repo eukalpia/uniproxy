@@ -13,6 +13,7 @@ use uniproxy_config::model::{Action, Address, ListenOptions, SaveSyn, ServerSock
 use uniproxy_core::lb::ServerSpec;
 use uniproxy_core::way::{self, keepalive};
 use uniproxy_io::connect::{self, ConnectOpts};
+use uniproxy_io::Md5Key;
 use uniproxy_io::privs::{self, Rights};
 use uniproxy_io::sock::{self, ListenOpts, StreamOpts, SynFrom};
 use uniproxy_io::sockbuf::Buffers;
@@ -94,6 +95,9 @@ fn listen_opts(o: &ListenOptions) -> ListenOpts {
             SaveSyn::Ip => SynFrom::Ip,
             SaveSyn::Ethernet => SynFrom::Ethernet,
         }),
+        congestion: o.congestion_control.clone(),
+        // (Its length has been checked with the configuration.)
+        md5: o.tcp_md5.as_ref().and_then(|password| Md5Key::new(&password.0)),
         access: Access::default(),
     }
 }
@@ -184,8 +188,15 @@ pub(crate) fn servers_need(config: &Config) -> Rights {
         // (A client may come from such a port itself.)
         need.net_bind_service |= matches!(ports, Some(1..1024)) || s.transparent == Some(Transparent::Client);
         need.net_raw |= s.transparent.is_some() || s.interface.is_some();
+        need.net_admin |= s.congestion_control.as_deref().is_some_and(|name| !is_for_all(name));
     }
     need
+}
+
+/// Whether every process may choose this congestion control (Linux: some are for root).
+fn is_for_all(congestion: &str) -> bool {
+    let known = std::fs::read_to_string("/proc/sys/net/ipv4/tcp_allowed_congestion_control");
+    known.map_or(true, |names| names.split_whitespace().any(|name| name == congestion))
 }
 
 /// Whether the system connects to the servers as the configuration says. `now`: and this process

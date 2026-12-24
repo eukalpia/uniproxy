@@ -90,7 +90,7 @@ impl FrontRules {
         self.connection.leaves_state() || self.session.leaves_state()
     }
 
-    /// Whether a rule marks packets (`set-fc-mark`), which takes a right that few processes have.
+    /// Whether a rule marks packets (`set-fc-mark`, `set-bc-mark`), which takes a right that few processes have.
     pub fn marks_packets(&self) -> bool {
         self.connection.marks_packets() || self.session.marks_packets()
     }

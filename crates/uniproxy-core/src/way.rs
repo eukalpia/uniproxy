@@ -10,11 +10,11 @@ use uniproxy_acl::cond::AclSet;
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
 use uniproxy_config::model::{ServerSocket, TcpKeepAlive, Transparent};
-use uniproxy_rt::{ConnectOpts, KeepAlive, Source, StreamOpts};
-use uniproxy_rules::LogFmt;
+use uniproxy_rt::{ConnectOpts, KeepAlive, Md5Key, Source, StreamOpts};
+use uniproxy_rules::{LogFmt, Packets};
 use uniproxy_rules::logfmt::RuleInfo;
 
-use crate::announce::Client;
+use crate::announce::{Announce, Client};
 
 /// The seconds of a keep-alive setting (the configuration has at least one everywhere).
 pub fn keepalive(k: &TcpKeepAlive) -> KeepAlive {
@@ -37,6 +37,12 @@ pub fn options(s: &ServerSocket) -> Option<Arc<ConnectOpts>> {
         source: s.source.map(|s| Source { ports: s.ports, ..s.addr.into() }),
         interface: s.interface.as_deref().map(Into::into),
         tfo: s.tfo,
+        congestion: s.congestion_control.as_deref().map(Into::into),
+        // (Its length has been checked with the configuration.)
+        md5: s.tcp_md5.as_ref().and_then(|password| Md5Key::new(&password.0)),
+        // Rules decide on these, for one request or client.
+        mark: None,
+        tos: None,
     };
     (opts != ConnectOpts::default()).then(|| Arc::new(opts))
 }
@@ -97,9 +103,20 @@ pub(crate) enum Origin {
     Nowhere,
 }
 
-/// What a connection from `origin` (`None`: as `own` says) is opened with. `begins`: this side has
-/// something to say at once.
-pub(crate) fn opts_from(own: Option<&ConnectOpts>, origin: Option<Origin>, begins: bool) -> io::Result<Cow<'_, ConnectOpts>> {
+/// What a connection is opened with to a server that is reached as `own` says, for those who are
+/// `announced` to it. `begins`: this side has something to say at once.
+pub(crate) fn opts_for<'a>(own: Option<&'a ConnectOpts>, announced: Option<&Announce>, begins: bool) -> io::Result<Cow<'a, ConnectOpts>> {
+    let mut opts = opts_from(own, announced.and_then(Announce::origin), begins)?;
+    let packets = announced.map(Announce::packets).unwrap_or_default();
+    if packets != Packets::default() {
+        let opts = opts.to_mut();
+        (opts.mark, opts.tos) = (packets.mark, packets.tos);
+    }
+    Ok(opts)
+}
+
+/// Of these, those that come `from` an address of their own (`None`: as `own` says).
+fn opts_from(own: Option<&ConnectOpts>, origin: Option<Origin>, begins: bool) -> io::Result<Cow<'_, ConnectOpts>> {
     let mut opts = own.map_or_else(|| Cow::Owned(ConnectOpts::default()), Cow::Borrowed);
     match origin {
         None => {}
@@ -142,6 +159,16 @@ mod tests {
         }
         assert_eq!(of("[::ffff:192.0.2.7]:5"), Origin::At(at("192.0.2.7:5")));
         assert_eq!(of("[2001:db8::7]:0"), Origin::At(at("[2001:db8::7]:0")));
+    }
+
+    #[test]
+    fn the_rules_decide_on_the_packets_and_on_nothing_else() {
+        let own = ConnectOpts { interface: Some("eth1".into()), ..ConnectOpts::default() };
+        let packets = Packets { mark: Some(7), tos: None };
+        let opts = opts_for(Some(&own), Announce::marked(None, packets).as_ref(), true).unwrap();
+        assert_eq!(*opts, ConnectOpts { mark: Some(7), ..own.clone() });
+        assert_eq!(Announce::marked(None, Packets::default()), None);
+        assert!(matches!(opts_for(Some(&own), None, true), Ok(Cow::Borrowed(_))));
     }
 
     /// The ports of the source are for clients whose own ports do not matter.

@@ -48,8 +48,8 @@ impl Wire<'_> {
     /// process starts; one that cannot be set on this connection, because the client has gone,
     /// does no harm.
     pub fn follow(&self, by: &ClientEdits) {
-        let _ = by.mark.map(|mark| self.mark(mark));
-        let _ = by.tos.map(|tos| self.tos(tos));
+        let _ = by.packets.mark.map(|mark| self.mark(mark));
+        let _ = by.packets.tos.map(|tos| self.tos(tos));
     }
 
     fn mark(&self, mark: u32) -> io::Result<()> {

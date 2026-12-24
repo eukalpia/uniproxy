@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use uniproxy_acl::conn_error::ConnError;
 use uniproxy_rt::Handle;
-use uniproxy_rules::{LogLevel, Vars};
+use uniproxy_rules::{LogLevel, Packets, Vars};
 
 use crate::front_rules::Guest;
 use crate::greeting::{ClientTls, Ends};
@@ -56,6 +56,8 @@ pub struct Visit {
     pub up: Cell<u64>,
     pub down: Cell<u64>,
     pub said: Said,
+    /// What the rules want of the packets to the server.
+    pub packets: Packets,
     /// The variables that the rules have set, of any scope: a client is one session, and one
     /// transaction.
     pub vars: Vars,
@@ -105,6 +107,7 @@ impl Reported {
             up: Cell::new(0),
             down: Cell::new(0),
             said: Said::default(),
+            packets: Packets::default(),
             vars,
             lost: None,
             end: "KR",

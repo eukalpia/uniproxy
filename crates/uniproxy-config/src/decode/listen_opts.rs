@@ -23,6 +23,8 @@ pub(crate) const OBJECT_KEYS: &[&str] = &[
     "v6only",
     "transparent",
     "save_syn",
+    "congestion_control",
+    "tcp_md5",
     "tcp_user_timeout",
     "keepalive",
     "nolinger",
@@ -43,6 +45,8 @@ const IP_KEYS: &[&str] = &[
     "v6only",
     "transparent",
     "save_syn",
+    "congestion_control",
+    "tcp_md5",
     "tcp_user_timeout",
     "keepalive",
     "nolinger",
@@ -146,6 +150,8 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
     let v6only = field(d, entries, "v6only", false, bool_value);
     let transparent = field(d, entries, "transparent", false, bool_value);
     let save_syn = field(d, entries, "save_syn", None, |d, n| typed(d, n, parse_save_syn));
+    let congestion_control = field(d, entries, "congestion_control", None, |d, n| typed(d, n, value::parse_congestion).map(Some));
+    let tcp_md5 = field(d, entries, "tcp_md5", None, |d, n| typed(d, n, value::parse_md5).map(Some));
     let tcp_user_timeout = field(d, entries, "tcp_user_timeout", None, |d, n| {
         typed(d, n, value::parse_duration).map(Some)
     });
@@ -175,6 +181,8 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         v6only,
         transparent: transparent?,
         save_syn: save_syn?,
+        congestion_control: congestion_control?,
+        tcp_md5: tcp_md5?,
         tcp_user_timeout: tcp_user_timeout?,
         keepalive: keepalive?,
         nolinger: nolinger?,

@@ -39,6 +39,8 @@ fn listen_object(web: bool) -> Value {
         "v6only": { "type": "boolean", "description": "Только IPv6. По умолчанию для IPv6-адресов." },
         "transparent": { "type": "boolean", "description": "IP_TRANSPARENT (Linux, нужен CAP_NET_ADMIN)." },
         "save_syn": { "enum": ["ip", "ethernet", "off"], "description": "Хранить заголовки первого пакета соединения для fc_saved_syn (Linux)." },
+        "congestion_control": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,15}$", "description": "Алгоритм, который решает, как быстро слать, например bbr (HAProxy cc; Linux, FreeBSD)." },
+        "tcp_md5": { "type": "string", "minLength": 1, "maxLength": 80, "description": "Пароль, которым подписан каждый пакет; остальным не отвечают (RFC 2385, HAProxy tcp-md5sig; Linux)." },
         "tcp_user_timeout": { "$ref": "#/$defs/duration" },
         "keepalive": keepalive_schema("Keep-alive принятых соединений."),
         "nolinger": { "type": "boolean", "description": "Принятые соединения закрываются сбросом." },

@@ -6,6 +6,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
 use uniproxy_addr::Addr;
 
+use crate::md5::Md5Key;
 use crate::sys::{self, cvt, setsockopt_int};
 use crate::unix::{self, Access};
 
@@ -78,6 +79,10 @@ pub struct ListenOpts {
     /// Saves the headers of the first packet of each connection (Linux `TCP_SAVE_SYN`), for
     /// [`crate::Driver::saved_syn`].
     pub save_syn: Option<SynFrom>,
+    /// The congestion control of the connections (Linux, FreeBSD).
+    pub congestion: Option<String>,
+    /// Only clients that sign their packets with it are answered (Linux).
+    pub md5: Option<Md5Key>,
     /// Who may connect to a unix socket. The other options but `backlog` are for IP.
     pub access: Access,
 }
@@ -94,6 +99,8 @@ impl Default for ListenOpts {
             interface: None,
             transparent: false,
             save_syn: None,
+            congestion: None,
+            md5: None,
             access: Access::default(),
         }
     }
@@ -238,6 +245,12 @@ pub fn listen(addr: SocketAddr, opts: ListenOpts) -> io::Result<Sock> {
     }
     if let Some(from) = opts.save_syn {
         crate::sockopt::set_save_syn(fd, from)?;
+    }
+    if let Some(name) = &opts.congestion {
+        crate::sockopt::set_congestion(fd, name)?;
+    }
+    if let Some(key) = &opts.md5 {
+        crate::md5::sign_for_all(fd, key, addr.is_ipv6(), opts.v6only == Some(false))?;
     }
     let (storage, len) = sys::inet_from(&addr);
     // SAFETY: `storage` holds a valid sockaddr of `len` bytes.

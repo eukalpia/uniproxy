@@ -12,9 +12,9 @@
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Глобальная секция (3.x) | 319 | 62 | 18 | 26 | 110 | 103 | 46.4% |
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 83 | 50 | 11 | 4 | 53 | 60.4% |
-| Действия правил (4.3 / 4.4) | 82 | 50 | 8 | 4 | 6 | 14 | 76.3% |
-| Опции bind (5.1) | 82 | 34 | 7 | 5 | 8 | 28 | 57.4% |
-| Опции server и default-server (5.2) | 129 | 76 | 15 | 2 | 5 | 31 | 69.0% |
+| Действия правил (4.3 / 4.4) | 82 | 52 | 8 | 4 | 4 | 14 | 76.9% |
+| Опции bind (5.1) | 82 | 36 | 7 | 5 | 8 | 26 | 60.1% |
+| Опции server и default-server (5.2) | 129 | 78 | 15 | 2 | 5 | 29 | 70.6% |
 | Секция resolvers (5.3.2) | 7 | 3 | 3 | 1 | 0 | 0 | 78.6% |
 | Кеш (6.2) | 7 | 5 | 1 | 0 | 0 | 1 | 78.6% |
 | Флаги ACL (7.1) | 7 | 5 | 2 | 0 | 0 | 0 | 85.7% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 44 | 61 | 0 | 7 | 42 | 50.7% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 0 | 0 | 10 | 0.0% |
-| **Итого** | **2035** | **1122** | **301** | **55** | **170** | **387** | **71.2%** |
+| **Итого** | **2035** | **1128** | **301** | **55** | **168** | **383** | **71.4%** |
 
 ## Обозначения статусов
 
@@ -638,8 +638,8 @@
 | `send-retry` | 4.3: QUIC Ini (стр. 16220) | done | listen.quic_initial -> crates/uniproxy-quic/src/listener.rs (Verdict::Retry); тест a_client_of_http3_is_judged_by_its_first_datagram (первый ответ клиенту — пакет Retry) |  |
 | `send-spoe-group` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16221) | todo |  |  |
 | `set-bandwidth-limit` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16222) | done | crates/uniproxy-rules/src/parse/bandwidth.rs, eval/bandwidth.rs; crates/uniproxy-core/src/pace.rs; crates/uniproxy-pace; тесты: uniproxy-rules/tests/bandwidth.rs, uniproxy-http/tests/bandwidth.rs, uniproxy-core/tests/pace.rs | http_request, http_response, tcp_request content. tcp-response content нет, как и других правил tcp-response. Общий лимит считает точное виртуальное время на ключ, а не скользящую оценку таблицы |
-| `set-bc-mark` | 4.3: TCP RqCnt, HTTP Req (стр. 16223) | n/a | нет | SO_MARK — Linux-специфика |
-| `set-bc-tos` | 4.3: TCP RqCnt, HTTP Req (стр. 16224) | n/a | нет | IP ToS — ОС-специфика |
+| `set-bc-mark` | 4.3: TCP RqCnt, HTTP Req (стр. 16223) | done | Edits::to_server -> crates/uniproxy-core/src/announce.rs (Announce::marked), crates/uniproxy-io/src/connect.rs; тесты requests_share_a_connection_only_if_their_packets_are_alike, the_packets_are_what_they_are_told_to_be_from_the_first_one_on, marks_without_the_right_stop_the_start | Linux и FreeBSD; в других системах ошибка в конфиге. Соединение служит только запросам с той же меткой, как и в HAProxy |
+| `set-bc-tos` | 4.3: TCP RqCnt, HTTP Req (стр. 16224) | done | Edits::to_server -> crates/uniproxy-core/src/announce.rs (Announce::marked), crates/uniproxy-io/src/connect.rs; тесты requests_share_a_connection_only_if_their_packets_are_alike, the_packets_are_what_they_are_told_to_be_from_the_first_one_on |  |
 | `set-dst` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req (стр. 16225) | done | crates/uniproxy-rules/src/edits/client.rs; тесты crates/uniproxy-core/tests/front_rules.rs: the_server_is_told_of_the_addresses_that_the_rules_have_set; crates/uniproxy-http/tests/front_rules.rs: a_rule_can_say_who_the_client_is |  |
 | `set-dst-port` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req (стр. 16226) | todo |  |  |
 | `set-fc-mark` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16227) | done | crates/uniproxy-io/src/parting.rs; тесты a_mark_is_set_or_the_process_may_not, marks_without_the_right_stop_the_start | Linux и FreeBSD; в других системах ошибка в конфиге |
@@ -694,7 +694,7 @@
 | `ca-sign-file` | 5.1 (стр. 18249) | n/a | ошибка конфигурации: crates/uniproxy-import/src/interp/bind_opts.rs; тест a_second_verify_ca_file_and_signing_on_the_fly_are_errors | выпуск сертификатов на лету не делается: клиент с любым SNI получил бы новый сертификат, а кеша и предела нет |
 | `ca-sign-pass` | 5.1 (стр. 18256) | n/a | ошибка конфигурации: crates/uniproxy-import/src/interp/bind_opts.rs; тест a_second_verify_ca_file_and_signing_on_the_fly_are_errors | как ca-sign-file |
 | `ca-verify-file` | 5.1 (стр. 18262) | todo |  |  |
-| `cc` | 5.1 (стр. 18269) | todo |  |  |
+| `cc` | 5.1 (стр. 18269) | done | listen.*.congestion_control -> crates/uniproxy-io/src/sockopt.rs set_congestion; тесты the_congestion_control_is_the_one_that_is_named, congestion_control_and_signatures_map | Linux и FreeBSD. Алгоритм, которого нет, — ошибка при загрузке, а не предупреждение |
 | `ciphers` | 5.1 (стр. 18288) | done | tls.cipher_suites, tcp[].tls.cipher_suites -> crates/uniproxy-import/src/interp/tls_lists.rs, crates/uniproxy-tls/src/params.rs; тесты cipher_lists_are_read_as_openssl_reads_them, a_line_has_its_own_lists_or_the_default_ones, a_client_that_offers_no_configured_suite_is_refused | список читается, как в OpenSSL; HTTPS-листенер один, его bind должны совпадать; наборы TLS 1.2 и 1.3 у нас в одном списке |
 | `ciphersuites` | 5.1 (стр. 18298) | done | tls.cipher_suites -> crates/uniproxy-import/src/interp/tls_lists.rs; тесты a_line_has_its_own_lists_or_the_default_ones, negotiated_suite_and_curve_are_the_configured_ones_in_tls13 | в одном списке с ciphers |
 | `client-sigalgs` | 5.1 (стр. 18324) | todo |  |  |
@@ -753,7 +753,7 @@
 | `ssl-max-ver` | 5.1 (стр. 19096) | done | tls.max_version -> crates/uniproxy-tls/src/params.rs (TlsParams::versions); тесты max_1_2_refuses_a_client_that_offers_only_1_3, min_above_max_is_an_error; импорт: crates/uniproxy-import/src/interp/bind_opts.rs, тест ssl_max_ver_tls12_sets_the_global_maximum | наибольшая версия; min выше max — ошибка конфигурации |
 | `ssl-min-ver` | 5.1 (стр. 19103) | done | tls.min_version -> crates/uniproxy-tls/src/params.rs (TlsParams::versions); тесты min_1_3_refuses_a_client_that_offers_only_1_2, tls_1_0_and_1_1_are_named_as_unsupported | TLS 1.0 и 1.1 не поддерживаются (ошибка конфигурации с пояснением) |
 | `strict-sni` | 5.1 (стр. 19109) | done | tls.strict_sni, tcp[].tls.strict_sni -> crates/uniproxy-tls/src/crt_list.rs, crt_resolver.rs, cert.rs; тесты strict_sni_refuses_an_unknown_name_and_a_nameless_client, strict_sni_refuses_an_unknown_name_for_a_site_with_client_certificates (HTTPS), strict_sni_on_a_tcp_listener_refuses_an_unknown_name_and_a_nameless_client; импорт: strict_sni_on_a_bind_line_is_the_listener_setting | HTTPS-слушатель один: фронтенды с разным strict-sni — ошибка импорта |
-| `tcp-md5sig` | 5.1 (стр. 19119) | todo |  |  |
+| `tcp-md5sig` | 5.1 (стр. 19119) | done | listen.*.tcp_md5 -> crates/uniproxy-io/src/md5.rs; тесты only_who_knows_the_password_gets_a_connection, congestion_control_and_signatures_map | Linux 4.13. Подпись нужна от клиента с любым адресом; HAProxy ставит ключ на адрес самого слушателя, и под него подходит только клиент с этим адресом |
 | `tcp-ss` | 5.1 (стр. 19129) | done | listen.<…>.save_syn: ip \| ethernet (crates/uniproxy-io/src/sockopt.rs); тесты the_first_packet_is_saved_as_tcp_ss_says, the_first_packet_is_given_once_if_it_was_saved | только Linux |
 | `tcp-ut` | 5.1 (стр. 19142) | done | listen.*.tcp_user_timeout -> crates/uniproxy-io/src/sockopt.rs set_user_timeout; тест tcp_user_timeout_is_read_back_on_linux | Linux (TCP_USER_TIMEOUT), для принятых соединений. На macOS конфиг не загружается. |
 | `tfo` | 5.1 (стр. 19155) | done | listen.*.tfo -> crates/uniproxy-io/src/sockopt.rs set_tfo_listen; тест tfo_queue_is_accepted_on_the_listener | TCP_FASTOPEN на слушающем сокете: Linux (длина очереди 128), macOS (включение). Клиентская сторона TFO: server_socket.tfo, только Linux. |
@@ -784,7 +784,7 @@
 | `alpn` | 5.2 (стр. 19497) | partial | http2: true с TLS предлагает h2,http/1.1 -> crates/uniproxy-core/src/upstream.rs (TlsBuilder); импорт: crates/uniproxy-import/src/interp/server.rs; тест alpn_takes_h2_and_http11_and_nothing_else | только h2 и http/1.1 (другие значения — ошибка), порядок задать нельзя |
 | `backup` | 5.2 (стр. 19517) | done | backend.backup -> crates/uniproxy-core/src/lb/server.rs; тест down_servers_are_skipped_and_backup_used_only_when_all_primary_down | резервный бэкенд берётся, только если основные недоступны |
 | `ca-file` | 5.2 (стр. 19527) | done | backend_tls.ca, to[].tls.ca -> crates/uniproxy-core/src/upstream.rs; тесты https_backend_is_verified_against_the_given_ca_and_name, each_server_is_verified_by_its_own_settings | @system-ca принимается как корни по умолчанию |
-| `cc` | 5.2 (стр. 19540) | todo |  |  |
+| `cc` | 5.2 (стр. 19540) | done | server_socket.congestion_control, to[].socket.congestion_control -> crates/uniproxy-io/src/connect.rs; тесты the_congestion_control_is_the_one_that_is_named, packets_may_be_paced_and_signed | Linux и FreeBSD. Алгоритм, которого нет, — ошибка при загрузке. Для алгоритма не для всех процесс оставляет себе CAP_NET_ADMIN |
 | `check` | 5.2 (стр. 19556) | partial | health: проверки включены по умолчанию; у сервера to[].check: off или свои параметры -> crates/uniproxy-core/src/health/per_server.rs; тесты each_server_is_checked_in_its_own_way, what_is_different_stays_with_the_server, clients_go_with_the_primary | check-proto h2 и check-alpn с h2 переносятся (см. server/check-proto); check-proto h1 тоже |
 | `check-reuse-pool` | 5.2 (стр. 19619) | todo |  |  |
 | `check-send-proxy` | 5.2 (стр. 19639) | done | health.send_proxy (crates/uniproxy-core/src/health/target.rs header_for); тесты a_route_send_proxy_puts_a_local_header_on_a_moved_check, a_check_to_the_server_address_inherits_its_proxy_header, a_moved_check_has_no_proxy_header_unless_the_route_says_so | заголовок проверки LOCAL; v1, если у сервера нет своего send-proxy |
@@ -893,7 +893,7 @@
 | `stick` | 5.2 (стр. 21058) | todo |  |  |
 | `strict-maxconn` | 5.2 (стр. 21067) | todo |  |  |
 | `socks4` | 5.2 (стр. 21081) | todo |  |  |
-| `tcp-md5sig` | 5.2 (стр. 21088) | todo |  |  |
+| `tcp-md5sig` | 5.2 (стр. 21088) | done | server_socket.tcp_md5, to[].socket.tcp_md5 -> crates/uniproxy-io/src/md5.rs; тесты only_who_knows_the_password_gets_a_connection, packets_may_be_paced_and_signed | Linux; в других системах ошибка при загрузке |
 | `tcp-ut` | 5.2 (стр. 21100) | done | server_socket.tcp_user_timeout, to[].socket.tcp_user_timeout -> crates/uniproxy-io/src/connect.rs; тесты tcp_user_timeout_is_read_back_on_linux, the_nearest_source_counts | Linux; в других системах ошибка при загрузке |
 | `tfo` | 5.2 (стр. 21117) | done | server_socket.tfo, to[].socket.tfo -> crates/uniproxy-io/src/connect.rs; тесты tfo_connect_is_read_back_on_linux, fast_open_is_for_who_begins_to_speak, the_nearest_source_counts | Linux; в других системах ошибка при загрузке. Только когда нам есть что сказать сразу |
 | `track` | 5.2 (стр. 21127) | partial | to[].track: [маршрут/]имя сервера, name маршрута -> crates/uniproxy-core/src/lb/track.rs, crates/uniproxy-config/src/decode/track.rs; тесты a_tracking_server_follows_the_state_of_the_one_it_tracks, a_tracker_is_never_left_behind, a_tracking_server_is_down_when_the_server_it_tracks_is_down, track_chain_ends_at_a_check_and_loops_are_errors | только HTTP-маршруты; импортёр track пока не переносит |

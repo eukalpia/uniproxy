@@ -55,6 +55,26 @@ pub(crate) fn set_user_timeout(fd: RawFd, ms: u32) -> io::Result<()> {
     }
 }
 
+/// `TCP_CONGESTION`: the algorithm that decides how fast to send (Linux, FreeBSD).
+pub(crate) fn set_congestion(fd: RawFd, name: &str) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    return sys::setsockopt_bytes(fd, libc::IPPROTO_TCP, libc::TCP_CONGESTION, name.as_bytes()).map_err(|e| {
+        let why = match e.raw_os_error() {
+            Some(libc::ENOENT | libc::ESRCH) => "this system does not have it",
+            Some(libc::EPERM) => "it is for processes with CAP_NET_ADMIN only",
+            _ => return e,
+        };
+        // (Nothing is missing here that was there before.)
+        let kind = if e.raw_os_error() == Some(libc::EPERM) { io::ErrorKind::PermissionDenied } else { io::ErrorKind::Unsupported };
+        io::Error::new(kind, format!("congestion_control {name}: {why}"))
+    });
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = (fd, name);
+        Err(unsupported("congestion_control"))
+    }
+}
+
 /// `TCP_DEFER_ACCEPT` in seconds (Linux only): accept only once data arrives.
 pub(crate) fn set_defer_accept(fd: RawFd, secs_wait: u32) -> io::Result<()> {
     #[cfg(target_os = "linux")]
@@ -309,6 +329,32 @@ mod tests {
         assert_eq!(read(s.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_FASTOPEN), 16);
         #[cfg(not(target_os = "linux"))]
         let _ = s;
+    }
+
+    /// What a socket has under `TCP_CONGESTION`.
+    #[cfg(target_os = "linux")]
+    fn congestion(fd: i32) -> String {
+        let (mut name, mut len) = ([0u8; 16], 16);
+        // SAFETY: `name` is writable for `len` bytes, and `len` for one number.
+        let r = unsafe { libc::getsockopt(fd, libc::IPPROTO_TCP, libc::TCP_CONGESTION, name.as_mut_ptr().cast(), &mut len) };
+        assert_eq!(r, 0);
+        String::from_utf8(name.iter().copied().take_while(|&b| b != 0).collect()).unwrap()
+    }
+
+    /// (Every Linux has reno, and anybody may take it.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_congestion_control_is_the_one_that_is_named() {
+        let s = socket_for(v4().into(), &ConnectOpts { congestion: Some("reno".into()), ..Default::default() }).unwrap();
+        assert_eq!(congestion(s.as_raw_fd()), "reno");
+        let l = sock::listen(v4(), ListenOpts { congestion: Some("reno".into()), ..ListenOpts::default() }).unwrap();
+        assert_eq!(congestion(l.as_raw_fd()), "reno");
+    }
+
+    #[test]
+    fn a_congestion_control_that_the_system_lacks_is_an_error() {
+        let e = socket_for(v4().into(), &ConnectOpts { congestion: Some("nosuch".into()), ..Default::default() }).unwrap_err();
+        assert!(e.kind() == std::io::ErrorKind::Unsupported && e.to_string().starts_with("congestion_control"), "{e}");
     }
 
     #[cfg(target_os = "linux")]

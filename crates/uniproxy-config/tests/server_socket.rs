@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use uniproxy_config::from_yaml;
-use uniproxy_config::model::{Action, Backend, ServerSocket, Source, TcpKeepAlive, Transparent};
+use uniproxy_config::model::{Action, Backend, Secret, ServerSocket, Source, TcpKeepAlive, Transparent};
 
 /// The settings of the route and its servers, whose keys are `route`.
 fn site(route: &str) -> Result<(ServerSocket, Vec<Backend>), String> {
@@ -18,7 +18,7 @@ fn of_route(block: &str) -> Result<ServerSocket, String> {
 
 #[test]
 fn a_route_says_how_its_servers_are_reached() {
-    let s = of_route("{source: 10.0.0.5, interface: eth1, keepalive: {idle: 60s}, nolinger: true, tcp_user_timeout: 30s, tfo: true}").unwrap();
+    let s = of_route("{source: 10.0.0.5, interface: eth1, keepalive: {idle: 60s}, nolinger: true, tcp_user_timeout: 30s, tfo: true, congestion_control: bbr, tcp_md5: secret}").unwrap();
     let want = ServerSocket {
         source: Some(Source { addr: "10.0.0.5:0".parse().unwrap(), ports: None }),
         transparent: None,
@@ -27,6 +27,8 @@ fn a_route_says_how_its_servers_are_reached() {
         nolinger: true,
         tcp_user_timeout: Some(Duration::from_secs(30)),
         tfo: true,
+        congestion_control: Some("bbr".into()),
+        tcp_md5: Some(Secret("secret".into())),
     };
     assert_eq!(s, want);
     let tcp = from_yaml("tcp:\n  - listen: \":5432\"\n    to: \"10.0.0.1:5432\"\n    server_socket: {tfo: true}\n", "t.yaml").unwrap();
@@ -86,5 +88,6 @@ fn what_is_not_said_is_as_in_the_base() {
     let base = of("{source: 10.0.0.5, transparent: client, keepalive: true, tcp_user_timeout: 5s}");
     let joined = of("{source: 10.0.0.9, tfo: true}").or(&base);
     assert_eq!(joined, of("{source: 10.0.0.9, keepalive: true, tcp_user_timeout: 5s, tfo: true}"));
+    let base = of("{source: 10.0.0.5, congestion_control: bbr, tcp_md5: secret}");
     assert_eq!(of("{nolinger: true}").or(&base), ServerSocket { nolinger: true, ..base });
 }

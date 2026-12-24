@@ -71,8 +71,8 @@ pub(crate) fn setsockopt_val<T>(fd: RawFd, level: libc::c_int, opt: libc::c_int,
     .map(drop)
 }
 
-/// `setsockopt` with a byte string (a device name).
-#[cfg(target_os = "linux")]
+/// `setsockopt` with a byte string (a name).
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub(crate) fn setsockopt_bytes(fd: RawFd, level: libc::c_int, opt: libc::c_int, v: &[u8]) -> io::Result<()> {
     // SAFETY: the pointer and length describe `v`, which lives for the duration of the call.
     cvt(unsafe { libc::setsockopt(fd, level, opt, v.as_ptr().cast(), v.len() as libc::socklen_t) }).map(drop)

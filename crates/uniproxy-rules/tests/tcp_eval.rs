@@ -237,7 +237,7 @@ fn a_client_without_an_address_gets_one() {
 fn the_type_of_service_is_a_number_or_an_expression() {
     for (rule, tos) in [("set-fc-tos 0x20", 0x20), ("set-tos 040", 0x20), ("set-fc-tos 32", 0x20), ("set-fc-tos int(16)", 16)] {
         let (_, edits) = once(&parse_ok_list(CON, &[rule]), &conn());
-        assert_eq!(edits.client().tos, Some(tos), "{rule}");
+        assert_eq!(edits.client().packets.tos, Some(tos), "{rule}");
     }
 }
 
@@ -246,7 +246,7 @@ fn the_type_of_service_is_a_number_or_an_expression() {
 fn the_mark_has_32_bits() {
     for (rule, mark) in [("set-fc-mark 0xffffffff", u32::MAX), ("set-mark 7", 7), ("set-fc-mark int(-1)", u32::MAX)] {
         let (_, edits) = once(&parse_ok_list(CON, &[rule]), &conn());
-        assert_eq!(edits.client().mark, Some(mark), "{rule}");
+        assert_eq!(edits.client().packets.mark, Some(mark), "{rule}");
     }
 }
 

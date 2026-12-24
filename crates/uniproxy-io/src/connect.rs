@@ -7,7 +7,7 @@ use std::os::fd::AsRawFd;
 use uniproxy_addr::Addr;
 
 use crate::sock::{self, Sock, StreamOpts};
-use crate::{sockbuf, sockopt, unix};
+use crate::{Md5Key, md5, parting, sockbuf, sockopt, unix};
 
 /// How a TCP connection is opened. A unix socket has none of these.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -20,6 +20,15 @@ pub struct ConnectOpts {
     /// TCP Fast Open (Linux): the first bytes go with the first packet. The system then waits for
     /// these bytes, so it is only for a connection on which this side begins to speak at once.
     pub tfo: bool,
+    /// The congestion control (Linux, FreeBSD).
+    pub congestion: Option<Box<str>>,
+    /// The password that signs the packets, for a server that takes no others (Linux).
+    pub md5: Option<Md5Key>,
+    /// What the packets are marked with, for the firewall and for routing: see
+    /// [`may_mark`](crate::may_mark).
+    pub mark: Option<u32>,
+    /// The type of service.
+    pub tos: Option<u8>,
 }
 
 /// The end of a connection that is ours.
@@ -70,6 +79,19 @@ fn tcp_for(addr: &SocketAddr, opts: &ConnectOpts) -> io::Result<Sock> {
     }
     if let Some(name) = &opts.interface {
         sockopt::bind_to_device(fd, name)?;
+    }
+    if let Some(name) = &opts.congestion {
+        sockopt::set_congestion(fd, name)?;
+    }
+    if let Some(key) = &opts.md5 {
+        md5::sign_for(fd, key, addr.ip())?;
+    }
+    // The first packet has them as well: it decides on the way of all the others.
+    if let Some(mark) = opts.mark {
+        parting::set_mark(fd, mark)?;
+    }
+    if let Some(tos) = opts.tos {
+        parting::set_tos(fd, tos)?;
     }
     if let Some(source) = &opts.source {
         source.take(&s, addr).map_err(|e| io::Error::new(e.kind(), format!("cannot connect from {}: {e}", source.addr)))?;
@@ -184,6 +206,15 @@ mod tests {
         let nobody = Source { foreign: true, ..SocketAddr::from(([192, 0, 2, 1], 0)).into() };
         let bound = tcp_for(&server.local_addr().unwrap(), &from(nobody));
         assert_eq!(bound.is_ok(), may_be_foreign().is_ok(), "{bound:?}");
+    }
+
+    #[test]
+    fn the_packets_are_what_they_are_told_to_be_from_the_first_one_on() {
+        let to = SocketAddr::from(([127, 0, 0, 1], 1));
+        let s = tcp_for(&to, &ConnectOpts { tos: Some(0x20), ..ConnectOpts::default() }).unwrap();
+        assert_eq!(crate::sys::getsockopt_int(s.as_raw_fd(), libc::IPPROTO_IP, libc::IP_TOS).unwrap(), 0x20);
+        let marked = tcp_for(&to, &ConnectOpts { mark: Some(7), ..ConnectOpts::default() });
+        assert_eq!(marked.is_ok(), crate::may_mark().is_ok());
     }
 
     #[test]

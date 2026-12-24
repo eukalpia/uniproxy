@@ -237,6 +237,8 @@ listen:
     v4v6: true                    # IPv4 и IPv6 на одном сокете, для адреса [::] (v6only: true — только IPv6)
     transparent: true             # Linux: IP_TRANSPARENT, нужен CAP_NET_ADMIN
     save_syn: ip                  # Linux: TCP_SAVE_SYN — первый пакет клиента для fc_saved_syn (ip, ethernet, off)
+    congestion_control: bbr       # Linux, FreeBSD: алгоритм, который решает, как быстро слать
+    tcp_md5: "пароль"             # Linux: подпись каждого пакета (RFC 2385), остальным не отвечают
     tcp_user_timeout: 30s         # Linux: TCP_USER_TIMEOUT принятых соединений
     keepalive: {idle: 2m, interval: 30s, count: 5}   # или true: SO_KEEPALIVE с настройками ОС
     nolinger: true                # закрытие сбросом, см. раздел «Сокеты»
@@ -248,7 +250,7 @@ listen:
 У файла unix-сокета свои ключи: `mode`, `user`, `group`.
 
 Опции `backlog`, `defer_accept`, `tfo`, `mss`, `interface`, `v4v6`/`v6only`, `transparent`,
-`save_syn` задаёт мастер, когда открывает сокет. Их нельзя поменять на SIGHUP: перезагрузка с другими
+`save_syn`, `congestion_control`, `tcp_md5` задаёт мастер, когда открывает сокет. Их нельзя поменять на SIGHUP: перезагрузка с другими
 значениями отклоняется, и нужен перезапуск. `keepalive`, `nolinger` и `tcp_user_timeout`
 применяются к каждому принятому соединению и обновляются при перезагрузке.
 
@@ -337,6 +339,10 @@ listen:
   запустится и скажет почему. `set-fc-tos <число или выражение>` — поле TOS/DSCP. Прежние
   имена HAProxy — `set-mark` и `set-tos`. На пакеты HTTP/3 не действуют, как и в HAProxy: у многих
   клиентов один сокет.
+- `set-bc-mark` и `set-bc-tos <число или выражение>` — то же на пакетах серверу, с первого до
+  последнего: так один запрос идёт другим каналом, чем остальные. Есть в `http_request` и в правилах
+  `content`. Соединение с меткой служит только запросам с такой же, поэтому не давайте значению
+  зависеть от клиента без границ: для каждого нового откроется новое соединение.
 - `expect-proxy layer4 if ...` (только `connection`) — ждать заголовок PROXY от этих клиентов, а не от
   всех, как `proxy_protocol: accept`.
 
@@ -1501,6 +1507,8 @@ sites:
 | `nolinger` | `false` | закрывать соединения сбросом (HAProxy `option nolinger`): неотправленное теряется |
 | `tcp_user_timeout` | нет | сколько отправленному ждать подтверждения, прежде чем считать соединение потерянным (HAProxy `tcp-ut`) |
 | `tfo` | `false` | TCP Fast Open (HAProxy `tfo`): первые данные уходят с первым пакетом. Действует, когда нам есть что сказать сразу: запрос, TLS, заголовок PROXY. Сервера, который говорит первым, никто не ждёт зря |
+| `congestion_control` | как у системы | алгоритм, который решает, как быстро слать (HAProxy `cc`): `bbr`, `cubic`, … Какие есть, на Linux покажет `sysctl net.ipv4.tcp_available_congestion_control` |
+| `tcp_md5` | нет | пароль до 80 байт, которым подписан каждый пакет (RFC 2385, HAProxy `tcp-md5sig`): для соседей BGP и других долгих соединений, которые нельзя дать оборвать чужим пакетом |
 
 `source` с диапазоном портов нужен, когда соединений к серверам больше, чем портов у системы:
 порт выбирается при подключении, и один порт служит разным серверам сразу. На Linux до 6.3 его нет.
@@ -2344,7 +2352,7 @@ UniProxy запускается от root, открывает порты (80/443
 | Право | Для чего остаётся |
 |---|---|
 | `CAP_NET_RAW` | `server_socket.transparent` и `server_socket.interface` |
-| `CAP_NET_ADMIN` | правило `set-fc-mark` |
+| `CAP_NET_ADMIN` | правила `set-fc-mark` и `set-bc-mark`; `server_socket.congestion_control`, если система даёт этот алгоритм не всем |
 | `CAP_NET_BIND_SERVICE` | `server_socket.source` с портом ниже 1024 и `transparent: client` |
 
 Если нужного права нет, UniProxy не запускается и называет его. Сервер, который добавляет
@@ -2742,6 +2750,8 @@ on this system`). Так недоступная опция не теряется
 | `interface` | да, нужны права | нет |
 | `transparent` | да, нужен `CAP_NET_ADMIN` | нет |
 | `save_syn` | да | нет |
+| `congestion_control`, и в `server_socket` | да | нет |
+| `tcp_md5`, и в `server_socket` | да, на слушающем сокете с 4.13 | нет |
 | `tcp_user_timeout` | да | нет |
 | `server_socket`: `source`, `keepalive`, `nolinger` | да | да |
 | `server_socket.source` с диапазоном портов | да, с 6.3 | нет |

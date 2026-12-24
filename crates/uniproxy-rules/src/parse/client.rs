@@ -1,10 +1,11 @@
 //! Actions on the connection of the client: `set-src`, `set-src-port`, `set-dst`, `set-dst-port`,
-//! `set-fc-mark`, `set-fc-tos`, and `set-mark` and `set-tos`, the older names of these two.
+//! `set-fc-mark`, `set-fc-tos`, and `set-mark` and `set-tos`, the older names of these two; and
+//! `set-bc-mark` and `set-bc-tos` for the connection to the server.
 
 use uniproxy_acl::cond::Word;
 
 use super::{Cx, PResult, perr};
-use crate::edits::End;
+use crate::edits::{End, Peer};
 use crate::rule::{Action, ClientAction, Value};
 
 pub(super) fn address(cx: &Cx, end: End) -> PResult<Action> {
@@ -19,15 +20,15 @@ pub(super) fn port(cx: &Cx, end: End) -> PResult<Action> {
     Ok(Action::Client(ClientAction::Port(end, expr)))
 }
 
-pub(super) fn mark(cx: &Cx) -> PResult<Action> {
+pub(super) fn mark(cx: &Cx, to: Peer) -> PResult<Action> {
     if !cfg!(any(target_os = "linux", target_os = "freebsd")) {
         return perr(cx.kw_pos, format!("'{}': this system has no marks on packets", cx.name));
     }
-    Ok(Action::Client(ClientAction::Mark(value(cx, u32::MAX)?)))
+    Ok(Action::Client(ClientAction::Mark(to, value(cx, u32::MAX)?)))
 }
 
-pub(super) fn tos(cx: &Cx) -> PResult<Action> {
-    Ok(Action::Client(ClientAction::Tos(value(cx, u8::MAX.into())?)))
+pub(super) fn tos(cx: &Cx, to: Peer) -> PResult<Action> {
+    Ok(Action::Client(ClientAction::Tos(to, value(cx, u8::MAX.into())?)))
 }
 
 /// `<number> | <expr>`.

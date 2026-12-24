@@ -108,6 +108,16 @@ pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize,
                 b.sock.interface = Some(v.text.clone());
             }
         }
+        "cc" => {
+            if let Some(v) = value(args, i, opt, line, cx) {
+                b.sock.congestion_control = checked(value::parse_congestion(&v.text), opt, line, cx);
+            }
+        }
+        "tcp-md5sig" => {
+            if let Some(v) = value(args, i, opt, line, cx) {
+                b.sock.tcp_md5 = checked(value::parse_md5(&v.text), opt, line, cx);
+            }
+        }
         "tcp-ut" => {
             if let Some(v) = value(args, i, opt, line, cx) {
                 match time::parse_ms(&v.text) {

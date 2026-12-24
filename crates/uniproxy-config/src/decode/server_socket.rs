@@ -1,5 +1,5 @@
-//! `server_socket: { source, transparent, interface, keepalive, nolinger, tcp_user_timeout, tfo }` маршрута и TCP-листенера и
-//! `socket` сервера.
+//! `server_socket: { source, transparent, interface, keepalive, nolinger, tcp_user_timeout, tfo,
+//! congestion_control, tcp_md5 }` маршрута и TCP-листенера и `socket` сервера.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -11,7 +11,7 @@ use crate::value::{self, ValueError};
 use super::listen_opts::{decode_keepalive, parse_interface};
 use super::util::{bool_value, fields, get, typed};
 
-const KEYS: &[&str] = &["source", "transparent", "interface", "keepalive", "nolinger", "tcp_user_timeout", "tfo"];
+const KEYS: &[&str] = &["source", "transparent", "interface", "keepalive", "nolinger", "tcp_user_timeout", "tfo", "congestion_control", "tcp_md5"];
 
 /// `server_socket` среди ключей маршрута или листенера.
 pub(super) fn of_route(d: &mut Diags, entries: &[Entry]) -> Option<ServerSocket> {
@@ -43,6 +43,8 @@ pub(super) fn decode_server_socket(d: &mut Diags, node: &Node, base: ServerSocke
     take!("nolinger", s.nolinger, bool_value);
     take!("tcp_user_timeout", s.tcp_user_timeout, |d, n| typed(d, n, value::parse_duration).map(Some));
     take!("tfo", s.tfo, bool_value);
+    take!("congestion_control", s.congestion_control, |d, n| typed(d, n, value::parse_congestion).map(Some));
+    take!("tcp_md5", s.tcp_md5, |d, n| typed(d, n, value::parse_md5).map(Some));
     ok.then_some(s)
 }
 
