@@ -8,12 +8,13 @@
 strace. Первая версия — точка отсчёта итогов. Дальше для каждой версии печатается, какой код подорожал
 и подешевел сильнее всего против предыдущей: по функциям исходного текста, а не программы, где почти
 всё встроено в одну. В конце — самый дорогой код последней версии и те её строки, которые копируют
-память (большие значения, переданные из рук в руки). --only: только сценарии, в названии которых
+память (большие значения, переданные из рук в руки), и места, которые её просят (их считает dhat). --only: только сценарии, в названии которых
 есть одно из этих слов. Нужны Linux, cargo, nginx, h2load, openssl, strace и valgrind; на GitHub это
 workflow profile.
 """
 import bisect
 import collections
+import json
 import os
 import re
 import shutil
@@ -273,6 +274,23 @@ def instructions(tmp, rev, binary, log, args):
     return sum(lines.values()) / REQUESTS, found, copied
 
 
+def allocations(tmp, binary, log, args):
+    """Кто сколько раз на запрос просит память: [(раз, байт, места в коде от ближнего к дальнему)]."""
+    out = os.path.join(tmp, "dhat.json")
+    with Running(tmp, binary, log, ["valgrind", "-q", "--tool=dhat", "--num-callers=40", "--fullpath-after=", f"--dhat-out-file={out}"]):
+        load(few(args), REQUESTS)
+    with open(out, encoding="utf-8") as f:
+        seen = json.load(f)
+    # "0x1234: имя функции (/путь/файл.rs:12)"
+    ours = [m and f"{m[1]}" for m in (re.search(r"/crates/uniproxy-([^)]*:\d+)\)$", frame) for frame in seen["ftbl"])]
+    places = collections.defaultdict(lambda: [0, 0])
+    for point in seen["pps"]:
+        place = places[tuple(list(dict.fromkeys(ours[i] for i in point["fs"] if ours[i]))[:4])]
+        place[0] += point["tbk"] / REQUESTS
+        place[1] += point["tb"] / REQUESTS
+    return sorted(((n, size, where) for where, (n, size) in places.items() if n > 0.05), reverse=True)
+
+
 def table(head, rows):
     print("| " + " | ".join(head) + " |\n|" + "---|" * len(head))
     for row in rows:
@@ -304,19 +322,19 @@ def main():
                 note(title)
                 calls = [syscalls(tmp, binary, log, args) for _, binary in built]
                 costs = [instructions(tmp, rev, binary, log, args) for rev, binary in built]
-                totals.append((title, calls, costs))
+                totals.append((title, calls, costs, allocations(tmp, built[-1][1], log, args)))
         finally:
             origin.terminate()
             origin.wait()
     names = [rev for rev, _ in built]
     print("Инструкций процессора на запрос, без ядра:\n")
-    table(["Сценарий", *names], [[t, *(against(c[0], costs[0][0]) for c in costs)] for t, _, costs in totals])
+    table(["Сценарий", *names], [[t, *(against(c[0], costs[0][0]) for c in costs)] for t, _, costs, _ in totals])
     print("Системных вызовов на запрос:\n")
-    for title, calls, _ in totals:
+    for title, calls, *_ in totals:
         seen = sorted({n for c in calls for n in c}, key=lambda n: -max(c.get(n, 0) for c in calls))
         rows = [[f"`{n}`", *(f"{c.get(n, 0):.3f}" for c in calls)] for n in seen if max(c.get(n, 0) for c in calls) >= 0.01]
         table([title, *names], [["всего", *(f"{sum(c.values()):.3f}" for c in calls)], *rows])
-    for title, _, costs in totals:
+    for title, _, costs, asked in totals:
         for before, rev, (_, base, _), (_, funcs, _) in zip(names, names[1:], costs, costs[1:]):
             changed = sorted({*funcs, *base}, key=lambda n: -abs(funcs[n] - base[n]))[:25]
             print(f"{title}, {before} → {rev}, инструкций на запрос:\n")
@@ -325,6 +343,8 @@ def main():
         table(["инструкций", "код"], [[f"{cost:.0f}", f"`{n}`"] for n, cost in costs[-1][1].most_common(40)])
         print(f"{title}, кто копирует память в {names[-1]}:\n")
         table(["инструкций", "раз", "код", "внутри"], [[f"{cost:.0f}", f"{n:.2f}", f"`{code}`", f"`{inside[:150]}`"] for cost, n, code, inside in costs[-1][2]])
+        print(f"{title}, кто просит память в {names[-1]}, всего {sum(n for n, *_ in asked):.2f} раза на запрос:\n")
+        table(["раз", "байт", "код"], [[f"{n:.2f}", f"{size:.0f}", " ← ".join(f"`{w}`" for w in where) or "?"] for n, size, where in asked])
 
 
 if __name__ == "__main__":
