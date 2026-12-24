@@ -12,14 +12,13 @@ use uniproxy_files::{Answer, Named, Options, name};
 use uniproxy_h1::{BodyKind, Header, Response, Status, Version, parse_response};
 use uniproxy_route::RouteId;
 use uniproxy_rt::{self as rt, note};
-use uniproxy_time::http_date;
 
 use super::respond::{Edited, borrowed, response_rules};
 use super::{Body, Exchange, Fail, Head, Outlet, Source, compress};
-use crate::decide::{Plan, unix_now};
+use crate::decide::Plan;
 use crate::fields::Room;
 use crate::files::{Ask, Content, Entry, Files, Found, Reader, Wanted};
-use crate::head::{own_response, reason};
+use crate::head::{Digits, date_now, own_response, reason};
 use crate::io::BodyError;
 use crate::reply::Pages;
 use crate::service::ProxyRoute;
@@ -43,26 +42,31 @@ pub(super) async fn serve<O: Outlet>(
     pages: Pages<'_>,
     ex: &mut Exchange,
 ) -> Option<Result<bool, Fail>> {
-    let own = find(&ask, plan.route, files, pages).await?;
+    let own = match ask {
+        Ask::Here(entry, answer) => Own::File(entry, answer),
+        // Boxed: few requests have to wait for it.
+        ask => Box::pin(find(ask, plan.route, files, pages)).await?,
+    };
     Some(send(out, &own, plan, route, session, pages, ex).await)
 }
 
-async fn find(ask: &Ask, route: usize, files: &Arc<Files>, pages: Pages<'_>) -> Option<Own> {
+async fn find(ask: Ask, route: usize, files: &Arc<Files>, pages: Pages<'_>) -> Option<Own> {
     let page = |status, extra: &[(&str, &str)]| Some(Own::Page(pages.w.svc.errors.generated(Some(pages.site), status, extra, false)));
     let elsewhere = |at: &[u8]| Some(Own::Page(own_response(308, &[("location", &as_uri(at))], false)));
     let wanted = match ask {
+        Ask::Here(entry, answer) => return Some(Own::File(entry, answer)),
         Ask::File(wanted) => wanted,
-        Ask::Elsewhere(at) => return elsewhere(at),
+        Ask::Elsewhere(at) => return elsewhere(&at),
         Ask::NotFound => return page(404, &[]),
         Ask::NotAllowed => return page(405, &[("allow", "GET, HEAD")]),
     };
-    match pages.w.shelf.find(route, files, wanted).await {
+    match pages.w.shelf.find(route, files, &wanted).await {
         Ok(Found::File(entry)) => {
             let conditions = wanted.conditions.iter().map(|(n, v)| (n.as_slice(), v.as_slice()));
             let answer = (!wanted.conditions.is_empty()).then(|| entry.answer(conditions, wanted.head));
             Some(Own::File(entry, answer))
         }
-        Ok(Found::Dir) => elsewhere(&with_slash(wanted)),
+        Ok(Found::Dir) => elsewhere(&with_slash(&wanted)),
         Ok(Found::List(list)) => Some(Own::Page(list_page(&list))),
         Ok(Found::Nothing) if files.alone => page(404, &[]),
         Ok(Found::Nothing) => None,
@@ -78,34 +82,33 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
     let w = pages.w;
     // Nobody reads the body of a request for a file.
     let close = plan.client_close || plan.body != BodyKind::None;
-    let (mut room, limits) = match own {
-        Own::File(..) => Room::for_own(b""),
-        Own::Page(bytes) => Room::for_own(bytes),
-    };
-    let date = http_date(unix_now() as i64);
-    let mut fields = vec![Header { name: b"date", value: date.as_bytes() }];
-    let (status, line, len, body) = match own {
+    let (date, length, mut room);
+    let mut page_fields = Vec::new();
+    let (status, line, len, body, of_file) = match own {
         Own::File(entry, answer) => {
             let answer = answer.as_ref().unwrap_or(&entry.whole);
-            fields.extend(answer.headers.iter().map(|(n, v)| Header { name: n.as_bytes(), value: v.as_bytes() }));
-            (answer.status, reason(answer.status).as_bytes(), answer.len, Reader::of(entry, &answer.content))
+            (answer.status, reason(answer.status).as_bytes(), answer.len, Reader::of(entry, &answer.content), &answer.headers[..])
         }
         Own::Page(bytes) => {
+            let (mut room, limits) = Room::for_own(bytes);
             let Ok(Status::Complete { value: page, head_len }) = parse_response(bytes, &limits, room.get()) else { return Err(Fail::Gone("ID")) };
             let framed = |h: &&Header<'_>| [&b"content-length"[..], b"date"].iter().any(|n| h.name.eq_ignore_ascii_case(n));
-            fields.extend(page.headers.iter().filter(|h| !framed(h)));
+            page_fields.extend(page.headers.iter().filter(|h| !framed(h)));
             let body = &bytes[head_len..];
             let len = body.len() as u64;
-            (page.status, page.reason, len, Reader::new(Content::Memory(body.into()), &Stretch { from: 0, len }))
+            (page.status, page.reason, len, Reader::new(Content::Memory(body.into()), &Stretch { from: 0, len }), &[][..])
         }
     };
     // A 304 has no body, and tells nothing of one.
     let bodyless = status == 304;
-    let length = len.to_string();
-    if !bodyless {
-        fields.push(Header { name: b"content-length", value: length.as_bytes() });
-    }
-    let resp = Response { version: Version::Http11, status, reason: line, headers: &fields };
+    (date, length, room) = (date_now(), Digits::of(len), Room::new());
+    let fields = room.hold(
+        std::iter::once(Header { name: b"date", value: &date })
+            .chain(of_file.iter().map(|(n, v)| Header { name: n.as_bytes(), value: v.as_bytes() }))
+            .chain(page_fields)
+            .chain((!bodyless).then(|| Header { name: b"content-length", value: length.as_bytes() })),
+    );
+    let resp = Response { version: Version::Http11, status, reason: line, headers: fields };
     let kind = if bodyless || plan.client_head { BodyKind::None } else { BodyKind::Length(len) };
     ex.status = status;
     if let Some(txn) = &plan.txn {

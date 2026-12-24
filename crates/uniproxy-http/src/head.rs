@@ -5,6 +5,7 @@
 //! read differently (duplicate lengths, odd whitespace, hop-by-hop tricks) never leaves
 //! the proxy, because the bytes the server sees are produced here, in one canonical form.
 
+use std::cell::Cell;
 use std::net::IpAddr;
 
 use uniproxy_h1::{BodyKind, Header, Method, Request, Response, Version, is_hop_by_hop};
@@ -218,18 +219,45 @@ fn header(buf: &mut Vec<u8>, name: &[u8], value: &[u8]) {
     buf.extend_from_slice(b"\r\n");
 }
 
-fn push_u64(buf: &mut Vec<u8>, mut n: u64) {
-    let mut tmp = [0u8; 20];
-    let mut i = tmp.len();
-    loop {
-        i -= 1;
-        tmp[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
+fn push_u64(buf: &mut Vec<u8>, n: u64) {
+    buf.extend_from_slice(Digits::of(n).as_bytes());
+}
+
+/// A number as it is written, on the stack.
+pub(crate) struct Digits {
+    all: [u8; 20],
+    from: usize,
+}
+
+impl Digits {
+    pub fn of(mut n: u64) -> Digits {
+        let mut digits = Digits { all: [b'0'; 20], from: 20 };
+        loop {
+            digits.from -= 1;
+            digits.all[digits.from] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                return digits;
+            }
         }
     }
-    buf.extend_from_slice(&tmp[i..]);
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.all[self.from..]
+    }
+}
+
+/// The value of a `date` field now. A thread writes it once in a second.
+pub(crate) fn date_now() -> [u8; 29] {
+    thread_local!(static LAST: Cell<(u64, [u8; 29])> = const { Cell::new((0, *b"Thu, 01 Jan 1970 00:00:00 GMT")) });
+    let now = crate::decide::unix_now();
+    let (at, date) = LAST.get();
+    if at == now {
+        return date;
+    }
+    let date = <[u8; 29]>::try_from(uniproxy_time::http_date(now as i64).as_bytes()).unwrap_or(date);
+    LAST.set((now, date));
+    date
 }
 
 fn fmt_ip(ip: IpAddr, out: &mut [u8; 45]) -> &[u8] {

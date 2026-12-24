@@ -367,6 +367,18 @@ impl<C> Counting<'_, C> {
     }
 }
 
+thread_local! {
+    /// Where the thread writes the next head, so that not each one asks for memory.
+    static SPARE: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+}
+
+/// `head` has been sent.
+fn spare(head: Vec<u8>) {
+    if head.capacity() <= 4 * 1024 {
+        SPARE.set(head);
+    }
+}
+
 /// What an HTTP/1 client gets.
 struct Http1Out<'a, C> {
     io: &'a C,
@@ -381,7 +393,8 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
     }
 
     fn start(&mut self, head: &Head<'_>) -> Result<(), ()> {
-        self.head = Vec::with_capacity(512);
+        self.head = SPARE.take();
+        self.head.clear();
         crate::head::response_head(head, &mut self.head);
         Ok(())
     }
@@ -394,10 +407,13 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
         if let (Source::Files(file), BodyKind::Length(_), None, false) = (&source, kind, &coding, idle.is_limited()) {
             let mut head = &out[..];
             if send_file(to, &mut head, file, idle).await? {
+                spare(out);
                 return Ok(());
             }
             if let Some(bytes) = file.in_memory() {
-                return send_parts(to, [head, bytes], idle).await;
+                send_parts(to, [head, bytes], idle).await?;
+                spare(out);
+                return Ok(());
             }
             if !head.is_empty() {
                 send(to, Buf::from_vec(head.to_vec()), idle).await?;

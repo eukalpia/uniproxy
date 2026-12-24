@@ -182,7 +182,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     };
     let pace = edits.map(|e| Pace::of(e.bandwidth())).unwrap_or_default();
     let files = proxy.files.as_deref();
-    let ask = files.filter(|f| f.alone || !upgrade).and_then(|f| f.ask(&req, d.target.origin, received.method == Method::Head, d.body));
+    let ask = files.filter(|f| f.alone || !upgrade).and_then(|f| f.ask((&d.w.shelf, route), &req, d.target.origin, received.method == Method::Head, d.body));
     // Nothing is asked of a server: there is none.
     let alone = files.is_some_and(|f| f.alone);
     let (cache_ticket, cache_inval) = match if upgrade || alone { Ok((None, None)) } else { cache(d, &req, host) } {

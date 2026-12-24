@@ -23,7 +23,13 @@ pub(crate) struct Reader {
     content: Content,
     /// The file that `content` was read from, if it is worth sending instead.
     open: Option<Arc<File>>,
-    pieces: RefCell<VecDeque<Piece>>,
+    pieces: RefCell<Pieces>,
+}
+
+/// Most bodies are one piece: that needs no memory of its own.
+struct Pieces {
+    first: Option<Piece>,
+    rest: VecDeque<Piece>,
 }
 
 enum Piece {
@@ -42,36 +48,38 @@ impl Reader {
     /// `body` of `content`.
     pub fn new(content: Content, body: &uniproxy_files::Content) -> Reader {
         let stretch = |from: &u64, len: &u64| Piece::Stretch { at: *from, left: *len };
-        let pieces = match body {
-            uniproxy_files::Content::Nothing => VecDeque::new(),
-            uniproxy_files::Content::Stretch { from, len } => VecDeque::from([stretch(from, len)]),
-            uniproxy_files::Content::Parts(parts) => parts
-                .iter()
-                .map(|part| match part {
+        let (first, rest) = match body {
+            uniproxy_files::Content::Nothing => (None, VecDeque::new()),
+            uniproxy_files::Content::Stretch { from, len } => (Some(stretch(from, len)), VecDeque::new()),
+            uniproxy_files::Content::Parts(parts) => {
+                let piece = |part: &Part| match part {
                     Part::Text(text) => Piece::Text { text: text.clone(), from: 0 },
                     Part::Stretch { from, len } => stretch(from, len),
-                })
-                .collect(),
+                };
+                (None, parts.iter().map(piece).collect())
+            }
         };
+        let pieces = Pieces { first, rest };
         Reader { content, open: None, pieces: RefCell::new(pieces) }
     }
 
     /// The first piece that is not done.
     fn first(&self) -> Option<RefMut<'_, Piece>> {
         let mut pieces = self.pieces.borrow_mut();
-        while pieces.front().is_some_and(Piece::is_done) {
-            pieces.pop_front();
+        while pieces.first.as_ref().is_none_or(Piece::is_done) {
+            pieces.first = pieces.rest.pop_front();
+            pieces.first.as_ref()?;
         }
-        RefMut::filter_map(pieces, VecDeque::front_mut).ok()
+        RefMut::filter_map(pieces, |pieces| pieces.first.as_mut()).ok()
     }
 
     /// All that is left, if it is one stretch of the file: where it begins, and its length.
     fn only(&self) -> Option<(u64, u64)> {
-        let only = self.pieces.borrow().len() == 1;
-        match self.first().as_deref() {
-            Some(Piece::Stretch { at, left }) if only => Some((*at, *left)),
-            _ => None,
-        }
+        let first = match self.first().as_deref() {
+            Some(Piece::Stretch { at, left }) => (*at, *left),
+            _ => return None,
+        };
+        self.pieces.borrow().rest.is_empty().then_some(first)
     }
 
     /// How many bytes are left.
@@ -80,7 +88,8 @@ impl Reader {
             Piece::Text { text, from } => (text.len() - from) as u64,
             Piece::Stretch { left, .. } => *left,
         };
-        self.pieces.borrow().iter().map(left).sum()
+        let pieces = self.pieces.borrow();
+        pieces.first.iter().chain(&pieces.rest).map(left).sum()
     }
 
     /// All that is left, if it is in memory and in one place.

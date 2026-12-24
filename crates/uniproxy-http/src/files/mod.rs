@@ -2,19 +2,20 @@
 //! alone or in front of its servers.
 //!
 //! A request goes three steps. [`Files::ask`] reads from its head which name it asks for, while
-//! it is decided. [`shelf`] finds the file: what was read lately is in memory, and the rest comes
-//! from the disk without holding up the thread. The exchange then sends it like the answer of a
+//! it is decided, and mostly finds the file as well: what was asked for lately is in memory. [`shelf`]
+//! brings the rest from the disk without holding up the thread. The exchange then sends it like the answer of a
 //! server, with the rules, the compression and the limits of the route.
 
 mod read;
 mod shelf;
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use uniproxy_config::model::{self, PathMatch, Precompressed, Symlinks};
-use uniproxy_files::{Coding, Codings, Named, Options, accepted, name};
+use uniproxy_files::{Answer, Coding, Codings, Named, Options, accepted, name};
 use uniproxy_h1::{BodyKind, Method, Request};
 use uniproxy_rt::file::Links;
 
@@ -41,8 +42,10 @@ pub(crate) struct Files {
 }
 
 /// What a request wants of the files of its route.
-#[derive(Debug)]
 pub(crate) enum Ask {
+    /// It is there. With the answer to the conditions of the request, if it sets some.
+    Here(Rc<Entry>, Option<Answer>),
+    /// It has to be looked for.
     File(Box<Wanted>),
     /// The one spelling of the path, with its query.
     Elsewhere(Vec<u8>),
@@ -105,7 +108,7 @@ impl Files {
     /// What `req` wants of the files, or `None` if it is for the servers. `req` is the request as
     /// the rules have left it, `came` the path and the query that the client sent, and `head` whether
     /// it sent a HEAD: a rule may have changed the method, but not what the client waits for.
-    pub fn ask(&self, req: &Request<'_, '_>, came: &[u8], head: bool, body: BodyKind) -> Option<Ask> {
+    pub fn ask(&self, (shelf, route): (&Shelf, usize), req: &Request<'_, '_>, came: &[u8], head: bool, body: BodyKind) -> Option<Ask> {
         // What is not to be found here is the servers' business, if there are any: an application
         // may see a difference between two spellings of a path that is none for files.
         let or = |ask| self.alone.then_some(ask);
@@ -136,21 +139,28 @@ impl Files {
         if is_php(name) {
             return or(Ask::NotFound);
         }
-        let (path, query) = split_query(came);
         let of = |wanted: &'static [u8]| req.headers.iter().filter(move |h| h.name.eq_ignore_ascii_case(wanted)).map(|h| h.value);
+        let codings = accepted(of(b"accept-encoding"), &self.codings);
+        let conditions = req.headers.iter().filter(|h| CONDITIONS.iter().any(|c| h.name.eq_ignore_ascii_case(c))).map(|h| (h.name, h.value));
+        let known = match (dir, self.index.first()) {
+            (false, _) => shelf.known(route, b"", name, codings),
+            // The first index there is counts.
+            (true, Some(index)) if !is_php(index.as_bytes()) => shelf.known(route, name, index.as_bytes(), codings),
+            _ => None,
+        };
+        if let Some(entry) = known {
+            let answer = conditions.clone().next().is_some().then(|| entry.answer(conditions, head));
+            return Some(Ask::Here(entry, answer));
+        }
+        let (path, query) = split_query(came);
         Some(Ask::File(Box::new(Wanted {
             name: name.to_vec(),
             dir,
             path: path.to_vec(),
             query: query.to_vec(),
-            codings: accepted(of(b"accept-encoding"), &self.codings),
+            codings,
             head,
-            conditions: req
-                .headers
-                .iter()
-                .filter(|h| CONDITIONS.iter().any(|c| h.name.eq_ignore_ascii_case(c)))
-                .map(|h| (h.name.to_vec(), h.value.to_vec()))
-                .collect(),
+            conditions: conditions.map(|(name, value)| (name.to_vec(), value.to_vec())).collect(),
         })))
     }
 }
@@ -176,9 +186,9 @@ fn is_php(name: &[u8]) -> bool {
     let last = name.rsplit(|b| *b == b'/').next().unwrap_or(name);
     // `x.php.bak` and `x.php~` are what editors and people leave behind.
     last.split(|b| *b == b'.').skip(1).any(|ext| {
-        let ext = ext.to_ascii_lowercase();
-        let ext = ext.strip_suffix(b"~").unwrap_or(&ext);
-        matches!(ext, b"phtml" | b"phar" | b"phps") || ext.strip_prefix(b"php").is_some_and(|version| version.iter().all(u8::is_ascii_digit))
+        let ext = ext.strip_suffix(b"~").unwrap_or(ext);
+        let (php, version) = ext.split_at(ext.len().min(3));
+        [&b"phtml"[..], b"phar", b"phps"].iter().any(|e| ext.eq_ignore_ascii_case(e)) || php.eq_ignore_ascii_case(b"php") && version.iter().all(u8::is_ascii_digit)
     })
 }
 

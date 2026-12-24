@@ -104,6 +104,14 @@ impl Shelf {
         Shelf { roots: RefCell::default(), known: RefCell::new(known) }
     }
 
+    /// The file `name` below `dir`, if it need not be looked for: nearly all requests are for one that
+    /// somebody has asked for in the last second.
+    pub fn known(&self, route: usize, dir: &[u8], name: &[u8], codings: Codings) -> Option<Rc<Entry>> {
+        let mut known = self.known.borrow_mut();
+        let slot = known.get(route, dir, name)?;
+        (rt::now() < slot.looked + FRESH && slot.sheaf.is_current()).then(|| slot.sheaf.choose(codings))
+    }
+
     pub async fn find(&self, route: usize, files: &Arc<Files>, wanted: &Wanted) -> io::Result<Found> {
         let name = &wanted.name;
         if wanted.dir {
@@ -144,7 +152,7 @@ impl Shelf {
 
     async fn get(&self, route: usize, files: &Arc<Files>, name: &[u8]) -> io::Result<Got> {
         let now = rt::now();
-        let old = match self.known.borrow_mut().get(route, name) {
+        let old = match self.known.borrow_mut().get(route, b"", name) {
             Some(slot) if now < slot.looked + FRESH && slot.sheaf.is_current() => return Ok(Got::File(slot.sheaf.clone())),
             // Whoever comes while this one looks takes what there is.
             Some(slot) => {
@@ -239,12 +247,17 @@ pub(super) async fn elsewhere<T: Send + 'static>(work: impl FnOnce() -> io::Resu
 }
 
 fn below(dir: &[u8], name: &str) -> Vec<u8> {
-    let mut all = dir.to_vec();
-    if !all.is_empty() {
+    let mut all = Vec::with_capacity(dir.len() + 1 + name.len());
+    push_below(&mut all, dir, name.as_bytes());
+    all
+}
+
+fn push_below(all: &mut Vec<u8>, dir: &[u8], name: &[u8]) {
+    all.extend_from_slice(dir);
+    if !dir.is_empty() {
         all.push(b'/');
     }
-    all.extend_from_slice(name.as_bytes());
-    all
+    all.extend_from_slice(name);
 }
 
 fn look(dir: &Dir, files: &Files, name: &[u8], known: &[Facts], disk: Disk) -> io::Result<Seen> {
@@ -437,14 +450,15 @@ struct Half {
 const LEAST_OPEN: usize = 8;
 
 impl Known {
-    fn name(&mut self, route: usize, name: &[u8]) {
+    fn name(&mut self, route: usize, dir: &[u8], name: &[u8]) {
         self.key.clear();
         self.key.extend_from_slice(&(route as u64).to_ne_bytes());
-        self.key.extend_from_slice(name);
+        push_below(&mut self.key, dir, name);
     }
 
-    fn get(&mut self, route: usize, name: &[u8]) -> Option<&mut Slot> {
-        self.name(route, name);
+    /// `dir`: what `name` is below, if it is not all.
+    fn get(&mut self, route: usize, dir: &[u8], name: &[u8]) -> Option<&mut Slot> {
+        self.name(route, dir, name);
         if !self.young.slots.contains_key(&self.key)
             && let Some(slot) = self.old.remove(&self.key)
         {
@@ -462,7 +476,7 @@ impl Known {
     }
 
     fn remove(&mut self, route: usize, name: &[u8]) {
-        self.name(route, name);
+        self.name(route, b"", name);
         self.young.remove(&self.key);
         self.old.remove(&self.key);
     }

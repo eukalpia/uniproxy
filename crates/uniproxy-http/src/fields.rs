@@ -25,6 +25,10 @@ impl<'b> Room<'b> {
         (Room::of(max_headers), Limits { max_head_bytes: usize::MAX, max_headers, ..Limits::default() })
     }
 
+    pub(crate) fn new() -> Room<'b> {
+        Room::of(0)
+    }
+
     fn of(most: usize) -> Room<'b> {
         let many = if most > USUAL { vec![Header::default(); most] } else { Vec::new() };
         Room { few: [Header::default(); USUAL], many }
@@ -32,6 +36,24 @@ impl<'b> Room<'b> {
 
     pub(crate) fn get(&mut self) -> &mut [Header<'b>] {
         if self.many.is_empty() { &mut self.few } else { &mut self.many }
+    }
+
+    /// The fields of a message that is made here.
+    pub(crate) fn hold(&mut self, fields: impl Iterator<Item = Header<'b>>) -> &[Header<'b>] {
+        let mut n = 0;
+        for field in fields {
+            match self.few.get_mut(n) {
+                Some(place) if self.many.is_empty() => *place = field,
+                _ => {
+                    if self.many.is_empty() {
+                        self.many.extend_from_slice(&self.few);
+                    }
+                    self.many.push(field);
+                }
+            }
+            n += 1;
+        }
+        if self.many.is_empty() { &self.few[..n] } else { &self.many }
     }
 }
 
@@ -44,6 +66,15 @@ fn lines(head: &[u8]) -> usize {
 mod tests {
     use super::*;
     use uniproxy_h1::{H1Error, Status, parse_request};
+
+    #[test]
+    fn it_holds_all_fields() {
+        let names: Vec<String> = (0..100).map(|n| n.to_string()).collect();
+        for n in [0, 1, USUAL - 1, USUAL, USUAL + 1, 100] {
+            let fields = || names[..n].iter().map(|name| Header { name: name.as_bytes(), value: b"x" });
+            assert!(Room::new().hold(fields()).iter().map(|h| h.name).eq(fields().map(|h| h.name)), "{n}");
+        }
+    }
 
     #[test]
     fn an_own_message_passes_with_all_its_fields() {

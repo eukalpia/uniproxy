@@ -89,7 +89,7 @@ pub(crate) struct Exchange {
     pub term: &'static str,
     /// Whether the connection to the server was cut, which `term` cannot tell from the server
     /// closing it.
-    pub fate: Fate,
+    pub fate: Option<Fate>,
     /// The request was read to its end: the next one can follow on the same connection.
     pub request_read: bool,
 }
@@ -162,9 +162,14 @@ impl Exchange {
             cached: false,
             denied: false,
             term: "--",
-            fate: Fate::default(),
+            fate: None,
             request_read: false,
         }
+    }
+
+    /// See [`Fate::end`].
+    fn end(&self, seen: &'static str) -> &'static str {
+        self.fate.as_ref().map_or(seen, |fate| fate.end(seen))
     }
 
     /// Counts the bytes that have gone to `server` and come from it.
@@ -444,13 +449,13 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
                 _ => (503, "SC"),
             };
             ex.status = status;
-            ex.term = ex.fate.end(term);
+            ex.term = ex.end(term);
             let page = pages.render(status, true, ex);
             *ex.bytes_out.get_mut() += page.len() as u64;
             let _ = out.answer(page, plan.client_head, &Pace::default()).await;
             false
         }
     };
-    ex.term = ex.fate.end(ex.term);
+    ex.term = ex.end(ex.term);
     keep
 }

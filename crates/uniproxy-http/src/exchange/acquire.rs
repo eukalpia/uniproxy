@@ -93,7 +93,7 @@ impl Acquired {
         ex.served_by = Some(lease.server().number());
         ex.fresh = !reused;
         ex.stages.connected = Some(rt::now());
-        ex.fate = transport.fate().clone();
+        ex.fate = Some(transport.fate().clone());
         Acquired { server, lease, reused }
     }
 
