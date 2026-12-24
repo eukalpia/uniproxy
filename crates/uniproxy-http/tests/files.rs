@@ -229,6 +229,64 @@ fn large_files_arrive_whole_over_every_protocol() {
     });
 }
 
+/// Files that are kept in memory and sent from inside the kernel nevertheless, to a client that asks
+/// for many before it takes any.
+#[test]
+fn files_of_middle_size_arrive_whole() {
+    let sizes = [16_383, 16_384, 40_000, 65_536, 65_537];
+    let texts: Vec<Vec<u8>> = sizes.iter().map(|&len| letters(len)).collect();
+    let files: Vec<(String, &[u8])> = sizes.iter().zip(&texts).map(|(len, text)| (len.to_string(), &text[..])).collect();
+    let files: Vec<(&str, &[u8])> = files.iter().map(|(name, text)| (name.as_str(), *text)).collect();
+    let site = Site::new("middle", &files);
+    rt::block_on(async {
+        let p = site.proxy("");
+        let texts = texts.clone();
+        client(move || {
+            let (mut s, mut pending) = (connect(p), Vec::new());
+            let asked: Vec<usize> = (0..200).map(|i| i % sizes.len()).collect();
+            let all: String = asked.iter().map(|&i| format!("GET /{} HTTP/1.1\r\nHost: a.test\r\n\r\n", sizes[i])).collect();
+            s.write_all(all.as_bytes()).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            for (n, &i) in asked.iter().enumerate() {
+                let r = read_resp(&mut s, &mut pending, false).unwrap();
+                assert!(r.status == 200 && r.body == texts[i], "answer {n}, of {} bytes", sizes[i]);
+            }
+            let part = ask(p, "GET", "/40000", "Range: bytes=100-39000\r\n");
+            assert!(part.status == 206 && part.body == texts[2][100..=39_000]);
+            let parts = ask(p, "GET", "/65536", "Range: bytes=0-20000,30000-60000\r\n");
+            assert!(parts.status == 206 && parts.body.windows(30_001).any(|w| *w == texts[3][30_000..=60_000]));
+        })
+        .await;
+    });
+}
+
+/// Whoever writes over a file that is served must not mix what it was with what it is.
+#[test]
+fn a_file_that_is_written_over_is_sent_as_it_was_or_as_it_is() {
+    let old = letters(50_000);
+    let new = old[..30_000].to_ascii_uppercase();
+    let site = Site::new("over", &[("page", &old)]);
+    let path = site.root().join("page");
+    age(&path, Duration::from_secs(60));
+    rt::block_on(async {
+        let p = site.proxy("");
+        client(move || {
+            assert!((0..3).all(|_| get(p, "/page").body == old));
+            fs::write(&path, &new).unwrap();
+            let began = Instant::now();
+            loop {
+                let r = get(p, "/page");
+                if r.body == new {
+                    break;
+                }
+                assert!(r.body == old, "{} bytes of something else", r.body.len());
+                assert!(began.elapsed() < Duration::from_secs(5), "the old one is still sent");
+            }
+        })
+        .await;
+    });
+}
+
 #[test]
 fn a_changed_file_is_seen_soon() {
     let site = Site::new("changed", &[("small", b"old"), ("large", &letters(200_000)), ("gone", b"here")]);

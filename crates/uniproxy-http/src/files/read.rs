@@ -11,7 +11,7 @@ use uniproxy_files::Part;
 use uniproxy_rt::AsyncStream;
 use uniproxy_rt::file::{Disk, File};
 
-use super::shelf::{Content, elsewhere};
+use super::shelf::{Content, Entry, elsewhere};
 use crate::io::{BodyError, Idle};
 
 /// Sent in one go: long enough to be worth the call, and short enough that the others have their
@@ -21,6 +21,8 @@ const GO: u64 = 512 * 1024;
 /// What is left of a body.
 pub(crate) struct Reader {
     content: Content,
+    /// The file that `content` was read from, if it is worth sending instead.
+    open: Option<Arc<File>>,
     pieces: RefCell<VecDeque<Piece>>,
 }
 
@@ -32,8 +34,13 @@ enum Piece {
 }
 
 impl Reader {
+    /// `body` of a file.
+    pub fn of(entry: &Entry, body: &uniproxy_files::Content) -> Reader {
+        Reader { open: entry.open(), ..Reader::new(entry.content.clone(), body) }
+    }
+
     /// `body` of `content`.
-    pub fn new(content: &Content, body: &uniproxy_files::Content) -> Reader {
+    pub fn new(content: Content, body: &uniproxy_files::Content) -> Reader {
         let stretch = |from: &u64, len: &u64| Piece::Stretch { at: *from, left: *len };
         let pieces = match body {
             uniproxy_files::Content::Nothing => VecDeque::new(),
@@ -46,7 +53,7 @@ impl Reader {
                 })
                 .collect(),
         };
-        Reader { content: content.clone(), pieces: RefCell::new(pieces) }
+        Reader { content, open: None, pieces: RefCell::new(pieces) }
     }
 
     /// The first piece that is not done.
@@ -143,14 +150,25 @@ pub(crate) async fn send_parts<T: AsyncStream>(to: &T, mut parts: [&[u8]; 2], id
     Ok(())
 }
 
-/// Sends the rest of `body` from inside the kernel. False if that cannot be done, or not to the
-/// end: what is left is to be read and written.
-pub(crate) async fn send_file<T: AsyncStream>(to: &T, body: &Reader, idle: Idle<'_>) -> Result<bool, BodyError> {
-    let Content::Disk(file) = &body.content else { return Ok(false) };
+/// Sends `head` and after it the rest of `body`, this from inside the kernel. False if that cannot
+/// be done, or not to the end: what is left of both is to be sent in another way.
+pub(crate) async fn send_file<T: AsyncStream>(to: &T, head: &mut &[u8], body: &Reader, idle: Idle<'_>) -> Result<bool, BodyError> {
+    let (file, known) = match (&body.content, &body.open) {
+        (Content::Disk(file), _) => (file, false),
+        (Content::Memory(_), Some(file)) => (file, true),
+        (Content::Memory(_), None) => return Ok(false),
+    };
     // Up to here the file is in memory: the call that sends it must not wait for the disk.
     let mut there = 0;
     while let Some((at, left)) = body.only() {
-        if at >= there {
+        if known {
+            // Its bytes are at hand as they were when their length was told. (That the kernel has
+            // them as well was seen when the file was opened, less than a second ago.)
+            if !file.is_unchanged().unwrap_or(false) {
+                return Ok(false);
+            }
+            there = at + left;
+        } else if at >= there {
             let most = left.min(GO);
             if !file.is_in_memory(at, most) {
                 let file: Arc<File> = file.clone();
@@ -159,15 +177,19 @@ pub(crate) async fn send_file<T: AsyncStream>(to: &T, body: &Reader, idle: Idle<
             }
             there = at + most;
         }
-        let sent = idle.write(pin!(to.send_file(file, at, (there - at) as usize))).await;
+        let sent = idle.write(pin!(to.send_file(head, file, at, (there - at) as usize))).await;
         match sent.map_err(|_| BodyError::SinkTimeout)? {
             Ok(0) => return Err(BodyError::Source),
-            Ok(n) => body.first().iter_mut().for_each(|first| first.forward(n)),
+            Ok(n) => {
+                let of_head = n.min(head.len());
+                *head = &head[of_head..];
+                body.first().iter_mut().for_each(|first| first.forward(n - of_head));
+            }
             Err(e) if e.kind() == io::ErrorKind::Unsupported => return Ok(false),
             Err(_) => return Err(BodyError::Sink),
         }
     }
-    Ok(body.first().is_none())
+    Ok(head.is_empty() && body.first().is_none())
 }
 
 /// A file that ends before the length that was told is broken, not over.

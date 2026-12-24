@@ -116,16 +116,59 @@ fn a_file_goes_to_a_socket() {
     });
     let (mut at, end) = (11u64, 2_900_000u64);
     while at < end {
-        match f.send_to(from.as_fd(), at, (end - at) as usize) {
+        match f.send_to(from.as_fd(), b"", at, (end - at) as usize) {
             Ok(n) => at += n as u64,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(std::time::Duration::from_millis(1)),
             Err(e) => panic!("{e}"),
         }
     }
     assert_eq!(at, end, "no more than asked");
-    assert_eq!(f.send_to(from.as_fd(), 3_000_000, 10).unwrap(), 0, "the end of the file");
+    assert_eq!(f.send_to(from.as_fd(), b"", 3_000_000, 10).unwrap(), 0, "the end of the file");
     drop(from);
     assert!(reader.join().unwrap() == text[11..2_900_000]);
+}
+
+/// Both arrive whole and in their order, however little the socket takes at a time. A head alone does
+/// not wait for a file that never comes.
+#[test]
+fn a_head_goes_in_front_of_a_file() {
+    let t = Temp::new("head");
+    let text: Vec<u8> = (0..400_000u32).map(|i| (i % 251) as u8).collect();
+    fs::write(t.0.join("f"), &text).unwrap();
+    let f = file(&t.dir(), "f");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let from = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    from.set_nonblocking(true).unwrap();
+    let (mut to, _) = listener.accept().unwrap();
+    let head: Vec<u8> = (0..3_000_000u32).map(|i| (i % 249) as u8).collect();
+    let (last, all) = (7, [&head[..], &text[5..], b"alone"].concat());
+    let len = all.len();
+    let reader = std::thread::spawn(move || {
+        let mut got = vec![0; len];
+        to.read_exact(&mut got).unwrap();
+        (got, to)
+    });
+    let send = |head: &[u8], at: u64, most: usize| loop {
+        match f.send_to(from.as_fd(), head, at, most) {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(std::time::Duration::from_millis(1)),
+            sent => break sent.unwrap(),
+        }
+    };
+    let (mut rest, mut at) = (&head[..], 5u64);
+    while !rest.is_empty() || at < text.len() as u64 {
+        let n = send(rest, at, text.len() - at as usize);
+        let of_head = n.min(rest.len());
+        rest = &rest[of_head..];
+        at += (n - of_head) as u64;
+    }
+    assert_eq!(send(b"alone", 0, 0), 5);
+    let (got, mut to) = reader.join().unwrap();
+    assert!(got == all);
+    // What was sent before the file turned out to be over is told.
+    assert_eq!((send(b"the end", 400_000, 10), send(b"", 400_000, 10)), (last, 0));
+    let mut end = [0; 7];
+    to.read_exact(&mut end).unwrap();
+    assert_eq!(&end, b"the end");
 }
 
 #[test]

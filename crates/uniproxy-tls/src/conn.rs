@@ -69,9 +69,9 @@ impl AsyncStream for Conn {
             Conn::TlsClient(s) => s.send_parts(parts).await,
         }
     }
-    async fn send_file(&self, file: &File, at: u64, most: usize) -> io::Result<usize> {
+    async fn send_file(&self, head: &[u8], file: &File, at: u64, most: usize) -> io::Result<usize> {
         match self {
-            Conn::Plain(s) => s.send_file(file, at, most).await,
+            Conn::Plain(s) => s.send_file(head, file, at, most).await,
             // The kernel does not encrypt for us.
             Conn::Tls(_) | Conn::TlsClient(_) => Err(io::ErrorKind::Unsupported.into()),
         }

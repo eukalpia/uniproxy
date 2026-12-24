@@ -99,7 +99,8 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     let quic = config.listen.http3.is_some();
     uniproxy_acl::fetch::set_process(uniproxy_acl::fetch::Process { started, stopping: uniproxy_rt::shutdown_requested, h2, quic });
     let _ = lifecycle::HARD_STOP.set(config.run.hard_stop_after);
-    config.limits.max_connections = open_files::connections(&config.run, config.limits.max_connections)?;
+    let room = open_files::divide(&config)?;
+    config.limits.max_connections = room.connections;
     let [client, server] = sockopts::buffers(&config);
     uniproxy_io::sockbuf::set(client, server);
     // Without a master this process writes the pid file; a worker never does.
@@ -110,7 +111,7 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
         sockopts::note_backlog(&config);
     }
     let runtime = Runtime::new(args.threads);
-    let services = services::Services::build(&config, &runtime, args.threads, args.source.dir())?;
+    let services = services::Services::build(&config, &runtime, args.threads, room.files, args.source.dir())?;
     let _ = lifecycle::CONNECTIONS.set(services.global.clone());
     // Every port is open and every key file read: drop root now, before serving.
     let rights = services.rights(&config);

@@ -100,13 +100,14 @@ struct Http {
 }
 
 impl Services {
-    pub(crate) fn build(config: &Config, runtime: &Runtime, threads: usize, dir: Option<&Path>) -> Result<Services, String> {
+    /// `open_files`: how many files the sites may hold open to send them.
+    pub(crate) fn build(config: &Config, runtime: &Runtime, threads: usize, open_files: usize, dir: Option<&Path>) -> Result<Services, String> {
         uniproxy_core::health::spread::set(config.limits.spread_checks, config.limits.max_spread_checks);
         let names = Arc::new(servers::names(config)?);
         let mail = Mail::build(config, names.clone(), &mail_host());
         let acls = acls(config, dir)?;
         let stick = stick_tables(config, threads)?;
-        let all = Common { config, runtime, threads, dir, names: &names, acls: &acls, mail: mail.as_ref(), stick: &stick };
+        let all = Common { config, runtime, threads, open_files, dir, names: &names, acls: &acls, mail: mail.as_ref(), stick: &stick };
         let files = Files::of(dir);
         let mut certs = Arc::new(ServedCerts::default());
         let http = if config.sites.is_empty() { None } else { Some(http(&all, &certs)?) };
@@ -398,6 +399,7 @@ struct Common<'a> {
     config: &'a Config,
     runtime: &'a Runtime,
     threads: usize,
+    open_files: usize,
     /// The directory of the configuration.
     dir: Option<&'a Path>,
     names: &'a Names,
@@ -415,8 +417,8 @@ fn stick_tables(config: &Config, threads: usize) -> Result<stick::Shared, String
 }
 
 fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
-    let &Common { config, runtime, threads, dir, names, .. } = all;
-    let opts = HttpOptions { threads, stick: Some(all.stick.clone()), ..http_options(all.acls, dir, all.mail.cloned()) };
+    let &Common { config, runtime, threads, open_files, dir, names, .. } = all;
+    let opts = HttpOptions { threads, open_files, stick: Some(all.stick.clone()), ..http_options(all.acls, dir, all.mail.cloned()) };
     let mut svc = HttpService::build_with(config, opts, &|b| servers::of_backend(names, b))?;
     let (mut https, mut http3, mut acme) = (None, None, None);
     // `https: off` leaves no site with a certificate, so there is an address with them.

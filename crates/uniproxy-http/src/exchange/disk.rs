@@ -88,7 +88,7 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
         Own::File(entry, answer) => {
             let answer = answer.as_ref().unwrap_or(&entry.whole);
             fields.extend(answer.headers.iter().map(|(n, v)| Header { name: n.as_bytes(), value: v.as_bytes() }));
-            (answer.status, reason(answer.status).as_bytes(), answer.len, Reader::new(&entry.content, &answer.content))
+            (answer.status, reason(answer.status).as_bytes(), answer.len, Reader::of(entry, &answer.content))
         }
         Own::Page(bytes) => {
             let Ok(Status::Complete { value: page, head_len }) = parse_response(bytes, &limits, room.get()) else { return Err(Fail::Gone("ID")) };
@@ -96,7 +96,7 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
             fields.extend(page.headers.iter().filter(|h| !framed(h)));
             let body = &bytes[head_len..];
             let len = body.len() as u64;
-            (page.status, page.reason, len, Reader::new(&Content::Memory(body.into()), &Stretch { from: 0, len }))
+            (page.status, page.reason, len, Reader::new(Content::Memory(body.into()), &Stretch { from: 0, len }))
         }
     };
     // A 304 has no body, and tells nothing of one.

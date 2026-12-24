@@ -52,6 +52,8 @@ pub struct HttpOptions {
     pub tls: bool,
     /// Event-loop threads (sizes the rate-limit tables).
     pub threads: usize,
+    /// Files from the disk that all threads together may hold open.
+    pub open_files: usize,
     /// Directory of the config file: relative `-f` pattern files and `file` replies resolve
     /// against it.
     pub config_dir: Option<std::path::PathBuf>,
@@ -93,6 +95,7 @@ impl Default for HttpOptions {
             max_idle_per_server: 4096,
             tls: false,
             threads: 1,
+            open_files: 1024,
             config_dir: None,
             lists: Arc::default(),
             bandwidth: None,
@@ -489,7 +492,7 @@ impl Worker {
             .map(|c| c.and_then(|c| uniproxy_cache::Cache::new(c).ok()))
             .collect();
         let sessions = Rc::new(crate::h2::Sessions::new(svc.opts.h2_client.clone()));
-        let shelf = crate::files::Shelf::new(svc.opts.threads);
+        let shelf = crate::files::Shelf::new(svc.opts.threads, svc.opts.open_files);
         Worker { svc, pickers, idle, sessions, log, stats, thread_index, requests: std::cell::Cell::new(0), caches, shelf }
     }
 

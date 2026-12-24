@@ -355,8 +355,8 @@ impl<C: AsyncStream> AsyncStream for Counting<'_, C> {
         self.count(self.io.send_parts(parts).await)
     }
 
-    async fn send_file(&self, file: &uniproxy_rt::file::File, at: u64, most: usize) -> std::io::Result<usize> {
-        self.count(self.io.send_file(file, at, most).await)
+    async fn send_file(&self, head: &[u8], file: &uniproxy_rt::file::File, at: u64, most: usize) -> std::io::Result<usize> {
+        self.count(self.io.send_file(head, file, at, most).await)
     }
 }
 
@@ -390,11 +390,19 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
         let Body { source, buf, kind, limits, idle, coding, mut tap, trailers, sent } = body;
         let to = &Counting { io: self.io, sent };
         let mut out = std::mem::take(&mut self.head);
-        // A small file goes with its head.
-        if let (Source::Files(file), BodyKind::Length(_), None, false) = (source, kind, &coding, idle.is_limited())
-            && let Some(bytes) = file.in_memory()
-        {
-            return send_parts(to, [&out, bytes], idle).await;
+        // A file goes with its head, in the way that costs least.
+        if let (Source::Files(file), BodyKind::Length(_), None, false) = (&source, kind, &coding, idle.is_limited()) {
+            let mut head = &out[..];
+            if send_file(to, &mut head, file, idle).await? {
+                return Ok(());
+            }
+            if let Some(bytes) = file.in_memory() {
+                return send_parts(to, [head, bytes], idle).await;
+            }
+            if !head.is_empty() {
+                send(to, Buf::from_vec(head.to_vec()), idle).await?;
+            }
+            return forward_length(&source, to, buf, file.left(), idle, tap).await;
         }
         // Body bytes that are already here go out with the head: one write for small responses.
         // Those that have to wait for their turn do not keep the head waiting.
@@ -424,12 +432,6 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
             *buf = Some(empty);
         } else {
             send(to, Buf::from_vec(out), idle.at_once()).await?;
-        }
-        if let (Source::Files(file), BodyKind::Length(_), None, false) = (source, left, &coding, idle.is_limited()) {
-            if send_file(to, file, idle).await? {
-                return Ok(());
-            }
-            left = BodyKind::Length(file.left());
         }
         let from = &source;
         match (left, coding) {

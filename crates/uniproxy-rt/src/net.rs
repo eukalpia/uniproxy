@@ -253,8 +253,8 @@ impl TcpStream {
     }
 
     /// See [`AsyncStream::send_file`].
-    pub async fn send_file(&self, file: &File, at: u64, most: usize) -> io::Result<usize> {
-        self.once_writable(|| with(|rt| rt.driver.borrow_mut().write_now(self.sock.get(), |to| file.send_to(to, at, most)))).await
+    pub async fn send_file(&self, head: &[u8], file: &File, at: u64, most: usize) -> io::Result<usize> {
+        self.once_writable(|| with(|rt| rt.driver.borrow_mut().write_now(self.sock.get(), |to| file.send_to(to, head, at, most)))).await
     }
 
     /// See [`AsyncStream::send_parts`].
@@ -571,11 +571,11 @@ pub trait AsyncStream {
         let len = all.len();
         self.send_all(all).await.0.map(|()| len)
     }
-    /// Sends what fits of the `most` bytes of `file` from `at` on, at least one of them, without
-    /// copying them through this process; 0 at the end of the file. `Unsupported` if this stream or
-    /// the file cannot do that: nothing was sent then. What is not in memory yet holds up the
-    /// thread: see [`File::is_in_memory`].
-    async fn send_file(&self, _file: &File, _at: u64, _most: usize) -> io::Result<usize> {
+    /// Sends what fits of `head` and of the `most` bytes of `file` from `at` on that follow it, at
+    /// least one of them, those of the file without copying them through this process; 0 at the end
+    /// of the file. `Unsupported` if this stream or the file cannot do that: nothing was sent then.
+    /// What is not in memory yet holds up the thread: see [`File::is_in_memory`].
+    async fn send_file(&self, _head: &[u8], _file: &File, _at: u64, _most: usize) -> io::Result<usize> {
         Err(io::ErrorKind::Unsupported.into())
     }
     /// Completes when the peer has left: see [`TcpStream::leaving`]. Never, if this stream cannot
@@ -598,8 +598,8 @@ impl AsyncStream for TcpStream {
     async fn send_parts(&self, parts: [&[u8]; 2]) -> io::Result<usize> {
         TcpStream::send_parts(self, parts).await
     }
-    async fn send_file(&self, file: &File, at: u64, most: usize) -> io::Result<usize> {
-        TcpStream::send_file(self, file, at, most).await
+    async fn send_file(&self, head: &[u8], file: &File, at: u64, most: usize) -> io::Result<usize> {
+        TcpStream::send_file(self, head, file, at, most).await
     }
     fn leaving(&self) -> Leaving {
         TcpStream::leaving(self)

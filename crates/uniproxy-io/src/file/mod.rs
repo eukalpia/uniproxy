@@ -10,7 +10,7 @@ mod open;
 mod send;
 
 use std::io;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
 
@@ -176,15 +176,24 @@ impl File {
         Ok(())
     }
 
-    /// Sends at most `most` bytes from `at` on to the socket `to`, inside the kernel. Fewer if the
-    /// socket has no more room, `WouldBlock` if it has none; 0 at the end of the file. `Unsupported`
-    /// if the file system or the system cannot do that: nothing was sent then.
+    /// Sends `head` to the socket `to` and after it at most `most` bytes from `at` on, these inside
+    /// the kernel, and says how much of all that went. Less if the socket has no more room,
+    /// `WouldBlock` if it has none; 0 at the end of the file. `Unsupported` if the file system or the
+    /// system cannot do that: nothing was sent then.
     ///
     /// The process must ignore `SIGPIPE`, as every Rust program does.
-    pub fn send_to(&self, to: BorrowedFd<'_>, at: u64, most: usize) -> io::Result<usize> {
+    pub fn send_to(&self, to: BorrowedFd<'_>, head: &[u8], at: u64, most: usize) -> io::Result<usize> {
         if most == 0 {
-            return Ok(0);
+            return if head.is_empty() { Ok(0) } else { crate::send::send_before_more(to.as_raw_fd(), head) };
         }
-        send::send_file(self.file.as_fd(), to, at, most)
+        let gone = if head.is_empty() { 0 } else { crate::send::send_before_more(to.as_raw_fd(), head)? };
+        if gone < head.len() {
+            return Ok(gone);
+        }
+        match send::send_file(self.file.as_fd(), to, at, most) {
+            // What is wrong will be told to who asks for the rest.
+            Err(_) if gone > 0 => Ok(gone),
+            sent => sent.map(|n| gone + n),
+        }
     }
 }

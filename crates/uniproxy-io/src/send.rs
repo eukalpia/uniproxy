@@ -22,8 +22,22 @@ pub(crate) fn send(fd: RawFd, data: &[u8]) -> Sent {
     if data.is_empty() {
         return (Ok(Some(0)), true);
     }
+    sent(send_with(fd, data, 0), data.len())
+}
+
+/// Sends `data`, or a part of it, which something else follows at once: the system may wait for
+/// that and fill the packet.
+pub(crate) fn send_before_more(fd: RawFd, data: &[u8]) -> io::Result<usize> {
+    #[cfg(target_os = "linux")]
+    const MORE: libc::c_int = libc::MSG_MORE;
+    #[cfg(not(target_os = "linux"))]
+    const MORE: libc::c_int = 0;
+    send_with(fd, data, MORE)
+}
+
+fn send_with(fd: RawFd, data: &[u8], flags: libc::c_int) -> io::Result<usize> {
     // SAFETY: `data` is a valid readable region of `data.len()` bytes.
-    sent(uninterrupted(|| unsafe { libc::send(fd, data.as_ptr().cast(), data.len(), FLAGS) }), data.len())
+    uninterrupted(|| unsafe { libc::send(fd, data.as_ptr().cast(), data.len(), FLAGS | flags) })
 }
 
 /// Sends `parts` one after another, or the first part of all that.

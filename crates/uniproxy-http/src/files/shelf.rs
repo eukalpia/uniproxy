@@ -1,7 +1,9 @@
 //! The files that a thread has sent lately, and how they come from the disk.
 //!
-//! Small files are kept whole, large ones open. What is here is looked at again once a second: the
-//! name is opened anew, and only a file that has changed is read again.
+//! Small files are kept whole, large ones open, and those in between both ways: to encrypt or to
+//! compress them their bytes are needed, and to a plain connection they go from inside the kernel.
+//! What is here is looked at again once a second: the name is opened anew, and only a file that has
+//! changed is read again.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -20,6 +22,8 @@ use super::{Files, Wanted, is_php};
 const FRESH: Duration = Duration::from_secs(1);
 /// Files up to this size are kept in memory.
 const SMALL: u64 = 64 * 1024;
+/// From this size on a call of its own to send the file costs less than to copy its bytes.
+const WORTH_A_CALL: u64 = 16 * 1024;
 /// The memory for files, which the threads divide, and what one of them gets at least and at most.
 const MEMORY: usize = 256 * 1024 * 1024;
 const LEAST_SHARE: usize = 4 * 1024 * 1024;
@@ -38,6 +42,9 @@ pub(crate) struct Entry {
     varies: bool,
     /// The answer to a request that sets no conditions.
     pub whole: Answer,
+    /// The file that the content in memory was read from, as long as the kernel has it in memory as
+    /// well and there is room among the open files. Only [`Known`] changes this, which counts them.
+    open: RefCell<Option<Arc<File>>>,
 }
 
 #[derive(Clone)]
@@ -89,10 +96,12 @@ pub(crate) struct Shelf {
 }
 
 impl Shelf {
-    /// For one of so many threads.
-    pub fn new(threads: usize) -> Shelf {
-        let share = (MEMORY / threads.max(1)).clamp(LEAST_SHARE, MOST_SHARE);
-        Shelf { roots: RefCell::default(), known: RefCell::new(Known { half: share / 2, ..Known::default() }) }
+    /// For one of so many threads, which may hold `open` files open together.
+    pub fn new(threads: usize, open: usize) -> Shelf {
+        let threads = threads.max(1);
+        let share = (MEMORY / threads).clamp(LEAST_SHARE, MOST_SHARE);
+        let known = Known { half: share / 2, half_open: (open / threads / 2).max(LEAST_OPEN), ..Known::default() };
+        Shelf { roots: RefCell::default(), known: RefCell::new(known) }
     }
 
     pub async fn find(&self, route: usize, files: &Arc<Files>, wanted: &Wanted) -> io::Result<Found> {
@@ -155,10 +164,14 @@ impl Shelf {
         };
         let varies = !packed.is_empty();
         let old = |facts: &Facts| old.as_ref().and_then(|o| o.all().find(|e| e.facts == *facts));
-        let entry = |coding, raw: Raw| Entry::of(name, coding, varies, old(raw.file.facts()), raw);
-        let packed = packed.into_iter().map(|(coding, raw)| entry(Some(coding), raw)).collect::<io::Result<_>>()?;
-        let sheaf = Rc::new(Sheaf { plain: entry(None, plain)?, packed });
-        known.insert(route, name, Slot { looked: now, sheaf: sheaf.clone() });
+        let mut files = Vec::new();
+        let mut entry = |coding, raw: Raw| {
+            let (entry, file) = Entry::of(name, coding, varies, old(raw.file.facts()), raw);
+            files.push(file);
+            entry
+        };
+        let sheaf = Rc::new(Sheaf { plain: entry(None, plain), packed: packed.into_iter().map(|(coding, raw)| entry(Some(coding), raw)).collect() });
+        known.insert(route, name, Slot { looked: now, sheaf: sheaf.clone() }, files);
         Ok(Got::File(sheaf))
     }
 
@@ -330,24 +343,39 @@ impl Sheaf {
     /// The memory it takes under the name `key`, and the files it holds open.
     fn weight(&self, key: &[u8]) -> (usize, usize) {
         self.all().fold((key.len(), 0), |(bytes, open), e| match &e.content {
-            Content::Memory(m) => (bytes + 1024 + m.len(), open),
+            Content::Memory(m) => (bytes + 1024 + m.len(), open + usize::from(e.open.borrow().is_some())),
             Content::Disk(_) => (bytes + 1024, open + 1),
         })
+    }
+
+    /// Holds these files open beside the bytes of its entries, one for each of them in their order.
+    fn hold(&self, files: impl IntoIterator<Item = Option<File>>) {
+        for (entry, file) in self.all().zip(files) {
+            *entry.open.borrow_mut() = file.map(Arc::new);
+        }
+    }
+
+    /// Closes the files that it can do without.
+    fn let_go(&self) {
+        self.all().for_each(|e| *e.open.borrow_mut() = None);
     }
 }
 
 impl Entry {
-    /// `old` has the same content.
-    fn of(name: &[u8], coding: Option<Coding>, varies: bool, old: Option<&Rc<Entry>>, raw: Raw) -> io::Result<Rc<Entry>> {
-        if let Some(old) = old.filter(|old| old.varies == varies && old.coding == coding) {
-            return Ok(old.clone());
-        }
+    /// `old` has the same content. The file is given back if it is worth to be held open beside its
+    /// bytes.
+    fn of(name: &[u8], coding: Option<Coding>, varies: bool, old: Option<&Rc<Entry>>, raw: Raw) -> (Rc<Entry>, Option<File>) {
         let facts = *raw.file.facts();
-        let content = match (raw.bytes, old) {
-            (Some(bytes), _) => Content::Memory(bytes.into()),
-            (None, Some(old)) => old.content.clone(),
-            (None, None) => Content::Disk(Arc::new(raw.file)),
+        let (content, file) = match (raw.bytes, old) {
+            (Some(bytes), _) => (Content::Memory(bytes.into()), Some(raw.file)),
+            (None, Some(old)) => (old.content.clone(), Some(raw.file)),
+            (None, None) => (Content::Disk(Arc::new(raw.file)), None),
         };
+        let both = matches!(content, Content::Memory(_)) && facts.len >= WORTH_A_CALL;
+        let file = file.filter(|file| both && file.is_in_memory(0, facts.len));
+        if let Some(old) = old.filter(|old| old.varies == varies && old.coding == coding) {
+            return (old.clone(), file);
+        }
         let mut entry = Entry {
             facts,
             content,
@@ -355,9 +383,15 @@ impl Entry {
             content_type: content_type(name),
             varies,
             whole: Answer { status: 0, headers: Vec::new(), len: 0, content: uniproxy_files::Content::Nothing },
+            open: RefCell::default(),
         };
         entry.whole = entry.answer(std::iter::empty(), false);
-        Ok(Rc::new(entry))
+        (Rc::new(entry), file)
+    }
+
+    /// The file itself, if there is one beside the bytes.
+    pub fn open(&self) -> Option<Arc<File>> {
+        self.open.borrow().clone()
     }
 
     /// The answer to a request with these `conditions`.
@@ -385,8 +419,9 @@ struct Slot {
 struct Known {
     young: Half,
     old: Half,
-    /// How much memory one half may take.
+    /// How much memory one half may take, and how many files it may hold open.
     half: usize,
+    half_open: usize,
     /// The key under which something is looked for: made here, not anew each time.
     key: Vec<u8>,
 }
@@ -398,8 +433,8 @@ struct Half {
     open: usize,
 }
 
-/// Files of one half that are held open.
-const MOST_OPEN: usize = 32;
+/// One half may hold so many files open in any case.
+const LEAST_OPEN: usize = 8;
 
 impl Known {
     fn name(&mut self, route: usize, name: &[u8]) {
@@ -418,8 +453,11 @@ impl Known {
         self.young.slots.get_mut(&self.key)
     }
 
-    fn insert(&mut self, route: usize, name: &[u8], slot: Slot) {
+    /// `files` are for [`Sheaf::hold`].
+    fn insert(&mut self, route: usize, name: &[u8], slot: Slot, files: Vec<Option<File>>) {
         self.remove(route, name);
+        // Not before: what was there may have had the same entries, and was counted with its files.
+        slot.sheaf.hold(files);
         self.put(slot);
     }
 
@@ -431,8 +469,11 @@ impl Known {
 
     /// Under the present key, which is in neither half.
     fn put(&mut self, slot: Slot) {
+        if self.young.open + slot.sheaf.weight(&self.key).1 > self.half_open {
+            slot.sheaf.let_go();
+        }
         let (bytes, open) = slot.sheaf.weight(&self.key);
-        if self.young.bytes + bytes > self.half || self.young.open + open > MOST_OPEN {
+        if self.young.bytes + bytes > self.half || self.young.open + open > self.half_open {
             self.old = std::mem::take(&mut self.young);
         }
         self.young.bytes += bytes;
