@@ -16,8 +16,9 @@ use crate::access_log::{self, LogLine, Reached};
 use crate::bad_message;
 use crate::client_conn::{ClientConn, Speaks};
 use crate::decide::{self, Broken, Follows, Memo, Plan, Waiting};
-use crate::exchange::{self, Body, Exchange, Gone, Head, Inlined, Intake, Outlet};
+use crate::exchange::{self, Body, Exchange, Gone, Head, Inlined, Intake, Outlet, Source};
 use crate::fields::Room;
+use crate::files::send_file;
 use crate::io::{self, BodyError, BodyLimits, HeadError, Idle, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head_from, send, send_bytes};
 use crate::reply::{self, Halt, Over, OwnReply};
 use crate::server_conn::ServerConn;
@@ -349,6 +350,12 @@ impl<C: AsyncStream> AsyncStream for Counting<'_, C> {
     async fn shutdown_write(&self) -> std::io::Result<()> {
         self.io.shutdown_write().await
     }
+
+    async fn send_file(&self, file: &uniproxy_rt::file::File, at: u64, most: usize) -> std::io::Result<usize> {
+        let done = self.io.send_file(file, at, most).await;
+        self.sent.set(self.sent.get() + *done.as_ref().unwrap_or(&0) as u64);
+        done
+    }
 }
 
 /// What an HTTP/1 client gets.
@@ -371,9 +378,17 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
     }
 
     async fn relay(&mut self, body: Body<'_>) -> Result<(), BodyError> {
-        let Body { server, buf, kind, limits, idle, coding, mut tap, trailers, sent } = body;
+        let Body { source, buf, kind, limits, idle, coding, mut tap, trailers, sent } = body;
         let to = &Counting { io: self.io, sent };
         let mut out = std::mem::take(&mut self.head);
+        // A small file goes with its head.
+        if let (Source::Files(file), BodyKind::Length(_), None, false) = (source, kind, &coding, idle.is_limited())
+            && let Some(bytes) = file.in_memory()
+        {
+            out.reserve_exact(bytes.len());
+            out.extend_from_slice(bytes);
+            return send(to, Buf::from_vec(out), idle).await.map(drop);
+        }
         // Body bytes that are already here go out with the head: one write for small responses.
         // Those that have to wait for their turn do not keep the head waiting.
         let mut left = kind;
@@ -403,12 +418,19 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
         } else {
             send(to, Buf::from_vec(out), idle.at_once()).await?;
         }
+        if let (Source::Files(file), BodyKind::Length(_), None, false) = (source, left, &coding, idle.is_limited()) {
+            if send_file(to, file, idle).await? {
+                return Ok(());
+            }
+            left = BodyKind::Length(file.left());
+        }
+        let from = &source;
         match (left, coding) {
-            (kind, Some(c)) => forward_encoded(server, to, buf, kind, limits, c, idle, tap).await,
+            (kind, Some(c)) => forward_encoded(from, to, buf, kind, limits, c, idle, tap).await,
             (BodyKind::None | BodyKind::Length(0), None) => Ok(()),
-            (BodyKind::Length(n), None) => forward_length(server, to, buf, n, idle, tap).await,
-            (BodyKind::Chunked, None) => forward_chunked(server, to, buf, &BodyLimits { framing: limits, max: None, idle, trailers }, tap).await,
-            (BodyKind::UntilClose, None) => forward_until_close(server, to, buf, idle, tap).await,
+            (BodyKind::Length(n), None) => forward_length(from, to, buf, n, idle, tap).await,
+            (BodyKind::Chunked, None) => forward_chunked(from, to, buf, &BodyLimits { framing: limits, max: None, idle, trailers }, tap).await,
+            (BodyKind::UntilClose, None) => forward_until_close(from, to, buf, idle, tap).await,
         }
     }
 

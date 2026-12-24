@@ -16,6 +16,7 @@ mod cookie;
 mod dns;
 mod errors_pages;
 mod fastcgi;
+pub(crate) mod files;
 mod global;
 mod bandwidth;
 mod hash;

@@ -1,0 +1,180 @@
+//! The body of an answer from the disk, read like that of a server.
+
+use std::cell::{RefCell, RefMut};
+use std::collections::VecDeque;
+use std::io;
+use std::pin::pin;
+use std::sync::Arc;
+
+use uniproxy_buf::Buf;
+use uniproxy_files::Part;
+use uniproxy_rt::AsyncStream;
+use uniproxy_rt::file::{Disk, File};
+
+use super::shelf::{Content, elsewhere};
+use crate::io::{BodyError, Idle};
+
+/// Sent in one go: long enough to be worth the call, and short enough that the others have their
+/// turn soon.
+const GO: u64 = 512 * 1024;
+
+/// What is left of a body.
+pub(crate) struct Reader {
+    content: Content,
+    pieces: RefCell<VecDeque<Piece>>,
+}
+
+enum Piece {
+    /// These bytes, from there on.
+    Text { text: Vec<u8>, from: usize },
+    /// So many bytes of the file, from there on.
+    Stretch { at: u64, left: u64 },
+}
+
+impl Reader {
+    /// `body` of `content`.
+    pub fn new(content: &Content, body: &uniproxy_files::Content) -> Reader {
+        let stretch = |from: &u64, len: &u64| Piece::Stretch { at: *from, left: *len };
+        let pieces = match body {
+            uniproxy_files::Content::Nothing => VecDeque::new(),
+            uniproxy_files::Content::Stretch { from, len } => VecDeque::from([stretch(from, len)]),
+            uniproxy_files::Content::Parts(parts) => parts
+                .iter()
+                .map(|part| match part {
+                    Part::Text(text) => Piece::Text { text: text.clone(), from: 0 },
+                    Part::Stretch { from, len } => stretch(from, len),
+                })
+                .collect(),
+        };
+        Reader { content: content.clone(), pieces: RefCell::new(pieces) }
+    }
+
+    /// The first piece that is not done.
+    fn first(&self) -> Option<RefMut<'_, Piece>> {
+        let mut pieces = self.pieces.borrow_mut();
+        while pieces.front().is_some_and(Piece::is_done) {
+            pieces.pop_front();
+        }
+        RefMut::filter_map(pieces, VecDeque::front_mut).ok()
+    }
+
+    /// All that is left, if it is one stretch of the file: where it begins, and its length.
+    fn only(&self) -> Option<(u64, u64)> {
+        let only = self.pieces.borrow().len() == 1;
+        match self.first().as_deref() {
+            Some(Piece::Stretch { at, left }) if only => Some((*at, *left)),
+            _ => None,
+        }
+    }
+
+    /// How many bytes are left.
+    pub fn left(&self) -> u64 {
+        let left = |piece: &Piece| match piece {
+            Piece::Text { text, from } => (text.len() - from) as u64,
+            Piece::Stretch { left, .. } => *left,
+        };
+        self.pieces.borrow().iter().map(left).sum()
+    }
+
+    /// All that is left, if it is in memory and in one place.
+    pub fn in_memory(&self) -> Option<&[u8]> {
+        let Content::Memory(bytes) = &self.content else { return None };
+        self.only().map(|(at, left)| part_of(bytes, at, left))
+    }
+
+    /// Appends the next bytes to `buf`, which has room for some; 0 at the end.
+    pub async fn recv(&self, mut buf: Buf) -> (io::Result<usize>, Buf) {
+        let (file, at, left) = {
+            let Some(mut first) = self.first() else { return (Ok(0), buf) };
+            let here = match (&*first, &self.content) {
+                (Piece::Text { text, from }, _) => Ok(&text[*from..]),
+                (Piece::Stretch { at, left }, Content::Memory(bytes)) => Ok(part_of(bytes, *at, *left)),
+                (Piece::Stretch { at, left }, Content::Disk(file)) => Err((file, *at, *left)),
+            };
+            match here {
+                Ok(bytes) => {
+                    let n = buf.append(bytes);
+                    first.forward(n);
+                    return (some(n), buf);
+                }
+                Err(on_disk) => on_disk,
+            }
+        };
+        let room = buf.spare_mut();
+        let most = usize::try_from(left).unwrap_or(usize::MAX).min(room.len());
+        let got = match file.read_at(&mut room[..most], at, Disk::Never) {
+            Ok(n) => {
+                buf.commit(n);
+                Ok(n)
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                let file = file.clone();
+                let read = move || {
+                    let mut bytes = vec![0; most];
+                    let n = file.read_at(&mut bytes, at, Disk::Wait)?;
+                    bytes.truncate(n);
+                    Ok(bytes)
+                };
+                elsewhere(read).await.map(|bytes| buf.append(&bytes))
+            }
+            Err(e) => Err(e),
+        };
+        if let (Ok(n), Some(mut first)) = (&got, self.first()) {
+            first.forward(*n);
+        }
+        (got.and_then(some), buf)
+    }
+}
+
+/// Sends the rest of `body` from inside the kernel. False if that cannot be done, or not to the
+/// end: what is left is to be read and written.
+pub(crate) async fn send_file<T: AsyncStream>(to: &T, body: &Reader, idle: Idle<'_>) -> Result<bool, BodyError> {
+    let Content::Disk(file) = &body.content else { return Ok(false) };
+    // Up to here the file is in memory: the call that sends it must not wait for the disk.
+    let mut there = 0;
+    while let Some((at, left)) = body.only() {
+        if at >= there {
+            let most = left.min(GO);
+            if !file.is_in_memory(at, most) {
+                let file: Arc<File> = file.clone();
+                let fetched = idle.read(pin!(elsewhere(move || file.fetch(at, most)))).await;
+                fetched.map_err(|_| BodyError::Timeout)?.map_err(|_| BodyError::Source)?;
+            }
+            there = at + most;
+        }
+        let sent = idle.write(pin!(to.send_file(file, at, (there - at) as usize))).await;
+        match sent.map_err(|_| BodyError::SinkTimeout)? {
+            Ok(0) => return Err(BodyError::Source),
+            Ok(n) => body.first().iter_mut().for_each(|first| first.forward(n)),
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => return Ok(false),
+            Err(_) => return Err(BodyError::Sink),
+        }
+    }
+    Ok(body.first().is_none())
+}
+
+/// A file that ends before the length that was told is broken, not over.
+fn some(n: usize) -> io::Result<usize> {
+    if n == 0 { Err(io::ErrorKind::UnexpectedEof.into()) } else { Ok(n) }
+}
+
+fn part_of(bytes: &[u8], at: u64, left: u64) -> &[u8] {
+    let (at, left) = (usize::try_from(at).ok(), usize::try_from(left).ok());
+    at.zip(left).and_then(|(at, left)| bytes.get(at..at.checked_add(left)?)).unwrap_or(&[])
+}
+
+impl Piece {
+    fn is_done(&self) -> bool {
+        match self {
+            Piece::Text { text, from } => *from == text.len(),
+            Piece::Stretch { left, .. } => *left == 0,
+        }
+    }
+
+    fn forward(&mut self, n: usize) {
+        match self {
+            Piece::Text { from, .. } => *from += n,
+            Piece::Stretch { at, left } => (*at, *left) = (*at + n as u64, left.saturating_sub(n as u64)),
+        }
+    }
+}

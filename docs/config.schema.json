@@ -884,6 +884,116 @@
         }
       ]
     },
+    "files": {
+      "anyOf": [
+        {
+          "description": "Каталог со всеми значениями по умолчанию.",
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fallback": {
+              "description": "Файл для пути, которого нет, со статусом 200: /index.html для одностраничных приложений. Только без to.",
+              "minLength": 1,
+              "not": {
+                "pattern": "(^|/)\\.\\.?(/|$)"
+              },
+              "pattern": "^/?[^/\\x00-\\x1f\\x7f]+(/[^/\\x00-\\x1f\\x7f]+)*$",
+              "type": "string"
+            },
+            "hidden": {
+              "default": false,
+              "description": "Имена с точкой в начале отдаются. /.well-known/ отдаётся всегда.",
+              "type": "boolean"
+            },
+            "index": {
+              "anyOf": [
+                {
+                  "not": {
+                    "enum": [
+                      ".",
+                      ".."
+                    ]
+                  },
+                  "pattern": "^[^/\\x00-\\x1f\\x7f]+$",
+                  "type": "string"
+                },
+                {
+                  "items": {
+                    "not": {
+                      "enum": [
+                        ".",
+                        ".."
+                      ]
+                    },
+                    "pattern": "^[^/\\x00-\\x1f\\x7f]+$",
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              ],
+              "description": "Имена, которые пробуют для пути, оканчивающегося на /. По умолчанию index.html; [] — без index."
+            },
+            "listing": {
+              "default": false,
+              "description": "Каталог без index показывается списком.",
+              "type": "boolean"
+            },
+            "precompressed": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "enum": [
+                    "off"
+                  ]
+                },
+                {
+                  "items": {
+                    "enum": [
+                      "br",
+                      "zstd",
+                      "gzip"
+                    ]
+                  },
+                  "minItems": 1,
+                  "type": "array",
+                  "uniqueItems": true
+                }
+              ],
+              "description": "a.css.br, a.css.zst, a.css.gz рядом с a.css отдаются тем, кто их берёт. true — все три; false или off — нет; список — в этом порядке."
+            },
+            "root": {
+              "description": "Каталог. Символическая ссылка здесь проходится, в том числе когда её меняют (current -> releases/42).",
+              "minLength": 1,
+              "type": "string"
+            },
+            "strip": {
+              "default": false,
+              "description": "Префикс path маршрута не входит в имя на диске.",
+              "type": "boolean"
+            },
+            "symlinks": {
+              "default": "inside",
+              "description": "inside: ссылки идут, пока остаются внутри root; none: ссылка не найдена; any: куда угодно.",
+              "enum": [
+                "inside",
+                "none",
+                "any"
+              ]
+            }
+          },
+          "required": [
+            "root"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Файлы с диска: путь к каталогу или блок с root и остальными ключами."
+    },
     "globalTls": {
       "additionalProperties": false,
       "properties": {
@@ -2294,15 +2404,237 @@
     },
     "route": {
       "additionalProperties": false,
-      "oneOf": [
+      "allOf": [
         {
+          "if": {
+            "not": {
+              "required": [
+                "to"
+              ]
+            },
+            "required": [
+              "files"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "balance"
+                  ]
+                },
+                {
+                  "required": [
+                    "hash"
+                  ]
+                },
+                {
+                  "required": [
+                    "health"
+                  ]
+                },
+                {
+                  "required": [
+                    "backend_tls"
+                  ]
+                },
+                {
+                  "required": [
+                    "server_socket"
+                  ]
+                },
+                {
+                  "required": [
+                    "cookie"
+                  ]
+                },
+                {
+                  "required": [
+                    "retries"
+                  ]
+                },
+                {
+                  "required": [
+                    "retry_on"
+                  ]
+                },
+                {
+                  "required": [
+                    "redispatch"
+                  ]
+                },
+                {
+                  "required": [
+                    "persist"
+                  ]
+                },
+                {
+                  "required": [
+                    "use_server"
+                  ]
+                },
+                {
+                  "required": [
+                    "force_persist"
+                  ]
+                },
+                {
+                  "required": [
+                    "ignore_persist"
+                  ]
+                },
+                {
+                  "required": [
+                    "stick"
+                  ]
+                },
+                {
+                  "required": [
+                    "allbackups"
+                  ]
+                },
+                {
+                  "required": [
+                    "abort_on_close"
+                  ]
+                },
+                {
+                  "required": [
+                    "prefer_last_server"
+                  ]
+                },
+                {
+                  "required": [
+                    "fullconn"
+                  ]
+                },
+                {
+                  "required": [
+                    "pool_max_conn"
+                  ]
+                },
+                {
+                  "required": [
+                    "pool_purge_delay"
+                  ]
+                },
+                {
+                  "required": [
+                    "headers"
+                  ]
+                },
+                {
+                  "required": [
+                    "fastcgi"
+                  ]
+                },
+                {
+                  "required": [
+                    "alerts"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "required": [
+                  "to"
+                ]
+              },
+              {
+                "required": [
+                  "fastcgi"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "files": {
+                "not": {
+                  "required": [
+                    "fallback"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "files": {
+                "properties": {
+                  "strip": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "strip"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "files"
+            ]
+          },
+          "then": {
+            "properties": {
+              "path": {
+                "pattern": "^/.+/\\*$"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        }
+      ],
+      "anyOf": [
+        {
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "to"
+                ]
+              },
+              {
+                "required": [
+                  "files"
+                ]
+              }
+            ]
+          },
+          "required": [
+            "redirect"
+          ]
+        },
+        {
+          "not": {
+            "required": [
+              "redirect"
+            ]
+          },
           "required": [
             "to"
           ]
         },
         {
+          "not": {
+            "required": [
+              "redirect"
+            ]
+          },
           "required": [
-            "redirect"
+            "files"
           ]
         }
       ],
@@ -2337,6 +2669,10 @@
         "fastcgi": {
           "$ref": "#/$defs/fastcgiUse",
           "description": "Сервер говорит FastCGI: имя из fastcgi_apps или блок приложения."
+        },
+        "files": {
+          "$ref": "#/$defs/files",
+          "description": "Файлы с диска: что там есть, отдаётся без серверов. Без to то, что не найдено, — 404."
         },
         "force_persist": {
           "items": {
@@ -2544,26 +2880,228 @@
     },
     "site": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "not": {
+              "required": [
+                "to"
+              ]
+            },
+            "required": [
+              "files"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "balance"
+                  ]
+                },
+                {
+                  "required": [
+                    "hash"
+                  ]
+                },
+                {
+                  "required": [
+                    "health"
+                  ]
+                },
+                {
+                  "required": [
+                    "backend_tls"
+                  ]
+                },
+                {
+                  "required": [
+                    "server_socket"
+                  ]
+                },
+                {
+                  "required": [
+                    "cookie"
+                  ]
+                },
+                {
+                  "required": [
+                    "retries"
+                  ]
+                },
+                {
+                  "required": [
+                    "retry_on"
+                  ]
+                },
+                {
+                  "required": [
+                    "redispatch"
+                  ]
+                },
+                {
+                  "required": [
+                    "persist"
+                  ]
+                },
+                {
+                  "required": [
+                    "use_server"
+                  ]
+                },
+                {
+                  "required": [
+                    "force_persist"
+                  ]
+                },
+                {
+                  "required": [
+                    "ignore_persist"
+                  ]
+                },
+                {
+                  "required": [
+                    "stick"
+                  ]
+                },
+                {
+                  "required": [
+                    "allbackups"
+                  ]
+                },
+                {
+                  "required": [
+                    "abort_on_close"
+                  ]
+                },
+                {
+                  "required": [
+                    "prefer_last_server"
+                  ]
+                },
+                {
+                  "required": [
+                    "fullconn"
+                  ]
+                },
+                {
+                  "required": [
+                    "pool_max_conn"
+                  ]
+                },
+                {
+                  "required": [
+                    "pool_purge_delay"
+                  ]
+                },
+                {
+                  "required": [
+                    "headers"
+                  ]
+                },
+                {
+                  "required": [
+                    "fastcgi"
+                  ]
+                },
+                {
+                  "required": [
+                    "alerts"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "required": [
+                  "to"
+                ]
+              },
+              {
+                "required": [
+                  "fastcgi"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "files": {
+                "not": {
+                  "required": [
+                    "fallback"
+                  ],
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "files": {
+                "properties": {
+                  "strip": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "strip"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "files"
+            ]
+          },
+          "then": false
+        }
+      ],
       "oneOf": [
         {
           "not": {
-            "required": [
-              "routes"
-            ]
-          },
-          "required": [
-            "to"
-          ]
-        },
-        {
-          "not": {
-            "required": [
-              "to"
+            "anyOf": [
+              {
+                "required": [
+                  "to"
+                ]
+              },
+              {
+                "required": [
+                  "files"
+                ]
+              }
             ]
           },
           "required": [
             "routes"
           ]
+        },
+        {
+          "anyOf": [
+            {
+              "required": [
+                "to"
+              ]
+            },
+            {
+              "required": [
+                "files"
+              ]
+            }
+          ],
+          "not": {
+            "required": [
+              "routes"
+            ]
+          }
         }
       ],
       "properties": {
@@ -2760,6 +3298,10 @@
         "fastcgi": {
           "$ref": "#/$defs/fastcgiUse",
           "description": "Сервер говорит FastCGI: имя из fastcgi_apps или блок приложения."
+        },
+        "files": {
+          "$ref": "#/$defs/files",
+          "description": "Короткая форма: файлы с диска на всех путях. С to — то же, а что не найдено, идёт серверам."
         },
         "force_persist": {
           "description": "Только вместе с to.",

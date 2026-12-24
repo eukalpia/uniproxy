@@ -20,6 +20,7 @@ use track_links::link_tracks;
 #[path = "names.rs"]
 mod names;
 use crate::errors::ErrorStore;
+use crate::files::Files;
 use crate::front::Front;
 use crate::site_opts::{CaptureSlots, SiteExt, UniqueIdRt};
 
@@ -198,7 +199,8 @@ fn routes(router: &Router, opts: &HttpOptions, acls: &AclSet, servers: Servers<'
             Action::Proxy(p) => {
                 let compress = router.site_config(router.site_of(id)).compress.as_ref();
                 let alert = route_alert(router, id, &route_names[i], p, opts)?;
-                let (route, first) = proxy_route(p, compress, &mut tls, acls, servers, alert)?;
+                let (mut route, first) = proxy_route(p, compress, &mut tls, acls, servers, alert)?;
+                route.files = p.files.as_ref().map(|f| Files::new(f, &router.route_config(id).matcher.path, p.backends.is_empty(), opts.config_dir.as_deref()));
                 out.push(RouteRt::Proxy(Box::new(route)));
                 firsts.push(Some(first));
             }
@@ -271,6 +273,7 @@ fn proxy_route(
         prefer_last_server: p.prefer_last_server,
         pool_max_conn: p.pool_max_conn,
         pool_purge_delay: p.pool_purge_delay,
+        files: None,
     };
     Ok((route, first))
 }

@@ -7,6 +7,7 @@ mod bandwidth;
 mod cookie_persist;
 mod dns;
 mod examples;
+mod files;
 mod fastcgi;
 mod hash;
 mod health_keys;

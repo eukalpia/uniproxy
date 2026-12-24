@@ -178,6 +178,7 @@ fn schema() -> Value {
             "site": sites::site_schema(),
             "route": sites::route_schema(),
             "fastcgiApp": fastcgi_app_schema(),
+            "files": sites::files_schema(),
             "fastcgiUse": {
                 "description": "Имя приложения из fastcgi_apps или блок приложения, объявленный здесь.",
                 "oneOf": [

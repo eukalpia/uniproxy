@@ -3,6 +3,7 @@
 
 mod driver;
 mod emfile;
+mod file;
 mod link;
 mod privs;
 mod privs_root;

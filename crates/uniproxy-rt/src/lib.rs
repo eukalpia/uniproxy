@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod aside;
 mod channel;
 mod exec;
 mod net;
@@ -16,6 +17,8 @@ pub mod overload;
 mod runtime;
 mod time;
 
+pub use aside::aside;
+pub use uniproxy_io::file;
 pub use channel::{Receiver, Sender, channel};
 pub use exec::{
     JoinHandle, LARGE_BUF_SIZE, begin_shutdown, block_on, buf_pool, large_buf, now, panicked_tasks, shutdown_began, shutdown_requested, small_buf_pool, spawn, try_now,

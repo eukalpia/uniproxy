@@ -12,16 +12,39 @@ pub(super) fn sites_schema() -> Value {
     })
 }
 
+/// Rules that tie `files` to the other keys of a route, or of a site in short form. `strip` needs a
+/// route with a prefix, which a site in short form is not.
+fn files_conditions(route: bool) -> Vec<Value> {
+    let server_keys: Vec<Value> = crate::decode::files::NEEDS_SERVERS.iter().map(|k| json!({ "required": [k] })).collect();
+    let prefix = json!({ "required": ["path"], "properties": { "path": { "pattern": "^/.+/\\*$" } } });
+    vec![
+        json!({
+            "if": { "required": ["files"], "not": { "required": ["to"] } },
+            "then": { "not": { "anyOf": server_keys } }
+        }),
+        json!({
+            "if": { "anyOf": [{ "required": ["to"] }, { "required": ["fastcgi"] }] },
+            "then": { "properties": { "files": { "not": { "type": "object", "required": ["fallback"] } } } }
+        }),
+        json!({
+            "if": { "required": ["files"], "properties": { "files": { "type": "object", "required": ["strip"], "properties": { "strip": { "const": true } } } } },
+            "then": if route { prefix } else { json!(false) }
+        }),
+    ]
+}
+
 pub(super) fn site_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
         "oneOf": [
-            { "required": ["to"], "not": { "required": ["routes"] } },
-            { "required": ["routes"], "not": { "required": ["to"] } }
+            { "required": ["routes"], "not": { "anyOf": [{ "required": ["to"] }, { "required": ["files"] }] } },
+            { "anyOf": [{ "required": ["to"] }, { "required": ["files"] }], "not": { "required": ["routes"] } }
         ],
+        "allOf": files_conditions(false),
         "properties": {
             "to": { "$ref": "#/$defs/backends", "description": "Короткая форма: один маршрут /*." },
+            "files": { "$ref": "#/$defs/files", "description": "Короткая форма: файлы с диска на всех путях. С to — то же, а что не найдено, идёт серверам." },
             "balance": { "$ref": "#/$defs/balance", "description": "Только вместе с to. По умолчанию round-robin." },
             "hash": { "$ref": "#/$defs/hash", "description": "Только вместе с to. Для balance source|uri|url_param|hdr." },
             "health": { "$ref": "#/$defs/health", "description": "Только вместе с to." },
@@ -119,7 +142,12 @@ pub(super) fn route_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "oneOf": [{ "required": ["to"] }, { "required": ["redirect"] }],
+        "anyOf": [
+            { "required": ["redirect"], "not": { "anyOf": [{ "required": ["to"] }, { "required": ["files"] }] } },
+            { "required": ["to"], "not": { "required": ["redirect"] } },
+            { "required": ["files"], "not": { "required": ["redirect"] } }
+        ],
+        "allOf": files_conditions(true),
         "properties": {
             "name": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Имя маршрута: по нему другой сервер ставит track. Уникально в конфиге." },
             "path": { "type": "string", "pattern": "^/", "description": "Точный путь или префикс /v1/*. По умолчанию /*." },
@@ -135,6 +163,7 @@ pub(super) fn route_schema() -> Value {
                 "additionalProperties": { "type": "string" }
             },
             "to": { "$ref": "#/$defs/backends" },
+            "files": { "$ref": "#/$defs/files", "description": "Файлы с диска: что там есть, отдаётся без серверов. Без to то, что не найдено, — 404." },
             "redirect": { "$ref": "#/$defs/redirect" },
             "balance": { "$ref": "#/$defs/balance", "description": "По умолчанию round-robin." },
             "hash": { "$ref": "#/$defs/hash", "description": "Для balance source|uri|url_param|hdr." },
@@ -166,6 +195,41 @@ pub(super) fn route_schema() -> Value {
             "alerts": { "$ref": "#/$defs/alerts", "description": "Письма о смене состояния серверов. У сайта с routes наследуется маршрутами, ключи маршрута перекрывают его." },
             "fastcgi": { "$ref": "#/$defs/fastcgiUse", "description": "Сервер говорит FastCGI: имя из fastcgi_apps или блок приложения." }
         }
+    })
+}
+
+/// `files`: a path to the root with every default, or a block. Names are checked here only as far
+/// as a pattern can say it; the decoder has the rest.
+pub(super) fn files_schema() -> Value {
+    let name = "^[^/\\x00-\\x1f\\x7f]+$";
+    json!({
+        "description": "Файлы с диска: путь к каталогу или блок с root и остальными ключами.",
+        "anyOf": [
+            { "type": "string", "minLength": 1, "description": "Каталог со всеми значениями по умолчанию." },
+            object(json!({
+                "root": { "type": "string", "minLength": 1, "description": "Каталог. Символическая ссылка здесь проходится, в том числе когда её меняют (current -> releases/42)." },
+                "index": {
+                    "description": "Имена, которые пробуют для пути, оканчивающегося на /. По умолчанию index.html; [] — без index.",
+                    "anyOf": [
+                        { "type": "string", "pattern": name, "not": { "enum": [".", ".."] } },
+                        { "type": "array", "items": { "type": "string", "pattern": name, "not": { "enum": [".", ".."] } } }
+                    ]
+                },
+                "fallback": { "type": "string", "minLength": 1, "pattern": "^/?[^/\\x00-\\x1f\\x7f]+(/[^/\\x00-\\x1f\\x7f]+)*$", "not": { "pattern": "(^|/)\\.\\.?(/|$)" }, "description": "Файл для пути, которого нет, со статусом 200: /index.html для одностраничных приложений. Только без to." },
+                "strip": { "type": "boolean", "default": false, "description": "Префикс path маршрута не входит в имя на диске." },
+                "precompressed": {
+                    "description": "a.css.br, a.css.zst, a.css.gz рядом с a.css отдаются тем, кто их берёт. true — все три; false или off — нет; список — в этом порядке.",
+                    "anyOf": [
+                        { "type": "boolean" },
+                        { "enum": ["off"] },
+                        { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["br", "zstd", "gzip"] } }
+                    ]
+                },
+                "hidden": { "type": "boolean", "default": false, "description": "Имена с точкой в начале отдаются. /.well-known/ отдаётся всегда." },
+                "listing": { "type": "boolean", "default": false, "description": "Каталог без index показывается списком." },
+                "symlinks": { "enum": ["inside", "none", "any"], "default": "inside", "description": "inside: ссылки идут, пока остаются внутри root; none: ссылка не найдена; any: куда угодно." }
+            }), &["root"])
+        ]
     })
 }
 

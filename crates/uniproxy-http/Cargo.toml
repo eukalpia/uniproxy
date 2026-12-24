@@ -21,6 +21,7 @@ uniproxy-pace = { workspace = true }
 uniproxy-rt = { workspace = true }
 uniproxy-config = { path = "../uniproxy-config" }
 uniproxy-core = { path = "../uniproxy-core" }
+uniproxy-files = { path = "../uniproxy-files" }
 uniproxy-h1 = { path = "../uniproxy-h1" }
 uniproxy-acl = { path = "../uniproxy-acl" }
 uniproxy-rules = { path = "../uniproxy-rules" }

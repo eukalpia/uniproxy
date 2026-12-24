@@ -16,6 +16,7 @@ use super::{Deciding, header};
 use crate::io::Idle;
 use crate::exchange::CompressReq;
 use crate::fastcgi::Asked;
+use crate::files::Ask;
 use crate::head::{self, Outgoing, method_bytes, own_response};
 use crate::reply::{self, Halt, Over, OwnReply, ReqSnapshot};
 use crate::service::{ProxyRoute, RouteRt};
@@ -44,6 +45,8 @@ pub(crate) struct Plan {
     pub alt_svc: bool,
     /// The `upgrade` is to WebSocket and nothing else.
     pub websocket: bool,
+    /// What the request asks of the `files` of its route, before any server is asked.
+    pub ask: Option<Ask>,
     /// What the application is told, on a route to FastCGI.
     pub fastcgi: Option<Rc<Asked>>,
     /// `TE: trailers`: the client takes trailers, and knows what to do with them.
@@ -174,14 +177,18 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         None => d.target.host,
     };
     let pace = edits.map(|e| Pace::of(e.bandwidth())).unwrap_or_default();
-    let (cache_ticket, cache_inval) = match if upgrade { Ok((None, None)) } else { cache(d, &req, host) } {
+    let files = proxy.files.as_deref();
+    let ask = files.filter(|f| f.alone || !upgrade).and_then(|f| f.ask(&req, d.target.origin, received.method == Method::Head, d.body));
+    // Nothing is asked of a server: there is none.
+    let alone = files.is_some_and(|f| f.alone);
+    let (cache_ticket, cache_inval) = match if upgrade || alone { Ok((None, None)) } else { cache(d, &req, host) } {
         Ok(cached) => cached,
         Err(bytes) => return Err(Halt::Over(Over::Reply(OwnReply { cached: true, pace, ..OwnReply::of(bytes, d.close) }))),
     };
     Ok(Plan {
         route,
         site: d.site.index(),
-        head: request_head(d, route, &req, host, upgrade),
+        head: if alone { Vec::new() } else { request_head(d, route, &req, host, upgrade) },
         body: d.body,
         client_head: received.method == Method::Head,
         server_head: req.method == Method::Head,
@@ -190,6 +197,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         expect_continue: expects_continue(received.headers),
         upgrade,
         websocket: upgrade && header(received.headers, b"upgrade").is_some_and(|v| v.trim_ascii().eq_ignore_ascii_case(b"websocket")),
+        ask,
         fastcgi,
         wants_trailers: header(received.headers, b"te").is_some_and(names_trailers),
         hash_key: proxy.hash_by.as_ref().and_then(|h| h.key(req.target, req.headers)),

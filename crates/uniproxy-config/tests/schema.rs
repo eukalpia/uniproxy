@@ -17,7 +17,7 @@ fn one(src: &str, expected: &str) {
 }
 
 const ALLOWED_ROUTE_KEYS: &str =
-    "name, path, methods, header, query, to, redirect, balance, hash, health, timeouts, backend_tls, server_socket, cookie, retries, retry_on, redispatch, persist, use_server, force_persist, ignore_persist, stick, allbackups, abort_on_close, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay, headers, response_headers, http_request, http_response, http_after_response, fastcgi, bandwidth, alerts";
+    "name, path, methods, header, query, to, files, redirect, balance, hash, health, timeouts, backend_tls, server_socket, cookie, retries, retry_on, redispatch, persist, use_server, force_persist, ignore_persist, stick, allbackups, abort_on_close, prefer_last_server, fullconn, pool_max_conn, pool_purge_delay, headers, response_headers, http_request, http_response, http_after_response, fastcgi, bandwidth, alerts";
 
 #[test]
 fn unknown_route_key_suggests_nearest_name() {
@@ -163,14 +163,14 @@ fn route_with_neither_to_nor_redirect_is_rejected() {
     let src = "sites:\n  example.com:\n    routes:\n      - path: /old/*\n";
     one(
         src,
-        "config.yaml:4:9: маршрут должен содержать to или redirect",
+        "config.yaml:4:9: маршрут должен содержать to, files или redirect",
     );
 }
 
 #[test]
 fn site_without_to_or_routes_is_rejected_at_its_host() {
     let src = "sites:\n  example.com:\n    tls: auto\n";
-    one(src, "config.yaml:2:3: сайт должен содержать to или routes");
+    one(src, "config.yaml:2:3: сайт должен содержать to, files или routes");
 }
 
 #[test]

@@ -1495,6 +1495,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "uniproxy-files"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "uniproxy-time",
+]
+
+[[package]]
 name = "uniproxy-h1"
 version = "0.0.0"
 dependencies = [
@@ -1552,6 +1560,7 @@ dependencies = [
  "uniproxy-config",
  "uniproxy-core",
  "uniproxy-fcgi",
+ "uniproxy-files",
  "uniproxy-h1",
  "uniproxy-h2",
  "uniproxy-h2conn",

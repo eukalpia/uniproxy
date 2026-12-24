@@ -16,9 +16,11 @@
 mod acquire;
 mod attempt;
 mod compress;
+mod disk;
 mod duplex;
 mod facts;
 mod respond;
+mod source;
 mod watch;
 
 use std::cell::Cell;
@@ -44,6 +46,7 @@ use crate::timeline::Stages;
 use watch::{Caller, Watch};
 
 pub(crate) use compress::{Coding, CompressReq};
+pub(crate) use source::Source;
 
 /// What happened to one request, for the access log and the statistics.
 #[derive(Debug)]
@@ -238,10 +241,10 @@ impl<'a> Head<'a> {
     }
 }
 
-/// A response body on its way from the server.
+/// A response body on its way to the client.
 pub(crate) struct Body<'a> {
-    pub server: &'a ServerConn,
-    /// Bytes already read from the server.
+    pub source: Source<'a>,
+    /// Bytes already read from it.
     pub buf: &'a mut Option<Buf>,
     /// The server's framing.
     pub kind: BodyKind,
@@ -392,7 +395,16 @@ pub(crate) async fn run<I: Intake, O: Outlet>(inn: &mut I, out: &mut O, mut plan
 
     let outcome = match inn.check(&plan, &w.svc.limits) {
         Err(status) => Err(Fail::Answer(status, "CR")),
-        Ok(()) => {
+        Ok(()) => 'done: {
+            if let (Some(files), Some(ask)) = (&route.files, plan.ask.take()) {
+                // No server is asked yet. Boxed, for the same reason as below.
+                ex.times = None;
+                if let Some(served) = Box::pin(disk::serve(out, ask, &mut plan, (route, files), from.session, pages, ex)).await {
+                    ex.request_read = plan.body == BodyKind::None;
+                    break 'done served;
+                }
+                ex.times = Some(plan.times);
+            }
             let request = Request::of(&mut plan, inn, w);
             ex.request_read = request.whole;
             ex.bytes_in += request.sent;

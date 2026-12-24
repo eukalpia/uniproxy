@@ -3,6 +3,7 @@
 use std::io;
 
 use uniproxy_buf::Buf;
+use uniproxy_rt::file::File;
 use uniproxy_rt::{AsyncStream, Leaving, TcpStream};
 
 use crate::client::TlsClientStream;
@@ -60,6 +61,13 @@ impl AsyncStream for Conn {
     }
     async fn shutdown_write(&self) -> io::Result<()> {
         Conn::shutdown_write(self).await
+    }
+    async fn send_file(&self, file: &File, at: u64, most: usize) -> io::Result<usize> {
+        match self {
+            Conn::Plain(s) => s.send_file(file, at, most).await,
+            // The kernel does not encrypt for us.
+            Conn::Tls(_) | Conn::TlsClient(_) => Err(io::ErrorKind::Unsupported.into()),
+        }
     }
     fn leaving(&self) -> Leaving {
         match self {

@@ -17,7 +17,8 @@ use super::server_socket;
 use super::timeouts::{decode_http_timeouts, default_timeouts};
 use super::util::{bool_value, get, plain_or_text_balance, plain_typed, text, typed};
 
-pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: &[Named], inherited: &AlertsPatch) -> Option<Action> {
+/// The route's own proxy. `files`: what is on the disk is served before the servers.
+pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: &[Named], inherited: &AlertsPatch, files: Option<Files>) -> Option<Action> {
     let backend_tls = match get(entries, "backend_tls") {
         Some(e) => decode_backend_tls(d, &e.value, BackendTls::default()),
         None => Some(BackendTls::default()),
@@ -140,6 +141,7 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: 
     Some(Action::Proxy(Proxy {
         alerts,
         fastcgi,
+        files,
         backends,
         allbackups,
         abort_on_close: abort_on_close?,

@@ -5,6 +5,7 @@ use std::time::Duration;
 use super::backend::{Backend, BackendTls};
 use super::cookie::CookiePersist;
 use super::fastcgi::FastcgiUse;
+use super::files::Files;
 use super::mail::EmailAlerts;
 use super::health::HealthCheck;
 use super::route::RuleText;
@@ -13,7 +14,7 @@ use super::timeouts::Timeouts;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proxy {
-    /// Непустой список бэкендов.
+    /// Список бэкендов. Пустой только у маршрута с `files`: он отдаёт одни файлы.
     pub backends: Vec<Backend>,
     /// По умолчанию `RoundRobin`.
     pub balance: Balance,
@@ -64,6 +65,8 @@ pub struct Proxy {
     /// `fastcgi`: the route's servers speak FastCGI with this application (HAProxy `use-fcgi-app`
     /// with `proto fcgi`). `None`: HTTP.
     pub fastcgi: Option<FastcgiUse>,
+    /// `files`: what is found on the disk is not asked of the servers. `None`: nothing is looked for.
+    pub files: Option<Files>,
     /// E-mail alerts about the servers of this route. `None`: no alerts.
     pub alerts: Option<EmailAlerts>,
 }
@@ -95,6 +98,7 @@ impl Proxy {
             persist: false,
             stick: Vec::new(),
             fastcgi: None,
+            files: None,
             alerts: None,
         }
     }

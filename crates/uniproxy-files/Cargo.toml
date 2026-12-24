@@ -1,0 +1,20 @@
+[package]
+autotests = false
+name = "uniproxy-files"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# HTTP dates (IMF-fixdate and the two obsolete forms). Written once, in uniproxy-time.
+uniproxy-time.workspace = true
+
+[dev-dependencies]
+# Property tests for the path rules over arbitrary bytes.
+proptest = { workspace = true }
+
+[[test]]
+name = "all"
+path = "tests/all.rs"

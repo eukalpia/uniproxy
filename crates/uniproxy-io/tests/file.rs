@@ -1,0 +1,152 @@
+use std::fs;
+use std::io::Read;
+use std::net::{TcpListener, TcpStream};
+use std::os::fd::AsFd;
+use std::path::PathBuf;
+
+use uniproxy_io::file::{Dir, Disk, File, Links, Opened, is_absent, is_refused_link};
+
+/// A directory of the test's own, removed at its end.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new(name: &str) -> Temp {
+        let dir = std::env::temp_dir().join(format!("uniproxy-file-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Temp(dir)
+    }
+
+    fn dir(&self) -> Dir {
+        Dir::at(&self.0, Disk::Wait).unwrap()
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn file(dir: &Dir, name: &str) -> File {
+    match dir.open(name.as_bytes(), Links::Inside, Disk::Wait).unwrap() {
+        Opened::File(f) => f,
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+#[test]
+fn only_regular_files_are_files() {
+    let t = Temp::new("kinds");
+    fs::create_dir(t.0.join("d")).unwrap();
+    fs::write(t.0.join("f"), "abc").unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(t.0.join("s")).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(t.0.join("p")).status().unwrap().success());
+    let dir = t.dir();
+    let open = |name: &str| dir.open(name.as_bytes(), Links::Inside, Disk::Wait);
+    assert!(matches!(open("d"), Ok(Opened::Dir)));
+    assert!(matches!(open(""), Ok(Opened::Dir)));
+    assert_eq!(file(&dir, "f").facts().len, 3);
+    // Nobody writes to the pipe: opening it must not wait for that.
+    assert!(matches!(open("p"), Ok(Opened::Other)));
+    assert!(open("s").is_err(), "a socket cannot be opened");
+    for nothing in ["none", "none/x", "f/x", &"x".repeat(300)] {
+        assert!(is_absent(&open(nothing).unwrap_err()), "{nothing}");
+    }
+}
+
+#[test]
+fn a_link_that_leads_out_is_told_apart() {
+    let t = Temp::new("links");
+    std::os::unix::fs::symlink("/etc/passwd", t.0.join("out")).unwrap();
+    let e = t.dir().open(b"out", Links::Inside, Disk::Wait).unwrap_err();
+    assert!(is_refused_link(&e) && is_absent(&e), "{e}");
+    assert!(matches!(t.dir().open(b"out", Links::Follow, Disk::Wait), Ok(Opened::File(_))));
+}
+
+#[test]
+fn a_file_is_read_from_any_place() {
+    let t = Temp::new("read");
+    let text: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    fs::write(t.0.join("f"), &text).unwrap();
+    let f = file(&t.dir(), "f");
+    f.fetch(0, u64::MAX).unwrap();
+    // It is in memory now; a system that cannot tell says that it is not.
+    let known = f.is_in_memory(0, text.len() as u64);
+    for disk in [Disk::Wait, Disk::Never] {
+        let mut room = vec![0; 65_536];
+        match f.read_at(&mut room, 100_000, disk) {
+            Ok(n) => assert!(n > 0 && room[..n] == text[100_000..100_000 + n]),
+            Err(e) => assert!(disk == Disk::Never && !known && e.kind() == std::io::ErrorKind::WouldBlock, "{e}"),
+        }
+    }
+    assert_eq!(f.read_at(&mut [0; 7], 199_996, Disk::Wait).unwrap(), 4, "no more than there is");
+    assert_eq!(f.read_at(&mut [0; 7], 200_000, Disk::Wait).unwrap(), 0, "the end");
+}
+
+#[test]
+fn a_change_is_noticed() {
+    let t = Temp::new("change");
+    fs::write(t.0.join("f"), "one").unwrap();
+    let f = file(&t.dir(), "f");
+    assert!(f.is_unchanged().unwrap());
+    fs::write(t.0.join("f"), "three").unwrap();
+    assert!(!f.is_unchanged().unwrap());
+    // Another file under the same name.
+    fs::write(t.0.join("g"), "three").unwrap();
+    let before = *file(&t.dir(), "f").facts();
+    fs::rename(t.0.join("g"), t.0.join("f")).unwrap();
+    assert_ne!(before, *file(&t.dir(), "f").facts());
+}
+
+#[test]
+fn a_file_goes_to_a_socket() {
+    let t = Temp::new("send");
+    let text: Vec<u8> = (0..3_000_000u32).map(|i| (i % 253) as u8).collect();
+    fs::write(t.0.join("f"), &text).unwrap();
+    let f = file(&t.dir(), "f");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let from = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    from.set_nonblocking(true).unwrap();
+    let (mut to, _) = listener.accept().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut all = Vec::new();
+        to.read_to_end(&mut all).unwrap();
+        all
+    });
+    let (mut at, end) = (11u64, 2_900_000u64);
+    while at < end {
+        match f.send_to(from.as_fd(), at, (end - at) as usize) {
+            Ok(n) => at += n as u64,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(std::time::Duration::from_millis(1)),
+            Err(e) => panic!("{e}"),
+        }
+    }
+    assert_eq!(at, end, "no more than asked");
+    assert_eq!(f.send_to(from.as_fd(), 3_000_000, 10).unwrap(), 0, "the end of the file");
+    drop(from);
+    assert!(reader.join().unwrap() == text[11..2_900_000]);
+}
+
+#[test]
+fn a_directory_is_listed() {
+    let t = Temp::new("list");
+    fs::create_dir(t.0.join("sub")).unwrap();
+    fs::write(t.0.join("sub/a.txt"), "abcd").unwrap();
+    fs::create_dir(t.0.join("sub/d")).unwrap();
+    std::os::unix::fs::symlink("a.txt", t.0.join("sub/link")).unwrap();
+    let names = |links| {
+        let listed = t.dir().list(b"sub", links, 100).unwrap();
+        assert!(!listed.more);
+        let mut all: Vec<_> = listed.entries.into_iter().map(|e| (String::from_utf8(e.name).unwrap(), e.dir, if e.dir { 0 } else { e.len })).collect();
+        all.sort();
+        all
+    };
+    let plain = [("a.txt".to_owned(), false, 4), ("d".to_owned(), true, 0)];
+    assert_eq!(names(Links::Refuse), plain);
+    assert_eq!(names(Links::Follow)[2], ("link".to_owned(), false, 4));
+    assert_eq!(names(Links::Inside)[2], ("link".to_owned(), false, 0));
+    let two = t.dir().list(b"sub", Links::Inside, 2).unwrap();
+    assert!(two.more && two.entries.len() == 2);
+    assert!(t.dir().list(b"sub/a.txt", Links::Inside, 2).is_err());
+}

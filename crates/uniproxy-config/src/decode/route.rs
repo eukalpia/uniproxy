@@ -6,6 +6,7 @@ use crate::syntax::{Kind, Node};
 use crate::value::ValueError;
 
 use super::bandwidth::limits_first;
+use super::files::{check_context, decode_files, file_only};
 use super::track::name_token;
 use super::health::Named;
 use super::mail::AlertsPatch;
@@ -14,7 +15,7 @@ use super::rules::{decode_header_rules, decode_matchers, decode_rule_list};
 use super::util::{LIST_MSG, fields, get, null_error, parse_count, plain_typed, required, text};
 
 const ROUTE_KEYS: &[&str] = &[
-    "name", "path", "methods", "header", "query", "to", "redirect", "balance", "hash", "health", "timeouts", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay",
+    "name", "path", "methods", "header", "query", "to", "files", "redirect", "balance", "hash", "health", "timeouts", "backend_tls", "server_socket", "cookie", "retries", "retry_on", "redispatch", "persist", "use_server", "force_persist", "ignore_persist", "stick", "allbackups", "abort_on_close", "prefer_last_server", "fullconn", "pool_max_conn", "pool_purge_delay",
     "headers", "response_headers", "http_request", "http_response", "http_after_response", "fastcgi", "bandwidth", "alerts",
 ];
 
@@ -60,13 +61,18 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &Alert
     let pos = node.pos;
     let to = get(entries, "to");
     let redirect = get(entries, "redirect");
-    match (to, redirect) {
-        (Some(_), Some(_)) => {
+    let files_entry = get(entries, "files");
+    match (to, redirect, files_entry) {
+        (Some(_), Some(_), _) => {
             d.err(pos, "to и redirect нельзя использовать вместе", None);
             return None;
         }
-        (None, None) => {
-            d.err(pos, "маршрут должен содержать to или redirect", None);
+        (_, Some(_), Some(f)) => {
+            d.err(f.key_pos, "files и redirect нельзя использовать вместе", None);
+            return None;
+        }
+        (None, None, None) => {
+            d.err(pos, "маршрут должен содержать to, files или redirect", None);
             return None;
         }
         _ => {}
@@ -88,6 +94,17 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &Alert
     };
     let headers = decode_matchers(d, get(entries, "header"), true);
     let query = decode_matchers(d, get(entries, "query"), false);
+    if let Some(f) = files_entry {
+        // A path with an error of its own is not told of twice.
+        let prefix = path.as_ref().is_none_or(|p| matches!(p, PathMatch::Prefix(p) if !p.is_empty()));
+        check_context(d, entries, &f.value, to.is_some(), prefix);
+    }
+    let files = match files_entry {
+        Some(e) => decode_files(d, &e.value).map(Some),
+        None => Some(None),
+    };
+    let files_ok = files.is_some();
+    let files = files.flatten();
 
     let action = match redirect {
         Some(r) => {
@@ -102,7 +119,10 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &Alert
             }
             decode_redirect(d, &r.value).map(Action::Redirect)
         }
-        None => decode_proxy(d, entries, to?, named, site_alerts),
+        None => match to {
+            Some(t) => decode_proxy(d, entries, t, named, site_alerts, files),
+            None => files.and_then(|f| file_only(d, entries, f)),
+        },
     };
 
     let rules = match (redirect, get(entries, "headers")) {
@@ -127,6 +147,9 @@ fn decode_route(d: &mut Diags, node: &Node, named: &[Named], site_alerts: &Alert
         None => Some(Vec::new()),
     };
 
+    if !files_ok {
+        return None;
+    }
     Some((
         Route {
             name: name?,

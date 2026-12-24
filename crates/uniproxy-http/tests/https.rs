@@ -32,6 +32,11 @@ pub fn https_front(svc: &Arc<HttpService>, names: &[&str]) -> SocketAddr {
 
 /// One request over TLS with the given SNI; returns the raw response.
 pub async fn tls_request(addr: SocketAddr, sni: &str, req: &[u8]) -> Vec<u8> {
+    tls_request_until(addr, sni, req, |out| out.windows(4).any(|w| w == b"\r\n\r\n") && (out.ends_with(b"ok") || out.ends_with(b"\n"))).await
+}
+
+/// The same; reads until `whole` says that this is all, or until the end.
+pub async fn tls_request_until(addr: SocketAddr, sni: &str, req: &[u8], whole: impl Fn(&[u8]) -> bool) -> Vec<u8> {
     let ccfg = client_config(RootsChoice::DangerousInsecureSkipVerifyForTestBackends, &[b"http/1.1"]).unwrap();
     let tcp = TcpStream::connect(addr).await.unwrap();
     let c = TlsClientStream::connect(tcp, ServerName::try_from(sni.to_string()).unwrap(), ccfg).await.unwrap();
@@ -39,7 +44,7 @@ pub async fn tls_request(addr: SocketAddr, sni: &str, req: &[u8]) -> Vec<u8> {
     r.unwrap();
     let mut out = Vec::new();
     let mut buf = rt::buf_pool().get();
-    while !out.windows(4).any(|w| w == b"\r\n\r\n") || !out.ends_with(b"ok") && !out.ends_with(b"\n") {
+    while !whole(&out) {
         let (r, b) = c.recv(buf).await;
         buf = b;
         match r {

@@ -18,8 +18,13 @@ pub(crate) fn cvt_size(r: libc::ssize_t) -> io::Result<usize> {
 
 /// The result of a system call, made again if a signal interrupts it.
 pub(crate) fn uninterrupted(mut call: impl FnMut() -> libc::ssize_t) -> io::Result<usize> {
+    uninterrupted_io(|| cvt_size(call()))
+}
+
+/// The same for a call that is wrapped already.
+pub(crate) fn uninterrupted_io<T>(mut call: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     loop {
-        match cvt_size(call()) {
+        match call() {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             r => return r,
         }

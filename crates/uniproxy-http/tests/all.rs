@@ -26,6 +26,7 @@ mod error_pages;
 mod errors;
 mod facts;
 mod fastcgi;
+mod files;
 mod front_rules;
 mod glitches;
 mod h2;

@@ -148,6 +148,8 @@ pub(crate) struct ProxyRoute {
     pub(crate) pool_max_conn: Option<u32>,
     /// `pool_purge_delay`: how long an idle connection may wait (`None`: the default).
     pub(crate) pool_purge_delay: Option<Duration>,
+    /// `files`: looked for before a server is asked.
+    pub(crate) files: Option<Arc<crate::files::Files>>,
 }
 
 /// A route's compiled `use_server`, `force_persist` and `ignore_persist` rules. `None` as a
@@ -451,6 +453,8 @@ pub struct Worker {
     requests: std::cell::Cell<u64>,
     /// Per site: this thread's response cache.
     pub(crate) caches: Vec<Option<uniproxy_cache::Cache>>,
+    /// The files that this thread has sent lately.
+    pub(crate) shelf: crate::files::Shelf,
 }
 
 impl Worker {
@@ -485,7 +489,8 @@ impl Worker {
             .map(|c| c.and_then(|c| uniproxy_cache::Cache::new(c).ok()))
             .collect();
         let sessions = Rc::new(crate::h2::Sessions::new(svc.opts.h2_client.clone()));
-        Worker { svc, pickers, idle, sessions, log, stats, thread_index, requests: std::cell::Cell::new(0), caches }
+        let shelf = crate::files::Shelf::new(svc.opts.threads);
+        Worker { svc, pickers, idle, sessions, log, stats, thread_index, requests: std::cell::Cell::new(0), caches, shelf }
     }
 
     /// The number of the next request: no other thread of the process gives the same one.

@@ -16,7 +16,7 @@ use uniproxy_rt::{self as rt, Parting};
 use uniproxy_rules::{Bandwidth, Suspend, TimeoutKind, Verdict};
 
 use super::acquire::Acquired;
-use super::{Answer, Body, Caller, Exchange, Fail, Head, Outlet, Owned, compress};
+use super::{Answer, Body, Caller, Exchange, Fail, Head, Outlet, Owned, Source, compress};
 use uniproxy_core::greeting::session_of;
 
 use crate::bad_message;
@@ -29,7 +29,7 @@ use crate::reply::{self, Pages};
 use crate::server_conn::ServerConn;
 use crate::service::ProxyRoute;
 
-fn borrowed(list: &[(Vec<u8>, Vec<u8>)]) -> Vec<Header<'_>> {
+pub(super) fn borrowed(list: &[(Vec<u8>, Vec<u8>)]) -> Vec<Header<'_>> {
     list.iter().map(|(n, v)| Header { name: n, value: v }).collect()
 }
 
@@ -124,7 +124,7 @@ pub(super) async fn respond<O: Outlet>(
     };
 
     // A 101 belongs to the upgrade: nothing below touches it.
-    let ruled = if upgrade { Ruled::default() } else { response_rules(&pages, &resp, server, lease, *reused, plan, ex).await };
+    let ruled = if upgrade { Ruled::default() } else { response_rules(&pages, &resp, Some((server, lease, *reused)), plan, ex).await };
     pace.follow(&ruled.bandwidth);
     let idle = idle.or(ruled.server, ruled.client).at(pace, Way::Down);
     let edited = match ruled.edited {
@@ -222,7 +222,7 @@ pub(super) async fn respond<O: Outlet>(
     });
     let relayed = {
         let relay = pin!(out.relay(Body {
-            server,
+            source: Source::Server(server),
             buf: &mut buf,
             kind: shown_kind,
             limits: &limits,
@@ -276,7 +276,7 @@ fn stick_stores(pages: &Pages<'_>, plan: &mut Plan, resp: &Response<'_, '_>, ser
 }
 
 /// What the rules made of a response.
-enum Edited {
+pub(super) enum Edited {
     /// The head as the rules left it.
     Head { status: u16, reason: Vec<u8>, headers: Option<Owned> },
     /// A rule answers instead of the server.
@@ -287,20 +287,21 @@ enum Edited {
 
 /// What came of the rules on a response.
 #[derive(Default)]
-struct Ruled {
+pub(super) struct Ruled {
     /// `None`: they change nothing.
-    edited: Option<Edited>,
+    pub edited: Option<Edited>,
     /// `set-timeout server` and `client`: the longest silence of each while the body goes by.
-    server: Option<Duration>,
-    client: Option<Duration>,
+    pub server: Option<Duration>,
+    pub client: Option<Duration>,
     /// `set-bandwidth-limit`
-    bandwidth: Vec<Bandwidth>,
+    pub bandwidth: Vec<Bandwidth>,
 }
 
-/// Runs the rules on a server's response: `http-response` of the route then of the site
-/// (HAProxy: backend, then frontend), then `http-after-response` in the same order. A `pause`
-/// holds the response, and the rules after it run then.
-async fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &ServerConn, lease: &Lease, reused: bool, plan: &Plan, ex: &mut Exchange) -> Ruled {
+/// Runs the rules on a response: `http-response` of the route then of the site (HAProxy: backend,
+/// then frontend), then `http-after-response` in the same order. A `pause` holds the response, and
+/// the rules after it run then. `server` has answered, on a connection that was used before or not;
+/// `None`: the response is from the disk.
+pub(super) async fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: Option<(&ServerConn, &Lease, bool)>, plan: &Plan, ex: &mut Exchange) -> Ruled {
     let w = pages.w;
     let Some(snap) = pages.snap else { return Ruled::default() };
     let site = &w.svc.site_rules[plan.site];
@@ -310,7 +311,8 @@ async fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &Ser
     let (mut list, mut rule) = (0, 0);
     let answer = loop {
         let verdict = snap.with_ctx(w, plan.site, plan.route, |req| {
-            let ctx = ResCtx { req, status: resp.status, headers: resp.headers, backend: Some(backend_view(server, lease, reused)), ex };
+            let backend = server.map(|(server, lease, reused)| backend_view(server, lease, reused));
+            let ctx = ResCtx { req, status: resp.status, headers: resp.headers, backend, ex };
             let mut scratch = uniproxy_acl::conv::Scratch::default();
             while let Some(set) = sets.get(list) {
                 let verdict = set.eval_from(&ctx, &mut scratch, &mut edits, rule);

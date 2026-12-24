@@ -12,7 +12,7 @@ use uniproxy_rt::{self as rt, AsyncStream};
 
 use super::extended::{Extended, Tunnel};
 use super::{Cut, Stream};
-use crate::exchange::{Body, Coding, Gone, Head, Outlet};
+use crate::exchange::{Body, Coding, Gone, Head, Outlet, Source};
 use crate::fields::Room;
 use crate::io::{BodyError, BodyLimits, Idle, Tap, is_full, widen};
 use crate::server_conn::ServerConn;
@@ -111,7 +111,7 @@ impl<S: Stream> Outlet for MuxOut<'_, S> {
         if self.done {
             return Ok(());
         }
-        let Body { server, buf, kind, limits, idle, coding, tap, trailers: _, sent } = body;
+        let Body { source, buf, kind, limits, idle, coding, tap, trailers: _, sent } = body;
         let how = BodyLimits { framing: limits, max: None, idle, trailers: true };
         // A stream without a length is passed on as it comes, not when the encoder is full.
         let flush = matches!(kind, BodyKind::Chunked | BodyKind::UntilClose);
@@ -120,7 +120,7 @@ impl<S: Stream> Outlet for MuxOut<'_, S> {
             BodyKind::Length(mut left) => {
                 while left > 0 {
                     widen(buf, left);
-                    fill(server, buf, idle).await?.then_some(()).ok_or(BodyError::Source)?;
+                    fill(source, buf, idle).await?.then_some(()).ok_or(BodyError::Source)?;
                     let b = buf.as_mut().expect("buffer");
                     let n = (b.len() as u64).min(left) as usize;
                     left -= n as u64;
@@ -132,7 +132,7 @@ impl<S: Stream> Outlet for MuxOut<'_, S> {
                 let mut dec = how.decoder();
                 let mut done = false;
                 while !done {
-                    fill(server, buf, idle).await?.then_some(()).ok_or(BodyError::Source)?;
+                    fill(source, buf, idle).await?.then_some(()).ok_or(BodyError::Source)?;
                     let b = buf.as_mut().expect("buffer");
                     while !b.is_empty() && !done {
                         let d = dec.decode(b.as_slice()).map_err(BodyError::Framing)?;
@@ -149,7 +149,7 @@ impl<S: Stream> Outlet for MuxOut<'_, S> {
                 out.finish(dec.trailers().map(|h| (h.name, h.value))).await?;
             }
             BodyKind::UntilClose => {
-                while fill(server, buf, idle).await? {
+                while fill(source, buf, idle).await? {
                     let b = buf.as_mut().expect("buffer");
                     out.push(b.as_slice(), false).await?;
                     b.advance(b.len());
@@ -260,9 +260,9 @@ impl<S: Stream> Outflow<'_, S> {
     }
 }
 
-/// Makes sure `buf` holds server bytes, reading for up to `idle`. False at the end of the
+/// Makes sure `buf` holds bytes of `source`, reading for up to `idle`. False at the end of the
 /// stream.
-async fn fill(server: &ServerConn, buf: &mut Option<Buf>, idle: Idle<'_>) -> Result<bool, BodyError> {
+async fn fill(source: Source<'_>, buf: &mut Option<Buf>, idle: Idle<'_>) -> Result<bool, BodyError> {
     if !buf.as_ref().expect("buffer").is_empty() {
         return Ok(true);
     }
@@ -271,7 +271,7 @@ async fn fill(server: &ServerConn, buf: &mut Option<Buf>, idle: Idle<'_>) -> Res
     }
     let mut b = buf.take().expect("buffer");
     b.clear();
-    let got = idle.read(pin!(server.recv(b))).await;
+    let got = idle.read(pin!(source.recv(b))).await;
     match got {
         Ok((r, b)) => {
             *buf = Some(b);
