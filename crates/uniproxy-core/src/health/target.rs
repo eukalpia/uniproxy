@@ -7,13 +7,13 @@
 use std::net::SocketAddr;
 
 use uniproxy_addr::Addr;
-use uniproxy_rt::ConnectOpts;
 
 use super::CheckParams;
 use crate::announce::{Announce, Introduction};
 use crate::lb::Server;
 use crate::tcp::SendProxy;
 use crate::upstream::ServerTls;
+use crate::way::Way;
 
 /// Whether a check uses TLS: the configuration of the check decides; without a word there, a check
 /// that goes to the server's own address uses TLS when the server does.
@@ -36,9 +36,19 @@ pub(super) struct Plan {
     pub addrs: Vec<Addr>,
     pub tls: Option<ServerTls>,
     pub announced: Option<Announce>,
-    /// From where, and how. Never with the first data in the first packet: a check is to see whether
-    /// the server takes a connection.
-    pub opts: ConnectOpts,
+    pub way: Way,
+}
+
+/// How the checks of `server` reach it: as the traffic does, but `past` its SOCKS4 proxy if that is
+/// said, and never with the first data in the first packet, since a check is to see whether the server
+/// takes a connection.
+pub(super) fn way_to(server: &Server, past: bool) -> Way {
+    let mut way = server.way().map(|w| (**w).clone()).unwrap_or_default();
+    way.socket.tfo = false;
+    if past {
+        way.socks4 = None;
+    }
+    way
 }
 
 /// The plan for a check `p` of `server`, whose address may be another one each time.
@@ -76,6 +86,5 @@ pub(super) fn plan(server: &Server, p: &CheckParams) -> Result<Plan, String> {
         true => own.announce(None, None),
         false => Introduction::from(v).announce(None, None),
     });
-    let opts = ConnectOpts { tfo: false, ..server.way().map(|w| (**w).clone()).unwrap_or_default() };
-    Ok(Plan { addrs, tls, announced, opts })
+    Ok(Plan { addrs, tls, announced, way: way_to(server, p.socks4 == Some(false)) })
 }

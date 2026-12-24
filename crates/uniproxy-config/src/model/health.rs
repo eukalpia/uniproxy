@@ -71,6 +71,9 @@ pub struct HealthCheck {
     /// `health.send_proxy`: заголовок PROXY в проверке (`true`, HAProxy `check-send-proxy`) или без
     /// него (`false`). Без ключа: как трафик, если проверка идёт на адрес сервера.
     pub send_proxy: Option<bool>,
+    /// `health.socks4`: `false` — мимо прокси SOCKS4, через который идёт трафик (HAProxy: сервер с
+    /// `socks4` без `check-via-socks4`). Без ключа: как трафик.
+    pub socks4: Option<bool>,
     /// `health.then`: the following connections of the check, in order (HAProxy: the rules after
     /// the first `connect`). Empty for a check of one connection. The first connection is the
     /// keys above; each item here is a connection of its own, see [`CheckLink`].
@@ -108,6 +111,8 @@ pub struct LinkConnect {
     pub alpn: Option<String>,
     /// `send_proxy`: a PROXY header on this connection; unset: as the check.
     pub send_proxy: Option<bool>,
+    /// `socks4`: `false`: past the SOCKS4 proxy of the traffic; unset: as the check.
+    pub socks4: Option<bool>,
     /// `comment`: the text of this connection in the log of a failed check.
     pub comment: Option<String>,
 }
@@ -128,6 +133,7 @@ pub struct ServerCheck {
     pub addr: Option<std::net::IpAddr>,
     pub tls: Option<bool>,
     pub send_proxy: Option<bool>,
+    pub socks4: Option<bool>,
     pub sni: Option<String>,
     pub every: Option<Duration>,
     pub timeout: Option<Duration>,
@@ -176,6 +182,7 @@ impl Default for HealthCheck {
             addr: None,
             tls: None,
             send_proxy: None,
+            socks4: None,
             path_fmt: None,
             body: None,
             vars: Vec::new(),

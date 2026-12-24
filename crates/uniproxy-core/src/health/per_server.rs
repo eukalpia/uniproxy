@@ -119,6 +119,7 @@ fn of_server(route: &CheckParams, host: Option<String>, b: &Backend, backend_tls
         p.addr = own.addr.or(p.addr);
         p.tls = own.tls.or(p.tls);
         p.send_proxy = own.send_proxy.or(p.send_proxy);
+        p.socks4 = own.socks4.or(p.socks4);
         p.sni = own.sni.clone().or(p.sni);
         p.every = own.every.unwrap_or(p.every);
         p.timeout = own.timeout.unwrap_or(p.timeout);

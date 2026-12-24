@@ -23,6 +23,7 @@ pub struct ServerMore {
     pub check_ssl: Option<bool>,
     /// `check-send-proxy` / `no-check-send-proxy`; `None`: as the traffic.
     pub check_send_proxy: Option<bool>,
+    pub check_via_socks4: bool,
     /// `port` (HAProxy check port) and `addr` (check address): where the checks go.
     pub check_port: Option<u16>,
     pub check_addr: Option<std::net::IpAddr>,
@@ -48,7 +49,7 @@ pub(super) fn param(m: &mut ServerMore, opt: &str, args: &[Word], i: &mut usize,
         opt,
         "cookie" | "minconn" | "fastinter" | "downinter" | "init-state" | "check-sni" | "check-sni-auto" | "no-check-sni-auto" | "agent-check" | "no-agent-check" | "agent-addr" | "agent-port"
             | "agent-inter" | "agent-send" | "observe" | "error-limit" | "on-error" | "pool-max-conn" | "pool-purge-delay"
-            | "check-ssl" | "no-check-ssl" | "check-send-proxy" | "no-check-send-proxy" | "port" | "addr"
+            | "check-ssl" | "no-check-ssl" | "check-send-proxy" | "no-check-send-proxy" | "check-via-socks4" | "port" | "addr"
             | "on-marked-down" | "on-marked-up" | "check-proto" | "check-alpn"
     );
     if !known {
@@ -73,6 +74,10 @@ pub(super) fn param(m: &mut ServerMore, opt: &str, args: &[Word], i: &mut usize,
         }
         "no-check-ssl" => {
             m.check_ssl = Some(false);
+            return true;
+        }
+        "check-via-socks4" => {
+            m.check_via_socks4 = true;
             return true;
         }
         "check-send-proxy" => {

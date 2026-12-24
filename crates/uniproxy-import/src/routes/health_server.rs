@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use uniproxy_config::model::{Address, Backend, HealthCheck, ServerCheck};
 
-use crate::interp::{Ctx, NamedRef, Proxy, Server};
+use crate::interp::{Ctx, NamedRef, Proxy, RuleKind, Server};
 
 /// HAProxy's `inter`, `rise` and `fall` when they are not given.
 const INTER_MS: u64 = 2_000;
@@ -43,6 +43,7 @@ pub(super) fn share(route: &mut HealthCheck, back: &Proxy, servers: &[&Server], 
     route.addr = common(&mut each, |c| &mut c.addr);
     route.tls = common(&mut each, |c| &mut c.tls);
     route.send_proxy = common(&mut each, |c| &mut c.send_proxy);
+    route.socks4 = common(&mut each, |c| &mut c.socks4);
     route.sni = common(&mut each, |c| &mut c.sni);
     store(each, out);
     Some(())
@@ -73,6 +74,7 @@ fn of_server(s: &Server, back: &Proxy) -> ServerCheck {
         addr: m.check_addr,
         tls: m.check_ssl,
         send_proxy: m.check_send_proxy,
+        socks4: past_socks4(s, back),
         sni: m.check_sni.clone().or_else(|| own_name(s).filter(|_| m.no_check_sni_auto)),
         every: Some(Duration::from_millis(every)),
         timeout: Some(Duration::from_millis(timeout)),
@@ -82,6 +84,21 @@ fn of_server(s: &Server, back: &Proxy) -> ServerCheck {
         fall: Some(p.fall.unwrap_or(FALL)),
         ..ServerCheck::default()
     }
+}
+
+/// Whether the checks of the server go past its SOCKS4 proxy: in HAProxy they do unless they are told
+/// not to. A `connect` with options of its own says this itself, and for every server.
+fn past_socks4(s: &Server, back: &Proxy) -> Option<bool> {
+    let named = s.params.named_check.as_ref().and_then(|n| n.resolved.as_ref());
+    let said = match named {
+        Some((_, check)) => check.socks4.is_some(),
+        None => back.checks.rules.iter().find_map(|r| match &r.kind {
+            RuleKind::Connect(link, _) => Some(link.socks4.is_some()),
+            _ => None,
+        }) == Some(true),
+    };
+    let behind = s.params.socket.socks4.is_some();
+    (behind && !said && !s.params.more.check_via_socks4).then_some(false)
 }
 
 /// The name in the address of the server; its IP address, which is not sent as SNI, if it has none.
@@ -114,6 +131,7 @@ pub(super) fn warn_unchecked(servers: &[&Server], cx: &mut Ctx<'_>) {
             ("addr", m.check_addr.is_some()),
             ("check-ssl", m.check_ssl.is_some()),
             ("check-send-proxy", m.check_send_proxy.is_some()),
+            ("check-via-socks4", m.check_via_socks4),
             ("check-sni", m.check_sni.is_some()),
             ("fastinter", m.fastinter.is_some()),
             ("downinter", m.downinter.is_some()),

@@ -9,12 +9,14 @@ use std::sync::Arc;
 use uniproxy_acl::cond::AclSet;
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
+use uniproxy_addr::Addr;
 use uniproxy_config::model::{ServerSocket, TcpKeepAlive, Transparent};
-use uniproxy_rt::{ConnectOpts, KeepAlive, Md5Key, Source, StreamOpts};
+use uniproxy_rt::{ConnectOpts, KeepAlive, Md5Key, Source, StreamOpts, TcpStream};
 use uniproxy_rules::{LogFmt, Packets};
 use uniproxy_rules::logfmt::RuleInfo;
 
 use crate::announce::{Announce, Client};
+use crate::socks4;
 
 /// The seconds of a keep-alive setting (the configuration has at least one everywhere).
 pub fn keepalive(k: &TcpKeepAlive) -> KeepAlive {
@@ -25,10 +27,29 @@ pub fn keepalive(k: &TcpKeepAlive) -> KeepAlive {
     }
 }
 
+/// How the connections to a server are made.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Way {
+    /// The options of their sockets.
+    pub socket: ConnectOpts,
+    /// The SOCKS4 proxy that opens them. The options are those of the connection to it.
+    pub socks4: Option<SocketAddr>,
+}
+
+impl Way {
+    /// Opens a connection to `addr`. (A unix socket is on this machine: no proxy leads there.)
+    pub(crate) async fn open(&self, addr: Addr) -> io::Result<TcpStream> {
+        match (self.socks4, addr.inet()) {
+            (Some(proxy), Some(server)) => socks4::connect(proxy, server, &self.socket).await,
+            _ => TcpStream::connect_with(addr, &self.socket).await,
+        }
+    }
+}
+
 /// What the configuration says of the connections to a server, as far as it is the same for all of
 /// them. `None`: nothing.
-pub fn options(s: &ServerSocket) -> Option<Arc<ConnectOpts>> {
-    let opts = ConnectOpts {
+pub fn options(s: &ServerSocket) -> Option<Arc<Way>> {
+    let socket = ConnectOpts {
         stream: StreamOpts {
             keepalive: s.keepalive.as_ref().map(keepalive),
             nolinger: s.nolinger,
@@ -44,7 +65,8 @@ pub fn options(s: &ServerSocket) -> Option<Arc<ConnectOpts>> {
         mark: None,
         tos: None,
     };
-    (opts != ConnectOpts::default()).then(|| Arc::new(opts))
+    let way = Way { socket, socks4: s.socks4 };
+    (way != Way::default()).then(|| Arc::new(way))
 }
 
 /// Whose address the server sees instead of ours (`transparent`).
@@ -103,36 +125,37 @@ pub(crate) enum Origin {
     Nowhere,
 }
 
-/// What a connection is opened with to a server that is reached as `own` says, for those who are
-/// `announced` to it. `begins`: this side has something to say at once.
-pub(crate) fn opts_for<'a>(own: Option<&'a ConnectOpts>, announced: Option<&Announce>, begins: bool) -> io::Result<Cow<'a, ConnectOpts>> {
-    let mut opts = opts_from(own, announced.and_then(Announce::origin), begins)?;
+/// The way to a server that is reached as `own` says, for those who are `announced` to it.
+/// `begins`: this side has something to say at once.
+pub(crate) fn way_for<'a>(own: Option<&'a Way>, announced: Option<&Announce>, begins: bool) -> io::Result<Cow<'a, Way>> {
+    let mut way = way_from(own, announced.and_then(Announce::origin), begins)?;
     let packets = announced.map(Announce::packets).unwrap_or_default();
     if packets != Packets::default() {
-        let opts = opts.to_mut();
-        (opts.mark, opts.tos) = (packets.mark, packets.tos);
+        let socket = &mut way.to_mut().socket;
+        (socket.mark, socket.tos) = (packets.mark, packets.tos);
     }
-    Ok(opts)
+    Ok(way)
 }
 
-/// Of these, those that come `from` an address of their own (`None`: as `own` says).
-fn opts_from(own: Option<&ConnectOpts>, origin: Option<Origin>, begins: bool) -> io::Result<Cow<'_, ConnectOpts>> {
-    let mut opts = own.map_or_else(|| Cow::Owned(ConnectOpts::default()), Cow::Borrowed);
+/// The same for those that come from an address of their own (`None`: as `own` says).
+fn way_from(own: Option<&Way>, origin: Option<Origin>, begins: bool) -> io::Result<Cow<'_, Way>> {
+    let mut way = own.map_or_else(|| Cow::Owned(Way::default()), Cow::Borrowed);
     match origin {
         None => {}
         Some(Origin::Nowhere) => {
             return Err(io::Error::new(io::ErrorKind::AddrNotAvailable, "server_socket.transparent: this client has no address to come from"));
         }
         Some(Origin::At(addr)) => {
-            let ports = opts.source.and_then(|s| s.ports).filter(|_| addr.port() == 0);
-            opts.to_mut().source = Some(Source { addr, ports, foreign: true });
+            let ports = way.socket.source.and_then(|s| s.ports).filter(|_| addr.port() == 0);
+            way.to_mut().socket.source = Some(Source { addr, ports, foreign: true });
         }
     }
-    if opts.tfo && !begins {
+    // (A SOCKS4 proxy waits for what we say, too.)
+    if way.socket.tfo && !begins && way.socks4.is_none() {
         // The system would wait for our first bytes, and we for those of the server.
-        opts.to_mut().tfo = false;
+        way.to_mut().socket.tfo = false;
     }
-    Ok(opts)
+    Ok(way)
 }
 
 #[cfg(test)]
@@ -146,8 +169,10 @@ mod tests {
     /// Otherwise a server that speaks first and this side would wait for each other.
     #[test]
     fn fast_open_is_for_who_begins_to_speak() {
-        let own = ConnectOpts { tfo: true, ..ConnectOpts::default() };
-        assert_eq!([true, false].map(|begins| opts_from(Some(&own), None, begins).unwrap().tfo), [true, false]);
+        let mut own = Way { socket: ConnectOpts { tfo: true, ..ConnectOpts::default() }, socks4: None };
+        assert_eq!([true, false].map(|begins| way_from(Some(&own), None, begins).unwrap().socket.tfo), [true, false]);
+        own.socks4 = Some(at("127.0.0.1:1080"));
+        assert!(way_from(Some(&own), None, false).unwrap().socket.tfo, "the proxy is told where to go first");
     }
 
     /// Whoever could name one of the others would be taken for this machine.
@@ -163,24 +188,25 @@ mod tests {
 
     #[test]
     fn the_rules_decide_on_the_packets_and_on_nothing_else() {
-        let own = ConnectOpts { interface: Some("eth1".into()), ..ConnectOpts::default() };
+        let own = Way { socket: ConnectOpts { interface: Some("eth1".into()), ..ConnectOpts::default() }, socks4: Some(at("127.0.0.1:1080")) };
         let packets = Packets { mark: Some(7), tos: None };
-        let opts = opts_for(Some(&own), Announce::marked(None, packets).as_ref(), true).unwrap();
-        assert_eq!(*opts, ConnectOpts { mark: Some(7), ..own.clone() });
+        let way = way_for(Some(&own), Announce::marked(None, packets).as_ref(), true).unwrap();
+        assert_eq!(*way, Way { socket: ConnectOpts { mark: Some(7), ..own.socket.clone() }, ..own });
         assert_eq!(Announce::marked(None, Packets::default()), None);
-        assert!(matches!(opts_for(Some(&own), None, true), Ok(Cow::Borrowed(_))));
+        assert!(matches!(way_for(Some(&own), None, true), Ok(Cow::Borrowed(_))));
     }
 
     /// The ports of the source are for clients whose own ports do not matter.
     #[test]
     fn the_client_goes_before_the_source() {
         let source = Source { ports: Some((1000, 2000)), ..at("10.0.0.5:0").into() };
-        let own = ConnectOpts { source: Some(source), interface: Some("eth1".into()), ..ConnectOpts::default() };
-        let from = |origin| opts_from(Some(&own), Some(origin), true).map(|o| (o.source.unwrap(), o.interface.clone()));
+        let interface: Option<Box<str>> = Some("eth1".into());
+        let own = Way { socket: ConnectOpts { source: Some(source), interface: interface.clone(), ..ConnectOpts::default() }, socks4: None };
+        let from = |origin| way_from(Some(&own), Some(origin), true).map(|w| (w.socket.source.unwrap(), w.socket.interface.clone()));
         let (ip, port) = (at("192.0.2.7:0"), at("192.0.2.7:99"));
-        assert_eq!(from(Origin::At(ip)).unwrap(), (Source { addr: ip, ports: source.ports, foreign: true }, own.interface.clone()));
+        assert_eq!(from(Origin::At(ip)).unwrap(), (Source { addr: ip, ports: source.ports, foreign: true }, interface));
         assert_eq!(from(Origin::At(port)).unwrap().0, Source { addr: port, ports: None, foreign: true });
         assert_eq!(from(Origin::Nowhere).unwrap_err().kind(), io::ErrorKind::AddrNotAvailable);
-        assert_eq!(opts_from(None, None, true).unwrap().as_ref(), &ConnectOpts::default());
+        assert_eq!(way_from(None, None, true).unwrap().as_ref(), &Way::default());
     }
 }

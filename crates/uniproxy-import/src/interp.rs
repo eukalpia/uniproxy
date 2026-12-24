@@ -114,6 +114,8 @@ pub struct Ctx<'a> {
     pub unix_bind: UnixBind,
     /// `ssl-default-bind-*` and `ssl-default-server-*` of the global section.
     pub tls_defaults: tls_defaults::TlsDefaults,
+    /// Some server is behind a SOCKS4 proxy: only then checks have to say whether they are as well.
+    pub socks4: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

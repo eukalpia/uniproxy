@@ -109,6 +109,8 @@ pub struct CheckParams {
     pub tls: Option<bool>,
     /// `health.send_proxy` (HAProxy `check-send-proxy`); `None`: as the traffic, see `target.rs`.
     pub send_proxy: Option<bool>,
+    /// `health.socks4` (HAProxy `check-via-socks4`); `Some(false)`: past the proxy of the traffic.
+    pub socks4: Option<bool>,
     /// TLS for the checks of a server that has none itself: the route's `backend_tls` with the
     /// server's name.
     pub own_tls: Option<ServerTls>,
@@ -298,10 +300,10 @@ pub fn check_with_alert(server: &Arc<Server>, params: &CheckParams, delay: Durat
     if let Some(agent) = params.agent.clone() {
         server.set_agent_configured();
         let server = server.clone();
-        let timeout = params.timeout;
+        let (timeout, way) = (params.timeout, target::way_to(&server, params.socks4 == Some(false)));
         rt::spawn(async move {
             rt::sleep(delay).await;
-            agent_loop(server, agent, timeout).await;
+            agent_loop(server, agent, timeout, way).await;
         });
     }
     rt::spawn(async move {

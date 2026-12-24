@@ -13,8 +13,9 @@ use super::queue::{WaitQueue, wake_oldest};
 use crate::announce::Introduction;
 use crate::cut::{self, Why};
 use crate::health::CheckLayer;
+use crate::way::Way;
 use uniproxy_addr::Addr;
-use uniproxy_rt::{ConnectOpts, note};
+use uniproxy_rt::note;
 use uniproxy_stats::Tally;
 
 /// The numbers of servers, for this process. None is zero.
@@ -71,7 +72,7 @@ pub struct Server {
     pub(super) up_at_ms: AtomicU64,
     /// TLS к серверу (HAProxy `ssl`); `None` — обычный TCP.
     pub tls: Option<crate::upstream::ServerTls>,
-    way: Option<Arc<ConnectOpts>>,
+    way: Option<Arc<Way>>,
     /// HTTP/2 to the server: in the clear without asking first, over TLS if it agrees (ALPN).
     pub http2: bool,
     /// A WebSocket goes to it over HTTP/1.1, whatever it says of HTTP/2 (HAProxy `ws h1`).
@@ -207,8 +208,8 @@ impl Server {
         &self.name
     }
 
-    /// Where the connections to it come from, and their socket options; `None`: nothing special.
-    pub fn way(&self) -> Option<&Arc<ConnectOpts>> {
+    /// How the connections to it are made; `None`: nothing special.
+    pub fn way(&self) -> Option<&Arc<Way>> {
         self.way.as_ref()
     }
 

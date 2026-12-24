@@ -38,6 +38,7 @@ const KEYS: &[&str] = &[
     "addr",
     "tls",
     "send_proxy",
+    "socks4",
     "path_fmt",
     "body",
     "body_fmt",
@@ -237,6 +238,9 @@ fn decode_health_extra(d: &mut Diags, entries: &[Entry], hc: &mut HealthCheck, t
     }
     if let Some(e) = get(entries, "send_proxy") {
         hc.send_proxy = bool_value(d, &e.value);
+    }
+    if let Some(e) = get(entries, "socks4") {
+        hc.socks4 = bool_value(d, &e.value);
     }
 }
 

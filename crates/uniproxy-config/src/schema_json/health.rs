@@ -27,6 +27,7 @@ pub(super) fn health_schema() -> Value {
                     "addr": { "type": "string", "description": "Проверки идут на этот IP-адрес, а не на адрес сервера (HAProxy addr). Не наследует TLS и заголовок PROXY сервера." },
                     "tls": { "type": "boolean", "description": "Проверка по TLS (true, check-ssl) или открытым текстом (false, no-check-ssl). Без ключа: как трафик, если проверка идёт на адрес сервера." },
                     "send_proxy": { "type": "boolean", "description": "Заголовок PROXY в проверке (true, check-send-proxy) или без него (false). Без ключа: как трафик, если проверка идёт на адрес сервера." },
+                    "socks4": { "type": "boolean", "description": "false — проверка мимо прокси SOCKS4, через который идёт трафик. Без ключа: как трафик (HAProxy check-via-socks4)." },
                     "observe": { "enum": ["layer4", "layer7"], "description": "Пассивная проверка по трафику (observe)." },
                     "error_limit": { "type": "integer", "minimum": 1, "description": "Ошибок подряд до действия on_error. По умолчанию 10." },
                     "on_error": { "enum": ["fastinter", "fail-check", "sudden-death", "mark-down"], "description": "Действие при пороге ошибок. По умолчанию fail-check." },
@@ -77,6 +78,7 @@ pub(super) fn check_link_schema() -> Value {
                 "sni": { "type": "string", "description": "SNI для TLS этого соединения." },
                 "alpn": { "enum": ["h2", "http/1.1"], "description": "Протоколы в ALPN этого соединения. Только с ssl: true." },
                 "send_proxy": { "type": "boolean", "description": "Заголовок PROXY на этом соединении." },
+                "socks4": { "type": "boolean", "description": "false — это соединение мимо прокси SOCKS4 трафика." },
                 "comment": { "type": "string", "description": "Текст к причине сбоя этого соединения." }
             }
         }),
@@ -126,6 +128,7 @@ pub(super) fn server_check_schema() -> Value {
                     "addr": { "type": "string" },
                     "tls": { "type": "boolean" },
                     "send_proxy": { "type": "boolean" },
+                    "socks4": { "type": "boolean" },
                     "sni": { "type": "string" },
                     "every": { "$ref": "#/$defs/duration" },
                     "timeout": { "$ref": "#/$defs/duration" },

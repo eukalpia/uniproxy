@@ -211,6 +211,9 @@
                     "sni": {
                       "type": "string"
                     },
+                    "socks4": {
+                      "type": "boolean"
+                    },
                     "timeout": {
                       "$ref": "#/$defs/duration"
                     },
@@ -586,6 +589,10 @@
             "sni": {
               "description": "SNI для TLS этого соединения.",
               "type": "string"
+            },
+            "socks4": {
+              "description": "false — это соединение мимо прокси SOCKS4 трафика.",
+              "type": "boolean"
             },
             "ssl": {
               "description": "TLS на этом соединении.",
@@ -1290,6 +1297,10 @@
             "sni": {
               "description": "SNI и имя сертификата для проверки по TLS (check_sni).",
               "type": "string"
+            },
+            "socks4": {
+              "description": "false — проверка мимо прокси SOCKS4, через который идёт трафик. Без ключа: как трафик (HAProxy check-via-socks4).",
+              "type": "boolean"
             },
             "tcp": {
               "description": "Шаги tcp-check: send, send_binary, send_fmt, send_binary_fmt, expect (string, rstring или binary; \"!\" инвертирует; необязательно comment, min_recv, on_match, on_mismatch), set_var, unset_var.",
@@ -2892,6 +2903,11 @@
           "default": false,
           "description": "Закрывать соединения сбросом (option nolinger).",
           "type": "boolean"
+        },
+        "socks4": {
+          "description": "Прокси SOCKS4, через который подключаться к серверам, IP-адрес с портом, например 127.0.0.1:1080 (HAProxy socks4). SOCKS4 знает только серверы с адресами IPv4. off — напрямую.",
+          "minLength": 1,
+          "type": "string"
         },
         "source": {
           "description": "IP-адрес, с которого подключаться к серверам: сам по себе, с портом или с диапазоном портов, 10.0.0.5:10000-20000 (HAProxy source). Проверки идут с него же.",

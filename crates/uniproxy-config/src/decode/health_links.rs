@@ -11,7 +11,7 @@ use super::health::{check_addr, decode_body, decode_check_headers, decode_method
 use super::util::{LIST_MSG, block, bool_value, fields, get, has_ctl, null_error, text, typed};
 
 /// Keys of `connect`: the parameters of one connection (HAProxy `tcp-check connect`).
-const CONNECT_KEYS: &[&str] = &["default", "port", "addr", "ssl", "sni", "alpn", "send_proxy", "comment"];
+const CONNECT_KEYS: &[&str] = &["default", "port", "addr", "ssl", "sni", "alpn", "send_proxy", "socks4", "comment"];
 /// Keys of an HTTP request. They need the kind `http`, and a `path` or `path_fmt` to make a request.
 const HTTP_PROBE_KEYS: &[&str] = &["path", "path_fmt", "method", "host", "headers", "expect", "disable_on_404", "body", "body_fmt", "vars", "send_state"];
 /// Every probe key of an item: the request or the steps of its connection.
@@ -23,9 +23,9 @@ const WHOLE_KEYS: &[&str] = &[
     "every", "timeout", "rise", "fall", "fastinter", "downinter", "init_state", "log_checks", "observe", "error_limit", "on_error", "tls", "type", "agent", "user", "mysql", "service",
 ];
 /// Parameters of `connect` that someone may write at the top of an item by mistake.
-const CONNECT_ONLY: &[&str] = &["port", "addr", "sni", "send_proxy"];
+const CONNECT_ONLY: &[&str] = &["port", "addr", "sni", "send_proxy", "socks4"];
 /// HAProxy's `tcp-check connect` parameters this does not have.
-const UNSUPPORTED: &[&str] = &["proto", "linger", "via_socks4"];
+const UNSUPPORTED: &[&str] = &["proto", "linger"];
 
 /// `then` of a check of kind `kind`: the list of its following connections, in order.
 pub(super) fn decode_links(d: &mut Diags, entries: &[Entry], kind: &CheckKind) -> Vec<CheckLink> {
@@ -120,6 +120,9 @@ fn decode_connect(d: &mut Diags, node: &Node) -> Option<LinkConnect> {
     }
     if let Some(e) = get(entries, "send_proxy") {
         c.send_proxy = bool_value(d, &e.value);
+    }
+    if let Some(e) = get(entries, "socks4") {
+        c.socks4 = bool_value(d, &e.value);
     }
     if let Some(e) = get(entries, "comment") {
         c.comment = text(d, &e.value).map(str::to_string);

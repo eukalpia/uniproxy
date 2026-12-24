@@ -60,6 +60,7 @@ fn default_health() -> HealthCheck {
         observe: None,
         error_limit: 10,
         on_error: OnError::FailCheck,
+        socks4: None,
     }
 }
 
@@ -344,6 +345,7 @@ fn health_block_overrides_only_given_fields() {
             observe: None,
             error_limit: 10,
             on_error: OnError::FailCheck,
+            socks4: None,
         }
     );
 }
@@ -472,6 +474,7 @@ fn tcp_listener_defaults() {
             observe: None,
             error_limit: 10,
             on_error: OnError::FailCheck,
+            socks4: None,
         }
     );
     assert_eq!(

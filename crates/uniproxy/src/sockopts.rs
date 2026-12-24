@@ -205,9 +205,9 @@ pub(crate) fn check_servers(config: &Config, now: bool) -> Result<(), String> {
     let mut known = HashSet::new();
     let refused = |e: &io::Error| now || e.kind() != io::ErrorKind::PermissionDenied;
     for (whose, s) in to_servers(config) {
-        if let Some(opts) = way::options(s)
-            && known.insert(opts.clone())
-            && let Err(e) = probe_connect(&opts)
+        if let Some(way) = way::options(s)
+            && known.insert(way.clone())
+            && let Err(e) = probe_connect(&way.socket)
             && refused(&e)
         {
             return Err(format!("{whose}: server_socket: {e}"));
@@ -224,8 +224,8 @@ pub(crate) fn check_servers(config: &Config, now: bool) -> Result<(), String> {
 
 /// The same for a server that is added while the proxy runs.
 pub(crate) fn check_newcomer(spec: &ServerSpec) -> Result<(), String> {
-    if let Some(opts) = &spec.way {
-        probe_connect(opts).map_err(|e| e.to_string())?;
+    if let Some(way) = &spec.way {
+        probe_connect(&way.socket).map_err(|e| e.to_string())?;
     }
     if spec.send_proxy.is_masked() {
         connect::may_be_foreign().map_err(|e| not_foreign(&e))?;

@@ -208,7 +208,7 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
                 }
                 params.http2 = Some(h2);
             }
-            "track" | "redir" | "check-port" | "socks4" => {
+            "track" | "redir" | "check-port" => {
                 i += 1;
                 cx.diags
                     .error(line, format!("server: параметр \"{opt}\" не переносится"));

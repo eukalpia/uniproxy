@@ -15,6 +15,7 @@ pub(crate) fn fast_params() -> CheckParams {
         addr: None,
         tls: None,
         send_proxy: None,
+        socks4: None,
         own_tls: None,
         every: Duration::from_millis(20),
         timeout: Duration::from_millis(50),

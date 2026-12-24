@@ -14,6 +14,7 @@ pub(super) fn server_socket_schema() -> Value {
         "tcp_user_timeout": { "$ref": "#/$defs/duration", "description": "Сколько отправленному ждать подтверждения, прежде чем считать соединение потерянным (HAProxy tcp-ut; Linux)." },
         "tfo": { "type": "boolean", "default": false, "description": "TCP Fast Open: первые данные уходят с первым пакетом (Linux)." },
         "congestion_control": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,15}$", "description": "Алгоритм, который решает, как быстро слать, например bbr (HAProxy cc; Linux, FreeBSD)." },
-        "tcp_md5": { "type": "string", "minLength": 1, "maxLength": 80, "description": "Пароль, которым подписан каждый пакет (RFC 2385, HAProxy tcp-md5sig; Linux)." }
+        "tcp_md5": { "type": "string", "minLength": 1, "maxLength": 80, "description": "Пароль, которым подписан каждый пакет (RFC 2385, HAProxy tcp-md5sig; Linux)." },
+        "socks4": { "type": "string", "minLength": 1, "description": "Прокси SOCKS4, через который подключаться к серверам, IP-адрес с портом, например 127.0.0.1:1080 (HAProxy socks4). SOCKS4 знает только серверы с адресами IPv4. off — напрямую." }
     }), &[])
 }

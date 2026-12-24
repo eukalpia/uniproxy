@@ -57,6 +57,9 @@ fn set_links(base: &mut HealthCheck, links: Vec<Link>, servers: &[&Server], cx: 
     if let Some(send_proxy) = c.send_proxy {
         base.send_proxy = Some(send_proxy);
     }
+    if let Some(socks4) = c.socks4 {
+        base.socks4 = Some(socks4);
+    }
     if let Some(alpn) = &c.alpn {
         base.h2 = alpn == "h2";
     }

@@ -39,6 +39,9 @@ pub(super) fn server_socket(s: &ServerSocket) -> Option<String> {
         parts.push("tfo: true".into());
     }
     parts.extend(signed_and_paced(&s.congestion_control, &s.tcp_md5));
+    if let Some(proxy) = &s.socks4 {
+        parts.push(format!("socks4: {}", quote(&proxy.to_string())));
+    }
     (!parts.is_empty()).then(|| format!("{{{}}}", parts.join(", ")))
 }
 

@@ -84,7 +84,7 @@ fn extras(out: &mut String, h: &HealthCheck) {
     if h.h2 {
         out.push_str(", h2: true");
     }
-    let target = ServerCheck { port: h.port, addr: h.addr, tls: h.tls, send_proxy: h.send_proxy, sni: h.sni.clone(), ..ServerCheck::default() };
+    let target = ServerCheck { port: h.port, addr: h.addr, tls: h.tls, send_proxy: h.send_proxy, socks4: h.socks4, sni: h.sni.clone(), ..ServerCheck::default() };
     for part in check_parts(&target) {
         let _ = write!(out, ", {part}");
     }
@@ -176,6 +176,7 @@ fn connect(c: &LinkConnect) -> String {
         c.sni.as_ref().map(|v| format!("sni: {}", quote(v))),
         c.alpn.as_ref().map(|v| format!("alpn: {}", quote(v))),
         c.send_proxy.map(|v| format!("send_proxy: {v}")),
+        c.socks4.map(|v| format!("socks4: {v}")),
         c.comment.as_ref().map(|v| format!("comment: {}", quote(v))),
     ];
     parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
@@ -242,6 +243,7 @@ fn check_parts(c: &ServerCheck) -> Vec<String> {
         c.addr.map(|v| format!("addr: {}", quote(&v.to_string()))),
         c.tls.map(|v| format!("tls: {v}")),
         c.send_proxy.map(|v| format!("send_proxy: {v}")),
+        c.socks4.map(|v| format!("socks4: {v}")),
         c.sni.as_ref().map(|v| format!("sni: {}", quote(v))),
         c.every.map(|v| format!("every: {}", ms(v))),
         c.timeout.map(|v| format!("timeout: {}", ms(v))),

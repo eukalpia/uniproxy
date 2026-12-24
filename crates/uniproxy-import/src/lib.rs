@@ -85,6 +85,7 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
             acls: base_dir.map_or_else(AclSet::new, |dir| AclSet::new().with_base_dir(dir)),
             unix_bind: interp::UnixBind::default(),
             tls_defaults: Default::default(),
+            socks4: sections.iter().flat_map(|s| &s.body).any(|d| d.words.iter().any(|w| w.is("socks4"))),
         };
         run(&sections, &mut cx)
     };

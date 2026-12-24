@@ -1,5 +1,5 @@
 //! What a configuration says of TCP connections besides the timeouts: `source` of a section and of a
-//! server, `tfo`, `tcp-ut`, `cc` and `tcp-md5sig` of a server, `option tcpka`, `clitcpka`, `srvtcpka` with their
+//! server, `tfo`, `tcp-ut`, `cc`, `tcp-md5sig` and `socks4` of a server, `option tcpka`, `clitcpka`, `srvtcpka` with their
 //! numbers, and `option nolinger`.
 
 use super::server::next_value;
@@ -145,6 +145,13 @@ pub(super) fn param(s: &mut ServerSocket, opt: &str, args: &[Word], i: &mut usiz
             Ok(password) => s.tcp_md5 = Some(password),
             Err(e) => cx.diags.error(line, format!("server: tcp-md5sig: {}", e.message)),
         },
+        "socks4" => {
+            let text = next_value(args, i).unwrap_or_default();
+            match place::of_source(&text) {
+                Ok(Source { addr, ports: None }) if addr.port() != 0 && !addr.ip().is_unspecified() => s.socks4 = Some(addr),
+                _ => cx.diags.error(line, format!("server: socks4 \"{text}\": нужен IP-адрес с портом")),
+            }
+        }
         "tcp-ut" => match next_value(args, i).as_deref().map(time::parse_ms) {
             Some(Ok(ms)) => s.tcp_user_timeout = Some(Duration::from_millis(ms)),
             Some(Err(e)) => cx.diags.error(line, format!("server: tcp-ut: {e}")),

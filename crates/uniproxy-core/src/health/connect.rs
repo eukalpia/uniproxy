@@ -62,7 +62,7 @@ pub(super) async fn connection<'a>(
 ) -> Result<Outcome, String> {
     progress.connecting.set(true);
     let mut plan = target::plan(server, p)?;
-    let conn = match connect_first(&plan.addrs, plan.tls.as_ref(), plan.announced.take(), p.timeout, &plan.opts).await {
+    let conn = match connect_first(&plan.addrs, plan.tls.as_ref(), plan.announced.take(), p.timeout, &plan.way).await {
         Ok(c) => {
             server.answered(c.addr);
             c

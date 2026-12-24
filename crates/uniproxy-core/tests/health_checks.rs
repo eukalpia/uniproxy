@@ -23,6 +23,7 @@ fn base(every_ms: u64, probe: Probe) -> CheckParams {
         addr: None,
         tls: None,
         send_proxy: None,
+        socks4: None,
         own_tls: None,
         every: Duration::from_millis(every_ms),
         timeout: Duration::from_millis(200),

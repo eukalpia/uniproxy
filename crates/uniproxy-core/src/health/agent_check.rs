@@ -6,20 +6,20 @@ use std::time::Duration;
 
 use uniproxy_buf::Buf;
 use uniproxy_config::model::AgentCheck;
-use uniproxy_rt::{self as rt, TcpStream};
-use uniproxy_rt::note;
+use uniproxy_rt::{self as rt, note};
 
 use super::http_probe::recv_into;
 use crate::agent::{self, AgentReply, REPLY_LIMIT};
 use crate::lb::Server;
+use crate::way::Way;
 
 /// Agent check loop: one connect, one line, every `inter`. Failures keep the last state. Ends when
 /// the server has been taken out of its pool.
-pub(super) async fn agent_loop(server: Arc<Server>, a: AgentCheck, timeout: Duration) {
+pub(super) async fn agent_loop(server: Arc<Server>, a: AgentCheck, timeout: Duration, way: Way) {
     while !server.is_gone() {
         let started = rt::now();
         if server.is_placed() && server.agent_enabled() {
-            match agent_once(&server, &a, timeout).await {
+            match agent_once(&server, &a, timeout, &way).await {
                 Ok(reply) => agent::apply(&server, &reply),
                 Err(why) => note!("agent check for server {} failed: {why}", server.name()),
             }
@@ -28,7 +28,7 @@ pub(super) async fn agent_loop(server: Arc<Server>, a: AgentCheck, timeout: Dura
     }
 }
 
-pub(super) async fn agent_once(server: &Server, a: &AgentCheck, timeout: Duration) -> Result<AgentReply, String> {
+pub(super) async fn agent_once(server: &Server, a: &AgentCheck, timeout: Duration, way: &Way) -> Result<AgentReply, String> {
     // `agent-addr` names the agent's address; without it the agent is on the server's.
     let ip = match a.addr {
         Some(ip) => ip,
@@ -36,7 +36,7 @@ pub(super) async fn agent_once(server: &Server, a: &AgentCheck, timeout: Duratio
     };
     let addr = SocketAddr::new(ip, a.port);
     let exchange = async {
-        let stream = TcpStream::connect(addr).await.map_err(|e| format!("connect: {e}"))?;
+        let stream = way.open(addr.into()).await.map_err(|e| format!("connect: {e}"))?;
         if let Some(send) = &a.send {
             let (r, _) = stream.send_all(Buf::from_vec(send.clone())).await;
             r.map_err(|e| format!("write: {e}"))?;

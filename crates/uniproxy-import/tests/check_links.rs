@@ -83,6 +83,7 @@ fn a_later_connect_is_a_link_with_its_options() {
             sni: Some("a.example.net".into()),
             alpn: Some("h2".into()),
             send_proxy: Some(true),
+            socks4: None,
             comment: Some("tls-part".into()),
         }
     );
@@ -253,11 +254,9 @@ fn a_simple_check_has_no_then_in_its_yaml() {
 }
 
 #[test]
-fn linger_via_socks4_and_proto_are_errors_in_a_tcp_list() {
-    let linger = fail(&tcp_app("    option tcp-check\n    tcp-check connect linger\n"));
-    assert!(linger.iter().any(|d| d.message.contains("'linger' is not supported")), "{linger:#?}");
-    let socks = fail(&tcp_app("    option tcp-check\n    tcp-check connect via-socks4\n"));
-    assert!(socks.iter().any(|d| d.message.contains("'via-socks4' is not supported")), "{socks:#?}");
+fn proto_is_an_error_in_a_tcp_list_and_linger_is_what_we_do_anyway() {
+    let connect = |options: &str| tcp_health(&format!("    option tcp-check\n    tcp-check connect{options}\n    tcp-check send PING\n"));
+    assert_eq!(connect(" linger"), connect(""));
     let proto = fail(&tcp_app("    option tcp-check\n    tcp-check connect proto h2\n"));
     assert!(proto.iter().any(|d| d.message.contains("'proto' is not supported in tcp-check")), "{proto:#?}");
 }

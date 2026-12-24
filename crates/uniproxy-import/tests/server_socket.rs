@@ -98,6 +98,58 @@ fn packets_may_be_paced_and_signed() {
     }
 }
 
+/// The proxy of all servers, or of one.
+#[test]
+fn servers_may_be_behind_a_socks4_proxy() {
+    let of = |servers: &str| {
+        let (cfg, _) = ok(&http("", "", servers));
+        let p = route(&cfg);
+        p.backends.iter().map(|b| b.socket_as(&p.server_socket).socks4.map(|a| a.to_string())).collect::<Vec<_>>()
+    };
+    let one = "    server s1 10.0.0.1:80 socks4 127.0.0.1:1080\n    server s2 10.0.0.2:80\n";
+    assert_eq!(of(one), [Some("127.0.0.1:1080".into()), None]);
+    let all = "    default-server socks4 ipv6@[::1]:1080\n    server s1 10.0.0.1:80\n    server s2 10.0.0.2:80 socks4 10.0.0.9:9\n";
+    assert_eq!(of(all), [Some("[::1]:1080".into()), Some("10.0.0.9:9".into())]);
+    for wrong in ["socks4", "socks4 127.0.0.1", "socks4 proxy.local:1080", "socks4 127.0.0.1:1-9", "socks4 *:1080"] {
+        let diags = fail(&http("", "", &format!("    server s1 10.0.0.1:80 {wrong}\n")));
+        assert!(diags.iter().any(|d| d.message.contains("socks4")), "{wrong}: {diags:?}");
+    }
+}
+
+/// In HAProxy the checks go past the proxy of the server, unless `check-via-socks4` or the `connect`
+/// of the check says otherwise.
+#[test]
+fn checks_go_past_the_proxy_unless_they_are_told_not_to() {
+    let of = |back: &str, server: &str| {
+        let (cfg, _) = ok(&http("", back, &format!("    server s1 10.0.0.1:80 check socks4 127.0.0.1:1080 {server}\n")));
+        let h = route(&cfg).health.clone();
+        (h.socks4, h.then.iter().map(|t| t.connect.socks4).collect::<Vec<_>>())
+    };
+    assert_eq!(of("", ""), (Some(false), vec![]));
+    assert_eq!(of("", "check-via-socks4"), (None, vec![]));
+    let connects = |first: &str, second: &str| {
+        let send = "    tcp-check send PING\n    tcp-check expect string PONG\n";
+        format!("    option tcp-check\n    tcp-check connect {first}\n{send}    tcp-check connect {second}\n{send}")
+    };
+    // A `connect` with options of its own does not look at the server's; `default` does.
+    assert_eq!(of(&connects("port 81 via-socks4", "port 82"), ""), (Some(true), vec![Some(false)]));
+    assert_eq!(of(&connects("port 81", "default via-socks4"), "check-via-socks4"), (Some(false), vec![Some(true)]));
+    assert_eq!(of(&connects("default", "port 82 via-socks4"), ""), (Some(false), vec![Some(true)]));
+
+    // Nothing is said of it where there is no such proxy.
+    let (cfg, _) = ok(&http("", &connects("port 81 via-socks4", "port 82"), "    server s1 10.0.0.1:80 check\n"));
+    assert_eq!(route(&cfg).health.socks4, None);
+}
+
+/// Of two servers one is behind a proxy: only its checks have to be told.
+#[test]
+fn a_server_without_a_proxy_has_nothing_to_go_past() {
+    let (cfg, _) = ok(&http("", "", "    server s1 10.0.0.1:80 check socks4 127.0.0.1:1080\n    server s2 10.0.0.2:80 check\n"));
+    let p = route(&cfg);
+    let said = |i: usize| p.backends[i].check.as_ref().and_then(|c| c.socks4).or(p.health.socks4);
+    assert_eq!((said(0), said(1)), (Some(false), None));
+}
+
 #[test]
 fn keep_alive_is_for_the_side_that_the_option_names() {
     let numbers = "    srvtcpka-cnt 3\n    srvtcpka-idle 60\n    srvtcpka-intvl 1500ms\n    clitcpka-idle 2m\n    clitcpka-cnt 0\n";

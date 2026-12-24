@@ -10,7 +10,7 @@ use uniproxy_config::model::LinkConnect;
 
 /// `connect [options]` of a list, as an item; `None` after an error, which is told at `line`.
 pub(super) fn connect(args: &[Word], http: bool, line: usize, cx: &mut Ctx<'_>) -> Option<Item> {
-    let kind = match parse(args, http) {
+    let kind = match parse(args, http, cx.socks4) {
         Ok((link, h2)) => RuleKind::Connect(link, h2),
         Err(msg) => {
             cx.diags.error(line, msg);
@@ -20,7 +20,8 @@ pub(super) fn connect(args: &[Word], http: bool, line: usize, cx: &mut Ctx<'_>) 
     Some(Item { line, http, kind })
 }
 
-fn parse(args: &[Word], http: bool) -> Result<(LinkConnect, Option<bool>), String> {
+/// `socks4`: there are servers behind a SOCKS4 proxy.
+fn parse(args: &[Word], http: bool, socks4: bool) -> Result<(LinkConnect, Option<bool>), String> {
     let mut o = Opts::default();
     let mut i = 0;
     while let Some(word) = args.get(i) {
@@ -29,6 +30,9 @@ fn parse(args: &[Word], http: bool) -> Result<(LinkConnect, Option<bool>), Strin
         match kw {
             "default" => o.default = true,
             "send-proxy" => o.send_proxy = true,
+            "via-socks4" => o.via_socks4 = true,
+            // A check closes its connections in this way anyway.
+            "linger" => {}
             "ssl" => o.ssl = true,
             "port" => {
                 let v = value()?;
@@ -68,15 +72,13 @@ fn parse(args: &[Word], http: bool) -> Result<(LinkConnect, Option<bool>), Strin
                 });
                 i += 1;
             }
-            "via-socks4" => return Err("'via-socks4' is not supported: UniProxy does not send checks through a SOCKS4 proxy.".into()),
-            "linger" => return Err("'linger' is not supported: UniProxy does not set SO_LINGER on a check connection.".into()),
             other => {
                 return Err(format!("expects 'comment', 'port', 'addr', 'send-proxy', 'ssl', 'sni', 'alpn' or 'via-socks4', 'linger', 'default' but got '{other}' as argument."));
             }
         }
         i += 1;
     }
-    o.finish()
+    o.finish(socks4)
 }
 
 #[derive(Default)]
@@ -88,15 +90,16 @@ struct Opts {
     sni: Option<String>,
     alpn: Option<String>,
     send_proxy: bool,
+    via_socks4: bool,
     comment: Option<String>,
     h2: Option<bool>,
 }
 
 impl Opts {
-    fn finish(self) -> Result<(LinkConnect, Option<bool>), String> {
+    fn finish(self, socks4: bool) -> Result<(LinkConnect, Option<bool>), String> {
         // `default` alone is the check's own connection; with other options it is the check's
         // parameters for what they do not set, which the model cannot tell apart from unset.
-        let others = self.port.is_some() || self.addr.is_some() || self.ssl || self.sni.is_some() || self.alpn.is_some() || self.send_proxy || self.comment.is_some();
+        let others = self.port.is_some() || self.addr.is_some() || self.ssl || self.sni.is_some() || self.alpn.is_some() || self.send_proxy || (self.via_socks4 && socks4) || self.comment.is_some();
         if self.alpn.is_some() && !self.ssl && !self.default {
             return Err("'alpn' needs 'ssl': without TLS HAProxy does not use it.".into());
         }
@@ -111,6 +114,7 @@ impl Opts {
                 sni: self.sni,
                 alpn: self.alpn,
                 send_proxy: if self.default { self.send_proxy.then_some(true) } else { Some(self.send_proxy) },
+                socks4: if self.default { self.via_socks4.then_some(true) } else { Some(self.via_socks4) }.filter(|_| socks4),
                 comment: self.comment,
             }
         };

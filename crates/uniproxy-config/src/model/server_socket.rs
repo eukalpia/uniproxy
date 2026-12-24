@@ -28,6 +28,9 @@ pub struct ServerSocket {
     pub congestion_control: Option<String>,
     /// Пароль, которым подписан каждый пакет (HAProxy `tcp-md5sig`; Linux).
     pub tcp_md5: Option<Secret>,
+    /// Прокси SOCKS4, через который подключаться (HAProxy `socks4`). Остальные параметры тогда
+    /// относятся к соединению с ним.
+    pub socks4: Option<SocketAddr>,
 }
 
 /// `source`: адрес, адрес с портом или с диапазоном портов.
@@ -68,6 +71,7 @@ impl ServerSocket {
             tfo: self.tfo || base.tfo,
             congestion_control: self.congestion_control.or_else(|| base.congestion_control.clone()),
             tcp_md5: self.tcp_md5.or_else(|| base.tcp_md5.clone()),
+            socks4: self.socks4.or(base.socks4),
         }
     }
 }

@@ -135,6 +135,7 @@ impl CheckParams {
             addr: h.addr,
             tls: h.tls,
             send_proxy: h.send_proxy,
+            socks4: h.socks4,
             own_tls: None,
             observe: h.observe,
             error_limit: h.error_limit,

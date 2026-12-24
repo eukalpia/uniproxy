@@ -30,6 +30,7 @@ pub mod stick;
 pub mod stop;
 pub mod tcp;
 pub mod tcp_rules;
+mod socks4;
 pub mod upstream;
 pub mod visit;
 pub mod way;

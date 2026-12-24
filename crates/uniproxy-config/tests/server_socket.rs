@@ -18,7 +18,7 @@ fn of_route(block: &str) -> Result<ServerSocket, String> {
 
 #[test]
 fn a_route_says_how_its_servers_are_reached() {
-    let s = of_route("{source: 10.0.0.5, interface: eth1, keepalive: {idle: 60s}, nolinger: true, tcp_user_timeout: 30s, tfo: true, congestion_control: bbr, tcp_md5: secret}").unwrap();
+    let s = of_route("{source: 10.0.0.5, interface: eth1, keepalive: {idle: 60s}, nolinger: true, tcp_user_timeout: 30s, tfo: true, congestion_control: bbr, tcp_md5: secret, socks4: \"127.0.0.1:1080\"}").unwrap();
     let want = ServerSocket {
         source: Some(Source { addr: "10.0.0.5:0".parse().unwrap(), ports: None }),
         transparent: None,
@@ -29,10 +29,25 @@ fn a_route_says_how_its_servers_are_reached() {
         tfo: true,
         congestion_control: Some("bbr".into()),
         tcp_md5: Some(Secret("secret".into())),
+        socks4: Some("127.0.0.1:1080".parse().unwrap()),
     };
     assert_eq!(s, want);
     let tcp = from_yaml("tcp:\n  - listen: \":5432\"\n    to: \"10.0.0.1:5432\"\n    server_socket: {tfo: true}\n", "t.yaml").unwrap();
     assert_eq!(tcp.tcp[0].server_socket, ServerSocket { tfo: true, ..Default::default() });
+}
+
+/// SOCKS4 has no way to say an IPv6 address: such a server is told of when the configuration is read.
+#[test]
+fn a_socks4_proxy_leads_to_servers_of_ipv4() {
+    let servers = |list: &str| site(&format!("    to: [{list}]\n    server_socket: {{socks4: \"[::1]:1080\"}}\n"));
+    let (_, both) = servers("\"10.0.0.1:80\", app.local:80, {addr: \"[2001:db8::1]:80\", socket: {socks4: off}}").unwrap();
+    assert_eq!(both[2].own_socket.as_ref().unwrap().socks4, None);
+    for wrong in ["\"[2001:db8::1]:80\"", "{addr: \"[2001:db8::1]:80\", weight: 2}"] {
+        assert!(servers(wrong).unwrap_err().contains("IPv4"), "{wrong}");
+    }
+    for wrong in ["127.0.0.1", "127.0.0.1:0", "0.0.0.0:1080", "proxy.local:1080", ""] {
+        assert!(of_route(&format!("{{socks4: \"{wrong}\"}}")).unwrap_err().contains("socks4"), "{wrong}");
+    }
 }
 
 #[test]

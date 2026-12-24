@@ -1,5 +1,5 @@
 //! `server_socket: { source, transparent, interface, keepalive, nolinger, tcp_user_timeout, tfo,
-//! congestion_control, tcp_md5 }` маршрута и TCP-листенера и `socket` сервера.
+//! congestion_control, tcp_md5, socks4 }` маршрута и TCP-листенера и `socket` сервера.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -11,7 +11,7 @@ use crate::value::{self, ValueError};
 use super::listen_opts::{decode_keepalive, parse_interface};
 use super::util::{bool_value, fields, get, typed};
 
-const KEYS: &[&str] = &["source", "transparent", "interface", "keepalive", "nolinger", "tcp_user_timeout", "tfo", "congestion_control", "tcp_md5"];
+const KEYS: &[&str] = &["source", "transparent", "interface", "keepalive", "nolinger", "tcp_user_timeout", "tfo", "congestion_control", "tcp_md5", "socks4"];
 
 /// `server_socket` среди ключей маршрута или листенера.
 pub(super) fn of_route(d: &mut Diags, entries: &[Entry]) -> Option<ServerSocket> {
@@ -45,7 +45,19 @@ pub(super) fn decode_server_socket(d: &mut Diags, node: &Node, base: ServerSocke
     take!("tfo", s.tfo, bool_value);
     take!("congestion_control", s.congestion_control, |d, n| typed(d, n, value::parse_congestion).map(Some));
     take!("tcp_md5", s.tcp_md5, |d, n| typed(d, n, value::parse_md5).map(Some));
+    take!("socks4", s.socks4, |d, n| typed(d, n, parse_socks4));
     ok.then_some(s)
+}
+
+/// `off`, чтобы сервер был доступен напрямую, хотя маршрут говорит иначе.
+fn parse_socks4(s: &str) -> Result<Option<SocketAddr>, ValueError> {
+    if s == "off" {
+        return Ok(None);
+    }
+    s.parse().ok().filter(|a: &SocketAddr| a.port() != 0 && !a.ip().is_unspecified()).map(Some).ok_or_else(|| ValueError {
+        message: format!("socks4: ожидался IP-адрес с портом или off, а не \"{s}\""),
+        hint: Some("например: 127.0.0.1:1080".into()),
+    })
 }
 
 /// `10.0.0.5`, `10.0.0.5:4000`, `10.0.0.5:10000-20000`; у IPv6 с портом скобки.

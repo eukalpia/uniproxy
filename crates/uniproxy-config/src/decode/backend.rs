@@ -189,6 +189,9 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
             let Scheme { tls, http2, rest } = Scheme::of(text);
             let (addr, srv) = backend_addr(d, node, &rest)?;
             let replicas = if srv { Replicas::Records(SRV_SERVERS) } else { Replicas::One };
+            if !leads_to(d, &around.socket, &addr, node.pos) {
+                return None;
+            }
             Some((
                 Backend { tls, http2, replicas, send_proxy: around.send_proxy, ..Backend::new(addr) },
                 text.clone(),
@@ -298,6 +301,10 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
             if replicas != Replicas::One && !check_replicas(d, entries, &addr, node.pos) {
                 return None;
             }
+            let own_socket = own_socket?;
+            if !leads_to(d, own_socket.as_deref().unwrap_or(&around.socket), &addr, node.pos) {
+                return None;
+            }
             Some((
                 Backend {
                     addr,
@@ -306,7 +313,7 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
                     max_connections: max_connections?,
                     tls,
                     own_tls,
-                    own_socket: own_socket?,
+                    own_socket,
                     http2: http2?,
                     websocket_h1: websocket_h1?,
                     slowstart: slowstart?,
@@ -341,6 +348,15 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
         }
         Kind::Invalid => None,
     }
+}
+
+/// Whether a server at `addr` can be reached as `socket` says.
+fn leads_to(d: &mut Diags, socket: &ServerSocket, addr: &Address, pos: Pos) -> bool {
+    let ipv6 = matches!(addr, Address::Ip(a) if a.ip().to_canonical().is_ipv6());
+    if socket.socks4.is_some() && ipv6 {
+        d.err(pos, format!("через SOCKS4 нельзя подключиться к {addr}: он знает только адреса IPv4"), Some("для этого сервера: socket: { socks4: off }".into()));
+    }
+    socket.socks4.is_none() || !ipv6
 }
 
 /// What the scheme of a backend address says.

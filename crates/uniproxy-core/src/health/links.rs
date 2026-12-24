@@ -25,6 +25,7 @@ pub(super) fn compile_links(h: &HealthCheck, acls: &AclSet) -> Result<Vec<CheckP
             p.tls = c.tls;
             p.sni = c.sni.clone();
             p.send_proxy = c.send_proxy;
+            p.socks4 = c.socks4;
             p.comment = c.comment;
             p.alpn_h2 = match c.alpn.as_deref() {
                 None | Some("http/1.1") => false,
@@ -58,6 +59,7 @@ pub(super) fn resolve(base: &CheckParams, link: CheckParams) -> CheckParams {
         addr: link.addr.or(base.addr),
         tls: link.tls.or(base.tls),
         send_proxy: link.send_proxy.or(base.send_proxy),
+        socks4: link.socks4.or(base.socks4),
         own_tls: None,
         observe: base.observe,
         error_limit: base.error_limit,

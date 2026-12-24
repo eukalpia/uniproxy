@@ -13,7 +13,7 @@ use uniproxy_addr::Addr;
 use uniproxy_core::announce::Announce;
 use uniproxy_core::lb::Server;
 use uniproxy_core::upstream::Upstream;
-use uniproxy_rt::ConnectOpts;
+use uniproxy_core::way::Way;
 
 /// What a connection to a server was opened as. Two routes may name the same address with different
 /// settings: a connection made without checking the certificate, for another name or from another
@@ -24,8 +24,8 @@ pub(crate) struct Key {
     /// The client configuration (one per distinct trust setting, alive as long as its servers)
     /// and the verified name.
     tls: Option<(usize, uniproxy_tls::ServerName<'static>)>,
-    /// Where it comes from, and the options of its socket.
-    way: Option<Arc<ConnectOpts>>,
+    /// Where it comes from, the options of its socket, and the proxy it goes through.
+    way: Option<Arc<Way>>,
 }
 
 impl Key {
@@ -123,7 +123,7 @@ mod tests {
     use uniproxy_core::lb::{Addrs, Algo, Pool, ServerSpec};
     use uniproxy_core::tcp::SendProxy;
     use uniproxy_core::upstream::{connect, connect_for};
-    use uniproxy_rt as rt;
+    use uniproxy_rt::{self as rt, ConnectOpts};
 
     /// A server that moved gets no requests on its old connections, and they do not stay open.
     #[test]
@@ -189,7 +189,8 @@ mod tests {
         rt::block_on(async {
             let listener = rt::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
             let addr = listener.local_addr().unwrap();
-            let from = |way: ConnectOpts| {
+            let from = |socket: ConnectOpts| {
+                let way = Way { socket, socks4: None };
                 let spec = ServerSpec { way: Some(Arc::new(way)), ..ServerSpec::new(Addrs::named("app:80", vec![addr])) };
                 Pool::with_limits(vec![spec], Algo::RoundRobin)
             };

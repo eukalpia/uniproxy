@@ -164,7 +164,7 @@ fn then_inside_then_is_an_error() {
 
 #[test]
 fn haproxy_connect_options_this_does_not_have_are_errors() {
-    for key in ["linger", "proto", "via_socks4"] {
+    for key in ["linger", "proto"] {
         let errs = route(&format!("{{path: /, then: [{{{key}: true}}]}}")).unwrap_err();
         assert_error_naming(&errs, key);
     }
