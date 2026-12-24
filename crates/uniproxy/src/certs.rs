@@ -48,11 +48,19 @@ pub(crate) fn https(config: &Config, all: &Arc<ServedCerts>, files: Files<'_>) -
     // `limits.http2.enabled: false` takes `h2` out of ALPN, as HAProxy's tune.h2.fe.enabled does.
     let alpn: &[&[u8]] = if config.limits.http2.enabled { &[b"h2", b"http/1.1"] } else { &[b"http/1.1"] };
     let params = params(&config.tls.policy);
-    let mut tls = TlsConfigs::new(server_config_params(certs.resolver(), alpn, &params, None).map_err(|e| format!("tls: {e}"))?);
+    let open = server_config_params(certs.resolver(), alpn, &params, None).map_err(|e| format!("tls: {e}"))?;
+    let mut tls = TlsConfigs::new(open.clone());
+    // What a pattern such as `*` asks of its clients is not asked of a site with a name of its own.
+    let by_pattern = config.sites.iter().any(|s| s.client_auth.is_some() && s.host.starts_with('*'));
     // Mutual TLS per site: its own config, chosen by SNI after the ClientHello. The files are
     // read here, so a reload (a new worker) reads them again, as it does the certificates.
     for site in &config.sites {
-        let Some(c) = &site.client_auth else { continue };
+        let Some(c) = &site.client_auth else {
+            if by_pattern {
+                tls.add(&site.host, open.clone());
+            }
+            continue;
+        };
         let place = format!("site {}", site.host);
         let live = files.client_auth(c, &place)?.live(all, certs.resolver(), alpn, &params).map_err(|e| format!("{place}: client_auth: {e}"))?;
         tls.add_live(&site.host, live);

@@ -272,6 +272,18 @@ fn rules_and_the_log_know_the_version() {
 }
 
 #[test]
+fn the_log_knows_the_way_to_the_client() {
+    let (server, _) = counting_backend(Duration::ZERO);
+    let seen = log_lines_of("%[fc_rtt(us)] %[fc_lost] %ST", &format!("    to: [\"{server}\"]\n"), 1, async |svc, log| {
+        let c = Client::connect(front3(&svc, &["a.test"], Some(log), Settings::default()), "a.test").await;
+        assert_eq!(c.read(c.send("GET", "a.test", "/", &[], None)).await.status, 200);
+    });
+    let words: Vec<&str> = seen[0].split(' ').collect();
+    assert!(words[0].parse::<u32>().is_ok_and(|us| us > 0) && words[1].parse::<u32>().is_ok(), "{seen:?}");
+    assert_eq!(words[2], "200");
+}
+
+#[test]
 fn a_site_that_asks_for_client_certificates_is_served_elsewhere() {
     rt::block_on(async {
         let b = backend(|_| ok("secret"));

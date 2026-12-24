@@ -29,7 +29,7 @@ pub struct Listen {
 
 /// Параметры сокета слушателя: объектная форма `listen: {http: {address: ..., backlog: ...}}`.
 /// Сокетные (`backlog`, `defer_accept`, `tfo`, `mss`, `interface`, `v4v6`/`v6only`,
-/// `transparent`) задаются один раз, когда мастер открывает сокет. Соединные (`keepalive`,
+/// `transparent`, `save_syn`) задаются один раз, когда мастер открывает сокет. Соединные (`keepalive`,
 /// `nolinger`, `tcp_user_timeout`) применяются к каждому принятому соединению.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ListenOptions {
@@ -49,6 +49,8 @@ pub struct ListenOptions {
     pub v6only: bool,
     /// `IP_TRANSPARENT` (Linux, нужен CAP_NET_ADMIN).
     pub transparent: bool,
+    /// Хранить заголовки первого пакета соединения (Linux `TCP_SAVE_SYN`) для `fc_saved_syn`.
+    pub save_syn: Option<SaveSyn>,
     /// `TCP_USER_TIMEOUT` (Linux) для принятых соединений.
     pub tcp_user_timeout: Option<Duration>,
     /// Keep-alive принятых соединений.
@@ -66,6 +68,15 @@ pub struct ListenOptions {
     /// Владелец и группа файла unix-сокета: имя или номер. `None`: те, от кого открыт сокет.
     pub user: Option<String>,
     pub group: Option<String>,
+}
+
+/// С какого заголовка хранить первый пакет соединения.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveSyn {
+    /// IP и TCP.
+    Ip,
+    /// Ethernet, IP и TCP.
+    Ethernet,
 }
 
 /// Keep-alive TCP: что и как часто проверять. Незаданные поля — значения ОС.

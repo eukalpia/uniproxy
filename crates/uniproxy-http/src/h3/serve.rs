@@ -4,14 +4,14 @@ use std::cell::Cell;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::pin;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use uniproxy_acl::ctx::TlsSession;
 use uniproxy_core::greeting::{ClientTls, Ends};
-use uniproxy_core::sessions::{Door, Session};
+use uniproxy_core::sessions::{Door, Session, Way};
 use uniproxy_h3::ErrorCode;
 use uniproxy_quic::{Connection, Endpoint, Listener, Verdict};
-use uniproxy_rt::{self as rt, ThreadCtx};
+use uniproxy_rt::{self as rt, PathState, ThreadCtx};
 
 use super::link::Link;
 use crate::client_conn::{ClientConn, Speaks};
@@ -39,14 +39,7 @@ async fn accept(endpoint: Endpoint, worker: Rc<Worker>, full: Rc<Cell<bool>>) {
         full.set(false);
         let quic = Rc::new(quic);
         let client = quic.peer_addr().into();
-        let ends = Rc::downgrade(&quic);
-        let session = Session::begin_with(&door, client, move || {
-            ends.upgrade().is_some_and(|quic| {
-                let open = !quic.is_closed();
-                quic.close(ErrorCode::H3_NO_ERROR.0, "");
-                open
-            })
-        });
+        let session = Session::begin_with(&door, client, OverQuic(Rc::downgrade(&quic)));
         let conn = known(&quic, endpoint.local_addr(), session);
         let w = worker.clone();
         rt::spawn(async move {
@@ -57,6 +50,23 @@ async fn accept(endpoint: Endpoint, worker: Rc<Worker>, full: Rc<Cell<bool>>) {
             link.run().await;
             timers.abort();
         });
+    }
+}
+
+/// The way to a client of HTTP/3.
+struct OverQuic(Weak<Connection>);
+
+impl Way for OverQuic {
+    fn end(&self) -> bool {
+        self.0.upgrade().is_some_and(|quic| {
+            let open = !quic.is_closed();
+            quic.close(ErrorCode::H3_NO_ERROR.0, "");
+            open
+        })
+    }
+
+    fn path(&self) -> PathState {
+        self.0.upgrade().map(|quic| quic.path()).unwrap_or_default()
     }
 }
 

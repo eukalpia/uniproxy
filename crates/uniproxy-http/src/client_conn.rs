@@ -91,6 +91,7 @@ impl ClientConn {
             local: self.local,
             tls: self.tls.as_deref(),
             announced: self.announced.as_ref(),
+            session: &self.session,
         }
     }
 

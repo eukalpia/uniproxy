@@ -20,6 +20,7 @@ pub mod newcomer;
 pub mod overview;
 pub mod pace;
 pub mod passive;
+pub mod path;
 pub mod pipe;
 pub mod proxy_protocol;
 pub mod sessions;

@@ -1627,6 +1627,14 @@
                   "description": "Принятые соединения закрываются сбросом.",
                   "type": "boolean"
                 },
+                "save_syn": {
+                  "description": "Хранить заголовки первого пакета соединения для fc_saved_syn (Linux).",
+                  "enum": [
+                    "ip",
+                    "ethernet",
+                    "off"
+                  ]
+                },
                 "tcp_user_timeout": {
                   "$ref": "#/$defs/duration"
                 },
@@ -1780,6 +1788,14 @@
                   "description": "Читать заголовок PROXY protocol от клиента.",
                   "enum": [
                     "accept"
+                  ]
+                },
+                "save_syn": {
+                  "description": "Хранить заголовки первого пакета соединения для fc_saved_syn (Linux).",
+                  "enum": [
+                    "ip",
+                    "ethernet",
+                    "off"
                   ]
                 },
                 "tcp_user_timeout": {
@@ -1975,6 +1991,14 @@
                   "description": "Читать заголовок PROXY protocol от клиента.",
                   "enum": [
                     "accept"
+                  ]
+                },
+                "save_syn": {
+                  "description": "Хранить заголовки первого пакета соединения для fc_saved_syn (Linux).",
+                  "enum": [
+                    "ip",
+                    "ethernet",
+                    "off"
                   ]
                 },
                 "tcp_user_timeout": {
@@ -3023,6 +3047,14 @@
                 "nolinger": {
                   "description": "Принятые соединения закрываются сбросом.",
                   "type": "boolean"
+                },
+                "save_syn": {
+                  "description": "Хранить заголовки первого пакета соединения для fc_saved_syn (Linux).",
+                  "enum": [
+                    "ip",
+                    "ethernet",
+                    "off"
+                  ]
                 },
                 "tcp_user_timeout": {
                   "$ref": "#/$defs/duration"

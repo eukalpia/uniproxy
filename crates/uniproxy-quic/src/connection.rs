@@ -306,6 +306,16 @@ impl Connection {
     pub fn rtt(&self) -> Duration {
         self.link.quic.borrow().rtt()
     }
+
+    /// What is known of the way to the peer: the time, and how many packets were lost.
+    pub fn path(&self) -> rt::PathState {
+        let path = self.link.quic.borrow().stats().path;
+        rt::PathState {
+            rtt: Some(u32::try_from(path.rtt.as_micros()).unwrap_or(u32::MAX)),
+            lost: Some(u32::try_from(path.lost_packets).unwrap_or(u32::MAX)),
+            ..rt::PathState::default()
+        }
+    }
 }
 
 impl Drop for Connection {

@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use uniproxy_config::from_yaml;
-use uniproxy_config::model::{Address, Config, TcpKeepAlive};
+use uniproxy_config::model::{Address, Config, SaveSyn, TcpKeepAlive};
 
 fn load(src: &str) -> Result<Config, String> {
     from_yaml(src, "t.yaml").map_err(|e| format!("{e:?}"))
@@ -52,6 +52,17 @@ fn object_form_decodes_every_bind_option() {
             count: Some(5),
         })
     );
+}
+
+#[test]
+fn the_first_packet_is_saved_from_the_header_that_is_named() {
+    let saved = |value: &str| http_listen(&format!("{{address: \":8080\", save_syn: {value}}}")).map(|c| c.listen.http_opts.save_syn);
+    assert_eq!(saved("ip"), Ok(Some(SaveSyn::Ip)));
+    assert_eq!(saved("ethernet"), Ok(Some(SaveSyn::Ethernet)));
+    assert_eq!(saved("off"), Ok(None));
+    assert!(saved("tcp").unwrap_err().contains("save_syn"));
+    let e = http_listen("{address: \"unix:/run/a.sock\", save_syn: ip}").unwrap_err();
+    assert!(e.contains("save_syn"), "{e}");
 }
 
 #[test]

@@ -66,6 +66,24 @@ pub(crate) fn set_defer_accept(fd: RawFd, secs_wait: u32) -> io::Result<()> {
     }
 }
 
+/// From where on a listener saves the headers of the first packets of its connections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SynFrom {
+    Ip = 1,
+    Ethernet = 2,
+}
+
+/// `TCP_SAVE_SYN` (Linux only).
+pub(crate) fn set_save_syn(fd: RawFd, from: SynFrom) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    return setsockopt_int(fd, libc::IPPROTO_TCP, libc::TCP_SAVE_SYN, from as libc::c_int);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (fd, from);
+        Err(unsupported("tcp-ss"))
+    }
+}
+
 /// Server-side TCP Fast Open queue. Linux: the queue length. macOS: an on/off switch.
 pub(crate) fn set_tfo_listen(fd: RawFd, queue: u32) -> io::Result<()> {
     #[cfg(target_os = "linux")]

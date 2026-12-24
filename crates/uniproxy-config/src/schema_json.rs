@@ -37,6 +37,7 @@ fn listen_object(web: bool) -> Value {
         "v4v6": { "type": "boolean", "description": "IPv4 и IPv6 на одном сокете." },
         "v6only": { "type": "boolean", "description": "Только IPv6. По умолчанию для IPv6-адресов." },
         "transparent": { "type": "boolean", "description": "IP_TRANSPARENT (Linux, нужен CAP_NET_ADMIN)." },
+        "save_syn": { "enum": ["ip", "ethernet", "off"], "description": "Хранить заголовки первого пакета соединения для fc_saved_syn (Linux)." },
         "tcp_user_timeout": { "$ref": "#/$defs/duration" },
         "keepalive": keepalive_schema("Keep-alive принятых соединений."),
         "nolinger": { "type": "boolean", "description": "Принятые соединения закрываются сбросом." },

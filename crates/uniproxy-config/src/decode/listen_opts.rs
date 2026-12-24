@@ -25,6 +25,7 @@ pub(crate) const OBJECT_KEYS: &[&str] = &[
     "v4v6",
     "v6only",
     "transparent",
+    "save_syn",
     "tcp_user_timeout",
     "keepalive",
     "nolinger",
@@ -44,6 +45,7 @@ const IP_KEYS: &[&str] = &[
     "v4v6",
     "v6only",
     "transparent",
+    "save_syn",
     "tcp_user_timeout",
     "keepalive",
     "nolinger",
@@ -146,6 +148,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
     let v4v6 = field(d, entries, "v4v6", false, bool_value);
     let v6only = field(d, entries, "v6only", false, bool_value);
     let transparent = field(d, entries, "transparent", false, bool_value);
+    let save_syn = field(d, entries, "save_syn", None, |d, n| typed(d, n, parse_save_syn));
     let tcp_user_timeout = field(d, entries, "tcp_user_timeout", None, |d, n| {
         typed(d, n, value::parse_duration).map(Some)
     });
@@ -174,6 +177,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         v4v6,
         v6only,
         transparent: transparent?,
+        save_syn: save_syn?,
         tcp_user_timeout: tcp_user_timeout?,
         keepalive: keepalive?,
         nolinger: nolinger?,
@@ -184,6 +188,16 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         user: user?,
         group: group?,
     })
+}
+
+/// `save_syn`: с какого заголовка хранить первый пакет.
+fn parse_save_syn(s: &str) -> Result<Option<SaveSyn>, ValueError> {
+    match s {
+        "off" => Ok(None),
+        "ip" => Ok(Some(SaveSyn::Ip)),
+        "ethernet" => Ok(Some(SaveSyn::Ethernet)),
+        _ => Err(ValueError { message: format!("save_syn: бывает ip, ethernet или off, а не \"{s}\""), hint: None }),
+    }
 }
 
 /// `keepalive: true|false` или блок с `idle`, `interval`, `count`. `false` выключает.

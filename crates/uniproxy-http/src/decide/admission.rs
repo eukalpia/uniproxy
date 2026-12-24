@@ -99,17 +99,21 @@ fn rate_limit(d: &Deciding<'_>) -> Result<(), Halt> {
 
 /// The certificate was chosen for the SNI name: the request must be for the same site (RFC
 /// 9110 7.4 allows 421 here; the alternative is domain fronting). And a site that requires a
-/// client certificate is never served on a connection without one. Over HTTP/3 clients are not
+/// client certificate is never served on a connection without one. One that was shown to another
+/// site says nothing here, because that site may trust other CAs. Over HTTP/3 clients are not
 /// asked for certificates: a site that does so sends them to another version of HTTP.
 fn tls_identity(d: &Deciding<'_>) -> Result<(), Halt> {
     let svc = &d.w.svc;
     let Some(tls) = &d.conn.tls else { return Ok(()) };
-    let other_site = tls.sni.as_ref().is_some_and(|s| svc.router.site(s.as_bytes()) != Some(d.site));
+    // The site that the handshake was with: without a name it is `*`, if there is one.
+    let here = svc.router.site(tls.sni.as_ref().map_or(b"", |s| s.as_bytes())) == Some(d.site);
     let no_certificate = match svc.client_auth[d.site.index()] {
-        Some(required) => d.conn.speaks == Speaks::Http3 || (required && tls.cert.is_none()),
+        Some(_) if d.conn.speaks == Speaks::Http3 => true,
+        Some(_) if tls.cert.is_some() => !here,
+        Some(required) => required,
         None => false,
     };
-    if other_site || no_certificate { Err(d.error(None, 421)) } else { Ok(()) }
+    if (tls.sni.is_some() && !here) || no_certificate { Err(d.error(None, 421)) } else { Ok(()) }
 }
 
 /// `example.com:8080` → `example.com`; `[::1]:80` → `[::1]`.

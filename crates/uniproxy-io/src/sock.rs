@@ -75,6 +75,9 @@ pub struct ListenOpts {
     pub interface: Option<String>,
     /// `IP_TRANSPARENT` / `IPV6_TRANSPARENT` (Linux, needs CAP_NET_ADMIN).
     pub transparent: bool,
+    /// Saves the headers of the first packet of each connection (Linux `TCP_SAVE_SYN`), for
+    /// [`crate::Driver::saved_syn`].
+    pub save_syn: Option<SynFrom>,
     /// Who may connect to a unix socket. The other options but `backlog` are for IP.
     pub access: Access,
 }
@@ -90,10 +93,13 @@ impl Default for ListenOpts {
             mss: None,
             interface: None,
             transparent: false,
+            save_syn: None,
             access: Access::default(),
         }
     }
 }
+
+pub use crate::sockopt::SynFrom;
 
 /// Whether the system has IPv6 at all (it may be switched off).
 pub fn has_ipv6() -> bool {
@@ -233,6 +239,9 @@ pub fn listen(addr: SocketAddr, opts: ListenOpts) -> io::Result<Sock> {
     }
     if let Some(secs) = opts.defer_accept {
         crate::sockopt::set_defer_accept(fd, secs)?;
+    }
+    if let Some(from) = opts.save_syn {
+        crate::sockopt::set_save_syn(fd, from)?;
     }
     let (storage, len) = sys::inet_from(&addr);
     // SAFETY: `storage` holds a valid sockaddr of `len` bytes.

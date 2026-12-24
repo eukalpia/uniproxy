@@ -464,3 +464,43 @@ fn a_revoked_certificate_is_refused_once_the_crl_file_is_committed() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&p.dir);
 }
+
+/// `*` and `*.p.test` ask for certificates; `open.test` and `open.p.test` are more exact, and do
+/// not.
+#[test]
+fn what_a_pattern_asks_for_is_not_asked_by_a_site_with_a_name_of_its_own() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("client-ca-pattern-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ck = rcgen::generate_simple_self_signed(["open.test", "other.test", "open.p.test", "other.p.test"].map(String::from)).unwrap();
+    let file = |name: &str, text: String| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path.display().to_string()
+    };
+    let ca = ca("pattern");
+    let ca_file = file("ca.pem", ca.pem.clone());
+    let server = file("server.pem", ck.cert.pem() + &ck.signing_key.serialize_pem());
+    let (http, https, to) = (free_port(), free_port(), http_backend());
+    let site = |host: &str, auth: &str| format!("  \"{host}\":\n    to: [\"127.0.0.1:{to}\"]\n{auth}");
+    let auth = format!("    client_auth: {{ ca: \"{ca_file}\", verify: required }}\n");
+    let text = format!(
+        "listen: {{ http: \"127.0.0.1:{http}\", https: \"127.0.0.1:{https}\" }}\ntls: {{ certs: [\"{server}\"] }}\nsites:\n{}{}{}{}",
+        site("*", &auth),
+        site("open.test", "    tls: auto\n"),
+        site("*.p.test", &auth),
+        site("open.p.test", "    tls: auto\n"),
+    );
+    let _running = start(&write_config("client-ca-pattern", &text));
+    let served = |host: &str, who: Option<&Client>| {
+        let request = format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        ask(https, host, &config(who), request.as_bytes()).is_some_and(|t| t.contains("200 OK"))
+    };
+    let alice = client(&ca, "alice", 7);
+    for host in ["open.test", "open.p.test"] {
+        assert!(served(host, None), "{host}");
+    }
+    for host in ["other.test", "other.p.test"] {
+        assert!(!served(host, None) && served(host, Some(&alice)), "{host}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

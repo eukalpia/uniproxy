@@ -16,6 +16,7 @@ use std::task::{Context, Poll};
 
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
+use uniproxy_io::path::PathState;
 use uniproxy_io::sock::{self, ListenOpts, StreamOpts};
 use uniproxy_io::{Accepted, Datagram, Op, Sock, SockKey, Token};
 
@@ -293,9 +294,15 @@ impl TcpStream {
         sock::shutdown_both(self.sock.get())
     }
 
-    /// Lets somebody else on this thread end the connection, without keeping it open.
-    pub fn ender(&self) -> Ender {
-        Ender(with(|rt| rt.driver.borrow_mut().key_of(self.sock.get())))
+    /// Lets somebody else on this thread ask about the connection or end it, without keeping it
+    /// open.
+    pub fn handle(&self) -> Handle {
+        Handle(with(|rt| rt.driver.borrow_mut().key_of(self.sock.get())))
+    }
+
+    /// What the system knows of the way to the peer. This is a system call.
+    pub fn path(&self) -> PathState {
+        uniproxy_io::path::state(self.sock.get())
     }
 
     /// Completes when the peer has ended its side or the connection is broken, also while there is
@@ -377,15 +384,26 @@ impl Drop for Leaving {
     }
 }
 
-/// See [`TcpStream::ender`]. Of use only on the thread of the connection.
+/// See [`TcpStream::handle`]. Of use only on the thread of the connection.
 #[derive(Debug, Clone, Copy)]
-pub struct Ender(SockKey);
+pub struct Handle(SockKey);
 
-impl Ender {
+impl Handle {
     /// Ends the connection for both sides: whoever receives from it, now or later, gets an error,
     /// as if it had broken. False if it is closed already.
     pub fn end(self) -> bool {
         try_with(|rt| rt.driver.borrow_mut().end(self.0)).unwrap_or(false)
+    }
+
+    /// As [`TcpStream::path`]. Nothing is known of a connection that is closed.
+    pub fn path(self) -> PathState {
+        try_with(|rt| rt.driver.borrow_mut().path(self.0)).unwrap_or_default()
+    }
+
+    /// The headers of the first packet of the peer, if the listener saves them
+    /// ([`uniproxy_io::sock::ListenOpts::save_syn`]). The system gives them away once.
+    pub fn saved_syn(self) -> Option<Vec<u8>> {
+        try_with(|rt| rt.driver.borrow_mut().saved_syn(self.0)).flatten()
     }
 }
 

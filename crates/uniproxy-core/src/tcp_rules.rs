@@ -12,7 +12,7 @@ use uniproxy_acl::ctx::{Ctx, FrontConn, TlsSession};
 use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
 use uniproxy_buf::Buf;
-use uniproxy_rt::{self as rt, AsyncStream};
+use uniproxy_rt::{self as rt, AsyncStream, TcpStream};
 use uniproxy_rules::{Edits, Phase, Pos, RuleSet, TcpVerdict, Vars};
 
 use crate::gate::Gate;
@@ -21,6 +21,7 @@ use crate::meter::Meter;
 use crate::pace::Pace;
 use crate::greeting::{ClientTls, Ends};
 use crate::proxy_protocol::Tlvs;
+use crate::sessions::Session;
 use crate::visit::Visit;
 
 /// Compiled rules of one listener.
@@ -128,11 +129,20 @@ impl<'a> Place<'a> {
     }
 }
 
+/// What tells of the way to the client.
+#[derive(Clone, Copy)]
+enum Wire<'a> {
+    /// It has just come, and may not stay.
+    New(&'a TcpStream),
+    Session(&'a Session),
+}
+
 /// What the rules see of a TCP connection.
 #[derive(Clone, Copy)]
 pub(crate) struct TcpCtx<'a> {
     at: Place<'a>,
     ends: Ends,
+    wire: Wire<'a>,
     tls: Option<&'a ClientTls>,
     announced: Option<&'a Tlvs>,
     vars: Option<&'a Vars>,
@@ -143,12 +153,12 @@ pub(crate) struct TcpCtx<'a> {
 impl<'a> TcpCtx<'a> {
     /// A client that has been greeted.
     pub(crate) fn of(at: Place<'a>, visit: &'a Visit) -> TcpCtx<'a> {
-        TcpCtx { tls: visit.tls.as_ref(), announced: visit.announced.as_ref(), vars: Some(&visit.vars), ..TcpCtx::accepted(at, visit.ends) }
+        TcpCtx { tls: visit.tls.as_ref(), announced: visit.announced.as_ref(), vars: Some(&visit.vars), ..TcpCtx::accepted(at, visit.ends, Wire::Session(&visit.session)) }
     }
 
     /// One of which nothing is known but where it is from.
-    fn accepted(at: Place<'a>, ends: Ends) -> TcpCtx<'a> {
-        TcpCtx { at, ends, tls: None, announced: None, vars: None, payload: None, may_change: false }
+    fn accepted(at: Place<'a>, ends: Ends, wire: Wire<'a>) -> TcpCtx<'a> {
+        TcpCtx { at, ends, wire, tls: None, announced: None, vars: None, payload: None, may_change: false }
     }
 }
 
@@ -187,6 +197,9 @@ impl Ctx for TcpCtx<'_> {
         match which {
             Fact::Announced(kind) => Some(Sample::Str(self.announced?.get(kind)?.into())),
             Fact::ClientHello | Fact::ClientChain | Fact::CrtName => self.tls?.fact(which),
+            Fact::ClientPath(what) if let Wire::New(client) = self.wire => crate::path::sample(&client.path(), what),
+            Fact::ClientSyn if let Wire::New(client) = self.wire => Some(Sample::Bin(client.handle().saved_syn()?.into())),
+            Fact::ClientPath(_) | Fact::ClientSyn if let Wire::Session(session) = self.wire => session.fact(which),
             _ => self.at.fact(which),
         }
     }
@@ -214,9 +227,9 @@ fn refused(v: &TcpVerdict) -> bool {
 }
 
 /// `connection` rules, at accept, and what they set. `false`: drop the connection.
-pub(crate) fn on_connection(r: &TcpRules, at: Place<'_>, ends: Ends, vars: &mut Vars) -> bool {
+pub(crate) fn on_connection(r: &TcpRules, at: Place<'_>, client: &TcpStream, ends: Ends, vars: &mut Vars) -> bool {
     let mut edits = Edits::default();
-    let verdict = r.connection.eval_tcp(&TcpCtx::accepted(at, ends), &mut Scratch::default(), &mut edits, true);
+    let verdict = r.connection.eval_tcp(&TcpCtx::accepted(at, ends, Wire::New(client)), &mut Scratch::default(), &mut edits, true);
     vars.keep(&edits);
     !refused(&verdict)
 }

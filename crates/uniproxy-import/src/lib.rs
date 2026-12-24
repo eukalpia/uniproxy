@@ -41,6 +41,9 @@ use interp::{Ctx, GlobalOpts, Proxy};
 use sections::{Directive, Kind, Section};
 use uniproxy_acl::cond::AclSet;
 
+/// Так начинается сообщение о том, что импортёр сам себя не понял: это ошибка импортёра, а не файла.
+pub const OWN_BUG: &str = "сгенерированный конфиг не прошёл проверку UniProxy (внутренняя ошибка)";
+
 /// Результат конвертации.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conversion {
@@ -108,10 +111,7 @@ pub fn convert(src: &str, file_name: &str, base_dir: Option<&Path>) -> Conversio
         let text: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
         diags.error(
             0,
-            format!(
-                "сгенерированный конфиг не прошёл проверку UniProxy (внутренняя ошибка): {}",
-                text.join("; ")
-            ),
+            format!("{OWN_BUG}: {}", text.join("; ")),
         );
         return failed(diags);
     }

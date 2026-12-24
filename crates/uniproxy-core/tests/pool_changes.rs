@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
 use uniproxy_core::health::{CheckParams, check_server};
@@ -146,23 +146,21 @@ fn hashed_clients_stay_where_they_are_when_another_server_goes() {
 #[test]
 fn many_threads_pick_while_the_list_changes() {
     let pool = pool(&["a", "b"], Algo::RoundRobin);
-    let stop = AtomicBool::new(false);
+    // The list changes only when all threads are picking.
+    let (stop, begin) = (AtomicBool::new(false), Barrier::new(5));
     std::thread::scope(|scope| {
-        let pickers: Vec<_> = (0..4)
-            .map(|thread| {
-                let (pool, stop) = (&pool, &stop);
-                scope.spawn(move || {
-                    let picker = pool.picker(thread);
-                    let mut served = 0u64;
-                    while !stop.load(Ordering::Relaxed) {
-                        let lease = picker.pick(client(), &[]).expect("a is always there");
-                        assert!(lease.server().active() > 0);
-                        served += 1;
-                    }
-                    served
-                })
-            })
-            .collect();
+        for thread in 0..4 {
+            let (pool, stop, begin) = (&pool, &stop, &begin);
+            scope.spawn(move || {
+                let picker = pool.picker(thread);
+                begin.wait();
+                while !stop.load(Ordering::Relaxed) {
+                    let lease = picker.pick(client(), &[]).expect("a is always there");
+                    assert!(lease.server().active() > 0);
+                }
+            });
+        }
+        begin.wait();
         for round in 0..200 {
             let c = pool.add(named("c", 100 + round)).unwrap();
             c.set_admin_state(AdminState::Ready);
@@ -175,7 +173,6 @@ fn many_threads_pick_while_the_list_changes() {
             }
         }
         stop.store(true, Ordering::Relaxed);
-        assert!(pickers.into_iter().all(|p| p.join().unwrap() > 0));
     });
     assert!(pool.servers().iter().all(|s| s.active() == 0));
     assert_eq!(ids(&pool).len(), 2);

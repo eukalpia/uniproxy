@@ -25,6 +25,7 @@ mod jwt;
 mod mqtt;
 mod multi_value;
 mod names;
+mod path;
 mod pattern;
 mod payload_fetch;
 mod proptest_parse;

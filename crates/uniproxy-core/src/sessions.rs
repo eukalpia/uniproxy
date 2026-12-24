@@ -20,9 +20,11 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
+use uniproxy_acl::fact::Fact;
+use uniproxy_acl::sample::Sample;
 use uniproxy_addr::Addr;
 use uniproxy_config::model::CloseSpread;
-use uniproxy_rt::{self as rt, Ender, TcpStream};
+use uniproxy_rt::{self as rt, Handle, PathState, TcpStream};
 
 use crate::errand;
 use crate::gate::{Full, Gate};
@@ -71,11 +73,18 @@ struct Came {
     line: Line,
 }
 
-/// The way to a client, as something that can be broken.
+/// The way to a client: it can be broken, and it has a state.
 enum Line {
-    Socket(Ender),
-    /// One of many on a socket. The function breaks it, and says whether it was open.
-    Other(Box<dyn Fn() -> bool>),
+    Socket(Handle),
+    /// One of many on a socket.
+    Other(Box<dyn Way>),
+}
+
+/// The way to a client that has no socket of its own.
+pub trait Way {
+    /// Breaks it, and says whether it was open.
+    fn end(&self) -> bool;
+    fn path(&self) -> PathState;
 }
 
 impl Line {
@@ -83,7 +92,14 @@ impl Line {
     fn end(&self) -> bool {
         match self {
             Line::Socket(socket) => socket.end(),
-            Line::Other(end) => end(),
+            Line::Other(way) => way.end(),
+        }
+    }
+
+    fn path(&self) -> PathState {
+        match self {
+            Line::Socket(socket) => socket.path(),
+            Line::Other(way) => way.path(),
         }
     }
 }
@@ -135,13 +151,12 @@ impl Session {
     /// Puts a connection that has just come through `door` on the list of this thread. It rests
     /// until something is done for it.
     pub fn begin(door: &Rc<Door>, socket: &TcpStream, client: Addr) -> Session {
-        Session::through(door, Line::Socket(socket.ender()), client)
+        Session::through(door, Line::Socket(socket.handle()), client)
     }
 
-    /// The same for a connection without a socket of its own. `end` breaks it, and says whether it
-    /// was open.
-    pub fn begin_with(door: &Rc<Door>, client: Addr, end: impl Fn() -> bool + 'static) -> Session {
-        Session::through(door, Line::Other(Box::new(end)), client)
+    /// The same for a connection without a socket of its own.
+    pub fn begin_with(door: &Rc<Door>, client: Addr, way: impl Way + 'static) -> Session {
+        Session::through(door, Line::Other(Box::new(way)), client)
     }
 
     fn through(door: &Rc<Door>, line: Line, client: Addr) -> Session {
@@ -189,6 +204,16 @@ impl Session {
             task: RefCell::default(),
             at: 0,
         }))
+    }
+
+    /// What the system knows of the way to the client, for the rules. Each time is a system call.
+    pub fn fact(&self, which: Fact) -> Option<Sample<'static>> {
+        let line = &self.0.came.as_ref()?.line;
+        match (which, line) {
+            (Fact::ClientPath(what), _) => crate::path::sample(&line.path(), what),
+            (Fact::ClientSyn, Line::Socket(socket)) => Some(Sample::Bin(socket.saved_syn()?.into())),
+            _ => None,
+        }
     }
 
     /// As `show sess` prints it and `shutdown session` takes it.

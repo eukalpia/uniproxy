@@ -201,6 +201,7 @@ listen:
     interface: eth0               # Linux: SO_BINDTODEVICE, нужны права
     v4v6: true                    # IPv4 и IPv6 на одном сокете, для адреса [::] (v6only: true — только IPv6)
     transparent: true             # Linux: IP_TRANSPARENT, нужен CAP_NET_ADMIN
+    save_syn: ip                  # Linux: TCP_SAVE_SYN — первый пакет клиента для fc_saved_syn (ip, ethernet, off)
     tcp_user_timeout: 30s         # Linux: TCP_USER_TIMEOUT принятых соединений
     keepalive: {idle: 2m, interval: 30s, count: 5}   # или true: SO_KEEPALIVE с настройками ОС
     nolinger: true                # закрытие сбросом, см. раздел «Сокеты»
@@ -211,8 +212,8 @@ listen:
 
 У файла unix-сокета свои ключи: `mode`, `user`, `group`.
 
-Опции `backlog`, `defer_accept`, `tfo`, `mss`, `interface`, `v4v6`/`v6only`, `transparent`
-задаёт мастер, когда открывает сокет. Их нельзя поменять на SIGHUP: перезагрузка с другими
+Опции `backlog`, `defer_accept`, `tfo`, `mss`, `interface`, `v4v6`/`v6only`, `transparent`,
+`save_syn` задаёт мастер, когда открывает сокет. Их нельзя поменять на SIGHUP: перезагрузка с другими
 значениями отклоняется, и нужен перезапуск. `keepalive`, `nolinger` и `tcp_user_timeout`
 применяются к каждому принятому соединению и обновляются при перезагрузке.
 
@@ -717,6 +718,8 @@ sites:
 поэтому соседние сайты на том же порту сертификат не спрашивают. Соединение без сертификата
 (например, без SNI) к такому сайту получает 421. В правилах: `ssl_c_used`, `ssl_c_verify`,
 `ssl_c_der`.
+
+**Путь к клиенту и серверу (7.3.3).** `fc_rtt`, `fc_rttvar`, `bc_rtt`, `bc_rttvar` — время до собеседника и обратно и его разброс, в миллисекундах или, с аргументом `us`, в микросекундах. `fc_unacked`, `fc_sacked`, `fc_lost`, `fc_retrans`, `fc_fackets`, `fc_reordering` — состояние соединения в пакетах. Всё это знает ядро: Linux отвечает на всё, macOS — только на времена (с точностью до миллисекунды), по HTTP/3 известны `fc_rtt` и `fc_lost`. Чего система не говорит, того у выборки нет: условие ложно, в журнале пусто. Каждое чтение — системный вызов. `fc_saved_syn` — заголовки первого пакета клиента, если у слушателя включён `save_syn`; ядро отдаёт их один раз, поэтому сохраните их в переменную, если они нужны дважды.
 
 **Выборки TLS в правилах (7.3.4).** `ssl_c_chain_der` и `ssl_c_r_dn` — цепочка клиента как он её прислал и имя корневого CA, к которому она ведёт. `ssl_s_*` (`ssl_s_der`, `ssl_s_s_dn`, `ssl_s_chain_der` и др.) — сертификат бэкенда; их видят правила `http-response` и журнал, у TCP-правил бэкенда нет. `ssl_bc_sni` — SNI, посланный бэкенду. `ssl_fc_crtname` — имя сертификата, как оно записано в конфигурации. `ssl_fc_cipherlist_bin/hex/str/xxh`, `ssl_fc_extlist_bin`, `ssl_fc_eclist_bin`, `ssl_fc_ecformats_bin`, `ssl_fc_sigalgs_bin`, `ssl_fc_supported_versions_bin`, `ssl_fc_protocol_hello_id` — ClientHello, как его прислал клиент; аргумент `1` убирает GREASE. Прокси хранит ClientHello и цепочки только тогда, когда правило, формат журнала или ACL их читает; иначе рукопожатие ничего лишнего не копирует. `ssl_c_err`, `ssl_c_ca_err` и `ssl_c_ca_err_depth` всегда 0: неверный сертификат срывает рукопожатие раньше правил, а `crt-ignore-err` и `ca-ignore-err` не переносятся.
 
@@ -2281,6 +2284,7 @@ on this system`). Так недоступная опция не теряется
 | `mss` (слушающий сокет) | да | нет (`TCP_MAXSEG` на macOS только у соединённого сокета) |
 | `interface` | да, нужны права | нет |
 | `transparent` | да, нужен `CAP_NET_ADMIN` | нет |
+| `save_syn` | да | нет |
 | `tcp_user_timeout` | да | нет |
 | `source`, `server_keepalive`, `server_nolinger` | да | да |
 

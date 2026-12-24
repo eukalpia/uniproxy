@@ -13,7 +13,7 @@
 | Глобальная секция (3.x) | 319 | 57 | 17 | 22 | 110 | 113 | 41.9% |
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 73 | 57 | 11 | 4 | 56 | 57.1% |
 | Действия правил (4.3 / 4.4) | 82 | 40 | 14 | 3 | 10 | 15 | 69.4% |
-| Опции bind (5.1) | 82 | 33 | 7 | 5 | 8 | 29 | 56.1% |
+| Опции bind (5.1) | 82 | 34 | 7 | 5 | 8 | 28 | 57.4% |
 | Опции server и default-server (5.2) | 129 | 65 | 20 | 2 | 5 | 37 | 62.1% |
 | Секция resolvers (5.3.2) | 7 | 3 | 3 | 1 | 0 | 0 | 78.6% |
 | Кеш (6.2) | 7 | 5 | 1 | 0 | 0 | 1 | 78.6% |
@@ -21,7 +21,7 @@
 | Методы сопоставления ACL, -m (7.1.x) | 11 | 11 | 0 | 0 | 0 | 0 | 100.0% |
 | Конвертеры (7.3.1) | 181 | 168 | 2 | 0 | 2 | 9 | 94.4% |
 | Выборки: внутреннее состояние (7.3.2) | 62 | 49 | 2 | 0 | 0 | 11 | 80.6% |
-| Выборки: уровень 4 (7.3.3) | 239 | 167 | 54 | 0 | 1 | 17 | 81.5% |
+| Выборки: уровень 4 (7.3.3) | 239 | 178 | 54 | 0 | 1 | 6 | 86.1% |
 | Выборки: уровень 5 (7.3.4) | 116 | 70 | 8 | 0 | 26 | 12 | 82.2% |
 | Выборки: буфер, уровень 6 (7.3.5) | 32 | 23 | 3 | 0 | 0 | 6 | 76.6% |
 | Выборки: HTTP, уровень 7 (7.3.6) | 97 | 88 | 6 | 0 | 0 | 3 | 93.8% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 44 | 55 | 0 | 7 | 48 | 48.6% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 0 | 0 | 10 | 0.0% |
-| **Итого** | **2035** | **1059** | **314** | **50** | **174** | **438** | **68.0%** |
+| **Итого** | **2035** | **1071** | **314** | **50** | **174** | **426** | **68.7%** |
 
 ## Обозначения статусов
 
@@ -754,7 +754,7 @@
 | `ssl-min-ver` | 5.1 (стр. 19103) | done | tls.min_version -> crates/uniproxy-tls/src/params.rs (TlsParams::versions); тесты min_1_3_refuses_a_client_that_offers_only_1_2, tls_1_0_and_1_1_are_named_as_unsupported | TLS 1.0 и 1.1 не поддерживаются (ошибка конфигурации с пояснением) |
 | `strict-sni` | 5.1 (стр. 19109) | done | без tls.default_cert (в tcp — без tls.cert) -> crates/uniproxy-tls/src/cert.rs (CertStore::resolve); тесты unknown_names_get_the_default_certificate_or_are_refused, without_a_certificate_for_all_an_unknown_name_is_refused, strict_sni_refuses_unknown_names_and_has_no_default_certificate, two_frontends_that_disagree_about_strict_sni_are_an_error | у нас это умолчание. HTTPS-слушатель один: фронтенды с разным strict-sni — ошибка импорта |
 | `tcp-md5sig` | 5.1 (стр. 19119) | todo |  |  |
-| `tcp-ss` | 5.1 (стр. 19129) | todo |  |  |
+| `tcp-ss` | 5.1 (стр. 19129) | done | listen.<…>.save_syn: ip \| ethernet (crates/uniproxy-io/src/sockopt.rs); тесты the_first_packet_is_saved_as_tcp_ss_says, the_first_packet_is_given_once_if_it_was_saved | только Linux |
 | `tcp-ut` | 5.1 (стр. 19142) | done | listen.*.tcp_user_timeout -> crates/uniproxy-io/src/sockopt.rs set_user_timeout; тест tcp_user_timeout_is_read_back_on_linux | Linux (TCP_USER_TIMEOUT), для принятых соединений. На macOS конфиг не загружается. |
 | `tfo` | 5.1 (стр. 19155) | done | listen.*.tfo -> crates/uniproxy-io/src/sockopt.rs set_tfo_listen; тест tfo_queue_is_accepted_on_the_listener | TCP_FASTOPEN на слушающем сокете: Linux (длина очереди 128), macOS (включение). Клиентская сторона TFO: server_tfo, только Linux. |
 | `thread` | 5.1 (стр. 19168) | todo |  |  |
@@ -1238,8 +1238,8 @@
 | `bc_http_major` | 7.3.3 (стр. 25965) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers; тест an_http1_request_goes_out_as_http2_and_its_answer_comes_back (crates/uniproxy-http/tests/h2_backend.rs) |  |
 | `bc_nb_streams` | 7.3.3 (стр. 25966) | todo |  |  |
 | `bc_reused` | 7.3.3 (стр. 25967) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers |  |
-| `bc_rtt` | 7.3.3 (стр. 25968) | todo |  |  |
-| `bc_rttvar` | 7.3.3 (стр. 25969) | todo |  |  |
+| `bc_rtt` | 7.3.3 (стр. 25968) | done | crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs) |  |
+| `bc_rttvar` | 7.3.3 (стр. 25969) | done | crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs) |  |
 | `bc_settings_streams_limit` | 7.3.3 (стр. 25970) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers; тест an_http1_request_goes_out_as_http2_and_its_answer_comes_back (crates/uniproxy-http/tests/h2_backend.rs) |  |
 | `bc_src` | 7.3.3 (стр. 25971) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers |  |
 | `bc_src_port` | 7.3.3 (стр. 25972) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты backend_fetches_describe_the_server_that_answered, backend_source_is_absent_when_the_socket_has_no_local_address, backend_fetches_fail_before_a_backend_answers |  |
@@ -1273,26 +1273,26 @@
 | `fc_err` | 7.3.3 (стр. 26000) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты front_http_version_and_error_fields |  |
 | `fc_err_name` | 7.3.3 (стр. 26001) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты front_http_version_and_error_fields |  |
 | `fc_err_str` | 7.3.3 (стр. 26002) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты front_http_version_and_error_fields |  |
-| `fc_fackets` | 7.3.3 (стр. 26003) | todo |  |  |
+| `fc_fackets` | 7.3.3 (стр. 26003) | done | crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs) | только Linux, как в HAProxy; на других системах выборки нет |
 | `fc_glitches` | 7.3.3 (стр. 26004) | todo |  |  |
 | `fc_http_major` | 7.3.3 (стр. 26005) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты front_http_version_and_error_fields, h2c_front_connection_reports_http_major_2_and_a_stream_limit_is_unknown |  |
-| `fc_lost` | 7.3.3 (стр. 26006) | todo |  |  |
+| `fc_lost` | 7.3.3 (стр. 26006) | done | crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs) | только Linux, как в HAProxy; на других системах выборки нет |
 | `fc_nb_streams` | 7.3.3 (стр. 26007) | todo |  |  |
 | `fc_pp_authority` | 7.3.3 (стр. 26008) | done | crates/uniproxy-acl/src/fetch/facts.rs; тест a_header_and_the_client_hello_in_one_packet | как purge server, для всех серверов бэкенда |
 | `fc_pp_tlv` | 7.3.3 (стр. 26009) | done | crates/uniproxy-acl/src/fetch/announced.rs; тесты a_header_and_the_client_hello_in_one_packet, fields_are_found_by_their_type | из нескольких полей одного типа — первое; HAProxy перебирает все |
 | `fc_pp_unique_id` | 7.3.3 (стр. 26010) | partial | crates/uniproxy-acl/src/fetch/facts.rs | общий путь с fc_pp_authority; своего теста нет |
 | `fc_rcvd_proxy` | 7.3.3 (стр. 26011) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты front_http_version_and_error_fields, the_log_line_of_a_tls_request_has_the_facts_of_its_connection |  |
-| `fc_reordering` | 7.3.3 (стр. 26012) | todo |  |  |
-| `fc_retrans` | 7.3.3 (стр. 26013) | todo |  |  |
-| `fc_rtt` | 7.3.3 (стр. 26014) | todo |  |  |
-| `fc_rttvar` | 7.3.3 (стр. 26015) | todo |  |  |
-| `fc_sacked` | 7.3.3 (стр. 26016) | todo |  |  |
-| `fc_saved_syn` | 7.3.3 (стр. 26017) | todo |  |  |
+| `fc_reordering` | 7.3.3 (стр. 26012) | done | crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs) | только Linux, как в HAProxy; на других системах выборки нет |
+| `fc_retrans` | 7.3.3 (стр. 26013) | done | crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs) | только Linux, как в HAProxy; на других системах выборки нет |
+| `fc_rtt` | 7.3.3 (стр. 26014) | done | crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs) |  |
+| `fc_rttvar` | 7.3.3 (стр. 26015) | done | crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs) |  |
+| `fc_sacked` | 7.3.3 (стр. 26016) | done | crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs) | только Linux, как в HAProxy; на других системах выборки нет |
+| `fc_saved_syn` | 7.3.3 (стр. 26017) | done | crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тест the_first_packet_is_given_once_if_it_was_saved (uniproxy-io) | только Linux; ядро отдаёт заголовки один раз |
 | `fc_settings_streams_limit` | 7.3.3 (стр. 26018) | partial | crates/uniproxy-acl/src/fetch/conn.rs; тесты http2_front_connection_has_no_known_stream_limit | HTTP/1.x: 1. Для HTTP/2 лимит согласован с клиентом и не сохраняется, выборка отсутствует |
 | `fc_src` | 7.3.3 (стр. 26019) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты front_addresses_are_the_accepted_ones, front_addresses_come_from_the_accepted_pair_not_from_src_and_dst |  |
 | `fc_src_is_local` | 7.3.3 (стр. 26020) | partial | crates/uniproxy-acl/src/fetch/conn.rs; тесты front_addresses_are_the_accepted_ones | локальным считается только loopback, как у src_is_local (fetch/conn.rs) |
 | `fc_src_port` | 7.3.3 (стр. 26021) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты front_addresses_are_the_accepted_ones, front_addresses_come_from_the_accepted_pair_not_from_src_and_dst |  |
-| `fc_unacked` | 7.3.3 (стр. 26022) | todo |  |  |
+| `fc_unacked` | 7.3.3 (стр. 26022) | done | crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs) | только Linux, как в HAProxy; на других системах выборки нет |
 | `fe_tarpit_timeout` | 7.3.3 (стр. 26023) | done | crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест the_tarpit_of_the_site_and_that_of_the_request (crates/uniproxy-http/tests/facts.rs) |  |
 | `fe_client_timeout` | 7.3.3 (стр. 26024) | done | crates/uniproxy-acl/src/fetch/facts.rs, crates/uniproxy-http/src/place.rs; тест rules_know_the_limit (crates/uniproxy-http/tests/client_timeouts.rs) |  |
 | `fe_defbe` | 7.3.3 (стр. 26025) | n/a |  | У сайта нет бэкенда по умолчанию: маршрут выбирается по пути, методу и заголовкам. Имя выбранного — be_name |

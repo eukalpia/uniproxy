@@ -87,14 +87,15 @@ pub async fn serve_https_with(
     }
 }
 
-/// The TLS server configurations of the HTTPS listener: the default one, and one per site with
-/// client authentication, chosen by SNI after the ClientHello.
+/// The TLS server configurations of the HTTPS listener: the default one, and those of sites that
+/// need another, chosen by SNI after the ClientHello. As with the sites themselves, an exact name
+/// goes before a pattern.
 pub struct TlsConfigs {
     default: uniproxy_tls::ListenerTls,
     /// Exact host names, lowercase.
     exact: std::collections::HashMap<String, uniproxy_tls::ListenerTls>,
-    /// `*.suffix` hosts: (".suffix", configuration).
-    wildcard: Vec<(String, uniproxy_tls::ListenerTls)>,
+    /// `*.parent` hosts, by the parent, lowercase.
+    wildcard: std::collections::HashMap<String, uniproxy_tls::ListenerTls>,
 }
 
 impl TlsConfigs {
@@ -102,7 +103,7 @@ impl TlsConfigs {
         TlsConfigs {
             default: uniproxy_tls::ListenerTls::Fixed(default),
             exact: Default::default(),
-            wildcard: Vec::new(),
+            wildcard: Default::default(),
         }
     }
 
@@ -117,30 +118,21 @@ impl TlsConfigs {
     }
 
     fn put(&mut self, host: &str, tls: uniproxy_tls::ListenerTls) {
-        match host.strip_prefix('*') {
-            Some("") => self.default = tls,
-            Some(suffix) => self.wildcard.push((suffix.to_ascii_lowercase(), tls)),
-            None => {
-                self.exact.insert(host.to_ascii_lowercase(), tls);
-            }
+        let host = host.to_ascii_lowercase();
+        if host == "*" {
+            self.default = tls;
+        } else if let Some(parent) = host.strip_prefix("*.") {
+            self.wildcard.insert(parent.to_owned(), tls);
+        } else {
+            self.exact.insert(host, tls);
         }
     }
 
     /// The configuration of a handshake that starts now, for the SNI it asked for.
     pub(crate) fn for_sni(&self, sni: Option<&str>) -> std::sync::Arc<rustls::ServerConfig> {
         let Some(name) = sni.map(str::to_ascii_lowercase) else { return self.default.get() };
-        if let Some(c) = self.exact.get(&name) {
-            return c.get();
-        }
-        for (suffix, c) in &self.wildcard {
-            if let Some(label) = name.strip_suffix(suffix.as_str())
-                && !label.is_empty()
-                && !label.contains('.')
-            {
-                return c.get();
-            }
-        }
-        self.default.get()
+        let by_parent = || self.wildcard.get(name.split_once('.').filter(|(label, _)| !label.is_empty())?.1);
+        self.exact.get(&name).or_else(by_parent).unwrap_or(&self.default).get()
     }
 }
 

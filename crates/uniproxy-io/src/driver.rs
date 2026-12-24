@@ -24,6 +24,7 @@ use std::time::Duration;
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 
+use crate::path::{self, PathState};
 use crate::sock::{self, Sock};
 use crate::send::{send, send_parts};
 use crate::sys::{self, cvt, uninterrupted, would_block};
@@ -309,6 +310,18 @@ impl Driver {
         // It fails only if the peer has gone already.
         let _ = sock::shutdown_fd(key.fd, libc::SHUT_RDWR);
         true
+    }
+
+    /// The state of the way to the peer of the socket that `key` names. Nothing is known of one that
+    /// is closed.
+    pub fn path(&mut self, key: SockKey) -> PathState {
+        self.slot(key).and_then(|_| path::state_of(key.fd)).unwrap_or_default()
+    }
+
+    /// The headers of the first packet that came to the socket that `key` names, if the listener
+    /// saves them. They are given once.
+    pub fn saved_syn(&mut self, key: SockKey) -> Option<Vec<u8>> {
+        self.slot(key).and_then(|_| path::saved_syn_of(key.fd))
     }
 
     /// Tells when the peer of the connected socket that `key` names has ended its side, or the

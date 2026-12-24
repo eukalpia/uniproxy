@@ -6,7 +6,7 @@ use super::tls_versions::Versions;
 use crate::lexer::Word;
 use crate::time;
 use std::time::Duration;
-use uniproxy_config::model::{Address, CipherOrder, ListenOptions, TlsPolicy};
+use uniproxy_config::model::{Address, CipherOrder, ListenOptions, SaveSyn, TlsPolicy};
 use uniproxy_config::value;
 
 #[derive(Debug, Clone, Default)]
@@ -115,6 +115,14 @@ pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize,
                     Err(e) => cx.diags.error(line, format!("bind tcp-ut: {e}")),
                 }
             }
+        }
+        "tcp-ss" => {
+            let v = value(args, i, opt, line, cx);
+            b.sock.save_syn = match v.and_then(|v| bounded(v, 0, 2, opt, line, cx)) {
+                Some(1) => Some(SaveSyn::Ip),
+                Some(2) => Some(SaveSyn::Ethernet),
+                _ => None,
+            };
         }
         "defer-accept" => b.sock.defer_accept = true,
         "tfo" => b.sock.tfo = true,

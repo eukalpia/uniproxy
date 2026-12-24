@@ -96,7 +96,7 @@ pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>,
         // make a flood cheap, so whom they turn away gets no line in the log either.
         let mut vars = Vars::default();
         let welcome = || match &cfg.rules {
-            Some(rules) => tcp_rules::on_connection(rules, Place { gate: &cfg.gate, pool: picker.pool(), meter: &meter }, ends, &mut vars),
+            Some(rules) => tcp_rules::on_connection(rules, Place { gate: &cfg.gate, pool: picker.pool(), meter: &meter }, &client, ends, &mut vars),
             None => true,
         };
         let Some(place) = cfg.gate.enter_if(welcome).await else {
@@ -143,6 +143,8 @@ async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &T
             Conn::Tls(client)
         }
     };
+    // Goes before the client does: the journal may ask for the state of its connection.
+    let mut visit = visit;
     visit.greeted = visit.since.elapsed();
     visit.session.works();
 
@@ -170,6 +172,7 @@ async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &T
         return meter.abandoned(visit.server.as_deref().map(Arc::as_ref));
     };
     let Some((server, lease, took)) = found else { return };
+    visit.to_server = Some(server.tcp().handle());
     let session = meter.session(lease.seat(), took);
     let moved = |way, n| {
         let sum = if way == Way::Up { &visit.up } else { &visit.down };
@@ -199,6 +202,7 @@ async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &T
         End::ClientLost => "CD",
         End::ServerLost => server.fate().end("SD"),
     };
+    drop(visit); // while both connections are there
 }
 
 /// Tries up to `1 + retries` servers, never the same server twice for one client. Also says how

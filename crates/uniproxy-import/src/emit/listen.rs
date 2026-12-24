@@ -2,7 +2,7 @@
 //! of a TCP listener.
 use super::{addr, quote};
 use crate::time::format_ms;
-use uniproxy_config::model::{AccessLog, Address, CertRef, ListenOptions, LogConfig, LogFormat, SendHostname, SiteLog, TcpTls, TlsPolicy, TlsVersion, curve_names, suites_of_version};
+use uniproxy_config::model::{AccessLog, Address, CertRef, ListenOptions, LogConfig, LogFormat, SaveSyn, SendHostname, SiteLog, TcpTls, TlsPolicy, TlsVersion, curve_names, suites_of_version};
 
 pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
     let mut f = Vec::new();
@@ -29,6 +29,9 @@ pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
     }
     if o.transparent {
         f.push("transparent: true".into());
+    }
+    if let Some(from) = o.save_syn {
+        f.push(format!("save_syn: {}", if from == SaveSyn::Ip { "ip" } else { "ethernet" }));
     }
     if let Some(d) = o.tcp_user_timeout {
         f.push(format!("tcp_user_timeout: {}", quote(&format_ms(d.as_millis() as u64))));

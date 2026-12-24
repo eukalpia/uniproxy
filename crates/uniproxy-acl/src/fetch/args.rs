@@ -115,6 +115,7 @@ fn slots(name: &str) -> &'static [Slot] {
         "var" => &[Name, Str],
         "date" => &[Int, Choice(&["s", "ms", "us"])],
         "accept_date" | "request_date" => &[Choice(&["s", "ms", "us"])],
+        "fc_rtt" | "fc_rttvar" | "bc_rtt" | "bc_rttvar" => &[Choice(&["ms", "us"])],
         "rand" | "uuid" => &[Int],
         "env" => &[Name],
         "fe_conn" | "fe_req_rate" | "fe_sess_rate" => &[Frontend],

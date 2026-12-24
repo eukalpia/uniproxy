@@ -50,6 +50,23 @@ fn rules_know_the_names_and_the_limits_of_their_route() {
     assert_eq!(got, "http 1 a.test_2 4 1000 2000 3000 5000 2 1 1");
 }
 
+/// The numbers themselves are the system's. What it does not tell is empty.
+#[test]
+fn rules_know_the_way_to_the_client_and_to_the_server() {
+    let (b, _) = counting_backend(std::time::Duration::ZERO);
+    let rule = "%[fc_rtt(us)]/%[fc_rttvar(us)]/%[bc_rtt(us)]/%[bc_rttvar(us)]/%[var(txn.early)]/%[fc_lost]/%[fc_retrans]/%[fc_saved_syn,hex]";
+    let got = seen(format!(
+        "sites:\n  a.test:\n    to: [\"{b}\"]\n    http_request:\n      - 'set-var(txn.early) fc_rtt(us)'\n    http_response:\n      \
+         - 'set-header x-seen \"{rule}\"'\n"
+    ));
+    let words: Vec<&str> = got.split('/').collect();
+    for time in &words[..5] {
+        assert!(time.parse::<u32>().is_ok_and(|us| us < 10_000_000), "{got}");
+    }
+    let none_lost = if cfg!(target_os = "linux") { "0" } else { "" };
+    assert_eq!(words[5..], [none_lost, none_lost, ""], "{got}");
+}
+
 #[test]
 fn a_rule_sees_the_limits_as_the_rules_before_it_left_them() {
     let (b, _) = counting_backend(std::time::Duration::ZERO);

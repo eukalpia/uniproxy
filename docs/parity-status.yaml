@@ -1267,6 +1267,11 @@
   status: replaced
   ours: "crates/uniproxy-h1: строгий парсер"
   note: "настраиваемой жёсткости нет, строгость по умолчанию"
+"bind/tcp-ss":
+  status: done
+  ours: "listen.<…>.save_syn: ip | ethernet (crates/uniproxy-io/src/sockopt.rs); тесты the_first_packet_is_saved_as_tcp_ss_says, the_first_packet_is_given_once_if_it_was_saved"
+  note: "только Linux"
+
 "bind/tcp-ut":
   status: done
   ours: "listen.*.tcp_user_timeout -> crates/uniproxy-io/src/sockopt.rs set_user_timeout; тест tcp_user_timeout_is_read_back_on_linux"
@@ -3402,6 +3407,57 @@
   status: partial
   ours: "crates/uniproxy-acl/src/fetch/conn.rs; тесты front_addresses_are_the_accepted_ones"
   note: "локальным считается только loopback, как у src_is_local (fetch/conn.rs)"
+
+"fetch-l4/fc_rtt":
+  status: done
+  ours: "crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/fc_rttvar":
+  status: done
+  ours: "crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/bc_rtt":
+  status: done
+  ours: "crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/bc_rttvar":
+  status: done
+  ours: "crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs)"
+
+"fetch-l4/fc_unacked":
+  status: done
+  ours: "crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs)"
+  note: "только Linux, как в HAProxy; на других системах выборки нет"
+
+"fetch-l4/fc_sacked":
+  status: done
+  ours: "crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs)"
+  note: "только Linux, как в HAProxy; на других системах выборки нет"
+
+"fetch-l4/fc_lost":
+  status: done
+  ours: "crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs)"
+  note: "только Linux, как в HAProxy; на других системах выборки нет"
+
+"fetch-l4/fc_retrans":
+  status: done
+  ours: "crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs)"
+  note: "только Linux, как в HAProxy; на других системах выборки нет"
+
+"fetch-l4/fc_fackets":
+  status: done
+  ours: "crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs)"
+  note: "только Linux, как в HAProxy; на других системах выборки нет"
+
+"fetch-l4/fc_reordering":
+  status: done
+  ours: "crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тесты uniproxy-acl/tests/path.rs, rules_know_the_way_to_the_client_and_to_the_server (uniproxy-http/tests/facts.rs)"
+  note: "только Linux, как в HAProxy; на других системах выборки нет"
+
+"fetch-l4/fc_saved_syn":
+  status: done
+  ours: "crates/uniproxy-io/src/path.rs, crates/uniproxy-acl/src/fetch/path.rs; тест the_first_packet_is_given_once_if_it_was_saved (uniproxy-io)"
+  note: "только Linux; ядро отдаёт заголовки один раз"
 
 "fetch-l4/fc_http_major":
   status: done

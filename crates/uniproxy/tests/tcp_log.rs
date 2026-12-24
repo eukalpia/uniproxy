@@ -125,6 +125,17 @@ fn the_rules_of_a_listener_capture_for_its_line() {
     assert_eq!(seen, ["{127|he} he"]);
 }
 
+/// At accept, on the first bytes, and at the end.
+#[test]
+fn a_line_has_the_way_to_the_client_and_to_the_server() {
+    let rules = "    tcp_request:\n      - \"connection set-var(sess.early) fc_rtt(us)\"\n      - \"inspect-delay 5s\"\n      - \"content set-var(sess.later) fc_rtt(us) if { req.len gt 0 }\"\n";
+    let format = "%[var(sess.early)] %[var(sess.later)] %[fc_rtt(us)] %[bc_rtt(us)] %ts";
+    let (seen, ..) = lines("tcp-log-path", &format!("access: stdout, tcp_format: \"{format}\""), rules, &["hello"], 1);
+    let words: Vec<&str> = seen[0].split(' ').collect();
+    assert!(words[..4].iter().all(|us| us.parse::<u32>().is_ok()), "{seen:?}");
+    assert_eq!(words[4], "--");
+}
+
 /// Nothing else reads the ClientHello here: the handshake keeps it for the line alone.
 #[test]
 fn a_line_has_what_the_client_offered_in_its_handshake() {

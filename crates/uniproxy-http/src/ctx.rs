@@ -10,7 +10,9 @@ use uniproxy_acl::sample::Sample;
 use uniproxy_addr::Addr;
 use uniproxy_core::greeting::ClientTls;
 use uniproxy_core::proxy_protocol::Tlvs;
+use uniproxy_core::sessions::Session;
 use uniproxy_h1::{Header, Request, Version};
+use uniproxy_rt::TcpStream;
 
 use crate::client_conn::Speaks;
 use crate::exchange::Exchange;
@@ -27,9 +29,18 @@ pub(crate) struct ConnInfo<'a> {
     pub tls: Option<&'a ClientTls>,
     /// The fields of the PROXY header, if one came first.
     pub announced: Option<&'a Tlvs>,
+    pub session: &'a Session,
 }
 
 impl<'a> ConnInfo<'a> {
+    /// What only the connection itself knows.
+    pub fn fact(&self, which: Fact) -> Option<Sample<'a>> {
+        match which {
+            Fact::ClientPath(_) | Fact::ClientSyn => self.session.fact(which),
+            _ => self.tls?.fact(which),
+        }
+    }
+
     pub fn sni(&self) -> Option<&'a [u8]> {
         self.tls?.sni.as_deref().map(str::as_bytes)
     }
@@ -71,14 +82,16 @@ pub(crate) struct BackendView<'a> {
     pub cert_chain: Option<&'a [u8]>,
     /// The SNI name sent to the backend, when the rules read it.
     pub sni: Option<&'a [u8]>,
+    pub socket: &'a TcpStream,
 }
 
 impl BackendView<'_> {
-    /// `ssl_s_*` and `ssl_bc_sni`: what the backend connection kept for the rules.
+    /// `ssl_s_*` and `ssl_bc_sni`: what the backend connection kept for the rules. And the way to it.
     pub fn fact(&self, which: Fact) -> Option<Sample<'_>> {
         match which {
             Fact::BackendChain => Some(Sample::Bin(Cow::Borrowed(self.cert_chain?))),
             Fact::BackendSni => Some(Sample::Str(Cow::Borrowed(self.sni?))),
+            Fact::ServerPath(what) => uniproxy_core::path::sample(&self.socket.path(), what),
             _ => None,
         }
     }
@@ -211,7 +224,7 @@ impl Ctx for ReqCtx<'_> {
         self.place.counter(name, arg)
     }
     fn fact(&self, which: Fact) -> Option<Sample<'_>> {
-        self.conn.tls.and_then(|t| t.fact(which)).or_else(|| self.known(None).fact(which))
+        self.conn.fact(which).or_else(|| self.known(None).fact(which))
     }
     fn undecided(&self) -> bool {
         self.auth.is_some_and(|a| a.pending.borrow().is_some())
@@ -261,7 +274,7 @@ impl Ctx for ResCtx<'_> {
         self.backend
             .as_ref()
             .and_then(|b| b.fact(which))
-            .or_else(|| self.req.conn.tls.and_then(|t| t.fact(which)))
+            .or_else(|| self.req.conn.fact(which))
             .or_else(|| self.req.known(Some(self.ex)).fact(which))
     }
     fn stick_tables(&self) -> Option<&dyn uniproxy_acl::ctx::StickTables> {
@@ -372,6 +385,7 @@ mod tests {
                 local: Some("192.0.2.10:443".parse().unwrap()),
                 tls,
                 announced: None,
+                session: &Session::unlisted("10.1.2.3:5555".parse().unwrap()),
             },
             req: &req,
             auth: None,

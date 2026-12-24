@@ -81,6 +81,25 @@ pub enum Fact {
     BackendChain,
     /// `ssl_bc_sni`: the SNI sent to the backend server.
     BackendSni,
+    /// `fc_rtt` and its kin: what the system knows of the way to the client.
+    ClientPath(Path),
+    /// `bc_rtt`, `bc_rttvar`: of the way to the server.
+    ServerPath(Path),
+    /// `fc_saved_syn`: the headers of the first packet of the client. They are given once.
+    ClientSyn,
+}
+
+/// What the system knows of the way to a peer. The times are in microseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Path {
+    Rtt,
+    RttVar,
+    Unacked,
+    Sacked,
+    Lost,
+    Retrans,
+    Fackets,
+    Reordering,
 }
 
 /// What a timeout is for.

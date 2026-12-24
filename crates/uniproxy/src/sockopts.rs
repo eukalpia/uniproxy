@@ -8,9 +8,9 @@ use std::net::SocketAddr;
 
 use uniproxy_addr::{Addr, UnixAddr};
 use uniproxy_config::Config;
-use uniproxy_config::model::{Address, ListenOptions, TcpKeepAlive, TcpListener};
+use uniproxy_config::model::{Address, ListenOptions, SaveSyn, TcpKeepAlive, TcpListener};
 use uniproxy_io::privs;
-use uniproxy_io::sock::{self, KeepAlive, ListenOpts, StreamOpts};
+use uniproxy_io::sock::{self, KeepAlive, ListenOpts, StreamOpts, SynFrom};
 use uniproxy_io::sockbuf::Buffers;
 use uniproxy_io::unix::Access;
 use uniproxy_rt::note;
@@ -95,6 +95,10 @@ fn listen_opts(o: &ListenOptions) -> ListenOpts {
         mss: o.mss,
         interface: o.interface.clone(),
         transparent: o.transparent,
+        save_syn: o.save_syn.map(|from| match from {
+            SaveSyn::Ip => SynFrom::Ip,
+            SaveSyn::Ethernet => SynFrom::Ethernet,
+        }),
         access: Access::default(),
     }
 }

@@ -34,8 +34,8 @@ fn pki() -> Pki {
     cp.distinguished_name.push(rcgen::DnType::CommonName, "alice");
     let client_cert = cp.signed_by(&client_key, &issuer).unwrap();
     let server = rcgen::generate_simple_self_signed(vec!["m.test".to_string(), "a.test".to_string()]).unwrap();
-    let mut store = CertStore::new();
-    store.add_pem(server.cert.pem().as_bytes(), server.signing_key.serialize_pem().as_bytes()).unwrap();
+    // It is the default one too: a client may name nobody.
+    let store = CertStore::from_pem(server.cert.pem().as_bytes(), server.signing_key.serialize_pem().as_bytes()).unwrap();
     Pki {
         ca_pem: ca_cert.pem(),
         client_chain: vec![client_cert.der().clone()],
@@ -55,12 +55,22 @@ fn mtls_proxy(pki: &Pki, backend: SocketAddr) -> SocketAddr {
         o => Err(format!("{o:?}")),
     })
     .unwrap();
-    let alpn: &[&[u8]] = &[b"http/1.1"];
-    let mut tls = TlsConfigs::new(server_config(pki.store.clone(), alpn).unwrap());
-    tls.add("m.test", server_config_client_auth(pki.store.clone(), alpn, pki.ca_pem.as_bytes(), true, uniproxy_tls::TLS_1_2_AND_UP).unwrap());
+    let mut tls = TlsConfigs::new(server_config(pki.store.clone(), ALPN).unwrap());
+    tls.add("m.test", asking(pki, &pki.ca_pem, true));
+    listen(Arc::new(svc), tls)
+}
+
+const ALPN: &[&[u8]] = &[b"http/1.1"];
+
+/// A configuration that asks for certificates of this CA.
+fn asking(pki: &Pki, ca_pem: &str, required: bool) -> Arc<rustls::ServerConfig> {
+    server_config_client_auth(pki.store.clone(), ALPN, ca_pem.as_bytes(), required, uniproxy_tls::TLS_1_2_AND_UP).unwrap()
+}
+
+fn listen(svc: Arc<HttpService>, tls: TlsConfigs) -> SocketAddr {
     let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = l.local_addr().unwrap();
-    rt::spawn(serve_https(uniproxy_rt::LocalAccept::Own(l), Rc::new(Worker::new(Arc::new(svc), 0, None)), Arc::new(tls)));
+    rt::spawn(serve_https(uniproxy_rt::LocalAccept::Own(l), Rc::new(Worker::new(svc, 0, None)), Arc::new(tls)));
     addr
 }
 
@@ -114,13 +124,36 @@ fn client_certificates_are_required_only_for_the_site_that_asks() {
         assert!(without.is_err() || without.as_ref().is_ok_and(|r| r.is_empty()), "served without a client cert: {without:?}");
         let other = request(&pki, p, Some("a.test"), "a.test", false).await.expect("a site without client_auth");
         assert!(other.starts_with(b"HTTP/1.1 200"));
-        // No SNI: either no certificate is served at all (handshake refused), or the default
-        // config (no client certificate asked) reaches the mTLS site, which must answer 421.
-        match request(&pki, p, None, "m.test", false).await {
-            Err(_) => {}
-            Ok(r) => assert!(r.starts_with(b"HTTP/1.1 421"), "{}", String::from_utf8_lossy(&r)),
-        }
+        // Without SNI the default configuration asks for nothing, and the site is not served.
+        let nameless = request(&pki, p, None, "m.test", false).await.unwrap();
+        assert!(nameless.starts_with(b"HTTP/1.1 421"), "{}", String::from_utf8_lossy(&nameless));
         assert_eq!(b.seen.borrow().len(), 2, "only the two allowed requests reached the backend");
+    });
+}
+
+/// `*` asks for certificates of one CA, `m.test` and `a.test` for those of another. A client that
+/// names nobody in its handshake is met by `*`: what it shows there says nothing to the others.
+#[test]
+fn a_certificate_counts_only_where_it_was_asked_for() {
+    rt::block_on(async {
+        let (theirs, ours) = (pki(), pki());
+        let b = backend(|_| ok("secret"));
+        let auth = |verify| format!("    to: [\"{}\"]\n    client_auth: {{ ca: /unused.pem, verify: {verify} }}\n", b.addr);
+        let yaml = format!("sites:\n  \"*\":\n{}  m.test:\n{}  a.test:\n{}", auth("required"), auth("required"), auth("optional"));
+        let mut tls = TlsConfigs::new(server_config(ours.store.clone(), ALPN).unwrap());
+        tls.add("*", asking(&ours, &ours.ca_pem, true));
+        tls.add("m.test", asking(&ours, &theirs.ca_pem, true));
+        tls.add("a.test", asking(&ours, &theirs.ca_pem, false));
+        let p = listen(service(&yaml, HttpOptions::default()), tls);
+        let status = async |sni, host| {
+            let answer = request(&ours, p, sni, host, true).await.unwrap_or_else(|e| panic!("{sni:?} {host}: {e}"));
+            String::from_utf8_lossy(&answer[9..12]).into_owned()
+        };
+        assert_eq!(status(None, "other.test").await, "200", "the site that met the client");
+        for host in ["m.test", "a.test"] {
+            assert_eq!(status(None, host).await, "421", "{host}");
+        }
+        assert_eq!(b.seen.borrow().len(), 1);
     });
 }
 

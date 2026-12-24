@@ -422,8 +422,7 @@ impl uniproxy_acl::ctx::Ctx for LogCtx<'_> {
     fn fact(&self, which: Fact) -> Option<Sample<'_>> {
         self.0
             .conn
-            .tls
-            .and_then(|t| t.fact(which))
+            .fact(which)
             .or_else(|| self.0.ex.back.as_ref().and_then(|b| b.fact(which)))
             .or_else(|| Known { place: self.0.place, came: self.0.came, txn: self.0.txn, ex: Some(self.0.ex), announced: self.0.conn.announced }.fact(which))
     }

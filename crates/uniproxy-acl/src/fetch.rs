@@ -58,6 +58,7 @@ mod http_ip;
 mod misc;
 mod not_impl;
 mod parse;
+mod path;
 mod process;
 mod stick;
 mod suite_names;
@@ -291,6 +292,15 @@ static TABLE: &[FetchDef] = &[
     fetch!("fc_dst_port", NONE, Int, conn::fc_dst_port),
     fetch!("fc_dst_is_local", NONE, Bool, conn::fc_dst_is_local),
     fetch!("fc_http_major", NONE, Int, conn::fc_http_major),
+    fetch!("fc_rtt", upto(0, 1), Int, path::fc_rtt),
+    fetch!("fc_rttvar", upto(0, 1), Int, path::fc_rttvar),
+    fetch!("fc_unacked", NONE, Int, path::fc_unacked),
+    fetch!("fc_sacked", NONE, Int, path::fc_sacked),
+    fetch!("fc_lost", NONE, Int, path::fc_lost),
+    fetch!("fc_retrans", NONE, Int, path::fc_retrans),
+    fetch!("fc_fackets", NONE, Int, path::fc_fackets),
+    fetch!("fc_reordering", NONE, Int, path::fc_reordering),
+    fetch!("fc_saved_syn", NONE, Bin, path::fc_saved_syn),
     fetch!("fc_err", NONE, Int, conn::fc_err),
     fetch!("fc_err_name", NONE, Str, conn::fc_err_name),
     fetch!("fc_err_str", NONE, Str, conn::fc_err_str),
@@ -303,6 +313,8 @@ static TABLE: &[FetchDef] = &[
     fetch!("bc_src", NONE, Ip, conn::bc_src),
     fetch!("bc_src_port", NONE, Int, conn::bc_src_port),
     fetch!("bc_http_major", NONE, Int, conn::bc_http_major),
+    fetch!("bc_rtt", upto(0, 1), Int, path::bc_rtt),
+    fetch!("bc_rttvar", upto(0, 1), Int, path::bc_rttvar),
     fetch!("bc_settings_streams_limit", NONE, Int, conn::bc_settings_streams_limit),
     fetch!("bc_reused", NONE, Bool, conn::bc_reused),
     fetch!("bc_err", NONE, Int, conn::bc_err),

@@ -111,6 +111,7 @@ pub(crate) struct Back {
     /// The chain the backend presented, and the SNI sent to it: kept only when the rules read them.
     pub cert_chain: Option<Vec<u8>>,
     pub sni: Option<Vec<u8>>,
+    pub socket: uniproxy_rt::Handle,
 }
 
 impl Back {
@@ -122,6 +123,7 @@ impl Back {
         match which {
             Fact::BackendChain => Some(Sample::Bin(Cow::Borrowed(self.cert_chain.as_deref()?))),
             Fact::BackendSni => Some(Sample::Str(Cow::Borrowed(self.sni.as_deref()?))),
+            Fact::ServerPath(what) => uniproxy_core::path::sample(&self.socket.path(), what),
             _ => None,
         }
     }

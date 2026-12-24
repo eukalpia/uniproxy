@@ -15,6 +15,7 @@ mod sockopt;
 pub mod mem;
 pub mod inbox;
 pub mod inherit;
+pub mod path;
 pub mod privs;
 pub mod rlimit;
 pub mod sockbuf;

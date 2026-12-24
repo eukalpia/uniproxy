@@ -84,7 +84,8 @@ impl Acquired {
         if w.svc.log_asks_of_server {
             let view = backend_view(&server, &lease, reused);
             let (cert_chain, sni) = (view.cert_chain.map(<[u8]>::to_vec), view.sni.map(<[u8]>::to_vec));
-            ex.back = Some(Box::new(Back { conn: view.conn, alpn: view.alpn.map(<[u8]>::to_vec), cert_chain, sni }));
+            let socket = transport.tcp().handle();
+            ex.back = Some(Box::new(Back { conn: view.conn, alpn: view.alpn.map(<[u8]>::to_vec), cert_chain, sni, socket }));
         }
         ex.server = Some(transport.addr);
         ex.served_by = Some(lease.server().number());

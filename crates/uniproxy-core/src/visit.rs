@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use uniproxy_acl::conn_error::ConnError;
+use uniproxy_rt::Handle;
 use uniproxy_rules::{LogLevel, Vars};
 
 use crate::greeting::{ClientTls, Ends};
@@ -30,6 +31,8 @@ pub struct Visit {
     pub since: Instant,
     /// The client and the address it connected to: as its PROXY header says, if there is one.
     pub ends: Ends,
+    /// Its place among the open connections.
+    pub session: Session,
     /// The fields of its PROXY header, if there is one.
     pub announced: Option<Tlvs>,
     /// What its TLS handshake has told, on a listener with TLS.
@@ -38,6 +41,8 @@ pub struct Visit {
     pub greeted: Duration,
     /// The last server that was tried.
     pub server: Option<Seat>,
+    /// The connection to it. It is open while the journal is told, if the client was served.
+    pub to_server: Option<Handle>,
     /// How long the client waited for the rules and a free server, and then for a connection to
     /// one, with the retries. `None`: it did not get that far.
     pub queued: Option<Duration>,
@@ -73,7 +78,6 @@ impl Visit {
 /// A visit that is reported when it is dropped: also if the proxy stops before the client goes.
 pub(crate) struct Reported {
     visit: Visit,
-    pub session: Session,
     journal: Option<Journal>,
 }
 
@@ -82,10 +86,12 @@ impl Reported {
         let visit = Visit {
             since: Instant::now(),
             ends,
+            session,
             announced: None,
             tls: None,
             greeted: Duration::ZERO,
             server: None,
+            to_server: None,
             queued: None,
             connect: None,
             retries: 0,
@@ -97,7 +103,7 @@ impl Reported {
             lost: None,
             end: "KR",
         };
-        Reported { visit, session, journal }
+        Reported { visit, journal }
     }
 }
 

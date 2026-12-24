@@ -38,6 +38,12 @@ fn transparent_and_tcp_user_timeout_map() {
 }
 
 #[test]
+fn the_first_packet_is_saved_as_tcp_ss_says() {
+    let saved = |n: u8| ok(&web(&format!(":8080 tcp-ss {n}"))).0.listen.http_opts.save_syn;
+    assert_eq!([saved(0), saved(1), saved(2)], [None, Some(SaveSyn::Ip), Some(SaveSyn::Ethernet)]);
+}
+
+#[test]
 fn v6only_maps_for_an_ipv6_bind() {
     let (cfg, _) = ok(&web("[::]:8080 v6only"));
     assert!(cfg.listen.http_opts.v6only);
