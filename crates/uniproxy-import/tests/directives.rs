@@ -971,10 +971,39 @@ fn max_reuse_is_carried_over_per_server() {
 }
 
 #[test]
-fn sni_auto_is_refused_and_its_negation_is_accepted() {
-    let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 ssl sni-auto"));
-    assert!(e.iter().any(|m| m.contains("sni-auto")), "{e:?}");
-    let _ = server_with("ssl no-sni-auto", "");
+fn the_name_for_tls_comes_from_the_host_unless_something_else_is_said() {
+    let of = |params: &str| {
+        let (config, told) = ok(&http_site("", "").replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 {params}")));
+        let sni = only_proxy(&config, "a.example.com").backend_tls.sni.clone();
+        (sni, told.iter().any(|d| d.message.contains("no-sni-auto")))
+    };
+    let of_host = Some(Sni::Format("%[req.hdr(host),host_only]".into()));
+    // Only a config that says nothing is told that its certificates are checked for that name.
+    assert_eq!(of("ssl"), (of_host.clone(), true));
+    assert_eq!(of("ssl sni-auto"), (of_host.clone(), false));
+    assert_eq!(of("ssl verify none"), (of_host, false));
+    assert_eq!(of("ssl no-sni-auto"), (None, false));
+    assert_eq!(of("ssl sni str(A.Example)"), (Some(Sni::Name("a.example".into())), false));
+    assert_eq!(of("ssl sni ssl_fc_sni"), (Some(Sni::Format("%[ssl_fc_sni]".into())), false));
+    assert_eq!(of("ssl sni req.hdr(host),lower"), (Some(Sni::Format("%[req.hdr(host),lower]".into())), false));
+
+    let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", "server s1 10.0.0.1:8080 ssl sni no_such_fetch"));
+    assert!(e.iter().any(|m| m.contains("sni") && m.contains("no_such_fetch")), "{e:?}");
+}
+
+/// A check goes by the `Host` that it sends (`check-sni-auto`); one that has no name at all could
+/// not check the certificate.
+#[test]
+fn a_check_over_tls_needs_a_name() {
+    let of = |params: &str, more: &str| http_site("", more).replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 ssl check {params}"));
+    let host = "    option httpchk\n    http-check send meth GET uri / ver HTTP/1.1 hdr Host a.example\n";
+    let refused = |cfg: String| errors_of(&cfg).iter().any(|m| m.contains("check-sni"));
+    assert!(refused(of("", "")) && refused(of("no-check-sni-auto", host)));
+    for (params, more) in [("", host), ("check-sni a.example", ""), ("verify none", ""), ("no-check-ssl", ""), ("sni str(a.example)", ""), ("no-sni-auto", "")] {
+        ok(&of(params, more));
+    }
+    let (config, _) = ok(&of("no-check-sni-auto verify none", host));
+    assert_eq!(only_proxy(&config, "a.example.com").health.sni.as_deref(), Some("10.0.0.1"));
 }
 
 #[test]
@@ -1008,4 +1037,28 @@ fn alpn_takes_h2_and_http11_and_nothing_else() {
 fn enabled_undoes_default_server_disabled() {
     assert!(server_with("", "         default-server disabled\n").disabled);
     assert!(!server_with("enabled", "         default-server disabled\n").disabled);
+}
+
+/// Servers of one backend may differ in all that TLS has.
+#[test]
+fn servers_that_differ_in_tls_keep_their_own_settings() {
+    let servers = "server s1 10.0.0.1:443 ssl ca-file /etc/a.pem sni str(one.example)\n    \
+                   server s2 10.0.0.2:443 ssl verify none no-sni-auto crt /etc/c.pem\n    \
+                   server s3 10.0.0.3:80\n    server s4 app.example:443 ssl no-sni-auto";
+    let (config, told) = ok(&http_site("", "").replace("server s1 10.0.0.1:8080", servers));
+    let p = only_proxy(&config, "a.example.com");
+    assert_eq!(p.backend_tls, BackendTls::default());
+    let own: Vec<_> = p.backends.iter().map(|b| (b.tls, b.own_tls.as_deref().cloned())).collect();
+    let named = BackendTls { ca: Some("/etc/a.pem".into()), sni: Some(Sni::Name("one.example".into())), ..BackendTls::default() };
+    let shown = BackendTls { verify: false, cert: Some("/etc/c.pem".into()), key: Some("/etc/c.pem".into()), ..BackendTls::default() };
+    assert_eq!(own, [(true, Some(named.clone())), (true, Some(shown)), (false, None), (true, None)]);
+    assert!(told.iter().any(|d| d.message.contains("verify none")));
+
+    // What they agree on is said once.
+    let servers = "server s1 10.0.0.1:443 ssl ca-file /etc/a.pem sni str(one.example)\n    \
+                   server s2 10.0.0.2:443 ssl ca-file /etc/a.pem sni str(one.example)";
+    let (config, _) = ok(&http_site("", "").replace("server s1 10.0.0.1:8080", servers));
+    let p = only_proxy(&config, "a.example.com");
+    assert_eq!(p.backend_tls, named);
+    assert!(p.backends.iter().all(|b| b.own_tls.is_none()));
 }

@@ -546,7 +546,7 @@ fn tcp(
     checks.alert(alert_of(t.alerts.as_ref(), mail, &format!("tcp {}", t.listen))?);
     for b in &t.backends {
         let to_server = tls_builder.server(b, &t.backend_tls)?;
-        let introduction = Introduction::compile(b, acls)?;
+        let introduction = Introduction::compile(b, &t.backend_tls, acls)?;
         let addrs = servers::of_backend(names, b)?;
         checks.add(b, addrs.len(), &mut tls_builder)?;
         specs.extend(addrs.into_iter().map(|a| ServerSpec::of(b, a, to_server.clone(), introduction.clone())));

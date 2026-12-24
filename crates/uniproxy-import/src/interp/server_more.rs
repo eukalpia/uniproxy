@@ -17,6 +17,8 @@ pub struct ServerMore {
     pub downinter: Option<u64>,
     pub init_state: Option<InitState>,
     pub check_sni: Option<String>,
+    /// `no-check-sni-auto`: the check does not go by the `Host` that it sends.
+    pub no_check_sni_auto: bool,
     /// `check-ssl` / `no-check-ssl`: TLS for the checks (HAProxy); `None`: as the traffic.
     pub check_ssl: Option<bool>,
     /// `check-send-proxy` / `no-check-send-proxy`; `None`: as the traffic.
@@ -44,7 +46,7 @@ pub struct ServerMore {
 pub(super) fn param(m: &mut ServerMore, opt: &str, args: &[Word], i: &mut usize, line: usize, cx: &mut Ctx<'_>) -> bool {
     let known = matches!(
         opt,
-        "cookie" | "minconn" | "fastinter" | "downinter" | "init-state" | "check-sni" | "agent-check" | "no-agent-check" | "agent-addr" | "agent-port"
+        "cookie" | "minconn" | "fastinter" | "downinter" | "init-state" | "check-sni" | "check-sni-auto" | "no-check-sni-auto" | "agent-check" | "no-agent-check" | "agent-addr" | "agent-port"
             | "agent-inter" | "agent-send" | "observe" | "error-limit" | "on-error" | "pool-max-conn" | "pool-purge-delay"
             | "check-ssl" | "no-check-ssl" | "check-send-proxy" | "no-check-send-proxy" | "port" | "addr"
             | "on-marked-down" | "on-marked-up" | "check-proto" | "check-alpn"
@@ -59,6 +61,10 @@ pub(super) fn param(m: &mut ServerMore, opt: &str, args: &[Word], i: &mut usize,
         }
         "no-agent-check" => {
             m.agent_check = false;
+            return true;
+        }
+        "check-sni-auto" | "no-check-sni-auto" => {
+            m.no_check_sni_auto = opt == "no-check-sni-auto";
             return true;
         }
         "check-ssl" => {

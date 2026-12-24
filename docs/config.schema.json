@@ -336,9 +336,16 @@
               "description": "После возврата в строй вес растёт от нуля до полного за это время."
             },
             "tls": {
-              "default": false,
-              "description": "TLS к бэкенду; то же, что https:// в адресе.",
-              "type": "boolean"
+              "anyOf": [
+                {
+                  "default": false,
+                  "type": "boolean"
+                },
+                {
+                  "$ref": "#/$defs/backendTls"
+                }
+              ],
+              "description": "TLS к бэкенду; true — то же, что https:// в адресе. Блок: чем этот сервер отличается от backend_tls маршрута."
             },
             "track": {
               "description": "Состояние этого сервера берётся у другого: [маршрут/]имя сервера. Без своих проверок.",
@@ -427,7 +434,7 @@
           "type": "boolean"
         },
         "sni": {
-          "description": "Имя для SNI и проверки сертификата.",
+          "description": "Имя для SNI и проверки сертификата, или формат с %[…]: своё имя у каждого запроса, например %[req.hdr(host),host_only].",
           "minLength": 1,
           "type": "string"
         },

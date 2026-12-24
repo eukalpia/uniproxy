@@ -219,7 +219,7 @@ pub(super) fn backend_tls_schema() -> Value {
     object(json!({
         "verify": { "type": "boolean", "default": true, "description": "false — только для тестовых стендов." },
         "ca": { "type": "string", "minLength": 1, "description": "PEM с доверенными CA (частная PKI)." },
-        "sni": { "type": "string", "minLength": 1, "description": "Имя для SNI и проверки сертификата." },
+        "sni": { "type": "string", "minLength": 1, "description": "Имя для SNI и проверки сертификата, или формат с %[…]: своё имя у каждого запроса, например %[req.hdr(host),host_only]." },
         "verify_host": { "type": "string", "minLength": 1, "description": "Имя, которое должен носить сертификат сервера; SNI не меняется." },
         "crl": { "type": "string", "minLength": 1, "description": "PEM со списками отзыва для сертификата сервера." },
         "cert": { "type": "string", "minLength": 1, "description": "PEM клиентского сертификата, который показываем серверу (с key)." },
@@ -241,7 +241,10 @@ pub(super) fn backend_item_schema() -> Value {
                 "weight": { "type": "integer", "minimum": 0, "maximum": 256, "default": 1, "description": "0: только клиенты, уже закреплённые за сервером (cookie, stick, use_server)." },
                 "backup": { "type": "boolean", "default": false },
                 "max_connections": { "type": "integer", "minimum": 1, "maximum": 10000000 },
-                "tls": { "type": "boolean", "default": false, "description": "TLS к бэкенду; то же, что https:// в адресе." },
+                "tls": {
+                    "description": "TLS к бэкенду; true — то же, что https:// в адресе. Блок: чем этот сервер отличается от backend_tls маршрута.",
+                    "anyOf": [{ "type": "boolean", "default": false }, { "$ref": "#/$defs/backendTls" }]
+                },
                 "http2": { "type": "boolean", "default": false, "description": "HTTP/2 к серверу (gRPC); то же, что h2:// (с TLS) или h2c:// (без TLS) в адресе. С TLS сервер может выбрать HTTP/1.1." },
                 "slowstart": { "$ref": "#/$defs/duration", "description": "После возврата в строй вес растёт от нуля до полного за это время." },
                 "cookie": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$", "description": "Значение persistence-cookie этого сервера." },

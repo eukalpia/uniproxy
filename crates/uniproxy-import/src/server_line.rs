@@ -49,6 +49,8 @@ pub const SERVER_KEYWORDS: &[(&str, usize)] = &[
     ("no-tlsv12", 0),
     ("no-tlsv13", 0),
     ("observe", 1),
+    ("no-check-sni-auto", 0),
+    ("no-sni-auto", 0),
     ("on-error", 1),
     ("on-marked-down", 1),
     ("on-marked-up", 1),

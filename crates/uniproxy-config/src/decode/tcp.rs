@@ -77,7 +77,12 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
         Some(e) => typed(d, &e.value, value::parse_proxy_protocol),
         None => Some(ProxyProtocol::Off),
     };
-    let backends = to_node.zip(send_proxy).and_then(|(n, send_proxy)| decode_backends(d, n, send_proxy, named)).and_then(|list| {
+    let backend_tls = match get(entries, "backend_tls") {
+        Some(e) => decode_backend_tls(d, &e.value, BackendTls::default()),
+        None => Some(BackendTls::default()),
+    };
+    let route_tls = backend_tls.clone().unwrap_or_default();
+    let backends = to_node.zip(send_proxy).and_then(|(n, send_proxy)| decode_backends(d, n, send_proxy, &route_tls, named)).and_then(|list| {
         // What the TCP listeners do not do is an error, not a key without effect. `maxqueue` is for
         // clients that belong to a server, and nothing ties them to one here.
         if list.iter().any(|b| b.track.is_some() || b.maxqueue > 0 || b.cookie.is_some() || b.minconn.is_some()) {
@@ -102,10 +107,6 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
     let tls = match get(entries, "tls") {
         Some(e) => decode_tcp_tls(d, &e.value, tls).map(Some),
         None => Some(None),
-    };
-    let backend_tls = match get(entries, "backend_tls") {
-        Some(e) => decode_backend_tls(d, &e.value),
-        None => Some(BackendTls::default()),
     };
     let acls = match get(entries, "acls") {
         Some(e) => decode_acls(d, &e.value),

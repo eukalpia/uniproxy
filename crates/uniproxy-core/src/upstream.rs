@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
-use uniproxy_config::model::BackendTls;
+use uniproxy_config::model::{Address, BackendTls, Sni};
 use uniproxy_rt::StreamOpts;
 use uniproxy_rt::{self as rt, AsyncStream, TcpStream};
 use uniproxy_tls::{ClientConfig, ServerName, TlsClientStream};
@@ -257,13 +257,14 @@ fn late(limit: Duration) -> io::Error {
 /// wire, before the handshake.
 async fn connect_to(addr: Addr, tls: Option<&ServerTls>, announced: Option<&Announce>, opts: &StreamOpts) -> io::Result<Transport> {
     let tcp = TcpStream::connect_with(addr, opts).await?;
-    if let Some(a) = announced {
-        tcp.send_all(Buf::from_vec(a.as_bytes().to_vec())).await.0?;
+    if let Some(header) = announced.map(Announce::header).filter(|h| !h.is_empty()) {
+        tcp.send_all(Buf::from_vec(header.to_vec())).await.0?;
     }
     match tls {
         None => Ok(Transport::Plain(tcp)),
         Some(t) => {
-            let s = TlsClientStream::connect(tcp, t.name.clone(), t.config.clone()).await?;
+            let name = announced.and_then(Announce::name).unwrap_or(&t.name).clone();
+            let s = TlsClientStream::connect(tcp, name, t.config.clone()).await?;
             Ok(Transport::Tls(Box::new(s)))
         }
     }
@@ -296,20 +297,27 @@ impl TlsBuilder {
         if !b.tls {
             return Ok(None);
         }
+        let opts = b.tls_as(opts);
+        // As the rules for names go, no certificate can be for this one (RFC 6761).
+        let nobody = || ServerName::try_from("no-name.invalid").expect("a valid name");
         let config = self.config(opts, b.http2)?;
         let http1 = if b.http2 { Some(self.config(opts, false)?) } else { None };
         // SNI and the name checked against the certificate: explicit, else the host name of
-        // the address, else the IP (certificates can carry IP SANs).
+        // the address, else the IP (certificates can carry IP SANs). A name that each request has of
+        // its own comes with the request ([`Announce::name`]): this one is for the others.
         let name = match (&opts.sni, &b.addr) {
-            (Some(n), _) => ServerName::try_from(n.clone()).map_err(|e| format!("backend_tls.sni {n}: {e}"))?,
-            (None, _) if matches!(b.replicas, uniproxy_config::model::Replicas::Records(_)) => {
+            (Some(Sni::Name(n)), _) => ServerName::try_from(n.clone()).map_err(|e| format!("backend_tls.sni {n}: {e}"))?,
+            // The name comes with the request, and without one no certificate is good enough.
+            (Some(Sni::Format(_)), Address::Unix(_)) => nobody(),
+            (Some(Sni::Format(_)), _) if matches!(b.replicas, uniproxy_config::model::Replicas::Records(_)) => nobody(),
+            (_, _) if matches!(b.replicas, uniproxy_config::model::Replicas::Records(_)) => {
                 return Err(format!("the servers of an SRV name need backend_tls.sni: the name in their certificate ({:?})", b.addr));
             }
-            (None, uniproxy_config::model::Address::Name { host, .. }) => {
+            (_, Address::Name { host, .. }) => {
                 ServerName::try_from(host.clone()).map_err(|e| format!("backend {host}: {e}"))?
             }
-            (None, uniproxy_config::model::Address::Ip(addr)) => ServerName::IpAddress(addr.ip().into()),
-            (None, _) => return Err("a server with TLS and no host name needs backend_tls.sni".into()),
+            (_, Address::Ip(addr)) => ServerName::IpAddress(addr.ip().into()),
+            _ => return Err("a server with TLS and no host name needs a name in backend_tls.sni".into()),
         };
         Ok(Some(ServerTls { config, http1, name }))
     }
@@ -317,7 +325,8 @@ impl TlsBuilder {
     /// The settings `opts` with an offer of HTTP/1.1, and of HTTP/2 before it when `http2`.
     fn config(&mut self, opts: &BackendTls, http2: bool) -> Result<Arc<ClientConfig>, String> {
         use uniproxy_tls::RootsChoice;
-        let key = (opts.clone(), http2);
+        // The name is no part of it.
+        let key = (BackendTls { sni: None, ..opts.clone() }, http2);
         if let Some(c) = self.configs.get(&key) {
             return Ok(c.clone());
         }

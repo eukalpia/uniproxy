@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use uniproxy_config::model::{Backend, HealthCheck, ServerCheck};
+use uniproxy_config::model::{Address, Backend, HealthCheck, ServerCheck};
 
 use crate::interp::{Ctx, NamedRef, Proxy, Server};
 
@@ -73,7 +73,7 @@ fn of_server(s: &Server, back: &Proxy) -> ServerCheck {
         addr: m.check_addr,
         tls: m.check_ssl,
         send_proxy: m.check_send_proxy,
-        sni: m.check_sni.clone(),
+        sni: m.check_sni.clone().or_else(|| own_name(s).filter(|_| m.no_check_sni_auto)),
         every: Some(Duration::from_millis(every)),
         timeout: Some(Duration::from_millis(timeout)),
         fastinter: m.fastinter.map(Duration::from_millis),
@@ -81,6 +81,15 @@ fn of_server(s: &Server, back: &Proxy) -> ServerCheck {
         rise: Some(p.rise.unwrap_or(RISE)),
         fall: Some(p.fall.unwrap_or(FALL)),
         ..ServerCheck::default()
+    }
+}
+
+/// The name in the address of the server; its IP address, which is not sent as SNI, if it has none.
+fn own_name(s: &Server) -> Option<String> {
+    match s.addr.as_ref().filter(|_| s.params.ssl == Some(true))? {
+        Address::Name { host, .. } => Some(host.clone()),
+        Address::Ip(addr) => Some(addr.ip().to_string()),
+        Address::Any { .. } | Address::Unix(_) => None,
     }
 }
 

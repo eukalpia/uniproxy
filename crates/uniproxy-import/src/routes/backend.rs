@@ -1,68 +1,92 @@
 //! Бэкенд: список серверов и TLS к серверам.
 
 use crate::interp::{Ctx, Server};
+use std::net::IpAddr;
+use std::path::PathBuf;
 use std::time::Duration;
-use uniproxy_config::model::Backend;
+use uniproxy_config::model::{Address, Backend, BackendTls, HealthCheck, Sni};
 
-/// The TLS settings of the servers of a route. UniProxy has one setting per route, so the TLS
-/// servers must agree on them; a server without `ssl` is not affected by them.
-pub(super) fn backend_tls_of(
-    servers: &[&Server],
-    cx: &mut Ctx<'_>,
-) -> Option<uniproxy_config::model::BackendTls> {
-    let tls: Vec<&&Server> = servers
-        .iter()
-        .filter(|s| s.params.ssl == Some(true))
-        .collect();
-    for s in servers.iter().filter(|s| s.params.ssl != Some(true)) {
-        if s.params.tls != Default::default() {
+/// The TLS settings of the servers of a route. What they agree on is for the route; where they do
+/// not, each has its own. A server without `ssl` is not affected by them.
+pub(super) fn share_tls(servers: &[&Server], out: &mut [Backend], http: bool, health: &HealthCheck, cx: &mut Ctx<'_>) -> Option<BackendTls> {
+    let mut each = Vec::new();
+    for (i, s) in servers.iter().enumerate() {
+        if s.params.ssl == Some(true) {
+            each.push((i, *s, tls_of(s, http, cx)?));
+        } else if s.params.tls != Default::default() {
             cx.diags.warn(s.line, format!("TLS-параметры сервера \"{}\" без ssl не действуют", s.name));
         }
     }
-    let mut out = uniproxy_config::model::BackendTls::default();
-    let Some(first) = tls.first() else {
-        return Some(out);
-    };
-    let defaults = cx.tls_defaults.server.clone();
-    let own = first.params.tls.or(&defaults);
-    for s in &tls[1..] {
-        if s.params.verify != first.params.verify
-            || s.params.ca_file != first.params.ca_file
-            || s.params.sni != first.params.sni
-            || s.params.tls.or(&defaults) != own
-        {
-            cx.diags.error(
-                s.line,
-                "verify, ca-file, crl-file, crt, sni, verifyhost, шифры, кривые, версии и возобновление TLS различаются у серверов бэкенда: UniProxy задаёт их на маршрут",
-            );
-            return None;
-        }
+    if let Some((_, s, _)) = each.iter().find(|(.., tls)| !tls.verify) {
+        cx.diags.warn(s.line, "verify none: сертификаты бэкендов не проверяются — только для тестовых стендов");
     }
-    // HAProxy's default is verify required only with ssl-server-verify required (the global
-    // default), which is what we do too.
-    out.verify = first.params.verify.unwrap_or(true);
-    out.ca = first.params.ca_file.as_ref().map(std::path::PathBuf::from);
-    out.sni = first.params.sni.clone();
-    out.crl = own.crl.as_ref().map(std::path::PathBuf::from);
-    out.cert = own.cert.as_ref().map(std::path::PathBuf::from);
-    out.key = own.key.as_ref().map(std::path::PathBuf::from).or_else(|| out.cert.clone());
-    out.session_reuse = own.resumes();
-    (out.min_version, out.max_version) = own.versions.range(first.line, cx)?;
-    out.cipher_suites = own.lists.suites();
-    out.curves = own.lists.curves();
-    out.verify_host = own.verify_host.flatten();
+    names_of_requests(&each, health, cx);
+    let Some((_, _, first)) = each.first().cloned() else { return Some(BackendTls::default()) };
+    if each.iter().all(|(.., tls)| *tls == first) {
+        return Some(first);
+    }
+    for (i, _, tls) in each {
+        out[i].own_tls = (tls != BackendTls::default()).then(|| Box::new(tls));
+    }
+    Some(BackendTls::default())
+}
+
+fn tls_of(s: &Server, http: bool, cx: &mut Ctx<'_>) -> Option<BackendTls> {
+    let own = s.params.tls.or(&cx.tls_defaults.server);
+    let (min_version, max_version) = own.versions.range(s.line, cx)?;
+    let cert = own.cert.as_ref().map(PathBuf::from);
+    let mut out = BackendTls {
+        // HAProxy's default is `verify required` with `ssl-server-verify required`, the default of
+        // the global section.
+        verify: s.params.verify.unwrap_or(true),
+        ca: s.params.ca_file.as_ref().map(PathBuf::from),
+        sni: name_of(s, http),
+        verify_host: own.verify_host.clone().flatten(),
+        crl: own.crl.as_ref().map(PathBuf::from),
+        key: own.key.as_ref().map(PathBuf::from).or_else(|| cert.clone()),
+        cert,
+        min_version,
+        max_version,
+        cipher_suites: own.lists.suites(),
+        curves: own.lists.curves(),
+        session_reuse: own.resumes(),
+    };
     if !out.verify {
         if out.verify_host.is_some() {
-            cx.diags.error(first.line, "verifyhost не имеет смысла при verify none");
+            cx.diags.error(s.line, "verifyhost не имеет смысла при verify none");
             return None;
         }
-        cx.diags.warn(
-            first.line,
-            "verify none: сертификаты бэкендов не проверяются — только для тестовых стендов",
-        );
         (out.ca, out.crl) = (None, None);
     }
     Some(out)
+}
+
+/// The name that TLS to this server is for. In HTTP mode HAProxy takes the `Host` of each request
+/// if nothing is said (`sni-auto`).
+fn name_of(s: &Server, http: bool) -> Option<Sni> {
+    let of_host = || Sni::Format("%[req.hdr(host),host_only]".into());
+    s.params.sni.clone().or_else(|| (http && s.params.sni_auto != Some(false)).then(of_host))
+}
+
+/// What to know when the certificates are checked for names that come with the requests.
+fn names_of_requests(servers: &[(usize, &Server, BackendTls)], health: &HealthCheck, cx: &mut Ctx<'_>) {
+    let of_requests = |tls: &BackendTls| matches!(tls.sni, Some(Sni::Format(_))) && tls.verify && tls.verify_host.is_none();
+    let named: Vec<&Server> = servers.iter().filter(|(.., tls)| of_requests(tls)).map(|(_, s, _)| *s).collect();
+    if let Some(s) = named.iter().find(|s| s.params.sni.is_none() && s.params.sni_auto.is_none()) {
+        cx.diags.warn(
+            s.line,
+            "сертификат сервера проверяется на имя из Host запроса (sni-auto, умолчание HAProxy 3.3); если в нём имя самого сервера, добавьте no-sni-auto или sni str(<имя>)",
+        );
+    }
+    // An address there is that of the server (`no-check-sni-auto`).
+    let by_check = health.sni.as_ref().is_some_and(|name| name.parse::<IpAddr>().is_err());
+    for s in named.iter().filter(|s| super::health_server::is_checked(s) && matches!(s.addr, Some(Address::Ip(_)))) {
+        let more = &s.params.more;
+        let named = s.params.named_check.is_some() || more.check_sni.is_some() || by_check || (health.host.is_some() && !more.no_check_sni_auto);
+        if more.check_ssl != Some(false) && !named {
+            cx.diags.error(s.line, format!("проверка сервера \"{}\": на какое имя проверять сертификат, не сказано; добавьте check-sni <имя>", s.name));
+        }
+    }
 }
 
 pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<Backend>> {

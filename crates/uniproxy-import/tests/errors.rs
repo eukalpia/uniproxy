@@ -87,7 +87,7 @@ fn ssl_servers_become_tls_backends_with_their_verify_settings() {
     let p = only_proxy(&cfg, "a.example.com");
     assert!(p.backends[0].tls);
     assert!(!p.backend_tls.verify);
-    assert_eq!(p.backend_tls.sni.as_deref(), Some("app.internal"));
+    assert_eq!(p.backend_tls.sni, Some(uniproxy_config::model::Sni::Name("app.internal".into())));
     assert!(has_warning(&d, 8, "verify none"), "{d:#?}");
 
     let src = BASE.replace(

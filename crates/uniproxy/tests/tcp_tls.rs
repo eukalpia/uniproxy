@@ -140,3 +140,30 @@ fn a_certificate_that_does_not_fit_is_found_by_check() {
     }
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// The name that a client asks for can go on to the server (`sni ssl_fc_sni`), whose certificate
+/// has to have it. Here the server is another listener, which takes nobody without a known name.
+#[test]
+fn the_name_of_the_client_goes_on_to_the_server() {
+    let [one, two, lost] = [leaf(&["one.test"]), leaf(&["two.test"]), leaf(&["lost.test"])];
+    let ca = format!("{}{}", one.cert, two.cert);
+    let d = dir("tcp-tls-sni", &[("one.pem", &one.both()), ("two.pem", &two.both()), ("lost.pem", &lost.both()), ("ca.pem", &ca)]);
+    let (port, server) = (free_port(), free_port());
+    let front = format!(
+        "  - listen: \"127.0.0.1:{server}\"\n    to: \"127.0.0.1:{}\"\n    health: off\n    tls: {{ certs: [one.pem, two.pem, lost.pem] }}\n    \
+         log: {{ stdout: true }}\n",
+        echo()
+    );
+    let path = config(&d, port, "{ certs: [one.pem, two.pem, lost.pem] }", "");
+    let to_server = format!("to: {{ addr: \"127.0.0.1:{server}\", tls: true }}\n    backend_tls: {{ ca: ca.pem, sni: \"%[ssl_fc_sni]\" }}");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let to_echo = text.lines().find(|l| l.trim_start().starts_with("to:")).unwrap().trim().to_owned();
+    std::fs::write(&path, text.replace(&to_echo, &to_server) + &front.replace("    log: { stdout: true }\n", "")).unwrap();
+    let _running = start(&path);
+    for name in ["one.test", "two.test"] {
+        assert_eq!(talk(handshake(port, name, &[], None).unwrap(), name), format!("[{name}]"));
+    }
+    // This one is not signed by the CA for servers.
+    assert_eq!(talk(handshake(port, "lost.test", &[], None).unwrap(), "x"), "");
+    let _ = std::fs::remove_dir_all(d);
+}

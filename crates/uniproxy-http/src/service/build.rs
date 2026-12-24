@@ -223,7 +223,7 @@ fn proxy_route(
     checks.alert(alert);
     for b in &p.backends {
         let tls = tls_builder.server(b, &p.backend_tls)?;
-        let introduction = Introduction::compile(b, acls)?;
+        let introduction = Introduction::compile(b, &p.backend_tls, acls)?;
         let start = specs.len();
         first.push(start);
         specs.extend(servers(b)?.into_iter().map(|addrs| {

@@ -36,16 +36,20 @@ const BACKEND_TLS_KEYS: &[&str] = &[
 ];
 
 /// `backend_tls: { verify, ca, sni, verify_host, crl, cert, key, min_version, max_version,
-/// cipher_suites, curves }`.
-pub(super) fn decode_backend_tls(d: &mut Diags, node: &Node) -> Option<BackendTls> {
+/// cipher_suites, curves }`. What it does not name is as in `base`.
+pub(super) fn decode_backend_tls(d: &mut Diags, node: &Node, base: BackendTls) -> Option<BackendTls> {
     let entries = fields(d, node, BACKEND_TLS_KEYS)?;
-    let mut t = BackendTls::default();
+    let mut t = base;
     let mut ok = true;
     if let Some(e) = get(entries, "verify") {
         match bool_value(d, &e.value) {
-            Some(v) => t.verify = v,
+            Some(true) => t.verify = true,
+            Some(false) => t = BackendTls { verify: false, ca: None, crl: None, verify_host: None, ..t },
             None => ok = false,
         }
+    }
+    if ["cert", "key"].iter().any(|key| get(entries, key).is_some()) {
+        (t.cert, t.key) = (None, None);
     }
     if let Some(e) = get(entries, "ca") {
         match text(d, &e.value) {
@@ -55,11 +59,12 @@ pub(super) fn decode_backend_tls(d: &mut Diags, node: &Node) -> Option<BackendTl
     }
     if let Some(e) = get(entries, "sni") {
         match text(d, &e.value) {
+            Some(n) if n.contains("%[") => t.sni = Some(Sni::Format(n.to_owned())),
             Some(n) if !n.is_empty() && n.len() <= 253 && n.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')) => {
-                t.sni = Some(n.to_ascii_lowercase());
+                t.sni = Some(Sni::Name(n.to_ascii_lowercase()));
             }
             Some(n) => {
-                d.err(e.value.pos, format!("неверное имя SNI \"{n}\""), None);
+                d.err(e.value.pos, format!("неверное имя SNI \"{n}\""), Some("имя (api.internal) или формат (%[req.hdr(host),host_only])".into()));
                 ok = false;
             }
             None => ok = false,
@@ -133,8 +138,9 @@ pub(super) fn decode_backend_tls(d: &mut Diags, node: &Node) -> Option<BackendTl
     ok.then_some(t)
 }
 
-/// `to`: список, один адрес или один блок. `send_proxy` — для серверов, где он не задан.
-pub(super) fn decode_backends(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, named: &[Named]) -> Option<Vec<Backend>> {
+/// `to`: список, один адрес или один блок. `send_proxy` — для серверов, где он не задан,
+/// `route_tls` — `backend_tls` маршрута.
+pub(super) fn decode_backends(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, route_tls: &BackendTls, named: &[Named]) -> Option<Vec<Backend>> {
     let items: Vec<&Node> = match &node.kind {
         Kind::Seq(items) => {
             if items.is_empty() {
@@ -152,7 +158,7 @@ pub(super) fn decode_backends(d: &mut Diags, node: &Node, send_proxy: ProxyProto
     };
     let mut out: Vec<(Backend, Pos)> = Vec::new();
     for item in items {
-        let Some((backend, raw)) = decode_backend(d, item, send_proxy, named) else {
+        let Some((backend, raw)) = decode_backend(d, item, send_proxy, route_tls, named) else {
             continue;
         };
         if let Some((_, first)) = out.iter().find(|(b, _)| b.addr == backend.addr) {
@@ -169,7 +175,7 @@ pub(super) fn decode_backends(d: &mut Diags, node: &Node, send_proxy: ProxyProto
 }
 
 /// Один бэкенд. Возвращает сам бэкенд и исходный текст адреса для сообщений.
-fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, named: &[Named]) -> Option<(Backend, String)> {
+fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, route_tls: &BackendTls, named: &[Named]) -> Option<(Backend, String)> {
     match &node.kind {
         Kind::Scalar { text, .. } => {
             let Scheme { tls, http2, rest } = Scheme::of(text);
@@ -190,8 +196,9 @@ fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, named: 
                 backend_addr(d, n, &rest).map(|a| (a, t.to_string()))
             });
             let tls = match get(entries, "tls") {
-                Some(e) => bool_value(d, &e.value).map(|v| v || scheme_tls),
-                None => Some(scheme_tls),
+                Some(e) if matches!(e.value.kind, Kind::Map(_)) => decode_backend_tls(d, &e.value, route_tls.clone()).map(|own| (true, Some(Box::new(own)))),
+                Some(e) => bool_value(d, &e.value).map(|v| (v || scheme_tls, None)),
+                None => Some((scheme_tls, None)),
             };
             let http2 = match get(entries, "http2") {
                 Some(e) => bool_value(d, &e.value).map(|v| v || scheme_http2),
@@ -261,6 +268,7 @@ fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, named: 
                 None => Some(None),
             };
             let (addr, srv) = addr?;
+            let (tls, own_tls) = tls?;
             let (send_proxy, proxy_v2) = introduction?;
             if max_reuse?.is_some() && http2? {
                 d.err(
@@ -284,7 +292,8 @@ fn decode_backend(d: &mut Diags, node: &Node, send_proxy: ProxyProtocol, named: 
                     weight: weight?,
                     backup: backup?,
                     max_connections: max_connections?,
-                    tls: tls?,
+                    tls,
+                    own_tls,
                     http2: http2?,
                     websocket_h1: websocket_h1?,
                     slowstart: slowstart?,

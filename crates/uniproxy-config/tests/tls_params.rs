@@ -253,3 +253,30 @@ fn a_tcp_tls_that_cannot_work_is_an_error() {
     // What the top level allows and what the listener allows make no sense together.
     assert_error(&tcp("tls: { min_version: \"1.3\" }\n", "{ cert: /a.pem, max_version: \"1.2\" }"), "min_version выше max_version");
 }
+
+/// `tls: { … }` of one server: what it does not say is as the route has it.
+#[test]
+fn a_server_can_have_tls_settings_of_its_own() {
+    let servers = |listed: &str| {
+        let yaml = format!(
+            "sites:\n  a.com:\n    to:\n      - {{ addr: \"b.internal:443\", tls: {listed} }}\n      - https://c.internal\n    \
+             backend_tls: {{ ca: /etc/ca.pem, sni: route.test, cert: /etc/c.pem, key: /etc/c.key, min_version: \"1.3\" }}\n"
+        );
+        let mut config = from_yaml(&yaml, "t.yaml").map_err(|e| e[0].message.clone())?;
+        match config.sites.remove(0).routes.remove(0).action {
+            Action::Proxy(p) => Ok::<_, String>((p.backends[0].tls_as(&p.backend_tls).clone(), p)),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (own, p) = servers("{ sni: own.test }").unwrap();
+    assert!(p.backends[0].tls && p.backends[1].tls && p.backends[1].own_tls.is_none());
+    assert_eq!(own, BackendTls { sni: Some(Sni::Name("own.test".into())), ..p.backend_tls.clone() });
+    assert_eq!(p.backends[1].tls_as(&p.backend_tls), &p.backend_tls);
+
+    // Without verification the CA of the route has nothing to say, and a certificate goes with its key.
+    let (own, _) = servers("{ verify: false, cert: /etc/d.pem, key: /etc/d.key }").unwrap();
+    assert_eq!((own.verify, own.ca, own.cert, own.key), (false, None, Some("/etc/d.pem".into()), Some("/etc/d.key".into())));
+    assert!(servers("{ cert: /etc/d.pem }").unwrap_err().contains("cert и key"));
+    assert!(servers("{ sny: own.test }").unwrap_err().contains("sny"));
+    assert_eq!(servers("true").unwrap().0, p.backend_tls);
+}

@@ -1,6 +1,6 @@
 //! TCP-фронтенд: по одному слушателю на bind, проверка `tcp-request` и выбор бэкенда.
 
-use super::backend::{backend_list, backend_tls_of};
+use super::backend::{backend_list, share_tls};
 use super::{bind_tls, default_target};
 use super::health::health_of;
 use super::listen::limit;
@@ -156,7 +156,7 @@ pub(super) fn tcp_frontend(
         return Vec::new();
     };
 
-    let Some(tcp_tls) = backend_tls_of(&servers, cx) else {
+    let Some(tcp_tls) = share_tls(&servers, &mut backends_out, false, &health, cx) else {
         return Vec::new();
     };
     if !check_tcp(back, &servers, cx) {

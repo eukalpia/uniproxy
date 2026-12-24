@@ -14,7 +14,7 @@
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 73 | 57 | 11 | 4 | 56 | 57.1% |
 | Действия правил (4.3 / 4.4) | 82 | 40 | 14 | 3 | 10 | 15 | 69.4% |
 | Опции bind (5.1) | 82 | 34 | 7 | 5 | 8 | 28 | 57.4% |
-| Опции server и default-server (5.2) | 129 | 65 | 20 | 2 | 5 | 37 | 62.1% |
+| Опции server и default-server (5.2) | 129 | 72 | 16 | 2 | 5 | 34 | 66.1% |
 | Секция resolvers (5.3.2) | 7 | 3 | 3 | 1 | 0 | 0 | 78.6% |
 | Кеш (6.2) | 7 | 5 | 1 | 0 | 0 | 1 | 78.6% |
 | Флаги ACL (7.1) | 7 | 5 | 2 | 0 | 0 | 0 | 85.7% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 44 | 55 | 0 | 7 | 48 | 48.6% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 0 | 0 | 10 | 0.0% |
-| **Итого** | **2035** | **1071** | **314** | **50** | **174** | **426** | **68.7%** |
+| **Итого** | **2035** | **1078** | **310** | **50** | **174** | **423** | **68.9%** |
 
 ## Обозначения статусов
 
@@ -783,7 +783,7 @@
 | `allow-0rtt` | 5.2 (стр. 19488) | todo |  |  |
 | `alpn` | 5.2 (стр. 19497) | partial | http2: true с TLS предлагает h2,http/1.1 -> crates/uniproxy-core/src/upstream.rs (TlsBuilder); импорт: crates/uniproxy-import/src/interp/server.rs; тест alpn_takes_h2_and_http11_and_nothing_else | только h2 и http/1.1 (другие значения — ошибка), порядок задать нельзя |
 | `backup` | 5.2 (стр. 19517) | done | backend.backup -> crates/uniproxy-core/src/lb/server.rs; тест down_servers_are_skipped_and_backup_used_only_when_all_primary_down | резервный бэкенд берётся, только если основные недоступны |
-| `ca-file` | 5.2 (стр. 19527) | partial | backend_tls.ca -> crates/uniproxy-core/src/upstream.rs; тест https_backend_is_verified_against_the_given_ca_and_name | задаётся на маршрут, не на сервер; @system-ca принимается как корни по умолчанию |
+| `ca-file` | 5.2 (стр. 19527) | done | backend_tls.ca, to[].tls.ca -> crates/uniproxy-core/src/upstream.rs; тесты https_backend_is_verified_against_the_given_ca_and_name, each_server_is_verified_by_its_own_settings | @system-ca принимается как корни по умолчанию |
 | `cc` | 5.2 (стр. 19540) | todo |  |  |
 | `check` | 5.2 (стр. 19556) | partial | health: проверки включены по умолчанию; у сервера to[].check: off или свои параметры -> crates/uniproxy-core/src/health/per_server.rs; тесты each_server_is_checked_in_its_own_way, what_is_different_stays_with_the_server, clients_go_with_the_primary | check-proto h2 и check-alpn с h2 переносятся (см. server/check-proto); check-proto h1 тоже |
 | `check-reuse-pool` | 5.2 (стр. 19619) | todo |  |  |
@@ -791,11 +791,11 @@
 | `check-alpn` | 5.2 (стр. 19650) | partial | импорт: crates/uniproxy-import/src/interp/server_more.rs (check-alpn), тест check_alpn_with_h2_is_the_same_as_check_proto_h2 (crates/uniproxy-import/tests/health_h2.rs) | список с h2 и http/1.1 переносится как check-proto h2; другие протоколы ALPN — ошибка |
 | `check-pool-conn-name` | 5.2 (стр. 19657) | todo |  |  |
 | `check-proto` | 5.2 (стр. 19667) | partial | health.h2 и to[].check.h2 -> crates/uniproxy-core/src/health/request.rs (http2), crates/uniproxy-core/src/health/h2_exchange.rs, crates/uniproxy-core/src/health/per_server.rs (of_server); импорт: crates/uniproxy-import/src/interp/server_more.rs, crates/uniproxy-import/src/routes/health_values.rs; тесты crates/uniproxy-core/tests/health_h2.rs (an_http2_check_passes_and_its_request_is_an_http2_request, an_http2_check_fails_when_the_status_is_wrong), crates/uniproxy-import/tests/health_h2.rs | HTTP-проверка по HTTP/2: h2c без TLS и h2 по ALPN с TLS (TLS-вариант кодом проверен, сетевым тестом нет). Ответ ограничен по заголовкам (16 KiB) и телу (16 KiB). Для tcp-проверки check-proto h2 — предупреждение и без эффекта |
-| `check-sni-auto` | 5.2 (стр. 19703) | todo |  |  |
+| `check-sni-auto` | 5.2 (стр. 19703) | done | health.host -> crates/uniproxy-core/src/health/per_server.rs (host_of); тесты a_check_goes_by_the_host_it_sends_when_names_come_with_requests, a_check_over_tls_needs_a_name | действует и для следующих соединений проверки (http-check connect), если у них нет своего sni |
 | `check-sni` | 5.2 (стр. 19725) | done | health.sni и to[].check.sni -> crates/uniproxy-core/src/health/target.rs (plan); тест a_tls_check_verifies_the_server_and_shows_it_the_route_name_and_alpn |  |
 | `check-ssl` | 5.2 (стр. 19732) | done | health.tls (crates/uniproxy-core/src/health/target.rs wants_tls); тесты crates/uniproxy-http/tests/health_tls.rs: a_tls_check_verifies_the_server_and_shows_it_the_route_name_and_alpn, a_tls_check_with_a_wrong_name_fails_and_never_completes_a_handshake, a_tls_check_presents_the_client_certificate_the_server_requires, a_check_to_another_port_is_plain_unless_the_route_says_tls | TLS проверки берут backend_tls маршрута (CA, sni, клиентский сертификат); check-alpn не переносится, ALPN проверки — как у трафика |
 | `check-via-socks4` | 5.2 (стр. 19746) | todo |  |  |
-| `ciphers` | 5.2 (стр. 19753) | done | backend_tls.cipher_suites -> crates/uniproxy-import/src/interp/tls_lists.rs, crates/uniproxy-core/src/upstream.rs (TlsBuilder); тесты a_server_has_its_own_lists_versions_and_files, backend_tls_keys_are_decoded | на маршрут: TLS-серверы маршрута должны совпадать |
+| `ciphers` | 5.2 (стр. 19753) | done | backend_tls.cipher_suites -> crates/uniproxy-import/src/interp/tls_lists.rs, crates/uniproxy-core/src/upstream.rs (TlsBuilder); тесты a_server_has_its_own_lists_versions_and_files, backend_tls_keys_are_decoded | на маршрут или на сервер (to[].tls) |
 | `ciphersuites` | 5.2 (стр. 19765) | done | backend_tls.cipher_suites -> crates/uniproxy-import/src/interp/tls_lists.rs; тест a_server_has_its_own_lists_versions_and_files | на маршрут |
 | `client-sigalgs` | 5.2 (стр. 19778) | todo |  |  |
 | `cookie` | 5.2 (стр. 19787) | done | to[].cookie -> crates/uniproxy-config decode.rs (Backend.cookie), crates/uniproxy-core/src/lb/server.rs (pick_by_cookie); тесты a_cookie_names_a_server, a_cookie_for_a_dead_server_is_redispatched_and_the_cookie_moves | значение cookie сервера; без него id выводится из адреса (default_id), в HAProxy такой сервер cookie не получает |
@@ -809,8 +809,8 @@
 | `force-sslv3` | 5.2 (стр. 19862) | n/a | ошибка конфигурации: crates/uniproxy-import/src/interp/tls_versions.rs; тест tls_1_0_1_1_and_ssl3_asked_for_are_refused_by_name | rustls не реализует SSLv3, TLS 1.0 и TLS 1.1; строка с ними не переносится |
 | `force-tlsv10` | 5.2 (стр. 19870) | n/a | ошибка конфигурации: crates/uniproxy-import/src/interp/tls_versions.rs; тест tls_1_0_1_1_and_ssl3_asked_for_are_refused_by_name | rustls не реализует TLS 1.0 |
 | `force-tlsv11` | 5.2 (стр. 19877) | n/a | ошибка конфигурации: crates/uniproxy-import/src/interp/tls_versions.rs; тест tls_1_0_1_1_and_ssl3_asked_for_are_refused_by_name | rustls не реализует TLS 1.1 |
-| `force-tlsv12` | 5.2 (стр. 19884) | done | backend_tls.min_version/max_version -> crates/uniproxy-import/src/routes/backend.rs; тест tls_versions_of_a_server_become_the_route_range | версии задаются на маршрут; TLS-серверы маршрута должны совпадать |
-| `force-tlsv13` | 5.2 (стр. 19891) | done | backend_tls.min_version/max_version -> crates/uniproxy-import/src/routes/backend.rs; тест tls_versions_of_a_server_become_the_route_range | как force-tlsv12: на маршрут |
+| `force-tlsv12` | 5.2 (стр. 19884) | done | backend_tls.min_version/max_version -> crates/uniproxy-import/src/routes/backend.rs; тест tls_versions_of_a_server_become_the_route_range | на маршрут или на сервер (to[].tls) |
+| `force-tlsv13` | 5.2 (стр. 19891) | done | backend_tls.min_version/max_version -> crates/uniproxy-import/src/routes/backend.rs; тест tls_versions_of_a_server_become_the_route_range | как force-tlsv12 |
 | `guid` | 5.2 (стр. 19898) | todo |  |  |
 | `hash-key` | 5.2 (стр. 19906) | todo |  |  |
 | `healthcheck` | 5.2 (стр. 19950) | partial | server ... healthcheck NAME -> crates/uniproxy-import/src/interp/server.rs (NamedRef), crates/uniproxy-import/src/routes/health_named.rs (resolve), crates/uniproxy-import/src/routes/health_server.rs (of_server); вывод: crates/uniproxy-import/src/emit/health.rs (use:, checks); в UniProxy: crates/uniproxy-config/src/decode/server_check.rs (use); тесты crates/uniproxy-import/tests/healthcheck_section.rs (a_server_takes_the_section_as_its_check, the_server_keeps_its_own_intervals_over_the_section, a_server_that_names_no_section_is_an_error_at_its_line, healthcheck_at_a_server_without_check_is_a_warning_and_no_check) | без check строка healthcheck не включает проверку (как в HAProxy, с предупреждением). Свои параметры сервера (inter, rise, port и др.) остаются у сервера. Не переносится: type spop-check; httpchk с Host из выражения (%[srv_name]); check-proto и check-alpn (см. server/check) |
@@ -834,7 +834,7 @@
 | `no-backup` | 5.2 (стр. 20251) | done | to[].backup -> crates/uniproxy-import/src/interp/server.rs; тест backup_negation_undoes_default_server | снимает backup из default-server |
 | `no-check` | 5.2 (стр. 20260) | done | to[].check: off -> crates/uniproxy-core/src/health/per_server.rs; тест each_server_is_checked_in_its_own_way |  |
 | `no-check-reuse-pool` | 5.2 (стр. 20269) | todo |  |  |
-| `no-check-sni-auto` | 5.2 (стр. 20275) | todo |  |  |
+| `no-check-sni-auto` | 5.2 (стр. 20275) | done | crates/uniproxy-import/src/routes/health_server.rs (own_name); тест a_check_over_tls_needs_a_name | имя для проверки — из адреса сервера |
 | `no-check-ssl` | 5.2 (стр. 20284) | done | health.tls: false (crates/uniproxy-core/src/health/target.rs); тест a_check_to_another_port_is_plain_unless_the_route_says_tls | то же, что health.tls: false |
 | `no-pha` | 5.2 (стр. 20293) | done | crates/uniproxy-import/src/interp/server_tls.rs (session_option): принимается, ничего не меняет | rustls не проверяет клиента после рукопожатия никогда |
 | `no-renegotiate` | 5.2 (стр. 20302) | done | crates/uniproxy-import/src/interp/server_tls.rs (session_option): принимается, ничего не меняет | rustls не перезапускает рукопожатие никогда |
@@ -842,16 +842,16 @@
 | `no-send-proxy-v2` | 5.2 (стр. 20326) | done | crates/uniproxy-import/src/interp/server_proxy.rs; тест send_proxy_negations_undo_default_server_and_v2_wins_as_in_haproxy | как purge server, для всех серверов бэкенда |
 | `no-send-proxy-v2-ssl` | 5.2 (стр. 20335) | done | crates/uniproxy-import/src/interp/server_proxy.rs; тест send_proxy_negations_undo_default_server_and_v2_wins_as_in_haproxy | снимает и флаг v2, как в HAProxy |
 | `no-send-proxy-v2-ssl-cn` | 5.2 (стр. 20344) | done | crates/uniproxy-import/src/interp/server_proxy.rs | как no-send-proxy-v2-ssl |
-| `no-sni-auto` | 5.2 (стр. 20353) | partial | crates/uniproxy-import/src/interp/server_tls.rs; тест sni_auto_is_refused_and_its_negation_is_accepted | SNI берётся из адреса сервера и не берётся из заголовка Host; sni-auto (автоматический SNI из Host) не реализован и выдаёт ошибку |
+| `no-sni-auto` | 5.2 (стр. 20353) | done | умолчание: имя из адреса сервера -> crates/uniproxy-core/src/upstream.rs (TlsBuilder::server); тест the_name_for_tls_comes_from_the_host_unless_something_else_is_said | HAProxy тогда не шлёт SNI и не проверяет имя; у нас SNI — имя хоста из адреса (для IP не шлётся), и сертификат проверяется на него |
 | `no-ssl` | 5.2 (стр. 20362) | todo |  |  |
-| `no-ssl-reuse` | 5.2 (стр. 20375) | done | backend_tls.session_reuse: false -> crates/uniproxy-tls/src/client.rs (ClientOptions::session_reuse); тесты session_reuse_off_makes_every_handshake_a_full_one, session_reuse_is_a_backend_tls_switch_on_by_default | каждое соединение к серверу — полное рукопожатие; на маршрут, не на сервер |
+| `no-ssl-reuse` | 5.2 (стр. 20375) | done | backend_tls.session_reuse: false -> crates/uniproxy-tls/src/client.rs (ClientOptions::session_reuse); тесты session_reuse_off_makes_every_handshake_a_full_one, session_reuse_is_a_backend_tls_switch_on_by_default | каждое соединение к серверу — полное рукопожатие; на маршрут или на сервер (to[].tls) |
 | `no-sslv3` | 5.2 (стр. 20383) | done | crates/uniproxy-import/src/interp/tls_versions.rs (принимается, ничего не меняет) | UniProxy не говорит по SSLv3 никогда |
 | `no-tls-tickets` | 5.2 (стр. 20392) | done | backend_tls.session_reuse: false -> crates/uniproxy-import/src/interp/server_tls.rs (session_option); тест a_server_has_its_own_lists_versions_and_files | клиент rustls возобновляет сессии билетами или никак, поэтому без билетов не возобновляет совсем |
 | `no-tlsv10` | 5.2 (стр. 20405) | done | crates/uniproxy-import/src/interp/tls_versions.rs (принимается, ничего не меняет) | UniProxy не говорит по TLS 1.0 никогда |
 | `no-tlsv11` | 5.2 (стр. 20417) | done | crates/uniproxy-import/src/interp/tls_versions.rs (принимается, ничего не меняет) | UniProxy не говорит по TLS 1.1 никогда |
 | `no-tlsv12` | 5.2 (стр. 20429) | done | backend_tls.min_version/max_version -> crates/uniproxy-import/src/routes/backend.rs; тест tls_versions_of_a_server_become_the_route_range | без 1.2 остаётся только 1.3; без обеих версий — ошибка |
 | `no-tlsv13` | 5.2 (стр. 20441) | done | backend_tls.min_version/max_version -> crates/uniproxy-import/src/routes/backend.rs; тест tls_versions_of_a_server_become_the_route_range | без 1.3 остаётся только 1.2; без обеих версий — ошибка |
-| `no-verifyhost` | 5.2 (стр. 20453) | done | backend_tls.verify_host -> crates/uniproxy-import/src/interp/server_tls.rs; тест ssl_reuse_and_verifyhost_are_route_settings_of_the_tls_servers | на маршрут: TLS-серверы маршрута должны иметь одно значение |
+| `no-verifyhost` | 5.2 (стр. 20453) | done | backend_tls.verify_host -> crates/uniproxy-import/src/interp/server_tls.rs; тест ssl_reuse_and_verifyhost_are_route_settings_of_the_tls_servers | на маршрут или на сервер (to[].tls) |
 | `no-tfo` | 5.2 (стр. 20462) | todo |  |  |
 | `non-stick` | 5.2 (стр. 20471) | todo |  |  |
 | `npn` | 5.2 (стр. 20478) | n/a | ошибка конфигурации: crates/uniproxy-import/src/interp/server.rs | NPN устарел, ALPN его заменил; rustls NPN не реализует |
@@ -883,13 +883,13 @@
 | `shard` | 5.2 (стр. 20909) | todo |  |  |
 | `sigalgs` | 5.2 (стр. 20929) | todo |  |  |
 | `slowstart` | 5.2 (стр. 20939) | done | to[].slowstart -> crates/uniproxy-core/src/lb/server.rs; тест slowstart_ramps_the_weight_after_coming_back_up |  |
-| `sni` | 5.2 (стр. 20961) | partial | backend_tls.sni -> crates/uniproxy-core/src/upstream.rs; тест https_backend_is_verified_against_the_given_ca_and_name | задаётся на маршрут, не на сервер; импортёр принимает только sni str(<имя>) |
-| `sni-auto` | 5.2 (стр. 20979) | todo |  |  |
+| `sni` | 5.2 (стр. 20961) | done | backend_tls.sni и to[].tls.sni, имя или формат -> crates/uniproxy-core/src/announce.rs (NameOf), upstream.rs; тесты the_name_for_tls_can_come_from_the_request, each_server_is_verified_by_its_own_settings, the_name_of_the_client_goes_on_to_the_server | если выражение не дало имени, HAProxy не шлёт SNI и не проверяет имя в сертификате; у нас действует имя из адреса сервера |
+| `sni-auto` | 5.2 (стр. 20979) | done | backend_tls.sni: "%[req.hdr(host),host_only]" -> crates/uniproxy-import/src/routes/backend.rs (name_of); тесты the_name_for_tls_can_come_from_the_request, the_name_for_tls_comes_from_the_host_unless_something_else_is_said | в своём конфиге включается явно: по умолчанию имя из адреса сервера; импортёр ставит его, как HAProxy 3.3 |
 | `source` | 5.2 (стр. 21002) | todo |  |  |
 | `ssl` | 5.2 (стр. 21023) | done | backend.tls (https:// или tls: true) -> crates/uniproxy-core/src/upstream.rs; тест https_backend_is_verified_against_the_given_ca_and_name | TLS к бэкенду на уровне сервера; по умолчанию проверяется по корням Mozilla; клиентского сертификата к бэкенду нет |
 | `ssl-max-ver` | 5.2 (стр. 21035) | done | backend_tls.max_version -> crates/uniproxy-import/src/interp/tls_versions.rs; тест a_server_has_its_own_lists_versions_and_files | на маршрут |
-| `ssl-min-ver` | 5.2 (стр. 21042) | done | backend_tls.min_version -> crates/uniproxy-import/src/interp/tls_versions.rs; тест a_server_has_its_own_lists_versions_and_files, backend_tls_keys_are_decoded | на маршрут; TLS 1.0 и 1.1 не поддерживаются |
-| `ssl-reuse` | 5.2 (стр. 21049) | done | backend_tls.session_reuse -> crates/uniproxy-tls/src/client.rs (ClientOptions::session_reuse); тест session_reuse_off_makes_every_handshake_a_full_one | по умолчанию возобновление включено; на маршрут, не на сервер |
+| `ssl-min-ver` | 5.2 (стр. 21042) | done | backend_tls.min_version -> crates/uniproxy-import/src/interp/tls_versions.rs; тест a_server_has_its_own_lists_versions_and_files, backend_tls_keys_are_decoded | на маршрут или на сервер (to[].tls); TLS 1.0 и 1.1 не поддерживаются |
+| `ssl-reuse` | 5.2 (стр. 21049) | done | backend_tls.session_reuse -> crates/uniproxy-tls/src/client.rs (ClientOptions::session_reuse); тест session_reuse_off_makes_every_handshake_a_full_one | по умолчанию возобновление включено; на маршрут или на сервер (to[].tls) |
 | `stick` | 5.2 (стр. 21058) | todo |  |  |
 | `strict-maxconn` | 5.2 (стр. 21067) | todo |  |  |
 | `socks4` | 5.2 (стр. 21081) | todo |  |  |
@@ -898,8 +898,8 @@
 | `tfo` | 5.2 (стр. 21117) | partial | tcp[].server_tfo -> crates/uniproxy-io/src/sockopt.rs set_tfo_connect; тест tfo_connect_is_read_back_on_linux | Linux (TCP_FASTOPEN_CONNECT). На macOS конфиг с server_tfo не загружается. Только для tcp[]. |
 | `track` | 5.2 (стр. 21127) | partial | to[].track: [маршрут/]имя сервера, name маршрута -> crates/uniproxy-core/src/lb/track.rs, crates/uniproxy-config/src/decode/track.rs; тесты a_tracking_server_follows_the_state_of_the_one_it_tracks, a_tracker_is_never_left_behind, a_tracking_server_is_down_when_the_server_it_tracks_is_down, track_chain_ends_at_a_check_and_loops_are_errors | только HTTP-маршруты; импортёр track пока не переносит |
 | `tls-tickets` | 5.2 (стр. 21145) | done | crates/uniproxy-import/src/interp/server_tls.rs (session_option); тест a_server_has_its_own_lists_versions_and_files | отменяет no-tls-tickets из default-server и ssl-default-server-options |
-| `verify` | 5.2 (стр. 21157) | partial | backend_tls.verify -> crates/uniproxy-config/src/decode.rs; тест unverifiable_backends_are_refused_by_default | задаётся на маршрут (backend_tls), не на сервер; значения none и required |
-| `verifyhost` | 5.2 (стр. 21174) | done | backend_tls.verify_host -> crates/uniproxy-tls/src/client.rs (VerifyAs); тест verify_host_is_checked_against_the_certificate_and_the_sni_stays | имя проверяется вместо SNI; SNI остаётся прежним; задаётся на маршрут, не на сервер |
+| `verify` | 5.2 (стр. 21157) | done | backend_tls.verify, to[].tls.verify -> crates/uniproxy-config/src/decode/backend.rs; тесты unverifiable_backends_are_refused_by_default, each_server_is_verified_by_its_own_settings | значения none и required |
+| `verifyhost` | 5.2 (стр. 21174) | done | backend_tls.verify_host -> crates/uniproxy-tls/src/client.rs (VerifyAs); тест verify_host_is_checked_against_the_certificate_and_the_sni_stays | имя проверяется вместо SNI; SNI остаётся прежним; на маршрут или на сервер (to[].tls) |
 | `weight` | 5.2 (стр. 21187) | done | backend.weight 0..256 -> crates/uniproxy-core/src/lb/server.rs; тесты round_robin_respects_weights, a_server_with_weight_0_serves_only_its_own_clients | взвешенный round-robin |
 | `ws` | 5.2 (стр. 21200) | done | to[].websocket: auto \| h1 (crates/uniproxy-config/src/decode/backend.rs) -> crates/uniproxy-http/src/h2/origin.rs (connect_websocket), h2/call.rs; импорт: crates/uniproxy-import/src/interp/server.rs; тесты: uniproxy-http tests/websocket.rs a_server_of_http2_gets_a_stream, a_server_of_http2_that_does_not_take_it_gets_http1, the_configuration_can_keep_it_to_http1; uniproxy-import tests/directives.rs ws_chooses_the_protocol_of_a_websocket | auto спрашивает сервер (SETTINGS_ENABLE_CONNECT_PROTOCOL) и при отказе идёт по HTTP/1.1; ws h2 становится auto: вместо ошибки от сервера без RFC 8441 — HTTP/1.1 |
 

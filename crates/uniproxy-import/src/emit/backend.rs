@@ -4,7 +4,7 @@ use super::health::server_check;
 use super::{addr, quote};
 use crate::time::format_ms;
 use std::fmt::Write;
-use uniproxy_config::model::{Backend, ProxyProtocol, ProxyV2, Replicas, TlsVersion};
+use uniproxy_config::model::{Backend, ProxyProtocol, ProxyV2, Replicas, Sni, TlsVersion};
 
 /// Backends of a route. The short form is used only for an address with default settings.
 pub(super) fn backends(list: &[Backend]) -> String {
@@ -18,8 +18,12 @@ pub(super) fn backends(list: &[Backend]) -> String {
                 if let Some(m) = b.max_connections {
                     let _ = write!(s, ", max_connections: {m}");
                 }
-                if b.tls {
-                    s.push_str(", tls: true");
+                match b.own_tls.as_deref().and_then(backend_tls) {
+                    Some(own) => {
+                        let _ = write!(s, ", tls: {own}");
+                    }
+                    None if b.tls => s.push_str(", tls: true"),
+                    None => {}
                 }
                 if b.http2 {
                     s.push_str(", http2: true");
@@ -109,7 +113,7 @@ pub(super) fn backend_tls(t: &uniproxy_config::model::BackendTls) -> Option<Stri
     if let Some(ca) = &t.ca {
         parts.push(format!("ca: {}", quote(&ca.display().to_string())));
     }
-    if let Some(sni) = &t.sni {
+    if let Some(Sni::Name(sni) | Sni::Format(sni)) = &t.sni {
         parts.push(format!("sni: {}", quote(sni)));
     }
     if let Some(name) = &t.verify_host {

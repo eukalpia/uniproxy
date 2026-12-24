@@ -8,7 +8,7 @@ use super::{wrong_section, Ctx, Proxy, place};
 use crate::lexer::Word;
 use crate::sections::{Directive, Kind};
 use crate::time;
-use uniproxy_config::model::{Address, Replicas};
+use uniproxy_config::model::{Address, Replicas, Sni};
 
 /// `healthcheck NAME` of a server: the name, where it was, and after the sections are read the
 /// check that the name stands for (with the name it has in our configuration).
@@ -52,8 +52,9 @@ pub struct ServerParams {
     /// `verify none|required`.
     pub verify: Option<bool>,
     pub ca_file: Option<String>,
-    /// `sni str(<имя>)` — только постоянное имя.
-    pub sni: Option<String>,
+    pub sni: Option<Sni>,
+    /// `sni-auto`, `no-sni-auto`. `None`: ничего не сказано, как `sni-auto`.
+    pub sni_auto: Option<bool>,
     /// Server parameters for checks, the pool and cookies (see server_more).
     pub more: ServerMore,
     /// Name resolution: `resolvers`, `resolve-prefer`, `resolve-net` (see server_dns).

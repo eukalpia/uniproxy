@@ -158,3 +158,52 @@ fn backend_tls_session_reaches_response_rules() {
         assert_eq!(r.header("x-bc-tls").as_deref(), Some("1"));
     });
 }
+
+/// Two servers of one route, each with a CA and a name of its own; the third shows a certificate
+/// that nobody trusts for it, whatever the others trust.
+#[test]
+fn each_server_is_verified_by_its_own_settings() {
+    rt::block_on(async {
+        let ((one, pem_one), (two, pem_two), (three, _)) = (tls_backend("one.internal"), tls_backend("two.internal"), tls_backend("one.internal"));
+        let (ca_one, ca_two) = (ca_file("own-one", &pem_one), ca_file("own-two", &pem_two));
+        let p = proxy(
+            &format!(
+                "sites:\n  a.test:\n    to:\n      - {{ addr: \"{one}\", tls: true }}\n      - {{ addr: \"{two}\", tls: {{ ca: \"{ca_two}\", sni: two.internal }} }}\n      \
+                 - {{ addr: \"{three}\", tls: {{ ca: \"{ca_two}\" }} }}\n    backend_tls: {{ ca: \"{ca_one}\", sni: one.internal }}\n    health: off\n    retries: 0\n"
+            ),
+            HttpOptions::default(),
+        );
+        let said = client(move || (0..6).map(|_| get(p)).map(|r| (r.status, String::from_utf8_lossy(&r.body).into_owned())).collect::<Vec<_>>()).await;
+        let count = |status: u16, body: &str| said.iter().filter(|(s, b)| *s == status && (body.is_empty() || b == body)).count();
+        assert_eq!((count(200, "tls:one.internal"), count(200, "tls:two.internal"), count(503, "")), (2, 2, 2), "{said:?}");
+    });
+}
+
+/// HAProxy `sni req.hdr(host),host_only` and `sni-auto`: the server hears the name of each request,
+/// and a kept connection serves only requests for the name that it was opened with.
+#[test]
+fn the_name_for_tls_can_come_from_the_request() {
+    rt::block_on(async {
+        let (b, pem) = tls_backend("*.sites.test");
+        let ca = ca_file("of-request", &pem);
+        let yaml = |tls: &str| {
+            format!("sites:\n  \"*\":\n    http_request:\n      - set-header host other.sites.test if {{ path /other }}\n    to: \"https://{b}\"\n    backend_tls: {{ ca: \"{ca}\", {tls} }}\n    health: off\n")
+        };
+        let p = proxy(&yaml("sni: \"%[req.hdr(host),host_only]\""), HttpOptions::default());
+        let ask = move |host: &str, path: &str| one(p, format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes()).unwrap();
+        let said = client(move || {
+            let hosts = [("a.sites.test", "/"), ("b.sites.test:8443", "/"), ("A.Sites.Test", "/"), ("a.sites.test", "/other"), ("a.sites.test", "/")];
+            hosts.map(|(host, path)| {
+                let r = ask(host, path);
+                (r.status, String::from_utf8_lossy(&r.body).into_owned())
+            })
+        })
+        .await;
+        let ok = |name: &str| (200, format!("tls:{name}"));
+        assert_eq!(said, [ok("a.sites.test"), ok("b.sites.test"), ok("a.sites.test"), ok("other.sites.test"), ok("a.sites.test")]);
+
+        // The certificate has to have that name; without one the address counts, not nothing.
+        let refused = client(move || [ask("a.example", "/").status, ask("[::1]", "/").status, ask("_", "/").status]).await;
+        assert_eq!(refused, [503, 503, 503]);
+    });
+}

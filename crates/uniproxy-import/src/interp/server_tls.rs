@@ -7,6 +7,8 @@ use super::Ctx;
 use super::tls_lists::Lists;
 use super::tls_versions::Versions;
 use crate::lexer::Word;
+use uniproxy_config::model::Sni;
+use uniproxy_rules::LogFmt;
 
 /// TLS settings of one server line, layered over `default-server` like the others.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -85,9 +87,12 @@ pub(super) fn param(p: &mut ServerParams, opt: &str, args: &[Word], i: &mut usiz
         },
         "sni" => {
             let v = next_value(args, i).unwrap_or_default();
-            match v.strip_prefix("str(").and_then(|r| r.strip_suffix(')')) {
-                Some(name) => p.sni = Some(name.to_string()),
-                None => cx.diags.error(line, format!("server: sni \"{v}\" не переносится: только sni str(<имя>); имя из адреса используется и так")),
+            let literal = v.strip_prefix("str(").and_then(|r| r.strip_suffix(')')).filter(|name| valid_host(name));
+            let format = format!("%[{v}]");
+            match (literal, LogFmt::compile(&format, &cx.acls, false)) {
+                (Some(name), _) => p.sni = Some(Sni::Name(name.to_ascii_lowercase())),
+                (None, Ok(_)) => p.sni = Some(Sni::Format(format)),
+                (None, Err(e)) => cx.diags.error(line, format!("server: sni {v}: {}", e.message)),
             }
         }
         "verifyhost" => match next_value(args, i) {
@@ -98,11 +103,8 @@ pub(super) fn param(p: &mut ServerParams, opt: &str, args: &[Word], i: &mut usiz
         "no-verifyhost" => p.tls.verify_host = Some(None),
         "ssl-reuse" => p.tls.session_reuse = Some(true),
         "no-ssl-reuse" => p.tls.session_reuse = Some(false),
-        "no-sni-auto" => {} // the SNI is the address's host name; it never comes from the Host header
-        "sni-auto" => cx.diags.error(
-            line,
-            "server: параметр \"sni-auto\" не переносится: SNI берётся из адреса сервера, а не из заголовка Host; задайте sni str(<имя>)",
-        ),
+        "sni-auto" => p.sni_auto = Some(true),
+        "no-sni-auto" => p.sni_auto = Some(false),
         "sigalgs" | "client-sigalgs" => {
             let _ = next_value(args, i);
             cx.diags.error(line, format!("server: параметр \"{opt}\" не переносится: rustls не даёт задать список алгоритмов подписи"));

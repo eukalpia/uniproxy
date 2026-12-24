@@ -17,7 +17,11 @@ use super::timeouts::{decode_http_timeouts, default_timeouts};
 use super::util::{bool_value, get, plain_or_text_balance, plain_typed, text, typed};
 
 pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: &[Named], inherited: &AlertsPatch) -> Option<Action> {
-    let backends = decode_backends(d, &to.value, ProxyProtocol::Off, named);
+    let backend_tls = match get(entries, "backend_tls") {
+        Some(e) => decode_backend_tls(d, &e.value, BackendTls::default()),
+        None => Some(BackendTls::default()),
+    };
+    let backends = decode_backends(d, &to.value, ProxyProtocol::Off, &backend_tls.clone().unwrap_or_default(), named);
     let own = match get(entries, "alerts") {
         Some(e) => decode_alerts(d, &e.value),
         None => Some(AlertsPatch::default()),
@@ -41,10 +45,6 @@ pub(super) fn decode_proxy(d: &mut Diags, entries: &[Entry], to: &Entry, named: 
     let timeouts = match get(entries, "timeouts") {
         Some(e) => decode_http_timeouts(d, &e.value),
         None => Some(default_timeouts()),
-    };
-    let backend_tls = match get(entries, "backend_tls") {
-        Some(e) => decode_backend_tls(d, &e.value),
-        None => Some(BackendTls::default()),
     };
     let cookie = match get(entries, "cookie") {
         Some(e) => decode_cookie(d, &e.value).map(Some),

@@ -235,3 +235,31 @@ fn each_server_is_checked_in_its_own_way() {
         assert!(unchecked.is_up() && unchecked.check_layer().is_none(), "nobody looks at it");
     });
 }
+
+/// Where the name for TLS comes with each request, a check has only its own: that of `health.sni`
+/// or the `Host` that it sends. A check without one could not look at the certificate.
+#[test]
+fn a_check_goes_by_the_host_it_sends_when_names_come_with_requests() {
+    let of = |addr: &str, tls: &str, health: &str| {
+        let src = format!("sites:\n  a.test:\n    to: {{ addr: \"{addr}\", tls: true }}\n    backend_tls: {{ sni: \"%[req.hdr(host)]\"{tls} }}\n    health: {health}\n");
+        let mut config = uniproxy_config::from_yaml(&src, "t.yaml").unwrap_or_else(|e| panic!("{src}\n{e:?}"));
+        let uniproxy_config::model::Action::Proxy(p) = config.sites.remove(0).routes.remove(0).action else { panic!() };
+        let acls = AclSet::new();
+        let mut checks = ChecksBuilder::new(&p.health, &p.backend_tls, &acls)?;
+        checks.add(&p.backends[0], 1, &mut TlsBuilder::new(None))?;
+        Ok::<_, String>(checks.done().of(0).and_then(|c| c.sni.clone()))
+    };
+    let named = |name: &str| Ok(Some(name.to_string()));
+    let ip = "10.0.0.1:443";
+    assert_eq!(of(ip, "", "{ path: /, host: \"A.Example:8443\" }"), named("a.example"));
+    assert_eq!(of(ip, "", "{ path: /, host: a.example, sni: b.example }"), named("b.example"));
+    // The name in its address, no certificate to check, another name to check it for, no TLS.
+    assert_eq!(of("app.example:443", "", "{ path: / }"), Ok(None));
+    assert_eq!(of(ip, ", verify: false", "{ path: / }"), Ok(None));
+    assert_eq!(of(ip, ", verify_host: c.example", "{ path: / }"), Ok(None));
+    assert_eq!(of(ip, "", "{ path: /, tls: false }"), Ok(None));
+    for health in ["{ path: / }", "{ path: /, host: \"%[env(X)]\" }"] {
+        let e = of(ip, "", health).unwrap_err();
+        assert!(e.contains("health.sni") && e.contains(ip), "{e}");
+    }
+}

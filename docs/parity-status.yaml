@@ -1470,23 +1470,23 @@
 "server/no-verifyhost":
   status: done
   ours: "backend_tls.verify_host -> crates/uniproxy-import/src/interp/server_tls.rs; тест ssl_reuse_and_verifyhost_are_route_settings_of_the_tls_servers"
-  note: "на маршрут: TLS-серверы маршрута должны иметь одно значение"
+  note: "на маршрут или на сервер (to[].tls)"
 "server/ssl-reuse":
   status: done
   ours: "backend_tls.session_reuse -> crates/uniproxy-tls/src/client.rs (ClientOptions::session_reuse); тест session_reuse_off_makes_every_handshake_a_full_one"
-  note: "по умолчанию возобновление включено; на маршрут, не на сервер"
+  note: "по умолчанию возобновление включено; на маршрут или на сервер (to[].tls)"
 "server/no-ssl-reuse":
   status: done
   ours: "backend_tls.session_reuse: false -> crates/uniproxy-tls/src/client.rs (ClientOptions::session_reuse); тесты session_reuse_off_makes_every_handshake_a_full_one, session_reuse_is_a_backend_tls_switch_on_by_default"
-  note: "каждое соединение к серверу — полное рукопожатие; на маршрут, не на сервер"
+  note: "каждое соединение к серверу — полное рукопожатие; на маршрут или на сервер (to[].tls)"
 "server/force-tlsv12":
   status: done
   ours: "backend_tls.min_version/max_version -> crates/uniproxy-import/src/routes/backend.rs; тест tls_versions_of_a_server_become_the_route_range"
-  note: "версии задаются на маршрут; TLS-серверы маршрута должны совпадать"
+  note: "на маршрут или на сервер (to[].tls)"
 "server/force-tlsv13":
   status: done
   ours: "backend_tls.min_version/max_version -> crates/uniproxy-import/src/routes/backend.rs; тест tls_versions_of_a_server_become_the_route_range"
-  note: "как force-tlsv12: на маршрут"
+  note: "как force-tlsv12"
 "server/no-tlsv12":
   status: done
   ours: "backend_tls.min_version/max_version -> crates/uniproxy-import/src/routes/backend.rs; тест tls_versions_of_a_server_become_the_route_range"
@@ -1520,9 +1520,9 @@
   ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/tls_versions.rs; тест tls_1_0_1_1_and_ssl3_asked_for_are_refused_by_name"
   note: "rustls не реализует TLS 1.1"
 "server/no-sni-auto":
-  status: partial
-  ours: "crates/uniproxy-import/src/interp/server_tls.rs; тест sni_auto_is_refused_and_its_negation_is_accepted"
-  note: "SNI берётся из адреса сервера и не берётся из заголовка Host; sni-auto (автоматический SNI из Host) не реализован и выдаёт ошибку"
+  status: done
+  ours: "умолчание: имя из адреса сервера -> crates/uniproxy-core/src/upstream.rs (TlsBuilder::server); тест the_name_for_tls_comes_from_the_host_unless_something_else_is_said"
+  note: "HAProxy тогда не шлёт SNI и не проверяет имя; у нас SNI — имя хоста из адреса (для IP не шлётся), и сертификат проверяется на него"
 "server/max-reuse":
   status: partial
   ours: "to[].max_reuse -> crates/uniproxy-http/src/pool.rs (IdlePool::put), crates/uniproxy-core/src/upstream.rs (count_ended_request); тесты max_reuse_closes_a_connection_after_that_many_requests (pool), max_reuse_closes_a_connection_after_that_many_requests и max_reuse_zero_means_no_keep_alive (server_reuse)"
@@ -3224,17 +3224,29 @@
   ours: "backend.tls (https:// или tls: true) -> crates/uniproxy-core/src/upstream.rs; тест https_backend_is_verified_against_the_given_ca_and_name"
   note: "TLS к бэкенду на уровне сервера; по умолчанию проверяется по корням Mozilla; клиентского сертификата к бэкенду нет"
 "server/verify":
-  status: partial
-  ours: "backend_tls.verify -> crates/uniproxy-config/src/decode.rs; тест unverifiable_backends_are_refused_by_default"
-  note: "задаётся на маршрут (backend_tls), не на сервер; значения none и required"
+  status: done
+  ours: "backend_tls.verify, to[].tls.verify -> crates/uniproxy-config/src/decode/backend.rs; тесты unverifiable_backends_are_refused_by_default, each_server_is_verified_by_its_own_settings"
+  note: "значения none и required"
 "server/ca-file":
-  status: partial
-  ours: "backend_tls.ca -> crates/uniproxy-core/src/upstream.rs; тест https_backend_is_verified_against_the_given_ca_and_name"
-  note: "задаётся на маршрут, не на сервер; @system-ca принимается как корни по умолчанию"
+  status: done
+  ours: "backend_tls.ca, to[].tls.ca -> crates/uniproxy-core/src/upstream.rs; тесты https_backend_is_verified_against_the_given_ca_and_name, each_server_is_verified_by_its_own_settings"
+  note: "@system-ca принимается как корни по умолчанию"
 "server/sni":
-  status: partial
-  ours: "backend_tls.sni -> crates/uniproxy-core/src/upstream.rs; тест https_backend_is_verified_against_the_given_ca_and_name"
-  note: "задаётся на маршрут, не на сервер; импортёр принимает только sni str(<имя>)"
+  status: done
+  ours: "backend_tls.sni и to[].tls.sni, имя или формат -> crates/uniproxy-core/src/announce.rs (NameOf), upstream.rs; тесты the_name_for_tls_can_come_from_the_request, each_server_is_verified_by_its_own_settings, the_name_of_the_client_goes_on_to_the_server"
+  note: "если выражение не дало имени, HAProxy не шлёт SNI и не проверяет имя в сертификате; у нас действует имя из адреса сервера"
+"server/sni-auto":
+  status: done
+  ours: "backend_tls.sni: \"%[req.hdr(host),host_only]\" -> crates/uniproxy-import/src/routes/backend.rs (name_of); тесты the_name_for_tls_can_come_from_the_request, the_name_for_tls_comes_from_the_host_unless_something_else_is_said"
+  note: "в своём конфиге включается явно: по умолчанию имя из адреса сервера; импортёр ставит его, как HAProxy 3.3"
+"server/check-sni-auto":
+  status: done
+  ours: "health.host -> crates/uniproxy-core/src/health/per_server.rs (host_of); тесты a_check_goes_by_the_host_it_sends_when_names_come_with_requests, a_check_over_tls_needs_a_name"
+  note: "действует и для следующих соединений проверки (http-check connect), если у них нет своего sni"
+"server/no-check-sni-auto":
+  status: done
+  ours: "crates/uniproxy-import/src/routes/health_server.rs (own_name); тест a_check_over_tls_needs_a_name"
+  note: "имя для проверки — из адреса сервера"
 "server/check-ssl":
   status: done
   ours: "health.tls (crates/uniproxy-core/src/health/target.rs wants_tls); тесты crates/uniproxy-http/tests/health_tls.rs: a_tls_check_verifies_the_server_and_shows_it_the_route_name_and_alpn, a_tls_check_with_a_wrong_name_fails_and_never_completes_a_handshake, a_tls_check_presents_the_client_certificate_the_server_requires, a_check_to_another_port_is_plain_unless_the_route_says_tls"
@@ -4981,7 +4993,7 @@
 "server/ciphers":
   status: done
   ours: "backend_tls.cipher_suites -> crates/uniproxy-import/src/interp/tls_lists.rs, crates/uniproxy-core/src/upstream.rs (TlsBuilder); тесты a_server_has_its_own_lists_versions_and_files, backend_tls_keys_are_decoded"
-  note: "на маршрут: TLS-серверы маршрута должны совпадать"
+  note: "на маршрут или на сервер (to[].tls)"
 "server/ciphersuites":
   status: done
   ours: "backend_tls.cipher_suites -> crates/uniproxy-import/src/interp/tls_lists.rs; тест a_server_has_its_own_lists_versions_and_files"
@@ -5001,7 +5013,7 @@
 "server/ssl-min-ver":
   status: done
   ours: "backend_tls.min_version -> crates/uniproxy-import/src/interp/tls_versions.rs; тест a_server_has_its_own_lists_versions_and_files, backend_tls_keys_are_decoded"
-  note: "на маршрут; TLS 1.0 и 1.1 не поддерживаются"
+  note: "на маршрут или на сервер (to[].tls); TLS 1.0 и 1.1 не поддерживаются"
 "server/ssl-max-ver":
   status: done
   ours: "backend_tls.max_version -> crates/uniproxy-import/src/interp/tls_versions.rs; тест a_server_has_its_own_lists_versions_and_files"
@@ -5009,7 +5021,7 @@
 "server/verifyhost":
   status: done
   ours: "backend_tls.verify_host -> crates/uniproxy-tls/src/client.rs (VerifyAs); тест verify_host_is_checked_against_the_certificate_and_the_sni_stays"
-  note: "имя проверяется вместо SNI; SNI остаётся прежним; задаётся на маршрут, не на сервер"
+  note: "имя проверяется вместо SNI; SNI остаётся прежним; на маршрут или на сервер (to[].tls)"
 "server/on-marked-down":
   status: done
   ours: "to[].on_marked_down: shutdown-sessions -> crates/uniproxy-core/src/cut.rs (в журнале D как в HAProxy); тесты sessions_end_when_their_server_leaves_if_it_is_to_be_so, half_an_answer_does_not_look_like_a_whole_one"

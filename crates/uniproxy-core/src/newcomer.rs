@@ -37,7 +37,7 @@ impl Newcomer {
         let health = joined(health, shared);
         let mut checks = ChecksBuilder::new(&health, tls, acls)?;
         checks.add(backend, 1, &mut builder)?;
-        let introduction = Introduction::compile(backend, acls)?;
+        let introduction = Introduction::compile(backend, tls, acls)?;
         Ok(Newcomer { spec: ServerSpec::of(backend, addrs, to_server, introduction), check: checks.done().of(0).cloned(), alert: None })
     }
 }

@@ -19,6 +19,8 @@ pub struct Backend {
     pub max_connections: Option<u32>,
     /// Говорить с бэкендом по TLS (`https://host` или `tls: true`). По умолчанию `false`.
     pub tls: bool,
+    /// `tls: { … }`: как, если не так, как говорит `backend_tls` маршрута.
+    pub own_tls: Option<Box<BackendTls>>,
     /// Speak HTTP/2 to the server: `h2c://host:port` in the clear, `h2://host` over TLS (there
     /// a server that only knows HTTP/1.1 gets that), or `http2: true`.
     pub http2: bool,
@@ -102,6 +104,7 @@ impl Backend {
             backup: false,
             max_connections: None,
             tls: false,
+            own_tls: None,
             http2: false,
             websocket_h1: false,
             slowstart: None,
@@ -120,6 +123,11 @@ impl Backend {
             max_reuse: None,
         }
     }
+
+    /// How to speak TLS to it on a route with these `backend_tls`.
+    pub fn tls_as<'a>(&'a self, route: &'a BackendTls) -> &'a BackendTls {
+        self.own_tls.as_deref().unwrap_or(route)
+    }
 }
 
 /// Как проверять TLS бэкендов и каким TLS разговаривать (`backend_tls`). По умолчанию: проверять
@@ -131,7 +139,7 @@ pub struct BackendTls {
     /// PEM с доверенными CA вместо корней Mozilla (частная PKI).
     pub ca: Option<PathBuf>,
     /// Имя для SNI и проверки сертификата вместо имени из адреса.
-    pub sni: Option<String>,
+    pub sni: Option<Sni>,
     /// Имя, которое должен носить сертификат сервера, вместо SNI (`verify_host`).
     pub verify_host: Option<String>,
     /// PEM со списками отзыва (`crl`) для сертификата сервера.
@@ -170,4 +178,13 @@ impl Default for BackendTls {
             session_reuse: true,
         }
     }
+}
+
+/// Имя сервера для TLS (`backend_tls.sni`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Sni {
+    Name(String),
+    /// Формат с `%[…]`: у каждого запроса или TCP-клиента имя своё. Если имени не вышло, берётся
+    /// имя из адреса.
+    Format(String),
 }

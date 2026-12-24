@@ -1,6 +1,6 @@
 //! HTTP-фронтенд: маршруты сайтов по хостам и бэкенд каждого маршрута.
 
-use super::backend::{backend_list, backend_tls_of, hash_of};
+use super::backend::{backend_list, hash_of, share_tls};
 use super::persist::apply_http;
 use super::default_target;
 use super::headers::{backend_header_rules, frontend_header_rules, headers_from};
@@ -357,12 +357,13 @@ fn proxy_route(
     let mut proxy = ProxyOut::new(Vec::new());
     proxy.alerts = super::alerts::of(back, cx.diags);
     apply_http(&mut proxy, back, &all, &mut backends_out, cx)?;
+    let backend_tls = share_tls(&all, &mut backends_out, true, &health, cx)?;
     proxy.backends = backends_out;
     proxy.balance = balance;
     proxy.hash = hash;
     proxy.health = health;
     proxy.timeouts = timeouts;
-    proxy.backend_tls = backend_tls_of(&all, cx)?;
+    proxy.backend_tls = backend_tls;
     proxy.fastcgi = crate::fcgi::use_of(back, &all, cx.diags)?;
     Some(Parts {
         proxy,

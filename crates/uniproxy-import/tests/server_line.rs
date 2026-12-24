@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use uniproxy_config::model::{Address, CheckKind, ProxyProtocol};
+use uniproxy_config::model::{Address, CheckKind, ProxyProtocol, Sni};
 use uniproxy_import::{Around, SERVER_KEYWORDS, ServerLine, server_line};
 
 const HTTP: Around = Around { http: true, cookies: false, http_checks: false, fastcgi: false, fullconn: None };
@@ -25,7 +25,7 @@ fn a_line_says_all_of_one_server() {
     assert_eq!((b.name.as_deref(), &b.addr), (Some("s1"), &Address::Ip("10.0.0.1:443".parse().unwrap())));
     assert_eq!((b.weight, b.max_connections, b.backup, b.tls), (7, Some(50), true, true));
     assert_eq!((b.slowstart, b.send_proxy), (Some(Duration::from_secs(30)), ProxyProtocol::V2));
-    assert_eq!((s.tls.verify, s.tls.sni.as_deref()), (false, Some("a.example")));
+    assert_eq!((s.tls.verify, s.tls.sni), (false, Some(Sni::Name("a.example".into()))));
     let h = &s.health;
     assert_eq!((h.enabled, h.every, h.rise, h.fall, h.port), (true, Duration::from_secs(3), 4, 5, Some(8080)));
     assert_eq!(s.track, None);

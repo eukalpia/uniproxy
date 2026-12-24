@@ -81,15 +81,15 @@ fn a_server_without_send_proxy_gets_no_header() {
 fn introduction(lines: &str) -> Result<Introduction, String> {
     let yaml = format!("tcp:\n  - listen: 127.0.0.1:1\n    to:\n      - addr: 127.0.0.1:2\n{lines}");
     let config = uniproxy_config::from_yaml(&yaml, "t.yaml").unwrap_or_else(|e| panic!("{yaml}\n{e:?}"));
-    Introduction::compile(&config.tcp[0].backends[0], &AclSet::new())
+    Introduction::compile(&config.tcp[0].backends[0], &config.tcp[0].backend_tls, &AclSet::new())
 }
 
 /// What a header for `known` says: whether it names a client, and its fields.
 fn told(intro: &Introduction, client: Option<Client<'_>>, known: &TestCtx) -> (bool, Tlvs) {
     let announced = intro.announce(client, Some(known as &dyn Ctx)).unwrap();
-    let (info, len) = parse(announced.as_bytes()).unwrap().unwrap();
-    assert_eq!(len, announced.as_bytes().len());
-    (matches!(info, ProxyInfo::Proxied(_)), fields_of(announced.as_bytes()))
+    let (info, len) = parse(announced.header()).unwrap().unwrap();
+    assert_eq!(len, announced.header().len());
+    (matches!(info, ProxyInfo::Proxied(_)), fields_of(announced.header()))
 }
 
 const ANN: fn() -> Client<'static> = || Client { alpn: Some(b"h2"), ..Client::new("10.0.0.1:1000".parse().unwrap(), "10.0.0.2:443".parse().unwrap()) };
@@ -148,12 +148,37 @@ fn clients_that_differ_in_a_field_are_announced_differently() {
 fn a_health_check_names_nobody() {
     let intro = introduction("        proxy_v2: { send: [checksum, tls] }\n").unwrap();
     let header = intro.announce(None, None).unwrap();
-    assert_eq!(parse(header.as_bytes()).unwrap().unwrap(), (ProxyInfo::Local, header.as_bytes().len()));
-    assert!(fields_of(header.as_bytes()).get(kind::SSL).is_none());
+    assert_eq!(parse(header.header()).unwrap().unwrap(), (ProxyInfo::Local, header.header().len()));
+    assert!(fields_of(header.header()).get(kind::SSL).is_none());
 }
 
 #[test]
 fn a_format_that_makes_no_sense_is_an_error_with_its_place() {
     let e = introduction("        proxy_v2: { fields: { 0xE1: \"%[nonsense]\" } }\n").unwrap_err();
     assert!(e.starts_with("t.yaml:5:") && e.contains("0xe1"), "{e}");
+}
+
+/// The name for TLS, if it is a format: also for a server that gets no header.
+#[test]
+fn the_name_of_the_client_is_a_part_of_what_is_said() {
+    let of = |sni: &str, tls: bool| {
+        let yaml = format!("tcp:\n  - listen: 127.0.0.1:1\n    to: {{ addr: \"127.0.0.1:2\", tls: {tls} }}\n    health: off\n    backend_tls: {{ sni: \"{sni}\" }}\n");
+        let config = uniproxy_config::from_yaml(&yaml, "t.yaml").unwrap_or_else(|e| panic!("{yaml}\n{e:?}"));
+        Introduction::compile(&config.tcp[0].backends[0], &config.tcp[0].backend_tls, &AclSet::new())
+    };
+    let intro = of("%[ssl_fc_sni]", true).unwrap();
+    assert!(intro.asks());
+    let named = |sni: &[u8]| {
+        let known = TestCtx { sni: Some(sni.to_vec()), ..over_tls() };
+        let said = intro.announce(Some(ANN()), Some(&known as &dyn Ctx));
+        said.map(|said| (said.header().len(), said.name().unwrap().to_str().into_owned()))
+    };
+    assert_eq!(named(b"A.Test"), Some((0, "a.test".into())));
+    // What cannot be a name leaves the server's own one, and so does nobody's request.
+    assert_eq!([named(b""), named(b"a b"), named(b"\xff")], [None, None, None]);
+    assert_eq!(intro.announce(None, None), None);
+
+    assert!(!of("a.test", true).unwrap().asks() && !of("%[ssl_fc_sni]", false).unwrap().asks());
+    let e = of("%[no_such_fetch]", true).unwrap_err();
+    assert!(e.contains("backend_tls.sni") && e.contains("no_such_fetch"), "{e}");
 }
