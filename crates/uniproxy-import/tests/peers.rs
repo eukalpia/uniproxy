@@ -48,13 +48,10 @@ fn the_local_member_can_take_the_bind_address() {
 }
 
 #[test]
-fn what_peers_does_not_do_is_an_error_that_names_it() {
+fn a_table_that_writes_to_another_is_left_out_and_its_rules_say_so() {
     let d = fail(&with_table("peers mypeers write-to other"));
     assert!(d.iter().any(|d| d.message.contains("write-to")), "{d:?}");
     assert!(d.iter().any(|d| d.message.contains("no stick table 'app'")), "{d:?}");
-    let shards = "global\n    localpeer pa\npeers mypeers\n    shards 2\n    peer pa 10.0.0.1:10000\n    peer pb 10.0.0.2:10000\n";
-    let e = errors(&format!("{shards}frontend web\n    bind :8080\n    mode http\n    default_backend app\nbackend app\n    mode http\n    stick-table type ip size 1k store gpc0 peers mypeers\n    stick on src\n    server s1 10.0.0.1:8080\n"));
-    assert!(e.iter().any(|m| m.contains("shards")), "{e:?}");
 }
 
 #[test]
@@ -62,4 +59,21 @@ fn a_member_with_no_address_that_is_not_local_is_an_error() {
     let src = "global\n    localpeer pa\npeers mypeers\n    server pa 10.0.0.1:10000\n    server pb\nfrontend web\n    bind :8080\n    mode http\n    default_backend app\nbackend app\n    mode http\n    stick-table type ip size 1k store gpc0 peers mypeers\n    stick on src\n    server s1 10.0.0.1:8080\n";
     let e = errors(src);
     assert!(e.iter().any(|m| m.contains("pb")), "{e:?}");
+}
+
+#[test]
+fn shards_and_a_member_shard_become_the_shards_of_the_output() {
+    let src = "global\n    localpeer pa\npeers mypeers\n    shards 2\n    peer pa 10.0.0.1:10000\n    peer pb 10.0.0.2:10000 shard 1\n    peer pc 10.0.0.3:10000 shard 2\nfrontend web\n    bind :8080\n    mode http\n    default_backend app\nbackend app\n    mode http\n    stick-table type ip size 1k store gpc0 peers mypeers\n    stick on src\n    server s1 10.0.0.1:8080\n";
+    let (cfg, _) = ok(src);
+    let p = &cfg.peers[0];
+    assert_eq!(p.shards, 2);
+    let shards: Vec<u32> = p.members.iter().map(|m| m.shard).collect();
+    assert_eq!(shards, [0, 1, 2]);
+}
+
+#[test]
+fn a_member_shard_above_the_shards_is_an_error_that_names_it() {
+    let src = "global\n    localpeer pa\npeers mypeers\n    shards 2\n    peer pa 10.0.0.1:10000\n    peer pb 10.0.0.2:10000 shard 3\nfrontend web\n    bind :8080\n    mode http\n    default_backend app\nbackend app\n    mode http\n    stick-table type ip size 1k store gpc0 peers mypeers\n    stick on src\n    server s1 10.0.0.1:8080\n";
+    let e = errors(src);
+    assert!(e.iter().any(|m| m.contains("shard 3")), "{e:?}");
 }

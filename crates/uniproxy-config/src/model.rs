@@ -86,6 +86,8 @@ pub struct Config {
     pub run: RunAs,
     /// Runtime API на админ-эндпоинте.
     pub api: ApiConfig,
+    /// `server_state`: where the state of the servers is kept (HAProxy `server-state-file`).
+    pub server_state: Option<ServerStateFile>,
     /// Stick-таблицы (HAProxy `stick-table`), общие для всех сайтов.
     pub stick_tables: Vec<StickTableDef>,
     /// Ограничения скорости (HAProxy `filter bwlim-in` и `bwlim-out`), общие для всех сайтов и

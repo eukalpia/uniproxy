@@ -11,6 +11,18 @@ pub struct ApiConfig {
     pub token: Option<String>,
 }
 
+/// `server_state: { file, save }`: the state of the servers (operational state, health counter,
+/// weights, addresses set at run time) is kept across reloads and restarts (HAProxy
+/// `server-state-file`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerStateFile {
+    /// As written. A relative path is relative to the directory of the configuration.
+    pub file: PathBuf,
+    /// The process writes the file when it stops or is replaced by a reload (default). `false`:
+    /// the file is only read, for an operator who writes it with `show servers state`.
+    pub save: bool,
+}
+
 /// Сколько ждать соединения после сигнала остановки, если не задано (`run.hard_stop_after`).
 pub const DEFAULT_HARD_STOP_AFTER: Duration = Duration::from_secs(30);
 
@@ -54,6 +66,8 @@ pub struct RunAs {
     /// `true`: лимиты, которые не удалось выставить, — ошибка запуска. `false` (по умолчанию):
     /// предупреждение в журнале (HAProxy `strict-limits`).
     pub strict_limits: bool,
+    /// HAProxy `mworker-max-reloads`: a worker that outlives this many reloads is killed (0 is none).
+    pub mworker_max_reloads: u32,
 }
 
 impl Default for RunAs {
@@ -71,6 +85,7 @@ impl Default for RunAs {
             max_open_files: None,
             open_files_hard: None,
             strict_limits: false,
+            mworker_max_reloads: 50,
         }
     }
 }
@@ -133,11 +148,18 @@ pub struct Limits {
     pub http3: super::Http3,
     /// Буферы и порог записи TCP-сокетов (HAProxy `tune.rcvbuf.*`, `tune.sndbuf.*`, `tune.notsent-lowat.*`).
     pub sockets: super::Sockets,
+    /// HAProxy `spread-checks`: интервалы проверок здоровья смещаются наугад на до этого числа
+    /// процентов, 0..50. По умолчанию 0.
+    pub spread_checks: u8,
+    /// HAProxy `max-spread-checks`: предел между первой и последней начальной проверкой. `None`: без предела.
+    pub max_spread_checks: Option<std::time::Duration>,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
         Limits {
+            spread_checks: 0,
+            max_spread_checks: None,
             max_header: ByteSize(16 * 1024),
             max_body: None,
             max_connections: 100_000,

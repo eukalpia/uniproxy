@@ -5,15 +5,17 @@ use crate::model::*;
 use crate::syntax::Node;
 
 use crate::value;
-use super::util::{block, fields, get, required, text, typed, valid_ident};
+use super::util::{block, fields, get, parse_count, plain_typed, required, text, typed, valid_ident};
 use std::net::IpAddr;
 use std::path::PathBuf;
 
-const PEERS_KEYS: &[&str] = &["localpeer", "members", "tls", "allow"];
+const PEERS_KEYS: &[&str] = &["localpeer", "members", "tls", "allow", "shards"];
 const TLS_KEYS: &[&str] = &["cert", "key", "ca"];
-const MEMBER_KEYS: &[&str] = &["address"];
+const MEMBER_KEYS: &[&str] = &["address", "shard"];
 const MAX_PEERS: usize = 64;
 const MAX_MEMBERS: usize = 64;
+/// Most shards of a section (`shards`).
+const MAX_SHARDS: u64 = 256;
 
 /// `peers: { <имя>: { localpeer, members: { <имя>: { address } } } }`, в порядке файла.
 pub(super) fn decode_peers(d: &mut Diags, node: &Node) -> Vec<PeersDef> {
@@ -52,8 +54,27 @@ pub(super) fn decode_peers(d: &mut Diags, node: &Node) -> Vec<PeersDef> {
             Some(e) => decode_allow(d, &e.value),
             None => Some(Vec::new()),
         };
-        if let (Some(localpeer), Some(members), Some(tls), Some(allow)) = (localpeer, members, tls, allow) {
-            out.push(PeersDef { name: s.key.clone(), localpeer, members, allow, tls, file: d.file().to_string(), line: s.key_pos.line });
+        let shards = match get(f, "shards") {
+            Some(e) => plain_typed(d, &e.value, "ожидалось целое число", parse_count).and_then(|n| {
+                if (1..=MAX_SHARDS).contains(&n) {
+                    Some(n as u32)
+                } else {
+                    d.err(e.value.pos, format!("shards: от 1 до {MAX_SHARDS}"), None);
+                    None
+                }
+            }),
+            None => Some(0),
+        };
+        if let (Some(localpeer), Some(members), Some(tls), Some(allow), Some(shards)) = (localpeer, members, tls, allow, shards) {
+            for m in &members {
+                // One mistake, one error: without shards the shard is the wrong thing, not too big.
+                if shards == 0 && m.shard > 0 {
+                    d.err(Pos { line: m.line, col: 1 }, format!("shard члена \"{}\" нужен shards в секции peers", m.name), None);
+                } else if m.shard > shards {
+                    d.err(Pos { line: m.line, col: 1 }, format!("shard {} члена \"{}\" больше shards {shards}", m.shard, m.name), None);
+                }
+            }
+            out.push(PeersDef { name: s.key.clone(), localpeer, members, allow, shards, tls, file: d.file().to_string(), line: s.key_pos.line });
         }
     }
     out
@@ -137,11 +158,22 @@ fn decode_members(d: &mut Diags, node: &Node) -> Option<Vec<PeerDef>> {
             ok = false;
             continue;
         };
-        match decode_member_addr(d, addr) {
-            Some(address) => {
-                out.push(PeerDef { name: e.key.clone(), address, file: d.file().to_string(), line: e.key_pos.line });
+        let shard = match get(f, "shard") {
+            Some(x) => match plain_typed(d, &x.value, "ожидалось целое число", parse_count) {
+                Some(n) if (1..=MAX_SHARDS).contains(&n) => Some(n as u32),
+                Some(_) => {
+                    d.err(x.value.pos, format!("shard: от 1 до {MAX_SHARDS}; без shard член не получает шард"), None);
+                    None
+                }
+                None => None,
+            },
+            None => Some(0),
+        };
+        match (decode_member_addr(d, addr), shard) {
+            (Some(address), Some(shard)) => {
+                out.push(PeerDef { name: e.key.clone(), address, shard, file: d.file().to_string(), line: e.key_pos.line });
             }
-            None => ok = false,
+            _ => ok = false,
         }
     }
     ok.then_some(out)

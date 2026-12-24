@@ -14,11 +14,10 @@ use uniproxy_core::overview::{Backend, Overview};
 /// L4OK is 6, L7OK (a layer-7 check that passed) is 15.
 const HCHK_L4OK: u32 = 6;
 const HCHK_L7OKD: u32 = 15;
-/// `CHK_RES_PASSED`.
-const CHK_RES_PASSED: u32 = 3;
-/// `CHK_ST_CONFIGURED` and `CHK_ST_ENABLED`.
+/// `CHK_ST_CONFIGURED`, `CHK_ST_ENABLED` and `CHK_ST_PAUSED`.
 const CHK_CONFIGURED: u32 = 2;
 const CHK_ENABLED: u32 = 4;
+const CHK_PAUSED: u32 = 8;
 
 /// The check status of a server whose proxy runs health checks, whose checks are enabled, and
 /// which is up: `L4OK` for a connection, `L7OK` for a check with an answer. The runtime keeps no
@@ -33,7 +32,7 @@ pub(super) fn check_of(srv: &Server) -> Option<(&'static str, u32)> {
 }
 
 /// Backends have the numbers they have in `show stat`.
-pub(super) fn states(proxies: &[Overview]) -> Vec<ServerState> {
+pub(crate) fn server_states(proxies: &[Overview]) -> Vec<ServerState> {
     let (mut out, mut before) = (Vec::new(), 0);
     for p in proxies {
         before += p.frontends.len();
@@ -79,32 +78,61 @@ fn place(srv: &Server) -> (String, u16) {
     }
 }
 
+/// `srv_check_state`: configured, enabled, and paused while the server is in maintenance.
+fn check_state(srv: &Server) -> u32 {
+    if srv.check_layer().is_none() {
+        return 0;
+    }
+    let mut bits = CHK_CONFIGURED;
+    if srv.health_switched_on() {
+        bits |= CHK_ENABLED;
+    }
+    if srv.admin_state() == AdminState::Maint && srv.health_switched_on() {
+        bits |= CHK_PAUSED;
+    }
+    bits
+}
+
+/// `srv_fqdn`: the host of a server that is given by name; empty for an address or a unix socket.
+fn fqdn(srv: &Server) -> String {
+    if matches!(srv.addr(), Addr::Unix(_)) {
+        return String::new();
+    }
+    let name = srv.host();
+    let host = match name.rsplit_once(':') {
+        Some((h, port)) if port.parse::<u16>().is_ok() => h.trim_start_matches('[').trim_end_matches(']'),
+        _ => name,
+    };
+    if host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() { String::new() } else { host.to_owned() }
+}
+
 fn state(b: &Backend, id: usize, srv: &Server) -> ServerState {
     let (srv_addr, srv_port) = place(srv);
-    let check = check_of(srv);
+    let (check_addr, check_port) = srv.check_place();
     ServerState {
         be_id: id as u32,
         be_name: b.name.clone(),
         srv_id: srv.id(),
         srv_name: srv.name().to_owned(),
         srv_addr,
-        srv_op_state: if srv.is_up() { 2 } else { 0 },
-        srv_admin_state: match srv.admin_state() {
-            AdminState::Ready => 0,
-            AdminState::Drain => 8,
-            AdminState::Maint => 1,
-        },
+        srv_op_state: u32::from(srv.op_state()),
+        srv_admin_state: u32::from(srv.admin_bits()),
         srv_uweight: u32::from(srv.weight()),
         srv_iweight: u32::from(srv.initial_weight),
         srv_last_change_secs: srv.past().unchanged_for.as_secs(),
-        srv_check_status: check.map_or(0, |(_, code)| code),
-        srv_check_result: check.map_or(0, |_| CHK_RES_PASSED),
-        srv_check_state: match srv.check_layer().is_some() {
-            true if srv.checks_enabled() => CHK_CONFIGURED | CHK_ENABLED,
+        srv_check_status: u32::from(srv.check_status()),
+        srv_check_result: u32::from(srv.check_result()),
+        srv_check_health: srv.check_health(),
+        srv_check_state: check_state(srv),
+        srv_agent_state: match srv.agent_configured() {
+            true if srv.agent_enabled() => CHK_CONFIGURED | CHK_ENABLED,
             true => CHK_CONFIGURED,
             false => 0,
         },
+        srv_fqdn: fqdn(srv),
         srv_port,
+        srv_check_port: check_port,
+        srv_check_addr: check_addr.map(|a| a.to_string()).unwrap_or_default(),
         srv_use_ssl: u32::from(srv.tls.is_some()),
         ..ServerState::default()
     }

@@ -23,6 +23,7 @@ uniproxy-tls = { path = "../uniproxy-tls" }
 uniproxy-log = { path = "../uniproxy-log" }
 uniproxy-rules = { path = "../uniproxy-rules" }
 uniproxy-acme = { path = "../uniproxy-acme" }
+uniproxy-api = { path = "../uniproxy-api" }
 uniproxy-peers = { path = "../uniproxy-peers" }
 uniproxy-quic = { path = "../uniproxy-quic" }
 uniproxy-stick = { path = "../uniproxy-stick" }

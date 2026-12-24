@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, Ordering::Relaxed};
 
 use super::history::{History, Past};
+use super::kept::Kept;
 use super::keys::name_key;
 use super::place::{Change, Place};
 use super::pool::{Pool, ServerSpec, Stays};
@@ -83,6 +84,8 @@ pub struct Server {
     /// Состояние по активным и пассивным проверкам.
     pub(super) up: AtomicBool,
     pub(super) history: History,
+    /// What the state file keeps of it, see [`super::kept`].
+    pub(super) kept: Kept,
     /// Агент сервера ответил `down`, `fail` или `stopped` (HAProxy `agent-check`).
     pub(super) agent_down: AtomicBool,
     /// The server has an agent check in its configuration.
@@ -174,6 +177,7 @@ impl Server {
             active: AtomicU32::new(0),
             up: AtomicBool::new(true),
             history: History::from(monotonic_ms()),
+            kept: Kept::new(spec.disabled),
             agent_down: AtomicBool::new(false),
             agent_configured: AtomicBool::new(false),
             agent_enabled: AtomicBool::new(true),
@@ -447,7 +451,9 @@ impl Server {
             return; // the state comes from the tracked server
         }
         self.checked.store(layer as u8, Relaxed);
-        self.up.store(up, Relaxed);
+        if !self.kept.restored() {
+            self.up.store(up, Relaxed);
+        }
         self.pass_on(true);
     }
 

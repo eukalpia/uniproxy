@@ -12,6 +12,9 @@ mod libs;
 mod lists;
 mod roster;
 mod servers;
+
+pub(crate) use servers::server_states;
+mod quic;
 mod sess;
 mod stat;
 mod tables;
@@ -23,7 +26,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use uniproxy_api::{Activity, Backend, CliSocket, Command, CounterScope, ErrorReport, FrontendControl, Info, Level, RateLimit, ServerConns, ServerControl, ServerState, Session, StatRow, TableSummary, WaitCondition, SessQuery, SessionRows};
+use uniproxy_api::{Activity, Backend, CliSocket, Command, CounterScope, ErrorReport, FrontendControl, Info, Level, QuicQuery, RateLimit, ServerConns, ServerControl, ServerState, Session, StatRow, TableSummary, WaitCondition, SessQuery, SessionRows};
 use uniproxy_acl::sample::Sample;
 use uniproxy_core::gate::Fast;
 use uniproxy_core::lb::{Pool, Server};
@@ -65,6 +68,9 @@ pub(crate) async fn run(admin: &Admin, body: &str, level: Level) -> String {
             Command::ShowSess(query) if allowed => {
                 api.threads.sessions = Some(sess::list(&api, query, uniproxy_api::MAX_SESSIONS_SHOWN).await);
             }
+            Command::ShowQuic(query) if allowed => {
+                api.threads.quic = Some(quic::list(&api, query, uniproxy_api::MAX_SESSIONS_SHOWN).await);
+            }
             Command::ShutdownSession { id } if allowed => api.threads.killed = sessions::kill(*id).await,
             _ => {}
         }
@@ -87,6 +93,8 @@ pub(crate) struct Api<'a> {
 struct Said {
     /// For `show sess`.
     sessions: Option<Result<SessionRows, String>>,
+    /// For `show quic`.
+    quic: Option<SessionRows>,
     /// `shutdown session` has found the connection.
     killed: bool,
 }
@@ -161,6 +169,10 @@ impl Backend for Api<'_> {
         self.threads.sessions.clone().unwrap_or_else(|| Ok(SessionRows::default()))
     }
 
+    fn quic_conns(&self, _: &QuicQuery, _: usize) -> Result<SessionRows, String> {
+        Ok(self.threads.quic.clone().unwrap_or_default())
+    }
+
     fn shutdown_session(&mut self, _: u64) -> Result<(), String> {
         if self.threads.killed { Ok(()) } else { Err("No such session (use 'show sess').".into()) }
     }
@@ -225,7 +237,7 @@ impl Backend for Api<'_> {
     }
 
     fn servers(&self) -> Vec<ServerState> {
-        servers::states(&self.admin.proxies)
+        servers::server_states(&self.admin.proxies)
     }
 
     fn libs(&self) -> Vec<(String, String)> {
@@ -308,6 +320,10 @@ impl Backend for Api<'_> {
 
     fn trust_files(&mut self) -> Option<&mut dyn uniproxy_api::TrustFiles> {
         Some(self)
+    }
+
+    fn peers(&self) -> uniproxy_api::peers::PeersState {
+        crate::pages::peers_state(self.admin)
     }
 
     fn tables(&self) -> Vec<TableSummary> {

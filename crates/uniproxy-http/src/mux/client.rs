@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
-use uniproxy_core::sessions::Manners;
+use uniproxy_core::sessions::{Manners, OpenRequest};
 use uniproxy_rt::{self as rt, JoinHandle};
 
 use crate::client_conn::ClientConn;
@@ -44,6 +44,10 @@ pub(crate) trait Held {
     fn open_streams(&self) -> usize;
     /// The requests that are being served, the one that has just ended included.
     fn served(&self) -> usize;
+    /// The requests that are being served, for `show quic`.
+    fn requests(&self) -> Vec<OpenRequest> {
+        Vec::new()
+    }
     /// How often the client has gone against the protocol.
     fn glitches(&self) -> u32;
     /// When something came from the client.
@@ -83,6 +87,10 @@ impl<H: Held> Manners for Many<H> {
 
     fn streams(&self) -> usize {
         self.0.upgrade().map_or(0, |held| held.served())
+    }
+
+    fn requests(&self) -> Vec<OpenRequest> {
+        self.0.upgrade().map_or_else(Vec::new, |held| held.requests())
     }
 }
 

@@ -116,8 +116,6 @@ fn what_peers_does_not_do_yet_is_refused_by_name() {
     }
     let e = errs(&format!("{PEERS}peers_extra: 1\nsites:\n  a.com:\n    to: a:1\n"));
     assert!(!e.is_empty());
-    let e = errs("peers:\n  pp:\n    shards: 2\n    members:\n      pa: { address: \":1\" }\nsites:\n  a.com:\n    to: a:1\n");
-    assert!(e.iter().any(|m| m.contains("shards")), "{e:?}");
 }
 
 #[test]
@@ -146,4 +144,47 @@ fn allow_takes_networks_and_addresses_and_refuses_the_rest() {
     assert!(zero.contains("203.0.113.9".parse().unwrap()));
     let e = errs("peers:\n  pp:\n    allow: [\"10.0.0.0/40\"]\n    members:\n      pa: { address: \":1\" }\nsites:\n  a.com:\n    to: a:1\n");
     assert!(e.iter().any(|m| m.contains("10.0.0.0/40")), "{e:?}");
+}
+
+#[test]
+fn shards_of_a_section_and_the_shard_of_a_member_are_kept() {
+    let c = load("peers:\n  pp:\n    shards: 3\n    members:\n      pa: { address: \":1\" }\n      pb: { address: \"10.0.0.2:1\", shard: 2 }\nsites:\n  a.com:\n    to: a:1\n");
+    assert_eq!(c.peers[0].shards, 3);
+    assert_eq!(c.peers[0].members[0].shard, 0);
+    assert_eq!(c.peers[0].members[1].shard, 2);
+}
+
+#[test]
+fn a_shard_outside_the_shards_of_the_section_is_an_error_and_so_is_shard_without_shards() {
+    let e = errs("peers:\n  pp:\n    shards: 2\n    members:\n      pb: { address: \"10.0.0.2:1\", shard: 3 }\nsites:\n  a.com:\n    to: a:1\n");
+    assert!(e.iter().any(|m| m.contains("shard 3")), "{e:?}");
+    let e = errs("peers:\n  pp:\n    members:\n      pb: { address: \"10.0.0.2:1\", shard: 1 }\nsites:\n  a.com:\n    to: a:1\n");
+    assert!(e.iter().any(|m| m.contains("shards")), "{e:?}");
+    let e = errs("peers:\n  pp:\n    shards: 0\n    members:\n      pa: { address: \":1\" }\nsites:\n  a.com:\n    to: a:1\n");
+    assert!(!e.is_empty());
+}
+
+#[test]
+fn a_member_shard_is_1_to_256_and_a_huge_or_zero_one_is_an_error_not_a_wrapped_one() {
+    let base = |shard: &str| format!("peers:\n  pp:\n    shards: 4\n    members:\n      pb: {{ address: \"10.0.0.2:1\", shard: {shard} }}\nsites:\n  a.com:\n    to: a:1\n");
+    let e = errs(&base("4294967297"));
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("от 1 до 256"), "{e:?}");
+    let e = errs(&base("0"));
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("от 1 до 256"), "{e:?}");
+    assert_eq!(load(&base("4")).peers[0].members[0].shard, 4);
+}
+
+#[test]
+fn a_member_shard_without_shards_is_one_error_not_two() {
+    let e = errs("peers:\n  pp:\n    members:\n      pb: { address: \"10.0.0.2:1\", shard: 1 }\nsites:\n  a.com:\n    to: a:1\n");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].contains("shards"), "{e:?}");
+}
+
+#[test]
+fn a_member_shard_above_shards_is_one_error() {
+    let e = errs("peers:\n  pp:\n    shards: 2\n    members:\n      pb: { address: \"10.0.0.2:1\", shard: 3 }\nsites:\n  a.com:\n    to: a:1\n");
+    assert_eq!(e.len(), 1, "{e:?}");
 }

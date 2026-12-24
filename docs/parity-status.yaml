@@ -752,6 +752,30 @@
   status: done
   ours: "run.pidfile -> crates/uniproxy/src/main.rs (write_pidfile), crates/uniproxy/src/supervisor.rs; тест pidfile_holds_the_master_pid_and_is_removed_at_exit"
 
+"global/server-state-base":
+  status: replaced
+  ours: "server_state.file: импортёр склеивает server-state-base и server-state-file (crates/uniproxy-import/src/server_state.rs); тест the_state_file_is_joined_with_its_base_and_is_only_read"
+  note: "отдельного ключа нет: путь уже склеен; относительный путь — от каталога конфигурации, как у всех путей UniProxy (HAProxy — от текущего каталога)"
+"global/server-state-file":
+  status: done
+  ours: "server_state.file -> crates/uniproxy/src/server_state.rs, supervisor.rs (запись мастером), lifecycle.rs (ответ рабочего), uniproxy-io/src/link.rs; тесты crates/uniproxy/tests/server_state.rs: weight_drain_maint_and_an_address_set_by_the_api_survive_a_reload, the_admin_state_of_each_disabled_and_enabled_server_survives_a_reload, a_server_down_by_its_check_stays_down_for_the_new_process, a_weight_changed_in_the_configuration_wins_over_the_saved_one, a_broken_state_file_never_stops_the_start, a_file_written_by_haproxy_is_read_and_not_written_back, the_state_is_saved_when_the_process_stops_in_place_of_a_symlink, a_stale_temporary_file_does_not_stop_the_save, a_moved_address_survives_a_reload_only_while_the_configuration_keeps_its_address, a_named_server_without_an_address_takes_the_file_address_with_the_configured_port, a_worker_that_does_not_answer_does_not_hold_a_reload, a_reload_with_a_state_file_is_quick; uniproxy-io tests/link.rs"
+  note: "save: true пишет мастер при перезагрузке (до старта нового процесса) и при остановке; save: false только читает. Адрес-число, поставленный командой, восстанавливается, пока в конфигурации тот же адрес (строка `# moved` в нашем файле); HAProxy восстанавливает только lastaddr для init-addr last, поэтому здесь отличие. Серверы из add server в файл не попадают. srv_fqdn, srvrecord, use_ssl, адрес и порт проверки, агент не применяются из файла."
+"global/spread-checks":
+  status: done
+  ours: "limits.spread_checks -> crates/uniproxy-core/src/health/spread.rs (jitter), health.rs (check_loop); импорт: crates/uniproxy-import/src/interp/tune.rs; тесты crates/uniproxy/tests/spread.rs spread_checks_moves_the_intervals_at_random, crates/uniproxy-import/tests/spread_checks.rs both_keep_their_values_in_limits"
+  note: "каждый интервал проверки смещается наугад на до N процентов, как в check.c; поток один на все проверки UniProxy, поэтому распределения по потокам у HAProxy нет"
+"global/max-spread-checks":
+  status: done
+  ours: "limits.max_spread_checks -> crates/uniproxy-core/src/health/spread.rs (first_span), health.rs (run_checks); тест crates/uniproxy/tests/spread.rs max_spread_checks_brings_the_first_checks_together"
+  note: "начальные проверки лежат в пределах наименьшего интервала (с разбросом spread-checks) и не дальше max-spread-checks"
+"global/mworker-max-reloads":
+  status: partial
+  ours: "run.mworker_max_reloads -> crates/uniproxy/src/supervisor.rs (reload count, SIGKILL); тест crates/uniproxy/tests/shutdown.rs a_worker_that_outlives_the_reload_limit_is_killed"
+  note: "старому процессу при замене посылается SIGTERM как мягкое завершение (соединения дорабатывают до hard_stop_after); HAProxy после N перезагрузок шлёт ему SIGTERM, у нас это SIGKILL. 0 здесь — без предела, в HAProxy 0 значит каждый раз. Импорт переносит значение."
+"global/grace":
+  status: n/a
+  ours: "нет"
+  note: "устаревшая директива: задержка перед мягкой остановкой по SIGUSR1. У UniProxy SIGUSR1 запрашивает у рабочего его состояние (см. server_state), мягкая остановка по этому сигналу не делается; импорт предупреждает"
 "global/close-spread-time":
   status: done
   ours: "run.close_spread -> crates/uniproxy-core/src/stop.rs; тест a_stop_ends_the_connections_over_the_given_time"
@@ -790,6 +814,14 @@
   status: partial
   ours: "route.balance, tcp.balance -> crates/uniproxy-core/src/lb/algo.rs (Algo); uri [len|depth|whole|path-only], url_param:<имя>, hdr(<имя>) use_domain_only, random draws N (Algo::RandomDraws) -> crates/uniproxy-config/src/value.rs, crates/uniproxy-http/src/service.rs (HashBy); тесты uri_modifiers_are_read, url_param_and_hdr_domain_are_read, random_with_draws_is_power_of_n_choices, random_draws_prefers_the_less_loaded_server, uri_len_ignores_the_part_after_the_length, url_param_hashes_the_named_parameter_only, hdr_use_domain_only_sends_one_domain_to_one_backend"
   note: "round-robin, least-conn, random, random draws N, source, first, uri, url_param, hdr; rdp-cookie не реализован (для TCP и HTTP); uri и hdr только для HTTP"
+"proxy/load-server-state-from-file":
+  status: partial
+  ours: "server_state (один файл на конфигурацию); импорт: crates/uniproxy-import/src/server_state.rs; тест what_one_file_cannot_say_is_named_with_its_line"
+  note: "global читается как server_state; none и local не переносятся (предупреждение импорта): файл состояния задаётся на весь процесс, не на бэкенд"
+"proxy/server-state-file-name":
+  status: partial
+  ours: "импорт: crates/uniproxy-import/src/server_state.rs (предупреждение); тест what_one_file_cannot_say_is_named_with_its_line"
+  note: "файл на каждый бэкенд не поддержан: один файл server_state на всю конфигурацию"
 "proxy/use-server":
   status: partial
   ours: "use_server -> crates/uniproxy-config decode.rs (UseServer), crates/uniproxy-http/src/service.rs (RoutePins), conn.rs (plan, acquire); тесты use_server_sends_matching_requests_to_the_named_backend, use_server_skips_a_down_server_and_the_balancer_picks, use_server_lists_name_and_optional_condition"
@@ -2369,6 +2401,10 @@
   status: done
   ours: "crates/uniproxy-core/src/sessions.rs, crates/uniproxy-admin/src/api/sess.rs, crates/uniproxy-api/src/sess.rs; тесты a_kept_connection_is_shown_with_its_requests_and_can_be_ended, an_http2_connection_is_shown_and_ended_as_well, a_list_is_as_long_as_asked_for_and_says_how_many_there_are, show_sess_takes_a_selector_and_options"
   note: "строка на соединение клиента, а не на поток HTTP/2: id, proto, src, fe, be, srv, age как в HAProxy и requests; фильтры backend, frontend, server, older; не больше 1000, самые старые. Подробного вида (all) со внутренностями HAProxy нет, show-uri и susp — ошибка"
+"cli/show quic":
+  status: partial
+  ours: "crates/uniproxy-quic/src/figures.rs, crates/uniproxy-core/src/sessions.rs, crates/uniproxy-core/src/sessions/quic.rs, crates/uniproxy-http/src/h3/serve.rs, crates/uniproxy-http/src/h3/link.rs, crates/uniproxy-api/src/quic.rs, crates/uniproxy-admin/src/api/quic.rs; тесты the_format_and_the_filter_are_read_as_haproxy_reads_them, oneline_keeps_the_legend_and_writes_what_the_library_does_not_tell_as_dashes, a_connection_asked_for_by_its_id_is_shown_in_full, stream_stops_at_a_thousand_lines_and_counts_the_rest, an_open_request_is_shown_and_a_connection_that_has_gone_is_not (uniproxy-http/tests/show_quic.rs)"
+  note: "oneline, stream, full и уровни cc, sock, mux; фильтры all, clo, 0x<id>; be ничего не выводит (QUIC к серверам нет). Уровни tp и pktns пусты: библиотека не отдаёт параметры транспорта и номера пакетов. В oneline столбцы in_flight, infl_p и CID пишутся как '-': библиотека не сообщает байты в полёте и идентификаторы соединения. Нет fd. Состояние HDSHK видно, но клиент допускается уже после рукопожатия. Пустой список фильтра 0x<id> не печатает ничего, как в HAProxy. Лишние слова после фильтра отвергаются (HAProxy их молча пропускает). Не больше 1000 соединений и 1000 строк stream."
 "cli/shutdown session":
   status: done
   ours: "crates/uniproxy-core/src/sessions.rs (kill); тесты a_silent_connection_ends_at_once_when_it_is_killed_and_no_other_does, a_request_that_waits_for_its_server_ends_at_once_and_the_log_says_who_ended_it, a_client_that_keeps_its_proxy_header_back_can_be_killed_too"
@@ -2419,8 +2455,8 @@
   note: "ключ по умолчанию для set anon on. Не читается из конфигурации (anonkey не поддержан)."
 "cli/show servers state":
   status: partial
-  ours: "crates/uniproxy-admin/src/api/servers.rs; тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks"
-  note: "формат HAProxy, первая строка - версия. srv_check_status и srv_check_result (L4OK/L7OK у up-сервера при проверке сайта), srv_check_state, srv_time_since_last_change. Не заданы srv_fqdn и srvrecord: адрес хранится числом, имени из конфига нет."
+  ours: "crates/uniproxy-admin/src/api/servers.rs (state, check_state); crates/uniproxy-core/src/lb/restore.rs (op_state, admin_bits); тесты runtime_api_shows_state_and_changes_servers_only_with_the_token, check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks, crates/uniproxy-api/tests/state_file.rs what_we_write_is_what_we_read"
+  note: "формат HAProxy, первая строка - версия. srv_op_state (STARTING и STOPPING по счётчику rise/fall, STOPPED при maint), srv_admin_state (CMAINT у disabled, FMAINT, FDRAIN), srv_check_health, srv_check_state (с PAUSED), srv_check_status и srv_check_result по последней проверке (код по уровню: L4CON/L7STS при сбое, приближённо), srv_fqdn для имени, srv_check_addr и srv_check_port. Не заданы srvrecord (SRV-записей нет), srv_use_ssl только как наличие TLS, агентные адреса и bk/srv_f_forced_id (ключа id нет)."
 "cli/show table":
   status: partial
   ours: "crates/uniproxy-api/src/exec.rs (show_table, entry_line); crates/uniproxy-admin/src/api/tables.rs (TableCtl); тест dump_prints_header_then_key_use_exp_and_data_in_order; тест show_table_dumps_entries_in_haproxy_layout_with_rate_periods; тест show_table_filters_by_data_and_by_key; тест show_table_contents_need_operator_level_as_in_haproxy"
@@ -6155,3 +6191,45 @@
   status: n/a
   ours: "crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте)"
   note: "копирование при передаче UniProxy выбирает сам; при импорте предупреждение с именем"
+
+# ---------------------------------------------------------------- peers: строки, которых нет в ветке выше
+"peers/shards":
+  status: done
+  ours: "crates/uniproxy-peers/src/shard.rs (xxh64, shard_of; тест matches_haproxy_xxhash — значения из xxhash.h HAProxy), store.rs (shard_of), session/send.rs (update_frame), session/receive.rs (shard по hello); config decode/peers.rs; импорт peers.rs; тест an_entry_goes_only_to_the_members_of_its_shard (crates/uniproxy/tests/peers_shards.rs); тест shards_and_a_member_shard_become_the_shards_of_the_output (crates/uniproxy-import/tests/peers.rs)"
+  note: "хеш и распределение как в HAProxy (stktable_get_key_shard, seed = XXH64(имя таблицы)); сверка с C — тест matches_haproxy_xxhash"
+"peers/disabled":
+  status: partial
+  ours: "импорт: crates/uniproxy-import/src/peers.rs — ошибка"
+  note: "отключить секцию нельзя: уберите её и ссылки из stick-table"
+"peers/default-bind":
+  status: partial
+  ours: "импорт: crates/uniproxy-import/src/peers.rs — ошибка"
+  note: "не переносится; задайте адрес в bind"
+"peers/default-server":
+  status: partial
+  ours: "импорт: crates/uniproxy-import/src/peers.rs — ошибка"
+  note: "не переносится; задайте адрес в peer"
+"peers/log":
+  status: partial
+  ours: "импорт: crates/uniproxy-import/src/peers.rs — ошибка"
+  note: "журнала секции peers нет"
+"peers/table":
+  status: partial
+  ours: "импорт: crates/uniproxy-import/src/peers.rs — ошибка"
+  note: "таблица объявляется stick-table с peers: <секция>"
+"stick-table/write-to":
+  status: partial
+  ours: "импорт: interp/stick_table.rs — ошибка; загрузка: неизвестный ключ"
+  note: "не переносится: нужна вторая таблица для записи"
+"stick-table/srvkey":
+  status: partial
+  ours: "импорт: interp/stick_table.rs — ошибка; загрузка: неизвестный ключ"
+  note: "server_key не поддержан"
+"stick-table/brates-factor":
+  status: partial
+  ours: "загрузка: неизвестный ключ; импорт: interp/stick_table.rs — ошибка"
+  note: "не переносится"
+"cli/show peers":
+  status: partial
+  ours: "uniproxy-api: command.rs (ShowPeers), parse.rs (parse_show_peers), exec.rs, peers.rs (show, json, prometheus); uniproxy: peers/hub.rs (snapshot, report), link.rs; uniproxy-admin pages.rs (/peers.json, /metrics); тест show_peers_metrics_and_json_show_a_session_up_and_down (crates/uniproxy/tests/peers_show.rs)"
+  note: "текст, JSON и метрики по снимку раз в секунду; без указателей, task_calls, appctx, таймеров reconnect/heartbeat, confirm, tx_hbt, no_hbt и даты изменения; dict отвечает ошибкой (словарей нет)"

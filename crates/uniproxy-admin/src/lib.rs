@@ -84,6 +84,8 @@ pub struct Admin {
     pub description: Option<String>,
     /// The rings of the log (`rings`), for `show events`.
     pub events: std::sync::Arc<dyn Events>,
+    /// The `peers` sections as the runtime last published them; `None` without peers.
+    pub peers: Option<uniproxy_api::peers::PeersShared>,
 }
 
 /// The rings of the log as `show events` reads them. The process implements it over its rings.
@@ -107,6 +109,18 @@ impl Events for NoEvents {
 }
 
 pub use uniproxy_api::events::MAX_EVENT_LINES;
+
+/// The rows of `show servers state` for these listeners: also what the state file keeps.
+pub fn server_states(proxies: &[Overview]) -> Vec<ServerState> {
+    api::server_states(proxies)
+}
+
+/// The text of the state file for these listeners: what `show servers state` prints.
+pub fn server_state_text(proxies: &[Overview]) -> String {
+    uniproxy_api::render_servers_state(&server_states(proxies))
+}
+
+pub use uniproxy_api::{ServerState, state_file};
 
 impl Admin {
     /// The statistics of everything as one.

@@ -122,6 +122,7 @@ fn schema() -> Value {
             },
             "dns": dns::dns_schema(),
             "api": api_schema(),
+            "server_state": server_state_schema(),
             "http_errors": http_errors_schema(),
             "fastcgi_apps": fastcgi_apps_schema(),
             "stick_tables": stick_tables_schema(),
@@ -215,6 +216,14 @@ fn api_schema() -> Value {
     object(json!({
         "token": { "type": "string", "description": "Токен для команд runtime API, меняющих состояние (не короче 24 символов), или env:ИМЯ." }
     }), &[])
+}
+
+/// `server_state`: the file that keeps the state of the servers.
+fn server_state_schema() -> Value {
+    object(json!({
+        "file": { "type": "string", "minLength": 1, "description": "Файл состояния серверов (HAProxy server-state-file). Относительный путь — от каталога конфигурации." },
+        "save": { "type": "boolean", "default": true, "description": "true: процесс сам пишет файл при остановке и при перезагрузке. false: файл только читается (его пишет оператор командой show servers state)." }
+    }), &["file"])
 }
 
 /// Приложение FastCGI (HAProxy fcgi-app). docroot обязателен.
@@ -335,7 +344,8 @@ fn run_schema() -> Value {
         "description": { "type": "string", "minLength": 1, "maxLength": 256, "description": "Описание узла в show info и статистике." },
         "max_open_files": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Мягкий лимит открытых файлов (RLIMIT_NOFILE). По умолчанию — лимит системы." },
         "open_files_hard": { "type": "integer", "minimum": 1, "maximum": 10000000, "description": "Жёсткий лимит открытых файлов." },
-        "strict_limits": { "type": "boolean", "description": "true: лимиты, которые не выставились, — ошибка запуска. По умолчанию false." }
+        "strict_limits": { "type": "boolean", "description": "true: лимиты, которые не выставились, — ошибка запуска. По умолчанию false." },
+        "mworker_max_reloads": { "type": "integer", "minimum": 0, "description": "HAProxy mworker-max-reloads: рабочий процесс, переживший столько перезагрузок, снимается жёстко (SIGKILL). 0 — без предела. По умолчанию 50." }
     }), &[])
 }
 
@@ -457,6 +467,8 @@ fn limits_schema() -> Value {
         "peers_max_updates": count_schema("Обновлений таблиц peers, которые одна сессия шлёт подряд (tune.peers.max-updates-at-once). По умолчанию 200."),
         "max_compression_rate": { "$ref": "#/$defs/size", "description": "Сколько байт ответов сжимать за секунду. По умолчанию без предела." },
         "max_compression_cpu": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Насколько может быть занят поток, в процентах, чтобы начать сжимать ответ. По умолчанию 100." },
+        "spread_checks": { "type": "integer", "minimum": 0, "maximum": 50, "description": "HAProxy spread-checks: интервалы проверок смещаются наугад на до N процентов. По умолчанию 0." },
+        "max_spread_checks": { "$ref": "#/$defs/duration", "description": "HAProxy max-spread-checks: предел между первой и последней начальной проверкой. По умолчанию без предела." },
         "header_timeout": { "$ref": "#/$defs/duration", "description": "За сколько клиент должен прислать заголовки запроса. По умолчанию 10s." },
         "keepalive_timeout": { "$ref": "#/$defs/duration", "description": "Сколько ждать следующего запроса на открытом соединении. По умолчанию 60s." },
         "handshake_timeout": { "$ref": "#/$defs/duration", "description": "За сколько клиент должен закончить рукопожатие TLS. По умолчанию как header_timeout." },

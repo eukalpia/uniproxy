@@ -106,6 +106,11 @@ impl Client {
         self.0.carry_out();
     }
 
+    /// Closes the connection, as a client that is done does.
+    pub fn close(&self) {
+        self.0.quic.close(ErrorCode::H3_NO_ERROR.0, "");
+    }
+
     /// Gives a request up.
     pub fn cancel(&self, id: u64) {
         self.0.http.borrow_mut().send_reset(id, ErrorCode::H3_REQUEST_CANCELLED).unwrap();

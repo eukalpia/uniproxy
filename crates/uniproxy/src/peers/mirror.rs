@@ -30,7 +30,7 @@ fn lock(store: &Arc<Mutex<TableStore>>) -> MutexGuard<'_, TableStore> {
 impl Mirror {
     /// The copy of `table`, named as the stick table is. Fails with the reason when the table
     /// cannot be announced to peers.
-    pub(crate) fn new(table: Arc<StickTable>, recv_only: bool) -> Result<Mirror, String> {
+    pub(crate) fn new(table: Arc<StickTable>, recv_only: bool, shards: u32) -> Result<Mirror, String> {
         let schema = table.schema().clone();
         let key_len = key_len(&schema);
         let key_type = match schema.key_type {
@@ -55,7 +55,8 @@ impl Mirror {
             data.push(spec);
         }
         let def = TableDef::new(&schema.name, key_type, key_len, expire_ms, data).map_err(|e| format!("table \"{}\": {e}", schema.name))?;
-        let store = TableStore::with_capacity(def.clone(), schema.size);
+        let mut store = TableStore::with_capacity(def.clone(), schema.size);
+        store.set_shards(shards);
         Ok(Mirror {
             table,
             recv_only,
@@ -64,6 +65,16 @@ impl Mirror {
             cursor: Cell::new(0),
             stored,
         })
+    }
+
+    /// The name of the table.
+    pub(crate) fn name(&self) -> &str {
+        &self.table.schema().name
+    }
+
+    /// Entries in the copy of the table.
+    pub(crate) fn entries(&self) -> usize {
+        lock(&self.store).len()
     }
 
     /// Copies up to `max` local updates that are not in the copy yet, and returns whether more are

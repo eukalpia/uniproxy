@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use uniproxy_peers::{Role, Session};
+use uniproxy_peers::{Event, Role, Session};
 
 use crate::support::{api, connect, free_port, start, write_config};
 
@@ -186,6 +186,37 @@ fn a_peer_that_never_reads_is_dropped_and_the_proxy_keeps_serving() {
     let mut rest = Vec::new();
     let closed = link.read_to_end(&mut rest).is_ok();
     assert!(closed, "the link should end by the proxy's timeout");
+}
+
+/// A member that has not got the whole table itself says so when it has sent what it has. It is asked
+/// once: asking again at once would send the same entries round and round until it has.
+#[test]
+fn a_member_that_tells_a_part_is_asked_once() {
+    let (pa, other) = (free_port(), free_port());
+    let (sa, ma) = (free_port(), free_port());
+    let _a = start(&write_config("part-a", &config("pa", sa, ma, [pa, other], backend())));
+
+    let mut link = connect(pa);
+    link.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    let mut s = Session::new(Role::Connect, "pb", "pa").unwrap().with_up_to_date(false);
+    let mut buf = [0u8; 65536];
+    let began = Instant::now();
+    let mut asked = Vec::new();
+    // It is asked at the latest when the wait for a teacher of a reload would be over.
+    while asked.is_empty() || asked.last().is_some_and(|last: &Instant| last.elapsed() < Duration::from_secs(3)) {
+        assert!(began.elapsed() < Duration::from_secs(20), "asked {} times", asked.len());
+        let mut events = s.on_tick(began.elapsed().as_millis() as u64);
+        while let Some(frame) = s.poll_output() {
+            link.write_all(&frame).unwrap();
+        }
+        match link.read(&mut buf) {
+            Ok(0) => panic!("the proxy closed the link"),
+            Ok(n) => events.extend(s.feed(&buf[..n])),
+            Err(_) => {}
+        }
+        asked.extend(events.iter().filter(|e| matches!(e, Event::ResyncRequested)).map(|_| Instant::now()));
+    }
+    assert_eq!(asked.len(), 1);
 }
 
 /// A member given by a host name is looked up and followed: the entries of one proxy reach the

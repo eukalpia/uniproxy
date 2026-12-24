@@ -25,9 +25,14 @@ const RUN_KEYS: &[&str] = &[
     "max_open_files",
     "open_files_hard",
     "strict_limits",
+    "mworker_max_reloads",
 ];
 
+const SERVER_STATE_KEYS: &[&str] = &["file", "save"];
+
 const LIMITS_KEYS: &[&str] = &[
+    "spread_checks",
+    "max_spread_checks",
     "max_header",
     "max_body",
     "max_connections",
@@ -98,6 +103,21 @@ pub(super) fn decode_api(d: &mut Diags, node: &Node) -> Option<ApiConfig> {
         return None;
     }
     Some(ApiConfig { token: Some(token) })
+}
+
+/// `server_state: { file, save }`.
+pub(super) fn decode_server_state(d: &mut Diags, node: &Node) -> Option<ServerStateFile> {
+    let entries = fields(d, node, SERVER_STATE_KEYS)?;
+    let Some(e) = get(entries, "file") else {
+        d.err(node.pos, "server_state: нужен file (путь к файлу состояния)", None);
+        return None;
+    };
+    let file = PathBuf::from(text(d, &e.value)?);
+    let save = match get(entries, "save") {
+        Some(e) => bool_value(d, &e.value)?,
+        None => true,
+    };
+    Some(ServerStateFile { file, save })
 }
 
 /// `run: { user, group, chroot }`.
@@ -174,6 +194,12 @@ pub(super) fn decode_run(d: &mut Diags, node: &Node) -> Option<RunAs> {
             }
         }
     }
+    if let Some(e) = get(entries, "mworker_max_reloads") {
+        match typed(d, &e.value, |s| value::parse_count_in(s, "mworker_max_reloads", 0, u32::MAX)) {
+            Some(n) => r.mworker_max_reloads = n,
+            None => ok = false,
+        }
+    }
     if let Some(e) = get(entries, "strict_limits") {
         match bool_value(d, &e.value) {
             Some(b) => r.strict_limits = b,
@@ -229,6 +255,14 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         Some(e) => typed(d, &e.value, value::parse_max_connections),
         None => Some(base.max_compressions),
     };
+    let spread_checks = match get(entries, "spread_checks") {
+        Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, "spread_checks", 0, 50).map(|v| v as u8)),
+        None => Some(base.spread_checks),
+    };
+    let max_spread_checks = match get(entries, "max_spread_checks") {
+        Some(e) => typed(d, &e.value, value::parse_duration).map(Some),
+        None => Some(base.max_spread_checks),
+    };
     let header_timeout = match get(entries, "header_timeout") {
         Some(e) => typed(d, &e.value, value::parse_duration),
         None => Some(base.header_timeout),
@@ -262,6 +296,8 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         None => Some(base.sockets),
     };
     Some(Limits {
+        spread_checks: spread_checks?,
+        max_spread_checks: max_spread_checks?,
         sockets: sockets?,
         max_compressions: max_compressions?,
         peers_max_updates: peers_max_updates?,

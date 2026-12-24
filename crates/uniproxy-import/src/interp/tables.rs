@@ -6,7 +6,6 @@ pub(super) const IGNORED_PROXY: &[&str] = &[
     "description",
     "id",
     "http-reuse",
-    "load-server-state-from-file",
     "bind-process",
     "max-keep-alive-queue",
 ];

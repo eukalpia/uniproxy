@@ -16,6 +16,7 @@ pub mod connect;
 pub mod mem;
 pub mod inbox;
 pub mod inherit;
+pub mod link;
 pub mod path;
 mod parting;
 pub mod privs;

@@ -18,6 +18,8 @@ use uniproxy_h3::{Connection, ErrorCode, Event, HeaderField, Output};
 use uniproxy_quic::{self as quic, Bytes, Read};
 use uniproxy_rt::{self as rt, JoinHandle};
 
+use uniproxy_core::sessions::OpenRequest;
+
 use crate::mux::{Client, Cut, Held, Inbox, Request, Stream};
 
 /// Bytes of a request that wait for whoever takes them. The rules may ask for half of it.
@@ -35,6 +37,8 @@ struct Served {
     held_back: Cell<bool>,
     /// Bytes of a DATA frame whose header is on its way, and which are still to come.
     announced: Cell<usize>,
+    /// When the request began, for `show quic`.
+    opened: Option<Instant>,
 }
 
 /// What QUIC has not taken yet.
@@ -224,7 +228,7 @@ impl Link {
             let _ = self.http.borrow_mut().send_reset(id, ErrorCode::H3_MESSAGE_ERROR);
             return;
         };
-        let served = Rc::new(Served::default());
+        let served = Rc::new(Served { opened: Some(rt::now()), ..Served::default() });
         if end {
             served.inbox.end();
         }
@@ -392,6 +396,18 @@ impl Held for Link {
 
     fn served(&self) -> usize {
         self.streams.borrow().len()
+    }
+
+    fn requests(&self) -> Vec<OpenRequest> {
+        let now = rt::now();
+        let mut found: Vec<OpenRequest> = self
+            .streams
+            .borrow()
+            .iter()
+            .map(|(&stream, served)| OpenRequest { stream, age: served.opened.map(|since| now.saturating_duration_since(since)) })
+            .collect();
+        found.sort_unstable_by_key(|r| r.stream);
+        found
     }
 
     fn glitches(&self) -> u32 {

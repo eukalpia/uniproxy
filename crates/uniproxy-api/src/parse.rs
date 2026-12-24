@@ -324,7 +324,9 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["show", "servers", "conn", ..] => invalid("'show servers conn' takes at most one backend."),
         ["show", "backend"] => Command::ShowBackend,
         ["show", "sess", rest @ ..] => crate::sess::parse_show(rest),
+        ["show", "quic", rest @ ..] => crate::quic::parse_show(rest),
         ["show", "table", rest @ ..] => parse_show_table(rest),
+        ["show", "peers", rest @ ..] => parse_show_peers(rest),
         ["show", "activity", rest @ ..] => parse_show_activity(rest),
         ["show", "threads"] => Command::ShowThreads,
         ["show", "env", name @ ..] => Command::ShowEnv {
@@ -648,6 +650,21 @@ fn parse_u32(s: &str) -> Result<u32, Command> {
         .map_err(|_| invalid(format!("Expects a non-negative integer, got '{s}'.")))
 }
 
+
+/// `show peers [dict|-] [<section>]`: `dict` asks for the dictionary caches, `-` only keeps a
+/// section named `dict` apart.
+fn parse_show_peers(rest: &[&str]) -> Command {
+    let (dict, rest) = match rest.first() {
+        Some(&"dict") => (true, &rest[1..]),
+        Some(&"-") => (false, &rest[1..]),
+        _ => (false, rest),
+    };
+    match rest {
+        [] => Command::ShowPeers { dict, section: None },
+        [section] => Command::ShowPeers { dict, section: Some((*section).to_string()) },
+        _ => invalid("'show peers' takes at most one section."),
+    }
+}
 
 #[cfg(test)]
 mod tests {

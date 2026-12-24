@@ -119,6 +119,7 @@ impl Session {
                     self.refuse(STATUS_TRY_AGAIN);
                     return false;
                 }
+                self.member_shard = self.shard_of_peers.iter().find(|(n, _)| *n == known).map_or(0, |(_, s)| *s);
                 self.remote_name = known;
                 self.out.push_back(handshake::encode_status(STATUS_OK));
                 self.establish();
@@ -190,9 +191,7 @@ impl Session {
         if self.teach_on_connect {
             self.teaching = true;
             self.teach_finished = false;
-            for t in &mut self.tables {
-                t.last_pushed = 0;
-            }
+            self.start_scans();
         }
     }
 
@@ -223,12 +222,19 @@ impl Session {
         }
     }
 
+    /// A full resync: every table is walked from its first key. The snapshot id is the last
+    /// update in the log, so the log is sent after the walk, from there on.
+    fn start_scans(&mut self) {
+        for t in &mut self.tables {
+            let id = lock(&t.store).localupdate();
+            t.scan = Some(super::state::Scan { after: None, id });
+        }
+    }
+
     fn on_control(&mut self, kind: u8) {
         match kind {
             CTRL_RESYNC_REQUEST => {
-                for t in &mut self.tables {
-                    t.last_pushed = 0;
-                }
+                self.start_scans();
                 self.teaching = true;
                 self.teach_finished = false;
                 self.events.push(Event::ResyncRequested);
@@ -244,7 +250,10 @@ impl Session {
                 self.teaching = false;
                 self.teach_finished = false;
             }
-            CTRL_HEARTBEAT => self.events.push(Event::Heartbeat),
+            CTRL_HEARTBEAT => {
+                self.counts.heartbeats_in += 1;
+                self.events.push(Event::Heartbeat);
+            }
             // Unknown control types are ignored, as peers.c does.
             _ => {}
         }
@@ -348,6 +357,7 @@ impl Session {
         };
         let applied = lock(&t.store).apply_remote(now, &up.key, &incoming, expire);
         if applied {
+            self.counts.updates_in += 1;
             self.events.push(Event::EntryUpdated {
                 table: t.id,
                 key: up.key,

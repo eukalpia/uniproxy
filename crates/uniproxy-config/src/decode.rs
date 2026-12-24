@@ -58,7 +58,7 @@ use self::health::decode_named_checks;
 use self::errors_pages::decode_http_errors;
 use self::rings::{check_ring_targets, decode_rings};
 use self::log_forward::decode_log_forwards;
-use self::global::{decode_api, decode_limits, decode_run, decode_trusted_proxies};
+use self::global::{decode_api, decode_limits, decode_run, decode_server_state, decode_trusted_proxies};
 use self::listen::{ListenBlock, Listener, check_listener_conflicts, decode_listen, match_sites};
 use self::log::{DEFAULT_LOG_TAG, decode_log};
 use self::mail::{check_references, decode_mailers};
@@ -71,7 +71,7 @@ use self::userlists::decode_userlists;
 use self::util::{fields, get};
 
 const ROOT_KEYS: &[&str] =
-    &["listen", "tls", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers"];
+    &["listen", "tls", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "server_state", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers"];
 
 /// Разбирает корень. Возвращает `None` только при ошибках (они уже записаны).
 pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
@@ -114,6 +114,10 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
     let run = match get(entries, "run") {
         Some(e) => decode_run(d, &e.value),
         None => Some(RunAs::default()),
+    };
+    let server_state = match get(entries, "server_state") {
+        Some(e) => decode_server_state(d, &e.value).map(Some),
+        None => Some(None),
     };
     let userlists = match get(entries, "userlists") {
         Some(e) => decode_userlists(d, &e.value),
@@ -210,6 +214,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         userlists,
         run: run?,
         api: api?,
+        server_state: server_state?,
         stick_tables,
         bandwidth,
         fastcgi_apps: fastcgi_apps?,

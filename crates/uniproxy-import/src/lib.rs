@@ -33,6 +33,7 @@ mod peers;
 mod resolvers;
 mod rings;
 mod routes;
+mod server_state;
 mod sections;
 mod server_line;
 mod time;
@@ -374,9 +375,6 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
         | "nbthread"
         | "nbproc"
         | "stats"
-        | "spread-checks"
-        | "server-state-base"
-        | "server-state-file-name"
         | "zero-warning"
         | "prealloc-fd"
         | "no-memory-trimming"
@@ -394,6 +392,7 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
             );
         }
         "crt-base" => certstore::global_crt_base(d, cx, globals),
+        "server-state-base" | "server-state-file" => server_state::global(d, cx, globals),
         // Read by the `peers` sections, which name the member that is this machine.
         "localpeer" => {}
         "lua-load"

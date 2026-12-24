@@ -10,7 +10,7 @@ use uniproxy_acl::ctx::TlsSession;
 use uniproxy_core::client_ctx::Wire;
 use uniproxy_core::front_rules::Guest;
 use uniproxy_core::greeting::{ClientTls, Ends};
-use uniproxy_core::sessions::{Door, Session, Way};
+use uniproxy_core::sessions::{Door, QuicState, Session, Way};
 use uniproxy_h3::ErrorCode;
 use uniproxy_quic::{Connection, Endpoint, Failed, Listener, Lost, Verdict};
 use uniproxy_rt::{self as rt, PathState, ThreadCtx};
@@ -104,6 +104,24 @@ impl Way for OverQuic {
 
     fn path(&self) -> PathState {
         self.0.upgrade().map(|quic| quic.path()).unwrap_or_default()
+    }
+
+    fn quic(&self) -> Option<QuicState> {
+        let quic = self.0.upgrade()?;
+        let figures = quic.figures();
+        Some(QuicState {
+            handshaking: figures.handshaking,
+            closed: figures.closed,
+            local: quic.local_addr().into(),
+            rtt: figures.rtt,
+            min_rtt: figures.min_rtt,
+            cwnd: figures.cwnd,
+            mtu: figures.mtu,
+            sent_packets: figures.sent_packets,
+            lost_packets: figures.lost_packets,
+            lost_bytes: figures.lost_bytes,
+            congestion_events: figures.congestion_events,
+        })
     }
 }
 

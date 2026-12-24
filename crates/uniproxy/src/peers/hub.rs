@@ -11,11 +11,12 @@
 //!   remote members for the whole table.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use uniproxy_api::peers::{PeersMember, PeersSection, PeersShared, PeersTable};
 use uniproxy_config::model::{Net, may_connect};
 use uniproxy_core::names::{Names, Target};
 use uniproxy_peers::timing::RESYNC_TIMEOUT_MS;
@@ -39,6 +40,8 @@ pub(crate) struct Hub {
     pub(super) remotes: Vec<(String, Remote)>,
     /// Follows the members whose address is a host name.
     names: Option<Arc<Names>>,
+    /// The shard of each remote member (0: none).
+    member_shards: Vec<(String, u32)>,
     /// The address we listen on, when we are a member: the machine's own addresses for a teacher.
     pub(super) listen_ip: Option<IpAddr>,
     /// TLS of the sections: `None` when connections are plain.
@@ -51,8 +54,12 @@ pub(crate) struct Hub {
     refused_at: Cell<Option<Instant>>,
     /// Remote learning waits until this instant (hub clock, ms), for a teacher of this machine.
     hold_until: Option<u64>,
-    /// A session that could ask for the table, once the hold is over.
-    pending_ask: Cell<bool>,
+    /// The shards whose members have answered with a full table (HAProxy's resync per shard).
+    covered: RefCell<BTreeSet<u32>>,
+    /// Members that have answered with what they had, which is not all there is. They send the rest
+    /// as they learn it, so they are not asked again while they stay connected (peers.c,
+    /// `PEER_F_LEARN_NOTUP2DATE`).
+    told_in_part: RefCell<BTreeSet<String>>,
     /// A session has been asked for the full table and has not answered yet.
     asking: Cell<bool>,
     /// The session that was asked for the table.
@@ -66,6 +73,15 @@ pub(crate) struct Hub {
     /// Sessions opened so far, and the id of the current session for each remote member.
     serial: Cell<u64>,
     current: RefCell<HashMap<String, u64>>,
+    /// What `show peers` shows about each member, by name.
+    stats: RefCell<HashMap<String, Stat>>,
+    /// The members in the order of the configuration: name, is this machine, address as written.
+    member_list: Vec<(String, bool, String)>,
+    /// Where the snapshot for `show peers` is published.
+    shared: PeersShared,
+    /// Something changed since the last publication.
+    dirty: Cell<bool>,
+    last_publish: Cell<Option<Instant>>,
 }
 
 impl Hub {
@@ -78,13 +94,15 @@ impl Hub {
             mirrors: parts.mirrors,
             remotes: parts.remotes,
             names: parts.names,
+            member_shards: parts.member_shards,
             listen_ip: parts.listen_ip,
             tls: parts.tls,
             max_frames: parts.max_frames,
             allow: parts.allow,
             refused_at: Cell::new(None),
             hold_until,
-            pending_ask: Cell::new(false),
+            covered: RefCell::new(BTreeSet::new()),
+            told_in_part: RefCell::new(BTreeSet::new()),
             asking: Cell::new(false),
             asker: Cell::new(0),
             complete: Cell::new(false),
@@ -92,6 +110,11 @@ impl Hub {
             accept_closed: Cell::new(false),
             serial: Cell::new(0),
             current: RefCell::new(HashMap::new()),
+            stats: RefCell::new(HashMap::new()),
+            member_list: parts.member_list,
+            shared: parts.shared,
+            dirty: Cell::new(true),
+            last_publish: Cell::new(None),
         }
     }
 
@@ -136,6 +159,7 @@ impl Hub {
     /// name is among the names it accepts only when `allow_self`. A teacher is built with
     /// `teach`: it sends everything at once.
     pub(super) fn session(&self, role: Role, remote: &str, allow_self: bool, teach: bool) -> Option<(Session, u64)> {
+        let shard = self.member_shards.iter().find(|(n, _)| n == remote).map_or(0, |(_, s)| *s);
         let mut names: Vec<&str> = self.remotes.iter().map(|(n, _)| n.as_str()).collect();
         if allow_self {
             names.push(&self.local);
@@ -147,6 +171,7 @@ impl Hub {
         if teach {
             s = s.with_teach_on_connect();
         }
+        s = s.with_shard(shard).with_shards_of(&self.member_shards);
         for m in &self.mirrors {
             s.add_table(m.store.clone()).ok()?;
         }
@@ -219,19 +244,34 @@ impl Hub {
         self.hold_until.is_none_or(|t| self.now() >= t)
     }
 
-    /// Asks `s` for the whole table if the table is not complete and nobody is asked yet.
+    /// The shard of the remote member `name`; 0 for a member without one (and for this machine).
+    fn shard_of_member(&self, name: &str) -> u32 {
+        self.member_shards.iter().find(|(n, _)| n == name).map_or(0, |(_, s)| *s)
+    }
+
+    /// Whether the member `name` may be asked for the table now: the hold is over, the table is
+    /// not complete, nobody else is asked, and the member has more to tell. A member of a shard that
+    /// has answered is not asked (peers.c flags its shard as up to date).
+    fn askable(&self, name: &str) -> bool {
+        let shard = self.shard_of_member(name);
+        !self.complete.get()
+            && !self.asking.get()
+            && self.may_ask()
+            && (shard == 0 || !self.covered.borrow().contains(&shard))
+            && !self.told_in_part.borrow().contains(name)
+    }
+
+    /// Asks `s` for the whole table if it is askable.
     fn ask(&self, s: &mut Session, serial: u64) {
-        if !self.complete.get() && !self.asking.get() && s.request_resync() {
+        if self.askable(s.remote_name()) && s.request_resync() {
             self.asking.set(true);
             self.asker.set(serial);
-            self.pending_ask.set(false);
         }
     }
 
-    /// Asks a session that could not ask before the hold was over. Called by each session once
-    /// per tick.
+    /// Each session asks again on its ticks: the hold may be over, or another shard may be missing.
     pub(super) fn tick_ask(&self, s: &mut Session, serial: u64) {
-        if self.pending_ask.get() && self.may_ask() && s.is_established() {
+        if s.is_established() {
             self.ask(s, serial);
         }
     }
@@ -239,22 +279,33 @@ impl Hub {
     /// Acts on what a session reported. `serial` is the session's id.
     pub(super) fn handle(&self, s: &mut Session, serial: u64, events: Vec<Event>) {
         for ev in events {
+            self.note(s, serial, &ev);
             match ev {
                 Event::Established => {
                     let name = s.remote_name().to_owned();
                     self.take_over(&name, serial);
-                    if self.may_ask() {
-                        self.ask(s, serial);
-                    } else {
-                        self.pending_ask.set(true);
-                    }
+                    self.told_in_part.borrow_mut().remove(&name);
+                    self.ask(s, serial);
                 }
-                // A teacher (ours, or a remote member) has sent all of it: nothing is missing.
+                // A full answer from a member with no shard is the whole table. From a member
+                // with a shard it is that shard only: the table is complete when every shard of
+                // the remote members has answered (peers.c, `peer->srv->shard`).
                 Event::ResyncFinished { partial } => {
                     self.asking.set(false);
-                    if !partial {
-                        self.complete.set(true);
-                        self.pending_ask.set(false);
+                    if partial {
+                        self.told_in_part.borrow_mut().insert(s.remote_name().to_owned());
+                    } else {
+                        let shard = self.shard_of_member(s.remote_name());
+                        if shard == 0 {
+                            self.complete.set(true);
+                        } else {
+                            let mut covered = self.covered.borrow_mut();
+                            covered.insert(shard);
+                            let all = self.member_shards.iter().filter(|(_, s)| *s > 0).all(|(_, s)| covered.contains(s));
+                            if all {
+                                self.complete.set(true);
+                            }
+                        }
                     }
                 }
                 Event::EntryUpdated { table, key, .. } => {
@@ -284,6 +335,23 @@ impl Hub {
     }
 }
 
+/// What `show peers` knows about one member, as this process has seen it.
+#[derive(Default, Clone)]
+struct Stat {
+    /// The sessions with this member that are established now. Two can be open at once, and
+    /// the one that is replaced closes while the other stays up.
+    live: BTreeSet<u64>,
+    last_handshake: Option<Instant>,
+    last_heard: Option<Instant>,
+    new_conn: u64,
+    proto_err: u64,
+    collisions: u64,
+    heartbeats_in: u64,
+    updates_out: u64,
+    updates_in: u64,
+    tables: Vec<PeersTable>,
+}
+
 /// What the builder of a section hands to [`Hub::new`].
 pub(super) struct Parts {
     pub(super) name: String,
@@ -292,6 +360,8 @@ pub(super) struct Parts {
     pub(super) mirrors: Vec<Mirror>,
     pub(super) remotes: Vec<(String, Remote)>,
     pub(super) names: Option<Arc<Names>>,
+    /// The shard of each remote member (0: none).
+    pub(super) member_shards: Vec<(String, u32)>,
     pub(super) listen_ip: Option<IpAddr>,
     pub(super) tls: Option<Tls>,
     /// Frames one session sends before it reads again.
@@ -299,10 +369,125 @@ pub(super) struct Parts {
     pub(super) allow: Vec<Net>,
     /// Started by a reload: the old process of this machine may teach us.
     pub(super) reloading: bool,
+    pub(super) member_list: Vec<(String, bool, String)>,
+    pub(super) shared: PeersShared,
 }
 
 /// Where a remote member is: a fixed address, or a host name and port that is looked up.
 pub(crate) enum Remote {
     Fixed(SocketAddr),
     Named { host: String, port: u16 },
+}
+
+impl Hub {
+    /// Notes what a session event says about its member, for `show peers`.
+    fn note(&self, s: &Session, serial: u64, ev: &Event) {
+        let name = s.remote_name();
+        let heard = Instant::now();
+        self.stat(name, |st| st.last_heard = Some(heard));
+        match ev {
+            Event::Established => {
+                let now = Instant::now();
+                self.stat(name, |st| {
+                    st.live.insert(serial);
+                    st.last_handshake = Some(now);
+                    st.new_conn += 1;
+                });
+            }
+            Event::Heartbeat => self.stat(name, |st| st.heartbeats_in += 1),
+            Event::Closed(reason) => {
+                let proto = matches!(reason, CloseReason::ProtocolError | CloseReason::PeerProtocolError | CloseReason::SizeLimit | CloseReason::PeerSizeLimit);
+                self.stat(name, |st| {
+                    st.live.remove(&serial);
+                    if proto {
+                        st.proto_err += 1;
+                    }
+                });
+            }
+            _ => return,
+        }
+        self.dirty.set(true);
+    }
+
+    fn stat(&self, name: &str, f: impl FnOnce(&mut Stat)) {
+        f(self.stats.borrow_mut().entry(name.to_owned()).or_default());
+    }
+
+    /// A session with the member `name` was replaced by a newer one.
+    pub(super) fn collided(&self, name: &str) {
+        self.stat(name, |st| st.collisions += 1);
+        self.dirty.set(true);
+    }
+
+    /// The counts and table states of a live session, for `show peers`.
+    pub(super) fn report(&self, s: &Session, serial: u64) {
+        // Only the session that is current for its member speaks for it.
+        if self.current.borrow().get(s.remote_name()) != Some(&serial) {
+            return;
+        }
+        let counts = s.counts();
+        let tables = s
+            .table_cursors()
+            .into_iter()
+            .map(|t| PeersTable { name: t.name, acked: t.acked, pushed: t.pushed, local_update: t.local_update })
+            .collect();
+        self.stat(s.remote_name(), |st| {
+            st.updates_out = counts.updates_out;
+            st.updates_in = counts.updates_in;
+            st.tables = tables;
+        });
+        self.dirty.set(true);
+    }
+
+    /// Publishes the snapshot for `show peers` when something changed and at most once a second.
+    /// The lock is held for the copy only; an admin request never waits for the tables.
+    pub(super) fn publish_if_due(&self) {
+        let due = self.last_publish.get().is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+        if !(self.dirty.get() && due) {
+            return;
+        }
+        let section = self.snapshot();
+        self.dirty.set(false);
+        self.last_publish.set(Some(Instant::now()));
+        let mut state = self.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match state.sections.iter_mut().find(|s| s.name == self.name) {
+            Some(slot) => *slot = section,
+            None => state.sections.push(section),
+        }
+    }
+
+    fn snapshot(&self) -> PeersSection {
+        let stats = self.stats.borrow();
+        let members = self
+            .member_list
+            .iter()
+            .map(|(name, local, written)| {
+                let st = stats.get(name).cloned().unwrap_or_default();
+                let addr = if *local { written.clone() } else { self.addresses(name).and_then(|(a, _)| a.first().map(|x| x.to_string())).unwrap_or_else(|| written.clone()) };
+                PeersMember {
+                    name: name.clone(),
+                    local: *local,
+                    addr,
+                    established: !st.live.is_empty(),
+                    last_handshake_ms: st.last_handshake.map(|t| t.elapsed().as_millis() as u64),
+                    last_heard_ms: st.last_heard.map(|t| t.elapsed().as_millis() as u64),
+                    new_conn: st.new_conn,
+                    proto_err: st.proto_err,
+                    collisions: st.collisions,
+                    heartbeats_in: st.heartbeats_in,
+                    updates_out: st.updates_out,
+                    updates_in: st.updates_in,
+                    tables: st.tables,
+                }
+            })
+            .collect();
+        let now = self.now();
+        PeersSection {
+            name: self.name.clone(),
+            resync_left_ms: self.hold_until.and_then(|t| t.checked_sub(now)).filter(|ms| *ms > 0),
+            members,
+            tables: self.mirrors.iter().map(|m| (m.name().to_owned(), m.entries())).collect(),
+            complete: self.complete.get(),
+        }
+    }
 }

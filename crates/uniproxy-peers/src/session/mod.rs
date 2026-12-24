@@ -27,7 +27,7 @@ mod receive;
 mod send;
 mod state;
 
-pub use event::{CloseReason, Event, Role};
+pub use event::{CloseReason, Counts, Event, Role, TableCursor};
 
 /// Most tables a session can define or hold (`number of tables per session <= 256`).
 pub const MAX_TABLES: usize = 256;
@@ -46,6 +46,14 @@ pub struct Session {
     hello_pending: bool,
     up_to_date: bool,
     teach_on_connect: bool,
+    /// The shard of the member this session talks to (0: all entries go to it).
+    member_shard: u32,
+    /// Shards by member name: an accepting session learns its member's shard from the hello.
+    shard_of_peers: Vec<(String, u32)>,
+    /// What the session has moved, for `show peers`.
+    counts: Counts,
+    /// The last call of `poll_output` stopped on its budget: more frames wait without any event.
+    more: bool,
     progress_in: BTreeMap<String, u32>,
     phase: Phase,
     rx: Vec<u8>,
@@ -95,6 +103,10 @@ impl Session {
             hello_pending: role == Role::Connect,
             up_to_date: true,
             teach_on_connect: false,
+            member_shard: 0,
+            shard_of_peers: Vec::new(),
+            more: false,
+            counts: Counts::default(),
             progress_in: BTreeMap::new(),
             phase: Phase::Handshake(step),
             rx: Vec::new(),
@@ -156,6 +168,28 @@ impl Session {
         self
     }
 
+    /// The shard of the member: only the entries of this shard are sent to it. 0 (the default)
+    /// sends all entries, which is what a member without a `shard` gets.
+    pub fn with_shard(mut self, shard: u32) -> Self {
+        self.member_shard = shard;
+        self
+    }
+
+    /// Whether the last `poll_output` gave up after a budget of entries that it passed over, so
+    /// that frames are still waiting although it returned `None`. Reading it clears it. The host
+    /// then yields to its other tasks and calls `poll_output` again, without waiting for a
+    /// network event.
+    pub fn more_work(&mut self) -> bool {
+        std::mem::take(&mut self.more)
+    }
+
+    /// The shard of each member, by name. An accepting session takes the shard of the member whose
+    /// hello it accepts, as it cannot know it before.
+    pub fn with_shards_of(mut self, shards: &[(String, u32)]) -> Self {
+        self.shard_of_peers = shards.to_vec();
+        self
+    }
+
     /// Teach the peer everything as soon as the handshake completes. This is what an old local
     /// process does for the new one during a reload.
     pub fn with_teach_on_connect(mut self) -> Self {
@@ -197,6 +231,7 @@ impl Session {
             remote_id: 0,
             layout: None,
             force_id: true,
+            scan: None,
         });
         Ok(id)
     }
@@ -285,7 +320,25 @@ impl Session {
     pub fn poll_output(&mut self) -> Option<Vec<u8>> {
         let frame = self.next_output()?;
         self.last_tx = self.now;
+        self.counts.frames_out += 1;
         Some(frame)
+    }
+
+    /// What the session has moved so far.
+    pub fn counts(&self) -> Counts {
+        self.counts
+    }
+
+    /// For each table of the session: the acknowledged update, the last update sent, and the last
+    /// local update of the table. The difference of the last two is what is still to send.
+    pub fn table_cursors(&self) -> Vec<TableCursor> {
+        self.tables
+            .iter()
+            .map(|t| {
+                let s = lock(&t.store);
+                TableCursor { name: t.name.clone(), acked: t.acked, pushed: t.last_pushed, local_update: s.localupdate() }
+            })
+            .collect()
     }
 
     /// Advances the clock to `now` (milliseconds, monotonic). Runs timeouts, schedules

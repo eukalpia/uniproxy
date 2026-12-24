@@ -4,8 +4,8 @@
 mod handshake;
 mod malformed;
 mod proptests;
-mod resync;
 mod session;
+mod shard_send;
 mod store_table;
 mod varint;
 mod wire;

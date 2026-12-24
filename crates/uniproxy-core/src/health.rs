@@ -29,6 +29,7 @@ use crate::mail::Alert;
 use crate::upstream::ServerTls;
 
 pub mod protocols;
+pub mod spread;
 mod agent_check;
 mod compile;
 mod connect;
@@ -266,9 +267,13 @@ impl HttpProbe {
 pub async fn run_checks(pool: Arc<Pool>, checks: Checks) {
     let servers = pool.servers();
     let n = servers.len().max(1) as u32;
+    // The first checks start within the smallest interval (HAProxy `check.c`), spread evenly.
+    let smallest = (0..servers.len()).filter_map(|i| checks.of(i)).map(|p| p.every).min();
+    let Some(smallest) = smallest else { return };
+    let span = spread::first_span(smallest);
     for (i, server) in servers.iter().enumerate() {
         if let Some(params) = checks.of(i) {
-            check_with_alert(server, params, params.every * i as u32 / n, checks.alert().cloned());
+            check_with_alert(server, params, span * i as u32 / n, checks.alert().cloned());
         }
     }
 }
@@ -284,7 +289,9 @@ pub fn check_with_alert(server: &Arc<Server>, params: &CheckParams, delay: Durat
     if server.is_tracking() {
         return; // its state comes from the other one: no check, no agent
     }
-    let (init_up, _) = initial_state(params.init_state, params.rise, params.fall);
+    let (init_up, init_health) = initial_state(params.init_state, params.rise, params.fall);
+    server.watch(params.rise, params.fall, params.addr, params.port.unwrap_or(0));
+    server.start_health(init_health);
     server.begin(init_up, CheckLayer::of(&params.probe));
     server.passive().configure(params.observe, params.error_limit, params.on_error);
     let (server, params) = (server.clone(), params.clone());
@@ -304,7 +311,7 @@ pub fn check_with_alert(server: &Arc<Server>, params: &CheckParams, delay: Durat
 }
 
 async fn check_loop(server: Arc<Server>, p: CheckParams, alert: Option<Alert>) {
-    let (mut up, mut health) = initial_state(p.init_state, p.rise, p.fall);
+    let (mut up, mut health) = server.resume(initial_state(p.init_state, p.rise, p.fall));
     let mut last_failure: Option<String> = None;
     // Set when a 404 drained the server, so only that drain is undone (not an operator's).
     let mut drained_by_check = false;
@@ -387,7 +394,7 @@ async fn check_loop(server: Arc<Server>, p: CheckParams, alert: Option<Alert>) {
             }
         }
         // Fixed cadence from the start of the check: a slow check does not push the next one later.
-        due = started + next_interval(&p, up, health);
+        due = started + spread::jitter(next_interval(&p, up, health));
     }
 }
 
@@ -417,9 +424,29 @@ fn apply_result(server: &Server, p: &CheckParams, up: &mut bool, health: &mut u3
     let (new_up, new_health, changed) = step_state(*up, *health, p.rise, p.fall, ok);
     *up = new_up;
     *health = new_health;
+    server.record_health(new_health);
+    let (status, result) = check_codes(&p.probe, ok);
+    server.record_check(status, result);
     if changed {
         server.set_up(new_up);
         announce(server, alert, new_up, why);
+    }
+}
+
+/// The `HCHK_STATUS_*` and `CHK_RES_*` codes HAProxy shows for a check that passed or failed, from
+/// the layer of the check: L4 for a connection, L7 for a request and its answer.
+fn check_codes(probe: &Probe, ok: bool) -> (u8, u8) {
+    const L4OK: u8 = 6;
+    const L4CON: u8 = 8;
+    const L7OKD: u8 = 15;
+    const L7STS: u8 = 17;
+    const FAILED: u8 = 2;
+    const PASSED: u8 = 3;
+    match (CheckLayer::of(probe), ok) {
+        (CheckLayer::Four, true) => (L4OK, PASSED),
+        (CheckLayer::Four, false) => (L4CON, FAILED),
+        (CheckLayer::Seven, true) => (L7OKD, PASSED),
+        (CheckLayer::Seven, false) => (L7STS, FAILED),
     }
 }
 

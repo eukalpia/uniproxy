@@ -17,6 +17,8 @@ use std::os::fd::AsRawFd;
 use std::process::{Child, Command};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::fs::File;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use uniproxy_config::model::ListenOptions;
@@ -30,11 +32,37 @@ use crate::cli::Args;
 use crate::{http3, log_forward, sockopts};
 use uniproxy_rt::note;
 
+use state::{Keeper, Link};
+mod state;
+
 /// The worker marker.
 pub(crate) const WORKER_ENV: &str = "UNIPROXY_WORKER";
 
 /// Set for a worker that replaces a running one: the old worker may teach its tables to it.
 pub(crate) const RELOAD_ENV: &str = "UNIPROXY_RELOAD";
+
+/// The pids of the workers that run, for a second signal to the master: every one is killed.
+static LIVE: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+fn live_add(pid: u32) {
+    if let Ok(mut live) = LIVE.lock() {
+        live.push(pid);
+    }
+}
+
+fn live_remove(pid: u32) {
+    if let Ok(mut live) = LIVE.lock() {
+        live.retain(|p| *p != pid);
+    }
+}
+
+/// A second signal to the master: every worker is killed, and the master ends at once.
+fn kill_all_and_exit() -> ! {
+    for pid in LIVE.lock().map(|l| l.clone()).unwrap_or_default() {
+        let _ = inherit::kill(pid, libc::SIGKILL);
+    }
+    crate::lifecycle::end(1)
+}
 
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
 
@@ -119,6 +147,9 @@ struct Worker {
     process: Child,
     /// Its number among those that read the sockets of HTTP/3.
     generation: Option<u8>,
+    link: Link,
+    /// Reloads that this worker has outlived, once it is replaced (`mworker-max-reloads`).
+    reloads: u32,
 }
 
 impl Worker {
@@ -146,7 +177,9 @@ impl Workers {
         if started.is_err() {
             self.forget(generation);
         }
-        Ok(Worker { process: started?, generation })
+        let (process, link) = started?;
+        live_add(process.id());
+        Ok(Worker { process, generation, link: Link::new(link), reloads: 0 })
     }
 
     /// The worker with this number has ended.
@@ -157,7 +190,8 @@ impl Workers {
     }
 }
 
-fn start_worker(args: &[String], env: &str, place: Option<Generation>, reload: bool) -> Result<Child, String> {
+/// Starts a worker and waits for it to serve. Returns it with the master's end of its link.
+fn start_worker(args: &[String], env: &str, place: Option<Generation>, reload: bool) -> Result<(Child, File), String> {
     let (mut ready, wfd) = inherit::ready_pipe().map_err(|e| format!("pipe: {e}"))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut command = Command::new(exe);
@@ -175,14 +209,16 @@ fn start_worker(args: &[String], env: &str, place: Option<Generation>, reload: b
         .map_err(|e| format!("cannot start the worker: {e}"))?;
     drop(place);
     inherit::close(wfd);
-    // The pipe reads 1 when the worker is serving, EOF if it dies before.
+    // The pipe reads 1 when the worker is serving, EOF if it dies before. It stays open after
+    // that: it is the link on which the worker answers for its state.
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut b = [0u8; 1];
-        let _ = tx.send(matches!(ready.read(&mut b), Ok(1)));
+        let served = matches!(ready.read(&mut b), Ok(1));
+        let _ = tx.send((served, ready));
     });
     match rx.recv_timeout(Duration::from_secs(30)) {
-        Ok(true) => Ok(child),
+        Ok((true, link)) => Ok((child, link)),
         _ => {
             let _ = child.kill();
             let st = child.wait().ok();
@@ -192,22 +228,36 @@ fn start_worker(args: &[String], env: &str, place: Option<Generation>, reload: b
 }
 
 /// Runs the master: opens the ports, keeps a worker running, reloads on SIGHUP, and passes on
-/// the signal that ends it all.
+/// the signal that ends it all. The master writes the state file, see [`state`].
 pub(crate) fn run(args: &Args) -> Result<(), String> {
     uniproxy_io::signal::block_termination().map_err(|e| format!("cannot block signals: {e}"))?;
     note::start_writer();
     std::thread::Builder::new()
         .name("uniproxy-master-signals".into())
         .spawn(|| {
+            let mut ends = 0;
             while let Ok(sig) = uniproxy_io::signal::wait_termination() {
-                // A reload that comes right after the order to stop does not undo it.
-                let _ = SIGNAL.try_update(Ordering::SeqCst, Ordering::SeqCst, |s| (s == 0 || s == libc::SIGHUP).then_some(sig));
+                match sig {
+                    // Only a worker answers for the state.
+                    libc::SIGUSR1 => {}
+                    sig => {
+                        // The second end signal ends everything, the workers included.
+                        if sig != libc::SIGHUP {
+                            ends += 1;
+                            if ends > 1 {
+                                kill_all_and_exit();
+                            }
+                        }
+                        // A reload that comes right after the order to stop does not undo it.
+                        let _ = SIGNAL.try_update(Ordering::SeqCst, Ordering::SeqCst, |s| (s == 0 || s == libc::SIGHUP).then_some(sig));
+                    }
+                }
             }
         })
         .expect("signal thread");
 
     // The worker gets our arguments and reads the configuration itself: the master needs only
-    // the addresses from it, and does not keep the rest.
+    // the addresses from it, and the file of the state.
     let args_of_worker = std::env::args().skip(1).chain(["--no-supervisor".into()]).collect();
     let mut workers = Workers { args: args_of_worker, generations: Generations::default() };
     let config = args.source.load()?;
@@ -215,6 +265,8 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
         crate::lifecycle::write_pidfile(p)?;
     }
     sockopts::note_backlog(&config);
+    let mut keeper = Keeper::of(&config, args);
+    keeper.check()?;
     let mut listeners = Listeners::default().with(&config, args)?;
     drop(config);
     let mut worker = workers.start(&listeners, false)?;
@@ -226,31 +278,49 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(50));
         for i in (0..retiring.len()).rev() {
             if !matches!(retiring[i].process.try_wait(), Ok(None)) {
-                workers.forget(retiring.swap_remove(i).generation);
+                let old = retiring.swap_remove(i);
+                live_remove(old.id());
+                workers.forget(old.generation);
             }
         }
         match SIGNAL.swap(0, Ordering::SeqCst) {
             0 => {}
             libc::SIGHUP => {
                 note!("SIGHUP: reloading {}", args.source.name());
-                let next = args
-                    .source
-                    .load()
-                    .and_then(|c| listeners.with(&c, args))
-                    .and_then(|l| workers.start(&l, true).map(|w| (l, w)));
-                match next {
-                    Ok((open, new)) => {
-                        listeners = open; // addresses no longer wanted close with the old worker
-                        note!("reloaded: worker {} replaces {}", new.id(), worker.id());
-                        worker.signal(libc::SIGTERM);
-                        retiring.push(std::mem::replace(&mut worker, new));
-                        started = Instant::now();
-                    }
+                match args.source.load().and_then(|c| listeners.with(&c, args).map(|l| (c, l))) {
                     Err(e) => note!("reload failed, the running worker keeps serving: {e}"),
+                    Ok((config, open)) => {
+                        // Workers that outlive too many reloads are killed: `mworker-max-reloads`.
+                        for w in retiring.iter_mut() {
+                            w.reloads += 1;
+                            let limit = config.run.mworker_max_reloads;
+                            if limit > 0 && w.reloads > limit {
+                                note!("worker {} outlived {limit} reloads: killed", w.id());
+                                let _ = inherit::kill(w.id(), libc::SIGKILL);
+                            }
+                        }
+                        // The old worker's state is written before the new one starts: it reads it.
+                        keeper.save(worker.id(), &mut worker.link);
+                        match workers.start(&open, true) {
+                            Ok(new) => {
+                                listeners = open; // addresses no longer wanted close with the old worker
+                                keeper = Keeper::of(&config, args);
+                                note!("reloaded: worker {} replaces {}", new.id(), worker.id());
+                                // Nobody reads its last answer: it must not overwrite the newer state.
+                                let old = std::mem::replace(&mut worker, new);
+                                old.signal(libc::SIGTERM);
+                                retiring.push(old);
+                                started = Instant::now();
+                            }
+                            Err(e) => note!("reload failed, the running worker keeps serving: {e}"),
+                        }
+                    }
                 }
             }
             sig => {
                 note!("signal {sig}: stopping the worker");
+                worker.signal(libc::SIGTERM);
+                keeper.save_last(&mut worker.link);
                 retiring.iter().chain([&worker]).for_each(|w| w.signal(libc::SIGTERM));
                 let status = worker.process.wait().map_err(|e| format!("waiting for the worker: {e}"))?;
                 for mut w in retiring {
@@ -260,6 +330,7 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
             }
         }
         if let Ok(Some(status)) = worker.process.try_wait() {
+            live_remove(worker.id());
             workers.forget(worker.generation.take());
             if started.elapsed() > Duration::from_secs(60) {
                 backoff = Duration::from_millis(100);
@@ -276,6 +347,8 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
                 Err(e) => note!("{e}; retrying"),
             }
             // A failed start leaves `worker` exited: the next round tries again after backoff.
+        } else {
+            keeper.tick(worker.process.id(), &mut worker.link);
         }
     }
 }

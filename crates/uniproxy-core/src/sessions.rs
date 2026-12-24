@@ -31,6 +31,9 @@ use crate::errand;
 use crate::gate::{Full, Gate};
 use crate::lb::Server;
 
+pub use quic::{OpenRequest, QuicState, QuicView, QuicWhich};
+mod quic;
+
 /// The connection of a client on the list of its thread, until the last clone is dropped.
 #[derive(Clone, Debug)]
 pub struct Session(Rc<Listed>);
@@ -87,6 +90,10 @@ pub trait Way {
     /// Breaks it, and says whether it was open.
     fn end(&self) -> bool;
     fn path(&self) -> PathState;
+    /// What the library tells of a QUIC connection, for `show quic`. `None`: it is not one.
+    fn quic(&self) -> Option<QuicState> {
+        None
+    }
 }
 
 impl Line {
@@ -105,6 +112,13 @@ impl Line {
             Line::Other(way) => way.path(),
         }
     }
+
+    fn quic(&self) -> Option<QuicState> {
+        match self {
+            Line::Socket(_) => None,
+            Line::Other(way) => way.quic(),
+        }
+    }
 }
 
 impl std::fmt::Debug for Line {
@@ -121,6 +135,10 @@ pub trait Manners {
     fn glitches(&self) -> u32;
     /// The requests on the connection at the moment.
     fn streams(&self) -> usize;
+    /// The requests on the connection at the moment, for `show quic`.
+    fn requests(&self) -> Vec<OpenRequest> {
+        Vec::new()
+    }
 }
 
 struct Spoken(Box<dyn Manners>);
@@ -383,6 +401,8 @@ pub struct Which {
     pub servers: Option<Vec<u64>>,
     /// Open for longer than this.
     pub older: Option<Duration>,
+    /// Only QUIC connections, of these kinds.
+    pub quic: Option<QuicWhich>,
 }
 
 impl Which {
@@ -391,6 +411,7 @@ impl Which {
             && self.frontend.as_deref().is_none_or(|name| s.came.as_ref().is_some_and(|came| came.through.0.name() == name))
             && self.servers.as_ref().is_none_or(|numbers| numbers.contains(&s.server.get()))
             && self.older.is_none_or(|age| s.since.elapsed() > age)
+            && self.quic.is_none_or(|want| s.came.as_ref().and_then(|came| came.line.quic()).is_some_and(|state| want.takes(&state)))
     }
 }
 
@@ -404,10 +425,20 @@ pub struct View {
     pub requests: u32,
     /// The number of the server that was asked last.
     pub server: Option<u64>,
+    /// Set for a QUIC connection, when QUIC connections were asked for.
+    pub quic: Option<QuicView>,
 }
 
 impl View {
-    fn of(s: &Listed) -> View {
+    fn of(s: &Listed, which: &Which) -> View {
+        let line = s.came.as_ref().filter(|_| which.quic.is_some()).map(|came| &came.line);
+        let quic = line.and_then(Line::quic).map(|state| {
+            let (glitches, requests) = match &*s.manners.borrow() {
+                Some(Spoken(manners)) => (manners.glitches(), manners.requests()),
+                None => (0, Vec::new()),
+            };
+            QuicView { state, glitches, requests }
+        });
         View {
             id: s.id,
             frontend: s.came.as_ref().map_or_else(String::new, |came| came.through.0.name().to_string()),
@@ -415,6 +446,7 @@ impl View {
             age: s.since.elapsed(),
             requests: s.requests.get(),
             server: Some(s.server.get()).filter(|&n| n != 0),
+            quic,
         }
     }
 }
@@ -431,7 +463,7 @@ pub async fn list(which: Which, most: usize) -> (Vec<View>, usize) {
                 found.select_nth_unstable_by_key(most, |s| s.since);
                 found.truncate(most);
             }
-            (found.iter().map(|s| View::of(s)).collect::<Vec<_>>(), count)
+            (found.iter().map(|s| View::of(s, &which)).collect::<Vec<_>>(), count)
         })
     })
     .await;

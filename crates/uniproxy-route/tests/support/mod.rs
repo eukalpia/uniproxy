@@ -41,6 +41,7 @@ pub fn config(sites: Vec<Site>) -> Config {
         userlists: Vec::new(),
         run: Default::default(),
         api: Default::default(),
+        server_state: None,
         stick_tables: Vec::new(),
         bandwidth: Vec::new(),
         trusted_proxies: Default::default(),

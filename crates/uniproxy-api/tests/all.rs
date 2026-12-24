@@ -7,6 +7,8 @@ mod exec;
 mod maps;
 mod no_panic;
 mod parse;
+mod quic;
 mod render;
+mod state_file;
 mod roster;
 mod table;

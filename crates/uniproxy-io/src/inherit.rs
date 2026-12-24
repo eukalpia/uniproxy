@@ -140,10 +140,16 @@ fn take_from(place: Place) -> Option<Vec<Sock>> {
 /// Tells the master this worker is serving (writes to the inherited readiness pipe).
 pub fn signal_ready() {
     let Some(fd) = std::env::var(READY_ENV).ok().and_then(|v| v.parse::<RawFd>().ok()) else { return };
-    // SAFETY: writes one byte from a static buffer to the pipe fd we were given, then closes it.
+    // SAFETY: writes one byte from a static buffer to the pipe fd we were given.
     unsafe {
         let _ = libc::write(fd, b"1".as_ptr().cast(), 1);
-        libc::close(fd);
+    }
+    // The pipe stays open: it is the link to the master (see `link`).
+    if crate::link::keep(fd).is_err() {
+        // SAFETY: closing the fd we were given, which we no longer use.
+        unsafe {
+            libc::close(fd);
+        }
     }
 }
 

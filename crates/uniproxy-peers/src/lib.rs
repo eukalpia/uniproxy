@@ -8,7 +8,6 @@
 //! - [`wire`]: frames and message bodies (define, update, ack, control, error).
 //! - [`handshake`]: hello and status lines.
 //! - [`session`]: one peer connection as a state machine (`feed`, `poll_output`, `on_tick`).
-//! - [`resync`]: the startup plan (teach from the old process, then remote peers).
 //! - [`timing`]: protocol timers.
 //!
 //! Nothing here opens a socket or reads a clock. The host supplies both.
@@ -19,7 +18,7 @@
 
 pub mod error;
 pub mod handshake;
-pub mod resync;
+pub mod shard;
 pub mod session;
 pub mod store;
 pub mod table;
@@ -28,6 +27,6 @@ pub mod varint;
 pub mod wire;
 
 pub use error::Error;
-pub use session::{CloseReason, Event, Role, Session};
+pub use session::{CloseReason, Counts, Event, Role, Session, TableCursor};
 pub use store::TableStore;
 pub use table::{DataSpec, DataType, KeyType, Scalar, TableDef};

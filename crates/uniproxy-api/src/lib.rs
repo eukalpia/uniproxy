@@ -28,11 +28,14 @@ pub mod keywords;
 pub mod level;
 pub mod model;
 pub mod parse;
+pub mod quic;
 pub mod schema;
 pub mod render;
 pub mod roster;
 pub mod sess;
+pub mod state_file;
 pub mod trust;
+pub mod peers;
 
 pub use certs::{CertDetails, CertFiles, CertInfo, CertListing};
 pub use crt_lists::{CrtListFiles, SniLine};
@@ -50,6 +53,7 @@ pub use exec::{MAX_SESSIONS_SHOWN, Response, Session, WAIT_USAGE, execute};
 pub use level::Level;
 pub use roster::{Purged, Roster, RosterCmd};
 pub use errors::render_errors;
+pub use quic::{QuicFilter, QuicFormat, QuicQuery, QuicRequest, QuicRow};
 pub use sess::{SessOf, SessQuery, SessionRow, SessionRows};
 pub use model::{
     ErrorReport,

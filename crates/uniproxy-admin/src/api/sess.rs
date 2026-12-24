@@ -4,20 +4,25 @@
 use std::collections::HashMap;
 
 use uniproxy_addr::Addr;
-use uniproxy_api::{ServerRef, SessOf, SessQuery, SessionRow, SessionRows};
+use uniproxy_api::{QuicRequest, QuicRow, ServerRef, SessOf, SessQuery, SessionRow, SessionRows};
 use uniproxy_core::lb::Pool;
-use uniproxy_core::sessions::{self, View, Which};
+use uniproxy_core::sessions::{self, QuicState, QuicView, View, Which};
 
 use super::Api;
 
 pub(super) async fn list(api: &Api<'_>, query: &SessQuery, most: usize) -> Result<SessionRows, String> {
     let which = which(api, query)?;
+    Ok(collect(api, which, most).await)
+}
+
+/// The connections that `which` takes, the oldest `most` of them, with the names of their servers.
+pub(super) async fn collect(api: &Api<'_>, which: Which, most: usize) -> SessionRows {
     let (found, count) = sessions::list(which, most).await;
     let mut servers = HashMap::new();
     for b in api.backends() {
         servers.extend(b.pool.servers().iter().map(|s| (s.number(), ServerRef { backend: b.name.clone(), server: s.name().to_string() })));
     }
-    Ok(SessionRows { rows: found.into_iter().map(|v| row(v, &servers)).collect(), count })
+    SessionRows { rows: found.into_iter().map(|v| row(v, &servers)).collect(), count }
 }
 
 fn which(api: &Api<'_>, query: &SessQuery) -> Result<Which, String> {
@@ -58,5 +63,30 @@ fn row(v: View, servers: &HashMap<u64, ServerRef>) -> SessionRow {
         server: v.server.and_then(|n| servers.get(&n)).cloned(),
         age: v.age,
         requests: v.requests,
+        quic: v.quic.map(quic_row),
+    }
+}
+
+fn quic_row(q: QuicView) -> QuicRow {
+    let QuicState { handshaking, closed, local, rtt, min_rtt, cwnd, mtu, sent_packets, lost_packets, lost_bytes, congestion_events } = q.state;
+    QuicRow {
+        state: if closed {
+            "CLOSE"
+        } else if handshaking {
+            "HDSHK"
+        } else {
+            "ESTAB"
+        },
+        local: local.to_string(),
+        rtt,
+        min_rtt,
+        cwnd,
+        mtu,
+        sent_packets,
+        lost_packets,
+        lost_bytes,
+        congestion_events,
+        glitches: q.glitches,
+        requests: q.requests.into_iter().map(|r| QuicRequest { stream: r.stream, age: r.age }).collect(),
     }
 }

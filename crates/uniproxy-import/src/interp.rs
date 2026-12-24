@@ -328,6 +328,10 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
         cx.diags.error(line, format!("{kw}: {why}"));
         return;
     }
+    if matches!(kw, "load-server-state-from-file" | "server-state-file-name") {
+        crate::server_state::proxy(d, cx);
+        return;
+    }
     if IGNORED_PROXY.contains(&kw) {
         cx.diags.warn(
             line,

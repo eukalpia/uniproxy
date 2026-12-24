@@ -68,13 +68,20 @@ fn page(admin: &Admin, path: &[u8]) -> Reply {
         b"/metrics" => {
             let mut out = String::new();
             admin.snapshot().prometheus(&mut out);
+            uniproxy_api::peers::prometheus(&peers_state(admin), &mut out);
             Reply::ok("text/plain; version=0.0.4; charset=utf-8", out)
         }
         b"/stats.json" => Reply::ok("application/json", admin.snapshot().to_json()),
+        b"/peers.json" => Reply::ok("application/json", uniproxy_api::peers::json(&peers_state(admin))),
         b"/stats.csv" => Reply::ok("text/csv; charset=utf-8", admin.snapshot().csv()),
         b"/healthz" => Reply::text("200 OK", "ok\n"),
         _ => Reply::text("404 Not Found", "not found\n"),
     }
+}
+
+/// The `peers` snapshot, copied out of the lock: the runtime publishes it, and nothing waits for it.
+pub(crate) fn peers_state(admin: &Admin) -> uniproxy_api::peers::PeersState {
+    admin.peers.as_ref().map(|p| p.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()).unwrap_or_default()
 }
 
 /// Admin with the right token, else user (read-only).

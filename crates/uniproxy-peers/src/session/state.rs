@@ -45,4 +45,15 @@ pub(super) struct LocalTable {
     pub(super) layout: Option<Layout>,
     /// The next update must carry its id (after connect, the peer's counter is unknown).
     pub(super) force_id: bool,
+    /// A full resync in progress: every entry of the table, in key order, not only the log.
+    pub(super) scan: Option<Scan>,
+}
+
+/// The walk over a table for a full resync.
+#[derive(Debug, Clone)]
+pub(super) struct Scan {
+    /// The last key sent; `None` before the first.
+    pub(super) after: Option<Vec<u8>>,
+    /// The update id the walk started at: entries learned from a peer carry it.
+    pub(super) id: u32,
 }

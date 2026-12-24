@@ -264,7 +264,16 @@ fn show_info_reports_connection_counters_and_rate() {
 #[test]
 fn check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks() {
     let (stat, state) = with_rig_health("    health: { path: /health }\n", |r| {
-        (api(r.admin, "show stat", None), api(r.admin, "show servers state", None))
+        // Until the first check is over there is nothing to tell of it.
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let state = api(r.admin, "show servers state", None);
+            let unknown = state.lines().any(|l| l.starts_with("3 a.test ") && l.split(' ').nth(10) == Some("0"));
+            if !unknown || std::time::Instant::now() > by {
+                return (api(r.admin, "show stat", None), state);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     });
     let rows = stat_rows(&stat);
     let srv = rows.iter().find(|r| cell(r, "type") == "2").unwrap_or_else(|| panic!("{stat}"));

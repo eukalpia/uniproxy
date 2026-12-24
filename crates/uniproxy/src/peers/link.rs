@@ -44,6 +44,7 @@ pub(super) async fn bridge(hub: Rc<Hub>) {
                 rt::yield_now().await;
             }
         }
+        hub.publish_if_due();
     }
 }
 
@@ -167,6 +168,7 @@ impl Drop for Slot {
 /// at the same moment do not wait for one another, and a peer that reads nothing is noticed.
 async fn run(hub: &Hub, conn: &Conn, s: &mut Session, serial: u64, teach: Option<(Instant, Instant)>) {
     let mut taught = false;
+    let mut reported = Instant::now();
     let (mut sending, mut receiving) = (None, None);
     loop {
         if s.is_closed() {
@@ -190,7 +192,12 @@ async fn run(hub: &Hub, conn: &Conn, s: &mut Session, serial: u64, teach: Option
                 }
             }
             None => {
-                if rt::shutdown_requested() || hub.superseded(s.remote_name(), serial) {
+                if hub.superseded(s.remote_name(), serial) {
+                    hub.collided(s.remote_name());
+                    s.close();
+                    break;
+                }
+                if rt::shutdown_requested() {
                     s.close();
                     break;
                 }
@@ -199,11 +206,21 @@ async fn run(hub: &Hub, conn: &Conn, s: &mut Session, serial: u64, teach: Option
         let events = s.on_tick(hub.now());
         hub.handle(s, serial, events);
         hub.tick_ask(s, serial);
+        if reported.elapsed() >= Duration::from_secs(1) {
+            hub.report(s, serial);
+            reported = Instant::now();
+        }
         if s.is_closed() {
             break;
         }
         if sending.is_none() {
             let batch = frames(s, hub.max_frames);
+            if batch.is_empty() && s.more_work() {
+                // The sender passed over its budget of entries: the others get the thread, and
+                // the next frames go out without waiting for anything from the network.
+                rt::yield_now().await;
+                continue;
+            }
             sending = (!batch.is_empty()).then(|| Box::pin(conn.send_all(Buf::from_vec(batch))));
         }
         let arriving = receiving.get_or_insert_with(|| Box::pin(conn.recv(rt::buf_pool().get())));
@@ -237,7 +254,11 @@ async fn run(hub: &Hub, conn: &Conn, s: &mut Session, serial: u64, teach: Option
         // The other tasks of this thread get their turn.
         rt::yield_now().await;
     }
-    hub.handle(s, serial, Vec::new());
+    // What closing the session queued (its `Closed` event) is taken here: it is the only way
+    // `show peers` learns that the member went away.
+    let rest = s.on_tick(hub.now());
+    hub.handle(s, serial, rest);
+    hub.report(s, serial);
     hub.ended(s.remote_name(), serial);
 }
 

@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use uniproxy_api::peers::PeersShared;
 use uniproxy_config::Config;
 use uniproxy_config::model::{Address, ListenOptions, PeersDef};
 use uniproxy_core::names::{Names, Target};
@@ -36,17 +37,23 @@ struct Section {
     remotes: Vec<(String, Remote)>,
     /// The names of the members that are host names, followed from start to end.
     names: Option<Arc<Names>>,
+    /// The shard of each remote member (0: none).
+    member_shards: Vec<(String, u32)>,
     mirrors: Vec<Mirror>,
     tls: Option<Tls>,
     max_frames: usize,
     allow: Vec<uniproxy_config::model::Net>,
     reloading: bool,
+    /// The members in the order of the configuration, for `show peers`.
+    member_list: Vec<(String, bool, String)>,
     teach: Duration,
 }
 
 /// Every `peers` section of the configuration that has a table, until thread 0 starts them.
 pub(crate) struct Peers {
     sections: Mutex<Option<Vec<Section>>>,
+    /// The snapshot `show peers` reads.
+    shared: PeersShared,
 }
 
 /// The addresses this machine listens on for its `peers` sections: the supervisor opens them, so a
@@ -61,7 +68,22 @@ fn local_member(def: &PeersDef) -> Option<&uniproxy_config::model::PeerDef> {
     def.members.iter().find(|m| m.name == local)
 }
 
+/// An address as the configuration writes it, for `show peers` when it is not resolved.
+fn written_address(address: &Address) -> String {
+    match address {
+        Address::Ip(a) => a.to_string(),
+        Address::Any { port } => format!(":{port}"),
+        Address::Name { host, port } => format!("{host}:{port}"),
+        Address::Unix(_) => String::new(),
+    }
+}
+
 impl Peers {
+    /// The snapshot that `show peers` reads.
+    pub(crate) fn shared(&self) -> PeersShared {
+        self.shared.clone()
+    }
+
     /// Opens the listeners of the local members. `None` when no table names a section.
     pub(crate) fn build(config: &Config, stick: &Shared, runtime: &Runtime, dir: Option<&Path>) -> Result<Option<Peers>, String> {
         let Shared { tables, epoch } = stick;
@@ -127,9 +149,11 @@ impl Peers {
             }
             let max_frames = config.limits.peers_max_updates as usize;
             let allow = def.allow.clone();
-            sections.push(Section { name: def.name.clone(), local, epoch: *epoch, listen, remotes, names, mirrors, tls, max_frames, allow, reloading, teach });
+            let member_shards = def.members.iter().filter(|m| m.name != local).map(|m| (m.name.clone(), m.shard)).collect();
+            let member_list = def.members.iter().map(|m| (m.name.clone(), m.name == local, written_address(&m.address))).collect();
+            sections.push(Section { name: def.name.clone(), local, epoch: *epoch, listen, remotes, names, member_shards, member_list, mirrors, tls, max_frames, allow, reloading, teach });
         }
-        Ok((!sections.is_empty()).then(|| Peers { sections: Mutex::new(Some(sections)) }))
+        Ok((!sections.is_empty()).then(|| Peers { sections: Mutex::new(Some(sections)), shared: PeersShared::default() }))
     }
 
     /// Starts the sections. Only thread 0 does anything.
@@ -148,11 +172,14 @@ impl Peers {
                 mirrors: s.mirrors,
                 remotes: s.remotes,
                 names: s.names,
+                member_shards: s.member_shards,
                 listen_ip,
                 tls: s.tls,
                 max_frames: s.max_frames,
                 allow: s.allow,
                 reloading: s.reloading,
+                member_list: s.member_list,
+                shared: self.shared.clone(),
             }));
             rt::spawn(link::bridge(hub.clone()));
             if let Some((l, own)) = s.listen {
@@ -184,7 +211,7 @@ fn mirrors_of(config: &Config, def: &PeersDef, tables: &Tables) -> Result<Vec<Mi
         let Some(table) = tables.get(&t.name) else {
             return Err(format!("{}:{}: stick_tables.{}: the table is not built", t.file, t.line, t.name));
         };
-        out.push(Mirror::new(table.clone(), t.recv_only).map_err(|e| format!("{}:{}: peers {}: {e}", t.file, t.line, def.name))?);
+        out.push(Mirror::new(table.clone(), t.recv_only, def.shards).map_err(|e| format!("{}:{}: peers {}: {e}", t.file, t.line, def.name))?);
     }
     Ok(out)
 }

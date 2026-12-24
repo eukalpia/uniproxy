@@ -101,6 +101,7 @@ struct Http {
 
 impl Services {
     pub(crate) fn build(config: &Config, runtime: &Runtime, threads: usize, dir: Option<&Path>) -> Result<Services, String> {
+        uniproxy_core::health::spread::set(config.limits.spread_checks, config.limits.max_spread_checks);
         let names = Arc::new(servers::names(config)?);
         let mail = Mail::build(config, names.clone(), &mail_host());
         let acls = acls(config, dir)?;
@@ -173,7 +174,8 @@ impl Services {
                 let listen = shared.local_addr().to_string();
                 let events = Arc::new(rings::RingEvents::new(rings.clone(), &config.rings));
                 let maker: Option<Box<dyn uniproxy_admin::ServerMaker>> = Some(Box::new(maker(config, http.as_ref(), &meters, &acls, dir, &tcp)));
-                let admin = Admin { listen, certs, events, maker, ..admin(&all, http.as_ref(), &meters, global.clone()) };
+                let peers = peers.as_ref().map(|p| p.shared());
+                let admin = Admin { listen, certs, events, maker, peers, ..admin(&all, http.as_ref(), &meters, global.clone()) };
                 Some((shared, admin, tls))
             }
             None => None,
@@ -184,6 +186,14 @@ impl Services {
         }
         // All rules and log formats are compiled: the handshakes hear what they have to keep.
         uniproxy_core::greeting::keep_what_rules_read();
+        if let Some(state) = &config.server_state {
+            let mut overviews: Vec<_> = http.iter().map(|h| h.svc.overview()).collect();
+            if !config.tcp.is_empty() {
+                overviews.push(meters.overview().clone());
+            }
+            let tasks: Vec<_> = http.iter().flat_map(|h| h.svc.health_tasks()).chain(tcp.iter().map(|t| (t.pool.clone(), t.checks.clone()))).collect();
+            crate::server_state::start(state, dir, overviews, &tasks);
+        }
         Ok(Services { global, http, tcp, meters, _names: names, mail, peers, admin: Mutex::new(admin), logs, tcp_logs, log_forwards, _loggers: loggers })
     }
 
@@ -510,6 +520,7 @@ fn admin(all: &Common<'_>, http: Option<&Http>, meters: &Meters, global: Arc<Glo
         node: config.run.node.clone().or_else(uniproxy_log::system_hostname).unwrap_or_else(|| "uniproxy".to_string()),
         description: config.run.description.clone(),
         events: Arc::new(uniproxy_admin::NoEvents),
+        peers: None,
     }
 }
 

@@ -299,6 +299,9 @@ fn peers(out: &mut String, list: &[uniproxy_config::model::PeersDef]) {
         if let Some(l) = &p.localpeer {
             let _ = writeln!(out, "    localpeer: {}", quote(l));
         }
+        if p.shards > 0 {
+            let _ = writeln!(out, "    shards: {}", p.shards);
+        }
         let _ = writeln!(out, "    members:");
         for m in &p.members {
             let addr = match &m.address {
@@ -307,7 +310,11 @@ fn peers(out: &mut String, list: &[uniproxy_config::model::PeersDef]) {
                 uniproxy_config::model::Address::Name { host, port } => format!("{host}:{port}"),
                 uniproxy_config::model::Address::Unix(_) => continue,
             };
-            let _ = writeln!(out, "      {}: {{address: {}}}", quote(&m.name), quote(&addr));
+            if m.shard > 0 {
+                let _ = writeln!(out, "      {}: {{address: {}, shard: {}}}", quote(&m.name), quote(&addr), m.shard);
+            } else {
+                let _ = writeln!(out, "      {}: {{address: {}}}", quote(&m.name), quote(&addr));
+            }
         }
     }
 }
@@ -473,6 +480,10 @@ pub fn render(built: &Built) -> String {
         out.push_str(&l);
     }
     run::run(&mut out, built);
+    if let Some(file) = &built.server_state {
+        // HAProxy never writes its state file: the operator does, so the output does not save either.
+        out.push_str(&format!("server_state:\n  file: {}\n  save: false\n", quote(file)));
+    }
     if built.dns != Dns::default() {
         dns::dns(&mut out, &built.dns);
     }

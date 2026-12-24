@@ -18,6 +18,8 @@ pub struct PeersDef {
     /// connection is taken only from a member's address or from these; with `tls` the certificate
     /// decides.
     pub allow: Vec<Net>,
+    /// Number of shards (`shards`): an entry goes only to the members of its shard. 0: none.
+    pub shards: u32,
     /// TLS между членами: наш сертификат и ключ, и CA, которым подписаны сертификаты членов. Без
     /// него соединения открыты, и секция с публичным адресом даёт предупреждение.
     pub tls: Option<PeersTls>,
@@ -79,6 +81,8 @@ pub struct PeersTls {
 pub struct PeerDef {
     pub name: String,
     pub address: Address,
+    /// The shard of this member (1 to the section's `shards`); 0: no shard, it gets every entry.
+    pub shard: u32,
     pub file: String,
     pub line: usize,
 }

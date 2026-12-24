@@ -29,6 +29,9 @@ pub(super) fn run(out: &mut String, built: &Built) {
     if let Some((n, _)) = p.open_files_hard {
         lines.push(format!("  open_files_hard: {n}"));
     }
+    if let Some((n, _)) = p.max_reloads {
+        lines.push(format!("  mworker_max_reloads: {n}"));
+    }
     if let Some((true, _)) = p.strict_limits {
         lines.push("  strict_limits: true".to_string());
     }

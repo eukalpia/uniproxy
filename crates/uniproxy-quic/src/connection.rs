@@ -13,6 +13,7 @@ use quinn_proto::{ConnectionError, Dir, ReadError, SendStream, StreamEvent, Stre
 use rustls::pki_types::CertificateDer;
 use uniproxy_rt as rt;
 
+use crate::figures::Figures;
 use crate::link::Link;
 
 /// A connection whose handshake is complete. When it is dropped, the peer hears that it is closed.
@@ -314,6 +315,25 @@ impl Connection {
             rtt: Some(u32::try_from(path.rtt.as_micros()).unwrap_or(u32::MAX)),
             lost: Some(u32::try_from(path.lost_packets).unwrap_or(u32::MAX)),
             ..rt::PathState::default()
+        }
+    }
+
+    /// What the library tells of the connection and of its way to the peer.
+    pub fn figures(&self) -> Figures {
+        let quic = self.link.quic.borrow();
+        let stats = quic.stats();
+        let path = stats.path;
+        Figures {
+            handshaking: quic.is_handshaking(),
+            closed: quic.is_closed(),
+            rtt: path.rtt,
+            min_rtt: path.min_rtt,
+            cwnd: path.cwnd,
+            mtu: path.current_mtu,
+            sent_packets: path.sent_packets,
+            lost_packets: path.lost_packets,
+            lost_bytes: path.lost_bytes,
+            congestion_events: path.congestion_events,
         }
     }
 }

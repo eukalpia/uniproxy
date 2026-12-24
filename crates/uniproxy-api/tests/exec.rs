@@ -737,6 +737,7 @@ fn session(id: u64) -> SessionRow {
         server: None,
         age: Duration::from_secs(63),
         requests: 2,
+        quic: None,
     }
 }
 

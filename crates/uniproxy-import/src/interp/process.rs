@@ -13,6 +13,8 @@ pub struct Process {
     pub max_open_files: Option<(u64, usize)>,
     pub open_files_hard: Option<(u64, usize)>,
     pub strict_limits: Option<(bool, usize)>,
+    /// `mworker-max-reloads`: run.mworker_max_reloads.
+    pub max_reloads: Option<(u32, usize)>,
 }
 
 /// `user`/`uid` and `group`/`gid`, `ulimit-n`, `fd-hard-limit`, `strict-limits`. `false`: not one
@@ -45,6 +47,14 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
                 cx.diags.error(line, "strict-limits не принимает аргументов");
             } else {
                 p.strict_limits = Some((true, line));
+            }
+        }
+        "mworker-max-reloads" => {
+            if let Some(n) = one_number(cx, line, kw, args) {
+                match u32::try_from(n) {
+                    Ok(n) => p.max_reloads = Some((n, line)),
+                    Err(_) => cx.diags.error(line, "mworker-max-reloads: число слишком большое"),
+                }
             }
         }
         "noreuseport" => cx.diags.warn(

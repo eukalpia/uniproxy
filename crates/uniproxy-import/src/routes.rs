@@ -87,6 +87,8 @@ pub struct Built {
     /// run.node and run.description, from `node` and `description` of global.
     pub node: Option<String>,
     pub description: Option<String>,
+    /// `server_state.file` of the output, from `server-state-file` joined with `server-state-base`.
+    pub server_state: Option<String>,
     pub stop: crate::interp::stop::Stop,
     /// `tune.h2.*` and `tune.http.maxhdr`: the limits block of the output.
     pub tune: crate::interp::Tune,
@@ -261,6 +263,7 @@ pub fn build(
         front,
         node: globals.node.as_ref().map(|(n, _)| n.clone()),
         description: globals.description.as_ref().map(|(t, _)| t.clone()),
+        server_state: crate::server_state::file_of(globals),
         stop: globals.stop,
         tune: globals.tune.clone(),
         process: globals.process.clone(),

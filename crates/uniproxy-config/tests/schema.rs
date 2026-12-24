@@ -34,7 +34,7 @@ fn unknown_top_level_key_without_near_match_lists_allowed_keys() {
     let src = "zzz: 1\nsites:\n  a.com:\n    to: a:1\n";
     one(
         src,
-        "config.yaml:1:1: неизвестный ключ \"zzz\" — допустимые ключи: listen, tls, log, limits, checks, sites, tcp, userlists, run, api, stick_tables, bandwidth, http_errors, trusted_proxies, dns, fastcgi_apps, rings, log_forwards, mailers, peers",
+        "config.yaml:1:1: неизвестный ключ \"zzz\" — допустимые ключи: listen, tls, log, limits, checks, sites, tcp, userlists, run, api, server_state, stick_tables, bandwidth, http_errors, trusted_proxies, dns, fastcgi_apps, rings, log_forwards, mailers, peers",
     );
 }
 

@@ -150,6 +150,7 @@ pub const DOCUMENTED: &[(&str, Level)] = &[
     ("show stat", U),
     ("show startup-logs", U),
     ("show table", U),
+    ("show peers", U),
     ("show tasks", U),
     ("show threads", U),
     ("show tls-keys", A),

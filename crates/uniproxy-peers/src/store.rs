@@ -5,11 +5,11 @@
 //! node. Peers push from this log. Values applied from a peer do not enter the log, so a
 //! node never relays what it learned, as in HAProxy (`stktable_touch_remote`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::ops::Bound;
 
 use crate::error::Error;
-use crate::table::{Scalar, TableDef};
+use crate::table::{KeyType, Scalar, TableDef};
 
 /// Default entry bound of a store. Peers can create entries, so the bound keeps a hostile
 /// peer from exhausting memory.
@@ -34,10 +34,15 @@ pub struct TableStore {
     def: TableDef,
     /// Where each data type starts in the flat values: `starts[i]..starts[i + 1]`.
     starts: Vec<usize>,
-    slots: HashMap<Vec<u8>, Slot>,
+    /// Ordered by key, so that a full resync can walk every entry with a cursor.
+    slots: BTreeMap<Vec<u8>, Slot>,
     changes: BTreeMap<u32, Vec<u8>>,
     localupdate: u32,
     max_entries: usize,
+    /// Shards of the section (0: none), see [`crate::shard`]. Nothing is hashed without them.
+    shards: u32,
+    /// The seed of the hash of the keys: the hash of the table name, as HAProxy keeps it.
+    seed: u64,
 }
 
 impl TableStore {
@@ -56,11 +61,37 @@ impl TableStore {
         Self {
             def,
             starts,
-            slots: HashMap::new(),
+            slots: BTreeMap::new(),
             changes: BTreeMap::new(),
             localupdate: 0,
             max_entries,
+            shards: 0,
+            seed: 0,
         }
+    }
+
+    /// Makes the table sharded: `shards` shards of the section (0 for none). Set before the first
+    /// entry, so every entry has its shard.
+    pub fn set_shards(&mut self, shards: u32) {
+        self.shards = shards;
+        self.seed = crate::shard::table_seed(&self.def.name);
+    }
+
+    /// The shard of `key` in this table (0 without shards). The key is hashed as HAProxy hashes
+    /// it: an integer as it lies in the memory of the host, a string up to its first NUL.
+    pub fn shard_of(&self, key: &[u8]) -> u32 {
+        if self.shards == 0 {
+            return 0;
+        }
+        let hashed = match self.def.key_type {
+            KeyType::Sint => match <[u8; 4]>::try_from(key) {
+                Ok(be) => i32::from_be_bytes(be).to_ne_bytes().to_vec(),
+                Err(_) => key.to_vec(),
+            },
+            KeyType::Str => key[..key.iter().position(|&b| b == 0).unwrap_or(key.len())].to_vec(),
+            KeyType::Ipv4 | KeyType::Ipv6 | KeyType::Bin => key.to_vec(),
+        };
+        crate::shard::shard_with_seed(&hashed, self.seed, self.shards)
     }
 
     /// The table definition.
@@ -188,6 +219,14 @@ impl TableStore {
             false
         });
         removed
+    }
+
+    /// The first entry after `after` in key order (the first one for `None`), with its update id
+    /// in the log: `None` for an entry that was learned from a peer. A full resync walks the table
+    /// this way, so entries learned from one peer reach the others too.
+    pub fn scan_after(&self, after: Option<&[u8]>) -> Option<(&[u8], Option<u32>)> {
+        let lower = after.map_or(Bound::Unbounded, Bound::Excluded);
+        self.slots.range::<[u8], _>((lower, Bound::Unbounded)).next().map(|(k, s)| (k.as_slice(), s.change))
     }
 
     /// Every entry, sorted by key, with its values. Comparable across stores.

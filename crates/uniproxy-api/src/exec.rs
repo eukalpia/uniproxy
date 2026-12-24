@@ -255,9 +255,23 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
             Err(why) => Response::err(format!("{why}\n")),
         },
         Command::ShowSessHelp => Response::ok(crate::sess::usage()),
+        Command::ShowQuic(query) => match backend.quic_conns(query, MAX_SESSIONS_SHOWN) {
+            Ok(found) => Response::ok(crate::quic::render(query, &found)),
+            Err(why) => Response::err(format!("{why}\n")),
+        },
+        Command::ShowQuicHelp => Response::ok(crate::quic::usage()),
         Command::ShowEnv { name } => env::show(name.as_deref(), &backend.env()),
 
         Command::ShowTable(query) => show_table(query, session.level(), backend),
+        Command::ShowPeers { dict, section } => {
+            if *dict {
+                return Response::err("show peers dict: the dictionary caches are not kept by UniProxy\n");
+            }
+            match crate::peers::show(&backend.peers(), section.as_deref()) {
+                Some(text) => Response::ok(text),
+                None => Response::err("No such peers section\n"),
+            }
+        }
         Command::ClearTable { name, filters, key } => {
             clear_table(name, filters, key.as_deref(), backend)
         }

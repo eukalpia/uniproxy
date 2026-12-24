@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use crate::command::{Command, ServerRef};
 use crate::parse::{duration, server_ref};
+use crate::quic::QuicRow;
 
 /// What `show sess` is asked for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -36,6 +37,8 @@ pub struct SessionRow {
     pub server: Option<ServerRef>,
     pub age: Duration,
     pub requests: u32,
+    /// Set for a QUIC connection: what `show quic` shows of it.
+    pub quic: Option<QuicRow>,
 }
 
 /// The connections asked for, the oldest first, and how many there are: not all may be given.
@@ -131,7 +134,7 @@ pub(crate) fn render(query: &SessQuery, found: &SessionRows) -> String {
 }
 
 /// The two largest units: `1h2m`, `3s`.
-fn age(age: Duration) -> String {
+pub(crate) fn age(age: Duration) -> String {
     let s = age.as_secs();
     match (s / 86_400, s % 86_400 / 3600, s % 3600 / 60, s % 60) {
         (0, 0, 0, s) => format!("{s}s"),

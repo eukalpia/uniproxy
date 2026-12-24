@@ -1321,6 +1321,7 @@ dependencies = [
  "uniproxy-acme",
  "uniproxy-addr",
  "uniproxy-admin",
+ "uniproxy-api",
  "uniproxy-buf",
  "uniproxy-config",
  "uniproxy-core",

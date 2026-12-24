@@ -20,6 +20,8 @@ pub(super) fn limits(built: &Built) -> Option<String> {
     let limits = block([
         ("max_connections", number(built.max_connections)),
         ("max_tls_connections", number(t.max_tls_connections)),
+        ("spread_checks", number(t.spread_checks)),
+        ("max_spread_checks", time(t.max_spread_checks)),
         ("max_connections_per_second", number(t.connections_per_second)),
         ("max_sessions_per_second", number(t.sessions_per_second)),
         ("max_tls_per_second", number(t.tls_per_second)),

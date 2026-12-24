@@ -24,6 +24,8 @@ mod marks;
 mod peers;
 mod peers_bulk;
 mod peers_memory;
+mod peers_shards;
+mod peers_show;
 #[allow(dead_code)]
 #[path = "../../uniproxy-core/tests/support/dns.rs"]
 mod name_server;
@@ -42,6 +44,9 @@ mod crt_lists_https;
 mod tcp_crt_lists;
 mod tcp_tls;
 mod tcp_tls_facts;
+mod server_state;
+mod shutdown;
+mod spread;
 mod unix;
 
 /// The client for HTTP/3 that the tests of uniproxy-http have.

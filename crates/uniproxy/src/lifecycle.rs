@@ -77,16 +77,24 @@ pub(crate) fn drop_privileges(run: &uniproxy_config::model::RunAs, keep: uniprox
     Ok(())
 }
 
-/// Ends the process here and now.
-fn end(code: i32) -> ! {
+/// The answer of the state that the first termination signal asks for, and the wait for it.
+static ANSWER: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>> = std::sync::Mutex::new(None);
+
+/// Ends the process here and now. A state that is being answered is given up to a second.
+pub(crate) fn end(code: i32) -> ! {
+    let answer = ANSWER.lock().ok().and_then(|mut a| a.take());
+    if let Some(rx) = answer {
+        let _ = rx.recv_timeout(Duration::from_secs(1));
+    }
     remove_pidfile();
     note::flush();
     std::process::exit(code);
 }
 
-/// Graceful shutdown: on the first SIGTERM/SIGINT stop accepting and let in-flight
-/// connections finish for up to `run.hard_stop_after` (30 s by default); a second signal exits
-/// at once.
+/// Graceful shutdown: on the first SIGTERM/SIGINT stop accepting, write the state of the servers
+/// and let in-flight connections finish for up to `run.hard_stop_after` (30 s by default). A second
+/// signal exits at once, unless this process has a master: the master ends its workers, and a
+/// repeated signal to a worker is ignored.
 pub(crate) fn install_signal_handling() {
     // Must happen before any other thread starts, so they all inherit the mask.
     if let Err(e) = uniproxy_io::signal::block_termination() {
@@ -94,42 +102,58 @@ pub(crate) fn install_signal_handling() {
         return;
     }
     note::start_writer();
+    let supervised = std::env::var_os(crate::supervisor::WORKER_ENV).is_some();
     std::thread::Builder::new()
         .name("uniproxy-signals".into())
-        .spawn(|| {
-            let sig = loop {
+        .spawn(move || {
+            let mut began = false;
+            loop {
                 match uniproxy_io::signal::wait_termination() {
                     Ok(libc::SIGHUP) => {
                         note!("SIGHUP: reload is done by the master process (this one runs with --no-supervisor or as a worker)");
                     }
-                    Ok(sig) => break sig,
+                    Ok(libc::SIGUSR1) => drop(crate::server_state::answer()),
+                    Ok(sig) if began && supervised => {
+                        note!("signal {sig} ignored: the master ends its workers");
+                    }
+                    Ok(_) if began => {
+                        note!("second signal: exiting now");
+                        end(1);
+                    }
+                    Ok(sig) => {
+                        began = true;
+                        note!("signal {sig}: graceful shutdown (another signal exits now)");
+                        if let Ok(mut answer) = ANSWER.lock() {
+                            *answer = Some(crate::server_state::answer());
+                        }
+                        rt::begin_shutdown();
+                        spawn_grace_watch();
+                    }
                     Err(_) => return,
                 }
-            };
-            note!("signal {sig}: graceful shutdown (another signal exits now)");
-            rt::begin_shutdown();
-            std::thread::spawn(|| {
-                if uniproxy_io::signal::wait_termination().is_ok() {
-                    note!("second signal: exiting now");
-                    end(1);
-                }
-            });
-            let grace = HARD_STOP.get().copied().unwrap_or(uniproxy_config::model::DEFAULT_HARD_STOP_AFTER);
-            let t = std::time::Instant::now();
-            loop {
-                let live = CONNECTIONS.get().map_or(0, |c| c.open());
-                if live == 0 && rt::accept_loops() == 0 {
-                    note!("all connections finished; exiting");
-                    end(0);
-                }
-                if t.elapsed() >= grace {
-                    note!("{live} connection(s) still open after {grace:?}; exiting");
-                    end(0);
-                }
-                std::thread::sleep(Duration::from_millis(50));
             }
         })
         .expect("signal thread");
+}
+
+/// Ends the process once its connections are gone, or after the grace period.
+fn spawn_grace_watch() {
+    std::thread::spawn(|| {
+        let grace = HARD_STOP.get().copied().unwrap_or(uniproxy_config::model::DEFAULT_HARD_STOP_AFTER);
+        let t = std::time::Instant::now();
+        loop {
+            let live = CONNECTIONS.get().map_or(0, |c| c.open());
+            if live == 0 && rt::accept_loops() == 0 {
+                note!("all connections finished; exiting");
+                end(0);
+            }
+            if t.elapsed() >= grace {
+                note!("{live} connection(s) still open after {grace:?}; exiting");
+                end(0);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
 }
 
 /// A worker whose master is gone (killed) finishes its connections and exits, instead of

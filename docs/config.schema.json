@@ -1508,6 +1508,10 @@
           "minimum": 1,
           "type": "integer"
         },
+        "max_spread_checks": {
+          "$ref": "#/$defs/duration",
+          "description": "HAProxy max-spread-checks: предел между первой и последней начальной проверкой. По умолчанию без предела."
+        },
         "max_tls_connections": {
           "description": "Из них с TLS. По умолчанию без отдельного предела.",
           "maximum": 10000000,
@@ -1568,6 +1572,12 @@
           },
           "required": [],
           "type": "object"
+        },
+        "spread_checks": {
+          "description": "HAProxy spread-checks: интервалы проверок смещаются наугад на до N процентов. По умолчанию 0.",
+          "maximum": 50,
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [],
@@ -4151,6 +4161,11 @@
           "minimum": 1,
           "type": "integer"
         },
+        "mworker_max_reloads": {
+          "description": "HAProxy mworker-max-reloads: рабочий процесс, переживший столько перезагрузок, снимается жёстко (SIGKILL). 0 — без предела. По умолчанию 50.",
+          "minimum": 0,
+          "type": "integer"
+        },
         "node": {
           "description": "Имя узла в show info, статистике и журнале. По умолчанию — имя машины.",
           "maxLength": 63,
@@ -4178,6 +4193,25 @@
         }
       },
       "required": [],
+      "type": "object"
+    },
+    "server_state": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "description": "Файл состояния серверов (HAProxy server-state-file). Относительный путь — от каталога конфигурации.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "save": {
+          "default": true,
+          "description": "true: процесс сам пишет файл при остановке и при перезагрузке. false: файл только читается (его пишет оператор командой show servers state).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "file"
+      ],
       "type": "object"
     },
     "sites": {

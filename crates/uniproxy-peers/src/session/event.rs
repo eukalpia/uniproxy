@@ -10,6 +10,32 @@ pub enum Role {
     Accept,
 }
 
+/// What a session has moved: frames and updates sent, updates and heartbeats received.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Frames handed to the host by `poll_output`.
+    pub frames_out: u64,
+    /// Table updates sent (not the definitions and acknowledgements).
+    pub updates_out: u64,
+    /// Table updates received and applied.
+    pub updates_in: u64,
+    /// Heartbeats received.
+    pub heartbeats_in: u64,
+}
+
+/// The state of one table of a session, as `show peers` shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableCursor {
+    /// The table's name.
+    pub name: String,
+    /// The last update the peer acknowledged.
+    pub acked: u32,
+    /// The last update that was sent.
+    pub pushed: u32,
+    /// The last local update of the table.
+    pub local_update: u32,
+}
+
 /// Why a session ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CloseReason {

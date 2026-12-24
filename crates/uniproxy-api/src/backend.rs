@@ -9,6 +9,7 @@ use crate::crt_lists::CrtListFiles;
 use crate::trust::TrustFiles;
 use crate::command::{AdminState, CounterScope, HealthState, MapEntry, MapKind, RateLimit, Weight};
 use crate::level::Level;
+use crate::quic::QuicQuery;
 use crate::sess::{SessQuery, SessionRows};
 use crate::model::{Activity, ErrorReport, Info, MapSummary, Resolver, ServerConns, ServerState, StatRow, TableSummary};
 
@@ -86,6 +87,11 @@ pub trait Backend {
         Err(not_implemented("show sess"))
     }
 
+    /// The QUIC connections of `query`, at most `limit`, for `show quic`: rows that carry `quic`.
+    fn quic_conns(&self, _query: &QuicQuery, _limit: usize) -> Result<SessionRows, String> {
+        Err(not_implemented("show quic"))
+    }
+
     /// The servers, for the commands that add and remove them; `None`: they stay as they are.
     fn roster(&mut self) -> Option<&mut dyn crate::roster::Roster> {
         None
@@ -111,6 +117,11 @@ pub trait Backend {
     /// Stick tables for `show table`, `set table`, `clear table`.
     fn tables(&self) -> Vec<TableSummary> {
         Vec::new()
+    }
+
+    /// The `peers` sections for `show peers` and the metrics.
+    fn peers(&self) -> crate::peers::PeersState {
+        crate::peers::PeersState::default()
     }
 
     /// A stick table by name.

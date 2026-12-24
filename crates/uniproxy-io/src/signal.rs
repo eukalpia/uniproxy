@@ -14,11 +14,15 @@ fn term_set() -> libc::sigset_t {
         libc::sigaddset(&mut set, libc::SIGTERM);
         libc::sigaddset(&mut set, libc::SIGINT);
         libc::sigaddset(&mut set, libc::SIGHUP);
+        // Not termination: the master asks a worker for its server state. Blocked like the rest,
+        // so that the request is received, not lost.
+        libc::sigaddset(&mut set, libc::SIGUSR1);
         set
     }
 }
 
-/// Blocks SIGTERM and SIGINT for the calling thread and every thread it starts later.
+/// Blocks SIGTERM, SIGINT, SIGHUP and SIGUSR1 for the calling thread and every thread it starts
+/// later.
 pub fn block_termination() -> io::Result<()> {
     let set = term_set();
     // SAFETY: valid set pointer; a null old-set pointer is allowed.
@@ -26,8 +30,7 @@ pub fn block_termination() -> io::Result<()> {
     if r != 0 { Err(io::Error::from_raw_os_error(r)) } else { Ok(()) }
 }
 
-/// Waits for SIGTERM or SIGINT (which must be blocked, see [`block_termination`]) and
-/// returns its number.
+/// Waits for one of the signals of [`block_termination`] and returns its number.
 pub fn wait_termination() -> io::Result<i32> {
     let set = term_set();
     let mut sig: libc::c_int = 0;

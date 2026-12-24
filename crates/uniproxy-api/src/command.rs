@@ -5,6 +5,7 @@ use std::fmt;
 
 use crate::keywords;
 use crate::level::Level;
+use crate::quic::QuicQuery;
 use crate::sess::SessQuery;
 pub use crate::trust::FileKind;
 
@@ -327,6 +328,9 @@ pub enum Command {
     /// `show sess [<id> | all] [<options>]`: the open connections, or some of them.
     ShowSess(SessQuery),
     ShowSessHelp,
+    /// `show quic [<format>] [<filter>]`: the QUIC connections of clients.
+    ShowQuic(QuicQuery),
+    ShowQuicHelp,
     /// `show activity [-1 | 0 | <thread>]`. Only the aggregate is available (`thread` is -1 or 0).
     ShowActivity {
         thread: Option<i64>,
@@ -341,6 +345,11 @@ pub enum Command {
         id: Option<String>,
     },
     ShowTable(TableQuery),
+    /// `show peers [dict|-] [<section>]`.
+    ShowPeers {
+        dict: bool,
+        section: Option<String>,
+    },
     ClearTable {
         name: String,
         filters: Vec<DataFilter>,
@@ -459,11 +468,13 @@ impl Command {
             Command::ShowServersConn { .. } => "show servers conn",
             Command::ShowBackend => "show backend",
             Command::ShowSess(_) | Command::ShowSessHelp => "show sess",
+            Command::ShowQuic(_) | Command::ShowQuicHelp => "show quic",
             Command::ShowActivity { .. } => "show activity",
             Command::ShowResolvers { .. } => "show resolvers",
             Command::ShowThreads => "show threads",
             Command::ShowEnv { .. } => "show env",
             Command::ShowTable(_) => "show table",
+            Command::ShowPeers { .. } => "show peers",
             Command::ClearTable { .. } => "clear table",
             Command::SetTable { .. } => "set table",
             Command::ClearCounters(CounterScope::Default) => "clear counters",

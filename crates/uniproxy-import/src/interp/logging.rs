@@ -35,6 +35,9 @@ pub struct GlobalOpts {
     pub maxconn: Option<(u32, usize)>,
     /// `crt-base` of the global section and its line.
     pub crt_base: Option<(String, usize)>,
+    /// `server-state-base` and `server-state-file` of the global section and their lines.
+    pub server_state_base: Option<(String, usize)>,
+    pub server_state_file: Option<(String, usize)>,
     /// `ca-base`, `key-base` and `default-path origin` of the global section and their lines.
     pub ca_base: Option<(String, usize)>,
     pub key_base: Option<(String, usize)>,

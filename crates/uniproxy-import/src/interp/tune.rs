@@ -23,6 +23,9 @@ pub struct Tune {
     pub header_table_size: Option<u32>,
     pub max_header_fields: Option<u32>,
     pub max_tls_connections: Option<u32>,
+    /// `spread-checks` (percent) and `max-spread-checks` (delay): limits.spread_checks and limits.max_spread_checks.
+    pub spread_checks: Option<u32>,
+    pub max_spread_checks: Option<std::time::Duration>,
     pub connections_per_second: Option<u32>,
     pub sessions_per_second: Option<u32>,
     pub tls_per_second: Option<u32>,
@@ -88,6 +91,32 @@ pub fn global(g: &mut GlobalOpts, kw: &str, args: &[Word], line: usize, cx: &mut
         return true;
     }
     let t = &mut g.tune;
+    match kw {
+        // HAProxy: a percentage 0..50, and a delay; the first `spread-checks` line is the one that counts.
+        "spread-checks" => {
+            let [w] = args else {
+                cx.diags.error(line, "spread-checks: нужен один процент (0..50)");
+                return true;
+            };
+            match w.text.parse::<u32>() {
+                Ok(v) if v <= 50 => t.spread_checks = Some(v),
+                _ => cx.diags.error(line, format!("spread-checks: \"{}\" не в диапазоне 0..50", w.text)),
+            }
+            return true;
+        }
+        "max-spread-checks" => {
+            let [w] = args else {
+                cx.diags.error(line, "max-spread-checks: нужна длительность");
+                return true;
+            };
+            match crate::time::parse_ms(&w.text) {
+                Ok(ms) if ms > 0 => t.max_spread_checks = Some(std::time::Duration::from_millis(ms)),
+                _ => cx.diags.error(line, format!("max-spread-checks: \"{}\" не длительность больше нуля", w.text)),
+            }
+            return true;
+        }
+        _ => {}
+    }
     let (slot, range) = match kw {
         "h2-workaround-bogus-websocket-clients" if args.is_empty() => {
             t.websocket = Some(false);

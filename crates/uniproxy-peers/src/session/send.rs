@@ -65,6 +65,9 @@ impl Session {
             return None;
         }
         let (now, timed, n) = (self.now, !self.downgraded, self.tables.len());
+        // Entries passed over (of other shards, or gone) in this call. When the budget is spent
+        // the call returns, and the host gives the thread to others before it calls again.
+        let mut budget = SKIP_PER_CALL;
         loop {
             let i = (0..n)
                 .map(|k| (self.rr + k) % n)
@@ -74,8 +77,18 @@ impl Session {
                 return Some(define_frame(&self.tables[i]));
             }
             self.rr = (i + 1) % n;
-            if let Some(f) = update_frame(&mut self.tables[i], now, timed) {
-                return Some(f);
+            match update_frame(&mut self.tables[i], now, timed, self.member_shard) {
+                Step::Frame(f) => {
+                    self.counts.updates_out += 1;
+                    return Some(f);
+                }
+                Step::Passed => {
+                    budget -= 1;
+                    if budget == 0 {
+                        self.more = true;
+                        return None;
+                    }
+                }
             }
         }
     }
@@ -95,7 +108,7 @@ impl Session {
 }
 
 fn has_pending(t: &LocalTable) -> bool {
-    lock(&t.store).next_change_after(t.last_pushed).is_some()
+    t.scan.is_some() || lock(&t.store).next_change_after(t.last_pushed).is_some()
 }
 
 fn define_frame(t: &LocalTable) -> Vec<u8> {
@@ -103,11 +116,33 @@ fn define_frame(t: &LocalTable) -> Vec<u8> {
     encode_define_frame(t.id, s.def())
 }
 
-/// The next update of `t`, or `None` if the entry it refers to vanished (the cursor moves on).
-fn update_frame(t: &mut LocalTable, now: u64, timed: bool) -> Option<Vec<u8>> {
+/// Entries passed over (of other shards, or vanished) in one call of the sender.
+const SKIP_PER_CALL: usize = 256;
+
+/// What one step of the cursor gave.
+enum Step {
+    /// An update to send.
+    Frame(Vec<u8>),
+    /// The cursor moved past one entry that is not sent: the next one may be sent.
+    Passed,
+}
+
+/// The next update of `t` for a member of `shard` (0: all). The cursor moves past one entry
+/// that is not sent, and reports it as `Passed`.
+fn update_frame(t: &mut LocalTable, now: u64, timed: bool, shard: u32) -> Step {
+    if let Some(scan) = t.scan.clone() {
+        return scan_frame(t, scan, now, timed, shard);
+    }
     let (id, key) = {
         let s = lock(&t.store);
-        let (id, key) = s.next_change_after(t.last_pushed)?;
+        let Some((id, key)) = s.next_change_after(t.last_pushed) else {
+            return Step::Passed;
+        };
+        if shard != 0 && s.shard_of(key) != shard {
+            drop(s);
+            t.last_pushed = id;
+            return Step::Passed;
+        }
         (id, key.to_vec())
     };
     let entry = {
@@ -116,7 +151,7 @@ fn update_frame(t: &mut LocalTable, now: u64, timed: bool) -> Option<Vec<u8>> {
     };
     let Some((values, expire_at)) = entry else {
         t.last_pushed = id;
-        return None;
+        return Step::Passed;
     };
     // After a connect the peer's counter is unknown, so the first id is always explicit. A
     // gap in the log also needs an explicit id; a consecutive one does not.
@@ -137,5 +172,37 @@ fn update_frame(t: &mut LocalTable, now: u64, timed: bool) -> Option<Vec<u8>> {
         )
     };
     t.last_pushed = id;
-    Some(frame)
+    Step::Frame(frame)
+}
+
+/// One step of a full resync: the next entry of the table in key order, sent with an explicit id
+/// (the log id of the entry, or the walk's id for one learned from a peer). The walk ends at the
+/// last key; the log is then sent from the walk's id on.
+fn scan_frame(t: &mut LocalTable, scan: super::state::Scan, now: u64, timed: bool, shard: u32) -> Step {
+    let next = {
+        let s = lock(&t.store);
+        s.scan_after(scan.after.as_deref()).map(|(k, change)| (k.to_vec(), change.unwrap_or(scan.id), s.shard_of(k)))
+    };
+    let Some((key, id, key_shard)) = next else {
+        t.scan = None;
+        t.last_pushed = scan.id;
+        return Step::Passed;
+    };
+    t.scan = Some(super::state::Scan { after: Some(key.clone()), id: scan.id });
+    if shard != 0 && key_shard != shard {
+        return Step::Passed;
+    }
+    let entry = {
+        let s = lock(&t.store);
+        s.get(&key).map(|v| (v, s.expire_at(&key).unwrap_or(0)))
+    };
+    let Some((values, expire_at)) = entry else {
+        return Step::Passed;
+    };
+    let expire_ms = timed.then(|| u32::try_from(expire_at.saturating_sub(now)).unwrap_or(u32::MAX));
+    let frame = {
+        let s = lock(&t.store);
+        encode_update_frame(now, s.def(), &OutUpdate { update_id: Some(id), expire_ms, key: &key, values: &values })
+    };
+    Step::Frame(frame)
 }
