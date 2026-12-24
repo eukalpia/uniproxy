@@ -7,7 +7,7 @@ use std::sync::Arc;
 use rustls::pki_types::ServerName;
 use support::*;
 use uniproxy_buf::Buf;
-use uniproxy_http::{HttpOptions, HttpService, Worker, serve_https, serve_https_with};
+use uniproxy_http::{Entrance, HttpOptions, HttpService, Worker, serve_https, serve_https_with};
 use uniproxy_rt::{self as rt, LocalAccept, TcpListener, TcpStream};
 use uniproxy_tls::{CertStore, RootsChoice, TlsClientStream, client_config, server_config};
 
@@ -159,7 +159,7 @@ fn the_log_line_of_a_tls_request_has_the_facts_of_its_connection() {
         let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = l.local_addr().unwrap();
         let worker = Rc::new(Worker::new(svc, 0, Some(vec![log.handle()])));
-        rt::spawn(serve_https_with(LocalAccept::Own(l), worker, Arc::new(uniproxy_http::TlsConfigs::new(tls)), true));
+        rt::spawn(serve_https_with(LocalAccept::Own(l), worker, Arc::new(uniproxy_http::TlsConfigs::new(tls)), Entrance { proxy_protocol: true, ..Entrance::default() }));
 
         let ccfg = client_config(RootsChoice::DangerousInsecureSkipVerifyForTestBackends, &[b"http/1.1"]).unwrap();
         let tcp = TcpStream::connect(addr).await.unwrap();

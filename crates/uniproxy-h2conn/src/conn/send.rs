@@ -185,6 +185,19 @@ impl Connection {
         Ok(())
     }
 
+    /// Asks the peer whether it is still there. It has to answer at once (RFC 9113, section 6.7).
+    pub fn ping(&mut self) {
+        if self.closed.is_none() && !self.asked {
+            self.asked = true;
+            encoded(frame::encode_ping(&mut self.out, false, ALIVE_OPAQUE));
+        }
+    }
+
+    /// Whether the last [`ping`](Self::ping) has not been answered yet.
+    pub fn awaits_answer(&self) -> bool {
+        self.asked
+    }
+
     /// Starts shutdown. NO_ERROR is graceful: GOAWAY(2^31-1), a PING, and after
     /// the PING ACK the final GOAWAY with the last processed stream id, so
     /// in-flight streams finish (a client says so once, and opens no more streams). Any other

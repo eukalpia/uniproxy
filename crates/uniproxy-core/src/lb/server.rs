@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, Ordering::Relaxed};
 
 use super::history::{History, Past};
@@ -10,6 +11,7 @@ use super::keys::name_key;
 use super::place::{Change, Place};
 use super::pool::{Pool, ServerSpec, Stays};
 use super::queue::{WaitQueue, wake_oldest};
+use super::rooms::Rooms;
 use crate::announce::Introduction;
 use crate::cut::{self, Why};
 use crate::health::CheckLayer;
@@ -77,6 +79,11 @@ pub struct Server {
     pub http2: bool,
     /// A WebSocket goes to it over HTTP/1.1, whatever it says of HTTP/2 (HAProxy `ws h1`).
     pub websocket_h1: bool,
+    /// HAProxy `idle-ping`: how long it may say nothing on a connection of HTTP/2 before it is asked
+    /// whether it is there.
+    pub idle_ping: Option<Duration>,
+    /// Its connections are counted, those that rest included (HAProxy `strict-maxconn`).
+    rooms: Option<Arc<Rooms>>,
     /// PROXY header sent first on each new connection to it (HAProxy `send-proxy`).
     pub(super) send_proxy: Introduction,
     /// HAProxy `max-reuse`; `None` — no limit.
@@ -173,6 +180,8 @@ impl Server {
             way: spec.way,
             http2: spec.http2,
             websocket_h1: spec.websocket_h1,
+            idle_ping: spec.idle_ping,
+            rooms: spec.strict.then(|| Arc::new(Rooms::new(spec.max_connections.unwrap_or(0)))),
             send_proxy: spec.send_proxy,
             max_reuse: spec.max_reuse,
             active: AtomicU32::new(0),
@@ -211,6 +220,16 @@ impl Server {
     /// How the connections to it are made; `None`: nothing special.
     pub fn way(&self) -> Option<&Arc<Way>> {
         self.way.as_ref()
+    }
+
+    /// Where its connections are counted, if there is a strict limit for them.
+    pub(crate) fn rooms(&self) -> Option<&Arc<Rooms>> {
+        self.rooms.as_ref()
+    }
+
+    /// Whether other servers at the same address must not use its connections: they are counted.
+    pub fn keeps_connections(&self) -> bool {
+        self.rooms.is_some()
     }
 
     /// Its number in the pool: 1 is the first of the configuration. One that is added takes the
@@ -379,6 +398,9 @@ impl Server {
     /// Меняет лимит соединений; 0 — без лимита. Освободившиеся места будят очередь.
     pub fn set_max_connections(&self, n: u32) {
         self.max_connections.store(n, Relaxed);
+        if let Some(rooms) = &self.rooms {
+            rooms.set_most(n);
+        }
         self.wake_waiting();
     }
 

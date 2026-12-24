@@ -21,7 +21,7 @@ use uniproxy_core::names::Names;
 use uniproxy_core::stick;
 use uniproxy_core::tcp_rules::TcpRules;
 use uniproxy_core::tcp::{Handshake, TcpProxyConfig, serve};
-use uniproxy_http::{HttpOptions, HttpService, Worker, serve_http3, serve_http_with, serve_https_with};
+use uniproxy_http::{Entrance, HttpOptions, HttpService, Worker, serve_http3, serve_http_with, serve_https_with};
 use uniproxy_config::log_routes::LogRoutes;
 use uniproxy_io::privs::Rights;
 use uniproxy_log::{LogHandle, LogOptions, Logger, RingSet, Sink};
@@ -91,8 +91,8 @@ struct Http {
     svc: Arc<HttpService>,
     /// `None`: `listen.http: off`.
     shared: Option<SharedListener>,
-    /// Clients send a PROXY header first: over HTTP, over HTTPS.
-    proxy_protocol: (bool, bool),
+    /// What the listeners of HTTP and of HTTPS have of their own.
+    own: (Entrance, Entrance),
     https: Option<(SharedListener, Arc<uniproxy_http::TlsConfigs>)>,
     http3: Option<uniproxy_quic::Listener>,
     /// Gets and renews certificates; runs on one thread.
@@ -244,7 +244,7 @@ impl Services {
             let worker = Rc::new(Worker::new(h.svc.clone(), ctx.index, log));
             rt::spawn(worker.clone().sweep());
             if let Some((shared, tls)) = &h.https {
-                rt::spawn(serve_https_with(shared.local(ctx), worker.clone(), tls.clone(), h.proxy_protocol.1));
+                rt::spawn(serve_https_with(shared.local(ctx), worker.clone(), tls.clone(), h.own.1));
             }
             if let Some(listener) = &h.http3 {
                 match serve_http3(listener, ctx, worker.clone()) {
@@ -253,7 +253,7 @@ impl Services {
                 }
             }
             if let Some(shared) = &h.shared {
-                rt::spawn(serve_http_with(shared.local(ctx), worker, h.proxy_protocol.0));
+                rt::spawn(serve_http_with(shared.local(ctx), worker, h.own.0));
             }
         }
         if first && let Some((l, admin, tls)) = self.admin.lock().unwrap().take() {
@@ -446,11 +446,12 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
     if let Some(s) = &shared {
         note!("http {} -> {} site(s), {threads} thread(s)", s.local_addr(), config.sites.len());
     }
-    let proxy_protocol = (config.listen.http_opts.proxy_protocol, config.listen.https_opts.proxy_protocol);
+    let of = |o: &ListenOptions| Entrance { proxy_protocol: o.proxy_protocol, idle_ping: o.idle_ping };
+    let own = (of(&config.listen.http_opts), of(&config.listen.https_opts));
     if config.listen.http3.is_some() && http3.is_none() {
         note!("note: listen.http3: no site is served over HTTPS, so none is over HTTP/3");
     }
-    Ok(Http { svc: Arc::new(svc), shared, proxy_protocol, https, http3, acme: Mutex::new(acme) })
+    Ok(Http { svc: Arc::new(svc), shared, own, https, http3, acme: Mutex::new(acme) })
 }
 
 /// The hostname of the syslog headers: `log-send-hostname`.

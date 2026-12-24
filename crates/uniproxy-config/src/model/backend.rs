@@ -65,6 +65,14 @@ pub struct Backend {
     /// HAProxy `max-reuse`: a connection to it carries at most this many requests after the first
     /// one, then it is closed. `None`: no limit. 0: no keep-alive.
     pub max_reuse: Option<u32>,
+    /// HAProxy `strict-maxconn`: `max_connections` is the limit of its connections, those that wait for
+    /// a request included, and not of the requests alone.
+    pub strict_max_connections: bool,
+    /// HAProxy `idle-ping`: a server of HTTP/2 that has said nothing for so long is asked whether it is
+    /// there, and its connection is closed if it does not answer.
+    pub idle_ping: Option<Duration>,
+    /// HAProxy `pool-conn-name`: a format; only requests that give the same share connections.
+    pub pool_name: Option<String>,
 }
 
 /// `track: [<маршрут>/]<имя сервера>`: whose state this server takes. Without a route, the server is
@@ -126,6 +134,9 @@ impl Backend {
             shutdown_when_down: false,
             shutdown_backups_when_up: false,
             max_reuse: None,
+            strict_max_connections: false,
+            idle_ping: None,
+            pool_name: None,
         }
     }
 

@@ -68,7 +68,7 @@ impl BindExtra {
         let all = &self.sock;
         let mut ours = match addr {
             Address::Unix(a) => {
-                let mut ours = ListenOptions { backlog: all.backlog, ..ListenOptions::default() };
+                let mut ours = ListenOptions { backlog: all.backlog, idle_ping: all.idle_ping, ..ListenOptions::default() };
                 if a.path().is_some() {
                     (ours.mode, ours.user, ours.group) = (all.mode, all.user.clone(), all.group.clone());
                 }
@@ -116,6 +116,14 @@ pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize,
         "tcp-md5sig" => {
             if let Some(v) = value(args, i, opt, line, cx) {
                 b.sock.tcp_md5 = checked(value::parse_md5(&v.text), opt, line, cx);
+            }
+        }
+        "idle-ping" => {
+            if let Some(v) = value(args, i, opt, line, cx) {
+                match time::parse_ms_or_none(&v.text) {
+                    Ok(ms) => b.sock.idle_ping = ms.map(Duration::from_millis),
+                    Err(e) => cx.diags.error(line, format!("bind idle-ping: {e}")),
+                }
             }
         }
         "tcp-ut" => {

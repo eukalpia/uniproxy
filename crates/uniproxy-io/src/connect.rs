@@ -65,8 +65,8 @@ pub fn socket_for(addr: Addr, opts: &ConnectOpts) -> io::Result<Sock> {
 /// Whether a connection has failed for want of something here, and nothing is known of the other
 /// side: no free port or descriptor, an address to come from that does not fit.
 pub fn failed_here(e: &io::Error) -> bool {
-    use io::ErrorKind::{AddrInUse, AddrNotAvailable, InvalidInput, OutOfMemory, Unsupported};
-    matches!(e.kind(), AddrInUse | AddrNotAvailable | InvalidInput | OutOfMemory | Unsupported)
+    use io::ErrorKind::{AddrInUse, AddrNotAvailable, InvalidInput, OutOfMemory, QuotaExceeded, Unsupported};
+    matches!(e.kind(), AddrInUse | AddrNotAvailable | InvalidInput | OutOfMemory | QuotaExceeded | Unsupported)
 }
 
 fn tcp_for(addr: &SocketAddr, opts: &ConnectOpts) -> io::Result<Sock> {

@@ -162,6 +162,7 @@ impl Connection {
 
     pub(super) fn on_ping(&mut self, ack: bool, opaque: [u8; 8]) -> Step {
         if ack {
+            self.asked &= opaque != ALIVE_OPAQUE;
             if opaque == GRACEFUL_OPAQUE && self.shutdown == Shutdown::GracefulPending {
                 self.shutdown = Shutdown::Graceful { last: self.highest };
                 self.write_goaway(self.highest, ErrorCode::NO_ERROR);

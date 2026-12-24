@@ -77,6 +77,9 @@ pub struct ListenOptions {
     /// TCP-listener-а это его собственные ключи). `None`: сколько даёт `limits`.
     pub max_connections: Option<u32>,
     pub max_connections_per_second: Option<u32>,
+    /// HAProxy `idle-ping`: клиент HTTP/2, который столько молчит, получает PING; без ответа соединение
+    /// закрывается (только HTTP и HTTPS).
+    pub idle_ping: Option<Duration>,
     /// Права на файл unix-сокета. `None`: 0660.
     pub mode: Option<u32>,
     /// Владелец и группа файла unix-сокета: имя или номер. `None`: те, от кого открыт сокет.

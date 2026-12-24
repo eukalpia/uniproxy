@@ -1,13 +1,15 @@
 //! Server parameters that feed health checks, the pool and cookies. Values shared by the
 //! backend are checked when the route is built.
 //! `cookie`, `minconn`, `fastinter`, `downinter`, `init-state`, `check-sni`, `agent-*`,
-//! `observe`, `error-limit`, `on-error`, `pool-max-conn`, `pool-purge-delay`.
+//! `observe`, `error-limit`, `on-error`, `pool-max-conn`, `pool-purge-delay`, `strict-maxconn`,
+//! `idle-ping`, `pool-conn-name`.
 
 use super::cookie::valid_cookie_name;
 use super::Ctx;
 use crate::lexer::Word;
 use crate::time;
 use uniproxy_config::model::{InitState, ObserveMode, OnError};
+use uniproxy_rules::LogFmt;
 
 #[derive(Debug, Clone, Default)]
 pub struct ServerMore {
@@ -42,6 +44,11 @@ pub struct ServerMore {
     pub shutdown_backups_when_up: bool,
     pub pool_max_conn: Option<Option<u32>>,
     pub pool_purge_delay: Option<u64>,
+    pub strict_maxconn: bool,
+    /// `idle-ping`, in milliseconds.
+    pub idle_ping: Option<u64>,
+    /// `pool-conn-name`, as our format.
+    pub pool_name: Option<String>,
 }
 
 pub(super) fn param(m: &mut ServerMore, opt: &str, args: &[Word], i: &mut usize, line: usize, cx: &mut Ctx<'_>) -> bool {
@@ -51,11 +58,25 @@ pub(super) fn param(m: &mut ServerMore, opt: &str, args: &[Word], i: &mut usize,
             | "agent-inter" | "agent-send" | "observe" | "error-limit" | "on-error" | "pool-max-conn" | "pool-purge-delay"
             | "check-ssl" | "no-check-ssl" | "check-send-proxy" | "no-check-send-proxy" | "check-via-socks4" | "port" | "addr"
             | "on-marked-down" | "on-marked-up" | "check-proto" | "check-alpn"
+            | "strict-maxconn" | "idle-ping" | "pool-conn-name"
     );
     if !known {
         return false;
     }
     match opt {
+        "strict-maxconn" => {
+            m.strict_maxconn = true;
+            return true;
+        }
+        "pool-conn-name" => {
+            let v = super::server::next_value(args, i).unwrap_or_default();
+            let format = format!("%[{v}]");
+            match LogFmt::compile(&format, &cx.acls, false) {
+                Ok(_) => m.pool_name = Some(format),
+                Err(e) => cx.diags.error(line, format!("server: pool-conn-name {v}: {}", e.message)),
+            }
+            return true;
+        }
         "agent-check" => {
             m.agent_check = true;
             return true;
@@ -186,6 +207,7 @@ fn set_value(m: &mut ServerMore, opt: &str, v: &str) -> Result<(), String> {
             });
         }
         "pool-purge-delay" => m.pool_purge_delay = Some(parse_ms(v, opt)?),
+        "idle-ping" => m.idle_ping = time::parse_ms_or_none(v).map_err(|e| format!("{opt}: {e}"))?,
         _ => {}
     }
     Ok(())

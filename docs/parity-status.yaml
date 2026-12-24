@@ -1332,6 +1332,10 @@
   status: done
   ours: "listen.*.tcp_user_timeout -> crates/uniproxy-io/src/sockopt.rs set_user_timeout; тест tcp_user_timeout_is_read_back_on_linux"
   note: "Linux (TCP_USER_TIMEOUT), для принятых соединений. На macOS конфиг не загружается."
+"bind/idle-ping":
+  status: done
+  ours: "listen.http.idle_ping, listen.https.idle_ping -> crates/uniproxy-http/src/h2/link.rs (tick); тесты a_client_that_is_gone_is_let_go_and_one_that_answers_is_not, clients_can_be_asked_for_signs_of_life"
+  note: "только HTTP/2, как в HAProxy; у TCP-слушателя опускается с предупреждением"
 "bind/cc":
   status: done
   ours: "listen.*.congestion_control -> crates/uniproxy-io/src/sockopt.rs set_congestion; тесты the_congestion_control_is_the_one_that_is_named, congestion_control_and_signatures_map"
@@ -1610,6 +1614,18 @@
   status: done
   ours: "умолчание: имя из адреса сервера -> crates/uniproxy-core/src/upstream.rs (TlsBuilder::server); тест the_name_for_tls_comes_from_the_host_unless_something_else_is_said"
   note: "HAProxy тогда не шлёт SNI и не проверяет имя; у нас SNI — имя хоста из адреса (для IP не шлётся), и сертификат проверяется на него"
+"server/idle-ping":
+  status: done
+  ours: "to[].idle_ping -> crates/uniproxy-http/src/h2/link.rs (tick); тесты a_server_that_answers_keeps_its_connection, a_server_that_is_gone_is_found_out_before_the_next_request"
+  note: "только HTTP/2, как в HAProxy; без proto h2 опускается с предупреждением"
+"server/pool-conn-name":
+  status: done
+  ours: "to[].pool_name -> crates/uniproxy-core/src/announce.rs (Group); тесты a_connection_is_for_those_of_its_name, a_session_of_http2_is_for_those_of_its_name"
+  note: "запросы с разным SNI не делят соединения и тогда, когда имя у них одно: в HAProxy имя заменяет SNI, и запрос может уйти по соединению для чужого имени"
+"server/strict-maxconn":
+  status: done
+  ours: "to[].strict_max_connections -> crates/uniproxy-core/src/lb/rooms.rs; тесты a_strict_limit_counts_connections_that_rest, a_strict_limit_is_for_all_threads_together, threads_make_room_for_one_another"
+  note: "когда места нет, запрос ждёт его до таймаута соединения; HAProxy после нескольких попыток отвечает ошибкой"
 "server/max-reuse":
   status: partial
   ours: "to[].max_reuse -> crates/uniproxy-http/src/pool.rs (IdlePool::put), crates/uniproxy-core/src/upstream.rs (count_ended_request); тесты max_reuse_closes_a_connection_after_that_many_requests (pool), max_reuse_closes_a_connection_after_that_many_requests и max_reuse_zero_means_no_keep_alive (server_reuse)"

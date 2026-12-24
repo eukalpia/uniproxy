@@ -142,7 +142,7 @@ pub(super) fn tcp_frontend(
     let Some(mut backends_out) = backend_list(&servers, cx) else {
         return Vec::new();
     };
-    backends_out.iter_mut().for_each(|b| b.maxqueue = 0);
+    backends_out.iter_mut().for_each(|b| (b.maxqueue, b.pool_name) = (0, None));
     let Some(health) = health_of(back, &servers, &mut backends_out, true, cx) else {
         return Vec::new();
     };
@@ -167,6 +167,9 @@ pub(super) fn tcp_frontend(
         return Vec::new();
     }
     warn_tcp_pool(&servers, cx);
+    for b in p.binds.iter().filter(|b| b.extra.sock.idle_ping.is_some()) {
+        cx.diags.warn(b.line, "bind idle-ping в TCP опущен: он действует только по HTTP/2, как и в HAProxy");
+    }
     let alerts = super::alerts::of(back, cx.diags);
     let Ok(tls) = p.binds.iter().map(|b| bind_tls::of_tcp(b, cx)).collect::<Result<Vec<_>, _>>() else {
         return Vec::new();
@@ -203,7 +206,7 @@ pub(super) fn tcp_frontend(
 }
 
 fn accepted(p: &Proxy, b: &Bind) -> ListenOptions {
-    let mut sock = b.extra.sock.clone();
+    let mut sock = ListenOptions { idle_ping: None, ..b.extra.sock.clone() };
     p.sockets.accepted(&b.addr, &mut sock);
     sock
 }
@@ -251,6 +254,9 @@ fn warn_tcp_pool(servers: &[&Server], cx: &mut Ctx<'_>) {
         let m = &s.params.more;
         if m.pool_max_conn.is_some() || m.pool_purge_delay.is_some() {
             cx.diags.warn(s.line, "pool-max-conn и pool-purge-delay в TCP не переносятся: пул соединений только у HTTP");
+        }
+        if m.pool_name.is_some() {
+            cx.diags.warn(s.line, "pool-conn-name в TCP не переносится: соединения с сервером там не общие");
         }
         if m.minconn.is_some() {
             cx.diags.warn(s.line, "minconn в TCP не переносится: лимит соединений сервера задан maxconn");

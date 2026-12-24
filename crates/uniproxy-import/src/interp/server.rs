@@ -175,7 +175,7 @@ pub(super) fn server_params(params: &mut ServerParams, args: &[Word], line: usiz
                 Some(Ok(ms)) => params.slowstart = Some(ms),
                 _ => cx.diags.error(line, "server: slowstart: неверное время"),
             },
-            "id" | "guid" | "npn" | "pool-low-conn" | "pool-conn-name" => {
+            "id" | "guid" | "npn" | "pool-low-conn" => {
                 let _ = next_value(args, &mut i);
                 cx.diags.error(line, format!("server: параметр \"{opt}\" не переносится: {}", unsupported_reason(opt)));
             }
@@ -259,8 +259,7 @@ fn unsupported_reason(opt: &str) -> &'static str {
         "id" => "серверы UniProxy адресуются именами; хеш по id (hash-key id) не повторяется",
         "guid" => "глобальных идентификаторов серверов нет",
         "npn" => "NPN устарел и заменён ALPN; UniProxy NPN не реализует",
-        "pool-low-conn" => "простаивающие соединения не переходят между потоками, порог не нужен",
-        _ => "соединения группируются по адресу и имени TLS; свою группу задать нельзя",
+        _ => "простаивающие соединения не переходят между потоками, порог не нужен",
     }
 }
 

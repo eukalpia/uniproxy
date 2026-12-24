@@ -222,9 +222,9 @@ impl<'a> Choice<'a> {
             // Boxed: most requests find a connection that is open.
             let limit = self.times.connect;
             let opened = if http2 {
-                Box::pin(self.w.sessions.connect(server, proxy, limit, self.timing())).await
+                Box::pin(self.w.sessions.connect(server, proxy, limit, self.timing(server))).await
             } else if self.websocket && server.http2 && !server.websocket_h1 {
-                Box::pin(self.w.sessions.connect_websocket(server, proxy, limit, self.timing())).await
+                Box::pin(self.w.sessions.connect_websocket(server, proxy, limit, self.timing(server))).await
             } else {
                 Box::pin(upstream::connect_http1(server, proxy, limit)).await.into()
             };
@@ -263,11 +263,12 @@ impl<'a> Choice<'a> {
         }
     }
 
-    fn timing(&self) -> Timing {
+    fn timing(&self, server: &Server) -> Timing {
         Timing {
             epoch: self.w.svc.epoch,
             max_idle: self.route.pool_purge_delay.unwrap_or(MAX_AGE),
             write_timeout: self.w.svc.opts.write_timeout,
+            ping_every: server.idle_ping,
         }
     }
 

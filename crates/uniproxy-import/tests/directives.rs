@@ -892,7 +892,7 @@ fn a_check_over_tls_needs_a_name() {
 
 #[test]
 fn keys_that_cannot_act_here_are_errors_not_silence() {
-    for word in ["id 7", "guid abc", "npn h2", "pool-low-conn 4", "pool-conn-name x", "ws h3"] {
+    for word in ["id 7", "guid abc", "npn h2", "pool-low-conn 4", "ws h3"] {
         let e = errors_of(&http_site("", "").replace("server s1 10.0.0.1:8080", &format!("server s1 10.0.0.1:8080 {word}")));
         assert!(!e.is_empty(), "{word} must be an error");
     }

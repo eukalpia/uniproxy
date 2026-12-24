@@ -15,9 +15,11 @@ use support::*;
 use uniproxy_config::model::Address;
 use uniproxy_core::proxy_protocol::{ProxyHeader, Tlvs, V2, fields_of, kind, parse};
 use uniproxy_http::io::read_head;
-use uniproxy_http::{HttpOptions, HttpService, TlsConfigs, Worker, serve_http_with, serve_https_with};
+use uniproxy_http::{Entrance, HttpOptions, HttpService, TlsConfigs, Worker, serve_http_with, serve_https_with};
 use uniproxy_rt::{self as rt, LocalAccept, TcpListener};
 use uniproxy_tls::{CertStore, RootsChoice, client_config, server_config};
+
+const PROXY: Entrance = Entrance { proxy_protocol: true, idle_ping: None };
 
 /// Per request: the PROXY fields of its connection and its head.
 type Seen = Rc<RefCell<Vec<(Tlvs, String)>>>;
@@ -97,7 +99,7 @@ fn a_header_and_the_client_hello_in_one_packet() {
         store.add_pem(ck.cert.pem().as_bytes(), ck.signing_key.serialize_pem().as_bytes()).unwrap();
         let tls = server_config(Arc::new(store), &[b"http/1.1"]).unwrap();
         let (accept, front) = listener();
-        rt::spawn(serve_https_with(accept, w, Arc::new(TlsConfigs::new(tls)), true));
+        rt::spawn(serve_https_with(accept, w, Arc::new(TlsConfigs::new(tls)), PROXY));
         let answer = client(move || {
             let config = client_config(RootsChoice::DangerousInsecureSkipVerifyForTestBackends, &[b"http/1.1"]).unwrap();
             let mut tls = rustls::ClientConnection::new(config, ServerName::try_from("a.test").unwrap()).unwrap();
@@ -134,7 +136,7 @@ fn a_kept_connection_is_for_those_who_are_announced_alike() {
         let (addr, seen) = server();
         let w = site(addr, "{ fields: { 0xE1: \"%[fc_pp_tlv(0xE1)]\" } }", "");
         let (accept, front) = listener();
-        rt::spawn(serve_http_with(accept, w, true));
+        rt::spawn(serve_http_with(accept, w, PROXY));
         client(move || {
             for user in ["ann", "ann", "bob"] {
                 let mut s = connect(front);
@@ -157,7 +159,7 @@ fn a_header_with_a_wrong_checksum_ends_the_connection() {
     rt::block_on(async {
         let (addr, seen) = server();
         let (accept, front) = listener();
-        rt::spawn(serve_http_with(accept, site(addr, "{ send: [checksum] }", ""), true));
+        rt::spawn(serve_http_with(accept, site(addr, "{ send: [checksum] }", ""), PROXY));
         let got = client(move || {
             let mut s = connect(front);
             s.write_all(&header(&[(kind::CRC32C, b"\0\0\0\0")])).unwrap();

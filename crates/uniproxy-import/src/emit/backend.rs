@@ -68,6 +68,15 @@ pub(super) fn backends(list: &[Backend]) -> String {
                 if let Some(m) = b.max_reuse {
                     let _ = write!(s, ", max_reuse: {m}");
                 }
+                if b.strict_max_connections {
+                    s.push_str(", strict_max_connections: true");
+                }
+                if let Some(d) = b.idle_ping {
+                    let _ = write!(s, ", idle_ping: {}", quote(&format_ms(d.as_millis() as u64)));
+                }
+                if let Some(name) = &b.pool_name {
+                    let _ = write!(s, ", pool_name: {}", quote(name));
+                }
                 match (b.send_proxy, &b.proxy_v2) {
                     (ProxyProtocol::Off, _) => {}
                     (ProxyProtocol::V1, _) => s.push_str(", send_proxy: v1"),

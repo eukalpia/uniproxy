@@ -51,6 +51,6 @@ mod websocket;
 
 pub use h3::serve_http3;
 pub use h3::settings::{Http3, transport as http3_transport};
-pub use serve::{TlsConfigs, serve_http, serve_http_with, serve_https, serve_https_with};
+pub use serve::{Entrance, TlsConfigs, serve_http, serve_http_with, serve_https, serve_https_with};
 pub use service::{HttpOptions, HttpService, Worker};
 pub use stick::{Tables as StickTables, build_tables as build_stick_tables};

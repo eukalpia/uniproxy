@@ -44,6 +44,8 @@ pub struct ServerSpec {
     pub backup: bool,
     /// `None` — без лимита.
     pub max_connections: Option<u32>,
+    /// HAProxy `strict-maxconn`: it never has more connections than that, idle ones included.
+    pub strict: bool,
     /// TLS к серверу; `None` — обычный TCP.
     pub tls: Option<ServerTls>,
     /// How the connections to it are made; `None`: nothing special.
@@ -52,6 +54,8 @@ pub struct ServerSpec {
     pub http2: bool,
     /// Never a WebSocket over HTTP/2.
     pub websocket_h1: bool,
+    /// HAProxy `idle-ping`: over HTTP/2 it is asked whether it is there when it has said nothing for so long.
+    pub idle_ping: Option<Duration>,
     /// PROXY header sent first on each new connection (see [`Server::introduction`]).
     pub send_proxy: Introduction,
     /// Starts in maintenance (HAProxy `disabled`): no traffic until the admin state is set to ready.
@@ -84,6 +88,8 @@ impl ServerSpec {
             weight: 1,
             backup: false,
             max_connections: None,
+            strict: false,
+            idle_ping: None,
             tls: None,
             way: None,
             http2: false,
@@ -110,6 +116,8 @@ impl ServerSpec {
             weight: b.weight,
             backup: b.backup,
             max_connections: b.max_connections,
+            strict: b.strict_max_connections,
+            idle_ping: b.idle_ping,
             tls,
             way: crate::way::options(b.socket_as(socket)),
             http2: b.http2,

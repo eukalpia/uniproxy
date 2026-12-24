@@ -13,8 +13,8 @@
 | Глобальная секция (3.x) | 319 | 62 | 18 | 26 | 110 | 103 | 46.4% |
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 83 | 50 | 11 | 4 | 53 | 60.4% |
 | Действия правил (4.3 / 4.4) | 82 | 52 | 8 | 4 | 4 | 14 | 76.9% |
-| Опции bind (5.1) | 82 | 36 | 7 | 5 | 8 | 26 | 60.1% |
-| Опции server и default-server (5.2) | 129 | 80 | 15 | 2 | 5 | 27 | 72.2% |
+| Опции bind (5.1) | 82 | 37 | 7 | 5 | 8 | 25 | 61.5% |
+| Опции server и default-server (5.2) | 129 | 83 | 15 | 2 | 5 | 24 | 74.6% |
 | Секция resolvers (5.3.2) | 7 | 3 | 3 | 1 | 0 | 0 | 78.6% |
 | Кеш (6.2) | 7 | 5 | 1 | 0 | 0 | 1 | 78.6% |
 | Флаги ACL (7.1) | 7 | 5 | 2 | 0 | 0 | 0 | 85.7% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 44 | 61 | 0 | 7 | 42 | 50.7% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 0 | 0 | 10 | 0.0% |
-| **Итого** | **2035** | **1130** | **301** | **55** | **168** | **381** | **71.5%** |
+| **Итого** | **2035** | **1134** | **301** | **55** | **168** | **377** | **71.7%** |
 
 ## Обозначения статусов
 
@@ -719,7 +719,7 @@
 | `guid-prefix` | 5.1 (стр. 18708) | todo |  |  |
 | `http-hardening` | 5.1 (стр. 18715) | replaced | crates/uniproxy-h1: строгий парсер | настраиваемой жёсткости нет, строгость по умолчанию |
 | `id` | 5.1 (стр. 18724) | todo |  |  |
-| `idle-ping` | 5.1 (стр. 18730) | todo |  |  |
+| `idle-ping` | 5.1 (стр. 18730) | done | listen.http.idle_ping, listen.https.idle_ping -> crates/uniproxy-http/src/h2/link.rs (tick); тесты a_client_that_is_gone_is_let_go_and_one_that_answers_is_not, clients_can_be_asked_for_signs_of_life | только HTTP/2, как в HAProxy; у TCP-слушателя опускается с предупреждением |
 | `interface` | 5.1 (стр. 18746) | done | listen.*.interface -> crates/uniproxy-io/src/sockopt.rs bind_to_device; тесты bind_to_device_is_read_back_or_refused_without_privilege, interface_is_unsupported_elsewhere, an_option_the_system_refuses_fails_startup_with_its_name | Linux: SO_BINDTODEVICE, нужны права (CAP_NET_RAW на ядрах до 5.7). macOS: параметра нет, конфиг не загружается. |
 | `ktls` | 5.1 (стр. 18760) | n/a | нет | kTLS — ОС-специфика |
 | `label` | 5.1 (стр. 18767) | todo |  |  |
@@ -816,7 +816,7 @@
 | `healthcheck` | 5.2 (стр. 19950) | partial | server ... healthcheck NAME -> crates/uniproxy-import/src/interp/server.rs (NamedRef), crates/uniproxy-import/src/routes/health_named.rs (resolve), crates/uniproxy-import/src/routes/health_server.rs (of_server); вывод: crates/uniproxy-import/src/emit/health.rs (use:, checks); в UniProxy: crates/uniproxy-config/src/decode/server_check.rs (use); тесты crates/uniproxy-import/tests/healthcheck_section.rs (a_server_takes_the_section_as_its_check, the_server_keeps_its_own_intervals_over_the_section, a_server_that_names_no_section_is_an_error_at_its_line, healthcheck_at_a_server_without_check_is_a_warning_and_no_check) | без check строка healthcheck не включает проверку (как в HAProxy, с предупреждением). Свои параметры сервера (inter, rise, port и др.) остаются у сервера. Не переносится: type spop-check; httpchk с Host из выражения (%[srv_name]); check-proto и check-alpn (см. server/check) |
 | `http-hardening` | 5.2 (стр. 19962) | todo |  |  |
 | `id` | 5.2 (стр. 19974) | todo |  |  |
-| `idle-ping` | 5.2 (стр. 19985) | todo |  |  |
+| `idle-ping` | 5.2 (стр. 19985) | done | to[].idle_ping -> crates/uniproxy-http/src/h2/link.rs (tick); тесты a_server_that_answers_keeps_its_connection, a_server_that_is_gone_is_found_out_before_the_next_request | только HTTP/2, как в HAProxy; без proto h2 опускается с предупреждением |
 | `init-addr` | 5.2 (стр. 20002) | replaced | crates/uniproxy-core/src/names/mod.rs; тест a_name_that_is_not_there_yet_gets_requests_once_it_is; импорт: crates/uniproxy-import/src/interp/server_dns.rs, тест init_addr_without_none_is_a_warning_and_last_is_named | имени может ещё не быть: запуск не прерывается, сервер включается, когда адрес появится; порядок last, libc, none не настраивается; в импорте last и IP-адрес — предупреждение |
 | `inter` | 5.2 (стр. 20038) | done | crates/uniproxy-import/tests/server_line.rs (a_line_says_all_of_one_server: check inter 3s rise 4 fall 5); crates/uniproxy-core/tests/health_checks.rs (interval_follows_stability_and_state) |  |
 | `fastinter` | 5.2 (стр. 20039) | done | health.fastinter -> crates/uniproxy-core/src/health.rs; тест fastinter_speeds_up_checks_while_a_transition_is_pending | на маршруте или listener; у сервера свой в to[].check |
@@ -860,7 +860,7 @@
 | `on-marked-down` | 5.2 (стр. 20517) | done | to[].on_marked_down: shutdown-sessions -> crates/uniproxy-core/src/cut.rs (в журнале D как в HAProxy); тесты sessions_end_when_their_server_leaves_if_it_is_to_be_so, half_an_answer_does_not_look_like_a_whole_one |  |
 | `on-marked-up` | 5.2 (стр. 20533) | done | to[].on_marked_up: shutdown-backup-sessions -> crates/uniproxy-core/src/cut.rs; тест clients_leave_the_backup_server_when_a_better_one_is_back |  |
 | `pha` | 5.2 (стр. 20549) | todo |  |  |
-| `pool-conn-name` | 5.2 (стр. 20576) | todo |  |  |
+| `pool-conn-name` | 5.2 (стр. 20576) | done | to[].pool_name -> crates/uniproxy-core/src/announce.rs (Group); тесты a_connection_is_for_those_of_its_name, a_session_of_http2_is_for_those_of_its_name | запросы с разным SNI не делят соединения и тогда, когда имя у них одно: в HAProxy имя заменяет SNI, и запрос может уйти по соединению для чужого имени |
 | `pool-low-conn` | 5.2 (стр. 20592) | n/a | ошибка конфигурации: crates/uniproxy-import/src/interp/server.rs | порог для кражи простаивающих соединений между потоками; у UniProxy соединения не переходят между потоками |
 | `pool-max-conn` | 5.2 (стр. 20610) | partial | pool_max_conn -> crates/uniproxy-http/src/pool.rs (IdlePool::put), тесты pool_max_conn_zero_opens_a_new_server_connection_every_time, pool_max_conn_minus_one_is_unlimited_and_zero_is_none | лимит задаётся на маршрут, а не на сервер; проверены 0 и -1; значения больше нуля не проверены |
 | `pool-purge-delay` | 5.2 (стр. 20620) | partial | pool_purge_delay маршрута (одно значение на все серверы) -> crates/uniproxy-http/src/exchange/acquire.rs; тест pool_purge_delay_ends_an_idle_connection_in_time | задаётся на маршрут, не на сервер; по умолчанию 30s, в HAProxy 5s |
@@ -891,7 +891,7 @@
 | `ssl-min-ver` | 5.2 (стр. 21042) | done | backend_tls.min_version -> crates/uniproxy-import/src/interp/tls_versions.rs; тест a_server_has_its_own_lists_versions_and_files, backend_tls_keys_are_decoded | на маршрут или на сервер (to[].tls); TLS 1.0 и 1.1 не поддерживаются |
 | `ssl-reuse` | 5.2 (стр. 21049) | done | backend_tls.session_reuse -> crates/uniproxy-tls/src/client.rs (ClientOptions::session_reuse); тест session_reuse_off_makes_every_handshake_a_full_one | по умолчанию возобновление включено; на маршрут или на сервер (to[].tls) |
 | `stick` | 5.2 (стр. 21058) | todo |  |  |
-| `strict-maxconn` | 5.2 (стр. 21067) | todo |  |  |
+| `strict-maxconn` | 5.2 (стр. 21067) | done | to[].strict_max_connections -> crates/uniproxy-core/src/lb/rooms.rs; тесты a_strict_limit_counts_connections_that_rest, a_strict_limit_is_for_all_threads_together, threads_make_room_for_one_another | когда места нет, запрос ждёт его до таймаута соединения; HAProxy после нескольких попыток отвечает ошибкой |
 | `socks4` | 5.2 (стр. 21081) | done | server_socket.socks4, to[].socket.socks4 -> crates/uniproxy-core/src/socks4.rs; тесты the_proxy_is_told_of_the_server_and_then_out_of_the_way, a_proxy_that_does_not_connect_us_says_so_and_nothing_goes_past_it, servers_may_be_behind_a_socks4_proxy | адрес прокси — только IP, имя при импорте ошибка; сервер с адресом IPv6 за SOCKS4 — ошибка при загрузке |
 | `tcp-md5sig` | 5.2 (стр. 21088) | done | server_socket.tcp_md5, to[].socket.tcp_md5 -> crates/uniproxy-io/src/md5.rs; тесты only_who_knows_the_password_gets_a_connection, packets_may_be_paced_and_signed | Linux; в других системах ошибка при загрузке |
 | `tcp-ut` | 5.2 (стр. 21100) | done | server_socket.tcp_user_timeout, to[].socket.tcp_user_timeout -> crates/uniproxy-io/src/connect.rs; тесты tcp_user_timeout_is_read_back_on_linux, the_nearest_source_counts | Linux; в других системах ошибка при загрузке |

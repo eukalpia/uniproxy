@@ -14,7 +14,7 @@ use uniproxy_tls::{ClientConfig, ServerName, TlsClientStream};
 
 use crate::announce::Announce;
 use crate::cut::{self, Cuttable, Fate, Why};
-use crate::lb::Server;
+use crate::lb::{Room, Server};
 use crate::way::{Way, way_for};
 
 /// TLS settings of one server: the client config (trust roots, ALPN) and the name to send
@@ -58,6 +58,10 @@ struct Link {
     /// share it: they name the same address.
     servers: RefCell<Vec<u64>>,
     fate: Fate,
+    /// It carries no request, and waits for the next.
+    rests: Cell<bool>,
+    /// Its place among the connections of a server that has a strict limit for them.
+    room: RefCell<Option<Room>>,
 }
 
 enum Transport {
@@ -94,6 +98,15 @@ impl Cuttable for Link {
         // It fails only if the connection is gone already.
         let _ = self.tcp().shutdown_both();
     }
+
+    fn spare(&self) -> Option<bool> {
+        let wanted = self.rests.get().then(|| self.room.borrow().as_ref().map(Room::is_wanted))??;
+        if wanted {
+            self.cut(Why::Spared);
+            self.room.take();
+        }
+        Some(wanted)
+    }
 }
 
 impl Drop for Link {
@@ -104,7 +117,7 @@ impl Drop for Link {
 
 impl Upstream {
     fn new(addr: Addr, announced: Option<Announce>, transport: Transport) -> Upstream {
-        let link = Rc::new(Link { transport, servers: RefCell::default(), fate: Fate::default() });
+        let link = Rc::new(Link { transport, servers: RefCell::default(), fate: Fate::default(), rests: Cell::new(false), room: RefCell::default() });
         Upstream { addr, announced, requests: Cell::new(0), link }
     }
 
@@ -133,8 +146,16 @@ impl Upstream {
         n
     }
 
+    /// It carries no request now, until it [serves](Self::serve) a server again. `false`: it has been cut
+    /// at once, for another connection that the server has no place for otherwise.
+    pub fn rest(&self) -> bool {
+        self.link.rests.set(true);
+        self.link.spare() != Some(true)
+    }
+
     /// From now on it carries the requests of `server` and of no other.
     pub fn serve(&self, server: &Server) {
+        self.link.rests.set(false);
         let mut servers = self.link.servers.borrow_mut();
         if *servers != [server.number()] {
             servers.clear();
@@ -144,6 +165,7 @@ impl Upstream {
 
     /// It carries requests of `server` as well.
     pub fn serve_also(&self, server: &Server) {
+        self.link.rests.set(false);
         let mut servers = self.link.servers.borrow_mut();
         if !servers.contains(&server.number()) {
             servers.push(server.number());
@@ -212,7 +234,10 @@ pub async fn connect_with(
     let addrs: Vec<Addr> = std::iter::once(first).chain(server.others(first)).collect();
     let begins = begins || tls.is_some() || announced.as_ref().is_some_and(|a| !a.header().is_empty());
     let way = way_for(server.way().map(|w| &**w), announced.as_ref(), begins)?;
-    let up = connect_first(&addrs, tls, announced, limit, &way).await?;
+    let by = Instant::now() + limit;
+    let room = room(server, limit).await?;
+    let up = connect_first(&addrs, tls, announced, by.saturating_duration_since(Instant::now()), &way).await?;
+    up.link.room.replace(room);
     up.serve(server);
     cut::remember(&up.link);
     // On the list first, and then the look: an order that comes from now on finds it there.
@@ -221,6 +246,15 @@ pub async fn connect_with(
     }
     server.answered(up.addr);
     Ok(up)
+}
+
+/// The place of one more connection to a server that has a strict limit for them. While there is none, a
+/// connection that rests is closed for it.
+async fn room(server: &Server, limit: Duration) -> io::Result<Option<Room>> {
+    let Some(rooms) = server.rooms() else { return Ok(None) };
+    let number = server.number();
+    let room = rt::timeout(limit, rooms.take(|| cut::spare(number))).await;
+    room.map(Some).map_err(|_| io::Error::new(io::ErrorKind::QuotaExceeded, "all its connections are in use (strict_max_connections)"))
 }
 
 /// Connects to the first of `addrs` that answers: each in turn, with an equal share of `limit`

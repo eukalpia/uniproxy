@@ -2,6 +2,11 @@
 //! Без единицы — миллисекунды. Результат — миллисекунды, целые.
 
 pub fn parse_ms(text: &str) -> Result<u64, String> {
+    parse_ms_or_none(text)?.ok_or_else(|| format!("\"{text}\": нулевая длительность не переносится"))
+}
+
+/// The same where zero means that there is none.
+pub fn parse_ms_or_none(text: &str) -> Result<Option<u64>, String> {
     let digits: String = text.chars().take_while(|c| c.is_ascii_digit()).collect();
     let unit = &text[digits.len()..];
     let bad = || format!("неверная длительность \"{text}\"");
@@ -22,10 +27,7 @@ pub fn parse_ms(text: &str) -> Result<u64, String> {
         _ => return Err(bad()),
     }
     .ok_or_else(bad)?;
-    if ms == 0 {
-        return Err(format!("\"{text}\": нулевая длительность не переносится"));
-    }
-    Ok(ms)
+    Ok((ms > 0).then_some(ms))
 }
 
 /// Запись для YAML: наибольшая единица, которая делит значение точно.

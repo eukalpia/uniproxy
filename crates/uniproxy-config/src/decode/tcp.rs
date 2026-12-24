@@ -89,8 +89,8 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
     let backends = to_node.zip(send_proxy).and_then(|(n, _)| decode_backends(d, n, &around)).and_then(|list| {
         // What the TCP listeners do not do is an error, not a key without effect. `maxqueue` is for
         // clients that belong to a server, and nothing ties them to one here.
-        if list.iter().any(|b| b.track.is_some() || b.maxqueue > 0 || b.cookie.is_some() || b.minconn.is_some()) {
-            d.err(node.pos, "track, maxqueue, cookie и minconn у сервера tcp не поддерживаются: только HTTP-маршруты", None);
+        if list.iter().any(|b| b.track.is_some() || b.maxqueue > 0 || b.cookie.is_some() || b.minconn.is_some() || b.pool_name.is_some()) {
+            d.err(node.pos, "track, maxqueue, cookie, minconn и pool_name у сервера tcp не поддерживаются: только HTTP-маршруты", None);
             return None;
         }
         Some(list)

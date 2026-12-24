@@ -31,6 +31,7 @@ pub(crate) const OBJECT_KEYS: &[&str] = &[
     "proxy_protocol",
     "max_connections",
     "max_connections_per_second",
+    "idle_ping",
     "mode",
     "user",
     "group",
@@ -126,10 +127,10 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         d.err(e.key_pos, msg, hint);
         return None;
     }
-    let of_web = |e: &&Entry| matches!(e.key.as_str(), "max_connections" | "max_connections_per_second");
+    let of_web = |e: &&Entry| matches!(e.key.as_str(), "max_connections" | "max_connections_per_second" | "idle_ping");
     if role != Role::Web && let Some(e) = entries.iter().find(of_web) {
         let msg = match role {
-            Role::Tcp => format!("{} пишется рядом с listen, а не внутри", e.key),
+            Role::Tcp if e.key != "idle_ping" => format!("{} пишется рядом с listen, а не внутри", e.key),
             _ => format!("{} есть только у listen.http и listen.https", e.key),
         };
         d.err(e.key_pos, msg, None);
@@ -137,6 +138,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
     }
     let max_connections = field(d, entries, "max_connections", None, |d, n| typed(d, n, value::parse_max_connections).map(Some));
     let per_second = field(d, entries, "max_connections_per_second", None, |d, n| typed(d, n, value::parse_per_second).map(Some));
+    let idle_ping = field(d, entries, "idle_ping", None, |d, n| typed(d, n, value::parse_duration).map(Some));
     let backlog = field(d, entries, "backlog", None, |d, n| {
         plain_typed(d, n, INT_MSG, |s| count_in(s, "backlog", 1, 65535)).map(Some)
     });
@@ -189,6 +191,7 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
         proxy_protocol: proxy_protocol?,
         max_connections: max_connections?,
         max_connections_per_second: per_second?,
+        idle_ping: idle_ping?,
         mode: mode?,
         user: user?,
         group: group?,

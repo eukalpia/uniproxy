@@ -26,13 +26,15 @@ pub(crate) struct Key {
     tls: Option<(usize, uniproxy_tls::ServerName<'static>)>,
     /// Where it comes from, the options of its socket, and the proxy it goes through.
     way: Option<Arc<Way>>,
+    /// The number of the server, if it counts its connections (`strict_max_connections`).
+    only: Option<u64>,
 }
 
 impl Key {
     /// Connections to `s` at `addr`: not always where the server is now.
     pub fn of(s: &Server, addr: Addr) -> Key {
         let tls = s.tls.as_ref().map(|t| (Arc::as_ptr(&t.config) as usize, t.name.clone()));
-        Key { addr, tls, way: s.way().cloned() }
+        Key { addr, tls, way: s.way().cloned(), only: s.keeps_connections().then(|| s.number()) }
     }
 }
 
@@ -95,7 +97,7 @@ impl IdlePool {
             return;
         }
         let most = keep.most.unwrap_or(self.max_idle_per_server);
-        if most == 0 {
+        if most == 0 || !conn.rest() {
             return; // dropped: the connection closes
         }
         let mut map = self.conns.borrow_mut();
@@ -110,7 +112,7 @@ impl IdlePool {
     /// requests any more, or that has moved to another address.
     pub fn sweep(&self, now: Instant) {
         self.conns.borrow_mut().retain(|_, list| {
-            list.retain(|c| now < c.until);
+            list.retain(|c| now < c.until && c.conn.fate().why().is_none());
             !list.is_empty()
         });
     }

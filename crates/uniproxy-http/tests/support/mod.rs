@@ -168,9 +168,18 @@ pub fn service(yaml: &str, opts: HttpOptions) -> Arc<HttpService> {
 
 /// Serves `svc` on a fresh port of this thread.
 pub fn front(svc: &Arc<HttpService>, log: Option<uniproxy_log::LogHandle>) -> SocketAddr {
+    front_as(svc, 0, log)
+}
+
+/// The same as thread `index` of the proxy.
+pub fn front_of(svc: &Arc<HttpService>, index: usize) -> SocketAddr {
+    front_as(svc, index, None)
+}
+
+fn front_as(svc: &Arc<HttpService>, index: usize, log: Option<uniproxy_log::LogHandle>) -> SocketAddr {
     let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = l.local_addr().unwrap();
-    rt::spawn(serve_http(LocalAccept::Own(l), Rc::new(Worker::new(svc.clone(), 0, log.map(|l| vec![l])))));
+    rt::spawn(serve_http(LocalAccept::Own(l), Rc::new(Worker::new(svc.clone(), index, log.map(|l| vec![l])))));
     addr
 }
 

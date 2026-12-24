@@ -20,6 +20,8 @@ pub enum Why {
     BetterIsUp,
     /// The operator has asked for it.
     Killed,
+    /// It rested, and somebody needs a connection to a server that takes no more.
+    Spared,
 }
 
 /// Whether a connection was cut, for those who want to know when it is gone.
@@ -57,6 +59,9 @@ impl Fate {
 pub(crate) trait Cuttable {
     fn serves(&self, server: u64) -> bool;
     fn cut(&self, why: Why);
+    /// Cuts it if it rests and another connection is to have its place. `None`: it does not rest;
+    /// `Some(false)`: nobody waits for a place any more.
+    fn spare(&self) -> Option<bool>;
 }
 
 thread_local! {
@@ -79,6 +84,21 @@ pub(crate) fn remember<T: Cuttable + 'static>(link: &Rc<T>) {
 pub(crate) fn forget<T: Cuttable>(link: &T) {
     // Without a list there is nothing to remove: the thread is ending.
     let _ = OPEN.try_with(|open| open.borrow_mut().remove(&address(link)));
+}
+
+/// Has the threads cut as many connections to the server with this number as somebody waits for, of those
+/// that rest.
+pub(crate) fn spare(server: u64) {
+    let here = move || {
+        let links: Vec<Rc<dyn Cuttable>> = OPEN.with(|open| open.borrow().values().filter_map(Weak::upgrade).collect());
+        links.iter().filter(|l| l.serves(server)).any(|l| l.spare() == Some(false))
+    };
+    // One of this thread is at hand.
+    if !here() {
+        errand::send(|| move || {
+            here();
+        });
+    }
 }
 
 /// Has every thread cut its connections to the server with this number.

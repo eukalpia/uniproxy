@@ -292,6 +292,31 @@ fn requests_that_http2_cannot_carry_are_not_sent() {
     assert_eq!(conn.open(GET, true), Ok(1), "a refused request uses no stream id");
 }
 
+#[test]
+fn a_ping_waits_for_its_own_answer() {
+    let (mut c, mut s) = (Connection::client(Settings::client()), Connection::server(Settings::default()));
+    let (mut to_s, mut to_c) = (Vec::new(), Vec::new());
+    let mut talk = |c: &mut Connection, s: &mut Connection| {
+        while carry(c, s, usize::MAX, &mut to_s) | carry(s, c, usize::MAX, &mut to_c) {}
+    };
+    talk(&mut c, &mut s);
+    for _ in 0..2 {
+        c.ping();
+        c.ping();
+        assert!(c.awaits_answer() && !s.awaits_answer());
+        c.feed(&Server::raw(6, 1, 0, b"whatever"), 0).unwrap();
+        assert!(c.awaits_answer(), "that was the answer to something else");
+        talk(&mut c, &mut s);
+        assert!(!c.awaits_answer());
+    }
+    s.ping();
+    talk(&mut c, &mut s);
+    assert!(!s.awaits_answer());
+    c.go_away(ErrorCode::INTERNAL_ERROR);
+    c.ping();
+    assert!(!c.awaits_answer(), "nobody is asked on a closed connection");
+}
+
 /// Moves up to `n` bytes of output from one side to the other. Returns whether anything moved.
 fn carry(from: &mut Connection, to: &mut Connection, n: usize, held: &mut Vec<u8>) -> bool {
     let out = from.pending_output();

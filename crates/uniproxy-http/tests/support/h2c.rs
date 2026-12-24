@@ -206,6 +206,19 @@ impl Client {
         }
     }
 
+    /// The same, and this client answers what it is asked meanwhile.
+    pub fn answers_until_closed(&mut self) -> bool {
+        let mut b = [0u8; 65536];
+        loop {
+            self.frames();
+            match self.s.read(&mut b) {
+                Ok(0) => return true,
+                Ok(n) => self.pending.extend_from_slice(&b[..n]),
+                Err(e) => return !super::is_late(&e),
+            }
+        }
+    }
+
     fn receive(&mut self) {
         self.release();
         let mut b = [0u8; 65536];
@@ -223,6 +236,7 @@ impl Client {
             let mut out = Vec::new();
             match f {
                 Frame::Settings { ack: false, .. } => encode_settings_ack(&mut out).unwrap(),
+                Frame::Ping { ack: false, opaque } => frame::encode_ping(&mut out, true, opaque).unwrap(),
                 Frame::WindowUpdate { stream_id: 0, increment } => self.window += i64::from(increment),
                 Frame::WindowUpdate { stream_id, increment } => {
                     *self.stream_windows.get_mut(&stream_id).unwrap() += i64::from(increment);

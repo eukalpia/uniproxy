@@ -33,6 +33,23 @@ fn a_line_says_all_of_one_server() {
 }
 
 #[test]
+fn a_line_says_how_connections_are_kept() {
+    let b = read(HTTP, "10.0.0.1:80 maxconn 5 strict-maxconn proto h2 idle-ping 30s pool-conn-name req.hdr(x-user)").unwrap().backend;
+    assert_eq!((b.strict_max_connections, b.idle_ping, b.pool_name.as_deref()), (true, Some(Duration::from_secs(30)), Some("%[req.hdr(x-user)]")));
+
+    // What would do nothing is left out, and that is said. In HAProxy no request would get through with
+    // the first of them.
+    for (words, what) in [("strict-maxconn", "strict-maxconn"), ("idle-ping 30s", "idle-ping")] {
+        let s = read(HTTP, &format!("10.0.0.1:80 {words}")).unwrap();
+        assert_eq!((s.backend.strict_max_connections, s.backend.idle_ping), (false, None));
+        assert!(s.warnings.iter().any(|w| w.contains(what)), "{:?}", s.warnings);
+    }
+    let s = read(HTTP, "10.0.0.1:80 proto h2 idle-ping 0").unwrap();
+    assert_eq!((s.backend.idle_ping, s.warnings), (None, vec![]));
+    assert!(refused(HTTP, "10.0.0.1:80 pool-conn-name nonsense(1)").contains("pool-conn-name"));
+}
+
+#[test]
 fn without_check_nothing_is_checked() {
     for around in [HTTP, Around::default()] {
         let s = read(around, "10.0.0.1:80").unwrap();
@@ -128,6 +145,7 @@ fn every_keyword_of_the_list_works() {
             "on-marked-down" => "on-marked-down shutdown-sessions".into(),
             "on-marked-up" => "on-marked-up shutdown-backup-sessions".into(),
             "minconn" => "minconn 5 maxconn 10".into(),
+            "pool-conn-name" => "pool-conn-name src".into(),
             "proto" => "proto h2".into(),
             "proxy-v2-options" => "send-proxy-v2 proxy-v2-options ssl".into(),
             "slowstart" => "slowstart 5s".into(),

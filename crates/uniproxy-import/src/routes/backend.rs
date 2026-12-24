@@ -122,6 +122,13 @@ pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<
             cx.diags.error(s.line, format!("адрес сервера \"{}\" повторяет другой сервер бэкенда: UniProxy требует разные адреса", s.name));
             return None;
         }
+        let (more, http2) = (&s.params.more, s.params.http2.unwrap_or(false));
+        if more.strict_maxconn && s.params.maxconn.is_none() {
+            cx.diags.warn(s.line, format!("strict-maxconn сервера \"{}\" опущен: без maxconn ограничивать нечего", s.name));
+        }
+        if more.idle_ping.is_some() && !http2 {
+            cx.diags.warn(s.line, format!("idle-ping сервера \"{}\" опущен: он действует только по HTTP/2, как и в HAProxy", s.name));
+        }
         let (send_proxy, proxy_v2) = s.params.introduction.of_server(&s.name, s.line, cx);
         out.push(Backend {
             weight: weight as u16,
@@ -129,7 +136,10 @@ pub(super) fn backend_list(servers: &[&Server], cx: &mut Ctx<'_>) -> Option<Vec<
             backup: s.params.backup.unwrap_or(false),
             max_connections: s.params.maxconn,
             tls: s.params.ssl.unwrap_or(false),
-            http2: s.params.http2.unwrap_or(false),
+            http2,
+            strict_max_connections: more.strict_maxconn && s.params.maxconn.is_some(),
+            idle_ping: more.idle_ping.filter(|_| http2).map(Duration::from_millis),
+            pool_name: more.pool_name.clone(),
             websocket_h1: s.params.websocket_h1.unwrap_or(false),
             slowstart: s.params.slowstart.map(Duration::from_millis),
             send_proxy,

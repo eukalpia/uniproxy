@@ -73,7 +73,7 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `crt-list FILE` | `tls.crt_lists` (в TCP — `tls.crt_lists` листенера) | файл читает сам UniProxy; строки, которых он не разбирает, — ошибка с номером строки |
 | `strict-sni`, `no-strict-sni` | `strict_sni: true` / `default_cert` | у всех HTTPS-фронтендов одинаково, иначе ошибка |
 | `alpn h2,http/1.1` | так и есть | для HTTPS другое — предупреждение; в TCP любое, в `tls.alpn` |
-| `bind ... backlog N`, `defer-accept`, `tfo`, `mss N`, `interface X`, `v4v6`, `v6only`, `transparent`, `tcp-ut T` | `listen.http` / `listen.https` (объектная форма) или `listen` TCP-листенера | сокетные параметры; у HTTP-`bind` одного вида все должны совпадать, иначе ошибка |
+| `bind ... backlog N`, `defer-accept`, `tfo`, `mss N`, `interface X`, `v4v6`, `v6only`, `transparent`, `tcp-ut T`, `idle-ping T` | `listen.http` / `listen.https` (объектная форма) или `listen` TCP-листенера | сокетные параметры; у HTTP-`bind` одного вида все должны совпадать, иначе ошибка |
 | `bind ... accept-proxy` | `listen.http.proxy_protocol` / `listen.https` или `tcp.accept_proxy: true` | |
 | `bind ... ssl-min-ver`, `ssl-max-ver`, `no-tlsv12`, `no-tlsv13`, `tls-tickets`, `no-tls-tickets` | `tls: {min_version, max_version, tickets}` | у всех TLS-`bind` одно значение (`bind` без этих ключей — умолчания); `TLSv1.0`, `TLSv1.1`, `SSLv3` — ошибка (UniProxy не принимает TLS ниже 1.2); `no-sslv3`, `no-tlsv10`, `no-tlsv11` — принимаются, ничего не меняют; `npn`, `ecdhe` — ошибка |
 | `bind ... verify required\|optional ca-file FILE` | `client_auth: {ca, verify}` сайта или TCP-листенера | на HTTP-фронтенд один набор; `verify` без `ca-file` — ошибка; `crl-file` — `client_auth.crl` |
@@ -112,8 +112,9 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `option srvtcpka`, `clitcpka`, `tcpka` и `srvtcpka-*`, `clitcpka-*` | `server_socket.keepalive` и `keepalive` слушателя | числа без опции не действуют, как в HAProxy; у фронтендов на одном порту keep-alive включён, если его просит хотя бы один (предупреждение) |
 | `option nolinger` | `nolinger` слушателя (фронтенд), `server_socket.nolinger` (бэкенд) | у фронтендов на одном порту — если его просят все (предупреждение) |
 | `server ... max-reuse N`, `no-backup`, `no-send-proxy`, `no-send-proxy-v2`, `enabled`, `no-sni-auto` | `to[].max_reuse`, `backup`, `send_proxy`, `disabled` | `max-reuse` с `proto h2` — ошибка; `send-proxy-v2` побеждает `send-proxy`, как в HAProxy; `no-sni-auto` принимается: SNI и так берётся из адреса |
+| `server ... strict-maxconn`, `idle-ping T`, `pool-conn-name ВЫРАЖЕНИЕ` | `to[].strict_max_connections`, `idle_ping`, `pool_name: "%[ВЫРАЖЕНИЕ]"` | `strict-maxconn` без `maxconn` и `idle-ping` без `proto h2` опускаются с предупреждением; `pool-conn-name` в TCP — тоже |
 | `server ... send-proxy-v2-ssl`, `send-proxy-v2-ssl-cn`, `proxy-v2-options`, `set-proxy-v2-tlv-fmt(ТИП) ФОРМАТ` | `to[].proxy_v2` | без `send-proxy-v2` опции ничего не делают (предупреждение, как и в HAProxy они бездействуют); тип `0x03` — ошибка: сумму считает `crc32c` |
-| `server ... sni-auto`, `id`, `guid`, `npn`, `ws`, `pool-low-conn`, `pool-conn-name`, `tls-tickets`, `no-tls-tickets` | нет | ошибка: этих параметров UniProxy не выполняет, а молча пропускать их нельзя |
+| `server ... sni-auto`, `id`, `guid`, `npn`, `ws`, `pool-low-conn`, `tls-tickets`, `no-tls-tickets` | нет | ошибка: этих параметров UniProxy не выполняет, а молча пропускать их нельзя |
 | `server ... resolvers ИМЯ`, `resolve-prefer`, `resolve-net` | `dns` или `dns.zones.<имя>` | выбор по имени, а не по серверу; см. «Резолвинг имён» |
 | `server ... resolve-opts` | нет | `allow-dup-ip` молча; `prevent-dup-ip` и `ignore-weight` — предупреждение |
 | `server ... init-addr` | нет | без `none` и с `last` — предупреждение: UniProxy не отказывается запускаться из-за имени; IP-адрес игнорируется, с предупреждением |

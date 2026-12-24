@@ -466,7 +466,7 @@ impl Drop for Call {
     fn drop(&mut self) {
         let Some(id) = self.id.get() else {
             self.link.side.redeem();
-            return;
+            return super::origin::left(&self.link);
         };
         self.link.unregister(id);
         let _ = self.link.conn.borrow_mut().send_reset(id, ErrorCode::CANCEL);
@@ -477,5 +477,6 @@ impl Drop for Call {
         if self.link.last_read() < since && rt::now().saturating_duration_since(since) >= SILENCE {
             super::origin::retire(&self.link);
         }
+        super::origin::left(&self.link);
     }
 }

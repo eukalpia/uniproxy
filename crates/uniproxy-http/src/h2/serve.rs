@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
 use uniproxy_h2conn::{Connection, ErrorCode, HeaderField};
@@ -122,15 +122,18 @@ impl Held for Link<Client> {
         Link::glitches(self)
     }
 
+    /// A client that is asked for signs of life (`idle_ping`) does not keep its connection longer by
+    /// answering.
     fn last_heard(&self) -> Instant {
-        self.last_read()
+        if self.is_asked() { self.side.conn.ready } else { self.last_read() }
     }
 
-    /// The time for the acknowledgement of our SETTINGS.
+    fn next_tick(&self) -> Duration {
+        Link::next_tick(self)
+    }
+
     fn tick(&self) -> bool {
-        let sound = self.conn.borrow_mut().tick(self.now_ms()).is_ok();
-        self.flush_soon();
-        sound
+        Link::tick(self)
     }
 
     fn go_away(&self) {
@@ -149,7 +152,8 @@ pub(crate) async fn serve_h2<C: AsyncStream + 'static>(client: C, first: Buf, co
     let _counted = Counted::open(&w, &conn);
     let (epoch, write_timeout) = (w.svc.epoch, w.svc.opts.write_timeout);
     let engine = Connection::server(w.svc.opts.h2.clone());
-    let link = Link::new(engine, Client::new(w, conn), epoch);
+    let ping_every = conn.idle_ping;
+    let link = Link::new(engine, Client::new(w, conn), epoch, ping_every);
     let timers = attend(&link);
     link.run(Rc::new(client), first, write_timeout).await;
     timers.abort();

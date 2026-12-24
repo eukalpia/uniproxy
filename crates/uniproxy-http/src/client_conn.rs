@@ -3,7 +3,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use uniproxy_addr::Addr;
 use uniproxy_config::model::Trusted;
@@ -50,6 +50,8 @@ pub(crate) struct ClientConn {
     pub speaks: Speaks,
     /// The fields of the PROXY header, if one came first.
     pub announced: Option<Tlvs>,
+    /// `idle_ping` of its listener.
+    pub idle_ping: Option<Duration>,
     /// When it was accepted, and when its handshakes were over.
     pub accepted: Instant,
     pub ready: Instant,
@@ -89,6 +91,7 @@ impl ClientConn {
             tls: None,
             speaks: Speaks::Http1,
             announced: None,
+            idle_ping: None,
             accepted,
             ready: accepted,
             via: None,

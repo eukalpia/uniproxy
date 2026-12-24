@@ -2,6 +2,7 @@
 //! per site, and the PROXY protocol header.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use uniproxy_buf::Buf;
 use uniproxy_core::client_ctx::Wire;
@@ -17,13 +18,22 @@ use crate::service::Worker;
 
 /// Accept loop for one plain-HTTP listener on the current thread.
 pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
-    serve_http_with(accept, worker, false).await
+    serve_http_with(accept, worker, Entrance::default()).await
+}
+
+/// What a listener has of its own, besides its limits.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Entrance {
+    /// Every client sends a PROXY protocol header first (`proxy_protocol: accept`).
+    pub proxy_protocol: bool,
+    /// A client of HTTP/2 that has said nothing for so long is asked whether it is still there.
+    pub idle_ping: Option<Duration>,
 }
 
 /// [`serve_http`]; with `proxy_protocol` every client sends a PROXY protocol header first
 /// (`listen.http.proxy_protocol: accept`), and its source address is the client address
 /// that rules and logs see. Clients without a valid header are closed.
-pub async fn serve_http_with(accept: LocalAccept, worker: Rc<Worker>, proxy_protocol: bool) {
+pub async fn serve_http_with(accept: LocalAccept, worker: Rc<Worker>, own: Entrance) {
     let _alive = rt::AcceptLoop::enter();
     let door = Door::of(worker.svc.gate(false));
     while let Some(Ok((client, peer))) = accept.accept_until_shutdown().await {
@@ -39,9 +49,9 @@ pub async fn serve_http_with(accept: LocalAccept, worker: Rc<Worker>, proxy_prot
         let w = worker.clone();
         rt::spawn(async move {
             let _place = place;
-            let Some(Met { guest, announced, early }) = meet(&client, guest, proxy_protocol, false, &w).await else { return };
+            let Some(Met { guest, announced, early }) = meet(&client, guest, own.proxy_protocol, false, &w).await else { return };
             session.is_of(guest.ends.client);
-            let mut conn = ClientConn { announced, ready: rt::now(), ..ClientConn::of(guest, since, session) };
+            let mut conn = ClientConn { announced, ready: rt::now(), idle_ping: own.idle_ping, ..ClientConn::of(guest, since, session) };
             if w.welcomes(&mut conn) {
                 serve_connection(client, early, conn, &w).await
             }
@@ -53,7 +63,7 @@ pub async fn serve_http_with(accept: LocalAccept, worker: Rc<Worker>, proxy_prot
 /// then the same request loop as plain HTTP, with `X-Forwarded-Proto: https` and the
 /// SNI/Host consistency check.
 pub async fn serve_https(accept: LocalAccept, worker: Rc<Worker>, tls: std::sync::Arc<TlsConfigs>) {
-    serve_https_with(accept, worker, tls, false).await
+    serve_https_with(accept, worker, tls, Entrance::default()).await
 }
 
 /// [`serve_https`] with the PROXY protocol header option of [`serve_http_with`].
@@ -61,7 +71,7 @@ pub async fn serve_https_with(
     accept: LocalAccept,
     worker: Rc<Worker>,
     tls: std::sync::Arc<TlsConfigs>,
-    proxy_protocol: bool,
+    own: Entrance,
 ) {
     let _alive = rt::AcceptLoop::enter();
     let door = Door::of(worker.svc.gate(true));
@@ -78,7 +88,7 @@ pub async fn serve_https_with(
         let (w, tls) = (worker.clone(), tls.clone());
         rt::spawn(async move {
             let _place = place;
-            let Some(Met { guest, announced, early }) = meet(&tcp, guest, proxy_protocol, true, &w).await else { return };
+            let Some(Met { guest, announced, early }) = meet(&tcp, guest, own.proxy_protocol, true, &w).await else { return };
             session.is_of(guest.ends.client);
             let limit = w.svc.opts.handshake_timeout;
             // The group of the configuration the handshake used: a client certificate shown in another
@@ -100,6 +110,7 @@ pub async fn serve_https_with(
                 speaks: if h2 { Speaks::Http2 } else { Speaks::Http1 },
                 announced,
                 ready: rt::now(),
+                idle_ping: own.idle_ping,
                 ..ClientConn::of(guest, since, session)
             };
             if !w.welcomes(&mut conn) {

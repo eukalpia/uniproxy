@@ -78,6 +78,17 @@ fn the_first_packet_is_saved_from_the_header_that_is_named() {
 }
 
 #[test]
+fn clients_can_be_asked_for_signs_of_life() {
+    for address in [":8080", "unix:/run/a.sock"] {
+        let c = http_listen(&format!("{{address: \"{address}\", idle_ping: 30s}}")).unwrap();
+        assert_eq!(c.listen.http_opts.idle_ping, Some(Duration::from_secs(30)));
+    }
+    assert!(http_listen("{address: \":8080\", idle_ping: 0s}").is_err());
+    let tcp = from_yaml("tcp:\n  - listen: {address: \":5432\", idle_ping: 30s}\n    to: \"10.0.0.1:5432\"\n", "c").unwrap_err();
+    assert!(tcp.iter().any(|e| e.to_string().contains("idle_ping")), "{tcp:?}");
+}
+
+#[test]
 fn keepalive_true_is_the_os_default_probing() {
     let c = http_listen("{address: \":8080\", keepalive: true}").unwrap();
     assert_eq!(c.listen.http_opts.keepalive, Some(TcpKeepAlive::default()));

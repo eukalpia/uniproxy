@@ -16,7 +16,7 @@ use super::track::track_of;
 use super::tls::{check_versions, decode_curves, decode_suites};
 use super::util::{bool_value, fields, get, null_error, parse_count, path_text, plain_typed, report, required, text, typed};
 
-const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas", "send_proxy", "proxy_v2", "disabled", "track", "maxqueue", "check", "on_marked_down", "on_marked_up", "max_reuse", "websocket", "socket"];
+const BACKEND_KEYS: &[&str] = &["addr", "weight", "backup", "max_connections", "tls", "http2", "slowstart", "cookie", "name", "minconn", "replicas", "send_proxy", "proxy_v2", "disabled", "track", "maxqueue", "check", "on_marked_down", "on_marked_up", "max_reuse", "websocket", "socket", "strict_max_connections", "idle_ping", "pool_name"];
 
 /// Places for the servers of an SRV name, unless `replicas` says otherwise.
 const SRV_SERVERS: u16 = 10;
@@ -275,6 +275,21 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
                 Some(e) => plain_typed(d, &e.value, "ожидалось -1 или целое число от 0", parse_max_reuse),
                 None => Some(None),
             };
+            let strict = match get(entries, "strict_max_connections") {
+                Some(e) => bool_value(d, &e.value),
+                None => Some(false),
+            };
+            let idle_ping = match get(entries, "idle_ping") {
+                Some(e) => typed(d, &e.value, value::parse_duration).map(Some),
+                None => Some(None),
+            };
+            let pool_name = match get(entries, "pool_name") {
+                Some(e) => text(d, &e.value).filter(|t| !t.is_empty()).map(|t| Some(t.to_owned())).or_else(|| {
+                    d.err(e.value.pos, "pool_name: ожидался формат, например \"%[req.hdr(x-user)]\"", None);
+                    None
+                }),
+                None => Some(None),
+            };
             let shutdown_when_down = only_action(d, entries, "on_marked_down", "shutdown-sessions");
             let shutdown_backups_when_up = only_action(d, entries, "on_marked_up", "shutdown-backup-sessions");
             let introduction = decode_introduction(d, entries, around.send_proxy);
@@ -291,6 +306,14 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
                     "max_reuse с HTTP/2 к серверу не поддерживается: общее соединение не закрывается по счётчику",
                     Some("уберите max_reuse или server по HTTP/1.1".into()),
                 );
+                return None;
+            }
+            if strict? && max_connections?.is_none() {
+                d.err(node.pos, "strict_max_connections без max_connections ничего не ограничивает", Some("добавьте max_connections".into()));
+                return None;
+            }
+            if idle_ping?.is_some() && !http2? {
+                d.err(node.pos, "idle_ping работает только по HTTP/2", Some("добавьте http2: true или уберите idle_ping".into()));
                 return None;
             }
             let replicas = match (count?, srv) {
@@ -330,6 +353,9 @@ fn decode_backend(d: &mut Diags, node: &Node, around: &Around<'_>) -> Option<(Ba
                     shutdown_when_down: shutdown_when_down?,
                     shutdown_backups_when_up: shutdown_backups_when_up?,
                     max_reuse: max_reuse?,
+                    strict_max_connections: strict?,
+                    idle_ping: idle_ping?,
+                    pool_name: pool_name?,
                 },
                 addr_text,
             ))

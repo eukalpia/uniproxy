@@ -84,6 +84,14 @@ pub(super) async fn takes_websocket(link: &Link<Origin>, limit: Duration) -> Opt
     link.conn.borrow().takes_connect_protocol()
 }
 
+/// A request has left `link`. If it was the last one, the connection rests, and another one may be made
+/// in its place.
+pub(super) fn left(link: &Link<Origin>) {
+    if link.open_streams() == 0 && link.side.promised.get() == 0 {
+        link.side.io.rest();
+    }
+}
+
 /// Takes no more requests on `link`; those on their way go on.
 pub(super) fn retire(link: &Link<Origin>) {
     link.side.retired.set(true);
@@ -191,7 +199,7 @@ impl Sessions {
         let open = self.open.borrow();
         let link = open.get(key)?.iter().find(|l| {
             let side = &l.side;
-            !side.retired.get() && !l.is_closed() && l.conn.borrow().capacity() > side.promised.get()
+            !side.retired.get() && !l.is_closed() && side.io.fate().why().is_none() && l.conn.borrow().capacity() > side.promised.get()
         })?;
         link.side.promised.set(link.side.promised.get() + 1);
         link.side.io.serve_also(server);
@@ -275,7 +283,7 @@ impl Sessions {
             last_used: Cell::new(rt::now()),
             settled: Gate::default(),
         };
-        let link = Link::new(Connection::client(self.client.clone()), side, timing.epoch);
+        let link = Link::new(Connection::client(self.client.clone()), side, timing.epoch, timing.ping_every);
         self.open.borrow_mut().entry(key.clone()).or_default().push(link.clone());
         let (all, running) = (self.clone(), link.clone());
         rt::spawn(async move {
@@ -303,14 +311,15 @@ pub(crate) struct Timing {
     pub max_idle: Duration,
     /// How long the server may take no bytes at all.
     pub write_timeout: Duration,
+    /// `idle_ping`
+    pub ping_every: Option<Duration>,
 }
 
-/// Connection timers: the SETTINGS ACK timeout, and the end of a connection nobody uses.
+/// The timers of a connection, and the end of one that nobody uses.
 async fn tick(link: Rc<Link<Origin>>) {
     while !link.is_closed() {
-        rt::sleep(Duration::from_millis(500)).await;
-        let now_ms = link.now_ms();
-        let failed = link.conn.borrow_mut().tick(now_ms).is_err();
+        rt::sleep(link.next_tick()).await;
+        let failed = !link.tick();
         let side = &link.side;
         let unused = link.open_streams() == 0 && side.promised.get() == 0;
         let idle = rt::now().saturating_duration_since(side.last_used.get()) >= side.max_idle;

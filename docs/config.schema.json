@@ -246,6 +246,10 @@
               "description": "HTTP/2 к серверу (gRPC); то же, что h2:// (с TLS) или h2c:// (без TLS) в адресе. С TLS сервер может выбрать HTTP/1.1.",
               "type": "boolean"
             },
+            "idle_ping": {
+              "$ref": "#/$defs/duration",
+              "description": "HTTP/2: сервер, который столько молчит, получает PING; без ответа соединение закрывается (HAProxy idle-ping)."
+            },
             "max_connections": {
               "maximum": 10000000,
               "minimum": 1,
@@ -284,6 +288,11 @@
               "enum": [
                 "shutdown-backup-sessions"
               ]
+            },
+            "pool_name": {
+              "description": "Формат, например %[req.hdr(x-user)]: общие соединения только у запросов, для которых он даёт одно и то же (HAProxy pool-conn-name). Только HTTP-маршруты.",
+              "minLength": 1,
+              "type": "string"
             },
             "proxy_v2": {
               "additionalProperties": false,
@@ -341,6 +350,11 @@
             "socket": {
               "$ref": "#/$defs/serverSocket",
               "description": "Чем соединения к этому серверу отличаются от server_socket маршрута."
+            },
+            "strict_max_connections": {
+              "default": false,
+              "description": "max_connections ограничивает и простаивающие соединения, а не только запросы: лишнее закрывается, когда нужно место (HAProxy strict-maxconn).",
+              "type": "boolean"
             },
             "tls": {
               "anyOf": [
@@ -1910,6 +1924,10 @@
                     "integer"
                   ]
                 },
+                "idle_ping": {
+                  "$ref": "#/$defs/duration",
+                  "description": "HTTP/2: клиент, который столько молчит, получает PING; без ответа соединение закрывается (HAProxy idle-ping)."
+                },
                 "interface": {
                   "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
                   "maxLength": 15,
@@ -2123,6 +2141,10 @@
                     "string",
                     "integer"
                   ]
+                },
+                "idle_ping": {
+                  "$ref": "#/$defs/duration",
+                  "description": "HTTP/2: клиент, который столько молчит, получает PING; без ответа соединение закрывается (HAProxy idle-ping)."
                 },
                 "interface": {
                   "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",

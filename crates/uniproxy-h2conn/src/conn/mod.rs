@@ -49,6 +49,8 @@ const TOMBSTONES: usize = 256;
 /// Upper bound on the table size we advertise: the peer chooses how much of
 /// it to fill, so a larger value is a memory bound we would not enforce.
 const MAX_TABLE_SIZE: u32 = 1 << 20;
+/// Payload of the PING that asks whether the peer is still there.
+const ALIVE_OPAQUE: [u8; 8] = *b"unialive";
 /// Payload of the PING that ends a graceful shutdown.
 const GRACEFUL_OPAQUE: [u8; 8] = *b"uniproxy";
 /// Queued events and output are compacted once this many bytes were consumed.
@@ -122,6 +124,8 @@ pub struct Connection {
     own_resets: WindowCounter,
     settings_frames: WindowCounter,
     pings: WindowCounter,
+    /// A [`ping`](Connection::ping) has not been answered yet.
+    asked: bool,
     priority_frames: WindowCounter,
     empty_frames: WindowCounter,
     /// How often the peer has gone against the protocol.
@@ -240,6 +244,7 @@ impl Connection {
             own_resets: WindowCounter::default(),
             settings_frames: WindowCounter::default(),
             pings: WindowCounter::default(),
+            asked: false,
             priority_frames: WindowCounter::default(),
             empty_frames: WindowCounter::default(),
             glitches: 0,

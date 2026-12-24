@@ -52,6 +52,11 @@ pub(crate) trait Held {
     fn glitches(&self) -> u32;
     /// When something came from the client.
     fn last_heard(&self) -> Instant;
+    /// How long until [`tick`](Self::tick).
+    fn next_tick(&self) -> Duration {
+        Duration::from_millis(500)
+    }
+
     /// The timers of the protocol. False: the client has broken it.
     fn tick(&self) -> bool;
     /// The client hears that no more requests are taken. Those that are here are finished.
@@ -60,8 +65,6 @@ pub(crate) trait Held {
     /// Ends the connection. The client hears which of its requests was the last.
     fn finish(&self);
 }
-
-const TICK: Duration = Duration::from_millis(500);
 
 /// Watches over a connection until it ends: its protocol's timers, the longest time without a
 /// request, the graceful stop. When others need its place, it ends while it rests.
@@ -99,7 +102,7 @@ async fn watch(held: &impl Held) {
     let opts = &w.svc.opts;
     let mut without_streams = None;
     while !held.is_over() {
-        rt::sleep(TICK).await;
+        rt::sleep(held.next_tick()).await;
         let sound = held.tick();
         let unused = held.open_streams() == 0;
         let rested = if unused {

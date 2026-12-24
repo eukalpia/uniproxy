@@ -53,6 +53,9 @@ pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
     if let Some(n) = o.max_connections_per_second {
         f.push(format!("max_connections_per_second: {n}"));
     }
+    if let Some(d) = o.idle_ping {
+        f.push(format!("idle_ping: {}", quote(&format_ms(d.as_millis() as u64))));
+    }
     if let Some(mode) = o.mode {
         f.push(format!("mode: \"{mode:o}\""));
     }

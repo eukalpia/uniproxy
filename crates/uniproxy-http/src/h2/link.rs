@@ -70,10 +70,16 @@ pub(super) struct Link<S: Side> {
     last_read: Cell<Instant>,
     /// Zero of the state machine's clock.
     epoch: Instant,
+    /// `idle_ping`: a peer that has said nothing for so long is asked whether it is still there.
+    ping_every: Option<Duration>,
+    asked: Cell<Instant>,
 }
 
+/// How often the timers of a connection are looked at.
+const TICK: Duration = Duration::from_millis(500);
+
 impl<S: Side> Link<S> {
-    pub fn new(conn: Connection, side: S, epoch: Instant) -> Rc<Link<S>> {
+    pub fn new(conn: Connection, side: S, epoch: Instant, ping_every: Option<Duration>) -> Rc<Link<S>> {
         let link = Link {
             side,
             conn: RefCell::new(conn),
@@ -84,6 +90,8 @@ impl<S: Side> Link<S> {
             closed: Cell::new(false),
             last_read: Cell::new(rt::now()),
             epoch,
+            ping_every,
+            asked: Cell::new(rt::now()),
         };
         link.flush_soon(); // our SETTINGS
         Rc::new(link)
@@ -104,6 +112,42 @@ impl<S: Side> Link<S> {
 
     pub fn last_read(&self) -> Instant {
         self.last_read.get()
+    }
+
+    /// When [`tick`](Self::tick) is due again.
+    pub fn next_tick(&self) -> Duration {
+        self.ping_every.map_or(TICK, |every| every.clamp(Duration::from_millis(10), TICK))
+    }
+
+    /// The timers of the connection: the acknowledgement of our SETTINGS, and the question to a peer
+    /// that is silent. `false`: one has run out, and the peer is gone.
+    pub fn tick(&self) -> bool {
+        let sound = self.conn.borrow_mut().tick(self.now_ms()).is_ok() && self.is_there();
+        self.flush_soon();
+        sound
+    }
+
+    /// Whether the peer is there, as far as is known. It is asked when it has been silent for a while,
+    /// and when it is as silent after that, it is not.
+    fn is_there(&self) -> bool {
+        let Some(every) = self.ping_every else { return true };
+        let now = rt::now();
+        if now.saturating_duration_since(self.last_read.get().max(self.asked.get())) < every {
+            return true;
+        }
+        let mut conn = self.conn.borrow_mut();
+        if conn.awaits_answer() {
+            return false;
+        }
+        conn.ping();
+        self.asked.set(now);
+        true
+    }
+
+    /// Whether the peer is asked for signs of life. Its answers say nothing of whether it needs the
+    /// connection.
+    pub fn is_asked(&self) -> bool {
+        self.ping_every.is_some()
     }
 
     pub fn open_streams(&self) -> usize {

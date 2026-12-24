@@ -1,7 +1,7 @@
 //! What a connection to a server says of the client that it is made for: the PROXY protocol header
 //! that comes first (HAProxy `send-proxy`), the name for TLS if it is taken from the request
-//! (`sni <expression>`), the address that it comes from if that is the client's (`usesrc`), and the
-//! marks on its packets. Such a connection may serve only those who would be announced in the same
+//! (`sni <expression>`), the address that it comes from if that is the client's (`usesrc`), the
+//! marks on its packets, and the group of requests that it is for (`pool-conn-name`). Such a connection may serve only those who would be announced in the same
 //! words: the pool and the shared HTTP/2 connections key on them.
 
 use std::rc::Rc;
@@ -49,6 +49,25 @@ pub struct Introduction {
     more: Option<Arc<More>>,
     name: Option<Arc<NameOf>>,
     mask: Option<Arc<Mask>>,
+    group: Option<Arc<Group>>,
+}
+
+/// HAProxy `pool-conn-name`: requests for which this gives the same share connections.
+struct Group(LogFmt);
+
+impl Group {
+    /// `None` if that gives nothing.
+    fn of(&self, known: &dyn Ctx) -> Option<Rc<[u8]>> {
+        let mut name = Vec::new();
+        self.0.render_raw(known, &RuleInfo(known), &mut Scratch::default(), &mut name);
+        (!name.is_empty()).then(|| name.into())
+    }
+}
+
+impl std::fmt::Debug for Group {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Group")
+    }
 }
 
 /// The name for TLS that each request, or each client of a TCP listener, has of its own.
@@ -110,8 +129,10 @@ impl Introduction {
             _ => None,
         };
         let mask = b.socket_as(socket).transparent.as_ref().map(|t| Mask::compile(t, acls)).transpose()?.map(Arc::new);
-        let Some(wants) = &b.proxy_v2 else { return Ok(Introduction { version, more: None, name, mask }) };
         let of = |text: &str| LogFmt::compile(text, acls, false).map_err(|e| e.message);
+        let group = b.pool_name.as_ref().map(|text| of(text).map_err(|e| format!("pool_name {text}: {e}"))).transpose()?;
+        let group = group.map(|fmt| Arc::new(Group(fmt)));
+        let Some(wants) = &b.proxy_v2 else { return Ok(Introduction { version, more: None, name, mask, group }) };
         let field = |(kind, text): &(u8, uniproxy_config::model::RuleText)| {
             let fmt = of(&text.text).map_err(|e| format!("{}:{}: proxy_v2.fields {kind:#04x}: {e}", text.file, text.line))?;
             Ok::<_, String>((*kind, fmt))
@@ -122,7 +143,7 @@ impl Introduction {
             signed_with: of("%[ssl_f_sig_alg]")?,
             fields: wants.fields.iter().map(field).collect::<Result<_, _>>()?,
         };
-        Ok(Introduction { version, more: Some(Arc::new(more)), name, mask })
+        Ok(Introduction { version, more: Some(Arc::new(more)), name, mask, group })
     }
 
     /// Whether the server sees an address that is not ours.
@@ -136,7 +157,7 @@ impl Introduction {
 
     /// Whether [`announce`](Self::announce) needs to know more than the addresses.
     pub fn asks(&self) -> bool {
-        self.more.is_some() || self.name.is_some() || self.mask.as_ref().is_some_and(|m| m.asks())
+        self.more.is_some() || self.name.is_some() || self.group.is_some() || self.mask.as_ref().is_some_and(|m| m.asks())
     }
 
     /// What a connection on behalf of `client` says, of which `known` is known; `None`: the same as
@@ -145,7 +166,9 @@ impl Introduction {
         let header = self.header(client, known);
         let name = known.and_then(|known| self.name.as_ref()?.of(known));
         let origin = self.mask.as_ref().filter(|_| client.is_some() || known.is_some()).map(|m| m.of(client, known));
-        (header.is_some() || name.is_some() || origin.is_some()).then_some(Announce { header, name, origin, packets: Packets::default() })
+        let group = known.and_then(|known| self.group.as_ref()?.of(known));
+        let own = header.is_some() || name.is_some() || origin.is_some() || group.is_some();
+        own.then_some(Announce { header, name, origin, packets: Packets::default(), group })
     }
 
     fn header(&self, client: Option<Client<'_>>, known: Option<&dyn Ctx>) -> Option<Rc<[u8]>> {
@@ -226,6 +249,8 @@ pub struct Announce {
     name: Option<ServerName<'static>>,
     origin: Option<Origin>,
     packets: Packets,
+    /// The server hears nothing of this.
+    group: Option<Rc<[u8]>>,
 }
 
 impl Announce {

@@ -54,6 +54,22 @@ fn a_websocket_can_be_kept_to_http1() {
 }
 
 #[test]
+fn a_server_says_how_its_connections_are_kept() {
+    let b = proxy_of(&server("http2: true, max_connections: 5, strict_max_connections: true, idle_ping: 30s, pool_name: \"%[req.hdr(x-user)]\"")).backends[0].clone();
+    assert_eq!((b.strict_max_connections, b.idle_ping, b.pool_name.as_deref()), (true, Some(std::time::Duration::from_secs(30)), Some("%[req.hdr(x-user)]")));
+    let b = proxy_of(&server("weight: 1")).backends[0].clone();
+    assert_eq!((b.strict_max_connections, b.idle_ping, b.pool_name), (false, None, None));
+
+    // What would do nothing is an error.
+    for (options, what) in [("strict_max_connections: true", "max_connections"), ("idle_ping: 30s", "HTTP/2"), ("http2: true, idle_ping: 0s", "больше 0"), ("pool_name: \"\"", "pool_name")] {
+        let e = errors(&server(options));
+        assert!(e.iter().any(|m| m.contains(what)), "{options}: {e:?}");
+    }
+    let e = errors("tcp:\n  - listen: \":5432\"\n    to: [{ addr: \"10.0.0.1:5432\", pool_name: x }]\n");
+    assert!(e.iter().any(|m| m.contains("pool_name")), "{e:?}");
+}
+
+#[test]
 fn proxy_v2_says_what_the_header_has_besides_the_addresses() {
     let b = proxy_of(&server("proxy_v2: { send: [tls_cn, checksum], fields: { 0x20: \"%[src]\", 225: x } }")).backends[0].clone();
     let v2 = b.proxy_v2.unwrap();

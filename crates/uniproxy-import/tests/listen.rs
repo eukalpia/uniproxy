@@ -45,6 +45,18 @@ fn congestion_control_and_signatures_map() {
 }
 
 #[test]
+fn clients_can_be_asked_for_signs_of_life() {
+    let of = |src: &str| ok(src).0.listen.http_opts.idle_ping;
+    assert_eq!(of(&web(":8080 idle-ping 30s")), Some(std::time::Duration::from_secs(30)));
+    assert_eq!(of(&web("/run/web.sock idle-ping 500")), Some(std::time::Duration::from_millis(500)));
+    assert_eq!(of(&web(":8080 idle-ping 0")), None);
+    // There is nothing of the kind in TCP, and HAProxy says nothing about it.
+    let (config, diags) = ok("listen db\n    bind :5432 idle-ping 30s\n    mode tcp\n    server s1 10.0.0.1:5432\n");
+    assert_eq!(config.tcp[0].listen_opts.idle_ping, None);
+    assert!(diags.iter().any(|d| d.message.contains("idle-ping")), "{diags:?}");
+}
+
+#[test]
 fn the_first_packet_is_saved_as_tcp_ss_says() {
     let saved = |n: u8| ok(&web(&format!(":8080 tcp-ss {n}"))).0.listen.http_opts.save_syn;
     assert_eq!([saved(0), saved(1), saved(2)], [None, Some(SaveSyn::Ip), Some(SaveSyn::Ethernet)]);

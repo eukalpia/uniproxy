@@ -37,6 +37,7 @@ mod proxy_protocol;
 mod queue;
 mod server_options;
 mod socks4;
+mod strict;
 mod support;
 mod tcp;
 mod tcp_stick;
