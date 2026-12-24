@@ -1,14 +1,17 @@
 //! Who is let in, and for how long.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::io::ErrorKind;
 use std::net::UdpSocket;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use uniproxy_quic::{Lost, Settings, Verdict};
 use uniproxy_rt as rt;
 
+use crate::relay::{Network, relay};
 use crate::support::{NAME, Pair, ask, echo, everybody, lost, some_bytes, until};
 
 fn hasty() -> Settings {
@@ -55,6 +58,53 @@ fn a_dropped_endpoint_takes_no_more_clients_and_keeps_its_connections() {
         drop(dialer);
         let message = some_bytes(100_000);
         assert!(ask(&client, message.clone()).await == message);
+    });
+}
+
+/// The process is told to stop when a client has just begun its handshake.
+#[test]
+fn a_client_that_has_begun_is_let_in_after_the_end() {
+    rt::block_on(async {
+        let begun = Rc::new(Cell::new(false));
+        let begins = begun.clone();
+        let Pair { endpoint, dialer, tls, addr } = Pair::new(Settings::default(), Settings::default(), move |_| {
+            begins.set(true);
+            Verdict::Accept
+        });
+        rt::spawn(async move {
+            while !begun.get() {
+                rt::yield_now().await;
+            }
+            endpoint.close();
+            while let Some(server) = endpoint.accept().await {
+                rt::spawn(async { drop(echo(server).await) });
+            }
+        });
+        let client = dialer.connect(addr, NAME, &tls).await.unwrap();
+        assert_eq!(ask(&client, b"hello".to_vec()).await, b"hello");
+        let late = dialer.connect(addr, NAME, &tls).await.err().expect("not let in");
+        assert_eq!(late.kind(), ErrorKind::Other, "refused, not left alone: {late}");
+    });
+}
+
+/// One that has begun and says no more does not hold up the end for long.
+#[test]
+fn a_silent_client_does_not_hold_up_the_end() {
+    rt::block_on(async {
+        let network = Rc::new(OnceCell::<Arc<Network>>::new());
+        let cut = network.clone();
+        let Pair { endpoint, dialer, tls, addr } = Pair::new(Settings::default(), hasty(), move |_| {
+            // From here on nothing gets through, neither way.
+            cut.get().unwrap().loses_one_of.store(1, Ordering::Relaxed);
+            Verdict::Accept
+        });
+        let relay = relay(addr);
+        assert!(network.set(relay.network.clone()).is_ok());
+        assert!(dialer.connect(relay.addr, NAME, &tls).await.is_err());
+        let since = Instant::now();
+        endpoint.close();
+        assert!(endpoint.accept().await.is_none());
+        assert!((Duration::from_secs(2)..Duration::from_secs(6)).contains(&since.elapsed()), "{:?}", since.elapsed());
     });
 }
 

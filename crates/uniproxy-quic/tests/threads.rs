@@ -27,7 +27,7 @@ fn serve(tls: Arc<rustls::ServerConfig>) -> (SocketAddr, Arc<Mutex<HashSet<usize
             async move {
                 let endpoint = listener.local(&ctx, everybody).unwrap();
                 loop {
-                    let connection = endpoint.accept().await;
+                    let connection = endpoint.accept().await.expect("not closed");
                     uses.lock().unwrap().insert(ctx.index);
                     rt::spawn(async { drop(echo(connection).await) });
                 }

@@ -33,7 +33,16 @@ async fn accept(endpoint: Endpoint, worker: Rc<Worker>, full: Rc<Cell<bool>>) {
     let _alive = rt::AcceptLoop::enter();
     let gate = worker.svc.gate(true);
     let door = Door::of(gate);
-    while let Some(quic) = rt::until_shutdown(pin!(endpoint.accept())).await {
+    loop {
+        let next = match rt::until_shutdown(pin!(endpoint.accept())).await {
+            Some(next) => next,
+            // Those that have begun already do not know that this process is about to end.
+            None => {
+                endpoint.close();
+                endpoint.accept().await
+            }
+        };
+        let Some(quic) = next else { return };
         full.set(true);
         let place = gate.enter().await;
         full.set(false);

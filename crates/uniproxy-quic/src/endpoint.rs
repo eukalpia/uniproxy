@@ -123,8 +123,10 @@ pub(crate) struct Inner {
     count: Cell<usize>,
     /// `None`: only we open connections.
     pub accepting: Option<Accepting>,
-    /// No new connections.
-    closed: Cell<bool>,
+    /// Since when there are no new connections.
+    closed: Cell<Option<Instant>>,
+    /// A newer process reads the sockets.
+    replaced: Cell<bool>,
     /// ... and the last of the old ones is gone.
     done: Cell<bool>,
     /// Ends the task that receives, and the one that takes what a newer process passes on.
@@ -153,6 +155,7 @@ impl Inner {
             count: Cell::default(),
             accepting,
             closed: Cell::default(),
+            replaced: Cell::default(),
             done: Cell::default(),
             stop_receiving: Notify::default(),
             stop_taking: Notify::default(),
@@ -188,7 +191,10 @@ impl Inner {
                     self.shared.threads[self.index].passed.fetch_sub(1, Ordering::Relaxed);
                     self.arrived(arrival, datagram);
                 }
-                Passed::Replaced => self.stop_receiving.notify(),
+                Passed::Replaced => {
+                    self.replaced.set(true);
+                    self.stop_receiving.notify();
+                }
                 Passed::Over => {
                     self.stop_receiving.notify();
                     return self.stop_taking.notify();
@@ -289,20 +295,26 @@ impl Inner {
         answer
     }
 
-    pub fn is_closed(&self) -> bool {
+    pub fn closed_at(&self) -> Option<Instant> {
         self.closed.get()
+    }
+
+    pub fn is_replaced(&self) -> bool {
+        self.replaced.get()
     }
 
     /// No new connections from now on. Those that exist go on.
     pub fn close(&self) {
-        self.closed.set(true);
+        if self.closed.get().is_none() {
+            self.closed.set(Some(rt::now()));
+        }
         self.end_if_unused();
     }
 
     /// The tasks go on while another thread has connections: it may be this one that receives for
     /// it.
     fn end_if_unused(&self) {
-        if self.closed.get() && self.count.get() == 0 && !self.done.replace(true) && self.shared.busy.fetch_sub(1, Ordering::AcqRel) == 1 {
+        if self.closed.get().is_some() && self.count.get() == 0 && !self.done.replace(true) && self.shared.busy.fetch_sub(1, Ordering::AcqRel) == 1 {
             self.shared.tell_all(|| Passed::Over);
         }
     }

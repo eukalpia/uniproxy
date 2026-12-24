@@ -6,6 +6,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use quinn_proto::{Incoming, ServerConfig};
 use uniproxy_io::Sock;
@@ -74,6 +75,7 @@ impl Listener {
             handshakes: Cell::default(),
             ready: RefCell::default(),
             is_ready: Notify::default(),
+            is_over: Cell::default(),
         };
         Ok(Endpoint { inner: Inner::start(self.shared.clone(), ctx.index, Some(accepting))? })
     }
@@ -102,6 +104,12 @@ pub enum Verdict {
     Ignore,
 }
 
+/// After [`Endpoint::close`], the time for the handshakes that have begun.
+const LAST_HANDSHAKES: Duration = Duration::from_secs(3);
+/// A client that comes just after it gets no answer yet. It asks again within a second or so, and
+/// then the process that replaces this one hears it, if there is one.
+const UNDECIDED: Duration = Duration::from_millis(200);
+
 /// The part of a [`Listener`] that belongs to one thread. When it is dropped, clients are refused
 /// from then on, and the connections that exist go on.
 pub struct Endpoint {
@@ -109,16 +117,35 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    /// The next client whose handshake is complete.
-    pub async fn accept(&self) -> Connection {
-        let accepting = self.inner.accepting.as_ref().expect("made by Listener::local");
+    /// The next client whose handshake is complete. `None` after [`Endpoint::close`], when there
+    /// will be no more.
+    pub async fn accept(&self) -> Option<Connection> {
+        let accepting = self.accepting();
         loop {
             let next = accepting.ready.borrow_mut().pop_front();
-            match next {
-                Some(connection) => return connection,
+            if next.is_some() {
+                return next;
+            }
+            match self.inner.closed_at() {
                 None => accepting.is_ready.wait().await,
+                Some(_) if accepting.handshakes.get() == 0 => return None,
+                Some(at) => {
+                    let left = (at + LAST_HANDSHAKES).saturating_duration_since(rt::now());
+                    rt::timeout(left, accepting.is_ready.wait()).await.ok()?;
+                }
             }
         }
+    }
+
+    /// Lets no more clients in. Those whose handshake has begun still come from
+    /// [`Endpoint::accept`]: they do not know that they were too late.
+    pub fn close(&self) {
+        self.inner.close();
+        self.accepting().is_ready.notify();
+    }
+
+    fn accepting(&self) -> &Accepting {
+        self.inner.accepting.as_ref().expect("made by Listener::local")
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -129,8 +156,8 @@ impl Endpoint {
 impl Drop for Endpoint {
     fn drop(&mut self) {
         self.inner.close();
-        let left = self.inner.accepting.as_ref().map(|a| a.ready.take());
-        drop(left); // each of them tells its client
+        self.accepting().is_over.set(true);
+        drop(self.accepting().ready.take()); // each of them tells its client
     }
 }
 
@@ -141,6 +168,8 @@ pub(crate) struct Accepting {
     /// Connections that nobody has accepted yet.
     ready: RefCell<VecDeque<Connection>>,
     is_ready: Notify,
+    /// Nobody will accept them.
+    is_over: Cell<bool>,
 }
 
 impl Accepting {
@@ -166,7 +195,11 @@ impl Inner {
             handshakes: accepting.handshakes.get() + accepting.ready.borrow().len(),
         };
         let settings = &self.shared.settings;
-        let verdict = if self.is_closed() { Verdict::Refuse } else { accepting.verdict(&attempt, settings) };
+        let verdict = match self.closed_at() {
+            None => accepting.verdict(&attempt, settings),
+            Some(at) if self.is_replaced() || rt::now() < at + UNDECIDED => Verdict::Ignore,
+            Some(_) => Verdict::Refuse,
+        };
         out.clear();
         match verdict {
             Verdict::Retry if !attempt.proven => match quic.retry(incoming, out) {
@@ -198,10 +231,10 @@ impl Inner {
         let Some(accepting) = &self.accepting else { return };
         accepting.handshakes.set(accepting.handshakes.get() - 1);
         if let Ok(connection) = connected
-            && !self.is_closed()
+            && !accepting.is_over.get()
         {
             accepting.ready.borrow_mut().push_back(connection);
-            accepting.is_ready.notify();
         }
+        accepting.is_ready.notify(); // or there is one less to wait for
     }
 }

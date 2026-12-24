@@ -71,7 +71,7 @@ impl Pair {
     /// Both ends of a new connection: the client's, and the server's.
     pub async fn connect(&self) -> (Connection, Connection) {
         let client = self.dialer.connect(self.addr, NAME, &self.tls).await.unwrap();
-        (client, self.endpoint.accept().await)
+        (client, self.endpoint.accept().await.expect("not closed"))
     }
 }
 

@@ -35,10 +35,15 @@ fn serve(socks: &[Sock], tls: Arc<rustls::ServerConfig>, generation: Generation)
         async move {
             let endpoint = listener.local(&ctx, everybody).unwrap();
             while !stop.load(Ordering::Relaxed) {
-                if let Ok(connection) = rt::timeout(Duration::from_millis(5), endpoint.accept()).await {
+                if let Ok(Some(connection)) = rt::timeout(Duration::from_millis(5), endpoint.accept()).await {
                     clients.fetch_add(1, Ordering::Relaxed);
                     rt::spawn(async { drop(echo(connection).await) });
                 }
+            }
+            endpoint.close();
+            while let Some(connection) = endpoint.accept().await {
+                clients.fetch_add(1, Ordering::Relaxed);
+                rt::spawn(async { drop(echo(connection).await) });
             }
             drop(endpoint);
             std::future::pending::<()>().await;
@@ -90,7 +95,7 @@ fn until_stopped(sock: Sock, tls: Arc<rustls::ServerConfig>, generation: Generat
         listener.take_over();
         let endpoint = listener.local(&ONLY, everybody).unwrap();
         while !stopped.load(Ordering::Relaxed) {
-            if let Ok(connection) = rt::timeout(Duration::from_millis(5), endpoint.accept()).await {
+            if let Ok(Some(connection)) = rt::timeout(Duration::from_millis(5), endpoint.accept()).await {
                 rt::spawn(async { drop(echo(connection).await) });
             }
         }
