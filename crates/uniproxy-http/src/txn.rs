@@ -11,6 +11,7 @@ use uniproxy_acl::sample::Sample;
 use uniproxy_h1::Header;
 use uniproxy_rules::{Edits, LogLevel, Pos, Vars};
 
+use crate::client_conn::ClientConn;
 use crate::service::HttpService;
 use crate::site_opts::CaptureSlots;
 use crate::stick::StickState;
@@ -36,16 +37,17 @@ pub(crate) struct Txn {
 }
 
 impl Txn {
-    pub(crate) fn new(service: &Arc<HttpService>, session: &SessionVars) -> Txn {
+    /// The state of a request on the connection `conn`.
+    pub(crate) fn new(service: &Arc<HttpService>, conn: &ClientConn) -> Txn {
         Txn {
-            stick: StickState::new(Arc::clone(&service.stick_tables), service.epoch),
+            stick: StickState::of_request(Arc::clone(&service.stick_tables), service.epoch, conn.stick.clone()),
             own: RefCell::default(),
             log_level: Cell::new(None),
             last_rule: RefCell::default(),
             id: OnceCell::new(),
             captured: Default::default(),
             captured_len: Default::default(),
-            session: Rc::clone(session),
+            session: Rc::clone(&conn.vars),
         }
     }
 

@@ -49,8 +49,9 @@ fn the_local_member_can_take_the_bind_address() {
 
 #[test]
 fn what_peers_does_not_do_is_an_error_that_names_it() {
-    let e = errors(&with_table("peers mypeers write-to other"));
-    assert!(e.iter().any(|m| m.contains("write-to")), "{e:?}");
+    let d = fail(&with_table("peers mypeers write-to other"));
+    assert!(d.iter().any(|d| d.message.contains("write-to")), "{d:?}");
+    assert!(d.iter().any(|d| d.message.contains("no stick table 'app'")), "{d:?}");
     let shards = "global\n    localpeer pa\npeers mypeers\n    shards 2\n    peer pa 10.0.0.1:10000\n    peer pb 10.0.0.2:10000\n";
     let e = errors(&format!("{shards}frontend web\n    bind :8080\n    mode http\n    default_backend app\nbackend app\n    mode http\n    stick-table type ip size 1k store gpc0 peers mypeers\n    stick on src\n    server s1 10.0.0.1:8080\n"));
     assert!(e.iter().any(|m| m.contains("shards")), "{e:?}");

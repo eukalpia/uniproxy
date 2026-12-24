@@ -11,18 +11,18 @@ mod plan;
 mod rules;
 mod settle;
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
-use uniproxy_core::pace::Pace;
 use uniproxy_h1::{BodyKind, Header, Request, Version, connection_tokens};
 use uniproxy_route::SiteId;
+use uniproxy_rules::ClientEdits;
 
 use crate::client_conn::ClientConn;
 use crate::exchange::Exchange;
 use crate::head::split_target;
 use crate::place::Place;
-use crate::reply::{self, Halt, OwnReply, ReqParts, Resume, Wait};
+use crate::reply::{self, Halt, Over, OwnReply, ReqParts, Resume, Wait};
 use crate::service::Worker;
 use crate::timeline::Arrival;
 use crate::txn::Txn;
@@ -55,8 +55,11 @@ pub(crate) struct Memo {
     pub(crate) follows: Option<Follows>,
     /// What had arrived of the body when the rules last waited for it.
     body: Option<Vec<u8>>,
-    /// Who the request is from, when a trusted proxy passed it on.
+    /// Who the request is from: another than its connection says when a trusted proxy passed it on,
+    /// or when a rule says so.
     client: Option<Rc<ClientConn>>,
+    /// What the rules want done to the client.
+    moved: Cell<ClientEdits>,
     /// The site it is for, as soon as that is known.
     pub(crate) site: Option<SiteId>,
     /// Where the rules stopped to wait, to go on from there.
@@ -65,7 +68,18 @@ pub(crate) struct Memo {
 
 impl Memo {
     pub(crate) fn new(came: Arrival) -> Memo {
-        Memo { came, auth: Vec::new(), user: OnceCell::new(), txn: None, follows: None, body: None, client: None, site: None, resume: None }
+        Memo {
+            came,
+            auth: Vec::new(),
+            user: OnceCell::new(),
+            txn: None,
+            follows: None,
+            body: None,
+            client: None,
+            moved: Cell::default(),
+            site: None,
+            resume: None,
+        }
     }
 
     /// More rounds than any sane rule set needs; past it every check fails.
@@ -150,11 +164,11 @@ impl Deciding<'_> {
 
 /// An error before the request is known to belong to a site; the connection ends.
 pub(crate) fn error(w: &Worker, status: u16) -> Halt {
-    Halt::Reply(own_error(w, status))
+    Halt::Over(Over::Reply(own_error(w, status)))
 }
 
 fn own_error(w: &Worker, status: u16) -> OwnReply {
-    OwnReply { bytes: w.svc.errors.generated(None, status, &[], true), close: true, delay: None, cached: false, pace: Pace::default() }
+    OwnReply::of(w.svc.errors.generated(None, status, &[], true), true)
 }
 
 /// Decides one request. Everything borrowed from the request's buffer is owned by the result.
@@ -167,7 +181,7 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
     memo.site = Some(site);
     let ext = &w.svc.site_ext[site.index()];
     if w.svc.keeps_state && memo.txn.is_none() {
-        let txn = Txn::new(&w.svc, &conn.vars);
+        let txn = Txn::new(&w.svc, conn);
         txn.capture(false, &ext.captures[0], req.headers);
         memo.txn = Some(Rc::new(txn));
     }
@@ -189,6 +203,9 @@ pub(crate) fn decide(w: &Worker, conn: &Rc<ClientConn>, req: &Request<'_, '_>, b
         let time = w.svc.opts.head_timeout.max(ext.body_wait);
         return Err(Halt::Wait { why: Wait::Body { enough: BODY_SEEN, time }, resume: None });
     }
-    let decided = rules::run(&d, memo)?;
-    plan::make(&d, decided)
+    let decided = rules::run(&d, memo);
+    let moved = conn.after(&memo.moved.take());
+    let Some(conn) = &moved else { return plan::make(&d, decided?) };
+    memo.client = Some(conn.clone());
+    plan::make(&Deciding { conn, parts: ReqParts { conn, ..d.parts }, ..d }, decided?)
 }

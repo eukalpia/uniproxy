@@ -162,24 +162,21 @@ uniproxy-import haproxy.cfg > uniproxy.yaml
 | `check` без `option httpchk`, `option tcp-check` | `health.type: tcp` | проверка — само соединение |
 | `option mysql-check`, `pgsql-check`, `ldap-check`, `ssl-hello-chk` | `health.type`, `user`, `mysql` | |
 | `hash-type`, `hash-balance-factor` | `hash` | без `hash-type` остаётся наш `rendezvous`: ключи попадут не на те же серверы, что у HAProxy, но при отказе сервера переедут только его ключи |
-| `stick-table type ip store http_req_rate(10s)` + `http-request track-sc0 src` + `http-request deny if { sc_http_req_rate(0) gt N }` | `rate_limit: "R/s per ip"` | только для фронтенда с одним сайтом |
-| `hdr(X)` в `track-sc0` с `type string` | `rate_limit: "R/s per header:x"` | |
+| `stick-table` любой секции | `stick_tables`, имя — имя секции | таблица, которую UniProxy не умеет (`write-to`, `key`, без `size` или `store`), — предупреждение, а правило, которое её называет, — ошибка |
+| `track-sc0..2`, `sc-inc-gpc*`, `sc-add-gpc`, `sc-set-gpt*`, `sc*_*`, `src_*`, `table_*`, `in_table` в `http-request`, `http-response`, `tcp-request` | те же строки правил | как есть; где правило не называет таблицу (`track-sc0 src`, `src_conn_rate gt 10`), дописывается таблица секции: в HAProxy имеется в виду она |
 | `use_backend %[req.hdr(host),lower,map(FILE)]` | маршрут по записям файла | `map_dom` — приближение; значение по умолчанию не переносится |
 | `tcp-request connection\|session\|content\|inspect-delay` во фронтенде `mode tcp` | `tcp.tcp_request` | как есть; `acl`, на которые они ссылаются, — в `tcp.acls` |
+| `tcp-request connection\|session` во фронтенде `mode http` | `listen.tcp_request` | один список на все сайты: у фронтендов с разными адресами каждое правило получает условие `{ fe_name http }` или `{ fe_name https }`; разные правила на одном адресе — ошибка, как и `content` |
 | `userlist NAME` с `user` и `group` | `userlists` | см. «Списки пользователей» |
 | `compression algo`, `compression type` | `compress` сайта | см. «Сжатие» |
 | `cache NAME` и `http-request cache-use NAME` / `http-response cache-store NAME` | `cache` сайта | см. «Кеш» |
 | `${VAR}` в кавычках | значение записано как есть, предупреждение | переменные не подставляются |
 
-### Пересчёт лимита частоты
+### Лимиты частоты
 
-`gt N` за период `P` разрешает `N` запросов, `ge N` — `N-1`. Значение пересчитывается в
-`A/s`, `A/m` или `A/h`: берётся самая мелкая единица, в которой число целое. Например,
-`http_req_rate(10s)` с `gt 100` даёт `10/s`. Если точного значения нет, число округляется вниз
-до запросов в минуту, с предупреждением. Округление вниз всегда строже исходного лимита.
-
-Правило `deny` переводится в лимит частоты, только если его условие — `sc_http_req_rate` с `gt`
-или `ge` (напрямую или через ACL). Любой другой `deny` переносится как правило `http_request`.
+`track-sc0` с `deny if { sc_http_req_rate(0) gt N }` остаётся такими же правилами. Наш `rate_limit`
+короче, но это не то же самое: он считает иначе и отвечает 429, а `deny` — 403. Перейти на него можно
+потом, вручную.
 
 ## ACL и правила (`acls`, `http_request`, `http_response`, `http_after_response`, `tcp.acls`, `tcp.tcp_request`)
 
@@ -213,8 +210,8 @@ UniProxy.
   `set-header` / `del-header` того же заголовка в той же секции, или если правило бэкенда трогает
   заголовок, заданный во фронтенде. Правило, которое стоит после нативного `redirect` (маршрута),
   тоже ошибка: в UniProxy оно выполняется раньше редиректа.
-- **TCP.** `tcp-request` переносится только во фронтенде `mode tcp`: `connection`, `session`,
-  `content`, `inspect-delay`. В HTTP-фронтенде и в бэкенде — ошибка.
+- **`tcp-request`** переносится во фронтенде `mode tcp` целиком, а во фронтенде `mode http` — `connection`
+  и `session`. В бэкенде — ошибка.
 
 ## Списки пользователей (`userlist` → `userlists`)
 
@@ -330,10 +327,10 @@ HAProxy выбирает секцию `resolvers` для каждого серв
 
 | Директива | Причина |
 |---|---|
-| `stick`, `dispatch` | привязка клиента к серверу правилами (`stick-table` без `track-sc` переносится для лимита частоты) |
+| `dispatch` | сервер без имени и проверок; укажите его в `server` |
 | `use_backend ... if` в TCP | в TCP-потоке нет признаков для выбора бэкенда |
 | `unless` в `use_backend` | нативный маршрут не умеет «кроме»; `unless` в правилах `http_request` переносится как есть, если UniProxy его принимает |
-| `tcp-request` в backend или в HTTP-фронтенде | правила приёма соединения задаются в TCP-листенере |
+| `tcp-request` в backend, `tcp-request content` в HTTP-фронтенде | клиента принимает фронтенд; на запрос смотрят правила `http-request` |
 | `tcp-response` | не поддержаны |
 | `http-error` | подмена тела ответа не поддержана (`errorfile` переносится) |
 | `cookie ... postonly`, `cookie ... attr` | в UniProxy нет таких атрибутов |
@@ -363,6 +360,7 @@ HAProxy выбирает секцию `resolvers` для каждого серв
 - `userlist.rs` — `userlist` → `userlists`, группы, открытые пароли, ссылки `http_auth`;
 - `compress_cache.rs` — `compression` → `compress`, `cache` → `cache`, `cache-use` / `cache-store`;
 - `tcp_rules.rs` — `tcp-request` и ACL TCP-фронтенда → `tcp.tcp_request` и `tcp.acls`;
+- `front_rules.rs` — то же у HTTP-фронтендов → `listen.tcp_request` и `listen.acls`;
 - `persistence.rs` — `cookie`, `persist`, `force/ignore-persist`, `use-server`, `retry-on`,
   `redispatch`, `fullconn`/`minconn`, пул серверов;
 - `health_more.rs` — параметры серверов для проверок, агент, `observe`, `http-check`, `tcp-check`,

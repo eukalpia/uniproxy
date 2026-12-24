@@ -1,7 +1,6 @@
 //! The TCP rule set (`tcp-request connection|session|content`, `tcp-response content`), following
 //! tcp_rules.c: its verdict, its flow, and the rule loop over the TCP actions.
 
-use std::net::IpAddr;
 use uniproxy_acl::cond::Tri;
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
@@ -10,7 +9,9 @@ use super::Flow;
 use crate::logfmt::put_sample;
 use crate::edits::{EditedCtx, Edits, StickOp};
 use crate::rule::{Action, RuleSet, StickAction};
-use super::bandwidth::{Unsettled, bandwidth_of};
+use super::bandwidth::bandwidth_of;
+use super::client::change_client;
+use super::value::Unsettled;
 use super::stick::{apply_stick, stick_value};
 
 /// The outcome of evaluating a TCP rule set (`tcp-request connection|session|content`,
@@ -31,10 +32,6 @@ pub enum TcpVerdict {
     /// A rule's condition or action needs bytes that may still arrive. Call again with more
     /// bytes (same [`Edits`]), or with `final_call` once the inspect delay has expired.
     NeedMoreData,
-    /// `switch-mode http [proto <name>]`: the connection continues as HTTP.
-    SwitchHttp { proto: Option<String> },
-    /// `use-service <name>`: the caller runs this service on the connection.
-    UseService(String),
 }
 
 /// What one TCP action did, before it is folded into the verdict.
@@ -59,7 +56,7 @@ impl RuleSet {
     ///
     /// A final verdict, or [`TcpVerdict::Continue`], clears the position, so the same [`Edits`]
     /// can run the phase again. The actions that record requests (`track-sc*`, `sc-*`, `set-src`,
-    /// `set-dst`, `expect-*`, `capture`, `set-var`) are written to `edits` for the caller to apply.
+    /// `set-dst`, `expect-proxy`, `capture`, `set-var`) are written to `edits` for the caller to apply.
     ///
     /// For an HTTP rule set this returns [`TcpVerdict::Continue`] and does nothing.
     pub fn eval_tcp(
@@ -116,17 +113,13 @@ impl RuleSet {
     ) -> TcpFlow {
         match action {
             Action::TcpAccept => TcpFlow::Stop(TcpVerdict::Accept),
-            Action::TcpReject => TcpFlow::Stop(TcpVerdict::Reject),
+            Action::Reject => TcpFlow::Stop(TcpVerdict::Reject),
             Action::SilentDrop { rst_ttl } => {
                 TcpFlow::Stop(TcpVerdict::SilentDrop { rst_ttl: *rst_ttl })
             }
             Action::Close => TcpFlow::Stop(TcpVerdict::Close),
-            Action::SwitchMode { proto } => TcpFlow::Stop(TcpVerdict::SwitchHttp {
-                proto: proto.clone(),
-            }),
-            Action::UseService(name) => TcpFlow::Stop(TcpVerdict::UseService(name.clone())),
-            Action::Expect(kind) => {
-                edits.set_expect(*kind);
+            Action::ExpectProxy => {
+                edits.expect_proxy();
                 TcpFlow::Next
             }
             Action::Track {
@@ -218,23 +211,10 @@ impl RuleSet {
                 }
                 TcpFlow::Next
             }
-            Action::SetSrc(expr) | Action::SetDst(expr) => {
-                let (addr, changing) = {
-                    let view = EditedCtx::new(ctx, &*edits).with_may_change(may_change);
-                    let (s, changing) = expr.eval_with_change(&view, scratch);
-                    (s.and_then(|s| as_ip(&s)), changing)
-                };
-                if changing {
-                    return TcpFlow::Wait;
-                }
-                if let Some(addr) = addr {
-                    match action {
-                        Action::SetSrc(_) => edits.set_src(addr),
-                        _ => edits.set_dst(addr),
-                    }
-                }
-                TcpFlow::Next
-            }
+            Action::Client(action) => match change_client(action, ctx, may_change, scratch, edits) {
+                Ok(()) => TcpFlow::Next,
+                Err(Unsettled) => TcpFlow::Wait,
+            },
             // Everything else is an HTTP-capable action (`set-var`, `unset-var`, `set-var-fmt`,
             // `set-log-level`) that the shared evaluator runs. A TCP rule set cannot contain the
             // HTTP-only actions, since the parser refuses them.
@@ -248,13 +228,4 @@ impl RuleSet {
 /// The context the TCP actions see: the buffered bytes, with the edits laid over them.
 fn tcp_view<'a>(ctx: &'a dyn Ctx, edits: &'a Edits, may_change: bool) -> EditedCtx<'a> {
     EditedCtx::new(ctx, edits).with_may_change(may_change)
-}
-
-/// An address from a sample: an IP sample, or a string holding one.
-fn as_ip(s: &Sample<'_>) -> Option<IpAddr> {
-    match s {
-        Sample::Ip(ip) => Some(*ip),
-        Sample::Str(b) => std::str::from_utf8(b).ok()?.parse().ok(),
-        _ => None,
-    }
 }

@@ -1,0 +1,88 @@
+//! The rules on a client before its first request (`listen.tcp_request`): they turn away who is not
+//! wanted, say who a client is, and count it in the stick tables, whatever version of HTTP it speaks.
+
+use uniproxy_core::client_ctx::{Around, ClientCtx, Wire};
+use uniproxy_core::front_rules::{FrontRules, Guest, carry_out};
+use uniproxy_core::gate::Open;
+use uniproxy_core::greeting::Ends;
+use uniproxy_core::stick::Shared;
+use uniproxy_acl::fact::Fact;
+use uniproxy_acl::sample::Sample;
+use uniproxy_rt::Parting;
+
+use crate::client_conn::ClientConn;
+use crate::place::Place;
+use crate::service::Worker;
+
+/// The rules, and the tables that they read. `None` of them: there are none.
+pub(crate) struct Front {
+    pub rules: FrontRules,
+    pub stick: Option<Shared>,
+}
+
+impl Around for Place<'_> {
+    fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
+        Place::counter(self, name, arg)
+    }
+    fn fact(&self, which: Fact) -> Option<Sample<'_>> {
+        Place::fact(self, which)
+    }
+}
+
+impl Worker {
+    /// The `connection` rules on a client that has just come over `wire`, and then its place among
+    /// the open connections, for which it may have to wait. `Err`: how it is turned away.
+    pub(crate) async fn admit(&self, tls: bool, wire: Wire<'_>, ends: Ends) -> Result<(Open, Guest), Parting> {
+        let front = self.svc.front.as_ref();
+        let mut guest = Guest::new(ends, front.and_then(|f| f.stick.as_ref()));
+        let welcome = || match front {
+            Some(f) => f.rules.on_connection(&self.outside(tls), wire, &mut guest),
+            None => Ok(()),
+        };
+        match self.svc.gate(tls).enter_if(welcome).await {
+            Ok(place) => Ok((place, guest)),
+            Err(how) => {
+                self.turned_away(tls);
+                Err(how)
+            }
+        }
+    }
+
+    /// The `session` rules, on a client that has introduced itself. False: they have broken off its
+    /// connection.
+    pub(crate) fn welcomes(&self, client: &mut ClientConn) -> bool {
+        let Some(front) = &self.svc.front else { return true };
+        let tls = client.tls.is_some();
+        let mut ends = Ends { client: client.peer, local: client.local };
+        let mut vars = client.vars.borrow_mut();
+        let (verdict, edits) = front.rules.on_session(&ClientCtx {
+            around: &self.outside(tls),
+            ends,
+            wire: Wire::Session(&client.session),
+            tls: client.tls.as_deref(),
+            announced: client.announced.as_ref(),
+            vars: &vars,
+            stick: client.stick.as_deref(),
+            payload: None,
+            may_change: false,
+        });
+        carry_out(&edits, Wire::Session(&client.session), &mut ends, &mut vars);
+        drop(vars);
+        (client.peer, client.local) = (ends.client, ends.local);
+        if let Err(how) = verdict {
+            client.session.part(how);
+            self.turned_away(tls);
+        }
+        verdict.is_ok()
+    }
+
+    /// Where a client is before it has asked for a site.
+    fn outside(&self, tls: bool) -> Place<'_> {
+        Place { w: self, tls, site: None, route: None }
+    }
+
+    fn turned_away(&self, tls: bool) {
+        let ids = &self.svc.ids;
+        self.stats.frontend(if tls { ids.https } else { ids.http }).denied();
+    }
+}

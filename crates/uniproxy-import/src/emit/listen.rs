@@ -79,10 +79,10 @@ fn network(o: &ListenOptions) -> ListenOptions {
 pub(super) fn listen(http: &Option<Address>, https: &Option<Address>, http_opts: &ListenOptions, https_opts: &ListenOptions, http3: &Option<(Address, ListenOptions)>) -> String {
     let h3 = match (http3, https) {
         (None, _) => String::new(),
-        (Some((a, o)), Some(https_addr)) if a == https_addr && network(o) == network(https_opts) => ", http3: on".to_string(),
-        (Some((a, o)), _) => format!(", http3: {}", web_value(&Some(a.clone()), &network(o))),
+        (Some((a, o)), Some(https_addr)) if a == https_addr && network(o) == network(https_opts) => "  http3: on\n".to_string(),
+        (Some((a, o)), _) => format!("  http3: {}\n", web_value(&Some(a.clone()), &network(o))),
     };
-    format!("listen: {{http: {}, https: {}{h3}}}\n", web_value(http, http_opts), web_value(https, https_opts))
+    format!("listen:\n  http: {}\n  https: {}\n{h3}", web_value(http, http_opts), web_value(https, https_opts))
 }
 
 /// A `certs` entry: a path, or `{cert: ..., key: ...}` for a certificate with its key elsewhere.

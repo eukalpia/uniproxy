@@ -79,6 +79,8 @@ pub(crate) struct Exchange {
     pub coding: Option<&'static str>,
     /// The response came from the cache.
     pub cached: bool,
+    /// A rule has refused the request.
+    pub denied: bool,
     /// HAProxy's two-letter termination state: who ended the exchange, and when.
     pub term: &'static str,
     /// Whether the connection to the server was cut, which `term` cannot tell from the server
@@ -154,6 +156,7 @@ impl Exchange {
             answer: None,
             coding: None,
             cached: false,
+            denied: false,
             term: "--",
             fate: Fate::default(),
             request_read: false,
@@ -187,6 +190,11 @@ impl Exchange {
         self.status = crate::reply::status_of(response);
         self.bytes_out.set(response.len() as u64);
         self.term = if self.status >= 400 { "PR" } else { "--" };
+    }
+
+    /// A rule has broken off the connection of the client: nothing is answered.
+    pub(crate) fn parted(&mut self) {
+        (self.status, self.denied, self.term) = (0, true, "PR");
     }
 }
 

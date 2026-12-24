@@ -11,7 +11,7 @@ pub struct TcpRule {
     pub line: usize,
 }
 
-/// `tcp-request ...`: только во фронтендах, с переносом как есть (`tcp.tcp_request`).
+/// `tcp-request ...`: только во фронтендах, с переносом как есть (`tcp.tcp_request`, `listen.tcp_request`).
 pub(super) fn tcp_request(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
     if !p.is_frontend() {
         if !inherited {

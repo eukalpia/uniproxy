@@ -145,3 +145,18 @@ fn server_keys_default_to_off() {
     assert_eq!(t.source, None);
     assert!(t.listen_opts.backlog.is_none());
 }
+
+/// The rules for clients that have just come, of all the listeners of the sites.
+#[test]
+fn the_first_rules_and_their_acls_are_of_all_listeners() {
+    let c = load(
+        "listen:\n  http: \":8080\"\n  acls: { office: \"src 10.0.0.0/8\" }\n  tcp_request:\n    - \"connection reject if !office\"\n    \
+         - \"session accept\"\nsites: { a.test: { to: \"10.0.0.1:80\" } }\n",
+    )
+    .unwrap();
+    let rules: Vec<_> = c.listen.tcp_request.iter().map(|r| (r.text.as_str(), r.line)).collect();
+    assert_eq!(rules, [("connection reject if !office", 5), ("session accept", 6)]);
+    assert_eq!((c.listen.acls[0].name.as_str(), c.listen.acls[0].body.text.as_str()), ("office", "src 10.0.0.0/8"));
+    // Without `listen` there are none.
+    assert!(load("sites: { a.test: { to: \"10.0.0.1:80\" } }\n").unwrap().listen.tcp_request.is_empty());
+}

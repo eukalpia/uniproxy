@@ -3,6 +3,7 @@
 //! the outcome differs from the plain "value or nothing" reading.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -33,11 +34,43 @@ pub struct StickState {
     answered: Cell<bool>,
     /// An HTTP request: `track-sc` counts it as one (HAProxy counts it on HTTP rules only).
     http: bool,
+    /// What the connection of a request tracks (`tcp-request`). These entries are the request's
+    /// too, and their numbers are taken for it.
+    session: Option<Rc<StickState>>,
 }
 
 impl StickState {
     pub fn new(tables: Arc<Tables>, epoch: Instant) -> Self {
-        StickState { tables, epoch, slots: RefCell::new([None, None, None]), answered: Cell::new(false), http: true }
+        StickState { tables, epoch, slots: RefCell::new([None, None, None]), answered: Cell::new(false), http: true, session: None }
+    }
+
+    /// The state of a request on a connection that tracks the entries of `session`: they count the
+    /// request now.
+    pub fn of_request(tables: Arc<Tables>, epoch: Instant, session: Option<Rc<StickState>>) -> Self {
+        if let Some(s) = &session {
+            s.count_request();
+        }
+        StickState { session, ..StickState::new(tables, epoch) }
+    }
+
+    fn count_request(&self) {
+        let now = self.now();
+        self.each(|e| e.on_http_req(now));
+    }
+
+    /// The client went `n` times against its protocol.
+    pub fn glitches(&self, n: u32) {
+        let now = self.now();
+        self.each(|e| e.on_glitches(now, n.into()));
+    }
+
+    /// A request on this connection was refused with `status` before it had a state of its own.
+    pub fn refused_request(&self, status: u16) {
+        let now = self.now();
+        self.each(|e| {
+            e.on_http_req(now);
+            count_status(e, status, now);
+        });
     }
 
     /// The state of a TCP connection: no requests and no responses, only connections, sessions and
@@ -58,8 +91,19 @@ impl StickState {
         uniproxy_rt::now().saturating_duration_since(self.epoch).as_millis() as u64
     }
 
+    /// Every tracked entry.
     fn each(&self, f: impl Fn(&StickEntry)) {
-        self.slots.borrow().iter().flatten().for_each(|(_, guard)| f(guard));
+        for counter in 0..self.slots.borrow().len() {
+            self.slot(counter, |_, guard| f(guard));
+        }
+    }
+
+    /// Runs `f` on the tracked entry of `counter`, if there is one, and on its table.
+    fn slot<R>(&self, counter: usize, f: impl FnOnce(&Arc<StickTable>, &TrackGuard) -> R) -> Option<R> {
+        match self.slots.borrow().get(counter)? {
+            Some((table, guard)) => Some(f(table, guard)),
+            None => self.session.as_ref()?.slot(counter, f),
+        }
     }
 
     /// The response is here, with `status`: every tracked entry counts a 4xx or a 5xx. Only the
@@ -92,7 +136,7 @@ impl StickState {
         });
     }
 
-    /// Lets go of the tracked entries (`conn_cur`).
+    /// Lets go of the tracked entries (`conn_cur`). Those of the connection stay with it.
     pub fn release(&self) {
         *self.slots.borrow_mut() = [None, None, None];
     }
@@ -112,15 +156,13 @@ impl StickState {
     fn locate(&self, entry: Entry<'_>, table: Option<&str>, create: bool) -> Option<(Arc<StickTable>, Option<StickEntry>)> {
         match entry {
             Entry::Tracked(n) => {
-                let slots = self.slots.borrow();
-                let (own, guard) = slots.get(usize::from(n))?.as_ref()?;
-                let held: StickEntry = (**guard).clone();
+                let (own, held) = self.slot(usize::from(n), |table, guard| (Arc::clone(table), StickEntry::clone(guard)))?;
                 let Some(name) = table else {
-                    return Some((Arc::clone(own), Some(held)));
+                    return Some((own, Some(held)));
                 };
                 let other = self.tables.get(name)?;
-                if Arc::ptr_eq(other, own) {
-                    return Some((Arc::clone(own), Some(held)));
+                if Arc::ptr_eq(other, &own) {
+                    return Some((own, Some(held)));
                 }
                 // HAProxy looks the key up in another table only when both have its key type and length.
                 let (a, b) = (own.schema(), other.schema());
@@ -148,11 +190,7 @@ impl StickState {
 
     /// Runs `f` on the tracked entry of `counter`, if there is one.
     fn with(&self, counter: u8, f: impl FnOnce(&TrackGuard) -> bool) -> bool {
-        let slots = self.slots.borrow();
-        match slots.get(usize::from(counter)).and_then(Option::as_ref) {
-            Some((_, guard)) => f(guard),
-            None => false,
-        }
+        self.slot(usize::from(counter), |_, guard| f(guard)).unwrap_or(false)
     }
 
     /// `track-sc<n>`: as HAProxy's `http_action_track_sc`. The entry gets the counts of
@@ -161,7 +199,7 @@ impl StickState {
     fn track(&self, counter: u8, table: Option<&str>, key: &Sample<'_>, status: Option<u16>) -> bool {
         let now = self.now();
         let i = usize::from(counter);
-        if i >= 3 || self.slots.borrow()[i].is_some() {
+        if i >= self.slots.borrow().len() || self.slot(i, |_, _| ()).is_some() {
             return false; // HAProxy: an already tracked counter is left alone
         }
         let Some(t) = self.table(table) else { return false };

@@ -1,10 +1,15 @@
 //! `stick` lines of a backend, and the stick tables they keep clients in. A table is named as its
 //! section is; a `stick` line without `table` uses the backend's own `stick-table`.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use crate::interp::{Ctx, Proxy, StickLine};
 use uniproxy_config::model::{PeersRef, RuleText, StickTableDef};
+
+/// Without `expire` an entry stays until its place is needed. This is the longest time that HAProxy
+/// knows.
+const NEVER: Duration = Duration::from_secs(24 * 24 * 3600);
 
 /// The table a `stick` line of `p` uses, by name, or why there is none.
 fn used_name<'a>(p: &'a Proxy, s: &'a StickLine) -> Result<&'a str, &'static str> {
@@ -31,55 +36,53 @@ pub(super) fn lines(back: &Proxy, cx: &mut Ctx<'_>) -> Option<Vec<RuleText>> {
     (out.len() == back.stick.len()).then_some(out)
 }
 
-/// The stick tables the `stick` lines of all backends use, each declared by the section that
-/// names it. A table is kept only when a line uses it.
+/// The stick tables of the configuration, each under the name of the section that declares it. One
+/// that UniProxy cannot have is left out with a warning, and a rule that names it is an error.
 pub(super) fn tables(proxies: &[Proxy], cx: &mut Ctx<'_>) -> Vec<StickTableDef> {
-    let mut used: Vec<(String, usize)> = Vec::new();
-    for p in proxies.iter().filter(|p| p.is_backend()) {
-        for s in &p.stick {
-            // What has no table is reported by `lines`.
-            if let Ok(name) = used_name(p, s)
-                && !used.iter().any(|(n, _)| n == name)
-            {
-                used.push((name.to_string(), s.line));
+    let sticky: HashSet<&str> = proxies.iter().flat_map(|p| p.stick.iter().filter_map(|s| used_name(p, s).ok())).collect();
+    let mut out: Vec<StickTableDef> = Vec::new();
+    for p in proxies.iter().filter(|p| !p.stick_tables.is_empty()) {
+        match define(p, &sticky) {
+            Ok(table) if out.iter().any(|other| other.name == table.name) => {
+                cx.diags.error(table.line, format!("stick-table с именем {} уже есть", table.name));
             }
+            Ok(table) => out.push(table),
+            Err((line, why)) => cx.diags.warn(line, format!("stick-table не переносится: {why}")),
         }
-    }
-    let mut out = Vec::new();
-    for (name, line) in used {
-        let declared = proxies.iter().find(|q| q.name.as_deref() == Some(name.as_str()) && !q.stick_tables.is_empty());
-        let Some(q) = declared else {
-            cx.diags.error(line, format!("stick: нет stick-table с именем \"{name}\" (таблица берётся из секции с этим именем)"));
-            continue;
-        };
-        let [t] = q.stick_tables.as_slice() else {
-            cx.diags.error(q.line, "несколько stick-table в одной секции не переносятся");
-            continue;
-        };
-        let Some(size) = t.size else {
-            cx.diags.error(t.line, "stick-table без size не переносится");
-            continue;
-        };
-        // HAProxy keeps the id of the server in every table that a `stick` line uses.
-        let mut store: Vec<String> = t.store.clone();
-        if !store.iter().any(|s| s == "server_id") {
-            store.insert(0, "server_id".to_string());
-        }
-        if t.expire.is_none() {
-            cx.diags.warn(t.line, "stick-table без expire: запись живёт 60 с, как по умолчанию в UniProxy");
-        }
-        out.push(StickTableDef {
-            name,
-            key_type: t.ttype.clone(),
-            len: t.len,
-            size,
-            expire: t.expire.map_or(Duration::from_secs(60), Duration::from_millis),
-            store,
-            peers: t.peers.as_ref().map(|n| PeersRef { name: n.clone(), line: t.line, col: 1 }),
-            recv_only: t.recv_only,
-            file: String::new(),
-            line: t.line,
-        });
     }
     out
+}
+
+/// The table of the section `p`, or the line and the reason why it cannot be. `sticky`: the tables
+/// that `stick` lines use.
+fn define(p: &Proxy, sticky: &HashSet<&str>) -> Result<StickTableDef, (usize, String)> {
+    let t = match p.stick_tables.as_slice() {
+        [t] => t,
+        all => return Err((all[1].line, "в секции их несколько".into())),
+    };
+    let fail = |why: &str| (t.line, why.to_string());
+    let name = p.name.clone().ok_or_else(|| fail("у секции нет имени, которое дало бы имя таблице"))?;
+    if let Some(why) = &t.unsupported {
+        return Err(fail(why));
+    }
+    let mut store = t.store.clone();
+    // HAProxy keeps the id of the server in every table that a `stick` line uses.
+    if sticky.contains(name.as_str()) && !store.iter().any(|s| s == "server_id") {
+        store.insert(0, "server_id".to_string());
+    }
+    if store.is_empty() {
+        return Err(fail("без store ей нечего хранить"));
+    }
+    Ok(StickTableDef {
+        name,
+        key_type: t.ttype.clone(),
+        len: t.len,
+        size: t.size.ok_or_else(|| fail("нет size"))?,
+        expire: t.expire.map_or(NEVER, Duration::from_millis),
+        store,
+        peers: t.peers.as_ref().map(|n| PeersRef { name: n.clone(), line: t.line, col: 1 }),
+        recv_only: t.recv_only,
+        file: String::new(),
+        line: t.line,
+    })
 }

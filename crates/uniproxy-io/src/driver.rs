@@ -24,6 +24,7 @@ use std::time::Duration;
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 
+use crate::parting::{self, Parting};
 use crate::path::{self, PathState};
 use crate::sock::{self, Sock};
 use crate::send::{send, send_parts};
@@ -296,20 +297,28 @@ impl Driver {
         SockKey { fd, gen_: self.registered(fd).gen_ }
     }
 
-    /// Ends the connection of the socket that `key` names, in both directions: what is being
-    /// received, and all that would be, fails with `ConnectionAborted`. (The end of the stream
-    /// would look as if the peer had said all it had to say.) False if there is no such socket
-    /// any more.
-    pub fn end(&mut self, key: SockKey) -> bool {
+    /// Breaks off the connection of the socket that `key` names: what is being received, and all
+    /// that would be, fails with `ConnectionAborted`. (The end of the stream would look as if the
+    /// peer had said all it had to say.) False if there is no such socket any more.
+    pub fn part(&mut self, key: SockKey, how: Parting) -> bool {
         let Some(st) = self.slot(key) else { return false };
         st.ended = true;
         if st.read.is_some() {
             st.readable = true;
             self.run_soon(key.fd);
         }
-        // It fails only if the peer has gone already.
-        let _ = sock::shutdown_fd(key.fd, libc::SHUT_RDWR);
+        parting::part(key.fd, how);
         true
+    }
+
+    /// Marks the packets of the connection for the firewall and for routing.
+    pub fn mark(&mut self, key: SockKey, mark: u32) -> io::Result<()> {
+        self.slot(key).map_or(Ok(()), |_| parting::set_mark(key.fd, mark))
+    }
+
+    /// The type of service of the packets of the connection.
+    pub fn tos(&mut self, key: SockKey, tos: u8) -> io::Result<()> {
+        self.slot(key).map_or(Ok(()), |_| parting::set_tos(key.fd, tos))
     }
 
     /// The state of the way to the peer of the socket that `key` names. Nothing is known of one that

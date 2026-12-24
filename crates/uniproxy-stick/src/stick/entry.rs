@@ -149,10 +149,10 @@ impl StickEntry {
         });
     }
 
-    /// A front-end glitch: `glitch_cnt` and `glitch_rate` count it.
-    pub fn on_glitch(&self, now: u64) {
+    /// A client went `n` times against its protocol: `glitch_cnt` and `glitch_rate` count it.
+    pub fn on_glitches(&self, now: u64, n: u64) {
         self.write(now, |r, c| {
-            c.bump(r, now, DataType::GlitchCnt, DataType::GlitchRate, 1)
+            c.bump(r, now, DataType::GlitchCnt, DataType::GlitchRate, n)
         });
     }
 

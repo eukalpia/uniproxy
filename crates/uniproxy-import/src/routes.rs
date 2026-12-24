@@ -9,6 +9,7 @@ mod backend;
 mod bandwidth;
 mod bind_tls;
 mod dns;
+mod front_rules;
 mod headers;
 mod health;
 mod health_chain;
@@ -23,7 +24,6 @@ mod listen;
 pub use self::listen::SniPolicy;
 mod logs;
 mod persist;
-mod rate;
 mod rules;
 mod site;
 mod stick;
@@ -33,6 +33,7 @@ mod timeouts;
 mod validate;
 
 pub(crate) use self::bandwidth::limits;
+use self::front_rules::FrontRules;
 use self::http::http_frontend;
 use self::logs::site_log;
 use self::tcp::tcp_frontend;
@@ -95,6 +96,8 @@ pub struct Built {
     pub rings: Vec<crate::rings::RingOut>,
     /// The `log-forward` sections, as `log_forwards` of the output.
     pub log_forwards: Vec<crate::log_forwards::ForwardOut>,
+    /// `listen.acls` and `listen.tcp_request`.
+    pub front: FrontRules,
     /// `bandwidth`: the limits of the `bwlim` filters.
     pub bandwidth: Vec<BandwidthDef>,
 }
@@ -115,6 +118,11 @@ pub fn build(
         .filter(|p| p.is_backend())
         .filter_map(|p| p.name.as_deref().map(|n| (n, p)))
         .collect();
+
+    let stick_tables = stick::tables(proxies, cx);
+    // From now on a rule for a table that is not there is an error.
+    cx.acls = cx.acls.clone().with_tables(stick_tables.iter().map(|t| t.name.clone()));
+    let front = front_rules::of(proxies, &lists, cx);
 
     let mut http: Option<(Address, usize)> = None;
     let mut https: Option<(Address, usize)> = None;
@@ -228,7 +236,8 @@ pub fn build(
         userlists,
         http_errors: pages,
         dns,
-        stick_tables: stick::tables(proxies, cx),
+        stick_tables,
+        front,
         node: globals.node.as_ref().map(|(n, _)| n.clone()),
         description: globals.description.as_ref().map(|(t, _)| t.clone()),
         stop: globals.stop,

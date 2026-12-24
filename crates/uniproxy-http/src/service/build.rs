@@ -4,6 +4,7 @@
 use uniproxy_config::model::{Backend, FastcgiAppDef, FastcgiSource, ListenOptions, Proxy, Site};
 use uniproxy_acl::cond::AclSet;
 use uniproxy_core::announce::Introduction;
+use uniproxy_core::front_rules::FrontRules;
 use uniproxy_core::gate::{Frontend, Gate, Global};
 use uniproxy_core::health::ChecksBuilder;
 use uniproxy_core::mail::Alert;
@@ -19,6 +20,7 @@ use track_links::link_tracks;
 #[path = "names.rs"]
 mod names;
 use crate::errors::ErrorStore;
+use crate::front::Front;
 use crate::site_opts::{CaptureSlots, SiteExt, UniqueIdRt};
 
 /// The servers that a backend of the configuration stands for.
@@ -86,6 +88,13 @@ impl HttpService {
             .zip(&route_names)
             .map(|(id, name)| fastcgi_of_route(&router.route_config(id).action, name, &config.fastcgi_apps, &acls, &mut errors))
             .collect();
+        let stick = (!stick_tables.is_empty()).then(|| uniproxy_core::stick::Shared { tables: Arc::clone(&stick_tables), epoch });
+        let front = FrontRules::compile(&config.listen.acls, &config.listen.tcp_request, acls.clone())
+            .unwrap_or_else(|e| {
+                errors.push(e);
+                None
+            })
+            .map(|rules| Front { rules, stick });
         let mut site_rules: Vec<SiteRules> = config.sites.iter().map(|s| rules_of_site(s, acls.clone(), &mut errors)).collect();
         let route_rules: Vec<RouteRules> =
             router.route_ids().map(|id| rules_of_route(&router, id, &mut site_rules, &mut errors)).collect();
@@ -108,6 +117,7 @@ impl HttpService {
             return Err(errors.join("\n"));
         }
         let keeps_state = !stick_tables.is_empty()
+            || front.as_ref().is_some_and(|f| f.rules.leaves_state())
             || names::reads_last_rule(config)
             || site_ext.iter().any(|s| s.unique_id.is_some() || s.captures.iter().any(|c| c.count > 0))
             || site_rules.iter().flat_map(|s| [&s.req, &s.resp, &s.after]).any(RuleSet::leaves_state)
@@ -162,6 +172,7 @@ impl HttpService {
             client_auth: config.sites.iter().map(|s| s.client_auth.as_ref().map(|c| c.required)).collect(),
             userlists,
             stick_tables,
+            front,
             keeps_state,
             warnings,
             route_rules: route_main,

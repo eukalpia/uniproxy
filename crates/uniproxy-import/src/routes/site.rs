@@ -7,12 +7,11 @@ use crate::interp::{AclDef, CacheRef, CertSource, Ctx, Proxy};
 use super::bind_tls;
 use super::listen::SniPolicy;
 use std::collections::HashMap;
-use uniproxy_config::model::{ByteSize, CertRef, Compress, CompressAlgo, HeaderRules, RateLimit, Route, RuleText, Site, SiteCache, TlsMode};
+use uniproxy_config::model::{ByteSize, CertRef, Compress, CompressAlgo, HeaderRules, Route, RuleText, Site, SiteCache, TlsMode};
 
 /// Общее для всех сайтов фронтенда: TLS, лимит и правила сайта.
 pub(super) struct SiteBase {
     pub(super) tls: TlsMode,
-    pub(super) rate: Option<RateLimit>,
     pub(super) http_request: Vec<RuleText>,
     pub(super) http_response: Vec<RuleText>,
 }
@@ -49,7 +48,7 @@ pub(super) fn build_site(
         log: None,
         host: host.to_string(),
         tls: base.tls.clone(),
-        rate_limit: base.rate.clone(),
+        rate_limit: None,
         routes,
         // HAProxy never redirects HTTP to HTTPS on its own; keep that behaviour.
         http: uniproxy_config::model::HttpMode::Serve,
@@ -188,7 +187,7 @@ pub(super) fn pool_of(p: &Proxy) -> Option<Vec<CertRef>> {
     let first = p.binds.iter().find(|b| b.ssl)?;
     match first.certs.as_slice() {
         [CertSource::File(_) | CertSource::Pair { default: false, .. }] => None,
-        sources => Some(sources.iter().map(CertSource::cert_ref).collect()),
+        sources => Some(sources.iter().map(|s| s.cert_ref()).collect()),
     }
 }
 

@@ -10,6 +10,7 @@ use uniproxy_acl::ctx::Ctx as _;
 use uniproxy_config::model::RestrictHdrNames;
 use uniproxy_core::pace::Pace;
 use uniproxy_h1::{BodyKind, Header, Request};
+use uniproxy_rt::Parting;
 use uniproxy_route::{HeaderLookup, RequestView, is_suspicious_path};
 use uniproxy_rules::{Edits, RuleSet, Suspend, Verdict};
 
@@ -19,7 +20,7 @@ use super::{BODY_SEEN, Deciding, Memo, header};
 use crate::ctx::{AuthCtx, ReqCtx};
 use crate::fastcgi::{App, Asked};
 use crate::head::{method_bytes, method_from, split_target};
-use crate::reply::{self, Halt, OwnReply, Resume, Wait};
+use crate::reply::{self, Halt, Over, OwnReply, Resume, Wait};
 use crate::service::{ProxyRoute, RouteRt};
 use crate::site_opts::Restricted;
 
@@ -72,6 +73,7 @@ fn split_path(target: &[u8]) -> (&[u8], &[u8]) {
 /// One evaluation of the request rules.
 struct Eval<'a> {
     d: &'a Deciding<'a>,
+    memo: &'a Memo,
     ctx: ReqCtx<'a>,
     auth: &'a AuthCtx<'a>,
     edits: Option<Edits>,
@@ -97,7 +99,7 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
         place: d.parts.place,
         body: memo.body.as_deref(),
     };
-    let mut e = Eval { d, ctx, auth: &auth, edits: None, scratch: Scratch::default() };
+    let mut e = Eval { d, memo, ctx, auth: &auth, edits: None, scratch: Scratch::default() };
     // A request that waited in a rule goes on from that rule, with the edits made so far.
     let (site_from, route_from) = match &memo.resume {
         None => (Some(0), 0),
@@ -114,9 +116,7 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
     };
     e.ctx.place.route = Some(route);
     e.rules(&svc.route_rules[route].0, Some(route), Some(route_from))?;
-    if let (Some(t), Some(edits)) = (&d.parts.txn, &e.edits) {
-        t.keep(edits);
-    }
+    e.keep();
     // The rules of the route may have made a confusing path out of a clear one.
     if e.edits.as_ref().and_then(Edits::uri).is_some_and(|u| is_suspicious_path(split_path(u).0)) {
         return Err(d.error(Some(route), 400));
@@ -165,19 +165,36 @@ impl Eval<'_> {
             let next = self.edits.as_ref().map_or(0, Edits::resume_at);
             return Err(self.wait(why, route.is_some(), next));
         }
-        let Verdict::Respond(r) = verdict else { return Ok(()) };
-        let pace = self.edits.as_ref().map(|e| Pace::of(e.bandwidth())).unwrap_or_default();
-        if let Some(t) = self.ctx.txn {
-            self.edits.iter().for_each(|e| t.keep(e));
-            if r.refusal {
-                t.stick.refused();
-            }
+        self.edits.iter().for_each(|e| self.memo.moved.set(*e.client()));
+        let r = match verdict {
+            Verdict::Continue => return Ok(()),
+            Verdict::Respond(r) => r,
+            Verdict::Reject => return Err(self.part(Parting::Reset)),
+            Verdict::Vanish { hops } => return Err(self.part(Parting::Vanish { hops })),
+        };
+        self.keep();
+        if let (true, Some(t)) = (r.refusal, self.ctx.txn) {
+            t.stick.refused();
         }
+        let pace = self.edits.as_ref().map(|e| Pace::of(e.bandwidth())).unwrap_or_default();
         let bytes = reply::rule_reply(self.d.w, self.d.site.index(), &r, self.d.close);
         Err(match self.d.answer(route, bytes, self.d.close) {
-            Halt::Reply(own) => Halt::Reply(OwnReply { delay: r.delay, pace, ..own }),
+            Halt::Over(Over::Reply(own)) => Halt::Over(Over::Reply(OwnReply { denied: r.refusal, delay: r.delay, pace, ..own })),
             other => other,
         })
+    }
+
+    /// The rules break off the connection.
+    fn part(&self, how: Parting) -> Halt {
+        self.keep();
+        Halt::Over(Over::Part(how))
+    }
+
+    /// Keeps what the rules have set for the log.
+    fn keep(&self) {
+        if let (Some(t), Some(edits)) = (self.ctx.txn, &self.edits) {
+            t.keep(edits);
+        }
     }
 
     /// The password check that the rules have asked for.

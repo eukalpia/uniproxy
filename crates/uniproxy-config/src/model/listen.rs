@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use uniproxy_addr::UnixAddr;
 
+use super::route::{NamedText, RuleText};
 use super::tls::AdminTls;
 
 /// Адреса HTTP и HTTPS listener-ов. По умолчанию `:80` и `:443`, `None` — выключен (`off`).
@@ -25,6 +26,11 @@ pub struct Listen {
     pub https_opts: ListenOptions,
     /// Параметры сокетов `listen.admin`.
     pub admin_opts: ListenOptions,
+    /// Именованные ACL для `tcp_request`.
+    pub acls: Vec<NamedText>,
+    /// Правила о клиенте до его первого запроса, для всех слушателей сайтов: строки HAProxy без
+    /// `tcp-request` (`connection ...`, `session ...`).
+    pub tcp_request: Vec<RuleText>,
 }
 
 /// Параметры сокета слушателя: объектная форма `listen: {http: {address: ..., backlog: ...}}`.

@@ -214,6 +214,7 @@ impl Link {
                 Event::Response { .. } | Event::Stopped { .. } | Event::GoAway { .. } | Event::ConnectionError { .. } => {}
             }
         }
+        self.client.heard_glitches(self.http.borrow().glitches());
         self.carry_out();
     }
 

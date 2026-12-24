@@ -12,7 +12,7 @@ use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::sessions::Session;
 use uniproxy_h1::{BodyKind, Header, Limits, Method, Response, Status, Version, connection_tokens, parse_response, response_body};
 use uniproxy_route::RouteId;
-use uniproxy_rt as rt;
+use uniproxy_rt::{self as rt, Parting};
 use uniproxy_rules::{Bandwidth, Suspend, TimeoutKind, Verdict};
 
 use super::acquire::Acquired;
@@ -133,6 +133,11 @@ pub(super) async fn respond<O: Outlet>(
             let cut_request = asked != Asked::Whole;
             let open = out.answer(bytes, plan.client_head, pace).await.is_ok() && !plan.client_close && !cut_request;
             return Ok(Passed { client_open: open, server_clean: false, cut_request });
+        }
+        Some(Edited::Part(how)) => {
+            session.part(how);
+            ex.parted();
+            return Ok(Passed { client_open: false, server_clean: false, cut_request });
         }
         Some(Edited::Head { status, reason, headers }) => Some((status, reason, headers)),
         None => None,
@@ -276,6 +281,8 @@ enum Edited {
     Head { status: u16, reason: Vec<u8>, headers: Option<Owned> },
     /// A rule answers instead of the server.
     Reply(Vec<u8>),
+    /// A rule breaks off the connection of the client.
+    Part(Parting),
 }
 
 /// What came of the rules on a response.
@@ -315,7 +322,9 @@ async fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &Ser
             Verdict::Continue
         });
         match (verdict, edits.suspended()) {
-            (Verdict::Respond(r), _) => break Some(r),
+            (Verdict::Respond(r), _) => break Some(Ok(r)),
+            (Verdict::Reject, _) => break Some(Err(Parting::Reset)),
+            (Verdict::Vanish { hops }, _) => break Some(Err(Parting::Vanish { hops })),
             // The other waits are for requests only.
             (Verdict::Continue, Some(Suspend::Pause(time))) => {
                 rule = edits.resume_at();
@@ -328,7 +337,10 @@ async fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: &Ser
     if let Some(txn) = &plan.txn {
         txn.keep(&edits);
     }
-    if let Some(r) = answer {
+    if let Some(Err(how)) = answer {
+        return ruled(Some(Edited::Part(how)));
+    }
+    if let Some(Ok(r)) = answer {
         let bytes = pages.finish(reply::rule_reply(w, plan.site, &r, plan.client_close), plan.client_close, ex);
         ex.status = reply::status_of(&bytes);
         ex.term = "PR";

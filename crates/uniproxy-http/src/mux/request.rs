@@ -17,7 +17,7 @@ use crate::client_conn::ClientConn;
 use crate::decide::{self, Broken, Memo, Plan, Waiting};
 use crate::exchange::{self, Exchange};
 use crate::head::method_from;
-use crate::reply::{Halt, OwnReply};
+use crate::reply::{Halt, Over, OwnReply};
 use crate::service::Worker;
 use crate::timeline::Arrival;
 use crate::txn::Txn;
@@ -188,12 +188,17 @@ impl Request {
                 exchange::run(inn, &mut out, plan, from, &mut never, w, &mut done.ex).await;
                 last_server.set(done.ex.served_by.or(last_server.get()));
             }
-            Err(OwnReply { bytes, delay, cached, pace, .. }) => {
+            // This ends its other requests too.
+            Err(Over::Part(how)) => {
+                conn.session.part(how);
+                done.ex.parted();
+            }
+            Err(Over::Reply(OwnReply { bytes, denied, delay, cached, pace, .. })) => {
                 if let Some(d) = delay {
                     rt::sleep(d).await;
                 }
                 done.ex.answered(&bytes);
-                done.ex.cached = cached;
+                (done.ex.cached, done.ex.denied) = (cached, denied);
                 let _ = exchange::Outlet::answer(&mut out, bytes, fields.method == b"HEAD", &pace).await;
             }
         }

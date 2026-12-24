@@ -2,17 +2,14 @@
 
 use std::time::Duration;
 
-use uniproxy_acl::cond::Expr;
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
 use uniproxy_acl::sample::Sample;
 
 use crate::edits::Bandwidth;
 use crate::logfmt::put_sample;
+use super::value::{Unsettled, settled};
 use crate::rule::{BandwidthArg, SizeArg, TimeArg};
-
-/// A value that depends on bytes that are still to come.
-pub(super) struct Unsettled;
 
 /// What the rule asks for. `None`: there is no key, and then the rule does nothing, as in HAProxy.
 ///
@@ -34,13 +31,6 @@ pub(super) fn bandwidth_of(arg: &BandwidthArg, view: &dyn Ctx, scratch: &mut Scr
         Some(TimeArg::Expr(expr)) => positive(settled(expr, view, scratch)?).map(Duration::from_millis),
     };
     Ok(Some(Bandwidth { limit: arg.limit.clone(), rate: arg.limit.rate().or(bytes, period), key }))
-}
-
-fn settled<'a>(expr: &'a Expr, view: &'a dyn Ctx, scratch: &'a mut Scratch) -> Result<Option<Sample<'a>>, Unsettled> {
-    match expr.eval_with_change(view, scratch) {
-        (_, true) => Err(Unsettled),
-        (sample, false) => Ok(sample),
-    }
 }
 
 fn positive(sample: Option<Sample<'_>>) -> Option<u64> {

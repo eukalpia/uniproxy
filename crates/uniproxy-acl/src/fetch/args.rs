@@ -159,6 +159,12 @@ fn slots(name: &str) -> &'static [Slot] {
     }
 }
 
+/// Whether the first argument of the fetch `name` is a stick table, and has to be there.
+pub(crate) fn takes_table(name: &str) -> bool {
+    let needs = |def: &FetchDef| matches!(def.args, ArgSpec::Some { min: 1.., .. });
+    super::lookup(name).is_some_and(needs) && slots(name).first() == Some(&Slot::Table)
+}
+
 /// Checks `args` against the shape of `def`. `Ok` means the fetch may be evaluated with them.
 pub fn check_args(def: &FetchDef, args: &[Arg]) -> Result<(), ArgError> {
     let fetch = def.name;

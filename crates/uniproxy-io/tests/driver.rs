@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use uniproxy_buf::{Buf, BufPool};
 use uniproxy_io::sock::{self, ListenOpts};
-use uniproxy_io::{ACCEPT_BATCH, Completion, DATAGRAM_BATCH, Driver, Op, Sock, Token};
+use uniproxy_io::{ACCEPT_BATCH, Completion, DATAGRAM_BATCH, Driver, Op, Parting, Sock, Token};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -500,7 +500,7 @@ fn a_connection_ended_by_its_key_fails_for_its_reader_and_is_over_for_the_peer()
     d.poll(Some(Duration::ZERO), &mut out).unwrap();
     assert!(out.is_empty(), "the client is silent");
 
-    assert!(d.end(key));
+    assert!(d.part(key, Parting::Close));
     let failed = |op| matches!(op, Op::Recv(Err(e), _) if e.kind() == io::ErrorKind::ConnectionAborted);
     assert!(failed(one(&mut d, 2)), "whoever waited hears of it");
     d.recv(&s, pool().get(), 3);
@@ -562,7 +562,7 @@ fn the_key_of_a_closed_socket_names_no_other_one() {
     let (s, _client, l) = pair(&mut d);
     let old = d.key_of(&s);
     d.deregister(&s);
-    assert!(!d.end(old), "it is not registered");
+    assert!(!d.part(old, Parting::Close), "it is not registered");
     drop(s);
 
     d.accept(&l, 2);
@@ -570,7 +570,7 @@ fn the_key_of_a_closed_socket_names_no_other_one() {
     let Op::Accept(Ok(mut taken)) = one(&mut d, 2) else { panic!("accept failed") };
     let (s, _) = taken.pop().unwrap();
     let new = d.key_of(&s);
-    assert!(new != old && !d.end(old));
+    assert!(new != old && !d.part(old, Parting::Close));
     client.write_all(b"x").unwrap();
     d.recv(&s, pool().get(), 3);
     assert!(matches!(one(&mut d, 3), Op::Recv(Ok(1), _)), "the new one goes on");

@@ -17,18 +17,8 @@ pub(super) fn rule_text(text: &str, line: usize) -> RuleText {
     }
 }
 
-/// Правило `deny` с условием `sc_http_req_rate` (его переводит `rate_of`), а не «как есть».
-pub(super) fn is_rate(r: &HttpRule, acls: &[AclDef]) -> bool {
-    match (&r.action, &r.cond) {
-        (HttpAction::Deny { .. }, CondSrc::Words(words, _)) => {
-            r.frontend && cond::deny_threshold(words, acls).is_ok()
-        }
-        _ => false,
-    }
-}
-
 /// Правила одной стороны (`response` — для ответа), которые переносятся как есть, в порядке.
-pub(super) fn verbatim_texts(rules: &[&HttpRule], acls: &[AclDef], response: bool) -> Vec<RuleText> {
+pub(super) fn verbatim_texts(rules: &[&HttpRule], response: bool) -> Vec<RuleText> {
     rules
         .iter()
         .filter_map(|r| match &r.action {
@@ -36,9 +26,6 @@ pub(super) fn verbatim_texts(rules: &[&HttpRule], acls: &[AclDef], response: boo
                 response: rsp,
                 text,
             } if *rsp == response => Some(rule_text(text, r.line)),
-            HttpAction::Deny { text } if !response && !is_rate(r, acls) => {
-                Some(rule_text(text, r.line))
-            }
             _ => None,
         })
         .collect()
@@ -60,7 +47,7 @@ pub(super) fn header_order(rules: &[&HttpRule], cx: &mut Ctx<'_>) {
             HttpAction::SetHeader { name, .. } | HttpAction::DelHeader { name } => {
                 native.push(name)
             }
-            HttpAction::Verbatim { text, .. } | HttpAction::Deny { text } => {
+            HttpAction::Verbatim { text, .. } => {
                 if let Some(h) = native.iter().find(|h| mentions(text, h)) {
                     cx.diags.error(
                         r.line,
@@ -153,8 +140,7 @@ pub(super) fn check_front_native(front_rules: &[&HttpRule], used: &[&Proxy], cx:
             if let HttpAction::Verbatim {
                 text,
                 response: false,
-            }
-            | HttpAction::Deny { text } = &r.action
+            } = &r.action
                 && let Some(h) = front_native.iter().find(|h| mentions(text, h))
             {
                 cx.diags.error(

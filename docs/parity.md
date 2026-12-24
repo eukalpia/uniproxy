@@ -11,8 +11,8 @@
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Глобальная секция (3.x) | 319 | 59 | 17 | 24 | 110 | 109 | 43.8% |
-| Ключевые слова proxy (4.1 / 4.2) | 201 | 73 | 57 | 11 | 4 | 56 | 57.1% |
-| Действия правил (4.3 / 4.4) | 82 | 40 | 14 | 3 | 10 | 15 | 69.4% |
+| Ключевые слова proxy (4.1 / 4.2) | 201 | 75 | 55 | 11 | 4 | 56 | 57.6% |
+| Действия правил (4.3 / 4.4) | 82 | 48 | 8 | 4 | 6 | 16 | 73.7% |
 | Опции bind (5.1) | 82 | 34 | 7 | 5 | 8 | 28 | 57.4% |
 | Опции server и default-server (5.2) | 129 | 72 | 16 | 2 | 5 | 34 | 66.1% |
 | Секция resolvers (5.3.2) | 7 | 3 | 3 | 1 | 0 | 0 | 78.6% |
@@ -31,7 +31,7 @@
 | Фильтры (9.x) | 21 | 4 | 0 | 0 | 0 | 17 | 19.0% |
 | FastCGI-приложения (10.x) | 13 | 9 | 1 | 3 | 0 | 0 | 96.2% |
 | Параметры FastCGI по умолчанию (10.2) | 19 | 19 | 0 | 0 | 0 | 0 | 100.0% |
-| Stick-таблицы (11.1) | 44 | 17 | 23 | 1 | 0 | 3 | 67.0% |
+| Stick-таблицы (11.1) | 44 | 20 | 20 | 1 | 0 | 3 | 70.5% |
 | Секция peers (11.2) | 11 | 1 | 4 | 0 | 0 | 6 | 27.3% |
 | Секция traces (12.1) | 2 | 0 | 0 | 0 | 0 | 2 | 0.0% |
 | Секция userlist (12.2) | 3 | 2 | 0 | 1 | 0 | 0 | 100.0% |
@@ -45,7 +45,7 @@
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
 | Команды runtime API (management 9.3) | 154 | 44 | 55 | 0 | 7 | 48 | 48.6% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 0 | 0 | 10 | 0.0% |
-| **Итого** | **2035** | **1091** | **303** | **52** | **174** | **415** | **69.6%** |
+| **Итого** | **2035** | **1104** | **292** | **53** | **170** | **416** | **69.9%** |
 
 ## Обозначения статусов
 
@@ -556,10 +556,10 @@
 | `tcp-check send-binary-lf` | 4.1 (стр. 6721) | done | health.tcp (send_binary_fmt) -> crates/uniproxy-core/src/health/http_probe.rs (run_steps); импорт: crates/uniproxy-import/src/interp/check_more.rs; тест tcp_check_send_lf_and_send_binary_lf_are_format_steps (crates/uniproxy-import/tests/health_vars.rs) | сетевой тест не сделан: проверено импортом и разбором hex |
 | `tcp-check set-var` | 4.1 (стр. 6722) | partial | health.tcp (set_var) -> crates/uniproxy-core/src/health/vars.rs; импорт: crates/uniproxy-import/src/interp/check_vars.rs; тесты tcp_check_set_var_takes_its_scope_conditions_and_expression (crates/uniproxy-import/tests/health_vars.rs), a_proc_variable_set_by_one_check_is_read_by_another (crates/uniproxy-core/tests/health_vars.rs) | области check. и proc.; условия ifexists, ifnotexists, ifset, ifnotset, ifempty, ifnotempty, ifgt, iflt; sess нет; значение, которого нет, не задаёт переменную |
 | `tcp-check unset-var` | 4.1 (стр. 6723) | done | health.tcp (unset_var) -> crates/uniproxy-core/src/health/vars.rs; импорт: crates/uniproxy-import/src/interp/check_vars.rs | удаляет переменную своей области |
-| `tcp-request connection` | 4.1 (стр. 6724) | partial | tcp[].tcp_request (connection) -> crates/uniproxy-core/src/tcp_rules.rs, crates/uniproxy-core/src/stick/state.rs; тесты connection_rules_drop_at_accept_and_bad_rules_are_config_errors, crates/uniproxy-core/tests/tcp_stick.rs | accept, reject и silent-drop выполняются; track-sc* и sc-* выполняются и видны в таблицах; set-src и set-dst не применяются |
-| `tcp-request content` | 4.1 (стр. 6725) | partial | tcp[].tcp_request (content) -> crates/uniproxy-core/src/tcp_rules.rs; тесты content_rules_inspect_the_first_bytes_before_any_server_is_contacted, crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content | req.payload, req.len, req.ssl_* и rdp-cookie ждут байты до конца inspect-delay; track-sc и sc-* выполняются; capture записывается, но не используется; switch-mode и use-service вердикт не выполняют; tcp-response конфиг не принимает |
+| `tcp-request connection` | 4.1 (стр. 6724) | done | listen.tcp_request, tcp[].tcp_request (connection) -> crates/uniproxy-core/src/front_rules.rs; тесты crates/uniproxy-http/tests/front_rules.rs: a_client_that_is_not_wanted_is_turned_away_before_it_says_a_word, clients_of_http3_pass_the_same_rules; crates/uniproxy-core/tests/front_rules.rs: a_client_that_is_turned_away_gets_a_reset_whichever_rule_does_it; crates/uniproxy-core/tests/tcp_stick.rs |  |
+| `tcp-request content` | 4.1 (стр. 6725) | partial | tcp[].tcp_request (content) -> crates/uniproxy-core/src/tcp_rules.rs; тесты content_rules_inspect_the_first_bytes_before_any_server_is_contacted, crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content | для TCP-слушателей; у сайтов вместо них http_request; switch-mode и use-service не реализованы (ошибка в конфиге); tcp-response конфиг не принимает |
 | `tcp-request inspect-delay` | 4.1 (стр. 6726) | partial | tcp[].tcp_request (inspect-delay) -> crates/uniproxy-core/src/tcp_rules.rs; тест content_rules_inspect_the_first_bytes_before_any_server_is_contacted; разбор: crates/uniproxy-rules/tests/tcp_parse.rs, тест inspect_delay_units | тест на истечение задержки в core отсутствует; решение по пришедшим байтам проверено на уровне правил (тест final_call_decides_with_the_data_it_has) |
-| `tcp-request session` | 4.1 (стр. 6727) | partial | tcp[].tcp_request (session) -> crates/uniproxy-core/src/tcp_rules.rs (после заголовка PROXY); тест crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content | track-sc* и sc-* выполняются, sess_cnt считается после правил session; отдельного теста session-правил без таблиц нет |
+| `tcp-request session` | 4.1 (стр. 6727) | done | listen.tcp_request, tcp[].tcp_request (session) -> crates/uniproxy-core/src/front_rules.rs; тесты crates/uniproxy-http/tests/front_rules.rs: a_session_rule_sees_what_the_handshake_has_told, what_the_first_rules_set_is_there_for_every_request; crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content |  |
 | `tcp-response content` | 4.1 (стр. 6728) | todo |  |  |
 | `tcp-response inspect-delay` | 4.1 (стр. 6729) | todo |  |  |
 | `timeout check` | 4.1 (стр. 6730) | done | health.timeout -> crates/uniproxy-core/src/health.rs; тест unreachable_server_times_out_and_goes_down | таймаут проверки задаётся health.timeout |
@@ -618,11 +618,11 @@
 | `do-resolve` | 4.3: TCP RqCnt, HTTP Req (стр. 16199) | todo |  |  |
 | `early-hint` | 4.3: HTTP Req (стр. 16200) | todo |  |  |
 | `expect-netscaler-cip` | 4.3: TCP RqCon (стр. 16201) | n/a | нет | протокол NetScaler Client IP (проприетарный Citrix) — вне scope |
-| `expect-proxy` | 4.3: TCP RqCon (стр. 16202) | partial | tcp[].accept_proxy; тест accept_proxy_header_is_consumed_and_its_addresses_forwarded | работает tcp[].accept_proxy; правило expect-proxy записывает настройку, listener её не читает |
+| `expect-proxy` | 4.3: TCP RqCon (стр. 16202) | done | tcp-request connection expect-proxy layer4 -> crates/uniproxy-core/src/front_rules.rs; тесты a_rule_expects_a_proxy_header_of_some_clients, a_rule_expects_the_proxy_header_of_some_clients; для всех клиентов: tcp[].accept_proxy, listen.http.proxy_protocol |  |
 | `normalize-uri` | 4.3: HTTP Req (стр. 16203) | done | crates/uniproxy-rules/src/uri/normalize.rs (тест table: все случаи normalize_uri.vtc и враждебные входы); crates/uniproxy-http/tests/timing_rules.rs: тест normalizers_rewrite_the_target_the_server_gets, a_strict_normalizer_refuses_the_request_with_400_before_the_server | HAProxy требует глобальную директиву expose-experimental-directives; здесь нормализаторы доступны сразу |
 | `pause` | 4.3: HTTP Req, HTTP Res (стр. 16204) | partial | crates/uniproxy-http/src/h1.rs (stays: пауза запроса HTTP/1), crates/uniproxy-http/src/exchange/respond.rs (пауза ответа); тесты pause_holds_the_request_and_the_rules_after_it_run, a_pause_in_the_response_holds_the_answer, a_paused_request_does_not_hold_up_the_others, a_client_that_goes_away_during_a_pause_costs_no_server_request | пауза ответа не проверяет, ушёл ли клиент: это видно при записи ответа |
 | `redirect` | 4.3: HTTP Req, HTTP Res (стр. 16205) | done | crates/uniproxy-rules/src/eval/reply.rs; тест redirect_scheme_builds_https_url_from_host_and_uri |  |
-| `reject` | 4.3: QUIC Ini, TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req (стр. 16206) | done | crates/uniproxy-core/src/tcp_rules.rs (соединение закрывается без ответа); тест connection_rules_drop_at_accept_and_bad_rules_are_config_errors; тест content_rules_inspect_the_first_bytes_before_any_server_is_contacted |  |
+| `reject` | 4.3: QUIC Ini, TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req (стр. 16206) | done | crates/uniproxy-io/src/parting.rs (сброс); тесты crates/uniproxy-core/tests/front_rules.rs: a_client_that_is_turned_away_gets_a_reset_whichever_rule_does_it; crates/uniproxy-http/tests/front_rules.rs: a_request_can_end_its_connection_without_an_answer, a_rejected_stream_takes_the_connection_with_it |  |
 | `replace-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16207) | done | crates/uniproxy-rules/src/eval/headers.rs; тест replace_header_uses_backreferences_and_replaces_whole_value |  |
 | `replace-path` | 4.3: HTTP Req (стр. 16208) | done | crates/uniproxy-rules/src/eval/headers.rs; тест replace_path_prefixes_and_strips; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing |  |
 | `replace-pathq` | 4.3: HTTP Req (стр. 16209) | done | crates/uniproxy-rules/src/eval/headers.rs; тест replace_pathq_and_replace_uri |  |
@@ -640,15 +640,15 @@
 | `set-bandwidth-limit` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16222) | done | crates/uniproxy-rules/src/parse/bandwidth.rs, eval/bandwidth.rs; crates/uniproxy-core/src/pace.rs; crates/uniproxy-pace; тесты: uniproxy-rules/tests/bandwidth.rs, uniproxy-http/tests/bandwidth.rs, uniproxy-core/tests/pace.rs | http_request, http_response, tcp_request content. tcp-response content нет, как и других правил tcp-response. Общий лимит считает точное виртуальное время на ключ, а не скользящую оценку таблицы |
 | `set-bc-mark` | 4.3: TCP RqCnt, HTTP Req (стр. 16223) | n/a | нет | SO_MARK — Linux-специфика |
 | `set-bc-tos` | 4.3: TCP RqCnt, HTTP Req (стр. 16224) | n/a | нет | IP ToS — ОС-специфика |
-| `set-dst` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req (стр. 16225) | partial | crates/uniproxy-rules/src/edits.rs (set_dst); тест set_src_and_set_dst_record_the_addresses | адрес записывается в Edits, соединение его не использует |
+| `set-dst` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req (стр. 16225) | done | crates/uniproxy-rules/src/edits/client.rs; тесты crates/uniproxy-core/tests/front_rules.rs: the_server_is_told_of_the_addresses_that_the_rules_have_set; crates/uniproxy-http/tests/front_rules.rs: a_rule_can_say_who_the_client_is |  |
 | `set-dst-port` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req (стр. 16226) | todo |  |  |
-| `set-fc-mark` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16227) | n/a | нет | SO_MARK — Linux-специфика |
-| `set-fc-tos` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16228) | n/a | нет | IP ToS — ОС-специфика |
+| `set-fc-mark` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16227) | done | crates/uniproxy-io/src/parting.rs; тесты a_mark_is_set_or_the_process_may_not, marks_without_the_right_stop_the_start | Linux и FreeBSD; в других системах ошибка в конфиге |
+| `set-fc-tos` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16228) | done | crates/uniproxy-io/src/parting.rs; тесты the_type_of_service_is_set_for_both_families, a_rule_on_the_packets_does_not_disturb_the_client |  |
 | `set-header` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16229) | done | crates/uniproxy-rules/src/eval/mod.rs; тест set_header_replaces_all_case_insensitive_occurrences_and_appends; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing |  |
 | `set-headers-bin` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16230) | todo |  |  |
 | `set-log-level` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16231) | done | crates/uniproxy-rules/src/edits.rs (LogLevel), crates/uniproxy-http/src/txn.rs, crates/uniproxy-core/src/tcp_rules.rs; тесты set_log_level_last_one_wins, set_log_level_silent_leaves_out_the_line, syslog_gets_the_level_of_each_connection |  |
 | `set-map` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16232) | done | crates/uniproxy-rules/src/eval/lists.rs; crates/uniproxy-http/tests/lists.rs: тест a_map_is_changed_by_responses_and_by_the_api | список, который никто не читает, — ошибка при запуске (HAProxy молча ничего не делает); правила добавляют не больше миллиона записей |
-| `set-mark` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16233) | n/a | нет | SO_MARK — Linux-специфика (netfilter) |
+| `set-mark` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16233) | done | crates/uniproxy-io/src/parting.rs; тесты a_mark_is_set_or_the_process_may_not, marks_without_the_right_stop_the_start | Linux и FreeBSD; в других системах ошибка в конфиге |
 | `set-method` | 4.3: HTTP Req (стр. 16234) | done | crates/uniproxy-rules/src/eval/mod.rs; тест set_uri_and_set_method_are_visible_to_later_conditions |  |
 | `set-nice` | 4.3: TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16235) | n/a | нет | nice приоритет процесса — ОС-специфика |
 | `set-path` | 4.3: HTTP Req (стр. 16236) | done | crates/uniproxy-rules/src/eval/headers.rs; тест set_path_keeps_the_query_and_set_query_edits_it |  |
@@ -657,24 +657,24 @@
 | `set-priority-offset` | 4.3: TCP RqCnt, HTTP Req (стр. 16239) | n/a | нет | приоритеты QoS — Linux-специфика |
 | `set-query` | 4.3: HTTP Req (стр. 16241) | done | crates/uniproxy-rules/src/eval/headers.rs; тест set_query_with_empty_value_keeps_the_question_mark |  |
 | `set-retries` | 4.3: TCP RqCnt, HTTP Req (стр. 16242) | done | crates/uniproxy-rules/src/parse/timing.rs; crates/uniproxy-http/tests/timing_rules.rs: тест set_retries_replaces_the_route_count |  |
-| `set-src` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req (стр. 16243) | partial | crates/uniproxy-rules/src/edits.rs (set_src); тест set_src_and_set_dst_record_the_addresses | адрес записывается в Edits, соединение его не использует |
+| `set-src` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req (стр. 16243) | done | crates/uniproxy-rules/src/edits/client.rs; тесты crates/uniproxy-http/tests/front_rules.rs: a_rule_can_say_who_the_client_is, the_word_of_a_rule_goes_before_that_of_a_trusted_proxy; crates/uniproxy-core/tests/front_rules.rs: the_server_is_told_of_the_addresses_that_the_rules_have_set |  |
 | `set-src-port` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req (стр. 16244) | todo |  |  |
 | `set-status` | 4.3: HTTP Res, HTTP Aft (стр. 16245) | done | crates/uniproxy-rules/src/eval/mod.rs; тест set_status_and_reason_in_response_are_visible_to_later_conditions; crates/uniproxy-http/tests/rules.rs; тест response_rules_edit_headers_status_and_can_deny |  |
 | `set-timeout` | 4.3: HTTP Req, HTTP Res (стр. 16246) | done | crates/uniproxy-rules/src/parse/timing.rs; тест set_timeout_takes_a_known_timeout_and_a_time_or_expression; crates/uniproxy-http/tests/timing_rules.rs: тесты set_timeout_tarpit_replaces_the_route_delay, set_timeout_server_ends_the_wait_for_a_silent_server; crates/uniproxy-http/tests/client_timeouts.rs: a_client_that_stops_reading_is_given_up_by_its_own_limit | server меняет и timeouts.request, и timeouts.idle; в http-response — server и client |
-| `set-tos` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16247) | n/a | нет | IP ToS/DSCP — ОС-специфика |
+| `set-tos` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16247) | done | crates/uniproxy-io/src/parting.rs; тесты the_type_of_service_is_set_for_both_families, a_rule_on_the_packets_does_not_disturb_the_client |  |
 | `set-uri` | 4.3: HTTP Req (стр. 16248) | done | crates/uniproxy-rules/src/eval/headers.rs; тест set_uri_and_set_method_are_visible_to_later_conditions |  |
 | `set-var` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16249) | done | crates/uniproxy-rules/src/eval/mod.rs, crates/uniproxy-acl/src/var_cond.rs, crates/uniproxy-http/src/txn.rs; тест the_response_rules_see_what_the_request_rules_set |  |
 | `set-var-fmt` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16250) | done | crates/uniproxy-rules/src/eval/mod.rs, crates/uniproxy-acl/src/var_cond.rs; тест set_var_fmt_renders_the_log_format |  |
 | `set-vars-from-map` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16251) | todo |  |  |
-| `silent-drop` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16252) | partial | crates/uniproxy-core/src/tcp_rules.rs (закрытие без ответа); разбор и вердикт: тест silent_drop_with_and_without_rst_ttl | соединение закрывается без ответа, но rst-ttl не применяется и поведение совпадает с reject |
+| `silent-drop` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res (стр. 16252) | done | crates/uniproxy-io/src/parting.rs (TCP_REPAIR или TTL); тесты a_connection_that_vanishes_gets_the_hops_or_is_silenced, a_client_that_is_dropped_never_gets_an_answer, a_response_can_be_dropped_too | соединение HTTP/3 кончается обычным образом |
 | `strict-mode` | 4.3: HTTP Req, HTTP Res, HTTP Aft (стр. 16253) | replaced | crates/uniproxy-h1: строгий парсер всегда включён | переключателя нет, строгость по умолчанию |
-| `switch-mode` | 4.3: TCP RqCnt (стр. 16254) | partial | crates/uniproxy-rules/src/eval/tcp.rs (TcpVerdict::SwitchHttp); тест switch_mode_http_with_and_without_proto | разбор и вердикт есть; listener вердикт не исполняет, соединение остаётся TCP |
+| `switch-mode` | 4.3: TCP RqCnt (стр. 16254) | todo |  |  |
 | `tarpit` | 4.3: HTTP Req (стр. 16255) | done | crates/uniproxy-rules/src/eval/reply.rs; тест tarpit_responds_with_a_delay_and_500_by_default |  |
 | `track-sc0` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req, HTTP Res (стр. 16256) | done | crates/uniproxy-core/src/stick/state.rs (track); тесты crates/uniproxy-core/tests/tcp_stick.rs: a_limit_of_open_connections_per_source_lets_the_third_in_after_one_leaves; crates/uniproxy-http/tests/stick_counters.rs: http_counters_match_the_traffic_on_the_wire | в tcp_request connection и session ставит запись, как HAProxy; в content — к записи соединения, без sess_cnt; в http_request — как раньше |
 | `track-sc1` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req, HTTP Res (стр. 16257) | done | crates/uniproxy-core/src/stick/state.rs (track, слот 1); тест crates/uniproxy-core/tests/tcp_stick_more.rs: the_second_and_third_entries_count_and_can_be_read_by_a_rule | в connection, session и content ставит запись в слот 1 (как track-sc0); sess_cnt — как у слота 0 |
 | `track-sc2` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, HTTP Req, HTTP Res (стр. 16258) | done | crates/uniproxy-core/src/stick/state.rs (track, слот 2); тест crates/uniproxy-core/tests/tcp_stick_more.rs: the_second_and_third_entries_count_and_can_be_read_by_a_rule | в connection, session и content ставит запись в слот 2 (как track-sc0); sc2_* читается правилами |
 | `unset-var` | 4.3: TCP RqCon, TCP RqSes, TCP RqCnt, TCP RsCnt, HTTP Req, HTTP Res, HTTP Aft (стр. 16259) | done | crates/uniproxy-rules/src/eval/mod.rs; тест unset_var_removes_the_variable_for_later_rules |  |
-| `use-service` | 4.3: TCP RqCnt, HTTP Req (стр. 16260) | partial | crates/uniproxy-rules/src/eval/tcp.rs (TcpVerdict::UseService); тест use_service_is_final_and_names_the_service | разбор (prometheus-exporter, lua.*) есть; вердикт не исполняется; метрики отдаются на admin-порту |
+| `use-service` | 4.3: TCP RqCnt, HTTP Req (стр. 16260) | replaced | метрики Prometheus: listen.admin (/metrics); для Lua — нет | ошибка «not implemented yet» в правиле |
 | `wait-for-body` | 4.3: HTTP Req, HTTP Res (стр. 16261) | partial | crates/uniproxy-rules/src/parse/timing.rs; crates/uniproxy-http/tests/timing_rules.rs: тест wait_for_body_answers_408_when_the_body_does_not_come, wait_for_body_sees_the_body_it_waited_for, wait_for_body_works_over_http2, wait_for_body_lets_a_long_body_pass | нет опций no-fail и use-large-buffer; не больше 32 КиБ; только в http-request |
 | `wait-for-handshake` | 4.3: HTTP Req (стр. 16262) | todo |  |  |
 
@@ -1960,8 +1960,8 @@
 | `conn_cnt` | 11.1 (стр. 33444) | done | stick_tables, crates/uniproxy-core/src/stick/state.rs; тесты crates/uniproxy-core/tests/tcp_stick.rs: a_limit_of_open_connections_per_source_lets_the_third_in_after_one_leaves, many_connections_at_once_from_several_threads_give_back_every_count; crates/uniproxy-http/tests/stick_counters.rs: http_counters_match_the_traffic_on_the_wire; crates/uniproxy/tests/tcp_stick.rs: a_tcp_listener_and_a_site_share_one_table |  |
 | `conn_cur` | 11.1 (стр. 33450) | done | crates/uniproxy-core/src/stick/state.rs; тесты crates/uniproxy-core/tests/tcp_stick.rs: a_limit_of_open_connections_per_source_lets_the_third_in_after_one_leaves, bytes_both_ways_are_counted_while_the_connection_runs; crates/uniproxy-http/tests/stick_counters.rs: http_counters_match_the_traffic_on_the_wire |  |
 | `conn_rate` | 11.1 (стр. 33462) | done | crates/uniproxy-core/src/stick/state.rs; тест crates/uniproxy-core/tests/tcp_stick.rs: a_rate_limit_refuses_the_connection_that_goes_over_it |  |
-| `glitch_cnt` | 11.1 (стр. 33471) | partial | crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together | модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет |
-| `glitch_rate` | 11.1 (стр. 33480) | partial | crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together | модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет |
+| `glitch_cnt` | 11.1 (стр. 33471) | done | crates/uniproxy-http/src/mux/client.rs (heard_glitches), crates/uniproxy-stick/src/data.rs; тест crates/uniproxy-http/tests/front_rules.rs: a_client_that_goes_against_the_protocol_is_known_when_it_comes_again | ошибки клиентов HTTP/2 и HTTP/3; ошибочное сообщение HTTP/1.1 сразу закрывает соединение и считается в http_err_cnt |
+| `glitch_rate` | 11.1 (стр. 33480) | done | crates/uniproxy-http/src/mux/client.rs (heard_glitches), crates/uniproxy-stick/src/data.rs; тест crates/uniproxy-http/tests/front_rules.rs: a_client_that_goes_against_the_protocol_is_known_when_it_comes_again | ошибки клиентов HTTP/2 и HTTP/3; ошибочное сообщение HTTP/1.1 сразу закрывает соединение и считается в http_err_cnt |
 | `gpc` | 11.1 (стр. 33489) | partial | crates/uniproxy-stick/src/data.rs (Gpc1, Gpc1Rate, Gpc, GpcRate); тест gpc_actions_increment_counter_and_rate_then_clear_counter | модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет |
 | `gpc_rate` | 11.1 (стр. 33506) | partial | crates/uniproxy-stick/src/data.rs (Gpc1, Gpc1Rate, Gpc, GpcRate); тест gpc_actions_increment_counter_and_rate_then_clear_counter | модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет |
 | `gpc0` | 11.1 (стр. 33527) | done | stick_tables, crates/uniproxy-core/src/stick/state.rs; тест crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content |  |
@@ -1977,8 +1977,8 @@
 | `http_fail_cnt` | 11.1 (стр. 33618) | done | crates/uniproxy-core/src/stick/count.rs; тест crates/uniproxy-http/tests/stick_counters.rs: http_counters_match_the_traffic_on_the_wire |  |
 | `http_fail_rate` | 11.1 (стр. 33626) | partial | crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together | модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет |
 | `server_id` | 11.1 (стр. 33635) | partial | crates/uniproxy-stick/src/data.rs (ServerId); тест server_id_is_signed_and_set_by_name | модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет |
-| `sess_cnt` | 11.1 (стр. 33646) | done | crates/uniproxy-core/src/stick/state.rs (session_started); тест crates/uniproxy-core/tests/tcp_stick.rs: many_connections_at_once_from_several_threads_give_back_every_count | считается для записей, поставленных в connection и session, как HAProxy (session_count_new); у HTTP-фронтенда tcp_request нет, поэтому там sess_cnt не растёт, а HAProxy его считает при tcp-request на HTTP-фронтенде |
-| `sess_rate` | 11.1 (стр. 33652) | partial | crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together | модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет |
+| `sess_cnt` | 11.1 (стр. 33646) | done | crates/uniproxy-core/src/stick/state.rs (session_started); тесты crates/uniproxy-core/tests/tcp_stick.rs: many_connections_at_once_from_several_threads_give_back_every_count; crates/uniproxy-http/tests/front_rules.rs: the_entry_of_a_connection_counts_its_requests | считается для записей, поставленных в connection и session, как HAProxy (session_count_new) |
+| `sess_rate` | 11.1 (стр. 33652) | done | crates/uniproxy-core/src/stick/state.rs (session_started); тест crates/uniproxy-http/tests/front_rules.rs: the_entry_of_a_connection_counts_its_requests |  |
 
 ## Секция peers (11.2)
 

@@ -162,20 +162,6 @@ fn accept_and_close_follow_their_columns() {
     parse_ok(RSP, "close");
 }
 
-#[test]
-fn switch_mode_and_use_service_are_content_only() {
-    parse_ok(CNT, "switch-mode http");
-    assert_eq!(
-        msg(CON, "switch-mode http"),
-        "'switch-mode' is not valid in tcp-request connection rules"
-    );
-    parse_ok(CNT, "use-service prometheus-exporter");
-    assert_eq!(
-        msg(SES, "use-service prometheus-exporter"),
-        "'use-service' is not valid in tcp-request session rules"
-    );
-}
-
 // --- Connection-level actions ----------------------------------------------------------------
 
 #[test]
@@ -197,6 +183,18 @@ fn silent_drop_rst_ttl_is_1_to_255() {
 }
 
 #[test]
+fn a_type_of_service_has_eight_bits() {
+    for rule in ["set-fc-tos 0", "set-fc-tos 255", "set-tos 0xff", "set-fc-tos src,ipmask(8)"] {
+        parse_ok(CNT, rule);
+    }
+    for rule in ["set-fc-tos 256", "set-fc-tos 0x", "set-fc-tos 0x+1", "set-fc-tos 08", "set-fc-tos 1a", "set-fc-tos 99999999999"] {
+        assert!(msg(CNT, rule).contains("must be a number from 0 to 255"), "{rule}: {}", msg(CNT, rule));
+    }
+    assert!(msg(CNT, "set-fc-tos").contains("<number> or <expr>"));
+    assert!(msg(CNT, "set-fc-tos 1 2").contains("unexpected argument"));
+}
+
+#[test]
 fn expect_proxy_takes_layer4_only() {
     parse_ok(CON, "expect-proxy layer4");
     parse_ok(CON, "expect-proxy layer4 if { src 10.0.0.0/8 }");
@@ -206,12 +204,6 @@ fn expect_proxy_takes_layer4_only() {
         msg(CNT, "expect-proxy layer4"),
         "'expect-proxy' is not valid in tcp-request content rules"
     );
-}
-
-#[test]
-fn expect_netscaler_cip_takes_layer4_only() {
-    parse_ok(CON, "expect-netscaler-cip layer4");
-    assert!(msg(CON, "expect-netscaler-cip layer7").contains("layer4"));
 }
 
 #[test]
@@ -296,10 +288,10 @@ fn set_var_unset_var_and_log_level_follow_their_columns() {
 #[test]
 fn tcp_actions_outside_the_implemented_list_say_not_implemented() {
     assert_eq!(msg(CNT, "do-log"), "not implemented yet: do-log");
-    assert_eq!(
-        msg(CNT, "set-src-port src_port"),
-        "not implemented yet: set-src-port"
-    );
+    assert_eq!(msg(CNT, "switch-mode http"), "not implemented yet: switch-mode");
+    assert_eq!(msg(CON, "switch-mode http"), "'switch-mode' is not valid in tcp-request connection rules");
+    assert_eq!(msg(CNT, "use-service prometheus-exporter"), "not implemented yet: use-service");
+    assert_eq!(msg(CON, "expect-netscaler-cip layer4"), "not implemented yet: expect-netscaler-cip");
     assert_eq!(
         msg(CNT, "set-bc-mark 5"),
         "not implemented yet: set-bc-mark"

@@ -13,9 +13,9 @@ use uniproxy_core::meter::Meter;
 use uniproxy_core::tcp::{SendProxy, TcpProxyConfig, serve};
 use uniproxy_rt::{self as rt, LocalAccept, TcpListener};
 
-fn cfg() -> TcpProxyConfig {
+pub(crate) fn cfg() -> TcpProxyConfig {
     TcpProxyConfig {
-            stick: None,
+        stick: None,
         connect_timeout: Duration::from_secs(2),
         queue_timeout: Duration::from_secs(2),
         patience: Duration::from_secs(5).into(),
@@ -77,7 +77,7 @@ fn id_backend(id: u8) -> SocketAddr {
 }
 
 /// Backend that records the first bytes it receives on each connection (up to EOF).
-fn recording_backend(log: Rc<RefCell<Vec<Vec<u8>>>>) -> SocketAddr {
+pub(crate) fn recording_backend(log: Rc<RefCell<Vec<Vec<u8>>>>) -> SocketAddr {
     let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = l.local_addr().unwrap();
     rt::spawn(async move {
@@ -111,7 +111,7 @@ fn start_proxy(backends: Vec<SocketAddr>, algo: Algo, cfg: TcpProxyConfig) -> So
 }
 
 /// A proxy to one server that gets a PROXY header.
-fn announcing_proxy(backend: SocketAddr, send_proxy: SendProxy, cfg: TcpProxyConfig) -> SocketAddr {
+pub(crate) fn announcing_proxy(backend: SocketAddr, send_proxy: SendProxy, cfg: TcpProxyConfig) -> SocketAddr {
     let spec = ServerSpec { send_proxy: send_proxy.into(), ..ServerSpec::new(Addrs::named("app", vec![backend])) };
     front(Pool::with_limits(vec![spec], Algo::RoundRobin), cfg)
 }
@@ -124,7 +124,7 @@ fn front(pool: Arc<Pool>, cfg: TcpProxyConfig) -> SocketAddr {
 }
 
 /// Runs blocking client code on a std thread while the runtime keeps serving.
-async fn client<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+pub(crate) async fn client<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let out = Arc::new(Mutex::new(None));
     let o = out.clone();
     let h = std::thread::spawn(move || {
@@ -250,7 +250,7 @@ fn idle_timeout_closes_silent_connection() {
     });
 }
 
-fn expect_header(got: &[u8]) -> (ProxyHeader, Vec<u8>) {
+pub(crate) fn expect_header(got: &[u8]) -> (ProxyHeader, Vec<u8>) {
     match proxy_protocol::parse(got).unwrap() {
         Some((ProxyInfo::Proxied(h), n)) => (h, got[n..].to_vec()),
         other => panic!("no PROXY header: {other:?} in {got:?}"),
@@ -392,7 +392,7 @@ fn a_disabled_frontend_keeps_its_clients_and_takes_no_new_ones_until_enabled() {
     });
 }
 
-fn rules(lines: &[&str]) -> Option<Arc<uniproxy_core::tcp_rules::TcpRules>> {
+pub(crate) fn rules(lines: &[&str]) -> Option<Arc<uniproxy_core::tcp_rules::TcpRules>> {
     let texts: Vec<uniproxy_config::model::RuleText> = lines
         .iter()
         .enumerate()

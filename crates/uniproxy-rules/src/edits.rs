@@ -9,7 +9,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt;
-use std::net::IpAddr;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,23 +21,16 @@ use uniproxy_syslog::Level;
 use crate::rule::Pos;
 
 mod bandwidth;
+mod client;
 mod timing;
 
 pub use bandwidth::Bandwidth;
+pub(crate) use client::End;
+pub use client::{ClientEdits, Moved};
 pub use timing::{MOST_BODY, Suspend, TimeoutKind};
 
 /// A header field as name and value bytes.
 pub type Header = (Vec<u8>, Vec<u8>);
-
-/// A connection setting requested by `expect-proxy` or `expect-netscaler-cip` (configuration.txt
-/// 4.4). The caller applies it to the client-facing connection before the first byte is read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Expect {
-    /// `expect-proxy layer4`: a PROXY protocol header comes first.
-    Proxy,
-    /// `expect-netscaler-cip layer4`: a NetScaler Client IP header comes first.
-    NetScalerCip,
-}
 
 /// A request to update a stick table entry, recorded by a TCP rule for the caller to apply
 /// (configuration.txt 4.4 `track-sc*`, `sc-*`). This crate never touches a stick table.
@@ -115,11 +108,10 @@ pub struct Edits {
     captures: Vec<(bool, usize, Vec<u8>)>,
     /// TCP: sticky-counter requests, in rule order. A counter is tracked at most once.
     stick_ops: Vec<StickOp>,
-    /// TCP: the source and destination set by `set-src` and `set-dst`.
-    src: Option<IpAddr>,
-    dst: Option<IpAddr>,
-    /// TCP: the `expect-proxy` or `expect-netscaler-cip` setting.
-    expect: Option<Expect>,
+    /// The addresses and the marks of the client's connection.
+    client: ClientEdits,
+    /// `expect-proxy`.
+    expects_proxy: bool,
     /// TCP: the index of the rule to run next when the evaluation resumes after `NeedMoreData`.
     /// HTTP: the same after a wait, which is in `suspend`.
     pub(crate) resume: usize,
@@ -160,9 +152,8 @@ impl fmt::Debug for Edits {
             .field("log_level", &self.log_level)
             .field("captures", &self.captures)
             .field("stick_ops", &self.stick_ops)
-            .field("src", &self.src)
-            .field("dst", &self.dst)
-            .field("expect", &self.expect)
+            .field("client", &self.client)
+            .field("expects_proxy", &self.expects_proxy)
             .field("resume", &self.resume)
             .finish()
     }
@@ -208,19 +199,18 @@ impl Edits {
         &self.stick_ops
     }
 
-    /// The source address set by `set-src`, or `None`.
-    pub fn src(&self) -> Option<IpAddr> {
-        self.src
+    /// What the rules make of the connection of the client. The caller carries it out.
+    pub fn client(&self) -> &ClientEdits {
+        &self.client
     }
 
-    /// The destination address set by `set-dst`, or `None`.
-    pub fn dst(&self) -> Option<IpAddr> {
-        self.dst
+    pub(crate) fn client_mut(&mut self) -> &mut ClientEdits {
+        &mut self.client
     }
 
-    /// The `expect-proxy` / `expect-netscaler-cip` setting, or `None`.
-    pub fn expect(&self) -> Option<Expect> {
-        self.expect
+    /// The client sends a PROXY header before anything else (`expect-proxy layer4`).
+    pub fn expects_proxy(&self) -> bool {
+        self.expects_proxy
     }
 
     /// Records a sticky-counter update. A `track-sc<N>` for a counter already tracked is ignored,
@@ -237,16 +227,8 @@ impl Edits {
         self.stick_ops.push(op);
     }
 
-    pub(crate) fn set_src(&mut self, addr: IpAddr) {
-        self.src = Some(addr);
-    }
-
-    pub(crate) fn set_dst(&mut self, addr: IpAddr) {
-        self.dst = Some(addr);
-    }
-
-    pub(crate) fn set_expect(&mut self, expect: Expect) {
-        self.expect = Some(expect);
+    pub(crate) fn expect_proxy(&mut self) {
+        self.expects_proxy = true;
     }
 
     /// A variable as set by this evaluation. `None` if it was not set here or was unset.
@@ -406,8 +388,8 @@ impl<'a> EditedCtx<'a> {
 }
 
 impl Ctx for EditedCtx<'_> {
-    fn src(&self) -> Option<std::net::SocketAddr> {
-        self.base.src()
+    fn src(&self) -> Option<SocketAddr> {
+        self.edits.client.src.over(self.base.src())
     }
     fn write_var(&self, name: &str, value: Option<Sample<'static>>) {
         self.edits.written.borrow_mut().vars.push((name.to_owned(), value));
@@ -421,8 +403,8 @@ impl Ctx for EditedCtx<'_> {
     fn debug_event(&self, prefix: &str, sample: &[u8]) {
         self.base.debug_event(prefix, sample);
     }
-    fn dst(&self) -> Option<std::net::SocketAddr> {
-        self.base.dst()
+    fn dst(&self) -> Option<SocketAddr> {
+        self.edits.client.dst.over(self.base.dst())
     }
     fn http_auth(&self, userlist: &str) -> Option<&str> {
         self.base.http_auth(userlist)

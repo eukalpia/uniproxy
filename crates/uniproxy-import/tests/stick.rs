@@ -68,10 +68,12 @@ fn a_bad_stick_action_is_an_error() {
 }
 
 #[test]
-fn no_stick_lines_means_no_stick_tables_in_the_output() {
-    let src = app("    stick-table type ip size 1k\n", TWO);
+fn a_declared_table_is_carried_even_when_no_stick_line_uses_it() {
+    let src = app("    stick-table type ip size 1k store conn_cur\n", TWO);
     let (cfg, _) = ok(&src);
-    assert!(cfg.stick_tables.is_empty(), "a table nobody uses is not carried");
+    assert_eq!(cfg.stick_tables.len(), 1, "every declared table goes over under its section's name");
+    assert_eq!(cfg.stick_tables[0].name, "app");
+    assert_eq!(cfg.stick_tables[0].store, ["conn_cur"], "server_id only where a stick line uses it");
 }
 
 #[test]

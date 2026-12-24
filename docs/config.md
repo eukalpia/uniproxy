@@ -223,6 +223,65 @@ unix-сокет.
 конфликтуют, если порты совпадают и адреса пересекаются: один из них подстановочный (`:порт`,
 `0.0.0.0`, `::`) или адреса равны.
 
+**Правила до первого запроса: `listen.tcp_request`.** Те же строки `tcp-request` HAProxy, что у
+[TCP-слушателей](#tcp-tcp), для всех слушателей сайтов сразу: HTTP, HTTPS и HTTP/3.
+
+```yaml
+stick_tables:
+  per_src: { type: ip, size: 100k, expire: 10m, store: [conn_cur, "conn_rate(10s)", "http_req_rate(10s)"] }
+listen:
+  acls:
+    office: "src 10.0.0.0/8"
+  tcp_request:
+    - "connection reject if { src -f /etc/uniproxy/bad.lst }"
+    - "connection track-sc0 src table per_src"
+    - "connection reject if !office { sc_conn_cur(0) gt 100 }"
+    - "session set-var(sess.ja) ssl_fc_cipherlist_xxh"
+    - "session reject if { ssl_fc_sni old.example.com }"
+sites:
+  example.com:
+    to: app:8080
+    http_request:
+      - "deny status 429 if { sc_http_req_rate(0) gt 500 }"
+```
+
+- `connection ...` — клиент только что подключился, ничего ещё не прочитано. Это самое дешёвое место
+  для отказа: отвергнутый не занимает место среди соединений и не попадает в журнал, только в
+  счётчик отказов слушателя.
+- `session ...` — после заголовка PROXY и рукопожатия TLS: видны настоящий адрес клиента и
+  `ssl_fc_*`, `ssl_c_*`.
+- `content` здесь нет: на первые байты запроса смотрят правила `http_request`.
+- Запись таблицы, взятая здесь (`track-sc0`), держится всё соединение (`conn_cur`), и её же видят
+  все его запросы: каждый прибавляет `http_req_cnt`, ошибки и байты. `track-sc0` в `http_request`
+  такую запись не меняет — для своей берите `track-sc1` или `track-sc2`. Запросы, которые не
+  удалось разобрать, считаются тоже.
+- Переменные `sess.` видят все запросы соединения.
+- Где клиенты HTTP и HTTPS нужны порознь — условие `{ fe_name http }` или `{ dst_port 443 }`.
+
+**Действия с соединением клиента.** Они есть и здесь, и в `tcp_request` TCP-слушателей, и (кроме
+`expect-proxy`) в `http_request`:
+
+- `reject` — разорвать соединение без ответа. На Linux это сброс (RST): от соединения сразу ничего
+  не остаётся. В `http_request` это касается всего соединения, для HTTP/2 и HTTP/3 — со всеми его
+  запросами.
+- `silent-drop [rst-ttl N]` — то же, но клиент не узнаёт об этом: для него соединение живо, и он
+  тратит время зря. Молча умеет только Linux и только с `CAP_NET_ADMIN`; иначе уходит сброс с TTL 1,
+  который не проходит дальше первого маршрутизатора. С `rst-ttl` сброс уходит всегда и проживёт
+  столько узлов: так о конце узнают файрволы по пути. Есть и в `http_response`. Соединение
+  HTTP/3 кончается обычным образом.
+- `set-src`, `set-src-port`, `set-dst`, `set-dst-port <выражение>` — кем считать клиента и куда он
+  подключился. Всё, что дальше, видит новый адрес: правила, журнал, `balance: source`,
+  `X-Forwarded-For`, заголовок PROXY бэкенду. В `http_request` — только на один запрос:
+  `set-src hdr(cf-connecting-ip) if { src -f cloudflare.lst }`. Не давайте это делать клиенту:
+  условие должно проверять, что запрос пришёл от своего прокси.
+- `set-fc-mark <число или выражение>` — метка на пакетах клиенту для файрвола и маршрутизации
+  (Linux `SO_MARK`, FreeBSD `SO_USER_COOKIE`). Нужен `CAP_NET_ADMIN`: без него прокси не
+  запустится и скажет почему. `set-fc-tos <число или выражение>` — поле TOS/DSCP. Прежние
+  имена HAProxy — `set-mark` и `set-tos`. На пакеты HTTP/3 не действуют, как и в HAProxy: у многих
+  клиентов один сокет.
+- `expect-proxy layer4 if ...` (только `connection`) — ждать заголовок PROXY от этих клиентов, а не от
+  всех, как `proxy_protocol: accept`.
+
 ### `tls`
 
 - `acme_email` — почта для ACME (автоматические сертификаты). Не обязательна.
@@ -656,6 +715,9 @@ sites:
 Если правило сайта его использует, запрос ждёт первые 16 КиБ тела (или всё, если оно короче) и
 только потом решается; остальным сайтам это ничего не стоит. Тело, которое не пришло за 10 секунд, —
 ответ 408.
+
+Оборвать соединение без ответа (`reject`, `silent-drop`) или сказать, кто клиент на самом деле
+(`set-src`), — в разделе [`listen`](#listen).
 
 **Адрес и время в правилах.** Ещё действия, которые меняют ход запроса:
 
@@ -2160,7 +2222,8 @@ TCP-слушателя пока нет: укажите файлы.
 настоящим адресом клиента), `content ...` (по первым байтам, до подключения к бэкенду) и
 `inspect-delay 5s` — сколько ждать байтов, нужных правилам `content` (без него правила решают по
 тому, что уже пришло). Прочитанные байты уходят бэкенду без изменений. Действия: `accept`,
-`reject`, `silent-drop`, `set-var`, `track-sc*` и др.; выборки уровня 5–6: `req.len`,
+`set-var`, `track-sc*` и др., а о соединении клиента (`reject`, `silent-drop`, `set-src`,
+`expect-proxy` и другие) — в разделе [`listen`](#listen); выборки уровня 5–6: `req.len`,
 `req.payload`, `req.ssl_sni`, `req.ssl_ver`, `req.ssl_hello_type`, `req.rdp_cookie`,
 `req.ssl_cipherlist`, `req.ssl_supported_groups`, `req.ssl_sigalgs`, `req.ssl_keyshare_groups`
 (списки ClientHello в байтах; сама `ssl_c_*` — только для TLS-соединения).
@@ -2172,7 +2235,8 @@ tcp:
     acls:
       internal: "src 10.0.0.0/8"
     tcp_request:
-      - "connection reject if !internal { src_conn_rate gt 100 }"
+      - "connection track-sc0 src table per_src"
+      - "connection reject if !internal { sc_conn_rate(0) gt 100 }"
       - "inspect-delay 5s"
       - "content accept if { req.ssl_hello_type 1 }"
       - "content reject"

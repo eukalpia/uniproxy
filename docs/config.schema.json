@@ -1560,6 +1560,10 @@
     "listen": {
       "additionalProperties": false,
       "properties": {
+        "acls": {
+          "$ref": "#/$defs/acls",
+          "description": "Именованные ACL для tcp_request."
+        },
         "admin": {
           "anyOf": [
             {
@@ -2053,6 +2057,13 @@
               "type": "object"
             }
           ]
+        },
+        "tcp_request": {
+          "description": "Правила о клиенте до первого запроса, для всех слушателей сайтов: connection ... (только что подключился), session ... (после заголовка PROXY и рукопожатия TLS).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [],

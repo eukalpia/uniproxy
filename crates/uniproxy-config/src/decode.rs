@@ -194,6 +194,8 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
             http_opts: listen.sockets.http,
             https_opts: listen.sockets.https,
             admin_opts: listen.sockets.admin,
+            acls: listen.acls,
+            tcp_request: listen.tcp_request,
         },
         tls,
         log,

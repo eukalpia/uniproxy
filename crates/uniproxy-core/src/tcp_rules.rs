@@ -1,34 +1,30 @@
-//! `tcp-request` rules on a TCP listener: `connection` (at accept), `session` (after the PROXY
-//! header), and `content` with `inspect-delay` (on the first bytes, before any server is
-//! contacted). Config lines are HAProxy's without the `tcp-request` keyword:
+//! `tcp-request` rules on a TCP listener: those that every listener has ([`FrontRules`]), and
+//! `content` with `inspect-delay`, on the first bytes, before any server is contacted:
 //! `"content reject if { req.ssl_sni -m end .internal }"`, `"inspect-delay 5s"`.
 
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use uniproxy_acl::cond::AclSet;
 use uniproxy_acl::conv::Scratch;
-use uniproxy_acl::ctx::{Ctx, FrontConn, StickTables, TlsSession};
 use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
 use uniproxy_buf::Buf;
-use uniproxy_rt::{self as rt, AsyncStream, TcpStream};
-use uniproxy_rules::{Edits, Phase, Pos, RuleSet, TcpVerdict, Vars};
+use uniproxy_config::model::{NamedText, RuleText};
+use uniproxy_rt::{self as rt, AsyncStream, Parting};
+use uniproxy_rules::{Edits, Phase, RuleSet, TcpVerdict};
 
+use crate::client_ctx::{Around, ClientCtx, Wire};
+use crate::front_rules::{Compiler, FrontRules, carry_out, parting};
 use crate::gate::Gate;
 use crate::lb::Pool;
 use crate::meter::Meter;
 use crate::pace::Pace;
-use crate::greeting::{ClientTls, Ends};
-use crate::proxy_protocol::Tlvs;
-use crate::sessions::Session;
-use crate::stick::StickState;
 use crate::visit::Visit;
 
 /// Compiled rules of one listener.
+#[derive(Debug)]
 pub struct TcpRules {
-    connection: RuleSet,
-    session: RuleSet,
+    pub(crate) front: FrontRules,
     content: RuleSet,
     /// How many of them are `capture`.
     captures: usize,
@@ -37,63 +33,27 @@ pub struct TcpRules {
 /// The most bytes `content` rules may wait for (HAProxy: the request buffer).
 const MAX_INSPECT: usize = 16 * 1024;
 
-impl std::fmt::Debug for TcpRules {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "TcpRules({} connection, {} session, {} content)", self.connection.len(), self.session.len(), self.content.len())
-    }
-}
-
 impl TcpRules {
+    /// Whether a rule marks packets (`set-fc-mark`), which takes a right that few processes have.
+    pub fn marks_packets(&self) -> bool {
+        self.front.marks_packets() || self.content.marks_packets()
+    }
+
     /// Compiles `acls` (`name: body`) and the rule lines; every error with file:line. `set` has
     /// what all listeners share: the directory of the configuration, and the lists.
-    pub fn compile(
-        acls: &[uniproxy_config::model::NamedText],
-        lines: &[uniproxy_config::model::RuleText],
-        mut set: AclSet,
-    ) -> Result<Option<TcpRules>, String> {
+    pub fn compile(acls: &[NamedText], lines: &[RuleText], set: AclSet) -> Result<Option<TcpRules>, String> {
         if lines.is_empty() {
             return Ok(None);
         }
-        let mut errors = Vec::new();
-        for a in acls {
-            if let Err(e) = set.add_line(&format!("acl {} {}", a.name, a.body.text)) {
-                errors.push(format!("{}:{}: acl {}: {}", a.body.file, a.body.line, a.name, e.message));
-            }
-        }
-        let (mut conn, mut sess, mut cont) = (Vec::new(), Vec::new(), Vec::new());
-        for l in lines {
-            let pos = Pos { file: l.file.clone(), line: l.line as u32 };
-            let text = l.text.trim();
-            let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-            match word {
-                "connection" => conn.push((rest.trim().to_string(), pos)),
-                "session" => sess.push((rest.trim().to_string(), pos)),
-                "content" => cont.push((rest.trim().to_string(), pos)),
-                "inspect-delay" => cont.push((text.to_string(), pos)),
-                other => errors.push(format!(
-                    "{}:{}: tcp_request: expected connection, session, content or inspect-delay, got \"{other}\"",
-                    l.file, l.line
-                )),
-            }
-        }
-        let mut compile = |lines: &[(String, Pos)], phase| {
-            let refs: Vec<(&str, Pos)> = lines.iter().map(|(t, p)| (t.as_str(), p.clone())).collect();
-            match RuleSet::parse(&refs, &set, phase) {
-                Ok(r) => r,
-                Err(es) => {
-                    errors.extend(es.iter().map(|e| format!("{}: {}", e.pos, e.message)));
-                    RuleSet::parse(&[], &set, phase).expect("empty rule set")
-                }
-            }
-        };
+        let mut c = Compiler::new(acls, set);
+        let lines = c.sort(lines);
         let mut slots = Vec::new();
         let rules = TcpRules {
-            connection: compile(&conn, Phase::TcpRequestConnection),
-            session: compile(&sess, Phase::TcpRequestSession),
-            content: compile(&cont, Phase::TcpRequestContent).bind_captures(&mut slots),
+            front: FrontRules::of(&lines, &mut c),
+            content: c.rules(&lines.content, Phase::TcpRequestContent).bind_captures(&mut slots),
             captures: slots.len(),
         };
-        if errors.is_empty() { Ok(Some(rules)) } else { Err(errors.join("\n")) }
+        c.done(Some(rules))
     }
 }
 
@@ -103,8 +63,6 @@ pub struct Place<'a> {
     pub gate: &'a Gate,
     pub pool: &'a Pool,
     pub meter: &'a Meter,
-    /// What the connection has in the stick tables, when the process has any.
-    pub stick: Option<&'a StickState>,
 }
 
 impl<'a> Place<'a> {
@@ -132,138 +90,45 @@ impl<'a> Place<'a> {
     }
 }
 
-/// What tells of the way to the client.
-#[derive(Clone, Copy)]
-enum Wire<'a> {
-    /// It has just come, and may not stay.
-    New(&'a TcpStream),
-    Session(&'a Session),
-}
-
-/// What the rules see of a TCP connection.
-#[derive(Clone, Copy)]
-pub(crate) struct TcpCtx<'a> {
-    at: Place<'a>,
-    ends: Ends,
-    wire: Wire<'a>,
-    tls: Option<&'a ClientTls>,
-    announced: Option<&'a Tlvs>,
-    vars: Option<&'a Vars>,
-    payload: Option<&'a [u8]>,
-    may_change: bool,
-}
-
-impl<'a> TcpCtx<'a> {
-    /// A client that has been greeted.
-    pub(crate) fn of(at: Place<'a>, visit: &'a Visit) -> TcpCtx<'a> {
-        TcpCtx { tls: visit.tls.as_ref(), announced: visit.announced.as_ref(), vars: Some(&visit.vars), ..TcpCtx::accepted(at, visit.ends, Wire::Session(&visit.session)) }
-    }
-
-    /// One of which nothing is known but where it is from.
-    fn accepted(at: Place<'a>, ends: Ends, wire: Wire<'a>) -> TcpCtx<'a> {
-        TcpCtx { at, ends, wire, tls: None, announced: None, vars: None, payload: None, may_change: false }
-    }
-}
-
-impl Ctx for TcpCtx<'_> {
-    fn ssl_fc(&self) -> bool {
-        self.tls.is_some()
-    }
-    fn ssl_sni(&self) -> Option<&[u8]> {
-        self.tls?.sni.as_deref().map(str::as_bytes)
-    }
-    fn alpn(&self) -> Option<&[u8]> {
-        self.tls?.alpn.as_deref()
-    }
-    fn ssl_client_cert(&self) -> Option<&[u8]> {
-        self.tls?.cert.as_deref()
-    }
-    fn ssl_front_cert(&self) -> Option<&[u8]> {
-        self.tls?.own_cert()
-    }
-    fn tls_session(&self) -> Option<TlsSession> {
-        self.tls?.session
-    }
-    fn front_conn(&self) -> Option<FrontConn> {
-        Some(front_conn(self.announced))
-    }
-    fn src(&self) -> Option<SocketAddr> {
-        self.ends.client.inet()
-    }
-    fn dst(&self) -> Option<SocketAddr> {
-        self.ends.local?.inet()
-    }
+impl Around for Place<'_> {
     fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
-        self.at.counter(name, arg)
+        Place::counter(self, name, arg)
     }
     fn fact(&self, which: Fact) -> Option<Sample<'_>> {
-        match which {
-            Fact::Announced(kind) => Some(Sample::Str(self.announced?.get(kind)?.into())),
-            Fact::ClientHello | Fact::ClientChain | Fact::CrtName => self.tls?.fact(which),
-            Fact::ClientPath(what) if let Wire::New(client) = self.wire => crate::path::sample(&client.path(), what),
-            Fact::ClientSyn if let Wire::New(client) = self.wire => Some(Sample::Bin(client.handle().saved_syn()?.into())),
-            Fact::ClientPath(_) | Fact::ClientSyn | Fact::ClientGlitches | Fact::ClientStreams if let Wire::Session(session) = self.wire => {
-                session.fact(which)
-            }
-            _ => self.at.fact(which),
-        }
-    }
-    fn stick_tables(&self) -> Option<&dyn StickTables> {
-        self.at.stick.map(|s| s as &dyn StickTables)
-    }
-    fn var(&self, name: &str) -> Option<Sample<'_>> {
-        match self.vars {
-            Some(vars) => vars.get(name),
-            None => Vars::default().get(name),
-        }
-    }
-    fn req_payload(&self) -> Option<&[u8]> {
-        self.payload
-    }
-    fn payload_may_change(&self) -> bool {
-        self.may_change
+        Place::fact(self, which)
     }
 }
 
-/// What the fetches on the client's connection see of one that carries no HTTP.
-pub fn front_conn(announced: Option<&Tlvs>) -> FrontConn {
-    FrontConn { http_major: 1, received_proxy: announced.is_some(), streams_limit: Some(1) }
-}
-
-fn refused(v: &TcpVerdict) -> bool {
-    matches!(v, TcpVerdict::Reject | TcpVerdict::SilentDrop { .. } | TcpVerdict::Close)
-}
-
-/// `connection` rules, at accept, and what they set. `false`: drop the connection.
-pub(crate) fn on_connection(r: &TcpRules, at: Place<'_>, client: &TcpStream, ends: Ends, vars: &mut Vars) -> bool {
-    let mut edits = Edits::default();
-    let verdict = r.connection.eval_tcp(&TcpCtx::accepted(at, ends, Wire::New(client)), &mut Scratch::default(), &mut edits, true);
-    vars.keep(&edits);
-    !refused(&verdict)
+/// What the rules see of a client that has been greeted.
+pub(crate) fn seen<'a>(at: &'a Place<'a>, visit: &'a Visit) -> ClientCtx<'a> {
+    ClientCtx {
+        around: at,
+        ends: visit.ends,
+        wire: Wire::Session(&visit.session),
+        tls: visit.tls.as_ref(),
+        announced: visit.announced.as_ref(),
+        vars: &visit.vars,
+        stick: visit.stick.as_deref(),
+        payload: None,
+        may_change: false,
+    }
 }
 
 /// `session` and `content` rules. Reads the first bytes while `content` rules wait for them
-/// (up to `inspect-delay`) and appends them to `head`. `false`: drop the connection.
+/// (up to `inspect-delay`) and appends them to `head`. `Err`: how the client is turned away.
 pub(crate) async fn on_session_and_content(
     r: &TcpRules,
-    at: Place<'_>,
+    at: &Place<'_>,
     client: &impl AsyncStream,
     visit: &mut Visit,
     pace: &Pace,
     head: &mut Vec<u8>,
-) -> bool {
-    let mut edits = Edits::default();
-    let verdict = r.session.eval_tcp(&TcpCtx::of(at, visit), &mut Scratch::default(), &mut edits, true);
-    visit.vars.keep(&edits);
-    if refused(&verdict) {
-        return false;
-    }
-    // HAProxy counts the session after its `session` rules, for the entries tracked so far.
-    if let Some(stick) = at.stick {
-        stick.session_started();
-    }
+) -> Result<(), Parting> {
+    let (verdict, edits) = r.front.on_session(&seen(at, visit));
+    visit.follow(&edits);
+    verdict?;
     if r.content.is_empty() {
-        return true;
+        return Ok(());
     }
     let delay = r.content.inspect_delay().unwrap_or(Duration::ZERO);
     let deadline = rt::now() + delay;
@@ -272,11 +137,11 @@ pub(crate) async fn on_session_and_content(
     let mut eof = false;
     loop {
         let final_call = delay.is_zero() || eof || head.len() >= MAX_INSPECT || rt::now() >= deadline;
-        let ctx = TcpCtx { payload: Some(head), may_change: !final_call, ..TcpCtx::of(at, visit) };
+        let ctx = ClientCtx { payload: Some(head), may_change: !final_call, ..seen(at, visit) };
         match r.content.eval_tcp(&ctx, &mut scratch, &mut edits, final_call) {
             TcpVerdict::NeedMoreData if !final_call => {}
-            v => {
-                visit.vars.keep(&edits);
+            verdict => {
+                visit.follow(&edits);
                 pace.follow(edits.bandwidth());
                 let said = &mut visit.said;
                 said.level = edits.log_level();
@@ -284,7 +149,7 @@ pub(crate) async fn on_session_and_content(
                 for (_, slot, value) in edits.captures() {
                     said.captures[*slot] = Some(value.clone());
                 }
-                return !refused(&v);
+                return parting(&verdict).map_or(Ok(()), Err);
             }
         }
         let left = deadline.saturating_duration_since(rt::now());
@@ -294,6 +159,13 @@ pub(crate) async fn on_session_and_content(
             Ok(_) => eof = true,
             Err(_) => {} // delay expired: the next round is final (nothing was being read)
         }
+    }
+}
+
+impl Visit {
+    /// Does what rules want done to the client.
+    fn follow(&mut self, edits: &Edits) {
+        carry_out(edits, Wire::Session(&self.session), &mut self.ends, &mut self.vars);
     }
 }
 

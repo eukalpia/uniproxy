@@ -3,14 +3,14 @@
 
 use crate::common;
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use common::*;
 use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::TestCtx;
 use uniproxy_acl::sample::Sample;
 use uniproxy_rules::edits::LogLevel;
-use uniproxy_rules::{Edits, Expect, Phase, RuleSet, StickOp, TcpVerdict};
+use uniproxy_rules::{Edits, Phase, RuleSet, StickOp, TcpVerdict};
 
 const CON: Phase = Phase::TcpRequestConnection;
 const CNT: Phase = Phase::TcpRequestContent;
@@ -79,28 +79,6 @@ fn silent_drop_with_and_without_rst_ttl() {
 fn close_in_a_response_rule_is_final() {
     let rs = parse_ok_list(RSP, &["close", "accept"]);
     assert_eq!(once(&rs, &with_response(b"")).0, TcpVerdict::Close);
-}
-
-#[test]
-fn switch_mode_http_with_and_without_proto() {
-    let rs = parse_ok_list(CNT, &["switch-mode http"]);
-    assert_eq!(once(&rs, &conn()).0, TcpVerdict::SwitchHttp { proto: None });
-    let rs = parse_ok_list(CNT, &["switch-mode http proto h2"]);
-    assert_eq!(
-        once(&rs, &conn()).0,
-        TcpVerdict::SwitchHttp {
-            proto: Some("h2".into())
-        }
-    );
-}
-
-#[test]
-fn use_service_is_final_and_names_the_service() {
-    let rs = parse_ok_list(CNT, &["use-service prometheus-exporter", "reject"]);
-    assert_eq!(
-        once(&rs, &conn()).0,
-        TcpVerdict::UseService("prometheus-exporter".into())
-    );
 }
 
 #[test]
@@ -226,10 +204,50 @@ fn gpc_value_can_be_an_expression() {
 
 #[test]
 fn set_src_and_set_dst_record_the_addresses() {
-    let rs = parse_ok_list(CON, &["set-src src", "set-dst dst"]);
+    let rs = parse_ok_list(CON, &["set-src dst", "set-dst str(2001:db8::7)", "set-dst-port int(65537)"]);
+    let (ctx, (_, edits)) = (conn(), once(&rs, &conn()));
+    let (src, dst) = (ctx.src.unwrap(), ctx.dst.unwrap());
+    let changed = edits.client();
+    assert_eq!(changed.src.over(Some(src)), Some(SocketAddr::new(ip("198.51.100.1"), src.port())), "the port stays");
+    assert_eq!(changed.dst.over(Some(dst)), Some(SocketAddr::new(ip("2001:db8::7"), 1)));
+}
+
+#[test]
+fn a_rule_sees_the_address_that_one_before_it_has_set() {
+    let rs = parse_ok_list(CON, &["set-src str(203.0.113.9)", "set-src-port int(7)", "reject if { src 203.0.113.9 } { src_port 7 }"]);
+    assert_eq!(once(&rs, &conn()).0, TcpVerdict::Reject);
+}
+
+#[test]
+fn an_address_without_a_usable_value_stays() {
+    let rs = parse_ok_list(CON, &["set-src str(nonsense)", "set-dst var(sess.none)"]);
     let (_, edits) = once(&rs, &conn());
-    assert_eq!(edits.src(), Some(ip("192.0.2.1")));
-    assert_eq!(edits.dst(), Some(ip("198.51.100.1")));
+    assert!(!edits.client().src.is_moved() && !edits.client().dst.is_moved());
+}
+
+#[test]
+fn a_client_without_an_address_gets_one() {
+    let moved = |rules: &[&str]| once(&parse_ok_list(CON, rules), &conn()).1.client().src.over(None);
+    assert_eq!(moved(&["set-src str(192.0.2.9)"]), Some("192.0.2.9:0".parse().unwrap()));
+    assert_eq!(moved(&["set-src-port int(81)"]), Some("0.0.0.0:81".parse().unwrap()));
+    assert_eq!(moved(&[]), None);
+}
+
+#[test]
+fn the_type_of_service_is_a_number_or_an_expression() {
+    for (rule, tos) in [("set-fc-tos 0x20", 0x20), ("set-tos 040", 0x20), ("set-fc-tos 32", 0x20), ("set-fc-tos int(16)", 16)] {
+        let (_, edits) = once(&parse_ok_list(CON, &[rule]), &conn());
+        assert_eq!(edits.client().tos, Some(tos), "{rule}");
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn the_mark_has_32_bits() {
+    for (rule, mark) in [("set-fc-mark 0xffffffff", u32::MAX), ("set-mark 7", 7), ("set-fc-mark int(-1)", u32::MAX)] {
+        let (_, edits) = once(&parse_ok_list(CON, &[rule]), &conn());
+        assert_eq!(edits.client().mark, Some(mark), "{rule}");
+    }
 }
 
 #[test]
@@ -237,10 +255,9 @@ fn expect_records_the_connection_setting() {
     let rs = parse_ok_list(CON, &["expect-proxy layer4 if { src 192.0.2.0/24 }"]);
     let (v, edits) = once(&rs, &conn());
     assert_eq!(v, TcpVerdict::Continue);
-    assert_eq!(edits.expect(), Some(Expect::Proxy));
-    let rs = parse_ok_list(CON, &["expect-netscaler-cip layer4"]);
-    let (_, edits) = once(&rs, &conn());
-    assert_eq!(edits.expect(), Some(Expect::NetScalerCip));
+    assert!(edits.expects_proxy());
+    let rs = parse_ok_list(CON, &["expect-proxy layer4 if { src 198.51.100.0/24 }"]);
+    assert!(!once(&rs, &conn()).1.expects_proxy());
 }
 
 #[test]

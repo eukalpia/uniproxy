@@ -3,7 +3,8 @@
 //!
 //! Rules run in order. A rule whose condition holds runs its action. A final action ends the
 //! evaluation: `allow` with [`Verdict::Continue`], `deny`, `return`, `tarpit`, `auth` and
-//! `redirect` with [`Verdict::Respond`]. The others record their effect in [`Edits`] and the
+//! `redirect` with [`Verdict::Respond`], `reject` and `silent-drop` with verdicts of their own. The
+//! others record their effect in [`Edits`] and the
 //! next rule runs. Every condition and every format sees the original message with the edits
 //! so far laid over it ([`EditedCtx`]), as HAProxy applies actions immediately.
 
@@ -12,6 +13,7 @@ use uniproxy_acl::conv::Scratch;
 use uniproxy_acl::ctx::Ctx;
 use uniproxy_acl::sample::Sample;
 use self::bandwidth::bandwidth_of;
+use self::client::change_client;
 use crate::edits::{EditedCtx, Edits, StickOp, Suspend, TimeoutKind};
 use crate::logfmt::{LogFmt, RuleInfo, put_sample};
 use crate::rule::{Action, ReplyKind, RuleSet, StickAction};
@@ -23,12 +25,14 @@ use self::stick::{apply_stick, stick_value};
 use self::timing::{retries_of, suspension_of, time_of};
 
 mod bandwidth;
+mod client;
 mod headers;
 mod lists;
 mod reply;
 mod stick;
 mod tcp;
 mod timing;
+mod value;
 
 pub use reply::{Reply, reason_phrase};
 pub use tcp::TcpVerdict;
@@ -40,6 +44,11 @@ pub enum Verdict {
     Continue,
     /// Stop and answer with this reply instead of forwarding.
     Respond(Reply),
+    /// `reject`: break off the connection of the client. It gets no answer.
+    Reject,
+    /// `silent-drop [rst-ttl n]`: the same, and the client is not even to notice. `hops`: how far
+    /// a reset may get.
+    Vanish { hops: Option<u8> },
 }
 
 enum Flow {
@@ -129,6 +138,8 @@ impl RuleSet {
         let response = self.phase.is_response();
         match action {
             Action::Allow => return Flow::Stop(Verdict::Continue),
+            Action::Reject => return Flow::Stop(Verdict::Reject),
+            Action::SilentDrop { rst_ttl } => return Flow::Stop(Verdict::Vanish { hops: *rst_ttl }),
             Action::Reply(spec) => {
                 // `set-timeout tarpit` before the rule replaces the route's delay.
                 let delay = (spec.kind == ReplyKind::Tarpit).then(|| edits.timeout(TimeoutKind::Tarpit).unwrap_or(self.tarpit_delay));
@@ -289,18 +300,14 @@ impl RuleSet {
                     edits.set_bandwidth(limit);
                 }
             }
+            // (Nothing is still to come: `ctx` says so.)
+            Action::Client(action) => {
+                let _ = change_client(action, ctx, ctx.payload_may_change(), scratch, edits);
+            }
             // Stopped in `eval_from`, before `run` sees them.
             Action::Pause(_) | Action::WaitForBody { .. } => {}
             // TCP-only actions: the parser never puts them in an HTTP rule set.
-            Action::TcpAccept
-            | Action::TcpReject
-            | Action::SilentDrop { .. }
-            | Action::Close
-            | Action::Expect(_)
-            | Action::SwitchMode { .. }
-            | Action::UseService(_)
-            | Action::SetSrc(_)
-            | Action::SetDst(_) => {}
+            Action::TcpAccept | Action::Close | Action::ExpectProxy => {}
             Action::Track { counter, table, expr } => {
                 let key = {
                     let view = EditedCtx::new(ctx, &*edits);

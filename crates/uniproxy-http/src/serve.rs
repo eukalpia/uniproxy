@@ -3,8 +3,9 @@
 
 use std::rc::Rc;
 
-use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
+use uniproxy_core::client_ctx::Wire;
+use uniproxy_core::front_rules::Guest;
 use uniproxy_core::greeting::{ClientTls, Ends, Greeting, handshake_error, read_greeting};
 use uniproxy_core::proxy_protocol::Tlvs;
 use uniproxy_core::sessions::{Door, Session};
@@ -24,18 +25,26 @@ pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
 /// that rules and logs see. Clients without a valid header are closed.
 pub async fn serve_http_with(accept: LocalAccept, worker: Rc<Worker>, proxy_protocol: bool) {
     let _alive = rt::AcceptLoop::enter();
-    let gate = worker.svc.gate(false);
-    let door = Door::of(gate);
+    let door = Door::of(worker.svc.gate(false));
     while let Some(Ok((client, peer))) = accept.accept_until_shutdown().await {
-        let place = gate.enter().await;
-        let (since, session) = (rt::now(), Session::begin(&door, &client, peer));
+        let ends = Ends { client: peer, local: client.bound_to() };
+        let (place, guest) = match worker.admit(false, Wire::New(&client), ends).await {
+            Ok(admitted) => admitted,
+            Err(how) => {
+                client.handle().part(how);
+                continue;
+            }
+        };
+        let (since, session) = (rt::now(), Session::begin(&door, &client, guest.ends.client));
         let w = worker.clone();
         rt::spawn(async move {
             let _place = place;
-            let Some(Met { ends, announced, early }) = meet(&client, peer, proxy_protocol, false, &w).await else { return };
-            session.is_of(ends.client);
-            let conn = ClientConn { announced, ready: rt::now(), ..ClientConn::plain(ends, since, session) };
-            serve_connection(client, early, conn, &w).await
+            let Some(Met { guest, announced, early }) = meet(&client, guest, proxy_protocol, false, &w).await else { return };
+            session.is_of(guest.ends.client);
+            let mut conn = ClientConn { announced, ready: rt::now(), ..ClientConn::of(guest, since, session) };
+            if w.welcomes(&mut conn) {
+                serve_connection(client, early, conn, &w).await
+            }
         });
     }
 }
@@ -55,29 +64,38 @@ pub async fn serve_https_with(
     proxy_protocol: bool,
 ) {
     let _alive = rt::AcceptLoop::enter();
-    let gate = worker.svc.gate(true);
-    let door = Door::of(gate);
+    let door = Door::of(worker.svc.gate(true));
     while let Some(Ok((tcp, peer))) = accept.accept_until_shutdown().await {
-        let place = gate.enter().await;
-        let (since, session) = (rt::now(), Session::begin(&door, &tcp, peer));
+        let ends = Ends { client: peer, local: tcp.bound_to() };
+        let (place, guest) = match worker.admit(true, Wire::New(&tcp), ends).await {
+            Ok(admitted) => admitted,
+            Err(how) => {
+                tcp.handle().part(how);
+                continue;
+            }
+        };
+        let (since, session) = (rt::now(), Session::begin(&door, &tcp, guest.ends.client));
         let (w, tls) = (worker.clone(), tls.clone());
         rt::spawn(async move {
             let _place = place;
-            let Some(Met { ends, announced, early }) = meet(&tcp, peer, proxy_protocol, true, &w).await else { return };
-            session.is_of(ends.client);
+            let Some(Met { guest, announced, early }) = meet(&tcp, guest, proxy_protocol, true, &w).await else { return };
+            session.is_of(guest.ends.client);
             let limit = w.svc.opts.handshake_timeout;
             let client = match uniproxy_tls::TlsStream::accept_with(tcp, early, |sni| tls.for_sni(sni), limit).await {
                 Ok(client) => client,
-                Err(e) => return w.lost(ends, true, handshake_error(&e)),
+                Err(e) => return w.lost(guest.ends, true, handshake_error(&e)),
             };
             let h2 = client.alpn() == Some(b"h2");
-            let conn = ClientConn {
+            let mut conn = ClientConn {
                 tls: Some(Rc::new(ClientTls::of(&client))),
                 speaks: if h2 { Speaks::Http2 } else { Speaks::Http1 },
                 announced,
                 ready: rt::now(),
-                ..ClientConn::plain(ends, since, session)
+                ..ClientConn::of(guest, since, session)
             };
+            if !w.welcomes(&mut conn) {
+                return;
+            }
             if h2 && w.svc.opts.h2_enabled {
                 crate::h2::serve_h2(client, rt::small_buf_pool().get(), conn, w).await;
             } else {
@@ -138,25 +156,24 @@ impl TlsConfigs {
 
 /// A new connection, before its first own byte.
 struct Met {
-    ends: Ends,
+    guest: Guest,
     /// The fields of the PROXY header, if the client sends one.
     announced: Option<Tlvs>,
     /// What has already come after the header.
     early: Option<Buf>,
 }
 
-/// Who is at the ends of a new connection: those of the socket, or with `proxy_protocol` what the
-/// PROXY header says that the client sent first (read within the head timeout). `None` closes the
-/// connection.
-async fn meet(client: &rt::TcpStream, peer: Addr, proxy_protocol: bool, tls: bool, w: &Rc<Worker>) -> Option<Met> {
-    let ends = Ends { client: peer, local: client.bound_to() };
-    if !proxy_protocol {
-        return Some(Met { ends, announced: None, early: None });
+/// Who is at the ends of a new connection: those of the socket, or with `proxy_protocol`, or if a
+/// rule expects it, what the PROXY header says that the client sent first (read within the head
+/// timeout). `None` closes the connection.
+async fn meet(client: &rt::TcpStream, guest: Guest, proxy_protocol: bool, tls: bool, w: &Rc<Worker>) -> Option<Met> {
+    if !proxy_protocol && !guest.expects_proxy {
+        return Some(Met { guest, announced: None, early: None });
     }
-    match read_greeting(client, ends, w.svc.opts.head_timeout).await {
-        Ok(Greeting { ends, tlvs, rest }) => Some(Met { ends, announced: Some(tlvs), early: rest }),
+    match read_greeting(client, guest.ends, w.svc.opts.head_timeout).await {
+        Ok(Greeting { ends, tlvs, rest }) => Some(Met { guest: Guest { ends, ..guest }, announced: Some(tlvs), early: rest }),
         Err(e) => {
-            w.lost(ends, tls, e);
+            w.lost(guest.ends, tls, e);
             None
         }
     }

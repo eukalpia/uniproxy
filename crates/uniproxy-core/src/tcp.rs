@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 use uniproxy_buf::Buf;
 use uniproxy_config::model::ProxyProtocol;
 use uniproxy_rt::{self as rt, AsyncStream, Leaving, LocalAccept, TcpStream};
-use uniproxy_rules::Vars;
 use uniproxy_tls::{Conn, TlsStream};
 
 use crate::announce::Client;
@@ -18,10 +17,11 @@ use crate::lb::{Lease, PickError, Picker, in_line};
 use crate::meter::Meter;
 use crate::pace::{Pace, Way};
 use crate::pipe::{End, Patience, pipe_at};
+use crate::client_ctx::Wire;
+use crate::front_rules::Guest;
 use crate::greeting::{ClientTls, Ends, Greeting, handshake_error, read_greeting};
 use crate::sessions::{Door, Session};
-use crate::stick::StickState;
-use crate::tcp_rules::{self, Place, TcpCtx, TcpRules};
+use crate::tcp_rules::{self, Place, TcpRules};
 use crate::visit::{Journal, Reported};
 
 /// PROXY protocol version sent to servers.
@@ -94,36 +94,39 @@ pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>,
     let _alive = rt::AcceptLoop::enter();
     while let Some(Ok((client, peer))) = accept.accept_until_shutdown().await {
         let connected = meter.connected();
-        let ends = Ends { client: peer, local: client.bound_to() };
         // `tcp-request connection` rules come before anything is read or kept: they are there to
         // make a flood cheap, so whom they turn away gets no line in the log either.
-        let mut vars = Vars::default();
-        let stick = cfg.stick.as_ref().map(|s| Rc::new(StickState::tcp(s.tables.clone(), s.epoch)));
+        let mut guest = Guest::new(Ends { client: peer, local: client.bound_to() }, cfg.stick.as_ref());
         let welcome = || match &cfg.rules {
-            Some(rules) => tcp_rules::on_connection(rules, Place { gate: &cfg.gate, pool: picker.pool(), meter: &meter, stick: stick.as_deref() }, &client, ends, &mut vars),
-            None => true,
+            Some(rules) => rules.front.on_connection(&Place { gate: &cfg.gate, pool: picker.pool(), meter: &meter }, Wire::New(&client), &mut guest),
+            None => Ok(()),
         };
-        let Some(place) = cfg.gate.enter_if(welcome).await else {
-            meter.denied();
-            continue;
+        let place = match cfg.gate.enter_if(welcome).await {
+            Ok(place) => place,
+            Err(how) => {
+                client.handle().part(how);
+                meter.denied();
+                continue;
+            }
         };
-        let session = Session::begin(&door, &client, peer);
+        let session = Session::begin(&door, &client, guest.ends.client);
         let (picker, cfg, meter, journal) = (picker.clone(), cfg.clone(), meter.clone(), journal.clone());
         rt::spawn(async move {
             let (_place, _connected) = (place, connected);
-            let visit = Reported::new(ends, vars, session.clone(), journal, stick);
+            let expects_proxy = cfg.accept_proxy || guest.expects_proxy;
+            let visit = Reported::new(guest, session.clone(), journal);
             // Dropped where it is when the session is killed: that is logged as such.
-            session.unless_killed(pin!(handle(client, visit, &picker, &cfg, &meter))).await;
+            session.unless_killed(pin!(handle(client, visit, expects_proxy, &picker, &cfg, &meter))).await;
         });
     }
 }
 
-async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &TcpProxyConfig, meter: &Meter) {
+async fn handle(client: TcpStream, mut visit: Reported, expects_proxy: bool, picker: &Picker, cfg: &TcpProxyConfig, meter: &Meter) {
     let stick = visit.stick.clone();
-    let at = Place { gate: &cfg.gate, pool: picker.pool(), meter, stick: stick.as_deref() };
+    let at = Place { gate: &cfg.gate, pool: picker.pool(), meter };
     // 1. Who the client really is.
     let mut early = None;
-    if cfg.accept_proxy {
+    if expects_proxy {
         let Greeting { ends, tlvs, rest } = match read_greeting(&client, visit.ends, cfg.proxy_header_timeout).await {
             Ok(greeting) => greeting,
             Err(e) => {
@@ -158,8 +161,9 @@ async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &T
     let mut data = early.map(|b: Buf| b.as_slice().to_vec()).unwrap_or_default();
     let pace = Pace::default();
     if let Some(r) = &cfg.rules
-        && !tcp_rules::on_session_and_content(r, at, &client, &mut visit, &pace, &mut data).await
+        && let Err(how) = tcp_rules::on_session_and_content(r, &at, &client, &mut visit, &pace, &mut data).await
     {
+        visit.session.part(how);
         visit.end = "PR";
         meter.denied();
         return;
@@ -244,7 +248,7 @@ async fn connect_with_retries(
         let started = Instant::now();
         let alpn = visit.tls.as_ref().and_then(|t| t.alpn.as_deref());
         let client = visit.ends.local.map(|dst| Client { src: visit.ends.client, dst, alpn });
-        let announced = server.introduction().announce(client, Some(&TcpCtx::of(at, visit)));
+        let announced = server.introduction().announce(client, Some(&tcp_rules::seen(&at, visit)));
         let connected = crate::upstream::connect_with(server, server.tls.as_ref(), announced, cfg.connect_timeout, &cfg.server_opts).await;
         visit.connect = Some(visit.connect.unwrap_or_default() + started.elapsed());
         match connected {

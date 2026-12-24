@@ -25,6 +25,7 @@ mod exchange;
 mod fields;
 pub mod failure_log;
 mod fastcgi;
+mod front;
 mod h1;
 mod h2;
 mod h3;

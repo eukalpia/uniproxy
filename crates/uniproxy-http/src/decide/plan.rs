@@ -17,7 +17,7 @@ use crate::io::Idle;
 use crate::exchange::CompressReq;
 use crate::fastcgi::Asked;
 use crate::head::{self, Outgoing, method_bytes, own_response};
-use crate::reply::{self, Halt, OwnReply, ReqSnapshot};
+use crate::reply::{self, Halt, Over, OwnReply, ReqSnapshot};
 use crate::service::{ProxyRoute, RouteRt};
 use crate::stick::Sticking;
 use crate::txn::Txn;
@@ -176,7 +176,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     let pace = edits.map(|e| Pace::of(e.bandwidth())).unwrap_or_default();
     let (cache_ticket, cache_inval) = match if upgrade { Ok((None, None)) } else { cache(d, &req, host) } {
         Ok(cached) => cached,
-        Err(bytes) => return Err(Halt::Reply(OwnReply { bytes, close: d.close, delay: None, cached: true, pace })),
+        Err(bytes) => return Err(Halt::Over(Over::Reply(OwnReply { cached: true, pace, ..OwnReply::of(bytes, d.close) }))),
     };
     Ok(Plan {
         route,

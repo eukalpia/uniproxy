@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use uniproxy_core::pace::Pace;
 use uniproxy_h1::{Header, Request, Status, Version, parse_response};
+use uniproxy_rt::Parting;
 
 use crate::client_conn::ClientConn;
 use crate::ctx::{ReqCtx, ResCtx};
@@ -23,16 +24,25 @@ use crate::txn::Txn;
 
 /// Why a request does not go to a server, or not yet.
 pub(crate) enum Halt {
-    /// The proxy answers itself.
-    Reply(OwnReply),
+    Over(Over),
     /// The request is decided again after a wait. The rules go on from `resume`; without it
     /// none has run yet.
     Wait { why: Wait, resume: Option<Box<Resume>> },
 }
 
+/// How a request ends without a server.
+pub(crate) enum Over {
+    /// The proxy answers itself.
+    Reply(OwnReply),
+    /// Nobody answers: a rule breaks off the whole connection (`reject`, `silent-drop`).
+    Part(Parting),
+}
+
 /// An answer of the proxy itself, as an HTTP/1.1 message.
 pub(crate) struct OwnReply {
     pub bytes: Vec<u8>,
+    /// A rule has refused the request.
+    pub denied: bool,
     /// The connection ends afterwards.
     pub close: bool,
     /// The client is held this long first (`tarpit`).
@@ -63,7 +73,13 @@ pub(crate) struct Resume {
 
 impl Halt {
     pub(crate) fn reply(bytes: Vec<u8>, close: bool) -> Halt {
-        Halt::Reply(OwnReply { bytes, close, delay: None, cached: false, pace: Pace::default() })
+        Halt::Over(Over::Reply(OwnReply::of(bytes, close)))
+    }
+}
+
+impl OwnReply {
+    pub(crate) fn of(bytes: Vec<u8>, close: bool) -> OwnReply {
+        OwnReply { bytes, denied: false, close, delay: None, cached: false, pace: Pace::default() }
     }
 }
 

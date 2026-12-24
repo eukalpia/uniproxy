@@ -193,6 +193,15 @@ impl Services {
         }
     }
 
+    /// Whether this process, as the user that it runs as from now on, may do what the rules want.
+    pub(crate) fn check_rights(&self) -> Result<(), String> {
+        let marks = self.http.as_ref().is_some_and(|h| h.svc.marks_packets()) || self.tcp.iter().any(|l| l.cfg.rules.as_ref().is_some_and(|r| r.marks_packets()));
+        if !marks {
+            return Ok(());
+        }
+        rt::may_mark().map_err(|e| format!("set-fc-mark: this process may not mark packets ({e}): it needs CAP_NET_ADMIN"))
+    }
+
     /// Starts this thread's share. Work that must happen once is done by thread 0.
     pub(crate) fn run_on(&self, ctx: &ThreadCtx) {
         let first = ctx.index == 0;

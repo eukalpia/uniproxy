@@ -24,7 +24,7 @@ fn header_values(list: Option<&[(Vec<u8>, Vec<u8>)]>) -> Vec<(String, String)> {
 fn reply(v: &Verdict) -> &uniproxy_rules::Reply {
     match v {
         Verdict::Respond(r) => r,
-        Verdict::Continue => panic!("expected a reply"),
+        other => panic!("expected a reply, not {other:?}"),
     }
 }
 
@@ -47,6 +47,30 @@ fn allow_stops_evaluation_of_the_remaining_rules() {
         edits.request_headers().is_none(),
         "rules after allow must not run"
     );
+}
+
+#[test]
+fn a_connection_that_is_broken_off_gets_no_other_rule() {
+    for (rule, verdict) in [
+        ("reject", Verdict::Reject),
+        ("reject no-warn", Verdict::Reject),
+        ("silent-drop", Verdict::Vanish { hops: None }),
+        ("silent-drop rst-ttl 3 no-warn", Verdict::Vanish { hops: Some(3) }),
+    ] {
+        let rs = parse(Phase::Request, &[rule, "set-header X-After yes"]).expect("parses");
+        let (v, edits) = run(&rs, &request());
+        assert_eq!(v, verdict, "{rule}");
+        assert!(edits.request_headers().is_none(), "{rule}");
+    }
+    let rs = parse(Phase::Response, &["silent-drop"]).expect("parses");
+    assert_eq!(run(&rs, &request()).0, Verdict::Vanish { hops: None });
+}
+
+#[test]
+fn the_address_of_the_client_moves_for_the_rules_that_follow() {
+    let rs = parse(Phase::Request, &["set-src str(203.0.113.9)", "set-src-port int(7)", "set-header X-Who %[src]:%[src_port]"]).expect("parses");
+    let (_, edits) = run(&rs, &request());
+    assert!(header_values(edits.request_headers()).contains(&("X-Who".into(), "203.0.113.9:7".into())));
 }
 
 #[test]

@@ -10,6 +10,13 @@
 //! - `Value`: the value.
 
 use crate::sample::Sample;
+use crate::{conv, fetch};
+
+/// Whether the first argument of the fetch or converter `name` is a stick table, and has to be
+/// there: `src_conn_rate(per_ip)`.
+pub fn takes_table(name: &str) -> bool {
+    fetch::takes_table(name) || conv::takes_table(name)
+}
 
 /// A stick-table action of a rule (`track-sc*`, `sc-inc-gpc*`, `sc-set-gpt*`, `sc-add-gpc`).
 #[derive(Debug, Clone, Copy)]

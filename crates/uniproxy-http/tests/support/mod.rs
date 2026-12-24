@@ -335,10 +335,18 @@ pub fn one(addr: SocketAddr, req: &[u8]) -> Option<Resp> {
     read_resp(&mut s, &mut Vec::new(), req.starts_with(b"HEAD "))
 }
 
-/// True if the server closes the connection (EOF) within the read timeout.
+/// True if the server closes the connection (EOF, or a reset) within the read timeout.
 pub fn closed(s: &mut StdStream) -> bool {
     let mut b = [0u8; 1];
-    matches!(s.read(&mut b), Ok(0) | Err(_))
+    match s.read(&mut b) {
+        Ok(n) => n == 0,
+        Err(e) => !is_late(&e),
+    }
+}
+
+/// The read timeout is over.
+fn is_late(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
 }
 
 /// Waits until the access log at `path` has `n` lines: a request's line follows its response.

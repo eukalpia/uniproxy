@@ -19,7 +19,7 @@ use crate::time::format_ms;
 use std::fmt::Write;
 use uniproxy_config::model::{
     Action, Address, Balance, Compress, CompressAlgo, Dns, EmailAlerts, FastcgiAppDef, FastcgiSource, FastcgiUse,
-    HashConfig, HashFunction, HashMethod, MailersDef, PathMatch, Period, RateKey, RateLimit, Route, Site, SiteCache,
+    HashConfig, HashFunction, HashMethod, MailersDef, PathMatch, Route, Site, SiteCache,
     SyslogLevel, TcpListener, TcpTimeouts, Timeouts, TlsMode, TlsPolicy, UserPassword, UserlistDef, ValueMatch,
 };
 
@@ -78,19 +78,6 @@ fn balance(b: &Balance) -> String {
         Balance::UrlParam(name) => format!("url_param:{name}"),
         Balance::First => "first".into(),
     }
-}
-
-fn rate(r: &RateLimit) -> String {
-    let unit = match r.period {
-        Period::Second => "s",
-        Period::Minute => "m",
-        Period::Hour => "h",
-    };
-    let key = match &r.key {
-        RateKey::Ip => "ip".to_string(),
-        RateKey::Header(name) => format!("header:{name}"),
-    };
-    format!("{}/{unit} per {key}", r.count)
 }
 
 fn path(p: &PathMatch) -> String {
@@ -309,10 +296,11 @@ fn peers(out: &mut String, list: &[uniproxy_config::model::PeersDef]) {
         }
         let _ = writeln!(out, "    members:");
         for m in &p.members {
-            let addr = match m.address {
+            let addr = match &m.address {
                 uniproxy_config::model::Address::Ip(a) => a.to_string(),
                 uniproxy_config::model::Address::Any { port } => format!(":{port}"),
-                _ => continue,
+                uniproxy_config::model::Address::Name { host, port } => format!("{host}:{port}"),
+                uniproxy_config::model::Address::Unix(_) => continue,
             };
             let _ = writeln!(out, "      {}: {{address: {}}}", quote(&m.name), quote(&addr));
         }
@@ -394,9 +382,6 @@ fn site(out: &mut String, s: &Site) {
         // HAProxy serves both schemes unless the config says otherwise.
         let _ = writeln!(out, "    http: serve");
     }
-    if let Some(r) = &s.rate_limit {
-        let _ = writeln!(out, "    rate_limit: {}", quote(&rate(r)));
-    }
     acl_block(out, "    ", &s.acls);
     rule_list(out, "    ", "http_request", &s.http_request);
     rule_list(out, "    ", "http_response", &s.http_response);
@@ -467,6 +452,8 @@ fn tcp(out: &mut String, l: &TcpListener, top: &TlsPolicy) {
 pub fn render(built: &Built) -> String {
     let mut out = String::new();
     out.push_str(&listen::listen(&built.http, &built.https, &built.http_opts, &built.https_opts, &built.http3));
+    acl_block(&mut out, "  ", &built.front.acls);
+    rule_list(&mut out, "  ", "tcp_request", &built.front.rules);
     if let Some(t) = listen::tls(&built.tls, &built.tls_certs, &built.sni, &built.acme) {
         out.push_str(&t);
     }

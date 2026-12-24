@@ -65,6 +65,7 @@ mod suite_names;
 mod timer;
 mod wants;
 
+pub(crate) use args::takes_table;
 pub use args::{ArgError, check_args};
 pub use process::{Process, set_process};
 pub(crate) use args::check_names;

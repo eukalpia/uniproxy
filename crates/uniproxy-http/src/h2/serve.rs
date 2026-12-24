@@ -47,6 +47,10 @@ impl Side for Client {
         })));
     }
 
+    fn heard(link: &Link<Self>) {
+        link.side.heard_glitches(link.glitches());
+    }
+
     /// Nobody waits for the response any more: the task ends wherever it is.
     fn ended(stream: &Served, _: End) {
         if let Some(task) = stream.task.take() {

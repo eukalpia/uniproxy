@@ -1,7 +1,6 @@
 //! Правила `http-request` / `http-response`: нативные и переносимые как есть.
 
 use super::cache::cache_ref;
-use super::stick_table::track;
 use super::{CondSrc, Ctx, Proxy};
 use crate::lexer::Word;
 use crate::sections::Directive;
@@ -21,10 +20,6 @@ pub enum HttpAction {
     },
     DelHeader {
         name: String,
-    },
-    /// `deny`: при условии `sc_http_req_rate` — лимит частоты, иначе переносится как есть.
-    Deny {
-        text: String,
     },
     /// Правило, которое переносится в `http_request` (`response: false`) или `http_response`
     /// (`response: true`) без изменений. `text` — исходный текст без ключевого слова.
@@ -46,9 +41,8 @@ pub struct HttpRule {
 }
 
 /// `http-request ...`. Нативно переводятся: `redirect location` с абсолютным адресом (фронтенд),
-/// `set-header` / `del-header` без условия и с постоянным значением, `track-sc0`, `cache-use`,
-/// `deny` по счётчику (лимит частоты — в `routes`). Всё остальное уходит в `http_request`
-/// как есть: синтаксис проверяет UniProxy при сборке, ошибка даётся с номером строки.
+/// `set-header` / `del-header` без условия и с постоянным значением, `cache-use`.
+/// Всё остальное уходит в `http_request` как есть: синтаксис проверяет UniProxy при сборке, ошибка даётся с номером строки.
 pub(super) fn http_request(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
     let line = d.line;
     let args = &d.words[1..];
@@ -96,32 +90,7 @@ pub(super) fn http_request(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inher
                 _ => push_verbatim(p, d, false, inherited),
             }
         }
-        "track-sc0" => {
-            if !frontend {
-                if !inherited {
-                    cx.diags
-                        .error(line, "http-request track-sc0 в backend не переносится");
-                }
-                return;
-            }
-            track(p, rest, line, cx);
-        }
         "cache-use" => cache_ref(p, rest, line, cx, false),
-        "deny" => {
-            let cond = match rest {
-                [kw, c @ ..] if kw.is("if") && !c.is_empty() => CondSrc::Words(c.to_vec(), line),
-                _ => CondSrc::Always,
-            };
-            p.http_rules.push(HttpRule {
-                frontend,
-                inherited,
-                action: HttpAction::Deny {
-                    text: d.tail(1).to_string(),
-                },
-                cond,
-                line,
-            });
-        }
         _ => push_verbatim(p, d, false, inherited),
     }
 }

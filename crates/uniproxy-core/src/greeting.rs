@@ -12,6 +12,7 @@ use uniproxy_acl::sample::Sample;
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, TcpStream};
+use uniproxy_rules::ClientEdits;
 use uniproxy_tls::{Negotiated, Presented, TlsStream};
 
 use crate::proxy_protocol::{self, ProxyError, ProxyInfo, Tlvs};
@@ -29,6 +30,18 @@ impl Ends {
         match info {
             ProxyInfo::Proxied(h) => Ends { client: h.src.into(), local: Some(h.dst.into()) },
             ProxyInfo::Local => self,
+        }
+    }
+
+    /// Where rules have moved them (`set-src`, `set-dst`).
+    pub fn moved(&mut self, by: &ClientEdits) {
+        if by.src.is_moved()
+            && let Some(client) = by.src.over(self.client.inet())
+        {
+            self.client = client.into();
+        }
+        if by.dst.is_moved() {
+            self.local = by.dst.over(self.local.and_then(Addr::inet)).map(Addr::from);
         }
     }
 }

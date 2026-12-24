@@ -194,6 +194,18 @@ impl Client {
         }
     }
 
+    /// Whether the proxy ends the connection, whatever comes before.
+    pub fn closed(&mut self) -> bool {
+        let mut b = [0u8; 65536];
+        loop {
+            match self.s.read(&mut b) {
+                Ok(0) => return true,
+                Ok(_) => {}
+                Err(e) => return !super::is_late(&e),
+            }
+        }
+    }
+
     fn receive(&mut self) {
         self.release();
         let mut b = [0u8; 65536];

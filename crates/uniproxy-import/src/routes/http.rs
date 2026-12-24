@@ -6,8 +6,7 @@ use super::default_target;
 use super::headers::{backend_header_rules, frontend_header_rules, headers_from};
 use super::health::health_of;
 use super::host::{host_of, matcher_of};
-use super::rate::rate_of;
-use super::rules::{check_front_native, header_order, is_rate, rule_dnf, rule_text, silent_dnf, verbatim_texts};
+use super::rules::{check_front_native, header_order, rule_dnf, rule_text, silent_dnf, verbatim_texts};
 use super::listen::client_auth_of;
 use super::site::{build_site, tls_of, SiteBase};
 use super::site_opts;
@@ -54,10 +53,6 @@ fn http_front_checks(p: &Proxy, cx: &mut Ctx<'_>) -> bool {
         cx.diags.warn(p.line, "фронтенд без bind: сайты не созданы");
         return false;
     }
-    if let Some(r) = p.tcp_rules.iter().find(|r| !r.inherited) {
-        cx.diags.error(r.line, "tcp-request в HTTP-фронтенде не переносится: UniProxy принимает соединения в TCP-листенере");
-        return false;
-    }
     true
 }
 
@@ -77,11 +72,6 @@ pub(super) fn http_frontend(
         None => return Vec::new(),
     };
 
-    let rate = match rate_of(p, cx) {
-        Some(r) => r,
-        None => return Vec::new(),
-    };
-
     let front_rules: Vec<&HttpRule> = p.http_rules.iter().filter(|r| r.frontend).collect();
     header_order(&front_rules, cx);
     let FrontRules { mut alts, http_request, http_response } = front_alternatives(p, &front_rules, cx);
@@ -96,14 +86,7 @@ pub(super) fn http_frontend(
     }
     let mut hosts = host_list(&alts);
     if let Some(line) = any_host(&alts) {
-        if rate.is_some() && !hosts.is_empty() {
-            cx.diags.warn(
-                line,
-                "хосты, которых нет в правилах фронтенда, не обслуживаются: лимит частоты в UniProxy задаётся на сайт, а в HAProxy он один на все хосты",
-            );
-        } else {
-            hosts.push(("*".into(), line));
-        }
+        hosts.push(("*".into(), line));
     }
 
     let client_auth = match client_auth_of(p, cx) {
@@ -111,7 +94,7 @@ pub(super) fn http_frontend(
         Err(()) => return Vec::new(),
     };
     let headers_front = frontend_header_rules(p);
-    let base = SiteBase { tls, rate, http_request, http_response };
+    let base = SiteBase { tls, http_request, http_response };
     let mut sites = Vec::new();
     for (host, host_line) in &hosts {
         let (routes, used) = host_routes(p, &alts, host, backends, &headers_front, cx);
@@ -127,22 +110,6 @@ pub(super) fn http_frontend(
         sites.push((site, *host_line));
     }
 
-    if base.rate.is_some() && sites.len() > 1 {
-        let line = p
-            .http_rules
-            .iter()
-            .find(|r| matches!(r.action, HttpAction::Deny { .. }))
-            .map(|r| r.line)
-            .unwrap_or(p.line);
-        cx.diags.error(
-            line,
-            format!(
-                "лимит частоты на фронтенде с {} сайтами не переносится: в HAProxy счётчик общий для всех хостов, в UniProxy лимит задаётся на сайт",
-                sites.len()
-            ),
-        );
-        return Vec::new();
-    }
     sites
 }
 
@@ -189,11 +156,6 @@ fn front_alternatives(p: &Proxy, front_rules: &[&HttpRule], cx: &mut Ctx<'_>) ->
                 response: false,
                 text,
             } => push_req(text, rule.line, native_redirect, cx),
-            HttpAction::Deny { text } => {
-                if !is_rate(rule, &p.acls) {
-                    push_req(text, rule.line, native_redirect, cx);
-                }
-            }
             HttpAction::SetHeader { .. } | HttpAction::DelHeader { .. } => {}
         }
     }
@@ -351,8 +313,8 @@ fn proxy_route(
     let headers = headers_from(front_headers, &backend_header_rules(back));
     let back_rules: Vec<&HttpRule> = back.http_rules.iter().filter(|r| !r.frontend).collect();
     header_order(&back_rules, cx);
-    let req = verbatim_texts(&back_rules, &back.acls, false);
-    let resp = verbatim_texts(&back_rules, &back.acls, true);
+    let req = verbatim_texts(&back_rules, false);
+    let resp = verbatim_texts(&back_rules, true);
     let after = site_opts::after_response_of(front, back, cx)?;
     let mut proxy = ProxyOut::new(Vec::new());
     proxy.alerts = super::alerts::of(back, cx.diags);

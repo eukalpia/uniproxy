@@ -532,9 +532,11 @@ fn missing_values_print_a_dash() {
         "- - - - - - - - -"
     );
     assert_eq!(
-        log("%ST %B %U %ac %fc %bc %sc %rc %sq %bq", &info, &ctx),
-        "- - - - - - - - - -"
+        log("%B %U %ac %fc %bc %sc %rc %sq %bq", &info, &ctx),
+        "- - - - - - - - -"
     );
+    // Those who read the log of HAProxy know a request without an answer by this.
+    assert_eq!(log("%ST", &info, &ctx), "-1");
     assert_eq!(log("%CC %CS", &info, &ctx), "- -");
     assert_eq!(
         log("%r %HM %HU %HP %HPO %HQ %HV", &info, &ctx),
@@ -555,7 +557,7 @@ fn missing_captures_are_nothing_when_not_configured() {
 fn quoted_missing_values_print_empty_quotes_and_numbers_print_a_dash() {
     let ctx = ctx();
     let info = Info::empty();
-    assert_eq!(log("%{+Q}ci %{+Q}HM %{+Q}ST", &info, &ctx), "\"\" \"\" -");
+    assert_eq!(log("%{+Q}ci %{+Q}HM %{+Q}B", &info, &ctx), "\"\" \"\" -");
     assert_eq!(log("%{+Q}Tw", &info, &ctx), "-1");
 }
 

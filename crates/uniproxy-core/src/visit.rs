@@ -8,6 +8,7 @@ use uniproxy_acl::conn_error::ConnError;
 use uniproxy_rt::Handle;
 use uniproxy_rules::{LogLevel, Vars};
 
+use crate::front_rules::Guest;
 use crate::greeting::{ClientTls, Ends};
 use crate::lb::Seat;
 use crate::proxy_protocol::Tlvs;
@@ -86,7 +87,8 @@ pub(crate) struct Reported {
 }
 
 impl Reported {
-    pub fn new(ends: Ends, vars: Vars, session: Session, journal: Option<Journal>, stick: Option<Rc<StickState>>) -> Reported {
+    pub fn new(guest: Guest, session: Session, journal: Option<Journal>) -> Reported {
+        let Guest { ends, vars, stick, expects_proxy: _ } = guest;
         let visit = Visit {
             since: Instant::now(),
             ends,

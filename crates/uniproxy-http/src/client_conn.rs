@@ -8,12 +8,16 @@ use std::time::Instant;
 use uniproxy_addr::Addr;
 use uniproxy_config::model::Trusted;
 use uniproxy_core::announce::Client;
+use uniproxy_core::front_rules::Guest;
 use uniproxy_core::greeting::{ClientTls, Ends};
 use uniproxy_core::proxy_protocol::Tlvs;
+use uniproxy_core::client_ctx::Wire;
 use uniproxy_core::sessions::Session;
 use uniproxy_h1::Header;
+use uniproxy_rules::ClientEdits;
 
 use crate::ctx::ConnInfo;
+use crate::stick::StickState;
 use crate::txn::SessionVars;
 
 /// The HTTP that a connection speaks. (A request of HTTP/1 says itself whether it is 1.0 or 1.1.)
@@ -53,6 +57,8 @@ pub(crate) struct ClientConn {
     pub via: Option<Via>,
     /// What the rules set for the whole connection.
     pub vars: SessionVars,
+    /// What the rules have made it track in the stick tables, before its first request.
+    pub stick: Option<Rc<StickState>>,
     /// Its place among the open connections (`show sess`).
     pub session: Session,
 }
@@ -69,6 +75,12 @@ pub(crate) struct Via {
 }
 
 impl ClientConn {
+    /// A plain HTTP/1 connection of a client that was let in.
+    pub(crate) fn of(guest: Guest, accepted: Instant, session: Session) -> ClientConn {
+        let Guest { ends, vars, stick, expects_proxy: _ } = guest;
+        ClientConn { vars: Rc::new(vars.into()), stick, ..ClientConn::plain(ends, accepted, session) }
+    }
+
     /// A plain HTTP/1 connection.
     pub(crate) fn plain(ends: Ends, accepted: Instant, session: Session) -> ClientConn {
         ClientConn {
@@ -81,6 +93,7 @@ impl ClientConn {
             ready: accepted,
             via: None,
             vars: SessionVars::default(),
+            stick: None,
             session,
         }
     }
@@ -99,6 +112,25 @@ impl ClientConn {
     pub(crate) fn as_client(&self) -> Option<Client<'_>> {
         let alpn = self.tls.as_ref().and_then(|t| t.alpn.as_deref());
         Some(Client { src: self.peer, dst: self.local?, alpn })
+    }
+
+    /// Does what the rules on a request want done to its client, and gives the client as the rest of
+    /// the request is to see it (`set-src`, `set-dst`), if that is another now.
+    pub(crate) fn after(&self, by: &ClientEdits) -> Option<Rc<ClientConn>> {
+        Wire::Session(&self.session).follow(by);
+        if !by.src.is_moved() && !by.dst.is_moved() {
+            return None;
+        }
+        let mut ends = Ends { client: self.peer, local: self.local };
+        ends.moved(by);
+        let mut conn = ClientConn { peer: ends.client, local: ends.local, ..self.clone() };
+        // What trusted proxies say about the client is not about this one.
+        if let (Some(via), Some(ip)) = (&mut conn.via, ends.client.ip())
+            && self.peer.ip() != Some(ip)
+        {
+            via.chain = ip.to_string();
+        }
+        Some(Rc::new(conn))
     }
 
     /// Whether the client itself speaks HTTPS, here or to the trusted proxy before us.

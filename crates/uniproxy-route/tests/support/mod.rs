@@ -18,6 +18,8 @@ pub fn config(sites: Vec<Site>) -> Config {
             http_opts: Default::default(),
             https_opts: Default::default(),
             admin_opts: Default::default(),
+            acls: Vec::new(),
+            tcp_request: Vec::new(),
             admin_tls: None,
         },
         tls: GlobalTls::default(),

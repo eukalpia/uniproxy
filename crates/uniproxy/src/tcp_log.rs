@@ -19,7 +19,8 @@ use uniproxy_core::gate::Gate;
 use uniproxy_core::lb::{Pool, Server};
 use uniproxy_core::meter::Meter;
 use uniproxy_core::greeting::ClientTls;
-use uniproxy_core::tcp_rules::{Place, front_conn};
+use uniproxy_core::client_ctx::front_conn;
+use uniproxy_core::tcp_rules::Place;
 use uniproxy_core::visit::{Journal, Visit};
 use uniproxy_http::failure_log::FailureLog;
 use uniproxy_log::{AccessRecord, Level, LogHandle, format_default, format_json, is_anomaly};
@@ -134,7 +135,7 @@ impl Seen<'_> {
     }
 
     fn place(&self) -> Place<'_> {
-        Place { gate: &self.listener.gate, pool: &self.listener.pool, meter: &self.listener.meter, stick: self.visit.stick.as_deref() }
+        Place { gate: &self.listener.gate, pool: &self.listener.pool, meter: &self.listener.meter }
     }
 
     /// There is no request, and so no idle time either; the data flows from the connection on.
@@ -186,6 +187,10 @@ impl LogInfo for Seen<'_> {
     }
     fn timers(&self) -> Option<Timers> {
         Some(self.times())
+    }
+    /// (HAProxy writes 0 for what is not HTTP.)
+    fn status(&self) -> Option<u32> {
+        Some(0)
     }
     fn bytes_read(&self) -> Option<u64> {
         Some(self.visit.down.get())

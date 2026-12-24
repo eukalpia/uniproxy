@@ -19,7 +19,7 @@ use crate::decide::{self, Broken, Follows, Memo, Plan, Waiting};
 use crate::exchange::{self, Body, Exchange, Gone, Head, Inlined, Intake, Outlet};
 use crate::fields::Room;
 use crate::io::{self, BodyError, BodyLimits, HeadError, Idle, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head_from, send, send_bytes};
-use crate::reply::{self, Halt, OwnReply};
+use crate::reply::{self, Halt, Over, OwnReply};
 use crate::server_conn::ServerConn;
 use crate::service::Worker;
 use crate::timeline::Arrival;
@@ -116,7 +116,13 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
                 last_server = ex.served_by.or(last_server);
                 keep
             }
-            Err(OwnReply { mut bytes, mut close, delay, cached, pace }) => {
+            Err(Over::Part(how)) => {
+                conn.session.part(how);
+                ex.parted();
+                access_log::finished(w, who, reached, line.as_ref(), &mut ex, memo.txn(), &came);
+                return;
+            }
+            Err(Over::Reply(OwnReply { mut bytes, denied, mut close, delay, cached, pace })) => {
                 if let Some(d) = delay {
                     // (A client that leaves gives up its place.)
                     stays(&mut leaving, d).await;
@@ -126,7 +132,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
                     close = true;
                 }
                 ex.answered(&bytes);
-                ex.cached = cached;
+                (ex.cached, ex.denied) = (cached, denied);
                 // The body nobody asked for must not be taken for the next request.
                 out.answer(bytes, head_only, &pace).await.is_ok() && !close && skip_body(&client, &mut buf, memo.follows, w).await
             }

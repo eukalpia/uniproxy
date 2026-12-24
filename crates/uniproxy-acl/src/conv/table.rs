@@ -266,6 +266,11 @@ pub(super) fn check(def: &'static ConvDef, args: &[Arg], env: &PrepEnv) -> Resul
     }
 }
 
+/// Whether the first argument of the converter `name` is a stick table, and has to be there.
+pub(crate) fn takes_table(name: &str) -> bool {
+    tables().any(|def| def.name == name && def.sig.starts_with('s') && matches!(def.args, ArgSpec::Some { min: 1.., .. }))
+}
+
 /// Every stick converter, for the converter table in `conv.rs`.
 pub(super) fn tables() -> impl Iterator<Item = &'static ConvDef> {
     [PLAIN, INDEXED, CHANGES, OTHER].into_iter().flat_map(|t| t.iter())

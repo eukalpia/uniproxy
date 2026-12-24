@@ -113,6 +113,7 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     let _ = lifecycle::CONNECTIONS.set(services.global.clone());
     // Every port is open and every key file read: drop root now, before serving.
     lifecycle::drop_privileges(&config.run)?;
+    services.check_rights()?;
     let cpus = pinned_cpus(&config)?;
     // The config's parse tree and build temporaries are freed: give their pages back.
     drop(config);

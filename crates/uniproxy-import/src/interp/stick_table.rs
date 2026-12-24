@@ -1,23 +1,10 @@
-//! `stick-table`, `stick` и `track-sc0`: таблицы, привязка клиента к серверу и ключ счётчиков.
+//! `stick-table` и `stick`: таблицы и привязка клиента к серверу.
 
 use super::persist::{Condition, condition};
 use super::{Ctx, Proxy};
 use crate::lexer::Word;
 use crate::sections::Directive;
 use crate::time::parse_ms;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TrackKey {
-    Src,
-    Header(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Track {
-    pub key: TrackKey,
-    pub table: Option<String>,
-    pub line: usize,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StickTable {
@@ -32,6 +19,8 @@ pub struct StickTable {
     pub peers: Option<String>,
     /// `recv-only`: the table only learns from the peers.
     pub recv_only: bool,
+    /// What the declaration says that UniProxy does not do (`write-to`, `key`).
+    pub unsupported: Option<String>,
     pub line: usize,
 }
 
@@ -52,6 +41,7 @@ pub(super) fn stick_table(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ct
     let mut store = Vec::new();
     let mut peers = None;
     let mut recv_only = false;
+    let mut unsupported: Option<String> = None;
     let (mut size, mut expire, mut len) = (None, None, None);
     let mut i = 0;
     let mut ok = true;
@@ -112,11 +102,8 @@ pub(super) fn stick_table(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ct
                 }
             },
             "write-to" | "key" => {
-                cx.diags.error(
-                    line,
-                    format!("stick-table: параметр \"{opt}\" не переносится"),
-                );
-                ok = false;
+                i += 1; // its value
+                unsupported.get_or_insert_with(|| format!("параметр \"{opt}\" не переносится"));
             }
             other => {
                 cx.diags.error(
@@ -134,7 +121,7 @@ pub(super) fn stick_table(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ct
         cx.diags.error(line, "stick-table: нужен type");
         return;
     };
-    p.stick_tables.push(StickTable { ttype, store, size, expire, len, peers, recv_only, line });
+    p.stick_tables.push(StickTable { ttype, store, size, expire, len, peers, recv_only, unsupported, line });
 }
 
 /// `1000`, `200k`, `1m`: a count of entries (HAProxy's `size`).
@@ -182,41 +169,4 @@ pub(super) fn stick_line(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>) {
         },
     };
     p.stick.push(StickLine { action: action.text.clone(), pattern: pattern.text.clone(), table, cond, line });
-}
-
-/// `track-sc0 src|hdr(имя) [table NAME]`.
-pub(super) fn track(p: &mut Proxy, rest: &[Word], line: usize, cx: &mut Ctx<'_>) {
-    let Some(key) = rest.first() else {
-        cx.diags.error(line, "track-sc0: нужен ключ");
-        return;
-    };
-    let key = if key.text == "src" {
-        TrackKey::Src
-    } else if let Some(name) = key
-        .text
-        .strip_prefix("hdr(")
-        .or_else(|| key.text.strip_prefix("req.hdr("))
-        .and_then(|r| r.strip_suffix(')'))
-    {
-        TrackKey::Header(name.to_ascii_lowercase())
-    } else {
-        cx.diags.error(
-            line,
-            format!(
-                "track-sc0 {}: ключ не поддерживается (src или hdr(имя))",
-                key.text
-            ),
-        );
-        return;
-    };
-    let table = match &rest[1..] {
-        [] => None,
-        [t, name] if t.is("table") => Some(name.text.clone()),
-        _ => {
-            cx.diags
-                .error(line, "track-sc0: допустимо только \"table ИМЯ\"");
-            return;
-        }
-    };
-    p.track_sc0 = Some(Track { key, table, line });
 }

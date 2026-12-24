@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use uniproxy_config::model::{ByteSize, Limits};
 use uniproxy_core::gate::{Fast, Frontend, Gate, Global, Open, TooMany};
-use uniproxy_rt as rt;
+use uniproxy_rt::{self as rt, Parting};
 
 /// Whether the gate gives a place at once.
 async fn enters(gate: &Arc<Gate>) -> Option<Open> {
@@ -223,15 +223,15 @@ fn the_unwelcome_do_not_use_up_the_sessions() {
         global.set_max_per_second(Fast::Sessions, 1);
         let gate = Gate::new("a", 1, global.clone());
         for _ in 0..50 {
-            assert!(gate.enter_if(|| false).await.is_none());
+            assert_eq!(gate.enter_if(|| Err(Parting::Reset)).await.err(), Some(Parting::Reset));
         }
-        assert!(gate.enter_if(|| panic!("a bug in a rule")).await.is_none());
+        assert!(gate.enter_if(|| panic!("a bug in a rule")).await.is_err());
         assert_eq!((gate.open(), global.open()), (0, 0));
-        let place = rt::timeout(Duration::from_millis(20), gate.enter_if(|| true)).await;
-        assert!(place.is_ok_and(|p| p.is_some()));
+        let place = rt::timeout(Duration::from_millis(20), gate.enter_if(|| Ok(()))).await;
+        assert!(place.is_ok_and(|p| p.is_ok()));
 
         global.set_max_per_second(Fast::Connections, 3);
-        let unwelcome = || rt::timeout(Duration::from_millis(20), gate.enter_if(|| false));
+        let unwelcome = || rt::timeout(Duration::from_millis(20), gate.enter_if(|| Err(Parting::Close)));
         for _ in 0..3 {
             assert!(unwelcome().await.is_ok());
         }

@@ -565,109 +565,26 @@ fn default_backend_adds_catch_all_route_after_host_rules() {
     );
 }
 
+/// A limit of requests goes over as the rules that make it: `rate_limit` counts in another way, and
+/// answers 429 where `deny` answers 403.
 #[test]
-fn rate_limit_from_stick_table_and_deny_rule_is_per_second_when_exact() {
+fn a_limit_of_requests_stays_the_rules_that_make_it() {
     let src = "frontend web\n\
                \x20   bind :8080\n\
                \x20   mode http\n\
                \x20   stick-table type ip size 1m expire 5m store http_req_rate(10s)\n\
                \x20   http-request track-sc0 src\n\
-               \x20   http-request deny if { sc_http_req_rate(0) gt 100 }\n\
-               \x20   acl h hdr(host) -i api.example.com\n\
-               \x20   use_backend app if h\n\
+               \x20   acl fast sc_http_req_rate(0) ge 100\n\
+               \x20   http-request deny if fast\n\
+               \x20   use_backend app if { hdr(host) -i api.example.com }\n\
                backend app\n\
                \x20   mode http\n\
                \x20   server s1 10.0.0.1:8080\n";
     let (cfg, _) = ok(src);
-    let rl = site(&cfg, "api.example.com")
-        .rate_limit
-        .clone()
-        .expect("rate_limit");
-    assert_eq!(
-        rl,
-        RateLimit {
-            count: 10,
-            period: Period::Second,
-            key: RateKey::Ip
-        }
-    );
-}
-
-#[test]
-fn rate_limit_with_ge_and_window_that_is_exact_per_minute() {
-    let src = "frontend web\n\
-               \x20   bind :8080\n\
-               \x20   mode http\n\
-               \x20   stick-table type ip size 1m expire 5m store http_req_rate(10s)\n\
-               \x20   http-request track-sc0 src\n\
-               \x20   acl slow sc_http_req_rate(0) ge 100\n\
-               \x20   http-request deny if slow\n\
-               \x20   acl h hdr(host) -i api.example.com\n\
-               \x20   use_backend app if h\n\
-               backend app\n\
-               \x20   mode http\n\
-               \x20   server s1 10.0.0.1:8080\n";
-    let (cfg, _) = ok(src);
-    // ge 100 разрешает 99 запросов за 10 с, то есть 594 в минуту.
-    assert_eq!(
-        site(&cfg, "api.example.com").rate_limit,
-        Some(RateLimit {
-            count: 594,
-            period: Period::Minute,
-            key: RateKey::Ip
-        })
-    );
-}
-
-#[test]
-fn rate_limit_inexact_window_rounds_down_per_minute_with_warning() {
-    let src = "frontend web\n\
-               \x20   bind :8080\n\
-               \x20   mode http\n\
-               \x20   stick-table type ip size 1m expire 5m store http_req_rate(7s)\n\
-               \x20   http-request track-sc0 src\n\
-               \x20   http-request deny if { sc_http_req_rate(0) gt 10 }\n\
-               \x20   acl h hdr(host) -i api.example.com\n\
-               \x20   use_backend app if h\n\
-               backend app\n\
-               \x20   mode http\n\
-               \x20   server s1 10.0.0.1:8080\n";
-    let (cfg, diags) = ok(src);
-    assert_eq!(
-        site(&cfg, "api.example.com").rate_limit,
-        Some(RateLimit {
-            count: 85,
-            period: Period::Minute,
-            key: RateKey::Ip
-        })
-    );
-    assert!(has_warning(&diags, 6, "округл"), "{diags:#?}");
-}
-
-/// `1m` с порогом `gt 60` — ровно один запрос в секунду; выбирается самая мелкая единица
-/// с целым числом.
-#[test]
-fn rate_limit_by_header_key_uses_header_rate_key() {
-    let src = "frontend web\n\
-               \x20   bind :8080\n\
-               \x20   mode http\n\
-               \x20   stick-table type string len 64 size 1m expire 5m store http_req_rate(1m)\n\
-               \x20   http-request track-sc0 hdr(x-api-key)\n\
-               \x20   http-request deny if { sc_http_req_rate(0) gt 60 }\n\
-               \x20   acl h hdr(host) -i api.example.com\n\
-               \x20   use_backend app if h\n\
-               backend app\n\
-               \x20   mode http\n\
-               \x20   server s1 10.0.0.1:8080\n";
-    let (cfg, _) = ok(src);
-    assert_eq!(
-        site(&cfg, "api.example.com").rate_limit,
-        Some(RateLimit {
-            count: 1,
-            period: Period::Second,
-            key: RateKey::Header("x-api-key".into())
-        })
-    );
+    let s = site(&cfg, "api.example.com");
+    assert_eq!(s.rate_limit, None);
+    let texts: Vec<&str> = s.http_request.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(texts, ["track-sc0 src table web", "deny if fast"]);
 }
 
 #[test]
@@ -680,21 +597,6 @@ fn deny_without_rate_criterion_is_verbatim_rule() {
         .map(|r| r.text.as_str())
         .collect();
     assert_eq!(r, ["deny if { src 10.0.0.0/8 }"]);
-}
-
-#[test]
-fn tcp_request_rules_are_error() {
-    let src = "frontend web\n\
-               \x20   bind :8080\n\
-               \x20   mode http\n\
-               \x20   tcp-request connection reject if { src 10.9.9.9 }\n\
-               \x20   acl h hdr(host) -i a.example.com\n\
-               \x20   use_backend app if h\n\
-               backend app\n\
-               \x20   mode http\n\
-               \x20   server s1 10.0.0.1:8080\n";
-    let d = fail(src);
-    assert!(has_error(&d, 4, "tcp-request"), "{d:#?}");
 }
 
 #[test]
@@ -762,24 +664,6 @@ fn two_distinct_http_binds_are_error() {
                \x20   server s1 10.0.0.1:8080\n";
     let d = fail(src);
     assert!(has_error(&d, 7, "HTTP"), "{d:#?}");
-}
-
-/// Огромный порог не должен ни паниковать на переполнении, ни тихо обрезаться до u32.
-#[test]
-fn rate_limit_with_huge_threshold_is_error_not_overflow() {
-    let src = "frontend web\n\
-               \x20   bind :8080\n\
-               \x20   mode http\n\
-               \x20   stick-table type ip size 1m expire 5m store http_req_rate(10s)\n\
-               \x20   http-request track-sc0 src\n\
-               \x20   http-request deny if { sc_http_req_rate(0) gt 18446744073709551615 }\n\
-               \x20   acl h hdr(host) -i api.example.com\n\
-               \x20   use_backend app if h\n\
-               backend app\n\
-               \x20   mode http\n\
-               \x20   server s1 10.0.0.1:8080\n";
-    let d = fail(src);
-    assert!(has_error(&d, 6, "лимит"), "{d:#?}");
 }
 
 #[test]

@@ -7,10 +7,11 @@ use crate::value;
 
 use super::http3::decode_listen_http3;
 use super::listen_opts::{ListenSockets, Role, decode_listener};
+use super::rules::{decode_acls, decode_rule_list};
 use super::tls::decode_admin_tls;
 use super::util::{fields, get, typed};
 
-const LISTEN_KEYS: &[&str] = &["http", "https", "http3", "admin"];
+const LISTEN_KEYS: &[&str] = &["http", "https", "http3", "admin", "acls", "tcp_request"];
 
 /// Слушатель для проверки конфликтов портов.
 #[derive(Clone)]
@@ -63,11 +64,22 @@ pub(super) struct ListenBlock {
     pub(super) admin: Option<Listener>,
     pub(super) admin_tls: Option<AdminTls>,
     pub(super) sockets: ListenSockets,
+    pub(super) acls: Vec<NamedText>,
+    pub(super) tcp_request: Vec<RuleText>,
 }
 
 impl Default for ListenBlock {
     fn default() -> Self {
-        ListenBlock { http: Web::On(default_http()), https: Web::On(default_https()), http3: None, admin: None, admin_tls: None, sockets: ListenSockets::default() }
+        ListenBlock {
+            http: Web::On(default_http()),
+            https: Web::On(default_https()),
+            http3: None,
+            admin: None,
+            admin_tls: None,
+            sockets: ListenSockets::default(),
+            acls: Vec::new(),
+            tcp_request: Vec::new(),
+        }
     }
 }
 
@@ -113,6 +125,12 @@ pub(super) fn decode_listen(d: &mut Diags, node: &Node) -> ListenBlock {
     let mut block = ListenBlock::default();
     if let Some(e) = get(entries, "admin") {
         block.admin_tls = decode_admin_tls(d, &e.value).flatten();
+    }
+    if let Some(e) = get(entries, "acls") {
+        block.acls = decode_acls(d, &e.value).unwrap_or_default();
+    }
+    if let Some(e) = get(entries, "tcp_request") {
+        block.tcp_request = decode_rule_list(d, &e.value).unwrap_or_default();
     }
     let mut one = |key: &str, role: Role, opts: &mut ListenOptions| -> Option<Web> {
         let node = &get(entries, key)?.value;

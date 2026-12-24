@@ -73,6 +73,9 @@ pub(crate) fn finished(
         // Nobody has failed a client that left before there was a response.
         t.stick.answered(if ex.left_early() { 0 } else { ex.status });
         t.stick.count_bytes(ex.bytes_in, ex.bytes_out.get());
+    } else if let Some(stick) = &conn.stick {
+        // A client that was too slow has made no mistake (as in HAProxy).
+        stick.refused_request(if ex.status == 408 { 0 } else { ex.status });
     }
     if let (Some(logs), Some(line)) = (&w.log, line)
         && let Some(spec) = w.svc.log.for_site(site.map(SiteId::index))
@@ -86,13 +89,13 @@ pub(crate) fn finished(
     }
 }
 
-/// The level of the line; `None`: there is none, because a rule says so (`set-log-level silent`),
-/// or because nothing went wrong and the site wants to hear of nothing else (`dontlog_normal`).
 /// Whether the exchange went wrong: the line gets the level of an error, and `when(error)` is true.
 pub(crate) fn is_anomalous(ex: &Exchange) -> bool {
     ex.status >= 500 || is_anomaly(ex.term, ex.retries)
 }
 
+/// The level of the line; `None`: there is none, because a rule says so (`set-log-level silent`),
+/// or because nothing went wrong and the site wants to hear of nothing else (`dontlog_normal`).
 fn level(w: &Worker, site: Option<SiteId>, spec: &LineSpec, ex: &Exchange, txn: Option<&Txn>) -> Option<Level> {
     let anomaly = is_anomalous(ex);
     if !anomaly && site.is_some_and(|s| w.svc.site_ext[s.index()].options.dontlog_normal) {
@@ -109,6 +112,7 @@ fn record_stats(w: &Worker, conn: &ClientConn, route: Option<usize>, ex: &Exchan
     fe.bytes_in(ex.bytes_in);
     fe.bytes_out(ex.bytes_out.get());
     match ex.status {
+        _ if ex.denied => fe.denied(),
         429 => fe.denied(),
         400..=499 if matches!(ex.term, "PR" | "cR" | "CR") => fe.error(),
         _ => {}

@@ -9,7 +9,7 @@ use uniproxy_acl::lists::Wanted;
 use uniproxy_acl::cond::{Condition, Expr};
 use uniproxy_pace::Limit;
 
-use crate::edits::{Expect, LogLevel, TimeoutKind};
+use crate::edits::{End, LogLevel, TimeoutKind};
 use crate::logfmt::LogFmt;
 use crate::parse::Effects;
 use crate::uri::normalize::Normalizer;
@@ -219,6 +219,11 @@ impl RuleSet {
         self.rules.iter().flat_map(|r| r.effects.captures.iter().copied()).collect()
     }
 
+    /// Whether a rule marks the packets of the client (`set-fc-mark`).
+    pub fn marks_packets(&self) -> bool {
+        self.rules.iter().any(|r| matches!(r.action, Action::Client(ClientAction::Mark(_))))
+    }
+
     /// Whether a rule of this set writes `debug` lines.
     pub fn uses_debug(&self) -> bool {
         self.rules.iter().any(|r| r.effects.debug)
@@ -324,25 +329,21 @@ pub(crate) enum Action {
         id: Option<usize>,
         len: Option<usize>,
     },
-    // --- TCP actions. Only valid in the TCP phases; the HTTP evaluator never sees them. ---
-    /// `accept` (TCP): final.
-    TcpAccept,
-    /// `reject`: final, the connection is closed without a reply.
-    TcpReject,
+    /// `reject`: final, the connection is broken off without a reply.
+    Reject,
     /// `silent-drop [rst-ttl <ttl>]`: final.
     SilentDrop {
         rst_ttl: Option<u8>,
     },
+    /// An action on the connection of the client.
+    Client(ClientAction),
+    // --- TCP actions. Only valid in the TCP phases; the HTTP evaluator never sees them. ---
+    /// `accept` (TCP): final.
+    TcpAccept,
     /// `close` (`tcp-response content`): final.
     Close,
-    /// `expect-proxy layer4`, `expect-netscaler-cip layer4`: a connection setting, not final.
-    Expect(Expect),
-    /// `switch-mode http [proto <name>]`: final.
-    SwitchMode {
-        proto: Option<String>,
-    },
-    /// `use-service <name>`: final.
-    UseService(String),
+    /// `expect-proxy layer4`: a PROXY header comes first.
+    ExpectProxy,
     /// `track-sc0`, `track-sc1`, `track-sc2 <key> [table <table>]`.
     Track {
         counter: u8,
@@ -354,10 +355,6 @@ pub(crate) enum Action {
         counter: u8,
         op: StickAction,
     },
-    /// `set-src <expr>`.
-    SetSrc(Expr),
-    /// `set-dst <expr>`.
-    SetDst(Expr),
     /// `normalize-uri <normalizer>`: rewrites the request target (HTTP request rules).
     Normalize(Normalizer),
     /// `set-timeout <kind> <time or expr>`.
@@ -373,6 +370,18 @@ pub(crate) enum Action {
     WaitForBody { time: Duration, enough: usize },
     /// `set-bandwidth-limit <name> [limit <size or expr>] [period <time or expr>]`.
     SetBandwidth(Box<BandwidthArg>),
+}
+
+/// What an action changes about the connection of the client.
+pub(crate) enum ClientAction {
+    /// `set-src <expr>`, `set-dst <expr>`.
+    Address(End, Expr),
+    /// `set-src-port <expr>`, `set-dst-port <expr>`.
+    Port(End, Expr),
+    /// `set-fc-mark <mark or expr>`.
+    Mark(Value),
+    /// `set-fc-tos <tos or expr>`.
+    Tos(Value),
 }
 
 /// What `set-bandwidth-limit` has: a limit of the configuration, and what the rule changes in it.
@@ -408,7 +417,7 @@ pub(crate) enum StickAction {
     SetGpt { index: u8, value: Value },
 }
 
-/// The value of `sc-add-gpc` and `sc-set-gpt`: an integer literal or an expression.
+/// A number of a rule line: a constant, or an expression that gives one.
 pub(crate) enum Value {
     Const(u32),
     Expr(Expr),

@@ -68,6 +68,6 @@ pub fn request() -> TestCtx {
 pub fn respond_status(v: &Verdict) -> u16 {
     match v {
         Verdict::Respond(r) => r.status,
-        Verdict::Continue => panic!("expected a response, got Continue"),
+        other => panic!("expected a response, got {other:?}"),
     }
 }

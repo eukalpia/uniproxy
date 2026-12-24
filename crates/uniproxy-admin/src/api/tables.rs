@@ -171,8 +171,7 @@ impl uniproxy_api::StickTable for TableCtl {
                 // pointer is a stable identifier of the key instead.
                 let mut h = DefaultHasher::new();
                 e.key().hash(&mut h);
-                let mut values: Vec<(DataType, u32, Value)> =
-                    e.snapshot(now).into_iter().filter(|(t, _, _)| *t != DataType::ConnCur).collect();
+                let mut values: Vec<(DataType, u32, Value)> = e.snapshot(now);
                 // HAProxy dumps data types in their id order, array elements in index order.
                 values.sort_by_key(|(t, i, _)| (t.id(), *i));
                 let data = values

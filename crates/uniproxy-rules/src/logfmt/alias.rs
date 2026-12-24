@@ -278,7 +278,7 @@ pub(crate) fn write(s: &mut Sink<'_>, info: &dyn LogInfo, alias: Alias) {
 
         // ---- status, bytes, counters
         Status => s.emit(Value::Num {
-            value: info.status().map(i64::from),
+            value: Some(info.status().map_or(-1, i64::from)),
             timer: false,
             plus: false,
             pad: 0,

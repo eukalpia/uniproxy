@@ -7,6 +7,8 @@ use std::pin::pin;
 use std::rc::{Rc, Weak};
 
 use uniproxy_acl::ctx::TlsSession;
+use uniproxy_core::client_ctx::Wire;
+use uniproxy_core::front_rules::Guest;
 use uniproxy_core::greeting::{ClientTls, Ends};
 use uniproxy_core::sessions::{Door, Session, Way};
 use uniproxy_h3::ErrorCode;
@@ -31,8 +33,7 @@ pub fn serve_http3(listener: &Listener, thread: &ThreadCtx, worker: Rc<Worker>) 
 
 async fn accept(endpoint: Endpoint, worker: Rc<Worker>, full: Rc<Cell<bool>>) {
     let _alive = rt::AcceptLoop::enter();
-    let gate = worker.svc.gate(true);
-    let door = Door::of(gate);
+    let door = Door::of(worker.svc.gate(true));
     loop {
         let next = match rt::until_shutdown(pin!(endpoint.accept())).await {
             Some(next) => next,
@@ -43,16 +44,27 @@ async fn accept(endpoint: Endpoint, worker: Rc<Worker>, full: Rc<Cell<bool>>) {
             }
         };
         let Some(quic) = next else { return };
-        full.set(true);
-        let place = gate.enter().await;
-        full.set(false);
         let quic = Rc::new(quic);
-        let client = quic.peer_addr().into();
-        let session = Session::begin_with(&door, client, OverQuic(Rc::downgrade(&quic)));
-        let conn = known(&quic, endpoint.local_addr(), session);
+        let way = OverQuic(Rc::downgrade(&quic));
+        let listens = endpoint.local_addr();
+        let local = SocketAddr::new(quic.local_ip().unwrap_or(listens.ip()), listens.port());
+        let ends = Ends { client: quic.peer_addr().into(), local: Some(local.into()) };
+        full.set(true);
+        let admitted = worker.admit(true, Wire::NewOver(&way), ends).await;
+        full.set(false);
+        // (There is only one way to end a connection of QUIC, whatever the rule asks for.)
+        let Ok((place, guest)) = admitted else {
+            way.end();
+            continue;
+        };
+        let session = Session::begin_with(&door, guest.ends.client, way);
+        let mut conn = known(&quic, guest, session);
         let w = worker.clone();
         rt::spawn(async move {
             let _place = place;
+            if !w.welcomes(&mut conn) {
+                return;
+            }
             let _counted = Counted::open(&w, &conn);
             let link = Link::new(Client::new(w, conn), quic);
             let timers = attend(&link);
@@ -81,8 +93,7 @@ impl Way for OverQuic {
 
 /// What is known of a client after its handshake. (The library does not tell the cipher, nor which
 /// certificate was shown.)
-fn known(quic: &Connection, listens: SocketAddr, session: Session) -> ClientConn {
-    let local = SocketAddr::new(quic.local_ip().unwrap_or(listens.ip()), listens.port());
+fn known(quic: &Connection, guest: Guest, session: Session) -> ClientConn {
     let tls = ClientTls {
         sni: quic.server_name(),
         alpn: quic.protocol(),
@@ -93,6 +104,6 @@ fn known(quic: &Connection, listens: SocketAddr, session: Session) -> ClientConn
         tls: Some(Rc::new(tls)),
         speaks: Speaks::Http3,
         ready: rt::now(),
-        ..ClientConn::plain(Ends { client: quic.peer_addr().into(), local: Some(local.into()) }, quic.since(), session)
+        ..ClientConn::of(guest, quic.since(), session)
     }
 }

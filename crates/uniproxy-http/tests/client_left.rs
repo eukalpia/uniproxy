@@ -237,7 +237,7 @@ fn the_log_says_when_the_client_left() {
     });
     seen.sort();
     let bytes = |l: &str| l.rsplit(' ').next().unwrap().parse::<u64>().unwrap();
-    assert!(seen[0].starts_with("/1 400 CH ") && seen[1] == "/2 - CQ 0", "{seen:?}");
+    assert!(seen[0].starts_with("/1 400 CH ") && seen[1] == "/2 -1 CQ 0", "{seen:?}");
     assert!(seen[2].starts_with("/talk 200 CD ") && bytes(&seen[2]) > 1000, "{seen:?}");
 }
 

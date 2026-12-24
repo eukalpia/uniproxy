@@ -94,7 +94,7 @@ fn session_http_glitch_counters_bump_count_and_rate_together() {
     e.on_http_err(0);
     e.on_http_fail(0);
     e.on_http_fail(0);
-    e.on_glitch(0);
+    e.on_glitches(0, 1);
     assert_eq!(e.get(DataType::SessCnt, 0), Some(Value::Uint(2)));
     assert_eq!(e.get(DataType::SessRate, 0), Some(Value::Uint(2)));
     assert_eq!(e.get(DataType::HttpReqCnt, 0), Some(Value::Uint(5)));

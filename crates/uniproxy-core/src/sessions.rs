@@ -13,6 +13,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::future::{Future, poll_fn};
+use std::io;
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -24,7 +25,7 @@ use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
 use uniproxy_addr::Addr;
 use uniproxy_config::model::CloseSpread;
-use uniproxy_rt::{self as rt, Handle, PathState, TcpStream};
+use uniproxy_rt::{self as rt, Handle, Parting, PathState, TcpStream};
 
 use crate::errand;
 use crate::gate::{Full, Gate};
@@ -89,10 +90,11 @@ pub trait Way {
 }
 
 impl Line {
-    /// Breaks it: whoever waits for the client hears of it. False if it is closed already.
-    fn end(&self) -> bool {
+    /// Breaks it: whoever waits for the client hears of it. False if it is closed already. One
+    /// without a socket has only one way to end.
+    fn part(&self, how: Parting) -> bool {
         match self {
-            Line::Socket(socket) => socket.end(),
+            Line::Socket(socket) => socket.part(how),
             Line::Other(way) => way.end(),
         }
     }
@@ -243,7 +245,33 @@ impl Session {
         crate::stop::ends(spread, self.0.id)
     }
 
-    /// Its PROXY header says that this is the client.
+    /// Breaks the connection off, because rules say so. Everything that is done with it fails from
+    /// now on.
+    pub fn part(&self, how: Parting) {
+        if let Some(came) = &self.0.came {
+            came.line.part(how);
+        }
+    }
+
+    /// Marks its packets for the firewall and for routing. As in HAProxy, nothing marks those of
+    /// HTTP/3: many clients share a socket.
+    pub fn mark(&self, mark: u32) -> io::Result<()> {
+        self.socket().map_or(Ok(()), |socket| socket.mark(mark))
+    }
+
+    /// The type of service of its packets.
+    pub fn tos(&self, tos: u8) -> io::Result<()> {
+        self.socket().map_or(Ok(()), |socket| socket.tos(tos))
+    }
+
+    fn socket(&self) -> Option<Handle> {
+        match &self.0.came.as_ref()?.line {
+            Line::Socket(socket) => Some(*socket),
+            Line::Other(_) => None,
+        }
+    }
+
+    /// Its PROXY header, or a rule, says that this is the client.
     pub fn is_of(&self, client: Addr) {
         self.0.client.set(client);
     }
@@ -326,7 +354,7 @@ impl Listed {
             Some(Spoken(manners)) => manners.leave(),
             None => {
                 if let Some(came) = &self.came {
-                    came.line.end();
+                    came.line.part(Parting::Close);
                 }
             }
         }
@@ -463,7 +491,7 @@ pub async fn kill(id: u64) -> bool {
         });
         found.is_some_and(|s| {
             s.killed.set(true);
-            let was_open = s.came.as_ref().is_some_and(|came| came.line.end());
+            let was_open = s.came.as_ref().is_some_and(|came| came.line.part(Parting::Close));
             let task = s.task.take();
             task.into_iter().for_each(Waker::wake);
             was_open

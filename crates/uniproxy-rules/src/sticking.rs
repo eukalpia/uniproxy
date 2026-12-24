@@ -71,7 +71,10 @@ fn parse_line(text: &str, acls: &AclSet) -> Result<Vec<StickRule>, ParseError> {
     let mut table = None;
     match &words[2..args_end] {
         [] => {}
-        [t, name] if t.text == "table" => table = Some(name.text.clone()),
+        [t, name] if t.text == "table" => {
+            acls.check_table(Some(&name.text)).or_else(|why| err(name.pos, why))?;
+            table = Some(name.text.clone());
+        }
         [t, ..] if t.text == "table" => return err(t.pos, "'table' takes one name"),
         [w, ..] => return err(w.pos, format!("unexpected argument '{}'", w.text)),
     }

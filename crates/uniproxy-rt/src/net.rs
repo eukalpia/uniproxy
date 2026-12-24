@@ -18,7 +18,7 @@ use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_io::path::PathState;
 use uniproxy_io::sock::{self, ListenOpts, StreamOpts};
-use uniproxy_io::{Accepted, Datagram, Op, Sock, SockKey, Token};
+use uniproxy_io::{Accepted, Datagram, Op, Parting, Sock, SockKey, Token};
 
 use crate::exec::{try_with, with};
 
@@ -392,7 +392,22 @@ impl Handle {
     /// Ends the connection for both sides: whoever receives from it, now or later, gets an error,
     /// as if it had broken. False if it is closed already.
     pub fn end(self) -> bool {
-        try_with(|rt| rt.driver.borrow_mut().end(self.0)).unwrap_or(false)
+        self.part(Parting::Close)
+    }
+
+    /// The same, and `how` says what the peer notices of it.
+    pub fn part(self, how: Parting) -> bool {
+        try_with(|rt| rt.driver.borrow_mut().part(self.0, how)).unwrap_or(false)
+    }
+
+    /// Marks the packets of the connection for the firewall and for routing.
+    pub fn mark(self, mark: u32) -> io::Result<()> {
+        try_with(|rt| rt.driver.borrow_mut().mark(self.0, mark)).unwrap_or(Ok(()))
+    }
+
+    /// The type of service of the packets of the connection.
+    pub fn tos(self, tos: u8) -> io::Result<()> {
+        try_with(|rt| rt.driver.borrow_mut().tos(self.0, tos)).unwrap_or(Ok(()))
     }
 
     /// As [`TcpStream::path`]. Nothing is known of a connection that is closed.

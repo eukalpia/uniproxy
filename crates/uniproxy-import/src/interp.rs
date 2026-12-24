@@ -26,6 +26,7 @@ mod healthcheck_section;
 mod http_rules;
 pub(crate) mod logging;
 mod option;
+mod own_table;
 mod persist;
 pub(crate) mod place;
 pub(crate) mod quic;
@@ -66,7 +67,7 @@ pub(crate) use self::persist::PersistOpts;
 pub(crate) use self::place::{UnixBind, global as global_place};
 pub(crate) use self::server::{NamedRef, Server};
 pub(crate) use self::site_opts::SiteOpts;
-pub(crate) use self::stick_table::{StickLine, StickTable, Track, TrackKey};
+pub(crate) use self::stick_table::{StickLine, StickTable};
 pub(crate) use self::use_backend::CondSrc;
 
 use self::acl::acl;
@@ -96,6 +97,8 @@ use crate::lexer::Word;
 use crate::sections::{Directive, Kind};
 use std::collections::HashMap;
 use std::path::Path;
+use std::borrow::Cow;
+
 use uniproxy_acl::cond::AclSet;
 use uniproxy_config::model::Balance;
 
@@ -158,7 +161,6 @@ pub struct Proxy {
     pub stick_tables: Vec<StickTable>,
     /// `stick` lines: how clients are kept on a server (see routes/stick.rs).
     pub stick: Vec<StickLine>,
-    pub track_sc0: Option<Track>,
     /// `filter bwlim-in|bwlim-out` (see routes/bandwidth.rs).
     pub bandwidth: Vec<BandwidthFilter>,
     /// Секция помечена `disabled`: её не переносим.
@@ -208,7 +210,6 @@ impl Proxy {
             retries: None,
             stick_tables: Vec::new(),
             stick: Vec::new(),
-            track_sc0: None,
             bandwidth: Vec::new(),
             disabled: None,
             persist: PersistOpts::default(),
@@ -268,9 +269,11 @@ pub fn interpret(
     own_from: usize,
     cx: &mut Ctx<'_>,
 ) -> Proxy {
+    let own = name.clone().filter(|_| body.iter().any(|d| d.words[0].is("stick-table")));
     let mut p = Proxy::new(kind, name, line);
     for (i, d) in body.iter().enumerate() {
-        apply(&mut p, d, cx, i < own_from);
+        let d = own.as_ref().map_or(Cow::Borrowed(*d), |own| own_table::named(d, own));
+        apply(&mut p, &d, cx, i < own_from);
     }
     p
 }

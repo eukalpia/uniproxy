@@ -18,11 +18,22 @@ pub(crate) struct Client {
     pub last_server: Cell<Option<u64>>,
     /// When the last request came.
     pub last_request: Cell<Option<Instant>>,
+    /// How many glitches the stick tables have heard of.
+    glitches: Cell<u32>,
 }
 
 impl Client {
     pub fn new(w: Rc<Worker>, conn: ClientConn) -> Client {
-        Client { w, conn: Rc::new(conn), last_server: Cell::new(None), last_request: Cell::new(None) }
+        Client { w, conn: Rc::new(conn), last_server: Cell::new(None), last_request: Cell::new(None), glitches: Cell::new(0) }
+    }
+
+    /// The client has gone `all` times against its protocol so far: what the connection tracks
+    /// counts those that are new.
+    pub fn heard_glitches(&self, all: u32) {
+        let new = all.saturating_sub(self.glitches.replace(all));
+        if let (Some(stick), 1..) = (&self.conn.stick, new) {
+            stick.glitches(new);
+        }
     }
 }
 

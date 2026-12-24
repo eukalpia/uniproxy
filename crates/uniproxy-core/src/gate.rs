@@ -21,7 +21,7 @@ use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
 use uniproxy_config::model::Limits;
-use uniproxy_rt::{self as rt, overload};
+use uniproxy_rt::{self as rt, Parting, overload};
 use uniproxy_stick::FreqCounter;
 
 use crate::sessions;
@@ -321,13 +321,12 @@ impl Gate {
     }
 
     /// [`enter`](Gate::enter) for those that `welcome` lets in: the others get no place, nor
-    /// wait for one. A panic of `welcome` turns away one client, not the whole accept loop.
-    pub async fn enter_if(self: &Arc<Self>, welcome: impl FnOnce() -> bool) -> Option<Open> {
+    /// wait for one, and `welcome` says how they are turned away. A panic in it turns away one
+    /// client, not the whole accept loop.
+    pub async fn enter_if(self: &Arc<Self>, welcome: impl FnOnce() -> Result<(), Parting>) -> Result<Open, Parting> {
         self.greet().await;
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(welcome)) {
-            Ok(true) => Some(self.place().await),
-            _ => None,
-        }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(welcome)).unwrap_or(Err(Parting::Close))?;
+        Ok(self.place().await)
     }
 
     /// Everybody who comes costs something, also those who are turned away.

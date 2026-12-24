@@ -5,6 +5,7 @@ mod announce;
 mod cookie;
 mod counters;
 mod cut;
+mod front_rules;
 mod fuzz_regression_v1_ipv6;
 mod gate;
 mod greeting;

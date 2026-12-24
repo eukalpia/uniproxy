@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use super::{Memo, Plan, own_error};
-use crate::reply::{Halt, OwnReply, Wait};
+use crate::reply::{Halt, Over, Wait};
 use crate::service::Worker;
 
 /// Why a wait has not ended as it should.
@@ -27,10 +27,10 @@ pub(crate) trait Waiting {
 
 /// Goes on with a request that `halt` has stopped, until it is decided. `None`: the client has
 /// gone meanwhile.
-pub(crate) async fn settle(request: &mut impl Waiting, mut halt: Halt, memo: &mut Memo, w: &Worker) -> Option<Result<Plan, OwnReply>> {
+pub(crate) async fn settle(request: &mut impl Waiting, mut halt: Halt, memo: &mut Memo, w: &Worker) -> Option<Result<Plan, Over>> {
     loop {
         let (why, resume) = match halt {
-            Halt::Reply(own) => return Some(Err(own)),
+            Halt::Over(over) => return Some(Err(over)),
             Halt::Wait { why, resume } => (why, resume),
         };
         if resume.is_some() {
@@ -47,7 +47,7 @@ pub(crate) async fn settle(request: &mut impl Waiting, mut halt: Halt, memo: &mu
         match waited {
             Ok(()) => {}
             Err(Broken::Gone) => return None,
-            Err(Broken::Refused(status)) => return Some(Err(own_error(w, status))),
+            Err(Broken::Refused(status)) => return Some(Err(Over::Reply(own_error(w, status)))),
         }
         match request.decide(memo) {
             Ok(plan) => return Some(Ok(plan)),

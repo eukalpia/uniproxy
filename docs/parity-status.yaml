@@ -1066,9 +1066,8 @@
   ours: "crates/uniproxy-stick/src/table.rs (шардированная таблица); тест lookup_replaces_expired_entry_with_fresh_state"
   note: "внутренняя таблица для rate_limit; в конфиге её нельзя объявить"
 "proxy/tcp-request connection":
-  status: partial
-  ours: "tcp[].tcp_request (connection) -> crates/uniproxy-core/src/tcp_rules.rs, crates/uniproxy-core/src/stick/state.rs; тесты connection_rules_drop_at_accept_and_bad_rules_are_config_errors, crates/uniproxy-core/tests/tcp_stick.rs"
-  note: "accept, reject и silent-drop выполняются; track-sc* и sc-* выполняются и видны в таблицах; set-src и set-dst не применяются"
+  status: done
+  ours: "listen.tcp_request, tcp[].tcp_request (connection) -> crates/uniproxy-core/src/front_rules.rs; тесты crates/uniproxy-http/tests/front_rules.rs: a_client_that_is_not_wanted_is_turned_away_before_it_says_a_word, clients_of_http3_pass_the_same_rules; crates/uniproxy-core/tests/front_rules.rs: a_client_that_is_turned_away_gets_a_reset_whichever_rule_does_it; crates/uniproxy-core/tests/tcp_stick.rs"
 
 # ---------------------------------------------------------------- action (4.3 / 4.4)
 "action/redirect":
@@ -1081,9 +1080,8 @@
   status: done
   ours: "crates/uniproxy-rules/src/eval/headers.rs; тест del_header_matching_methods; crates/uniproxy-http/tests/rules.rs; тест request_edits_reach_the_backend_and_steer_routing"
 "action/expect-proxy":
-  status: partial
-  ours: "tcp[].accept_proxy; тест accept_proxy_header_is_consumed_and_its_addresses_forwarded"
-  note: "работает tcp[].accept_proxy; правило expect-proxy записывает настройку, listener её не читает"
+  status: done
+  ours: "tcp-request connection expect-proxy layer4 -> crates/uniproxy-core/src/front_rules.rs; тесты a_rule_expects_a_proxy_header_of_some_clients, a_rule_expects_the_proxy_header_of_some_clients; для всех клиентов: tcp[].accept_proxy, listen.http.proxy_protocol"
 "action/strict-mode":
   status: replaced
   ours: "crates/uniproxy-h1: строгий парсер всегда включён"
@@ -1093,25 +1091,23 @@
   ours: "нет"
   note: "протокол NetScaler Client IP (проприетарный Citrix) — вне scope"
 "action/set-mark":
-  status: n/a
-  ours: "нет"
-  note: "SO_MARK — Linux-специфика (netfilter)"
+  status: done
+  ours: "crates/uniproxy-io/src/parting.rs; тесты a_mark_is_set_or_the_process_may_not, marks_without_the_right_stop_the_start"
+  note: "Linux и FreeBSD; в других системах ошибка в конфиге"
 "action/set-tos":
-  status: n/a
-  ours: "нет"
-  note: "IP ToS/DSCP — ОС-специфика"
+  status: done
+  ours: "crates/uniproxy-io/src/parting.rs; тесты the_type_of_service_is_set_for_both_families, a_rule_on_the_packets_does_not_disturb_the_client"
 "action/set-fc-mark":
-  status: n/a
-  ours: "нет"
-  note: "SO_MARK — Linux-специфика"
+  status: done
+  ours: "crates/uniproxy-io/src/parting.rs; тесты a_mark_is_set_or_the_process_may_not, marks_without_the_right_stop_the_start"
+  note: "Linux и FreeBSD; в других системах ошибка в конфиге"
 "action/set-bc-mark":
   status: n/a
   ours: "нет"
   note: "SO_MARK — Linux-специфика"
 "action/set-fc-tos":
-  status: n/a
-  ours: "нет"
-  note: "IP ToS — ОС-специфика"
+  status: done
+  ours: "crates/uniproxy-io/src/parting.rs; тесты the_type_of_service_is_set_for_both_families, a_rule_on_the_packets_does_not_disturb_the_client"
 "action/set-bc-tos":
   status: n/a
   ours: "нет"
@@ -2179,21 +2175,20 @@
   ours: "crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together"
   note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/glitch_cnt":
-  status: partial
-  ours: "crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together"
-  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
+  status: done
+  ours: "crates/uniproxy-http/src/mux/client.rs (heard_glitches), crates/uniproxy-stick/src/data.rs; тест crates/uniproxy-http/tests/front_rules.rs: a_client_that_goes_against_the_protocol_is_known_when_it_comes_again"
+  note: "ошибки клиентов HTTP/2 и HTTP/3; ошибочное сообщение HTTP/1.1 сразу закрывает соединение и считается в http_err_cnt"
 "stick-table/glitch_rate":
-  status: partial
-  ours: "crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together"
-  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
+  status: done
+  ours: "crates/uniproxy-http/src/mux/client.rs (heard_glitches), crates/uniproxy-stick/src/data.rs; тест crates/uniproxy-http/tests/front_rules.rs: a_client_that_goes_against_the_protocol_is_known_when_it_comes_again"
+  note: "ошибки клиентов HTTP/2 и HTTP/3; ошибочное сообщение HTTP/1.1 сразу закрывает соединение и считается в http_err_cnt"
 "stick-table/sess_cnt":
   status: done
-  ours: "crates/uniproxy-core/src/stick/state.rs (session_started); тест crates/uniproxy-core/tests/tcp_stick.rs: many_connections_at_once_from_several_threads_give_back_every_count"
-  note: "считается для записей, поставленных в connection и session, как HAProxy (session_count_new); у HTTP-фронтенда tcp_request нет, поэтому там sess_cnt не растёт, а HAProxy его считает при tcp-request на HTTP-фронтенде"
+  ours: "crates/uniproxy-core/src/stick/state.rs (session_started); тесты crates/uniproxy-core/tests/tcp_stick.rs: many_connections_at_once_from_several_threads_give_back_every_count; crates/uniproxy-http/tests/front_rules.rs: the_entry_of_a_connection_counts_its_requests"
+  note: "считается для записей, поставленных в connection и session, как HAProxy (session_count_new)"
 "stick-table/sess_rate":
-  status: partial
-  ours: "crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together"
-  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
+  status: done
+  ours: "crates/uniproxy-core/src/stick/state.rs (session_started); тест crates/uniproxy-http/tests/front_rules.rs: the_entry_of_a_connection_counts_its_requests"
 "stick-table/bytes_in_cnt":
   status: done
   ours: "crates/uniproxy-core/src/tcp.rs (байты по мере движения); тесты crates/uniproxy-core/tests/tcp_stick.rs: bytes_both_ways_are_counted_while_the_connection_runs; crates/uniproxy-http/tests/stick_counters.rs: http_counters_match_the_traffic_on_the_wire"
@@ -3208,13 +3203,12 @@
   ours: "sites[].log.format, tcp[].log.format, log.format -> crates/uniproxy-config/src/log_routes.rs, crates/uniproxy-http/src/log_line.rs; тесты each_frontend_keeps_its_own_log_format, every_alias_of_the_table_compiles"
   note: "по секциям; псевдонимы без данных в журнале см. раздел log-alias"
 "proxy/tcp-request session":
-  status: partial
-  ours: "tcp[].tcp_request (session) -> crates/uniproxy-core/src/tcp_rules.rs (после заголовка PROXY); тест crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content"
-  note: "track-sc* и sc-* выполняются, sess_cnt считается после правил session; отдельного теста session-правил без таблиц нет"
+  status: done
+  ours: "listen.tcp_request, tcp[].tcp_request (session) -> crates/uniproxy-core/src/front_rules.rs; тесты crates/uniproxy-http/tests/front_rules.rs: a_session_rule_sees_what_the_handshake_has_told, what_the_first_rules_set_is_there_for_every_request; crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content"
 "proxy/tcp-request content":
   status: partial
   ours: "tcp[].tcp_request (content) -> crates/uniproxy-core/src/tcp_rules.rs; тесты content_rules_inspect_the_first_bytes_before_any_server_is_contacted, crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content"
-  note: "req.payload, req.len, req.ssl_* и rdp-cookie ждут байты до конца inspect-delay; track-sc и sc-* выполняются; capture записывается, но не используется; switch-mode и use-service вердикт не выполняют; tcp-response конфиг не принимает"
+  note: "для TCP-слушателей; у сайтов вместо них http_request; switch-mode и use-service не реализованы (ошибка в конфиге); tcp-response конфиг не принимает"
 "proxy/tcp-request inspect-delay":
   status: partial
   ours: "tcp[].tcp_request (inspect-delay) -> crates/uniproxy-core/src/tcp_rules.rs; тест content_rules_inspect_the_first_bytes_before_any_server_is_contacted; разбор: crates/uniproxy-rules/tests/tcp_parse.rs, тест inspect_delay_units"
@@ -3323,11 +3317,11 @@
   ours: "crates/uniproxy-rules/src/eval/tcp.rs (TcpVerdict::Accept); тест accept_is_final; crates/uniproxy-core/src/tcp_rules.rs; тест content_rules_inspect_the_first_bytes_before_any_server_is_contacted"
 "action/reject":
   status: done
-  ours: "crates/uniproxy-core/src/tcp_rules.rs (соединение закрывается без ответа); тест connection_rules_drop_at_accept_and_bad_rules_are_config_errors; тест content_rules_inspect_the_first_bytes_before_any_server_is_contacted"
+  ours: "crates/uniproxy-io/src/parting.rs (сброс); тесты crates/uniproxy-core/tests/front_rules.rs: a_client_that_is_turned_away_gets_a_reset_whichever_rule_does_it; crates/uniproxy-http/tests/front_rules.rs: a_request_can_end_its_connection_without_an_answer, a_rejected_stream_takes_the_connection_with_it"
 "action/silent-drop":
-  status: partial
-  ours: "crates/uniproxy-core/src/tcp_rules.rs (закрытие без ответа); разбор и вердикт: тест silent_drop_with_and_without_rst_ttl"
-  note: "соединение закрывается без ответа, но rst-ttl не применяется и поведение совпадает с reject"
+  status: done
+  ours: "crates/uniproxy-io/src/parting.rs (TCP_REPAIR или TTL); тесты a_connection_that_vanishes_gets_the_hops_or_is_silenced, a_client_that_is_dropped_never_gets_an_answer, a_response_can_be_dropped_too"
+  note: "соединение HTTP/3 кончается обычным образом"
 "action/close":
   status: partial
   ours: "crates/uniproxy-rules/src/eval/tcp.rs (TcpVerdict::Close); тест close_in_a_response_rule_is_final"
@@ -3368,21 +3362,15 @@
   ours: "crates/uniproxy-core/src/stick/state.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
   note: "реализовано; сквозной тест есть только для sc-inc-gpc0"
 "action/set-src":
-  status: partial
-  ours: "crates/uniproxy-rules/src/edits.rs (set_src); тест set_src_and_set_dst_record_the_addresses"
-  note: "адрес записывается в Edits, соединение его не использует"
+  status: done
+  ours: "crates/uniproxy-rules/src/edits/client.rs; тесты crates/uniproxy-http/tests/front_rules.rs: a_rule_can_say_who_the_client_is, the_word_of_a_rule_goes_before_that_of_a_trusted_proxy; crates/uniproxy-core/tests/front_rules.rs: the_server_is_told_of_the_addresses_that_the_rules_have_set"
 "action/set-dst":
-  status: partial
-  ours: "crates/uniproxy-rules/src/edits.rs (set_dst); тест set_src_and_set_dst_record_the_addresses"
-  note: "адрес записывается в Edits, соединение его не использует"
-"action/switch-mode":
-  status: partial
-  ours: "crates/uniproxy-rules/src/eval/tcp.rs (TcpVerdict::SwitchHttp); тест switch_mode_http_with_and_without_proto"
-  note: "разбор и вердикт есть; listener вердикт не исполняет, соединение остаётся TCP"
+  status: done
+  ours: "crates/uniproxy-rules/src/edits/client.rs; тесты crates/uniproxy-core/tests/front_rules.rs: the_server_is_told_of_the_addresses_that_the_rules_have_set; crates/uniproxy-http/tests/front_rules.rs: a_rule_can_say_who_the_client_is"
 "action/use-service":
-  status: partial
-  ours: "crates/uniproxy-rules/src/eval/tcp.rs (TcpVerdict::UseService); тест use_service_is_final_and_names_the_service"
-  note: "разбор (prometheus-exporter, lua.*) есть; вердикт не исполняется; метрики отдаются на admin-порту"
+  status: replaced
+  ours: "метрики Prometheus: listen.admin (/metrics); для Lua — нет"
+  note: "ошибка «not implemented yet» в правиле"
 "userlist/userlist":
   status: done
   ours: "userlists: -> crates/uniproxy-auth; тест auth_rules_check_passwords_off_thread_and_groups"

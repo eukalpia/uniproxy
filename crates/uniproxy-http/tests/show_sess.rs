@@ -96,6 +96,6 @@ fn a_request_that_waits_for_its_server_ends_at_once_and_the_log_says_who_ended_i
         assert!(rt::block_on(sessions::kill(waiting(c.local_addr().unwrap()).id)));
         assert!(closed(&mut c));
     });
-    assert_eq!(seen, ["/ - KH--"]);
+    assert_eq!(seen, ["/ -1 KH--"]);
     assert!(since.elapsed() < Duration::from_secs(10), "the server is not waited for");
 }

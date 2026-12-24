@@ -63,6 +63,7 @@ pub use effect::Effect;
 pub use hash::crc32c;
 pub use json::{JsonPath, JsonStep};
 pub use map::Lookup;
+pub(crate) use table::takes_table;
 use addr::{c_host_only, c_ipmask, c_port_only, prep_ipmask};
 use date::{c_date, c_http_date, c_ltime, c_ms_ltime, c_ms_utime, c_us_ltime, c_us_utime, c_utime, prep_http_date, prep_time};
 use encode::{c_b64dec, c_base2, c_base64, c_be2dec, c_be2hex, c_be_sort, c_bytes_entry, c_hex, c_hex2i, c_le2dec, c_param, c_ub64dec, c_ub64enc, c_url_dec, c_url_enc, prep_param, prep_url_dec};

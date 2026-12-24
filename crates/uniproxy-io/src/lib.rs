@@ -16,6 +16,7 @@ pub mod mem;
 pub mod inbox;
 pub mod inherit;
 pub mod path;
+mod parting;
 pub mod privs;
 pub mod rlimit;
 pub mod sockbuf;
@@ -32,6 +33,7 @@ mod kqueue;
 mod epoll;
 
 pub use driver::{ACCEPT_BATCH, Accepted, Completion, DATAGRAM_BATCH, Datagram, Driver, Notifier, Op, SockKey, Token};
+pub use parting::{Parting, may_mark};
 pub use readers::ManyReaders;
 pub use sock::Sock;
 

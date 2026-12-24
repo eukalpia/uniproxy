@@ -125,9 +125,6 @@ fn native_mappings_are_not_emitted_twice() {
     let src = "frontend web\n\
         \x20   bind :8080\n\
         \x20   mode http\n\
-        \x20   stick-table type ip size 1m expire 10s store http_req_rate(10s)\n\
-        \x20   http-request track-sc0 src\n\
-        \x20   http-request deny if { sc_http_req_rate(0) gt 100 }\n\
         \x20   http-request set-header X-Env prod\n\
         \x20   http-request redirect location https://a.example.com/new code 301 if { hdr(host) -i a.example.com }\n\
         \x20   acl h hdr(host) -i a.example.com\n\
@@ -138,7 +135,6 @@ backend app\n\
     let (cfg, _) = ok(src);
     let s = site(&cfg, "a.example.com");
     assert!(s.http_request.is_empty(), "{:?}", texts(&s.http_request));
-    assert!(s.rate_limit.is_some());
     assert!(
         s.routes
             .iter()

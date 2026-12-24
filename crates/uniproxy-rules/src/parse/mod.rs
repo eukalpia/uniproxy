@@ -13,11 +13,11 @@ use uniproxy_acl::conv::Effect;
 use crate::logfmt::LogFmt;
 use regex::bytes::{Regex, RegexBuilder};
 use uniproxy_acl::cond::{AclSet, Expr, ParseError, Word, split_words};
-use crate::edits::{Expect, LogLevel};
+use crate::edits::{End, LogLevel};
 use crate::matrix::{IMPLEMENTED, MATRIX, TCP_IMPLEMENTED, TCP_MATRIX};
 use crate::rule::{Action, Phase, Pos, ReplyKind, Rule, RuleError, RuleSet, StickAction, UriPart};
 use self::bandwidth::set_bandwidth_limit;
-use self::flow::{expect, optional_no_warn, switch_mode, use_service};
+use self::flow::{expect_proxy, optional_no_warn};
 use self::headers::{capture, del_header, replace_uri, uri_fmt};
 use self::lists::change_list;
 use self::normalize::normalize_uri;
@@ -28,6 +28,7 @@ use self::vars::{set_var, set_var_fmt, var_name};
 use self::words::{first_word_is, is_tchar, one_line, parse_inspect_delay};
 
 mod bandwidth;
+mod client;
 mod flow;
 mod headers;
 mod lists;
@@ -402,13 +403,10 @@ fn dispatch(cx: &Cx) -> PResult<Action> {
         }
         "reject" => {
             optional_no_warn(cx, 0)?;
-            Ok(Action::TcpReject)
+            Ok(Action::Reject)
         }
         "silent-drop" => silent_drop(cx),
-        "expect-proxy" => expect(cx, Expect::Proxy),
-        "expect-netscaler-cip" => expect(cx, Expect::NetScalerCip),
-        "switch-mode" => switch_mode(cx),
-        "use-service" => use_service(cx),
+        "expect-proxy" => expect_proxy(cx),
         "track-sc0" | "track-sc1" | "track-sc2" => track(cx),
         "sc-inc-gpc" => {
             let (index, counter) = stick_ids(cx)?;
@@ -436,15 +434,12 @@ fn dispatch(cx: &Cx) -> PResult<Action> {
             let value = stick_value(cx)?;
             Ok(stick(counter, StickAction::SetGpt { index: 0, value }))
         }
-        "set-src" | "set-dst" => {
-            let expr = cx.expr(cx.arg(0, "<expr>")?)?;
-            cx.no_more(1)?;
-            Ok(if cx.name == "set-src" {
-                Action::SetSrc(expr)
-            } else {
-                Action::SetDst(expr)
-            })
-        }
+        "set-src" => client::address(cx, End::Src),
+        "set-dst" => client::address(cx, End::Dst),
+        "set-src-port" => client::port(cx, End::Src),
+        "set-dst-port" => client::port(cx, End::Dst),
+        "set-fc-mark" | "set-mark" => client::mark(cx),
+        "set-fc-tos" | "set-tos" => client::tos(cx),
         other => perr(cx.kw_pos, format!("not implemented yet: {other}")),
     }
 }

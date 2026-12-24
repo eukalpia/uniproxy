@@ -62,7 +62,7 @@ pub trait LogInfo {
 
     // ---- status and bytes
 
-    /// `ST`: HTTP status code.
+    /// `ST`: HTTP status code; `None`, which is written as `-1`, when nothing was answered.
     fn status(&self) -> Option<u32> {
         None
     }

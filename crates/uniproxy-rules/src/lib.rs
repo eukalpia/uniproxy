@@ -8,6 +8,7 @@
 //! RuleSet::parse(lines: &[(&str /*rule text*/, Pos)], acls: &AclSet, kind: Phase) -> Result<RuleSet, Vec<RuleError>>
 //! RuleSet::eval(&self, ctx: &dyn Ctx, scratch: &mut Scratch, edits: &mut Edits) -> Verdict
 //! Verdict::{Continue, Respond(Reply)}       // stop processing and answer (deny/return/redirect/auth/tarpit)
+//! Verdict::{Reject, Vanish}                 // break off the connection of the client (reject/silent-drop)
 //! Edits: ordered header ops + start-line changes (path/query/uri/method/status/reason) + vars + log level,
 //!        applied by the HTTP layer when it serializes the head
 //! ```
@@ -25,7 +26,7 @@ pub mod sticking;
 mod uri;
 pub mod vars;
 
-pub use edits::{Bandwidth, EditedCtx, Edits, Expect, Header, LogLevel, MOST_BODY, StickOp, Suspend, TimeoutKind};
+pub use edits::{Bandwidth, ClientEdits, EditedCtx, Edits, Header, LogLevel, MOST_BODY, Moved, StickOp, Suspend, TimeoutKind};
 pub use eval::{Reply, TcpVerdict, Verdict};
 pub use logfmt::{LogFmt, LogFmtError};
 pub use matrix::NOT_IMPLEMENTED;
