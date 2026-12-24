@@ -52,9 +52,15 @@ sites:
     tls: off
     to: ["127.0.0.1:{ORIGIN}"]
     health: off
-tcp:
+%stcp:
   - {{ listen: ":{TCP}", to: ["127.0.0.1:{ORIGIN}"], health: off }}
 """
+# Сайт с файлами: его нет у версий, которые не умеют отдавать их с диска.
+FILES = """  files.test:
+    tls: off
+    files: %s
+"""
+FROM_DISK = f"--connect-to=127.0.0.1:{HTTP}"
 # Название, журнал, аргументы h2load.
 SCENARIOS = [
     ("HTTP/1.1", "off", ["--h1", "-c", "64", f"http://localhost:{HTTP}/"]),
@@ -62,6 +68,9 @@ SCENARIOS = [
     ("HTTP/2", "off", ["-c", "16", "-m", "10", f"http://localhost:{HTTP}/"]),
     ("TCP", "off", ["--h1", "-c", "64", f"http://localhost:{TCP}/"]),
     ("Файл 64 КБ", "off", ["--h1", "-c", "64", f"http://localhost:{HTTP}/64k"]),
+    ("С диска 1 КБ", "off", ["--h1", "-c", "64", FROM_DISK, "http://files.test/1k"]),
+    ("С диска 64 КБ", "off", ["--h1", "-c", "64", FROM_DISK, "http://files.test/64k"]),
+    ("С диска 1 КБ, HTTP/2", "off", ["-c", "16", "-m", "10", FROM_DISK, "http://files.test/1k"]),
     ("HTTPS, HTTP/1.1", "off", ["--h1", "-c", "64", f"--connect-to=127.0.0.1:{HTTPS}", "https://secure.test/"]),
     ("HTTPS, HTTP/2", "off", ["-c", "16", "-m", "10", f"--connect-to=127.0.0.1:{HTTPS}", "https://secure.test/"]),
     ("HTTPS, файл 64 КБ", "off", ["--h1", "-c", "64", f"--connect-to=127.0.0.1:{HTTPS}", "https://secure.test/64k"]),
@@ -72,8 +81,10 @@ def prepare(tmp):
     """Файлы бэкенда и сертификат."""
     with open(os.path.join(tmp, "nginx.conf"), "w", encoding="utf-8") as f:
         f.write(BACKEND)
-    with open(os.path.join(tmp, "64k"), "wb") as f:
-        f.write(b"x" * 65536)
+    os.mkdir(os.path.join(tmp, "www"))
+    for name, size in [("64k", 65536), ("www/64k", 65536), ("www/1k", 1024)]:
+        with open(os.path.join(tmp, name), "wb") as f:
+            f.write(b"x" * size)
     os.chmod(tmp, 0o755)  # рабочий процесс nginx — другой пользователь, если нас запустил root
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
                     "-subj", "/CN=secure.test", "-addext", "subjectAltName=DNS:secure.test",
@@ -126,8 +137,11 @@ class Running:
 
     def __init__(self, tmp, binary, log, wrap=()):
         config = os.path.join(tmp, "uniproxy.yaml")
-        with open(config, "w", encoding="utf-8") as f:
-            f.write(PROXY % log)
+        for files in (FILES % os.path.join(tmp, "www"), ""):
+            with open(config, "w", encoding="utf-8") as f:
+                f.write(PROXY % (log, files))
+            if subprocess.run([binary, "-c", config, "--check"], capture_output=True).returncode == 0:
+                break
         self.child = subprocess.Popen([*wrap, binary, "-c", config, "--threads", "1", "--no-supervisor"], stdout=subprocess.DEVNULL)
         until_up(HTTP)
         until_up(TCP)
