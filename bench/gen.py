@@ -8,7 +8,8 @@
 
 Режимы: http (по умолчанию) — маршрутизация по Host на 1 или 500 сайтов;
 tcp — L4-листенер :8090, один бэкенд (сценарий tcp_1site);
-tls — один сайт на :8443 с сертификатом /cfg/site.crt и ключом /cfg/site.key (site.pem — оба).
+tls — один сайт на :8443 с сертификатом /cfg/site.crt и ключом /cfg/site.key (site.pem — оба);
+files и files-tls — тот же сайт отдаёт файлы с диска, из /cfg/www, без бэкенда (uniproxy, nginx, caddy).
 
 Все бэкенды указывают на nginx (сервис backend, порт 8080). Для haproxy рядом с --out пишется
 карта sites.map. Контракт портов: HTTP/1.1 на :8080, h2c на :8081 (только haproxy), TCP на :8090.
@@ -87,6 +88,11 @@ def gen_uniproxy(args, out_dir: str) -> str:
                 "tls: { default_cert: /cfg/site.pem }\n"
                 "sites:\n  site1.test:\n    tls: { cert: /cfg/site.crt, key: /cfg/site.key }\n"
                 f'    to: ["{UPSTREAM}"]\n')
+    if args.mode == "files":
+        return f'listen: {{ http: ":8080" }}\nsites:\n  site1.test:\n    tls: off\n    files: {others.WWW}\n'
+    if args.mode == "files-tls":
+        return ('listen: { http: ":8080", https: ":8443" }\n'
+                f"sites:\n  site1.test:\n    tls: {{ cert: /cfg/site.crt, key: /cfg/site.key }}\n    files: {others.WWW}\n")
     access = "stdout" if args.log == "on" else "off"
     lines = ['listen: { http: ":8080" }', f"log: {{ access: {access} }}", "sites:"]
     for i in range(1, args.sites + 1):
@@ -106,7 +112,7 @@ def main() -> int:
     ap.add_argument("--proxy-threads", action="store_true", help="напечатать число CPU прокси и выйти")
     ap.add_argument("--client-threads", action="store_true", help="напечатать число CPU клиента и выйти")
     ap.add_argument("--proxy", choices=sorted(GENERATORS))
-    ap.add_argument("--mode", choices=["http", "tcp", "tls"], default="http")
+    ap.add_argument("--mode", choices=["http", "tcp", "tls", "files", "files-tls"], default="http")
     ap.add_argument("--sites", type=int, choices=[1, 500], default=1)
     ap.add_argument("--log", choices=["on", "off"], default="off")
     ap.add_argument("--out")
@@ -122,6 +128,8 @@ def main() -> int:
         return 0
     if not args.proxy or not args.out:
         ap.error("нужны --proxy и --out")
+    if args.mode.startswith("files") and args.proxy not in ("uniproxy", "nginx", "caddy"):
+        ap.error(f"{args.proxy} не отдаёт файлы с диска")
     if args.threads is None:
         args.threads = cpuset_count(read_stand_env()["CPUSET_PROXY"])
     if args.mode != "http":

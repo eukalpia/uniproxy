@@ -2,12 +2,12 @@
 # Стенд: прогон сценариев против прокси или против nginx напрямую.
 #
 #   bench/run.sh <haproxy|uniproxy|nginx|caddy|traefik|envoy|nginx-direct> [--duration 30] [--connections 256] [--repeat 1]
-#                [--ref HEAD] [--label имя] [--only site,many,log,tcp,tls]
+#                [--ref HEAD] [--label имя] [--only site,many,log,tcp,tls,files]
 #
 # nginx-direct бьёт в бэкенд мимо прокси: это потолок стенда.
 # --ref REF: коммит UniProxy, который собирается и меряется. --label: имя вместо uniproxy в путях
 # результатов (сравнение двух версий: bench/ab.py). STAND_ENV: другой файл раскладки CPU.
-# --only: части набора через запятую — один сайт, 500 сайтов, журнал, L4, HTTPS.
+# --only: части набора через запятую — один сайт, 500 сайтов, журнал, L4, HTTPS, файлы с диска.
 # --repeat N: весь набор сценариев N раз подряд; в таблице медиана и разброс.
 # Результаты:
 #   bench/results/<дата>-<host>-<proxy>.md      подробный отчёт прокси;
@@ -28,7 +28,7 @@ CONN=256
 REPEAT=1
 REF=HEAD
 LABEL=""
-ONLY=site,many,log,tcp,tls
+ONLY=site,many,log,tcp,tls,files
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --duration) DURATION="$2"; shift 2 ;;
@@ -70,7 +70,7 @@ case "$PROXY" in
   *) echo "неизвестный прокси: $PROXY (есть: haproxy, uniproxy, nginx, caddy, traefik, envoy, nginx-direct)" >&2; exit 2 ;;
 esac
 for part in ${ONLY//,/ }; do
-  case "$part" in site | many | log | tcp | tls) ;; *) echo "неизвестная часть: $part (есть: site, many, log, tcp, tls)" >&2; exit 2 ;; esac
+  case "$part" in site | many | log | tcp | tls | files) ;; *) echo "неизвестная часть: $part (есть: site, many, log, tcp, tls, files)" >&2; exit 2 ;; esac
 done
 PROXY_THREADS="$(python3 "$BENCH_DIR/gen.py" --proxy-threads)"
 export PROXY_THREADS
@@ -125,12 +125,12 @@ check_routes() { # $1 = число сайтов, $2 = h1 | h1h2
   fi
 }
 
-# Запуск прокси с нужным конфигом. $1 = sites (1|500), $2 = log (on|off), $3 = mode (http|tcp|tls).
+# Запуск прокси с нужным конфигом. $1 = sites (1|500), $2 = log (on|off), $3 = mode (см. gen.py).
 start_proxy() {
   python3 "$BENCH_DIR/gen.py" --proxy "$PROXY" --sites "$1" --log "$2" --mode "$3" \
     --out "$BENCH_DIR/.gen/$CFG_FILE"
   "${DC[@]}" up -d --no-build --force-recreate proxy >/dev/null
-  case "$3" in tcp) wait_url "$TCP_URL" ;; tls) wait_url "https://$TLS_AT/" ;; *) wait_url "$H1_URL" ;; esac
+  case "$3" in tcp) wait_url "$TCP_URL" ;; tls | files-tls) wait_url "https://$TLS_AT/" ;; *) wait_url "$H1_URL" ;; esac
 }
 
 cpu_sample() { # $1 = файл вывода; снимок docker stats в середине прогона
@@ -162,17 +162,17 @@ wrk_run() { # $1 = ячейка, $2 = URL, $3 = сайтов, $4 = путь
 
 # HTTP/2 по h2c через oha. Файл URL для N сайтов: .gen/h2-urls-N.txt (в клиенте /cfg).
 # --connect-to направляет соединение на proxy:8081; :authority = siteN.test (порт 80 по умолчанию).
-h2_urls_file() { # $1 = сайтов
+h2_urls_file() { # $1 = сайтов, $2 = путь
   local n=$1 f="$BENCH_DIR/.gen/h2-urls-$1.txt" i
   mkdir -p "$BENCH_DIR/.gen"
   : >"$f"
-  for ((i = 1; i <= n; i++)); do echo "http://site${i}.test/" >>"$f"; done
+  for ((i = 1; i <= n; i++)); do echo "http://site${i}.test$2" >>"$f"; done
   echo "$f"
 }
 
-h2_run() { # $1 = ячейка, $2 = сайтов
+h2_run() { # $1 = ячейка, $2 = сайтов, $3 = путь (по умолчанию /)
   local cell=$1 sites=$2 connect=() i
-  h2_urls_file "$sites" >/dev/null
+  h2_urls_file "$sites" "${3:-/}" >/dev/null
   for ((i = 1; i <= sites; i++)); do connect+=(--connect-to "site${i}.test:80:proxy:${H2_AUTH_PORT}"); done
   log "oha $cell (sites=$sites)"
   local common=(oha --no-tui --http-version 2 -c "$CONN" -p 10 --urls-from-file "/cfg/h2-urls-$sites.txt" "${connect[@]}")
@@ -273,6 +273,35 @@ part_tls() {
   wrk_run tls_64k "https://$TLS_AT/64k" 1 "/64k"
   tls_oha tls_close --disable-keepalive
   tls_handshakes
+}
+
+# Файлы с диска, без бэкенда. HAProxy, Traefik и Envoy этого не умеют.
+part_files() {
+  local cell size
+  case "$PROXY" in uniproxy | nginx | caddy) ;; *)
+    for cell in disk_1k disk_64k disk_10m h2_disk_1k tls_disk_64k; do na_cell "$cell" "файлы с диска: нет"; done
+    return ;;
+  esac
+  log "файлы с диска, 1 сайт"
+  mkdir -p .gen/www
+  for size in 1024 65536 10485760; do
+    [[ -s ".gen/www/$size.txt" ]] || python3 -c 'import sys; sys.stdout.write(("uniproxy bench " * (int(sys.argv[1]) // 15 + 1))[:int(sys.argv[1])])' "$size" >".gen/www/$size.txt"
+  done
+  cp .gen/www/1024.txt .gen/www/index.html
+  chmod -R a+rX .gen/www
+  start_proxy 1 off files
+  check_routes 1 h1h2
+  # Ответ — тот самый файл, а не страница ошибки.
+  for size in 1024 65536 10485760; do
+    [[ "$("${DC[@]}" exec -T client curl -s -H 'Host: site1.test' "http://proxy:8080/$size.txt" | wc -c | tr -d ' ')" == "$size" ]] || { log "файл $size.txt отдан не целиком"; exit 1; }
+  done
+  wrk_run disk_1k "$H1_URL" 1 /1024.txt
+  wrk_run disk_64k "$H1_URL" 1 /65536.txt
+  wrk_run disk_10m "$H1_URL" 1 /10485760.txt
+  h2_run h2_disk_1k 1 /1024.txt
+  make_cert
+  start_proxy 1 off files-tls
+  wrk_run tls_disk_64k "https://$TLS_AT/" 1 /65536.txt
 }
 
 # Сертификат стенда: ECDSA P-256, как у Let's Encrypt. Ключ одноразовый, его читает любой прокси.

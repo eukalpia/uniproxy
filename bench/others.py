@@ -8,6 +8,7 @@
 import os
 
 CERT, KEY = "/cfg/site.crt", "/cfg/site.key"
+WWW = "/cfg/www"  # файлы с диска
 IDLE = 4096  # простаивающих соединений к бэкенду: больше, чем одновременных запросов (256 x 10)
 
 
@@ -17,11 +18,15 @@ def nginx(args, out_dir, upstream):
     if args.mode == "tcp":
         return head + f"stream {{\n    server {{ listen 8090 reuseport backlog=4096; proxy_pass {upstream}; tcp_nodelay on; }}\n}}\n"
     log = "access_log /dev/stdout combined;" if args.log == "on" else "access_log off;"
-    tls = args.mode == "tls"
+    tls = args.mode in ("tls", "files-tls")
+    files = args.mode.startswith("files")
     listen = "listen 8080;" + (" listen 8443 ssl;" if tls else "")
     keys = (f"    ssl_certificate {CERT};\n    ssl_certificate_key {KEY};\n    ssl_protocols TLSv1.2 TLSv1.3;\n"
             "    ssl_session_cache shared:SSL:10m;\n") if tls else ""
-    sites = "".join(
+    # Как у UniProxy: открытый файл помнят и раз в секунду смотрят, не изменился ли он.
+    disk = (f"    sendfile on;\n    tcp_nopush on;\n    open_file_cache max=10000;\n    open_file_cache_valid 1s;\n"
+            f"    server {{ {listen} server_name site1.test; root {WWW}; }}\n") if files else ""
+    sites = disk or "".join(
         f"    upstream site{i} {{ server {upstream}; keepalive {IDLE}; keepalive_requests 100000000; }}\n"
         f"    server {{ {listen} server_name site{i}.test; location / {{ proxy_pass http://site{i}; }} }}\n"
         for i in range(1, args.sites + 1))
@@ -44,10 +49,11 @@ def caddy(args, out_dir, upstream):
     if args.mode == "tcp":
         raise SystemExit("caddy: TCP нет в стандартной сборке")
     log = "\tlog {\n\t\toutput stdout\n\t}\n" if args.log == "on" else ""
-    tls = args.mode == "tls"
+    tls = args.mode in ("tls", "files-tls")
     scheme, port = ("https", 8443) if tls else ("http", 8080)
     log += f"\ttls {CERT} {KEY}\n" if tls else ""
-    sites = "".join(
+    disk = f"{scheme}://site1.test:{port} {{\n{log}\troot {WWW}\n\tfile_server\n}}\n" if args.mode.startswith("files") else ""
+    sites = disk or "".join(
         f"{scheme}://site{i}.test:{port} {{\n{log}\treverse_proxy {upstream} {{\n\t\ttransport http {{\n"
         f"\t\t\tkeepalive_idle_conns_per_host {IDLE}\n\t\t}}\n\t}}\n}}\n"
         for i in range(1, args.sites + 1))

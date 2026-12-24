@@ -13,7 +13,7 @@ on:
         default: haproxy
       parts:
         description: Parts of the set, a machine for each
-        default: '["site", "many", "log,tcp", "tls"]'
+        default: '["site", "many", "log,tcp", "tls", "files"]'
       rounds:
         description: Rounds (each measures every side once)
         default: "3"
@@ -40,7 +40,7 @@ jobs:
       OTHERS: ${{ inputs.others }}
       ROUNDS: ${{ inputs.rounds }}
       PART: ${{ matrix.part }}
-      STAND_ENV: ${{ github.workspace }}/bench/stand.ci${{ matrix.part == 'tls' && '-tls' || '' }}.env
+      STAND_ENV: ${{ github.workspace }}/bench/stand.ci${{ matrix.part == 'tls' && '-tls' || matrix.part == 'files' && '-files' || '' }}.env
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

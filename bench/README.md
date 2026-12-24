@@ -70,6 +70,9 @@ docker compose -f bench/compose.yaml -p uniproxy-bench down -v
   с лимитом 2×50 МБ. Стоимость включает работу Docker с логами.
 - **L4 (TCP), 1 сайт:** wrk по HTTP/1.1 с keep-alive через TCP-листенер (порт 8090): HAProxy `mode tcp`,
   UniProxy секция `tcp:`. Прокси не разбирает HTTP.
+- **Файлы с диска:** 1 КиБ, 64 КиБ и 10 МиБ из `/cfg/www`, без бэкенда: UniProxy (`files`), nginx (`sendfile`,
+  `tcp_nopush`, `open_file_cache` с проверкой раз в секунду, как у UniProxy) и Caddy (`file_server`).
+  HAProxy, Traefik и Envoy файлы не отдают. Перед замером проверяется, что файл отдан целиком.
 - **Память:** `VmRSS` процесса PID 1 прокси (`/proc/1/status`) после прогонов 500 сайтов. Для UniProxy
   бинарник запущен через `exec`, поэтому он PID 1. `docker stats` в отчёте только для справки: MEM включает page cache.
 - **Прогрев:** перед каждым замером та же нагрузка `WARMUP=5` с, вывод отбрасывается.
