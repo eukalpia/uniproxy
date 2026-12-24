@@ -70,7 +70,7 @@ pub fn build(sections: &[Section], diags: &mut Diags) -> Vec<PeersDef> {
             ok = false;
         }
         if ok {
-            out.push(PeersDef { name, localpeer: localpeer.clone(), members: defs, tls: None, file: String::new(), line: s.line });
+            out.push(PeersDef { name, localpeer: localpeer.clone(), members: defs, allow: Vec::new(), tls: None, file: String::new(), line: s.line });
         }
     }
     out
@@ -148,11 +148,12 @@ fn directive(d: &Directive, members: &mut Vec<(String, Option<Address>, usize)>,
     }
 }
 
-/// An address of a member or of `bind`: an IP address with a port, or `:port` for every address.
+/// An address of a member or of `bind`: an IP address with a port, `:port` for every address, or a
+/// host name with a port.
 fn parse(text: &str) -> Result<Address, String> {
     match value::parse_address(text) {
-        Ok(a @ (Address::Ip(_) | Address::Any { .. })) => Ok(a),
-        Ok(_) => Err(format!("адрес \"{text}\" должен быть IP:порт")),
+        Ok(a @ (Address::Ip(_) | Address::Any { .. } | Address::Name { .. })) => Ok(a),
+        Ok(_) => Err(format!("адрес \"{text}\" должен быть IP:порт или имя:порт")),
         Err(e) => Err(e.message),
     }
 }

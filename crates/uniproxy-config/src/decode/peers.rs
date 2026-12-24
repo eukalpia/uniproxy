@@ -4,11 +4,12 @@ use crate::error::{Diags, Pos};
 use crate::model::*;
 use crate::syntax::Node;
 
-use super::listen::decode_listen_addr;
-use super::util::{block, fields, get, required, text, valid_ident};
+use crate::value;
+use super::util::{block, fields, get, required, text, typed, valid_ident};
+use std::net::IpAddr;
 use std::path::PathBuf;
 
-const PEERS_KEYS: &[&str] = &["localpeer", "members", "tls"];
+const PEERS_KEYS: &[&str] = &["localpeer", "members", "tls", "allow"];
 const TLS_KEYS: &[&str] = &["cert", "key", "ca"];
 const MEMBER_KEYS: &[&str] = &["address"];
 const MAX_PEERS: usize = 64;
@@ -47,11 +48,57 @@ pub(super) fn decode_peers(d: &mut Diags, node: &Node) -> Vec<PeersDef> {
             Some(e) => decode_tls(d, &e.value).map(Some),
             None => Some(None),
         };
-        if let (Some(localpeer), Some(members), Some(tls)) = (localpeer, members, tls) {
-            out.push(PeersDef { name: s.key.clone(), localpeer, members, tls, file: d.file().to_string(), line: s.key_pos.line });
+        let allow = match get(f, "allow") {
+            Some(e) => decode_allow(d, &e.value),
+            None => Some(Vec::new()),
+        };
+        if let (Some(localpeer), Some(members), Some(tls), Some(allow)) = (localpeer, members, tls, allow) {
+            out.push(PeersDef { name: s.key.clone(), localpeer, members, allow, tls, file: d.file().to_string(), line: s.key_pos.line });
         }
     }
     out
+}
+
+/// The address of a member: IP and port, or a host name and port (looked up when it is needed).
+fn decode_member_addr(d: &mut Diags, node: &Node) -> Option<Address> {
+    let addr = typed(d, node, value::parse_address)?;
+    if let Address::Unix(_) = addr {
+        d.err(node.pos, "адрес члена не может быть unix-сокетом", Some("например 10.0.0.1:10000 или node2:10000".into()));
+        return None;
+    }
+    Some(addr)
+}
+
+/// `allow: [10.0.0.0/8, 192.168.1.5]`: networks that may connect.
+fn decode_allow(d: &mut Diags, node: &Node) -> Option<Vec<Net>> {
+    let items = super::util::string_list(d, node, "allow")?;
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for (text, pos) in items {
+        match parse_net(&text) {
+            Some(n) => out.push(n),
+            None => {
+                d.err(Pos { line: pos.line, col: pos.col }, format!("allow: \"{text}\" не адрес и не сеть"), Some("например 10.0.0.0/8 или 192.168.1.5".into()));
+                ok = false;
+            }
+        }
+    }
+    ok.then_some(out)
+}
+
+/// `addr` or `addr/prefix`, IPv4 or IPv6.
+fn parse_net(text: &str) -> Option<Net> {
+    let (addr, prefix) = match text.split_once('/') {
+        Some((a, p)) => (a, Some(p)),
+        None => (text, None),
+    };
+    let addr: IpAddr = addr.parse().ok()?;
+    let max = if addr.is_ipv4() { 32 } else { 128 };
+    let prefix = match prefix {
+        Some(p) => p.parse::<u8>().ok().filter(|&p| p <= max)?,
+        None => max,
+    };
+    Some(Net { addr, prefix })
 }
 
 /// `tls: { cert, key, ca }`: all three are required.
@@ -90,13 +137,9 @@ fn decode_members(d: &mut Diags, node: &Node) -> Option<Vec<PeerDef>> {
             ok = false;
             continue;
         };
-        match decode_listen_addr(d, addr) {
-            Some(address @ (Address::Ip(_) | Address::Any { .. })) => {
+        match decode_member_addr(d, addr) {
+            Some(address) => {
                 out.push(PeerDef { name: e.key.clone(), address, file: d.file().to_string(), line: e.key_pos.line });
-            }
-            Some(_) => {
-                d.err(addr.pos, format!("адрес члена \"{}\" должен быть IP:порт", e.key), Some("например 10.0.0.1:10000".into()));
-                ok = false;
             }
             None => ok = false,
         }
@@ -112,13 +155,13 @@ pub(super) fn check_refs(d: &mut Diags, peers: &[PeersDef], tables: &[StickTable
             && !p.members.iter().any(|m| &m.name == local)
         {
             let at = Pos { line: p.line, col: 1 };
-            d.err(at, format!("localpeer \"{local}\" нет среди членов секции peers \"{}\"", p.name), Some("членом должно быть имя этой машины".into()));
+            d.err_in(&p.file, at, format!("localpeer \"{local}\" нет среди членов секции peers \"{}\"", p.name), Some("членом должно быть имя этой машины".into()));
         }
     }
     for t in tables {
         let Some(r) = &t.peers else { continue };
         if !peers.iter().any(|p| p.name == r.name) {
-            d.err(Pos { line: r.line, col: r.col }, format!("секция peers \"{}\" не объявлена", r.name), Some("объявите её в блоке peers".into()));
+            d.err_in(&t.file, Pos { line: r.line, col: r.col }, format!("секция peers \"{}\" не объявлена", r.name), Some("объявите её в блоке peers".into()));
         }
     }
 }

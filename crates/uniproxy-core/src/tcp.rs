@@ -20,6 +20,7 @@ use crate::pace::{Pace, Way};
 use crate::pipe::{End, Patience, pipe_at};
 use crate::greeting::{ClientTls, Ends, Greeting, handshake_error, read_greeting};
 use crate::sessions::{Door, Session};
+use crate::stick::StickState;
 use crate::tcp_rules::{self, Place, TcpCtx, TcpRules};
 use crate::visit::{Journal, Reported};
 
@@ -79,6 +80,8 @@ pub struct TcpProxyConfig {
     pub proxy_header_timeout: Duration,
     /// `tcp_request` rules of the listener.
     pub rules: Option<std::sync::Arc<TcpRules>>,
+    /// The stick tables of the process, for the rules and the log. `None`: it has none.
+    pub stick: Option<crate::stick::Shared>,
     /// Options of the connections to servers (keep-alive, linger, `source`, TFO).
     pub server_opts: uniproxy_rt::StreamOpts,
 }
@@ -95,8 +98,9 @@ pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>,
         // `tcp-request connection` rules come before anything is read or kept: they are there to
         // make a flood cheap, so whom they turn away gets no line in the log either.
         let mut vars = Vars::default();
+        let stick = cfg.stick.as_ref().map(|s| Rc::new(StickState::tcp(s.tables.clone(), s.epoch)));
         let welcome = || match &cfg.rules {
-            Some(rules) => tcp_rules::on_connection(rules, Place { gate: &cfg.gate, pool: picker.pool(), meter: &meter }, &client, ends, &mut vars),
+            Some(rules) => tcp_rules::on_connection(rules, Place { gate: &cfg.gate, pool: picker.pool(), meter: &meter, stick: stick.as_deref() }, &client, ends, &mut vars),
             None => true,
         };
         let Some(place) = cfg.gate.enter_if(welcome).await else {
@@ -107,7 +111,7 @@ pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>,
         let (picker, cfg, meter, journal) = (picker.clone(), cfg.clone(), meter.clone(), journal.clone());
         rt::spawn(async move {
             let (_place, _connected) = (place, connected);
-            let visit = Reported::new(ends, vars, session.clone(), journal);
+            let visit = Reported::new(ends, vars, session.clone(), journal, stick);
             // Dropped where it is when the session is killed: that is logged as such.
             session.unless_killed(pin!(handle(client, visit, &picker, &cfg, &meter))).await;
         });
@@ -115,7 +119,8 @@ pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>,
 }
 
 async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &TcpProxyConfig, meter: &Meter) {
-    let at = Place { gate: &cfg.gate, pool: picker.pool(), meter };
+    let stick = visit.stick.clone();
+    let at = Place { gate: &cfg.gate, pool: picker.pool(), meter, stick: stick.as_deref() };
     // 1. Who the client really is.
     let mut early = None;
     if cfg.accept_proxy {
@@ -178,6 +183,10 @@ async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &T
         let sum = if way == Way::Up { &visit.up } else { &visit.down };
         sum.set(sum.get() + n);
         session.moved(way, n);
+        // HAProxy counts the bytes as they move, so a long connection shows them while it runs.
+        if let Some(s) = &stick {
+            if way == Way::Up { s.count_bytes(n, 0) } else { s.count_bytes(0, n) }
+        }
     };
 
     // 4. The bytes already read from the client.

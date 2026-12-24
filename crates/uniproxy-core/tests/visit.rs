@@ -53,6 +53,7 @@ fn with(r: &[&str]) -> TcpProxyConfig {
 
 fn cfg() -> TcpProxyConfig {
     TcpProxyConfig {
+            stick: None,
         connect_timeout: Duration::from_secs(2),
         queue_timeout: Duration::from_millis(50),
         patience: Duration::from_millis(300).into(),

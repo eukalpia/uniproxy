@@ -75,7 +75,10 @@ impl HttpService {
 
         let (mut errors, mut warnings) = (Vec::new(), Vec::new());
         let userlists = build_userlists(config, &mut errors, &mut warnings);
-        let stick_tables = Arc::new(crate::stick::build_tables(config, opts.threads, &mut errors));
+        let (stick_tables, epoch) = match opts.stick.take() {
+            Some(shared) => (shared.tables, shared.epoch),
+            None => (Arc::new(crate::stick::build_tables(config, opts.threads, &mut errors)), std::time::Instant::now()),
+        };
         check_userlist_refs(config, &userlists, &mut errors);
         let acls = acls.with_names(names::of_rules(&route_names, &routes));
         let route_fastcgi = router
@@ -148,7 +151,7 @@ impl HttpService {
             opts,
             log_asks_of_server: log.asks_of_server,
             log,
-            epoch: std::time::Instant::now(),
+            epoch,
             acme: None,
             trusted_proxies: config.trusted_proxies.clone(),
             https_sites: Vec::new(),

@@ -16,6 +16,7 @@ use uniproxy_rt::Runtime;
 
 fn config() -> TcpProxyConfig {
     TcpProxyConfig {
+            stick: None,
         connect_timeout: Duration::from_secs(5),
         queue_timeout: Duration::from_secs(5),
         patience: Duration::from_secs(30).into(),

@@ -5,21 +5,11 @@
 //! The `stick:` lines of a route (`stick match`, `on`, `store-request`, `store-response`) are
 //! in [`route`] and [`sticking`]: the server a stored entry names is the server that answers.
 
-mod build;
-mod count;
-mod key;
 mod route;
-mod state;
 mod sticking;
 
-use std::collections::HashMap;
-use std::sync::Arc;
-
-use uniproxy_stick::StickTable;
-
-pub use build::build_tables;
+// The protocol-neutral part lives in uniproxy-core, shared with TCP listeners.
+pub use uniproxy_core::stick::{Tables, build_tables};
+pub(crate) use uniproxy_core::stick::{key, StickState};
 pub(crate) use route::{RouteSticks, compile as compile_sticks};
-pub(crate) use state::StickState;
 pub(crate) use sticking::{Sticking, clock};
-
-pub type Tables = HashMap<String, Arc<StickTable>>;

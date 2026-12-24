@@ -592,6 +592,7 @@ fn a_connection_that_names_a_client_is_shared_by_its_requests_only() {
         let addr = door.local_addr().unwrap();
         let second = Duration::from_secs(1);
         let cfg = tcp::TcpProxyConfig {
+                stick: None,
             connect_timeout: second,
             queue_timeout: second,
             patience: (second * 10).into(),

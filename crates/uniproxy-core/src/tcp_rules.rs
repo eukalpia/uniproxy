@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use uniproxy_acl::cond::AclSet;
 use uniproxy_acl::conv::Scratch;
-use uniproxy_acl::ctx::{Ctx, FrontConn, TlsSession};
+use uniproxy_acl::ctx::{Ctx, FrontConn, StickTables, TlsSession};
 use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
 use uniproxy_buf::Buf;
@@ -22,6 +22,7 @@ use crate::pace::Pace;
 use crate::greeting::{ClientTls, Ends};
 use crate::proxy_protocol::Tlvs;
 use crate::sessions::Session;
+use crate::stick::StickState;
 use crate::visit::Visit;
 
 /// Compiled rules of one listener.
@@ -102,6 +103,8 @@ pub struct Place<'a> {
     pub gate: &'a Gate,
     pub pool: &'a Pool,
     pub meter: &'a Meter,
+    /// What the connection has in the stick tables, when the process has any.
+    pub stick: Option<&'a StickState>,
 }
 
 impl<'a> Place<'a> {
@@ -205,6 +208,9 @@ impl Ctx for TcpCtx<'_> {
             _ => self.at.fact(which),
         }
     }
+    fn stick_tables(&self) -> Option<&dyn StickTables> {
+        self.at.stick.map(|s| s as &dyn StickTables)
+    }
     fn var(&self, name: &str) -> Option<Sample<'_>> {
         match self.vars {
             Some(vars) => vars.get(name),
@@ -251,6 +257,10 @@ pub(crate) async fn on_session_and_content(
     visit.vars.keep(&edits);
     if refused(&verdict) {
         return false;
+    }
+    // HAProxy counts the session after its `session` rules, for the entries tracked so far.
+    if let Some(stick) = at.stick {
+        stick.session_started();
     }
     if r.content.is_empty() {
         return true;

@@ -10,6 +10,7 @@ pub(super) fn peers_schema() -> Value {
         "description": "Секции peers (HAProxy peers): стик-таблицы с `peers: <имя>` обмениваются содержимым между членами по TCP.",
         "additionalProperties": object(json!({
             "localpeer": { "type": "string", "minLength": 1, "description": "Имя члена, который это машина. По умолчанию имя хоста." },
+            "allow": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Сети (10.0.0.0/8) и адреса, которые могут подключаться сверх адресов членов (NAT). Без tls: подключение принимается только с адреса члена или отсюда." },
             "tls": object(json!({
                 "cert": { "type": "string", "minLength": 1, "description": "PEM сертификата машины (цепочка)." },
                 "key": { "type": "string", "minLength": 1, "description": "PEM ключа машины." },

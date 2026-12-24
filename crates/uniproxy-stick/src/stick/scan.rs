@@ -107,12 +107,17 @@ impl StickTable {
     /// change). Empty for a table without `peers`. Bounded by the table size. Pass `0` for
     /// all of them.
     pub fn updates_since(&self, after: u64) -> std::vec::IntoIter<UpdateRecord> {
+        self.updates_upto(after, usize::MAX).into_iter()
+    }
+
+    /// At most `max` of the records of [`updates_since`](Self::updates_since), the oldest first.
+    /// A caller that copies them in batches gives the thread back between batches.
+    pub fn updates_upto(&self, after: u64, max: usize) -> Vec<UpdateRecord> {
         let Some(log) = &self.core.log else {
-            return Vec::new().into_iter();
+            return Vec::new();
         };
         let log = lock(log);
-        let records: Vec<UpdateRecord> = log
-            .entries
+        log.entries
             .range((std::ops::Bound::Excluded(after), std::ops::Bound::Unbounded))
             .filter_map(|(&id, weak): (&u64, &Weak<Row>)| {
                 let row = weak.upgrade()?;
@@ -124,8 +129,8 @@ impl StickTable {
                     },
                 })
             })
-            .collect();
-        records.into_iter()
+            .take(max)
+            .collect()
     }
 
     /// Every record in the update log, in id order (`updates_since(0)`).

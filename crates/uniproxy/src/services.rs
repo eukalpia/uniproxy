@@ -18,6 +18,7 @@ use uniproxy_core::lb::{Addrs, Algo, Pool, ServerSpec};
 use uniproxy_core::mail::{Alert, Mail};
 use uniproxy_core::meter::{Listener, Meters};
 use uniproxy_core::names::Names;
+use uniproxy_core::stick;
 use uniproxy_core::tcp_rules::TcpRules;
 use uniproxy_core::tcp::{Handshake, TcpProxyConfig, serve};
 use uniproxy_http::{HttpOptions, HttpService, Worker, serve_http3, serve_http_with, serve_https_with};
@@ -102,9 +103,11 @@ impl Services {
         let names = Arc::new(servers::names(config)?);
         let mail = Mail::build(config, names.clone(), &mail_host());
         let acls = acls(config, dir)?;
+        let stick = stick_tables(config, threads)?;
+        let all = Common { config, runtime, threads, dir, names: &names, acls: &acls, mail: mail.as_ref(), stick: &stick };
         let files = Files::of(dir);
         let mut certs = Arc::new(ServedCerts::default());
-        let http = if config.sites.is_empty() { None } else { Some(http(config, &names, runtime, threads, dir, &acls, &certs, mail.clone())?) };
+        let http = if config.sites.is_empty() { None } else { Some(http(&all, &certs)?) };
         if http.as_ref().is_none_or(|h| h.https.is_none()) {
             // What was read to see whether a site wants HTTPS is served by nobody.
             certs = Arc::default();
@@ -114,15 +117,14 @@ impl Services {
         let peers = if config.peers.is_empty() {
             None
         } else {
-            let (tables, epoch) = peers::tables(config, http.as_ref().map(|h| h.svc.stick_tables()), threads)?;
-            Peers::build(config, &tables, epoch, runtime, dir)?
+            Peers::build(config, &stick, runtime, dir)?
         };
         let tcp = config
             .tcp
             .iter()
             .map(|t| {
                 let tls = tcp_tls(t, config, &certs, files)?;
-                tcp(t, tls, &names, runtime, dir.map(Path::to_path_buf), &acls, &global, mail.as_ref())
+                tcp(&all, t, tls, &global)
             })
             .collect::<Result<Vec<_>, _>>()?;
         unread_lists(&acls)?;
@@ -170,7 +172,7 @@ impl Services {
                 let listen = shared.local_addr().to_string();
                 let events = Arc::new(rings::RingEvents::new(rings.clone(), &config.rings));
                 let maker: Option<Box<dyn uniproxy_admin::ServerMaker>> = Some(Box::new(maker(config, http.as_ref(), &meters, &acls, dir, &tcp)));
-                let admin = Admin { listen, certs, events, maker, ..admin(config, http.as_ref(), &meters, &names, &acls, threads, global.clone()) };
+                let admin = Admin { listen, certs, events, maker, ..admin(&all, http.as_ref(), &meters, global.clone()) };
                 Some((shared, admin, tls))
             }
             None => None,
@@ -277,7 +279,7 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
         TcpRules::compile(&t.acls, &t.tcp_request, with_servers(&acls, servers))?;
     }
     rings::create(&config.rings)?;
-    peers::check(config, 1, dir)?;
+    peers::check(config, &stick_tables(config, 1)?, dir)?;
     let routes = config.log_routes()?;
     for (route, listener) in routes.tcp.iter().zip(&config.tcp) {
         if let Some(route) = route {
@@ -323,12 +325,14 @@ fn with_servers(acls: &AclSet, servers: impl IntoIterator<Item = String>) -> Acl
     acls.clone().with_names(uniproxy_acl::names::Names { backends, ..Default::default() })
 }
 
-/// What the ACLs of all listeners share: a file or a map that several use is one list.
+/// What the ACLs of all listeners share: a file or a map that several use is one list, and the
+/// names of the stick tables.
 fn acls(config: &Config, dir: Option<&Path>) -> Result<AclSet, String> {
     let acls = match dir {
         Some(d) => AclSet::new().with_base_dir(d),
         None => AclSet::new(),
     };
+    let acls = acls.with_tables(config.stick_tables.iter().map(|t| t.name.clone()));
     let limits = uniproxy_core::pace::limits(&config.bandwidth, &acls)?;
     Ok(acls.with_bandwidth(limits))
 }
@@ -363,18 +367,30 @@ pub(crate) fn alert_of(alerts: Option<&EmailAlerts>, mail: Option<&Arc<Mail>>, l
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn http(
-    config: &Config,
-    names: &Names,
-    runtime: &Runtime,
+/// What the sites and the TCP listeners are all built with.
+struct Common<'a> {
+    config: &'a Config,
+    runtime: &'a Runtime,
     threads: usize,
-    dir: Option<&Path>,
-    acls: &AclSet,
-    certs: &Arc<ServedCerts>,
-    mail: Option<Arc<Mail>>,
-) -> Result<Http, String> {
-    let opts = HttpOptions { threads, ..http_options(acls, dir, mail) };
+    /// The directory of the configuration.
+    dir: Option<&'a Path>,
+    names: &'a Names,
+    acls: &'a AclSet,
+    mail: Option<&'a Arc<Mail>>,
+    stick: &'a stick::Shared,
+}
+
+/// The stick tables of the process, and the instant they count from: the sites, the TCP listeners
+/// and the `peers` sections all use this one set.
+fn stick_tables(config: &Config, threads: usize) -> Result<stick::Shared, String> {
+    let mut errors = Vec::new();
+    let tables = stick::build_tables(config, threads, &mut errors);
+    if errors.is_empty() { Ok(stick::Shared { tables: Arc::new(tables), epoch: Instant::now() }) } else { Err(errors.join("\n")) }
+}
+
+fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
+    let &Common { config, runtime, threads, dir, names, .. } = all;
+    let opts = HttpOptions { threads, stick: Some(all.stick.clone()), ..http_options(all.acls, dir, all.mail.cloned()) };
     let mut svc = HttpService::build_with(config, opts, &|b| servers::of_backend(names, b))?;
     let (mut https, mut http3, mut acme) = (None, None, None);
     // `https: off` leaves no site with a certificate, so there is an address with them.
@@ -450,15 +466,13 @@ fn maker(config: &Config, http: Option<&Http>, meters: &Meters, acls: &AclSet, d
 
 /// What the admin endpoint shows: the sites, if there are any, and the TCP listeners. Where it
 /// listens, the certificates, the rings and the maker of servers are the caller's to fill in.
-fn admin(config: &Config, http: Option<&Http>, meters: &Meters, names: &Names, acls: &AclSet, threads: usize, global: Arc<Global>) -> Admin {
+fn admin(all: &Common<'_>, http: Option<&Http>, meters: &Meters, global: Arc<Global>) -> Admin {
+    let &Common { config, threads, names, acls, stick, .. } = all;
     let mut proxies: Vec<_> = http.iter().map(|h| h.svc.overview()).collect();
     if !config.tcp.is_empty() {
         proxies.push(meters.overview().clone());
     }
-    let (tables, tables_epoch) = match http {
-        Some(h) => h.svc.stick_tables(),
-        None => (Arc::default(), Instant::now()),
-    };
+    let (tables, tables_epoch) = (stick.tables.clone(), stick.epoch);
     Admin {
         proxies,
         maker: None,
@@ -527,23 +541,14 @@ impl Tcp {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn tcp(
-    t: &TcpListener,
-    tls: Option<Handshake>,
-    names: &Names,
-    rt: &Runtime,
-    config_dir: Option<std::path::PathBuf>,
-    acls: &AclSet,
-    global: &Arc<Global>,
-    mail: Option<&Arc<Mail>>,
-) -> Result<Tcp, String> {
-    let mut tls_builder = uniproxy_core::upstream::TlsBuilder::new(config_dir);
+fn tcp(all: &Common<'_>, t: &TcpListener, tls: Option<Handshake>, global: &Arc<Global>) -> Result<Tcp, String> {
+    let &Common { names, acls, stick, .. } = all;
+    let mut tls_builder = uniproxy_core::upstream::TlsBuilder::new(all.dir.map(Path::to_path_buf));
     let algo = Algo::try_from(&t.balance)
         .map_err(|e| format!("balance {} is not available for tcp", e.0))?;
     let mut specs = Vec::new();
     let mut checks = ChecksBuilder::new(&t.health, &t.backend_tls, acls)?;
-    checks.alert(alert_of(t.alerts.as_ref(), mail, &format!("tcp {}", t.listen))?);
+    checks.alert(alert_of(t.alerts.as_ref(), all.mail, &format!("tcp {}", t.listen))?);
     for b in &t.backends {
         let to_server = tls_builder.server(b, &t.backend_tls)?;
         let introduction = Introduction::compile(b, &t.backend_tls, acls)?;
@@ -552,7 +557,7 @@ fn tcp(
         specs.extend(addrs.into_iter().map(|a| ServerSpec::of(b, a, to_server.clone(), introduction.clone())));
     }
     let rules = TcpRules::compile(&t.acls, &t.tcp_request, with_servers(acls, specs.iter().map(ServerSpec::wanted_name)))?;
-    let shared = listen(rt, &t.listen, &t.listen_opts)?;
+    let shared = listen(all.runtime, &t.listen, &t.listen_opts)?;
     let limits = Frontend { max_connections: t.max_connections, max_per_second: t.max_connections_per_second.unwrap_or(0), tls: tls.is_some() };
     let gate = Gate::of(format!("tcp:{}", shared.local_addr()), limits, global.clone());
     Ok(Tcp {
@@ -571,6 +576,7 @@ fn tcp(
             tls,
             proxy_header_timeout: Duration::from_secs(5),
             rules: rules.map(Arc::new),
+            stick: (!stick.tables.is_empty()).then(|| stick.clone()),
             server_opts: sockopts::server_opts(t),
         },
     })

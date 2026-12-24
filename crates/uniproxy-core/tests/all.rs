@@ -37,5 +37,7 @@ mod queue;
 mod server_options;
 mod support;
 mod tcp;
+mod tcp_stick;
+mod tcp_stick_more;
 mod upstream;
 mod visit;

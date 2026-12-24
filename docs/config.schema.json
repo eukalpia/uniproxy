@@ -3871,6 +3871,14 @@
       "additionalProperties": {
         "additionalProperties": false,
         "properties": {
+          "allow": {
+            "description": "Сети (10.0.0.0/8) и адреса, которые могут подключаться сверх адресов членов (NAT). Без tls: подключение принимается только с адреса члена или отсюда.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          },
           "localpeer": {
             "description": "Имя члена, который это машина. По умолчанию имя хоста.",
             "minLength": 1,

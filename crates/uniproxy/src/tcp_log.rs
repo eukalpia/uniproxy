@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use uniproxy_acl::cond::AclSet;
 use uniproxy_acl::conv::Scratch;
-use uniproxy_acl::ctx::{Ctx, FrontConn, Timers, TlsSession};
+use uniproxy_acl::ctx::{Ctx, FrontConn, StickTables, Timers, TlsSession};
 use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
 use uniproxy_addr::Addr;
@@ -134,7 +134,7 @@ impl Seen<'_> {
     }
 
     fn place(&self) -> Place<'_> {
-        Place { gate: &self.listener.gate, pool: &self.listener.pool, meter: &self.listener.meter }
+        Place { gate: &self.listener.gate, pool: &self.listener.pool, meter: &self.listener.meter, stick: self.visit.stick.as_deref() }
     }
 
     /// There is no request, and so no idle time either; the data flows from the connection on.
@@ -290,6 +290,9 @@ impl Ctx for Seen<'_> {
     }
     fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
         self.place().counter(name, arg)
+    }
+    fn stick_tables(&self) -> Option<&dyn StickTables> {
+        self.visit.stick.as_deref().map(|s| s as &dyn StickTables)
     }
     fn var(&self, name: &str) -> Option<Sample<'_>> {
         self.visit.vars.get(name)

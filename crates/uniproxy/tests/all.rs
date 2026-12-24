@@ -21,6 +21,7 @@ mod log_forward;
 mod mail_alerts;
 mod peers;
 mod peers_bulk;
+mod peers_memory;
 #[allow(dead_code)]
 #[path = "../../uniproxy-core/tests/support/dns.rs"]
 mod name_server;
@@ -31,6 +32,7 @@ mod stderr;
 mod support;
 mod tcp_checks;
 mod tcp_log;
+mod tcp_stick;
 mod tcp_tls;
 mod tcp_tls_facts;
 mod unix;

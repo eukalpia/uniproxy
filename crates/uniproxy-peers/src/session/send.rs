@@ -112,8 +112,7 @@ fn update_frame(t: &mut LocalTable, now: u64, timed: bool) -> Option<Vec<u8>> {
     };
     let entry = {
         let s = lock(&t.store);
-        s.get(&key)
-            .map(|v| (v.to_vec(), s.expire_at(&key).unwrap_or(0)))
+        s.get(&key).map(|v| (v, s.expire_at(&key).unwrap_or(0)))
     };
     let Some((values, expire_at)) = entry else {
         t.last_pushed = id;

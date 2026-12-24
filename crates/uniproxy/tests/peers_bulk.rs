@@ -74,19 +74,30 @@ fn config(me: &str, site: u16, admin: u16, members: [u16; 2], backend: u16) -> S
     )
 }
 
-/// `n` requests on one connection, each with a key of its own that starts with `prefix`.
+/// `n` requests on one connection, each with a key of its own that starts with `prefix`. They go
+/// out in groups of 50, and the answers of a group are read before the next group.
 fn burst(site: u16, prefix: &str, n: usize) {
+    const GROUP: usize = 50;
     let mut s = connect(site);
     let pad = "x".repeat(180);
-    for i in 0..n {
-        s.write_all(format!("GET / HTTP/1.1\r\nHost: a.test\r\nX-Key: {prefix}-{i:06}-{pad}\r\n\r\n").as_bytes()).unwrap();
-        let mut got = Vec::new();
-        let mut b = [0u8; 256];
-        while !got.ends_with(b"\r\n\r\n") {
-            let k = s.read(&mut b).expect("an answer");
-            assert!(k > 0, "the proxy closed the connection");
-            got.extend_from_slice(&b[..k]);
+    let mut i = 0;
+    while i < n {
+        let end = (i + GROUP).min(n);
+        let mut out = String::new();
+        for k in i..end {
+            out.push_str(&format!("GET / HTTP/1.1\r\nHost: a.test\r\nX-Key: {prefix}-{k:06}-{pad}\r\n\r\n"));
         }
+        s.write_all(out.as_bytes()).unwrap();
+        // They have no bodies. One read may bring several of them.
+        let mut got = String::new();
+        let mut b = [0u8; 4096];
+        while got.matches("\r\n\r\n").count() < end - i {
+            let k = s.read(&mut b).unwrap_or_else(|e| panic!("{e}; so far {got}"));
+            assert!(k > 0, "the proxy closed the connection after {got}");
+            got.push_str(std::str::from_utf8(&b[..k]).unwrap());
+        }
+        assert_eq!(got.matches("HTTP/1.1 200").count(), end - i, "{got}");
+        i = end;
     }
 }
 
@@ -111,8 +122,9 @@ fn two_large_tables_learned_at_the_same_moment_both_end_with_the_union() {
     let _a = start(&cfg_a);
     let _b = start(&cfg_b);
     // Each fills its own table while the other is out of reach.
+    let fill_b = thread::spawn(move || burst(sb, "b", EACH));
     burst(sa, "a", EACH);
-    burst(sb, "b", EACH);
+    fill_b.join().unwrap();
     assert_eq!(used(ma), EACH);
     assert_eq!(used(mb), EACH);
 
@@ -138,7 +150,7 @@ fn a_peer_that_never_reads_is_dropped_and_the_proxy_keeps_serving() {
     let (sa, ma) = (free_port(), free_port());
     let cfg = write_config("silent-a", &config("pa", sa, ma, [pa, dead], be));
     let _a = start(&cfg);
-    burst(sa, "a", EACH / 4);
+    burst(sa, "a", EACH);
     let before = used(ma);
 
     // The stranger is named as the other member, and asks for everything.
@@ -167,11 +179,40 @@ fn a_peer_that_never_reads_is_dropped_and_the_proxy_keeps_serving() {
         link.write_all(&frame).unwrap();
     }
     // From here it never reads. The proxy must close the link on its own, and still answer.
-    thread::sleep(Duration::from_secs(12));
+    thread::sleep(Duration::from_secs(7));
     assert_eq!(used(ma), before, "the proxy still has its table");
     burst(sa, "again", 10);
     link.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     let mut rest = Vec::new();
     let closed = link.read_to_end(&mut rest).is_ok();
     assert!(closed, "the link should end by the proxy's timeout");
+}
+
+/// A member given by a host name is looked up and followed: the entries of one proxy reach the
+/// other, which is named `localhost` by the proxy that connects to it.
+#[test]
+fn a_member_given_by_a_host_name_is_followed() {
+    let be = backend();
+    let (pa, pb) = (free_port(), free_port());
+    let (sa, sb) = (free_port(), free_port());
+    let (ma, mb) = (free_port(), free_port());
+    let text = |me: &str, site: u16, admin: u16, local: u16, other: String| {
+        format!(
+            "listen:\n  http: \"127.0.0.1:{site}\"\n  admin: \"127.0.0.1:{admin}\"\napi:\n  token: {TOKEN}\n\
+             peers:\n  pp:\n    localpeer: {me}\n    members:\n      {me}: {{ address: \"127.0.0.1:{local}\" }}\n      {} : {{ address: \"{other}\" }}\n\
+             stick_tables:\n  t: {{ type: string, len: 256, size: 100k, expire: 10m, store: [\"gpc0\"], peers: pp }}\n\
+             sites:\n  a.test:\n    to: [\"127.0.0.1:{be}\"]\n    http_request:\n      - \"track-sc0 hdr(x-key) table t\"\n      - \"sc-inc-gpc0(0)\"\n",
+            if me == "pa" { "pb" } else { "pa" }
+        )
+    };
+    let cfg_a = write_config("named-a", &text("pa", sa, ma, pa, format!("localhost:{pb}")));
+    let cfg_b = write_config("named-b", &text("pb", sb, mb, pb, format!("localhost:{pa}")));
+    let _a = start(&cfg_a);
+    let _b = start(&cfg_b);
+    burst(sa, "n", 5);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while used(mb) != 5 {
+        assert!(Instant::now() < deadline, "the entries did not reach the proxy that follows the name");
+        thread::sleep(Duration::from_millis(200));
+    }
 }

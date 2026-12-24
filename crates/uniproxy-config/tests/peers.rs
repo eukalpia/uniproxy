@@ -69,8 +69,10 @@ fn localpeer_must_be_a_member() {
 }
 
 #[test]
-fn a_member_address_is_an_ip_and_port() {
-    let e = errs("peers:\n  pp:\n    members:\n      pa: { address: \"mail.internal:10000\" }\nsites:\n  a.com:\n    to: a:1\n");
+fn a_member_address_is_an_ip_or_a_host_name_with_a_port() {
+    let c = load("peers:\n  pp:\n    members:\n      pa: { address: \"mail.internal:10000\" }\nsites:\n  a.com:\n    to: a:1\n");
+    assert!(matches!(&c.peers[0].members[0].address, Address::Name { host, port: 10000 } if host == "mail.internal"));
+    let e = errs("peers:\n  pp:\n    members:\n      pa: { address: \"/run/peers.sock\" }\nsites:\n  a.com:\n    to: a:1\n");
     assert_eq!(e.len(), 1, "{e:?}");
 }
 
@@ -125,4 +127,23 @@ fn a_peers_tls_block_needs_cert_key_and_ca() {
     assert_eq!(t.ca.to_str(), Some("ca.pem"));
     let e = errs("peers:\n  pp:\n    tls: { cert: a.pem, key: a.key }\n    members:\n      pa: { address: \":1\" }\nsites:\n  a.com:\n    to: a:1\n");
     assert!(e.iter().any(|m| m.contains("ca")), "{e:?}");
+}
+
+#[test]
+fn allow_takes_networks_and_addresses_and_refuses_the_rest() {
+    use uniproxy_config::model::{Net, allowed};
+    let c = load("peers:\n  pp:\n    allow: [\"10.0.0.0/8\", \"192.168.1.5\", \"2001:db8::/32\"]\n    members:\n      pa: { address: \":1\" }\nsites:\n  a.com:\n    to: a:1\n");
+    let nets = &c.peers[0].allow;
+    assert_eq!(nets.len(), 3);
+    assert!(allowed(nets, "10.200.3.4".parse().unwrap()));
+    assert!(!allowed(nets, "11.0.0.1".parse().unwrap()));
+    assert!(allowed(nets, "192.168.1.5".parse().unwrap()));
+    assert!(!allowed(nets, "192.168.1.6".parse().unwrap()));
+    assert!(allowed(nets, "2001:db8::77".parse().unwrap()));
+    assert!(!allowed(nets, "::1".parse().unwrap()));
+    assert!(!Net { addr: "10.0.0.0".parse().unwrap(), prefix: 8 }.contains("2001:db8::1".parse().unwrap()));
+    let zero = Net { addr: "0.0.0.0".parse().unwrap(), prefix: 0 };
+    assert!(zero.contains("203.0.113.9".parse().unwrap()));
+    let e = errs("peers:\n  pp:\n    allow: [\"10.0.0.0/40\"]\n    members:\n      pa: { address: \":1\" }\nsites:\n  a.com:\n    to: a:1\n");
+    assert!(e.iter().any(|m| m.contains("10.0.0.0/40")), "{e:?}");
 }

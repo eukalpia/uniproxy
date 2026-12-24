@@ -1,12 +1,14 @@
 //! The tasks of a `peers` section: the copy of the stick tables, the connections out, the
 //! connections in, the sessions that run on them, and the handover to a new process.
 //!
-//! A session never waits for a slow peer to read: the bytes go out one frame at a time, and what
+//! A session never waits for a slow peer to read: the frames go out in small batches, and what
 //! is not sent yet stays in the stick table's log, where it is coalesced per key. Memory does not
 //! grow with a peer that is gone.
 
+use std::future::Future;
 use std::net::SocketAddr;
 use std::rc::Rc;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
@@ -19,31 +21,43 @@ use super::hub::{Hub, MAX_ACCEPTED};
 
 /// How often a session runs its timers, and the local copy is compared with the stick tables.
 const TICK: Duration = Duration::from_millis(100);
+/// Bytes that are sent at once.
+const BATCH: usize = 16 * 1024;
+/// Local updates copied into the table of a session in one batch.
+const PUSH_BATCH: usize = 256;
 /// Time for a connection to a peer to be made.
 const CONNECT: Duration = Duration::from_secs(5);
 /// Most time the old process spends teaching the new one, when the stop does not say otherwise.
 pub(super) const TEACH: Duration = Duration::from_secs(5);
+/// Time for the new process to answer the hello of a handover. Nobody answers when there is no
+/// new process (the master keeps the port open), and then the stop must not wait for the teaching.
+const HANDOVER_HELLO: Duration = Duration::from_millis(500);
 
-/// Copies local updates into the sessions' tables, for ever.
+/// Copies local updates into the sessions' tables, for ever. A batch of updates is copied per
+/// turn, and the thread goes on with its other tasks between batches.
 pub(super) async fn bridge(hub: Rc<Hub>) {
     loop {
         rt::sleep(TICK).await;
         let now = hub.now();
         for m in &hub.mirrors {
-            m.push_local(now, now);
+            while m.push_local(now, now, PUSH_BATCH) {
+                rt::yield_now().await;
+            }
         }
     }
 }
 
-/// Keeps a session open to `addr`, and opens it again after a delay when it ends.
-pub(super) async fn connect(hub: Rc<Hub>, name: String, addr: SocketAddr) {
+/// Keeps a session open to the member `name`, and opens it again after a delay when it ends. The
+/// address is looked up at each attempt: a member given by a host name may have moved.
+pub(super) async fn connect(hub: Rc<Hub>, name: String) {
     loop {
         if rt::shutdown_requested() {
             return;
         }
         if !hub.has_live(&name)
-            && let Ok(Ok(tcp)) = rt::timeout(CONNECT, TcpStream::connect(addr)).await
-            && let Some(conn) = dial(&hub, tcp, addr).await
+            && let Some((addrs, host)) = hub.addresses(&name)
+            && let Some((addr, tcp)) = connect_first(&addrs).await
+            && let Some(conn) = dial(&hub, tcp, addr, host.as_deref()).await
             && let Some((mut s, serial)) = hub.session(Role::Connect, &name, false, false)
         {
             run(&hub, &conn, &mut s, serial, None).await;
@@ -52,10 +66,25 @@ pub(super) async fn connect(hub: Rc<Hub>, name: String, addr: SocketAddr) {
     }
 }
 
+/// The first of `addrs` that accepts a connection, with the connection.
+async fn connect_first(addrs: &[SocketAddr]) -> Option<(SocketAddr, TcpStream)> {
+    for &addr in addrs {
+        if let Ok(Ok(tcp)) = rt::timeout(CONNECT, TcpStream::connect(addr)).await {
+            return Some((addr, tcp));
+        }
+    }
+    None
+}
+
 /// Takes the connections of the peers that connect to us, and of this machine when it teaches.
 /// Stops taking them at shutdown, and says so with `accept_closed`.
 pub(super) async fn accept(hub: Rc<Hub>, from: LocalAccept) {
     while let Some(Ok((tcp, peer))) = from.accept_until_shutdown().await {
+        // Refused before anything is read: the socket is closed here.
+        if !hub.may_connect(peer.ip()) {
+            hub.refused(peer.ip());
+            continue;
+        }
         if hub.accepted.get() >= MAX_ACCEPTED {
             // Closed at once: a stranger does not get a session to hold.
             continue;
@@ -91,22 +120,24 @@ pub(super) async fn handover(hub: Rc<Hub>, addr: SocketAddr, budget: Duration) {
     let Ok(Ok(tcp)) = rt::timeout(budget, TcpStream::connect(addr)).await else {
         return;
     };
-    let Some(conn) = dial(&hub, tcp, addr).await else {
+    let Some(conn) = dial(&hub, tcp, addr, None).await else {
         return;
     };
     let Some((mut s, serial)) = hub.session(Role::Connect, &hub.local, true, true) else {
         return;
     };
-    run(&hub, &conn, &mut s, serial, Some(until)).await;
+    let hello = Instant::now() + HANDOVER_HELLO;
+    run(&hub, &conn, &mut s, serial, Some((until, hello))).await;
 }
 
 /// The connection to `addr` as the section wants it: plain, or TLS with the name of the address.
 /// `None` if the TLS handshake fails or times out.
-async fn dial(hub: &Hub, tcp: TcpStream, addr: SocketAddr) -> Option<Conn> {
+async fn dial(hub: &Hub, tcp: TcpStream, addr: SocketAddr, host: Option<&str>) -> Option<Conn> {
     let Some(tls) = &hub.tls else {
         return Some(Conn::Plain(tcp));
     };
-    let name = ServerName::try_from(addr.ip().to_string()).ok()?;
+    // The certificate of a member given by a name must carry that name.
+    let name = ServerName::try_from(host.map_or_else(|| addr.ip().to_string(), str::to_owned)).ok()?;
     let s = rt::timeout(CONNECT, TlsClientStream::connect(tcp, name, tls.client.clone())).await.ok()?.ok()?;
     Some(Conn::TlsClient(s))
 }
@@ -131,22 +162,22 @@ impl Drop for Slot {
 /// Drives one session over one connection until it ends. A teacher (`teach_until` set) ends when
 /// the peer has confirmed the last table, or at its deadline. Any other session ends at shutdown,
 /// or when a newer session with the same member replaced it.
-async fn run(hub: &Hub, conn: &Conn, s: &mut Session, serial: u64, teach_until: Option<Instant>) {
+///
+/// Reading and the timers go on while a batch of frames is sent: two sides that teach each other
+/// at the same moment do not wait for one another, and a peer that reads nothing is noticed.
+async fn run(hub: &Hub, conn: &Conn, s: &mut Session, serial: u64, teach: Option<(Instant, Instant)>) {
     let mut taught = false;
+    let (mut sending, mut receiving) = (None, None);
     loop {
-        // A bounded batch per turn: the others on this thread get their turn between batches.
-        for _ in 0..hub.max_frames {
-            let Some(frame) = s.poll_output() else { break };
-            if conn.send_all(Buf::from_vec(frame)).await.0.is_err() {
-                s.close();
-                break;
-            }
-        }
         if s.is_closed() {
             break;
         }
-        match teach_until {
-            Some(until) => {
+        match teach {
+            Some((until, hello)) => {
+                if !s.is_established() && Instant::now() >= hello {
+                    s.close();
+                    break;
+                }
                 if s.is_teaching() {
                     taught = true;
                 } else if taught {
@@ -171,18 +202,56 @@ async fn run(hub: &Hub, conn: &Conn, s: &mut Session, serial: u64, teach_until: 
         if s.is_closed() {
             break;
         }
-        match rt::timeout(TICK, conn.recv(rt::buf_pool().get())).await {
-            Err(_) => {}
-            Ok((Ok(0), _)) => s.close(),
-            Ok((Ok(_), buf)) => {
+        if sending.is_none() {
+            let batch = frames(s, hub.max_frames);
+            sending = (!batch.is_empty()).then(|| Box::pin(conn.send_all(Buf::from_vec(batch))));
+        }
+        let arriving = receiving.get_or_insert_with(|| Box::pin(conn.recv(rt::buf_pool().get())));
+        let (mut sent, mut got) = (None, None);
+        // Both are asked each time, so that neither starves the other.
+        let either = std::future::poll_fn(|cx| {
+            if let Some(Poll::Ready((r, _))) = sending.as_mut().map(|f| f.as_mut().poll(cx)) {
+                sent = Some(r);
+            }
+            if let Poll::Ready(r) = arriving.as_mut().poll(cx) {
+                got = Some(r);
+            }
+            if sent.is_some() || got.is_some() { Poll::Ready(()) } else { Poll::Pending }
+        });
+        let _ = rt::timeout(TICK, either).await;
+        if let Some(r) = sent {
+            sending = None;
+            if r.is_err() {
+                s.close();
+            }
+        }
+        if let Some((r, buf)) = got {
+            receiving = None;
+            if matches!(r, Ok(n) if n > 0) {
                 let events = s.feed(buf.as_slice());
                 hub.handle(s, serial, events);
+            } else {
+                s.close();
             }
-            Ok((Err(_), _)) => s.close(),
         }
+        // The other tasks of this thread get their turn.
+        rt::yield_now().await;
     }
     hub.handle(s, serial, Vec::new());
     hub.ended(s.remote_name(), serial);
+}
+
+/// The next frames of the session, about [`BATCH`] bytes and at most `most` of them.
+fn frames(s: &mut Session, most: usize) -> Vec<u8> {
+    let mut batch = Vec::new();
+    for _ in 0..most.max(1) {
+        let Some(frame) = s.poll_output() else { break };
+        batch.extend_from_slice(&frame);
+        if batch.len() >= BATCH {
+            break;
+        }
+    }
+    batch
 }
 
 /// Random bits for the reconnect delay. Not for anything that needs unpredictability.

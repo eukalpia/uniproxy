@@ -26,6 +26,7 @@ pub mod proxy_protocol;
 pub mod sessions;
 pub mod stop;
 pub mod tcp;
+pub mod stick;
 pub mod tcp_rules;
 pub mod upstream;
 pub mod visit;

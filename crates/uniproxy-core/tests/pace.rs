@@ -49,6 +49,7 @@ fn server(answer: usize) -> SocketAddr {
 fn listener(server: SocketAddr, limits: &str, rules: &[&str], idle: Duration) -> SocketAddr {
     let texts: Vec<RuleText> = rules.iter().map(|r| RuleText { text: (*r).into(), file: "t".into(), line: 1, col: 1 }).collect();
     let cfg = TcpProxyConfig {
+            stick: None,
         connect_timeout: Duration::from_secs(2),
         queue_timeout: Duration::from_secs(2),
         patience: idle.into(),

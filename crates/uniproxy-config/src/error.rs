@@ -86,6 +86,21 @@ impl Diags {
         });
     }
 
+    /// An error about a place in another file than the document being read: a reference that
+    /// names the file where the thing it refers to was written.
+    pub(crate) fn err_in(&mut self, file: &str, pos: Pos, message: impl Into<String>, hint: Option<String>) {
+        if self.overflowed {
+            return;
+        }
+        self.list.push(ConfigError {
+            file: file.to_string(),
+            line: pos.line,
+            col: pos.col,
+            message: message.into(),
+            hint,
+        });
+    }
+
     pub(crate) fn is_full(&self) -> bool {
         self.overflowed
     }

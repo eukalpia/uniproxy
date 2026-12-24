@@ -13,8 +13,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use uniproxy_config::model::{Net, may_connect};
+use uniproxy_core::names::{Names, Target};
 use uniproxy_peers::timing::RESYNC_TIMEOUT_MS;
 use uniproxy_peers::{CloseReason, Event, Role, Session};
 use uniproxy_rt::{self as rt, note};
@@ -33,13 +36,19 @@ pub(crate) struct Hub {
     pub(super) epoch: Instant,
     pub(super) mirrors: Vec<Mirror>,
     /// Remote members, by name, with their addresses.
-    pub(super) remotes: Vec<(String, SocketAddr)>,
+    pub(super) remotes: Vec<(String, Remote)>,
+    /// Follows the members whose address is a host name.
+    names: Option<Arc<Names>>,
     /// The address we listen on, when we are a member: the machine's own addresses for a teacher.
     pub(super) listen_ip: Option<IpAddr>,
     /// TLS of the sections: `None` when connections are plain.
     pub(super) tls: Option<Tls>,
     /// Frames one session sends before it reads again.
     pub(super) max_frames: usize,
+    /// Networks that may connect besides the members (plain connections only).
+    pub(super) allow: Vec<Net>,
+    /// When the last refusal was noted: one note a minute per section.
+    refused_at: Cell<Option<Instant>>,
     /// Remote learning waits until this instant (hub clock, ms), for a teacher of this machine.
     hold_until: Option<u64>,
     /// A session that could ask for the table, once the hold is over.
@@ -68,9 +77,12 @@ impl Hub {
             epoch: parts.epoch,
             mirrors: parts.mirrors,
             remotes: parts.remotes,
+            names: parts.names,
             listen_ip: parts.listen_ip,
             tls: parts.tls,
             max_frames: parts.max_frames,
+            allow: parts.allow,
+            refused_at: Cell::new(None),
             hold_until,
             pending_ask: Cell::new(false),
             asking: Cell::new(false),
@@ -86,6 +98,29 @@ impl Hub {
     /// Milliseconds since the epoch of the stick tables. Both the session and the tables use it.
     pub(super) fn now(&self) -> u64 {
         rt::now().saturating_duration_since(self.epoch).as_millis() as u64
+    }
+
+    /// Whether a plain connection from `from` is taken: see [`uniproxy_config::model::may_connect`].
+    /// With TLS the certificate decides, and this is not asked.
+    pub(super) fn may_connect(&self, from: Option<IpAddr>) -> bool {
+        if self.tls.is_some() {
+            return true;
+        }
+        let Some(ip) = from else { return false };
+        let mut members = self.member_ips();
+        members.extend(self.listen_ip);
+        may_connect(&self.allow, &members, ip)
+    }
+
+    /// A connection was refused: noted once a minute, with its address.
+    pub(super) fn refused(&self, from: Option<IpAddr>) {
+        let now = Instant::now();
+        let due = self.refused_at.get().is_none_or(|t| now.duration_since(t) >= Duration::from_secs(60));
+        if due {
+            self.refused_at.set(Some(now));
+            let who = from.map_or_else(|| "an unknown address".to_string(), |ip| ip.to_string());
+            note!("peers {}: connection from {who} refused: it is neither a member's address nor in allow", self.name);
+        }
     }
 
     /// Whether `from` may use our own name: the machine itself, which is a loopback address or the
@@ -145,6 +180,38 @@ impl Hub {
         if current.get(name) == Some(&serial) {
             current.remove(name);
         }
+    }
+
+    /// Where the member `name` is now: its addresses, and the host name it was given by, if any. A
+    /// name gives the addresses that were last found, so a lookup that fails keeps the old ones.
+    pub(super) fn addresses(&self, name: &str) -> Option<(Vec<SocketAddr>, Option<String>)> {
+        match &self.remotes.iter().find(|(n, _)| n == name)?.1 {
+            Remote::Fixed(a) => Some((vec![*a], None)),
+            Remote::Named { host, port } => {
+                let names = self.names.as_ref()?;
+                let found = names.servers(&Target::One { host: host.clone(), port: *port });
+                let list: Vec<SocketAddr> = found.into_iter().flat_map(|f| f.list).collect();
+                (!list.is_empty()).then_some((list, Some(host.clone())))
+            }
+        }
+    }
+
+    /// Every address the remote members have now, the addresses of a name included.
+    fn member_ips(&self) -> Vec<IpAddr> {
+        let mut out = Vec::new();
+        for (_, remote) in &self.remotes {
+            match remote {
+                Remote::Fixed(a) => out.push(a.ip()),
+                Remote::Named { host, port } => {
+                    if let Some(names) = &self.names {
+                        for found in names.servers(&Target::One { host: host.clone(), port: *port }) {
+                            out.extend(found.list.iter().map(|a| a.ip()));
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The hold is over, or never was.
@@ -223,10 +290,19 @@ pub(super) struct Parts {
     pub(super) local: String,
     pub(super) epoch: Instant,
     pub(super) mirrors: Vec<Mirror>,
-    pub(super) remotes: Vec<(String, SocketAddr)>,
+    pub(super) remotes: Vec<(String, Remote)>,
+    pub(super) names: Option<Arc<Names>>,
     pub(super) listen_ip: Option<IpAddr>,
     pub(super) tls: Option<Tls>,
-    /// Started by a reload: the old process of this machine may teach us.
+    /// Frames one session sends before it reads again.
     pub(super) max_frames: usize,
+    pub(super) allow: Vec<Net>,
+    /// Started by a reload: the old process of this machine may teach us.
     pub(super) reloading: bool,
+}
+
+/// Where a remote member is: a fixed address, or a host name and port that is looked up.
+pub(crate) enum Remote {
+    Fixed(SocketAddr),
+    Named { host: String, port: u16 },
 }

@@ -18,9 +18,11 @@ pub const DEFAULT_MAX_ENTRIES: usize = 1 << 18;
 /// Store errors reuse the crate error type.
 pub type StoreError = Error;
 
+/// One entry. Its values are one flat slice: the elements of each data type in definition order.
+/// A table of many entries pays for one allocation per entry, not one per data type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Slot {
-    values: Vec<Vec<Scalar>>,
+    values: Box<[Scalar]>,
     expire_at: u64,
     /// Update id of this key in the log, `None` for values learned from a peer.
     change: Option<u32>,
@@ -30,6 +32,8 @@ struct Slot {
 #[derive(Debug, Clone)]
 pub struct TableStore {
     def: TableDef,
+    /// Where each data type starts in the flat values: `starts[i]..starts[i + 1]`.
+    starts: Vec<usize>,
     slots: HashMap<Vec<u8>, Slot>,
     changes: BTreeMap<u32, Vec<u8>>,
     localupdate: u32,
@@ -44,8 +48,14 @@ impl TableStore {
 
     /// An empty store that holds at most `max_entries` keys.
     pub fn with_capacity(def: TableDef, max_entries: usize) -> Self {
+        let ends = def.data.iter().scan(0, |at, spec| {
+            *at += spec.nbelem as usize;
+            Some(*at)
+        });
+        let starts = std::iter::once(0).chain(ends).collect();
         Self {
             def,
+            starts,
             slots: HashMap::new(),
             changes: BTreeMap::new(),
             localupdate: 0,
@@ -90,10 +100,11 @@ impl TableStore {
             self.changes.remove(&old);
         }
         self.changes.insert(id, key.to_vec());
+        let flat: Box<[Scalar]> = values.into_iter().flatten().collect();
         self.slots.insert(
             key.to_vec(),
             Slot {
-                values,
+                values: flat,
                 expire_at,
                 change: Some(id),
             },
@@ -115,7 +126,7 @@ impl TableStore {
             if self.slots.len() >= self.max_entries {
                 return false;
             }
-            let zero = self.def.zero_values();
+            let zero = self.def.zero_values().into_iter().flatten().collect();
             self.slots.insert(
                 key.to_vec(),
                 Slot {
@@ -129,8 +140,8 @@ impl TableStore {
             return false;
         };
         for (idx, vals) in incoming {
-            if let Some(dst) = slot.values.get_mut(*idx) {
-                for (d, s) in dst.iter_mut().zip(vals) {
+            if let (Some(&start), Some(&end)) = (self.starts.get(*idx), self.starts.get(*idx + 1)) {
+                for (d, s) in slot.values[start..end].iter_mut().zip(vals) {
                     *d = *s;
                 }
             }
@@ -139,9 +150,14 @@ impl TableStore {
         true
     }
 
-    /// Values of an entry, in definition order.
-    pub fn get(&self, key: &[u8]) -> Option<&[Vec<Scalar>]> {
-        self.slots.get(key).map(|s| s.values.as_slice())
+    /// Values of an entry, in definition order: one list per data type.
+    pub fn get(&self, key: &[u8]) -> Option<Vec<Vec<Scalar>>> {
+        self.slots.get(key).map(|s| self.nested(&s.values))
+    }
+
+    /// The flat values of an entry split per data type.
+    fn nested(&self, flat: &[Scalar]) -> Vec<Vec<Scalar>> {
+        self.starts.windows(2).map(|w| flat[w[0]..w[1]].to_vec()).collect()
     }
 
     /// Time (ms) at which the entry expires.
@@ -178,7 +194,7 @@ impl TableStore {
     pub fn snapshot(&self) -> BTreeMap<Vec<u8>, Vec<Vec<Scalar>>> {
         self.slots
             .iter()
-            .map(|(k, s)| (k.clone(), s.values.clone()))
+            .map(|(k, s)| (k.clone(), self.nested(&s.values)))
             .collect()
     }
 }

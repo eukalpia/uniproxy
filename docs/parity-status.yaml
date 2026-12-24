@@ -1067,8 +1067,8 @@
   note: "внутренняя таблица для rate_limit; в конфиге её нельзя объявить"
 "proxy/tcp-request connection":
   status: partial
-  ours: "tcp[].tcp_request (connection) -> crates/uniproxy-core/src/tcp_rules.rs; тест connection_rules_drop_at_accept_and_bad_rules_are_config_errors"
-  note: "accept, reject и silent-drop выполняются; track-sc* и sc-* только записываются и в таблицы не попадают; set-src и set-dst не применяются"
+  ours: "tcp[].tcp_request (connection) -> crates/uniproxy-core/src/tcp_rules.rs, crates/uniproxy-core/src/stick/state.rs; тесты connection_rules_drop_at_accept_and_bad_rules_are_config_errors, crates/uniproxy-core/tests/tcp_stick.rs"
+  note: "accept, reject и silent-drop выполняются; track-sc* и sc-* выполняются и видны в таблицах; set-src и set-dst не применяются"
 
 # ---------------------------------------------------------------- action (4.3 / 4.4)
 "action/redirect":
@@ -2109,137 +2109,133 @@
 # ---------------------------------------------------------------- stick-table (11.1)
 "stick-table/gpc0":
   status: done
-  ours: "stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy"
+  ours: "stick_tables, crates/uniproxy-core/src/stick/state.rs; тест crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content"
 "stick-table/gpc0_rate":
   status: partial
   ours: "crates/uniproxy-stick/src/freq.rs; тест steady_100_per_second_reads_100"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/conn_cur":
   status: done
-  ours: "stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy"
+  ours: "crates/uniproxy-core/src/stick/state.rs; тесты crates/uniproxy-core/tests/tcp_stick.rs: a_limit_of_open_connections_per_source_lets_the_third_in_after_one_leaves, bytes_both_ways_are_counted_while_the_connection_runs; crates/uniproxy-http/tests/stick_counters.rs: http_counters_match_the_traffic_on_the_wire"
 "stick-table/conn_rate":
-  status: partial
-  ours: "crates/uniproxy-stick/src/table.rs (conn_rate); тест steady_100_per_second_reads_100"
-  note: "модель и тесты; правила её ещё не используют"
+  status: done
+  ours: "crates/uniproxy-core/src/stick/state.rs; тест crates/uniproxy-core/tests/tcp_stick.rs: a_rate_limit_refuses_the_connection_that_goes_over_it"
 "stick-table/http_req_rate":
   status: done
   ours: "stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy"
 "stick-table/bytes_in_rate":
   status: partial
   ours: "crates/uniproxy-stick/src/table.rs (bytes_in_rate); тест steady_100_per_second_reads_100"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/bytes_out_rate":
   status: partial
   ours: "crates/uniproxy-stick/src/table.rs (bytes_out_rate); тест steady_100_per_second_reads_100"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/size":
   status: done
   ours: "stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy"
 "stick-table/conn_cnt":
-  status: partial
-  ours: "crates/uniproxy-stick/src/data.rs (ConnCnt); тест conn_counters_and_rate_on_a_fresh_entry"
-  note: "модель и тесты; правила её ещё не используют"
+  status: done
+  ours: "stick_tables, crates/uniproxy-core/src/stick/state.rs; тесты crates/uniproxy-core/tests/tcp_stick.rs: a_limit_of_open_connections_per_source_lets_the_third_in_after_one_leaves, many_connections_at_once_from_several_threads_give_back_every_count; crates/uniproxy-http/tests/stick_counters.rs: http_counters_match_the_traffic_on_the_wire; crates/uniproxy/tests/tcp_stick.rs: a_tcp_listener_and_a_site_share_one_table"
 "stick-table/gpc1":
   status: partial
   ours: "crates/uniproxy-stick/src/data.rs (Gpc1, Gpc1Rate, Gpc, GpcRate); тест gpc_actions_increment_counter_and_rate_then_clear_counter"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/gpc1_rate":
   status: partial
   ours: "crates/uniproxy-stick/src/data.rs (Gpc1, Gpc1Rate, Gpc, GpcRate); тест gpc_actions_increment_counter_and_rate_then_clear_counter"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/gpc":
   status: partial
   ours: "crates/uniproxy-stick/src/data.rs (Gpc1, Gpc1Rate, Gpc, GpcRate); тест gpc_actions_increment_counter_and_rate_then_clear_counter"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/gpc_rate":
   status: partial
   ours: "crates/uniproxy-stick/src/data.rs (Gpc1, Gpc1Rate, Gpc, GpcRate); тест gpc_actions_increment_counter_and_rate_then_clear_counter"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/gpt":
   status: partial
   ours: "crates/uniproxy-stick/src/data.rs (Gpt, Gpt0); тест gpt0_is_set_and_read"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/gpt0":
   status: partial
   ours: "crates/uniproxy-stick/src/data.rs (Gpt, Gpt0); тест gpt0_is_set_and_read"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/http_req_cnt":
-  status: partial
-  ours: "crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together"
-  note: "модель и тесты; правила её ещё не используют"
+  status: done
+  ours: "crates/uniproxy-core/src/stick/state.rs; тест crates/uniproxy-http/tests/stick_counters.rs: http_counters_match_the_traffic_on_the_wire; crates/uniproxy/tests/tcp_stick.rs: a_tcp_listener_and_a_site_share_one_table"
 "stick-table/http_err_cnt":
   status: done
   ours: "stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy"
 "stick-table/http_err_rate":
   status: partial
   ours: "crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/http_fail_cnt":
-  status: partial
-  ours: "crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together"
-  note: "модель и тесты; правила её ещё не используют"
+  status: done
+  ours: "crates/uniproxy-core/src/stick/count.rs; тест crates/uniproxy-http/tests/stick_counters.rs: http_counters_match_the_traffic_on_the_wire"
 "stick-table/http_fail_rate":
   status: partial
   ours: "crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/glitch_cnt":
   status: partial
   ours: "crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/glitch_rate":
   status: partial
   ours: "crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/sess_cnt":
-  status: partial
-  ours: "crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together"
-  note: "модель и тесты; правила её ещё не используют"
+  status: done
+  ours: "crates/uniproxy-core/src/stick/state.rs (session_started); тест crates/uniproxy-core/tests/tcp_stick.rs: many_connections_at_once_from_several_threads_give_back_every_count"
+  note: "считается для записей, поставленных в connection и session, как HAProxy (session_count_new); у HTTP-фронтенда tcp_request нет, поэтому там sess_cnt не растёт, а HAProxy его считает при tcp-request на HTTP-фронтенде"
 "stick-table/sess_rate":
   status: partial
   ours: "crates/uniproxy-stick/src/data.rs; тест session_http_glitch_counters_bump_count_and_rate_together"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/bytes_in_cnt":
-  status: partial
-  ours: "crates/uniproxy-stick/src/data.rs (BytesInCnt, BytesOutCnt); тест byte_counters_are_64_bit_and_rates_count_bytes"
-  note: "модель и тесты; правила её ещё не используют"
+  status: done
+  ours: "crates/uniproxy-core/src/tcp.rs (байты по мере движения); тесты crates/uniproxy-core/tests/tcp_stick.rs: bytes_both_ways_are_counted_while_the_connection_runs; crates/uniproxy-http/tests/stick_counters.rs: http_counters_match_the_traffic_on_the_wire"
+  note: "для TCP байты видны по мере движения, как в HAProxy; для HTTP они попадают в запись по завершении запроса, а не на каждом куске"
 "stick-table/bytes_out_cnt":
-  status: partial
-  ours: "crates/uniproxy-stick/src/data.rs (BytesInCnt, BytesOutCnt); тест byte_counters_are_64_bit_and_rates_count_bytes"
-  note: "модель и тесты; правила её ещё не используют"
+  status: done
+  ours: "crates/uniproxy-core/src/tcp.rs (байты по мере движения); тесты crates/uniproxy-core/tests/tcp_stick.rs: bytes_both_ways_are_counted_while_the_connection_runs; crates/uniproxy-http/tests/stick_counters.rs: http_counters_match_the_traffic_on_the_wire"
+  note: "для TCP байты видны по мере движения, как в HAProxy; для HTTP они попадают в запись по завершении запроса, а не на каждом куске"
 "stick-table/server_id":
   status: partial
   ours: "crates/uniproxy-stick/src/data.rs (ServerId); тест server_id_is_signed_and_set_by_name"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/ip":
   status: done
   ours: "stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy"
 "stick-table/ipv4":
   status: partial
   ours: "crates/uniproxy-stick/src/key.rs (ключ IPv4); тест ipv4_key_is_four_bytes_and_ipv6_table_maps_it"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/ipv6":
   status: partial
   ours: "crates/uniproxy-stick/src/key.rs (ключ IPv6); тест ipv4_key_is_four_bytes_and_ipv6_table_maps_it"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/integer":
   status: partial
   ours: "crates/uniproxy-stick/src/key.rs (целый ключ); тест integer_keys_are_exact"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/binary":
   status: partial
   ours: "crates/uniproxy-stick/src/key.rs (двоичный ключ); тест binary_keys_pad_short_input_and_cut_long_input"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/string":
   status: partial
   ours: "crates/uniproxy-stick/src/key.rs (строковый ключ); тест string_keys_stop_at_nul_and_truncate_to_len_minus_one"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 "stick-table/expire":
   status: done
   ours: "stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy"
 "stick-table/nopurge":
   status: partial
   ours: "crates/uniproxy-stick/src/schema.rs (nopurge); тестов поведения нет"
-  note: "модель и тесты; правила её ещё не используют"
+  note: "модель и тесты; правила используют её (sc*_*, src_*, table_*), сквозного теста нет"
 
 # ---------------------------------------------------------------- traces, rings, sections 12.x
 "http-hardening/http-hardening":
@@ -3213,12 +3209,12 @@
   note: "по секциям; псевдонимы без данных в журнале см. раздел log-alias"
 "proxy/tcp-request session":
   status: partial
-  ours: "tcp[].tcp_request (session) -> crates/uniproxy-core/src/tcp_rules.rs (после заголовка PROXY); разбор и вычисление: crates/uniproxy-rules/tests/tcp_eval.rs, тест accept_is_final"
-  note: "отдельного теста session-правил нет; действия те же, что у connection, с теми же ограничениями"
+  ours: "tcp[].tcp_request (session) -> crates/uniproxy-core/src/tcp_rules.rs (после заголовка PROXY); тест crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content"
+  note: "track-sc* и sc-* выполняются, sess_cnt считается после правил session; отдельного теста session-правил без таблиц нет"
 "proxy/tcp-request content":
   status: partial
-  ours: "tcp[].tcp_request (content) -> crates/uniproxy-core/src/tcp_rules.rs; тест content_rules_inspect_the_first_bytes_before_any_server_is_contacted"
-  note: "req.payload, req.len, req.ssl_* и rdp-cookie ждут байты до конца inspect-delay; capture и track-sc записываются, но не используются; switch-mode и use-service вердикт не выполняют; tcp-response конфиг не принимает"
+  ours: "tcp[].tcp_request (content) -> crates/uniproxy-core/src/tcp_rules.rs; тесты content_rules_inspect_the_first_bytes_before_any_server_is_contacted, crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content"
+  note: "req.payload, req.len, req.ssl_* и rdp-cookie ждут байты до конца inspect-delay; track-sc и sc-* выполняются; capture записывается, но не используется; switch-mode и use-service вердикт не выполняют; tcp-response конфиг не принимает"
 "proxy/tcp-request inspect-delay":
   status: partial
   ours: "tcp[].tcp_request (inspect-delay) -> crates/uniproxy-core/src/tcp_rules.rs; тест content_rules_inspect_the_first_bytes_before_any_server_is_contacted; разбор: crates/uniproxy-rules/tests/tcp_parse.rs, тест inspect_delay_units"
@@ -3338,38 +3334,38 @@
   note: "только в tcp-response, который конфиг не принимает; вердикт нигде не исполняется"
 "action/track-sc0":
   status: done
-  ours: "http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
-  note: "в tcp_request записываются, но к таблицам не применяются"
+  ours: "crates/uniproxy-core/src/stick/state.rs (track); тесты crates/uniproxy-core/tests/tcp_stick.rs: a_limit_of_open_connections_per_source_lets_the_third_in_after_one_leaves; crates/uniproxy-http/tests/stick_counters.rs: http_counters_match_the_traffic_on_the_wire"
+  note: "в tcp_request connection и session ставит запись, как HAProxy; в content — к записи соединения, без sess_cnt; в http_request — как раньше"
 "action/track-sc1":
   status: done
-  ours: "http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
-  note: "в tcp_request записываются, но к таблицам не применяются"
+  ours: "crates/uniproxy-core/src/stick/state.rs (track, слот 1); тест crates/uniproxy-core/tests/tcp_stick_more.rs: the_second_and_third_entries_count_and_can_be_read_by_a_rule"
+  note: "в connection, session и content ставит запись в слот 1 (как track-sc0); sess_cnt — как у слота 0"
 "action/track-sc2":
   status: done
-  ours: "http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
-  note: "в tcp_request записываются, но к таблицам не применяются"
+  ours: "crates/uniproxy-core/src/stick/state.rs (track, слот 2); тест crates/uniproxy-core/tests/tcp_stick_more.rs: the_second_and_third_entries_count_and_can_be_read_by_a_rule"
+  note: "в connection, session и content ставит запись в слот 2 (как track-sc0); sc2_* читается правилами"
 "action/sc-inc-gpc":
   status: partial
-  ours: "crates/uniproxy-http/src/stick/state.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
-  note: "реализовано; сквозной тест есть только для sc-inc-gpc0"
+  ours: "crates/uniproxy-core/src/stick/state.rs (apply); тест crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content"
+  note: "реализовано для HTTP и TCP; сквозной тест есть только для sc-inc-gpc0"
 "action/sc-inc-gpc0":
   status: done
-  ours: "http_request track-sc*/sc-inc-gpc0 -> crates/uniproxy-http/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
+  ours: "crates/uniproxy-core/src/stick/state.rs (apply); тест crates/uniproxy-core/tests/tcp_stick.rs: a_counter_set_in_session_is_read_in_content"
 "action/sc-inc-gpc1":
   status: partial
-  ours: "crates/uniproxy-http/src/stick/state.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
+  ours: "crates/uniproxy-core/src/stick/state.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
   note: "реализовано; сквозной тест есть только для sc-inc-gpc0"
 "action/sc-add-gpc":
   status: partial
-  ours: "crates/uniproxy-http/src/stick/state.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
+  ours: "crates/uniproxy-core/src/stick/state.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
   note: "реализовано; сквозной тест есть только для sc-inc-gpc0"
 "action/sc-set-gpt":
   status: partial
-  ours: "crates/uniproxy-http/src/stick/state.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
+  ours: "crates/uniproxy-core/src/stick/state.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
   note: "реализовано; сквозной тест есть только для sc-inc-gpc0"
 "action/sc-set-gpt0":
   status: partial
-  ours: "crates/uniproxy-http/src/stick/state.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
+  ours: "crates/uniproxy-core/src/stick/state.rs (StickState::apply); тест stick_tables_track_and_limit_like_haproxy"
   note: "реализовано; сквозной тест есть только для sc-inc-gpc0"
 "action/set-src":
   status: partial
@@ -3945,17 +3941,17 @@
   ours: "crates/uniproxy-acl/src/rdp.rs, fetch/buffer.rs (req_rdp_cookie); тест fetch_with_a_name_matches_case_insensitively"
 "stick-table/stick-table":
   status: done
-  ours: "stick_tables: -> crates/uniproxy-http/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
+  ours: "stick_tables: -> crates/uniproxy-core/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
 "stick-table/table":
   status: replaced
-  ours: "stick_tables: -> crates/uniproxy-http/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
+  ours: "stick_tables: -> crates/uniproxy-core/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
   note: "таблицы задаются в stick_tables, а не секцией backend"
 "stick-table/type":
   status: done
-  ours: "stick_tables: -> crates/uniproxy-http/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
+  ours: "stick_tables: -> crates/uniproxy-core/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
 "stick-table/store":
   status: done
-  ours: "stick_tables: -> crates/uniproxy-http/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
+  ours: "stick_tables: -> crates/uniproxy-core/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy"
 "fetch-l4/src_conn_cnt":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/stick/src.rs; тест src_reads_the_client_entry_and_absent_reads_zero; тест stored_values_read_through_every_spelling"
@@ -6037,8 +6033,8 @@
   note: "одна строка bind на секцию"
 "peers/peer":
   status: partial
-  ours: "crates/uniproxy-config/src/decode/peers.rs (decode_members); импорт: crates/uniproxy-import/src/peers.rs; тест a_peers_section_takes_its_members_in_order"
-  note: "адрес только IP:порт, имени хоста нет; параметры строки (ssl, shard, check) — ошибка"
+  ours: "crates/uniproxy-config/src/decode/peers.rs (decode_members); импорт: crates/uniproxy-import/src/peers.rs; тесты a_peers_section_takes_its_members_in_order, a_member_given_by_a_host_name_is_followed (uniproxy tests/peers_bulk.rs)"
+  note: "адрес IP:порт или имя:порт (имя ищется при старте и при каждом переподключении, все адреса по очереди); параметры строки (ssl, shard, check) — ошибка"
 "peers/server":
   status: partial
   ours: "импорт: crates/uniproxy-import/src/peers.rs (server = peer); тест the_local_member_can_take_the_bind_address"

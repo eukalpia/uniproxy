@@ -45,6 +45,7 @@ fn proxy(name: &'static str, accept_proxy: bool) -> Proxy {
             let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
             tell.send((l.local_addr().unwrap(), pool.servers()[0].number())).unwrap();
             let cfg = TcpProxyConfig {
+                    stick: None,
                 connect_timeout: Duration::from_secs(2),
                 queue_timeout: Duration::from_millis(50),
                 patience: Duration::from_secs(30).into(),

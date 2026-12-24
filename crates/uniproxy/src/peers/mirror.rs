@@ -66,24 +66,28 @@ impl Mirror {
         })
     }
 
-    /// Copies the local updates that are not in the copy yet. Each key is copied once, with its
-    /// latest values: updates made in between coalesce into one.
-    pub(crate) fn push_local(&self, now_peers: u64, now_table: u64) {
+    /// Copies up to `max` local updates that are not in the copy yet, and returns whether more are
+    /// waiting. Each key is copied once, with its latest values: updates made in between coalesce
+    /// into one. The lock of the copy is held for this batch only.
+    pub(crate) fn push_local(&self, now_peers: u64, now_table: u64, max: usize) -> bool {
         if self.recv_only {
-            return;
+            return false;
         }
         let since = self.cursor.get();
         if self.table.localupdate() <= since {
-            return;
+            return false;
         }
+        let records = self.table.updates_upto(since, max);
+        let more = records.len() == max;
         let mut store = lock(&self.store);
-        for rec in self.table.updates_since(since) {
+        for rec in records {
             let key = peer_key(rec.entry.key(), self.def.key_type);
             let values = self.values_of(&rec.entry, now_table);
             // Full only when the copy has no room: the key is then left out until it expires.
             let _ = store.upsert(now_peers, &key, values);
             self.cursor.set(rec.id);
         }
+        more
     }
 
     /// The values of one entry, in definition order, as peers carry them.
@@ -116,13 +120,7 @@ impl Mirror {
     /// Writes an entry a peer sent into the stick table. Stick tables do not log peer writes, so
     /// the value does not go back to the peers that sent it.
     pub(crate) fn apply(&self, key: &[u8], now: u64) {
-        let values = {
-            let store = lock(&self.store);
-            match store.get(key) {
-                Some(v) => v.to_vec(),
-                None => return,
-            }
-        };
+        let Some(values) = lock(&self.store).get(key) else { return };
         let mut updates = Vec::new();
         for (&(ty, _), vals) in self.stored.iter().zip(&values) {
             if ty.is_local() {

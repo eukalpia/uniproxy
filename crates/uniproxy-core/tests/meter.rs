@@ -34,6 +34,7 @@ fn after(clients: usize, servers: Vec<SocketAddr>, rules: &[&str], accept_proxy:
     let rule = |t: &&str| RuleText { text: t.to_string(), file: "t.yaml".into(), line: 1, col: 1 };
     let rules: Vec<_> = rules.iter().map(rule).collect();
     let cfg = TcpProxyConfig {
+            stick: None,
         connect_timeout: Duration::from_secs(2),
         queue_timeout: Duration::from_secs(2),
         patience: Duration::from_secs(5).into(),

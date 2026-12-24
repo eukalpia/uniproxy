@@ -12,6 +12,7 @@ use crate::greeting::{ClientTls, Ends};
 use crate::lb::Seat;
 use crate::proxy_protocol::Tlvs;
 use crate::sessions::Session;
+use crate::stick::StickState;
 
 /// Is told about every client when it has gone. Must be quick: it runs on the event loop.
 pub type Journal = Rc<dyn Fn(&Visit)>;
@@ -61,6 +62,9 @@ pub struct Visit {
     pub lost: Option<ConnError>,
     /// How it ended, in the two letters of HAProxy ("Session state at disconnection").
     pub end: &'static str,
+    /// Its entries in the stick tables, when the process has any. Given back (`conn_cur`) when the
+    /// visit is dropped.
+    pub stick: Option<Rc<StickState>>,
 }
 
 impl Visit {
@@ -82,7 +86,7 @@ pub(crate) struct Reported {
 }
 
 impl Reported {
-    pub fn new(ends: Ends, vars: Vars, session: Session, journal: Option<Journal>) -> Reported {
+    pub fn new(ends: Ends, vars: Vars, session: Session, journal: Option<Journal>, stick: Option<Rc<StickState>>) -> Reported {
         let visit = Visit {
             since: Instant::now(),
             ends,
@@ -102,6 +106,7 @@ impl Reported {
             vars,
             lost: None,
             end: "KR",
+            stick,
         };
         Reported { visit, journal }
     }

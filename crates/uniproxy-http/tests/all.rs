@@ -55,6 +55,7 @@ mod send_proxy;
 mod server_options;
 mod server_reuse;
 mod show_sess;
+mod stick_counters;
 mod stick_fetches;
 mod stick_rules;
 mod support;

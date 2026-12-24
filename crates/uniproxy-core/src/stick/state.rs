@@ -14,22 +14,43 @@ use super::Tables;
 use super::count::count_status;
 use super::key::{key_from_stored, sample_of, with_key};
 
+impl std::fmt::Debug for StickState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StickState").field("http", &self.http).finish_non_exhaustive()
+    }
+}
+
 /// One tracked counter: the table and the held entry.
 type Slot = Option<(Arc<StickTable>, TrackGuard)>;
 
 /// The entries one request tracks (`sc0`..`sc2`), from its rules to the end of its response.
-pub(crate) struct StickState {
+pub struct StickState {
     tables: Arc<Tables>,
     /// Where the clock of the tables starts.
     epoch: Instant,
     slots: RefCell<[Slot; 3]>,
     /// The status of the response has been counted.
     answered: Cell<bool>,
+    /// An HTTP request: `track-sc` counts it as one (HAProxy counts it on HTTP rules only).
+    http: bool,
 }
 
 impl StickState {
-    pub(crate) fn new(tables: Arc<Tables>, epoch: Instant) -> Self {
-        StickState { tables, epoch, slots: RefCell::new([None, None, None]), answered: Cell::new(false) }
+    pub fn new(tables: Arc<Tables>, epoch: Instant) -> Self {
+        StickState { tables, epoch, slots: RefCell::new([None, None, None]), answered: Cell::new(false), http: true }
+    }
+
+    /// The state of a TCP connection: no requests and no responses, only connections, sessions and
+    /// bytes.
+    pub fn tcp(tables: Arc<Tables>, epoch: Instant) -> Self {
+        StickState { http: false, ..StickState::new(tables, epoch) }
+    }
+
+    /// The session is set up (HAProxy `session_count_new`): every entry tracked so far counts a
+    /// session. Called once per connection, after the `session` rules.
+    pub fn session_started(&self) {
+        let now = self.now();
+        self.each(|e| e.on_sess(now));
     }
 
     /// Now, on the clock of the tables.
@@ -43,7 +64,7 @@ impl StickState {
 
     /// The response is here, with `status`: every tracked entry counts a 4xx or a 5xx. Only the
     /// first call for a request counts. HAProxy counts before the rules on the response run.
-    pub(crate) fn answered(&self, status: u16) {
+    pub fn answered(&self, status: u16) {
         if !self.answered.replace(true) {
             let now = self.now();
             self.each(|e| count_status(e, status, now));
@@ -51,7 +72,7 @@ impl StickState {
     }
 
     /// A rule refused the request (`deny`, `tarpit`): the client's error, whatever the status.
-    pub(crate) fn refused(&self) {
+    pub fn refused(&self) {
         if !self.answered.replace(true) {
             let now = self.now();
             self.each(|e| e.on_http_err(now));
@@ -59,7 +80,7 @@ impl StickState {
     }
 
     /// The request is over, and this is what went over the client connection for it.
-    pub(crate) fn count_bytes(&self, bytes_in: u64, bytes_out: u64) {
+    pub fn count_bytes(&self, bytes_in: u64, bytes_out: u64) {
         let now = self.now();
         self.each(|e| {
             if bytes_in > 0 {
@@ -72,7 +93,7 @@ impl StickState {
     }
 
     /// Lets go of the tracked entries (`conn_cur`).
-    pub(crate) fn release(&self) {
+    pub fn release(&self) {
         *self.slots.borrow_mut() = [None, None, None];
     }
 
@@ -148,7 +169,9 @@ impl StickState {
             return false;
         };
         guard.on_conn(now);
-        guard.on_http_req(now);
+        if self.http {
+            guard.on_http_req(now);
+        }
         if let Some(status) = status {
             count_status(&guard, status, now);
         }

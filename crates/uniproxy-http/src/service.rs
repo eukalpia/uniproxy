@@ -73,11 +73,15 @@ pub struct HttpOptions {
     pub h3: crate::h3::settings::Http3,
     /// The `mailers` sections: the alerts of the routes are queued here. `None`: no section.
     pub mail: Option<Arc<uniproxy_core::mail::Mail>>,
+    /// The stick tables of the process and the instant they count from, when the caller built them
+    /// (the tables are shared with TCP listeners and `peers`). `None`: they are built here.
+    pub stick: Option<uniproxy_core::stick::Shared>,
 }
 
 impl Default for HttpOptions {
     fn default() -> Self {
         HttpOptions {
+            stick: None,
             head_timeout: Duration::from_secs(10),
             handshake_timeout: Duration::from_secs(10),
             keepalive_timeout: Duration::from_secs(60),
