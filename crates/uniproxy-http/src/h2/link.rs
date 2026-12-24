@@ -11,110 +11,18 @@
 //! output, which is bounded too (`max_pending_output`), whatever windows the peer grants.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::future::{Future, poll_fn};
 use std::pin::pin;
 use std::rc::Rc;
-use std::task::{Poll, Waker};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
 use uniproxy_h2conn::{Connection, ErrorCode, Event, HeaderField};
 use uniproxy_rt::{self as rt, AsyncStream};
 
-/// A single-waiter wake-up flag.
-#[derive(Default)]
-pub(super) struct Notify {
-    set: Cell<bool>,
-    waker: RefCell<Option<Waker>>,
-}
-
-impl Notify {
-    pub fn notify(&self) {
-        self.set.set(true);
-        if let Some(w) = self.waker.borrow_mut().take() {
-            w.wake();
-        }
-    }
-
-    pub async fn wait(&self) {
-        poll_fn(|cx| {
-            if self.set.replace(false) {
-                return Poll::Ready(());
-            }
-            *self.waker.borrow_mut() = Some(cx.waker().clone());
-            Poll::Pending
-        })
-        .await
-    }
-}
-
-/// What has arrived of a message body and was not taken yet.
-#[derive(Default)]
-pub(super) struct Inbox {
-    pieces: RefCell<VecDeque<Vec<u8>>>,
-    /// Bytes in `pieces`.
-    waiting: Cell<usize>,
-    /// Bytes for which the peer has not got its window back: those in `pieces`, and those that
-    /// were taken and not reported with [`Link::consumed`].
-    owed: Cell<usize>,
-    ended: Cell<bool>,
-    trailers: RefCell<Vec<HeaderField>>,
-    /// Something arrived, or nothing more will.
-    pub arrived: Notify,
-    /// The stream can send again, or never will.
-    pub writable: Notify,
-}
-
-impl Inbox {
-    /// Adds a piece of the body; `end`: it was the last one.
-    fn push(&self, piece: Vec<u8>, end: bool) {
-        if !piece.is_empty() {
-            self.waiting.set(self.waiting.get() + piece.len());
-            self.owed.set(self.owed.get() + piece.len());
-            self.pieces.borrow_mut().push_back(piece);
-        }
-        if end {
-            self.ended.set(true);
-        }
-        self.arrived.notify();
-    }
-
-    /// The next piece, if one is here. Report it with [`Link::consumed`] once it is out of
-    /// memory.
-    pub fn pop(&self) -> Option<Vec<u8>> {
-        let piece = self.pieces.borrow_mut().pop_front()?;
-        self.waiting.set(self.waiting.get() - piece.len());
-        Some(piece)
-    }
-
-    /// The whole body has arrived.
-    pub fn has_ended(&self) -> bool {
-        self.ended.get()
-    }
-
-    pub fn end(&self) {
-        self.ended.set(true);
-    }
-
-    pub fn waiting(&self) -> usize {
-        self.waiting.get()
-    }
-
-    /// A copy of what is here; it stays.
-    pub fn peek(&self) -> Vec<u8> {
-        self.pieces.borrow().iter().flatten().copied().collect()
-    }
-
-    pub fn has_trailers(&self) -> bool {
-        !self.trailers.borrow().is_empty()
-    }
-
-    /// The trailer fields, once the body has ended.
-    pub fn take_trailers(&self) -> Vec<HeaderField> {
-        self.trailers.take()
-    }
-}
+use crate::mux::{Inbox, Notify};
 
 /// Why nothing more will come on a stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,16 +127,14 @@ impl<S: Side> Link<S> {
     /// a body that is cut must not cost the connection a part of its window.
     pub fn unregister(&self, id: u32) -> Option<Rc<S::Stream>> {
         let stream = self.streams.borrow_mut().remove(&id)?;
-        self.credit(id, S::inbox(&stream).owed.take());
+        self.credit(id, S::inbox(&stream).repay(usize::MAX));
         Some(stream)
     }
 
     /// `n` bytes of a stream's body, taken from `inbox`, have left our memory: the peer may send
     /// as many more.
     pub fn consumed(&self, id: u32, inbox: &Inbox, n: usize) {
-        let n = n.min(inbox.owed.get());
-        inbox.owed.set(inbox.owed.get() - n);
-        self.credit(id, n);
+        self.credit(id, inbox.repay(n));
     }
 
     fn credit(&self, id: u32, n: usize) {
@@ -255,9 +161,7 @@ impl<S: Side> Link<S> {
                 },
                 Event::Trailers { stream, headers } => {
                     if let Some(st) = self.stream(stream) {
-                        let inbox = S::inbox(&st);
-                        inbox.trailers.replace(headers);
-                        inbox.push(Vec::new(), true);
+                        S::inbox(&st).close(headers);
                     }
                 }
                 Event::Reset { stream, code, by_peer } => {

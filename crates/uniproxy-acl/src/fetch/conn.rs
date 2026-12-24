@@ -258,6 +258,18 @@ pub(super) fn ssl_bc_alpn<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<
     ctx.backend_alpn().map(|s| Sample::Str(std::borrow::Cow::Borrowed(s)))
 }
 
+/// `ssl_bc_sni`: the SNI name sent to the backend server, on a TLS backend connection.
+pub(super) fn ssl_bc_sni<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    back_tls(ctx)?;
+    super::bytes_fact(ctx, crate::fact::Fact::BackendSni).map(|s| Sample::Str(std::borrow::Cow::Borrowed(s)))
+}
+
+/// `ssl_fc_crtname`: the name of the certificate the proxy showed, as the configuration names
+/// it. Without a name (a certificate given in code) there is no sample.
+pub(super) fn ssl_fc_crtname<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
+    super::bytes_fact(ctx, crate::fact::Fact::CrtName).map(|s| Sample::Str(std::borrow::Cow::Borrowed(s)))
+}
+
 pub(super) fn ssl_fc_sni<'c>(ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
     ctx.ssl_sni().map(|s| Sample::Str(s.into()))
 }

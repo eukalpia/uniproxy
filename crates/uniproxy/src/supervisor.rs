@@ -23,14 +23,18 @@ use uniproxy_config::model::ListenOptions;
 use uniproxy_io::inherit::{self, Place};
 use uniproxy_io::sock::{ListenOpts, Sock};
 use uniproxy_io::unix::SocketFile;
+use uniproxy_quic::generation::{self, Generation, Generations};
 
 use crate::certs::{Files, wants_https};
 use crate::cli::Args;
-use crate::{log_forward, sockopts};
+use crate::{http3, log_forward, sockopts};
 use uniproxy_rt::note;
 
 /// The worker marker.
 pub(crate) const WORKER_ENV: &str = "UNIPROXY_WORKER";
+
+/// Set for a worker that replaces a running one: the old worker may teach its tables to it.
+pub(crate) const RELOAD_ENV: &str = "UNIPROXY_RELOAD";
 
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
 
@@ -43,11 +47,12 @@ fn addresses(config: &uniproxy_config::Config, args: &Args) -> Result<Vec<Want>,
     let threads = args.threads;
     let l = &config.listen;
     let mut wanted = Vec::new();
+    let https = !config.sites.is_empty() && wants_https(config, Files::of(args.source.dir()));
     if !config.sites.is_empty() {
         wanted.extend(l.http.iter().map(|a| (a, threads, &l.http_opts)));
-        if wants_https(config, Files::of(args.source.dir())) {
-            wanted.extend(l.https.iter().map(|a| (a, threads, &l.https_opts)));
-        }
+    }
+    if https {
+        wanted.extend(l.https.iter().map(|a| (a, threads, &l.https_opts)));
     }
     if let Some(a) = &l.admin {
         wanted.push((a, 1, &l.admin_opts));
@@ -55,9 +60,11 @@ fn addresses(config: &uniproxy_config::Config, args: &Args) -> Result<Vec<Want>,
     wanted.extend(config.tcp.iter().map(|t| (&t.listen, threads, &t.listen_opts)));
     let plain = ListenOptions::default();
     wanted.extend(config.log_forwards.iter().flat_map(|f| &f.bind).map(|a| (a, threads, &plain)));
+    wanted.extend(crate::peers::local_addresses(config).into_iter().map(|a| (a, 1, &plain)));
     let streams = wanted.into_iter().map(|(a, n, o)| sockopts::listener(a, o).map(|(addr, opts)| (Place::Stream(addr), n, opts)));
     let datagrams = config.log_forwards.iter().flat_map(|f| &f.dgram_bind).map(|a| log_forward::datagram_place(a).map(|(addr, opts)| (Place::Udp(addr), 1, opts)));
-    streams.chain(datagrams).collect()
+    let http3 = l.http3.iter().filter(|_| https).map(|h| http3::place(h).map(|(addr, opts)| (Place::Udp(addr), threads, opts)));
+    streams.chain(datagrams).chain(http3).collect()
 }
 
 /// The sockets of one address. The file of a unix socket goes before them: nobody finds a file that
@@ -82,37 +89,91 @@ impl Open {
 
 /// The sockets the master holds open across workers.
 #[derive(Default)]
-struct Listeners(Vec<Rc<Open>>);
+struct Listeners {
+    open: Vec<Rc<Open>>,
+    /// Some of them are for HTTP/3.
+    http3: bool,
+}
 
 impl Listeners {
-    /// The sockets for `want`: those already open are shared, the rest are opened. `self` is
+    /// The sockets for `config`: those already open are shared, the rest are opened. `self` is
     /// left as it is, for the case that the worker they are meant for does not start.
-    fn with(&self, want: Vec<Want>) -> Result<Listeners, String> {
-        let open = |want: Want| match self.0.iter().find(|o| o.place == want.0) {
+    fn with(&self, config: &uniproxy_config::Config, args: &Args) -> Result<Listeners, String> {
+        let open = |want: Want| match self.open.iter().find(|o| o.place == want.0) {
             Some(o) if o.opts == want.2 => Ok(o.clone()),
             Some(o) => Err(format!("the listener options of {} changed: restart uniproxy to apply them", o.place)),
             None => Open::new(want).map(Rc::new),
         };
-        want.into_iter().map(open).collect::<Result<_, _>>().map(Listeners)
+        let open = addresses(config, args)?.into_iter().map(open).collect::<Result<_, _>>()?;
+        Ok(Listeners { open, http3: config.listen.http3.is_some() })
     }
 
     fn env(&self) -> String {
-        let list: Vec<(Place, Vec<i32>)> = self.0.iter().map(|o| (o.place, o.socks.iter().map(AsRawFd::as_raw_fd).collect())).collect();
+        let list: Vec<(Place, Vec<i32>)> = self.open.iter().map(|o| (o.place, o.socks.iter().map(AsRawFd::as_raw_fd).collect())).collect();
         inherit::encode(&list)
     }
 }
 
-/// Starts a worker; waits (up to 30 s) until it reports ready. `Err` if it exits first.
-fn start_worker(args: &[String], env: &str) -> Result<Child, String> {
+/// A running worker.
+struct Worker {
+    process: Child,
+    /// Its number among those that read the sockets of HTTP/3.
+    generation: Option<u8>,
+}
+
+impl Worker {
+    fn id(&self) -> u32 {
+        self.process.id()
+    }
+
+    fn signal(&self, sig: i32) {
+        let _ = inherit::kill(self.id(), sig);
+    }
+}
+
+/// Starts the workers.
+struct Workers {
+    args: Vec<String>,
+    generations: Generations,
+}
+
+impl Workers {
+    /// Starts one; waits (up to 30 s) until it reports ready. `Err` if it exits first.
+    fn start(&mut self, listeners: &Listeners, reload: bool) -> Result<Worker, String> {
+        let place = listeners.http3.then(|| self.generations.of_next_worker()).transpose().map_err(|e| format!("http3: {e}"))?;
+        let generation = place.as_ref().map(Generation::number);
+        let started = start_worker(&self.args, &listeners.env(), place, reload);
+        if started.is_err() {
+            self.forget(generation);
+        }
+        Ok(Worker { process: started?, generation })
+    }
+
+    /// The worker with this number has ended.
+    fn forget(&mut self, generation: Option<u8>) {
+        if let Some(number) = generation {
+            self.generations.ended(number);
+        }
+    }
+}
+
+fn start_worker(args: &[String], env: &str, place: Option<Generation>, reload: bool) -> Result<Child, String> {
     let (mut ready, wfd) = inherit::ready_pipe().map_err(|e| format!("pipe: {e}"))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut child = Command::new(exe)
-        .args(args)
-        .env(WORKER_ENV, "1")
+    let mut command = Command::new(exe);
+    command.args(args).env(WORKER_ENV, "1");
+    if reload {
+        command.env(RELOAD_ENV, "1");
+    }
+    if let Some(place) = &place {
+        command.env(generation::ENV, place.pass_on().map_err(|e| format!("http3: {e}"))?);
+    }
+    let mut child = command
         .env(inherit::ENV, env)
         .env(inherit::READY_ENV, wfd.to_string())
         .spawn()
         .map_err(|e| format!("cannot start the worker: {e}"))?;
+    drop(place);
     inherit::close(wfd);
     // The pipe reads 1 when the worker is serving, EOF if it dies before.
     let (tx, rx) = std::sync::mpsc::channel();
@@ -147,22 +208,27 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
 
     // The worker gets our arguments and reads the configuration itself: the master needs only
     // the addresses from it, and does not keep the rest.
-    let worker_args: Vec<String> = std::env::args().skip(1).chain(["--no-supervisor".into()]).collect();
+    let args_of_worker = std::env::args().skip(1).chain(["--no-supervisor".into()]).collect();
+    let mut workers = Workers { args: args_of_worker, generations: Generations::default() };
     let config = args.source.load()?;
     if let Some(p) = &config.run.pidfile {
         crate::lifecycle::write_pidfile(p)?;
     }
     sockopts::note_backlog(&config);
-    let mut listeners = Listeners::default().with(addresses(&config, args)?)?;
+    let mut listeners = Listeners::default().with(&config, args)?;
     drop(config);
-    let mut worker = start_worker(&worker_args, &listeners.env())?;
+    let mut worker = workers.start(&listeners, false)?;
     note!("master {} running worker {}", std::process::id(), worker.id());
     let mut started = Instant::now();
     let mut backoff = Duration::from_millis(100);
-    let mut retiring: Vec<Child> = Vec::new();
+    let mut retiring: Vec<Worker> = Vec::new();
     loop {
         std::thread::sleep(Duration::from_millis(50));
-        retiring.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+        for i in (0..retiring.len()).rev() {
+            if !matches!(retiring[i].process.try_wait(), Ok(None)) {
+                workers.forget(retiring.swap_remove(i).generation);
+            }
+        }
         match SIGNAL.swap(0, Ordering::SeqCst) {
             0 => {}
             libc::SIGHUP => {
@@ -170,13 +236,13 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
                 let next = args
                     .source
                     .load()
-                    .and_then(|c| listeners.with(addresses(&c, args)?))
-                    .and_then(|l| start_worker(&worker_args, &l.env()).map(|w| (l, w)));
+                    .and_then(|c| listeners.with(&c, args))
+                    .and_then(|l| workers.start(&l, true).map(|w| (l, w)));
                 match next {
                     Ok((open, new)) => {
                         listeners = open; // addresses no longer wanted close with the old worker
                         note!("reloaded: worker {} replaces {}", new.id(), worker.id());
-                        let _ = uniproxy_io::inherit::kill(worker.id(), libc::SIGTERM);
+                        worker.signal(libc::SIGTERM);
                         retiring.push(std::mem::replace(&mut worker, new));
                         started = Instant::now();
                     }
@@ -185,25 +251,23 @@ pub(crate) fn run(args: &Args) -> Result<(), String> {
             }
             sig => {
                 note!("signal {sig}: stopping the worker");
-                let _ = uniproxy_io::inherit::kill(worker.id(), libc::SIGTERM);
-                for c in &retiring {
-                    let _ = uniproxy_io::inherit::kill(c.id(), libc::SIGTERM);
-                }
-                let status = worker.wait().map_err(|e| format!("waiting for the worker: {e}"))?;
-                for mut c in retiring {
-                    let _ = c.wait();
+                retiring.iter().chain([&worker]).for_each(|w| w.signal(libc::SIGTERM));
+                let status = worker.process.wait().map_err(|e| format!("waiting for the worker: {e}"))?;
+                for mut w in retiring {
+                    let _ = w.process.wait();
                 }
                 return if status.success() { Ok(()) } else { Err(format!("the worker ended with {status}")) };
             }
         }
-        if let Ok(Some(status)) = worker.try_wait() {
+        if let Ok(Some(status)) = worker.process.try_wait() {
+            workers.forget(worker.generation.take());
             if started.elapsed() > Duration::from_secs(60) {
                 backoff = Duration::from_millis(100);
             }
             note!("worker {} exited ({status}); restarting in {backoff:?}", worker.id());
             std::thread::sleep(backoff);
             backoff = (backoff * 2).min(Duration::from_secs(10));
-            match start_worker(&worker_args, &listeners.env()) {
+            match workers.start(&listeners, false) {
                 Ok(w) => {
                     note!("worker {} started", w.id());
                     worker = w;

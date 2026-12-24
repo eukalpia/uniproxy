@@ -466,7 +466,8 @@ fn read_scalar(std: StdType, c: &mut Cursor<'_>, now: u64) -> Result<Scalar, Err
             let curr = c.varint()? as u32;
             let prev = c.varint()? as u32;
             Scalar::Freq(Freq {
-                tick_ms: now.wrapping_sub(u64::from(age)) & !1,
+                // An age older than the clock means a tick before its start: 0.
+                tick_ms: now.saturating_sub(u64::from(age)) & !1,
                 curr,
                 prev,
             })

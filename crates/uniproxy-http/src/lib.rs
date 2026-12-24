@@ -1,12 +1,14 @@
-//! The HTTP reverse proxy: HTTP/1.1 and HTTP/2 clients, HTTP/1.1 servers.
+//! The HTTP reverse proxy: clients over HTTP/1.1, HTTP/2 and HTTP/3, servers over HTTP/1.1, HTTP/2
+//! and FastCGI.
 //!
 //! A request's way through the crate:
 //!
-//! 1. [`serve`](serve_http) accepts a connection; `h1` or `h2` reads requests from it.
+//! 1. [`serve`](serve_http) accepts a connection; `h1`, `h2` or `h3` reads
+//!    requests from it.
 //! 2. `decide` looks at one request, without I/O: answer it here (`reply`), or a plan for a
 //!    server.
 //! 3. `exchange` carries the plan out: picks a server, sends, retries, passes the response on.
-//!    It is the same code for both protocols, which implement its `Client` trait.
+//!    It is the same code for all protocols, which implement its traits `Intake` and `Outlet`.
 //! 4. `access_log` writes down what happened.
 
 #![forbid(unsafe_code)]
@@ -22,12 +24,14 @@ pub mod errors;
 mod exchange;
 mod fields;
 pub mod failure_log;
-mod log_line;
 mod fastcgi;
 mod h1;
 mod h2;
+mod h3;
 pub mod head;
 pub mod io;
+mod log_line;
+mod mux;
 mod persist;
 mod place;
 mod pool;
@@ -43,5 +47,8 @@ mod timeline;
 mod txn;
 mod websocket;
 
+pub use h3::serve_http3;
+pub use h3::settings::{Http3, transport as http3_transport};
 pub use serve::{TlsConfigs, serve_http, serve_http_with, serve_https, serve_https_with};
 pub use service::{HttpOptions, HttpService, Worker};
+pub use stick::{Tables as StickTables, build_tables as build_stick_tables};

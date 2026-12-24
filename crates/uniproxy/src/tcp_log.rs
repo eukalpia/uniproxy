@@ -298,6 +298,7 @@ impl Ctx for Seen<'_> {
         let bytes = |n: &Cell<u64>| Some(Sample::Int(i64::try_from(n.get()).unwrap_or(i64::MAX)));
         match which {
             Fact::Announced(kind) => Some(Sample::Str(self.visit.announced.as_ref()?.get(kind)?.into())),
+            Fact::ClientHello | Fact::ClientChain | Fact::CrtName => self.tls()?.fact(which),
             Fact::ServerName => Some(Sample::Str(self.server()?.name().as_bytes().into())),
             Fact::Retries => Some(Sample::Int(i64::from(self.visit.retries))),
             Fact::End => Some(Sample::Str(self.visit.end.as_bytes().into())),

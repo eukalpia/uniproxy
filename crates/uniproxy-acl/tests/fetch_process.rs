@@ -12,7 +12,6 @@ fn constants_for_one_process_and_one_thread_group() {
     assert_eq!(int(run("tgroup", &c, &[])), Some(0));
     assert_eq!(int(run("prio_class", &c, &[])), Some(0));
     assert_eq!(int(run("prio_offset", &c, &[])), Some(0));
-    assert_eq!(boolean(run("quic_enabled", &c, &[])), Some(false));
 }
 
 #[test]
@@ -31,8 +30,10 @@ fn what_the_program_says_of_itself() {
     assert_eq!(boolean(run("stopping", &c, &[])), Some(false));
     let started = std::time::Instant::now() - std::time::Duration::from_secs(90);
     assert_eq!(boolean(run("h2_enabled", &c, &[])), Some(true));
-    set_process(Process { started, stopping: || STOPS.load(Relaxed), h2: false });
+    assert_eq!(boolean(run("quic_enabled", &c, &[])), Some(false));
+    set_process(Process { started, stopping: || STOPS.load(Relaxed), h2: false, quic: true });
     assert_eq!(boolean(run("h2_enabled", &c, &[])), Some(false));
+    assert_eq!(boolean(run("quic_enabled", &c, &[])), Some(true));
     assert!((90..150).contains(&int(run("uptime", &c, &[])).unwrap()));
     assert_eq!(boolean(run("stopping", &c, &[])), Some(false));
     STOPS.store(true, Relaxed);

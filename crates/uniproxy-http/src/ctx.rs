@@ -12,6 +12,7 @@ use uniproxy_core::greeting::ClientTls;
 use uniproxy_core::proxy_protocol::Tlvs;
 use uniproxy_h1::{Header, Request, Version};
 
+use crate::client_conn::Speaks;
 use crate::exchange::Exchange;
 use crate::head::method_bytes;
 use crate::place::{Known, Place};
@@ -51,12 +52,12 @@ impl<'a> ConnInfo<'a> {
         self.tls?.session
     }
 
-    pub fn front(&self, h2: bool) -> FrontConn {
+    pub fn front(&self, speaks: Speaks) -> FrontConn {
         FrontConn {
-            http_major: if h2 { 2 } else { 1 },
+            http_major: speaks.major(),
             received_proxy: self.announced.is_some(),
-            // HTTP/2 negotiates its limit with the client, which is not kept.
-            streams_limit: (!h2).then_some(1),
+            // HTTP/2 and HTTP/3 negotiate their limit with the client, which is not kept.
+            streams_limit: (speaks == Speaks::Http1).then_some(1),
         }
     }
 }
@@ -66,6 +67,21 @@ pub(crate) struct BackendView<'a> {
     pub conn: BackConn,
     /// The ALPN protocol the backend selected, on TLS connections.
     pub alpn: Option<&'a [u8]>,
+    /// The certificate chain the backend presented (DER, leaf first), when the rules read chains.
+    pub cert_chain: Option<&'a [u8]>,
+    /// The SNI name sent to the backend, when the rules read it.
+    pub sni: Option<&'a [u8]>,
+}
+
+impl BackendView<'_> {
+    /// `ssl_s_*` and `ssl_bc_sni`: what the backend connection kept for the rules.
+    pub fn fact(&self, which: Fact) -> Option<Sample<'_>> {
+        match which {
+            Fact::BackendChain => Some(Sample::Bin(Cow::Borrowed(self.cert_chain?))),
+            Fact::BackendSni => Some(Sample::Str(Cow::Borrowed(self.sni?))),
+            _ => None,
+        }
+    }
 }
 
 /// Userlist checks for one request. A check that needs a password hash cannot run inside
@@ -113,8 +129,8 @@ pub(crate) struct ReqCtx<'a> {
     pub came: Arrival,
     pub req: &'a Request<'a, 'a>,
     pub auth: Option<&'a AuthCtx<'a>>,
-    /// The request arrived over HTTP/2 (`req.ver` is then `2.0`).
-    pub h2: bool,
+    /// What it arrived over: `req.ver` is `2.0` for HTTP/2, `3.0` for HTTP/3.
+    pub speaks: Speaks,
     pub place: Place<'a>,
     /// What is kept of the request: its id, captures, tracked stick-table entries, variables.
     pub txn: Option<&'a crate::txn::Txn>,
@@ -166,7 +182,7 @@ impl Ctx for ReqCtx<'_> {
         Some((self.conn.peer.inet()?, self.conn.local?.inet()?))
     }
     fn front_conn(&self) -> Option<FrontConn> {
-        Some(self.conn.front(self.h2))
+        Some(self.conn.front(self.speaks))
     }
     fn request_number(&self) -> Option<u64> {
         Some(self.came.number)
@@ -184,19 +200,18 @@ impl Ctx for ReqCtx<'_> {
         Some(self.req.target)
     }
     fn http_version(&self) -> Option<&[u8]> {
-        if self.h2 {
-            return Some(b"2.0");
-        }
-        Some(match self.req.version {
-            Version::Http10 => b"1.0",
-            Version::Http11 => b"1.1",
+        Some(match (self.speaks, self.req.version) {
+            (Speaks::Http2, _) => b"2.0",
+            (Speaks::Http3, _) => b"3.0",
+            (Speaks::Http1, Version::Http10) => b"1.0",
+            (Speaks::Http1, Version::Http11) => b"1.1",
         })
     }
     fn counter(&self, name: &str, arg: Option<&str>) -> Option<i64> {
         self.place.counter(name, arg)
     }
     fn fact(&self, which: Fact) -> Option<Sample<'_>> {
-        self.known(None).fact(which)
+        self.conn.tls.and_then(|t| t.fact(which)).or_else(|| self.known(None).fact(which))
     }
     fn undecided(&self) -> bool {
         self.auth.is_some_and(|a| a.pending.borrow().is_some())
@@ -243,7 +258,11 @@ impl Ctx for ResCtx<'_> {
         self.req.counter(name, arg)
     }
     fn fact(&self, which: Fact) -> Option<Sample<'_>> {
-        self.req.known(Some(self.ex)).fact(which)
+        self.backend
+            .as_ref()
+            .and_then(|b| b.fact(which))
+            .or_else(|| self.req.conn.tls.and_then(|t| t.fact(which)))
+            .or_else(|| self.req.known(Some(self.ex)).fact(which))
     }
     fn stick_tables(&self) -> Option<&dyn uniproxy_acl::ctx::StickTables> {
         self.req.stick_tables()
@@ -356,7 +375,7 @@ mod tests {
             },
             req: &req,
             auth: None,
-            h2: false,
+            speaks: Speaks::Http1,
             place: Place { w: &worker(), tls: tls.is_some(), site: None, route: None },
             txn: None,
         };

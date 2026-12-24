@@ -61,11 +61,11 @@ pub(crate) struct CompressReq {
 }
 
 impl CompressReq {
-    pub(crate) fn of(req: &Request<'_, '_>, h2: bool) -> CompressReq {
+    pub(crate) fn of(req: &Request<'_, '_>) -> CompressReq {
         CompressReq {
             accept: req.headers.iter().filter(|h| h.name.eq_ignore_ascii_case(b"accept-encoding")).map(|h| h.value.to_vec()).collect(),
             head: req.method == Method::Head,
-            http11: req.version == Version::Http11 || h2,
+            http11: req.version == Version::Http11,
         }
     }
 }

@@ -7,9 +7,11 @@ use serde_json::{Value, json};
 
 mod dns;
 mod health;
+mod http3;
 mod log_forward;
 mod mail;
 mod rings;
+mod peers;
 mod sites;
 
 const DURATION: &str = "^[1-9][0-9]*(ms|s|m|h)$";
@@ -125,6 +127,7 @@ fn schema() -> Value {
             "rings": rings::rings_schema(),
             "log_forwards": log_forward::log_forwards_schema(),
             "mailers": mail::mailers_schema(),
+            "peers": peers::peers_schema(),
             "run": run_schema(),
             "userlists": userlists_schema(),
             "checks": {
@@ -197,7 +200,8 @@ fn schema() -> Value {
             "clientAuth": object(json!({
                 "ca": { "type": "string", "minLength": 1, "description": "PEM с CA клиентских сертификатов." },
                 "verify": { "enum": ["required", "optional"], "default": "required" },
-                "crl": { "type": "string", "minLength": 1, "description": "PEM со списками отзыва (CRL) для этих CA." }
+                "crl": { "type": "string", "minLength": 1, "description": "PEM со списками отзыва (CRL) для этих CA." },
+                "ca_names": { "type": "boolean", "default": true, "description": "Называть CA в запросе сертификата клиента (как HAProxy); false — не называть (bind no-ca-names)." }
             }), &["ca"]),
             "hash": sites::hash_schema(),
         }
@@ -290,7 +294,9 @@ fn stick_tables_schema() -> Value {
             "len": { "type": "integer", "minimum": 1, "maximum": 1024 },
             "size": { "type": ["string", "integer"], "description": "Число записей: 100000, 100k, 1m." },
             "expire": { "$ref": "#/$defs/duration" },
-            "store": { "type": "array", "items": { "type": "string" }, "description": "conn_cur, http_req_rate(10s), gpc0, ..." }
+            "store": { "type": "array", "items": { "type": "string" }, "description": "conn_cur, http_req_rate(10s), gpc0, ..." },
+            "peers": { "type": "string", "minLength": 1, "description": "Имя секции peers, с которой таблица синхронизируется." },
+            "recv_only": { "type": "boolean", "description": "Таблица только получает данные от peers: локальные изменения не отправляются (HAProxy recv-only). Нужен peers." }
         }), &["type", "size"])
     })
 }
@@ -363,6 +369,7 @@ fn listen_schema() -> Value {
     object(json!({
         "http": { "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/listenAddress" }, listen_object(true)] },
         "https": { "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/listenAddress" }, listen_object(true)] },
+        "http3": http3::listen_schema(),
         "admin": { "anyOf": [{ "enum": ["off"] }, { "$ref": "#/$defs/listenAddress" }, admin_listen_object()] }
     }), &[])
 }
@@ -439,6 +446,7 @@ fn limits_schema() -> Value {
         "max_sessions_per_second": count_schema("Соединений за секунду, которые пропустили правила connection. По умолчанию без предела."),
         "max_tls_per_second": count_schema("Начатых рукопожатий TLS за секунду. По умолчанию без предела."),
         "max_compressions": count_schema("Одновременно сжимаемых ответов на процесс. По умолчанию 256."),
+        "peers_max_updates": count_schema("Обновлений таблиц peers, которые одна сессия шлёт подряд (tune.peers.max-updates-at-once). По умолчанию 200."),
         "max_compression_rate": { "$ref": "#/$defs/size", "description": "Сколько байт ответов сжимать за секунду. По умолчанию без предела." },
         "max_compression_cpu": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Насколько может быть занят поток, в процентах, чтобы начать сжимать ответ. По умолчанию 100." },
         "header_timeout": { "$ref": "#/$defs/duration", "description": "За сколько клиент должен прислать заголовки запроса. По умолчанию 10s." },
@@ -447,6 +455,7 @@ fn limits_schema() -> Value {
         "max_header_fields": { "type": "integer", "minimum": 1, "maximum": 32767, "description": "Полей в заголовках запроса и ответа, HTTP/1.1 и HTTP/2. По умолчанию 101." },
         "http2": http2_schema(),
         "http2_upstream": http2_upstream_schema(),
+        "http3": http3::limits_schema(),
         "sockets": sockets_schema()
     }), &[])
 }

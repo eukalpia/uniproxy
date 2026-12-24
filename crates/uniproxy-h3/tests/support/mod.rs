@@ -83,6 +83,12 @@ impl Link {
         self.pump_with(&mut || usize::MAX);
     }
 
+    /// Queues bytes that the application of the server has given to the transport itself.
+    pub fn server_wrote(&mut self, stream: u64, data: impl Into<Bytes>) {
+        self.collect(Side::Server);
+        self.to_client.push_back(Op::Data { stream, data: data.into(), fin: false });
+    }
+
     fn collect(&mut self, from: Side) {
         loop {
             let (conn, queue, closed) = match from {

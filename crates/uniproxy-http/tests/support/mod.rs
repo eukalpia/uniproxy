@@ -3,6 +3,8 @@
 pub mod fcgi;
 pub mod h2c;
 pub mod h2s;
+pub mod front3;
+pub mod h3c;
 
 use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
@@ -414,6 +416,14 @@ fn threaded_backend(delay: Duration, answer: &[u8]) -> (std::net::SocketAddr, st
 /// The `n` log lines of `format` that `talk` leaves behind at a proxy with `rest` in its
 /// configuration, sorted by the words that `format` begins with.
 pub fn log_lines(format: &str, rest: &str, n: usize, talk: impl FnOnce(SocketAddr) + Send + 'static) -> Vec<String> {
+    log_lines_of(format, rest, n, async move |svc, log| {
+        let p = front(&svc, Some(log));
+        client(move || talk(p)).await;
+    })
+}
+
+/// The same with a listener and clients that `talk` makes on this thread.
+pub fn log_lines_of(format: &str, rest: &str, n: usize, talk: impl AsyncFnOnce(Arc<HttpService>, uniproxy_log::LogHandle) + 'static) -> Vec<String> {
     use std::sync::atomic::{AtomicU32, Ordering};
     static FILES: AtomicU32 = AtomicU32::new(0);
     let name = format!("log-lines-{}-{}.log", std::process::id(), FILES.fetch_add(1, Ordering::Relaxed));
@@ -422,8 +432,7 @@ pub fn log_lines(format: &str, rest: &str, n: usize, talk: impl FnOnce(SocketAdd
     let yaml = format!("log:\n  format: \"{format}\"\nsites:\n  a.test:\n{rest}");
     let (handle, written) = (logger.handle(), path.clone());
     rt::block_on(async move {
-        let p = front(&service(&yaml, HttpOptions::default()), Some(handle));
-        client(move || talk(p)).await;
+        talk(service(&yaml, HttpOptions::default()), handle).await;
         logged(&written, n).await;
     });
     let text = std::fs::read_to_string(&path).unwrap();

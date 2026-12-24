@@ -8,11 +8,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use quinn_proto::{Incoming, ServerConfig};
+use uniproxy_io::Sock;
 use uniproxy_io::sock::{self, ListenOpts};
 use uniproxy_rt::{self as rt, ThreadCtx};
 
 use crate::connection::Connection;
 use crate::endpoint::{Inner, Shared, handshake};
+use crate::generation::Generation;
 use crate::link::Link;
 use crate::notify::Notify;
 use crate::settings::{Keys, Settings};
@@ -34,10 +36,29 @@ impl Listener {
         tls: Arc<rustls::ServerConfig>,
         settings: Settings,
     ) -> io::Result<Listener> {
-        let keys = Keys::new(settings.secret);
+        Listener::on(sock::udp_open(addr, threads, opts)?, threads, tls, settings, Generation::only())
+    }
+
+    /// Listens with sockets that are open already: one for every thread, or fewer, and then the
+    /// first receives for all.
+    pub fn on(
+        socks: Vec<Sock>,
+        threads: usize,
+        tls: Arc<rustls::ServerConfig>,
+        settings: Settings,
+        generation: Generation,
+    ) -> io::Result<Listener> {
+        let keys = Keys::new(generation.secret());
         let server = settings.server(tls, &keys)?;
-        let shared = Shared::new(sock::udp_open(addr, threads, opts)?, threads, &keys, settings)?;
+        let shared = Shared::new(socks, threads, &keys, settings, generation)?;
         Ok(Listener { shared: Arc::new(shared), server })
+    }
+
+    /// Tells the processes before this one, if there are some, to leave the sockets to it. They
+    /// get what is for their connections from here. To be called when nothing can fail any more,
+    /// and the threads start.
+    pub fn take_over(&self) {
+        self.shared.generation.announce(self.shared.addr);
     }
 
     pub fn local_addr(&self) -> SocketAddr {

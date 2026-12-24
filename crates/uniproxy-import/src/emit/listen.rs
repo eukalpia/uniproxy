@@ -67,12 +67,19 @@ fn web_value(a: &Option<Address>, o: &ListenOptions) -> String {
     }
 }
 
-pub(super) fn listen(http: &Option<Address>, https: &Option<Address>, http_opts: &ListenOptions, https_opts: &ListenOptions) -> String {
-    format!(
-        "listen: {{http: {}, https: {}}}\n",
-        web_value(http, http_opts),
-        web_value(https, https_opts)
-    )
+/// What `listen.http3` takes from the options of a listener: the network ones, which UDP has too.
+fn network(o: &ListenOptions) -> ListenOptions {
+    ListenOptions { interface: o.interface.clone(), v4v6: o.v4v6, v6only: o.v6only, transparent: o.transparent, ..ListenOptions::default() }
+}
+
+/// `listen`. `http3`: `on` when HTTP/3 listens where HTTPS does, else its address.
+pub(super) fn listen(http: &Option<Address>, https: &Option<Address>, http_opts: &ListenOptions, https_opts: &ListenOptions, http3: &Option<(Address, ListenOptions)>) -> String {
+    let h3 = match (http3, https) {
+        (None, _) => String::new(),
+        (Some((a, o)), Some(https_addr)) if a == https_addr && network(o) == network(https_opts) => ", http3: on".to_string(),
+        (Some((a, o)), _) => format!(", http3: {}", web_value(&Some(a.clone()), &network(o))),
+    };
+    format!("listen: {{http: {}, https: {}{h3}}}\n", web_value(http, http_opts), web_value(https, https_opts))
 }
 
 /// A `certs` entry: a path, or `{cert: ..., key: ...}` for a certificate with its key elsewhere.
@@ -219,7 +226,8 @@ pub(super) fn tcp_tls(t: &TcpTls, top: &TlsPolicy) -> String {
     if let Some(c) = &t.client_auth {
         let verify = if c.required { "required" } else { "optional" };
         let crl = c.crl.as_ref().map(|p| format!(", crl: {}", path(p))).unwrap_or_default();
-        parts.push(format!("client_auth: {{ca: {}, verify: {verify}{crl}}}", path(&c.ca)));
+        let names = if c.ca_names { "" } else { ", ca_names: false" };
+        parts.push(format!("client_auth: {{ca: {}, verify: {verify}{crl}{names}}}", path(&c.ca)));
     }
     format!("{{{}}}", parts.join(", "))
 }

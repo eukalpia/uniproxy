@@ -110,6 +110,9 @@ pub struct Limits {
     /// Одновременно сжимаемых ответов на процесс (у каждого ~300 КиБ состояния). Сверх —
     /// ответ уходит без сжатия. По умолчанию 256.
     pub max_compressions: u32,
+    /// Обновлений таблиц, которые одна сессия `peers` отправляет подряд (HAProxy
+    /// `tune.peers.max-updates-at-once`). По умолчанию 200.
+    pub peers_max_updates: u32,
     /// За сколько клиент должен прислать заголовки запроса (HAProxy `timeout http-request`).
     /// По умолчанию 10 секунд.
     pub header_timeout: Duration,
@@ -126,6 +129,8 @@ pub struct Limits {
     pub http2: super::Http2,
     /// HTTP/2 к серверам.
     pub http2_upstream: super::Http2Upstream,
+    /// HTTP/3 к клиентам.
+    pub http3: super::Http3,
     /// Буферы и порог записи TCP-сокетов (HAProxy `tune.rcvbuf.*`, `tune.sndbuf.*`, `tune.notsent-lowat.*`).
     pub sockets: super::Sockets,
 }
@@ -143,12 +148,14 @@ impl Default for Limits {
             max_compression_rate: None,
             max_compression_cpu: 100,
             max_compressions: 256,
+            peers_max_updates: 200,
             header_timeout: Duration::from_secs(10),
             keepalive_timeout: Duration::from_secs(60),
             handshake_timeout: None,
             max_header_fields: 101,
             http2: super::Http2::default(),
             http2_upstream: super::Http2Upstream::default(),
+            http3: super::Http3::default(),
             sockets: super::Sockets::default(),
         }
     }

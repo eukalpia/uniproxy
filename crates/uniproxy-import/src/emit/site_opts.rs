@@ -105,7 +105,8 @@ fn unique_id(u: &UniqueId) -> String {
 fn client_auth(a: &ClientAuth) -> String {
     let verify = if a.required { "required" } else { "optional" };
     let crl = a.crl.as_ref().map(|p| format!(", crl: {}", quote(&p.display().to_string()))).unwrap_or_default();
-    format!("{{ca: {}, verify: {verify}{crl}}}", quote(&a.ca.display().to_string()))
+    let names = if a.ca_names { "" } else { ", ca_names: false" };
+    format!("{{ca: {}, verify: {verify}{crl}{names}}}", quote(&a.ca.display().to_string()))
 }
 
 fn error_entry(e: &ErrorEntry) -> String {

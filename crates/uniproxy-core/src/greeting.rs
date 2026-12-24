@@ -1,11 +1,14 @@
 //! What a client tells of itself before its first own byte: the PROXY header of the proxy in
 //! front (`proxy_protocol: accept`), and its TLS handshake.
 
+use std::borrow::Cow;
 use std::io;
 use std::time::Duration;
 
 use uniproxy_acl::conn_error::ConnError;
 use uniproxy_acl::ctx::TlsSession;
+use uniproxy_acl::fact::Fact;
+use uniproxy_acl::sample::Sample;
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_rt::{self as rt, TcpStream};
@@ -86,6 +89,10 @@ pub struct ClientTls {
     pub session: Option<TlsSession>,
     /// The certificate that the client was shown.
     pub shown: Option<Presented>,
+    /// The ClientHello as the client sent it; only when the rules read it.
+    pub hello: Option<Vec<u8>>,
+    /// The certificate chain of the client, DER, leaf first; only when the rules read chains.
+    pub chain: Option<Vec<u8>>,
 }
 
 impl ClientTls {
@@ -96,12 +103,43 @@ impl ClientTls {
             cert: client.peer_cert_der().map(|c| c.as_ref().to_vec()),
             session: client.negotiated().map(session_of),
             shown: client.presented().cloned(),
+            hello: client.client_hello().map(<[u8]>::to_vec),
+            chain: client.peer_chain_der().map(<[u8]>::to_vec),
         }
     }
 
     pub fn own_cert(&self) -> Option<&[u8]> {
         self.shown.as_ref()?.der()
     }
+
+    /// The configured name of the certificate that was shown, when it is kept.
+    pub fn own_name(&self) -> Option<&str> {
+        self.shown.as_ref()?.name()
+    }
+
+    /// The facts that are kept bytes of the handshake: `ssl_fc_*` hello, `ssl_c_chain_der` and
+    /// `ssl_fc_crtname`. Other facts are not here.
+    pub fn fact(&self, which: Fact) -> Option<Sample<'_>> {
+        match which {
+            Fact::ClientHello => Some(Sample::Bin(Cow::Borrowed(self.hello.as_deref()?))),
+            Fact::ClientChain => Some(Sample::Bin(Cow::Borrowed(self.chain.as_deref()?))),
+            Fact::CrtName => Some(Sample::Str(Cow::Borrowed(self.own_name()?.as_bytes()))),
+            _ => None,
+        }
+    }
+}
+
+/// Tells the TLS layer what the compiled rules, log formats and ACLs read, so that a handshake
+/// keeps only that (see `uniproxy_acl::wanted`). Call it once a configuration is compiled, before
+/// its listeners accept.
+pub fn keep_what_rules_read() {
+    let w = uniproxy_acl::fetch::wanted();
+    uniproxy_tls::set_keep(uniproxy_tls::Keep {
+        client_hello: w.client_hello,
+        certs: w.chains,
+        server_name: w.server_name,
+        cert_name: w.cert_name,
+    });
 }
 
 /// The TLS session of a completed handshake, as the rules see it.

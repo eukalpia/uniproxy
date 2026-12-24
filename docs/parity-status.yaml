@@ -1687,13 +1687,11 @@
   status: done
   ours: "crates/uniproxy-acl/src/fetch/http.rs; тест hdr_val_parses_last_or_selected_part_as_integer"
 "fetch-l7/req.ver":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест req_ver_is_major_dot_minor_or_fails"
-  note: "запросы HTTP/2 приходят как 1.1 (crates/uniproxy-http/src/h2/request.rs), HAProxy отдаёт 2.0"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs, crates/uniproxy-http/src/ctx.rs; тесты req_ver_is_major_dot_minor_or_fails, h2c_requests_report_http_version_2, rules_and_the_log_know_the_version"
 "fetch-l7/req_ver":
-  status: partial
-  ours: "crates/uniproxy-acl/src/fetch/http.rs; тест req_ver_is_major_dot_minor_or_fails"
-  note: "запросы HTTP/2 приходят как 1.1 (crates/uniproxy-http/src/h2/request.rs), HAProxy отдаёт 2.0"
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/http.rs, crates/uniproxy-http/src/ctx.rs; тесты req_ver_is_major_dot_minor_or_fails, h2c_requests_report_http_version_2, rules_and_the_log_know_the_version"
 "fetch-l7/res.cook":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/http.rs; тест response_cookie_is_first_segment_of_set_cookie"
@@ -1878,9 +1876,8 @@
   status: done
   ours: "crates/uniproxy-acl/src/cond/predefined.rs, crates/uniproxy-http/src/ctx.rs (http_version); тест h2c_requests_report_http_version_2"
 "predef-acl/HTTP_3.0":
-  status: partial
-  ours: "crates/uniproxy-acl/src/cond/predefined.rs (PREDEFINED); тест predefined_http_is_true_for_a_request_with_a_version_only (crates/uniproxy-acl/tests/cond.rs)"
-  note: "HTTP/3 не поддерживается: выражение компилируется, но ни один запрос не совпадает"
+  status: done
+  ours: "crates/uniproxy-acl/src/cond/predefined.rs (PREDEFINED: req.ver -m str 3.0); crates/uniproxy-http/src/ctx.rs (http_version: Speaks::Http3 -> 3.0); тест rules_and_the_log_know_the_version (crates/uniproxy-http/tests/http3.rs)"
 "predef-acl/HTTP_CONTENT":
   status: done
   ours: "crates/uniproxy-acl/src/cond/predefined.rs (PREDEFINED); тест predefined_http_content_needs_a_content_length_above_zero (crates/uniproxy-acl/tests/cond.rs)"
@@ -3065,8 +3062,7 @@
   ours: "crates/uniproxy-acl/src/fetch/process.rs (limits.http2.enabled); тест what_the_program_says_of_itself"
 "fetch-internal/quic_enabled":
   status: done
-  ours: "crates/uniproxy-acl/src/fetch/process.rs; тест constants_for_one_process_and_one_thread_group"
-  note: "QUIC не реализован, значение всегда false"
+  ours: "crates/uniproxy-acl/src/fetch/process.rs (quic из listen.http3: crates/uniproxy/src/main.rs); тест what_the_program_says_of_itself (crates/uniproxy-acl/tests/fetch_process.rs)"
 "fetch-internal/prio_class":
   status: partial
   ours: "crates/uniproxy-acl/src/fetch/process.rs; тест constants_for_one_process_and_one_thread_group"
@@ -4394,6 +4390,118 @@
 "fetch-l5/ssl_c_key_alg":
   status: done
   ours: "crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values"
+"fetch-l5/ssl_c_err":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/cert.rs (zero); тест uniproxy-acl/tests/tls_facts.rs the_client_errors_are_zero_on_tls_and_absent_without_it"
+  note: "0 на TLS: неверный сертификат срывает рукопожатие до правил; crt-ignore-err не переносится"
+"fetch-l5/ssl_c_ca_err":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/cert.rs (zero); тест uniproxy-acl/tests/tls_facts.rs the_client_errors_are_zero_on_tls_and_absent_without_it"
+  note: "0 на TLS, см. ssl_c_err; ca-ignore-err не переносится"
+"fetch-l5/ssl_c_ca_err_depth":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/cert.rs (zero); тест uniproxy-acl/tests/tls_facts.rs the_client_errors_are_zero_on_tls_and_absent_without_it"
+  note: "0 на TLS, см. ssl_c_err"
+"fetch-l5/ssl_c_chain_der":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/cert/chain.rs; тесты uniproxy-acl/tests/tls_facts.rs the_client_chain_and_its_root, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend"
+  note: "цепочка, которую клиент прислал, DER подряд, лист первым; на возобновлённой сессии не проверено; хранится только если правило читает цепочку"
+"fetch-l5/ssl_c_r_dn":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert/chain.rs (root_dn); тесты uniproxy-acl/tests/tls_facts.rs the_client_chain_and_its_root, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend"
+  note: "корень: издатель последнего сертификата пути по присланной цепочке; корневой CA, посланный клиентом, даёт то же имя"
+"fetch-l5/ssl_s_der":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert/server.rs; тесты uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend"
+  note: "сертификат бэкенда (TLS-бэкенд); у TCP-правил бэкенда нет"
+"fetch-l5/ssl_s_i_dn":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert/server.rs; тест uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain"
+  note: "сертификат бэкенда (TLS-бэкенд)"
+"fetch-l5/ssl_s_s_dn":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert/server.rs; тесты uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend"
+  note: "сертификат бэкенда (TLS-бэкенд)"
+"fetch-l5/ssl_s_chain_der":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/cert/chain.rs; тесты uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain"
+  note: "цепочка бэкенда как он её прислал; на возобновлённой сессии не проверено; хранится только если правило читает цепочку"
+"fetch-l5/ssl_s_key_alg":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert/server.rs; тест uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain"
+  note: "сертификат бэкенда (TLS-бэкенд)"
+"fetch-l5/ssl_s_notafter":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert/server.rs; тест uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain"
+  note: "сертификат бэкенда (TLS-бэкенд)"
+"fetch-l5/ssl_s_notbefore":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert/server.rs; тест uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain"
+  note: "сертификат бэкенда (TLS-бэкенд)"
+"fetch-l5/ssl_s_serial":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert/server.rs; тест uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain"
+  note: "сертификат бэкенда (TLS-бэкенд)"
+"fetch-l5/ssl_s_sha1":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert/server.rs; тест uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain"
+  note: "сертификат бэкенда (TLS-бэкенд)"
+"fetch-l5/ssl_s_sig_alg":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert/server.rs; тест uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain"
+  note: "сертификат бэкенда (TLS-бэкенд)"
+"fetch-l5/ssl_s_version":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/cert/server.rs; тест uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain"
+  note: "сертификат бэкенда (TLS-бэкенд)"
+"fetch-l5/ssl_bc_sni":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs (ssl_bc_sni); тесты uniproxy-acl/tests/tls_facts.rs sni_to_the_backend_and_the_certificate_name, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend"
+  note: "SNI, посланный TLS-бэкенду; у TCP-правил бэкенда нет"
+"fetch-l5/ssl_fc_crtname":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/conn.rs (ssl_fc_crtname); тесты uniproxy-acl/tests/tls_facts.rs sni_to_the_backend_and_the_certificate_name, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend"
+  note: "имя из конфигурации (файл или псевдоним); сертификат без имени (add_pem) — отсутствие значения"
+"fetch-l5/ssl_fc_cipherlist_bin":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs ciphers_as_sent_and_without_grease, crates/uniproxy/tests/tcp_tls_facts.rs"
+  note: "ClientHello как прислан; нет tune.ssl.capture-buffer-size: значение есть, когда правило его читает, без обрезки"
+"fetch-l5/ssl_fc_cipherlist_hex":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/hello.rs; тесты uniproxy-acl/tests/tls_facts.rs ciphers_as_sent_and_without_grease, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend"
+  note: "заглавные hex, как dump_binary"
+"fetch-l5/ssl_fc_cipherlist_str":
+  status: partial
+  ours: "crates/uniproxy-acl/src/fetch/hello.rs, suite_names.rs; тест uniproxy-acl/tests/tls_facts.rs ciphers_as_sent_and_without_grease"
+  note: "имена OpenSSL из таблицы; id вне таблицы печатаются как UNKNOWN(xxxx), а HAProxy назвал бы их"
+"fetch-l5/ssl_fc_cipherlist_xxh":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs ciphers_as_sent_and_without_grease"
+  note: "XXH64 всего списка, с GREASE; без tune.ssl.capture-buffer-size"
+"fetch-l5/ssl_fc_eclist_bin":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs lists_and_the_version_of_the_hello"
+  note: "список групп как прислан, фильтр убирает GREASE"
+"fetch-l5/ssl_fc_ecformats_bin":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs lists_and_the_version_of_the_hello"
+  note: "список форматов точек без байта длины"
+"fetch-l5/ssl_fc_extlist_bin":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs lists_and_the_version_of_the_hello"
+  note: "типы расширений по порядку, по 2 байта; HAProxy обрезает по capture-buffer-size"
+"fetch-l5/ssl_fc_sigalgs_bin":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs lists_and_the_version_of_the_hello"
+  note: "список алгоритмов подписи как прислан"
+"fetch-l5/ssl_fc_supported_versions_bin":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs lists_and_the_version_of_the_hello"
+  note: "список версий без байта длины"
+"fetch-l5/ssl_fc_protocol_hello_id":
+  status: done
+  ours: "crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs lists_and_the_version_of_the_hello"
+  note: "legacy_version ClientHello (0x0303 для TLS 1.3 клиентов)"
 "server/cookie":
   status: done
   ours: "to[].cookie -> crates/uniproxy-config decode.rs (Backend.cookie), crates/uniproxy-core/src/lb/server.rs (pick_by_cookie); тесты a_cookie_names_a_server, a_cookie_for_a_dead_server_is_redispatched_and_the_cookie_moves"
@@ -5564,9 +5672,9 @@
   ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/tls_versions.rs; тест bind_force_of_an_old_version_is_an_error_with_its_line"
   note: "rustls не реализует TLS 1.1"
 "bind/no-ca-names":
-  status: partial
-  ours: "предупреждение: crates/uniproxy-import/src/interp/bind_opts.rs; тест no_ca_names_only_tunes_so_it_is_a_warning_and_the_conversion_goes_on"
-  note: "UniProxy всегда присылает имена CA в CertificateRequest"
+  status: done
+  ours: "crates/uniproxy-import/src/interp/bind_opts.rs, crates/uniproxy-import/src/routes/bind_tls.rs -> client_auth.ca_names: false (crates/uniproxy-config/src/model/tls.rs); тесты no_ca_names_turns_off_the_names_of_the_request (uniproxy-import/tests/listen.rs), no_ca_names_only_tunes_so_it_is_a_warning_and_the_conversion_goes_on, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked (uniproxy/tests/client_ca.rs)"
+  note: "только строка bind с verify и ca-file; в ssl-default-bind-options не принимается; без verify — предупреждение"
 "bind/ca-sign-file":
   status: n/a
   ours: "ошибка конфигурации: crates/uniproxy-import/src/interp/bind_opts.rs; тест a_second_verify_ca_file_and_signing_on_the_fly_are_errors"
@@ -5748,3 +5856,180 @@
   status: done
   ours: "alerts.hostname -> crates/uniproxy-config/src/value.rs (parse_mail_hostname), crates/uniproxy-core/src/mail/deliver.rs (EHLO); тест an_unknown_level_and_a_bad_hostname_are_errors"
   note: "имя в EHLO и в Message-ID; по умолчанию имя машины, в котором буквы, цифры, «-» и точки"
+"cli/show ssl ca-file":
+  status: partial
+  ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
+  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
+"cli/new ssl ca-file":
+  status: partial
+  ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
+  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
+"cli/set ssl ca-file":
+  status: partial
+  ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
+  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
+"cli/add ssl ca-file":
+  status: partial
+  ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
+  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
+"cli/commit ssl ca-file":
+  status: partial
+  ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
+  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
+"cli/abort ssl ca-file":
+  status: partial
+  ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
+  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
+"cli/del ssl ca-file":
+  status: partial
+  ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
+  note: "новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него"
+"cli/show ssl crl-file":
+  status: partial
+  ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
+  note: "show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; без crt-list новый файл никуда не подключается"
+"cli/new ssl crl-file":
+  status: partial
+  ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
+  note: "show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; без crt-list новый файл никуда не подключается"
+"cli/set ssl crl-file":
+  status: partial
+  ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
+  note: "show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; без crt-list новый файл никуда не подключается"
+"cli/commit ssl crl-file":
+  status: partial
+  ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
+  note: "show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; без crt-list новый файл никуда не подключается"
+"cli/abort ssl crl-file":
+  status: partial
+  ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
+  note: "show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; без crt-list новый файл никуда не подключается"
+"cli/del ssl crl-file":
+  status: partial
+  ours: "crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs)"
+  note: "show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; без crt-list новый файл никуда не подключается"
+"cli/show ssl providers":
+  status: n/a
+  ours: ""
+  note: "rustls не имеет провайдеров OpenSSL; конфигурация их не выбирает"
+"cli/show tls-keys":
+  status: n/a
+  ours: ""
+  note: "rustls держит ключи билетов внутри Ticketer, случайные при старте; ни прочитать, ни задать их нельзя; билеты меняются перезапуском"
+"cli/set ssl tls-key":
+  status: n/a
+  ours: ""
+  note: "см. show tls-keys: ключей билетов, которые можно задать, у rustls нет"
+
+# ---------------------------------------------------------------- peers (11.2) и stick-table: peers, recv-only
+"peers/peers":
+  status: partial
+  ours: "config: crates/uniproxy-config/src/decode/peers.rs, model/peers.rs; запуск: crates/uniproxy/src/peers/ (mod, hub, link, mirror, tls); импорт: crates/uniproxy-import/src/peers.rs; тесты: uniproxy-config tests/peers.rs (a_peers_section_takes_its_members_in_order), uniproxy tests/peers.rs (counters_are_seen_on_the_other_proxy_and_come_back_after_a_restart, counters_survive_a_reload_without_the_other_proxy, over_tls_the_counters_replicate_and_a_plain_stranger_gets_no_session, garbage_and_strangers_on_the_peers_port_do_not_harm_the_table), uniproxy-import tests/peers.rs (a_peers_section_becomes_peers_with_its_local_member)"
+  note: "секция, члены, TLS со взаимной проверкой, reload-передача таблицы, одна сессия на пару машин; shards, table, disabled, default-bind, default-server, log и show peers не сделаны (ошибка загрузки или импорта); адрес только IP"
+"peers/bind":
+  status: done
+  ours: "crates/uniproxy-import/src/peers.rs (directive bind); локальный член слушает на адресе bind или своей строки: crates/uniproxy/src/peers/mod.rs (Peers::build); тест the_local_member_can_take_the_bind_address"
+  note: "одна строка bind на секцию"
+"peers/peer":
+  status: partial
+  ours: "crates/uniproxy-config/src/decode/peers.rs (decode_members); импорт: crates/uniproxy-import/src/peers.rs; тест a_peers_section_takes_its_members_in_order"
+  note: "адрес только IP:порт, имени хоста нет; параметры строки (ssl, shard, check) — ошибка"
+"peers/server":
+  status: partial
+  ours: "импорт: crates/uniproxy-import/src/peers.rs (server = peer); тест the_local_member_can_take_the_bind_address"
+  note: "как peer; параметры строки — ошибка"
+"peers/enabled":
+  status: partial
+  ours: "crates/uniproxy-import/src/peers.rs (enabled принимается)"
+  note: "секции включены по умолчанию; строки нет тестов"
+"stick-table/peers":
+  status: partial
+  ours: "crates/uniproxy-config/src/decode/stick.rs (PeersRef); crates/uniproxy/src/peers/mirror.rs; тесты a_stick_table_takes_the_peers_section_it_syncs_with, a_reference_to_an_undeclared_section_is_an_error_at_its_place; импорт: routes/stick.rs; тест a_stick_table_with_peers_keeps_its_section"
+  note: "ссылка на секцию; имена таблиц общие, без пространства имён секции как в HAProxy"
+"stick-table/recv-only":
+  status: partial
+  ours: "crates/uniproxy-config/src/decode/stick.rs (recv_only); crates/uniproxy/src/peers/mirror.rs (push_local); тесты recv_only_is_a_stick_table_option_that_needs_peers, recv_only_on_a_table_with_peers_is_kept"
+  note: "локальные изменения не отправляются; conn_cur от других не принимается (в HAProxy с recv-only принимается)"
+"global/localpeer":
+  status: partial
+  ours: "импорт: crates/uniproxy-import/src/peers.rs (localpeer); тест the_local_member_can_take_the_bind_address"
+  note: "имя задаётся в секции peers (localpeer); глобального localpeer и флага -L нет"
+"global/tune.peers.max-updates-at-once":
+  status: partial
+  ours: "crates/uniproxy-config/src/model/global.rs (peers_max_updates), decode/global.rs; тест peers_max_updates_is_a_limit_with_default_200; driver: crates/uniproxy/src/peers/link.rs"
+  note: "лимит в limits.peers_max_updates; импорт пока не переносит значение"
+"bind/quic-cc-algo":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/quic.rs (parse_cc, option), crates/uniproxy-import/tests/quic.rs: the_keywords_of_the_bind_go_to_limits; limits.http3.congestion и send_window"
+  note: "nocc (отладка) не переносится: берётся cubic, с предупреждением"
+"bind/quic-force-retry":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/quic.rs (option), crates/uniproxy-import/tests/quic.rs: the_keywords_of_the_bind_go_to_limits; limits.http3.retry_from"
+  note: "retry_from: 0 на каждое соединение; tune.quic.fe.sec.retry-threshold тогда не действует"
+"bind/quic-socket":
+  status: replaced
+  ours: "crates/uniproxy-import/src/interp/quic.rs (option, предупреждение), crates/uniproxy-import/tests/quic.rs: the_socket_and_the_algorithm_only_tuning_are_warnings"
+  note: "сокет соединения выбирает поток, опция не нужна; при импорте предупреждение"
+"global/limited-quic":
+  status: n/a
+  ours: "crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: limited_quic_is_nothing"
+  note: "нужен только OpenSSL без QUIC (USE_QUIC_OPENSSL_COMPAT); QUIC даёт rustls, импорт молча принимает"
+"global/tune.quic.listen":
+  status: done
+  ours: "crates/uniproxy-import/src/routes/http3.rs (finish), crates/uniproxy-import/tests/quic.rs: listen_off_means_no_listener"
+  note: "off: listen.http3 не пишется, предупреждение; клиенты остаются на HTTPS"
+"global/tune.quic.fe.max-idle-timeout":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.idle_timeout"
+  note: "0 (в HAProxy без тайм-аута) становится 10m с предупреждением; UniProxy тайм-аут не отключает"
+"global/tune.quic.fe.stream.max-concurrent":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.max_streams"
+  note: "больше 10000 — 10000, с предупреждением"
+"global/tune.quic.fe.stream.rxbuf":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.connection_window"
+  note: "окно всего соединения, не окно одного потока; 0 (авто в HAProxy) не переносится"
+"global/tune.quic.fe.sec.retry-threshold":
+  status: partial
+  ours: "crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_retry_threshold_is_counted_per_thread_and_says_so; limits.http3.retry_from"
+  note: "HAProxy считает полуоткрытые рукопожатия по фронтенду, UniProxy по каждому потоку: порог применён к каждому"
+"global/tune.quic.fe.tx.udp-gso":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.segmentation"
+"global/tune.quic.fe.cc.max-win-size":
+  status: done
+  ours: "crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.send_window"
+  note: "предел окна соединения; память передачи на все соединения — отдельная настройка (mem.tx-max)"
+"global/tune.quic.fe.sock-per-conn":
+  status: replaced
+  ours: "crates/uniproxy-import/src/interp/quic.rs (предупреждение), crates/uniproxy-import/tests/quic.rs: the_socket_and_the_algorithm_only_tuning_are_warnings"
+  note: "сокет соединения выбирает поток; при импорте предупреждение"
+"global/tune.quic.fe.cc.cubic-min-losses":
+  status: n/a
+  ours: "crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте)"
+  note: "порог потерь Cubic задаёт алгоритм UniProxy; при импорте предупреждение с именем"
+"global/tune.quic.fe.cc.hystart":
+  status: n/a
+  ours: "crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте)"
+  note: "HyStart++ UniProxy не переключает; при импорте предупреждение с именем"
+"global/tune.quic.fe.cc.max-frame-loss":
+  status: n/a
+  ours: "crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте)"
+  note: "предел потерянных кадров UniProxy не задаёт; при импорте предупреждение с именем"
+"global/tune.quic.fe.cc.reorder-ratio":
+  status: n/a
+  ours: "crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте)"
+  note: "порог переупорядочивания UniProxy задаёт сам; при импорте предупреждение с именем"
+"global/tune.quic.fe.tx.pacing":
+  status: n/a
+  ours: "crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте)"
+  note: "темп отправки UniProxy задаёт сам; при импорте предупреждение с именем"
+"global/tune.quic.interop":
+  status: n/a
+  ours: "crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте)"
+  note: "тестов совместимости QUIC нет; при импорте предупреждение с именем"
+"global/tune.quic.zero-copy-fwd-send":
+  status: n/a
+  ours: "crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте)"
+  note: "копирование при передаче UniProxy выбирает сам; при импорте предупреждение с именем"

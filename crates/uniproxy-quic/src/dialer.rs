@@ -11,6 +11,7 @@ use uniproxy_rt as rt;
 
 use crate::connection::{Connection, Lost};
 use crate::endpoint::{Inner, Shared, handshake};
+use crate::generation::Generation;
 use crate::settings::{Keys, Settings};
 
 /// Opens connections from one UDP port of its own. It belongs to its thread. The connections stay
@@ -30,8 +31,9 @@ impl Dialer {
             true => (Ipv6Addr::UNSPECIFIED, 0).into(),
             false => (Ipv4Addr::UNSPECIFIED, 0).into(),
         };
-        let keys = Keys::new(settings.secret);
-        let shared = Shared::new(sock::udp_open(any, 1, &ListenOpts::default())?, 1, &keys, settings)?;
+        let generation = Generation::only();
+        let keys = Keys::new(generation.secret());
+        let shared = Shared::new(sock::udp_open(any, 1, &ListenOpts::default())?, 1, &keys, settings, generation)?;
         Ok(Dialer { inner: Inner::start(Arc::new(shared), 0, None)? })
     }
 

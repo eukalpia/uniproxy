@@ -95,7 +95,7 @@ fn algorithm(cert: &X509Certificate<'_>) -> String {
 }
 
 /// `/C=US/O=Example/CN=example.org`. Attribute types without a short name print their OID.
-fn name(n: &X509Name<'_>) -> String {
+pub(crate) fn name(n: &X509Name<'_>) -> String {
     let mut out = String::new();
     for attr in n.iter_attributes() {
         let key = match attr.attr_type().to_id_string().as_str() {
@@ -118,7 +118,7 @@ fn name(n: &X509Name<'_>) -> String {
 }
 
 /// `Apr  1 07:40:53 2021 GMT`, the form of `ASN1_TIME_print`.
-fn asn1_time(secs: i64) -> String {
+pub(crate) fn asn1_time(secs: i64) -> String {
     let c = Civil::at(secs);
     format!("{} {:>2} {:02}:{:02}:{:02} {} GMT", month_abbr(c.month), c.day, c.hour, c.minute, c.second, c.year)
 }

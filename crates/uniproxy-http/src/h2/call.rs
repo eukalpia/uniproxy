@@ -22,11 +22,12 @@ use uniproxy_h1::{BodyKind, ChunkedDecoder, Status, is_hop_by_hop, parse_request
 use uniproxy_h2conn::{ErrorCode, HeaderField, SendError};
 use uniproxy_rt::{self as rt, AsyncStream};
 
-use super::link::{End, Inbox, Link};
+use super::link::{End, Link};
 use super::origin::Origin;
 use crate::fields::Room;
 use crate::head::{method_bytes, reason};
 use crate::io::last_chunk;
+use crate::mux::Inbox;
 use crate::server_conn::Refusal;
 use crate::websocket::accept_of;
 

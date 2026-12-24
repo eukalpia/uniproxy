@@ -28,6 +28,10 @@ pub struct StickTable {
     /// Idle lifetime in milliseconds (`expire`).
     pub expire: Option<u64>,
     pub len: Option<u32>,
+    /// `peers NAME`: the section that synchronises the table.
+    pub peers: Option<String>,
+    /// `recv-only`: the table only learns from the peers.
+    pub recv_only: bool,
     pub line: usize,
 }
 
@@ -46,6 +50,8 @@ pub struct StickLine {
 pub(super) fn stick_table(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) {
     let mut ttype = None;
     let mut store = Vec::new();
+    let mut peers = None;
+    let mut recv_only = false;
     let (mut size, mut expire, mut len) = (None, None, None);
     let mut i = 0;
     let mut ok = true;
@@ -94,7 +100,18 @@ pub(super) fn stick_table(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ct
                 store.extend(v.text.split(',').map(str::to_string));
             }
             "nopurge" => {}
-            "peers" | "write-to" | "key" => {
+            "recv-only" => recv_only = true,
+            "peers" => match args.get(i) {
+                Some(v) => {
+                    peers = Some(v.text.clone());
+                    i += 1;
+                }
+                None => {
+                    cx.diags.error(line, "stick-table: peers требует имя секции");
+                    ok = false;
+                }
+            },
+            "write-to" | "key" => {
                 cx.diags.error(
                     line,
                     format!("stick-table: параметр \"{opt}\" не переносится"),
@@ -117,7 +134,7 @@ pub(super) fn stick_table(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ct
         cx.diags.error(line, "stick-table: нужен type");
         return;
     };
-    p.stick_tables.push(StickTable { ttype, store, size, expire, len, line });
+    p.stick_tables.push(StickTable { ttype, store, size, expire, len, peers, recv_only, line });
 }
 
 /// `1000`, `200k`, `1m`: a count of entries (HAProxy's `size`).

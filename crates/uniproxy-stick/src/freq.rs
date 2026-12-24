@@ -229,7 +229,8 @@ impl FreqCounter {
         }
         self.curr.store(u64::from(s.curr), Ordering::Relaxed);
         self.prev.store(u64::from(s.prev), Ordering::Relaxed);
-        self.tick.store(s.tick_ms, Ordering::Release);
+        // The top bit is the rotation flag: a tick that has it would stop every reader.
+        self.tick.store(s.tick_ms & !ROTATING, Ordering::Release);
     }
 
     /// Sliding-window total at `now_ms` with HAProxy's flapping correction, as

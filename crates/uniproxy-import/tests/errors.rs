@@ -116,9 +116,9 @@ fn server_maxconn_and_timeout_queue_carry_over() {
 
 #[test]
 fn unsupported_section_is_error_and_its_body_is_skipped() {
-    let src = format!("{BASE}peers mypeers\n    peer a 10.0.0.9:1024\n    frobnicate\n");
+    let src = format!("{BASE}program watcher\n    command /bin/watcher\n    frobnicate\n");
     let d = fail(&src);
-    assert!(has_error(&d, 9, "peers"), "{d:#?}");
+    assert!(has_error(&d, 9, "program"), "{d:#?}");
     assert!(
         !d.iter().any(|x| x.line == 10 || x.line == 11),
         "тело секции не разбирается: {d:#?}"

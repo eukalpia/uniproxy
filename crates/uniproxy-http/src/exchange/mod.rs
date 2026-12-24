@@ -108,6 +108,23 @@ pub(crate) struct Answer {
 pub(crate) struct Back {
     pub conn: BackConn,
     pub alpn: Option<Vec<u8>>,
+    /// The chain the backend presented, and the SNI sent to it: kept only when the rules read them.
+    pub cert_chain: Option<Vec<u8>>,
+    pub sni: Option<Vec<u8>>,
+}
+
+impl Back {
+    /// `ssl_s_*` and `ssl_bc_sni` for the access log.
+    pub(crate) fn fact(&self, which: uniproxy_acl::fact::Fact) -> Option<uniproxy_acl::sample::Sample<'_>> {
+        use std::borrow::Cow;
+        use uniproxy_acl::fact::Fact;
+        use uniproxy_acl::sample::Sample;
+        match which {
+            Fact::BackendChain => Some(Sample::Bin(Cow::Borrowed(self.cert_chain.as_deref()?))),
+            Fact::BackendSni => Some(Sample::Str(Cow::Borrowed(self.sni.as_deref()?))),
+            _ => None,
+        }
+    }
 }
 
 impl Exchange {
@@ -182,6 +199,25 @@ pub(crate) struct Head<'a> {
     pub close: bool,
     /// A protocol switch (101).
     pub upgrade: bool,
+    /// The proxy's own `alt-svc`, for a response without one.
+    pub alt_svc: Option<&'a [u8]>,
+}
+
+impl<'a> Head<'a> {
+    /// The fields for the client, without those that frame the body. `upgrade` keeps the `Upgrade`
+    /// field.
+    pub fn fields(&self, upgrade: bool, mut field: impl FnMut(&'a [u8], &'a [u8])) {
+        let mut alt_svc = self.alt_svc;
+        crate::head::end_to_end(&self.resp, &self.rules, upgrade, |name, value| {
+            if alt_svc.is_some() && name.eq_ignore_ascii_case(b"alt-svc") {
+                alt_svc = None;
+            }
+            field(name, value);
+        });
+        if let Some(value) = alt_svc {
+            field(b"alt-svc", value);
+        }
+    }
 }
 
 /// A response body on its way from the server.

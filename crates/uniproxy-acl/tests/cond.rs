@@ -320,8 +320,10 @@ fn predefined_http_is_true_for_a_request_with_a_version_only() {
     let mut tcp = ctx("/", "GET");
     tcp.version = None;
     assert!(!eval(&s, "HTTP", &tcp), "a TCP session has no request version");
-    // HTTP/3 is not served, so no request can match HTTP_3.0.
     assert!(!eval(&s, "HTTP_3.0", &h1));
+    let mut h3 = ctx("/", "GET");
+    h3.version = Some(b"3.0".to_vec());
+    assert!(eval(&s, "HTTP_3.0", &h3) && !eval(&s, "HTTP_2.0", &h3));
 }
 
 #[test]

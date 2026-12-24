@@ -18,6 +18,7 @@ mod health_server;
 mod health_values;
 mod host;
 mod http;
+mod http3;
 mod listen;
 pub use self::listen::SniPolicy;
 mod logs;
@@ -37,9 +38,10 @@ use self::logs::site_log;
 use self::tcp::tcp_frontend;
 use crate::extras::CacheDef;
 use crate::resolvers::ResolversDef;
+use crate::interp::quic::{Http3Limits, QuicBind};
 use crate::interp::{Ctx, GlobalOpts, Mode, Proxy};
 use std::collections::{HashMap, HashSet};
-use uniproxy_config::model::{Address, BandwidthDef, Dns, FastcgiAppDef, HttpErrors, ListenOptions, LogConfig, MailersDef, Site, StickTableDef, TcpListener, TlsMode, TlsPolicy, UserlistDef};
+use uniproxy_config::model::{Address, BandwidthDef, Dns, FastcgiAppDef, HttpErrors, ListenOptions, LogConfig, MailersDef, PeersDef, Site, StickTableDef, TcpListener, TlsMode, TlsPolicy, UserlistDef};
 
 /// Итог построения: адреса listener-ов, сайты и TCP-листенеры.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,8 +66,14 @@ pub struct Built {
     pub log: LogConfig,
     pub sites: Vec<Site>,
     pub tcp: Vec<TcpListener>,
+    /// `listen.http3`: the address of HTTP/3, if there is one.
+    pub http3: Option<(Address, ListenOptions)>,
+    /// `limits.http3`.
+    pub http3_limits: Http3Limits,
     /// `mailers` sections (HAProxy `mailers`), in order.
     pub mailers: Vec<MailersDef>,
+    /// `peers` sections (HAProxy `peers`), in order.
+    pub peers: Vec<PeersDef>,
     pub userlists: Vec<UserlistDef>,
     /// errors NAME sections, referenced by sites through errorfiles.
     pub http_errors: Vec<HttpErrors>,
@@ -119,6 +127,7 @@ pub fn build(
     let mut sites: Vec<Site> = Vec::new();
     let mut site_line: HashMap<String, usize> = HashMap::new();
     let mut tcp: Vec<TcpListener> = Vec::new();
+    let mut quic: Vec<QuicBind> = Vec::new();
 
     for p in proxies.iter().filter(|p| p.is_frontend()) {
         match p.mode {
@@ -143,6 +152,7 @@ pub fn build(
                         }
                     }
                 }
+                http3::frontend(p, &mut quic, cx);
                 if p.binds.iter().any(|b| b.ssl) {
                     let policy = site::sni_of(p, cx);
                     listen::merge_sni(&mut sni, policy, p.line, cx);
@@ -183,6 +193,7 @@ pub fn build(
                 }
             }
             Mode::Tcp => {
+                http3::tcp_frontend(p, cx);
                 let logs = site_log(p, globals, cx);
                 tcp.extend(tcp_frontend(p, &backends, &lists, cx).into_iter().map(|mut l| {
                     l.log = logs.clone();
@@ -192,11 +203,13 @@ pub fn build(
         }
     }
 
+    let (h3_listen, h3_limits) = http3::finish(&quic, &globals.tune.quic, cx);
     let mut logs = logs::build(proxies, globals);
     logs::hoist(&mut logs.log, &mut sites, &mut tcp);
     let dns = dns::build(proxies, resolvers, cx);
     Built {
         mailers: Vec::new(),
+        peers: Vec::new(),
         http: http.map(|(a, _)| a),
         https: https.map(|(a, _)| a),
         http_opts: http_opts.map(|(o, _)| o).unwrap_or_default(),
@@ -210,6 +223,8 @@ pub fn build(
         log: logs.log,
         sites,
         tcp,
+        http3: h3_listen,
+        http3_limits: h3_limits,
         userlists,
         http_errors: pages,
         dns,

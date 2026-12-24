@@ -7,6 +7,7 @@
 //!
 //! - Datagrams of a connection that arrive on another thread, because the address of the client
 //!   has changed, are passed to the right one (`cid`).
+//! - So are those that arrive after a reload, for a connection of the process before (`generation`).
 //! - A client that has not shown yet that its address is its own gets no more than three times
 //!   the bytes it has sent (RFC 9000, section 8.1), and none of our memory beyond the number of
 //!   handshakes that may be under way; above a limit it has to show the address first
@@ -21,6 +22,7 @@ mod cid;
 mod connection;
 mod dialer;
 mod endpoint;
+pub mod generation;
 mod link;
 mod listener;
 mod notify;

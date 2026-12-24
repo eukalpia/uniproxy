@@ -261,20 +261,7 @@ impl LocalAccept {
         if let LocalAccept::Handed(rx) = self {
             return rx.recv().await.map(|(s, peer)| Ok((TcpStream::from_sock(s), peer)));
         }
-        let mut acc = std::pin::pin!(self.accept());
-        let mut stop = std::pin::pin!(crate::wait_shutdown());
-        std::future::poll_fn(|cx| {
-            use std::future::Future;
-            // A connection the kernel already gave us comes first: dropping it would reset it.
-            if let std::task::Poll::Ready(v) = acc.as_mut().poll(cx) {
-                return std::task::Poll::Ready(Some(v));
-            }
-            if stop.as_mut().poll(cx).is_ready() {
-                return std::task::Poll::Ready(None);
-            }
-            std::task::Poll::Pending
-        })
-        .await
+        crate::until_shutdown(std::pin::pin!(self.accept())).await
     }
 
     /// Next connection for this thread. Resource errors (EMFILE, …) are retried after a

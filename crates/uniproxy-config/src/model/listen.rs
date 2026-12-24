@@ -13,6 +13,8 @@ use super::tls::AdminTls;
 pub struct Listen {
     pub http: Option<Address>,
     pub https: Option<Address>,
+    /// HTTP/3 для сайтов с HTTPS. По умолчанию выключен.
+    pub http3: Option<super::Http3Listen>,
     /// Админ-эндпоинт (`/metrics`, `/stats.json`, `/stats.csv`). По умолчанию выключен.
     pub admin: Option<Address>,
     /// TLS админ-эндпоинта (`listen.admin: {tls, client_auth}`). `None`: открытый HTTP.

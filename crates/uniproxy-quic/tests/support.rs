@@ -89,21 +89,22 @@ pub async fn echo(c: Connection) -> Lost {
         }
         held.retain_mut(|(id, bytes, ended)| {
             loop {
-                if let Some(first) = bytes.first() {
-                    let len = first.len();
-                    let Ok(n) = c.write(*id, bytes) else { return false };
-                    if n < len {
+                if !bytes.is_empty() {
+                    if c.write(*id, bytes).is_err() {
+                        return false;
+                    }
+                    bytes.retain(|b| !b.is_empty());
+                    if !bytes.is_empty() {
                         return true;
                     }
-                    bytes.clear();
                 }
                 if *ended {
                     return c.finish(*id).is_err();
                 }
-                match c.read(*id, 16 * 1024) {
-                    Read::Data(b) => bytes.push(b),
+                match c.read(*id, 16 * 1024, bytes) {
                     Read::End => *ended = true,
-                    Read::Nothing => return true,
+                    Read::Nothing if bytes.is_empty() => return true,
+                    Read::More | Read::Nothing => {}
                     Read::Reset(_) | Read::Unknown => return false,
                 }
             }
@@ -124,13 +125,13 @@ pub async fn ask(c: &Connection, message: Vec<u8>) -> Vec<u8> {
         if rest[0].is_empty() && !std::mem::replace(&mut finished, true) {
             c.finish(id).unwrap();
         }
-        loop {
-            match c.read(id, usize::MAX) {
-                Read::Data(b) => got.extend_from_slice(&b),
-                Read::Nothing => break,
-                Read::End => return got,
-                other => panic!("{other:?} after {} bytes", got.len()),
-            }
+        let mut pieces = Vec::new();
+        let next = c.read(id, usize::MAX, &mut pieces);
+        got.extend(pieces.into_iter().flatten());
+        match next {
+            Read::Nothing => {}
+            Read::End => return got,
+            other => panic!("{other:?} after {} bytes", got.len()),
         }
         c.changed().await;
         while let Some(event) = c.event() {

@@ -658,6 +658,11 @@
           "minLength": 1,
           "type": "string"
         },
+        "ca_names": {
+          "default": true,
+          "description": "Называть CA в запросе сертификата клиента (как HAProxy); false — не называть (bind no-ca-names).",
+          "type": "boolean"
+        },
         "crl": {
           "description": "PEM со списками отзыва (CRL) для этих CA.",
           "minLength": 1,
@@ -1348,6 +1353,74 @@
           "required": [],
           "type": "object"
         },
+        "http3": {
+          "additionalProperties": false,
+          "properties": {
+            "congestion": {
+              "default": "cubic",
+              "description": "Управление перегрузкой.",
+              "enum": [
+                "cubic",
+                "newreno",
+                "bbr"
+              ]
+            },
+            "connection_window": {
+              "$ref": "#/$defs/size",
+              "description": "Непрочитанных байт всех запросов соединения, от 64k до 16m: столько памяти займёт один клиент. По умолчанию 1m."
+            },
+            "idle_timeout": {
+              "$ref": "#/$defs/duration",
+              "description": "Тишина, после которой соединение закончено, от 1s до 10m. По умолчанию 30s."
+            },
+            "max_handshakes": {
+              "description": "Рукопожатий на поток одновременно, сверх — без ответа. По умолчанию 1000.",
+              "maximum": 100000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "max_resets_per_second": {
+              "description": "Отменённых клиентом запросов в секунду, сверх — соединение закрывается. По умолчанию 100.",
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "max_streams": {
+              "description": "Запросов на соединение одновременно. По умолчанию 100.",
+              "maximum": 10000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "migration": {
+              "description": "Клиент может продолжить с другого адреса. По умолчанию true.",
+              "type": "boolean"
+            },
+            "retry_from": {
+              "description": "Незаконченных рукопожатий на поток, начиная с которых клиент сначала подтверждает адрес. 0: всегда. По умолчанию 100.",
+              "maximum": 100000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "segmentation": {
+              "description": "Много датаграмм одним системным вызовом. По умолчанию true.",
+              "type": "boolean"
+            },
+            "send_window": {
+              "$ref": "#/$defs/size",
+              "description": "Отправленных байт, получение которых клиент ещё не подтвердил, от 64k до 16m. По умолчанию 1m."
+            },
+            "stream_window": {
+              "$ref": "#/$defs/size",
+              "description": "Непрочитанных байт одного запроса, от 64k до 4m. По умолчанию 512k."
+            },
+            "websocket": {
+              "description": "WebSocket внутри соединения HTTP/3 (RFC 9220). По умолчанию true.",
+              "type": "boolean"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
         "keepalive_timeout": {
           "$ref": "#/$defs/duration",
           "description": "Сколько ждать следующего запроса на открытом соединении. По умолчанию 60s."
@@ -1408,6 +1481,12 @@
         },
         "max_tls_per_second": {
           "description": "Начатых рукопожатий TLS за секунду. По умолчанию без предела.",
+          "maximum": 10000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "peers_max_updates": {
+          "description": "Обновлений таблиц peers, которые одна сессия шлёт подряд (tune.peers.max-updates-at-once). По умолчанию 200.",
           "maximum": 10000000,
           "minimum": 1,
           "type": "integer"
@@ -1736,6 +1815,66 @@
               "type": "object"
             }
           ]
+        },
+        "http3": {
+          "anyOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "$ref": "#/$defs/listenAddress"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "address": {
+                  "description": "Адрес: :порт или IP:порт. По умолчанию — адрес listen.https.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "advertise": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "on",
+                        "off"
+                      ]
+                    },
+                    {
+                      "maximum": 65535,
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  ],
+                  "default": "on",
+                  "description": "Сообщать о HTTP/3 в поле alt-svc ответов по HTTPS. Порт — если снаружи он другой."
+                },
+                "interface": {
+                  "description": "Интерфейс, SO_BINDTODEVICE (Linux, нужны права).",
+                  "maxLength": 15,
+                  "type": "string"
+                },
+                "transparent": {
+                  "description": "IP_TRANSPARENT (Linux, нужен CAP_NET_ADMIN).",
+                  "type": "boolean"
+                },
+                "v4v6": {
+                  "description": "IPv4 и IPv6 на одном сокете.",
+                  "type": "boolean"
+                },
+                "v6only": {
+                  "description": "Только IPv6.",
+                  "type": "boolean"
+                }
+              },
+              "required": [],
+              "type": "object"
+            }
+          ],
+          "description": "HTTP/3 (QUIC, UDP) для сайтов с HTTPS. on: на адресе listen.https. По умолчанию off."
         },
         "https": {
           "anyOf": [
@@ -3677,6 +3816,70 @@
       "description": "Секции mailers (HAProxy mailers): SMTP-серверы, куда уходят письма о смене состояния серверов.",
       "type": "object"
     },
+    "peers": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "localpeer": {
+            "description": "Имя члена, который это машина. По умолчанию имя хоста.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "members": {
+            "additionalProperties": {
+              "additionalProperties": false,
+              "properties": {
+                "address": {
+                  "description": "IP:порт или :порт (локальный член, все адреса).",
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "address"
+              ],
+              "type": "object"
+            },
+            "description": "Члены секции. Адрес локального члена — тот, на котором машина принимает соединения.",
+            "maxProperties": 64,
+            "minProperties": 1,
+            "type": "object"
+          },
+          "tls": {
+            "additionalProperties": false,
+            "properties": {
+              "ca": {
+                "description": "PEM CA, которыми подписаны сертификаты членов. Клиенты и серверы проверяют друг друга.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "cert": {
+                "description": "PEM сертификата машины (цепочка).",
+                "minLength": 1,
+                "type": "string"
+              },
+              "key": {
+                "description": "PEM ключа машины.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "cert",
+              "key",
+              "ca"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "members"
+        ],
+        "type": "object"
+      },
+      "description": "Секции peers (HAProxy peers): стик-таблицы с `peers: <имя>` обмениваются содержимым между членами по TCP.",
+      "type": "object"
+    },
     "rings": {
       "additionalProperties": {
         "additionalProperties": false,
@@ -3849,6 +4052,15 @@
             "maximum": 1024,
             "minimum": 1,
             "type": "integer"
+          },
+          "peers": {
+            "description": "Имя секции peers, с которой таблица синхронизируется.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "recv_only": {
+            "description": "Таблица только получает данные от peers: локальные изменения не отправляются (HAProxy recv-only). Нужен peers.",
+            "type": "boolean"
           },
           "size": {
             "description": "Число записей: 100000, 100k, 1m.",

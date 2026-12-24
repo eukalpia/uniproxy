@@ -114,7 +114,7 @@ fn field<T>(
     }
 }
 
-fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role) -> Option<ListenOptions> {
+pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role) -> Option<ListenOptions> {
     if role != Role::Web && let Some(e) = get(entries, "proxy_protocol") {
         let (msg, hint) = match role {
             Role::Tcp => ("в tcp-listener PROXY protocol включается ключом accept_proxy", Some("например: accept_proxy: true".into())),

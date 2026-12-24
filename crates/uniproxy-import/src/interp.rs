@@ -28,6 +28,7 @@ pub(crate) mod logging;
 mod option;
 mod persist;
 pub(crate) mod place;
+pub(crate) mod quic;
 mod server;
 mod server_dns;
 mod server_more;
@@ -123,6 +124,8 @@ pub struct Proxy {
     pub line: usize,
     pub mode: Mode,
     pub binds: Vec<Bind>,
+    /// `bind quic4@...` lines: HTTP/3 (see quic.rs).
+    pub quic: Vec<quic::QuicBind>,
     pub servers: Vec<Server>,
     pub default_server: ServerParams,
     pub default_backend: Option<(String, usize)>,
@@ -184,6 +187,7 @@ impl Proxy {
             line,
             mode: Mode::Tcp,
             binds: Vec::new(),
+            quic: Vec::new(),
             servers: Vec::new(),
             default_server: ServerParams::default(),
             default_backend: None,
@@ -246,6 +250,7 @@ impl Proxy {
             Kind::Mailers => "mailers",
             Kind::LogForward => "log-forward",
             Kind::LogProfile => "log-profile",
+            Kind::Peers => "peers",
         }
     }
 }
@@ -448,6 +453,7 @@ fn apply(p: &mut Proxy, d: &Directive, cx: &mut Ctx<'_>, inherited: bool) {
                 p.retries = Some((n, line));
             }
         }
+        "localpeer" if p.kind == Kind::Global => {}
         "disabled" => p.disabled = Some(line),
         // The last of the two counts, also one that the defaults gave (cfgparse-listen.c).
         "enabled" => p.disabled = None,

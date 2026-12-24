@@ -68,7 +68,30 @@ impl Door {
 #[derive(Debug)]
 struct Came {
     through: Rc<Door>,
-    socket: Ender,
+    line: Line,
+}
+
+/// The way to a client, as something that can be broken.
+enum Line {
+    Socket(Ender),
+    /// One of many on a socket. The function breaks it, and says whether it was open.
+    Other(Box<dyn Fn() -> bool>),
+}
+
+impl Line {
+    /// Breaks it: whoever waits for the client hears of it. False if it is closed already.
+    fn end(&self) -> bool {
+        match self {
+            Line::Socket(socket) => socket.end(),
+            Line::Other(end) => end(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Line {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if matches!(self, Line::Socket(_)) { "Socket" } else { "Other" })
+    }
 }
 
 /// What a connection does to end politely when its place is needed.
@@ -112,6 +135,16 @@ impl Session {
     /// Puts a connection that has just come through `door` on the list of this thread. It rests
     /// until something is done for it.
     pub fn begin(door: &Rc<Door>, socket: &TcpStream, client: Addr) -> Session {
+        Session::through(door, Line::Socket(socket.ender()), client)
+    }
+
+    /// The same for a connection without a socket of its own. `end` breaks it, and says whether it
+    /// was open.
+    pub fn begin_with(door: &Rc<Door>, client: Addr, end: impl Fn() -> bool + 'static) -> Session {
+        Session::through(door, Line::Other(Box::new(end)), client)
+    }
+
+    fn through(door: &Rc<Door>, line: Line, client: Addr) -> Session {
         let session = OPEN.with(|open| {
             let had = open.had.get() + 1;
             open.had.set(had);
@@ -122,7 +155,7 @@ impl Session {
                 id: open.thread | had,
                 client: Cell::new(client),
                 since: now,
-                came: Some(Came { through: door.clone(), socket: socket.ender() }),
+                came: Some(Came { through: door.clone(), line }),
                 rests: Cell::new(Some(now)),
                 farewell: RefCell::default(),
                 requests: Cell::new(0),
@@ -251,7 +284,7 @@ impl Listed {
             Some(Farewell(say)) => say(),
             None => {
                 if let Some(came) = &self.came {
-                    came.socket.end();
+                    came.line.end();
                 }
             }
         }
@@ -388,7 +421,7 @@ pub async fn kill(id: u64) -> bool {
         });
         found.is_some_and(|s| {
             s.killed.set(true);
-            let was_open = s.came.as_ref().is_some_and(|came| came.socket.end());
+            let was_open = s.came.as_ref().is_some_and(|came| came.line.end());
             let task = s.task.take();
             task.into_iter().for_each(Waker::wake);
             was_open

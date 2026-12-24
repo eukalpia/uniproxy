@@ -66,6 +66,7 @@ struct Entry {
     queued: bool,
 }
 
+#[derive(Default)]
 struct Tasks {
     slots: Vec<Entry>,
     free: Vec<u32>,
@@ -171,6 +172,19 @@ pub fn shutdown_began() -> Option<Instant> {
 /// Completes once a graceful shutdown starts.
 pub fn wait_shutdown() -> WaitShutdown {
     WaitShutdown(None)
+}
+
+/// What `next` gives, or `None` once a graceful shutdown starts: for loops that take new work.
+/// What is there already comes first: a connection that the kernel gave us must not be dropped.
+pub async fn until_shutdown<T>(mut next: Pin<&mut impl Future<Output = T>>) -> Option<T> {
+    let mut stop = std::pin::pin!(wait_shutdown());
+    std::future::poll_fn(|cx| {
+        if let Poll::Ready(v) = next.as_mut().poll(cx) {
+            return Poll::Ready(Some(v));
+        }
+        stop.as_mut().poll(cx).map(|()| None)
+    })
+    .await
 }
 
 /// See [`wait_shutdown`]. An accept loop makes one for every connection it accepts, so it leaves
@@ -490,6 +504,9 @@ fn dispatch(cx: &Inner, completions: &mut Vec<Completion>) {
     }
 }
 
+/// How often tasks that were spawned by the destructors of others are dropped at the end.
+const DROP_ROUNDS: usize = 16;
+
 /// Tears the runtime down even if `block_on` unwinds.
 struct ExitGuard {
     remote: Arc<Remote>,
@@ -499,9 +516,14 @@ impl Drop for ExitGuard {
     fn drop(&mut self) {
         self.remote.alive.store(false, Ordering::Release);
         // Drop leftover tasks while the runtime is still current: their destructors
-        // cancel ops and deregister sockets through it. No borrow is held meanwhile.
-        let slots = try_with(|cx| std::mem::take(&mut cx.tasks.borrow_mut().slots));
-        drop(slots);
+        // cancel ops and deregister sockets through it. No borrow is held meanwhile. A destructor
+        // may even spawn a task (to say goodbye to a peer), which never runs and goes as well.
+        for _ in 0..DROP_ROUNDS {
+            let left = try_with(|cx| std::mem::take(&mut *cx.tasks.borrow_mut())).unwrap_or_default();
+            if left.slots.is_empty() {
+                break;
+            }
+        }
         CURRENT.with(|c| c.borrow_mut().take());
         CURRENT_REMOTE.with(|c| c.set(0));
     }
@@ -510,6 +532,36 @@ impl Drop for ExitGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A connection says goodbye in a task of its own when it is dropped, also at the very end.
+    #[test]
+    fn a_task_spawned_by_a_destructor_at_the_end_is_dropped_too() {
+        struct Goodbye(Rc<Cell<u32>>, u32);
+        impl Drop for Goodbye {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+                if self.1 > 0 {
+                    let next = Goodbye(self.0.clone(), self.1 - 1);
+                    spawn(async move {
+                        let _next = next;
+                        std::future::pending::<()>().await;
+                    });
+                }
+            }
+        }
+        let said = Rc::new(Cell::new(0));
+        let first = Goodbye(said.clone(), 3);
+        block_on(async move {
+            spawn(async {}); // leaves a free slot behind
+            crate::sleep(Duration::from_millis(1)).await;
+            spawn(async move {
+                let _first = first;
+                std::future::pending::<()>().await;
+            });
+            crate::sleep(Duration::from_millis(1)).await;
+        });
+        assert_eq!(said.get(), 4);
+    }
 
     /// An accept loop asks for the shutdown once for every connection, for as long as the proxy
     /// runs.

@@ -1,45 +1,50 @@
-//! HTTP/2 connections of clients: their timers, and a task for every request.
+//! HTTP/2 connections of clients: a task for every request.
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use uniproxy_buf::Buf;
 use uniproxy_h2conn::{Connection, ErrorCode, HeaderField};
 use uniproxy_rt::{self as rt, AsyncStream, JoinHandle};
 
-use super::link::{End, Inbox, Link, Side};
-use super::request;
+use super::link::{End, Link, Side};
 use crate::client_conn::ClientConn;
 use crate::h1::Counted;
+use crate::mux::{Client, Cut, Held, Inbox, Request, Stream, attend};
 use crate::service::Worker;
-
-/// Our side of a client's connection.
-pub(super) struct Serving {
-    pub w: Rc<Worker>,
-    pub conn: Rc<ClientConn>,
-    /// The number of the server this connection used last (`prefer_last_server`).
-    pub last_server: Cell<Option<u64>>,
-    /// When the last request came.
-    pub last_request: Cell<Option<Instant>>,
-}
 
 /// A stream while its request is being served.
 #[derive(Default)]
 pub(super) struct Served {
-    pub inbox: Inbox,
-    pub task: Cell<Option<JoinHandle>>,
+    inbox: Inbox,
+    task: Cell<Option<JoinHandle>>,
 }
 
-impl Side for Serving {
+impl Side for Client {
     type Stream = Served;
 
     fn inbox(stream: &Served) -> &Inbox {
         &stream.inbox
     }
 
+    /// Starts serving a request in a task of its own; a reset of the stream ends the task.
     fn head(link: &Rc<Link<Self>>, id: u32, headers: Vec<HeaderField>, end: bool) {
-        request::start(link, id, headers, end);
+        let Some(request) = Request::of(&link.side, id.into(), headers, end) else {
+            let _ = link.conn.borrow_mut().send_reset(id, ErrorCode::PROTOCOL_ERROR);
+            return;
+        };
+        let served = Rc::new(Served::default());
+        if end {
+            served.inbox.end();
+        }
+        link.register(id, served.clone());
+        let (link, mine) = (link.clone(), served.clone());
+        served.task.set(Some(rt::spawn(async move {
+            request.serve(&link.side, Http2 { link: &link, id, inbox: &mine.inbox }).await;
+            link.unregister(id);
+            link.flush_soon();
+        })));
     }
 
     /// Nobody waits for the response any more: the task ends wherever it is.
@@ -50,57 +55,92 @@ impl Side for Serving {
     }
 }
 
+/// A stream of a client, for the task that serves its request.
+#[derive(Clone, Copy)]
+struct Http2<'a> {
+    link: &'a Link<Client>,
+    id: u32,
+    inbox: &'a Inbox,
+}
+
+impl Stream for Http2<'_> {
+    fn inbox(&self) -> &Inbox {
+        self.inbox
+    }
+
+    fn consumed(&self, n: usize) {
+        self.link.consumed(self.id, self.inbox, n);
+    }
+
+    fn send_fields(&self, fields: &[(&[u8], &[u8])], end: bool) -> Result<(), ()> {
+        self.link.conn.borrow_mut().send_headers(self.id, fields, end).map_err(drop)?;
+        self.link.flush_soon();
+        Ok(())
+    }
+
+    fn offer(&self, data: &[u8], end: bool) -> Option<usize> {
+        let sent = self.link.conn.borrow_mut().send_data(self.id, data, end).ok()?;
+        self.link.flush_soon();
+        Some(sent)
+    }
+
+    fn reset(&self, why: Cut) -> bool {
+        let code = match why {
+            Cut::Refused => ErrorCode::REFUSED_STREAM,
+            Cut::Cancelled => ErrorCode::CANCEL,
+            Cut::Failed => ErrorCode::INTERNAL_ERROR,
+            Cut::NotNeeded => ErrorCode::NO_ERROR,
+        };
+        let done = self.link.conn.borrow_mut().send_reset(self.id, code).is_ok();
+        self.link.flush_soon();
+        done
+    }
+}
+
+impl Held for Link<Client> {
+    fn client(&self) -> &Client {
+        &self.side
+    }
+
+    fn is_over(&self) -> bool {
+        self.is_closed()
+    }
+
+    fn open_streams(&self) -> usize {
+        self.conn.borrow().open_streams()
+    }
+
+    fn last_heard(&self) -> Instant {
+        self.last_read()
+    }
+
+    /// The time for the acknowledgement of our SETTINGS.
+    fn tick(&self) -> bool {
+        let sound = self.conn.borrow_mut().tick(self.now_ms()).is_ok();
+        self.flush_soon();
+        sound
+    }
+
+    fn go_away(&self) {
+        self.conn.borrow_mut().go_away(ErrorCode::NO_ERROR);
+        self.flush_soon();
+    }
+
+    fn finish(&self) {
+        self.conn.borrow_mut().last_words();
+        self.stop();
+    }
+}
+
 /// Serves one HTTP/2 connection. `first` holds bytes already read (h2c preface).
 pub(crate) async fn serve_h2<C: AsyncStream + 'static>(client: C, first: Buf, conn: ClientConn, w: Rc<Worker>) {
     let _counted = Counted::open(&w, &conn);
     let (epoch, write_timeout) = (w.svc.epoch, w.svc.opts.write_timeout);
-    let settings = w.svc.opts.h2.clone();
-    let side = Serving { w, conn: Rc::new(conn), last_server: Cell::new(None), last_request: Cell::new(None) };
-    let link = Link::new(Connection::server(settings), side, epoch);
-    // When others need its place, the client hears that none of its requests is lost.
-    let ends = Rc::downgrade(&link);
-    link.side.conn.session.on_farewell(move || {
-        if let Some(link) = ends.upgrade() {
-            link.conn.borrow_mut().last_words();
-            link.stop();
-        }
-    });
-    let ticker = rt::spawn(tick(link.clone()));
+    let engine = Connection::server(w.svc.opts.h2.clone());
+    let link = Link::new(engine, Client::new(w, conn), epoch);
+    let timers = attend(&link);
     link.run(Rc::new(client), first, write_timeout).await;
-    ticker.abort();
-}
-
-/// Connection timers: the SETTINGS ACK timeout (inside `Connection::tick`) and the keep-alive
-/// idle timeout when no stream is open.
-async fn tick(link: Rc<Link<Serving>>) {
-    let opts = &link.side.w.svc.opts;
-    let mut without_streams = None;
-    while !link.is_closed() {
-        rt::sleep(Duration::from_millis(500)).await;
-        let now_ms = link.now_ms();
-        let failed = link.conn.borrow_mut().tick(now_ms).is_err();
-        let unused = link.open_streams() == 0;
-        let rested = if unused {
-            let since = link.last_read().max(*without_streams.get_or_insert_with(rt::now));
-            link.side.conn.session.rests(since); // until the next request counts itself
-            rt::now().saturating_duration_since(since)
-        } else {
-            without_streams = None;
-            Duration::ZERO
-        };
-        let stopping = link.side.conn.session.stops(opts.close_spread);
-        let idle = unused && rested >= opts.keepalive_timeout;
-        if failed || idle || (stopping && unused) {
-            link.conn.borrow_mut().last_words();
-            link.stop();
-            return;
-        }
-        if stopping {
-            // Requests on their way are finished first.
-            link.conn.borrow_mut().go_away(ErrorCode::NO_ERROR);
-        }
-        link.flush_soon();
-    }
+    timers.abort();
 }
 
 /// True when `b` starts with the HTTP/2 connection preface (h2c prior knowledge).

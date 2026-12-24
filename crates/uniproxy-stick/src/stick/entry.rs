@@ -4,7 +4,7 @@
 use std::ops::Deref;
 use std::sync::Arc;
 use crate::error::StickError;
-use crate::freq::FreqCounter;
+use crate::freq::{FreqCounter, FreqSnapshot};
 use crate::schema::CellKind;
 use std::sync::atomic::{AtomicU64, Ordering};
 use crate::data::{DataType, Value};
@@ -44,6 +44,12 @@ impl StickEntry {
     /// Value of element `idx` of `ty` at `now`.
     pub fn get_elem(&self, ty: DataType, idx: u32, now: u64) -> Option<Value> {
         self.table.core.read(&self.row, ty, idx, now)
+    }
+
+    /// State of rate counter `ty[idx]` as peers carry it (see [`FreqCounter::snapshot`]).
+    /// `None` if the table has no such rate counter.
+    pub fn freq(&self, ty: DataType, idx: u32) -> Option<FreqSnapshot> {
+        self.table.core.read_freq(&self.row, ty, idx)
     }
 
     /// Value of a type named as in the configuration, with an optional index: `conn_cnt`,

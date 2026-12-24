@@ -57,7 +57,7 @@ pub(super) fn decode_http2_upstream(d: &mut Diags, node: &Node) -> Option<Http2U
     ok.then_some(up)
 }
 
-fn flag(d: &mut Diags, entries: &[Entry], key: &str, default: bool, ok: &mut bool) -> bool {
+pub(super) fn flag(d: &mut Diags, entries: &[Entry], key: &str, default: bool, ok: &mut bool) -> bool {
     match get(entries, key) {
         Some(e) => bool_value(d, &e.value).unwrap_or_else(|| {
             *ok = false;
@@ -67,7 +67,7 @@ fn flag(d: &mut Diags, entries: &[Entry], key: &str, default: bool, ok: &mut boo
     }
 }
 
-fn count(d: &mut Diags, entries: &[Entry], key: &str, min: u32, max: u32, default: u32, ok: &mut bool) -> u32 {
+pub(super) fn count(d: &mut Diags, entries: &[Entry], key: &str, min: u32, max: u32, default: u32, ok: &mut bool) -> u32 {
     match get(entries, key) {
         Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, key, min, max)).unwrap_or_else(|| {
             *ok = false;
@@ -77,7 +77,7 @@ fn count(d: &mut Diags, entries: &[Entry], key: &str, min: u32, max: u32, defaul
     }
 }
 
-fn size(d: &mut Diags, entries: &[Entry], key: &str, min: u64, max: u64, default: u32, ok: &mut bool) -> u32 {
+pub(super) fn size(d: &mut Diags, entries: &[Entry], key: &str, min: u64, max: u64, default: u32, ok: &mut bool) -> u32 {
     match get(entries, key) {
         Some(e) => typed(d, &e.value, |s| value::parse_size_between(s, key, min, max)).unwrap_or_else(|| {
             *ok = false;

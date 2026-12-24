@@ -31,6 +31,8 @@ pub struct Tune {
     pub compression_cpu: Option<u32>,
     /// `maxzlibmem`, in megabytes.
     pub compression_memory: Option<u32>,
+    /// `tune.quic.*` of the frontend side.
+    pub quic: super::quic::QuicTune,
     /// `fe`, `frontend`, `client`
     pub client: Side,
     /// `be`, `backend`, `server`
@@ -158,7 +160,7 @@ fn not_taken(kw: &str) -> Option<&'static str> {
 }
 
 /// `65536`; a size also as `64k`, `1M`, `1g`.
-fn number(text: &str, size: bool) -> Option<u64> {
+pub(super) fn number(text: &str, size: bool) -> Option<u64> {
     let digits = text.trim_end_matches(|c: char| !c.is_ascii_digit());
     let unit = match &text[digits.len()..] {
         "" => 1,

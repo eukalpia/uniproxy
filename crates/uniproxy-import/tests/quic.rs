@@ -1,0 +1,224 @@
+//! HTTP/3 in haproxy.cfg: `bind quic4@...`, its keywords, and `tune.quic.*`. They become
+//! `listen.http3` and `limits.http3`.
+
+use std::time::Duration;
+
+use crate::common::*;
+use uniproxy_config::model::{Address, Congestion, ListenOptions};
+use uniproxy_import::Severity;
+
+/// A site that serves, with `global` lines and frontend `binds`. Its first frontend line is 1 + the
+/// count of global lines, so the tests know where a bind is.
+fn doc(global: &[&str], binds: &[&str]) -> String {
+    let mut s = String::from("global\n");
+    for l in global {
+        s.push_str("    ");
+        s.push_str(l);
+        s.push('\n');
+    }
+    s.push_str("defaults\n    mode http\nfrontend web\n");
+    for b in binds {
+        s.push_str("    ");
+        s.push_str(b);
+        s.push('\n');
+    }
+    s.push_str("    default_backend app\nbackend app\n    server s1 10.0.0.1:8080\n");
+    s
+}
+
+/// The line of the first line of `src` that contains `needle`.
+fn line_of(src: &str, needle: &str) -> usize {
+    src.lines().position(|l| l.contains(needle)).expect(needle) + 1
+}
+
+const TLS: &str = "bind 0.0.0.0:443 ssl crt /x.pem";
+
+#[test]
+fn the_quic_pair_is_one_dual_stack_listener() {
+    let src = doc(&[], &[TLS, "bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3", "bind quic6@[::]:443 ssl crt /x.pem alpn h3"]);
+    let (cfg, _) = ok(&src);
+    let h3 = cfg.listen.http3.expect("a listener");
+    assert_eq!(h3.address, Address::Ip("[::]:443".parse().unwrap()));
+    assert_eq!(h3.opts, ListenOptions { v4v6: true, ..ListenOptions::default() });
+}
+
+#[test]
+fn a_quic_bind_on_the_address_of_https_says_on() {
+    let src = doc(&[], &[TLS, "bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3"]);
+    let (cfg, _) = ok(&src);
+    let h3 = cfg.listen.http3.expect("a listener");
+    assert_eq!(h3.address, Address::Ip("0.0.0.0:443".parse().unwrap()));
+    let yaml = conv(&src).yaml.unwrap();
+    assert!(yaml.contains("http3: on"), "{yaml}");
+}
+
+#[test]
+fn another_port_is_written_as_an_address() {
+    let src = doc(&[], &[TLS, "bind quic4@0.0.0.0:8443 ssl crt /x.pem alpn h3"]);
+    let yaml = conv(&src).yaml.unwrap();
+    assert!(yaml.contains("http3: \"0.0.0.0:8443\""), "{yaml}");
+}
+
+#[test]
+fn quic_without_tls_on_the_frontend_says_what_to_add() {
+    let src = doc(&[], &["bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3"]);
+    let d = fail(&src);
+    let line = line_of(&src, "quic4@");
+    assert!(has_error(&d, line, "bind :443 ssl crt"), "{d:#?}");
+}
+
+#[test]
+fn quic_in_mode_tcp_is_an_error() {
+    let src = "defaults\n    mode tcp\nfrontend web\n    bind quic4@0.0.0.0:443 ssl crt /x.pem\n    default_backend app\nbackend app\n    server s1 10.0.0.1:8080\n";
+    let d = fail(src);
+    assert!(has_error(&d, 4, "mode http"), "{d:#?}");
+}
+
+#[test]
+fn quic_needs_a_certificate_and_speaks_h3_only() {
+    let src = doc(&[], &[TLS, "bind quic4@0.0.0.0:443 alpn h3"]);
+    assert!(has_error(&fail(&src), line_of(&src, "quic4@"), "crt"));
+    let src = doc(&[], &[TLS, "bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h2"]);
+    assert!(has_error(&fail(&src), line_of(&src, "quic4@"), "alpn \"h2\""));
+}
+
+#[test]
+fn quic_with_a_different_address_each_is_an_error() {
+    let src = doc(&[], &[TLS, "bind quic4@10.0.0.1:443 ssl crt /x.pem alpn h3", "bind quic4@10.0.0.2:443 ssl crt /x.pem alpn h3"]);
+    let d = fail(&src);
+    assert!(has_error(&d, line_of(&src, "10.0.0.2"), "несколько адресов HTTP/3"), "{d:#?}");
+}
+
+#[test]
+fn other_certificates_are_named_in_a_warning() {
+    let src = doc(&[], &[TLS, "bind quic4@0.0.0.0:443 ssl crt /other.pem alpn h3"]);
+    let (_, d) = ok(&src);
+    assert!(has_warning(&d, line_of(&src, "quic4@"), "/other.pem"), "{d:#?}");
+}
+
+#[test]
+fn the_keywords_of_the_bind_go_to_limits() {
+    let src = doc(&[], &[TLS, "bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3 quic-cc-algo bbr(1m) quic-force-retry"]);
+    let (cfg, _) = ok(&src);
+    let h = &cfg.limits.http3;
+    assert_eq!(h.congestion, Congestion::Bbr);
+    assert_eq!(h.send_window, 1 << 20);
+    assert_eq!(h.retry_from, 0);
+}
+
+#[test]
+fn the_global_quic_settings_go_to_limits() {
+    let global = [
+        "tune.quic.fe.max-idle-timeout 45s",
+        "tune.quic.fe.stream.max-concurrent 250",
+        "tune.quic.fe.stream.rxbuf 2m",
+        "tune.quic.fe.cc.max-win-size 300k",
+        "tune.quic.fe.tx.udp-gso off",
+    ];
+    let src = doc(&global, &[TLS, "bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3"]);
+    let (cfg, _) = ok(&src);
+    let h = &cfg.limits.http3;
+    assert_eq!(h.idle_timeout, Duration::from_secs(45));
+    assert_eq!(h.max_streams, 250);
+    assert_eq!(h.connection_window, 2 << 20);
+    assert_eq!(h.send_window, 300 << 10);
+    assert!(!h.segmentation);
+}
+
+/// As HAProxy 2.6 to 3.2 call them.
+#[test]
+fn the_older_names_mean_the_same() {
+    let global = [
+        "tune.quic.frontend.max-idle-timeout 45s",
+        "tune.quic.frontend.max-streams-bidi 250",
+        "tune.quic.frontend.max-data-size 2m",
+        "tune.quic.frontend.default-max-window-size 300k",
+        "tune.quic.disable-udp-gso",
+        "tune.quic.retry-threshold 50",
+        "tune.quic.socket-owner listener",
+        "tune.quic.disable-tx-pacing",
+    ];
+    let src = doc(&global, &[TLS, "bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3"]);
+    let (cfg, d) = ok(&src);
+    let h = &cfg.limits.http3;
+    assert_eq!((h.idle_timeout, h.max_streams, h.retry_from), (Duration::from_secs(45), 250, 50));
+    assert_eq!((h.connection_window, h.send_window, h.segmentation), (2 << 20, 300 << 10, false));
+    // What is not taken is named as the file names it.
+    assert!(has_warning(&d, line_of(&src, "socket-owner"), "tune.quic.socket-owner"), "{d:#?}");
+    assert!(has_warning(&d, line_of(&src, "disable-tx-pacing"), "tune.quic.disable-tx-pacing"), "{d:#?}");
+
+    let (cfg, _) = ok(&doc(&["no-quic"], &[TLS, "bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3"]));
+    assert_eq!(cfg.listen.http3, None);
+}
+
+#[test]
+fn no_idle_timeout_becomes_the_longest() {
+    let (cfg, d) = ok(&doc(&["tune.quic.fe.max-idle-timeout 0"], &[TLS, "bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3"]));
+    assert_eq!(cfg.limits.http3.idle_timeout, Duration::from_secs(600));
+    assert!(has_warning(&d, 2, "10m"), "{d:#?}");
+}
+
+#[test]
+fn the_retry_threshold_is_counted_per_thread_and_says_so() {
+    let src = doc(&["tune.quic.fe.sec.retry-threshold 50"], &[TLS, "bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3"]);
+    let (cfg, d) = ok(&src);
+    assert_eq!(cfg.limits.http3.retry_from, 50);
+    assert!(has_warning(&d, 2, "по каждому потоку"), "{d:#?}");
+}
+
+#[test]
+fn values_outside_our_bounds_become_the_nearest_with_a_warning() {
+    let src = doc(&["tune.quic.fe.stream.max-concurrent 50000", "tune.quic.fe.max-idle-timeout 500ms"], &[TLS, "bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3"]);
+    let (cfg, d) = ok(&src);
+    assert_eq!(cfg.limits.http3.max_streams, 10_000);
+    assert_eq!(cfg.limits.http3.idle_timeout, Duration::from_secs(1));
+    assert!(has_warning(&d, 2, "взято 10000"), "{d:#?}");
+    assert!(has_warning(&d, 3, "взято 1000"), "{d:#?}");
+}
+
+#[test]
+fn zero_where_haproxy_refuses_it_is_an_error() {
+    let src = doc(&["tune.quic.fe.stream.max-concurrent 0"], &[TLS]);
+    assert!(has_error(&fail(&src), 2, "от 1"));
+}
+
+#[test]
+fn listen_off_means_no_listener() {
+    let src = doc(&["tune.quic.listen off"], &[TLS, "bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3"]);
+    let (cfg, d) = ok(&src);
+    assert_eq!(cfg.listen.http3, None);
+    assert!(d.iter().any(|x| x.message.contains("HTTP/3 не слушается")), "{d:#?}");
+}
+
+#[test]
+fn quic_initial_is_an_error_that_names_the_keyword() {
+    let src = doc(&[], &[TLS, "quic-initial dgram-drop if { dst_port 443 }"]);
+    let d = fail(&src);
+    assert!(d.iter().any(|x| x.severity == Severity::Error && x.message.contains("quic-initial")), "{d:#?}");
+}
+
+#[test]
+fn the_socket_and_the_algorithm_only_tuning_are_warnings() {
+    let src = doc(
+        &["tune.quic.fe.cc.hystart on", "tune.quic.be.stream.max-concurrent 5", "tune.quic.fe.sock-per-conn force-off"],
+        &[TLS, "bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3 quic-socket listener"],
+    );
+    let (_, d) = ok(&src);
+    assert!(has_warning(&d, 2, "hystart"), "{d:#?}");
+    assert!(has_warning(&d, 3, "к серверам"), "{d:#?}");
+    assert!(has_warning(&d, 4, "sock-per-conn"), "{d:#?}");
+    assert!(has_warning(&d, line_of(&src, "quic-socket"), "quic-socket"), "{d:#?}");
+}
+
+#[test]
+fn limited_quic_is_nothing() {
+    let (_, d) = ok(&doc(&["limited-quic"], &["bind :8080"]));
+    assert!(d.is_empty(), "{d:#?}");
+}
+
+#[test]
+fn an_alt_svc_rule_of_the_file_stays_and_the_config_loads() {
+    let src = "global\ndefaults\n    mode http\nfrontend web\n    bind 0.0.0.0:443 ssl crt /x.pem\n    bind quic4@0.0.0.0:443 ssl crt /x.pem alpn h3\n    http-after-response add-header alt-svc 'h3=\":443\"; ma=86400'\n    default_backend app\nbackend app\n    server s1 10.0.0.1:8080\n";
+    let (cfg, _) = ok(src);
+    assert!(cfg.listen.http3.is_some());
+}

@@ -5,6 +5,7 @@
 //! not known before the encoding, so the length is put in front of the encoded block after it,
 //! which moves the block once. Content is copied once, from the caller's slice into the output.
 
+use bytes::Bytes;
 use uniproxy_h2::headers::{MessageKind, validate_fields};
 
 use super::head::{request_kind, status};
@@ -152,6 +153,27 @@ impl Connection {
             self.close_send(stream);
         }
         Ok(n)
+    }
+
+    /// Announces content of `len` bytes, for a transport that takes it from its owner without a
+    /// copy here: gives what comes before them on the stream, after all that
+    /// [`Connection::poll_output`] had for it. The machine counts on it that exactly `len` bytes
+    /// follow. [`Connection::send_data`] without data ends the stream.
+    pub fn announce_data(&mut self, stream: u64, len: usize) -> Result<Bytes, SendError> {
+        self.check_open()?;
+        let Some(Slot::Request(r)) = self.streams.get(&stream) else { return Err(SendError::StreamNotOpen) };
+        if !r.send_open {
+            return Err(SendError::StreamNotOpen);
+        }
+        if !r.head_sent {
+            return Err(SendError::HeadersNotSent);
+        }
+        if r.no_content && self.role == Role::Server {
+            return Err(SendError::BodyNotAllowed);
+        }
+        let mut header = Vec::with_capacity(9);
+        frame::write_header(&mut header, frame::DATA, len as u64);
+        Ok(header.into())
     }
 
     /// Cancels a request stream in those directions that are still open: with RESET_STREAM what

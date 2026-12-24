@@ -107,6 +107,9 @@ pub struct ClientAuth {
     pub required: bool,
     /// PEM со списками отзыва этих CA.
     pub crl: Option<PathBuf>,
+    /// `true` (по умолчанию): CertificateRequest называет CA файла, как HAProxy. `false`
+    /// (`ca_names: false`, bind `no-ca-names`): названий нет, клиент шлёт любой свой сертификат.
+    pub ca_names: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

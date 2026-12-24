@@ -2,8 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
+use std::sync::Arc;
+
 use uniproxy_config::model::{CertRef, ClientAuth};
-use uniproxy_tls::ClientAuthPem;
+use uniproxy_tls::{ClientSetup, LiveConfig, ResolvesServerCert, ServedCerts, TlsParams};
 
 /// Reads files. A relative path starts from the directory of the configuration.
 #[derive(Clone, Copy)]
@@ -18,16 +20,30 @@ pub(super) struct Pair {
     pub(super) key: Vec<u8>,
 }
 
-/// What clients must show.
+/// What clients must show: the CA file and the revocation list, by the names the configuration
+/// gives them. The process keeps them by name, so a commit of either reaches every listener.
 pub(super) struct ClientPem {
+    ca_name: String,
     ca: Vec<u8>,
-    crl: Option<Vec<u8>>,
+    crl: Option<(String, Vec<u8>)>,
     required: bool,
+    ca_names: bool,
 }
 
 impl ClientPem {
-    pub(super) fn get(&self) -> ClientAuthPem<'_> {
-        ClientAuthPem { ca_pem: &self.ca, required: self.required, crl_pem: self.crl.as_deref() }
+    /// The configuration of a listener that asks for these clients, registered so that a commit
+    /// of the files replaces it.
+    pub(super) fn live(&self, all: &ServedCerts, resolver: Arc<dyn ResolvesServerCert>, alpn: &[&[u8]], params: &TlsParams) -> Result<LiveConfig, uniproxy_tls::Error> {
+        let crl = self.crl.as_ref().map(|(name, pem)| (name.as_str(), pem.as_slice()));
+        let setup = ClientSetup {
+            ca: (&self.ca_name, &self.ca),
+            crl,
+            required: self.required,
+            ca_names: self.ca_names,
+            alpn,
+            params,
+        };
+        all.client_config(resolver, setup)
     }
 }
 
@@ -114,7 +130,11 @@ impl<'a> Files<'a> {
     }
 
     pub(super) fn client_auth(&self, c: &ClientAuth, place: &str) -> Result<ClientPem, String> {
-        let crl = c.crl.as_ref().map(|p| self.read(p, &format!("{place}: client_auth.crl"))).transpose()?;
-        Ok(ClientPem { ca: self.read(&c.ca, &format!("{place}: client_auth.ca"))?, crl, required: c.required })
+        let crl = match &c.crl {
+            Some(p) => Some((p.display().to_string(), self.read(p, &format!("{place}: client_auth.crl"))?)),
+            None => None,
+        };
+        let ca = self.read(&c.ca, &format!("{place}: client_auth.ca"))?;
+        Ok(ClientPem { ca_name: c.ca.display().to_string(), ca, crl, required: c.required, ca_names: c.ca_names })
     }
 }

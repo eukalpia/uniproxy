@@ -22,6 +22,7 @@ pub(crate) struct Link {
     pub quic: RefCell<quinn_proto::Connection>,
     pub endpoint: Rc<Inner>,
     handle: ConnectionHandle,
+    pub since: Instant,
     /// Something arrived, or there is something to send.
     pub woken: Rc<Notify>,
     /// What the socket did not take.
@@ -30,7 +31,7 @@ pub(crate) struct Link {
 
 impl Link {
     pub fn new(quic: quinn_proto::Connection, handle: ConnectionHandle, endpoint: Rc<Inner>) -> Link {
-        Link { quic: RefCell::new(quic), endpoint, handle, woken: Rc::default(), unsent: RefCell::default() }
+        Link { quic: RefCell::new(quic), endpoint, handle, since: rt::now(), woken: Rc::default(), unsent: RefCell::default() }
     }
 
     pub fn arrived(&self, event: ConnectionEvent) {

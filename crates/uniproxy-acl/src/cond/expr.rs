@@ -193,6 +193,7 @@ pub(super) fn compile_expr(
         check_args(fdef, &first.args).map_err(|e| ParseError { pos, message: e.to_string() })?;
     }
     check_names(fdef, &first.args, env).map_err(|m| ParseError { pos, message: m })?;
+    crate::fetch::note(fdef.name);
     // A suffix method only applies when nothing is converted afterwards (7.1).
     let implied = if calls.len() > 1 { None } else { implied };
     let mut out = fdef.out;

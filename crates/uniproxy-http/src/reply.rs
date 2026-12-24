@@ -84,7 +84,7 @@ impl ReqParts<'_> {
             came: self.came,
             req: &self.req,
             auth: None,
-            h2: self.conn.h2,
+            speaks: self.conn.speaks,
             place: self.place,
             txn: self.txn.as_deref(),
             body: None,
@@ -127,7 +127,7 @@ impl ReqSnapshot {
             auth: None,
             txn: self.txn.as_deref(),
             body: None,
-            h2: self.conn.h2,
+            speaks: self.conn.speaks,
             place: Place { w, tls: self.conn.tls.is_some(), site: Some(site), route: Some(route) },
         })
     }
@@ -267,13 +267,19 @@ pub(crate) fn plain(body: &str, close: bool) -> Vec<u8> {
 }
 
 /// A cache hit (or a 304 from the cache). Its headers already hold `Content-Length` and `Age`.
-pub(crate) fn cached(c: &uniproxy_cache::CachedResponse, close: bool) -> Vec<u8> {
+/// `alt_svc`: the proxy's own, for a response without one.
+pub(crate) fn cached(c: &uniproxy_cache::CachedResponse, alt_svc: Option<&[u8]>, close: bool) -> Vec<u8> {
     let reason = uniproxy_rules::eval::reason_phrase(c.status);
     let mut out = format!("HTTP/1.1 {} {}\r\n", c.status, if reason.is_empty() { "-" } else { reason }).into_bytes();
     for h in &c.headers {
         out.extend_from_slice(&h.name);
         out.extend_from_slice(b": ");
         out.extend_from_slice(&h.value);
+        out.extend_from_slice(b"\r\n");
+    }
+    if let Some(value) = alt_svc.filter(|_| !c.headers.iter().any(|h| h.name.eq_ignore_ascii_case(b"alt-svc"))) {
+        out.extend_from_slice(b"alt-svc: ");
+        out.extend_from_slice(value);
         out.extend_from_slice(b"\r\n");
     }
     if close {

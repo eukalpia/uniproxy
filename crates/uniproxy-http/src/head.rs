@@ -186,7 +186,7 @@ pub(crate) fn response_head(h: &crate::exchange::Head<'_>, buf: &mut Vec<u8>) {
     buf.push(b' ');
     buf.extend_from_slice(h.resp.reason);
     buf.extend_from_slice(b"\r\n");
-    end_to_end(&h.resp, &h.rules, h.upgrade, |n, v| header(buf, n, v));
+    h.fields(h.upgrade, |n, v| header(buf, n, v));
     framing(buf, h.body);
     if let Some(len) = h.keep_length {
         header(buf, b"content-length", len);

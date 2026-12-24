@@ -5,11 +5,11 @@ use std::any::Any;
 use std::cell::Cell;
 use std::net::{IpAddr, SocketAddr};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use quinn_proto::crypto::rustls::HandshakeData;
-use quinn_proto::{ConnectionError, Dir, ReadError, StreamEvent, StreamId, VarInt, WriteError};
+use quinn_proto::{ConnectionError, Dir, ReadError, SendStream, StreamEvent, StreamId, VarInt, WriteError};
 use rustls::pki_types::CertificateDer;
 use uniproxy_rt as rt;
 
@@ -53,13 +53,14 @@ pub enum Lost {
     Failed(String),
 }
 
-/// What [`Connection::read`] has found.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What comes after the bytes that [`Connection::read`] has given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Read {
-    Data(Bytes),
+    /// As many as were asked for have come. There may be more.
+    More,
     /// Nothing now. [`Event::Readable`] tells when to look again.
     Nothing,
-    /// All was read before. The stream is forgotten.
+    /// The end of the stream. It is forgotten.
     End,
     /// The peer has given the stream up, with this code. It is forgotten.
     Reset(u64),
@@ -129,9 +130,10 @@ impl Connection {
         Some(Event::Readable(opened.into()))
     }
 
-    /// The next bytes of a stream, at most `most`. What is not read stays with the peer: it may
-    /// send no more than the windows of [`crate::Settings`].
-    pub fn read(&self, id: u64, most: usize) -> Read {
+    /// Adds the next bytes of a stream to `into`, at most `most`, and tells what comes after them.
+    /// What is not read stays with the peer: it may send no more than the windows of
+    /// [`crate::Settings`].
+    pub fn read(&self, id: u64, most: usize, into: &mut Vec<Bytes>) -> Read {
         let id = stream(id);
         if !self.receives_on(id) {
             return Read::Unknown;
@@ -139,18 +141,27 @@ impl Connection {
         let mut quic = self.link.quic.borrow_mut();
         let mut stream = quic.recv_stream(id);
         let Ok(mut chunks) = stream.read(true) else { return Read::Unknown };
-        let read = match chunks.next(most) {
-            Ok(Some(chunk)) => Read::Data(chunk.bytes),
-            Ok(None) => Read::End,
-            Err(ReadError::Blocked) => Read::Nothing,
-            Err(ReadError::Reset(code)) => Read::Reset(code.into()),
+        let mut left = most;
+        let next = loop {
+            if left == 0 {
+                break Read::More;
+            }
+            match chunks.next(left) {
+                Ok(Some(chunk)) => {
+                    left -= chunk.bytes.len();
+                    into.push(chunk.bytes);
+                }
+                Ok(None) => break Read::End,
+                Err(ReadError::Blocked) => break Read::Nothing,
+                Err(ReadError::Reset(code)) => break Read::Reset(code.into()),
+            }
         };
         // The peer may get more window, which has to be sent. (While the network takes nothing, the
         // library says so each time, also when nothing was read.)
-        if chunks.finalize().should_transmit() && read != Read::Nothing {
+        if chunks.finalize().should_transmit() && (left < most || next != Read::Nothing) {
             self.link.woken.notify();
         }
-        read
+        next
     }
 
     /// Opens a stream, if the peer allows one more ([`Event::MayOpen`]).
@@ -162,14 +173,39 @@ impl Connection {
     /// Writes `data` as far as it is taken now, and tells how many bytes that is; they are gone
     /// from `data`. [`Event::Writable`] tells when the rest may follow.
     pub fn write(&self, id: u64, data: &mut [Bytes]) -> Result<usize, NotWanted> {
+        let len = data.iter().map(Bytes::len).sum();
+        self.write_with(id, len, |stream, _| stream.write_chunks(data).map(|written| written.bytes))
+    }
+
+    /// The same with a copy of `data`: only of as much as is taken.
+    pub fn write_copy(&self, id: u64, data: &[u8]) -> Result<usize, NotWanted> {
+        self.write_with(id, data.len(), |stream, taken| stream.write(&data[taken..]))
+    }
+
+    /// Has `write` write until all `len` bytes are taken, or until the library refuses more: only
+    /// after a refusal does it tell when to go on. `write` hears how many bytes are taken already.
+    fn write_with(
+        &self,
+        id: u64,
+        len: usize,
+        mut write: impl FnMut(&mut SendStream<'_>, usize) -> Result<usize, WriteError>,
+    ) -> Result<usize, NotWanted> {
         let id = stream(id);
         if !self.sends_on(id) {
             return Err(NotWanted);
         }
-        match self.link.quic.borrow_mut().send_stream(id).write_chunks(data) {
-            Ok(written) => Ok(written.bytes),
-            Err(WriteError::Blocked) => Ok(0),
-            Err(_) => Err(NotWanted),
+        let mut quic = self.link.quic.borrow_mut();
+        let mut stream = quic.send_stream(id);
+        let mut taken = 0;
+        loop {
+            match write(&mut stream, taken) {
+                Ok(n) => taken += n,
+                Err(WriteError::Blocked) => return Ok(taken),
+                Err(_) => return Err(NotWanted),
+            }
+            if taken >= len {
+                return Ok(taken);
+            }
         }
     }
 
@@ -207,12 +243,19 @@ impl Connection {
         }
     }
 
-    /// Closes the connection and tells the peer at once. What was written and not delivered is
-    /// lost. Nothing happens if it is over.
+    /// Asks the peer for a sign of life, so that the connection does not end because it is silent.
+    pub fn ping(&self) {
+        self.link.quic.borrow_mut().ping();
+        self.wake();
+    }
+
+    /// Closes the connection and tells the peer at once, after what may be sent now. The rest of
+    /// what was written is lost. Nothing happens if it is over.
     pub fn close(&self, with: u64, reason: &str) {
         if self.is_closed() {
             return;
         }
+        self.link.flush();
         self.link.quic.borrow_mut().close(rt::now(), code(with), Bytes::copy_from_slice(reason.as_bytes()));
         self.closed_by_us.set(true);
         self.link.flush();
@@ -252,6 +295,11 @@ impl Connection {
     pub fn peer_cert(&self) -> Option<CertificateDer<'static>> {
         let identity: Box<dyn Any> = self.link.quic.borrow().crypto_session().peer_identity()?;
         identity.downcast::<Vec<CertificateDer<'static>>>().ok()?.into_iter().next()
+    }
+
+    /// When its handshake began.
+    pub fn since(&self) -> Instant {
+        self.link.since
     }
 
     /// The time to the peer and back.

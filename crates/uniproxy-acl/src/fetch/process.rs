@@ -15,11 +15,14 @@ pub struct Process {
     pub stopping: fn() -> bool,
     /// `limits.http2.enabled`
     pub h2: bool,
+    /// `listen.http3` is set: HTTP/3 is served.
+    pub quic: bool,
 }
 
 static PROCESS: OnceLock<Process> = OnceLock::new();
 
-/// Tells about this process, for `uptime`, `stopping` and `h2_enabled`. The first call counts.
+/// Tells about this process, for `uptime`, `stopping`, `h2_enabled` and `quic_enabled`. The first
+/// call counts.
 pub fn set_process(p: Process) {
     let _ = PROCESS.set(p);
 }
@@ -39,9 +42,9 @@ pub(super) fn h2_enabled<'c>(_ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<
     Some(Sample::Bool(PROCESS.get().is_none_or(|p| p.h2)))
 }
 
-/// `quic_enabled`: QUIC is not implemented.
+/// `quic_enabled`: whether clients may speak HTTP/3 (`listen.http3`).
 pub(super) fn quic_enabled<'c>(_ctx: &'c dyn Ctx, _args: &[Arg]) -> Option<Sample<'c>> {
-    Some(Sample::Bool(false))
+    Some(Sample::Bool(PROCESS.get().is_some_and(|p| p.quic)))
 }
 
 /// `prio_class` / `prio_offset`: the rules cannot set a priority (`set-priority-*` is

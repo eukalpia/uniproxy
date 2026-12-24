@@ -19,7 +19,7 @@ mod time;
 pub use channel::{Receiver, Sender, channel};
 pub use exec::{
     JoinHandle, LARGE_BUF_SIZE, begin_shutdown, block_on, buf_pool, large_buf, now, panicked_tasks, shutdown_began, shutdown_requested, small_buf_pool, spawn, try_now,
-    wait_shutdown,
+    until_shutdown, wait_shutdown,
 };
 pub use net::{AsyncStream, Ender, Leaving, OwnCalls, TcpListener, TcpStream, UdpListener, UdpSocket};
 pub use uniproxy_io::sock::{KeepAlive, ListenOpts, StreamOpts};

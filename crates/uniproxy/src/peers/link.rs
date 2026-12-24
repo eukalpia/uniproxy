@@ -1,0 +1,192 @@
+//! The tasks of a `peers` section: the copy of the stick tables, the connections out, the
+//! connections in, the sessions that run on them, and the handover to a new process.
+//!
+//! A session never waits for a slow peer to read: the bytes go out one frame at a time, and what
+//! is not sent yet stays in the stick table's log, where it is coalesced per key. Memory does not
+//! grow with a peer that is gone.
+
+use std::net::SocketAddr;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use uniproxy_buf::Buf;
+use uniproxy_peers::timing::reconnect_delay_ms;
+use uniproxy_peers::{Role, Session};
+use uniproxy_rt::{self as rt, LocalAccept, TcpStream, note};
+use uniproxy_tls::{Conn, ServerName, TlsClientStream, TlsStream};
+
+use super::hub::{Hub, MAX_ACCEPTED};
+
+/// How often a session runs its timers, and the local copy is compared with the stick tables.
+const TICK: Duration = Duration::from_millis(100);
+/// Time for a connection to a peer to be made.
+const CONNECT: Duration = Duration::from_secs(5);
+/// Most time the old process spends teaching the new one, when the stop does not say otherwise.
+pub(super) const TEACH: Duration = Duration::from_secs(5);
+
+/// Copies local updates into the sessions' tables, for ever.
+pub(super) async fn bridge(hub: Rc<Hub>) {
+    loop {
+        rt::sleep(TICK).await;
+        let now = hub.now();
+        for m in &hub.mirrors {
+            m.push_local(now, now);
+        }
+    }
+}
+
+/// Keeps a session open to `addr`, and opens it again after a delay when it ends.
+pub(super) async fn connect(hub: Rc<Hub>, name: String, addr: SocketAddr) {
+    loop {
+        if rt::shutdown_requested() {
+            return;
+        }
+        if !hub.has_live(&name)
+            && let Ok(Ok(tcp)) = rt::timeout(CONNECT, TcpStream::connect(addr)).await
+            && let Some(conn) = dial(&hub, tcp, addr).await
+            && let Some((mut s, serial)) = hub.session(Role::Connect, &name, false, false)
+        {
+            run(&hub, &conn, &mut s, serial, None).await;
+        }
+        rt::sleep(Duration::from_millis(reconnect_delay_ms(random()))).await;
+    }
+}
+
+/// Takes the connections of the peers that connect to us, and of this machine when it teaches.
+/// Stops taking them at shutdown, and says so with `accept_closed`.
+pub(super) async fn accept(hub: Rc<Hub>, from: LocalAccept) {
+    while let Some(Ok((tcp, peer))) = from.accept_until_shutdown().await {
+        if hub.accepted.get() >= MAX_ACCEPTED {
+            // Closed at once: a stranger does not get a session to hold.
+            continue;
+        }
+        hub.accepted.set(hub.accepted.get() + 1);
+        let hub = hub.clone();
+        let is_self = hub.is_self(peer.ip());
+        rt::spawn(async move {
+            let _slot = Slot(hub.clone());
+            let Some(conn) = answer(&hub, tcp).await else { return };
+            if let Some((mut s, serial)) = hub.session(Role::Accept, &hub.local, is_self, false) {
+                run(&hub, &conn, &mut s, serial, None).await;
+            }
+        });
+    }
+    hub.accept_closed.set(true);
+}
+
+/// At shutdown, the old process hands its tables to the new one: it connects to its own address,
+/// which the new process accepts, and teaches every table in full. It waits for the confirmation,
+/// at most `budget`, and then closes. Nothing is sent when nobody answers.
+pub(super) async fn handover(hub: Rc<Hub>, addr: SocketAddr, budget: Duration) {
+    let _alive = rt::AcceptLoop::enter();
+    rt::wait_shutdown().await;
+    let until = Instant::now() + budget;
+    // The accept loop stops first: our own connection must not come back to us.
+    while !hub.accept_closed.get() && Instant::now() < until {
+        rt::sleep(Duration::from_millis(5)).await;
+    }
+    if !hub.accept_closed.get() {
+        return;
+    }
+    let Ok(Ok(tcp)) = rt::timeout(budget, TcpStream::connect(addr)).await else {
+        return;
+    };
+    let Some(conn) = dial(&hub, tcp, addr).await else {
+        return;
+    };
+    let Some((mut s, serial)) = hub.session(Role::Connect, &hub.local, true, true) else {
+        return;
+    };
+    run(&hub, &conn, &mut s, serial, Some(until)).await;
+}
+
+/// The connection to `addr` as the section wants it: plain, or TLS with the name of the address.
+/// `None` if the TLS handshake fails or times out.
+async fn dial(hub: &Hub, tcp: TcpStream, addr: SocketAddr) -> Option<Conn> {
+    let Some(tls) = &hub.tls else {
+        return Some(Conn::Plain(tcp));
+    };
+    let name = ServerName::try_from(addr.ip().to_string()).ok()?;
+    let s = rt::timeout(CONNECT, TlsClientStream::connect(tcp, name, tls.client.clone())).await.ok()?.ok()?;
+    Some(Conn::TlsClient(s))
+}
+
+/// The connection an accepted socket becomes: plain, or TLS with the client certificate required.
+async fn answer(hub: &Hub, tcp: TcpStream) -> Option<Conn> {
+    let Some(tls) = &hub.tls else {
+        return Some(Conn::Plain(tcp));
+    };
+    TlsStream::accept(tcp, tls.server.clone(), CONNECT).await.ok().map(Conn::Tls)
+}
+
+/// Gives the slot of an accepted connection back when its task ends.
+struct Slot(Rc<Hub>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.accepted.set(self.0.accepted.get().saturating_sub(1));
+    }
+}
+
+/// Drives one session over one connection until it ends. A teacher (`teach_until` set) ends when
+/// the peer has confirmed the last table, or at its deadline. Any other session ends at shutdown,
+/// or when a newer session with the same member replaced it.
+async fn run(hub: &Hub, conn: &Conn, s: &mut Session, serial: u64, teach_until: Option<Instant>) {
+    let mut taught = false;
+    loop {
+        // A bounded batch per turn: the others on this thread get their turn between batches.
+        for _ in 0..hub.max_frames {
+            let Some(frame) = s.poll_output() else { break };
+            if conn.send_all(Buf::from_vec(frame)).await.0.is_err() {
+                s.close();
+                break;
+            }
+        }
+        if s.is_closed() {
+            break;
+        }
+        match teach_until {
+            Some(until) => {
+                if s.is_teaching() {
+                    taught = true;
+                } else if taught {
+                    note!("peers {}: the old process taught its tables to the new one", hub.name);
+                    break;
+                }
+                if Instant::now() >= until {
+                    s.close();
+                    break;
+                }
+            }
+            None => {
+                if rt::shutdown_requested() || hub.superseded(s.remote_name(), serial) {
+                    s.close();
+                    break;
+                }
+            }
+        }
+        let events = s.on_tick(hub.now());
+        hub.handle(s, serial, events);
+        hub.tick_ask(s, serial);
+        if s.is_closed() {
+            break;
+        }
+        match rt::timeout(TICK, conn.recv(rt::buf_pool().get())).await {
+            Err(_) => {}
+            Ok((Ok(0), _)) => s.close(),
+            Ok((Ok(_), buf)) => {
+                let events = s.feed(buf.as_slice());
+                hub.handle(s, serial, events);
+            }
+            Ok((Err(_), _)) => s.close(),
+        }
+    }
+    hub.handle(s, serial, Vec::new());
+    hub.ended(s.remote_name(), serial);
+}
+
+/// Random bits for the reconnect delay. Not for anything that needs unpredictability.
+fn random() -> u32 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new().build_hasher().finish() as u32
+}

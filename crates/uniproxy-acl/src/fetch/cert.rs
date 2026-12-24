@@ -10,25 +10,30 @@
 //! A client certificate that fails verification aborts the handshake in this proxy (no
 //! `crt-ignore-err`), so the error fetches always report 0 on a TLS connection; see [`zero`].
 
+pub(super) mod chain;
 mod dn;
 mod san;
+pub(super) mod server;
 
 use std::borrow::Cow;
 
 use ring::digest;
 use x509_parser::certificate::X509Certificate;
 use x509_parser::extensions::ParsedExtension;
+use x509_parser::x509::X509Name;
 use x509_parser::oid_registry::OID_X509_EXT_CERTIFICATE_POLICIES;
 use x509_parser::prelude::FromDer;
 
 use crate::ctx::Ctx;
 use crate::sample::{Arg, Sample};
 
-/// Which certificate a fetch reads: `ssl_c_*` the client's, `ssl_f_*` the one presented.
+/// Which certificate a fetch reads: `ssl_c_*` the client's, `ssl_f_*` the one presented, `ssl_s_*`
+/// the one the backend server presented (the first of its chain).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Side {
     Client,
     Front,
+    Server,
 }
 
 /// The certificate of `side`, DER, when the context has one.
@@ -36,6 +41,7 @@ fn source(ctx: &dyn Ctx, side: Side) -> Option<&[u8]> {
     match side {
         Side::Client => ctx.ssl_client_cert(),
         Side::Front => ctx.ssl_front_cert(),
+        Side::Server => chain::first(super::bytes_fact(ctx, crate::fact::Fact::BackendChain)?),
     }
 }
 
@@ -54,13 +60,18 @@ fn parse(der: &[u8]) -> Option<(&[u8], X509Certificate<'_>)> {
 /// Shared body of the DN fetches: the entry form when an entry is given, else the RFC 2253 form
 /// for format `rfc2253`, else the oneline form.
 fn dn_sample<'c>(ctx: &'c dyn Ctx, side: Side, issuer: bool, args: &[Arg]) -> Option<Sample<'c>> {
-    let (entry, occurrence, format) = dn::args(args)?;
     let (_, cert) = leaf(ctx, side)?;
     let name = if issuer {
         &cert.tbs_certificate.issuer
     } else {
         &cert.tbs_certificate.subject
     };
+    dn_text(name, args)
+}
+
+/// A name of a certificate as the DN fetches print it: one entry, RFC 2253, or the oneline form.
+fn dn_text(name: &X509Name<'_>, args: &[Arg]) -> Option<Sample<'static>> {
+    let (entry, occurrence, format) = dn::args(args)?;
     let bytes = if !entry.is_empty() {
         dn::entry(name, entry, occurrence)?
     } else if format == "rfc2253" {

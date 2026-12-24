@@ -122,6 +122,7 @@ fn minimal_config_has_visible_global_defaults() {
         Listen {
             http: Some(Address::Any { port: 80 }),
             https: Some(Address::Any { port: 443 }),
+            http3: None,
             admin: None,
             http_opts: Default::default(),
             https_opts: Default::default(),

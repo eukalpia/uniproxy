@@ -240,9 +240,13 @@ impl TlsClientStream {
         server_name: ServerName<'static>,
         cfg: Arc<ClientConfig>,
     ) -> io::Result<TlsClientStream> {
+        let sent = crate::keep::kept().server_name.then(|| match &server_name {
+            ServerName::DnsName(name) => name.as_ref().to_owned(),
+            _ => String::new(),
+        });
         let conn = ClientConnection::new(cfg, server_name)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        let eng = Box::new(Engine::new(tcp, rustls::Connection::from(conn)));
+        let eng = Box::new(Engine::new(tcp, rustls::Connection::from(conn)).sending_sni(sent.filter(|n| !n.is_empty())));
         eng.handshake().await.map_err(crate::reason::explained)?;
         Ok(TlsClientStream { eng })
     }
@@ -270,6 +274,16 @@ impl TlsClientStream {
     /// The end-entity certificate the server presented (DER).
     pub fn peer_cert_der(&self) -> Option<&CertificateDer<'static>> {
         self.eng.info().peer_cert.as_ref()
+    }
+
+    /// The certificate chain the server presented, DER, leaf first, when the rules read chains.
+    pub fn peer_chain_der(&self) -> Option<&[u8]> {
+        self.eng.info().chain.as_deref()
+    }
+
+    /// The SNI name sent to the server, when the rules read it (`ssl_bc_sni`).
+    pub fn sent_sni(&self) -> Option<&str> {
+        self.eng.info().sni.as_deref()
     }
 
     /// The underlying TCP socket (for peer address and similar).

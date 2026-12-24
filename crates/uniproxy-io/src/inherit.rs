@@ -56,12 +56,11 @@ impl fmt::Display for Place {
     }
 }
 
-/// Opens the sockets of `place` without close-on-exec, so a child inherits them. For datagrams it
-/// is one socket, whatever `count` says, and `opts` tells only whether it is IPv6 only.
+/// Opens the sockets of `place` without close-on-exec, so a child inherits them.
 pub fn open_inheritable(place: Place, count: usize, opts: &ListenOpts) -> io::Result<Vec<Sock>> {
     let socks = match place {
         Place::Stream(addr) => sock::open(addr, count, opts)?,
-        Place::Udp(addr) => vec![sock::udp_at(&addr, opts.v6only.unwrap_or(true))?],
+        Place::Udp(addr) => sock::udp_open(addr, count, opts)?,
     };
     for s in &socks {
         set_cloexec(s.as_raw_fd(), false)?;
@@ -69,7 +68,7 @@ pub fn open_inheritable(place: Place, count: usize, opts: &ListenOpts) -> io::Re
     Ok(socks)
 }
 
-fn set_cloexec(fd: RawFd, on: bool) -> io::Result<()> {
+pub(crate) fn set_cloexec(fd: RawFd, on: bool) -> io::Result<()> {
     // SAFETY: fcntl on an fd we own; F_GETFD/F_SETFD only read/write its flags.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     if flags < 0 {
@@ -129,9 +128,9 @@ pub fn take(addr: Addr) -> Option<Vec<Sock>> {
     take_from(Place::Stream(addr))
 }
 
-/// The inherited UDP socket for `addr`, if the master passed one.
-pub fn take_udp(addr: SocketAddr) -> Option<Sock> {
-    take_from(Place::Udp(addr))?.pop()
+/// The inherited UDP sockets for `addr`, if the master passed any.
+pub fn take_udp(addr: SocketAddr) -> Option<Vec<Sock>> {
+    take_from(Place::Udp(addr))
 }
 
 fn take_from(place: Place) -> Option<Vec<Sock>> {

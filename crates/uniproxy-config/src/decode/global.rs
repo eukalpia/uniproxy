@@ -8,6 +8,7 @@ use crate::syntax::{Kind, Node};
 use crate::value;
 
 use super::http2::{decode_http2, decode_http2_upstream};
+use super::http3::decode_http3;
 use super::util::{LIST_MSG, bool_value, fields, get, text, typed};
 
 const API_KEYS: &[&str] = &["token"];
@@ -37,12 +38,14 @@ const LIMITS_KEYS: &[&str] = &[
     "max_compression_rate",
     "max_compression_cpu",
     "max_compressions",
+    "peers_max_updates",
     "header_timeout",
     "keepalive_timeout",
     "handshake_timeout",
     "max_header_fields",
     "http2",
     "http2_upstream",
+    "http3",
     "sockets",
 ];
 
@@ -211,6 +214,17 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         Some(e) => typed(d, &e.value, |s| value::parse_count_in(s, "max_compression_cpu", 1, 100)).map(|n| n as u8),
         None => Some(base.max_compression_cpu),
     };
+    let peers_max_updates = match get(entries, "peers_max_updates") {
+        Some(e) => match typed(d, &e.value, value::parse_max_connections) {
+            Some(v) if (1..=100_000).contains(&v) => Some(v),
+            Some(_) => {
+                d.err(e.value.pos, "peers_max_updates: от 1 до 100000", None);
+                None
+            }
+            None => None,
+        },
+        None => Some(base.peers_max_updates),
+    };
     let max_compressions = match get(entries, "max_compressions") {
         Some(e) => typed(d, &e.value, value::parse_max_connections),
         None => Some(base.max_compressions),
@@ -239,6 +253,10 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         Some(e) => decode_http2_upstream(d, &e.value),
         None => Some(base.http2_upstream.clone()),
     };
+    let http3 = match get(entries, "http3") {
+        Some(e) => decode_http3(d, &e.value),
+        None => Some(base.http3.clone()),
+    };
     let sockets = match get(entries, "sockets") {
         Some(e) => super::sockets::decode_sockets(d, &e.value),
         None => Some(base.sockets),
@@ -246,6 +264,7 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
     Some(Limits {
         sockets: sockets?,
         max_compressions: max_compressions?,
+        peers_max_updates: peers_max_updates?,
         max_connections: max_connections?,
         max_tls_connections,
         max_connections_per_second: connections.unwrap_or(0),
@@ -261,5 +280,6 @@ pub(super) fn decode_limits(d: &mut Diags, node: &Node) -> Option<Limits> {
         max_header_fields: max_header_fields?,
         http2: http2?,
         http2_upstream: http2_upstream?,
+        http3: http3?,
     })
 }

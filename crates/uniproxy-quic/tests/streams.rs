@@ -55,7 +55,7 @@ fn a_peer_opens_no_more_streams_than_it_may() {
         client.finish(ids[0]).unwrap();
         // The stream is over when both of its ways are, and then another may be opened.
         until(&client, |e| (e == Event::Readable(ids[0])).then_some(())).await;
-        assert_eq!(client.read(ids[0], 1), Read::End);
+        assert_eq!(client.read(ids[0], 1, &mut Vec::new()), Read::End);
         until(&client, |e| (e == Event::MayOpen).then_some(())).await;
         assert!(client.open(true).is_some());
     });
@@ -77,14 +77,55 @@ fn a_peer_that_is_not_read_sends_no_more_than_its_windows() {
         // What is read is given back.
         let mut read = 0;
         while read < 100_000 {
-            match server.read(ids[0], usize::MAX) {
-                Read::Data(b) => read += b.len(),
+            let mut pieces = Vec::new();
+            let next = server.read(ids[0], 30_000, &mut pieces);
+            let now = pieces.iter().map(Bytes::len).sum::<usize>();
+            read += now;
+            match next {
+                Read::More => assert_eq!(now, 30_000),
+                Read::Nothing if read == 100_000 => {}
                 Read::Nothing => until_with(&server, &client, |e| (e == Event::Readable(ids[0])).then_some(())).await,
                 other => panic!("{other:?}"),
             }
         }
         until_with(&client, &server, |e| (e == Event::Writable(ids[0])).then_some(())).await;
         assert!(client.write(ids[0], &mut [Bytes::from(vec![7; 1_000_000])]).unwrap() > 0);
+    });
+}
+
+/// Many streams want more than the connection takes at once, and one of them is always the one
+/// that gets only a part of what it writes.
+#[test]
+fn every_stream_hears_when_it_may_go_on() {
+    rt::block_on(async {
+        let small = Settings { window: 200_000, stream_window: 150_000, send_window: 70_000, ..Settings::default() };
+        let (client, server) = Pair::new(small.clone(), small, everybody).connect().await;
+        rt::spawn(async { drop(echo(server).await) });
+        let message = some_bytes(90_001);
+        let mut left: Vec<_> = (0..40).map(|_| (client.open(true).unwrap(), [Bytes::from(message.clone())], Vec::new())).collect();
+        for (id, rest, _) in &mut left {
+            client.write(*id, rest).unwrap();
+        }
+        while !left.is_empty() {
+            let event = until(&client, Some).await;
+            let (Event::Writable(id) | Event::Readable(id)) = event else { continue };
+            let Some(i) = left.iter().position(|s| s.0 == id) else { continue };
+            let (_, rest, got) = &mut left[i];
+            // Only what is told about is touched.
+            if event == Event::Writable(id) {
+                client.write_copy(id, &rest[0].clone()).map(|n| drop(rest[0].split_to(n))).unwrap();
+            }
+            if rest[0].is_empty() {
+                let _ = client.finish(id);
+            }
+            let mut pieces = Vec::new();
+            let next = client.read(id, usize::MAX, &mut pieces);
+            got.extend(pieces.into_iter().flatten());
+            if next == Read::End {
+                assert!(*got == message);
+                left.swap_remove(i);
+            }
+        }
     });
 }
 
@@ -117,14 +158,13 @@ fn codes_reach_the_other_side() {
         });
         let id = until(&server, |e| if let Event::Readable(id) = e { (id == given_up).then_some(id) } else { None }).await;
         let read = loop {
-            match server.read(id, usize::MAX) {
-                Read::Data(_) => {}
+            match server.read(id, usize::MAX, &mut Vec::new()) {
                 Read::Nothing => server.changed().await,
                 other => break other,
             }
         };
         assert_eq!(read, Read::Reset(0x10c));
-        assert_eq!(server.read(id, 1), Read::Unknown);
+        assert_eq!(server.read(id, 1, &mut Vec::new()), Read::Unknown);
         server.stop(stopped, 0x103);
         while heard.get().is_none() {
             let _ = rt::timeout(Duration::from_millis(20), server.changed()).await;
@@ -132,7 +172,7 @@ fn codes_reach_the_other_side() {
         assert_eq!(heard.get(), Some((stopped, 0x103)));
         assert_eq!(client.write(stopped, &mut [Bytes::from_static(b"more")]), Err(NotWanted));
         // Numbers that name nothing.
-        assert_eq!(server.read(u64::MAX, 1), Read::Unknown);
+        assert_eq!(server.read(u64::MAX, 1, &mut Vec::new()), Read::Unknown);
         assert_eq!(server.write(4000, &mut [Bytes::from_static(b"?")]), Err(NotWanted));
         server.reset(4000, 0);
         server.stop(4000, 0);

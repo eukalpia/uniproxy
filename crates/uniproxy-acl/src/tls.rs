@@ -33,6 +33,12 @@ pub struct ClientHello<'a> {
     pub sigalgs: Option<&'a [u8]>,
     /// The data of the key_share extension (type 51), read by [`keyshare_groups`].
     pub keyshare: Option<&'a [u8]>,
+    /// The extensions block as sent, without its length (`ssl_fc_extlist_bin` reads its types).
+    pub extensions: &'a [u8],
+    /// The point formats list (`ssl_fc_ecformats_bin`); `None` if absent or not fitting.
+    pub ec_formats: Option<&'a [u8]>,
+    /// The supported versions list (`ssl_fc_supported_versions_bin`); `None` as for the formats.
+    pub supported_versions: Option<&'a [u8]>,
 }
 
 /// The extensions the fetches read, from one pass over the block.
@@ -45,6 +51,8 @@ struct Extensions<'a> {
     supported_groups: Option<&'a [u8]>,
     sigalgs: Option<&'a [u8]>,
     keyshare: Option<&'a [u8]>,
+    ec_formats: Option<&'a [u8]>,
+    supported_versions: Option<&'a [u8]>,
 }
 
 /// Maximum length of a TLS record payload (RFC 8446 section 5.1, 2^14).
@@ -53,10 +61,12 @@ const CONTENT_HANDSHAKE: u8 = 22;
 const HANDSHAKE_CLIENT_HELLO: u8 = 1;
 const EXT_SERVER_NAME: u16 = 0;
 const EXT_ELLIPTIC_CURVES: u16 = 10;
+const EXT_EC_POINT_FORMATS: u16 = 11;
 const EXT_SIGNATURE_ALGORITHMS: u16 = 13;
 const EXT_ALPN: u16 = 16;
 const EXT_SESSION_TICKET: u16 = 35;
 const EXT_KEY_SHARE: u16 = 51;
+const EXT_SUPPORTED_VERSIONS: u16 = 43;
 const NAME_HOST: u8 = 0;
 
 /// Parses a ClientHello at the start of `buf`.
@@ -123,14 +133,15 @@ fn parse_hello_body(hello: &[u8]) -> Step<ClientHello<'_>> {
     }
     r.take(methods_len)?;
     // SSL 3.0 and TLS 1.0-1.2 clients may omit the extensions altogether.
-    let ext = if r.is_empty() {
-        Extensions::default()
+    let (ext, block) = if r.is_empty() {
+        (Extensions::default(), &[][..])
     } else {
         let ext_len = usize::from(r.u16()?);
         if ext_len != r.remaining() {
             return Err(Stop::Invalid);
         }
-        parse_extensions(r.take(ext_len)?)?
+        let block = r.take(ext_len)?;
+        (parse_extensions(block)?, block)
     };
     Ok(ClientHello {
         legacy_version,
@@ -142,6 +153,9 @@ fn parse_hello_body(hello: &[u8]) -> Step<ClientHello<'_>> {
         supported_groups: ext.supported_groups,
         sigalgs: ext.sigalgs,
         keyshare: ext.keyshare,
+        extensions: block,
+        ec_formats: ext.ec_formats,
+        supported_versions: ext.supported_versions,
     })
 }
 
@@ -169,6 +183,8 @@ fn parse_extensions(block: &[u8]) -> Step<Extensions<'_>> {
             }
             EXT_SIGNATURE_ALGORITHMS => ext.sigalgs = list16(data),
             EXT_KEY_SHARE => ext.keyshare = Some(data),
+            EXT_EC_POINT_FORMATS => ext.ec_formats = list8(data),
+            EXT_SUPPORTED_VERSIONS => ext.supported_versions = list8(data),
             EXT_SESSION_TICKET => ext.ticket_len = Some(data.len()),
             _ => {}
         }
@@ -185,6 +201,12 @@ fn list16(data: &[u8]) -> Option<&[u8]> {
         return None;
     }
     data.get(2..2 + len)
+}
+
+/// The list of an extension whose data is a 1-byte length and the list (point formats, versions).
+fn list8(data: &[u8]) -> Option<&[u8]> {
+    let len = usize::from(*data.first()?);
+    data.get(1..1 + len)
 }
 
 /// The group ids of a key_share extension (RFC 8446 section 4.2.8): per entry a 2-byte group, a

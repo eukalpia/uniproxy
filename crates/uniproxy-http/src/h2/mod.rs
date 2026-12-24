@@ -1,7 +1,7 @@
 //! HTTP/2, on both sides of the proxy.
 //!
-//! - [`serve`]: a client's connection (TLS with ALPN `h2`, or cleartext with prior knowledge);
-//!   [`request`]: one of its requests; [`extended`]: a request for another protocol (WebSocket).
+//! - [`serve`]: a client's connection (TLS with ALPN `h2`, or cleartext with prior knowledge). Its
+//!   requests are served as those of HTTP/3 are ([`crate::mux`]).
 //! - [`origin`]: the connections to servers, shared by the requests of a thread; [`call`]: one
 //!   request on such a connection.
 //!
@@ -10,10 +10,8 @@
 //! traits as an HTTP/1 one, and a request to a server is a byte stream that speaks HTTP/1.
 
 mod call;
-mod extended;
 mod link;
 mod origin;
-mod request;
 mod serve;
 pub mod settings;
 

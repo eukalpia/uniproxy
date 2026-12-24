@@ -237,3 +237,23 @@ fn rotation_under_contention_stays_bounded() {
     let added = 8 * adds_per_thread;
     assert!(c.total(5_000) <= added * P);
 }
+
+/// A peer's tick with the rotation bit (bit 63) set: `set_snapshot` must clear it, so that the
+/// counter rotates and reads again. Before the fix the reads spun forever.
+#[test]
+fn a_snapshot_with_the_rotation_bit_does_not_lock_the_counter() {
+    use uniproxy_stick::FreqSnapshot;
+    let c = Arc::new(counter());
+    c.set_snapshot(FreqSnapshot { tick_ms: (1u64 << 63) | 5_000, curr: 3, prev: 1 });
+    assert_eq!(c.snapshot().tick_ms, 5_000, "the rotation bit is not part of the tick");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = Arc::clone(&c);
+    thread::spawn(move || {
+        // Both a read and a rotation (an event in a later period).
+        let read = worker.read_rate(5_500);
+        worker.add(9_000, 2);
+        let _ = tx.send((read, worker.read_rate(9_000)));
+    });
+    let (read, later) = rx.recv_timeout(Duration::from_secs(5)).expect("the counter returned, it is not locked");
+    assert!(read > 0 || later > 0);
+}

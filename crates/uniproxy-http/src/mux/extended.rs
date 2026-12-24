@@ -1,6 +1,7 @@
-//! Extended CONNECT (RFC 8441): a client opens a stream for another protocol, such as WebSocket.
-//! For the rules, the log and the servers it is what HTTP/1.1 has for the same purpose: a `GET`
-//! with `Upgrade`. The server's 101 is a 200 for the client, and the stream is the connection.
+//! Extended CONNECT (RFC 8441, RFC 9220): a client opens a stream for another protocol, such as
+//! WebSocket. For the rules, the log and the servers it is what HTTP/1.1 has for the same purpose:
+//! a `GET` with `Upgrade`. The server's 101 is a 200 for the client, and the stream is the
+//! connection.
 
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -9,7 +10,7 @@ use uniproxy_buf::Buf;
 use uniproxy_h1::Header;
 use uniproxy_rt::AsyncStream;
 
-use super::request::Stream;
+use super::Stream;
 use crate::websocket;
 
 /// The protocol a client asks for.
@@ -45,33 +46,32 @@ impl Extended {
 }
 
 /// A stream as the connection of the protocol it was opened for.
-pub(super) struct Tunnel<'a> {
-    stream: Stream<'a>,
+pub(super) struct Tunnel<S> {
+    stream: S,
     /// A piece that had no room in the buffer of the reader, and how much of it is done.
     rest: RefCell<Vec<u8>>,
     done: Cell<usize>,
 }
 
-impl<'a> Tunnel<'a> {
-    pub fn new(stream: Stream<'a>) -> Tunnel<'a> {
+impl<S: Stream> Tunnel<S> {
+    pub fn new(stream: S) -> Tunnel<S> {
         Tunnel { stream, rest: RefCell::default(), done: Cell::new(0) }
     }
 
     /// Fills `buf` with what is here.
     fn take(&self, buf: &mut Buf) -> usize {
-        let Stream { link, id, inbox } = self.stream;
         let before = buf.len();
         let mut rest = self.rest.borrow_mut();
         while !buf.spare_mut().is_empty() {
             if self.done.get() == rest.len() {
-                let Some(piece) = inbox.pop() else { break };
+                let Some(piece) = self.stream.inbox().pop() else { break };
                 *rest = piece;
                 self.done.set(0);
             }
             self.done.set(self.done.get() + buf.append(&rest[self.done.get()..]));
         }
         let n = buf.len() - before;
-        link.consumed(id, inbox, n);
+        self.stream.consumed(n);
         n
     }
 
@@ -82,20 +82,21 @@ impl<'a> Tunnel<'a> {
                 return Ok(());
             }
             data = &data[sent..];
-            self.stream.inbox.writable.wait().await;
+            self.stream.inbox().writable.wait().await;
         }
     }
 }
 
 /// Without time limits: `pipe_at` has them.
-impl AsyncStream for Tunnel<'_> {
+impl<S: Stream> AsyncStream for Tunnel<S> {
     async fn recv(&self, mut buf: Buf) -> (io::Result<usize>, Buf) {
+        let inbox = self.stream.inbox();
         loop {
             let n = self.take(&mut buf);
-            if n > 0 || self.stream.inbox.has_ended() {
+            if n > 0 || inbox.has_ended() {
                 return (Ok(n), buf);
             }
-            self.stream.inbox.arrived.wait().await;
+            inbox.arrived.wait().await;
         }
     }
 

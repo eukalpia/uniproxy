@@ -7,19 +7,17 @@ use std::sync::Arc;
 use rustls::pki_types::ServerName;
 use support::*;
 use uniproxy_buf::Buf;
-use uniproxy_config::model::Address;
 use uniproxy_http::{HttpOptions, HttpService, Worker, serve_https, serve_https_with};
 use uniproxy_rt::{self as rt, LocalAccept, TcpListener, TcpStream};
 use uniproxy_tls::{CertStore, RootsChoice, TlsClientStream, client_config, server_config};
 
 /// HTTPS proxy for `yaml`, serving a self-signed certificate for `names`.
 pub fn https_proxy(yaml: &str, names: &[&str]) -> SocketAddr {
-    let cfg = uniproxy_config::from_yaml(yaml, "t.yaml").unwrap();
-    let svc = HttpService::build(&cfg, HttpOptions::default(), |a| match a {
-        Address::Ip(sa) => Ok(*sa),
-        o => Err(format!("{o:?}")),
-    })
-    .unwrap();
+    https_front(&service(yaml, HttpOptions::default()), names)
+}
+
+/// Serves `svc` over HTTPS on a fresh port of this thread.
+pub fn https_front(svc: &Arc<HttpService>, names: &[&str]) -> SocketAddr {
     let mut store = CertStore::new();
     for n in names {
         let ck = rcgen::generate_simple_self_signed(vec![n.to_string()]).unwrap();
@@ -28,12 +26,12 @@ pub fn https_proxy(yaml: &str, names: &[&str]) -> SocketAddr {
     let tls = server_config(Arc::new(store), &[b"http/1.1"]).unwrap();
     let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = l.local_addr().unwrap();
-    rt::spawn(serve_https(LocalAccept::Own(l), Rc::new(Worker::new(Arc::new(svc), 0, None)), Arc::new(uniproxy_http::TlsConfigs::new(tls))));
+    rt::spawn(serve_https(LocalAccept::Own(l), Rc::new(Worker::new(svc.clone(), 0, None)), Arc::new(uniproxy_http::TlsConfigs::new(tls))));
     addr
 }
 
 /// One request over TLS with the given SNI; returns the raw response.
-async fn tls_request(addr: SocketAddr, sni: &str, req: &[u8]) -> Vec<u8> {
+pub async fn tls_request(addr: SocketAddr, sni: &str, req: &[u8]) -> Vec<u8> {
     let ccfg = client_config(RootsChoice::DangerousInsecureSkipVerifyForTestBackends, &[b"http/1.1"]).unwrap();
     let tcp = TcpStream::connect(addr).await.unwrap();
     let c = TlsClientStream::connect(tcp, ServerName::try_from(sni.to_string()).unwrap(), ccfg).await.unwrap();

@@ -20,7 +20,7 @@ use uniproxy_core::meter::{Listener, Meters};
 use uniproxy_core::names::Names;
 use uniproxy_core::tcp_rules::TcpRules;
 use uniproxy_core::tcp::{Handshake, TcpProxyConfig, serve};
-use uniproxy_http::{HttpOptions, HttpService, Worker, serve_http_with, serve_https_with};
+use uniproxy_http::{HttpOptions, HttpService, Worker, serve_http3, serve_http_with, serve_https_with};
 use uniproxy_config::log_routes::LogRoutes;
 use uniproxy_log::{LogHandle, LogOptions, Logger, RingSet, Sink};
 use uniproxy_rt::{self as rt, Runtime, SharedListener, ThreadCtx};
@@ -29,13 +29,14 @@ use uniproxy_tls::ServedCerts;
 use crate::certs::Files;
 use crate::newcomers::Maker;
 use crate::log_forward::{self, Forwarder};
+use crate::peers::{self, Peers};
 use crate::rings;
 use crate::tcp_log::{self, TcpFormat};
-use crate::{certs, servers, sockopts};
+use crate::{certs, http3, servers, sockopts};
 use uniproxy_rt::note;
 
 /// The admin endpoint until its thread takes it: listener, state, and the TLS configuration if any.
-type AdminSlot = (SharedListener, Admin, Option<Arc<uniproxy_tls::ServerConfig>>);
+type AdminSlot = (SharedListener, Admin, Option<uniproxy_tls::ListenerTls>);
 
 /// How long a client of the admin endpoint may take for its TLS handshake: as the head timeout
 /// of the sites.
@@ -59,6 +60,8 @@ pub(crate) struct Services {
     _names: Arc<Names>,
     /// The `mailers` sections, when the configuration has any: their senders start on thread 0.
     mail: Option<Arc<Mail>>,
+    /// The `peers` sections with stick tables: their tasks start on thread 0.
+    peers: Option<Peers>,
     /// Write the access log until dropped.
     _loggers: Vec<Logger>,
 }
@@ -89,6 +92,7 @@ struct Http {
     /// Clients send a PROXY header first: over HTTP, over HTTPS.
     proxy_protocol: (bool, bool),
     https: Option<(SharedListener, Arc<uniproxy_http::TlsConfigs>)>,
+    http3: Option<uniproxy_quic::Listener>,
     /// Gets and renews certificates; runs on one thread.
     acme: Mutex<Option<certs::Acme>>,
 }
@@ -107,6 +111,12 @@ impl Services {
         }
         // The sites and the listeners share the limits of the process.
         let global = http.as_ref().map_or_else(|| Global::of(&config.limits), |h| h.svc.global());
+        let peers = if config.peers.is_empty() {
+            None
+        } else {
+            let (tables, epoch) = peers::tables(config, http.as_ref().map(|h| h.svc.stick_tables()), threads)?;
+            Peers::build(config, &tables, epoch, runtime, dir)?
+        };
         let tcp = config
             .tcp
             .iter()
@@ -149,7 +159,7 @@ impl Services {
         let admin = match &config.listen.admin {
             Some(address) => {
                 let shared = admin_listener(address, &config.listen.admin_opts)?;
-                let tls = config.listen.admin_tls.as_ref().map(|t| certs::admin(t, &config.tls.policy, files)).transpose()?;
+                let tls = config.listen.admin_tls.as_ref().map(|t| certs::admin(t, &certs, &config.tls.policy, files)).transpose()?;
                 if tls.is_none() && config.api.token.is_some() && !shared.local_addr().is_local() {
                     note!(
                         "warning: api.token is set and listen.admin {} is not on loopback without tls: the token \
@@ -169,13 +179,25 @@ impl Services {
         for pool in of_sites.chain(tcp.iter().map(|t| &t.pool)) {
             pool.servers().iter().for_each(|server| names.attach(server));
         }
-        Ok(Services { global, http, tcp, meters, _names: names, mail, admin: Mutex::new(admin), logs, tcp_logs, log_forwards, _loggers: loggers })
+        // All rules and log formats are compiled: the handshakes hear what they have to keep.
+        uniproxy_core::greeting::keep_what_rules_read();
+        Ok(Services { global, http, tcp, meters, _names: names, mail, peers, admin: Mutex::new(admin), logs, tcp_logs, log_forwards, _loggers: loggers })
+    }
+
+    /// Tells the workers before this one that it serves now. Nothing may fail after it.
+    pub(crate) fn take_over(&self) {
+        if let Some(listener) = self.http.as_ref().and_then(|h| h.http3.as_ref()) {
+            listener.take_over();
+        }
     }
 
     /// Starts this thread's share. Work that must happen once is done by thread 0.
     pub(crate) fn run_on(&self, ctx: &ThreadCtx) {
         let first = ctx.index == 0;
         self.log_forwards.iter().for_each(|f| f.run_on(ctx));
+        if let Some(p) = &self.peers {
+            p.run_on(ctx);
+        }
         if first && let Some(mail) = &self.mail {
             for section in mail.sections() {
                 rt::spawn(section.clone().run());
@@ -196,6 +218,12 @@ impl Services {
             if let Some((shared, tls)) = &h.https {
                 rt::spawn(serve_https_with(shared.local(ctx), worker.clone(), tls.clone(), h.proxy_protocol.1));
             }
+            if let Some(listener) = &h.http3 {
+                match serve_http3(listener, ctx, worker.clone()) {
+                    Ok(serving) => drop(rt::spawn(serving)),
+                    Err(e) => note!("http3 {}: thread {}: {e}", listener.local_addr(), ctx.index),
+                }
+            }
             if let Some(shared) = &h.shared {
                 rt::spawn(serve_http_with(shared.local(ctx), worker, h.proxy_protocol.0));
             }
@@ -206,7 +234,7 @@ impl Services {
                 None => rt::spawn(uniproxy_admin::serve(accept, admin, |tcp| async move { Some(tcp) })),
                 Some(cfg) => rt::spawn(uniproxy_admin::serve(accept, admin, move |tcp| {
                     let cfg = cfg.clone();
-                    async move { uniproxy_tls::TlsStream::accept(tcp, cfg, ADMIN_HANDSHAKE).await.ok() }
+                    async move { uniproxy_tls::TlsStream::accept(tcp, cfg.get(), ADMIN_HANDSHAKE).await.ok() }
                 })),
             };
         }
@@ -249,6 +277,7 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
         TcpRules::compile(&t.acls, &t.tcp_request, with_servers(&acls, servers))?;
     }
     rings::create(&config.rings)?;
+    peers::check(config, 1, dir)?;
     let routes = config.log_routes()?;
     for (route, listener) in routes.tcp.iter().zip(&config.tcp) {
         if let Some(route) = route {
@@ -260,7 +289,7 @@ pub(crate) fn check(config: &Config, dir: Option<&Path>) -> Result<(), String> {
         tcp_tls(t, config, &certs, files)?;
     }
     if let Some(t) = &config.listen.admin_tls {
-        certs::admin(t, &config.tls.policy, files)?;
+        certs::admin(t, &certs, &config.tls.policy, files)?;
     }
     if config.sites.is_empty() {
         return unread_lists(&acls);
@@ -347,7 +376,7 @@ fn http(
 ) -> Result<Http, String> {
     let opts = HttpOptions { threads, ..http_options(acls, dir, mail) };
     let mut svc = HttpService::build_with(config, opts, &|b| servers::of_backend(names, b))?;
-    let (mut https, mut acme) = (None, None);
+    let (mut https, mut http3, mut acme) = (None, None, None);
     // `https: off` leaves no site with a certificate, so there is an address with them.
     if let Some((h, address)) = certs::https(config, certs, Files::of(dir))?.zip(config.listen.https.as_ref()) {
         if let Some(a) = &h.acme {
@@ -356,6 +385,13 @@ fn http(
         let shared = listen(runtime, address, &config.listen.https_opts)?;
         note!("https {}", shared.local_addr());
         svc = svc.with_https(&h.hosts, shared.local_addr().port().unwrap_or(443));
+        if let Some((listen, tls)) = config.listen.http3.as_ref().zip(h.http3) {
+            let listener = http3::open(listen, config, tls, threads)?;
+            if let Some(port) = http3::advertised(listen, &listener) {
+                svc = svc.with_http3(port);
+            }
+            http3 = Some(listener);
+        }
         acme = h.acme;
         https = Some((shared, Arc::new(h.tls)));
     }
@@ -364,7 +400,10 @@ fn http(
         note!("http {} -> {} site(s), {threads} thread(s)", s.local_addr(), config.sites.len());
     }
     let proxy_protocol = (config.listen.http_opts.proxy_protocol, config.listen.https_opts.proxy_protocol);
-    Ok(Http { svc: Arc::new(svc), shared, proxy_protocol, https, acme: Mutex::new(acme) })
+    if config.listen.http3.is_some() && http3.is_none() {
+        note!("note: listen.http3: no site is served over HTTPS, so none is over HTTP/3");
+    }
+    Ok(Http { svc: Arc::new(svc), shared, proxy_protocol, https, http3, acme: Mutex::new(acme) })
 }
 
 /// The hostname of the syslog headers: `log-send-hostname`.

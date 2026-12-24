@@ -56,6 +56,7 @@ impl HttpService {
         opts.h2 = crate::h2::settings::server(&config.limits.http2, config.limits.max_header_fields);
         opts.h2_client = crate::h2::settings::client(&config.limits.http2_upstream, config.limits.max_header_fields);
         opts.h2_enabled = config.limits.http2.enabled;
+        opts.h3 = crate::h3::settings::Http3::of(&config.limits);
         let router = Router::build(config);
         let mut acls = uniproxy_acl::cond::AclSet::new()
             .with_tables(config.stick_tables.iter().map(|t| t.name.clone()))
@@ -117,6 +118,8 @@ impl HttpService {
         let hosts: Vec<String> = config.sites.iter().map(|s| s.host.clone()).collect();
         let log_routes = config.log_routes()?;
         let log = crate::log_line::LogLayouts::of(&log_routes, &hosts, config.log.separate_errors, &acls)?;
+        // Every rule, ACL, health check and log format is compiled now: tell the handshakes.
+        uniproxy_core::greeting::keep_what_rules_read();
         let global = Global::of(&config.limits);
         let gate = |tls: bool, o: &ListenOptions| {
             let limits = Frontend {
@@ -150,9 +153,10 @@ impl HttpService {
             trusted_proxies: config.trusted_proxies.clone(),
             https_sites: Vec::new(),
             https_port: None,
+            alt_svc: None,
             site_rules,
             site_caches,
-            client_auth_required: config.sites.iter().map(|s| s.client_auth.as_ref().is_some_and(|c| c.required)).collect(),
+            client_auth: config.sites.iter().map(|s| s.client_auth.as_ref().map(|c| c.required)).collect(),
             userlists,
             stick_tables,
             keeps_state,

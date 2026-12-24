@@ -72,8 +72,15 @@ fn openssl_and_iana_spellings_of_suites_are_accepted() {
 fn client_auth_crl_is_kept_per_site() {
     let c = load("sites:\n  a.com:\n    to: a:1\n    client_auth: { ca: /etc/ca.pem, crl: /etc/crl.pem }\n  b.com:\n    to: b:1\n    client_auth: { ca: /etc/ca.pem }\n");
     let of = |i: usize| c.sites[i].client_auth.clone().expect("client_auth");
-    let auth = |crl| ClientAuth { ca: PathBuf::from("/etc/ca.pem"), required: true, crl };
+    let auth = |crl| ClientAuth { ca: PathBuf::from("/etc/ca.pem"), required: true, crl, ca_names: true };
     assert_eq!((of(0), of(1)), (auth(Some(PathBuf::from("/etc/crl.pem"))), auth(None)));
+}
+
+#[test]
+fn client_auth_ca_names_is_on_by_default_and_can_be_off() {
+    let c = load("sites:\n  a.com:\n    to: a:1\n    client_auth: { ca: /etc/ca.pem, ca_names: false }\n  b.com:\n    to: b:1\n    client_auth: { ca: /etc/ca.pem }\n");
+    assert_eq!((c.sites[0].client_auth.as_ref().unwrap().ca_names, c.sites[1].client_auth.as_ref().unwrap().ca_names), (false, true));
+    assert_error("sites:\n  a.com:\n    to: a:1\n    client_auth: { ca: /etc/ca.pem, ca_names: 0 }\n", "true");
 }
 
 #[test]

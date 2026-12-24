@@ -16,5 +16,11 @@ pub(super) fn tables(out: &mut String, defs: &[StickTableDef]) {
         let _ = writeln!(out, "    expire: {}", quote(&format_ms(t.expire.as_millis() as u64)));
         let store: Vec<String> = t.store.iter().map(|s| quote(s)).collect();
         let _ = writeln!(out, "    store: [{}]", store.join(", "));
+        if let Some(p) = &t.peers {
+            let _ = writeln!(out, "    peers: {}", quote(&p.name));
+        }
+        if t.recv_only {
+            let _ = writeln!(out, "    recv_only: true");
+        }
     }
 }

@@ -20,6 +20,7 @@ mod global;
 mod bandwidth;
 mod hash;
 mod http2;
+mod http3;
 mod health;
 mod health_links;
 mod server_check;
@@ -43,6 +44,7 @@ mod userlists;
 mod util;
 mod listen_opts;
 mod mail;
+mod peers;
 
 use crate::error::{Diags, Pos};
 use crate::model::*;
@@ -59,6 +61,7 @@ use self::global::{decode_api, decode_limits, decode_run, decode_trusted_proxies
 use self::listen::{ListenBlock, Listener, check_listener_conflicts, decode_listen, match_sites};
 use self::log::{DEFAULT_LOG_TAG, decode_log};
 use self::mail::{check_references, decode_mailers};
+use self::peers::{decode_peers, check_refs as check_peer_refs};
 use self::site::decode_sites;
 use self::stick::decode_stick_tables;
 use self::tcp::decode_tcp_list;
@@ -67,7 +70,7 @@ use self::userlists::decode_userlists;
 use self::util::{fields, get};
 
 const ROOT_KEYS: &[&str] =
-    &["listen", "tls", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "fastcgi_apps", "rings", "log_forwards", "mailers"];
+    &["listen", "tls", "log", "limits", "checks", "sites", "tcp", "userlists", "run", "api", "stick_tables", "bandwidth", "http_errors", "trusted_proxies", "dns", "fastcgi_apps", "rings", "log_forwards", "mailers", "peers"];
 
 /// Разбирает корень. Возвращает `None` только при ошибках (они уже записаны).
 pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
@@ -128,7 +131,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
 
     let forwards_entry = get(entries, "log_forwards");
     let (log_forwards, forward_listeners) = match forwards_entry {
-        Some(e) => decode_log_forwards(d, &e.value),
+        Some(e) => decode_log_forwards(d, &e.value, listen.http3.as_ref().map(http3::listener)),
         None => (Vec::new(), Vec::new()),
     };
 
@@ -165,6 +168,11 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         Some(e) => decode_mailers(d, &e.value),
         None => Vec::new(),
     };
+    let peers = match get(entries, "peers") {
+        Some(e) => decode_peers(d, &e.value),
+        None => Vec::new(),
+    };
+    check_peer_refs(d, &peers, &stick_tables);
     let used_alerts = sites
         .iter()
         .flat_map(|s| &s.routes)
@@ -180,6 +188,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         listen: Listen {
             http: listen.http.listener().map(|l| l.addr.clone()),
             https: listen.https.listener().map(|l| l.addr.clone()),
+            http3: listen.http3.map(|(l, _)| l),
             admin: listen.admin.map(|a| a.addr),
             admin_tls: listen.admin_tls,
             http_opts: listen.sockets.http,
@@ -202,6 +211,7 @@ pub(crate) fn decode(root: &Node, d: &mut Diags) -> Option<Config> {
         rings,
         log_forwards,
         mailers,
+        peers,
     })
 }
 

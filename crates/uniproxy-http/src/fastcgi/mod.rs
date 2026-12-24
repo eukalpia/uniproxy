@@ -21,6 +21,7 @@ use uniproxy_rules::logfmt::RuleInfo;
 
 pub(crate) use call::Call;
 
+use crate::client_conn::Speaks;
 use crate::ctx::ReqCtx;
 use crate::head::split_target;
 
@@ -120,10 +121,11 @@ impl App {
             client: ctx.conn.peer.inet(),
             server: ctx.conn.local.and_then(uniproxy_addr::Addr::inet),
             https,
-            version: match ctx.req.version {
-                _ if ctx.h2 => HttpVersion::Http2,
-                Version::Http10 => HttpVersion::Http10,
-                Version::Http11 => HttpVersion::Http11,
+            version: match (ctx.speaks, ctx.req.version) {
+                (Speaks::Http2, _) => HttpVersion::Http2,
+                (Speaks::Http3, _) => HttpVersion::Http3,
+                (Speaks::Http1, Version::Http10) => HttpVersion::Http10,
+                (Speaks::Http1, Version::Http11) => HttpVersion::Http11,
             },
             user,
         })

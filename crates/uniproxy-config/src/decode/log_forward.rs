@@ -20,8 +20,9 @@ struct Opened {
 }
 
 /// `log_forwards: { <имя>: { ... } }`, в порядке файла, и TCP-адреса для проверки конфликтов.
-pub(super) fn decode_log_forwards(d: &mut Diags, node: &Node) -> (Vec<LogForwardDef>, Vec<(Listener, Pos)>) {
-    let mut opened = Opened::default();
+/// `udp`: кто уже занял порты UDP.
+pub(super) fn decode_log_forwards(d: &mut Diags, node: &Node, udp: Option<(Listener, Pos)>) -> (Vec<LogForwardDef>, Vec<(Listener, Pos)>) {
+    let mut opened = Opened { udp: udp.into_iter().collect(), ..Opened::default() };
     let forwards = block(d, node).unwrap_or(&[]).iter().filter_map(|e| decode_one(d, e, &mut opened)).collect();
     check_listener_conflicts(&opened.udp, d);
     (forwards, opened.tcp)

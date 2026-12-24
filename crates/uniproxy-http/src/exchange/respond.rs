@@ -176,6 +176,7 @@ pub(super) async fn respond<O: Outlet>(
         keep_length,
         close: plan.client_close || cut_request || (shown_kind == BodyKind::UntilClose && coding.is_none()) || session.stops(w.svc.opts.close_spread),
         upgrade,
+        alt_svc: if upgrade { None } else { plan.alt_svc.then_some(w.svc.alt_svc.as_deref()).flatten() },
     };
     let close_client = shown.close;
     // A response with a persistence cookie is never stored: others would get the cookie.
@@ -369,6 +370,8 @@ pub(super) fn backend_view<'a>(conn: &'a ServerConn, lease: &Lease, reused: bool
             tls: tls.and_then(|t| t.negotiated()).map(session_of),
         },
         alpn: tls.and_then(|t| t.alpn()),
+        cert_chain: tls.and_then(|t| t.peer_chain_der()),
+        sni: tls.and_then(|t| t.sent_sni()).map(str::as_bytes),
     }
 }
 

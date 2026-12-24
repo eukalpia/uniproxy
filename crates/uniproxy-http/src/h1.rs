@@ -14,7 +14,7 @@ use uniproxy_rt::{self as rt, AsyncStream, Leaving};
 
 use crate::access_log::{self, LogLine, Reached};
 use crate::bad_message;
-use crate::client_conn::ClientConn;
+use crate::client_conn::{ClientConn, Speaks};
 use crate::decide::{self, Broken, Follows, Memo, Plan, Waiting};
 use crate::exchange::{self, Body, Exchange, Gone, Head, Inlined, Intake, Outlet};
 use crate::fields::Room;
@@ -39,11 +39,11 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
     // When the last request was over.
     let mut last: Option<Instant> = None;
     // Its requests, counted.
-    let mut stream = 0u32;
+    let mut stream = 0u64;
     let mut leaving = client.leaving();
     loop {
         let first = last.is_none();
-        stream = stream.wrapping_add(1);
+        stream += 1;
         // Between requests an empty connection keeps only a small buffer.
         if buf.as_ref().is_some_and(|b| b.is_empty() && b.capacity() > 2 * 1024) {
             buf = Some(rt::small_buf_pool().get());
@@ -80,7 +80,7 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
         // h2c with prior knowledge: the HTTP/2 preface instead of a request line.
         if first && w.svc.opts.h2_enabled && crate::h2::is_preface(buf.as_ref().expect("buffer").as_slice()) {
             drop(counted);
-            let conn = ClientConn { h2: true, ..Rc::unwrap_or_clone(conn) };
+            let conn = ClientConn { speaks: Speaks::Http2, ..Rc::unwrap_or_clone(conn) };
             crate::h2::serve_h2(client, buf.take().expect("buffer"), conn, w.clone()).await;
             return;
         }

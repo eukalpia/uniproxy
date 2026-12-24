@@ -13,10 +13,12 @@ mod fastcgi;
 mod global;
 mod health;
 mod http2;
+mod http3;
 mod sockets;
 mod listen;
 mod log;
 mod mail;
+mod peers;
 mod log_forward;
 mod net;
 mod options;
@@ -40,10 +42,12 @@ pub use self::fastcgi::*;
 pub use self::global::*;
 pub use self::health::*;
 pub use self::http2::*;
+pub use self::http3::*;
 pub use self::sockets::*;
 pub use self::listen::*;
 pub use self::log::*;
 pub use self::mail::*;
+pub use self::peers::*;
 pub use self::log_forward::*;
 pub use self::net::*;
 pub use self::options::*;
@@ -95,4 +99,6 @@ pub struct Config {
     pub log_forwards: Vec<LogForwardDef>,
     /// Секции `mailers` (HAProxy `mailers`): куда уходят письма о смене состояния серверов.
     pub mailers: Vec<MailersDef>,
+    /// Секции `peers` (HAProxy `peers`), в порядке объявления.
+    pub peers: Vec<PeersDef>,
 }

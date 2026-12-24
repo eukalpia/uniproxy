@@ -95,6 +95,10 @@ pub(crate) struct HandshakeInfo {
     pub sni: Option<String>,
     pub alpn: Option<Vec<u8>>,
     pub peer_cert: Option<CertificateDer<'static>>,
+    /// The certificate chain the peer sent, DER, leaf first; only when kept (`keep::Keep::certs`).
+    pub chain: Option<Vec<u8>>,
+    /// The ClientHello, as received; only on a server connection, and only when kept.
+    pub hello: Option<Vec<u8>>,
     pub negotiated: Option<Negotiated>,
     /// A server's own certificate.
     pub presented: Option<Presented>,
@@ -112,6 +116,9 @@ pub(crate) struct Engine {
     expected: Cell<usize>,
     info: OnceCell<HandshakeInfo>,
     presented: Cell<Option<Presented>>,
+    /// Set before the handshake by whoever made the connection (see `with_hello`, `sending_sni`).
+    hello: RefCell<Option<Vec<u8>>>,
+    sent_sni: RefCell<Option<String>>,
 }
 
 /// Result of trying to read plaintext without touching the socket.
@@ -168,12 +175,24 @@ impl Engine {
             expected: Cell::new(0),
             info: OnceCell::new(),
             presented: Cell::new(None),
+            hello: RefCell::new(None),
+            sent_sni: RefCell::new(None),
         }
     }
 
     /// The certificate was chosen before `conn` came here.
     pub(crate) fn presenting(self, cert: Option<Presented>) -> Engine {
         self.presented.set(cert);
+        self
+    }
+
+    pub(crate) fn with_hello(self, hello: Option<Vec<u8>>) -> Engine {
+        *self.hello.borrow_mut() = hello;
+        self
+    }
+
+    pub(crate) fn sending_sni(self, name: Option<String>) -> Engine {
+        *self.sent_sni.borrow_mut() = name;
         self
     }
 
@@ -191,15 +210,16 @@ impl Engine {
         let conn = self.conn.borrow();
         let sni = match &*conn {
             rustls::Connection::Server(s) => s.server_name().map(str::to_owned),
-            rustls::Connection::Client(_) => None,
+            rustls::Connection::Client(_) => self.sent_sni.borrow_mut().take(),
         };
+        let kept = crate::keep::kept();
+        let peers = conn.peer_certificates();
         let info = HandshakeInfo {
             sni,
             alpn: conn.alpn_protocol().map(<[u8]>::to_vec),
-            peer_cert: conn
-                .peer_certificates()
-                .and_then(|c| c.first())
-                .map(|c| c.clone().into_owned()),
+            peer_cert: peers.and_then(|c| c.first()).map(|c| c.clone().into_owned()),
+            chain: peers.filter(|_| kept.certs).map(|c| c.iter().flat_map(|d| d.as_ref().iter().copied()).collect()),
+            hello: self.hello.borrow_mut().take(),
             negotiated: negotiated_of(&conn),
             presented: self.presented.take(),
         };

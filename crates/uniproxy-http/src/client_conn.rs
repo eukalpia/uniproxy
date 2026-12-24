@@ -16,6 +16,24 @@ use uniproxy_h1::Header;
 use crate::ctx::ConnInfo;
 use crate::txn::SessionVars;
 
+/// The HTTP that a connection speaks. (A request of HTTP/1 says itself whether it is 1.0 or 1.1.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Speaks {
+    Http1,
+    Http2,
+    Http3,
+}
+
+impl Speaks {
+    pub fn major(self) -> u8 {
+        match self {
+            Speaks::Http1 => 1,
+            Speaks::Http2 => 2,
+            Speaks::Http3 => 3,
+        }
+    }
+}
+
 /// A client connection, shared by its requests (`Rc`: they never leave the thread).
 #[derive(Clone, Debug)]
 pub(crate) struct ClientConn {
@@ -25,7 +43,7 @@ pub(crate) struct ClientConn {
     pub local: Option<Addr>,
     /// `None` on plain connections.
     pub tls: Option<Rc<ClientTls>>,
-    pub h2: bool,
+    pub speaks: Speaks,
     /// The fields of the PROXY header, if one came first.
     pub announced: Option<Tlvs>,
     /// When it was accepted, and when its handshakes were over.
@@ -57,7 +75,7 @@ impl ClientConn {
             peer: ends.client,
             local: ends.local,
             tls: None,
-            h2: false,
+            speaks: Speaks::Http1,
             announced: None,
             accepted,
             ready: accepted,

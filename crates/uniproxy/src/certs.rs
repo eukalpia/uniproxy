@@ -9,7 +9,9 @@ use uniproxy_config::Config;
 use uniproxy_config::model::{AdminTls, GlobalTls, TcpTls, TlsMode, TlsPolicy};
 use uniproxy_http::TlsConfigs;
 use uniproxy_rt::note;
-use uniproxy_tls::{CertStore, ListenerCerts, ServedCerts, ServerConfig, TlsParams, server_config_params};
+use uniproxy_tls::{CertStore, ListenerCerts, ListenerTls, ServedCerts, ServerConfig, TlsParams, server_config_params};
+
+use crate::http3;
 
 mod acme;
 mod files;
@@ -21,6 +23,8 @@ pub(crate) use files::Files;
 /// The HTTPS side of the sites.
 pub(crate) struct Https {
     pub(crate) tls: TlsConfigs,
+    /// For HTTP/3, which asks nobody for a certificate. `None`: there is none.
+    pub(crate) http3: Option<Arc<ServerConfig>>,
     /// `None`: no site is `auto`.
     pub(crate) acme: Option<Acme>,
     /// Sites served over HTTPS (certificate files, or ACME-eligible names).
@@ -50,11 +54,18 @@ pub(crate) fn https(config: &Config, all: &Arc<ServedCerts>, files: Files<'_>) -
     for site in &config.sites {
         let Some(c) = &site.client_auth else { continue };
         let place = format!("site {}", site.host);
-        let client = files.client_auth(c, &place)?;
-        let cfg = server_config_params(certs.resolver(), alpn, &params, Some(client.get())).map_err(|e| format!("{place}: client_auth: {e}"))?;
-        tls.add(&site.host, cfg);
+        let live = files.client_auth(c, &place)?.live(all, certs.resolver(), alpn, &params).map_err(|e| format!("{place}: client_auth: {e}"))?;
+        tls.add_live(&site.host, live);
     }
-    Ok(Some(Https { tls, acme, hosts }))
+    let http3 = match config.listen.http3 {
+        None => None,
+        Some(_) => {
+            let tls = server_config_params(certs.resolver(), &[http3::ALPN], &params, None).map_err(|e| format!("listen.http3: tls: {e}"))?;
+            http3::check(&config.limits, tls.clone())?;
+            Some(tls)
+        }
+    };
+    Ok(Some(Https { tls, http3, acme, hosts }))
 }
 
 type OfSites = (ListenerCerts, Option<Acme>, Vec<String>);
@@ -164,7 +175,7 @@ fn add(certs: &ListenerCerts, pair: &files::Pair, sites: &[String], what: &str) 
 }
 
 /// The TLS of a TCP listener. `place`: which one, for the errors.
-pub(crate) fn tcp(t: &TcpTls, all: &Arc<ServedCerts>, files: Files<'_>, place: &str) -> Result<Arc<ServerConfig>, String> {
+pub(crate) fn tcp(t: &TcpTls, all: &Arc<ServedCerts>, files: Files<'_>, place: &str) -> Result<ListenerTls, String> {
     let certs = all.listener();
     if let Some(cert) = &t.cert {
         let what = format!("{place}: tls.cert");
@@ -180,17 +191,36 @@ pub(crate) fn tcp(t: &TcpTls, all: &Arc<ServedCerts>, files: Files<'_>, place: &
         add(&certs, &pair, &[], &what)?;
     }
     certs.publish();
-    let client = t.client_auth.as_ref().map(|c| files.client_auth(c, place)).transpose()?;
+    let p = params(&t.policy);
     let alpn: Vec<&[u8]> = t.alpn.iter().map(String::as_bytes).collect();
-    server_config_params(certs.resolver(), &alpn, &params(&t.policy), client.as_ref().map(|c| c.get())).map_err(|e| format!("{place}: tls: {e}"))
+    match t.client_auth.as_ref().map(|c| files.client_auth(c, place)).transpose()? {
+        Some(client) => {
+            let live = client.live(all, certs.resolver(), &alpn, &p).map_err(|e| format!("{place}: client_auth: {e}"))?;
+            Ok(ListenerTls::Live(live))
+        }
+        None => {
+            let cfg = server_config_params(certs.resolver(), &alpn, &p, None).map_err(|e| format!("{place}: tls: {e}"))?;
+            Ok(ListenerTls::Fixed(cfg))
+        }
+    }
 }
 
 /// The TLS of the admin endpoint (`listen.admin: {tls, client_auth}`): the certificate it shows
 /// to everyone, and the client certificates it asks for.
-pub(crate) fn admin(admin: &AdminTls, policy: &TlsPolicy, files: Files<'_>) -> Result<Arc<ServerConfig>, String> {
+pub(crate) fn admin(admin: &AdminTls, all: &Arc<ServedCerts>, policy: &TlsPolicy, files: Files<'_>) -> Result<ListenerTls, String> {
     const PLACE: &str = "listen.admin";
     let pair = files.pair(&admin.cert, Some(&admin.key), "listen.admin: tls")?;
     let store = CertStore::from_pem(&pair.cert, &pair.key).map_err(|e| format!("listen.admin: tls: {}: {e}", pair.name))?;
-    let client = admin.client_auth.as_ref().map(|c| files.client_auth(c, PLACE)).transpose()?;
-    server_config_params(Arc::new(store), &[], &params(policy), client.as_ref().map(|c| c.get())).map_err(|e| format!("{PLACE}: {e}"))
+    let p = params(policy);
+    let resolver = Arc::new(store);
+    match admin.client_auth.as_ref().map(|c| files.client_auth(c, PLACE)).transpose()? {
+        Some(client) => {
+            let live = client.live(all, resolver, &[], &p).map_err(|e| format!("{PLACE}: client_auth: {e}"))?;
+            Ok(ListenerTls::Live(live))
+        }
+        None => {
+            let cfg = server_config_params(resolver, &[], &p, None).map_err(|e| format!("{PLACE}: {e}"))?;
+            Ok(ListenerTls::Fixed(cfg))
+        }
+    }
 }

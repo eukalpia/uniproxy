@@ -1,6 +1,7 @@
 //! Директива `bind`: адреса фронтенда, TLS-сертификат и параметры слушателя.
 
 use super::bind_opts::{self, BindExtra};
+use super::quic::{self, QuicKeys};
 use super::{Ctx, Proxy, place};
 use crate::lexer::Word;
 use uniproxy_config::model::Address;
@@ -38,13 +39,16 @@ pub(super) fn bind(p: &mut Proxy, args: &[Word], line: usize, cx: &mut Ctx<'_>) 
         cx.diags.error(line, "bind: нужен адрес");
         return;
     };
+    if quic::is_quic(&first.text) {
+        return quic::bind(p, args, line, cx);
+    }
     let Some(addrs) = bind_addrs(first, line, cx) else {
         return;
     };
-    let Some(opts) = bind_options(args, line, cx) else {
+    let Some(opts) = bind_options(args, line, cx, false) else {
         return;
     };
-    let BindOpts { ssl, certs, accept_proxy, extra } = opts;
+    let BindOpts { ssl, certs, accept_proxy, extra, .. } = opts;
     for addr in addrs {
         p.binds.push(Bind {
             ssl,
@@ -71,18 +75,23 @@ fn bind_addrs(first: &Word, line: usize, cx: &mut Ctx<'_>) -> Option<Vec<Address
     Some(addrs)
 }
 
-struct BindOpts {
-    ssl: bool,
-    certs: Vec<CertSource>,
-    accept_proxy: bool,
-    extra: BindExtra,
+/// What a `bind` line says apart from its address. `quic`: the keywords of QUIC are in it.
+pub(super) struct BindOpts {
+    pub(super) ssl: bool,
+    pub(super) certs: Vec<CertSource>,
+    pub(super) accept_proxy: bool,
+    pub(super) extra: BindExtra,
+    pub(super) quic: QuicKeys,
 }
 
-fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts> {
+/// The options of a `bind` line. `quic`: the line is a QUIC bind, which takes `quic-cc-algo` and
+/// its kin; on a TCP bind they are unknown.
+pub(super) fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>, quic: bool) -> Option<BindOpts> {
     let mut ssl = false;
     let mut certs: Vec<CertSource> = Vec::new();
     let mut accept_proxy = false;
     let mut extra = BindExtra::default();
+    let mut keys = QuicKeys::default();
     let mut i = 1;
     while i < args.len() {
         let opt = args[i].text.as_str();
@@ -134,6 +143,11 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
                 cx.diags
                     .warn(line, format!("bind: параметр \"{opt}\" не переносится"));
             }
+            "quic-cc-algo" | "quic-force-retry" | "quic-socket" if quic => {
+                if !quic::option(&mut keys, opt, args, &mut i, line, cx) {
+                    return None;
+                }
+            }
             other => {
                 cx.diags
                     .error(line, format!("bind: неизвестный параметр \"{other}\""));
@@ -161,7 +175,7 @@ fn bind_options(args: &[Word], line: usize, cx: &mut Ctx<'_>) -> Option<BindOpts
         cx.diags.error(line, "bind: параметры TLS (версии, шифры, кривые, tickets) без ssl не действуют");
         return None;
     }
-    Some(BindOpts { ssl, certs, accept_proxy, extra })
+    Some(BindOpts { ssl, certs, accept_proxy, extra, quic: keys })
 }
 
 /// The files of a `crt-list`, read from the config's directory. A line is a file, and nothing

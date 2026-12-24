@@ -9,7 +9,8 @@ use quinn_proto::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn_proto::{ClientConfig, EndpointConfig, IdleTimeout, ServerConfig, TransportConfig, VarInt};
 use ring::{hkdf, hmac};
 
-use crate::cid::Cids;
+use crate::cid::{Cids, Keeper};
+use crate::generation::{Generation, Secret};
 
 /// Decides how fast a connection sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -48,9 +49,6 @@ pub struct Settings {
     pub retry_from: usize,
     /// Handshakes of a thread that may be under way at once. More are not answered.
     pub handshakes: usize,
-    /// All keys of the listener come from it. With the same secret, a client whose connection was
-    /// lost with the process hears so at once, and tokens stay valid. Random if not given.
-    pub secret: Option<[u8; 32]>,
 }
 
 impl Default for Settings {
@@ -68,25 +66,18 @@ impl Default for Settings {
             migration: true,
             retry_from: 100,
             handshakes: 1000,
-            secret: None,
         }
     }
 }
 
-/// The keys of a listener, the same on all of its threads.
+/// The keys of a listener: the same on all of its threads, and in the processes after it.
 pub(crate) struct Keys {
     root: hmac::Key,
 }
 
 impl Keys {
-    pub fn new(secret: Option<[u8; 32]>) -> Keys {
-        let secret = secret.unwrap_or_else(|| {
-            let mut random = [0; 32];
-            ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut random)
-                .expect("the system has random numbers");
-            random
-        });
-        Keys { root: hmac::Key::new(hmac::HMAC_SHA256, &secret) }
+    pub fn new(secret: &Secret) -> Keys {
+        Keys { root: hmac::Key::new(hmac::HMAC_SHA256, secret) }
     }
 
     fn derive(&self, purpose: &str) -> [u8; 32] {
@@ -106,6 +97,11 @@ fn invalid(what: impl std::fmt::Display) -> io::Error {
 }
 
 impl Settings {
+    /// Whether a listener can be made of this and `tls`.
+    pub fn check(&self, tls: Arc<rustls::ServerConfig>) -> io::Result<()> {
+        self.server(tls, &Keys::new(Generation::only().secret())).map(drop)
+    }
+
     /// For new connections. `tls` must know TLS 1.3 and the protocols (ALPN) of the listener.
     pub(crate) fn server(&self, tls: Arc<rustls::ServerConfig>, keys: &Keys) -> io::Result<Arc<ServerConfig>> {
         let tls = QuicServerConfig::try_from(tls).map_err(|_| invalid(NO_INITIAL))?;
@@ -145,10 +141,10 @@ impl Settings {
     }
 
     /// For the endpoint of one thread.
-    pub(crate) fn endpoint(&self, keys: &Keys, cids: &Cids, thread: usize) -> Arc<EndpointConfig> {
+    pub(crate) fn endpoint(&self, keys: &Keys, cids: &Cids, keeper: Keeper) -> Arc<EndpointConfig> {
         let reset = hmac::Key::new(hmac::HMAC_SHA256, &keys.derive("stateless reset"));
         let mut config = EndpointConfig::new(Arc::new(reset));
-        config.cid_generator(cids.of_thread(thread));
+        config.cid_generator(cids.of(keeper));
         Arc::new(config)
     }
 }

@@ -69,6 +69,8 @@ pub struct HttpOptions {
     pub h2_client: uniproxy_h2conn::Settings,
     /// `false`: no HTTP/2 to clients, neither in ALPN nor with prior knowledge.
     pub h2_enabled: bool,
+    /// HTTP/3 of our side of a client connection (`limits.http3`).
+    pub h3: crate::h3::settings::Http3,
     /// The `mailers` sections: the alerts of the routes are queued here. `None`: no section.
     pub mail: Option<Arc<uniproxy_core::mail::Mail>>,
 }
@@ -95,6 +97,7 @@ impl Default for HttpOptions {
             h2: uniproxy_h2conn::Settings::default(),
             h2_client: uniproxy_h2conn::Settings::client(),
             h2_enabled: true,
+            h3: Default::default(),
             mail: None,
         }
     }
@@ -274,10 +277,13 @@ pub struct HttpService {
     pub(crate) https_sites: Vec<bool>,
     /// The HTTPS listener's port, when there is one.
     pub(crate) https_port: Option<u16>,
+    /// The `alt-svc` field that tells of HTTP/3, if it is there.
+    pub(crate) alt_svc: Option<Vec<u8>>,
     /// Per site: ACLs and `http_request` / `http_response` rules.
     pub(crate) site_rules: Vec<SiteRules>,
-    /// Per site: a verified client certificate is required (`client_auth.verify: required`).
-    pub(crate) client_auth_required: Vec<bool>,
+    /// Per site: whether clients are asked for a certificate (`client_auth`), and whether they must
+    /// have one (`verify: required`).
+    pub(crate) client_auth: Vec<Option<bool>>,
     /// Per site: response cache settings (each thread builds its own cache from them).
     pub(crate) site_caches: Vec<Option<uniproxy_cache::CacheConfig>>,
     /// Stick tables by name, shared by all threads.

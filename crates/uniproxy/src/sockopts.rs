@@ -164,6 +164,9 @@ pub(crate) fn check(config: &Config) -> Result<(), String> {
         }
         probe_accepted(&accepted_opts(o)).map_err(|e| format!("{name}: {e}"))?;
     }
+    if let Some(h) = &l.http3 {
+        crate::http3::place(h).map_err(|e| format!("listen.http3: {e}"))?;
+    }
     for (i, t) in config.tcp.iter().enumerate() {
         let n = i + 1;
         listener(&t.listen, &t.listen_opts).map_err(|e| format!("tcp listener {n}: {e}"))?;

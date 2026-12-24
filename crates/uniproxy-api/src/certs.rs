@@ -65,14 +65,20 @@ pub fn render_list(list: &CertListing) -> String {
 pub fn render_info(shown: &str, info: &CertInfo) -> String {
     let mut out = format!("Filename: {shown}\nStatus: {}\n", info.status);
     if let Some(d) = &info.details {
-        out.push_str(&format!("Serial: {}\n", d.serial));
-        out.push_str(&format!("notBefore: {}\n", d.not_before));
-        out.push_str(&format!("notAfter: {}\n", d.not_after));
-        out.push_str(&format!("Subject Alternative Name: {}\n", d.sans));
-        out.push_str(&format!("Algorithm: {}\n", d.algorithm));
-        out.push_str(&format!("SHA1 FingerPrint: {}\n", d.sha1));
-        out.push_str(&format!("Subject: {}\n", d.subject));
-        out.push_str(&format!("Issuer: {}\n", d.issuer));
+        out.push_str(&cert_fields(d));
     }
+    out
+}
+
+/// The lines that describe one certificate: the same in `show ssl cert` and `show ssl ca-file`.
+pub fn cert_fields(d: &CertDetails) -> String {
+    let mut out = format!("Serial: {}\n", d.serial);
+    out.push_str(&format!("notBefore: {}\n", d.not_before));
+    out.push_str(&format!("notAfter: {}\n", d.not_after));
+    out.push_str(&format!("Subject Alternative Name: {}\n", d.sans));
+    out.push_str(&format!("Algorithm: {}\n", d.algorithm));
+    out.push_str(&format!("SHA1 FingerPrint: {}\n", d.sha1));
+    out.push_str(&format!("Subject: {}\n", d.subject));
+    out.push_str(&format!("Issuer: {}\n", d.issuer));
     out
 }

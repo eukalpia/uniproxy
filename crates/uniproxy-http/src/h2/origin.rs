@@ -20,7 +20,8 @@ use uniproxy_h2conn::{Connection, ErrorCode, HeaderField};
 use uniproxy_rt as rt;
 
 use super::call::{Call, Reply};
-use super::link::{End, Inbox, Link, Side};
+use super::link::{End, Link, Side};
+use crate::mux::Inbox;
 use crate::pool::Key;
 
 /// Our side of a connection to a server.

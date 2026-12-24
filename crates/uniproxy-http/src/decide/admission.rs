@@ -6,7 +6,7 @@ use uniproxy_route::{SiteId, is_suspicious_path};
 use uniproxy_rt as rt;
 
 use super::{Deciding, Target, error, header};
-use crate::client_conn::ClientConn;
+use crate::client_conn::{ClientConn, Speaks};
 use crate::head::own_response;
 use crate::reply::{Halt, plain};
 use crate::service::Worker;
@@ -99,12 +99,16 @@ fn rate_limit(d: &Deciding<'_>) -> Result<(), Halt> {
 
 /// The certificate was chosen for the SNI name: the request must be for the same site (RFC
 /// 9110 7.4 allows 421 here; the alternative is domain fronting). And a site that requires a
-/// client certificate is never served on a connection without one.
+/// client certificate is never served on a connection without one. Over HTTP/3 clients are not
+/// asked for certificates: a site that does so sends them to another version of HTTP.
 fn tls_identity(d: &Deciding<'_>) -> Result<(), Halt> {
     let svc = &d.w.svc;
     let Some(tls) = &d.conn.tls else { return Ok(()) };
     let other_site = tls.sni.as_ref().is_some_and(|s| svc.router.site(s.as_bytes()) != Some(d.site));
-    let no_certificate = svc.client_auth_required[d.site.index()] && tls.cert.is_none();
+    let no_certificate = match svc.client_auth[d.site.index()] {
+        Some(required) => d.conn.speaks == Speaks::Http3 || (required && tls.cert.is_none()),
+        None => false,
+    };
     if other_site || no_certificate { Err(d.error(None, 421)) } else { Ok(()) }
 }
 

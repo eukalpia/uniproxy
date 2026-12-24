@@ -22,7 +22,9 @@ mod services;
 mod sockopts;
 mod supervisor;
 mod tcp_log;
+mod http3;
 mod log_forward;
+mod peers;
 mod rings;
 
 use cli::{Args, Command};
@@ -93,7 +95,8 @@ fn say(text: &str) {
 fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), String> {
     let mut config = args.source.load()?;
     let h2 = config.limits.http2.enabled;
-    uniproxy_acl::fetch::set_process(uniproxy_acl::fetch::Process { started, stopping: uniproxy_rt::shutdown_requested, h2 });
+    let quic = config.listen.http3.is_some();
+    uniproxy_acl::fetch::set_process(uniproxy_acl::fetch::Process { started, stopping: uniproxy_rt::shutdown_requested, h2, quic });
     let _ = lifecycle::HARD_STOP.set(config.run.hard_stop_after);
     config.limits.max_connections = open_files::connections(&config.run, config.limits.max_connections)?;
     let [client, server] = sockopts::buffers(&config);
@@ -114,7 +117,8 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     // The config's parse tree and build temporaries are freed: give their pages back.
     drop(config);
     uniproxy_io::mem::release_free_memory();
-    // Tell the master (if any) that this worker serves.
+    // Tell the workers before this one (if any), and the master, that this one serves.
+    services.take_over();
     uniproxy_io::inherit::signal_ready();
     uniproxy_rt::note::mark_serving();
     let services = Arc::new(services);

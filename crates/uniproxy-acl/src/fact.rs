@@ -71,6 +71,16 @@ pub enum Fact {
     LastRuleFile,
     /// `last_rule_line`
     LastRuleLine,
+    /// `ssl_fc_*` hello fetches: the ClientHello as the client sent it (bytes, borrowed).
+    ClientHello,
+    /// `ssl_c_chain_der`, `ssl_c_r_dn`: the client's certificate chain, DER, leaf first.
+    ClientChain,
+    /// `ssl_fc_crtname`: the configured name of the certificate shown.
+    CrtName,
+    /// `ssl_s_*`: the chain the backend server presented, DER, leaf first.
+    BackendChain,
+    /// `ssl_bc_sni`: the SNI sent to the backend server.
+    BackendSni,
 }
 
 /// What a timeout is for.

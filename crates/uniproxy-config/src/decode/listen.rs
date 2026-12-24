@@ -5,11 +5,12 @@ use crate::model::*;
 use crate::syntax::{Entry, Kind, Node};
 use crate::value;
 
+use super::http3::decode_listen_http3;
 use super::listen_opts::{ListenSockets, Role, decode_listener};
 use super::tls::decode_admin_tls;
 use super::util::{fields, get, typed};
 
-const LISTEN_KEYS: &[&str] = &["http", "https", "admin"];
+const LISTEN_KEYS: &[&str] = &["http", "https", "http3", "admin"];
 
 /// Слушатель для проверки конфликтов портов.
 #[derive(Clone)]
@@ -57,6 +58,8 @@ impl Web {
 pub(super) struct ListenBlock {
     pub(super) http: Web,
     pub(super) https: Web,
+    /// С местом в файле.
+    pub(super) http3: Option<(Http3Listen, Pos)>,
     pub(super) admin: Option<Listener>,
     pub(super) admin_tls: Option<AdminTls>,
     pub(super) sockets: ListenSockets,
@@ -64,7 +67,7 @@ pub(super) struct ListenBlock {
 
 impl Default for ListenBlock {
     fn default() -> Self {
-        ListenBlock { http: Web::On(default_http()), https: Web::On(default_https()), admin: None, admin_tls: None, sockets: ListenSockets::default() }
+        ListenBlock { http: Web::On(default_http()), https: Web::On(default_https()), http3: None, admin: None, admin_tls: None, sockets: ListenSockets::default() }
     }
 }
 
@@ -128,6 +131,9 @@ pub(super) fn decode_listen(d: &mut Diags, node: &Node) -> ListenBlock {
     }
     if let Some(w) = one("https", Role::Web, &mut block.sockets.https) {
         block.https = w;
+    }
+    if let Some(e) = get(entries, "http3") {
+        block.http3 = decode_listen_http3(d, &e.value, &block.https, &block.sockets.https);
     }
     block
 }

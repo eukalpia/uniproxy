@@ -9,14 +9,18 @@ mod cert_dirs;
 mod cert_pairs;
 mod certs;
 mod cli;
+mod client_ca;
 mod close_spread;
 mod default_cert;
 mod dns;
 mod failed_connections;
+mod http3;
 mod keep_alive;
 mod lists;
 mod log_forward;
 mod mail_alerts;
+mod peers;
+mod peers_bulk;
 #[allow(dead_code)]
 #[path = "../../uniproxy-core/tests/support/dns.rs"]
 mod name_server;
@@ -28,4 +32,10 @@ mod support;
 mod tcp_checks;
 mod tcp_log;
 mod tcp_tls;
+mod tcp_tls_facts;
 mod unix;
+
+/// The client for HTTP/3 that the tests of uniproxy-http have.
+#[allow(dead_code)]
+#[path = "../../uniproxy-http/tests/support/h3c.rs"]
+mod h3c;

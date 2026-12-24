@@ -14,6 +14,7 @@ mod maps;
 mod server;
 mod session;
 mod ssl;
+mod trust;
 mod table;
 mod text;
 
@@ -24,6 +25,7 @@ use crate::command::{
     RateLimit, ServerCmd, ServerRef, StatOpts, StatTarget, WaitCondition,
 };
 use crate::keywords;
+use crate::trust::FileKind;
 use crate::level::Level;
 
 pub use text::parse_text;
@@ -31,6 +33,7 @@ pub use text::parse_text;
 use server::{agent_toggle, health_toggle, parse_set_server, parse_target, server_toggle_state, server_weight};
 use session::{parse_severity, parse_timeout_cli};
 use ssl::{parse_cert, parse_crt_list};
+use trust::parse_trust;
 use table::{parse_filters, parse_set_table, parse_show_table};
 
 /// Hardening limits applied to every line.
@@ -338,6 +341,10 @@ fn build(words: &[String], payload: Option<&str>, limits: &Limits) -> Command {
         ["show", "ssl", "crt-list", rest @ ..] => parse_crt_list(rest),
         ["show" | "new" | "set" | "commit" | "abort" | "del", "ssl", "cert", rest @ ..] => {
             parse_cert(w[0], rest, payload)
+        }
+        ["show" | "new" | "set" | "add" | "commit" | "abort" | "del", "ssl", kind @ ("ca-file" | "crl-file"), rest @ ..] => {
+            let kind = if *kind == "ca-file" { FileKind::Ca } else { FileKind::Crl };
+            parse_trust(kind, w[0], rest, payload)
         }
         ["clear", "counters"] => Command::ClearCounters(CounterScope::Default),
         ["clear", "counters", "all"] => Command::ClearCounters(CounterScope::All),

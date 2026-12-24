@@ -37,6 +37,12 @@ impl Sock {
     }
 }
 
+impl From<OwnedFd> for Sock {
+    fn from(fd: OwnedFd) -> Sock {
+        Sock(fd)
+    }
+}
+
 impl AsFd for Sock {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.0.as_fd()
@@ -287,7 +293,7 @@ pub fn udp_at(addr: &SocketAddr, v6only: bool) -> io::Result<Sock> {
 /// Takes the datagrams sent to `addr` with `count` sockets if the system spreads the senders over
 /// them, or else with one. Of `opts` count those that are not for TCP.
 pub fn udp_open(addr: SocketAddr, count: usize, opts: &ListenOpts) -> io::Result<Vec<Sock>> {
-    let opts = ListenOpts { reuse_port: is_spread(addr.into()), ..opts.clone() };
+    let opts = ListenOpts { reuse_port: count > 1 && is_spread(addr.into()), ..opts.clone() };
     let mut socks = vec![udp_with(&addr, &opts)?];
     if opts.reuse_port {
         // Port 0 has become a port, which must be the same for all.
@@ -315,7 +321,7 @@ fn udp_with(addr: &SocketAddr, opts: &ListenOpts) -> io::Result<Sock> {
 const DATAGRAM_ROOM: libc::c_int = 1 << 20;
 
 /// Whether `s` is a socket for datagrams.
-pub(crate) fn is_datagram(s: &Sock) -> bool {
+pub(crate) fn is_datagram(s: &impl AsRawFd) -> bool {
     sys::getsockopt_int(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_TYPE).is_ok_and(|kind| kind == libc::SOCK_DGRAM)
 }
 

@@ -147,7 +147,11 @@ fn slots(name: &str) -> &'static [Slot] {
         "req.payload" | "payload" | "res.payload" => &[Int, Int],
         "req.payload_lv" | "payload_lv" | "res.payload_lv" => &[Int, Int, Offset],
         "req.rdp_cookie" | "rdp_cookie" => &[Name],
-        "ssl_c_s_dn" | "ssl_c_i_dn" | "ssl_f_s_dn" | "ssl_f_i_dn" => &[Str, Int, Choice(&["", "rfc2253"])],
+        "ssl_c_s_dn" | "ssl_c_i_dn" | "ssl_c_r_dn" | "ssl_f_s_dn" | "ssl_f_i_dn" | "ssl_s_s_dn" | "ssl_s_i_dn" => {
+            &[Str, Int, Choice(&["", "rfc2253"])]
+        }
+        "ssl_fc_cipherlist_bin" | "ssl_fc_cipherlist_hex" | "ssl_fc_cipherlist_str" | "ssl_fc_eclist_bin"
+        | "ssl_fc_extlist_bin" | "ssl_fc_sigalgs_bin" | "ssl_fc_supported_versions_bin" => &[Int],
         "ssl_c_policies" => &[Str],
         "fc_pp_tlv" => &[HeaderField],
         _ => &[],

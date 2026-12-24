@@ -1,0 +1,79 @@
+//! Accepting the clients of a QUIC endpoint.
+
+use std::cell::Cell;
+use std::io;
+use std::net::SocketAddr;
+use std::pin::pin;
+use std::rc::Rc;
+
+use uniproxy_acl::ctx::TlsSession;
+use uniproxy_core::greeting::{ClientTls, Ends};
+use uniproxy_core::sessions::{Door, Session};
+use uniproxy_h3::ErrorCode;
+use uniproxy_quic::{Connection, Endpoint, Listener, Verdict};
+use uniproxy_rt::{self as rt, ThreadCtx};
+
+use super::link::Link;
+use crate::client_conn::{ClientConn, Speaks};
+use crate::h1::Counted;
+use crate::mux::{Client, attend};
+use crate::service::Worker;
+
+/// The accept loop for HTTP/3 on the current thread, to be spawned. Its clients come through the
+/// gate of the HTTPS listener. While one of them waits there for a place, the others are refused
+/// before their handshake, and know at once that they have to go on with HTTPS.
+pub fn serve_http3(listener: &Listener, thread: &ThreadCtx, worker: Rc<Worker>) -> io::Result<impl Future<Output = ()> + use<>> {
+    let full = Rc::new(Cell::new(false));
+    let is_full = full.clone();
+    let endpoint = listener.local(thread, move |_| if is_full.get() { Verdict::Refuse } else { Verdict::Accept })?;
+    Ok(accept(endpoint, worker, full))
+}
+
+async fn accept(endpoint: Endpoint, worker: Rc<Worker>, full: Rc<Cell<bool>>) {
+    let _alive = rt::AcceptLoop::enter();
+    let gate = worker.svc.gate(true);
+    let door = Door::of(gate);
+    while let Some(quic) = rt::until_shutdown(pin!(endpoint.accept())).await {
+        full.set(true);
+        let place = gate.enter().await;
+        full.set(false);
+        let quic = Rc::new(quic);
+        let client = quic.peer_addr().into();
+        let ends = Rc::downgrade(&quic);
+        let session = Session::begin_with(&door, client, move || {
+            ends.upgrade().is_some_and(|quic| {
+                let open = !quic.is_closed();
+                quic.close(ErrorCode::H3_NO_ERROR.0, "");
+                open
+            })
+        });
+        let conn = known(&quic, endpoint.local_addr(), session);
+        let w = worker.clone();
+        rt::spawn(async move {
+            let _place = place;
+            let _counted = Counted::open(&w, &conn);
+            let link = Link::new(Client::new(w, conn), quic);
+            let timers = attend(&link);
+            link.run().await;
+            timers.abort();
+        });
+    }
+}
+
+/// What is known of a client after its handshake. (The library does not tell the cipher, nor which
+/// certificate was shown.)
+fn known(quic: &Connection, listens: SocketAddr, session: Session) -> ClientConn {
+    let local = SocketAddr::new(quic.local_ip().unwrap_or(listens.ip()), listens.port());
+    let tls = ClientTls {
+        sni: quic.server_name(),
+        alpn: quic.protocol(),
+        session: Some(TlsSession { protocol: "TLSv1.3", cipher: None, key_bits: None, resumed: false, curve: None }),
+        ..ClientTls::default()
+    };
+    ClientConn {
+        tls: Some(Rc::new(tls)),
+        speaks: Speaks::Http3,
+        ready: rt::now(),
+        ..ClientConn::plain(Ends { client: quic.peer_addr().into(), local: Some(local.into()) }, quic.since(), session)
+    }
+}

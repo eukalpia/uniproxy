@@ -490,3 +490,25 @@ fn decoding_an_incomplete_frame_asks_for_more() {
     let (_, used) = parse_frame(&frame).unwrap().unwrap();
     assert_eq!(used, frame.len());
 }
+
+/// A frequency age larger than the receiver's clock (a new process after a restart, or a hostile
+/// peer) must decode to a tick of 0, not to a value with the top bit set: the stick table reads
+/// that bit as its rotation lock, and a counter with it set never returns.
+#[test]
+fn frequency_age_older_than_the_clock_decodes_to_zero_not_to_a_locked_tick() {
+    let def = TableDef::new("age", KeyType::Ipv4, 4, 60_000, vec![DataSpec::new(DataType::HttpReqRate).with_period(10_000)]).unwrap();
+    let key = [10u8, 0, 0, 1];
+    let values = vec![vec![Scalar::Freq(Freq { tick_ms: 0, curr: 7, prev: 1 })]];
+    // Encoded at 10 s: the age of a tick at 0 is 10 000 ms.
+    let frame = encode_update_frame(10_000, &def, &OutUpdate { update_id: None, expire_ms: None, key: &key, values: &values });
+    let (f, _) = parse_frame(&frame).unwrap().unwrap();
+    let layout = Layout::from_define(&parse_define(&def_define_body(&def)).unwrap()).unwrap();
+    // Decoded at 5 s, where the age is larger than the clock.
+    let up = parse_update(f.kind, f.body, 5_000, &layout).unwrap();
+    let got = match up.values[0].1[0] {
+        Scalar::Freq(f) => f,
+        other => panic!("not a frequency: {other:?}"),
+    };
+    assert_eq!(got.tick_ms, 0);
+    assert_eq!((got.curr, got.prev), (7, 1));
+}

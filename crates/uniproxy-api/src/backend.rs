@@ -5,6 +5,7 @@
 //! "nothing to report" (for listings), so a backend only overrides what it supports.
 
 use crate::certs::CertFiles;
+use crate::trust::TrustFiles;
 use crate::command::{AdminState, CounterScope, HealthState, MapEntry, MapKind, RateLimit, Weight};
 use crate::level::Level;
 use crate::sess::{SessQuery, SessionRows};
@@ -92,6 +93,12 @@ pub trait Backend {
     /// The certificate files for `show|new|set|commit|abort|del ssl cert`. `None`: the backend
     /// keeps none, and the commands say so.
     fn certs(&mut self) -> Option<&mut dyn CertFiles> {
+        None
+    }
+
+    /// The CA and CRL files for `show|new|set|add|commit|abort|del ssl ca-file|crl-file`. `None`:
+    /// the backend keeps none, and the commands say so.
+    fn trust_files(&mut self) -> Option<&mut dyn TrustFiles> {
         None
     }
 

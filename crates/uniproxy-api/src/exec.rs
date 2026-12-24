@@ -10,6 +10,7 @@ mod feedback;
 mod maps;
 mod session;
 mod ssl;
+mod trust;
 
 pub use session::Session;
 
@@ -311,6 +312,7 @@ fn run(cmd: &Command, session: &mut Session, backend: &mut dyn Backend) -> Respo
         Command::DelSslCert { file } => ssl::change(backend, "del ssl cert", |c| c.del(file)),
         // The CRT lists (crt-list, ca-file and crl-file mapping) are not kept by this runtime.
         Command::ShowSslCrtList { .. } => Response::err(not_implemented("show ssl crt-list")),
+        Command::TrustFile { kind, op } => trust::run(backend, *kind, op),
 
         Command::Unsupported { name } => Response::err(not_implemented(name)),
 

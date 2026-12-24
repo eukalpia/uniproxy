@@ -1,0 +1,64 @@
+//! What we advertise to HTTP/3 clients and how much of it they may use.
+
+use std::time::Duration;
+
+use uniproxy_config::model::{Congestion, Limits};
+use uniproxy_h3::{AbuseLimits, Settings};
+use uniproxy_quic as quic;
+
+/// HTTP/3 to clients.
+#[derive(Debug, Clone)]
+pub struct Http3 {
+    pub http: Settings,
+    /// A connection on which nothing arrives for so long is over, whatever is under way on it:
+    /// that of the QUIC listener.
+    pub idle_timeout: Duration,
+}
+
+/// What the QUIC listener is told.
+pub fn transport(limits: &Limits) -> quic::Settings {
+    let c = &limits.http3;
+    quic::Settings {
+        idle_timeout: c.idle_timeout,
+        handshake_timeout: limits.handshake_timeout.unwrap_or(limits.header_timeout),
+        streams: c.max_streams,
+        stream_window: c.stream_window,
+        window: c.connection_window,
+        send_window: c.send_window,
+        congestion: match c.congestion {
+            Congestion::Cubic => quic::Congestion::Cubic,
+            Congestion::NewReno => quic::Congestion::NewReno,
+            Congestion::Bbr => quic::Congestion::Bbr,
+        },
+        segmentation: c.segmentation,
+        migration: c.migration,
+        retry_from: c.retry_from as usize,
+        handshakes: c.max_handshakes as usize,
+        ..quic::Settings::default()
+    }
+}
+
+impl Http3 {
+    pub(crate) fn of(limits: &Limits) -> Http3 {
+        let c = &limits.http3;
+        let http = Settings {
+            max_request_streams: c.max_streams,
+            max_field_count: limits.max_header_fields as usize,
+            connect_protocol: c.websocket,
+            abuse: AbuseLimits { peer_resets_per_window: c.max_resets_per_second, ..AbuseLimits::default() },
+            ..Settings::default()
+        };
+        Http3 { http, idle_timeout: c.idle_timeout }
+    }
+
+    /// How often a silent client is asked for a sign of life while it waits for an answer.
+    pub(crate) fn ping_every(&self) -> Duration {
+        (self.idle_timeout / 3).min(Duration::from_secs(10))
+    }
+}
+
+impl Default for Http3 {
+    fn default() -> Http3 {
+        Http3 { http: Settings { connect_protocol: true, ..Settings::default() }, idle_timeout: Duration::from_secs(30) }
+    }
+}

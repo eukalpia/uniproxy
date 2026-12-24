@@ -31,8 +31,10 @@ pub mod schema;
 pub mod render;
 pub mod roster;
 pub mod sess;
+pub mod trust;
 
 pub use certs::{CertDetails, CertFiles, CertInfo, CertListing};
+pub use trust::{CrlDetails, FileKind, TrustFiles, TrustInfo, TrustItem, TrustListing};
 pub use backend::{
     Backend, CliSocket, EventRing, FrontendControl, MapMatch, MapRow, MapTable, ServerControl, StickTable,
     TableEntry, TableValue,
@@ -40,7 +42,7 @@ pub use backend::{
 pub use command::{
     AdminState, Command, CounterScope, DataFilter, ErrorSide, Format, WaitCondition, FrontendCmd, HealthState, InfoOpts,
     MapCmd, MapEntry, MapKind, PromptMode, RateLimit, Secret, ServerCmd, ServerRef, Severity,
-    StatOpts, StatTarget, TableQuery, Weight,
+    StatOpts, StatTarget, TableQuery, TrustOp, Weight,
 };
 pub use exec::{MAX_SESSIONS_SHOWN, Response, Session, WAIT_USAGE, execute};
 pub use level::Level;

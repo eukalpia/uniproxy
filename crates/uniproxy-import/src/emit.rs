@@ -299,6 +299,26 @@ fn route(out: &mut String, r: &Route) {
     rule_list(out, "        ", "http_after_response", &r.http_after_response);
 }
 
+/// The `peers` sections: their members, and the local one when the global section names it.
+fn peers(out: &mut String, list: &[uniproxy_config::model::PeersDef]) {
+    let _ = writeln!(out, "peers:");
+    for p in list {
+        let _ = writeln!(out, "  {}:", quote(&p.name));
+        if let Some(l) = &p.localpeer {
+            let _ = writeln!(out, "    localpeer: {}", quote(l));
+        }
+        let _ = writeln!(out, "    members:");
+        for m in &p.members {
+            let addr = match m.address {
+                uniproxy_config::model::Address::Ip(a) => a.to_string(),
+                uniproxy_config::model::Address::Any { port } => format!(":{port}"),
+                _ => continue,
+            };
+            let _ = writeln!(out, "      {}: {{address: {}}}", quote(&m.name), quote(&addr));
+        }
+    }
+}
+
 /// The `mailers` sections: their servers, and the time for a dialogue with one of them.
 fn mailers(out: &mut String, list: &[MailersDef]) {
     let _ = writeln!(out, "mailers:");
@@ -446,7 +466,7 @@ fn tcp(out: &mut String, l: &TcpListener, top: &TlsPolicy) {
 /// Полный YAML без шапки. Шапку с предупреждениями добавляет вызывающий код.
 pub fn render(built: &Built) -> String {
     let mut out = String::new();
-    out.push_str(&listen::listen(&built.http, &built.https, &built.http_opts, &built.https_opts));
+    out.push_str(&listen::listen(&built.http, &built.https, &built.http_opts, &built.https_opts, &built.http3));
     if let Some(t) = listen::tls(&built.tls, &built.tls_certs, &built.sni, &built.acme) {
         out.push_str(&t);
     }
@@ -482,6 +502,9 @@ pub fn render(built: &Built) -> String {
         .flatten()
         .chain(built.tcp.iter().flat_map(|l| l.backends.iter()));
     out.push_str(&health::named_checks(backends));
+    if !built.peers.is_empty() {
+        peers(&mut out, &built.peers);
+    }
     if !built.mailers.is_empty() {
         mailers(&mut out, &built.mailers);
     }

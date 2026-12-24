@@ -28,6 +28,7 @@ mod lexer;
 mod log_forwards;
 mod log_profiles;
 mod mailers;
+mod peers;
 mod resolvers;
 mod rings;
 mod routes;
@@ -255,6 +256,7 @@ fn run(sections: &[Section], cx: &mut Ctx<'_>) -> Option<routes::Built> {
     let bandwidth = routes::limits(&mut proxies, cx);
     let mut built = routes::build(&proxies, &caches, userlists, pages, &globals, &resolvers, cx);
     built.mailers = mailers::build(sections, cx.diags);
+    built.peers = peers::build(sections, cx.diags);
     mailers::check_refs(&built, cx.diags);
     fcgi::check_refs(&built.sites, &fastcgi_apps, cx.diags);
     built.fastcgi_apps = fastcgi_apps;
@@ -325,6 +327,7 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
         interp::global_stop,
         interp::global_process,
         interp::global_tune,
+        interp::quic::global,
         bases::global,
     ];
     if known.iter().any(|takes| takes(globals, kw, args, d.line, cx)) {
@@ -390,6 +393,8 @@ fn global_directive(d: &Directive, cx: &mut Ctx<'_>, globals: &mut GlobalOpts) {
             );
         }
         "crt-base" => certstore::global_crt_base(d, cx, globals),
+        // Read by the `peers` sections, which name the member that is this machine.
+        "localpeer" => {}
         "lua-load"
         | "lua-load-per-thread"
         | "external-check" => {

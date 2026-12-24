@@ -33,6 +33,9 @@ pub struct CertStore {
     /// Keyed by the part after `*.`: `"example.com"` for `*.example.com`.
     wildcard: HashMap<String, Choice>,
     default: Option<Arc<CertifiedKey>>,
+    /// The configured name of each certificate that has one, keyed by the address of its key
+    /// (an address, so that the map is `Send`; the keys are kept alive by the store).
+    names: HashMap<usize, Arc<str>>,
 }
 
 /// Why a certificate is served for a name. A better reason shuts out all the others.
@@ -99,6 +102,16 @@ impl CertStore {
     /// The certificate for clients whose name has none.
     pub(crate) fn set_default(&mut self, certified: &Certified) {
         self.default = Some(certified.key.clone());
+    }
+
+    /// Remembers the configured `name` of a certificate that this store serves.
+    pub(crate) fn name(&mut self, certified: &Certified, name: &str) {
+        self.names.insert(Arc::as_ptr(&certified.key) as usize, Arc::from(name));
+    }
+
+    /// The configured name of `key`, when it has one.
+    fn name_of(&self, key: &Arc<CertifiedKey>) -> Option<Arc<str>> {
+        self.names.get(&(Arc::as_ptr(key) as usize)).cloned()
     }
 
     /// Whether no certificate is registered.
@@ -203,7 +216,8 @@ impl ResolvesServerCert for CertStore {
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let of_name = client_hello.server_name().and_then(|sni| self.find(sni));
         let chosen = of_name.and_then(|c| c.pick(client_hello.signature_schemes())).or_else(|| self.default.clone());
-        crate::presented::chosen(&chosen);
+        let name = chosen.as_ref().filter(|_| crate::keep::kept().cert_name).and_then(|k| self.name_of(k));
+        crate::presented::chosen(&chosen, name);
         chosen
     }
 }

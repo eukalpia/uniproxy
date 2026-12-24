@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use crate::error::StickError;
-use crate::freq::FreqCounter;
+use crate::freq::{FreqCounter, FreqSnapshot};
 use crate::data::{DataType, StdType, Value};
 use crate::schema::{CellKind, Layout, Place};
 use crate::shard::{Lru, Shard};
@@ -164,6 +164,17 @@ impl Core {
         match self.layout.place(ty)? {
             Place::Cell(c) => row.cells.get(usize::from(c)),
             Place::ConnCur => None,
+        }
+    }
+
+    /// The stored state of a rate counter (bucket start and counts), for peers. Rates are
+    /// not computed here: a peer needs the buckets to compute them on its side.
+    pub(super) fn read_freq(&self, row: &Row, ty: DataType, idx: u32) -> Option<FreqSnapshot> {
+        let (ty, idx) = self.resolve(ty, idx)?;
+        match self.cell(row, ty)? {
+            Cell::Rate(f) if idx == 0 => Some(f.snapshot()),
+            Cell::RateArray(arr) => arr.get(idx as usize).map(|f| f.snapshot()),
+            _ => None,
         }
     }
 

@@ -1,7 +1,7 @@
 //! Requests and responses between two machines: heads, content, trailers, interim responses,
 //! HEAD, content length, resets, refusals, and the graceful shutdown.
 
-use uniproxy_h3::{ErrorCode, Event, Settings};
+use uniproxy_h3::{ErrorCode, Event, SendError, Settings};
 
 use crate::support::*;
 
@@ -109,6 +109,34 @@ fn a_response_to_head_has_no_content_whatever_its_length_says() {
     assert!(matches!(ev[0], Event::Response { end_stream: true, .. }));
 }
 
+/// The machine never sees such content: the transport takes it from its owner.
+#[test]
+fn content_that_was_announced_arrives_like_any_other() {
+    let mut link = Link::defaults();
+    let sid = link.client.open(&pairs(&get_request()), true).expect("open");
+    link.pump();
+    assert_eq!(link.server.announce_data(sid, 5), Err(SendError::HeadersNotSent));
+    link.server.send_headers(sid, &[(b":status", b"200"), (b"content-length", b"100007")], false).expect("head");
+    link.server.send_data(sid, b"a ", false).expect("data");
+    let long = vec![b'x'; 100_000];
+    for part in [&b"or b"[..1], &long[..]] {
+        let header = link.server.announce_data(sid, part.len()).expect("announced");
+        link.server_wrote(sid, header);
+        let (first, rest) = part.split_at(part.len() / 3);
+        link.server_wrote(sid, first.to_vec());
+        link.server_wrote(sid, rest.to_vec());
+    }
+    link.server.send_data(sid, b"last", false).expect("data");
+    link.server.send_data(sid, &[], true).expect("the end");
+    link.pump_with(&mut seeded(3));
+
+    let ev = link.client_events_of(sid);
+    assert!(body_of(&ev) == [b"a ", &b"o"[..], &long, b"last"].concat());
+    assert!(matches!(ev.last(), Some(Event::Data { end_stream: true, .. })), "{:?}", ev.last());
+    assert!(link.last_error.is_none() && !link.client.is_closed());
+    assert_eq!(link.server.announce_data(sid, 5), Err(SendError::StreamNotOpen));
+}
+
 #[test]
 fn a_response_to_head_may_not_send_content() {
     let mut link = Link::defaults();
@@ -125,8 +153,9 @@ fn a_response_to_head_may_not_send_content() {
         .expect("head");
     assert_eq!(
         link.server.send_data(sid, b"x", false),
-        Err(uniproxy_h3::SendError::BodyNotAllowed)
+        Err(SendError::BodyNotAllowed)
     );
+    assert_eq!(link.server.announce_data(sid, 1), Err(SendError::BodyNotAllowed));
 }
 
 #[test]

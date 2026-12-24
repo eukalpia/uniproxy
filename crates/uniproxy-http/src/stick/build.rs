@@ -7,7 +7,7 @@ use uniproxy_stick::{DataType, KeyType, StickTable, TableSchema};
 use super::Tables;
 
 /// Builds the tables of the config; errors name the file and line.
-pub(crate) fn build_tables(config: &uniproxy_config::Config, threads: usize, errors: &mut Vec<String>) -> Tables {
+pub fn build_tables(config: &uniproxy_config::Config, threads: usize, errors: &mut Vec<String>) -> Tables {
     let mut out = Tables::new();
     for t in &config.stick_tables {
         let at = format!("{}:{}: stick_tables.{}", t.file, t.line, t.name);
@@ -53,7 +53,7 @@ pub(crate) fn build_tables(config: &uniproxy_config::Config, threads: usize, err
             size: t.size as usize,
             expire: t.expire,
             nopurge: false,
-            peers: false,
+            peers: t.peers.is_some(),
             data,
             gpc_rate_len,
         };

@@ -27,6 +27,8 @@ pub struct BindExtra {
     pub strict_sni: Option<(bool, usize)>,
     /// `crl-file`: the CRL that checks client certificates against `ca-file`.
     pub crl_file: Option<(String, usize)>,
+    /// `no-ca-names`, with its line: the certificate request names no CA of `ca-file`.
+    pub no_ca_names: Option<usize>,
 }
 
 impl BindExtra {
@@ -145,6 +147,7 @@ pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize,
             }
         }
         "no-alpn" => b.alpn.clear(),
+        "no-ca-names" => b.no_ca_names = Some(line),
         "crl-file" => {
             if let Some(v) = value(args, i, opt, line, cx) {
                 b.crl_file = Some((v.text.clone(), line));
@@ -168,7 +171,6 @@ pub(super) fn option(b: &mut BindExtra, opt: &str, args: &[Word], i: &mut usize,
             }
             cx.diags.error(line, format!("bind: {opt} не переносится: UniProxy не выпускает сертификаты на лету, клиент с любым SNI получил бы новый сертификат"));
         }
-        "no-ca-names" => cx.diags.warn(line, "bind: no-ca-names не переносится: UniProxy всегда присылает клиенту имена CA (это только подсказка клиенту)"),
         "strict-sni" => b.strict_sni = Some((true, line)),
         "no-strict-sni" => b.strict_sni = Some((false, line)),
         "ecdhe" | "npn" => {
@@ -217,6 +219,9 @@ fn verify(b: &mut BindExtra, args: &[Word], i: &mut usize, line: usize, cx: &mut
 }
 
 pub(super) fn finish(b: &BindExtra, line: usize, cx: &mut Ctx<'_>) -> bool {
+    if let (Some(nline), None) = (b.no_ca_names, &b.verify) {
+        cx.diags.warn(nline, "bind no-ca-names без verify required|optional не используется: клиентские сертификаты не запрашиваются");
+    }
     match (&b.verify, &b.ca_file) {
         (Some((_, vline)), None) => {
             cx.diags.error(*vline, "bind verify без ca-file: UniProxy проверяет клиентские сертификаты по CA из файла");

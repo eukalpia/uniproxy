@@ -6,6 +6,32 @@ use std::fmt;
 use crate::keywords;
 use crate::level::Level;
 use crate::sess::SessQuery;
+pub use crate::trust::FileKind;
+
+/// One command on a CA or CRL file. `add` appends the payload to the content (`add ssl ca-file`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrustOp {
+    Show { file: Option<String> },
+    New(String),
+    Set { file: String, payload: Secret, add: bool },
+    Commit(String),
+    Abort(String),
+    Del(String),
+}
+
+impl TrustOp {
+    pub fn verb(&self) -> &'static str {
+        match self {
+            TrustOp::Show { .. } => "show",
+            TrustOp::New(_) => "new",
+            TrustOp::Set { add: false, .. } => "set",
+            TrustOp::Set { add: true, .. } => "add",
+            TrustOp::Commit(_) => "commit",
+            TrustOp::Abort(_) => "abort",
+            TrustOp::Del(_) => "del",
+        }
+    }
+}
 
 /// Text that may hold a private key. It is never printed: `Debug` shows only its size.
 #[derive(Clone, PartialEq, Eq)]
@@ -365,6 +391,11 @@ pub enum Command {
     DelSslCert {
         file: String,
     },
+    /// `show|new|set|add|commit|abort|del ssl ca-file` and the same for `crl-file`.
+    TrustFile {
+        kind: FileKind,
+        op: TrustOp,
+    },
     /// A documented command this runtime does not implement. `name` is the command as written,
     /// up to its literal words (for example `"show threads"`).
     Unsupported {
@@ -472,6 +503,7 @@ impl Command {
             Command::CommitSslCert { .. } => "commit ssl cert",
             Command::AbortSslCert { .. } => "abort ssl cert",
             Command::DelSslCert { .. } => "del ssl cert",
+            Command::TrustFile { kind, op } => return Some(format!("{} ssl {}", op.verb(), kind.word())),
             Command::Unsupported { name } => return Some(name.clone()),
             Command::Unknown { .. } | Command::Invalid { .. } => return None,
         };

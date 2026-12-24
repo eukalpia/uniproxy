@@ -13,6 +13,7 @@
 mod sys;
 mod sockopt;
 pub mod mem;
+pub mod inbox;
 pub mod inherit;
 pub mod privs;
 pub mod rlimit;

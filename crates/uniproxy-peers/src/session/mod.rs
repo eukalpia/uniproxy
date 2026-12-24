@@ -242,6 +242,12 @@ impl Session {
         matches!(self.phase, Phase::Established)
     }
 
+    /// Whether this session is still sending its tables to the peer that taught from it: a teacher
+    /// waits for the confirmation of its last table before it closes.
+    pub fn is_teaching(&self) -> bool {
+        self.teaching
+    }
+
     /// Whether the session has ended.
     pub fn is_closed(&self) -> bool {
         matches!(self.phase, Phase::Closed(_))

@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use crate::interp::{Ctx, Proxy, StickLine};
-use uniproxy_config::model::{RuleText, StickTableDef};
+use uniproxy_config::model::{PeersRef, RuleText, StickTableDef};
 
 /// The table a `stick` line of `p` uses, by name, or why there is none.
 fn used_name<'a>(p: &'a Proxy, s: &'a StickLine) -> Result<&'a str, &'static str> {
@@ -75,6 +75,8 @@ pub(super) fn tables(proxies: &[Proxy], cx: &mut Ctx<'_>) -> Vec<StickTableDef> 
             size,
             expire: t.expire.map_or(Duration::from_secs(60), Duration::from_millis),
             store,
+            peers: t.peers.as_ref().map(|n| PeersRef { name: n.clone(), line: t.line, col: 1 }),
+            recv_only: t.recv_only,
             file: String::new(),
             line: t.line,
         });

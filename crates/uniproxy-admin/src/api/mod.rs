@@ -14,6 +14,7 @@ mod servers;
 mod sess;
 mod stat;
 mod tables;
+mod trust;
 mod wait;
 
 use std::net::IpAddr;
@@ -297,6 +298,10 @@ impl Backend for Api<'_> {
     }
 
     fn certs(&mut self) -> Option<&mut dyn uniproxy_api::CertFiles> {
+        Some(self)
+    }
+
+    fn trust_files(&mut self) -> Option<&mut dyn uniproxy_api::TrustFiles> {
         Some(self)
     }
 

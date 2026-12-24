@@ -93,7 +93,7 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
         came: d.parts.came,
         req: &d.parts.req,
         auth: (!svc.userlists.is_empty()).then_some(&auth),
-        h2: d.conn.h2,
+        speaks: d.conn.speaks,
         place: d.parts.place,
         body: memo.body.as_deref(),
     };

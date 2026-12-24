@@ -15,8 +15,8 @@ pub(crate) struct Arrival {
     pub number: u64,
     /// It is the first one of its connection.
     pub first: bool,
-    /// The stream of an HTTP/2 client; for HTTP/1, which request of the connection it is.
-    pub stream: u32,
+    /// The stream of an HTTP/2 or HTTP/3 client; for HTTP/1, which request of the connection it is.
+    pub stream: u64,
     /// The connection was accepted, or the request before this one was over.
     pub since: Instant,
     /// The handshakes were over: the same moment for every request but the first.
@@ -52,7 +52,7 @@ impl Stages {
 
 impl Arrival {
     /// The request of `conn` that began at `began`; `last` is when the one before it was over.
-    pub fn new(w: &Worker, conn: &ClientConn, stream: u32, last: Option<Instant>, began: Instant, read: Option<Instant>) -> Arrival {
+    pub fn new(w: &Worker, conn: &ClientConn, stream: u64, last: Option<Instant>, began: Instant, read: Option<Instant>) -> Arrival {
         let (since, ready) = last.map_or((conn.accepted, conn.ready), |t| (t, t));
         Arrival { number: w.number(), first: last.is_none(), stream, since, ready, began, read }
     }

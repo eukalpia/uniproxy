@@ -1,0 +1,285 @@
+//! What the client gets from an exchange.
+
+use std::cell::Cell;
+use std::pin::pin;
+use std::time::Duration;
+
+use uniproxy_buf::Buf;
+use uniproxy_core::pace::{Pace, Way};
+use uniproxy_core::pipe::{End, Patience, pipe_at};
+use uniproxy_h1::{BodyKind, Status, is_forbidden_trailer, parse_response};
+use uniproxy_rt::{self as rt, AsyncStream};
+
+use super::extended::{Extended, Tunnel};
+use super::{Cut, Stream};
+use crate::exchange::{Body, Coding, Gone, Head, Outlet};
+use crate::fields::Room;
+use crate::io::{BodyError, BodyLimits, Idle, Tap, is_full, widen};
+use crate::server_conn::ServerConn;
+
+pub(super) struct MuxOut<'a, S> {
+    stream: S,
+    /// The protocol the stream is asked for.
+    extended: Option<&'a Extended>,
+    /// The response is complete.
+    done: bool,
+    /// What the client is told when it is not.
+    cut: Cut,
+    write_timeout: Duration,
+}
+
+impl<'a, S: Stream> MuxOut<'a, S> {
+    pub fn new(stream: S, extended: Option<&'a Extended>, write_timeout: Duration) -> MuxOut<'a, S> {
+        MuxOut { stream, extended, done: false, cut: Cut::Failed, write_timeout }
+    }
+
+    /// Ends the stream: a response that was cut is reset, and so is a request whose body nobody
+    /// waits for any more (RFC 9113 8.1, RFC 9114 4.1).
+    pub fn close(&self) {
+        match (self.done, self.stream.inbox().has_ended()) {
+            (true, true) => {}
+            (true, false) => _ = self.stream.reset(Cut::NotNeeded),
+            (false, _) => _ = self.stream.reset(self.cut),
+        }
+    }
+
+    fn send_head(&self, status: u16, fields: &[(Vec<u8>, &[u8])], end: bool) -> Result<(), ()> {
+        let status = status.to_string();
+        let mut all: Vec<(&[u8], &[u8])> = Vec::with_capacity(fields.len() + 1);
+        all.push((b":status", status.as_bytes()));
+        all.extend(fields.iter().map(|(n, v)| (n.as_slice(), *v)));
+        self.stream.send_fields(&all, end)
+    }
+}
+
+/// Sends response body bytes as the client takes them. `limit` bounds the wait for it: a client
+/// that takes nothing must not hold the server connection behind this.
+async fn send_data(stream: impl Stream, mut data: &[u8], end: bool, limit: Idle<'_>) -> Result<(), BodyError> {
+    while !data.is_empty() && limit.is_limited() {
+        let n = limit.turn(data.len()).await;
+        if n == data.len() {
+            break;
+        }
+        send_piece(stream, &data[..n], false, limit).await?;
+        data = &data[n..];
+    }
+    send_piece(stream, data, end, limit).await
+}
+
+async fn send_piece(stream: impl Stream, mut data: &[u8], end: bool, limit: Idle<'_>) -> Result<(), BodyError> {
+    loop {
+        let sent = stream.offer(data, end).ok_or(BodyError::Sink)?;
+        if sent == data.len() {
+            return Ok(());
+        }
+        data = &data[sent..];
+        limit.write(pin!(stream.inbox().writable.wait())).await.map_err(|_| BodyError::SinkTimeout)?;
+    }
+}
+
+impl<S: Stream> Outlet for MuxOut<'_, S> {
+    async fn interim(&mut self, _: &[u8]) -> Result<(), Gone> {
+        Ok(()) // not passed on: these clients do not wait for 100, and 103 is only advice
+    }
+
+    fn start(&mut self, head: &Head<'_>) -> Result<(), ()> {
+        let status = head.resp.status;
+        let opens = match self.extended {
+            Some(e) if head.upgrade && e.is_answered_by(head.resp.headers) => true,
+            // For the client any 2xx is the connection it asked for.
+            Some(_) if head.upgrade || (200..300).contains(&status) => return Err(()),
+            _ => false,
+        };
+        let mut fields: Vec<(Vec<u8>, &[u8])> = Vec::with_capacity(head.resp.headers.len() + 1);
+        head.fields(false, |n, v| fields.push((n.to_ascii_lowercase(), v)));
+        let length = match head.body {
+            BodyKind::Length(n) => Some(n.to_string().into_bytes()),
+            _ => None,
+        };
+        if opens {
+            fields.retain(|(n, _)| n != b"sec-websocket-accept");
+        } else if let Some(l) = length.as_deref().or(head.keep_length) {
+            fields.push((b"content-length".to_vec(), l));
+        }
+        let end = !opens && matches!(head.body, BodyKind::None | BodyKind::Length(0));
+        self.send_head(if opens { 200 } else { status }, &fields, end)?;
+        self.done = end;
+        Ok(())
+    }
+
+    async fn relay(&mut self, body: Body<'_>) -> Result<(), BodyError> {
+        if self.done {
+            return Ok(());
+        }
+        let Body { server, buf, kind, limits, idle, coding, tap, trailers: _, sent } = body;
+        let how = BodyLimits { framing: limits, max: None, idle, trailers: true };
+        // A stream without a length is passed on as it comes, not when the encoder is full.
+        let flush = matches!(kind, BodyKind::Chunked | BodyKind::UntilClose);
+        let mut out = Outflow { stream: self.stream, coding, tap, flush, idle, sent };
+        match kind {
+            BodyKind::Length(mut left) => {
+                while left > 0 {
+                    widen(buf, left);
+                    fill(server, buf, idle).await?.then_some(()).ok_or(BodyError::Source)?;
+                    let b = buf.as_mut().expect("buffer");
+                    let n = (b.len() as u64).min(left) as usize;
+                    left -= n as u64;
+                    out.push(&b.as_slice()[..n], left == 0).await?;
+                    b.advance(n);
+                }
+            }
+            BodyKind::Chunked => {
+                let mut dec = how.decoder();
+                let mut done = false;
+                while !done {
+                    fill(server, buf, idle).await?.then_some(()).ok_or(BodyError::Source)?;
+                    let b = buf.as_mut().expect("buffer");
+                    while !b.is_empty() && !done {
+                        let d = dec.decode(b.as_slice()).map_err(BodyError::Framing)?;
+                        if let Some(r) = d.data.clone().filter(|r| !r.is_empty()) {
+                            out.push(&b.as_slice()[r], false).await?;
+                        }
+                        b.advance(d.consumed);
+                        done = d.done;
+                        if d.consumed == 0 {
+                            break;
+                        }
+                    }
+                }
+                out.finish(dec.trailers().map(|h| (h.name, h.value))).await?;
+            }
+            BodyKind::UntilClose => {
+                while fill(server, buf, idle).await? {
+                    let b = buf.as_mut().expect("buffer");
+                    out.push(b.as_slice(), false).await?;
+                    b.advance(b.len());
+                }
+                out.push(&[], true).await?;
+            }
+            BodyKind::None => out.push(&[], true).await?,
+        }
+        self.done = true;
+        Ok(())
+    }
+
+    async fn tunnel(&mut self, server: &ServerConn, early: &[u8], patience: Patience, pace: &Pace, count: &dyn Fn(Way, u64)) {
+        self.cut = Cut::Cancelled; // as a connection that is reset (RFC 8441 5, RFC 9220 3)
+        if !early.is_empty() {
+            if send_data(self.stream, early, false, patience.client.into()).await.is_err() {
+                return;
+            }
+            count(Way::Down, early.len() as u64);
+        }
+        let moved = pipe_at(&Tunnel::new(self.stream), server, patience, pace, count).await;
+        self.done = moved.end == End::Closed;
+    }
+
+    fn refuse(&mut self) -> bool {
+        self.stream.reset(Cut::Refused)
+    }
+
+    async fn answer(&mut self, response: Vec<u8>, head_only: bool, pace: &Pace) -> Result<(), Gone> {
+        let (mut parsed, limits) = Room::for_own(&response);
+        let Ok(Status::Complete { value: resp, head_len }) = parse_response(&response, &limits, parsed.get()) else {
+            return Err(Gone);
+        };
+        let fields: Vec<(Vec<u8>, &[u8])> = resp
+            .headers
+            .iter()
+            .filter(|h| !uniproxy_h1::is_hop_by_hop(h.name))
+            .map(|h| (h.name.to_ascii_lowercase(), h.value))
+            .collect();
+        if self.extended.is_some() && (200..300).contains(&resp.status) {
+            return Err(Gone); // see `start`
+        }
+        let body = &response[head_len..];
+        let end = head_only || body.is_empty();
+        self.send_head(resp.status, &fields, end).map_err(|()| Gone)?;
+        if !end {
+            send_data(self.stream, body, true, Idle::from(self.write_timeout).at(pace, Way::Down)).await.map_err(|_| Gone)?;
+        }
+        self.done = true;
+        Ok(())
+    }
+}
+
+/// A response body on its way to the client: through the encoder, past the cache, into the
+/// stream.
+struct Outflow<'w, S> {
+    stream: S,
+    coding: Option<&'w mut Coding>,
+    tap: Tap<'w>,
+    flush: bool,
+    idle: Idle<'w>,
+    sent: &'w Cell<u64>,
+}
+
+impl<S: Stream> Outflow<'_, S> {
+    /// Ends the body with those of `trailers` that may be passed on.
+    async fn finish(&mut self, trailers: impl Iterator<Item = (&[u8], &[u8])>) -> Result<(), BodyError> {
+        if let Some(c) = &mut self.coding {
+            let mut rest = Vec::new();
+            c.finish(&mut rest).map_err(|_| BodyError::Source)?;
+            self.coding = None;
+            self.push(&rest, false).await?;
+        }
+        let fields: Vec<(Vec<u8>, &[u8])> =
+            trailers.filter(|(n, _)| !is_forbidden_trailer(n)).map(|(n, v)| (n.to_ascii_lowercase(), v)).collect();
+        if fields.is_empty() {
+            return send_data(self.stream, &[], true, self.idle).await;
+        }
+        let fields: Vec<(&[u8], &[u8])> = fields.iter().map(|(n, v)| (n.as_slice(), *v)).collect();
+        self.stream.send_fields(&fields, true).map_err(|()| BodyError::Sink)
+    }
+
+    async fn push(&mut self, data: &[u8], end: bool) -> Result<(), BodyError> {
+        let coded = match &mut self.coding {
+            None => None,
+            Some(c) => {
+                let mut out = Vec::new();
+                let mut r = c.encode(data, &mut out);
+                if r.is_ok() && end {
+                    r = c.finish(&mut out);
+                } else if r.is_ok() && self.flush {
+                    r = c.flush(&mut out);
+                }
+                r.map_err(|_| BodyError::Source)?;
+                Some(out)
+            }
+        };
+        let data = coded.as_deref().unwrap_or(data);
+        if data.is_empty() && !end {
+            return Ok(()); // the encoder keeps it for later
+        }
+        if let Some(t) = &mut self.tap {
+            t(data);
+        }
+        send_data(self.stream, data, end, self.idle).await?;
+        self.sent.set(self.sent.get() + data.len() as u64);
+        Ok(())
+    }
+}
+
+/// Makes sure `buf` holds server bytes, reading for up to `idle`. False at the end of the
+/// stream.
+async fn fill(server: &ServerConn, buf: &mut Option<Buf>, idle: Idle<'_>) -> Result<bool, BodyError> {
+    if !buf.as_ref().expect("buffer").is_empty() {
+        return Ok(true);
+    }
+    if is_full(buf) {
+        widen(buf, u64::MAX);
+    }
+    let mut b = buf.take().expect("buffer");
+    b.clear();
+    let got = idle.read(pin!(server.recv(b))).await;
+    match got {
+        Ok((r, b)) => {
+            *buf = Some(b);
+            r.map(|n| n > 0).map_err(|_| BodyError::Source)
+        }
+        Err(_) => {
+            *buf = Some(rt::buf_pool().get()); // the cancelled read took the old one with it
+            Err(BodyError::Timeout)
+        }
+    }
+}

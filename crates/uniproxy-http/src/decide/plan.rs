@@ -40,6 +40,8 @@ pub(crate) struct Plan {
     pub client_close: bool,
     pub expect_continue: bool,
     pub upgrade: bool,
+    /// The answer tells the client of HTTP/3.
+    pub alt_svc: bool,
     /// The `upgrade` is to WebSocket and nothing else.
     pub websocket: bool,
     /// What the application is told, on a route to FastCGI.
@@ -194,9 +196,10 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         persistence,
         txn: d.parts.txn.clone(),
         sticking,
+        alt_svc: d.w.svc.alternative(d.conn, d.site.index()).is_some(),
         cache_ticket,
         cache_inval,
-        compress: proxy.compress.is_some().then(|| Box::new(CompressReq::of(&req, d.conn.h2))),
+        compress: proxy.compress.is_some().then(|| Box::new(CompressReq::of(&req))),
         snapshot: (rules_on_response(d, route) || proxy.pool.introduces()).then(|| Box::new(ReqSnapshot::of(&req, d.conn, &d.parts))),
         times: Times::of(proxy, edits),
         pace,
@@ -272,13 +275,13 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8]) -> Result<CacheOu
         scheme: &key.scheme,
         host: &key.host,
         target: &key.target,
-        version_at_least_1_1: req.version == Version::Http11 || d.conn.h2,
+        version_at_least_1_1: req.version == Version::Http11,
         has_body: !matches!(d.body, BodyKind::None | BodyKind::Length(0)),
         headers: &headers,
     };
     match cache.lookup(&view, unix_now()) {
         // Stored as the rules on the response left it: they do not run again.
-        Lookup::Hit(c) | Lookup::NotModified(c) => Err(reply::cached(&c, d.close)),
+        Lookup::Hit(c) | Lookup::NotModified(c) => Err(reply::cached(&c, d.w.svc.alternative(d.conn, d.site.index()), d.close)),
         Lookup::Miss(t) => Ok((Some(Box::new(t)), None)),
         Lookup::Bypass => {
             let safe = matches!(req.method, Method::Get | Method::Head | Method::Options | Method::Trace);

@@ -49,7 +49,7 @@ pub(super) fn client_auth(b: &Bind, cx: &mut Ctx<'_>) -> Result<Option<ClientAut
     }
     let (Some((required, _)), Some((ca, _))) = (b.extra.verify, b.extra.ca_file.as_ref()) else { return Ok(None) };
     let crl = b.extra.crl_file.as_ref().map(|(path, _)| PathBuf::from(path));
-    Ok(Some(ClientAuth { ca: PathBuf::from(ca), required, crl }))
+    Ok(Some(ClientAuth { ca: PathBuf::from(ca), required, crl, ca_names: b.extra.no_ca_names.is_none() }))
 }
 
 /// The block `tls` of a TCP listener; `None` in it: the bind has no `ssl`.

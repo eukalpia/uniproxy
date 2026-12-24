@@ -1,0 +1,191 @@
+//! The `peers` sections at run time: stick tables that several proxies keep the same. Each
+//! section with tables has one task for its copy, one for each member that is connected to, one
+//! for the connections that members open to this machine, and one that hands the tables to a new
+//! process at shutdown. All of them run on thread 0.
+
+mod hub;
+mod link;
+mod mirror;
+mod tls;
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use uniproxy_config::Config;
+use uniproxy_config::model::{Address, ListenOptions, PeersDef};
+use uniproxy_http::StickTables;
+use uniproxy_rt::{self as rt, Runtime, SharedListener, StreamOpts, ThreadCtx, note};
+
+use self::hub::{Hub, Parts};
+use self::mirror::Mirror;
+use self::tls::Tls;
+use crate::sockopts;
+
+/// What a section needs to run: its listener, its remote members and its tables.
+struct Section {
+    name: String,
+    local: String,
+    epoch: Instant,
+    /// Our own address, as the connections of a handover go to it.
+    listen: Option<(SharedListener, SocketAddr)>,
+    remotes: Vec<(String, SocketAddr)>,
+    mirrors: Vec<Mirror>,
+    tls: Option<Tls>,
+    max_frames: usize,
+    reloading: bool,
+    teach: Duration,
+}
+
+/// Every `peers` section of the configuration that has a table, until thread 0 starts them.
+pub(crate) struct Peers {
+    sections: Mutex<Option<Vec<Section>>>,
+}
+
+/// The stick tables of the process and the instant they count from.
+pub(crate) fn tables(config: &Config, shared: Option<(Arc<StickTables>, Instant)>, threads: usize) -> Result<(Arc<StickTables>, Instant), String> {
+    if let Some(shared) = shared {
+        return Ok(shared);
+    }
+    let mut errors = Vec::new();
+    let tables = uniproxy_http::build_stick_tables(config, threads, &mut errors);
+    if errors.is_empty() {
+        Ok((Arc::new(tables), Instant::now()))
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+/// The addresses this machine listens on for its `peers` sections: the supervisor opens them, so a
+/// new process can take them over at a reload.
+pub(crate) fn local_addresses(config: &Config) -> Vec<&Address> {
+    config.peers.iter().filter_map(|def| local_member(def).map(|m| &m.address)).collect()
+}
+
+/// The member that is this machine: `localpeer`, or the name of the host.
+fn local_member(def: &PeersDef) -> Option<&uniproxy_config::model::PeerDef> {
+    let local = def.localpeer.clone().unwrap_or_else(system_name);
+    def.members.iter().find(|m| m.name == local)
+}
+
+impl Peers {
+    /// Opens the listeners of the local members. `None` when no table names a section.
+    pub(crate) fn build(config: &Config, tables: &StickTables, epoch: Instant, runtime: &Runtime, dir: Option<&Path>) -> Result<Option<Peers>, String> {
+        let reloading = std::env::var_os(crate::supervisor::RELOAD_ENV).is_some();
+        // A handover ends before the process is killed for not ending.
+        let teach = link::TEACH.min(config.run.hard_stop_after);
+        let mut sections = Vec::new();
+        for def in &config.peers {
+            let mirrors = mirrors_of(config, def, tables)?;
+            if mirrors.is_empty() {
+                continue;
+            }
+            let tls = def.tls.as_ref().map(|t| tls::load(t, dir)).transpose()?;
+            let local = def.localpeer.clone().unwrap_or_else(system_name);
+            let mut listen = None;
+            let mut remotes = Vec::new();
+            for m in &def.members {
+                if m.name == local {
+                    let (addr, opts) = sockopts::listener(&m.address, &ListenOptions::default())?;
+                    let shared = runtime.listen_with(addr, &opts, StreamOpts::default()).map_err(|e| format!("peers {}: {}", def.name, sockopts::listen_error(addr, &e)))?;
+                    note!("peers {} listens on {}", def.name, shared.local_addr());
+                    let own = match shared.local_addr().inet() {
+                        Some(a) => connect_to(a),
+                        None => return Err(format!("peers {}: the address of \"{local}\" must be IP:port", def.name)),
+                    };
+                    listen = Some((shared, own));
+                    continue;
+                }
+                match &m.address {
+                    Address::Ip(addr) => remotes.push((m.name.clone(), *addr)),
+                    _ => return Err(format!("{}:{}: peers {}: the address of \"{}\" must be IP:port", m.file, m.line, def.name, m.name)),
+                }
+            }
+            if listen.is_none() {
+                note!("peers {}: \"{local}\" is not a member, so this machine only connects out", def.name);
+            }
+            if tls.is_none() && def.members.iter().any(|m| matches!(m.address, Address::Ip(a) if !tls::private(a.ip()))) {
+                note!("warning: peers {} has a member on a public address and no tls: its tables go over the network in the clear. Add tls: {{cert, key, ca}}.", def.name);
+            }
+            let max_frames = config.limits.peers_max_updates as usize;
+            sections.push(Section { name: def.name.clone(), local, epoch, listen, remotes, mirrors, tls, max_frames, reloading, teach });
+        }
+        Ok((!sections.is_empty()).then(|| Peers { sections: Mutex::new(Some(sections)) }))
+    }
+
+    /// Starts the sections. Only thread 0 does anything.
+    pub(crate) fn run_on(&self, ctx: &ThreadCtx) {
+        if ctx.index != 0 {
+            return;
+        }
+        let Some(sections) = self.sections.lock().unwrap().take() else { return };
+        for s in sections {
+            let listen_ip = s.listen.as_ref().and_then(|(l, _)| l.local_addr().ip());
+            let hub = Rc::new(Hub::new(Parts {
+                name: s.name,
+                local: s.local,
+                epoch: s.epoch,
+                mirrors: s.mirrors,
+                remotes: s.remotes.clone(),
+                listen_ip,
+                tls: s.tls,
+                max_frames: s.max_frames,
+                reloading: s.reloading,
+            }));
+            rt::spawn(link::bridge(hub.clone()));
+            if let Some((l, own)) = s.listen {
+                rt::spawn(link::accept(hub.clone(), l.local(&ThreadCtx { index: 0, threads: 1 })));
+                rt::spawn(link::handover(hub.clone(), own, s.teach));
+            }
+            for (name, addr) in s.remotes {
+                rt::spawn(link::connect(hub.clone(), name, addr));
+            }
+        }
+    }
+}
+
+/// The address a connection to our own listener goes to: an unspecified address means this
+/// machine, so loopback.
+fn connect_to(addr: SocketAddr) -> SocketAddr {
+    let ip = match addr.ip() {
+        IpAddr::V4(v) if v == Ipv4Addr::UNSPECIFIED => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(v) if v == Ipv6Addr::UNSPECIFIED => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    SocketAddr::new(ip, addr.port())
+}
+
+/// The copies of the stick tables that name `def`.
+fn mirrors_of(config: &Config, def: &PeersDef, tables: &StickTables) -> Result<Vec<Mirror>, String> {
+    let mut out = Vec::new();
+    for t in config.stick_tables.iter().filter(|t| t.peers.as_ref().is_some_and(|r| r.name == def.name)) {
+        let Some(table) = tables.get(&t.name) else {
+            return Err(format!("{}:{}: stick_tables.{}: the table is not built", t.file, t.line, t.name));
+        };
+        out.push(Mirror::new(table.clone(), t.recv_only).map_err(|e| format!("{}:{}: peers {}: {e}", t.file, t.line, def.name))?);
+    }
+    Ok(out)
+}
+
+/// The name of this machine, when `localpeer` is not set.
+fn system_name() -> String {
+    uniproxy_log::system_hostname().unwrap_or_default()
+}
+
+/// Checks the sections without opening anything: the tables must fit the protocol and the
+/// addresses must be IP addresses.
+pub(crate) fn check(config: &Config, threads: usize, dir: Option<&Path>) -> Result<(), String> {
+    if config.peers.is_empty() {
+        return Ok(());
+    }
+    let (tables, _) = tables(config, None, threads)?;
+    for def in &config.peers {
+        mirrors_of(config, def, &tables)?;
+        if let Some(t) = &def.tls {
+            tls::load(t, dir)?;
+        }
+    }
+    Ok(())
+}

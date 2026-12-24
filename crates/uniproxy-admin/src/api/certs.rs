@@ -38,7 +38,7 @@ impl CertFiles for Api<'_> {
     }
 }
 
-fn details_of(d: Details) -> CertDetails {
+pub(super) fn details_of(d: Details) -> CertDetails {
     CertDetails {
         serial: d.serial,
         not_before: d.not_before,

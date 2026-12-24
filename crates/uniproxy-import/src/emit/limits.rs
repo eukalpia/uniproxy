@@ -4,9 +4,10 @@
 use std::fmt::Write;
 use std::time::Duration;
 
-use uniproxy_config::model::{BandwidthDef, BandwidthWay};
+use uniproxy_config::model::{BandwidthDef, BandwidthWay, Congestion};
 
 use super::{quote, size};
+use crate::interp::quic::Http3Limits;
 use crate::interp::{Side, Tune};
 use crate::routes::Built;
 use crate::time::format_ms;
@@ -31,6 +32,7 @@ pub(super) fn limits(built: &Built) -> Option<String> {
         ("max_header_fields", number(t.max_header_fields)),
         ("http2", http2(t)),
         ("http2_upstream", upstream(t)),
+        ("http3", http3(&built.http3_limits)),
         ("sockets", block([("client", sockets(&t.client)), ("server", sockets(&t.server))])),
     ])?;
     Some(format!("limits: {limits}\n"))
@@ -56,6 +58,26 @@ fn upstream(t: &Tune) -> Option<String> {
         ("initial_window", bytes(t.server.window.or(t.window))),
         ("connection_window", bytes(t.server.connection_window)),
         ("glitches_threshold", number(t.server.glitches)),
+    ])
+}
+
+/// `limits.http3`: the QUIC settings of the global section and of the binds.
+fn http3(h: &Http3Limits) -> Option<String> {
+    let congestion = h.congestion.map(|c| {
+        quote(match c {
+            Congestion::Cubic => "cubic",
+            Congestion::NewReno => "newreno",
+            Congestion::Bbr => "bbr",
+        })
+    });
+    block([
+        ("max_streams", number(h.max_streams)),
+        ("connection_window", bytes(h.connection_window)),
+        ("send_window", bytes(h.send_window)),
+        ("idle_timeout", h.idle_timeout.map(|d| quote(&format_ms(d.as_millis() as u64)))),
+        ("congestion", congestion),
+        ("retry_from", number(h.retry_from)),
+        ("segmentation", h.segmentation.map(|on| on.to_string())),
     ])
 }
 

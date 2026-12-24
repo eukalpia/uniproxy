@@ -13,7 +13,7 @@ use uniproxy_route::SiteId;
 use uniproxy_rt as rt;
 use uniproxy_rules::LogLevel;
 
-use crate::client_conn::ClientConn;
+use crate::client_conn::{ClientConn, Speaks};
 use crate::ctx::ConnInfo;
 use crate::exchange::Exchange;
 use crate::log_line::{Line, LineSpec};
@@ -178,6 +178,7 @@ fn write_log(
         ex,
         txn,
         conn: conn.info(),
+        speaks: conn.speaks,
         came,
         timers: came.timers(&ex.stages, rt::now()),
     });
@@ -230,6 +231,7 @@ struct AccessInfo<'a> {
     ex: &'a Exchange,
     txn: Option<&'a Txn>,
     conn: ConnInfo<'a>,
+    speaks: Speaks,
     came: &'a Arrival,
     timers: Timers,
 }
@@ -400,7 +402,7 @@ impl uniproxy_acl::ctx::Ctx for LogCtx<'_> {
         Some((self.0.conn.peer.inet()?, self.0.conn.local?.inet()?))
     }
     fn front_conn(&self) -> Option<uniproxy_acl::ctx::FrontConn> {
-        Some(self.0.conn.front(self.0.version.starts_with("HTTP/2")))
+        Some(self.0.conn.front(self.0.speaks))
     }
     fn backend_conn(&self) -> Option<uniproxy_acl::ctx::BackConn> {
         self.0.ex.back.as_ref().map(|b| b.conn)
@@ -418,7 +420,12 @@ impl uniproxy_acl::ctx::Ctx for LogCtx<'_> {
         self.0.place.counter(name, arg)
     }
     fn fact(&self, which: Fact) -> Option<Sample<'_>> {
-        Known { place: self.0.place, came: self.0.came, txn: self.0.txn, ex: Some(self.0.ex), announced: self.0.conn.announced }.fact(which)
+        self.0
+            .conn
+            .tls
+            .and_then(|t| t.fact(which))
+            .or_else(|| self.0.ex.back.as_ref().and_then(|b| b.fact(which)))
+            .or_else(|| Known { place: self.0.place, came: self.0.came, txn: self.0.txn, ex: Some(self.0.ex), announced: self.0.conn.announced }.fact(which))
     }
     fn unique_id(&self) -> Option<&[u8]> {
         self.0.txn?.id()

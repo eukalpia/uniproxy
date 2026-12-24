@@ -10,6 +10,7 @@ use crate::book::{CertBook, Listing, Status};
 use crate::cert::{CertStore, ReloadableCerts};
 use crate::error::Error;
 use crate::info::Details;
+use crate::trust::Trust;
 
 /// The certificate files of the process. The admin endpoint shows and changes them.
 #[derive(Default)]
@@ -18,10 +19,11 @@ pub struct ServedCerts {
 }
 
 #[derive(Default)]
-struct State {
+pub(crate) struct State {
     book: CertBook,
     /// What the handshakes read, for each shelf of the book.
     resolvers: Vec<Arc<ReloadableCerts>>,
+    pub(crate) trust: Trust,
 }
 
 impl State {
@@ -90,7 +92,7 @@ impl ServedCerts {
         ListenerCerts { all: self.clone(), shelf: state.book.add_shelf(), resolver }
     }
 
-    fn state(&self) -> MutexGuard<'_, State> {
+    pub(crate) fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 

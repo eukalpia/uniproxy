@@ -10,7 +10,7 @@ use uniproxy_buf::Buf;
 use uniproxy_config::model::ProxyProtocol;
 use uniproxy_rt::{self as rt, AsyncStream, Leaving, LocalAccept, TcpStream};
 use uniproxy_rules::Vars;
-use uniproxy_tls::{Conn, ServerConfig, TlsStream};
+use uniproxy_tls::{Conn, TlsStream};
 
 use crate::announce::Client;
 use crate::gate::Gate;
@@ -45,7 +45,7 @@ impl From<ProxyProtocol> for SendProxy {
 /// The TLS side of a listener.
 #[derive(Clone)]
 pub struct Handshake {
-    pub config: Arc<ServerConfig>,
+    pub config: uniproxy_tls::ListenerTls,
     /// Time allowed for it.
     pub limit: Duration,
 }
@@ -132,7 +132,7 @@ async fn handle(client: TcpStream, mut visit: Reported, picker: &Picker, cfg: &T
     let client = match &cfg.tls {
         None => Conn::Plain(client),
         Some(tls) => {
-            let client = match TlsStream::accept_with(client, early.take(), |_| tls.config.clone(), tls.limit).await {
+            let client = match TlsStream::accept_with(client, early.take(), |_| tls.config.get(), tls.limit).await {
                 Ok(client) => client,
                 Err(e) => {
                     visit.failed(handshake_error(&e));

@@ -26,7 +26,7 @@ const TLS_GLOBAL_KEYS: &[&str] = &[
 const TCP_TLS_KEYS: &[&str] =
     &["cert", "key", "certs", "min_version", "max_version", "cipher_suites", "cipher_order", "curves", "tickets", "alpn", "client_auth"];
 
-const CLIENT_AUTH_KEYS: &[&str] = &["ca", "verify", "crl"];
+const CLIENT_AUTH_KEYS: &[&str] = &["ca", "verify", "crl", "ca_names"];
 
 const MANUAL_TLS_KEYS: &[&str] = &["cert", "key"];
 
@@ -156,7 +156,11 @@ pub(super) fn decode_client_auth(d: &mut Diags, node: &Node) -> Option<ClientAut
         Some(e) => Some(path_text(d, &e.value)?),
         None => None,
     };
-    Some(ClientAuth { ca: ca?, required: required_?, crl })
+    let ca_names = match get(entries, "ca_names") {
+        Some(e) => bool_value(d, &e.value)?,
+        None => true,
+    };
+    Some(ClientAuth { ca: ca?, required: required_?, crl, ca_names })
 }
 
 /// `listen.admin: {tls: {cert, key}, client_auth: {...}}`. Outer `None`: an error, already

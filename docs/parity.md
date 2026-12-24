@@ -10,10 +10,10 @@
 
 | Раздел | Всего | Готово | Частично | Заменено | Н/П | Todo | Прогресс |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Глобальная секция (3.x) | 319 | 51 | 14 | 21 | 102 | 131 | 36.4% |
+| Глобальная секция (3.x) | 319 | 57 | 17 | 22 | 110 | 113 | 41.9% |
 | Ключевые слова proxy (4.1 / 4.2) | 201 | 73 | 57 | 11 | 4 | 56 | 57.1% |
 | Действия правил (4.3 / 4.4) | 82 | 40 | 14 | 3 | 10 | 15 | 69.4% |
-| Опции bind (5.1) | 82 | 30 | 8 | 4 | 8 | 32 | 51.4% |
+| Опции bind (5.1) | 82 | 33 | 7 | 5 | 8 | 29 | 56.1% |
 | Опции server и default-server (5.2) | 129 | 65 | 20 | 2 | 5 | 37 | 62.1% |
 | Секция resolvers (5.3.2) | 7 | 3 | 3 | 1 | 0 | 0 | 78.6% |
 | Кеш (6.2) | 7 | 5 | 1 | 0 | 0 | 1 | 78.6% |
@@ -22,17 +22,17 @@
 | Конвертеры (7.3.1) | 181 | 168 | 2 | 0 | 2 | 9 | 94.4% |
 | Выборки: внутреннее состояние (7.3.2) | 62 | 49 | 2 | 0 | 0 | 11 | 80.6% |
 | Выборки: уровень 4 (7.3.3) | 239 | 167 | 54 | 0 | 1 | 17 | 81.5% |
-| Выборки: уровень 5 (7.3.4) | 116 | 48 | 2 | 0 | 26 | 40 | 54.4% |
+| Выборки: уровень 5 (7.3.4) | 116 | 70 | 8 | 0 | 26 | 12 | 82.2% |
 | Выборки: буфер, уровень 6 (7.3.5) | 32 | 23 | 3 | 0 | 0 | 6 | 76.6% |
-| Выборки: HTTP, уровень 7 (7.3.6) | 97 | 86 | 8 | 0 | 0 | 3 | 92.8% |
+| Выборки: HTTP, уровень 7 (7.3.6) | 97 | 88 | 6 | 0 | 0 | 3 | 93.8% |
 | Выборки: для разработчиков (7.3.7) | 14 | 0 | 0 | 0 | 0 | 14 | 0.0% |
-| Предопределённые ACL (7.4) | 23 | 21 | 1 | 0 | 0 | 1 | 93.5% |
+| Предопределённые ACL (7.4) | 23 | 22 | 0 | 0 | 0 | 1 | 95.7% |
 | Псевдонимы log-format, % (8.2.6) | 65 | 57 | 7 | 0 | 0 | 1 | 93.1% |
 | Фильтры (9.x) | 21 | 4 | 0 | 0 | 0 | 17 | 19.0% |
 | FastCGI-приложения (10.x) | 13 | 9 | 1 | 3 | 0 | 0 | 96.2% |
 | Параметры FastCGI по умолчанию (10.2) | 19 | 19 | 0 | 0 | 0 | 0 | 100.0% |
-| Stick-таблицы (11.1) | 44 | 10 | 28 | 1 | 0 | 5 | 56.8% |
-| Секция peers (11.2) | 11 | 0 | 0 | 0 | 0 | 11 | 0.0% |
+| Stick-таблицы (11.1) | 44 | 10 | 30 | 1 | 0 | 3 | 59.1% |
+| Секция peers (11.2) | 11 | 1 | 4 | 0 | 0 | 6 | 27.3% |
 | Секция traces (12.1) | 2 | 0 | 0 | 0 | 0 | 2 | 0.0% |
 | Секция userlist (12.2) | 3 | 2 | 0 | 1 | 0 | 0 | 100.0% |
 | Секция mailers (12.3) | 3 | 2 | 1 | 0 | 0 | 0 | 83.3% |
@@ -43,9 +43,9 @@
 | Секция acme (12.8) | 19 | 2 | 5 | 0 | 0 | 12 | 23.7% |
 | Секция healthcheck (12.9) | 21 | 13 | 6 | 0 | 0 | 2 | 76.2% |
 | HTTP hardening (12.10) | 1 | 0 | 0 | 1 | 0 | 0 | 100.0% |
-| Команды runtime API (management 9.3) | 154 | 44 | 42 | 0 | 4 | 64 | 43.3% |
+| Команды runtime API (management 9.3) | 154 | 44 | 55 | 0 | 7 | 48 | 48.6% |
 | Команды master CLI (management 9.4.1) | 10 | 0 | 0 | 0 | 0 | 10 | 0.0% |
-| **Итого** | **2035** | **1024** | **290** | **48** | **163** | **510** | **65.0%** |
+| **Итого** | **2035** | **1059** | **314** | **50** | **174** | **438** | **68.0%** |
 
 ## Обозначения статусов
 
@@ -112,8 +112,8 @@
 | `jwt.decrypt_alg_list` | 3.x (стр. 1850) | todo |  |  |
 | `jwt.decrypt_enc_list` | 3.x (стр. 1851) | todo |  |  |
 | `key-base` | 3.x (стр. 1852) | done | crates/uniproxy-import/src/certstore.rs (load, store_line) -> tls.certs {cert, key}; тесты: tests/cert_files.rs a_crt_store_key_elsewhere_in_a_set_is_a_pair_of_tls_certs, tests/bases.rs key_base_accepts_a_relative_key_that_sits_next_to_the_certificate; uniproxy/tests/cert_pairs.rs a_key_in_another_file_is_served_with_its_certificate | key-base задаёт каталог относительного ключа crt-store; ключ в другом месте становится парой {cert, key}. Ключ, не подходящий сертификату, — ошибка запуска с именами обоих файлов |
-| `limited-quic` | 3.x (стр. 1853) | todo |  |  |
-| `localpeer` | 3.x (стр. 1854) | todo |  |  |
+| `limited-quic` | 3.x (стр. 1853) | n/a | crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: limited_quic_is_nothing | нужен только OpenSSL без QUIC (USE_QUIC_OPENSSL_COMPAT); QUIC даёт rustls, импорт молча принимает |
+| `localpeer` | 3.x (стр. 1854) | partial | импорт: crates/uniproxy-import/src/peers.rs (localpeer); тест the_local_member_can_take_the_bind_address | имя задаётся в секции peers (localpeer); глобального localpeer и флага -L нет |
 | `log` | 3.x (стр. 1855) | partial | log.access -> crates/uniproxy-log; log.targets -> crates/uniproxy-syslog; тест access_log_records_each_request_and_escapes_paths, udp_target_on_localhost_gets_an_rfc3164_line | stdout, stderr, файл или только цели syslog и ring@ (буфер из rings); формат: default, json, httplog, clf или строка log-format; разбор по сайтам есть; log-profile не сделан |
 | `log-send-hostname` | 3.x (стр. 1856) | done | log.send_hostname -> crates/uniproxy-config/src/decode/log.rs, crates/uniproxy/src/services.rs (logger), crates/uniproxy-log/src/lib.rs (system_hostname); тесты udp_target_on_localhost_gets_an_rfc3164_line, global_log_send_hostname_with_name_is_that_name, send_hostname_defaults_to_run_node_or_system_and_takes_off_or_a_name | как в HAProxy, имя из параметра; без параметра — run.node, иначе имя машины; значения default и off — зарезервированы и не могут быть именем узла |
 | `log-tag` | 3.x (стр. 1857) | replaced | log.tag -> crates/uniproxy-config/src/decode/log.rs (LOG_KEYS), crates/uniproxy/src/services.rs (logger); тест log_tag_with_bad_characters_is_error | тег syslog, задаётся в log.tag; на уровне секции тега пока нет |
@@ -261,7 +261,7 @@
 | `tune.max-rules-at-once` | 3.x (стр. 2001) | todo |  |  |
 | `tune.memory.hot-size` | 3.x (стр. 2002) | n/a | crates/uniproxy-import/src/lib.rs (global: tune.*): предупреждение при импорте | кэш памяти HAProxy между потоками; UniProxy выделяет память средствами Rust, отдельного кэша нет |
 | `tune.pattern.cache-size` | 3.x (стр. 2003) | todo |  |  |
-| `tune.peers.max-updates-at-once` | 3.x (стр. 2004) | todo |  |  |
+| `tune.peers.max-updates-at-once` | 3.x (стр. 2004) | partial | crates/uniproxy-config/src/model/global.rs (peers_max_updates), decode/global.rs; тест peers_max_updates_is_a_limit_with_default_200; driver: crates/uniproxy/src/peers/link.rs | лимит в limits.peers_max_updates; импорт пока не переносит значение |
 | `tune.pipesize` | 3.x (стр. 2005) | n/a | нет | копирование в user space: splice и zero-copy не используются (см. nosplice) |
 | `tune.pool-high-fd-ratio` | 3.x (стр. 2006) | n/a | crates/uniproxy-import/src/lib.rs (global: tune.*): предупреждение при импорте | порог пула дескрипторов HAProxy; UniProxy пулов дескрипторов не держит |
 | `tune.pool-low-fd-ratio` | 3.x (стр. 2007) | n/a | crates/uniproxy-import/src/lib.rs (global: tune.*): предупреждение при импорте | порог пула дескрипторов HAProxy; UniProxy пулов дескрипторов не держит |
@@ -278,26 +278,26 @@
 | `tune.quic.be.stream.rxbuf` | 3.x (стр. 2018) | todo |  |  |
 | `tune.quic.be.tx.pacing` | 3.x (стр. 2019) | todo |  |  |
 | `tune.quic.be.tx.udp-gso` | 3.x (стр. 2020) | todo |  |  |
-| `tune.quic.fe.cc.cubic-min-losses` | 3.x (стр. 2021) | todo |  |  |
-| `tune.quic.fe.cc.hystart` | 3.x (стр. 2022) | todo |  |  |
-| `tune.quic.fe.cc.max-frame-loss` | 3.x (стр. 2023) | todo |  |  |
-| `tune.quic.fe.cc.max-win-size` | 3.x (стр. 2024) | todo |  |  |
-| `tune.quic.fe.cc.reorder-ratio` | 3.x (стр. 2025) | todo |  |  |
-| `tune.quic.fe.max-idle-timeout` | 3.x (стр. 2026) | todo |  |  |
+| `tune.quic.fe.cc.cubic-min-losses` | 3.x (стр. 2021) | n/a | crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте) | порог потерь Cubic задаёт алгоритм UniProxy; при импорте предупреждение с именем |
+| `tune.quic.fe.cc.hystart` | 3.x (стр. 2022) | n/a | crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте) | HyStart++ UniProxy не переключает; при импорте предупреждение с именем |
+| `tune.quic.fe.cc.max-frame-loss` | 3.x (стр. 2023) | n/a | crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте) | предел потерянных кадров UniProxy не задаёт; при импорте предупреждение с именем |
+| `tune.quic.fe.cc.max-win-size` | 3.x (стр. 2024) | done | crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.send_window | предел окна соединения; память передачи на все соединения — отдельная настройка (mem.tx-max) |
+| `tune.quic.fe.cc.reorder-ratio` | 3.x (стр. 2025) | n/a | crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте) | порог переупорядочивания UniProxy задаёт сам; при импорте предупреждение с именем |
+| `tune.quic.fe.max-idle-timeout` | 3.x (стр. 2026) | done | crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.idle_timeout | 0 (в HAProxy без тайм-аута) становится 10m с предупреждением; UniProxy тайм-аут не отключает |
 | `tune.quic.fe.sec.glitches-threshold` | 3.x (стр. 2027) | todo |  |  |
-| `tune.quic.fe.sec.retry-threshold` | 3.x (стр. 2028) | todo |  |  |
-| `tune.quic.fe.sock-per-conn` | 3.x (стр. 2029) | todo |  |  |
+| `tune.quic.fe.sec.retry-threshold` | 3.x (стр. 2028) | partial | crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_retry_threshold_is_counted_per_thread_and_says_so; limits.http3.retry_from | HAProxy считает полуоткрытые рукопожатия по фронтенду, UniProxy по каждому потоку: порог применён к каждому |
+| `tune.quic.fe.sock-per-conn` | 3.x (стр. 2029) | replaced | crates/uniproxy-import/src/interp/quic.rs (предупреждение), crates/uniproxy-import/tests/quic.rs: the_socket_and_the_algorithm_only_tuning_are_warnings | сокет соединения выбирает поток; при импорте предупреждение |
 | `tune.quic.fe.stream.data-ratio` | 3.x (стр. 2030) | todo |  |  |
-| `tune.quic.fe.stream.max-concurrent` | 3.x (стр. 2031) | todo |  |  |
+| `tune.quic.fe.stream.max-concurrent` | 3.x (стр. 2031) | done | crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.max_streams | больше 10000 — 10000, с предупреждением |
 | `tune.quic.fe.stream.max-total` | 3.x (стр. 2032) | todo |  |  |
-| `tune.quic.fe.stream.rxbuf` | 3.x (стр. 2033) | todo |  |  |
-| `tune.quic.fe.tx.pacing` | 3.x (стр. 2034) | todo |  |  |
-| `tune.quic.fe.tx.udp-gso` | 3.x (стр. 2035) | todo |  |  |
-| `tune.quic.interop` | 3.x (стр. 2036) | todo |  |  |
-| `tune.quic.listen` | 3.x (стр. 2037) | todo |  |  |
+| `tune.quic.fe.stream.rxbuf` | 3.x (стр. 2033) | done | crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.connection_window | окно всего соединения, не окно одного потока; 0 (авто в HAProxy) не переносится |
+| `tune.quic.fe.tx.pacing` | 3.x (стр. 2034) | n/a | crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте) | темп отправки UniProxy задаёт сам; при импорте предупреждение с именем |
+| `tune.quic.fe.tx.udp-gso` | 3.x (стр. 2035) | done | crates/uniproxy-import/src/interp/quic.rs (global), crates/uniproxy-import/tests/quic.rs: the_global_quic_settings_go_to_limits; limits.http3.segmentation |  |
+| `tune.quic.interop` | 3.x (стр. 2036) | n/a | crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте) | тестов совместимости QUIC нет; при импорте предупреждение с именем |
+| `tune.quic.listen` | 3.x (стр. 2037) | done | crates/uniproxy-import/src/routes/http3.rs (finish), crates/uniproxy-import/tests/quic.rs: listen_off_means_no_listener | off: listen.http3 не пишется, предупреждение; клиенты остаются на HTTPS |
 | `tune.quic.mem.tx-max` | 3.x (стр. 2038) | todo |  |  |
 | `tune.quic.sec.stateless-reset-rate` | 3.x (стр. 2039) | todo |  |  |
-| `tune.quic.zero-copy-fwd-send` | 3.x (стр. 2040) | todo |  |  |
+| `tune.quic.zero-copy-fwd-send` | 3.x (стр. 2040) | n/a | crates/uniproxy-import/src/interp/quic.rs (NOT_TAKEN, предупреждение при импорте) | копирование при передаче UniProxy выбирает сам; при импорте предупреждение с именем |
 | `tune.renice.runtime` | 3.x (стр. 2041) | todo |  |  |
 | `tune.renice.startup` | 3.x (стр. 2042) | todo |  |  |
 | `tune.rcvbuf.backend` | 3.x (стр. 2043) | done | limits.sockets.server.rcvbuf -> crates/uniproxy-io/src/sockbuf.rs (apply_server, в tcp_for_with); тест: uniproxy-import tests/tune_sockets.rs frontend_and_backend_name_the_client_and_server_sides | соединения к серверам |
@@ -732,7 +732,7 @@
 | `nbconn` | 5.1 (стр. 18822) | todo |  |  |
 | `nice` | 5.1 (стр. 18832) | todo |  |  |
 | `no-alpn` | 5.1 (стр. 18845) | done | crates/uniproxy-import/src/interp/bind_opts.rs | в TCP отменяет alpn; у HTTPS протоколы не выбираются на bind |
-| `no-ca-names` | 5.1 (стр. 18855) | partial | предупреждение: crates/uniproxy-import/src/interp/bind_opts.rs; тест no_ca_names_only_tunes_so_it_is_a_warning_and_the_conversion_goes_on | UniProxy всегда присылает имена CA в CertificateRequest |
+| `no-ca-names` | 5.1 (стр. 18855) | done | crates/uniproxy-import/src/interp/bind_opts.rs, crates/uniproxy-import/src/routes/bind_tls.rs -> client_auth.ca_names: false (crates/uniproxy-config/src/model/tls.rs); тесты no_ca_names_turns_off_the_names_of_the_request (uniproxy-import/tests/listen.rs), no_ca_names_only_tunes_so_it_is_a_warning_and_the_conversion_goes_on, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked (uniproxy/tests/client_ca.rs) | только строка bind с verify и ca-file; в ssl-default-bind-options не принимается; без verify — предупреждение |
 | `no-sslv3` | 5.1 (стр. 18860) | replaced | crates/uniproxy-tls/src/server.rs: TLS 1.2 и 1.3 только (rustls) | SSLv3 не поддерживается никогда |
 | `no-strict-sni` | 5.1 (стр. 18868) | done | tls.default_cert; тест no_strict_sni_keeps_the_default | как purge server, для всех серверов бэкенда |
 | `no-tls-tickets` | 5.1 (стр. 18875) | done | tls.tickets: false -> crates/uniproxy-tls/src/server.rs (server_config_params); тест resumption_works_with_tickets_on_and_with_tickets_off | без ключа билетов возобновление идёт через кеш сессий на сервере, как в HAProxy |
@@ -743,9 +743,9 @@
 | `npn` | 5.1 (стр. 18917) | todo |  |  |
 | `prefer-client-ciphers` | 5.1 (стр. 18931) | done | tls.cipher_order: client -> crates/uniproxy-tls/src/server.rs (server_config_params); тесты a_list_is_in_the_order_of_the_server, the_order_that_counts_is_the_configured_one | порядок клиента у нас по умолчанию; свой список шифров импортёр переносит с cipher_order: server |
 | `proto` | 5.1 (стр. 18946) | todo |  |  |
-| `quic-cc-algo` | 5.1 (стр. 18979) | todo |  |  |
-| `quic-force-retry` | 5.1 (стр. 19010) | todo |  |  |
-| `quic-socket` | 5.1 (стр. 19026) | todo |  |  |
+| `quic-cc-algo` | 5.1 (стр. 18979) | done | crates/uniproxy-import/src/interp/quic.rs (parse_cc, option), crates/uniproxy-import/tests/quic.rs: the_keywords_of_the_bind_go_to_limits; limits.http3.congestion и send_window | nocc (отладка) не переносится: берётся cubic, с предупреждением |
+| `quic-force-retry` | 5.1 (стр. 19010) | done | crates/uniproxy-import/src/interp/quic.rs (option), crates/uniproxy-import/tests/quic.rs: the_keywords_of_the_bind_go_to_limits; limits.http3.retry_from | retry_from: 0 на каждое соединение; tune.quic.fe.sec.retry-threshold тогда не действует |
+| `quic-socket` | 5.1 (стр. 19026) | replaced | crates/uniproxy-import/src/interp/quic.rs (option, предупреждение), crates/uniproxy-import/tests/quic.rs: the_socket_and_the_algorithm_only_tuning_are_warnings | сокет соединения выбирает поток, опция не нужна; при импорте предупреждение |
 | `severity-output` | 5.1 (стр. 19038) | todo |  |  |
 | `shards` | 5.1 (стр. 19050) | todo |  |  |
 | `sigalgs` | 5.1 (стр. 19080) | todo |  |  |
@@ -1195,7 +1195,7 @@
 | `prio_offset` | 7.3.2 (стр. 25204) | partial | crates/uniproxy-acl/src/fetch/process.rs; тест constants_for_one_process_and_one_thread_group | set-priority-offset не реализован (отвергается при загрузке), значение всегда 0 (значение по умолчанию HAProxy) |
 | `proc` | 7.3.2 (стр. 25205) | done | crates/uniproxy-acl/src/fetch/process.rs; тест constants_for_one_process_and_one_thread_group |  |
 | `queue` | 7.3.2 (стр. 25206) | done | crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs; тест rules_count_the_servers_of_any_backend_by_its_name (crates/uniproxy-http/tests/facts.rs) |  |
-| `quic_enabled` | 7.3.2 (стр. 25207) | done | crates/uniproxy-acl/src/fetch/process.rs; тест constants_for_one_process_and_one_thread_group | QUIC не реализован, значение всегда false |
+| `quic_enabled` | 7.3.2 (стр. 25207) | done | crates/uniproxy-acl/src/fetch/process.rs (quic из listen.http3: crates/uniproxy/src/main.rs); тест what_the_program_says_of_itself (crates/uniproxy-acl/tests/fetch_process.rs) |  |
 | `rand` | 7.3.2 (стр. 25208) | done | crates/uniproxy-acl/src/fetch/misc.rs; тест rand_stays_in_range_and_covers_it |  |
 | `srv_conn` | 7.3.2 (стр. 25209) | done | crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs; тест rules_count_the_servers_of_any_backend_by_its_name (crates/uniproxy-http/tests/facts.rs) |  |
 | `srv_conn_free` | 7.3.2 (стр. 25210) | done | crates/uniproxy-core/src/lb/counters.rs, crates/uniproxy-http/src/place.rs; тест rules_count_the_servers_of_any_backend_by_its_name (crates/uniproxy-http/tests/facts.rs) |  |
@@ -1506,20 +1506,20 @@
 | `ssl_bc_server_traffic_secret_0` | 7.3.4 (стр. 27464) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
 | `ssl_bc_session_id` | 7.3.4 (стр. 27465) | n/a | нет | rustls does not expose the TLS session ID |
 | `ssl_bc_session_key` | 7.3.4 (стр. 27466) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
-| `ssl_bc_sni` | 7.3.4 (стр. 27467) | todo |  |  |
+| `ssl_bc_sni` | 7.3.4 (стр. 27467) | done | crates/uniproxy-acl/src/fetch/conn.rs (ssl_bc_sni); тесты uniproxy-acl/tests/tls_facts.rs sni_to_the_backend_and_the_certificate_name, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend | SNI, посланный TLS-бэкенду; у TCP-правил бэкенда нет |
 | `ssl_bc_unique_id` | 7.3.4 (стр. 27468) | n/a | нет | rustls does not expose the TLS unique channel binding |
 | `ssl_bc_use_keysize` | 7.3.4 (стр. 27469) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_bc_follows_the_backend_tls_session |  |
-| `ssl_c_ca_err` | 7.3.4 (стр. 27470) | todo |  |  |
-| `ssl_c_ca_err_depth` | 7.3.4 (стр. 27471) | todo |  |  |
-| `ssl_c_chain_der` | 7.3.4 (стр. 27472) | todo |  |  |
+| `ssl_c_ca_err` | 7.3.4 (стр. 27470) | partial | crates/uniproxy-acl/src/fetch/cert.rs (zero); тест uniproxy-acl/tests/tls_facts.rs the_client_errors_are_zero_on_tls_and_absent_without_it | 0 на TLS, см. ssl_c_err; ca-ignore-err не переносится |
+| `ssl_c_ca_err_depth` | 7.3.4 (стр. 27471) | partial | crates/uniproxy-acl/src/fetch/cert.rs (zero); тест uniproxy-acl/tests/tls_facts.rs the_client_errors_are_zero_on_tls_and_absent_without_it | 0 на TLS, см. ssl_c_err |
+| `ssl_c_chain_der` | 7.3.4 (стр. 27472) | partial | crates/uniproxy-acl/src/fetch/cert/chain.rs; тесты uniproxy-acl/tests/tls_facts.rs the_client_chain_and_its_root, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend | цепочка, которую клиент прислал, DER подряд, лист первым; на возобновлённой сессии не проверено; хранится только если правило читает цепочку |
 | `ssl_c_der` | 7.3.4 (стр. 27473) | done | crates/uniproxy-acl/src/fetch/conn.rs (ssl_c_der); тест ssl_c_der_is_the_client_certificate_as_der_and_only_on_tls | DER клиентского сертификата из рукопожатия |
-| `ssl_c_err` | 7.3.4 (стр. 27474) | todo |  |  |
+| `ssl_c_err` | 7.3.4 (стр. 27474) | partial | crates/uniproxy-acl/src/fetch/cert.rs (zero); тест uniproxy-acl/tests/tls_facts.rs the_client_errors_are_zero_on_tls_and_absent_without_it | 0 на TLS: неверный сертификат срывает рукопожатие до правил; crt-ignore-err не переносится |
 | `ssl_c_i_dn` | 7.3.4 (стр. 27475) | done | crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values |  |
 | `ssl_c_key_alg` | 7.3.4 (стр. 27476) | done | crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values |  |
 | `ssl_c_notafter` | 7.3.4 (стр. 27477) | done | crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values |  |
 | `ssl_c_notbefore` | 7.3.4 (стр. 27478) | done | crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values |  |
 | `ssl_c_policies` | 7.3.4 (стр. 27479) | done | crates/uniproxy-acl/src/fetch/cert.rs (policies); тесты policies_list_every_oid_or_the_one_asked_for, a_certificate_without_policies_or_a_client_without_one_gives_no_sample | OID через запятую; с аргументом только совпавший OID; повторное расширение дает отсутствие значения |
-| `ssl_c_r_dn` | 7.3.4 (стр. 27480) | todo |  |  |
+| `ssl_c_r_dn` | 7.3.4 (стр. 27480) | done | crates/uniproxy-acl/src/fetch/cert/chain.rs (root_dn); тесты uniproxy-acl/tests/tls_facts.rs the_client_chain_and_its_root, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend | корень: издатель последнего сертификата пути по присланной цепочке; корневой CA, посланный клиентом, даёт то же имя |
 | `ssl_c_s_dn` | 7.3.4 (стр. 27481) | done | crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values |  |
 | `ssl_c_san` | 7.3.4 (стр. 27482) | done | crates/uniproxy-acl/src/fetch/cert.rs (san), fetch/cert/san.rs; тесты san_of_the_openssl_certificate_is_openssl_text, san_kinds_that_rcgen_can_make | как GENERAL_NAME_print; повторное расширение SAN дает отсутствие значения (HAProxy берет первое) |
 | `ssl_c_serial` | 7.3.4 (стр. 27483) | done | crates/uniproxy-acl/src/fetch/cert.rs; тест haproxy_regtest_certificate_gives_the_regtest_values |  |
@@ -1542,51 +1542,51 @@
 | `ssl_fc_alg_keysize` | 7.3.4 (стр. 27500) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_fc_session_fields_describe_the_negotiated_session |  |
 | `ssl_fc_alpn` | 7.3.4 (стр. 27501) | done | crates/uniproxy-acl/src/fetch/conn.rs; тест ssl_fetches_follow_context |  |
 | `ssl_fc_cipher` | 7.3.4 (стр. 27502) | partial | crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_fc_session_fields_describe_the_negotiated_session, negotiated_session_reports_version_cipher_and_resumption_on_both_sides | OpenSSL-имена только для наборов шифров rustls; другие наборы дают отсутствие значения |
-| `ssl_fc_cipherlist_bin` | 7.3.4 (стр. 27503) | todo |  |  |
-| `ssl_fc_cipherlist_hex` | 7.3.4 (стр. 27504) | todo |  |  |
-| `ssl_fc_cipherlist_str` | 7.3.4 (стр. 27505) | todo |  |  |
-| `ssl_fc_cipherlist_xxh` | 7.3.4 (стр. 27506) | todo |  |  |
+| `ssl_fc_cipherlist_bin` | 7.3.4 (стр. 27503) | done | crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs ciphers_as_sent_and_without_grease, crates/uniproxy/tests/tcp_tls_facts.rs | ClientHello как прислан; нет tune.ssl.capture-buffer-size: значение есть, когда правило его читает, без обрезки |
+| `ssl_fc_cipherlist_hex` | 7.3.4 (стр. 27504) | done | crates/uniproxy-acl/src/fetch/hello.rs; тесты uniproxy-acl/tests/tls_facts.rs ciphers_as_sent_and_without_grease, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend | заглавные hex, как dump_binary |
+| `ssl_fc_cipherlist_str` | 7.3.4 (стр. 27505) | partial | crates/uniproxy-acl/src/fetch/hello.rs, suite_names.rs; тест uniproxy-acl/tests/tls_facts.rs ciphers_as_sent_and_without_grease | имена OpenSSL из таблицы; id вне таблицы печатаются как UNKNOWN(xxxx), а HAProxy назвал бы их |
+| `ssl_fc_cipherlist_xxh` | 7.3.4 (стр. 27506) | done | crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs ciphers_as_sent_and_without_grease | XXH64 всего списка, с GREASE; без tune.ssl.capture-buffer-size |
 | `ssl_fc_client_early_traffic_secret` | 7.3.4 (стр. 27507) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
 | `ssl_fc_client_handshake_traffic_secret` | 7.3.4 (стр. 27508) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
 | `ssl_fc_client_random` | 7.3.4 (стр. 27509) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
 | `ssl_fc_client_traffic_secret_0` | 7.3.4 (стр. 27510) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
-| `ssl_fc_crtname` | 7.3.4 (стр. 27511) | todo |  |  |
+| `ssl_fc_crtname` | 7.3.4 (стр. 27511) | done | crates/uniproxy-acl/src/fetch/conn.rs (ssl_fc_crtname); тесты uniproxy-acl/tests/tls_facts.rs sni_to_the_backend_and_the_certificate_name, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend | имя из конфигурации (файл или псевдоним); сертификат без имени (add_pem) — отсутствие значения |
 | `ssl_fc_curve` | 7.3.4 (стр. 27512) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты the_rules_see_the_session_and_the_certificate_that_the_client_is_shown, front_curve_is_the_group_name_of_openssl_3_2 | имена групп OpenSSL 3.2 (x25519, secp256r1, secp384r1); при возобновлённой сессии значения нет |
 | `ssl_fc_early_exporter_secret` | 7.3.4 (стр. 27513) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
-| `ssl_fc_ecformats_bin` | 7.3.4 (стр. 27514) | todo |  |  |
-| `ssl_fc_eclist_bin` | 7.3.4 (стр. 27515) | todo |  |  |
+| `ssl_fc_ecformats_bin` | 7.3.4 (стр. 27514) | done | crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs lists_and_the_version_of_the_hello | список форматов точек без байта длины |
+| `ssl_fc_eclist_bin` | 7.3.4 (стр. 27515) | done | crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs lists_and_the_version_of_the_hello | список групп как прислан, фильтр убирает GREASE |
 | `ssl_fc_err` | 7.3.4 (стр. 27516) | done | crates/uniproxy-acl/src/fetch/conn.rs (ssl_fc_err); тест tls_connections_report_no_error_and_no_early_data | всегда 0 на TLS: соединение с ошибкой рукопожатия до правил не доходит |
 | `ssl_fc_err_str` | 7.3.4 (стр. 27517) | done | crates/uniproxy-acl/src/fetch/conn.rs (ssl_err_str); тест tls_connections_report_no_error_and_no_early_data | HAProxy дает строку только для ненулевого кода: значения нет |
 | `ssl_fc_exporter_secret` | 7.3.4 (стр. 27518) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
-| `ssl_fc_extlist_bin` | 7.3.4 (стр. 27519) | todo |  |  |
+| `ssl_fc_extlist_bin` | 7.3.4 (стр. 27519) | done | crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs lists_and_the_version_of_the_hello | типы расширений по порядку, по 2 байта; HAProxy обрезает по capture-buffer-size |
 | `ssl_fc_has_crt` | 7.3.4 (стр. 27520) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_fc_has_crt_is_the_presence_of_a_client_certificate |  |
 | `ssl_fc_has_early` | 7.3.4 (стр. 27521) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_fc_session_fields_describe_the_negotiated_session |  |
 | `ssl_fc_has_sni` | 7.3.4 (стр. 27522) | done | crates/uniproxy-acl/src/fetch/conn.rs; тест ssl_fetches_follow_context |  |
 | `ssl_fc_is_resumed` | 7.3.4 (стр. 27523) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_fc_is_resumed_follows_the_session, negotiated_session_reports_version_cipher_and_resumption_on_both_sides |  |
 | `ssl_fc_npn` | 7.3.4 (стр. 27524) | n/a | нет | NPN не поддерживается: rustls реализует только ALPN |
 | `ssl_fc_protocol` | 7.3.4 (стр. 27525) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_fc_session_fields_describe_the_negotiated_session, ssl_fc_session_fetches_fail_on_a_plain_connection, negotiated_session_reports_version_cipher_and_resumption_on_both_sides, tls_facts_reach_request_rules_and_the_backend |  |
-| `ssl_fc_protocol_hello_id` | 7.3.4 (стр. 27526) | todo |  |  |
+| `ssl_fc_protocol_hello_id` | 7.3.4 (стр. 27526) | done | crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs lists_and_the_version_of_the_hello | legacy_version ClientHello (0x0303 для TLS 1.3 клиентов) |
 | `ssl_fc_server_handshake_traffic_secret` | 7.3.4 (стр. 27527) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
 | `ssl_fc_server_random` | 7.3.4 (стр. 27528) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
 | `ssl_fc_server_traffic_secret_0` | 7.3.4 (стр. 27529) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
 | `ssl_fc_session_id` | 7.3.4 (стр. 27530) | n/a | нет | rustls does not expose the TLS session ID |
 | `ssl_fc_session_key` | 7.3.4 (стр. 27531) | n/a | нет | rustls does not hand them out, and a proxy must not put them in a log |
-| `ssl_fc_sigalgs_bin` | 7.3.4 (стр. 27532) | todo |  |  |
+| `ssl_fc_sigalgs_bin` | 7.3.4 (стр. 27532) | done | crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs lists_and_the_version_of_the_hello | список алгоритмов подписи как прислан |
 | `ssl_fc_sni` | 7.3.4 (стр. 27533) | done | crates/uniproxy-acl/src/fetch/conn.rs; тест ssl_fetches_follow_context |  |
-| `ssl_fc_supported_versions_bin` | 7.3.4 (стр. 27534) | todo |  |  |
+| `ssl_fc_supported_versions_bin` | 7.3.4 (стр. 27534) | done | crates/uniproxy-acl/src/fetch/hello.rs; тест uniproxy-acl/tests/tls_facts.rs lists_and_the_version_of_the_hello | список версий без байта длины |
 | `ssl_fc_unique_id` | 7.3.4 (стр. 27535) | n/a | нет | rustls does not expose the TLS unique channel binding |
 | `ssl_fc_use_keysize` | 7.3.4 (стр. 27536) | done | crates/uniproxy-acl/src/fetch/conn.rs; тесты ssl_fc_session_fields_describe_the_negotiated_session |  |
-| `ssl_s_chain_der` | 7.3.4 (стр. 27537) | todo |  |  |
-| `ssl_s_der` | 7.3.4 (стр. 27538) | todo |  |  |
-| `ssl_s_i_dn` | 7.3.4 (стр. 27539) | todo |  |  |
-| `ssl_s_key_alg` | 7.3.4 (стр. 27540) | todo |  |  |
-| `ssl_s_notafter` | 7.3.4 (стр. 27541) | todo |  |  |
-| `ssl_s_notbefore` | 7.3.4 (стр. 27542) | todo |  |  |
-| `ssl_s_s_dn` | 7.3.4 (стр. 27543) | todo |  |  |
-| `ssl_s_serial` | 7.3.4 (стр. 27544) | todo |  |  |
-| `ssl_s_sha1` | 7.3.4 (стр. 27545) | todo |  |  |
-| `ssl_s_sig_alg` | 7.3.4 (стр. 27546) | todo |  |  |
-| `ssl_s_version` | 7.3.4 (стр. 27547) | todo |  |  |
+| `ssl_s_chain_der` | 7.3.4 (стр. 27537) | partial | crates/uniproxy-acl/src/fetch/cert/chain.rs; тесты uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain | цепочка бэкенда как он её прислал; на возобновлённой сессии не проверено; хранится только если правило читает цепочку |
+| `ssl_s_der` | 7.3.4 (стр. 27538) | done | crates/uniproxy-acl/src/fetch/cert/server.rs; тесты uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend | сертификат бэкенда (TLS-бэкенд); у TCP-правил бэкенда нет |
+| `ssl_s_i_dn` | 7.3.4 (стр. 27539) | done | crates/uniproxy-acl/src/fetch/cert/server.rs; тест uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain | сертификат бэкенда (TLS-бэкенд) |
+| `ssl_s_key_alg` | 7.3.4 (стр. 27540) | done | crates/uniproxy-acl/src/fetch/cert/server.rs; тест uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain | сертификат бэкенда (TLS-бэкенд) |
+| `ssl_s_notafter` | 7.3.4 (стр. 27541) | done | crates/uniproxy-acl/src/fetch/cert/server.rs; тест uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain | сертификат бэкенда (TLS-бэкенд) |
+| `ssl_s_notbefore` | 7.3.4 (стр. 27542) | done | crates/uniproxy-acl/src/fetch/cert/server.rs; тест uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain | сертификат бэкенда (TLS-бэкенд) |
+| `ssl_s_s_dn` | 7.3.4 (стр. 27543) | done | crates/uniproxy-acl/src/fetch/cert/server.rs; тесты uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain, uniproxy-http/tests/tls_facts.rs the_rules_see_the_hello_the_chain_the_shown_certificate_and_the_backend | сертификат бэкенда (TLS-бэкенд) |
+| `ssl_s_serial` | 7.3.4 (стр. 27544) | done | crates/uniproxy-acl/src/fetch/cert/server.rs; тест uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain | сертификат бэкенда (TLS-бэкенд) |
+| `ssl_s_sha1` | 7.3.4 (стр. 27545) | done | crates/uniproxy-acl/src/fetch/cert/server.rs; тест uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain | сертификат бэкенда (TLS-бэкенд) |
+| `ssl_s_sig_alg` | 7.3.4 (стр. 27546) | done | crates/uniproxy-acl/src/fetch/cert/server.rs; тест uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain | сертификат бэкенда (TLS-бэкенд) |
+| `ssl_s_version` | 7.3.4 (стр. 27547) | done | crates/uniproxy-acl/src/fetch/cert/server.rs; тест uniproxy-acl/tests/tls_facts.rs the_backend_certificate_is_the_first_of_its_chain | сертификат бэкенда (TLS-бэкенд) |
 | `txn.timer.user` | 7.3.4 (стр. 27548) | done | crates/uniproxy-acl/src/fetch/timer.rs; тесты each_timer_has_its_fetch, the_rules_see_the_times_so_far | в правилах показывает время к этому моменту |
 
 ## Выборки: буфер, уровень 6 (7.3.5)
@@ -1684,8 +1684,8 @@
 | `req.timer.idle` | 7.3.6 (стр. 29098) | done | crates/uniproxy-acl/src/fetch/timer.rs; тесты each_timer_has_its_fetch, the_rules_see_the_times_so_far |  |
 | `req.timer.queue` | 7.3.6 (стр. 29099) | done | crates/uniproxy-acl/src/fetch/timer.rs; тесты each_timer_has_its_fetch, the_rules_see_the_times_so_far |  |
 | `req.timer.tq` | 7.3.6 (стр. 29100) | done | crates/uniproxy-acl/src/fetch/timer.rs; тесты each_timer_has_its_fetch, the_rules_see_the_times_so_far |  |
-| `req.ver` | 7.3.6 (стр. 29101) | partial | crates/uniproxy-acl/src/fetch/http.rs; тест req_ver_is_major_dot_minor_or_fails | запросы HTTP/2 приходят как 1.1 (crates/uniproxy-http/src/h2/request.rs), HAProxy отдаёт 2.0 |
-| `req_ver` | 7.3.6 (стр. 29102) | partial | crates/uniproxy-acl/src/fetch/http.rs; тест req_ver_is_major_dot_minor_or_fails | запросы HTTP/2 приходят как 1.1 (crates/uniproxy-http/src/h2/request.rs), HAProxy отдаёт 2.0 |
+| `req.ver` | 7.3.6 (стр. 29101) | done | crates/uniproxy-acl/src/fetch/http.rs, crates/uniproxy-http/src/ctx.rs; тесты req_ver_is_major_dot_minor_or_fails, h2c_requests_report_http_version_2, rules_and_the_log_know_the_version |  |
+| `req_ver` | 7.3.6 (стр. 29102) | done | crates/uniproxy-acl/src/fetch/http.rs, crates/uniproxy-http/src/ctx.rs; тесты req_ver_is_major_dot_minor_or_fails, h2c_requests_report_http_version_2, rules_and_the_log_know_the_version |  |
 | `request_date` | 7.3.6 (стр. 29103) | done | crates/uniproxy-acl/src/fetch/timer.rs; тест the_dates_come_in_three_units |  |
 | `res.body` | 7.3.6 (стр. 29104) | todo |  |  |
 | `res.body_len` | 7.3.6 (стр. 29105) | todo |  |  |
@@ -1764,7 +1764,7 @@
 | `HTTP_1.0` | 7.4 (стр. 30070) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls; тест req_ver_is_major_dot_minor_or_fails | тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно |
 | `HTTP_1.1` | 7.4 (стр. 30071) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls; тест req_ver_is_major_dot_minor_or_fails | тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно |
 | `HTTP_2.0` | 7.4 (стр. 30072) | done | crates/uniproxy-acl/src/cond/predefined.rs, crates/uniproxy-http/src/ctx.rs (http_version); тест h2c_requests_report_http_version_2 |  |
-| `HTTP_3.0` | 7.4 (стр. 30073) | partial | crates/uniproxy-acl/src/cond/predefined.rs (PREDEFINED); тест predefined_http_is_true_for_a_request_with_a_version_only (crates/uniproxy-acl/tests/cond.rs) | HTTP/3 не поддерживается: выражение компилируется, но ни один запрос не совпадает |
+| `HTTP_3.0` | 7.4 (стр. 30073) | done | crates/uniproxy-acl/src/cond/predefined.rs (PREDEFINED: req.ver -m str 3.0); crates/uniproxy-http/src/ctx.rs (http_version: Speaks::Http3 -> 3.0); тест rules_and_the_log_know_the_version (crates/uniproxy-http/tests/http3.rs) |  |
 | `HTTP_CONTENT` | 7.4 (стр. 30074) | done | crates/uniproxy-acl/src/cond/predefined.rs (PREDEFINED); тест predefined_http_content_needs_a_content_length_above_zero (crates/uniproxy-acl/tests/cond.rs) |  |
 | `HTTP_URL_ABS` | 7.4 (стр. 30075) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls | тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно |
 | `HTTP_URL_SLASH` | 7.4 (стр. 30076) | done | crates/uniproxy-acl/src/cond.rs (PREDEFINED); тест predefined_acls | тест с заглушками fetch (cond.rs set()), реальные fetch покрыты отдельно |
@@ -1948,8 +1948,8 @@
 | `expire` | 11.1 (стр. 33295) | done | stick_tables, crates/uniproxy-stick; тест stick_tables_track_and_limit_like_haproxy |  |
 | `brates-factor` | 11.1 (стр. 33308) | todo |  |  |
 | `nopurge` | 11.1 (стр. 33316) | partial | crates/uniproxy-stick/src/schema.rs (nopurge); тестов поведения нет | модель и тесты; правила её ещё не используют |
-| `recv-only` | 11.1 (стр. 33328) | todo |  |  |
-| `peers` | 11.1 (стр. 33340) | todo |  |  |
+| `recv-only` | 11.1 (стр. 33328) | partial | crates/uniproxy-config/src/decode/stick.rs (recv_only); crates/uniproxy/src/peers/mirror.rs (push_local); тесты recv_only_is_a_stick_table_option_that_needs_peers, recv_only_on_a_table_with_peers_is_kept | локальные изменения не отправляются; conn_cur от других не принимается (в HAProxy с recv-only принимается) |
+| `peers` | 11.1 (стр. 33340) | partial | crates/uniproxy-config/src/decode/stick.rs (PeersRef); crates/uniproxy/src/peers/mirror.rs; тесты a_stick_table_takes_the_peers_section_it_syncs_with, a_reference_to_an_undeclared_section_is_an_error_at_its_place; импорт: routes/stick.rs; тест a_stick_table_with_peers_keeps_its_section | ссылка на секцию; имена таблиц общие, без пространства имён секции как в HAProxy |
 | `srvkey` | 11.1 (стр. 33348) | todo |  |  |
 | `store` | 11.1 (стр. 33359) | done | stick_tables: -> crates/uniproxy-http/src/stick/state.rs; тест stick_tables_track_and_limit_like_haproxy |  |
 | `write-to` | 11.1 (стр. 33376) | todo |  |  |
@@ -1986,15 +1986,15 @@
 
 | Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
 |---|---|---|---|---|
-| `peers` | 11.2 (стр. 33701) | todo |  |  |
-| `bind` | 11.2 (стр. 33705) | todo |  |  |
+| `peers` | 11.2 (стр. 33701) | partial | config: crates/uniproxy-config/src/decode/peers.rs, model/peers.rs; запуск: crates/uniproxy/src/peers/ (mod, hub, link, mirror, tls); импорт: crates/uniproxy-import/src/peers.rs; тесты: uniproxy-config tests/peers.rs (a_peers_section_takes_its_members_in_order), uniproxy tests/peers.rs (counters_are_seen_on_the_other_proxy_and_come_back_after_a_restart, counters_survive_a_reload_without_the_other_proxy, over_tls_the_counters_replicate_and_a_plain_stranger_gets_no_session, garbage_and_strangers_on_the_peers_port_do_not_harm_the_table), uniproxy-import tests/peers.rs (a_peers_section_becomes_peers_with_its_local_member) | секция, члены, TLS со взаимной проверкой, reload-передача таблицы, одна сессия на пару машин; shards, table, disabled, default-bind, default-server, log и show peers не сделаны (ошибка загрузки или импорта); адрес только IP |
+| `bind` | 11.2 (стр. 33705) | done | crates/uniproxy-import/src/peers.rs (directive bind); локальный член слушает на адресе bind или своей строки: crates/uniproxy/src/peers/mod.rs (Peers::build); тест the_local_member_can_take_the_bind_address | одна строка bind на секцию |
 | `disabled` | 11.2 (стр. 33710) | todo |  |  |
 | `default-bind` | 11.2 (стр. 33715) | todo |  |  |
 | `default-server` | 11.2 (стр. 33718) | todo |  |  |
-| `enabled` | 11.2 (стр. 33731) | todo |  |  |
+| `enabled` | 11.2 (стр. 33731) | partial | crates/uniproxy-import/src/peers.rs (enabled принимается) | секции включены по умолчанию; строки нет тестов |
 | `log` | 11.2 (стр. 33735) | todo |  |  |
-| `peer` | 11.2 (стр. 33741) | todo |  |  |
-| `server` | 11.2 (стр. 33765) | todo |  |  |
+| `peer` | 11.2 (стр. 33741) | partial | crates/uniproxy-config/src/decode/peers.rs (decode_members); импорт: crates/uniproxy-import/src/peers.rs; тест a_peers_section_takes_its_members_in_order | адрес только IP:порт, имени хоста нет; параметры строки (ssl, shard, check) — ошибка |
+| `server` | 11.2 (стр. 33765) | partial | импорт: crates/uniproxy-import/src/peers.rs (server = peer); тест the_local_member_can_take_the_bind_address | как peer; параметры строки — ошибка |
 | `shards` | 11.2 (стр. 33803) | todo |  |  |
 | `table` | 11.2 (стр. 33811) | todo |  |  |
 
@@ -2163,9 +2163,9 @@
 
 | Ключевое слово | Раздел HAProxy | Статус | Наш эквивалент | Примечание |
 |---|---|---|---|---|
-| `abort ssl ca-file` | 9.3 (стр. 1729) | todo |  |  |
+| `abort ssl ca-file` | 9.3 (стр. 1729) | partial | crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs) | новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него |
 | `abort ssl cert` | 9.3 (стр. 1734) | partial | crates/uniproxy-api/src/certs.rs, crates/uniproxy-api/src/exec/ssl.rs, crates/uniproxy-tls/src/served.rs, crates/uniproxy-tls/src/book.rs, crates/uniproxy-admin/src/api/certs.rs; тест a_transaction_changes_what_clients_see_only_when_committed (uniproxy/tests/certs.rs); тест commit_changes_what_clients_get_and_abort_does_not; тест one_transaction_at_a_time_and_only_for_existing_files; тест a_broken_or_mismatched_payload_is_refused_and_changes_nothing; тест a_new_file_is_listed_and_not_served_until_it_is_used; тест a_served_file_cannot_be_deleted | только файлы, которые отдаёт слушатель (tls: {cert, key} и ACME), и новые файлы без crt-list; .ocsp, .issuer, .sctl, JWT не поддержаны; имя, начинающееся со звёздочки, адресуется только как транзакция (экранирование не сохраняется); изменения только в памяти, перезагрузка читает файлы заново |
-| `abort ssl crl-file` | 9.3 (стр. 1739) | todo |  |  |
+| `abort ssl crl-file` | 9.3 (стр. 1739) | partial | crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs) | show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; без crt-list новый файл никуда не подключается |
 | `acme challenge_ready` | 9.3 (стр. 1744) | todo |  |  |
 | `acme renew` | 9.3 (стр. 1759) | todo |  |  |
 | `acme status` | 9.3 (стр. 1764) | todo |  |  |
@@ -2174,7 +2174,7 @@
 | `add map` | 9.3 (стр. 1817) | done | crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_map_is_changed_by_responses_and_by_the_api; crates/uniproxy-api/tests/maps.rs |  |
 | `add server` | 9.3 (стр. 1848) | partial | add server <backend>/<name> <addr> [слова] -> crates/uniproxy-admin/src/api/roster.rs, crates/uniproxy-core/src/lb/pool.rs, crates/uniproxy-import/src/server_line.rs, crates/uniproxy/src/newcomers.rs; тесты a_server_comes_and_goes_while_requests_are_served, a_new_server_is_checked_as_its_route_says, every_keyword_of_the_list_works | в HTTP-маршрутах и TCP-листенерах; сервер появляется в maintenance, проверки выключены, как в HAProxy; нет from, id и имён DNS вместо адреса |
 | `add server help` | 9.3 (стр. 1890) | todo |  |  |
-| `add ssl ca-file` | 9.3 (стр. 1895) | todo |  |  |
+| `add ssl ca-file` | 9.3 (стр. 1895) | partial | crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs) | новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него |
 | `add ssl crt-list` | 9.3 (стр. 1910) | todo |  |  |
 | `add ssl ech` | 9.3 (стр. 1930) | todo |  |  |
 | `add ssl jwt` | 9.3 (стр. 1953) | todo |  |  |
@@ -2186,17 +2186,17 @@
 | `clear table` | 9.3 (стр. 2011) | partial | crates/uniproxy-api/src/exec.rs (clear_table); crates/uniproxy-admin/src/api/tables.rs (TableCtl::remove, clear); тест clear_table_needs_operator_and_removes_by_key_filter_or_all; тест clear_without_arguments_clears_all_and_keys_and_filters_are_selective | без аргументов, key и data.<тип> <оп> <значение>. Форма ptr не поддержана. Записи, которые держит соединение, удаляются сразу (HAProxy отказывает: Entry currently in use). |
 | `commit acl` | 9.3 (стр. 2079) | done | crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_rule_puts_a_client_on_the_list_that_another_rule_reads; crates/uniproxy-api/tests/maps.rs |  |
 | `commit map` | 9.3 (стр. 2094) | done | crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_map_is_changed_by_responses_and_by_the_api; crates/uniproxy-api/tests/maps.rs |  |
-| `commit ssl ca-file` | 9.3 (стр. 2108) | todo |  |  |
+| `commit ssl ca-file` | 9.3 (стр. 2108) | partial | crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs) | новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него |
 | `commit ssl cert` | 9.3 (стр. 2129) | partial | crates/uniproxy-api/src/certs.rs, crates/uniproxy-api/src/exec/ssl.rs, crates/uniproxy-tls/src/served.rs, crates/uniproxy-tls/src/book.rs, crates/uniproxy-admin/src/api/certs.rs; тест a_transaction_changes_what_clients_see_only_when_committed (uniproxy/tests/certs.rs); тест commit_changes_what_clients_get_and_abort_does_not; тест one_transaction_at_a_time_and_only_for_existing_files; тест a_broken_or_mismatched_payload_is_refused_and_changes_nothing; тест a_new_file_is_listed_and_not_served_until_it_is_used; тест a_served_file_cannot_be_deleted | новые соединения получают новый сертификат сразу; уже открытые соединения продолжают со старым; только файлы, которые отдаёт слушатель (tls: {cert, key} и ACME), и новые файлы без crt-list; .ocsp, .issuer, .sctl, JWT не поддержаны; имя, начинающееся со звёздочки, адресуется только как транзакция (экранирование не сохраняется); изменения только в памяти, перезагрузка читает файлы заново |
-| `commit ssl crl-file` | 9.3 (стр. 2148) | todo |  |  |
+| `commit ssl crl-file` | 9.3 (стр. 2148) | partial | crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs) | show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; без crt-list новый файл никуда не подключается |
 | `debug counters` | 9.3 (стр. 2170) | todo |  |  |
 | `debug dev` | 9.3 (стр. 2204) | todo |  |  |
 | `del acl` | 9.3 (стр. 2214) | done | crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_rule_puts_a_client_on_the_list_that_another_rule_reads; crates/uniproxy-api/tests/maps.rs |  |
 | `del backend` | 9.3 (стр. 2221) | todo |  |  |
 | `del map` | 9.3 (стр. 2243) | done | crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_map_is_changed_by_responses_and_by_the_api; crates/uniproxy-api/tests/maps.rs |  |
-| `del ssl ca-file` | 9.3 (стр. 2250) | todo |  |  |
+| `del ssl ca-file` | 9.3 (стр. 2250) | partial | crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs) | новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него |
 | `del ssl cert` | 9.3 (стр. 2256) | partial | crates/uniproxy-api/src/certs.rs, crates/uniproxy-api/src/exec/ssl.rs, crates/uniproxy-tls/src/served.rs, crates/uniproxy-tls/src/book.rs, crates/uniproxy-admin/src/api/certs.rs; тест a_transaction_changes_what_clients_see_only_when_committed (uniproxy/tests/certs.rs); тест commit_changes_what_clients_get_and_abort_does_not; тест one_transaction_at_a_time_and_only_for_existing_files; тест a_broken_or_mismatched_payload_is_refused_and_changes_nothing; тест a_new_file_is_listed_and_not_served_until_it_is_used; тест a_served_file_cannot_be_deleted | удаляется только файл, который не отдаётся; только файлы, которые отдаёт слушатель (tls: {cert, key} и ACME), и новые файлы без crt-list; .ocsp, .issuer, .sctl, JWT не поддержаны; имя, начинающееся со звёздочки, адресуется только как транзакция (экранирование не сохраняется); изменения только в памяти, перезагрузка читает файлы заново |
-| `del ssl crl-file` | 9.3 (стр. 2263) | todo |  |  |
+| `del ssl crl-file` | 9.3 (стр. 2263) | partial | crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs) | show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; без crt-list новый файл никуда не подключается |
 | `del ssl crt-list` | 9.3 (стр. 2269) | todo |  |  |
 | `del ssl ech` | 9.3 (стр. 2275) | todo |  |  |
 | `del ssl jwt` | 9.3 (стр. 2295) | todo |  |  |
@@ -2223,9 +2223,9 @@
 | `help` | 9.3 (стр. 2547) | partial | crates/uniproxy-api/src/render.rs (render_help); тест session_commands; тест help_lists_commands_for_the_level | список команд своего уровня и поиск по началу слова (`help show`). Описания команд нет: только имена, как в HAProxy-списке без текста. |
 | `httpclient` | 9.3 (стр. 2552) | todo |  |  |
 | `kill` | 9.3 (стр. 2565) | todo |  |  |
-| `new ssl ca-file` | 9.3 (стр. 2572) | todo |  |  |
+| `new ssl ca-file` | 9.3 (стр. 2572) | partial | crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs) | новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него |
 | `new ssl cert` | 9.3 (стр. 2577) | partial | crates/uniproxy-api/src/certs.rs, crates/uniproxy-api/src/exec/ssl.rs, crates/uniproxy-tls/src/served.rs, crates/uniproxy-tls/src/book.rs, crates/uniproxy-admin/src/api/certs.rs; тест a_transaction_changes_what_clients_see_only_when_committed (uniproxy/tests/certs.rs); тест commit_changes_what_clients_get_and_abort_does_not; тест one_transaction_at_a_time_and_only_for_existing_files; тест a_broken_or_mismatched_payload_is_refused_and_changes_nothing; тест a_new_file_is_listed_and_not_served_until_it_is_used; тест a_served_file_cannot_be_deleted | файл появляется без сертификата и не отдаётся, пока не станет частью crt-list (его нет) |
-| `new ssl crl-file` | 9.3 (стр. 2582) | todo |  |  |
+| `new ssl crl-file` | 9.3 (стр. 2582) | partial | crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs) | show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; без crt-list новый файл никуда не подключается |
 | `prepare acl` | 9.3 (стр. 2587) | done | crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_rule_puts_a_client_on_the_list_that_another_rule_reads; crates/uniproxy-api/tests/maps.rs |  |
 | `prepare map` | 9.3 (стр. 2600) | done | crates/uniproxy-api/src/exec/maps.rs, crates/uniproxy-admin/src/api/lists.rs; crates/uniproxy-acl/src/lists/list.rs; тест a_map_is_changed_by_responses_and_by_the_api; crates/uniproxy-api/tests/maps.rs |  |
 | `prompt` | 9.3 (стр. 2611) | partial | crates/uniproxy-api/src/exec.rs (Session::prompt); тест session_commands | режим запоминается в сессии. Запрос HTTP - это одна сессия, приглашения и интерактивного режима нет. |
@@ -2250,12 +2250,12 @@
 | `set rate-limit ssl-sessions global` | 9.3 (стр. 2764) | done | crates/uniproxy-admin/src/api/frontends.rs (set_rate_limit); crates/uniproxy-core/src/gate.rs; тесты a_rate_limit_delays_clients_and_drops_none, every_rate_has_its_own_clients (uniproxy-http/tests/api_runtime.rs) |  |
 | `set server` | 9.3 (стр. 2771) | partial | crates/uniproxy-api/src/exec.rs (server_command), crates/uniproxy-admin/src/api/servers.rs (ServerCtl::set_addr, set_health); тест state_and_maxconn_visible_in_stats_and_servers_state; crates/uniproxy-core/tests/queue.rs; тест runtime_controls_drain_maint_weight_and_maxconn; crates/uniproxy-http/tests/api_runtime.rs: тест set_server_addr_reports_haproxy_text_and_moves_the_server, тест set_server_health_is_refused_on_a_tracking_server_and_state_is_not, тест set_server_addr_needs_admin_and_a_valid_address | state (ready, drain, maint), health, addr и maxconn применяются; addr меняет адрес через Server::move_to (порт тоже), ответ как у HAProxy (IP/port changed ... by 'stats socket command', nothing changed). Имя, которое ведёт резолвер, получает свой адрес обратно при следующем ответе (в журнале есть строка). health на tracking-сервере отказывает текстом HAProxy; state на нём принимается, как в HAProxy (там нет проверки). Не сделано: agent (not supported), agent-addr, check-addr, check-port, fqdn, name, ssl, порт через +X/-Y (маппинг портов), сервер, чьё имя ещё не разрешено, принимает addr только с портом (иначе ошибка). |
 | `set severity-output` | 9.3 (стр. 2873) | partial | crates/uniproxy-api/src/exec/feedback.rs; тест severity_output_prefixes_feedback_and_errors_but_not_show_output | [ERR] или [3] у ошибок и [INFO] или [6] у отчётов команд; у show, get и help префикса нет. HAProxy выбирает уровень для каждого сообщения, здесь два уровня по виду ответа. |
-| `set ssl ca-file` | 9.3 (стр. 2877) | todo |  |  |
+| `set ssl ca-file` | 9.3 (стр. 2877) | partial | crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs) | новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него |
 | `set ssl cert` | 9.3 (стр. 2894) | partial | crates/uniproxy-api/src/certs.rs, crates/uniproxy-api/src/exec/ssl.rs, crates/uniproxy-tls/src/served.rs, crates/uniproxy-tls/src/book.rs, crates/uniproxy-admin/src/api/certs.rs; тест a_transaction_changes_what_clients_see_only_when_committed (uniproxy/tests/certs.rs); тест commit_changes_what_clients_get_and_abort_does_not; тест one_transaction_at_a_time_and_only_for_existing_files; тест a_broken_or_mismatched_payload_is_refused_and_changes_nothing; тест a_new_file_is_listed_and_not_served_until_it_is_used; тест a_served_file_cannot_be_deleted | payload — PEM с цепочкой и ключом в одном блоке; ключ проверяется при set, а не при commit; только файлы, которые отдаёт слушатель (tls: {cert, key} и ACME), и новые файлы без crt-list; .ocsp, .issuer, .sctl, JWT не поддержаны; имя, начинающееся со звёздочки, адресуется только как транзакция (экранирование не сохраняется); изменения только в памяти, перезагрузка читает файлы заново |
-| `set ssl crl-file` | 9.3 (стр. 2930) | todo |  |  |
+| `set ssl crl-file` | 9.3 (стр. 2930) | partial | crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs) | show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; без crt-list новый файл никуда не подключается |
 | `set ssl ech` | 9.3 (стр. 2946) | todo |  |  |
 | `set ssl ocsp-response` | 9.3 (стр. 2969) | todo |  |  |
-| `set ssl tls-key` | 9.3 (стр. 2986) | todo |  |  |
+| `set ssl tls-key` | 9.3 (стр. 2986) | n/a |  | см. show tls-keys: ключей билетов, которые можно задать, у rustls нет |
 | `set table` | 9.3 (стр. 2993) | partial | crates/uniproxy-api/src/exec.rs (SetTable); crates/uniproxy-admin/src/api/tables.rs (TableCtl::set); тест set_table_creates_entries_and_checks_types_and_values; тест set_passes_pairs_to_the_table_and_reports_its_errors | key и data.<тип> <значение> создают и меняют записи; все пары проверяются до записи. Скорости (*_rate) и conn_cur задать нельзя. Форма ptr не поддержана. |
 | `set timeout cli` | 9.3 (стр. 3011) | partial | crates/uniproxy-api/src/exec.rs (SetTimeoutCli); тест set_timeout_cli_takes_whole_seconds_and_is_kept_by_the_session | значение запоминается в сессии и нигде не действует: запрос HTTP заканчивается по таймауту сервера, а не по этой команде. |
 | `set var` | 9.3 (стр. 3016) | partial | crates/uniproxy-api/src/parse.rs (set var), crates/uniproxy-api/src/exec.rs; crates/uniproxy-admin/src/api/mod.rs (set_process_var); тест get_and_set_var_parse_proc_names_and_fmt_texts; тест get_var_reads_process_variables_and_set_var_needs_experimental_mode_and_operator | только fmt с обычным текстом (без %-подстановок); expr отвечает not implemented: выражения вычисляет движок правил. Нужен режим experimental-mode, как в HAProxy. Имён не больше 256 (ограничение таблицы процесса), текст до 4096 байт. |
@@ -2293,21 +2293,21 @@
 | `show servers state` | 9.3 (стр. 3742) | partial | crates/uniproxy-admin/src/api/servers.rs; тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks | формат HAProxy, первая строка - версия. srv_check_status и srv_check_result (L4OK/L7OK у up-сервера при проверке сайта), srv_check_state, srv_time_since_last_change. Не заданы srv_fqdn и srvrecord: адрес хранится числом, имени из конфига нет. |
 | `show sess` | 9.3 (стр. 3844) | done | crates/uniproxy-core/src/sessions.rs, crates/uniproxy-admin/src/api/sess.rs, crates/uniproxy-api/src/sess.rs; тесты a_kept_connection_is_shown_with_its_requests_and_can_be_ended, an_http2_connection_is_shown_and_ended_as_well, a_list_is_as_long_as_asked_for_and_says_how_many_there_are, show_sess_takes_a_selector_and_options | строка на соединение клиента, а не на поток HTTP/2: id, proto, src, fe, be, srv, age как в HAProxy и requests; фильтры backend, frontend, server, older; не больше 1000, самые старые. Подробного вида (all) со внутренностями HAProxy нет, show-uri и susp — ошибка |
 | `show stat` | 9.3 (стр. 3890) | partial | crates/uniproxy-api/src/exec.rs (show_stat); crates/uniproxy-admin/src/api/stat.rs; тест runtime_api_shows_state_and_changes_servers_only_with_the_token; тест show_stat_backend_row_has_queue_length_and_no_check_without_health; тест check_status_shows_the_probe_kind_for_up_servers_when_the_site_checks; TCP-листенеры: crates/uniproxy-core/src/meter.rs, тест tcp_listeners_are_in_the_statistics_and_the_runtime_api_without_any_site | BACKEND: qcur, qmax (наибольшая очередь пула, на пути ожидания), smax, rate_max, lbtot (равен stot: каждая сессия проходит балансировщик один раз); SERVER: smax, rate_max, qmax (очередь, в которой ждали только этот сервер); FRONTEND: smax, rate_max (соединения в секунду). smax и rate_max - сумма максимумов по потокам: не меньше истинного максимума, может быть больше. check_status L4OK/L7OK у up-сервера, когда у сайта есть проверка. Нет qlimit. Также /stats.csv и /metrics на admin-порту. |
-| `show ssl ca-file` | 9.3 (стр. 4054) | todo |  |  |
+| `show ssl ca-file` | 9.3 (стр. 4054) | partial | crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs) | новые рукопожатия получают новый CA сразу после commit, открытые соединения продолжают; неверный payload ничего не меняет; без crt-list новый файл никуда не подключается; имена CA в запросе как у HAProxy (ca_names); сессии возобновляются между commit и не возобновляются после него |
 | `show ssl cert` | 9.3 (стр. 4104) | partial | crates/uniproxy-api/src/certs.rs, crates/uniproxy-api/src/exec/ssl.rs, crates/uniproxy-tls/src/served.rs, crates/uniproxy-tls/src/book.rs, crates/uniproxy-admin/src/api/certs.rs; тест a_transaction_changes_what_clients_see_only_when_committed (uniproxy/tests/certs.rs); тест commit_changes_what_clients_get_and_abort_does_not; тест one_transaction_at_a_time_and_only_for_existing_files; тест a_broken_or_mismatched_payload_is_refused_and_changes_nothing; тест a_new_file_is_listed_and_not_served_until_it_is_used; тест a_served_file_cannot_be_deleted | только файлы, которые отдаёт слушатель (tls: {cert, key} и ACME), и новые файлы без crt-list; .ocsp, .issuer, .sctl, JWT не поддержаны; имя, начинающееся со звёздочки, адресуется только как транзакция (экранирование не сохраняется); изменения только в памяти, перезагрузка читает файлы заново |
-| `show ssl crl-file` | 9.3 (стр. 4149) | todo |  |  |
+| `show ssl crl-file` | 9.3 (стр. 4149) | partial | crates/uniproxy-api/src/trust.rs, crates/uniproxy-api/src/exec/trust.rs, crates/uniproxy-api/src/parse/trust.rs, crates/uniproxy-tls/src/trust.rs, crates/uniproxy-tls/src/live.rs, crates/uniproxy-tls/src/crl_info.rs, crates/uniproxy-admin/src/api/trust.rs; тест a_commit_of_the_ca_file_changes_what_new_handshakes_trust_and_not_what_is_open, a_session_resumes_between_commits_and_not_after_one, the_request_names_the_ca_of_the_file_and_the_new_one_after_a_commit, without_ca_names_the_request_names_no_ca_and_the_certificate_is_still_checked, a_revoked_certificate_is_refused_once_the_crl_file_is_committed (crates/uniproxy/tests/client_ca.rs) | show выводит версию, подпись, издателя, даты и число отозванных, а не полный текст openssl; сессии возобновляются между commit и не возобновляются после него; без crt-list новый файл никуда не подключается |
 | `show ssl crt-list` | 9.3 (стр. 4195) | todo |  |  |
 | `show ssl ech` | 9.3 (стр. 4212) | todo |  |  |
 | `show ssl jwt` | 9.3 (стр. 4263) | todo |  |  |
 | `show ssl ocsp-response` | 9.3 (стр. 4273) | todo |  |  |
 | `show ssl ocsp-updates` | 9.3 (стр. 4318) | todo |  |  |
-| `show ssl providers` | 9.3 (стр. 4349) | todo |  |  |
+| `show ssl providers` | 9.3 (стр. 4349) | n/a |  | rustls не имеет провайдеров OpenSSL; конфигурация их не выбирает |
 | `show ssl sni` | 9.3 (стр. 4361) | todo |  |  |
 | `show startup-logs` | 9.3 (стр. 4409) | done | crates/uniproxy-rt/src/note.rs (startup_logs, mark_serving), crates/uniproxy/src/main.rs; тесты show_startup_logs_gives_what_was_told_before_the_start_was_marked_done, the_startup_buffer_keeps_what_fits_and_says_once_that_more_was_lost | всё, что сказано до начала обслуживания, до 64 КиБ |
 | `show table` | 9.3 (стр. 4416) | partial | crates/uniproxy-api/src/exec.rs (show_table, entry_line); crates/uniproxy-admin/src/api/tables.rs (TableCtl); тест dump_prints_header_then_key_use_exp_and_data_in_order; тест show_table_dumps_entries_in_haproxy_layout_with_rate_periods; тест show_table_filters_by_data_and_by_key; тест show_table_contents_need_operator_level_as_in_haproxy | список таблиц; дамп с фильтрами data.<тип> (также <тип>[n]) и key. Строка как в HAProxy, но без shard=, а указатель в начале строки - стабильный идентификатор от ключа, не адрес. Форма ptr не поддержана. Пользователь без operator видит только заголовок, как в HAProxy. |
 | `show tasks` | 9.3 (стр. 4518) | n/a |  | задачи здесь - futures локальных потоков (async), очереди выполнения с подсчётом нет. Команда отвечает 'not implemented'. |
 | `show threads` | 9.3 (стр. 4529) | partial | crates/uniproxy-api/src/render.rs (render_threads); тест show_activity_and_threads_are_minimal_and_keep_their_levels | только число потоков и худшая задержка: дампа состояния потоков нет (uniproxy-rt не отдаёт задержку по каждому потоку). Вывод не разбирается инструментами. |
-| `show tls-keys` | 9.3 (стр. 4549) | todo |  |  |
+| `show tls-keys` | 9.3 (стр. 4549) | n/a |  | rustls держит ключи билетов внутри Ticketer, случайные при старте; ни прочитать, ни задать их нельзя; билеты меняются перезапуском |
 | `show schema json` | 9.3 (стр. 4556) | partial | crates/uniproxy-api/src/schema.rs; тест show_schema_json_is_the_schema_of_show_info_json | схема для show info json. Схемы show stat json нет: show stat json не реализован. |
 | `show trace` | 9.3 (стр. 4570) | todo |  |  |
 | `show version` | 9.3 (стр. 4581) | done | crates/uniproxy-api/src/exec.rs (ShowVersion), crates/uniproxy-api/src/parse.rs; тест show_version_is_the_version_line_for_users_and_the_bad_forms_are_refused | одна строка с версией, без лишних слов, как в HAProxy; доступна уровню user |

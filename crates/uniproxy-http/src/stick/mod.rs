@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use uniproxy_stick::StickTable;
 
-pub(crate) use build::build_tables;
+pub use build::build_tables;
 pub(crate) use route::{RouteSticks, compile as compile_sticks};
 pub(crate) use state::StickState;
 pub(crate) use sticking::{Sticking, clock};

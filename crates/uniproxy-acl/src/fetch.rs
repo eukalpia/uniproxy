@@ -49,6 +49,7 @@ mod cert;
 mod conn;
 mod facts;
 mod hash;
+mod hello;
 mod http;
 mod http_bearer;
 mod http_capture;
@@ -59,12 +60,26 @@ mod not_impl;
 mod parse;
 mod process;
 mod stick;
+mod suite_names;
 mod timer;
+mod wants;
 
 pub use args::{ArgError, check_args};
 pub use process::{Process, set_process};
 pub(crate) use args::check_names;
 pub use not_impl::NOT_IMPLEMENTED;
+pub use wants::{Wanted, wanted};
+
+/// A fact that is bytes the context holds (a hello, a chain, a name), borrowed from it.
+pub(crate) fn bytes_fact(ctx: &dyn Ctx, which: crate::fact::Fact) -> Option<&[u8]> {
+    match ctx.fact(which)? {
+        Sample::Bin(Cow::Borrowed(b)) | Sample::Str(Cow::Borrowed(b)) => Some(b),
+        _ => None,
+    }
+}
+pub(crate) use wants::note;
+
+use std::borrow::Cow;
 
 use crate::ctx::Ctx;
 use crate::sample::{Arg, Kind, Sample};
@@ -116,7 +131,7 @@ impl FetchDef {
     /// Whether it is about the server or the connection to it, when no argument names another one.
     pub fn of_server(&self) -> bool {
         const SERVER: &[&str] = &["srv_id", "srv_name", "srv_is_up", "srv_iweight", "srv_weight"];
-        SERVER.contains(&self.name) || ["bc_", "bc.", "ssl_bc"].iter().any(|p| self.name.starts_with(p))
+        SERVER.contains(&self.name) || ["bc_", "bc.", "ssl_bc", "ssl_s_"].iter().any(|p| self.name.starts_with(p))
     }
 
     /// Whether it reads the response, or what is known by then, and so has no value before there
@@ -319,6 +334,35 @@ static TABLE: &[FetchDef] = &[
     fetch!("ssl_c_ca_err", NONE, Int, cert::zero),
     fetch!("ssl_c_ca_err_depth", NONE, Int, cert::zero),
     fetch!("ssl_c_policies", upto(0, 1), Str, cert::policies),
+    // The chains (7.3.4): the client's as sent, the root CA of the client's, the server's as sent.
+    fetch!("ssl_c_chain_der", NONE, Bin, cert::chain::client),
+    fetch!("ssl_c_r_dn", upto(0, 3), Str, cert::chain::root_dn),
+    fetch!("ssl_s_chain_der", NONE, Bin, cert::chain::server),
+    // Certificate the backend server presented (7.3.4), read from its first certificate.
+    fetch!("ssl_s_der", NONE, Bin, cert::server::der),
+    fetch!("ssl_s_i_dn", upto(0, 3), Str, cert::server::i_dn),
+    fetch!("ssl_s_s_dn", upto(0, 3), Str, cert::server::s_dn),
+    fetch!("ssl_s_key_alg", NONE, Str, cert::server::key_alg),
+    fetch!("ssl_s_notafter", NONE, Str, cert::server::notafter),
+    fetch!("ssl_s_notbefore", NONE, Str, cert::server::notbefore),
+    fetch!("ssl_s_serial", NONE, Bin, cert::server::serial),
+    fetch!("ssl_s_sha1", NONE, Bin, cert::server::sha1),
+    fetch!("ssl_s_sig_alg", NONE, Str, cert::server::sig_alg),
+    fetch!("ssl_s_version", NONE, Int, cert::server::version),
+    // The name of the front certificate, and the SNI sent to the backend (7.3.4).
+    fetch!("ssl_fc_crtname", NONE, Str, conn::ssl_fc_crtname),
+    fetch!("ssl_bc_sni", NONE, Str, conn::ssl_bc_sni),
+    // The ClientHello (7.3.4), as the client sent it. The filter argument drops GREASE values.
+    fetch!("ssl_fc_cipherlist_bin", upto(0, 1), Bin, hello::cipherlist_bin),
+    fetch!("ssl_fc_cipherlist_hex", upto(0, 1), Str, hello::cipherlist_hex),
+    fetch!("ssl_fc_cipherlist_str", upto(0, 1), Str, hello::cipherlist_str),
+    fetch!("ssl_fc_cipherlist_xxh", NONE, Int, hello::cipherlist_xxh),
+    fetch!("ssl_fc_eclist_bin", upto(0, 1), Bin, hello::eclist_bin),
+    fetch!("ssl_fc_ecformats_bin", NONE, Bin, hello::ecformats_bin),
+    fetch!("ssl_fc_extlist_bin", upto(0, 1), Bin, hello::extlist_bin),
+    fetch!("ssl_fc_sigalgs_bin", upto(0, 1), Bin, hello::sigalgs_bin),
+    fetch!("ssl_fc_supported_versions_bin", upto(0, 1), Bin, hello::supported_versions_bin),
+    fetch!("ssl_fc_protocol_hello_id", NONE, Int, hello::protocol_hello_id),
     // Certificate the proxy presents on the front connection (7.3.4).
     fetch!("ssl_f_der", NONE, Bin, cert::f_der),
     fetch!("ssl_f_i_dn", upto(0, 3), Str, cert::f_i_dn),

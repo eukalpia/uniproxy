@@ -226,10 +226,12 @@ impl CertBook {
         for (name, place) in files {
             if let Some(cert) = cert(name) {
                 store.insert(cert, &place.sites);
+                store.name(cert, name);
             }
         }
         if let Some(cert) = shelf.default.as_ref().and_then(cert) {
             store.set_default(cert);
+            store.name(cert, shelf.default.as_deref().unwrap_or_default());
         }
         store
     }

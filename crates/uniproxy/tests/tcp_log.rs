@@ -7,7 +7,7 @@ use std::net::{Shutdown, SocketAddr, TcpListener, UdpSocket};
 use std::process::{ChildStdout, Command, Stdio};
 use std::time::Duration;
 
-use support::{BIN, Proc, connect, free_port, write_config};
+use support::{BIN, Proc, connect, free_port, tls, write_config};
 
 fn echo() -> SocketAddr {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -123,6 +123,22 @@ fn the_rules_of_a_listener_capture_for_its_line() {
     let rules = "    tcp_request:\n      - \"inspect-delay 5s\"\n      - \"content capture src len 3\"\n      - \"content capture req.payload(0,4) len 2\"\n";
     let (seen, ..) = lines("tcp-log-capture", "access: stdout, tcp_format: \"%hr %[capture.req.hdr(1)]\"", rules, &["hello"], 1);
     assert_eq!(seen, ["{127|he} he"]);
+}
+
+/// Nothing else reads the ClientHello here: the handshake keeps it for the line alone.
+#[test]
+fn a_line_has_what_the_client_offered_in_its_handshake() {
+    let (port, to) = (free_port(), echo());
+    let pem = write_config("tcp-log-hello-cert", &tls::leaf(&["t.test"]).both());
+    let text = format!(
+        "log: {{ access: stdout, tcp_format: \"%[ssl_fc_cipherlist_hex] %[ssl_fc_sni]\" }}\ntcp:\n  - listen: \"127.0.0.1:{port}\"\n    to: [\"{to}\"]\n    health: off\n    tls: {{ cert: \"{0}\", key: \"{0}\" }}\n",
+        pem.display()
+    );
+    let (_p, out) = start("tcp-log-hello", &text);
+    assert_eq!(tls::talk(tls::handshake(port, "t.test", &[], None).unwrap(), "hello"), "hello!");
+    let line = first(out, 1).remove(0);
+    let (suites, name) = line.split_once(' ').unwrap();
+    assert!(suites.contains("1301") && suites.len() % 4 == 0 && name == "t.test", "{line}");
 }
 
 #[test]

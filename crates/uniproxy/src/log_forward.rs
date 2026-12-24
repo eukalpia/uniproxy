@@ -78,7 +78,7 @@ impl Forwarder {
         let mut datagrams = Vec::new();
         for address in &def.dgram_bind {
             let (addr, opts) = datagram_place(address)?;
-            let sock = match inherit::take_udp(addr) {
+            let sock = match inherit::take_udp(addr).and_then(|mut socks| socks.pop()) {
                 Some(sock) => sock,
                 None => sock::udp_at(&addr, opts.v6only.unwrap_or(true)).map_err(|e| sockopts::listen_error(addr.into(), &e))?,
             };

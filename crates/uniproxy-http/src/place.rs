@@ -165,7 +165,7 @@ impl<'a> Known<'a> {
             Fact::FirstRequest => Some(Sample::Bool(self.came.first)),
             Fact::Anomaly => self.ex.map(|ex| Sample::Bool(crate::access_log::is_anomalous(ex))),
             Fact::Forwarded => self.ex.map(|ex| Sample::Bool(ex.server.is_some())),
-            Fact::ClientStream => Some(Sample::Int(i64::from(self.came.stream))),
+            Fact::ClientStream => Some(Sample::Int(self.came.stream as i64)),
             Fact::LastRuleFile => Some(Sample::Str(last_rule()?.file.clone().into_bytes().into())),
             Fact::LastRuleLine => Some(Sample::Int(i64::from(last_rule()?.line))),
             Fact::ServerName => {

@@ -384,7 +384,15 @@ impl Ctx for TestCtx {
         self.counters.iter().find(|(n, a, _)| n == name && a.as_deref() == arg).map(|c| c.2)
     }
     fn fact(&self, which: Fact) -> Option<Sample<'_>> {
-        self.facts.iter().find(|(f, _)| *f == which).map(|(_, v)| v.clone())
+        // Bytes are lent from the stored sample, as the real contexts lend theirs.
+        let (_, v) = self.facts.iter().find(|(f, _)| *f == which)?;
+        Some(match v {
+            Sample::Bool(b) => Sample::Bool(*b),
+            Sample::Int(i) => Sample::Int(*i),
+            Sample::Ip(a) => Sample::Ip(*a),
+            Sample::Str(c) => Sample::Str(Cow::Borrowed(c.as_ref())),
+            Sample::Bin(c) => Sample::Bin(Cow::Borrowed(c.as_ref())),
+        })
     }
     fn ssl_fc(&self) -> bool {
         self.ssl

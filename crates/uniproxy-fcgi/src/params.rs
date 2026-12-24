@@ -64,6 +64,8 @@ pub enum HttpVersion {
     Http11,
     /// `HTTP/2.0`
     Http2,
+    /// `HTTP/3.0`
+    Http3,
 }
 
 /// Where the script name and the path info are in the decoded path, from the `path-info`
@@ -265,6 +267,7 @@ fn write_defaults(s: &mut Stream<'_>, app: &Application<'_>, req: &Request<'_>) 
         HttpVersion::Http10 => b"HTTP/1.0",
         HttpVersion::Http11 => b"HTTP/1.1",
         HttpVersion::Http2 => b"HTTP/2.0",
+        HttpVersion::Http3 => b"HTTP/3.0",
     };
     default(s, req, b"AUTH_TYPE", &[BASIC], req.remote_user.is_some())?;
     default(s, req, b"REMOTE_USER", &[req.remote_user.unwrap_or(EMPTY)], req.remote_user.is_some())?;

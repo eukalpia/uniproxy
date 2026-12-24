@@ -60,7 +60,7 @@ pub fn server_config_client_auth(
     versions: &[&'static rustls::SupportedProtocolVersion],
 ) -> Result<Arc<ServerConfig>, Error> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let verifier = client_verifier(provider.clone(), &ClientAuthPem { ca_pem, required, crl_pem: None })?;
+    let verifier = client_verifier(provider.clone(), &ClientAuthPem { ca_pem, required, crl_pem: None }, true)?;
     let mut cfg = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(versions)?
         .with_client_cert_verifier(verifier)
@@ -68,6 +68,24 @@ pub fn server_config_client_auth(
     cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
     cfg.ticketer = rustls::crypto::ring::Ticketer::new()?;
     Ok(Arc::new(cfg))
+}
+
+/// Most bytes of a ClientHello that are kept: one record, the largest that is allowed.
+const MAX_HELLO: usize = 5 + (1 << 14);
+
+/// Appends what was read to the ClientHello bytes, up to [`MAX_HELLO`].
+fn keep_hello_bytes(hello: &mut Vec<u8>, read: &[u8]) {
+    let room = MAX_HELLO.saturating_sub(hello.len());
+    hello.extend_from_slice(&read[..read.len().min(room)]);
+}
+
+/// The first record of what was read, which is the ClientHello (the bytes after it, if any, are
+/// the client's next flight).
+fn exact_hello(mut hello: Vec<u8>) -> Vec<u8> {
+    if let [_, _, _, hi, lo, ..] = hello[..] {
+        hello.truncate((5 + usize::from(u16::from_be_bytes([hi, lo]))).min(hello.len()));
+    }
+    hello
 }
 
 /// Client certificate checking for one site.
@@ -93,14 +111,37 @@ pub fn server_config_params(
     client: Option<ClientAuthPem<'_>>,
 ) -> Result<Arc<ServerConfig>, Error> {
     let provider = Arc::new(params.provider()?);
+    let verifier = client.map(|c| client_verifier(provider.clone(), &c, true)).transpose()?;
+    assemble(resolver, alpn, params, provider, verifier)
+}
+
+/// The configuration of a listener whose client certificates are checked against `client`. With
+/// `ca_names` the request names the CAs of the file, as HAProxy does. Each call makes new ticket
+/// keys and an empty session cache: a session of an older configuration is not resumed.
+pub fn server_config_client(
+    resolver: Arc<dyn rustls::server::ResolvesServerCert>,
+    alpn: &[&[u8]],
+    params: &TlsParams,
+    client: ClientAuthPem<'_>,
+    ca_names: bool,
+) -> Result<Arc<ServerConfig>, Error> {
+    let provider = Arc::new(params.provider()?);
+    let verifier = client_verifier(provider.clone(), &client, ca_names)?;
+    assemble(resolver, alpn, params, provider, Some(verifier))
+}
+
+fn assemble(
+    resolver: Arc<dyn rustls::server::ResolvesServerCert>,
+    alpn: &[&[u8]],
+    params: &TlsParams,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+    verifier: Option<Arc<dyn rustls::server::danger::ClientCertVerifier>>,
+) -> Result<Arc<ServerConfig>, Error> {
     let versions = params.versions()?;
-    let builder = ServerConfig::builder_with_provider(provider.clone()).with_protocol_versions(&versions)?;
-    let mut cfg = match client {
+    let builder = ServerConfig::builder_with_provider(provider).with_protocol_versions(&versions)?;
+    let mut cfg = match verifier {
         None => builder.with_no_client_auth().with_cert_resolver(resolver),
-        Some(c) => {
-            let verifier = client_verifier(provider, &c)?;
-            builder.with_client_cert_verifier(verifier).with_cert_resolver(resolver)
-        }
+        Some(verifier) => builder.with_client_cert_verifier(verifier).with_cert_resolver(resolver),
     };
     cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
     cfg.ignore_client_order = params.cipher_order == CipherOrder::Server;
@@ -111,10 +152,12 @@ pub fn server_config_params(
     Ok(Arc::new(cfg))
 }
 
-/// The verifier for client certificates: the CAs in `c.ca_pem`, plus its revocation lists.
-fn client_verifier(
+/// The verifier for client certificates: the CAs in `c.ca_pem`, plus its revocation lists. Without
+/// `ca_names` the request names no CA, and the client sends any certificate it has.
+pub(crate) fn client_verifier(
     provider: Arc<rustls::crypto::CryptoProvider>,
     c: &ClientAuthPem<'_>,
+    ca_names: bool,
 ) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>, Error> {
     use rustls::pki_types::{CertificateDer, pem::PemObject};
     let mut roots = rustls::RootCertStore::empty();
@@ -133,6 +176,9 @@ fn client_verifier(
     }
     if !c.required {
         builder = builder.allow_unauthenticated();
+    }
+    if !ca_names {
+        builder = builder.clear_root_hint_subjects();
     }
     builder.build().map_err(|e| Error::Roots(e.to_string()))
 }
@@ -176,6 +222,9 @@ impl TlsStream {
         let fut = Box::pin(async {
             let mut acceptor = rustls::server::Acceptor::default();
             let mut buf = early.unwrap_or_else(|| uniproxy_rt::buf_pool().get());
+            // The bytes of the ClientHello, copied only when a rule reads them (see `keep`).
+            let keep_hello = crate::keep::kept().client_hello;
+            let mut hello = Vec::new();
             let accepted = loop {
                 if buf.is_empty() {
                     let (r, b) = tcp.recv(buf).await;
@@ -183,6 +232,9 @@ impl TlsStream {
                     if r? == 0 {
                         return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
                     }
+                }
+                if keep_hello {
+                    keep_hello_bytes(&mut hello, buf.as_slice());
                 }
                 let mut data = buf.as_slice();
                 while !data.is_empty() {
@@ -219,7 +271,8 @@ impl TlsStream {
                     return Err(io::Error::new(io::ErrorKind::InvalidData, e));
                 }
             };
-            let eng = Box::new(Engine::new(tcp, rustls::Connection::from(conn)).presenting(cert));
+            let hello = keep_hello.then(|| exact_hello(hello));
+            let eng = Box::new(Engine::new(tcp, rustls::Connection::from(conn)).presenting(cert).with_hello(hello));
             eng.handshake().await?;
             Ok(eng)
         });
@@ -230,6 +283,17 @@ impl TlsStream {
     /// The client's certificate (leaf, DER), when it sent one and it was verified.
     pub fn peer_cert_der(&self) -> Option<&rustls::pki_types::CertificateDer<'static>> {
         self.eng.info().peer_cert.as_ref()
+    }
+
+    /// The client's certificate chain as DER, leaf first, when it sent one and the rules read
+    /// chains (see [`crate::Keep`]).
+    pub fn peer_chain_der(&self) -> Option<&[u8]> {
+        self.eng.info().chain.as_deref()
+    }
+
+    /// The ClientHello as the client sent it, when the rules read it (see [`crate::Keep`]).
+    pub fn client_hello(&self) -> Option<&[u8]> {
+        self.eng.info().hello.as_deref()
     }
 
     /// The certificate that the client was shown.

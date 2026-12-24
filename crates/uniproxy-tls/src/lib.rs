@@ -28,27 +28,36 @@
 mod book;
 mod cert;
 mod client;
+mod crl_info;
 mod conn;
 mod engine;
 mod error;
 mod info;
+mod live;
+mod keep;
 mod lock;
 mod params;
 mod presented;
 mod reason;
 mod served;
 mod server;
+mod trust;
 
 pub use book::{Listing, Status};
 pub use cert::{CertStore, ReloadableCerts, pem_has_key};
 pub use info::{Details, key_algorithm};
+pub use keep::{Keep, kept, set_keep};
+pub use live::{ListenerTls, LiveConfig};
 pub use presented::Presented;
 pub use served::{ListenerCerts, ServedCerts};
+pub use trust::ClientSetup;
+pub use trust::{CrlDetails, TrustFile, TrustItem, TrustKind, TrustListing};
 pub use client::{ClientOptions, RootsChoice, TlsClientStream, client_config, client_config_with};
 pub use conn::Conn;
 pub use engine::Negotiated;
 pub use error::Error;
 pub use rustls::pki_types::ServerName;
+pub use rustls::server::ResolvesServerCert;
 pub use rustls::{ClientConfig, ServerConfig};
 pub use params::{
     CipherOrder, TlsParams, TlsVersion, crls_from_pem, curve_canonical_name, curve_names, is_cipher_suite, is_curve, suite_iana_name,
@@ -56,7 +65,7 @@ pub use params::{
 };
 pub use server::{
     ClientAuthPem, TLS_1_2_AND_UP, TLS_1_3_ONLY, TlsStream, server_config, server_config_client_auth, server_config_params,
-    server_config_with,
+    server_config_client, server_config_with,
 };
 
 impl uniproxy_rt::AsyncStream for TlsStream {

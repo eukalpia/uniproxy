@@ -100,7 +100,7 @@ fn verify_required_maps_to_client_auth_of_the_site() {
     let src = web(":8443 ssl crt /etc/ssl/a.pem verify required ca-file /etc/ssl/ca.pem");
     let (cfg, _) = ok(&src);
     let auth = site(&cfg, "a.example.com").client_auth.clone().expect("client_auth");
-    assert_eq!(auth, ClientAuth { ca: PathBuf::from("/etc/ssl/ca.pem"), required: true, crl: None });
+    assert_eq!(auth, ClientAuth { ca: PathBuf::from("/etc/ssl/ca.pem"), required: true, crl: None, ca_names: true });
 }
 
 #[test]
@@ -236,7 +236,7 @@ fn every_form_of_an_ip_address_is_known() {
     ] {
         assert_eq!(listens(bind), ours, "{bind}");
     }
-    for (bind, why) in [("quic4@:443", "семейство quic4@"), ("fd@3", "семейство fd@"), ("ipv4@[::1]:80", "не адрес IPv4")] {
+    for (bind, why) in [("fd@3", "семейство fd@"), ("ipv4@[::1]:80", "не адрес IPv4")] {
         let d = fail(&web(bind));
         assert!(has_error(&d, 2, why), "{bind}: {d:#?}");
     }
@@ -291,4 +291,12 @@ fn servers_may_be_unix_sockets() {
         let d = fail(&servers(addr));
         assert!(has_error(&d, 8, why), "{addr}: {d:#?}");
     }
+}
+
+#[test]
+fn no_ca_names_turns_off_the_names_of_the_request() {
+    let src = web(":8443 ssl crt /etc/ssl/a.pem verify required ca-file /etc/ssl/ca.pem no-ca-names");
+    let (cfg, _) = ok(&src);
+    let auth = site(&cfg, "a.example.com").client_auth.clone().expect("client_auth");
+    assert!(!auth.ca_names, "{auth:?}");
 }

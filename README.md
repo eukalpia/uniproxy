@@ -56,22 +56,26 @@ gives completion in editors.
 
 ## Speed
 
-Thousands of requests per second on one ARM core of a GitHub runner, without TLS (commit 89aa683,
-two rounds, 2026-12-23):
+Thousands of requests per second on one ARM core of a GitHub runner, medians of three rounds
+(commit fc2db14, 2026-12-23):
 
 | | UniProxy | nginx 1.30 | HAProxy 3.5 |
 |---|---|---|---|
-| HTTP/1.1, 1 site | 72.7 | 72.0 | 60.9 |
-| HTTP/1.1, 500 sites | 39.5 | 35.3 | 29.3 |
-| HTTP/2, 1 site | 54.0 | 52.6 | 44.6 |
-| HTTP/2, 500 sites | 32.7 | 28.9 | 24.3 |
-| 64 KB files, 500 sites | 15.3 | 14.8 | 7.5 |
-| HTTP/1.1, 500 sites, access log | 40.5 | 21.4 | 19.5 |
-| TCP | 61.8 | 62.5 | 55.9 |
+| HTTP/1.1, 1 site | 45.2 | 42.5 | 35.7 |
+| HTTP/2, 1 site | 43.5 | 34.4 | 28.6 |
+| HTTP/1.1, 500 sites | 66.4 | 59.5 | 48.3 |
+| HTTP/2, 500 sites | 48.5 | 43.0 | 37.2 |
+| 64 KB files, 500 sites | 22.2 | **26.4** | 12.7 |
+| HTTP/1.1, 500 sites, access log | 68.0 | 55.3 | 47.3 |
+| TCP | 101.7 | 98.9 | 92.2 |
+| HTTPS, HTTP/1.1 | 30.9 | 22.2 | 19.0 |
+| HTTPS, HTTP/2 | 34.6 | 32.8 | 19.0 |
+| HTTPS, 64 KB files | 7.9 | 6.9 | 4.0 |
+| HTTPS, a connection for each request | 4.9 | 1.7 | 1.4 |
 
-Differences of a few percent are within the noise of a shared runner. The slowest 1% of requests
-take longer than nginx's for 64 KB files (28 ms against 20 ms) and for HTTP/2 with 500 sites
-(113 ms against 106 ms). TLS has not been compared yet.
+Each group of rows ran on a machine of its own: compare within a row, not between rows.
+Differences of a few percent are within the noise of a shared runner. nginx passes on 64 KB files
+faster when they are not encrypted, and the slowest 1% of them arrive sooner (10 ms against 14 ms).
 
 The `bench` workflow repeats the comparison, also with Caddy, Traefik and Envoy; `bench/run.sh`
 runs it in Docker on your machine: measure on your own hardware before drawing conclusions.

@@ -57,7 +57,7 @@ fn not_implemented_names_are_absent_from_the_table_and_unique() {
     }
     // A floor against an accidental mass deletion, not an exact count.
     assert!(
-        NOT_IMPLEMENTED.len() > 100,
+        NOT_IMPLEMENTED.len() > 90,
         "{} entries",
         NOT_IMPLEMENTED.len()
     );
@@ -94,10 +94,8 @@ fn not_implemented_lists_known_gaps_with_reasons() {
     assert!(lookup("sc0_http_req_rate").is_some());
     assert!(find("sc_tracked").is_none(), "sc_tracked is implemented");
     assert!(lookup("sc_tracked").is_some());
-    assert!(
-        find("ssl_c_r_dn").is_some(),
-        "root DN needs the verified chain"
-    );
+    assert!(find("ssl_c_r_dn").is_none(), "ssl_c_r_dn is implemented from the kept chain");
+    assert!(find("ssl_bc_session_id").is_some(), "rustls keeps no session ID");
     assert!(find("ssl_c_s_dn").is_none(), "ssl_c_s_dn is implemented");
     for implemented in ["res.ver", "wait_end", "fe_name", "be_name", "txn.sess_term_state"] {
         assert!(find(implemented).is_none() && lookup(implemented).is_some(), "{implemented}");
