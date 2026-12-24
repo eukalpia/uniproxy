@@ -4,17 +4,17 @@
 use std::collections::BTreeMap;
 
 use proptest::prelude::*;
-use uniproxy_h3::{ErrorCode, Event, HeaderField};
+use uniproxy_h3::{ErrorCode, Event, Fields};
 
 use crate::support::*;
 
 /// One event of a stream, with the piece boundaries of content removed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Norm {
-    Head(Vec<HeaderField>),
+    Head(Fields),
     Body(Vec<u8>),
     End,
-    Trailers(Vec<HeaderField>),
+    Trailers(Fields),
     Reset(ErrorCode, bool),
 }
 
@@ -65,7 +65,7 @@ fn exchange(bodies: &[Vec<u8>], answers: &[Vec<u8>], cut: &mut dyn FnMut() -> us
             (":authority", "example.test"),
             (":path", "/x"),
         ]);
-        head.push((b"content-length".to_vec(), body.len().to_string().into_bytes()));
+        head.push(b"content-length", body.len().to_string().as_bytes());
         let sid = link.client.open(&pairs(&head), false).expect("open");
         link.client.send_data(sid, body, true).expect("body");
         streams.push(sid);

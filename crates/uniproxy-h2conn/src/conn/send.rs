@@ -93,7 +93,7 @@ impl Connection {
 
     /// Writes one header block as HEADERS and as many CONTINUATION frames as it takes.
     fn write_block(&mut self, stream: u32, fields: &[(&[u8], &[u8])], end_stream: bool) {
-        let mut block = Vec::new();
+        let mut block = Vec::with_capacity(256);
         self.encoder.encode(
             fields.iter().map(|&(n, v)| (n, v, indexing_for(n))),
             &mut block,

@@ -5,10 +5,10 @@
 //! Limits are checked while decoding, field by field, so an oversized section is never stored
 //! whole.
 
+use uniproxy_h2::Fields;
 use uniproxy_h2::hpack::{HpackError, coding};
 
 use super::static_table::entry;
-use crate::event::HeaderField;
 
 /// Why a field section was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +37,7 @@ const FIELD_OVERHEAD: u64 = 32;
 pub(crate) fn decode_section(
     block: &[u8],
     limits: Limits,
-    out: &mut Vec<HeaderField>,
+    out: &mut Fields,
 ) -> Result<(), DecodeError> {
     let mut pos = 0usize;
     // Required Insert Count: must be 0 (4.5.1.1). A sign bit of 1 with no entries is invalid
@@ -52,15 +52,16 @@ pub(crate) fn decode_section(
     int(block, &mut pos, 7)?;
 
     let mut used: u64 = 0;
+    // Where they are decoded, one after the other.
+    let (mut literal_name, mut literal) = (Vec::new(), Vec::new());
     while pos < block.len() {
         let b = block[pos];
-        let (name, value) = if b & 0x80 != 0 {
+        let (name, value): (&[u8], &[u8]) = if b & 0x80 != 0 {
             // Indexed (4.5.2): only static entries exist.
             if b & 0x40 == 0 {
                 return Err(DecodeError::Decompression);
             }
-            let (n, v) = static_entry(int(block, &mut pos, 6)?)?;
-            (n.to_vec(), v.to_vec())
+            static_entry(int(block, &mut pos, 6)?)?
         } else if b & 0x40 != 0 {
             // Literal with name reference (4.5.4): N, then T, then the 4-bit index.
             if b & 0x10 == 0 {
@@ -68,15 +69,15 @@ pub(crate) fn decode_section(
             }
             let (n, _) = static_entry(int(block, &mut pos, 4)?)?;
             let budget = budget_after(limits, used, n.len())?;
-            let value = string(block, &mut pos, 7, budget)?;
-            (n.to_vec(), value)
+            string(block, &mut pos, 7, budget, &mut literal)?;
+            (n, &literal)
         } else if b & 0x20 != 0 {
             // Literal with literal name (4.5.6): the name has a 3-bit prefix.
             let budget = budget_after(limits, used, 0)?;
-            let name = string(block, &mut pos, 3, budget)?;
-            let budget = budget_after(limits, used, name.len())?;
-            let value = string(block, &mut pos, 7, budget)?;
-            (name, value)
+            string(block, &mut pos, 3, budget, &mut literal_name)?;
+            let budget = budget_after(limits, used, literal_name.len())?;
+            string(block, &mut pos, 7, budget, &mut literal)?;
+            (&literal_name, &literal)
         } else {
             // 0001 (post-base indexed) and 0000 (post-base name reference), 4.5.3 and 4.5.5.
             return Err(DecodeError::Decompression);
@@ -89,7 +90,7 @@ pub(crate) fn decode_section(
         if used > limits.max_size {
             return Err(DecodeError::TooLarge);
         }
-        out.push((name, value));
+        out.push(name, value);
     }
     Ok(())
 }
@@ -115,13 +116,14 @@ fn int(block: &[u8], pos: &mut usize, prefix: u8) -> Result<usize, DecodeError> 
 }
 
 /// A string literal with an N-bit prefix (RFC 9204 section 4.1.2). Its H flag is the bit just
-/// above the prefix. `max` is the most bytes it may decode to.
+/// above the prefix. `max` is the most bytes it may decode to. `out` holds nothing else afterwards.
 fn string(
     block: &[u8],
     pos: &mut usize,
     prefix: u8,
     max: usize,
-) -> Result<Vec<u8>, DecodeError> {
+    out: &mut Vec<u8>,
+) -> Result<(), DecodeError> {
     let huffman = block.get(*pos).ok_or(DecodeError::Decompression)? & (1 << prefix) != 0;
     let len = int(block, pos, prefix)?;
     let raw = block
@@ -129,9 +131,9 @@ fn string(
         .and_then(|rest| rest.get(..len))
         .ok_or(DecodeError::Decompression)?;
     *pos += len;
-    let mut out = Vec::new();
+    out.clear();
     if huffman {
-        coding::huffman_decode(raw, &mut out, max).map_err(|e| match e {
+        coding::huffman_decode(raw, out, max).map_err(|e| match e {
             coding::DecodeFailure::TooLarge => DecodeError::TooLarge,
             coding::DecodeFailure::Invalid => DecodeError::Decompression,
         })?;
@@ -140,5 +142,5 @@ fn string(
     } else {
         out.extend_from_slice(raw);
     }
-    Ok(out)
+    Ok(())
 }

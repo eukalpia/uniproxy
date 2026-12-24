@@ -112,7 +112,7 @@ async fn flush<S: AsyncStream>(conn: &S, h2: &mut Connection) -> Result<(), Stri
     Ok(())
 }
 
-fn to_strings(fields: &[(Vec<u8>, Vec<u8>)]) -> Vec<(String, String)> {
+fn to_strings(fields: &uniproxy_h2conn::Fields) -> Vec<(String, String)> {
     fields
         .iter()
         .map(|(n, v)| (String::from_utf8_lossy(n).to_ascii_lowercase(), String::from_utf8_lossy(v).into_owned()))

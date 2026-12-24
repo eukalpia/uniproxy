@@ -14,7 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use uniproxy_h3::{Connection, ErrorCode, Event, HeaderField, Output};
+use uniproxy_h3::{Connection, ErrorCode, Event, Fields, Output};
 use uniproxy_quic::{self as quic, Bytes, Read};
 use uniproxy_rt::{self as rt, JoinHandle};
 
@@ -223,8 +223,8 @@ impl Link {
     }
 
     /// Starts serving a request in a task of its own; a reset of the stream ends the task.
-    fn start(self: &Rc<Self>, id: u64, headers: Vec<HeaderField>, end: bool) {
-        let Some(request) = Request::of(&self.client, id, headers, end) else {
+    fn start(self: &Rc<Self>, id: u64, headers: Fields, end: bool) {
+        let Some(request) = Request::of(&self.client, id, &headers, end) else {
             let _ = self.http.borrow_mut().send_reset(id, ErrorCode::H3_MESSAGE_ERROR);
             return;
         };

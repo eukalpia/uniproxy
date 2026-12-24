@@ -35,7 +35,7 @@ pub fn drive(mut conn: Connection, stream: u64, input: &[u8]) {
             if let Event::Request { headers, .. } | Event::Response { headers, .. } = &event {
                 // Pseudo-headers come first, as the Event docs promise.
                 let mut regular = false;
-                for (name, _) in headers {
+                for (name, _) in headers.iter() {
                     if name.first() == Some(&b':') {
                         assert!(!regular, "pseudo-header after a regular one");
                     } else {

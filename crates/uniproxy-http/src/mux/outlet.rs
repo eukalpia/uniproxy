@@ -8,12 +8,14 @@ use uniproxy_buf::Buf;
 use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::pipe::{End, Patience, pipe_at};
 use uniproxy_h1::{BodyKind, Status, is_forbidden_trailer, parse_response};
+use uniproxy_h2conn::Fields;
 use uniproxy_rt::{self as rt, AsyncStream};
 
 use super::extended::{Extended, Tunnel};
 use super::{Cut, Stream};
 use crate::exchange::{Body, Coding, Gone, Head, Outlet, Source};
 use crate::fields::Room;
+use crate::head::Digits;
 use crate::io::{BodyError, BodyLimits, Idle, Tap, is_full, widen};
 use crate::server_conn::ServerConn;
 
@@ -43,12 +45,11 @@ impl<'a, S: Stream> MuxOut<'a, S> {
         }
     }
 
-    fn send_head(&self, status: u16, fields: &[(Vec<u8>, &[u8])], end: bool) -> Result<(), ()> {
-        let status = status.to_string();
-        let mut all: Vec<(&[u8], &[u8])> = Vec::with_capacity(fields.len() + 1);
-        all.push((b":status", status.as_bytes()));
-        all.extend(fields.iter().map(|(n, v)| (n.as_slice(), *v)));
-        self.stream.send_fields(&all, end)
+    fn send_head<'f>(&self, status: u16, fields: impl Iterator<Item = (&'f [u8], &'f [u8])>, end: bool) -> Result<(), ()> {
+        let mut all = Fields::with_capacity(16, 512);
+        all.push(b":status", Digits::of(status.into()).as_bytes());
+        fields.for_each(|(n, v)| all.push_lower(n, v));
+        self.stream.send_fields(&all.iter().collect::<Vec<_>>(), end)
     }
 }
 
@@ -90,19 +91,16 @@ impl<S: Stream> Outlet for MuxOut<'_, S> {
             Some(_) if head.upgrade || (200..300).contains(&status) => return Err(()),
             _ => false,
         };
-        let mut fields: Vec<(Vec<u8>, &[u8])> = Vec::with_capacity(head.resp.headers.len() + 1);
-        head.fields(false, |n, v| fields.push((n.to_ascii_lowercase(), v)));
         let length = match head.body {
-            BodyKind::Length(n) => Some(n.to_string().into_bytes()),
+            BodyKind::Length(n) => Some(Digits::of(n)),
             _ => None,
         };
-        if opens {
-            fields.retain(|(n, _)| n != b"sec-websocket-accept");
-        } else if let Some(l) = length.as_deref().or(head.keep_length) {
-            fields.push((b"content-length".to_vec(), l));
-        }
+        let length = length.as_ref().map(Digits::as_bytes).or(head.keep_length).filter(|_| !opens);
+        let mut fields = Vec::with_capacity(head.resp.headers.len() + 4);
+        head.fields(false, |n, v| fields.push((n, v)));
+        let shown = fields.into_iter().filter(|(n, _)| !(opens && n.eq_ignore_ascii_case(b"sec-websocket-accept")));
         let end = !opens && matches!(head.body, BodyKind::None | BodyKind::Length(0));
-        self.send_head(if opens { 200 } else { status }, &fields, end)?;
+        self.send_head(if opens { 200 } else { status }, shown.chain(length.map(|l| (&b"content-length"[..], l))), end)?;
         self.done = end;
         Ok(())
     }
@@ -183,18 +181,13 @@ impl<S: Stream> Outlet for MuxOut<'_, S> {
         let Ok(Status::Complete { value: resp, head_len }) = parse_response(&response, &limits, parsed.get()) else {
             return Err(Gone);
         };
-        let fields: Vec<(Vec<u8>, &[u8])> = resp
-            .headers
-            .iter()
-            .filter(|h| !uniproxy_h1::is_hop_by_hop(h.name))
-            .map(|h| (h.name.to_ascii_lowercase(), h.value))
-            .collect();
         if self.extended.is_some() && (200..300).contains(&resp.status) {
             return Err(Gone); // see `start`
         }
         let body = &response[head_len..];
         let end = head_only || body.is_empty();
-        self.send_head(resp.status, &fields, end).map_err(|()| Gone)?;
+        let fields = resp.headers.iter().filter(|h| !uniproxy_h1::is_hop_by_hop(h.name)).map(|h| (h.name, h.value));
+        self.send_head(resp.status, fields, end).map_err(|()| Gone)?;
         if !end {
             send_data(self.stream, body, true, Idle::from(self.write_timeout).at(pace, Way::Down)).await.map_err(|_| Gone)?;
         }
@@ -223,13 +216,12 @@ impl<S: Stream> Outflow<'_, S> {
             self.coding = None;
             self.push(&rest, false).await?;
         }
-        let fields: Vec<(Vec<u8>, &[u8])> =
-            trailers.filter(|(n, _)| !is_forbidden_trailer(n)).map(|(n, v)| (n.to_ascii_lowercase(), v)).collect();
+        let mut fields = Fields::new();
+        trailers.filter(|(n, _)| !is_forbidden_trailer(n)).for_each(|(n, v)| fields.push_lower(n, v));
         if fields.is_empty() {
             return send_data(self.stream, &[], true, self.idle).await;
         }
-        let fields: Vec<(&[u8], &[u8])> = fields.iter().map(|(n, v)| (n.as_slice(), *v)).collect();
-        self.stream.send_fields(&fields, true).map_err(|()| BodyError::Sink)
+        self.stream.send_fields(&fields.iter().collect::<Vec<_>>(), true).map_err(|()| BodyError::Sink)
     }
 
     async fn push(&mut self, data: &[u8], end: bool) -> Result<(), BodyError> {

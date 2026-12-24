@@ -1,6 +1,8 @@
 //! Header blocks from the peer: assembling HEADERS with CONTINUATION; requests, responses and
 //! trailers.
 
+use uniproxy_h2::Fields;
+
 use super::*;
 
 impl Connection {
@@ -38,19 +40,11 @@ impl Connection {
         if block.len() > self.cfg.max_header_block_bytes {
             return Err(self.fail(ErrorCode::ENHANCE_YOUR_CALM, "header block too large"));
         }
-        let blk = Block {
-            stream: sid,
-            end_stream,
-            kind,
-            buf: block.to_vec(),
-            continuations: 0,
-        };
         if end_headers {
-            self.finish_block(blk)
-        } else {
-            self.block = Some(blk);
-            Ok(())
+            return self.finish_block(sid, end_stream, kind, block);
         }
+        self.block = Some(Block { stream: sid, end_stream, kind, buf: block.to_vec(), continuations: 0 });
+        Ok(())
     }
 
     pub(super) fn on_continuation(&mut self, sid: u32, end_headers: bool, block: &[u8]) -> Step {
@@ -76,17 +70,17 @@ impl Connection {
         open.buf.extend_from_slice(block);
         if end_headers {
             let done = self.block.take().expect("checked above");
-            self.finish_block(done)
+            self.finish_block(done.stream, done.end_stream, done.kind, &done.buf)
         } else {
             Ok(())
         }
     }
 
     /// Decodes a complete block (always, for HPACK), then acts on its kind.
-    pub(super) fn finish_block(&mut self, blk: Block) -> Step {
+    fn finish_block(&mut self, stream: u32, end_stream: bool, kind: Kind, block: &[u8]) -> Step {
         if self.expect_table_update {
             // RFC 7541 4.2: the first block after the change starts with an update.
-            let is_update = blk.buf.first().is_some_and(|&b| b & 0xe0 == 0x20);
+            let is_update = block.first().is_some_and(|&b| b & 0xe0 == 0x20);
             if !is_update {
                 return Err(self.fail(
                     ErrorCode::COMPRESSION_ERROR,
@@ -95,38 +89,30 @@ impl Connection {
             }
             self.expect_table_update = false;
         }
-        let mut fields: Vec<HeaderField> = Vec::new();
+        // Mostly enough: a block says in some bytes what takes several times as many.
+        let mut fields = Fields::with_capacity(16, 256 + 2 * block.len());
         let limits = self.decode_limits;
-        if self
-            .decoder
-            .decode(&blk.buf, &limits, &mut |n, v, _| {
-                fields.push((n.to_vec(), v.to_vec()))
-            })
-            .is_err()
-        {
+        if self.decoder.decode(block, &limits, &mut |n, v, _| fields.push(n, v)).is_err() {
             return Err(self.fail(ErrorCode::COMPRESSION_ERROR, "HPACK decoding failed"));
         }
-        match blk.kind {
+        match kind {
             Kind::Discard => Ok(()),
-            Kind::Refused { after_shutdown } => self.refuse(blk.stream, after_shutdown),
-            Kind::Trailers => self.on_trailers(blk.stream, blk.end_stream, fields),
-            Kind::New => self.on_request(blk.stream, blk.end_stream, fields),
-            Kind::Response => self.on_response(blk.stream, blk.end_stream, fields),
+            Kind::Refused { after_shutdown } => self.refuse(stream, after_shutdown),
+            Kind::Trailers => self.on_trailers(stream, end_stream, fields),
+            Kind::New => self.on_request(stream, end_stream, fields),
+            Kind::Response => self.on_response(stream, end_stream, fields),
         }
     }
 
-    pub(super) fn on_request(&mut self, sid: u32, end_stream: bool, fields: Vec<HeaderField>) -> Step {
-        let is_connect = fields
-            .iter()
-            .any(|(n, v)| n.as_slice() == b":method" && v.as_slice() == b"CONNECT");
-        let extended = is_connect && self.cfg.connect_protocol && fields.iter().any(|(n, _)| n.as_slice() == b":protocol");
+    pub(super) fn on_request(&mut self, sid: u32, end_stream: bool, fields: Fields) -> Step {
+        let is_connect = fields.iter().any(|(n, v)| n == b":method" && v == b"CONNECT");
+        let extended = is_connect && self.cfg.connect_protocol && fields.get(b":protocol").is_some();
         let kind = match (is_connect, extended) {
             (_, true) => MessageKind::ExtendedConnect,
             (true, false) => MessageKind::ConnectRequest,
             (false, false) => MessageKind::Request,
         };
-        let pairs = fields.iter().map(|(n, v)| (n.as_slice(), v.as_slice()));
-        if let Err(e) = validate_fields(sid, kind, pairs) {
+        if let Err(e) = validate_fields(sid, kind, fields.iter()) {
             return self.stream_error(sid, e.code);
         }
         let Ok(content_length) = content_length(&fields) else {
@@ -158,12 +144,11 @@ impl Connection {
         Ok(())
     }
 
-    pub(super) fn on_response(&mut self, sid: u32, end_stream: bool, fields: Vec<HeaderField>) -> Step {
-        let pairs = fields.iter().map(|(n, v)| (n.as_slice(), v.as_slice()));
-        if let Err(e) = validate_fields(sid, MessageKind::Response, pairs) {
+    pub(super) fn on_response(&mut self, sid: u32, end_stream: bool, fields: Fields) -> Step {
+        if let Err(e) = validate_fields(sid, MessageKind::Response, fields.iter()) {
             return self.stream_error(sid, e.code);
         }
-        let status = fields.iter().find(|(n, _)| n.as_slice() == b":status").and_then(|(_, v)| status_code(v));
+        let status = fields.get(b":status").and_then(status_code);
         // 101 does not exist in HTTP/2 (RFC 9113 8.6), and an interim head ends nothing.
         let Some(status) = status.filter(|&s| s != 101 && !(s < 200 && end_stream)) else {
             return self.stream_error(sid, ErrorCode::PROTOCOL_ERROR);
@@ -187,7 +172,7 @@ impl Connection {
         Ok(())
     }
 
-    pub(super) fn on_trailers(&mut self, sid: u32, end_stream: bool, fields: Vec<HeaderField>) -> Step {
+    pub(super) fn on_trailers(&mut self, sid: u32, end_stream: bool, fields: Fields) -> Step {
         let Some(st) = self.streams.get(&sid) else {
             return self.stream_error(sid, ErrorCode::STREAM_CLOSED);
         };
@@ -198,8 +183,7 @@ impl Connection {
         if !end_stream {
             return self.stream_error(sid, ErrorCode::PROTOCOL_ERROR);
         }
-        let pairs = fields.iter().map(|(n, v)| (n.as_slice(), v.as_slice()));
-        if let Err(e) = validate_fields(sid, MessageKind::Trailers, pairs) {
+        if let Err(e) = validate_fields(sid, MessageKind::Trailers, fields.iter()) {
             return self.stream_error(sid, e.code);
         }
         if content_length.is_some_and(|n| n != received) {
@@ -221,12 +205,9 @@ fn status_code(value: &[u8]) -> Option<u16> {
 }
 
 /// `content-length` (RFC 9113 8.1.1): one value, or repeated identical values.
-fn content_length(fields: &[HeaderField]) -> Result<Option<u64>, ()> {
+fn content_length(fields: &Fields) -> Result<Option<u64>, ()> {
     let mut found = None;
-    for (_, value) in fields
-        .iter()
-        .filter(|(n, _)| n.as_slice() == b"content-length")
-    {
+    for (_, value) in fields.iter().filter(|(n, _)| *n == b"content-length") {
         if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
             return Err(());
         }

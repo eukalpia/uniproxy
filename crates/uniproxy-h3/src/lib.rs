@@ -31,4 +31,5 @@ mod varint;
 pub use config::{AbuseLimits, Settings};
 pub use conn::Connection;
 pub use error::{ConnError, ErrorCode, SendError};
-pub use event::{Event, HeaderField, Output};
+pub use event::{Event, Output};
+pub use uniproxy_h2::Fields;

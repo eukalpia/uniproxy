@@ -28,7 +28,7 @@ pub fn drive(mut conn: Connection, input: &[u8]) {
             }
             if let Event::Request { headers, .. } | Event::Response { headers, .. } = &event {
                 let mut seen_regular = false;
-                for (name, _) in headers {
+                for (name, _) in headers.iter() {
                     if name.first() == Some(&b':') {
                         assert!(!seen_regular, "pseudo-header after a regular header");
                     } else {

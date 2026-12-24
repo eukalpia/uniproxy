@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use uniproxy_buf::Buf;
 use uniproxy_core::upstream::Upstream;
 use uniproxy_h1::{BodyKind, ChunkedDecoder, Status, is_hop_by_hop, parse_request, request_body};
-use uniproxy_h2conn::{ErrorCode, HeaderField, SendError};
+use uniproxy_h2conn::{ErrorCode, Fields, SendError};
 use uniproxy_rt::{self as rt, AsyncStream};
 
 use super::link::{End, Link};
@@ -40,7 +40,7 @@ const SILENCE: Duration = Duration::from_secs(1);
 pub(super) struct Reply {
     pub inbox: Inbox,
     /// Response heads: interim ones, then the final one, with whether it ends the stream.
-    pub heads: RefCell<VecDeque<(Vec<HeaderField>, bool)>>,
+    pub heads: RefCell<VecDeque<(Fields, bool)>>,
     pub over: Cell<Option<End>>,
 }
 
@@ -69,7 +69,7 @@ enum Sending {
 struct Unframed {
     parts: Vec<Range<usize>>,
     /// The trailers, when these are the last bytes.
-    last: Option<Vec<HeaderField>>,
+    last: Option<Fields>,
 }
 
 /// Where the response is in its HTTP/1 form.
@@ -238,7 +238,7 @@ impl Call {
         }
         match last {
             Some(trailers) if !trailers.is_empty() => {
-                let fields: Vec<(&[u8], &[u8])> = trailers.iter().map(|(n, v)| (n.as_slice(), v.as_slice())).collect();
+                let fields: Vec<(&[u8], &[u8])> = trailers.iter().collect();
                 self.link.conn.borrow_mut().send_headers(id, &fields, true).map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
                 self.link.flush_soon();
             }
@@ -261,7 +261,7 @@ impl Call {
                 }
                 *left -= pos as u64;
                 if *left == 0 {
-                    last = Some(Vec::new());
+                    last = Some(Fields::new());
                 }
             }
             Sending::Chunked(dec) => {
@@ -272,7 +272,9 @@ impl Call {
                     }
                     pos += d.consumed;
                     if d.done {
-                        last = Some(dec.trailers().map(|h| (h.name.to_ascii_lowercase(), h.value.to_vec())).collect());
+                        let mut trailers = Fields::new();
+                        dec.trailers().for_each(|h| trailers.push_lower(h.name, h.value));
+                        last = Some(trailers);
                     }
                 }
             }
@@ -355,7 +357,7 @@ impl Call {
                     None if inbox.has_ended() => {
                         if r.form == Form::Chunked {
                             let trailers = inbox.take_trailers();
-                            last_chunk(trailers.iter().map(|(n, v)| (n.as_slice(), v.as_slice())), &mut r.text);
+                            last_chunk(trailers.iter(), &mut r.text);
                         }
                         r.form = Form::Done;
                     }
@@ -376,8 +378,8 @@ impl Call {
 }
 
 /// Writes a response head in its HTTP/1 form and says how what follows it is framed.
-fn response_head(fields: &[HeaderField], end: bool, asks: &Asks, out: &mut Vec<u8>) -> Form {
-    let status = fields.iter().find(|(n, _)| n == b":status").map_or(&b"502"[..], |(_, v)| v);
+fn response_head(fields: &Fields, end: bool, asks: &Asks, out: &mut Vec<u8>) -> Form {
+    let status = fields.get(b":status").unwrap_or(b"502");
     let code = status.iter().fold(0u16, |n, d| n * 10 + u16::from(d - b'0')); // three digits, checked
     if let Asks::WebSocket { accept } = asks
         && (200..300).contains(&code)
@@ -416,10 +418,10 @@ fn response_head(fields: &[HeaderField], end: bool, asks: &Asks, out: &mut Vec<u
 }
 
 /// Writes the answer of HTTP/1.1 to a WebSocket that the server has taken.
-fn switched(fields: &[HeaderField], accept: Option<&str>, out: &mut Vec<u8>) {
+fn switched(fields: &Fields, accept: Option<&str>, out: &mut Vec<u8>) {
     out.extend_from_slice(b"HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\n");
     let ours = |n: &[u8]| n.starts_with(b":") || n == b"content-length" || n == b"sec-websocket-accept";
-    let theirs = fields.iter().filter(|(n, _)| !ours(n)).map(|(n, v)| (n.as_slice(), v.as_slice()));
+    let theirs = fields.iter().filter(|(n, _)| !ours(n));
     for (name, value) in theirs.chain(accept.map(|a| (&b"sec-websocket-accept"[..], a.as_bytes()))) {
         for part in [name, b": ", value, b"\r\n"] {
             out.extend_from_slice(part);

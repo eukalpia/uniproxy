@@ -5,7 +5,7 @@ use uniproxy_h3::{ErrorCode, Event, SendError, Settings};
 
 use crate::support::*;
 
-fn post(length: Option<usize>) -> Vec<uniproxy_h3::HeaderField> {
+fn post(length: Option<usize>) -> uniproxy_h3::Fields {
     let mut f = fields(&[
         (":method", "POST"),
         (":scheme", "https"),
@@ -13,7 +13,7 @@ fn post(length: Option<usize>) -> Vec<uniproxy_h3::HeaderField> {
         (":path", "/upload"),
     ]);
     if let Some(n) = length {
-        f.push((b"content-length".to_vec(), n.to_string().into_bytes()));
+        f.push(b"content-length", n.to_string().as_bytes());
     }
     f
 }
@@ -43,7 +43,7 @@ fn a_get_without_content_is_one_request_that_ends_at_once() {
             ..
         } => {
             assert!(end_stream);
-            assert_eq!(headers[0], (b":method".to_vec(), b"GET".to_vec()));
+            assert_eq!(headers.iter().next(), Some((&b":method"[..], &b"GET"[..])));
         }
         other => panic!("not a request: {other:?}"),
     }
@@ -244,7 +244,7 @@ fn a_head_that_is_too_large_is_answered_with_a_431() {
     };
     let mut link = Link::new(Settings::client(), server);
     let mut head = get_request();
-    head.push((b"x-big".to_vec(), vec![b'a'; 300]));
+    head.push(b"x-big", &[b'a'; 300]);
     let sid = link.client.open(&pairs(&head), true).expect("the client does not know the limit yet");
     link.pump();
     assert_eq!(link.c_events, [Event::Response { stream: sid, headers: fields(&[(":status", "431")]), end_stream: true }]);
@@ -260,7 +260,7 @@ fn the_client_knows_the_servers_field_limit_after_settings() {
     let mut link = Link::new(Settings::client(), server);
     link.pump();
     let mut head = get_request();
-    head.push((b"x-big".to_vec(), vec![b'a'; 300]));
+    head.push(b"x-big", &[b'a'; 300]);
     assert_eq!(
         link.client.open(&pairs(&head), true),
         Err(uniproxy_h3::SendError::FieldSectionTooLarge)

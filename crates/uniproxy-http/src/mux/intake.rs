@@ -5,6 +5,7 @@ use std::pin::pin;
 
 use uniproxy_buf::Buf;
 use uniproxy_h1::{BodyKind, Limits};
+use uniproxy_h2conn::Fields;
 
 use super::Stream;
 use crate::decide::Plan;
@@ -98,9 +99,9 @@ impl<S: Stream> Intake for MuxIn<S> {
             self.stream.consumed(n);
         }
         if body == BodyKind::Chunked {
-            let trailers = if how.trailers { self.stream.inbox().take_trailers() } else { Vec::new() };
+            let trailers = if how.trailers { self.stream.inbox().take_trailers() } else { Fields::new() };
             let mut last = Vec::new();
-            last_chunk(trailers.iter().map(|(n, v)| (n.as_slice(), v.as_slice())), &mut last);
+            last_chunk(trailers.iter(), &mut last);
             send(server, Buf::from_vec(last), how.idle).await?;
         }
         Ok(())

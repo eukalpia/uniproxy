@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 
 use bytes::Bytes;
-use uniproxy_h3::{ConnError, Connection, ErrorCode, Event, HeaderField, Output, Settings};
+use uniproxy_h3::{ConnError, Connection, ErrorCode, Event, Fields, Output, Settings};
 
 /// Offers `data` once, and tells how much of it was taken.
 pub fn feed(conn: &mut Connection, stream: u64, data: &[u8], fin: bool, now_ms: u64) -> Result<usize, ConnError> {
@@ -185,19 +185,17 @@ pub fn event_stream(e: &Event) -> Option<u64> {
 }
 
 /// A header field list from borrowed pairs.
-pub fn fields(list: &[(&str, &str)]) -> Vec<HeaderField> {
-    list.iter()
-        .map(|(n, v)| (n.as_bytes().to_vec(), v.as_bytes().to_vec()))
-        .collect()
+pub fn fields(list: &[(&str, &str)]) -> Fields {
+    list.iter().copied().collect()
 }
 
 /// Borrowed pairs of an owned list.
-pub fn pairs(list: &[HeaderField]) -> Vec<(&[u8], &[u8])> {
-    list.iter().map(|(n, v)| (n.as_slice(), v.as_slice())).collect()
+pub fn pairs(list: &Fields) -> Vec<(&[u8], &[u8])> {
+    list.iter().collect()
 }
 
 /// The fields of a plain GET request.
-pub fn get_request() -> Vec<HeaderField> {
+pub fn get_request() -> Fields {
     fields(&[
         (":method", "GET"),
         (":scheme", "https"),

@@ -5,6 +5,8 @@ use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::task::{Poll, Waker};
 
+use uniproxy_h2conn::Fields;
+
 /// A single-waiter wake-up flag.
 #[derive(Default)]
 pub(crate) struct Notify {
@@ -45,7 +47,7 @@ pub(crate) struct Inbox {
     /// were taken and are not out of memory yet.
     owed: Cell<usize>,
     ended: Cell<bool>,
-    trailers: RefCell<Vec<(Vec<u8>, Vec<u8>)>>,
+    trailers: RefCell<Fields>,
     /// Something arrived, or nothing more will.
     pub arrived: Notify,
     /// The stream can send again, or never will.
@@ -88,7 +90,7 @@ impl Inbox {
     }
 
     /// The trailers have come, and with them the end.
-    pub fn close(&self, trailers: Vec<(Vec<u8>, Vec<u8>)>) {
+    pub fn close(&self, trailers: Fields) {
         self.trailers.replace(trailers);
         self.told(true);
     }
@@ -134,7 +136,7 @@ impl Inbox {
     }
 
     /// The trailer fields, once the body has ended.
-    pub fn take_trailers(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+    pub fn take_trailers(&self) -> Fields {
         self.trailers.take()
     }
 }

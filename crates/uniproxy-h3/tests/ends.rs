@@ -8,14 +8,16 @@ use crate::support::*;
 
 const CANCELLED: ErrorCode = ErrorCode::H3_REQUEST_CANCELLED;
 
-fn post(length: Option<u64>) -> Vec<uniproxy_h3::HeaderField> {
+fn post(length: Option<u64>) -> uniproxy_h3::Fields {
     let mut f = fields(&[(":method", "POST"), (":scheme", "https"), (":authority", "a.test"), (":path", "/")]);
-    f.extend(length.map(|n| (b"content-length".to_vec(), n.to_string().into_bytes())));
+    if let Some(n) = length {
+        f.push(b"content-length", n.to_string().as_bytes());
+    }
     f
 }
 
 /// The bytes of a request as a client sends them.
-fn request(head: &[uniproxy_h3::HeaderField], body: &[&[u8]], trailers: bool) -> Vec<u8> {
+fn request(head: &uniproxy_h3::Fields, body: &[&[u8]], trailers: bool) -> Vec<u8> {
     let mut c = Connection::client(Settings::client());
     let id = c.open(&pairs(head), false).unwrap();
     for piece in body {
@@ -96,13 +98,13 @@ fn an_end_alone_is_taken_whatever_waits() {
 /// The response has no content; what the client sends has nothing to do with it.
 #[test]
 fn the_content_of_a_request_does_not_depend_on_the_response() {
-    let mut head = post(None);
+    let head = post(None);
     let bytes = request(&head, &[b"first", b"second"], false);
     let (mut s, _, _) = served(&bytes[..bytes.len() - 6], false);
     s.send_headers(0, &[(b":status", b"304")], true).unwrap();
     feed(&mut s, 0, &bytes[bytes.len() - 6..], true, 0).unwrap();
     assert!(matches!(s.poll_event(), Some(Event::Data { data, end_stream: true, .. }) if data == "second"[..]));
-    head[0].1 = b"HEAD".to_vec();
+    let head = head.iter().map(|(n, v)| (n, if n == b":method" { b"HEAD" } else { v })).collect();
     let (_, events, outputs) = served(&request(&head, &[b"odd"], false), true);
     assert!(matches!(&events[1], Event::Data { end_stream: true, .. }), "{events:?}");
     assert_eq!(outputs, []);

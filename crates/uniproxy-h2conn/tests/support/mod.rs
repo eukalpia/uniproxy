@@ -2,6 +2,7 @@
 //! decoders. It shares no state machine with the server under test.
 #![allow(dead_code, unused_imports)]
 
+use uniproxy_h2::Fields;
 use uniproxy_h2::frame::{
     self, Frame, encode_continuation, encode_data, encode_headers, encode_ping, encode_rst_stream,
     encode_settings, encode_settings_ack, encode_window_update, flags, frame_type, setting_id,
@@ -324,10 +325,8 @@ impl Client {
 }
 
 /// Returns the `(name, value)` pairs of a field list as owned bytes.
-pub fn fields(list: &[(&str, &str)]) -> Vec<(Vec<u8>, Vec<u8>)> {
-    list.iter()
-        .map(|(n, v)| (n.as_bytes().to_vec(), v.as_bytes().to_vec()))
-        .collect()
+pub fn fields(list: &[(&str, &str)]) -> Fields {
+    list.iter().copied().collect()
 }
 
 /// A server with default settings, or with `f` applied to them.

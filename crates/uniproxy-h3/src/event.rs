@@ -2,12 +2,9 @@
 //! (`poll_output`).
 
 use bytes::Bytes;
+use uniproxy_h2::Fields;
 
 use crate::error::ErrorCode;
-
-/// One header field as `(name, value)`. Request and response fields come with pseudo-headers
-/// first, in the order received.
-pub type HeaderField = (Vec<u8>, Vec<u8>);
 
 /// Something the application must act on. Stream numbers are QUIC stream ids.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,14 +13,14 @@ pub enum Event {
     /// trailers.
     Request {
         stream: u64,
-        headers: Vec<HeaderField>,
+        headers: Fields,
         end_stream: bool,
     },
     /// A response head (client side). An interim (1xx) one never has `end_stream`, and another
     /// head follows.
     Response {
         stream: u64,
-        headers: Vec<HeaderField>,
+        headers: Fields,
         end_stream: bool,
     },
     /// A piece of content as it arrived, without its frame header. An empty piece may carry
@@ -36,7 +33,7 @@ pub enum Event {
     /// Trailers. The last event of the stream's message.
     Trailers {
         stream: u64,
-        headers: Vec<HeaderField>,
+        headers: Fields,
     },
     /// The stream was reset, by the peer (`by_peer`) or by this side after a protocol error or a
     /// refusal. Both of its directions are over, and the work for it should be cancelled.

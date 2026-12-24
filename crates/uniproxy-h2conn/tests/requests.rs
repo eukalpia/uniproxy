@@ -6,8 +6,8 @@ use support::*;
 
 use uniproxy_h2::frame::{encode_headers, flags, frame_type};
 
-fn get_fields() -> Vec<(Vec<u8>, Vec<u8>)> {
-    GET.iter().map(|(n, v)| (n.to_vec(), v.to_vec())).collect()
+fn get_fields() -> uniproxy_h2::Fields {
+    GET.iter().copied().collect()
 }
 
 fn server() -> (Connection, Client) {
@@ -88,7 +88,7 @@ fn a_stream_for_another_protocol_is_opened_where_it_is_announced() {
         feed_all(&mut conn, &client.headers(1, WEBSOCKET, false)).unwrap();
         let ev = events(&mut conn);
         if announced {
-            assert!(matches!(&ev[..], [Event::Request { stream: 1, headers, end_stream: false }] if headers[1].1 == b"websocket"), "{ev:?}");
+            assert!(matches!(&ev[..], [Event::Request { stream: 1, headers, end_stream: false }] if headers.iter().nth(1) == Some((b":protocol", b"websocket"))), "{ev:?}");
         } else {
             assert!(ev.iter().all(|e| !matches!(e, Event::Request { .. })), "{ev:?}");
             assert_eq!(rst_code(&take_output(&mut conn), 1), Some(PROTOCOL_ERROR));
@@ -153,7 +153,7 @@ fn trailers_yield_trailers_event() {
         ev.last().unwrap(),
         &Event::Trailers {
             stream: 1,
-            headers: vec![(b"x-checksum".to_vec(), b"abc".to_vec())]
+            headers: fields(&[("x-checksum", "abc")])
         }
     );
 }
@@ -190,7 +190,7 @@ fn headers_split_into_continuation_frames_yield_one_request() {
         panic!("expected Request, got {ev:?}");
     };
     assert!(end_stream);
-    assert_eq!(headers.last().unwrap().1, vec![b'v'; 300]);
+    assert_eq!(headers.iter().last().unwrap().1, [b'v'; 300]);
 }
 
 #[test]
@@ -412,7 +412,7 @@ fn request_fields_come_out_in_wire_order_with_pseudo_first() {
     let Some(Event::Request { headers, .. }) = events(&mut conn).into_iter().next() else {
         panic!("request expected");
     };
-    let names: Vec<&[u8]> = headers.iter().map(|(n, _)| n.as_slice()).collect();
+    let names: Vec<&[u8]> = headers.iter().map(|(n, _)| n).collect();
     assert_eq!(
         names,
         [&b":method"[..], b":scheme", b":path", b"accept", b"x-b"]

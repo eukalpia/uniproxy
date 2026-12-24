@@ -185,6 +185,6 @@ fn a_response_without_status_is_not_accepted() {
     assert_eq!(drain_outputs(&mut c).last(), Some(&Output::StopSending { stream: 0, code: ErrorCode::H3_MESSAGE_ERROR }));
 }
 
-fn get_fields() -> Vec<uniproxy_h3::HeaderField> {
+fn get_fields() -> uniproxy_h3::Fields {
     get_request()
 }

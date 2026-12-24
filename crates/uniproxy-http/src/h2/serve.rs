@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
-use uniproxy_h2conn::{Connection, ErrorCode, HeaderField};
+use uniproxy_h2conn::{Connection, ErrorCode, Fields};
 use uniproxy_rt::{self as rt, AsyncStream, JoinHandle};
 
 use super::link::{End, Link, Side};
@@ -29,8 +29,8 @@ impl Side for Client {
     }
 
     /// Starts serving a request in a task of its own; a reset of the stream ends the task.
-    fn head(link: &Rc<Link<Self>>, id: u32, headers: Vec<HeaderField>, end: bool) {
-        let Some(request) = Request::of(&link.side, id.into(), headers, end) else {
+    fn head(link: &Rc<Link<Self>>, id: u32, headers: Fields, end: bool) {
+        let Some(request) = Request::of(&link.side, id.into(), &headers, end) else {
             let _ = link.conn.borrow_mut().send_reset(id, ErrorCode::PROTOCOL_ERROR);
             return;
         };

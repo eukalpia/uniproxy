@@ -8,10 +8,13 @@ use std::io;
 
 use uniproxy_buf::Buf;
 use uniproxy_h1::Header;
+use uniproxy_h2conn::Fields;
 use uniproxy_rt::AsyncStream;
 
 use super::Stream;
 use crate::websocket;
+
+const KEY: &[u8] = b"sec-websocket-key";
 
 /// The protocol a client asks for.
 pub(super) struct Extended {
@@ -26,13 +29,17 @@ impl Extended {
         Extended { protocol, key }
     }
 
-    /// Turns the fields of the request into those of HTTP/1.1.
-    pub fn ask(&self, fields: &mut Vec<(Vec<u8>, Vec<u8>)>) {
-        fields.push((b"connection".to_vec(), b"upgrade".to_vec()));
-        fields.push((b"upgrade".to_vec(), self.protocol.clone()));
+    /// Whether [`Extended::ask`] says the field `name` itself.
+    pub fn replaces(&self, name: &[u8]) -> bool {
+        self.key.is_some() && name == KEY
+    }
+
+    /// Adds what makes the fields of the request those of HTTP/1.1.
+    pub fn ask(&self, fields: &mut Fields) {
+        fields.push(b"connection", b"upgrade");
+        fields.push(b"upgrade", &self.protocol);
         if let Some(key) = &self.key {
-            fields.retain(|(n, _)| n != b"sec-websocket-key");
-            fields.push((b"sec-websocket-key".to_vec(), key.clone().into_bytes()));
+            fields.push(KEY, key.as_bytes());
         }
     }
 

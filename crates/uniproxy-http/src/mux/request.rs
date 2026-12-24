@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use uniproxy_h1::{BodyKind, Header, Request as Http1, Version};
+use uniproxy_h2conn::Fields;
 use uniproxy_rt::{self as rt, Leaving};
 
 use super::extended::Extended;
@@ -16,58 +17,56 @@ use crate::access_log::{self, LogLine, Reached};
 use crate::client_conn::ClientConn;
 use crate::decide::{self, Broken, Memo, Plan, Waiting};
 use crate::exchange::{self, Exchange};
+use crate::fields::Room;
 use crate::head::method_from;
 use crate::reply::{Halt, Over, OwnReply};
 use crate::service::Worker;
 use crate::timeline::Arrival;
 use crate::txn::Txn;
 
-/// The fields of a request, in HTTP/1 terms.
-struct Fields {
-    method: Vec<u8>,
-    target: Vec<u8>,
-    /// `host` first (from `:authority`), cookies joined (RFC 9113 8.2.3, RFC 9114 4.2.1).
-    headers: Vec<(Vec<u8>, Vec<u8>)>,
+/// The head of a request, in HTTP/1 terms.
+struct Asks {
+    /// First the method with the target. Then `host` (from `:authority`) and the others, the cookies
+    /// joined (RFC 9113 8.2.3, RFC 9114 4.2.1).
+    fields: Fields,
     /// The stream is asked for another protocol.
     extended: Option<Extended>,
 }
 
-impl Fields {
+impl Asks {
     /// `None` without a method. (The connection has validated the fields already.)
-    fn of(headers: Vec<(Vec<u8>, Vec<u8>)>) -> Option<Fields> {
-        let (mut method, mut path, mut authority, mut extended) = (None, None, None, None);
-        let mut fields = Vec::with_capacity(headers.len() + 1);
-        let mut cookies: Vec<Vec<u8>> = Vec::new();
-        for (n, v) in headers {
-            match n.as_slice() {
-                b":method" => method = Some(v),
-                b":path" => path = Some(v),
-                b":authority" => authority = Some(v),
-                b":scheme" => {}
-                b":protocol" => extended = Some(Extended::new(v)),
-                b"cookie" => cookies.push(v),
-                b"host" => {
-                    authority.get_or_insert(v);
-                }
-                _ => fields.push((n, v)),
-            }
+    fn of(came: &Fields) -> Option<Asks> {
+        let extended = came.get(b":protocol").map(|protocol| Extended::new(protocol.to_vec()));
+        let method = if extended.is_some() { b"GET" } else { came.get(b":method")? };
+        let mut fields = Fields::with_capacity(came.len() + 4, came.size() + 128);
+        fields.push(method, came.get(b":path").unwrap_or(b"*"));
+        if let Some(host) = came.get(b":authority").or_else(|| came.get(b"host")) {
+            fields.push(b"host", host);
         }
-        if let Some(a) = authority {
-            fields.insert(0, (b"host".to_vec(), a));
-        }
-        if !cookies.is_empty() {
-            fields.push((b"cookie".to_vec(), cookies.join(&b"; "[..])));
+        let cookies: Vec<&[u8]> = came.iter().filter(|(n, _)| *n == b"cookie").map(|(_, v)| v).collect();
+        let said_here = |n: &[u8]| n.starts_with(b":") || n == b"host" || n == b"cookie" || extended.as_ref().is_some_and(|e| e.replaces(n));
+        came.iter().filter(|(n, _)| !said_here(n)).for_each(|(n, v)| fields.push(n, v));
+        match cookies[..] {
+            [] => {}
+            [one] => fields.push(b"cookie", one),
+            _ => fields.push(b"cookie", &cookies.join(&b"; "[..])),
         }
         if let Some(e) = &extended {
-            method = Some(b"GET".to_vec());
             e.ask(&mut fields);
         }
-        Some(Fields { method: method?, target: path.unwrap_or_else(|| b"*".to_vec()), headers: fields, extended })
+        Some(Asks { fields, extended })
+    }
+
+    /// The method and the target.
+    fn line(&self) -> (&[u8], &[u8]) {
+        self.fields.iter().next().unwrap_or_default()
     }
 
     fn decide(&self, w: &Worker, conn: &Rc<ClientConn>, ended: bool, memo: &mut Memo) -> Result<Plan, Halt> {
-        let headers: Vec<Header<'_>> = self.headers.iter().map(|(n, v)| Header { name: n, value: v }).collect();
-        let req = Http1 { method: method_from(&self.method), target: &self.target, version: Version::Http11, headers: &headers };
+        let mut room = Room::new();
+        let headers = room.hold(self.fields.iter().skip(1).map(|(name, value)| Header { name, value }));
+        let (method, target) = self.line();
+        let req = Http1 { method: method_from(method), target, version: Version::Http11, headers };
         // The connection checks the DATA frames against `content-length`.
         let length = headers
             .iter()
@@ -84,13 +83,13 @@ impl Fields {
 
     /// The length of the same head in HTTP/1, which tells more than the compressed one.
     fn size(&self) -> usize {
-        let line = self.method.len() + self.target.len() + b"  HTTP/1.1\r\n\r\n".len();
-        line + self.headers.iter().map(|(n, v)| n.len() + v.len() + b": \r\n".len()).sum::<usize>()
+        self.fields.size() + b"  HTTP/1.1\r\n\r\n".len() + (self.fields.len() - 1) * b": \r\n".len()
     }
 
     fn log_line(&self, conn: &ClientConn) -> LogLine {
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-        LogLine { method: text(&self.method), target: text(&self.target), version: format!("HTTP/{}.0", conn.speaks.major()) }
+        let (method, target) = self.line();
+        LogLine { method: text(method), target: text(target), version: format!("HTTP/{}.0", conn.speaks.major()) }
     }
 }
 
@@ -100,14 +99,14 @@ const _: () = assert!(uniproxy_rules::MOST_BODY <= 65_536 / 2 && decide::BODY_SE
 struct Asked<'a> {
     w: &'a Worker,
     conn: &'a Rc<ClientConn>,
-    fields: &'a Fields,
+    head: &'a Asks,
     ended: bool,
     inbox: &'a Inbox,
 }
 
 impl Waiting for Asked<'_> {
     fn decide(&self, memo: &mut Memo) -> Result<Plan, Halt> {
-        self.fields.decide(self.w, self.conn, self.ended, memo)
+        self.head.decide(self.w, self.conn, self.ended, memo)
     }
 
     /// (A reset of the stream ends the whole task, and the wait with it.)
@@ -131,7 +130,7 @@ impl Waiting for Asked<'_> {
 
 /// A request that has come on a stream.
 pub(crate) struct Request {
-    fields: Fields,
+    head: Asks,
     came: Arrival,
     /// It has no body.
     ended: bool,
@@ -139,22 +138,22 @@ pub(crate) struct Request {
 
 impl Request {
     /// The request on the stream `id` with these fields. `None` without a method.
-    pub fn of(client: &Client, id: u64, headers: Vec<(Vec<u8>, Vec<u8>)>, ended: bool) -> Option<Request> {
-        let fields = Fields::of(headers)?;
+    pub fn of(client: &Client, id: u64, fields: &Fields, ended: bool) -> Option<Request> {
+        let head = Asks::of(fields)?;
         // The head comes at once: how long it took is not known.
         let now = rt::now();
         let came = Arrival::new(&client.w, &client.conn, id, client.last_request.replace(Some(now)), now, Some(now));
-        Some(Request { fields, came, ended })
+        Some(Request { head, came, ended })
     }
 
     /// Serves it to the end. A client that leaves, or resets the stream, ends the whole task.
     pub async fn serve(self, client: &Client, stream: impl Stream) {
-        let Request { fields, came, ended } = self;
+        let Request { head, came, ended } = self;
         let Client { w, conn, last_server, .. } = client;
-        let extended = fields.extended.as_ref();
+        let extended = head.extended.as_ref();
         conn.session.count_request();
         let mut memo = Memo::new(came);
-        let mut asked = Asked { w, conn, fields: &fields, ended, inbox: stream.inbox() };
+        let mut asked = Asked { w, conn, head: &head, ended, inbox: stream.inbox() };
         let decided = match asked.decide(&mut memo) {
             Ok(plan) => Ok(plan),
             // Boxed: few requests wait, and every connection would carry the state of it.
@@ -168,8 +167,8 @@ impl Request {
             w,
             who,
             reached: Reached { site: memo.site, route: decided.as_ref().ok().map(|p| p.route) },
-            line: w.log.as_ref().map(|_| fields.log_line(conn)),
-            ex: Exchange::new(fields.size()),
+            line: w.log.as_ref().map(|_| head.log_line(conn)),
+            ex: Exchange::new(head.size()),
             txn: memo.txn(),
             came,
             reset: true,
@@ -199,7 +198,7 @@ impl Request {
                 }
                 done.ex.answered(&bytes);
                 (done.ex.cached, done.ex.denied) = (cached, denied);
-                let _ = exchange::Outlet::answer(&mut out, bytes, fields.method == b"HEAD", &pace).await;
+                let _ = exchange::Outlet::answer(&mut out, bytes, head.line().0 == b"HEAD", &pace).await;
             }
         }
         out.close();

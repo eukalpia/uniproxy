@@ -477,8 +477,7 @@ fn answers_that_have_no_body_have_none() {
     rt::block_on(async {
         let b = h2_backend(|c, ev| {
             if let Some(Event::Request { stream, headers, .. }) = ev {
-                let path = headers.iter().find(|(n, _)| n == b":path").unwrap();
-                match &path.1[..] {
+                match headers.get(b":path").unwrap() {
                     b"/head" => c.head(*stream, &[(":status", "200"), ("content-length", "77")], true),
                     b"/204" => c.head(*stream, &[(":status", "204")], true),
                     _ => c.head(*stream, &[(":status", "304"), ("etag", "\"a\""), ("content-length", "9")], true),

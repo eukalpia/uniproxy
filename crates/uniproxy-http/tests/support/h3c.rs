@@ -214,8 +214,9 @@ async fn run(c: Rc<Inner>) {
     }
 }
 
-fn text(fields: Vec<(Vec<u8>, Vec<u8>)>) -> Vec<(String, String)> {
-    fields.into_iter().map(|(n, v)| (String::from_utf8(n).unwrap(), String::from_utf8(v).unwrap())).collect()
+fn text(fields: uniproxy_h3::Fields) -> Vec<(String, String)> {
+    let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+    fields.iter().map(|(n, v)| (text(n), text(v))).collect()
 }
 
 impl Inner {

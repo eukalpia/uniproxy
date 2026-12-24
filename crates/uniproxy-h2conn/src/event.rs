@@ -1,10 +1,6 @@
 //! Events the caller takes with `Connection::poll_event`.
 
-use uniproxy_h2::ErrorCode;
-
-/// One header field as `(name, value)`. Request fields come with pseudo-headers
-/// first, in the order received.
-pub type HeaderField = (Vec<u8>, Vec<u8>);
+use uniproxy_h2::{ErrorCode, Fields};
 
 /// Something the application must act on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,14 +9,14 @@ pub enum Event {
     /// when the request has no body and no trailers.
     Request {
         stream: u32,
-        headers: Vec<HeaderField>,
+        headers: Fields,
         end_stream: bool,
     },
     /// A response head (client side). `:status` comes first. An interim (1xx) one never has
     /// `end_stream`, and another follows.
     Response {
         stream: u32,
-        headers: Vec<HeaderField>,
+        headers: Fields,
         end_stream: bool,
     },
     /// A chunk of a body, with padding removed. `end_stream` is set on the
@@ -34,7 +30,7 @@ pub enum Event {
     /// Trailers. Always the last event of what the peer sends on the stream.
     Trailers {
         stream: u32,
-        headers: Vec<HeaderField>,
+        headers: Fields,
     },
     /// The stream was reset. `by_peer` is true for a RST_STREAM from the peer, and
     /// false when this side reset the stream (a protocol error, a refusal, or a

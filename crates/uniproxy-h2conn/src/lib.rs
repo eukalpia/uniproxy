@@ -25,5 +25,6 @@ mod stream;
 pub use config::{AbuseLimits, Settings};
 pub use conn::Connection;
 pub use error::{ConnError, SendError};
-pub use event::{Event, HeaderField};
+pub use event::Event;
+pub use uniproxy_h2::Fields;
 pub use uniproxy_h2::ErrorCode;

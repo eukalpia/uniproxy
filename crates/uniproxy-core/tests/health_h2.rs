@@ -11,10 +11,8 @@ use uniproxy_core::announce::Introduction;
 use uniproxy_core::health::{ChecksBuilder, run_checks};
 use uniproxy_core::lb::{Addrs, Algo, Pool, ServerSpec};
 use uniproxy_core::upstream::TlsBuilder;
-use uniproxy_h2conn::{Connection, ErrorCode, Event, Settings};
+use uniproxy_h2conn::{Connection, ErrorCode, Event, Fields, Settings};
 use uniproxy_rt as rt;
-
-type Fields = Vec<(Vec<u8>, Vec<u8>)>;
 
 /// What the server answers: status, body and trailers.
 struct Answer {
@@ -111,8 +109,8 @@ fn finish(srv: &mut Connection, tx: &mpsc::Sender<Got>, answer: &impl Fn(&Fields
     }
 }
 
-fn header<'a>(fields: &'a [(Vec<u8>, Vec<u8>)], name: &str) -> Option<&'a [u8]> {
-    fields.iter().find(|(n, _)| n == name.as_bytes()).map(|(_, v)| v.as_slice())
+fn header<'a>(fields: &'a Fields, name: &str) -> Option<&'a [u8]> {
+    fields.get(name.as_bytes())
 }
 
 /// What the server got, without blocking the runtime that runs the check.

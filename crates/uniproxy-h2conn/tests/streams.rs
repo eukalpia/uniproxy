@@ -82,7 +82,7 @@ fn refused_stream_block_is_still_decoded_so_hpack_stays_in_sync() {
     let Some(Event::Request { headers, .. }) = events(&mut conn).pop() else {
         panic!("stream 203 must be a request");
     };
-    assert!(headers.contains(&(b"x-a".to_vec(), b"1".to_vec())));
+    assert_eq!(headers.get(b"x-a"), Some(&b"1"[..]));
 }
 
 #[test]

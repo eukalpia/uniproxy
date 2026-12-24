@@ -31,7 +31,7 @@ impl Connection {
         if self.shutdown_blocks_open() || self.open_requests >= self.cfg.max_request_streams {
             return Err(SendError::NoCapacity);
         }
-        let kind = request_kind(fields);
+        let kind = request_kind(fields.iter().copied());
         validate_fields(0, kind, fields.iter().copied()).map_err(|_| SendError::InvalidFields)?;
         if kind == MessageKind::ExtendedConnect && self.takes_connect_protocol() != Some(true) {
             return Err(SendError::ProtocolNotEnabled);
@@ -94,7 +94,7 @@ impl Connection {
         if self.role != Role::Server {
             return Err(SendError::InvalidFields);
         }
-        let code = status(fields).filter(|&s| s != 101).ok_or(SendError::InvalidFields)?;
+        let code = status(fields.iter().copied()).filter(|&s| s != 101).ok_or(SendError::InvalidFields)?;
         validate_fields(0, MessageKind::Response, fields.iter().copied())
             .map_err(|_| SendError::InvalidFields)?;
         self.check_field_size(fields)?;

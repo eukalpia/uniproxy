@@ -19,7 +19,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
-use uniproxy_h2conn::{Connection, ErrorCode, Event, HeaderField};
+use uniproxy_h2conn::{Connection, ErrorCode, Event, Fields};
 use uniproxy_rt::{self as rt, AsyncStream};
 
 use crate::mux::{Inbox, Notify};
@@ -42,7 +42,7 @@ pub(super) trait Side: Sized + 'static {
     fn inbox(stream: &Self::Stream) -> &Inbox;
 
     /// The head of a message: a request, or a response.
-    fn head(link: &Rc<Link<Self>>, id: u32, headers: Vec<HeaderField>, end: bool);
+    fn head(link: &Rc<Link<Self>>, id: u32, headers: Fields, end: bool);
 
     /// The stream has ended before its time. It is no longer in the table.
     fn ended(stream: &Self::Stream, why: End);

@@ -4,10 +4,10 @@
 use proptest::prelude::*;
 
 use super::*;
-use crate::event::HeaderField;
+use uniproxy_h2::Fields;
 
-fn decode_ok(block: &[u8]) -> Vec<HeaderField> {
-    let mut out = Vec::new();
+fn decode_ok(block: &[u8]) -> Fields {
+    let mut out = Fields::new();
     let limits = Limits {
         max_size: 64 * 1024,
         max_fields: 256,
@@ -17,7 +17,7 @@ fn decode_ok(block: &[u8]) -> Vec<HeaderField> {
 }
 
 fn decode_err(block: &[u8]) -> DecodeError {
-    let mut out = Vec::new();
+    let mut out = Fields::new();
     let limits = Limits {
         max_size: 64 * 1024,
         max_fields: 256,
@@ -110,7 +110,7 @@ fn the_list_size_is_checked_while_decoding() {
         block.push(7);
         block.extend_from_slice(b"1234567");
     }
-    let mut out = Vec::new();
+    let mut out = Fields::new();
     let limits = Limits {
         max_size: 79,
         max_fields: 256,
@@ -122,7 +122,7 @@ fn the_list_size_is_checked_while_decoding() {
 #[test]
 fn the_field_count_is_checked_while_decoding() {
     let block = [0x00, 0x00, 0xd1, 0xd1, 0xd1];
-    let mut out = Vec::new();
+    let mut out = Fields::new();
     let limits = Limits {
         max_size: 1024,
         max_fields: 2,
@@ -158,7 +158,7 @@ fn a_string_is_huffman_coded_only_where_that_is_shorter() {
     assert!(out.len() < 2 + 1 + 3 + 1 + 16);
 }
 
-fn field_strategy() -> impl Strategy<Value = HeaderField> {
+fn field_strategy() -> impl Strategy<Value = (Vec<u8>, Vec<u8>)> {
     let name = prop_oneof![
         Just(b":method".to_vec()),
         Just(b":path".to_vec()),
@@ -185,7 +185,7 @@ proptest! {
         let borrowed: Vec<(&[u8], &[u8])> = fields.iter().map(|(n, v)| (n.as_slice(), v.as_slice())).collect();
         let mut block = Vec::new();
         encode::encode_section(borrowed, &mut block);
-        let mut out = Vec::new();
+        let mut out = Fields::new();
         let limits = Limits { max_size: u64::MAX, max_fields: usize::MAX };
         decode_section(&block, limits, &mut out).expect("decodes");
         prop_assert_eq!(out, fields);
@@ -195,7 +195,7 @@ proptest! {
     fn random_bytes_never_panic_and_stay_within_the_limits(
         block in proptest::collection::vec(any::<u8>(), 0..300),
     ) {
-        let mut out = Vec::new();
+        let mut out = Fields::new();
         let limits = Limits { max_size: 4096, max_fields: 16 };
         let _ = decode_section(&block, limits, &mut out);
         let size: u64 = out.iter().map(|(n, v)| (n.len() + v.len() + 32) as u64).sum();

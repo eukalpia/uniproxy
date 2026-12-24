@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use uniproxy_core::announce::Announce;
 use uniproxy_core::lb::Server;
 use uniproxy_core::upstream::{self, Upstream};
-use uniproxy_h2conn::{Connection, ErrorCode, HeaderField};
+use uniproxy_h2conn::{Connection, ErrorCode, Fields};
 use uniproxy_rt as rt;
 
 use super::call::{Call, Reply};
@@ -53,7 +53,7 @@ impl Side for Origin {
         &stream.inbox
     }
 
-    fn head(link: &Rc<Link<Self>>, id: u32, headers: Vec<HeaderField>, end: bool) {
+    fn head(link: &Rc<Link<Self>>, id: u32, headers: Fields, end: bool) {
         let Some(reply) = link.stream(id) else { return };
         reply.heads.borrow_mut().push_back((headers, end));
         if end {

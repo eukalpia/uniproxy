@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use uniproxy_buf::Buf;
-use uniproxy_h2conn::{Connection, ErrorCode, Event, HeaderField, Settings};
+use uniproxy_h2conn::{Connection, ErrorCode, Event, Settings};
 use uniproxy_rt::{self as rt, AsyncStream, TcpListener};
 
 /// A request as the server received it.
@@ -102,7 +102,7 @@ impl H2Backend {
     }
 }
 
-fn strings(list: &[HeaderField]) -> Fields {
+fn strings(list: &uniproxy_h2conn::Fields) -> Fields {
     list.iter().map(|(n, v)| (String::from_utf8_lossy(n).into_owned(), String::from_utf8_lossy(v).into_owned())).collect()
 }
 
