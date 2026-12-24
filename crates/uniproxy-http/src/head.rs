@@ -72,9 +72,12 @@ pub fn method_from(m: &[u8]) -> Method<'_> {
 /// Splits an absolute-form target into (authority, origin-form path). Origin-form and
 /// `*` come back unchanged with no authority.
 pub fn split_target(target: &[u8]) -> (Option<&[u8]>, &[u8]) {
-    let Some(sep) = target.windows(3).position(|w| w == b"://") else {
+    // A path may name an address in its query: `/login?next=https://example.com/`.
+    let scheme = target.iter().take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')).count();
+    if scheme == 0 || !target[scheme..].starts_with(b"://") {
         return (None, target);
-    };
+    }
+    let sep = scheme;
     let rest = &target[sep + 3..];
     let end = rest.iter().position(|&b| b == b'/' || b == b'?').unwrap_or(rest.len());
     let path = &rest[end..];
@@ -90,13 +93,16 @@ pub(crate) struct Outgoing<'a> {
     pub body: BodyKind,
     /// Keep `Upgrade` and `Connection: upgrade` (WebSocket and friends).
     pub upgrade: bool,
+    /// What the rules have made of the request.
+    pub edits: Option<&'a uniproxy_rules::Edits>,
     /// Route rules: set / remove.
     pub set: &'a [(String, String)],
     pub remove: &'a [String],
 }
 
 /// Serializes the request head for the server: `HTTP/1.1`, origin-form target, one
-/// canonical framing header, no hop-by-hop fields, proxy headers set by us.
+/// canonical framing header, no hop-by-hop fields, proxy headers set by us or by a rule. What a
+/// client says goes only as far as it may, but it cannot take away what a rule has written.
 pub(crate) fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut Vec<u8>) {
     let (_, path) = split_target(req.target);
     buf.extend_from_slice(method_bytes(&req.method));
@@ -105,13 +111,14 @@ pub(crate) fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut 
     buf.extend_from_slice(b" HTTP/1.1\r\nhost: ");
     buf.extend_from_slice(out.host);
     buf.extend_from_slice(b"\r\n");
+    let ruled = |name: &[u8]| out.edits.is_some_and(|e| e.wrote(name));
     for h in req.headers {
         let name = h.name;
         let keep_upgrade = out.upgrade && name.eq_ignore_ascii_case(b"upgrade");
         if name.eq_ignore_ascii_case(b"host")
             || name.eq_ignore_ascii_case(b"content-length")
-            || (!keep_upgrade && (is_hop_by_hop(name) || listed_in_connection(req.headers, name)))
-            || DROPPED.iter().any(|o| name.eq_ignore_ascii_case(o))
+            || (!keep_upgrade && is_hop_by_hop(name))
+            || ((listed_in_connection(req.headers, name) || DROPPED.iter().any(|o| name.eq_ignore_ascii_case(o))) && !keep_upgrade && !ruled(name))
             || out.remove.iter().any(|r| name.eq_ignore_ascii_case(r.as_bytes()))
             || out.set.iter().any(|(n, _)| name.eq_ignore_ascii_case(n.as_bytes()))
         {
@@ -124,13 +131,19 @@ pub(crate) fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut 
         buf.extend_from_slice(b"connection: upgrade\r\n");
     }
     let via = out.client.via.as_ref();
-    match (via, out.client.peer.ip()) {
-        (Some(via), _) if !via.chain.is_empty() => header(buf, b"x-forwarded-for", via.chain.as_bytes()),
-        (_, Some(ip)) => header(buf, b"x-forwarded-for", fmt_ip(ip, &mut [0u8; 45])),
-        (_, None) => {}
+    if !ruled(b"x-forwarded-for") {
+        match (via, out.client.peer.ip()) {
+            (Some(via), _) if !via.chain.is_empty() => header(buf, b"x-forwarded-for", via.chain.as_bytes()),
+            (_, Some(ip)) => header(buf, b"x-forwarded-for", fmt_ip(ip, &mut [0u8; 45])),
+            (_, None) => {}
+        }
     }
-    header(buf, b"x-forwarded-proto", if out.client.https() { b"https" } else { b"http" });
-    header(buf, b"x-forwarded-host", via.and_then(|v| v.host.as_deref()).unwrap_or(out.host));
+    if !ruled(b"x-forwarded-proto") {
+        header(buf, b"x-forwarded-proto", if out.client.https() { b"https" } else { b"http" });
+    }
+    if !ruled(b"x-forwarded-host") {
+        header(buf, b"x-forwarded-host", via.and_then(|v| v.host.as_deref()).unwrap_or(out.host));
+    }
     for (n, v) in out.set {
         header(buf, n.as_bytes(), v.as_bytes());
     }
@@ -178,6 +191,17 @@ pub fn end_to_end<'a>(
             }
         }
     }
+}
+
+/// Serializes an interim response head for an HTTP/1.1 client. It has no body, whatever it says.
+pub(crate) fn interim_head(resp: &Response<'_, '_>, buf: &mut Vec<u8>) {
+    buf.extend_from_slice(b"HTTP/1.1 ");
+    push_u64(buf, u64::from(resp.status));
+    buf.push(b' ');
+    buf.extend_from_slice(resp.reason);
+    buf.extend_from_slice(b"\r\n");
+    end_to_end(resp, &[], false, |name, value| header(buf, name, value));
+    buf.extend_from_slice(b"\r\n");
 }
 
 /// Serializes a response head for an HTTP/1.1 client.

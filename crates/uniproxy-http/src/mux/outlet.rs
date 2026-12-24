@@ -7,7 +7,7 @@ use std::time::Duration;
 use uniproxy_buf::Buf;
 use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::pipe::{End, Patience, pipe_at};
-use uniproxy_h1::{BodyKind, Status, is_forbidden_trailer, parse_response};
+use uniproxy_h1::{BodyKind, Response, Status, is_forbidden_trailer, parse_response};
 use uniproxy_h2conn::Fields;
 use uniproxy_rt::{self as rt, AsyncStream};
 
@@ -79,7 +79,7 @@ async fn send_piece(stream: impl Stream, mut data: &[u8], end: bool, limit: Idle
 }
 
 impl<S: Stream> Outlet for MuxOut<'_, S> {
-    async fn interim(&mut self, _: &[u8]) -> Result<(), Gone> {
+    async fn interim(&mut self, _: &Response<'_, '_>) -> Result<(), Gone> {
         Ok(()) // not passed on: these clients do not wait for 100, and 103 is only advice
     }
 

@@ -171,12 +171,18 @@ impl RuleSet {
                 let list = edits.headers_mut(response, ctx);
                 list.retain(|(n, _)| !n.eq_ignore_ascii_case(name.as_bytes()));
                 list.push((name.as_bytes().to_vec(), value));
+                if !response {
+                    edits.note_written(name.as_bytes());
+                }
             }
             Action::AddHeader { name, fmt } => {
                 let value = render(fmt, &EditedCtx::new(ctx, &*edits), scratch, None);
                 edits
                     .headers_mut(response, ctx)
                     .push((name.as_bytes().to_vec(), value));
+                if !response {
+                    edits.note_written(name.as_bytes());
+                }
             }
             Action::DelHeader(matcher) => {
                 edits
@@ -193,6 +199,9 @@ impl RuleSet {
                     let view = EditedCtx::new(ctx, &*edits);
                     header_updates(&view, response, name, re, fmt, *per_value, scratch)
                 };
+                if !response && !updates.is_empty() {
+                    edits.note_written(name.as_bytes());
+                }
                 let list = edits.headers_mut(response, ctx);
                 for (i, value) in updates {
                     list[i].1 = value;

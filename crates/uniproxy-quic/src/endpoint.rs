@@ -120,7 +120,7 @@ pub(crate) struct Inner {
     /// The connections of this thread, by their handles.
     links: RefCell<Vec<Option<Rc<Link>>>>,
     /// How many there are.
-    count: Cell<usize>,
+    pub count: Cell<usize>,
     /// `None`: only we open connections.
     pub accepting: Option<Accepting>,
     /// Since when there are no new connections.

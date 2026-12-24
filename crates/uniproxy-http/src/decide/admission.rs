@@ -105,7 +105,9 @@ fn rate_limit(d: &Deciding<'_>) -> Result<(), Halt> {
 /// asked for certificates: a site that does so sends them to another version of HTTP.
 fn tls_identity(d: &Deciding<'_>) -> Result<(), Halt> {
     let svc = &d.w.svc;
-    let Some(tls) = &d.conn.tls else { return Ok(()) };
+    let Some(tls) = &d.conn.tls else {
+        return if svc.client_auth[d.site.index()] == Some(true) { Err(d.error(None, 421)) } else { Ok(()) };
+    };
     // The site that the handshake was with: without a name it is `*`, if there is one.
     let here = svc.router.site(tls.sni.as_ref().map_or(b"", |s| s.as_bytes())) == Some(d.site);
     let no_certificate = match svc.client_auth[d.site.index()] {

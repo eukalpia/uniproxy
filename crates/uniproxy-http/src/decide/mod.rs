@@ -28,7 +28,7 @@ use crate::service::Worker;
 use crate::timeline::Arrival;
 use crate::txn::Txn;
 
-pub(crate) use plan::{Persistence, Plan, Times, unix_now, unix_now32};
+pub(crate) use plan::{Persistence, Plan, Times, takes_up, unix_now, unix_now32};
 pub(crate) use settle::{Broken, Waiting, settle};
 
 /// How much of a body the rules that look at it wait for (HAProxy: what fits into its buffer).

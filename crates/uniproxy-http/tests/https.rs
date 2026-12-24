@@ -3,6 +3,7 @@ use crate::support;
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rustls::pki_types::ServerName;
 use support::*;
@@ -18,12 +19,16 @@ pub fn https_proxy(yaml: &str, names: &[&str]) -> SocketAddr {
 
 /// Serves `svc` over HTTPS on a fresh port of this thread.
 pub fn https_front(svc: &Arc<HttpService>, names: &[&str]) -> SocketAddr {
+    https_front_for(svc, names, b"http/1.1")
+}
+
+fn https_front_for(svc: &Arc<HttpService>, names: &[&str], protocol: &[u8]) -> SocketAddr {
     let mut store = CertStore::new();
     for n in names {
         let ck = rcgen::generate_simple_self_signed(vec![n.to_string()]).unwrap();
         store.add_pem(ck.cert.pem().as_bytes(), ck.signing_key.serialize_pem().as_bytes()).unwrap();
     }
-    let tls = server_config(Arc::new(store), &[b"http/1.1"]).unwrap();
+    let tls = server_config(Arc::new(store), &[protocol]).unwrap();
     let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = l.local_addr().unwrap();
     rt::spawn(serve_https(LocalAccept::Own(l), Rc::new(Worker::new(svc.clone(), 0, None)), Arc::new(uniproxy_http::TlsConfigs::new(tls))));
@@ -67,6 +72,28 @@ fn https_request_is_proxied_with_forwarded_proto_https() {
         assert!(resp.starts_with(b"HTTP/1.1 200 OK\r\n"), "{}", String::from_utf8_lossy(&resp));
         assert!(resp.ends_with(b"ok"));
         assert_eq!(b.seen.borrow()[0].header("x-forwarded-proto").as_deref(), Some("https"));
+    });
+}
+
+/// To end a connection over TLS takes a write, and the client must not decide how long that lasts.
+#[test]
+fn a_client_of_http2_that_takes_nothing_is_let_go() {
+    use uniproxy_h2conn::{Connection, Settings};
+    rt::block_on(async {
+        let b = backend(|_| ok(&"x".repeat(16 << 20)));
+        let opts = HttpOptions { write_timeout: Duration::from_millis(300), ..HttpOptions::default() };
+        let svc = service(&format!("sites:\n{}", site("a.test", b.addr)), opts);
+        let p = https_front_for(&svc, &["a.test"], b"h2");
+        let tls = client_config(RootsChoice::DangerousInsecureSkipVerifyForTestBackends, &[b"h2"]).unwrap();
+        let c = TlsClientStream::connect(TcpStream::connect(p).await.unwrap(), ServerName::try_from("a.test").unwrap(), tls).await.unwrap();
+        let mut h2 = Connection::client(Settings { initial_window_size: 1 << 30, connection_window_size: 1 << 30, ..Settings::client() });
+        h2.open(&[(b":method", b"GET"), (b":scheme", b"https"), (b":authority", b"a.test"), (b":path", b"/")], true).unwrap();
+        c.send_all(Buf::from_vec(h2.pending_output().to_vec())).await.0.unwrap();
+        let open = || svc.overview().frontends[1].open();
+        crate::support::h3c::until("the answer is on its way", || b.seen.borrow().len() == 1).await;
+        assert_eq!(open(), 1);
+        crate::support::h3c::until("the connection is over", || open() == 0).await;
+        drop(c);
     });
 }
 

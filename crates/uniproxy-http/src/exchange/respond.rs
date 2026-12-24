@@ -22,7 +22,7 @@ use uniproxy_core::greeting::session_of;
 
 use crate::bad_message;
 use crate::ctx::{BackendView, ResCtx};
-use crate::decide::{Plan, unix_now, unix_now32};
+use crate::decide::{Plan, takes_up, unix_now, unix_now32};
 use crate::fields::Room;
 use crate::head;
 use crate::io::{BodyError, Idle};
@@ -95,7 +95,7 @@ pub(super) async fn respond<O: Outlet>(
     };
     let kind = response_body(&resp, if plan.server_head { &Method::Head } else { &Method::Get }).map_err(refused)?;
     let upgrade = resp.status == 101;
-    if upgrade && !plan.upgrade {
+    if upgrade && !(plan.upgrade && takes_up(&plan.offers, resp.headers)) {
         return Err(BAD);
     }
     ex.status = resp.status;

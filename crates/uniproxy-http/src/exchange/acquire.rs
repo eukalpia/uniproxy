@@ -305,9 +305,9 @@ impl Tries {
         self.used < self.max
     }
 
-    /// Whether the next attempt leaves the cookie's server.
+    /// Whether the next attempt leaves the cookie's server. The first one never does.
     fn redispatch_now(&self) -> bool {
-        self.redispatch.is_some_and(|n| redispatch_due(n, self.used, self.max))
+        self.used > 0 && self.redispatch.is_some_and(|n| redispatch_due(n, self.used, self.max))
     }
 
     /// Records a failed attempt on the server with this number. The balancer avoids it from now on; the

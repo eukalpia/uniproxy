@@ -5,7 +5,7 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
-use uniproxy_h1::{BodyKind, Header, Request as Http1, Version};
+use uniproxy_h1::{BodyKind, Header, Request as Http1, Version, check_host, check_request_line};
 use uniproxy_h2conn::Fields;
 use uniproxy_rt::{self as rt, Leaving};
 
@@ -34,13 +34,19 @@ struct Asks {
 }
 
 impl Asks {
-    /// `None` without a method. (The connection has validated the fields already.)
+    /// `None` for one that could not come over HTTP/1.1, where it goes from here: the same request
+    /// must not mean one thing to us and another to a server. (The connection has validated the
+    /// names and the values already.)
     fn of(came: &Fields) -> Option<Asks> {
         let extended = came.get(b":protocol").map(|protocol| Extended::new(protocol.to_vec()));
         let method = if extended.is_some() { b"GET" } else { came.get(b":method")? };
+        let host = came.get(b":authority").or_else(|| came.get(b"host"));
+        let target = came.get(b":path").or(host)?; // CONNECT has no path
+        check_request_line(method, target).ok()?;
         let mut fields = Fields::with_capacity(came.len() + 4, came.size() + 128);
-        fields.push(method, came.get(b":path").unwrap_or(b"*"));
-        if let Some(host) = came.get(b":authority").or_else(|| came.get(b"host")) {
+        fields.push(method, target);
+        if let Some(host) = host {
+            check_host(host).ok()?;
             fields.push(b"host", host);
         }
         let cookies: Vec<&[u8]> = came.iter().filter(|(n, _)| *n == b"cookie").map(|(_, v)| v).collect();

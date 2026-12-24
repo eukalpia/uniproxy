@@ -77,6 +77,13 @@ fn client_auth_crl_is_kept_per_site() {
 }
 
 #[test]
+fn a_site_that_asks_for_certificates_has_tls() {
+    let of = |more: &str| format!("sites:\n  a.com:\n    to: a:1\n    client_auth: {{ ca: /etc/ca.pem }}\n    {more}\n");
+    assert_error(&of("tls: off"), "tls: off");
+    load(&of("http: serve")); // over plain HTTP nobody gets in
+}
+
+#[test]
 fn client_auth_ca_names_is_on_by_default_and_can_be_off() {
     let c = load("sites:\n  a.com:\n    to: a:1\n    client_auth: { ca: /etc/ca.pem, ca_names: false }\n  b.com:\n    to: b:1\n    client_auth: { ca: /etc/ca.pem }\n");
     assert_eq!((c.sites[0].client_auth.as_ref().unwrap().ca_names, c.sites[1].client_auth.as_ref().unwrap().ca_names), (false, true));

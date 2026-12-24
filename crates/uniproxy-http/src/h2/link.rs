@@ -252,7 +252,8 @@ impl<S: Side> Link<S> {
         })
         .await;
         flusher.abort();
-        let _ = io.shutdown_write().await;
+        // (Over TLS that writes too, and a peer that takes nothing would never let it end.)
+        let _ = rt::timeout(Duration::from_secs(1), pin!(io.shutdown_write())).await;
     }
 
     async fn read<C: AsyncStream>(self: &Rc<Self>, io: &C, first: Buf) {

@@ -609,9 +609,13 @@ pub(crate) async fn forward_encoded<F: AsyncStream, T: AsyncStream>(
     }
 }
 
+/// What the framing of a body that is looked at may take beside it.
+const MOST_FRAMING: usize = 64 * 1024;
+
 /// Reads until `buf`, which holds a request head of `head_len` bytes, also holds the body or
 /// `enough` bytes of it, and returns what is there of the body (unframed). `buf` keeps
-/// everything, and grows with what arrives: a client that only announces a body costs nothing.
+/// everything, and grows with what arrives: a client that only announces a body costs nothing, and one
+/// that frames single bytes with long chunk extensions is refused.
 /// The work is linear in what arrives, however small the pieces.
 pub async fn peek_body<S: AsyncStream>(
     conn: &S,
@@ -651,6 +655,9 @@ pub async fn peek_body<S: AsyncStream>(
                     }
                     if data.len() >= enough {
                         return Ok(data);
+                    }
+                    if all.len() - head_len > 2 * enough + MOST_FRAMING {
+                        return Err(BodyError::TooLarge);
                     }
                 }
                 BodyKind::None | BodyKind::UntilClose => return Ok(Vec::new()),

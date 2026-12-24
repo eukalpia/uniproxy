@@ -133,10 +133,14 @@ fn a_silent_client_does_not_hold_up_the_end() {
 fn a_connection_that_is_silent_ends() {
     rt::block_on(async {
         let settings = Settings { idle_timeout: Duration::from_millis(300), ..Settings::default() };
-        let (client, server) = Pair::new(settings, Settings::default(), everybody).connect().await;
+        let pair = Pair::new(settings, Settings::default(), everybody);
+        let (client, server) = pair.connect().await;
         let since = Instant::now();
         assert_eq!(until(&server, lost).await, Lost::TimedOut);
         assert!(since.elapsed() >= Duration::from_millis(250), "after {:?}", since.elapsed());
+        assert_eq!(pair.endpoint.connections(), 1);
+        drop(server);
+        assert_eq!(pair.endpoint.connections(), 0, "nothing of it is left");
         drop(client);
     });
 }

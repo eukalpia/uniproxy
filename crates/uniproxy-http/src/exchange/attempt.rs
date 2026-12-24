@@ -133,7 +133,7 @@ async fn ask<O: Outlet>(
 
 /// Whether a response head parses (`retry-on junk-response`).
 fn parses(head: &[u8], w: &Worker) -> bool {
-    let limits = uniproxy_h1::Limits { max_head_bytes: w.svc.opts.max_response_head, ..w.svc.limits };
+    let limits = head_limits(w);
     matches!(parse_response(head, &limits, Room::within(head, &limits).get()), Ok(Status::Complete { .. }))
 }
 
@@ -149,6 +149,7 @@ async fn attempt<O: Outlet>(out: &mut O, request: &Request, conn: &Acquired, pla
         Err(_) => return Err(Miss::NotSent),
     }
     let mut buf = Some(rt::buf_pool().get());
+    let mut interims = Interims::new(plan, w);
     loop {
         let len = read_head(&conn.server, &mut buf, w.svc.opts.max_response_head, plan.times.request).await.map_err(|e| match e {
             HeadError::Closed => Miss::Empty,
@@ -157,21 +158,52 @@ async fn attempt<O: Outlet>(out: &mut O, request: &Request, conn: &Acquired, pla
             HeadError::Io(e) if e.kind() == std::io::ErrorKind::ConnectionReset => Miss::Empty,
             HeadError::Truncated | HeadError::TooLarge | HeadError::Io(_) => Miss::Final(Fail::Answer(502, "SH")),
         })?;
-        if !pass_interim(out, &mut buf, len).await.map_err(Miss::Final)? {
+        if !interims.pass(out, &mut buf, len).await.map_err(Miss::Final)? {
             return Ok(GotHead { buf, len });
         }
     }
 }
 
-/// Passes on the head in the first `len` bytes of `buf` if it is an interim one, and says
-/// whether it was. A 101 is final here.
-pub(super) async fn pass_interim<O: Outlet>(out: &mut O, buf: &mut Option<Buf>, len: usize) -> Result<bool, Fail> {
-    let b = buf.as_mut().expect("buffer");
-    let head = &b.as_slice()[..len];
-    if !matches!(status_of(head), 100 | 102..=199) {
-        return Ok(false);
+/// The interim responses to one request.
+pub(super) struct Interims<'a> {
+    w: &'a Worker,
+    /// The client knows of them.
+    known: bool,
+    /// It waits for a 100.
+    waits: bool,
+    left: u32,
+}
+
+impl<'a> Interims<'a> {
+    /// A server that sends more of them does not come to an answer: each gives it more time.
+    const MOST: u32 = 100;
+
+    pub fn new(plan: &Plan, w: &'a Worker) -> Interims<'a> {
+        Interims { w, known: plan.interim, waits: plan.expect_continue, left: Self::MOST }
     }
-    let passed = out.interim(head).await;
-    b.advance(len);
-    passed.map(|()| true).map_err(|_| Fail::Gone("CD"))
+
+    /// Passes on the head in the first `len` bytes of `buf` if it is an interim one, and says
+    /// whether it was. A 101 is final here. The client gets what we have read in it, not its bytes.
+    pub async fn pass<O: Outlet>(&mut self, out: &mut O, buf: &mut Option<Buf>, len: usize) -> Result<bool, Fail> {
+        const BAD: Fail = Fail::Answer(502, "PH");
+        let b = buf.as_mut().expect("buffer");
+        let head = &b.as_slice()[..len];
+        let status = status_of(head);
+        if !matches!(status, 100 | 102..=199) {
+            return Ok(false);
+        }
+        self.left = self.left.checked_sub(1).ok_or(BAD)?;
+        let limits = head_limits(self.w);
+        let mut fields = Room::within(head, &limits);
+        let Ok(Status::Complete { value: resp, .. }) = parse_response(head, &limits, fields.get()) else { return Err(BAD) };
+        if self.known && (status != 100 || std::mem::take(&mut self.waits)) {
+            out.interim(&resp).await.map_err(|_| Fail::Gone("CD"))?;
+        }
+        b.advance(len);
+        Ok(true)
+    }
+}
+
+fn head_limits(w: &Worker) -> uniproxy_h1::Limits {
+    uniproxy_h1::Limits { max_head_bytes: w.svc.opts.max_response_head, ..w.svc.limits }
 }

@@ -41,8 +41,13 @@ pub(crate) struct Plan {
     pub safe: bool,
     /// The client connection ends after the response.
     pub client_close: bool,
+    /// The client waits for a `100 Continue` before its body.
     pub expect_continue: bool,
     pub upgrade: bool,
+    /// The protocols that an `upgrade` offers.
+    pub offers: Vec<u8>,
+    /// The client knows of interim responses.
+    pub interim: bool,
     /// The answer tells the client of HTTP/3.
     pub alt_svc: bool,
     /// The `upgrade` is to WebSocket and nothing else.
@@ -153,14 +158,16 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         return Err(d.error(Some(route), 501)); // forward proxying is not a reverse proxy's job
     }
     let fastcgi = decided.fastcgi.take().map(Rc::new);
-    let upgrade = fastcgi.is_none() && connection_tokens(received.headers).upgrade && header(received.headers, b"upgrade").is_some_and(|v| !names_h2(v));
+    let headers = decided.headers(received);
+    let wants_upgrade = fastcgi.is_none() && received.version == Version::Http11 && connection_tokens(received.headers).upgrade;
+    let offers = if wants_upgrade { offers(&headers) } else { Vec::new() };
+    let upgrade = !offers.is_empty();
     // A protocol switch is a bodiless GET (RFC 6455 4.1); anything else would let body bytes
     // be read as the new protocol's data after the 101.
     if upgrade && (received.method != Method::Get || d.body != BodyKind::None) {
         return Err(d.error(Some(route), 400));
     }
 
-    let headers = decided.headers(received);
     let cookie = proxy.cookie.as_deref().filter(|_| !persistence.ignored);
     persistence.cookie = cookie.and_then(|c| c.request_cookie(&headers, unix_now32()));
     let rewrites = cookie.map(|c| c.request_rewrites(&headers)).unwrap_or_default();
@@ -192,7 +199,7 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
     Ok(Plan {
         route,
         site: d.site.index(),
-        head: if alone { Vec::new() } else { request_head(d, route, &req, host, upgrade) },
+        head: if alone { Vec::new() } else { request_head(d, route, &req, host, upgrade, edits) },
         body: d.body,
         client_head: received.method == Method::Head,
         server_head: req.method == Method::Head,
@@ -201,7 +208,9 @@ pub(super) fn make(d: &Deciding<'_>, mut decided: Decided) -> Result<Plan, Halt>
         client_close: d.close,
         expect_continue: expects_continue(received.headers),
         upgrade,
-        websocket: upgrade && header(received.headers, b"upgrade").is_some_and(|v| v.trim_ascii().eq_ignore_ascii_case(b"websocket")),
+        websocket: offers.eq_ignore_ascii_case(b"websocket"),
+        offers,
+        interim: received.version != Version::Http10,
         ask,
         fastcgi,
         wants_trailers: header(received.headers, b"te").is_some_and(names_trailers),
@@ -225,14 +234,32 @@ fn names_trailers(te: &[u8]) -> bool {
     te.split(|&b| b == b',').any(|p| p.trim_ascii().eq_ignore_ascii_case(b"trailers"))
 }
 
-/// Whether an `Upgrade` value offers HTTP/2. Passing that offer on would let the client talk
-/// HTTP/2 straight to a server that takes it up, inside a tunnel no rule looks into ("h2c
-/// smuggling"). It is ignored, as RFC 9110 7.8 allows: the request goes on as HTTP/1.1.
-fn names_h2(upgrade: &[u8]) -> bool {
-    upgrade.split(|&b| b == b',').any(|p| {
-        let name = p.trim_ascii().split(|&b| b == b'/').next().unwrap_or(b"");
-        name.eq_ignore_ascii_case(b"h2c") || name.eq_ignore_ascii_case(b"h2")
-    })
+/// The protocols that the `Upgrade` fields offer, in one list. Empty if HTTP/2 is among them: a
+/// client that got a server to take that up would talk to it inside of a tunnel that no rule looks
+/// into ("h2c smuggling"). The offer is ignored then, as RFC 9110 7.8 allows, and the request goes
+/// on as HTTP/1.1.
+fn offers(headers: &[Header<'_>]) -> Vec<u8> {
+    let values = headers.iter().filter(|h| h.name.eq_ignore_ascii_case(b"upgrade")).map(|h| h.value);
+    let all: Vec<&[u8]> = values.flat_map(protocols).collect();
+    if all.iter().any(|p| is_h2(p)) { Vec::new() } else { all.join(&b", "[..]) }
+}
+
+/// The protocols in the value of an `Upgrade` field.
+fn protocols(value: &[u8]) -> impl Iterator<Item = &[u8]> {
+    value.split(|&b| b == b',').map(<[u8]>::trim_ascii).filter(|p| !p.is_empty())
+}
+
+fn is_h2(protocol: &[u8]) -> bool {
+    let name = protocol.split(|&b| b == b'/').next().unwrap_or(b"");
+    name.eq_ignore_ascii_case(b"h2c") || name.eq_ignore_ascii_case(b"h2")
+}
+
+/// Whether a 101 with these fields takes up one of `offers`, as RFC 9110 7.8 demands of it.
+pub(crate) fn takes_up(offers: &[u8], answer: &[Header<'_>]) -> bool {
+    let mut taken = answer.iter().filter(|h| h.name.eq_ignore_ascii_case(b"upgrade")).flat_map(|h| protocols(h.value)).peekable();
+    connection_tokens(answer).upgrade
+        && taken.peek().is_some()
+        && taken.all(|t| !is_h2(t) && protocols(offers).any(|o| o.eq_ignore_ascii_case(t)))
 }
 
 /// Whether any rule runs on the response (and so needs the request).
@@ -247,7 +274,7 @@ fn rules_on_response(d: &Deciding<'_>, route: usize) -> bool {
 }
 
 /// The head for the server: the request, the route's `headers`, and the site's own fields.
-fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, host: &[u8], upgrade: bool) -> Vec<u8> {
+fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, host: &[u8], upgrade: bool, edits: Option<&Edits>) -> Vec<u8> {
     let svc = &d.w.svc;
     let rules = &svc.router.route_config(uniproxy_route::RouteId::from_index(route)).headers;
     let ext = &svc.site_ext[d.site.index()];
@@ -268,6 +295,7 @@ fn request_head(d: &Deciding<'_>, route: usize, req: &Request<'_, '_>, host: &[u
         host,
         body: d.body,
         upgrade,
+        edits,
         set: &set,
         remove: &rules.remove,
     };

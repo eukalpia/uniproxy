@@ -81,7 +81,7 @@ pub(crate) fn compression(
     body: BodyKind,
 ) -> Option<(Coding, Owned)> {
     use uniproxy_compress::{Header as CHeader, RequestHead, ResponseHead};
-    if matches!(body, BodyKind::None) || !is_affordable(svc) {
+    if matches!(body, BodyKind::None | BodyKind::Length(0)) || !is_affordable(svc) {
         return None;
     }
     let rh: Vec<CHeader<'_>> = req.accept.iter().map(|v| CHeader::new(b"accept-encoding", v)).collect();

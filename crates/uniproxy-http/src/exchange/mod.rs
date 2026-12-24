@@ -303,7 +303,7 @@ pub(crate) trait Intake {
 /// The response side of a client: what it gets.
 pub(crate) trait Outlet {
     /// Passes on an interim (1xx) response head.
-    async fn interim(&mut self, head: &[u8]) -> Result<(), Gone>;
+    async fn interim(&mut self, head: &Response<'_, '_>) -> Result<(), Gone>;
 
     /// Queues a response head; it is written with the first body bytes. `Err` when the
     /// protocol cannot carry it.

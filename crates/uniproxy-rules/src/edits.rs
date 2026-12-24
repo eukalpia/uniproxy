@@ -98,6 +98,8 @@ impl LogLevel {
 pub struct Edits {
     req_headers: Option<Vec<Header>>,
     res_headers: Option<Vec<Header>>,
+    /// The fields of the request that rules have written.
+    wrote: Vec<Vec<u8>>,
     uri: Option<Vec<u8>>,
     method: Option<Vec<u8>>,
     status: Option<u16>,
@@ -166,6 +168,18 @@ impl Edits {
     /// The request header list after the edits, or `None` when no header action changed it.
     pub fn request_headers(&self) -> Option<&[Header]> {
         self.req_headers.as_deref()
+    }
+
+    /// Whether a rule has written a field `name` of the request (`set-header`, `add-header`,
+    /// `replace-header`), so that it says what the operator wants and not only the client.
+    pub fn wrote(&self, name: &[u8]) -> bool {
+        self.wrote.iter().any(|n| n.eq_ignore_ascii_case(name))
+    }
+
+    pub(crate) fn note_written(&mut self, name: &[u8]) {
+        if !self.wrote(name) {
+            self.wrote.push(name.to_vec());
+        }
     }
 
     /// The response header list after the edits, or `None` when unchanged.

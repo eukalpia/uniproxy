@@ -191,6 +191,9 @@ fn decode_site(d: &mut Diags, host: String, key_pos: Pos, node: &Node, named: &[
     if !files_ok {
         return None;
     }
+    if let (Some(e), Some(TlsMode::Off)) = (get(entries, "client_auth"), &tls) {
+        d.err(e.key_pos, "client_auth вместе с tls: off: без TLS сертификат клиента не показать", None);
+    }
     Some(Site {
         log: log?,
         tarpit: site_tarpit,

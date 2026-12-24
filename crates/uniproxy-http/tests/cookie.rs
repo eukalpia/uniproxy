@@ -49,6 +49,19 @@ fn insert_sets_the_cookie_and_a_client_with_it_stays_on_its_server() {
     });
 }
 
+/// `redispatch` is for retries: a request that has not failed goes where its cookie says.
+#[test]
+fn a_client_stays_on_its_server_with_redispatch_as_well() {
+    rt::block_on(async {
+        let (b0, b1) = (backend(|_| ok("b0")), backend(|_| ok("b1")));
+        for redispatch in ["true", "1", "3"] {
+            let p = proxy(&format!("{}    redispatch: {redispatch}\n", two_servers(b0.addr, b1.addr, "")), opts());
+            let answers = client(move || [(); 6].map(|()| one(p, &get(Some("SRV=s1"))).unwrap().body)).await;
+            assert!(answers.iter().all(|body| body == b"b1"), "{redispatch}: {answers:?}");
+        }
+    });
+}
+
 #[test]
 fn a_cookie_for_a_dead_server_is_redispatched_and_the_cookie_moves() {
     rt::block_on(async {

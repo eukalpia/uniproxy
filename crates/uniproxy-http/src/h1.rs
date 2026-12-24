@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use uniproxy_buf::Buf;
 use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::pipe::{Patience, pipe_at};
-use uniproxy_h1::{BodyKind, H1Error, Limits, Status, expects_continue, parse_request, request_body};
+use uniproxy_h1::{BodyKind, H1Error, Limits, Response, Status, expects_continue, parse_request, request_body};
 use uniproxy_rt::{self as rt, AsyncStream, Leaving};
 
 use crate::access_log::{self, LogLine, Reached};
@@ -388,8 +388,10 @@ struct Http1Out<'a, C> {
 }
 
 impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
-    async fn interim(&mut self, head: &[u8]) -> Result<(), Gone> {
-        send_bytes(self.io, head.to_vec(), self.write_timeout).await.map_err(|_| Gone)
+    async fn interim(&mut self, head: &Response<'_, '_>) -> Result<(), Gone> {
+        let mut bytes = Vec::with_capacity(256);
+        crate::head::interim_head(head, &mut bytes);
+        send_bytes(self.io, bytes, self.write_timeout).await.map_err(|_| Gone)
     }
 
     fn start(&mut self, head: &Head<'_>) -> Result<(), ()> {

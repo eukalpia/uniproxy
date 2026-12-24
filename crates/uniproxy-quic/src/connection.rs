@@ -344,7 +344,10 @@ impl Drop for Connection {
             return; // the thread ends
         }
         self.close(0, "");
-        if !self.link.quic.borrow().is_drained() {
+        let drained = self.link.quic.borrow().is_drained();
+        if drained {
+            self.link.flush(); // it timed out, or the peer knows nothing of it: the endpoint forgets it
+        } else {
             rt::spawn(self.link.clone().linger());
         }
     }

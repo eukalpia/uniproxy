@@ -168,6 +168,11 @@ impl Endpoint {
     pub fn local_addr(&self) -> SocketAddr {
         self.inner.shared.addr
     }
+
+    /// The connections that this thread still knows, also those that are ending.
+    pub fn connections(&self) -> usize {
+        self.inner.count.get()
+    }
 }
 
 impl Drop for Endpoint {

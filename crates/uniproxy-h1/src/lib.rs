@@ -36,6 +36,6 @@ pub use chunked::{ChunkedDecoder, Decoded};
 pub use error::H1Error;
 pub use headers::{ConnFlags, connection_tokens, expects_continue, is_forbidden_trailer, is_hop_by_hop};
 pub use limits::Limits;
-pub use request::parse_request;
+pub use request::{check_host, check_request_line, parse_request};
 pub use response::parse_response;
 pub use types::{BodyKind, Header, Method, Request, Response, Status, Version};

@@ -50,7 +50,7 @@ pub fn parse_request<'b, 'h>(
     match (hosts.next(), hosts.next()) {
         (None, _) if version == Version::Http11 => return Err(H1Error::MissingHost),
         (Some(_), Some(_)) => return Err(H1Error::DuplicateHost),
-        (Some(h), None) => validate_host(h.value)?,
+        (Some(h), None) => check_host(h.value)?,
         _ => {}
     }
 
@@ -116,6 +116,19 @@ fn method_from_token(token: &[u8]) -> Method<'_> {
     }
 }
 
+/// Whether these can stand in a request line: a method that is a token, and a target in one of the
+/// forms that [`parse_request`] takes. For requests that come in another way, and for those that
+/// rules have changed.
+pub fn check_request_line(method: &[u8], target: &[u8]) -> Result<(), H1Error> {
+    if !is_token(method) {
+        return Err(H1Error::InvalidMethod);
+    }
+    if target.is_empty() {
+        return Err(H1Error::InvalidTarget);
+    }
+    validate_target(&method_from_token(method), target)
+}
+
 /// Checks the request-target against its form, which depends on the method.
 ///
 /// * `CONNECT` takes authority-form only.
@@ -168,17 +181,11 @@ fn is_absolute_form(target: &[u8]) -> bool {
         }
         None => false,
     };
-    let authority_ok = target
-        .get(authority_start)
-        .is_some_and(|&b| b != b'/' && b != b'?' && b != b'#');
+    let rest = &target[authority_start..];
+    let (authority, after) = rest.split_at(rest.iter().position(|&b| matches!(b, b'/' | b'?' | b'#')).unwrap_or(rest.len()));
     // userinfo ("user@host") is deprecated (RFC 9110 4.2.4) and a classic way to make
-    // two parsers disagree on the host.
-    let authority_end = target[authority_start..]
-        .iter()
-        .position(|&b| matches!(b, b'/' | b'?' | b'#'))
-        .map_or(target.len(), |i| authority_start + i);
-    let no_userinfo = !target[authority_start..authority_end].contains(&b'@');
-    scheme_ok && authority_ok && no_userinfo
+    // two parsers disagree on the host. A query without a path has no origin-form.
+    scheme_ok && !authority.is_empty() && check_host(authority).is_ok() && after.first() != Some(&b'?')
 }
 
 /// The proxy routes on `Host`, so anything two components could read differently is
@@ -186,7 +193,7 @@ fn is_absolute_form(target: &[u8]) -> bool {
 /// address, or a bracketed IPv6 literal, then an optional port 0..=65535. No
 /// percent-encoding, sub-delims (",", ";", ...), userinfo, or whitespace. An empty value
 /// is allowed (RFC 9112 3.2, for targets without an authority).
-fn validate_host(value: &[u8]) -> Result<(), H1Error> {
+pub fn check_host(value: &[u8]) -> Result<(), H1Error> {
     if value.is_empty() {
         return Ok(());
     }

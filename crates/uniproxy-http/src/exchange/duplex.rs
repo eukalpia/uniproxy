@@ -17,7 +17,7 @@ use uniproxy_core::pace::Way;
 use uniproxy_rt as rt;
 
 use super::acquire::{Choice, Kept, Tries};
-use super::attempt::{LEFT, pass_interim};
+use super::attempt::{LEFT, Interims};
 use super::respond::{Answered, Asked, respond};
 use super::{Caller, Exchange, Fail, From, Intake, Outlet, Request};
 use crate::decide::Plan;
@@ -84,7 +84,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
             let mut buf = Some(rt::buf_pool().get());
             let mut to = Caller { out: &mut *to.out, watch: to.watch.once(&between.sent) };
             let head_len = {
-                let answer = pin!(answer(&conn.server, to.out, &mut buf, w.svc.opts.max_response_head, &between, times.request));
+                let answer = pin!(answer(&conn.server, to.out, &mut buf, w.svc.opts.max_response_head, &between, times.request, Interims::new(plan, w)));
                 to.watch.during(answer).await.unwrap_or(Err(LEFT))?
             };
             ex.stages.answered = Some(rt::now());
@@ -161,6 +161,7 @@ async fn answer<O: Outlet>(
     max_head: usize,
     between: &Between,
     limit: Duration,
+    mut interims: Interims<'_>,
 ) -> Result<usize, Fail> {
     loop {
         let got = {
@@ -183,7 +184,7 @@ async fn answer<O: Outlet>(
             Some(Err(HeadError::Io(e))) if is_refusal(&e) => return Err(Fail::Refused),
             Some(Err(_)) => return Err(Fail::Answer(502, "SH")),
         };
-        if !pass_interim(out, buf, len).await? {
+        if !interims.pass(out, buf, len).await? {
             return Ok(len);
         }
         if between.sent.get() {

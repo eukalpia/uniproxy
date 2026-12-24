@@ -55,15 +55,18 @@ where
             }
             seen |= bit;
             match bit {
+                P_METHOD if value.is_empty() || !value.iter().all(|&b| is_token(b)) => return Err(bad()),
                 P_METHOD => method = Some(value),
+                P_SCHEME if !is_scheme(value) => return Err(bad()),
                 P_AUTHORITY => authority = Some(value),
-                P_PATH if value.is_empty() || (value[0] != b'/' && value != b"*") => {
+                // Whatever goes on over HTTP/1.1 stands in a request line there.
+                P_PATH if !(value.starts_with(b"/") || value == b"*") || value.iter().any(|b| !b.is_ascii_graphic() || *b == b'#') => {
                     return Err(bad());
                 }
                 P_PROTOCOL if value.is_empty() || !value.iter().all(|&b| is_token(b) || b == b'/') => {
                     return Err(bad());
                 }
-                P_STATUS if !(value.len() == 3 && value.iter().all(u8::is_ascii_digit)) => {
+                P_STATUS if !(value.len() == 3 && value[0] != b'0' && value.iter().all(u8::is_ascii_digit)) => {
                     return Err(bad());
                 }
                 _ => {}
@@ -79,6 +82,7 @@ where
                 return Err(bad());
             }
             b"te" if value != b"trailers" => return Err(bad()),
+            b"host" if host.is_some() => return Err(bad()),
             b"host" => host = Some(value),
             _ => {}
         }
@@ -129,6 +133,11 @@ fn disagree(authority: Option<&[u8]>, host: Option<&[u8]>) -> bool {
     matches!((authority, host), (Some(a), Some(h)) if a != h)
 }
 
+/// RFC 3986 section 3.1.
+fn is_scheme(value: &[u8]) -> bool {
+    value.first().is_some_and(u8::is_ascii_alphabetic) && value.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
 /// RFC 9110 section 5.6.2.
 fn is_token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
@@ -146,10 +155,10 @@ fn pseudo_bit(name: &[u8]) -> Option<u8> {
     }
 }
 
-/// RFC 9113 section 8.2.1: no NUL, LF, CR; no leading or trailing SP or HTAB.
-/// Returns `None` on violation.
+/// No control characters but HTAB, which RFC 9110 section 5.5 has in no field (RFC 9113 section
+/// 8.2.1 names the worst of them); no leading or trailing SP or HTAB. Returns `None` on violation.
 fn validate_value(value: &[u8]) -> Option<()> {
-    if value.iter().any(|&b| b == 0 || b == b'\n' || b == b'\r') {
+    if value.iter().any(|&b| (b < 0x20 && b != b'\t') || b == 0x7f) {
         return None;
     }
     if let (Some(&first), Some(&last)) = (value.first(), value.last())
@@ -160,11 +169,7 @@ fn validate_value(value: &[u8]) -> Option<()> {
     Some(())
 }
 
-/// RFC 9113 section 8.2.1: characters 0x21-0x7e except uppercase letters and colon.
+/// A token (RFC 9110 section 5.1) without uppercase letters (RFC 9113 section 8.2.1).
 fn validate_regular_name(name: &[u8]) -> Option<()> {
-    let ok = !name.is_empty()
-        && name
-            .iter()
-            .all(|&b| (0x21..=0x7e).contains(&b) && !b.is_ascii_uppercase() && b != b':');
-    ok.then_some(())
+    (!name.is_empty() && name.iter().all(|&b| is_token(b) && !b.is_ascii_uppercase())).then_some(())
 }
