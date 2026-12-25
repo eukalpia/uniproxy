@@ -73,6 +73,7 @@ mod pins;
 mod proxy;
 mod proxy_v2;
 mod resting;
+mod rests;
 mod retry;
 mod route_headers;
 mod rules;

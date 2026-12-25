@@ -225,6 +225,22 @@ impl TcpStream {
         }
     }
 
+    /// See [`AsyncStream::recv_first`].
+    pub async fn recv_first(&self, buf: fn() -> Buf) -> (io::Result<usize>, Buf) {
+        loop {
+            let may = with(|rt| rt.driver.borrow_mut().may_read(self.sock.get()) && rt.has_turns());
+            if may && let (Some(got), buf) = with(|rt| rt.driver.borrow_mut().recv_now(self.sock.get(), buf())) {
+                return (got, buf);
+            }
+            self.readable().await;
+        }
+    }
+
+    /// Waits until there may be something to receive. No receive meanwhile.
+    pub async fn readable(&self) {
+        OpFuture::new(self.sock.get(), Submit::Readable).await;
+    }
+
     /// Sends `buf.as_slice()`, possibly partially. The buffer is returned unchanged.
     pub async fn send(&self, buf: Buf) -> (io::Result<usize>, Buf) {
         match OpFuture::new(self.sock.get(), Submit::Send(buf)).await {
@@ -566,6 +582,11 @@ impl UdpSocket {
 pub trait AsyncStream {
     /// Appends received bytes to `buf`'s spare space; `Ok(0)` is a clean end of stream.
     async fn recv(&self, buf: Buf) -> (io::Result<usize>, Buf);
+    /// Receives like [`recv`](Self::recv) into a buffer that `buf` makes when something is there: who
+    /// waits long has none. What comes is read when it is this task's turn, not before.
+    async fn recv_first(&self, buf: fn() -> Buf) -> (io::Result<usize>, Buf) {
+        self.recv(buf()).await
+    }
     /// Sends all of `buf.as_slice()`.
     async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf);
     /// Ends the sending direction; receiving keeps working.
@@ -594,6 +615,9 @@ pub trait AsyncStream {
 impl AsyncStream for TcpStream {
     async fn recv(&self, buf: Buf) -> (io::Result<usize>, Buf) {
         TcpStream::recv(self, buf).await
+    }
+    async fn recv_first(&self, buf: fn() -> Buf) -> (io::Result<usize>, Buf) {
+        TcpStream::recv_first(self, buf).await
     }
     async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf) {
         TcpStream::send_all(self, buf).await

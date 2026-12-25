@@ -132,9 +132,11 @@ pub(crate) struct Inner {
 impl Inner {
     /// Whether the task that runs may do one more operation at once.
     pub fn may_go_on(&self) -> bool {
-        if self.batch.get() {
-            return false;
-        }
+        !self.batch.get() && self.has_turns()
+    }
+
+    /// The same for one that has all of a message at hand, which it finishes also in a batch.
+    pub fn has_turns(&self) -> bool {
         let left = self.at_once.get();
         self.at_once.set(left.saturating_sub(1));
         left > 0

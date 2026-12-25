@@ -168,3 +168,35 @@ pub async fn timeout<F: Future>(d: Duration, f: F) -> Result<F::Output, Elapsed>
     })
     .await
 }
+
+/// Limits for one who waits again and again. [`timeout`] sets a timer and removes it, each time; this one
+/// lets it stand and looks, when it fires, whether it is time already. So a task may be woken for nothing,
+/// once in the time that its waits may take.
+#[derive(Default)]
+pub struct Timer(Option<Sleep>);
+
+impl Timer {
+    /// Like [`timeout`]. The time counts from this turn of the event loop.
+    pub async fn timeout<F: Future>(&mut self, d: Duration, f: F) -> Result<F::Output, Elapsed> {
+        let mut f = std::pin::pin!(f);
+        let due = with(|rt| rt.now.get()) + d;
+        std::future::poll_fn(|cx| {
+            if let Poll::Ready(v) = f.as_mut().poll(cx) {
+                return Poll::Ready(Ok(v));
+            }
+            // One that would fire too late is of no use; one that fires too early is set again then.
+            let timer = match &mut self.0 {
+                Some(timer) if timer.deadline <= due => timer,
+                other => other.insert(sleep_until(due)),
+            };
+            while Pin::new(&mut *timer).poll(cx).is_ready() {
+                if timer.deadline == due {
+                    return Poll::Ready(Err(Elapsed));
+                }
+                *timer = sleep_until(due);
+            }
+            Poll::Pending
+        })
+        .await
+    }
+}

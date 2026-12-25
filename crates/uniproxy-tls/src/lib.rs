@@ -98,6 +98,9 @@ impl uniproxy_rt::AsyncStream for TlsStream {
     async fn recv(&self, buf: uniproxy_buf::Buf) -> (std::io::Result<usize>, uniproxy_buf::Buf) {
         TlsStream::recv(self, buf).await
     }
+    async fn recv_first(&self, buf: fn() -> uniproxy_buf::Buf) -> (std::io::Result<usize>, uniproxy_buf::Buf) {
+        TlsStream::recv_first(self, buf).await
+    }
     async fn send_all(&self, buf: uniproxy_buf::Buf) -> (std::io::Result<()>, uniproxy_buf::Buf) {
         TlsStream::send_all(self, buf).await
     }

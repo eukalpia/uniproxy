@@ -263,6 +263,24 @@ impl Engine {
         }
     }
 
+    /// See `AsyncStream::recv_first`. (To break off a receive loses nothing: what has come is kept here,
+    /// not in it.)
+    pub(crate) async fn recv_first(&self, buf: fn() -> Buf) -> (io::Result<usize>, Buf) {
+        let mut b = buf();
+        match self.plain_read(b.spare_mut()) {
+            Ok(Plain::Data(n)) => {
+                b.commit(n);
+                return (Ok(n), b);
+            }
+            Ok(Plain::Pending) if self.residue_len() == 0 => {}
+            // The other cases come out again.
+            _ => return self.recv(b).await,
+        }
+        drop(b);
+        self.tcp.readable().await;
+        self.recv(buf()).await
+    }
+
     /// Encrypts all of `buf`, sending as it goes. `buf` comes back advanced past what was sent.
     pub(crate) async fn send_all(&self, mut buf: Buf) -> (io::Result<()>, Buf) {
         let _guard = self.tx.lock().await;

@@ -20,7 +20,7 @@ use crate::decide::{self, Broken, Follows, Memo, Plan, Waiting};
 use crate::exchange::{self, Body, Exchange, Gone, Head, Inlined, Intake, Outlet, Source};
 use crate::fields::Room;
 use crate::files::{Quick, send_file, send_parts};
-use crate::io::{self, BodyError, BodyLimits, HeadError, Idle, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head_from, send, send_bytes};
+use crate::io::{self, BodyError, BodyLimits, HeadError, Idle, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head_soon, send, send_bytes};
 use crate::reply::{self, Halt, Over, OwnReply};
 use crate::server_conn::ServerConn;
 use crate::service::Worker;
@@ -30,34 +30,98 @@ use crate::timeline::Arrival;
 /// one write with their head.
 const STREAM_BUF: usize = 16 * 1024;
 
+/// A connection, and what it carries while it rests.
+pub(crate) struct Line<C> {
+    client: C,
+    conn: Rc<ClientConn>,
+    counted: Counted,
+    /// What has been read from it and not used yet. A connection that rests has none.
+    buf: Option<Buf>,
+    leaving: Leaving,
+    /// The number of the server it used last (`prefer_last_server`).
+    last_server: Option<u64>,
+    /// When the last request was over.
+    last: Option<Instant>,
+    /// Its requests, counted.
+    stream: u64,
+    /// Since when it waits for the next request.
+    waits: Option<Instant>,
+}
+
+/// Why a connection does not go on with requests.
+pub(crate) enum Pause {
+    /// The client has not sent anything for a while.
+    Rests,
+    /// It is HTTP/2.
+    Http2,
+    Over,
+}
+
 /// Serves the requests of one connection until it ends. `early`: what has been read from it.
 pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early: Option<Buf>, conn: ClientConn, w: &Rc<Worker>) {
-    let counted = Counted::open(w, &conn);
-    let opts = &w.svc.opts;
-    let conn = Rc::new(conn);
-    let mut buf = Some(early.unwrap_or_else(|| rt::small_buf_pool().get()));
-    // The number of the server this connection used last (`prefer_last_server`).
-    let mut last_server: Option<u64> = None;
-    // When the last request was over.
-    let mut last: Option<Instant> = None;
-    // Its requests, counted.
-    let mut stream = 0u64;
-    let mut leaving = client.leaving();
+    let (counted, leaving) = (Counted::open(w, &conn), client.leaving());
+    let mut l = Line { client, conn: Rc::new(conn), counted, buf: early, leaving, last_server: None, last: None, stream: 0, waits: None };
     loop {
-        let first = last.is_none();
-        stream += 1;
-        // Between requests an empty connection keeps only a small buffer.
-        if buf.as_ref().is_some_and(|b| b.is_empty() && b.capacity() > 2 * 1024) {
-            buf = Some(rt::small_buf_pool().get());
+        // Boxed: the state is large, and a connection that rests does not carry it. `l` is in there
+        // meanwhile: what a request needs is in one place.
+        let requests = Box::pin(async move {
+            let how = serve_requests(&mut l, w).await;
+            (l, how)
+        });
+        let how;
+        (l, how) = requests.await;
+        match how {
+            Pause::Rests => {}
+            Pause::Http2 => {
+                let Line { client, conn, counted, buf, .. } = l;
+                drop(counted);
+                let conn = ClientConn { speaks: Speaks::Http2, ..Rc::unwrap_or_clone(conn) };
+                Box::pin(crate::h2::serve_h2(client, buf.expect("buffer"), conn, w.clone())).await;
+                return;
+            }
+            Pause::Over => return,
         }
-        let limit = if first { opts.head_timeout } else { opts.keepalive_timeout };
+        if let Ok((read, buf)) = rt::timeout(l.patience(w), l.client.recv_first(|| rt::small_buf_pool().get())).await {
+            if !matches!(read, Ok(n) if n > 0) {
+                return;
+            }
+            l.buf = Some(buf);
+        }
+    }
+}
+
+impl<C> Line<C> {
+    /// How long it may go on waiting for the head of the next request.
+    fn patience(&self, w: &Worker) -> Duration {
+        let limit = if self.last.is_none() { w.svc.opts.head_timeout } else { w.svc.opts.keepalive_timeout };
+        limit.saturating_sub(self.waits.map_or(Duration::ZERO, |since| rt::now().saturating_duration_since(since)))
+    }
+}
+
+/// Serves requests as long as they come one after the other.
+pub(crate) async fn serve_requests<C: AsyncStream + 'static>(l: &mut Line<C>, w: &Rc<Worker>) -> Pause {
+    let opts = &w.svc.opts;
+    let mut timer = rt::Timer::default();
+    loop {
+        // Between requests an empty connection keeps only a small buffer.
+        l.buf = l.buf.take().filter(|b| !b.is_empty() || b.capacity() <= 2 * 1024);
+        l.waits.get_or_insert_with(rt::now);
+        let patience = l.patience(w);
+        let Line { client, conn, buf, leaving, last_server, last, stream, waits, .. } = &mut *l;
+        let (client, conn, first) = (&*client, &*conn, last.is_none());
         let began = Cell::new(None);
-        let read = read_head_from(&client, &mut buf, opts.max_head, limit, &began).await;
-        let mut came = Arrival::new(w, &conn, stream, last, began.get().unwrap_or_else(rt::now), None);
+        let read = match read_head_soon(client, buf, opts.max_head, patience, &began, &mut timer).await {
+            Ok(None) => return Pause::Rests,
+            Ok(Some(n)) => Ok(n),
+            Err(e) => Err(e),
+        };
+        *waits = None;
+        *stream += 1;
+        let mut came = Arrival::new(w, conn, *stream, *last, began.get().unwrap_or_else(rt::now), None);
         let head_len = match read {
             Ok(n) => n,
-            Err(HeadError::Closed | HeadError::Io(_)) => return,
-            Err(HeadError::Timeout { started: false }) if !first => return,
+            Err(HeadError::Closed | HeadError::Io(_)) => return Pause::Over,
+            Err(HeadError::Timeout { started: false }) if !first => return Pause::Over,
             Err(e) => {
                 let (status, term) = match e {
                     HeadError::TooLarge => (431, "PR"),
@@ -71,20 +135,17 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
                 ex.answered(&page);
                 ex.term = term;
                 let nowhere = Reached { site: None, route: None };
-                access_log::finished(w, &conn, nowhere, line.as_ref(), &mut ex, None, &came);
-                if term != "CR" && send_bytes(&client, page, opts.write_timeout).await.is_ok() {
-                    io::linger(&client).await;
+                access_log::finished(w, conn, nowhere, line.as_ref(), &mut ex, None, &came);
+                if term != "CR" && send_bytes(client, page, opts.write_timeout).await.is_ok() {
+                    io::linger(client).await;
                 }
-                return;
+                return Pause::Over;
             }
         };
         came.read = Some(rt::now());
         // h2c with prior knowledge: the HTTP/2 preface instead of a request line.
         if first && w.svc.opts.h2_enabled && crate::h2::is_preface(buf.as_ref().expect("buffer").as_slice()) {
-            drop(counted);
-            let conn = ClientConn { speaks: Speaks::Http2, ..Rc::unwrap_or_clone(conn) };
-            Box::pin(crate::h2::serve_h2(client, buf.take().expect("buffer"), conn, w.clone())).await;
-            return;
+            return Pause::Http2;
         }
         conn.session.count_request();
         let head = &buf.as_ref().expect("buffer").as_slice()[..head_len];
@@ -92,19 +153,19 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
         let head_only = head.starts_with(b"HEAD ");
         let mut memo = Memo::new(came);
         memo.quick = true;
-        let mut asked = Asked { w, conn: &conn, client: &client, leaving: &mut leaving, buf: &mut buf, head_len };
+        let mut asked = Asked { w, conn, client, leaving: &mut *leaving, buf: &mut *buf, head_len };
         let decided = match asked.decide(&mut memo) {
             Ok(plan) => Ok(plan),
             Err(Halt::Over(over)) => Err(over),
             // Boxed: few requests wait, and every connection would carry the state of it.
             Err(halt) => match Box::pin(decide::settle(&mut asked, halt, &mut memo, w)).await {
                 Some(decided) => decided,
-                None => return,
+                None => return Pause::Over,
             },
         };
         buf.as_mut().expect("buffer").advance(head_len);
 
-        let who = memo.client(&conn);
+        let who = memo.client(conn);
         let mut ex = Exchange::new(head_len);
         let route = match &decided {
             Ok(plan) => Some(plan.route),
@@ -112,19 +173,19 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
             Err(_) => None,
         };
         let reached = Reached { site: memo.site, route };
-        let mut out = Http1Out { io: &client, head: Vec::new(), write_timeout: opts.write_timeout };
+        let mut out = Http1Out { io: client, head: Vec::new(), write_timeout: opts.write_timeout };
         let keep = match decided {
             Ok(plan) => {
-                let mut inn = Http1In { io: &client, buf: &mut buf };
-                let from = exchange::From { peer: who.peer, client: who.as_client(), session: &conn.session, first, last_server };
+                let mut inn = Http1In { io: client, buf: &mut *buf };
+                let from = exchange::From { peer: who.peer, client: who.as_client(), session: &conn.session, first, last_server: *last_server };
                 // Boxed: its state is large, and a connection that rests would carry it.
-                let run = Box::pin(exchange::run(&mut inn, &mut out, plan, from, &mut leaving, w, &mut ex));
+                let run = Box::pin(exchange::run(&mut inn, &mut out, plan, from, &mut *leaving, w, &mut ex));
                 let kept = conn.session.unless_killed(pin!(run)).await;
                 let keep = kept.unwrap_or_else(|| {
                     ex.term = ex.abandoned();
                     false
                 });
-                last_server = ex.served_by.or(last_server);
+                *last_server = ex.served_by.or(*last_server);
                 keep
             }
             Err(Over::File(file)) => {
@@ -144,12 +205,12 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
                 conn.session.part(how);
                 ex.parted();
                 access_log::finished(w, who, reached, line.as_ref(), &mut ex, memo.txn(), &came);
-                return;
+                return Pause::Over;
             }
             Err(Over::Reply(OwnReply { mut bytes, denied, mut close, delay, cached, pace })) => {
                 if let Some(d) = delay {
                     // (A client that leaves gives up its place.)
-                    stays(&mut leaving, d).await;
+                    stays(leaving, d).await;
                 }
                 if !close && conn.session.stops(opts.close_spread) {
                     crate::head::insert_header(&mut bytes, b"connection", b"close");
@@ -158,12 +219,12 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
                 ex.answered(&bytes);
                 (ex.cached, ex.denied) = (cached, denied);
                 // The body nobody asked for must not be taken for the next request.
-                out.answer(bytes, head_only, &pace).await.is_ok() && !close && skip_body(&client, &mut buf, memo.follows, w).await
+                out.answer(bytes, head_only, &pace).await.is_ok() && !close && skip_body(client, buf, memo.follows, w).await
             }
         };
         access_log::finished(w, who, reached, line.as_ref(), &mut ex, memo.txn(), &came);
         let now = rt::now();
-        last = Some(now);
+        *last = Some(now);
         conn.session.rests(now);
         // A connection ends only after an answer that says so: the client may have sent its next
         // request already. That holds for a graceful shutdown (the next answer says it), and a
@@ -171,9 +232,9 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
         if !keep {
             let unread = (memo.follows.is_some() && !ex.request_read) || buf.as_ref().is_some_and(|b| !b.is_empty());
             if unread {
-                io::linger(&client).await;
+                io::linger(client).await;
             }
-            return;
+            return Pause::Over;
         }
     }
 }

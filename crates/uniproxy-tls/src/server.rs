@@ -339,6 +339,11 @@ impl TlsStream {
         self.eng.recv(buf).await
     }
 
+    /// [`TcpStream::recv_first`]: no buffer is held while nothing comes.
+    pub async fn recv_first(&self, buf: fn() -> Buf) -> (io::Result<usize>, Buf) {
+        self.eng.recv_first(buf).await
+    }
+
     /// Encrypts and sends all of `buf`. On return `buf` is advanced past what was sent.
     pub async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf) {
         self.eng.send_all(buf).await

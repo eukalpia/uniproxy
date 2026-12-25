@@ -140,22 +140,36 @@ pub async fn read_head<S: AsyncStream>(
     max_head: usize,
     limit: Duration,
 ) -> Result<usize, HeadError> {
-    read_head_from(conn, buf, max_head, limit, &Cell::new(None)).await
+    let began = Cell::new(None);
+    let head = rt::timeout(limit, pin!(head_from(conn, buf, max_head, &began))).await;
+    // The buffer is taken by the read that was cut off, so `began` is what tells.
+    head.unwrap_or_else(|_| Err(HeadError::Timeout { started: began.get().is_some() }))
 }
 
-/// [`read_head`]; `began` is set when the first byte is there.
-pub async fn read_head_from<S: AsyncStream>(
+/// A client that sends nothing for longer than this rests.
+const SOON: Duration = Duration::from_secs(1);
+
+/// [`read_head`] from a client who may take their time. `None`: nothing has come for a while, and `buf`
+/// is gone. Else `began` is set when the first byte is there.
+pub async fn read_head_soon<S: AsyncStream>(
     conn: &S,
     buf: &mut Option<Buf>,
     max_head: usize,
     limit: Duration,
     began: &Cell<Option<Instant>>,
-) -> Result<usize, HeadError> {
-    let head = rt::timeout(limit, pin!(head_from(conn, buf, max_head, began))).await;
-    match head {
-        Ok(r) => r,
-        // The buffer is taken by the read that was cut off, so `began` is what tells.
-        Err(_) => Err(HeadError::Timeout { started: began.get().is_some() }),
+    timer: &mut rt::Timer,
+) -> Result<Option<usize>, HeadError> {
+    let mut head = pin!(head_from(conn, buf, max_head, began));
+    if let Ok(read) = timer.timeout(limit.min(SOON), head.as_mut()).await {
+        return read.map(Some);
+    }
+    match began.get() {
+        None if limit > SOON => Ok(None),
+        Some(_) if limit > SOON => {
+            let late = |_| Err(HeadError::Timeout { started: true });
+            timer.timeout(limit - SOON, head).await.unwrap_or_else(late).map(Some)
+        }
+        began => Err(HeadError::Timeout { started: began.is_some() }),
     }
 }
 
@@ -169,11 +183,11 @@ async fn head_from<S: AsyncStream>(conn: &S, buf: &mut Option<Buf>, max_head: us
     if buf.as_ref().is_some_and(|b| !b.is_empty()) {
         began.set(Some(rt::now()));
     }
-    if let Some(n) = find_head_end(buf.as_ref().expect("buffer").as_slice(), &mut scanned) {
+    if let Some(n) = buf.as_ref().and_then(|b| find_head_end(b.as_slice(), &mut scanned)) {
         return Ok(n);
     }
     loop {
-        let mut b = buf.take().expect("buffer");
+        let mut b = buf.take().unwrap_or_else(|| rt::small_buf_pool().get());
         if b.spare_mut().is_empty() {
             b.compact();
         }

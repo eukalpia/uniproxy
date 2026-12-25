@@ -108,3 +108,33 @@ fn those_who_yield_let_the_others_go_on() {
     });
     assert_eq!(*seen.borrow(), ["a", "b", "a", "b", "a", "b"]);
 }
+
+#[test]
+fn a_timer_that_stands_counts_each_wait_from_its_own_start() {
+    rt::block_on(async {
+        let (mut timer, start) = (rt::Timer::default(), Instant::now());
+        // Each of these is over long before its limit, all of them together are not.
+        for _ in 0..8 {
+            assert_eq!(timer.timeout(Duration::from_millis(60), rt::sleep(Duration::from_millis(20))).await, Ok(()));
+        }
+        assert!(start.elapsed() >= Duration::from_millis(160));
+        let last = Instant::now();
+        assert_eq!(timer.timeout(Duration::from_millis(60), std::future::pending::<()>()).await, Err(rt::Elapsed));
+        // (The time of the loop may be a little behind.)
+        assert!((Duration::from_millis(50)..Duration::from_millis(1000)).contains(&last.elapsed()), "{:?}", last.elapsed());
+    });
+}
+
+#[test]
+fn a_timer_that_stands_takes_a_shorter_limit_after_a_longer_one() {
+    rt::block_on(async {
+        let mut timer = rt::Timer::default();
+        assert_eq!(timer.timeout(Duration::from_secs(60), rt::sleep(Duration::from_millis(5))).await, Ok(()));
+        let start = Instant::now();
+        for _ in 0..2 {
+            assert_eq!(timer.timeout(Duration::from_millis(20), std::future::pending::<()>()).await, Err(rt::Elapsed));
+        }
+        assert!((Duration::from_millis(30)..Duration::from_millis(1000)).contains(&start.elapsed()), "{:?}", start.elapsed());
+        assert_eq!(timer.timeout(Duration::from_millis(20), async { 7 }).await, Ok(7));
+    });
+}
