@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 use pages::Reply;
@@ -172,6 +173,17 @@ where
     }
 }
 
+/// Clients of this process that have no answer yet.
+static UNANSWERED: AtomicUsize = AtomicUsize::new(0);
+
+/// Before the process ends: waits for the answers that are on their way, but not for long.
+pub fn finish() {
+    let began = Instant::now();
+    while UNANSWERED.load(SeqCst) > 0 && began.elapsed() < Duration::from_millis(1500) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// One of the [`MAX_CLIENTS`] places.
 struct Place(Rc<Cell<usize>>);
 
@@ -180,6 +192,7 @@ impl Place {
         let free = clients.get() < MAX_CLIENTS;
         free.then(|| {
             clients.set(clients.get() + 1);
+            UNANSWERED.fetch_add(1, SeqCst);
             Place(clients.clone())
         })
     }
@@ -188,6 +201,7 @@ impl Place {
 impl Drop for Place {
     fn drop(&mut self) {
         self.0.set(self.0.get() - 1);
+        UNANSWERED.fetch_sub(1, SeqCst);
     }
 }
 

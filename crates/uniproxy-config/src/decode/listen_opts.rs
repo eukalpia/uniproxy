@@ -9,6 +9,7 @@ use crate::syntax::{Entry, Kind, Node};
 use crate::value::{self, ValueError};
 
 use super::listen::decode_listen_addr;
+use super::proxy_from::decode_accept_proxy;
 use super::util::{bool_value, fields, get, plain_typed, required, typed};
 
 /// Ключи объектной формы `listen`. Для tcp-листенера не используется `proxy_protocol`.
@@ -159,8 +160,8 @@ pub(super) fn decode_listen_options(d: &mut Diags, entries: &[Entry], role: Role
     });
     let keepalive = field(d, entries, "keepalive", None, decode_keepalive);
     let nolinger = field(d, entries, "nolinger", false, bool_value);
-    let proxy_protocol = field(d, entries, "proxy_protocol", false, |d, n| {
-        typed(d, n, parse_accept).map(|()| true)
+    let proxy_protocol = field(d, entries, "proxy_protocol", AcceptProxy::No, |d, n| {
+        decode_accept_proxy(d, n, |d, n| typed(d, n, parse_accept).map(|()| true))
     });
     let mode = field(d, entries, "mode", None, |d, n| typed(d, n, value::parse_mode).map(Some));
     let user = field(d, entries, "user", None, |d, n| typed(d, n, value::parse_account).map(Some));

@@ -13,6 +13,8 @@ pub struct Http3 {
     /// A connection on which nothing arrives for so long is over, whatever is under way on it:
     /// that of the QUIC listener.
     pub idle_timeout: Duration,
+    /// Bytes of all the requests of a connection that nobody has taken yet, at most.
+    pub untaken: usize,
 }
 
 /// What the QUIC listener is told.
@@ -53,7 +55,7 @@ impl Http3 {
             },
             ..Settings::default()
         };
-        Http3 { http, idle_timeout: c.idle_timeout }
+        Http3 { http, idle_timeout: c.idle_timeout, untaken: c.connection_window as usize }
     }
 
     /// How often a silent client is asked for a sign of life while it waits for an answer.
@@ -64,6 +66,6 @@ impl Http3 {
 
 impl Default for Http3 {
     fn default() -> Http3 {
-        Http3 { http: Settings { connect_protocol: true, ..Settings::default() }, idle_timeout: Duration::from_secs(30) }
+        Http3 { http: Settings { connect_protocol: true, ..Settings::default() }, idle_timeout: Duration::from_secs(30), untaken: 1 << 20 }
     }
 }

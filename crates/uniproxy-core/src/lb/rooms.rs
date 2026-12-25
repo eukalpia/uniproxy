@@ -8,6 +8,7 @@
 
 use std::collections::VecDeque;
 use std::future::poll_fn;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
 
@@ -38,14 +39,20 @@ impl Taken {
 }
 
 /// The place of an open connection. It is free again when this is dropped.
-pub(crate) struct Room(Arc<Rooms>);
+pub(crate) struct Room {
+    rooms: Arc<Rooms>,
+    /// Whether it is counted in `closing`: it was chosen to be closed.
+    closing: AtomicBool,
+}
 
 impl Drop for Room {
     fn drop(&mut self) {
         let first = {
-            let mut taken = self.0.lock();
+            let mut taken = self.rooms.lock();
             taken.open -= 1;
-            taken.closing = taken.closing.saturating_sub(1);
+            if self.closing.load(Ordering::Relaxed) {
+                taken.closing -= 1;
+            }
             taken.first()
         };
         first.into_iter().for_each(Waker::wake);
@@ -67,7 +74,7 @@ impl Rooms {
         let (mut me, mut wanted) = (InLine { rooms: self, number: None }, Some(wanted));
         poll_fn(|cx| {
             if me.take(cx.waker()) {
-                return Poll::Ready(Room(self.clone()));
+                return Poll::Ready(Room { rooms: self.clone(), closing: AtomicBool::new(false) });
             }
             // In line first: whoever closes a connection from now on sees that somebody waits.
             if let Some(wanted) = wanted.take() {
@@ -93,10 +100,17 @@ impl Room {
     /// Whether this connection, which rests, has to be closed for somebody who waits. It counts as
     /// closed then.
     pub(crate) fn is_wanted(&self) -> bool {
-        let mut taken = self.0.lock();
+        // Chosen already: it is closing, and it is counted once.
+        if self.closing.load(Ordering::Relaxed) {
+            return false;
+        }
+        let mut taken = self.rooms.lock();
         let needed = if taken.most == 0 { 0 } else { (taken.open + taken.waiting.len()).saturating_sub(taken.most) };
         let closes = !taken.waiting.is_empty() && needed > taken.closing;
-        taken.closing += usize::from(closes);
+        if closes {
+            taken.closing += 1;
+            self.closing.store(true, Ordering::Relaxed);
+        }
         closes
     }
 }
@@ -241,12 +255,47 @@ mod tests {
             assert_eq!([(); 2].map(|()| wanted(&open)), [1, 0]);
             rooms.set_most(2);
             assert_eq!([(); 2].map(|()| wanted(&open)), [1, 0], "one more than before");
+            // One that was not chosen leaves: the chosen ones are still closing.
             open.pop();
             rt::sleep(Duration::from_millis(5)).await;
-            assert_eq!(state(&rooms), [2, 1, 1]);
+            assert_eq!(state(&rooms), [2, 2, 1]);
+            // A chosen one leaves: the one who waits takes its place, and the count follows.
             open.pop();
+            rt::sleep(Duration::from_millis(5)).await;
+            assert_eq!(state(&rooms), [2, 1, 0]);
+        });
+    }
+
+    /// A connection that was not chosen to close leaves while another one is closing: the count of
+    /// closing ones stays, and a third connection is not closed too.
+    #[test]
+    fn a_room_that_was_not_chosen_does_not_change_the_closing_count() {
+        rt::block_on(async {
+            let rooms = Arc::new(Rooms::new(2));
+            let (chosen, other) = (soon(&rooms).await.unwrap(), soon(&rooms).await.unwrap());
+            let got = Rc::new(RefCell::new(None));
+            rt::spawn({
+                let (rooms, got) = (rooms.clone(), got.clone());
+                async move { *got.borrow_mut() = Some(rooms.take(|| {}).await) }
+            });
+            rt::sleep(Duration::from_millis(5)).await;
+            assert!(chosen.is_wanted());
+            assert_eq!(state(&rooms), [2, 1, 1]);
+            drop(other);
+            rt::sleep(Duration::from_millis(5)).await;
+            assert_eq!(state(&rooms), [2, 1, 0], "the one who waited has its room, the chosen one is still closing");
+            let waited = got.borrow_mut().take().expect("room for the one who waited");
+            let next = Rc::new(RefCell::new(None));
+            rt::spawn({
+                let (rooms, next) = (rooms.clone(), next.clone());
+                async move { *next.borrow_mut() = Some(rooms.take(|| {}).await) }
+            });
+            rt::sleep(Duration::from_millis(5)).await;
+            assert!(!waited.is_wanted(), "one connection is closing already: no second one for this waiter");
+            drop(chosen);
             rt::sleep(Duration::from_millis(5)).await;
             assert_eq!(state(&rooms), [2, 0, 0]);
+            assert!(next.borrow().is_some());
         });
     }
 

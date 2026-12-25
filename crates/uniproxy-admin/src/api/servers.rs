@@ -211,7 +211,21 @@ impl ServerControl for ServerCtl {
         if self.0.is_tracking() {
             return Err("cannot change health on a tracking server.".into());
         }
-        self.0.set_up(matches!(st, HealthState::Up));
+        // Stopping is up for those that are meant for the server, and takes no new clients.
+        match st {
+            HealthState::Up => {
+                self.0.set_stopping(false);
+                self.0.set_up(true);
+            }
+            HealthState::Stopping => {
+                self.0.set_stopping(true);
+                self.0.set_up(true);
+            }
+            HealthState::Down => {
+                self.0.set_stopping(false);
+                self.0.set_up(false);
+            }
+        }
         Ok(())
     }
     fn set_agent(&mut self, _up: bool) -> Result<(), String> {

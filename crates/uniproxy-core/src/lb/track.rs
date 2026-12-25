@@ -10,6 +10,16 @@ impl Server {
         self.tracked.get().is_some()
     }
 
+    /// The server that this one tracks, as the configuration names it.
+    pub fn tracked_server(&self) -> Option<Arc<Server>> {
+        self.tracked.get().cloned()
+    }
+
+    /// Whether its maintenance comes from the server it tracks (HAProxy `MAINT (via ...)`).
+    pub fn inherits_maint(&self) -> bool {
+        self.inherited_admin.load(Relaxed) == super::server::AdminState::Maint as u8
+    }
+
     /// Takes the state of `target` from now on. Called once, before any check runs. `target` may
     /// track another server itself; the configuration has no loops.
     pub fn track(self: &Arc<Self>, target: &Arc<Server>) {
@@ -37,6 +47,7 @@ impl Server {
             let take = || {
                 f.up.store(self.is_up(), Relaxed);
                 f.inherited_admin.store(self.admin_state() as u8, Relaxed);
+                f.stopping.store(self.is_stopping(), Relaxed);
             };
             if quiet {
                 take();

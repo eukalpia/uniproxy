@@ -59,7 +59,7 @@ fn cfg() -> TcpProxyConfig {
         patience: Duration::from_millis(300).into(),
         retries: 2,
         abort_on_close: false,
-        accept_proxy: false,
+        accept_proxy: false.into(),
         tls: None,
         gate: Gate::new("t", 100, Global::new(100)),
         proxy_header_timeout: Duration::from_millis(50),
@@ -248,7 +248,7 @@ fn the_variables_of_a_client_last_to_its_end() {
 
 #[test]
 fn the_client_is_the_one_of_the_proxy_header() {
-    let behind = || TcpProxyConfig { accept_proxy: true, ..cfg() };
+    let behind = || TcpProxyConfig { accept_proxy: true.into(), ..cfg() };
     let announced = |addr| {
         let mut c = TcpStream::connect(addr).unwrap();
         c.write_all(b"PROXY TCP4 192.0.2.7 192.0.2.1 4000 443\r\nhello").unwrap();

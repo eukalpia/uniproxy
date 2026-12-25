@@ -57,6 +57,11 @@ pub(super) struct Link {
     unsent: RefCell<HashMap<u64, Unsent>>,
     /// Streams that were held back and have room again.
     resumed: RefCell<Vec<u64>>,
+    /// Bytes of all requests that nobody has taken yet, and how many there may be.
+    untaken: Rc<Cell<usize>>,
+    most_untaken: usize,
+    /// Streams that are held back because of what the others have there.
+    behind_others: RefCell<Vec<u64>>,
     over: Cell<bool>,
     last_heard: Cell<Instant>,
     /// When the client was asked for a sign of life, and how often it is.
@@ -74,6 +79,9 @@ impl Link {
             streams: RefCell::default(),
             unsent: RefCell::default(),
             resumed: RefCell::default(),
+            untaken: Rc::default(),
+            most_untaken: opts.untaken,
+            behind_others: RefCell::default(),
             over: Cell::new(false),
             last_heard: Cell::new(now),
             pinged: Cell::new(now),
@@ -126,6 +134,14 @@ impl Link {
         true
     }
 
+    /// Lets those go on that waited for the others, if there is room for them.
+    fn let_others_go_on(&self) {
+        if !self.behind_others.borrow().is_empty() && self.untaken.get() < self.most_untaken {
+            self.resumed.borrow_mut().append(&mut self.behind_others.borrow_mut());
+            self.quic.wake();
+        }
+    }
+
     fn now_ms(&self) -> u64 {
         rt::now().saturating_duration_since(self.client.w.svc.epoch).as_millis() as u64
     }
@@ -143,9 +159,13 @@ impl Link {
                 // A request that is not known yet, or whose task is done with it.
                 None => CONTROL,
                 Some(served) => {
-                    let room = ROOM.saturating_sub(served.inbox.owed());
-                    if room == 0 {
+                    let own = ROOM.saturating_sub(served.inbox.owed());
+                    if own == 0 {
                         return served.held_back.set(true);
+                    }
+                    let room = own.min(self.most_untaken.saturating_sub(self.untaken.get()));
+                    if room == 0 {
+                        return self.behind_others.borrow_mut().push(id);
                     }
                     room
                 }
@@ -228,7 +248,7 @@ impl Link {
             let _ = self.http.borrow_mut().send_reset(id, ErrorCode::H3_MESSAGE_ERROR);
             return;
         };
-        let served = Rc::new(Served { opened: Some(rt::now()), ..Served::default() });
+        let served = Rc::new(Served { opened: Some(rt::now()), inbox: Inbox::among(self.untaken.clone()), ..Served::default() });
         if end {
             served.inbox.end();
         }
@@ -237,6 +257,8 @@ impl Link {
         served.task.set(Some(rt::spawn(async move {
             request.serve(&link.client, Http3 { link: &link, id, served: &mine }).await;
             link.streams.borrow_mut().remove(&id);
+            drop(mine);
+            link.let_others_go_on();
         })));
     }
 
@@ -327,6 +349,7 @@ impl Stream for Http3<'_> {
             self.link.resumed.borrow_mut().push(self.id);
             self.link.quic.wake();
         }
+        self.link.let_others_go_on();
     }
 
     fn send_fields(&self, fields: &[(&[u8], &[u8])], end: bool) -> Result<(), ()> {
@@ -424,6 +447,8 @@ impl Held for Link {
             self.pinged.set(now);
             self.quic.ping();
         }
+        // (A request that was broken off has left its place without a word.)
+        self.let_others_go_on();
         true
     }
 

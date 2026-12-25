@@ -51,7 +51,7 @@ fn proxy(name: &'static str, accept_proxy: bool) -> Proxy {
                 patience: Duration::from_secs(30).into(),
                 retries: 0,
                 abort_on_close: false,
-                accept_proxy,
+                accept_proxy: accept_proxy.into(),
                 tls: None,
                 gate: Gate::new(name, 100, Global::new(100)),
                 proxy_header_timeout: Duration::from_secs(5),

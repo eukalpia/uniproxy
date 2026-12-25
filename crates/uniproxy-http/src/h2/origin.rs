@@ -34,6 +34,8 @@ pub(super) struct Origin {
     /// How long it stays without a request.
     max_idle: Duration,
     last_used: Cell<Instant>,
+    /// The fields that a trailer may have (`limits.max_header_fields`).
+    pub max_fields: usize,
     /// Opens with the server's SETTINGS, or with the end of the connection.
     settled: Gate,
 }
@@ -87,6 +89,8 @@ pub(super) async fn takes_websocket(link: &Link<Origin>, limit: Duration) -> Opt
 /// A request has left `link`. If it was the last one, the connection rests, and another one may be made
 /// in its place.
 pub(super) fn left(link: &Link<Origin>) {
+    // Idle time counts from the end of the last request, not from the last one's start.
+    link.side.last_used.set(rt::now());
     if link.open_streams() == 0 && link.side.promised.get() == 0 {
         link.side.io.rest();
     }
@@ -281,6 +285,7 @@ impl Sessions {
             retired: Cell::new(false),
             max_idle: if stays { timing.max_idle } else { Duration::ZERO },
             last_used: Cell::new(rt::now()),
+            max_fields: self.client.max_header_fields,
             settled: Gate::default(),
         };
         let link = Link::new(Connection::client(self.client.clone()), side, timing.epoch, timing.ping_every);

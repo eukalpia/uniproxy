@@ -104,14 +104,26 @@ fn spec(element: &[u8]) -> Option<Spec> {
         return Some(Spec::Suffix(digits(suffix)?));
     }
     let dash = element.iter().position(|&b| b == b'-')?;
-    let first = digits(element.get(..dash)?)?;
+    let first_digits = element.get(..dash)?;
+    let first = digits(first_digits)?;
     let rest = element.get(dash + 1..)?;
     if rest.is_empty() {
         return Some(Spec::Between(first, None));
     }
     let last = digits(rest)?;
-    // "last < first" is an invalid range, not an unsatisfiable one.
-    (last >= first).then_some(Spec::Between(first, Some(last)))
+    // "last < first" is an invalid range, not an unsatisfiable one. The positions are compared as
+    // digits: both may be past what a u64 holds, and then their saturated values are equal.
+    not_below(rest, first_digits).then_some(Spec::Between(first, Some(last)))
+}
+
+/// Whether the decimal number `last` is at least `first`. Both are digits.
+fn not_below(last: &[u8], first: &[u8]) -> bool {
+    let (last, first) = (without_zeros(last), without_zeros(first));
+    (last.len(), last) >= (first.len(), first)
+}
+
+fn without_zeros(d: &[u8]) -> &[u8] {
+    &d[d.iter().position(|&b| b != b'0').unwrap_or(d.len())..]
 }
 
 /// Decimal digits, saturating at `u64::MAX`. A huge first position is past any file, a huge

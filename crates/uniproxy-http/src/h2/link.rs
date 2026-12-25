@@ -272,8 +272,12 @@ impl<S: Side> Link<S> {
             if !buf.is_empty() && !self.conn.borrow().pending_output().is_empty() {
                 // `feed` held input back because our output is not written yet: wait for the
                 // flusher, not for the peer (which is waiting for us).
-                self.flushed.wait().await;
-                if self.closed.get() {
+                let (mut flushed, mut stop) = (pin!(self.flushed.wait()), pin!(self.stop.wait()));
+                let stopped = poll_fn(|cx| match stop.as_mut().poll(cx) {
+                    Poll::Ready(()) => Poll::Ready(true),
+                    Poll::Pending => flushed.as_mut().poll(cx).map(|()| false),
+                });
+                if stopped.await || self.closed.get() {
                     return;
                 }
                 continue;

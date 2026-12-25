@@ -288,3 +288,49 @@ fn a_route_is_not_walked_around_by_another_spelling() {
     assert_eq!(to("/%D0%BF/x/y").as_deref(), Some("ru"), "the path of a route has the same spelling");
     assert_eq!(to("/admin/..;/x"), None);
 }
+
+#[test]
+fn a_prefix_that_ends_in_a_slash_matches_the_paths_below_it() {
+    // `//*` and `/a//*` give prefixes with the slash of the boundary already in them.
+    let r = one_site(vec![prefix("/a/", "a")]);
+    let s = sid(&r);
+    assert_eq!(get(&r, s, b"GET", b"/a/x", b"", &[]).as_deref(), Some("a"));
+    assert_eq!(get(&r, s, b"GET", b"/a/x/y", b"", &[]).as_deref(), Some("a"));
+    assert_eq!(get(&r, s, b"GET", b"/a/", b"", &[]).as_deref(), Some("a"));
+    assert!(get(&r, s, b"GET", b"/a", b"", &[]).is_none());
+    assert!(get(&r, s, b"GET", b"/ab/x", b"", &[]).is_none());
+    let root = one_site(vec![prefix("/", "root")]);
+    assert_eq!(get(&root, sid(&root), b"GET", b"/x/y", b"", &[]).as_deref(), Some("root"));
+}
+
+#[test]
+fn header_exact_is_met_by_any_field_of_that_name() {
+    // HAProxy's `req.hdr` ACLs try every field of the name: a field sent twice cannot hide the one
+    // that the route is for, nor does a first field decide for the others.
+    let r = one_site(vec![support::route(
+        PathMatch::Prefix(String::new()),
+        vec![],
+        vec![("x-tenant".into(), ValueMatch::Exact("acme".into()))],
+        vec![],
+        proxy_action("acme"),
+    )]);
+    let s = sid(&r);
+    assert_eq!(get(&r, s, b"GET", b"/", b"", &[("X-Tenant", "other"), ("x-tenant", "acme")]).as_deref(), Some("acme"));
+    assert_eq!(get(&r, s, b"GET", b"/", b"", &[("x-tenant", "acme"), ("x-tenant", "other")]).as_deref(), Some("acme"));
+    assert!(get(&r, s, b"GET", b"/", b"", &[("x-tenant", "other"), ("x-tenant", "acmes")]).is_none());
+}
+
+#[test]
+fn header_present_holds_for_a_field_sent_twice() {
+    let r = one_site(vec![support::route(
+        PathMatch::Prefix(String::new()),
+        vec![],
+        vec![("x-api-key".into(), ValueMatch::Present)],
+        vec![],
+        proxy_action("keyed"),
+    )]);
+    let s = sid(&r);
+    assert_eq!(get(&r, s, b"GET", b"/", b"", &[("x-api-key", "a"), ("x-api-key", "b")]).as_deref(), Some("keyed"));
+    assert_eq!(get(&r, s, b"GET", b"/", b"", &[("x-other", "a"), ("x-api-key", "")]).as_deref(), Some("keyed"));
+    assert!(get(&r, s, b"GET", b"/", b"", &[("x-other", "a")]).is_none());
+}

@@ -12,6 +12,7 @@ use super::server_check::check_server_checks;
 use super::server_socket;
 use super::listen_opts::{Role, decode_listener};
 use super::log::decode_site_log;
+use super::proxy_from::decode_accept_proxy;
 use super::mail::{AlertsPatch, complete, decode_alerts};
 use super::rules::{decode_acls, decode_rule_list};
 use super::timeouts::{decode_tcp_timeouts, default_tcp_timeouts};
@@ -122,8 +123,8 @@ fn decode_tcp_listener(d: &mut Diags, node: &Node, named: &[Named], tls: &TlsPol
     };
     let tcp_request = limits_first(d, entries, "content ", tcp_request);
     let accept_proxy = match get(entries, "accept_proxy") {
-        Some(e) => bool_value(d, &e.value),
-        None => Some(false),
+        Some(e) => decode_accept_proxy(d, &e.value, bool_value),
+        None => Some(AcceptProxy::No),
     };
     let max_connections = match get(entries, "max_connections") {
         Some(e) => plain_typed(

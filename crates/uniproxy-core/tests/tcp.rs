@@ -21,7 +21,7 @@ pub(crate) fn cfg() -> TcpProxyConfig {
         patience: Duration::from_secs(5).into(),
         retries: 3,
         abort_on_close: false,
-        accept_proxy: false,
+        accept_proxy: false.into(),
         tls: None,
         gate: Gate::new("t", 10_000, Global::new(10_000)),
         proxy_header_timeout: Duration::from_millis(200),
@@ -284,7 +284,7 @@ fn accept_proxy_header_is_consumed_and_its_addresses_forwarded() {
     rt::block_on(async {
         let log = Rc::new(RefCell::new(Vec::new()));
         let mut c = cfg();
-        c.accept_proxy = true;
+        c.accept_proxy = true.into();
         let p = announcing_proxy(recording_backend(log.clone()), SendProxy::V2, c);
         client(move || {
             let mut s = StdStream::connect(p).unwrap();
@@ -306,7 +306,7 @@ fn garbage_instead_of_proxy_header_closes() {
     rt::block_on(async {
         let log = Rc::new(RefCell::new(Vec::new()));
         let mut c = cfg();
-        c.accept_proxy = true;
+        c.accept_proxy = true.into();
         let p = start_proxy(vec![recording_backend(log.clone())], Algo::RoundRobin, c);
         let resp = client(move || {
             let mut s = StdStream::connect(p).unwrap();
@@ -323,7 +323,7 @@ fn garbage_instead_of_proxy_header_closes() {
 fn slow_proxy_header_times_out() {
     rt::block_on(async {
         let mut c = cfg();
-        c.accept_proxy = true;
+        c.accept_proxy = true.into();
         let p = start_proxy(vec![echo_backend()], Algo::RoundRobin, c);
         let took = client(move || {
             let t = Instant::now();

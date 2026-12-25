@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::future::poll_fn;
+use std::rc::Rc;
 use std::task::{Poll, Waker};
 
 use uniproxy_h2conn::Fields;
@@ -37,6 +38,35 @@ impl Notify {
 /// Small pieces are put together up to this size.
 const PIECE: usize = 16 * 1024;
 
+/// A number of bytes, and what they are a part of: the same of all the streams of a connection, if
+/// somebody counts that.
+#[derive(Default)]
+struct Owed {
+    own: Cell<usize>,
+    of_all: Option<Rc<Cell<usize>>>,
+}
+
+impl Owed {
+    fn add(&self, n: usize) {
+        self.own.set(self.own.get() + n);
+        self.of_all.iter().for_each(|all| all.set(all.get() + n));
+    }
+
+    /// Takes off `n`, or as many as there are.
+    fn take(&self, n: usize) -> usize {
+        let n = n.min(self.own.get());
+        self.own.set(self.own.get() - n);
+        self.of_all.iter().for_each(|all| all.set(all.get() - n));
+        n
+    }
+}
+
+impl Drop for Owed {
+    fn drop(&mut self) {
+        self.take(usize::MAX);
+    }
+}
+
 /// What has arrived of a message body and was not taken yet.
 #[derive(Default)]
 pub(crate) struct Inbox {
@@ -45,7 +75,7 @@ pub(crate) struct Inbox {
     waiting: Cell<usize>,
     /// Bytes that the peer has not been allowed to send again: those in `pieces`, and those that
     /// were taken and are not out of memory yet.
-    owed: Cell<usize>,
+    owed: Owed,
     ended: Cell<bool>,
     trailers: RefCell<Fields>,
     /// Something arrived, or nothing more will.
@@ -55,18 +85,25 @@ pub(crate) struct Inbox {
 }
 
 impl Inbox {
+    /// One of several, of which `of_all` says how much they are owed together.
+    pub fn among(of_all: Rc<Cell<usize>>) -> Inbox {
+        Inbox { owed: Owed { own: Cell::new(0), of_all: Some(of_all) }, ..Inbox::default() }
+    }
+
     /// Adds a piece of the body; `end`: it was the last one.
     pub fn push(&self, piece: Vec<u8>, end: bool) {
-        if !piece.is_empty() {
+        let news = !piece.is_empty();
+        if news {
             self.counts(piece.len());
             self.pieces.borrow_mut().push_back(piece);
         }
-        self.told(end);
+        self.told(end, news);
     }
 
     /// The same for pieces as small as a datagram: whoever takes them gets them in larger ones.
     pub fn append(&self, piece: &[u8], end: bool) {
-        if !piece.is_empty() {
+        let news = !piece.is_empty();
+        if news {
             self.counts(piece.len());
             let mut pieces = self.pieces.borrow_mut();
             match pieces.back_mut() {
@@ -74,25 +111,29 @@ impl Inbox {
                 _ => pieces.push_back(piece.to_vec()),
             }
         }
-        self.told(end);
+        self.told(end, news);
     }
 
     fn counts(&self, n: usize) {
         self.waiting.set(self.waiting.get() + n);
-        self.owed.set(self.owed.get() + n);
+        self.owed.add(n);
     }
 
-    fn told(&self, end: bool) {
+    /// Wakes a waiter for a piece or the end. An empty piece is no news: a waiter that woke for
+    /// it would take a new full wait, so empty frames would keep a silent body alive.
+    fn told(&self, end: bool, news: bool) {
         if end {
             self.ended.set(true);
         }
-        self.arrived.notify();
+        if news || end {
+            self.arrived.notify();
+        }
     }
 
     /// The trailers have come, and with them the end.
     pub fn close(&self, trailers: Fields) {
         self.trailers.replace(trailers);
-        self.told(true);
+        self.told(true, false);
     }
 
     /// The next piece, if one is here.
@@ -116,14 +157,12 @@ impl Inbox {
     }
 
     pub fn owed(&self) -> usize {
-        self.owed.get()
+        self.owed.own.get()
     }
 
     /// `n` bytes are out of memory. Gives how many of them the peer may send again.
     pub fn repay(&self, n: usize) -> usize {
-        let n = n.min(self.owed.get());
-        self.owed.set(self.owed.get() - n);
-        n
+        self.owed.take(n)
     }
 
     /// A copy of what is here; it stays.
@@ -144,6 +183,19 @@ impl Inbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_all_are_owed_is_known() {
+        let all = Rc::new(Cell::new(0));
+        let (a, b) = (Inbox::among(all.clone()), Inbox::among(all.clone()));
+        a.push(vec![1; 100], false);
+        b.append(&[2; 30], false);
+        assert_eq!((all.get(), a.repay(60), all.get()), (130, 60, 70));
+        drop(a);
+        assert_eq!(all.get(), 30);
+        drop(b);
+        assert_eq!(all.get(), 0);
+    }
 
     #[test]
     fn datagrams_become_larger_pieces_in_their_order() {

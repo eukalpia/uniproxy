@@ -2129,10 +2129,32 @@
                   "type": "boolean"
                 },
                 "proxy_protocol": {
-                  "description": "Читать заголовок PROXY protocol от клиента.",
-                  "enum": [
-                    "accept"
-                  ]
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "accept"
+                      ]
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "from": {
+                          "description": "Адреса и сети прокси перед нами (10.0.0.0/8, 192.0.2.7, unix); соединения с других адресов закрываются.",
+                          "items": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "from"
+                      ],
+                      "type": "object"
+                    }
+                  ],
+                  "description": "Читать заголовок PROXY protocol от клиента."
                 },
                 "save_syn": {
                   "description": "Хранить заголовки первого пакета соединения для fc_saved_syn (Linux).",
@@ -2347,10 +2369,32 @@
                   "type": "boolean"
                 },
                 "proxy_protocol": {
-                  "description": "Читать заголовок PROXY protocol от клиента.",
-                  "enum": [
-                    "accept"
-                  ]
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "accept"
+                      ]
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "from": {
+                          "description": "Адреса и сети прокси перед нами (10.0.0.0/8, 192.0.2.7, unix); соединения с других адресов закрываются.",
+                          "items": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "from"
+                      ],
+                      "type": "object"
+                    }
+                  ],
+                  "description": "Читать заголовок PROXY protocol от клиента."
                 },
                 "save_syn": {
                   "description": "Хранить заголовки первого пакета соединения для fc_saved_syn (Linux).",
@@ -3919,8 +3963,30 @@
           "type": "boolean"
         },
         "accept_proxy": {
-          "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false.",
-          "type": "boolean"
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "from": {
+                  "description": "Адреса и сети прокси перед нами (10.0.0.0/8, 192.0.2.7, unix); соединения с других адресов закрываются.",
+                  "items": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "from"
+              ],
+              "type": "object"
+            }
+          ],
+          "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false."
         },
         "acls": {
           "$ref": "#/$defs/acls"

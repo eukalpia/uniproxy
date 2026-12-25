@@ -128,7 +128,6 @@ pub(super) async fn respond<O: Outlet>(
     // A 101 belongs to the upgrade: nothing below touches it.
     let ruled = if upgrade { Ruled::default() } else { response_rules(&pages, &resp, Some((server, lease, *reused)), plan, ex).await };
     pace.follow(&ruled.bandwidth);
-    let idle = idle.or(ruled.server, ruled.client).at(pace, Way::Down);
     let edited = match ruled.edited {
         Some(Edited::Reply(bytes)) => {
             // The server's response is discarded together with its connection.
@@ -153,8 +152,8 @@ pub(super) async fn respond<O: Outlet>(
         }
     };
     // With the status a rule changes whether there is a body.
-    let shown_kind = if upgrade { shown_kind } else { kind_after(resp.status, shown_kind, plan.client_head) };
-    let muted = shown_kind == BodyKind::None && kind != BodyKind::None;
+    let mut shown_kind = if upgrade { shown_kind } else { kind_after(resp.status, shown_kind, plan.client_head) };
+    let mut muted = shown_kind == BodyKind::None && kind != BodyKind::None;
     ex.status = resp.status;
     if route.checkcache && checkcache::blocks(plan.safe, resp.status, resp.headers) {
         note!("server {}: a cookie that a cache could keep, the response is blocked", lease.server().name());
@@ -186,12 +185,11 @@ pub(super) async fn respond<O: Outlet>(
 
     let id = RouteId::from_index(plan.route);
     let router = &w.svc.router;
-    let keep_length = keep_length(&resp, shown_kind, plan.server_head && !plan.client_head);
     let shown = Head {
         resp,
         rules: [&router.site_config(router.site_of(id)).response_headers, &router.route_config(id).response_headers],
         body: if coding.is_some() { BodyKind::Chunked } else { shown_kind },
-        keep_length,
+        keep_length: keep_length(&resp, shown_kind, plan.server_head && !plan.client_head),
         close: plan.client_close || cut_request || (shown_kind == BodyKind::UntilClose && coding.is_none()) || session.stops(w.svc.opts.close_spread),
         upgrade,
         alt_svc: if upgrade { None } else { plan.alt_svc.then_some(w.svc.alt_svc.as_deref()).flatten() },
@@ -202,6 +200,8 @@ pub(super) async fn respond<O: Outlet>(
     // that nobody can tell from a cut one, or whose head does not say to the end what a cache may do.
     let is_whole = kind != BodyKind::UntilClose && !head::hides_from_caches(resp.headers);
     let ticket = plan.cache_ticket.take().filter(|_| with_cookie.is_none() && !upgrade && !muted && is_whole);
+    // What the cache keeps is the response before `http-after-response`, as HAProxy's cache-store
+    // (which runs among the http-response rules) keeps it.
     let mut writer = ticket.and_then(|t| {
         let fields = stored_fields(&shown);
         t.accept_head(&uniproxy_cache::ResponseView { status: shown.resp.status, headers: &fields }, unix_now())
@@ -212,7 +212,49 @@ pub(super) async fn respond<O: Outlet>(
     {
         cache.invalidate(&key.view());
     }
-    out.start(&shown).map_err(|()| BAD)?;
+    // `http-after-response` over the head that goes out. (Boxed: only a site with such rules has their
+    // future, but every connection has the state of this one.)
+    let (edited, idle) = {
+        let after = if upgrade || !after_rules_apply(&pages, plan) {
+            Ruled::default()
+        } else {
+            Box::pin(after_rules(&pages, &shown.resp, Some((server, lease, *reused)), plan, ex)).await
+        };
+        pace.follow(&after.bandwidth);
+        (after.edited, idle.or(after.server.or(ruled.server), after.client.or(ruled.client)).at(pace, Way::Down))
+    };
+    let started = match edited {
+        None => out.start(&shown),
+        Some(Edited::Reply(bytes)) => {
+            drop(writer);
+            let open = out.answer(bytes, plan.client_head, pace).await.is_ok() && !plan.client_close && !cut_request;
+            return Ok(Passed { client_open: open, server_clean: false, cut_request });
+        }
+        Some(Edited::Part(how)) => {
+            session.part(how);
+            ex.parted();
+            return Ok(Passed { client_open: false, server_clean: false, cut_request });
+        }
+        Some(Edited::Head { status, reason, headers }) => {
+            let headers = headers.as_deref().map(borrowed);
+            let resp = Response { status, reason: &reason, headers: headers.as_deref().unwrap_or(shown.resp.headers), ..shown.resp };
+            ex.status = status;
+            let kind_now = kind_after(status, shown_kind, plan.client_head);
+            if kind_now != shown_kind {
+                // The client does not get the body of the server: there is nothing to store or to encode.
+                (writer, coding, ex.coding) = (None, None, None);
+                shown_kind = kind_now;
+                muted = shown_kind == BodyKind::None && kind != BodyKind::None;
+            }
+            out.start(&Head {
+                resp,
+                body: if coding.is_some() { BodyKind::Chunked } else { shown_kind },
+                keep_length: keep_length(&resp, shown_kind, plan.server_head && !plan.client_head),
+                ..shown
+            })
+        }
+    };
+    started.map_err(|()| BAD)?;
     buf.as_mut().expect("buffer").advance(head_len);
 
     if upgrade {
@@ -312,14 +354,34 @@ pub(super) struct Ruled {
 }
 
 /// Runs the rules on a response: `http-response` of the route then of the site (HAProxy: backend,
-/// then frontend), then `http-after-response` in the same order. A `pause` holds the response, and
-/// the rules after it run then. `server` has answered, on a connection that was used before or not;
-/// `None`: the response is from the disk.
+/// then frontend). A `pause` holds the response, and the rules after it run then. `server` has
+/// answered, on a connection that was used before or not; `None`: the response is from the disk.
 pub(super) async fn response_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: Option<(&ServerConn, &Lease, bool)>, plan: &Plan, ex: &mut Exchange) -> Ruled {
+    run_rules(pages, resp, server, plan, ex, false).await
+}
+
+/// Whether any `http-after-response` rule applies to the response of `plan`.
+pub(super) fn after_rules_apply(pages: &Pages<'_>, plan: &Plan) -> bool {
+    pages.snap.is_some() && (!pages.w.svc.route_after[plan.route].is_empty() || !pages.w.svc.site_rules[plan.site].after.is_empty())
+}
+
+/// `http-after-response`: the route's rules, then the site's, over the response as it goes out.
+pub(super) async fn after_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: Option<(&ServerConn, &Lease, bool)>, plan: &Plan, ex: &mut Exchange) -> Ruled {
+    run_rules(pages, resp, server, plan, ex, true).await
+}
+
+async fn run_rules(pages: &Pages<'_>, resp: &Response<'_, '_>, server: Option<(&ServerConn, &Lease, bool)>, plan: &Plan, ex: &mut Exchange, after: bool) -> Ruled {
     let w = pages.w;
     let Some(snap) = pages.snap else { return Ruled::default() };
     let site = &w.svc.site_rules[plan.site];
-    let sets = [&w.svc.route_rules[plan.route].1, &site.resp, &w.svc.route_after[plan.route], &site.after];
+    let sets: [&uniproxy_rules::RuleSet; 2] = if after {
+        [&w.svc.route_after[plan.route], &site.after]
+    } else {
+        [&w.svc.route_rules[plan.route].1, &site.resp]
+    };
+    if sets.iter().all(|s| s.is_empty()) {
+        return Ruled::default();
+    }
     let mut edits = uniproxy_rules::Edits::default();
     // The list that a `pause` stopped, and the rule in it that is next.
     let (mut list, mut rule) = (0, 0);

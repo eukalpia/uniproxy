@@ -157,7 +157,14 @@ impl HttpService {
             backends,
             router,
             routes,
-            limits: Limits { max_head_bytes: opts.max_head, max_headers: config.limits.max_header_fields as usize, ..Limits::default() },
+            // One long cookie may take all the room that there is for a head.
+            limits: Limits {
+                max_head_bytes: opts.max_head,
+                max_headers: config.limits.max_header_fields as usize,
+                max_target_len: opts.max_head,
+                max_header_value_len: opts.max_head,
+                ..Limits::default()
+            },
             rate_limits: config.sites.iter().map(|s| rate_limit(s, opts.threads)).collect(),
             opts,
             log_asks_of_server: log.asks_of_server,

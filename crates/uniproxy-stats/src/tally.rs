@@ -10,10 +10,25 @@ use crate::clear;
 use crate::layout::be;
 use crate::registry::BackendId;
 
+/// The administrative state of a server, as its status shows it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Admin {
+    /// Taking its share, as its health says.
+    #[default]
+    Ready,
+    /// Takes no new connections (`drain`); the status is DRAIN.
+    Drain,
+    /// Out of the rotation (`maint`); the status is MAINT.
+    Maint,
+}
+
 /// What a snapshot shows of a server beside its counters. The owner of the servers says it
 /// before a snapshot is taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServerState {
+    /// The administrative state (`set server ... state`, `drain`, `maint`), which shows as the status
+    /// whatever the health checks say.
+    pub admin: Admin,
     /// Its number in the backend (HAProxy `sid`). Snapshots have the servers in this order.
     pub id: u32,
     /// Gets traffic, as far as the health checks are concerned.
@@ -30,7 +45,7 @@ pub struct ServerState {
 
 impl Default for ServerState {
     fn default() -> Self {
-        ServerState { id: 0, up: true, weight: 1, check_failures: 0, down_transitions: 0, last_change_ms: 0 }
+        ServerState { id: 0, up: true, weight: 1, check_failures: 0, down_transitions: 0, last_change_ms: 0, admin: Admin::Ready }
     }
 }
 

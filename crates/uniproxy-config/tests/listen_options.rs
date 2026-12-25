@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use uniproxy_config::from_yaml;
-use uniproxy_config::model::{Address, Config, SaveSyn, Secret, TcpKeepAlive};
+use uniproxy_config::model::{AcceptProxy, Address, Config, SaveSyn, Secret, TcpKeepAlive};
 
 fn load(src: &str) -> Result<Config, String> {
     from_yaml(src, "t.yaml").map_err(|e| format!("{e:?}"))
@@ -38,7 +38,7 @@ fn object_form_decodes_every_bind_option() {
     assert_eq!(c.listen.http, Some(Address::Any { port: 8443 }));
     let o = &c.listen.http_opts;
     assert_eq!(o.backlog, Some(4096));
-    assert!(o.defer_accept && o.tfo && o.transparent && o.v4v6 && o.nolinger && o.proxy_protocol);
+    assert!(o.defer_accept && o.tfo && o.transparent && o.v4v6 && o.nolinger && o.proxy_protocol == AcceptProxy::All);
     assert!(!o.v6only);
     assert_eq!(o.mss, Some(1400));
     assert_eq!(o.interface.as_deref(), Some("eth0"));
@@ -158,4 +158,26 @@ fn rules_on_the_first_packet_need_http3() {
         let e = with(off).unwrap_err();
         assert!(e.contains("listen.http3 выключен"), "{off:?}: {e}");
     }
+}
+
+#[test]
+fn the_proxies_whose_header_counts_can_be_named() {
+    let c = http_listen("{address: \":8080\", proxy_protocol: {from: [10.0.0.0/8, 192.0.2.7]}}").unwrap();
+    let AcceptProxy::From(of_http) = &c.listen.http_opts.proxy_protocol else { panic!("{c:?}") };
+    let c = tcp_item("listen: \":5432\"\n    accept_proxy: {from: [10.0.0.0/8, 192.0.2.7]}").unwrap();
+    assert_eq!(c.tcp[0].accept_proxy, AcceptProxy::From(of_http.clone()));
+    for (peer, taken) in [("10.9.9.9:1", true), ("192.0.2.7:1", true), ("192.0.2.8:1", false), ("[::1]:1", false)] {
+        assert_eq!(c.tcp[0].accept_proxy.takes(peer.parse().unwrap()), taken, "{peer}");
+    }
+}
+
+#[test]
+fn proxy_protocol_from_needs_valid_networks_and_no_other_keys() {
+    let e = http_listen("{address: \":8080\", proxy_protocol: {from: []}}").unwrap_err();
+    assert!(e.contains("пуст"), "{e}");
+    // Host bits set below the prefix: a typo for 10.0.0.0/8.
+    let e = http_listen("{address: \":8080\", proxy_protocol: {from: [10.1.0.0/8]}}").unwrap_err();
+    assert!(e.contains("10.1.0.0/8"), "{e}");
+    assert!(http_listen("{address: \":8080\", proxy_protocol: {to: [10.0.0.0/8]}}").is_err());
+    assert!(tcp_item("accept_proxy: {from: [10.0.0.0/8], extra: 1}").is_err());
 }

@@ -32,6 +32,35 @@ impl Trusted {
     }
 }
 
+/// От кого слушатель принимает заголовок PROXY protocol.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum AcceptProxy {
+    /// Ни от кого: заголовка нет.
+    #[default]
+    No,
+    /// От каждого клиента: порт закрыт для всех остальных снаружи.
+    All,
+    /// От этих прокси; остальные соединения закрываются.
+    From(Trusted),
+}
+
+impl AcceptProxy {
+    pub fn is_on(&self) -> bool {
+        *self != AcceptProxy::No
+    }
+
+    /// Может ли соединение прийти отсюда.
+    pub fn takes(&self, peer: Addr) -> bool {
+        !matches!(self, AcceptProxy::From(proxies) if !proxies.has(peer))
+    }
+}
+
+impl From<bool> for AcceptProxy {
+    fn from(all: bool) -> AcceptProxy {
+        if all { AcceptProxy::All } else { AcceptProxy::No }
+    }
+}
+
 impl IpNet {
     /// `None`, если префикс длиннее адреса или в адресе есть биты за префиксом (почти всегда
     /// опечатка: `10.1.0.0/8`).

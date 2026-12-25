@@ -532,7 +532,7 @@ fn tcp_proxy_and_limit_defaults_are_visible_in_the_model() {
     let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n";
     let cfg = from_yaml(src, "config.yaml").expect("valid config");
     let t = &cfg.tcp[0];
-    assert!(!t.accept_proxy);
+    assert!(!t.accept_proxy.is_on());
     assert_eq!(t.backends[0].send_proxy, ProxyProtocol::Off);
     assert_eq!(t.max_connections, 100_000);
     assert_eq!(t.retries, 3);
@@ -544,7 +544,7 @@ fn tcp_proxy_and_limit_values_are_decoded() {
     let src = "tcp:\n  - listen: \":5432\"\n    to: 10.0.0.1:5432\n    accept_proxy: true\n    send_proxy: v2\n    max_connections: 50000\n    retries: 2\n";
     let cfg = from_yaml(src, "config.yaml").expect("valid config");
     let t = &cfg.tcp[0];
-    assert!(t.accept_proxy);
+    assert!(t.accept_proxy.is_on());
     assert_eq!(t.backends[0].send_proxy, ProxyProtocol::V2);
     assert_eq!(t.max_connections, 50_000);
     assert_eq!(t.retries, 2);

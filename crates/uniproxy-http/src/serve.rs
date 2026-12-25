@@ -8,6 +8,7 @@ use uniproxy_buf::Buf;
 use uniproxy_core::client_ctx::Wire;
 use uniproxy_core::front_rules::Guest;
 use uniproxy_core::greeting::{ClientTls, Ends, Greeting, handshake_error, read_greeting};
+use uniproxy_config::model::AcceptProxy;
 use uniproxy_core::proxy_protocol::Tlvs;
 use uniproxy_core::sessions::{Door, Session};
 use uniproxy_rt::{self as rt, LocalAccept};
@@ -22,10 +23,10 @@ pub async fn serve_http(accept: LocalAccept, worker: Rc<Worker>) {
 }
 
 /// What a listener has of its own, besides its limits.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Entrance {
-    /// Every client sends a PROXY protocol header first (`proxy_protocol: accept`).
-    pub proxy_protocol: bool,
+    /// Every client sends a PROXY protocol header first (`proxy_protocol`).
+    pub proxy_protocol: AcceptProxy,
     /// A client of HTTP/2 that has said nothing for so long is asked whether it is still there.
     pub idle_ping: Option<Duration>,
 }
@@ -36,9 +37,10 @@ pub struct Entrance {
 pub async fn serve_http_with(accept: LocalAccept, worker: Rc<Worker>, own: Entrance) {
     let _alive = rt::AcceptLoop::enter();
     let door = Door::of(worker.svc.gate(false));
+    let (has_header, idle_ping) = (own.proxy_protocol.is_on(), own.idle_ping);
     while let Some((client, peer)) = accept.accept_until_shutdown().await {
         let ends = Ends { client: peer, local: client.bound_to() };
-        let (place, guest) = match worker.admit(false, Wire::New(&client), ends).await {
+        let (place, guest) = match worker.admit(false, Wire::New(&client), ends, &own.proxy_protocol).await {
             Ok(admitted) => admitted,
             Err(how) => {
                 client.handle().part(how);
@@ -49,9 +51,9 @@ pub async fn serve_http_with(accept: LocalAccept, worker: Rc<Worker>, own: Entra
         let w = worker.clone();
         rt::spawn(async move {
             let _place = place;
-            let Some(Met { guest, announced, early }) = meet(&client, guest, own.proxy_protocol, false, &w).await else { return };
+            let Some(Met { guest, announced, early }) = meet(&client, guest, has_header, false, &w).await else { return };
             session.is_of(guest.ends.client);
-            let mut conn = ClientConn { announced, ready: rt::now(), idle_ping: own.idle_ping, ..ClientConn::of(guest, since, session) };
+            let mut conn = ClientConn { announced, ready: rt::now(), idle_ping, ..ClientConn::of(guest, since, session) };
             if w.welcomes(&mut conn) {
                 serve_connection(client, early, conn, &w).await
             }
@@ -75,9 +77,10 @@ pub async fn serve_https_with(
 ) {
     let _alive = rt::AcceptLoop::enter();
     let door = Door::of(worker.svc.gate(true));
+    let (has_header, idle_ping) = (own.proxy_protocol.is_on(), own.idle_ping);
     while let Some((tcp, peer)) = accept.accept_until_shutdown().await {
         let ends = Ends { client: peer, local: tcp.bound_to() };
-        let (place, guest) = match worker.admit(true, Wire::New(&tcp), ends).await {
+        let (place, guest) = match worker.admit(true, Wire::New(&tcp), ends, &own.proxy_protocol).await {
             Ok(admitted) => admitted,
             Err(how) => {
                 tcp.handle().part(how);
@@ -88,7 +91,7 @@ pub async fn serve_https_with(
         let (w, tls) = (worker.clone(), tls.clone());
         rt::spawn(async move {
             let _place = place;
-            let Some(Met { guest, announced, early }) = meet(&tcp, guest, own.proxy_protocol, true, &w).await else { return };
+            let Some(Met { guest, announced, early }) = meet(&tcp, guest, has_header, true, &w).await else { return };
             session.is_of(guest.ends.client);
             let limit = w.svc.opts.handshake_timeout;
             // The group of the configuration the handshake used: a client certificate shown in another
@@ -110,7 +113,7 @@ pub async fn serve_https_with(
                 speaks: if h2 { Speaks::Http2 } else { Speaks::Http1 },
                 announced,
                 ready: rt::now(),
-                idle_ping: own.idle_ping,
+                idle_ping,
                 ..ClientConn::of(guest, since, session)
             };
             if !w.welcomes(&mut conn) {

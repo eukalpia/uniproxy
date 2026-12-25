@@ -10,6 +10,7 @@ use uniproxy_core::stick::Shared;
 use uniproxy_acl::fact::Fact;
 use uniproxy_acl::sample::Sample;
 use uniproxy_quic::{Attempt, Verdict};
+use uniproxy_config::model::AcceptProxy;
 use uniproxy_rt::Parting;
 use uniproxy_rules::TcpVerdict;
 
@@ -49,10 +50,12 @@ impl Worker {
 
     /// The `connection` rules on a client that has just come over `wire`, and then its place among
     /// the open connections, for which it may have to wait. `Err`: how it is turned away.
-    pub(crate) async fn admit(&self, tls: bool, wire: Wire<'_>, ends: Ends) -> Result<(Open, Guest), Parting> {
+    /// `from`: whom this listener takes at all.
+    pub(crate) async fn admit(&self, tls: bool, wire: Wire<'_>, ends: Ends, from: &AcceptProxy) -> Result<(Open, Guest), Parting> {
         let front = self.svc.front.as_ref();
         let mut guest = Guest::new(ends, front.and_then(|f| f.stick.as_ref()));
         let welcome = || match front {
+            _ if !from.takes(ends.client) => Err(Parting::Close),
             Some(f) => f.rules.on_connection(&self.outside(tls), wire, &mut guest),
             None => Ok(()),
         };

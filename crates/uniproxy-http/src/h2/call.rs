@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
 use uniproxy_core::upstream::Upstream;
-use uniproxy_h1::{BodyKind, ChunkedDecoder, Status, is_hop_by_hop, parse_request, request_body};
+use uniproxy_h1::{BodyKind, ChunkedDecoder, Limits, Status, is_hop_by_hop, parse_request, request_body};
 use uniproxy_h2conn::{ErrorCode, Fields, SendError};
 use uniproxy_rt::{self as rt, AsyncStream};
 
@@ -204,7 +204,8 @@ impl Call {
             _ if websocket => Sending::Raw,
             _ if bodyless => Sending::Done,
             BodyKind::Length(n) => Sending::Length(n),
-            _ => Sending::Chunked(ChunkedDecoder::keeping_trailers(limits)),
+            // The trailers are as many as any fields of a message may be, not as many as its head has.
+            _ => Sending::Chunked(ChunkedDecoder::keeping_trailers(Limits { max_headers: self.link.side.max_fields, ..limits })),
         });
         buf.advance(head_len);
         match opened {

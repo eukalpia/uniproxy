@@ -1,8 +1,10 @@
 //! The rows of `show stat`.
 
-use uniproxy_core::lb::AdminState;
+use std::sync::Arc;
+
 use uniproxy_api::{ProxyKind, StatRow};
 use uniproxy_core::gate::Gate;
+use uniproxy_core::lb::{AdminState, Pool, Server};
 use uniproxy_core::overview::{Backend, Mode, Overview};
 use uniproxy_stats::{BackendStats, FrontendStats, ServerStats, Traffic};
 
@@ -11,7 +13,9 @@ use super::servers::check_of;
 const RESPONSES: [&str; 6] = ["hrsp_1xx", "hrsp_2xx", "hrsp_3xx", "hrsp_4xx", "hrsp_5xx", "hrsp_other"];
 
 pub(super) fn rows(proxies: &[Overview]) -> Vec<StatRow> {
-    let mut out = Out { rows: Vec::new(), mode: Mode::Http, iid: 0 };
+    // The backend of a tracked server is named by its pool.
+    let pools = proxies.iter().flat_map(|p| p.backends.iter().map(|b| (b.name.clone(), b.pool.clone()))).collect();
+    let mut out = Out { rows: Vec::new(), mode: Mode::Http, iid: 0, pools };
     for p in proxies {
         out.mode = p.mode;
         let snap = p.snapshot();
@@ -42,6 +46,8 @@ struct Out {
     mode: Mode,
     /// The number of the proxy that is written now.
     iid: usize,
+    /// The backends by name, with their pools.
+    pools: Vec<(String, Arc<Pool>)>,
 }
 
 impl Out {
@@ -88,7 +94,8 @@ impl Out {
         let mut r = self.row(ProxyKind::Server, &s.backend, &s.name, s.id as usize);
         self.traffic(&mut r, &s.traffic);
         let admin = live.as_ref().map(|server| server.admin_state());
-        r.set("status", server_status(admin, s.up));
+        let via = live.as_ref().filter(|server| server.inherits_maint()).and_then(|server| self.via(server));
+        r.set("status", server_status(admin, s.up, via));
         if let Some(server) = &live {
             r.set("qmax", server.queued_most().to_string());
         }
@@ -102,6 +109,14 @@ impl Out {
             r.set("check_status", status);
         }
         self.rows.push(r);
+    }
+
+    /// `proxy/server` of the server that `server` tracks, for `MAINT (via ...)`.
+    fn via(&self, server: &Server) -> Option<String> {
+        let target = server.tracked_server()?;
+        let pool = target.pool()?;
+        let (backend, _) = self.pools.iter().find(|(_, p)| Arc::ptr_eq(p, &pool))?;
+        Some(format!("{backend}/{}", target.name()))
     }
 
     fn backend(&mut self, b: &BackendStats, live: Option<&Backend>) {
@@ -156,14 +171,17 @@ fn responses(r: &mut StatRow, counts: &[u64; 6]) {
 
 /// The `status` of a server in `show stat`, as `stats_fill_sv_line` (stats-proxy.c) words it. MAINT
 /// wins over the health check. DRAIN is shown only while the server is up: a drained server that is
-/// down is DOWN there. Not modelled here: `MAINT (via <proxy>/<server>)` for a server that follows a
-/// tracked one, and `MAINT (resolution)` for a name that does not resolve.
-fn server_status(admin: Option<AdminState>, up: bool) -> &'static str {
+/// down is DOWN there. `via`: the `proxy/server` that a maintenance is inherited from, if it is.
+/// Not modelled here: `MAINT (resolution)` for a name that does not resolve.
+fn server_status(admin: Option<AdminState>, up: bool, via: Option<String>) -> String {
     match admin {
-        Some(AdminState::Maint) => "MAINT",
-        Some(AdminState::Drain) if up => "DRAIN",
-        _ if up => "UP",
-        _ => "DOWN",
+        Some(AdminState::Maint) => match via {
+            Some(via) => format!("MAINT (via {via})"),
+            None => "MAINT".to_owned(),
+        },
+        Some(AdminState::Drain) if up => "DRAIN".to_owned(),
+        _ if up => "UP".to_owned(),
+        _ => "DOWN".to_owned(),
     }
 }
 
@@ -173,12 +191,18 @@ mod tests {
 
     #[test]
     fn maint_and_drain_are_words_of_show_stat() {
-        assert_eq!(server_status(Some(AdminState::Maint), true), "MAINT");
-        assert_eq!(server_status(Some(AdminState::Maint), false), "MAINT");
-        assert_eq!(server_status(Some(AdminState::Drain), true), "DRAIN");
-        assert_eq!(server_status(Some(AdminState::Drain), false), "DOWN");
-        assert_eq!(server_status(Some(AdminState::Ready), true), "UP");
-        assert_eq!(server_status(Some(AdminState::Ready), false), "DOWN");
-        assert_eq!(server_status(None, true), "UP");
+        assert_eq!(server_status(Some(AdminState::Maint), true, None), "MAINT");
+        assert_eq!(server_status(Some(AdminState::Maint), false, None), "MAINT");
+        assert_eq!(server_status(Some(AdminState::Drain), true, None), "DRAIN");
+        assert_eq!(server_status(Some(AdminState::Drain), false, None), "DOWN");
+        assert_eq!(server_status(Some(AdminState::Ready), true, None), "UP");
+        assert_eq!(server_status(Some(AdminState::Ready), false, None), "DOWN");
+        assert_eq!(server_status(None, true, None), "UP");
+    }
+
+    /// A maintenance inherited from the tracked server names it, as HAProxy does.
+    #[test]
+    fn an_inherited_maintenance_names_the_server_it_comes_from() {
+        assert_eq!(server_status(Some(AdminState::Maint), true, Some("be/b".into())), "MAINT (via be/b)");
     }
 }

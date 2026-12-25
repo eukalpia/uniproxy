@@ -22,7 +22,7 @@ fn config() -> TcpProxyConfig {
         patience: Duration::from_secs(30).into(),
         retries: 1,
         abort_on_close: false,
-        accept_proxy: false,
+        accept_proxy: false.into(),
         tls: None,
         gate: uniproxy_core::gate::Gate::new("bench", 100_000, uniproxy_core::gate::Global::new(100_000)),
         proxy_header_timeout: Duration::from_secs(5),

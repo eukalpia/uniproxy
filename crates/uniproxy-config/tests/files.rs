@@ -166,6 +166,7 @@ fn fallback_is_a_plain_path_without_the_slash_in_front() {
     let src = |v: &str| asset_route(&format!("          root: /r\n          fallback: {v}\n"));
     assert_eq!(files(&valid(&src("/index.html")), 0, 0).fallback.as_deref(), Some("index.html"));
     assert_eq!(files(&valid(&src("a/b.html")), 0, 0).fallback.as_deref(), Some("a/b.html"));
+    one(&src("index.php"), "config.yaml:7:21: fallback: \"index.php\" — исходный текст программы, такие файлы не отдаются");
     one(&src("a/../b"), "config.yaml:7:21: fallback: «.» и «..» не имена файлов в пути \"a/../b\"");
     one(&src("a//b"), "config.yaml:7:21: fallback: пустое имя в пути \"a//b\"");
     one(&src("/"), "config.yaml:7:21: fallback: пустое имя в пути \"/\"");

@@ -76,8 +76,9 @@ pub fn server_config_client_auth(
 /// No ticket may live longer (RFC 8446, 4.6.1).
 const WEEK: Duration = Duration::from_secs(7 * 24 * 3600);
 
-/// Most bytes of a ClientHello that are kept: one record, the largest that is allowed.
-const MAX_HELLO: usize = 5 + (1 << 14);
+/// Most bytes of a ClientHello that are kept: four full records. A hello that is larger is kept up to
+/// this size, and then it is not parsed (see [`exact_hello`]).
+const MAX_HELLO: usize = 4 * (5 + (1 << 14));
 
 /// Appends what was read to the ClientHello bytes, up to [`MAX_HELLO`].
 fn keep_hello_bytes(hello: &mut Vec<u8>, read: &[u8]) {
@@ -85,12 +86,23 @@ fn keep_hello_bytes(hello: &mut Vec<u8>, read: &[u8]) {
     hello.extend_from_slice(&read[..read.len().min(room)]);
 }
 
-/// The first record of what was read, which is the ClientHello (the bytes after it, if any, are
-/// the client's next flight).
+/// The records that carry the ClientHello, as the client sent them: a handshake message may span
+/// several records (RFC 8446, 5.1), and the message ends where its header says. Nothing after it is
+/// kept, the client's next flight included.
 fn exact_hello(mut hello: Vec<u8>) -> Vec<u8> {
-    if let [_, _, _, hi, lo, ..] = hello[..] {
-        hello.truncate((5 + usize::from(u16::from_be_bytes([hi, lo]))).min(hello.len()));
+    const HANDSHAKE: u8 = 22;
+    let mut msg = Vec::new();
+    let mut at = 0;
+    while let Some(head) = hello.get(at..at + 5).filter(|h| h[0] == HANDSHAKE) {
+        let start = at + 5;
+        let end = (start + usize::from(u16::from_be_bytes([head[3], head[4]]))).min(hello.len());
+        msg.extend_from_slice(&hello[start..end]);
+        at = end;
+        if msg.len() >= 4 && msg.len() >= 4 + u32::from_be_bytes([0, msg[1], msg[2], msg[3]]) as usize {
+            break;
+        }
     }
+    hello.truncate(at);
     hello
 }
 

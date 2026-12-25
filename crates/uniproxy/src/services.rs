@@ -184,6 +184,7 @@ impl Services {
                 let peers = peers.as_ref().map(|p| p.shared());
                 let mut admin = Admin { listen, certs, events, maker, peers, ..admin(&all, http.as_ref(), &meters, global.clone()) };
                 admin.names.is_public = !shared.local_addr().is_local();
+                lifecycle::at_the_end(uniproxy_admin::finish);
                 Some((shared, admin, tls))
             }
             None => None,
@@ -240,7 +241,7 @@ impl Services {
             let worker = Rc::new(Worker::new(h.svc.clone(), ctx.index, log));
             rt::spawn(worker.clone().sweep());
             if let Some((shared, tls)) = &h.https {
-                rt::spawn(serve_https_with(shared.local(ctx), worker.clone(), tls.clone(), h.own.1));
+                rt::spawn(serve_https_with(shared.local(ctx), worker.clone(), tls.clone(), h.own.1.clone()));
             }
             if let Some(listener) = &h.http3 {
                 match serve_http3(listener, ctx, worker.clone()) {
@@ -249,7 +250,7 @@ impl Services {
                 }
             }
             if let Some(shared) = &h.shared {
-                rt::spawn(serve_http_with(shared.local(ctx), worker, h.own.0));
+                rt::spawn(serve_http_with(shared.local(ctx), worker, h.own.0.clone()));
             }
         }
         let tcp_log = self.tcp_logs.handles[ctx.index].lock().unwrap().take().map(Rc::new);
@@ -481,7 +482,7 @@ fn http(all: &Common<'_>, certs: &Arc<ServedCerts>) -> Result<Http, String> {
         note!("http {} -> {} site(s), {threads} thread(s)", s.local_addr(), config.sites.len());
         svc.attach_listener(false, s.close_handle());
     }
-    let of = |o: &ListenOptions| Entrance { proxy_protocol: o.proxy_protocol, idle_ping: o.idle_ping };
+    let of = |o: &ListenOptions| Entrance { proxy_protocol: o.proxy_protocol.clone(), idle_ping: o.idle_ping };
     let own = (of(&config.listen.http_opts), of(&config.listen.https_opts));
     if config.listen.http3.is_some() && http3.is_none() {
         note!("note: listen.http3: no site is served over HTTPS, so none is over HTTP/3");
@@ -642,7 +643,7 @@ fn tcp(all: &Common<'_>, t: &TcpListener, tls: Option<Handshake>, global: &Arc<G
             patience: (&t.timeouts).into(),
             retries: t.retries,
             abort_on_close: t.abort_on_close,
-            accept_proxy: t.accept_proxy,
+            accept_proxy: t.accept_proxy.clone(),
             tls,
             proxy_header_timeout: Duration::from_secs(5),
             rules: rules.map(Arc::new),

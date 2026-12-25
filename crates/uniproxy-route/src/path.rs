@@ -18,9 +18,10 @@ pub fn is_suspicious_path(path: &[u8]) -> bool {
 
 /// The path in its one spelling. `None`: it is suspicious ([`is_suspicious_path`]).
 /// - Several slashes are one.
-/// - The parameters of a segment (`;` and what follows) are gone.
-/// - Letters, digits, `-`, `_` and `~` stand as they are; bytes that are not ASCII, and what is
-///   encoded besides, as `%XX` with capitals.
+/// - The parameters of a segment (`;` and what follows) are gone, also behind an encoded `;`: there are
+///   servers that decode first.
+/// - Letters, digits, `-`, `_` and `~` stand as they are; bytes that are not ASCII, what is encoded
+///   besides, and a `%` that encodes nothing, as `%XX` with capitals.
 pub fn plain_path(path: &[u8]) -> Option<Cow<'_, [u8]>> {
     if is_plain(path) {
         return Some(Cow::Borrowed(path));
@@ -33,7 +34,7 @@ pub fn plain_path(path: &[u8]) -> Option<Cow<'_, [u8]>> {
 /// Whether the path has its one spelling already, as nearly all have.
 fn is_plain(path: &[u8]) -> bool {
     let is_odd = |b: u8| matches!(b, b'%' | b';' | b'\\' | b'#') | (b <= b' ') | (b >= 0x7f);
-    !path.iter().fold(false, |odd, b| odd | is_odd(*b)) && !path.windows(2).any(|two| matches!(two, b"//" | b"/."))
+    !path.iter().fold(false, |odd, b| odd | is_odd(*b)) && !path.starts_with(b".") && !path.windows(2).any(|two| matches!(two, b"//" | b"/."))
 }
 
 fn walk(path: &[u8], mut put: impl FnMut(u8)) -> Option<()> {
@@ -63,10 +64,9 @@ fn walk(path: &[u8], mut put: impl FnMut(u8)) -> Option<()> {
                 after_slash = true;
                 continue;
             }
-            // (`;` may come out of its encoding on the way.)
             (b';', _) => {
                 segment.end()?;
-                in_parameters |= escaped.is_none();
+                in_parameters = true;
             }
             _ => {}
         }
@@ -75,7 +75,7 @@ fn walk(path: &[u8], mut put: impl FnMut(u8)) -> Option<()> {
         }
         after_slash = false;
         segment.take(b);
-        let stands = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'~') || escaped.is_none() && b.is_ascii_graphic();
+        let stands = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'~') || escaped.is_none() && b != b'%' && b.is_ascii_graphic();
         if stands {
             put(b);
         } else {

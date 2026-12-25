@@ -15,7 +15,7 @@ use rustls::pki_types::ServerName;
 use uniproxy_rt::{TcpListener, TcpStream};
 use uniproxy_tls::{
     CertStore, ClientAuthPem, ClientConfig, ClientOptions, RootsChoice, ServerConfig, TlsClientStream, TlsParams, TlsStream,
-    TlsVersion, check_sigalgs, client_config_with, read_sigalgs, server_config_params, sigalg_names, sigalg_schemes,
+    ServedCerts, TlsVersion, check_sigalgs, client_config_with, read_sigalgs, server_config_params, sigalg_names, sigalg_schemes,
 };
 
 const P256: SignatureScheme = SignatureScheme::ECDSA_NISTP256_SHA256;
@@ -210,5 +210,32 @@ fn a_client_signs_its_certificate_only_with_its_client_list() {
         let mut c = with_identity(&ca, &p384, versions(TlsVersion::Tls12, TlsVersion::Tls13));
         c.params.client_sigalgs = vec![P384];
         ok_both(handshake(cfg, client_config_with(c).unwrap()).await);
+    });
+}
+
+#[test]
+#[ignore = "the listener limit does not reach the certificate choice: needs a change outside uniproxy-tls"]
+fn a_listener_limit_takes_the_certificate_that_fits_it_whatever_the_order() {
+    run(async {
+        let ca = ca();
+        let p384 = leaf_with(&ca, &["localhost"], &PKCS_ECDSA_P384_SHA384);
+        let p256 = leaf(&ca, &["localhost"]);
+        // Both orders: a choice that ignores the limit takes whichever of the two comes first.
+        for order in [[&p384, &p256], [&p256, &p384]] {
+            let served = Arc::new(ServedCerts::default());
+            let listener = served.listener();
+            for (i, c) in order.iter().enumerate() {
+                let name = format!("site{i}.pem");
+                let left = listener.add(&name, c.cert_pem.as_bytes(), c.key_pem.as_bytes(), &["localhost".to_string()]);
+                assert!(left.expect("certificate").is_empty());
+            }
+            listener.publish();
+            for (min, max) in BOTH {
+                let mut p = versions(min, max);
+                p.sigalgs = vec![P256];
+                let cfg = server_config_params(listener.resolver(), &[], &p, None).expect("server config");
+                ok_both(handshake(cfg, client_config_with(trusting(&ca, versions(min, max))).unwrap()).await);
+            }
+        }
     });
 }

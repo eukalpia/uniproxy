@@ -46,6 +46,39 @@ fn a_server_is_found_right_after_the_weights_have_fallen() {
     }
 }
 
+/// `set server health stopping`: no new clients, but those that are meant for the server still
+/// come to it (persistence and `use_server`), and the state can be lifted again.
+#[test]
+fn a_stopping_server_takes_no_new_clients_but_keeps_its_own() {
+    let p = pool(&[(1001, 1, false), (1002, 1, false)], Algo::RoundRobin);
+    let stopping = p.servers()[0].clone();
+    stopping.set_stopping(true);
+    let picker = p.picker(0);
+    for _ in 0..10 {
+        assert_eq!(index_of(&picker), 1, "the balancer does not choose it");
+    }
+    assert!(stopping.is_up() && !stopping.usable() && stopping.takes_its_own());
+    let meant = uniproxy_core::lb::Meant::Number(stopping.number());
+    assert!(picker.find(meant, &[], false).is_some(), "what is meant for it comes");
+    stopping.set_stopping(false);
+    assert!((0..4).any(|_| index_of(&picker) == 0), "lifted: the balancer takes it again");
+}
+
+/// A server that tracks another one takes its maintenance, and says from whom it has it.
+#[test]
+fn a_tracking_server_inherits_maintenance_and_names_the_server_it_follows() {
+    let p = pool(&[(1001, 1, false), (1002, 1, false)], Algo::RoundRobin);
+    let (followed, follower) = (p.servers()[1].clone(), p.servers()[0].clone());
+    follower.track(&followed);
+    assert!(!follower.inherits_maint());
+    followed.set_admin_state(uniproxy_core::lb::AdminState::Maint);
+    assert!(follower.inherits_maint() && follower.admin_state() == uniproxy_core::lb::AdminState::Maint);
+    assert!(followed.tracked_server().is_none());
+    assert_eq!(follower.tracked_server().map(|s| s.number()), Some(followed.number()));
+    followed.set_admin_state(uniproxy_core::lb::AdminState::Ready);
+    assert!(!follower.inherits_maint());
+}
+
 #[test]
 fn round_robin_respects_weights() {
     let p = pool(

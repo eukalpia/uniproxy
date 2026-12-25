@@ -1,7 +1,7 @@
 //! A backend server: weight, admin state, health and the connection count.
 
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, Ordering::Relaxed};
 
@@ -117,6 +117,12 @@ pub struct Server {
     gone: AtomicBool,
     /// It is to be taken out as soon as nothing uses it.
     leaving: AtomicBool,
+    /// `health stopping`: no new clients, while those that are meant for it still come (as HAProxy's
+    /// `SRV_ST_STOPPING`). A tracking server takes it from the server it follows.
+    pub(super) stopping: AtomicBool,
+    /// Serializes the changes of this server (see [`Server::change`]). Only taken by `change`, and
+    /// never while another server's lock is wanted: tracking is a tree.
+    changing: Mutex<()>,
     /// Those who wait for this server and no other.
     pub(super) own_queue: WaitQueue,
     /// HAProxy `maxqueue`: the most that may wait in it; 0: any number.
@@ -206,6 +212,8 @@ impl Server {
             passive: crate::passive::Passive::default(),
             checked: AtomicU8::new(0),
             leaving: AtomicBool::new(false),
+            stopping: AtomicBool::new(false),
+            changing: Mutex::new(()),
             cookie: spec.cookie.map(|c| c.into_bytes().into_boxed_slice()),
             dynamic: shared.cookies.clone().filter(|_| spec.dynamic).map(Dynamic::new),
             minconn: spec.minconn.unwrap_or(0),
@@ -448,9 +456,19 @@ impl Server {
         self.checks.store(on, Relaxed);
     }
 
-    /// Может получать новые запросы: жив, в состоянии ready и с ненулевым весом.
+    /// Может получать новые запросы: жив, в состоянии ready и с ненулевым весом, и не уходит.
     pub fn usable(&self) -> bool {
-        self.is_up() && self.admin_state() == AdminState::Ready && self.weight() > 0
+        self.is_up() && self.admin_state() == AdminState::Ready && self.weight() > 0 && !self.is_stopping()
+    }
+
+    /// `set server <b>/<s> health stopping`: it is up, takes no new clients and keeps those that
+    /// are meant for it (see [`Server::takes_its_own`]).
+    pub fn set_stopping(&self, on: bool) {
+        self.change(|| self.stopping.store(on, Relaxed));
+    }
+
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.load(Relaxed)
     }
 
     /// Whether it takes a request that is meant for it and for no other: by `use_server`, a
@@ -534,8 +552,12 @@ impl Server {
         self.change(|| self.agent_down.store(!up, Relaxed));
     }
 
-    /// Changes the state with `how`, and does all that follows from it.
+    /// Changes the state with `how`, and does all that follows from it. One change at a time: the state
+    /// before `how` is the one that the transitions are judged by, so two changes must not read it
+    /// in between each other's writes (a short down that another thread has already undone would
+    /// otherwise end no sessions).
     pub(super) fn change(&self, how: impl FnOnce()) {
+        let _turn = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
         let (was_up, was_in_service) = (self.is_up(), self.takes_its_own());
         how();
         let (up, in_service) = (self.is_up(), self.takes_its_own());

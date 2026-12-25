@@ -70,5 +70,5 @@ mod thread;
 pub use hist::{BUCKETS, Histogram, bucket_upper_bound};
 pub use registry::{BackendId, BuildError, ClaimError, FrontendId, Registry, RegistryBuilder};
 pub use snapshot::{BackendStats, FrontendStats, HTTP_CLASSES, ServerStats, Snapshot, Traffic};
-pub use tally::{ServerState, Tally};
+pub use tally::{Admin, ServerState, Tally};
 pub use thread::{BackendCounters, FrontendCounters, ThreadStats};

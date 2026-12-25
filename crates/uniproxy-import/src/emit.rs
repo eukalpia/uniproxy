@@ -452,7 +452,7 @@ fn tcp(out: &mut String, l: &TcpListener, top: &TlsPolicy) {
     }
     acl_block(out, "    ", &l.acls);
     rule_list(out, "    ", "tcp_request", &l.tcp_request);
-    let _ = writeln!(out, "    accept_proxy: {}", l.accept_proxy);
+    let _ = writeln!(out, "    accept_proxy: {}", l.accept_proxy.is_on());
     let _ = writeln!(out, "    max_connections: {}", l.max_connections);
     if let Some(n) = l.max_connections_per_second {
         let _ = writeln!(out, "    max_connections_per_second: {n}");

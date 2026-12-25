@@ -154,7 +154,8 @@ pub async fn read_head_from<S: AsyncStream>(
     let head = rt::timeout(limit, pin!(head_from(conn, buf, max_head, began))).await;
     match head {
         Ok(r) => r,
-        Err(_) => Err(HeadError::Timeout { started: buf.as_ref().is_some_and(|b| !b.is_empty()) }),
+        // The buffer is taken by the read that was cut off, so `began` is what tells.
+        Err(_) => Err(HeadError::Timeout { started: began.get().is_some() }),
     }
 }
 

@@ -167,6 +167,21 @@ fn a_full_server_is_stepped_over_like_a_retry() {
     }
 }
 
+/// HAProxy builds the hash from the effective weight: a server at the start of `slowstart` takes what
+/// that weight gives it now, whatever `weight` says.
+#[test]
+fn a_server_in_slowstart_takes_its_effective_weight_in_the_hash() {
+    for (method, tolerance) in [(HashMethod::MapBased, 0.02), (HashMethod::Consistent, 0.05)] {
+        let slow = ServerSpec { slowstart: Some(Duration::from_secs(60)), ..spec(3001, 100, None) };
+        let p = pool_with(vec![slow, spec(3002, 100, None)], method, None);
+        p.servers()[0].set_up(false);
+        p.servers()[0].set_up(true);
+        let share = share_of_first(&p.picker(0), 20_000);
+        // Weight 100 of 101 would be half; the effective weight is 1 of 101 at once.
+        assert!(share < 0.1 + tolerance, "{method:?}: a server at the start of slowstart got {share:.4}");
+    }
+}
+
 #[test]
 fn changing_a_weight_at_run_time_takes_effect() {
     for (method, tolerance) in [(HashMethod::MapBased, 0.01), (HashMethod::Consistent, 0.05)] {

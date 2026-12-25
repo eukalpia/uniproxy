@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
-use uniproxy_stats::{RegistryBuilder, ServerState, Snapshot};
+use uniproxy_stats::{Admin, RegistryBuilder, ServerState, Snapshot};
 
 /// A Prometheus sample line, parsed.
 #[derive(Debug, Clone, PartialEq)]
@@ -882,4 +882,30 @@ fn split_csv(line: &str) -> Vec<String> {
     }
     out.push(cur);
     out
+}
+
+/// The status of a server is DOWN, UP, MAINT or DRAIN: maintenance and drain are its administrative
+/// state, and they show whatever its health checks say.
+#[test]
+fn maintenance_and_drain_show_as_the_status_of_a_server() {
+    let mut b = RegistryBuilder::new();
+    let be = b.backend("be");
+    let reg = b.build(1).expect("registry");
+    let now = reg.now_ms();
+    let with = |admin| ServerState { up: true, admin, ..ServerState::default() };
+    reg.add_server(be, "maint", false, with(Admin::Maint)).unwrap();
+    reg.add_server(be, "drain", false, with(Admin::Drain)).unwrap();
+    reg.add_server(be, "ready", false, with(Admin::Ready)).unwrap();
+    let snap = reg.snapshot(now + 1);
+    let mut out = String::new();
+    snap.prometheus(&mut out);
+    let samples = validate(&out).expect("valid output");
+    let status = |server: &str, state: &str| {
+        find(&samples, "haproxy_server_status", &[("proxy", "be"), ("server", server), ("state", state)])
+            .unwrap_or_else(|| panic!("no {state} series of {server}"))
+            .value
+    };
+    assert_eq!((status("maint", "MAINT"), status("maint", "UP")), (1.0, 0.0));
+    assert_eq!((status("drain", "DRAIN"), status("drain", "UP")), (1.0, 0.0));
+    assert_eq!((status("ready", "UP"), status("ready", "MAINT")), (1.0, 0.0));
 }

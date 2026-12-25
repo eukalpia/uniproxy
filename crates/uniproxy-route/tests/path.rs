@@ -31,6 +31,7 @@ fn suspicious_paths_table() {
         b"/a/..;x=1/admin",
         b"/a//..",
         b"/a#b",
+        b"./a",
         b"/%u002e%u002e/x",
     ];
     for c in cases {
@@ -77,11 +78,13 @@ fn a_path_has_one_spelling() {
         ("/%41%2D%5f%7E%30", "/A-_~0"),
         ("/admin;x=1/y;z", "/admin/y"),
         ("/;x/admin", "/admin"),
-        ("/a%3bb", "/a%3Bb"),
+        ("/a%3bb/c", "/a/c"),
         ("/a%20b%c3%a9", "/a%20b%C3%A9"),
         ("/путь", "/%D0%BF%D1%83%D1%82%D1%8C"),
         ("/a%2bb+c", "/a%2Bb+c"),
-        ("/50%off%", "/50%off%"),
+        ("/50%off%", "/50%25off%25"),
+        ("/%d%42", "/%25dB"),
+        ("/%4%31", "/%2541"),
         ("/%2561", "/%2561"),
         ("/.well-known/x", "/.well-known/x"),
         ("*", "*"),

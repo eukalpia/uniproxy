@@ -55,7 +55,7 @@ fn listener(server: SocketAddr, limits: &str, rules: &[&str], idle: Duration) ->
         patience: idle.into(),
         retries: 0,
         abort_on_close: false,
-        accept_proxy: false,
+        accept_proxy: false.into(),
         tls: None,
         gate: Gate::new("t", 100, Global::new(100)),
         proxy_header_timeout: Duration::from_secs(1),

@@ -148,6 +148,40 @@ fn an_upload_waits_for_a_server_that_does_not_read() {
     });
 }
 
+/// Requests that wait for a server have bodies that nobody takes: together no more than one connection
+/// may have.
+#[test]
+fn the_uploads_of_a_connection_share_its_room() {
+    const EACH: usize = 60_000; // as much as one request may have waiting
+    let (go, wait) = mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let server = by_hand(move |mut s| {
+        let mut head = [0; 4096];
+        assert!(s.read(&mut head).unwrap() > 0);
+        let _ = wait.lock().unwrap().recv();
+        s.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        while s.read(&mut head).is_ok_and(|n| n > 0) {}
+        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 2\r\n\r\nok");
+    });
+    rt::block_on(async {
+        let yaml = format!("limits: {{ http3: {{ connection_window: 128k }} }}\nsites:\n  a.test:\n    tls: off\n    to: [{{ addr: \"{server}\", max_connections: 1 }}]\n");
+        // (The listener has its windows from the configuration as well, but not in this test.)
+        let of_listener = Settings { window: 128 * 1024, ..Settings::default() };
+        let p = front3(&service(&yaml, HttpOptions::default()), &["a.test"], None, of_listener);
+        let c = Client::connect_with(p, "a.test", Settings { send_window: 64 * 1024, ..Settings::default() }).await.unwrap();
+        let length = EACH.to_string();
+        let ids: Vec<u64> = (0..12).map(|_| c.send("POST", "a.test", "/", &[("content-length", &length)], Some(&pattern(EACH)))).collect();
+        rt::sleep(Duration::from_millis(500)).await;
+        let sent: usize = ids.iter().map(|id| EACH.saturating_sub(c.unsent(*id))).sum();
+        // The first is with the server; of the others there are as much with us and on the way.
+        assert!(sent < EACH + 3 * 128 * 1024, "{sent} bytes are held for the server");
+        drop(go);
+        for id in ids {
+            assert_eq!(c.read(id).await.status, 200, "all of them go on when there is room");
+        }
+    });
+}
+
 #[test]
 fn a_client_that_does_not_read_holds_up_only_its_own_stream() {
     rt::block_on(async {

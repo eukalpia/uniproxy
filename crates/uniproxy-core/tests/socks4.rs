@@ -94,6 +94,10 @@ fn a_proxy_that_does_not_connect_us_says_so_and_nothing_goes_past_it() {
     assert_eq!(failed(b"\0\x5b\0\0\0\0\0\0", "192.0.2.7:443").0, "SOCKS4 proxy it: it does not connect us to 192.0.2.7:443 (code 91)");
     assert!(failed(b"\0\x5a", "192.0.2.7:443").0.contains("without an answer"));
     assert!(failed(b"", "192.0.2.7:443").0.contains("without an answer"));
+    assert!(failed(b"HTTP/1.1 400", "192.0.2.7:443").0.contains("not one of SOCKS4"));
+    // An address that would mean something else to the proxy.
+    let (error, asked) = failed(b"\0\x5a\0\0\0\0\0\0", "0.0.0.9:80");
+    assert!(error.contains("0.0.0.9") && asked.try_recv().is_err(), "{error}");
     // A name that turned out to have an IPv6 address alone.
     let (error, asked) = failed(b"\0\x5a\0\0\0\0\0\0", "app.local:80");
     assert!(error.contains("IPv6") && asked.try_recv().is_err(), "{error}");

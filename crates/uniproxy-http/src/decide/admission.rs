@@ -73,7 +73,12 @@ fn https_redirect(d: &Deciding<'_>) -> Result<(), Halt> {
     {
         return Ok(());
     }
-    let mut location = format!("https://{}", String::from_utf8_lossy(host_without_port(d.target.host)));
+    let host = host_without_port(d.target.host);
+    // Without a host the Location would start with `https://` and the path's own `//`: another host.
+    if host.is_empty() {
+        return Err(d.error(None, 400));
+    }
+    let mut location = format!("https://{}", String::from_utf8_lossy(host));
     if port != 443 {
         location.push_str(&format!(":{port}"));
     }

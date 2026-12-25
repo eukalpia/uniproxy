@@ -4,10 +4,10 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use uniproxy_stats::{BackendId, BuildError, Registry, ServerState, Snapshot};
+use uniproxy_stats::{Admin, BackendId, BuildError, Registry, ServerState, Snapshot};
 
 use crate::gate::Gate;
-use crate::lb::{NameTaken, Pool, Server, ServerSpec, Stays};
+use crate::lb::{AdminState, NameTaken, Pool, Server, ServerSpec, Stays};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -66,6 +66,11 @@ fn state_of(server: &Server, now_ms: u64) -> ServerState {
         check_failures: past.failed_checks,
         down_transitions: past.went_down,
         last_change_ms: now_ms.saturating_sub(past.unchanged_for.as_millis() as u64),
+        admin: match server.admin_state() {
+            AdminState::Ready => Admin::Ready,
+            AdminState::Drain => Admin::Drain,
+            AdminState::Maint => Admin::Maint,
+        },
     }
 }
 

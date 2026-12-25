@@ -180,7 +180,7 @@ fn a_snapshot_shows_the_state_of_the_servers() {
     assert!(snap.servers[0].up);
     assert_eq!((snap.servers[0].weight, snap.servers[0].last_change_secs), (1, 5));
 
-    let state = ServerState { id: 1, up: false, weight: 7, check_failures: 2, down_transitions: 1, last_change_ms: 6_000 };
+    let state = ServerState { id: 1, up: false, weight: 7, check_failures: 2, down_transitions: 1, last_change_ms: 6_000, ..ServerState::default() };
     s1.set_state(state);
     let snap = reg.snapshot(9_000);
     let srv = &snap.servers[0];

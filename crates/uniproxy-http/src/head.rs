@@ -153,7 +153,8 @@ pub(crate) fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut 
     if !ruled(b"x-forwarded-host") {
         header(buf, b"x-forwarded-host", via.and_then(|v| v.host.as_deref()).unwrap_or(out.host));
     }
-    for (n, v) in out.set.iter().filter(|(n, _)| !is_host(n)) {
+    // An upgrade keeps its own `Connection` field: `close` from a site option would end it.
+    for (n, v) in out.set.iter().filter(|(n, _)| !is_host(n) && !(out.upgrade && n.eq_ignore_ascii_case("connection"))) {
         header(buf, n.as_bytes(), v.as_bytes());
     }
     buf.extend_from_slice(b"\r\n");

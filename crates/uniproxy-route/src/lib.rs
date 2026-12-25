@@ -52,10 +52,11 @@ impl RouteId {
 /// Доступ к заголовкам запроса. Реализует HTTP-слой.
 ///
 /// Контракт: `name` приходит в нижнем регистре; реализация сравнивает имена без учёта
-/// регистра; возвращается первое значение заголовка.
+/// регистра.
 pub trait HeaderLookup {
-    /// Значение первого заголовка с этим именем или `None`.
-    fn get(&self, name: &[u8]) -> Option<&[u8]>;
+    /// Whether `ok` holds for the value of some field with this name (false when there is none).
+    /// Every field counts: HAProxy's `req.hdr` ACLs try all of them.
+    fn any(&self, name: &[u8], ok: &mut dyn FnMut(&[u8]) -> bool) -> bool;
 }
 
 /// Вид запроса для сопоставления. Всё в сырых байтах, без декодирования процентов: путь приводит к

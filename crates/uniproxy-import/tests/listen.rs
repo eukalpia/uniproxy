@@ -71,7 +71,7 @@ fn v6only_maps_for_an_ipv6_bind() {
 #[test]
 fn accept_proxy_on_http_bind_maps_to_proxy_protocol() {
     let (cfg, _) = ok(&web(":8080 accept-proxy"));
-    assert!(cfg.listen.http_opts.proxy_protocol);
+    assert!(cfg.listen.http_opts.proxy_protocol.is_on());
 }
 
 #[test]
@@ -176,7 +176,7 @@ fn tcp_bind_options_map_to_listener_socket() {
     let l = &cfg.tcp[0];
     assert_eq!(l.listen_opts.backlog, Some(64));
     assert!(l.listen_opts.defer_accept && l.listen_opts.tfo);
-    assert!(l.accept_proxy);
+    assert!(l.accept_proxy.is_on());
 }
 
 #[test]
@@ -304,7 +304,7 @@ fn a_unix_bind_has_the_rights_of_its_line() {
     assert_eq!(cfg.listen.http.as_ref().unwrap().to_string(), "unix:/run/up.sock");
     let o = &cfg.listen.http_opts;
     assert_eq!((o.mode, o.user.as_deref(), o.group.as_deref()), (Some(0o600), Some("www"), Some("33")));
-    assert_eq!((o.backlog, o.proxy_protocol), (Some(64), true));
+    assert_eq!((o.backlog, o.proxy_protocol.is_on()), (Some(64), true));
     assert!(!d.iter().any(|d| d.message.contains("опущены")), "{d:#?}");
     assert_eq!(listens("unix@/run/up.sock"), "unix:/run/up.sock");
     assert_eq!(listens("abns@up"), "abns:up");

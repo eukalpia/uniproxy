@@ -73,7 +73,7 @@ fn cfg(texts: &[&str], tables: &[&Arc<StickTable>]) -> TcpProxyConfig {
         patience: Duration::from_secs(30).into(),
         retries: 0,
         abort_on_close: false,
-        accept_proxy: false,
+        accept_proxy: false.into(),
         tls: None,
         gate: Gate::new("t", 1000, Global::new(1000)),
         proxy_header_timeout: Duration::from_millis(50),

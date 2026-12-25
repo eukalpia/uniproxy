@@ -29,7 +29,7 @@ pub struct TcpListener {
     /// `inspect-delay 5s`.
     pub tcp_request: Vec<RuleText>,
     /// Читать заголовок PROXY protocol от клиента до проксирования. По умолчанию `false`.
-    pub accept_proxy: bool,
+    pub accept_proxy: super::AcceptProxy,
     /// Максимум одновременных соединений на listener. От 1 до 10 000 000, по умолчанию 100 000.
     pub max_connections: u32,
     /// Новых соединений за секунду, пропущенных правилами `connection` (HAProxy `rate-limit

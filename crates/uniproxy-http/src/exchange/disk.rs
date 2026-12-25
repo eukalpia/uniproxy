@@ -13,7 +13,7 @@ use uniproxy_h1::{BodyKind, Header, Response, Status, Version, parse_response};
 use uniproxy_route::RouteId;
 use uniproxy_rt::{self as rt, note};
 
-use super::respond::{Edited, borrowed, kind_after, response_rules};
+use super::respond::{Edited, Ruled, after_rules, after_rules_apply, borrowed, kind_after, response_rules};
 use super::{Body, Exchange, Fail, Head, Outlet, Source, compress};
 use crate::decide::Plan;
 use crate::fields::Room;
@@ -119,7 +119,6 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
     let pace = std::mem::take(&mut plan.pace);
     let ruled = response_rules(&pages, &resp, None, plan, ex).await;
     pace.follow(&ruled.bandwidth);
-    let idle = plan.times.towards_client().or(ruled.server, ruled.client).at(&pace, Way::Down);
     let edited = match ruled.edited {
         Some(Edited::Reply(bytes)) => return Ok(out.answer(bytes, plan.client_head, &pace).await.is_ok() && !close),
         Some(Edited::Part(how)) => {
@@ -131,13 +130,35 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
         None => None,
     };
     let edited_fields;
-    let mut resp = match &edited {
+    let resp = match &edited {
         None => resp,
         Some((status, reason, headers)) => {
             edited_fields = headers.as_deref().map(borrowed);
             Response { status: *status, reason, headers: edited_fields.as_deref().unwrap_or(resp.headers), ..resp }
         }
     };
+    // `http-after-response` over what goes out.
+    let after = if after_rules_apply(&pages, plan) {
+        Box::pin(after_rules(&pages, &resp, None, plan, ex)).await
+    } else {
+        Ruled::default()
+    };
+    pace.follow(&after.bandwidth);
+    let after_fields;
+    let mut resp = match &after.edited {
+        None => resp,
+        Some(Edited::Reply(bytes)) => return Ok(out.answer(bytes.clone(), plan.client_head, &pace).await.is_ok() && !close),
+        Some(Edited::Part(how)) => {
+            session.part(*how);
+            ex.parted();
+            return Ok(false);
+        }
+        Some(Edited::Head { status, reason, headers }) => {
+            after_fields = headers.as_deref().map(borrowed);
+            Response { status: *status, reason, headers: after_fields.as_deref().unwrap_or(resp.headers), ..resp }
+        }
+    };
+    let idle = plan.times.towards_client().or(after.server.or(ruled.server), after.client.or(ruled.client)).at(&pace, Way::Down);
     let kind = kind_after(resp.status, kind, plan.client_head);
     ex.status = resp.status;
     ex.stages.answered = Some(rt::now());
@@ -146,7 +167,9 @@ async fn send<O: Outlet>(out: &mut O, own: &Own, plan: &mut Plan, route: &ProxyR
         (Some(policy), Some(req)) if kind != BodyKind::None => compress::compression(&w.svc, policy, req, &resp, kind),
         _ => None,
     };
-    let varies = coded.is_some() || route.compress.as_ref().is_some_and(|policy| compress::may_compress(policy, &resp));
+    // A 304 has no type to tell whether it would be compressed: it says `Vary` whenever it could be (RFC
+    // 9110 15.4.5 wants the `Vary` of the answer it stands for).
+    let varies = coded.is_some() || route.compress.as_ref().is_some_and(|policy| resp.status == 304 || compress::may_compress(policy, &resp));
     let (mut coding, coded_fields) = coded.map_or((None, None), |(coding, fields)| (Some(coding), Some(fields)));
     ex.coding = coding.as_ref().map(|c| c.token());
     let coded_fields = coded_fields.as_deref().map(borrowed);

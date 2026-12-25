@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
-use uniproxy_config::model::ProxyProtocol;
+use uniproxy_config::model::{AcceptProxy, ProxyProtocol};
 use uniproxy_rt::{self as rt, AsyncStream, Leaving, LocalAccept, TcpStream};
 use uniproxy_tls::{Conn, TlsStream};
 
@@ -85,8 +85,8 @@ pub struct TcpProxyConfig {
     /// A client that ends its side before it has a server is given up (HAProxy `option
     /// abortonclose`). Otherwise it still gets one: it may have said all it has to say.
     pub abort_on_close: bool,
-    /// Expect a PROXY protocol header from the client before anything else.
-    pub accept_proxy: bool,
+    /// Expect a PROXY protocol header from the client before anything else, and take no other clients.
+    pub accept_proxy: AcceptProxy,
     /// The clients speak TLS, which ends here (HAProxy `bind ... ssl`).
     pub tls: Option<Handshake>,
     /// The frontend: its limit on connections, and whether it accepts at all.
@@ -111,6 +111,7 @@ pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>,
         // make a flood cheap, so whom they turn away gets no line in the log either.
         let mut guest = Guest::new(Ends { client: peer, local: client.bound_to() }, cfg.stick.as_ref());
         let welcome = || match &cfg.rules {
+            _ if !cfg.accept_proxy.takes(peer) => Err(rt::Parting::Close),
             Some(rules) => rules.front.on_connection(&Place { gate: &cfg.gate, pool: picker.pool(), meter: &meter }, Wire::New(&client), &mut guest),
             None => Ok(()),
         };
@@ -126,7 +127,7 @@ pub async fn serve(accept: LocalAccept, picker: Picker, cfg: Rc<TcpProxyConfig>,
         let (picker, cfg, meter, journal) = (picker.clone(), cfg.clone(), meter.clone(), journal.clone());
         rt::spawn(async move {
             let (_place, _connected) = (place, connected);
-            let expects_proxy = cfg.accept_proxy || guest.expects_proxy;
+            let expects_proxy = cfg.accept_proxy.is_on() || guest.expects_proxy;
             let visit = Reported::new(guest, session.clone(), journal);
             // Dropped where it is when the session is killed: that is logged as such.
             session.unless_killed(pin!(handle(client, visit, expects_proxy, &picker, &cfg, &meter))).await;

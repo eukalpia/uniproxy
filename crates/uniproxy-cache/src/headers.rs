@@ -136,8 +136,8 @@ pub(crate) fn normalize_accept_encoding(lines: &[&[u8]]) -> Vec<u8> {
             let mut token = coding;
             for param in parts {
                 let param = trim_ows(param);
-                if param.len() >= 2 && param[..2].eq_ignore_ascii_case(b"q=") {
-                    if let Some(q) = canonical_q(trim_ows(&param[2..])) {
+                if let Some(value) = weight_value(param) {
+                    if let Some(q) = canonical_q(value) {
                         if q != 1000 {
                             token.extend_from_slice(b";q=");
                             token.extend_from_slice(format_q(q).as_bytes());
@@ -162,6 +162,13 @@ pub(crate) fn normalize_accept_encoding(lines: &[&[u8]]) -> Vec<u8> {
         out.extend_from_slice(item);
     }
     out
+}
+
+/// The value of a `q` parameter. Some clients put white space around the `=`, and what they mean by
+/// `q = 0` is a refusal: it must not be read as an acceptance.
+fn weight_value(param: &[u8]) -> Option<&[u8]> {
+    let rest = param.strip_prefix(b"q").or_else(|| param.strip_prefix(b"Q"))?;
+    Some(trim_ows(trim_ows(rest).strip_prefix(b"=")?))
 }
 
 /// Parses a qvalue (RFC 9110 section 12.4.2) into thousandths, or `None` if malformed.
@@ -215,6 +222,15 @@ mod tests {
     fn list_split_respects_quotes_and_drops_empties() {
         let items = split_list(br#""a,b", c ,, "d\",e""#);
         assert_eq!(items, vec![&br#""a,b""#[..], b"c", br#""d\",e""#]);
+    }
+
+    #[test]
+    fn a_refusal_is_kept_whatever_the_white_space_around_its_equals_sign() {
+        let refused = normalize_accept_encoding(&[b"gzip; q = 0"]);
+        assert_eq!(refused, normalize_accept_encoding(&[b"gzip;q=0"]));
+        assert_eq!(normalize_accept_encoding(&[b"gzip;q= 0"]), refused);
+        assert_eq!(normalize_accept_encoding(&[b"gzip ;Q =0"]), refused);
+        assert_ne!(refused, normalize_accept_encoding(&[b"gzip"]), "a refused coding is not an accepted one");
     }
 
     #[test]

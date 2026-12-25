@@ -184,6 +184,10 @@ fn decode_fallback(d: &mut Diags, node: &Node) -> Option<String> {
         d.err(node.pos, format!("fallback: {why} в пути \"{path}\""), None);
         return None;
     }
+    if crate::model::is_program_source(rel.as_bytes()) {
+        d.err(node.pos, format!("fallback: \"{path}\" — исходный текст программы, такие файлы не отдаются"), None);
+        return None;
+    }
     Some(rel.to_string())
 }
 

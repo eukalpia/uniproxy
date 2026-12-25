@@ -22,6 +22,11 @@ const RATE: &str = "^[1-9][0-9]*/(s|m|h) per (ip|header:[a-z0-9_.-]+)$";
 const BALANCE: &str = "^(round-robin|least-conn|random( draws [0-9]+)?|source|uri( len [0-9]+| depth [0-9]+| whole| path-only)*|first|header:[a-z0-9_.-]+|hdr\\([a-z0-9_.-]+\\)( use_domain_only)?|url_param:[^ ]+)$";
 const TCP_BALANCE: &str = "^(round-robin|least-conn|random( draws [0-9]+)?|source|first)$";
 
+/// `{from: [...]}` of `proxy_protocol` and `accept_proxy`.
+fn proxy_from() -> Value {
+    json!({ "type": "object", "required": ["from"], "additionalProperties": false, "properties": { "from": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "description": "Адреса и сети прокси перед нами (10.0.0.0/8, 192.0.2.7, unix); соединения с других адресов закрываются." } } })
+}
+
 fn address(desc: &str) -> Value {
     json!({ "type": "string", "minLength": 1, "description": desc })
 }
@@ -49,7 +54,7 @@ fn listen_object(web: bool) -> Value {
         "group": { "type": ["string", "integer"], "description": "Группа файла unix-сокета." }
     });
     if web {
-        props["proxy_protocol"] = json!({ "enum": ["accept"], "description": "Читать заголовок PROXY protocol от клиента." });
+        props["proxy_protocol"] = json!({ "anyOf": [{ "enum": ["accept"] }, proxy_from()], "description": "Читать заголовок PROXY protocol от клиента." });
         props["max_connections"] = count_schema("Соединений одновременно через этот listener. По умолчанию — сколько даёт limits.max_connections.");
         props["max_connections_per_second"] = count_schema("Новых соединений через этот listener за секунду. По умолчанию без предела.");
         props["idle_ping"] = json!({ "$ref": "#/$defs/duration", "description": "HTTP/2: клиент, который столько молчит, получает PING; без ответа соединение закрывается (HAProxy idle-ping)." });
@@ -637,7 +642,7 @@ fn tcp_listener_schema() -> Value {
         "server_socket": { "$ref": "#/$defs/serverSocket" },
         "acls": { "$ref": "#/$defs/acls" },
         "tcp_request": { "type": "array", "items": { "type": "string" }, "description": "Правила tcp-request: connection ..., session ..., content ..., inspect-delay 5s." },
-        "accept_proxy": { "type": "boolean", "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false." },
+        "accept_proxy": { "anyOf": [{ "type": "boolean" }, proxy_from()], "description": "Читать заголовок PROXY protocol от клиента. По умолчанию false." },
         "bandwidth": { "$ref": "#/$defs/bandwidthNames" },
         "send_proxy": { "enum": ["off", "v1", "v2"], "description": "Отправлять серверам заголовок PROXY protocol; у сервера может быть свой send_proxy. По умолчанию off." },
         "max_connections": count_schema("Максимум одновременных соединений. По умолчанию 100000."),

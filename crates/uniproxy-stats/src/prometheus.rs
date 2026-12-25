@@ -21,6 +21,7 @@ use std::fmt::{Display, Write as _};
 
 use crate::hist::{BUCKETS, Histogram};
 use crate::snapshot::{BackendStats, FrontendStats, HTTP_CLASSES, ServerStats, Snapshot, Traffic};
+use crate::tally::Admin;
 
 /// One `name="value"` label of a series.
 type Pair<'a> = (&'static str, &'a str);
@@ -266,6 +267,15 @@ fn backends(snap: &Snapshot, out: &mut String) {
     );
 }
 
+/// The index in [`SERVER_STATES`] of the status of a server: the administrative state first, then up or down.
+fn server_state_index(s: &ServerStats) -> usize {
+    match s.admin {
+        Admin::Maint => 2,
+        Admin::Drain => 3,
+        Admin::Ready => usize::from(s.up),
+    }
+}
+
 fn servers(snap: &Snapshot, out: &mut String) {
     traffic_families(out, Kind::Server, || {
         srv_rows(snap).map(|(r, s)| (r, &s.traffic))
@@ -275,7 +285,7 @@ fn servers(snap: &Snapshot, out: &mut String) {
         "haproxy_server_status",
         HELP_STATUS,
         &SERVER_STATES,
-        srv_rows(snap).map(|(r, s)| (r, usize::from(s.up))),
+        srv_rows(snap).map(|(r, s)| (r, server_state_index(s))),
     );
     scalar(
         out,

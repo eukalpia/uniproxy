@@ -54,7 +54,7 @@ fn tcp_timeouts_are_those_of_the_client_and_of_the_server() {
 fn tcp_accept_proxy_on_bind() {
     let src = PG.replace("bind :5432", "bind :5432 accept-proxy");
     let (cfg, _) = ok(&src);
-    assert!(cfg.tcp[0].accept_proxy);
+    assert!(cfg.tcp[0].accept_proxy.is_on());
 }
 
 #[test]

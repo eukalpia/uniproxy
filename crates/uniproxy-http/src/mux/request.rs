@@ -63,6 +63,14 @@ impl Asks {
         Some(Asks { fields, extended })
     }
 
+    /// The size of the head as HTTP/1.1 writes it: the request line and each field, with their
+    /// CRLFs and the blank line that ends them. A limit on heads means the same to every version.
+    fn size_as_http1(&self) -> usize {
+        // The first of the fields is the method and the target.
+        let around = b"  HTTP/1.1\r\n\r\n".len() + b": \r\n".len() * self.fields.len().saturating_sub(1);
+        self.fields.size() + around
+    }
+
     /// The method and the target.
     fn line(&self) -> (&[u8], &[u8]) {
         self.fields.iter().next().unwrap_or_default()
@@ -160,13 +168,18 @@ impl Request {
         conn.session.count_request();
         let mut memo = Memo::new(came);
         let mut asked = Asked { w, conn, head: &head, ended, inbox: stream.inbox() };
-        let decided = match asked.decide(&mut memo) {
-            Ok(plan) => Ok(plan),
-            // Boxed: few requests wait, and every connection would carry the state of it.
-            Err(halt) => match Box::pin(decide::settle(&mut asked, halt, &mut memo, w)).await {
-                Some(decided) => decided,
-                None => return,
-            },
+        let decided = if head.size_as_http1() >= w.svc.opts.max_head {
+            // Too large for an HTTP/1.1 head: it is refused on its stream, and no server sees it.
+            Err(Over::Reply(OwnReply::of(w.svc.errors.generated(None, 431, &[], false), false)))
+        } else {
+            match asked.decide(&mut memo) {
+                Ok(plan) => Ok(plan),
+                // Boxed: few requests wait, and every connection would carry the state of it.
+                Err(halt) => match Box::pin(decide::settle(&mut asked, halt, &mut memo, w)).await {
+                    Some(decided) => decided,
+                    None => return,
+                },
+            }
         };
         let who = memo.client(conn);
         let mut done = Finished {

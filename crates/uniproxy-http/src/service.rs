@@ -175,6 +175,13 @@ pub(crate) struct RoutePins {
     pub(crate) force_be_switch: Vec<uniproxy_acl::cond::Condition>,
 }
 
+impl RoutePins {
+    /// Whether nothing here speaks about the server of a request.
+    pub(crate) fn say_nothing(&self) -> bool {
+        self.use_server.is_empty() && self.force_persist.is_empty() && self.ignore_persist.is_empty()
+    }
+}
+
 /// Everything immutable the HTTP proxy needs; built once per config, shared by threads.
 /// Compiled ACLs and rule lists of one site.
 pub(crate) struct SiteRules {

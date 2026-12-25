@@ -44,7 +44,7 @@ pub(super) fn sock_fields(o: &ListenOptions) -> Vec<String> {
     if o.nolinger {
         f.push("nolinger: true".into());
     }
-    if o.proxy_protocol {
+    if o.proxy_protocol.is_on() {
         f.push("proxy_protocol: accept".into());
     }
     if let Some(n) = o.max_connections {

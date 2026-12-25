@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use uniproxy_config::model::{self, PathMatch, Precompressed, Symlinks};
+use uniproxy_config::model::{self, PathMatch, Precompressed, Symlinks, is_program_source};
 use uniproxy_files::{Answer, Coding, Codings, Named, Options, accepted, name};
 use uniproxy_h1::{BodyKind, Method, Request};
 use uniproxy_rt::file::Links;
@@ -136,7 +136,7 @@ impl Files {
             }
         };
         let Some(name) = strip(&file, self.strip) else { return or(Ask::NotFound) };
-        if is_php(name) {
+        if is_program_source(name) {
             return or(Ask::NotFound);
         }
         let of = |wanted: &'static [u8]| req.headers.iter().filter(move |h| h.name.eq_ignore_ascii_case(wanted)).map(|h| h.value);
@@ -145,7 +145,7 @@ impl Files {
         let known = match (dir, self.index.first()) {
             (false, _) => shelf.known(route, b"", name, codings),
             // The first index there is counts.
-            (true, Some(index)) if !is_php(index.as_bytes()) => shelf.known(route, name, index.as_bytes(), codings),
+            (true, Some(index)) if !is_program_source(index.as_bytes()) => shelf.known(route, name, index.as_bytes(), codings),
             _ => None,
         };
         if let Some(entry) = known {
@@ -180,16 +180,9 @@ fn strip(name: &[u8], parts: usize) -> Option<&[u8]> {
     (had == parts).then(|| left.next().unwrap_or(b""))
 }
 
-/// Whether `name` is the source of a PHP program: `.php`, `.php7`, `.phtml`, `.phar`, `.phps`. It is
-/// never sent, for there may be passwords in it.
-fn is_php(name: &[u8]) -> bool {
-    let last = name.rsplit(|b| *b == b'/').next().unwrap_or(name);
-    // `x.php.bak` and `x.php~` are what editors and people leave behind.
-    last.split(|b| *b == b'.').skip(1).any(|ext| {
-        let ext = ext.strip_suffix(b"~").unwrap_or(ext);
-        let (php, version) = ext.split_at(ext.len().min(3));
-        [&b"phtml"[..], b"phar", b"phps"].iter().any(|e| ext.eq_ignore_ascii_case(e)) || php.eq_ignore_ascii_case(b"php") && version.iter().all(u8::is_ascii_digit)
-    })
+/// Whether `name` is an SVG compressed with gzip (`.svgz`), which is sent as such.
+fn is_svgz(name: &[u8]) -> bool {
+    name.len() >= 5 && name[name.len() - 5..].eq_ignore_ascii_case(b".svgz")
 }
 
 #[cfg(test)]
@@ -209,10 +202,10 @@ mod tests {
     #[test]
     fn sources_of_php_are_known_by_their_names() {
         for name in ["index.php", "a/b.PHP", "x.php5", "x.phtml", "x.phar", "x.phps", "wp-config.php.bak", "wp-config.php~", "x.php.gz"] {
-            assert!(is_php(name.as_bytes()), "{name}");
+            assert!(is_program_source(name.as_bytes()), "{name}");
         }
         for name in ["php", "a.php/b.css", "x.phpx", "x.html", "php.html", "x.php-notes.txt", ""] {
-            assert!(!is_php(name.as_bytes()), "{name}");
+            assert!(!is_program_source(name.as_bytes()), "{name}");
         }
     }
 }

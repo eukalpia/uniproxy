@@ -152,6 +152,37 @@ fn a_place_is_not_lost_with_the_one_who_left() {
     });
 }
 
+/// Whoever is woken for a place and leaves before it takes it passes the wake on: the next one who
+/// waits gets the place, not the one who left.
+#[test]
+fn a_waiter_that_leaves_after_its_wake_passes_the_place_on() {
+    rt::block_on(async {
+        let global = Global::new(1);
+        let (a, b) = (Gate::new("a", 1, global.clone()), Gate::new("b", 1, global.clone()));
+        let held = a.enter().await;
+        let mut first = Box::pin(a.enter());
+        std::future::poll_fn(|cx| {
+            assert!(first.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        let entered = Rc::new(Cell::new(false));
+        rt::spawn({
+            let (b, entered) = (b.clone(), entered.clone());
+            async move {
+                b.enter().await;
+                entered.set(true);
+            }
+        });
+        rt::sleep(Duration::from_millis(20)).await;
+        // The place goes to `first` (its frontend is first in line); it leaves before it polls again.
+        drop(held);
+        drop(first);
+        rt::sleep(Duration::from_millis(20)).await;
+        assert!(entered.get(), "the place that was woken for is passed on");
+    });
+}
+
 /// Many threads, few places: never one too many, and nobody sleeps while there is a place.
 #[test]
 fn the_limits_are_exact_across_threads() {

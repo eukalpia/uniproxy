@@ -9,7 +9,7 @@ use crate::hist::Histogram;
 use crate::layout::{Layout, be, fe};
 use crate::rate::{self, PERIOD_MS};
 use crate::registry::{BackendId, FrontendId, Registry};
-use crate::tally::{ServerState, Tally};
+use crate::tally::{Admin, ServerState, Tally};
 
 /// Number of HTTP response classes: 1xx, 2xx, 3xx, 4xx, 5xx, other.
 pub const HTTP_CLASSES: usize = 6;
@@ -122,6 +122,8 @@ pub struct ServerStats {
     pub name: String,
     /// Up according to the health checker.
     pub up: bool,
+    /// The administrative state: MAINT and DRAIN show as the status.
+    pub admin: Admin,
     /// Effective weight.
     pub weight: u32,
     /// Declared as a backup server.
@@ -310,12 +312,13 @@ impl Registry {
         let servers: Vec<ServerStats> = tallies
             .iter()
             .map(|tally| {
-                let ServerState { id, up, weight, check_failures, down_transitions, last_change_ms } = tally.state();
+                let ServerState { id, up, weight, check_failures, down_transitions, last_change_ms, admin } = tally.state();
                 ServerStats {
                     backend: self.backend_names[tally.backend.index()].clone(),
                     id,
                     name: tally.name.clone(),
                     up,
+                    admin,
                     weight,
                     backup: tally.backup,
                     check_failures,

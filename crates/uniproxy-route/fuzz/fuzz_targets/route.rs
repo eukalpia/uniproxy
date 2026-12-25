@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use libfuzzer_sys::fuzz_target;
 use uniproxy_config::from_yaml;
-use uniproxy_route::{HeaderLookup, RequestView, Router, is_suspicious_path};
+use uniproxy_route::{HeaderLookup, RequestView, Router, is_suspicious_path, plain_path};
 
 /// Shipped example config: exact sites, a wildcard site, routes with paths and headers.
 const CONFIG: &str = include_str!("../../../uniproxy-config/examples/full.yaml");
@@ -20,9 +20,65 @@ fn router() -> &'static Router {
 struct NoHeaders;
 
 impl HeaderLookup for NoHeaders {
-    fn get(&self, _name: &[u8]) -> Option<&[u8]> {
-        None
+    fn any(&self, _name: &[u8], _ok: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+        false
     }
+}
+
+/// Percent-decodes every valid `%XX` once. Other bytes stand.
+fn percent_decode(bytes: &[u8]) -> Vec<u8> {
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push(h << 4 | l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+/// What a lenient server makes of a path: decode `%XX`, cut each segment at its first `;`, join the
+/// segments with `/`, merge the slashes. Also returns whether a segment is `.` or `..`.
+fn lenient_view(path: &[u8]) -> (Vec<u8>, bool) {
+    let decoded = percent_decode(path);
+    let mut joined = Vec::with_capacity(decoded.len());
+    let mut dots = false;
+    for (i, segment) in decoded.split(|&b| b == b'/').enumerate() {
+        let cut = segment.iter().position(|&b| b == b';').map_or(segment, |i| &segment[..i]);
+        dots |= cut == b"." || cut == b"..";
+        if i > 0 {
+            joined.push(b'/');
+        }
+        joined.extend_from_slice(cut);
+    }
+    let mut out = Vec::with_capacity(joined.len());
+    for b in joined {
+        if !(b == b'/' && out.last() == Some(&b'/')) {
+            out.push(b);
+        }
+    }
+    (out, dots)
+}
+
+/// `plain_path` is one spelling: the spelling is decoded again to the view of the lenient server,
+/// the spelling of it is itself, and a path with a `.` or `..` segment has none.
+fn check_plain(path: &[u8]) {
+    let suspicious = is_suspicious_path(path);
+    let plain = plain_path(path);
+    assert_eq!(suspicious, plain.is_none(), "is_suspicious_path and plain_path disagree on {path:?}");
+    let Some(plain) = plain else { return };
+    let (view, dots) = lenient_view(path);
+    assert!(!dots, "a dot segment was given a spelling: {path:?}");
+    assert_eq!(percent_decode(&plain), view, "the spelling does not mean what the server reads: {path:?}");
+    let again = plain_path(&plain).expect("a spelling must have a spelling");
+    assert_eq!(again.as_ref(), plain.as_ref(), "the spelling of a spelling differs: {path:?}");
 }
 
 // Input layout: `host \n path`. Without a newline the whole input is the host and the path is "/".
@@ -33,6 +89,7 @@ fuzz_target!(|data: &[u8]| {
     };
     let router = router();
 
+    check_plain(path.split(|&b| b == b'?').next().unwrap_or(path));
     let _ = is_suspicious_path(path);
     let site = router.site(host);
 

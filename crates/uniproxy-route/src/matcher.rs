@@ -23,19 +23,19 @@ pub(crate) fn path_matches(pm: &PathMatch, path: &[u8]) -> bool {
         PathMatch::Exact(p) => path == p.as_bytes(),
         PathMatch::Prefix(p) if p.is_empty() => true,
         PathMatch::Prefix(p) => {
+            // A prefix that ends in a slash has its boundary in it already.
             let p = p.as_bytes();
-            path.starts_with(p) && (path.len() == p.len() || path[p.len()] == b'/')
+            path.starts_with(p) && (path.len() == p.len() || p.ends_with(b"/") || path[p.len()] == b'/')
         }
     }
 }
 
-/// Берётся первое значение заголовка (см. `HeaderLookup`).
+/// Совпадает, если хотя бы одно поле с этим именем подходит (см. `HeaderLookup`).
 fn header_matches(headers: &dyn HeaderLookup, name: &str, vm: &ValueMatch) -> bool {
-    let value = headers.get(name.as_bytes());
-    match vm {
-        ValueMatch::Present => value.is_some(),
-        ValueMatch::Exact(x) => value == Some(x.as_bytes()),
-    }
+    headers.any(name.as_bytes(), &mut |value| match vm {
+        ValueMatch::Present => true,
+        ValueMatch::Exact(x) => value == x.as_bytes(),
+    })
 }
 
 /// Строка запроса разбирается по `&` и первому `=` без декодирования. Совпадает, если

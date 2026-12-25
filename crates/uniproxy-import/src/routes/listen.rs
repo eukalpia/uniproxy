@@ -11,7 +11,7 @@ pub(super) type Slot<T> = Option<(T, usize)>;
 fn sock_of(p: &Proxy, b: &Bind, cx: &mut Ctx<'_>) -> ListenOptions {
     let mut sock = b.extra.sock.clone();
     p.sockets.accepted(&b.addr, &mut sock);
-    sock.proxy_protocol = b.accept_proxy;
+    sock.proxy_protocol = b.accept_proxy.into();
     sock.max_connections = limit(p.maxconn, "maxconn", cx);
     sock.max_connections_per_second = limit(p.session_rate, "rate-limit sessions", cx);
     sock

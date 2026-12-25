@@ -40,7 +40,7 @@ pub fn parse_imf_fixdate(value: &[u8]) -> Option<i64> {
 /// Parses any of the three HTTP formats: IMF-fixdate, RFC 850 (`Sunday, 06-Nov-94 08:49:37
 /// GMT`) and asctime (`Sun Nov  6 08:49:37 1994`), leniently about names and spacing.
 pub fn parse_http_date(value: &[u8]) -> Option<i64> {
-    let (mut month, mut time, mut numbers) = (None, None, [0u32; 2]);
+    let (mut month, mut time, mut numbers) = (None, None, [(0u32, 0); 2]);
     let mut seen = 0;
     for token in value.split(|c| c.is_ascii_whitespace() || matches!(c, b',' | b'-')).filter(|t| !t.is_empty()) {
         if token.contains(&b':') {
@@ -53,7 +53,7 @@ pub fn parse_http_date(value: &[u8]) -> Option<i64> {
             // Day and year come in this order in all three.
             let n = number(token)?;
             if let Some(slot) = numbers.get_mut(seen) {
-                *slot = n;
+                *slot = (n, token.len());
                 seen += 1;
             }
         } else if token.len() >= 3 && month.is_none() {
@@ -61,13 +61,13 @@ pub fn parse_http_date(value: &[u8]) -> Option<i64> {
             month = (1..=12).find(|&m| token[..3].eq_ignore_ascii_case(month_abbr(m).as_bytes()));
         }
     }
-    let ([day, year], (hour, minute, second)) = (numbers, time?);
+    let ([(day, _), (year, digits)], (hour, minute, second)) = (numbers, time?);
     if seen < 2 {
         return None;
     }
-    let year = match year {
-        70..100 => year + 1900,
-        0..70 => year + 2000,
+    let year = match (year, digits) {
+        (70.., ..=2) => year + 1900,
+        (_, ..=2) => year + 2000,
         _ => year,
     };
     unix_secs(i64::from(year), month?, day, hour, minute, second)
@@ -101,6 +101,15 @@ mod tests {
         assert_eq!(parse_http_date(b"Sun Nov  6 08:49:37 1994"), Some(T));
         assert_eq!(parse_imf_fixdate(b"Sunday, 06-Nov-94 08:49:37 GMT"), None);
         assert_eq!(parse_imf_fixdate(b"Sun Nov  6 08:49:37 1994"), None);
+    }
+
+    #[test]
+    fn only_a_year_of_two_digits_is_short_for_another() {
+        for (short, long) in [("70", "1970"), ("99", "1999"), ("00", "2000"), ("69", "2069")] {
+            let of = |year| parse_http_date(format!("Sun, 06 Nov {year} 08:49:37 GMT").as_bytes());
+            assert!(of(short).is_some() && of(short) == of(long), "{short}");
+        }
+        assert_eq!(parse_http_date(b"Sat, 10 Jul 0071 03:22:24 GMT"), parse_imf_fixdate(b"Sat, 10 Jul 0071 03:22:24 GMT"));
     }
 
     #[test]

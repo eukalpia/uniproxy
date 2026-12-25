@@ -49,6 +49,7 @@ mod util;
 mod listen_opts;
 mod mail;
 mod peers;
+mod proxy_from;
 
 use crate::error::{Diags, Pos};
 use crate::model::*;

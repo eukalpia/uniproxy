@@ -138,11 +138,8 @@ pub fn backend_name(action: &Action) -> &str {
 pub struct Hdrs<'a>(pub &'a [(&'a str, &'a str)]);
 
 impl uniproxy_route::HeaderLookup for Hdrs<'_> {
-    fn get(&self, name: &[u8]) -> Option<&[u8]> {
-        self.0
-            .iter()
-            .find(|(k, _)| k.as_bytes().eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_bytes())
+    fn any(&self, name: &[u8], ok: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+        self.0.iter().any(|(k, v)| k.as_bytes().eq_ignore_ascii_case(name) && ok(v.as_bytes()))
     }
 }
 

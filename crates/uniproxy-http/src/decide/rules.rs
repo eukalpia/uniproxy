@@ -147,7 +147,8 @@ pub(super) fn run(d: &Deciding<'_>, memo: &Memo) -> Result<Decided, Halt> {
         Some(None) => return Err(d.error(Some(route), 400)),
         asked => asked.flatten(),
     };
-    let sticking = svc.route_sticks[route].as_deref().map(|rs| rs.on_request(&e.ctx, &mut e.scratch, crate::stick::clock(svc.epoch)));
+    let now = crate::stick::clock(svc.epoch);
+    let sticking = svc.route_sticks[route].as_deref().map(|rs| e.seen(|ctx, scratch| rs.on_request(ctx, scratch, now)));
     Ok(Decided { route, edits: e.edits, kept, persistence, sticking, fastcgi })
 }
 
@@ -211,6 +212,23 @@ impl Eval<'_> {
         Halt::Wait { why, resume: Some(Box::new(Resume { in_route, next, edits })) }
     }
 
+    /// Calls `f` with the request as the rules have left it, and the scratch space of the rules. The
+    /// conditions that are evaluated after the rules (`use_server`, `stick`, ...) must see what goes
+    /// to the server, not what the client sent.
+    fn seen<R>(&mut self, f: impl FnOnce(&ReqCtx<'_>, &mut Scratch) -> R) -> R {
+        let received = self.d.parts.req;
+        let edits = self.edits.as_ref();
+        let headers = edited_headers(edits, &received);
+        let req = Request {
+            method: edits.and_then(Edits::method).map_or(received.method, method_from),
+            target: edits.and_then(Edits::uri).unwrap_or(received.target),
+            version: received.version,
+            headers: &headers,
+        };
+        let ctx = ReqCtx { req: &req, ..self.ctx };
+        f(&ctx, &mut self.scratch)
+    }
+
     /// The route for the request as the site's rules left it.
     fn route(&mut self) -> Result<usize, Halt> {
         let (d, edits) = (self.d, self.edits.as_ref());
@@ -222,10 +240,12 @@ impl Eval<'_> {
         let method = edits.and_then(Edits::method).unwrap_or(method_bytes(&d.parts.req.method));
         let headers = edited_headers(edits, &d.parts.req);
         let view = RequestView { method, path, query, headers: &Fields(&headers) };
-        let (ctx, scratch) = (&self.ctx, &mut self.scratch);
+        let seen_req = Request { method: method_from(method), target, version: d.parts.req.version, headers: &headers };
+        let ctx = ReqCtx { req: &seen_req, ..self.ctx };
+        let scratch = &mut self.scratch;
         let mut passed_over = false;
         let usable = |id| {
-            let usable = takes_requests(&d.w.svc, id, ctx, scratch);
+            let usable = takes_requests(&d.w.svc, id, &ctx, scratch);
             passed_over |= !usable;
             usable
         };
@@ -257,18 +277,22 @@ impl Eval<'_> {
     /// `use_server`, `force_persist` and `ignore_persist` for this request.
     fn persistence(&mut self, route: usize, proxy: &ProxyRoute) -> Persistence {
         let pins = &self.d.w.svc.route_pins[route];
-        let (ctx, scratch) = (&self.ctx, &mut self.scratch);
-        let forced = proxy.persist || pins.force_persist.iter().any(|c| c.eval(ctx, scratch));
-        let server = pins.use_server.iter().find_map(|(server, cond)| {
-            let on = cond.as_ref().is_none_or(|c| c.eval(ctx, scratch));
-            (on && (forced || server.takes_its_own())).then(|| server.number())
-        });
-        Persistence {
-            server,
-            forced,
-            ignored: pins.ignore_persist.iter().any(|c| c.eval(ctx, scratch)),
-            cookie: None,
+        if pins.say_nothing() {
+            return Persistence { server: None, forced: proxy.persist, ignored: false, cookie: None };
         }
+        self.seen(|ctx, scratch| {
+            let forced = proxy.persist || pins.force_persist.iter().any(|c| c.eval(ctx, scratch));
+            let server = pins.use_server.iter().find_map(|(server, cond)| {
+                let on = cond.as_ref().is_none_or(|c| c.eval(ctx, scratch));
+                (on && (forced || server.takes_its_own())).then(|| server.number())
+            });
+            Persistence {
+                server,
+                forced,
+                ignored: pins.ignore_persist.iter().any(|c| c.eval(ctx, scratch)),
+                cookie: None,
+            }
+        })
     }
 }
 
@@ -285,7 +309,7 @@ fn takes_requests(svc: &HttpService, id: RouteId, ctx: &ReqCtx<'_>, scratch: &mu
 struct Fields<'a, 'b>(&'a [Header<'b>]);
 
 impl HeaderLookup for Fields<'_, '_> {
-    fn get(&self, name: &[u8]) -> Option<&[u8]> {
-        header(self.0, name)
+    fn any(&self, name: &[u8], ok: &mut dyn FnMut(&[u8]) -> bool) -> bool {
+        self.0.iter().any(|h| h.name.eq_ignore_ascii_case(name) && ok(h.value))
     }
 }

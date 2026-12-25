@@ -19,6 +19,10 @@ pub(crate) async fn connect(proxy: SocketAddr, server: SocketAddr, opts: &Connec
     let IpAddr::V4(ip) = server.ip().to_canonical() else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "SOCKS4 has no IPv6 addresses"));
     };
+    if ip.octets()[..3] == [0; 3] {
+        // For SOCKS4a that means: a name comes after the user.
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("a SOCKS4 proxy does not take {ip} for an address")));
+    }
     // Otherwise it would look as if the server itself had said this.
     let of_proxy = |e: io::Error| io::Error::new(e.kind(), format!("SOCKS4 proxy {proxy}: {e}"));
     let tcp = TcpStream::connect_with(proxy, opts).await.map_err(of_proxy)?;
@@ -34,8 +38,9 @@ pub(crate) async fn connect(proxy: SocketAddr, server: SocketAddr, opts: &Connec
             return Err(of_proxy(io::Error::new(io::ErrorKind::ConnectionReset, "it closed the connection without an answer")));
         }
     }
-    match answer.as_slice()[1] {
-        GRANTED => Ok(tcp),
-        code => Err(of_proxy(io::Error::new(io::ErrorKind::ConnectionRefused, format!("it does not connect us to {server} (code {code})")))),
+    match (answer.as_slice()[0], answer.as_slice()[1]) {
+        (0, GRANTED) => Ok(tcp),
+        (1.., _) => Err(of_proxy(io::Error::new(io::ErrorKind::InvalidData, "its answer is not one of SOCKS4"))),
+        (_, code) => Err(of_proxy(io::Error::new(io::ErrorKind::ConnectionRefused, format!("it does not connect us to {server} (code {code})")))),
     }
 }

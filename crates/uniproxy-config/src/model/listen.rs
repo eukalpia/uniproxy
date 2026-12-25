@@ -75,7 +75,7 @@ pub struct ListenOptions {
     /// Закрывать принятые соединения сбросом (`SO_LINGER` с нулём).
     pub nolinger: bool,
     /// Читать заголовок PROXY protocol от клиента (только HTTP и HTTPS listener).
-    pub proxy_protocol: bool,
+    pub proxy_protocol: super::AcceptProxy,
     /// Соединений одновременно и новых за секунду через этот listener (только HTTP и HTTPS; у
     /// TCP-listener-а это его собственные ключи). `None`: сколько даёт `limits`.
     pub max_connections: Option<u32>,

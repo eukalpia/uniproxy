@@ -29,6 +29,8 @@ pub fn serve_http3(listener: &Listener, thread: &ThreadCtx, worker: Rc<Worker>) 
     let (is_full, w) = (full.clone(), worker.clone());
     let endpoint = listener.local(thread, move |attempt| match w.judge(attempt) {
         Verdict::Accept if is_full.get() => Verdict::Refuse,
+        // A proven client is accepted when the verdict is a Retry: the same gate must hold for it.
+        Verdict::Retry if attempt.proven && is_full.get() => Verdict::Refuse,
         verdict => verdict,
     })?;
     Ok(accept(endpoint, listener.close_handle().watch(), worker, full))
@@ -57,7 +59,7 @@ async fn accept(endpoint: Endpoint, closing: rt::Closing, worker: Rc<Worker>, fu
         let way = OverQuic(Rc::downgrade(&quic));
         let ends = Ends { client: quic.peer_addr().into(), local: Some(quic.local_addr().into()) };
         full.set(true);
-        let admitted = worker.admit(true, Wire::NewOver(&way), ends).await;
+        let admitted = worker.admit(true, Wire::NewOver(&way), ends, &uniproxy_config::model::AcceptProxy::No).await;
         full.set(false);
         // (There is only one way to end a connection of QUIC, whatever the rule asks for.)
         let Ok((place, guest)) = admitted else {

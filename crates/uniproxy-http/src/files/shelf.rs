@@ -16,7 +16,9 @@ use uniproxy_files::{Answer, Asked, Coding, Codings, answer, content_type, listi
 use uniproxy_rt::file::{Dir, Disk, Facts, File, Opened, is_absent, is_refused_link};
 use uniproxy_rt::{self as rt, aside, note};
 
-use super::{Files, Wanted, is_php};
+use uniproxy_config::model::is_program_source;
+
+use super::{Files, Wanted, is_svgz};
 
 /// How long nobody looks whether a file has changed.
 const FRESH: Duration = Duration::from_secs(1);
@@ -116,9 +118,13 @@ impl Shelf {
         let name = &wanted.name;
         if wanted.dir {
             for index in &files.index {
+                // A program is never served, so it is no index: the next one counts.
+                if is_program_source(index.as_bytes()) {
+                    continue;
+                }
                 if let Got::File(sheaf) = self.get(route, files, &below(name, index)).await? {
-                    // The first index there is counts.
-                    return Ok(if is_php(index.as_bytes()) { Found::Nothing } else { Found::File(sheaf.choose(wanted.codings)) });
+                    // The first index there is that is served counts.
+                    return Ok(Found::File(sheaf.choose(wanted.codings)));
                 }
             }
             if files.listing
@@ -133,7 +139,7 @@ impl Shelf {
                 Got::Dir | Got::Nothing => {}
             }
         }
-        if let Some(fallback) = &files.fallback
+        if let Some(fallback) = files.fallback.as_deref().filter(|f| !is_program_source(f.as_bytes()))
             && let Got::File(sheaf) = self.get(route, files, fallback.as_bytes()).await?
         {
             return Ok(Found::File(sheaf.choose(wanted.codings)));
@@ -232,7 +238,7 @@ impl Shelf {
                 Err(e) if is_absent(&e) => return Ok(None),
                 listed => listed?,
             };
-            let shown = |name: &[u8]| (files.names.hidden || !name.starts_with(b".")) && !is_php(name);
+            let shown = |name: &[u8]| (files.names.hidden || !name.starts_with(b".")) && !is_program_source(name);
             let entries = listed.entries.into_iter().filter(|e| shown(&e.name));
             let mut entries: Vec<_> = entries.map(|e| uniproxy_files::Entry { name: e.name, dir: e.dir, len: e.len, modified: e.modified.secs }).collect();
             Ok(Some(listing(&path, &mut entries)))
@@ -298,7 +304,8 @@ fn look(dir: &Dir, files: &Files, name: &[u8], known: &[Facts], disk: Disk) -> i
         other => return Ok(other.unwrap_or(Seen::Nothing)),
     };
     let mut packed = Vec::new();
-    for coding in &files.codings {
+    // An .svgz is gzip already: a variant of it would be a second encoding of the same bytes.
+    for coding in files.codings.iter().filter(|_| !is_svgz(name)) {
         let beside = [name, coding.suffix().as_bytes()].concat();
         // One that is older than the file was made from what the file was before.
         if let Some(Seen::File { plain: raw, .. }) = open(&beside)?
@@ -327,7 +334,7 @@ fn whole(file: &File, disk: Disk) -> io::Result<Option<Vec<u8>>> {
 impl Files {
     /// Whether a link may lead to the file of this name: not if the name itself is not served.
     fn may_link_to(&self, real: &[u8]) -> bool {
-        uniproxy_files::may_link_to(real, self.names) && !is_php(real)
+        uniproxy_files::may_link_to(real, self.names) && !is_program_source(real)
     }
 
     /// Once for each configuration: a link that is not followed looks like a file that is missing.
@@ -383,6 +390,8 @@ impl Entry {
     /// `old` has the same content. The file is given back if it is worth to be held open beside its
     /// bytes.
     fn of(name: &[u8], coding: Option<Coding>, varies: bool, old: Option<&Rc<Entry>>, raw: Raw) -> (Rc<Entry>, Option<File>) {
+        // An .svgz is sent with the gzip encoding its bytes have.
+        let coding = coding.or_else(|| is_svgz(name).then_some(Coding::Gzip));
         let facts = *raw.file.facts();
         let (content, file) = match (raw.bytes, old) {
             (Some(bytes), _) => (Content::Memory(bytes.into()), Some(raw.file)),

@@ -18,11 +18,19 @@ impl<'b> Room<'b> {
         Room::of(lines(head).min(limits.max_headers))
     }
 
-    /// For a message that was made here: it is not refused, whatever the rules have added to it.
+    /// For a message that was made here: it is not refused, whatever the rules have added to it. The
+    /// limits for what clients send do not apply: a redirect to a long path is longer than 8 KiB too.
     pub(crate) fn for_own(message: &[u8]) -> (Room<'b>, Limits) {
         let head = memchr::memmem::find(message, b"\r\n\r\n").map_or(message, |end| &message[..end]);
         let max_headers = lines(head).max(1);
-        (Room::of(max_headers), Limits { max_head_bytes: usize::MAX, max_headers, ..Limits::default() })
+        let limits = Limits {
+            max_head_bytes: usize::MAX,
+            max_headers,
+            max_target_len: usize::MAX,
+            max_header_name_len: usize::MAX,
+            max_header_value_len: usize::MAX,
+        };
+        (Room::of(max_headers), limits)
     }
 
     pub(crate) fn new() -> Room<'b> {

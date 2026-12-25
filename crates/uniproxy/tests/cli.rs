@@ -827,6 +827,30 @@ fn accept_proxy_takes_the_client_address_from_the_header() {
     assert!(text.ends_with("\r\n\r\n203.0.113.7"), "{text}");
 }
 
+/// Whoever reaches the port could say that he is anybody: only the proxies that are named may say so.
+#[test]
+fn a_proxy_header_counts_only_from_those_that_are_named() {
+    let backend = xff_backend();
+    for (from, taken) in [("127.0.0.0/8", true), ("10.0.0.0/8", false)] {
+        let (port, tcp) = (free_port(), free_port());
+        let c = write_config(
+            "accept-proxy-from",
+            &format!(
+                "listen:\n  http: {{ address: \"127.0.0.1:{port}\", proxy_protocol: {{ from: [{from}] }} }}\n\
+                 log: {{ access: off }}\nsites:\n  a.test:\n    to: [\"{backend}\"]\n    tls: off\n\
+                 tcp:\n  - listen: \"127.0.0.1:{tcp}\"\n    accept_proxy: {{ from: [{from}] }}\n    to: \"{backend}\"\n"
+            ),
+        );
+        let _p = Proc(Command::new(BIN).arg("-c").arg(&c).args(["--threads", "2"]).stderr(Stdio::inherit()).spawn().unwrap());
+        for port in [port, tcp] {
+            let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+            wait_listening(addr);
+            let text = raw_exchange(addr, b"PROXY TCP4 203.0.113.7 127.0.0.1 40000 80\r\n");
+            assert_eq!(text.starts_with("HTTP/1.1 200"), taken, "{from} {port}: {text}");
+        }
+    }
+}
+
 #[test]
 fn accept_proxy_refuses_a_client_without_the_header() {
     let backend = xff_backend();

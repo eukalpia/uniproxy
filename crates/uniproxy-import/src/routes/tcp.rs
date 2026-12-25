@@ -193,7 +193,7 @@ pub(super) fn tcp_frontend(
             backend_tls: tcp_tls.clone(),
             acls: tcp_acls.clone(),
             tcp_request: tcp_lines.clone(),
-            accept_proxy: b.accept_proxy,
+            accept_proxy: b.accept_proxy.into(),
             max_connections,
             max_connections_per_second,
             retries,

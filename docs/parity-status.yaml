@@ -1283,8 +1283,8 @@
 # ---------------------------------------------------------------- bind (5.1)
 "bind/accept-proxy":
   status: done
-  ours: "listen.http|https.proxy_protocol: accept -> crates/uniproxy-core/src/greeting.rs; тесты a_v1_header_and_the_request_behind_it, a_v2_header_with_its_fields, a_header_and_the_client_hello_in_one_packet, accept_proxy_takes_the_client_address_from_the_header, accept_proxy_refuses_a_client_without_the_header"
-  note: "HTTP и HTTPS; таймаут head_timeout. tcp[] по-прежнему accept_proxy."
+  ours: "listen.http|https.proxy_protocol: accept -> crates/uniproxy-core/src/greeting.rs; тесты a_proxy_header_counts_only_from_those_that_are_named, a_v1_header_and_the_request_behind_it, a_v2_header_with_its_fields, a_header_and_the_client_hello_in_one_packet, accept_proxy_takes_the_client_address_from_the_header, accept_proxy_refuses_a_client_without_the_header"
+  note: "HTTP, HTTPS и tcp[]; таймаут head_timeout. Можно назвать адреса, от которых заголовок принимается: остальные идут без него."
 "bind/accept-netscaler-cip":
   status: n/a
   ours: "нет"
@@ -4940,8 +4940,8 @@
 
 "proxy/http-after-response":
   status: done
-  ours: "crates/uniproxy-http/src/exchange/respond.rs (response_rules, after_reply); тесты after_response_edits_proxied_responses_after_http_response, route_after_response_rules_run_for_that_route_only, after_response_also_edits_the_replies_of_deny_rules"
-  note: "правила выполняются на ответах бэкенда и на ответах deny/return/tarpit. Ответы, которые прокси делает сам без правила (404 неизвестного хоста, 400, 421, 403 из restrict, 503 при отказе бэкенда), правилам не передаются"
+  ours: "crates/uniproxy-http/src/exchange/respond.rs (response_rules, after_reply); тесты a_cache_hit_gets_the_after_response_rules, the_cache_keeps_the_response_from_before_the_after_response_rules, after_response_edits_the_404_of_a_route_miss, after_response_edits_the_503_of_a_dead_backend, after_response_edits_proxied_responses_after_http_response, route_after_response_rules_run_for_that_route_only, after_response_also_edits_the_replies_of_deny_rules"
+  note: "правила выполняются на ответах бэкенда, файлов и кеша и на ответах самого прокси (deny, return, 403, 404, 413, 503). Кеш хранит ответ до них. Запрос, который не удалось разобрать, получает 400 без правил, как в HAProxy. Сжатие решается до этих правил, а в HAProxy после них"
 
 "proxy/unique-id-format":
   status: done

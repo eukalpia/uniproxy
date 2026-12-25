@@ -60,7 +60,7 @@ pub fn backend(respond: impl Fn(&Seen) -> Vec<u8> + 'static) -> Backend {
             rt::spawn(async move {
                 let mut buf = Some(rt::buf_pool().get());
                 loop {
-                    let Ok(n) = read_head(&s, &mut buf, 16 * 1024, Duration::from_secs(10)).await
+                    let Ok(n) = read_head(&s, &mut buf, 64 * 1024, Duration::from_secs(10)).await
                     else {
                         return;
                     };
@@ -68,7 +68,7 @@ pub fn backend(respond: impl Fn(&Seen) -> Vec<u8> + 'static) -> Backend {
                     buf.as_mut().unwrap().advance(n);
                     let mut hs = [Header::default(); 64];
                     let Ok(Status::Complete { value: req, .. }) =
-                        parse_request(&data, &Limits::default(), &mut hs)
+                        parse_request(&data, &Limits { max_head_bytes: 65536, max_header_value_len: 65536, ..Limits::default() }, &mut hs)
                     else {
                         return;
                     };

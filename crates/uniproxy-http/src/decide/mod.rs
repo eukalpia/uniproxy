@@ -150,11 +150,16 @@ struct Deciding<'a> {
 impl Deciding<'_> {
     /// A response of the proxy to this request, after `http-after-response`.
     fn answer(&self, route: Option<usize>, bytes: Vec<u8>, close: bool) -> Halt {
+        Halt::reply(self.after(route, bytes, close), close)
+    }
+
+    /// `bytes`, a response of the proxy to this request, after `http-after-response`.
+    fn after(&self, route: Option<usize>, bytes: Vec<u8>, close: bool) -> Vec<u8> {
         let mut ctx = self.parts.ctx();
         ctx.place.route = route;
         let mut ex = Exchange::new(0);
         ex.answered(&bytes);
-        Halt::reply(reply::after_response(&ctx, &ex, bytes, close), close)
+        reply::after_response(&ctx, &ex, bytes, close)
     }
 
     /// The site's error page for `status`; the connection ends.

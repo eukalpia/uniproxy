@@ -358,6 +358,45 @@ fn garbage_reply_is_a_failed_check_not_a_panic() {
     });
 }
 
+/// A head that ends past the head limit, in a second read, and a body that never ends: the check
+/// reads what it needs and stops when its buffer is full, instead of reading until it times out.
+#[test]
+fn a_reply_whose_head_ends_near_the_buffer_limit_is_read_to_the_end_of_the_buffer() {
+    rt::block_on(async {
+        let addr = serve(|s| async move {
+            let (r, _) = s.recv(rt::buf_pool().get()).await;
+            if !matches!(r, Ok(n) if n > 0) {
+                return;
+            }
+            let mut head = b"HTTP/1.1 200 OK\r\nx-pad: ".to_vec();
+            head.resize(10_000, b'a');
+            let _ = s.send_all(Buf::from_vec(head)).await;
+            // Its own read on the other side: the head and the rest do not come in one piece.
+            rt::sleep(Duration::from_millis(10)).await;
+            let mut rest = vec![b'b'; 10_000];
+            rest.extend_from_slice(b"\r\n\r\nstatus=up");
+            if s.send_all(Buf::from_vec(rest)).await.0.is_err() {
+                return;
+            }
+            loop {
+                if s.send_all(Buf::from_vec(vec![b'z'; 8192])).await.0.is_err() {
+                    return;
+                }
+                rt::sleep(Duration::from_millis(1)).await;
+            }
+        });
+        let pool = Pool::new(vec![(addr, 1, false)], Algo::RoundRobin);
+        let check = CheckParams { init_state: InitState::FullyDown, rise: 10, ..base(20, http_with(vec![rule(false, HttpTest::String(b"status=up".to_vec()))], false)) };
+        rt::spawn(check_all(&pool, check));
+        rt::sleep(Duration::from_millis(100)).await;
+        assert!(!pool.servers()[0].is_up(), "fully-down must start down");
+        let s = pool.clone();
+        wait_for(Duration::from_secs(2), move || s.servers()[0].is_up())
+            .await
+            .expect("the body has the string: the check passes once its buffer is full");
+    });
+}
+
 // ---------------------------------------------------------------- protocol kinds
 
 #[test]

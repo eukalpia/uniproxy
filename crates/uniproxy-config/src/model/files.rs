@@ -56,3 +56,15 @@ impl Files {
         }
     }
 }
+
+/// Whether `name` is the source of a PHP program: `.php`, `.php7`, `.phtml`, `.phar`, `.phps`. It is
+/// never sent, for there may be passwords in it.
+pub fn is_program_source(name: &[u8]) -> bool {
+    let last = name.rsplit(|b| *b == b'/').next().unwrap_or(name);
+    // `x.php.bak` and `x.php~` are what editors and people leave behind.
+    last.split(|b| *b == b'.').skip(1).any(|ext| {
+        let ext = ext.strip_suffix(b"~").unwrap_or(ext);
+        let (php, version) = ext.split_at(ext.len().min(3));
+        [&b"phtml"[..], b"phar", b"phps"].iter().any(|e| ext.eq_ignore_ascii_case(e)) || php.eq_ignore_ascii_case(b"php") && version.iter().all(u8::is_ascii_digit)
+    })
+}

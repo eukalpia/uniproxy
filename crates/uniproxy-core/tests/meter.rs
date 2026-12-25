@@ -40,7 +40,7 @@ fn after(clients: usize, servers: Vec<SocketAddr>, rules: &[&str], accept_proxy:
         patience: Duration::from_secs(5).into(),
         retries: 3,
         abort_on_close: false,
-        accept_proxy,
+        accept_proxy: accept_proxy.into(),
         tls: None,
         gate: Gate::new("t", 100, Global::new(100)),
         proxy_header_timeout: Duration::from_secs(2),

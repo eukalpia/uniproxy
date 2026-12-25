@@ -333,8 +333,11 @@ fn cache(d: &Deciding<'_>, req: &Request<'_, '_>, host: &[u8], route: usize) -> 
         headers: &headers,
     };
     match cache.lookup(&view, unix_now()) {
-        // Stored as the rules on the response left it: they do not run again.
-        Lookup::Hit(c) | Lookup::NotModified(c) => Err(reply::cached(&c, d.w.svc.alternative(d.conn, d.site.index()), d.close)),
+        // The copy is from before `http-after-response`, which runs on it now as on any response.
+        Lookup::Hit(c) | Lookup::NotModified(c) => {
+            let bytes = reply::cached(&c, d.w.svc.alternative(d.conn, d.site.index()), d.close);
+            Err(d.after(Some(route), bytes, d.close))
+        }
         Lookup::Miss(t) => Ok((Some(Box::new(t)), None)),
         Lookup::Bypass => {
             let safe = matches!(req.method, Method::Get | Method::Head | Method::Options | Method::Trace);

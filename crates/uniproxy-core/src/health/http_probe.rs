@@ -198,7 +198,8 @@ pub(super) async fn http_exchange<S: AsyncStream>(
     let (status, headers, content_len) = parse_head(&acc[..head_end - 4])?;
     if let Some(enough) = need_body {
         let want = content_len.unwrap_or(READ_LIMIT).min(READ_LIMIT).min(enough);
-        while acc.len() - head_end < want {
+        // A full buffer takes no more, whatever is received: stop there, not at the timeout.
+        while acc.len() - head_end < want && acc.len() < cap {
             if recv_into(conn, &mut acc, cap).await? == 0 {
                 break;
             }
