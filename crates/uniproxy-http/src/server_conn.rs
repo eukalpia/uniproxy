@@ -5,7 +5,7 @@ use std::io;
 
 use uniproxy_buf::Buf;
 use uniproxy_core::upstream::Upstream;
-use uniproxy_rt::AsyncStream;
+use uniproxy_rt::{self as rt, AsyncStream};
 
 use crate::ctx::Usage;
 use crate::{fastcgi, h2};
@@ -145,5 +145,49 @@ impl AsyncStream for ServerConn {
             Wire::Http2(c) => c.shutdown_write().await,
             Wire::Fastcgi(c) => c.shutdown_write().await,
         }
+    }
+
+    fn post(&self, buf: Buf) -> Result<(), Buf> {
+        let Wire::Http1(u) = &self.wire else { return Err(buf) };
+        let n = buf.len() as u64;
+        u.post(buf)?;
+        let (up, down) = self.moved.get();
+        self.moved.set((up + n, down));
+        Ok(())
+    }
+
+    fn has_posted(&self) -> bool {
+        matches!(&self.wire, Wire::Http1(u) if u.has_posted())
+    }
+
+    fn as_tcp(&self) -> Option<&rt::TcpStream> {
+        match &self.wire {
+            Wire::Http1(u) => u.as_tcp(),
+            Wire::Http2(_) | Wire::Fastcgi(_) => None,
+        }
+    }
+
+    fn is_cut(&self) -> bool {
+        matches!(&self.wire, Wire::Http1(u) if u.is_cut())
+    }
+
+    fn takes_pipes(&self) -> bool {
+        matches!(&self.wire, Wire::Http1(u) if u.takes_pipes())
+    }
+
+    async fn fill(&self, pipe: &mut rt::Pipe, most: usize) -> io::Result<usize> {
+        let Wire::Http1(u) = &self.wire else { return Err(io::ErrorKind::Unsupported.into()) };
+        let n = u.fill(pipe, most).await?;
+        let (up, down) = self.moved.get();
+        self.moved.set((up, down + n as u64));
+        Ok(n)
+    }
+
+    async fn drain(&self, pipe: &mut rt::Pipe) -> io::Result<usize> {
+        let Wire::Http1(u) = &self.wire else { return Err(io::ErrorKind::Unsupported.into()) };
+        let n = u.drain(pipe).await?;
+        let (up, down) = self.moved.get();
+        self.moved.set((up + n as u64, down));
+        Ok(n)
     }
 }

@@ -76,6 +76,12 @@ impl AsyncStream for Conn {
             Conn::Tls(_) | Conn::TlsClient(_) => Err(io::ErrorKind::Unsupported.into()),
         }
     }
+    fn as_tcp(&self) -> Option<&TcpStream> {
+        match self {
+            Conn::Plain(s) => Some(s),
+            Conn::Tls(_) | Conn::TlsClient(_) => None,
+        }
+    }
     fn leaving(&self) -> Leaving {
         match self {
             Conn::Plain(s) => s.leaving(),

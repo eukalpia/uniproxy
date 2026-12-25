@@ -40,16 +40,14 @@ pub fn connection_tokens(headers: &[Header<'_>]) -> ConnFlags {
 /// [`connection_tokens`] and the field values to find those.
 #[must_use]
 pub fn is_hop_by_hop(name: &[u8]) -> bool {
-    const NAMES: [&str; 7] = [
-        "connection",
-        "keep-alive",
-        "proxy-connection",
-        "te",
-        "trailer",
-        "transfer-encoding",
-        "upgrade",
-    ];
-    NAMES.iter().any(|candidate| eq_ci(name, candidate))
+    match name.len() {
+        2 => eq_ci(name, "te"),
+        7 => eq_ci(name, "trailer") || eq_ci(name, "upgrade"),
+        10 => eq_ci(name, "connection") || eq_ci(name, "keep-alive"),
+        16 => eq_ci(name, "proxy-connection"),
+        17 => eq_ci(name, "transfer-encoding"),
+        _ => false,
+    }
 }
 
 /// True when an `Expect` field lists `100-continue` (case-insensitive).

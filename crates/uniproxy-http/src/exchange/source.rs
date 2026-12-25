@@ -23,6 +23,17 @@ impl AsyncStream for Source<'_> {
         }
     }
 
+    fn takes_pipes(&self) -> bool {
+        matches!(self, Source::Server(server) if server.takes_pipes())
+    }
+
+    async fn fill(&self, pipe: &mut uniproxy_rt::Pipe, most: usize) -> io::Result<usize> {
+        match self {
+            Source::Server(server) => server.fill(pipe, most).await,
+            Source::Files(_) => Err(io::ErrorKind::Unsupported.into()),
+        }
+    }
+
     async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf) {
         (Err(io::ErrorKind::Unsupported.into()), buf)
     }

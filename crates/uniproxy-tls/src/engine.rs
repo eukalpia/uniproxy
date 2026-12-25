@@ -104,6 +104,9 @@ pub(crate) struct HandshakeInfo {
     pub presented: Option<Presented>,
 }
 
+/// So much is encrypted into one buffer and handed over to be sent. (The records take a little more.)
+const POSTED: usize = 16 * 1024;
+
 pub(crate) struct Engine {
     tcp: TcpStream,
     conn: RefCell<rustls::Connection>,
@@ -298,6 +301,35 @@ impl Engine {
             buf.advance(n);
         }
         (Ok(()), buf)
+    }
+
+    /// Whether [`post`](Self::post) takes `n` bytes now.
+    pub(crate) fn may_post(&self, n: usize) -> bool {
+        n <= POSTED && !self.tx.is_held() && !self.conn.borrow().wants_write() && self.tcp.may_post()
+    }
+
+    /// Encrypts all of `buf` and hands it over to be sent: see `AsyncStream::post`.
+    pub(crate) fn post(&self, buf: Buf) -> Result<(), Buf> {
+        if !self.may_post(buf.len()) {
+            return Err(buf);
+        }
+        let mut conn = self.conn.borrow_mut();
+        // (It is less than rustls keeps for us, so that it takes all or, broken, nothing.)
+        if !matches!(conn.writer().write(buf.as_slice()), Ok(n) if n == buf.len()) {
+            return Err(buf);
+        }
+        let mut records = rt::buf_pool().get();
+        while conn.wants_write() {
+            let mut room = records.spare_mut();
+            match conn.write_tls(&mut room) {
+                Ok(n) if n > 0 => records.commit(n),
+                _ => break,
+            }
+        }
+        if self.tcp.post(records).is_err() {
+            debug_assert!(false, "`may_post` has said that it can be");
+        }
+        Ok(())
     }
 
     /// Sends close_notify, then half-closes TCP. The peer's `recv` then returns `Ok(0)`.

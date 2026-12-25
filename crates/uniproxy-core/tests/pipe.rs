@@ -232,3 +232,103 @@ fn set_linger_zero(s: &std::net::TcpStream) {
     };
     assert_eq!(r, 0);
 }
+
+/// Exchanges `n` messages over a tunnel, one after the other.
+fn chat(client: &mut std::net::TcpStream, server: &mut std::net::TcpStream, n: usize) {
+    let mut b = [0u8; 4];
+    for _ in 0..n {
+        client.write_all(b"ping").unwrap();
+        server.read_exact(&mut b).unwrap();
+        server.write_all(b"pong").unwrap();
+        client.read_exact(&mut b).unwrap();
+    }
+}
+
+#[test]
+fn a_silent_tunnel_holds_no_buffers_and_nobody_is_woken_for_every_message() {
+    use std::cell::Cell;
+    rt::block_on(async {
+        let free = rt::buf_pool().handed_out();
+        let (a, mut client) = pair().await;
+        let (b, mut server) = pair().await;
+        let (told, up) = (Cell::new(0), Cell::new(0));
+        let count = |way, n| {
+            told.set(told.get() + 1);
+            if way == uniproxy_core::pace::Way::Up {
+                up.set(up.get() + n);
+            }
+        };
+        let mut tunnel = std::pin::pin!(pipe(&a, &b, IDLE, count));
+        let talk = std::thread::spawn(move || {
+            chat(&mut client, &mut server, 1000);
+            (client, server)
+        });
+        while !talk.is_finished() {
+            assert!(rt::timeout(Duration::from_millis(2), &mut tunnel).await.is_err(), "it goes on");
+        }
+        let peers = talk.join().unwrap();
+        assert!(rt::timeout(Duration::from_millis(1200), &mut tunnel).await.is_err());
+        assert_eq!(up.get(), 4000, "all are counted while the tunnel stands");
+        assert!(told.get() < 1000, "{} times", told.get());
+        assert_eq!(rt::buf_pool().handed_out(), free);
+        // The first message after a silence is told of at once.
+        let before = told.get();
+        let talk = std::thread::spawn(move || {
+            let (mut client, mut server) = peers;
+            chat(&mut client, &mut server, 1);
+            (client, server)
+        });
+        assert!(rt::timeout(Duration::from_millis(300), &mut tunnel).await.is_err());
+        assert!(told.get() > before);
+        drop(talk.join().unwrap());
+        assert_eq!(tunnel.await.end, End::Closed);
+    });
+}
+
+#[test]
+fn a_tunnel_that_is_broken_off_here_ends_at_once() {
+    rt::block_on(async {
+        let (a, mut client) = pair().await;
+        let (b, mut server) = pair().await;
+        let handle = a.handle();
+        rt::spawn(async move {
+            rt::sleep(SHORT).await;
+            handle.part(rt::Parting::Reset);
+        });
+        let talk = std::thread::spawn(move || {
+            chat(&mut client, &mut server, 3);
+            std::thread::sleep(IDLE);
+        });
+        let began = Instant::now();
+        let stats = pipe(&a, &b, IDLE * 2, |_, _| {}).await;
+        assert_eq!((stats.end, stats.up, stats.down), (End::ClientLost, 12, 12));
+        assert!(began.elapsed() < IDLE);
+        drop(talk);
+    });
+}
+
+#[test]
+fn what_is_given_up_in_the_middle_is_counted_and_leaves_nothing_behind() {
+    use std::cell::Cell;
+    rt::block_on(async {
+        let free = rt::buf_pool().handed_out();
+        let (a, client) = pair().await;
+        let (b, server) = pair().await;
+        let sum = Cell::new(0);
+        // Nobody reads at the other end, so that something is always on its way.
+        let mut writer = client.try_clone().unwrap();
+        let writes = std::thread::spawn(move || {
+            let mut sent = 0;
+            while let Ok(n) = writer.write(&[1; 50_000]) {
+                sent += n;
+            }
+            sent
+        });
+        assert!(rt::timeout(SHORT, pipe(&a, &b, IDLE, |_, n| sum.set(sum.get() + n))).await.is_err());
+        assert!(sum.get() > 0);
+        assert_eq!(rt::buf_pool().handed_out(), free);
+        drop((a, b, server));
+        assert!(writes.join().unwrap() as u64 >= sum.get());
+        drop(client);
+    });
+}

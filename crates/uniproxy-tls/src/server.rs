@@ -344,6 +344,16 @@ impl TlsStream {
         self.eng.recv_first(buf).await
     }
 
+    /// See `AsyncStream::may_post`.
+    pub fn may_post(&self, n: usize) -> bool {
+        self.eng.may_post(n)
+    }
+
+    /// See `AsyncStream::post`.
+    pub fn post(&self, buf: Buf) -> Result<(), Buf> {
+        self.eng.post(buf)
+    }
+
     /// Encrypts and sends all of `buf`. On return `buf` is advanced past what was sent.
     pub async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf) {
         self.eng.send_all(buf).await

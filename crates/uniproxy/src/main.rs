@@ -115,6 +115,7 @@ fn serve(args: &Args, worker: bool, started: std::time::Instant) -> Result<(), S
     let _ = lifecycle::HARD_STOP.set(config.run.hard_stop_after);
     let room = open_files::divide(&config)?;
     config.limits.max_connections = room.connections;
+    uniproxy_rt::limit_pipes(room.pipes.div_ceil(args.threads.max(1)));
     let [client, server] = sockopts::buffers(&config);
     uniproxy_io::sockbuf::set(client, server);
     // Without a master this process writes the pid file; a worker never does.

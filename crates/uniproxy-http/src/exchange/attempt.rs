@@ -5,7 +5,7 @@ use std::pin::pin;
 
 use uniproxy_buf::Buf;
 use uniproxy_h1::{Status, parse_response};
-use uniproxy_rt as rt;
+use uniproxy_rt::{self as rt, AsyncStream as _};
 
 use super::acquire::{Acquired, Choice, Kept, Tries};
 use super::respond::{Answered, Asked, respond};
@@ -140,8 +140,13 @@ fn parses(head: &[u8], w: &Worker) -> bool {
 /// Sends the request and waits for the response head.
 async fn attempt<O: Outlet>(out: &mut O, request: &Request, conn: &Acquired, plan: &Plan, w: &Worker) -> Result<GotHead, Miss> {
     let bytes = request.bytes_for(conn.server.transport().addr, plan, w);
-    match send(&conn.server, bytes, plan.times.idle.into()).await {
-        Ok(_) => {}
+    // All that is waited for is the answer.
+    let sent = match conn.server.post(bytes) {
+        Ok(()) => Ok(()),
+        Err(bytes) => send(&conn.server, bytes, plan.times.idle.into()).await.map(drop),
+    };
+    match sent {
+        Ok(()) => {}
         Err(BodyError::SinkTimeout) => return Err(Miss::Timeout),
         // An HTTP/2 server can end a request that it has not read to its end, with an answer or
         // without: reading tells.
@@ -149,7 +154,7 @@ async fn attempt<O: Outlet>(out: &mut O, request: &Request, conn: &Acquired, pla
         Err(BodyError::Sink) if conn.server.is_http2() => {}
         Err(_) => return Err(Miss::NotSent),
     }
-    let mut buf = Some(rt::buf_pool().get());
+    let mut buf = Some(w.sizes[plan.route].buf(out.takes_pipes() && conn.server.takes_pipes()));
     let mut interims = Interims::new(plan, w);
     loop {
         let len = read_head(&conn.server, &mut buf, w.svc.opts.max_response_head, plan.times.request).await.map_err(|e| match e {

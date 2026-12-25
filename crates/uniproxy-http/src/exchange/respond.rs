@@ -12,7 +12,7 @@ use uniproxy_core::pace::{Pace, Way};
 use uniproxy_core::sessions::Session;
 use uniproxy_h1::{BodyKind, Header, Limits, Method, Response, Status, Version, connection_tokens, parse_response, response_body};
 use uniproxy_route::RouteId;
-use uniproxy_rt::{self as rt, Parting, note};
+use uniproxy_rt::{self as rt, AsyncStream as _, Parting, note};
 use uniproxy_rules::{Bandwidth, Suspend, TimeoutKind, Verdict};
 
 use super::acquire::Acquired;
@@ -100,6 +100,7 @@ pub(super) async fn respond<O: Outlet>(
     if upgrade && !(plan.upgrade && takes_up(&plan.offers, resp.headers)) {
         return Err(BAD);
     }
+    w.sizes[plan.route].learn(head_len, kind);
     ex.status = resp.status;
     ex.answer = Some(Answer { status: resp.status, version: version_of(server, &resp) });
     if let Some(back) = &mut ex.back {
@@ -310,6 +311,7 @@ pub(super) async fn respond<O: Outlet>(
         && !cut_request
         && kind != BodyKind::UntilClose
         && w.svc.site_ext[plan.site].options.connection == uniproxy_config::model::ConnMode::KeepAlive
+        && !server.has_posted()
         && buf.as_ref().is_some_and(|b| b.is_empty());
     Ok(Passed { client_open: !close_client, server_clean, cut_request })
 }

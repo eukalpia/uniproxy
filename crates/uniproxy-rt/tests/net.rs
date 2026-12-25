@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::future::Future;
+use std::io::Read;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,7 +10,7 @@ use std::time::Duration;
 
 use uniproxy_buf::Buf;
 use uniproxy_io::sock::{self, ListenOpts};
-use uniproxy_rt::{self as rt, TcpListener, TcpStream};
+use uniproxy_rt::{self as rt, AsyncStream, TcpListener, TcpStream};
 
 fn local() -> std::net::SocketAddr {
     "127.0.0.1:0".parse().unwrap()
@@ -384,5 +385,85 @@ fn a_client_of_ipv4_on_a_socket_of_both_versions_has_its_own_address() {
             assert_eq!((peer.ip().unwrap().is_ipv4(), s.bound_to().unwrap().ip().unwrap().is_ipv4()), (ipv4, ipv4), "{to}: {peer}");
             drop(c);
         }
+    });
+}
+
+/// Runs `f` as one of many tasks, so that what it sends goes out with what the others send.
+async fn in_a_batch<T: 'static>(f: impl Future<Output = T> + 'static) -> T {
+    for _ in 0..16 {
+        rt::spawn(async {
+            for _ in 0..100_000 {
+                rt::yield_now().await;
+            }
+        });
+    }
+    let (result, done) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(false)));
+    let (to, over) = (result.clone(), done.clone());
+    rt::spawn(async move {
+        rt::yield_now().await;
+        to.set(Some(f.await));
+        over.set(true);
+    });
+    while !done.get() {
+        rt::sleep(Duration::from_millis(1)).await;
+    }
+    result.take().expect("it is done")
+}
+
+#[test]
+fn what_is_posted_goes_before_what_is_sent_after_it() {
+    rt::block_on(async {
+        let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let at = l.local_addr().unwrap();
+        let reader = std::thread::spawn(move || {
+            let mut all = Vec::new();
+            std::net::TcpStream::connect(at).unwrap().read_to_end(&mut all).unwrap();
+            all
+        });
+        let (s, _) = l.accept().await.unwrap();
+        in_a_batch(async move {
+            let piece = |b: u8, n: usize| Buf::from_vec(vec![b; n]);
+            // More than the socket takes at once, and all three ways to send behind it.
+            s.post(piece(b'a', 4_000_000)).expect("nothing is under way");
+            assert!(s.has_posted());
+            assert!(s.post(piece(b'x', 1)).is_err(), "one at a time");
+            s.send_all(piece(b'b', 10)).await.0.unwrap();
+            assert!(!s.has_posted());
+            s.post(piece(b'c', 3_000_000)).unwrap();
+            assert_eq!(s.send_parts([b"d", b"e"]).await.unwrap(), 2);
+            s.post(piece(b'f', 3_000_000)).unwrap();
+            // Given up while it waits: what was posted goes all the same.
+            {
+                let mut given_up = std::pin::pin!(s.send_all(piece(b'x', 5)));
+                assert!(std::future::poll_fn(|cx| Poll::Ready(given_up.as_mut().poll(cx).is_pending())).await);
+            }
+            AsyncStream::settle(&s).await;
+        })
+        .await;
+        while !reader.is_finished() {
+            rt::sleep(Duration::from_millis(2)).await;
+        }
+        let all = reader.join().unwrap();
+        let expected = [vec![b'a'; 4_000_000], vec![b'b'; 10], vec![b'c'; 3_000_000], b"de".to_vec(), vec![b'f'; 3_000_000]].concat();
+        assert!(all == expected, "{} bytes of {}", all.len(), expected.len());
+    });
+}
+
+#[test]
+fn who_posts_to_a_broken_connection_hears_of_it_when_receiving() {
+    rt::block_on(async {
+        let l = TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let client = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (s, _) = l.accept().await.unwrap();
+        drop(client);
+        let got = in_a_batch(async move {
+            let _ = s.post(Buf::from_vec(vec![1; 100]));
+            let first = s.recv(rt::buf_pool().get()).await.0;
+            // It has gone, whatever the system says first.
+            assert!(!s.has_posted());
+            first
+        })
+        .await;
+        assert!(matches!(got, Ok(0) | Err(_)), "{got:?}");
     });
 }

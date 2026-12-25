@@ -15,6 +15,10 @@ pub(crate) struct TxLock {
 pub(crate) struct TxGuard<'a>(&'a TxLock);
 
 impl TxLock {
+    pub(crate) fn is_held(&self) -> bool {
+        self.held.get()
+    }
+
     /// Takes the lock if it is free; never waits.
     pub(crate) fn try_lock(&self) -> Option<TxGuard<'_>> {
         if self.held.get() {

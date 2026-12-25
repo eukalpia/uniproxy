@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 use uniproxy_config::model::{Address, BackendTls, Sni};
-use uniproxy_rt::{self as rt, AsyncStream, TcpStream};
+use uniproxy_rt::{self as rt, AsyncStream, Pipe, TcpStream};
 use uniproxy_tls::{ClientConfig, ServerName, TlsClientStream};
 
 use crate::announce::Announce;
@@ -202,6 +202,39 @@ impl AsyncStream for Upstream {
         match &self.link.transport {
             Transport::Plain(s) => AsyncStream::shutdown_write(s).await,
             Transport::Tls(s) => s.shutdown_write().await,
+        }
+    }
+    fn post(&self, buf: Buf) -> Result<(), Buf> {
+        match self.as_tcp() {
+            Some(s) => s.post(buf),
+            None => Err(buf),
+        }
+    }
+    fn has_posted(&self) -> bool {
+        self.as_tcp().is_some_and(TcpStream::has_posted)
+    }
+    fn as_tcp(&self) -> Option<&TcpStream> {
+        match &self.link.transport {
+            Transport::Plain(s) => Some(s),
+            Transport::Tls(_) => None,
+        }
+    }
+    fn is_cut(&self) -> bool {
+        self.link.fate.why().is_some()
+    }
+    fn takes_pipes(&self) -> bool {
+        self.as_tcp().is_some()
+    }
+    async fn fill(&self, pipe: &mut Pipe, most: usize) -> io::Result<usize> {
+        match &self.link.transport {
+            Transport::Plain(s) => self.link.read(s.fill(pipe, most).await),
+            Transport::Tls(_) => Err(io::ErrorKind::Unsupported.into()),
+        }
+    }
+    async fn drain(&self, pipe: &mut Pipe) -> io::Result<usize> {
+        match &self.link.transport {
+            Transport::Plain(s) => s.drain(pipe).await,
+            Transport::Tls(_) => Err(io::ErrorKind::Unsupported.into()),
         }
     }
 }

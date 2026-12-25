@@ -16,12 +16,19 @@ const OTHERS: u64 = 1024;
 /// For the files that the sites send, which stay open between requests.
 const FILES: u64 = 4096;
 
+/// For the pipes that large bodies go through, each of which has two ends.
+const PIPES: u64 = 2048;
+
+/// With fewer files than this there are no pipes: clients come first, and bodies can be copied.
+const FEW: u64 = 8192;
+
 /// What may be open at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Room {
     pub connections: u32,
     /// Files that a site sends.
     pub files: usize,
+    pub pipes: usize,
 }
 
 /// Sets the limit on open files and says what may be open at once under it: the connections that
@@ -33,7 +40,7 @@ pub(crate) fn divide(config: &Config) -> Result<Room, String> {
     let (run, wanted) = (&config.run, config.limits.max_connections);
     let mut routes = config.sites.iter().flat_map(|site| &site.routes);
     let files = routes.any(|r| matches!(&r.action, Action::Proxy(p) if p.files.is_some()));
-    let needed = u64::from(wanted) * PER_CONNECTION + OTHERS + if files { FILES } else { 0 };
+    let needed = u64::from(wanted) * PER_CONNECTION + OTHERS + of(files, FILES) + of(cfg!(target_os = "linux"), PIPES);
     if run.max_open_files.is_some() || run.open_files_hard.is_some() {
         match rlimit::set_open_files(run.max_open_files, run.open_files_hard) {
             Ok(()) => {}
@@ -46,24 +53,29 @@ pub(crate) fn divide(config: &Config) -> Result<Room, String> {
         None => rlimit::raise_open_files(needed.min(run.open_files_hard.unwrap_or(u64::MAX))),
     };
     let limit = limit.map_err(|e| format!("the limit on open files: {e}"))?;
-    let Room { connections: fit, files } = room(limit, files);
+    let Room { connections: fit, files, pipes } = room(limit, files, cfg!(target_os = "linux"));
     if fit >= wanted {
-        return Ok(Room { connections: wanted, files });
+        return Ok(Room { connections: wanted, files, pipes });
     }
     let short = format!("{limit} open files are allowed, and limits.max_connections: {wanted} takes {needed}");
     if run.strict_limits {
         return Err(format!("run.strict_limits: {short}"));
     }
     note!("note: {short}: at most {fit} connections at once, the others wait (ulimit -n, LimitNOFILE=, run.max_open_files)");
-    Ok(Room { connections: fit, files })
+    Ok(Room { connections: fit, files, pipes })
+}
+
+fn of(there: bool, n: u64) -> u64 {
+    if there { n } else { 0 }
 }
 
 /// What fits under a limit of `limit` open files.
-fn room(limit: u64, files: bool) -> Room {
+fn room(limit: u64, files: bool, pipes: bool) -> Room {
     let others = OTHERS.min(limit / 4);
-    let files = if files { FILES.min(limit / 8) } else { 0 };
-    let connections = u32::try_from((limit - others - files) / PER_CONNECTION).unwrap_or(u32::MAX).max(1);
-    Room { connections, files: files as usize }
+    let files = of(files, FILES.min(limit / 8));
+    let pipes = of(pipes && limit >= FEW, PIPES.min(limit / 16));
+    let connections = u32::try_from((limit - others - files - pipes) / PER_CONNECTION).unwrap_or(u32::MAX).max(1);
+    Room { connections, files: files as usize, pipes: pipes as usize / 2 }
 }
 
 #[cfg(test)]
@@ -73,8 +85,8 @@ mod tests {
     #[test]
     fn connections_leave_room_for_the_rest() {
         let alone = |limit| {
-            let Room { connections, files } = room(limit, false);
-            assert_eq!(files, 0);
+            let Room { connections, files, pipes } = room(limit, false, false);
+            assert_eq!((files, pipes), (0, 0));
             connections
         };
         assert_eq!(alone(201_024), 100_000);
@@ -82,12 +94,13 @@ mod tests {
         assert_eq!(alone(256), 96);
         assert_eq!(alone(0), 1);
         assert_eq!(alone(u64::MAX), u32::MAX);
-        assert_eq!(room(205_120, true), Room { connections: 100_000, files: 4096 });
-        assert_eq!(room(1024, true), Room { connections: 320, files: 128 });
+        assert_eq!(room(205_120, true, false), Room { connections: 100_000, files: 4096, pipes: 0 });
+        assert_eq!(room(207_168, true, true), Room { connections: 100_000, files: 4096, pipes: 1024 });
+        assert_eq!(room(1024, true, true), Room { connections: 320, files: 128, pipes: 0 });
         for limit in [3, 64, 1000, 4096, 65_536, 1 << 20] {
-            for files in [false, true] {
-                let Room { connections, files } = room(limit, files);
-                assert!(u64::from(connections) * PER_CONNECTION + (files as u64) < limit, "{limit}");
+            for (files, pipes) in [(false, false), (true, false), (true, true)] {
+                let Room { connections, files, pipes } = room(limit, files, pipes);
+                assert!(u64::from(connections) * PER_CONNECTION + (files + 2 * pipes) as u64 <= limit, "{limit}");
             }
         }
     }

@@ -10,12 +10,13 @@ use std::cell::Cell;
 use std::future::{Future, poll_fn};
 use std::io::ErrorKind;
 use std::pin::{Pin, pin};
+use std::rc::Rc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use uniproxy_config::model::{TcpTimeouts, Timeouts};
 use uniproxy_buf::Buf;
-use uniproxy_rt::{self as rt, AsyncStream};
+use uniproxy_rt::{self as rt, AsyncStream, Flow, Over, Stage, TcpStream};
 
 use crate::pace::{Pace, Way};
 
@@ -84,42 +85,72 @@ impl From<&Timeouts> for Patience {
     }
 }
 
-/// What one direction waits for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Waits {
-    /// Its source has to send something.
-    Source,
-    /// Its sink has to take something.
-    Sink,
-    /// It is over.
-    Nothing,
-}
+/// How often the bytes of a tunnel are counted that nobody is woken for.
+const COUNTED: Duration = Duration::from_secs(1);
 
-/// The two directions, and when a byte last moved.
+/// The two directions.
 struct Course {
-    up: Cell<Waits>,
-    down: Cell<Waits>,
-    last: Cell<Instant>,
+    up: Rc<Flow>,
+    down: Rc<Flow>,
 }
 
 impl Course {
     /// When the silence is too long, and whose silence that is.
     fn ends(&self, p: &Patience) -> (Instant, End) {
-        let (up, down) = (self.up.get(), self.down.get());
-        let client = if down == Waits::Nothing { p.client_fin } else { p.client };
-        let server = if up == Waits::Nothing { p.server_fin } else { p.server };
-        let of_server = down == Waits::Source || up == Waits::Sink;
-        let of_client = up == Waits::Source || down == Waits::Sink;
+        let (up, down) = (self.up.stage(), self.down.stage());
+        let client = if down == OVER { p.client_fin } else { p.client };
+        let server = if up == OVER { p.server_fin } else { p.server };
+        let of_server = down == Stage::Source || up == Stage::Sink;
+        let of_client = up == Stage::Source || down == Stage::Sink;
+        let last = self.up.last().max(self.down.last());
         match of_server && !(of_client && client <= server) {
-            true => (self.last.get() + server, End::ServerIdle),
-            false => (self.last.get() + client, End::ClientIdle),
+            true => (last + server, End::ServerIdle),
+            false => (last + client, End::ClientIdle),
         }
+    }
+
+    /// Whether it is told when something moves.
+    fn tells(&self, tells: bool) {
+        self.up.tells(tells);
+        self.down.tells(tells);
+    }
+}
+
+const OVER: Stage = Stage::Over(Over::End);
+
+/// Tells `count` about the bytes that have moved since it was told last.
+struct Counted<'a, C: Fn(Way, u64)> {
+    course: &'a Course,
+    told: [Cell<u64>; 2],
+    count: C,
+}
+
+impl<C: Fn(Way, u64)> Counted<'_, C> {
+    /// Whether there were any.
+    fn news(&self) -> bool {
+        let flows = [(Way::Up, &self.course.up), (Way::Down, &self.course.down)];
+        let mut any = false;
+        for ((way, flow), told) in flows.into_iter().zip(&self.told) {
+            let n = flow.moved() - told.replace(flow.moved());
+            if n > 0 {
+                (self.count)(way, n);
+                any = true;
+            }
+        }
+        any
+    }
+}
+
+/// Also when the tunnel is given up in the middle.
+impl<C: Fn(Way, u64)> Drop for Counted<'_, C> {
+    fn drop(&mut self) {
+        self.news();
     }
 }
 
 /// Forwards `client` ⇄ `server` until both sides close, one fails, or the pair is idle.
-/// `count` is told about all bytes as they come. The caller closes both sockets afterwards (by
-/// dropping them).
+/// `count` is told about all bytes: as they come, or once a second. The caller closes both sockets
+/// afterwards (by dropping them).
 pub async fn pipe<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, patience: impl Into<Patience>, count: impl Fn(Way, u64)) -> Stats {
     pipe_at(client, server, patience, &Pace::default(), count).await
 }
@@ -127,15 +158,15 @@ pub async fn pipe<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, patien
 /// [`pipe`] under the bandwidth limits of `pace`.
 pub async fn pipe_at<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, patience: impl Into<Patience>, pace: &Pace, count: impl Fn(Way, u64)) -> Stats {
     let patience = patience.into();
-    let course = Course { up: Cell::new(Waits::Source), down: Cell::new(Waits::Source), last: Cell::new(Instant::now()) };
-    let (moved_up, moved_down) = (Cell::new(0), Cell::new(0));
-    let moved = |way, sum: &Cell<u64>, n| {
-        sum.set(sum.get() + n);
-        count(way, n);
-    };
-    let (from_client, from_server) = ([End::ClientLost, End::ServerLost], [End::ServerLost, End::ClientLost]);
-    let mut up = pin!(one_way(client, server, from_client, (&course.up, &course.last), (pace, Way::Up), |n| moved(Way::Up, &moved_up, n)));
-    let mut down = pin!(one_way(server, client, from_server, (&course.down, &course.last), (pace, Way::Down), |n| moved(Way::Down, &moved_down, n)));
+    let course = Course { up: Rc::new(rt::flow()), down: Rc::new(rt::flow()) };
+    let counted = Counted { course: &course, told: Default::default(), count };
+    let mut up = pin!(one_way(client, server, [End::ClientLost, End::ServerLost], &course.up, (pace, Way::Up)));
+    let mut down = pin!(one_way(server, client, [End::ServerLost, End::ClientLost], &course.down, (pace, Way::Down)));
+    // Where the event loop does the work, this task is told of the first bytes after a silence, and counts
+    // once a second until the next one.
+    let alone = client.as_tcp().is_some() && server.as_tcp().is_some();
+    course.tells(alone);
+    let (mut next_count, mut heard) = (None, false);
     // One timer per connection, set again only when it fires (HAProxy keeps a single
     // expiry date per stream the same way) or when it would be late, instead of a timer per recv.
     let (mut set_for, _) = course.ends(&patience);
@@ -152,90 +183,186 @@ pub async fn pipe_at<A: AsyncStream, B: AsyncStream>(client: &A, server: &B, pat
         {
             down_res = Some(r);
         }
+        heard |= counted.news();
         match (up_res, down_res) {
             (Some(End::Closed), Some(End::Closed)) => return Poll::Ready(End::Closed),
             (Some(lost), _) | (_, Some(lost)) if lost != End::Closed => return Poll::Ready(lost),
             _ => {}
         }
+        if alone && heard && next_count.is_none() {
+            course.tells(false);
+            next_count = Some(rt::now() + COUNTED);
+        }
         loop {
-            let (at, _) = course.ends(&patience);
+            let (idle, _) = course.ends(&patience);
+            let at = next_count.map_or(idle, |count: Instant| count.min(idle));
             if at < set_for {
                 (set_for, timer) = (at, rt::sleep_until(at));
             }
             if Pin::new(&mut timer).poll(cx).is_pending() {
                 return Poll::Pending;
             }
-            let (at, end) = course.ends(&patience);
-            if at <= Instant::now() {
+            let now = Instant::now();
+            let (idle, end) = course.ends(&patience);
+            if idle <= now {
                 return Poll::Ready(end);
             }
+            if next_count.is_some_and(|count| count <= now) {
+                let goes_on = std::mem::take(&mut heard);
+                course.tells(!goes_on);
+                next_count = goes_on.then(|| now + COUNTED);
+            }
+            let at = next_count.map_or(idle, |count| count.min(idle));
             (set_for, timer) = (at, rt::sleep_until(at));
         }
     })
     .await;
-    Stats { up: moved_up.get(), down: moved_down.get(), end }
+    Stats { up: course.up.moved(), down: course.down.moved(), end }
 }
 
-/// Copies `from` → `to` until EOF, and then half-closes `to`. Tells `moved` about the bytes.
-/// Returns `Closed`, or which of the two is `lost`.
-async fn one_way<F: AsyncStream, T: AsyncStream>(
-    from: &F,
-    to: &T,
-    lost: [End; 2],
-    (waits, last): (&Cell<Waits>, &Cell<Instant>),
-    (pace, way): (&Pace, Way),
-    moved: impl Fn(u64),
-) -> End {
-    let [from_lost, to_lost] = lost;
+/// Passes on what comes `from` → `to` until its end, and then half-closes `to`. Returns `Closed`, or
+/// which of the two is `lost`.
+async fn one_way<F: AsyncStream, T: AsyncStream>(from: &F, to: &T, [from_lost, to_lost]: [End; 2], flow: &Rc<Flow>, (pace, way): (&Pace, Way)) -> End {
+    let over = match (from.as_tcp(), to.as_tcp()) {
+        (Some(from), Some(to)) if !pace.limits(way) => loop {
+            match from.serve(to, flow).await {
+                // Boxed: most tunnels carry little at a time.
+                Over::Much => {
+                    if let Some(over) = Box::pin(much(from, to, flow)).await {
+                        break over;
+                    }
+                }
+                over => break over,
+            }
+        },
+        _ => copy(from, to, flow, (pace, way)).await,
+    };
+    flow.set_stage(OVER);
+    match over {
+        // An end that we have made ourselves is not the end of what the peer had to say.
+        Over::End if from.is_cut() => from_lost,
+        Over::End => match to.shutdown_write().await {
+            // Not connected: it has closed as well, which the other direction finds out.
+            Err(e) if e.kind() != ErrorKind::NotConnected => to_lost,
+            _ => End::Closed,
+        },
+        Over::SinkLost => to_lost,
+        Over::SourceLost | Over::Much => from_lost,
+    }
+}
+
+/// Less than this at a time is not much,
+const LITTLE: usize = 8 * 1024;
+/// when it happens as often one after the other: what is large comes in pieces, and the last one may be
+/// small.
+const OFTEN: u32 = 4;
+
+/// The part of [`one_way`] for what comes in large pieces: through a pipe of the system, which copies
+/// nothing, or else in large buffers. `None`: not much comes any more.
+async fn much(from: &TcpStream, to: &TcpStream, flow: &Flow) -> Option<Over> {
+    let came = |n| {
+        flow.came(n);
+        flow.moves(rt::now());
+        flow.set_stage(Stage::Sink);
+    };
+    let mut pipe = rt::pipe();
+    let mut works = false;
+    let mut little = 0;
+    let mut goes_out = |n| {
+        little = if n < LITTLE { little + 1 } else { 0 };
+        little == OFTEN
+    };
+    while let Some(p) = &mut pipe {
+        flow.set_stage(Stage::Source);
+        let n = match from.fill(p, rt::PIPE_MOST).await {
+            Ok(0) => return Some(Over::End),
+            Ok(n) => n,
+            Err(e) if !works && rt::lacks_pipes(&e) => {
+                rt::give_up_pipes();
+                pipe = None;
+                continue;
+            }
+            Err(_) => return Some(Over::SourceLost),
+        };
+        works = true;
+        came(n);
+        while p.holds() > 0 {
+            if !matches!(to.drain(p).await, Ok(n) if n > 0) {
+                return Some(Over::SinkLost);
+            }
+            flow.moves(rt::now());
+        }
+        if goes_out(n) {
+            return None;
+        }
+    }
+    let mut buf = rt::large_buf().unwrap_or_else(|| rt::buf_pool().get());
+    loop {
+        flow.set_stage(Stage::Source);
+        let (got, b) = from.recv(buf).await;
+        buf = b;
+        let n = match got {
+            Ok(0) => return Some(Over::End),
+            Ok(n) => n,
+            Err(_) => return Some(Over::SourceLost),
+        };
+        came(n);
+        let (sent, b) = to.send_all(buf).await;
+        buf = b;
+        if sent.is_err() {
+            return Some(Over::SinkLost);
+        }
+        flow.moves(rt::now());
+        buf.clear();
+        if goes_out(n) {
+            return None;
+        }
+    }
+}
+
+/// The part of [`one_way`] for streams that are more than a socket, and for limited ones.
+async fn copy<F: AsyncStream, T: AsyncStream>(from: &F, to: &T, flow: &Flow, (pace, way): (&Pace, Way)) -> Over {
     // The other direction may wait for its turn, which is later than now.
-    let moves = |at: Instant| last.set(last.get().max(at));
+    let moves = |at: Instant| flow.moves(at);
     let mut buf = rt::buf_pool().get();
     loop {
-        waits.set(Waits::Source);
+        flow.set_stage(Stage::Source);
         let (r, b) = from.recv(buf).await;
         buf = b;
-        match r {
-            Ok(0) => {
-                waits.set(Waits::Nothing);
-                return match to.shutdown_write().await {
-                    // Not connected: it has closed as well, which the other direction finds out.
-                    Err(e) if e.kind() != ErrorKind::NotConnected => to_lost,
-                    _ => End::Closed,
-                };
+        let n = match r {
+            Ok(0) => return Over::End,
+            Ok(n) => n,
+            Err(_) => return Over::SourceLost,
+        };
+        moves(rt::now());
+        flow.set_stage(Stage::Sink);
+        flow.came(n);
+        let filled = buf.spare_mut().is_empty();
+        while pace.limits(way) && !buf.is_empty() {
+            let n = pace.some(way, buf.len(), moves).await;
+            if n == buf.len() {
+                break;
             }
-            Ok(n) => {
-                moves(rt::now());
-                waits.set(Waits::Sink);
-                moved(n as u64);
-                let filled = buf.spare_mut().is_empty();
-                while pace.limits(way) && !buf.is_empty() {
-                    let n = pace.some(way, buf.len(), moves).await;
-                    if n == buf.len() {
-                        break;
-                    }
-                    let piece = Buf::from_vec(buf.as_slice()[..n].to_vec());
-                    buf.advance(n);
-                    if to.send_all(piece).await.0.is_err() {
-                        return to_lost;
-                    }
-                    moves(rt::now());
-                }
-                let (r, b) = to.send_all(buf).await;
-                buf = b;
-                if r.is_err() {
-                    return to_lost;
-                }
-                moves(rt::now());
-                buf.clear();
-                // Much at once gets a larger buffer until less comes: there are not many of them,
-                // and a tunnel can last for hours.
-                if buf.capacity() < rt::LARGE_BUF_SIZE && filled {
-                    buf = rt::large_buf().unwrap_or(buf);
-                } else if buf.capacity() == rt::LARGE_BUF_SIZE && n <= rt::LARGE_BUF_SIZE / 4 {
-                    buf = rt::buf_pool().get();
-                }
+            let piece = Buf::from_vec(buf.as_slice()[..n].to_vec());
+            buf.advance(n);
+            if to.send_all(piece).await.0.is_err() {
+                return Over::SinkLost;
             }
-            Err(_) => return from_lost,
+            moves(rt::now());
+        }
+        let (r, b) = to.send_all(buf).await;
+        buf = b;
+        if r.is_err() {
+            return Over::SinkLost;
+        }
+        moves(rt::now());
+        buf.clear();
+        // Much at once gets a larger buffer until less comes: there are not many of them,
+        // and a tunnel can last for hours.
+        if buf.capacity() < rt::LARGE_BUF_SIZE && filled {
+            buf = rt::large_buf().unwrap_or(buf);
+        } else if buf.capacity() == rt::LARGE_BUF_SIZE && n <= rt::LARGE_BUF_SIZE / 4 {
+            buf = rt::buf_pool().get();
         }
     }
 }

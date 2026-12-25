@@ -113,9 +113,12 @@ fn the_second_and_third_entries_count_and_can_be_read_by_a_rule() {
         let client = std::thread::spawn(move || {
             let mut first = open(addr);
             assert!(ping(&mut first), "the first connection is served");
-            let mut second = open(addr);
-            let mut byte = [0u8; 1];
-            assert!(matches!(second.read(&mut byte), Ok(0) | Err(_)), "rule reads sc2_conn_cur of the first: refused");
+            // (The refusal may be there before `connect` is back.)
+            let second = TcpStream::connect(addr).and_then(|mut s| {
+                s.set_read_timeout(Some(Duration::from_secs(5)))?;
+                s.read(&mut [0u8; 1])
+            });
+            assert!(matches!(second, Ok(0) | Err(_)), "rule reads sc2_conn_cur of the first: refused");
             drop(first);
         });
         while !client.is_finished() || gate.open() > 0 {

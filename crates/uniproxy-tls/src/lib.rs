@@ -104,6 +104,18 @@ impl uniproxy_rt::AsyncStream for TlsStream {
     async fn send_all(&self, buf: uniproxy_buf::Buf) -> (std::io::Result<()>, uniproxy_buf::Buf) {
         TlsStream::send_all(self, buf).await
     }
+    fn may_post(&self, n: usize) -> bool {
+        TlsStream::may_post(self, n)
+    }
+    fn post(&self, buf: uniproxy_buf::Buf) -> Result<(), uniproxy_buf::Buf> {
+        TlsStream::post(self, buf)
+    }
+    fn has_posted(&self) -> bool {
+        self.tcp().has_posted()
+    }
+    async fn settle(&self) {
+        uniproxy_rt::AsyncStream::settle(self.tcp()).await;
+    }
     async fn shutdown_write(&self) -> std::io::Result<()> {
         TlsStream::shutdown_write(self).await
     }

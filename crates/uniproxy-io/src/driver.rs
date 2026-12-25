@@ -19,11 +19,14 @@
 use std::io::{self, IoSlice};
 use std::net::SocketAddr;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
-use std::time::Duration;
+use std::rc::Rc;
+use std::task::Waker;
+use std::time::{Duration, Instant};
 
 use uniproxy_addr::Addr;
 use uniproxy_buf::Buf;
 
+use crate::flow::{Flow, Over, Passing, Stage};
 use crate::parting::{self, Parting};
 use crate::path::{self, PathState};
 use crate::sock::{self, Sock};
@@ -82,6 +85,8 @@ pub enum Op {
     Ready,
     /// See [`Driver::leaves`].
     Left,
+    /// No operation: who waits for a [`Flow`] is to be woken. (The token means nothing.)
+    Wake(Waker),
 }
 
 /// Readiness reported by a poller for one registered fd.
@@ -117,6 +122,7 @@ enum ReadOp {
     Recv { token: Token, buf: Buf, stream: bool },
     Datagrams { token: Token, buf: Buf, longest: usize },
     Ready(Token),
+    Flow { to: SockKey, flow: Rc<Flow> },
 }
 
 enum WriteOp {
@@ -124,6 +130,9 @@ enum WriteOp {
     Send(Token, Buf),
     /// Under way: over when the socket becomes writable.
     Connect(Token),
+    Flow(Passing),
+    /// Nobody waits for it, but the next operation does.
+    Posted(Buf, Option<Box<WriteOp>>),
 }
 
 #[derive(Default)]
@@ -145,6 +154,24 @@ struct FdState {
     write: Option<WriteOp>,
 }
 
+impl FdState {
+    /// Whether an operation is under way that somebody waits for.
+    fn writes(&self) -> bool {
+        match &self.write {
+            Some(WriteOp::Posted(_, next)) => next.is_some(),
+            op => op.is_some(),
+        }
+    }
+
+    /// `op` runs once the socket takes something and all that was posted is gone.
+    fn waits_to_write(&mut self, op: WriteOp) {
+        match &mut self.write {
+            Some(WriteOp::Posted(_, next)) => *next = Some(Box::new(op)),
+            write => *write = Some(op),
+        }
+    }
+}
+
 /// One per thread. Not `Send`: the fds it tracks belong to its thread.
 pub struct Driver {
     poller: Poller,
@@ -153,6 +180,10 @@ pub struct Driver {
     dirty: Vec<RawFd>,
     events: Vec<Event>,
     ready: Vec<Completion>,
+    /// What has come of flows in this turn. It goes on when everything has been read.
+    passing: Vec<Passing>,
+    /// The time, once somebody has asked in this turn.
+    clock: Option<Instant>,
     _not_send: std::marker::PhantomData<*const ()>,
 }
 
@@ -164,6 +195,8 @@ impl Driver {
             dirty: Vec::new(),
             events: Vec::new(),
             ready: Vec::new(),
+            passing: Vec::new(),
+            clock: None,
             _not_send: std::marker::PhantomData,
         })
     }
@@ -224,8 +257,8 @@ impl Driver {
     pub fn send_parts_now(&mut self, s: &Sock, parts: &[IoSlice<'_>]) -> Option<io::Result<usize>> {
         let fd = s.as_raw_fd();
         let st = self.registered(fd);
-        debug_assert!(st.write.is_none(), "second write-side op on fd {fd}");
-        if !st.writable {
+        debug_assert!(!st.writes(), "second write-side op on fd {fd}");
+        if !st.writable || st.write.is_some() {
             return None;
         }
         let (r, writable) = send_parts(fd, parts);
@@ -268,8 +301,32 @@ impl Driver {
     /// anything now; [`Driver::writable`] waits until it may.
     pub fn write_now<R>(&mut self, s: &Sock, write: impl FnOnce(BorrowedFd<'_>) -> io::Result<R>) -> Option<io::Result<R>> {
         let st = self.registered(s.as_raw_fd());
-        debug_assert!(st.write.is_none(), "second write-side op on {s:?}");
-        attempt(&mut st.writable, s, write)
+        debug_assert!(!st.writes(), "second write-side op on {s:?}");
+        if st.write.is_some() { None } else { attempt(&mut st.writable, s, write) }
+    }
+
+    /// Takes `buf` over, and sends it with the next `poll`. Nobody is told how that went: who receives on `s`
+    /// hears of a connection that has broken. What is sent after that waits for it. `Err`: this is not the
+    /// time for it, as something waits to be sent already or the peer has left.
+    pub fn post(&mut self, s: &Sock, buf: Buf) -> Result<(), Buf> {
+        if !self.may_post(s) {
+            return Err(buf);
+        }
+        let fd = s.as_raw_fd();
+        self.fds[fd as usize].write = Some(WriteOp::Posted(buf, None));
+        self.run_soon(fd);
+        Ok(())
+    }
+
+    /// Whether [`Driver::post`] takes something now.
+    pub fn may_post(&mut self, s: &Sock) -> bool {
+        let st = self.registered(s.as_raw_fd());
+        st.write.is_none() && st.writable && !st.left && !st.ended
+    }
+
+    /// Whether something [posted](Self::post) to `s` is still to be sent.
+    pub fn has_posted(&self, s: &Sock) -> bool {
+        self.fds.get(s.as_raw_fd() as usize).is_some_and(|st| matches!(st.write, Some(WriteOp::Posted(..))))
     }
 
     /// Waits until there may be something to read with [`Driver::read_now`].
@@ -302,15 +359,43 @@ impl Driver {
         }
     }
 
+    /// Passes on what comes on `from` to `to`, until `flow` is over. Nothing else is received on `from` nor
+    /// sent to `to` meanwhile.
+    pub fn serve(&mut self, from: &Sock, to: &Sock, flow: Rc<Flow>) {
+        let to = self.key_of(to);
+        flow.set_stage(Stage::Source);
+        self.submit_read(from.as_raw_fd(), ReadOp::Flow { to, flow });
+    }
+
+    /// No longer serves `flow`. What it had received and not sent is lost.
+    pub fn leave(&mut self, from: &Sock, to: &Sock, flow: &Rc<Flow>) {
+        if let Some(st) = self.fds.get_mut(from.as_raw_fd() as usize)
+            && matches!(&st.read, Some(ReadOp::Flow { flow: of, .. }) if Rc::ptr_eq(of, flow))
+        {
+            st.read = None;
+        }
+        if let Some(st) = self.fds.get_mut(to.as_raw_fd() as usize)
+        {
+            let is_its = |op: &WriteOp| matches!(op, WriteOp::Flow(p) if Rc::ptr_eq(&p.flow, flow));
+            match &mut st.write {
+                Some(WriteOp::Posted(_, next)) => *next = next.take().filter(|op| !is_its(op)),
+                Some(op) if is_its(op) => st.write = None,
+                _ => {}
+            }
+        }
+    }
+
     /// Drops the pending operation `token` of `s`, if any. Its buffer is freed and no
     /// completion is produced. Unknown or finished tokens are ignored.
     pub fn cancel(&mut self, s: &Sock, token: Token) {
         let Some(st) = self.fds.get_mut(s.as_raw_fd() as usize) else { return };
-        if st.read.as_ref().is_some_and(|op| read_token(op) == token) {
+        if st.read.as_ref().is_some_and(|op| read_token(op) == Some(token)) {
             st.read = None;
         }
-        if st.write.as_ref().is_some_and(|op| write_token(op) == token) {
-            st.write = None;
+        match &mut st.write {
+            Some(WriteOp::Posted(_, next)) => *next = next.take().filter(|op| write_token(op) != Some(token)),
+            Some(op) if write_token(op) == Some(token) => st.write = None,
+            _ => {}
         }
     }
 
@@ -406,6 +491,7 @@ impl Driver {
     /// Runs ready operations, waits up to `timeout` (`None` = forever) for events, and
     /// appends finished operations to `out`. Returns early on a notifier wake-up.
     pub fn poll(&mut self, timeout: Option<Duration>, out: &mut Vec<Completion>) -> io::Result<()> {
+        self.clock = None;
         let dirty = std::mem::take(&mut self.dirty);
         for &fd in &dirty {
             self.fds[fd as usize].dirty = false;
@@ -413,10 +499,12 @@ impl Driver {
         }
         self.dirty = dirty;
         self.dirty.clear();
+        self.pass_on();
 
-        let timeout = if self.ready.is_empty() { timeout } else { Some(Duration::ZERO) };
+        let timeout = if self.ready.is_empty() && self.dirty.is_empty() { timeout } else { Some(Duration::ZERO) };
         self.events.clear();
         self.poller.wait(&mut self.events, timeout)?;
+        self.clock = None;
 
         let events = std::mem::take(&mut self.events);
         for ev in &events {
@@ -441,6 +529,7 @@ impl Driver {
             self.run_ops(fd);
         }
         self.events = events;
+        self.pass_on();
 
         out.append(&mut self.ready);
         Ok(())
@@ -482,8 +571,8 @@ impl Driver {
 
     fn submit_write(&mut self, fd: RawFd, op: WriteOp) {
         let st = self.registered(fd);
-        debug_assert!(st.write.is_none(), "second write-side op on fd {fd}");
-        st.write = Some(op);
+        debug_assert!(!st.writes(), "second write-side op on fd {fd}");
+        st.waits_to_write(op);
         if st.writable {
             self.run_soon(fd);
         }
@@ -502,6 +591,11 @@ impl Driver {
             && let Some(op) = st.read.take()
         {
             let step = match op {
+                ReadOp::Flow { to, flow } => {
+                    let from = SockKey { fd, gen_: st.gen_ };
+                    self.take_in(from, to, flow);
+                    return self.run_write(fd);
+                }
                 ReadOp::Recv { token, buf, .. } if st.ended => Step::Done(Completion { token, op: Op::Recv(Err(ended()), buf) }, true),
                 op => do_read(fd, op),
             };
@@ -516,10 +610,20 @@ impl Driver {
                 }
             }
         }
+        self.run_write(fd);
+    }
+
+    fn run_write(&mut self, fd: RawFd) {
+        let st = &mut self.fds[fd as usize];
         if st.writable
             && let Some(op) = st.write.take()
         {
-            match do_write(fd, op) {
+            let step = match op {
+                WriteOp::Flow(p) => return self.give_out(p),
+                WriteOp::Posted(buf, next) => return self.deliver(fd, buf, next),
+                op => do_write(fd, op),
+            };
+            match step {
                 Step::Done(done, ready) => {
                     st.writable = ready;
                     self.ready.push(done);
@@ -533,21 +637,119 @@ impl Driver {
     }
 }
 
+/// What is done without a task.
+impl Driver {
+    /// Sends what was [posted](Self::post), and runs what has waited for that.
+    fn deliver(&mut self, fd: RawFd, mut buf: Buf, next: Option<Box<WriteOp>>) {
+        let st = &mut self.fds[fd as usize];
+        let (sent, writable) = send(fd, buf.as_slice());
+        st.writable = writable;
+        if let Ok(n) = sent {
+            buf.advance(n.unwrap_or(0));
+            if !buf.is_empty() {
+                st.write = Some(WriteOp::Posted(buf, next));
+                return;
+            }
+        }
+        // (A connection that has broken tells so to the next operation as well.)
+        st.write = next.map(|op| *op);
+        if st.write.is_some() {
+            st.writable |= sent.is_err();
+            self.run_write(fd);
+        }
+    }
+
+    fn now(&mut self) -> Instant {
+        *self.clock.get_or_insert_with(Instant::now)
+    }
+
+    fn wake(&mut self, who: Option<Waker>) {
+        self.ready.extend(who.map(|w| Completion { token: 0, op: Op::Wake(w) }));
+    }
+
+    /// Receives for `flow`.
+    fn take_in(&mut self, from: SockKey, to: SockKey, flow: Rc<Flow>) {
+        let st = &mut self.fds[from.fd as usize];
+        if st.ended {
+            return self.wake(flow.ends(Over::SourceLost));
+        }
+        let (got, mut buf, ready) = receive(from.fd, flow.buf(), true);
+        st.readable = ready || (got.is_some() && st.more);
+        match got {
+            None => st.read = Some(ReadOp::Flow { to, flow }),
+            Some(Ok(0)) => self.wake(flow.ends(Over::End)),
+            Some(Err(_)) => self.wake(flow.ends(Over::SourceLost)),
+            Some(Ok(n)) => {
+                flow.came(n);
+                flow.moves(self.now());
+                self.wake(flow.told());
+                let much = flow.overflows(n, buf.spare_mut().is_empty());
+                self.passing.push(Passing { from, to, flow, buf, much });
+            }
+        }
+    }
+
+    /// Sends what has come of all flows.
+    fn pass_on(&mut self) {
+        let mut passing = std::mem::take(&mut self.passing);
+        for p in passing.drain(..) {
+            self.give_out(p);
+        }
+        self.passing = passing;
+    }
+
+    /// Sends what has come of a flow, and receives again when all of it is gone.
+    fn give_out(&mut self, mut p: Passing) {
+        let now = self.now();
+        let Some(st) = self.slot(p.to) else { return self.wake(p.flow.ends(Over::SinkLost)) };
+        if st.writable && st.write.is_none() {
+            let (sent, writable) = send(p.to.fd, p.buf.as_slice());
+            st.writable = writable;
+            match sent {
+                Ok(None) => {}
+                Ok(Some(n)) => {
+                    p.buf.advance(n);
+                    p.flow.moves(now);
+                }
+                Err(_) => return self.wake(p.flow.ends(Over::SinkLost)),
+            }
+        }
+        if !p.buf.is_empty() {
+            // Who is slow to take it must not keep a large buffer.
+            if p.buf.capacity() > 2 * p.buf.len() {
+                p.buf = Buf::from_vec(p.buf.as_slice().to_vec());
+            }
+            debug_assert!(!st.writes(), "second write-side op on fd {}", p.to.fd);
+            p.flow.set_stage(Stage::Sink);
+            st.waits_to_write(WriteOp::Flow(p));
+        } else if p.much {
+            self.wake(p.flow.ends(Over::Much));
+        } else if self.slot(p.from).is_none() {
+            self.wake(p.flow.ends(Over::SourceLost));
+        } else {
+            p.flow.set_stage(Stage::Source);
+            self.submit_read(p.from.fd, ReadOp::Flow { to: p.to, flow: p.flow });
+        }
+    }
+}
+
 impl std::fmt::Debug for Driver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Driver").field("fds", &self.fds.len()).finish()
     }
 }
 
-fn read_token(op: &ReadOp) -> Token {
+fn read_token(op: &ReadOp) -> Option<Token> {
     match op {
-        ReadOp::Accept(t) | ReadOp::Ready(t) | ReadOp::Recv { token: t, .. } | ReadOp::Datagrams { token: t, .. } => *t,
+        ReadOp::Accept(t) | ReadOp::Ready(t) | ReadOp::Recv { token: t, .. } | ReadOp::Datagrams { token: t, .. } => Some(*t),
+        ReadOp::Flow { .. } => None,
     }
 }
 
-fn write_token(op: &WriteOp) -> Token {
+fn write_token(op: &WriteOp) -> Option<Token> {
     match op {
-        WriteOp::Send(t, _) | WriteOp::Connect(t) | WriteOp::Ready(t) => *t,
+        WriteOp::Send(t, _) | WriteOp::Connect(t) | WriteOp::Ready(t) => Some(*t),
+        WriteOp::Flow(_) | WriteOp::Posted(..) => None,
     }
 }
 
@@ -589,6 +791,7 @@ fn do_read(fd: RawFd, op: ReadOp) -> Step<ReadOp> {
             }
             Step::Done(Completion { token, op: Op::Accept(Ok(taken)) }, true)
         }
+        ReadOp::Flow { .. } => unreachable!("`take_in` does it"),
         ReadOp::Ready(token) => Step::Done(Completion { token, op: Op::Ready }, true),
         ReadOp::Recv { token, buf, stream } => match receive(fd, buf, stream) {
             (Some(got), buf, ready) => Step::Done(Completion { token, op: Op::Recv(got, buf) }, ready),
@@ -662,6 +865,8 @@ fn recv_from(fd: RawFd, into: &mut [u8]) -> io::Result<Datagram> {
 
 fn do_write(fd: RawFd, op: WriteOp) -> Step<WriteOp> {
     match op {
+        WriteOp::Flow(_) => unreachable!("`give_out` does it"),
+        WriteOp::Posted(..) => unreachable!("`deliver` does it"),
         WriteOp::Send(token, buf) => {
             let (r, writable) = send(fd, buf.as_slice());
             match r.transpose() {

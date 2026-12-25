@@ -21,6 +21,7 @@ mod disk;
 mod duplex;
 mod facts;
 mod respond;
+mod sizes;
 mod source;
 mod watch;
 
@@ -47,6 +48,7 @@ use crate::timeline::Stages;
 use watch::{Caller, Watch};
 
 pub(crate) use compress::{Coding, CompressReq};
+pub(crate) use sizes::Sizes;
 pub(crate) use source::Source;
 
 /// What happened to one request, for the access log and the statistics.
@@ -319,6 +321,11 @@ pub(crate) trait Intake {
 
 /// The response side of a client: what it gets.
 pub(crate) trait Outlet {
+    /// Whether a large body can go to it through a pipe.
+    fn takes_pipes(&self) -> bool {
+        false
+    }
+
     /// Passes on an interim (1xx) response head.
     async fn interim(&mut self, head: &Response<'_, '_>) -> Result<(), Gone>;
 

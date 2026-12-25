@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use uniproxy_buf::Buf;
 use uniproxy_core::pace::Way;
-use uniproxy_rt as rt;
+use uniproxy_rt::{self as rt, AsyncStream as _};
 
 use super::acquire::{Choice, Kept, Tries};
 use super::attempt::{LEFT, Interims};
@@ -81,7 +81,7 @@ pub(super) async fn run<I: Intake, O: Outlet>(
     let ended = {
         let mut upload = pin!(inn.send_body(&conn.server, request.body, request.sent, &limits, arrived));
         let mut download = pin!(async {
-            let mut buf = Some(rt::buf_pool().get());
+            let mut buf = Some(w.sizes[plan.route].buf(to.out.takes_pipes() && conn.server.takes_pipes()));
             let mut to = Caller { out: &mut *to.out, watch: to.watch.once(&between.sent) };
             let head_len = {
                 let answer = pin!(answer(&conn.server, to.out, &mut buf, w.svc.opts.max_response_head, &between, times.request, Interims::new(plan, w)));

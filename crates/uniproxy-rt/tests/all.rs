@@ -4,6 +4,7 @@
 mod close;
 mod net;
 mod overload;
+mod pipes;
 mod runtime;
 mod time;
 mod unix;

@@ -6,6 +6,8 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -41,9 +43,34 @@ impl Key {
 /// otherwise (`pool_purge_delay`).
 pub(crate) const MAX_AGE: Duration = Duration::from_secs(30);
 
+/// Idle connections, the one used last at the end.
+type List = Rc<RefCell<VecDeque<Idle>>>;
+
 pub struct IdlePool {
-    conns: RefCell<HashMap<Key, VecDeque<Idle>>>,
+    conns: RefCell<HashMap<Key, List>>,
+    /// The same by the number of a server, with the address it had: a request finds its list with that.
+    /// (The numbers are ours, so that nobody can choose them badly.)
+    known: RefCell<HashMap<u64, (Addr, List), BuildHasherDefault<Spread>>>,
     max_idle_per_server: usize,
+}
+
+/// For keys that are numbers in a row.
+#[derive(Default)]
+struct Spread(u64);
+
+impl Hasher for Spread {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|b| self.write_u64(u64::from(*b)));
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        // (The table takes its upper and its lower bits.)
+        self.0 = (self.0 ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(32);
+    }
 }
 
 struct Idle {
@@ -63,7 +90,19 @@ pub(crate) struct Keep {
 
 impl IdlePool {
     pub fn new(max_idle_per_server: usize) -> IdlePool {
-        IdlePool { conns: RefCell::default(), max_idle_per_server }
+        IdlePool { conns: RefCell::default(), known: RefCell::default(), max_idle_per_server }
+    }
+
+    /// The connections to `server` at `addr`.
+    fn list(&self, server: &Server, addr: Addr) -> List {
+        if let Some((at, list)) = self.known.borrow().get(&server.number())
+            && *at == addr
+        {
+            return list.clone();
+        }
+        let list = self.conns.borrow_mut().entry(Key::of(server, addr)).or_default().clone();
+        self.known.borrow_mut().insert(server.number(), (addr, list.clone()));
+        list
     }
 
     /// Most recently used idle connection to `server` that announced `proxy`: a connection whose
@@ -71,8 +110,8 @@ impl IdlePool {
     /// something since, which would be taken for the answer. `checked`: nor has it this moment
     /// (one system call); needed when the request cannot be sent again.
     pub fn take(&self, server: &Server, now: Instant, checked: bool, proxy: Option<&Announce>) -> Option<Upstream> {
-        let mut map = self.conns.borrow_mut();
-        let list = map.get_mut(&Key::of(server, server.addr()))?;
+        let list = self.list(server, server.addr());
+        let mut list = list.borrow_mut();
         // Without PROXY headers the last one always fits. With them the clients share a list, and
         // so its limit: a list for each would let their number decide how many stay open.
         while let Some(i) = list.iter().rposition(|c| c.conn.announced.as_ref() == proxy) {
@@ -99,8 +138,8 @@ impl IdlePool {
         if most == 0 || !conn.rest() {
             return; // dropped: the connection closes
         }
-        let mut map = self.conns.borrow_mut();
-        let list = map.entry(Key::of(server, conn.addr)).or_default();
+        let list = self.list(server, conn.addr);
+        let mut list = list.borrow_mut();
         if list.len() >= most {
             list.pop_front(); // drop the oldest
         }
@@ -110,7 +149,9 @@ impl IdlePool {
     /// Closes the connections that are too old. Nobody asks for one to a server that gets no
     /// requests any more, or that has moved to another address.
     pub fn sweep(&self, now: Instant) {
+        self.known.borrow_mut().clear();
         self.conns.borrow_mut().retain(|_, list| {
+            let mut list = list.borrow_mut();
             list.retain(|c| now < c.until && c.conn.fate().why().is_none());
             !list.is_empty()
         });
@@ -147,7 +188,7 @@ mod tests {
             assert!(idle.take(server, now, false, None).is_none());
 
             idle.put(server, connection().await, now, keep(second * 3));
-            let held = || idle.conns.borrow().values().map(VecDeque::len).collect::<Vec<_>>();
+            let held = || idle.conns.borrow().values().map(|l| l.borrow().len()).collect::<Vec<_>>();
             idle.sweep(now + second);
             assert_eq!(held().iter().sum::<usize>(), 2);
             assert_eq!(idle.take(server, now + second, false, None).map(|c| c.addr), Some(new.into()));

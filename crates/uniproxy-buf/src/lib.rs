@@ -14,7 +14,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 
@@ -22,6 +22,8 @@ struct PoolInner {
     buf_size: usize,
     max_cached: usize,
     free: RefCell<Vec<Box<[u8]>>>,
+    /// Buffers handed out and not given back yet.
+    out: Cell<usize>,
 }
 
 /// A per-thread cache of equally sized buffers. Cloning is cheap and shares the cache.
@@ -38,6 +40,7 @@ impl BufPool {
                 buf_size,
                 max_cached,
                 free: RefCell::new(Vec::new()),
+                out: Cell::new(0),
             }),
         }
     }
@@ -46,6 +49,7 @@ impl BufPool {
     pub fn get(&self) -> Buf {
         let cached = self.inner.free.borrow_mut().pop();
         let data = cached.unwrap_or_else(|| vec![0u8; self.inner.buf_size].into_boxed_slice());
+        self.inner.out.set(self.inner.out.get() + 1);
         Buf {
             data,
             pos: 0,
@@ -59,10 +63,9 @@ impl BufPool {
         self.inner.free.borrow().len()
     }
 
-    /// Buffers handed out and not given back yet, counted by what refers to the cache: this is
-    /// for a pool that was not cloned.
+    /// Buffers handed out and not given back yet.
     pub fn handed_out(&self) -> usize {
-        Rc::strong_count(&self.inner) - 1
+        self.inner.out.get()
     }
 
     /// Capacity of every buffer this pool hands out.
@@ -185,6 +188,7 @@ impl Buf {
 impl Drop for Buf {
     fn drop(&mut self) {
         let Some(pool) = self.pool.take() else { return };
+        pool.out.set(pool.out.get().saturating_sub(1));
         // A buffer of another size can only come from a bug; never let it into the cache.
         if self.data.len() != pool.buf_size {
             return;

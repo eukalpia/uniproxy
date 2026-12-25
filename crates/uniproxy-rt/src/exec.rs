@@ -11,7 +11,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use uniproxy_buf::BufPool;
-use uniproxy_io::{Completion, Driver, Notifier};
+use uniproxy_io::{Completion, Driver, Notifier, Op};
 
 use crate::ops::Ops;
 use crate::time::Timers;
@@ -29,13 +29,14 @@ const AT_ONCE: u32 = 32;
 /// message costs a tenth more time. Fewer are not worth the one more look for events that it takes.
 const FEW: usize = 4;
 
-/// Buffers handed out by [`buf_pool`].
-const BUF_SIZE: usize = 16 * 1024;
-/// Free buffers kept per thread (8 MiB). Larger bursts allocate and free normally.
+/// Buffers handed out by [`buf_pool`]. What peers send in one piece is often 16 KB of something (a TLS
+/// record, a frame, a file), and there is a head to it.
+const BUF_SIZE: usize = 20 * 1024;
+/// Free buffers kept per thread (10 MiB). Larger bursts allocate and free normally.
 const BUF_CACHE: usize = 512;
 /// The size of a [`large_buf`]: for bodies that come fast, four times fewer system calls.
-pub const LARGE_BUF_SIZE: usize = 64 * 1024;
-/// As many are in use at a time per thread, at most: 16 MiB, whatever the clients do.
+pub const LARGE_BUF_SIZE: usize = 80 * 1024;
+/// As many are in use at a time per thread, at most: 20 MiB, whatever the clients do.
 const LARGE_BUF_MOST: usize = 256;
 const LARGE_BUF_CACHE: usize = 32;
 /// Small buffers for message heads ([`small_buf_pool`]): most request heads fit in 2 KiB, so
@@ -44,8 +45,32 @@ const SMALL_BUF_SIZE: usize = 2 * 1024;
 const SMALL_BUF_CACHE: usize = 4096;
 
 /// `(generation << 32) | slot`; `MAIN` is the future passed to `block_on`.
-type TaskId = u64;
+pub(crate) type TaskId = u64;
 const MAIN: TaskId = u64::MAX;
+
+/// Who is to be woken: a task of this thread, which takes no more than its number, or anybody.
+pub(crate) enum Who {
+    Task(TaskId),
+    Other(Waker),
+}
+
+impl Who {
+    /// The same one, for who asks again.
+    pub fn renew(&mut self, cx: &Inner, waker: &Waker) {
+        match self {
+            Who::Task(id) if cx.runs(waker) == Some(*id) => {}
+            Who::Other(w) if w.will_wake(waker) => {}
+            who => *who = cx.who(waker),
+        }
+    }
+
+    pub fn wake(self, cx: &Inner) {
+        match self {
+            Who::Task(id) => schedule_local(cx, id),
+            Who::Other(w) => w.wake(),
+        }
+    }
+}
 
 type BoxFuture = Pin<Box<dyn Future<Output = ()>>>;
 
@@ -121,10 +146,12 @@ pub(crate) struct Inner {
     slept: Cell<Duration>,
     pub pool: BufPool,
     pub small_pool: BufPool,
-    /// Never cloned: its buffers are counted.
     pub large_pool: BufPool,
+    pub pipes: RefCell<crate::pipes::Pipes>,
     tasks: RefCell<Tasks>,
     run_queue: RefCell<VecDeque<TaskId>>,
+    /// The task that runs, and what its waker points to.
+    running: Cell<(TaskId, *const ())>,
     main_woken: Cell<bool>,
     remote: Arc<Remote>,
 }
@@ -133,6 +160,21 @@ impl Inner {
     /// Whether the task that runs may do one more operation at once.
     pub fn may_go_on(&self) -> bool {
         !self.batch.get() && self.has_turns()
+    }
+
+    /// The task that runs, if `waker` is its own.
+    fn runs(&self, waker: &Waker) -> Option<TaskId> {
+        let (id, data) = self.running.get();
+        (data == waker.data() && !data.is_null()).then_some(id)
+    }
+
+    pub fn who(&self, waker: &Waker) -> Who {
+        self.runs(waker).map_or_else(|| Who::Other(waker.clone()), Who::Task)
+    }
+
+    /// Whether many tasks take turns: what they send goes out together.
+    pub fn is_batch(&self) -> bool {
+        self.batch.get()
     }
 
     /// The same for one that has all of a message at hand, which it finishes also in a batch.
@@ -334,15 +376,20 @@ fn enter(f: BoxFuture) -> JoinHandle {
     })
 }
 
-/// The current thread's buffer pool (16 KiB buffers).
+/// The current thread's buffer pool (20 KiB buffers).
 pub fn buf_pool() -> BufPool {
     with(|cx| cx.pool.clone())
 }
 
-/// A 64 KiB buffer for a body that comes faster than an ordinary buffer takes it. `None`: this
+/// An 80 KiB buffer for a body that comes faster than an ordinary buffer takes it. `None`: this
 /// thread has given out as many as it may.
 pub fn large_buf() -> Option<uniproxy_buf::Buf> {
     with(|cx| (cx.large_pool.handed_out() < LARGE_BUF_MOST).then(|| cx.large_pool.get()))
+}
+
+/// One direction of a tunnel between sockets of this thread.
+pub fn flow() -> uniproxy_io::flow::Flow {
+    with(|cx| uniproxy_io::flow::Flow::new(cx.pool.clone(), (cx.large_pool.clone(), LARGE_BUF_MOST), cx.now.get()))
 }
 
 /// How many spawned tasks on this thread panicked (and were dropped instead of taking
@@ -385,11 +432,13 @@ fn run_task(cx: &Inner, id: TaskId) {
         }
     };
     cx.at_once.set(AT_ONCE);
+    cx.running.set((id, waker.data()));
     // A panic in one task (a bug while handling one request) must not take down the
     // thread and every other connection on it: the task is dropped and the loop goes on.
     let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         fut.as_mut().poll(&mut Context::from_waker(&waker)).is_ready()
     }));
+    cx.running.set((MAIN, std::ptr::null()));
     let done = match polled {
         Ok(ready) => ready,
         Err(_) => {
@@ -430,8 +479,10 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
         pool: BufPool::new(BUF_SIZE, BUF_CACHE),
         small_pool: BufPool::new(SMALL_BUF_SIZE, SMALL_BUF_CACHE),
         large_pool: BufPool::new(LARGE_BUF_SIZE, LARGE_BUF_CACHE),
+        pipes: RefCell::default(),
         tasks: RefCell::new(Tasks { slots: Vec::new(), free: Vec::new() }),
         run_queue: RefCell::new(VecDeque::new()),
+        running: Cell::new((MAIN, std::ptr::null())),
         main_woken: Cell::new(true),
         remote: remote.clone(),
     });
@@ -485,8 +536,8 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
             inner.slept.set(inner.slept.get() + now.saturating_duration_since(from));
         }
         let expired = inner.timers.borrow_mut().expire(now);
-        for w in expired {
-            w.wake();
+        for who in expired {
+            who.wake(&inner);
         }
         if shutdown_requested() {
             let waiters = SHUTDOWN_WAITERS.with(|w| std::mem::take(&mut w.borrow_mut().1));
@@ -499,9 +550,12 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
 
 fn dispatch(cx: &Inner, completions: &mut Vec<Completion>) {
     for c in completions.drain(..) {
-        let waker = cx.ops.borrow_mut().finish(c.token, c.op);
-        if let Some(w) = waker {
-            w.wake();
+        let who = match c.op {
+            Op::Wake(waker) => Some(Who::Other(waker)),
+            op => cx.ops.borrow_mut().finish(c.token, op),
+        };
+        if let Some(who) = who {
+            who.wake(cx);
         }
     }
 }

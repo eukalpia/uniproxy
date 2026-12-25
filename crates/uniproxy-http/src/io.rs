@@ -425,6 +425,38 @@ async fn fill<F: AsyncStream>(from: &F, buf: &mut Option<Buf>) -> Result<bool, B
     }
 }
 
+/// What is shorter is copied sooner than a pipe is found for it.
+pub(crate) const WORTH_A_PIPE: u64 = 32 * 1024;
+
+/// Forwards the next `len` bytes without a copy of them. Returns how many are left, if that cannot be done
+/// here.
+async fn forward_through_pipe<F: AsyncStream, T: AsyncStream>(from: &F, to: &T, mut len: u64, idle: Idle<'_>) -> Result<u64, BodyError> {
+    let whole = len;
+    let Some(mut pipe) = rt::pipe() else { return Ok(len) };
+    while len > 0 {
+        let most = usize::try_from(len).unwrap_or(usize::MAX);
+        match idle.read(pin!(from.fill(&mut pipe, most))).await {
+            Err(_) => return Err(BodyError::Timeout),
+            Ok(Ok(0)) => return Err(BodyError::Source),
+            Ok(Ok(n)) => len -= n as u64,
+            // It has not worked, and nothing is lost.
+            Ok(Err(e)) if len == whole && rt::lacks_pipes(&e) => {
+                rt::give_up_pipes();
+                return Ok(len);
+            }
+            Ok(Err(_)) => return Err(BodyError::Source),
+        }
+        while pipe.holds() > 0 {
+            match idle.write(pin!(to.drain(&mut pipe))).await {
+                Err(_) => return Err(BodyError::SinkTimeout),
+                Ok(Ok(n)) if n > 0 => {}
+                Ok(_) => return Err(BodyError::Sink),
+            }
+        }
+    }
+    Ok(0)
+}
+
 /// Forwards exactly `len` body bytes: what `buf` already holds first, then from `from`.
 /// Bytes beyond the body stay in `buf` (pipelined next message).
 pub async fn forward_length<F: AsyncStream, T: AsyncStream>(
@@ -438,6 +470,13 @@ pub async fn forward_length<F: AsyncStream, T: AsyncStream>(
     while len > 0 {
         let have = buf.as_ref().expect("buffer").len() as u64;
         if have == 0 {
+            if len >= WORTH_A_PIPE && tap.is_none() && !idle.is_limited() && from.takes_pipes() && to.takes_pipes() {
+                // Boxed: few bodies are that large.
+                len = Box::pin(forward_through_pipe(from, to, len, idle)).await?;
+                if len == 0 {
+                    return Ok(());
+                }
+            }
             widen(buf, len);
             match idle.read(pin!(fill(from, buf))).await {
                 Err(_) => return Err(BodyError::Timeout),

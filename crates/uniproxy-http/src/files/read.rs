@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use uniproxy_buf::Buf;
 use uniproxy_files::Part;
-use uniproxy_rt::AsyncStream;
+use uniproxy_rt::{self as rt, AsyncStream};
 use uniproxy_rt::file::Disk;
 
 use super::shelf::{Content, Entry, Held, elsewhere};
@@ -143,6 +143,20 @@ impl Reader {
         }
         (got.and_then(some), buf)
     }
+}
+
+/// So much is copied sooner than its task is woken once more.
+const WORTH_A_COPY: usize = 8 * 1024;
+
+/// Hands `parts` over to be sent, if that is the best way. Nobody hears how it went.
+pub(crate) fn post_parts<T: AsyncStream>(to: &T, parts: [&[u8]; 2]) -> bool {
+    let n = parts.iter().map(|p| p.len()).sum();
+    if n > WORTH_A_COPY || !to.may_post(n) {
+        return false;
+    }
+    let mut both = rt::buf_pool().get();
+    let taken: usize = parts.iter().map(|p| both.append(p)).sum();
+    taken == n && to.post(both).is_ok()
 }
 
 /// Sends `parts` whole, one after the other.

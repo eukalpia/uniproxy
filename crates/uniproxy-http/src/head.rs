@@ -12,21 +12,37 @@ use uniproxy_h1::{BodyKind, Header, Method, Request, Response, Version, is_hop_b
 
 use crate::client_conn::ClientConn;
 
-/// Does `name` appear in any `Connection` header? Such fields are hop-by-hop too
-/// (RFC 9110 7.6.1) and must not be forwarded.
-fn listed_in_connection(headers: &[Header<'_>], name: &[u8]) -> bool {
-    headers
-        .iter()
-        .filter(|h| h.name.eq_ignore_ascii_case(b"connection"))
-        .flat_map(|h| h.value.split(|&b| b == b','))
-        .any(|tok| trim(tok).eq_ignore_ascii_case(name))
+/// The fields that the `Connection` headers of a message name. They are hop-by-hop too (RFC 9110 7.6.1)
+/// and must not be forwarded.
+struct Listed<'a> {
+    headers: &'a [Header<'a>],
+    /// They name more than what a connection is to do. Few do.
+    fields: bool,
+}
+
+impl<'a> Listed<'a> {
+    fn of(headers: &'a [Header<'a>]) -> Listed<'a> {
+        let fields = Listed::tokens(headers).any(|t| !(t.is_empty() || t.eq_ignore_ascii_case(b"keep-alive") || t.eq_ignore_ascii_case(b"close")));
+        Listed { headers, fields }
+    }
+
+    fn tokens<'h>(headers: &'h [Header<'h>]) -> impl Iterator<Item = &'h [u8]> {
+        headers.iter().filter(|h| h.name.eq_ignore_ascii_case(b"connection")).flat_map(|h| h.value.split(|&b| b == b',')).map(trim)
+    }
+
+    /// (A field `Close` or `Keep-Alive` goes as well: the second is hop-by-hop by itself, and the first is
+    /// none that anybody knows.)
+    fn has(&self, name: &[u8]) -> bool {
+        self.fields && Listed::tokens(self.headers).any(|t| t.eq_ignore_ascii_case(name))
+    }
 }
 
 /// Whether `Connection` names a field that says what a cache may do with the message: nobody behind
 /// the first proxy would know of it.
 pub(crate) fn hides_from_caches(headers: &[Header<'_>]) -> bool {
     const FOR_CACHES: [&[u8]; 7] = [b"cache-control", b"pragma", b"expires", b"age", b"date", b"vary", b"set-cookie"];
-    FOR_CACHES.iter().any(|name| listed_in_connection(headers, name))
+    let listed = Listed::of(headers);
+    listed.fields && FOR_CACHES.iter().any(|name| listed.has(name))
 }
 
 fn trim(mut s: &[u8]) -> &[u8] {
@@ -120,6 +136,7 @@ pub(crate) fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut 
     buf.extend_from_slice(b" HTTP/1.1\r\nhost: ");
     buf.extend_from_slice(host);
     buf.extend_from_slice(b"\r\n");
+    let listed = Listed::of(req.headers);
     let ruled = |name: &[u8]| out.edits.is_some_and(|e| e.wrote(name));
     for h in req.headers {
         let name = h.name;
@@ -127,7 +144,7 @@ pub(crate) fn request_head(req: &Request<'_, '_>, out: &Outgoing<'_>, buf: &mut 
         if name.eq_ignore_ascii_case(b"host")
             || name.eq_ignore_ascii_case(b"content-length")
             || (!keep_upgrade && is_hop_by_hop(name))
-            || ((listed_in_connection(req.headers, name) || DROPPED.iter().any(|o| name.eq_ignore_ascii_case(o))) && !keep_upgrade && !ruled(name))
+            || ((listed.has(name) || DROPPED.iter().any(|o| name.eq_ignore_ascii_case(o))) && !keep_upgrade && !ruled(name))
             || out.remove.iter().any(|r| name.eq_ignore_ascii_case(r.as_bytes()))
             || out.set.iter().any(|(n, _)| name.eq_ignore_ascii_case(n.as_bytes()))
         {
@@ -193,8 +210,9 @@ pub fn end_to_end<'a>(
                 || r.set.iter().any(|(n, _)| name.eq_ignore_ascii_case(n.as_bytes()))
         })
     };
+    let listed = Listed::of(resp.headers);
     for h in resp.headers {
-        let hop = is_hop_by_hop(h.name) || listed_in_connection(resp.headers, h.name);
+        let hop = is_hop_by_hop(h.name) || listed.has(h.name);
         let kept = !hop || (upgrade && h.name.eq_ignore_ascii_case(b"upgrade"));
         if kept && !h.name.eq_ignore_ascii_case(b"content-length") && !replaced(h.name) {
             field(h.name, h.value);

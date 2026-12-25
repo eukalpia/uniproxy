@@ -12,6 +12,7 @@ use std::io::{self, IoSlice};
 use std::net::SocketAddr;
 use std::os::fd::BorrowedFd;
 use std::pin::Pin;
+use std::rc::Rc;
 use std::task::{Context, Poll};
 
 use uniproxy_addr::Addr;
@@ -19,6 +20,8 @@ use uniproxy_buf::Buf;
 use uniproxy_io::path::PathState;
 use uniproxy_io::ConnectOpts;
 use uniproxy_io::file::File;
+use uniproxy_io::flow::{Flow, Over, Stage};
+use uniproxy_io::splice::Pipe;
 use uniproxy_io::connect::socket_for;
 use uniproxy_io::sock::{self, ListenOpts, StreamOpts};
 use uniproxy_io::{Accepted, Datagram, Op, Parting, Sock, SockKey, Token};
@@ -84,7 +87,7 @@ impl Future for OpFuture<'_> {
         let this = &mut *self;
         with(|rt| {
             if let Some(token) = this.token {
-                let Some(op) = rt.ops.borrow_mut().take(token, cx.waker()) else { return Poll::Pending };
+                let Some(op) = rt.ops.borrow_mut().take(token, |who| who.renew(rt, cx.waker())) else { return Poll::Pending };
                 this.token = None;
                 return Poll::Ready(op);
             }
@@ -97,7 +100,7 @@ impl Future for OpFuture<'_> {
                 let Submit::Send(b) = submit else { unreachable!() };
                 return Poll::Ready(Op::Send(r, b));
             }
-            let token = rt.ops.borrow_mut().begin(cx.waker().clone());
+            let token = rt.ops.borrow_mut().begin(rt.who(cx.waker()));
             match submit {
                 Submit::Accept => driver.accept(this.sock, token),
                 Submit::Recv(b) => driver.recv(this.sock, b, token),
@@ -121,6 +124,36 @@ impl Drop for OpFuture<'_> {
                 rt.driver.borrow_mut().cancel(self.sock, token);
                 rt.ops.borrow_mut().give_up(token);
             });
+        }
+    }
+}
+
+/// See [`TcpStream::serve`].
+struct Served<'a> {
+    from: &'a Sock,
+    to: &'a Sock,
+    flow: &'a Rc<Flow>,
+    began: bool,
+}
+
+impl Future for Served<'_> {
+    type Output = Over;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Over> {
+        if !std::mem::replace(&mut self.began, true) {
+            with(|rt| rt.driver.borrow_mut().serve(self.from, self.to, self.flow.clone()));
+        }
+        if let Stage::Over(how) = self.flow.stage() {
+            return Poll::Ready(how);
+        }
+        self.flow.wakes(cx.waker());
+        Poll::Pending
+    }
+}
+
+impl Drop for Served<'_> {
+    fn drop(&mut self) {
+        if self.began {
+            try_with(|rt| rt.driver.borrow_mut().leave(self.from, self.to, self.flow));
         }
     }
 }
@@ -241,6 +274,22 @@ impl TcpStream {
         OpFuture::new(self.sock.get(), Submit::Readable).await;
     }
 
+    /// See [`AsyncStream::may_post`].
+    pub fn may_post(&self) -> bool {
+        with(|rt| rt.is_batch() && rt.driver.borrow_mut().may_post(self.sock.get()))
+    }
+
+    /// See [`AsyncStream::post`].
+    pub fn post(&self, buf: Buf) -> Result<(), Buf> {
+        // Alone it is sent at once, which is as good.
+        with(|rt| if rt.is_batch() { rt.driver.borrow_mut().post(self.sock.get(), buf) } else { Err(buf) })
+    }
+
+    /// See [`AsyncStream::has_posted`].
+    pub fn has_posted(&self) -> bool {
+        with(|rt| rt.driver.borrow().has_posted(self.sock.get()))
+    }
+
     /// Sends `buf.as_slice()`, possibly partially. The buffer is returned unchanged.
     pub async fn send(&self, buf: Buf) -> (io::Result<usize>, Buf) {
         match OpFuture::new(self.sock.get(), Submit::Send(buf)).await {
@@ -271,6 +320,41 @@ impl TcpStream {
     /// See [`AsyncStream::send_file`].
     pub async fn send_file(&self, head: &[u8], file: &File, at: u64, most: usize) -> io::Result<usize> {
         self.once_writable(|| with(|rt| rt.driver.borrow_mut().write_now(self.sock.get(), |to| file.send_to(to, head, at, most)))).await
+    }
+
+    /// Passes on to `to` what comes here, in the event loop: no task runs for it until `flow` is over.
+    /// Nobody else receives here nor sends to `to` meanwhile. What has come and has not gone is lost when
+    /// this is dropped before the end.
+    pub fn serve<'a>(&'a self, to: &'a TcpStream, flow: &'a Rc<Flow>) -> impl Future<Output = Over> + 'a {
+        Served { from: self.sock.get(), to: to.sock.get(), flow, began: false }
+    }
+
+    /// See [`AsyncStream::fill`].
+    pub async fn fill(&self, pipe: &mut Pipe, most: usize) -> io::Result<usize> {
+        let mut turn = with(|rt| rt.may_go_on());
+        loop {
+            if !turn {
+                self.readable().await;
+            }
+            turn = false;
+            if let Some(got) = with(|rt| rt.driver.borrow_mut().read_now(self.sock.get(), |from| pipe.fill(from, most))) {
+                return got;
+            }
+        }
+    }
+
+    /// See [`AsyncStream::drain`].
+    pub async fn drain(&self, pipe: &mut Pipe) -> io::Result<usize> {
+        let mut turn = with(|rt| rt.may_go_on());
+        loop {
+            if !turn {
+                self.writable().await;
+            }
+            turn = false;
+            if let Some(sent) = with(|rt| rt.driver.borrow_mut().write_now(self.sock.get(), |to| pipe.drain(to))) {
+                return sent;
+            }
+        }
     }
 
     /// See [`AsyncStream::send_parts`].
@@ -404,9 +488,9 @@ impl Future for Leaving {
         let left = with(|rt| {
             let mut ops = rt.ops.borrow_mut();
             match self.token {
-                Some(token) => ops.take(token, cx.waker()).is_some(),
+                Some(token) => ops.take(token, |who| who.renew(rt, cx.waker())).is_some(),
                 None => {
-                    let token = ops.begin(cx.waker().clone());
+                    let token = ops.begin(rt.who(cx.waker()));
                     rt.driver.borrow_mut().leaves(key, token);
                     self.token = Some(token);
                     false
@@ -589,6 +673,21 @@ pub trait AsyncStream {
     }
     /// Sends all of `buf.as_slice()`.
     async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf);
+    /// Hands `buf` over to be sent soon, and does not say how that went: who receives here next hears of a
+    /// connection that has broken. `Err`: not now, or not with this stream.
+    fn post(&self, buf: Buf) -> Result<(), Buf> {
+        Err(buf)
+    }
+    /// Whether [`post`](Self::post) takes `n` bytes now, and it is better than to send them.
+    fn may_post(&self, _n: usize) -> bool {
+        false
+    }
+    /// Whether something that was posted is still to be sent. It is lost if the stream is dropped now.
+    fn has_posted(&self) -> bool {
+        false
+    }
+    /// Waits until all that was posted is gone. No send meanwhile.
+    async fn settle(&self) {}
     /// Ends the sending direction; receiving keeps working.
     async fn shutdown_write(&self) -> io::Result<()>;
     /// Sends what fits of `parts`, which follow each other and are not both empty, and says how much
@@ -603,6 +702,27 @@ pub trait AsyncStream {
     /// of the file. `Unsupported` if this stream or the file cannot do that: nothing was sent then.
     /// What is not in memory yet holds up the thread: see [`File::is_in_memory`].
     async fn send_file(&self, _head: &[u8], _file: &File, _at: u64, _most: usize) -> io::Result<usize> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// The socket, if the bytes of this stream are those of the socket.
+    fn as_tcp(&self) -> Option<&TcpStream> {
+        None
+    }
+    /// This side has broken the connection off: that it ends does not mean that the peer had said all.
+    fn is_cut(&self) -> bool {
+        false
+    }
+    /// Whether [`fill`](Self::fill) and [`drain`](Self::drain) work with this one.
+    fn takes_pipes(&self) -> bool {
+        false
+    }
+    /// Receives up to `most` bytes into the empty `pipe`, without a copy of them. `Ok(0)` is a clean end of
+    /// the stream.
+    async fn fill(&self, _pipe: &mut Pipe, _most: usize) -> io::Result<usize> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Sends what is in `pipe`, possibly partially.
+    async fn drain(&self, _pipe: &mut Pipe) -> io::Result<usize> {
         Err(io::ErrorKind::Unsupported.into())
     }
     /// Completes when the peer has left: see [`TcpStream::leaving`]. Never, if this stream cannot
@@ -622,6 +742,21 @@ impl AsyncStream for TcpStream {
     async fn send_all(&self, buf: Buf) -> (io::Result<()>, Buf) {
         TcpStream::send_all(self, buf).await
     }
+    fn post(&self, buf: Buf) -> Result<(), Buf> {
+        TcpStream::post(self, buf)
+    }
+    fn may_post(&self, _n: usize) -> bool {
+        TcpStream::may_post(self)
+    }
+    fn has_posted(&self) -> bool {
+        TcpStream::has_posted(self)
+    }
+    async fn settle(&self) {
+        if TcpStream::has_posted(self) {
+            // (It waits for what was posted before.)
+            self.writable().await;
+        }
+    }
     async fn shutdown_write(&self) -> io::Result<()> {
         TcpStream::shutdown_write(self)
     }
@@ -630,6 +765,18 @@ impl AsyncStream for TcpStream {
     }
     async fn send_file(&self, head: &[u8], file: &File, at: u64, most: usize) -> io::Result<usize> {
         TcpStream::send_file(self, head, file, at, most).await
+    }
+    fn as_tcp(&self) -> Option<&TcpStream> {
+        Some(self)
+    }
+    fn takes_pipes(&self) -> bool {
+        true
+    }
+    async fn fill(&self, pipe: &mut Pipe, most: usize) -> io::Result<usize> {
+        TcpStream::fill(self, pipe, most).await
+    }
+    async fn drain(&self, pipe: &mut Pipe) -> io::Result<usize> {
+        TcpStream::drain(self, pipe).await
     }
     fn leaving(&self) -> Leaving {
         TcpStream::leaving(self)

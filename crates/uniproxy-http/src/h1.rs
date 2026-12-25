@@ -19,8 +19,8 @@ use crate::client_conn::{ClientConn, Speaks};
 use crate::decide::{self, Broken, Follows, Memo, Plan, Waiting};
 use crate::exchange::{self, Body, Exchange, Gone, Head, Inlined, Intake, Outlet, Source};
 use crate::fields::Room;
-use crate::files::{Quick, send_file, send_parts};
-use crate::io::{self, BodyError, BodyLimits, HeadError, Idle, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head_soon, send, send_bytes};
+use crate::files::{Quick, post_parts, send_file, send_parts};
+use crate::io::{self, WORTH_A_PIPE, BodyError, BodyLimits, HeadError, Idle, forward_chunked, forward_encoded, forward_length, forward_until_close, read_head_soon, send, send_bytes};
 use crate::reply::{self, Halt, Over, OwnReply};
 use crate::server_conn::ServerConn;
 use crate::service::Worker;
@@ -79,7 +79,13 @@ pub(crate) async fn serve_connection<C: AsyncStream + 'static>(client: C, early:
                 Box::pin(crate::h2::serve_h2(client, buf.expect("buffer"), conn, w.clone())).await;
                 return;
             }
-            Pause::Over => return,
+            Pause::Over => {
+                if l.client.has_posted() {
+                    // The client has ended its side, and still waits for the last answer.
+                    _ = rt::timeout(w.svc.opts.write_timeout, l.client.settle()).await;
+                }
+                return;
+            }
         }
         if let Ok((read, buf)) = rt::timeout(l.patience(w), l.client.recv_first(|| rt::small_buf_pool().get())).await {
             if !matches!(read, Ok(n) if n > 0) {
@@ -173,7 +179,7 @@ pub(crate) async fn serve_requests<C: AsyncStream + 'static>(l: &mut Line<C>, w:
             Err(_) => None,
         };
         let reached = Reached { site: memo.site, route };
-        let mut out = Http1Out { io: client, head: Vec::new(), write_timeout: opts.write_timeout };
+        let mut out = Http1Out { io: client, head: Vec::new(), last: false, write_timeout: opts.write_timeout };
         let keep = match decided {
             Ok(plan) => {
                 let mut inn = Http1In { io: client, buf: &mut *buf };
@@ -431,12 +437,31 @@ impl<C: AsyncStream> AsyncStream for Counting<'_, C> {
         (done, rest)
     }
 
+    fn may_post(&self, n: usize) -> bool {
+        self.io.may_post(n)
+    }
+
+    fn post(&self, buf: Buf) -> Result<(), Buf> {
+        let n = buf.len() as u64;
+        self.io.post(buf)?;
+        self.sent.set(self.sent.get() + n);
+        Ok(())
+    }
+
     async fn shutdown_write(&self) -> std::io::Result<()> {
         self.io.shutdown_write().await
     }
 
     async fn send_parts(&self, parts: [&[u8]; 2]) -> std::io::Result<usize> {
         self.count(self.io.send_parts(parts).await)
+    }
+
+    fn takes_pipes(&self) -> bool {
+        self.io.takes_pipes()
+    }
+
+    async fn drain(&self, pipe: &mut rt::Pipe) -> std::io::Result<usize> {
+        self.count(self.io.drain(pipe).await)
     }
 
     async fn send_file(&self, head: &[u8], file: &uniproxy_rt::file::File, at: u64, most: usize) -> std::io::Result<usize> {
@@ -481,6 +506,8 @@ struct Http1Out<'a, C> {
     io: &'a C,
     /// The response head, until the first body bytes go out with it.
     head: Vec<u8>,
+    /// The connection ends after this response: it must be known when all of it is gone.
+    last: bool,
     write_timeout: Duration,
 }
 
@@ -491,7 +518,8 @@ impl<C: AsyncStream> Http1Out<'_, C> {
         let rules = [&router.site_config(site).response_headers, &router.route_config(RouteId::from_index(file.route)).response_headers];
         file.head(rules, w.svc.alternative(who, site.index()), close, &mut head);
         let (to, body, mut left) = (&Counting { io: self.io, sent }, file.body(), &head[..]);
-        if !send_file(to, &mut left, &body, file.idle).await? {
+        let posted = !close && body.in_memory().is_some_and(|bytes| post_parts(to, [left, bytes]));
+        if !posted && !send_file(to, &mut left, &body, file.idle).await? {
             send_parts(to, [left, body.in_memory().unwrap_or_default()], file.idle).await?;
         }
         spare(head);
@@ -500,6 +528,10 @@ impl<C: AsyncStream> Http1Out<'_, C> {
 }
 
 impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
+    fn takes_pipes(&self) -> bool {
+        self.io.takes_pipes()
+    }
+
     async fn interim(&mut self, head: &Response<'_, '_>) -> Result<(), Gone> {
         let mut bytes = Vec::with_capacity(256);
         crate::head::interim_head(head, &mut bytes);
@@ -517,6 +549,7 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
 
     fn start(&mut self, head: &Head<'_>) -> Result<(), ()> {
         self.head = room();
+        self.last = head.close;
         crate::head::response_head(head, &mut self.head);
         Ok(())
     }
@@ -563,14 +596,23 @@ impl<C: AsyncStream> Outlet for Http1Out<'_, C> {
                 b.advance(take);
             }
         }
-        if in_place {
+        let first = if in_place {
             spare(out);
-            let whole = buf.take().expect("buffer");
-            let mut empty = send(to, whole, idle.at_once()).await?;
+            buf.take().expect("buffer")
+        } else {
+            Buf::from_vec(out)
+        };
+        // Nothing more is to be known of it, unless the connection ends. (What goes on through a pipe would
+        // have to wait for it.)
+        let goes_on = matches!(left, BodyKind::Length(n) if n >= WORTH_A_PIPE);
+        let mut empty = match if self.last || goes_on { Err(first) } else { to.post(first) } {
+            Ok(()) if left == BodyKind::Length(0) => Buf::from_vec(Vec::new()),
+            Ok(()) => rt::buf_pool().get(),
+            Err(first) => send(to, first, idle.at_once()).await?,
+        };
+        if buf.is_none() {
             empty.clear();
             *buf = Some(empty);
-        } else {
-            send(to, Buf::from_vec(out), idle.at_once()).await?;
         }
         let from = &source;
         match (left, coding) {

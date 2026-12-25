@@ -479,6 +479,8 @@ const SWEEP: std::time::Duration = std::time::Duration::from_secs(5);
 pub struct Worker {
     pub(crate) svc: Arc<HttpService>,
     pub(crate) pickers: Vec<Option<Picker>>,
+    /// Per route: how large its answers are.
+    pub(crate) sizes: Vec<crate::exchange::Sizes>,
     pub(crate) idle: IdlePool,
     /// The HTTP/2 connections to servers.
     pub(crate) sessions: Rc<crate::h2::Sessions>,
@@ -528,7 +530,8 @@ impl Worker {
         uniproxy_cache::register(svc.site_hosts.iter().zip(&caches).filter_map(|(host, cache)| Some((host.clone(), cache.clone()?))).collect());
         let sessions = Rc::new(crate::h2::Sessions::new(svc.opts.h2_client.clone()));
         let shelf = crate::files::Shelf::new(svc.opts.threads, svc.opts.open_files);
-        Worker { svc, pickers, idle, sessions, log, stats, thread_index, requests: std::cell::Cell::new(0), caches, shelf }
+        let sizes = svc.routes.iter().map(|_| Default::default()).collect();
+        Worker { svc, pickers, sizes, idle, sessions, log, stats, thread_index, requests: std::cell::Cell::new(0), caches, shelf }
     }
 
     /// The number of the next request: no other thread of the process gives the same one.
