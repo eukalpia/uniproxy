@@ -13,7 +13,7 @@ use uniproxy_config::Config;
 use uniproxy_config::model::{AccessLog, Address, EmailAlerts, ListenOptions, SendHostname, TcpListener, TcpLogging};
 use uniproxy_core::announce::Introduction;
 use uniproxy_core::gate::{Frontend, Gate, Global};
-use uniproxy_core::health::{Checks, ChecksBuilder, run_checks};
+use uniproxy_core::health::{Begun, Checks, ChecksBuilder};
 use uniproxy_core::lb::{Addrs, Algo, Pool, ServerSpec};
 use uniproxy_core::mail::{Alert, Mail};
 use uniproxy_core::meter::{Listener, Meters};
@@ -51,6 +51,8 @@ pub(crate) struct Services {
     pub(crate) global: Arc<Global>,
     http: Option<Http>,
     tcp: Vec<Tcp>,
+    /// The checks of all servers, taken by the thread that runs them.
+    checks: Mutex<Vec<Begun>>,
     /// Counts what the listeners in `tcp` do.
     meters: Meters,
     /// The admin endpoint, taken by the thread that serves it.
@@ -195,15 +197,18 @@ impl Services {
         }
         // All rules and log formats are compiled: the handshakes hear what they have to keep.
         uniproxy_core::greeting::keep_what_rules_read();
+        let of_tcp = tcp.iter().map(|l| (l.pool.clone(), l.checks.clone()));
+        let checked: Vec<_> = http.iter().flat_map(|h| h.svc.health_tasks()).chain(of_tcp).collect();
         if let Some(state) = &config.server_state {
             let mut overviews: Vec<_> = http.iter().map(|h| h.svc.overview()).collect();
             if !config.tcp.is_empty() {
                 overviews.push(meters.overview().clone());
             }
-            let tasks: Vec<_> = http.iter().flat_map(|h| h.svc.health_tasks()).chain(tcp.iter().map(|t| (t.pool.clone(), t.checks.clone()))).collect();
-            crate::server_state::start(state, dir, overviews, &tasks);
+            crate::server_state::start(state, dir, overviews, &checked);
         }
-        Ok(Services { global, http, tcp, meters, _names: names, mail, peers, admin: Mutex::new(admin), logs, tcp_logs, log_forwards })
+        // Now, for the threads begin with their clients whenever each of them is ready.
+        let checks = Mutex::new(checked.into_iter().map(|(pool, checks)| Begun::of(pool, checks)).collect());
+        Ok(Services { global, checks, http, tcp, meters, _names: names, mail, peers, admin: Mutex::new(admin), logs, tcp_logs, log_forwards })
     }
 
     /// Tells the workers before this one that it serves now. Nothing may fail after it.
@@ -279,17 +284,14 @@ impl Services {
     /// the servers, the certificates and the mail. A long answer or a handshake there holds up nobody.
     fn run_beside(&self) {
         let mail: Vec<_> = self.mail.iter().flat_map(|m| m.sections()).cloned().collect();
-        let of_tcp = self.tcp.iter().map(|l| (l.pool.clone(), l.checks.clone()));
-        let checks: Vec<_> = self.http.iter().flat_map(|h| h.svc.health_tasks()).chain(of_tcp).collect();
+        let checks = std::mem::take(&mut *self.checks.lock().unwrap());
         let acme = self.http.as_ref().and_then(|h| h.acme.lock().unwrap().take());
         let admin = self.admin.lock().unwrap().take();
         let work = move || async move {
             for section in mail {
                 rt::spawn(section.run());
             }
-            for (pool, checks) in checks {
-                rt::spawn(run_checks(pool, checks));
-            }
+            checks.into_iter().for_each(Begun::run);
             if let Some(acme) = acme {
                 rt::spawn(acme.run());
             }

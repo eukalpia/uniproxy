@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use proptest::prelude::*;
 use uniproxy_buf::Buf;
 use uniproxy_config::model::{AgentCheck, ExpectOpts, HttpRule, HttpTest, InitState, ObserveMode, OnError, Pattern, PatternHow};
-use uniproxy_core::health::{CheckParams, HttpProbe, Probe, Want, failure_line, http_expect_ok, next_interval, step_state, success_line};
+use uniproxy_core::health::{Begun, CheckParams, Checks, HttpProbe, Probe, Want, failure_line, http_expect_ok, next_interval, step_state, success_line};
 use uniproxy_core::lb::{AdminState, Algo, Pool};
 use uniproxy_rt::{self as rt, TcpListener};
 
@@ -148,6 +148,17 @@ fn downinter_slows_checks_of_a_down_server() {
         let during = accepts.load(Ordering::SeqCst) - before;
         assert!(during <= 4, "downinter ignored: {during} checks in 1 s while DOWN");
     });
+}
+
+/// The listeners do not wait for the event loop that runs the checks.
+#[test]
+fn servers_have_their_first_state_before_any_check_runs() {
+    let mut p = base(10, Probe::Connect);
+    p.init_state = InitState::FullyDown;
+    let pool = Pool::new(vec![(dead_addr(), 1, false)], Algo::RoundRobin);
+    assert!(pool.servers()[0].is_up(), "one that nobody checks is up");
+    let _begun = Begun::of(pool.clone(), Checks::alike(p, 1));
+    assert!(!pool.servers()[0].is_up());
 }
 
 #[test]

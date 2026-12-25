@@ -267,15 +267,39 @@ impl HttpProbe {
 
 /// Runs the checks of the servers of `pool` forever. Spawn it with `rt::spawn`.
 pub async fn run_checks(pool: Arc<Pool>, checks: Checks) {
-    let servers = pool.servers();
-    let n = servers.len().max(1) as u32;
-    // The first checks start within the smallest interval (HAProxy `check.c`), spread evenly.
-    let smallest = (0..servers.len()).filter_map(|i| checks.of(i)).map(|p| p.every).min();
-    let Some(smallest) = smallest else { return };
-    let span = spread::first_span(smallest);
-    for (i, server) in servers.iter().enumerate() {
-        if let Some(params) = checks.of(i) {
-            check_with_alert(server, params, span * i as u32 / n, checks.alert().cloned());
+    Begun::of(pool, checks).run();
+}
+
+/// The servers of a pool in the state that they have until their first check (`init_state`).
+pub struct Begun {
+    pool: Arc<Pool>,
+    checks: Checks,
+}
+
+impl Begun {
+    /// To be done before the first client is let in: a server that counts as down until it has been
+    /// checked must not get one.
+    pub fn of(pool: Arc<Pool>, checks: Checks) -> Begun {
+        for (i, server) in pool.servers().iter().enumerate() {
+            if let Some(params) = checks.of(i) {
+                begin(server, params);
+            }
+        }
+        Begun { pool, checks }
+    }
+
+    /// Checks the servers from now on, on this thread.
+    pub fn run(self) {
+        let servers = self.pool.servers();
+        let n = servers.len().max(1) as u32;
+        // The first checks start within the smallest interval (HAProxy `check.c`), spread evenly.
+        let smallest = (0..servers.len()).filter_map(|i| self.checks.of(i)).map(|p| p.every).min();
+        let Some(smallest) = smallest else { return };
+        let span = spread::first_span(smallest);
+        for (i, server) in servers.iter().enumerate() {
+            if let Some(params) = self.checks.of(i) {
+                go_on(server, params, span * i as u32 / n, self.checks.alert().cloned());
+            }
         }
     }
 }
@@ -288,6 +312,11 @@ pub fn check_server(server: &Arc<Server>, params: &CheckParams, delay: Duration)
 
 /// As [`check_server`], and the changes of the server's state are mailed with `alert`.
 pub fn check_with_alert(server: &Arc<Server>, params: &CheckParams, delay: Duration, alert: Option<Alert>) {
+    begin(server, params);
+    go_on(server, params, delay, alert);
+}
+
+fn begin(server: &Server, params: &CheckParams) {
     if server.is_tracking() {
         return; // its state comes from the other one: no check, no agent
     }
@@ -296,9 +325,17 @@ pub fn check_with_alert(server: &Arc<Server>, params: &CheckParams, delay: Durat
     server.start_health(init_health);
     server.begin(init_up, CheckLayer::of(&params.probe));
     server.passive().configure(params.observe, params.error_limit, params.on_error);
+    if params.agent.is_some() {
+        server.set_agent_configured();
+    }
+}
+
+fn go_on(server: &Arc<Server>, params: &CheckParams, delay: Duration, alert: Option<Alert>) {
+    if server.is_tracking() {
+        return;
+    }
     let (server, params) = (server.clone(), params.clone());
     if let Some(agent) = params.agent.clone() {
-        server.set_agent_configured();
         let server = server.clone();
         let (timeout, way) = (params.timeout, target::way_to(&server, params.socks4 == Some(false)));
         rt::spawn(async move {

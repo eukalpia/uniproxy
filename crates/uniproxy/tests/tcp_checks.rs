@@ -57,6 +57,22 @@ fn until_served_by(port: u16, name: &str) -> std::net::TcpStream {
     }
 }
 
+/// Clients that come with the first moment of the listener get no server that has not been checked.
+#[test]
+fn a_server_that_begins_as_down_gets_nobody_before_its_first_check() {
+    let config = |port: u16, d: &Database| {
+        let health = format!("{{ port: {}, path: /primary, method: OPTIONS, every: 10s, init_state: fully-down }}", d.patroni);
+        format!("tcp:\n  - listen: \"127.0.0.1:{port}\"\n    health: {health}\n    to: [\"127.0.0.1:{}\"]\n", d.port)
+    };
+    for i in 0..5 {
+        let (a, port) = (database("a", false), free_port());
+        let _p: Proc = start(&write_config(&format!("unchecked-{i}"), &config(port, &a)));
+        for _ in 0..20 {
+            assert!(!matches!(connect(port).read(&mut [0; 1]), Ok(1..)), "the server was not checked yet");
+        }
+    }
+}
+
 #[test]
 fn clients_go_with_the_primary() {
     let (a, b) = (database("a", true), database("b", false));
