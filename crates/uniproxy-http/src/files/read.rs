@@ -4,14 +4,14 @@ use std::cell::{RefCell, RefMut};
 use std::collections::VecDeque;
 use std::io;
 use std::pin::pin;
-use std::sync::Arc;
+use std::rc::Rc;
 
 use uniproxy_buf::Buf;
 use uniproxy_files::Part;
 use uniproxy_rt::AsyncStream;
-use uniproxy_rt::file::{Disk, File};
+use uniproxy_rt::file::Disk;
 
-use super::shelf::{Content, Entry, elsewhere};
+use super::shelf::{Content, Entry, Held, elsewhere};
 use crate::io::{BodyError, Idle};
 
 /// Sent in one go: long enough to be worth the call, and short enough that the others have their
@@ -22,7 +22,7 @@ const GO: u64 = 512 * 1024;
 pub(crate) struct Reader {
     content: Content,
     /// The file that `content` was read from, if it is worth sending instead.
-    open: Option<Arc<File>>,
+    open: Option<Rc<Held>>,
     pieces: RefCell<Pieces>,
 }
 
@@ -165,33 +165,37 @@ pub(crate) async fn send_parts<T: AsyncStream>(to: &T, mut parts: [&[u8]; 2], id
 /// Sends `head` and after it the rest of `body`, this from inside the kernel. False if that cannot
 /// be done, or not to the end: what is left of both is to be sent in another way.
 pub(crate) async fn send_file<T: AsyncStream>(to: &T, head: &mut &[u8], body: &Reader, idle: Idle<'_>) -> Result<bool, BodyError> {
-    let (file, known) = match (&body.content, &body.open) {
-        (Content::Disk(file), _) => (file, false),
-        (Content::Memory(_), Some(file)) => (file, true),
+    let (file, only) = match (&body.content, &body.open) {
+        (Content::Disk(file), _) => (&**file, Ok(file)),
+        (Content::Memory(_), Some(held)) => (&held.file, Err(held)),
         (Content::Memory(_), None) => return Ok(false),
     };
     // Up to here the file is in memory: the call that sends it must not wait for the disk.
     let mut there = 0;
     while let Some((at, left)) = body.only() {
-        if known {
+        match only {
             // Its bytes are at hand as they were when their length was told. (That the kernel has
             // them as well was seen when the file was opened, less than a second ago.)
-            if !file.is_unchanged().unwrap_or(false) {
-                return Ok(false);
+            Err(held) => {
+                if !held.is_unchanged() {
+                    return Ok(false);
+                }
+                there = at + left;
             }
-            there = at + left;
-        } else if at >= there {
-            // Half of one file and half of another is no answer, least of all under one ETag.
-            if there > 0 && !file.has_same_bytes() {
-                return Err(BodyError::Source);
+            Ok(file) if at >= there => {
+                // Half of one file and half of another is no answer, least of all under one ETag.
+                if there > 0 && !file.has_same_bytes() {
+                    return Err(BodyError::Source);
+                }
+                let most = left.min(GO);
+                if !file.is_in_memory(at, most) {
+                    let file = file.clone();
+                    let fetched = idle.read(pin!(elsewhere(move || file.fetch(at, most)))).await;
+                    fetched.map_err(|_| BodyError::Timeout)?.map_err(|_| BodyError::Source)?;
+                }
+                there = at + most;
             }
-            let most = left.min(GO);
-            if !file.is_in_memory(at, most) {
-                let file: Arc<File> = file.clone();
-                let fetched = idle.read(pin!(elsewhere(move || file.fetch(at, most)))).await;
-                fetched.map_err(|_| BodyError::Timeout)?.map_err(|_| BodyError::Source)?;
-            }
-            there = at + most;
+            Ok(_) => {}
         }
         let sent = idle.write(pin!(to.send_file(head, file, at, (there - at) as usize))).await;
         match sent.map_err(|_| BodyError::SinkTimeout)? {
